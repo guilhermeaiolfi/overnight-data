@@ -23,6 +23,13 @@ use ON\Data\ORM\SessionContext;
  */
 final class RelationEffectsPlanner
 {
+	private RelationEffectValidator $validator;
+
+	public function __construct(?RelationEffectValidator $validator = null)
+	{
+		$this->validator = $validator ?? new RelationEffectValidator();
+	}
+
 	public function requireDescriber(RelationInterface $relation): RelationEffectDescriberInterface
 	{
 		try {
@@ -60,6 +67,17 @@ final class RelationEffectsPlanner
 			return new SessionRelationEffects();
 		}
 
+		$pairs = [];
+		$effectsList = [];
+		foreach ($changed as $state) {
+			$relation = $this->resolveRelation($state);
+			$effects = $this->requireDescriber($relation)->describeEffects($context, $relation, $state);
+			$pairs[] = [$state, $effects];
+			$effectsList[] = $effects;
+		}
+
+		$this->validator->validate($context, $effectsList);
+
 		$diffs = [];
 		$created = [];
 		$updated = [];
@@ -68,9 +86,7 @@ final class RelationEffectsPlanner
 		$throughDeletes = [];
 		$plannedWrites = [];
 
-		foreach ($changed as $state) {
-			$relation = $this->resolveRelation($state);
-			$effects = $this->requireDescriber($relation)->describeEffects($context, $relation, $state);
+		foreach ($pairs as [$state, $effects]) {
 			$diff = $this->buildDiff($state, $effects);
 			$diffs[] = $diff;
 
@@ -119,10 +135,26 @@ final class RelationEffectsPlanner
 			return $this->buildUnchangedDiff($state);
 		}
 
-		$relation = $this->resolveRelation($state);
-		$effects = $this->requireDescriber($relation)->describeEffects($context, $relation, $state);
+		$targetEffects = null;
+		$effectsList = [];
+		foreach ($context->getRelations()->getChanged() as $changedState) {
+			$relation = $this->resolveRelation($changedState);
+			$effects = $this->requireDescriber($relation)->describeEffects($context, $relation, $changedState);
+			$effectsList[] = $effects;
+			if ($changedState === $state) {
+				$targetEffects = $effects;
+			}
+		}
 
-		return $this->buildDiff($state, $effects);
+		if ($targetEffects === null) {
+			$relation = $this->resolveRelation($state);
+			$targetEffects = $this->requireDescriber($relation)->describeEffects($context, $relation, $state);
+			$effectsList[] = $targetEffects;
+		}
+
+		$this->validator->validate($context, $effectsList);
+
+		return $this->buildDiff($state, $targetEffects);
 	}
 
 	public function resolveRelation(RelationStateInterface $change): RelationInterface
@@ -145,22 +177,6 @@ final class RelationEffectsPlanner
 		}
 	}
 
-	public function writeChangesRecord(PlannedRecordWrite $write): bool
-	{
-		$record = $write->record;
-		foreach ($write->values as $field => $value) {
-			if ($value instanceof ValueRef && ! $value->isResolved()) {
-				return true;
-			}
-
-			if (! $record->hasValue($field) || $record->getValue($field) !== $value) {
-				return true;
-			}
-		}
-
-		return false;
-	}
-
 	private function buildDiff(RelationStateInterface $state, RelationPlannedEffects $effects): RelationDiff
 	{
 		[$added, $removed, $current, $baseline] = $this->membershipLists($state);
@@ -176,7 +192,7 @@ final class RelationEffectsPlanner
 				continue;
 			}
 
-			if (! $record->isRemoved() && $this->writeChangesRecord($write)) {
+			if (! $record->isRemoved() && $write->changesRecord()) {
 				$updated[$hash] = $record;
 			}
 		}

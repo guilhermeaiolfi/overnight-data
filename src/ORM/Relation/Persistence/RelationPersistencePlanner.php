@@ -20,6 +20,8 @@ final class RelationPersistencePlanner
 		$changed = $session->getRelations()->getChanged();
 		$commands = new CommandBuffer();
 		$context = new PersistenceContext($session, $commands);
+		$entries = [];
+		$describedEffects = [];
 
 		foreach ($changed as $change) {
 			$relation = $this->resolveRelation($change);
@@ -49,6 +51,29 @@ final class RelationPersistencePlanner
 				));
 			}
 
+			if ($planner instanceof RelationEffectDescriberInterface) {
+				$effects = $planner->describeEffects($session, $relation, $change);
+				$entries[] = $effects;
+				$describedEffects[] = $effects;
+
+				continue;
+			}
+
+			$entries[] = [$planner, $relation, $change];
+		}
+
+		if ($describedEffects !== []) {
+			(new RelationEffectValidator())->validate($session, $describedEffects);
+		}
+
+		foreach ($entries as $entry) {
+			if ($entry instanceof RelationPlannedEffects) {
+				$entry->applyTo($context);
+
+				continue;
+			}
+
+			[$planner, $relation, $change] = $entry;
 			$planner->plan($context, $relation, $change);
 		}
 

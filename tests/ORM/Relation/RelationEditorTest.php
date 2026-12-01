@@ -146,7 +146,8 @@ final class RelationEditorTest extends TestCase
 		$p1 = RecordState::clean($posts->getKey(1), ['id' => 1, 'user_id' => 1]);
 		$p2 = RecordState::clean($posts->getKey(2), ['id' => 2, 'user_id' => 1]);
 		$p3 = RecordState::clean($posts->getKey(3), ['id' => 3, 'user_id' => null]);
-		foreach ([$existingOwner, $newOwner, $p1, $p2, $p3] as $record) {
+		$p4 = RecordState::clean($posts->getKey(4), ['id' => 4, 'user_id' => null]);
+		foreach ([$existingOwner, $newOwner, $p1, $p2, $p3, $p4] as $record) {
 			$session->getRecords()->add($record);
 		}
 
@@ -166,8 +167,8 @@ final class RelationEditorTest extends TestCase
 		self::assertSame([$p2, $p3], $diff->current);
 		self::assertSame([$p1, $p2], $diff->baseline);
 
-		$newDiff = $session->relation($newOwner, 'posts')->replace([$p3]);
-		self::assertSame([$p3], $newDiff->added);
+		$newDiff = $session->relation($newOwner, 'posts')->replace([$p4]);
+		self::assertSame([$p4], $newDiff->added);
 	}
 
 	public function testSetAndClearRequireBaselineOnExistingHasOneAndRollBackAtomicallyOnFailure(): void
