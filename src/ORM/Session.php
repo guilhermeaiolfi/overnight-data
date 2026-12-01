@@ -17,9 +17,11 @@ use ON\Data\ORM\Persistence\FlushExecutor;
 use ON\Data\ORM\Persistence\FlushResult;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Record\RecordStateStore;
+use ON\Data\ORM\Relation\Persistence\RelationEffectsPlanner;
 use ON\Data\ORM\Relation\RelationEditor;
 use ON\Data\ORM\Relation\RelationMemberIdentity;
 use ON\Data\ORM\Relation\RelationStateStore;
+use ON\Data\ORM\Relation\SessionRelationEffects;
 use ON\Data\ORM\Relation\ToManyRelationState;
 use ON\Data\ORM\Representation\State\Query\QueryResultHydrator;
 use ON\Data\ORM\Representation\State\RepresentationIdentifier;
@@ -174,6 +176,11 @@ final class Session implements WritableResultHandler
 			$definition,
 			$relatedSchema,
 		);
+	}
+
+	public function relationEffects(): SessionRelationEffects
+	{
+		return (new RelationEffectsPlanner())->inspectSession($this->context);
 	}
 
 	/**

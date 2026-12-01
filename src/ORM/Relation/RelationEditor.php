@@ -10,6 +10,7 @@ use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Exception\SyncException;
 use ON\Data\ORM\Record\RecordState;
+use ON\Data\ORM\Relation\Persistence\RelationEffectsPlanner;
 use ON\Data\ORM\Representation\State\RepresentationState;
 use ON\Data\ORM\Representation\Sync\RepresentationSyncer;
 use ON\Data\ORM\Session;
@@ -209,34 +210,7 @@ final class RelationEditor
 
 	public function diff(): RelationDiff
 	{
-		$state = $this->context->getRelations()->get($this->owner, $this->relationName);
-		if ($state === null) {
-			return new RelationDiff($this->owner, $this->relationName);
-		}
-
-		if ($state instanceof ToManyRelationState) {
-			return new RelationDiff(
-				owner: $this->owner,
-				relationName: $this->relationName,
-				added: $state->getAdded(),
-				removed: $state->getRemoved(),
-				current: $state->getItems(),
-				baseline: $state->getBaselineItems(),
-			);
-		}
-
-		$baseline = $state->getBaselineTarget();
-		$current = $state->getTarget();
-		$unchanged = RelationMemberIdentity::same($baseline, $current);
-
-		return new RelationDiff(
-			owner: $this->owner,
-			relationName: $this->relationName,
-			added: ! $unchanged && $current !== null ? [$current] : [],
-			removed: ! $unchanged && $baseline !== null ? [$baseline] : [],
-			current: $current === null ? [] : [$current],
-			baseline: $baseline === null ? [] : [$baseline],
-		);
+		return (new RelationEffectsPlanner())->inspectRelation($this->context, $this->owner, $this->relationName);
 	}
 
 	/**

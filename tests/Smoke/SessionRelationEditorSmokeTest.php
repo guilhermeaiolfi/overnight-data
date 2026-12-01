@@ -89,6 +89,49 @@ final class SessionRelationEditorSmokeTest extends TestCase
 		self::assertNull($db->fetchRow('SELECT id FROM profiles WHERE user_id = 1'));
 	}
 
+	public function testPreFlushRelationDiffAndSessionEffectsMatchSqliteFlushOutcomes(): void
+	{
+		$db = $this->harness();
+		$registry = $this->registry();
+		$db->exec("INSERT INTO users (id, name) VALUES (1, 'Ada')");
+		$db->exec("INSERT INTO posts (id, user_id, title) VALUES (10, 1, 'Drop')");
+		$db->exec("INSERT INTO tags (id, label) VALUES (4, 'Tag')");
+		$users = $registry->getCollection('users');
+		$posts = $registry->getCollection('posts');
+		$tags = $registry->getCollection('tags');
+		$session = new Session($db->commandExecutor);
+
+		$q = $db->database->query($users);
+		$q->posts->select('id', 'title');
+		$user = $q->select($q->id, $q->name)->where(x()->eq($q->id, 1))->to(stdClass::class)->writable($session)->fetchOne();
+		self::assertInstanceOf(stdClass::class, $user);
+
+		$pq = new SelectQuery($posts);
+		$newPost = (object) ['title' => 'New'];
+		$session->create($newPost, $pq->select($pq->title)->projection());
+		$session->sync($newPost);
+		$tag = $session->identify($tags, ['id' => 4]);
+
+		$postsDiff = $session->relation($user, 'posts')->replace([$newPost]);
+		$tagsDiff = $session->relation($user, 'tags')->attach($tag);
+		$effects = $session->relationEffects();
+
+		$newPostRecord = $session->getRepresentations()->get($newPost)?->requireRootRecord();
+		$oldPostRecord = $session->getRepresentations()->get($user->posts[0])?->requireRootRecord();
+		self::assertSame([$newPostRecord], $postsDiff->createdTargets);
+		self::assertSame([$oldPostRecord], $postsDiff->deletedTargets);
+		self::assertSame([['user_id' => 1, 'tag_id' => 4]], $tagsDiff->throughInserts);
+		self::assertSame($effects->createdRecords, $postsDiff->createdTargets);
+		self::assertSame($effects->deletedRecords, $postsDiff->deletedTargets);
+		self::assertSame($effects->throughInserts, $tagsDiff->throughInserts);
+
+		$session->flush();
+
+		self::assertNull($db->fetchRow('SELECT id FROM posts WHERE id = 10'));
+		self::assertSame(['user_id' => 1], $db->fetchRow("SELECT user_id FROM posts WHERE title = 'New'"));
+		self::assertSame(['tag_id' => 4], $db->fetchRow('SELECT tag_id FROM user_tag WHERE user_id = 1 AND tag_id = 4'));
+	}
+
 	private function harness(): SqliteMemoryHarness
 	{
 		$db = SqliteMemoryHarness::create();

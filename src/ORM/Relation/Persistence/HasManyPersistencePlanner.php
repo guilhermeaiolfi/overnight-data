@@ -10,8 +10,9 @@ use ON\Data\ORM\Exception\RelationPersistenceException;
 use ON\Data\ORM\Persistence\PersistenceContext;
 use ON\Data\ORM\Relation\RelationStateInterface;
 use ON\Data\ORM\Relation\ToManyRelationState;
+use ON\Data\ORM\SessionContext;
 
-final class HasManyPersistencePlanner implements RelationPersistencePlannerInterface
+final class HasManyPersistencePlanner implements RelationEffectDescriberInterface
 {
 	private TrackedRecordResolver $records;
 	private ForeignKeyWriter $keys;
@@ -24,6 +25,14 @@ final class HasManyPersistencePlanner implements RelationPersistencePlannerInter
 
 	public function plan(PersistenceContext $context, RelationInterface $relation, RelationStateInterface $change): void
 	{
+		$this->describeEffects($context->getSession(), $relation, $change)->applyTo($context);
+	}
+
+	public function describeEffects(
+		SessionContext $context,
+		RelationInterface $relation,
+		RelationStateInterface $change,
+	): RelationPlannedEffects {
 		if (! $change instanceof ToManyRelationState) {
 			throw new RelationPersistenceException(sprintf(
 				"Relation '%s' must be a related collection to use %s.",
@@ -42,18 +51,18 @@ final class HasManyPersistencePlanner implements RelationPersistencePlannerInter
 		}
 
 		$owner = $collection->getOwner();
+		$recordWrites = [];
+		$deletedRecords = [];
 
 		foreach ($collection->getAdded() as $item) {
-			$child = $this->records->resolve($context, $relation, $item, 'child');
-			$this->keys->copyOwnerKeys($relation, $owner, $child);
+			$child = $this->records->resolveInSession($context, $relation, $item, 'child');
+			$recordWrites[] = new PlannedRecordWrite($child, $this->keys->buildOwnerKeyValues($relation, $owner));
 		}
 
 		foreach ($collection->getRemoved() as $item) {
-			$child = $this->records->resolve($context, $relation, $item, 'child');
+			$child = $this->records->resolveInSession($context, $relation, $item, 'child');
 			if ($relation->isExclusive()) {
-				if (! $child->isRemoved()) {
-					$child->markRemoved();
-				}
+				$deletedRecords[] = $child;
 
 				continue;
 			}
@@ -66,7 +75,12 @@ final class HasManyPersistencePlanner implements RelationPersistencePlannerInter
 				));
 			}
 
-			$this->keys->nullValues($child, $relation->getOuterKeys());
+			$recordWrites[] = new PlannedRecordWrite($child, $this->keys->buildNullValues($relation->getOuterKeys()));
 		}
+
+		return new RelationPlannedEffects(
+			recordWrites: $recordWrites,
+			deletedRecords: $deletedRecords,
+		);
 	}
 }

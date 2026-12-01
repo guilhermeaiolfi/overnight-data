@@ -12,8 +12,9 @@ use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Relation\RelationMemberIdentity;
 use ON\Data\ORM\Relation\RelationStateInterface;
 use ON\Data\ORM\Relation\ToOneRelationState;
+use ON\Data\ORM\SessionContext;
 
-final class HasOnePersistencePlanner implements RelationPersistencePlannerInterface
+final class HasOnePersistencePlanner implements RelationEffectDescriberInterface
 {
 	private TrackedRecordResolver $records;
 	private ForeignKeyWriter $keys;
@@ -26,6 +27,14 @@ final class HasOnePersistencePlanner implements RelationPersistencePlannerInterf
 
 	public function plan(PersistenceContext $context, RelationInterface $relation, RelationStateInterface $change): void
 	{
+		$this->describeEffects($context->getSession(), $relation, $change)->applyTo($context);
+	}
+
+	public function describeEffects(
+		SessionContext $context,
+		RelationInterface $relation,
+		RelationStateInterface $change,
+	): RelationPlannedEffects {
 		if (! $change instanceof ToOneRelationState) {
 			throw new RelationPersistenceException(sprintf(
 				"Relation '%s' must be a related reference to use %s.",
@@ -55,15 +64,15 @@ final class HasOnePersistencePlanner implements RelationPersistencePlannerInterf
 		$currentTarget = $reference->getTarget();
 		$baselineTarget = $reference->getBaselineTarget();
 		if (RelationMemberIdentity::same($baselineTarget, $currentTarget)) {
-			return;
+			return new RelationPlannedEffects();
 		}
 
 		$currentRecord = $currentTarget === null
 			? null
-			: $this->records->resolve($context, $relation, $currentTarget, 'target');
+			: $this->records->resolveInSession($context, $relation, $currentTarget, 'target');
 		$baselineRecord = $baselineTarget === null
 			? null
-			: $this->records->resolve($context, $relation, $baselineTarget, 'target');
+			: $this->records->resolveInSession($context, $relation, $baselineTarget, 'target');
 
 		if ($baselineRecord instanceof RecordState && ! $relation->isExclusive() && ! $relation->isNullable()) {
 			throw new RelationPersistenceException(sprintf(
@@ -73,21 +82,29 @@ final class HasOnePersistencePlanner implements RelationPersistencePlannerInterf
 			));
 		}
 
+		$recordWrites = [];
+		$deletedRecords = [];
+		$recordDependencies = [];
+
 		if ($baselineRecord instanceof RecordState) {
 			if ($relation->isExclusive()) {
-				if (! $baselineRecord->isRemoved()) {
-					$baselineRecord->markRemoved();
-				}
+				$deletedRecords[] = $baselineRecord;
 			} else {
-				$this->keys->nullValues($baselineRecord, $relation->getOuterKeys());
+				$recordWrites[] = new PlannedRecordWrite($baselineRecord, $this->keys->buildNullValues($relation->getOuterKeys()));
 			}
 		}
 
 		if ($currentRecord instanceof RecordState) {
-			$this->keys->copyOwnerKeys($relation, $owner, $currentRecord);
+			$recordWrites[] = new PlannedRecordWrite($currentRecord, $this->keys->buildOwnerKeyValues($relation, $owner));
 			if ($baselineRecord instanceof RecordState) {
-				$context->requireRecordOrder($baselineRecord, $currentRecord);
+				$recordDependencies[] = [$baselineRecord, $currentRecord];
 			}
 		}
+
+		return new RelationPlannedEffects(
+			recordWrites: $recordWrites,
+			deletedRecords: $deletedRecords,
+			recordDependencies: $recordDependencies,
+		);
 	}
 }

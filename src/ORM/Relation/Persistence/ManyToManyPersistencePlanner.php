@@ -14,8 +14,9 @@ use ON\Data\ORM\Persistence\PersistenceContext;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Relation\RelationStateInterface;
 use ON\Data\ORM\Relation\ToManyRelationState;
+use ON\Data\ORM\SessionContext;
 
-final class ManyToManyPersistencePlanner implements RelationPersistencePlannerInterface
+final class ManyToManyPersistencePlanner implements RelationEffectDescriberInterface
 {
 	private TrackedRecordResolver $records;
 	private ForeignKeyWriter $keys;
@@ -28,6 +29,14 @@ final class ManyToManyPersistencePlanner implements RelationPersistencePlannerIn
 
 	public function plan(PersistenceContext $context, RelationInterface $relation, RelationStateInterface $change): void
 	{
+		$this->describeEffects($context->getSession(), $relation, $change)->applyTo($context);
+	}
+
+	public function describeEffects(
+		SessionContext $context,
+		RelationInterface $relation,
+		RelationStateInterface $change,
+	): RelationPlannedEffects {
 		if (! $change instanceof ToManyRelationState) {
 			throw new RelationPersistenceException(sprintf(
 				"Relation '%s' must be a related collection to use %s.",
@@ -47,23 +56,30 @@ final class ManyToManyPersistencePlanner implements RelationPersistencePlannerIn
 
 		$throughCollection = $relation->getThrough()->getCollection();
 		$owner = $collection->getOwner();
+		$throughInserts = [];
+		$throughDeletes = [];
 
 		foreach ($collection->getAdded() as $item) {
-			$target = $this->records->resolve($context, $relation, $item, 'target');
-			$context->getCommands()->add(new InsertCommand(
+			$target = $this->records->resolveInSession($context, $relation, $item, 'target');
+			$throughInserts[] = new InsertCommand(
 				$throughCollection,
 				$this->buildThroughValues($relation, $owner, $target),
-			));
+			);
 		}
 
 		foreach ($collection->getRemoved() as $item) {
-			$target = $this->records->resolve($context, $relation, $item, 'target');
-			$context->getCommands()->add(new DeleteCommand(
+			$target = $this->records->resolveInSession($context, $relation, $item, 'target');
+			$throughDeletes[] = new DeleteCommand(
 				$throughCollection,
 				$this->buildThroughValues($relation, $owner, $target),
 				ExpectedAffectedRows::zeroOrOne(),
-			));
+			);
 		}
+
+		return new RelationPlannedEffects(
+			throughInserts: $throughInserts,
+			throughDeletes: $throughDeletes,
+		);
 	}
 
 	/**

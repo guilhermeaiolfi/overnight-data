@@ -80,4 +80,84 @@ final class ForeignKeyWriter
 
 		return $values;
 	}
+
+	/**
+	 * @return array<string, mixed>
+	 */
+	public function buildOwnerKeyValues(RelationInterface $relation, RecordState $owner): array
+	{
+		return $this->buildNormalizedKeyValues(
+			$relation->getName(),
+			$relation->getInnerKeys(),
+			$relation->getOuterKeys(),
+			$owner,
+			'outer',
+			'owner',
+		);
+	}
+
+	/**
+	 * @return array<string, mixed>
+	 */
+	public function buildTargetKeyValues(RelationInterface $relation, RecordState $target): array
+	{
+		return $this->buildNormalizedKeyValues(
+			$relation->getName(),
+			$relation->getOuterKeys(),
+			$relation->getInnerKeys(),
+			$target,
+			'inner',
+			'target',
+		);
+	}
+
+	/**
+	 * @param array<int|string, mixed> $targetFields
+	 * @return array<string, null>
+	 */
+	public function buildNullValues(array $targetFields): array
+	{
+		$values = [];
+		foreach ($targetFields as $targetField) {
+			$values[(string) $targetField] = null;
+		}
+
+		return $values;
+	}
+
+	/**
+	 * @param array<int|string, mixed> $sourceFields
+	 * @param array<int|string, mixed> $targetFields
+	 * @return array<string, mixed>
+	 */
+	private function buildNormalizedKeyValues(
+		string $relationName,
+		array $sourceFields,
+		array $targetFields,
+		RecordState $source,
+		string $keySide,
+		string $sourceSide,
+	): array {
+		$sourceCollection = $source->getCollection()->getName();
+		$values = [];
+		foreach ($sourceFields as $index => $sourceField) {
+			$sourceField = (string) $sourceField;
+			$targetField = $targetFields[$index] ?? null;
+			if (! is_string($targetField) || $targetField === '') {
+				throw new RelationPersistenceException(sprintf(
+					"Relation '%s' is missing an %s key field for %s collection '%s' field '%s'.",
+					$relationName,
+					$keySide,
+					$sourceSide,
+					$sourceCollection,
+					$sourceField,
+				));
+			}
+
+			$ref = $source->getValueRef($sourceField);
+			$values[$targetField] = $ref->isResolved() ? $ref->resolve() : $ref;
+		}
+
+		return $values;
+	}
 }

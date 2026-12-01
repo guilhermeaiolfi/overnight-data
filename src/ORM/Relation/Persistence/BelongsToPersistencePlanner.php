@@ -8,11 +8,11 @@ use ON\Data\Definition\Relation\BelongsToRelation;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Exception\RelationPersistenceException;
 use ON\Data\ORM\Persistence\PersistenceContext;
-use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Relation\RelationStateInterface;
 use ON\Data\ORM\Relation\ToOneRelationState;
+use ON\Data\ORM\SessionContext;
 
-final class BelongsToPersistencePlanner implements RelationPersistencePlannerInterface
+final class BelongsToPersistencePlanner implements RelationEffectDescriberInterface
 {
 	private TrackedRecordResolver $records;
 	private ForeignKeyWriter $keys;
@@ -25,6 +25,14 @@ final class BelongsToPersistencePlanner implements RelationPersistencePlannerInt
 
 	public function plan(PersistenceContext $context, RelationInterface $relation, RelationStateInterface $change): void
 	{
+		$this->describeEffects($context->getSession(), $relation, $change)->applyTo($context);
+	}
+
+	public function describeEffects(
+		SessionContext $context,
+		RelationInterface $relation,
+		RelationStateInterface $change,
+	): RelationPlannedEffects {
 		if (! $change instanceof ToOneRelationState) {
 			throw new RelationPersistenceException(sprintf(
 				"Relation '%s' must be a related reference to use %s.",
@@ -45,10 +53,11 @@ final class BelongsToPersistencePlanner implements RelationPersistencePlannerInt
 		$owner = $reference->getOwner();
 		$target = $reference->getTarget();
 		if ($target !== null) {
-			$targetRecord = $this->records->resolve($context, $relation, $target, 'target');
-			$this->copyTargetKeysIntoOwner($relation, $targetRecord, $owner);
+			$targetRecord = $this->records->resolveInSession($context, $relation, $target, 'target');
 
-			return;
+			return new RelationPlannedEffects(
+				recordWrites: [new PlannedRecordWrite($owner, $this->keys->buildTargetKeyValues($relation, $targetRecord))],
+			);
 		}
 
 		if (! $relation->isNullable()) {
@@ -59,24 +68,8 @@ final class BelongsToPersistencePlanner implements RelationPersistencePlannerInt
 			));
 		}
 
-		$this->keys->nullValues($owner, $relation->getInnerKeys());
-	}
-
-	private function copyTargetKeysIntoOwner(BelongsToRelation $relation, RecordState $target, RecordState $owner): void
-	{
-		$targetCollection = $target->getCollection()->getName();
-		$this->keys->copyValues(
-			$relation->getName(),
-			$relation->getOuterKeys(),
-			$relation->getInnerKeys(),
-			$target,
-			$owner,
-			static fn (string $relationName, string $sourceField, int|string $index): RelationPersistenceException => new RelationPersistenceException(sprintf(
-				"Relation '%s' is missing an inner key field for target collection '%s' field '%s'.",
-				$relationName,
-				$targetCollection,
-				$sourceField,
-			)),
+		return new RelationPlannedEffects(
+			recordWrites: [new PlannedRecordWrite($owner, $this->keys->buildNullValues($relation->getInnerKeys()))],
 		);
 	}
 }

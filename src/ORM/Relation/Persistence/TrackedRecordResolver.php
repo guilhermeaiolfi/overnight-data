@@ -8,11 +8,21 @@ use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Exception\RelationPersistenceException;
 use ON\Data\ORM\Persistence\PersistenceContext;
 use ON\Data\ORM\Record\RecordState;
+use ON\Data\ORM\SessionContext;
 
 final class TrackedRecordResolver
 {
 	public function resolve(
 		PersistenceContext $context,
+		RelationInterface $relation,
+		RecordState $record,
+		string $role,
+	): RecordState {
+		return $this->resolveInSession($context->getSession(), $relation, $record, $role);
+	}
+
+	public function resolveInSession(
+		SessionContext $context,
 		RelationInterface $relation,
 		RecordState $record,
 		string $role,
