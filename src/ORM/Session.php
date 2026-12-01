@@ -6,6 +6,7 @@ namespace ON\Data\ORM;
 
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\HasOneRelation;
+use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Key;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\ORM\Exception\StateException;
@@ -16,6 +17,7 @@ use ON\Data\ORM\Persistence\FlushExecutor;
 use ON\Data\ORM\Persistence\FlushResult;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Record\RecordStateStore;
+use ON\Data\ORM\Relation\RelationEditor;
 use ON\Data\ORM\Relation\RelationMemberIdentity;
 use ON\Data\ORM\Relation\RelationStateStore;
 use ON\Data\ORM\Relation\ToManyRelationState;
@@ -158,6 +160,20 @@ final class Session implements WritableResultHandler
 		}
 
 		return $state->getSchema();
+	}
+
+	public function relation(object $owner, string $relation): RelationEditor
+	{
+		[$ownerRecord, $definition, $relatedSchema] = $this->resolveRelationOwner($owner, $relation);
+
+		return new RelationEditor(
+			$this->context,
+			$this->syncer,
+			$ownerRecord,
+			$relation,
+			$definition,
+			$relatedSchema,
+		);
 	}
 
 	/**
@@ -446,5 +462,47 @@ final class Session implements WritableResultHandler
 			$relation,
 			$related,
 		);
+	}
+
+	/**
+	 * @return array{0: RecordState, 1: RelationInterface, 2: RepresentationSchema}
+	 */
+	private function resolveRelationOwner(object $owner, string $relation): array
+	{
+		if ($owner instanceof RecordState) {
+			if ($this->getRecords()->getByStateHash($owner->getStateHash()) !== $owner) {
+				throw new StateException('Cannot access relation on an unmanaged RecordState.');
+			}
+
+			if (! $owner->getCollection()->hasRelation($relation)) {
+				throw new StateException(sprintf(
+					"Collection '%s' has no relation '%s'.",
+					$owner->getCollection()->getName(),
+					$relation,
+				));
+			}
+
+			$definition = $owner->getCollection()->getRelation($relation);
+			$relatedSchema = RepresentationSchema::forPrimaryKey($definition->getCollection());
+			foreach ($this->getRepresentations() as $state) {
+				if ($state->getRootRecord() === $owner && $state->getSchema()->hasRelation($relation)) {
+					$relatedSchema = $state->getSchema()->getRelation($relation)->getRelatedSchema();
+
+					break;
+				}
+			}
+
+			return [$owner, $definition, $relatedSchema];
+		}
+
+		$ownerState = $this->getRepresentations()->get($owner);
+		if (! $ownerState instanceof RepresentationState) {
+			throw new SyncException('Cannot access relation because the owner representation is not tracked. Identify or sync the owner first.');
+		}
+
+		$ownerRecord = $ownerState->getOwnerRecord($relation);
+		$relationSchema = $this->relationSchemaForDetach($ownerState, $ownerRecord, $relation);
+
+		return [$ownerRecord, $relationSchema->getDefinition(), $relationSchema->getRelatedSchema()];
 	}
 }

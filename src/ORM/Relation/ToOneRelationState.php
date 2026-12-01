@@ -135,4 +135,60 @@ final class ToOneRelationState implements RelationStateInterface
 		}
 		$this->assigned = false;
 	}
+
+	public function seedBaseline(?RecordState $target): void
+	{
+		if ($this->hasChanges() || $this->explicitlyEdited) {
+			throw new StateException(sprintf(
+				"Cannot set baseline on relation '%s' of collection '%s' after edits have already been recorded.",
+				$this->relationName,
+				$this->owner->getCollection()->getName(),
+			));
+		}
+
+		$this->baselineTarget = $target;
+		$this->target = $target;
+		$this->baselineKnown = true;
+		$this->assigned = false;
+	}
+
+	/**
+	 * @internal
+	 * @return array{
+	 *     baselineTarget: RecordState|null,
+	 *     target: RecordState|null,
+	 *     baselineKnown: bool,
+	 *     assigned: bool,
+	 *     explicitlyEdited: bool,
+	 * }
+	 */
+	public function createSnapshot(): array
+	{
+		return [
+			'baselineTarget' => $this->baselineTarget,
+			'target' => $this->target,
+			'baselineKnown' => $this->baselineKnown,
+			'assigned' => $this->assigned,
+			'explicitlyEdited' => $this->explicitlyEdited,
+		];
+	}
+
+	/**
+	 * @internal
+	 * @param array{
+	 *     baselineTarget: RecordState|null,
+	 *     target: RecordState|null,
+	 *     baselineKnown: bool,
+	 *     assigned: bool,
+	 *     explicitlyEdited: bool,
+	 * } $snapshot
+	 */
+	public function restoreSnapshot(array $snapshot): void
+	{
+		$this->baselineTarget = $snapshot['baselineTarget'];
+		$this->target = $snapshot['target'];
+		$this->baselineKnown = $snapshot['baselineKnown'];
+		$this->assigned = $snapshot['assigned'];
+		$this->explicitlyEdited = $snapshot['explicitlyEdited'];
+	}
 }

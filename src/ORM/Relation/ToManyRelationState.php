@@ -327,6 +327,100 @@ final class ToManyRelationState implements RelationStateInterface
 		$this->baselineKnownItems = $this->knownItems;
 	}
 
+	/**
+	 * @return list<RecordState>
+	 */
+	public function getBaselineItems(): array
+	{
+		return array_values($this->baselineKnownItems);
+	}
+
+	/**
+	 * @param list<RecordState> $items
+	 */
+	public function seedBaseline(array $items, bool $full = true): void
+	{
+		if ($this->hasChanges() || $this->explicitlyEdited) {
+			throw new StateException(sprintf(
+				"Cannot set baseline on relation '%s' of collection '%s' after edits have already been recorded.",
+				$this->relationName,
+				$this->owner->getCollection()->getName(),
+			));
+		}
+
+		$this->knownItems = [];
+		$this->unkeyedRecords = [];
+		$this->recordBackedPendingAdds = [];
+
+		foreach ($items as $item) {
+			if (! $item instanceof RecordState) {
+				throw new StateException(sprintf(
+					"To-many relation '%s' baseline can only contain record states.",
+					$this->relationName,
+				));
+			}
+
+			$key = $this->memberKey($item);
+			$this->knownItems[$key] = $item;
+			$this->rememberUnkeyedRecord($item, $key);
+		}
+
+		$this->baselineKnownItems = $this->knownItems;
+		$this->loadState = $full ? self::LOAD_FULL : self::LOAD_PARTIAL;
+	}
+
+	/**
+	 * @internal
+	 * @return array{
+	 *     knownItems: array<string, RecordState>,
+	 *     baselineKnownItems: array<string, RecordState>,
+	 *     added: array<string, RecordState>,
+	 *     removed: array<string, RecordState>,
+	 *     loadState: string,
+	 *     explicitlyEdited: bool,
+	 *     recordBackedPendingAdds: array<string, true>,
+	 *     unkeyedRecords: array<string, RecordState>,
+	 * }
+	 */
+	public function createSnapshot(): array
+	{
+		return [
+			'knownItems' => $this->knownItems,
+			'baselineKnownItems' => $this->baselineKnownItems,
+			'added' => $this->added,
+			'removed' => $this->removed,
+			'loadState' => $this->loadState,
+			'explicitlyEdited' => $this->explicitlyEdited,
+			'recordBackedPendingAdds' => $this->recordBackedPendingAdds,
+			'unkeyedRecords' => $this->unkeyedRecords,
+		];
+	}
+
+	/**
+	 * @internal
+	 * @param array{
+	 *     knownItems: array<string, RecordState>,
+	 *     baselineKnownItems: array<string, RecordState>,
+	 *     added: array<string, RecordState>,
+	 *     removed: array<string, RecordState>,
+	 *     loadState: string,
+	 *     explicitlyEdited: bool,
+	 *     recordBackedPendingAdds: array<string, true>,
+	 *     unkeyedRecords: array<string, RecordState>,
+	 * } $snapshot
+	 */
+	public function restoreSnapshot(array $snapshot): void
+	{
+		$this->knownItems = $snapshot['knownItems'];
+		$this->baselineKnownItems = $snapshot['baselineKnownItems'];
+		$this->added = $snapshot['added'];
+		$this->removed = $snapshot['removed'];
+		$this->loadState = $snapshot['loadState'];
+		$this->explicitlyEdited = $snapshot['explicitlyEdited'];
+		$this->recordBackedPendingAdds = $snapshot['recordBackedPendingAdds'];
+		$this->unkeyedRecords = $snapshot['unkeyedRecords'];
+	}
+
 	public function countKnown(): int
 	{
 		return count($this->knownItems);
