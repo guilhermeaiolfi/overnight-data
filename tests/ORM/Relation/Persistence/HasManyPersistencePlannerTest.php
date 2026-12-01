@@ -16,14 +16,11 @@ use ON\Data\ORM\Record\RecordStateStore;
 use ON\Data\ORM\Record\ValueRef;
 use ON\Data\ORM\Relation\Persistence\HasManyPersistencePlanner;
 use ON\Data\ORM\Relation\ToManyRelationState;
-use ON\Data\ORM\Representation\State\RepresentationState;
 use ON\Data\ORM\Representation\State\RepresentationStateStore;
 use ON\Data\Schema\RepresentationFieldSchema;
 use ON\Data\Schema\RepresentationSchema;
 use PHPUnit\Framework\TestCase;
-use stdClass;
 use Tests\ON\Data\ORM\Support\OrmFixture;
-use Tests\ON\Data\ORM\Support\RepresentationStateObjectRegistry;
 
 final class HasManyPersistencePlannerTest extends TestCase
 {
@@ -98,36 +95,18 @@ final class HasManyPersistencePlannerTest extends TestCase
 		self::assertSame([], $child->getDirtyValues());
 	}
 
-	public function testMissingTrackedChildRepresentationThrows(): void
+	public function testUnmanagedAddedChildRecordThrows(): void
 	{
 		[$relation, $users, $posts] = $this->singleKeyModel();
 		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
 		$child = RecordState::clean($posts->getKey(5), ['id' => 5]);
 		$collection = new ToManyRelationState($owner, 'posts', $this->schemaFor($child));
-		$collection->add(new stdClass());
+		$collection->add($child);
 
 		$this->expectException(RelationPersistenceException::class);
-		$this->expectExceptionMessage("Relation 'posts' child item is not tracked");
+		$this->expectExceptionMessage("Relation 'posts' child RecordState is not managed by the session.");
 
-		$this->plan($relation, $collection, $this->records($owner, $child), new RepresentationStateStore());
-	}
-
-	public function testTrackedChildRepresentationThatCannotResolveToRecordStateThrows(): void
-	{
-		[$relation, $users, $posts] = $this->singleKeyModel();
-		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
-		$child = RecordState::clean($posts->getKey(5), ['id' => 5]);
-		$item = new stdClass();
-		$collection = new ToManyRelationState($owner, 'posts', $this->schemaFor($child));
-		$collection->add($item);
-		$schema = new RepresentationSchema($posts);
-		$schema->addField(new RepresentationFieldSchema('id', $posts, 'id'));
-		$tracked = RepresentationStateObjectRegistry::remember($item, RepresentationState::fromRecords(new RepresentationSchema($schema->getCollection()), []));
-
-		$this->expectException(RelationPersistenceException::class);
-		$this->expectExceptionMessage('cannot be resolved to a record state');
-
-		$this->plan($relation, $collection, $this->records($owner, $child), $this->representations($tracked));
+		$this->plan($relation, $collection, $this->records($owner), new RepresentationStateStore());
 	}
 
 	public function testMissingOwnerKeyValueWritesValueRef(): void
@@ -208,19 +187,18 @@ final class HasManyPersistencePlannerTest extends TestCase
 		self::assertSame(10, $child->getValue('user_id'));
 	}
 
-	public function testRemovedChildThatIsNotTrackedThrows(): void
+	public function testRemovedChildThatIsUnmanagedThrows(): void
 	{
 		[$relation, $users, $posts] = $this->singleKeyModel(nullable: true);
 		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
 		$child = RecordState::clean($posts->getKey(5), ['id' => 5]);
-		$item = new stdClass();
-		$collection = ToManyRelationState::full($owner, 'posts', $this->schemaFor($child), [$item]);
-		$collection->remove($item);
+		$collection = ToManyRelationState::full($owner, 'posts', $this->schemaFor($child), [$child]);
+		$collection->remove($child);
 
 		$this->expectException(RelationPersistenceException::class);
-		$this->expectExceptionMessage('child item is not tracked');
+		$this->expectExceptionMessage("Relation 'posts' child RecordState is not managed by the session.");
 
-		$this->plan($relation, $collection, $this->records($owner, $child), new RepresentationStateStore());
+		$this->plan($relation, $collection, $this->records($owner), new RepresentationStateStore());
 	}
 
 	public function testPassingNonHasManyRelationThrows(): void
@@ -247,11 +225,10 @@ final class HasManyPersistencePlannerTest extends TestCase
 		[$relation, $users, $posts] = $this->singleKeyModel();
 		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
 		$child = RecordState::clean($posts->getKey(5), ['id' => 5]);
-		$item = new stdClass();
 		$collection = new ToManyRelationState($owner, 'posts', $this->schemaFor($child));
-		$collection->add($item);
+		$collection->add($child);
 
-		$this->plan($relation, $collection, $this->records($owner, $child), $this->representations($this->tracked($item, $child)));
+		$this->plan($relation, $collection, $this->records($owner, $child), new RepresentationStateStore());
 
 		self::assertTrue($collection->hasChanges());
 	}
@@ -281,29 +258,23 @@ final class HasManyPersistencePlannerTest extends TestCase
 
 	private function planSingleAdd(HasManyRelation $relation, RecordState $owner, RecordState $child): CommandBuffer
 	{
-		$item = new stdClass();
 		$collection = new ToManyRelationState($owner, $relation->getName(), $this->schemaFor($child));
-		$collection->add($item);
+		$collection->add($child);
 
-		return $this->plan($relation, $collection, $this->records($owner, $child), $this->representations(
-			$this->tracked($item, $child),
-		));
+		return $this->plan($relation, $collection, $this->records($owner, $child), new RepresentationStateStore());
 	}
 
 	private function planSingleRemove(HasManyRelation $relation, RecordState $owner, RecordState $child): void
 	{
-		$item = new stdClass();
 		$collection = ToManyRelationState::full(
 			$owner,
 			$relation->getName(),
 			$this->schemaFor($child),
-			[$item],
+			[$child],
 		);
-		$collection->remove($item);
+		$collection->remove($child);
 
-		$this->plan($relation, $collection, $this->records($owner, $child), $this->representations(
-			$this->tracked($item, $child),
-		));
+		$this->plan($relation, $collection, $this->records($owner, $child), new RepresentationStateStore());
 	}
 
 	private function plan(
@@ -320,14 +291,6 @@ final class HasManyPersistencePlannerTest extends TestCase
 		);
 
 		return $commands;
-	}
-
-	private function tracked(object $representation, RecordState $record): RepresentationState
-	{
-		return RepresentationStateObjectRegistry::remember(
-			$representation,
-			RepresentationState::fromRecords($this->schemaFor($record), ['' => $record])
-		);
 	}
 
 	private function schemaFor(RecordState $record): RepresentationSchema

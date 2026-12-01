@@ -13,7 +13,6 @@ use ON\Data\ORM\Representation\Sync\SyncResult;
 use ON\Data\Schema\RepresentationFieldSchema;
 use ON\Data\Schema\RepresentationSchema;
 use PHPUnit\Framework\TestCase;
-use stdClass;
 
 final class SyncResultTest extends TestCase
 {
@@ -33,8 +32,9 @@ final class SyncResultTest extends TestCase
 	public function testHasChangesIsTrueWhenRelationChangeHasChanges(): void
 	{
 		$record = RecordState::new((new Registry())->collection('users')->field('id', 'int')->end());
+		$target = RecordState::new($record->getCollection());
 		$reference = new ToOneRelationState($record, 'profile', new RepresentationSchema($record->getCollection()));
-		$reference->set(new stdClass());
+		$reference->set($target);
 
 		self::assertTrue((new SyncResult([], [$reference]))->hasChanges());
 	}

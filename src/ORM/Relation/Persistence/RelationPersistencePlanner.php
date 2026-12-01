@@ -52,7 +52,7 @@ final class RelationPersistencePlanner
 			$planner->plan($context, $relation, $change);
 		}
 
-		return new RelationPersistenceResult($changed, $commands->getAll());
+		return new RelationPersistenceResult($changed, $commands->getAll(), $context->getRecordDependencies());
 	}
 
 	private function resolveRelation(RelationStateInterface $change): RelationInterface

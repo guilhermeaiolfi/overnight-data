@@ -9,7 +9,6 @@ use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Relation\ToManyRelationState;
 use ON\Data\Schema\RepresentationSchema;
 use PHPUnit\Framework\TestCase;
-use stdClass;
 
 final class RelationMemberIdentityTest extends TestCase
 {
@@ -30,11 +29,11 @@ final class RelationMemberIdentityTest extends TestCase
 		self::assertFalse($relation->hasChanges());
 	}
 
-	public function testDistinctDtoInstancesRemainSeparateMembers(): void
+	public function testDistinctUnkeyedRecordsRemainSeparateMembers(): void
 	{
 		$posts = (new Registry())->collection('posts')->primaryKey('id')->field('id', 'int')->end();
-		$first = new stdClass();
-		$second = new stdClass();
+		$first = RecordState::new($posts);
+		$second = RecordState::new($posts);
 		$relation = new ToManyRelationState(RecordState::new($posts), 'children', RepresentationSchema::forPrimaryKey($posts));
 		$relation->add($first);
 		$relation->add($second);

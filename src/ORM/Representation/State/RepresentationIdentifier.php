@@ -37,10 +37,12 @@ final class RepresentationIdentifier
 		CleanRepresentationBinder $binder,
 		array &$visited,
 		RepresentationReader $operation,
-	): void {
+	): RepresentationState {
 		$id = spl_object_id($representation);
 		if (isset($visited[$id])) {
-			return;
+			return $binder->getRepresentation($representation) ?? throw new StateException(
+				'Tracked representation state was lost during graph identification.'
+			);
 		}
 		$visited[$id] = true;
 		$reader = $operation->withObject($representation);
@@ -56,10 +58,32 @@ final class RepresentationIdentifier
 		}
 
 		foreach ($state->getSchema()->getRelations() as $relation) {
-			foreach ($reader->readRelatedObjects($relation, $this->relationError(...)) as $child) {
-				$this->attachObject($child, $relation->getRelatedSchema(), null, $binder, $visited, $operation);
+			if ($relation->isMany()) {
+				$result = $reader->readItems($relation, $this->relationError(...));
+				if ($result->isMissing() && $relation->shouldSkipWhenMissing()) {
+					continue;
+				}
+				$records = [];
+				foreach ($result->getValue() as $child) {
+					$records[] = $this->attachObject($child, $relation->getRelatedSchema(), null, $binder, $visited, $operation)->requireRootRecord();
+				}
+				$state->acceptSyncedValues([$relation->getPath() => $records]);
+
+				continue;
 			}
+
+			$result = $reader->readTarget($relation, $this->relationError(...));
+			if ($result->isMissing() && $relation->shouldSkipWhenMissing()) {
+				continue;
+			}
+			$target = $result->getValue();
+			$targetRecord = $target === null
+				? null
+				: $this->attachObject($target, $relation->getRelatedSchema(), null, $binder, $visited, $operation)->requireRootRecord();
+			$state->acceptSyncedValues([$relation->getPath() => $targetRecord]);
 		}
+
+		return $state;
 	}
 
 	private function relationError(string $message): StateException

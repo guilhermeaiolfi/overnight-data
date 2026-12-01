@@ -9,22 +9,18 @@ use ON\Data\ORM\Record\RecordState;
 /** Identity used for relation membership and pending changes. */
 final class RelationMemberIdentity
 {
-	public static function key(object $item): string
+	public static function key(RecordState $record): string
 	{
-		if ($item instanceof RecordState) {
-			$key = $item->getKey();
+		$key = $record->getKey();
 
-			return $key === null
-				? 'r:' . spl_object_id($item)
-				: 'k:' . $item->getCollection()->getName() . ':' . $key->getHash();
-		}
-
-		return 'o:' . spl_object_id($item);
+		return $key === null
+			? 'r:' . spl_object_id($record)
+			: 'k:' . $record->getCollection()->getName() . ':' . $key->getHash();
 	}
 
-	public static function same(?object $left, ?object $right): bool
+	public static function same(?RecordState $left, ?RecordState $right): bool
 	{
 		return $left === $right
-			|| ($left instanceof RecordState && $right instanceof RecordState && self::key($left) === self::key($right));
+			|| ($left !== null && $right !== null && self::key($left) === self::key($right));
 	}
 }

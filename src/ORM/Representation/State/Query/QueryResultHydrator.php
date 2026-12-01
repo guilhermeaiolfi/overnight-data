@@ -119,15 +119,17 @@ final readonly class QueryResultHydrator implements WritableResultHandler
 
 			if ($relation->isMany()) {
 				$items = $reader->readItems($relation, $this->relationError(...))->getValue();
+				$itemRecords = [];
 				foreach ($items as $index => $item) {
 					$childRow = is_array($rawChildren) ? ($rawChildren[$index] ?? null) : null;
-					$this->hydrateObject($item, $childSchema, $this->childRow($childRow), $operation, $binder, $visited);
+					$itemRecords[] = $this->hydrateObject($item, $childSchema, $this->childRow($childRow), $operation, $binder, $visited)->requireRootRecord();
 				}
+				$state->acceptSyncedValues([$relation->getPath() => $itemRecords]);
 				if (! $binder->hasRelation($owner, $name)) {
 					$binder->stageRelation(match ($relation->getLoadKnowledge()) {
-						RelationLoadKnowledge::Full => ToManyRelationState::full($owner, $name, $childSchema, $items),
-						RelationLoadKnowledge::Partial => ToManyRelationState::partial($owner, $name, $childSchema, $items),
-						RelationLoadKnowledge::Unknown => new ToManyRelationState($owner, $name, $childSchema, $items),
+						RelationLoadKnowledge::Full => ToManyRelationState::full($owner, $name, $childSchema, $itemRecords),
+						RelationLoadKnowledge::Partial => ToManyRelationState::partial($owner, $name, $childSchema, $itemRecords),
+						RelationLoadKnowledge::Unknown => new ToManyRelationState($owner, $name, $childSchema, $itemRecords),
 					});
 				}
 
@@ -135,11 +137,12 @@ final readonly class QueryResultHydrator implements WritableResultHandler
 			}
 
 			$target = $reader->readTarget($relation, $this->relationError(...))->getValue();
-			if ($target !== null) {
-				$this->hydrateObject($target, $childSchema, $this->childRow($rawChildren), $operation, $binder, $visited);
-			}
+			$targetRecord = $target === null
+				? null
+				: $this->hydrateObject($target, $childSchema, $this->childRow($rawChildren), $operation, $binder, $visited)->requireRootRecord();
+			$state->acceptSyncedValues([$relation->getPath() => $targetRecord]);
 			if (! $binder->hasRelation($owner, $name)) {
-				$binder->stageRelation(new ToOneRelationState($owner, $name, $childSchema, $target));
+				$binder->stageRelation(ToOneRelationState::known($owner, $name, $childSchema, $targetRecord));
 			}
 		}
 

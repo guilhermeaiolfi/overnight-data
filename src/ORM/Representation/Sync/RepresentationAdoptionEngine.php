@@ -305,7 +305,7 @@ final class RepresentationAdoptionEngine
 		);
 
 		if ($state instanceof ToManyRelationState) {
-			$state->add($relatedRecord);
+			$state->addPendingRecord($relatedRecord);
 
 			return;
 		}

@@ -27,6 +27,14 @@ final class RelationRepresentationSynchronizerTest extends TestCase
 {
 	use OrmFixture;
 
+	/** @var array<int, RecordState> */
+	private array $relatedRecords = [];
+
+	protected function setUp(): void
+	{
+		$this->relatedRecords = [];
+	}
+
 	public function testReturnsEmptyListWhenNoRepresentationStatesExist(): void
 	{
 		self::assertSame([], $this->sync(new RepresentationStateStore()));
@@ -80,7 +88,7 @@ final class RelationRepresentationSynchronizerTest extends TestCase
 
 		self::assertCount(1, $touched);
 		self::assertInstanceOf(ToOneRelationState::class, $touched[0]);
-		self::assertSame($target, $touched[0]->getTarget());
+		self::assertSame($this->recordFor($target), $touched[0]->getTarget());
 		self::assertTrue($touched[0]->hasChanges());
 		self::assertSame($touched[0], $oneStates->get($owner, 'profile'));
 	}
@@ -157,7 +165,7 @@ final class RelationRepresentationSynchronizerTest extends TestCase
 		);
 
 		self::assertSame([$existing], $touched);
-		self::assertSame($target, $existing->getTarget());
+		self::assertSame($this->recordFor($target), $existing->getTarget());
 		self::assertSame($existing, $oneStates->get($owner, 'profile'));
 	}
 
@@ -237,20 +245,22 @@ final class RelationRepresentationSynchronizerTest extends TestCase
 	public function testUnloadedManyRelationTreatsCurrentObjectsAsAdded(): void
 	{
 		$item = new stdClass();
+		$record = $this->recordFor($item);
 		$touched = $this->syncOne(RecordState::new($this->users()), [$item], false);
 
-		self::assertSame([$item], $touched[0]->getAdded());
-		self::assertSame([$item], $touched[0]->getItems());
+		self::assertSame([$record], $touched[0]->getAdded());
+		self::assertSame([$record], $touched[0]->getItems());
 		self::assertTrue($touched[0]->isPartiallyLoaded());
 	}
 
 	public function testPartiallyLoadedManyRelationTreatsCurrentObjectsAsAdded(): void
 	{
 		$item = new stdClass();
+		$record = $this->recordFor($item);
 		$touched = $this->syncOne(RecordState::new($this->users()), [$item], false);
 
-		self::assertSame([$item], $touched[0]->getAdded());
-		self::assertSame([$item], $touched[0]->getItems());
+		self::assertSame([$record], $touched[0]->getAdded());
+		self::assertSame([$record], $touched[0]->getItems());
 		self::assertTrue($touched[0]->isPartiallyLoaded());
 	}
 
@@ -258,8 +268,10 @@ final class RelationRepresentationSynchronizerTest extends TestCase
 	{
 		$known = new stdClass();
 		$added = new stdClass();
+		$knownRecord = $this->recordFor($known);
+		$addedRecord = $this->recordFor($added);
 		$owner = RecordState::new($this->users());
-		$collection = ToManyRelationState::full($owner, 'posts', $this->postSchema(), [$known]);
+		$collection = ToManyRelationState::full($owner, 'posts', $this->postSchema(), [$knownRecord]);
 		$manyStates = $this->manyStates($collection);
 
 		$this->sync(
@@ -267,17 +279,19 @@ final class RelationRepresentationSynchronizerTest extends TestCase
 			$manyStates
 		);
 
-		self::assertSame([$added], $collection->getAdded());
+		self::assertSame([$addedRecord], $collection->getAdded());
 		self::assertSame([], $collection->getRemoved());
-		self::assertSame([$known, $added], $collection->getItems());
+		self::assertSame([$knownRecord, $addedRecord], $collection->getItems());
 	}
 
 	public function testFullyLoadedManyRelationRemovesKnownBaselineObjectsMissingFromCurrent(): void
 	{
 		$kept = new stdClass();
 		$removed = new stdClass();
+		$keptRecord = $this->recordFor($kept);
+		$removedRecord = $this->recordFor($removed);
 		$owner = RecordState::new($this->users());
-		$collection = ToManyRelationState::full($owner, 'posts', $this->postSchema(), [$kept, $removed]);
+		$collection = ToManyRelationState::full($owner, 'posts', $this->postSchema(), [$keptRecord, $removedRecord]);
 
 		$this->sync(
 			$this->trackedMapWithRelated($this->trackedWithRelation($owner, ['posts' => [$kept]], true), $kept),
@@ -285,14 +299,16 @@ final class RelationRepresentationSynchronizerTest extends TestCase
 		);
 
 		self::assertSame([], $collection->getAdded());
-		self::assertSame([$removed], $collection->getRemoved());
-		self::assertSame([$kept], $collection->getItems());
+		self::assertSame([$removedRecord], $collection->getRemoved());
+		self::assertSame([$keptRecord], $collection->getItems());
 	}
 
 	public function testSchemaFullLoadKnowledgeMarksCollectionAndTreatsUnloadedItemsAsAdds(): void
 	{
 		$kept = new stdClass();
 		$removed = new stdClass();
+		$keptRecord = $this->recordFor($kept);
+		$removedRecord = $this->recordFor($removed);
 		$owner = RecordState::new($this->users());
 
 		$touched = $this->sync(
@@ -303,7 +319,7 @@ final class RelationRepresentationSynchronizerTest extends TestCase
 			),
 		);
 		self::assertTrue($touched[0]->isFullyLoaded());
-		self::assertEqualsCanonicalizing([$kept, $removed], $touched[0]->getAdded());
+		self::assertEqualsCanonicalizing([$keptRecord, $removedRecord], $touched[0]->getAdded());
 		self::assertSame([], $touched[0]->getRemoved());
 
 		$this->sync(
@@ -314,15 +330,17 @@ final class RelationRepresentationSynchronizerTest extends TestCase
 			$this->manyStates($touched[0]),
 		);
 
-		self::assertSame([$kept], $touched[0]->getAdded());
+		self::assertSame([$keptRecord], $touched[0]->getAdded());
 		self::assertSame([], $touched[0]->getRemoved());
-		self::assertSame([$kept], $touched[0]->getItems());
+		self::assertSame([$keptRecord], $touched[0]->getItems());
 	}
 
 	public function testSchemaPartialLoadKnowledgeDoesNotRemoveAbsentItems(): void
 	{
 		$kept = new stdClass();
 		$removed = new stdClass();
+		$keptRecord = $this->recordFor($kept);
+		$removedRecord = $this->recordFor($removed);
 		$owner = RecordState::new($this->users());
 		$schema = new RepresentationSchema($this->users());
 		$schema->addRelation(new RepresentationRelationSchema(
@@ -341,7 +359,7 @@ final class RelationRepresentationSynchronizerTest extends TestCase
 			),
 		);
 		self::assertTrue($touched[0]->isPartiallyLoaded());
-		self::assertEqualsCanonicalizing([$kept, $removed], $touched[0]->getAdded());
+		self::assertEqualsCanonicalizing([$keptRecord, $removedRecord], $touched[0]->getAdded());
 
 		$this->sync(
 			$this->trackedMapWithRelated(
@@ -353,14 +371,15 @@ final class RelationRepresentationSynchronizerTest extends TestCase
 
 		self::assertTrue($touched[0]->isPartiallyLoaded());
 		self::assertSame([], $touched[0]->getRemoved());
-		self::assertEqualsCanonicalizing([$kept, $removed], $touched[0]->getItems());
+		self::assertEqualsCanonicalizing([$keptRecord, $removedRecord], $touched[0]->getItems());
 	}
 
 	public function testFullyLoadedManyRelationKeepsUnchangedKnownObjectsUnchanged(): void
 	{
 		$known = new stdClass();
+		$knownRecord = $this->recordFor($known);
 		$owner = RecordState::new($this->users());
-		$collection = ToManyRelationState::full($owner, 'posts', $this->postSchema(), [$known]);
+		$collection = ToManyRelationState::full($owner, 'posts', $this->postSchema(), [$knownRecord]);
 
 		$this->sync(
 			$this->trackedMapWithRelated($this->trackedWithRelation($owner, ['posts' => [$known]], true), $known),
@@ -369,7 +388,7 @@ final class RelationRepresentationSynchronizerTest extends TestCase
 
 		self::assertSame([], $collection->getAdded());
 		self::assertSame([], $collection->getRemoved());
-		self::assertSame([$known], $collection->getItems());
+		self::assertSame([$knownRecord], $collection->getItems());
 	}
 
 	public function testExistingToManyRelationStateInMapIsReused(): void
@@ -425,6 +444,7 @@ final class RelationRepresentationSynchronizerTest extends TestCase
 	public function testTouchedCollectionsAreReturnedOnceEvenIfReachedTwice(): void
 	{
 		$item = new stdClass();
+		$record = $this->recordFor($item);
 		$owner = RecordState::new($this->users());
 
 		$touched = $this->sync(
@@ -437,7 +457,84 @@ final class RelationRepresentationSynchronizerTest extends TestCase
 		);
 
 		self::assertCount(1, $touched);
-		self::assertSame([$item], $touched[0]->getAdded());
+		self::assertSame([$record], $touched[0]->getAdded());
+	}
+
+	public function testExplicitlyEditedManyRelationIgnoresStaleUnmodifiedDto(): void
+	{
+		$kept = new stdClass();
+		$removed = new stdClass();
+		$keptRecord = $this->recordFor($kept);
+		$removedRecord = $this->recordFor($removed);
+		$owner = RecordState::clean($this->users()->getKey(1), ['id' => 1, 'name' => 'Ada']);
+		$dto = $this->representation(['posts' => [$kept, $removed]]);
+		$schema = new RepresentationSchema($this->users());
+		$schema->addRelation($this->relationSchema($owner, RelationCardinality::MANY, true));
+		$relations = new RelationStateStore();
+		$map = $this->trackedMapWithRelated($this->tracked($dto, $schema, [$owner]), $kept, $removed);
+
+		$this->sync($map, $relations);
+		$collection = $relations->get($owner, 'posts');
+		self::assertInstanceOf(ToManyRelationState::class, $collection);
+		$collection->clearChanges();
+		$collection->remove($removedRecord);
+		$collection->markExplicitlyEdited();
+
+		$this->sync($map, $relations);
+
+		self::assertSame([$keptRecord], $collection->getItems());
+		self::assertSame([$removedRecord], $collection->getRemoved());
+	}
+
+	public function testExplicitlyEditedManyRelationAcceptsDtoMatchingAuthoritativeState(): void
+	{
+		$kept = new stdClass();
+		$removed = new stdClass();
+		$keptRecord = $this->recordFor($kept);
+		$removedRecord = $this->recordFor($removed);
+		$owner = RecordState::clean($this->users()->getKey(1), ['id' => 1, 'name' => 'Ada']);
+		$dto = $this->representation(['posts' => [$kept, $removed]]);
+		$schema = new RepresentationSchema($this->users());
+		$schema->addRelation($this->relationSchema($owner, RelationCardinality::MANY, true));
+		$relations = new RelationStateStore();
+		$map = $this->trackedMapWithRelated($this->tracked($dto, $schema, [$owner]), $kept, $removed);
+
+		$this->sync($map, $relations);
+		$collection = $relations->get($owner, 'posts');
+		self::assertInstanceOf(ToManyRelationState::class, $collection);
+		$collection->clearChanges();
+		$collection->remove($removedRecord);
+		$collection->markExplicitlyEdited();
+		$dto->posts = [$kept];
+
+		$this->sync($map, $relations);
+
+		self::assertSame([$keptRecord], $collection->getItems());
+		self::assertSame([$removedRecord], $collection->getRemoved());
+	}
+
+	public function testExplicitlyEditedManyAndOneRelationsRejectConflictingDtoMutation(): void
+	{
+		$kept = new stdClass();
+		$extra = new stdClass();
+		$owner = RecordState::clean($this->users()->getKey(1), ['id' => 1, 'name' => 'Ada']);
+		$dto = $this->representation(['posts' => [$kept]]);
+		$schema = new RepresentationSchema($this->users());
+		$schema->addRelation($this->relationSchema($owner, RelationCardinality::MANY, true));
+		$relations = new RelationStateStore();
+		$map = $this->trackedMapWithRelated($this->tracked($dto, $schema, [$owner]), $kept, $extra);
+
+		$this->sync($map, $relations);
+		$collection = $relations->get($owner, 'posts');
+		self::assertInstanceOf(ToManyRelationState::class, $collection);
+		$collection->remove($this->recordFor($kept));
+		$collection->markExplicitlyEdited();
+		$dto->posts = [$extra];
+
+		$this->expectException(SyncException::class);
+		$this->expectExceptionMessage('modified after an explicit relation edit');
+
+		$this->sync($map, $relations);
 	}
 
 	public function testManyRelationWithUntrackedItemThrowsSyncException(): void
@@ -579,11 +676,17 @@ final class RelationRepresentationSynchronizerTest extends TestCase
 			}
 
 			if (! $map->has($entry)) {
-				$map->add($entry, $this->tracked($entry, new RepresentationSchema($this->posts())));
+				$record = $this->recordFor($entry);
+				$map->add($entry, $this->tracked($entry, $this->postSchemaFor($record), [$record]));
 			}
 		}
 
 		return $map;
+	}
+
+	private function recordFor(object $dto): RecordState
+	{
+		return $this->relatedRecords[spl_object_id($dto)] ??= RecordState::new($this->posts());
 	}
 
 	private function manyStates(ToManyRelationState ...$collections): RelationStateStore

@@ -21,14 +21,11 @@ use ON\Data\ORM\Record\RecordStateStore;
 use ON\Data\ORM\Record\ValueRef;
 use ON\Data\ORM\Relation\Persistence\ManyToManyPersistencePlanner;
 use ON\Data\ORM\Relation\ToManyRelationState;
-use ON\Data\ORM\Representation\State\RepresentationState;
 use ON\Data\ORM\Representation\State\RepresentationStateStore;
 use ON\Data\Schema\RepresentationFieldSchema;
 use ON\Data\Schema\RepresentationSchema;
 use PHPUnit\Framework\TestCase;
-use stdClass;
 use Tests\ON\Data\ORM\Support\OrmFixture;
-use Tests\ON\Data\ORM\Support\RepresentationStateObjectRegistry;
 
 final class ManyToManyPersistencePlannerTest extends TestCase
 {
@@ -39,13 +36,10 @@ final class ManyToManyPersistencePlannerTest extends TestCase
 		[$relation, $users, $tags, $through] = $this->singleKeyModel();
 		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
 		$target = RecordState::clean($tags->getKey(3), ['id' => 3]);
-		$item = new stdClass();
 		$collection = new ToManyRelationState($owner, 'tags', $this->schemaFor($target));
-		$collection->add($item);
+		$collection->add($target);
 
-		$commands = $this->plan($relation, $collection, $this->records($owner, $target), $this->representations(
-			$this->tracked($item, $target),
-		));
+		$commands = $this->plan($relation, $collection, $this->records($owner, $target), new RepresentationStateStore());
 
 		self::assertCount(1, $commands);
 		$command = $this->insertCommand($commands[0]);
@@ -58,13 +52,10 @@ final class ManyToManyPersistencePlannerTest extends TestCase
 		[$relation, $users, $tags, $through] = $this->singleKeyModel();
 		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
 		$target = RecordState::clean($tags->getKey(3), ['id' => 3]);
-		$item = new stdClass();
-		$collection = ToManyRelationState::full($owner, 'tags', $this->schemaFor($target), [$item]);
-		$collection->remove($item);
+		$collection = ToManyRelationState::full($owner, 'tags', $this->schemaFor($target), [$target]);
+		$collection->remove($target);
 
-		$commands = $this->plan($relation, $collection, $this->records($owner, $target), $this->representations(
-			$this->tracked($item, $target),
-		));
+		$commands = $this->plan($relation, $collection, $this->records($owner, $target), new RepresentationStateStore());
 
 		self::assertCount(1, $commands);
 		$command = $this->deleteCommand($commands[0]);
@@ -81,31 +72,22 @@ final class ManyToManyPersistencePlannerTest extends TestCase
 		$addTwo = RecordState::clean($tags->getKey(2), ['id' => 2]);
 		$removeOne = RecordState::clean($tags->getKey(3), ['id' => 3]);
 		$removeTwo = RecordState::clean($tags->getKey(4), ['id' => 4]);
-		$addOneItem = new stdClass();
-		$addTwoItem = new stdClass();
-		$removeOneItem = new stdClass();
-		$removeTwoItem = new stdClass();
 		$collection = ToManyRelationState::full(
 			$owner,
 			'tags',
 			$this->schemaFor($addOne),
-			[$removeOneItem, $removeTwoItem],
+			[$removeOne, $removeTwo],
 		);
-		$collection->add($addOneItem);
-		$collection->add($addTwoItem);
-		$collection->remove($removeOneItem);
-		$collection->remove($removeTwoItem);
+		$collection->add($addOne);
+		$collection->add($addTwo);
+		$collection->remove($removeOne);
+		$collection->remove($removeTwo);
 
 		$commands = $this->plan(
 			$relation,
 			$collection,
 			$this->records($owner, $addOne, $addTwo, $removeOne, $removeTwo),
-			$this->representations(
-				$this->tracked($addOneItem, $addOne),
-				$this->tracked($addTwoItem, $addTwo),
-				$this->tracked($removeOneItem, $removeOne),
-				$this->tracked($removeTwoItem, $removeTwo),
-			),
+			new RepresentationStateStore(),
 		);
 
 		self::assertContainsOnlyInstancesOf(CommandInterface::class, $commands);
@@ -124,13 +106,10 @@ final class ManyToManyPersistencePlannerTest extends TestCase
 		[$relation, $users, $tags] = $this->singleKeyModel();
 		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
 		$target = RecordState::clean($tags->getKey(3), ['id' => 3]);
-		$item = new stdClass();
 		$collection = new ToManyRelationState($owner, 'tags', $this->schemaFor($target));
-		$collection->add($item);
+		$collection->add($target);
 
-		$commands = $this->plan($relation, $collection, $this->records($owner, $target), $this->representations(
-			$this->tracked($item, $target),
-		));
+		$commands = $this->plan($relation, $collection, $this->records($owner, $target), new RepresentationStateStore());
 
 		$command = $this->insertCommand($commands[0]);
 		self::assertSame(['user_id', 'tag_id'], array_keys($command->getValues()));
@@ -180,13 +159,10 @@ final class ManyToManyPersistencePlannerTest extends TestCase
 		[$relation, $accounts, $roles] = $this->customKeyModel();
 		$owner = RecordState::clean($accounts->getKey(10), ['id' => 10]);
 		$target = RecordState::clean($roles->getKey(3), ['id' => 3]);
-		$item = new stdClass();
 		$collection = new ToManyRelationState($owner, 'roles', $this->schemaFor($target));
-		$collection->add($item);
+		$collection->add($target);
 
-		$commands = $this->plan($relation, $collection, $this->records($owner, $target), $this->representations(
-			$this->tracked($item, $target),
-		));
+		$commands = $this->plan($relation, $collection, $this->records($owner, $target), new RepresentationStateStore());
 
 		$command = $this->insertCommand($commands[0]);
 		$this->assertInsertResolvesTo($command, ['account_ref' => 10, 'role_ref' => 3]);
@@ -197,13 +173,10 @@ final class ManyToManyPersistencePlannerTest extends TestCase
 		[$relation, $users, $roles] = $this->compositeKeyModel();
 		$owner = RecordState::clean($users->getKey([5, 10]), ['tenant_id' => 5, 'user_id' => 10]);
 		$target = RecordState::clean($roles->getKey([6, 3]), ['tenant_id' => 6, 'role_id' => 3]);
-		$item = new stdClass();
 		$collection = new ToManyRelationState($owner, 'roles', $this->schemaFor($target));
-		$collection->add($item);
+		$collection->add($target);
 
-		$commands = $this->plan($relation, $collection, $this->records($owner, $target), $this->representations(
-			$this->tracked($item, $target),
-		));
+		$commands = $this->plan($relation, $collection, $this->records($owner, $target), new RepresentationStateStore());
 
 		$command = $this->insertCommand($commands[0]);
 		$this->assertInsertResolvesTo($command, [
@@ -214,36 +187,18 @@ final class ManyToManyPersistencePlannerTest extends TestCase
 		]);
 	}
 
-	public function testMissingRepresentationStateThrows(): void
+	public function testUnmanagedTargetRecordThrows(): void
 	{
 		[$relation, $users, $tags] = $this->singleKeyModel();
 		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
 		$target = RecordState::clean($tags->getKey(3), ['id' => 3]);
 		$collection = new ToManyRelationState($owner, 'tags', $this->schemaFor($target));
-		$collection->add(new stdClass());
+		$collection->add($target);
 
 		$this->expectException(RelationPersistenceException::class);
-		$this->expectExceptionMessage("Relation 'tags' target item is not tracked");
+		$this->expectExceptionMessage("Relation 'tags' target RecordState is not managed by the session.");
 
-		$this->plan($relation, $collection, $this->records($owner, $target), new RepresentationStateStore());
-	}
-
-	public function testRepresentationStateThatCannotResolveToRecordStateThrows(): void
-	{
-		[$relation, $users, $tags] = $this->singleKeyModel();
-		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
-		$target = RecordState::clean($tags->getKey(3), ['id' => 3]);
-		$item = new stdClass();
-		$collection = new ToManyRelationState($owner, 'tags', $this->schemaFor($target));
-		$collection->add($item);
-		$schema = new RepresentationSchema($tags);
-		$schema->addField(new RepresentationFieldSchema('id', $tags, 'id'));
-		$tracked = RepresentationStateObjectRegistry::remember($item, RepresentationState::fromRecords(new RepresentationSchema($schema->getCollection()), []));
-
-		$this->expectException(RelationPersistenceException::class);
-		$this->expectExceptionMessage('cannot be resolved to a record state');
-
-		$this->plan($relation, $collection, $this->records($owner, $target), $this->representations($tracked));
+		$this->plan($relation, $collection, $this->records($owner), new RepresentationStateStore());
 	}
 
 	public function testMissingOwnerKeyValueCreatesUnresolvedValueRef(): void
@@ -314,13 +269,10 @@ final class ManyToManyPersistencePlannerTest extends TestCase
 		[$relation, $users, $tags] = $this->singleKeyModel();
 		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
 		$target = RecordState::clean($tags->getKey(3), ['id' => 3]);
-		$item = new stdClass();
 		$collection = new ToManyRelationState($owner, 'tags', $this->schemaFor($target));
-		$collection->add($item);
+		$collection->add($target);
 
-		$this->plan($relation, $collection, $this->records($owner, $target), $this->representations(
-			$this->tracked($item, $target),
-		));
+		$this->plan($relation, $collection, $this->records($owner, $target), new RepresentationStateStore());
 
 		self::assertTrue($collection->hasChanges());
 	}
@@ -393,13 +345,10 @@ final class ManyToManyPersistencePlannerTest extends TestCase
 
 	private function planSingleAddAndReturnInsert(M2MRelation $relation, RecordState $owner, RecordState $target): InsertCommand
 	{
-		$item = new stdClass();
 		$collection = new ToManyRelationState($owner, $relation->getName(), $this->schemaFor($target));
-		$collection->add($item);
+		$collection->add($target);
 
-		$commands = $this->plan($relation, $collection, $this->records($owner, $target), $this->representations(
-			$this->tracked($item, $target),
-		));
+		$commands = $this->plan($relation, $collection, $this->records($owner, $target), new RepresentationStateStore());
 
 		return $this->insertCommand($commands[0]);
 	}
@@ -421,14 +370,6 @@ final class ManyToManyPersistencePlannerTest extends TestCase
 		);
 
 		return $commands->getAll();
-	}
-
-	private function tracked(object $representation, RecordState $record): RepresentationState
-	{
-		return RepresentationStateObjectRegistry::remember(
-			$representation,
-			RepresentationState::fromRecords($this->schemaFor($record), ['' => $record])
-		);
 	}
 
 	private function schemaFor(RecordState $record): RepresentationSchema

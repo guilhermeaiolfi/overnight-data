@@ -108,6 +108,7 @@ final class FlushExecutor
 					$relationResult->getCommands(),
 					true,
 					$capture,
+					$relationResult->getRecordDependencies(),
 				);
 
 				return new FlushResult(

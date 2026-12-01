@@ -533,6 +533,49 @@ final class FlushSchedulerTest extends TestCase
 		self::assertSame($record, $states->getByKey($users->getKey(10)));
 	}
 
+	public function testRecordOrderingDependenciesRunBeforeRecordBeforeAfterRecord(): void
+	{
+		$users = $this->users();
+		$after = RecordState::new($users, ['name' => 'Second']);
+		$before = RecordState::clean($users->getKey(5), ['id' => 5, 'name' => 'First']);
+		$before->markRemoved();
+		$executor = new RecordingCommandExecutor(results: [new CommandResult(1), new CommandResult(1, ['id' => 10])]);
+
+		(new FlushScheduler($executor))->run(
+			$this->states($after, $before),
+			[],
+			false,
+			null,
+			[$after->getStateHash() => [$before->getStateHash()]],
+		);
+
+		self::assertCount(2, $executor->getCommands());
+		self::assertInstanceOf(DeleteCommand::class, $executor->getCommands()[0]);
+		self::assertInstanceOf(InsertCommand::class, $executor->getCommands()[1]);
+	}
+
+	public function testCyclicRecordOrderingDependencyThrowsInvalidCommandException(): void
+	{
+		$users = $this->users();
+		$first = RecordState::new($users, ['name' => 'First']);
+		$second = RecordState::new($users, ['name' => 'Second']);
+		$executor = new RecordingCommandExecutor();
+
+		$this->expectException(InvalidCommandException::class);
+		$this->expectExceptionMessage('cyclic ordering dependency');
+
+		(new FlushScheduler($executor))->run(
+			$this->states($first, $second),
+			[],
+			false,
+			null,
+			[
+				$first->getStateHash() => [$second->getStateHash()],
+				$second->getStateHash() => [$first->getStateHash()],
+			],
+		);
+	}
+
 	/**
 	 * @return array{0: CollectionInterface, 1: CollectionInterface}
 	 */

@@ -13,6 +13,7 @@ use ON\Data\ORM\Relation\ToManyRelationState;
 use ON\Data\ORM\Relation\ToOneRelationState;
 use ON\Data\ORM\Representation\Sync\RepresentationSyncer;
 use ON\Data\ORM\SessionContext;
+use ON\Data\Schema\RepresentationFieldSchema;
 use ON\Data\Schema\RepresentationRelationSchema;
 use ON\Data\Schema\RepresentationSchema;
 use PHPUnit\Framework\TestCase;
@@ -78,59 +79,62 @@ final class RepresentationSyncerTest extends TestCase
 	public function testSyncAllUpdatesManyRelationPathsIntoToManyRelationState(): void
 	{
 		$owner = RecordState::new($this->users(), ['name' => 'Owner']);
-		$item = new stdClass();
+		$post = RecordState::new($this->posts(), ['title' => 'First']);
+		$item = $this->representation(['title' => 'First']);
 		$manyStates = new RelationStateStore();
 
 		$this->syncer()->sync(
 			$this->context(
 				$this->representations(
 					$this->tracked($this->representation(['name' => 'Owner', 'posts' => [$item]]), $this->ownerSchemaWithPosts($owner), [$owner]),
-					$this->tracked($item, new RepresentationSchema($this->posts()))
+					$this->tracked($item, $this->postSchemaFor($post), [$post])
 				),
-				$this->records($owner),
+				$this->records($owner, $post),
 				$manyStates
 			),
 		);
 
 		$collection = $manyStates->get($owner, 'posts');
 		self::assertInstanceOf(ToManyRelationState::class, $collection);
-		self::assertSame([$item], $collection->getAdded());
+		self::assertSame([$post], $collection->getAdded());
 	}
 
 	public function testSyncAllUpdatesOneRelationPathsIntoToOneRelationState(): void
 	{
 		$owner = RecordState::new($this->users(), ['name' => 'Owner']);
-		$target = new stdClass();
+		$profile = RecordState::new($this->profiles(), ['label' => 'Main']);
+		$target = $this->representation(['label' => 'Main']);
 		$oneStates = new RelationStateStore();
 
 		$this->syncer()->sync(
 			$this->context(
 				$this->representations(
 					$this->tracked($this->representation(['name' => 'Owner', 'profile' => $target]), $this->ownerSchemaWithProfile($owner), [$owner]),
-					$this->tracked($target, new RepresentationSchema($this->profiles()))
+					$this->tracked($target, $this->profileSchemaFor($profile), [$profile])
 				),
-				$this->records($owner),
+				$this->records($owner, $profile),
 				oneStates: $oneStates
 			),
 		);
 
 		$reference = $oneStates->get($owner, 'profile');
 		self::assertInstanceOf(ToOneRelationState::class, $reference);
-		self::assertSame($target, $reference->getTarget());
+		self::assertSame($profile, $reference->getTarget());
 	}
 
 	public function testSyncReturnsSyncResultWithScalarPlansAndTouchedRelationChanges(): void
 	{
 		$owner = RecordState::new($this->users(), ['name' => 'Owner']);
-		$item = new stdClass();
+		$post = RecordState::new($this->posts(), ['title' => 'First']);
+		$item = $this->representation(['title' => 'First']);
 
 		$result = $this->syncer()->sync(
 			$this->context(
 				$this->representations(
 					$this->tracked($this->representation(['name' => 'Changed', 'posts' => [$item]]), $this->ownerSchemaWithPosts($owner), [$owner]),
-					$this->tracked($item, new RepresentationSchema($this->posts()))
+					$this->tracked($item, $this->postSchemaFor($post), [$post])
 				),
-				$this->records($owner)
+				$this->records($owner, $post)
 			),
 		);
 
@@ -142,7 +146,8 @@ final class RepresentationSyncerTest extends TestCase
 	public function testSyncDoesNotPlanRelationPersistenceFlushRecordsExecuteCommandsOrClearRelationChanges(): void
 	{
 		$owner = RecordState::clean($this->usersWithPosts()->getKey(10), ['id' => 10, 'name' => 'Owner']);
-		$item = new stdClass();
+		$post = RecordState::new($this->posts(), ['title' => 'First']);
+		$item = $this->representation(['title' => 'First']);
 		$manyStates = new RelationStateStore();
 		$executor = new RecordingCommandExecutor();
 
@@ -150,9 +155,9 @@ final class RepresentationSyncerTest extends TestCase
 			$this->context(
 				$this->representations(
 					$this->tracked($this->representation(['name' => 'Changed', 'posts' => [$item]]), $this->ownerSchemaWithPosts($owner), [$owner]),
-					$this->tracked($item, new RepresentationSchema($this->posts()))
+					$this->tracked($item, $this->postSchemaFor($post), [$post])
 				),
-				$this->records($owner),
+				$this->records($owner, $post),
 				$manyStates
 			),
 		);
@@ -175,6 +180,14 @@ final class RepresentationSyncerTest extends TestCase
 		self::assertStringNotContainsString('FlushScheduler', $source);
 		self::assertStringNotContainsString('CommandExecutor', $source);
 		self::assertStringNotContainsString('CommandInterface', $source);
+	}
+
+	private function profileSchemaFor(RecordState $record): RepresentationSchema
+	{
+		$schema = new RepresentationSchema($record->getCollection());
+		$schema->addField(new RepresentationFieldSchema('label', $record->getCollection(), 'label'));
+
+		return $schema;
 	}
 
 	private function ownerSchemaWithPosts(RecordState $record): RepresentationSchema

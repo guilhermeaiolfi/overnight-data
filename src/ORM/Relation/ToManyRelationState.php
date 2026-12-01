@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace ON\Data\ORM\Relation;
 
+use ON\Data\Definition\Relation\HasManyRelation;
 use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\Schema\RepresentationSchema;
@@ -18,21 +19,24 @@ final class ToManyRelationState implements RelationStateInterface
 	 * Known in-memory relation members. This may be only a partial view of the
 	 * database relation when the collection is unloaded or partially loaded.
 	 *
-	 * @var array<string, object>
+	 * @var array<string, RecordState>
 	 */
 	private array $knownItems = [];
-	/** @var array<string, object> */
+	/** @var array<string, RecordState> */
 	private array $baselineKnownItems = [];
-	/** @var array<string, object> */
+	/** @var array<string, RecordState> */
 	private array $added = [];
-	/** @var array<string, object> */
+	/** @var array<string, RecordState> */
 	private array $removed = [];
 	private string $loadState = self::LOAD_UNLOADED;
+	private bool $explicitlyEdited = false;
+	/** @var array<string, true> Record-backed adds (e.g. flat create) kept out of DTO diff removal. */
+	private array $recordBackedPendingAdds = [];
 	/** @var array<string, RecordState> Records inserted before their primary keys were assigned. */
 	private array $unkeyedRecords = [];
 
 	/**
-	 * @param list<object> $items
+	 * @param list<RecordState> $items
 	 */
 	public function __construct(
 		private readonly RecordState $owner,
@@ -45,9 +49,9 @@ final class ToManyRelationState implements RelationStateInterface
 		}
 
 		foreach ($items as $item) {
-			if (! is_object($item)) {
+			if (! $item instanceof RecordState) {
 				throw new StateException(sprintf(
-					"To-many relation '%s' can only contain objects.",
+					"To-many relation '%s' can only contain record states.",
 					$relationName
 				));
 			}
@@ -64,7 +68,7 @@ final class ToManyRelationState implements RelationStateInterface
 	}
 
 	/**
-	 * @param list<object> $items
+	 * @param list<RecordState> $items
 	 */
 	public static function full(
 		RecordState $owner,
@@ -79,7 +83,7 @@ final class ToManyRelationState implements RelationStateInterface
 	}
 
 	/**
-	 * @param list<object> $items
+	 * @param list<RecordState> $items
 	 */
 	public static function partial(
 		RecordState $owner,
@@ -137,7 +141,17 @@ final class ToManyRelationState implements RelationStateInterface
 		$this->loadState = self::LOAD_FULL;
 	}
 
-	public function add(object $item): void
+	public function isExplicitlyEdited(): bool
+	{
+		return $this->explicitlyEdited;
+	}
+
+	public function markExplicitlyEdited(): void
+	{
+		$this->explicitlyEdited = true;
+	}
+
+	public function add(RecordState $item): void
 	{
 		$id = $this->memberKey($item);
 
@@ -158,35 +172,66 @@ final class ToManyRelationState implements RelationStateInterface
 		}
 	}
 
-	public function remove(object $item): void
+	public function addPendingRecord(RecordState $item): void
+	{
+		$id = $this->memberKey($item);
+		$this->add($item);
+		if (array_key_exists($id, $this->added)) {
+			$this->recordBackedPendingAdds[$id] = true;
+		}
+	}
+
+	public function remove(RecordState $item): void
 	{
 		$id = $this->memberKey($item);
 		$isKnown = array_key_exists($id, $this->knownItems);
 
 		if ($isKnown) {
-			unset($this->knownItems[$id]);
+			unset($this->knownItems[$id], $this->recordBackedPendingAdds[$id]);
 		}
 
 		if (array_key_exists($id, $this->added)) {
-			unset($this->added[$id], $this->unkeyedRecords[$id]);
+			unset($this->added[$id], $this->unkeyedRecords[$id], $this->recordBackedPendingAdds[$id]);
 
 			return;
+		}
+
+		if (array_key_exists($id, $this->removed)) {
+			return;
+		}
+
+		if (! $isKnown && $this->requiresKnownMembershipForRemove()) {
+			throw new StateException(sprintf(
+				"Cannot remove unknown member from has-many relation '%s' on collection '%s'; membership on this owner must be loaded or verified first.",
+				$this->relationName,
+				$this->owner->getCollection()->getName(),
+			));
 		}
 
 		$this->removed[$id] = $item;
 		$this->rememberUnkeyedRecord($item, $id);
 	}
 
-	public function contains(object $item): bool
+	public function contains(RecordState $item): bool
 	{
 		return array_key_exists($this->memberKey($item), $this->knownItems);
 	}
 
+	private function requiresKnownMembershipForRemove(): bool
+	{
+		$collection = $this->owner->getCollection();
+		if (! $collection->hasRelation($this->relationName)) {
+			return false;
+		}
+
+		return $collection->getRelation($this->relationName) instanceof HasManyRelation;
+	}
+
 	/** A generated key can become available while its record is already in this relation. */
-	private function memberKey(object $item): string
+	private function memberKey(RecordState $item): string
 	{
 		$key = RelationMemberIdentity::key($item);
-		if ($item instanceof RecordState && $item->hasKey()) {
+		if ($item->hasKey()) {
 			foreach ($this->unkeyedRecords as $storedKey => $member) {
 				if (RelationMemberIdentity::same($member, $item)) {
 					return $storedKey;
@@ -197,20 +242,20 @@ final class ToManyRelationState implements RelationStateInterface
 		return $key;
 	}
 
-	private function rememberUnkeyedRecord(object $item, string $key): void
+	private function rememberUnkeyedRecord(RecordState $item, string $key): void
 	{
-		if ($item instanceof RecordState && ! $item->hasKey()) {
+		if (! $item->hasKey()) {
 			$this->unkeyedRecords[$key] = $item;
 		}
 	}
 
 	/**
-	 * Project a DTO item list into this relation state.
+	 * Project a tracked record list into this relation state.
 	 *
 	 * Partial/unloaded: add only. Fully loaded: add missing and remove absent
 	 * representation-backed targets (record-backed pending adds are kept).
 	 *
-	 * @param list<object> $items
+	 * @param list<RecordState> $items
 	 */
 	public function syncFromItems(array $items): void
 	{
@@ -229,15 +274,15 @@ final class ToManyRelationState implements RelationStateInterface
 		}
 
 		foreach ($this->knownItems as $id => $known) {
-			// Record-backed pending adds are not represented in the DTO list.
-			if (! $known instanceof RecordState && ! isset($currentIds[$id])) {
+			// Record-backed pending adds (e.g. flat create) are not represented in the DTO list.
+			if (! isset($this->recordBackedPendingAdds[$id]) && ! isset($currentIds[$id])) {
 				$this->remove($known);
 			}
 		}
 	}
 
 	/**
-	 * @return list<object>
+	 * @return list<RecordState>
 	 */
 	public function getItems(): array
 	{
@@ -245,7 +290,7 @@ final class ToManyRelationState implements RelationStateInterface
 	}
 
 	/**
-	 * @return list<object>
+	 * @return list<RecordState>
 	 */
 	public function getAdded(): array
 	{
@@ -253,7 +298,7 @@ final class ToManyRelationState implements RelationStateInterface
 	}
 
 	/**
-	 * @return list<object>
+	 * @return list<RecordState>
 	 */
 	public function getRemoved(): array
 	{
@@ -269,6 +314,7 @@ final class ToManyRelationState implements RelationStateInterface
 	{
 		$this->added = [];
 		$this->removed = [];
+		$this->recordBackedPendingAdds = [];
 		if ($this->unkeyedRecords !== []) {
 			$members = $this->knownItems;
 			$this->knownItems = $this->unkeyedRecords = [];

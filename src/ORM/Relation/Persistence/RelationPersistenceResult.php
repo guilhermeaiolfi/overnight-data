@@ -15,14 +15,19 @@ final class RelationPersistenceResult
 	/** @var list<CommandInterface> */
 	private array $commands;
 
+	/** @var array<string, list<string>> */
+	private array $recordDependencies;
+
 	/**
 	 * @param list<RelationStateInterface> $changes
 	 * @param list<CommandInterface> $commands
+	 * @param array<string, list<string>> $recordDependencies
 	 */
-	public function __construct(array $changes, array $commands)
+	public function __construct(array $changes, array $commands, array $recordDependencies = [])
 	{
 		$this->changes = array_values($changes);
 		$this->commands = array_values($commands);
+		$this->recordDependencies = $recordDependencies;
 	}
 
 	/**
@@ -39,5 +44,13 @@ final class RelationPersistenceResult
 	public function getCommands(): array
 	{
 		return $this->commands;
+	}
+
+	/**
+	 * @return array<string, list<string>>
+	 */
+	public function getRecordDependencies(): array
+	{
+		return $this->recordDependencies;
 	}
 }

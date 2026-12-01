@@ -6,6 +6,7 @@ namespace ON\Data\ORM\Representation\Sync;
 
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\ORM\Exception\SyncException;
+use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Representation\State\RepresentationState;
 use ON\Data\ORM\SessionContext;
 use WeakMap;
@@ -43,5 +44,14 @@ final class RepresentationSyncer
 		$relationChanges = $this->relationSynchronizer->sync($states, $relations, $representations, $operation);
 
 		return new SyncResult($syncPlans, $relationChanges);
+	}
+
+	public function snapshotRelationBaselines(SessionContext $context, RecordState $owner, string $relationName): void
+	{
+		$this->relationSynchronizer?->snapshotRelationBaselines(
+			$context->getRepresentations(),
+			$owner,
+			$relationName,
+		);
 	}
 }

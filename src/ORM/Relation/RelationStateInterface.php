@@ -15,4 +15,8 @@ interface RelationStateInterface
 	public function hasChanges(): bool;
 
 	public function clearChanges(): void;
+
+	public function isExplicitlyEdited(): bool;
+
+	public function markExplicitlyEdited(): void;
 }

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ON\Data\ORM;
 
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Relation\HasOneRelation;
 use ON\Data\Key;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\ORM\Exception\StateException;
@@ -36,6 +37,7 @@ use ON\Data\Query\Result\WritableResultHandler;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Schema\RepresentationRelationSchema;
 use ON\Data\Schema\RepresentationSchema;
+use Throwable;
 
 final class Session implements WritableResultHandler
 {
@@ -172,10 +174,18 @@ final class Session implements WritableResultHandler
 
 		$ownerRecord = $ownerState->getOwnerRecord($relation);
 		$relationSchema = $this->relationSchemaForDetach($ownerState, $ownerRecord, $relation);
+		$definition = $relationSchema->getDefinition();
 		$relatedCollection = $relationSchema->getRelatedSchema()->getCollection();
 		$targetObject = $this->resolveDetachTarget($target, $relatedCollection, $relationSchema->getRelatedSchema());
+		$targetRecord = $this->recordForDetachTarget($targetObject);
+		if (! $targetRecord instanceof RecordState) {
+			throw new StateException('Cannot detach target because it cannot be resolved to a single record state.');
+		}
+
+		$this->syncer->snapshotRelationBaselines($this->context, $ownerRecord, $relation);
 
 		$relations = $this->getRelations();
+		$hadState = $relations->has($ownerRecord, $relation);
 		$cardinality = $relationSchema->getCardinality();
 		$state = $relations->getOrCreate(
 			$ownerRecord,
@@ -184,16 +194,33 @@ final class Session implements WritableResultHandler
 			$relationSchema->getRelatedSchema(),
 		);
 
-		$targetRecord = $this->recordForDetachTarget($targetObject);
-		if ($state instanceof ToManyRelationState) {
-			$state->remove($targetRecord ?? $targetObject);
+		try {
+			if ($state instanceof ToManyRelationState) {
+				$state->remove($targetRecord);
+				$state->markExplicitlyEdited();
 
-			return;
-		}
+				return;
+			}
 
-		$current = $state->getTarget();
-		if ($current === $targetObject || ($targetRecord !== null && RelationMemberIdentity::same($current, $targetRecord))) {
-			$state->clear();
+			if ($definition instanceof HasOneRelation && ! $ownerRecord->isNew() && ! $state->isBaselineKnown()) {
+				throw new StateException(sprintf(
+					"Cannot detach from has-one relation '%s' on collection '%s' without a known baseline on an existing owner.",
+					$relation,
+					$ownerRecord->getCollection()->getName(),
+				));
+			}
+
+			$current = $state->getTarget();
+			if ($current !== null && RelationMemberIdentity::same($current, $targetRecord)) {
+				$state->clear();
+				$state->markExplicitlyEdited();
+			}
+		} catch (Throwable $exception) {
+			if (! $hadState) {
+				$relations->remove($ownerRecord, $relation);
+			}
+
+			throw $exception;
 		}
 	}
 
@@ -204,9 +231,7 @@ final class Session implements WritableResultHandler
 			return null;
 		}
 
-		$record = $tracked->getSingleRecord();
-
-		return $record instanceof RecordState ? $record : null;
+		return $tracked->getRootRecord() ?? $tracked->getSingleRecord();
 	}
 
 	public function identify(

@@ -30,12 +30,14 @@ final class FlushScheduler
 
 	/**
 	 * @param list<CommandInterface> $commands
+	 * @param array<string, list<string>> $recordDependencies
 	 */
 	public function run(
 		RecordStateStore $states,
 		array $commands = [],
 		bool $deferFinalizers = false,
 		?FlushCapture $capture = null,
+		array $recordDependencies = [],
 	): DeferredFlushResult {
 		$results = [];
 		$finalizers = [];
@@ -71,6 +73,10 @@ final class FlushScheduler
 				}
 
 				if ($this->getBlockingValueRefs($record) !== []) {
+					continue;
+				}
+
+				if ($this->hasPendingRecordDependencies($stateHash, $pendingRecords, $recordDependencies)) {
 					continue;
 				}
 
@@ -134,7 +140,7 @@ final class FlushScheduler
 		} while ($progress && ($pendingRecords !== [] || $pendingCommands !== []));
 
 		if ($pendingRecords !== []) {
-			$this->throwBlockedByUnresolvedValueRef($pendingRecords);
+			$this->throwBlockedPendingRecords($pendingRecords, $recordDependencies);
 		}
 
 		if ($pendingCommands !== []) {
@@ -173,8 +179,24 @@ final class FlushScheduler
 
 	/**
 	 * @param array<string, RecordState> $pending
+	 * @param array<string, list<string>> $recordDependencies
 	 */
-	private function throwBlockedByUnresolvedValueRef(array $pending): never
+	private function hasPendingRecordDependencies(string $stateHash, array $pending, array $recordDependencies): bool
+	{
+		foreach ($recordDependencies[$stateHash] ?? [] as $beforeHash) {
+			if (isset($pending[$beforeHash])) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * @param array<string, RecordState> $pending
+	 * @param array<string, list<string>> $recordDependencies
+	 */
+	private function throwBlockedPendingRecords(array $pending, array $recordDependencies): never
 	{
 		foreach ($pending as $record) {
 			$unresolved = $this->getBlockingValueRefs($record);
@@ -192,6 +214,22 @@ final class FlushScheduler
 					$ref->getField(),
 					$ref->getRecord()->getStateHash(),
 				));
+			}
+		}
+
+		foreach ($pending as $stateHash => $record) {
+			foreach ($recordDependencies[$stateHash] ?? [] as $beforeHash) {
+				if (isset($pending[$beforeHash])) {
+					$before = $pending[$beforeHash];
+
+					throw new InvalidCommandException(sprintf(
+						"Cannot flush collection '%s' record '%s' because it is blocked by a cyclic ordering dependency on '%s' record '%s'.",
+						$record->getCollection()->getName(),
+						$record->getStateHash(),
+						$before->getCollection()->getName(),
+						$before->getStateHash(),
+					));
+				}
 			}
 		}
 
