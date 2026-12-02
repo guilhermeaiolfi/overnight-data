@@ -393,7 +393,7 @@ final class SessionTest extends TestCase
 		self::assertSame($tracked, $session->getRepresentations()->get($representation));
 		self::assertSame($record, $session->getRecords()->getByStateHash($record->getStateHash()));
 		self::assertSame($record, $tracked->requireRootRecord());
-		self::assertSame(['name' => $record->getValue('name')], $tracked->snapshotBaselines());
+		self::assertSame(['name' => $record->getValue('name')], $tracked->getBaselines());
 	}
 
 	public function testFailedAdoptWithWrongSchemaDoesNotLeavePartialSessionState(): void

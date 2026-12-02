@@ -5,12 +5,9 @@ declare(strict_types=1);
 namespace ON\Data\ORM\Persistence;
 
 use Closure;
-use ON\Data\Key;
 use ON\Data\ORM\Exception\NonTransactionalFlushException;
 use ON\Data\ORM\History\FlushCapture;
 use ON\Data\ORM\History\FlushHistory;
-use ON\Data\ORM\Record\RecordLifecycle;
-use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Relation\Persistence\RelationPersistencePlanner;
 use ON\Data\ORM\Representation\Sync\RepresentationSyncer;
 use ON\Data\ORM\SessionContext;
@@ -80,24 +77,19 @@ final class FlushExecutor
 	): FlushResult {
 		$flush = null;
 		$relationResult = null;
-		$recordSnapshots = [];
-		$representationSnapshots = [];
+		$checkpoint = null;
 
 		try {
 			$result = $transactionalExecutor->transaction(function () use (
 				$context,
 				$capture,
 				$prepare,
-				&$recordSnapshots,
-				&$representationSnapshots,
+				&$checkpoint,
 				&$flush,
 				&$relationResult,
 			): FlushResult {
 				$prepare?->__invoke();
-				$recordSnapshots = $this->snapshotRecords($context);
-				foreach ($context->getRepresentations()->getAll() as $state) {
-					$representationSnapshots[] = [$state, $state->snapshotBaselines()];
-				}
+				$checkpoint = $context->checkpoint();
 				$records = $context->getRecords();
 
 				// Sync already-tracked representations into RecordState / relation state.
@@ -105,7 +97,7 @@ final class FlushExecutor
 				$relationResult = $this->relationPlanner->plan($context);
 				$flush = $this->scheduler->run(
 					$records,
-					$relationResult->getCommands(),
+					$relationResult,
 					true,
 					$capture,
 				);
@@ -116,10 +108,7 @@ final class FlushExecutor
 				);
 			});
 		} catch (Throwable $exception) {
-			$this->restoreRecords($recordSnapshots);
-			foreach ($representationSnapshots as [$state, $snapshot]) {
-				$state->restoreBaselines($snapshot);
-			}
+			$checkpoint?->restore();
 
 			throw $exception;
 		}
@@ -138,38 +127,5 @@ final class FlushExecutor
 		}
 
 		return $result;
-	}
-
-	/**
-	 * @return list<array{0: RecordState, 1: array{
-	 *     key: Key|null,
-	 *     lifecycle: RecordLifecycle,
-	 *     originalValues: array<string, mixed>,
-	 *     values: array<string, mixed>
-	 * }}>
-	 */
-	private function snapshotRecords(SessionContext $context): array
-	{
-		$snapshots = [];
-		foreach ($context->getRecords()->getAll() as $record) {
-			$snapshots[] = [$record, $record->createPersistenceSnapshot()];
-		}
-
-		return $snapshots;
-	}
-
-	/**
-	 * @param list<array{0: RecordState, 1: array{
-	 *     key: Key|null,
-	 *     lifecycle: RecordLifecycle,
-	 *     originalValues: array<string, mixed>,
-	 *     values: array<string, mixed>
-	 * }}> $snapshots
-	 */
-	private function restoreRecords(array $snapshots): void
-	{
-		foreach ($snapshots as [$record, $snapshot]) {
-			$record->restorePersistenceSnapshot($snapshot);
-		}
 	}
 }

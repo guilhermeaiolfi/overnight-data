@@ -10,6 +10,7 @@ use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\ORM\Exception\InvalidCommandException;
 use ON\Data\ORM\Exception\UnexpectedAffectedRowsException;
+use ON\Data\ORM\Persistence\CommandBuffer;
 use ON\Data\ORM\Persistence\CommandExecutorInterface;
 use ON\Data\ORM\Persistence\CommandInterface;
 use ON\Data\ORM\Persistence\CommandResult;
@@ -17,9 +18,12 @@ use ON\Data\ORM\Persistence\DeleteCommand;
 use ON\Data\ORM\Persistence\ExpectedAffectedRows;
 use ON\Data\ORM\Persistence\FlushScheduler;
 use ON\Data\ORM\Persistence\InsertCommand;
+use ON\Data\ORM\Persistence\PersistenceContext;
 use ON\Data\ORM\Persistence\UpdateCommand;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Record\RecordStateStore;
+use ON\Data\ORM\Relation\Persistence\RelationPersistenceResult;
+use ON\Data\ORM\SessionContext;
 use PHPUnit\Framework\TestCase;
 use Tests\ON\Data\ORM\Support\OrmFixture;
 use Tests\ON\Data\Support\RecordingCommandExecutor;
@@ -531,6 +535,54 @@ final class FlushSchedulerTest extends TestCase
 		self::assertTrue($record->isClean());
 		self::assertTrue($record->hasKey());
 		self::assertSame($record, $states->getByKey($users->getKey(10)));
+	}
+
+	public function testRecordDependenciesEnforceOrderingAndIgnoreSelfOrCleanDependencies(): void
+	{
+		$users = $this->users();
+		$first = RecordState::clean($users->getKey(1), ['id' => 1, 'name' => 'First']);
+		$second = RecordState::clean($users->getKey(2), ['id' => 2, 'name' => 'Second']);
+		$clean = RecordState::clean($users->getKey(3), ['id' => 3, 'name' => 'Clean']);
+		$first->setValue('name', 'First Updated');
+		$second->setValue('name', 'Second Updated');
+
+		$persistence = new PersistenceContext(new SessionContext(), new CommandBuffer());
+		// Insert $second before $first in RecordStateStore so only the dependency edge guarantees $first runs first.
+		$persistence->requireRecordOrder($first, $second);
+		$persistence->requireRecordOrder($clean, $second);
+		$persistence->requireRecordOrder($second, $second);
+
+		$plan = new RelationPersistenceResult([], [], $persistence->getRecordDependencies());
+		$executor = new RecordingCommandExecutor();
+
+		(new FlushScheduler($executor))->run($this->states($second, $first, $clean), $plan);
+
+		$commands = $executor->getCommands();
+		self::assertCount(2, $commands);
+		self::assertInstanceOf(UpdateCommand::class, $commands[0]);
+		self::assertInstanceOf(UpdateCommand::class, $commands[1]);
+		self::assertSame(['id' => 1], $commands[0]->getIdentity());
+		self::assertSame(['id' => 2], $commands[1]->getIdentity());
+	}
+
+	public function testCyclicRecordDependenciesThrowClearError(): void
+	{
+		$users = $this->users();
+		$first = RecordState::clean($users->getKey(1), ['id' => 1, 'name' => 'First']);
+		$second = RecordState::clean($users->getKey(2), ['id' => 2, 'name' => 'Second']);
+		$first->setValue('name', 'First Updated');
+		$second->setValue('name', 'Second Updated');
+
+		$persistence = new PersistenceContext(new SessionContext(), new CommandBuffer());
+		$persistence->requireRecordOrder($first, $second);
+		$persistence->requireRecordOrder($second, $first);
+
+		$plan = new RelationPersistenceResult([], [], $persistence->getRecordDependencies());
+
+		$this->expectException(InvalidCommandException::class);
+		$this->expectExceptionMessage('cyclic ordering dependency');
+
+		(new FlushScheduler(new RecordingCommandExecutor()))->run($this->states($first, $second), $plan);
 	}
 
 	/**

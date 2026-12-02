@@ -17,4 +17,9 @@ final class UnsupportedQueryException extends LogicException
 			trim($reason),
 		));
 	}
+
+	public static function forReason(string $reason): self
+	{
+		return new self(trim($reason));
+	}
 }

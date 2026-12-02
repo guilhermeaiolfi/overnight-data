@@ -7,6 +7,7 @@ namespace ON\Data\ORM\Relation\Persistence;
 use ON\Data\Definition\Relation\BelongsToRelation;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Exception\RelationPersistenceException;
+use ON\Data\ORM\Persistence\CommandInterface;
 use ON\Data\ORM\Persistence\PersistenceContext;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Relation\RelationStateInterface;
@@ -60,6 +61,14 @@ final class BelongsToPersistencePlanner implements RelationPersistencePlannerInt
 		}
 
 		$this->keys->nullValues($owner, $relation->getInnerKeys());
+	}
+
+	public function onCommand(
+		CommandInterface $command,
+		RecordState $record,
+		RelationInterface $relation,
+		RelationStateInterface $change,
+	): void {
 	}
 
 	private function copyTargetKeysIntoOwner(BelongsToRelation $relation, RecordState $target, RecordState $owner): void

@@ -31,14 +31,14 @@ final class RepresentationAdoptionEngine
 		$context->getSchema()->assertWritable();
 		$visited = [];
 
-		return $this->attachObject(
+		return $session->atomic(fn (): RepresentationState => $this->attachObject(
 			$representation,
 			$context,
 			$session,
 			$visited,
 			$session->getIntents()->get($representation),
 			new RepresentationReader($this->gateway),
-		);
+		));
 	}
 
 	/** @param array<int, true> $visited */

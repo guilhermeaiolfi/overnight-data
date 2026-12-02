@@ -10,7 +10,7 @@ use ON\Data\ORM\Exception\StateException;
 
 final class RecordState
 {
-	private CollectionInterface $collection;
+	private readonly CollectionInterface $collection;
 	private ?Key $key;
 	private string $stateHash;
 	private RecordLifecycle $lifecycle;
@@ -274,44 +274,6 @@ final class RecordState
 	public function markRemoved(): void
 	{
 		$this->lifecycle = RecordLifecycle::REMOVED;
-	}
-
-	/**
-	 * @internal
-	 *
-	 * @return array{
-	 *     key: Key|null,
-	 *     lifecycle: RecordLifecycle,
-	 *     originalValues: array<string, mixed>,
-	 *     values: array<string, mixed>
-	 * }
-	 */
-	public function createPersistenceSnapshot(): array
-	{
-		return [
-			'key' => $this->key,
-			'lifecycle' => $this->lifecycle,
-			'originalValues' => $this->originalValues,
-			'values' => $this->values,
-		];
-	}
-
-	/**
-	 * @internal
-	 *
-	 * @param array{
-	 *     key: Key|null,
-	 *     lifecycle: RecordLifecycle,
-	 *     originalValues: array<string, mixed>,
-	 *     values: array<string, mixed>
-	 * } $snapshot
-	 */
-	public function restorePersistenceSnapshot(array $snapshot): void
-	{
-		$this->key = $snapshot['key'];
-		$this->lifecycle = $snapshot['lifecycle'];
-		$this->originalValues = $snapshot['originalValues'];
-		$this->values = $snapshot['values'];
 	}
 
 	/**

@@ -17,8 +17,8 @@ final class RepresentationState
 	 * @param array<string, mixed> $baselines
 	 */
 	private function __construct(
-		private RepresentationSchema $schema,
-		private array $recordsBySourceKey,
+		private readonly RepresentationSchema $schema,
+		private readonly array $recordsBySourceKey,
 		private array $baselines,
 	) {
 	}
@@ -197,15 +197,9 @@ final class RepresentationState
 	}
 
 	/** @return array<string, mixed> */
-	public function snapshotBaselines(): array
+	public function getBaselines(): array
 	{
 		return $this->baselines;
-	}
-
-	/** @param array<string, mixed> $baselines */
-	public function restoreBaselines(array $baselines): void
-	{
-		$this->baselines = $baselines;
 	}
 
 	/** @param array<string, mixed> $syncedValuesByPath */

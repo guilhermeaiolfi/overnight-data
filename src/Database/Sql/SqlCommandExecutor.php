@@ -31,9 +31,14 @@ final class SqlCommandExecutor implements CommandExecutorInterface, Transactiona
 	public function __construct(
 		private readonly ConnectionInterface $connection,
 		?DialectInterface $dialect = null,
+		?SqlQueryCompiler $queryCompiler = null,
 	) {
 		$this->dialect = $dialect ?? DialectFactory::forConnection($connection);
-		$this->compiler = new SqlCommandCompiler($this->dialect, $connection->tablePrefix());
+		$this->compiler = new SqlCommandCompiler(
+			$this->dialect,
+			$connection->tablePrefix(),
+			$queryCompiler ?? SqlQueryCompiler::forConnection($connection, $this->dialect),
+		);
 	}
 
 	public function execute(CommandInterface $command): CommandResult

@@ -20,6 +20,7 @@ final class RelationPersistencePlanner
 		$changed = $session->getRelations()->getChanged();
 		$commands = new CommandBuffer();
 		$context = new PersistenceContext($session, $commands);
+		$planned = [];
 
 		foreach ($changed as $change) {
 			$relation = $this->resolveRelation($change);
@@ -50,9 +51,15 @@ final class RelationPersistencePlanner
 			}
 
 			$planner->plan($context, $relation, $change);
+			$planned[] = [$planner, $relation, $change];
 		}
 
-		return new RelationPersistenceResult($changed, $commands->getAll());
+		return new RelationPersistenceResult(
+			$changed,
+			$commands->getAll(),
+			$context->getRecordDependencies(),
+			$planned,
+		);
 	}
 
 	private function resolveRelation(RelationStateInterface $change): RelationInterface

@@ -24,8 +24,9 @@ final class SqlQueryExecutor implements QueryExecutorInterface
 		private readonly ConnectionInterface $connection,
 		ConversionGateway $gateway,
 		?DialectInterface $dialect = null,
+		?SqlQueryCompiler $compiler = null,
 	) {
-		$this->compiler = new SqlQueryCompiler(
+		$this->compiler = $compiler ?? new SqlQueryCompiler(
 			$dialect ?? DialectFactory::forConnection($connection),
 			$connection,
 			$gateway,

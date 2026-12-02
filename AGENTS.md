@@ -18,6 +18,7 @@ Before wrapping up, audit your changes for API ergonomics, naming, structure, an
 
 - **Namespaces:** `ON\Data\` (`src/`), `Tests\ON\Data\` (`tests/`), `Benchmarks\ON\Data\` (`benchmarks/`).
 - **Core invariant:** Persistence truth is the **record**, not the PHP object (`database/query → record meaning → representation` on reads; `representation → sync → record state → flush → database` on writes). Keep representation shapes, query compilation, record state, and SQL execution cleanly separated.
+- **Relation-agnostic core:** Core Query, Schema, ORM, and Database layers must stay agnostic of concrete relation types. Relation-specific read and write behavior belongs exclusively in each relation's definition, its `LoaderInterface`, and its `RelationPersistencePlannerInterface` — never via `instanceof` checks or type-specific branches in core classes. Adding a new relation type should only require implementing those three pieces, with zero core changes.
 - **Module map (`src/`):**
   - `Definition/` — canonical `Registry`, collection/view/field/relation definitions, and definition plugins.
   - `Mapper/` — value conversion (`ConversionGateway`, field types, representations, codecs) and recursive mapping runtime (`MapperManager`).

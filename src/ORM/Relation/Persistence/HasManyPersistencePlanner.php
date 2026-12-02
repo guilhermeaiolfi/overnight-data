@@ -7,7 +7,9 @@ namespace ON\Data\ORM\Relation\Persistence;
 use ON\Data\Definition\Relation\HasManyRelation;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Exception\RelationPersistenceException;
+use ON\Data\ORM\Persistence\CommandInterface;
 use ON\Data\ORM\Persistence\PersistenceContext;
+use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Relation\RelationStateInterface;
 use ON\Data\ORM\Relation\ToManyRelationState;
 
@@ -68,5 +70,13 @@ final class HasManyPersistencePlanner implements RelationPersistencePlannerInter
 
 			$this->keys->nullValues($child, $relation->getOuterKeys());
 		}
+	}
+
+	public function onCommand(
+		CommandInterface $command,
+		RecordState $record,
+		RelationInterface $relation,
+		RelationStateInterface $change,
+	): void {
 	}
 }
