@@ -10,7 +10,6 @@ use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Relation\RelationStateStore;
 use ON\Data\ORM\Relation\ToManyRelationState;
 use ON\Data\ORM\Relation\ToOneRelationState;
-use ON\Data\Schema\RelationLoadKnowledge;
 use PHPUnit\Framework\TestCase;
 use stdClass;
 use Tests\ON\Data\ORM\Support\OrmFixture;
@@ -189,47 +188,33 @@ final class RelationStateStoreTest extends TestCase
 		$store->getOrCreate($owner, 'profile', RelationCardinality::MANY, $schema);
 	}
 
-	public function testMergeManyBaselineCreatesUpgradesAndRejectsIncompatibleCardinality(): void
+	public function testGetOrCreateManyCreatesReusesAndRejectsIncompatibleCardinality(): void
 	{
 		$owner = RecordState::new($this->users());
 		$store = new RelationStateStore();
 		$schema = $this->postSchema();
-		$first = new stdClass();
-		$second = new stdClass();
 
-		$created = $store->mergeManyBaseline($owner, 'posts', $schema, [$first], RelationLoadKnowledge::Partial);
-		self::assertTrue($created->isPartiallyLoaded());
-		self::assertSame([$first], $created->getBaselineItems());
-
-		$merged = $store->mergeManyBaseline($owner, 'posts', $schema, [$first, $second], RelationLoadKnowledge::Full);
-		self::assertSame($created, $merged);
-		self::assertTrue($merged->isFullyLoaded());
-		self::assertSame([$first, $second], $merged->getBaselineItems());
+		$created = $store->getOrCreateMany($owner, 'posts', $schema);
+		self::assertTrue($created->isUnloaded());
+		self::assertSame($created, $store->getOrCreateMany($owner, 'posts', $schema));
 
 		$this->expectException(StateException::class);
 		$this->expectExceptionMessage('incompatible cardinality');
-		$store->mergeOneBaseline($owner, 'posts', $schema, null, true);
+		$store->getOrCreateOne($owner, 'posts', $schema);
 	}
 
-	public function testMergeOneBaselineCreatesUpgradesAndRejectsIncompatibleCardinality(): void
+	public function testGetOrCreateOneCreatesReusesAndRejectsIncompatibleCardinality(): void
 	{
 		$owner = RecordState::new($this->users());
 		$store = new RelationStateStore();
 		$schema = $this->postSchema();
-		$profile = new stdClass();
 
-		$created = $store->mergeOneBaseline($owner, 'profile', $schema, null, false);
-		self::assertTrue($created->isUnloaded());
-		self::assertFalse($created->isBaselineKnown());
-
-		$merged = $store->mergeOneBaseline($owner, 'profile', $schema, $profile, true);
-		self::assertSame($created, $merged);
-		self::assertTrue($merged->isBaselineKnown());
-		self::assertSame($profile, $merged->getBaselineTarget());
+		$created = $store->getOrCreateOne($owner, 'profile', $schema);
+		self::assertSame($created, $store->getOrCreateOne($owner, 'profile', $schema));
 
 		$this->expectException(StateException::class);
 		$this->expectExceptionMessage('incompatible cardinality');
-		$store->mergeManyBaseline($owner, 'profile', $schema, [], RelationLoadKnowledge::Full);
+		$store->getOrCreateMany($owner, 'profile', $schema);
 	}
 
 	private function relatedCollection(RecordState $owner, string $relationName): ToManyRelationState

@@ -7,7 +7,6 @@ namespace ON\Data\ORM\Relation;
 use ON\Data\Definition\Relation\RelationCardinality;
 use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Record\RecordState;
-use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RepresentationSchema;
 
 final class RelationStateStore
@@ -53,51 +52,24 @@ final class RelationStateStore
 		RelationCardinality $cardinality,
 		RepresentationSchema $relatedSchema,
 	): ToManyRelationState|ToOneRelationState {
-		$existing = $this->get($owner, $relationName);
-
-		if ($cardinality->isMany()) {
-			if ($existing === null) {
-				return $this->createToMany($owner, $relationName, $relatedSchema);
-			}
-
-			if (! $existing instanceof ToManyRelationState) {
-				throw $this->incompatibleCardinality($relationName);
-			}
-
-			return $existing;
-		}
-
-		if ($existing === null) {
-			return $this->createToOne($owner, $relationName, $relatedSchema);
-		}
-
-		if (! $existing instanceof ToOneRelationState) {
-			throw $this->incompatibleCardinality($relationName);
-		}
-
-		return $existing;
+		return $cardinality->isMany()
+			? $this->getOrCreateMany($owner, $relationName, $relatedSchema)
+			: $this->getOrCreateOne($owner, $relationName, $relatedSchema);
 	}
 
 	/**
-	 * Record or upgrade a loaded to-many baseline without discarding pending edits.
+	 * Return the existing to-many relation state or create an unloaded one.
 	 *
-	 * @param list<object> $items
 	 * @throws StateException when a tracked state has incompatible cardinality
 	 */
-	public function mergeManyBaseline(
+	public function getOrCreateMany(
 		RecordState $owner,
 		string $relationName,
 		RepresentationSchema $childSchema,
-		array $items,
-		RelationLoadKnowledge $knowledge,
 	): ToManyRelationState {
 		$existing = $this->get($owner, $relationName);
 		if ($existing === null) {
-			$state = match ($knowledge) {
-				RelationLoadKnowledge::Full => ToManyRelationState::full($owner, $relationName, $childSchema, $items),
-				RelationLoadKnowledge::Partial => ToManyRelationState::partial($owner, $relationName, $childSchema, $items),
-				RelationLoadKnowledge::Unknown => new ToManyRelationState($owner, $relationName, $childSchema, $items),
-			};
+			$state = new ToManyRelationState($owner, $relationName, $childSchema);
 			$this->add($state);
 
 			return $state;
@@ -107,28 +79,22 @@ final class RelationStateStore
 			throw $this->incompatibleCardinality($relationName);
 		}
 
-		$existing->mergeLoadedBaseline($items, $knowledge);
-
 		return $existing;
 	}
 
 	/**
-	 * Record or upgrade a loaded to-one baseline without discarding pending edits.
+	 * Return the existing to-one relation state or create one.
 	 *
 	 * @throws StateException when a tracked state has incompatible cardinality
 	 */
-	public function mergeOneBaseline(
+	public function getOrCreateOne(
 		RecordState $owner,
 		string $relationName,
 		RepresentationSchema $relatedSchema,
-		?object $target,
-		bool $known,
 	): ToOneRelationState {
 		$existing = $this->get($owner, $relationName);
 		if ($existing === null) {
-			$state = $known
-				? ToOneRelationState::known($owner, $relationName, $relatedSchema, $target)
-				: new ToOneRelationState($owner, $relationName, $relatedSchema, null, false);
+			$state = new ToOneRelationState($owner, $relationName, $relatedSchema);
 			$this->add($state);
 
 			return $state;
@@ -137,8 +103,6 @@ final class RelationStateStore
 		if (! $existing instanceof ToOneRelationState) {
 			throw $this->incompatibleCardinality($relationName);
 		}
-
-		$existing->mergeLoadedBaseline($target, $known);
 
 		return $existing;
 	}
@@ -166,28 +130,6 @@ final class RelationStateStore
 			$this->states,
 			static fn (RelationStateInterface $state): bool => $state->hasChanges()
 		));
-	}
-
-	private function createToMany(
-		RecordState $owner,
-		string $relationName,
-		RepresentationSchema $childSchema,
-	): ToManyRelationState {
-		$state = new ToManyRelationState($owner, $relationName, $childSchema);
-		$this->add($state);
-
-		return $state;
-	}
-
-	private function createToOne(
-		RecordState $owner,
-		string $relationName,
-		RepresentationSchema $relatedSchema,
-	): ToOneRelationState {
-		$state = new ToOneRelationState($owner, $relationName, $relatedSchema);
-		$this->add($state);
-
-		return $state;
 	}
 
 	private function incompatibleCardinality(string $relationName): StateException

@@ -121,7 +121,11 @@ final readonly class QueryResultHydrator implements WritableResultHandler
 					$this->hydrateObject($item, $childSchema, $this->childRow($childRow), $operation, $visited);
 				}
 
-				$relations->mergeManyBaseline($owner, $name, $childSchema, $items, $relation->getLoadKnowledge());
+				$knowledge = $relation->getLoadKnowledge();
+				if ($knowledge === RelationLoadKnowledge::Unknown && $items !== []) {
+					$knowledge = RelationLoadKnowledge::Partial;
+				}
+				$relations->getOrCreateMany($owner, $name, $childSchema)->mergeLoadedBaseline($items, $knowledge);
 
 				continue;
 			}
@@ -132,7 +136,7 @@ final readonly class QueryResultHydrator implements WritableResultHandler
 			}
 
 			$known = $target !== null || $relation->getLoadKnowledge() !== RelationLoadKnowledge::Partial;
-			$relations->mergeOneBaseline($owner, $name, $childSchema, $target, $known);
+			$relations->getOrCreateOne($owner, $name, $childSchema)->mergeLoadedBaseline($target, $known);
 		}
 
 		return $state;
