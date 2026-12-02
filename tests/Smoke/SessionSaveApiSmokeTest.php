@@ -638,40 +638,9 @@ final class SessionSaveApiSmokeTest extends TestCase
 		self::assertSame(['department_code' => 'SUPPORT'], $harness->fetchRow('SELECT department_code FROM employees WHERE id = 10'));
 	}
 
-	public function testRelationPersistenceGuardsRejectConflictsPkMutationAndCyclesWithoutTouchingSqlite(): void
+	public function testRelationPersistenceGuardsRejectPkMutationAndCyclesWithoutTouchingSqlite(): void
 	{
-		// 1. Cross-owner HasMany attach conflict rolls back cleanly and valid owner flushes to SQLite.
-		$conflictHarness = SqliteMemoryHarness::create();
-		$conflictHarness->exec('CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)');
-		$conflictHarness->exec('CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT, user_id INTEGER)');
-		$conflictHarness->exec("INSERT INTO users (id, name) VALUES (1, 'Ada'), (2, 'Grace')");
-		$conflictHarness->exec("INSERT INTO posts (id, title, user_id) VALUES (10, 'Original', NULL)");
-		[$users, $posts] = $this->fullRelationRegistry();
-		$conflictSession = new Session($conflictHarness->commandExecutor);
-
-		$user1 = $conflictSession->identify($users, 1);
-		$user2 = $conflictSession->identify($users, 2);
-		$post10 = $conflictSession->identify($posts, 10);
-
-		$conflictSession->relation($user1, 'posts')->attach($post10);
-		$user2Posts = $conflictSession->relation($user2, 'posts')->attach($post10);
-
-		try {
-			$conflictSession->flush();
-			self::fail('Expected flush to reject conflicting HasMany attaches.');
-		} catch (StateException $exception) {
-			self::assertStringContainsString("Conflicting relation writes to 'posts.user_id' on record", $exception->getMessage());
-		}
-
-		self::assertCount(1, $user2Posts->diff()->getAdded());
-		self::assertCount(1, $conflictSession->relation($user1, 'posts')->diff()->getAdded());
-		self::assertSame(['user_id' => null], $conflictHarness->fetchRow('SELECT user_id FROM posts WHERE id = 10'));
-
-		$conflictSession->relation($user1, 'posts')->detach($post10);
-		$conflictSession->flush();
-		self::assertSame(['user_id' => 2], $conflictHarness->fetchRow('SELECT user_id FROM posts WHERE id = 10'));
-
-		// 2. Identifying HasOne existing-record PK mutation is rejected before modifying SQLite.
+		// Identifying HasOne existing-record PK mutation is rejected before modifying SQLite.
 		$pkHarness = SqliteMemoryHarness::create();
 		$pkHarness->exec('CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)');
 		$pkHarness->exec('CREATE TABLE profiles (user_id INTEGER PRIMARY KEY, bio TEXT)');
@@ -719,7 +688,7 @@ final class SessionSaveApiSmokeTest extends TestCase
 		self::assertCount(1, $profile->diff()->getAdded());
 		self::assertSame(['user_id' => 1, 'bio' => 'Bio'], $pkHarness->fetchRow('SELECT user_id, bio FROM profiles WHERE user_id = 1'));
 
-		// 3. Generated-key BelongsTo cycle is rejected with rollback; acyclic order still flushes cleanly.
+		// A generated-key BelongsTo cycle is rejected with rollback; acyclic order still flushes cleanly.
 		$cycleHarness = SqliteMemoryHarness::create();
 		$cycleHarness->exec('CREATE TABLE nodes (id INTEGER PRIMARY KEY AUTOINCREMENT, parent_id INTEGER, label TEXT)');
 

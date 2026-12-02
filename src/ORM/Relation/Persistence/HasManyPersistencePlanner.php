@@ -80,16 +80,15 @@ final class HasManyPersistencePlanner implements RelationPersistencePlannerInter
 		$changeId = spl_object_id($collection);
 		$this->guardedUnlinks[$changeId] = [];
 		$owner = $collection->getOwner();
-		$effects = $context->getEffects();
 
 		foreach ($collection->getAdded() as $item) {
 			$child = $this->records->resolve($context, $relation, $item, 'child');
-			$this->keys->copyOwnerKeys($effects, $relation, $owner, $child);
+			$this->keys->copyOwnerKeys($relation, $owner, $child);
 		}
 
 		foreach ($collection->getRemoved() as $item) {
 			$child = $this->records->resolve($context, $relation, $item, 'child');
-			if (InverseOwnershipGuard::conflictsWithOwner($relation, $owner, $child)) {
+			if (InverseOwnershipGuard::conflictsWithOwner($relation, $owner, $child, $context->getInitialValues($child))) {
 				throw new RelationPersistenceException(sprintf(
 					"Relation '%s' on owner collection '%s' cannot remove child because it no longer belongs to this owner.",
 					$relation->getName(),
@@ -113,9 +112,11 @@ final class HasManyPersistencePlanner implements RelationPersistencePlannerInter
 			}
 
 			if ($exclusive) {
-				$effects->remove($child);
-			} elseif (! $child->isRemoved()) {
-				$this->keys->nullValues($effects, $child, $relation->getOuterKeys());
+				if (! $child->isRemoved()) {
+					$child->markRemoved();
+				}
+			} elseif (! $context->wasRemoved($child)) {
+				$this->keys->nullValues($child, $relation->getOuterKeys());
 			}
 		}
 	}

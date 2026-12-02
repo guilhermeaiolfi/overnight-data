@@ -8,17 +8,20 @@ use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Persistence\CommandInterface;
 use ON\Data\ORM\Persistence\DeleteCommand;
 use ON\Data\ORM\Persistence\InsertCommand;
-use ON\Data\ORM\Persistence\RelationEffects;
+use ON\Data\ORM\Persistence\PersistenceContext;
 use ON\Data\ORM\Persistence\UpdateCommand;
-use ON\Data\ORM\Record\RecordStateStore;
 use ON\Data\ORM\Record\ValueRef;
 
 final class ResolvableKeyReferenceRule implements PersistencePlanRuleInterface
 {
-	public function validate(RelationEffects $effects, RecordStateStore $records): void
+	public function validate(PersistenceContext $context): void
 	{
-		foreach ($effects->getWrites() as $write) {
-			foreach ($write->values as $field => $value) {
+		foreach ($context->getRecords()->getAll() as $record) {
+			if ($record->isClean() || $record->isRemoved()) {
+				continue;
+			}
+
+			foreach ($record->getDirtyValues() as $field => $value) {
 				if (! $value instanceof ValueRef || $value->isResolved()) {
 					continue;
 				}
@@ -27,7 +30,7 @@ final class ResolvableKeyReferenceRule implements PersistencePlanRuleInterface
 				if (! $source->isNew()) {
 					throw new StateException(sprintf(
 						"Cannot plan relation write to '%s.%s': existing record '%s' in collection '%s' is missing required key field '%s'.",
-						$write->record->getCollection()->getName(),
+						$record->getCollection()->getName(),
 						$field,
 						$source->getStateHash(),
 						$source->getCollection()->getName(),
@@ -37,7 +40,7 @@ final class ResolvableKeyReferenceRule implements PersistencePlanRuleInterface
 			}
 		}
 
-		foreach ($effects->getCommands() as $command) {
+		foreach ($context->getCommands()->getAll() as $command) {
 			$this->assertCommandValuesResolvable($command);
 		}
 	}

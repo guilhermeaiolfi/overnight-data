@@ -8,9 +8,9 @@ use InvalidArgumentException;
 use ON\Data\Definition\Exception\RelationException;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Exception\RelationPersistenceException;
+use ON\Data\ORM\Persistence\CommandBuffer;
 use ON\Data\ORM\Persistence\PersistenceContext;
 use ON\Data\ORM\Persistence\PersistencePlanValidator;
-use ON\Data\ORM\Persistence\RelationEffects;
 use ON\Data\ORM\Relation\RelationStateInterface;
 use ON\Data\ORM\SessionContext;
 
@@ -54,8 +54,11 @@ final class RelationPersistencePlanner
 	public function plan(SessionContext $session): RelationPersistenceResult
 	{
 		$changed = $session->getRelations()->getChanged();
-		$effects = new RelationEffects();
-		$context = new PersistenceContext($session, $effects);
+		if ($changed === []) {
+			return new RelationPersistenceResult([], []);
+		}
+
+		$context = new PersistenceContext($session, new CommandBuffer());
 		$planned = [];
 
 		foreach ($changed as $change) {
@@ -66,15 +69,12 @@ final class RelationPersistencePlanner
 			$planned[] = [$planner, $relation, $change];
 		}
 
-		if ($changed !== []) {
-			$this->validator->validate($effects, $session->getRecords());
-			$effects->applyRecordChanges();
-		}
+		$this->validator->validate($context);
 
 		return new RelationPersistenceResult(
 			$changed,
-			$effects->getCommands(),
-			$effects->getRecordDependencies(),
+			$context->getCommands()->getAll(),
+			$context->getRecordDependencies(),
 			$planned,
 		);
 	}

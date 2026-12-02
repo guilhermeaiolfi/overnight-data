@@ -13,10 +13,10 @@ use ON\Data\Definition\Relation\HasOneRelation;
 use ON\Data\ORM\Exception\RelationPersistenceException;
 use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Exception\UnexpectedAffectedRowsException;
+use ON\Data\ORM\Persistence\CommandBuffer;
 use ON\Data\ORM\Persistence\CommandExecutor;
 use ON\Data\ORM\Persistence\FlushExecutor;
 use ON\Data\ORM\Persistence\PersistenceContext;
-use ON\Data\ORM\Persistence\RelationEffects;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Record\RecordStateStore;
 use ON\Data\ORM\Record\ValueRef;
@@ -233,7 +233,7 @@ final class HasOnePersistencePlannerTest extends TestCase
 		$this->expectExceptionMessage('must be a has-one relation');
 
 		(new HasOnePersistencePlanner())->plan(
-			new PersistenceContext($this->context()),
+			new PersistenceContext($this->context(), new CommandBuffer()),
 			$relation,
 			$reference,
 		);
@@ -249,7 +249,7 @@ final class HasOnePersistencePlannerTest extends TestCase
 		$this->expectExceptionMessage('must be a related reference');
 
 		(new HasOnePersistencePlanner())->plan(
-			new PersistenceContext($this->context()),
+			new PersistenceContext($this->context(), new CommandBuffer()),
 			$relation,
 			$collection,
 		);
@@ -267,7 +267,7 @@ final class HasOnePersistencePlannerTest extends TestCase
 		self::assertTrue($reference->hasChanges());
 	}
 
-	public function testPlannerDoesNotEmitStandaloneCommands(): void
+	public function testPlannerDoesNotAddCommandsToCommandBuffer(): void
 	{
 		[$relation, $users, $profiles] = $this->singleKeyModel();
 		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
@@ -275,7 +275,7 @@ final class HasOnePersistencePlannerTest extends TestCase
 
 		$commands = $this->planSet($relation, $owner, $target);
 
-		self::assertSame([], $commands->getCommands());
+		self::assertSame([], $commands->getAll());
 	}
 
 	public function testPlannerDoesNotMutateOwnerRecordStateValues(): void
@@ -318,7 +318,7 @@ final class HasOnePersistencePlannerTest extends TestCase
 		}
 
 		try {
-			$planner->plan(new PersistenceContext($this->context()), $relation, $unloaded);
+			$planner->plan(new PersistenceContext($this->context(), new CommandBuffer()), $relation, $unloaded);
 			self::fail('Expected plan() on unloaded existing owner to require a known baseline.');
 		} catch (RelationPersistenceException $exception) {
 			self::assertStringContainsString('requires a known baseline', $exception->getMessage());
@@ -403,7 +403,7 @@ final class HasOnePersistencePlannerTest extends TestCase
 		self::assertSame(99, (int) $pdo->query('SELECT user_id FROM profiles WHERE id = 5')->fetchColumn());
 	}
 
-	private function planSet(HasOneRelation $relation, RecordState $owner, RecordState $target): RelationEffects
+	private function planSet(HasOneRelation $relation, RecordState $owner, RecordState $target): CommandBuffer
 	{
 		$reference = $this->changedReference($relation, $owner, $target);
 
@@ -442,13 +442,15 @@ final class HasOnePersistencePlannerTest extends TestCase
 		HasOneRelation $relation,
 		ToOneRelationState $reference,
 		RecordStateStore $records,
-	): RelationEffects {
-		$effects = new RelationEffects();
-		$context = new PersistenceContext($this->context(records: $records), $effects);
-		(new HasOnePersistencePlanner())->plan($context, $relation, $reference);
-		$context->getEffects()->applyRecordChanges();
+	): CommandBuffer {
+		$commands = new CommandBuffer();
+		(new HasOnePersistencePlanner())->plan(
+			new PersistenceContext($this->context(records: $records), $commands),
+			$relation,
+			$reference,
+		);
 
-		return $effects;
+		return $commands;
 	}
 
 	private function schemaFor(RecordState $record): RepresentationSchema

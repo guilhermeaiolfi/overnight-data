@@ -8,6 +8,7 @@ use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\HasManyRelation;
 use ON\Data\ORM\Exception\RelationPersistenceException;
+use ON\Data\ORM\Persistence\CommandBuffer;
 use ON\Data\ORM\Persistence\PersistenceContext;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Relation\Persistence\TrackedRecordResolver;
@@ -24,7 +25,7 @@ final class TrackedRecordResolverTest extends TestCase
 		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
 		$child = RecordState::clean($posts->getKey(5), ['id' => 5]);
 		$records = $this->records($owner, $child);
-		$context = new PersistenceContext($this->context(records: $records));
+		$context = new PersistenceContext($this->context(records: $records), new CommandBuffer());
 
 		$resolved = (new TrackedRecordResolver())->resolve($context, $relation, $child, 'child');
 
@@ -38,6 +39,7 @@ final class TrackedRecordResolverTest extends TestCase
 		$unmanaged = RecordState::clean($posts->getKey(5), ['id' => 5]);
 		$context = new PersistenceContext(
 			$this->context(records: $this->records($owner)),
+			new CommandBuffer(),
 		);
 
 		$this->expectException(RelationPersistenceException::class);

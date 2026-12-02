@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace ON\Data\ORM\Persistence;
 
+use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Record\RecordStateStore;
 use ON\Data\ORM\Relation\RelationStateStore;
 use ON\Data\ORM\Representation\State\RepresentationStateStore;
@@ -11,15 +12,50 @@ use ON\Data\ORM\SessionContext;
 
 final class PersistenceContext
 {
+	/** @var array<string, array{values: array<string, mixed>, removed: bool}> */
+	private array $initialRecords = [];
+
+	/** @var array<string, array<string, true>> */
+	private array $recordDependencies = [];
+
 	public function __construct(
-		private readonly SessionContext $session,
-		private readonly RelationEffects $effects = new RelationEffects(),
+		private SessionContext $session,
+		private CommandBuffer $commands,
 	) {
+		foreach ($session->getRecords()->getAll() as $record) {
+			$this->initialRecords[$record->getStateHash()] = [
+				'values' => $record->getValues(),
+				'removed' => $record->isRemoved(),
+			];
+		}
 	}
 
-	public function getEffects(): RelationEffects
+	/** @return array<string, mixed> Record values at the start of relation planning. */
+	public function getInitialValues(RecordState $record): array
 	{
-		return $this->effects;
+		return $this->initialRecords[$record->getStateHash()]['values'] ?? $record->getOriginalValues();
+	}
+
+	public function wasRemoved(RecordState $record): bool
+	{
+		return $this->initialRecords[$record->getStateHash()]['removed'] ?? false;
+	}
+
+	public function requireRecordOrder(RecordState $before, RecordState $after): void
+	{
+		if ($before === $after) {
+			return;
+		}
+
+		$this->recordDependencies[$after->getStateHash()][$before->getStateHash()] = true;
+	}
+
+	/**
+	 * @return array<string, array<string, true>>
+	 */
+	public function getRecordDependencies(): array
+	{
+		return $this->recordDependencies;
 	}
 
 	public function getSession(): SessionContext
@@ -40,5 +76,10 @@ final class PersistenceContext
 	public function getRelations(): RelationStateStore
 	{
 		return $this->session->getRelations();
+	}
+
+	public function getCommands(): CommandBuffer
+	{
+		return $this->commands;
 	}
 }

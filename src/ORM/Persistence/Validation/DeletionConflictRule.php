@@ -6,28 +6,21 @@ namespace ON\Data\ORM\Persistence\Validation;
 
 use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Persistence\InsertCommand;
-use ON\Data\ORM\Persistence\RelationEffects;
+use ON\Data\ORM\Persistence\PersistenceContext;
 use ON\Data\ORM\Record\RecordState;
-use ON\Data\ORM\Record\RecordStateStore;
 use ON\Data\ORM\Record\ValueRef;
 
 final class DeletionConflictRule implements PersistencePlanRuleInterface
 {
-	public function validate(RelationEffects $effects, RecordStateStore $records): void
+	public function validate(PersistenceContext $context): void
 	{
-		$relationDeletedHashes = [];
-		foreach ($effects->getRemovals() as $deleted) {
-			$relationDeletedHashes[$deleted->getStateHash()] = true;
-		}
-
-		foreach ($effects->getWrites() as $write) {
-			$record = $write->record;
-			if (isset($relationDeletedHashes[$record->getStateHash()]) || ($record->isRemoved() && ! $record->isNew() && $write->changesRecord())) {
+		foreach ($context->getRecords()->getAll() as $record) {
+			if ($record->isRemoved() && $record->getValues() !== $context->getInitialValues($record)) {
 				$this->reject($record);
 			}
 		}
 
-		foreach ($effects->getCommands() as $command) {
+		foreach ($context->getCommands()->getAll() as $command) {
 			if (! $command instanceof InsertCommand) {
 				continue;
 			}
@@ -38,8 +31,7 @@ final class DeletionConflictRule implements PersistencePlanRuleInterface
 				}
 
 				$source = $value->getRecord();
-				$sourceHash = $source->getStateHash();
-				if (isset($relationDeletedHashes[$sourceHash]) || $source->isRemoved()) {
+				if ($source->isRemoved()) {
 					$this->reject($source);
 				}
 			}

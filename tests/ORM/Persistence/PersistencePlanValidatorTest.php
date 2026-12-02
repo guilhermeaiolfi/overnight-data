@@ -9,14 +9,13 @@ use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\ORM\Exception\RelationPersistenceException;
 use ON\Data\ORM\Exception\StateException;
+use ON\Data\ORM\Persistence\CommandBuffer;
 use ON\Data\ORM\Persistence\DeleteCommand;
 use ON\Data\ORM\Persistence\PersistenceContext;
 use ON\Data\ORM\Persistence\PersistencePlanValidator;
-use ON\Data\ORM\Persistence\RelationEffects;
 use ON\Data\ORM\Persistence\Validation\ImmutablePrimaryKeyRule;
 use ON\Data\ORM\Persistence\Validation\PersistencePlanRuleInterface;
 use ON\Data\ORM\Record\RecordState;
-use ON\Data\ORM\Record\RecordStateStore;
 use ON\Data\ORM\Record\ValueRef;
 use ON\Data\ORM\Relation\ToManyRelationState;
 use ON\Data\ORM\Relation\ToOneRelationState;
@@ -32,16 +31,15 @@ final class PersistencePlanValidatorTest extends TestCase
 	{
 		[$users] = $this->userPostsModel();
 		$record = RecordState::clean($users->getKey(1), ['id' => 1]);
-		$records = new RecordStateStore();
-		$records->add($record);
-		$effects = new RelationEffects();
-		$effects->write($record, ['id' => 2]);
+		$context = new PersistenceContext(new SessionContext(), new CommandBuffer());
+		$context->getRecords()->add($record);
+		$record->setValue('id', 2);
 
-		(new PersistencePlanValidator([]))->validate($effects, $records);
-		self::assertSame(1, $record->getValue('id'));
+		(new PersistencePlanValidator([]))->validate($context);
+		self::assertSame(2, $record->getValue('id'));
 
 		$reject = new class () implements PersistencePlanRuleInterface {
-			public function validate(RelationEffects $effects, RecordStateStore $records): void
+			public function validate(PersistenceContext $context): void
 			{
 				throw new StateException('Rejected by a custom rule.');
 			}
@@ -49,107 +47,12 @@ final class PersistencePlanValidatorTest extends TestCase
 		$validator = new PersistencePlanValidator([$reject, new ImmutablePrimaryKeyRule()]);
 		$this->expectException(StateException::class);
 		$this->expectExceptionMessage('Rejected by a custom rule.');
-		$validator->validate($effects, $records);
+		$validator->validate($context);
 	}
 
-	public function testCrossOwnerHasManyAttachConflictBlocksFlush(): void
-	{
-		[$users, $posts] = $this->userPostsModel();
-		$executor = new RecordingCommandExecutor();
-		$session = new Session($executor);
-		$user1 = RecordState::clean($users->getKey(1), ['id' => 1]);
-		$user2 = RecordState::clean($users->getKey(2), ['id' => 2]);
-		$post = RecordState::clean($posts->getKey(10), ['id' => 10, 'user_id' => null]);
-		foreach ([$user1, $user2, $post] as $record) {
-			$session->getRecords()->add($record);
-		}
-
-		$session->relation($user1, 'posts')->attach($post);
-
-		$session->relation($user2, 'posts')->attach($post);
-
-		try {
-			$session->flush();
-			self::fail('Expected flush() to reject cross-owner HasMany attach conflict.');
-		} catch (StateException $exception) {
-			self::assertStringContainsString("Conflicting relation writes to 'posts.user_id' on record", $exception->getMessage());
-		}
-
-		self::assertSame([], $executor->getCommands());
-		self::assertNull($post->getValue('user_id'));
-		self::assertTrue($post->isClean());
-	}
-
-	public function testCrossOwnerDetachAndAttachConflictIsOrderIndependent(): void
-	{
-		[$users, $posts] = $this->userPostsModel();
-
-		// Order A: user1 detaches first, then user2 attaches.
-		$sessionA = new Session(new RecordingCommandExecutor());
-		$u1A = RecordState::clean($users->getKey(1), ['id' => 1]);
-		$u2A = RecordState::clean($users->getKey(2), ['id' => 2]);
-		$pA = RecordState::clean($posts->getKey(10), ['id' => 10, 'user_id' => 1]);
-		foreach ([$u1A, $u2A, $pA] as $record) {
-			$sessionA->getRecords()->add($record);
-		}
-		$sessionA->getRelations()->add(ToManyRelationState::full($u1A, 'posts', new RepresentationSchema($posts), [$pA]));
-		$sessionA->relation($u1A, 'posts')->detach($pA);
-
-		$sessionA->relation($u2A, 'posts')->attach($pA);
-
-		try {
-			$sessionA->flush();
-			self::fail('Expected detach + attach conflict to throw when attach runs second.');
-		} catch (StateException $exception) {
-			self::assertStringContainsString("Conflicting relation writes to 'posts.user_id' on record", $exception->getMessage());
-		}
-		self::assertSame(1, $pA->getValue('user_id'));
-
-		// Order B: user2 attaches first, then user1 detaches.
-		$sessionB = new Session(new RecordingCommandExecutor());
-		$u1B = RecordState::clean($users->getKey(1), ['id' => 1]);
-		$u2B = RecordState::clean($users->getKey(2), ['id' => 2]);
-		$pB = RecordState::clean($posts->getKey(10), ['id' => 10, 'user_id' => 1]);
-		foreach ([$u1B, $u2B, $pB] as $record) {
-			$sessionB->getRecords()->add($record);
-		}
-		$sessionB->getRelations()->add(ToManyRelationState::full($u1B, 'posts', new RepresentationSchema($posts), [$pB]));
-		$sessionB->relation($u2B, 'posts')->attach($pB);
-
-		$sessionB->relation($u1B, 'posts')->detach($pB);
-
-		try {
-			$sessionB->flush();
-			self::fail('Expected attach + detach conflict to throw when detach runs second.');
-		} catch (StateException $exception) {
-			self::assertStringContainsString("Conflicting relation writes to 'posts.user_id' on record", $exception->getMessage());
-		}
-		self::assertSame(1, $pB->getValue('user_id'));
-	}
-
-	public function testCrossRelationHasManyAndBelongsToRejectsConflictAndAllowsCompatibleOwner(): void
+	public function testCrossRelationHasManyAndBelongsToAllowCompatibleOwner(): void
 	{
 		[$users, $posts] = $this->userPostsModel(withBelongsTo: true);
-
-		// Conflict: user1 attaches post, post sets author = user2.
-		$conflictSession = new Session(new RecordingCommandExecutor());
-		$user1 = RecordState::clean($users->getKey(1), ['id' => 1]);
-		$user2 = RecordState::clean($users->getKey(2), ['id' => 2]);
-		$post = RecordState::clean($posts->getKey(10), ['id' => 10, 'user_id' => null]);
-		foreach ([$user1, $user2, $post] as $record) {
-			$conflictSession->getRecords()->add($record);
-		}
-
-		$conflictSession->relation($user1, 'posts')->attach($post);
-
-		$conflictSession->relation($post, 'author')->set($user2);
-
-		try {
-			$conflictSession->flush();
-			self::fail('Expected flush() to reject conflicting HasMany + BelongsTo writes.');
-		} catch (StateException $exception) {
-			self::assertStringContainsString("Conflicting relation writes to 'posts.user_id' on record", $exception->getMessage());
-		}
 
 		// Compatible same existing owner succeeds cleanly.
 		$okSession = new Session(new RecordingCommandExecutor());
@@ -171,45 +74,6 @@ final class PersistencePlanValidatorTest extends TestCase
 		$newOwnerSession->relation($newUser, 'posts')->attach($newPost);
 		$newOwnerSession->relation($newPost, 'author')->set($newUser);
 		self::assertCount(1, $newOwnerSession->relation($newPost, 'author')->diff()->getAdded());
-	}
-
-	public function testCrossOwnerHasOneMutualSwapIsRejectedAndRolledBack(): void
-	{
-		$registry = new Registry();
-		$profiles = $registry->collection('profiles')
-			->primaryKey('id')
-			->field('id', 'int')->end()
-			->field('user_id', 'int')->end();
-		$users = $registry->collection('users')
-			->primaryKey('id')
-			->field('id', 'int')->end();
-		$users->hasOne('profile', 'profiles')->innerKey('id')->outerKey('user_id')->nullable(true);
-
-		$executor = new RecordingCommandExecutor();
-		$session = new Session($executor);
-		$userA = RecordState::clean($users->getKey(1), ['id' => 1]);
-		$userB = RecordState::clean($users->getKey(2), ['id' => 2]);
-		$profile1 = RecordState::clean($profiles->getKey(10), ['id' => 10, 'user_id' => 1]);
-		$profile2 = RecordState::clean($profiles->getKey(20), ['id' => 20, 'user_id' => 2]);
-		foreach ([$userA, $userB, $profile1, $profile2] as $record) {
-			$session->getRecords()->add($record);
-		}
-		$session->getRelations()->add(ToOneRelationState::known($userA, 'profile', new RepresentationSchema($profiles), $profile1));
-		$session->getRelations()->add(ToOneRelationState::known($userB, 'profile', new RepresentationSchema($profiles), $profile2));
-
-		$session->relation($userA, 'profile')->set($profile2);
-
-		$session->relation($userB, 'profile')->set($profile1);
-
-		try {
-			$session->flush();
-			self::fail('Expected flush() to reject mutual HasOne swap.');
-		} catch (StateException $exception) {
-			self::assertStringContainsString("Conflicting relation writes to 'profiles.user_id' on record", $exception->getMessage());
-		}
-		self::assertSame([], $executor->getCommands());
-		self::assertSame(1, $profile1->getValue('user_id'));
-		self::assertSame(2, $profile2->getValue('user_id'));
 	}
 
 	public function testExclusiveHasManyDetachConflictsWithOtherOwnerAttach(): void
@@ -544,14 +408,14 @@ final class PersistencePlanValidatorTest extends TestCase
 		// 5. Explicit requireRecordOrder cycle on active records via PersistencePlanValidator
 		$first = RecordState::new($nodes);
 		$second = RecordState::new($nodes);
-		$orderContext = new PersistenceContext(new SessionContext());
+		$orderContext = new PersistenceContext(new SessionContext(), new CommandBuffer());
 		$orderContext->getRecords()->add($first);
 		$orderContext->getRecords()->add($second);
-		$orderContext->getEffects()->requireRecordOrder($first, $second);
-		$orderContext->getEffects()->requireRecordOrder($second, $first);
+		$orderContext->requireRecordOrder($first, $second);
+		$orderContext->requireRecordOrder($second, $first);
 
 		try {
-			(new PersistencePlanValidator())->validate($orderContext->getEffects(), $orderContext->getRecords());
+			(new PersistencePlanValidator())->validate($orderContext);
 			self::fail('Expected cyclic record ordering dependency to throw.');
 		} catch (StateException $exception) {
 			self::assertStringContainsString('Circular unresolved generated-key dependency detected across relation edits.', $exception->getMessage());

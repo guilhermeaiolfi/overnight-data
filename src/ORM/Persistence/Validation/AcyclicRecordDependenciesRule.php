@@ -5,38 +5,28 @@ declare(strict_types=1);
 namespace ON\Data\ORM\Persistence\Validation;
 
 use ON\Data\ORM\Exception\StateException;
-use ON\Data\ORM\Persistence\RelationEffects;
+use ON\Data\ORM\Persistence\PersistenceContext;
 use ON\Data\ORM\Record\RecordState;
-use ON\Data\ORM\Record\RecordStateStore;
 use ON\Data\ORM\Record\ValueRef;
 
 final class AcyclicRecordDependenciesRule implements PersistencePlanRuleInterface
 {
-	public function validate(RelationEffects $effects, RecordStateStore $records): void
+	public function validate(PersistenceContext $context): void
 	{
 		$edges = [];
-		$writes = $effects->getWrites();
+		$activeHashes = [];
 
-		foreach ($writes as $write) {
-			$targetHash = $write->record->getStateHash();
-			foreach ($write->values as $value) {
-				if (! $value instanceof ValueRef || $value->isResolved()) {
-					continue;
-				}
-
-				$source = $value->getRecord();
-				if ($source->isNew()) {
-					$this->addDependencyEdge($edges, $source, $write->record, $targetHash);
-				}
-			}
-		}
-
-		foreach ($records->getAll() as $record) {
-			if ($record->isRemoved()) {
+		foreach ($context->getRecords()->getAll() as $record) {
+			if ($record->isClean()) {
 				continue;
 			}
 
 			$targetHash = $record->getStateHash();
+			$activeHashes[$targetHash] = true;
+			if ($record->isRemoved()) {
+				continue;
+			}
+
 			foreach ($record->getValues() as $value) {
 				if ($value instanceof ValueRef && ! $value->isResolved() && $value->getRecord()->isNew()) {
 					$this->addDependencyEdge($edges, $value->getRecord(), $record, $targetHash);
@@ -44,22 +34,7 @@ final class AcyclicRecordDependenciesRule implements PersistencePlanRuleInterfac
 			}
 		}
 
-		$activeHashes = [];
-		foreach ($records->getAll() as $record) {
-			if (! $record->isClean()) {
-				$activeHashes[$record->getStateHash()] = true;
-			}
-		}
-		foreach ($writes as $write) {
-			if ($write->changesRecord()) {
-				$activeHashes[$write->record->getStateHash()] = true;
-			}
-		}
-		foreach ($effects->getRemovals() as $deleted) {
-			$activeHashes[$deleted->getStateHash()] = true;
-		}
-
-		foreach ($effects->getRecordDependencies() as $afterHash => $beforeHashes) {
+		foreach ($context->getRecordDependencies() as $afterHash => $beforeHashes) {
 			if (! isset($activeHashes[$afterHash])) {
 				continue;
 			}

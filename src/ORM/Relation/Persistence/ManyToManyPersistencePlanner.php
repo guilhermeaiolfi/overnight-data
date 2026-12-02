@@ -73,7 +73,7 @@ final class ManyToManyPersistencePlanner implements RelationPersistencePlannerIn
 
 		foreach ($collection->getAdded() as $item) {
 			$target = $this->records->resolve($context, $relation, $item, 'target');
-			$context->getEffects()->addCommand(new InsertCommand(
+			$context->getCommands()->add(new InsertCommand(
 				$throughCollection,
 				$this->buildThroughValues($relation, $owner, $target),
 			));
@@ -81,7 +81,7 @@ final class ManyToManyPersistencePlanner implements RelationPersistencePlannerIn
 
 		foreach ($collection->getRemoved() as $item) {
 			$target = $this->records->resolve($context, $relation, $item, 'target');
-			$context->getEffects()->addCommand(new DeleteCommand(
+			$context->getCommands()->add(new DeleteCommand(
 				$throughCollection,
 				$this->buildThroughValues($relation, $owner, $target),
 				ExpectedAffectedRows::zeroOrOne(),

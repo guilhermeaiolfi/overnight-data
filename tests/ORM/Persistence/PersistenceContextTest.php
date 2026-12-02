@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\ORM\Persistence;
 
+use ON\Data\ORM\Persistence\CommandBuffer;
 use ON\Data\ORM\Persistence\PersistenceContext;
-use ON\Data\ORM\Persistence\RelationEffects;
 use ON\Data\ORM\Record\RecordStateStore;
 use ON\Data\ORM\Relation\RelationStateStore;
 use ON\Data\ORM\Representation\State\RepresentationStateStore;
@@ -19,15 +19,15 @@ final class PersistenceContextTest extends TestCase
 		$records = new RecordStateStore();
 		$representations = new RepresentationStateStore();
 		$relations = new RelationStateStore();
-		$effects = new RelationEffects();
+		$commands = new CommandBuffer();
 		$session = new SessionContext($records, $representations, $relations);
-		$context = new PersistenceContext($session, $effects);
+		$context = new PersistenceContext($session, $commands);
 
 		self::assertSame($session, $context->getSession());
 		self::assertSame($records, $context->getRecords());
 		self::assertSame($representations, $context->getRepresentations());
 		self::assertSame($relations, $context->getRelations());
-		self::assertSame($effects, $context->getEffects());
+		self::assertSame($commands, $context->getCommands());
 	}
 
 	public function testContextDoesNotAddRepresentationSpecificShortcuts(): void

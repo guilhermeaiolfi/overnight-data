@@ -5,12 +5,10 @@ declare(strict_types=1);
 namespace ON\Data\ORM\Persistence;
 
 use ON\Data\ORM\Persistence\Validation\AcyclicRecordDependenciesRule;
-use ON\Data\ORM\Persistence\Validation\ConflictingRecordWritesRule;
 use ON\Data\ORM\Persistence\Validation\DeletionConflictRule;
 use ON\Data\ORM\Persistence\Validation\ImmutablePrimaryKeyRule;
 use ON\Data\ORM\Persistence\Validation\PersistencePlanRuleInterface;
 use ON\Data\ORM\Persistence\Validation\ResolvableKeyReferenceRule;
-use ON\Data\ORM\Record\RecordStateStore;
 
 final class PersistencePlanValidator
 {
@@ -28,17 +26,16 @@ final class PersistencePlanValidator
 	{
 		return [
 			new DeletionConflictRule(),
-			new ConflictingRecordWritesRule(),
 			new ImmutablePrimaryKeyRule(),
 			new ResolvableKeyReferenceRule(),
 			new AcyclicRecordDependenciesRule(),
 		];
 	}
 
-	public function validate(RelationEffects $effects, RecordStateStore $records): void
+	public function validate(PersistenceContext $context): void
 	{
 		foreach ($this->rules as $rule) {
-			$rule->validate($effects, $records);
+			$rule->validate($context);
 		}
 	}
 }

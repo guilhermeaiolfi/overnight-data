@@ -91,10 +91,9 @@ final class HasOnePersistencePlanner implements RelationPersistencePlannerInterf
 		$baselineRecord = $baselineTarget === null
 			? null
 			: $this->records->resolve($context, $relation, $baselineTarget, 'target');
-		$effects = $context->getEffects();
 
 		if ($baselineRecord !== null) {
-			if (InverseOwnershipGuard::conflictsWithOwner($relation, $owner, $baselineRecord)) {
+			if (InverseOwnershipGuard::conflictsWithOwner($relation, $owner, $baselineRecord, $context->getInitialValues($baselineRecord))) {
 				throw new RelationPersistenceException(sprintf(
 					"Relation '%s' on owner collection '%s' cannot unlink target because it no longer belongs to this owner.",
 					$relation->getName(),
@@ -117,16 +116,18 @@ final class HasOnePersistencePlanner implements RelationPersistencePlannerInterf
 			}
 
 			if ($relation->isExclusive()) {
-				$effects->remove($baselineRecord);
-			} elseif (! $baselineRecord->isRemoved()) {
-				$this->keys->nullValues($effects, $baselineRecord, $relation->getOuterKeys());
+				if (! $baselineRecord->isRemoved()) {
+					$baselineRecord->markRemoved();
+				}
+			} elseif (! $context->wasRemoved($baselineRecord)) {
+				$this->keys->nullValues($baselineRecord, $relation->getOuterKeys());
 			}
 		}
 
 		if ($currentRecord !== null) {
-			$this->keys->copyOwnerKeys($effects, $relation, $owner, $currentRecord);
+			$this->keys->copyOwnerKeys($relation, $owner, $currentRecord);
 			if ($baselineRecord !== null) {
-				$effects->requireRecordOrder($baselineRecord, $currentRecord);
+				$context->requireRecordOrder($baselineRecord, $currentRecord);
 			}
 		}
 	}

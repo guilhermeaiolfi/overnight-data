@@ -14,10 +14,6 @@ interface RelationPersistencePlannerInterface
 {
 	public function validate(RelationInterface $relation, RelationStateInterface $state): void;
 
-	/**
-	 * Declare effects through PersistenceContext::getEffects().
-	 * Use record writes or removals for managed records and commands for untracked rows.
-	 */
 	public function plan(PersistenceContext $context, RelationInterface $relation, RelationStateInterface $change): void;
 
 	public function onCommand(

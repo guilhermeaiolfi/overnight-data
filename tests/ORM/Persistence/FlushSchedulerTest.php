@@ -10,6 +10,7 @@ use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\ORM\Exception\InvalidCommandException;
 use ON\Data\ORM\Exception\UnexpectedAffectedRowsException;
+use ON\Data\ORM\Persistence\CommandBuffer;
 use ON\Data\ORM\Persistence\CommandExecutorInterface;
 use ON\Data\ORM\Persistence\CommandInterface;
 use ON\Data\ORM\Persistence\CommandResult;
@@ -17,11 +18,12 @@ use ON\Data\ORM\Persistence\DeleteCommand;
 use ON\Data\ORM\Persistence\ExpectedAffectedRows;
 use ON\Data\ORM\Persistence\FlushScheduler;
 use ON\Data\ORM\Persistence\InsertCommand;
-use ON\Data\ORM\Persistence\RelationEffects;
+use ON\Data\ORM\Persistence\PersistenceContext;
 use ON\Data\ORM\Persistence\UpdateCommand;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Record\RecordStateStore;
 use ON\Data\ORM\Relation\Persistence\RelationPersistenceResult;
+use ON\Data\ORM\SessionContext;
 use PHPUnit\Framework\TestCase;
 use Tests\ON\Data\ORM\Support\OrmFixture;
 use Tests\ON\Data\Support\RecordingCommandExecutor;
@@ -544,13 +546,13 @@ final class FlushSchedulerTest extends TestCase
 		$first->setValue('name', 'First Updated');
 		$second->setValue('name', 'Second Updated');
 
-		$effects = new RelationEffects();
+		$persistence = new PersistenceContext(new SessionContext(), new CommandBuffer());
 		// Insert $second before $first in RecordStateStore so only the dependency edge guarantees $first runs first.
-		$effects->requireRecordOrder($first, $second);
-		$effects->requireRecordOrder($clean, $second);
-		$effects->requireRecordOrder($second, $second);
+		$persistence->requireRecordOrder($first, $second);
+		$persistence->requireRecordOrder($clean, $second);
+		$persistence->requireRecordOrder($second, $second);
 
-		$plan = new RelationPersistenceResult([], [], $effects->getRecordDependencies());
+		$plan = new RelationPersistenceResult([], [], $persistence->getRecordDependencies());
 		$executor = new RecordingCommandExecutor();
 
 		(new FlushScheduler($executor))->run($this->states($second, $first, $clean), $plan);
@@ -571,11 +573,11 @@ final class FlushSchedulerTest extends TestCase
 		$first->setValue('name', 'First Updated');
 		$second->setValue('name', 'Second Updated');
 
-		$effects = new RelationEffects();
-		$effects->requireRecordOrder($first, $second);
-		$effects->requireRecordOrder($second, $first);
+		$persistence = new PersistenceContext(new SessionContext(), new CommandBuffer());
+		$persistence->requireRecordOrder($first, $second);
+		$persistence->requireRecordOrder($second, $first);
 
-		$plan = new RelationPersistenceResult([], [], $effects->getRecordDependencies());
+		$plan = new RelationPersistenceResult([], [], $persistence->getRecordDependencies());
 
 		$this->expectException(InvalidCommandException::class);
 		$this->expectExceptionMessage('cyclic ordering dependency');

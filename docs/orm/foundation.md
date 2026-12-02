@@ -379,7 +379,7 @@ The default DTO array is not itself a change-notifying collection wrapper.
 
 Query hydration seeds baseline membership directly via `mergeBaseline()` with `RelationLoadKnowledge` (`Full`, `Partial`, `Unknown`). `ToOneRelationState` keeps baseline and current target `RecordState` identities (plus `baselineKnown`) so planners can distinguish unchanged, replaced, and cleared references.
 
-Relation state records intent. `RelationEditor` applies each edit atomically and checks its target and baseline. During flush, after scalar synchronization, the configured planners translate relation deltas into buffered foreign-key writes, through-row commands, or deletion where the relation's exclusive policy requires it. `PersistencePlanValidator` checks the combined plan before it can change managed records. A backing collection adapter is not required, and a generic collection library does not own these ORM semantics.
+Relation state records intent. `RelationEditor` applies each edit atomically and checks its target and baseline. During flush, after scalar synchronization, configured planners update managed records and queue commands for through rows. `PersistencePlanValidator` checks the resulting record state and queued commands before execution. A backing collection adapter is not required, and a generic collection library does not own these ORM semantics.
 
 ## Synchronization responsibilities
 
@@ -400,7 +400,7 @@ Several field updates can target one record. Persistence planning reads that rec
 | Prepare and track writable query results | `QueryResultHydrator` |
 | Field conflicts, sync planning, and batch application | `ScalarRepresentationSynchronizer` |
 | Edit relation membership explicitly and inspect diffs | `RelationEditor`, `RelationDiff`, `ToManyRelationState`, `ToOneRelationState` |
-| Translate relation deltas into validated persistence effects | `RelationPersistencePlanner`, `RelationEffects`, `PersistencePlanValidator`, and the relation's configured planner |
+| Apply relation deltas and validate the resulting record state | `RelationPersistencePlanner`, `PersistencePlanValidator`, and the relation's configured planner |
 | Transactional flush orchestration and rollback | `FlushExecutor` |
 | Schedule scalar/dependent commands and finalize record state | `FlushScheduler` |
 | Convert command values or execute backend commands | `CommandExecutor` / `SqlCommandExecutor` |
