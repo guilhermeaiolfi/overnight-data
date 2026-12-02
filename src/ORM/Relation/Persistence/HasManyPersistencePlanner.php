@@ -19,15 +19,13 @@ use ON\Data\ORM\Relation\ToManyRelationState;
 final class HasManyPersistencePlanner implements RelationPersistencePlannerInterface
 {
 	private TrackedRecordResolver $records;
-	private ForeignKeyWriter $keys;
 
 	/** @var array<int, array<string, true>> */
 	private array $guardedUnlinks = [];
 
-	public function __construct(?TrackedRecordResolver $records = null, ?ForeignKeyWriter $keys = null)
+	public function __construct(?TrackedRecordResolver $records = null)
 	{
 		$this->records = $records ?? new TrackedRecordResolver();
-		$this->keys = $keys ?? new ForeignKeyWriter();
 	}
 
 	public function validate(RelationInterface $relation, RelationStateInterface $state): void
@@ -83,7 +81,11 @@ final class HasManyPersistencePlanner implements RelationPersistencePlannerInter
 
 		foreach ($collection->getAdded() as $item) {
 			$child = $this->records->resolve($context, $relation, $item, 'child');
-			$this->keys->copyOwnerKeys($relation, $owner, $child);
+			$foreignKeys = [];
+			foreach ($relation->getKeyPairing()->getPairs() as ['left' => $ownerField, 'right' => $childField]) {
+				$foreignKeys[$childField] = $owner->getValueRef($ownerField);
+			}
+			$child->setValues($foreignKeys);
 		}
 
 		foreach ($collection->getRemoved() as $item) {
@@ -116,7 +118,9 @@ final class HasManyPersistencePlanner implements RelationPersistencePlannerInter
 					$child->markRemoved();
 				}
 			} elseif (! $context->wasRemoved($child)) {
-				$this->keys->nullValues($child, $relation->getOuterKeys());
+				foreach ($relation->getOuterKeys() as $field) {
+					$child->setValue((string) $field, null);
+				}
 			}
 		}
 	}

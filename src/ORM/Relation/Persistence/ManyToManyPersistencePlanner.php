@@ -21,12 +21,10 @@ use ON\Data\ORM\Relation\ToManyRelationState;
 final class ManyToManyPersistencePlanner implements RelationPersistencePlannerInterface
 {
 	private TrackedRecordResolver $records;
-	private ForeignKeyWriter $keys;
 
-	public function __construct(?TrackedRecordResolver $records = null, ?ForeignKeyWriter $keys = null)
+	public function __construct(?TrackedRecordResolver $records = null)
 	{
 		$this->records = $records ?? new TrackedRecordResolver();
-		$this->keys = $keys ?? new ForeignKeyWriter();
 	}
 
 	public function validate(RelationInterface $relation, RelationStateInterface $state): void
@@ -102,32 +100,15 @@ final class ManyToManyPersistencePlanner implements RelationPersistencePlannerIn
 	 */
 	private function buildThroughValues(M2MRelation $relation, RecordState $owner, RecordState $target): array
 	{
-		return array_replace(
-			$this->keys->buildValues(
-				$relation->getName(),
-				$relation->getInnerKeys(),
-				$relation->getThrough()->getInnerKeys(),
-				$owner,
-				static fn (string $relationName, string $sourceField, int|string $index): RelationPersistenceException => new RelationPersistenceException(sprintf(
-					"Relation '%s' through mapping is missing a target field for %s field '%s'.",
-					$relationName,
-					'owner',
-					$sourceField,
-				)),
-			),
-			$this->keys->buildValues(
-				$relation->getName(),
-				$relation->getOuterKeys(),
-				$relation->getThrough()->getOuterKeys(),
-				$target,
-				static fn (string $relationName, string $sourceField, int|string $index): RelationPersistenceException => new RelationPersistenceException(sprintf(
-					"Relation '%s' through mapping is missing a target field for %s field '%s'.",
-					$relationName,
-					'target',
-					$sourceField,
-				)),
-			),
-		);
+		$values = [];
+		foreach ($relation->getKeyPairing()->getPairs() as ['left' => $ownerField, 'right' => $throughField]) {
+			$values[$throughField] = $owner->getValueRef($ownerField);
+		}
+		foreach ($relation->getThrough()->getKeyPairing()->getPairs() as ['left' => $throughField, 'right' => $targetField]) {
+			$values[$throughField] = $target->getValueRef($targetField);
+		}
+
+		return $values;
 	}
 
 	private function requireManyToManyCollection(RelationInterface $relation, RelationStateInterface $change): ToManyRelationState
