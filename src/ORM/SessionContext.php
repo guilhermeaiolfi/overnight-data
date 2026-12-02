@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace ON\Data\ORM;
 
+use Closure;
 use ON\Data\ORM\Exception\SyncException;
 use ON\Data\ORM\Record\RecordStateStore;
 use ON\Data\ORM\Relation\RelationStateStore;
@@ -78,5 +79,20 @@ final class SessionContext
 		$this->representations->clear();
 		$this->intents->clear();
 		$this->relations->clear();
+	}
+
+	public function checkpoint(): SessionCheckpoint
+	{
+		return SessionCheckpoint::capture($this);
+	}
+
+	/**
+	 * @template T
+	 * @param Closure(): T $operation
+	 * @return T
+	 */
+	public function atomic(Closure $operation): mixed
+	{
+		return SessionCheckpoint::atomic($this, $operation);
 	}
 }

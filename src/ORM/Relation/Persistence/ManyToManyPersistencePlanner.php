@@ -7,6 +7,7 @@ namespace ON\Data\ORM\Relation\Persistence;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Exception\RelationPersistenceException;
+use ON\Data\ORM\Persistence\CommandInterface;
 use ON\Data\ORM\Persistence\DeleteCommand;
 use ON\Data\ORM\Persistence\ExpectedAffectedRows;
 use ON\Data\ORM\Persistence\InsertCommand;
@@ -64,6 +65,14 @@ final class ManyToManyPersistencePlanner implements RelationPersistencePlannerIn
 				ExpectedAffectedRows::zeroOrOne(),
 			));
 		}
+	}
+
+	public function onCommand(
+		CommandInterface $command,
+		RecordState $record,
+		RelationInterface $relation,
+		RelationStateInterface $change,
+	): void {
 	}
 
 	/**

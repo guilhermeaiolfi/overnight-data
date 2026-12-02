@@ -8,6 +8,7 @@ use ON\Data\Database\Exception\UnsupportedQueryException;
 use ON\Data\Query\DerivedSelectQuery;
 use ON\Data\Query\Expression\FieldRef;
 use ON\Data\Query\Expression\FunctionCallExpression;
+use ON\Data\Query\FieldSourceInterface;
 use ON\Data\Query\QueryFunction\FunctionCompilationException;
 use ON\Data\Query\QuerySourceInterface;
 use ON\Data\Query\SelectQuery;
@@ -38,13 +39,34 @@ final class SqlTranslationContext
 	private array $stack = [];
 
 	public function __construct(
-		private readonly SelectQuery $root,
+		private readonly ?SelectQuery $root = null,
+		private readonly ?FieldSourceInterface $outerSource = null,
+		private readonly ?string $outerQualifier = null,
 	) {
 	}
 
-	public function root(): SelectQuery
+	public function root(): ?SelectQuery
 	{
 		return $this->root;
+	}
+
+	public function isOuterSource(FieldSourceInterface $source): bool
+	{
+		return $this->outerSource !== null && $source === $this->outerSource;
+	}
+
+	public function outerQualifier(): ?string
+	{
+		return $this->outerQualifier;
+	}
+
+	public function unsupported(string $reason): UnsupportedQueryException
+	{
+		if ($this->root instanceof SelectQuery) {
+			return UnsupportedQueryException::forQuery($this->root, $reason);
+		}
+
+		return UnsupportedQueryException::forReason($reason);
 	}
 
 	public function aliasFor(QuerySourceInterface $source): string
@@ -102,14 +124,12 @@ final class SqlTranslationContext
 
 	public function assertAccessible(FieldRef $field): void
 	{
-		if (! in_array($field->getQuery(), $this->stack, true)) {
-			throw UnsupportedQueryException::forQuery(
-				$this->root,
-				sprintf(
-					"Field '%s' is referenced outside the active query scope.",
-					$field->getName(),
-				)
-			);
+		$source = $field->getSource();
+		if (! $source instanceof QuerySourceInterface || ! in_array($source->getQuery(), $this->stack, true)) {
+			throw $this->unsupported(sprintf(
+				"Field '%s' is referenced outside the active query scope.",
+				$field->getName(),
+			));
 		}
 	}
 
@@ -121,10 +141,7 @@ final class SqlTranslationContext
 			}
 		}
 
-		throw UnsupportedQueryException::forQuery(
-			$this->root,
-			"Source field is referenced outside the active query scope.",
-		);
+		throw $this->unsupported('Source field is referenced outside the active query scope.');
 	}
 
 	public function contains(SelectQuery $query): bool

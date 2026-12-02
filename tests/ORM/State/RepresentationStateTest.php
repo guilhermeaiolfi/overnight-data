@@ -87,21 +87,20 @@ final class RepresentationStateTest extends TestCase
 		RepresentationState::fromRecords($schema, ['' => RecordState::new($posts)]);
 	}
 
-	public function testBaselineSnapshotPreservesNullAndMissingPathsAcrossRestore(): void
+	public function testBaselinesPreserveNullAndExcludeMissingPaths(): void
 	{
 		$users = $this->users();
 		$schema = new RepresentationSchema($users);
 		$schema->addField(new RepresentationFieldSchema('name', $users, 'name'));
 		$schema->addField(new RepresentationFieldSchema('email', $users, 'email'));
 		$state = RepresentationState::fromRecords($schema, ['' => RecordState::new($users, ['name' => null])]);
-		$snapshot = $state->snapshotBaselines();
 
-		$state->acceptSyncedValues(['email' => 'a@example.test']);
-		self::assertSame(['name' => null, 'email' => 'a@example.test'], $state->snapshotBaselines());
-
-		$state->restoreBaselines($snapshot);
 		self::assertTrue($state->hasBaseline('name'));
 		self::assertNull($state->getBaseline('name'));
 		self::assertFalse($state->hasBaseline('email'));
+		self::assertSame(['name' => null], $state->getBaselines());
+
+		$state->acceptSyncedValues(['email' => 'a@example.test']);
+		self::assertSame(['name' => null, 'email' => 'a@example.test'], $state->getBaselines());
 	}
 }

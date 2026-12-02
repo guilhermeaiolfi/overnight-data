@@ -10,6 +10,7 @@ use ON\Data\ORM\History\FlushCapture;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Record\RecordStateStore;
 use ON\Data\ORM\Record\ValueRef;
+use ON\Data\ORM\Relation\Persistence\RelationPersistenceResult;
 
 final class FlushScheduler
 {
@@ -29,11 +30,11 @@ final class FlushScheduler
 	}
 
 	/**
-	 * @param list<CommandInterface> $commands
+	 * @param RelationPersistenceResult|list<CommandInterface> $plan
 	 */
 	public function run(
 		RecordStateStore $states,
-		array $commands = [],
+		RelationPersistenceResult|array $plan = [],
 		bool $deferFinalizers = false,
 		?FlushCapture $capture = null,
 	): DeferredFlushResult {
@@ -41,7 +42,9 @@ final class FlushScheduler
 		$finalizers = [];
 		$snapshot = $states->getAll();
 		$pendingRecords = [];
-		$pendingCommands = $commands;
+		$relationPlan = $plan instanceof RelationPersistenceResult ? $plan : null;
+		$pendingCommands = $relationPlan !== null ? $relationPlan->getCommands() : $plan;
+		$recordDependencies = $relationPlan?->getRecordDependencies() ?? [];
 
 		foreach ($snapshot as $record) {
 			$pendingRecords[$record->getStateHash()] = $record;
@@ -70,6 +73,10 @@ final class FlushScheduler
 					continue;
 				}
 
+				if ($this->findPendingRecordDependency($stateHash, $pendingRecords, $recordDependencies) !== null) {
+					continue;
+				}
+
 				if ($this->getBlockingValueRefs($record) !== []) {
 					continue;
 				}
@@ -88,6 +95,8 @@ final class FlushScheduler
 
 					continue;
 				}
+
+				$relationPlan?->onCommand($command, $record);
 
 				$result = $this->executor->execute($command);
 				$this->affectedRows->validate($command, $result);
@@ -134,7 +143,7 @@ final class FlushScheduler
 		} while ($progress && ($pendingRecords !== [] || $pendingCommands !== []));
 
 		if ($pendingRecords !== []) {
-			$this->throwBlockedByUnresolvedValueRef($pendingRecords);
+			$this->throwBlockedByDependency($pendingRecords, $recordDependencies);
 		}
 
 		if ($pendingCommands !== []) {
@@ -142,6 +151,24 @@ final class FlushScheduler
 		}
 
 		return new DeferredFlushResult($results, $finalizers);
+	}
+
+	/**
+	 * @param array<string, RecordState> $pending
+	 * @param array<string, array<string, true>> $recordDependencies
+	 */
+	private function findPendingRecordDependency(
+		string $stateHash,
+		array $pending,
+		array $recordDependencies,
+	): ?RecordState {
+		foreach ($recordDependencies[$stateHash] ?? [] as $beforeHash => $_) {
+			if (isset($pending[$beforeHash])) {
+				return $pending[$beforeHash];
+			}
+		}
+
+		return null;
 	}
 
 	/**
@@ -173,6 +200,39 @@ final class FlushScheduler
 
 	/**
 	 * @param array<string, RecordState> $pending
+	 * @param array<string, array<string, true>> $recordDependencies
+	 */
+	private function throwBlockedByDependency(array $pending, array $recordDependencies): never
+	{
+		foreach ($pending as $stateHash => $record) {
+			if ($this->findPendingRecordDependency($stateHash, $pending, $recordDependencies) !== null) {
+				continue;
+			}
+
+			$unresolved = $this->getBlockingValueRefs($record);
+			if ($unresolved !== []) {
+				$this->throwUnresolvedValueRef($record, $unresolved);
+			}
+		}
+
+		foreach ($pending as $stateHash => $record) {
+			$before = $this->findPendingRecordDependency($stateHash, $pending, $recordDependencies);
+			if ($before !== null) {
+				throw new InvalidCommandException(sprintf(
+					"Cannot flush collection '%s' record '%s' because it is blocked by a cyclic ordering dependency on '%s' record '%s'.",
+					$record->getCollection()->getName(),
+					$record->getStateHash(),
+					$before->getCollection()->getName(),
+					$before->getStateHash(),
+				));
+			}
+		}
+
+		$this->throwBlockedByUnresolvedValueRef($pending);
+	}
+
+	/**
+	 * @param array<string, RecordState> $pending
 	 */
 	private function throwBlockedByUnresolvedValueRef(array $pending): never
 	{
@@ -182,17 +242,29 @@ final class FlushScheduler
 				$unresolved = $record->getUnresolvedValueRefs();
 			}
 
-			foreach ($unresolved as $field => $ref) {
-				throw new InvalidCommandException(sprintf(
-					"Cannot flush collection '%s' record '%s' because field '%s' references unresolved value '%s.%s' on record '%s'.",
-					$record->getCollection()->getName(),
-					$record->getStateHash(),
-					(string) $field,
-					$ref->getRecord()->getCollection()->getName(),
-					$ref->getField(),
-					$ref->getRecord()->getStateHash(),
-				));
+			if ($unresolved !== []) {
+				$this->throwUnresolvedValueRef($record, $unresolved);
 			}
+		}
+
+		throw new InvalidCommandException('Cannot flush records because pending records made no progress.');
+	}
+
+	/**
+	 * @param array<string, ValueRef> $unresolved
+	 */
+	private function throwUnresolvedValueRef(RecordState $record, array $unresolved): never
+	{
+		foreach ($unresolved as $field => $ref) {
+			throw new InvalidCommandException(sprintf(
+				"Cannot flush collection '%s' record '%s' because field '%s' references unresolved value '%s.%s' on record '%s'.",
+				$record->getCollection()->getName(),
+				$record->getStateHash(),
+				(string) $field,
+				$ref->getRecord()->getCollection()->getName(),
+				$ref->getField(),
+				$ref->getRecord()->getStateHash(),
+			));
 		}
 
 		throw new InvalidCommandException('Cannot flush records because pending records made no progress.');

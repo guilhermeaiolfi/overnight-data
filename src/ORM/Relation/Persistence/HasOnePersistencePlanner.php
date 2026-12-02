@@ -7,6 +7,7 @@ namespace ON\Data\ORM\Relation\Persistence;
 use ON\Data\Definition\Relation\HasOneRelation;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Exception\RelationPersistenceException;
+use ON\Data\ORM\Persistence\CommandInterface;
 use ON\Data\ORM\Persistence\PersistenceContext;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Relation\RelationStateInterface;
@@ -74,5 +75,13 @@ final class HasOnePersistencePlanner implements RelationPersistencePlannerInterf
 		if ($currentRecord instanceof RecordState) {
 			$this->keys->copyOwnerKeys($relation, $owner, $currentRecord);
 		}
+	}
+
+	public function onCommand(
+		CommandInterface $command,
+		RecordState $record,
+		RelationInterface $relation,
+		RelationStateInterface $change,
+	): void {
 	}
 }

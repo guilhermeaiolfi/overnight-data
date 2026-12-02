@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace ON\Data\Database\Sql;
 
+use ON\Data\Database\ConnectionInterface;
 use ON\Data\Database\DatabasePlatformInterface;
 use ON\Data\Database\Exception\UnsupportedQueryException;
+use ON\Data\Database\Sql\Dialect\DialectFactory;
 use ON\Data\Database\Sql\Dialect\DialectInterface;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Field\FieldInterface;
@@ -40,6 +42,7 @@ use ON\Data\Query\Expression\ValueExpressionInterface;
 use ON\Data\Query\Expression\ValueOperation;
 use ON\Data\Query\Expression\ValueOperationExpression;
 use ON\Data\Query\Expression\WindowFunctionExpression;
+use ON\Data\Query\FieldSourceInterface;
 use ON\Data\Query\Join;
 use ON\Data\Query\JoinType;
 use ON\Data\Query\QueryFunction\FunctionArguments;
@@ -65,6 +68,19 @@ final class SqlQueryCompiler
 	) {
 	}
 
+	public static function forConnection(
+		ConnectionInterface $connection,
+		?DialectInterface $dialect = null,
+		?ConversionGateway $gateway = null,
+	): self {
+		return new self(
+			$dialect ?? DialectFactory::forConnection($connection),
+			$connection,
+			$gateway ?? ConversionGateway::createDefault(),
+			$connection->tablePrefix(),
+		);
+	}
+
 	public function compile(SelectQuery $query, ?int $maxRows = null): CompiledQuery
 	{
 		$context = new SqlTranslationContext($query);
@@ -74,6 +90,14 @@ final class SqlQueryCompiler
 
 			return new CompiledQuery($sql->sql(), $sql->parameters(), $columns);
 		});
+	}
+
+	public function compileCondition(
+		ConditionInterface $condition,
+		FieldSourceInterface $outerSource,
+		string $outerQualifier,
+	): SqlFragment {
+		return $this->translateCondition($condition, new SqlTranslationContext(null, $outerSource, $outerQualifier));
 	}
 
 	/**
@@ -142,7 +166,7 @@ final class SqlQueryCompiler
 
 			if ($expression instanceof StarExpression) {
 				if ($root && ! $publicColumn && $publicNames !== []) {
-					$source = $this->resolveFieldSource($expression->getSource(), $query);
+					$source = $this->resolveFieldSource($expression->getSource(), $context);
 					$sourceAlias = $context->aliasFor($source);
 					$fields = $this->starBackendFields($source);
 					if ($fields === []) {
@@ -275,7 +299,7 @@ final class SqlQueryCompiler
 			),
 			$condition instanceof InCondition => $this->translateIn($condition, $context, $joinContext),
 			$condition instanceof ExistsCondition => $this->translateExists($condition, $context),
-			default => throw UnsupportedQueryException::forQuery($context->root(), 'unknown condition type'),
+			default => throw $context->unsupported('unknown condition type'),
 		};
 	}
 
@@ -418,7 +442,7 @@ final class SqlQueryCompiler
 			$expression instanceof WindowFunctionExpression => $this->translateWindowFunction($expression, $context, $joinContext),
 			$expression instanceof FunctionCallExpression => $this->translateFunctionCall($expression, $context, $joinContext),
 			$expression instanceof SubqueryExpression => $this->compileNestedQuery($expression->getQuery(), $context, QueryUsage::SCALAR_SUBQUERY),
-			default => throw UnsupportedQueryException::forQuery($context->root(), 'unknown value expression type'),
+			default => throw $context->unsupported('unknown value expression type'),
 		};
 	}
 
@@ -589,20 +613,31 @@ final class SqlQueryCompiler
 		SqlTranslationContext $context,
 		?Join $joinContext = null,
 	): SqlFragment {
+		$fieldSource = $field->getSource();
+		if ($context->isOuterSource($fieldSource)) {
+			$qualifier = $context->outerQualifier();
+			if ($qualifier === null) {
+				throw $context->unsupported(sprintf("Field '%s' has no outer qualifier.", $field->getName()));
+			}
+
+			return SqlFragment::raw($qualifier . '.' . $this->quote($field->getField()->getColumn()));
+		}
+
 		$context->assertAccessible($field);
-		$query = $field->getQuery();
+		if (! $fieldSource instanceof QuerySourceInterface) {
+			throw $context->unsupported(sprintf("Field '%s' is referenced outside the active query scope.", $field->getName()));
+		}
+
+		$query = $fieldSource->getQuery();
 
 		if (! $context->isCurrent($query) && ! $context->isAncestor($query)) {
-			throw UnsupportedQueryException::forQuery(
-				$context->root(),
-				sprintf("Field '%s' is referenced outside the active query scope.", $field->getName()),
-			);
+			throw $context->unsupported(sprintf("Field '%s' is referenced outside the active query scope.", $field->getName()));
 		}
 
 		try {
-			$source = $this->resolveFieldSource($field->getSource(), $context->root(), $joinContext);
+			$source = $this->resolveFieldSource($fieldSource, $context, $joinContext);
 		} catch (RelationLoaderException $exception) {
-			throw UnsupportedQueryException::forQuery($context->root(), $exception->getMessage());
+			throw $context->unsupported($exception->getMessage());
 		}
 
 		return SqlFragment::raw($this->quoteQualified(
@@ -912,7 +947,7 @@ final class SqlQueryCompiler
 
 	private function resolveFieldSource(
 		QuerySourceInterface $source,
-		SelectQuery $query,
+		SqlTranslationContext $context,
 		?Join $joinContext = null,
 	): QuerySourceInterface {
 		if (! $source instanceof RelationRef) {
@@ -929,14 +964,11 @@ final class SqlQueryCompiler
 
 		$path = implode('.', $source->getPath());
 
-		throw UnsupportedQueryException::forQuery(
-			$query,
-			sprintf(
-				'Join "%s" cannot use unresolved relation path "%s" inside ON conditions.',
-				$joinContext->getName(),
-				$path,
-			),
-		);
+		throw $context->unsupported(sprintf(
+			'Join "%s" cannot use unresolved relation path "%s" inside ON conditions.',
+			$joinContext->getName(),
+			$path,
+		));
 	}
 
 	/**

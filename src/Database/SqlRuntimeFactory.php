@@ -7,6 +7,7 @@ namespace ON\Data\Database;
 use ON\Data\Database\Pdo\PdoConnection;
 use ON\Data\Database\Sql\Dialect\DialectFactory;
 use ON\Data\Database\Sql\SqlCommandExecutor;
+use ON\Data\Database\Sql\SqlQueryCompiler;
 use ON\Data\Database\Sql\SqlQueryExecutor;
 use ON\Data\DataRuntime;
 use ON\Data\Mapper\ConversionGateway;
@@ -39,10 +40,11 @@ final class SqlRuntimeFactory
 
 		$gateway ??= ConversionGateway::createDefault();
 		$dialect = DialectFactory::forConnection($connection, $this->insertReturning);
+		$queryCompiler = SqlQueryCompiler::forConnection($connection, $dialect, $gateway);
 
 		return new DataRuntime(
-			new SqlQueryExecutor($connection, $gateway, $dialect),
-			new CommandExecutor(new SqlCommandExecutor($connection, $dialect), $gateway, $resolver),
+			new SqlQueryExecutor($connection, $gateway, $dialect, $queryCompiler),
+			new CommandExecutor(new SqlCommandExecutor($connection, $dialect, $queryCompiler), $gateway, $resolver),
 			$gateway,
 		);
 	}

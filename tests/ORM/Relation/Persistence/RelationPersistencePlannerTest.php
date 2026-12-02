@@ -4,17 +4,26 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\ORM\Relation\Persistence;
 
+use ON\Data\Database\Pdo\PdoConnection;
+use ON\Data\Database\Sql\SqlCommandExecutor;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\M2MRelation;
+use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Exception\RelationPersistenceException;
 use ON\Data\ORM\Exception\StateException;
+use ON\Data\ORM\Exception\UnexpectedAffectedRowsException;
+use ON\Data\ORM\Persistence\CommandExecutor;
+use ON\Data\ORM\Persistence\CommandInterface;
 use ON\Data\ORM\Persistence\CommandValueResolver;
+use ON\Data\ORM\Persistence\ConditionalRowCommand;
+use ON\Data\ORM\Persistence\FlushExecutor;
 use ON\Data\ORM\Persistence\InsertCommand;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Record\RecordStateStore;
 use ON\Data\ORM\Relation\Persistence\RelationPersistencePlanner;
 use ON\Data\ORM\Relation\Persistence\RelationPersistenceResult;
+use ON\Data\ORM\Relation\RelationStateInterface;
 use ON\Data\ORM\Relation\RelationStateStore;
 use ON\Data\ORM\Relation\ToManyRelationState;
 use ON\Data\ORM\Relation\ToOneRelationState;
@@ -22,6 +31,8 @@ use ON\Data\ORM\Representation\State\RepresentationState;
 use ON\Data\ORM\Representation\State\RepresentationStateStore;
 use ON\Data\Schema\RepresentationFieldSchema;
 use ON\Data\Schema\RepresentationSchema;
+use PDO;
+use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
 use stdClass;
 use Tests\ON\Data\Fixture\CustomRelation;
@@ -326,6 +337,83 @@ final class RelationPersistencePlannerTest extends TestCase
 		self::assertStringNotContainsString('getThrough', $source);
 		self::assertStringNotContainsString('InsertCommand', $source);
 		self::assertStringNotContainsString('DeleteCommand', $source);
+	}
+
+	#[RequiresPhpExtension('pdo_sqlite')]
+	public function testPlannerOnCommandAppendsWhereConditionsExecutedDuringFlush(): void
+	{
+		$pdo = new PDO('sqlite::memory:');
+		$pdo->exec('CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)');
+		$pdo->exec('CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT, user_id INTEGER)');
+		$pdo->exec("INSERT INTO users VALUES (10, 'Alice')");
+		$pdo->exec("INSERT INTO posts VALUES (1, 'Post 1', 10)");
+		$pdo->exec("INSERT INTO posts VALUES (2, 'Stolen', 99)");
+
+		$registry = new Registry();
+		$registry->collection('posts')
+			->primaryKey('id')
+			->field('id', 'int')->end()
+			->field('title', 'string')->end()
+			->field('user_id', 'int')->end();
+		$users = $registry->collection('users')
+			->primaryKey('id')
+			->field('id', 'int')->end()
+			->field('name', 'string')->end();
+		$users->hasMany('posts', 'posts')
+			->innerKey('id')
+			->outerKey('user_id')
+			->persistencePlanner(RecordingRelationPersistencePlanner::class);
+		$posts = $registry->getCollection('posts');
+		self::assertInstanceOf(CollectionInterface::class, $posts);
+
+		$owner = RecordState::clean($users->getKey(10), ['id' => 10, 'name' => 'Alice']);
+		$ownedPost = RecordState::clean($posts->getKey(1), ['id' => 1, 'title' => 'Post 1', 'user_id' => 10]);
+		$foreignPost = RecordState::clean($posts->getKey(2), ['id' => 2, 'title' => 'Stolen', 'user_id' => 99]);
+
+		RecordingRelationPersistencePlanner::$onCommandCallback = static function (
+			CommandInterface $command,
+			RecordState $record,
+			RelationInterface $relation,
+			RelationStateInterface $change,
+		): void {
+			if (! $command instanceof ConditionalRowCommand || $record === $change->getOwner()) {
+				return;
+			}
+
+			$command->where($command->field('user_id')->eq($change->getOwner()->getValue('id')));
+		};
+
+		// Case 1: matching owner precondition allows update during flush.
+		$ownedPost->setValue('title', 'Post 1 Renamed');
+		$many = ToManyRelationState::partial($owner, 'posts', new RepresentationSchema($posts));
+		$many->add($ownedPost);
+
+		$relations = new RelationStateStore();
+		$relations->add($many);
+		$records = new RecordStateStore();
+		$records->add($owner);
+		$records->add($ownedPost);
+
+		$flusher = new FlushExecutor(new CommandExecutor(new SqlCommandExecutor(new PdoConnection($pdo))));
+		$flusher->flush($this->context(records: $records, manyStates: $relations));
+
+		self::assertCount(1, RecordingRelationPersistencePlanner::$commandEvents);
+		self::assertSame('Post 1 Renamed', $pdo->query('SELECT title FROM posts WHERE id = 1')->fetchColumn());
+
+		// Case 2: non-matching owner precondition causes affected-rows check to fail and rolls back.
+		RecordingRelationPersistencePlanner::$commandEvents = [];
+		$foreignPost->setValue('title', 'Hijacked');
+		$many->add($foreignPost);
+		$records->add($foreignPost);
+
+		try {
+			$flusher->flush($this->context(records: $records, manyStates: $relations));
+			self::fail('Expected UnexpectedAffectedRowsException when onCommand guard fails.');
+		} catch (UnexpectedAffectedRowsException) {
+		}
+
+		self::assertSame('Stolen', $pdo->query('SELECT title FROM posts WHERE id = 2')->fetchColumn());
+		self::assertTrue($foreignPost->isDirty());
 	}
 
 	private function plan(

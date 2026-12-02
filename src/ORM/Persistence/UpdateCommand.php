@@ -6,18 +6,23 @@ namespace ON\Data\ORM\Persistence;
 
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\ORM\Exception\InvalidCommandException;
+use ON\Data\Query\CollectionFieldSource;
+use ON\Data\Query\Condition\ConditionInterface;
 
-final class UpdateCommand extends RowCommand
+final class UpdateCommand extends ConditionalRowCommand
 {
 	/**
 	 * @param array<string, mixed> $identity
 	 * @param array<string, mixed> $changes
+	 * @param list<ConditionInterface> $conditions
 	 */
 	public function __construct(
 		CollectionInterface $collection,
 		array $identity,
 		array $changes,
 		?ExpectedAffectedRows $expectedAffectedRows = null,
+		array $conditions = [],
+		?CollectionFieldSource $fieldSource = null,
 	) {
 		if ($identity === []) {
 			throw new InvalidCommandException('Update command identity cannot be empty.');
@@ -36,7 +41,14 @@ final class UpdateCommand extends RowCommand
 			));
 		}
 
-		parent::__construct($collection, 'Update', ['identity' => $identity, 'changes' => $changes], $expectedAffectedRows);
+		parent::__construct(
+			$collection,
+			'Update',
+			['identity' => $identity, 'changes' => $changes],
+			$expectedAffectedRows,
+			$conditions,
+			$fieldSource,
+		);
 	}
 
 	/**

@@ -4,10 +4,15 @@ declare(strict_types=1);
 
 namespace ON\Data\Database\Sql;
 
+use ON\Data\Database\DatabaseFamily;
+use ON\Data\Database\DatabasePlatformInterface;
+use ON\Data\Database\Exception\UnsupportedQueryException;
 use ON\Data\Database\Sql\Dialect\DialectInterface;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Field\FieldInterface;
+use ON\Data\Mapper\ConversionGateway;
 use ON\Data\ORM\Exception\InvalidCommandException;
+use ON\Data\ORM\Persistence\ConditionalRowCommand;
 use ON\Data\ORM\Persistence\DeleteCommand;
 use ON\Data\ORM\Persistence\InsertCommand;
 use ON\Data\ORM\Persistence\UpdateCommand;
@@ -15,8 +20,11 @@ use ON\Data\ORM\Persistence\UpdateCommand;
 /** @internal */
 final readonly class SqlCommandCompiler
 {
-	public function __construct(private DialectInterface $dialect, private string $tablePrefix)
-	{
+	public function __construct(
+		private DialectInterface $dialect,
+		private string $tablePrefix,
+		private ?SqlQueryCompiler $queryCompiler = null,
+	) {
 	}
 
 	/** @param list<FieldInterface> $returning */
@@ -43,7 +51,7 @@ final readonly class SqlCommandCompiler
 		}
 
 		$assignments = array_map(static fn (string $column): string => $column . ' = ?', array_keys($changes));
-		$where = $this->identity($collection, $command->getIdentity());
+		$where = $this->mutationWhere($command);
 
 		return new SqlFragment(
 			'UPDATE ' . $this->table($collection) . ' SET ' . implode(', ', $assignments) . ' WHERE ' . $where->sql(),
@@ -54,7 +62,7 @@ final readonly class SqlCommandCompiler
 	public function delete(DeleteCommand $command): SqlFragment
 	{
 		$collection = $command->getCollection();
-		$where = $this->identity($collection, $command->getIdentity());
+		$where = $this->mutationWhere($command);
 
 		return new SqlFragment(
 			'DELETE FROM ' . $this->table($collection) . ' WHERE ' . $where->sql(),
@@ -75,6 +83,60 @@ final readonly class SqlCommandCompiler
 			'SELECT ' . implode(', ', $this->quoteColumns($fields))
 				. ' FROM ' . $this->table($collection) . ' WHERE ' . $where->sql() . ' ' . $limit->sql(),
 			[...$where->parameters(), ...$limit->parameters()],
+		);
+	}
+
+	private function mutationWhere(ConditionalRowCommand $command): SqlFragment
+	{
+		$collection = $command->getCollection();
+		$conditions = [$this->identity($collection, $command->getIdentity())];
+		$extra = $command->getConditions();
+
+		if ($extra !== []) {
+			$compiler = $this->queryCompiler();
+			$table = $this->table($collection);
+			$fieldSource = $command->getFieldSource();
+
+			foreach ($extra as $condition) {
+				try {
+					$conditions[] = $compiler->compileCondition($condition, $fieldSource, $table);
+				} catch (UnsupportedQueryException $exception) {
+					throw new InvalidCommandException($exception->getMessage(), 0, $exception);
+				}
+			}
+		}
+
+		return SqlFragment::join(' AND ', $conditions);
+	}
+
+	private function queryCompiler(): SqlQueryCompiler
+	{
+		if ($this->queryCompiler instanceof SqlQueryCompiler) {
+			return $this->queryCompiler;
+		}
+
+		$family = $this->dialect->family();
+		$platform = new class ($family) implements DatabasePlatformInterface {
+			public function __construct(private readonly DatabaseFamily $family)
+			{
+			}
+
+			public function family(): DatabaseFamily
+			{
+				return $this->family;
+			}
+
+			public function nativeDriver(): mixed
+			{
+				return null;
+			}
+		};
+
+		return new SqlQueryCompiler(
+			$this->dialect,
+			$platform,
+			ConversionGateway::createDefault(),
+			$this->tablePrefix,
 		);
 	}
 

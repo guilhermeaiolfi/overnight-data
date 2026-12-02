@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace ON\Data\ORM\Persistence;
 
+use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Record\RecordStateStore;
 use ON\Data\ORM\Relation\RelationStateStore;
 use ON\Data\ORM\Representation\State\RepresentationStateStore;
@@ -11,10 +12,30 @@ use ON\Data\ORM\SessionContext;
 
 final class PersistenceContext
 {
+	/** @var array<string, array<string, true>> */
+	private array $recordDependencies = [];
+
 	public function __construct(
 		private SessionContext $session,
 		private CommandBuffer $commands,
 	) {
+	}
+
+	public function requireRecordOrder(RecordState $before, RecordState $after): void
+	{
+		if ($before === $after) {
+			return;
+		}
+
+		$this->recordDependencies[$after->getStateHash()][$before->getStateHash()] = true;
+	}
+
+	/**
+	 * @return array<string, array<string, true>>
+	 */
+	public function getRecordDependencies(): array
+	{
+		return $this->recordDependencies;
 	}
 
 	public function getSession(): SessionContext
