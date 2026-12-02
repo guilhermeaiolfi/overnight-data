@@ -14,6 +14,7 @@ final class RecordState
 	private ?Key $key;
 	private string $stateHash;
 	private RecordLifecycle $lifecycle;
+	private ?RecordAssignmentLog $assignmentLog = null;
 	/** @var array<string, mixed> */
 	private array $originalValues;
 	/** @var array<string, mixed> */
@@ -133,6 +134,7 @@ final class RecordState
 	public function setValue(string $field, mixed $value): void
 	{
 		$value = $this->normalizeValue($value);
+		$this->assignmentLog?->record($this, $field, $value);
 
 		if (array_key_exists($field, $this->values) && $this->valuesAreSame($this->values[$field], $value)) {
 			return;
@@ -152,6 +154,7 @@ final class RecordState
 		$changed = false;
 		foreach ($values as $field => $value) {
 			$value = $this->normalizeValue($value);
+			$this->assignmentLog?->record($this, (string) $field, $value);
 
 			if (! array_key_exists($field, $nextValues) || ! $this->valuesAreSame($nextValues[$field], $value)) {
 				$nextValues[$field] = $value;
@@ -296,6 +299,15 @@ final class RecordState
 	public function markRemoved(): void
 	{
 		$this->lifecycle = RecordLifecycle::REMOVED;
+	}
+
+	/** @internal */
+	public function swapAssignmentLog(?RecordAssignmentLog $log): ?RecordAssignmentLog
+	{
+		$previous = $this->assignmentLog;
+		$this->assignmentLog = $log;
+
+		return $previous;
 	}
 
 	/**

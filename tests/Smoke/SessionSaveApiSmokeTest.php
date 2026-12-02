@@ -638,6 +638,39 @@ final class SessionSaveApiSmokeTest extends TestCase
 		self::assertSame(['department_code' => 'SUPPORT'], $harness->fetchRow('SELECT department_code FROM employees WHERE id = 10'));
 	}
 
+	public function testCompetingRelationWritesCanBeCorrectedAndRetried(): void
+	{
+		$conflictHarness = SqliteMemoryHarness::create();
+		$conflictHarness->exec('CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)');
+		$conflictHarness->exec('CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT, user_id INTEGER)');
+		$conflictHarness->exec("INSERT INTO users (id, name) VALUES (1, 'Ada'), (2, 'Grace')");
+		$conflictHarness->exec("INSERT INTO posts (id, title, user_id) VALUES (10, 'Original', NULL)");
+		[$users, $posts] = $this->fullRelationRegistry();
+		$conflictSession = new Session($conflictHarness->commandExecutor);
+
+		$user1 = $conflictSession->identify($users, 1);
+		$user2 = $conflictSession->identify($users, 2);
+		$post10 = $conflictSession->identify($posts, 10);
+
+		$conflictSession->relation($user1, 'posts')->attach($post10);
+		$user2Posts = $conflictSession->relation($user2, 'posts')->attach($post10);
+
+		try {
+			$conflictSession->flush();
+			self::fail('Expected flush to reject conflicting HasMany attaches.');
+		} catch (StateException $exception) {
+			self::assertStringContainsString("Conflicting relation writes to 'posts.user_id' on record", $exception->getMessage());
+		}
+
+		self::assertCount(1, $user2Posts->diff()->getAdded());
+		self::assertCount(1, $conflictSession->relation($user1, 'posts')->diff()->getAdded());
+		self::assertSame(['user_id' => null], $conflictHarness->fetchRow('SELECT user_id FROM posts WHERE id = 10'));
+
+		$conflictSession->relation($user1, 'posts')->detach($post10);
+		$conflictSession->flush();
+		self::assertSame(['user_id' => 2], $conflictHarness->fetchRow('SELECT user_id FROM posts WHERE id = 10'));
+	}
+
 	public function testRelationPersistenceGuardsRejectPkMutationAndCyclesWithoutTouchingSqlite(): void
 	{
 		// Identifying HasOne existing-record PK mutation is rejected before modifying SQLite.

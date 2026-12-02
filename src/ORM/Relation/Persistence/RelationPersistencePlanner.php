@@ -11,6 +11,7 @@ use ON\Data\ORM\Exception\RelationPersistenceException;
 use ON\Data\ORM\Persistence\CommandBuffer;
 use ON\Data\ORM\Persistence\PersistenceContext;
 use ON\Data\ORM\Persistence\PersistencePlanValidator;
+use ON\Data\ORM\Record\RecordAssignmentLog;
 use ON\Data\ORM\Relation\RelationStateInterface;
 use ON\Data\ORM\SessionContext;
 
@@ -59,12 +60,31 @@ final class RelationPersistencePlanner
 		}
 
 		$context = new PersistenceContext($session, new CommandBuffer());
+		if ($this->validator->observesAssignments()) {
+			$assignmentLog = new RecordAssignmentLog();
+
+			return $session->getRecords()->observeAssignments(
+				$assignmentLog,
+				fn (): RelationPersistenceResult => $this->planChanges($context, $changed, $assignmentLog),
+			);
+		}
+
+		return $this->planChanges($context, $changed);
+	}
+
+	/** @param list<RelationStateInterface> $changed */
+	private function planChanges(
+		PersistenceContext $context,
+		array $changed,
+		?RecordAssignmentLog $assignmentLog = null,
+	): RelationPersistenceResult {
 		$planned = [];
 
 		foreach ($changed as $change) {
 			$relation = $this->resolveRelation($change);
 			$planner = self::resolvePlanner($relation);
 
+			$assignmentLog?->nextSource();
 			$planner->plan($context, $relation, $change);
 			$planned[] = [$planner, $relation, $change];
 		}

@@ -28,6 +28,7 @@ final class SessionCheckpoint
 	 * @param list<array{0: object, 1: RepresentationState, 2: array<string, mixed>}> $representations
 	 * @param list<array{0: RelationStateInterface, 1: array<string, mixed>}> $relations
 	 * @param list<array{0: object, 1: RepresentationIntent, 2: array<string, mixed>}> $intents
+	 * @param (Closure(): void)|null $restoreAssignments
 	 */
 	private function __construct(
 		private readonly SessionContext $context,
@@ -35,6 +36,7 @@ final class SessionCheckpoint
 		private readonly array $representations,
 		private readonly array $relations,
 		private readonly array $intents,
+		private readonly ?Closure $restoreAssignments,
 	) {
 	}
 
@@ -60,7 +62,7 @@ final class SessionCheckpoint
 			$intents[] = [$representation, $intent, self::captureObject($intent)];
 		}
 
-		return new self($context, $records, $representations, $relations, $intents);
+		return new self($context, $records, $representations, $relations, $intents, $context->getRecords()->getAssignmentLog()?->checkpoint());
 	}
 
 	/**
@@ -110,6 +112,8 @@ final class SessionCheckpoint
 			self::restoreObject($intent, $properties);
 			$intents->set($representation, $intent);
 		}
+
+		($this->restoreAssignments)?->__invoke();
 	}
 
 	/** @return array<string, mixed> */

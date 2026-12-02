@@ -100,6 +100,8 @@ After scalar synchronization and relation planning, `PersistencePlanValidator` c
 
 `PersistencePlanValidator::defaultRules()` returns the built-in rules in execution order. To customize the stack, pass a list of `PersistencePlanRuleInterface` instances to `PersistencePlanValidator` and inject that validator into `RelationPersistencePlanner`. Each rule inspects the same persistence context, and the first failure stops validation.
 
+`ConflictingRecordWritesRule` compares the final assignment from each relation planner invocation to each managed field. Different values assigned to the same field by independent relation changes fail before execution. One invocation can revise its own assignment, and independent invocations can agree. The session observes `setValue()` and `setValues()` during relation planning, including assignments that leave the field unchanged. Repeated application edits outside that scope retain their usual behavior.
+
 The built-in relation planners are:
 
 - `ManyToManyPersistencePlanner`: consumes `ToManyRelationState` changes for `M2MRelation`, inserting or deleting rows in the through collection.
