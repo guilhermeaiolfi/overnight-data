@@ -16,12 +16,10 @@ use ON\Data\ORM\Relation\ToOneRelationState;
 final class BelongsToPersistencePlanner implements RelationPersistencePlannerInterface
 {
 	private TrackedRecordResolver $records;
-	private ForeignKeyWriter $keys;
 
-	public function __construct(?TrackedRecordResolver $records = null, ?ForeignKeyWriter $keys = null)
+	public function __construct(?TrackedRecordResolver $records = null)
 	{
 		$this->records = $records ?? new TrackedRecordResolver();
-		$this->keys = $keys ?? new ForeignKeyWriter();
 	}
 
 	public function validate(RelationInterface $relation, RelationStateInterface $state): void
@@ -42,7 +40,11 @@ final class BelongsToPersistencePlanner implements RelationPersistencePlannerInt
 		$target = $reference->getTarget();
 		if ($target !== null) {
 			$targetRecord = $this->records->resolve($context, $relation, $target, 'target');
-			$this->copyTargetKeysIntoOwner($relation, $targetRecord, $owner);
+			$foreignKeys = [];
+			foreach ($relation->getKeyPairing()->getPairs() as ['left' => $ownerField, 'right' => $targetField]) {
+				$foreignKeys[$ownerField] = $targetRecord->getValueRef($targetField);
+			}
+			$owner->setValues($foreignKeys);
 
 			return;
 		}
@@ -55,7 +57,9 @@ final class BelongsToPersistencePlanner implements RelationPersistencePlannerInt
 			));
 		}
 
-		$this->keys->nullValues($owner, $relation->getInnerKeys());
+		foreach ($relation->getInnerKeys() as $field) {
+			$owner->setValue((string) $field, null);
+		}
 	}
 
 	public function onCommand(
@@ -64,24 +68,6 @@ final class BelongsToPersistencePlanner implements RelationPersistencePlannerInt
 		RelationInterface $relation,
 		RelationStateInterface $change,
 	): void {
-	}
-
-	private function copyTargetKeysIntoOwner(BelongsToRelation $relation, RecordState $target, RecordState $owner): void
-	{
-		$targetCollection = $target->getCollection()->getName();
-		$this->keys->copyValues(
-			$relation->getName(),
-			$relation->getOuterKeys(),
-			$relation->getInnerKeys(),
-			$target,
-			$owner,
-			static fn (string $relationName, string $sourceField, int|string $index): RelationPersistenceException => new RelationPersistenceException(sprintf(
-				"Relation '%s' is missing an inner key field for target collection '%s' field '%s'.",
-				$relationName,
-				$targetCollection,
-				$sourceField,
-			)),
-		);
 	}
 
 	private function requireBelongsToReference(RelationInterface $relation, RelationStateInterface $change): ToOneRelationState

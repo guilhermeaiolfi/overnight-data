@@ -19,15 +19,13 @@ use ON\Data\ORM\Relation\ToOneRelationState;
 final class HasOnePersistencePlanner implements RelationPersistencePlannerInterface
 {
 	private TrackedRecordResolver $records;
-	private ForeignKeyWriter $keys;
 
 	/** @var array<int, string> */
 	private array $guardedUnlinks = [];
 
-	public function __construct(?TrackedRecordResolver $records = null, ?ForeignKeyWriter $keys = null)
+	public function __construct(?TrackedRecordResolver $records = null)
 	{
 		$this->records = $records ?? new TrackedRecordResolver();
-		$this->keys = $keys ?? new ForeignKeyWriter();
 	}
 
 	public function validate(RelationInterface $relation, RelationStateInterface $state): void
@@ -120,12 +118,18 @@ final class HasOnePersistencePlanner implements RelationPersistencePlannerInterf
 					$baselineRecord->markRemoved();
 				}
 			} elseif (! $context->wasRemoved($baselineRecord)) {
-				$this->keys->nullValues($baselineRecord, $relation->getOuterKeys());
+				foreach ($relation->getOuterKeys() as $field) {
+					$baselineRecord->setValue((string) $field, null);
+				}
 			}
 		}
 
 		if ($currentRecord !== null) {
-			$this->keys->copyOwnerKeys($relation, $owner, $currentRecord);
+			$foreignKeys = [];
+			foreach ($relation->getKeyPairing()->getPairs() as ['left' => $ownerField, 'right' => $targetField]) {
+				$foreignKeys[$targetField] = $owner->getValueRef($ownerField);
+			}
+			$currentRecord->setValues($foreignKeys);
 			if ($baselineRecord !== null) {
 				$context->requireRecordOrder($baselineRecord, $currentRecord);
 			}
