@@ -37,10 +37,12 @@ final class InverseOwnershipGuard
 		}
 	}
 
+	/** @param array<string, mixed>|null $childValues */
 	public static function conflictsWithOwner(
 		RelationInterface $relation,
 		RecordState $owner,
 		RecordState $child,
+		?array $childValues = null,
 	): bool {
 		try {
 			$innerKeys = array_values(array_map('strval', $relation->getInnerKeys()));
@@ -49,7 +51,7 @@ final class InverseOwnershipGuard
 			return false;
 		}
 
-		$childValues = $child->getValues();
+		$childValues ??= $child->getValues();
 		foreach ($innerKeys as $index => $innerField) {
 			$outerField = $outerKeys[$index] ?? '';
 			if ($outerField === '' || ! array_key_exists($outerField, $childValues)) {

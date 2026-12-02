@@ -94,18 +94,22 @@ Query hydration seeds relation baselines directly via `mergeBaseline()` with `Re
 - `replace()` requires a `Full` to-many collection (or a brand-new owner, which starts with an empty full baseline) and computes exact additions and removals;
 - `set()` / `clear()` update `ToOneRelationState`; `HasOne` on an existing owner requires a known baseline before mutation, while `BelongsTo` permits `set()` / `clear()` even when unloaded.
 
-`RelationPersistencePlanner` consumes changed `ToManyRelationState` and `ToOneRelationState` instances. It resolves each relation's configured `RelationPersistencePlannerInterface`, runs `validate()` / `plan()` / `onCommand()`, lets that planner mutate scalar `RecordState` values and/or add commands, and returns the planned relation changes plus commands for `FlushExecutor` to finish.
+`RelationPersistencePlanner` consumes changed `ToManyRelationState` and `ToOneRelationState` instances. Planners update managed records with `RecordState::setValues()` and `markRemoved()`. `CommandPlanner` produces commands from those records. Many-to-many planners queue commands for through rows through `PersistenceContext::getCommands()`. A planner can declare required ordering and add write-time conditions through its `onCommand()` hook.
+
+After scalar synchronization and relation planning, `PersistencePlanValidator` checks the resulting record state and queued commands before execution. It rejects relation changes to the values of records being deleted, through-row inserts that reference deleted records, primary-key mutations on existing records, missing non-PK join values, and dependency cycles. Inverse unlink planners check ownership against the values observed at the start of relation planning and carry an ownership condition into the command. A failed flush restores the pre-flush state, including staged relation edits.
+
+`PersistencePlanValidator::defaultRules()` returns the built-in rules in execution order. To customize the stack, pass a list of `PersistencePlanRuleInterface` instances to `PersistencePlanValidator` and inject that validator into `RelationPersistencePlanner`. Each rule inspects the same persistence context, and the first failure stops validation.
 
 The built-in relation planners are:
 
 - `ManyToManyPersistencePlanner`: consumes `ToManyRelationState` changes for `M2MRelation`, inserting or deleting rows in the through collection.
-- `HasManyPersistencePlanner`: consumes `ToManyRelationState` changes for `HasManyRelation`, propagating owner key values into added child records and nulling child outer keys for nullable removals.
-- `BelongsToPersistencePlanner`: consumes `ToOneRelationState` changes for `BelongsToRelation`, propagating target key values into the owner record or nulling owner inner keys for nullable clears.
-- `HasOnePersistencePlanner`: consumes `ToOneRelationState` changes for `HasOneRelation`, propagating owner key values into the current target record and, when replacing or clearing, nulling the previous target outer keys when the relation is nullable.
+- `HasManyPersistencePlanner`: writes owner keys on added children. For removals it deletes exclusive children or clears nullable outer keys.
+- `BelongsToPersistencePlanner`: writes the target keys on the owner or clears the owner's inner keys for a nullable unlink.
+- `HasOnePersistencePlanner`: writes owner keys on the current target. For replacements and clears it deletes an exclusive previous target or clears nullable outer keys.
 
 For a single-key `belongsTo`, the owner holds the foreign key in its inner field and the relation's `end()` infers that field's type from the target outer field. A `hasOne` leaves the owner field definition intact and writes the foreign key on the target.
 
-For scalar foreign-key relation shapes, the has-many, belongs-to, and has-one planners may write a `ValueRef` when the source key is not concrete yet. If the source key is already concrete, `RecordState::setValue()` collapses that reference immediately and the target record stores the concrete value. Relation planners resolve the managed `RecordState` records stored directly in `ToManyRelationState` and `ToOneRelationState` (`TrackedRecordResolver`); they do not adopt new objects, load missing relations, or orchestrate transactions.
+The has-many, belongs-to, and has-one planners write a `ValueRef` to copy a foreign-key value. `RecordState::setValues()` collapses it immediately when the source key is already concrete. `TrackedRecordResolver` resolves the managed records stored in `ToManyRelationState` and `ToOneRelationState`.
 
 ## Internal Value References
 

@@ -12,6 +12,9 @@ use ON\Data\ORM\SessionContext;
 
 final class PersistenceContext
 {
+	/** @var array<string, array{values: array<string, mixed>, removed: bool}> */
+	private array $initialRecords = [];
+
 	/** @var array<string, array<string, true>> */
 	private array $recordDependencies = [];
 
@@ -19,6 +22,23 @@ final class PersistenceContext
 		private SessionContext $session,
 		private CommandBuffer $commands,
 	) {
+		foreach ($session->getRecords()->getAll() as $record) {
+			$this->initialRecords[$record->getStateHash()] = [
+				'values' => $record->getValues(),
+				'removed' => $record->isRemoved(),
+			];
+		}
+	}
+
+	/** @return array<string, mixed> Record values at the start of relation planning. */
+	public function getInitialValues(RecordState $record): array
+	{
+		return $this->initialRecords[$record->getStateHash()]['values'] ?? $record->getOriginalValues();
+	}
+
+	public function wasRemoved(RecordState $record): bool
+	{
+		return $this->initialRecords[$record->getStateHash()]['removed'] ?? false;
 	}
 
 	public function requireRecordOrder(RecordState $before, RecordState $after): void

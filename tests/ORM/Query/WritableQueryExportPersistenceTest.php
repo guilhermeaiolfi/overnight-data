@@ -339,7 +339,8 @@ final class WritableQueryExportPersistenceTest extends TestCase
 		$registry->getCollection('users')
 			->hasMany('posts', 'posts')
 			->innerKey('id')
-			->outerKey('user_id');
+			->outerKey('user_id')
+			->nullable(true);
 
 		return $registry;
 	}

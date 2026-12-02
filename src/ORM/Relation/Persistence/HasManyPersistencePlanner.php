@@ -88,7 +88,7 @@ final class HasManyPersistencePlanner implements RelationPersistencePlannerInter
 
 		foreach ($collection->getRemoved() as $item) {
 			$child = $this->records->resolve($context, $relation, $item, 'child');
-			if (InverseOwnershipGuard::conflictsWithOwner($relation, $owner, $child)) {
+			if (InverseOwnershipGuard::conflictsWithOwner($relation, $owner, $child, $context->getInitialValues($child))) {
 				throw new RelationPersistenceException(sprintf(
 					"Relation '%s' on owner collection '%s' cannot remove child because it no longer belongs to this owner.",
 					$relation->getName(),
@@ -115,7 +115,7 @@ final class HasManyPersistencePlanner implements RelationPersistencePlannerInter
 				if (! $child->isRemoved()) {
 					$child->markRemoved();
 				}
-			} else {
+			} elseif (! $context->wasRemoved($child)) {
 				$this->keys->nullValues($child, $relation->getOuterKeys());
 			}
 		}

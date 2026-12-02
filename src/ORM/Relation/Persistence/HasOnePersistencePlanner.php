@@ -93,7 +93,7 @@ final class HasOnePersistencePlanner implements RelationPersistencePlannerInterf
 			: $this->records->resolve($context, $relation, $baselineTarget, 'target');
 
 		if ($baselineRecord !== null) {
-			if (InverseOwnershipGuard::conflictsWithOwner($relation, $owner, $baselineRecord)) {
+			if (InverseOwnershipGuard::conflictsWithOwner($relation, $owner, $baselineRecord, $context->getInitialValues($baselineRecord))) {
 				throw new RelationPersistenceException(sprintf(
 					"Relation '%s' on owner collection '%s' cannot unlink target because it no longer belongs to this owner.",
 					$relation->getName(),
@@ -119,7 +119,7 @@ final class HasOnePersistencePlanner implements RelationPersistencePlannerInterf
 				if (! $baselineRecord->isRemoved()) {
 					$baselineRecord->markRemoved();
 				}
-			} else {
+			} elseif (! $context->wasRemoved($baselineRecord)) {
 				$this->keys->nullValues($baselineRecord, $relation->getOuterKeys());
 			}
 		}

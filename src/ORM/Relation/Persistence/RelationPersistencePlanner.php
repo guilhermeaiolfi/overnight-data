@@ -10,11 +10,17 @@ use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Exception\RelationPersistenceException;
 use ON\Data\ORM\Persistence\CommandBuffer;
 use ON\Data\ORM\Persistence\PersistenceContext;
+use ON\Data\ORM\Persistence\PersistencePlanValidator;
 use ON\Data\ORM\Relation\RelationStateInterface;
 use ON\Data\ORM\SessionContext;
 
 final class RelationPersistencePlanner
 {
+	public function __construct(
+		private readonly PersistencePlanValidator $validator = new PersistencePlanValidator(),
+	) {
+	}
+
 	public static function resolvePlanner(RelationInterface $relation): RelationPersistencePlannerInterface
 	{
 		try {
@@ -48,8 +54,11 @@ final class RelationPersistencePlanner
 	public function plan(SessionContext $session): RelationPersistenceResult
 	{
 		$changed = $session->getRelations()->getChanged();
-		$commands = new CommandBuffer();
-		$context = new PersistenceContext($session, $commands);
+		if ($changed === []) {
+			return new RelationPersistenceResult([], []);
+		}
+
+		$context = new PersistenceContext($session, new CommandBuffer());
 		$planned = [];
 
 		foreach ($changed as $change) {
@@ -60,9 +69,11 @@ final class RelationPersistencePlanner
 			$planned[] = [$planner, $relation, $change];
 		}
 
+		$this->validator->validate($context);
+
 		return new RelationPersistenceResult(
 			$changed,
-			$commands->getAll(),
+			$context->getCommands()->getAll(),
 			$context->getRecordDependencies(),
 			$planned,
 		);
