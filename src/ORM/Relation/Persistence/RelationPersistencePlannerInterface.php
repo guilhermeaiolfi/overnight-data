@@ -12,6 +12,10 @@ use ON\Data\ORM\Relation\RelationStateInterface;
 
 interface RelationPersistencePlannerInterface
 {
+	public function validateTarget(RelationInterface $relation, RecordState $target): void;
+
+	public function validateState(RelationInterface $relation, RelationStateInterface $state): void;
+
 	public function plan(PersistenceContext $context, RelationInterface $relation, RelationStateInterface $change): void;
 
 	public function onCommand(

@@ -123,11 +123,17 @@ final readonly class QueryResultHydrator implements WritableResultHandler
 					$childRow = is_array($rawChildren) ? ($rawChildren[$index] ?? null) : null;
 					$this->hydrateObject($item, $childSchema, $this->childRow($childRow), $operation, $binder, $visited);
 				}
-				if (! $binder->hasRelation($owner, $name)) {
+
+				$existing = $binder->getRelation($owner, $name);
+				if ($existing === null) {
 					$binder->stageRelation(match ($relation->getLoadKnowledge()) {
 						RelationLoadKnowledge::Full => ToManyRelationState::full($owner, $name, $childSchema, $items),
 						RelationLoadKnowledge::Partial => ToManyRelationState::partial($owner, $name, $childSchema, $items),
 						RelationLoadKnowledge::Unknown => new ToManyRelationState($owner, $name, $childSchema, $items),
+					});
+				} elseif ($existing instanceof ToManyRelationState) {
+					$binder->stageRelationMerge(static function () use ($existing, $items, $relation): void {
+						$existing->mergeLoadedBaseline($items, $relation->getLoadKnowledge());
 					});
 				}
 
@@ -138,8 +144,19 @@ final readonly class QueryResultHydrator implements WritableResultHandler
 			if ($target !== null) {
 				$this->hydrateObject($target, $childSchema, $this->childRow($rawChildren), $operation, $binder, $visited);
 			}
-			if (! $binder->hasRelation($owner, $name)) {
-				$binder->stageRelation(new ToOneRelationState($owner, $name, $childSchema, $target));
+
+			$known = $target !== null || $relation->getLoadKnowledge() !== RelationLoadKnowledge::Partial;
+			$existing = $binder->getRelation($owner, $name);
+			if ($existing === null) {
+				$binder->stageRelation(
+					$known
+						? ToOneRelationState::known($owner, $name, $childSchema, $target)
+						: new ToOneRelationState($owner, $name, $childSchema, null, false),
+				);
+			} elseif ($existing instanceof ToOneRelationState) {
+				$binder->stageRelationMerge(static function () use ($existing, $target, $known): void {
+					$existing->mergeLoadedBaseline($target, $known);
+				});
 			}
 		}
 

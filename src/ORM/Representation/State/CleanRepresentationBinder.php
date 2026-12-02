@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace ON\Data\ORM\Representation\State;
 
+use Closure;
 use ON\Data\Key;
 use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Record\RecordState;
@@ -23,6 +24,8 @@ final class CleanRepresentationBinder
 	/** @var SplObjectStorage<object, RepresentationState> */
 	private SplObjectStorage $representations;
 	private RelationStateStore $relations;
+	/** @var list<Closure(): void> */
+	private array $relationMerges = [];
 
 	public function __construct(private readonly SessionContext $session)
 	{
@@ -49,9 +52,20 @@ final class CleanRepresentationBinder
 		return $this->relations->has($owner, $name) || $this->session->getRelations()->has($owner, $name);
 	}
 
+	public function getRelation(RecordState $owner, string $name): ?RelationStateInterface
+	{
+		return $this->relations->get($owner, $name) ?? $this->session->getRelations()->get($owner, $name);
+	}
+
 	public function stageRelation(RelationStateInterface $relation): void
 	{
 		$this->relations->add($relation);
+	}
+
+	/** @param Closure(): void $merge */
+	public function stageRelationMerge(Closure $merge): void
+	{
+		$this->relationMerges[] = $merge;
 	}
 
 	public function commit(): void
@@ -61,6 +75,9 @@ final class CleanRepresentationBinder
 		}
 		foreach ($this->relations->getAll() as $relation) {
 			$this->session->getRelations()->add($relation);
+		}
+		foreach ($this->relationMerges as $merge) {
+			$merge();
 		}
 	}
 

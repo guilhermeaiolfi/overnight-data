@@ -59,6 +59,14 @@ final class RecordingRelationPersistencePlanner implements RelationPersistencePl
 		self::$observedOwnerValues = [];
 	}
 
+	public function validateTarget(RelationInterface $relation, RecordState $target): void
+	{
+	}
+
+	public function validateState(RelationInterface $relation, RelationStateInterface $state): void
+	{
+	}
+
 	public function plan(PersistenceContext $context, RelationInterface $relation, RelationStateInterface $change): void
 	{
 		++self::$calls;

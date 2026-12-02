@@ -9,6 +9,7 @@ use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\HasManyRelation;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\ORM\Exception\RelationPersistenceException;
+use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Persistence\CommandBuffer;
 use ON\Data\ORM\Persistence\CommandInterface;
 use ON\Data\ORM\Persistence\CommandValueResolver;
@@ -339,6 +340,39 @@ final class ManyToManyPersistencePlannerTest extends TestCase
 		self::assertSame($targetValues, $target->getValues());
 		self::assertTrue($owner->isClean());
 		self::assertTrue($target->isClean());
+	}
+
+	public function testValidateTargetAndValidateStateRejectInvalidCollectionAndUnknownDetach(): void
+	{
+		[$relation, $users, $tags] = $this->singleKeyModel();
+		$planner = new ManyToManyPersistencePlanner();
+
+		try {
+			$planner->validateTarget($relation, RecordState::new($users));
+			self::fail('Expected wrong target collection to throw.');
+		} catch (StateException $exception) {
+			self::assertStringContainsString('expects targets from collection', $exception->getMessage());
+		}
+
+		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
+		$wrongAdded = new ToManyRelationState($owner, 'tags', new RepresentationSchema($tags));
+		$wrongAdded->add(RecordState::new($users));
+
+		try {
+			$planner->validateState($relation, $wrongAdded);
+			self::fail('Expected validateState() to reject added target from wrong collection.');
+		} catch (StateException $exception) {
+			self::assertStringContainsString('expects targets from collection', $exception->getMessage());
+		}
+
+		$known = RecordState::clean($tags->getKey(1), ['id' => 1]);
+		$unknown = RecordState::clean($tags->getKey(2), ['id' => 2]);
+		$full = ToManyRelationState::full($owner, 'tags', new RepresentationSchema($tags), [$known]);
+		$full->remove($unknown);
+
+		$this->expectException(StateException::class);
+		$this->expectExceptionMessage('Cannot detach unknown target');
+		$planner->validateState($relation, $full);
 	}
 
 	/**

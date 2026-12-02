@@ -261,7 +261,7 @@ final class RelationPersistencePlannerTest extends TestCase
 		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
 		$target = RecordState::clean($profiles->getKey(5), ['id' => 5, 'user_id' => null]);
 		$item = new stdClass();
-		$reference = new ToOneRelationState($owner, 'profile', $this->schemaFor($target));
+		$reference = ToOneRelationState::known($owner, 'profile', $this->schemaFor($target));
 		$reference->set($item);
 		$oneStates = new RelationStateStore();
 		$oneStates->add($reference);

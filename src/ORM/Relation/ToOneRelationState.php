@@ -12,12 +12,15 @@ final class ToOneRelationState implements RelationStateInterface
 {
 	private ?object $baselineTarget;
 	private ?object $target;
+	private bool $baselineKnown;
+	private bool $assigned = false;
 
 	public function __construct(
 		private readonly RecordState $owner,
 		private readonly string $relationName,
 		private readonly RepresentationSchema $relatedSchema,
 		?object $target = null,
+		?bool $baselineKnown = null,
 	) {
 		if (trim($relationName) === '') {
 			throw new StateException('To-one relation name cannot be empty.');
@@ -25,6 +28,16 @@ final class ToOneRelationState implements RelationStateInterface
 
 		$this->baselineTarget = $target;
 		$this->target = $target;
+		$this->baselineKnown = $baselineKnown ?? ($target !== null || $owner->isNew());
+	}
+
+	public static function known(
+		RecordState $owner,
+		string $relationName,
+		RepresentationSchema $relatedSchema,
+		?object $target = null,
+	): self {
+		return new self($owner, $relationName, $relatedSchema, $target, true);
 	}
 
 	public function getOwner(): RecordState
@@ -52,13 +65,39 @@ final class ToOneRelationState implements RelationStateInterface
 		return $this->baselineTarget;
 	}
 
+	public function isUnloaded(): bool
+	{
+		return ! $this->baselineKnown;
+	}
+
+	public function isBaselineKnown(): bool
+	{
+		return $this->baselineKnown;
+	}
+
 	public function set(?object $target): void
 	{
-		if (RelationMemberIdentity::same($this->target, $target)) {
+		if (($this->baselineKnown || $this->assigned) && RelationMemberIdentity::same($this->target, $target)) {
 			return;
 		}
 
 		$this->target = $target;
+		$this->assigned = true;
+	}
+
+	public function mergeLoadedBaseline(?object $target, bool $known): void
+	{
+		$hasPendingEdit = $this->hasChanges();
+		if (! $known || ($this->baselineKnown && $hasPendingEdit)) {
+			return;
+		}
+
+		$this->baselineTarget = $target;
+		$this->baselineKnown = true;
+		if (! $hasPendingEdit) {
+			$this->target = $target;
+			$this->assigned = false;
+		}
 	}
 
 	public function clear(): void
@@ -73,11 +112,17 @@ final class ToOneRelationState implements RelationStateInterface
 
 	public function hasChanges(): bool
 	{
-		return ! RelationMemberIdentity::same($this->baselineTarget, $this->target);
+		return $this->baselineKnown
+			? ! RelationMemberIdentity::same($this->baselineTarget, $this->target)
+			: $this->assigned;
 	}
 
 	public function clearChanges(): void
 	{
 		$this->baselineTarget = $this->target;
+		if ($this->assigned) {
+			$this->baselineKnown = true;
+		}
+		$this->assigned = false;
 	}
 }
