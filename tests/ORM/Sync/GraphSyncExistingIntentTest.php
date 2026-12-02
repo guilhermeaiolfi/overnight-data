@@ -131,6 +131,7 @@ final class GraphSyncExistingIntentTest extends TestCase
 		$post = $session->identify($posts, ['id' => 5], schema: $this->postKeyOnlySchemaFor($posts));
 		$ownerRepresentation = $this->representation(['id' => 10, 'name' => 'Owner', 'posts' => [$post]]);
 		$this->adoptWithRecord($session, $ownerRepresentation, $this->ownerSchemaWithPostsKeyOnlyChild($users, $posts), $owner);
+		$session->relation($ownerRepresentation, 'posts')->attach($post);
 
 		$session->sync($ownerRepresentation);
 		$session->flush();

@@ -3,9 +3,10 @@
 ON Data persists through **bind → synchronize → write**. `flush()` performs synchronization for staged writes and tracked objects; `sync()` lets callers synchronize and validate earlier without writing. The necessary write steps behind these calls are in [`../read-write.md`](../read-write.md).
 
 ```text
-update / create / detach / remove   → register intent (and relation unlink)
-sync($object)                       → adopt RepresentationState + push values into RecordState
-sync()                              → apply pending intents + synchronize all tracked objects
+update / create / remove            → register intent / mark record removal
+relation($owner, $relation)         → edit relation membership explicitly (RelationEditor)
+sync($object)                       → adopt RepresentationState + push scalar values into RecordState
+sync()                              → apply pending intents + synchronize tracked scalar values
 flush()                             → apply pending intents + synchronize + write commands
 ```
 
@@ -44,7 +45,8 @@ $session->flush();
 |------|---------|
 | `update($obj, ?$schema)` | Existing row: adopt by key, then **PATCH** present DTO/map fields (dirty when non-key fields are present). Omitted properties are not writes; explicit `null` is a write. Missing related source records follow `skipWhenMissing`, not this PATCH rule. |
 | `create($obj, ?$schema)` | New row |
-| `identify($collection, $key)` | Existing row by key only — **no** field writes |
+| `identify($collection, $key)` | Existing row by `Key`, key array, or scalar single-field PK — **no** field writes |
+| `relation($owner, $name)` | Explicit relation editing & diff inspection via [`RelationEditor`](../../src/ORM/Relation/RelationEditor.php) |
 | Primary key on the projection / `->identity()` | Resolves **which** row for `update` — does not choose create vs update |
 
 Explicit `update()` calls retain ordered PATCH semantics: when multiple staged DTOs patch the same field of the same row, the later patch wins, just as when each patch is explicitly synchronized before the next. This differs from independently editing two query-loaded writable objects: conflicting edits in a scalar sync batch raise `SyncException` instead of silently overwriting one another.
@@ -68,14 +70,39 @@ $session->sync($dto);
 $session->flush();
 ```
 
-During write admission, a child's staged `update()` or `create()` selects the lifecycle of its root record. Flat related sources on that child still default to Create; use the child's intent builder, such as `update($child)->update('manager')`, to patch a flat related source. A child without a staged intent defaults to Create even when its owner is updated. Already-tracked children retain their existing binding unless an explicit schema or flat operation requires replacement.
+During write admission, a child's staged `update()` or `create()` selects the lifecycle of its root record. Flat related sources on that child still default to Create; use the child's intent builder, such as `update($child)->update('manager')`, to patch a flat related source. A child without a staged intent defaults to Create even when its owner is updated.
 
-Attach an existing related row without writing its fields:
+When adopting an owner graph:
+- `create($owner, $schema)` links nested children (new or existing) into the owner's relations.
+- `update($owner, $schema)` adopts nested child DTOs into the session and links **newly created** children only; updating an existing child DTO writes its scalar patch without attaching or removing other members.
+- Already-tracked objects without a pending intent/schema do not walk relation properties on `sync()` or `flush()`.
+
+## Explicit relation edits (`Session::relation()`)
+
+Relation writes are explicit through `Session::relation($owner, $relation): RelationEditor` — mutating DTO array/object properties on tracked objects never triggers implicit attaches, replacements, or clears.
+
+`Session::relation()` accepts a tracked DTO (including flat projections), a staged `create()` / `update()` DTO, or a managed `RecordState`. Every mutation runs atomically (invalid targets or baseline preconditions roll back completely):
 
 ```php
-$user->posts[] = $session->identify($posts, ['id' => 12]);
-$session->sync($user);
+// To-many (HasMany / M2M)
+$session->relation($user, 'posts')
+    ->attach($post)       // RecordState, tracked/staged DTO, Key, array, or scalar PK
+    ->detach(12);         // unlink only
+
+$session->relation($user, 'tags')
+    ->replace([1, 2, 3]); // requires fully loaded collection (or a brand-new owner)
+
+// To-one (HasOne / BelongsTo)
+$session->relation($user, 'profile')->set($profile); // HasOne on existing owner needs known baseline
+$session->relation($post, 'author')->clear();        // BelongsTo allows clear() without loading baseline
+
+// Inspect pending relation changes
+$diff = $session->relation($user, 'posts')->diff(); // RelationDiff: getAdded(), getRemoved(), isCleared(), hasChanges(), isEmpty()
 ```
+
+Note the distinction between unlinking and row deletion:
+- `$session->relation($user, 'posts')->detach(12)` unlinks the child (nulls foreign keys on nullable relations, deletes through-rows on M2M, or removes on exclusive `HasMany`).
+- `$session->remove($post)` deletes the `post` row itself (`DELETE`).
 
 ## Flat related paths
 
@@ -88,38 +115,11 @@ $session->sync($dto);
 $session->flush();
 ```
 
-## Detach vs remove
-
-```php
-$session->detach($post, $user, 'posts');           // unlink only
-$session->detach(12, $user, 'posts');              // scalar single-field PK
-$session->detach($session->identify($posts, ['id' => 12]), $user, 'posts');
-
-$session->remove($post);                           // DELETE the post row
-```
-
-`detach` is a facade over `ToManyRelationState::remove` / to-one clear. Relation planners own through-row vs FK null behavior.
-
-Owner must already be tracked (`sync` or `flush` the staged owner first).
-
-## To-one clear
-
-```php
-$dto->profile = null;
-$session->update($dto, $map);
-$session->sync($dto);
-$session->flush();
-```
-
-## Exclusive HasMany omit-from-array
-
-Only safe when the relation is **fully loaded**. Otherwise use `detach`.
-
 ## Identify
 
 ```php
-$tag = $session->identify($tags, ['id' => 3]); // key-only, no query
-$session->detach($tag, $user, 'tags');
+$tag = $session->identify($tags, 3); // scalar single-field PK shorthand (or ['id' => 3] / Key)
+$session->relation($user, 'tags')->detach($tag);
 $session->flush();
 ```
 
@@ -129,8 +129,9 @@ $session->flush();
 $user = $q->to(stdClass::class)->writable($session)->fetchOne();
 // or: $q->to(UserRow::class)->writable($session)->fetchOne();
 $user->name = 'Ada';
-$session->sync($user); // optional early synchronization; flush also synchronizes
+$session->relation($user, 'posts')->detach($user->posts[0]);
+$session->sync($user); // optional early scalar synchronization; flush also synchronizes
 $session->flush();
 ```
 
-Pending `update`/`create` intents, including schema overlays on tracked objects, are applied by `flush()`. Keep `sync($object)` when early graph attachment or validation is useful. Merely assigning an untracked child to an already-tracked object does not stage a graph: call `update($owner)` or `sync($owner)` to walk that graph.
+Pending `update`/`create` intents, including schema overlays on tracked objects, are applied by `flush()`. Keep `sync($object)` when early scalar validation or staged graph admission is useful. Relation edits always go through `$session->relation(...)` (or nested `create()` / `update()` adoption graphs).

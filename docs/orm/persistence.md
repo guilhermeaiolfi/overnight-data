@@ -10,8 +10,8 @@ It is not a full entity manager, unit of work, automatic relation cascade writer
 ScalarRepresentationSynchronizer
   object scalar fields -> RecordState scalar values
 
-RelationRepresentationSynchronizer
-  object relation paths from RepresentationSchema -> ToManyRelationState / ToOneRelationState runtime state
+RelationEditor (Session::relation())
+  explicit attach / detach / replace / set / clear -> ToManyRelationState / ToOneRelationState (RecordState deltas)
 
 RelationPersistencePlanner
   ToManyRelationState / ToOneRelationState changes -> RecordState mutations and/or extra persistence commands
@@ -23,7 +23,7 @@ CommandExecutorInterface
   executes neutral commands
 ```
 
-`FlushExecutor` coordinates the pipeline as representation sync, relation persistence planning, then record flushing. `Session` owns the in-memory runtime stores used by that flow: weak `RepresentationStateStore`, strong `RecordStateStore`, strong `RelationStateStore` for both to-many and to-one state.
+`FlushExecutor` coordinates the pipeline as scalar representation sync, relation persistence planning, then record flushing. `Session` owns the in-memory runtime stores used by that flow: weak `RepresentationStateStore`, strong `RecordStateStore`, strong `RelationStateStore` for both to-many and to-one state.
 
 Normal callers use `Session::flush()`. `FlushScheduler::run()` is the lower-level command scheduler: it plans record commands, resolves dependencies, executes commands, and finalizes record state. It does not synchronize representations, plan relation changes, or open a transaction. `run(..., deferFinalizers: true)` returns a `DeferredFlushResult` so `FlushExecutor` can finalize record state only after commit.
 
@@ -47,61 +47,54 @@ Writable query hydration and `Session::identify()` capture explicit `null` field
 
 Representations are user-facing objects or values. A representation object can drift from its record state until synchronization happens. `RepresentationStateStore` associates the object with `RepresentationState` through weak object keys, so the session does not keep otherwise-unused representation objects alive. `ScalarRepresentationSynchronizer` reads field schemas only and applies planned representation field updates into `RecordState` while preserving the conflict rules from the ORM foundation: a representation edit conflicts when its value and the current record value differ from each other and from the representation baseline.
 
-`Session::sync(?object $representation = null, ?RepresentationSchema $schema = null)` is the explicit graph entry point. With no argument it first applies all pending update/create intents, then syncs tracked representations. Flush applies the same pending intents before starting its write transaction. With an object it walks that object's explicit `RepresentationRelationSchema` graph, syncs scalar values into `RecordState`, and syncs relation values into `ToManyRelationState` / `ToOneRelationState` runtime state. It returns `SyncResult`, containing scalar sync plans and touched relation changes. Scalar plans are validated as one batch: differing values targeting the same concrete record field are rejected before any plan is applied. It does not plan relation persistence, flush records, execute commands, mark records clean, or clear relation changes.
+`Session::sync(?object $representation = null, ?RepresentationSchema $schema = null)` synchronizes scalar fields and admits pending write intents. With no argument it first applies all pending update/create intents, then syncs tracked representations and collects existing changed relation states. Flush applies the same pending intents before starting its write transaction. On an already-tracked object without a pending intent/schema, `sync($object)` synchronizes scalar fields only and never walks or mutates relation membership from DTO properties. It returns `SyncResult`, containing scalar sync plans and existing changed relation states. Scalar plans are validated as one batch: differing values targeting the same concrete record field are rejected before any plan is applied. It does not plan relation persistence, flush records, execute commands, mark records clean, or clear relation changes.
 
-For an untracked root object, `sync($object, $schema)` requires a root `RepresentationSchema` that targets exactly one root collection through its field schemas and/or relation owner schemas. This entry point is for entity-shaped object schemas. A schema with no resolvable collection, or a mixed/projection schema spanning multiple collections, cannot create a root `RecordState` and raises `StateException`. When the schema is valid, the root is tracked from that schema, then the method follows only explicit relation schemas. For `MANY` relation schemas, `null` means an empty collection and a non-null value must be iterable objects. For `ONE` relation schemas, `null` means no target and a non-null value must be an object. Each discovered untracked related object is tracked with that relation schema's `getRelatedSchema()`, and the walk continues recursively while guarding object identity cycles.
+For an untracked root object (or staged `create()` / `update()` with replacement schema or flat ops), `RepresentationAdoptionEngine` adopts the root from that schema and follows explicit relation schemas: on `create()`, adopted nested children (new or existing) are linked into relation state; on `update()`, nested children are adopted into the session and only **newly created** children are linked. For `MANY` relation schemas, `null` means no items and a non-null value must be iterable objects. For `ONE` relation schemas, `null` means no target and a non-null value must be an object. Each discovered untracked related object is tracked with that relation schema's `getRelatedSchema()`, and the walk continues recursively while guarding object identity cycles.
 
-Primary-key presence is data, not lifecycle intent. `sync()` discovers schema and collection context from tracked roots and relation schemas. Untracked objects discovered through that graph—**roots and related objects alike**—default to `NEW`, even when they contain a complete application-assigned primary key. Missing, complete, and composite primary keys are all accepted for new objects as long as normal insert rules allow them. Use `Session::update($object)` when a real object should be treated as an existing row during graph sync; the marker attaches update intent to the PHP object only and does not require a collection, schema, or key at marker time. When that object is later adopted by `sync()`, the schema (or fluent `->identity()`) supplies identity, the record starts from a key-only clean baseline, and present DTO fields are applied as a PATCH (dirty updates). Use `Session::identify($collection, $key)` for key-only existing references with no field writes. Upsert is not implicit and is not implemented here: duplicate application-assigned keys on new objects are planned as inserts and should fail at the database constraint level rather than being silently converted to updates.
+Primary-key presence is data, not lifecycle intent. Untracked objects discovered during graph adoption—**roots and related objects alike**—default to `NEW`, even when they contain a complete application-assigned primary key. Missing, complete, and composite primary keys are all accepted for new objects as long as normal insert rules allow them. Use `Session::update($object)` when a real object should be treated as an existing row during adoption; the marker attaches update intent to the PHP object only and does not require a collection, schema, or key at marker time. When that object is later adopted by `sync()` or `flush()`, the schema (or fluent `->identity()`) supplies identity, the record starts from a key-only clean baseline, and present DTO fields are applied as a PATCH (dirty updates). Use `Session::identify($collection, $key)` for key-only existing references with no field writes. Upsert is not implicit and is not implemented here: duplicate application-assigned keys on new objects are planned as inserts and should fail at the database constraint level rather than being silently converted to updates.
 
-`Session::update(object $representation, ?RepresentationSchema $schema = null): IntentBuilder` marks a representation object for update before graph sync discovers it. Intent is stored in `RepresentationIntentStore` on the PHP object. Fluent `IntentBuilder::identity()` supplies the root key when the PK is not readable from the DTO/map; if both identity and a readable PK disagree, adoption fails. When the object is later adopted as a root or through a relation schema, present fields are written onto the existing `RecordState` (not a silent clean snapshot of the full DTO). See [`session-save-api.md`](./session-save-api.md).
+`Session::update(object $representation, ?RepresentationSchema $schema = null): IntentBuilder` marks a representation object for update before graph adoption discovers it. Intent is stored in `RepresentationIntentStore` on the PHP object. Fluent `IntentBuilder::identity()` supplies the root key when the PK is not readable from the DTO/map; if both identity and a readable PK disagree, adoption fails. When the object is later adopted as a root or through a relation schema, present fields are written onto the existing `RecordState` (not a silent clean snapshot of the full DTO). See [`session-save-api.md`](./session-save-api.md).
 
-`Session::identify(CollectionInterface $collection, Key|array $key, ?object $representation = null, ?RepresentationSchema $schema = null): object` explicitly attaches a representation to an existing row known by key without querying. Without a representation it creates a key-only `stdClass` using same-name primary-key paths. Without a schema it creates a minimal key-only schema. The resulting record is clean, not new or dirty, and can be reused for deletion or relation unlinking.
+`Session::identify(CollectionInterface $collection, Key|array|int|string $key, ?object $representation = null, ?RepresentationSchema $schema = null): object` explicitly attaches a representation to an existing row known by key (`Key`, key array, or scalar single-field PK) without querying. Without a representation it creates a key-only `stdClass` using same-name primary-key paths. Without a schema it creates a minimal key-only schema. The resulting record is clean, not new or dirty, and can be reused for deletion or explicit relation edits.
 
-For an already-tracked root object, `sync($object)` uses its existing tracked schema and can bring newly attached related plain objects into the session through explicit relation schemas. Passing an extra schema for an already-tracked object is currently unnecessary; the tracked schema is the source of truth. Query/projection/mixed schemas remain valid provenance for already-tracked or query-created representations because they already have concrete tracked state; they are not used to silently create a new root record.
+For an already-tracked root object, `sync($object)` uses its existing tracked schema for scalar synchronization. Passing an extra schema overlay works with `update($object, $schema)` or `create($object, $schema)` for flat/nested adoption. Query/projection/mixed schemas remain valid provenance for already-tracked or query-created representations because they already have concrete tracked state; they are not used to silently create a new root record.
 
 For a new plain object graph:
 
 ```php
-$session->sync($user, $userSchema);
+$session->create($user, $userSchema);
 $session->flush();
 ```
 
 For an existing plain object that was not loaded through a query or `identify()`:
 
 ```php
-$session->update($user);
-$session->sync($user, $userSchema);
+$session->update($user, $userSchema);
 $session->flush();
 ```
 
-For an already-tracked or loaded object graph:
+For an already-tracked or loaded object:
 
 ```php
-$session->sync($user);
+$user->name = 'Ada Lovelace';
+$session->relation($user, 'posts')->attach($post);
 $session->flush();
 ```
 
 `Session::remove($target)` marks one record for deletion. Passing a `RecordState` tracks it if needed and marks that state removed. Passing an object requires that exact object to already be tracked in `RepresentationStateStore`; `remove()` does not adopt untracked objects and does not accept a schema override. The tracked representation schema must resolve to exactly one concrete root `RecordState`. Projection or mixed schemas that point at multiple records are rejected because they are not safely removable as a single record.
 
-Removal is record deletion only. It does not cascade to related records, perform orphan removal, or infer child deletion from object graph shape. Relation unlinking still goes through explicit `ToManyRelationState` / `ToOneRelationState` mutations and the configured relation persistence planners. For example, `Session::remove($post)` deletes the represented post row, while `$userPosts->remove($post)` unlinks that child from the relation. For many-to-many relations, removing an identified key-only child from an unloaded `ToManyRelationState` deletes the through row without marking the collection fully loaded.
+Removal is record deletion only. It does not cascade to related records, perform orphan removal, or infer child deletion from object graph shape. Relation unlinking and membership changes go through `Session::relation($owner, $relation)` (`RelationEditor` backed by `ToManyRelationState` / `ToOneRelationState`, storing `RecordState` members directly) and the configured relation persistence planners. For example, `Session::remove($post)` deletes the represented post row, while `$session->relation($user, 'posts')->detach($post)` unlinks that child from the relation. For many-to-many relations, detaching an identified or scalar-keyed child from an unloaded `ToManyRelationState` deletes the through row without marking the collection fully loaded.
 
-`Session::flush()` still calls strict representation sync automatically before relation persistence planning and record flushing. That pre-flush sync does not adopt new untracked related objects. Calling `sync($object)` before `flush()` is the explicit step that admits a changed object graph into the session.
+`Session::flush()` runs scalar representation sync before relation persistence planning and record flushing. Pre-flush sync never adopts untracked objects off DTO relation properties.
 
 For long-lived workers, prefer one `Session` per request/job. When intentionally reusing a session, call `Session::clear()` between jobs to drop all four runtime stores. If sessions are discarded normally, an extra clear step is unnecessary.
 
-`RelationRepresentationSynchronizer` reads relation schemas only. It projects current representation relation values into `ToManyRelationState` and `ToOneRelationState` runtime state; it does not write scalar fields, execute commands, or adopt child objects by itself. In the strict no-argument sync and pre-flush sync paths, any object discovered through a relation schema must already be tracked/adopted; an untracked related object raises `SyncException` with the relation path. This strict behavior is intentional to avoid hidden persistence from `flush()`.
+Query hydration seeds relation baselines directly via `mergeBaseline()` with `RelationLoadKnowledge` (`Full` for unqualified loads, `Partial` for filtered/sliced loads, `Unknown` otherwise) on `ToManyRelationState` and `ToOneRelationState`. Inside `RelationEditor`:
+- `attach()` / `detach()` work on unloaded, partial, and full to-many states (`detach()` on a `Full` collection rejects targets absent from the baseline);
+- `replace()` requires a `Full` to-many collection (or a brand-new owner, which starts with an empty full baseline) and computes exact additions and removals;
+- `set()` / `clear()` update `ToOneRelationState`; `HasOne` on an existing owner requires a known baseline before mutation, while `BelongsTo` permits `set()` / `clear()` even when unloaded.
 
-For `MANY` relation schemas, the representation path must contain an iterable of objects or `null`. The synchronizer creates or reuses a `ToManyRelationState` for the concrete owner record and relation name. A `null` value is treated as an empty current item list. Before projecting items, it applies `RepresentationRelationSchema` load knowledge:
-
-- `Full` — mark the collection fully loaded (unqualified query relation load: no relation `where` / `limit` / `offset`)
-- `Partial` — mark partially loaded (filtered or sliced query relation load)
-- `Unknown` — leave load state unchanged (inbound graph / identify / hand-built schemas)
-
-When Full or Partial knowledge is applied to a previously unloaded collection, later syncs can remove absent members (Full) or only add newly present items (Partial). Query hydrate does not go through that path: it constructs `ToManyRelationState::full()` or `::partial()` (or `ToOneRelationState`) with the walked children already as baseline. Inbound `sync()` onto an unloaded collection is a diff: present items are pending adds, not a loaded snapshot.
-
-For `ONE` relation schemas, the representation path must contain an object or `null`. The synchronizer creates or reuses a `ToOneRelationState` for the concrete owner record and relation name, then sets the current target. `ToOneRelationState` keeps both baseline and current target object identity so the planner can distinguish unchanged, replaced, and cleared references.
-
-`RelationPersistencePlanner` consumes changed `ToManyRelationState` and `ToOneRelationState` instances. It resolves each relation's configured `RelationPersistencePlannerInterface`, lets that planner mutate scalar `RecordState` values and/or add commands, and returns the planned relation changes plus commands for `FlushExecutor` to finish.
+`RelationPersistencePlanner` consumes changed `ToManyRelationState` and `ToOneRelationState` instances. It resolves each relation's configured `RelationPersistencePlannerInterface`, runs `validate()` / `plan()` / `onCommand()`, lets that planner mutate scalar `RecordState` values and/or add commands, and returns the planned relation changes plus commands for `FlushExecutor` to finish.
 
 The built-in relation planners are:
 
@@ -112,7 +105,7 @@ The built-in relation planners are:
 
 For a single-key `belongsTo`, the owner holds the foreign key in its inner field and the relation's `end()` infers that field's type from the target outer field. A `hasOne` leaves the owner field definition intact and writes the foreign key on the target.
 
-For scalar foreign-key relation shapes, the has-many, belongs-to, and has-one planners may write a `ValueRef` when the source key is not concrete yet. If the source key is already concrete, `RecordState::setValue()` collapses that reference immediately and the target record stores the concrete value. Relation planners require involved target objects to already be tracked so they can resolve each object to a `RecordState`. They do not adopt new objects, load missing relations, or orchestrate transactions.
+For scalar foreign-key relation shapes, the has-many, belongs-to, and has-one planners may write a `ValueRef` when the source key is not concrete yet. If the source key is already concrete, `RecordState::setValue()` collapses that reference immediately and the target record stores the concrete value. Relation planners resolve the managed `RecordState` records stored directly in `ToManyRelationState` and `ToOneRelationState` (`TrackedRecordResolver`); they do not adopt new objects, load missing relations, or orchestrate transactions.
 
 ## Internal Value References
 
@@ -259,12 +252,12 @@ $generatedId = $record->getValue('id');
 
 `FlushExecutor` is the low-level orchestration service for a flush cycle. It:
 
-- synchronizes representation fields and relation values into ORM runtime state
-- plans configured relation persistence changes into scalar mutations and/or commands
+- synchronizes representation scalar fields and applies pending staged intents into ORM runtime state
+- plans explicit relation changes into scalar mutations and/or commands
 - flushes changed records through `FlushScheduler`
 - returns `FlushResult` with sync plans and command results
 
-`Session` is the small runtime container around tracked representations and records. It provides public entry points for explicitly syncing an object graph and flushing planned persistence work.
+`Session` is the small runtime container around tracked representations, records, and relations. It provides public entry points for staging writes, explicitly editing relations via `Session::relation()`, syncing scalar fields via `sync()`, and flushing planned persistence work.
 
 This is deliberately not an `EntityManager`. There is no repository API, object proxy system, lifecycle event system, generated model layer, or relation cascade writer. `sync($object)` is graph synchronization only; it is not a cascade policy, orphan-removal policy, generated-key dependency sorter, or transaction boundary. `remove($object)` only removes an already-tracked representation that maps to one concrete record.
 

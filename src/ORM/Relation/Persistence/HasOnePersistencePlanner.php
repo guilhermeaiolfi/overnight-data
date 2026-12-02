@@ -36,7 +36,7 @@ final class HasOnePersistencePlanner implements RelationPersistencePlannerInterf
 		$owner = $reference->getOwner();
 
 		$target = $reference->getTarget();
-		if ($target instanceof RecordState) {
+		if ($target !== null) {
 			InverseOwnershipGuard::assertTargetCollection($relation, $target);
 		}
 
@@ -51,7 +51,7 @@ final class HasOnePersistencePlanner implements RelationPersistencePlannerInterf
 		$baselineTarget = $reference->getBaselineTarget();
 		if (
 			$reference->hasChanges()
-			&& $baselineTarget instanceof RecordState
+			&& $baselineTarget !== null
 			&& ! RelationMemberIdentity::same($baselineTarget, $target)
 			&& InverseOwnershipGuard::conflictsWithOwner($relation, $owner, $baselineTarget)
 		) {
@@ -92,7 +92,7 @@ final class HasOnePersistencePlanner implements RelationPersistencePlannerInterf
 			? null
 			: $this->records->resolve($context, $relation, $baselineTarget, 'target');
 
-		if ($baselineRecord instanceof RecordState) {
+		if ($baselineRecord !== null) {
 			if (InverseOwnershipGuard::conflictsWithOwner($relation, $owner, $baselineRecord)) {
 				throw new RelationPersistenceException(sprintf(
 					"Relation '%s' on owner collection '%s' cannot unlink target because it no longer belongs to this owner.",
@@ -124,9 +124,9 @@ final class HasOnePersistencePlanner implements RelationPersistencePlannerInterf
 			}
 		}
 
-		if ($currentRecord instanceof RecordState) {
+		if ($currentRecord !== null) {
 			$this->keys->copyOwnerKeys($relation, $owner, $currentRecord);
-			if ($baselineRecord instanceof RecordState) {
+			if ($baselineRecord !== null) {
 				$context->requireRecordOrder($baselineRecord, $currentRecord);
 			}
 		}

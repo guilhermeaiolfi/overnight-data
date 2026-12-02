@@ -27,17 +27,14 @@ use ON\Data\ORM\Relation\RelationStateInterface;
 use ON\Data\ORM\Relation\RelationStateStore;
 use ON\Data\ORM\Relation\ToManyRelationState;
 use ON\Data\ORM\Relation\ToOneRelationState;
-use ON\Data\ORM\Representation\State\RepresentationState;
 use ON\Data\ORM\Representation\State\RepresentationStateStore;
 use ON\Data\Schema\RepresentationFieldSchema;
 use ON\Data\Schema\RepresentationSchema;
 use PDO;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
-use stdClass;
 use Tests\ON\Data\Fixture\CustomRelation;
 use Tests\ON\Data\ORM\Support\OrmFixture;
-use Tests\ON\Data\ORM\Support\RepresentationStateObjectRegistry;
 use Tests\ON\Data\Support\Relation\RecordingRelationPersistencePlanner;
 use Tests\ON\Data\Support\Relation\TestCommand;
 
@@ -190,16 +187,14 @@ final class RelationPersistencePlannerTest extends TestCase
 		[$users, $tags, $through] = $this->registryWithM2MRelation();
 		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
 		$target = RecordState::clean($tags->getKey(3), ['id' => 3]);
-		$item = new stdClass();
 		$collection = new ToManyRelationState($owner, 'tags', $this->schemaFor($target));
-		$collection->add($item);
+		$collection->add($target);
 		$manyStates = new RelationStateStore();
 		$manyStates->add($collection);
 
 		$result = $this->plan(
 			$manyStates,
 			records: $this->records($owner, $target),
-			representations: $this->representations($this->tracked($item, $target)),
 		);
 
 		self::assertCount(1, $result->getCommands());
@@ -218,16 +213,14 @@ final class RelationPersistencePlannerTest extends TestCase
 		[$users, $posts] = $this->registryWithHasManyRelation();
 		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
 		$child = RecordState::clean($posts->getKey(5), ['id' => 5, 'user_id' => null]);
-		$item = new stdClass();
 		$collection = new ToManyRelationState($owner, 'posts', $this->schemaFor($child));
-		$collection->add($item);
+		$collection->add($child);
 		$manyStates = new RelationStateStore();
 		$manyStates->add($collection);
 
 		$result = $this->plan(
 			$manyStates,
 			records: $this->records($owner, $child),
-			representations: $this->representations($this->tracked($item, $child)),
 		);
 
 		self::assertSame(10, $child->getValue('user_id'));
@@ -239,16 +232,14 @@ final class RelationPersistencePlannerTest extends TestCase
 		[$posts, $users] = $this->registryWithBelongsToRelation();
 		$owner = RecordState::clean($posts->getKey(5), ['id' => 5, 'author_id' => null]);
 		$target = RecordState::clean($users->getKey(10), ['id' => 10]);
-		$item = new stdClass();
 		$reference = new ToOneRelationState($owner, 'author', $this->schemaFor($target));
-		$reference->set($item);
+		$reference->set($target);
 		$oneStates = new RelationStateStore();
 		$oneStates->add($reference);
 
 		$result = $this->plan(
 			oneStates: $oneStates,
 			records: $this->records($owner, $target),
-			representations: $this->representations($this->tracked($item, $target)),
 		);
 
 		self::assertSame(10, $owner->getValue('author_id'));
@@ -260,16 +251,14 @@ final class RelationPersistencePlannerTest extends TestCase
 		[$users, $profiles] = $this->registryWithDefaultHasOneRelation();
 		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
 		$target = RecordState::clean($profiles->getKey(5), ['id' => 5, 'user_id' => null]);
-		$item = new stdClass();
 		$reference = ToOneRelationState::known($owner, 'profile', $this->schemaFor($target));
-		$reference->set($item);
+		$reference->set($target);
 		$oneStates = new RelationStateStore();
 		$oneStates->add($reference);
 
 		$result = $this->plan(
 			oneStates: $oneStates,
 			records: $this->records($owner, $target),
-			representations: $this->representations($this->tracked($item, $target)),
 		);
 
 		self::assertSame(10, $target->getValue('user_id'));
@@ -543,7 +532,7 @@ final class RelationPersistencePlannerTest extends TestCase
 	private function changedToManyRelationState(RecordState $owner): ToManyRelationState
 	{
 		$collection = new ToManyRelationState($owner, 'posts', $this->postSchema());
-		$collection->add(new stdClass());
+		$collection->add(RecordState::new($this->posts()));
 
 		return $collection;
 	}
@@ -551,7 +540,7 @@ final class RelationPersistencePlannerTest extends TestCase
 	private function changedToOneRelationState(RecordState $owner, string $relationName = 'profile'): ToOneRelationState
 	{
 		$reference = new ToOneRelationState($owner, $relationName, $this->postSchema());
-		$reference->set(new stdClass());
+		$reference->set(RecordState::new($this->posts()));
 
 		return $reference;
 	}
@@ -586,14 +575,6 @@ final class RelationPersistencePlannerTest extends TestCase
 		self::assertInstanceOf(CollectionInterface::class, $through);
 
 		return [$users, $tags, $through];
-	}
-
-	private function tracked(object $representation, RecordState $record): RepresentationState
-	{
-		return RepresentationStateObjectRegistry::remember(
-			$representation,
-			RepresentationState::fromRecords($this->schemaFor($record), ['' => $record])
-		);
 	}
 
 	private function schemaFor(RecordState $record): RepresentationSchema

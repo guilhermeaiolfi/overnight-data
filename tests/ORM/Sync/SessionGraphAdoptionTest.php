@@ -8,6 +8,7 @@ use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Exception\SyncException;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Record\RecordStateStore;
+use ON\Data\ORM\Relation\ToManyRelationState;
 use ON\Data\ORM\Representation\State\RepresentationState;
 use ON\Data\ORM\Representation\State\RepresentationStateStore;
 use ON\Data\ORM\Session;
@@ -285,9 +286,9 @@ final class SessionGraphAdoptionTest extends TestCase
 	public function testManyRelationWithNullValueAdoptsNothing(): void
 	{
 		$root = $this->representation(['posts' => null]);
-		$representations = $this->representations($this->trackedRootWithPosts($root));
+		$representations = new RepresentationStateStore();
 
-		$this->session($representations)->sync($root);
+		$this->session($representations)->sync($root, $this->rootSchemaWithPosts());
 
 		self::assertCount(1, $representations->getAll());
 	}
@@ -297,9 +298,9 @@ final class SessionGraphAdoptionTest extends TestCase
 		$item = $this->representation(['title' => 'A']);
 		$root = $this->representation(['posts' => [$item]]);
 		$records = new RecordStateStore();
-		$representations = $this->representations($this->trackedRootWithPosts($root));
+		$representations = new RepresentationStateStore();
 
-		$this->session($representations, $records)->sync($root);
+		$this->session($representations, $records)->sync($root, $this->rootSchemaWithPosts());
 
 		$adopted = $representations->get($item);
 		self::assertInstanceOf(RepresentationState::class, $adopted);
@@ -311,9 +312,9 @@ final class SessionGraphAdoptionTest extends TestCase
 		$item = $this->representation(['id' => 5, 'title' => 'A']);
 		$root = $this->representation(['posts' => [$item]]);
 		$records = new RecordStateStore();
-		$representations = $this->representations($this->trackedRootWithPostsAndPostIds($root));
+		$representations = new RepresentationStateStore();
 
-		$this->session($representations, $records)->sync($root);
+		$this->session($representations, $records)->sync($root, $this->rootSchemaWithPostsAndPostIds());
 
 		$adopted = $representations->get($item);
 		self::assertInstanceOf(RepresentationState::class, $adopted);
@@ -328,9 +329,9 @@ final class SessionGraphAdoptionTest extends TestCase
 		$item = $this->representation(['title' => 'A']);
 		$root = $this->representation(['posts' => [$item]]);
 		$records = new RecordStateStore();
-		$representations = $this->representations($this->trackedRootWithPostsAndPostIds($root));
+		$representations = new RepresentationStateStore();
 
-		$this->session($representations, $records)->sync($root);
+		$this->session($representations, $records)->sync($root, $this->rootSchemaWithPostsAndPostIds());
 
 		$adopted = $representations->get($item);
 		self::assertInstanceOf(RepresentationState::class, $adopted);
@@ -342,33 +343,33 @@ final class SessionGraphAdoptionTest extends TestCase
 	public function testManyRelationWithNonIterableNonNullValueThrows(): void
 	{
 		$root = $this->representation(['posts' => 'bad']);
-		$representations = $this->representations($this->trackedRootWithPosts($root));
+		$representations = new RepresentationStateStore();
 
 		$this->expectException(StateException::class);
 		$this->expectExceptionMessage('posts');
 		$this->expectExceptionMessage('iterable');
 
-		$this->session($representations)->sync($root);
+		$this->session($representations)->sync($root, $this->rootSchemaWithPosts());
 	}
 
 	public function testManyRelationWithNonObjectItemThrows(): void
 	{
 		$root = $this->representation(['posts' => ['bad']]);
-		$representations = $this->representations($this->trackedRootWithPosts($root));
+		$representations = new RepresentationStateStore();
 
 		$this->expectException(StateException::class);
 		$this->expectExceptionMessage('posts');
 		$this->expectExceptionMessage('only contain objects');
 
-		$this->session($representations)->sync($root);
+		$this->session($representations)->sync($root, $this->rootSchemaWithPosts());
 	}
 
 	public function testOneRelationWithNullValueAdoptsNothing(): void
 	{
 		$root = $this->representation(['profile' => null]);
-		$representations = $this->representations($this->trackedRootWithProfile($root));
+		$representations = new RepresentationStateStore();
 
-		$this->session($representations)->sync($root);
+		$this->session($representations)->sync($root, $this->rootSchemaWithProfile());
 
 		self::assertCount(1, $representations->getAll());
 	}
@@ -377,9 +378,9 @@ final class SessionGraphAdoptionTest extends TestCase
 	{
 		$target = $this->representation(['label' => 'Profile']);
 		$root = $this->representation(['profile' => $target]);
-		$representations = $this->representations($this->trackedRootWithProfile($root));
+		$representations = new RepresentationStateStore();
 
-		$this->session($representations)->sync($root);
+		$this->session($representations)->sync($root, $this->rootSchemaWithProfile());
 
 		self::assertInstanceOf(RepresentationState::class, $representations->get($target));
 	}
@@ -387,46 +388,98 @@ final class SessionGraphAdoptionTest extends TestCase
 	public function testOneRelationWithNonObjectNonNullValueThrows(): void
 	{
 		$root = $this->representation(['profile' => 123]);
-		$representations = $this->representations($this->trackedRootWithProfile($root));
+		$representations = new RepresentationStateStore();
 
 		$this->expectException(StateException::class);
 		$this->expectExceptionMessage('profile');
 		$this->expectExceptionMessage('object value or null');
 
-		$this->session($representations)->sync($root);
+		$this->session($representations)->sync($root, $this->rootSchemaWithProfile());
 	}
 
 	public function testAlreadyTrackedRelatedObjectIsNotDuplicated(): void
 	{
 		$item = $this->representation(['title' => 'A']);
 		$root = $this->representation(['posts' => [$item]]);
+		$postSchema = $this->postSchema();
 		$representations = $this->representations(
-			$this->trackedRootWithPosts($root),
-			$this->tracked($item, new RepresentationSchema($this->posts()))
+			$this->tracked($item, $postSchema, [RecordState::new($postSchema->getCollection())])
 		);
 
-		$this->session($representations)->sync($root);
+		$this->session($representations)->sync($root, $this->rootSchemaWithPosts());
 
 		self::assertCount(2, $representations->getAll());
 	}
 
-	public function testAlreadyTrackedRelatedObjectCanStillBeWalkedOnce(): void
+	public function testSyncAlreadyTrackedRootDoesNotWalkRelationsOrAdoptChildren(): void
 	{
-		$comment = $this->representation(['body' => 'Nested']);
-		$post = $this->representation(['comments' => [$comment]]);
-		$root = $this->representation(['posts' => [$post]]);
-		$postSchema = $this->postSchemaFor(RecordState::new($this->posts()));
-		$postSchema->addRelation(new RepresentationRelationSchema(
-			'comments',
-			$this->posts(),
-			'comments',
-			$this->commentSchema()
-		));
-		$representations = $this->representations($this->trackedRootWithPosts($root), $this->tracked($post, $postSchema, [RecordState::new($postSchema->getCollection())]));
+		$item = $this->representation(['title' => 'A']);
+		$root = $this->representation(['name' => 'Owner', 'posts' => [$item]]);
+		$representations = $this->representations($this->trackedRootWithPosts($root));
+		$session = $this->session($representations);
 
-		$this->session($representations)->sync($root);
+		$session->sync($root);
 
-		self::assertInstanceOf(RepresentationState::class, $representations->get($comment));
+		self::assertNull($representations->get($item));
+		self::assertCount(1, $representations->getAll());
+		self::assertSame([], $session->getRelations()->getAll());
+	}
+
+	public function testUpdateRootAdoptsNestedChildrenAndLinksOnlyNewChildren(): void
+	{
+		$newChild = $this->representation(['title' => 'New']);
+		$updatedChild = $this->representation(['id' => 5, 'title' => 'Updated']);
+		$root = $this->representation(['id' => 10, 'name' => 'Owner', 'posts' => [$newChild, $updatedChild]]);
+		$schema = $this->rootSchemaWithPostsAndPostIds($this->userSchemaWithId());
+		$records = new RecordStateStore();
+		$representations = new RepresentationStateStore();
+		$session = $this->session($representations, $records);
+		$session->update($updatedChild);
+		$session->update($root, $schema);
+
+		$session->sync();
+
+		$newState = $representations->get($newChild);
+		$updatedState = $representations->get($updatedChild);
+		$ownerState = $representations->get($root);
+		self::assertInstanceOf(RepresentationState::class, $newState);
+		self::assertInstanceOf(RepresentationState::class, $updatedState);
+		self::assertInstanceOf(RepresentationState::class, $ownerState);
+		self::assertTrue($newState->requireRootRecord()->isNew());
+		self::assertFalse($updatedState->requireRootRecord()->isNew());
+		self::assertTrue($updatedState->requireRootRecord()->isDirty());
+		$relationState = $session->getRelations()->get($ownerState->requireRootRecord(), 'posts');
+		self::assertInstanceOf(ToManyRelationState::class, $relationState);
+		self::assertSame([$newState->requireRootRecord()], $relationState->getAdded());
+		self::assertSame([], $relationState->getRemoved());
+	}
+
+	public function testCreateRootAdoptsAndLinksBothNewAndUpdatedChildren(): void
+	{
+		$newChild = $this->representation(['title' => 'New']);
+		$updatedChild = $this->representation(['id' => 5, 'title' => 'Updated']);
+		$root = $this->representation(['name' => 'Owner', 'posts' => [$newChild, $updatedChild]]);
+		$schema = $this->rootSchemaWithPostsAndPostIds($this->userSchemaWithId());
+		$records = new RecordStateStore();
+		$representations = new RepresentationStateStore();
+		$session = $this->session($representations, $records);
+		$session->update($updatedChild);
+		$session->create($root, $schema);
+
+		$session->sync();
+
+		$newState = $representations->get($newChild);
+		$updatedState = $representations->get($updatedChild);
+		$ownerState = $representations->get($root);
+		self::assertInstanceOf(RepresentationState::class, $newState);
+		self::assertInstanceOf(RepresentationState::class, $updatedState);
+		self::assertInstanceOf(RepresentationState::class, $ownerState);
+		$relationState = $session->getRelations()->get($ownerState->requireRootRecord(), 'posts');
+		self::assertInstanceOf(ToManyRelationState::class, $relationState);
+		self::assertSame(
+			[$newState->requireRootRecord(), $updatedState->requireRootRecord()],
+			$relationState->getAdded(),
+		);
 	}
 
 	public function testRecursiveManyRelationAdoptionWorks(): void
@@ -434,7 +487,7 @@ final class SessionGraphAdoptionTest extends TestCase
 		$comment = $this->representation(['body' => 'Nested']);
 		$post = $this->representation(['title' => 'A', 'comments' => [$comment]]);
 		$root = $this->representation(['posts' => [$post]]);
-		$rootSchema = $this->userSchemaFor(RecordState::new($this->users()));
+		$rootSchema = $this->userSchema();
 		$postSchema = $this->postSchema();
 		$postSchema->addRelation(new RepresentationRelationSchema(
 			'comments',
@@ -448,9 +501,9 @@ final class SessionGraphAdoptionTest extends TestCase
 			'posts',
 			$postSchema
 		));
-		$representations = $this->representations($this->tracked($root, $rootSchema, [RecordState::new($rootSchema->getCollection())]));
+		$representations = new RepresentationStateStore();
 
-		$this->session($representations)->sync($root);
+		$this->session($representations)->sync($root, $rootSchema);
 
 		self::assertInstanceOf(RepresentationState::class, $representations->get($post));
 		self::assertInstanceOf(RepresentationState::class, $representations->get($comment));
@@ -467,16 +520,16 @@ final class SessionGraphAdoptionTest extends TestCase
 			'user',
 			$this->userSchema()
 		));
-		$rootSchema = $this->userSchemaFor(RecordState::new($this->users()));
+		$rootSchema = $this->userSchema();
 		$rootSchema->addRelation(new RepresentationRelationSchema(
 			'profile',
 			$this->users(),
 			'profile',
 			$profileSchema
 		));
-		$representations = $this->representations($this->tracked($root, $rootSchema, [RecordState::new($rootSchema->getCollection())]));
+		$representations = new RepresentationStateStore();
 
-		$this->session($representations)->sync($root);
+		$this->session($representations)->sync($root, $rootSchema);
 
 		self::assertInstanceOf(RepresentationState::class, $representations->get($profile));
 		self::assertInstanceOf(RepresentationState::class, $representations->get($user));
@@ -495,17 +548,18 @@ final class SessionGraphAdoptionTest extends TestCase
 			'author',
 			$this->userSchema()
 		));
-		$rootSchema = $this->userSchemaFor(RecordState::new($this->users()));
+		$rootSchema = $this->userSchema();
 		$rootSchema->addRelation(new RepresentationRelationSchema(
 			'posts',
 			$this->users(),
 			'posts',
 			$postSchema
 		));
-		$representations = $this->representations($this->tracked($root, $rootSchema, [RecordState::new($rootSchema->getCollection())]));
+		$representations = new RepresentationStateStore();
 
-		$this->session($representations)->sync($root);
+		$this->session($representations)->sync($root, $rootSchema);
 
+		self::assertInstanceOf(RepresentationState::class, $representations->get($root));
 		self::assertInstanceOf(RepresentationState::class, $representations->get($item));
 	}
 
@@ -513,9 +567,9 @@ final class SessionGraphAdoptionTest extends TestCase
 	{
 		$item = $this->representation(['title' => 'A']);
 		$root = $this->representation(['posts' => [$item]]);
-		$representations = $this->representations($this->trackedRootWithPosts($root));
+		$representations = new RepresentationStateStore();
 
-		$this->session($representations)->sync($root);
+		$this->session($representations)->sync($root, $this->rootSchemaWithPosts());
 
 		$adopted = $representations->get($item);
 		self::assertInstanceOf(RepresentationState::class, $adopted);
@@ -563,9 +617,9 @@ final class SessionGraphAdoptionTest extends TestCase
 		return $schema;
 	}
 
-	private function trackedRootWithPosts(object $root): RepresentationState
+	private function rootSchemaWithPosts(): RepresentationSchema
 	{
-		$schema = $this->userSchemaFor(RecordState::new($this->users()));
+		$schema = $this->userSchema();
 		$schema->addRelation(new RepresentationRelationSchema(
 			'posts',
 			$this->users(),
@@ -573,12 +627,12 @@ final class SessionGraphAdoptionTest extends TestCase
 			$this->postSchema()
 		));
 
-		return $this->tracked($root, $schema, [RecordState::new($schema->getCollection())]);
+		return $schema;
 	}
 
-	private function trackedRootWithPostsAndPostIds(object $root): RepresentationState
+	private function rootSchemaWithPostsAndPostIds(?RepresentationSchema $schema = null): RepresentationSchema
 	{
-		$schema = $this->userSchemaFor(RecordState::new($this->users()));
+		$schema ??= $this->userSchema();
 		$schema->addRelation(new RepresentationRelationSchema(
 			'posts',
 			$this->users(),
@@ -586,18 +640,25 @@ final class SessionGraphAdoptionTest extends TestCase
 			$this->postSchemaWithId()
 		));
 
-		return $this->tracked($root, $schema, [RecordState::new($schema->getCollection())]);
+		return $schema;
 	}
 
-	private function trackedRootWithProfile(object $root): RepresentationState
+	private function rootSchemaWithProfile(): RepresentationSchema
 	{
-		$schema = $this->userSchemaFor(RecordState::new($this->users()));
+		$schema = $this->userSchema();
 		$schema->addRelation(new RepresentationRelationSchema(
 			'profile',
 			$this->users(),
 			'profile',
 			$this->profileSchema()
 		));
+
+		return $schema;
+	}
+
+	private function trackedRootWithPosts(object $root): RepresentationState
+	{
+		$schema = $this->rootSchemaWithPosts();
 
 		return $this->tracked($root, $schema, [RecordState::new($schema->getCollection())]);
 	}

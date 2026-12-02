@@ -35,9 +35,7 @@ final class ManyToManyPersistencePlanner implements RelationPersistencePlannerIn
 		$owner = $collection->getOwner();
 
 		foreach ($collection->getAdded() as $added) {
-			if ($added instanceof RecordState) {
-				InverseOwnershipGuard::assertTargetCollection($relation, $added);
-			}
+			InverseOwnershipGuard::assertTargetCollection($relation, $added);
 		}
 
 		$removed = $collection->getRemoved();
@@ -53,9 +51,7 @@ final class ManyToManyPersistencePlanner implements RelationPersistencePlannerIn
 		}
 
 		foreach ($removed as $item) {
-			if ($item instanceof RecordState) {
-				InverseOwnershipGuard::assertTargetCollection($relation, $item);
-			}
+			InverseOwnershipGuard::assertTargetCollection($relation, $item);
 
 			if ($collection->isFullyLoaded() && ! isset($baselineKeys[RelationMemberIdentity::key($item)])) {
 				throw new StateException(sprintf(

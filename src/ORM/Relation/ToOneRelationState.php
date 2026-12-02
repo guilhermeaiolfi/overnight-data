@@ -10,8 +10,8 @@ use ON\Data\Schema\RepresentationSchema;
 
 final class ToOneRelationState implements RelationStateInterface
 {
-	private ?object $baselineTarget;
-	private ?object $target;
+	private ?RecordState $baselineTarget;
+	private ?RecordState $target;
 	private bool $baselineKnown;
 	private bool $assigned = false;
 
@@ -19,7 +19,7 @@ final class ToOneRelationState implements RelationStateInterface
 		private readonly RecordState $owner,
 		private readonly string $relationName,
 		private readonly RepresentationSchema $relatedSchema,
-		?object $target = null,
+		?RecordState $target = null,
 		?bool $baselineKnown = null,
 	) {
 		if (trim($relationName) === '') {
@@ -35,7 +35,7 @@ final class ToOneRelationState implements RelationStateInterface
 		RecordState $owner,
 		string $relationName,
 		RepresentationSchema $relatedSchema,
-		?object $target = null,
+		?RecordState $target = null,
 	): self {
 		return new self($owner, $relationName, $relatedSchema, $target, true);
 	}
@@ -55,12 +55,12 @@ final class ToOneRelationState implements RelationStateInterface
 		return $this->relatedSchema;
 	}
 
-	public function getTarget(): ?object
+	public function getTarget(): ?RecordState
 	{
 		return $this->target;
 	}
 
-	public function getBaselineTarget(): ?object
+	public function getBaselineTarget(): ?RecordState
 	{
 		return $this->baselineTarget;
 	}
@@ -75,7 +75,7 @@ final class ToOneRelationState implements RelationStateInterface
 		return $this->baselineKnown;
 	}
 
-	public function set(?object $target): void
+	public function set(?RecordState $target): void
 	{
 		if (($this->baselineKnown || $this->assigned) && RelationMemberIdentity::same($this->target, $target)) {
 			return;
@@ -85,7 +85,7 @@ final class ToOneRelationState implements RelationStateInterface
 		$this->assigned = true;
 	}
 
-	public function mergeBaseline(?object $target, bool $known): void
+	public function mergeBaseline(?RecordState $target, bool $known): void
 	{
 		$hasPendingEdit = $this->hasChanges();
 		if (! $known || ($this->baselineKnown && $hasPendingEdit)) {

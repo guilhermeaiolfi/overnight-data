@@ -15,6 +15,7 @@ use ON\Data\ORM\Persistence\CommandResult;
 use ON\Data\ORM\Persistence\TransactionalCommandExecutorInterface;
 use ON\Data\ORM\Session;
 use ON\Data\Query\SelectQuery;
+use function ON\Data\Query\x;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
 use stdClass;
@@ -461,12 +462,200 @@ final class SessionSaveApiSmokeTest extends TestCase
 		$user = $query->to(stdClass::class)->writable($session)->fetchOne();
 		self::assertInstanceOf(stdClass::class, $user);
 
-		$session->detach($session->identify($posts, ['id' => 3]), $user, 'posts');
+		$session->relation($user, 'posts')->detach($session->identify($posts, ['id' => 3]));
 		$session->flush();
 
 		self::assertSame(['post_id' => 2], $harness->fetchRow('SELECT post_id FROM user_post WHERE user_id = 1 AND post_id = 2'));
 		self::assertNull($harness->fetchRow('SELECT post_id FROM user_post WHERE user_id = 1 AND post_id = 3'));
 		self::assertSame(['title' => 'Drop'], $harness->fetchRow('SELECT title FROM posts WHERE id = 3'));
+	}
+
+	public function testExplicitRelationEditingAcrossAllRelationTypesWithSqlite(): void
+	{
+		$harness = SqliteMemoryHarness::create();
+		$harness->exec('CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)');
+		$harness->exec('CREATE TABLE profiles (id INTEGER PRIMARY KEY, label TEXT, user_id INTEGER)');
+		$harness->exec('CREATE TABLE posts (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT, user_id INTEGER)');
+		$harness->exec('CREATE TABLE tags (id INTEGER PRIMARY KEY, label TEXT)');
+		$harness->exec('CREATE TABLE user_tag (user_id INTEGER, tag_id INTEGER)');
+		$harness->exec("INSERT INTO users (id, name) VALUES (1, 'Alice'), (2, 'Bob')");
+		$harness->exec("INSERT INTO profiles (id, label, user_id) VALUES (10, 'Primary', 1), (11, 'Backup', NULL)");
+		$harness->exec("INSERT INTO posts (id, title, user_id) VALUES (1, 'Keep', 1), (2, 'Drop', 1)");
+		$harness->exec("INSERT INTO tags (id, label) VALUES (100, 'PHP'), (200, 'ORM'), (300, 'SQL')");
+		$harness->exec('INSERT INTO user_tag (user_id, tag_id) VALUES (1, 100), (1, 200)');
+
+		[$users, $posts] = $this->fullRelationRegistry();
+		$session = new Session($harness->commandExecutor);
+
+		$q = $harness->database->query($users);
+		$q->select($q->id, $q->name);
+		$q->posts->select('id', 'title', 'user_id');
+		$q->profile->select('id', 'label', 'user_id');
+		$q->tags->select('id', 'label');
+		$alice = $q->where(x()->eq($q->id, 1))->to(stdClass::class)->writable($session)->fetchOne();
+		self::assertInstanceOf(stdClass::class, $alice);
+
+		// HasMany attach + detach
+		$newPost = (object) ['title' => 'Added'];
+		$postCreateQuery = new SelectQuery($posts);
+		$session->create($newPost, $postCreateQuery->select($postCreateQuery->title)->projection());
+		$session->relation($alice, 'posts')
+			->attach($newPost)
+			->detach($alice->posts[1]);
+
+		$postsDiff = $session->relation($alice, 'posts')->diff();
+		self::assertCount(1, $postsDiff->getAdded());
+		self::assertCount(1, $postsDiff->getRemoved());
+
+		// HasOne loaded swap
+		$session->relation($alice, 'profile')->set(11);
+		$profileDiff = $session->relation($alice, 'profile')->diff();
+		self::assertCount(1, $profileDiff->getAdded());
+		self::assertCount(1, $profileDiff->getRemoved());
+		self::assertFalse($profileDiff->isCleared());
+
+		// M2M attach + detach by scalar key
+		$session->relation($alice, 'tags')->attach(300)->detach(100);
+		$tagsDiff = $session->relation($alice, 'tags')->diff();
+		self::assertCount(1, $tagsDiff->getAdded());
+		self::assertCount(1, $tagsDiff->getRemoved());
+
+		$session->flush();
+
+		self::assertTrue($session->relation($alice, 'posts')->diff()->isEmpty());
+		self::assertTrue($session->relation($alice, 'profile')->diff()->isEmpty());
+		self::assertTrue($session->relation($alice, 'tags')->diff()->isEmpty());
+		self::assertSame(
+			[
+				['id' => 1, 'title' => 'Keep', 'user_id' => 1],
+				['id' => 3, 'title' => 'Added', 'user_id' => 1],
+			],
+			$harness->connection->fetchAll('SELECT id, title, user_id FROM posts WHERE user_id = 1 ORDER BY id'),
+		);
+		self::assertSame(['user_id' => null], $harness->fetchRow('SELECT user_id FROM posts WHERE id = 2'));
+		self::assertSame(['user_id' => null], $harness->fetchRow('SELECT user_id FROM profiles WHERE id = 10'));
+		self::assertSame(['user_id' => 1], $harness->fetchRow('SELECT user_id FROM profiles WHERE id = 11'));
+		self::assertSame(
+			[
+				['user_id' => 1, 'tag_id' => 200],
+				['user_id' => 1, 'tag_id' => 300],
+			],
+			$harness->connection->fetchAll('SELECT user_id, tag_id FROM user_tag WHERE user_id = 1 ORDER BY tag_id'),
+		);
+
+		// Follow-up: HasMany replace, HasOne clear, M2M replace on the still-tracked owner
+		$session->relation($alice, 'posts')->replace([1]);
+		$session->relation($alice, 'profile')->clear();
+		$session->relation($alice, 'tags')->replace([100]);
+		self::assertTrue($session->relation($alice, 'profile')->diff()->isCleared());
+
+		$session->flush();
+
+		self::assertSame(['user_id' => null], $harness->fetchRow('SELECT user_id FROM posts WHERE id = 3'));
+		self::assertSame(['user_id' => null], $harness->fetchRow('SELECT user_id FROM profiles WHERE id = 11'));
+		self::assertSame(
+			[['user_id' => 1, 'tag_id' => 100]],
+			$harness->connection->fetchAll('SELECT user_id, tag_id FROM user_tag WHERE user_id = 1 ORDER BY tag_id'),
+		);
+
+		// BelongsTo on an unloaded child: set and clear
+		$session2 = new Session($harness->commandExecutor);
+		$pq = $harness->database->query($posts);
+		$pq->select($pq->id, $pq->title, $pq->user_id);
+		$post2 = $pq->where(x()->eq($pq->id, 2))->to(stdClass::class)->writable($session2)->fetchOne();
+		self::assertInstanceOf(stdClass::class, $post2);
+
+		$session2->relation($post2, 'author')->set(2);
+		$session2->flush();
+		self::assertSame(['user_id' => 2], $harness->fetchRow('SELECT user_id FROM posts WHERE id = 2'));
+
+		$session2->relation($post2, 'author')->clear();
+		$clearDiff = $session2->relation($post2, 'author')->diff();
+		self::assertTrue($clearDiff->isCleared());
+		self::assertTrue($clearDiff->hasChanges());
+
+		$session2->flush();
+		self::assertTrue($session2->relation($post2, 'author')->diff()->isEmpty());
+		self::assertSame(['user_id' => null], $harness->fetchRow('SELECT user_id FROM posts WHERE id = 2'));
+	}
+
+	public function testIdentifyScalarPrimaryKeyWithExplicitRelationEditingAgainstSqlite(): void
+	{
+		$harness = SqliteMemoryHarness::create();
+		$harness->exec('CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)');
+		$harness->exec('CREATE TABLE tags (id INTEGER PRIMARY KEY, label TEXT)');
+		$harness->exec('CREATE TABLE user_tag (user_id INTEGER, tag_id INTEGER)');
+		$harness->exec("INSERT INTO users (id, name) VALUES (1, 'Alice')");
+		$harness->exec("INSERT INTO tags (id, label) VALUES (100, 'PHP'), (200, 'ORM'), (300, 'SQL')");
+		$harness->exec('INSERT INTO user_tag (user_id, tag_id) VALUES (1, 100)');
+
+		[$users, , $tags] = $this->fullRelationRegistry();
+		$session = new Session($harness->commandExecutor);
+
+		$user = $session->identify($users, 1);
+		$tag = $session->identify($tags, 200);
+		$session->relation($user, 'tags')
+			->attach($tag)
+			->attach(300)
+			->detach(100);
+		$session->flush();
+
+		self::assertSame(
+			[
+				['user_id' => 1, 'tag_id' => 200],
+				['user_id' => 1, 'tag_id' => 300],
+			],
+			$harness->connection->fetchAll('SELECT user_id, tag_id FROM user_tag WHERE user_id = 1 ORDER BY tag_id'),
+		);
+	}
+
+	/**
+	 * @return array{0: CollectionInterface, 1: CollectionInterface, 2: CollectionInterface}
+	 */
+	private function fullRelationRegistry(): array
+	{
+		$registry = new Registry();
+		$profiles = $registry->collection('profiles')
+			->table('profiles')
+			->primaryKey('id')
+			->field('id', 'int')->end()
+			->field('label', 'string')->end()
+			->field('user_id', 'int')->end();
+		$posts = $registry->collection('posts')
+			->table('posts')
+			->primaryKey('id')
+			->field('id', 'int')->autoIncrement(true)->end()
+			->field('title', 'string')->end()
+			->field('user_id', 'int')->end();
+		$tags = $registry->collection('tags')
+			->table('tags')
+			->primaryKey('id')
+			->field('id', 'int')->end()
+			->field('label', 'string')->end();
+		$registry->collection('user_tag')
+			->table('user_tag')
+			->field('user_id', 'int')->end()
+			->field('tag_id', 'int')->end()
+			->end();
+		$users = $registry->collection('users')
+			->table('users')
+			->primaryKey('id')
+			->field('id', 'int')->end()
+			->field('name', 'string')->end();
+
+		$users->hasMany('posts', 'posts')->innerKey('id')->outerKey('user_id')->nullable(true);
+		$users->hasOne('profile', 'profiles')->innerKey('id')->outerKey('user_id')->nullable(true);
+		$users->relation('tags', M2MRelation::class)
+			->collection('tags')
+			->innerKey('id')
+			->outerKey('id')
+			->through('user_tag')
+				->innerKey('user_id')
+				->outerKey('tag_id')
+				->end();
+		$posts->belongsTo('author', 'users')->innerKey('user_id')->outerKey('id')->nullable(true);
+
+		return [$users, $posts, $tags];
 	}
 
 	/**
