@@ -79,7 +79,7 @@ final class RecordingRelationPersistencePlanner implements RelationPersistencePl
 		}
 
 		if (self::$mutateOwnerField !== null) {
-			$change->getOwner()->setValue(self::$mutateOwnerField, self::$mutateOwnerValue);
+			$context->writeField($change->getOwner(), self::$mutateOwnerField, self::$mutateOwnerValue);
 		}
 
 		if (self::$addCommand) {

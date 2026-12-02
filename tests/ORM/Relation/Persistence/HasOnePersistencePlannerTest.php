@@ -444,11 +444,9 @@ final class HasOnePersistencePlannerTest extends TestCase
 		RecordStateStore $records,
 	): CommandBuffer {
 		$commands = new CommandBuffer();
-		(new HasOnePersistencePlanner())->plan(
-			new PersistenceContext($this->context(records: $records), $commands),
-			$relation,
-			$reference,
-		);
+		$context = new PersistenceContext($this->context(records: $records), $commands);
+		(new HasOnePersistencePlanner())->plan($context, $relation, $reference);
+		$context->apply();
 
 		return $commands;
 	}

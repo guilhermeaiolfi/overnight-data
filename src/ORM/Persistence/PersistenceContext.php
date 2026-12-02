@@ -15,10 +15,67 @@ final class PersistenceContext
 	/** @var array<string, array<string, true>> */
 	private array $recordDependencies = [];
 
+	/** @var list<PlannedRecordWrite> */
+	private array $recordWrites = [];
+
+	/** @var array<string, RecordState> */
+	private array $recordRemovals = [];
+
 	public function __construct(
 		private SessionContext $session,
 		private CommandBuffer $commands,
 	) {
+	}
+
+	public function writeField(RecordState $record, string $field, mixed $value): void
+	{
+		$this->writeFields($record, [$field => $value]);
+	}
+
+	/**
+	 * @param array<string, mixed> $values
+	 */
+	public function writeFields(RecordState $record, array $values): void
+	{
+		if ($values === []) {
+			return;
+		}
+
+		$this->recordWrites[] = new PlannedRecordWrite($record, $values);
+	}
+
+	public function removeRecord(RecordState $record): void
+	{
+		$this->recordRemovals[$record->getStateHash()] = $record;
+	}
+
+	/**
+	 * @return list<PlannedRecordWrite>
+	 */
+	public function getRecordWrites(): array
+	{
+		return $this->recordWrites;
+	}
+
+	/**
+	 * @return list<RecordState>
+	 */
+	public function getRecordRemovals(): array
+	{
+		return array_values($this->recordRemovals);
+	}
+
+	public function apply(): void
+	{
+		foreach ($this->recordWrites as $write) {
+			$write->record->setValues($write->values);
+		}
+
+		foreach ($this->recordRemovals as $record) {
+			if (! $record->isRemoved()) {
+				$record->markRemoved();
+			}
+		}
 	}
 
 	public function requireRecordOrder(RecordState $before, RecordState $after): void

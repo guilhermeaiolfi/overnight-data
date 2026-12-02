@@ -14,6 +14,11 @@ interface RelationPersistencePlannerInterface
 {
 	public function validate(RelationInterface $relation, RelationStateInterface $state): void;
 
+	/**
+	 * Plan relation changes by buffering field writes ($context->writeFields() /
+	 * writeField()), record removals ($context->removeRecord()), extra commands
+	 * ($context->getCommands()), and ordering ($context->requireRecordOrder()).
+	 */
 	public function plan(PersistenceContext $context, RelationInterface $relation, RelationStateInterface $change): void;
 
 	public function onCommand(

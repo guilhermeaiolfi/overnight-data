@@ -83,7 +83,7 @@ final class HasManyPersistencePlanner implements RelationPersistencePlannerInter
 
 		foreach ($collection->getAdded() as $item) {
 			$child = $this->records->resolve($context, $relation, $item, 'child');
-			$this->keys->copyOwnerKeys($relation, $owner, $child);
+			$this->keys->copyOwnerKeys($context, $relation, $owner, $child);
 		}
 
 		foreach ($collection->getRemoved() as $item) {
@@ -112,11 +112,9 @@ final class HasManyPersistencePlanner implements RelationPersistencePlannerInter
 			}
 
 			if ($exclusive) {
-				if (! $child->isRemoved()) {
-					$child->markRemoved();
-				}
-			} else {
-				$this->keys->nullValues($child, $relation->getOuterKeys());
+				$context->removeRecord($child);
+			} elseif (! $child->isRemoved()) {
+				$this->keys->nullValues($context, $child, $relation->getOuterKeys());
 			}
 		}
 	}

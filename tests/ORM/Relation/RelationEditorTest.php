@@ -177,7 +177,7 @@ final class RelationEditorTest extends TestCase
 			->field('user_id', 'int')->end();
 		$owners->hasMany('memberships', 'memberships')
 			->innerKey(['tenant_id', 'user_id'])
-			->outerKey(['tenant_id', 'member_id']);
+			->outerKey(['owner_tenant_id', 'owner_user_id']);
 
 		$executor = new RecordingCommandExecutor();
 		$session = new Session($executor);
@@ -394,11 +394,13 @@ final class RelationEditorTest extends TestCase
 		self::assertFalse($diff->isCleared());
 
 		// Brand-new owner starts with an empty fully loaded baseline.
+		$post9 = RecordState::clean($posts->getKey(9), ['id' => 9, 'title' => 'Nine', 'user_id' => null]);
+		$session->getRecords()->add($post9);
 		$newUser = $this->representation(['name' => 'Brand New']);
 		$session->create($newUser, $this->userSchemaForCollection($users));
-		$session->relation($newUser, 'posts')->replace([$post8]);
+		$session->relation($newUser, 'posts')->replace([$post9]);
 		$newDiff = $session->relation($newUser, 'posts')->diff();
-		self::assertSame([$post8], $newDiff->getAdded());
+		self::assertSame([$post9], $newDiff->getAdded());
 		self::assertSame([], $newDiff->getRemoved());
 
 		try {
@@ -407,7 +409,7 @@ final class RelationEditorTest extends TestCase
 		} catch (StateException $exception) {
 			self::assertStringContainsString('unknown target', $exception->getMessage());
 		}
-		self::assertSame([$post8], $session->relation($newUser, 'posts')->diff()->getAdded());
+		self::assertSame([$post9], $session->relation($newUser, 'posts')->diff()->getAdded());
 	}
 
 	public function testHasOneAndBelongsToBaselineAndDiffSemantics(): void
@@ -647,7 +649,9 @@ final class RelationEditorTest extends TestCase
 		return $registry->collection('memberships')
 			->primaryKey('tenant_id', 'member_id')
 			->field('tenant_id', 'int')->end()
-			->field('member_id', 'int')->end();
+			->field('member_id', 'int')->end()
+			->field('owner_tenant_id', 'int')->end()
+			->field('owner_user_id', 'int')->end();
 	}
 
 	private function userSchemaForCollection(CollectionInterface $users): RepresentationSchema

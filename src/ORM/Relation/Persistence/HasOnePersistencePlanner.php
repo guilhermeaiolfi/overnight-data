@@ -116,16 +116,14 @@ final class HasOnePersistencePlanner implements RelationPersistencePlannerInterf
 			}
 
 			if ($relation->isExclusive()) {
-				if (! $baselineRecord->isRemoved()) {
-					$baselineRecord->markRemoved();
-				}
-			} else {
-				$this->keys->nullValues($baselineRecord, $relation->getOuterKeys());
+				$context->removeRecord($baselineRecord);
+			} elseif (! $baselineRecord->isRemoved()) {
+				$this->keys->nullValues($context, $baselineRecord, $relation->getOuterKeys());
 			}
 		}
 
 		if ($currentRecord !== null) {
-			$this->keys->copyOwnerKeys($relation, $owner, $currentRecord);
+			$this->keys->copyOwnerKeys($context, $relation, $owner, $currentRecord);
 			if ($baselineRecord !== null) {
 				$context->requireRecordOrder($baselineRecord, $currentRecord);
 			}

@@ -10,11 +10,17 @@ use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Exception\RelationPersistenceException;
 use ON\Data\ORM\Persistence\CommandBuffer;
 use ON\Data\ORM\Persistence\PersistenceContext;
+use ON\Data\ORM\Persistence\PersistencePlanValidator;
 use ON\Data\ORM\Relation\RelationStateInterface;
 use ON\Data\ORM\SessionContext;
 
 final class RelationPersistencePlanner
 {
+	public function __construct(
+		private readonly PersistencePlanValidator $validator = new PersistencePlanValidator(),
+	) {
+	}
+
 	public static function resolvePlanner(RelationInterface $relation): RelationPersistencePlannerInterface
 	{
 		try {
@@ -45,11 +51,35 @@ final class RelationPersistencePlanner
 		return $planner;
 	}
 
+	public function validate(SessionContext $session): void
+	{
+		$this->buildValidatedPlan($session);
+	}
+
 	public function plan(SessionContext $session): RelationPersistenceResult
 	{
+		[$context, $changed, $planned] = $this->buildValidatedPlan($session);
+		$context->apply();
+
+		return new RelationPersistenceResult(
+			$changed,
+			$context->getCommands()->getAll(),
+			$context->getRecordDependencies(),
+			$planned,
+		);
+	}
+
+	/**
+	 * @return array{
+	 *     0: PersistenceContext,
+	 *     1: list<RelationStateInterface>,
+	 *     2: list<array{0: RelationPersistencePlannerInterface, 1: RelationInterface, 2: RelationStateInterface}>
+	 * }
+	 */
+	private function buildValidatedPlan(SessionContext $session): array
+	{
 		$changed = $session->getRelations()->getChanged();
-		$commands = new CommandBuffer();
-		$context = new PersistenceContext($session, $commands);
+		$context = new PersistenceContext($session, new CommandBuffer());
 		$planned = [];
 
 		foreach ($changed as $change) {
@@ -60,12 +90,11 @@ final class RelationPersistencePlanner
 			$planned[] = [$planner, $relation, $change];
 		}
 
-		return new RelationPersistenceResult(
-			$changed,
-			$commands->getAll(),
-			$context->getRecordDependencies(),
-			$planned,
-		);
+		if ($changed !== []) {
+			$this->validator->validate($context);
+		}
+
+		return [$context, $changed, $planned];
 	}
 
 	private function resolveRelation(RelationStateInterface $change): RelationInterface

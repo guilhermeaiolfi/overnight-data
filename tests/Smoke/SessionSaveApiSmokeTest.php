@@ -8,6 +8,7 @@ use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\M2MRelation;
+use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Exception\SyncException;
 use ON\Data\ORM\Persistence\CommandExecutorInterface;
 use ON\Data\ORM\Persistence\CommandInterface;
@@ -607,6 +608,126 @@ final class SessionSaveApiSmokeTest extends TestCase
 			],
 			$harness->connection->fetchAll('SELECT user_id, tag_id FROM user_tag WHERE user_id = 1 ORDER BY tag_id'),
 		);
+	}
+
+	public function testRelationPersistenceGuardsRejectConflictsPkMutationAndCyclesWithoutTouchingSqlite(): void
+	{
+		// 1. Cross-owner HasMany attach conflict rolls back cleanly and valid owner flushes to SQLite.
+		$conflictHarness = SqliteMemoryHarness::create();
+		$conflictHarness->exec('CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)');
+		$conflictHarness->exec('CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT, user_id INTEGER)');
+		$conflictHarness->exec("INSERT INTO users (id, name) VALUES (1, 'Ada'), (2, 'Grace')");
+		$conflictHarness->exec("INSERT INTO posts (id, title, user_id) VALUES (10, 'Original', NULL)");
+		[$users, $posts] = $this->fullRelationRegistry();
+		$conflictSession = new Session($conflictHarness->commandExecutor);
+
+		$user1 = $conflictSession->identify($users, 1);
+		$user2 = $conflictSession->identify($users, 2);
+		$post10 = $conflictSession->identify($posts, 10);
+
+		$conflictSession->relation($user1, 'posts')->attach($post10);
+
+		try {
+			$conflictSession->relation($user2, 'posts')->attach($post10);
+			self::fail('Expected conflicting HasMany attach to throw.');
+		} catch (StateException $exception) {
+			self::assertStringContainsString("Conflicting relation writes to 'posts.user_id' on record", $exception->getMessage());
+		}
+
+		self::assertTrue($conflictSession->relation($user2, 'posts')->diff()->isEmpty());
+		self::assertCount(1, $conflictSession->relation($user1, 'posts')->diff()->getAdded());
+		self::assertSame(['user_id' => null], $conflictHarness->fetchRow('SELECT user_id FROM posts WHERE id = 10'));
+
+		$conflictSession->flush();
+		self::assertSame(['user_id' => 1], $conflictHarness->fetchRow('SELECT user_id FROM posts WHERE id = 10'));
+
+		// 2. Identifying HasOne existing-record PK mutation is rejected before modifying SQLite.
+		$pkHarness = SqliteMemoryHarness::create();
+		$pkHarness->exec('CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)');
+		$pkHarness->exec('CREATE TABLE profiles (user_id INTEGER PRIMARY KEY, bio TEXT)');
+		$pkHarness->exec("INSERT INTO users (id, name) VALUES (1, 'Ada'), (2, 'Grace')");
+		$pkHarness->exec("INSERT INTO profiles (user_id, bio) VALUES (1, 'Bio')");
+
+		$pkRegistry = new Registry();
+		$pkRegistry->collection('profiles')
+			->table('profiles')
+			->primaryKey('user_id')
+			->field('user_id', 'int')->end()
+			->field('bio', 'string')->end();
+		$pkUsers = $pkRegistry->collection('users')
+			->table('users')
+			->primaryKey('id')
+			->field('id', 'int')->end()
+			->field('name', 'string')->end();
+		$pkUsers->hasOne('profile', 'profiles')->innerKey('id')->outerKey('user_id')->nullable(true);
+
+		$pkSession = new Session($pkHarness->commandExecutor);
+		$pkQuery1 = $pkHarness->database->query($pkUsers);
+		$pkQuery1->select($pkQuery1->id, $pkQuery1->name);
+		$pkQuery1->profile->select('user_id', 'bio');
+		$loadedUser1 = $pkQuery1->where(x()->eq($pkQuery1->id, 1))->to(stdClass::class)->writable($pkSession)->fetchOne();
+
+		$pkQuery2 = $pkHarness->database->query($pkUsers);
+		$pkQuery2->select($pkQuery2->id, $pkQuery2->name);
+		$pkQuery2->profile->select('user_id', 'bio');
+		$loadedUser2 = $pkQuery2->where(x()->eq($pkQuery2->id, 2))->to(stdClass::class)->writable($pkSession)->fetchOne();
+
+		self::assertInstanceOf(stdClass::class, $loadedUser1);
+		self::assertInstanceOf(stdClass::class, $loadedUser2);
+		self::assertInstanceOf(stdClass::class, $loadedUser1->profile);
+		self::assertNull($loadedUser2->profile);
+
+		try {
+			$pkSession->relation($loadedUser2, 'profile')->set($loadedUser1->profile);
+			self::fail('Expected existing-record primary key mutation to throw.');
+		} catch (StateException $exception) {
+			self::assertStringContainsString("Cannot edit primary key field 'profiles.user_id' on existing record via relation write.", $exception->getMessage());
+		}
+
+		self::assertTrue($pkSession->relation($loadedUser2, 'profile')->diff()->isEmpty());
+		self::assertSame(['user_id' => 1, 'bio' => 'Bio'], $pkHarness->fetchRow('SELECT user_id, bio FROM profiles WHERE user_id = 1'));
+
+		// 3. Generated-key BelongsTo cycle is rejected with rollback; acyclic order still flushes cleanly.
+		$cycleHarness = SqliteMemoryHarness::create();
+		$cycleHarness->exec('CREATE TABLE nodes (id INTEGER PRIMARY KEY AUTOINCREMENT, parent_id INTEGER, label TEXT)');
+
+		$cycleRegistry = new Registry();
+		$nodes = $cycleRegistry->collection('nodes')
+			->table('nodes')
+			->primaryKey('id')
+			->field('id', 'int')->autoIncrement(true)->end()
+			->field('parent_id', 'int')->end()
+			->field('label', 'string')->end();
+		$nodes->belongsTo('parent', 'nodes')->innerKey('parent_id')->outerKey('id')->nullable(true);
+
+		$cycleSession = new Session($cycleHarness->commandExecutor);
+		$nodeQuery = new SelectQuery($nodes);
+		$nodeSchema = $nodeQuery->select($nodeQuery->label)->projection();
+		$nodeA = (object) ['label' => 'Node A'];
+		$nodeB = (object) ['label' => 'Node B'];
+		$cycleSession->create($nodeA, $nodeSchema);
+		$cycleSession->create($nodeB, $nodeSchema);
+		$cycleSession->sync();
+
+		$cycleSession->relation($nodeA, 'parent')->set($nodeB);
+
+		try {
+			$cycleSession->relation($nodeB, 'parent')->set($nodeA);
+			self::fail('Expected generated-key BelongsTo cycle to throw.');
+		} catch (StateException $exception) {
+			self::assertStringContainsString('Circular unresolved generated-key dependency detected across relation edits.', $exception->getMessage());
+		}
+
+		self::assertTrue($cycleSession->relation($nodeB, 'parent')->diff()->isEmpty());
+		self::assertSame([], $cycleHarness->connection->fetchAll('SELECT id, parent_id, label FROM nodes'));
+
+		$cycleSession->flush();
+		$rows = $cycleHarness->connection->fetchAll('SELECT id, parent_id, label FROM nodes ORDER BY id');
+		self::assertCount(2, $rows);
+		self::assertSame('Node B', $rows[0]['label']);
+		self::assertNull($rows[0]['parent_id']);
+		self::assertSame('Node A', $rows[1]['label']);
+		self::assertSame($rows[0]['id'], $rows[1]['parent_id']);
 	}
 
 	/**

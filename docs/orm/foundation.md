@@ -379,7 +379,7 @@ The default DTO array is not itself a change-notifying collection wrapper.
 
 Query hydration seeds baseline membership directly via `mergeBaseline()` with `RelationLoadKnowledge` (`Full`, `Partial`, `Unknown`). `ToOneRelationState` keeps baseline and current target `RecordState` identities (plus `baselineKnown`) so planners can distinguish unchanged, replaced, and cleared references.
 
-Relation state records intent; configured persistence planners translate it into foreign-key changes, through-row commands, or deletion where the relation's exclusive policy requires it. A backing collection adapter is not required, and a generic collection library does not own these ORM semantics.
+Relation state records intent; `RelationEditor` atomically validates planned relation effects via `RelationPersistencePlanner::validate()` and `PersistencePlanValidator` before committing edits, and at flush time configured persistence planners translate relation deltas into buffered foreign-key writes, through-row commands, or deletion where the relation's exclusive policy requires it. A backing collection adapter is not required, and a generic collection library does not own these ORM semantics.
 
 ## Synchronization responsibilities
 
@@ -400,7 +400,7 @@ Several field updates can target one record. Persistence planning reads that rec
 | Prepare and track writable query results | `QueryResultHydrator` |
 | Field conflicts, sync planning, and batch application | `ScalarRepresentationSynchronizer` |
 | Edit relation membership explicitly and inspect diffs | `RelationEditor`, `RelationDiff`, `ToManyRelationState`, `ToOneRelationState` |
-| Translate relation deltas into persistence work | `RelationPersistencePlanner` and the relation's configured planner |
+| Translate relation deltas into validated buffered persistence work | `RelationPersistencePlanner`, `PersistenceContext`, `PersistencePlanValidator`, and the relation's configured planner |
 | Transactional flush orchestration and rollback | `FlushExecutor` |
 | Schedule scalar/dependent commands and finalize record state | `FlushScheduler` |
 | Convert command values or execute backend commands | `CommandExecutor` / `SqlCommandExecutor` |

@@ -264,7 +264,9 @@ final class BelongsToPersistencePlannerTest extends TestCase
 		$unloaded = new ToOneRelationState($owner, 'author', new RepresentationSchema($users));
 		$unloaded->clear();
 		$planner->validate($relation, $unloaded);
-		$planner->plan(new PersistenceContext($this->context(), new CommandBuffer()), $relation, $unloaded);
+		$context = new PersistenceContext($this->context(), new CommandBuffer());
+		$planner->plan($context, $relation, $unloaded);
+		$context->apply();
 
 		self::assertNull($owner->getValue('author_id'));
 		self::assertSame(['author_id' => null], $owner->getDirtyValues());
@@ -300,11 +302,9 @@ final class BelongsToPersistencePlannerTest extends TestCase
 		RecordStateStore $records,
 	): CommandBuffer {
 		$commands = new CommandBuffer();
-		(new BelongsToPersistencePlanner())->plan(
-			new PersistenceContext($this->context(records: $records), $commands),
-			$relation,
-			$reference,
-		);
+		$context = new PersistenceContext($this->context(records: $records), $commands);
+		(new BelongsToPersistencePlanner())->plan($context, $relation, $reference);
+		$context->apply();
 
 		return $commands;
 	}

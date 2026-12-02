@@ -42,7 +42,7 @@ final class BelongsToPersistencePlanner implements RelationPersistencePlannerInt
 		$target = $reference->getTarget();
 		if ($target !== null) {
 			$targetRecord = $this->records->resolve($context, $relation, $target, 'target');
-			$this->copyTargetKeysIntoOwner($relation, $targetRecord, $owner);
+			$this->copyTargetKeysIntoOwner($context, $relation, $targetRecord, $owner);
 
 			return;
 		}
@@ -55,7 +55,7 @@ final class BelongsToPersistencePlanner implements RelationPersistencePlannerInt
 			));
 		}
 
-		$this->keys->nullValues($owner, $relation->getInnerKeys());
+		$this->keys->nullValues($context, $owner, $relation->getInnerKeys());
 	}
 
 	public function onCommand(
@@ -66,10 +66,15 @@ final class BelongsToPersistencePlanner implements RelationPersistencePlannerInt
 	): void {
 	}
 
-	private function copyTargetKeysIntoOwner(BelongsToRelation $relation, RecordState $target, RecordState $owner): void
-	{
+	private function copyTargetKeysIntoOwner(
+		PersistenceContext $context,
+		BelongsToRelation $relation,
+		RecordState $target,
+		RecordState $owner,
+	): void {
 		$targetCollection = $target->getCollection()->getName();
 		$this->keys->copyValues(
+			$context,
 			$relation->getName(),
 			$relation->getOuterKeys(),
 			$relation->getInnerKeys(),
