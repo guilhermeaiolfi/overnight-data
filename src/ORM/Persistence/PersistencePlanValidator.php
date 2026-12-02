@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ON\Data\ORM\Persistence;
 
 use ON\Data\ORM\Persistence\Validation\AcyclicRecordDependenciesRule;
+use ON\Data\ORM\Persistence\Validation\ConflictingRecordWritesRule;
 use ON\Data\ORM\Persistence\Validation\DeletionConflictRule;
 use ON\Data\ORM\Persistence\Validation\ImmutablePrimaryKeyRule;
 use ON\Data\ORM\Persistence\Validation\PersistencePlanRuleInterface;
@@ -26,10 +27,23 @@ final class PersistencePlanValidator
 	{
 		return [
 			new DeletionConflictRule(),
+			new ConflictingRecordWritesRule(),
 			new ImmutablePrimaryKeyRule(),
 			new ResolvableKeyReferenceRule(),
 			new AcyclicRecordDependenciesRule(),
 		];
+	}
+
+	/** @internal */
+	public function observesAssignments(): bool
+	{
+		foreach ($this->rules as $rule) {
+			if ($rule instanceof ConflictingRecordWritesRule) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	public function validate(PersistenceContext $context): void

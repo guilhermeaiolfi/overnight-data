@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace ON\Data\ORM\Record;
 
+use Closure;
 use ON\Data\Key;
 use ON\Data\ORM\Exception\StateException;
 
@@ -14,6 +15,8 @@ final class RecordStateStore
 
 	/** @var array<string, RecordState> */
 	private array $statesByKeyHash = [];
+
+	private ?RecordAssignmentLog $assignmentLog = null;
 
 	public function has(Key $key): bool
 	{
@@ -38,7 +41,46 @@ final class RecordStateStore
 
 		if ($state->hasKey()) {
 			$this->indexKey($state);
+		} else {
+			$this->assignmentLog?->observe($state);
 		}
+	}
+
+	/**
+	 * @internal
+	 *
+	 * @template T
+	 *
+	 * @param Closure(): T $operation
+	 *
+	 * @return T
+	 */
+	public function observeAssignments(RecordAssignmentLog $log, Closure $operation): mixed
+	{
+		$previous = $this->assignmentLog;
+		$this->assignmentLog = $log;
+
+		try {
+			foreach ($this->statesByHash as $record) {
+				$log->observe($record);
+			}
+
+			return $operation();
+		} finally {
+			$log->release();
+			$this->assignmentLog = $previous;
+			if ($previous !== null) {
+				foreach ($this->statesByHash as $record) {
+					$previous->observe($record);
+				}
+			}
+		}
+	}
+
+	/** @internal */
+	public function getAssignmentLog(): ?RecordAssignmentLog
+	{
+		return $this->assignmentLog;
 	}
 
 	public function hasStateHash(string $stateHash): bool
@@ -132,6 +174,7 @@ final class RecordStateStore
 		}
 
 		$this->statesByHash[$stateHash] = $state;
+		$this->assignmentLog?->observe($state);
 
 		$hash = $key->getHash();
 		if (isset($this->statesByKeyHash[$hash])) {

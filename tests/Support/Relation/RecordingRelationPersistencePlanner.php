@@ -35,6 +35,9 @@ final class RecordingRelationPersistencePlanner implements RelationPersistencePl
 	/** @var (Closure(CommandInterface, RecordState, RelationInterface, RelationStateInterface): void)|null */
 	public static ?Closure $onCommandCallback = null;
 
+	/** @var (Closure(PersistenceContext, RelationInterface, RelationStateInterface): void)|null */
+	public static ?Closure $onPlanCallback = null;
+
 	public static bool $addCommand = false;
 
 	public static ?string $mutateOwnerField = null;
@@ -53,6 +56,7 @@ final class RecordingRelationPersistencePlanner implements RelationPersistencePl
 		self::$changes = [];
 		self::$commandEvents = [];
 		self::$onCommandCallback = null;
+		self::$onPlanCallback = null;
 		self::$addCommand = false;
 		self::$mutateOwnerField = null;
 		self::$mutateOwnerValue = null;
@@ -81,6 +85,8 @@ final class RecordingRelationPersistencePlanner implements RelationPersistencePl
 		if (self::$mutateOwnerField !== null) {
 			$change->getOwner()->setValue(self::$mutateOwnerField, self::$mutateOwnerValue);
 		}
+
+		(self::$onPlanCallback)?->__invoke($context, $relation, $change);
 
 		if (self::$addCommand) {
 			$context->getCommands()->add(new TestCommand($change->getOwner()->getCollection()));
