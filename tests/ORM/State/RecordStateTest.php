@@ -296,4 +296,45 @@ final class RecordStateTest extends TestCase
 
 		self::assertSame(['user_id' => 20], $target->getDirtyValues());
 	}
+
+	public function testMergeCleanValuesBackfillsMissingFieldsWithoutOverwritingExistingOrLifecycle(): void
+	{
+		$clean = RecordState::clean($this->users()->getKey(1), ['id' => 1, 'name' => null]);
+		$clean->mergeCleanValues([
+			'id' => 99,
+			'name' => 'Ignored',
+			'email' => 'ada@example.com',
+		]);
+
+		self::assertTrue($clean->isClean());
+		self::assertSame(1, $clean->getValue('id'));
+		self::assertNull($clean->getValue('name'));
+		self::assertSame('ada@example.com', $clean->getValue('email'));
+		self::assertSame('ada@example.com', $clean->getOriginalValues()['email']);
+		self::assertSame([], $clean->getDirtyFields());
+
+		$clean->setValue('name', 'Ada');
+		$clean->setValue('extra', 'dirty');
+		$clean->mergeCleanValues([
+			'name' => 'Overwritten',
+			'extra' => 'ignored',
+			'role' => 'admin',
+		]);
+
+		self::assertTrue($clean->isDirty());
+		self::assertSame('Ada', $clean->getValue('name'));
+		self::assertSame('dirty', $clean->getValue('extra'));
+		self::assertSame('admin', $clean->getValue('role'));
+		self::assertSame('admin', $clean->getOriginalValues()['role']);
+		self::assertSame(['name', 'extra'], $clean->getDirtyFields());
+
+		$new = RecordState::new($this->users(), ['name' => 'Draft']);
+		$new->mergeCleanValues(['email' => 'new@example.com']);
+		self::assertFalse($new->hasValue('email'));
+
+		$removed = RecordState::clean($this->users()->getKey(2), ['id' => 2]);
+		$removed->markRemoved();
+		$removed->mergeCleanValues(['email' => 'removed@example.com']);
+		self::assertFalse($removed->hasValue('email'));
+	}
 }

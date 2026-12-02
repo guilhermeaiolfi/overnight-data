@@ -9,6 +9,7 @@ use ON\Data\Definition\Registry;
 use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Record\RecordStateStore;
+use ON\Data\ORM\Relation\ToManyRelationState;
 use ON\Data\ORM\Representation\Schema\Query\QueryRepresentationPlan;
 use ON\Data\ORM\Representation\State\Query\QueryResultHydrator;
 use ON\Data\ORM\Representation\State\RepresentationState;
@@ -491,6 +492,65 @@ final class QueryResultHydratorTest extends TestCase
 		self::assertCount(2, $session->getRecords()->getAll());
 		self::assertCount(2, $session->getRelations()->getAll());
 		self::assertFalse($session->sync()->hasChanges());
+	}
+
+	public function testIdentifyingFullSchemaAfterKeyOnlyBackfillsCleanRecordAndRepresentationBaselines(): void
+	{
+		$users = $this->makeRegistry()->getCollection('users');
+		$session = new Session(new RecordingCommandExecutor());
+
+		$session->identify($users, ['id' => 1]);
+		$shared = $session->getRecords()->getByKey($users->getKey(1));
+		self::assertInstanceOf(RecordState::class, $shared);
+		self::assertFalse($shared->hasValue('name'));
+
+		$schema = new RepresentationSchema($users);
+		$schema->addField(new RepresentationFieldSchema('id', $users, 'id', writable: false));
+		$schema->addField(new RepresentationFieldSchema('name', $users, 'name', writable: true));
+		$dto = $this->flatUser(1, 'Ada');
+
+		$session->identify($users, ['id' => 1], $dto, $schema);
+
+		self::assertTrue($shared->isClean());
+		self::assertSame('Ada', $shared->getOriginalValues()['name']);
+		self::assertSame('Ada', $session->getRepresentations()->get($dto)?->getBaseline('name'));
+		self::assertFalse($session->sync($dto)->hasChanges());
+	}
+
+	public function testTrackIncompatibleRelationCardinalityRollsBackEntireBatchAtomically(): void
+	{
+		$users = $this->makeSelfRelationRegistry()->getCollection('users');
+		$schema = $this->selfJoinSchema($users);
+		$managerSchema = new RepresentationSchema($users);
+		$managerSchema->addField(new RepresentationFieldSchema('id', $users, 'id'));
+		$schema->addRelation(new RepresentationRelationSchema('manager', $users, 'manager', $managerSchema));
+		$query = new SelectQuery($users);
+		$plan = new QueryRepresentationPlan($schema);
+		$rows = [
+			['id' => 1, 'name' => 'Ada', 'managerId' => 1, 'managerName' => 'Ada', 'manager' => null],
+			['id' => 2, 'name' => 'Grace', 'managerId' => 2, 'managerName' => 'Grace', 'manager' => null],
+		];
+		$first = (object) $rows[0];
+		$second = (object) $rows[1];
+
+		$session = new Session(new RecordingCommandExecutor());
+		$secondRecord = RecordState::clean($users->getKey(2), ['id' => 2]);
+		$session->getRecords()->add($secondRecord);
+		$wrongRelation = new ToManyRelationState($secondRecord, 'manager', $managerSchema);
+		$session->getRelations()->add($wrongRelation);
+
+		try {
+			$session->track($query, $plan, $rows, [$first, $second]);
+			self::fail('Expected incompatible relation cardinality during batch tracking to throw.');
+		} catch (StateException $exception) {
+			self::assertStringContainsString('incompatible cardinality', $exception->getMessage());
+		}
+
+		self::assertFalse($session->getRepresentations()->has($first));
+		self::assertFalse($session->getRepresentations()->has($second));
+		self::assertNull($session->getRecords()->getByKey($users->getKey(1)));
+		self::assertSame([$secondRecord], $session->getRecords()->getAll());
+		self::assertSame([$wrongRelation], $session->getRelations()->getAll());
 	}
 
 	public function testReusesExistingTrackedRecordState(): void

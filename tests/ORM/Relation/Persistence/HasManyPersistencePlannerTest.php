@@ -4,22 +4,31 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\ORM\Relation\Persistence;
 
+use ON\Data\Database\Pdo\PdoConnection;
+use ON\Data\Database\Sql\SqlCommandExecutor;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\BelongsToRelation;
 use ON\Data\Definition\Relation\HasManyRelation;
 use ON\Data\ORM\Exception\RelationPersistenceException;
+use ON\Data\ORM\Exception\StateException;
+use ON\Data\ORM\Exception\UnexpectedAffectedRowsException;
 use ON\Data\ORM\Persistence\CommandBuffer;
+use ON\Data\ORM\Persistence\CommandExecutor;
+use ON\Data\ORM\Persistence\FlushExecutor;
 use ON\Data\ORM\Persistence\PersistenceContext;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Record\RecordStateStore;
 use ON\Data\ORM\Record\ValueRef;
 use ON\Data\ORM\Relation\Persistence\HasManyPersistencePlanner;
+use ON\Data\ORM\Relation\RelationStateStore;
 use ON\Data\ORM\Relation\ToManyRelationState;
 use ON\Data\ORM\Representation\State\RepresentationState;
 use ON\Data\ORM\Representation\State\RepresentationStateStore;
 use ON\Data\Schema\RepresentationFieldSchema;
 use ON\Data\Schema\RepresentationSchema;
+use PDO;
+use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
 use stdClass;
 use Tests\ON\Data\ORM\Support\OrmFixture;
@@ -277,6 +286,225 @@ final class HasManyPersistencePlannerTest extends TestCase
 
 		self::assertSame($ownerValues, $owner->getValues());
 		self::assertTrue($owner->isClean());
+	}
+
+	public function testValidateRejectsInvalidCollectionUnknownAndConflict(): void
+	{
+		[$relation, $users, $posts] = $this->singleKeyModel(nullable: true);
+		$planner = new HasManyPersistencePlanner();
+
+		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
+		$wrongAdded = new ToManyRelationState($owner, 'posts', new RepresentationSchema($posts));
+		$wrongAdded->add(RecordState::new($users));
+
+		try {
+			$planner->validate($relation, $wrongAdded);
+			self::fail('Expected wrong added collection in validate() to throw.');
+		} catch (StateException $exception) {
+			self::assertStringContainsString('expects targets from collection', $exception->getMessage());
+		}
+
+		$wrongRemoved = new ToManyRelationState($owner, 'posts', new RepresentationSchema($posts));
+		$wrongRemoved->remove(RecordState::new($users));
+
+		try {
+			$planner->validate($relation, $wrongRemoved);
+			self::fail('Expected wrong removed collection in validate() to throw.');
+		} catch (StateException $exception) {
+			self::assertStringContainsString('expects targets from collection', $exception->getMessage());
+		}
+
+		$knownPost = RecordState::clean($posts->getKey(1), ['id' => 1, 'user_id' => 10]);
+		$unknownPost = RecordState::clean($posts->getKey(2), ['id' => 2, 'user_id' => 10]);
+		$full = ToManyRelationState::full($owner, 'posts', new RepresentationSchema($posts), [$knownPost]);
+		$full->remove($unknownPost);
+
+		try {
+			$planner->validate($relation, $full);
+			self::fail('Expected removing unknown target from fully loaded relation to throw.');
+		} catch (StateException $exception) {
+			self::assertStringContainsString('Cannot detach unknown target', $exception->getMessage());
+		}
+
+		$foreignPost = RecordState::clean($posts->getKey(5), ['id' => 5, 'user_id' => 99]);
+		$unloaded = new ToManyRelationState($owner, 'posts', new RepresentationSchema($posts));
+		$unloaded->remove($foreignPost);
+		$this->expectException(StateException::class);
+		$this->expectExceptionMessage('no longer belongs to this owner');
+		$planner->validate($relation, $unloaded);
+	}
+
+	public function testPlanRejectsInMemoryOwnershipConflictAndUnpersistedOwnerOnPersistedChild(): void
+	{
+		[$relation, $users, $posts] = $this->singleKeyModel(nullable: true);
+
+		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
+		$foreignChild = RecordState::clean($posts->getKey(5), ['id' => 5, 'user_id' => 99]);
+
+		try {
+			$this->planSingleRemove($relation, $owner, $foreignChild);
+			self::fail('Expected ownership conflict in plan() to throw.');
+		} catch (RelationPersistenceException $exception) {
+			self::assertStringContainsString('no longer belongs to this owner', $exception->getMessage());
+		}
+
+		$newOwner = RecordState::new($users, ['name' => 'Draft']);
+		$persistedChild = RecordState::clean($posts->getKey(5), ['id' => 5]);
+		$this->expectException(RelationPersistenceException::class);
+		$this->expectExceptionMessage('without a persisted owner identity');
+		$this->planSingleRemove($relation, $newOwner, $persistedChild);
+	}
+
+	#[RequiresPhpExtension('pdo_sqlite')]
+	public function testSqlitePkJoinedUnloadedDetachGuardsOwnershipAndRollsBackOnMismatch(): void
+	{
+		$pdo = new PDO('sqlite::memory:');
+		$pdo->exec('CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)');
+		$pdo->exec('CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT, user_id INTEGER)');
+		$pdo->exec("INSERT INTO users VALUES (10, 'Alice'), (99, 'Bob')");
+		$pdo->exec("INSERT INTO posts VALUES (1, 'Owned Null', 10), (2, 'Owned Excl', 10), (3, 'Foreign', 99)");
+
+		[$nullableRelation, $users, $posts] = $this->singleKeyModel(nullable: true);
+		$flusher = new FlushExecutor(new CommandExecutor(new SqlCommandExecutor(new PdoConnection($pdo))));
+
+		// Nullable detach of owned post clears user_id in DB.
+		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
+		$owned = RecordState::clean($posts->getKey(1), ['id' => 1]);
+		$manyNullable = new ToManyRelationState($owner, $nullableRelation->getName(), new RepresentationSchema($posts));
+		$manyNullable->remove($owned);
+		$relations = new RelationStateStore();
+		$relations->add($manyNullable);
+		$flusher->flush($this->context(records: $this->records($owner, $owned), manyStates: $relations));
+		self::assertNull($pdo->query('SELECT user_id FROM posts WHERE id = 1')->fetchColumn());
+
+		// Foreign post on nullable detach fails affected-rows guard and leaves DB row intact.
+		$foreign = RecordState::clean($posts->getKey(3), ['id' => 3]);
+		$manyForeign = new ToManyRelationState($owner, $nullableRelation->getName(), new RepresentationSchema($posts));
+		$manyForeign->remove($foreign);
+		$foreignRelations = new RelationStateStore();
+		$foreignRelations->add($manyForeign);
+
+		try {
+			$flusher->flush($this->context(records: $this->records($owner, $foreign), manyStates: $foreignRelations));
+			self::fail('Expected UnexpectedAffectedRowsException when detaching foreign child.');
+		} catch (UnexpectedAffectedRowsException) {
+		}
+
+		self::assertSame(99, (int) $pdo->query('SELECT user_id FROM posts WHERE id = 3')->fetchColumn());
+		self::assertTrue($manyForeign->hasChanges());
+
+		// Exclusive detach deletes owned post only when DB ownership matches.
+		[$exclusiveRelation, $exUsers, $exPosts] = $this->singleKeyModel(exclusive: true);
+		$exOwner = RecordState::clean($exUsers->getKey(10), ['id' => 10]);
+		$exOwned = RecordState::clean($exPosts->getKey(2), ['id' => 2]);
+		$exMany = new ToManyRelationState($exOwner, $exclusiveRelation->getName(), new RepresentationSchema($exPosts));
+		$exMany->remove($exOwned);
+		$exRelations = new RelationStateStore();
+		$exRelations->add($exMany);
+		$flusher->flush($this->context(records: $this->records($exOwner, $exOwned), manyStates: $exRelations));
+		self::assertFalse($pdo->query('SELECT id FROM posts WHERE id = 2')->fetchColumn());
+
+		$exForeign = RecordState::clean($exPosts->getKey(3), ['id' => 3]);
+		$exForeignMany = new ToManyRelationState($exOwner, $exclusiveRelation->getName(), new RepresentationSchema($exPosts));
+		$exForeignMany->remove($exForeign);
+		$exForeignRelations = new RelationStateStore();
+		$exForeignRelations->add($exForeignMany);
+
+		try {
+			$flusher->flush($this->context(records: $this->records($exOwner, $exForeign), manyStates: $exForeignRelations));
+			self::fail('Expected UnexpectedAffectedRowsException when deleting foreign child.');
+		} catch (UnexpectedAffectedRowsException) {
+		}
+
+		self::assertSame(99, (int) $pdo->query('SELECT user_id FROM posts WHERE id = 3')->fetchColumn());
+	}
+
+	#[RequiresPhpExtension('pdo_sqlite')]
+	public function testSqliteNonPkJoinedUnloadedDetachRunsExistsBeforeOwnerUpdateAndProtectsForeign(): void
+	{
+		$pdo = new PDO('sqlite::memory:');
+		$pdo->exec('CREATE TABLE users (id INTEGER PRIMARY KEY, code TEXT)');
+		$pdo->exec('CREATE TABLE posts (id INTEGER PRIMARY KEY, author_code TEXT)');
+		$pdo->exec("INSERT INTO users VALUES (10, 'alice'), (99, 'bob')");
+		$pdo->exec("INSERT INTO posts VALUES (1, 'alice'), (2, 'bob')");
+
+		$registry = new Registry();
+		$posts = $registry->collection('posts')
+			->primaryKey('id')
+			->field('id', 'int')->end()
+			->field('author_code', 'string')->end();
+		$users = $registry->collection('users')
+			->primaryKey('id')
+			->field('id', 'int')->end()
+			->field('code', 'string')->end();
+		$users->hasMany('posts', 'posts')
+			->innerKey('code')
+			->outerKey('author_code')
+			->nullable(true);
+
+		$flusher = new FlushExecutor(new CommandExecutor(new SqlCommandExecutor(new PdoConnection($pdo))));
+
+		// Update $owner->code concurrently in the same flush; EXISTS check must run BEFORE $owner updates.
+		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
+		$owner->setValue('code', 'alice-new');
+		$owned = RecordState::clean($posts->getKey(1), ['id' => 1]);
+		$many = new ToManyRelationState($owner, 'posts', new RepresentationSchema($posts));
+		$many->remove($owned);
+		$relations = new RelationStateStore();
+		$relations->add($many);
+
+		$flusher->flush($this->context(records: $this->records($owner, $owned), manyStates: $relations));
+		self::assertNull($pdo->query('SELECT author_code FROM posts WHERE id = 1')->fetchColumn());
+		self::assertSame('alice-new', $pdo->query('SELECT code FROM users WHERE id = 10')->fetchColumn());
+
+		// Foreign post fails EXISTS guard and rolls back owner update too.
+		$ownerForFail = RecordState::clean($users->getKey(10), ['id' => 10]);
+		$ownerForFail->setValue('code', 'should-rollback');
+		$foreign = RecordState::clean($posts->getKey(2), ['id' => 2]);
+		$failMany = new ToManyRelationState($ownerForFail, 'posts', new RepresentationSchema($posts));
+		$failMany->remove($foreign);
+		$failRelations = new RelationStateStore();
+		$failRelations->add($failMany);
+
+		try {
+			$flusher->flush($this->context(records: $this->records($ownerForFail, $foreign), manyStates: $failRelations));
+			self::fail('Expected UnexpectedAffectedRowsException on foreign non-PK child.');
+		} catch (UnexpectedAffectedRowsException) {
+		}
+
+		self::assertSame('bob', $pdo->query('SELECT author_code FROM posts WHERE id = 2')->fetchColumn());
+		self::assertSame('alice-new', $pdo->query('SELECT code FROM users WHERE id = 10')->fetchColumn());
+	}
+
+	#[RequiresPhpExtension('pdo_sqlite')]
+	public function testSqliteSelfTableNonPkUnloadedDetachUsesDerivedSubquery(): void
+	{
+		$pdo = new PDO('sqlite::memory:');
+		$pdo->exec('CREATE TABLE categories (id INTEGER PRIMARY KEY, code TEXT, parent_code TEXT)');
+		$pdo->exec("INSERT INTO categories VALUES (1, 'root', NULL), (2, 'child', 'root')");
+
+		$registry = new Registry();
+		$categories = $registry->collection('categories')
+			->primaryKey('id')
+			->field('id', 'int')->end()
+			->field('code', 'string')->end()
+			->field('parent_code', 'string')->end();
+		$categories->hasMany('children', 'categories')
+			->innerKey('code')
+			->outerKey('parent_code')
+			->nullable(true);
+
+		$parent = RecordState::clean($categories->getKey(1), ['id' => 1]);
+		$child = RecordState::clean($categories->getKey(2), ['id' => 2]);
+		$many = new ToManyRelationState($parent, 'children', new RepresentationSchema($categories));
+		$many->remove($child);
+		$relations = new RelationStateStore();
+		$relations->add($many);
+
+		$flusher = new FlushExecutor(new CommandExecutor(new SqlCommandExecutor(new PdoConnection($pdo))));
+		$flusher->flush($this->context(records: $this->records($parent, $child), manyStates: $relations));
+
+		self::assertNull($pdo->query('SELECT parent_code FROM categories WHERE id = 2')->fetchColumn());
 	}
 
 	private function planSingleAdd(HasManyRelation $relation, RecordState $owner, RecordState $child): CommandBuffer

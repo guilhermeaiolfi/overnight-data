@@ -4,15 +4,24 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\ORM\Query;
 
+use ON\Data\Database\Pdo\PdoConnection;
 use ON\Data\Database\QueryExecutorInterface;
+use ON\Data\Database\Sql\SqlCommandExecutor;
+use ON\Data\Database\Sql\SqlQueryExecutor;
+use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Registry;
+use ON\Data\Mapper\ConversionGateway;
+use ON\Data\ORM\Persistence\CommandExecutor;
 use ON\Data\ORM\Persistence\CommandResult;
 use ON\Data\ORM\Persistence\InsertCommand;
 use ON\Data\ORM\Persistence\UpdateCommand;
 use ON\Data\ORM\Relation\ToManyRelationState;
+use ON\Data\ORM\Relation\ToOneRelationState;
 use ON\Data\ORM\Session;
 use ON\Data\Query\SelectQuery;
 use function ON\Data\Query\x;
+use PDO;
+use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
 use stdClass;
 use Tests\ON\Data\Support\RecordingCommandExecutor;
@@ -193,6 +202,111 @@ final class WritableQueryExportPersistenceTest extends TestCase
 
 		self::assertSame([], $relation->getRemoved());
 		self::assertSame($before, $relation->countKnown());
+	}
+
+	#[RequiresPhpExtension('pdo_sqlite')]
+	public function testRefetchUpgradesRelationBaselinesWithoutClobberingPendingEdits(): void
+	{
+		[$session, $users, $queryExecutor] = $this->sqliteSessionWithPostsAndProfile();
+		$session->identify($users, ['id' => 1]);
+		$owner = $session->getRecords()->getByKey($users->getKey(['id' => 1]));
+		self::assertNotNull($owner);
+
+		$partialQuery = new SelectQuery($users, $queryExecutor);
+		$partialQuery->select($partialQuery->id, $partialQuery->name);
+		$partialQuery->posts->select('id', 'title', 'user_id')->where(x()->eq($partialQuery->posts->title, 'First'));
+		$partialQuery->profile->separate()->select('id', 'label', 'user_id')->where(x()->eq($partialQuery->profile->label, 'None'));
+
+		$partialUser = $partialQuery->to(stdClass::class)->writable($session)->fetchOne();
+		self::assertInstanceOf(stdClass::class, $partialUser);
+
+		$many = $session->getRelations()->get($owner, 'posts');
+		$one = $session->getRelations()->get($owner, 'profile');
+		self::assertInstanceOf(ToManyRelationState::class, $many);
+		self::assertInstanceOf(ToOneRelationState::class, $one);
+		self::assertTrue($many->isPartiallyLoaded());
+		self::assertTrue($one->isUnloaded());
+
+		$addedPost = (object) ['id' => null, 'title' => 'Pending'];
+		$pendingProfile = (object) ['id' => 99, 'label' => 'New'];
+		$many->add($addedPost);
+		$one->set($pendingProfile);
+
+		$fullQuery = new SelectQuery($users, $queryExecutor);
+		$fullQuery->select($fullQuery->id, $fullQuery->name);
+		$fullQuery->posts->select('id', 'title', 'user_id');
+		$fullQuery->profile->select('id', 'label', 'user_id');
+
+		$fullQuery->to(stdClass::class)->writable($session)->fetchOne();
+
+		self::assertTrue($many->isFullyLoaded());
+		self::assertCount(2, $many->getBaselineItems());
+		self::assertSame([$addedPost], $many->getAdded());
+
+		self::assertTrue($one->isBaselineKnown());
+		self::assertNotNull($one->getBaselineTarget());
+		self::assertSame($pendingProfile, $one->getTarget());
+		self::assertTrue($one->hasChanges());
+	}
+
+	#[RequiresPhpExtension('pdo_sqlite')]
+	public function testFilteredHasOneReturningNullLeavesBaselineUnknown(): void
+	{
+		[$session, $users, $queryExecutor] = $this->sqliteSessionWithPostsAndProfile();
+
+		$query = new SelectQuery($users, $queryExecutor);
+		$query->select($query->id, $query->name);
+		$query->profile->separate()->select('id', 'label', 'user_id')->where(x()->eq($query->profile->label, 'Missing'));
+
+		$user = $query->to(stdClass::class)->writable($session)->fetchOne();
+		self::assertInstanceOf(stdClass::class, $user);
+		self::assertNull($user->profile);
+
+		$owner = $session->getRepresentations()->get($user)?->requireRootRecord();
+		self::assertNotNull($owner);
+		$one = $session->getRelations()->get($owner, 'profile');
+		self::assertInstanceOf(ToOneRelationState::class, $one);
+		self::assertTrue($one->isUnloaded());
+		self::assertFalse($one->isBaselineKnown());
+	}
+
+	/**
+	 * @return array{0: Session, 1: CollectionInterface, 2: SqlQueryExecutor}
+	 */
+	private function sqliteSessionWithPostsAndProfile(): array
+	{
+		$pdo = new PDO('sqlite::memory:');
+		$pdo->exec('CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)');
+		$pdo->exec('CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT, user_id INTEGER)');
+		$pdo->exec('CREATE TABLE profiles (id INTEGER PRIMARY KEY, label TEXT, user_id INTEGER UNIQUE)');
+		$pdo->exec("INSERT INTO users VALUES (1, 'Ada')");
+		$pdo->exec("INSERT INTO posts VALUES (10, 'First', 1)");
+		$pdo->exec("INSERT INTO posts VALUES (11, 'Second', 1)");
+		$pdo->exec("INSERT INTO profiles VALUES (5, 'Private', 1)");
+
+		$registry = new Registry();
+		$registry->collection('posts')
+			->primaryKey('id')
+			->field('id', 'int')->end()
+			->field('title', 'string')->end()
+			->field('user_id', 'int')->end();
+		$registry->collection('profiles')
+			->primaryKey('id')
+			->field('id', 'int')->end()
+			->field('label', 'string')->end()
+			->field('user_id', 'int')->end();
+		$users = $registry->collection('users')
+			->primaryKey('id')
+			->field('id', 'int')->end()
+			->field('name', 'string')->end();
+		$users->hasMany('posts', 'posts')->innerKey('id')->outerKey('user_id');
+		$users->hasOne('profile', 'profiles')->innerKey('id')->outerKey('user_id');
+
+		$connection = new PdoConnection($pdo);
+		$session = new Session(new CommandExecutor(new SqlCommandExecutor($connection)));
+		$queryExecutor = new SqlQueryExecutor($connection, ConversionGateway::createDefault());
+
+		return [$session, $users, $queryExecutor];
 	}
 
 	private function makeRegistry(): Registry

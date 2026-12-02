@@ -7,12 +7,14 @@ namespace ON\Data\ORM\Relation\Persistence;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Exception\RelationPersistenceException;
+use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Persistence\CommandInterface;
 use ON\Data\ORM\Persistence\DeleteCommand;
 use ON\Data\ORM\Persistence\ExpectedAffectedRows;
 use ON\Data\ORM\Persistence\InsertCommand;
 use ON\Data\ORM\Persistence\PersistenceContext;
 use ON\Data\ORM\Record\RecordState;
+use ON\Data\ORM\Relation\RelationMemberIdentity;
 use ON\Data\ORM\Relation\RelationStateInterface;
 use ON\Data\ORM\Relation\ToManyRelationState;
 
@@ -27,24 +29,48 @@ final class ManyToManyPersistencePlanner implements RelationPersistencePlannerIn
 		$this->keys = $keys ?? new ForeignKeyWriter();
 	}
 
-	public function plan(PersistenceContext $context, RelationInterface $relation, RelationStateInterface $change): void
+	public function validate(RelationInterface $relation, RelationStateInterface $state): void
 	{
-		if (! $change instanceof ToManyRelationState) {
-			throw new RelationPersistenceException(sprintf(
-				"Relation '%s' must be a related collection to use %s.",
-				$change->getRelationName(),
-				self::class,
-			));
+		$collection = $this->requireManyToManyCollection($relation, $state);
+		$owner = $collection->getOwner();
+
+		foreach ($collection->getAdded() as $added) {
+			if ($added instanceof RecordState) {
+				InverseOwnershipGuard::assertTargetCollection($relation, $added);
+			}
 		}
 
-		$collection = $change;
-		if (! $relation instanceof M2MRelation) {
-			throw new RelationPersistenceException(sprintf(
-				"Relation '%s' must be a many-to-many relation to use %s.",
-				$collection->getRelationName(),
-				self::class,
-			));
+		$removed = $collection->getRemoved();
+		if ($removed === []) {
+			return;
 		}
+
+		$baselineKeys = [];
+		if ($collection->isFullyLoaded()) {
+			foreach ($collection->getBaselineItems() as $baselineItem) {
+				$baselineKeys[RelationMemberIdentity::key($baselineItem)] = true;
+			}
+		}
+
+		foreach ($removed as $item) {
+			if ($item instanceof RecordState) {
+				InverseOwnershipGuard::assertTargetCollection($relation, $item);
+			}
+
+			if ($collection->isFullyLoaded() && ! isset($baselineKeys[RelationMemberIdentity::key($item)])) {
+				throw new StateException(sprintf(
+					"Cannot detach unknown target from fully loaded relation '%s' on collection '%s'.",
+					$relation->getName(),
+					$owner->getCollection()->getName(),
+				));
+			}
+		}
+	}
+
+	public function plan(PersistenceContext $context, RelationInterface $relation, RelationStateInterface $change): void
+	{
+		$collection = $this->requireManyToManyCollection($relation, $change);
+		/** @var M2MRelation $relation */
 
 		$throughCollection = $relation->getThrough()->getCollection();
 		$owner = $collection->getOwner();
@@ -106,5 +132,26 @@ final class ManyToManyPersistencePlanner implements RelationPersistencePlannerIn
 				)),
 			),
 		);
+	}
+
+	private function requireManyToManyCollection(RelationInterface $relation, RelationStateInterface $change): ToManyRelationState
+	{
+		if (! $change instanceof ToManyRelationState) {
+			throw new RelationPersistenceException(sprintf(
+				"Relation '%s' must be a related collection to use %s.",
+				$change->getRelationName(),
+				self::class,
+			));
+		}
+
+		if (! $relation instanceof M2MRelation) {
+			throw new RelationPersistenceException(sprintf(
+				"Relation '%s' must be a many-to-many relation to use %s.",
+				$change->getRelationName(),
+				self::class,
+			));
+		}
+
+		return $change;
 	}
 }

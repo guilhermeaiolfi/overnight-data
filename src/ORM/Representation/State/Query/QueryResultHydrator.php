@@ -8,10 +8,8 @@ use Closure;
 use InvalidArgumentException;
 use ON\Data\Key;
 use ON\Data\ORM\Exception\StateException;
-use ON\Data\ORM\Relation\ToManyRelationState;
-use ON\Data\ORM\Relation\ToOneRelationState;
 use ON\Data\ORM\Representation\Schema\Query\QueryRepresentationPlan;
-use ON\Data\ORM\Representation\State\CleanRepresentationBinder;
+use ON\Data\ORM\Representation\State\CleanSourceBinder;
 use ON\Data\ORM\Representation\State\RepresentationState;
 use ON\Data\ORM\Representation\Sync\ObjectRepresentationReader;
 use ON\Data\ORM\Representation\Sync\PathReadResult;
@@ -56,18 +54,18 @@ final readonly class QueryResultHydrator implements WritableResultHandler
 			}
 		}
 
-		$operation = ($this->newReader)();
-		$binder = new CleanRepresentationBinder($this->session);
-		foreach ($objects as $index => $object) {
-			$row = $rawRows[$index] ?? [];
-			$key = $root === null ? null : RepresentationSourceReader::keyFromRow($root, $row);
-			if ($key === null) {
-				throw StateException::writableResultMissingIdentity($schema->getCollectionName(), $schema->getCollection()->getPrimaryKey());
+		$this->session->atomic(function () use ($schema, $root, $rawRows, $objects): void {
+			$operation = ($this->newReader)();
+			foreach ($objects as $index => $object) {
+				$row = $rawRows[$index] ?? [];
+				$key = $root === null ? null : RepresentationSourceReader::keyFromRow($root, $row);
+				if ($key === null) {
+					throw StateException::writableResultMissingIdentity($schema->getCollectionName(), $schema->getCollection()->getPrimaryKey());
+				}
+				$visited = [];
+				$this->hydrateObject($object, $schema, $row, $operation, $visited, $key);
 			}
-			$visited = [];
-			$this->hydrateObject($object, $schema, $row, $operation, $binder, $visited, $key);
-		}
-		$binder->commit();
+		});
 	}
 
 	/** @param array<string, mixed> $sourceRow */
@@ -77,12 +75,11 @@ final readonly class QueryResultHydrator implements WritableResultHandler
 		array $sourceRow,
 		?Key $rootKey = null,
 	): RepresentationState {
-		$visited = [];
-		$binder = new CleanRepresentationBinder($this->session);
-		$state = $this->hydrateObject($representation, $schema, $sourceRow, ($this->newReader)(), $binder, $visited, $rootKey);
-		$binder->commit();
+		return $this->session->atomic(function () use ($representation, $schema, $sourceRow, $rootKey): RepresentationState {
+			$visited = [];
 
-		return $state;
+			return $this->hydrateObject($representation, $schema, $sourceRow, ($this->newReader)(), $visited, $rootKey);
+		});
 	}
 
 	/**
@@ -94,15 +91,14 @@ final readonly class QueryResultHydrator implements WritableResultHandler
 		RepresentationSchema $schema,
 		array $sourceRow,
 		RepresentationReader $operation,
-		CleanRepresentationBinder $binder,
 		array &$visited,
 		?Key $rootKey = null,
 	): RepresentationState {
 		$reader = $operation->withObject($representation);
-		$state = $binder->getRepresentation($representation);
+		$state = $this->session->getRepresentations()->get($representation);
 		if ($state === null) {
-			$state = $this->bind($reader, $schema, $sourceRow, $binder, $rootKey);
-			$binder->stageRepresentation($representation, $state);
+			$state = $this->bind($reader, $schema, $sourceRow, $rootKey);
+			$this->session->attachRepresentation($representation, $state);
 		}
 
 		$id = spl_object_id($representation);
@@ -111,6 +107,7 @@ final readonly class QueryResultHydrator implements WritableResultHandler
 		}
 		$visited[$id] = true;
 
+		$relations = $this->session->getRelations();
 		foreach ($state->getSchema()->getRelations() as $relation) {
 			$owner = $state->requireRootRecord();
 			$name = $relation->getRelationName();
@@ -121,26 +118,25 @@ final readonly class QueryResultHydrator implements WritableResultHandler
 				$items = $reader->readItems($relation, $this->relationError(...))->getValue();
 				foreach ($items as $index => $item) {
 					$childRow = is_array($rawChildren) ? ($rawChildren[$index] ?? null) : null;
-					$this->hydrateObject($item, $childSchema, $this->childRow($childRow), $operation, $binder, $visited);
+					$this->hydrateObject($item, $childSchema, $this->childRow($childRow), $operation, $visited);
 				}
-				if (! $binder->hasRelation($owner, $name)) {
-					$binder->stageRelation(match ($relation->getLoadKnowledge()) {
-						RelationLoadKnowledge::Full => ToManyRelationState::full($owner, $name, $childSchema, $items),
-						RelationLoadKnowledge::Partial => ToManyRelationState::partial($owner, $name, $childSchema, $items),
-						RelationLoadKnowledge::Unknown => new ToManyRelationState($owner, $name, $childSchema, $items),
-					});
+
+				$knowledge = $relation->getLoadKnowledge();
+				if ($knowledge === RelationLoadKnowledge::Unknown && $items !== []) {
+					$knowledge = RelationLoadKnowledge::Partial;
 				}
+				$relations->getOrCreateMany($owner, $name, $childSchema)->mergeBaseline($items, $knowledge);
 
 				continue;
 			}
 
 			$target = $reader->readTarget($relation, $this->relationError(...))->getValue();
 			if ($target !== null) {
-				$this->hydrateObject($target, $childSchema, $this->childRow($rawChildren), $operation, $binder, $visited);
+				$this->hydrateObject($target, $childSchema, $this->childRow($rawChildren), $operation, $visited);
 			}
-			if (! $binder->hasRelation($owner, $name)) {
-				$binder->stageRelation(new ToOneRelationState($owner, $name, $childSchema, $target));
-			}
+
+			$known = $target !== null || $relation->getLoadKnowledge() !== RelationLoadKnowledge::Partial;
+			$relations->getOrCreateOne($owner, $name, $childSchema)->mergeBaseline($target, $known);
 		}
 
 		return $state;
@@ -151,7 +147,6 @@ final readonly class QueryResultHydrator implements WritableResultHandler
 		ObjectRepresentationReader $reader,
 		RepresentationSchema $schema,
 		array $sourceRow,
-		CleanRepresentationBinder $binder,
 		?Key $rootKey,
 	): RepresentationState {
 		$baselines = [];
@@ -168,7 +163,17 @@ final readonly class QueryResultHydrator implements WritableResultHandler
 			return $loaded;
 		};
 
-		$bound = $binder->bind($schema, $readPath, $rootKey);
+		$bound = CleanSourceBinder::bind(
+			$this->session->getRecords(),
+			$schema,
+			$readPath,
+			$rootKey,
+			static fn (Key $key): string => sprintf(
+				"Cannot hydrate writable query result for collection '%s' because key '%s' is already tracked as removed.",
+				$key->getCollection()->getName(),
+				$key->getDebugString(),
+			),
+		);
 
 		return RepresentationState::fromRecords($schema, $bound, $baselines);
 	}

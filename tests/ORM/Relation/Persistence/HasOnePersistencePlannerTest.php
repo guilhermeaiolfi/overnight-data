@@ -4,23 +4,32 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\ORM\Relation\Persistence;
 
+use ON\Data\Database\Pdo\PdoConnection;
+use ON\Data\Database\Sql\SqlCommandExecutor;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\BelongsToRelation;
 use ON\Data\Definition\Relation\HasOneRelation;
 use ON\Data\ORM\Exception\RelationPersistenceException;
+use ON\Data\ORM\Exception\StateException;
+use ON\Data\ORM\Exception\UnexpectedAffectedRowsException;
 use ON\Data\ORM\Persistence\CommandBuffer;
+use ON\Data\ORM\Persistence\CommandExecutor;
+use ON\Data\ORM\Persistence\FlushExecutor;
 use ON\Data\ORM\Persistence\PersistenceContext;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Record\RecordStateStore;
 use ON\Data\ORM\Record\ValueRef;
 use ON\Data\ORM\Relation\Persistence\HasOnePersistencePlanner;
+use ON\Data\ORM\Relation\RelationStateStore;
 use ON\Data\ORM\Relation\ToManyRelationState;
 use ON\Data\ORM\Relation\ToOneRelationState;
 use ON\Data\ORM\Representation\State\RepresentationState;
 use ON\Data\ORM\Representation\State\RepresentationStateStore;
 use ON\Data\Schema\RepresentationFieldSchema;
 use ON\Data\Schema\RepresentationSchema;
+use PDO;
+use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
 use stdClass;
 use Tests\ON\Data\ORM\Support\OrmFixture;
@@ -120,7 +129,7 @@ final class HasOnePersistencePlannerTest extends TestCase
 		[$relation, $users, $profiles] = $this->singleKeyModel();
 		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
 		$target = RecordState::clean($profiles->getKey(5), ['id' => 5]);
-		$reference = new ToOneRelationState($owner, 'profile', $this->schemaFor($target));
+		$reference = ToOneRelationState::known($owner, 'profile', $this->schemaFor($target));
 		$reference->set(new stdClass());
 
 		$this->expectException(RelationPersistenceException::class);
@@ -135,7 +144,7 @@ final class HasOnePersistencePlannerTest extends TestCase
 		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
 		$target = RecordState::clean($profiles->getKey(5), ['id' => 5]);
 		$item = new stdClass();
-		$reference = new ToOneRelationState($owner, 'profile', $this->schemaFor($target));
+		$reference = ToOneRelationState::known($owner, 'profile', $this->schemaFor($target));
 		$reference->set($item);
 		$schema = new RepresentationSchema($profiles);
 		$schema->addField(new RepresentationFieldSchema('id', $profiles, 'id'));
@@ -306,6 +315,118 @@ final class HasOnePersistencePlannerTest extends TestCase
 		self::assertTrue($owner->isClean());
 	}
 
+	public function testValidateAndPlanEnforceTargetCollectionBaselineAndConflict(): void
+	{
+		[$relation, $users, $profiles] = $this->singleKeyModel(nullable: true);
+		$planner = new HasOnePersistencePlanner();
+
+		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
+		$wrongTarget = new ToOneRelationState($owner, 'profile', new RepresentationSchema($profiles));
+		$wrongTarget->set(RecordState::new($users));
+
+		try {
+			$planner->validate($relation, $wrongTarget);
+			self::fail('Expected validate() to reject target from wrong collection even before baseline check.');
+		} catch (StateException $exception) {
+			self::assertStringContainsString('expects targets from collection', $exception->getMessage());
+		}
+
+		$unloaded = new ToOneRelationState($owner, 'profile', new RepresentationSchema($profiles));
+		$unloaded->set(RecordState::new($profiles));
+
+		try {
+			$planner->validate($relation, $unloaded);
+			self::fail('Expected validate() on unloaded existing owner to require a known baseline.');
+		} catch (StateException $exception) {
+			self::assertStringContainsString('requires a known baseline', $exception->getMessage());
+		}
+
+		try {
+			$planner->plan(new PersistenceContext($this->context(), new CommandBuffer()), $relation, $unloaded);
+			self::fail('Expected plan() on unloaded existing owner to require a known baseline.');
+		} catch (RelationPersistenceException $exception) {
+			self::assertStringContainsString('requires a known baseline', $exception->getMessage());
+		}
+
+		$foreignBaseline = RecordState::clean($profiles->getKey(5), ['id' => 5, 'user_id' => 99]);
+		$conflict = ToOneRelationState::known($owner, 'profile', new RepresentationSchema($profiles), $foreignBaseline);
+		$conflict->clear();
+		$this->expectException(StateException::class);
+		$this->expectExceptionMessage('no longer belongs to this owner');
+		$planner->validate($relation, $conflict);
+	}
+
+	#[RequiresPhpExtension('pdo_sqlite')]
+	public function testSqliteReplacementOrdersUnlinkBeforeLinkUnderUniqueForeignKey(): void
+	{
+		$pdo = new PDO('sqlite::memory:');
+		$pdo->exec('CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)');
+		$pdo->exec('CREATE TABLE profiles (id INTEGER PRIMARY KEY, label TEXT, user_id INTEGER UNIQUE)');
+		$pdo->exec("INSERT INTO users VALUES (10, 'Alice')");
+		$pdo->exec("INSERT INTO profiles VALUES (1, 'First', 10), (2, 'Second', NULL), (3, 'Third', NULL)");
+
+		[$nullableRelation, $users, $profiles] = $this->singleKeyModel(nullable: true);
+		$flusher = new FlushExecutor(new CommandExecutor(new SqlCommandExecutor(new PdoConnection($pdo))));
+
+		// Nullable replacement: register $newProfile BEFORE $oldProfile in RecordStateStore to prove ordering edge works.
+		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
+		$oldProfile = RecordState::clean($profiles->getKey(1), ['id' => 1, 'label' => 'First', 'user_id' => 10]);
+		$newProfile = RecordState::clean($profiles->getKey(2), ['id' => 2, 'label' => 'Second', 'user_id' => null]);
+		$reference = ToOneRelationState::known($owner, 'profile', new RepresentationSchema($profiles), $oldProfile);
+		$reference->set($newProfile);
+		$relations = new RelationStateStore();
+		$relations->add($reference);
+
+		$flusher->flush($this->context(records: $this->records($owner, $newProfile, $oldProfile), oneStates: $relations));
+
+		self::assertNull($pdo->query('SELECT user_id FROM profiles WHERE id = 1')->fetchColumn());
+		self::assertSame(10, (int) $pdo->query('SELECT user_id FROM profiles WHERE id = 2')->fetchColumn());
+
+		// Exclusive replacement: deletes profile #2 BEFORE linking profile #3.
+		[$exclusiveRelation, $exUsers, $exProfiles] = $this->singleKeyModel(exclusive: true);
+		$exOwner = RecordState::clean($exUsers->getKey(10), ['id' => 10]);
+		$exOld = RecordState::clean($exProfiles->getKey(2), ['id' => 2, 'label' => 'Second', 'user_id' => 10]);
+		$exNew = RecordState::clean($exProfiles->getKey(3), ['id' => 3, 'label' => 'Third', 'user_id' => null]);
+		$exRef = ToOneRelationState::known($exOwner, $exclusiveRelation->getName(), new RepresentationSchema($exProfiles), $exOld);
+		$exRef->set($exNew);
+		$exRelations = new RelationStateStore();
+		$exRelations->add($exRef);
+
+		$flusher->flush($this->context(records: $this->records($exOwner, $exNew, $exOld), oneStates: $exRelations));
+
+		self::assertFalse($pdo->query('SELECT id FROM profiles WHERE id = 2')->fetchColumn());
+		self::assertSame(10, (int) $pdo->query('SELECT user_id FROM profiles WHERE id = 3')->fetchColumn());
+	}
+
+	#[RequiresPhpExtension('pdo_sqlite')]
+	public function testSqliteHasOneUnlinkOwnershipGuardProtectsConcurrentlyMovedProfile(): void
+	{
+		$pdo = new PDO('sqlite::memory:');
+		$pdo->exec('CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)');
+		$pdo->exec('CREATE TABLE profiles (id INTEGER PRIMARY KEY, label TEXT, user_id INTEGER)');
+		$pdo->exec("INSERT INTO users VALUES (10, 'Alice'), (99, 'Bob')");
+		// Simulate profile 5 having been moved to user 99 in the database after baseline was known as user 10.
+		$pdo->exec("INSERT INTO profiles VALUES (5, 'Moved', 99)");
+
+		[$relation, $users, $profiles] = $this->singleKeyModel(nullable: true);
+		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
+		$staleBaseline = RecordState::clean($profiles->getKey(5), ['id' => 5]);
+		$reference = ToOneRelationState::known($owner, $relation->getName(), new RepresentationSchema($profiles), $staleBaseline);
+		$reference->clear();
+		$relations = new RelationStateStore();
+		$relations->add($reference);
+
+		$flusher = new FlushExecutor(new CommandExecutor(new SqlCommandExecutor(new PdoConnection($pdo))));
+
+		try {
+			$flusher->flush($this->context(records: $this->records($owner, $staleBaseline), oneStates: $relations));
+			self::fail('Expected UnexpectedAffectedRowsException when HasOne baseline moved concurrently.');
+		} catch (UnexpectedAffectedRowsException) {
+		}
+
+		self::assertSame(99, (int) $pdo->query('SELECT user_id FROM profiles WHERE id = 5')->fetchColumn());
+	}
+
 	private function planSet(HasOneRelation $relation, RecordState $owner, RecordState $target): CommandBuffer
 	{
 		$reference = $this->changedReference($relation, $owner, $target);
@@ -348,7 +469,7 @@ final class HasOnePersistencePlannerTest extends TestCase
 	private function changedReference(HasOneRelation $relation, RecordState $owner, RecordState $target): ToOneRelationState
 	{
 		$targetObject = new stdClass();
-		$reference = new ToOneRelationState($owner, $relation->getName(), $this->schemaFor($target));
+		$reference = ToOneRelationState::known($owner, $relation->getName(), $this->schemaFor($target));
 		$reference->set($targetObject);
 
 		return $reference;

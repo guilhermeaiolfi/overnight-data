@@ -251,6 +251,30 @@ final class RecordStateStoreTest extends TestCase
 		self::assertSame([], $map->getAll());
 	}
 
+	public function testBindCleanCreatesReusesBackfillsAndRejectsRemovedWithCustomMessage(): void
+	{
+		$users = $this->users();
+		$key = $users->getKey(10);
+		$store = new RecordStateStore();
+
+		$created = $store->bindClean($key, ['id' => 10, 'name' => 'A1']);
+		self::assertTrue($created->isClean());
+		self::assertSame($created, $store->getByKey($key));
+		self::assertSame($created, $store->getByStateHash($created->getStateHash()));
+
+		$reused = $store->bindClean($key, ['id' => 99, 'name' => 'Ignored', 'email' => 'a1@example.com']);
+		self::assertSame($created, $reused);
+		self::assertSame('A1', $reused->getValue('name'));
+		self::assertSame('a1@example.com', $reused->getValue('email'));
+		self::assertTrue($reused->isClean());
+
+		$reused->markRemoved();
+
+		$this->expectException(StateException::class);
+		$this->expectExceptionMessage('Custom removed error.');
+		$store->bindClean($key, ['id' => 10], 'Custom removed error.');
+	}
+
 	private function postUser(): CollectionInterface
 	{
 		return (new Registry())

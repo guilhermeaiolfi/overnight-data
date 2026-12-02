@@ -1184,6 +1184,7 @@ final class SessionTest extends TestCase
 		$ownerRepresentation = $this->representation(['name' => 'Owner', 'profile' => $profileRepresentation]);
 		$this->adoptWithRecord($session, $profileRepresentation, $this->profileTemplateSchemaFor($profiles), $target);
 		$this->adoptWithRecord($session, $ownerRepresentation, $this->ownerTemplateSchemaWithProfile($users, $profiles), $owner);
+		$session->getRelations()->add(ToOneRelationState::known($owner, 'profile', $this->profileTemplateSchemaFor($profiles)));
 
 		$session->flush();
 

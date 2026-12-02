@@ -6,6 +6,7 @@ namespace ON\Data\ORM\Relation;
 
 use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Record\RecordState;
+use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RepresentationSchema;
 
 final class ToManyRelationState implements RelationStateInterface
@@ -242,6 +243,103 @@ final class ToManyRelationState implements RelationStateInterface
 	public function getItems(): array
 	{
 		return array_values($this->knownItems);
+	}
+
+	/**
+	 * @return list<object>
+	 */
+	public function getBaselineItems(): array
+	{
+		return array_values($this->baselineKnownItems);
+	}
+
+	/**
+	 * @param list<object> $items
+	 */
+	public function replace(array $items): void
+	{
+		if (! $this->isFullyLoaded()) {
+			throw new StateException(sprintf(
+				"Cannot replace relation '%s' on collection '%s' because it is not fully loaded.",
+				$this->relationName,
+				$this->owner->getCollection()->getName(),
+			));
+		}
+
+		$nextKeys = [];
+		foreach ($items as $item) {
+			if (! is_object($item)) {
+				throw new StateException(sprintf(
+					"To-many relation '%s' can only contain objects.",
+					$this->relationName,
+				));
+			}
+
+			$nextKeys[$this->memberKey($item)] = true;
+			$this->add($item);
+		}
+
+		foreach ($this->knownItems as $key => $known) {
+			if (! isset($nextKeys[$key])) {
+				$this->remove($known);
+			}
+		}
+	}
+
+	/**
+	 * @param list<object> $items
+	 */
+	public function mergeBaseline(array $items, RelationLoadKnowledge $knowledge): void
+	{
+		if ($knowledge === RelationLoadKnowledge::Unknown) {
+			return;
+		}
+		if ($this->isFullyLoaded() && ($knowledge === RelationLoadKnowledge::Partial || $this->hasChanges())) {
+			return;
+		}
+
+		$loaded = [];
+		foreach ($items as $item) {
+			if (! is_object($item)) {
+				throw new StateException(sprintf(
+					"To-many relation '%s' can only contain objects.",
+					$this->relationName,
+				));
+			}
+
+			$key = $this->memberKey($item);
+			$loaded[$key] = $item;
+			$this->rememberUnkeyedRecord($item, $key);
+		}
+
+		if ($knowledge === RelationLoadKnowledge::Full) {
+			$this->baselineKnownItems = $loaded;
+			foreach (array_keys($loaded) as $key) {
+				unset($this->added[$key]);
+			}
+
+			$known = $loaded;
+			foreach (array_keys($this->removed) as $key) {
+				unset($known[$key]);
+			}
+			foreach ($this->added as $key => $item) {
+				$known[$key] = $item;
+			}
+			$this->knownItems = $known;
+			$this->markFullyLoaded();
+
+			return;
+		}
+
+		foreach ($loaded as $key => $item) {
+			$this->baselineKnownItems[$key] = $item;
+			unset($this->added[$key]);
+			if (! array_key_exists($key, $this->removed)) {
+				$this->knownItems[$key] = $item;
+			}
+		}
+
+		$this->markPartiallyLoaded();
 	}
 
 	/**

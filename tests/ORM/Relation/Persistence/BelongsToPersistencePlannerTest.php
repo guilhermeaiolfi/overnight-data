@@ -9,6 +9,7 @@ use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\BelongsToRelation;
 use ON\Data\Definition\Relation\HasManyRelation;
 use ON\Data\ORM\Exception\RelationPersistenceException;
+use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Persistence\CommandBuffer;
 use ON\Data\ORM\Persistence\PersistenceContext;
 use ON\Data\ORM\Record\RecordState;
@@ -266,6 +267,31 @@ final class BelongsToPersistencePlannerTest extends TestCase
 
 		self::assertSame($targetValues, $target->getValues());
 		self::assertTrue($target->isClean());
+	}
+
+	public function testValidateRejectsWrongCollectionAndAllowsUnloadedClear(): void
+	{
+		[$relation, $posts, $users] = $this->singleKeyModel(nullable: true);
+		$planner = new BelongsToPersistencePlanner();
+
+		$owner = RecordState::clean($posts->getKey(5), ['id' => 5]);
+		$wrong = new ToOneRelationState($owner, 'author', new RepresentationSchema($users));
+		$wrong->set(RecordState::new($posts));
+
+		try {
+			$planner->validate($relation, $wrong);
+			self::fail('Expected validate() to reject target from wrong collection.');
+		} catch (StateException $exception) {
+			self::assertStringContainsString('expects targets from collection', $exception->getMessage());
+		}
+
+		$unloaded = new ToOneRelationState($owner, 'author', new RepresentationSchema($users));
+		$unloaded->clear();
+		$planner->validate($relation, $unloaded);
+		$planner->plan(new PersistenceContext($this->context(), new CommandBuffer()), $relation, $unloaded);
+
+		self::assertNull($owner->getValue('author_id'));
+		self::assertSame(['author_id' => null], $owner->getDirtyValues());
 	}
 
 	private function planSet(BelongsToRelation $relation, RecordState $owner, RecordState $target): CommandBuffer

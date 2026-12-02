@@ -1151,6 +1151,7 @@ final class FlushExecutorTest extends TestCase
 		$target = RecordState::clean($profiles->getKey(5), ['id' => 5, 'label' => 'Profile', 'user_id' => null]);
 		$profileRepresentation = $this->representation(['id' => 5, 'label' => 'Profile', 'user_id' => null]);
 		$ownerRepresentation = $this->representation(['name' => 'Owner', 'profile' => $profileRepresentation]);
+		$oneStates = $this->oneStates(ToOneRelationState::known($owner, 'profile', $this->schemaFor($target)));
 		$executor = new RecordingCommandExecutor();
 
 		(new FlushExecutor($executor))->flush($this->context(
@@ -1160,7 +1161,7 @@ final class FlushExecutorTest extends TestCase
 			),
 			$this->records($owner, $target),
 			new RelationStateStore(),
-			new RelationStateStore()
+			$oneStates
 		));
 
 		self::assertSame(10, $target->getValue('user_id'));
