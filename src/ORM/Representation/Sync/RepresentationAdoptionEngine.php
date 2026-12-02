@@ -77,23 +77,42 @@ final class RepresentationAdoptionEngine
 
 		$schema = $state->getSchema();
 		$this->assertRelationOwners($schema);
-		foreach ($schema->getRelations() as $relation) {
-			foreach ($reader->readRelatedObjects($relation, $this->relationError(...)) as $child) {
-				$childIntent = $session->getIntents()->get($child);
-				$childSchema = $childIntent?->getSchema() ?? $relation->getRelatedSchema();
-				$this->attachObject(
-					$child,
-					new RepresentationAdoptionContext(
-						schema: $childSchema,
-						policy: AdoptionPolicy::Create,
-						identities: $childIntent === null ? null : StaticSourceIdentities::fromIntent($childSchema, $childIntent),
-						intent: $childIntent,
-					),
-					$session,
-					$visited,
-					$childIntent,
-					$operation,
-				);
+		if ($tracked === null || $replace) {
+			$ownerRecord = $state->requireRootRecord();
+			foreach ($schema->getRelations() as $relation) {
+				foreach ($reader->readRelatedObjects($relation, $this->relationError(...)) as $child) {
+					$childIntent = $session->getIntents()->get($child);
+					$childSchema = $childIntent?->getSchema() ?? $relation->getRelatedSchema();
+					$childState = $this->attachObject(
+						$child,
+						new RepresentationAdoptionContext(
+							schema: $childSchema,
+							policy: AdoptionPolicy::Create,
+							identities: $childIntent === null ? null : StaticSourceIdentities::fromIntent($childSchema, $childIntent),
+							intent: $childIntent,
+						),
+						$session,
+						$visited,
+						$childIntent,
+						$operation,
+					);
+					$childRecord = $childState->requireRootRecord();
+					if ($ownerRecord->isNew() || $childRecord->isNew()) {
+						if ($relation->isMany()) {
+							$session->getRelations()->getOrCreateMany(
+								$ownerRecord,
+								$relation->getRelationName(),
+								$relation->getRelatedSchema(),
+							)->add($childRecord);
+						} else {
+							$session->getRelations()->getOrCreateOne(
+								$ownerRecord,
+								$relation->getRelationName(),
+								$relation->getRelatedSchema(),
+							)->set($childRecord);
+						}
+					}
+				}
 			}
 		}
 

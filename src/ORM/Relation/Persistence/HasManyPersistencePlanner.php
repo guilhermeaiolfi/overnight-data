@@ -36,9 +36,7 @@ final class HasManyPersistencePlanner implements RelationPersistencePlannerInter
 		$owner = $collection->getOwner();
 
 		foreach ($collection->getAdded() as $added) {
-			if ($added instanceof RecordState) {
-				InverseOwnershipGuard::assertTargetCollection($relation, $added);
-			}
+			InverseOwnershipGuard::assertTargetCollection($relation, $added);
 		}
 
 		$removed = $collection->getRemoved();
@@ -54,9 +52,7 @@ final class HasManyPersistencePlanner implements RelationPersistencePlannerInter
 		}
 
 		foreach ($removed as $item) {
-			if ($item instanceof RecordState) {
-				InverseOwnershipGuard::assertTargetCollection($relation, $item);
-			}
+			InverseOwnershipGuard::assertTargetCollection($relation, $item);
 
 			if ($collection->isFullyLoaded() && ! isset($baselineKeys[RelationMemberIdentity::key($item)])) {
 				throw new StateException(sprintf(
@@ -66,7 +62,7 @@ final class HasManyPersistencePlanner implements RelationPersistencePlannerInter
 				));
 			}
 
-			if ($item instanceof RecordState && InverseOwnershipGuard::conflictsWithOwner($relation, $owner, $item)) {
+			if (InverseOwnershipGuard::conflictsWithOwner($relation, $owner, $item)) {
 				throw new StateException(sprintf(
 					"Relation '%s' on owner collection '%s' cannot remove child because it no longer belongs to this owner.",
 					$relation->getName(),

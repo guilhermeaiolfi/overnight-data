@@ -506,8 +506,9 @@ final class SqliteFlushHistoryTest extends TestCase
 		$this->db->exec("INSERT INTO tags VALUES (1, 'Tag'), (2, 'Unlinked')");
 		$this->db->exec('INSERT INTO owner_tag VALUES (1, 1)');
 		$owner = $this->session->identify($owners, ['id' => 1]);
-		$this->session->detach($this->session->identify($tags, ['id' => 1]), $owner, 'tags');
-		$this->session->detach($this->session->identify($tags, ['id' => 2]), $owner, 'tags');
+		$this->session->relation($owner, 'tags')
+			->detach($this->session->identify($tags, ['id' => 1]))
+			->detach($this->session->identify($tags, ['id' => 2]));
 		$this->session->flush('Unlink');
 
 		[$removed, $missing] = $this->history->latest()->changes;

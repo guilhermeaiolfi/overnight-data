@@ -11,10 +11,12 @@ use ON\Data\Database\Sql\SqlQueryExecutor;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Registry;
 use ON\Data\Mapper\ConversionGateway;
+use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Persistence\CommandExecutor;
 use ON\Data\ORM\Persistence\CommandResult;
 use ON\Data\ORM\Persistence\InsertCommand;
 use ON\Data\ORM\Persistence\UpdateCommand;
+use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Relation\ToManyRelationState;
 use ON\Data\ORM\Relation\ToOneRelationState;
 use ON\Data\ORM\Session;
@@ -132,9 +134,10 @@ final class WritableQueryExportPersistenceTest extends TestCase
 		$newPost = new stdClass();
 		$newPost->id = null;
 		$newPost->title = 'New post';
-		$user->posts[] = $newPost;
+		$postQuery = new SelectQuery($posts);
+		$session->create($newPost, $postQuery->select($postQuery->title)->projection());
+		$session->relation($user, 'posts')->attach($newPost);
 
-		$session->sync($user);
 		$session->flush();
 
 		self::assertCount(1, $executor->getCommands());
@@ -148,7 +151,7 @@ final class WritableQueryExportPersistenceTest extends TestCase
 		self::assertSame(1, $command->getValues()['user_id']);
 	}
 
-	public function testWritableFullRelationLoadMarksCollectionFullyLoadedAndTracksRemoval(): void
+	public function testWritableFullRelationLoadMarksCollectionFullyLoadedAndTracksExplicitReplace(): void
 	{
 		$registry = $this->makeRegistry();
 		$users = $registry->getCollection('users');
@@ -168,13 +171,16 @@ final class WritableQueryExportPersistenceTest extends TestCase
 		self::assertFalse($relation->hasChanges());
 
 		$kept = $user->posts[0];
-		$user->posts = [$kept];
+		$user->posts = [];
 		$session->sync($user);
+		self::assertSame([], $relation->getRemoved());
+
+		$session->relation($user, 'posts')->replace([$kept]);
 
 		self::assertCount(1, $relation->getRemoved());
 	}
 
-	public function testWritablePartialRelationLoadDoesNotRemoveAbsentMembers(): void
+	public function testWritablePartialRelationLoadRejectsReplaceAndSyncIgnoresDtoListEdits(): void
 	{
 		$registry = $this->makeRegistry();
 		$users = $registry->getCollection('users');
@@ -202,12 +208,18 @@ final class WritableQueryExportPersistenceTest extends TestCase
 
 		self::assertSame([], $relation->getRemoved());
 		self::assertSame($before, $relation->countKnown());
+
+		$this->expectException(StateException::class);
+		$this->expectExceptionMessage('not fully loaded');
+		$session->relation($user, 'posts')->replace([$kept]);
 	}
 
 	#[RequiresPhpExtension('pdo_sqlite')]
 	public function testRefetchUpgradesRelationBaselinesWithoutClobberingPendingEdits(): void
 	{
 		[$session, $users, $queryExecutor] = $this->sqliteSessionWithPostsAndProfile();
+		$posts = $users->getRelation('posts')->getCollection();
+		$profiles = $users->getRelation('profile')->getCollection();
 		$session->identify($users, ['id' => 1]);
 		$owner = $session->getRecords()->getByKey($users->getKey(['id' => 1]));
 		self::assertNotNull($owner);
@@ -227,8 +239,8 @@ final class WritableQueryExportPersistenceTest extends TestCase
 		self::assertTrue($many->isPartiallyLoaded());
 		self::assertTrue($one->isUnloaded());
 
-		$addedPost = (object) ['id' => null, 'title' => 'Pending'];
-		$pendingProfile = (object) ['id' => 99, 'label' => 'New'];
+		$addedPost = RecordState::new($posts, ['title' => 'Pending']);
+		$pendingProfile = RecordState::clean($profiles->getKey(['id' => 99]), ['id' => 99, 'label' => 'New']);
 		$many->add($addedPost);
 		$one->set($pendingProfile);
 

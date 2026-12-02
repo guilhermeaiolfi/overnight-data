@@ -28,7 +28,7 @@ final class BelongsToPersistencePlanner implements RelationPersistencePlannerInt
 	{
 		$reference = $this->requireBelongsToReference($relation, $state);
 		$target = $reference->getTarget();
-		if ($target instanceof RecordState) {
+		if ($target !== null) {
 			InverseOwnershipGuard::assertTargetCollection($relation, $target);
 		}
 	}

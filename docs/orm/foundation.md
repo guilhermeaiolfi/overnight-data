@@ -2,7 +2,7 @@
 
 This guide describes the current ORM model and component responsibilities. See [`persistence.md`](./persistence.md) for command execution, [`session-save-api.md`](./session-save-api.md) for write examples, and [`representation-schema.md`](./representation-schema.md) for the schema model.
 
-The current implementation includes production record state, representation tracking, scalar sync, relation representation sync, relation persistence planning, scalar command planning, flush orchestration, session orchestration, and parameterized SQL command execution. It still does not include lazy loading, generated repositories, service containers, events, proxy objects, `EntityManager`, or `UnitOfWork`.
+The current implementation includes production record state, representation tracking, scalar sync, explicit relation editing (`RelationEditor`), relation persistence planning, scalar command planning, flush orchestration, session orchestration, and parameterized SQL command execution. It still does not include lazy loading, generated repositories, service containers, events, proxy objects, `EntityManager`, or `UnitOfWork`.
 
 The library remains standalone `ON\Data`. The Registry remains the owner of one plain-array definition tree, and definition objects remain wrappers over that array. ORM state, unit-of-work behavior, identity maps, lazy loading, relation write planning, and representation synchronization rules belong outside the Registry.
 
@@ -96,18 +96,19 @@ $session->update($dto, $schema);
 $session->flush(); // admit the staged graph, synchronize, then write
 ```
 
-`sync($object)` walks its schema graph and admits untracked children. An untracked object without explicit update intent defaults to a new record. `sync($object, $schema)` can admit a new entity-shaped root; mixed projections need existing concrete bindings or the staged write API. See [`session-save-api.md`](./session-save-api.md) for lifecycle and flat-source operations.
+`sync($object)` on an untracked root adopts its schema graph: `create()` links adopted nested children (new or existing), while `update()` adopts nested children and links **newly created** children only without altering existing relation membership. On an already-tracked object without a pending intent/schema, `sync($object)` synchronizes scalar fields only and never walks or mutates relation membership from DTO properties. An untracked object without explicit update intent defaults to a new record. `sync($object, $schema)` can admit a new entity-shaped root; mixed projections need existing concrete bindings or the staged write API. See [`session-save-api.md`](./session-save-api.md) for lifecycle, explicit relation editing, and flat-source operations.
 
-`sync()` without an argument applies pending intents and synchronizes tracked objects. Pre-flush synchronization uses the same strict tracked-object path. Merely assigning an untracked child to an already-tracked object is insufficient: stage the owner with `update($owner)` or walk it with `sync($owner)` first. Unresolved staged intents fail before database writes.
+`sync()` without an argument applies pending intents and synchronizes tracked scalar fields (collecting existing relation changes from `RelationStateStore` without reading DTO relation properties). Pre-flush synchronization uses the same scalar-only path for already-tracked objects. Unresolved staged intents fail before database writes.
 
-Deletion remains explicit:
+Deletion and relation unlinking remain explicit:
 
 ```php
-$session->remove($user); // requires an already-tracked object representing one root record
+$session->relation($owner, 'posts')->detach($child); // unlink only (keeps post row on nullable relations)
+$session->remove($user); // requires an already-tracked object representing one root record (DELETE row)
 $session->flush();
 ```
 
-`identify($collection, $key)` attaches a key-only existing reference without querying or writing its fields. `detach($child, $owner, $relation)` expresses unlinking separately from deleting the child row.
+`identify($collection, $key)` attaches a key-only existing reference (accepting `Key`, key array, or scalar single-field PK) without querying or writing its fields. `relation($owner, $relation)` returns a fluent [`RelationEditor`](../../src/ORM/Relation/RelationEditor.php) for explicit attach/detach/replace/set/clear/diff operations.
 
 Write admission happens before the flush transaction. When persistence fails, the flush executor restores record values, identity, lifecycle, and tracked field baselines together. Admitted writes stay tracked for retry.
 
@@ -330,7 +331,7 @@ ON\Data also does not implement lazy loading. Relation `load('lazy'|'eager')` is
 
 ## Relation State
 
-`ToManyRelationState` owns relation deltas and knowledge completeness for to-many relations. Its load knowledge is internal to the runtime state:
+`ToManyRelationState` and `ToOneRelationState` own relation deltas and knowledge completeness for `RecordState` members. `RelationEditor` (`Session::relation($owner, $relation)`) is the explicit fluent editor and diff inspector (`RelationDiff`):
 
 ```text
 unloaded
@@ -340,10 +341,9 @@ full
 
 Rules:
 
-- adding a child to an unloaded collection is valid;
-- removing one known child from an unloaded collection can be valid;
-- assigning an array to an unloaded collection supplies additions, not a complete replacement;
-- an unloaded collection must never be treated as empty.
+- adding (`attach`) or detaching (`detach`) a member works on unloaded, partial, and full collections (`detach` on a `full` collection rejects unknown targets);
+- `replace()` requires a `full` collection (or a brand-new owner, which starts with an empty full baseline) and computes additions and removals;
+- mutating plain arrays or object properties on a tracked DTO never implicitly adds, replaces, or clears relations during `sync()` or `flush()`.
 
 Relation tracking state must be ORM-owned. A DTO may expose a plain array, but that array alone cannot distinguish:
 
@@ -356,29 +356,28 @@ full replacement
 local projection change
 ```
 
-`RelationRepresentationSynchronizer` reads array membership at synchronization and reconciles it with `ToManyRelationState`, which owns the completeness knowledge and pending deltas. Adding an item to a partial or unknown relation is supported; removing absent members is allowed only for a fully loaded relation. `Session::detach()` provides explicit unlink intent without implying a complete collection.
-
-For example, a new child can be attached through the owner's schema before flush:
+For example, explicit relation editing via `Session::relation()`:
 
 ```php
-$user->posts[] = $post;
-$session->create($post);
-$session->sync($user); // walk the owner's relation schemas and adopt the child
-$session->flush();
+$session->relation($user, 'posts')->attach($post)->detach($oldPost);
+$session->relation($user, 'tags')->replace([1, 2]); // requires a fully loaded collection (or new owner)
+$session->relation($user, 'profile')->set($profile); // HasOne requires known baseline on existing owners
+$session->relation($post, 'author')->clear();      // BelongsTo allows clear() even when unloaded
+$diff = $session->relation($user, 'posts')->diff();
 ```
 
-The runtime relation state also supports explicit add/remove operations:
+Low-level runtime relation state operates directly on `RecordState` instances:
 
 ```php
-$relationState->add($post);
-$relationState->remove($post);
+$relationState->add($postRecord);
+$relationState->remove($postRecord);
 ```
 
 The default DTO array is not itself a change-notifying collection wrapper.
 
-`ToManyRelationState` owns the owner record, relation name, load state, known items, pending additions/removals, and reusable child schema. Known items are the in-memory view, not necessarily the full database relation. `isEmptyKnown()` does not prove the database relation is empty.
+`ToManyRelationState` owns the owner record, relation name, load state, known `RecordState` items, pending additions/removals, and reusable child schema. Known items are the in-memory view, not necessarily the full database relation. `isEmptyKnown()` does not prove the database relation is empty.
 
-Query hydration seeds baseline membership directly. Inbound synchronization onto an unloaded collection treats present items as pending additions. `ToOneRelationState` keeps baseline and current target identities so the planner can distinguish unchanged, replaced, and cleared references.
+Query hydration seeds baseline membership directly via `mergeBaseline()` with `RelationLoadKnowledge` (`Full`, `Partial`, `Unknown`). `ToOneRelationState` keeps baseline and current target `RecordState` identities (plus `baselineKnown`) so planners can distinguish unchanged, replaced, and cleared references.
 
 Relation state records intent; configured persistence planners translate it into foreign-key changes, through-row commands, or deletion where the relation's exclusive policy requires it. A backing collection adapter is not required, and a generic collection library does not own these ORM semantics.
 
@@ -400,7 +399,7 @@ Several field updates can target one record. Persistence planning reads that rec
 | Admit inbound create and patch graphs | `RepresentationAdoptionEngine` |
 | Prepare and track writable query results | `QueryResultHydrator` |
 | Field conflicts, sync planning, and batch application | `ScalarRepresentationSynchronizer` |
-| Reconcile exposed relation values with runtime state | `RelationRepresentationSynchronizer` |
+| Edit relation membership explicitly and inspect diffs | `RelationEditor`, `RelationDiff`, `ToManyRelationState`, `ToOneRelationState` |
 | Translate relation deltas into persistence work | `RelationPersistencePlanner` and the relation's configured planner |
 | Transactional flush orchestration and rollback | `FlushExecutor` |
 | Schedule scalar/dependent commands and finalize record state | `FlushScheduler` |

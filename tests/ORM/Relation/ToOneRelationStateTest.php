@@ -8,7 +8,6 @@ use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Relation\ToOneRelationState;
 use PHPUnit\Framework\TestCase;
-use stdClass;
 use Tests\ON\Data\ORM\Support\OrmFixture;
 
 final class ToOneRelationStateTest extends TestCase
@@ -19,7 +18,7 @@ final class ToOneRelationStateTest extends TestCase
 	{
 		$owner = RecordState::new($this->users());
 		$schema = $this->postSchema();
-		$target = new stdClass();
+		$target = $this->targetRecord();
 
 		$reference = new ToOneRelationState($owner, 'author', $schema, $target);
 
@@ -39,7 +38,7 @@ final class ToOneRelationStateTest extends TestCase
 
 	public function testSetChangesCurrentTarget(): void
 	{
-		$target = new stdClass();
+		$target = $this->targetRecord();
 		$reference = $this->reference();
 
 		$reference->set($target);
@@ -49,7 +48,7 @@ final class ToOneRelationStateTest extends TestCase
 
 	public function testClearSetsCurrentTargetToNull(): void
 	{
-		$reference = $this->reference(new stdClass());
+		$reference = $this->reference($this->targetRecord());
 
 		$reference->clear();
 
@@ -62,7 +61,7 @@ final class ToOneRelationStateTest extends TestCase
 
 		self::assertFalse($reference->hasTarget());
 
-		$reference->set(new stdClass());
+		$reference->set($this->targetRecord());
 
 		self::assertTrue($reference->hasTarget());
 	}
@@ -74,7 +73,7 @@ final class ToOneRelationStateTest extends TestCase
 
 	public function testHasChangesIsFalseForSameObject(): void
 	{
-		$target = new stdClass();
+		$target = $this->targetRecord();
 
 		self::assertFalse($this->reference($target)->hasChanges());
 	}
@@ -83,14 +82,14 @@ final class ToOneRelationStateTest extends TestCase
 	{
 		$reference = $this->reference();
 
-		$reference->set(new stdClass());
+		$reference->set($this->targetRecord());
 
 		self::assertTrue($reference->hasChanges());
 	}
 
 	public function testHasChangesIsTrueForObjectToNull(): void
 	{
-		$reference = $this->reference(new stdClass());
+		$reference = $this->reference($this->targetRecord());
 
 		$reference->clear();
 
@@ -99,16 +98,16 @@ final class ToOneRelationStateTest extends TestCase
 
 	public function testHasChangesIsTrueForObjectToDifferentObject(): void
 	{
-		$reference = $this->reference(new stdClass());
+		$reference = $this->reference($this->targetRecord());
 
-		$reference->set(new stdClass());
+		$reference->set($this->targetRecord());
 
 		self::assertTrue($reference->hasChanges());
 	}
 
 	public function testClearChangesRefreshesBaselineToCurrent(): void
 	{
-		$target = new stdClass();
+		$target = $this->targetRecord();
 		$reference = $this->reference();
 		$reference->set($target);
 
@@ -163,8 +162,8 @@ final class ToOneRelationStateTest extends TestCase
 	{
 		$users = $this->users();
 		$owner = RecordState::clean($users->getKey(10), ['id' => 10, 'name' => 'Ada']);
-		$loadedTarget = new stdClass();
-		$pendingTarget = new stdClass();
+		$loadedTarget = $this->targetRecord();
+		$pendingTarget = $this->targetRecord();
 
 		// Unloaded & unchanged: unknown merge is ignored; known merge populates baseline and current target.
 		$unchanged = new ToOneRelationState($owner, 'profile', $this->postSchema());
@@ -187,13 +186,18 @@ final class ToOneRelationStateTest extends TestCase
 		self::assertTrue($edited->hasChanges());
 
 		// Already-known baseline with pending edit: subsequent merge does not overwrite baselineTarget.
-		$edited->mergeBaseline(new stdClass(), true);
+		$edited->mergeBaseline($this->targetRecord(), true);
 		self::assertSame($loadedTarget, $edited->getBaselineTarget());
 		self::assertSame($pendingTarget, $edited->getTarget());
 	}
 
-	private function reference(?object $target = null): ToOneRelationState
+	private function reference(?RecordState $target = null): ToOneRelationState
 	{
 		return new ToOneRelationState(RecordState::new($this->users()), 'author', $this->postSchema(), $target);
+	}
+
+	private function targetRecord(): RecordState
+	{
+		return RecordState::new($this->posts());
 	}
 }

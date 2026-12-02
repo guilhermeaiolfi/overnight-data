@@ -105,6 +105,7 @@ final class RepresentationSchemaCompilationArchitectureTest extends TestCase
 			'trackProjectionSource',
 			'trackProjectionRelation',
 			'projection',
+			'detach',
 		] as $method) {
 			self::assertNotContains($method, $methods);
 		}
@@ -114,7 +115,7 @@ final class RepresentationSchemaCompilationArchitectureTest extends TestCase
 		self::assertContains('getRelations', $methods);
 		self::assertContains('update', $methods);
 		self::assertContains('schemaOf', $methods);
-		self::assertContains('detach', $methods);
+		self::assertContains('relation', $methods);
 	}
 
 	public function testSelectQueryProjectionReturnsCompiledRepresentationSchema(): void
@@ -208,7 +209,7 @@ final class RepresentationSchemaCompilationArchitectureTest extends TestCase
 		$this->adoptWithRecord($session, $owner, $this->ownerSchemaWithTags($users, $tags), $ownerRecord);
 
 		$tag = $session->identify($tags, ['id' => 3]);
-		$session->detach($tag, $owner, 'tags');
+		$session->relation($owner, 'tags')->detach($tag);
 
 		$relation = $session->getRelations()->get($ownerRecord, 'tags');
 		self::assertInstanceOf(ToManyRelationState::class, $relation);

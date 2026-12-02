@@ -116,27 +116,28 @@ final readonly class QueryResultHydrator implements WritableResultHandler
 
 			if ($relation->isMany()) {
 				$items = $reader->readItems($relation, $this->relationError(...))->getValue();
+				$childRecords = [];
 				foreach ($items as $index => $item) {
 					$childRow = is_array($rawChildren) ? ($rawChildren[$index] ?? null) : null;
-					$this->hydrateObject($item, $childSchema, $this->childRow($childRow), $operation, $visited);
+					$childRecords[] = $this->hydrateObject($item, $childSchema, $this->childRow($childRow), $operation, $visited)->requireRootRecord();
 				}
 
 				$knowledge = $relation->getLoadKnowledge();
-				if ($knowledge === RelationLoadKnowledge::Unknown && $items !== []) {
+				if ($knowledge === RelationLoadKnowledge::Unknown && $childRecords !== []) {
 					$knowledge = RelationLoadKnowledge::Partial;
 				}
-				$relations->getOrCreateMany($owner, $name, $childSchema)->mergeBaseline($items, $knowledge);
+				$relations->getOrCreateMany($owner, $name, $childSchema)->mergeBaseline($childRecords, $knowledge);
 
 				continue;
 			}
 
 			$target = $reader->readTarget($relation, $this->relationError(...))->getValue();
-			if ($target !== null) {
-				$this->hydrateObject($target, $childSchema, $this->childRow($rawChildren), $operation, $visited);
-			}
+			$targetRecord = $target === null
+				? null
+				: $this->hydrateObject($target, $childSchema, $this->childRow($rawChildren), $operation, $visited)->requireRootRecord();
 
-			$known = $target !== null || $relation->getLoadKnowledge() !== RelationLoadKnowledge::Partial;
-			$relations->getOrCreateOne($owner, $name, $childSchema)->mergeBaseline($target, $known);
+			$known = $targetRecord !== null || $relation->getLoadKnowledge() !== RelationLoadKnowledge::Partial;
+			$relations->getOrCreateOne($owner, $name, $childSchema)->mergeBaseline($targetRecord, $known);
 		}
 
 		return $state;

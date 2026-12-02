@@ -4,6 +4,12 @@
 
 ## Definition and runtime changes after `b27b9e9`
 
+- Removed `RelationRepresentationSynchronizer`, `Session::detach()`, and `ToManyRelationState::syncFromItems()`. Replace `$session->detach($target, $owner, $relation)` with `$session->relation($owner, $relation)->detach($target)` (or `->clear()` on nullable to-one relations).
+- `ToManyRelationState`, `ToOneRelationState`, `RelationMemberIdentity`, and `TrackedRecordResolver` now store and resolve `RecordState` instances exclusively (`getItems()`, `getTarget()`, `getAdded()`, `getRemoved()`, `getBaselineItems()`, and `getBaselineTarget()` return `RecordState`, not DTO objects).
+- Added `Session::relation($owner, $relation): RelationEditor` (`attach()`, `detach()`, `replace()`, `set()`, `clear()`, `diff(): RelationDiff`). Mutating relation properties on already-tracked DTOs no longer triggers implicit relation adds, replacements, or clears during `Session::sync()` or `Session::flush()`.
+- Nested DTO relation adoption on staged writes now follows explicit lifecycle separation: `$session->create($owner, $schema)` adopts and links nested children (new or existing), whereas `$session->update($owner, $schema)` adopts nested child DTOs and links only newly created children without disturbing existing relation membership.
+- `Session::identify($collection, $key)` now also accepts scalar single-field primary keys (`int|string`) alongside `Key` and key arrays.
+- `RelationStateStore::mergeManyBaseline()` and `mergeOneBaseline()` were replaced by `getOrCreateMany()` / `getOrCreateOne()`, with baseline merging moved onto `ToManyRelationState::mergeBaseline()` and `ToOneRelationState::mergeBaseline()`. `RelationPersistencePlannerInterface` now exposes `validate(RelationInterface $relation, RelationStateInterface $state): void` (removing `validateTarget()`).
 - Looking up a restored collection initializes missing or non-array `fields` and `relations` slots to empty arrays. Later additions to these collections persist in registry exports.
 - A single-key `belongsTo(...)->innerKey(...)->outerKey(...)->end()` creates a missing local field using the referenced field's type and the relation's nullability. An explicitly declared field keeps its settings. If its type differs, correct the declaration using the field names and types in the exception.
 - The mapper's concrete error types can now also be caught as `MappingException`.

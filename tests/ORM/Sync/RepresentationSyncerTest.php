@@ -9,8 +9,6 @@ use ON\Data\Definition\Registry;
 use ON\Data\ORM\Exception\SyncException;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Relation\RelationStateStore;
-use ON\Data\ORM\Relation\ToManyRelationState;
-use ON\Data\ORM\Relation\ToOneRelationState;
 use ON\Data\ORM\Representation\Sync\RepresentationSyncer;
 use ON\Data\ORM\SessionContext;
 use ON\Data\Schema\RepresentationRelationSchema;
@@ -75,11 +73,11 @@ final class RepresentationSyncerTest extends TestCase
 		$this->syncer()->sync(new SessionContext(), new stdClass());
 	}
 
-	public function testSyncAllUpdatesManyRelationPathsIntoToManyRelationState(): void
+	public function testSyncDoesNotMutateToManyRelationStateFromDtoProperties(): void
 	{
 		$owner = RecordState::new($this->users(), ['name' => 'Owner']);
 		$item = new stdClass();
-		$manyStates = new RelationStateStore();
+		$relations = new RelationStateStore();
 
 		$this->syncer()->sync(
 			$this->context(
@@ -88,20 +86,18 @@ final class RepresentationSyncerTest extends TestCase
 					$this->tracked($item, new RepresentationSchema($this->posts()))
 				),
 				$this->records($owner),
-				$manyStates
+				$relations
 			),
 		);
 
-		$collection = $manyStates->get($owner, 'posts');
-		self::assertInstanceOf(ToManyRelationState::class, $collection);
-		self::assertSame([$item], $collection->getAdded());
+		self::assertNull($relations->get($owner, 'posts'));
 	}
 
-	public function testSyncAllUpdatesOneRelationPathsIntoToOneRelationState(): void
+	public function testSyncDoesNotMutateToOneRelationStateFromDtoProperties(): void
 	{
 		$owner = RecordState::new($this->users(), ['name' => 'Owner']);
 		$target = new stdClass();
-		$oneStates = new RelationStateStore();
+		$relations = new RelationStateStore();
 
 		$this->syncer()->sync(
 			$this->context(
@@ -110,55 +106,62 @@ final class RepresentationSyncerTest extends TestCase
 					$this->tracked($target, new RepresentationSchema($this->profiles()))
 				),
 				$this->records($owner),
-				oneStates: $oneStates
+				oneStates: $relations
 			),
 		);
 
-		$reference = $oneStates->get($owner, 'profile');
-		self::assertInstanceOf(ToOneRelationState::class, $reference);
-		self::assertSame($target, $reference->getTarget());
+		self::assertNull($relations->get($owner, 'profile'));
 	}
 
-	public function testSyncReturnsSyncResultWithScalarPlansAndTouchedRelationChanges(): void
+	public function testSyncReturnsSyncResultWithScalarPlansAndExistingRelationChanges(): void
 	{
 		$owner = RecordState::new($this->users(), ['name' => 'Owner']);
-		$item = new stdClass();
+		$other = RecordState::new($this->users(), ['name' => 'Other']);
+		$ownerRep = $this->representation(['name' => 'Changed']);
+		$relations = new RelationStateStore();
+		$ownerChange = $relations->getOrCreateMany($owner, 'posts', $this->postSchema());
+		$ownerChange->add(RecordState::new($this->posts()));
+		$otherChange = $relations->getOrCreateMany($other, 'posts', $this->postSchema());
+		$otherChange->add(RecordState::new($this->posts()));
 
-		$result = $this->syncer()->sync(
-			$this->context(
-				$this->representations(
-					$this->tracked($this->representation(['name' => 'Changed', 'posts' => [$item]]), $this->ownerSchemaWithPosts($owner), [$owner]),
-					$this->tracked($item, new RepresentationSchema($this->posts()))
-				),
-				$this->records($owner)
+		$context = $this->context(
+			$this->representations(
+				$this->tracked($ownerRep, $this->ownerSchemaWithPosts($owner), [$owner]),
+				$this->tracked($this->representation(['name' => 'Other']), $this->ownerSchemaWithPosts($other), [$other]),
 			),
+			$this->records($owner, $other),
+			$relations,
 		);
 
-		self::assertCount(2, $result->getSyncPlans());
-		self::assertCount(1, $result->getRelationChanges());
-		self::assertTrue($result->hasChanges());
+		$singleResult = $this->syncer()->sync($context, $ownerRep);
+		self::assertCount(1, $singleResult->getSyncPlans());
+		self::assertSame([$ownerChange], $singleResult->getRelationChanges());
+		self::assertTrue($singleResult->hasChanges());
+
+		$allResult = $this->syncer()->sync($context);
+		self::assertCount(2, $allResult->getSyncPlans());
+		self::assertSame([$ownerChange, $otherChange], $allResult->getRelationChanges());
 	}
 
 	public function testSyncDoesNotPlanRelationPersistenceFlushRecordsExecuteCommandsOrClearRelationChanges(): void
 	{
 		$owner = RecordState::clean($this->usersWithPosts()->getKey(10), ['id' => 10, 'name' => 'Owner']);
-		$item = new stdClass();
-		$manyStates = new RelationStateStore();
+		$item = RecordState::new($this->posts());
+		$relations = new RelationStateStore();
+		$collection = $relations->getOrCreateMany($owner, 'posts', $this->postSchema());
+		$collection->add($item);
 		$executor = new RecordingCommandExecutor();
 
 		$this->syncer()->sync(
 			$this->context(
 				$this->representations(
-					$this->tracked($this->representation(['name' => 'Changed', 'posts' => [$item]]), $this->ownerSchemaWithPosts($owner), [$owner]),
-					$this->tracked($item, new RepresentationSchema($this->posts()))
+					$this->tracked($this->representation(['name' => 'Changed']), $this->ownerSchemaWithPosts($owner), [$owner]),
 				),
-				$this->records($owner),
-				$manyStates
+				$this->records($owner, $item),
+				$relations
 			),
 		);
 
-		$collection = $manyStates->get($owner, 'posts');
-		self::assertInstanceOf(ToManyRelationState::class, $collection);
 		self::assertSame(0, RecordingRelationPersistencePlanner::$calls);
 		self::assertSame([], $executor->getCommands());
 		self::assertTrue($owner->isDirty());

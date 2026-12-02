@@ -18,14 +18,10 @@ use ON\Data\ORM\Record\ValueRef;
 use ON\Data\ORM\Relation\Persistence\BelongsToPersistencePlanner;
 use ON\Data\ORM\Relation\ToManyRelationState;
 use ON\Data\ORM\Relation\ToOneRelationState;
-use ON\Data\ORM\Representation\State\RepresentationState;
-use ON\Data\ORM\Representation\State\RepresentationStateStore;
 use ON\Data\Schema\RepresentationFieldSchema;
 use ON\Data\Schema\RepresentationSchema;
 use PHPUnit\Framework\TestCase;
-use stdClass;
 use Tests\ON\Data\ORM\Support\OrmFixture;
-use Tests\ON\Data\ORM\Support\RepresentationStateObjectRegistry;
 
 final class BelongsToPersistencePlannerTest extends TestCase
 {
@@ -100,36 +96,18 @@ final class BelongsToPersistencePlannerTest extends TestCase
 		self::assertSame([], $owner->getDirtyValues());
 	}
 
-	public function testMissingTrackedTargetRepresentationThrows(): void
+	public function testUnmanagedTargetRecordStateThrows(): void
 	{
 		[$relation, $posts, $users] = $this->singleKeyModel();
 		$owner = RecordState::clean($posts->getKey(5), ['id' => 5, 'author_id' => null]);
 		$target = RecordState::clean($users->getKey(10), ['id' => 10]);
 		$reference = new ToOneRelationState($owner, 'author', $this->schemaFor($target));
-		$reference->set(new stdClass());
+		$reference->set(RecordState::clean($users->getKey(10), ['id' => 10]));
 
 		$this->expectException(RelationPersistenceException::class);
-		$this->expectExceptionMessage("Relation 'author' target item is not tracked");
+		$this->expectExceptionMessage("Relation 'author' target RecordState is not managed by the session.");
 
-		$this->plan($relation, $reference, $this->records($owner, $target), new RepresentationStateStore());
-	}
-
-	public function testTrackedTargetRepresentationThatCannotResolveToRecordStateThrows(): void
-	{
-		[$relation, $posts, $users] = $this->singleKeyModel();
-		$owner = RecordState::clean($posts->getKey(5), ['id' => 5, 'author_id' => null]);
-		$target = RecordState::clean($users->getKey(10), ['id' => 10]);
-		$item = new stdClass();
-		$reference = new ToOneRelationState($owner, 'author', $this->schemaFor($target));
-		$reference->set($item);
-		$schema = new RepresentationSchema($users);
-		$schema->addField(new RepresentationFieldSchema('id', $users, 'id'));
-		$tracked = RepresentationStateObjectRegistry::remember($item, RepresentationState::fromRecords(new RepresentationSchema($schema->getCollection()), []));
-
-		$this->expectException(RelationPersistenceException::class);
-		$this->expectExceptionMessage('cannot be resolved to a record state');
-
-		$this->plan($relation, $reference, $this->records($owner, $target), $this->representations($tracked));
+		$this->plan($relation, $reference, $this->records($owner, $target));
 	}
 
 	public function testMissingTargetKeyValueWritesValueRef(): void
@@ -203,7 +181,7 @@ final class BelongsToPersistencePlannerTest extends TestCase
 		$relation = $users->hasMany('posts', 'posts')->innerKey('id')->outerKey('user_id');
 		self::assertInstanceOf(HasManyRelation::class, $relation);
 		$reference = new ToOneRelationState(RecordState::new($users, ['id' => 10]), 'posts', new RepresentationSchema($users));
-		$reference->set(new stdClass());
+		$reference->set(RecordState::new($users));
 
 		$this->expectException(RelationPersistenceException::class);
 		$this->expectExceptionMessage('must be a belongs-to relation');
@@ -219,7 +197,7 @@ final class BelongsToPersistencePlannerTest extends TestCase
 	{
 		[$relation, $posts] = $this->singleKeyModel();
 		$collection = new ToManyRelationState(RecordState::new($posts, ['author_id' => 10]), 'author', new RepresentationSchema($posts));
-		$collection->add(new stdClass());
+		$collection->add(RecordState::new($posts));
 
 		$this->expectException(RelationPersistenceException::class);
 		$this->expectExceptionMessage('must be a related reference');
@@ -237,10 +215,8 @@ final class BelongsToPersistencePlannerTest extends TestCase
 		$owner = RecordState::clean($posts->getKey(5), ['id' => 5, 'author_id' => null]);
 		$target = RecordState::clean($users->getKey(10), ['id' => 10]);
 		$reference = $this->changedReference($relation, $owner, $target);
-		$targetObject = $reference->getTarget();
-		self::assertNotNull($targetObject);
 
-		$this->plan($relation, $reference, $this->records($owner, $target), $this->representations($this->tracked($targetObject, $target)));
+		$this->plan($relation, $reference, $this->records($owner, $target));
 
 		self::assertTrue($reference->hasChanges());
 	}
@@ -297,28 +273,23 @@ final class BelongsToPersistencePlannerTest extends TestCase
 	private function planSet(BelongsToRelation $relation, RecordState $owner, RecordState $target): CommandBuffer
 	{
 		$reference = $this->changedReference($relation, $owner, $target);
-		$targetObject = $reference->getTarget();
-		self::assertNotNull($targetObject);
 
-		return $this->plan($relation, $reference, $this->records($owner, $target), $this->representations(
-			$this->tracked($targetObject, $target),
-		));
+		return $this->plan($relation, $reference, $this->records($owner, $target));
 	}
 
 	private function planClear(BelongsToRelation $relation, RecordState $owner): void
 	{
-		$baseline = new stdClass();
+		$baseline = RecordState::new($owner->getCollection());
 		$reference = new ToOneRelationState($owner, $relation->getName(), new RepresentationSchema($owner->getCollection()), $baseline);
 		$reference->clear();
 
-		$this->plan($relation, $reference, $this->records($owner), new RepresentationStateStore());
+		$this->plan($relation, $reference, $this->records($owner));
 	}
 
 	private function changedReference(BelongsToRelation $relation, RecordState $owner, RecordState $target): ToOneRelationState
 	{
-		$targetObject = new stdClass();
 		$reference = new ToOneRelationState($owner, $relation->getName(), $this->schemaFor($target));
-		$reference->set($targetObject);
+		$reference->set($target);
 
 		return $reference;
 	}
@@ -327,24 +298,15 @@ final class BelongsToPersistencePlannerTest extends TestCase
 		BelongsToRelation $relation,
 		ToOneRelationState $reference,
 		RecordStateStore $records,
-		RepresentationStateStore $representations,
 	): CommandBuffer {
 		$commands = new CommandBuffer();
 		(new BelongsToPersistencePlanner())->plan(
-			new PersistenceContext($this->context($representations, $records), $commands),
+			new PersistenceContext($this->context(records: $records), $commands),
 			$relation,
 			$reference,
 		);
 
 		return $commands;
-	}
-
-	private function tracked(object $representation, RecordState $record): RepresentationState
-	{
-		return RepresentationStateObjectRegistry::remember(
-			$representation,
-			RepresentationState::fromRecords($this->schemaFor($record), ['' => $record])
-		);
 	}
 
 	private function schemaFor(RecordState $record): RepresentationSchema

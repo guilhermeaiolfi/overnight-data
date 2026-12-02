@@ -15,9 +15,9 @@ use ON\Data\ORM\Persistence\FlushExecutor;
 use ON\Data\ORM\Persistence\FlushResult;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Record\RecordStateStore;
-use ON\Data\ORM\Relation\RelationMemberIdentity;
+use ON\Data\ORM\Relation\Persistence\RelationPersistencePlanner;
+use ON\Data\ORM\Relation\RelationEditor;
 use ON\Data\ORM\Relation\RelationStateStore;
-use ON\Data\ORM\Relation\ToManyRelationState;
 use ON\Data\ORM\Representation\State\Query\QueryResultHydrator;
 use ON\Data\ORM\Representation\State\RepresentationIdentifier;
 use ON\Data\ORM\Representation\State\RepresentationState;
@@ -34,7 +34,6 @@ use ON\Data\ORM\Representation\Sync\SyncResult;
 use ON\Data\Query\Result\WritablePreparation;
 use ON\Data\Query\Result\WritableResultHandler;
 use ON\Data\Query\SelectQuery;
-use ON\Data\Schema\RepresentationRelationSchema;
 use ON\Data\Schema\RepresentationSchema;
 
 final class Session implements WritableResultHandler
@@ -158,60 +157,68 @@ final class Session implements WritableResultHandler
 		return $state->getSchema();
 	}
 
-	/**
-	 * Unlink $target from $owner's relation. Does not delete the target row.
-	 *
-	 * @param object|array<string, mixed>|string|int $target
-	 */
-	public function detach(object|array|string|int $target, object $owner, string $relation): void
+	public function relation(object $owner, string $relation): RelationEditor
 	{
-		$ownerState = $this->getRepresentations()->get($owner);
-		if (! $ownerState instanceof RepresentationState) {
-			throw new SyncException('Cannot detach because the owner representation is not tracked. Call sync() on the owner first.');
+		$ownerState = null;
+		if ($owner instanceof RecordState) {
+			if ($this->getRecords()->getByStateHash($owner->getStateHash()) !== $owner) {
+				throw new StateException('Cannot edit relation because the owner RecordState is not managed by the session.');
+			}
+			$ownerRecord = $owner;
+		} else {
+			if ($this->context->getIntents()->has($owner)) {
+				$this->applyIntent($owner, null);
+			}
+
+			$ownerState = $this->getRepresentations()->get($owner);
+			if (! $ownerState instanceof RepresentationState) {
+				throw new SyncException('Cannot edit relation because the owner representation is not tracked.');
+			}
+
+			$ownerRecord = $ownerState->getOwnerRecord($relation);
 		}
 
-		$ownerRecord = $ownerState->getOwnerRecord($relation);
-		$relationSchema = $this->relationSchemaForDetach($ownerState, $ownerRecord, $relation);
-		$relatedCollection = $relationSchema->getRelatedSchema()->getCollection();
-		$targetObject = $this->resolveDetachTarget($target, $relatedCollection, $relationSchema->getRelatedSchema());
+		if ($ownerRecord->isRemoved()) {
+			throw new StateException(sprintf(
+				"Cannot edit relation '%s' because owner record in collection '%s' is marked for removal.",
+				$relation,
+				$ownerRecord->getCollection()->getName(),
+			));
+		}
 
-		$relations = $this->getRelations();
-		$cardinality = $relationSchema->getCardinality();
-		$state = $relations->getOrCreate(
+		$ownerCollection = $ownerRecord->getCollection();
+		if (! $ownerCollection->hasRelation($relation)) {
+			throw new StateException(sprintf(
+				"Collection '%s' has no relation '%s'.",
+				$ownerCollection->getName(),
+				$relation,
+			));
+		}
+
+		$definition = $ownerCollection->getRelation($relation);
+		$planner = RelationPersistencePlanner::resolvePlanner($definition);
+		$relatedSchema = $ownerState !== null && $ownerState->getSchema()->hasRelation($relation)
+			? $ownerState->getSchema()->getRelation($relation)->getRelatedSchema()
+			: RepresentationSchema::forPrimaryKey($definition->getCollection());
+
+		return new RelationEditor(
+			$this->context,
 			$ownerRecord,
-			$relation,
-			$cardinality,
-			$relationSchema->getRelatedSchema(),
+			$definition,
+			$planner,
+			$relatedSchema,
+			function (object $target): void {
+				$this->applyIntent($target, null);
+			},
 		);
-
-		$targetRecord = $this->recordForDetachTarget($targetObject);
-		if ($state instanceof ToManyRelationState) {
-			$state->remove($targetRecord ?? $targetObject);
-
-			return;
-		}
-
-		$current = $state->getTarget();
-		if ($current === $targetObject || ($targetRecord !== null && RelationMemberIdentity::same($current, $targetRecord))) {
-			$state->clear();
-		}
 	}
 
-	private function recordForDetachTarget(object $targetObject): ?RecordState
-	{
-		$tracked = $this->getRepresentations()->get($targetObject);
-		if (! $tracked instanceof RepresentationState) {
-			return null;
-		}
-
-		$record = $tracked->getSingleRecord();
-
-		return $record instanceof RecordState ? $record : null;
-	}
-
+	/**
+	 * @param Key|array<array-key, mixed>|int|string $key
+	 */
 	public function identify(
 		CollectionInterface $collection,
-		Key|array $key,
+		Key|array|int|string $key,
 		?object $representation = null,
 		?RepresentationSchema $schema = null,
 	): object {
@@ -322,6 +329,10 @@ final class Session implements WritableResultHandler
 	private function applyIntent(object $representation, ?RepresentationSchema $schema): void
 	{
 		$intent = $this->context->getIntents()->get($representation);
+		if ($intent === null && $schema === null && $this->getRepresentations()->has($representation)) {
+			return;
+		}
+
 		$resolvedSchema = $schema
 			?? $intent?->getSchema()
 			?? ($this->getRepresentations()->has($representation)
@@ -353,73 +364,5 @@ final class Session implements WritableResultHandler
 		if ($intent !== null) {
 			$this->context->getIntents()->remove($representation);
 		}
-	}
-
-	/**
-	 * @param object|array<string, mixed>|string|int $target
-	 */
-	private function resolveDetachTarget(
-		object|array|string|int $target,
-		CollectionInterface $collection,
-		RepresentationSchema $relatedSchema,
-	): object {
-		if ($target instanceof Key) {
-			return $this->identify($collection, $target, schema: $relatedSchema);
-		}
-
-		if (is_object($target)) {
-			if (! $this->getRepresentations()->has($target)) {
-				$pk = $collection->getPrimaryKey();
-				if (count($pk) === 1 && isset($target->{$pk[0]})) {
-					return $this->identify($collection, [$pk[0] => $target->{$pk[0]}], $target, $relatedSchema);
-				}
-
-				throw new SyncException('Cannot detach an untracked target object. Pass a key or identify() it first.');
-			}
-
-			return $target;
-		}
-
-		if (is_array($target)) {
-			return $this->identify($collection, $target, schema: $relatedSchema);
-		}
-
-		$pk = $collection->getPrimaryKey();
-		if (count($pk) !== 1) {
-			throw new StateException(sprintf(
-				"Scalar detach target requires a single-field primary key on collection '%s'.",
-				$collection->getName(),
-			));
-		}
-
-		return $this->identify($collection, [$pk[0] => $target], schema: $relatedSchema);
-	}
-
-	private function relationSchemaForDetach(
-		RepresentationState $ownerState,
-		RecordState $ownerRecord,
-		string $relation,
-	): RepresentationRelationSchema {
-		if ($ownerState->getSchema()->hasRelation($relation)) {
-			return $ownerState->getSchema()->getRelation($relation);
-		}
-
-		if (! $ownerRecord->getCollection()->hasRelation($relation)) {
-			throw new StateException(sprintf(
-				"Collection '%s' has no relation '%s'.",
-				$ownerRecord->getCollection()->getName(),
-				$relation,
-			));
-		}
-
-		$definition = $ownerRecord->getCollection()->getRelation($relation);
-		$related = RepresentationSchema::forPrimaryKey($definition->getCollection());
-
-		return new RepresentationRelationSchema(
-			$relation,
-			$ownerRecord->getCollection(),
-			$relation,
-			$related,
-		);
 	}
 }
