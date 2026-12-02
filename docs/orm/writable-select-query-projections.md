@@ -10,7 +10,7 @@ See also:
 - [`../query/bound-execution.md`](../query/bound-execution.md) — bound execution, result modes, and the data runtime
 - [`representation-schema.md`](./representation-schema.md) — recursive `RepresentationSchema` model and flat projection adoption
 - [`persistence.md`](./persistence.md) — scalar sync, relation sync, command planning, and flush orchestration
-- [`session-save-api.md`](./session-save-api.md) — `update` / `create` / `detach` / `sync` / `flush` for non-query objects and flat overlays
+- [`session-save-api.md`](./session-save-api.md) — `update` / `create` / `relation` / `remove` / `sync` / `flush` for non-query objects, explicit relation edits, and flat overlays
 
 ## Core concept
 
@@ -123,9 +123,9 @@ Intended meaning: `authorName` writes to `authors.name` for the author row ident
 
 ## Existing relation item from query
 
-An existing related object can come from another writable query, then be added to a tracked relation.
+An existing related object can come from another writable query, then be attached to a tracked relation explicitly through `$session->relation()`:
 
-Assume `$user` was already loaded from a writable query with a `posts` relation schema:
+Assume `$user` was already loaded from a writable query:
 
 ```php
 $p = $runtime->query($posts);
@@ -137,24 +137,15 @@ $post = $p
     ->writable($session)
     ->fetchOne();
 
-$user->posts[] = $post;
-
-$session->sync($user);
+$session->relation($user, 'posts')->attach($post);
 $session->flush();
 ```
 
-Explanation:
-
-```text
-$post is already tracked as an existing record because it came from a writable query.
-$user->posts[] creates relation intent when $user is synced.
-```
-
-The post's scalar field provenance comes from its own query projection. Adding it to `$user->posts` creates relation intent on the already-tracked user. `sync($user)` admits the changed graph; `flush()` can then update post scalars if they changed and persist the relation link as needed.
+Modifying an existing DTO's array property (for example appending or omitting existing items in `$user->posts`) does not implicitly link or unlink already-existing rows on `sync()`/`flush()`; `$session->relation($user, 'posts')` is the explicit relation membership API (`attach`, `detach`, `replace`, `set`, `clear`). Re-fetching `$user` with a full relation load upgrades `ToManyRelationState` (or `ToOneRelationState`) baselines while preserving pending `$session->relation()` edits.
 
 ## New relation item added to queried object
 
-A queried/tracked user can receive a new child object through its relation schema:
+A queried/tracked user can receive a brand-new child object through its relation schema when `update($user)` / `sync($user)` runs:
 
 ```php
 $u = $runtime->query($users);
@@ -183,19 +174,17 @@ Explanation:
 The user is tracked.
 The posts relation schema gives the context for the new object.
 The new object is discovered by sync().
-After b45374f, discovered untracked related objects default to NEW even with an application-assigned primary key.
+Untracked related objects default to NEW even with an application-assigned primary key.
 ```
 
-Primary-key presence is data, not lifecycle intent. A newly attached plain object discovered through an explicit relation schema is adopted as `NEW`, even when it already contains a readable primary-key value. Duplicate application-assigned keys are planned as inserts and should fail at the database constraint level rather than being silently converted to updates.
+Primary-key presence is data, not lifecycle intent. A newly attached plain object discovered through an explicit relation schema is adopted as `NEW`, even when it already contains a readable primary-key value. Duplicate application-assigned keys are planned as inserts and should fail at the database constraint level rather than being silently converted to updates. Omitting an existing post from `$user->posts` does not detach or delete it; use `$session->relation($user, 'posts')->detach(...)` or `->replace([...])` explicitly.
 
 ## Existing key-only relation item
 
 Use `identify()` when the developer only wants to refer to an existing row by key:
 
 ```php
-$user->posts[] = $session->identify($posts, ['id' => 'post-1']);
-
-$session->sync($user);
+$session->relation($user, 'posts')->attach($session->identify($posts, 'post-1'));
 $session->flush();
 ```
 
@@ -206,13 +195,13 @@ Use identify() when the developer only wants to refer to an existing row by key.
 This does not require querying the row and does not imply scalar updates.
 ```
 
-`Session::identify($collection, $key)` attaches a representation to an existing row known by key without querying. Without a representation it creates a key-only `stdClass` using same-name primary-key paths. The resulting record is clean, not new or dirty, and can be reused for relation linking, deletion, or unlinking.
+`Session::identify($collection, $key)` attaches a representation to an existing row known by key without querying (accepting a scalar shorthand when the PK has one column, as well as `Key` or field arrays). Without a representation it creates a key-only `stdClass` using same-name primary-key paths. The resulting record is clean, not new or dirty, and can be reused for explicit relation linking, deletion, or unlinking.
 
 Use `Session::update($object)` when you already have a real object shape and want graph sync to PATCH an existing row. Use `identify()` when only the key matters and no field writes should happen.
 
 ## M2M example
 
-The same provenance model applies when `user.posts` is a many-to-many relation. Scalar field provenance comes from the post projection; relation intent comes from adding the post object to `user.posts`.
+The same provenance model applies when `user.posts` is a many-to-many relation. Scalar field provenance comes from the post projection; explicit relation edits (or newly created nested children on `create` / `update` / `sync`) drive through-row writes.
 
 ### New M2M item discovered through a queried user
 
@@ -248,9 +237,7 @@ $post = $p
     ->writable($session)
     ->fetchOne();
 
-$user->posts[] = $post;
-
-$session->sync($user);
+$session->relation($user, 'posts')->attach($post);
 $session->flush();
 ```
 
@@ -258,8 +245,8 @@ For M2M:
 
 ```text
 Scalar field provenance comes from the post projection.
-Relation intent comes from adding the post object to user.posts.
-Flush can then insert/update the post record and insert the through row as needed.
+Relation intent comes from $session->relation($user, 'posts')->attach($post) (or detach / replace / clear).
+Flush inserts/updates any dirty post record and inserts/deletes the through row as needed.
 ```
 
 ## Boundary: queried projection versus new flat scalar
@@ -297,7 +284,7 @@ New entity-shaped related object added to a tracked relation:
   relation schema gives context; object defaults to NEW.
 
 Existing object came from writable SelectQuery:
-  already tracked; adding it to a relation creates relation intent.
+  already tracked; link or unlink it explicitly via $session->relation($user, 'posts')->attach($post) / detach($post) / replace([...]).
 
 Existing key-only row:
   use identify(collection, key).

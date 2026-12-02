@@ -139,7 +139,7 @@ final class WritableQueryExportPersistenceTest extends TestCase
 		self::assertSame(1, $command->getValues()['user_id']);
 	}
 
-	public function testWritableFullRelationLoadMarksCollectionFullyLoadedAndTracksRemoval(): void
+	public function testWritableFullRelationLoadRejectsImplicitRemovalButSupportsExplicitReplace(): void
 	{
 		$registry = $this->makeRegistry();
 		$users = $registry->getCollection('users');
@@ -153,6 +153,7 @@ final class WritableQueryExportPersistenceTest extends TestCase
 		self::assertCount(2, $user->posts);
 
 		$owner = $session->getRepresentations()->get($user)?->requireRootRecord();
+		self::assertNotNull($owner);
 		$relation = $session->getRelations()->get($owner, 'posts');
 		self::assertInstanceOf(ToManyRelationState::class, $relation);
 		self::assertTrue($relation->isFullyLoaded());
@@ -162,10 +163,13 @@ final class WritableQueryExportPersistenceTest extends TestCase
 		$user->posts = [$kept];
 		$session->sync($user);
 
+		self::assertSame([], $relation->getRemoved());
+
+		$session->relation($user, 'posts')->replace([$kept]);
 		self::assertCount(1, $relation->getRemoved());
 	}
 
-	public function testWritablePartialRelationLoadDoesNotRemoveAbsentMembers(): void
+	public function testWritablePartialRelationLoadDoesNotRemoveAbsentMembersAndBlocksReplace(): void
 	{
 		$registry = $this->makeRegistry();
 		$users = $registry->getCollection('users');
@@ -181,6 +185,7 @@ final class WritableQueryExportPersistenceTest extends TestCase
 		self::assertNotEmpty($user->posts);
 
 		$owner = $session->getRepresentations()->get($user)?->requireRootRecord();
+		self::assertNotNull($owner);
 		$relation = $session->getRelations()->get($owner, 'posts');
 		self::assertInstanceOf(ToManyRelationState::class, $relation);
 		self::assertTrue($relation->isPartiallyLoaded());

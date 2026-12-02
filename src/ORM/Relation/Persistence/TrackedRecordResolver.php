@@ -14,49 +14,33 @@ final class TrackedRecordResolver
 	public function resolve(
 		PersistenceContext $context,
 		RelationInterface $relation,
-		object $item,
+		RecordState $item,
 		string $role,
+		bool $checkCollection = true,
 	): RecordState {
-		if ($item instanceof RecordState) {
-			$this->assertRecordInStore($context, $relation, $item, $role);
-
-			return $item;
-		}
-
-		$tracked = $context->getRepresentations()->get($item);
-		if ($tracked === null) {
-			throw new RelationPersistenceException(sprintf(
-				"Relation '%s' %s item is not tracked.",
-				$relation->getName(),
-				$role,
-			));
-		}
-
-		$record = $tracked->getSingleRecord();
-		if (! $record instanceof RecordState) {
-			throw new RelationPersistenceException(sprintf(
-				"Relation '%s' tracked %s item cannot be resolved to a record state.",
-				$relation->getName(),
-				$role,
-			));
-		}
-
-		return $record;
-	}
-
-	private function assertRecordInStore(
-		PersistenceContext $context,
-		RelationInterface $relation,
-		RecordState $record,
-		string $role,
-	): void {
-		$stored = $context->getRecords()->getByStateHash($record->getStateHash());
-		if ($stored !== $record) {
+		$stored = $context->getRecords()->getByStateHash($item->getStateHash());
+		if ($stored !== $item) {
 			throw new RelationPersistenceException(sprintf(
 				"Relation '%s' %s RecordState is not managed by the session.",
 				$relation->getName(),
 				$role,
 			));
 		}
+
+		if ($checkCollection) {
+			$expectedCollection = $relation->getCollection()->getName();
+			$actualCollection = $item->getCollection()->getName();
+			if ($actualCollection !== $expectedCollection) {
+				throw new RelationPersistenceException(sprintf(
+					"Relation '%s' %s expects records from collection '%s', got '%s'.",
+					$relation->getName(),
+					$role,
+					$expectedCollection,
+					$actualCollection,
+				));
+			}
+		}
+
+		return $item;
 	}
 }

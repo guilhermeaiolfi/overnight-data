@@ -12,14 +12,22 @@ abstract class RowCommand implements CommandInterface
 {
 	private readonly ExpectedAffectedRows $expectedAffectedRows;
 
-	/** @param array<string, array<string, mixed>> $slots */
+	/** @var list<RowPreconditionInterface> */
+	private readonly array $preconditions;
+
+	/**
+	 * @param array<string, array<string, mixed>> $slots
+	 * @param list<RowPreconditionInterface> $preconditions
+	 */
 	protected function __construct(
 		private readonly CollectionInterface $collection,
 		public readonly string $operation,
 		protected array $slots,
 		?ExpectedAffectedRows $expectedAffectedRows,
+		array $preconditions = [],
 	) {
 		$this->expectedAffectedRows = $expectedAffectedRows ?? ExpectedAffectedRows::exactly(1);
+		$this->preconditions = array_values($preconditions);
 	}
 
 	public function getCollection(): CollectionInterface
@@ -30,6 +38,14 @@ abstract class RowCommand implements CommandInterface
 	public function getExpectedAffectedRows(): ExpectedAffectedRows
 	{
 		return $this->expectedAffectedRows;
+	}
+
+	/**
+	 * @return list<RowPreconditionInterface>
+	 */
+	public function getPreconditions(): array
+	{
+		return $this->preconditions;
 	}
 
 	/** @return array<string, array<string, mixed>> */

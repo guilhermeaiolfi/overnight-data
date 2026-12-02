@@ -8,7 +8,6 @@ use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Relation\ToOneRelationState;
 use PHPUnit\Framework\TestCase;
-use stdClass;
 use Tests\ON\Data\ORM\Support\OrmFixture;
 
 final class ToOneRelationStateTest extends TestCase
@@ -19,7 +18,7 @@ final class ToOneRelationStateTest extends TestCase
 	{
 		$owner = RecordState::new($this->users());
 		$schema = $this->postSchema();
-		$target = new stdClass();
+		$target = $this->postRecord();
 
 		$reference = new ToOneRelationState($owner, 'author', $schema, $target);
 
@@ -39,7 +38,7 @@ final class ToOneRelationStateTest extends TestCase
 
 	public function testSetChangesCurrentTarget(): void
 	{
-		$target = new stdClass();
+		$target = $this->postRecord();
 		$reference = $this->reference();
 
 		$reference->set($target);
@@ -49,7 +48,7 @@ final class ToOneRelationStateTest extends TestCase
 
 	public function testClearSetsCurrentTargetToNull(): void
 	{
-		$reference = $this->reference(new stdClass());
+		$reference = $this->reference($this->postRecord());
 
 		$reference->clear();
 
@@ -62,7 +61,7 @@ final class ToOneRelationStateTest extends TestCase
 
 		self::assertFalse($reference->hasTarget());
 
-		$reference->set(new stdClass());
+		$reference->set($this->postRecord());
 
 		self::assertTrue($reference->hasTarget());
 	}
@@ -72,43 +71,43 @@ final class ToOneRelationStateTest extends TestCase
 		self::assertFalse($this->reference()->hasChanges());
 	}
 
-	public function testHasChangesIsFalseForSameObject(): void
+	public function testHasChangesIsFalseForSameRecord(): void
 	{
-		$target = new stdClass();
+		$target = $this->postRecord();
 
 		self::assertFalse($this->reference($target)->hasChanges());
 	}
 
-	public function testHasChangesIsTrueForNullToObject(): void
+	public function testHasChangesIsTrueForNullToRecord(): void
 	{
 		$reference = $this->reference();
 
-		$reference->set(new stdClass());
+		$reference->set($this->postRecord());
 
 		self::assertTrue($reference->hasChanges());
 	}
 
-	public function testHasChangesIsTrueForObjectToNull(): void
+	public function testHasChangesIsTrueForRecordToNull(): void
 	{
-		$reference = $this->reference(new stdClass());
+		$reference = $this->reference($this->postRecord());
 
 		$reference->clear();
 
 		self::assertTrue($reference->hasChanges());
 	}
 
-	public function testHasChangesIsTrueForObjectToDifferentObject(): void
+	public function testHasChangesIsTrueForRecordToDifferentRecord(): void
 	{
-		$reference = $this->reference(new stdClass());
+		$reference = $this->reference($this->postRecord());
 
-		$reference->set(new stdClass());
+		$reference->set($this->postRecord());
 
 		self::assertTrue($reference->hasChanges());
 	}
 
 	public function testClearChangesRefreshesBaselineToCurrent(): void
 	{
-		$target = new stdClass();
+		$target = $this->postRecord();
 		$reference = $this->reference();
 		$reference->set($target);
 
@@ -118,6 +117,67 @@ final class ToOneRelationStateTest extends TestCase
 		self::assertFalse($reference->hasChanges());
 	}
 
+	public function testCleanOwnerStartsUnloadedWhenTargetIsOmittedAndKnownMarksBaselineKnown(): void
+	{
+		$users = $this->users();
+		$owner = RecordState::clean($users->getKey(1), ['id' => 1, 'name' => 'Ada']);
+		$unloaded = new ToOneRelationState($owner, 'author', $this->postSchema());
+		$knownEmpty = ToOneRelationState::known($owner, 'author', $this->postSchema());
+
+		self::assertTrue($unloaded->isUnloaded());
+		self::assertFalse($unloaded->isBaselineKnown());
+		self::assertFalse($knownEmpty->isUnloaded());
+		self::assertTrue($knownEmpty->isBaselineKnown());
+
+		$unloaded->clear();
+		self::assertTrue($unloaded->hasChanges());
+		$unloaded->clearChanges();
+		self::assertTrue($unloaded->isBaselineKnown());
+		self::assertFalse($unloaded->hasChanges());
+	}
+
+	public function testMergeLoadedBaselineUpgradesUnloadedStateAndPreservesPendingEdit(): void
+	{
+		$users = $this->users();
+		$posts = $this->posts();
+		$owner = RecordState::clean($users->getKey(1), ['id' => 1, 'name' => 'Ada']);
+		$baseline = RecordState::clean($posts->getKey(10), ['id' => 10, 'title' => 'Loaded']);
+		$pending = RecordState::clean($posts->getKey(11), ['id' => 11, 'title' => 'Pending']);
+
+		$state = new ToOneRelationState($owner, 'author', $this->postSchema());
+		$state->mergeLoadedBaseline(null, false);
+		self::assertTrue($state->isUnloaded());
+
+		$state->mergeLoadedBaseline($baseline, true);
+		self::assertTrue($state->isBaselineKnown());
+		self::assertSame($baseline, $state->getBaselineTarget());
+		self::assertSame($baseline, $state->getTarget());
+		self::assertFalse($state->hasChanges());
+
+		$state->set($pending);
+		$state->mergeLoadedBaseline($this->postRecord(), true);
+		self::assertSame($baseline, $state->getBaselineTarget());
+		self::assertSame($pending, $state->getTarget());
+		self::assertTrue($state->hasChanges());
+	}
+
+	public function testSnapshotRestoresExactBaselineTargetKnowledgeAndAssignedFlag(): void
+	{
+		$users = $this->users();
+		$owner = RecordState::clean($users->getKey(1), ['id' => 1, 'name' => 'Ada']);
+		$state = new ToOneRelationState($owner, 'author', $this->postSchema());
+		$snapshot = $state->createSnapshot();
+
+		$state->mergeLoadedBaseline($this->postRecord(), true);
+		$state->set($this->postRecord());
+		$state->restoreSnapshot($snapshot);
+
+		self::assertTrue($state->isUnloaded());
+		self::assertNull($state->getBaselineTarget());
+		self::assertNull($state->getTarget());
+		self::assertFalse($state->hasChanges());
+	}
+
 	public function testGetRelatedSchemaReturnsExactSchemaInstance(): void
 	{
 		$schema = $this->postSchema();
@@ -125,8 +185,13 @@ final class ToOneRelationStateTest extends TestCase
 		self::assertSame($schema, (new ToOneRelationState(RecordState::new($this->users()), 'author', $schema))->getRelatedSchema());
 	}
 
-	private function reference(?object $target = null): ToOneRelationState
+	private function reference(?RecordState $target = null): ToOneRelationState
 	{
 		return new ToOneRelationState(RecordState::new($this->users()), 'author', $this->postSchema(), $target);
+	}
+
+	private function postRecord(): RecordState
+	{
+		return RecordState::new($this->posts());
 	}
 }

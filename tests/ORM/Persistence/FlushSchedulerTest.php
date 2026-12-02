@@ -15,6 +15,7 @@ use ON\Data\ORM\Persistence\CommandInterface;
 use ON\Data\ORM\Persistence\CommandResult;
 use ON\Data\ORM\Persistence\DeleteCommand;
 use ON\Data\ORM\Persistence\ExpectedAffectedRows;
+use ON\Data\ORM\Persistence\FieldMatchPrecondition;
 use ON\Data\ORM\Persistence\FlushScheduler;
 use ON\Data\ORM\Persistence\InsertCommand;
 use ON\Data\ORM\Persistence\UpdateCommand;
@@ -531,6 +532,72 @@ final class FlushSchedulerTest extends TestCase
 		self::assertTrue($record->isClean());
 		self::assertTrue($record->hasKey());
 		self::assertSame($record, $states->getByKey($users->getKey(10)));
+	}
+
+	public function testRecordDependenciesExecuteBeforeDependentEvenWhenListedLaterInStore(): void
+	{
+		$users = $this->users();
+		$second = RecordState::clean($users->getKey(2), ['id' => 2, 'name' => 'Second']);
+		$second->setValue('name', 'Second Updated');
+		$first = RecordState::clean($users->getKey(1), ['id' => 1, 'name' => 'First']);
+		$first->setValue('name', 'First Updated');
+		$executor = new RecordingCommandExecutor();
+
+		(new FlushScheduler($executor))->run(
+			$this->states($second, $first),
+			recordDependencies: [$second->getStateHash() => [$first->getStateHash() => true]],
+		);
+
+		self::assertCount(2, $executor->getCommands());
+		self::assertSame(['id' => 1], $executor->getCommands()[0]->getIdentity());
+		self::assertSame(['id' => 2], $executor->getCommands()[1]->getIdentity());
+	}
+
+	public function testCyclicRecordDependenciesThrowInvalidCommandException(): void
+	{
+		$users = $this->users();
+		$first = RecordState::clean($users->getKey(1), ['id' => 1, 'name' => 'A']);
+		$first->setValue('name', 'A2');
+		$second = RecordState::clean($users->getKey(2), ['id' => 2, 'name' => 'B']);
+		$second->setValue('name', 'B2');
+
+		$this->expectException(InvalidCommandException::class);
+		$this->expectExceptionMessage('cyclic ordering dependency');
+
+		(new FlushScheduler(new RecordingCommandExecutor()))->run(
+			$this->states($first, $second),
+			recordDependencies: [
+				$first->getStateHash() => [$second->getStateHash() => true],
+				$second->getStateHash() => [$first->getStateHash() => true],
+			],
+		);
+	}
+
+	public function testRecordPreconditionsAreAttachedToPlannedUpdateAndDeleteCommands(): void
+	{
+		$users = $this->users();
+		$updated = RecordState::clean($users->getKey(1), ['id' => 1, 'name' => 'A']);
+		$updated->setValue('name', 'A2');
+		$deleted = RecordState::clean($users->getKey(2), ['id' => 2, 'name' => 'B']);
+		$deleted->markRemoved();
+		$updatePrecondition = new FieldMatchPrecondition(['name' => 'A']);
+		$deletePrecondition = new FieldMatchPrecondition(['name' => 'B']);
+		$executor = new RecordingCommandExecutor();
+
+		(new FlushScheduler($executor))->run(
+			$this->states($updated, $deleted),
+			recordPreconditions: [
+				$updated->getStateHash() => [$updatePrecondition],
+				$deleted->getStateHash() => [$deletePrecondition],
+			],
+		);
+
+		$commands = $executor->getCommands();
+		self::assertCount(2, $commands);
+		self::assertInstanceOf(UpdateCommand::class, $commands[0]);
+		self::assertSame([$updatePrecondition], $commands[0]->getPreconditions());
+		self::assertInstanceOf(DeleteCommand::class, $commands[1]);
+		self::assertSame([$deletePrecondition], $commands[1]->getPreconditions());
 	}
 
 	/**

@@ -6,6 +6,7 @@ namespace ON\Data\ORM\Relation;
 
 use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Record\RecordState;
+use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RepresentationSchema;
 
 final class ToManyRelationState implements RelationStateInterface
@@ -18,21 +19,21 @@ final class ToManyRelationState implements RelationStateInterface
 	 * Known in-memory relation members. This may be only a partial view of the
 	 * database relation when the collection is unloaded or partially loaded.
 	 *
-	 * @var array<string, object>
+	 * @var array<string, RecordState>
 	 */
 	private array $knownItems = [];
-	/** @var array<string, object> */
+	/** @var array<string, RecordState> */
 	private array $baselineKnownItems = [];
-	/** @var array<string, object> */
+	/** @var array<string, RecordState> */
 	private array $added = [];
-	/** @var array<string, object> */
+	/** @var array<string, RecordState> */
 	private array $removed = [];
 	private string $loadState = self::LOAD_UNLOADED;
 	/** @var array<string, RecordState> Records inserted before their primary keys were assigned. */
 	private array $unkeyedRecords = [];
 
 	/**
-	 * @param list<object> $items
+	 * @param list<RecordState> $items
 	 */
 	public function __construct(
 		private readonly RecordState $owner,
@@ -45,10 +46,10 @@ final class ToManyRelationState implements RelationStateInterface
 		}
 
 		foreach ($items as $item) {
-			if (! is_object($item)) {
+			if (! $item instanceof RecordState) {
 				throw new StateException(sprintf(
-					"To-many relation '%s' can only contain objects.",
-					$relationName
+					"To-many relation '%s' can only contain RecordState instances.",
+					$relationName,
 				));
 			}
 
@@ -64,7 +65,7 @@ final class ToManyRelationState implements RelationStateInterface
 	}
 
 	/**
-	 * @param list<object> $items
+	 * @param list<RecordState> $items
 	 */
 	public static function full(
 		RecordState $owner,
@@ -79,7 +80,7 @@ final class ToManyRelationState implements RelationStateInterface
 	}
 
 	/**
-	 * @param list<object> $items
+	 * @param list<RecordState> $items
 	 */
 	public static function partial(
 		RecordState $owner,
@@ -137,7 +138,7 @@ final class ToManyRelationState implements RelationStateInterface
 		$this->loadState = self::LOAD_FULL;
 	}
 
-	public function add(object $item): void
+	public function add(RecordState $item): void
 	{
 		$id = $this->memberKey($item);
 
@@ -158,7 +159,7 @@ final class ToManyRelationState implements RelationStateInterface
 		}
 	}
 
-	public function remove(object $item): void
+	public function remove(RecordState $item): void
 	{
 		$id = $this->memberKey($item);
 		$isKnown = array_key_exists($id, $this->knownItems);
@@ -177,67 +178,60 @@ final class ToManyRelationState implements RelationStateInterface
 		$this->rememberUnkeyedRecord($item, $id);
 	}
 
-	public function contains(object $item): bool
+	public function contains(RecordState $item): bool
 	{
 		return array_key_exists($this->memberKey($item), $this->knownItems);
 	}
 
-	/** A generated key can become available while its record is already in this relation. */
-	private function memberKey(object $item): string
+	/**
+	 * Merge freshly loaded baseline membership while preserving pending edits.
+	 *
+	 * @param list<RecordState> $items
+	 */
+	public function mergeLoadedBaseline(array $items, RelationLoadKnowledge $knowledge): void
 	{
-		$key = RelationMemberIdentity::key($item);
-		if ($item instanceof RecordState && $item->hasKey()) {
-			foreach ($this->unkeyedRecords as $storedKey => $member) {
-				if (RelationMemberIdentity::same($member, $item)) {
-					return $storedKey;
+		if ($knowledge === RelationLoadKnowledge::Full) {
+			$baseline = [];
+			foreach ($items as $item) {
+				$id = $this->memberKey($item);
+				$baseline[$id] = $item;
+				$this->rememberUnkeyedRecord($item, $id);
+				unset($this->added[$id]);
+			}
+
+			$this->baselineKnownItems = $baseline;
+			$known = [];
+			foreach ($baseline as $id => $item) {
+				if (! array_key_exists($id, $this->removed)) {
+					$known[$id] = $item;
 				}
 			}
-		}
-
-		return $key;
-	}
-
-	private function rememberUnkeyedRecord(object $item, string $key): void
-	{
-		if ($item instanceof RecordState && ! $item->hasKey()) {
-			$this->unkeyedRecords[$key] = $item;
-		}
-	}
-
-	/**
-	 * Project a DTO item list into this relation state.
-	 *
-	 * Partial/unloaded: add only. Fully loaded: add missing and remove absent
-	 * representation-backed targets (record-backed pending adds are kept).
-	 *
-	 * @param list<object> $items
-	 */
-	public function syncFromItems(array $items): void
-	{
-		if (! $this->isFullyLoaded()) {
-			foreach ($items as $item) {
-				$this->add($item);
+			foreach ($this->added as $id => $item) {
+				$known[$id] = $item;
 			}
+			$this->knownItems = $known;
+			$this->markFullyLoaded();
 
 			return;
 		}
 
-		$currentIds = [];
 		foreach ($items as $item) {
-			$currentIds[$this->memberKey($item)] = true;
-			$this->add($item);
+			$id = $this->memberKey($item);
+			$this->baselineKnownItems[$id] = $item;
+			$this->rememberUnkeyedRecord($item, $id);
+			unset($this->added[$id]);
+			if (! array_key_exists($id, $this->removed)) {
+				$this->knownItems[$id] = $item;
+			}
 		}
 
-		foreach ($this->knownItems as $id => $known) {
-			// Record-backed pending adds are not represented in the DTO list.
-			if (! $known instanceof RecordState && ! isset($currentIds[$id])) {
-				$this->remove($known);
-			}
+		if ($knowledge === RelationLoadKnowledge::Partial || $items !== []) {
+			$this->markPartiallyLoaded();
 		}
 	}
 
 	/**
-	 * @return list<object>
+	 * @return list<RecordState>
 	 */
 	public function getItems(): array
 	{
@@ -245,7 +239,15 @@ final class ToManyRelationState implements RelationStateInterface
 	}
 
 	/**
-	 * @return list<object>
+	 * @return list<RecordState>
+	 */
+	public function getBaselineItems(): array
+	{
+		return array_values($this->baselineKnownItems);
+	}
+
+	/**
+	 * @return list<RecordState>
 	 */
 	public function getAdded(): array
 	{
@@ -253,7 +255,7 @@ final class ToManyRelationState implements RelationStateInterface
 	}
 
 	/**
-	 * @return list<object>
+	 * @return list<RecordState>
 	 */
 	public function getRemoved(): array
 	{
@@ -289,5 +291,73 @@ final class ToManyRelationState implements RelationStateInterface
 	public function isEmptyKnown(): bool
 	{
 		return $this->knownItems === [];
+	}
+
+	/**
+	 * @internal
+	 *
+	 * @return array{
+	 *     knownItems: array<string, RecordState>,
+	 *     baselineKnownItems: array<string, RecordState>,
+	 *     added: array<string, RecordState>,
+	 *     removed: array<string, RecordState>,
+	 *     loadState: string,
+	 *     unkeyedRecords: array<string, RecordState>,
+	 * }
+	 */
+	public function createSnapshot(): array
+	{
+		return [
+			'knownItems' => $this->knownItems,
+			'baselineKnownItems' => $this->baselineKnownItems,
+			'added' => $this->added,
+			'removed' => $this->removed,
+			'loadState' => $this->loadState,
+			'unkeyedRecords' => $this->unkeyedRecords,
+		];
+	}
+
+	/**
+	 * @internal
+	 *
+	 * @param array{
+	 *     knownItems: array<string, RecordState>,
+	 *     baselineKnownItems: array<string, RecordState>,
+	 *     added: array<string, RecordState>,
+	 *     removed: array<string, RecordState>,
+	 *     loadState: string,
+	 *     unkeyedRecords: array<string, RecordState>,
+	 * } $snapshot
+	 */
+	public function restoreSnapshot(array $snapshot): void
+	{
+		$this->knownItems = $snapshot['knownItems'];
+		$this->baselineKnownItems = $snapshot['baselineKnownItems'];
+		$this->added = $snapshot['added'];
+		$this->removed = $snapshot['removed'];
+		$this->loadState = $snapshot['loadState'];
+		$this->unkeyedRecords = $snapshot['unkeyedRecords'];
+	}
+
+	/** A generated key can become available while its record is already in this relation. */
+	private function memberKey(RecordState $item): string
+	{
+		$key = RelationMemberIdentity::key($item);
+		if ($item->hasKey()) {
+			foreach ($this->unkeyedRecords as $storedKey => $member) {
+				if (RelationMemberIdentity::same($member, $item)) {
+					return $storedKey;
+				}
+			}
+		}
+
+		return $key;
+	}
+
+	private function rememberUnkeyedRecord(RecordState $item, string $key): void
+	{
+		if (! $item->hasKey()) {
+			$this->unkeyedRecords[$key] = $item;
+		}
 	}
 }

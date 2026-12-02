@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace ON\Data\ORM\Representation\Sync;
 
+use ON\Data\Definition\Relation\RelationCardinality;
 use ON\Data\Key;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\ORM\Exception\StateException;
@@ -11,10 +12,13 @@ use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Record\RecordStateStore;
 use ON\Data\ORM\Relation\RelationStateStore;
 use ON\Data\ORM\Relation\ToManyRelationState;
+use ON\Data\ORM\Relation\ToOneRelationState;
 use ON\Data\ORM\Representation\State\RepresentationState;
 use ON\Data\ORM\SessionContext;
+use ON\Data\Schema\RepresentationRelationSchema;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Schema\RepresentationSource;
+use Throwable;
 
 /** Binds inbound objects and staged write intents before synchronization. */
 final class RepresentationAdoptionEngine
@@ -29,16 +33,23 @@ final class RepresentationAdoptionEngine
 		SessionContext $session,
 	): RepresentationState {
 		$context->getSchema()->assertWritable();
+		$snapshot = $session->createSnapshot();
 		$visited = [];
 
-		return $this->attachObject(
-			$representation,
-			$context,
-			$session,
-			$visited,
-			$session->getIntents()->get($representation),
-			new RepresentationReader($this->gateway),
-		);
+		try {
+			return $this->attachObject(
+				$representation,
+				$context,
+				$session,
+				$visited,
+				$session->getIntents()->get($representation),
+				new RepresentationReader($this->gateway),
+			);
+		} catch (Throwable $exception) {
+			$session->restoreSnapshot($snapshot);
+
+			throw $exception;
+		}
 	}
 
 	/** @param array<int, true> $visited */
@@ -77,24 +88,23 @@ final class RepresentationAdoptionEngine
 
 		$schema = $state->getSchema();
 		$this->assertRelationOwners($schema);
+		$ownerRecord = $schema->getRelations() === [] ? null : $state->requireRootRecord();
+		$ownerIsNew = $ownerRecord?->isNew() ?? false;
+
 		foreach ($schema->getRelations() as $relation) {
-			foreach ($reader->readRelatedObjects($relation, $this->relationError(...)) as $child) {
-				$childIntent = $session->getIntents()->get($child);
-				$childSchema = $childIntent?->getSchema() ?? $relation->getRelatedSchema();
-				$this->attachObject(
-					$child,
-					new RepresentationAdoptionContext(
-						schema: $childSchema,
-						policy: AdoptionPolicy::Create,
-						identities: $childIntent === null ? null : StaticSourceIdentities::fromIntent($childSchema, $childIntent),
-						intent: $childIntent,
-					),
-					$session,
-					$visited,
-					$childIntent,
-					$operation,
-				);
+			if ($ownerRecord === null) {
+				continue;
 			}
+
+			$this->adoptRelation(
+				$reader,
+				$relation,
+				$ownerRecord,
+				$ownerIsNew,
+				$session,
+				$visited,
+				$operation,
+			);
 		}
 
 		if ($intent !== null) {
@@ -102,6 +112,131 @@ final class RepresentationAdoptionEngine
 		}
 
 		return $state;
+	}
+
+	/**
+	 * @param array<int, true> $visited
+	 */
+	private function adoptRelation(
+		ObjectRepresentationReader $reader,
+		RepresentationRelationSchema $relation,
+		RecordState $ownerRecord,
+		bool $ownerIsNew,
+		SessionContext $session,
+		array &$visited,
+		RepresentationReader $operation,
+	): void {
+		$relationName = $relation->getRelationName();
+		$childSchema = $relation->getRelatedSchema();
+		$representations = $session->getRepresentations();
+		$relations = $session->getRelations();
+		$relationExistedBefore = $relations->has($ownerRecord, $relationName);
+
+		if ($relation->isMany()) {
+			$result = $reader->readItems($relation, $this->relationError(...));
+			if ($result->isMissing() && $relation->shouldSkipWhenMissing()) {
+				return;
+			}
+
+			$items = $result->getValue();
+			if ($ownerIsNew && ! $relationExistedBefore) {
+				$relations->add(ToManyRelationState::full($ownerRecord, $relationName, $childSchema));
+			}
+
+			foreach ($items as $child) {
+				$wasTrackedBefore = $representations->has($child);
+				$childIntent = $session->getIntents()->get($child);
+				$childState = $this->attachChild($child, $childSchema, $childIntent, $session, $visited, $operation);
+				$childRecord = $childState->requireRootRecord();
+
+				$shouldLink = ($ownerIsNew && (! $relationExistedBefore || ! $wasTrackedBefore || $childIntent?->isCreate() === true))
+					|| ($childRecord->isNew() && (! $wasTrackedBefore || $childIntent?->isCreate() === true));
+				if (! $shouldLink) {
+					continue;
+				}
+
+				$this->assertRelatedCollection($relation, $childRecord);
+				$relState = $relations->getOrCreate($ownerRecord, $relationName, RelationCardinality::MANY, $childSchema);
+				if ($relState instanceof ToManyRelationState) {
+					$relState->add($childRecord);
+				}
+			}
+
+			return;
+		}
+
+		$result = $reader->readTarget($relation, $this->relationError(...));
+		if ($result->isMissing() && $relation->shouldSkipWhenMissing()) {
+			return;
+		}
+
+		$target = $result->getValue();
+		if ($target === null) {
+			if ($ownerIsNew && ! $relationExistedBefore) {
+				$relations->add(ToOneRelationState::known($ownerRecord, $relationName, $childSchema, null));
+			}
+
+			return;
+		}
+
+		$wasTrackedBefore = $representations->has($target);
+		$childIntent = $session->getIntents()->get($target);
+		$childState = $this->attachChild($target, $childSchema, $childIntent, $session, $visited, $operation);
+		$targetRecord = $childState->requireRootRecord();
+
+		$shouldLink = ($ownerIsNew && (! $relationExistedBefore || ! $wasTrackedBefore || $childIntent?->isCreate() === true))
+			|| ($targetRecord->isNew() && (! $wasTrackedBefore || $childIntent?->isCreate() === true));
+		if (! $shouldLink) {
+			return;
+		}
+
+		$this->assertRelatedCollection($relation, $targetRecord);
+		$relState = $relations->getOrCreate($ownerRecord, $relationName, RelationCardinality::SINGLE, $childSchema);
+		if ($relState instanceof ToOneRelationState) {
+			$relState->set($targetRecord);
+		}
+	}
+
+	/**
+	 * @param array<int, true> $visited
+	 */
+	private function attachChild(
+		object $child,
+		RepresentationSchema $defaultSchema,
+		?RepresentationIntent $childIntent,
+		SessionContext $session,
+		array &$visited,
+		RepresentationReader $operation,
+	): RepresentationState {
+		$childSchema = $childIntent?->getSchema() ?? $defaultSchema;
+
+		return $this->attachObject(
+			$child,
+			new RepresentationAdoptionContext(
+				schema: $childSchema,
+				policy: AdoptionPolicy::Create,
+				identities: $childIntent === null ? null : StaticSourceIdentities::fromIntent($childSchema, $childIntent),
+				intent: $childIntent,
+			),
+			$session,
+			$visited,
+			$childIntent,
+			$operation,
+		);
+	}
+
+	private function assertRelatedCollection(RepresentationRelationSchema $relation, RecordState $target): void
+	{
+		$expected = $relation->getRelatedSchema()->getCollectionName();
+		$actual = $target->getCollection()->getName();
+		if ($actual !== $expected) {
+			throw new StateException(sprintf(
+				"Representation relation path '%s' expects records from collection '%s', got '%s'.",
+				$relation->getPath(),
+				$expected,
+				$actual,
+			));
+		}
 	}
 
 	private function bindSources(

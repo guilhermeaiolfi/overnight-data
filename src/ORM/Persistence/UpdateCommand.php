@@ -12,12 +12,14 @@ final class UpdateCommand extends RowCommand
 	/**
 	 * @param array<string, mixed> $identity
 	 * @param array<string, mixed> $changes
+	 * @param list<RowPreconditionInterface> $preconditions
 	 */
 	public function __construct(
 		CollectionInterface $collection,
 		array $identity,
 		array $changes,
 		?ExpectedAffectedRows $expectedAffectedRows = null,
+		array $preconditions = [],
 	) {
 		if ($identity === []) {
 			throw new InvalidCommandException('Update command identity cannot be empty.');
@@ -36,7 +38,7 @@ final class UpdateCommand extends RowCommand
 			));
 		}
 
-		parent::__construct($collection, 'Update', ['identity' => $identity, 'changes' => $changes], $expectedAffectedRows);
+		parent::__construct($collection, 'Update', ['identity' => $identity, 'changes' => $changes], $expectedAffectedRows, $preconditions);
 	}
 
 	/**

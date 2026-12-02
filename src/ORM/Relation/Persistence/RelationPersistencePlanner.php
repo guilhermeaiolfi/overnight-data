@@ -15,6 +15,36 @@ use ON\Data\ORM\SessionContext;
 
 final class RelationPersistencePlanner
 {
+	public static function resolvePlanner(RelationInterface $relation): RelationPersistencePlannerInterface
+	{
+		try {
+			$plannerClass = $relation->getPersistencePlanner();
+		} catch (InvalidArgumentException $exception) {
+			throw new RelationPersistenceException(sprintf(
+				"Relation '%s' has an invalid persistence planner.",
+				$relation->getName(),
+			), 0, $exception);
+		}
+
+		if ($plannerClass === null) {
+			throw new RelationPersistenceException(sprintf(
+				"Changed relation '%s' has no configured persistence planner.",
+				$relation->getName(),
+			));
+		}
+
+		$planner = new $plannerClass();
+		if (! $planner instanceof RelationPersistencePlannerInterface) {
+			throw new RelationPersistenceException(sprintf(
+				"Relation persistence planner '%s' must implement %s.",
+				$plannerClass,
+				RelationPersistencePlannerInterface::class,
+			));
+		}
+
+		return $planner;
+	}
+
 	public function plan(SessionContext $session): RelationPersistenceResult
 	{
 		$changed = $session->getRelations()->getChanged();
@@ -23,36 +53,15 @@ final class RelationPersistencePlanner
 
 		foreach ($changed as $change) {
 			$relation = $this->resolveRelation($change);
-
-			try {
-				$plannerClass = $relation->getPersistencePlanner();
-			} catch (InvalidArgumentException $exception) {
-				throw new RelationPersistenceException(sprintf(
-					"Relation '%s' has an invalid persistence planner.",
-					$change->getRelationName()
-				), 0, $exception);
-			}
-
-			if ($plannerClass === null) {
-				throw new RelationPersistenceException(sprintf(
-					"Changed relation '%s' has no configured persistence planner.",
-					$change->getRelationName()
-				));
-			}
-
-			$planner = new $plannerClass();
-			if (! $planner instanceof RelationPersistencePlannerInterface) {
-				throw new RelationPersistenceException(sprintf(
-					"Relation persistence planner '%s' must implement %s.",
-					$plannerClass,
-					RelationPersistencePlannerInterface::class
-				));
-			}
-
-			$planner->plan($context, $relation, $change);
+			self::resolvePlanner($relation)->plan($context, $relation, $change);
 		}
 
-		return new RelationPersistenceResult($changed, $commands->getAll());
+		return new RelationPersistenceResult(
+			$changed,
+			$commands->getAll(),
+			$context->getRecordDependencies(),
+			$context->getRecordPreconditions(),
+		);
 	}
 
 	private function resolveRelation(RelationStateInterface $change): RelationInterface
@@ -61,7 +70,7 @@ final class RelationPersistencePlanner
 		if (! $relations->has($change->getRelationName())) {
 			throw new RelationPersistenceException(sprintf(
 				"Changed relation '%s' has no relation definition.",
-				$change->getRelationName()
+				$change->getRelationName(),
 			));
 		}
 
@@ -70,7 +79,7 @@ final class RelationPersistencePlanner
 		} catch (RelationException $exception) {
 			throw new RelationPersistenceException(sprintf(
 				"Changed relation '%s' has no relation definition.",
-				$change->getRelationName()
+				$change->getRelationName(),
 			), 0, $exception);
 		}
 	}

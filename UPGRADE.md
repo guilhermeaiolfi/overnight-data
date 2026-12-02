@@ -4,6 +4,13 @@
 
 ## Definition and runtime changes after `b27b9e9`
 
+- **Explicit relation writes & removal of implicit existing-DTO relation diffing:** `RelationRepresentationSynchronizer` has been removed. Existing DTO relation arrays/properties are no longer diffed into relation additions or removals on `Session::sync()` or `Session::flush()`. `Session::create()` still adopts and links nested graphs, and `Session::update()` / `sync()` still patches scalars on tracked children and links newly created nested children (`create()` / untracked new objects). For all other relation links, unlinks, replacements, sets, and clears, use `$session->relation($owner, $relation)` (`RelationEditor`: `attach`, `detach`, `replace`, `set`, `clear`, `diff`).
+- **`Session::detach()` removed:** Replace `$session->detach($child, $owner, $relation)` with `$session->relation($owner, $relation)->detach($child)` (or `->clear()` for to-one relations).
+- **`ToManyRelationState` and `ToOneRelationState` narrowed to `RecordState`:** Relation states now track `RecordState` instances exclusively rather than arbitrary DTOs. `ToManyRelationState::syncFromItems()` has been removed.
+- **`HasOne` baseline requirement:** Mutating a `HasOne` relation (`set()` / `clear()`) on an existing owner now requires a known baseline (from a full/unfiltered query load or `ToOneRelationState::known()`).
+- **`RelationPersistencePlannerInterface` contract:** Custom relation planners must now implement `validateTarget(RelationInterface $relation, RecordState $target): void` and `validateState(RelationInterface $relation, RelationStateInterface $state): void` in addition to `plan()`.
+- **`Session::identify()` scalar PK shorthand:** `Session::identify()` now accepts scalar primary-key values (`int|string|float|bool`) directly alongside `Key` and key arrays when targeting a single-column primary key collection.
+
 - Looking up a restored collection initializes missing or non-array `fields` and `relations` slots to empty arrays. Later additions to these collections persist in registry exports.
 - A single-key `belongsTo(...)->innerKey(...)->outerKey(...)->end()` creates a missing local field using the referenced field's type and the relation's nullability. An explicitly declared field keeps its settings. If its type differs, correct the declaration using the field names and types in the exception.
 - The mapper's concrete error types can now also be caught as `MappingException`.

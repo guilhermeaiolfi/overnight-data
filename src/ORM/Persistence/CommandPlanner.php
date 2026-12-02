@@ -15,7 +15,10 @@ final class CommandPlanner
 	) {
 	}
 
-	public function plan(RecordState $record): ?CommandInterface
+	/**
+	 * @param list<RowPreconditionInterface> $preconditions
+	 */
+	public function plan(RecordState $record, array $preconditions = []): ?CommandInterface
 	{
 		$record->resolveValueRefs();
 
@@ -31,7 +34,7 @@ final class CommandPlanner
 		}
 
 		if ($record->isDirty()) {
-			return $this->planDirty($record);
+			return $this->planDirty($record, $preconditions);
 		}
 
 		if ($record->isRemoved()) {
@@ -40,7 +43,7 @@ final class CommandPlanner
 			if ($key !== null) {
 				$identity = $key->getValues();
 
-				return new DeleteCommand($record->getCollection(), $identity);
+				return new DeleteCommand($record->getCollection(), $identity, preconditions: $preconditions);
 			}
 
 			return null;
@@ -90,7 +93,10 @@ final class CommandPlanner
 		return $changes;
 	}
 
-	private function planDirty(RecordState $record): ?UpdateCommand
+	/**
+	 * @param list<RowPreconditionInterface> $preconditions
+	 */
+	private function planDirty(RecordState $record, array $preconditions): ?UpdateCommand
 	{
 		$this->fieldGenerators->apply($record, When::UPDATE);
 		$changes = $this->valuesForUpdate($record);
@@ -109,6 +115,6 @@ final class CommandPlanner
 
 		$identity = $key->getValues();
 
-		return new UpdateCommand($record->getCollection(), $identity, $changes);
+		return new UpdateCommand($record->getCollection(), $identity, $changes, preconditions: $preconditions);
 	}
 }

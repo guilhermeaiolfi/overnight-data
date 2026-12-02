@@ -6,6 +6,7 @@ namespace Tests\ON\Data\Support\Relation;
 
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Persistence\PersistenceContext;
+use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Relation\Persistence\RelationPersistencePlannerInterface;
 use ON\Data\ORM\Relation\RelationStateInterface;
 use ON\Data\ORM\Relation\ToManyRelationState;
@@ -46,6 +47,14 @@ final class RecordingRelationPersistencePlanner implements RelationPersistencePl
 		self::$mutateOwnerField = null;
 		self::$mutateOwnerValue = null;
 		self::$observedOwnerValues = [];
+	}
+
+	public function validateTarget(RelationInterface $relation, RecordState $target): void
+	{
+	}
+
+	public function validateState(RelationInterface $relation, RelationStateInterface $state): void
+	{
 	}
 
 	public function plan(PersistenceContext $context, RelationInterface $relation, RelationStateInterface $change): void

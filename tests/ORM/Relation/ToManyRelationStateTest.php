@@ -7,6 +7,7 @@ namespace Tests\ON\Data\ORM\Relation;
 use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Relation\ToManyRelationState;
+use ON\Data\Schema\RelationLoadKnowledge;
 use PHPUnit\Framework\TestCase;
 use stdClass;
 use Tests\ON\Data\ORM\Support\OrmFixture;
@@ -62,7 +63,7 @@ final class ToManyRelationStateTest extends TestCase
 		new ToManyRelationState(RecordState::new($this->users()), '', $this->postSchema());
 	}
 
-	public function testConstructorRejectsNonObjectItems(): void
+	public function testConstructorRejectsNonRecordStateItems(): void
 	{
 		$this->expectException(StateException::class);
 
@@ -70,13 +71,13 @@ final class ToManyRelationStateTest extends TestCase
 			RecordState::new($this->users()),
 			'posts',
 			$this->postSchema(),
-			['not-an-object']
+			[new stdClass()]
 		);
 	}
 
 	public function testConstructorWithUnloadedStateAndInitialItemsPromotesToPartiallyLoaded(): void
 	{
-		$item = new stdClass();
+		$item = $this->postRecord();
 
 		$collection = $this->relatedCollection(items: [$item]);
 
@@ -86,17 +87,18 @@ final class ToManyRelationStateTest extends TestCase
 
 	public function testInitialItemsAreKnownButNotMarkedAdded(): void
 	{
-		$item = new stdClass();
+		$item = $this->postRecord();
 
 		$collection = $this->relatedCollection(fullyLoaded: true, items: [$item]);
 
 		self::assertSame([$item], $collection->getItems());
+		self::assertSame([$item], $collection->getBaselineItems());
 		self::assertSame([], $collection->getAdded());
 	}
 
-	public function testDuplicateInitialItemsByObjectIdentityAreNotDuplicated(): void
+	public function testDuplicateInitialItemsByRecordIdentityAreNotDuplicated(): void
 	{
-		$item = new stdClass();
+		$item = $this->postRecord();
 
 		$collection = $this->relatedCollection(fullyLoaded: true, items: [$item, $item]);
 
@@ -104,9 +106,9 @@ final class ToManyRelationStateTest extends TestCase
 		self::assertSame(1, $collection->countKnown());
 	}
 
-	public function testAddingObjectToUnloadedCollectionIsAllowedAndMarksPartiallyLoaded(): void
+	public function testAddingRecordToUnloadedCollectionIsAllowedAndMarksPartiallyLoaded(): void
 	{
-		$item = new stdClass();
+		$item = $this->postRecord();
 		$collection = $this->relatedCollection();
 
 		$collection->add($item);
@@ -116,10 +118,10 @@ final class ToManyRelationStateTest extends TestCase
 		self::assertSame([$item], $collection->getAdded());
 	}
 
-	public function testAddingObjectToPartiallyLoadedCollectionKeepsPartiallyLoadedState(): void
+	public function testAddingRecordToPartiallyLoadedCollectionKeepsPartiallyLoadedState(): void
 	{
-		$existing = new stdClass();
-		$item = new stdClass();
+		$existing = $this->postRecord();
+		$item = $this->postRecord();
 		$collection = new ToManyRelationState(
 			RecordState::new($this->users()),
 			'posts',
@@ -134,9 +136,9 @@ final class ToManyRelationStateTest extends TestCase
 		self::assertSame([$item], $collection->getAdded());
 	}
 
-	public function testAddingObjectToFullyLoadedCollectionKeepsFullyLoadedState(): void
+	public function testAddingRecordToFullyLoadedCollectionKeepsFullyLoadedState(): void
 	{
-		$item = new stdClass();
+		$item = $this->postRecord();
 		$collection = $this->relatedCollection(fullyLoaded: true);
 
 		$collection->add($item);
@@ -146,9 +148,9 @@ final class ToManyRelationStateTest extends TestCase
 		self::assertSame([$item], $collection->getAdded());
 	}
 
-	public function testAddingSameObjectTwiceIsNoOp(): void
+	public function testAddingSameRecordTwiceIsNoOp(): void
 	{
-		$item = new stdClass();
+		$item = $this->postRecord();
 		$collection = $this->relatedCollection();
 
 		$collection->add($item);
@@ -158,21 +160,22 @@ final class ToManyRelationStateTest extends TestCase
 		self::assertSame([$item], $collection->getAdded());
 	}
 
-	public function testRemovingKnownLoadedObjectRemovesItFromKnownItemsAndRecordsRemoval(): void
+	public function testRemovingKnownLoadedRecordRemovesItFromKnownItemsAndRecordsRemoval(): void
 	{
-		$item = new stdClass();
+		$item = $this->postRecord();
 		$collection = $this->relatedCollection(fullyLoaded: true, items: [$item]);
 
 		$collection->remove($item);
 
 		self::assertFalse($collection->contains($item));
 		self::assertSame([], $collection->getItems());
+		self::assertSame([$item], $collection->getBaselineItems());
 		self::assertSame([$item], $collection->getRemoved());
 	}
 
-	public function testRemovingNewlyAddedObjectCancelsAdditionAndDoesNotRecordRemoval(): void
+	public function testRemovingNewlyAddedRecordCancelsAdditionAndDoesNotRecordRemoval(): void
 	{
-		$item = new stdClass();
+		$item = $this->postRecord();
 		$collection = $this->relatedCollection();
 
 		$collection->add($item);
@@ -183,9 +186,9 @@ final class ToManyRelationStateTest extends TestCase
 		self::assertSame([], $collection->getRemoved());
 	}
 
-	public function testAddingRemovedBaselineObjectCancelsRemovalAndDoesNotMarkAddition(): void
+	public function testAddingRemovedBaselineRecordCancelsRemovalAndDoesNotMarkAddition(): void
 	{
-		$item = new stdClass();
+		$item = $this->postRecord();
 		$collection = $this->relatedCollection(fullyLoaded: true, items: [$item]);
 
 		$collection->remove($item);
@@ -197,9 +200,9 @@ final class ToManyRelationStateTest extends TestCase
 		self::assertFalse($collection->hasChanges());
 	}
 
-	public function testRemovingUnknownObjectRecordsExplicitRemovalIntent(): void
+	public function testRemovingUnknownRecordRecordsExplicitRemovalIntent(): void
 	{
-		$item = new stdClass();
+		$item = $this->postRecord();
 		$collection = $this->relatedCollection();
 
 		$collection->remove($item);
@@ -210,7 +213,7 @@ final class ToManyRelationStateTest extends TestCase
 
 	public function testRemovingFromUnloadedCollectionDoesNotMarkFullyLoadedOrEmptyDatabaseSet(): void
 	{
-		$item = new stdClass();
+		$item = $this->postRecord();
 		$collection = $this->relatedCollection();
 
 		$collection->remove($item);
@@ -223,8 +226,8 @@ final class ToManyRelationStateTest extends TestCase
 
 	public function testMarkFullyLoadedSetsFullStateButPreservesChanges(): void
 	{
-		$added = new stdClass();
-		$removed = new stdClass();
+		$added = $this->postRecord();
+		$removed = $this->postRecord();
 		$collection = $this->relatedCollection();
 		$collection->add($added);
 		$collection->remove($removed);
@@ -256,7 +259,7 @@ final class ToManyRelationStateTest extends TestCase
 
 	public function testHasChangesIsTrueWhenAddedIntentExists(): void
 	{
-		$added = new stdClass();
+		$added = $this->postRecord();
 		$collection = $this->relatedCollection();
 
 		$collection->add($added);
@@ -268,7 +271,7 @@ final class ToManyRelationStateTest extends TestCase
 
 	public function testHasChangesIsTrueWhenRemovedIntentExists(): void
 	{
-		$removed = new stdClass();
+		$removed = $this->postRecord();
 		$collection = $this->relatedCollection();
 
 		$collection->remove($removed);
@@ -278,10 +281,10 @@ final class ToManyRelationStateTest extends TestCase
 		self::assertSame([$removed], $collection->getRemoved());
 	}
 
-	public function testAccessorsExposeAddedAndRemovedObjects(): void
+	public function testAccessorsExposeAddedAndRemovedRecords(): void
 	{
-		$added = new stdClass();
-		$removed = new stdClass();
+		$added = $this->postRecord();
+		$removed = $this->postRecord();
 		$collection = $this->relatedCollection();
 		$collection->add($added);
 		$collection->remove($removed);
@@ -298,8 +301,8 @@ final class ToManyRelationStateTest extends TestCase
 
 	public function testClearChangesClearsAddedAndRemovedButKeepsKnownItems(): void
 	{
-		$known = new stdClass();
-		$removed = new stdClass();
+		$known = $this->postRecord();
+		$removed = $this->postRecord();
 		$collection = $this->relatedCollection(fullyLoaded: true);
 		$collection->add($known);
 		$collection->remove($removed);
@@ -307,6 +310,7 @@ final class ToManyRelationStateTest extends TestCase
 		$collection->clearChanges();
 
 		self::assertSame([$known], $collection->getItems());
+		self::assertSame([$known], $collection->getBaselineItems());
 		self::assertSame([], $collection->getAdded());
 		self::assertSame([], $collection->getRemoved());
 		self::assertFalse($collection->hasChanges());
@@ -321,10 +325,50 @@ final class ToManyRelationStateTest extends TestCase
 		self::assertTrue($collection->isEmptyKnown());
 	}
 
+	public function testMergeLoadedBaselineUpgradesFromPartialToFullWhilePreservingPendingEdits(): void
+	{
+		$posts = $this->posts();
+		$kept = RecordState::clean($posts->getKey(1), ['id' => 1, 'title' => 'Kept']);
+		$removed = RecordState::clean($posts->getKey(2), ['id' => 2, 'title' => 'Removed']);
+		$added = RecordState::clean($posts->getKey(3), ['id' => 3, 'title' => 'Added']);
+
+		$collection = ToManyRelationState::partial(RecordState::new($this->users()), 'posts', $this->postSchema(), [$kept]);
+		$collection->add($added);
+		$collection->remove($removed);
+
+		$collection->mergeLoadedBaseline([$kept, $removed], RelationLoadKnowledge::Full);
+
+		self::assertTrue($collection->isFullyLoaded());
+		self::assertSame([$kept, $removed], $collection->getBaselineItems());
+		self::assertSame([$kept, $added], $collection->getItems());
+		self::assertSame([$added], $collection->getAdded());
+		self::assertSame([$removed], $collection->getRemoved());
+	}
+
+	public function testSnapshotRestoresExactItemsLoadStateAndPendingEdits(): void
+	{
+		$posts = $this->posts();
+		$initial = RecordState::clean($posts->getKey(1), ['id' => 1, 'title' => 'Initial']);
+		$collection = $this->relatedCollection(items: [$initial]);
+		$snapshot = $collection->createSnapshot();
+
+		$collection->markFullyLoaded();
+		$collection->add($this->postRecord());
+		$collection->remove($initial);
+
+		$collection->restoreSnapshot($snapshot);
+
+		self::assertTrue($collection->isPartiallyLoaded());
+		self::assertSame([$initial], $collection->getItems());
+		self::assertSame([$initial], $collection->getBaselineItems());
+		self::assertSame([], $collection->getAdded());
+		self::assertSame([], $collection->getRemoved());
+	}
+
 	public function testRelatedSchemaReturnsReusableTemplateAndIsNotMutatedByAddOrRemove(): void
 	{
 		$schema = $this->postSchema();
-		$item = new stdClass();
+		$item = $this->postRecord();
 		$collection = new ToManyRelationState(RecordState::new($this->users()), 'posts', $schema);
 
 		$collection->add($item);
@@ -335,7 +379,7 @@ final class ToManyRelationStateTest extends TestCase
 	}
 
 	/**
-	 * @param list<object> $items
+	 * @param list<RecordState> $items
 	 */
 	private function relatedCollection(
 		bool $fullyLoaded = false,
@@ -346,5 +390,10 @@ final class ToManyRelationStateTest extends TestCase
 		}
 
 		return new ToManyRelationState(RecordState::new($this->users()), 'posts', $this->postSchema(), $items);
+	}
+
+	private function postRecord(): RecordState
+	{
+		return RecordState::new($this->posts());
 	}
 }

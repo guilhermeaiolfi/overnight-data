@@ -277,6 +277,26 @@ final class RecordState
 	}
 
 	/**
+	 * Populate fields omitted when a key-only record was initially bound cleanly.
+	 *
+	 * @internal
+	 *
+	 * @param array<string, mixed> $values
+	 */
+	public function mergeCleanValues(array $values): void
+	{
+		foreach ($values as $field => $value) {
+			if (array_key_exists($field, $this->values) || array_key_exists($field, $this->originalValues)) {
+				continue;
+			}
+
+			$value = $this->normalizeValue($value);
+			$this->values[$field] = $value;
+			$this->originalValues[$field] = $value;
+		}
+	}
+
+	/**
 	 * @internal
 	 *
 	 * @return array{

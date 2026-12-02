@@ -8,8 +8,6 @@ use Closure;
 use InvalidArgumentException;
 use ON\Data\Key;
 use ON\Data\ORM\Exception\StateException;
-use ON\Data\ORM\Relation\ToManyRelationState;
-use ON\Data\ORM\Relation\ToOneRelationState;
 use ON\Data\ORM\Representation\Schema\Query\QueryRepresentationPlan;
 use ON\Data\ORM\Representation\State\CleanRepresentationBinder;
 use ON\Data\ORM\Representation\State\RepresentationState;
@@ -119,28 +117,25 @@ final readonly class QueryResultHydrator implements WritableResultHandler
 
 			if ($relation->isMany()) {
 				$items = $reader->readItems($relation, $this->relationError(...))->getValue();
+				$itemRecords = [];
 				foreach ($items as $index => $item) {
 					$childRow = is_array($rawChildren) ? ($rawChildren[$index] ?? null) : null;
-					$this->hydrateObject($item, $childSchema, $this->childRow($childRow), $operation, $binder, $visited);
+					$childState = $this->hydrateObject($item, $childSchema, $this->childRow($childRow), $operation, $binder, $visited);
+					$itemRecords[] = $childState->requireRootRecord();
 				}
-				if (! $binder->hasRelation($owner, $name)) {
-					$binder->stageRelation(match ($relation->getLoadKnowledge()) {
-						RelationLoadKnowledge::Full => ToManyRelationState::full($owner, $name, $childSchema, $items),
-						RelationLoadKnowledge::Partial => ToManyRelationState::partial($owner, $name, $childSchema, $items),
-						RelationLoadKnowledge::Unknown => new ToManyRelationState($owner, $name, $childSchema, $items),
-					});
-				}
+				$binder->stageManyRelation($owner, $name, $childSchema, $itemRecords, $relation->getLoadKnowledge());
 
 				continue;
 			}
 
 			$target = $reader->readTarget($relation, $this->relationError(...))->getValue();
+			$targetRecord = null;
 			if ($target !== null) {
-				$this->hydrateObject($target, $childSchema, $this->childRow($rawChildren), $operation, $binder, $visited);
+				$childState = $this->hydrateObject($target, $childSchema, $this->childRow($rawChildren), $operation, $binder, $visited);
+				$targetRecord = $childState->requireRootRecord();
 			}
-			if (! $binder->hasRelation($owner, $name)) {
-				$binder->stageRelation(new ToOneRelationState($owner, $name, $childSchema, $target));
-			}
+			$known = $targetRecord !== null || $relation->getLoadKnowledge() === RelationLoadKnowledge::Full;
+			$binder->stageOneRelation($owner, $name, $childSchema, $targetRecord, $known);
 		}
 
 		return $state;

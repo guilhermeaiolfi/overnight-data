@@ -9,7 +9,9 @@ use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\BelongsToRelation;
 use ON\Data\Definition\Relation\HasOneRelation;
 use ON\Data\ORM\Exception\RelationPersistenceException;
+use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Persistence\CommandBuffer;
+use ON\Data\ORM\Persistence\FieldMatchPrecondition;
 use ON\Data\ORM\Persistence\PersistenceContext;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Record\RecordStateStore;
@@ -17,20 +19,16 @@ use ON\Data\ORM\Record\ValueRef;
 use ON\Data\ORM\Relation\Persistence\HasOnePersistencePlanner;
 use ON\Data\ORM\Relation\ToManyRelationState;
 use ON\Data\ORM\Relation\ToOneRelationState;
-use ON\Data\ORM\Representation\State\RepresentationState;
-use ON\Data\ORM\Representation\State\RepresentationStateStore;
 use ON\Data\Schema\RepresentationFieldSchema;
 use ON\Data\Schema\RepresentationSchema;
 use PHPUnit\Framework\TestCase;
-use stdClass;
 use Tests\ON\Data\ORM\Support\OrmFixture;
-use Tests\ON\Data\ORM\Support\RepresentationStateObjectRegistry;
 
 final class HasOnePersistencePlannerTest extends TestCase
 {
 	use OrmFixture;
 
-	public function testSetTrackedTargetCopiesOwnerKeyIntoTargetOuterKey(): void
+	public function testSetManagedTargetCopiesOwnerKeyIntoTargetOuterKey(): void
 	{
 		[$relation, $users, $profiles] = $this->singleKeyModel();
 		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
@@ -41,7 +39,7 @@ final class HasOnePersistencePlannerTest extends TestCase
 		self::assertSame(10, $target->getValue('user_id'));
 	}
 
-	public function testSetTrackedTargetWithCustomKeyNamesWorks(): void
+	public function testSetManagedTargetWithCustomKeyNamesWorks(): void
 	{
 		[$relation, $accounts, $profiles] = $this->customKeyModel();
 		$owner = RecordState::clean($accounts->getKey('account-1'), ['account_uuid' => 'account-1']);
@@ -52,7 +50,7 @@ final class HasOnePersistencePlannerTest extends TestCase
 		self::assertSame('account-1', $target->getValue('owner_uuid'));
 	}
 
-	public function testSetTrackedTargetWithCompositeKeysWorks(): void
+	public function testSetManagedTargetWithCompositeKeysWorks(): void
 	{
 		[$relation, $users, $profiles] = $this->compositeKeyModel();
 		$owner = RecordState::clean($users->getKey([7, 10]), ['tenant_id' => 7, 'user_id' => 10]);
@@ -115,36 +113,71 @@ final class HasOnePersistencePlannerTest extends TestCase
 		self::assertSame('id', $value->getField());
 	}
 
-	public function testMissingTrackedCurrentTargetThrows(): void
+	public function testUnmanagedCurrentTargetThrows(): void
 	{
 		[$relation, $users, $profiles] = $this->singleKeyModel();
 		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
 		$target = RecordState::clean($profiles->getKey(5), ['id' => 5]);
-		$reference = new ToOneRelationState($owner, 'profile', $this->schemaFor($target));
-		$reference->set(new stdClass());
+		$reference = ToOneRelationState::known($owner, 'profile', $this->schemaFor($target));
+		$reference->set($target);
 
 		$this->expectException(RelationPersistenceException::class);
-		$this->expectExceptionMessage("Relation 'profile' target item is not tracked");
+		$this->expectExceptionMessage("Relation 'profile' target RecordState is not managed by the session.");
 
-		$this->plan($relation, $reference, $this->records($owner, $target), new RepresentationStateStore());
+		$this->plan($relation, $reference, $this->records($owner));
 	}
 
-	public function testTrackedCurrentTargetThatCannotResolveToRecordStateThrows(): void
+	public function testValidateTargetRejectsWrongCollection(): void
+	{
+		[$relation, $users] = $this->singleKeyModel();
+		$wrong = RecordState::clean($users->getKey(2), ['id' => 2]);
+
+		$this->expectException(StateException::class);
+		$this->expectExceptionMessage("Relation 'profile' expects targets from collection 'profiles', got 'users'.");
+
+		(new HasOnePersistencePlanner())->validateTarget($relation, $wrong);
+	}
+
+	public function testValidateStateRejectsChangingUnloadedExistingOwner(): void
 	{
 		[$relation, $users, $profiles] = $this->singleKeyModel();
 		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
 		$target = RecordState::clean($profiles->getKey(5), ['id' => 5]);
-		$item = new stdClass();
 		$reference = new ToOneRelationState($owner, 'profile', $this->schemaFor($target));
-		$reference->set($item);
-		$schema = new RepresentationSchema($profiles);
-		$schema->addField(new RepresentationFieldSchema('id', $profiles, 'id'));
-		$tracked = RepresentationStateObjectRegistry::remember($item, RepresentationState::fromRecords(new RepresentationSchema($schema->getCollection()), []));
+		$reference->set($target);
+
+		$this->expectException(StateException::class);
+		$this->expectExceptionMessage("Relation 'profile' on collection 'users' requires a known baseline before changing an existing owner.");
+
+		(new HasOnePersistencePlanner())->validateState($relation, $reference);
+	}
+
+	public function testPlanRejectsChangingUnloadedExistingOwner(): void
+	{
+		[$relation, $users, $profiles] = $this->singleKeyModel();
+		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
+		$target = RecordState::clean($profiles->getKey(5), ['id' => 5]);
+		$reference = new ToOneRelationState($owner, 'profile', $this->schemaFor($target));
+		$reference->set($target);
 
 		$this->expectException(RelationPersistenceException::class);
-		$this->expectExceptionMessage('cannot be resolved to a record state');
+		$this->expectExceptionMessage("Relation 'profile' on owner collection 'users' requires a known baseline before changing an existing owner.");
 
-		$this->plan($relation, $reference, $this->records($owner, $target), $this->representations($tracked));
+		$this->plan($relation, $reference, $this->records($owner, $target));
+	}
+
+	public function testValidateStateRejectsUnlinkWhenBaselineForeignKeyConflictsWithOwner(): void
+	{
+		[$relation, $users, $profiles] = $this->singleKeyModel(nullable: true);
+		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
+		$baseline = RecordState::clean($profiles->getKey(5), ['id' => 5, 'user_id' => 99]);
+		$reference = ToOneRelationState::known($owner, 'profile', $this->schemaFor($baseline), $baseline);
+		$reference->clear();
+
+		$this->expectException(StateException::class);
+		$this->expectExceptionMessage('cannot unlink target because it no longer belongs to this owner');
+
+		(new HasOnePersistencePlanner())->validateState($relation, $reference);
 	}
 
 	public function testClearNullableHasOneNullsBaselineTargetOuterKeyFields(): void
@@ -153,10 +186,14 @@ final class HasOnePersistencePlannerTest extends TestCase
 		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
 		$baseline = RecordState::clean($profiles->getKey(5), ['id' => 5, 'user_id' => 10]);
 
-		$this->planClear($relation, $owner, $baseline);
+		$context = $this->planClear($relation, $owner, $baseline);
 
 		self::assertNull($baseline->getValue('user_id'));
 		self::assertSame(['user_id' => null], $baseline->getDirtyValues());
+		$preconditions = $context->getRecordPreconditions()[$baseline->getStateHash()] ?? [];
+		self::assertCount(1, $preconditions);
+		self::assertInstanceOf(FieldMatchPrecondition::class, $preconditions[0]);
+		self::assertSame(['user_id' => 10], $preconditions[0]->fields);
 	}
 
 	public function testClearNonNullableHasOneThrows(): void
@@ -185,17 +222,21 @@ final class HasOnePersistencePlannerTest extends TestCase
 		self::assertSame(10, $baseline->getValue('user_id'));
 	}
 
-	public function testReplacementNullableNullsOldTargetAndSetsNewTargetOuterKey(): void
+	public function testReplacementNullableNullsOldTargetSetsNewTargetAndAddsOrderDependency(): void
 	{
 		[$relation, $users, $profiles] = $this->singleKeyModel(nullable: true);
 		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
 		$oldTarget = RecordState::clean($profiles->getKey(5), ['id' => 5, 'user_id' => 10]);
 		$newTarget = RecordState::clean($profiles->getKey(6), ['id' => 6, 'user_id' => null]);
 
-		$this->planReplacement($relation, $owner, $oldTarget, $newTarget);
+		$context = $this->planReplacement($relation, $owner, $oldTarget, $newTarget);
 
 		self::assertNull($oldTarget->getValue('user_id'));
 		self::assertSame(10, $newTarget->getValue('user_id'));
+		self::assertSame(
+			[$newTarget->getStateHash() => [$oldTarget->getStateHash() => true]],
+			$context->getRecordDependencies(),
+		);
 	}
 
 	public function testReplacementNonNullableThrowsBeforePartialMutation(): void
@@ -218,18 +259,22 @@ final class HasOnePersistencePlannerTest extends TestCase
 		}
 	}
 
-	public function testReplacementExclusiveMarksOldTargetRemovedAndSetsNewTargetOuterKey(): void
+	public function testReplacementExclusiveMarksOldTargetRemovedAndOrdersBeforeNewTarget(): void
 	{
 		[$relation, $users, $profiles] = $this->singleKeyModel(exclusive: true);
 		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
 		$oldTarget = RecordState::clean($profiles->getKey(5), ['id' => 5, 'user_id' => 10]);
 		$newTarget = RecordState::clean($profiles->getKey(6), ['id' => 6, 'user_id' => null]);
 
-		$this->planReplacement($relation, $owner, $oldTarget, $newTarget);
+		$context = $this->planReplacement($relation, $owner, $oldTarget, $newTarget);
 
 		self::assertTrue($oldTarget->isRemoved());
 		self::assertSame(10, $oldTarget->getValue('user_id'));
 		self::assertSame(10, $newTarget->getValue('user_id'));
+		self::assertSame(
+			[$newTarget->getStateHash() => [$oldTarget->getStateHash() => true]],
+			$context->getRecordDependencies(),
+		);
 	}
 
 	public function testPassingBelongsToRelationThrows(): void
@@ -240,7 +285,8 @@ final class HasOnePersistencePlannerTest extends TestCase
 		$relation = $posts->belongsTo('author', 'users')->innerKey('user_id')->outerKey('id');
 		self::assertInstanceOf(BelongsToRelation::class, $relation);
 		$reference = new ToOneRelationState(RecordState::new($posts, ['user_id' => null]), 'author', new RepresentationSchema($posts));
-		$reference->set(new stdClass());
+		$reference->set(RecordState::new($usersRecord = $registry->collection('users')->primaryKey('id')->field('id', 'int')->end()));
+		unset($usersRecord);
 
 		$this->expectException(RelationPersistenceException::class);
 		$this->expectExceptionMessage('must be a has-one relation');
@@ -254,9 +300,9 @@ final class HasOnePersistencePlannerTest extends TestCase
 
 	public function testPassingToManyRelationStateChangeThrows(): void
 	{
-		[$relation, $users] = $this->singleKeyModel();
+		[$relation, $users, $profiles] = $this->singleKeyModel();
 		$collection = new ToManyRelationState(RecordState::new($users, ['id' => 10]), 'profile', new RepresentationSchema($users));
-		$collection->add(new stdClass());
+		$collection->add(RecordState::new($profiles));
 
 		$this->expectException(RelationPersistenceException::class);
 		$this->expectExceptionMessage('must be a related reference');
@@ -274,10 +320,8 @@ final class HasOnePersistencePlannerTest extends TestCase
 		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
 		$target = RecordState::clean($profiles->getKey(5), ['id' => 5, 'user_id' => null]);
 		$reference = $this->changedReference($relation, $owner, $target);
-		$targetObject = $reference->getTarget();
-		self::assertNotNull($targetObject);
 
-		$this->plan($relation, $reference, $this->records($owner, $target), $this->representations($this->tracked($targetObject, $target)));
+		$this->plan($relation, $reference, $this->records($owner, $target));
 
 		self::assertTrue($reference->hasChanges());
 	}
@@ -288,7 +332,7 @@ final class HasOnePersistencePlannerTest extends TestCase
 		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
 		$target = RecordState::clean($profiles->getKey(5), ['id' => 5, 'user_id' => null]);
 
-		$commands = $this->planSet($relation, $owner, $target);
+		$commands = $this->planSet($relation, $owner, $target)->getCommands();
 
 		self::assertSame([], $commands->getAll());
 	}
@@ -306,26 +350,19 @@ final class HasOnePersistencePlannerTest extends TestCase
 		self::assertTrue($owner->isClean());
 	}
 
-	private function planSet(HasOneRelation $relation, RecordState $owner, RecordState $target): CommandBuffer
+	private function planSet(HasOneRelation $relation, RecordState $owner, RecordState $target): PersistenceContext
 	{
 		$reference = $this->changedReference($relation, $owner, $target);
-		$targetObject = $reference->getTarget();
-		self::assertNotNull($targetObject);
 
-		return $this->plan($relation, $reference, $this->records($owner, $target), $this->representations(
-			$this->tracked($targetObject, $target),
-		));
+		return $this->plan($relation, $reference, $this->records($owner, $target));
 	}
 
-	private function planClear(HasOneRelation $relation, RecordState $owner, RecordState $baseline): void
+	private function planClear(HasOneRelation $relation, RecordState $owner, RecordState $baseline): PersistenceContext
 	{
-		$baselineObject = new stdClass();
-		$reference = new ToOneRelationState($owner, $relation->getName(), $this->schemaFor($baseline), $baselineObject);
+		$reference = ToOneRelationState::known($owner, $relation->getName(), $this->schemaFor($baseline), $baseline);
 		$reference->clear();
 
-		$this->plan($relation, $reference, $this->records($owner, $baseline), $this->representations(
-			$this->tracked($baselineObject, $baseline),
-		));
+		return $this->plan($relation, $reference, $this->records($owner, $baseline));
 	}
 
 	private function planReplacement(
@@ -333,23 +370,17 @@ final class HasOnePersistencePlannerTest extends TestCase
 		RecordState $owner,
 		RecordState $oldTarget,
 		RecordState $newTarget,
-	): void {
-		$oldObject = new stdClass();
-		$newObject = new stdClass();
-		$reference = new ToOneRelationState($owner, $relation->getName(), $this->schemaFor($newTarget), $oldObject);
-		$reference->set($newObject);
+	): PersistenceContext {
+		$reference = ToOneRelationState::known($owner, $relation->getName(), $this->schemaFor($newTarget), $oldTarget);
+		$reference->set($newTarget);
 
-		$this->plan($relation, $reference, $this->records($owner, $oldTarget, $newTarget), $this->representations(
-			$this->tracked($oldObject, $oldTarget),
-			$this->tracked($newObject, $newTarget),
-		));
+		return $this->plan($relation, $reference, $this->records($owner, $oldTarget, $newTarget));
 	}
 
 	private function changedReference(HasOneRelation $relation, RecordState $owner, RecordState $target): ToOneRelationState
 	{
-		$targetObject = new stdClass();
-		$reference = new ToOneRelationState($owner, $relation->getName(), $this->schemaFor($target));
-		$reference->set($targetObject);
+		$reference = ToOneRelationState::known($owner, $relation->getName(), $this->schemaFor($target));
+		$reference->set($target);
 
 		return $reference;
 	}
@@ -358,24 +389,12 @@ final class HasOnePersistencePlannerTest extends TestCase
 		HasOneRelation $relation,
 		ToOneRelationState $reference,
 		RecordStateStore $records,
-		RepresentationStateStore $representations,
-	): CommandBuffer {
+	): PersistenceContext {
 		$commands = new CommandBuffer();
-		(new HasOnePersistencePlanner())->plan(
-			new PersistenceContext($this->context($representations, $records), $commands),
-			$relation,
-			$reference,
-		);
+		$context = new PersistenceContext($this->context(null, $records), $commands);
+		(new HasOnePersistencePlanner())->plan($context, $relation, $reference);
 
-		return $commands;
-	}
-
-	private function tracked(object $representation, RecordState $record): RepresentationState
-	{
-		return RepresentationStateObjectRegistry::remember(
-			$representation,
-			RepresentationState::fromRecords($this->schemaFor($record), ['' => $record])
-		);
+		return $context;
 	}
 
 	private function schemaFor(RecordState $record): RepresentationSchema

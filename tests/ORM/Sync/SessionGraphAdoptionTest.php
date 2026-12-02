@@ -400,9 +400,10 @@ final class SessionGraphAdoptionTest extends TestCase
 	{
 		$item = $this->representation(['title' => 'A']);
 		$root = $this->representation(['posts' => [$item]]);
+		$postSchema = $this->postSchema();
 		$representations = $this->representations(
 			$this->trackedRootWithPosts($root),
-			$this->tracked($item, new RepresentationSchema($this->posts()))
+			$this->tracked($item, $postSchema, [RecordState::new($postSchema->getCollection())])
 		);
 
 		$this->session($representations)->sync($root);

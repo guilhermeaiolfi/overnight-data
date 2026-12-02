@@ -11,7 +11,6 @@ use ON\Data\ORM\Relation\RelationStateStore;
 use ON\Data\ORM\Relation\ToManyRelationState;
 use ON\Data\ORM\Relation\ToOneRelationState;
 use PHPUnit\Framework\TestCase;
-use stdClass;
 use Tests\ON\Data\ORM\Support\OrmFixture;
 
 final class RelationStateStoreTest extends TestCase
@@ -117,10 +116,10 @@ final class RelationStateStoreTest extends TestCase
 	{
 		$unchangedCollection = $this->relatedCollection(RecordState::new($this->users()), 'posts');
 		$changedCollection = $this->relatedCollection(RecordState::new($this->users()), 'comments');
-		$changedCollection->add(new stdClass());
+		$changedCollection->add(RecordState::new($this->users()));
 		$unchangedReference = $this->relatedReference(RecordState::new($this->users()), 'author');
 		$changedReference = $this->relatedReference(RecordState::new($this->users()), 'profile');
-		$changedReference->set(new stdClass());
+		$changedReference->set(RecordState::new($this->users()));
 		$store = new RelationStateStore();
 
 		$store->add($unchangedCollection);

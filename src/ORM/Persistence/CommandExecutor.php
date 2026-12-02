@@ -74,17 +74,56 @@ final class CommandExecutor implements CommandExecutorInterface, TransactionalCo
 				$this->convertValues($command->getCollection(), $command->getIdentity()),
 				$this->convertValues($command->getCollection(), $command->getChanges()),
 				$command->getExpectedAffectedRows(),
+				$this->convertPreconditions($command->getCollection(), $command->getPreconditions()),
 			),
 			$command instanceof DeleteCommand => new DeleteCommand(
 				$command->getCollection(),
 				$this->convertValues($command->getCollection(), $command->getIdentity()),
 				$command->getExpectedAffectedRows(),
+				$this->convertPreconditions($command->getCollection(), $command->getPreconditions()),
 			),
 			default => throw new InvalidCommandException(sprintf(
 				"Unsupported persistence command '%s'.",
 				$command::class,
 			)),
 		};
+	}
+
+	/**
+	 * @param list<RowPreconditionInterface> $preconditions
+	 * @return list<RowPreconditionInterface>
+	 */
+	private function convertPreconditions(CollectionInterface $targetCollection, array $preconditions): array
+	{
+		$converted = [];
+		foreach ($preconditions as $precondition) {
+			if ($precondition instanceof FieldMatchPrecondition) {
+				/** @var non-empty-array<string, mixed> $fields */
+				$fields = $this->convertValues($targetCollection, $precondition->fields);
+				$converted[] = new FieldMatchPrecondition($fields);
+
+				continue;
+			}
+
+			if ($precondition instanceof RelatedRowPrecondition) {
+				/** @var non-empty-array<string, mixed> $identity */
+				$identity = $this->convertValues($precondition->collection, $precondition->identity);
+				$converted[] = new RelatedRowPrecondition(
+					$precondition->collection,
+					$identity,
+					$precondition->keys,
+				);
+
+				continue;
+			}
+
+			throw new InvalidCommandException(sprintf(
+				"Unsupported row precondition '%s'.",
+				$precondition::class,
+			));
+		}
+
+		return $converted;
 	}
 
 	private function fromStorageResult(CollectionInterface $collection, CommandResult $result): CommandResult

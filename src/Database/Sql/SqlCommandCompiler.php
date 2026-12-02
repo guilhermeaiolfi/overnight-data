@@ -9,7 +9,10 @@ use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\ORM\Exception\InvalidCommandException;
 use ON\Data\ORM\Persistence\DeleteCommand;
+use ON\Data\ORM\Persistence\FieldMatchPrecondition;
 use ON\Data\ORM\Persistence\InsertCommand;
+use ON\Data\ORM\Persistence\RelatedRowPrecondition;
+use ON\Data\ORM\Persistence\RowPreconditionInterface;
 use ON\Data\ORM\Persistence\UpdateCommand;
 
 /** @internal */
@@ -43,7 +46,7 @@ final readonly class SqlCommandCompiler
 		}
 
 		$assignments = array_map(static fn (string $column): string => $column . ' = ?', array_keys($changes));
-		$where = $this->identity($collection, $command->getIdentity());
+		$where = $this->mutationWhere($collection, $command->getIdentity(), $command->getPreconditions());
 
 		return new SqlFragment(
 			'UPDATE ' . $this->table($collection) . ' SET ' . implode(', ', $assignments) . ' WHERE ' . $where->sql(),
@@ -54,7 +57,7 @@ final readonly class SqlCommandCompiler
 	public function delete(DeleteCommand $command): SqlFragment
 	{
 		$collection = $command->getCollection();
-		$where = $this->identity($collection, $command->getIdentity());
+		$where = $this->mutationWhere($collection, $command->getIdentity(), $command->getPreconditions());
 
 		return new SqlFragment(
 			'DELETE FROM ' . $this->table($collection) . ' WHERE ' . $where->sql(),
@@ -76,6 +79,80 @@ final readonly class SqlCommandCompiler
 				. ' FROM ' . $this->table($collection) . ' WHERE ' . $where->sql() . ' ' . $limit->sql(),
 			[...$where->parameters(), ...$limit->parameters()],
 		);
+	}
+
+	/**
+	 * @param array<string, mixed> $identity
+	 * @param list<RowPreconditionInterface> $preconditions
+	 */
+	private function mutationWhere(CollectionInterface $collection, array $identity, array $preconditions): SqlFragment
+	{
+		$conditions = [$this->identity($collection, $identity)];
+		foreach ($preconditions as $precondition) {
+			$conditions[] = $this->compilePrecondition($collection, $precondition);
+		}
+
+		return SqlFragment::join(' AND ', $conditions);
+	}
+
+	private function compilePrecondition(CollectionInterface $target, RowPreconditionInterface $precondition): SqlFragment
+	{
+		if ($precondition instanceof FieldMatchPrecondition) {
+			return $this->identity($target, $precondition->fields);
+		}
+
+		if ($precondition instanceof RelatedRowPrecondition) {
+			return $this->relatedRowMatch($target, $precondition);
+		}
+
+		throw new InvalidCommandException(sprintf(
+			"Unsupported SQL row precondition '%s'.",
+			$precondition::class,
+		));
+	}
+
+	private function relatedRowMatch(CollectionInterface $target, RelatedRowPrecondition $precondition): SqlFragment
+	{
+		$targetTable = $this->table($target);
+		$alias = $this->dialect->quoteIdentifier('precondition_row');
+		if (strcasecmp($alias, $targetTable) === 0) {
+			$alias = $this->dialect->quoteIdentifier('matched_precondition_row');
+		}
+
+		$refColumns = [];
+		$joins = [];
+		foreach ($precondition->keys->getPairs() as $pair) {
+			$refColumn = $this->dialect->quoteIdentifier($this->requireField($precondition->collection, $pair['left'])->getColumn());
+			$targetColumn = $this->dialect->quoteIdentifier($this->requireField($target, $pair['right'])->getColumn());
+			$refColumns[] = $refColumn;
+			$joins[] = $targetTable . '.' . $targetColumn . ' = ' . $alias . '.' . $refColumn;
+		}
+		$refColumns = array_values(array_unique($refColumns));
+
+		$identity = $this->identity($precondition->collection, $precondition->identity);
+		// The bounded derived table prevents MySQL from merging a self-relation lookup into the write.
+		$limit = $this->dialect->compileLimitOffset(1, null, false);
+		$refRow = 'SELECT ' . implode(', ', $refColumns) . ' FROM ' . $this->table($precondition->collection)
+			. ' WHERE ' . $identity->sql() . ' ' . $limit->sql();
+
+		return new SqlFragment(
+			'EXISTS (SELECT 1 FROM (' . $refRow . ') AS ' . $alias . ' WHERE ' . implode(' AND ', $joins) . ')',
+			[...$identity->parameters(), ...$limit->parameters()],
+		);
+	}
+
+	private function requireField(CollectionInterface $collection, string $fieldName): FieldInterface
+	{
+		$field = $collection->getField($fieldName);
+		if ($field === null) {
+			throw new InvalidCommandException(sprintf(
+				"Persistence command for collection '%s' contains unknown field '%s'.",
+				$collection->getName(),
+				$fieldName,
+			));
+		}
+
+		return $field;
 	}
 
 	/** @param array<string, mixed> $identity */

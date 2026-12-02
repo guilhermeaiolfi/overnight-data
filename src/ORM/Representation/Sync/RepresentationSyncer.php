@@ -14,11 +14,9 @@ final class RepresentationSyncer
 {
 	public function __construct(
 		private ?ScalarRepresentationSynchronizer $scalarSynchronizer = null,
-		private ?RelationRepresentationSynchronizer $relationSynchronizer = null,
 		private readonly ?ConversionGateway $gateway = null,
 	) {
 		$this->scalarSynchronizer ??= new ScalarRepresentationSynchronizer($gateway);
-		$this->relationSynchronizer ??= new RelationRepresentationSynchronizer($gateway);
 	}
 
 	public function sync(
@@ -26,8 +24,8 @@ final class RepresentationSyncer
 		?object $representation = null,
 	): SyncResult {
 		$representations = $context->getRepresentations();
-		$relations = $context->getRelations();
 		$states = $representations;
+		$targetOwnerHashes = null;
 		if ($representation !== null) {
 			$state = $representations->get($representation);
 			if (! $state instanceof RepresentationState) {
@@ -36,11 +34,20 @@ final class RepresentationSyncer
 
 			$states = new WeakMap();
 			$states[$representation] = $state;
+			$targetOwnerHashes = [];
+			foreach ($state->getUniqueRecords() as $record) {
+				$targetOwnerHashes[$record->getStateHash()] = true;
+			}
 		}
 
 		$operation = new RepresentationReader($this->gateway);
 		$syncPlans = $this->scalarSynchronizer->sync($states, $operation);
-		$relationChanges = $this->relationSynchronizer->sync($states, $relations, $representations, $operation);
+		$relationChanges = [];
+		foreach ($context->getRelations()->getChanged() as $change) {
+			if ($targetOwnerHashes === null || isset($targetOwnerHashes[$change->getOwner()->getStateHash()])) {
+				$relationChanges[] = $change;
+			}
+		}
 
 		return new SyncResult($syncPlans, $relationChanges);
 	}

@@ -461,7 +461,7 @@ final class SessionSaveApiSmokeTest extends TestCase
 		$user = $query->to(stdClass::class)->writable($session)->fetchOne();
 		self::assertInstanceOf(stdClass::class, $user);
 
-		$session->detach($session->identify($posts, ['id' => 3]), $user, 'posts');
+		$session->relation($user, 'posts')->detach($session->identify($posts, 3));
 		$session->flush();
 
 		self::assertSame(['post_id' => 2], $harness->fetchRow('SELECT post_id FROM user_post WHERE user_id = 1 AND post_id = 2'));

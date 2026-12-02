@@ -23,24 +23,24 @@ final class BelongsToPersistencePlanner implements RelationPersistencePlannerInt
 		$this->keys = $keys ?? new ForeignKeyWriter();
 	}
 
+	public function validateTarget(RelationInterface $relation, RecordState $target): void
+	{
+		InverseOwnershipGuard::assertTargetCollection($relation, $target);
+	}
+
+	public function validateState(RelationInterface $relation, RelationStateInterface $state): void
+	{
+		$reference = $this->requireBelongsToReference($relation, $state);
+		$target = $reference->getTarget();
+		if ($target !== null) {
+			$this->validateTarget($relation, $target);
+		}
+	}
+
 	public function plan(PersistenceContext $context, RelationInterface $relation, RelationStateInterface $change): void
 	{
-		if (! $change instanceof ToOneRelationState) {
-			throw new RelationPersistenceException(sprintf(
-				"Relation '%s' must be a related reference to use %s.",
-				$change->getRelationName(),
-				self::class,
-			));
-		}
-
-		$reference = $change;
-		if (! $relation instanceof BelongsToRelation) {
-			throw new RelationPersistenceException(sprintf(
-				"Relation '%s' must be a belongs-to relation to use %s.",
-				$reference->getRelationName(),
-				self::class,
-			));
-		}
+		$reference = $this->requireBelongsToReference($relation, $change);
+		/** @var BelongsToRelation $relation */
 
 		$owner = $reference->getOwner();
 		$target = $reference->getTarget();
@@ -60,6 +60,27 @@ final class BelongsToPersistencePlanner implements RelationPersistencePlannerInt
 		}
 
 		$this->keys->nullValues($owner, $relation->getInnerKeys());
+	}
+
+	private function requireBelongsToReference(RelationInterface $relation, RelationStateInterface $change): ToOneRelationState
+	{
+		if (! $change instanceof ToOneRelationState) {
+			throw new RelationPersistenceException(sprintf(
+				"Relation '%s' must be a related reference to use %s.",
+				$change->getRelationName(),
+				self::class,
+			));
+		}
+
+		if (! $relation instanceof BelongsToRelation) {
+			throw new RelationPersistenceException(sprintf(
+				"Relation '%s' must be a belongs-to relation to use %s.",
+				$change->getRelationName(),
+				self::class,
+			));
+		}
+
+		return $change;
 	}
 
 	private function copyTargetKeysIntoOwner(BelongsToRelation $relation, RecordState $target, RecordState $owner): void

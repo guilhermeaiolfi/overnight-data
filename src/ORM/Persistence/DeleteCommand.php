@@ -11,17 +11,19 @@ final class DeleteCommand extends RowCommand
 {
 	/**
 	 * @param array<string, mixed> $identity
+	 * @param list<RowPreconditionInterface> $preconditions
 	 */
 	public function __construct(
 		CollectionInterface $collection,
 		array $identity,
 		?ExpectedAffectedRows $expectedAffectedRows = null,
+		array $preconditions = [],
 	) {
 		if ($identity === []) {
 			throw new InvalidCommandException('Delete command identity cannot be empty.');
 		}
 
-		parent::__construct($collection, 'Delete', ['identity' => $identity], $expectedAffectedRows);
+		parent::__construct($collection, 'Delete', ['identity' => $identity], $expectedAffectedRows, $preconditions);
 	}
 
 	/**

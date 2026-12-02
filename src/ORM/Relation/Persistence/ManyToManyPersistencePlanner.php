@@ -26,24 +26,26 @@ final class ManyToManyPersistencePlanner implements RelationPersistencePlannerIn
 		$this->keys = $keys ?? new ForeignKeyWriter();
 	}
 
+	public function validateTarget(RelationInterface $relation, RecordState $target): void
+	{
+		InverseOwnershipGuard::assertTargetCollection($relation, $target);
+	}
+
+	public function validateState(RelationInterface $relation, RelationStateInterface $state): void
+	{
+		$collection = $this->requireManyToManyCollection($relation, $state);
+		foreach ($collection->getAdded() as $added) {
+			$this->validateTarget($relation, $added);
+		}
+		foreach ($collection->getRemoved() as $removed) {
+			$this->validateTarget($relation, $removed);
+		}
+	}
+
 	public function plan(PersistenceContext $context, RelationInterface $relation, RelationStateInterface $change): void
 	{
-		if (! $change instanceof ToManyRelationState) {
-			throw new RelationPersistenceException(sprintf(
-				"Relation '%s' must be a related collection to use %s.",
-				$change->getRelationName(),
-				self::class,
-			));
-		}
-
-		$collection = $change;
-		if (! $relation instanceof M2MRelation) {
-			throw new RelationPersistenceException(sprintf(
-				"Relation '%s' must be a many-to-many relation to use %s.",
-				$collection->getRelationName(),
-				self::class,
-			));
-		}
+		$collection = $this->requireManyToManyCollection($relation, $change);
+		/** @var M2MRelation $relation */
 
 		$throughCollection = $relation->getThrough()->getCollection();
 		$owner = $collection->getOwner();
@@ -64,6 +66,27 @@ final class ManyToManyPersistencePlanner implements RelationPersistencePlannerIn
 				ExpectedAffectedRows::zeroOrOne(),
 			));
 		}
+	}
+
+	private function requireManyToManyCollection(RelationInterface $relation, RelationStateInterface $change): ToManyRelationState
+	{
+		if (! $change instanceof ToManyRelationState) {
+			throw new RelationPersistenceException(sprintf(
+				"Relation '%s' must be a related collection to use %s.",
+				$change->getRelationName(),
+				self::class,
+			));
+		}
+
+		if (! $relation instanceof M2MRelation) {
+			throw new RelationPersistenceException(sprintf(
+				"Relation '%s' must be a many-to-many relation to use %s.",
+				$change->getRelationName(),
+				self::class,
+			));
+		}
+
+		return $change;
 	}
 
 	/**

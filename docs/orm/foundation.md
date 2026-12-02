@@ -340,12 +340,12 @@ full
 
 Rules:
 
-- adding a child to an unloaded collection is valid;
-- removing one known child from an unloaded collection can be valid;
-- assigning an array to an unloaded collection supplies additions, not a complete replacement;
-- an unloaded collection must never be treated as empty.
+- adding a child to an unloaded or partially loaded collection is valid;
+- removing one known child from an unloaded or partially loaded collection can be valid (and for `HasMany` / `HasOne`, is verified against SQL ownership preconditions at write time);
+- replacing a collection (`replace()` / `clear()`) requires a full load on existing owners;
+- omitting existing children from a DTO array on `update()` / `sync()` never implicitly unlinks or deletes them.
 
-Relation tracking state must be ORM-owned. A DTO may expose a plain array, but that array alone cannot distinguish:
+Relation tracking state is ORM-owned and operates strictly on `RecordState` handles (`ToManyRelationState` and `ToOneRelationState`). A DTO may expose a plain array or object property, but that property alone cannot distinguish:
 
 ```text
 unloaded
@@ -356,31 +356,36 @@ full replacement
 local projection change
 ```
 
-`RelationRepresentationSynchronizer` reads array membership at synchronization and reconciles it with `ToManyRelationState`, which owns the completeness knowledge and pending deltas. Adding an item to a partial or unknown relation is supported; removing absent members is allowed only for a fully loaded relation. `Session::detach()` provides explicit unlink intent without implying a complete collection.
+Existing relation membership changes go through the explicit relation editor (`$session->relation($owner, $relation)`):
 
-For example, a new child can be attached through the owner's schema before flush:
+- to-many: `attach(object ...$targets)`, `detach(object ...$targets)`, `replace(iterable $targets)`, `clear()`, `diff()`
+- to-one: `set(?object $target)`, `clear()`, `diff()`
+
+Nested DTOs passed via `$session->create($user, $schema)` link their newly created graph during adoption. Nested DTOs walked on `$session->update($user)` / `sync($user)` patch scalar fields on existing tracked children and link newly created children (`create()`), while leaving existing or omitted relation members untouched unless edited via `$session->relation(...)`.
+
+For example, linking an existing identified post or detaching one explicitly:
 
 ```php
-$user->posts[] = $post;
-$session->create($post);
-$session->sync($user); // walk the owner's relation schemas and adopt the child
+$session->relation($user, 'posts')
+    ->attach($session->identify($posts, 10))
+    ->detach($session->identify($posts, 12));
 $session->flush();
 ```
 
-The runtime relation state also supports explicit add/remove operations:
+Lower-level callers holding managed `RecordState` handles can also mutate `ToManyRelationState` / `ToOneRelationState` directly:
 
 ```php
-$relationState->add($post);
-$relationState->remove($post);
+$relationState->add($postRecord);
+$relationState->remove($postRecord);
 ```
 
 The default DTO array is not itself a change-notifying collection wrapper.
 
-`ToManyRelationState` owns the owner record, relation name, load state, known items, pending additions/removals, and reusable child schema. Known items are the in-memory view, not necessarily the full database relation. `isEmptyKnown()` does not prove the database relation is empty.
+`ToManyRelationState` owns the owner record, relation name, load state, baseline/current `RecordState` items, pending additions/removals, and reusable child schema. Known items are the in-memory view, not necessarily the full database relation. `isEmptyKnown()` does not prove the database relation is empty.
 
-Query hydration seeds baseline membership directly. Inbound synchronization onto an unloaded collection treats present items as pending additions. `ToOneRelationState` keeps baseline and current target identities so the planner can distinguish unchanged, replaced, and cleared references.
+Query hydration seeds and upgrades loaded baselines on `ToManyRelationState` and `ToOneRelationState` via `mergeLoadedBaseline()` while preserving any pending explicit edits already staged in the session. `ToOneRelationState` tracks both baseline target identity and whether that baseline is known (`isBaselineKnown()`).
 
-Relation state records intent; configured persistence planners translate it into foreign-key changes, through-row commands, or deletion where the relation's exclusive policy requires it. A backing collection adapter is not required, and a generic collection library does not own these ORM semantics.
+Relation state records intent; configured persistence planners translate it into foreign-key changes, ordering edges, SQL ownership preconditions, through-row commands, or deletion where the relation's exclusive policy requires it. A backing collection adapter is not required, and core ORM/Database/Schema classes stay strictly agnostic of concrete relation types.
 
 ## Synchronization responsibilities
 
@@ -400,8 +405,8 @@ Several field updates can target one record. Persistence planning reads that rec
 | Admit inbound create and patch graphs | `RepresentationAdoptionEngine` |
 | Prepare and track writable query results | `QueryResultHydrator` |
 | Field conflicts, sync planning, and batch application | `ScalarRepresentationSynchronizer` |
-| Reconcile exposed relation values with runtime state | `RelationRepresentationSynchronizer` |
-| Translate relation deltas into persistence work | `RelationPersistencePlanner` and the relation's configured planner |
+| Edit relation membership and inspect pending diffs | `RelationEditor` via `Session::relation()` |
+| Translate relation deltas into persistence work, order, and preconditions | `RelationPersistencePlanner` and the relation's configured planner |
 | Transactional flush orchestration and rollback | `FlushExecutor` |
 | Schedule scalar/dependent commands and finalize record state | `FlushScheduler` |
 | Convert command values or execute backend commands | `CommandExecutor` / `SqlCommandExecutor` |

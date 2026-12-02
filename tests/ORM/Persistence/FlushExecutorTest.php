@@ -32,7 +32,6 @@ use ON\Data\Schema\RepresentationFieldSchema;
 use ON\Data\Schema\RepresentationRelationSchema;
 use ON\Data\Schema\RepresentationSchema;
 use PHPUnit\Framework\TestCase;
-use stdClass;
 use Tests\ON\Data\ORM\Support\OrmFixture;
 use Tests\ON\Data\ORM\Support\RepresentationStateObjectRegistry;
 use Tests\ON\Data\Support\CallbackCommandExecutor;
@@ -241,16 +240,15 @@ final class FlushExecutorTest extends TestCase
 		[$users, $tags, $through] = $this->usersWithTags();
 		$owner = RecordState::new($users, ['name' => 'Owner']);
 		$target = RecordState::clean($tags->getKey(3), ['id' => 3, 'label' => 'Tag']);
-		$tagRepresentation = $this->representation(['id' => 3, 'label' => 'Tag']);
 		$collection = new ToManyRelationState($owner, 'tags', $this->schemaFor($target));
-		$collection->add($tagRepresentation);
+		$collection->add($target);
 		$executor = new RecordingCommandExecutor(new CommandResult(1));
 
 		$this->expectException(InvalidCommandException::class);
 
 		try {
 			(new FlushExecutor($executor))->flush($this->context(
-				$this->representations($this->tracked($tagRepresentation, $this->schemaFor($target))),
+				new RepresentationStateStore(),
 				$this->records($owner, $target),
 				$this->manyStates($collection)
 			));
@@ -267,9 +265,8 @@ final class FlushExecutorTest extends TestCase
 		[$users, $tags] = $this->usersWithTags();
 		$owner = RecordState::new($users, ['name' => 'Owner']);
 		$target = RecordState::clean($tags->getKey(3), ['id' => 3, 'label' => 'Tag']);
-		$tagRepresentation = $this->representation(['id' => 3, 'label' => 'Tag']);
 		$collection = new ToManyRelationState($owner, 'tags', $this->schemaFor($target));
-		$collection->add($tagRepresentation);
+		$collection->add($target);
 		$records = $this->records($owner, $target);
 		$executor = new class () implements CommandExecutorInterface, TransactionalCommandExecutorInterface {
 			public int $transactions = 0;
@@ -300,7 +297,7 @@ final class FlushExecutorTest extends TestCase
 
 		try {
 			(new FlushExecutor($executor))->flush($this->context(
-				$this->representations($this->tracked($tagRepresentation, $this->schemaFor($target))),
+				new RepresentationStateStore(),
 				$records,
 				$this->manyStates($collection)
 			));
@@ -397,9 +394,8 @@ final class FlushExecutorTest extends TestCase
 		[$users, $tags, $through] = $this->usersWithTags();
 		$owner = RecordState::new($users, ['name' => 'Owner']);
 		$target = RecordState::new($tags, ['label' => 'Tag']);
-		$tagRepresentation = $this->representation(['label' => 'Tag']);
 		$collection = new ToManyRelationState($owner, 'tags', $this->schemaFor($target));
-		$collection->add($tagRepresentation);
+		$collection->add($target);
 		$records = $this->records($owner, $target);
 		$executor = new class () implements CommandExecutorInterface, TransactionalCommandExecutorInterface {
 			public bool $insideTransaction = false;
@@ -435,7 +431,7 @@ final class FlushExecutorTest extends TestCase
 		};
 
 		(new FlushExecutor($executor))->flush($this->context(
-			$this->representations($this->tracked($tagRepresentation, $this->schemaFor($target))),
+			new RepresentationStateStore(),
 			$records,
 			$this->manyStates($collection)
 		));
@@ -613,14 +609,12 @@ final class FlushExecutorTest extends TestCase
 		[$users, $tags, $through] = $this->usersWithTags();
 		$owner = RecordState::clean($users->getKey(10), ['id' => 10, 'name' => 'Owner']);
 		$target = RecordState::clean($tags->getKey(5), ['id' => 5, 'label' => 'Tag']);
-		$item = $this->representation(['id' => 5, 'label' => 'Tag']);
 		$collection = new ToManyRelationState($owner, 'tags', $this->schemaFor($target));
-		$collection->add($item);
+		$collection->add($target);
 		$executor = new RecordingCommandExecutor();
 		$flusher = new FlushExecutor($executor);
 
-		$tracked = $this->tracked($item, $this->schemaFor($target));
-		$representations = $this->representations($tracked);
+		$representations = new RepresentationStateStore();
 		$records = $this->records($owner, $target);
 		$manyStates = $this->manyStates($collection);
 
@@ -639,11 +633,9 @@ final class FlushExecutorTest extends TestCase
 		[$users, $tags, $through] = $this->usersWithTags();
 		$owner = RecordState::clean($users->getKey(10), ['id' => 10, 'name' => 'Owner']);
 		$target = RecordState::clean($tags->getKey(5), ['id' => 5, 'label' => 'Tag']);
-		$item = $this->representation(['id' => 5, 'label' => 'Tag']);
-		$collection = ToManyRelationState::full($owner, 'tags', $this->schemaFor($target), [$item]);
-		$collection->remove($item);
-		$tracked = $this->tracked($item, $this->schemaFor($target));
-		$representations = $this->representations($tracked);
+		$collection = ToManyRelationState::full($owner, 'tags', $this->schemaFor($target), [$target]);
+		$collection->remove($target);
+		$representations = new RepresentationStateStore();
 		$records = $this->records($owner, $target);
 		$manyStates = $this->manyStates($collection);
 		$executor = new RecordingCommandExecutor();
@@ -664,15 +656,13 @@ final class FlushExecutorTest extends TestCase
 		[$posts, $users] = $this->postsWithDefaultBelongsToAuthor();
 		$owner = RecordState::clean($posts->getKey(5), ['id' => 5, 'title' => 'Post', 'author_id' => null]);
 		$target = RecordState::clean($users->getKey(10), ['id' => 10, 'name' => 'Author']);
-		$targetObject = $this->representation(['id' => 10, 'name' => 'Author']);
 		$reference = new ToOneRelationState($owner, 'author', $this->schemaFor($target));
-		$reference->set($targetObject);
-		$tracked = $this->tracked($targetObject, $this->schemaFor($target));
+		$reference->set($target);
 		$executor = new RecordingCommandExecutor();
 		$flusher = new FlushExecutor($executor);
 
-		$flusher->flush($this->context($this->representations($tracked), $this->records($owner, $target), new RelationStateStore(), $this->oneStates($reference)));
-		$flusher->flush($this->context($this->representations($tracked), $this->records($owner, $target), new RelationStateStore(), $this->oneStates($reference)));
+		$flusher->flush($this->context(new RepresentationStateStore(), $this->records($owner, $target), new RelationStateStore(), $this->oneStates($reference)));
+		$flusher->flush($this->context(new RepresentationStateStore(), $this->records($owner, $target), new RelationStateStore(), $this->oneStates($reference)));
 
 		self::assertFalse($reference->hasChanges());
 		self::assertCount(1, $executor->getCommands());
@@ -684,15 +674,13 @@ final class FlushExecutorTest extends TestCase
 		[$posts, $users] = $this->postsWithDefaultBelongsToAuthor();
 		$owner = RecordState::clean($posts->getKey(5), ['id' => 5, 'title' => 'Post', 'author_id' => 10]);
 		$target = RecordState::clean($users->getKey(10), ['id' => 10, 'name' => 'Author']);
-		$baselineObject = $this->representation(['id' => 10, 'name' => 'Author']);
-		$reference = new ToOneRelationState($owner, 'author', $this->schemaFor($target), $baselineObject);
+		$reference = new ToOneRelationState($owner, 'author', $this->schemaFor($target), $target);
 		$reference->clear();
-		$tracked = $this->tracked($baselineObject, $this->schemaFor($target));
 		$executor = new RecordingCommandExecutor();
 		$flusher = new FlushExecutor($executor);
 
-		$flusher->flush($this->context($this->representations($tracked), $this->records($owner, $target), new RelationStateStore(), $this->oneStates($reference)));
-		$flusher->flush($this->context($this->representations($tracked), $this->records($owner, $target), new RelationStateStore(), $this->oneStates($reference)));
+		$flusher->flush($this->context(new RepresentationStateStore(), $this->records($owner, $target), new RelationStateStore(), $this->oneStates($reference)));
+		$flusher->flush($this->context(new RepresentationStateStore(), $this->records($owner, $target), new RelationStateStore(), $this->oneStates($reference)));
 
 		self::assertFalse($reference->hasChanges());
 		self::assertCount(1, $executor->getCommands());
@@ -713,105 +701,81 @@ final class FlushExecutorTest extends TestCase
 		self::assertSame(['after'], RecordingRelationPersistencePlanner::$observedOwnerValues);
 	}
 
-	public function testRelationRepresentationSyncRunsAfterScalarRepresentationSyncAndBeforeRelationPersistencePlanning(): void
+	public function testFlushDoesNotInferRelationMembershipFromExistingRepresentationProperties(): void
 	{
 		$users = $this->usersWithPosts();
 		$record = RecordState::clean($users->getKey(10), ['id' => 10, 'name' => 'before']);
-		$item = new stdClass();
+		$post = RecordState::clean($this->posts()->getKey(5), ['id' => 5, 'title' => 'Post']);
+		$item = $this->representation(['id' => 5, 'title' => 'Post']);
 		$tracked = $this->tracked($this->representation(['name' => 'after', 'posts' => [$item]]), $this->ownerSchemaWithPosts($record));
-
-		(new FlushExecutor(new RecordingCommandExecutor()))->flush($this->context($this->representations($tracked, $this->tracked($item, new RepresentationSchema($this->posts()))), $this->records($record), new RelationStateStore()));
-
-		self::assertSame(['after'], RecordingRelationPersistencePlanner::$observedOwnerValues);
-		self::assertCount(1, RecordingRelationPersistencePlanner::$collections);
-		self::assertSame([$item], RecordingRelationPersistencePlanner::$collections[0]->getItems());
-	}
-
-	public function testRelationRepresentationSyncCanCreateToManyRelationStateThatIsPlannedByRelationPersistencePlanner(): void
-	{
-		$users = $this->usersWithPosts();
-		$record = RecordState::clean($users->getKey(10), ['id' => 10, 'name' => 'Owner']);
-		$item = new stdClass();
-		$manyStates = new RelationStateStore();
-
-		(new FlushExecutor(new RecordingCommandExecutor()))->flush($this->context(
-			$this->representations(
-				$this->tracked($this->representation(['name' => 'Owner', 'posts' => [$item]]), $this->ownerSchemaWithPosts($record)),
-				$this->tracked($item, new RepresentationSchema($this->posts()))
-			),
-			$this->records($record),
-			$manyStates
-		));
-
-		$collection = $manyStates->get($record, 'posts');
-		self::assertInstanceOf(ToManyRelationState::class, $collection);
-		self::assertSame([$collection], RecordingRelationPersistencePlanner::$collections);
-		self::assertFalse($collection->hasChanges());
-	}
-
-	public function testReferencesArePassedThroughRelationRepresentationSyncAndRelationPersistencePlanning(): void
-	{
-		$users = $this->usersWithProfile();
-		$record = RecordState::clean($users->getKey(10), ['id' => 10, 'name' => 'Owner']);
-		$target = new stdClass();
 		$relations = new RelationStateStore();
 
 		(new FlushExecutor(new RecordingCommandExecutor()))->flush($this->context(
-			$this->representations(
-				$this->tracked($this->representation(['name' => 'Owner', 'profile' => $target]), $this->ownerSchemaWithProfile($record)),
-				$this->tracked($target, new RepresentationSchema($this->profiles()))
-			),
-			$this->records($record),
-			$relations
+			$this->representations($tracked, $this->tracked($item, $this->schemaFor($post))),
+			$this->records($record, $post),
+			$relations,
 		));
 
-		$reference = $relations->get($record, 'profile');
-		self::assertInstanceOf(ToOneRelationState::class, $reference);
-		self::assertSame($target, $reference->getTarget());
-		self::assertSame([$reference], RecordingRelationPersistencePlanner::$changes);
-		self::assertFalse($reference->hasChanges());
+		self::assertSame(0, RecordingRelationPersistencePlanner::$calls);
+		self::assertNull($relations->get($record, 'posts'));
+		self::assertSame('after', $record->getValue('name'));
 	}
 
-	public function testRelationRepresentationSyncExceptionPreventsScalarRecordFlush(): void
-	{
-		$users = $this->usersWithPosts();
-		$record = RecordState::clean($users->getKey(10), ['id' => 10, 'name' => 'before']);
-		$executor = new RecordingCommandExecutor();
-
-		$this->expectException(SyncException::class);
-
-		try {
-			(new FlushExecutor($executor))->flush($this->context(
-				$this->representations($this->tracked($this->representation(['name' => 'after', 'posts' => 'bad']), $this->ownerSchemaWithPosts($record))),
-				$this->records($record),
-				new RelationStateStore()
-			));
-		} finally {
-			self::assertSame([], $executor->getCommands());
-			self::assertSame(0, RecordingRelationPersistencePlanner::$calls);
-		}
-	}
-
-	public function testRelationChangesInferredByRelationRepresentationSyncAreClearedOnlyAfterSuccessfulFlush(): void
+	public function testExplicitToManyRelationStateIsPlannedAndClearedAfterSuccessfulFlush(): void
 	{
 		RecordingRelationPersistencePlanner::$addCommand = true;
 		$users = $this->usersWithPosts();
 		$record = RecordState::clean($users->getKey(10), ['id' => 10, 'name' => 'Owner']);
-		$item = new stdClass();
-		$manyStates = new RelationStateStore();
+		$item = RecordState::new($this->posts(), ['title' => 'Post']);
+		$collection = new ToManyRelationState($record, 'posts', $this->postSchema());
+		$collection->add($item);
 
 		(new FlushExecutor(new RecordingCommandExecutor()))->flush($this->context(
-			$this->representations(
-				$this->tracked($this->representation(['name' => 'Owner', 'posts' => [$item]]), $this->ownerSchemaWithPosts($record)),
-				$this->tracked($item, new RepresentationSchema($this->posts()))
-			),
-			$this->records($record),
-			$manyStates
+			new RepresentationStateStore(),
+			$this->records($record, $item),
+			$this->manyStates($collection)
 		));
 
-		$collection = $manyStates->get($record, 'posts');
-		self::assertInstanceOf(ToManyRelationState::class, $collection);
+		self::assertSame([$collection], RecordingRelationPersistencePlanner::$collections);
 		self::assertFalse($collection->hasChanges());
+	}
+
+	public function testExplicitToOneRelationStateIsPlannedAndClearedAfterSuccessfulFlush(): void
+	{
+		$users = $this->usersWithProfile();
+		$record = RecordState::clean($users->getKey(10), ['id' => 10, 'name' => 'Owner']);
+		$target = RecordState::new($this->profiles(), ['label' => 'Profile']);
+		$reference = ToOneRelationState::known($record, 'profile', $this->postSchema());
+		$reference->set($target);
+
+		(new FlushExecutor(new RecordingCommandExecutor()))->flush($this->context(
+			new RepresentationStateStore(),
+			$this->records($record, $target),
+			new RelationStateStore(),
+			$this->oneStates($reference)
+		));
+
+		self::assertSame([$reference], RecordingRelationPersistencePlanner::$changes);
+		self::assertFalse($reference->hasChanges());
+	}
+
+	public function testPrepareExceptionBeforeSnapshotDoesNotClearTrackedRelationStates(): void
+	{
+		$users = $this->usersWithPosts();
+		$owner = RecordState::clean($users->getKey(10), ['id' => 10, 'name' => 'Owner']);
+		$collection = $this->changedToManyRelationState($owner);
+		$relations = $this->manyStates($collection);
+		$context = $this->context(new RepresentationStateStore(), $this->records($owner), $relations);
+
+		try {
+			(new FlushExecutor(new RecordingCommandExecutor()))->flush($context, prepare: static function (): void {
+				throw new SyncException('prepare failed');
+			});
+			self::fail('Expected prepare exception.');
+		} catch (SyncException) {
+			self::assertSame($collection, $relations->get($owner, 'posts'));
+			self::assertTrue($collection->hasChanges());
+		}
 	}
 
 	public function testPlannedToOneRelationStateChangesAreClearedOnlyAfterSuccessfulFlush(): void
@@ -909,18 +873,24 @@ final class FlushExecutorTest extends TestCase
 		}
 	}
 
-	public function testReferenceChangesAreNotClearedIfRelationRepresentationSyncThrows(): void
+	public function testReferenceChangesAreNotClearedIfScalarRepresentationSyncThrows(): void
 	{
 		$users = $this->usersWithProfile();
 		$record = RecordState::clean($users->getKey(10), ['id' => 10, 'name' => 'before']);
 		$reference = $this->changedToOneRelationState($record);
 		$executor = new RecordingCommandExecutor();
+		$schema = $this->schema([
+			'name' => [$record, 'name'],
+		]);
+		$conflictRepresentation = $this->representation(['name' => 'from representation']);
+		$tracked = $this->tracked($conflictRepresentation, $schema);
+		$record->setValue('name', 'from record');
 
 		$this->expectException(SyncException::class);
 
 		try {
 			(new FlushExecutor($executor))->flush($this->context(
-				$this->representations($this->tracked($this->representation(['name' => 'after', 'profile' => 'bad']), $this->ownerSchemaWithProfile($record))),
+				$this->representations($tracked),
 				$this->records($record),
 				new RelationStateStore(),
 				$this->oneStates($reference)
@@ -958,13 +928,12 @@ final class FlushExecutorTest extends TestCase
 		[$users, $posts] = $this->usersWithDefaultHasManyPosts();
 		$owner = RecordState::clean($users->getKey(10), ['id' => 10, 'name' => 'Owner']);
 		$child = RecordState::clean($posts->getKey(5), ['id' => 5, 'title' => 'Post', 'user_id' => null]);
-		$item = $this->representation(['id' => 5, 'title' => 'Post', 'user_id' => null]);
 		$collection = new ToManyRelationState($owner, 'posts', $this->schemaFor($child));
-		$collection->add($item);
+		$collection->add($child);
 		$executor = new RecordingCommandExecutor();
 
 		(new FlushExecutor($executor))->flush($this->context(
-			$this->representations($this->tracked($item, $this->schemaFor($child))),
+			new RepresentationStateStore(),
 			$this->records($owner, $child),
 			$this->manyStates($collection)
 		));
@@ -987,16 +956,15 @@ final class FlushExecutorTest extends TestCase
 		[$users, $posts] = $this->usersWithDefaultHasManyPosts();
 		$owner = RecordState::new($users, ['name' => 'Owner']);
 		$child = RecordState::new($posts, ['title' => 'Post']);
-		$postRepresentation = $this->representation(['title' => 'Post']);
 		$collection = new ToManyRelationState($owner, 'posts', $this->schemaFor($child));
-		$collection->add($postRepresentation);
+		$collection->add($child);
 		$executor = new RecordingCommandExecutor(results: [
 			new CommandResult(1, ['id' => 10]),
 			new CommandResult(1, ['id' => 5]),
 		]);
 
 		(new FlushExecutor($executor))->flush($this->context(
-			$this->representations($this->tracked($postRepresentation, $this->schemaFor($child))),
+			new RepresentationStateStore(),
 			$this->records($owner, $child),
 			$this->manyStates($collection)
 		));
@@ -1024,9 +992,8 @@ final class FlushExecutorTest extends TestCase
 		[$users, $tags, $through] = $this->usersWithTags();
 		$owner = RecordState::new($users, ['name' => 'Owner']);
 		$target = RecordState::new($tags, ['label' => 'Tag']);
-		$tagRepresentation = $this->representation(['label' => 'Tag']);
 		$collection = new ToManyRelationState($owner, 'tags', $this->schemaFor($target));
-		$collection->add($tagRepresentation);
+		$collection->add($target);
 		$executor = new RecordingCommandExecutor(results: [
 			new CommandResult(1, ['id' => 10]),
 			new CommandResult(1, ['id' => 3]),
@@ -1034,7 +1001,7 @@ final class FlushExecutorTest extends TestCase
 		]);
 
 		(new FlushExecutor($executor))->flush($this->context(
-			$this->representations($this->tracked($tagRepresentation, $this->schemaFor($target))),
+			new RepresentationStateStore(),
 			$this->records($owner, $target),
 			$this->manyStates($collection)
 		));
@@ -1060,16 +1027,15 @@ final class FlushExecutorTest extends TestCase
 		[$users, $tags, $through] = $this->usersWithTags();
 		$owner = RecordState::clean($users->getKey(10), ['id' => 10, 'name' => 'Owner']);
 		$target = RecordState::new($tags, ['label' => 'Tag']);
-		$tagRepresentation = $this->representation(['label' => 'Tag']);
 		$collection = new ToManyRelationState($owner, 'tags', $this->schemaFor($target));
-		$collection->add($tagRepresentation);
+		$collection->add($target);
 		$executor = new RecordingCommandExecutor(results: [
 			new CommandResult(1, ['id' => 3]),
 			new CommandResult(1),
 		]);
 
 		(new FlushExecutor($executor))->flush($this->context(
-			$this->representations($this->tracked($tagRepresentation, $this->schemaFor($target))),
+			new RepresentationStateStore(),
 			$this->records($owner, $target),
 			$this->manyStates($collection)
 		));
@@ -1090,16 +1056,15 @@ final class FlushExecutorTest extends TestCase
 		[$users, $tags, $through] = $this->usersWithTags();
 		$owner = RecordState::new($users, ['name' => 'Owner']);
 		$target = RecordState::clean($tags->getKey(3), ['id' => 3, 'label' => 'Tag']);
-		$tagRepresentation = $this->representation(['id' => 3, 'label' => 'Tag']);
 		$collection = new ToManyRelationState($owner, 'tags', $this->schemaFor($target));
-		$collection->add($tagRepresentation);
+		$collection->add($target);
 		$executor = new RecordingCommandExecutor(results: [
 			new CommandResult(1, ['id' => 10]),
 			new CommandResult(1),
 		]);
 
 		(new FlushExecutor($executor))->flush($this->context(
-			$this->representations($this->tracked($tagRepresentation, $this->schemaFor($target))),
+			new RepresentationStateStore(),
 			$this->records($owner, $target),
 			$this->manyStates($collection)
 		));
@@ -1120,13 +1085,12 @@ final class FlushExecutorTest extends TestCase
 		[$users, $posts] = $this->usersWithDefaultHasManyPosts(nullable: true);
 		$owner = RecordState::clean($users->getKey(10), ['id' => 10, 'name' => 'Owner']);
 		$child = RecordState::clean($posts->getKey(5), ['id' => 5, 'title' => 'Post', 'user_id' => 10]);
-		$item = $this->representation(['id' => 5, 'title' => 'Post', 'user_id' => 10]);
-		$collection = ToManyRelationState::full($owner, 'posts', $this->schemaFor($child), [$item]);
-		$collection->remove($item);
+		$collection = ToManyRelationState::full($owner, 'posts', $this->schemaFor($child), [$child]);
+		$collection->remove($child);
 		$executor = new RecordingCommandExecutor();
 
 		(new FlushExecutor($executor))->flush($this->context(
-			$this->representations($this->tracked($item, $this->schemaFor($child))),
+			new RepresentationStateStore(),
 			$this->records($owner, $child),
 			$this->manyStates($collection)
 		));
@@ -1149,18 +1113,15 @@ final class FlushExecutorTest extends TestCase
 		[$users, $profiles] = $this->usersWithDefaultHasOneProfile();
 		$owner = RecordState::clean($users->getKey(10), ['id' => 10, 'name' => 'Owner']);
 		$target = RecordState::clean($profiles->getKey(5), ['id' => 5, 'label' => 'Profile', 'user_id' => null]);
-		$profileRepresentation = $this->representation(['id' => 5, 'label' => 'Profile', 'user_id' => null]);
-		$ownerRepresentation = $this->representation(['name' => 'Owner', 'profile' => $profileRepresentation]);
+		$reference = ToOneRelationState::known($owner, 'profile', $this->schemaFor($target));
+		$reference->set($target);
 		$executor = new RecordingCommandExecutor();
 
 		(new FlushExecutor($executor))->flush($this->context(
-			$this->representations(
-				$this->tracked($profileRepresentation, $this->schemaFor($target)),
-				$this->tracked($ownerRepresentation, $this->ownerSchemaWithProfile($owner))
-			),
+			new RepresentationStateStore(),
 			$this->records($owner, $target),
 			new RelationStateStore(),
-			new RelationStateStore()
+			$this->oneStates($reference),
 		));
 
 		self::assertSame(10, $target->getValue('user_id'));
@@ -1333,7 +1294,7 @@ final class FlushExecutorTest extends TestCase
 	private function changedToManyRelationState(RecordState $owner): ToManyRelationState
 	{
 		$collection = new ToManyRelationState($owner, 'posts', $this->postSchema());
-		$collection->add(new stdClass());
+		$collection->add(RecordState::new($this->posts()));
 
 		return $collection;
 	}
@@ -1341,7 +1302,7 @@ final class FlushExecutorTest extends TestCase
 	private function changedToOneRelationState(RecordState $owner): ToOneRelationState
 	{
 		$reference = new ToOneRelationState($owner, 'profile', $this->postSchema());
-		$reference->set(new stdClass());
+		$reference->set(RecordState::new($this->profiles()));
 
 		return $reference;
 	}

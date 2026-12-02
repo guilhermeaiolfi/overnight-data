@@ -173,12 +173,16 @@ final class SessionTest extends TestCase
 
 		$owner = $session->getRepresentations()->get($user)?->requireRootRecord();
 		self::assertInstanceOf(RecordState::class, $owner);
+		$profileRecord = $session->getRepresentations()->get($profile)?->requireRootRecord();
+		$postRecord = $session->getRepresentations()->get($post)?->requireRootRecord();
+		self::assertInstanceOf(RecordState::class, $profileRecord);
+		self::assertInstanceOf(RecordState::class, $postRecord);
 		$one = $session->getRelations()->get($owner, 'profile');
 		$many = $session->getRelations()->get($owner, 'posts');
 		self::assertInstanceOf(ToOneRelationState::class, $one);
 		self::assertInstanceOf(ToManyRelationState::class, $many);
-		self::assertSame($profile, $one->getTarget());
-		self::assertSame([$post], $many->getItems());
+		self::assertSame($profileRecord, $one->getTarget());
+		self::assertSame([$postRecord], $many->getItems());
 		self::assertTrue($session->getRepresentations()->has($profile));
 		self::assertTrue($session->getRepresentations()->has($post));
 
@@ -195,8 +199,8 @@ final class SessionTest extends TestCase
 		self::assertSame(['id' => 11, 'name' => 'Owner'], $inserts['users']);
 		self::assertSame(['id' => 21, 'label' => 'Edited profile', 'user_id' => 11], $inserts['profiles']);
 		self::assertSame(['id' => 31, 'title' => 'Edited post', 'user_id' => 11], $inserts['posts']);
-		self::assertSame($profile, $one->getBaselineTarget());
-		self::assertSame([$post], $many->getItems());
+		self::assertSame($profileRecord, $one->getBaselineTarget());
+		self::assertSame([$postRecord], $many->getItems());
 	}
 
 	public function testRecordStateStoreAddRegistersExistingRecord(): void
@@ -609,8 +613,9 @@ final class SessionTest extends TestCase
 		self::assertInstanceOf(RepresentationState::class, $trackedOwner);
 		$owner = $trackedOwner->getSingleRecord();
 		self::assertInstanceOf(RecordState::class, $owner);
-		self::assertInstanceOf(RepresentationState::class, $session->getRepresentations()->get($postRepresentation));
-		self::assertSame([$postRepresentation], $session->getRelations()->get($owner, 'posts')?->getItems());
+		$trackedPost = $session->getRepresentations()->get($postRepresentation);
+		self::assertInstanceOf(RepresentationState::class, $trackedPost);
+		self::assertSame([$trackedPost->requireRootRecord()], $session->getRelations()->get($owner, 'posts')?->getItems());
 		self::assertCount(1, $result->getRelationChanges());
 	}
 
@@ -669,7 +674,7 @@ final class SessionTest extends TestCase
 		self::assertInstanceOf(RecordState::class, $owner);
 		self::assertSame([], $owner->getValues());
 		self::assertSame([], $session->getRelations()->get($owner, 'posts')?->getItems());
-		self::assertCount(1, $result->getRelationChanges());
+		self::assertSame([], $result->getRelationChanges());
 	}
 
 	public function testSyncUntrackedRootWithSchemaTracksOneRelatedPlainTarget(): void
@@ -685,8 +690,9 @@ final class SessionTest extends TestCase
 		self::assertInstanceOf(RepresentationState::class, $trackedOwner);
 		$owner = $trackedOwner->getSingleRecord();
 		self::assertInstanceOf(RecordState::class, $owner);
-		self::assertInstanceOf(RepresentationState::class, $session->getRepresentations()->get($profileRepresentation));
-		self::assertSame($profileRepresentation, $session->getRelations()->get($owner, 'profile')?->getTarget());
+		$trackedProfile = $session->getRepresentations()->get($profileRepresentation);
+		self::assertInstanceOf(RepresentationState::class, $trackedProfile);
+		self::assertSame($trackedProfile->requireRootRecord(), $session->getRelations()->get($owner, 'profile')?->getTarget());
 		self::assertCount(1, $result->getRelationChanges());
 	}
 
@@ -1057,10 +1063,8 @@ final class SessionTest extends TestCase
 		$owner->setValue('name', 'Ada Lovelace');
 		$target = RecordState::clean($tags->getKey(3), ['id' => 3, 'label' => 'math']);
 		$session->getRecords()->add($target);
-		$item = $this->representation(['id' => 3, 'label' => 'math']);
-		$this->adoptWithRecord($session, $item, $this->tagTemplateSchemaFor($tags), $target);
 		$collection = new ToManyRelationState($owner, 'tags', $this->schemaFor($target));
-		$collection->add($item);
+		$collection->add($target);
 		$session->getRelations()->add($collection);
 
 		$session->flush();
@@ -1077,7 +1081,7 @@ final class SessionTest extends TestCase
 		self::assertFalse($collection->hasChanges());
 	}
 
-	public function testFlushInfersHasManyRelationAddFromRepresentationStateGraph(): void
+	public function testFlushPersistsExplicitHasManyRelationAdd(): void
 	{
 		[$users, $posts] = $this->usersWithDefaultHasManyPosts();
 		$executor = new RecordingCommandExecutor();
@@ -1091,11 +1095,12 @@ final class SessionTest extends TestCase
 		$this->adoptWithRecord($session, $ownerRepresentation, $this->ownerTemplateSchemaWithPosts($users, $posts), $owner);
 		$this->adoptWithRecord($session, $postRepresentation, $this->postTemplateSchemaFor($posts), $child);
 
+		$session->relation($ownerRepresentation, 'posts')->attach($postRepresentation);
 		$session->flush();
 
 		$collection = $session->getRelations()->get($owner, 'posts');
 		self::assertInstanceOf(ToManyRelationState::class, $collection);
-		self::assertSame([$postRepresentation], $collection->getItems());
+		self::assertSame([$child], $collection->getItems());
 		self::assertFalse($collection->hasChanges());
 		self::assertSame(10, $child->getValue('user_id'));
 		self::assertCount(1, $executor->getCommands());
@@ -1109,7 +1114,7 @@ final class SessionTest extends TestCase
 		self::assertSame(['user_id' => 10], $command->getChanges());
 	}
 
-	public function testFlushInfersBelongsToReferenceSetFromRepresentationStateGraph(): void
+	public function testFlushPersistsExplicitBelongsToReferenceSet(): void
 	{
 		[$posts, $users] = $this->postsWithDefaultBelongsToAuthor();
 		$executor = new RecordingCommandExecutor();
@@ -1119,15 +1124,16 @@ final class SessionTest extends TestCase
 		$target = RecordState::clean($users->getKey(10), ['id' => 10, 'name' => 'Ada']);
 		$session->getRecords()->add($target);
 		$authorRepresentation = $this->representation(['id' => 10, 'name' => 'Ada']);
-		$ownerRepresentation = $this->representation(['title' => 'Post', 'author' => $authorRepresentation]);
+		$ownerRepresentation = $this->representation(['title' => 'Post', 'author' => null]);
 		$this->adoptWithRecord($session, $authorRepresentation, $this->userTemplateSchemaFor($users), $target);
 		$this->adoptWithRecord($session, $ownerRepresentation, $this->postTemplateSchemaWithAuthor($posts, $users), $owner);
 
+		$session->relation($ownerRepresentation, 'author')->set($authorRepresentation);
 		$session->flush();
 
 		$reference = $session->getRelations()->get($owner, 'author');
 		self::assertInstanceOf(ToOneRelationState::class, $reference);
-		self::assertSame($authorRepresentation, $reference->getTarget());
+		self::assertSame($target, $reference->getTarget());
 		self::assertFalse($reference->hasChanges());
 		self::assertSame(10, $owner->getValue('author_id'));
 		self::assertCount(1, $executor->getCommands());
@@ -1141,18 +1147,19 @@ final class SessionTest extends TestCase
 		self::assertSame(['author_id' => 10], $command->getChanges());
 	}
 
-	public function testFlushInfersNullableBelongsToReferenceClearFromRepresentationStateGraph(): void
+	public function testFlushPersistsNullableBelongsToReferenceClear(): void
 	{
 		[$posts, $users] = $this->postsWithDefaultBelongsToAuthor();
 		$executor = new RecordingCommandExecutor();
 		$session = new Session($executor);
 		$owner = RecordState::clean($posts->getKey(5), ['id' => 5, 'title' => 'Post', 'author_id' => 10]);
 		$session->getRecords()->add($owner);
-		$baselineAuthor = new stdClass();
+		$baselineAuthor = RecordState::clean($users->getKey(10), ['id' => 10, 'name' => 'Ada']);
 		$ownerRepresentation = $this->representation(['title' => 'Post', 'author' => null]);
 		$this->adoptWithRecord($session, $ownerRepresentation, $this->postTemplateSchemaWithAuthor($posts, $users), $owner);
 		$session->getRelations()->add(new ToOneRelationState($owner, 'author', $this->userTemplateSchemaFor($users), $baselineAuthor));
 
+		$session->relation($ownerRepresentation, 'author')->clear();
 		$session->flush();
 
 		$reference = $session->getRelations()->get($owner, 'author');
@@ -1171,7 +1178,7 @@ final class SessionTest extends TestCase
 		self::assertSame(['author_id' => null], $command->getChanges());
 	}
 
-	public function testFlushInfersHasOneReferenceSetFromRepresentationStateGraph(): void
+	public function testFlushPersistsExplicitHasOneReferenceSetWithKnownBaseline(): void
 	{
 		[$users, $profiles] = $this->usersWithDefaultHasOneProfile();
 		$executor = new RecordingCommandExecutor();
@@ -1181,15 +1188,17 @@ final class SessionTest extends TestCase
 		$target = RecordState::clean($profiles->getKey(5), ['id' => 5, 'label' => 'Profile', 'user_id' => null]);
 		$session->getRecords()->add($target);
 		$profileRepresentation = $this->representation(['id' => 5, 'label' => 'Profile', 'user_id' => null]);
-		$ownerRepresentation = $this->representation(['name' => 'Owner', 'profile' => $profileRepresentation]);
+		$ownerRepresentation = $this->representation(['name' => 'Owner', 'profile' => null]);
 		$this->adoptWithRecord($session, $profileRepresentation, $this->profileTemplateSchemaFor($profiles), $target);
 		$this->adoptWithRecord($session, $ownerRepresentation, $this->ownerTemplateSchemaWithProfile($users, $profiles), $owner);
+		$session->getRelations()->add(ToOneRelationState::known($owner, 'profile', $this->profileTemplateSchemaFor($profiles)));
 
+		$session->relation($ownerRepresentation, 'profile')->set($profileRepresentation);
 		$session->flush();
 
 		$reference = $session->getRelations()->get($owner, 'profile');
 		self::assertInstanceOf(ToOneRelationState::class, $reference);
-		self::assertSame($profileRepresentation, $reference->getTarget());
+		self::assertSame($target, $reference->getTarget());
 		self::assertFalse($reference->hasChanges());
 		self::assertSame(10, $target->getValue('user_id'));
 		self::assertCount(1, $executor->getCommands());
@@ -1318,27 +1327,23 @@ final class SessionTest extends TestCase
 		self::assertInstanceOf(UpdateCommand::class, $executor->getCommands()[0]);
 	}
 
-	public function testSyncWithoutObjectAndFlushStillDoNotAutoAdoptNewRelatedObject(): void
+	public function testSyncWithoutObjectAndFlushDoNotAutoAdoptNewRelatedObject(): void
 	{
 		[$users, $posts] = $this->usersWithDefaultHasManyPosts();
-		$session = new Session(new RecordingCommandExecutor());
+		$executor = new RecordingCommandExecutor();
+		$session = new Session($executor);
 		$owner = RecordState::clean($users->getKey(10), ['id' => 10, 'name' => 'Owner']);
 		$session->getRecords()->add($owner);
 		$postRepresentation = $this->representation(['id' => 5, 'title' => 'Post', 'user_id' => null]);
 		$ownerRepresentation = $this->representation(['name' => 'Owner', 'posts' => [$postRepresentation]]);
 		$this->adoptWithRecord($session, $ownerRepresentation, $this->ownerTemplateSchemaWithPosts($users, $posts), $owner);
 
-		try {
-			$session->sync();
-			self::fail('Expected sync to reject the untracked related object.');
-		} catch (SyncException $exception) {
-			self::assertStringContainsString('not tracked', $exception->getMessage());
-		}
-
-		$this->expectException(SyncException::class);
-		$this->expectExceptionMessage('not tracked');
-
+		$result = $session->sync();
 		$session->flush();
+
+		self::assertFalse($session->getRepresentations()->has($postRepresentation));
+		self::assertSame([], $result->getRelationChanges());
+		self::assertSame([], $executor->getCommands());
 	}
 
 	public function testCallingSyncBeforeFlushDoesNotDuplicateRelationChanges(): void
@@ -1351,10 +1356,11 @@ final class SessionTest extends TestCase
 		$child = RecordState::clean($posts->getKey(5), ['id' => 5, 'title' => 'Post', 'user_id' => null]);
 		$session->getRecords()->add($child);
 		$postRepresentation = $this->representation(['id' => 5, 'title' => 'Post', 'user_id' => null]);
-		$ownerRepresentation = $this->representation(['name' => 'Owner', 'posts' => [$postRepresentation]]);
+		$ownerRepresentation = $this->representation(['name' => 'Owner', 'posts' => []]);
 		$this->adoptWithRecord($session, $ownerRepresentation, $this->ownerTemplateSchemaWithPosts($users, $posts), $owner);
 		$this->adoptWithRecord($session, $postRepresentation, $this->postTemplateSchemaFor($posts), $child);
 
+		$session->relation($ownerRepresentation, 'posts')->attach($postRepresentation);
 		$syncResult = $session->sync();
 		$session->flush();
 
@@ -1362,7 +1368,7 @@ final class SessionTest extends TestCase
 		self::assertCount(1, $executor->getCommands());
 		$collection = $session->getRelations()->get($owner, 'posts');
 		self::assertInstanceOf(ToManyRelationState::class, $collection);
-		self::assertSame([$postRepresentation], $collection->getItems());
+		self::assertSame([$child], $collection->getItems());
 		self::assertFalse($collection->hasChanges());
 	}
 
@@ -1373,12 +1379,13 @@ final class SessionTest extends TestCase
 		$session = new Session($executor);
 		$owner = RecordState::clean($users->getKey(10), ['id' => 10, 'name' => 'Owner']);
 		$session->getRecords()->add($owner);
+		$newChildRecord = RecordState::new($posts, ['title' => 'New child', 'user_id' => null]);
 		$newChild = $this->representation(['id' => null, 'title' => 'New child', 'user_id' => null]);
-		$this->adoptWithRecord($session, $newChild, $this->postTemplateSchemaFor($posts), RecordState::new($posts, ['title' => 'New child', 'user_id' => null]));
+		$this->adoptWithRecord($session, $newChild, $this->postTemplateSchemaFor($posts), $newChildRecord);
 		$collection = new ToManyRelationState($owner, 'posts', $this->postTemplateSchemaFor($posts));
 		$session->getRelations()->add($collection);
 
-		$collection->add($newChild);
+		$collection->add($newChildRecord);
 		$session->flush();
 		$session->flush();
 
@@ -1409,11 +1416,11 @@ final class SessionTest extends TestCase
 			$owner,
 			'posts',
 			$this->postTemplateSchemaFor($posts),
-			[$childRepresentation],
+			[$child],
 		);
 		$session->getRelations()->add($collection);
 
-		$collection->remove($childRepresentation);
+		$collection->remove($child);
 		$session->flush();
 		$session->flush();
 
@@ -1485,16 +1492,17 @@ final class SessionTest extends TestCase
 			'name' => 'Owner',
 		]);
 		$session->getRecords()->add($owner);
-		$newChild = $this->representation(['label' => 'Composite child', 'tenant_ref' => null, 'user_ref' => null]);
-		$this->adoptWithRecord($session, $newChild, $this->compositeChildSchemaFor($children), RecordState::new($children, [
+		$newChildRecord = RecordState::new($children, [
 			'label' => 'Composite child',
 			'tenant_ref' => null,
 			'user_ref' => null,
-		]));
+		]);
+		$newChild = $this->representation(['label' => 'Composite child', 'tenant_ref' => null, 'user_ref' => null]);
+		$this->adoptWithRecord($session, $newChild, $this->compositeChildSchemaFor($children), $newChildRecord);
 		$collection = new ToManyRelationState($owner, 'children', $this->compositeChildSchemaFor($children));
 		$session->getRelations()->add($collection);
 
-		$collection->add($newChild);
+		$collection->add($newChildRecord);
 		$session->flush();
 		$session->flush();
 
@@ -1517,11 +1525,11 @@ final class SessionTest extends TestCase
 		$session = new Session($executor);
 		$owner = RecordState::clean($users->getKey(10), ['id' => 10, 'name' => 'Owner']);
 		$session->getRecords()->add($owner);
-		$tag = $session->identify($tags, ['id' => 3]);
-		$collection = new ToManyRelationState($owner, 'tags', $this->tagTemplateSchemaFor($tags));
-		$session->getRelations()->add($collection);
+		$tag = $session->identify($tags, 3);
+		$session->relation($owner, 'tags')->detach($tag);
+		$collection = $session->getRelations()->get($owner, 'tags');
+		self::assertInstanceOf(ToManyRelationState::class, $collection);
 
-		$collection->remove($tag);
 		$session->flush();
 		$session->flush();
 
@@ -1633,7 +1641,7 @@ final class SessionTest extends TestCase
 	private function changedToManyRelationState(RecordState $owner): ToManyRelationState
 	{
 		$collection = new ToManyRelationState($owner, 'posts', $this->postSchema());
-		$collection->add(new stdClass());
+		$collection->add(RecordState::new($this->posts()));
 
 		return $collection;
 	}
@@ -1641,7 +1649,7 @@ final class SessionTest extends TestCase
 	private function changedToOneRelationState(RecordState $owner): ToOneRelationState
 	{
 		$reference = new ToOneRelationState($owner, 'profile', $this->postSchema());
-		$reference->set(new stdClass());
+		$reference->set(RecordState::new($this->profiles()));
 
 		return $reference;
 	}

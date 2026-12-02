@@ -12,6 +12,9 @@ use ON\Data\ORM\History\FlushHistory;
 use ON\Data\ORM\Record\RecordLifecycle;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Relation\Persistence\RelationPersistencePlanner;
+use ON\Data\ORM\Relation\RelationStateInterface;
+use ON\Data\ORM\Relation\ToManyRelationState;
+use ON\Data\ORM\Relation\ToOneRelationState;
 use ON\Data\ORM\Representation\Sync\RepresentationSyncer;
 use ON\Data\ORM\SessionContext;
 use Throwable;
@@ -80,16 +83,20 @@ final class FlushExecutor
 	): FlushResult {
 		$flush = null;
 		$relationResult = null;
+		$snapshotted = false;
 		$recordSnapshots = [];
 		$representationSnapshots = [];
+		$relationSnapshots = [];
 
 		try {
 			$result = $transactionalExecutor->transaction(function () use (
 				$context,
 				$capture,
 				$prepare,
+				&$snapshotted,
 				&$recordSnapshots,
 				&$representationSnapshots,
+				&$relationSnapshots,
 				&$flush,
 				&$relationResult,
 			): FlushResult {
@@ -98,9 +105,11 @@ final class FlushExecutor
 				foreach ($context->getRepresentations()->getAll() as $state) {
 					$representationSnapshots[] = [$state, $state->snapshotBaselines()];
 				}
+				$relationSnapshots = $this->snapshotRelations($context);
+				$snapshotted = true;
 				$records = $context->getRecords();
 
-				// Sync already-tracked representations into RecordState / relation state.
+				// Sync already-tracked representations into RecordState.
 				$syncResult = $this->syncer->sync($context);
 				$relationResult = $this->relationPlanner->plan($context);
 				$flush = $this->scheduler->run(
@@ -108,6 +117,8 @@ final class FlushExecutor
 					$relationResult->getCommands(),
 					true,
 					$capture,
+					$relationResult->getRecordDependencies(),
+					$relationResult->getRecordPreconditions(),
 				);
 
 				return new FlushResult(
@@ -116,9 +127,12 @@ final class FlushExecutor
 				);
 			});
 		} catch (Throwable $exception) {
-			$this->restoreRecords($recordSnapshots);
-			foreach ($representationSnapshots as [$state, $snapshot]) {
-				$state->restoreBaselines($snapshot);
+			if ($snapshotted) {
+				$this->restoreRecords($recordSnapshots);
+				foreach ($representationSnapshots as [$state, $snapshot]) {
+					$state->restoreBaselines($snapshot);
+				}
+				$this->restoreRelations($context, $relationSnapshots);
 			}
 
 			throw $exception;
@@ -170,6 +184,41 @@ final class FlushExecutor
 	{
 		foreach ($snapshots as [$record, $snapshot]) {
 			$record->restorePersistenceSnapshot($snapshot);
+		}
+	}
+
+	/**
+	 * @return list<array{0: RelationStateInterface, 1: array<string, mixed>|null}>
+	 */
+	private function snapshotRelations(SessionContext $context): array
+	{
+		$snapshots = [];
+		foreach ($context->getRelations()->getAll() as $relation) {
+			$snapshot = ($relation instanceof ToManyRelationState || $relation instanceof ToOneRelationState)
+				? $relation->createSnapshot()
+				: null;
+			$snapshots[] = [$relation, $snapshot];
+		}
+
+		return $snapshots;
+	}
+
+	/**
+	 * @param list<array{0: RelationStateInterface, 1: array<string, mixed>|null}> $snapshots
+	 */
+	private function restoreRelations(SessionContext $context, array $snapshots): void
+	{
+		$relations = $context->getRelations();
+		$relations->clear();
+		foreach ($snapshots as [$relation, $snapshot]) {
+			if ($relation instanceof ToManyRelationState && $snapshot !== null) {
+				/** @var array{knownItems: array<string, RecordState>, baselineKnownItems: array<string, RecordState>, added: array<string, RecordState>, removed: array<string, RecordState>, loadState: string, unkeyedRecords: array<string, RecordState>} $snapshot */
+				$relation->restoreSnapshot($snapshot);
+			} elseif ($relation instanceof ToOneRelationState && $snapshot !== null) {
+				/** @var array{baselineTarget: RecordState|null, target: RecordState|null, baselineKnown: bool, assigned: bool} $snapshot */
+				$relation->restoreSnapshot($snapshot);
+			}
+			$relations->add($relation);
 		}
 	}
 }
