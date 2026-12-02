@@ -125,7 +125,7 @@ final readonly class QueryResultHydrator implements WritableResultHandler
 				if ($knowledge === RelationLoadKnowledge::Unknown && $items !== []) {
 					$knowledge = RelationLoadKnowledge::Partial;
 				}
-				$relations->getOrCreateMany($owner, $name, $childSchema)->mergeLoadedBaseline($items, $knowledge);
+				$relations->getOrCreateMany($owner, $name, $childSchema)->mergeBaseline($items, $knowledge);
 
 				continue;
 			}
@@ -136,7 +136,7 @@ final readonly class QueryResultHydrator implements WritableResultHandler
 			}
 
 			$known = $target !== null || $relation->getLoadKnowledge() !== RelationLoadKnowledge::Partial;
-			$relations->getOrCreateOne($owner, $name, $childSchema)->mergeLoadedBaseline($target, $known);
+			$relations->getOrCreateOne($owner, $name, $childSchema)->mergeBaseline($target, $known);
 		}
 
 		return $state;

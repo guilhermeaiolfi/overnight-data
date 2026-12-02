@@ -85,7 +85,7 @@ final class ToOneRelationState implements RelationStateInterface
 		$this->assigned = true;
 	}
 
-	public function mergeLoadedBaseline(?object $target, bool $known): void
+	public function mergeBaseline(?object $target, bool $known): void
 	{
 		$hasPendingEdit = $this->hasChanges();
 		if (! $known || ($this->baselineKnown && $hasPendingEdit)) {

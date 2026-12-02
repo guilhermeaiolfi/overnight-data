@@ -289,7 +289,7 @@ final class ToManyRelationState implements RelationStateInterface
 	/**
 	 * @param list<object> $items
 	 */
-	public function mergeLoadedBaseline(array $items, RelationLoadKnowledge $knowledge): void
+	public function mergeBaseline(array $items, RelationLoadKnowledge $knowledge): void
 	{
 		if ($knowledge === RelationLoadKnowledge::Unknown) {
 			return;

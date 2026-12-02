@@ -159,7 +159,7 @@ final class ToOneRelationStateTest extends TestCase
 		self::assertFalse($reference->hasChanges());
 	}
 
-	public function testMergeLoadedBaselineUpgradesUnknownAndPreservesPendingEdits(): void
+	public function testMergeBaselineUpgradesUnknownAndPreservesPendingEdits(): void
 	{
 		$users = $this->users();
 		$owner = RecordState::clean($users->getKey(10), ['id' => 10, 'name' => 'Ada']);
@@ -168,10 +168,10 @@ final class ToOneRelationStateTest extends TestCase
 
 		// Unloaded & unchanged: unknown merge is ignored; known merge populates baseline and current target.
 		$unchanged = new ToOneRelationState($owner, 'profile', $this->postSchema());
-		$unchanged->mergeLoadedBaseline(null, false);
+		$unchanged->mergeBaseline(null, false);
 		self::assertFalse($unchanged->isBaselineKnown());
 
-		$unchanged->mergeLoadedBaseline($loadedTarget, true);
+		$unchanged->mergeBaseline($loadedTarget, true);
 		self::assertTrue($unchanged->isBaselineKnown());
 		self::assertSame($loadedTarget, $unchanged->getBaselineTarget());
 		self::assertSame($loadedTarget, $unchanged->getTarget());
@@ -180,14 +180,14 @@ final class ToOneRelationStateTest extends TestCase
 		// Unloaded with pending edit: merge fills baselineTarget without overwriting pending target.
 		$edited = new ToOneRelationState($owner, 'profile', $this->postSchema());
 		$edited->set($pendingTarget);
-		$edited->mergeLoadedBaseline($loadedTarget, true);
+		$edited->mergeBaseline($loadedTarget, true);
 		self::assertTrue($edited->isBaselineKnown());
 		self::assertSame($loadedTarget, $edited->getBaselineTarget());
 		self::assertSame($pendingTarget, $edited->getTarget());
 		self::assertTrue($edited->hasChanges());
 
 		// Already-known baseline with pending edit: subsequent merge does not overwrite baselineTarget.
-		$edited->mergeLoadedBaseline(new stdClass(), true);
+		$edited->mergeBaseline(new stdClass(), true);
 		self::assertSame($loadedTarget, $edited->getBaselineTarget());
 		self::assertSame($pendingTarget, $edited->getTarget());
 	}

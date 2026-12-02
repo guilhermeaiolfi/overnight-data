@@ -356,7 +356,7 @@ final class ToManyRelationStateTest extends TestCase
 		$partial->replace([$first]);
 	}
 
-	public function testMergeLoadedBaselinePromotesKnowledgeAndPreservesPendingEdits(): void
+	public function testMergeBaselinePromotesKnowledgeAndPreservesPendingEdits(): void
 	{
 		$first = new stdClass();
 		$second = new stdClass();
@@ -367,12 +367,12 @@ final class ToManyRelationStateTest extends TestCase
 		$collection->remove($first);
 
 		// Unknown load knowledge leaves state untouched.
-		$collection->mergeLoadedBaseline([$first], RelationLoadKnowledge::Unknown);
+		$collection->mergeBaseline([$first], RelationLoadKnowledge::Unknown);
 		self::assertFalse($collection->isFullyLoaded());
 		self::assertSame([$added], $collection->getItems());
 
 		// Partial load merges baseline items without restoring pending removals.
-		$collection->mergeLoadedBaseline([$first], RelationLoadKnowledge::Partial);
+		$collection->mergeBaseline([$first], RelationLoadKnowledge::Partial);
 		self::assertTrue($collection->isPartiallyLoaded());
 		self::assertSame([$first], $collection->getBaselineItems());
 		self::assertSame([$added], $collection->getItems());
@@ -380,7 +380,7 @@ final class ToManyRelationStateTest extends TestCase
 		self::assertSame([$first], $collection->getRemoved());
 
 		// Full load promotes to full while keeping pending adds and removes.
-		$collection->mergeLoadedBaseline([$first, $second], RelationLoadKnowledge::Full);
+		$collection->mergeBaseline([$first, $second], RelationLoadKnowledge::Full);
 		self::assertTrue($collection->isFullyLoaded());
 		self::assertSame([$first, $second], $collection->getBaselineItems());
 		self::assertSame([$second, $added], $collection->getItems());
@@ -388,17 +388,17 @@ final class ToManyRelationStateTest extends TestCase
 		self::assertSame([$first], $collection->getRemoved());
 
 		// Already-full with pending changes ignores subsequent full merges.
-		$collection->mergeLoadedBaseline([new stdClass()], RelationLoadKnowledge::Full);
+		$collection->mergeBaseline([new stdClass()], RelationLoadKnowledge::Full);
 		self::assertSame([$first, $second], $collection->getBaselineItems());
 		self::assertSame([$second, $added], $collection->getItems());
 
 		// Already-full ignores partial merges both with pending changes and when clean.
-		$collection->mergeLoadedBaseline([new stdClass()], RelationLoadKnowledge::Partial);
+		$collection->mergeBaseline([new stdClass()], RelationLoadKnowledge::Partial);
 		self::assertSame([$first, $second], $collection->getBaselineItems());
 		self::assertSame([$second, $added], $collection->getItems());
 
 		$cleanFull = $this->relatedCollection(fullyLoaded: true, items: [$first]);
-		$cleanFull->mergeLoadedBaseline([$second], RelationLoadKnowledge::Partial);
+		$cleanFull->mergeBaseline([$second], RelationLoadKnowledge::Partial);
 		self::assertSame([$first], $cleanFull->getBaselineItems());
 		self::assertSame([$first], $cleanFull->getItems());
 	}
