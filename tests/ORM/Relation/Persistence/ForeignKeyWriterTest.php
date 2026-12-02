@@ -6,12 +6,10 @@ namespace Tests\ON\Data\ORM\Relation\Persistence;
 
 use ON\Data\Definition\Registry;
 use ON\Data\ORM\Exception\RelationPersistenceException;
-use ON\Data\ORM\Persistence\CommandBuffer;
-use ON\Data\ORM\Persistence\PersistenceContext;
+use ON\Data\ORM\Persistence\RelationEffects;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Record\ValueRef;
 use ON\Data\ORM\Relation\Persistence\ForeignKeyWriter;
-use ON\Data\ORM\SessionContext;
 use PHPUnit\Framework\TestCase;
 
 final class ForeignKeyWriterTest extends TestCase
@@ -29,10 +27,10 @@ final class ForeignKeyWriterTest extends TestCase
 
 		$source = RecordState::new($users, []);
 		$target = RecordState::clean($posts->getKey(5), ['id' => 5, 'user_id' => null]);
-		$context = new PersistenceContext(new SessionContext(), new CommandBuffer());
+		$changes = new RelationEffects();
 
 		(new ForeignKeyWriter())->copyValues(
-			$context,
+			$changes,
 			'posts',
 			['id'],
 			['user_id'],
@@ -43,7 +41,7 @@ final class ForeignKeyWriterTest extends TestCase
 
 		self::assertNull($target->getValue('user_id'));
 
-		$context->apply();
+		$changes->applyRecordChanges();
 
 		$value = $target->getValue('user_id');
 		self::assertInstanceOf(ValueRef::class, $value);
@@ -59,13 +57,13 @@ final class ForeignKeyWriterTest extends TestCase
 			->field('id', 'int')->end()
 			->field('user_id', 'int')->end();
 		$target = RecordState::clean($posts->getKey(5), ['id' => 5, 'user_id' => 10]);
-		$context = new PersistenceContext(new SessionContext(), new CommandBuffer());
+		$changes = new RelationEffects();
 
-		(new ForeignKeyWriter())->nullValues($context, $target, ['user_id']);
+		(new ForeignKeyWriter())->nullValues($changes, $target, ['user_id']);
 
 		self::assertSame(10, $target->getValue('user_id'));
 
-		$context->apply();
+		$changes->applyRecordChanges();
 
 		self::assertNull($target->getValue('user_id'));
 	}
@@ -115,7 +113,7 @@ final class ForeignKeyWriterTest extends TestCase
 		$this->expectExceptionMessage("Relation 'posts' is missing an outer key field for owner collection 'users' field 'id'.");
 
 		(new ForeignKeyWriter())->copyValues(
-			new PersistenceContext(new SessionContext(), new CommandBuffer()),
+			new RelationEffects(),
 			'posts',
 			['id'],
 			[],

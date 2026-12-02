@@ -8,9 +8,9 @@ use InvalidArgumentException;
 use ON\Data\Definition\Exception\RelationException;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Exception\RelationPersistenceException;
-use ON\Data\ORM\Persistence\CommandBuffer;
 use ON\Data\ORM\Persistence\PersistenceContext;
 use ON\Data\ORM\Persistence\PersistencePlanValidator;
+use ON\Data\ORM\Persistence\RelationEffects;
 use ON\Data\ORM\Relation\RelationStateInterface;
 use ON\Data\ORM\SessionContext;
 
@@ -51,35 +51,11 @@ final class RelationPersistencePlanner
 		return $planner;
 	}
 
-	public function validate(SessionContext $session): void
-	{
-		$this->buildValidatedPlan($session);
-	}
-
 	public function plan(SessionContext $session): RelationPersistenceResult
 	{
-		[$context, $changed, $planned] = $this->buildValidatedPlan($session);
-		$context->apply();
-
-		return new RelationPersistenceResult(
-			$changed,
-			$context->getCommands()->getAll(),
-			$context->getRecordDependencies(),
-			$planned,
-		);
-	}
-
-	/**
-	 * @return array{
-	 *     0: PersistenceContext,
-	 *     1: list<RelationStateInterface>,
-	 *     2: list<array{0: RelationPersistencePlannerInterface, 1: RelationInterface, 2: RelationStateInterface}>
-	 * }
-	 */
-	private function buildValidatedPlan(SessionContext $session): array
-	{
 		$changed = $session->getRelations()->getChanged();
-		$context = new PersistenceContext($session, new CommandBuffer());
+		$effects = new RelationEffects();
+		$context = new PersistenceContext($session, $effects);
 		$planned = [];
 
 		foreach ($changed as $change) {
@@ -91,10 +67,16 @@ final class RelationPersistencePlanner
 		}
 
 		if ($changed !== []) {
-			$this->validator->validate($context);
+			$this->validator->validate($effects, $session->getRecords());
+			$effects->applyRecordChanges();
 		}
 
-		return [$context, $changed, $planned];
+		return new RelationPersistenceResult(
+			$changed,
+			$effects->getCommands(),
+			$effects->getRecordDependencies(),
+			$planned,
+		);
 	}
 
 	private function resolveRelation(RelationStateInterface $change): RelationInterface

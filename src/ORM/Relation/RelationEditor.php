@@ -10,7 +10,6 @@ use ON\Data\Key;
 use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Exception\SyncException;
 use ON\Data\ORM\Record\RecordState;
-use ON\Data\ORM\Relation\Persistence\RelationPersistencePlanner;
 use ON\Data\ORM\Relation\Persistence\RelationPersistencePlannerInterface;
 use ON\Data\ORM\Representation\State\RepresentationState;
 use ON\Data\ORM\SessionContext;
@@ -31,7 +30,6 @@ final class RelationEditor
 		private readonly RelationPersistencePlannerInterface $planner,
 		private readonly RepresentationSchema $relatedSchema,
 		private readonly Closure $admitIntent,
-		private readonly RelationPersistencePlanner $relationPlanner = new RelationPersistencePlanner(),
 	) {
 	}
 
@@ -45,7 +43,7 @@ final class RelationEditor
 		$this->context->atomic(function () use ($target): void {
 			$state = $this->getOrCreateManyState();
 			$state->add($this->resolveTarget($target, allowRemoved: false));
-			$this->validateState($state);
+			$this->planner->validate($this->relation, $state);
 		});
 
 		return $this;
@@ -61,7 +59,7 @@ final class RelationEditor
 		$this->context->atomic(function () use ($target): void {
 			$state = $this->getOrCreateManyState();
 			$state->remove($this->resolveTarget($target, allowRemoved: true));
-			$this->validateState($state);
+			$this->planner->validate($this->relation, $state);
 		});
 
 		return $this;
@@ -81,7 +79,7 @@ final class RelationEditor
 				$resolved[] = $this->resolveTarget($target, allowRemoved: false);
 			}
 			$state->replace($resolved);
-			$this->validateState($state);
+			$this->planner->validate($this->relation, $state);
 		});
 
 		return $this;
@@ -102,7 +100,7 @@ final class RelationEditor
 			);
 			$record = $target === null ? null : $this->resolveTarget($target, allowRemoved: false);
 			$state->set($record);
-			$this->validateState($state);
+			$this->planner->validate($this->relation, $state);
 		});
 
 		return $this;
@@ -210,12 +208,6 @@ final class RelationEditor
 		}
 
 		return $record;
-	}
-
-	private function validateState(RelationStateInterface $state): void
-	{
-		$this->planner->validate($this->relation, $state);
-		$this->relationPlanner->validate($this->context);
 	}
 
 	private function getOrCreateManyState(): ToManyRelationState

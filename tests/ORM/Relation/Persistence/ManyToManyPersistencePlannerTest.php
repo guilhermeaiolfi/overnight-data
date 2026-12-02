@@ -10,13 +10,13 @@ use ON\Data\Definition\Relation\HasManyRelation;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\ORM\Exception\RelationPersistenceException;
 use ON\Data\ORM\Exception\StateException;
-use ON\Data\ORM\Persistence\CommandBuffer;
 use ON\Data\ORM\Persistence\CommandInterface;
 use ON\Data\ORM\Persistence\CommandValueResolver;
 use ON\Data\ORM\Persistence\DeleteCommand;
 use ON\Data\ORM\Persistence\ExpectedAffectedRows;
 use ON\Data\ORM\Persistence\InsertCommand;
 use ON\Data\ORM\Persistence\PersistenceContext;
+use ON\Data\ORM\Persistence\RelationEffects;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Record\RecordStateStore;
 use ON\Data\ORM\Record\ValueRef;
@@ -257,7 +257,7 @@ final class ManyToManyPersistencePlannerTest extends TestCase
 		$this->expectExceptionMessage('must be a many-to-many relation');
 
 		(new ManyToManyPersistencePlanner())->plan(
-			new PersistenceContext($this->context(), new CommandBuffer()),
+			new PersistenceContext($this->context()),
 			$relation,
 			$collection,
 		);
@@ -396,14 +396,14 @@ final class ManyToManyPersistencePlannerTest extends TestCase
 		ToManyRelationState $collection,
 		RecordStateStore $records,
 	): array {
-		$commands = new CommandBuffer();
+		$effects = new RelationEffects();
 		(new ManyToManyPersistencePlanner())->plan(
-			new PersistenceContext($this->context(records: $records), $commands),
+			new PersistenceContext($this->context(records: $records), $effects),
 			$relation,
 			$collection,
 		);
 
-		return $commands->getAll();
+		return $effects->getCommands();
 	}
 
 	private function schemaFor(RecordState $record): RepresentationSchema

@@ -9,11 +9,14 @@ use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\ORM\Exception\RelationPersistenceException;
 use ON\Data\ORM\Exception\StateException;
-use ON\Data\ORM\Persistence\CommandBuffer;
 use ON\Data\ORM\Persistence\DeleteCommand;
 use ON\Data\ORM\Persistence\PersistenceContext;
 use ON\Data\ORM\Persistence\PersistencePlanValidator;
+use ON\Data\ORM\Persistence\RelationEffects;
+use ON\Data\ORM\Persistence\Validation\ImmutablePrimaryKeyRule;
+use ON\Data\ORM\Persistence\Validation\PersistencePlanRuleInterface;
 use ON\Data\ORM\Record\RecordState;
+use ON\Data\ORM\Record\RecordStateStore;
 use ON\Data\ORM\Record\ValueRef;
 use ON\Data\ORM\Relation\ToManyRelationState;
 use ON\Data\ORM\Relation\ToOneRelationState;
@@ -25,7 +28,31 @@ use Tests\ON\Data\Support\RecordingCommandExecutor;
 
 final class PersistencePlanValidatorTest extends TestCase
 {
-	public function testCrossOwnerHasManyAttachConflictThrowsAndRollsBackAndBlocksFlush(): void
+	public function testCustomValidationRulesRunInOrderAndStopOnFailure(): void
+	{
+		[$users] = $this->userPostsModel();
+		$record = RecordState::clean($users->getKey(1), ['id' => 1]);
+		$records = new RecordStateStore();
+		$records->add($record);
+		$effects = new RelationEffects();
+		$effects->write($record, ['id' => 2]);
+
+		(new PersistencePlanValidator([]))->validate($effects, $records);
+		self::assertSame(1, $record->getValue('id'));
+
+		$reject = new class () implements PersistencePlanRuleInterface {
+			public function validate(RelationEffects $effects, RecordStateStore $records): void
+			{
+				throw new StateException('Rejected by a custom rule.');
+			}
+		};
+		$validator = new PersistencePlanValidator([$reject, new ImmutablePrimaryKeyRule()]);
+		$this->expectException(StateException::class);
+		$this->expectExceptionMessage('Rejected by a custom rule.');
+		$validator->validate($effects, $records);
+	}
+
+	public function testCrossOwnerHasManyAttachConflictBlocksFlush(): void
 	{
 		[$users, $posts] = $this->userPostsModel();
 		$executor = new RecordingCommandExecutor();
@@ -39,20 +66,7 @@ final class PersistencePlanValidatorTest extends TestCase
 
 		$session->relation($user1, 'posts')->attach($post);
 
-		try {
-			$session->relation($user2, 'posts')->attach($post);
-			self::fail('Expected cross-owner HasMany attach conflict to throw.');
-		} catch (StateException $exception) {
-			self::assertStringContainsString("Conflicting relation writes to 'posts.user_id' on record", $exception->getMessage());
-		}
-
-		self::assertFalse($session->getRelations()->has($user2, 'posts'));
-		self::assertNull($post->getValue('user_id'));
-
-		// Bypassing RelationEditor via raw ToManyRelationState is still caught at flush().
-		$rawState = new ToManyRelationState($user2, 'posts', new RepresentationSchema($posts));
-		$rawState->add($post);
-		$session->getRelations()->add($rawState);
+		$session->relation($user2, 'posts')->attach($post);
 
 		try {
 			$session->flush();
@@ -70,7 +84,7 @@ final class PersistencePlanValidatorTest extends TestCase
 	{
 		[$users, $posts] = $this->userPostsModel();
 
-		// Order A: user1 detaches first, then user2 attaches -> rejected and rolled back.
+		// Order A: user1 detaches first, then user2 attaches.
 		$sessionA = new Session(new RecordingCommandExecutor());
 		$u1A = RecordState::clean($users->getKey(1), ['id' => 1]);
 		$u2A = RecordState::clean($users->getKey(2), ['id' => 2]);
@@ -81,15 +95,17 @@ final class PersistencePlanValidatorTest extends TestCase
 		$sessionA->getRelations()->add(ToManyRelationState::full($u1A, 'posts', new RepresentationSchema($posts), [$pA]));
 		$sessionA->relation($u1A, 'posts')->detach($pA);
 
+		$sessionA->relation($u2A, 'posts')->attach($pA);
+
 		try {
-			$sessionA->relation($u2A, 'posts')->attach($pA);
+			$sessionA->flush();
 			self::fail('Expected detach + attach conflict to throw when attach runs second.');
 		} catch (StateException $exception) {
 			self::assertStringContainsString("Conflicting relation writes to 'posts.user_id' on record", $exception->getMessage());
 		}
-		self::assertFalse($sessionA->getRelations()->has($u2A, 'posts'));
+		self::assertSame(1, $pA->getValue('user_id'));
 
-		// Order B: user2 attaches first, then user1 detaches -> rejected and rolled back.
+		// Order B: user2 attaches first, then user1 detaches.
 		$sessionB = new Session(new RecordingCommandExecutor());
 		$u1B = RecordState::clean($users->getKey(1), ['id' => 1]);
 		$u2B = RecordState::clean($users->getKey(2), ['id' => 2]);
@@ -100,39 +116,15 @@ final class PersistencePlanValidatorTest extends TestCase
 		$sessionB->getRelations()->add(ToManyRelationState::full($u1B, 'posts', new RepresentationSchema($posts), [$pB]));
 		$sessionB->relation($u2B, 'posts')->attach($pB);
 
+		$sessionB->relation($u1B, 'posts')->detach($pB);
+
 		try {
-			$sessionB->relation($u1B, 'posts')->detach($pB);
+			$sessionB->flush();
 			self::fail('Expected attach + detach conflict to throw when detach runs second.');
 		} catch (StateException $exception) {
 			self::assertStringContainsString("Conflicting relation writes to 'posts.user_id' on record", $exception->getMessage());
 		}
-		self::assertSame([$pB], $sessionB->getRelations()->get($u1B, 'posts')?->getItems());
-		self::assertFalse($sessionB->getRelations()->get($u1B, 'posts')?->hasChanges() ?? true);
-
-		// Raw states bypassing RelationEditor are also rejected at flush() regardless of store order.
-		$rawFlushExecutor = new RecordingCommandExecutor();
-		$rawSession = new Session($rawFlushExecutor);
-		$rawU1 = RecordState::clean($users->getKey(1), ['id' => 1]);
-		$rawU2 = RecordState::clean($users->getKey(2), ['id' => 2]);
-		$rawPost = RecordState::clean($posts->getKey(10), ['id' => 10, 'user_id' => 1]);
-		foreach ([$rawU1, $rawU2, $rawPost] as $record) {
-			$rawSession->getRecords()->add($record);
-		}
-		$rawDetach = ToManyRelationState::full($rawU1, 'posts', new RepresentationSchema($posts), [$rawPost]);
-		$rawDetach->remove($rawPost);
-		$rawAttach = new ToManyRelationState($rawU2, 'posts', new RepresentationSchema($posts));
-		$rawAttach->add($rawPost);
-		$rawSession->getRelations()->add($rawDetach);
-		$rawSession->getRelations()->add($rawAttach);
-
-		try {
-			$rawSession->flush();
-			self::fail('Expected flush() to reject conflicting detach + attach.');
-		} catch (StateException $exception) {
-			self::assertStringContainsString("Conflicting relation writes to 'posts.user_id' on record", $exception->getMessage());
-		}
-		self::assertSame([], $rawFlushExecutor->getCommands());
-		self::assertSame(1, $rawPost->getValue('user_id'));
+		self::assertSame(1, $pB->getValue('user_id'));
 	}
 
 	public function testCrossRelationHasManyAndBelongsToRejectsConflictAndAllowsCompatibleOwner(): void
@@ -150,18 +142,7 @@ final class PersistencePlanValidatorTest extends TestCase
 
 		$conflictSession->relation($user1, 'posts')->attach($post);
 
-		try {
-			$conflictSession->relation($post, 'author')->set($user2);
-			self::fail('Expected conflicting HasMany + BelongsTo writes to throw.');
-		} catch (StateException $exception) {
-			self::assertStringContainsString("Conflicting relation writes to 'posts.user_id' on record", $exception->getMessage());
-		}
-		self::assertFalse($conflictSession->getRelations()->has($post, 'author'));
-
-		// Raw bypass caught on flush() too.
-		$rawAuthor = new ToOneRelationState($post, 'author', new RepresentationSchema($users));
-		$rawAuthor->set($user2);
-		$conflictSession->getRelations()->add($rawAuthor);
+		$conflictSession->relation($post, 'author')->set($user2);
 
 		try {
 			$conflictSession->flush();
@@ -218,19 +199,7 @@ final class PersistencePlanValidatorTest extends TestCase
 
 		$session->relation($userA, 'profile')->set($profile2);
 
-		try {
-			$session->relation($userB, 'profile')->set($profile1);
-			self::fail('Expected mutual HasOne swap to throw.');
-		} catch (StateException $exception) {
-			self::assertStringContainsString("Conflicting relation writes to 'profiles.user_id' on record", $exception->getMessage());
-		}
-		self::assertSame($profile2, $session->getRelations()->get($userB, 'profile')?->getTarget());
-		self::assertFalse($session->getRelations()->get($userB, 'profile')?->hasChanges() ?? true);
-
-		// Bypassing RelationEditor caught on flush() too.
-		$userBProfile = $session->getRelations()->get($userB, 'profile');
-		self::assertInstanceOf(ToOneRelationState::class, $userBProfile);
-		$userBProfile->set($profile1);
+		$session->relation($userB, 'profile')->set($profile1);
 
 		try {
 			$session->flush();
@@ -257,17 +226,7 @@ final class PersistencePlanValidatorTest extends TestCase
 		$session->getRelations()->add(ToManyRelationState::full($user1, 'posts', new RepresentationSchema($posts), [$post]));
 		$session->relation($user1, 'posts')->detach($post);
 
-		try {
-			$session->relation($user2, 'posts')->attach($post);
-			self::fail('Expected write against relation-deleted record to throw.');
-		} catch (StateException $exception) {
-			self::assertStringContainsString('marked for deletion while another relation writes to it', $exception->getMessage());
-		}
-		self::assertFalse($session->getRelations()->has($user2, 'posts'));
-
-		$rawAttach = new ToManyRelationState($user2, 'posts', new RepresentationSchema($posts));
-		$rawAttach->add($post);
-		$session->getRelations()->add($rawAttach);
+		$session->relation($user2, 'posts')->attach($post);
 
 		try {
 			$session->flush();
@@ -403,31 +362,7 @@ final class PersistencePlanValidatorTest extends TestCase
 		}
 		$session->getRelations()->add(ToOneRelationState::known($user, 'profile', new RepresentationSchema($profiles)));
 
-		try {
-			$session->relation($user, 'profile')->set($otherProfile);
-			self::fail('Expected existing-record PK mutation via HasOne to throw.');
-		} catch (StateException $exception) {
-			self::assertStringContainsString("Cannot edit primary key field 'profiles.id' on existing record", $exception->getMessage());
-		}
-		self::assertTrue($session->relation($user, 'profile')->diff()->isEmpty());
-
-		// Also rejects unresolved ValueRef pointing to a new owner onto an existing profile.
-		$newUser = RecordState::new($users);
-		$session->getRecords()->add($newUser);
-
-		try {
-			$session->relation($newUser, 'profile')->set($sameProfile);
-			self::fail('Expected unresolved PK overwrite on existing profile to throw.');
-		} catch (StateException $exception) {
-			self::assertStringContainsString("Cannot edit primary key field 'profiles.id' on existing record", $exception->getMessage());
-		}
-		self::assertFalse($session->getRelations()->has($newUser, 'profile'));
-
-		// Raw state bypass rejected at flush() too.
-		$rawRef = ToOneRelationState::known($user, 'profile', new RepresentationSchema($profiles));
-		$rawRef->set($otherProfile);
-		$session->getRelations()->remove($user, 'profile');
-		$session->getRelations()->add($rawRef);
+		$profile = $session->relation($user, 'profile')->set($otherProfile);
 
 		try {
 			$session->flush();
@@ -436,6 +371,20 @@ final class PersistencePlanValidatorTest extends TestCase
 			self::assertStringContainsString("Cannot edit primary key field 'profiles.id' on existing record", $exception->getMessage());
 		}
 		self::assertSame(['id' => 2], $otherProfile->getValues());
+		$profile->clear();
+
+		// Also rejects an unresolved ValueRef pointing to a new owner.
+		$newUser = RecordState::new($users);
+		$session->getRecords()->add($newUser);
+		$session->relation($newUser, 'profile')->set($sameProfile);
+
+		try {
+			$session->flush();
+			self::fail('Expected flush() to reject an unresolved PK overwrite on an existing profile.');
+		} catch (StateException $exception) {
+			self::assertStringContainsString("Cannot edit primary key field 'profiles.id' on existing record", $exception->getMessage());
+		}
+		self::assertSame(['id' => 1], $sameProfile->getValues());
 
 		// Matching no-op PK write on existing record succeeds.
 		$noopSession = new Session($executor);
@@ -477,13 +426,15 @@ final class PersistencePlanValidatorTest extends TestCase
 		$fkSession->getRecords()->add($department);
 		$fkSession->getRecords()->add($employee);
 
+		$fkSession->relation($department, 'employees')->attach($employee);
+
 		try {
-			$fkSession->relation($department, 'employees')->attach($employee);
+			$fkSession->flush();
 			self::fail('Expected missing non-PK join field on existing owner to throw.');
 		} catch (StateException $exception) {
 			self::assertStringContainsString("is missing required key field 'code'", $exception->getMessage());
 		}
-		self::assertFalse($fkSession->getRelations()->has($department, 'employees'));
+		self::assertNull($employee->getValue('department_code'));
 
 		// 2. M2M through command
 		$m2mRegistry = new Registry();
@@ -511,18 +462,7 @@ final class PersistencePlanValidatorTest extends TestCase
 		$m2mSession->getRecords()->add($user);
 		$m2mSession->getRecords()->add($tag);
 
-		try {
-			$m2mSession->relation($user, 'tags')->attach($tag);
-			self::fail('Expected missing non-PK join field in M2M through command to throw.');
-		} catch (StateException $exception) {
-			self::assertStringContainsString("is missing required key field 'code'", $exception->getMessage());
-		}
-		self::assertFalse($m2mSession->getRelations()->has($user, 'tags'));
-
-		// Bypassing via raw state is blocked at flush().
-		$rawM2m = new ToManyRelationState($user, 'tags', new RepresentationSchema($tags));
-		$rawM2m->add($tag);
-		$m2mSession->getRelations()->add($rawM2m);
+		$m2mSession->relation($user, 'tags')->attach($tag);
 
 		try {
 			$m2mSession->flush();
@@ -554,56 +494,64 @@ final class PersistencePlanValidatorTest extends TestCase
 		}
 
 		// 1. Self-cycle
+		$session->relation($selfNode, 'parent')->set($selfNode);
+
 		try {
-			$session->relation($selfNode, 'parent')->set($selfNode);
+			$session->flush();
 			self::fail('Expected self-cycle to throw.');
 		} catch (StateException $exception) {
 			self::assertStringContainsString("Circular unresolved key dependency on 'nodes' record", $exception->getMessage());
 		}
-		self::assertFalse($session->getRelations()->has($selfNode, 'parent'));
+		$session->relation($selfNode, 'parent')->clear();
 
 		// 2. 2-node cycle
 		$session->relation($nodeA, 'parent')->set($nodeB);
 
+		$session->relation($nodeB, 'parent')->set($nodeA);
+
 		try {
-			$session->relation($nodeB, 'parent')->set($nodeA);
+			$session->flush();
 			self::fail('Expected 2-node cycle to throw.');
 		} catch (StateException $exception) {
 			self::assertStringContainsString('Circular unresolved generated-key dependency detected across relation edits.', $exception->getMessage());
 		}
-		self::assertFalse($session->getRelations()->has($nodeB, 'parent'));
+		$session->relation($nodeB, 'parent')->clear();
 
 		// 3. 3-node cycle
 		$session->relation($nodeB, 'parent')->set($nodeC);
 
+		$session->relation($nodeC, 'parent')->set($nodeA);
+
 		try {
-			$session->relation($nodeC, 'parent')->set($nodeA);
+			$session->flush();
 			self::fail('Expected 3-node cycle to throw.');
 		} catch (StateException $exception) {
 			self::assertStringContainsString('Circular unresolved generated-key dependency detected across relation edits.', $exception->getMessage());
 		}
-		self::assertFalse($session->getRelations()->has($nodeC, 'parent'));
+		$session->relation($nodeC, 'parent')->clear();
 
 		// 4. Mixed pre-existing RecordState ValueRef + relation edit cycle
+		$session->relation($prelinkedA, 'parent')->set($prelinkedB);
+
 		try {
-			$session->relation($prelinkedA, 'parent')->set($prelinkedB);
+			$session->flush();
 			self::fail('Expected mixed RecordState ValueRef + relation cycle to throw.');
 		} catch (StateException $exception) {
 			self::assertStringContainsString('Circular unresolved generated-key dependency detected across relation edits.', $exception->getMessage());
 		}
-		self::assertFalse($session->getRelations()->has($prelinkedA, 'parent'));
+		$session->relation($prelinkedA, 'parent')->clear();
 
 		// 5. Explicit requireRecordOrder cycle on active records via PersistencePlanValidator
 		$first = RecordState::new($nodes);
 		$second = RecordState::new($nodes);
-		$orderContext = new PersistenceContext(new SessionContext(), new CommandBuffer());
+		$orderContext = new PersistenceContext(new SessionContext());
 		$orderContext->getRecords()->add($first);
 		$orderContext->getRecords()->add($second);
-		$orderContext->requireRecordOrder($first, $second);
-		$orderContext->requireRecordOrder($second, $first);
+		$orderContext->getEffects()->requireRecordOrder($first, $second);
+		$orderContext->getEffects()->requireRecordOrder($second, $first);
 
 		try {
-			(new PersistencePlanValidator())->validate($orderContext);
+			(new PersistencePlanValidator())->validate($orderContext->getEffects(), $orderContext->getRecords());
 			self::fail('Expected cyclic record ordering dependency to throw.');
 		} catch (StateException $exception) {
 			self::assertStringContainsString('Circular unresolved generated-key dependency detected across relation edits.', $exception->getMessage());
@@ -625,7 +573,7 @@ final class PersistencePlanValidatorTest extends TestCase
 		self::assertSame(1, $cB->getValue('parent_id'));
 	}
 
-	public function testRelationEditorFailsFastAndRollsBackOnNonNullableNonExclusiveUnlinks(): void
+	public function testFlushRejectsNonNullableNonExclusiveUnlinks(): void
 	{
 		$registry = new Registry();
 		$posts = $registry->collection('posts')
@@ -657,31 +605,40 @@ final class PersistencePlanValidatorTest extends TestCase
 		$profileState = ToOneRelationState::known($user, 'profile', new RepresentationSchema($profiles), $profile);
 		$session->getRelations()->add($profileState);
 
-		try {
-			$session->relation($user, 'posts')->detach($post);
-			self::fail('Expected non-nullable/non-exclusive HasMany::detach() to fail fast.');
-		} catch (RelationPersistenceException $exception) {
-			self::assertStringContainsString('not nullable', $exception->getMessage());
-		}
-		self::assertSame([], $postsState->getRemoved());
-		self::assertFalse($postsState->hasChanges());
+		$session->relation($user, 'posts')->detach($post);
 
 		try {
-			$session->relation($user, 'profile')->clear();
-			self::fail('Expected non-nullable/non-exclusive HasOne::clear() to fail fast.');
+			$session->flush();
+			self::fail('Expected flush() to reject a non-nullable HasMany detach.');
 		} catch (RelationPersistenceException $exception) {
 			self::assertStringContainsString('not nullable', $exception->getMessage());
 		}
-		self::assertSame($profile, $profileState->getTarget());
-		self::assertFalse($profileState->hasChanges());
+		self::assertSame([$post], $postsState->getRemoved());
+		self::assertSame(1, $post->getValue('user_id'));
+		$session->relation($user, 'posts')->attach($post);
+
+		$session->relation($user, 'profile')->clear();
 
 		try {
-			$session->relation($post, 'author')->clear();
-			self::fail('Expected non-nullable BelongsTo::clear() to fail fast.');
+			$session->flush();
+			self::fail('Expected flush() to reject a non-nullable HasOne clear.');
 		} catch (RelationPersistenceException $exception) {
 			self::assertStringContainsString('not nullable', $exception->getMessage());
 		}
-		self::assertFalse($session->getRelations()->has($post, 'author'));
+		self::assertTrue($profileState->hasChanges());
+		self::assertSame(1, $profile->getValue('user_id'));
+		$session->relation($user, 'profile')->set($profile);
+
+		$author = $session->relation($post, 'author')->clear();
+
+		try {
+			$session->flush();
+			self::fail('Expected flush() to reject a non-nullable BelongsTo clear.');
+		} catch (RelationPersistenceException $exception) {
+			self::assertStringContainsString('not nullable', $exception->getMessage());
+		}
+		self::assertTrue($author->diff()->isCleared());
+		self::assertSame(1, $post->getValue('user_id'));
 	}
 
 	/**

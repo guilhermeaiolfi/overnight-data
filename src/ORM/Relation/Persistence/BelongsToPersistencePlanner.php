@@ -9,6 +9,7 @@ use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Exception\RelationPersistenceException;
 use ON\Data\ORM\Persistence\CommandInterface;
 use ON\Data\ORM\Persistence\PersistenceContext;
+use ON\Data\ORM\Persistence\RelationEffects;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Relation\RelationStateInterface;
 use ON\Data\ORM\Relation\ToOneRelationState;
@@ -42,7 +43,7 @@ final class BelongsToPersistencePlanner implements RelationPersistencePlannerInt
 		$target = $reference->getTarget();
 		if ($target !== null) {
 			$targetRecord = $this->records->resolve($context, $relation, $target, 'target');
-			$this->copyTargetKeysIntoOwner($context, $relation, $targetRecord, $owner);
+			$this->copyTargetKeysIntoOwner($context->getEffects(), $relation, $targetRecord, $owner);
 
 			return;
 		}
@@ -55,7 +56,7 @@ final class BelongsToPersistencePlanner implements RelationPersistencePlannerInt
 			));
 		}
 
-		$this->keys->nullValues($context, $owner, $relation->getInnerKeys());
+		$this->keys->nullValues($context->getEffects(), $owner, $relation->getInnerKeys());
 	}
 
 	public function onCommand(
@@ -67,14 +68,14 @@ final class BelongsToPersistencePlanner implements RelationPersistencePlannerInt
 	}
 
 	private function copyTargetKeysIntoOwner(
-		PersistenceContext $context,
+		RelationEffects $changes,
 		BelongsToRelation $relation,
 		RecordState $target,
 		RecordState $owner,
 	): void {
 		$targetCollection = $target->getCollection()->getName();
 		$this->keys->copyValues(
-			$context,
+			$changes,
 			$relation->getName(),
 			$relation->getOuterKeys(),
 			$relation->getInnerKeys(),

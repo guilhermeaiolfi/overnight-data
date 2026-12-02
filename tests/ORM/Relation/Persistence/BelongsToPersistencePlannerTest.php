@@ -10,8 +10,8 @@ use ON\Data\Definition\Relation\BelongsToRelation;
 use ON\Data\Definition\Relation\HasManyRelation;
 use ON\Data\ORM\Exception\RelationPersistenceException;
 use ON\Data\ORM\Exception\StateException;
-use ON\Data\ORM\Persistence\CommandBuffer;
 use ON\Data\ORM\Persistence\PersistenceContext;
+use ON\Data\ORM\Persistence\RelationEffects;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Record\RecordStateStore;
 use ON\Data\ORM\Record\ValueRef;
@@ -187,7 +187,7 @@ final class BelongsToPersistencePlannerTest extends TestCase
 		$this->expectExceptionMessage('must be a belongs-to relation');
 
 		(new BelongsToPersistencePlanner())->plan(
-			new PersistenceContext($this->context(), new CommandBuffer()),
+			new PersistenceContext($this->context()),
 			$relation,
 			$reference,
 		);
@@ -203,7 +203,7 @@ final class BelongsToPersistencePlannerTest extends TestCase
 		$this->expectExceptionMessage('must be a related reference');
 
 		(new BelongsToPersistencePlanner())->plan(
-			new PersistenceContext($this->context(), new CommandBuffer()),
+			new PersistenceContext($this->context()),
 			$relation,
 			$collection,
 		);
@@ -221,7 +221,7 @@ final class BelongsToPersistencePlannerTest extends TestCase
 		self::assertTrue($reference->hasChanges());
 	}
 
-	public function testPlannerDoesNotAddCommandsToCommandBuffer(): void
+	public function testPlannerDoesNotEmitStandaloneCommands(): void
 	{
 		[$relation, $posts, $users] = $this->singleKeyModel();
 		$owner = RecordState::clean($posts->getKey(5), ['id' => 5, 'author_id' => null]);
@@ -229,7 +229,7 @@ final class BelongsToPersistencePlannerTest extends TestCase
 
 		$commands = $this->planSet($relation, $owner, $target);
 
-		self::assertSame([], $commands->getAll());
+		self::assertSame([], $commands->getCommands());
 	}
 
 	public function testPlannerDoesNotMutateTargetRecordStateValues(): void
@@ -264,15 +264,15 @@ final class BelongsToPersistencePlannerTest extends TestCase
 		$unloaded = new ToOneRelationState($owner, 'author', new RepresentationSchema($users));
 		$unloaded->clear();
 		$planner->validate($relation, $unloaded);
-		$context = new PersistenceContext($this->context(), new CommandBuffer());
+		$context = new PersistenceContext($this->context());
 		$planner->plan($context, $relation, $unloaded);
-		$context->apply();
+		$context->getEffects()->applyRecordChanges();
 
 		self::assertNull($owner->getValue('author_id'));
 		self::assertSame(['author_id' => null], $owner->getDirtyValues());
 	}
 
-	private function planSet(BelongsToRelation $relation, RecordState $owner, RecordState $target): CommandBuffer
+	private function planSet(BelongsToRelation $relation, RecordState $owner, RecordState $target): RelationEffects
 	{
 		$reference = $this->changedReference($relation, $owner, $target);
 
@@ -300,13 +300,13 @@ final class BelongsToPersistencePlannerTest extends TestCase
 		BelongsToRelation $relation,
 		ToOneRelationState $reference,
 		RecordStateStore $records,
-	): CommandBuffer {
-		$commands = new CommandBuffer();
-		$context = new PersistenceContext($this->context(records: $records), $commands);
+	): RelationEffects {
+		$effects = new RelationEffects();
+		$context = new PersistenceContext($this->context(records: $records), $effects);
 		(new BelongsToPersistencePlanner())->plan($context, $relation, $reference);
-		$context->apply();
+		$context->getEffects()->applyRecordChanges();
 
-		return $commands;
+		return $effects;
 	}
 
 	private function schemaFor(RecordState $record): RepresentationSchema

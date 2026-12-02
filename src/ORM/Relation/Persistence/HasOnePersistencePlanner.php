@@ -91,6 +91,7 @@ final class HasOnePersistencePlanner implements RelationPersistencePlannerInterf
 		$baselineRecord = $baselineTarget === null
 			? null
 			: $this->records->resolve($context, $relation, $baselineTarget, 'target');
+		$effects = $context->getEffects();
 
 		if ($baselineRecord !== null) {
 			if (InverseOwnershipGuard::conflictsWithOwner($relation, $owner, $baselineRecord)) {
@@ -116,16 +117,16 @@ final class HasOnePersistencePlanner implements RelationPersistencePlannerInterf
 			}
 
 			if ($relation->isExclusive()) {
-				$context->removeRecord($baselineRecord);
+				$effects->remove($baselineRecord);
 			} elseif (! $baselineRecord->isRemoved()) {
-				$this->keys->nullValues($context, $baselineRecord, $relation->getOuterKeys());
+				$this->keys->nullValues($effects, $baselineRecord, $relation->getOuterKeys());
 			}
 		}
 
 		if ($currentRecord !== null) {
-			$this->keys->copyOwnerKeys($context, $relation, $owner, $currentRecord);
+			$this->keys->copyOwnerKeys($effects, $relation, $owner, $currentRecord);
 			if ($baselineRecord !== null) {
-				$context->requireRecordOrder($baselineRecord, $currentRecord);
+				$effects->requireRecordOrder($baselineRecord, $currentRecord);
 			}
 		}
 	}

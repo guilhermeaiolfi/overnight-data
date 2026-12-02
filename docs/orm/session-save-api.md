@@ -81,7 +81,7 @@ When adopting an owner graph:
 
 Relation writes are explicit through `Session::relation($owner, $relation): RelationEditor` — mutating DTO array/object properties on tracked objects never triggers implicit attaches, replacements, or clears.
 
-`Session::relation()` accepts a tracked DTO (including flat projections), a staged `create()` / `update()` DTO, or a managed `RecordState`. Every mutation runs atomically (invalid targets or baseline preconditions roll back completely): `RelationEditor` dry-runs all planned relation writes and validates them before committing, rejecting cross-owner/cross-relation write conflicts, delete-vs-write conflicts, existing-record primary-key mutations, missing non-PK join fields on existing records, unresolved generated-key/ordering cycles, and non-nullable/non-exclusive unlinks immediately with automatic rollback.
+`Session::relation()` accepts a tracked DTO (including flat projections), a staged `create()` / `update()` DTO, or a managed `RecordState`. Each mutation runs atomically, so an invalid target or relation baseline rolls back that edit. `flush()` synchronizes scalar changes and checks whether the staged relation edits can be persisted together. If flush fails, the staged edits remain pending so you can correct them and retry.
 
 ```php
 // To-many (HasMany / M2M)

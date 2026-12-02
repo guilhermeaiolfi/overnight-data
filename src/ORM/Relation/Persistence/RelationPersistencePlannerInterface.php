@@ -15,9 +15,8 @@ interface RelationPersistencePlannerInterface
 	public function validate(RelationInterface $relation, RelationStateInterface $state): void;
 
 	/**
-	 * Plan relation changes by buffering field writes ($context->writeFields() /
-	 * writeField()), record removals ($context->removeRecord()), extra commands
-	 * ($context->getCommands()), and ordering ($context->requireRecordOrder()).
+	 * Declare effects through PersistenceContext::getEffects().
+	 * Use record writes or removals for managed records and commands for untracked rows.
 	 */
 	public function plan(PersistenceContext $context, RelationInterface $relation, RelationStateInterface $change): void;
 

@@ -80,10 +80,11 @@ final class HasManyPersistencePlanner implements RelationPersistencePlannerInter
 		$changeId = spl_object_id($collection);
 		$this->guardedUnlinks[$changeId] = [];
 		$owner = $collection->getOwner();
+		$effects = $context->getEffects();
 
 		foreach ($collection->getAdded() as $item) {
 			$child = $this->records->resolve($context, $relation, $item, 'child');
-			$this->keys->copyOwnerKeys($context, $relation, $owner, $child);
+			$this->keys->copyOwnerKeys($effects, $relation, $owner, $child);
 		}
 
 		foreach ($collection->getRemoved() as $item) {
@@ -112,9 +113,9 @@ final class HasManyPersistencePlanner implements RelationPersistencePlannerInter
 			}
 
 			if ($exclusive) {
-				$context->removeRecord($child);
+				$effects->remove($child);
 			} elseif (! $child->isRemoved()) {
-				$this->keys->nullValues($context, $child, $relation->getOuterKeys());
+				$this->keys->nullValues($effects, $child, $relation->getOuterKeys());
 			}
 		}
 	}

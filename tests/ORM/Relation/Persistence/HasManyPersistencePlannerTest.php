@@ -13,10 +13,10 @@ use ON\Data\Definition\Relation\HasManyRelation;
 use ON\Data\ORM\Exception\RelationPersistenceException;
 use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Exception\UnexpectedAffectedRowsException;
-use ON\Data\ORM\Persistence\CommandBuffer;
 use ON\Data\ORM\Persistence\CommandExecutor;
 use ON\Data\ORM\Persistence\FlushExecutor;
 use ON\Data\ORM\Persistence\PersistenceContext;
+use ON\Data\ORM\Persistence\RelationEffects;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Record\RecordStateStore;
 use ON\Data\ORM\Record\ValueRef;
@@ -223,7 +223,7 @@ final class HasManyPersistencePlannerTest extends TestCase
 		$this->expectExceptionMessage('must be a has-many relation');
 
 		(new HasManyPersistencePlanner())->plan(
-			new PersistenceContext($this->context(), new CommandBuffer()),
+			new PersistenceContext($this->context()),
 			$relation,
 			$collection,
 		);
@@ -242,14 +242,14 @@ final class HasManyPersistencePlannerTest extends TestCase
 		self::assertTrue($collection->hasChanges());
 	}
 
-	public function testPlannerDoesNotAddCommandsToCommandBuffer(): void
+	public function testPlannerDoesNotEmitStandaloneCommands(): void
 	{
 		[$relation, $users, $posts] = $this->singleKeyModel();
 		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
 		$child = RecordState::clean($posts->getKey(5), ['id' => 5]);
 		$commands = $this->planSingleAdd($relation, $owner, $child);
 
-		self::assertSame([], $commands->getAll());
+		self::assertSame([], $commands->getCommands());
 	}
 
 	public function testPlannerDoesNotMutateOwnerRecordStateValues(): void
@@ -484,7 +484,7 @@ final class HasManyPersistencePlannerTest extends TestCase
 		self::assertNull($pdo->query('SELECT parent_code FROM categories WHERE id = 2')->fetchColumn());
 	}
 
-	private function planSingleAdd(HasManyRelation $relation, RecordState $owner, RecordState $child): CommandBuffer
+	private function planSingleAdd(HasManyRelation $relation, RecordState $owner, RecordState $child): RelationEffects
 	{
 		$collection = new ToManyRelationState($owner, $relation->getName(), $this->schemaFor($child));
 		$collection->add($child);
@@ -509,13 +509,13 @@ final class HasManyPersistencePlannerTest extends TestCase
 		HasManyRelation $relation,
 		ToManyRelationState $collection,
 		RecordStateStore $records,
-	): CommandBuffer {
-		$commands = new CommandBuffer();
-		$context = new PersistenceContext($this->context(records: $records), $commands);
+	): RelationEffects {
+		$effects = new RelationEffects();
+		$context = new PersistenceContext($this->context(records: $records), $effects);
 		(new HasManyPersistencePlanner())->plan($context, $relation, $collection);
-		$context->apply();
+		$context->getEffects()->applyRecordChanges();
 
-		return $commands;
+		return $effects;
 	}
 
 	private function schemaFor(RecordState $record): RepresentationSchema

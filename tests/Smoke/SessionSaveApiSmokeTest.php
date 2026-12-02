@@ -610,6 +610,34 @@ final class SessionSaveApiSmokeTest extends TestCase
 		);
 	}
 
+	public function testFlushSynchronizesPendingJoinKeyBeforePlanningRelationWrites(): void
+	{
+		$harness = SqliteMemoryHarness::create();
+		$harness->exec('CREATE TABLE departments (id INTEGER PRIMARY KEY, code TEXT)');
+		$harness->exec('CREATE TABLE employees (id INTEGER PRIMARY KEY, department_code TEXT)');
+		$harness->exec('INSERT INTO departments (id, code) VALUES (1, NULL)');
+		$harness->exec('INSERT INTO employees (id, department_code) VALUES (10, NULL)');
+
+		$registry = new Registry();
+		$employees = $registry->collection('employees')->primaryKey('id')
+			->field('id', 'int')->end()->field('department_code', 'string')->end();
+		$departments = $registry->collection('departments')->primaryKey('id')
+			->field('id', 'int')->end()->field('code', 'string')->end();
+		$departments->hasMany('employees', 'employees')->innerKey('code')->outerKey('department_code');
+
+		$session = new Session($harness->commandExecutor);
+		$query = $harness->database->query($departments);
+		$department = $query->select($query->id, $query->code)->to(stdClass::class)->writable($session)->fetchOne();
+		self::assertInstanceOf(stdClass::class, $department);
+		$department->code = 'SUPPORT';
+		$session->relation($department, 'employees')->attach($session->identify($employees, 10));
+
+		$session->flush();
+
+		self::assertSame(['code' => 'SUPPORT'], $harness->fetchRow('SELECT code FROM departments WHERE id = 1'));
+		self::assertSame(['department_code' => 'SUPPORT'], $harness->fetchRow('SELECT department_code FROM employees WHERE id = 10'));
+	}
+
 	public function testRelationPersistenceGuardsRejectConflictsPkMutationAndCyclesWithoutTouchingSqlite(): void
 	{
 		// 1. Cross-owner HasMany attach conflict rolls back cleanly and valid owner flushes to SQLite.
@@ -626,20 +654,22 @@ final class SessionSaveApiSmokeTest extends TestCase
 		$post10 = $conflictSession->identify($posts, 10);
 
 		$conflictSession->relation($user1, 'posts')->attach($post10);
+		$user2Posts = $conflictSession->relation($user2, 'posts')->attach($post10);
 
 		try {
-			$conflictSession->relation($user2, 'posts')->attach($post10);
-			self::fail('Expected conflicting HasMany attach to throw.');
+			$conflictSession->flush();
+			self::fail('Expected flush to reject conflicting HasMany attaches.');
 		} catch (StateException $exception) {
 			self::assertStringContainsString("Conflicting relation writes to 'posts.user_id' on record", $exception->getMessage());
 		}
 
-		self::assertTrue($conflictSession->relation($user2, 'posts')->diff()->isEmpty());
+		self::assertCount(1, $user2Posts->diff()->getAdded());
 		self::assertCount(1, $conflictSession->relation($user1, 'posts')->diff()->getAdded());
 		self::assertSame(['user_id' => null], $conflictHarness->fetchRow('SELECT user_id FROM posts WHERE id = 10'));
 
+		$conflictSession->relation($user1, 'posts')->detach($post10);
 		$conflictSession->flush();
-		self::assertSame(['user_id' => 1], $conflictHarness->fetchRow('SELECT user_id FROM posts WHERE id = 10'));
+		self::assertSame(['user_id' => 2], $conflictHarness->fetchRow('SELECT user_id FROM posts WHERE id = 10'));
 
 		// 2. Identifying HasOne existing-record PK mutation is rejected before modifying SQLite.
 		$pkHarness = SqliteMemoryHarness::create();
@@ -677,14 +707,16 @@ final class SessionSaveApiSmokeTest extends TestCase
 		self::assertInstanceOf(stdClass::class, $loadedUser1->profile);
 		self::assertNull($loadedUser2->profile);
 
+		$profile = $pkSession->relation($loadedUser2, 'profile')->set($loadedUser1->profile);
+
 		try {
-			$pkSession->relation($loadedUser2, 'profile')->set($loadedUser1->profile);
-			self::fail('Expected existing-record primary key mutation to throw.');
+			$pkSession->flush();
+			self::fail('Expected flush to reject existing-record primary key mutation.');
 		} catch (StateException $exception) {
 			self::assertStringContainsString("Cannot edit primary key field 'profiles.user_id' on existing record via relation write.", $exception->getMessage());
 		}
 
-		self::assertTrue($pkSession->relation($loadedUser2, 'profile')->diff()->isEmpty());
+		self::assertCount(1, $profile->diff()->getAdded());
 		self::assertSame(['user_id' => 1, 'bio' => 'Bio'], $pkHarness->fetchRow('SELECT user_id, bio FROM profiles WHERE user_id = 1'));
 
 		// 3. Generated-key BelongsTo cycle is rejected with rollback; acyclic order still flushes cleanly.
@@ -710,17 +742,19 @@ final class SessionSaveApiSmokeTest extends TestCase
 		$cycleSession->sync();
 
 		$cycleSession->relation($nodeA, 'parent')->set($nodeB);
+		$nodeBParent = $cycleSession->relation($nodeB, 'parent')->set($nodeA);
 
 		try {
-			$cycleSession->relation($nodeB, 'parent')->set($nodeA);
-			self::fail('Expected generated-key BelongsTo cycle to throw.');
+			$cycleSession->flush();
+			self::fail('Expected flush to reject a generated-key BelongsTo cycle.');
 		} catch (StateException $exception) {
 			self::assertStringContainsString('Circular unresolved generated-key dependency detected across relation edits.', $exception->getMessage());
 		}
 
-		self::assertTrue($cycleSession->relation($nodeB, 'parent')->diff()->isEmpty());
+		self::assertCount(1, $nodeBParent->diff()->getAdded());
 		self::assertSame([], $cycleHarness->connection->fetchAll('SELECT id, parent_id, label FROM nodes'));
 
+		$nodeBParent->clear();
 		$cycleSession->flush();
 		$rows = $cycleHarness->connection->fetchAll('SELECT id, parent_id, label FROM nodes ORDER BY id');
 		self::assertCount(2, $rows);

@@ -6,16 +6,16 @@ namespace ON\Data\ORM\Relation\Persistence;
 
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Exception\RelationPersistenceException;
-use ON\Data\ORM\Persistence\PersistenceContext;
+use ON\Data\ORM\Persistence\RelationEffects;
 use ON\Data\ORM\Record\RecordState;
 
 final class ForeignKeyWriter
 {
-	public function copyOwnerKeys(PersistenceContext $context, RelationInterface $relation, RecordState $owner, RecordState $target): void
+	public function copyOwnerKeys(RelationEffects $changes, RelationInterface $relation, RecordState $owner, RecordState $target): void
 	{
 		$ownerCollection = $owner->getCollection()->getName();
 		$this->copyValues(
-			$context,
+			$changes,
 			$relation->getName(),
 			$relation->getInnerKeys(),
 			$relation->getOuterKeys(),
@@ -36,7 +36,7 @@ final class ForeignKeyWriter
 	 * @param callable(string $relationName, string $sourceField, int|string $index): RelationPersistenceException $missingTargetField
 	 */
 	public function copyValues(
-		PersistenceContext $context,
+		RelationEffects $changes,
 		string $relationName,
 		array $sourceFields,
 		array $targetFields,
@@ -44,20 +44,20 @@ final class ForeignKeyWriter
 		RecordState $target,
 		callable $missingTargetField,
 	): void {
-		$context->writeFields($target, $this->buildValues($relationName, $sourceFields, $targetFields, $source, $missingTargetField));
+		$changes->write($target, $this->buildValues($relationName, $sourceFields, $targetFields, $source, $missingTargetField));
 	}
 
 	/**
 	 * @param array<int|string, mixed> $targetFields
 	 */
-	public function nullValues(PersistenceContext $context, RecordState $target, array $targetFields): void
+	public function nullValues(RelationEffects $changes, RecordState $target, array $targetFields): void
 	{
 		$values = [];
 		foreach ($targetFields as $targetField) {
 			$values[(string) $targetField] = null;
 		}
 
-		$context->writeFields($target, $values);
+		$changes->write($target, $values);
 	}
 
 	/**

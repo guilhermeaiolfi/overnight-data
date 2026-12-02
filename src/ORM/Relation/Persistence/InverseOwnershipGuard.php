@@ -120,7 +120,7 @@ final class InverseOwnershipGuard
 
 		$pairing = $relation->getKeyPairing();
 		if (array_diff($pairing->getLeftFields(), array_keys($ownerKey->getValues())) !== []) {
-			$context->requireRecordOrder($child, $owner);
+			$context->getEffects()->requireRecordOrder($child, $owner);
 		}
 	}
 
