@@ -79,13 +79,23 @@ final class RecordStateStore
 	}
 
 	/** @param array<string, mixed> $values */
-	public function bindClean(Key $key, array $values): RecordState
+	public function bindClean(Key $key, array $values, ?string $removedMessage = null): RecordState
 	{
-		return $this->getActive($key, sprintf(
-			"Cannot build projection representation for collection '%s' because key '%s' is already tracked as removed.",
+		$existing = $this->getActive($key, $removedMessage ?? sprintf(
+			"Cannot bind clean record for collection '%s' because key '%s' is already tracked as removed.",
 			$key->getCollection()->getName(),
 			$key->getDebugString(),
-		)) ?? RecordState::clean($key, $values);
+		));
+		if ($existing instanceof RecordState) {
+			$existing->mergeCleanValues($values);
+
+			return $existing;
+		}
+
+		$record = RecordState::clean($key, $values);
+		$this->add($record);
+
+		return $record;
 	}
 
 	/**

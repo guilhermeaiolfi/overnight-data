@@ -23,10 +23,11 @@ final class RepresentationIdentifier
 		if ($schema->getCollectionName() !== $key->getCollection()->getName()) {
 			throw new StateException('Cannot identify representation with a schema for a different collection.');
 		}
-		$visited = [];
-		$binder = new CleanRepresentationBinder($session);
-		$this->attachObject($representation, $schema, $key, $binder, $visited, $reader ?? new RepresentationReader());
-		$binder->commit();
+
+		$session->atomic(function () use ($representation, $schema, $key, $session, $reader): void {
+			$visited = [];
+			$this->attachObject($representation, $schema, $key, $session, $visited, $reader ?? new RepresentationReader());
+		});
 	}
 
 	/** @param array<int, true> $visited */
@@ -34,7 +35,7 @@ final class RepresentationIdentifier
 		object $representation,
 		RepresentationSchema $schema,
 		?Key $rootKey,
-		CleanRepresentationBinder $binder,
+		SessionContext $session,
 		array &$visited,
 		RepresentationReader $operation,
 	): void {
@@ -45,19 +46,29 @@ final class RepresentationIdentifier
 		$visited[$id] = true;
 		$reader = $operation->withObject($representation);
 
-		$state = $binder->getRepresentation($representation);
+		$state = $session->getRepresentations()->get($representation);
 		if ($state === null) {
 			if ($schema->getSources() === [] && $schema->getRelations() === []) {
 				throw new StateException('Cannot identify representation with an empty schema.');
 			}
-			$records = $binder->bind($schema, $reader->readPath(...), $rootKey);
+			$records = CleanSourceBinder::bind(
+				$session->getRecords(),
+				$schema,
+				$reader->readPath(...),
+				$rootKey,
+				static fn (Key $boundKey): string => sprintf(
+					"Cannot identify representation for collection '%s' because key '%s' is already tracked as removed.",
+					$boundKey->getCollection()->getName(),
+					$boundKey->getDebugString(),
+				),
+			);
 			$state = RepresentationState::fromRecords($schema, $records);
-			$binder->stageRepresentation($representation, $state);
+			$session->attachRepresentation($representation, $state);
 		}
 
 		foreach ($state->getSchema()->getRelations() as $relation) {
 			foreach ($reader->readRelatedObjects($relation, $this->relationError(...)) as $child) {
-				$this->attachObject($child, $relation->getRelatedSchema(), null, $binder, $visited, $operation);
+				$this->attachObject($child, $relation->getRelatedSchema(), null, $session, $visited, $operation);
 			}
 		}
 	}

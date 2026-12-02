@@ -29,19 +29,14 @@ final class ManyToManyPersistencePlanner implements RelationPersistencePlannerIn
 		$this->keys = $keys ?? new ForeignKeyWriter();
 	}
 
-	public function validateTarget(RelationInterface $relation, RecordState $target): void
-	{
-		InverseOwnershipGuard::assertTargetCollection($relation, $target);
-	}
-
-	public function validateState(RelationInterface $relation, RelationStateInterface $state): void
+	public function validate(RelationInterface $relation, RelationStateInterface $state): void
 	{
 		$collection = $this->requireManyToManyCollection($relation, $state);
 		$owner = $collection->getOwner();
 
 		foreach ($collection->getAdded() as $added) {
 			if ($added instanceof RecordState) {
-				$this->validateTarget($relation, $added);
+				InverseOwnershipGuard::assertTargetCollection($relation, $added);
 			}
 		}
 
@@ -59,7 +54,7 @@ final class ManyToManyPersistencePlanner implements RelationPersistencePlannerIn
 
 		foreach ($removed as $item) {
 			if ($item instanceof RecordState) {
-				$this->validateTarget($relation, $item);
+				InverseOwnershipGuard::assertTargetCollection($relation, $item);
 			}
 
 			if ($collection->isFullyLoaded() && ! isset($baselineKeys[RelationMemberIdentity::key($item)])) {

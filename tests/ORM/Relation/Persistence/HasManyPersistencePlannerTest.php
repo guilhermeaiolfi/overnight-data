@@ -288,25 +288,28 @@ final class HasManyPersistencePlannerTest extends TestCase
 		self::assertTrue($owner->isClean());
 	}
 
-	public function testValidateTargetAndValidateStateRejectInvalidCollectionUnknownAndConflict(): void
+	public function testValidateRejectsInvalidCollectionUnknownAndConflict(): void
 	{
 		[$relation, $users, $posts] = $this->singleKeyModel(nullable: true);
 		$planner = new HasManyPersistencePlanner();
-
-		try {
-			$planner->validateTarget($relation, RecordState::new($users));
-			self::fail('Expected wrong target collection to throw.');
-		} catch (StateException $exception) {
-			self::assertStringContainsString('expects targets from collection', $exception->getMessage());
-		}
 
 		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
 		$wrongAdded = new ToManyRelationState($owner, 'posts', new RepresentationSchema($posts));
 		$wrongAdded->add(RecordState::new($users));
 
 		try {
-			$planner->validateState($relation, $wrongAdded);
-			self::fail('Expected wrong added collection in validateState to throw.');
+			$planner->validate($relation, $wrongAdded);
+			self::fail('Expected wrong added collection in validate() to throw.');
+		} catch (StateException $exception) {
+			self::assertStringContainsString('expects targets from collection', $exception->getMessage());
+		}
+
+		$wrongRemoved = new ToManyRelationState($owner, 'posts', new RepresentationSchema($posts));
+		$wrongRemoved->remove(RecordState::new($users));
+
+		try {
+			$planner->validate($relation, $wrongRemoved);
+			self::fail('Expected wrong removed collection in validate() to throw.');
 		} catch (StateException $exception) {
 			self::assertStringContainsString('expects targets from collection', $exception->getMessage());
 		}
@@ -317,7 +320,7 @@ final class HasManyPersistencePlannerTest extends TestCase
 		$full->remove($unknownPost);
 
 		try {
-			$planner->validateState($relation, $full);
+			$planner->validate($relation, $full);
 			self::fail('Expected removing unknown target from fully loaded relation to throw.');
 		} catch (StateException $exception) {
 			self::assertStringContainsString('Cannot detach unknown target', $exception->getMessage());
@@ -328,7 +331,7 @@ final class HasManyPersistencePlannerTest extends TestCase
 		$unloaded->remove($foreignPost);
 		$this->expectException(StateException::class);
 		$this->expectExceptionMessage('no longer belongs to this owner');
-		$planner->validateState($relation, $unloaded);
+		$planner->validate($relation, $unloaded);
 	}
 
 	public function testPlanRejectsInMemoryOwnershipConflictAndUnpersistedOwnerOnPersistedChild(): void

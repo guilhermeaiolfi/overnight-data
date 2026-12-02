@@ -342,25 +342,28 @@ final class ManyToManyPersistencePlannerTest extends TestCase
 		self::assertTrue($target->isClean());
 	}
 
-	public function testValidateTargetAndValidateStateRejectInvalidCollectionAndUnknownDetach(): void
+	public function testValidateRejectsInvalidCollectionAndUnknownDetach(): void
 	{
 		[$relation, $users, $tags] = $this->singleKeyModel();
 		$planner = new ManyToManyPersistencePlanner();
-
-		try {
-			$planner->validateTarget($relation, RecordState::new($users));
-			self::fail('Expected wrong target collection to throw.');
-		} catch (StateException $exception) {
-			self::assertStringContainsString('expects targets from collection', $exception->getMessage());
-		}
 
 		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
 		$wrongAdded = new ToManyRelationState($owner, 'tags', new RepresentationSchema($tags));
 		$wrongAdded->add(RecordState::new($users));
 
 		try {
-			$planner->validateState($relation, $wrongAdded);
-			self::fail('Expected validateState() to reject added target from wrong collection.');
+			$planner->validate($relation, $wrongAdded);
+			self::fail('Expected validate() to reject added target from wrong collection.');
+		} catch (StateException $exception) {
+			self::assertStringContainsString('expects targets from collection', $exception->getMessage());
+		}
+
+		$wrongRemoved = new ToManyRelationState($owner, 'tags', new RepresentationSchema($tags));
+		$wrongRemoved->remove(RecordState::new($users));
+
+		try {
+			$planner->validate($relation, $wrongRemoved);
+			self::fail('Expected validate() to reject removed target from wrong collection.');
 		} catch (StateException $exception) {
 			self::assertStringContainsString('expects targets from collection', $exception->getMessage());
 		}
@@ -372,7 +375,7 @@ final class ManyToManyPersistencePlannerTest extends TestCase
 
 		$this->expectException(StateException::class);
 		$this->expectExceptionMessage('Cannot detach unknown target');
-		$planner->validateState($relation, $full);
+		$planner->validate($relation, $full);
 	}
 
 	/**

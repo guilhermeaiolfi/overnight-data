@@ -315,25 +315,28 @@ final class HasOnePersistencePlannerTest extends TestCase
 		self::assertTrue($owner->isClean());
 	}
 
-	public function testValidateTargetValidateStateAndUnloadedPlanGuards(): void
+	public function testValidateAndPlanEnforceTargetCollectionBaselineAndConflict(): void
 	{
 		[$relation, $users, $profiles] = $this->singleKeyModel(nullable: true);
 		$planner = new HasOnePersistencePlanner();
 
+		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
+		$wrongTarget = new ToOneRelationState($owner, 'profile', new RepresentationSchema($profiles));
+		$wrongTarget->set(RecordState::new($users));
+
 		try {
-			$planner->validateTarget($relation, RecordState::new($users));
-			self::fail('Expected wrong target collection to throw.');
+			$planner->validate($relation, $wrongTarget);
+			self::fail('Expected validate() to reject target from wrong collection even before baseline check.');
 		} catch (StateException $exception) {
 			self::assertStringContainsString('expects targets from collection', $exception->getMessage());
 		}
 
-		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
 		$unloaded = new ToOneRelationState($owner, 'profile', new RepresentationSchema($profiles));
 		$unloaded->set(RecordState::new($profiles));
 
 		try {
-			$planner->validateState($relation, $unloaded);
-			self::fail('Expected validateState() on unloaded existing owner to require a known baseline.');
+			$planner->validate($relation, $unloaded);
+			self::fail('Expected validate() on unloaded existing owner to require a known baseline.');
 		} catch (StateException $exception) {
 			self::assertStringContainsString('requires a known baseline', $exception->getMessage());
 		}
@@ -345,22 +348,12 @@ final class HasOnePersistencePlannerTest extends TestCase
 			self::assertStringContainsString('requires a known baseline', $exception->getMessage());
 		}
 
-		$wrongTarget = ToOneRelationState::known($owner, 'profile', new RepresentationSchema($profiles));
-		$wrongTarget->set(RecordState::new($users));
-
-		try {
-			$planner->validateState($relation, $wrongTarget);
-			self::fail('Expected validateState() to reject target from wrong collection.');
-		} catch (StateException $exception) {
-			self::assertStringContainsString('expects targets from collection', $exception->getMessage());
-		}
-
 		$foreignBaseline = RecordState::clean($profiles->getKey(5), ['id' => 5, 'user_id' => 99]);
 		$conflict = ToOneRelationState::known($owner, 'profile', new RepresentationSchema($profiles), $foreignBaseline);
 		$conflict->clear();
 		$this->expectException(StateException::class);
 		$this->expectExceptionMessage('no longer belongs to this owner');
-		$planner->validateState($relation, $conflict);
+		$planner->validate($relation, $conflict);
 	}
 
 	#[RequiresPhpExtension('pdo_sqlite')]

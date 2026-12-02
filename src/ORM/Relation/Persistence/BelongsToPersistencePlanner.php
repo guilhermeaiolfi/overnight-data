@@ -24,17 +24,12 @@ final class BelongsToPersistencePlanner implements RelationPersistencePlannerInt
 		$this->keys = $keys ?? new ForeignKeyWriter();
 	}
 
-	public function validateTarget(RelationInterface $relation, RecordState $target): void
-	{
-		InverseOwnershipGuard::assertTargetCollection($relation, $target);
-	}
-
-	public function validateState(RelationInterface $relation, RelationStateInterface $state): void
+	public function validate(RelationInterface $relation, RelationStateInterface $state): void
 	{
 		$reference = $this->requireBelongsToReference($relation, $state);
 		$target = $reference->getTarget();
 		if ($target instanceof RecordState) {
-			$this->validateTarget($relation, $target);
+			InverseOwnershipGuard::assertTargetCollection($relation, $target);
 		}
 	}
 

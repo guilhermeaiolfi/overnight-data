@@ -165,6 +165,28 @@ final class RecordState
 	}
 
 	/**
+	 * Backfill newly observed clean fields without overwriting existing or dirty values.
+	 *
+	 * @param array<string, mixed> $values
+	 */
+	public function mergeCleanValues(array $values): void
+	{
+		if ($this->isNew() || $this->isRemoved()) {
+			return;
+		}
+
+		foreach ($values as $field => $value) {
+			if (array_key_exists($field, $this->originalValues) || array_key_exists($field, $this->values)) {
+				continue;
+			}
+
+			$normalized = $this->normalizeValue($value);
+			$this->originalValues[$field] = $normalized;
+			$this->values[$field] = $normalized;
+		}
+	}
+
+	/**
 	 * @return list<string>
 	 */
 	public function getDirtyFields(): array

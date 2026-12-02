@@ -232,10 +232,10 @@ final class Session implements WritableResultHandler
 		}
 
 		if ($keyOnly) {
-			$record = $this->getRecords()->getActive($key, sprintf(
+			$record = $this->getRecords()->bindClean($key, $key->getValues(), sprintf(
 				"Cannot identify representation because key '%s' is already tracked as removed.",
 				$key->getDebugString(),
-			)) ?? RecordState::clean($key, $key->getValues());
+			));
 			$this->adopt($representation, RepresentationState::fromRecords($schema, ['' => $record]));
 		} else {
 			(new RepresentationIdentifier())->attach($representation, $schema, $key, $this->context, new RepresentationReader($this->gateway));

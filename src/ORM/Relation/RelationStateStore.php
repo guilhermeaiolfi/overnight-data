@@ -7,6 +7,7 @@ namespace ON\Data\ORM\Relation;
 use ON\Data\Definition\Relation\RelationCardinality;
 use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Record\RecordState;
+use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RepresentationSchema;
 
 final class RelationStateStore
@@ -73,6 +74,71 @@ final class RelationStateStore
 		if (! $existing instanceof ToOneRelationState) {
 			throw $this->incompatibleCardinality($relationName);
 		}
+
+		return $existing;
+	}
+
+	/**
+	 * Record or upgrade a loaded to-many baseline without discarding pending edits.
+	 *
+	 * @param list<object> $items
+	 * @throws StateException when a tracked state has incompatible cardinality
+	 */
+	public function mergeManyBaseline(
+		RecordState $owner,
+		string $relationName,
+		RepresentationSchema $childSchema,
+		array $items,
+		RelationLoadKnowledge $knowledge,
+	): ToManyRelationState {
+		$existing = $this->get($owner, $relationName);
+		if ($existing === null) {
+			$state = match ($knowledge) {
+				RelationLoadKnowledge::Full => ToManyRelationState::full($owner, $relationName, $childSchema, $items),
+				RelationLoadKnowledge::Partial => ToManyRelationState::partial($owner, $relationName, $childSchema, $items),
+				RelationLoadKnowledge::Unknown => new ToManyRelationState($owner, $relationName, $childSchema, $items),
+			};
+			$this->add($state);
+
+			return $state;
+		}
+
+		if (! $existing instanceof ToManyRelationState) {
+			throw $this->incompatibleCardinality($relationName);
+		}
+
+		$existing->mergeLoadedBaseline($items, $knowledge);
+
+		return $existing;
+	}
+
+	/**
+	 * Record or upgrade a loaded to-one baseline without discarding pending edits.
+	 *
+	 * @throws StateException when a tracked state has incompatible cardinality
+	 */
+	public function mergeOneBaseline(
+		RecordState $owner,
+		string $relationName,
+		RepresentationSchema $relatedSchema,
+		?object $target,
+		bool $known,
+	): ToOneRelationState {
+		$existing = $this->get($owner, $relationName);
+		if ($existing === null) {
+			$state = $known
+				? ToOneRelationState::known($owner, $relationName, $relatedSchema, $target)
+				: new ToOneRelationState($owner, $relationName, $relatedSchema, null, false);
+			$this->add($state);
+
+			return $state;
+		}
+
+		if (! $existing instanceof ToOneRelationState) {
+			throw $this->incompatibleCardinality($relationName);
+		}
+
+		$existing->mergeLoadedBaseline($target, $known);
 
 		return $existing;
 	}
