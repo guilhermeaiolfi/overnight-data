@@ -493,7 +493,7 @@ final class SqliteFlushHistoryTest extends TestCase
 		self::assertSame(1, $byCollection['children']['after']['owner_id']);
 		self::assertSame(1, $byCollection['profiles']['after']['owner_id']);
 		self::assertSame(['owner_id' => 1, 'tag_id' => 1], $byCollection['owner_tag']['identity']);
-		self::assertSame($generatedPivot ? 'record' : 'extra', $byCollection['owner_tag']['source']);
+		self::assertSame('record', $byCollection['owner_tag']['source']);
 		self::assertSame(['owner_id' => 1, 'tag_id' => 1], $this->db->fetchRow('SELECT * FROM owner_tag'));
 
 		$this->reverter->revertLast();
@@ -525,7 +525,7 @@ final class SqliteFlushHistoryTest extends TestCase
 
 		[$removed, $missing] = $this->history->latest()->changes;
 		self::assertSame(FlushChangeOperation::Delete, $removed->operation);
-		self::assertSame($generatedPivot ? FlushChangeSource::Record : FlushChangeSource::Extra, $removed->source);
+		self::assertSame(FlushChangeSource::Record, $removed->source);
 		self::assertSame(['owner_id' => 1, 'tag_id' => 1], $removed->before);
 		self::assertSame(['owner_id' => 1, 'tag_id' => 2], $missing->identity);
 		self::assertSame(0, $missing->affectedRows);
@@ -561,7 +561,60 @@ final class SqliteFlushHistoryTest extends TestCase
 		self::assertCount(1, $editor->diff()->getAdded());
 	}
 
-	public function testGeneratedUnlinkUsesThePersistedKeyAndBufferedAttachWaitsForTheUpdate(): void
+	public function testExplicitThroughRowCanBeUpdatedAsARecordAfterAttach(): void
+	{
+		$this->db->exec('CREATE TABLE people (id INTEGER PRIMARY KEY)');
+		$this->db->exec('CREATE TABLE labels (id INTEGER PRIMARY KEY)');
+		$this->db->exec('CREATE TABLE people_labels (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			person_id INTEGER REFERENCES people(id),
+			label_id INTEGER REFERENCES labels(id),
+			note TEXT,
+			UNIQUE (person_id, label_id)
+		)');
+		$this->db->exec('INSERT INTO people VALUES (1)');
+		$this->db->exec('INSERT INTO labels VALUES (2), (3)');
+		$this->db->exec('INSERT INTO people_labels (person_id, label_id) VALUES (1, 3)');
+
+		$registry = new Registry();
+		$people = $registry->collection('people')->primaryKey('id')->field('id', 'int')->end();
+		$registry->collection('labels')->primaryKey('id')->field('id', 'int')->end();
+		$links = $registry->collection('people_labels')->primaryKey('id')
+			->field('id', 'int')->autoIncrement(true)->end()
+			->field('person_id', 'int')->end()
+			->field('label_id', 'int')->end()
+			->field('note', 'string')->nullable(true)->end();
+		$people->relation('labels', M2MRelation::class)->collection('labels')->innerKey('id')->outerKey('id')
+			->through('people_labels')->innerKey('person_id')->outerKey('label_id');
+
+		$person = $this->session->identify($people, 1);
+		$editor = $this->session->relation($person, 'labels')->attach(2);
+		$this->session->flush();
+
+		$key = $links->getKey(2);
+		$link = $this->session->getRecords()->get($key);
+		self::assertInstanceOf(RecordState::class, $link);
+		self::assertSame(['person_id' => 1, 'label_id' => 2, 'id' => 2, 'note' => null], $link->getOriginalValues());
+
+		$link->setValue('note', 'Featured');
+		$this->session->flush();
+		$updated = $this->history->latest()->changes[0];
+		self::assertSame(FlushChangeOperation::Update, $updated->operation);
+		self::assertSame(['id' => 2], $updated->identity);
+		self::assertSame(['note' => 'Featured'], $this->db->fetchRow('SELECT note FROM people_labels WHERE id = 2'));
+
+		$editor->detach(2)->detach(3);
+		$this->session->flush();
+		self::assertNull($this->session->getRecords()->get($key));
+		self::assertNull($this->db->fetchRow('SELECT id FROM people_labels'));
+		[$tracked, $unloaded] = $this->history->latest()->changes;
+		self::assertSame(FlushChangeSource::Record, $tracked->source);
+		self::assertSame('Featured', $tracked->before['note']);
+		self::assertSame(FlushChangeSource::Record, $unloaded->source);
+		self::assertSame(['person_id' => 1, 'label_id' => 3], $unloaded->identity);
+	}
+
+	public function testUnlinkUsesThePersistedKeyAndAttachWaitsForTheUpdate(): void
 	{
 		$this->db->exec('CREATE TABLE people (id INTEGER PRIMARY KEY, code TEXT UNIQUE NOT NULL)');
 		$this->db->exec('CREATE TABLE labels (id INTEGER PRIMARY KEY)');

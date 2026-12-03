@@ -31,7 +31,7 @@ final class FlushCapture
 			$after = array_replace($command->getValues(), $result->getGeneratedValues());
 			$identity = $collection->hasPrimaryKey()
 				? array_intersect_key($after, array_flip($collection->getPrimaryKey()))
-				: ($record === null ? $after : []);
+				: ($record === null || $record->getMatch($after) !== [] ? $after : []);
 		} elseif ($command instanceof UpdateCommand) {
 			$operation = FlushChangeOperation::Update;
 			$identity = $command->getIdentity();
@@ -67,7 +67,6 @@ final class FlushCapture
 			$this->irreversibleReason(
 				$collection,
 				$operation,
-				$source,
 				$result->getAffectedRows(),
 				$identity,
 				$before,
@@ -92,7 +91,6 @@ final class FlushCapture
 	private function irreversibleReason(
 		CollectionInterface $collection,
 		FlushChangeOperation $operation,
-		FlushChangeSource $source,
 		int $affectedRows,
 		array $identity,
 		array $before,
@@ -119,8 +117,8 @@ final class FlushCapture
 					return 'The resolved primary key is incomplete.';
 				}
 			}
-		} elseif ($source === FlushChangeSource::Record || $operation === FlushChangeOperation::Update || $identity === [] || array_diff_key($fields, $identity) !== []) {
-			return 'The command has no resolved primary key or complete extra-row identity.';
+		} elseif ($operation === FlushChangeOperation::Update || $identity === [] || array_diff_key($fields, $identity) !== []) {
+			return 'The command has no resolved primary key or complete row identity.';
 		}
 
 		if ($operation === FlushChangeOperation::Delete && array_diff_key($fields, $before) !== []) {

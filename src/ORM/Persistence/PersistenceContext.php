@@ -6,7 +6,6 @@ namespace ON\Data\ORM\Persistence;
 
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\RelationInterface;
-use ON\Data\Key;
 use ON\Data\ORM\Exception\RelationPersistenceException;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Record\RecordStateStore;
@@ -76,21 +75,24 @@ final class PersistenceContext
 		return $this->recordDependencies;
 	}
 
-	/** @param array<string, mixed> $values */
-	public function insertRecord(CollectionInterface $collection, array $values): RecordState
+	/**
+	 * @param array<string, mixed> $values
+	 * @param list<string> $matchBy
+	 */
+	public function insertRecord(CollectionInterface $collection, array $values, array $matchBy = []): RecordState
 	{
-		$record = RecordState::new($collection, $values);
+		$record = RecordState::new($collection, $values, $matchBy);
 		$this->getRecords()->add($record);
 
 		return $record;
 	}
 
-	public function removeIfPresent(Key $key): RecordState
+	/** @param array<string, mixed> $identity */
+	public function removeIfPresent(CollectionInterface $collection, array $identity): RecordState
 	{
-		$records = $this->getRecords();
-		$record = $records->get($key) ?? $records->bindClean($key, $key->getValues());
+		$record = $this->getRecords()->bindMatching($collection, $identity);
 		if (! $record->isRemoved()) {
-			$record->markRemoved();
+			$record->markRemoved($identity);
 			$this->deleteExpectations[$record->getStateHash()] = ExpectedAffectedRows::zeroOrOne();
 		}
 

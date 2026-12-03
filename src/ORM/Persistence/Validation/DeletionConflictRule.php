@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace ON\Data\ORM\Persistence\Validation;
 
 use ON\Data\ORM\Exception\StateException;
-use ON\Data\ORM\Persistence\InsertCommand;
 use ON\Data\ORM\Persistence\PersistenceContext;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Record\ValueRef;
@@ -22,14 +21,6 @@ final class DeletionConflictRule implements PersistencePlanRuleInterface
 			if ($record->isNew()) {
 				$this->assertReferencesToActiveRecords($record->getValues());
 			}
-		}
-
-		foreach ($context->getCommands()->getAll() as $command) {
-			if (! $command instanceof InsertCommand) {
-				continue;
-			}
-
-			$this->assertReferencesToActiveRecords($command->getValues());
 		}
 	}
 

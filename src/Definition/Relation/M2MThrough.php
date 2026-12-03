@@ -47,11 +47,6 @@ class M2MThrough extends DefinitionNode
 		return $collection;
 	}
 
-	public function usesComputedCollection(): bool
-	{
-		return $this->getRegistry()->getDeclaredCollection($this->getCollectionName()) === null;
-	}
-
 	public function innerKey(string|array $fieldName): self
 	{
 		$this->set('inner_keys', RelationKeyPairing::normalizeFields($fieldName, 'throughInnerKey'));

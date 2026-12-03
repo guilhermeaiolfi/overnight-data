@@ -9,9 +9,6 @@ use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Exception\RelationPersistenceException;
 use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Persistence\CommandInterface;
-use ON\Data\ORM\Persistence\DeleteCommand;
-use ON\Data\ORM\Persistence\ExpectedAffectedRows;
-use ON\Data\ORM\Persistence\InsertCommand;
 use ON\Data\ORM\Persistence\PersistenceContext;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Relation\RelationMemberIdentity;
@@ -59,36 +56,22 @@ final class ManyToManyPersistencePlanner implements RelationPersistencePlannerIn
 		$collection = $this->requireManyToManyCollection($relation, $change);
 		/** @var M2MRelation $relation */
 
-		$through = $relation->getThrough();
-		$pivot = $through->getCollection();
-		$usesRecords = $through->usesComputedCollection();
+		$pivot = $relation->getThrough()->getCollection();
 		$mapping = new ThroughKeyMapping($relation);
 		$owner = $collection->getOwner();
 
 		foreach ($collection->getAdded() as $target) {
 			$context->assertManagedRecord($target, $relation, 'target');
 			$values = $mapping->references($owner, $target);
-			if (! $usesRecords) {
-				$context->getCommands()->add(new InsertCommand($pivot, $values));
-
-				continue;
-			}
-
-			$link = $context->insertRecord($pivot, $values);
+			$link = $context->insertRecord($pivot, $values, matchBy: array_keys($values));
 			$context->requireRecordOrder($owner, $link);
 			$context->requireRecordOrder($target, $link);
 		}
 
 		foreach ($collection->getRemoved() as $target) {
 			$context->assertManagedRecord($target, $relation, 'target');
-			if (! $usesRecords) {
-				$context->getCommands()->add(new DeleteCommand($pivot, $mapping->references($owner, $target), ExpectedAffectedRows::zeroOrOne()));
-
-				continue;
-			}
-
 			['values' => $values, 'before' => $before, 'after' => $after] = $mapping->removal($owner, $target);
-			$link = $context->removeIfPresent($pivot->getKeyFromRecord($values, allowColumnNames: false));
+			$link = $context->removeIfPresent($pivot, $values);
 			foreach ($before as $record) {
 				$context->requireRecordOrder($link, $record);
 			}

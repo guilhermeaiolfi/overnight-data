@@ -94,9 +94,11 @@ Query hydration seeds relation baselines directly via `mergeBaseline()` with `Re
 - `replace()` requires a `Full` to-many collection (or a brand-new owner, which starts with an empty full baseline) and computes exact additions and removals;
 - `set()` / `clear()` update `ToOneRelationState`; `HasOne` on an existing owner requires a known baseline before mutation, while `BelongsTo` permits `set()` / `clear()` even when unloaded.
 
-`RelationPersistencePlanner` consumes changed `ToManyRelationState` and `ToOneRelationState` instances. Planners update managed records with `RecordState::setValues()` and `markRemoved()`. `CommandPlanner` produces commands from those records. For a [computed through collection](../definition-api.md#computed-many-to-many-through-collections), the many-to-many planner uses `PersistenceContext::insertRecord()` to stage a new link and `removeIfPresent()` to stage an unlink by key. For explicitly defined through collections, the planner queues row commands through `PersistenceContext::getCommands()`. A planner can declare required ordering and add write-time conditions through its `onCommand()` hook.
+`RelationPersistencePlanner` consumes changed `ToManyRelationState` and `ToOneRelationState` instances. Planners stage changes to managed records, and `CommandPlanner` produces the row commands. The many-to-many planner uses `PersistenceContext::insertRecord()` for a new link and `removeIfPresent()` for an unlink. Both methods work with explicit and [computed through collections](../definition-api.md#computed-many-to-many-through-collections). For an unloaded link, the mapped join fields identify the row even when its primary key is unknown. A missing link is permitted for such a removal.
 
-After scalar synchronization and relation planning, `PersistencePlanValidator` checks the resulting record state and queued commands before execution. It rejects relation changes to the values of records being deleted, through-row inserts that reference deleted records, primary-key mutations on existing records, missing non-PK join values, and dependency cycles. Inverse unlink planners check ownership against the values observed at the start of relation planning and carry an ownership condition into the command. A failed flush restores the pre-flush state, including staged relation edits.
+Planners can declare required record ordering and add write-time conditions through `onCommand()`. Inverse unlink planners use that hook to carry an ownership condition based on the values observed at the start of relation planning. The command buffer is reserved for custom operations.
+
+After scalar synchronization and relation planning, `PersistencePlanValidator` checks the resulting record state before execution. It rejects relation changes to the values of records being deleted, through-row inserts that reference deleted records, primary-key mutations on existing records, missing non-PK join values, and dependency cycles. A failed flush restores the pre-flush state, including staged relation edits.
 
 `PersistencePlanValidator::defaultRules()` returns the built-in rules in execution order. To customize the stack, pass a list of `PersistencePlanRuleInterface` instances to `PersistencePlanValidator` and inject that validator into `RelationPersistencePlanner`. Each rule inspects the same persistence context, and the first failure stops validation.
 
@@ -115,11 +117,11 @@ The has-many, belongs-to, and has-one planners write a `ValueRef` to copy a fore
 
 `ValueRef` is an internal ORM state value used to represent a temporary dependency on another `RecordState` field. A `RecordState` may temporarily hold a `ValueRef` in its current values and dirty values. When the referenced field later contains a concrete non-null value, `RecordState::resolveValueRefs()` collapses the reference into that concrete value.
 
-Neutral ORM persistence commands may also temporarily carry `ValueRef` values while they remain inside the flush pipeline. `CommandPlanner` and relation planners can build `InsertCommand`, `UpdateCommand`, and `DeleteCommand` instances that still contain unresolved references. The ORM resolves ready references in place before converting command values for the storage adapter.
+Low-level ORM persistence commands can also carry `ValueRef` values. The ORM resolves those references before converting command values for the storage adapter.
 
 `FlushScheduler` flushes records in waves. Before each planning attempt it resolves any now-ready references and only plans records whose command-relevant values are concrete. This allows generated-key dependencies such as a new user with a new has-many post, a new belongs-to target with a new owner, or a new has-one owner with a new target to flush as parent/source insert first, generated value merge second, dependent record command third.
 
-Many-to-many inserts use `ValueRef` for mapped owner and target key fields. A shared through field waits for both references to resolve and requires them to agree. Records for computed through collections use record scheduling to wait for the endpoints. The scheduler processes buffered commands for explicit through collections after the ready record writes in each wave. Both paths can use generated endpoint keys in the same flush.
+Many-to-many inserts use `ValueRef` for mapped owner and target key fields. A shared through field waits for both references to resolve and requires them to agree. Through records wait for their endpoint writes so they can use keys generated in the same flush.
 
 ## Commands
 
@@ -134,13 +136,13 @@ Each command carries the owning `CollectionInterface` plus canonical field-keyed
 `CommandPlanner` is stateless. It plans:
 
 - new records as `InsertCommand`
-- dirty records with a key as `UpdateCommand`
-- removed records with a key as `DeleteCommand`
+- dirty records with a write identity as `UpdateCommand`
+- removed records with a write identity as `DeleteCommand`
 - clean records as no command
 
-Composite identity remains first-class. Update and delete identities are keyed by primary-key field name in definition order.
+Write identities use the primary-key field names in definition order or the field values used to match the row. Matching fields use the persisted values when identifying an existing row for update or removal.
 
-`FlushScheduler` preserves command result order by actual execution wave. Clean records do not block a flush, and removed keyless records are discarded without a command. Removed keyed records only require concrete delete identity values; unresolved non-identity values do not block deletion.
+`FlushScheduler` preserves command result order by actual execution wave. Clean records do not block a flush. It discards canceled inserts and only waits on the identity values when deleting a row.
 
 ## Execution
 

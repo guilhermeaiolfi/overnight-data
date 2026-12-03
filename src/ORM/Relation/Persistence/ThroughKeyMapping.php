@@ -29,28 +29,30 @@ final class ThroughKeyMapping
 	}
 
 	/**
-	 * When the persisted values are known, unlink the old tuple before any
-	 * endpoint update can change its key. Otherwise use the values being written.
+	 * Use persisted endpoint values where available. If only one endpoint has
+	 * a baseline for a shared field, match the values being written on both.
 	 *
 	 * @return array{values: array<string, mixed>, before: list<RecordState>, after: list<RecordState>}
 	 */
 	public function removal(RecordState $owner, RecordState $target): array
 	{
-		$identities = [];
-		$before = [];
-		$after = [];
+		$values = $before = $after = [];
 		foreach ([[$owner, $this->ownerKeys], [$target, $this->targetKeys]] as [$record, $pairing]) {
 			$baseline = $this->baselineFrom($record, $pairing);
 			if ($baseline === null) {
 				$after[] = $record;
-				$baseline = array_map(static fn (ValueRef $value): mixed => $value->resolve(), $this->referencesFrom($record, $pairing));
+				$values[] = $this->referencesFrom($record, $pairing);
 			} else {
 				$before[] = $record;
+				$values[] = $baseline;
 			}
-			$identities[] = $baseline;
 		}
 
-		return ['values' => $this->merge(...$identities), 'before' => $before, 'after' => $after];
+		if ($before !== [] && $after !== [] && array_intersect_key(...$values) !== []) {
+			return ['values' => $this->references($owner, $target), 'before' => [], 'after' => [$owner, $target]];
+		}
+
+		return ['values' => $this->merge(...$values), 'before' => $before, 'after' => $after];
 	}
 
 	/** @return array<string, ValueRef> */

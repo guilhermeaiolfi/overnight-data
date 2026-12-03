@@ -63,7 +63,7 @@ final class FlushScheduler
 					continue;
 				}
 
-				if ($record->isRemoved() && $record->getKey() === null) {
+				if ($record->isRemoved() && $record->getWriteIdentity() === []) {
 					$this->finalize($finalizers, static function () use ($states, $record): void {
 						$states->removeState($record);
 					}, $deferFinalizers);
@@ -222,16 +222,6 @@ final class FlushScheduler
 	}
 
 	/**
-	 * @return array<string, mixed>
-	 */
-	private function getIdentityValues(RecordState $record): array
-	{
-		$key = $record->getKey();
-
-		return $key instanceof Key ? $key->getValues() : [];
-	}
-
-	/**
 	 * @param array<string, RecordState> $pending
 	 * @param array<string, array<string, true>> $recordDependencies
 	 */
@@ -316,11 +306,11 @@ final class FlushScheduler
 
 		if ($record->isDirty()) {
 			return $this->getUnresolvedValueRefsIn($record->getDirtyValues())
-				+ $this->getUnresolvedValueRefsIn($this->getIdentityValues($record));
+				+ $this->getUnresolvedValueRefsIn($record->getWriteIdentity());
 		}
 
 		if ($record->isRemoved()) {
-			return $this->getUnresolvedValueRefsIn($this->getIdentityValues($record));
+			return $this->getUnresolvedValueRefsIn($record->getWriteIdentity());
 		}
 
 		return [];

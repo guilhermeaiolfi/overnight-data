@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace ON\Data\ORM\Record;
 
+use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Key;
 use ON\Data\ORM\Exception\StateException;
 
@@ -96,6 +97,58 @@ final class RecordStateStore
 		$this->add($record);
 
 		return $record;
+	}
+
+	/** @param array<string, mixed> $identity */
+	public function bindMatching(CollectionInterface $collection, array $identity): RecordState
+	{
+		$concrete = [];
+		foreach ($identity as $field => $value) {
+			if ($value instanceof ValueRef) {
+				if (! $value->isResolved()) {
+					$concrete = [];
+
+					break;
+				}
+				$value = $value->resolve();
+			}
+
+			$concrete[$field] = $value;
+		}
+
+		if ($concrete !== []) {
+			$keyFields = $collection->hasPrimaryKey() ? array_flip($collection->getPrimaryKey()) : [];
+			if (count($keyFields) === count($concrete) && array_diff_key($keyFields, $concrete) === []
+				&& array_filter($concrete, 'is_scalar') === $concrete) {
+				$key = $collection->getKeyFromRecord($concrete, allowColumnNames: false);
+
+				return $this->get($key) ?? $this->bindClean($key, $key->getValues());
+			}
+
+			foreach ($this->statesByHash as $record) {
+				if ($record->getCollection() === $collection && $record->isPersisted() && $this->matches($record, $concrete)) {
+					return $record;
+				}
+			}
+		}
+
+		$record = RecordState::matching($collection, $identity);
+		$this->add($record);
+
+		return $record;
+	}
+
+	/** @param array<string, mixed> $identity */
+	private function matches(RecordState $record, array $identity): bool
+	{
+		$original = $record->getOriginalValues();
+		foreach ($identity as $field => $value) {
+			if (! array_key_exists($field, $original) || ! ValueRef::valuesMatch($value, $original[$field])) {
+				return false;
+			}
+		}
+
+		return true;
 	}
 
 	/**

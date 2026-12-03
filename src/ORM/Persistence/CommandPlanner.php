@@ -7,6 +7,7 @@ namespace ON\Data\ORM\Persistence;
 use ON\Data\Definition\Field\Generator\When;
 use ON\Data\ORM\Exception\InvalidCommandException;
 use ON\Data\ORM\Record\RecordState;
+use ON\Data\ORM\Record\ValueRef;
 
 final class CommandPlanner
 {
@@ -35,11 +36,8 @@ final class CommandPlanner
 		}
 
 		if ($record->isRemoved()) {
-			$key = $record->getKey();
-
-			if ($key !== null) {
-				$identity = $key->getValues();
-
+			$identity = $this->writeIdentity($record);
+			if ($identity !== []) {
 				return new DeleteCommand($record->getCollection(), $identity, $deleteExpectation);
 			}
 
@@ -99,16 +97,23 @@ final class CommandPlanner
 			return null;
 		}
 
-		$key = $record->getKey();
-		if ($key === null) {
+		$identity = $this->writeIdentity($record);
+		if ($identity === []) {
 			throw new InvalidCommandException(sprintf(
 				"Dirty record for collection '%s' cannot be planned without a key.",
 				$record->getCollection()->getName(),
 			));
 		}
 
-		$identity = $key->getValues();
-
 		return new UpdateCommand($record->getCollection(), $identity, $changes);
+	}
+
+	/** @return array<string, mixed> */
+	private function writeIdentity(RecordState $record): array
+	{
+		return array_map(
+			static fn (mixed $value): mixed => $value instanceof ValueRef && $value->isResolved() ? $value->resolve() : $value,
+			$record->getWriteIdentity(),
+		);
 	}
 }
