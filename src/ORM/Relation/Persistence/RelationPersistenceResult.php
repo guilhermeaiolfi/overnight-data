@@ -6,6 +6,7 @@ namespace ON\Data\ORM\Relation\Persistence;
 
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Persistence\CommandInterface;
+use ON\Data\ORM\Persistence\ExpectedAffectedRows;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Relation\RelationStateInterface;
 
@@ -28,12 +29,14 @@ final class RelationPersistenceResult
 	 * @param list<CommandInterface> $commands
 	 * @param array<string, array<string, true>> $recordDependencies
 	 * @param list<array{0: RelationPersistencePlannerInterface, 1: RelationInterface, 2: RelationStateInterface}> $planned
+	 * @param array<string, ExpectedAffectedRows> $deleteExpectations
 	 */
 	public function __construct(
 		array $changes,
 		array $commands,
 		array $recordDependencies = [],
 		array $planned = [],
+		private readonly array $deleteExpectations = [],
 	) {
 		$this->changes = array_values($changes);
 		$this->commands = array_values($commands);
@@ -70,5 +73,10 @@ final class RelationPersistenceResult
 		foreach ($this->planned as [$planner, $relation, $change]) {
 			$planner->onCommand($command, $record, $relation, $change);
 		}
+	}
+
+	public function getDeleteExpectation(RecordState $record): ?ExpectedAffectedRows
+	{
+		return $this->deleteExpectations[$record->getStateHash()] ?? null;
 	}
 }

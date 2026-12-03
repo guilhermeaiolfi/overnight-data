@@ -14,6 +14,9 @@ final class RecordState
 	private ?Key $key;
 	private string $stateHash;
 	private RecordLifecycle $lifecycle;
+	private bool $persisted;
+	/** @var array<string, mixed> */
+	private array $removalMatch = [];
 	/** @var array<string, mixed> */
 	private array $originalValues;
 	/** @var array<string, mixed> */
@@ -21,9 +24,15 @@ final class RecordState
 
 	/**
 	 * @param array<string, mixed> $values
+	 * @param list<string> $matchBy
 	 */
-	private function __construct(CollectionInterface $collection, ?Key $key, array $values, RecordLifecycle $lifecycle)
-	{
+	private function __construct(
+		CollectionInterface $collection,
+		?Key $key,
+		array $values,
+		RecordLifecycle $lifecycle,
+		private readonly array $matchBy = [],
+	) {
 		$this->collection = $collection;
 		$this->key = $key;
 		$this->stateHash = $key instanceof Key
@@ -32,14 +41,16 @@ final class RecordState
 		$this->values = $values;
 		$this->originalValues = $values;
 		$this->lifecycle = $lifecycle;
+		$this->persisted = $lifecycle !== RecordLifecycle::NEW;
 	}
 
 	/**
 	 * @param array<string, mixed> $values
+	 * @param list<string> $matchBy
 	 */
-	public static function new(CollectionInterface $collection, array $values = []): self
+	public static function new(CollectionInterface $collection, array $values = [], array $matchBy = []): self
 	{
-		return new self($collection, null, $values, RecordLifecycle::NEW);
+		return new self($collection, null, $values, RecordLifecycle::NEW, $matchBy);
 	}
 
 	/**
@@ -48,6 +59,44 @@ final class RecordState
 	public static function clean(Key $key, array $values): self
 	{
 		return new self($key->getCollection(), $key, $values, RecordLifecycle::CLEAN);
+	}
+
+	/** @param array<string, mixed> $identity */
+	public static function matching(CollectionInterface $collection, array $identity): self
+	{
+		if ($identity === []) {
+			throw new StateException(sprintf("A record match for collection '%s' requires field values.", $collection->getName()));
+		}
+
+		return new self($collection, null, $identity, RecordLifecycle::CLEAN, array_keys($identity));
+	}
+
+	public function isPersisted(): bool
+	{
+		return $this->persisted;
+	}
+
+	/** @return array<string, mixed> */
+	public function getWriteIdentity(): array
+	{
+		if (! $this->persisted) {
+			return [];
+		}
+
+		return $this->removalMatch !== []
+			? $this->removalMatch
+			: ($this->key?->getValues() ?? $this->getMatch($this->originalValues));
+	}
+
+	/**
+	 * @param array<string, mixed> $values
+	 * @return array<string, mixed>
+	 */
+	public function getMatch(array $values): array
+	{
+		$match = array_intersect_key($values, array_flip($this->matchBy));
+
+		return count($match) === count($this->matchBy) ? $match : [];
 	}
 
 	public function getCollection(): CollectionInterface
@@ -291,11 +340,15 @@ final class RecordState
 
 		$this->originalValues = $this->values;
 		$this->lifecycle = RecordLifecycle::CLEAN;
+		$this->persisted = true;
+		$this->removalMatch = [];
 	}
 
-	public function markRemoved(): void
+	/** @param array<string, mixed> $match */
+	public function markRemoved(array $match = []): void
 	{
 		$this->lifecycle = RecordLifecycle::REMOVED;
+		$this->removalMatch = $match;
 	}
 
 	/**

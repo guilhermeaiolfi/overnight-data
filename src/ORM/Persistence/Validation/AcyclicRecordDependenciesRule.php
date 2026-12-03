@@ -23,13 +23,18 @@ final class AcyclicRecordDependenciesRule implements PersistencePlanRuleInterfac
 
 			$targetHash = $record->getStateHash();
 			$activeHashes[$targetHash] = true;
-			if ($record->isRemoved()) {
-				continue;
+			$values = array_values($record->getWriteIdentity());
+			if (! $record->isRemoved()) {
+				$values = [...$values, ...array_values($record->getValues())];
 			}
-
-			foreach ($record->getValues() as $value) {
-				if ($value instanceof ValueRef && ! $value->isResolved() && $value->getRecord()->isNew()) {
-					$this->addDependencyEdge($edges, $value->getRecord(), $record, $targetHash);
+			foreach ($values as $value) {
+				if (! $value instanceof ValueRef) {
+					continue;
+				}
+				foreach ($value->getUnresolvedSources() as ['record' => $source]) {
+					if (! $source->isClean() && ! $source->isRemoved()) {
+						$this->addDependencyEdge($edges, $source, $record, $targetHash);
+					}
 				}
 			}
 		}

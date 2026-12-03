@@ -15,10 +15,8 @@ use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Exception\UnexpectedAffectedRowsException;
 use ON\Data\ORM\Persistence\CommandExecutor;
 use ON\Data\ORM\Persistence\CommandInterface;
-use ON\Data\ORM\Persistence\CommandValueResolver;
 use ON\Data\ORM\Persistence\ConditionalRowCommand;
 use ON\Data\ORM\Persistence\FlushExecutor;
-use ON\Data\ORM\Persistence\InsertCommand;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Record\RecordStateStore;
 use ON\Data\ORM\Relation\Persistence\RelationPersistencePlanner;
@@ -182,7 +180,7 @@ final class RelationPersistencePlannerTest extends TestCase
 		self::assertSame([], $result->getChanges());
 	}
 
-	public function testChangedM2MRelationWithDefaultPlannerProducesThroughCommand(): void
+	public function testChangedM2MRelationWithDefaultPlannerStagesThroughRecord(): void
 	{
 		[$users, $tags, $through] = $this->registryWithM2MRelation();
 		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
@@ -192,20 +190,16 @@ final class RelationPersistencePlannerTest extends TestCase
 		$manyStates = new RelationStateStore();
 		$manyStates->add($collection);
 
-		$result = $this->plan(
-			$manyStates,
-			records: $this->records($owner, $target),
-		);
+		$records = $this->records($owner, $target);
+		$result = $this->plan($manyStates, records: $records);
 
-		self::assertCount(1, $result->getCommands());
-		$command = $result->getCommands()[0];
-		if (! $command instanceof InsertCommand) {
-			self::fail('Expected an insert command.');
-		}
-
-		self::assertSame($through, $command->getCollection());
-		(new CommandValueResolver())->assertReady($command);
-		self::assertSame(['user_id' => 10, 'tag_id' => 3], $command->getValues());
+		self::assertSame([], $result->getCommands());
+		self::assertCount(3, $records->getAll());
+		$link = $records->getAll()[2];
+		self::assertSame($through, $link->getCollection());
+		self::assertTrue($link->isNew());
+		$link->resolveValueRefs();
+		self::assertSame(['user_id' => 10, 'tag_id' => 3], $link->getValues());
 	}
 
 	public function testChangedHasManyRelationWithDefaultPlannerMutatesChildRecordState(): void

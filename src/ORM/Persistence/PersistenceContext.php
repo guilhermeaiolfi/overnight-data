@@ -20,6 +20,9 @@ final class PersistenceContext
 	/** @var array<string, array<string, true>> */
 	private array $recordDependencies = [];
 
+	/** @var array<string, ExpectedAffectedRows> */
+	private array $deleteExpectations = [];
+
 	public function __construct(
 		private SessionContext $session,
 		private CommandBuffer $commands,
@@ -69,6 +72,17 @@ final class PersistenceContext
 	public function getRecordDependencies(): array
 	{
 		return $this->recordDependencies;
+	}
+
+	public function expectDeleteRows(RecordState $record, ExpectedAffectedRows $expected): void
+	{
+		$this->deleteExpectations[$record->getStateHash()] = $expected;
+	}
+
+	/** @return array<string, ExpectedAffectedRows> */
+	public function getDeleteExpectations(): array
+	{
+		return $this->deleteExpectations;
 	}
 
 	public function getSession(): SessionContext

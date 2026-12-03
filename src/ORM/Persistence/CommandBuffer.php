@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace ON\Data\ORM\Persistence;
 
+use ON\Data\ORM\Exception\InvalidCommandException;
+
 final class CommandBuffer
 {
 	/** @var list<CommandInterface> */
@@ -11,6 +13,10 @@ final class CommandBuffer
 
 	public function add(CommandInterface $command): void
 	{
+		if ($command instanceof RowCommand) {
+			throw new InvalidCommandException('Stage row writes as record changes during relation planning.');
+		}
+
 		$this->commands[] = $command;
 	}
 

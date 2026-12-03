@@ -4,6 +4,8 @@
 
 ## Definition and runtime changes after `b27b9e9`
 
+- A many-to-many `through()` name without a registered collection now exposes a computed collection. Its field and key metadata follow the join mappings. The database must provide the table with a unique join tuple. Both endpoint values must agree when they map to one through field.
+- Many-to-many writes use managed records for explicit and computed through collections and appear in flush history as `record` changes. An attach reuses a managed through record with matching join fields. A detach marks the managed record removed. Custom relation planners must stage record changes for row writes. The command buffer accepts custom operations.
 - `RelationEditor` checks the edit and its relation baseline immediately. `flush()` synchronizes pending scalar edits, applies relation changes to managed records, and checks deletion conflicts, existing-record primary-key mutations, missing non-PK join fields, and unresolved dependency cycles. An unlink that requires nulling a non-nullable field also fails at flush. If flush fails, successfully staged edits stay pending for correction and retry.
 - `PersistencePlanValidator` runs an ordered list of `PersistencePlanRuleInterface` rules. Use `defaultRules()` to obtain the built-in list, or pass an explicit list to configure the validator.
 - Removed `RelationRepresentationSynchronizer`, `Session::detach()`, and `ToManyRelationState::syncFromItems()`. Replace `$session->detach($target, $owner, $relation)` with `$session->relation($owner, $relation)->detach($target)` (or `->clear()` on nullable to-one relations).

@@ -12,6 +12,7 @@ use ON\Data\ORM\Exception\RelationPersistenceException;
 use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Persistence\CommandBuffer;
 use ON\Data\ORM\Persistence\CommandInterface;
+use ON\Data\ORM\Persistence\CommandPlanner;
 use ON\Data\ORM\Persistence\CommandValueResolver;
 use ON\Data\ORM\Persistence\DeleteCommand;
 use ON\Data\ORM\Persistence\ExpectedAffectedRows;
@@ -45,6 +46,34 @@ final class ManyToManyPersistencePlannerTest extends TestCase
 		$command = $this->insertCommand($commands[0]);
 		self::assertSame($through, $command->getCollection());
 		$this->assertInsertResolvesTo($command, ['user_id' => 10, 'tag_id' => 3]);
+	}
+
+	public function testAttachAndDetachReuseAPendingKeylessThroughRecord(): void
+	{
+		[$relation, $users, $tags, $through] = $this->singleKeyModel();
+		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
+		$target = RecordState::clean($tags->getKey(3), ['id' => 3]);
+		$link = RecordState::new($through, ['user_id' => 10, 'tag_id' => 3]);
+		$records = $this->records($owner, $target, $link);
+		$collection = new ToManyRelationState($owner, 'tags', $this->schemaFor($target));
+		$collection->add($target);
+
+		$this->stage($relation, $collection, $records);
+
+		self::assertSame([$owner, $target, $link], $records->getAll());
+		$command = (new CommandPlanner())->plan($link);
+		self::assertInstanceOf(InsertCommand::class, $command);
+		$this->assertInsertResolvesTo($command, ['user_id' => 10, 'tag_id' => 3]);
+
+		$link->markClean();
+		$collection = ToManyRelationState::full($owner, 'tags', $this->schemaFor($target), [$target]);
+		$collection->remove($target);
+		$this->stage($relation, $collection, $records);
+
+		self::assertSame([$owner, $target, $link], $records->getAll());
+		$command = (new CommandPlanner())->plan($link);
+		self::assertInstanceOf(DeleteCommand::class, $command);
+		$this->assertDeleteResolvesTo($command, ['user_id' => 10, 'tag_id' => 3]);
 	}
 
 	public function testRemovedTrackedTargetProducesDeleteCommandForThroughCollection(): void
@@ -114,43 +143,43 @@ final class ManyToManyPersistencePlannerTest extends TestCase
 		self::assertSame(['user_id', 'tag_id'], array_keys($command->getValues()));
 	}
 
-	public function testAddedItemWithGeneratedOwnerKeyCreatesInsertCommandContainingValueRef(): void
+	public function testAddedItemWithGeneratedOwnerKeyStagesRecordContainingValueRef(): void
 	{
 		[$relation, $users, $tags] = $this->singleKeyModel();
 		$owner = RecordState::new($users, ['name' => 'Owner']);
 		$target = RecordState::clean($tags->getKey(3), ['id' => 3]);
-		$command = $this->planSingleAddAndReturnInsert($relation, $owner, $target);
+		$record = $this->planSingleAddRecord($relation, $owner, $target);
 
-		$this->assertValueRefFor($command->getValues()['user_id'], $owner, 'id');
-		$this->assertValueRefFor($command->getValues()['tag_id'], $target, 'id');
-		self::assertTrue($command->getValues()['tag_id']->isResolved());
-		self::assertFalse($command->getValues()['user_id']->isResolved());
+		$this->assertValueRefFor($record->getValues()['user_id'], $owner, 'id');
+		$this->assertValueRefFor($record->getValues()['tag_id'], $target, 'id');
+		self::assertTrue($record->getValues()['tag_id']->isResolved());
+		self::assertFalse($record->getValues()['user_id']->isResolved());
 	}
 
-	public function testAddedItemWithGeneratedTargetKeyCreatesInsertCommandContainingValueRef(): void
+	public function testAddedItemWithGeneratedTargetKeyStagesRecordContainingValueRef(): void
 	{
 		[$relation, $users, $tags] = $this->singleKeyModel();
 		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
 		$target = RecordState::new($tags, ['name' => 'Tag']);
-		$command = $this->planSingleAddAndReturnInsert($relation, $owner, $target);
+		$record = $this->planSingleAddRecord($relation, $owner, $target);
 
-		$this->assertValueRefFor($command->getValues()['user_id'], $owner, 'id');
-		$this->assertValueRefFor($command->getValues()['tag_id'], $target, 'id');
-		self::assertTrue($command->getValues()['user_id']->isResolved());
-		self::assertFalse($command->getValues()['tag_id']->isResolved());
+		$this->assertValueRefFor($record->getValues()['user_id'], $owner, 'id');
+		$this->assertValueRefFor($record->getValues()['tag_id'], $target, 'id');
+		self::assertTrue($record->getValues()['user_id']->isResolved());
+		self::assertFalse($record->getValues()['tag_id']->isResolved());
 	}
 
-	public function testAddedItemWithGeneratedOwnerAndTargetKeysCreatesTwoValueRefs(): void
+	public function testAddedItemWithGeneratedOwnerAndTargetKeysStagesRecordWithTwoValueRefs(): void
 	{
 		[$relation, $users, $tags] = $this->singleKeyModel();
 		$owner = RecordState::new($users, ['name' => 'Owner']);
 		$target = RecordState::new($tags, ['name' => 'Tag']);
-		$command = $this->planSingleAddAndReturnInsert($relation, $owner, $target);
+		$record = $this->planSingleAddRecord($relation, $owner, $target);
 
-		$this->assertValueRefFor($command->getValues()['user_id'], $owner, 'id');
-		$this->assertValueRefFor($command->getValues()['tag_id'], $target, 'id');
-		self::assertFalse($command->getValues()['user_id']->isResolved());
-		self::assertFalse($command->getValues()['tag_id']->isResolved());
+		$this->assertValueRefFor($record->getValues()['user_id'], $owner, 'id');
+		$this->assertValueRefFor($record->getValues()['tag_id'], $target, 'id');
+		self::assertFalse($record->getValues()['user_id']->isResolved());
+		self::assertFalse($record->getValues()['tag_id']->isResolved());
 	}
 
 	public function testCustomThroughFieldNamesWork(): void
@@ -205,10 +234,10 @@ final class ManyToManyPersistencePlannerTest extends TestCase
 		[$relation, $users, $tags] = $this->singleKeyModel();
 		$owner = RecordState::new($users, []);
 		$target = RecordState::clean($tags->getKey(3), ['id' => 3]);
-		$command = $this->planSingleAddAndReturnInsert($relation, $owner, $target);
+		$record = $this->planSingleAddRecord($relation, $owner, $target);
 
-		$this->assertValueRefFor($command->getValues()['user_id'], $owner, 'id');
-		self::assertFalse($command->getValues()['user_id']->isResolved());
+		$this->assertValueRefFor($record->getValues()['user_id'], $owner, 'id');
+		self::assertFalse($record->getValues()['user_id']->isResolved());
 	}
 
 	public function testNullOwnerKeyValueCreatesUnresolvedValueRef(): void
@@ -216,10 +245,10 @@ final class ManyToManyPersistencePlannerTest extends TestCase
 		[$relation, $users, $tags] = $this->singleKeyModel();
 		$owner = RecordState::new($users, ['id' => null]);
 		$target = RecordState::clean($tags->getKey(3), ['id' => 3]);
-		$command = $this->planSingleAddAndReturnInsert($relation, $owner, $target);
+		$record = $this->planSingleAddRecord($relation, $owner, $target);
 
-		$this->assertValueRefFor($command->getValues()['user_id'], $owner, 'id');
-		self::assertFalse($command->getValues()['user_id']->isResolved());
+		$this->assertValueRefFor($record->getValues()['user_id'], $owner, 'id');
+		self::assertFalse($record->getValues()['user_id']->isResolved());
 	}
 
 	public function testMissingTargetKeyValueCreatesUnresolvedValueRef(): void
@@ -227,10 +256,10 @@ final class ManyToManyPersistencePlannerTest extends TestCase
 		[$relation, $users, $tags] = $this->singleKeyModel();
 		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
 		$target = RecordState::new($tags, []);
-		$command = $this->planSingleAddAndReturnInsert($relation, $owner, $target);
+		$record = $this->planSingleAddRecord($relation, $owner, $target);
 
-		$this->assertValueRefFor($command->getValues()['tag_id'], $target, 'id');
-		self::assertFalse($command->getValues()['tag_id']->isResolved());
+		$this->assertValueRefFor($record->getValues()['tag_id'], $target, 'id');
+		self::assertFalse($record->getValues()['tag_id']->isResolved());
 	}
 
 	public function testNullTargetKeyValueCreatesUnresolvedValueRef(): void
@@ -238,10 +267,10 @@ final class ManyToManyPersistencePlannerTest extends TestCase
 		[$relation, $users, $tags] = $this->singleKeyModel();
 		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
 		$target = RecordState::new($tags, ['id' => null]);
-		$command = $this->planSingleAddAndReturnInsert($relation, $owner, $target);
+		$record = $this->planSingleAddRecord($relation, $owner, $target);
 
-		$this->assertValueRefFor($command->getValues()['tag_id'], $target, 'id');
-		self::assertFalse($command->getValues()['tag_id']->isResolved());
+		$this->assertValueRefFor($record->getValues()['tag_id'], $target, 'id');
+		self::assertFalse($record->getValues()['tag_id']->isResolved());
 	}
 
 	public function testPassingNonM2MRelationThrows(): void
@@ -375,35 +404,51 @@ final class ManyToManyPersistencePlannerTest extends TestCase
 
 	private function planSingleAdd(M2MRelation $relation, RecordState $owner, RecordState $target): void
 	{
-		$this->planSingleAddAndReturnInsert($relation, $owner, $target);
+		$this->planSingleAddRecord($relation, $owner, $target);
 	}
 
-	private function planSingleAddAndReturnInsert(M2MRelation $relation, RecordState $owner, RecordState $target): InsertCommand
+	private function planSingleAddRecord(M2MRelation $relation, RecordState $owner, RecordState $target): RecordState
 	{
 		$collection = new ToManyRelationState($owner, $relation->getName(), $this->schemaFor($target));
 		$collection->add($target);
 
-		$commands = $this->plan($relation, $collection, $this->records($owner, $target));
+		$records = $this->records($owner, $target);
+		$this->stage($relation, $collection, $records);
+		$link = $records->getAll()[2];
+		self::assertTrue($link->isNew());
 
-		return $this->insertCommand($commands[0]);
+		return $link;
 	}
 
-	/**
-	 * @return list<CommandInterface>
-	 */
+	/** @return list<CommandInterface> */
 	private function plan(
 		M2MRelation $relation,
 		ToManyRelationState $collection,
 		RecordStateStore $records,
 	): array {
-		$commands = new CommandBuffer();
-		(new ManyToManyPersistencePlanner())->plan(
-			new PersistenceContext($this->context(records: $records), $commands),
-			$relation,
-			$collection,
-		);
+		$countBefore = count($records->getAll());
+		$context = $this->stage($relation, $collection, $records);
+		$planner = new CommandPlanner();
+		$commands = [];
+		foreach (array_slice($records->getAll(), $countBefore) as $record) {
+			$command = $planner->plan($record, $context->getDeleteExpectations()[$record->getStateHash()] ?? null);
+			self::assertInstanceOf(CommandInterface::class, $command);
+			$commands[] = $command;
+		}
 
-		return $commands->getAll();
+		return $commands;
+	}
+
+	private function stage(
+		M2MRelation $relation,
+		ToManyRelationState $collection,
+		RecordStateStore $records,
+	): PersistenceContext {
+		$context = new PersistenceContext($this->context(records: $records), new CommandBuffer());
+		(new ManyToManyPersistencePlanner())->plan($context, $relation, $collection);
+		self::assertTrue($context->getCommands()->isEmpty());
+
+		return $context;
 	}
 
 	private function schemaFor(RecordState $record): RepresentationSchema

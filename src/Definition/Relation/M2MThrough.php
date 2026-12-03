@@ -39,7 +39,7 @@ class M2MThrough extends DefinitionNode
 
 	public function getCollection(): CollectionInterface
 	{
-		$collection = $this->relation()->getParent()->getRegistry()->getCollection($this->getCollectionName());
+		$collection = $this->getRegistry()->getCollection($this->getCollectionName());
 		if ($collection === null) {
 			throw new LogicException("Target collection {$this->getCollectionName()} is not registered.");
 		}

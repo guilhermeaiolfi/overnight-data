@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ON\Data\ORM\Persistence;
 
 use ON\Data\ORM\Exception\InvalidCommandException;
+use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Record\ValueRef;
 
 final class CommandValueResolver
@@ -31,21 +32,21 @@ final class CommandValueResolver
 			return;
 		}
 
-		[$slot, $field, $ref] = $unresolved;
+		[$slot, $field, ['record' => $source, 'field' => $sourceField]] = $unresolved;
 
 		throw new InvalidCommandException(sprintf(
 			"Cannot execute %s command: %s field '%s' references unresolved value '%s.%s' on record '%s'.",
 			$command->operation,
 			$slot,
 			$field,
-			$ref->getRecord()->getCollection()->getName(),
-			$ref->getField(),
-			$ref->getRecord()->getStateHash(),
+			$source->getCollection()->getName(),
+			$sourceField,
+			$source->getStateHash(),
 		));
 	}
 
 	/**
-	 * @return array{0: string, 1: string, 2: ValueRef}|null
+	 * @return array{string, string, array{record: RecordState, field: string}}|null
 	 */
 	private function firstUnresolvedValueRef(CommandInterface $command): ?array
 	{
@@ -55,8 +56,8 @@ final class CommandValueResolver
 
 		foreach ($command->getValueSlots() as $slot => $values) {
 			foreach ($values as $field => $value) {
-				if ($value instanceof ValueRef && ! $value->isResolved()) {
-					return [$slot, (string) $field, $value];
+				if ($value instanceof ValueRef && ($sources = $value->getUnresolvedSources()) !== []) {
+					return [$slot, (string) $field, $sources[0]];
 				}
 			}
 		}

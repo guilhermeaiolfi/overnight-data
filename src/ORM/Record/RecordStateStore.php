@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace ON\Data\ORM\Record;
 
+use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Key;
 use ON\Data\ORM\Exception\StateException;
 
@@ -96,6 +97,88 @@ final class RecordStateStore
 		$this->add($record);
 
 		return $record;
+	}
+
+	/**
+	 * Find the managed row by persisted values, or assigned values for a pending insert.
+	 *
+	 * @param array<string, mixed> $identity
+	 */
+	public function findMatching(CollectionInterface $collection, array $identity): ?RecordState
+	{
+		if ($identity === []) {
+			return null;
+		}
+
+		$identity = array_map($this->resolveMatchValue(...), $identity);
+		$key = $this->getMatchKey($collection, $identity);
+		if ($key !== null && ($record = $this->getByKey($key)) !== null) {
+			return $record;
+		}
+
+		foreach ($this->statesByHash as $record) {
+			if ($record->getCollection() === $collection && $this->matches($record, $identity)) {
+				return $record;
+			}
+		}
+
+		return null;
+	}
+
+	/** @param array<string, mixed> $identity */
+	public function bindMatching(CollectionInterface $collection, array $identity): RecordState
+	{
+		$record = $this->findMatching($collection, $identity);
+		if ($record !== null) {
+			return $record;
+		}
+
+		$key = $this->getMatchKey($collection, array_map($this->resolveMatchValue(...), $identity));
+		if ($key !== null) {
+			return $this->bindClean($key, $key->getValues());
+		}
+
+		$record = RecordState::matching($collection, $identity);
+		$this->add($record);
+
+		return $record;
+	}
+
+	/** @param array<string, mixed> $identity */
+	private function matches(RecordState $record, array $identity): bool
+	{
+		$values = $record->isPersisted() ? $record->getOriginalValues() : $record->getValues();
+		foreach ($identity as $field => $value) {
+			if (! array_key_exists($field, $values)) {
+				return false;
+			}
+			$actual = $this->resolveMatchValue($values[$field]);
+			$sameValue = $value instanceof ValueRef && $actual instanceof ValueRef
+				? $value->equals($actual)
+				: ValueRef::valuesMatch($value, $actual);
+			if (! $sameValue) {
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	private function resolveMatchValue(mixed $value): mixed
+	{
+		return $value instanceof ValueRef && $value->isResolved() ? $value->resolve() : $value;
+	}
+
+	/** @param array<string, mixed> $identity */
+	private function getMatchKey(CollectionInterface $collection, array $identity): ?Key
+	{
+		$fields = $collection->hasPrimaryKey() ? $collection->getPrimaryKey() : [];
+		if ($fields === [] || count($fields) !== count($identity) || array_diff($fields, array_keys($identity)) !== []
+			|| array_filter($identity, 'is_scalar') !== $identity) {
+			return null;
+		}
+
+		return $collection->getKeyFromRecord($identity, allowColumnNames: false);
 	}
 
 	/**

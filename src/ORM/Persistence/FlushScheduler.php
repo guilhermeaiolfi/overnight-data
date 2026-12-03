@@ -6,6 +6,7 @@ namespace ON\Data\ORM\Persistence;
 
 use ON\Data\Key;
 use ON\Data\ORM\Exception\InvalidCommandException;
+use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\History\FlushCapture;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Record\RecordStateStore;
@@ -42,6 +43,7 @@ final class FlushScheduler
 		$finalizers = [];
 		$snapshot = $states->getAll();
 		$pendingRecords = [];
+		$deferredIdentities = [];
 		$relationPlan = $plan instanceof RelationPersistenceResult ? $plan : null;
 		$pendingCommands = $relationPlan !== null ? $relationPlan->getCommands() : $plan;
 		$recordDependencies = $relationPlan?->getRecordDependencies() ?? [];
@@ -54,8 +56,6 @@ final class FlushScheduler
 			$progress = false;
 
 			foreach ($pendingRecords as $stateHash => $record) {
-				$progress = $record->resolveValueRefs() || $progress;
-
 				if ($record->isClean()) {
 					unset($pendingRecords[$stateHash]);
 					$progress = true;
@@ -63,7 +63,7 @@ final class FlushScheduler
 					continue;
 				}
 
-				if ($record->isRemoved() && $record->getKey() === null) {
+				if ($record->isRemoved() && $record->getWriteIdentity() === []) {
 					$this->finalize($finalizers, static function () use ($states, $record): void {
 						$states->removeState($record);
 					}, $deferFinalizers);
@@ -77,11 +77,12 @@ final class FlushScheduler
 					continue;
 				}
 
+				$progress = $record->resolveValueRefs() || $progress;
 				if ($this->getBlockingValueRefs($record) !== []) {
 					continue;
 				}
 
-				$command = $this->planner->plan($record);
+				$command = $this->planner->plan($record, $relationPlan?->getDeleteExpectation($record));
 
 				if ($command === null) {
 					if ($record->isRemoved()) {
@@ -105,8 +106,15 @@ final class FlushScheduler
 
 				if ($command instanceof InsertCommand || $command instanceof UpdateCommand) {
 					$this->applyRecoveredValues($record, $result);
-					$this->finalize($finalizers, function () use ($states, $record): void {
-						$this->markCleanAndIndex($states, $record);
+					$key = $this->getKeyIfComplete($record) ?? $record->getKey();
+					if ($deferFinalizers && $key !== null) {
+						$this->reserveDeferredIdentity($states, $deferredIdentities, $record, $key);
+					}
+					$this->finalize($finalizers, static function () use ($states, $record, $key): void {
+						$record->markClean($key);
+						if ($key !== null) {
+							$states->indexKey($record);
+						}
 					}, $deferFinalizers);
 					unset($pendingRecords[$stateHash]);
 					$progress = true;
@@ -115,6 +123,10 @@ final class FlushScheduler
 				}
 
 				if ($command instanceof DeleteCommand) {
+					$key = $record->getKey();
+					if ($deferFinalizers && $key !== null) {
+						$deferredIdentities[$key->getHash()] = null;
+					}
 					$this->finalize($finalizers, static function () use ($states, $record): void {
 						$states->removeState($record);
 					}, $deferFinalizers);
@@ -124,6 +136,10 @@ final class FlushScheduler
 			}
 
 			foreach ($pendingCommands as $index => $command) {
+				if ($command instanceof InsertCommand && $this->referencesPendingRecord($command, $pendingRecords)) {
+					break;
+				}
+
 				$progress = $this->commandValueResolver->resolve($command) || $progress;
 
 				if ($this->commandValueResolver->hasUnresolvedValueRefs($command)) {
@@ -151,6 +167,23 @@ final class FlushScheduler
 		}
 
 		return new DeferredFlushResult($results, $finalizers);
+	}
+
+	/** @param array<string, RecordState> $pendingRecords */
+	private function referencesPendingRecord(InsertCommand $command, array $pendingRecords): bool
+	{
+		foreach ($command->getValues() as $value) {
+			if (! $value instanceof ValueRef) {
+				continue;
+			}
+			foreach ($value->getSources() as ['record' => $source]) {
+				if (isset($pendingRecords[$source->getStateHash()])) {
+					return true;
+				}
+			}
+		}
+
+		return false;
 	}
 
 	/**
@@ -186,16 +219,6 @@ final class FlushScheduler
 		}
 
 		return $unresolved;
-	}
-
-	/**
-	 * @return array<string, mixed>
-	 */
-	private function getIdentityValues(RecordState $record): array
-	{
-		$key = $record->getKey();
-
-		return $key instanceof Key ? $key->getValues() : [];
 	}
 
 	/**
@@ -256,14 +279,16 @@ final class FlushScheduler
 	private function throwUnresolvedValueRef(RecordState $record, array $unresolved): never
 	{
 		foreach ($unresolved as $field => $ref) {
+			['record' => $source, 'field' => $sourceField] = $ref->getUnresolvedSources()[0];
+
 			throw new InvalidCommandException(sprintf(
 				"Cannot flush collection '%s' record '%s' because field '%s' references unresolved value '%s.%s' on record '%s'.",
 				$record->getCollection()->getName(),
 				$record->getStateHash(),
 				(string) $field,
-				$ref->getRecord()->getCollection()->getName(),
-				$ref->getField(),
-				$ref->getRecord()->getStateHash(),
+				$source->getCollection()->getName(),
+				$sourceField,
+				$source->getStateHash(),
 			));
 		}
 
@@ -281,11 +306,11 @@ final class FlushScheduler
 
 		if ($record->isDirty()) {
 			return $this->getUnresolvedValueRefsIn($record->getDirtyValues())
-				+ $this->getUnresolvedValueRefsIn($this->getIdentityValues($record));
+				+ $this->getUnresolvedValueRefsIn($record->getWriteIdentity());
 		}
 
 		if ($record->isRemoved()) {
-			return $this->getUnresolvedValueRefsIn($this->getIdentityValues($record));
+			return $this->getUnresolvedValueRefsIn($record->getWriteIdentity());
 		}
 
 		return [];
@@ -331,11 +356,15 @@ final class FlushScheduler
 		$finalizer();
 	}
 
-	private function markCleanAndIndex(RecordStateStore $states, RecordState $record): void
+	/** @param array<string, RecordState|null> $deferredIdentities */
+	private function reserveDeferredIdentity(RecordStateStore $states, array &$deferredIdentities, RecordState $record, Key $key): void
 	{
-		$record->markClean($this->getKeyIfComplete($record) ?? $record->getKey());
-		if ($record->hasKey()) {
-			$states->indexKey($record);
+		$hash = $key->getHash();
+		$existing = array_key_exists($hash, $deferredIdentities) ? $deferredIdentities[$hash] : $states->get($key);
+		if ($existing !== null && $existing !== $record) {
+			throw new StateException(sprintf("Record state store already contains a different state for key '%s'.", $hash));
 		}
+
+		$deferredIdentities[$hash] = $record;
 	}
 }

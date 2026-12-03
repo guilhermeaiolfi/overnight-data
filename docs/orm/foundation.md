@@ -379,7 +379,7 @@ The default DTO array is not itself a change-notifying collection wrapper.
 
 Query hydration seeds baseline membership directly via `mergeBaseline()` with `RelationLoadKnowledge` (`Full`, `Partial`, `Unknown`). `ToOneRelationState` keeps baseline and current target `RecordState` identities (plus `baselineKnown`) so planners can distinguish unchanged, replaced, and cleared references.
 
-Relation state records intent. `RelationEditor` applies each edit atomically and checks its target and baseline. During flush, after scalar synchronization, configured planners update managed records and queue commands for through rows. `PersistencePlanValidator` checks the resulting record state and queued commands before execution. A backing collection adapter is not required, and a generic collection library does not own these ORM semantics.
+Relation state records intent. `RelationEditor` applies each edit atomically and checks its target and baseline. During flush, after scalar synchronization, configured planners stage changes to managed records, including through rows. `PersistencePlanValidator` checks those changes before `CommandPlanner` produces the row commands.
 
 ## Synchronization responsibilities
 

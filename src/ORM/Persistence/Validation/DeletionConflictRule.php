@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace ON\Data\ORM\Persistence\Validation;
 
 use ON\Data\ORM\Exception\StateException;
-use ON\Data\ORM\Persistence\InsertCommand;
 use ON\Data\ORM\Persistence\PersistenceContext;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Record\ValueRef;
@@ -18,19 +17,21 @@ final class DeletionConflictRule implements PersistencePlanRuleInterface
 			if ($record->isRemoved() && $record->getValues() !== $context->getInitialValues($record)) {
 				$this->reject($record);
 			}
-		}
 
-		foreach ($context->getCommands()->getAll() as $command) {
-			if (! $command instanceof InsertCommand) {
+			if ($record->isNew()) {
+				$this->assertReferencesToActiveRecords($record->getValues());
+			}
+		}
+	}
+
+	/** @param array<string, mixed> $values */
+	private function assertReferencesToActiveRecords(array $values): void
+	{
+		foreach ($values as $value) {
+			if (! $value instanceof ValueRef) {
 				continue;
 			}
-
-			foreach ($command->getValues() as $value) {
-				if (! $value instanceof ValueRef) {
-					continue;
-				}
-
-				$source = $value->getRecord();
+			foreach ($value->getSources() as ['record' => $source]) {
 				if ($source->isRemoved()) {
 					$this->reject($source);
 				}

@@ -51,6 +51,26 @@ Canonical arrays are produced by the node class that owns them.
 - `Registry`, field maps, relation maps, and single-child owners cache wrapper instances locally for repeated lookups.
 - Repeated lookups within the same owner return the same wrapper instance.
 
+## Computed many-to-many through collections
+
+`through()` names the collection that maps a many-to-many relation's join table. When the collection has no explicit declaration, the registry exposes a computed collection. It uses that name as its table name, reads the join field types from the endpoint definitions, and uses the combined join fields as its composite key in field-name order.
+
+```php
+$users->relation('tags', M2MRelation::class)
+    ->collection('tags')
+    ->innerKey('id')
+    ->outerKey('id')
+    ->through('user_tag')
+        ->innerKey('user_id')
+        ->outerKey('tag_id');
+```
+
+The database schema must provide `user_tag` and enforce uniqueness for the combined join columns. A computed pivot uses scalar record key values. Declare the through collection explicitly for a custom table mapping, identity, fields, or join values that cannot serve as record keys. An explicit definition takes precedence. Multiple relations can share a computed collection when their endpoint mappings agree.
+
+When both join mappings name the same through field, they bind one column. For example, map both endpoints' `tenant_id` to the pivot's `tenant_id` for a same-tenant link. Both endpoint values must agree when writing the link. Map to distinct through fields when the table stores both tenant values independently.
+
+Computed collections are available through registry lookups. Exports store the relation and explicit collection definitions. Existing computed collection objects read their field and key metadata from the current mappings, including after a restore or a mapping edit.
+
 ## Compatibility note
 
 Legacy caches that depended on registry-side normalization or field-level `pk` migration are no longer supported. Regenerate those caches from current fluent definitions before restoring them.
