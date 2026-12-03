@@ -9,8 +9,6 @@ use ON\Data\Key;
 
 /**
  * Flat related-path intent recorded by IntentBuilder until sync().
- *
- * @param 'update'|'create' $operation
  */
 final class FlatIntentOp
 {
@@ -19,15 +17,11 @@ final class FlatIntentOp
 	 */
 	public function __construct(
 		private string $path,
-		private string $operation,
+		private RepresentationIntentLifecycle $operation,
 		private Key|array|null $key = null,
 	) {
 		if ($path === '') {
 			throw new InvalidArgumentException('Flat intent path cannot be empty.');
-		}
-
-		if ($operation !== 'update' && $operation !== 'create') {
-			throw new InvalidArgumentException(sprintf("Unknown flat intent operation '%s'.", $operation));
 		}
 	}
 
@@ -36,7 +30,7 @@ final class FlatIntentOp
 		return $this->path;
 	}
 
-	public function getOperation(): string
+	public function getLifecycle(): RepresentationIntentLifecycle
 	{
 		return $this->operation;
 	}
@@ -51,11 +45,11 @@ final class FlatIntentOp
 
 	public function isCreate(): bool
 	{
-		return $this->operation === 'create';
+		return $this->operation === RepresentationIntentLifecycle::Create;
 	}
 
 	public function isUpdate(): bool
 	{
-		return $this->operation === 'update';
+		return $this->operation === RepresentationIntentLifecycle::Update;
 	}
 }

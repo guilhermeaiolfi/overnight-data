@@ -52,7 +52,7 @@ final class SessionCheckpointTest extends TestCase
 
 		$intentDto = $this->representation(['name' => 'Draft']);
 		$intent = new RepresentationIntent(RepresentationIntentLifecycle::Create, $userSchema);
-		$intent->addFlatOp(new FlatIntentOp('posts', 'create'));
+		$intent->addFlatOp(new FlatIntentOp('posts', RepresentationIntentLifecycle::Create));
 
 		$context = new SessionContext();
 		$context->getRecords()->add($ownerRecord);
@@ -78,7 +78,7 @@ final class SessionCheckpointTest extends TestCase
 
 		$intent->setLifecycle(RepresentationIntentLifecycle::Update);
 		$intent->setIdentity($users->getKey(10));
-		$intent->addFlatOp(new FlatIntentOp('profile', 'update'));
+		$intent->addFlatOp(new FlatIntentOp('profile', RepresentationIntentLifecycle::Update));
 
 		$addedRecord = RecordState::new($users, ['name' => 'AddedLater']);
 		$context->getRecords()->add($addedRecord);
