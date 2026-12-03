@@ -537,31 +537,39 @@ final class SqliteFlushHistoryTest extends TestCase
 		self::assertNull($this->db->fetchRow('SELECT * FROM owner_tag WHERE tag_id = 2'));
 	}
 
-	public function testGeneratedThroughInsertRollsBackWhenItsIdentityIsAlreadyTracked(): void
+	public function testAttachReusesAManagedComputedThroughRecord(): void
 	{
 		[$owners] = $this->graph(true);
 		$this->db->exec("INSERT INTO groups VALUES (1, 'Group')");
 		$this->db->exec("INSERT INTO owners VALUES (1, 'Owner', 1)");
 		$this->db->exec("INSERT INTO tags VALUES (1, 'Tag')");
+		$this->db->exec('INSERT INTO owner_tag VALUES (1, 1)');
 		$pivot = $owners->getRegistry()->getCollection('owner_tag');
 		self::assertInstanceOf(CollectionInterface::class, $pivot);
-		$this->session->identify($pivot, ['owner_id' => 1, 'tag_id' => 1]);
+		$key = $pivot->getKey(['owner_id' => 1, 'tag_id' => 1]);
+		$this->session->identify($pivot, $key);
+		$link = $this->session->getRecords()->get($key);
+		self::assertInstanceOf(RecordState::class, $link);
 		$owner = $this->session->identify($owners, 1);
 		$editor = $this->session->relation($owner, 'tags')->attach(1);
 
-		try {
-			$this->session->flush();
-			self::fail('Expected the duplicate managed identity to fail.');
-		} catch (StateException $exception) {
-			self::assertStringContainsString('already contains a different state for key', $exception->getMessage());
-		}
+		$this->session->flush();
 
-		self::assertNull($this->db->fetchRow('SELECT * FROM owner_tag'));
+		self::assertSame($link, $this->session->getRecords()->get($key));
+		self::assertSame(['owner_id' => 1, 'tag_id' => 1], $this->db->fetchRow('SELECT * FROM owner_tag'));
 		self::assertNull($this->history->latest());
-		self::assertCount(1, $editor->diff()->getAdded());
+		self::assertSame([], $editor->diff()->getAdded());
+
+		$link->markRemoved();
+		$this->session->flush();
+
+		self::assertNull($this->session->getRecords()->get($key));
+		self::assertNull($this->db->fetchRow('SELECT * FROM owner_tag'));
 	}
 
-	public function testExplicitThroughRowCanBeUpdatedAsARecordAfterAttach(): void
+	#[TestWith([false])]
+	#[TestWith([true])]
+	public function testExplicitThroughRowCanBeUpdatedAsARecordAfterAttach(bool $reassigned): void
 	{
 		$this->db->exec('CREATE TABLE people (id INTEGER PRIMARY KEY)');
 		$this->db->exec('CREATE TABLE labels (id INTEGER PRIMARY KEY)');
@@ -573,7 +581,7 @@ final class SqliteFlushHistoryTest extends TestCase
 			UNIQUE (person_id, label_id)
 		)');
 		$this->db->exec('INSERT INTO people VALUES (1)');
-		$this->db->exec('INSERT INTO labels VALUES (2), (3)');
+		$this->db->exec('INSERT INTO labels VALUES (2), (3), (4)');
 		$this->db->exec('INSERT INTO people_labels (person_id, label_id) VALUES (1, 3)');
 
 		$registry = new Registry();
@@ -596,20 +604,25 @@ final class SqliteFlushHistoryTest extends TestCase
 		self::assertInstanceOf(RecordState::class, $link);
 		self::assertSame(['person_id' => 1, 'label_id' => 2, 'id' => 2, 'note' => null], $link->getOriginalValues());
 
-		$link->setValue('note', 'Featured');
+		$link->setValues(['note' => 'Featured']);
 		$this->session->flush();
 		$updated = $this->history->latest()->changes[0];
 		self::assertSame(FlushChangeOperation::Update, $updated->operation);
 		self::assertSame(['id' => 2], $updated->identity);
 		self::assertSame(['note' => 'Featured'], $this->db->fetchRow('SELECT note FROM people_labels WHERE id = 2'));
 
+		if ($reassigned) {
+			$this->db->exec('UPDATE people_labels SET label_id = 4 WHERE id = 2');
+		}
 		$editor->detach(2)->detach(3);
 		$this->session->flush();
 		self::assertNull($this->session->getRecords()->get($key));
-		self::assertNull($this->db->fetchRow('SELECT id FROM people_labels'));
+		self::assertSame($reassigned ? ['id' => 2, 'label_id' => 4] : null, $this->db->fetchRow('SELECT id, label_id FROM people_labels'));
 		[$tracked, $unloaded] = $this->history->latest()->changes;
 		self::assertSame(FlushChangeSource::Record, $tracked->source);
-		self::assertSame('Featured', $tracked->before['note']);
+		self::assertSame(['id' => 2], $tracked->identity);
+		self::assertSame($reassigned ? 0 : 1, $tracked->affectedRows);
+		self::assertSame($reassigned ? null : 'Featured', $tracked->before['note'] ?? null);
 		self::assertSame(FlushChangeSource::Record, $unloaded->source);
 		self::assertSame(['person_id' => 1, 'label_id' => 3], $unloaded->identity);
 	}

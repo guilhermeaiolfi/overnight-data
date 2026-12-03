@@ -48,6 +48,34 @@ final class ManyToManyPersistencePlannerTest extends TestCase
 		$this->assertInsertResolvesTo($command, ['user_id' => 10, 'tag_id' => 3]);
 	}
 
+	public function testAttachAndDetachReuseAPendingKeylessThroughRecord(): void
+	{
+		[$relation, $users, $tags, $through] = $this->singleKeyModel();
+		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
+		$target = RecordState::clean($tags->getKey(3), ['id' => 3]);
+		$link = RecordState::new($through, ['user_id' => 10, 'tag_id' => 3]);
+		$records = $this->records($owner, $target, $link);
+		$collection = new ToManyRelationState($owner, 'tags', $this->schemaFor($target));
+		$collection->add($target);
+
+		$this->stage($relation, $collection, $records);
+
+		self::assertSame([$owner, $target, $link], $records->getAll());
+		$command = (new CommandPlanner())->plan($link);
+		self::assertInstanceOf(InsertCommand::class, $command);
+		$this->assertInsertResolvesTo($command, ['user_id' => 10, 'tag_id' => 3]);
+
+		$link->markClean();
+		$collection = ToManyRelationState::full($owner, 'tags', $this->schemaFor($target), [$target]);
+		$collection->remove($target);
+		$this->stage($relation, $collection, $records);
+
+		self::assertSame([$owner, $target, $link], $records->getAll());
+		$command = (new CommandPlanner())->plan($link);
+		self::assertInstanceOf(DeleteCommand::class, $command);
+		$this->assertDeleteResolvesTo($command, ['user_id' => 10, 'tag_id' => 3]);
+	}
+
 	public function testRemovedTrackedTargetProducesDeleteCommandForThroughCollection(): void
 	{
 		[$relation, $users, $tags, $through] = $this->singleKeyModel();

@@ -9,14 +9,20 @@ use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Exception\RelationPersistenceException;
 use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Persistence\CommandInterface;
+use ON\Data\ORM\Persistence\DeleteCommand;
+use ON\Data\ORM\Persistence\ExpectedAffectedRows;
 use ON\Data\ORM\Persistence\PersistenceContext;
 use ON\Data\ORM\Record\RecordState;
+use ON\Data\ORM\Record\ValueRef;
 use ON\Data\ORM\Relation\RelationMemberIdentity;
 use ON\Data\ORM\Relation\RelationStateInterface;
 use ON\Data\ORM\Relation\ToManyRelationState;
 
 final class ManyToManyPersistencePlanner implements RelationPersistencePlannerInterface
 {
+	/** @var array<int, array<string, array<string, mixed>>> */
+	private array $detachedLinks = [];
+
 	public function validate(RelationInterface $relation, RelationStateInterface $state): void
 	{
 		$collection = $this->requireManyToManyCollection($relation, $state);
@@ -59,11 +65,25 @@ final class ManyToManyPersistencePlanner implements RelationPersistencePlannerIn
 		$pivot = $relation->getThrough()->getCollection();
 		$mapping = new ThroughKeyMapping($relation);
 		$owner = $collection->getOwner();
+		$records = $context->getRecords();
+		$changeId = spl_object_id($change);
+		$this->detachedLinks[$changeId] = [];
 
 		foreach ($collection->getAdded() as $target) {
 			$context->assertManagedRecord($target, $relation, 'target');
 			$values = $mapping->references($owner, $target);
-			$link = $context->insertRecord($pivot, $values, matchBy: array_keys($values));
+			$link = $records->findMatching($pivot, $values);
+			if ($link === null) {
+				$link = RecordState::new($pivot, $values, matchBy: array_keys($values));
+				$records->add($link);
+			} elseif ($link->isRemoved()) {
+				throw new RelationPersistenceException(sprintf(
+					"Relation '%s' cannot attach a through record marked for deletion.",
+					$relation->getName(),
+				));
+			} elseif ($link->isPersisted()) {
+				$link->setValues($values);
+			}
 			$context->requireRecordOrder($owner, $link);
 			$context->requireRecordOrder($target, $link);
 		}
@@ -71,7 +91,16 @@ final class ManyToManyPersistencePlanner implements RelationPersistencePlannerIn
 		foreach ($collection->getRemoved() as $target) {
 			$context->assertManagedRecord($target, $relation, 'target');
 			['values' => $values, 'before' => $before, 'after' => $after] = $mapping->removal($owner, $target);
-			$link = $context->removeIfPresent($pivot, $values);
+			$link = $records->bindMatching($pivot, $values);
+			if (! $link->isRemoved()) {
+				if ($link->isPersisted() && $link->getWriteIdentity() === []) {
+					$link->markRemoved($values);
+				} else {
+					$link->markRemoved();
+				}
+				$context->expectDeleteRows($link, ExpectedAffectedRows::zeroOrOne());
+				$this->detachedLinks[$changeId][$link->getStateHash()] = $values;
+			}
 			foreach ($before as $record) {
 				$context->requireRecordOrder($link, $record);
 			}
@@ -87,6 +116,14 @@ final class ManyToManyPersistencePlanner implements RelationPersistencePlannerIn
 		RelationInterface $relation,
 		RelationStateInterface $change,
 	): void {
+		$values = $this->detachedLinks[spl_object_id($change)][$record->getStateHash()] ?? null;
+		if (! $command instanceof DeleteCommand || $values === null) {
+			return;
+		}
+
+		foreach (array_diff_key($values, $command->getIdentity()) as $field => $value) {
+			$command->where($command->field($field)->eq($value instanceof ValueRef ? $value->resolve() : $value));
+		}
 	}
 
 	private function requireManyToManyCollection(RelationInterface $relation, RelationStateInterface $change): ToManyRelationState

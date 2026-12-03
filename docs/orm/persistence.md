@@ -94,7 +94,7 @@ Query hydration seeds relation baselines directly via `mergeBaseline()` with `Re
 - `replace()` requires a `Full` to-many collection (or a brand-new owner, which starts with an empty full baseline) and computes exact additions and removals;
 - `set()` / `clear()` update `ToOneRelationState`; `HasOne` on an existing owner requires a known baseline before mutation, while `BelongsTo` permits `set()` / `clear()` even when unloaded.
 
-`RelationPersistencePlanner` consumes changed `ToManyRelationState` and `ToOneRelationState` instances. Planners stage changes to managed records, and `CommandPlanner` produces the row commands. The many-to-many planner uses `PersistenceContext::insertRecord()` for a new link and `removeIfPresent()` for an unlink. Both methods work with explicit and [computed through collections](../definition-api.md#computed-many-to-many-through-collections). For an unloaded link, the mapped join fields identify the row even when its primary key is unknown. A missing link is permitted for such a removal.
+`RelationPersistencePlanner` consumes changed `ToManyRelationState` and `ToOneRelationState` instances. Planners stage changes to managed records, and `CommandPlanner` produces the row commands. For explicit and [computed through collections](../definition-api.md#computed-many-to-many-through-collections), the many-to-many planner initializes a new through record with the join values or reuses a matching managed record. It uses `setValues()` to assign the join fields on an existing persisted record. Detaching calls `markRemoved()` on the matching record. The join fields identify a through row when its primary key is unknown. Relation-driven detach permits an already-absent row and checks the join values when deleting a through record by its primary key.
 
 Planners can declare required record ordering and add write-time conditions through `onCommand()`. Inverse unlink planners use that hook to carry an ownership condition based on the values observed at the start of relation planning. The command buffer is reserved for custom operations.
 
@@ -104,7 +104,7 @@ After scalar synchronization and relation planning, `PersistencePlanValidator` c
 
 The built-in relation planners are:
 
-- `ManyToManyPersistencePlanner`: consumes `ToManyRelationState` changes for `M2MRelation`, inserting or deleting rows in the through collection.
+- `ManyToManyPersistencePlanner`: consumes `ToManyRelationState` changes for `M2MRelation` and applies them to managed through records.
 - `HasManyPersistencePlanner`: writes owner keys on added children. For removals it deletes exclusive children or clears nullable outer keys.
 - `BelongsToPersistencePlanner`: writes the target keys on the owner or clears the owner's inner keys for a nullable unlink.
 - `HasOnePersistencePlanner`: writes owner keys on the current target. For replacements and clears it deletes an exclusive previous target or clears nullable outer keys.

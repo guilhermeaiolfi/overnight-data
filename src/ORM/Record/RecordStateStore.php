@@ -99,37 +99,43 @@ final class RecordStateStore
 		return $record;
 	}
 
+	/**
+	 * Find the managed row by persisted values, or assigned values for a pending insert.
+	 *
+	 * @param array<string, mixed> $identity
+	 */
+	public function findMatching(CollectionInterface $collection, array $identity): ?RecordState
+	{
+		if ($identity === []) {
+			return null;
+		}
+
+		$identity = array_map($this->resolveMatchValue(...), $identity);
+		$key = $this->getMatchKey($collection, $identity);
+		if ($key !== null && ($record = $this->getByKey($key)) !== null) {
+			return $record;
+		}
+
+		foreach ($this->statesByHash as $record) {
+			if ($record->getCollection() === $collection && $this->matches($record, $identity)) {
+				return $record;
+			}
+		}
+
+		return null;
+	}
+
 	/** @param array<string, mixed> $identity */
 	public function bindMatching(CollectionInterface $collection, array $identity): RecordState
 	{
-		$concrete = [];
-		foreach ($identity as $field => $value) {
-			if ($value instanceof ValueRef) {
-				if (! $value->isResolved()) {
-					$concrete = [];
-
-					break;
-				}
-				$value = $value->resolve();
-			}
-
-			$concrete[$field] = $value;
+		$record = $this->findMatching($collection, $identity);
+		if ($record !== null) {
+			return $record;
 		}
 
-		if ($concrete !== []) {
-			$keyFields = $collection->hasPrimaryKey() ? array_flip($collection->getPrimaryKey()) : [];
-			if (count($keyFields) === count($concrete) && array_diff_key($keyFields, $concrete) === []
-				&& array_filter($concrete, 'is_scalar') === $concrete) {
-				$key = $collection->getKeyFromRecord($concrete, allowColumnNames: false);
-
-				return $this->get($key) ?? $this->bindClean($key, $key->getValues());
-			}
-
-			foreach ($this->statesByHash as $record) {
-				if ($record->getCollection() === $collection && $record->isPersisted() && $this->matches($record, $concrete)) {
-					return $record;
-				}
-			}
+		$key = $this->getMatchKey($collection, array_map($this->resolveMatchValue(...), $identity));
+		if ($key !== null) {
+			return $this->bindClean($key, $key->getValues());
 		}
 
 		$record = RecordState::matching($collection, $identity);
@@ -141,14 +147,38 @@ final class RecordStateStore
 	/** @param array<string, mixed> $identity */
 	private function matches(RecordState $record, array $identity): bool
 	{
-		$original = $record->getOriginalValues();
+		$values = $record->isPersisted() ? $record->getOriginalValues() : $record->getValues();
 		foreach ($identity as $field => $value) {
-			if (! array_key_exists($field, $original) || ! ValueRef::valuesMatch($value, $original[$field])) {
+			if (! array_key_exists($field, $values)) {
+				return false;
+			}
+			$actual = $this->resolveMatchValue($values[$field]);
+			$sameValue = $value instanceof ValueRef && $actual instanceof ValueRef
+				? $value->equals($actual)
+				: ValueRef::valuesMatch($value, $actual);
+			if (! $sameValue) {
 				return false;
 			}
 		}
 
 		return true;
+	}
+
+	private function resolveMatchValue(mixed $value): mixed
+	{
+		return $value instanceof ValueRef && $value->isResolved() ? $value->resolve() : $value;
+	}
+
+	/** @param array<string, mixed> $identity */
+	private function getMatchKey(CollectionInterface $collection, array $identity): ?Key
+	{
+		$fields = $collection->hasPrimaryKey() ? $collection->getPrimaryKey() : [];
+		if ($fields === [] || count($fields) !== count($identity) || array_diff($fields, array_keys($identity)) !== []
+			|| array_filter($identity, 'is_scalar') !== $identity) {
+			return null;
+		}
+
+		return $collection->getKeyFromRecord($identity, allowColumnNames: false);
 	}
 
 	/**
