@@ -21,10 +21,6 @@ final class HasManyPersistencePlanner implements RelationPersistencePlannerInter
 	/** @var array<int, array<string, true>> */
 	private array $guardedUnlinks = [];
 
-	public function __construct(private readonly ForeignKeyWriter $keys = new ForeignKeyWriter())
-	{
-	}
-
 	public function validate(RelationInterface $relation, RelationStateInterface $state): void
 	{
 		$collection = $this->requireHasManyCollection($relation, $state);
@@ -78,7 +74,11 @@ final class HasManyPersistencePlanner implements RelationPersistencePlannerInter
 
 		foreach ($collection->getAdded() as $child) {
 			$context->assertManagedRecord($child, $relation, 'child');
-			$this->keys->copyOwnerKeys($relation, $owner, $child);
+			$foreignKeys = [];
+			foreach ($relation->getKeyPairing()->getPairs() as ['left' => $ownerField, 'right' => $childField]) {
+				$foreignKeys[$childField] = $owner->getValueRef($ownerField);
+			}
+			$child->setValues($foreignKeys);
 		}
 
 		foreach ($collection->getRemoved() as $child) {
@@ -111,7 +111,9 @@ final class HasManyPersistencePlanner implements RelationPersistencePlannerInter
 					$child->markRemoved();
 				}
 			} elseif (! $context->wasRemoved($child)) {
-				$this->keys->nullValues($child, $relation->getOuterKeys());
+				foreach ($relation->getOuterKeys() as $field) {
+					$child->setValue((string) $field, null);
+				}
 			}
 		}
 	}

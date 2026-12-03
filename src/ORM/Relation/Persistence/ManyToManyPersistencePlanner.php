@@ -20,10 +20,6 @@ use ON\Data\ORM\Relation\ToManyRelationState;
 
 final class ManyToManyPersistencePlanner implements RelationPersistencePlannerInterface
 {
-	public function __construct(private readonly ForeignKeyWriter $keys = new ForeignKeyWriter())
-	{
-	}
-
 	public function validate(RelationInterface $relation, RelationStateInterface $state): void
 	{
 		$collection = $this->requireManyToManyCollection($relation, $state);
@@ -97,32 +93,15 @@ final class ManyToManyPersistencePlanner implements RelationPersistencePlannerIn
 	 */
 	private function buildThroughValues(M2MRelation $relation, RecordState $owner, RecordState $target): array
 	{
-		return array_replace(
-			$this->keys->buildValues(
-				$relation->getName(),
-				$relation->getInnerKeys(),
-				$relation->getThrough()->getInnerKeys(),
-				$owner,
-				static fn (string $relationName, string $sourceField, int|string $index): RelationPersistenceException => new RelationPersistenceException(sprintf(
-					"Relation '%s' through mapping is missing a target field for %s field '%s'.",
-					$relationName,
-					'owner',
-					$sourceField,
-				)),
-			),
-			$this->keys->buildValues(
-				$relation->getName(),
-				$relation->getOuterKeys(),
-				$relation->getThrough()->getOuterKeys(),
-				$target,
-				static fn (string $relationName, string $sourceField, int|string $index): RelationPersistenceException => new RelationPersistenceException(sprintf(
-					"Relation '%s' through mapping is missing a target field for %s field '%s'.",
-					$relationName,
-					'target',
-					$sourceField,
-				)),
-			),
-		);
+		$values = [];
+		foreach ($relation->getKeyPairing()->getPairs() as ['left' => $ownerField, 'right' => $throughField]) {
+			$values[$throughField] = $owner->getValueRef($ownerField);
+		}
+		foreach ($relation->getThrough()->getKeyPairing()->getPairs() as ['left' => $throughField, 'right' => $targetField]) {
+			$values[$throughField] = $target->getValueRef($targetField);
+		}
+
+		return $values;
 	}
 
 	private function requireManyToManyCollection(RelationInterface $relation, RelationStateInterface $change): ToManyRelationState

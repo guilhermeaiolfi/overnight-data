@@ -15,10 +15,6 @@ use ON\Data\ORM\Relation\ToOneRelationState;
 
 final class BelongsToPersistencePlanner implements RelationPersistencePlannerInterface
 {
-	public function __construct(private readonly ForeignKeyWriter $keys = new ForeignKeyWriter())
-	{
-	}
-
 	public function validate(RelationInterface $relation, RelationStateInterface $state): void
 	{
 		$reference = $this->requireBelongsToReference($relation, $state);
@@ -37,7 +33,11 @@ final class BelongsToPersistencePlanner implements RelationPersistencePlannerInt
 		$target = $reference->getTarget();
 		if ($target !== null) {
 			$context->assertManagedRecord($target, $relation, 'target');
-			$this->copyTargetKeysIntoOwner($relation, $target, $owner);
+			$foreignKeys = [];
+			foreach ($relation->getKeyPairing()->getPairs() as ['left' => $ownerField, 'right' => $targetField]) {
+				$foreignKeys[$ownerField] = $target->getValueRef($targetField);
+			}
+			$owner->setValues($foreignKeys);
 
 			return;
 		}
@@ -50,7 +50,9 @@ final class BelongsToPersistencePlanner implements RelationPersistencePlannerInt
 			));
 		}
 
-		$this->keys->nullValues($owner, $relation->getInnerKeys());
+		foreach ($relation->getInnerKeys() as $field) {
+			$owner->setValue((string) $field, null);
+		}
 	}
 
 	public function onCommand(
@@ -59,24 +61,6 @@ final class BelongsToPersistencePlanner implements RelationPersistencePlannerInt
 		RelationInterface $relation,
 		RelationStateInterface $change,
 	): void {
-	}
-
-	private function copyTargetKeysIntoOwner(BelongsToRelation $relation, RecordState $target, RecordState $owner): void
-	{
-		$targetCollection = $target->getCollection()->getName();
-		$this->keys->copyValues(
-			$relation->getName(),
-			$relation->getOuterKeys(),
-			$relation->getInnerKeys(),
-			$target,
-			$owner,
-			static fn (string $relationName, string $sourceField, int|string $index): RelationPersistenceException => new RelationPersistenceException(sprintf(
-				"Relation '%s' is missing an inner key field for target collection '%s' field '%s'.",
-				$relationName,
-				$targetCollection,
-				$sourceField,
-			)),
-		);
 	}
 
 	private function requireBelongsToReference(RelationInterface $relation, RelationStateInterface $change): ToOneRelationState

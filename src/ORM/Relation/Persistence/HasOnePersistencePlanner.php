@@ -21,10 +21,6 @@ final class HasOnePersistencePlanner implements RelationPersistencePlannerInterf
 	/** @var array<int, string> */
 	private array $guardedUnlinks = [];
 
-	public function __construct(private readonly ForeignKeyWriter $keys = new ForeignKeyWriter())
-	{
-	}
-
 	public function validate(RelationInterface $relation, RelationStateInterface $state): void
 	{
 		$reference = $this->requireHasOneReference($relation, $state);
@@ -113,12 +109,18 @@ final class HasOnePersistencePlanner implements RelationPersistencePlannerInterf
 					$baselineRecord->markRemoved();
 				}
 			} elseif (! $context->wasRemoved($baselineRecord)) {
-				$this->keys->nullValues($baselineRecord, $relation->getOuterKeys());
+				foreach ($relation->getOuterKeys() as $field) {
+					$baselineRecord->setValue((string) $field, null);
+				}
 			}
 		}
 
 		if ($currentRecord !== null) {
-			$this->keys->copyOwnerKeys($relation, $owner, $currentRecord);
+			$foreignKeys = [];
+			foreach ($relation->getKeyPairing()->getPairs() as ['left' => $ownerField, 'right' => $targetField]) {
+				$foreignKeys[$targetField] = $owner->getValueRef($ownerField);
+			}
+			$currentRecord->setValues($foreignKeys);
 			if ($baselineRecord !== null) {
 				$context->requireRecordOrder($baselineRecord, $currentRecord);
 			}
