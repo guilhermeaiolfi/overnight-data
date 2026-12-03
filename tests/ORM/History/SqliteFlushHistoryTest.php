@@ -592,6 +592,145 @@ final class SqliteFlushHistoryTest extends TestCase
 		self::assertSame(['person_code' => 'new', 'label_id' => 3], $this->db->fetchRow('SELECT * FROM people_favorites'));
 	}
 
+	#[TestWith([true])]
+	#[TestWith([false])]
+	public function testSharedThroughFieldRejectsAnAttachThatWouldLinkAnotherTenant(bool $computed): void
+	{
+		$this->db->exec('CREATE TABLE people (tenant_id INTEGER, id INTEGER, PRIMARY KEY (tenant_id, id))');
+		$this->db->exec('CREATE TABLE labels (tenant_id INTEGER, id INTEGER, PRIMARY KEY (tenant_id, id))');
+		$this->db->exec('CREATE TABLE people_labels (
+			tenant_id INTEGER, person_id INTEGER, label_id INTEGER,
+			PRIMARY KEY (tenant_id, person_id, label_id),
+			FOREIGN KEY (tenant_id, person_id) REFERENCES people(tenant_id, id),
+			FOREIGN KEY (tenant_id, label_id) REFERENCES labels(tenant_id, id)
+		)');
+		$this->db->exec('INSERT INTO people VALUES (10, 7), (20, 7)');
+		$this->db->exec('INSERT INTO labels VALUES (10, 3), (20, 3)');
+
+		$registry = new Registry();
+		$people = $registry->collection('people')->primaryKey('tenant_id', 'id')->field('tenant_id', 'int')->end()->field('id', 'int')->end();
+		$registry->collection('labels')->primaryKey('tenant_id', 'id')->field('tenant_id', 'int')->end()->field('id', 'int')->end();
+		if (! $computed) {
+			$registry->collection('people_labels')
+				->field('tenant_id', 'int')->end()->field('person_id', 'int')->end()->field('label_id', 'int')->end();
+		}
+		$people->relation('labels', M2MRelation::class)->collection('labels')
+			->innerKey(['tenant_id', 'id'])->outerKey(['tenant_id', 'id'])
+			->through('people_labels')->innerKey(['tenant_id', 'person_id'])->outerKey(['tenant_id', 'label_id']);
+
+		$person = $this->session->identify($people, ['tenant_id' => 10, 'id' => 7]);
+		$wrongTenant = ['tenant_id' => 20, 'id' => 3];
+		$editor = $this->session->relation($person, 'labels')->attach($wrongTenant);
+
+		try {
+			$this->session->flush();
+			self::fail('Expected the shared tenant references to disagree.');
+		} catch (StateException $exception) {
+			self::assertStringContainsString('tenant_id', $exception->getMessage());
+		}
+		self::assertNull($this->db->fetchRow('SELECT * FROM people_labels'));
+
+		$matchingTenant = ['tenant_id' => 10, 'id' => 3];
+		$editor->detach($wrongTenant)->attach($matchingTenant);
+		$this->session->flush();
+		self::assertSame(['tenant_id' => 10, 'person_id' => 7, 'label_id' => 3], $this->db->fetchRow('SELECT * FROM people_labels'));
+
+		$editor->detach($matchingTenant);
+		$this->session->flush();
+		self::assertNull($this->db->fetchRow('SELECT * FROM people_labels'));
+	}
+
+	public function testSharedThroughFieldWaitsForAGeneratedEndpointValue(): void
+	{
+		$this->db->exec('CREATE TABLE people (id INTEGER PRIMARY KEY, tenant_id INTEGER NOT NULL DEFAULT 10, UNIQUE (tenant_id, id))');
+		$this->db->exec('CREATE TABLE labels (tenant_id INTEGER, id INTEGER, PRIMARY KEY (tenant_id, id))');
+		$this->db->exec('CREATE TABLE people_labels (
+			tenant_id INTEGER, person_id INTEGER, label_id INTEGER,
+			PRIMARY KEY (tenant_id, person_id, label_id),
+			FOREIGN KEY (tenant_id, person_id) REFERENCES people(tenant_id, id),
+			FOREIGN KEY (tenant_id, label_id) REFERENCES labels(tenant_id, id)
+		)');
+		$this->db->exec('INSERT INTO labels VALUES (10, 3)');
+
+		$registry = new Registry();
+		$people = $registry->collection('people')->primaryKey('id')->field('id', 'int')->end()
+			->field('tenant_id', 'int')->generator(DatabaseGenerator::class)->end();
+		$registry->collection('labels')->primaryKey('tenant_id', 'id')->field('tenant_id', 'int')->end()->field('id', 'int')->end();
+		$people->relation('labels', M2MRelation::class)->collection('labels')
+			->innerKey(['tenant_id', 'id'])->outerKey(['tenant_id', 'id'])
+			->through('people_labels')->innerKey(['tenant_id', 'person_id'])->outerKey(['tenant_id', 'label_id']);
+
+		$person = RecordState::new($people, ['id' => 7]);
+		$this->session->getRecords()->add($person);
+		$this->session->relation($person, 'labels')->attach(['tenant_id' => 10, 'id' => 3]);
+		$this->session->flush();
+
+		self::assertSame(['tenant_id' => 10, 'person_id' => 7, 'label_id' => 3], $this->db->fetchRow('SELECT * FROM people_labels'));
+	}
+
+	public function testExplicitSharedThroughFieldUsesDateTimeValuesRatherThanObjectIdentity(): void
+	{
+		$this->db->exec('CREATE TABLE people (id INTEGER PRIMARY KEY, starts TEXT UNIQUE)');
+		$this->db->exec('CREATE TABLE labels (id INTEGER PRIMARY KEY, starts TEXT UNIQUE)');
+		$this->db->exec('CREATE TABLE people_labels (starts TEXT PRIMARY KEY REFERENCES people(starts) REFERENCES labels(starts))');
+		$this->db->exec("INSERT INTO people VALUES (1, '2026-01-01 00:00:00')");
+		$this->db->exec("INSERT INTO labels VALUES (2, '2026-01-01 00:00:00')");
+
+		$registry = new Registry();
+		$people = $registry->collection('people')->primaryKey('id')->field('id', 'int')->end()->field('starts', 'datetime')->end();
+		$labels = $registry->collection('labels')->primaryKey('id')->field('id', 'int')->end()->field('starts', 'datetime')->end();
+		$registry->collection('people_labels')->field('starts', 'datetime')->end();
+		$people->relation('labels', M2MRelation::class)->collection('labels')->innerKey('starts')->outerKey('starts')
+			->through('people_labels')->innerKey('starts')->outerKey('starts');
+
+		$person = RecordState::clean($people->getKey(1), ['id' => 1, 'starts' => new DateTimeImmutable('2026-01-01')]);
+		$label = RecordState::clean($labels->getKey(2), ['id' => 2, 'starts' => new DateTimeImmutable('2026-01-01')]);
+		$this->session->getRecords()->add($person);
+		$this->session->getRecords()->add($label);
+		$this->session->relation($person, 'labels')->attach($label);
+		$this->session->flush();
+
+		self::assertSame(['starts' => '2026-01-01 00:00:00'], $this->db->fetchRow('SELECT * FROM people_labels'));
+	}
+
+	public function testSharedThroughFieldWaitsForReferencesOnExistingEndpoints(): void
+	{
+		$this->db->exec('CREATE TABLE tenants (id INTEGER PRIMARY KEY)');
+		$this->db->exec('CREATE TABLE people (id INTEGER PRIMARY KEY, tenant_id INTEGER REFERENCES tenants(id), UNIQUE (tenant_id, id))');
+		$this->db->exec('CREATE TABLE labels (id INTEGER, shard INTEGER, tenant_id INTEGER REFERENCES tenants(id), PRIMARY KEY (id, shard), UNIQUE (tenant_id, id))');
+		$this->db->exec('CREATE TABLE people_labels (
+			tenant_id INTEGER, person_id INTEGER, label_id INTEGER,
+			PRIMARY KEY (tenant_id, person_id, label_id),
+			FOREIGN KEY (tenant_id, person_id) REFERENCES people(tenant_id, id),
+			FOREIGN KEY (tenant_id, label_id) REFERENCES labels(tenant_id, id)
+		)');
+		$this->db->exec('INSERT INTO tenants VALUES (10)');
+		$this->db->exec('INSERT INTO people VALUES (7, 10)');
+		$this->db->exec('INSERT INTO labels VALUES (3, 1, 10)');
+
+		$registry = new Registry();
+		$tenants = $registry->collection('tenants')->primaryKey('id')->field('id', 'int')->autoIncrement(true)->end();
+		$people = $registry->collection('people')->primaryKey('id')->field('id', 'int')->end();
+		$labels = $registry->collection('labels')->primaryKey('id', 'shard')->field('id', 'int')->end()->field('shard', 'int')->end();
+		foreach ([$people, $labels] as $endpoint) {
+			$endpoint->belongsTo('tenant', 'tenants')->innerKey('tenant_id')->outerKey('id')->end();
+		}
+		$people->relation('labels', M2MRelation::class)->collection('labels')
+			->innerKey(['tenant_id', 'id'])->outerKey(['tenant_id', 'id'])
+			->through('people_labels')->innerKey(['tenant_id', 'person_id'])->outerKey(['tenant_id', 'label_id']);
+
+		$person = $this->session->identify($people, 7);
+		$label = $this->session->identify($labels, ['id' => 3, 'shard' => 1]);
+		$tenant = RecordState::new($tenants);
+		$this->session->getRecords()->add($tenant);
+		$this->session->relation($person, 'tenant')->set($tenant);
+		$this->session->relation($label, 'tenant')->set($tenant);
+		$this->session->relation($person, 'labels')->attach($label);
+		$this->session->flush();
+
+		self::assertSame(['tenant_id' => 11, 'person_id' => 7, 'label_id' => 3], $this->db->fetchRow('SELECT * FROM people_labels'));
+	}
+
 	private function items(): CollectionInterface
 	{
 		$this->db->exec('CREATE TABLE items (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, revision INTEGER DEFAULT 7, note TEXT DEFAULT NULL)');

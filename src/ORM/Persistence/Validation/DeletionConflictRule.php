@@ -37,8 +37,13 @@ final class DeletionConflictRule implements PersistencePlanRuleInterface
 	private function assertReferencesToActiveRecords(array $values): void
 	{
 		foreach ($values as $value) {
-			if ($value instanceof ValueRef && $value->getRecord()->isRemoved()) {
-				$this->reject($value->getRecord());
+			if (! $value instanceof ValueRef) {
+				continue;
+			}
+			foreach ($value->getSources() as ['record' => $source]) {
+				if ($source->isRemoved()) {
+					$this->reject($source);
+				}
 			}
 		}
 	}

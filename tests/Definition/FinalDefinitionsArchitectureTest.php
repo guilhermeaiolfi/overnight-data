@@ -158,7 +158,7 @@ final class FinalDefinitionsArchitectureTest extends TestCase
 		self::assertSame($before, $restored->all());
 	}
 
-	public function testGeneratedThroughCollectionFollowsTheRestoredRelation(): void
+	public function testComputedThroughCollectionFollowsTheRestoredRelation(): void
 	{
 		$registry = new Registry();
 		$articles = $registry->collection('articles')->primaryKey('id')->field('id', 'int')->end();
@@ -178,6 +178,7 @@ final class FinalDefinitionsArchitectureTest extends TestCase
 		$restored = new Registry($cached);
 		self::assertSame($cached, $restored->all());
 		$restoredPivot = $restored->getCollection('article_tag');
+		self::assertInstanceOf(Collection::class, $restoredPivot);
 		$relation = $restored->getCollection('articles')?->getRelation('tags');
 		$inverse = $restored->getCollection('tags')?->getRelation('articles');
 		self::assertInstanceOf(M2MRelation::class, $relation);
@@ -194,13 +195,19 @@ final class FinalDefinitionsArchitectureTest extends TestCase
 			self::assertStringContainsString('article_tag', $exception->getMessage());
 		}
 		$inverse->getThrough()->innerKey('label_id');
-		$refreshed = $restored->getCollection('article_tag');
-		self::assertNotSame($restoredPivot, $refreshed);
-		self::assertSame(['article_id', 'label_id'], $refreshed?->getPrimaryKey());
-		self::assertNull($refreshed?->getField('tag_id'));
+		self::assertSame(['article_id', 'label_id'], $restoredPivot->getPrimaryKey());
+		self::assertNull($restoredPivot->getField('tag_id'));
+		self::assertSame($restoredPivot, $restored->getCollection('article_tag'));
 
+		$field = $restoredPivot->getFields()->get('label_id');
 		$restored->getCollection('tags')?->getField('id')?->type('uuid');
-		self::assertSame('uuid', $restored->getCollection('article_tag')?->getField('label_id')?->getType());
+		self::assertSame($field, $restoredPivot->getField('label_id'));
+		self::assertSame('uuid', $field->getType());
+		self::assertTrue($restoredPivot->has('fields.label_id'));
+		self::assertSame(['article_id', 'label_id'], $restoredPivot->all()['primaryKey']);
+		self::assertSame($restoredPivot->all(), $restoredPivot->jsonSerialize());
+		self::assertSame($restoredPivot->all(), iterator_to_array($restoredPivot));
+		self::assertSame($restoredPivot->getPrimaryKey(), $restoredPivot['primaryKey']);
 
 		$relation->through('article_label');
 		$inverse->through('article_label');
@@ -212,7 +219,7 @@ final class FinalDefinitionsArchitectureTest extends TestCase
 		self::assertSame(['pivot_id'], $explicit->getPrimaryKey());
 	}
 
-	public function testGeneratedThroughCollectionReservesItsNameAndKeepsNumericFieldNames(): void
+	public function testComputedThroughCollectionKeepsNumericFieldNames(): void
 	{
 		$registry = new Registry();
 		$articles = $registry->collection('articles')->primaryKey('id')->field('id', 'int')->end();
@@ -220,9 +227,10 @@ final class FinalDefinitionsArchitectureTest extends TestCase
 		$articles->relation('tags', M2MRelation::class)->collection('tags')->innerKey('id')->outerKey('id')
 			->through('article_tag')->innerKey('0')->outerKey('1');
 
-		self::assertSame(['0', '1'], $registry->getCollection('article_tag')?->getPrimaryKey());
-		$this->expectException(DefinitionNameConflictException::class);
-		$registry->view('article_tag');
+		$pivot = $registry->getCollection('article_tag');
+		self::assertSame(['0', '1'], $pivot?->getPrimaryKey());
+		self::assertSame('int', $pivot->getField('0')?->getType());
+		self::assertSame('int', $pivot->getField('1')?->getType());
 	}
 
 	public function testMissingCollectionLookupLeavesUnrelatedRestoredDefinitionsUntouched(): void

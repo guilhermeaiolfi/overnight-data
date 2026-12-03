@@ -173,8 +173,13 @@ final class FlushScheduler
 	private function referencesPendingRecord(InsertCommand $command, array $pendingRecords): bool
 	{
 		foreach ($command->getValues() as $value) {
-			if ($value instanceof ValueRef && isset($pendingRecords[$value->getRecord()->getStateHash()])) {
-				return true;
+			if (! $value instanceof ValueRef) {
+				continue;
+			}
+			foreach ($value->getSources() as ['record' => $source]) {
+				if (isset($pendingRecords[$source->getStateHash()])) {
+					return true;
+				}
 			}
 		}
 
@@ -284,14 +289,16 @@ final class FlushScheduler
 	private function throwUnresolvedValueRef(RecordState $record, array $unresolved): never
 	{
 		foreach ($unresolved as $field => $ref) {
+			['record' => $source, 'field' => $sourceField] = $ref->getUnresolvedSources()[0];
+
 			throw new InvalidCommandException(sprintf(
 				"Cannot flush collection '%s' record '%s' because field '%s' references unresolved value '%s.%s' on record '%s'.",
 				$record->getCollection()->getName(),
 				$record->getStateHash(),
 				(string) $field,
-				$ref->getRecord()->getCollection()->getName(),
-				$ref->getField(),
-				$ref->getRecord()->getStateHash(),
+				$source->getCollection()->getName(),
+				$sourceField,
+				$source->getStateHash(),
 			));
 		}
 

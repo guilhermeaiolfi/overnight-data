@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace ON\Data\ORM\Persistence;
 
+use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\RelationInterface;
+use ON\Data\Key;
 use ON\Data\ORM\Exception\RelationPersistenceException;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Record\RecordStateStore;
@@ -74,9 +76,25 @@ final class PersistenceContext
 		return $this->recordDependencies;
 	}
 
-	public function expectDeleteRows(RecordState $record, ExpectedAffectedRows $expectation): void
+	/** @param array<string, mixed> $values */
+	public function insertRecord(CollectionInterface $collection, array $values): RecordState
 	{
-		$this->deleteExpectations[$record->getStateHash()] = $expectation;
+		$record = RecordState::new($collection, $values);
+		$this->getRecords()->add($record);
+
+		return $record;
+	}
+
+	public function removeIfPresent(Key $key): RecordState
+	{
+		$records = $this->getRecords();
+		$record = $records->get($key) ?? $records->bindClean($key, $key->getValues());
+		if (! $record->isRemoved()) {
+			$record->markRemoved();
+			$this->deleteExpectations[$record->getStateHash()] = ExpectedAffectedRows::zeroOrOne();
+		}
+
+		return $record;
 	}
 
 	/** @return array<string, ExpectedAffectedRows> */

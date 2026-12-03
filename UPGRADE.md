@@ -4,7 +4,7 @@
 
 ## Definition and runtime changes after `b27b9e9`
 
-- A many-to-many `through()` name without a registered collection now derives a collection from the join mappings. The database must provide the table with a unique join tuple. The registry rebuilds this definition from the relation after cache restoration. Flush history records writes to generated through collections as `record` changes.
+- A many-to-many `through()` name without a registered collection now exposes a computed collection. Its field and key metadata follow the join mappings. The database must provide the table with a unique join tuple. Both endpoint values must agree when they map to one through field. Flush history records writes to computed through collections as `record` changes.
 - `RelationEditor` checks the edit and its relation baseline immediately. `flush()` synchronizes pending scalar edits, applies relation changes to managed records, and checks deletion conflicts, existing-record primary-key mutations, missing non-PK join fields, and unresolved dependency cycles. An unlink that requires nulling a non-nullable field also fails at flush. If flush fails, successfully staged edits stay pending for correction and retry.
 - `PersistencePlanValidator` runs an ordered list of `PersistencePlanRuleInterface` rules. Use `defaultRules()` to obtain the built-in list, or pass an explicit list to configure the validator.
 - Removed `RelationRepresentationSynchronizer`, `Session::detach()`, and `ToManyRelationState::syncFromItems()`. Replace `$session->detach($target, $owner, $relation)` with `$session->relation($owner, $relation)->detach($target)` (or `->clear()` on nullable to-one relations).

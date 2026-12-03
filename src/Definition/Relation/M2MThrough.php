@@ -47,7 +47,7 @@ class M2MThrough extends DefinitionNode
 		return $collection;
 	}
 
-	public function usesGeneratedCollection(): bool
+	public function usesComputedCollection(): bool
 	{
 		return $this->getRegistry()->getDeclaredCollection($this->getCollectionName()) === null;
 	}

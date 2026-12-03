@@ -5,15 +5,14 @@ declare(strict_types=1);
 namespace ON\Data\Definition\Relation;
 
 use LogicException;
-use ON\Data\Definition\Collection\Collection;
-use ON\Data\Definition\Collection\DerivedCollectionProviderInterface;
+use ON\Data\Definition\Collection\ComputedCollectionProviderInterface;
 use ON\Data\Definition\Exception\RelationException;
-use ON\Data\Definition\Field\Field;
+use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Definition\Internal\DefinitionFactory;
 use ON\Data\ORM\Relation\Persistence\ManyToManyPersistencePlanner;
 use ON\Data\Query\Relation\Loader\M2MLoader;
 
-class M2MRelation extends AbstractRelation implements DerivedCollectionProviderInterface
+class M2MRelation extends AbstractRelation implements ComputedCollectionProviderInterface
 {
 	public ?M2MThrough $through = null;
 
@@ -41,14 +40,14 @@ class M2MRelation extends AbstractRelation implements DerivedCollectionProviderI
 		return RelationCardinality::MANY;
 	}
 
-	public function getDerivedCollectionName(): ?string
+	public function getComputedCollectionName(): ?string
 	{
 		$name = $this->through?->getCollectionName();
 
 		return $name === '' ? null : $name;
 	}
 
-	public function deriveCollection(): array
+	public function getComputedSources(): array
 	{
 		$through = $this->getThrough();
 		$owner = $this->getParent();
@@ -58,29 +57,20 @@ class M2MRelation extends AbstractRelation implements DerivedCollectionProviderI
 		}
 
 		$fields = [];
-		$mappings = [];
 		$endpointMappings = [[$owner, $this->getKeyPairing()->reverse()], [$target, $through->getKeyPairing()]];
 		foreach ($endpointMappings as [$endpoint, $pairing]) {
 			foreach ($pairing->getPairs() as ['left' => $pivotField, 'right' => $endpointField]) {
-				$type = $endpoint->getFields()->get($endpointField)->getType();
-				if (isset($fields[$pivotField]) && $fields[$pivotField]['type'] !== $type) {
-					throw new RelationException(sprintf("Through collection '%s' has conflicting types for field '%s'.", $through->getCollectionName(), $pivotField));
-				}
-
-				$fields[$pivotField] = Field::createDefinition(['type' => $type]);
-				$mappings[] = [$pivotField, $endpoint->getName(), $endpointField];
+				$fields[$pivotField][] = $endpoint->getFields()->get($endpointField);
 			}
 		}
 		ksort($fields, SORT_STRING);
-		sort($mappings);
+		foreach ($fields as &$sources) {
+			usort($sources, static fn (FieldInterface $left, FieldInterface $right): int => strcmp($left->getParent()->getName(), $right->getParent()->getName())
+				?: strcmp($left->getName(), $right->getName()));
+		}
+		unset($sources);
 
-		return [
-			'definition' => array_replace(Collection::defaultDefinition($through->getCollectionName()), [
-				'fields' => $fields,
-				'primaryKey' => array_map('strval', array_keys($fields)),
-			]),
-			'inputs' => $mappings,
-		];
+		return $fields;
 	}
 
 	public function getKeyPairing(): RelationKeyPairing

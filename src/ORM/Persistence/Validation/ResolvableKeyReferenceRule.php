@@ -10,6 +10,7 @@ use ON\Data\ORM\Persistence\DeleteCommand;
 use ON\Data\ORM\Persistence\InsertCommand;
 use ON\Data\ORM\Persistence\PersistenceContext;
 use ON\Data\ORM\Persistence\UpdateCommand;
+use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Record\ValueRef;
 
 final class ResolvableKeyReferenceRule implements PersistencePlanRuleInterface
@@ -22,20 +23,21 @@ final class ResolvableKeyReferenceRule implements PersistencePlanRuleInterface
 			}
 
 			foreach ($record->getDirtyValues() as $field => $value) {
-				if (! $value instanceof ValueRef || $value->isResolved()) {
+				if (! $value instanceof ValueRef) {
 					continue;
 				}
 
-				$source = $value->getRecord();
-				if (! $source->isNew()) {
-					throw new StateException(sprintf(
-						"Cannot plan relation write to '%s.%s': existing record '%s' in collection '%s' is missing required key field '%s'.",
-						$record->getCollection()->getName(),
-						$field,
-						$source->getStateHash(),
-						$source->getCollection()->getName(),
-						$value->getField(),
-					));
+				foreach ($value->getUnresolvedSources() as ['record' => $source, 'field' => $sourceField]) {
+					if ($this->isMissing($source, $sourceField)) {
+						throw new StateException(sprintf(
+							"Cannot plan relation write to '%s.%s': existing record '%s' in collection '%s' is missing required key field '%s'.",
+							$record->getCollection()->getName(),
+							$field,
+							$source->getStateHash(),
+							$source->getCollection()->getName(),
+							$sourceField,
+						));
+					}
 				}
 			}
 		}
@@ -55,20 +57,28 @@ final class ResolvableKeyReferenceRule implements PersistencePlanRuleInterface
 		};
 
 		foreach ($values as $field => $value) {
-			if (! $value instanceof ValueRef || $value->isResolved() || $value->getRecord()->isNew()) {
+			if (! $value instanceof ValueRef) {
 				continue;
 			}
 
-			$source = $value->getRecord();
-
-			throw new StateException(sprintf(
-				"Cannot plan command for '%s.%s': existing record '%s' in collection '%s' is missing required key field '%s'.",
-				$command->getCollection()->getName(),
-				(string) $field,
-				$source->getStateHash(),
-				$source->getCollection()->getName(),
-				$value->getField(),
-			));
+			foreach ($value->getUnresolvedSources() as ['record' => $source, 'field' => $sourceField]) {
+				if ($this->isMissing($source, $sourceField)) {
+					throw new StateException(sprintf(
+						"Cannot plan command for '%s.%s': existing record '%s' in collection '%s' is missing required key field '%s'.",
+						$command->getCollection()->getName(),
+						(string) $field,
+						$source->getStateHash(),
+						$source->getCollection()->getName(),
+						$sourceField,
+					));
+				}
+			}
 		}
+	}
+
+	private function isMissing(RecordState $record, string $field): bool
+	{
+		return ! $record->isNew()
+			&& (! $record->hasValue($field) || ! $record->getValue($field) instanceof ValueRef);
 	}
 }
