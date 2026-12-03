@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace ON\Data\ORM\Persistence;
 
-use ON\Data\Database\TransactionStateAwareInterface;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Mapper\Representation\PhpRepresentation;
@@ -19,7 +18,7 @@ use ON\Data\ORM\Exception\InvalidCommandException;
  *
  * Resolves references on the original command and converts a separate command for storage.
  */
-final class CommandExecutor implements CommandExecutorInterface, TransactionalCommandExecutorInterface, TransactionStateAwareInterface
+final class CommandExecutor implements TransactionalCommandExecutorInterface
 {
 	private readonly ConversionGateway $gateway;
 
@@ -45,7 +44,7 @@ final class CommandExecutor implements CommandExecutorInterface, TransactionalCo
 
 	public function isInTransaction(): ?bool
 	{
-		return $this->inner instanceof TransactionStateAwareInterface ? $this->inner->isInTransaction() : null;
+		return $this->inner instanceof TransactionalCommandExecutorInterface ? $this->inner->isInTransaction() : null;
 	}
 
 	public function transaction(callable $callback): mixed
