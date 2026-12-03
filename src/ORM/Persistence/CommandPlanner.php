@@ -15,7 +15,7 @@ final class CommandPlanner
 	) {
 	}
 
-	public function plan(RecordState $record): ?CommandInterface
+	public function plan(RecordState $record, ?ExpectedAffectedRows $deleteExpectation = null): ?CommandInterface
 	{
 		$record->resolveValueRefs();
 
@@ -40,7 +40,7 @@ final class CommandPlanner
 			if ($key !== null) {
 				$identity = $key->getValues();
 
-				return new DeleteCommand($record->getCollection(), $identity);
+				return new DeleteCommand($record->getCollection(), $identity, $deleteExpectation);
 			}
 
 			return null;

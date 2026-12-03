@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace ON\Data\ORM\Relation\Persistence;
 
+use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Exception\RelationPersistenceException;
@@ -14,6 +15,7 @@ use ON\Data\ORM\Persistence\ExpectedAffectedRows;
 use ON\Data\ORM\Persistence\InsertCommand;
 use ON\Data\ORM\Persistence\PersistenceContext;
 use ON\Data\ORM\Record\RecordState;
+use ON\Data\ORM\Record\ValueRef;
 use ON\Data\ORM\Relation\RelationMemberIdentity;
 use ON\Data\ORM\Relation\RelationStateInterface;
 use ON\Data\ORM\Relation\ToManyRelationState;
@@ -59,24 +61,38 @@ final class ManyToManyPersistencePlanner implements RelationPersistencePlannerIn
 		$collection = $this->requireManyToManyCollection($relation, $change);
 		/** @var M2MRelation $relation */
 
-		$throughCollection = $relation->getThrough()->getCollection();
+		$through = $relation->getThrough();
+		$throughCollection = $through->getCollection();
+		$generated = $through->usesGeneratedCollection();
 		$owner = $collection->getOwner();
 
 		foreach ($collection->getAdded() as $target) {
 			$context->assertManagedRecord($target, $relation, 'target');
-			$context->getCommands()->add(new InsertCommand(
-				$throughCollection,
-				$this->buildThroughValues($relation, $owner, $target),
-			));
+			[$ownerValues, $targetValues] = $this->buildThroughValues($relation, $owner, $target);
+			$values = array_replace($ownerValues, $targetValues);
+			if ($generated) {
+				$this->assertSharedValuesMatch($relation, $ownerValues, $targetValues);
+				$link = RecordState::new($throughCollection, $values);
+				$context->getRecords()->add($link);
+				$context->requireRecordOrder($owner, $link);
+				$context->requireRecordOrder($target, $link);
+			} else {
+				$context->getCommands()->add(new InsertCommand($throughCollection, $values));
+			}
 		}
 
 		foreach ($collection->getRemoved() as $target) {
 			$context->assertManagedRecord($target, $relation, 'target');
-			$context->getCommands()->add(new DeleteCommand(
-				$throughCollection,
-				$this->buildThroughValues($relation, $owner, $target),
-				ExpectedAffectedRows::zeroOrOne(),
-			));
+			[$ownerValues, $targetValues] = $this->buildThroughValues($relation, $owner, $target);
+			if ($generated) {
+				$this->removeGeneratedLink($context, $relation, $throughCollection, $ownerValues, $targetValues, $owner, $target);
+			} else {
+				$context->getCommands()->add(new DeleteCommand(
+					$throughCollection,
+					array_replace($ownerValues, $targetValues),
+					ExpectedAffectedRows::zeroOrOne(),
+				));
+			}
 		}
 	}
 
@@ -89,19 +105,100 @@ final class ManyToManyPersistencePlanner implements RelationPersistencePlannerIn
 	}
 
 	/**
-	 * @return array<string, mixed>
+	 * @param array<string, ValueRef> $ownerValues
+	 * @param array<string, ValueRef> $targetValues
+	 */
+	private function removeGeneratedLink(
+		PersistenceContext $context,
+		M2MRelation $relation,
+		CollectionInterface $through,
+		array $ownerValues,
+		array $targetValues,
+		RecordState $owner,
+		RecordState $target,
+	): void {
+		[$ownerIdentity, $ownerUsesBaseline] = $this->unlinkIdentity($owner, $ownerValues);
+		[$targetIdentity, $targetUsesBaseline] = $this->unlinkIdentity($target, $targetValues);
+		$this->assertSharedValuesMatch($relation, $ownerIdentity, $targetIdentity);
+		$key = $through->getKeyFromRecord(array_replace($ownerIdentity, $targetIdentity), allowColumnNames: false);
+		$records = $context->getRecords();
+		$link = $records->get($key) ?? $records->bindClean($key, $key->getValues());
+		if (! $link->isRemoved()) {
+			$link->markRemoved();
+			$context->expectDeleteRows($link, ExpectedAffectedRows::zeroOrOne());
+		}
+
+		foreach ([[$owner, $ownerUsesBaseline], [$target, $targetUsesBaseline]] as [$endpoint, $usesBaseline]) {
+			if ($usesBaseline) {
+				$context->requireRecordOrder($link, $endpoint);
+			} else {
+				$context->requireRecordOrder($endpoint, $link);
+			}
+		}
+	}
+
+	/**
+	 * @param array<string, ValueRef> $values
+	 * @return array{array<string, mixed>, bool}
+	 */
+	private function unlinkIdentity(RecordState $endpoint, array $values): array
+	{
+		$baseline = $endpoint->getOriginalValues();
+		$identity = [];
+		foreach ($values as $field => $value) {
+			$original = $baseline[$value->getField()] ?? null;
+			if ($original === null || $original instanceof ValueRef) {
+				return [array_map(static fn (ValueRef $value): mixed => $value->resolve(), $values), false];
+			}
+
+			$identity[$field] = $original;
+		}
+
+		return [$identity, true];
+	}
+
+	/**
+	 * @param array<string, mixed> $ownerValues
+	 * @param array<string, mixed> $targetValues
+	 */
+	private function assertSharedValuesMatch(M2MRelation $relation, array $ownerValues, array $targetValues): void
+	{
+		foreach (array_intersect_key($ownerValues, $targetValues) as $field => $ownerValue) {
+			$targetValue = $targetValues[$field];
+			if ($ownerValue instanceof ValueRef && $targetValue instanceof ValueRef && $ownerValue->equals($targetValue)) {
+				continue;
+			}
+			if ($ownerValue instanceof ValueRef && $ownerValue->isResolved()) {
+				$ownerValue = $ownerValue->resolve();
+			}
+			if ($targetValue instanceof ValueRef && $targetValue->isResolved()) {
+				$targetValue = $targetValue->resolve();
+			}
+			if ($ownerValue !== $targetValue) {
+				throw new RelationPersistenceException(sprintf(
+					"Relation '%s' requires matching endpoint values for shared through field '%s'.",
+					$relation->getName(),
+					$field,
+				));
+			}
+		}
+	}
+
+	/**
+	 * @return array{array<string, ValueRef>, array<string, ValueRef>}
 	 */
 	private function buildThroughValues(M2MRelation $relation, RecordState $owner, RecordState $target): array
 	{
-		$values = [];
+		$ownerValues = [];
 		foreach ($relation->getKeyPairing()->getPairs() as ['left' => $ownerField, 'right' => $throughField]) {
-			$values[$throughField] = $owner->getValueRef($ownerField);
+			$ownerValues[$throughField] = $owner->getValueRef($ownerField);
 		}
+		$targetValues = [];
 		foreach ($relation->getThrough()->getKeyPairing()->getPairs() as ['left' => $throughField, 'right' => $targetField]) {
-			$values[$throughField] = $target->getValueRef($targetField);
+			$targetValues[$throughField] = $target->getValueRef($targetField);
 		}
 
-		return $values;
+		return [$ownerValues, $targetValues];
 	}
 
 	private function requireManyToManyCollection(RelationInterface $relation, RelationStateInterface $change): ToManyRelationState

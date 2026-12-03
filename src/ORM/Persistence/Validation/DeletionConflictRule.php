@@ -18,6 +18,10 @@ final class DeletionConflictRule implements PersistencePlanRuleInterface
 			if ($record->isRemoved() && $record->getValues() !== $context->getInitialValues($record)) {
 				$this->reject($record);
 			}
+
+			if ($record->isNew()) {
+				$this->assertReferencesToActiveRecords($record->getValues());
+			}
 		}
 
 		foreach ($context->getCommands()->getAll() as $command) {
@@ -25,15 +29,16 @@ final class DeletionConflictRule implements PersistencePlanRuleInterface
 				continue;
 			}
 
-			foreach ($command->getValues() as $value) {
-				if (! $value instanceof ValueRef) {
-					continue;
-				}
+			$this->assertReferencesToActiveRecords($command->getValues());
+		}
+	}
 
-				$source = $value->getRecord();
-				if ($source->isRemoved()) {
-					$this->reject($source);
-				}
+	/** @param array<string, mixed> $values */
+	private function assertReferencesToActiveRecords(array $values): void
+	{
+		foreach ($values as $value) {
+			if ($value instanceof ValueRef && $value->getRecord()->isRemoved()) {
+				$this->reject($value->getRecord());
 			}
 		}
 	}

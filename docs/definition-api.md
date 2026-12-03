@@ -51,6 +51,24 @@ Canonical arrays are produced by the node class that owns them.
 - `Registry`, field maps, relation maps, and single-child owners cache wrapper instances locally for repeated lookups.
 - Repeated lookups within the same owner return the same wrapper instance.
 
+## Generated many-to-many through collections
+
+`through()` names the collection that maps a many-to-many relation's join table. When the collection has no explicit declaration, the registry derives it from the relation's two join mappings. The generated collection uses that name as its table name, takes the join field types from the endpoint definitions, and uses the combined join fields as its composite key in field-name order.
+
+```php
+$users->relation('tags', M2MRelation::class)
+    ->collection('tags')
+    ->innerKey('id')
+    ->outerKey('id')
+    ->through('user_tag')
+        ->innerKey('user_id')
+        ->outerKey('tag_id');
+```
+
+The database schema must provide `user_tag` and enforce uniqueness for the combined join columns. A generated pivot uses scalar record key values. Declare the through collection explicitly for a custom table mapping, identity, fields, or join values that cannot serve as record keys. An explicit definition takes precedence. Multiple relations can share a generated collection when their endpoint mappings agree.
+
+Generated collections are available through registry lookups. Exports store the relation and explicit collection definitions. On restore or after a mapping edit, the registry derives the current through definition from its inputs and reuses its wrapper while those inputs stay the same.
+
 ## Compatibility note
 
 Legacy caches that depended on registry-side normalization or field-level `pk` migration are no longer supported. Regenerate those caches from current fluent definitions before restoring them.

@@ -76,6 +76,7 @@ final class RelationPersistencePlanner
 			$context->getCommands()->getAll(),
 			$context->getRecordDependencies(),
 			$planned,
+			$context->getDeleteExpectations(),
 		);
 	}
 

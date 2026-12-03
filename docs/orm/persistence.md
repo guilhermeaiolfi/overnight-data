@@ -94,7 +94,7 @@ Query hydration seeds relation baselines directly via `mergeBaseline()` with `Re
 - `replace()` requires a `Full` to-many collection (or a brand-new owner, which starts with an empty full baseline) and computes exact additions and removals;
 - `set()` / `clear()` update `ToOneRelationState`; `HasOne` on an existing owner requires a known baseline before mutation, while `BelongsTo` permits `set()` / `clear()` even when unloaded.
 
-`RelationPersistencePlanner` consumes changed `ToManyRelationState` and `ToOneRelationState` instances. Planners update managed records with `RecordState::setValues()` and `markRemoved()`. `CommandPlanner` produces commands from those records. Many-to-many planners queue commands for through rows through `PersistenceContext::getCommands()`. A planner can declare required ordering and add write-time conditions through its `onCommand()` hook.
+`RelationPersistencePlanner` consumes changed `ToManyRelationState` and `ToOneRelationState` instances. Planners update managed records with `RecordState::setValues()` and `markRemoved()`. `CommandPlanner` produces commands from those records. For a [generated through collection](../definition-api.md#generated-many-to-many-through-collections), the many-to-many planner adds a new record for an attach and marks a key-only record removed for a detach. It declares that the unlink may affect zero or one row. For explicitly defined through collections, the planner queues row commands through `PersistenceContext::getCommands()`. A planner can declare required ordering and add write-time conditions through its `onCommand()` hook.
 
 After scalar synchronization and relation planning, `PersistencePlanValidator` checks the resulting record state and queued commands before execution. It rejects relation changes to the values of records being deleted, through-row inserts that reference deleted records, primary-key mutations on existing records, missing non-PK join values, and dependency cycles. Inverse unlink planners check ownership against the values observed at the start of relation planning and carry an ownership condition into the command. A failed flush restores the pre-flush state, including staged relation edits.
 
@@ -119,7 +119,7 @@ Neutral ORM persistence commands may also temporarily carry `ValueRef` values wh
 
 `FlushScheduler` flushes records in waves. Before each planning attempt it resolves any now-ready references and only plans records whose command-relevant values are concrete. This allows generated-key dependencies such as a new user with a new has-many post, a new belongs-to target with a new owner, or a new has-one owner with a new target to flush as parent/source insert first, generated value merge second, dependent record command third.
 
-Many-to-many through-row commands use `ValueRef` for mapped owner and target key fields. Within each scheduling wave, ready record writes execute before extra relation commands. Generated owner and target keys can therefore be merged into their records before `CommandValueResolver` resolves a through-row command for `CommandExecutorInterface`.
+Many-to-many inserts use `ValueRef` for mapped owner and target key fields. Records for generated through collections use record scheduling to wait for the endpoints. The scheduler processes buffered commands for explicit through collections after the ready record writes in each wave. Both paths can use generated endpoint keys in the same flush.
 
 ## Commands
 

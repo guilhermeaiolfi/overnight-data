@@ -7,6 +7,8 @@ namespace ON\Data\Definition;
 use InvalidArgumentException;
 use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Collection\DerivedCollectionProviderInterface;
+use ON\Data\Definition\Exception\DefinitionNameConflictException;
 use ON\Data\Definition\Exception\InvalidDefinitionDataException;
 use ON\Data\Definition\Internal\DefinitionFactory;
 use ON\Data\Support\Dot;
@@ -15,6 +17,9 @@ final class Registry extends Dot
 {
 	/** @var array<string, CollectionInterface> */
 	private array $collections = [];
+
+	/** @var array<string, array{data: array{definition: array<string, mixed>, inputs: list<mixed>}, collection: CollectionInterface}> */
+	private array $derivedCollections = [];
 
 	/**
 	 * @param array<string, mixed>|null $items
@@ -47,9 +52,10 @@ final class Registry extends Dot
 		if (isset($this->items['collections'][$name]) && is_array($this->items['collections'][$name])) {
 			$this->assertStoredClassMatches($this->items['collections'][$name], $class);
 
-			return $this->getCollection($name) ?? throw new InvalidArgumentException(sprintf("Collection '%s' is not defined.", $name));
+			return $this->getDeclaredCollection($name) ?? throw new InvalidArgumentException(sprintf("Collection '%s' is not defined.", $name));
 		}
 
+		unset($this->derivedCollections[$name]);
 		$class ??= Collection::class;
 		$this->items['collections'][$name] = [];
 		$slot = &$this->items['collections'][$name];
@@ -64,6 +70,24 @@ final class Registry extends Dot
 	}
 
 	public function getCollection(string $name): ?CollectionInterface
+	{
+		$declared = $this->getDeclaredCollection($name);
+		if ($declared !== null) {
+			return $declared;
+		}
+
+		$definitions = $this->getDerivedCollectionDefinitions($name);
+		if (! isset($definitions[$name])) {
+			unset($this->derivedCollections[$name]);
+
+			return null;
+		}
+
+		return $this->resolveDerivedCollection($name, $definitions[$name]);
+	}
+
+	/** @internal Access explicit definitions when deriving additional collections. */
+	public function getDeclaredCollection(string $name): ?CollectionInterface
 	{
 		if (isset($this->collections[$name])) {
 			return $this->collections[$name];
@@ -84,12 +108,11 @@ final class Registry extends Dot
 	 */
 	public function getCollections(): array
 	{
-		$collections = [];
-		foreach (array_keys($this->items['collections']) as $name) {
-			$collection = $this->getCollection((string) $name);
-			if ($collection !== null) {
-				$collections[$name] = $collection;
-			}
+		$collections = iterator_to_array($this->getDeclaredCollections());
+		$definitions = $this->getDerivedCollectionDefinitions();
+		$this->derivedCollections = array_intersect_key($this->derivedCollections, $definitions);
+		foreach ($definitions as $name => $definition) {
+			$collections[$name] = $this->resolveDerivedCollection((string) $name, $definition);
 		}
 
 		return $collections;
@@ -97,7 +120,8 @@ final class Registry extends Dot
 
 	public function hasCollection(string $name): bool
 	{
-		return isset($this->items['collections'][$name]) && is_array($this->items['collections'][$name]);
+		return (isset($this->items['collections'][$name]) && is_array($this->items['collections'][$name]))
+			|| $this->getCollection($name) !== null;
 	}
 
 	public function getDefinition(string $name): ?DefinitionInterface
@@ -113,7 +137,7 @@ final class Registry extends Dot
 	public function getDefinitionFiles(): array
 	{
 		$files = [];
-		foreach ($this->getCollections() as $collection) {
+		foreach ($this->getDeclaredCollections() as $collection) {
 			$file = $collection->getFileDefinitionLocation();
 			if (! is_string($file)) {
 				continue;
@@ -124,6 +148,74 @@ final class Registry extends Dot
 		}
 
 		return $files;
+	}
+
+	/** @return iterable<string, CollectionInterface> */
+	private function getDeclaredCollections(): iterable
+	{
+		foreach (array_keys($this->items['collections']) as $name) {
+			$collection = $this->getDeclaredCollection((string) $name);
+			if ($collection !== null) {
+				yield $collection->getName() => $collection;
+			}
+		}
+	}
+
+	/** @return iterable<DerivedCollectionProviderInterface> */
+	private function getDerivedCollectionProviders(): iterable
+	{
+		foreach ($this->items['collections'] as $collectionName => $collection) {
+			$relations = is_array($collection) ? ($collection['relations'] ?? null) : null;
+			if (! is_array($relations)) {
+				continue;
+			}
+
+			foreach ($relations as $relationName => $relation) {
+				$class = is_array($relation) ? ($relation['class'] ?? null) : null;
+				if (is_string($class) && is_a($class, DerivedCollectionProviderInterface::class, true)) {
+					$provider = $this->getDeclaredCollection((string) $collectionName)?->getRelation((string) $relationName);
+					if ($provider instanceof DerivedCollectionProviderInterface) {
+						yield $provider;
+					}
+				}
+			}
+		}
+	}
+
+	/** @return array<string, array{definition: array<string, mixed>, inputs: list<mixed>}> */
+	private function getDerivedCollectionDefinitions(?string $onlyName = null): array
+	{
+		$definitions = [];
+		foreach ($this->getDerivedCollectionProviders() as $provider) {
+			$name = $provider->getDerivedCollectionName();
+			if ($name === null || ($onlyName !== null && $name !== $onlyName) || isset($this->items['collections'][$name])) {
+				continue;
+			}
+
+			$definition = $provider->deriveCollection();
+			if (isset($definitions[$name]) && $definitions[$name] !== $definition) {
+				throw new DefinitionNameConflictException(sprintf("Derived collection '%s' has conflicting definitions.", $name));
+			}
+
+			$definitions[$name] = $definition;
+		}
+
+		return $definitions;
+	}
+
+	/** @param array{definition: array<string, mixed>, inputs: list<mixed>} $derived */
+	private function resolveDerivedCollection(string $name, array $derived): CollectionInterface
+	{
+		$cached = $this->derivedCollections[$name] ?? null;
+		if ($cached !== null && $cached['data'] === $derived) {
+			return $cached['collection'];
+		}
+
+		$slot = $derived['definition'];
+		$collection = DefinitionFactory::restore($this, $name, $slot, CollectionInterface::class, 'collection');
+		$this->derivedCollections[$name] = ['data' => $derived, 'collection' => $collection];
+
+		return $collection;
 	}
 
 	/**

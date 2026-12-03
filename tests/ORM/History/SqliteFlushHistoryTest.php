@@ -10,6 +10,7 @@ use ON\Data\Definition\Field\Generator\DatabaseGenerator;
 use ON\Data\Definition\Field\Generator\When;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\M2MRelation;
+use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Exception\UnexpectedAffectedRowsException;
 use ON\Data\ORM\History\FlushChangeOperation;
 use ON\Data\ORM\History\FlushChangeSource;
@@ -24,6 +25,7 @@ use ON\Data\ORM\Session;
 use PDOException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 use stdClass;
@@ -446,9 +448,11 @@ final class SqliteFlushHistoryTest extends TestCase
 		self::assertSame(['title' => 'Original'], $this->db->fetchRow('SELECT title FROM items'));
 	}
 
-	public function testCapturesGeneratedForeignKeysAndUnwindsAGraphInReverseOrder(): void
+	#[TestWith([false])]
+	#[TestWith([true])]
+	public function testCapturesGeneratedForeignKeysAndUnwindsAGraphInReverseOrder(bool $generatedPivot): void
 	{
-		[$owners] = $this->graph();
+		[$owners] = $this->graph($generatedPivot);
 		$query = $this->db->database->query($owners);
 		$query->select($query->label);
 		$query->group->select('label');
@@ -489,7 +493,7 @@ final class SqliteFlushHistoryTest extends TestCase
 		self::assertSame(1, $byCollection['children']['after']['owner_id']);
 		self::assertSame(1, $byCollection['profiles']['after']['owner_id']);
 		self::assertSame(['owner_id' => 1, 'tag_id' => 1], $byCollection['owner_tag']['identity']);
-		self::assertSame('extra', $byCollection['owner_tag']['source']);
+		self::assertSame($generatedPivot ? 'record' : 'extra', $byCollection['owner_tag']['source']);
 		self::assertSame(['owner_id' => 1, 'tag_id' => 1], $this->db->fetchRow('SELECT * FROM owner_tag'));
 
 		$this->reverter->revertLast();
@@ -498,13 +502,21 @@ final class SqliteFlushHistoryTest extends TestCase
 		}
 	}
 
-	public function testRevertsThroughTableDeleteButDoesNotReinsertAMissingLink(): void
+	#[TestWith([false])]
+	#[TestWith([true])]
+	public function testRevertsThroughTableDeleteButDoesNotReinsertAMissingLink(bool $generatedPivot): void
 	{
-		[$owners, $tags] = $this->graph();
+		[$owners, $tags] = $this->graph($generatedPivot);
 		$this->db->exec("INSERT INTO groups VALUES (1, 'Group')");
 		$this->db->exec("INSERT INTO owners VALUES (1, 'Owner', 1)");
 		$this->db->exec("INSERT INTO tags VALUES (1, 'Tag'), (2, 'Unlinked')");
 		$this->db->exec('INSERT INTO owner_tag VALUES (1, 1)');
+		$query = $this->db->database->query($owners);
+		$query->tags->select('label');
+		self::assertSame(
+			['label' => 'Owner', 'tags' => [['label' => 'Tag']]],
+			$query->select($query->label)->fetchOne(),
+		);
 		$owner = $this->session->identify($owners, ['id' => 1]);
 		$this->session->relation($owner, 'tags')
 			->detach($this->session->identify($tags, ['id' => 1]))
@@ -513,7 +525,7 @@ final class SqliteFlushHistoryTest extends TestCase
 
 		[$removed, $missing] = $this->history->latest()->changes;
 		self::assertSame(FlushChangeOperation::Delete, $removed->operation);
-		self::assertSame(FlushChangeSource::Extra, $removed->source);
+		self::assertSame($generatedPivot ? FlushChangeSource::Record : FlushChangeSource::Extra, $removed->source);
 		self::assertSame(['owner_id' => 1, 'tag_id' => 1], $removed->before);
 		self::assertSame(['owner_id' => 1, 'tag_id' => 2], $missing->identity);
 		self::assertSame(0, $missing->affectedRows);
@@ -523,6 +535,61 @@ final class SqliteFlushHistoryTest extends TestCase
 		$this->reverter->revertLast();
 		self::assertSame(['owner_id' => 1, 'tag_id' => 1], $this->db->fetchRow('SELECT * FROM owner_tag'));
 		self::assertNull($this->db->fetchRow('SELECT * FROM owner_tag WHERE tag_id = 2'));
+	}
+
+	public function testGeneratedThroughInsertRollsBackWhenItsIdentityIsAlreadyTracked(): void
+	{
+		[$owners] = $this->graph(true);
+		$this->db->exec("INSERT INTO groups VALUES (1, 'Group')");
+		$this->db->exec("INSERT INTO owners VALUES (1, 'Owner', 1)");
+		$this->db->exec("INSERT INTO tags VALUES (1, 'Tag')");
+		$pivot = $owners->getRegistry()->getCollection('owner_tag');
+		self::assertInstanceOf(CollectionInterface::class, $pivot);
+		$this->session->identify($pivot, ['owner_id' => 1, 'tag_id' => 1]);
+		$owner = $this->session->identify($owners, 1);
+		$editor = $this->session->relation($owner, 'tags')->attach(1);
+
+		try {
+			$this->session->flush();
+			self::fail('Expected the duplicate managed identity to fail.');
+		} catch (StateException $exception) {
+			self::assertStringContainsString('already contains a different state for key', $exception->getMessage());
+		}
+
+		self::assertNull($this->db->fetchRow('SELECT * FROM owner_tag'));
+		self::assertNull($this->history->latest());
+		self::assertCount(1, $editor->diff()->getAdded());
+	}
+
+	public function testGeneratedUnlinkUsesThePersistedKeyAndBufferedAttachWaitsForTheUpdate(): void
+	{
+		$this->db->exec('CREATE TABLE people (id INTEGER PRIMARY KEY, code TEXT UNIQUE NOT NULL)');
+		$this->db->exec('CREATE TABLE labels (id INTEGER PRIMARY KEY)');
+		$this->db->exec('CREATE TABLE people_labels (person_code TEXT REFERENCES people(code) ON UPDATE CASCADE, label_id INTEGER REFERENCES labels(id), PRIMARY KEY (person_code, label_id))');
+		$this->db->exec('CREATE TABLE people_favorites (person_code TEXT REFERENCES people(code), label_id INTEGER REFERENCES labels(id), PRIMARY KEY (person_code, label_id))');
+		$this->db->exec("INSERT INTO people VALUES (1, 'old')");
+		$this->db->exec('INSERT INTO labels VALUES (2), (3)');
+		$this->db->exec("INSERT INTO people_labels VALUES ('old', 2)");
+
+		$registry = new Registry();
+		$people = $registry->collection('people')->primaryKey('id')->field('id', 'int')->end()->field('code', 'string')->end();
+		$registry->collection('labels')->primaryKey('id')->field('id', 'int')->end();
+		$registry->collection('people_favorites')->field('person_code', 'string')->end()->field('label_id', 'int')->end();
+		$people->relation('labels', M2MRelation::class)->collection('labels')->innerKey('code')->outerKey('id')
+			->through('people_labels')->innerKey('person_code')->outerKey('label_id');
+		$people->relation('favorites', M2MRelation::class)->collection('labels')->innerKey('code')->outerKey('id')
+			->through('people_favorites')->innerKey('person_code')->outerKey('label_id');
+
+		$query = $this->db->database->query($people);
+		$person = $query->select($query->id, $query->code)->to(stdClass::class)->writable($this->session)->fetchOne();
+		self::assertInstanceOf(stdClass::class, $person);
+		$person->code = 'new';
+		$this->session->relation($person, 'labels')->detach(2);
+		$this->session->relation($person, 'favorites')->attach(3);
+		$this->session->flush();
+
+		self::assertNull($this->db->fetchRow('SELECT * FROM people_labels'));
+		self::assertSame(['person_code' => 'new', 'label_id' => 3], $this->db->fetchRow('SELECT * FROM people_favorites'));
 	}
 
 	private function items(): CollectionInterface
@@ -552,7 +619,7 @@ final class SqliteFlushHistoryTest extends TestCase
 	}
 
 	/** @return array{CollectionInterface, CollectionInterface} */
-	private function graph(): array
+	private function graph(bool $generatedPivot = false): array
 	{
 		$this->db->exec('CREATE TABLE groups (id INTEGER PRIMARY KEY, label TEXT)');
 		$this->db->exec('CREATE TABLE owners (id INTEGER PRIMARY KEY, label TEXT, group_id INTEGER NOT NULL REFERENCES groups(id))');
@@ -568,7 +635,9 @@ final class SqliteFlushHistoryTest extends TestCase
 		$owners->field('group_id', 'int');
 		$registry->getCollection('children')->field('owner_id', 'int');
 		$registry->getCollection('profiles')->field('owner_id', 'int');
-		$registry->collection('owner_tag')->field('owner_id', 'int')->end()->field('tag_id', 'int')->end();
+		if (! $generatedPivot) {
+			$registry->collection('owner_tag')->field('owner_id', 'int')->end()->field('tag_id', 'int')->end();
+		}
 		$owners->belongsTo('group', 'groups')->innerKey('group_id')->outerKey('id');
 		$owners->hasMany('children', 'children')->innerKey('id')->outerKey('owner_id');
 		$owners->hasOne('profile', 'profiles')->innerKey('id')->outerKey('owner_id');
