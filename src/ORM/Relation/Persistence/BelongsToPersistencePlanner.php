@@ -15,13 +15,8 @@ use ON\Data\ORM\Relation\ToOneRelationState;
 
 final class BelongsToPersistencePlanner implements RelationPersistencePlannerInterface
 {
-	private TrackedRecordResolver $records;
-	private ForeignKeyWriter $keys;
-
-	public function __construct(?TrackedRecordResolver $records = null, ?ForeignKeyWriter $keys = null)
+	public function __construct(private readonly ForeignKeyWriter $keys = new ForeignKeyWriter())
 	{
-		$this->records = $records ?? new TrackedRecordResolver();
-		$this->keys = $keys ?? new ForeignKeyWriter();
 	}
 
 	public function validate(RelationInterface $relation, RelationStateInterface $state): void
@@ -41,8 +36,8 @@ final class BelongsToPersistencePlanner implements RelationPersistencePlannerInt
 		$owner = $reference->getOwner();
 		$target = $reference->getTarget();
 		if ($target !== null) {
-			$targetRecord = $this->records->resolve($context, $relation, $target, 'target');
-			$this->copyTargetKeysIntoOwner($relation, $targetRecord, $owner);
+			$context->assertManagedRecord($target, $relation, 'target');
+			$this->copyTargetKeysIntoOwner($relation, $target, $owner);
 
 			return;
 		}

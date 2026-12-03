@@ -18,16 +18,11 @@ use ON\Data\ORM\Relation\ToManyRelationState;
 
 final class HasManyPersistencePlanner implements RelationPersistencePlannerInterface
 {
-	private TrackedRecordResolver $records;
-	private ForeignKeyWriter $keys;
-
 	/** @var array<int, array<string, true>> */
 	private array $guardedUnlinks = [];
 
-	public function __construct(?TrackedRecordResolver $records = null, ?ForeignKeyWriter $keys = null)
+	public function __construct(private readonly ForeignKeyWriter $keys = new ForeignKeyWriter())
 	{
-		$this->records = $records ?? new TrackedRecordResolver();
-		$this->keys = $keys ?? new ForeignKeyWriter();
 	}
 
 	public function validate(RelationInterface $relation, RelationStateInterface $state): void
@@ -81,13 +76,13 @@ final class HasManyPersistencePlanner implements RelationPersistencePlannerInter
 		$this->guardedUnlinks[$changeId] = [];
 		$owner = $collection->getOwner();
 
-		foreach ($collection->getAdded() as $item) {
-			$child = $this->records->resolve($context, $relation, $item, 'child');
+		foreach ($collection->getAdded() as $child) {
+			$context->assertManagedRecord($child, $relation, 'child');
 			$this->keys->copyOwnerKeys($relation, $owner, $child);
 		}
 
-		foreach ($collection->getRemoved() as $item) {
-			$child = $this->records->resolve($context, $relation, $item, 'child');
+		foreach ($collection->getRemoved() as $child) {
+			$context->assertManagedRecord($child, $relation, 'child');
 			if (InverseOwnershipGuard::conflictsWithOwner($relation, $owner, $child, $context->getInitialValues($child))) {
 				throw new RelationPersistenceException(sprintf(
 					"Relation '%s' on owner collection '%s' cannot remove child because it no longer belongs to this owner.",

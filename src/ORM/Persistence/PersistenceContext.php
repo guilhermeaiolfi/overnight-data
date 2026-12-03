@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace ON\Data\ORM\Persistence;
 
+use ON\Data\Definition\Relation\RelationInterface;
+use ON\Data\ORM\Exception\RelationPersistenceException;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Record\RecordStateStore;
 use ON\Data\ORM\Relation\RelationStateStore;
@@ -39,6 +41,17 @@ final class PersistenceContext
 	public function wasRemoved(RecordState $record): bool
 	{
 		return $this->initialRecords[$record->getStateHash()]['removed'] ?? false;
+	}
+
+	public function assertManagedRecord(RecordState $record, RelationInterface $relation, string $role): void
+	{
+		if ($this->getRecords()->getByStateHash($record->getStateHash()) !== $record) {
+			throw new RelationPersistenceException(sprintf(
+				"Relation '%s' %s RecordState is not managed by the session.",
+				$relation->getName(),
+				$role,
+			));
+		}
 	}
 
 	public function requireRecordOrder(RecordState $before, RecordState $after): void

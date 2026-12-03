@@ -18,16 +18,11 @@ use ON\Data\ORM\Relation\ToOneRelationState;
 
 final class HasOnePersistencePlanner implements RelationPersistencePlannerInterface
 {
-	private TrackedRecordResolver $records;
-	private ForeignKeyWriter $keys;
-
 	/** @var array<int, string> */
 	private array $guardedUnlinks = [];
 
-	public function __construct(?TrackedRecordResolver $records = null, ?ForeignKeyWriter $keys = null)
+	public function __construct(private readonly ForeignKeyWriter $keys = new ForeignKeyWriter())
 	{
-		$this->records = $records ?? new TrackedRecordResolver();
-		$this->keys = $keys ?? new ForeignKeyWriter();
 	}
 
 	public function validate(RelationInterface $relation, RelationStateInterface $state): void
@@ -79,20 +74,18 @@ final class HasOnePersistencePlanner implements RelationPersistencePlannerInterf
 			));
 		}
 
-		$currentTarget = $reference->getTarget();
-		$baselineTarget = $reference->getBaselineTarget();
-		if (RelationMemberIdentity::same($baselineTarget, $currentTarget)) {
+		$currentRecord = $reference->getTarget();
+		$baselineRecord = $reference->getBaselineTarget();
+		if (RelationMemberIdentity::same($baselineRecord, $currentRecord)) {
 			return;
 		}
 
-		$currentRecord = $currentTarget === null
-			? null
-			: $this->records->resolve($context, $relation, $currentTarget, 'target');
-		$baselineRecord = $baselineTarget === null
-			? null
-			: $this->records->resolve($context, $relation, $baselineTarget, 'target');
+		if ($currentRecord !== null) {
+			$context->assertManagedRecord($currentRecord, $relation, 'target');
+		}
 
 		if ($baselineRecord !== null) {
+			$context->assertManagedRecord($baselineRecord, $relation, 'target');
 			if (InverseOwnershipGuard::conflictsWithOwner($relation, $owner, $baselineRecord, $context->getInitialValues($baselineRecord))) {
 				throw new RelationPersistenceException(sprintf(
 					"Relation '%s' on owner collection '%s' cannot unlink target because it no longer belongs to this owner.",

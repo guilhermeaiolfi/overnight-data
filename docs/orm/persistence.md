@@ -109,7 +109,7 @@ The built-in relation planners are:
 
 For a single-key `belongsTo`, the owner holds the foreign key in its inner field and the relation's `end()` infers that field's type from the target outer field. A `hasOne` leaves the owner field definition intact and writes the foreign key on the target.
 
-The has-many, belongs-to, and has-one planners write a `ValueRef` to copy a foreign-key value. `RecordState::setValues()` collapses it immediately when the source key is already concrete. `TrackedRecordResolver` resolves the managed records stored in `ToManyRelationState` and `ToOneRelationState`.
+The has-many, belongs-to, and has-one planners write a `ValueRef` to copy a foreign-key value. `RecordState::setValues()` collapses it immediately when the source key is already concrete. Planners use `PersistenceContext::assertManagedRecord()` to check that the session tracks the exact `RecordState` supplied by the relation state.
 
 ## Internal Value References
 

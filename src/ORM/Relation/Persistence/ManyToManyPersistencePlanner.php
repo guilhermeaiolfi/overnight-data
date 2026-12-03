@@ -20,13 +20,8 @@ use ON\Data\ORM\Relation\ToManyRelationState;
 
 final class ManyToManyPersistencePlanner implements RelationPersistencePlannerInterface
 {
-	private TrackedRecordResolver $records;
-	private ForeignKeyWriter $keys;
-
-	public function __construct(?TrackedRecordResolver $records = null, ?ForeignKeyWriter $keys = null)
+	public function __construct(private readonly ForeignKeyWriter $keys = new ForeignKeyWriter())
 	{
-		$this->records = $records ?? new TrackedRecordResolver();
-		$this->keys = $keys ?? new ForeignKeyWriter();
 	}
 
 	public function validate(RelationInterface $relation, RelationStateInterface $state): void
@@ -71,16 +66,16 @@ final class ManyToManyPersistencePlanner implements RelationPersistencePlannerIn
 		$throughCollection = $relation->getThrough()->getCollection();
 		$owner = $collection->getOwner();
 
-		foreach ($collection->getAdded() as $item) {
-			$target = $this->records->resolve($context, $relation, $item, 'target');
+		foreach ($collection->getAdded() as $target) {
+			$context->assertManagedRecord($target, $relation, 'target');
 			$context->getCommands()->add(new InsertCommand(
 				$throughCollection,
 				$this->buildThroughValues($relation, $owner, $target),
 			));
 		}
 
-		foreach ($collection->getRemoved() as $item) {
-			$target = $this->records->resolve($context, $relation, $item, 'target');
+		foreach ($collection->getRemoved() as $target) {
+			$context->assertManagedRecord($target, $relation, 'target');
 			$context->getCommands()->add(new DeleteCommand(
 				$throughCollection,
 				$this->buildThroughValues($relation, $owner, $target),
