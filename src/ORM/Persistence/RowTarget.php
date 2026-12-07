@@ -12,11 +12,13 @@ final readonly class RowTarget
 {
 	/**
 	 * @param array<string, mixed> $fields
+	 * @param list<array{field: string, value: mixed}> $valueAgreements
 	 */
 	private function __construct(
 		private CollectionInterface $collection,
 		private ?RecordSnapshot $record,
 		private array $fields,
+		private array $valueAgreements = [],
 	) {
 	}
 
@@ -27,20 +29,40 @@ final readonly class RowTarget
 
 	/**
 	 * @param array<string, mixed> $fields
+	 * @param array<string, mixed> ...$moreFields
 	 */
-	public static function unique(CollectionInterface $collection, array $fields): self
+	public static function unique(CollectionInterface $collection, array $fields, array ...$moreFields): self
 	{
-		if ($fields === []) {
-			throw new InvalidCommandException('Unique row target fields cannot be empty.');
-		}
+		$merged = [];
+		$agreements = [];
 
-		foreach ($fields as $field => $_) {
-			if (! is_string($field) || $field === '') {
-				throw new InvalidCommandException('Unique row target field names must be non-empty strings.');
+		foreach ([$fields, ...$moreFields] as $group) {
+			foreach ($group as $field => $value) {
+				if (! is_string($field) || $field === '') {
+					throw new InvalidCommandException('Unique row target field names must be non-empty strings.');
+				}
+
+				if ($value === null) {
+					throw new InvalidCommandException(sprintf(
+						"Unique row target field '%s' for collection '%s' cannot be null.",
+						$field,
+						$collection->getName(),
+					));
+				}
+
+				if (array_key_exists($field, $merged)) {
+					$agreements[] = ['field' => $field, 'value' => $value];
+				} else {
+					$merged[$field] = $value;
+				}
 			}
 		}
 
-		return new self($collection, null, $fields);
+		if ($merged === []) {
+			throw new InvalidCommandException('Unique row target fields cannot be empty.');
+		}
+
+		return new self($collection, null, $merged, $agreements);
 	}
 
 	public function getCollection(): CollectionInterface
@@ -69,5 +91,13 @@ final readonly class RowTarget
 	public function getFields(): array
 	{
 		return $this->fields;
+	}
+
+	/**
+	 * @return list<array{field: string, value: mixed}>
+	 */
+	public function getValueAgreements(): array
+	{
+		return $this->valueAgreements;
 	}
 }

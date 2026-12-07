@@ -11,7 +11,6 @@ use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Persistence\ExpectedAffectedRows;
 use ON\Data\ORM\Persistence\RowEffect;
 use ON\Data\ORM\Persistence\RowTarget;
-use ON\Data\ORM\Record\RecordSnapshot;
 use ON\Data\ORM\Relation\RelationChange;
 use ON\Data\ORM\Relation\RelationMemberIdentity;
 use ON\Data\ORM\Relation\RelationStateInterface;
@@ -77,76 +76,43 @@ final class ManyToManyPersistencePlanner implements RelationPersistencePlannerIn
 		$collection = $this->requireManyToManyChange($relation, $change);
 		/** @var M2MRelation $relation */
 
-		$throughCollection = $relation->getThrough()->getCollection();
+		$through = $relation->getThrough()->getCollection();
 		$owner = $collection->getOwner();
-		$effects = [];
 
 		foreach ($collection->getAdded() as $target) {
-			[$values, $agreements] = $this->buildThroughFields($relation, $owner, $target, preferOriginal: false);
-			$effect = RowEffect::insert(RowTarget::unique($throughCollection, $values), $values)
-				->after($owner, $target);
-			foreach ($agreements as [$field, $value]) {
-				$effect = $effect->requireSameValue($field, $value);
+			$ownerKeys = [];
+			foreach ($relation->getKeyPairing()->getPairs() as ['left' => $ownerField, 'right' => $throughField]) {
+				$ownerKeys[$throughField] = $owner->getValueRef($ownerField);
 			}
 
-			$effects[] = $effect;
+			$targetKeys = [];
+			foreach ($relation->getThrough()->getKeyPairing()->getPairs() as ['left' => $throughField, 'right' => $targetField]) {
+				$targetKeys[$throughField] = $target->getValueRef($targetField);
+			}
+
+			yield RowEffect::insert(RowTarget::unique($through, $ownerKeys, $targetKeys))
+				->after($owner, $target);
 		}
 
 		foreach ($collection->getRemoved() as $target) {
-			[$tuple, $agreements] = $this->buildThroughFields($relation, $owner, $target, preferOriginal: true);
-			$effect = RowEffect::delete(
-				RowTarget::unique($throughCollection, $tuple),
-				expectedAffectedRows: ExpectedAffectedRows::zeroOrOne(),
-			);
-			foreach ([$owner, $target] as $endpoint) {
-				if (! $endpoint->isNew()) {
-					$effect = $effect->before($endpoint);
-				}
-			}
-			foreach ($agreements as [$field, $value]) {
-				$effect = $effect->requireSameValue($field, $value);
+			if ($owner->isNew() || $target->isNew()) {
+				continue;
 			}
 
-			$effects[] = $effect;
+			$ownerKeys = [];
+			foreach ($relation->getKeyPairing()->getPairs() as ['left' => $ownerField, 'right' => $throughField]) {
+				$ownerKeys[$throughField] = $owner->getOriginalValue($ownerField);
+			}
+
+			$targetKeys = [];
+			foreach ($relation->getThrough()->getKeyPairing()->getPairs() as ['left' => $throughField, 'right' => $targetField]) {
+				$targetKeys[$throughField] = $target->getOriginalValue($targetField);
+			}
+
+			yield RowEffect::delete(RowTarget::unique($through, $ownerKeys, $targetKeys))
+				->expect(ExpectedAffectedRows::zeroOrOne())
+				->before($owner, $target);
 		}
-
-		yield from $effects;
-	}
-
-	/**
-	 * @return array{0: array<string, mixed>, 1: list<array{0: string, 1: mixed}>}
-	 */
-	private function buildThroughFields(
-		M2MRelation $relation,
-		RecordSnapshot $owner,
-		RecordSnapshot $target,
-		bool $preferOriginal,
-	): array {
-		$values = [];
-		$agreements = [];
-		$resolve = static function (RecordSnapshot $record, string $field) use ($preferOriginal): mixed {
-			if ($preferOriginal && ! $record->isNew() && $record->hasOriginalValue($field) && $record->getOriginalValue($field) !== null) {
-				return $record->getOriginalValue($field);
-			}
-
-			return $record->getValueRef($field);
-		};
-		$assign = static function (string $throughField, mixed $value) use (&$values, &$agreements): void {
-			if (array_key_exists($throughField, $values)) {
-				$agreements[] = [$throughField, $value];
-			} else {
-				$values[$throughField] = $value;
-			}
-		};
-
-		foreach ($relation->getKeyPairing()->getPairs() as ['left' => $ownerField, 'right' => $throughField]) {
-			$assign($throughField, $resolve($owner, $ownerField));
-		}
-		foreach ($relation->getThrough()->getKeyPairing()->getPairs() as ['left' => $throughField, 'right' => $targetField]) {
-			$assign($throughField, $resolve($target, $targetField));
-		}
-
-		return [$values, $agreements];
 	}
 
 	private function requireManyToManyChange(RelationInterface $relation, RelationChange $change): ToManyRelationChange
