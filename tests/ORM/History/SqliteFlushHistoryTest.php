@@ -10,6 +10,7 @@ use ON\Data\Definition\Field\Generator\DatabaseGenerator;
 use ON\Data\Definition\Field\Generator\When;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\M2MRelation;
+use ON\Data\ORM\Exception\RelationPersistenceException;
 use ON\Data\ORM\Exception\UnexpectedAffectedRowsException;
 use ON\Data\ORM\History\FlushChangeOperation;
 use ON\Data\ORM\History\FlushChangeSource;
@@ -24,6 +25,7 @@ use ON\Data\ORM\Session;
 use PDOException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 use stdClass;
@@ -446,9 +448,11 @@ final class SqliteFlushHistoryTest extends TestCase
 		self::assertSame(['title' => 'Original'], $this->db->fetchRow('SELECT title FROM items'));
 	}
 
-	public function testCapturesGeneratedForeignKeysAndUnwindsAGraphInReverseOrder(): void
+	#[TestWith([false])]
+	#[TestWith([true])]
+	public function testCapturesGeneratedForeignKeysAndUnwindsAGraphInReverseOrder(bool $generatedPivot): void
 	{
-		[$owners] = $this->graph();
+		[$owners] = $this->graph($generatedPivot);
 		$query = $this->db->database->query($owners);
 		$query->select($query->label);
 		$query->group->select('label');
@@ -498,13 +502,21 @@ final class SqliteFlushHistoryTest extends TestCase
 		}
 	}
 
-	public function testRevertsThroughTableDeleteButDoesNotReinsertAMissingLink(): void
+	#[TestWith([false])]
+	#[TestWith([true])]
+	public function testRevertsThroughTableDeleteButDoesNotReinsertAMissingLink(bool $generatedPivot): void
 	{
-		[$owners, $tags] = $this->graph();
+		[$owners, $tags] = $this->graph($generatedPivot);
 		$this->db->exec("INSERT INTO groups VALUES (1, 'Group')");
 		$this->db->exec("INSERT INTO owners VALUES (1, 'Owner', 1)");
 		$this->db->exec("INSERT INTO tags VALUES (1, 'Tag'), (2, 'Unlinked')");
 		$this->db->exec('INSERT INTO owner_tag VALUES (1, 1)');
+		$query = $this->db->database->query($owners);
+		$query->tags->select('label');
+		self::assertSame(
+			['label' => 'Owner', 'tags' => [['label' => 'Tag']]],
+			$query->select($query->label)->fetchOne(),
+		);
 		$owner = $this->session->identify($owners, ['id' => 1]);
 		$this->session->relation($owner, 'tags')
 			->detach($this->session->identify($tags, ['id' => 1]))
@@ -523,6 +535,185 @@ final class SqliteFlushHistoryTest extends TestCase
 		$this->reverter->revertLast();
 		self::assertSame(['owner_id' => 1, 'tag_id' => 1], $this->db->fetchRow('SELECT * FROM owner_tag'));
 		self::assertNull($this->db->fetchRow('SELECT * FROM owner_tag WHERE tag_id = 2'));
+	}
+
+	public function testTrackedComputedThroughRecordCoalescesAttachAndBindsDetach(): void
+	{
+		[$owners] = $this->graph(true);
+		$this->db->exec("INSERT INTO groups VALUES (1, 'Group')");
+		$this->db->exec("INSERT INTO owners VALUES (1, 'Owner', 1)");
+		$this->db->exec("INSERT INTO tags VALUES (1, 'Tag')");
+		$pivot = $owners->getRegistry()->getCollection('owner_tag');
+		self::assertInstanceOf(CollectionInterface::class, $pivot);
+		$link = RecordState::new($pivot, ['owner_id' => 1, 'tag_id' => 1]);
+		$this->session->getRecords()->add($link);
+		$owner = $this->session->identify($owners, 1);
+		$editor = $this->session->relation($owner, 'tags')->attach(1);
+
+		$this->session->flush();
+
+		$key = $pivot->getKey(['owner_id' => 1, 'tag_id' => 1]);
+		self::assertTrue($link->isClean());
+		self::assertSame($link, $this->session->getRecords()->get($key));
+		self::assertSame(['owner_id' => 1, 'tag_id' => 1], $this->db->fetchRow('SELECT * FROM owner_tag'));
+		self::assertCount(1, $this->history->latest()->changes);
+		self::assertSame(FlushChangeSource::Record, $this->history->latest()->changes[0]->source);
+		self::assertSame([], $editor->diff()->getAdded());
+
+		$editor->detach(1);
+		$this->session->flush();
+
+		self::assertNull($this->session->getRecords()->get($key));
+		self::assertNull($this->db->fetchRow('SELECT * FROM owner_tag'));
+		self::assertCount(1, $this->history->latest()->changes);
+		self::assertSame(FlushChangeOperation::Delete, $this->history->latest()->changes[0]->operation);
+		self::assertSame(FlushChangeSource::Record, $this->history->latest()->changes[0]->source);
+		self::assertSame(['owner_id' => 1, 'tag_id' => 1], $this->history->latest()->changes[0]->identity);
+	}
+
+	public function testUnlinkUsesThePersistedKeyAndAttachWaitsForTheUpdate(): void
+	{
+		$this->db->exec('CREATE TABLE people (id INTEGER PRIMARY KEY, code TEXT UNIQUE NOT NULL)');
+		$this->db->exec('CREATE TABLE labels (id INTEGER PRIMARY KEY)');
+		$this->db->exec('CREATE TABLE people_labels (person_code TEXT REFERENCES people(code) ON UPDATE CASCADE, label_id INTEGER REFERENCES labels(id), PRIMARY KEY (person_code, label_id))');
+		$this->db->exec('CREATE TABLE people_favorites (person_code TEXT REFERENCES people(code), label_id INTEGER REFERENCES labels(id), PRIMARY KEY (person_code, label_id))');
+		$this->db->exec("INSERT INTO people VALUES (1, 'old')");
+		$this->db->exec('INSERT INTO labels VALUES (2), (3)');
+		$this->db->exec("INSERT INTO people_labels VALUES ('old', 2)");
+
+		$registry = new Registry();
+		$people = $registry->collection('people')->primaryKey('id')->field('id', 'int')->end()->field('code', 'string')->end();
+		$registry->collection('labels')->primaryKey('id')->field('id', 'int')->end();
+		$registry->collection('people_favorites')->field('person_code', 'string')->end()->field('label_id', 'int')->end();
+		$people->relation('labels', M2MRelation::class)->collection('labels')->innerKey('code')->outerKey('id')
+			->through('people_labels')->innerKey('person_code')->outerKey('label_id');
+		$people->relation('favorites', M2MRelation::class)->collection('labels')->innerKey('code')->outerKey('id')
+			->through('people_favorites')->innerKey('person_code')->outerKey('label_id');
+
+		$query = $this->db->database->query($people);
+		$person = $query->select($query->id, $query->code)->to(stdClass::class)->writable($this->session)->fetchOne();
+		self::assertInstanceOf(stdClass::class, $person);
+		$person->code = 'new';
+		$this->session->relation($person, 'labels')->detach(2);
+		$this->session->relation($person, 'favorites')->attach(3);
+		$this->session->flush();
+
+		self::assertNull($this->db->fetchRow('SELECT * FROM people_labels'));
+		self::assertSame(['person_code' => 'new', 'label_id' => 3], $this->db->fetchRow('SELECT * FROM people_favorites'));
+	}
+
+	#[TestWith([true])]
+	#[TestWith([false])]
+	public function testSharedThroughFieldRejectsAnAttachThatWouldLinkAnotherTenant(bool $computed): void
+	{
+		$this->db->exec('CREATE TABLE people (tenant_id INTEGER, id INTEGER, PRIMARY KEY (tenant_id, id))');
+		$this->db->exec('CREATE TABLE labels (tenant_id INTEGER, id INTEGER, PRIMARY KEY (tenant_id, id))');
+		$this->db->exec('CREATE TABLE people_labels (
+			tenant_id INTEGER, person_id INTEGER, label_id INTEGER,
+			PRIMARY KEY (tenant_id, person_id, label_id),
+			FOREIGN KEY (tenant_id, person_id) REFERENCES people(tenant_id, id),
+			FOREIGN KEY (tenant_id, label_id) REFERENCES labels(tenant_id, id)
+		)');
+		$this->db->exec('INSERT INTO people VALUES (10, 7), (20, 7)');
+		$this->db->exec('INSERT INTO labels VALUES (10, 3), (20, 3)');
+
+		$registry = new Registry();
+		$people = $registry->collection('people')->primaryKey('tenant_id', 'id')->field('tenant_id', 'int')->end()->field('id', 'int')->end();
+		$registry->collection('labels')->primaryKey('tenant_id', 'id')->field('tenant_id', 'int')->end()->field('id', 'int')->end();
+		if (! $computed) {
+			$registry->collection('people_labels')
+				->field('tenant_id', 'int')->end()->field('person_id', 'int')->end()->field('label_id', 'int')->end();
+		}
+		$people->relation('labels', M2MRelation::class)->collection('labels')
+			->innerKey(['tenant_id', 'id'])->outerKey(['tenant_id', 'id'])
+			->through('people_labels')->innerKey(['tenant_id', 'person_id'])->outerKey(['tenant_id', 'label_id']);
+
+		$person = $this->session->identify($people, ['tenant_id' => 10, 'id' => 7]);
+		$wrongTenant = ['tenant_id' => 20, 'id' => 3];
+		$editor = $this->session->relation($person, 'labels')->attach($wrongTenant);
+
+		try {
+			$this->session->flush();
+			self::fail('Expected the shared tenant references to disagree.');
+		} catch (RelationPersistenceException $exception) {
+			self::assertStringContainsString('tenant_id', $exception->getMessage());
+		}
+		self::assertNull($this->db->fetchRow('SELECT * FROM people_labels'));
+
+		$matchingTenant = ['tenant_id' => 10, 'id' => 3];
+		$editor->detach($wrongTenant)->attach($matchingTenant);
+		$this->session->flush();
+		self::assertSame(['tenant_id' => 10, 'person_id' => 7, 'label_id' => 3], $this->db->fetchRow('SELECT * FROM people_labels'));
+
+		$editor->detach($matchingTenant);
+		$this->session->flush();
+		self::assertNull($this->db->fetchRow('SELECT * FROM people_labels'));
+	}
+
+	public function testSharedThroughFieldWaitsForAGeneratedEndpointValue(): void
+	{
+		$this->db->exec('CREATE TABLE people (id INTEGER PRIMARY KEY, tenant_id INTEGER NOT NULL DEFAULT 10, UNIQUE (tenant_id, id))');
+		$this->db->exec('CREATE TABLE labels (tenant_id INTEGER, id INTEGER, PRIMARY KEY (tenant_id, id))');
+		$this->db->exec('CREATE TABLE people_labels (
+			tenant_id INTEGER, person_id INTEGER, label_id INTEGER,
+			PRIMARY KEY (tenant_id, person_id, label_id),
+			FOREIGN KEY (tenant_id, person_id) REFERENCES people(tenant_id, id),
+			FOREIGN KEY (tenant_id, label_id) REFERENCES labels(tenant_id, id)
+		)');
+		$this->db->exec('INSERT INTO labels VALUES (10, 3)');
+
+		$registry = new Registry();
+		$people = $registry->collection('people')->primaryKey('id')->field('id', 'int')->end()
+			->field('tenant_id', 'int')->generator(DatabaseGenerator::class)->end();
+		$registry->collection('labels')->primaryKey('tenant_id', 'id')->field('tenant_id', 'int')->end()->field('id', 'int')->end();
+		$people->relation('labels', M2MRelation::class)->collection('labels')
+			->innerKey(['tenant_id', 'id'])->outerKey(['tenant_id', 'id'])
+			->through('people_labels')->innerKey(['tenant_id', 'person_id'])->outerKey(['tenant_id', 'label_id']);
+
+		$person = RecordState::new($people, ['id' => 7]);
+		$this->session->getRecords()->add($person);
+		$this->session->relation($person, 'labels')->attach(['tenant_id' => 10, 'id' => 3]);
+		$this->session->flush();
+
+		self::assertSame(['tenant_id' => 10, 'person_id' => 7, 'label_id' => 3], $this->db->fetchRow('SELECT * FROM people_labels'));
+	}
+
+	public function testSharedThroughFieldWaitsForReferencesOnExistingEndpoints(): void
+	{
+		$this->db->exec('CREATE TABLE tenants (id INTEGER PRIMARY KEY)');
+		$this->db->exec('CREATE TABLE people (id INTEGER PRIMARY KEY, tenant_id INTEGER REFERENCES tenants(id), UNIQUE (tenant_id, id))');
+		$this->db->exec('CREATE TABLE labels (id INTEGER, shard INTEGER, tenant_id INTEGER REFERENCES tenants(id), PRIMARY KEY (id, shard), UNIQUE (tenant_id, id))');
+		$this->db->exec('CREATE TABLE people_labels (
+			tenant_id INTEGER, person_id INTEGER, label_id INTEGER,
+			PRIMARY KEY (tenant_id, person_id, label_id),
+			FOREIGN KEY (tenant_id, person_id) REFERENCES people(tenant_id, id),
+			FOREIGN KEY (tenant_id, label_id) REFERENCES labels(tenant_id, id)
+		)');
+		$this->db->exec('INSERT INTO tenants VALUES (10)');
+		$this->db->exec('INSERT INTO people VALUES (7, 10)');
+		$this->db->exec('INSERT INTO labels VALUES (3, 1, 10)');
+
+		$registry = new Registry();
+		$tenants = $registry->collection('tenants')->primaryKey('id')->field('id', 'int')->autoIncrement(true)->end();
+		$people = $registry->collection('people')->primaryKey('id')->field('id', 'int')->end();
+		$labels = $registry->collection('labels')->primaryKey('id', 'shard')->field('id', 'int')->end()->field('shard', 'int')->end();
+		foreach ([$people, $labels] as $endpoint) {
+			$endpoint->belongsTo('tenant', 'tenants')->innerKey('tenant_id')->outerKey('id')->end();
+		}
+		$people->relation('labels', M2MRelation::class)->collection('labels')
+			->innerKey(['tenant_id', 'id'])->outerKey(['tenant_id', 'id'])
+			->through('people_labels')->innerKey(['tenant_id', 'person_id'])->outerKey(['tenant_id', 'label_id']);
+
+		$person = $this->session->identify($people, 7);
+		$label = $this->session->identify($labels, ['id' => 3, 'shard' => 1]);
+		$tenant = RecordState::new($tenants);
+		$this->session->getRecords()->add($tenant);
+		$this->session->relation($person, 'tenant')->set($tenant);
+		$this->session->relation($label, 'tenant')->set($tenant);
+		$this->session->relation($person, 'labels')->attach($label);
+		$this->session->flush();
+
+		self::assertSame(['tenant_id' => 11, 'person_id' => 7, 'label_id' => 3], $this->db->fetchRow('SELECT * FROM people_labels'));
 	}
 
 	private function items(): CollectionInterface
@@ -552,7 +743,7 @@ final class SqliteFlushHistoryTest extends TestCase
 	}
 
 	/** @return array{CollectionInterface, CollectionInterface} */
-	private function graph(): array
+	private function graph(bool $generatedPivot = false): array
 	{
 		$this->db->exec('CREATE TABLE groups (id INTEGER PRIMARY KEY, label TEXT)');
 		$this->db->exec('CREATE TABLE owners (id INTEGER PRIMARY KEY, label TEXT, group_id INTEGER NOT NULL REFERENCES groups(id))');
@@ -568,7 +759,9 @@ final class SqliteFlushHistoryTest extends TestCase
 		$owners->field('group_id', 'int');
 		$registry->getCollection('children')->field('owner_id', 'int');
 		$registry->getCollection('profiles')->field('owner_id', 'int');
-		$registry->collection('owner_tag')->field('owner_id', 'int')->end()->field('tag_id', 'int')->end();
+		if (! $generatedPivot) {
+			$registry->collection('owner_tag')->field('owner_id', 'int')->end()->field('tag_id', 'int')->end();
+		}
 		$owners->belongsTo('group', 'groups')->innerKey('group_id')->outerKey('id');
 		$owners->hasMany('children', 'children')->innerKey('id')->outerKey('owner_id');
 		$owners->hasOne('profile', 'profiles')->innerKey('id')->outerKey('owner_id');

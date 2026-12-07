@@ -63,24 +63,29 @@ class Dot implements ArrayAccess, Countable, IteratorAggregate, JsonSerializable
 	 */
 	public function all(): array
 	{
+		return $this->readItems();
+	}
+
+	/** @return array<array-key, mixed> */
+	protected function readItems(): array
+	{
 		return $this->items;
 	}
 
 	public function get(string|int|null $key = null, mixed $default = null): mixed
 	{
+		$items = $this->readItems();
 		if ($key === null) {
-			return $this->items;
+			return $items;
 		}
 
-		if (array_key_exists($key, $this->items)) {
-			return $this->items[$key];
+		if (array_key_exists($key, $items)) {
+			return $items[$key];
 		}
 
 		if (! is_string($key) || ! str_contains($key, $this->delimiter)) {
 			return $default;
 		}
-
-		$items = $this->items;
 
 		foreach (explode($this->delimiter, $key) as $segment) {
 			if (! is_array($items) || ! array_key_exists($segment, $items)) {
@@ -99,13 +104,14 @@ class Dot implements ArrayAccess, Countable, IteratorAggregate, JsonSerializable
 	public function has(array|int|string $keys): bool
 	{
 		$keys = (array) $keys;
+		$root = $this->readItems();
 
-		if ($this->items === [] || $keys === []) {
+		if ($root === [] || $keys === []) {
 			return false;
 		}
 
 		foreach ($keys as $key) {
-			$items = $this->items;
+			$items = $root;
 
 			if (array_key_exists($key, $items)) {
 				continue;
@@ -262,7 +268,7 @@ class Dot implements ArrayAccess, Countable, IteratorAggregate, JsonSerializable
 
 	public function count(): int
 	{
-		return count($this->items);
+		return count($this->readItems());
 	}
 
 	/**
@@ -270,7 +276,7 @@ class Dot implements ArrayAccess, Countable, IteratorAggregate, JsonSerializable
 	 */
 	public function getIterator(): Traversable
 	{
-		return new ArrayIterator($this->items);
+		return new ArrayIterator($this->readItems());
 	}
 
 	/**
@@ -278,6 +284,6 @@ class Dot implements ArrayAccess, Countable, IteratorAggregate, JsonSerializable
 	 */
 	public function jsonSerialize(): array
 	{
-		return $this->items;
+		return $this->readItems();
 	}
 }
