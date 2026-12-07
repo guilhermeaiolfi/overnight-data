@@ -131,7 +131,7 @@ final readonly class RecordSnapshot
 	{
 		if (! array_key_exists($field, $this->originalValues)) {
 			throw new StateException(sprintf(
-				"Record snapshot for collection '%s' does not contain original field '%s'.",
+				"Record snapshot for collection '%s' does not contain original field '%s'. Load the full record instead of referencing it only by identity.",
 				$this->collection->getName(),
 				$field,
 			));

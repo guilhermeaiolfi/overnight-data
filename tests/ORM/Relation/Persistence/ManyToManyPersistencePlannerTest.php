@@ -8,6 +8,7 @@ use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\HasManyRelation;
 use ON\Data\Definition\Relation\M2MRelation;
+use ON\Data\ORM\Exception\InvalidCommandException;
 use ON\Data\ORM\Exception\RelationPersistenceException;
 use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Persistence\ExpectedAffectedRows;
@@ -63,6 +64,59 @@ final class ManyToManyPersistencePlannerTest extends TestCase
 		self::assertSame(['user_id' => 10, 'tag_id' => 3], $effect->getTarget()->getFields());
 		self::assertSame(ExpectedAffectedRows::zeroOrOne()->describe(), $effect->getExpectedAffectedRows()->describe());
 		self::assertSame([$owner, $target], array_map(static fn ($t) => $t->getRecord(), $effect->getBefore()));
+		self::assertSame([], $effect->getAfter());
+	}
+
+	public function testDetachRejectsExistingEndpointMissingOriginalJoinField(): void
+	{
+		[$relation, $users, $roles] = $this->compositeKeyModel();
+		$owner = RecordSnapshot::clean($users->getKey([5, 10]), ['tenant_id' => 5, 'user_id' => 10]);
+		$targetState = RecordState::clean($roles->getKey([3, 1]), ['role_id' => 3, 'shard_id' => 1]);
+		$targetState->setValue('tenant_id', 6);
+		$missingFieldTarget = RecordSnapshot::fromState($targetState);
+
+		try {
+			$this->planRemove($relation, $owner, $missingFieldTarget);
+			self::fail('Expected missing original non-PK join field to fail.');
+		} catch (StateException $exception) {
+			self::assertStringContainsString("collection 'roles'", $exception->getMessage());
+			self::assertStringContainsString("does not contain original field 'tenant_id'", $exception->getMessage());
+			self::assertStringContainsString('Load the full record instead of referencing it only by identity.', $exception->getMessage());
+		}
+
+		$nullFieldTarget = RecordSnapshot::clean($roles->getKey([3, 1]), ['tenant_id' => null, 'role_id' => 3, 'shard_id' => 1]);
+
+		$this->expectException(InvalidCommandException::class);
+		$this->expectExceptionMessage("Unique row target field 'role_tenant_ref' for collection 'user_role' cannot be null.");
+
+		$this->planRemove($relation, $owner, $nullFieldTarget);
+	}
+
+	public function testDetachSkipsNewEndpoints(): void
+	{
+		[$relation, $users, $tags] = $this->singleKeyModel();
+		$newOwner = RecordSnapshot::new($users, ['name' => 'Owner']);
+		$cleanTarget = RecordSnapshot::clean($tags->getKey(3), ['id' => 3]);
+		$cleanOwner = RecordSnapshot::clean($users->getKey(10), ['id' => 10]);
+		$newTarget = RecordSnapshot::new($tags, ['name' => 'Tag']);
+
+		self::assertSame([], $this->planRemove($relation, $newOwner, $cleanTarget));
+		self::assertSame([], $this->planRemove($relation, $cleanOwner, $newTarget));
+	}
+
+	public function testDetachWithSharedThroughColumnRecordsOriginalValueAgreement(): void
+	{
+		[$relation, $users, $tags] = $this->sharedThroughColumnModel();
+		$owner = RecordSnapshot::clean($users->getKey(10), ['tenant_id' => 7, 'id' => 10]);
+		$target = RecordSnapshot::clean($tags->getKey([3, 1]), ['tenant_id' => 7, 'id' => 3, 'shard_id' => 1]);
+
+		$effect = $this->planRemove($relation, $owner, $target)[0];
+
+		self::assertSame($relation->getThrough()->getCollection(), $effect->getCollection());
+		self::assertSame([$owner, $target], array_map(static fn ($t) => $t->getRecord(), $effect->getBefore()));
+		self::assertSame([], $effect->getAfter());
+		self::assertSame(['tenant_id' => 7, 'user_id' => 10, 'tag_id' => 3], $effect->getTarget()->getFields());
+		self::assertSame([['field' => 'tenant_id', 'value' => 7]], $effect->getValueAgreements());
 	}
 
 	public function testAddedAndRemovedEffectsPreserveInsertThenDeleteOrder(): void
@@ -165,7 +219,7 @@ final class ManyToManyPersistencePlannerTest extends TestCase
 	{
 		[$relation, $users, $roles] = $this->compositeKeyModel();
 		$owner = RecordSnapshot::clean($users->getKey([5, 10]), ['tenant_id' => 5, 'user_id' => 10]);
-		$target = RecordSnapshot::clean($roles->getKey([6, 3]), ['tenant_id' => 6, 'role_id' => 3]);
+		$target = RecordSnapshot::clean($roles->getKey([3, 1]), ['tenant_id' => 6, 'role_id' => 3, 'shard_id' => 1]);
 
 		$effect = $this->planAdd($relation, $owner, $target)[0];
 		$values = $effect->getValues();
@@ -178,22 +232,9 @@ final class ManyToManyPersistencePlannerTest extends TestCase
 
 	public function testSharedThroughColumnRecordsValueAgreement(): void
 	{
-		$registry = new Registry();
-		$tags = $registry->collection('tags')->primaryKey('tenant_id', 'id')->field('tenant_id', 'int')->end()->field('id', 'int')->end();
-		$registry->collection('user_tag')->field('tenant_id', 'int')->end()->field('user_id', 'int')->end()->field('tag_id', 'int')->end();
-		$users = $registry->collection('users')->primaryKey('tenant_id', 'id')->field('tenant_id', 'int')->end()->field('id', 'int')->end();
-		$relation = $users->relation('tags', M2MRelation::class)
-			->collection('tags')
-			->innerKey(['tenant_id', 'id'])
-			->outerKey(['tenant_id', 'id'])
-			->through('user_tag')
-				->innerKey(['tenant_id', 'user_id'])
-				->outerKey(['tenant_id', 'tag_id'])
-				->end();
-		self::assertInstanceOf(M2MRelation::class, $relation);
-
-		$owner = RecordSnapshot::clean($users->getKey([7, 10]), ['tenant_id' => 7, 'id' => 10]);
-		$target = RecordSnapshot::clean($tags->getKey([7, 3]), ['tenant_id' => 7, 'id' => 3]);
+		[$relation, $users, $tags] = $this->sharedThroughColumnModel();
+		$owner = RecordSnapshot::clean($users->getKey(10), ['tenant_id' => 7, 'id' => 10]);
+		$target = RecordSnapshot::clean($tags->getKey([3, 1]), ['tenant_id' => 7, 'id' => 3, 'shard_id' => 1]);
 
 		$effect = $this->planAdd($relation, $owner, $target)[0];
 		self::assertCount(1, $effect->getValueAgreements());
@@ -357,9 +398,10 @@ final class ManyToManyPersistencePlannerTest extends TestCase
 	{
 		$registry = new Registry();
 		$registry->collection('roles')
-			->primaryKey('tenant_id', 'role_id')
+			->primaryKey('role_id', 'shard_id')
 			->field('tenant_id', 'int')->end()
 			->field('role_id', 'int')->end()
+			->field('shard_id', 'int')->end()
 			->end();
 		$registry->collection('user_role')
 			->field('tenant_ref', 'int')->end()
@@ -384,5 +426,27 @@ final class ManyToManyPersistencePlannerTest extends TestCase
 		self::assertInstanceOf(CollectionInterface::class, $roles);
 
 		return [$relation, $users, $roles];
+	}
+
+	/**
+	 * @return array{M2MRelation, CollectionInterface, CollectionInterface}
+	 */
+	private function sharedThroughColumnModel(): array
+	{
+		$registry = new Registry();
+		$tags = $registry->collection('tags')->primaryKey('id', 'shard_id')->field('tenant_id', 'int')->end()->field('id', 'int')->end()->field('shard_id', 'int')->end();
+		$registry->collection('user_tag')->field('tenant_id', 'int')->end()->field('user_id', 'int')->end()->field('tag_id', 'int')->end();
+		$users = $registry->collection('users')->primaryKey('id')->field('tenant_id', 'int')->end()->field('id', 'int')->end();
+		$relation = $users->relation('tags', M2MRelation::class)
+			->collection('tags')
+			->innerKey(['tenant_id', 'id'])
+			->outerKey(['tenant_id', 'id'])
+			->through('user_tag')
+				->innerKey(['tenant_id', 'user_id'])
+				->outerKey(['tenant_id', 'tag_id'])
+				->end();
+		self::assertInstanceOf(M2MRelation::class, $relation);
+
+		return [$relation, $users, $tags];
 	}
 }

@@ -78,26 +78,30 @@ final readonly class RowEffect
 	}
 
 	/**
-	 * @param array<string, mixed> $values
+	 * @param array<string, mixed>|null $values
 	 * @param list<RowTarget|RecordSnapshot> $after
 	 * @param list<RowTarget|RecordSnapshot> $before
 	 */
 	public static function insert(
 		RowTarget|RecordSnapshot $target,
-		array $values = [],
+		?array $values = null,
 		?ExpectedAffectedRows $expectedAffectedRows = null,
 		array $after = [],
 		array $before = [],
 	): self {
+		$normalizedTarget = self::normalizeTarget($target);
+		$resolvedValues = $values ?? ($normalizedTarget->isUnique() ? $normalizedTarget->getFields() : []);
+
 		return new self(
 			RowEffectOperation::Insert,
-			$target,
-			$values,
+			$normalizedTarget,
+			$resolvedValues,
 			[],
 			null,
 			$expectedAffectedRows,
 			$after,
 			$before,
+			$normalizedTarget->getValueAgreements(),
 		);
 	}
 
@@ -116,15 +120,18 @@ final readonly class RowEffect
 		array $after = [],
 		array $before = [],
 	): self {
+		$normalizedTarget = self::normalizeTarget($target);
+
 		return new self(
 			RowEffectOperation::Update,
-			$target,
+			$normalizedTarget,
 			$values,
 			$conditions,
 			$fieldSource,
 			$expectedAffectedRows,
 			$after,
 			$before,
+			$normalizedTarget->getValueAgreements(),
 		);
 	}
 
@@ -141,15 +148,18 @@ final readonly class RowEffect
 		array $after = [],
 		array $before = [],
 	): self {
+		$normalizedTarget = self::normalizeTarget($target);
+
 		return new self(
 			RowEffectOperation::Delete,
-			$target,
+			$normalizedTarget,
 			[],
 			$conditions,
 			$fieldSource,
 			$expectedAffectedRows,
 			$after,
 			$before,
+			$normalizedTarget->getValueAgreements(),
 		);
 	}
 

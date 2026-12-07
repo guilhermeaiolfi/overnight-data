@@ -104,6 +104,7 @@ final class RecordSnapshotTest extends TestCase
 
 		$this->expectException(StateException::class);
 		$this->expectExceptionMessage("does not contain original field 'missing'");
+		$this->expectExceptionMessage('Load the full record instead of referencing it only by identity.');
 
 		$snapshot->getOriginalValue('missing');
 	}

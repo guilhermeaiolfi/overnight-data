@@ -473,6 +473,7 @@ final class SqliteFlushPipelineTest extends TestCase
 		$note2AttachIndex = $this->findUpdateIndexForIdentity($spy->commands, 'notes', ['id' => 20]);
 
 		self::assertSame(['person_code' => 'old', 'tag_id' => 1], $spy->commands[$m2mDeleteIndex]->getIdentity());
+		self::assertSame(['person_code' => 'new', 'tag_id' => 2], $spy->commands[$ptInsertIndex]->getValues());
 		self::assertLessThan($personUpdateIndex, $m2mDeleteIndex);
 		self::assertLessThan($personUpdateIndex, $note1DetachIndex);
 		self::assertLessThan($ptInsertIndex, $personUpdateIndex);
@@ -483,6 +484,106 @@ final class SqliteFlushPipelineTest extends TestCase
 		self::assertSame(['person_code' => 'new', 'tag_id' => 2], $db->fetchRow('SELECT person_code, tag_id FROM person_tag WHERE tag_id = 2'));
 		self::assertSame(['id' => 10, 'person_code' => null, 'body' => 'First'], $db->fetchRow('SELECT * FROM notes WHERE id = 10'));
 		self::assertSame(['id' => 20, 'person_code' => 'new', 'body' => 'Second'], $db->fetchRow('SELECT * FROM notes WHERE id = 20'));
+	}
+
+	public function testM2mDetachRejectsIdentifiedEndpointMissingNonPkJoinKeyEvenWhenUpdatedInSameFlush(): void
+	{
+		$db = $this->createHarness();
+		$db->exec('CREATE TABLE users (id INTEGER PRIMARY KEY)');
+		$db->exec('CREATE TABLE codes (id INTEGER PRIMARY KEY)');
+		$db->exec('CREATE TABLE tags (id INTEGER PRIMARY KEY, code_id INTEGER NOT NULL UNIQUE REFERENCES codes(id))');
+		$db->exec('CREATE TABLE user_tag (user_id INTEGER NOT NULL REFERENCES users(id), tag_code INTEGER NOT NULL REFERENCES tags(code_id), PRIMARY KEY (user_id, tag_code))');
+		$db->exec('INSERT INTO users VALUES (1)');
+		$db->exec('INSERT INTO codes VALUES (10), (20)');
+		$db->exec('INSERT INTO tags VALUES (2, 10)');
+		$db->exec('INSERT INTO user_tag VALUES (1, 10)');
+
+		$registry = new Registry();
+		$users = $registry->collection('users')->primaryKey('id')->field('id', 'int')->end();
+		$codes = $registry->collection('codes')->primaryKey('id')->field('id', 'int')->end();
+		$tags = $registry->collection('tags')->primaryKey('id')->field('id', 'int')->end()->field('code_id', 'int')->end();
+		$registry->collection('user_tag')->field('user_id', 'int')->end()->field('tag_code', 'int')->end();
+		$tags->belongsTo('code', 'codes')->innerKey('code_id')->outerKey('id')->end();
+		$users->relation('tags', M2MRelation::class)
+			->collection('tags')->innerKey('id')->outerKey('code_id')
+			->through('user_tag')->innerKey('user_id')->outerKey('tag_code')->end();
+
+		$spy = new SqliteSpyExecutor($db->commandExecutor);
+		$session = new Session($spy);
+		$user = $session->identify($users, 1);
+		$tag = $session->identify($tags, 2);
+		$session->relation($user, 'tags')->detach($tag);
+		$session->relation($tag, 'code')->set($session->identify($codes, 20));
+
+		try {
+			$session->flush();
+			self::fail('Expected missing original non-PK join field to reject the detach.');
+		} catch (StateException $exception) {
+			self::assertStringContainsString("does not contain original field 'code_id'", $exception->getMessage());
+			self::assertStringContainsString('Load the full record instead of referencing it only by identity.', $exception->getMessage());
+			self::assertSame([], $spy->commands);
+			self::assertSame(['code_id' => 10], $db->fetchRow('SELECT code_id FROM tags WHERE id = 2'));
+			self::assertSame(['user_id' => 1, 'tag_code' => 10], $db->fetchRow('SELECT * FROM user_tag'));
+		}
+	}
+
+	public function testM2mDetachWithLoadedOriginalSharedJoinKeysDeletesBeforeEndpointUpdates(): void
+	{
+		$db = $this->createHarness();
+		$db->exec('CREATE TABLE users (id INTEGER PRIMARY KEY, tenant_id INTEGER NOT NULL, UNIQUE (tenant_id, id))');
+		$db->exec('CREATE TABLE tags (id INTEGER UNIQUE NOT NULL, shard_id INTEGER NOT NULL, tenant_id INTEGER NOT NULL, PRIMARY KEY (id, shard_id))');
+		$db->exec('CREATE TABLE user_tag (tenant_id INTEGER NOT NULL, user_id INTEGER NOT NULL, tag_id INTEGER NOT NULL REFERENCES tags(id), PRIMARY KEY (tenant_id, user_id, tag_id), FOREIGN KEY (tenant_id, user_id) REFERENCES users (tenant_id, id))');
+		$db->exec('INSERT INTO users VALUES (1, 10)');
+		$db->exec('INSERT INTO tags VALUES (2, 1, 10)');
+		$db->exec('INSERT INTO user_tag VALUES (10, 1, 2)');
+
+		$registry = new Registry();
+		$users = $registry->collection('users')->primaryKey('id')->field('id', 'int')->end()->field('tenant_id', 'int')->end();
+		$tags = $registry->collection('tags')->primaryKey('id', 'shard_id')->field('id', 'int')->end()->field('shard_id', 'int')->end()->field('tenant_id', 'int')->end();
+		$registry->collection('user_tag')->field('tenant_id', 'int')->end()->field('user_id', 'int')->end()->field('tag_id', 'int')->end();
+		$users->relation('tags', M2MRelation::class)
+			->collection('tags')->innerKey(['tenant_id', 'id'])->outerKey(['tenant_id', 'id'])
+			->through('user_tag')->innerKey(['tenant_id', 'user_id'])->outerKey(['tenant_id', 'tag_id'])->end();
+
+		$spy = new SqliteSpyExecutor($db->commandExecutor);
+		$session = new Session($spy);
+		$fields = ['id' => ['field' => 'id'], 'tenant_id' => ['field' => 'tenant_id']];
+		$user = $this->loadTrackedRecord($session, $users, ['id' => 1, 'tenant_id' => 10], $fields);
+		$tag = $this->loadTrackedRecord($session, $tags, ['id' => 2, 'shard_id' => 1, 'tenant_id' => 10], $fields + ['shard_id' => ['field' => 'shard_id']]);
+		$user->tenant_id = 20;
+		$tag->tenant_id = 20;
+		$session->relation($user, 'tags')->detach($tag);
+
+		$session->flush();
+
+		self::assertCount(3, $spy->commands);
+		self::assertInstanceOf(DeleteCommand::class, $spy->commands[0]);
+		self::assertSame(['tenant_id' => 10, 'user_id' => 1, 'tag_id' => 2], $spy->commands[0]->getIdentity());
+		self::assertInstanceOf(UpdateCommand::class, $spy->commands[1]);
+		self::assertInstanceOf(UpdateCommand::class, $spy->commands[2]);
+		self::assertNull($db->fetchRow('SELECT * FROM user_tag'));
+		self::assertSame(['id' => 1, 'tenant_id' => 20], $db->fetchRow('SELECT * FROM users WHERE id = 1'));
+		self::assertSame(['id' => 2, 'shard_id' => 1, 'tenant_id' => 20], $db->fetchRow('SELECT * FROM tags WHERE id = 2'));
+
+		// Conflicting original shared values across loaded endpoints fail before running SQL.
+		$badDb = $this->createHarness();
+		$badDb->exec('CREATE TABLE users (id INTEGER PRIMARY KEY, tenant_id INTEGER NOT NULL)');
+		$badDb->exec('CREATE TABLE tags (id INTEGER NOT NULL, shard_id INTEGER NOT NULL, tenant_id INTEGER NOT NULL, PRIMARY KEY (id, shard_id))');
+		$badDb->exec('CREATE TABLE user_tag (tenant_id INTEGER NOT NULL, user_id INTEGER NOT NULL, tag_id INTEGER NOT NULL, PRIMARY KEY (tenant_id, user_id, tag_id))');
+
+		$badSpy = new SqliteSpyExecutor($badDb->commandExecutor);
+		$badSession = new Session($badSpy);
+		$badUser = $this->loadTrackedRecord($badSession, $users, ['id' => 1, 'tenant_id' => 10], $fields);
+		$badTag = $this->loadTrackedRecord($badSession, $tags, ['id' => 2, 'shard_id' => 1, 'tenant_id' => 20], $fields + ['shard_id' => ['field' => 'shard_id']]);
+		$badSession->relation($badUser, 'tags')->detach($badTag);
+
+		try {
+			$badSession->flush();
+			self::fail('Expected mismatched original shared tenant values to fail.');
+		} catch (RelationPersistenceException $exception) {
+			self::assertStringContainsString("Conflicting values for shared field 'user_tag.tenant_id'", $exception->getMessage());
+			self::assertSame([], $badSpy->commands);
+		}
 	}
 
 	public function testScenario5SharedColumnEqualityConcreteAndDeferredWithSqlite(): void
