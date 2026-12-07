@@ -82,7 +82,7 @@ final class ManyToManyPersistencePlanner implements RelationPersistencePlannerIn
 		$effects = [];
 
 		foreach ($collection->getAdded() as $target) {
-			[$values, $agreements] = $this->buildThroughInsertFields($relation, $owner, $target);
+			[$values, $agreements] = $this->buildThroughFields($relation, $owner, $target, preferOriginal: false);
 			$effect = RowEffect::insert(RowTarget::unique($throughCollection, $values), $values)
 				->after($owner, $target);
 			foreach ($agreements as [$field, $value]) {
@@ -93,7 +93,7 @@ final class ManyToManyPersistencePlanner implements RelationPersistencePlannerIn
 		}
 
 		foreach ($collection->getRemoved() as $target) {
-			[$tuple, $agreements] = $this->buildThroughDeleteTuple($relation, $owner, $target);
+			[$tuple, $agreements] = $this->buildThroughFields($relation, $owner, $target, preferOriginal: true);
 			$effect = RowEffect::delete(
 				RowTarget::unique($throughCollection, $tuple),
 				expectedAffectedRows: ExpectedAffectedRows::zeroOrOne(),
@@ -116,43 +116,16 @@ final class ManyToManyPersistencePlanner implements RelationPersistencePlannerIn
 	/**
 	 * @return array{0: array<string, mixed>, 1: list<array{0: string, 1: mixed}>}
 	 */
-	private function buildThroughInsertFields(
+	private function buildThroughFields(
 		M2MRelation $relation,
 		RecordSnapshot $owner,
 		RecordSnapshot $target,
+		bool $preferOriginal,
 	): array {
 		$values = [];
 		$agreements = [];
-		$assign = static function (string $throughField, mixed $value) use (&$values, &$agreements): void {
-			if (array_key_exists($throughField, $values)) {
-				$agreements[] = [$throughField, $value];
-			} else {
-				$values[$throughField] = $value;
-			}
-		};
-
-		foreach ($relation->getKeyPairing()->getPairs() as ['left' => $ownerField, 'right' => $throughField]) {
-			$assign($throughField, $owner->getValueRef($ownerField));
-		}
-		foreach ($relation->getThrough()->getKeyPairing()->getPairs() as ['left' => $throughField, 'right' => $targetField]) {
-			$assign($throughField, $target->getValueRef($targetField));
-		}
-
-		return [$values, $agreements];
-	}
-
-	/**
-	 * @return array{0: array<string, mixed>, 1: list<array{0: string, 1: mixed}>}
-	 */
-	private function buildThroughDeleteTuple(
-		M2MRelation $relation,
-		RecordSnapshot $owner,
-		RecordSnapshot $target,
-	): array {
-		$values = [];
-		$agreements = [];
-		$resolve = static function (RecordSnapshot $record, string $field): mixed {
-			if (! $record->isNew() && $record->hasOriginalValue($field) && $record->getOriginalValue($field) !== null) {
+		$resolve = static function (RecordSnapshot $record, string $field) use ($preferOriginal): mixed {
+			if ($preferOriginal && ! $record->isNew() && $record->hasOriginalValue($field) && $record->getOriginalValue($field) !== null) {
 				return $record->getOriginalValue($field);
 			}
 

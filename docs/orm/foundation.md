@@ -406,7 +406,7 @@ Several field updates can target one record. Persistence planning reads that rec
 
 `QueryResultHydrator` binds query results to sources and tracks loaded relations. `Session::identify()` attaches existing references by key. `Session::adopt()` registers an already-built state and its records.
 
-Normal callers use `Session::flush()`. Low-level callers can compile `ChangeSet` instances with `FlushCompiler` or drive `FlushExecutor::flush()` inside a root transaction. See [`persistence.md`](./persistence.md) for those boundaries.
+Normal callers use `Session::flush()`. Low-level callers can compile `ChangeSet` instances with `FlushCompiler` or drive `FlushExecutor::flush()`, which opens and owns the root transaction. See [`persistence.md`](./persistence.md) for those boundaries.
 
 ## Current limits
 

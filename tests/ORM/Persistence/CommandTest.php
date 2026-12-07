@@ -65,6 +65,15 @@ final class CommandTest extends TestCase
 		new UpdateCommand($this->users(), ['tenant_id' => 5, 'id' => 10], ['id' => 11, 'name' => 'Ada']);
 	}
 
+	public function testUpdateCommandAllowsUpdatingNonPrimaryKeyLookupIdentityFields(): void
+	{
+		$users = $this->users();
+		$command = new UpdateCommand($users, ['email' => 'old@example.test'], ['email' => 'new@example.test']);
+
+		self::assertSame(['email' => 'old@example.test'], $command->getIdentity());
+		self::assertSame(['email' => 'new@example.test'], $command->getChanges());
+	}
+
 	public function testDeleteCommandStoresCollectionAndIdentity(): void
 	{
 		$users = $this->users();

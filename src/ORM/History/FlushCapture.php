@@ -36,8 +36,13 @@ final class FlushCapture
 		} elseif ($command instanceof UpdateCommand) {
 			$operation = FlushChangeOperation::Update;
 			$identity = $command->getIdentity();
-			$after = array_replace($command->getChanges(), $result->getGeneratedValues());
-			$before = array_intersect_key($original, $after);
+			if ($result->getAffectedRows() === 0) {
+				$after = [];
+				$before = [];
+			} else {
+				$after = array_replace($command->getChanges(), $result->getGeneratedValues());
+				$before = array_intersect_key($original, $after);
+			}
 		} elseif ($command instanceof DeleteCommand) {
 			$operation = FlushChangeOperation::Delete;
 			$identity = $command->getIdentity();

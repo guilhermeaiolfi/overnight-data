@@ -14,9 +14,11 @@ use ON\Data\Definition\Field\Generator\When;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\Definition\Relation\RelationInterface;
+use ON\Data\ORM\Exception\InvalidCommandException;
 use ON\Data\ORM\Exception\PersistenceException;
 use ON\Data\ORM\Exception\RelationPersistenceException;
 use ON\Data\ORM\Exception\StateException;
+use ON\Data\ORM\Exception\SyncException;
 use ON\Data\ORM\Exception\UnexpectedAffectedRowsException;
 use ON\Data\ORM\History\FlushHistory;
 use ON\Data\ORM\History\FlushReverter;
@@ -24,6 +26,7 @@ use ON\Data\ORM\History\HistoryException;
 use ON\Data\ORM\Persistence\CommandInterface;
 use ON\Data\ORM\Persistence\CommandResult;
 use ON\Data\ORM\Persistence\DeleteCommand;
+use ON\Data\ORM\Persistence\ExpectedAffectedRows;
 use ON\Data\ORM\Persistence\InsertCommand;
 use ON\Data\ORM\Persistence\RowEffect;
 use ON\Data\ORM\Persistence\RowTarget;
@@ -38,6 +41,7 @@ use ON\Data\ORM\Relation\ToManyRelationState;
 use ON\Data\ORM\Relation\ToOneRelationChange;
 use ON\Data\ORM\Relation\ToOneRelationState;
 use ON\Data\ORM\Session;
+use ON\Data\Query\CollectionFieldSource;
 use ON\Data\Schema\RepresentationFieldSchema;
 use ON\Data\Schema\RepresentationSchema;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
@@ -46,6 +50,7 @@ use stdClass;
 use Tests\ON\Data\Fixture\CustomRelation;
 use Tests\ON\Data\ORM\Support\OrmFixture;
 use Tests\ON\Data\Smoke\Support\SqliteMemoryHarness;
+use Tests\ON\Data\Support\Relation\RecordingRelationPersistencePlanner;
 use Throwable;
 
 #[RequiresPhpExtension('pdo_sqlite')]
@@ -841,6 +846,418 @@ final class SqliteFlushPipelineTest extends TestCase
 		);
 	}
 
+	public function testRegressionHigh1GeneratedKeyReuseCollisionFailsBeforeCommitAndSameFlushDeleteInsertSucceeds(): void
+	{
+		$db = $this->createHarness();
+		// Without AUTOINCREMENT, SQLite reuses id = 1 after deleting the only row.
+		$db->exec('CREATE TABLE items (id INTEGER PRIMARY KEY, title TEXT NOT NULL)');
+		$db->exec("INSERT INTO items (id, title) VALUES (1, 'Original')");
+
+		$items = (new Registry())->collection('items')
+			->primaryKey('id')
+			->field('id', 'int')->autoIncrement(true)->end()
+			->field('title', 'string')->end();
+
+		$history = new FlushHistory();
+		$session = new Session($db->commandExecutor, history: $history);
+		$staleRow = $db->fetchRow('SELECT * FROM items WHERE id = 1');
+		self::assertNotNull($staleRow);
+		$staleState = RecordState::clean($items->getKey(1), $staleRow);
+		$session->getRecords()->add($staleState);
+
+		// External delete frees id=1 in SQLite while $staleState remains tracked in $session.
+		$db->exec('DELETE FROM items WHERE id = 1');
+
+		$newItem = (object) ['title' => 'Reused Id'];
+		$session->create($newItem, $this->schemaForRecordFields($items, ['title' => ['field' => 'title']]));
+
+		try {
+			$session->flush();
+			self::fail('Expected key collision to fail before commit.');
+		} catch (StateException $exception) {
+			self::assertStringContainsString('already contains a different state for key', $exception->getMessage());
+		}
+
+		// SQLite rolled back the insert, identity map was untouched, and FlushHistory recorded nothing.
+		self::assertNull($db->fetchRow('SELECT * FROM items'));
+		self::assertSame([], $history->all());
+		self::assertSame($staleState, $session->getRecords()->getByKey($items->getKey(1)));
+
+		// Deleting the stale record in the same flush clears the slot before indexing the new reused-id insert.
+		$sameFlushDb = $this->createHarness();
+		$sameFlushDb->exec('CREATE TABLE items (id INTEGER PRIMARY KEY, title TEXT NOT NULL)');
+		$sameFlushDb->exec("INSERT INTO items (id, title) VALUES (1, 'Original')");
+		$sameFlushHistory = new FlushHistory();
+		$sameFlushSession = new Session($sameFlushDb->commandExecutor, history: $sameFlushHistory);
+		$existingRow = $sameFlushDb->fetchRow('SELECT * FROM items WHERE id = 1');
+		self::assertNotNull($existingRow);
+		$existingState = RecordState::clean($items->getKey(1), $existingRow);
+		$sameFlushSession->getRecords()->add($existingState);
+		$sameFlushSession->remove($existingState);
+		$replacement = (object) ['title' => 'Reused Id'];
+		$sameFlushSession->create($replacement, $this->schemaForRecordFields($items, ['title' => ['field' => 'title']]));
+		$sameFlushSession->flush('Delete then insert reusing id');
+
+		self::assertSame(['id' => 1, 'title' => 'Reused Id'], $sameFlushDb->fetchRow('SELECT * FROM items WHERE id = 1'));
+		self::assertCount(1, $sameFlushHistory->all());
+		self::assertNotSame($existingState, $sameFlushSession->getRecords()->getByKey($items->getKey(1)));
+	}
+
+	public function testRegressionHigh2ZeroRowGuardedUpdateDoesNotPublishOrSatisfyDependentValueRef(): void
+	{
+		RecordingRelationPersistencePlanner::reset();
+		$db = $this->createHarness();
+		$db->exec('CREATE TABLE items (id INTEGER PRIMARY KEY, version INTEGER NOT NULL, title TEXT NOT NULL)');
+		$db->exec('CREATE TABLE logs (id INTEGER PRIMARY KEY AUTOINCREMENT, note TEXT NOT NULL)');
+		$db->exec("INSERT INTO items (id, version, title) VALUES (1, 2, 'ConcurrentTitle')");
+
+		$registry = new Registry();
+		$items = $registry->collection('items')
+			->primaryKey('id')
+			->field('id', 'int')->end()
+			->field('version', 'int')->end()
+			->field('title', 'string')->end();
+		$logs = $registry->collection('logs')
+			->primaryKey('id')
+			->field('id', 'int')->autoIncrement(true)->end()
+			->field('note', 'string')->end();
+		$items->hasMany('logs', 'logs')->persistencePlanner(RecordingRelationPersistencePlanner::class);
+
+		$history = new FlushHistory();
+		$session = new Session($db->commandExecutor, history: $history);
+		$itemObj = $this->loadTrackedRecord($session, $items, ['id' => 1, 'version' => 1, 'title' => 'Stale'], [
+			'id' => ['field' => 'id'],
+			'version' => ['field' => 'version'],
+			'title' => ['field' => 'title'],
+		]);
+		$itemState = $session->getRecords()->getByKey($items->getKey(1));
+		self::assertInstanceOf(RecordState::class, $itemState);
+
+		$triggerState = RecordState::new($logs, ['note' => 'trigger']);
+		$session->getRecords()->add($triggerState);
+		$relState = new ToManyRelationState($itemState, 'logs', $this->schemaForRecordFields($logs, ['note' => ['field' => 'note']]));
+		$relState->add($triggerState);
+		$session->getRelations()->add($relState);
+
+		RecordingRelationPersistencePlanner::$effectsCallback = static function (mixed $rel, RelationChange $change): iterable {
+			$owner = $change->getOwner();
+			$source = new CollectionFieldSource($owner->getCollection());
+
+			yield RowEffect::update(
+				$owner,
+				['title' => 'GhostUpdate'],
+				[$source->field('version')->eq(1)],
+				expectedAffectedRows: ExpectedAffectedRows::zeroOrOne(),
+				fieldSource: $source,
+			);
+		};
+
+		try {
+			$session->flush('Zero row update');
+		} finally {
+			RecordingRelationPersistencePlanner::reset();
+		}
+
+		// DB row stays untouched, history captured affectedRows=0 with empty before/after, and stale item was evicted without markRemoved().
+		self::assertSame(['id' => 1, 'version' => 2, 'title' => 'ConcurrentTitle'], $db->fetchRow('SELECT * FROM items WHERE id = 1'));
+		self::assertSame(0, $history->latest()->changes[1]->affectedRows ?? $history->latest()->changes[0]->affectedRows);
+		foreach ($history->latest()->changes as $change) {
+			if ($change->affectedRows === 0) {
+				self::assertSame([], $change->before);
+				self::assertSame([], $change->after);
+			}
+		}
+		self::assertFalse($itemState->isRemoved());
+		self::assertNull($session->getRecords()->getByStateHash($itemState->getStateHash()));
+		self::assertFalse($session->getRepresentations()->has($itemObj));
+
+		// Dependent ValueRef reading from a skipped zero-row update fails and rolls back.
+		$session2 = new Session($db->commandExecutor);
+		$itemState2 = RecordState::clean($items->getKey(1), ['id' => 1, 'version' => 1, 'title' => 'Stale']);
+		$session2->getRecords()->add($itemState2);
+		$depState = RecordState::new($items, ['id' => 2, 'version' => 1, 'title' => null]);
+		$session2->getRecords()->add($depState);
+		$rel2 = new ToManyRelationState($itemState2, 'logs', $this->schemaForRecordFields($logs, ['note' => ['field' => 'note']]));
+		$rel2->add($depState);
+		$session2->getRelations()->add($rel2);
+
+		RecordingRelationPersistencePlanner::$effectsCallback = static function (mixed $rel, RelationChange $change): iterable {
+			if (! $change instanceof ToManyRelationChange) {
+				return [];
+			}
+
+			$owner = $change->getOwner();
+			$depSnapshot = $change->getAdded()[0];
+			$source = new CollectionFieldSource($owner->getCollection());
+
+			yield RowEffect::update(
+				$owner,
+				['title' => 'Ghost'],
+				[$source->field('version')->eq(1)],
+				expectedAffectedRows: ExpectedAffectedRows::zeroOrOne(),
+				fieldSource: $source,
+			);
+
+			yield RowEffect::update($depSnapshot, ['title' => $owner->getValueRef('title')])->after($owner);
+		};
+
+		try {
+			$session2->flush();
+			self::fail('Expected unresolved ValueRef failure after 0-row update.');
+		} catch (InvalidCommandException) {
+			self::assertNull($db->fetchRow('SELECT * FROM items WHERE id = 2'));
+		} finally {
+			RecordingRelationPersistencePlanner::reset();
+		}
+	}
+
+	public function testRegressionHigh3ForwardAndInverseM2mAttachSharingGeneratedJoinFieldOnSqlite(): void
+	{
+		$db = $this->createHarness();
+		$db->exec('CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, tenant_id INTEGER NOT NULL, name TEXT NOT NULL)');
+		$db->exec('CREATE TABLE tags (id INTEGER PRIMARY KEY AUTOINCREMENT, tenant_id INTEGER NOT NULL, label TEXT NOT NULL)');
+		$db->exec('CREATE TABLE user_tag (tenant_id INTEGER NOT NULL, user_id INTEGER NOT NULL REFERENCES users(id), tag_id INTEGER NOT NULL REFERENCES tags(id), UNIQUE (tenant_id, user_id, tag_id))');
+
+		$registry = new Registry();
+		$tags = $registry->collection('tags')
+			->primaryKey('id')
+			->field('id', 'int')->autoIncrement(true)->end()
+			->field('tenant_id', 'int')->generator(TenantGenerator::class, 10, When::INSERT)->end()
+			->field('label', 'string')->end();
+		$registry->collection('user_tag')
+			->field('tenant_id', 'int')->end()
+			->field('user_id', 'int')->end()
+			->field('tag_id', 'int')->end();
+		$users = $registry->collection('users')
+			->primaryKey('id')
+			->field('id', 'int')->autoIncrement(true)->end()
+			->field('tenant_id', 'int')->generator(TenantGenerator::class, 10, When::INSERT)->end()
+			->field('name', 'string')->end();
+
+		$users->relation('tags', M2MRelation::class)
+			->collection('tags')
+			->innerKey('id')
+			->outerKey('id')
+			->through('user_tag')
+				->innerKey('user_id')
+				->outerKey('tag_id')
+				->end()
+			->persistencePlanner(SharedTenantM2mPlanner::class);
+		$tags->relation('users', M2MRelation::class)
+			->collection('users')
+			->innerKey('id')
+			->outerKey('id')
+			->through('user_tag')
+				->innerKey('tag_id')
+				->outerKey('user_id')
+				->end()
+			->persistencePlanner(SharedTenantM2mPlanner::class);
+
+		$spy = new SqliteSpyExecutor($db->commandExecutor);
+		$session = new Session($spy);
+		$user = (object) ['name' => 'Ada'];
+		$tag = (object) ['label' => 'PHP'];
+		$session->create($user, $this->schemaForRecordFields($users, ['name' => ['field' => 'name']]));
+		$session->create($tag, $this->schemaForRecordFields($tags, ['label' => ['field' => 'label']]));
+		$session->relation($user, 'tags')->attach($tag);
+		$session->relation($tag, 'users')->attach($user);
+
+		$session->flush();
+
+		// 3 SQL commands (users INSERT, tags INSERT, 1 coalesced user_tag INSERT — no duplicate!).
+		self::assertCount(3, $spy->commands);
+		self::assertSame(
+			['tenant_id' => 10, 'user_id' => 1, 'tag_id' => 1],
+			$db->fetchRow('SELECT * FROM user_tag'),
+		);
+
+		// Unequal generated tenant_id (10 vs 20) still fails inside transaction and rolls back.
+		$mRegistry = new Registry();
+		$mTags = $mRegistry->collection('tags')
+			->primaryKey('id')
+			->field('id', 'int')->autoIncrement(true)->end()
+			->field('tenant_id', 'int')->generator(TenantGenerator::class, 20, When::INSERT)->end()
+			->field('label', 'string')->end();
+		$mRegistry->collection('user_tag')
+			->field('tenant_id', 'int')->end()
+			->field('user_id', 'int')->end()
+			->field('tag_id', 'int')->end();
+		$mUsers = $mRegistry->collection('users')
+			->primaryKey('id')
+			->field('id', 'int')->autoIncrement(true)->end()
+			->field('tenant_id', 'int')->generator(TenantGenerator::class, 10, When::INSERT)->end()
+			->field('name', 'string')->end();
+		$mUsers->relation('tags', M2MRelation::class)
+			->collection('tags')->innerKey('id')->outerKey('id')
+			->through('user_tag')->innerKey('user_id')->outerKey('tag_id')->end()
+			->persistencePlanner(SharedTenantM2mPlanner::class);
+		$mTags->relation('users', M2MRelation::class)
+			->collection('users')->innerKey('id')->outerKey('id')
+			->through('user_tag')->innerKey('tag_id')->outerKey('user_id')->end()
+			->persistencePlanner(SharedTenantM2mPlanner::class);
+
+		$badSession = new Session($db->commandExecutor);
+		$badUser = (object) ['name' => 'BadTenantUser'];
+		$badTag = (object) ['label' => 'BadTenantTag'];
+		$badSession->create($badUser, $this->schemaForRecordFields($mUsers, ['name' => ['field' => 'name']]));
+		$badSession->create($badTag, $this->schemaForRecordFields($mTags, ['label' => ['field' => 'label']]));
+		$badSession->relation($badUser, 'tags')->attach($badTag);
+		$badSession->relation($badTag, 'users')->attach($badUser);
+
+		try {
+			$badSession->flush();
+			self::fail('Expected deferred tenant mismatch after coalesced insert.');
+		} catch (RelationPersistenceException) {
+			self::assertNull($db->fetchRow("SELECT * FROM users WHERE name = 'BadTenantUser'"));
+			self::assertNull($db->fetchRow("SELECT * FROM tags WHERE label = 'BadTenantTag'"));
+		}
+	}
+
+	public function testRegressionHigh5PurgesDeletedAndEvictedRecordsFromRepresentationsAndRelationBaselines(): void
+	{
+		[$db, $users, $tags, $through] = $this->createSurrogateM2mSchema();
+		$db->exec("INSERT INTO users (id, name) VALUES (1, 'Ada')");
+		$db->exec("INSERT INTO tags (id, label) VALUES (1, 'T1'), (2, 'T2')");
+		$db->exec('INSERT INTO user_tag (id, user_id, tag_id, role) VALUES (50, 1, 1, \'lead\')');
+
+		// 1) Zero-row guarded pivot detach evicts loaded writable pivot DTO from RepresentationStateStore.
+		$session = new Session($db->commandExecutor);
+		$pivotRow = $db->fetchRow('SELECT * FROM user_tag WHERE id = 50');
+		self::assertNotNull($pivotRow);
+		$pivotDto = $this->loadTrackedRecord($session, $through, $pivotRow, $this->pivotMapping());
+		$db->exec('UPDATE user_tag SET tag_id = 2 WHERE id = 50');
+		$session->relation($session->identify($users, ['id' => 1]), 'tags')
+			->detach($session->identify($tags, ['id' => 1]));
+		$session->flush();
+
+		self::assertFalse($session->getRepresentations()->has($pivotDto));
+		$pivotDto->role = 'mutated';
+
+		try {
+			$session->sync($pivotDto);
+			self::fail('Expected untracked DTO error after eviction.');
+		} catch (SyncException $exception) {
+			self::assertStringContainsString('untracked', $exception->getMessage());
+		}
+
+		// 2) Full ToMany + Known ToOne baselines survive direct child deletion across subsequent flushes.
+		$relDb = $this->createHarness();
+		$relDb->exec('CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL)');
+		$relDb->exec('CREATE TABLE posts (id INTEGER PRIMARY KEY, user_id INTEGER REFERENCES users(id), title TEXT NOT NULL)');
+		$relDb->exec('CREATE TABLE profiles (id INTEGER PRIMARY KEY, user_id INTEGER UNIQUE REFERENCES users(id), bio TEXT NOT NULL)');
+		$relDb->exec("INSERT INTO users (id, name) VALUES (1, 'Ada')");
+		$relDb->exec("INSERT INTO posts (id, user_id, title) VALUES (10, 1, 'P1'), (20, 1, 'P2'), (30, NULL, 'P3')");
+		$relDb->exec("INSERT INTO profiles (id, user_id, bio) VALUES (100, 1, 'Old'), (200, NULL, 'New')");
+
+		$reg = new Registry();
+		$posts = $reg->collection('posts')->primaryKey('id')->field('id', 'int')->end()->field('user_id', 'int')->nullable(true)->end()->field('title', 'string')->end();
+		$profiles = $reg->collection('profiles')->primaryKey('id')->field('id', 'int')->end()->field('user_id', 'int')->nullable(true)->end()->field('bio', 'string')->end();
+		$uColl = $reg->collection('users')->primaryKey('id')->field('id', 'int')->end()->field('name', 'string')->end();
+		$uColl->hasMany('posts', 'posts')->innerKey('id')->outerKey('user_id')->nullable(true);
+		$uColl->hasOne('profile', 'profiles')->innerKey('id')->outerKey('user_id')->nullable(true);
+
+		$relSession = new Session($relDb->commandExecutor);
+		$owner = $relSession->identify($uColl, ['id' => 1]);
+		$ownerState = $relSession->getRecords()->getByKey($uColl->getKey(1));
+		self::assertInstanceOf(RecordState::class, $ownerState);
+
+		$post10 = $relSession->identify($posts, ['id' => 10]);
+		$relSession->identify($posts, ['id' => 20]);
+		$post10State = $relSession->getRecords()->getByKey($posts->getKey(10));
+		$post20State = $relSession->getRecords()->getByKey($posts->getKey(20));
+		self::assertInstanceOf(RecordState::class, $post10State);
+		self::assertInstanceOf(RecordState::class, $post20State);
+
+		$prof100 = $relSession->identify($profiles, ['id' => 100]);
+		$prof100State = $relSession->getRecords()->getByKey($profiles->getKey(100));
+		self::assertInstanceOf(RecordState::class, $prof100State);
+
+		$relSession->getRelations()->add(ToManyRelationState::full($ownerState, 'posts', $this->schemaForRecordFields($posts, ['id' => ['field' => 'id']]), [$post10State, $post20State]));
+		$relSession->getRelations()->add(ToOneRelationState::known($ownerState, 'profile', $this->schemaForRecordFields($profiles, ['id' => ['field' => 'id']]), $prof100State));
+
+		// Directly remove post10 and prof100 and flush.
+		$relSession->remove($post10);
+		$relSession->remove($prof100);
+		$relSession->flush();
+
+		// Now attach post30 & set prof200: ChangeSet must not crash on deleted baseline references!
+		$relSession->relation($owner, 'posts')->attach($relSession->identify($posts, ['id' => 30]));
+		$relSession->relation($owner, 'profile')->set($relSession->identify($profiles, ['id' => 200]));
+		$relSession->flush();
+
+		self::assertSame(1, $relDb->fetchRow('SELECT user_id FROM posts WHERE id = 30')['user_id']);
+		self::assertSame(1, $relDb->fetchRow('SELECT user_id FROM profiles WHERE id = 200')['user_id']);
+	}
+
+	public function testRegressionMedium2UnboundUniqueTargetUpdateEditsLookupFieldOnSqlite(): void
+	{
+		RecordingRelationPersistencePlanner::reset();
+		$db = $this->createHarness();
+		$db->exec('CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT NOT NULL UNIQUE)');
+		$db->exec("INSERT INTO users (id, email) VALUES (1, 'old@example.test')");
+
+		$registry = new Registry();
+		$users = $registry->collection('users')
+			->primaryKey('id')
+			->field('id', 'int')->autoIncrement(true)->end()
+			->field('email', 'string')->end();
+		$users->hasMany('self_links', 'users')->persistencePlanner(RecordingRelationPersistencePlanner::class);
+
+		$session = new Session($db->commandExecutor);
+		$actor = RecordState::clean($users->getKey(1), ['id' => 1, 'email' => 'old@example.test']);
+		$session->getRecords()->add($actor);
+		$rel = new ToManyRelationState($actor, 'self_links', $this->schemaForRecordFields($users, ['id' => ['field' => 'id']]));
+		$rel->add($actor);
+		$session->getRelations()->add($rel);
+
+		RecordingRelationPersistencePlanner::$effectsCallback = static fn (): iterable => [
+			RowEffect::update(RowTarget::unique($users, ['email' => 'old@example.test']), ['email' => 'new@example.test']),
+		];
+
+		try {
+			$session->flush();
+		} finally {
+			RecordingRelationPersistencePlanner::reset();
+		}
+
+		self::assertSame(['id' => 1, 'email' => 'new@example.test'], $db->fetchRow('SELECT * FROM users WHERE id = 1'));
+	}
+
+	public function testRegressionMedium3SelfReferencingNodeCodeUpdateSetsParentToSelfInOneFlush(): void
+	{
+		$db = $this->createHarness();
+		$db->exec('CREATE TABLE nodes (id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE, parent_code TEXT REFERENCES nodes(code))');
+		$db->exec("INSERT INTO nodes (id, code, parent_code) VALUES (1, 'old', NULL)");
+
+		$registry = new Registry();
+		$nodes = $registry->collection('nodes')
+			->primaryKey('id')
+			->field('id', 'int')->end()
+			->field('code', 'string')->end()
+			->field('parent_code', 'string')->nullable(true)->end();
+		$nodes->belongsTo('parent', 'nodes')->innerKey('parent_code')->outerKey('code')->nullable(true);
+
+		$spy = new SqliteSpyExecutor($db->commandExecutor);
+		$session = new Session($spy);
+		$row = $db->fetchRow('SELECT * FROM nodes WHERE id = 1');
+		self::assertNotNull($row);
+		$node = $this->loadTrackedRecord($session, $nodes, $row, [
+			'id' => ['field' => 'id'],
+			'code' => ['field' => 'code'],
+			'parent_code' => ['field' => 'parent_code'],
+		]);
+
+		$session->update($node);
+		$node->code = 'new';
+		$session->relation($node, 'parent')->set($node);
+		$session->flush();
+
+		self::assertCount(1, $spy->commands);
+		self::assertInstanceOf(UpdateCommand::class, $spy->commands[0]);
+		self::assertSame(['code' => 'new', 'parent_code' => 'new'], $spy->commands[0]->getChanges());
+		self::assertSame(['id' => 1, 'code' => 'new', 'parent_code' => 'new'], $db->fetchRow('SELECT * FROM nodes WHERE id = 1'));
+	}
+
 	private function createHarness(): SqliteMemoryHarness
 	{
 		$db = SqliteMemoryHarness::create();
@@ -1056,11 +1473,13 @@ final class SharedTenantM2mPlanner implements RelationPersistencePlannerInterfac
 		$owner = $change->getOwner();
 
 		foreach ($change->getAdded() as $target) {
-			$values = [
-				'tenant_id' => $owner->getValueRef('tenant_id'),
-				'user_id' => $owner->getValueRef('id'),
-				'tag_id' => $target->getValueRef('id'),
-			];
+			$values = ['tenant_id' => $owner->getValueRef('tenant_id')];
+			foreach ($relation->getKeyPairing()->getPairs() as ['left' => $ownerField, 'right' => $throughField]) {
+				$values[$throughField] = $owner->getValueRef($ownerField);
+			}
+			foreach ($relation->getThrough()->getKeyPairing()->getPairs() as ['left' => $throughField, 'right' => $targetField]) {
+				$values[$throughField] = $target->getValueRef($targetField);
+			}
 
 			yield RowEffect::insert(RowTarget::unique($through, $values), $values)
 				->after($owner, $target)

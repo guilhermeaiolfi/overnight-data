@@ -98,8 +98,9 @@ final class FlushExecutor
 			$attempt = new FlushAttempt($plan, $capture, $this->fieldGenerators, $this->affectedRows);
 
 			if (! $plan->isEmpty()) {
-				$transactionalExecutor->transaction(static function () use ($attempt, $transactionalExecutor): void {
+				$transactionalExecutor->transaction(static function () use ($attempt, $transactionalExecutor, $context): void {
 					$attempt->execute($transactionalExecutor);
+					$attempt->validatePublication($context);
 				});
 			}
 		} catch (Throwable $exception) {

@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Tests\ON\Data\ORM\Persistence;
 
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Field\Generator\DatabaseGenerator;
+use ON\Data\Definition\Field\Generator\When;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\ORM\Exception\InvalidCommandException;
@@ -18,10 +20,12 @@ use ON\Data\ORM\Persistence\RowEffectOperation;
 use ON\Data\ORM\Persistence\RowTarget;
 use ON\Data\ORM\Record\RecordLifecycle;
 use ON\Data\ORM\Record\RecordSnapshot;
+use ON\Data\ORM\Record\ValueRef;
 use ON\Data\ORM\Relation\RelationChange;
 use ON\Data\ORM\Relation\ToManyRelationChange;
 use ON\Data\ORM\Relation\ToOneRelationChange;
 use ON\Data\Query\CollectionFieldSource;
+use function ON\Data\Query\x;
 use ON\Data\Schema\RelationLoadKnowledge;
 use PHPUnit\Framework\TestCase;
 use Tests\ON\Data\ORM\Support\OrmFixture;
@@ -688,6 +692,235 @@ final class FlushCompilerTest extends TestCase
 		self::assertCount(2, $plan->getWrites()[1]->conditions);
 		self::assertSame($sourceA, $plan->getWrites()[1]->conditions[0]['fieldSource']);
 		self::assertSame($sourceB, $plan->getWrites()[1]->conditions[1]['fieldSource']);
+	}
+
+	public function testCoalescesForwardAndInverseM2mAttachesSharingGeneratedJoinField(): void
+	{
+		$registry = new Registry();
+		$tags = $registry->collection('tags')
+			->primaryKey('id')
+			->field('id', 'int')->autoIncrement(true)->end()
+			->field('tenant_id', 'int')->generator(DatabaseGenerator::class, null, When::INSERT)->end();
+		$through = $registry->collection('user_tag')
+			->field('tenant_id', 'int')->end()
+			->field('user_id', 'int')->end()
+			->field('tag_id', 'int')->end();
+		$users = $registry->collection('users')
+			->primaryKey('id')
+			->field('id', 'int')->autoIncrement(true)->end()
+			->field('tenant_id', 'int')->generator(DatabaseGenerator::class, null, When::INSERT)->end();
+		$users->relation('tags', M2MRelation::class)
+			->collection('tags')
+			->innerKey('id')
+			->outerKey('id')
+			->through('user_tag')
+				->innerKey('user_id')
+				->outerKey('tag_id')
+				->end()
+			->persistencePlanner(RecordingRelationPersistencePlanner::class);
+		$tags->relation('users', M2MRelation::class)
+			->collection('users')
+			->innerKey('id')
+			->outerKey('id')
+			->through('user_tag')
+				->innerKey('tag_id')
+				->outerKey('user_id')
+				->end()
+			->persistencePlanner(RecordingRelationPersistencePlanner::class);
+
+		$newUser = RecordSnapshot::new($users, []);
+		$newTag = RecordSnapshot::new($tags, []);
+
+		RecordingRelationPersistencePlanner::$effectsCallback = static function (mixed $rel, RelationChange $change) use ($through): iterable {
+			if (! $change instanceof ToManyRelationChange) {
+				return [];
+			}
+
+			$owner = $change->getOwner();
+			$effects = [];
+			foreach ($change->getAdded() as $target) {
+				$userRef = $rel->getName() === 'tags' ? $owner : $target;
+				$tagRef = $rel->getName() === 'tags' ? $target : $owner;
+				$values = [
+					'tenant_id' => $owner->getValueRef('tenant_id'),
+					'user_id' => $userRef->getValueRef('id'),
+					'tag_id' => $tagRef->getValueRef('id'),
+				];
+				$effects[] = RowEffect::insert(RowTarget::unique($through, $values), $values)
+					->after($owner, $target)
+					->requireSameValue('tenant_id', $target->getValueRef('tenant_id'));
+			}
+
+			return $effects;
+		};
+
+		$plan = (new FlushCompiler())->compile(new ChangeSet(
+			[$newUser, $newTag],
+			[
+				new ToManyRelationChange($newUser, 'tags', [], [$newTag], [], RelationLoadKnowledge::Unknown),
+				new ToManyRelationChange($newTag, 'users', [], [$newUser], [], RelationLoadKnowledge::Unknown),
+			],
+			[$newUser, $newTag],
+		));
+
+		// User insert + Tag insert + 1 coalesced user_tag insert = 3 writes (not 4).
+		self::assertCount(3, $plan->getWrites());
+		$throughWrite = $plan->getWrites()[2];
+		self::assertSame(RowEffectOperation::Insert, $throughWrite->operation);
+		self::assertSame('user_tag', $throughWrite->collection->getName());
+		self::assertCount(2, $throughWrite->deferredValueAgreements);
+
+		// Mixed concrete (clean tag tenant_id=10) + generated (new user) also coalesces to 1 through insert.
+		$cleanTag = RecordSnapshot::clean($tags->getKey(5), ['id' => 5, 'tenant_id' => 10]);
+		$mixedPlan = (new FlushCompiler())->compile(new ChangeSet(
+			[$newUser],
+			[
+				new ToManyRelationChange($newUser, 'tags', [], [$cleanTag], [], RelationLoadKnowledge::Unknown),
+				new ToManyRelationChange($cleanTag, 'users', [], [$newUser], [], RelationLoadKnowledge::Unknown),
+			],
+			[$newUser, $cleanTag],
+		));
+
+		self::assertCount(2, $mixedPlan->getWrites());
+		$mixedTenant = $mixedPlan->getWrites()[1]->values['tenant_id'];
+		self::assertSame(10, $mixedTenant instanceof ValueRef ? $mixedTenant->resolve() : $mixedTenant);
+		self::assertCount(1, $mixedPlan->getWrites()[1]->deferredValueAgreements);
+		self::assertSame('tenant_id', $mixedPlan->getWrites()[1]->deferredValueAgreements[0]['field']);
+	}
+
+	public function testRejectsMergingIndependentlyGuardedOptionalDeletesWhileAllowingIdenticalTupleGuards(): void
+	{
+		[$users, $tags, $through] = $this->m2mSurrogateRegistry();
+		$user = RecordSnapshot::clean($users->getKey(1), ['id' => 1]);
+		$tag = RecordSnapshot::clean($tags->getKey(2), ['id' => 2]);
+		$pivot = RecordSnapshot::clean($through->getKey(50), ['id' => 50, 'user_id' => 1, 'tag_id' => 2, 'role' => 'member']);
+
+		// Forward + inverse M2M detach of a tracked pivot produces identical tuple guards and coalesces cleanly.
+		$coalesced = (new FlushCompiler())->compile(new ChangeSet(
+			[],
+			[
+				new ToManyRelationChange($user, 'tags', [], [], [$tag], RelationLoadKnowledge::Unknown),
+				new ToManyRelationChange($tag, 'users', [], [], [$user], RelationLoadKnowledge::Unknown),
+			],
+			[$user, $tag, $pivot],
+		));
+		self::assertCount(1, $coalesced->getWrites());
+		self::assertCount(2, $coalesced->getWrites()[0]->conditions);
+
+		// Two independently guarded zeroOrOne() deletes must NOT collapse into one AND-ed conditional delete.
+		$registry = new Registry();
+		$posts = $registry->collection('posts')
+			->primaryKey('id')
+			->field('id', 'int')->end()
+			->field('status', 'string')->end();
+		$owners = $registry->collection('users')->primaryKey('id')->field('id', 'int')->end();
+		$owners->hasMany('posts', 'posts')->persistencePlanner(RecordingRelationPersistencePlanner::class);
+
+		$owner = RecordSnapshot::clean($owners->getKey(1), ['id' => 1]);
+		$post = RecordSnapshot::clean($posts->getKey(5), ['id' => 5, 'status' => 'draft']);
+		$postFieldSource = new CollectionFieldSource($posts);
+
+		RecordingRelationPersistencePlanner::$effectsCallback = static fn (): iterable => [
+			RowEffect::delete($post, [x()->eq($postFieldSource->field('status'), 'draft')], ExpectedAffectedRows::zeroOrOne(), $postFieldSource),
+			RowEffect::delete($post, [x()->eq($postFieldSource->field('status'), 'archived')], ExpectedAffectedRows::zeroOrOne(), $postFieldSource),
+		];
+
+		$this->expectException(StateException::class);
+		$this->expectExceptionMessage('cannot merge independently guarded optional effects');
+
+		(new FlushCompiler())->compile(new ChangeSet(
+			[],
+			[new ToManyRelationChange($owner, 'posts', [], [], [], RelationLoadKnowledge::Unknown)],
+			[$owner, $post],
+		));
+	}
+
+	public function testUnboundUniqueUpdatePreservesNonPkAddressEditsAndRejectsPkEdit(): void
+	{
+		$registry = new Registry();
+		$users = $registry->collection('users')
+			->primaryKey('id')
+			->field('id', 'int')->end()
+			->field('email', 'string')->end();
+		$users->hasMany('posts', 'users')->persistencePlanner(RecordingRelationPersistencePlanner::class);
+		$actor = RecordSnapshot::clean($users->getKey(1), ['id' => 1, 'email' => 'admin@example.test']);
+
+		RecordingRelationPersistencePlanner::$effectsCallback = static fn (): iterable => [
+			RowEffect::update(RowTarget::unique($users, ['email' => 'old@example.test']), ['email' => 'new@example.test']),
+		];
+
+		$plan = (new FlushCompiler())->compile(new ChangeSet(
+			[],
+			[new ToManyRelationChange($actor, 'posts', [], [], [], RelationLoadKnowledge::Unknown)],
+			[$actor],
+		));
+
+		self::assertCount(1, $plan->getWrites());
+		self::assertSame(['email' => 'old@example.test'], $plan->getWrites()[0]->uniqueIdentity);
+		self::assertSame(['email' => 'new@example.test'], $plan->getWrites()[0]->values);
+
+		RecordingRelationPersistencePlanner::$effectsCallback = static fn (): iterable => [
+			RowEffect::update(RowTarget::unique($users, ['email' => 'old@example.test']), ['id' => 99]),
+		];
+
+		$this->expectException(StateException::class);
+		$this->expectExceptionMessage("Cannot edit primary key field 'users.id' on existing record");
+
+		(new FlushCompiler())->compile(new ChangeSet(
+			[],
+			[new ToManyRelationChange($actor, 'posts', [], [], [], RelationLoadKnowledge::Unknown)],
+			[$actor],
+		));
+	}
+
+	public function testSelfReferencingKeyUpdateWithStagedLiteralCompilesWhileGeneratedUpdateThrows(): void
+	{
+		$registry = new Registry();
+		$nodes = $registry->collection('nodes')
+			->primaryKey('id')
+			->field('id', 'int')->end()
+			->field('code', 'string')->end()
+			->field('parent_code', 'string')->nullable(true)->end();
+		$nodes->belongsTo('parent', 'nodes')->innerKey('parent_code')->outerKey('code')->nullable(true);
+
+		$node = new RecordSnapshot(
+			$nodes,
+			$nodes->getKey(1),
+			$nodes->getKey(1)->getHash(),
+			RecordLifecycle::DIRTY,
+			['id' => 1, 'code' => 'old', 'parent_code' => null],
+			['id' => 1, 'code' => 'new', 'parent_code' => null],
+		);
+
+		$plan = (new FlushCompiler())->compile(new ChangeSet(
+			[$node],
+			[new ToOneRelationChange($node, 'parent', null, $node, RelationLoadKnowledge::Unknown)],
+			[$node],
+		));
+
+		self::assertCount(1, $plan->getWrites());
+		self::assertSame('new', $plan->getWrites()[0]->values['code']);
+		self::assertSame('code', $plan->getWrites()[0]->values['parent_code']->getField());
+
+		// When code is generated on UPDATE, self-referencing remains a true unresolved dependency cycle.
+		$genRegistry = new Registry();
+		$genNodes = $genRegistry->collection('nodes')
+			->primaryKey('id')
+			->field('id', 'int')->end()
+			->field('code', 'string')->generator(DatabaseGenerator::class, null, When::UPDATE)->end()
+			->field('parent_code', 'string')->nullable(true)->end();
+		$genNodes->belongsTo('parent', 'nodes')->innerKey('parent_code')->outerKey('code')->nullable(true);
+
+		$genNode = RecordSnapshot::clean($genNodes->getKey(1), ['id' => 1, 'code' => 'old', 'parent_code' => null]);
+
+		$this->expectException(StateException::class);
+		$this->expectExceptionMessage('Circular unresolved key dependency');
+
+		(new FlushCompiler())->compile(new ChangeSet(
+			[],
+			[new ToOneRelationChange($genNode, 'parent', null, $genNode, RelationLoadKnowledge::Unknown)],
+			[$genNode],
+		));
 	}
 
 	/**

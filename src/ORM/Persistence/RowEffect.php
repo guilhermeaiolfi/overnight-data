@@ -173,62 +173,22 @@ final readonly class RowEffect
 			throw new InvalidArgumentException(sprintf('%s::where() requires at least one condition.', self::class));
 		}
 
-		return new self(
-			$this->operation,
-			$this->target,
-			$this->values,
-			[...$this->conditions, ...$conditions],
-			$this->fieldSource,
-			$this->expectedAffectedRows,
-			$this->after,
-			$this->before,
-			$this->valueAgreements,
-		);
+		return $this->with(conditions: [...$this->conditions, ...$conditions]);
 	}
 
 	public function after(RowTarget|RecordSnapshot ...$targets): self
 	{
-		return new self(
-			$this->operation,
-			$this->target,
-			$this->values,
-			$this->conditions,
-			$this->fieldSource,
-			$this->expectedAffectedRows,
-			[...$this->after, ...$targets],
-			$this->before,
-			$this->valueAgreements,
-		);
+		return $this->with(after: [...$this->after, ...$targets]);
 	}
 
 	public function before(RowTarget|RecordSnapshot ...$targets): self
 	{
-		return new self(
-			$this->operation,
-			$this->target,
-			$this->values,
-			$this->conditions,
-			$this->fieldSource,
-			$this->expectedAffectedRows,
-			$this->after,
-			[...$this->before, ...$targets],
-			$this->valueAgreements,
-		);
+		return $this->with(before: [...$this->before, ...$targets]);
 	}
 
 	public function expect(ExpectedAffectedRows $expectedAffectedRows): self
 	{
-		return new self(
-			$this->operation,
-			$this->target,
-			$this->values,
-			$this->conditions,
-			$this->fieldSource,
-			$expectedAffectedRows,
-			$this->after,
-			$this->before,
-			$this->valueAgreements,
-		);
+		return $this->with(expectedAffectedRows: $expectedAffectedRows);
 	}
 
 	public function requireSameValue(string $field, mixed $value): self
@@ -237,16 +197,32 @@ final readonly class RowEffect
 			throw new InvalidCommandException('Value agreement field name cannot be empty.');
 		}
 
+		return $this->with(valueAgreements: [...$this->valueAgreements, ['field' => $field, 'value' => $value]]);
+	}
+
+	/**
+	 * @param list<ConditionInterface>|null $conditions
+	 * @param list<RowTarget|RecordSnapshot>|null $after
+	 * @param list<RowTarget|RecordSnapshot>|null $before
+	 * @param list<array{field: string, value: mixed}>|null $valueAgreements
+	 */
+	private function with(
+		?array $conditions = null,
+		?ExpectedAffectedRows $expectedAffectedRows = null,
+		?array $after = null,
+		?array $before = null,
+		?array $valueAgreements = null,
+	): self {
 		return new self(
 			$this->operation,
 			$this->target,
 			$this->values,
-			$this->conditions,
+			$conditions ?? $this->conditions,
 			$this->fieldSource,
-			$this->expectedAffectedRows,
-			$this->after,
-			$this->before,
-			[...$this->valueAgreements, ['field' => $field, 'value' => $value]],
+			$expectedAffectedRows ?? $this->expectedAffectedRows,
+			$after ?? $this->after,
+			$before ?? $this->before,
+			$valueAgreements ?? $this->valueAgreements,
 		);
 	}
 

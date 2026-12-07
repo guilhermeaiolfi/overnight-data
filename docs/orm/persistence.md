@@ -155,7 +155,7 @@ The built-in `SqlCommandExecutor` runs parameterized insert, update, and delete 
 
 `CommandExecutor` calls `CommandValueResolver::assertReady()` before conversion. Ready references are resolved on the original command, and unresolved references raise `InvalidCommandException` before any command is sent to the backend. `SqlCommandExecutor` receives storage values and delegates flush transactions to `ConnectionInterface`.
 
-Database executors must implement `TransactionalCommandExecutorInterface`. `FlushExecutor` always runs the `FlushAttempt` inside a flush-owned outermost transaction: it rejects plain non-transactional executors with `NonTransactionalFlushException` and rejects active nested transactions (`isInTransaction() === true`) with `HistoryException` when a `FlushHistory` is attached or `PersistenceException` otherwise (`false` and `null` proceed normally).
+Database executors must implement `TransactionalCommandExecutorInterface`. `FlushExecutor` always opens and owns the outermost root transaction: it rejects plain non-transactional executors with `NonTransactionalFlushException` and rejects active outer transactions (`isInTransaction() === true`) with `HistoryException` when a `FlushHistory` is attached or `PersistenceException` otherwise (`false` proceeds normally, and adapters reporting `null` proceed only under the contract that `transaction()` commits directly at a root boundary rather than nesting a savepoint inside an active outer transaction).
 
 ## Affected-row validation
 

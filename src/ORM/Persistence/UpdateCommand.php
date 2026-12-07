@@ -32,7 +32,8 @@ final class UpdateCommand extends ConditionalRowCommand
 			throw new InvalidCommandException('Update command changes cannot be empty.');
 		}
 
-		$changedIdentityFields = array_keys(array_intersect_key($changes, $identity));
+		$primaryKeys = $collection->hasPrimaryKey() ? array_flip($collection->getPrimaryKey()) : [];
+		$changedIdentityFields = array_keys(array_intersect_key($changes, $identity, $primaryKeys));
 
 		if ($changedIdentityFields !== []) {
 			throw new InvalidCommandException(sprintf(

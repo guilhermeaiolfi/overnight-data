@@ -125,4 +125,33 @@ final class ToOneRelationState implements RelationStateInterface
 		}
 		$this->assigned = false;
 	}
+
+	/**
+	 * Clear baseline or current targets whose records were deleted or evicted.
+	 *
+	 * @param array<string, true> $stateHashes
+	 * @internal
+	 */
+	public function purgeRecords(array $stateHashes, bool $clearBaselineKnowledge = false): void
+	{
+		if ($stateHashes === []) {
+			return;
+		}
+
+		$removedAny = false;
+		if ($this->baselineTarget !== null && isset($stateHashes[$this->baselineTarget->getStateHash()])) {
+			$this->baselineTarget = null;
+			$removedAny = true;
+		}
+
+		if ($this->target !== null && isset($stateHashes[$this->target->getStateHash()])) {
+			$this->target = null;
+			$removedAny = true;
+		}
+
+		if ($removedAny && $clearBaselineKnowledge) {
+			$this->baselineKnown = false;
+			$this->assigned = false;
+		}
+	}
 }

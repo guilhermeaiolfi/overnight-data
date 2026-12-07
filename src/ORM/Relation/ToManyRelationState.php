@@ -347,6 +347,39 @@ final class ToManyRelationState implements RelationStateInterface
 		$this->baselineKnownItems = $this->knownItems;
 	}
 
+	/**
+	 * Remove deleted or evicted records from known state and baselines.
+	 *
+	 * @param array<string, true> $stateHashes
+	 * @internal
+	 */
+	public function purgeRecords(array $stateHashes, bool $downgradeLoadKnowledge = false): void
+	{
+		if ($stateHashes === []) {
+			return;
+		}
+
+		$removedAny = false;
+		$filterMap = static function (array &$map) use ($stateHashes, &$removedAny): void {
+			foreach ($map as $key => $item) {
+				if (isset($stateHashes[$item->getStateHash()])) {
+					unset($map[$key]);
+					$removedAny = true;
+				}
+			}
+		};
+
+		$filterMap($this->knownItems);
+		$filterMap($this->baselineKnownItems);
+		$filterMap($this->added);
+		$filterMap($this->removed);
+		$filterMap($this->unkeyedRecords);
+
+		if ($removedAny && $downgradeLoadKnowledge && $this->isFullyLoaded()) {
+			$this->loadState = $this->knownItems === [] ? self::LOAD_UNLOADED : self::LOAD_PARTIAL;
+		}
+	}
+
 	public function countKnown(): int
 	{
 		return count($this->knownItems);
