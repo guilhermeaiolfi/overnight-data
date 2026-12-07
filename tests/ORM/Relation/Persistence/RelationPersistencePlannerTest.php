@@ -13,18 +13,18 @@ use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Exception\RelationPersistenceException;
 use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Exception\UnexpectedAffectedRowsException;
+use ON\Data\ORM\Persistence\ChangeSet;
 use ON\Data\ORM\Persistence\CommandExecutor;
-use ON\Data\ORM\Persistence\CommandInterface;
-use ON\Data\ORM\Persistence\CommandValueResolver;
-use ON\Data\ORM\Persistence\ConditionalRowCommand;
+use ON\Data\ORM\Persistence\FlushCompiler;
 use ON\Data\ORM\Persistence\FlushExecutor;
-use ON\Data\ORM\Persistence\InsertCommand;
+use ON\Data\ORM\Persistence\FlushPlan;
+use ON\Data\ORM\Persistence\RowEffect;
+use ON\Data\ORM\Persistence\RowEffectOperation;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Record\RecordStateStore;
-use ON\Data\ORM\Relation\Persistence\RelationPersistencePlanner;
-use ON\Data\ORM\Relation\Persistence\RelationPersistenceResult;
-use ON\Data\ORM\Relation\RelationStateInterface;
+use ON\Data\ORM\Relation\RelationChange;
 use ON\Data\ORM\Relation\RelationStateStore;
+use ON\Data\ORM\Relation\ToManyRelationChange;
 use ON\Data\ORM\Relation\ToManyRelationState;
 use ON\Data\ORM\Relation\ToOneRelationState;
 use ON\Data\ORM\Representation\State\RepresentationStateStore;
@@ -36,7 +36,6 @@ use PHPUnit\Framework\TestCase;
 use Tests\ON\Data\Fixture\CustomRelation;
 use Tests\ON\Data\ORM\Support\OrmFixture;
 use Tests\ON\Data\Support\Relation\RecordingRelationPersistencePlanner;
-use Tests\ON\Data\Support\Relation\TestCommand;
 
 final class RelationPersistencePlannerTest extends TestCase
 {
@@ -47,76 +46,85 @@ final class RelationPersistencePlannerTest extends TestCase
 		RecordingRelationPersistencePlanner::reset();
 	}
 
-	public function testNoChangedRelationsReturnsEmptyResult(): void
+	public function testNoChangedRelationsReturnsEmptyPlan(): void
 	{
-		$result = $this->plan();
+		$plan = $this->compile();
 
-		self::assertSame([], $result->getChanges());
-		self::assertSame([], $result->getCommands());
+		self::assertSame([], $plan->getChangeSet()->getRelationChanges());
+		self::assertSame([], $plan->getWrites());
 	}
 
 	public function testChangedRelationWithNoPlannerThrows(): void
 	{
 		$users = $this->registryWithRelation(useCustomRelation: true)->getCollection('users');
 		self::assertInstanceOf(CollectionInterface::class, $users);
-		$collection = $this->changedToManyRelationState(RecordState::new($users));
+		$owner = RecordState::new($users);
+		$records = new RecordStateStore();
+		$records->add($owner);
+		$collection = $this->changedToManyRelationState($owner, $records);
 		$manyStates = new RelationStateStore();
 		$manyStates->add($collection);
 
 		$this->expectException(RelationPersistenceException::class);
 		$this->expectExceptionMessage('no configured persistence planner');
 
-		$this->plan($manyStates);
+		$this->compile($manyStates, records: $records);
 	}
 
 	public function testChangedRelationWithMissingDefinitionThrows(): void
 	{
 		$users = (new Registry())->collection('users')->primaryKey('id')->field('id', 'int')->end();
-		$collection = $this->changedToManyRelationState(RecordState::new($users));
+		$owner = RecordState::new($users);
+		$records = new RecordStateStore();
+		$records->add($owner);
+		$collection = $this->changedToManyRelationState($owner, $records);
 		$manyStates = new RelationStateStore();
 		$manyStates->add($collection);
 
 		$this->expectException(RelationPersistenceException::class);
 		$this->expectExceptionMessage('no relation definition');
 
-		$this->plan($manyStates);
+		$this->compile($manyStates, records: $records);
 	}
 
-	public function testChangedRelationWithPlannerInvokesPlannerWithContextRelationAndCollection(): void
+	public function testChangedRelationWithPlannerInvokesPlannerWithRelationAndRelationChange(): void
 	{
 		$registry = $this->registryWithRelation(RecordingRelationPersistencePlanner::class);
 		$users = $registry->getCollection('users');
 		self::assertInstanceOf(CollectionInterface::class, $users);
-		$collection = $this->changedToManyRelationState(RecordState::new($users));
+		$owner = RecordState::new($users);
+		$records = new RecordStateStore();
+		$records->add($owner);
+		$collection = $this->changedToManyRelationState($owner, $records);
 		$manyStates = new RelationStateStore();
 		$manyStates->add($collection);
-		$records = new RecordStateStore();
-		$representations = new RepresentationStateStore();
 
-		$result = $this->plan($manyStates, records: $records, representations: $representations);
+		$plan = $this->compile($manyStates, records: $records);
 
 		self::assertSame(1, RecordingRelationPersistencePlanner::$calls);
-		self::assertSame($collection, RecordingRelationPersistencePlanner::$collections[0]);
+		self::assertCount(1, RecordingRelationPersistencePlanner::$collections);
+		self::assertSame($owner->getStateHash(), RecordingRelationPersistencePlanner::$collections[0]->getOwner()->getStateHash());
 		self::assertSame($users->getRelations()->get('posts'), RecordingRelationPersistencePlanner::$relations[0]);
-		self::assertSame($records, RecordingRelationPersistencePlanner::$contexts[0]->getRecords());
-		self::assertSame($representations, RecordingRelationPersistencePlanner::$contexts[0]->getRepresentations());
-		self::assertSame($manyStates, RecordingRelationPersistencePlanner::$contexts[0]->getRelations());
-		self::assertSame([$collection], $result->getChanges());
+		self::assertCount(1, $plan->getChangeSet()->getRelationChanges());
 	}
 
-	public function testPlannerCanAddCommandsToResult(): void
+	public function testPlannerCanEmitUniqueInsertEffects(): void
 	{
 		RecordingRelationPersistencePlanner::$addCommand = true;
 		$registry = $this->registryWithRelation(RecordingRelationPersistencePlanner::class);
 		$users = $registry->getCollection('users');
 		self::assertInstanceOf(CollectionInterface::class, $users);
+		$owner = RecordState::clean($users->getKey(1), ['id' => 1, 'name' => 'Ada']);
+		$records = new RecordStateStore();
+		$records->add($owner);
 		$manyStates = new RelationStateStore();
-		$manyStates->add($this->changedToManyRelationState(RecordState::new($users)));
+		$manyStates->add($this->changedToManyRelationState($owner, $records));
 
-		$result = $this->plan($manyStates);
+		$plan = $this->compile($manyStates, records: $records);
 
-		self::assertCount(1, $result->getCommands());
-		self::assertInstanceOf(TestCommand::class, $result->getCommands()[0]);
+		self::assertCount(1, $plan->getWrites());
+		self::assertSame(RowEffectOperation::Insert, $plan->getWrites()[0]->operation);
+		self::assertSame(['id' => 999], $plan->getWrites()[0]->values);
 	}
 
 	public function testChangedReferenceIsPlanned(): void
@@ -124,15 +132,18 @@ final class RelationPersistencePlannerTest extends TestCase
 		$registry = $this->registryWithOneRelation(RecordingRelationPersistencePlanner::class);
 		$users = $registry->getCollection('users');
 		self::assertInstanceOf(CollectionInterface::class, $users);
-		$reference = $this->changedToOneRelationState(RecordState::new($users));
+		$owner = RecordState::new($users);
+		$records = new RecordStateStore();
+		$records->add($owner);
+		$reference = $this->changedToOneRelationState($owner, records: $records);
 		$oneStates = new RelationStateStore();
 		$oneStates->add($reference);
 
-		$result = $this->plan(oneStates: $oneStates);
+		$plan = $this->compile(oneStates: $oneStates, records: $records);
 
 		self::assertSame(1, RecordingRelationPersistencePlanner::$calls);
-		self::assertSame($reference, RecordingRelationPersistencePlanner::$changes[0]);
-		self::assertSame([$reference], $result->getChanges());
+		self::assertCount(1, $plan->getChangeSet()->getRelationChanges());
+		self::assertSame($plan->getChangeSet()->getRelationChanges()[0], RecordingRelationPersistencePlanner::$changes[0]);
 	}
 
 	public function testChangedCollectionsAndReferencesFromUnifiedStoreArePlannedInStoreOrder(): void
@@ -140,16 +151,19 @@ final class RelationPersistencePlannerTest extends TestCase
 		$registry = $this->registryWithManyAndOneRelations();
 		$users = $registry->getCollection('users');
 		self::assertInstanceOf(CollectionInterface::class, $users);
-		$collection = $this->changedToManyRelationState(RecordState::new($users));
-		$reference = $this->changedToOneRelationState(RecordState::new($users));
+		$owner = RecordState::new($users);
+		$records = new RecordStateStore();
+		$records->add($owner);
+		$collection = $this->changedToManyRelationState($owner, $records);
+		$reference = $this->changedToOneRelationState($owner, records: $records);
 		$relations = new RelationStateStore();
 		$relations->add($collection);
 		$relations->add($reference);
 
-		$result = $this->plan($relations);
+		$plan = $this->compile($relations, records: $records);
 
-		self::assertSame([$collection, $reference], $result->getChanges());
-		self::assertSame([$collection, $reference], RecordingRelationPersistencePlanner::$changes);
+		self::assertCount(2, $plan->getChangeSet()->getRelationChanges());
+		self::assertSame($plan->getChangeSet()->getRelationChanges(), RecordingRelationPersistencePlanner::$changes);
 	}
 
 	public function testSameOwnerAndRelationCannotBePlannedAsBothCollectionAndReference(): void
@@ -172,17 +186,18 @@ final class RelationPersistencePlannerTest extends TestCase
 		$registry = $this->registryWithOneRelation(RecordingRelationPersistencePlanner::class);
 		$users = $registry->getCollection('users');
 		self::assertInstanceOf(CollectionInterface::class, $users);
-		$reference = new ToOneRelationState(RecordState::new($users), 'profile', $this->postSchema());
+		$owner = RecordState::new($users);
+		$reference = new ToOneRelationState($owner, 'profile', $this->postSchema());
 		$oneStates = new RelationStateStore();
 		$oneStates->add($reference);
 
-		$result = $this->plan(oneStates: $oneStates);
+		$plan = $this->compile(oneStates: $oneStates, records: $this->records($owner));
 
 		self::assertSame(0, RecordingRelationPersistencePlanner::$calls);
-		self::assertSame([], $result->getChanges());
+		self::assertSame([], $plan->getChangeSet()->getRelationChanges());
 	}
 
-	public function testChangedM2MRelationWithDefaultPlannerProducesThroughCommand(): void
+	public function testChangedM2MRelationWithDefaultPlannerProducesThroughWrite(): void
 	{
 		[$users, $tags, $through] = $this->registryWithM2MRelation();
 		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
@@ -192,23 +207,20 @@ final class RelationPersistencePlannerTest extends TestCase
 		$manyStates = new RelationStateStore();
 		$manyStates->add($collection);
 
-		$result = $this->plan(
+		$plan = $this->compile(
 			$manyStates,
 			records: $this->records($owner, $target),
 		);
 
-		self::assertCount(1, $result->getCommands());
-		$command = $result->getCommands()[0];
-		if (! $command instanceof InsertCommand) {
-			self::fail('Expected an insert command.');
-		}
-
-		self::assertSame($through, $command->getCollection());
-		(new CommandValueResolver())->assertReady($command);
-		self::assertSame(['user_id' => 10, 'tag_id' => 3], $command->getValues());
+		self::assertCount(1, $plan->getWrites());
+		$write = $plan->getWrites()[0];
+		self::assertSame(RowEffectOperation::Insert, $write->operation);
+		self::assertSame($through, $write->collection);
+		self::assertSame(10, $write->values['user_id']->resolve());
+		self::assertSame(3, $write->values['tag_id']->resolve());
 	}
 
-	public function testChangedHasManyRelationWithDefaultPlannerMutatesChildRecordState(): void
+	public function testChangedHasManyRelationWithDefaultPlannerProducesChildUpdateWrite(): void
 	{
 		[$users, $posts] = $this->registryWithHasManyRelation();
 		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
@@ -218,16 +230,19 @@ final class RelationPersistencePlannerTest extends TestCase
 		$manyStates = new RelationStateStore();
 		$manyStates->add($collection);
 
-		$result = $this->plan(
+		$plan = $this->compile(
 			$manyStates,
 			records: $this->records($owner, $child),
 		);
 
-		self::assertSame(10, $child->getValue('user_id'));
-		self::assertSame([], $result->getCommands());
+		// Pure planning does not mutate RecordState in place.
+		self::assertNull($child->getValue('user_id'));
+		self::assertCount(1, $plan->getWrites());
+		self::assertSame(RowEffectOperation::Update, $plan->getWrites()[0]->operation);
+		self::assertSame(10, $plan->getWrites()[0]->values['user_id']->resolve());
 	}
 
-	public function testChangedBelongsToReferenceWithDefaultPlannerMutatesOwnerRecordState(): void
+	public function testChangedBelongsToReferenceWithDefaultPlannerProducesOwnerUpdateWrite(): void
 	{
 		[$posts, $users] = $this->registryWithBelongsToRelation();
 		$owner = RecordState::clean($posts->getKey(5), ['id' => 5, 'author_id' => null]);
@@ -237,16 +252,17 @@ final class RelationPersistencePlannerTest extends TestCase
 		$oneStates = new RelationStateStore();
 		$oneStates->add($reference);
 
-		$result = $this->plan(
+		$plan = $this->compile(
 			oneStates: $oneStates,
 			records: $this->records($owner, $target),
 		);
 
-		self::assertSame(10, $owner->getValue('author_id'));
-		self::assertSame([], $result->getCommands());
+		self::assertNull($owner->getValue('author_id'));
+		self::assertCount(1, $plan->getWrites());
+		self::assertSame(10, $plan->getWrites()[0]->values['author_id']->resolve());
 	}
 
-	public function testChangedHasOneReferenceWithDefaultPlannerMutatesTargetRecordState(): void
+	public function testChangedHasOneReferenceWithDefaultPlannerProducesTargetUpdateWrite(): void
 	{
 		[$users, $profiles] = $this->registryWithDefaultHasOneRelation();
 		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
@@ -256,30 +272,14 @@ final class RelationPersistencePlannerTest extends TestCase
 		$oneStates = new RelationStateStore();
 		$oneStates->add($reference);
 
-		$result = $this->plan(
+		$plan = $this->compile(
 			oneStates: $oneStates,
 			records: $this->records($owner, $target),
 		);
 
-		self::assertSame(10, $target->getValue('user_id'));
-		self::assertSame([], $result->getCommands());
-	}
-
-	public function testPlannerCanMutateRecordState(): void
-	{
-		RecordingRelationPersistencePlanner::$mutateOwnerField = 'name';
-		RecordingRelationPersistencePlanner::$mutateOwnerValue = 'planned';
-		$registry = $this->registryWithRelation(RecordingRelationPersistencePlanner::class);
-		$users = $registry->getCollection('users');
-		self::assertInstanceOf(CollectionInterface::class, $users);
-		$owner = RecordState::clean($users->getKey(10), ['id' => 10, 'name' => 'before']);
-		$manyStates = new RelationStateStore();
-		$manyStates->add($this->changedToManyRelationState($owner));
-
-		$this->plan($manyStates, records: new RecordStateStore());
-
-		self::assertSame('planned', $owner->getValue('name'));
-		self::assertTrue($owner->isDirty());
+		self::assertNull($target->getValue('user_id'));
+		self::assertCount(1, $plan->getWrites());
+		self::assertSame(10, $plan->getWrites()[0]->values['user_id']->resolve());
 	}
 
 	public function testPlannerDoesNotClearToManyRelationStateChanges(): void
@@ -287,27 +287,33 @@ final class RelationPersistencePlannerTest extends TestCase
 		$registry = $this->registryWithRelation(RecordingRelationPersistencePlanner::class);
 		$users = $registry->getCollection('users');
 		self::assertInstanceOf(CollectionInterface::class, $users);
-		$collection = $this->changedToManyRelationState(RecordState::new($users));
+		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
+		$records = new RecordStateStore();
+		$records->add($owner);
+		$collection = $this->changedToManyRelationState($owner, $records);
 		$manyStates = new RelationStateStore();
 		$manyStates->add($collection);
 
-		$this->plan($manyStates, records: new RecordStateStore());
+		$this->compile($manyStates, records: $records);
 
 		self::assertTrue($collection->hasChanges());
 	}
 
-	public function testPlannerDoesNotExecuteCommands(): void
+	public function testCompileDoesNotExecuteCommands(): void
 	{
 		RecordingRelationPersistencePlanner::$addCommand = true;
 		$registry = $this->registryWithRelation(RecordingRelationPersistencePlanner::class);
 		$users = $registry->getCollection('users');
 		self::assertInstanceOf(CollectionInterface::class, $users);
+		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
+		$records = new RecordStateStore();
+		$records->add($owner);
 		$manyStates = new RelationStateStore();
-		$manyStates->add($this->changedToManyRelationState(RecordState::new($users)));
+		$manyStates->add($this->changedToManyRelationState($owner, $records));
 
-		$result = $this->plan($manyStates);
+		$plan = $this->compile($manyStates, records: $records);
 
-		self::assertCount(1, $result->getCommands());
+		self::assertCount(1, $plan->getWrites());
 		self::assertSame(1, RecordingRelationPersistencePlanner::$calls);
 	}
 
@@ -329,7 +335,7 @@ final class RelationPersistencePlannerTest extends TestCase
 	}
 
 	#[RequiresPhpExtension('pdo_sqlite')]
-	public function testPlannerOnCommandAppendsWhereConditionsExecutedDuringFlush(): void
+	public function testPlannerRowEffectWhereConditionsMergeWithRecordEditsDuringFlush(): void
 	{
 		$pdo = new PDO('sqlite::memory:');
 		$pdo->exec('CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)');
@@ -359,17 +365,21 @@ final class RelationPersistencePlannerTest extends TestCase
 		$ownedPost = RecordState::clean($posts->getKey(1), ['id' => 1, 'title' => 'Post 1', 'user_id' => 10]);
 		$foreignPost = RecordState::clean($posts->getKey(2), ['id' => 2, 'title' => 'Stolen', 'user_id' => 99]);
 
-		RecordingRelationPersistencePlanner::$onCommandCallback = static function (
-			CommandInterface $command,
-			RecordState $record,
+		RecordingRelationPersistencePlanner::$effectsCallback = static function (
 			RelationInterface $relation,
-			RelationStateInterface $change,
-		): void {
-			if (! $command instanceof ConditionalRowCommand || $record === $change->getOwner()) {
-				return;
+			RelationChange $change,
+		): iterable {
+			if (! $change instanceof ToManyRelationChange) {
+				return [];
 			}
 
-			$command->where($command->field('user_id')->eq($change->getOwner()->getValue('id')));
+			$effects = [];
+			foreach ($change->getAdded() as $child) {
+				$effect = RowEffect::update($child, ['title' => $child->getValue('title')]);
+				$effects[] = $effect->where($effect->field('user_id')->eq($change->getOwner()->getValue('id')));
+			}
+
+			return $effects;
 		};
 
 		// Case 1: matching owner precondition allows update during flush.
@@ -386,18 +396,16 @@ final class RelationPersistencePlannerTest extends TestCase
 		$flusher = new FlushExecutor(new CommandExecutor(new SqlCommandExecutor(new PdoConnection($pdo))));
 		$flusher->flush($this->context(records: $records, manyStates: $relations));
 
-		self::assertCount(1, RecordingRelationPersistencePlanner::$commandEvents);
 		self::assertSame('Post 1 Renamed', $pdo->query('SELECT title FROM posts WHERE id = 1')->fetchColumn());
 
 		// Case 2: non-matching owner precondition causes affected-rows check to fail and rolls back.
-		RecordingRelationPersistencePlanner::$commandEvents = [];
 		$foreignPost->setValue('title', 'Hijacked');
 		$many->add($foreignPost);
 		$records->add($foreignPost);
 
 		try {
 			$flusher->flush($this->context(records: $records, manyStates: $relations));
-			self::fail('Expected UnexpectedAffectedRowsException when onCommand guard fails.');
+			self::fail('Expected UnexpectedAffectedRowsException when RowEffect guard fails.');
 		} catch (UnexpectedAffectedRowsException) {
 		}
 
@@ -405,12 +413,12 @@ final class RelationPersistencePlannerTest extends TestCase
 		self::assertTrue($foreignPost->isDirty());
 	}
 
-	private function plan(
+	private function compile(
 		?RelationStateStore $manyStates = null,
 		?RelationStateStore $oneStates = null,
 		?RecordStateStore $records = null,
 		?RepresentationStateStore $representations = null,
-	): RelationPersistenceResult {
+	): FlushPlan {
 		$relations = $manyStates ?? new RelationStateStore();
 		if ($oneStates !== null && $oneStates !== $relations) {
 			foreach ($oneStates->getAll() as $relation) {
@@ -418,11 +426,13 @@ final class RelationPersistencePlannerTest extends TestCase
 			}
 		}
 
-		return (new RelationPersistencePlanner())->plan($this->context(
+		$context = $this->context(
 			$representations,
 			$records,
 			$relations,
-		));
+		);
+
+		return (new FlushCompiler())->compile(ChangeSet::capture($context));
 	}
 
 	private function registryWithRelation(?string $planner = null, bool $useCustomRelation = false): Registry
@@ -529,18 +539,31 @@ final class RelationPersistencePlannerTest extends TestCase
 		return [$users, $profiles];
 	}
 
-	private function changedToManyRelationState(RecordState $owner): ToManyRelationState
+	private function changedToManyRelationState(RecordState $owner, ?RecordStateStore $records = null): ToManyRelationState
 	{
+		$posts = $this->posts();
+		$target = $records !== null
+			? RecordState::clean($posts->getKey(900), ['id' => 900])
+			: RecordState::new($posts);
+		$records?->add($target);
 		$collection = new ToManyRelationState($owner, 'posts', $this->postSchema());
-		$collection->add(RecordState::new($this->posts()));
+		$collection->add($target);
 
 		return $collection;
 	}
 
-	private function changedToOneRelationState(RecordState $owner, string $relationName = 'profile'): ToOneRelationState
-	{
+	private function changedToOneRelationState(
+		RecordState $owner,
+		string $relationName = 'profile',
+		?RecordStateStore $records = null,
+	): ToOneRelationState {
+		$posts = $this->posts();
+		$target = $records !== null
+			? RecordState::clean($posts->getKey(901), ['id' => 901])
+			: RecordState::new($posts);
+		$records?->add($target);
 		$reference = new ToOneRelationState($owner, $relationName, $this->postSchema());
-		$reference->set(RecordState::new($this->posts()));
+		$reference->set($target);
 
 		return $reference;
 	}

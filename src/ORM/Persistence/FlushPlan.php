@@ -1,0 +1,69 @@
+<?php
+
+declare(strict_types=1);
+
+namespace ON\Data\ORM\Persistence;
+
+final readonly class FlushPlan
+{
+	/** @var list<PlannedWrite> */
+	private array $writes;
+
+	/** @var list<string> */
+	private array $keylessRemovals;
+
+	/** @var list<string> */
+	private array $noOpCleanRecords;
+
+	/**
+	 * @param list<PlannedWrite> $writes
+	 * @param list<string> $keylessRemovals
+	 * @param list<string> $noOpCleanRecords
+	 */
+	public function __construct(
+		private ChangeSet $changeSet,
+		array $writes,
+		array $keylessRemovals = [],
+		array $noOpCleanRecords = [],
+	) {
+		$this->writes = array_values($writes);
+		$this->keylessRemovals = array_values($keylessRemovals);
+		$this->noOpCleanRecords = array_values($noOpCleanRecords);
+	}
+
+	public function getChangeSet(): ChangeSet
+	{
+		return $this->changeSet;
+	}
+
+	/**
+	 * @return list<PlannedWrite>
+	 */
+	public function getWrites(): array
+	{
+		return $this->writes;
+	}
+
+	public function isEmpty(): bool
+	{
+		return $this->writes === [];
+	}
+
+	/**
+	 * @internal
+	 * @return list<string>
+	 */
+	public function getKeylessRemovals(): array
+	{
+		return $this->keylessRemovals;
+	}
+
+	/**
+	 * @internal
+	 * @return list<string>
+	 */
+	public function getNoOpCleanRecords(): array
+	{
+		return $this->noOpCleanRecords;
+	}
+}

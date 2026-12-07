@@ -4,14 +4,15 @@ declare(strict_types=1);
 
 namespace ON\Data\ORM\Persistence;
 
+use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Field\Generator\FieldGeneratorFactory;
 use ON\Data\Definition\Field\Generator\GenerationContext;
 use ON\Data\Definition\Field\Generator\PhpFieldGeneratorInterface;
 use ON\Data\Definition\Field\Generator\When;
-use ON\Data\ORM\Record\RecordState;
+use ON\Data\ORM\Record\RecordSnapshot;
 
 /**
- * Applies PHP field generators onto record values before command planning.
+ * Applies PHP field generators onto row write payloads before command execution.
  */
 final class FieldGeneratorApplier
 {
@@ -20,10 +21,18 @@ final class FieldGeneratorApplier
 	) {
 	}
 
-	public function apply(RecordState $record, int $when): void
-	{
-		$collection = $record->getCollection();
-		$values = $record->getValues();
+	/**
+	 * @param array<string, mixed> $values
+	 * @return array<string, mixed> Newly generated field values only.
+	 */
+	public function generate(
+		CollectionInterface $collection,
+		array $values,
+		int $when,
+		?RecordSnapshot $snapshot = null,
+	): array {
+		$generatedValues = [];
+		$currentValues = $values;
 
 		foreach ($collection->getFields() as $field) {
 			if (! $field->isGeneratedWhen($when) || $field->isDatabaseGenerated()) {
@@ -38,8 +47,8 @@ final class FieldGeneratorApplier
 			$fieldName = $field->getName();
 			if (
 				$when === When::INSERT
-				&& array_key_exists($fieldName, $values)
-				&& $values[$fieldName] !== null
+				&& array_key_exists($fieldName, $currentValues)
+				&& $currentValues[$fieldName] !== null
 			) {
 				continue;
 			}
@@ -52,13 +61,37 @@ final class FieldGeneratorApplier
 			$generated = $generator->generate(new GenerationContext(
 				$collection,
 				$field,
-				$record,
+				$this->buildContextSnapshot($collection, $currentValues, $snapshot),
 				$when,
 				$config['arg'],
 			));
 
-			$record->setValues([$fieldName => $generated]);
-			$values[$fieldName] = $generated;
+			$generatedValues[$fieldName] = $generated;
+			$currentValues[$fieldName] = $generated;
 		}
+
+		return $generatedValues;
+	}
+
+	/**
+	 * @param array<string, mixed> $currentValues
+	 */
+	private function buildContextSnapshot(
+		CollectionInterface $collection,
+		array $currentValues,
+		?RecordSnapshot $snapshot,
+	): RecordSnapshot {
+		if ($snapshot === null) {
+			return RecordSnapshot::new($collection, $currentValues);
+		}
+
+		return new RecordSnapshot(
+			$snapshot->getCollection(),
+			$snapshot->getKey(),
+			$snapshot->getStateHash(),
+			$snapshot->getLifecycle(),
+			$snapshot->getOriginalValues(),
+			array_replace($snapshot->getValues(), $currentValues),
+		);
 	}
 }

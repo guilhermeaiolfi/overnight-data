@@ -22,9 +22,11 @@ use ON\Data\ORM\Persistence\InsertCommand;
 use ON\Data\ORM\Persistence\TransactionalCommandExecutorInterface;
 use ON\Data\ORM\Persistence\UpdateCommand;
 use ON\Data\ORM\Record\RecordState;
+use ON\Data\ORM\Record\RecordStateStore;
 use ON\Data\ORM\Record\ValueRef;
 use ON\Data\ORM\Relation\RelationStateStore;
 use ON\Data\ORM\Relation\ToManyRelationState;
+use ON\Data\ORM\Relation\ToOneRelationChange;
 use ON\Data\ORM\Relation\ToOneRelationState;
 use ON\Data\ORM\Representation\State\RepresentationState;
 use ON\Data\ORM\Representation\State\RepresentationStateStore;
@@ -36,7 +38,6 @@ use Tests\ON\Data\ORM\Support\RepresentationStateObjectRegistry;
 use Tests\ON\Data\Support\CallbackCommandExecutor;
 use Tests\ON\Data\Support\RecordingCommandExecutor;
 use Tests\ON\Data\Support\Relation\RecordingRelationPersistencePlanner;
-use Tests\ON\Data\Support\Relation\TestCommand;
 
 final class FlushExecutorTest extends TestCase
 {
@@ -176,10 +177,9 @@ final class FlushExecutorTest extends TestCase
 	{
 		[$users, $posts] = $this->usersWithDefaultHasManyPosts();
 		$owner = RecordState::new($users, ['name' => 'Owner']);
-		$child = RecordState::new($posts, [
-			'title' => 'Post',
-			'user_id' => ValueRef::field($owner, 'id'),
-		]);
+		$child = RecordState::new($posts, ['title' => 'Post']);
+		$collection = new ToManyRelationState($owner, 'posts', $this->schemaFor($child));
+		$collection->add($child);
 		$executor = new CallbackCommandExecutor(static function (CommandInterface $command, array $commands): CommandResult {
 			throw new LogicException('owner insert failed');
 		});
@@ -190,7 +190,8 @@ final class FlushExecutorTest extends TestCase
 		try {
 			(new FlushExecutor($executor))->flush($this->context(
 				new RepresentationStateStore(),
-				$this->records($owner, $child)
+				$this->records($owner, $child),
+				$this->manyStates($collection)
 			));
 		} finally {
 			self::assertCount(1, $executor->getCommands());
@@ -204,10 +205,9 @@ final class FlushExecutorTest extends TestCase
 	{
 		[$users, $posts] = $this->usersWithDefaultHasManyPosts();
 		$owner = RecordState::new($users, ['name' => 'Owner']);
-		$child = RecordState::new($posts, [
-			'title' => 'Post',
-			'user_id' => ValueRef::field($owner, 'id'),
-		]);
+		$child = RecordState::new($posts, ['title' => 'Post']);
+		$collection = new ToManyRelationState($owner, 'posts', $this->schemaFor($child));
+		$collection->add($child);
 		$executor = new CallbackCommandExecutor(static function (CommandInterface $command, array $commands): CommandResult {
 			if (count($commands) === 1) {
 				return new CommandResult(1, ['id' => 10]);
@@ -226,7 +226,8 @@ final class FlushExecutorTest extends TestCase
 
 		(new FlushExecutor($executor))->flush($this->context(
 			new RepresentationStateStore(),
-			$this->records($owner, $child)
+			$this->records($owner, $child),
+			$this->manyStates($collection)
 		));
 
 		self::assertSame(10, $owner->getValue('id'));
@@ -474,7 +475,7 @@ final class FlushExecutorTest extends TestCase
 		$removed = RecordState::clean($users->getKey(20), ['id' => 20, 'name' => 'removed']);
 		$removed->markRemoved();
 		$records = $this->records($dirty, $removed);
-		$collection = $this->changedToManyRelationState($dirty);
+		$collection = $this->changedToManyRelationState($dirty, $records);
 		$executor = new class () implements TransactionalCommandExecutorInterface {
 			public int $transactions = 0;
 
@@ -484,7 +485,7 @@ final class FlushExecutorTest extends TestCase
 			public function execute(CommandInterface $command): CommandResult
 			{
 				$this->commands[] = $command;
-				if ($command instanceof TestCommand) {
+				if ($command instanceof InsertCommand) {
 					throw new LogicException('relation command failed');
 				}
 
@@ -713,9 +714,10 @@ final class FlushExecutorTest extends TestCase
 		$tracked = $this->tracked($this->representation(['name' => 'after']), $this->schema([
 			'name' => [$record, 'name'],
 		]));
-		$manyStates = $this->manyStates($this->changedToManyRelationState($record));
+		$records = $this->records($record);
+		$manyStates = $this->manyStates($this->changedToManyRelationState($record, $records));
 
-		(new FlushExecutor(new RecordingCommandExecutor()))->flush($this->context($this->representations($tracked), $this->records($record), $manyStates));
+		(new FlushExecutor(new RecordingCommandExecutor()))->flush($this->context($this->representations($tracked), $records, $manyStates));
 
 		self::assertSame(['after'], RecordingRelationPersistencePlanner::$observedOwnerValues);
 	}
@@ -724,16 +726,19 @@ final class FlushExecutorTest extends TestCase
 	{
 		$users = $this->usersWithProfile();
 		$record = RecordState::clean($users->getKey(10), ['id' => 10, 'name' => 'Owner']);
-		$reference = $this->changedToOneRelationState($record);
+		$records = $this->records($record);
+		$reference = $this->changedToOneRelationState($record, $records);
 		$relations = $this->oneStates($reference);
 
 		(new FlushExecutor(new RecordingCommandExecutor()))->flush($this->context(
 			new RepresentationStateStore(),
-			$this->records($record),
+			$records,
 			$relations,
 		));
 
-		self::assertSame([$reference], RecordingRelationPersistencePlanner::$changes);
+		self::assertCount(1, RecordingRelationPersistencePlanner::$changes);
+		self::assertInstanceOf(ToOneRelationChange::class, RecordingRelationPersistencePlanner::$changes[0]);
+		self::assertSame($record->getStateHash(), RecordingRelationPersistencePlanner::$changes[0]->getOwner()->getStateHash());
 		self::assertFalse($reference->hasChanges());
 	}
 
@@ -741,11 +746,12 @@ final class FlushExecutorTest extends TestCase
 	{
 		$users = $this->usersWithProfile();
 		$record = RecordState::clean($users->getKey(10), ['id' => 10, 'name' => 'Owner']);
-		$reference = $this->changedToOneRelationState($record);
+		$records = $this->records($record);
+		$reference = $this->changedToOneRelationState($record, $records);
 
 		(new FlushExecutor(new RecordingCommandExecutor()))->flush($this->context(
 			new RepresentationStateStore(),
-			$this->records($record),
+			$records,
 			new RelationStateStore(),
 			$this->oneStates($reference)
 		));
@@ -759,12 +765,13 @@ final class FlushExecutorTest extends TestCase
 		RecordingRelationPersistencePlanner::$mutateOwnerValue = 'planned';
 		$users = $this->usersWithPosts();
 		$record = RecordState::clean($users->getKey(10), ['id' => 10, 'name' => 'before']);
+		$records = $this->records($record);
 		$executor = new RecordingCommandExecutor();
 
 		(new FlushExecutor($executor))->flush($this->context(
 			new RepresentationStateStore(),
-			$this->records($record),
-			$this->manyStates($this->changedToManyRelationState($record))
+			$records,
+			$this->manyStates($this->changedToManyRelationState($record, $records))
 		));
 
 		$command = $executor->getCommands()[0];
@@ -781,18 +788,19 @@ final class FlushExecutorTest extends TestCase
 		$users = $this->usersWithPosts();
 		$record = RecordState::clean($users->getKey(10), ['id' => 10, 'name' => 'before']);
 		$record->setValue('name', 'dirty');
+		$records = $this->records($record);
 		$scalarResult = new CommandResult(1);
-		$relationResult = new CommandResult(2);
+		$relationResult = new CommandResult(1);
 		$executor = new RecordingCommandExecutor(results: [$scalarResult, $relationResult]);
 
 		$result = (new FlushExecutor($executor))->flush($this->context(
 			new RepresentationStateStore(),
-			$this->records($record),
-			$this->manyStates($this->changedToManyRelationState($record))
+			$records,
+			$this->manyStates($this->changedToManyRelationState($record, $records))
 		));
 
 		self::assertInstanceOf(UpdateCommand::class, $executor->getCommands()[0]);
-		self::assertInstanceOf(TestCommand::class, $executor->getCommands()[1]);
+		self::assertInstanceOf(InsertCommand::class, $executor->getCommands()[1]);
 		self::assertSame([$scalarResult, $relationResult], $result->getCommandResults());
 	}
 
@@ -800,11 +808,12 @@ final class FlushExecutorTest extends TestCase
 	{
 		RecordingRelationPersistencePlanner::$addCommand = true;
 		$record = RecordState::clean($this->usersWithPosts()->getKey(10), ['id' => 10, 'name' => 'before']);
-		$collection = $this->changedToManyRelationState($record);
+		$records = $this->records($record);
+		$collection = $this->changedToManyRelationState($record, $records);
 
 		(new FlushExecutor(new RecordingCommandExecutor()))->flush($this->context(
 			new RepresentationStateStore(),
-			$this->records($record),
+			$records,
 			$this->manyStates($collection)
 		));
 
@@ -813,9 +822,13 @@ final class FlushExecutorTest extends TestCase
 
 	public function testRelationChangesAreNotClearedIfRelationPlanningThrows(): void
 	{
-		$users = $this->usersWithPosts(false);
+		$users = $this->usersWithPosts();
+		RecordingRelationPersistencePlanner::$effectsCallback = static function (): iterable {
+			throw new RelationPersistenceException('relation planning failed');
+		};
 		$record = RecordState::clean($users->getKey(10), ['id' => 10, 'name' => 'before']);
-		$collection = $this->changedToManyRelationState($record);
+		$records = $this->records($record);
+		$collection = $this->changedToManyRelationState($record, $records);
 		$executor = new RecordingCommandExecutor();
 
 		$this->expectException(RelationPersistenceException::class);
@@ -823,7 +836,7 @@ final class FlushExecutorTest extends TestCase
 		try {
 			(new FlushExecutor($executor))->flush($this->context(
 				new RepresentationStateStore(),
-				$this->records($record),
+				$records,
 				$this->manyStates($collection)
 			));
 		} finally {
@@ -836,7 +849,8 @@ final class FlushExecutorTest extends TestCase
 	{
 		$users = $this->usersWithProfile(false);
 		$record = RecordState::clean($users->getKey(10), ['id' => 10, 'name' => 'before']);
-		$reference = $this->changedToOneRelationState($record);
+		$records = $this->records($record);
+		$reference = $this->changedToOneRelationState($record, $records);
 		$executor = new RecordingCommandExecutor();
 
 		$this->expectException(RelationPersistenceException::class);
@@ -844,7 +858,7 @@ final class FlushExecutorTest extends TestCase
 		try {
 			(new FlushExecutor($executor))->flush($this->context(
 				new RepresentationStateStore(),
-				$this->records($record),
+				$records,
 				new RelationStateStore(),
 				$this->oneStates($reference)
 			));
@@ -1072,7 +1086,8 @@ final class FlushExecutorTest extends TestCase
 	{
 		$record = RecordState::clean($this->usersWithPosts()->getKey(10), ['id' => 10, 'name' => 'before']);
 		$record->setValue('name', 'dirty');
-		$collection = $this->changedToManyRelationState($record);
+		$records = $this->records($record);
+		$collection = $this->changedToManyRelationState($record, $records);
 		$executor = new CallbackCommandExecutor(static function (CommandInterface $command, array $commands): CommandResult {
 			throw new LogicException('scalar failed');
 		});
@@ -1083,7 +1098,7 @@ final class FlushExecutorTest extends TestCase
 		try {
 			(new FlushExecutor($executor))->flush($this->context(
 				new RepresentationStateStore(),
-				$this->records($record),
+				$records,
 				$this->manyStates($collection)
 			));
 		} finally {
@@ -1095,7 +1110,8 @@ final class FlushExecutorTest extends TestCase
 	{
 		$record = RecordState::clean($this->usersWithProfile()->getKey(10), ['id' => 10, 'name' => 'before']);
 		$record->setValue('name', 'dirty');
-		$reference = $this->changedToOneRelationState($record);
+		$records = $this->records($record);
+		$reference = $this->changedToOneRelationState($record, $records);
 		$executor = new CallbackCommandExecutor(static function (CommandInterface $command, array $commands): CommandResult {
 			throw new LogicException('scalar failed');
 		});
@@ -1106,7 +1122,7 @@ final class FlushExecutorTest extends TestCase
 		try {
 			(new FlushExecutor($executor))->flush($this->context(
 				new RepresentationStateStore(),
-				$this->records($record),
+				$records,
 				new RelationStateStore(),
 				$this->oneStates($reference)
 			));
@@ -1119,7 +1135,8 @@ final class FlushExecutorTest extends TestCase
 	{
 		RecordingRelationPersistencePlanner::$addCommand = true;
 		$record = RecordState::clean($this->usersWithPosts()->getKey(10), ['id' => 10, 'name' => 'before']);
-		$collection = $this->changedToManyRelationState($record);
+		$records = $this->records($record);
+		$collection = $this->changedToManyRelationState($record, $records);
 		$executor = new CallbackCommandExecutor(static function (CommandInterface $command, array $commands): CommandResult {
 			throw new LogicException('relation command failed');
 		});
@@ -1130,7 +1147,7 @@ final class FlushExecutorTest extends TestCase
 		try {
 			(new FlushExecutor($executor))->flush($this->context(
 				new RepresentationStateStore(),
-				$this->records($record),
+				$records,
 				$this->manyStates($collection)
 			));
 		} finally {
@@ -1142,7 +1159,8 @@ final class FlushExecutorTest extends TestCase
 	{
 		RecordingRelationPersistencePlanner::$addCommand = true;
 		$record = RecordState::clean($this->usersWithProfile()->getKey(10), ['id' => 10, 'name' => 'before']);
-		$reference = $this->changedToOneRelationState($record);
+		$records = $this->records($record);
+		$reference = $this->changedToOneRelationState($record, $records);
 		$executor = new CallbackCommandExecutor(static function (CommandInterface $command, array $commands): CommandResult {
 			throw new LogicException('relation command failed');
 		});
@@ -1153,7 +1171,7 @@ final class FlushExecutorTest extends TestCase
 		try {
 			(new FlushExecutor($executor))->flush($this->context(
 				new RepresentationStateStore(),
-				$this->records($record),
+				$records,
 				new RelationStateStore(),
 				$this->oneStates($reference)
 			));
@@ -1223,18 +1241,28 @@ final class FlushExecutorTest extends TestCase
 		return $map;
 	}
 
-	private function changedToManyRelationState(RecordState $owner): ToManyRelationState
+	private function changedToManyRelationState(RecordState $owner, ?RecordStateStore $records = null): ToManyRelationState
 	{
+		$posts = $this->posts();
+		$target = $records !== null
+			? RecordState::clean($posts->getKey(900), ['id' => 900])
+			: RecordState::new($posts);
+		$records?->add($target);
 		$collection = new ToManyRelationState($owner, 'posts', $this->postSchema());
-		$collection->add(RecordState::new($this->posts()));
+		$collection->add($target);
 
 		return $collection;
 	}
 
-	private function changedToOneRelationState(RecordState $owner): ToOneRelationState
+	private function changedToOneRelationState(RecordState $owner, ?RecordStateStore $records = null): ToOneRelationState
 	{
+		$profiles = $this->profiles();
+		$target = $records !== null
+			? RecordState::clean($profiles->getKey(900), ['id' => 900])
+			: RecordState::new($profiles);
+		$records?->add($target);
 		$reference = new ToOneRelationState($owner, 'profile', $this->postSchema());
-		$reference->set(RecordState::new($this->profiles()));
+		$reference->set($target);
 
 		return $reference;
 	}

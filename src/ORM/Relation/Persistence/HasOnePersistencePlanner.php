@@ -8,30 +8,41 @@ use ON\Data\Definition\Relation\HasOneRelation;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Exception\RelationPersistenceException;
 use ON\Data\ORM\Exception\StateException;
-use ON\Data\ORM\Persistence\CommandInterface;
-use ON\Data\ORM\Persistence\ConditionalRowCommand;
-use ON\Data\ORM\Persistence\PersistenceContext;
-use ON\Data\ORM\Record\RecordState;
+use ON\Data\ORM\Persistence\RowEffect;
+use ON\Data\ORM\Record\RecordSnapshot;
+use ON\Data\ORM\Relation\RelationChange;
 use ON\Data\ORM\Relation\RelationMemberIdentity;
 use ON\Data\ORM\Relation\RelationStateInterface;
+use ON\Data\ORM\Relation\ToOneRelationChange;
 use ON\Data\ORM\Relation\ToOneRelationState;
 
 final class HasOnePersistencePlanner implements RelationPersistencePlannerInterface
 {
-	/** @var array<int, string> */
-	private array $guardedUnlinks = [];
-
 	public function validate(RelationInterface $relation, RelationStateInterface $state): void
 	{
-		$reference = $this->requireHasOneReference($relation, $state);
-		$owner = $reference->getOwner();
+		if (! $state instanceof ToOneRelationState) {
+			throw new RelationPersistenceException(sprintf(
+				"Relation '%s' must be a related reference to use %s.",
+				$state->getRelationName(),
+				self::class,
+			));
+		}
 
-		$target = $reference->getTarget();
+		if (! $relation instanceof HasOneRelation) {
+			throw new RelationPersistenceException(sprintf(
+				"Relation '%s' must be a has-one relation to use %s.",
+				$state->getRelationName(),
+				self::class,
+			));
+		}
+
+		$owner = $state->getOwner();
+		$target = $state->getTarget();
 		if ($target !== null) {
 			InverseOwnershipGuard::assertTargetCollection($relation, $target);
 		}
 
-		if ($reference->hasChanges() && ! $owner->isNew() && ! $reference->isBaselineKnown()) {
+		if ($state->hasChanges() && ! $owner->isNew() && ! $state->isBaselineKnown()) {
 			throw new StateException(sprintf(
 				"Relation '%s' on collection '%s' requires a known baseline before changing an existing owner.",
 				$relation->getName(),
@@ -39,9 +50,9 @@ final class HasOnePersistencePlanner implements RelationPersistencePlannerInterf
 			));
 		}
 
-		$baselineTarget = $reference->getBaselineTarget();
+		$baselineTarget = $state->getBaselineTarget();
 		if (
-			$reference->hasChanges()
+			$state->hasChanges()
 			&& $baselineTarget !== null
 			&& ! RelationMemberIdentity::same($baselineTarget, $target)
 			&& InverseOwnershipGuard::conflictsWithOwner($relation, $owner, $baselineTarget)
@@ -54,13 +65,14 @@ final class HasOnePersistencePlanner implements RelationPersistencePlannerInterf
 		}
 	}
 
-	public function plan(PersistenceContext $context, RelationInterface $relation, RelationStateInterface $change): void
+	/**
+	 * @return iterable<RowEffect>
+	 */
+	public function plan(RelationInterface $relation, RelationChange $change): iterable
 	{
-		$reference = $this->requireHasOneReference($relation, $change);
+		$reference = $this->requireHasOneChange($relation, $change);
 		/** @var HasOneRelation $relation */
 
-		$changeId = spl_object_id($reference);
-		unset($this->guardedUnlinks[$changeId]);
 		$owner = $reference->getOwner();
 		if (! $reference->isBaselineKnown()) {
 			throw new RelationPersistenceException(sprintf(
@@ -72,17 +84,13 @@ final class HasOnePersistencePlanner implements RelationPersistencePlannerInterf
 
 		$currentRecord = $reference->getTarget();
 		$baselineRecord = $reference->getBaselineTarget();
-		if (RelationMemberIdentity::same($baselineRecord, $currentRecord)) {
+		if ($this->sameRecord($baselineRecord, $currentRecord)) {
 			return;
 		}
 
-		if ($currentRecord !== null) {
-			$context->assertManagedRecord($currentRecord, $relation, 'target');
-		}
-
+		$effects = [];
 		if ($baselineRecord !== null) {
-			$context->assertManagedRecord($baselineRecord, $relation, 'target');
-			if (InverseOwnershipGuard::conflictsWithOwner($relation, $owner, $baselineRecord, $context->getInitialValues($baselineRecord))) {
+			if (InverseOwnershipGuard::conflictsWithOwner($relation, $owner, $baselineRecord)) {
 				throw new RelationPersistenceException(sprintf(
 					"Relation '%s' on owner collection '%s' cannot unlink target because it no longer belongs to this owner.",
 					$relation->getName(),
@@ -99,20 +107,18 @@ final class HasOnePersistencePlanner implements RelationPersistencePlannerInterf
 			}
 
 			InverseOwnershipGuard::assertPersistedOwnerForUnlink($relation, $owner, $baselineRecord);
-			InverseOwnershipGuard::requireOwnerOrder($context, $relation, $owner, $baselineRecord);
-			if ($baselineRecord->getKey() !== null) {
-				$this->guardedUnlinks[$changeId] = $baselineRecord->getStateHash();
+
+			if ($relation->isExclusive() || $baselineRecord->isRemoved()) {
+				$unlink = RowEffect::delete($baselineRecord);
+			} else {
+				$nullOuterKeys = [];
+				foreach ($relation->getOuterKeys() as $field) {
+					$nullOuterKeys[(string) $field] = null;
+				}
+				$unlink = RowEffect::update($baselineRecord, $nullOuterKeys);
 			}
 
-			if ($relation->isExclusive()) {
-				if (! $baselineRecord->isRemoved()) {
-					$baselineRecord->markRemoved();
-				}
-			} elseif (! $context->wasRemoved($baselineRecord)) {
-				foreach ($relation->getOuterKeys() as $field) {
-					$baselineRecord->setValue((string) $field, null);
-				}
-			}
+			$effects[] = InverseOwnershipGuard::guardEffect($unlink, $relation, $owner);
 		}
 
 		if ($currentRecord !== null) {
@@ -120,32 +126,37 @@ final class HasOnePersistencePlanner implements RelationPersistencePlannerInterf
 			foreach ($relation->getKeyPairing()->getPairs() as ['left' => $ownerField, 'right' => $targetField]) {
 				$foreignKeys[$targetField] = $owner->getValueRef($ownerField);
 			}
-			$currentRecord->setValues($foreignKeys);
+
+			$link = RowEffect::update($currentRecord, $foreignKeys);
 			if ($baselineRecord !== null) {
-				$context->requireRecordOrder($baselineRecord, $currentRecord);
+				$link = $link->after($baselineRecord);
 			}
-		}
-	}
 
-	public function onCommand(
-		CommandInterface $command,
-		RecordState $record,
-		RelationInterface $relation,
-		RelationStateInterface $change,
-	): void {
-		if (
-			($this->guardedUnlinks[spl_object_id($change)] ?? null) !== $record->getStateHash()
-			|| ! $command instanceof ConditionalRowCommand
-		) {
-			return;
+			$effects[] = $link;
 		}
 
-		InverseOwnershipGuard::guardCommand($command, $relation, $change->getOwner());
+		yield from $effects;
 	}
 
-	private function requireHasOneReference(RelationInterface $relation, RelationStateInterface $change): ToOneRelationState
+	private function sameRecord(?RecordSnapshot $left, ?RecordSnapshot $right): bool
 	{
-		if (! $change instanceof ToOneRelationState) {
+		if ($left === null || $right === null) {
+			return $left === $right;
+		}
+
+		if ($left->getStateHash() === $right->getStateHash()) {
+			return true;
+		}
+
+		$leftKey = $left->getKey();
+		$rightKey = $right->getKey();
+
+		return $leftKey !== null && $rightKey !== null && $leftKey->equals($rightKey);
+	}
+
+	private function requireHasOneChange(RelationInterface $relation, RelationChange $change): ToOneRelationChange
+	{
+		if (! $change instanceof ToOneRelationChange) {
 			throw new RelationPersistenceException(sprintf(
 				"Relation '%s' must be a related reference to use %s.",
 				$change->getRelationName(),

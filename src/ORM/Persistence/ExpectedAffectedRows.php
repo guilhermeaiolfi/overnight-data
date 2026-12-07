@@ -39,4 +39,21 @@ final class ExpectedAffectedRows
 
 		return sprintf('%d row%s', $this->exact, $this->exact === 1 ? '' : 's');
 	}
+
+	public function intersect(self $other): ?self
+	{
+		if ($this->zeroOrOne && $other->zeroOrOne) {
+			return self::zeroOrOne();
+		}
+
+		if ($this->zeroOrOne) {
+			return $other->exact === 0 || $other->exact === 1 ? self::exactly($other->exact) : null;
+		}
+
+		if ($other->zeroOrOne) {
+			return $this->exact === 0 || $this->exact === 1 ? self::exactly($this->exact) : null;
+		}
+
+		return $this->exact === $other->exact ? self::exactly($this->exact) : null;
+	}
 }

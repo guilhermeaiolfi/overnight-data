@@ -5,45 +5,59 @@ declare(strict_types=1);
 namespace ON\Data\ORM\Persistence\Validation;
 
 use ON\Data\ORM\Exception\StateException;
-use ON\Data\ORM\Persistence\InsertCommand;
-use ON\Data\ORM\Persistence\PersistenceContext;
-use ON\Data\ORM\Record\RecordState;
+use ON\Data\ORM\Persistence\FlushPlan;
+use ON\Data\ORM\Persistence\RowEffectOperation;
 use ON\Data\ORM\Record\ValueRef;
 
-final class DeletionConflictRule implements PersistencePlanRuleInterface
+final class DeletionConflictRule implements FlushPlanRuleInterface
 {
-	public function validate(PersistenceContext $context): void
+	public function validate(FlushPlan $plan): void
 	{
-		foreach ($context->getRecords()->getAll() as $record) {
-			if ($record->isRemoved() && $record->getValues() !== $context->getInitialValues($record)) {
-				$this->reject($record);
+		/** @var array<string, true> $deletedHashes */
+		$deletedHashes = array_flip($plan->getKeylessRemovals());
+
+		foreach ($plan->getWrites() as $write) {
+			if ($write->operation === RowEffectOperation::Delete && $write->record !== null) {
+				$deletedHashes[$write->record->getStateHash()] = true;
 			}
 		}
 
-		foreach ($context->getCommands()->getAll() as $command) {
-			if (! $command instanceof InsertCommand) {
+		foreach ($plan->getWrites() as $write) {
+			if ($write->operation !== RowEffectOperation::Insert && $write->operation !== RowEffectOperation::Update) {
 				continue;
 			}
 
-			foreach ($command->getValues() as $value) {
+			foreach ($this->collectReferencedValues($write->values, $write->uniqueIdentity, $write->deferredValueAgreements) as $value) {
 				if (! $value instanceof ValueRef) {
 					continue;
 				}
 
 				$source = $value->getRecord();
-				if ($source->isRemoved()) {
-					$this->reject($source);
+				$sourceHash = $source->getStateHash();
+				if ($source->isRemoved() || isset($deletedHashes[$sourceHash])) {
+					throw new StateException(sprintf(
+						"Conflicting relation writes: record '%s' in collection '%s' is marked for deletion while another relation writes to it.",
+						$sourceHash,
+						$source->getCollection()->getName(),
+					));
 				}
 			}
 		}
 	}
 
-	private function reject(RecordState $record): never
+	/**
+	 * @param array<string, mixed> $values
+	 * @param array<string, mixed> $uniqueIdentity
+	 * @param list<array{field: string, value: mixed}> $deferredValueAgreements
+	 * @return list<mixed>
+	 */
+	private function collectReferencedValues(array $values, array $uniqueIdentity, array $deferredValueAgreements): array
 	{
-		throw new StateException(sprintf(
-			"Conflicting relation writes: record '%s' in collection '%s' is marked for deletion while another relation writes to it.",
-			$record->getStateHash(),
-			$record->getCollection()->getName(),
-		));
+		$all = [...array_values($values), ...array_values($uniqueIdentity)];
+		foreach ($deferredValueAgreements as $agreement) {
+			$all[] = $agreement['value'];
+		}
+
+		return $all;
 	}
 }

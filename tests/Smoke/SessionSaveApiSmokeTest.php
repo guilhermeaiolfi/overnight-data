@@ -687,7 +687,7 @@ final class SessionSaveApiSmokeTest extends TestCase
 			$pkSession->flush();
 			self::fail('Expected flush to reject existing-record primary key mutation.');
 		} catch (StateException $exception) {
-			self::assertStringContainsString("Cannot edit primary key field 'profiles.user_id' on existing record via relation write.", $exception->getMessage());
+			self::assertStringContainsString("Cannot edit primary key field 'profiles.user_id' on existing record via relation 'users.profile' (users#id=2).", $exception->getMessage());
 		}
 
 		self::assertCount(1, $profile->diff()->getAdded());

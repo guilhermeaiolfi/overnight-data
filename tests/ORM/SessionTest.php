@@ -35,7 +35,6 @@ use stdClass;
 use Tests\ON\Data\ORM\Support\OrmFixture;
 use Tests\ON\Data\Support\RecordingCommandExecutor;
 use Tests\ON\Data\Support\Relation\RecordingRelationPersistencePlanner;
-use Tests\ON\Data\Support\Relation\TestCommand;
 
 final class SessionTest extends TestCase
 {
@@ -1003,12 +1002,12 @@ final class SessionTest extends TestCase
 		$session = new Session($executor);
 		$record = RecordState::clean($this->usersWithPosts()->getKey(10), ['id' => 10, 'name' => 'A1']);
 		$session->getRecords()->add($record);
-		$session->getRelations()->add($this->changedToManyRelationState($record));
+		$session->getRelations()->add($this->changedToManyRelationState($record, $session));
 
 		$session->flush();
 
 		self::assertCount(1, $executor->getCommands());
-		self::assertInstanceOf(TestCommand::class, $executor->getCommands()[0]);
+		self::assertInstanceOf(InsertCommand::class, $executor->getCommands()[0]);
 	}
 
 	public function testFlushPassesOwnedReferencesToFlushExecutor(): void
@@ -1018,12 +1017,12 @@ final class SessionTest extends TestCase
 		$session = new Session($executor);
 		$record = RecordState::clean($this->usersWithProfile()->getKey(10), ['id' => 10, 'name' => 'A1']);
 		$session->getRecords()->add($record);
-		$session->getRelations()->add($this->changedToOneRelationState($record));
+		$session->getRelations()->add($this->changedToOneRelationState($record, $session));
 
 		$session->flush();
 
 		self::assertCount(1, $executor->getCommands());
-		self::assertInstanceOf(TestCommand::class, $executor->getCommands()[0]);
+		self::assertInstanceOf(InsertCommand::class, $executor->getCommands()[0]);
 	}
 
 	public function testRelationChangesAreClearedAfterSuccessfulFlushThroughSession(): void
@@ -1032,7 +1031,7 @@ final class SessionTest extends TestCase
 		$session = new Session(new RecordingCommandExecutor());
 		$record = RecordState::clean($this->usersWithPosts()->getKey(10), ['id' => 10, 'name' => 'A1']);
 		$session->getRecords()->add($record);
-		$collection = $this->changedToManyRelationState($record);
+		$collection = $this->changedToManyRelationState($record, $session);
 		$session->getRelations()->add($collection);
 
 		$session->flush();
@@ -1045,7 +1044,7 @@ final class SessionTest extends TestCase
 		$session = new Session(new RecordingCommandExecutor());
 		$record = RecordState::clean($this->usersWithProfile()->getKey(10), ['id' => 10, 'name' => 'A1']);
 		$session->getRecords()->add($record);
-		$reference = $this->changedToOneRelationState($record);
+		$reference = $this->changedToOneRelationState($record, $session);
 		$session->getRelations()->add($reference);
 
 		$session->flush();
@@ -1638,18 +1637,28 @@ final class SessionTest extends TestCase
 		return $schema;
 	}
 
-	private function changedToManyRelationState(RecordState $owner): ToManyRelationState
+	private function changedToManyRelationState(RecordState $owner, ?Session $session = null): ToManyRelationState
 	{
+		$posts = $this->posts();
+		$target = $session !== null
+			? RecordState::clean($posts->getKey(900), ['id' => 900])
+			: RecordState::new($posts);
+		$session?->getRecords()->add($target);
 		$collection = new ToManyRelationState($owner, 'posts', $this->postSchema());
-		$collection->add(RecordState::new($this->posts()));
+		$collection->add($target);
 
 		return $collection;
 	}
 
-	private function changedToOneRelationState(RecordState $owner): ToOneRelationState
+	private function changedToOneRelationState(RecordState $owner, ?Session $session = null): ToOneRelationState
 	{
+		$profiles = $this->profiles();
+		$target = $session !== null
+			? RecordState::clean($profiles->getKey(900), ['id' => 900])
+			: RecordState::new($profiles);
+		$session?->getRecords()->add($target);
 		$reference = new ToOneRelationState($owner, 'profile', $this->postSchema());
-		$reference->set(RecordState::new($this->profiles()));
+		$reference->set($target);
 
 		return $reference;
 	}

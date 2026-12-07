@@ -18,7 +18,6 @@ use ON\Data\ORM\Persistence\CommandInterface;
 use ON\Data\ORM\Persistence\CommandResult;
 use ON\Data\ORM\Persistence\DeleteCommand;
 use ON\Data\ORM\Persistence\FlushExecutor;
-use ON\Data\ORM\Persistence\FlushScheduler;
 use ON\Data\ORM\Persistence\InsertCommand;
 use ON\Data\ORM\Persistence\TransactionalCommandExecutorInterface;
 use ON\Data\ORM\Persistence\UpdateCommand;
@@ -164,24 +163,6 @@ final class SqlCommandExecutorTest extends TestCase
 
 		self::assertSame([], $result->getGeneratedValues());
 		self::assertSame('member', $this->fetchMembershipRole(3, 30));
-	}
-
-	public function testSchedulerMergesGeneratedAutoIncrementPrimaryKeyValue(): void
-	{
-		$users = $this->users();
-		$record = RecordState::new($users, [
-			'name' => 'Dorothy',
-			'email' => 'dorothy@example.test',
-		]);
-		$states = new RecordStateStore();
-		$states->add($record);
-
-		(new FlushScheduler($this->executor))->run($states);
-
-		$key = $users->getKey(3);
-		self::assertTrue($record->isClean());
-		self::assertSame(['name' => 'Dorothy', 'email' => 'dorothy@example.test', 'id' => 3], $record->getValues());
-		self::assertSame($record, $states->getByKey($key));
 	}
 
 	public function testFlushExecutorRollsBackFailedFlush(): void
@@ -366,91 +347,6 @@ final class SqlCommandExecutorTest extends TestCase
 		]));
 	}
 
-	public function testOrmExecutorResolvesReferencesAndRejectsUnreadyCommandsBeforeWriting(): void
-	{
-		$executor = $this->executor();
-		$source = RecordState::new($this->users(), ['id' => 1]);
-		$update = new UpdateCommand($this->users(), ['id' => $source->getValueRef('id')], [
-			'name' => $source->getValueRef('name'),
-		]);
-
-		try {
-			$executor->execute($update);
-			self::fail('Expected the unresolved reference to prevent the update.');
-		} catch (InvalidCommandException $exception) {
-			self::assertStringContainsString("changes field 'name'", $exception->getMessage());
-		}
-
-		self::assertSame('Ada', $this->fetchUser(1)['name']);
-		$source->setValue('name', 'Alice');
-		$executor->execute($update);
-		self::assertSame(['id' => 1], $update->getIdentity());
-		self::assertSame(['name' => 'Alice'], $update->getChanges());
-		self::assertSame('Alice', $this->fetchUser(1)['name']);
-	}
-
-	public function testRejectsInsertCommandWithUnresolvedValueRefBeforeSqlBuilderUse(): void
-	{
-		$record = RecordState::new($this->users());
-
-		$this->expectException(InvalidCommandException::class);
-		$this->expectExceptionMessage('Insert command');
-		$this->expectExceptionMessage('values');
-		$this->expectExceptionMessage('users.id');
-
-		$this->executor->execute(new InsertCommand($this->users(), [
-			'id' => $record->getValueRef('id'),
-			'name' => 'Unready',
-			'email' => 'unready@example.test',
-		]));
-	}
-
-	public function testRejectsUpdateCommandWithUnresolvedValueRefInIdentity(): void
-	{
-		$record = RecordState::new($this->users());
-
-		$this->expectException(InvalidCommandException::class);
-		$this->expectExceptionMessage('Update command');
-		$this->expectExceptionMessage('identity');
-		$this->expectExceptionMessage('users.id');
-
-		$this->executor->execute(new UpdateCommand($this->users(), [
-			'id' => $record->getValueRef('id'),
-		], [
-			'name' => 'Unready',
-		]));
-	}
-
-	public function testRejectsUpdateCommandWithUnresolvedValueRefInChanges(): void
-	{
-		$record = RecordState::new($this->users());
-
-		$this->expectException(InvalidCommandException::class);
-		$this->expectExceptionMessage('Update command');
-		$this->expectExceptionMessage('changes');
-		$this->expectExceptionMessage('users.name');
-
-		$this->executor->execute(new UpdateCommand($this->users(), [
-			'id' => 1,
-		], [
-			'name' => $record->getValueRef('name'),
-		]));
-	}
-
-	public function testRejectsDeleteCommandWithUnresolvedValueRefInIdentity(): void
-	{
-		$record = RecordState::new($this->users());
-
-		$this->expectException(InvalidCommandException::class);
-		$this->expectExceptionMessage('Delete command');
-		$this->expectExceptionMessage('identity');
-		$this->expectExceptionMessage('users.id');
-
-		$this->executor->execute(new DeleteCommand($this->users(), [
-			'id' => $record->getValueRef('id'),
-		]));
-	}
-
 	public function testUnknownUpdateChangeFieldThrows(): void
 	{
 		$this->expectException(InvalidCommandException::class);
@@ -509,7 +405,7 @@ final class SqlCommandExecutorTest extends TestCase
 
 	public function testSqlExecutorAndCompilerLeaveDeferredReferenceResolutionToOrm(): void
 	{
-		foreach ([SqlCommandExecutor::class, SqlCommandCompiler::class] as $class) {
+		foreach ([CommandExecutor::class, SqlCommandExecutor::class, SqlCommandCompiler::class] as $class) {
 			$source = $this->classSource($class);
 			self::assertStringNotContainsString('CommandValueResolver', $source);
 			self::assertStringNotContainsString('ValueRef', $source);

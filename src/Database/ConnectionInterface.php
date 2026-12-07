@@ -9,7 +9,11 @@ namespace ON\Data\Database;
  */
 interface ConnectionInterface extends DatabasePlatformInterface
 {
-	/** Returns null when the underlying adapter cannot report its transaction state. */
+	/**
+	 * Returns null when the underlying adapter cannot report its transaction state.
+	 * Adapters returning null must ensure transaction() runs at an outermost root
+	 * commit boundary rather than nesting a savepoint inside an active transaction.
+	 */
 	public function isInTransaction(): ?bool;
 
 	/** An unprefixed connection returns an empty string. */

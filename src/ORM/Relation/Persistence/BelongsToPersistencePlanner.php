@@ -7,37 +7,55 @@ namespace ON\Data\ORM\Relation\Persistence;
 use ON\Data\Definition\Relation\BelongsToRelation;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Exception\RelationPersistenceException;
-use ON\Data\ORM\Persistence\CommandInterface;
-use ON\Data\ORM\Persistence\PersistenceContext;
-use ON\Data\ORM\Record\RecordState;
+use ON\Data\ORM\Persistence\RowEffect;
+use ON\Data\ORM\Relation\RelationChange;
 use ON\Data\ORM\Relation\RelationStateInterface;
+use ON\Data\ORM\Relation\ToOneRelationChange;
 use ON\Data\ORM\Relation\ToOneRelationState;
 
 final class BelongsToPersistencePlanner implements RelationPersistencePlannerInterface
 {
 	public function validate(RelationInterface $relation, RelationStateInterface $state): void
 	{
-		$reference = $this->requireBelongsToReference($relation, $state);
-		$target = $reference->getTarget();
+		if (! $state instanceof ToOneRelationState) {
+			throw new RelationPersistenceException(sprintf(
+				"Relation '%s' must be a related reference to use %s.",
+				$state->getRelationName(),
+				self::class,
+			));
+		}
+
+		if (! $relation instanceof BelongsToRelation) {
+			throw new RelationPersistenceException(sprintf(
+				"Relation '%s' must be a belongs-to relation to use %s.",
+				$state->getRelationName(),
+				self::class,
+			));
+		}
+
+		$target = $state->getTarget();
 		if ($target !== null) {
 			InverseOwnershipGuard::assertTargetCollection($relation, $target);
 		}
 	}
 
-	public function plan(PersistenceContext $context, RelationInterface $relation, RelationStateInterface $change): void
+	/**
+	 * @return iterable<RowEffect>
+	 */
+	public function plan(RelationInterface $relation, RelationChange $change): iterable
 	{
-		$reference = $this->requireBelongsToReference($relation, $change);
+		$reference = $this->requireBelongsToChange($relation, $change);
 		/** @var BelongsToRelation $relation */
 
 		$owner = $reference->getOwner();
 		$target = $reference->getTarget();
 		if ($target !== null) {
-			$context->assertManagedRecord($target, $relation, 'target');
 			$foreignKeys = [];
 			foreach ($relation->getKeyPairing()->getPairs() as ['left' => $ownerField, 'right' => $targetField]) {
 				$foreignKeys[$ownerField] = $target->getValueRef($targetField);
 			}
-			$owner->setValues($foreignKeys);
+
+			yield RowEffect::update($owner, $foreignKeys);
 
 			return;
 		}
@@ -50,22 +68,17 @@ final class BelongsToPersistencePlanner implements RelationPersistencePlannerInt
 			));
 		}
 
+		$nullKeys = [];
 		foreach ($relation->getInnerKeys() as $field) {
-			$owner->setValue((string) $field, null);
+			$nullKeys[(string) $field] = null;
 		}
+
+		yield RowEffect::update($owner, $nullKeys);
 	}
 
-	public function onCommand(
-		CommandInterface $command,
-		RecordState $record,
-		RelationInterface $relation,
-		RelationStateInterface $change,
-	): void {
-	}
-
-	private function requireBelongsToReference(RelationInterface $relation, RelationStateInterface $change): ToOneRelationState
+	private function requireBelongsToChange(RelationInterface $relation, RelationChange $change): ToOneRelationChange
 	{
-		if (! $change instanceof ToOneRelationState) {
+		if (! $change instanceof ToOneRelationChange) {
 			throw new RelationPersistenceException(sprintf(
 				"Relation '%s' must be a related reference to use %s.",
 				$change->getRelationName(),

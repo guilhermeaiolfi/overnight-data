@@ -6,34 +6,28 @@ namespace Tests\ON\Data\Support\Relation;
 
 use Closure;
 use ON\Data\Definition\Relation\RelationInterface;
-use ON\Data\ORM\Persistence\CommandInterface;
-use ON\Data\ORM\Persistence\PersistenceContext;
-use ON\Data\ORM\Record\RecordState;
+use ON\Data\ORM\Persistence\RowEffect;
+use ON\Data\ORM\Persistence\RowTarget;
 use ON\Data\ORM\Relation\Persistence\RelationPersistencePlannerInterface;
+use ON\Data\ORM\Relation\RelationChange;
 use ON\Data\ORM\Relation\RelationStateInterface;
-use ON\Data\ORM\Relation\ToManyRelationState;
+use ON\Data\ORM\Relation\ToManyRelationChange;
 
 final class RecordingRelationPersistencePlanner implements RelationPersistencePlannerInterface
 {
 	public static int $calls = 0;
 
-	/** @var list<PersistenceContext> */
-	public static array $contexts = [];
-
 	/** @var list<RelationInterface> */
 	public static array $relations = [];
 
-	/** @var list<ToManyRelationState> */
+	/** @var list<ToManyRelationChange> */
 	public static array $collections = [];
 
-	/** @var list<RelationStateInterface> */
+	/** @var list<RelationChange> */
 	public static array $changes = [];
 
-	/** @var list<array{0: CommandInterface, 1: RecordState, 2: RelationInterface, 3: RelationStateInterface}> */
-	public static array $commandEvents = [];
-
-	/** @var (Closure(CommandInterface, RecordState, RelationInterface, RelationStateInterface): void)|null */
-	public static ?Closure $onCommandCallback = null;
+	/** @var (Closure(RelationInterface, RelationChange): iterable<RowEffect>)|null */
+	public static ?Closure $effectsCallback = null;
 
 	public static bool $addCommand = false;
 
@@ -47,12 +41,10 @@ final class RecordingRelationPersistencePlanner implements RelationPersistencePl
 	public static function reset(): void
 	{
 		self::$calls = 0;
-		self::$contexts = [];
 		self::$relations = [];
 		self::$collections = [];
 		self::$changes = [];
-		self::$commandEvents = [];
-		self::$onCommandCallback = null;
+		self::$effectsCallback = null;
 		self::$addCommand = false;
 		self::$mutateOwnerField = null;
 		self::$mutateOwnerValue = null;
@@ -63,14 +55,16 @@ final class RecordingRelationPersistencePlanner implements RelationPersistencePl
 	{
 	}
 
-	public function plan(PersistenceContext $context, RelationInterface $relation, RelationStateInterface $change): void
+	/**
+	 * @return iterable<RowEffect>
+	 */
+	public function plan(RelationInterface $relation, RelationChange $change): iterable
 	{
 		++self::$calls;
-		self::$contexts[] = $context;
 		self::$relations[] = $relation;
 		self::$changes[] = $change;
 
-		if ($change instanceof ToManyRelationState) {
+		if ($change instanceof ToManyRelationChange) {
 			self::$collections[] = $change;
 		}
 
@@ -78,24 +72,25 @@ final class RecordingRelationPersistencePlanner implements RelationPersistencePl
 			self::$observedOwnerValues[] = $change->getOwner()->getValue('name');
 		}
 
+		if (self::$effectsCallback !== null) {
+			yield from (self::$effectsCallback)($relation, $change);
+
+			return;
+		}
+
 		if (self::$mutateOwnerField !== null) {
-			$change->getOwner()->setValue(self::$mutateOwnerField, self::$mutateOwnerValue);
+			yield RowEffect::update($change->getOwner(), [
+				self::$mutateOwnerField => self::$mutateOwnerValue,
+			]);
 		}
 
 		if (self::$addCommand) {
-			$context->getCommands()->add(new TestCommand($change->getOwner()->getCollection()));
-		}
-	}
+			$collection = $change->getOwner()->getCollection();
 
-	public function onCommand(
-		CommandInterface $command,
-		RecordState $record,
-		RelationInterface $relation,
-		RelationStateInterface $change,
-	): void {
-		self::$commandEvents[] = [$command, $record, $relation, $change];
-		if (self::$onCommandCallback !== null) {
-			(self::$onCommandCallback)($command, $record, $relation, $change);
+			yield RowEffect::insert(
+				RowTarget::unique($collection, ['id' => 999]),
+				['id' => 999],
+			);
 		}
 	}
 }

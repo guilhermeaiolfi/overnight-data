@@ -6,10 +6,10 @@ namespace ON\Data\ORM\Record;
 
 use ON\Data\ORM\Exception\StateException;
 
-final class ValueRef
+final readonly class ValueRef
 {
 	private function __construct(
-		private RecordState $record,
+		private RecordSnapshot $record,
 		private string $field,
 	) {
 		if ($field === '') {
@@ -17,12 +17,12 @@ final class ValueRef
 		}
 	}
 
-	public static function field(RecordState $record, string $field): self
+	public static function field(RecordSnapshot $record, string $field): self
 	{
 		return new self($record, $field);
 	}
 
-	public function getRecord(): RecordState
+	public function getRecord(): RecordSnapshot
 	{
 		return $this->record;
 	}
@@ -59,7 +59,7 @@ final class ValueRef
 
 	public function equals(self $other): bool
 	{
-		return $this->record === $other->record
+		return $this->record->getStateHash() === $other->record->getStateHash()
 			&& $this->field === $other->field;
 	}
 }

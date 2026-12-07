@@ -5,36 +5,29 @@ declare(strict_types=1);
 namespace ON\Data\ORM\Persistence\Validation;
 
 use ON\Data\ORM\Exception\StateException;
-use ON\Data\ORM\Persistence\PersistenceContext;
-use ON\Data\ORM\Record\ValueRef;
+use ON\Data\ORM\Persistence\FlushPlan;
+use ON\Data\ORM\Persistence\RowEffectOperation;
 
-final class ImmutablePrimaryKeyRule implements PersistencePlanRuleInterface
+final class ImmutablePrimaryKeyRule implements FlushPlanRuleInterface
 {
-	public function validate(PersistenceContext $context): void
+	public function validate(FlushPlan $plan): void
 	{
-		foreach ($context->getRecords()->getAll() as $record) {
-			$key = $record->getKey();
-			if ($key === null || $record->isRemoved()) {
+		foreach ($plan->getWrites() as $write) {
+			if ($write->operation !== RowEffectOperation::Update || ! $write->collection->hasPrimaryKey()) {
 				continue;
 			}
 
-			foreach ($key->getValues() as $field => $keyValue) {
-				if (! $record->hasValue($field)) {
+			foreach ($write->collection->getPrimaryKey() as $pkField) {
+				if (! array_key_exists($pkField, $write->values)) {
 					continue;
 				}
 
-				$value = $record->getValue($field);
-				if ($value instanceof ValueRef && $value->isResolved()) {
-					$value = $value->resolve();
-				}
-
-				if ($value !== $keyValue) {
-					throw new StateException(sprintf(
-						"Cannot edit primary key field '%s.%s' on existing record via relation write.",
-						$record->getCollection()->getName(),
-						$field,
-					));
-				}
+				throw new StateException(sprintf(
+					"Cannot edit primary key field '%s.%s' on existing record via %s.",
+					$write->collection->getName(),
+					$pkField,
+					$write->fieldOrigins[$pkField] ?? implode(', ', $write->origins),
+				));
 			}
 		}
 	}

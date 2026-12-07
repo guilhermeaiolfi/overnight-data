@@ -36,12 +36,4 @@ final class DeleteCommand extends ConditionalRowCommand
 	{
 		return $this->slots['identity'];
 	}
-
-	/**
-	 * @param array<string, mixed> $identity
-	 */
-	public function setIdentity(array $identity): void
-	{
-		$this->slots['identity'] = $identity;
-	}
 }

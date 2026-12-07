@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Tests\ON\Data\ORM\State;
 
 use ON\Data\ORM\Exception\StateException;
-use ON\Data\ORM\Record\RecordState;
+use ON\Data\ORM\Record\RecordSnapshot;
 use ON\Data\ORM\Record\ValueRef;
 use PHPUnit\Framework\TestCase;
 use ReflectionClass;
@@ -17,7 +17,7 @@ final class ValueRefTest extends TestCase
 
 	public function testFieldStoresRecordAndField(): void
 	{
-		$record = RecordState::new($this->users(), ['id' => 10]);
+		$record = RecordSnapshot::new($this->users(), ['id' => 10]);
 		$ref = ValueRef::field($record, 'id');
 
 		self::assertSame($record, $ref->getRecord());
@@ -28,27 +28,27 @@ final class ValueRefTest extends TestCase
 	{
 		$this->expectException(StateException::class);
 
-		ValueRef::field(RecordState::new($this->users()), '');
+		ValueRef::field(RecordSnapshot::new($this->users()), '');
 	}
 
 	public function testIsResolvedFalseWhenReferencedFieldIsMissing(): void
 	{
-		$ref = ValueRef::field(RecordState::new($this->users()), 'id');
+		$ref = ValueRef::field(RecordSnapshot::new($this->users()), 'id');
 
 		self::assertFalse($ref->isResolved());
 	}
 
 	public function testIsResolvedFalseWhenReferencedFieldIsNull(): void
 	{
-		$ref = ValueRef::field(RecordState::new($this->users(), ['id' => null]), 'id');
+		$ref = ValueRef::field(RecordSnapshot::new($this->users(), ['id' => null]), 'id');
 
 		self::assertFalse($ref->isResolved());
 	}
 
 	public function testIsResolvedFalseWhenReferencedFieldIsAnotherUnresolvedValueRef(): void
 	{
-		$source = RecordState::new($this->users());
-		$target = RecordState::new($this->users(), ['user_id' => $source->getValueRef('id')]);
+		$source = RecordSnapshot::new($this->users());
+		$target = RecordSnapshot::new($this->users(), ['user_id' => $source->getValueRef('id')]);
 		$ref = ValueRef::field($target, 'user_id');
 
 		self::assertFalse($ref->isResolved());
@@ -56,14 +56,14 @@ final class ValueRefTest extends TestCase
 
 	public function testIsResolvedTrueWhenReferencedFieldHasConcreteNonNullValue(): void
 	{
-		$ref = ValueRef::field(RecordState::new($this->users(), ['id' => 10]), 'id');
+		$ref = ValueRef::field(RecordSnapshot::new($this->users(), ['id' => 10]), 'id');
 
 		self::assertTrue($ref->isResolved());
 	}
 
 	public function testResolveReturnsConcreteValueWhenResolved(): void
 	{
-		$ref = ValueRef::field(RecordState::new($this->users(), ['id' => 10]), 'id');
+		$ref = ValueRef::field(RecordSnapshot::new($this->users(), ['id' => 10]), 'id');
 
 		self::assertSame(10, $ref->resolve());
 	}
@@ -72,19 +72,19 @@ final class ValueRefTest extends TestCase
 	{
 		$this->expectException(StateException::class);
 
-		ValueRef::field(RecordState::new($this->users()), 'id')->resolve();
+		ValueRef::field(RecordSnapshot::new($this->users()), 'id')->resolve();
 	}
 
 	public function testEqualsTrueForSameRecordAndSameField(): void
 	{
-		$record = RecordState::new($this->users());
+		$record = RecordSnapshot::new($this->users());
 
 		self::assertTrue(ValueRef::field($record, 'id')->equals(ValueRef::field($record, 'id')));
 	}
 
 	public function testEqualsFalseForSameRecordDifferentField(): void
 	{
-		$record = RecordState::new($this->users());
+		$record = RecordSnapshot::new($this->users());
 
 		self::assertFalse(ValueRef::field($record, 'id')->equals(ValueRef::field($record, 'name')));
 	}
@@ -93,7 +93,7 @@ final class ValueRefTest extends TestCase
 	{
 		$users = $this->users();
 
-		self::assertFalse(ValueRef::field(RecordState::new($users), 'id')->equals(ValueRef::field(RecordState::new($users), 'id')));
+		self::assertFalse(ValueRef::field(RecordSnapshot::new($users), 'id')->equals(ValueRef::field(RecordSnapshot::new($users), 'id')));
 	}
 
 	public function testStringConversionIsNotAdded(): void

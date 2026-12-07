@@ -1,6 +1,6 @@
 # ORM Persistence
 
-The current ORM persistence layer writes scalar record fields and plans configured relation changes. It is intentionally small: representations synchronize into `RecordState` and relation state, dirty/new/removed records become neutral commands, configured relation planners can mutate scalar record state or add commands, and an adapter executes those commands against a backend.
+The current ORM persistence layer writes scalar record fields and plans configured relation changes. It is intentionally small: representations synchronize into `RecordState` and relation state, `ChangeSet::capture()` snapshots changed state, planners yield declarative `RowEffect` objects compiled by `FlushCompiler` into a `FlushPlan`, and `FlushAttempt` executes neutral commands inside an executor-backed transaction.
 
 It is not a full entity manager, unit of work, automatic relation cascade writer, or public transaction coordinator. Command executors used with `Session::flush()` must implement `TransactionalCommandExecutorInterface`; flush always runs inside that executor-backed transaction and refuses executors that do not provide one.
 
@@ -11,23 +11,29 @@ ScalarRepresentationSynchronizer
   object scalar fields -> RecordState scalar values
 
 RelationEditor (Session::relation())
-  explicit attach / detach / replace / set / clear -> ToManyRelationState / ToOneRelationState (RecordState deltas)
+  explicit attach / detach / replace / set / clear -> ToManyRelationState / ToOneRelationState
 
-RelationPersistencePlanner
-  ToManyRelationState / ToOneRelationState changes -> RecordState mutations and/or extra persistence commands
+ChangeSet (ChangeSet::capture())
+  session state -> immutable RecordSnapshot + ToOneRelationChange / ToManyRelationChange
 
-FlushScheduler
-  RecordState lifecycle/dirty state -> InsertCommand / UpdateCommand / DeleteCommand
+RecordPersistencePlanner & RelationPersistencePlannerInterface
+  ChangeSet -> declarative RowEffect objects (insert / update / delete + RowTarget + conditions + ExpectedAffectedRows)
+
+FlushCompiler
+  binds RowTarget::unique, merges effects, checks conflicts/cycles, orders writes -> FlushPlan
+
+FlushExecutor / FlushAttempt
+  runs FlushPlan inside one root transaction, resolves ValueRefs, applies PHP generators, executes commands -> publishes to Session & FlushHistory after commit
 
 CommandExecutorInterface
   executes neutral commands
 ```
 
-`FlushExecutor` coordinates the pipeline as scalar representation sync, relation persistence planning, then record flushing. `Session` owns the in-memory runtime stores used by that flow: weak `RepresentationStateStore`, strong `RecordStateStore`, strong `RelationStateStore` for both to-many and to-one state.
+`FlushExecutor` coordinates the pipeline: scalar representation sync, `ChangeSet` capture, `FlushCompiler` planning, and transactional `FlushAttempt` execution followed by commit-gated publication back into session stores. `Session` owns the in-memory runtime stores used by that flow: weak `RepresentationStateStore`, strong `RecordStateStore`, strong `RelationStateStore` for both to-many and to-one state.
 
-Normal callers use `Session::flush()`. `FlushScheduler::run()` is the lower-level command scheduler: it plans record commands, resolves dependencies, executes commands, and finalizes record state. It does not synchronize representations, plan relation changes, or open a transaction. `run(..., deferFinalizers: true)` returns a `DeferredFlushResult` so `FlushExecutor` can finalize record state only after commit.
+Normal callers use `Session::flush()`. Low-level callers can also construct `FlushExecutor`, inspect `ChangeSet::capture($context)`, or compile plans directly with `FlushCompiler::compile($changeSet)`. `FlushExecutor` always owns an outermost root transaction via `TransactionalCommandExecutorInterface` and rejects flushes started inside an active transaction (`isInTransaction() === true`).
 
-The necessary write steps (and the matching read steps) are in [`../read-write.md`](../read-write.md). This document is the current how-it-works for scalar commands, relation planners, and SQL execution.
+The necessary write steps (and the matching read steps) are in [`../read-write.md`](../read-write.md). This document is the current how-it-works for change sets, row effects, relation planners, and SQL execution.
 
 ## State And Sync
 
@@ -94,53 +100,44 @@ Query hydration seeds relation baselines directly via `mergeBaseline()` with `Re
 - `replace()` requires a `Full` to-many collection (or a brand-new owner, which starts with an empty full baseline) and computes exact additions and removals;
 - `set()` / `clear()` update `ToOneRelationState`; `HasOne` on an existing owner requires a known baseline before mutation, while `BelongsTo` permits `set()` / `clear()` even when unloaded.
 
-`RelationPersistencePlanner` consumes changed `ToManyRelationState` and `ToOneRelationState` instances. Planners update managed records with `RecordState::setValues()` and `markRemoved()`. `CommandPlanner` produces commands from those records. Many-to-many planners queue commands for through rows through `PersistenceContext::getCommands()`. A planner can declare required ordering and add write-time conditions through its `onCommand()` hook.
+`ChangeSet::capture($context)` snapshots changed and clean `RecordState` instances into immutable `RecordSnapshot` objects and freezes changed `ToManyRelationState` / `ToOneRelationState` entries into `ToManyRelationChange` / `ToOneRelationChange` descriptors before planning runs. Both `RecordPersistencePlanner` (`@internal`) and `RelationPersistencePlanner` implementations remain pure and stateless: instead of mutating `RecordState` or queueing commands directly, they inspect immutable snapshots and yield declarative `RowEffect` objects targeting either a tracked `RecordSnapshot` (`RowTarget::record()`) or a unique tuple (`RowTarget::unique($collection, $fields)`).
 
-After scalar synchronization and relation planning, `PersistencePlanValidator` checks the resulting record state and queued commands before execution. It rejects relation changes to the values of records being deleted, through-row inserts that reference deleted records, primary-key mutations on existing records, missing non-PK join values, and dependency cycles. Inverse unlink planners check ownership against the values observed at the start of relation planning and carry an ownership condition into the command. A failed flush restores the pre-flush state, including staged relation edits.
+The built-in relation planners implement `RelationPersistencePlannerInterface` (`validate()` and `plan(RelationInterface, RelationChange): iterable`):
 
-`PersistencePlanValidator::defaultRules()` returns the built-in rules in execution order. To customize the stack, pass a list of `PersistencePlanRuleInterface` instances to `PersistencePlanValidator` and inject that validator into `RelationPersistencePlanner`. Each rule inspects the same persistence context, and the first failure stops validation.
-
-The built-in relation planners are:
-
-- `ManyToManyPersistencePlanner`: consumes `ToManyRelationState` changes for `M2MRelation`, inserting or deleting rows in the through collection.
-- `HasManyPersistencePlanner`: writes owner keys on added children. For removals it deletes exclusive children or clears nullable outer keys.
-- `BelongsToPersistencePlanner`: writes the target keys on the owner or clears the owner's inner keys for a nullable unlink.
-- `HasOnePersistencePlanner`: writes owner keys on the current target. For replacements and clears it deletes an exclusive previous target or clears nullable outer keys.
+- `ManyToManyPersistencePlanner`: yields plain `RowEffect::insert()` and guarded `ExpectedAffectedRows::zeroOrOne()` `RowEffect::delete()` effects targeting `RowTarget::unique()` in the through collection, carrying explicit `after()` / `before()` ordering and `ValueRef` endpoints.
+- `HasManyPersistencePlanner`: yields `RowEffect::update()` effects setting owner foreign keys on added children, and either `RowEffect::delete()` (when `exclusive` or child marked removed) or null-FK `RowEffect::update()` guarded by `InverseOwnershipGuard` on unlinks.
+- `BelongsToPersistencePlanner`: yields `RowEffect::update()` effects writing target keys onto the owner or clearing nullable inner keys.
+- `HasOnePersistencePlanner`: yields unlinks for known previous targets (using `RowEffect::delete()` or nullable `RowEffect::update()`, guarded by `InverseOwnershipGuard`) before linking added targets via `RowEffect::update()->after($baseline)`.
 
 For a single-key `belongsTo`, the owner holds the foreign key in its inner field and the relation's `end()` infers that field's type from the target outer field. A `hasOne` leaves the owner field definition intact and writes the foreign key on the target.
 
-The has-many, belongs-to, and has-one planners write a `ValueRef` to copy a foreign-key value. `RecordState::setValues()` collapses it immediately when the source key is already concrete. Planners use `PersistenceContext::assertManagedRecord()` to check that the session tracks the exact `RecordState` supplied by the relation state.
+`FlushCompiler` compiles a `ChangeSet` into an immutable `FlushPlan`:
+
+- Binds `RowTarget::unique()` effects onto tracked `RecordSnapshot` handles when an unambiguous match exists (including `NEW` records and dirty non-PK join keys), adding non-PK tuple guard conditions to matched updates/deletes and marking matched unique deletes to evict stale handles on 0 affected rows.
+- Coalesces compatible effects per row (for example merging scalar patches, `NEW` insert `null` placeholders, and relation foreign-key writes into one `INSERT` or `UPDATE`, or direct surrogate-PK pivot creation with an M2M attach).
+- Rejects contradictory writes with both contributing origins (insert vs delete, conflicting field values, direct pivot edit vs M2M detach, non-no-op write against a deleted record, blind PK-only active edits combined with unloaded tuple writes except inserts carrying unresolved `ValueRef`s to `NEW` records, or disjoint `ExpectedAffectedRows`).
+- Strips no-op updates whose planned values already match original snapshots.
+- Enforces `requireSameValue()` shared-column equality at compile time when concrete and defers unresolved `ValueRef` checks into `PlannedWrite::$deferredValueAgreements`.
+- Rejects unresolved generated-key `ValueRef` cycles (`StateException`) and explicit `before()`/`after()` cycles (`InvalidCommandException`) while allowing concrete app-assigned mutual `NEW` cycles, then topologically orders the remaining writes into deterministic waves.
+- Validates the resulting `FlushPlan` through `FlushPlanValidator` (which runs `ON\Data\ORM\Persistence\Validation\FlushPlanRuleInterface` implementations; built-in `FlushPlanValidator::defaultRules()` checks `DeletionConflictRule`, `ImmutablePrimaryKeyRule`, and `ResolvableKeyReferenceRule`, and custom rule stacks can be injected into `FlushCompiler`). A failed flush restores the pre-flush `SessionCheckpoint`, including staged relation edits.
 
 ## Internal Value References
 
-`ValueRef` is an internal ORM state value used to represent a temporary dependency on another `RecordState` field. A `RecordState` may temporarily hold a `ValueRef` in its current values and dirty values. When the referenced field later contains a concrete non-null value, `RecordState::resolveValueRefs()` collapses the reference into that concrete value.
+`ValueRef` is an immutable reference pointing to a `RecordSnapshot` and field name (`ValueRef::field($snapshot, $field)`). It lives strictly inside `RowEffect`s and `PlannedWrite`s during flush compilation and attempt resolution — never inside `RecordState` values or concrete `RowCommand` objects (`InsertCommand`, `UpdateCommand`, `DeleteCommand`).
 
-Neutral ORM persistence commands may also temporarily carry `ValueRef` values while they remain inside the flush pipeline. `CommandPlanner` and relation planners can build `InsertCommand`, `UpdateCommand`, and `DeleteCommand` instances that still contain unresolved references. The ORM resolves ready references in place before converting command values for the storage adapter.
-
-`FlushScheduler` flushes records in waves. Before each planning attempt it resolves any now-ready references and only plans records whose command-relevant values are concrete. This allows generated-key dependencies such as a new user with a new has-many post, a new belongs-to target with a new owner, or a new has-one owner with a new target to flush as parent/source insert first, generated value merge second, dependent record command third.
-
-Many-to-many through-row commands use `ValueRef` for mapped owner and target key fields. Within each scheduling wave, ready record writes execute before extra relation commands. Generated owner and target keys can therefore be merged into their records before `CommandValueResolver` resolves a through-row command for `CommandExecutorInterface`.
+When one write depends on another record's field value (such as a database-generated auto-increment ID or a PHP-generated value from `When::INSERT` / `When::UPDATE`), `FlushCompiler` orders the source write ahead of dependents (for missing, `null`, generated, or updated fields). Inside the transaction, `FlushAttempt` resolves ready `ValueRef`s against its private per-attempt working values right before validating `deferredValueAgreements`, running field generators, and building concrete storage commands. This keeps rolled-back generated values completely isolated from live `RecordState` objects and keeps commands free of symbolic references.
 
 ## Commands
 
-Persistence commands are database-neutral:
+Persistence commands are database-neutral, immutable, and strictly concrete (`RowCommand` rejects `ValueRef` instances on construction):
 
 - `InsertCommand`
 - `UpdateCommand`
 - `DeleteCommand`
 
-Each command carries the owning `CollectionInterface` plus canonical field-keyed values. Commands do not carry physical table names, column names, SQL strings, database connections, repositories, or registry lookups.
+Each command carries the owning `CollectionInterface`, canonical field-keyed values, and optional `ConditionalRowCommand` per-condition `CollectionFieldSource` metadata. Commands do not carry physical table names, column names, SQL strings, database connections, repositories, or registry lookups.
 
-`CommandPlanner` is stateless. It plans:
-
-- new records as `InsertCommand`
-- dirty records with a key as `UpdateCommand`
-- removed records with a key as `DeleteCommand`
-- clean records as no command
-
-Composite identity remains first-class. Update and delete identities are keyed by primary-key field name in definition order.
-
-`FlushScheduler` preserves command result order by actual execution wave. Clean records do not block a flush, and removed keyless records are discarded without a command. Removed keyed records only require concrete delete identity values; unresolved non-identity values do not block deletion.
+Composite identity remains first-class. Update and delete identities are keyed by primary-key field name in definition order (or unique identity fields for unbound `RowTarget::unique()` writes). Clean records do not block a flush, and removed keyless records are discarded without a command. Removed keyed records only require concrete delete identity values.
 
 ## Execution
 
@@ -150,28 +147,28 @@ Composite identity remains first-class. Update and delete identities are keyed b
 public function execute(CommandInterface $command): CommandResult;
 ```
 
-`CommandExecutor` is the adapter-agnostic write boundary. It prepares a separate storage command by converting field values from canonical PHP through `ConversionGateway` (`PhpRepresentation` → `StorageRepresentation`), using the same conversion authority as query literal binding and result mapping.
+`CommandExecutor` is the adapter-agnostic write boundary. It prepares a separate storage command by converting concrete field values from canonical PHP through `ConversionGateway` (`PhpRepresentation` → `StorageRepresentation`), using the same conversion authority as query literal binding and result mapping.
 
 The built-in `SqlCommandExecutor` runs parameterized insert, update, and delete statements. `SqlCommandCompiler` resolves the physical SQL names.
 
 - The table comes from `CollectionInterface::getTable()` with the connection's table prefix.
 - Column names come from the field definitions. An unknown command field raises `InvalidCommandException`.
 
-`CommandExecutor` calls `CommandValueResolver::assertReady()` before conversion. Ready references are resolved on the original command, and unresolved references raise `InvalidCommandException` before any command is sent to the backend. `SqlCommandExecutor` receives storage values and delegates flush transactions to `ConnectionInterface`.
+`SqlCommandExecutor` receives storage values and delegates flush transactions to `ConnectionInterface`.
 
-Database executors must implement `TransactionalCommandExecutorInterface`. `FlushExecutor` runs the whole command wave inside one executor transaction and throws `NonTransactionalFlushException` when the executor does not implement that interface.
+Database executors must implement `TransactionalCommandExecutorInterface`. `FlushExecutor` always opens and owns the outermost root transaction: it rejects plain non-transactional executors with `NonTransactionalFlushException` and rejects active outer transactions (`isInTransaction() === true`) with `HistoryException` when a `FlushHistory` is attached or `PersistenceException` otherwise (`false` proceeds normally, and adapters reporting `null` proceed only under the contract that `transaction()` commits directly at a root boundary rather than nesting a savepoint inside an active outer transaction).
 
 ## Affected-row validation
 
-`FlushScheduler` validates affected rows after each command executes. Insert, update, and delete commands default to expecting exactly one affected row. Commands can carry an explicit `ExpectedAffectedRows` policy when a different result is valid.
+`FlushAttempt` validates affected rows through `AffectedRowsValidator` after each command executes. Insert, update, and delete commands default to expecting one affected row (`ExpectedAffectedRows::exactly(1)`), and merged `RowEffect`s intersect compatible expectations via `ExpectedAffectedRows::intersect()`.
 
-Many-to-many through-row deletes may use a zero-or-one affected-row policy because unlinking an already-absent through row is valid.
+Many-to-many through-row deletes use `ExpectedAffectedRows::zeroOrOne()` so unlinking an already-absent or concurrently reassigned tuple succeeds: when a matched tracked unique delete affects `0` rows, `FlushAttempt::publish()` evicts the stale handle from `RecordStateStore` without calling `markRemoved()` or deleting another session's row.
 
-When the actual affected-row count does not match the command policy, flush raises `UnexpectedAffectedRowsException`. Failed commands leave record state unchanged for that operation.
+When the actual affected-row count does not match the command policy, flush raises `UnexpectedAffectedRowsException` and rolls back. Failed commands leave session state unchanged at the pre-flush checkpoint.
 
 ## Generated Values
 
-`CommandResult` can carry generated values keyed by field name. `FlushScheduler` merges those values into the inserted `RecordState`, marks the record clean, and indexes it by `ON\Data\Key` when the key becomes complete.
+`CommandResult` can carry generated values keyed by field name. Inside a transaction, `FlushAttempt` records generated values in its private working state so later dependent writes in the same flush can resolve foreign keys; only after commit does `FlushAttempt::publish()` apply those values, mark records clean, and index complete keys in `RecordStateStore`.
 
 Field definitions declare generation with `->generator($classOrInstance, $arg = null, $when = null)`:
 
@@ -205,7 +202,7 @@ use ON\Data\Definition\Field\Generator\When;
   - The insert and update readback rules below determine which values are recovered. `CommandExecutor` converts them back to canonical PHP.
 - `UuidGenerator` — PHP-owned RFC 4122 UUID v4 string (`xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx`). No constructor arg.
 - `NowGenerator` — PHP-owned `DateTimeImmutable('now')`. Optional `$arg` is a timezone name (e.g. `UTC`) or pass `new NowGenerator('UTC')` / `new NowGenerator(new DateTimeZone('UTC'))`.
-- `PhpFieldGeneratorInterface` — PHP-owned; `CommandPlanner` runs `generate()` above adapters before INSERT/UPDATE (`When` bitmask). `$arg` may be a scalar, a list of constructor args, or a single constructor value.
+- `PhpFieldGeneratorInterface` — PHP-owned; `FlushAttempt` invokes `FieldGeneratorApplier::generate()` with a `GenerationContext` holding the current `RecordSnapshot` before INSERT/UPDATE (`When` bitmask). `$arg` may be a scalar, a list of constructor args, or a single constructor value.
 - Instances are allowed when they implement `GeneratorDefinitionArgInterface` (or you pass an explicit `$arg`); they flatten into the array definition as `class` + `arg`.
 - `autoIncrement(true)` is sugar for `generator(DatabaseGenerator::class, null, When::INSERT)`.
 
@@ -215,9 +212,7 @@ PostgreSQL, SQLite 3.35+, and MariaDB 10.5+ support `INSERT ... RETURNING`. SQL 
 
 MySQL and older SQLite or MariaDB use a single generated primary key from `lastInsertId($sequence)` and then `SELECT` any remaining values when a complete identity is available. An application-assigned key also works for the follow-up query. SQLite `RETURNING` exposes values from before AFTER triggers. SQL Server `OUTPUT` exposes pre-trigger values and fails on tables with enabled INSERT triggers. Set `insertReturning: false` in `ConnectionConfig` or `PdoConnection` to select the fallback on either engine. Supply a key for SQL Server inserts on this path because the driver's last identity can come from a table written by a trigger.
 
-Generated values use field names as keys. A requested column returned as SQL `NULL` appears with a PHP `null` value. `CommandExecutor` converts storage values before `FlushScheduler` merges them into `RecordState`.
-
-Generated values are merged into in-memory record state as soon as the insert command succeeds so later dependent commands in the same flush can resolve concrete foreign-key values. When the flush transaction fails, `FlushExecutor` restores in-memory record snapshots so rolled-back generated values are not left exposed after failure. Relation change markers remain pending so a full retry can plan again.
+Generated values use field names as keys. A requested column returned as SQL `NULL` appears with a PHP `null` value. `CommandExecutor` converts storage values before `FlushAttempt` stores them in working state and publishes them into `RecordState` on commit. When the flush transaction fails, `FlushExecutor` restores `SessionCheckpoint` so neither rolled-back generated values nor partial state edits leak into live records, and relation change markers stay pending for retry.
 
 ## Small Example
 
@@ -254,11 +249,12 @@ $generatedId = $record->getValue('id');
 
 ## Public Runtime
 
-`FlushExecutor` is the low-level orchestration service for a flush cycle. It:
+`FlushExecutor` is the orchestration service for a flush cycle. It:
 
 - synchronizes representation scalar fields and applies pending staged intents into ORM runtime state
-- plans explicit relation changes into scalar mutations and/or commands
-- flushes changed records through `FlushScheduler`
+- captures an immutable `ChangeSet` (`RecordSnapshot` + `RelationChange` objects)
+- compiles row effects from `RecordPersistencePlanner` and configured `RelationPersistencePlannerInterface` planners via `FlushCompiler` into a `FlushPlan`
+- runs `FlushAttempt` inside a flush-owned outermost transaction and publishes results to session state and `FlushHistory` only after commit
 - returns `FlushResult` with sync plans and command results
 
 `Session` is the small runtime container around tracked representations, records, and relations. It provides public entry points for staging writes, explicitly editing relations via `Session::relation()`, syncing scalar fields via `sync()`, and flushing planned persistence work.

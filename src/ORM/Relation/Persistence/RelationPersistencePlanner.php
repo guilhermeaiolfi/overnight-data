@@ -8,19 +8,10 @@ use InvalidArgumentException;
 use ON\Data\Definition\Exception\RelationException;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Exception\RelationPersistenceException;
-use ON\Data\ORM\Persistence\CommandBuffer;
-use ON\Data\ORM\Persistence\PersistenceContext;
-use ON\Data\ORM\Persistence\PersistencePlanValidator;
-use ON\Data\ORM\Relation\RelationStateInterface;
-use ON\Data\ORM\SessionContext;
+use ON\Data\ORM\Relation\RelationChange;
 
 final class RelationPersistencePlanner
 {
-	public function __construct(
-		private readonly PersistencePlanValidator $validator = new PersistencePlanValidator(),
-	) {
-	}
-
 	public static function resolvePlanner(RelationInterface $relation): RelationPersistencePlannerInterface
 	{
 		try {
@@ -51,41 +42,13 @@ final class RelationPersistencePlanner
 		return $planner;
 	}
 
-	public function plan(SessionContext $session): RelationPersistenceResult
-	{
-		$changed = $session->getRelations()->getChanged();
-		if ($changed === []) {
-			return new RelationPersistenceResult([], []);
-		}
-
-		$context = new PersistenceContext($session, new CommandBuffer());
-		$planned = [];
-
-		foreach ($changed as $change) {
-			$relation = $this->resolveRelation($change);
-			$planner = self::resolvePlanner($relation);
-
-			$planner->plan($context, $relation, $change);
-			$planned[] = [$planner, $relation, $change];
-		}
-
-		$this->validator->validate($context);
-
-		return new RelationPersistenceResult(
-			$changed,
-			$context->getCommands()->getAll(),
-			$context->getRecordDependencies(),
-			$planned,
-		);
-	}
-
-	private function resolveRelation(RelationStateInterface $change): RelationInterface
+	public static function resolveRelation(RelationChange $change): RelationInterface
 	{
 		$relations = $change->getOwner()->getCollection()->getRelations();
 		if (! $relations->has($change->getRelationName())) {
 			throw new RelationPersistenceException(sprintf(
 				"Changed relation '%s' has no relation definition.",
-				$change->getRelationName()
+				$change->getRelationName(),
 			));
 		}
 
@@ -94,7 +57,7 @@ final class RelationPersistencePlanner
 		} catch (RelationException $exception) {
 			throw new RelationPersistenceException(sprintf(
 				"Changed relation '%s' has no relation definition.",
-				$change->getRelationName()
+				$change->getRelationName(),
 			), 0, $exception);
 		}
 	}

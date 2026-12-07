@@ -26,12 +26,4 @@ final class InsertCommand extends RowCommand
 	{
 		return $this->slots['values'];
 	}
-
-	/**
-	 * @param array<string, mixed> $values
-	 */
-	public function setValues(array $values): void
-	{
-		$this->slots['values'] = $values;
-	}
 }

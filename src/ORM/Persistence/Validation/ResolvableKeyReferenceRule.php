@@ -4,71 +4,84 @@ declare(strict_types=1);
 
 namespace ON\Data\ORM\Persistence\Validation;
 
+use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Field\Generator\When;
 use ON\Data\ORM\Exception\StateException;
-use ON\Data\ORM\Persistence\CommandInterface;
-use ON\Data\ORM\Persistence\DeleteCommand;
-use ON\Data\ORM\Persistence\InsertCommand;
-use ON\Data\ORM\Persistence\PersistenceContext;
-use ON\Data\ORM\Persistence\UpdateCommand;
+use ON\Data\ORM\Persistence\FlushPlan;
+use ON\Data\ORM\Persistence\PlannedWrite;
+use ON\Data\ORM\Persistence\RowEffectOperation;
 use ON\Data\ORM\Record\ValueRef;
 
-final class ResolvableKeyReferenceRule implements PersistencePlanRuleInterface
+final class ResolvableKeyReferenceRule implements FlushPlanRuleInterface
 {
-	public function validate(PersistenceContext $context): void
+	public function validate(FlushPlan $plan): void
 	{
-		foreach ($context->getRecords()->getAll() as $record) {
-			if ($record->isClean() || $record->isRemoved()) {
-				continue;
-			}
-
-			foreach ($record->getDirtyValues() as $field => $value) {
-				if (! $value instanceof ValueRef || $value->isResolved()) {
-					continue;
-				}
-
-				$source = $value->getRecord();
-				if (! $source->isNew()) {
-					throw new StateException(sprintf(
-						"Cannot plan relation write to '%s.%s': existing record '%s' in collection '%s' is missing required key field '%s'.",
-						$record->getCollection()->getName(),
-						$field,
-						$source->getStateHash(),
-						$source->getCollection()->getName(),
-						$value->getField(),
-					));
-				}
+		/** @var array<string, PlannedWrite> $activeWritesByHash */
+		$activeWritesByHash = [];
+		foreach ($plan->getWrites() as $write) {
+			if ($write->record !== null) {
+				$activeWritesByHash[$write->record->getStateHash()] = $write;
 			}
 		}
 
-		foreach ($context->getCommands()->getAll() as $command) {
-			$this->assertCommandValuesResolvable($command);
+		foreach ($plan->getWrites() as $write) {
+			foreach ([$write->values, $write->uniqueIdentity] as $map) {
+				foreach ($map as $field => $value) {
+					if ($value instanceof ValueRef) {
+						$this->assertValueRefValid($write->collection, (string) $field, $value, $activeWritesByHash);
+					}
+				}
+			}
+
+			foreach ($write->deferredValueAgreements as $agreement) {
+				if ($agreement['value'] instanceof ValueRef) {
+					$this->assertValueRefValid($write->collection, $agreement['field'], $agreement['value'], $activeWritesByHash);
+				}
+			}
 		}
 	}
 
-	private function assertCommandValuesResolvable(CommandInterface $command): void
-	{
-		$values = match (true) {
-			$command instanceof InsertCommand => $command->getValues(),
-			$command instanceof DeleteCommand => $command->getIdentity(),
-			$command instanceof UpdateCommand => $command->getIdentity() + $command->getChanges(),
-			default => [],
-		};
+	/**
+	 * @param array<string, PlannedWrite> $activeWritesByHash
+	 */
+	private function assertValueRefValid(
+		CollectionInterface $targetCollection,
+		string $targetField,
+		ValueRef $ref,
+		array $activeWritesByHash,
+	): void {
+		$source = $ref->getRecord();
+		$sourceHash = $source->getStateHash();
+		$sourceField = $ref->getField();
 
-		foreach ($values as $field => $value) {
-			if (! $value instanceof ValueRef || $value->isResolved() || $value->getRecord()->isNew()) {
-				continue;
+		if ($source->isNew() || $ref->isResolved()) {
+			return;
+		}
+
+		$sourceWrite = $activeWritesByHash[$sourceHash] ?? null;
+		if ($sourceWrite !== null) {
+			if (array_key_exists($sourceField, $sourceWrite->values)) {
+				return;
 			}
 
-			$source = $value->getRecord();
-
-			throw new StateException(sprintf(
-				"Cannot plan command for '%s.%s': existing record '%s' in collection '%s' is missing required key field '%s'.",
-				$command->getCollection()->getName(),
-				(string) $field,
-				$source->getStateHash(),
-				$source->getCollection()->getName(),
-				$value->getField(),
-			));
+			$fieldDef = $sourceWrite->collection->getField($sourceField);
+			$generatedWhen = match ($sourceWrite->operation) {
+				RowEffectOperation::Insert => When::INSERT,
+				RowEffectOperation::Update => When::UPDATE,
+				RowEffectOperation::Delete => 0,
+			};
+			if ($generatedWhen !== 0 && $fieldDef !== null && $fieldDef->isGeneratedWhen($generatedWhen)) {
+				return;
+			}
 		}
+
+		throw new StateException(sprintf(
+			"Cannot plan write to '%s.%s': existing record '%s' in collection '%s' is missing required key field '%s'.",
+			$targetCollection->getName(),
+			$targetField,
+			$sourceHash,
+			$source->getCollection()->getName(),
+			$sourceField,
+		));
 	}
 }

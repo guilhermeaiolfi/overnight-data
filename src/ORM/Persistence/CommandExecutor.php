@@ -13,30 +13,22 @@ use ON\Data\Mapper\Resolution\LeafNodeResolution;
 use ON\Data\ORM\Exception\InvalidCommandException;
 
 /**
- * Adapter-agnostic write boundary: projects command values from canonical PHP
- * to storage before delegating to a backend command executor.
- *
- * Resolves references on the original command and converts a separate command for storage.
+ * Adapter-agnostic write boundary: projects concrete command values from canonical
+ * PHP to storage before delegating to a backend command executor.
  */
 final class CommandExecutor implements TransactionalCommandExecutorInterface
 {
 	private readonly ConversionGateway $gateway;
 
-	private readonly CommandValueResolver $commandValueResolver;
-
 	public function __construct(
 		private readonly CommandExecutorInterface $inner,
 		?ConversionGateway $gateway = null,
-		?CommandValueResolver $commandValueResolver = null,
 	) {
 		$this->gateway = $gateway ?? ConversionGateway::createDefault();
-		$this->commandValueResolver = $commandValueResolver ?? new CommandValueResolver();
 	}
 
 	public function execute(CommandInterface $command): CommandResult
 	{
-		$this->commandValueResolver->assertReady($command);
-
 		$result = $this->inner->execute($this->toStorageCommand($command));
 
 		return $this->fromStorageResult($command->getCollection(), $result);
@@ -47,7 +39,7 @@ final class CommandExecutor implements TransactionalCommandExecutorInterface
 		return $this->inner instanceof TransactionalCommandExecutorInterface ? $this->inner->isInTransaction() : null;
 	}
 
-	public function transaction(callable $callback): mixed
+	public function assertTransactional(): void
 	{
 		if (! $this->inner instanceof TransactionalCommandExecutorInterface) {
 			throw new InvalidCommandException(sprintf(
@@ -56,8 +48,15 @@ final class CommandExecutor implements TransactionalCommandExecutorInterface
 				TransactionalCommandExecutorInterface::class,
 			));
 		}
+	}
 
-		return $this->inner->transaction($callback);
+	public function transaction(callable $callback): mixed
+	{
+		$this->assertTransactional();
+		/** @var TransactionalCommandExecutorInterface $inner */
+		$inner = $this->inner;
+
+		return $inner->transaction($callback);
 	}
 
 	private function toStorageCommand(CommandInterface $command): CommandInterface
@@ -68,26 +67,47 @@ final class CommandExecutor implements TransactionalCommandExecutorInterface
 				$this->convertValues($command->getCollection(), $command->getValues()),
 				$command->getExpectedAffectedRows(),
 			),
-			$command instanceof UpdateCommand => new UpdateCommand(
-				$command->getCollection(),
-				$this->convertValues($command->getCollection(), $command->getIdentity()),
-				$this->convertValues($command->getCollection(), $command->getChanges()),
-				$command->getExpectedAffectedRows(),
-				$command->getConditions(),
-				$command->getFieldSource(),
+			$command instanceof UpdateCommand => $this->copyConditionFieldSources(
+				$command,
+				new UpdateCommand(
+					$command->getCollection(),
+					$this->convertValues($command->getCollection(), $command->getIdentity()),
+					$this->convertValues($command->getCollection(), $command->getChanges()),
+					$command->getExpectedAffectedRows(),
+					$command->getConditionFieldSources() === [] ? $command->getConditions() : [],
+					$command->getFieldSource(),
+				),
 			),
-			$command instanceof DeleteCommand => new DeleteCommand(
-				$command->getCollection(),
-				$this->convertValues($command->getCollection(), $command->getIdentity()),
-				$command->getExpectedAffectedRows(),
-				$command->getConditions(),
-				$command->getFieldSource(),
+			$command instanceof DeleteCommand => $this->copyConditionFieldSources(
+				$command,
+				new DeleteCommand(
+					$command->getCollection(),
+					$this->convertValues($command->getCollection(), $command->getIdentity()),
+					$command->getExpectedAffectedRows(),
+					$command->getConditionFieldSources() === [] ? $command->getConditions() : [],
+					$command->getFieldSource(),
+				),
 			),
 			default => throw new InvalidCommandException(sprintf(
 				"Unsupported persistence command '%s'.",
 				$command::class,
 			)),
 		};
+	}
+
+	private function copyConditionFieldSources(
+		ConditionalRowCommand $source,
+		ConditionalRowCommand $target,
+	): ConditionalRowCommand {
+		if ($source->getConditionFieldSources() === []) {
+			return $target;
+		}
+
+		foreach ($source->getConditions() as $index => $condition) {
+			$target->addConditionWithFieldSource($condition, $source->getFieldSourceForCondition($index));
+		}
+
+		return $target;
 	}
 
 	private function fromStorageResult(CollectionInterface $collection, CommandResult $result): CommandResult

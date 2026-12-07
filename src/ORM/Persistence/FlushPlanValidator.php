@@ -4,38 +4,48 @@ declare(strict_types=1);
 
 namespace ON\Data\ORM\Persistence;
 
-use ON\Data\ORM\Persistence\Validation\AcyclicRecordDependenciesRule;
 use ON\Data\ORM\Persistence\Validation\DeletionConflictRule;
+use ON\Data\ORM\Persistence\Validation\FlushPlanRuleInterface;
 use ON\Data\ORM\Persistence\Validation\ImmutablePrimaryKeyRule;
-use ON\Data\ORM\Persistence\Validation\PersistencePlanRuleInterface;
 use ON\Data\ORM\Persistence\Validation\ResolvableKeyReferenceRule;
 
-final class PersistencePlanValidator
+final class FlushPlanValidator
 {
-	/** @var list<PersistencePlanRuleInterface> */
+	/** @var list<FlushPlanRuleInterface> */
 	private readonly array $rules;
 
-	/** @param list<PersistencePlanRuleInterface>|null $rules */
+	/**
+	 * @param list<FlushPlanRuleInterface>|null $rules
+	 */
 	public function __construct(?array $rules = null)
 	{
-		$this->rules = $rules ?? self::defaultRules();
+		$this->rules = $rules === null ? self::defaultRules() : array_values($rules);
 	}
 
-	/** @return list<PersistencePlanRuleInterface> */
+	/**
+	 * @return list<FlushPlanRuleInterface>
+	 */
 	public static function defaultRules(): array
 	{
 		return [
 			new DeletionConflictRule(),
 			new ImmutablePrimaryKeyRule(),
 			new ResolvableKeyReferenceRule(),
-			new AcyclicRecordDependenciesRule(),
 		];
 	}
 
-	public function validate(PersistenceContext $context): void
+	/**
+	 * @return list<FlushPlanRuleInterface>
+	 */
+	public function getRules(): array
+	{
+		return $this->rules;
+	}
+
+	public function validate(FlushPlan $plan): void
 	{
 		foreach ($this->rules as $rule) {
-			$rule->validate($context);
+			$rule->validate($plan);
 		}
 	}
 }

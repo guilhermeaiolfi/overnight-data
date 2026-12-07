@@ -32,7 +32,8 @@ final class UpdateCommand extends ConditionalRowCommand
 			throw new InvalidCommandException('Update command changes cannot be empty.');
 		}
 
-		$changedIdentityFields = array_keys(array_intersect_key($changes, $identity));
+		$primaryKeys = $collection->hasPrimaryKey() ? array_flip($collection->getPrimaryKey()) : [];
+		$changedIdentityFields = array_keys(array_intersect_key($changes, $identity, $primaryKeys));
 
 		if ($changedIdentityFields !== []) {
 			throw new InvalidCommandException(sprintf(
@@ -60,26 +61,10 @@ final class UpdateCommand extends ConditionalRowCommand
 	}
 
 	/**
-	 * @param array<string, mixed> $identity
-	 */
-	public function setIdentity(array $identity): void
-	{
-		$this->slots['identity'] = $identity;
-	}
-
-	/**
 	 * @return array<string, mixed>
 	 */
 	public function getChanges(): array
 	{
 		return $this->slots['changes'];
-	}
-
-	/**
-	 * @param array<string, mixed> $changes
-	 */
-	public function setChanges(array $changes): void
-	{
-		$this->slots['changes'] = $changes;
 	}
 }

@@ -6,10 +6,10 @@ namespace ON\Data\ORM\Persistence;
 
 use Closure;
 use ON\Data\ORM\Exception\NonTransactionalFlushException;
+use ON\Data\ORM\Exception\PersistenceException;
 use ON\Data\ORM\History\FlushCapture;
 use ON\Data\ORM\History\FlushHistory;
 use ON\Data\ORM\History\HistoryException;
-use ON\Data\ORM\Relation\Persistence\RelationPersistencePlanner;
 use ON\Data\ORM\Representation\Sync\RepresentationSyncer;
 use ON\Data\ORM\SessionContext;
 use Throwable;
@@ -18,20 +18,23 @@ final class FlushExecutor
 {
 	private CommandExecutorInterface $executor;
 	private RepresentationSyncer $syncer;
-	private FlushScheduler $scheduler;
-	private RelationPersistencePlanner $relationPlanner;
+	private FlushCompiler $compiler;
+	private FieldGeneratorApplier $fieldGenerators;
+	private AffectedRowsValidator $affectedRows;
 
 	public function __construct(
 		CommandExecutorInterface $executor,
 		?RepresentationSyncer $syncer = null,
-		?FlushScheduler $scheduler = null,
-		?RelationPersistencePlanner $relationPlanner = null,
+		?FlushCompiler $compiler = null,
 		private ?FlushHistory $history = null,
+		?FieldGeneratorApplier $fieldGenerators = null,
+		?AffectedRowsValidator $affectedRows = null,
 	) {
 		$this->executor = $executor;
 		$this->syncer = $syncer ?? new RepresentationSyncer();
-		$this->scheduler = $scheduler ?? new FlushScheduler($executor);
-		$this->relationPlanner = $relationPlanner ?? new RelationPersistencePlanner();
+		$this->compiler = $compiler ?? new FlushCompiler();
+		$this->fieldGenerators = $fieldGenerators ?? new FieldGeneratorApplier();
+		$this->affectedRows = $affectedRows ?? new AffectedRowsValidator();
 	}
 
 	public function getHistory(): ?FlushHistory
@@ -47,7 +50,7 @@ final class FlushExecutor
 		return $flusher;
 	}
 
-	/** @param (Closure(): void)|null $prepare Session preparation to run before persistence under the history guard. */
+	/** @param (Closure(): void)|null $prepare Session preparation to run before planning. */
 	public function flush(SessionContext $context, ?string $label = null, ?Closure $prepare = null): FlushResult
 	{
 		$executor = $this->executor;
@@ -59,81 +62,62 @@ final class FlushExecutor
 			));
 		}
 
-		if ($this->history === null) {
-			return $this->flushInTransaction($executor, $context, $prepare);
+		if ($executor instanceof CommandExecutor) {
+			$executor->assertTransactional();
 		}
 
-		$this->history->beginWrite();
+		$this->history?->beginWrite();
 
 		try {
 			if ($executor->isInTransaction() === true) {
-				throw HistoryException::activeTransaction();
+				throw $this->history !== null
+					? HistoryException::activeTransaction()
+					: new PersistenceException('Flush requires an outermost transaction; the executor already has an active transaction.');
 			}
 
-			return $this->flushInTransaction($executor, $context, $prepare, new FlushCapture(), $label);
+			return $this->executeFlush($executor, $context, $prepare, $label);
 		} finally {
-			$this->history->endWrite();
+			$this->history?->endWrite();
 		}
 	}
 
-	private function flushInTransaction(
+	private function executeFlush(
 		TransactionalCommandExecutorInterface $transactionalExecutor,
 		SessionContext $context,
 		?Closure $prepare,
-		?FlushCapture $capture = null,
-		?string $label = null,
+		?string $label,
 	): FlushResult {
-		$flush = null;
-		$relationResult = null;
-		$checkpoint = null;
+		$prepare?->__invoke();
+		$checkpoint = $context->checkpoint();
+		$capture = $this->history !== null ? new FlushCapture() : null;
 
 		try {
-			$result = $transactionalExecutor->transaction(function () use (
-				$context,
-				$capture,
-				$prepare,
-				&$checkpoint,
-				&$flush,
-				&$relationResult,
-			): FlushResult {
-				$prepare?->__invoke();
-				$checkpoint = $context->checkpoint();
-				$records = $context->getRecords();
+			$syncResult = $this->syncer->sync($context);
+			$changeSet = ChangeSet::capture($context);
+			$plan = $this->compiler->compile($changeSet);
+			$attempt = new FlushAttempt($plan, $capture, $this->fieldGenerators, $this->affectedRows);
 
-				// Sync already-tracked representations into RecordState / relation state.
-				$syncResult = $this->syncer->sync($context);
-				$relationResult = $this->relationPlanner->plan($context);
-				$flush = $this->scheduler->run(
-					$records,
-					$relationResult,
-					true,
-					$capture,
-				);
-
-				return new FlushResult(
-					$syncResult->getSyncPlans(),
-					$flush->getCommandResults(),
-				);
-			});
+			if (! $plan->isEmpty()) {
+				$transactionalExecutor->transaction(static function () use ($attempt, $transactionalExecutor, $context): void {
+					$attempt->execute($transactionalExecutor);
+					$attempt->validatePublication($context);
+				});
+			}
 		} catch (Throwable $exception) {
-			$checkpoint?->restore();
+			$checkpoint->restore();
 
 			throw $exception;
 		}
 
-		if ($flush instanceof DeferredFlushResult) {
-			$flush->finalize();
-		}
+		$attempt->publish($context);
 
-		if ($relationResult !== null) {
-			foreach ($relationResult->getChanges() as $change) {
-				$change->clearChanges();
-			}
-		}
 		if ($capture !== null) {
 			$this->history?->recordCommitted($capture->getChanges(), $label);
 		}
 
-		return $result;
+		return new FlushResult(
+			$syncResult->getSyncPlans(),
+			$attempt->getCommandResults(),
+		);
 	}
 }
