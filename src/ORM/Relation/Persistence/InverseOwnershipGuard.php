@@ -9,10 +9,9 @@ use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Exception\RelationPersistenceException;
 use ON\Data\ORM\Exception\StateException;
-use ON\Data\ORM\Persistence\ConditionalRowCommand;
-use ON\Data\ORM\Persistence\PersistenceContext;
+use ON\Data\ORM\Persistence\RowEffect;
+use ON\Data\ORM\Record\RecordSnapshot;
 use ON\Data\ORM\Record\RecordState;
-use ON\Data\ORM\Record\ValueRef;
 use ON\Data\Query\SelectQuery;
 use function ON\Data\Query\x;
 
@@ -23,8 +22,10 @@ use function ON\Data\Query\x;
  */
 final class InverseOwnershipGuard
 {
-	public static function assertTargetCollection(RelationInterface $relation, RecordState $target): void
-	{
+	public static function assertTargetCollection(
+		RelationInterface $relation,
+		RecordState|RecordSnapshot $target,
+	): void {
 		$expected = $relation->getCollection()->getName();
 		$actual = $target->getCollection()->getName();
 		if ($actual !== $expected) {
@@ -37,12 +38,10 @@ final class InverseOwnershipGuard
 		}
 	}
 
-	/** @param array<string, mixed>|null $childValues */
 	public static function conflictsWithOwner(
 		RelationInterface $relation,
-		RecordState $owner,
-		RecordState $child,
-		?array $childValues = null,
+		RecordState|RecordSnapshot $owner,
+		RecordState|RecordSnapshot $child,
 	): bool {
 		try {
 			$innerKeys = array_values(array_map('strval', $relation->getInnerKeys()));
@@ -51,22 +50,14 @@ final class InverseOwnershipGuard
 			return false;
 		}
 
-		$childValues ??= $child->getValues();
+		$childValues = $child->getValues();
 		foreach ($innerKeys as $index => $innerField) {
 			$outerField = $outerKeys[$index] ?? '';
 			if ($outerField === '' || ! array_key_exists($outerField, $childValues)) {
 				continue;
 			}
 
-			$childValue = self::unwrapValue($childValues[$outerField]);
-			if ($childValue instanceof ValueRef) {
-				if ($childValue->getRecord() !== $owner || $childValue->getField() !== $innerField) {
-					return true;
-				}
-
-				continue;
-			}
-
+			$childValue = $childValues[$outerField];
 			if ($childValue === null) {
 				return true;
 			}
@@ -76,11 +67,7 @@ final class InverseOwnershipGuard
 				continue;
 			}
 
-			if ($ownerValue === null || $ownerValue instanceof ValueRef) {
-				return true;
-			}
-
-			if ($childValue !== $ownerValue) {
+			if ($ownerValue === null || $childValue !== $ownerValue) {
 				return true;
 			}
 		}
@@ -90,8 +77,8 @@ final class InverseOwnershipGuard
 
 	public static function assertPersistedOwnerForUnlink(
 		RelationInterface $relation,
-		RecordState $owner,
-		RecordState $child,
+		RecordSnapshot $owner,
+		RecordSnapshot $child,
 	): void {
 		if ($child->getKey() === null) {
 			return;
@@ -105,32 +92,15 @@ final class InverseOwnershipGuard
 		}
 	}
 
-	public static function requireOwnerOrder(
-		PersistenceContext $context,
+	public static function guardEffect(
+		RowEffect $effect,
 		RelationInterface $relation,
-		RecordState $owner,
-		RecordState $child,
-	): void {
-		if ($child->getKey() === null) {
-			return;
+		RecordSnapshot $owner,
+	): RowEffect {
+		if ($effect->getTarget()->getRecord()?->getKey() === null) {
+			return $effect;
 		}
 
-		$ownerKey = $owner->getKey();
-		if ($ownerKey === null) {
-			return;
-		}
-
-		$pairing = $relation->getKeyPairing();
-		if (array_diff($pairing->getLeftFields(), array_keys($ownerKey->getValues())) !== []) {
-			$context->requireRecordOrder($child, $owner);
-		}
-	}
-
-	public static function guardCommand(
-		ConditionalRowCommand $command,
-		RelationInterface $relation,
-		RecordState $owner,
-	): void {
 		$ownerKey = $owner->getKey();
 		if ($ownerKey === null) {
 			throw new RelationPersistenceException(sprintf(
@@ -142,15 +112,18 @@ final class InverseOwnershipGuard
 		$pairing = $relation->getKeyPairing();
 		$ownerIdentity = $ownerKey->getValues();
 		if (array_diff($pairing->getLeftFields(), array_keys($ownerIdentity)) === []) {
+			$conditions = [];
 			foreach ($pairing->getPairs() as $pair) {
-				$command->where($command->field($pair['right'])->eq($ownerIdentity[$pair['left']]));
+				$conditions[] = $effect->field($pair['right'])->eq($ownerIdentity[$pair['left']]);
 			}
 
-			return;
+			$guarded = $effect->where(...$conditions);
+
+			return $owner->isRemoved() ? $guarded->before($owner) : $guarded;
 		}
 
 		$ownerCollection = $owner->getCollection();
-		$targetCollection = $command->getCollection();
+		$targetCollection = $effect->getCollection();
 		$ownerRow = new SelectQuery($ownerCollection);
 		$ownerSelections = [];
 		foreach (array_values(array_unique($pairing->getLeftFields())) as $leftField) {
@@ -173,10 +146,10 @@ final class InverseOwnershipGuard
 		$exists = new SelectQuery($ownerRow->as($alias));
 		$exists->select(x()->literal(1));
 		foreach ($pairing->getPairs() as $pair) {
-			$exists->where($command->field($pair['right'])->eq($exists->field($pair['left'])));
+			$exists->where($effect->field($pair['right'])->eq($exists->field($pair['left'])));
 		}
 
-		$command->where(x()->exists($exists));
+		return $effect->where(x()->exists($exists))->before($owner);
 	}
 
 	private static function physicalTableName(CollectionInterface $collection): string
@@ -189,16 +162,16 @@ final class InverseOwnershipGuard
 	/**
 	 * @return array{0: bool, 1: mixed}
 	 */
-	private static function ownerFieldValue(RecordState $owner, string $field): array
+	private static function ownerFieldValue(RecordState|RecordSnapshot $owner, string $field): array
 	{
 		if ($owner->isNew()) {
 			if ($owner->hasValue($field)) {
-				return [true, self::unwrapValue($owner->getValue($field))];
+				return [true, $owner->getValue($field)];
 			}
 
 			$keyValues = $owner->getKey()?->getValues() ?? [];
 			if (array_key_exists($field, $keyValues)) {
-				return [true, self::unwrapValue($keyValues[$field])];
+				return [true, $keyValues[$field]];
 			}
 
 			return [false, null];
@@ -206,27 +179,18 @@ final class InverseOwnershipGuard
 
 		$originalValues = $owner->getOriginalValues();
 		if (array_key_exists($field, $originalValues)) {
-			return [true, self::unwrapValue($originalValues[$field])];
+			return [true, $originalValues[$field]];
 		}
 
 		$keyValues = $owner->getKey()?->getValues() ?? [];
 		if (array_key_exists($field, $keyValues)) {
-			return [true, self::unwrapValue($keyValues[$field])];
+			return [true, $keyValues[$field]];
 		}
 
 		if ($owner->hasValue($field) && ! array_key_exists($field, $owner->getDirtyValues())) {
-			return [true, self::unwrapValue($owner->getValue($field))];
+			return [true, $owner->getValue($field)];
 		}
 
 		return [false, null];
-	}
-
-	private static function unwrapValue(mixed $value): mixed
-	{
-		if ($value instanceof ValueRef && $value->isResolved()) {
-			return $value->resolve();
-		}
-
-		return $value;
 	}
 }

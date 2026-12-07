@@ -13,11 +13,15 @@ use ON\Data\Definition\Field\Generator\NowGenerator;
 use ON\Data\Definition\Field\Generator\UuidGenerator;
 use ON\Data\Definition\Field\Generator\When;
 use ON\Data\Definition\Registry;
-use ON\Data\ORM\Persistence\CommandPlanner;
+use ON\Data\ORM\Persistence\FlushExecutor;
 use ON\Data\ORM\Persistence\InsertCommand;
 use ON\Data\ORM\Persistence\UpdateCommand;
+use ON\Data\ORM\Record\RecordSnapshot;
 use ON\Data\ORM\Record\RecordState;
+use ON\Data\ORM\Record\RecordStateStore;
+use ON\Data\ORM\SessionContext;
 use PHPUnit\Framework\TestCase;
+use Tests\ON\Data\Support\RecordingCommandExecutor;
 
 final class FirstPartyFieldGeneratorsTest extends TestCase
 {
@@ -30,7 +34,7 @@ final class FirstPartyFieldGeneratorsTest extends TestCase
 		$value = $generator->generate(new GenerationContext(
 			$users,
 			$field,
-			RecordState::new($users, []),
+			RecordSnapshot::new($users, []),
 			When::INSERT,
 		));
 
@@ -49,7 +53,7 @@ final class FirstPartyFieldGeneratorsTest extends TestCase
 		$context = new GenerationContext(
 			$users,
 			$field,
-			RecordState::new($users, []),
+			RecordSnapshot::new($users, []),
 			When::INSERT,
 		);
 
@@ -65,7 +69,7 @@ final class FirstPartyFieldGeneratorsTest extends TestCase
 		$value = (new NowGenerator())->generate(new GenerationContext(
 			$users,
 			$field,
-			RecordState::new($users, []),
+			RecordSnapshot::new($users, []),
 			When::INSERT,
 		));
 
@@ -84,7 +88,7 @@ final class FirstPartyFieldGeneratorsTest extends TestCase
 		$value = (new NowGenerator('UTC'))->generate(new GenerationContext(
 			$users,
 			$field,
-			RecordState::new($users, []),
+			RecordSnapshot::new($users, []),
 			When::INSERT,
 		));
 
@@ -111,7 +115,7 @@ final class FirstPartyFieldGeneratorsTest extends TestCase
 		self::assertInstanceOf(NowGenerator::class, $fromInstance);
 	}
 
-	public function testInsertPlanningAppliesUuidAndNowGenerators(): void
+	public function testInsertFlushAppliesUuidAndNowGenerators(): void
 	{
 		$users = (new Registry())
 			->collection('users')
@@ -120,9 +124,14 @@ final class FirstPartyFieldGeneratorsTest extends TestCase
 			->field('createdAt', 'datetime')->generator(NowGenerator::class, 'UTC', When::INSERT)->end()
 			->field('name', 'string')->end();
 
+		$records = new RecordStateStore();
 		$record = RecordState::new($users, ['name' => 'Ada']);
-		$command = (new CommandPlanner())->plan($record);
+		$records->add($record);
+		$executor = new RecordingCommandExecutor();
 
+		(new FlushExecutor($executor))->flush(new SessionContext($records));
+
+		$command = $executor->getCommands()[0] ?? null;
 		self::assertInstanceOf(InsertCommand::class, $command);
 		self::assertMatchesRegularExpression(
 			'/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/',
@@ -132,7 +141,7 @@ final class FirstPartyFieldGeneratorsTest extends TestCase
 		self::assertSame('UTC', $command->getValues()['createdAt']->getTimezone()->getName());
 	}
 
-	public function testUpdatePlanningAppliesNowGenerator(): void
+	public function testUpdateFlushAppliesNowGenerator(): void
 	{
 		$users = (new Registry())
 			->collection('users')
@@ -143,15 +152,19 @@ final class FirstPartyFieldGeneratorsTest extends TestCase
 				->generator(NowGenerator::class, null, When::UPDATE)
 				->end();
 
+		$records = new RecordStateStore();
 		$record = RecordState::clean($users->getKey(1), [
 			'id' => 1,
 			'name' => 'Ada',
 			'updatedAt' => new DateTimeImmutable('2020-01-01 00:00:00'),
 		]);
 		$record->setValues(['name' => 'Grace']);
+		$records->add($record);
+		$executor = new RecordingCommandExecutor();
 
-		$command = (new CommandPlanner())->plan($record);
+		(new FlushExecutor($executor))->flush(new SessionContext($records));
 
+		$command = $executor->getCommands()[0] ?? null;
 		self::assertInstanceOf(UpdateCommand::class, $command);
 		self::assertInstanceOf(DateTimeImmutable::class, $command->getChanges()['updatedAt']);
 		self::assertNotSame('2020-01-01 00:00:00', $command->getChanges()['updatedAt']->format('Y-m-d H:i:s'));

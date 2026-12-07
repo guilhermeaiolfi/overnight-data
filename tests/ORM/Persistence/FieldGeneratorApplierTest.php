@@ -8,15 +8,20 @@ use ON\Data\Definition\Field\Generator\GenerationContext;
 use ON\Data\Definition\Field\Generator\PhpFieldGeneratorInterface;
 use ON\Data\Definition\Field\Generator\When;
 use ON\Data\Definition\Registry;
-use ON\Data\ORM\Persistence\CommandPlanner;
+use ON\Data\ORM\Persistence\FieldGeneratorApplier;
+use ON\Data\ORM\Persistence\FlushExecutor;
 use ON\Data\ORM\Persistence\InsertCommand;
 use ON\Data\ORM\Persistence\UpdateCommand;
+use ON\Data\ORM\Record\RecordSnapshot;
 use ON\Data\ORM\Record\RecordState;
+use ON\Data\ORM\Record\RecordStateStore;
+use ON\Data\ORM\SessionContext;
 use PHPUnit\Framework\TestCase;
+use Tests\ON\Data\Support\RecordingCommandExecutor;
 
 final class FieldGeneratorApplierTest extends TestCase
 {
-	public function testInsertPlanningAppliesPhpGeneratorWhenValueMissing(): void
+	public function testInsertFlushAppliesPhpGeneratorWhenValueMissing(): void
 	{
 		$users = (new Registry())
 			->collection('users')
@@ -27,8 +32,13 @@ final class FieldGeneratorApplierTest extends TestCase
 				->end();
 
 		$record = RecordState::new($users, ['id' => 1]);
-		$command = (new CommandPlanner())->plan($record);
+		$records = new RecordStateStore();
+		$records->add($record);
+		$executor = new RecordingCommandExecutor();
 
+		(new FlushExecutor($executor))->flush(new SessionContext($records));
+
+		$command = $executor->getCommands()[0] ?? null;
 		self::assertInstanceOf(InsertCommand::class, $command);
 		self::assertSame('x-ok', $command->getValues()['token']);
 		self::assertSame('x-ok', $record->getValue('token'));
@@ -44,14 +54,13 @@ final class FieldGeneratorApplierTest extends TestCase
 				->generator(FixedTokenGenerator::class, null, When::INSERT)
 				->end();
 
-		$record = RecordState::new($users, ['id' => 1, 'token' => 'keep']);
-		$command = (new CommandPlanner())->plan($record);
+		$snapshot = RecordSnapshot::new($users, ['id' => 1, 'token' => 'keep']);
+		$generated = (new FieldGeneratorApplier())->generate($users, $snapshot->getValues(), When::INSERT, $snapshot);
 
-		self::assertInstanceOf(InsertCommand::class, $command);
-		self::assertSame('keep', $command->getValues()['token']);
+		self::assertSame([], $generated);
 	}
 
-	public function testUpdatePlanningAppliesPhpGeneratorForWhenUpdate(): void
+	public function testUpdateFlushAppliesPhpGeneratorForWhenUpdate(): void
 	{
 		$users = (new Registry())
 			->collection('users')
@@ -68,11 +77,16 @@ final class FieldGeneratorApplierTest extends TestCase
 			'token' => 'old',
 		]);
 		$record->setValues(['name' => 'Grace']);
+		$records = new RecordStateStore();
+		$records->add($record);
+		$executor = new RecordingCommandExecutor();
 
-		$command = (new CommandPlanner())->plan($record);
+		(new FlushExecutor($executor))->flush(new SessionContext($records));
 
+		$command = $executor->getCommands()[0] ?? null;
 		self::assertInstanceOf(UpdateCommand::class, $command);
 		self::assertSame('u-ok', $command->getChanges()['token']);
+		self::assertSame('u-ok', $record->getValue('token'));
 	}
 
 	public function testInsertOmitsNullDatabaseGeneratedPrimaryKey(): void
@@ -84,8 +98,13 @@ final class FieldGeneratorApplierTest extends TestCase
 			->field('name', 'string')->end();
 
 		$record = RecordState::new($users, ['id' => null, 'name' => 'Ada']);
-		$command = (new CommandPlanner())->plan($record);
+		$records = new RecordStateStore();
+		$records->add($record);
+		$executor = new RecordingCommandExecutor();
 
+		(new FlushExecutor($executor))->flush(new SessionContext($records));
+
+		$command = $executor->getCommands()[0] ?? null;
 		self::assertInstanceOf(InsertCommand::class, $command);
 		self::assertArrayNotHasKey('id', $command->getValues());
 		self::assertSame('Ada', $command->getValues()['name']);

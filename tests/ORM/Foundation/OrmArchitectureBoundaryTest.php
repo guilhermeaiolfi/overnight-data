@@ -90,4 +90,44 @@ final class OrmArchitectureBoundaryTest extends TestCase
 	{
 		self::assertFalse(function_exists('ON\\Data\\ORM\\with'));
 	}
+
+	public function testCorePersistenceLayerRemainsRelationTypeAgnostic(): void
+	{
+		$files = [
+			'ChangeSet.php',
+			'FlushAttempt.php',
+			'FlushCompiler.php',
+			'FlushExecutor.php',
+			'FlushPlan.php',
+			'RowEffect.php',
+			'RowTarget.php',
+		];
+		$forbiddenPatterns = [
+			'M2MRelation',
+			'HasManyRelation',
+			'HasOneRelation',
+			'BelongsToRelation',
+			'ManyToManyPersistencePlanner',
+			'HasManyPersistencePlanner',
+			'HasOnePersistencePlanner',
+			'BelongsToPersistencePlanner',
+			'getThrough',
+		];
+
+		$persistenceRoot = dirname(__DIR__, 3) . '/src/ORM/Persistence';
+		foreach ($files as $fileName) {
+			$path = $persistenceRoot . '/' . $fileName;
+			self::assertFileExists($path);
+			$contents = file_get_contents($path);
+			self::assertNotFalse($contents);
+
+			foreach ($forbiddenPatterns as $pattern) {
+				self::assertStringNotContainsString(
+					$pattern,
+					$contents,
+					sprintf('Concrete relation pattern "%s" found in %s', $pattern, $path),
+				);
+			}
+		}
+	}
 }

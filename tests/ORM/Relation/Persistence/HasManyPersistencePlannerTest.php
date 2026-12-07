@@ -13,17 +13,19 @@ use ON\Data\Definition\Relation\HasManyRelation;
 use ON\Data\ORM\Exception\RelationPersistenceException;
 use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Exception\UnexpectedAffectedRowsException;
-use ON\Data\ORM\Persistence\CommandBuffer;
 use ON\Data\ORM\Persistence\CommandExecutor;
 use ON\Data\ORM\Persistence\FlushExecutor;
-use ON\Data\ORM\Persistence\PersistenceContext;
+use ON\Data\ORM\Persistence\RowEffect;
+use ON\Data\ORM\Persistence\RowEffectOperation;
+use ON\Data\ORM\Record\RecordSnapshot;
 use ON\Data\ORM\Record\RecordState;
-use ON\Data\ORM\Record\RecordStateStore;
 use ON\Data\ORM\Record\ValueRef;
 use ON\Data\ORM\Relation\Persistence\HasManyPersistencePlanner;
 use ON\Data\ORM\Relation\RelationStateStore;
+use ON\Data\ORM\Relation\ToManyRelationChange;
 use ON\Data\ORM\Relation\ToManyRelationState;
-use ON\Data\Schema\RepresentationFieldSchema;
+use ON\Data\ORM\Relation\ToOneRelationChange;
+use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RepresentationSchema;
 use PDO;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
@@ -34,146 +36,125 @@ final class HasManyPersistencePlannerTest extends TestCase
 {
 	use OrmFixture;
 
-	public function testAddedTrackedChildCopiesOwnerKeyIntoChildOuterKey(): void
+	public function testAddedTrackedChildProducesForeignKeyUpdateEffect(): void
 	{
 		[$relation, $users, $posts] = $this->singleKeyModel();
-		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
-		$child = RecordState::clean($posts->getKey(5), ['id' => 5, 'user_id' => null]);
+		$owner = RecordSnapshot::clean($users->getKey(10), ['id' => 10]);
+		$child = RecordSnapshot::clean($posts->getKey(5), ['id' => 5, 'user_id' => null]);
 
-		$this->planSingleAdd($relation, $owner, $child);
+		$effects = $this->planSingleAdd($relation, $owner, $child);
 
-		self::assertSame(10, $child->getValue('user_id'));
+		self::assertCount(1, $effects);
+		self::assertSame(RowEffectOperation::Update, $effects[0]->getOperation());
+		self::assertSame($child, $effects[0]->getTarget()->getRecord());
+		$ref = $effects[0]->getValues()['user_id'];
+		self::assertInstanceOf(ValueRef::class, $ref);
+		self::assertSame(10, $ref->resolve());
 	}
 
 	public function testAddedTrackedChildWithCustomKeyNamesWorks(): void
 	{
 		[$relation, $accounts, $posts] = $this->customKeyModel();
-		$owner = RecordState::clean($accounts->getKey('account-1'), ['account_uuid' => 'account-1']);
-		$child = RecordState::clean($posts->getKey(5), ['id' => 5, 'author_uuid' => null]);
+		$owner = RecordSnapshot::clean($accounts->getKey('account-1'), ['account_uuid' => 'account-1']);
+		$child = RecordSnapshot::clean($posts->getKey(5), ['id' => 5, 'author_uuid' => null]);
 
-		$this->planSingleAdd($relation, $owner, $child);
+		$effects = $this->planSingleAdd($relation, $owner, $child);
 
-		self::assertSame('account-1', $child->getValue('author_uuid'));
+		$ref = $effects[0]->getValues()['author_uuid'];
+		self::assertInstanceOf(ValueRef::class, $ref);
+		self::assertSame('account-1', $ref->resolve());
 	}
 
 	public function testAddedTrackedChildWithCompositeKeysWorks(): void
 	{
 		[$relation, $users, $posts] = $this->compositeKeyModel();
-		$owner = RecordState::clean($users->getKey([7, 10]), ['tenant_id' => 7, 'user_id' => 10]);
-		$child = RecordState::clean($posts->getKey([1, 2]), ['tenant_ref' => null, 'user_ref' => null]);
+		$owner = RecordSnapshot::clean($users->getKey([7, 10]), ['tenant_id' => 7, 'user_id' => 10]);
+		$child = RecordSnapshot::clean($posts->getKey([1, 2]), ['tenant_ref' => null, 'user_ref' => null]);
 
-		$this->planSingleAdd($relation, $owner, $child);
+		$effects = $this->planSingleAdd($relation, $owner, $child);
 
-		self::assertSame(['tenant_ref' => 7, 'user_ref' => 10], $child->getValues());
+		$values = $effects[0]->getValues();
+		self::assertInstanceOf(ValueRef::class, $values['tenant_ref']);
+		self::assertInstanceOf(ValueRef::class, $values['user_ref']);
+		self::assertSame(7, $values['tenant_ref']->resolve());
+		self::assertSame(10, $values['user_ref']->resolve());
 	}
 
 	public function testAddedChildThatIsNewIsAllowedWhenOwnerKeysAreAvailable(): void
 	{
 		[$relation, $users, $posts] = $this->singleKeyModel();
-		$owner = RecordState::new($users, ['id' => 10]);
-		$child = RecordState::new($posts, ['title' => 'Draft']);
+		$owner = RecordSnapshot::new($users, ['id' => 10]);
+		$child = RecordSnapshot::new($posts, ['title' => 'Draft']);
 
-		$this->planSingleAdd($relation, $owner, $child);
+		$effects = $this->planSingleAdd($relation, $owner, $child);
 
-		self::assertTrue($child->isNew());
-		self::assertSame(['title' => 'Draft', 'user_id' => 10], $child->getValues());
+		self::assertSame($child, $effects[0]->getTarget()->getRecord());
+		$ref = $effects[0]->getValues()['user_id'];
+		self::assertInstanceOf(ValueRef::class, $ref);
+		self::assertSame(10, $ref->resolve());
 	}
 
-	public function testAddedCleanChildBecomesDirtyWhenForeignKeyChanges(): void
+	public function testMissingOwnerKeyValueProducesUnresolvedValueRef(): void
 	{
 		[$relation, $users, $posts] = $this->singleKeyModel();
-		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
-		$child = RecordState::clean($posts->getKey(5), ['id' => 5, 'user_id' => 8]);
+		$owner = RecordSnapshot::new($users, []);
+		$child = RecordSnapshot::new($posts, ['title' => 'Draft']);
 
-		$this->planSingleAdd($relation, $owner, $child);
+		$effects = $this->planSingleAdd($relation, $owner, $child);
 
-		self::assertTrue($child->isDirty());
-		self::assertSame(['user_id' => 10], $child->getDirtyValues());
-	}
-
-	public function testAddedChildWithSameForeignKeyDoesNotCreateDirtyValues(): void
-	{
-		[$relation, $users, $posts] = $this->singleKeyModel();
-		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
-		$child = RecordState::clean($posts->getKey(5), ['id' => 5, 'user_id' => 10]);
-
-		$this->planSingleAdd($relation, $owner, $child);
-
-		self::assertTrue($child->isClean());
-		self::assertSame([], $child->getDirtyValues());
-	}
-
-	public function testUnmanagedAddedChildRecordStateThrows(): void
-	{
-		[$relation, $users, $posts] = $this->singleKeyModel();
-		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
-		$child = RecordState::clean($posts->getKey(5), ['id' => 5]);
-		$collection = new ToManyRelationState($owner, 'posts', $this->schemaFor($child));
-		$collection->add(RecordState::clean($posts->getKey(5), ['id' => 5]));
-
-		$this->expectException(RelationPersistenceException::class);
-		$this->expectExceptionMessage("Relation 'posts' child RecordState is not managed by the session.");
-
-		$this->plan($relation, $collection, $this->records($owner, $child));
-	}
-
-	public function testMissingOwnerKeyValueWritesValueRef(): void
-	{
-		[$relation, $users, $posts] = $this->singleKeyModel();
-		$owner = RecordState::new($users, []);
-		$child = RecordState::new($posts, ['title' => 'Draft']);
-
-		$this->planSingleAdd($relation, $owner, $child);
-
-		$value = $child->getValue('user_id');
+		$value = $effects[0]->getValues()['user_id'];
 		self::assertInstanceOf(ValueRef::class, $value);
 		self::assertSame($owner, $value->getRecord());
 		self::assertSame('id', $value->getField());
+		self::assertFalse($value->isResolved());
 	}
 
-	public function testNullOwnerKeyValueWritesValueRef(): void
+	public function testNullOwnerKeyValueProducesUnresolvedValueRef(): void
 	{
 		[$relation, $users, $posts] = $this->singleKeyModel();
-		$owner = RecordState::new($users, ['id' => null]);
-		$child = RecordState::new($posts, ['title' => 'Draft']);
+		$owner = RecordSnapshot::new($users, ['id' => null]);
+		$child = RecordSnapshot::new($posts, ['title' => 'Draft']);
 
-		$this->planSingleAdd($relation, $owner, $child);
+		$effects = $this->planSingleAdd($relation, $owner, $child);
 
-		$value = $child->getValue('user_id');
+		$value = $effects[0]->getValues()['user_id'];
 		self::assertInstanceOf(ValueRef::class, $value);
 		self::assertSame($owner, $value->getRecord());
 		self::assertSame('id', $value->getField());
+		self::assertFalse($value->isResolved());
 	}
 
-	public function testRemovedChildOnNullableRelationSetsChildOuterKeyFieldsToNull(): void
+	public function testRemovedChildOnNullableRelationSetsChildOuterKeyFieldsToNullWithGuard(): void
 	{
 		[$relation, $users, $posts] = $this->singleKeyModel(nullable: true);
-		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
-		$child = RecordState::clean($posts->getKey(5), ['id' => 5, 'user_id' => 10]);
+		$owner = RecordSnapshot::clean($users->getKey(10), ['id' => 10]);
+		$child = RecordSnapshot::clean($posts->getKey(5), ['id' => 5, 'user_id' => 10]);
 
-		$this->planSingleRemove($relation, $owner, $child);
+		$effects = $this->planSingleRemove($relation, $owner, $child);
 
-		self::assertNull($child->getValue('user_id'));
-		self::assertSame(['user_id' => null], $child->getDirtyValues());
+		self::assertCount(1, $effects);
+		self::assertSame(RowEffectOperation::Update, $effects[0]->getOperation());
+		self::assertSame(['user_id' => null], $effects[0]->getValues());
+		self::assertCount(1, $effects[0]->getConditions());
 	}
 
 	public function testRemovedChildOnNullableCompositeRelationSetsAllChildOuterKeysToNull(): void
 	{
 		[$relation, $users, $posts] = $this->compositeKeyModel(nullable: true);
-		$owner = RecordState::clean($users->getKey([7, 10]), ['tenant_id' => 7, 'user_id' => 10]);
-		$child = RecordState::clean($posts->getKey([7, 10]), ['tenant_ref' => 7, 'user_ref' => 10]);
+		$owner = RecordSnapshot::clean($users->getKey([7, 10]), ['tenant_id' => 7, 'user_id' => 10]);
+		$child = RecordSnapshot::clean($posts->getKey([7, 10]), ['tenant_ref' => 7, 'user_ref' => 10]);
 
-		$this->planSingleRemove($relation, $owner, $child);
+		$effects = $this->planSingleRemove($relation, $owner, $child);
 
-		self::assertSame(['tenant_ref' => null, 'user_ref' => null], $child->getValues());
-		self::assertSame(['tenant_ref' => null, 'user_ref' => null], $child->getDirtyValues());
+		self::assertSame(['tenant_ref' => null, 'user_ref' => null], $effects[0]->getValues());
+		self::assertCount(2, $effects[0]->getConditions());
 	}
 
 	public function testRemovedChildOnNonNullableRelationThrows(): void
 	{
 		[$relation, $users, $posts] = $this->singleKeyModel();
-		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
-		$child = RecordState::clean($posts->getKey(5), ['id' => 5, 'user_id' => 10]);
+		$owner = RecordSnapshot::clean($users->getKey(10), ['id' => 10]);
+		$child = RecordSnapshot::clean($posts->getKey(5), ['id' => 5, 'user_id' => 10]);
 
 		$this->expectException(RelationPersistenceException::class);
 		$this->expectExceptionMessage("Relation 'posts'");
@@ -183,31 +164,18 @@ final class HasManyPersistencePlannerTest extends TestCase
 		$this->planSingleRemove($relation, $owner, $child);
 	}
 
-	public function testRemovedChildOnExclusiveRelationMarksChildRemoved(): void
+	public function testRemovedChildOnExclusiveRelationProducesDeleteEffectWithGuard(): void
 	{
 		[$relation, $users, $posts] = $this->singleKeyModel(exclusive: true);
-		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
-		$child = RecordState::clean($posts->getKey(5), ['id' => 5, 'user_id' => 10]);
+		$owner = RecordSnapshot::clean($users->getKey(10), ['id' => 10]);
+		$child = RecordSnapshot::clean($posts->getKey(5), ['id' => 5, 'user_id' => 10]);
 
-		$this->planSingleRemove($relation, $owner, $child);
+		$effects = $this->planSingleRemove($relation, $owner, $child);
 
-		self::assertTrue($child->isRemoved());
-		self::assertSame(10, $child->getValue('user_id'));
-	}
-
-	public function testRemovedChildThatIsUnmanagedThrows(): void
-	{
-		[$relation, $users, $posts] = $this->singleKeyModel(nullable: true);
-		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
-		$child = RecordState::clean($posts->getKey(5), ['id' => 5]);
-		$unmanaged = RecordState::clean($posts->getKey(5), ['id' => 5]);
-		$collection = ToManyRelationState::full($owner, 'posts', $this->schemaFor($child), [$unmanaged]);
-		$collection->remove($unmanaged);
-
-		$this->expectException(RelationPersistenceException::class);
-		$this->expectExceptionMessage('child RecordState is not managed by the session');
-
-		$this->plan($relation, $collection, $this->records($owner, $child));
+		self::assertCount(1, $effects);
+		self::assertSame(RowEffectOperation::Delete, $effects[0]->getOperation());
+		self::assertSame($child, $effects[0]->getTarget()->getRecord());
+		self::assertCount(1, $effects[0]->getConditions());
 	}
 
 	public function testPassingNonHasManyRelationThrows(): void
@@ -217,52 +185,23 @@ final class HasManyPersistencePlannerTest extends TestCase
 		$posts = $registry->collection('posts')->primaryKey('id')->field('id', 'int')->end()->field('user_id', 'int')->end();
 		$relation = $posts->belongsTo('author', 'users')->innerKey('user_id')->outerKey('id');
 		self::assertInstanceOf(BelongsToRelation::class, $relation);
-		$collection = new ToManyRelationState(RecordState::new($posts, ['user_id' => 10]), 'author', new RepresentationSchema($posts));
+		$change = new ToManyRelationChange(RecordSnapshot::new($posts, ['user_id' => 10]), 'author', [], [], [], RelationLoadKnowledge::Unknown);
 
 		$this->expectException(RelationPersistenceException::class);
 		$this->expectExceptionMessage('must be a has-many relation');
 
-		(new HasManyPersistencePlanner())->plan(
-			new PersistenceContext($this->context(), new CommandBuffer()),
-			$relation,
-			$collection,
-		);
+		iterator_to_array((new HasManyPersistencePlanner())->plan($relation, $change), false);
 	}
 
-	public function testPlannerDoesNotClearToManyRelationStateChanges(): void
+	public function testPassingToOneRelationChangeThrows(): void
 	{
-		[$relation, $users, $posts] = $this->singleKeyModel();
-		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
-		$child = RecordState::clean($posts->getKey(5), ['id' => 5]);
-		$collection = new ToManyRelationState($owner, 'posts', $this->schemaFor($child));
-		$collection->add($child);
+		[$relation, $users] = $this->singleKeyModel();
+		$change = new ToOneRelationChange(RecordSnapshot::new($users, ['id' => 10]), 'posts', null, null, RelationLoadKnowledge::Unknown);
 
-		$this->plan($relation, $collection, $this->records($owner, $child));
+		$this->expectException(RelationPersistenceException::class);
+		$this->expectExceptionMessage('must be a related collection');
 
-		self::assertTrue($collection->hasChanges());
-	}
-
-	public function testPlannerDoesNotAddCommandsToCommandBuffer(): void
-	{
-		[$relation, $users, $posts] = $this->singleKeyModel();
-		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
-		$child = RecordState::clean($posts->getKey(5), ['id' => 5]);
-		$commands = $this->planSingleAdd($relation, $owner, $child);
-
-		self::assertSame([], $commands->getAll());
-	}
-
-	public function testPlannerDoesNotMutateOwnerRecordStateValues(): void
-	{
-		[$relation, $users, $posts] = $this->singleKeyModel();
-		$owner = RecordState::clean($users->getKey(10), ['id' => 10, 'name' => 'Ada']);
-		$child = RecordState::clean($posts->getKey(5), ['id' => 5]);
-		$ownerValues = $owner->getValues();
-
-		$this->planSingleAdd($relation, $owner, $child);
-
-		self::assertSame($ownerValues, $owner->getValues());
-		self::assertTrue($owner->isClean());
+		iterator_to_array((new HasManyPersistencePlanner())->plan($relation, $change), false);
 	}
 
 	public function testValidateRejectsInvalidCollectionUnknownAndConflict(): void
@@ -315,8 +254,8 @@ final class HasManyPersistencePlannerTest extends TestCase
 	{
 		[$relation, $users, $posts] = $this->singleKeyModel(nullable: true);
 
-		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
-		$foreignChild = RecordState::clean($posts->getKey(5), ['id' => 5, 'user_id' => 99]);
+		$owner = RecordSnapshot::clean($users->getKey(10), ['id' => 10]);
+		$foreignChild = RecordSnapshot::clean($posts->getKey(5), ['id' => 5, 'user_id' => 99]);
 
 		try {
 			$this->planSingleRemove($relation, $owner, $foreignChild);
@@ -325,8 +264,8 @@ final class HasManyPersistencePlannerTest extends TestCase
 			self::assertStringContainsString('no longer belongs to this owner', $exception->getMessage());
 		}
 
-		$newOwner = RecordState::new($users, ['name' => 'Draft']);
-		$persistedChild = RecordState::clean($posts->getKey(5), ['id' => 5]);
+		$newOwner = RecordSnapshot::new($users, ['name' => 'Draft']);
+		$persistedChild = RecordSnapshot::clean($posts->getKey(5), ['id' => 5]);
 		$this->expectException(RelationPersistenceException::class);
 		$this->expectExceptionMessage('without a persisted owner identity');
 		$this->planSingleRemove($relation, $newOwner, $persistedChild);
@@ -484,51 +423,24 @@ final class HasManyPersistencePlannerTest extends TestCase
 		self::assertNull($pdo->query('SELECT parent_code FROM categories WHERE id = 2')->fetchColumn());
 	}
 
-	private function planSingleAdd(HasManyRelation $relation, RecordState $owner, RecordState $child): CommandBuffer
+	/**
+	 * @return list<RowEffect>
+	 */
+	private function planSingleAdd(HasManyRelation $relation, RecordSnapshot $owner, RecordSnapshot $child): array
 	{
-		$collection = new ToManyRelationState($owner, $relation->getName(), $this->schemaFor($child));
-		$collection->add($child);
+		$change = new ToManyRelationChange($owner, $relation->getName(), [], [$child], [], RelationLoadKnowledge::Partial);
 
-		return $this->plan($relation, $collection, $this->records($owner, $child));
+		return iterator_to_array((new HasManyPersistencePlanner())->plan($relation, $change), false);
 	}
 
-	private function planSingleRemove(HasManyRelation $relation, RecordState $owner, RecordState $child): void
+	/**
+	 * @return list<RowEffect>
+	 */
+	private function planSingleRemove(HasManyRelation $relation, RecordSnapshot $owner, RecordSnapshot $child): array
 	{
-		$collection = ToManyRelationState::full(
-			$owner,
-			$relation->getName(),
-			$this->schemaFor($child),
-			[$child],
-		);
-		$collection->remove($child);
+		$change = new ToManyRelationChange($owner, $relation->getName(), [$child], [], [$child], RelationLoadKnowledge::Full);
 
-		$this->plan($relation, $collection, $this->records($owner, $child));
-	}
-
-	private function plan(
-		HasManyRelation $relation,
-		ToManyRelationState $collection,
-		RecordStateStore $records,
-	): CommandBuffer {
-		$commands = new CommandBuffer();
-		(new HasManyPersistencePlanner())->plan(
-			new PersistenceContext($this->context(records: $records), $commands),
-			$relation,
-			$collection,
-		);
-
-		return $commands;
-	}
-
-	private function schemaFor(RecordState $record): RepresentationSchema
-	{
-		$schema = new RepresentationSchema($record->getCollection());
-		foreach (array_keys($record->getValues()) as $field) {
-			$field = (string) $field;
-			$schema->addField(new RepresentationFieldSchema($field, $record->getCollection(), $field));
-		}
-
-		return $schema;
+		return iterator_to_array((new HasManyPersistencePlanner())->plan($relation, $change), false);
 	}
 
 	/**

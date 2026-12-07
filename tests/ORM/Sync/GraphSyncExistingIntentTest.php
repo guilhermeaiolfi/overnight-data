@@ -8,9 +8,11 @@ use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Registry;
 use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\IntentBuilder;
-use ON\Data\ORM\Persistence\CommandPlanner;
 use ON\Data\ORM\Persistence\InsertCommand;
+use ON\Data\ORM\Persistence\RecordPersistencePlanner;
+use ON\Data\ORM\Persistence\RowEffectOperation;
 use ON\Data\ORM\Persistence\UpdateCommand;
+use ON\Data\ORM\Record\RecordSnapshot;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Session;
 use ON\Data\Schema\RepresentationFieldSchema;
@@ -177,9 +179,10 @@ final class GraphSyncExistingIntentTest extends TestCase
 		$record = $session->getRepresentations()->get($post)->getSingleRecord();
 		self::assertInstanceOf(RecordState::class, $record);
 
-		$command = (new CommandPlanner())->plan($record);
-		self::assertInstanceOf(InsertCommand::class, $command);
-		self::assertNotInstanceOf(UpdateCommand::class, $command);
+		$effects = iterator_to_array((new RecordPersistencePlanner())->plan(RecordSnapshot::fromState($record)), false);
+		self::assertCount(1, $effects);
+		self::assertSame(RowEffectOperation::Insert, $effects[0]->getOperation());
+		self::assertNotSame(RowEffectOperation::Update, $effects[0]->getOperation());
 	}
 
 	#[RequiresPhpExtension('pdo_sqlite')]

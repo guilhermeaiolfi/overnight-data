@@ -95,11 +95,14 @@ final readonly class SqlCommandCompiler
 		if ($extra !== []) {
 			$compiler = $this->queryCompiler();
 			$table = $this->table($collection);
-			$fieldSource = $command->getFieldSource();
 
-			foreach ($extra as $condition) {
+			foreach ($extra as $index => $condition) {
 				try {
-					$conditions[] = $compiler->compileCondition($condition, $fieldSource, $table);
+					$conditions[] = $compiler->compileCondition(
+						$condition,
+						$command->getFieldSourceForCondition($index),
+						$table,
+					);
 				} catch (UnsupportedQueryException $exception) {
 					throw new InvalidCommandException($exception->getMessage(), 0, $exception);
 				}

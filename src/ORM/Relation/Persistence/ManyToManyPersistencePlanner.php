@@ -8,35 +8,50 @@ use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Exception\RelationPersistenceException;
 use ON\Data\ORM\Exception\StateException;
-use ON\Data\ORM\Persistence\CommandInterface;
-use ON\Data\ORM\Persistence\DeleteCommand;
 use ON\Data\ORM\Persistence\ExpectedAffectedRows;
-use ON\Data\ORM\Persistence\InsertCommand;
-use ON\Data\ORM\Persistence\PersistenceContext;
-use ON\Data\ORM\Record\RecordState;
+use ON\Data\ORM\Persistence\RowEffect;
+use ON\Data\ORM\Persistence\RowTarget;
+use ON\Data\ORM\Record\RecordSnapshot;
+use ON\Data\ORM\Relation\RelationChange;
 use ON\Data\ORM\Relation\RelationMemberIdentity;
 use ON\Data\ORM\Relation\RelationStateInterface;
+use ON\Data\ORM\Relation\ToManyRelationChange;
 use ON\Data\ORM\Relation\ToManyRelationState;
 
 final class ManyToManyPersistencePlanner implements RelationPersistencePlannerInterface
 {
 	public function validate(RelationInterface $relation, RelationStateInterface $state): void
 	{
-		$collection = $this->requireManyToManyCollection($relation, $state);
-		$owner = $collection->getOwner();
+		if (! $state instanceof ToManyRelationState) {
+			throw new RelationPersistenceException(sprintf(
+				"Relation '%s' must be a related collection to use %s.",
+				$state->getRelationName(),
+				self::class,
+			));
+		}
 
-		foreach ($collection->getAdded() as $added) {
+		if (! $relation instanceof M2MRelation) {
+			throw new RelationPersistenceException(sprintf(
+				"Relation '%s' must be a many-to-many relation to use %s.",
+				$state->getRelationName(),
+				self::class,
+			));
+		}
+
+		$owner = $state->getOwner();
+
+		foreach ($state->getAdded() as $added) {
 			InverseOwnershipGuard::assertTargetCollection($relation, $added);
 		}
 
-		$removed = $collection->getRemoved();
+		$removed = $state->getRemoved();
 		if ($removed === []) {
 			return;
 		}
 
 		$baselineKeys = [];
-		if ($collection->isFullyLoaded()) {
-			foreach ($collection->getBaselineItems() as $baselineItem) {
+		if ($state->isFullyLoaded()) {
+			foreach ($state->getBaselineItems() as $baselineItem) {
 				$baselineKeys[RelationMemberIdentity::key($baselineItem)] = true;
 			}
 		}
@@ -44,7 +59,7 @@ final class ManyToManyPersistencePlanner implements RelationPersistencePlannerIn
 		foreach ($removed as $item) {
 			InverseOwnershipGuard::assertTargetCollection($relation, $item);
 
-			if ($collection->isFullyLoaded() && ! isset($baselineKeys[RelationMemberIdentity::key($item)])) {
+			if ($state->isFullyLoaded() && ! isset($baselineKeys[RelationMemberIdentity::key($item)])) {
 				throw new StateException(sprintf(
 					"Cannot detach unknown target from fully loaded relation '%s' on collection '%s'.",
 					$relation->getName(),
@@ -54,59 +69,116 @@ final class ManyToManyPersistencePlanner implements RelationPersistencePlannerIn
 		}
 	}
 
-	public function plan(PersistenceContext $context, RelationInterface $relation, RelationStateInterface $change): void
+	/**
+	 * @return iterable<RowEffect>
+	 */
+	public function plan(RelationInterface $relation, RelationChange $change): iterable
 	{
-		$collection = $this->requireManyToManyCollection($relation, $change);
+		$collection = $this->requireManyToManyChange($relation, $change);
 		/** @var M2MRelation $relation */
 
 		$throughCollection = $relation->getThrough()->getCollection();
 		$owner = $collection->getOwner();
+		$effects = [];
 
 		foreach ($collection->getAdded() as $target) {
-			$context->assertManagedRecord($target, $relation, 'target');
-			$context->getCommands()->add(new InsertCommand(
-				$throughCollection,
-				$this->buildThroughValues($relation, $owner, $target),
-			));
+			[$values, $agreements] = $this->buildThroughInsertFields($relation, $owner, $target);
+			$effect = RowEffect::insert(RowTarget::unique($throughCollection, $values), $values)
+				->after($owner, $target);
+			foreach ($agreements as [$field, $value]) {
+				$effect = $effect->requireSameValue($field, $value);
+			}
+
+			$effects[] = $effect;
 		}
 
 		foreach ($collection->getRemoved() as $target) {
-			$context->assertManagedRecord($target, $relation, 'target');
-			$context->getCommands()->add(new DeleteCommand(
-				$throughCollection,
-				$this->buildThroughValues($relation, $owner, $target),
-				ExpectedAffectedRows::zeroOrOne(),
-			));
-		}
-	}
+			[$tuple, $agreements] = $this->buildThroughDeleteTuple($relation, $owner, $target);
+			$effect = RowEffect::delete(
+				RowTarget::unique($throughCollection, $tuple),
+				expectedAffectedRows: ExpectedAffectedRows::zeroOrOne(),
+			);
+			foreach ([$owner, $target] as $endpoint) {
+				if (! $endpoint->isNew()) {
+					$effect = $effect->before($endpoint);
+				}
+			}
+			foreach ($agreements as [$field, $value]) {
+				$effect = $effect->requireSameValue($field, $value);
+			}
 
-	public function onCommand(
-		CommandInterface $command,
-		RecordState $record,
-		RelationInterface $relation,
-		RelationStateInterface $change,
-	): void {
+			$effects[] = $effect;
+		}
+
+		yield from $effects;
 	}
 
 	/**
-	 * @return array<string, mixed>
+	 * @return array{0: array<string, mixed>, 1: list<array{0: string, 1: mixed}>}
 	 */
-	private function buildThroughValues(M2MRelation $relation, RecordState $owner, RecordState $target): array
-	{
+	private function buildThroughInsertFields(
+		M2MRelation $relation,
+		RecordSnapshot $owner,
+		RecordSnapshot $target,
+	): array {
 		$values = [];
+		$agreements = [];
+		$assign = static function (string $throughField, mixed $value) use (&$values, &$agreements): void {
+			if (array_key_exists($throughField, $values)) {
+				$agreements[] = [$throughField, $value];
+			} else {
+				$values[$throughField] = $value;
+			}
+		};
+
 		foreach ($relation->getKeyPairing()->getPairs() as ['left' => $ownerField, 'right' => $throughField]) {
-			$values[$throughField] = $owner->getValueRef($ownerField);
+			$assign($throughField, $owner->getValueRef($ownerField));
 		}
 		foreach ($relation->getThrough()->getKeyPairing()->getPairs() as ['left' => $throughField, 'right' => $targetField]) {
-			$values[$throughField] = $target->getValueRef($targetField);
+			$assign($throughField, $target->getValueRef($targetField));
 		}
 
-		return $values;
+		return [$values, $agreements];
 	}
 
-	private function requireManyToManyCollection(RelationInterface $relation, RelationStateInterface $change): ToManyRelationState
+	/**
+	 * @return array{0: array<string, mixed>, 1: list<array{0: string, 1: mixed}>}
+	 */
+	private function buildThroughDeleteTuple(
+		M2MRelation $relation,
+		RecordSnapshot $owner,
+		RecordSnapshot $target,
+	): array {
+		$values = [];
+		$agreements = [];
+		$resolve = static function (RecordSnapshot $record, string $field): mixed {
+			if (! $record->isNew() && $record->hasOriginalValue($field) && $record->getOriginalValue($field) !== null) {
+				return $record->getOriginalValue($field);
+			}
+
+			return $record->getValueRef($field);
+		};
+		$assign = static function (string $throughField, mixed $value) use (&$values, &$agreements): void {
+			if (array_key_exists($throughField, $values)) {
+				$agreements[] = [$throughField, $value];
+			} else {
+				$values[$throughField] = $value;
+			}
+		};
+
+		foreach ($relation->getKeyPairing()->getPairs() as ['left' => $ownerField, 'right' => $throughField]) {
+			$assign($throughField, $resolve($owner, $ownerField));
+		}
+		foreach ($relation->getThrough()->getKeyPairing()->getPairs() as ['left' => $throughField, 'right' => $targetField]) {
+			$assign($throughField, $resolve($target, $targetField));
+		}
+
+		return [$values, $agreements];
+	}
+
+	private function requireManyToManyChange(RelationInterface $relation, RelationChange $change): ToManyRelationChange
 	{
-		if (! $change instanceof ToManyRelationState) {
+		if (! $change instanceof ToManyRelationChange) {
 			throw new RelationPersistenceException(sprintf(
 				"Relation '%s' must be a related collection to use %s.",
 				$change->getRelationName(),

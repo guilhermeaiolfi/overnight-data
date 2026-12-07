@@ -60,4 +60,21 @@ final class ExpectedAffectedRowsTest extends TestCase
 	{
 		self::assertSame('0 or 1 rows', ExpectedAffectedRows::zeroOrOne()->describe());
 	}
+
+	public function testIntersectCombinesCompatiblePoliciesAndRejectsIncompatibleOnes(): void
+	{
+		$zeroOrOne = ExpectedAffectedRows::zeroOrOne();
+		$one = ExpectedAffectedRows::exactly(1);
+		$zero = ExpectedAffectedRows::exactly(0);
+		$two = ExpectedAffectedRows::exactly(2);
+
+		self::assertSame('0 or 1 rows', $zeroOrOne->intersect($zeroOrOne)?->describe());
+		self::assertSame('1 row', $zeroOrOne->intersect($one)?->describe());
+		self::assertSame('1 row', $one->intersect($zeroOrOne)?->describe());
+		self::assertSame('0 rows', $zeroOrOne->intersect($zero)?->describe());
+		self::assertSame('2 rows', $two->intersect($two)?->describe());
+		self::assertNull($zeroOrOne->intersect($two));
+		self::assertNull($two->intersect($zeroOrOne));
+		self::assertNull($one->intersect($two));
+	}
 }

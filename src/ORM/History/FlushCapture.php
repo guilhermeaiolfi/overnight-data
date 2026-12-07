@@ -11,6 +11,7 @@ use ON\Data\ORM\Persistence\CommandResult;
 use ON\Data\ORM\Persistence\DeleteCommand;
 use ON\Data\ORM\Persistence\InsertCommand;
 use ON\Data\ORM\Persistence\UpdateCommand;
+use ON\Data\ORM\Record\RecordSnapshot;
 use ON\Data\ORM\Record\RecordState;
 
 /** @internal Stages detached changes until the enclosing flush has committed. */
@@ -19,7 +20,7 @@ final class FlushCapture
 	/** @var list<FlushChange> */
 	private array $changes = [];
 
-	public function record(CommandInterface $command, CommandResult $result, ?RecordState $record = null): void
+	public function record(CommandInterface $command, CommandResult $result, RecordState|RecordSnapshot|null $record = null): void
 	{
 		$collection = $command->getCollection();
 		$source = $record === null ? FlushChangeSource::Extra : FlushChangeSource::Record;

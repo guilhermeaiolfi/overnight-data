@@ -379,7 +379,7 @@ The default DTO array is not itself a change-notifying collection wrapper.
 
 Query hydration seeds baseline membership directly via `mergeBaseline()` with `RelationLoadKnowledge` (`Full`, `Partial`, `Unknown`). `ToOneRelationState` keeps baseline and current target `RecordState` identities (plus `baselineKnown`) so planners can distinguish unchanged, replaced, and cleared references.
 
-Relation state records intent. `RelationEditor` applies each edit atomically and checks its target and baseline. During flush, after scalar synchronization, configured planners update managed records and queue commands for through rows. `PersistencePlanValidator` checks the resulting record state and queued commands before execution. A backing collection adapter is not required, and a generic collection library does not own these ORM semantics.
+Relation state records intent. `RelationEditor` applies each edit atomically and checks its target and baseline. During flush, after scalar synchronization, `ChangeSet::capture()` snapshots changed records and relation changes so stateless planners yield declarative `RowEffect` objects, and `FlushCompiler` binds targets, merges writes, validates conflicts/cycles, and orders writes into a `FlushPlan`. A backing collection adapter is not required, and a generic collection library does not own these ORM semantics.
 
 ## Synchronization responsibilities
 
@@ -400,14 +400,13 @@ Several field updates can target one record. Persistence planning reads that rec
 | Prepare and track writable query results | `QueryResultHydrator` |
 | Field conflicts, sync planning, and batch application | `ScalarRepresentationSynchronizer` |
 | Edit relation membership explicitly and inspect diffs | `RelationEditor`, `RelationDiff`, `ToManyRelationState`, `ToOneRelationState` |
-| Apply relation deltas and validate the resulting record state | `RelationPersistencePlanner`, `PersistencePlanValidator`, and the relation's configured planner |
-| Transactional flush orchestration and rollback | `FlushExecutor` |
-| Schedule scalar/dependent commands and finalize record state | `FlushScheduler` |
+| Yield declarative relation row effects | `RelationPersistencePlanner` and each relation's `RelationPersistencePlannerInterface` planner |
+| Transactional flush orchestration, compilation, and rollback | `ChangeSet`, `FlushCompiler`, `FlushPlan`, `FlushAttempt`, `FlushExecutor` |
 | Convert command values or execute backend commands | `CommandExecutor` / `SqlCommandExecutor` |
 
 `QueryResultHydrator` binds query results to sources and tracks loaded relations. `Session::identify()` attaches existing references by key. `Session::adopt()` registers an already-built state and its records.
 
-Normal callers use `Session::flush()`. `FlushScheduler::run()` is a lower-level scheduling operation, not a substitute for session synchronization, relation planning, or transactional orchestration. See [`persistence.md`](./persistence.md) for those boundaries.
+Normal callers use `Session::flush()`. Low-level callers can compile `ChangeSet` instances with `FlushCompiler` or drive `FlushExecutor::flush()` inside a root transaction. See [`persistence.md`](./persistence.md) for those boundaries.
 
 ## Current limits
 

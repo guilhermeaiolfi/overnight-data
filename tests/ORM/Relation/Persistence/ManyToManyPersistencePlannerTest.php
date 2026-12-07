@@ -10,19 +10,17 @@ use ON\Data\Definition\Relation\HasManyRelation;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\ORM\Exception\RelationPersistenceException;
 use ON\Data\ORM\Exception\StateException;
-use ON\Data\ORM\Persistence\CommandBuffer;
-use ON\Data\ORM\Persistence\CommandInterface;
-use ON\Data\ORM\Persistence\CommandValueResolver;
-use ON\Data\ORM\Persistence\DeleteCommand;
 use ON\Data\ORM\Persistence\ExpectedAffectedRows;
-use ON\Data\ORM\Persistence\InsertCommand;
-use ON\Data\ORM\Persistence\PersistenceContext;
+use ON\Data\ORM\Persistence\RowEffect;
+use ON\Data\ORM\Persistence\RowEffectOperation;
+use ON\Data\ORM\Record\RecordSnapshot;
 use ON\Data\ORM\Record\RecordState;
-use ON\Data\ORM\Record\RecordStateStore;
 use ON\Data\ORM\Record\ValueRef;
 use ON\Data\ORM\Relation\Persistence\ManyToManyPersistencePlanner;
+use ON\Data\ORM\Relation\ToManyRelationChange;
 use ON\Data\ORM\Relation\ToManyRelationState;
-use ON\Data\Schema\RepresentationFieldSchema;
+use ON\Data\ORM\Relation\ToOneRelationChange;
+use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RepresentationSchema;
 use PHPUnit\Framework\TestCase;
 use Tests\ON\Data\ORM\Support\OrmFixture;
@@ -31,217 +29,176 @@ final class ManyToManyPersistencePlannerTest extends TestCase
 {
 	use OrmFixture;
 
-	public function testAddedTrackedTargetProducesInsertCommandForThroughCollection(): void
+	public function testAddedTrackedTargetProducesUniqueInsertEffectForThroughCollection(): void
 	{
 		[$relation, $users, $tags, $through] = $this->singleKeyModel();
-		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
-		$target = RecordState::clean($tags->getKey(3), ['id' => 3]);
-		$collection = new ToManyRelationState($owner, 'tags', $this->schemaFor($target));
-		$collection->add($target);
+		$owner = RecordSnapshot::clean($users->getKey(10), ['id' => 10]);
+		$target = RecordSnapshot::clean($tags->getKey(3), ['id' => 3]);
 
-		$commands = $this->plan($relation, $collection, $this->records($owner, $target));
+		$effects = $this->planAdd($relation, $owner, $target);
 
-		self::assertCount(1, $commands);
-		$command = $this->insertCommand($commands[0]);
-		self::assertSame($through, $command->getCollection());
-		$this->assertInsertResolvesTo($command, ['user_id' => 10, 'tag_id' => 3]);
+		self::assertCount(1, $effects);
+		$effect = $effects[0];
+		self::assertSame(RowEffectOperation::Insert, $effect->getOperation());
+		self::assertSame($through, $effect->getCollection());
+		self::assertTrue($effect->getTarget()->isUnique());
+		$this->assertValueRefFor($effect->getValues()['user_id'], $owner, 'id');
+		$this->assertValueRefFor($effect->getValues()['tag_id'], $target, 'id');
+		self::assertSame(10, $effect->getValues()['user_id']->resolve());
+		self::assertSame(3, $effect->getValues()['tag_id']->resolve());
 	}
 
-	public function testRemovedTrackedTargetProducesDeleteCommandForThroughCollection(): void
+	public function testRemovedTrackedTargetProducesUniqueDeleteEffectWithZeroOrOneExpectation(): void
 	{
 		[$relation, $users, $tags, $through] = $this->singleKeyModel();
-		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
-		$target = RecordState::clean($tags->getKey(3), ['id' => 3]);
-		$collection = ToManyRelationState::full($owner, 'tags', $this->schemaFor($target), [$target]);
-		$collection->remove($target);
+		$owner = RecordSnapshot::clean($users->getKey(10), ['id' => 10]);
+		$target = RecordSnapshot::clean($tags->getKey(3), ['id' => 3]);
 
-		$commands = $this->plan($relation, $collection, $this->records($owner, $target));
+		$effects = $this->planRemove($relation, $owner, $target);
 
-		self::assertCount(1, $commands);
-		$command = $this->deleteCommand($commands[0]);
-		self::assertSame($through, $command->getCollection());
-		$this->assertDeleteResolvesTo($command, ['user_id' => 10, 'tag_id' => 3]);
-		self::assertSame(ExpectedAffectedRows::zeroOrOne()->describe(), $command->getExpectedAffectedRows()->describe());
+		self::assertCount(1, $effects);
+		$effect = $effects[0];
+		self::assertSame(RowEffectOperation::Delete, $effect->getOperation());
+		self::assertSame($through, $effect->getCollection());
+		self::assertSame(['user_id' => 10, 'tag_id' => 3], $effect->getTarget()->getFields());
+		self::assertSame(ExpectedAffectedRows::zeroOrOne()->describe(), $effect->getExpectedAffectedRows()->describe());
+		self::assertSame([$owner, $target], array_map(static fn ($t) => $t->getRecord(), $effect->getBefore()));
 	}
 
-	public function testAddedAndRemovedCommandsPreserveInsertThenDeleteOrder(): void
+	public function testAddedAndRemovedEffectsPreserveInsertThenDeleteOrder(): void
 	{
 		[$relation, $users, $tags] = $this->singleKeyModel();
-		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
-		$addOne = RecordState::clean($tags->getKey(1), ['id' => 1]);
-		$addTwo = RecordState::clean($tags->getKey(2), ['id' => 2]);
-		$removeOne = RecordState::clean($tags->getKey(3), ['id' => 3]);
-		$removeTwo = RecordState::clean($tags->getKey(4), ['id' => 4]);
-		$collection = ToManyRelationState::full(
+		$owner = RecordSnapshot::clean($users->getKey(10), ['id' => 10]);
+		$addOne = RecordSnapshot::clean($tags->getKey(1), ['id' => 1]);
+		$addTwo = RecordSnapshot::clean($tags->getKey(2), ['id' => 2]);
+		$removeOne = RecordSnapshot::clean($tags->getKey(3), ['id' => 3]);
+		$removeTwo = RecordSnapshot::clean($tags->getKey(4), ['id' => 4]);
+
+		$change = new ToManyRelationChange(
 			$owner,
 			'tags',
-			$this->schemaFor($addOne),
 			[$removeOne, $removeTwo],
-		);
-		$collection->add($addOne);
-		$collection->add($addTwo);
-		$collection->remove($removeOne);
-		$collection->remove($removeTwo);
-
-		$commands = $this->plan(
-			$relation,
-			$collection,
-			$this->records($owner, $addOne, $addTwo, $removeOne, $removeTwo),
+			[$addOne, $addTwo],
+			[$removeOne, $removeTwo],
+			RelationLoadKnowledge::Full,
 		);
 
-		self::assertContainsOnlyInstancesOf(CommandInterface::class, $commands);
-		$firstInsert = $this->insertCommand($commands[0]);
-		$secondInsert = $this->insertCommand($commands[1]);
-		$firstDelete = $this->deleteCommand($commands[2]);
-		$secondDelete = $this->deleteCommand($commands[3]);
-		$this->assertInsertResolvesTo($firstInsert, ['user_id' => 10, 'tag_id' => 1]);
-		$this->assertInsertResolvesTo($secondInsert, ['user_id' => 10, 'tag_id' => 2]);
-		$this->assertDeleteResolvesTo($firstDelete, ['user_id' => 10, 'tag_id' => 3]);
-		$this->assertDeleteResolvesTo($secondDelete, ['user_id' => 10, 'tag_id' => 4]);
+		$effects = iterator_to_array((new ManyToManyPersistencePlanner())->plan($relation, $change), false);
+
+		self::assertCount(4, $effects);
+		self::assertSame(RowEffectOperation::Insert, $effects[0]->getOperation());
+		self::assertSame(1, $effects[0]->getValues()['tag_id']->resolve());
+		self::assertSame(RowEffectOperation::Insert, $effects[1]->getOperation());
+		self::assertSame(2, $effects[1]->getValues()['tag_id']->resolve());
+		self::assertSame(RowEffectOperation::Delete, $effects[2]->getOperation());
+		self::assertSame(['user_id' => 10, 'tag_id' => 3], $effects[2]->getTarget()->getFields());
+		self::assertSame(RowEffectOperation::Delete, $effects[3]->getOperation());
+		self::assertSame(['user_id' => 10, 'tag_id' => 4], $effects[3]->getTarget()->getFields());
 	}
 
-	public function testThroughCommandValuesAreKeyedByThroughFields(): void
+	public function testThroughEffectValuesAreKeyedByThroughFields(): void
 	{
 		[$relation, $users, $tags] = $this->singleKeyModel();
-		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
-		$target = RecordState::clean($tags->getKey(3), ['id' => 3]);
-		$collection = new ToManyRelationState($owner, 'tags', $this->schemaFor($target));
-		$collection->add($target);
+		$owner = RecordSnapshot::clean($users->getKey(10), ['id' => 10]);
+		$target = RecordSnapshot::clean($tags->getKey(3), ['id' => 3]);
 
-		$commands = $this->plan($relation, $collection, $this->records($owner, $target));
+		$effects = $this->planAdd($relation, $owner, $target);
 
-		$command = $this->insertCommand($commands[0]);
-		self::assertSame(['user_id', 'tag_id'], array_keys($command->getValues()));
+		self::assertSame(['user_id', 'tag_id'], array_keys($effects[0]->getValues()));
 	}
 
-	public function testAddedItemWithGeneratedOwnerKeyCreatesInsertCommandContainingValueRef(): void
+	public function testAddedItemWithGeneratedOwnerKeyCreatesInsertEffectContainingValueRef(): void
 	{
 		[$relation, $users, $tags] = $this->singleKeyModel();
-		$owner = RecordState::new($users, ['name' => 'Owner']);
-		$target = RecordState::clean($tags->getKey(3), ['id' => 3]);
-		$command = $this->planSingleAddAndReturnInsert($relation, $owner, $target);
+		$owner = RecordSnapshot::new($users, ['name' => 'Owner']);
+		$target = RecordSnapshot::clean($tags->getKey(3), ['id' => 3]);
 
-		$this->assertValueRefFor($command->getValues()['user_id'], $owner, 'id');
-		$this->assertValueRefFor($command->getValues()['tag_id'], $target, 'id');
-		self::assertTrue($command->getValues()['tag_id']->isResolved());
-		self::assertFalse($command->getValues()['user_id']->isResolved());
+		$effect = $this->planAdd($relation, $owner, $target)[0];
+
+		$this->assertValueRefFor($effect->getValues()['user_id'], $owner, 'id');
+		$this->assertValueRefFor($effect->getValues()['tag_id'], $target, 'id');
+		self::assertTrue($effect->getValues()['tag_id']->isResolved());
+		self::assertFalse($effect->getValues()['user_id']->isResolved());
 	}
 
-	public function testAddedItemWithGeneratedTargetKeyCreatesInsertCommandContainingValueRef(): void
+	public function testAddedItemWithGeneratedTargetKeyCreatesInsertEffectContainingValueRef(): void
 	{
 		[$relation, $users, $tags] = $this->singleKeyModel();
-		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
-		$target = RecordState::new($tags, ['name' => 'Tag']);
-		$command = $this->planSingleAddAndReturnInsert($relation, $owner, $target);
+		$owner = RecordSnapshot::clean($users->getKey(10), ['id' => 10]);
+		$target = RecordSnapshot::new($tags, ['name' => 'Tag']);
 
-		$this->assertValueRefFor($command->getValues()['user_id'], $owner, 'id');
-		$this->assertValueRefFor($command->getValues()['tag_id'], $target, 'id');
-		self::assertTrue($command->getValues()['user_id']->isResolved());
-		self::assertFalse($command->getValues()['tag_id']->isResolved());
+		$effect = $this->planAdd($relation, $owner, $target)[0];
+
+		$this->assertValueRefFor($effect->getValues()['user_id'], $owner, 'id');
+		$this->assertValueRefFor($effect->getValues()['tag_id'], $target, 'id');
+		self::assertTrue($effect->getValues()['user_id']->isResolved());
+		self::assertFalse($effect->getValues()['tag_id']->isResolved());
 	}
 
 	public function testAddedItemWithGeneratedOwnerAndTargetKeysCreatesTwoValueRefs(): void
 	{
 		[$relation, $users, $tags] = $this->singleKeyModel();
-		$owner = RecordState::new($users, ['name' => 'Owner']);
-		$target = RecordState::new($tags, ['name' => 'Tag']);
-		$command = $this->planSingleAddAndReturnInsert($relation, $owner, $target);
+		$owner = RecordSnapshot::new($users, ['name' => 'Owner']);
+		$target = RecordSnapshot::new($tags, ['name' => 'Tag']);
 
-		$this->assertValueRefFor($command->getValues()['user_id'], $owner, 'id');
-		$this->assertValueRefFor($command->getValues()['tag_id'], $target, 'id');
-		self::assertFalse($command->getValues()['user_id']->isResolved());
-		self::assertFalse($command->getValues()['tag_id']->isResolved());
+		$effect = $this->planAdd($relation, $owner, $target)[0];
+
+		$this->assertValueRefFor($effect->getValues()['user_id'], $owner, 'id');
+		$this->assertValueRefFor($effect->getValues()['tag_id'], $target, 'id');
+		self::assertFalse($effect->getValues()['user_id']->isResolved());
+		self::assertFalse($effect->getValues()['tag_id']->isResolved());
 	}
 
 	public function testCustomThroughFieldNamesWork(): void
 	{
 		[$relation, $accounts, $roles] = $this->customKeyModel();
-		$owner = RecordState::clean($accounts->getKey(10), ['id' => 10]);
-		$target = RecordState::clean($roles->getKey(3), ['id' => 3]);
-		$collection = new ToManyRelationState($owner, 'roles', $this->schemaFor($target));
-		$collection->add($target);
+		$owner = RecordSnapshot::clean($accounts->getKey(10), ['id' => 10]);
+		$target = RecordSnapshot::clean($roles->getKey(3), ['id' => 3]);
 
-		$commands = $this->plan($relation, $collection, $this->records($owner, $target));
+		$effect = $this->planAdd($relation, $owner, $target)[0];
 
-		$command = $this->insertCommand($commands[0]);
-		$this->assertInsertResolvesTo($command, ['account_ref' => 10, 'role_ref' => 3]);
+		self::assertSame(10, $effect->getValues()['account_ref']->resolve());
+		self::assertSame(3, $effect->getValues()['role_ref']->resolve());
 	}
 
 	public function testCompositeOwnerAndTargetKeysWork(): void
 	{
 		[$relation, $users, $roles] = $this->compositeKeyModel();
-		$owner = RecordState::clean($users->getKey([5, 10]), ['tenant_id' => 5, 'user_id' => 10]);
-		$target = RecordState::clean($roles->getKey([6, 3]), ['tenant_id' => 6, 'role_id' => 3]);
-		$collection = new ToManyRelationState($owner, 'roles', $this->schemaFor($target));
-		$collection->add($target);
+		$owner = RecordSnapshot::clean($users->getKey([5, 10]), ['tenant_id' => 5, 'user_id' => 10]);
+		$target = RecordSnapshot::clean($roles->getKey([6, 3]), ['tenant_id' => 6, 'role_id' => 3]);
 
-		$commands = $this->plan($relation, $collection, $this->records($owner, $target));
+		$effect = $this->planAdd($relation, $owner, $target)[0];
+		$values = $effect->getValues();
 
-		$command = $this->insertCommand($commands[0]);
-		$this->assertInsertResolvesTo($command, [
-			'tenant_ref' => 5,
-			'user_ref' => 10,
-			'role_tenant_ref' => 6,
-			'role_ref' => 3,
-		]);
+		self::assertSame(5, $values['tenant_ref']->resolve());
+		self::assertSame(10, $values['user_ref']->resolve());
+		self::assertSame(6, $values['role_tenant_ref']->resolve());
+		self::assertSame(3, $values['role_ref']->resolve());
 	}
 
-	public function testUnmanagedTargetRecordStateThrows(): void
+	public function testSharedThroughColumnRecordsValueAgreement(): void
 	{
-		[$relation, $users, $tags] = $this->singleKeyModel();
-		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
-		$target = RecordState::clean($tags->getKey(3), ['id' => 3]);
-		$collection = new ToManyRelationState($owner, 'tags', $this->schemaFor($target));
-		$collection->add(RecordState::clean($tags->getKey(3), ['id' => 3]));
+		$registry = new Registry();
+		$tags = $registry->collection('tags')->primaryKey('tenant_id', 'id')->field('tenant_id', 'int')->end()->field('id', 'int')->end();
+		$registry->collection('user_tag')->field('tenant_id', 'int')->end()->field('user_id', 'int')->end()->field('tag_id', 'int')->end();
+		$users = $registry->collection('users')->primaryKey('tenant_id', 'id')->field('tenant_id', 'int')->end()->field('id', 'int')->end();
+		$relation = $users->relation('tags', M2MRelation::class)
+			->collection('tags')
+			->innerKey(['tenant_id', 'id'])
+			->outerKey(['tenant_id', 'id'])
+			->through('user_tag')
+				->innerKey(['tenant_id', 'user_id'])
+				->outerKey(['tenant_id', 'tag_id'])
+				->end();
+		self::assertInstanceOf(M2MRelation::class, $relation);
 
-		$this->expectException(RelationPersistenceException::class);
-		$this->expectExceptionMessage("Relation 'tags' target RecordState is not managed by the session.");
+		$owner = RecordSnapshot::clean($users->getKey([7, 10]), ['tenant_id' => 7, 'id' => 10]);
+		$target = RecordSnapshot::clean($tags->getKey([7, 3]), ['tenant_id' => 7, 'id' => 3]);
 
-		$this->plan($relation, $collection, $this->records($owner, $target));
-	}
-
-	public function testMissingOwnerKeyValueCreatesUnresolvedValueRef(): void
-	{
-		[$relation, $users, $tags] = $this->singleKeyModel();
-		$owner = RecordState::new($users, []);
-		$target = RecordState::clean($tags->getKey(3), ['id' => 3]);
-		$command = $this->planSingleAddAndReturnInsert($relation, $owner, $target);
-
-		$this->assertValueRefFor($command->getValues()['user_id'], $owner, 'id');
-		self::assertFalse($command->getValues()['user_id']->isResolved());
-	}
-
-	public function testNullOwnerKeyValueCreatesUnresolvedValueRef(): void
-	{
-		[$relation, $users, $tags] = $this->singleKeyModel();
-		$owner = RecordState::new($users, ['id' => null]);
-		$target = RecordState::clean($tags->getKey(3), ['id' => 3]);
-		$command = $this->planSingleAddAndReturnInsert($relation, $owner, $target);
-
-		$this->assertValueRefFor($command->getValues()['user_id'], $owner, 'id');
-		self::assertFalse($command->getValues()['user_id']->isResolved());
-	}
-
-	public function testMissingTargetKeyValueCreatesUnresolvedValueRef(): void
-	{
-		[$relation, $users, $tags] = $this->singleKeyModel();
-		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
-		$target = RecordState::new($tags, []);
-		$command = $this->planSingleAddAndReturnInsert($relation, $owner, $target);
-
-		$this->assertValueRefFor($command->getValues()['tag_id'], $target, 'id');
-		self::assertFalse($command->getValues()['tag_id']->isResolved());
-	}
-
-	public function testNullTargetKeyValueCreatesUnresolvedValueRef(): void
-	{
-		[$relation, $users, $tags] = $this->singleKeyModel();
-		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
-		$target = RecordState::new($tags, ['id' => null]);
-		$command = $this->planSingleAddAndReturnInsert($relation, $owner, $target);
-
-		$this->assertValueRefFor($command->getValues()['tag_id'], $target, 'id');
-		self::assertFalse($command->getValues()['tag_id']->isResolved());
+		$effect = $this->planAdd($relation, $owner, $target)[0];
+		self::assertCount(1, $effect->getValueAgreements());
+		self::assertSame('tenant_id', $effect->getValueAgreements()[0]['field']);
+		$this->assertValueRefFor($effect->getValueAgreements()[0]['value'], $target, 'tenant_id');
 	}
 
 	public function testPassingNonM2MRelationThrows(): void
@@ -251,45 +208,23 @@ final class ManyToManyPersistencePlannerTest extends TestCase
 		$users = $registry->collection('users')->primaryKey('id')->field('id', 'int')->end();
 		$relation = $users->hasMany('posts', 'posts')->innerKey('id')->outerKey('id');
 		self::assertInstanceOf(HasManyRelation::class, $relation);
-		$collection = new ToManyRelationState(RecordState::new($users, ['id' => 10]), 'posts', new RepresentationSchema($users));
+		$change = new ToManyRelationChange(RecordSnapshot::new($users, ['id' => 10]), 'posts', [], [], [], RelationLoadKnowledge::Unknown);
 
 		$this->expectException(RelationPersistenceException::class);
 		$this->expectExceptionMessage('must be a many-to-many relation');
 
-		(new ManyToManyPersistencePlanner())->plan(
-			new PersistenceContext($this->context(), new CommandBuffer()),
-			$relation,
-			$collection,
-		);
+		iterator_to_array((new ManyToManyPersistencePlanner())->plan($relation, $change), false);
 	}
 
-	public function testPlannerDoesNotClearToManyRelationStateChanges(): void
+	public function testPassingToOneRelationChangeThrows(): void
 	{
-		[$relation, $users, $tags] = $this->singleKeyModel();
-		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
-		$target = RecordState::clean($tags->getKey(3), ['id' => 3]);
-		$collection = new ToManyRelationState($owner, 'tags', $this->schemaFor($target));
-		$collection->add($target);
+		[$relation, $users] = $this->singleKeyModel();
+		$change = new ToOneRelationChange(RecordSnapshot::new($users, ['id' => 10]), 'tags', null, null, RelationLoadKnowledge::Unknown);
 
-		$this->plan($relation, $collection, $this->records($owner, $target));
+		$this->expectException(RelationPersistenceException::class);
+		$this->expectExceptionMessage('must be a related collection');
 
-		self::assertTrue($collection->hasChanges());
-	}
-
-	public function testPlannerDoesNotMutateOwnerOrTargetRecordStateValues(): void
-	{
-		[$relation, $users, $tags] = $this->singleKeyModel();
-		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
-		$target = RecordState::clean($tags->getKey(3), ['id' => 3]);
-		$ownerValues = $owner->getValues();
-		$targetValues = $target->getValues();
-
-		$this->planSingleAdd($relation, $owner, $target);
-
-		self::assertSame($ownerValues, $owner->getValues());
-		self::assertSame($targetValues, $target->getValues());
-		self::assertTrue($owner->isClean());
-		self::assertTrue($target->isClean());
+		iterator_to_array((new ManyToManyPersistencePlanner())->plan($relation, $change), false);
 	}
 
 	public function testValidateRejectsInvalidCollectionAndUnknownDetach(): void
@@ -328,94 +263,31 @@ final class ManyToManyPersistencePlannerTest extends TestCase
 		$planner->validate($relation, $full);
 	}
 
-	/**
-	 * @param array<string, mixed> $expectedValues
-	 */
-	private function assertInsertResolvesTo(InsertCommand $command, array $expectedValues): void
-	{
-		(new CommandValueResolver())->assertReady($command);
-
-		self::assertSame($expectedValues, $command->getValues());
-	}
-
-	/**
-	 * @param array<string, mixed> $expectedValues
-	 */
-	private function assertDeleteResolvesTo(DeleteCommand $command, array $expectedValues): void
-	{
-		(new CommandValueResolver())->assertReady($command);
-
-		self::assertSame($expectedValues, $command->getIdentity());
-	}
-
-	private function assertValueRefFor(mixed $value, RecordState $record, string $field): void
+	private function assertValueRefFor(mixed $value, RecordSnapshot $record, string $field): void
 	{
 		self::assertInstanceOf(ValueRef::class, $value);
 		self::assertSame($record, $value->getRecord());
 		self::assertSame($field, $value->getField());
 	}
 
-	private function insertCommand(CommandInterface $command): InsertCommand
+	/**
+	 * @return list<RowEffect>
+	 */
+	private function planAdd(M2MRelation $relation, RecordSnapshot $owner, RecordSnapshot $target): array
 	{
-		if (! $command instanceof InsertCommand) {
-			self::fail('Expected an insert command.');
-		}
+		$change = new ToManyRelationChange($owner, $relation->getName(), [], [$target], [], RelationLoadKnowledge::Partial);
 
-		return $command;
-	}
-
-	private function deleteCommand(CommandInterface $command): DeleteCommand
-	{
-		if (! $command instanceof DeleteCommand) {
-			self::fail('Expected a delete command.');
-		}
-
-		return $command;
-	}
-
-	private function planSingleAdd(M2MRelation $relation, RecordState $owner, RecordState $target): void
-	{
-		$this->planSingleAddAndReturnInsert($relation, $owner, $target);
-	}
-
-	private function planSingleAddAndReturnInsert(M2MRelation $relation, RecordState $owner, RecordState $target): InsertCommand
-	{
-		$collection = new ToManyRelationState($owner, $relation->getName(), $this->schemaFor($target));
-		$collection->add($target);
-
-		$commands = $this->plan($relation, $collection, $this->records($owner, $target));
-
-		return $this->insertCommand($commands[0]);
+		return iterator_to_array((new ManyToManyPersistencePlanner())->plan($relation, $change), false);
 	}
 
 	/**
-	 * @return list<CommandInterface>
+	 * @return list<RowEffect>
 	 */
-	private function plan(
-		M2MRelation $relation,
-		ToManyRelationState $collection,
-		RecordStateStore $records,
-	): array {
-		$commands = new CommandBuffer();
-		(new ManyToManyPersistencePlanner())->plan(
-			new PersistenceContext($this->context(records: $records), $commands),
-			$relation,
-			$collection,
-		);
-
-		return $commands->getAll();
-	}
-
-	private function schemaFor(RecordState $record): RepresentationSchema
+	private function planRemove(M2MRelation $relation, RecordSnapshot $owner, RecordSnapshot $target): array
 	{
-		$schema = new RepresentationSchema($record->getCollection());
-		$fields = array_unique(array_merge(array_keys($record->getValues()), $record->getCollection()->getPrimaryKey()));
-		foreach ($fields as $field) {
-			$field = (string) $field;
-			$schema->addField(new RepresentationFieldSchema($field, $record->getCollection(), $field));
-		}
+		$change = new ToManyRelationChange($owner, $relation->getName(), [$target], [], [$target], RelationLoadKnowledge::Full);
 
-		return $schema;
+		return iterator_to_array((new ManyToManyPersistencePlanner())->plan($relation, $change), false);
 	}
 
 	/**

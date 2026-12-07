@@ -11,7 +11,7 @@ use ON\Data\ORM\Persistence\CommandValueResolver;
 use ON\Data\ORM\Persistence\DeleteCommand;
 use ON\Data\ORM\Persistence\InsertCommand;
 use ON\Data\ORM\Persistence\UpdateCommand;
-use ON\Data\ORM\Record\RecordState;
+use ON\Data\ORM\Record\RecordSnapshot;
 use PHPUnit\Framework\TestCase;
 use Tests\ON\Data\ORM\Support\OrmFixture;
 use Tests\ON\Data\Support\RecordingCommandExecutor;
@@ -83,7 +83,7 @@ final class CommandTest extends TestCase
 
 	public function testInsertCommandAllowsValueRef(): void
 	{
-		$record = RecordState::new($this->users());
+		$record = RecordSnapshot::new($this->users());
 		$ref = $record->getValueRef('id');
 
 		$command = new InsertCommand($this->users(), ['id' => $ref]);
@@ -93,7 +93,7 @@ final class CommandTest extends TestCase
 
 	public function testUpdateCommandAllowsValueRefInIdentity(): void
 	{
-		$record = RecordState::new($this->users());
+		$record = RecordSnapshot::new($this->users());
 		$ref = $record->getValueRef('id');
 
 		$command = new UpdateCommand($this->users(), ['id' => $ref], ['name' => 'Ada']);
@@ -103,7 +103,7 @@ final class CommandTest extends TestCase
 
 	public function testUpdateCommandAllowsValueRefInChanges(): void
 	{
-		$record = RecordState::new($this->users());
+		$record = RecordSnapshot::new($this->users());
 		$ref = $record->getValueRef('name');
 
 		$command = new UpdateCommand($this->users(), ['id' => 10], ['name' => $ref]);
@@ -113,7 +113,7 @@ final class CommandTest extends TestCase
 
 	public function testDeleteCommandAllowsValueRefInIdentity(): void
 	{
-		$record = RecordState::new($this->users());
+		$record = RecordSnapshot::new($this->users());
 		$ref = $record->getValueRef('id');
 
 		$command = new DeleteCommand($this->users(), ['id' => $ref]);
@@ -123,7 +123,7 @@ final class CommandTest extends TestCase
 
 	public function testCommandValueResolverResolvesInsertValues(): void
 	{
-		$record = RecordState::new($this->users(), ['id' => 10]);
+		$record = RecordSnapshot::new($this->users(), ['id' => 10]);
 		$command = new InsertCommand($this->users(), ['id' => $record->getValueRef('id')]);
 		$resolver = new CommandValueResolver();
 
@@ -134,8 +134,8 @@ final class CommandTest extends TestCase
 
 	public function testCommandValueResolverResolvesUpdateIdentityAndChanges(): void
 	{
-		$identityRecord = RecordState::new($this->users(), ['id' => 10]);
-		$nameRecord = RecordState::new($this->users(), ['name' => 'Ada']);
+		$identityRecord = RecordSnapshot::new($this->users(), ['id' => 10]);
+		$nameRecord = RecordSnapshot::new($this->users(), ['name' => 'Ada']);
 		$command = new UpdateCommand($this->users(), [
 			'id' => $identityRecord->getValueRef('id'),
 		], [
@@ -150,7 +150,7 @@ final class CommandTest extends TestCase
 
 	public function testCommandValueResolverResolvesDeleteIdentity(): void
 	{
-		$record = RecordState::new($this->users(), ['id' => 10]);
+		$record = RecordSnapshot::new($this->users(), ['id' => 10]);
 		$command = new DeleteCommand($this->users(), ['id' => $record->getValueRef('id')]);
 		$resolver = new CommandValueResolver();
 
@@ -160,7 +160,7 @@ final class CommandTest extends TestCase
 
 	public function testCommandValueResolverDetectsUnresolvedRefsInAllCommandSlots(): void
 	{
-		$record = RecordState::new($this->users());
+		$record = RecordSnapshot::new($this->users());
 		$resolver = new CommandValueResolver();
 
 		self::assertTrue($resolver->hasUnresolvedValueRefs(new InsertCommand($this->users(), [
@@ -183,7 +183,7 @@ final class CommandTest extends TestCase
 
 	public function testCommandValueResolverAssertReadyThrowsUsefulMessage(): void
 	{
-		$record = RecordState::new($this->users());
+		$record = RecordSnapshot::new($this->users());
 		$command = new InsertCommand($this->users(), ['id' => $record->getValueRef('id')]);
 
 		$this->expectException(InvalidCommandException::class);
@@ -195,11 +195,10 @@ final class CommandTest extends TestCase
 		(new CommandValueResolver())->assertReady($command);
 	}
 
-	public function testCommandValueResolverAssertReadyPassesAfterRefsResolve(): void
+	public function testCommandValueResolverAssertReadyPassesWhenRefIsResolved(): void
 	{
-		$record = RecordState::new($this->users());
+		$record = RecordSnapshot::new($this->users(), ['id' => 10]);
 		$command = new InsertCommand($this->users(), ['id' => $record->getValueRef('id')]);
-		$record->setValue('id', 10);
 		$resolver = new CommandValueResolver();
 
 		$resolver->assertReady($command);

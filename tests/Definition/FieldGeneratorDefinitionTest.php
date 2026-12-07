@@ -12,7 +12,7 @@ use ON\Data\Definition\Field\Generator\GeneratorDefinitionArgInterface;
 use ON\Data\Definition\Field\Generator\PhpFieldGeneratorInterface;
 use ON\Data\Definition\Field\Generator\When;
 use ON\Data\Definition\Registry;
-use ON\Data\ORM\Record\RecordState;
+use ON\Data\ORM\Record\RecordSnapshot;
 use PHPUnit\Framework\TestCase;
 use stdClass;
 
@@ -84,7 +84,7 @@ final class FieldGeneratorDefinitionTest extends TestCase
 			$generator->generate(new GenerationContext(
 				$users,
 				$field,
-				RecordState::new($users, []),
+				RecordSnapshot::new($users, []),
 				When::INSERT,
 			)),
 		);
