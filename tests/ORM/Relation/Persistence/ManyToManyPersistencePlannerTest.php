@@ -201,6 +201,102 @@ final class ManyToManyPersistencePlannerTest extends TestCase
 		$this->assertValueRefFor($effect->getValueAgreements()[0]['value'], $target, 'tenant_id');
 	}
 
+	public function testComputedThroughCollectionWorksWithoutExplicitThroughDeclaration(): void
+	{
+		$registry = new Registry();
+		$tags = $registry->collection('tags')->primaryKey('id')->field('id', 'int')->end();
+		$users = $registry->collection('users')->primaryKey('id')->field('id', 'int')->end();
+		$relation = $users->relation('tags', M2MRelation::class)
+			->collection('tags')
+			->innerKey('id')
+			->outerKey('id')
+			->through('user_tag')
+				->innerKey('user_id')
+				->outerKey('tag_id')
+				->end();
+		self::assertInstanceOf(M2MRelation::class, $relation);
+		self::assertNull($registry->getDeclaredCollection('user_tag'));
+
+		$computedThrough = $registry->getCollection('user_tag');
+		self::assertInstanceOf(CollectionInterface::class, $computedThrough);
+
+		$owner = RecordSnapshot::clean($users->getKey(10), ['id' => 10]);
+		$target = RecordSnapshot::clean($tags->getKey(3), ['id' => 3]);
+
+		$addEffects = $this->planAdd($relation, $owner, $target);
+		self::assertCount(1, $addEffects);
+		self::assertSame(RowEffectOperation::Insert, $addEffects[0]->getOperation());
+		self::assertSame($computedThrough, $addEffects[0]->getCollection());
+		self::assertTrue($addEffects[0]->getTarget()->isUnique());
+		self::assertSame(10, $addEffects[0]->getValues()['user_id']->resolve());
+		self::assertSame(3, $addEffects[0]->getValues()['tag_id']->resolve());
+
+		$removeEffects = $this->planRemove($relation, $owner, $target);
+		self::assertCount(1, $removeEffects);
+		self::assertSame(RowEffectOperation::Delete, $removeEffects[0]->getOperation());
+		self::assertSame($computedThrough, $removeEffects[0]->getCollection());
+		self::assertSame(['user_id' => 10, 'tag_id' => 3], $removeEffects[0]->getTarget()->getFields());
+	}
+
+	public function testRemovedTargetMissingBaselineOrdersAfterEndpointAndSharedFieldFallsBackToValueRefs(): void
+	{
+		$registry = new Registry();
+		$users = $registry->collection('users')
+			->primaryKey('id')
+			->field('id', 'int')->end()
+			->field('tenant_id', 'int')->end();
+		$tags = $registry->collection('tags')
+			->primaryKey('id')
+			->field('id', 'int')->end()
+			->field('tenant_id', 'int')->end();
+
+		$distinctRelation = $users->relation('tags', M2MRelation::class)
+			->collection('tags')
+			->innerKey('tenant_id')
+			->outerKey('id')
+			->through('user_tag_distinct')
+				->innerKey('user_tenant')
+				->outerKey('tag_id')
+				->end();
+		self::assertInstanceOf(M2MRelation::class, $distinctRelation);
+
+		$ownerWithoutTenant = RecordSnapshot::clean($users->getKey(1), ['id' => 1]);
+		$targetWithId = RecordSnapshot::clean($tags->getKey(3), ['id' => 3, 'tenant_id' => 10]);
+
+		$distinctEffect = $this->planRemove($distinctRelation, $ownerWithoutTenant, $targetWithId)[0];
+		self::assertSame([$targetWithId], array_map(static fn ($t) => $t->getRecord(), $distinctEffect->getBefore()));
+		self::assertSame([$ownerWithoutTenant], array_map(static fn ($t) => $t->getRecord(), $distinctEffect->getAfter()));
+		$this->assertValueRefFor($distinctEffect->getTarget()->getFields()['user_tenant'], $ownerWithoutTenant, 'tenant_id');
+		self::assertSame(3, $distinctEffect->getTarget()->getFields()['tag_id']);
+
+		$sharedTags = $registry->collection('shared_tags')
+			->primaryKey('id', 'shard')
+			->field('id', 'int')->end()
+			->field('shard', 'int')->end()
+			->field('tenant_id', 'int')->end();
+
+		$sharedRelation = $users->relation('shared_tags', M2MRelation::class)
+			->collection('shared_tags')
+			->innerKey(['tenant_id', 'id'])
+			->outerKey(['tenant_id', 'id'])
+			->through('user_tag_shared')
+				->innerKey(['tenant_id', 'user_id'])
+				->outerKey(['tenant_id', 'tag_id'])
+				->end();
+		self::assertInstanceOf(M2MRelation::class, $sharedRelation);
+
+		$ownerWithTenant = RecordSnapshot::clean($users->getKey(1), ['id' => 1, 'tenant_id' => 10]);
+		$targetWithoutTenant = RecordSnapshot::clean($sharedTags->getKey([3, 1]), ['id' => 3, 'shard' => 1]);
+
+		$sharedEffect = $this->planRemove($sharedRelation, $ownerWithTenant, $targetWithoutTenant)[0];
+		self::assertSame([], $sharedEffect->getBefore());
+		self::assertSame([$ownerWithTenant, $targetWithoutTenant], array_map(static fn ($t) => $t->getRecord(), $sharedEffect->getAfter()));
+		$this->assertValueRefFor($sharedEffect->getTarget()->getFields()['tenant_id'], $ownerWithTenant, 'tenant_id');
+		self::assertCount(1, $sharedEffect->getValueAgreements());
+		self::assertSame('tenant_id', $sharedEffect->getValueAgreements()[0]['field']);
+		$this->assertValueRefFor($sharedEffect->getValueAgreements()[0]['value'], $targetWithoutTenant, 'tenant_id');
+	}
+
 	public function testPassingNonM2MRelationThrows(): void
 	{
 		$registry = new Registry();

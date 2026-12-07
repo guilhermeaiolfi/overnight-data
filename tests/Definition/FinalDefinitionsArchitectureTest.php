@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\ON\Data\Definition;
 
 use ON\Data\Definition\Collection\Collection;
+use ON\Data\Definition\Exception\DefinitionNameConflictException;
 use ON\Data\Definition\Exception\InvalidDefinitionClassException;
 use ON\Data\Definition\Field\Field;
 use ON\Data\Definition\Interface\TextareaInterface;
@@ -155,6 +156,90 @@ final class FinalDefinitionsArchitectureTest extends TestCase
 		self::assertSame(['article_id'], $restoredRelation->through->getInnerKeys());
 		self::assertSame(['tag_id'], $restoredRelation->through->getOuterKeys());
 		self::assertSame($before, $restored->all());
+	}
+
+	public function testComputedThroughCollectionFollowsTheRestoredRelation(): void
+	{
+		$registry = new Registry();
+		$articles = $registry->collection('articles')->primaryKey('id')->field('id', 'int')->end();
+		$tags = $registry->collection('tags')->primaryKey('id')->field('id', 'string')->end();
+		$articles->relation('tags', M2MRelation::class)->collection('tags')->innerKey('id')->outerKey('id')
+			->through('article_tag')->innerKey('article_id')->outerKey('tag_id');
+		$tags->relation('articles', M2MRelation::class)->collection('articles')->innerKey('id')->outerKey('id')
+			->through('article_tag')->innerKey('tag_id')->outerKey('article_id');
+
+		$pivot = $registry->getCollection('article_tag');
+		self::assertInstanceOf(Collection::class, $pivot);
+		self::assertSame(['article_id', 'tag_id'], $pivot->getPrimaryKey());
+		self::assertSame('string', $pivot->getField('tag_id')?->getType());
+
+		$cached = $registry->all();
+		self::assertArrayNotHasKey('article_tag', $cached['collections']);
+		$restored = new Registry($cached);
+		self::assertSame($cached, $restored->all());
+		$restoredPivot = $restored->getCollection('article_tag');
+		self::assertInstanceOf(Collection::class, $restoredPivot);
+		$relation = $restored->getCollection('articles')?->getRelation('tags');
+		$inverse = $restored->getCollection('tags')?->getRelation('articles');
+		self::assertInstanceOf(M2MRelation::class, $relation);
+		self::assertInstanceOf(M2MRelation::class, $inverse);
+		self::assertSame($restoredPivot, $relation->getThrough()->getCollection());
+		self::assertSame($restoredPivot, $inverse->getThrough()->getCollection());
+
+		$relation->getThrough()->outerKey('label_id');
+
+		try {
+			$restored->getCollection('article_tag');
+			self::fail('Expected mismatched pivot definitions to fail.');
+		} catch (DefinitionNameConflictException $exception) {
+			self::assertStringContainsString('article_tag', $exception->getMessage());
+		}
+		$inverse->getThrough()->innerKey('label_id');
+		self::assertSame(['article_id', 'label_id'], $restoredPivot->getPrimaryKey());
+		self::assertNull($restoredPivot->getField('tag_id'));
+		self::assertSame($restoredPivot, $restored->getCollection('article_tag'));
+
+		$field = $restoredPivot->getFields()->get('label_id');
+		$restored->getCollection('tags')?->getField('id')?->type('uuid');
+		self::assertSame($field, $restoredPivot->getField('label_id'));
+		self::assertSame('uuid', $field->getType());
+		self::assertTrue($restoredPivot->has('fields.label_id'));
+		self::assertSame(['article_id', 'label_id'], $restoredPivot->all()['primaryKey']);
+		self::assertSame($restoredPivot->all(), $restoredPivot->jsonSerialize());
+		self::assertSame($restoredPivot->all(), iterator_to_array($restoredPivot));
+		self::assertSame($restoredPivot->getPrimaryKey(), $restoredPivot['primaryKey']);
+
+		$relation->through('article_label');
+		$inverse->through('article_label');
+		self::assertFalse($restored->hasCollection('article_tag'));
+		self::assertSame(['articles', 'tags', 'article_label'], array_keys($restored->getCollections()));
+
+		$explicit = $restored->collection('article_label')->primaryKey('pivot_id');
+		self::assertSame($explicit, $relation->getThrough()->getCollection());
+		self::assertSame(['pivot_id'], $explicit->getPrimaryKey());
+	}
+
+	public function testComputedThroughCollectionKeepsNumericFieldNames(): void
+	{
+		$registry = new Registry();
+		$articles = $registry->collection('articles')->primaryKey('id')->field('id', 'int')->end();
+		$registry->collection('tags')->primaryKey('id')->field('id', 'int')->end();
+		$articles->relation('tags', M2MRelation::class)->collection('tags')->innerKey('id')->outerKey('id')
+			->through('article_tag')->innerKey('0')->outerKey('1');
+
+		$pivot = $registry->getCollection('article_tag');
+		self::assertSame(['0', '1'], $pivot?->getPrimaryKey());
+		self::assertSame('int', $pivot->getField('0')?->getType());
+		self::assertSame('int', $pivot->getField('1')?->getType());
+	}
+
+	public function testMissingCollectionLookupLeavesUnrelatedRestoredDefinitionsUntouched(): void
+	{
+		$data = ['collections' => ['article' => ['class' => Collection::class]], 'views' => []];
+		$registry = new Registry($data);
+
+		self::assertNull($registry->getCollection('missing'));
+		self::assertSame($data, $registry->all());
 	}
 
 	public function testCustomOwnedRelationRoundTripsItsNestedChildWithoutRegistrySpecialCases(): void

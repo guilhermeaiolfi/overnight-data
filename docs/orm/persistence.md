@@ -104,7 +104,7 @@ Query hydration seeds relation baselines directly via `mergeBaseline()` with `Re
 
 The built-in relation planners implement `RelationPersistencePlannerInterface` (`validate()` and `plan(RelationInterface, RelationChange): iterable`):
 
-- `ManyToManyPersistencePlanner`: yields plain `RowEffect::insert()` and guarded `ExpectedAffectedRows::zeroOrOne()` `RowEffect::delete()` effects targeting `RowTarget::unique()` in the through collection, carrying explicit `after()` / `before()` ordering and `ValueRef` endpoints.
+- `ManyToManyPersistencePlanner`: yields plain `RowEffect::insert()` and guarded `ExpectedAffectedRows::zeroOrOne()` `RowEffect::delete()` effects targeting `RowTarget::unique()` in the through collection (declared explicitly or derived as a computed collection; see [`../definition-api.md`](../definition-api.md)), carrying explicit `after()` / `before()` ordering and `ValueRef` endpoints.
 - `HasManyPersistencePlanner`: yields `RowEffect::update()` effects setting owner foreign keys on added children, and either `RowEffect::delete()` (when `exclusive` or child marked removed) or null-FK `RowEffect::update()` guarded by `InverseOwnershipGuard` on unlinks.
 - `BelongsToPersistencePlanner`: yields `RowEffect::update()` effects writing target keys onto the owner or clearing nullable inner keys.
 - `HasOnePersistencePlanner`: yields unlinks for known previous targets (using `RowEffect::delete()` or nullable `RowEffect::update()`, guarded by `InverseOwnershipGuard`) before linking added targets via `RowEffect::update()->after($baseline)`.

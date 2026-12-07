@@ -7,14 +7,21 @@ namespace ON\Data\Definition;
 use InvalidArgumentException;
 use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Collection\ComputedCollection;
+use ON\Data\Definition\Collection\ComputedCollectionProviderInterface;
+use ON\Data\Definition\Exception\DefinitionNameConflictException;
 use ON\Data\Definition\Exception\InvalidDefinitionDataException;
 use ON\Data\Definition\Internal\DefinitionFactory;
 use ON\Data\Support\Dot;
 
+/** @phpstan-import-type CollectionSources from ComputedCollectionProviderInterface */
 final class Registry extends Dot
 {
 	/** @var array<string, CollectionInterface> */
 	private array $collections = [];
+
+	/** @var array<string, ComputedCollection> */
+	private array $computedCollections = [];
 
 	/**
 	 * @param array<string, mixed>|null $items
@@ -47,9 +54,10 @@ final class Registry extends Dot
 		if (isset($this->items['collections'][$name]) && is_array($this->items['collections'][$name])) {
 			$this->assertStoredClassMatches($this->items['collections'][$name], $class);
 
-			return $this->getCollection($name) ?? throw new InvalidArgumentException(sprintf("Collection '%s' is not defined.", $name));
+			return $this->getDeclaredCollection($name) ?? throw new InvalidArgumentException(sprintf("Collection '%s' is not defined.", $name));
 		}
 
+		unset($this->computedCollections[$name]);
 		$class ??= Collection::class;
 		$this->items['collections'][$name] = [];
 		$slot = &$this->items['collections'][$name];
@@ -64,6 +72,23 @@ final class Registry extends Dot
 	}
 
 	public function getCollection(string $name): ?CollectionInterface
+	{
+		$declared = $this->getDeclaredCollection($name);
+		if ($declared !== null) {
+			return $declared;
+		}
+
+		if (! isset($this->getComputedCollectionSources($name)[$name])) {
+			unset($this->computedCollections[$name]);
+
+			return null;
+		}
+
+		return $this->getComputedCollection($name);
+	}
+
+	/** @internal Access explicit definitions when deriving additional collections. */
+	public function getDeclaredCollection(string $name): ?CollectionInterface
 	{
 		if (isset($this->collections[$name])) {
 			return $this->collections[$name];
@@ -84,12 +109,11 @@ final class Registry extends Dot
 	 */
 	public function getCollections(): array
 	{
-		$collections = [];
-		foreach (array_keys($this->items['collections']) as $name) {
-			$collection = $this->getCollection((string) $name);
-			if ($collection !== null) {
-				$collections[$name] = $collection;
-			}
+		$collections = iterator_to_array($this->getDeclaredCollections());
+		$sources = $this->getComputedCollectionSources();
+		$this->computedCollections = array_intersect_key($this->computedCollections, $sources);
+		foreach (array_keys($sources) as $name) {
+			$collections[$name] = $this->getComputedCollection((string) $name);
 		}
 
 		return $collections;
@@ -97,7 +121,8 @@ final class Registry extends Dot
 
 	public function hasCollection(string $name): bool
 	{
-		return isset($this->items['collections'][$name]) && is_array($this->items['collections'][$name]);
+		return (isset($this->items['collections'][$name]) && is_array($this->items['collections'][$name]))
+			|| $this->getCollection($name) !== null;
 	}
 
 	public function getDefinition(string $name): ?DefinitionInterface
@@ -113,7 +138,7 @@ final class Registry extends Dot
 	public function getDefinitionFiles(): array
 	{
 		$files = [];
-		foreach ($this->getCollections() as $collection) {
+		foreach ($this->getDeclaredCollections() as $collection) {
 			$file = $collection->getFileDefinitionLocation();
 			if (! is_string($file)) {
 				continue;
@@ -124,6 +149,68 @@ final class Registry extends Dot
 		}
 
 		return $files;
+	}
+
+	/** @return iterable<string, CollectionInterface> */
+	private function getDeclaredCollections(): iterable
+	{
+		foreach (array_keys($this->items['collections']) as $name) {
+			$collection = $this->getDeclaredCollection((string) $name);
+			if ($collection !== null) {
+				yield $collection->getName() => $collection;
+			}
+		}
+	}
+
+	/** @return iterable<ComputedCollectionProviderInterface> */
+	private function getComputedCollectionProviders(): iterable
+	{
+		foreach ($this->items['collections'] as $collectionName => $collection) {
+			$relations = is_array($collection) ? ($collection['relations'] ?? null) : null;
+			if (! is_array($relations)) {
+				continue;
+			}
+
+			foreach ($relations as $relationName => $relation) {
+				$class = is_array($relation) ? ($relation['class'] ?? null) : null;
+				if (is_string($class) && is_a($class, ComputedCollectionProviderInterface::class, true)) {
+					$provider = $this->getDeclaredCollection((string) $collectionName)?->getRelation((string) $relationName);
+					if ($provider instanceof ComputedCollectionProviderInterface) {
+						yield $provider;
+					}
+				}
+			}
+		}
+	}
+
+	/** @return array<string, CollectionSources> */
+	private function getComputedCollectionSources(?string $onlyName = null): array
+	{
+		$collections = [];
+		foreach ($this->getComputedCollectionProviders() as $provider) {
+			$name = $provider->getComputedCollectionName();
+			if ($name === null || ($onlyName !== null && $name !== $onlyName) || isset($this->items['collections'][$name])) {
+				continue;
+			}
+
+			$sources = $provider->getComputedSources();
+			if (isset($collections[$name]) && $collections[$name] !== $sources) {
+				throw new DefinitionNameConflictException(sprintf("Computed collection '%s' has conflicting source mappings.", $name));
+			}
+
+			$collections[$name] = $sources;
+		}
+
+		return $collections;
+	}
+
+	private function getComputedCollection(string $name): ComputedCollection
+	{
+		return $this->computedCollections[$name] ??= ComputedCollection::fromSources(
+			$this,
+			$name,
+			fn (): array => $this->getComputedCollectionSources($name)[$name] ?? [],
+		);
 	}
 
 	/**
