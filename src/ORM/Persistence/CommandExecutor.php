@@ -13,30 +13,22 @@ use ON\Data\Mapper\Resolution\LeafNodeResolution;
 use ON\Data\ORM\Exception\InvalidCommandException;
 
 /**
- * Adapter-agnostic write boundary: projects command values from canonical PHP
- * to storage before delegating to a backend command executor.
- *
- * Resolves references on the original command and converts a separate command for storage.
+ * Adapter-agnostic write boundary: projects concrete command values from canonical
+ * PHP to storage before delegating to a backend command executor.
  */
 final class CommandExecutor implements TransactionalCommandExecutorInterface
 {
 	private readonly ConversionGateway $gateway;
 
-	private readonly CommandValueResolver $commandValueResolver;
-
 	public function __construct(
 		private readonly CommandExecutorInterface $inner,
 		?ConversionGateway $gateway = null,
-		?CommandValueResolver $commandValueResolver = null,
 	) {
 		$this->gateway = $gateway ?? ConversionGateway::createDefault();
-		$this->commandValueResolver = $commandValueResolver ?? new CommandValueResolver();
 	}
 
 	public function execute(CommandInterface $command): CommandResult
 	{
-		$this->commandValueResolver->assertReady($command);
-
 		$result = $this->inner->execute($this->toStorageCommand($command));
 
 		return $this->fromStorageResult($command->getCollection(), $result);

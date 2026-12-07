@@ -115,20 +115,21 @@ For a single-key `belongsTo`, the owner holds the foreign key in its inner field
 
 - Binds `RowTarget::unique()` effects onto tracked `RecordSnapshot` handles when an unambiguous match exists (including `NEW` records and dirty non-PK join keys), adding non-PK tuple guard conditions to matched updates/deletes and marking matched unique deletes to evict stale handles on 0 affected rows.
 - Coalesces compatible effects per row (for example merging scalar patches, `NEW` insert `null` placeholders, and relation foreign-key writes into one `INSERT` or `UPDATE`, or direct surrogate-PK pivot creation with an M2M attach).
-- Rejects contradictory writes with both contributing origins (insert vs delete, conflicting field values, direct pivot edit vs M2M detach, non-no-op write against a deleted record, existing-record PK edits, blind PK-only active edits combined with unloaded tuple writes except inserts carrying unresolved `ValueRef`s to `NEW` records, or disjoint `ExpectedAffectedRows`).
+- Rejects contradictory writes with both contributing origins (insert vs delete, conflicting field values, direct pivot edit vs M2M detach, non-no-op write against a deleted record, blind PK-only active edits combined with unloaded tuple writes except inserts carrying unresolved `ValueRef`s to `NEW` records, or disjoint `ExpectedAffectedRows`).
 - Strips no-op updates whose planned values already match original snapshots.
 - Enforces `requireSameValue()` shared-column equality at compile time when concrete and defers unresolved `ValueRef` checks into `PlannedWrite::$deferredValueAgreements`.
-- Rejects unresolved generated-key `ValueRef` cycles (`StateException`) and explicit `before()`/`after()` cycles (`InvalidCommandException`) while allowing concrete app-assigned mutual `NEW` cycles, then topologically orders the remaining writes into deterministic waves. A failed flush restores the pre-flush `SessionCheckpoint`, including staged relation edits.
+- Rejects unresolved generated-key `ValueRef` cycles (`StateException`) and explicit `before()`/`after()` cycles (`InvalidCommandException`) while allowing concrete app-assigned mutual `NEW` cycles, then topologically orders the remaining writes into deterministic waves.
+- Validates the resulting `FlushPlan` through `FlushPlanValidator` (which runs `ON\Data\ORM\Persistence\Validation\FlushPlanRuleInterface` implementations; built-in `FlushPlanValidator::defaultRules()` checks `DeletionConflictRule`, `ImmutablePrimaryKeyRule`, and `ResolvableKeyReferenceRule`, and custom rule stacks can be injected into `FlushCompiler`). A failed flush restores the pre-flush `SessionCheckpoint`, including staged relation edits.
 
 ## Internal Value References
 
-`ValueRef` is an immutable reference pointing to a `RecordSnapshot` and field name (`ValueRef::field($snapshot, $field)`). It lives strictly inside `RowEffect`s, `PlannedWrite`s, and pending command payloads during flush compilation and execution — never inside `RecordState` values.
+`ValueRef` is an immutable reference pointing to a `RecordSnapshot` and field name (`ValueRef::field($snapshot, $field)`). It lives strictly inside `RowEffect`s and `PlannedWrite`s during flush compilation and attempt resolution — never inside `RecordState` values or concrete `RowCommand` objects (`InsertCommand`, `UpdateCommand`, `DeleteCommand`).
 
-When one write depends on another record's field value (such as a database-generated auto-increment ID or a PHP-generated value from `When::INSERT` / `When::UPDATE`), `FlushCompiler` orders the source write ahead of dependents (for missing, `null`, generated, or updated fields). Inside the transaction, `FlushAttempt` resolves ready `ValueRef`s against its private per-attempt working values right before validating `deferredValueAgreements`, running field generators, and building storage commands. This keeps rolled-back generated values completely isolated from live `RecordState` objects.
+When one write depends on another record's field value (such as a database-generated auto-increment ID or a PHP-generated value from `When::INSERT` / `When::UPDATE`), `FlushCompiler` orders the source write ahead of dependents (for missing, `null`, generated, or updated fields). Inside the transaction, `FlushAttempt` resolves ready `ValueRef`s against its private per-attempt working values right before validating `deferredValueAgreements`, running field generators, and building concrete storage commands. This keeps rolled-back generated values completely isolated from live `RecordState` objects and keeps commands free of symbolic references.
 
 ## Commands
 
-Persistence commands are database-neutral:
+Persistence commands are database-neutral, immutable, and strictly concrete (`RowCommand` rejects `ValueRef` instances on construction):
 
 - `InsertCommand`
 - `UpdateCommand`
@@ -146,14 +147,14 @@ Composite identity remains first-class. Update and delete identities are keyed b
 public function execute(CommandInterface $command): CommandResult;
 ```
 
-`CommandExecutor` is the adapter-agnostic write boundary. It prepares a separate storage command by converting field values from canonical PHP through `ConversionGateway` (`PhpRepresentation` → `StorageRepresentation`), using the same conversion authority as query literal binding and result mapping.
+`CommandExecutor` is the adapter-agnostic write boundary. It prepares a separate storage command by converting concrete field values from canonical PHP through `ConversionGateway` (`PhpRepresentation` → `StorageRepresentation`), using the same conversion authority as query literal binding and result mapping.
 
 The built-in `SqlCommandExecutor` runs parameterized insert, update, and delete statements. `SqlCommandCompiler` resolves the physical SQL names.
 
 - The table comes from `CollectionInterface::getTable()` with the connection's table prefix.
 - Column names come from the field definitions. An unknown command field raises `InvalidCommandException`.
 
-`CommandExecutor` calls `CommandValueResolver::assertReady()` before conversion. Ready references are resolved on the original command, and unresolved references raise `InvalidCommandException` before any command is sent to the backend. `SqlCommandExecutor` receives storage values and delegates flush transactions to `ConnectionInterface`.
+`SqlCommandExecutor` receives storage values and delegates flush transactions to `ConnectionInterface`.
 
 Database executors must implement `TransactionalCommandExecutorInterface`. `FlushExecutor` always opens and owns the outermost root transaction: it rejects plain non-transactional executors with `NonTransactionalFlushException` and rejects active outer transactions (`isInTransaction() === true`) with `HistoryException` when a `FlushHistory` is attached or `PersistenceException` otherwise (`false` proceeds normally, and adapters reporting `null` proceed only under the contract that `transaction()` commits directly at a root boundary rather than nesting a savepoint inside an active outer transaction).
 

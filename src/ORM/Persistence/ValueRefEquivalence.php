@@ -97,7 +97,7 @@ final class ValueRefEquivalence
 			return;
 		}
 
-		if (! ValueEquality::equals($this->concreteValueByRoot[$root], $value)) {
+		if ($this->concreteValueByRoot[$root] !== $value) {
 			unset($this->hasConcreteByRoot[$root], $this->concreteValueByRoot[$root]);
 			$this->conflictedRoots[$root] = true;
 		}

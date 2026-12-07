@@ -21,7 +21,6 @@ use ON\Data\ORM\Persistence\FlushExecutor;
 use ON\Data\ORM\Persistence\InsertCommand;
 use ON\Data\ORM\Persistence\TransactionalCommandExecutorInterface;
 use ON\Data\ORM\Persistence\UpdateCommand;
-use ON\Data\ORM\Record\RecordSnapshot;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Record\RecordStateStore;
 use ON\Data\ORM\SessionContext;
@@ -348,94 +347,6 @@ final class SqlCommandExecutorTest extends TestCase
 		]));
 	}
 
-	public function testOrmExecutorResolvesReferencesAndRejectsUnreadyCommandsBeforeWriting(): void
-	{
-		$executor = $this->executor();
-		$unresolved = RecordSnapshot::new($this->users(), ['id' => 1]);
-		$unreadyUpdate = new UpdateCommand($this->users(), ['id' => $unresolved->getValueRef('id')], [
-			'name' => $unresolved->getValueRef('name'),
-		]);
-
-		try {
-			$executor->execute($unreadyUpdate);
-			self::fail('Expected the unresolved reference to prevent the update.');
-		} catch (InvalidCommandException $exception) {
-			self::assertStringContainsString("changes field 'name'", $exception->getMessage());
-		}
-
-		self::assertSame('Ada', $this->fetchUser(1)['name']);
-		$resolved = RecordSnapshot::new($this->users(), ['id' => 1, 'name' => 'Alice']);
-		$readyUpdate = new UpdateCommand($this->users(), ['id' => $resolved->getValueRef('id')], [
-			'name' => $resolved->getValueRef('name'),
-		]);
-		$executor->execute($readyUpdate);
-		self::assertSame(['id' => 1], $readyUpdate->getIdentity());
-		self::assertSame(['name' => 'Alice'], $readyUpdate->getChanges());
-		self::assertSame('Alice', $this->fetchUser(1)['name']);
-	}
-
-	public function testRejectsInsertCommandWithUnresolvedValueRefBeforeSqlBuilderUse(): void
-	{
-		$record = RecordSnapshot::new($this->users());
-
-		$this->expectException(InvalidCommandException::class);
-		$this->expectExceptionMessage('Insert command');
-		$this->expectExceptionMessage('values');
-		$this->expectExceptionMessage('users.id');
-
-		$this->executor->execute(new InsertCommand($this->users(), [
-			'id' => $record->getValueRef('id'),
-			'name' => 'Unready',
-			'email' => 'unready@example.test',
-		]));
-	}
-
-	public function testRejectsUpdateCommandWithUnresolvedValueRefInIdentity(): void
-	{
-		$record = RecordSnapshot::new($this->users());
-
-		$this->expectException(InvalidCommandException::class);
-		$this->expectExceptionMessage('Update command');
-		$this->expectExceptionMessage('identity');
-		$this->expectExceptionMessage('users.id');
-
-		$this->executor->execute(new UpdateCommand($this->users(), [
-			'id' => $record->getValueRef('id'),
-		], [
-			'name' => 'Unready',
-		]));
-	}
-
-	public function testRejectsUpdateCommandWithUnresolvedValueRefInChanges(): void
-	{
-		$record = RecordSnapshot::new($this->users());
-
-		$this->expectException(InvalidCommandException::class);
-		$this->expectExceptionMessage('Update command');
-		$this->expectExceptionMessage('changes');
-		$this->expectExceptionMessage('users.name');
-
-		$this->executor->execute(new UpdateCommand($this->users(), [
-			'id' => 1,
-		], [
-			'name' => $record->getValueRef('name'),
-		]));
-	}
-
-	public function testRejectsDeleteCommandWithUnresolvedValueRefInIdentity(): void
-	{
-		$record = RecordSnapshot::new($this->users());
-
-		$this->expectException(InvalidCommandException::class);
-		$this->expectExceptionMessage('Delete command');
-		$this->expectExceptionMessage('identity');
-		$this->expectExceptionMessage('users.id');
-
-		$this->executor->execute(new DeleteCommand($this->users(), [
-			'id' => $record->getValueRef('id'),
-		]));
-	}
-
 	public function testUnknownUpdateChangeFieldThrows(): void
 	{
 		$this->expectException(InvalidCommandException::class);
@@ -494,7 +405,7 @@ final class SqlCommandExecutorTest extends TestCase
 
 	public function testSqlExecutorAndCompilerLeaveDeferredReferenceResolutionToOrm(): void
 	{
-		foreach ([SqlCommandExecutor::class, SqlCommandCompiler::class] as $class) {
+		foreach ([CommandExecutor::class, SqlCommandExecutor::class, SqlCommandCompiler::class] as $class) {
 			$source = $this->classSource($class);
 			self::assertStringNotContainsString('CommandValueResolver', $source);
 			self::assertStringNotContainsString('ValueRef', $source);

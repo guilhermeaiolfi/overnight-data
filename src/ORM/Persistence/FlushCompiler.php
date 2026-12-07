@@ -5,9 +5,6 @@ declare(strict_types=1);
 namespace ON\Data\ORM\Persistence;
 
 use BackedEnum;
-use DateTimeImmutable;
-use DateTimeInterface;
-use DateTimeZone;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Field\Generator\When;
 use ON\Data\ORM\Exception\InvalidCommandException;
@@ -26,6 +23,7 @@ final class FlushCompiler
 	public function __construct(
 		private readonly RecordPersistencePlanner $recordPlanner = new RecordPersistencePlanner(),
 		private readonly FlushWriteOrderer $orderer = new FlushWriteOrderer(),
+		private readonly FlushPlanValidator $validator = new FlushPlanValidator(),
 	) {
 	}
 
@@ -76,7 +74,10 @@ final class FlushCompiler
 		}
 
 		if ($collected === []) {
-			return new FlushPlan($changeSet, [], $keylessRemovals, $noOpCleanRecords);
+			$plan = new FlushPlan($changeSet, [], $keylessRemovals, $noOpCleanRecords);
+			$this->validator->validate($plan);
+
+			return $plan;
 		}
 
 		[$plannedValuesByHash, $activeRecordEffectsByHash] = $this->buildPlannedStateMaps($changeSet, $collected);
@@ -140,26 +141,13 @@ final class FlushCompiler
 			}
 		}
 
-		$activeWritesByHash = [];
-		foreach ($plannedNodes as $node) {
-			if ($node->record !== null) {
-				$activeWritesByHash[$node->record->getStateHash()] = $node;
-			}
-		}
-
 		foreach ($plannedNodes as $bucketKey => $node) {
-			$this->validateValueReferences(
-				$node,
-				$activeDeletesByHash,
-				$activeWritesByHash,
-			);
 			$deferred = $this->resolveValueAgreements(
 				$node,
 				$nodeRawAgreements[$bucketKey],
 				$plannedValuesByHash,
 				$activeRecordEffectsByHash,
 				$activeDeletesByHash,
-				$activeWritesByHash,
 			);
 			if ($deferred !== $node->deferredValueAgreements) {
 				$plannedNodes[$bucketKey] = new PlannedWrite(
@@ -173,6 +161,7 @@ final class FlushCompiler
 					$deferred,
 					$node->origins,
 					$node->evictOnZeroRows,
+					$node->fieldOrigins,
 				);
 			}
 		}
@@ -203,7 +192,10 @@ final class FlushCompiler
 			$writes[] = $plannedNodes[$key];
 		}
 
-		return new FlushPlan($changeSet, $writes, $keylessRemovals, array_values(array_unique($noOpCleanRecords)));
+		$plan = new FlushPlan($changeSet, $writes, $keylessRemovals, array_values(array_unique($noOpCleanRecords)));
+		$this->validator->validate($plan);
+
+		return $plan;
 	}
 
 	/**
@@ -480,7 +472,7 @@ final class FlushCompiler
 				[$knownTarget, $concreteTarget] = $equivalence->getConcreteBinding($targetValue);
 			}
 
-			if (! $knownRecord || ! $knownTarget || ! ValueEquality::equals($concreteRecord, $concreteTarget)) {
+			if (! $knownRecord || ! $knownTarget || $concreteRecord !== $concreteTarget) {
 				return false;
 			}
 		}
@@ -754,7 +746,7 @@ final class FlushCompiler
 			foreach ($item->tupleGuardFields as $field => $guardValue) {
 				$alreadyEmitted = false;
 				foreach ($emittedTupleGuards[$field] ?? [] as $existingGuardValue) {
-					if (ValueEquality::equals($existingGuardValue, $guardValue)) {
+					if ($existingGuardValue === $guardValue) {
 						$alreadyEmitted = true;
 
 						break;
@@ -798,17 +790,9 @@ final class FlushCompiler
 				));
 			}
 
-			$mergedValues = $this->assertNoPrimaryKeyMutation(
-				$collection,
-				$snapshot,
-				$uniqueIdentity,
-				$mergedValues,
-				$fieldOrigins,
-				$plannedValuesByHash,
-				$activeRecordEffectsByHash,
-			);
-
-			$baselineValues = $snapshot !== null ? $snapshot->getOriginalValues() : $uniqueIdentity;
+			$baselineValues = $snapshot !== null
+				? ($snapshot->getOriginalValues() + ($snapshot->getKey()?->getValues() ?? []))
+				: $uniqueIdentity;
 			$mergedValues = $this->stripNoOpUpdates(
 				$baselineValues,
 				$mergedValues,
@@ -837,6 +821,7 @@ final class FlushCompiler
 				[],
 				array_values(array_unique($origins)),
 				$evictOnZeroRows,
+				$fieldOrigins,
 			),
 			$rawAgreements,
 			$minOrder,
@@ -860,62 +845,12 @@ final class FlushCompiler
 		}
 
 		foreach ($tupleGuardsA as $field => $value) {
-			if (! array_key_exists($field, $tupleGuardsB) || ! ValueEquality::equals($value, $tupleGuardsB[$field])) {
+			if (! array_key_exists($field, $tupleGuardsB) || $value !== $tupleGuardsB[$field]) {
 				return false;
 			}
 		}
 
 		return true;
-	}
-
-	/**
-	 * @param array<string, mixed> $uniqueIdentity
-	 * @param array<string, mixed> $mergedValues
-	 * @param array<string, string> $fieldOrigins
-	 * @param array<string, array<string, mixed>> $plannedValuesByHash
-	 * @param array<string, list<CollectedEffect>> $activeRecordEffectsByHash
-	 * @return array<string, mixed>
-	 */
-	private function assertNoPrimaryKeyMutation(
-		CollectionInterface $collection,
-		?RecordSnapshot $snapshot,
-		array $uniqueIdentity,
-		array $mergedValues,
-		array $fieldOrigins,
-		array $plannedValuesByHash,
-		array $activeRecordEffectsByHash,
-	): array {
-		if (! $collection->hasPrimaryKey()) {
-			return $mergedValues;
-		}
-
-		$pkLookup = $snapshot !== null ? ($snapshot->getKey()?->getValues() ?? []) : $uniqueIdentity;
-
-		foreach ($collection->getPrimaryKey() as $pkField) {
-			if (! array_key_exists($pkField, $mergedValues)) {
-				continue;
-			}
-
-			if (array_key_exists($pkField, $pkLookup)) {
-				[$knownExisting, $concreteExisting] = $this->resolveKnownValue($pkLookup[$pkField], $plannedValuesByHash, $activeRecordEffectsByHash);
-				[$knownNext, $concreteNext] = $this->resolveKnownValue($mergedValues[$pkField], $plannedValuesByHash, $activeRecordEffectsByHash);
-
-				if ($knownExisting && $knownNext && ValueEquality::equals($concreteExisting, $concreteNext)) {
-					unset($mergedValues[$pkField]);
-
-					continue;
-				}
-			}
-
-			throw new StateException(sprintf(
-				"Cannot edit primary key field '%s.%s' on existing record via %s.",
-				$collection->getName(),
-				$pkField,
-				$fieldOrigins[$pkField],
-			));
-		}
-
-		return $mergedValues;
 	}
 
 	/**
@@ -942,7 +877,7 @@ final class FlushCompiler
 
 		foreach ($updateEffect->getValues() as $field => $value) {
 			[$known, $concrete] = $this->resolveKnownValue($value, $plannedValuesByHash, $activeRecordEffectsByHash);
-			if ($known && $snapshot->hasOriginalValue($field) && ValueEquality::equals($snapshot->getOriginalValue($field), $concrete)) {
+			if ($known && $snapshot->hasOriginalValue($field) && $snapshot->getOriginalValue($field) === $concrete) {
 				continue;
 			}
 
@@ -1011,13 +946,13 @@ final class FlushCompiler
 				[$knownExisting, $concreteExisting] = $this->resolveKnownValue($existing, $plannedValuesByHash, $activeRecordEffectsByHash);
 				[$knownNext, $concreteNext] = $this->resolveKnownValue($value, $plannedValuesByHash, $activeRecordEffectsByHash);
 
-				if ($knownExisting && $knownNext && ValueEquality::equals($concreteExisting, $concreteNext)) {
+				if ($knownExisting && $knownNext && $concreteExisting === $concreteNext) {
 					continue;
 				}
 
 				if (! $knownExisting && $existing instanceof ValueRef && $knownNext) {
 					[$bound, $boundValue] = $equivalence->getConcreteBinding($existing);
-					if ($bound && ValueEquality::equals($boundValue, $concreteNext)) {
+					if ($bound && $boundValue === $concreteNext) {
 						$merged[$field] = $value;
 						$fieldOrigins[$field] = $item->origin;
 
@@ -1027,7 +962,7 @@ final class FlushCompiler
 
 				if ($knownExisting && ! $knownNext && $value instanceof ValueRef) {
 					[$bound, $boundValue] = $equivalence->getConcreteBinding($value);
-					if ($bound && ValueEquality::equals($boundValue, $concreteExisting)) {
+					if ($bound && $boundValue === $concreteExisting) {
 						continue;
 					}
 				}
@@ -1061,14 +996,44 @@ final class FlushCompiler
 	): array {
 		foreach ($mergedValues as $field => $value) {
 			if ($value instanceof ValueRef) {
-				$srcHash = $value->getRecord()->getStateHash();
-				if (isset($activeRecordEffectsByHash[$srcHash]) || $value->getRecord()->isNew()) {
+				$srcRecord = $value->getRecord();
+				if ($srcRecord->isNew()) {
+					continue;
+				}
+
+				$srcHash = $srcRecord->getStateHash();
+				$srcField = $value->getField();
+				$srcFieldMutated = false;
+
+				foreach ($activeRecordEffectsByHash[$srcHash] ?? [] as $entry) {
+					if (array_key_exists($srcField, $entry->effect->getValues())) {
+						$srcFieldMutated = true;
+
+						break;
+					}
+
+					if ($entry->effect->getOperation() === RowEffectOperation::Update) {
+						$fieldDef = $srcRecord->getCollection()->getField($srcField);
+						if ($fieldDef !== null && $fieldDef->isGeneratedWhen(When::UPDATE)) {
+							$srcFieldMutated = true;
+
+							break;
+						}
+					}
+				}
+
+				if ($srcFieldMutated) {
 					continue;
 				}
 			}
 
 			[$known, $concrete] = $this->resolveKnownValue($value, $plannedValuesByHash, $activeRecordEffectsByHash);
-			if ($known && array_key_exists($field, $baselineValues) && ValueEquality::equals($baselineValues[$field], $concrete)) {
+			if (! $known || ! array_key_exists($field, $baselineValues)) {
+				continue;
+			}
+
+			[$knownBaseline, $concreteBaseline] = $this->resolveKnownValue($baselineValues[$field], $plannedValuesByHash, $activeRecordEffectsByHash);
+			if ($knownBaseline && $concreteBaseline === $concrete) {
 				unset($mergedValues[$field]);
 			}
 		}
@@ -1077,38 +1042,10 @@ final class FlushCompiler
 	}
 
 	/**
-	 * @param array<string, true> $activeDeletesByHash
-	 * @param array<string, PlannedWrite> $activeWritesByHash
-	 */
-	private function validateValueReferences(
-		PlannedWrite $write,
-		array $activeDeletesByHash,
-		array $activeWritesByHash,
-	): void {
-		foreach ([$write->values, $write->uniqueIdentity] as $map) {
-			foreach ($map as $field => $value) {
-				if (! $value instanceof ValueRef) {
-					continue;
-				}
-
-				$this->assertValueRefValid(
-					$write->collection,
-					(string) $field,
-					$value,
-					$write->operation,
-					$activeDeletesByHash,
-					$activeWritesByHash,
-				);
-			}
-		}
-	}
-
-	/**
 	 * @param list<array{field: string, value: mixed}> $rawAgreements
 	 * @param array<string, array<string, mixed>> $plannedValuesByHash
 	 * @param array<string, list<CollectedEffect>> $activeRecordEffectsByHash
 	 * @param array<string, true> $activeDeletesByHash
-	 * @param array<string, PlannedWrite> $activeWritesByHash
 	 * @return list<array{field: string, value: mixed}>
 	 */
 	private function resolveValueAgreements(
@@ -1117,7 +1054,6 @@ final class FlushCompiler
 		array $plannedValuesByHash,
 		array $activeRecordEffectsByHash,
 		array $activeDeletesByHash,
-		array $activeWritesByHash,
 	): array {
 		$deferred = [];
 
@@ -1125,15 +1061,14 @@ final class FlushCompiler
 			$field = $agreement['field'];
 			$agreedValue = $agreement['value'];
 
-			if ($agreedValue instanceof ValueRef) {
-				$this->assertValueRefValid(
-					$write->collection,
-					$field,
-					$agreedValue,
-					$write->operation,
-					$activeDeletesByHash,
-					$activeWritesByHash,
-				);
+			if (
+				$agreedValue instanceof ValueRef
+				&& ($write->operation === RowEffectOperation::Insert || $write->operation === RowEffectOperation::Update)
+				&& ($agreedValue->getRecord()->isRemoved() || isset($activeDeletesByHash[$agreedValue->getRecord()->getStateHash()]))
+			) {
+				$deferred[] = $agreement;
+
+				continue;
 			}
 
 			$primaryValue = match (true) {
@@ -1147,7 +1082,7 @@ final class FlushCompiler
 			[$knownAgreed, $concreteAgreed] = $this->resolveKnownValue($agreedValue, $plannedValuesByHash, $activeRecordEffectsByHash);
 
 			if ($knownPrimary && $knownAgreed) {
-				if (! ValueEquality::equals($concretePrimary, $concreteAgreed)) {
+				if ($concretePrimary !== $concreteAgreed) {
 					throw new RelationPersistenceException(sprintf(
 						"Conflicting values for shared field '%s.%s': endpoint values do not match.",
 						$write->collection->getName(),
@@ -1162,64 +1097,6 @@ final class FlushCompiler
 		}
 
 		return $deferred;
-	}
-
-	/**
-	 * @param array<string, true> $activeDeletesByHash
-	 * @param array<string, PlannedWrite> $activeWritesByHash
-	 */
-	private function assertValueRefValid(
-		CollectionInterface $targetCollection,
-		string $targetField,
-		ValueRef $ref,
-		RowEffectOperation $operation,
-		array $activeDeletesByHash,
-		array $activeWritesByHash,
-	): void {
-		$source = $ref->getRecord();
-		$sourceHash = $source->getStateHash();
-		$sourceField = $ref->getField();
-
-		if (
-			($operation === RowEffectOperation::Insert || $operation === RowEffectOperation::Update)
-			&& ($source->isRemoved() || isset($activeDeletesByHash[$sourceHash]))
-		) {
-			throw new StateException(sprintf(
-				"Conflicting relation writes: record '%s' in collection '%s' is marked for deletion while another relation writes to it.",
-				$sourceHash,
-				$source->getCollection()->getName(),
-			));
-		}
-
-		if ($source->isNew() || $ref->isResolved()) {
-			return;
-		}
-
-		$sourceWrite = $activeWritesByHash[$sourceHash] ?? null;
-		if ($sourceWrite !== null) {
-			if (array_key_exists($sourceField, $sourceWrite->values)) {
-				return;
-			}
-
-			$fieldDef = $sourceWrite->collection->getField($sourceField);
-			$generatedWhen = match ($sourceWrite->operation) {
-				RowEffectOperation::Insert => When::INSERT,
-				RowEffectOperation::Update => When::UPDATE,
-				RowEffectOperation::Delete => 0,
-			};
-			if ($generatedWhen !== 0 && $fieldDef !== null && $fieldDef->isGeneratedWhen($generatedWhen)) {
-				return;
-			}
-		}
-
-		throw new StateException(sprintf(
-			"Cannot plan write to '%s.%s': existing record '%s' in collection '%s' is missing required key field '%s'.",
-			$targetCollection->getName(),
-			$targetField,
-			$sourceHash,
-			$source->getCollection()->getName(),
-			$sourceField,
-		));
 	}
 
 	/**
@@ -1313,10 +1190,6 @@ final class FlushCompiler
 			is_int($value) => ['int', $value],
 			is_float($value) => ['float', $value],
 			is_string($value) => ['string', base64_encode($value)],
-			$value instanceof DateTimeInterface => [
-				'datetime',
-				DateTimeImmutable::createFromInterface($value)->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d H:i:s.u'),
-			],
 			$value instanceof BackedEnum => ['enum', $value::class, $value->value],
 			$value instanceof UnitEnum => ['unit_enum', $value::class, $value->name],
 			is_array($value) => ['array', array_map($this->canonicalValueToken(...), $value)],

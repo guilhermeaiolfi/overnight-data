@@ -357,7 +357,7 @@ final class FlushAttempt
 				default => null,
 			};
 
-			if (! ValueEquality::equals($primary, $agreed)) {
+			if ($primary !== $agreed) {
 				throw new RelationPersistenceException(sprintf(
 					"Conflicting values for shared field '%s.%s': endpoint values do not match.",
 					$write->collection->getName(),

@@ -61,26 +61,10 @@ final class UpdateCommand extends ConditionalRowCommand
 	}
 
 	/**
-	 * @param array<string, mixed> $identity
-	 */
-	public function setIdentity(array $identity): void
-	{
-		$this->slots['identity'] = $identity;
-	}
-
-	/**
 	 * @return array<string, mixed>
 	 */
 	public function getChanges(): array
 	{
 		return $this->slots['changes'];
-	}
-
-	/**
-	 * @param array<string, mixed> $changes
-	 */
-	public function setChanges(array $changes): void
-	{
-		$this->slots['changes'] = $changes;
 	}
 }
