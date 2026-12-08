@@ -25,29 +25,26 @@ final class ToManyRelationStateTest extends TestCase
 		self::assertFalse($collection->isFullyLoaded());
 	}
 
-	public function testExposesOwnerRelationNameRelatedSchemaAndState(): void
+	public function testExposesOwnerRelationNameLoadKnowledgeAndState(): void
 	{
 		$owner = RecordState::new($this->users());
-		$schema = $this->postSchema();
 
 		$collection = ToManyRelationState::full(
 			$owner,
 			'posts',
-			$schema
 		);
 
 		self::assertSame($owner, $collection->getOwner());
 		self::assertSame('posts', $collection->getRelationName());
-		self::assertSame($schema, $collection->getRelatedSchema());
+		self::assertSame(RelationLoadKnowledge::Full, $collection->getLoadKnowledge());
 		self::assertTrue($collection->isFullyLoaded());
 	}
 
 	public function testPartialFactoryMarksEmptyCollectionPartiallyLoadedWithoutPendingAdds(): void
 	{
 		$owner = RecordState::new($this->users());
-		$schema = $this->postSchema();
 
-		$collection = ToManyRelationState::partial($owner, 'posts', $schema);
+		$collection = ToManyRelationState::partial($owner, 'posts');
 
 		self::assertTrue($collection->isPartiallyLoaded());
 		self::assertFalse($collection->isFullyLoaded());
@@ -60,7 +57,7 @@ final class ToManyRelationStateTest extends TestCase
 	{
 		$this->expectException(StateException::class);
 
-		new ToManyRelationState(RecordState::new($this->users()), '', $this->postSchema());
+		new ToManyRelationState(RecordState::new($this->users()), '');
 	}
 
 	public function testConstructorRejectsNonRecordStateItems(): void
@@ -69,7 +66,6 @@ final class ToManyRelationStateTest extends TestCase
 			new ToManyRelationState(
 				RecordState::new($this->users()),
 				'posts',
-				$this->postSchema(),
 				['not-an-object']
 			);
 			self::fail('Expected non-object item to be rejected.');
@@ -83,7 +79,6 @@ final class ToManyRelationStateTest extends TestCase
 		new ToManyRelationState(
 			RecordState::new($this->users()),
 			'posts',
-			$this->postSchema(),
 			[new stdClass()]
 		);
 	}
@@ -137,7 +132,6 @@ final class ToManyRelationStateTest extends TestCase
 		$collection = new ToManyRelationState(
 			RecordState::new($this->users()),
 			'posts',
-			$this->postSchema(),
 			[$existing],
 		);
 
@@ -335,17 +329,28 @@ final class ToManyRelationStateTest extends TestCase
 		self::assertTrue($collection->isEmptyKnown());
 	}
 
-	public function testRelatedSchemaReturnsReusableTemplateAndIsNotMutatedByAddOrRemove(): void
+	public function testStateHashRemainsStableAcrossMarkCleanAndPreservesMemberIdentity(): void
 	{
-		$schema = $this->postSchema();
-		$item = $this->item();
-		$collection = new ToManyRelationState(RecordState::new($this->users()), 'posts', $schema);
-
+		$posts = $this->posts();
+		$item = RecordState::new($posts, ['title' => 'Draft']);
+		$initialHash = $item->getStateHash();
+		$collection = new ToManyRelationState(RecordState::new($this->users()), 'posts');
 		$collection->add($item);
-		$collection->remove($item);
+		self::assertFalse($collection->hasBaselineItem($item));
 
-		self::assertSame($schema, $collection->getRelatedSchema());
-		self::assertSame('posts', $schema->getField('title')->getCollectionName());
+		$collection->clearChanges();
+		self::assertTrue($collection->hasBaselineItem($item));
+
+		$item->markClean($posts->getKey(7));
+		self::assertSame($initialHash, $item->getStateHash());
+		self::assertTrue($collection->hasBaselineItem($item));
+
+		$collection->remove($item);
+		self::assertSame([$item], $collection->getRemoved());
+		$collection->add($item);
+		self::assertSame([], $collection->getRemoved());
+		self::assertSame([], $collection->getAdded());
+		self::assertFalse($collection->hasChanges());
 	}
 
 	public function testReplaceRequiresFullyLoadedAndDiffsAdditionsAndRemovals(): void
@@ -424,10 +429,10 @@ final class ToManyRelationStateTest extends TestCase
 		array $items = [],
 	): ToManyRelationState {
 		if ($fullyLoaded) {
-			return ToManyRelationState::full(RecordState::new($this->users()), 'posts', $this->postSchema(), $items);
+			return ToManyRelationState::full(RecordState::new($this->users()), 'posts', $items);
 		}
 
-		return new ToManyRelationState(RecordState::new($this->users()), 'posts', $this->postSchema(), $items);
+		return new ToManyRelationState(RecordState::new($this->users()), 'posts', $items);
 	}
 
 	private function item(): RecordState

@@ -8,7 +8,6 @@ use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Relation\RelationStateInterface;
 use ON\Data\ORM\Relation\ToManyRelationState;
 use ON\Data\ORM\Relation\ToOneRelationState;
-use ON\Data\Schema\RepresentationSchema;
 use PHPUnit\Framework\TestCase;
 use Tests\ON\Data\ORM\Support\OrmFixture;
 
@@ -20,7 +19,7 @@ final class RelationStateInterfaceTest extends TestCase
 	{
 		self::assertInstanceOf(
 			RelationStateInterface::class,
-			new ToManyRelationState(RecordState::new($this->users()), 'posts', new RepresentationSchema($this->users()))
+			new ToManyRelationState(RecordState::new($this->users()), 'posts')
 		);
 	}
 
@@ -28,7 +27,7 @@ final class RelationStateInterfaceTest extends TestCase
 	{
 		self::assertInstanceOf(
 			RelationStateInterface::class,
-			new ToOneRelationState(RecordState::new($this->users()), 'author', new RepresentationSchema($this->users()))
+			new ToOneRelationState(RecordState::new($this->users()), 'author')
 		);
 	}
 }

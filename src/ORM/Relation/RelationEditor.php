@@ -13,7 +13,6 @@ use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Relation\Persistence\RelationPersistencePlannerInterface;
 use ON\Data\ORM\Representation\State\RepresentationState;
 use ON\Data\ORM\SessionContext;
-use ON\Data\Schema\RepresentationSchema;
 
 /**
  * Fluent editor and diff inspector for one managed owner relation.
@@ -28,7 +27,6 @@ final class RelationEditor
 		private readonly RecordState $owner,
 		private readonly RelationInterface $relation,
 		private readonly RelationPersistencePlannerInterface $planner,
-		private readonly RepresentationSchema $relatedSchema,
 		private readonly Closure $admitIntent,
 	) {
 	}
@@ -96,7 +94,6 @@ final class RelationEditor
 			$state = $this->context->getRelations()->getOrCreateOne(
 				$this->owner,
 				$this->relation->getName(),
-				$this->relatedSchema,
 			);
 			$record = $target === null ? null : $this->resolveTarget($target, allowRemoved: false);
 			$state->set($record);
@@ -215,7 +212,6 @@ final class RelationEditor
 		$state = $this->context->getRelations()->getOrCreateMany(
 			$this->owner,
 			$this->relation->getName(),
-			$this->relatedSchema,
 		);
 		if ($this->owner->isNew() && ! $state->isFullyLoaded()) {
 			// A new owner starts with no database members, matching ToOneRelationState's known baseline.

@@ -37,24 +37,28 @@ final class RepresentationIdentifier
 		?Key $rootKey,
 		SessionContext $session,
 		array &$visited,
-		RepresentationReader $operation,
+		RepresentationReader $reader,
 	): void {
 		$id = spl_object_id($representation);
 		if (isset($visited[$id])) {
 			return;
 		}
 		$visited[$id] = true;
-		$reader = $operation->withObject($representation);
 
 		$state = $session->getRepresentations()->get($representation);
 		if ($state === null) {
 			if ($schema->getSources() === [] && $schema->getRelations() === []) {
 				throw new StateException('Cannot identify representation with an empty schema.');
 			}
+			$paths = [];
+			foreach ($schema->getFields() as $field) {
+				$paths[] = $field->getPath();
+			}
+			$valuesByPath = $reader->readFields($representation, $paths);
 			$records = CleanSourceBinder::bind(
 				$session->getRecords(),
 				$schema,
-				$reader->readPath(...),
+				$valuesByPath,
 				$rootKey,
 				static fn (Key $boundKey): string => sprintf(
 					"Cannot identify representation for collection '%s' because key '%s' is already tracked as removed.",
@@ -67,8 +71,8 @@ final class RepresentationIdentifier
 		}
 
 		foreach ($state->getSchema()->getRelations() as $relation) {
-			foreach ($reader->readRelatedObjects($relation, $this->relationError(...)) as $child) {
-				$this->attachObject($child, $relation->getRelatedSchema(), null, $session, $visited, $operation);
+			foreach ($reader->readRelatedObjects($representation, $relation, $this->relationError(...)) as $child) {
+				$this->attachObject($child, $relation->getRelatedSchema(), null, $session, $visited, $reader);
 			}
 		}
 	}

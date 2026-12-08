@@ -15,18 +15,45 @@ use ON\Data\Schema\RepresentationSource;
 final class RepresentationSourceReader
 {
 	/**
-	 * @param callable(string): PathReadResult<mixed> $readPath
-	 * @return array{array<string, PathReadResult<mixed>>, array<string, mixed>}
+	 * @param array<string, mixed> $valuesByPath
+	 * @return array<string, mixed>
 	 */
-	public static function read(RepresentationSource $source, callable $readPath): array
+	public static function agreedValues(RepresentationSource $source, array $valuesByPath): array
 	{
-		$readsByPath = [];
-		foreach ($source->getFields() as $field) {
-			$path = $field->getPath();
-			$readsByPath[$path] ??= $readPath($path);
+		$writable = [];
+		$writablePaths = [];
+		$readOnly = [];
+		$readOnlyPaths = [];
+
+		foreach ($source->getFields() as $fieldSchema) {
+			$path = $fieldSchema->getPath();
+			if (! array_key_exists($path, $valuesByPath)) {
+				continue;
+			}
+
+			$value = $valuesByPath[$path];
+			if ($fieldSchema->isWritable()) {
+				self::assignPresentAlias(
+					$source,
+					$writable,
+					$writablePaths,
+					$fieldSchema,
+					$value,
+				);
+
+				continue;
+			}
+
+			self::assignPresentAlias(
+				$source,
+				$readOnly,
+				$readOnlyPaths,
+				$fieldSchema,
+				$value,
+			);
 		}
 
-		return [$readsByPath, self::agreedPresentValues($source, $readsByPath)];
+		return $writable + array_diff_key($readOnly, $writable);
 	}
 
 	/** @param array<string, mixed> $row */
@@ -55,16 +82,12 @@ final class RepresentationSourceReader
 		return $values;
 	}
 
-	/** @param array<string, PathReadResult<mixed>> $readsByPath */
-	public static function resolveKey(RepresentationSource $source, array $readsByPath, ?Key $identity): ?Key
+	/** @param array<string, mixed> $valuesByPath */
+	public static function resolveKey(RepresentationSource $source, array $valuesByPath, ?Key $identity): ?Key
 	{
 		$collection = $source->getCollection();
 		$primaryKey = $collection->getPrimaryKey();
-		$values = self::primaryKeyValues($source, static function (string $path) use ($readsByPath): mixed {
-			$result = $readsByPath[$path] ?? null;
-
-			return $result?->isPresent() ? $result->getValue() : null;
-		});
+		$values = self::primaryKeyValues($source, static fn (string $path): mixed => $valuesByPath[$path] ?? null);
 
 		if ($identity !== null && ($conflict = $identity->conflictingIdentityField($values)) !== null) {
 			throw new StateException(sprintf(
@@ -75,54 +98,6 @@ final class RepresentationSourceReader
 		}
 
 		return $identity ?? (count($values) === count($primaryKey) ? $collection->getKey($values) : null);
-	}
-
-	/**
-	 * Fold present paths onto collection fields.
-	 *
-	 * Writable aliases of the same field must agree and win. Read-only aliases
-	 * are output: they fill a field only when no writable path is present
-	 * (implicit identity, read-only-only projections).
-	 *
-	 * @param array<string, PathReadResult<mixed>> $readsByPath
-	 *
-	 * @return array<string, mixed>
-	 */
-	private static function agreedPresentValues(RepresentationSource $source, array $readsByPath): array
-	{
-		$writable = [];
-		$writablePaths = [];
-		$readOnly = [];
-		$readOnlyPaths = [];
-
-		foreach ($source->getFields() as $fieldSchema) {
-			$result = $readsByPath[$fieldSchema->getPath()] ?? null;
-			if (! $result instanceof PathReadResult || ! $result->isPresent()) {
-				continue;
-			}
-
-			if ($fieldSchema->isWritable()) {
-				self::assignPresentAlias(
-					$source,
-					$writable,
-					$writablePaths,
-					$fieldSchema,
-					$result->getValue(),
-				);
-
-				continue;
-			}
-
-			self::assignPresentAlias(
-				$source,
-				$readOnly,
-				$readOnlyPaths,
-				$fieldSchema,
-				$result->getValue(),
-			);
-		}
-
-		return $writable + array_diff_key($readOnly, $writable);
 	}
 
 	/**

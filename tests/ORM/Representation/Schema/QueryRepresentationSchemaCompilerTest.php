@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Tests\ON\Data\ORM\Representation\Schema;
 
 use ON\Data\Definition\Registry;
-use ON\Data\ORM\Representation\Schema\Query\QueryRepresentationPlan;
 use function ON\Data\Query\query;
 use ON\Data\Query\Schema\QueryRepresentationSchemaCompiler;
 use ON\Data\Query\SelectQuery;
@@ -128,8 +127,7 @@ final class QueryRepresentationSchemaCompilerTest extends TestCase
 		$query = query($users, fn (SelectQuery $query) => $query
 			->select($query->id, $query->company->name->as('name')));
 
-		$compilation = $this->preparePlan($query);
-		$schema = $compilation->getFetchSchema();
+		$schema = $this->compiler->compile($query);
 
 		self::assertTrue($schema->hasField('id'));
 		self::assertTrue($schema->hasField('name'));
@@ -143,7 +141,7 @@ final class QueryRepresentationSchemaCompilerTest extends TestCase
 		self::assertSame('company.id', $companyIdPath);
 		self::assertTrue($schema->getField($companyIdPath)->isImplicit());
 		self::assertCount(2, $query->getSelections()->getAll());
-		$companySource = $this->sourceAt($compilation->getFetchSchema()->getSources(), ['company']);
+		$companySource = $this->sourceAt($schema->getSources(), ['company']);
 		self::assertSame($companyIdPath, $companySource->getFieldPath('id'));
 	}
 
@@ -176,33 +174,32 @@ final class QueryRepresentationSchemaCompilerTest extends TestCase
 
 		$resultQuery = query($users, fn (SelectQuery $query) => $query
 			->select($query->id, $query->company->name->as('name')));
-		$compilation = $this->preparePlan($resultQuery);
+		$schema = $this->compiler->compile($resultQuery);
 
 		self::assertCount(2, $resultQuery->getSelections()->getAll());
 		self::assertSame(
-			$this->implicitSourceFieldPath($compilation->getFetchSchema(), ['company'], 'id'),
-			$this->sourceAt($compilation->getFetchSchema()->getSources(), ['company'])->getFieldPath('id'),
+			$this->implicitSourceFieldPath($schema, ['company'], 'id'),
+			$this->sourceAt($schema->getSources(), ['company'])->getFieldPath('id'),
 		);
 	}
 
-	public function testPreparePlanReturnsQueryRepresentationPlanWithSourcePathKeyedIdentities(): void
+	public function testCompileReturnsRepresentationSchemaWithSourcePathKeyedIdentities(): void
 	{
 		$registry = $this->makeRegistryWithCompany();
 		$users = $registry->getCollection('users');
 		$query = query($users, fn (SelectQuery $query) => $query
 			->select($query->id, $query->company->name->as('name')));
 
-		$compilation = $this->preparePlan($query);
+		$schema = $this->compiler->compile($query);
 
-		self::assertInstanceOf(QueryRepresentationPlan::class, $compilation);
-		self::assertTrue($compilation->getFetchSchema()->getField('name')->getSourcePath() === ['company']);
+		self::assertTrue($schema->getField('name')->getSourcePath() === ['company']);
 		self::assertSame(
-			$this->implicitSourceFieldPath($compilation->getFetchSchema(), ['company'], 'id'),
-			$this->sourceAt($compilation->getFetchSchema()->getSources(), ['company'])->getFieldPath('id'),
+			$this->implicitSourceFieldPath($schema, ['company'], 'id'),
+			$this->sourceAt($schema->getSources(), ['company'])->getFieldPath('id'),
 		);
 	}
 
-	public function testPreparePlanCarriesStructuralRepresentationSources(): void
+	public function testCompileCarriesStructuralRepresentationSources(): void
 	{
 		$registry = $this->makeRegistryWithCompany();
 		$users = $registry->getCollection('users');
@@ -213,8 +210,8 @@ final class QueryRepresentationSchemaCompilerTest extends TestCase
 				$query->company->id->as('companyId'),
 			));
 
-		$compilation = $this->preparePlan($query);
-		$sources = $compilation->getFetchSchema()->getSources();
+		$schema = $this->compiler->compile($query);
+		$sources = $schema->getSources();
 
 		self::assertCount(2, $sources);
 		self::assertSame([], $sources[0]->getPath());
@@ -225,8 +222,8 @@ final class QueryRepresentationSchemaCompilerTest extends TestCase
 		self::assertFalse($sources[1]->hasField('companyName'));
 		self::assertSame('companyName', $sources[1]->getFieldPath('name'));
 		self::assertSame('companyId', $sources[1]->getFieldPath('id'));
-		self::assertFalse($compilation->getFetchSchema()->getField('id')->shouldSkipWhenMissing());
-		self::assertTrue($compilation->getFetchSchema()->getField('companyName')->shouldSkipWhenMissing());
+		self::assertFalse($schema->getField('id')->shouldSkipWhenMissing());
+		self::assertTrue($schema->getField('companyName')->shouldSkipWhenMissing());
 	}
 
 	public function testComputedExpressionsDoNotCreateRepresentationSourceFields(): void
@@ -235,11 +232,11 @@ final class QueryRepresentationSchemaCompilerTest extends TestCase
 		$users = $registry->getCollection('users');
 		$query = query($users, fn (SelectQuery $query) => $query->select($query->name, $query->id->count()->as('post_count')));
 
-		$compilation = $this->preparePlan($query);
+		$schema = $this->compiler->compile($query);
 
-		self::assertFalse($compilation->getFetchSchema()->hasField('post_count'));
-		self::assertCount(1, $compilation->getFetchSchema()->getSources());
-		self::assertNull($compilation->getFetchSchema()->getSources()[0]->getFieldPath('post_count'));
+		self::assertFalse($schema->hasField('post_count'));
+		self::assertCount(1, $schema->getSources());
+		self::assertNull($schema->getSources()[0]->getFieldPath('post_count'));
 	}
 
 	public function testSameTerminalCollectionFlatProjectionKeepsDistinctSourcePaths(): void
@@ -249,8 +246,7 @@ final class QueryRepresentationSchemaCompilerTest extends TestCase
 		$query = query($users, fn (SelectQuery $query) => $query
 			->select($query->name, $query->manager->name->as('managerName')));
 
-		$compilation = $this->preparePlan($query);
-		$schema = $compilation->getFetchSchema();
+		$schema = $this->compiler->compile($query);
 
 		self::assertSame('users', $schema->getField('name')->getCollectionName());
 		self::assertSame('users', $schema->getField('managerName')->getCollectionName());
@@ -268,8 +264,7 @@ final class QueryRepresentationSchemaCompilerTest extends TestCase
 		$query = query($users, fn (SelectQuery $query) => $query
 			->select($query->company->name->as('company_name')));
 
-		$compilation = $this->preparePlan($query);
-		$schema = $compilation->getFetchSchema();
+		$schema = $this->compiler->compile($query);
 
 		self::assertTrue($schema->hasField('company_name'));
 		self::assertTrue($schema->hasField('company.id'));
@@ -614,13 +609,6 @@ final class QueryRepresentationSchemaCompilerTest extends TestCase
 		$second = $this->compiler->compile($query);
 
 		self::assertNotSame($first, $second);
-	}
-
-	private function preparePlan(SelectQuery $query): QueryRepresentationPlan
-	{
-		$schema = $this->compiler->compile($query);
-
-		return new QueryRepresentationPlan($schema);
 	}
 
 	/**

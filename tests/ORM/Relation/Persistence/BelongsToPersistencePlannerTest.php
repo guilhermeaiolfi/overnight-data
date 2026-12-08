@@ -185,7 +185,7 @@ final class BelongsToPersistencePlannerTest extends TestCase
 		$planner = new BelongsToPersistencePlanner();
 
 		$owner = RecordState::clean($posts->getKey(5), ['id' => 5]);
-		$wrong = new ToOneRelationState($owner, 'author', new RepresentationSchema($users));
+		$wrong = new ToOneRelationState($owner, 'author');
 		$wrong->set(RecordState::new($posts));
 
 		try {
@@ -195,7 +195,7 @@ final class BelongsToPersistencePlannerTest extends TestCase
 			self::assertStringContainsString('expects targets from collection', $exception->getMessage());
 		}
 
-		$unloaded = new ToOneRelationState($owner, 'author', new RepresentationSchema($users));
+		$unloaded = new ToOneRelationState($owner, 'author');
 		$unloaded->clear();
 		$planner->validate($relation, $unloaded);
 

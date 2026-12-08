@@ -7,7 +7,6 @@ namespace ON\Data\ORM\Relation;
 use ON\Data\Definition\Relation\RelationCardinality;
 use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Record\RecordState;
-use ON\Data\Schema\RepresentationSchema;
 
 final class RelationStateStore
 {
@@ -50,11 +49,10 @@ final class RelationStateStore
 		RecordState $owner,
 		string $relationName,
 		RelationCardinality $cardinality,
-		RepresentationSchema $relatedSchema,
 	): ToManyRelationState|ToOneRelationState {
 		return $cardinality->isMany()
-			? $this->getOrCreateMany($owner, $relationName, $relatedSchema)
-			: $this->getOrCreateOne($owner, $relationName, $relatedSchema);
+			? $this->getOrCreateMany($owner, $relationName)
+			: $this->getOrCreateOne($owner, $relationName);
 	}
 
 	/**
@@ -65,11 +63,10 @@ final class RelationStateStore
 	public function getOrCreateMany(
 		RecordState $owner,
 		string $relationName,
-		RepresentationSchema $childSchema,
 	): ToManyRelationState {
 		$existing = $this->get($owner, $relationName);
 		if ($existing === null) {
-			$state = new ToManyRelationState($owner, $relationName, $childSchema);
+			$state = new ToManyRelationState($owner, $relationName);
 			$this->add($state);
 
 			return $state;
@@ -90,11 +87,10 @@ final class RelationStateStore
 	public function getOrCreateOne(
 		RecordState $owner,
 		string $relationName,
-		RepresentationSchema $relatedSchema,
 	): ToOneRelationState {
 		$existing = $this->get($owner, $relationName);
 		if ($existing === null) {
-			$state = new ToOneRelationState($owner, $relationName, $relatedSchema);
+			$state = new ToOneRelationState($owner, $relationName);
 			$this->add($state);
 
 			return $state;

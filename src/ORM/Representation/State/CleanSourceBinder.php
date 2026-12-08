@@ -8,7 +8,6 @@ use ON\Data\Key;
 use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Record\RecordStateStore;
-use ON\Data\ORM\Representation\Sync\PathReadResult;
 use ON\Data\ORM\Representation\Sync\RepresentationSourceReader;
 use ON\Data\Schema\RepresentationSchema;
 
@@ -20,14 +19,14 @@ use ON\Data\Schema\RepresentationSchema;
 final class CleanSourceBinder
 {
 	/**
-	 * @param callable(string): PathReadResult<mixed> $read
+	 * @param array<string, mixed> $valuesByPath
 	 * @param (callable(Key): string)|null $removedMessage
 	 * @return array<string, RecordState>
 	 */
 	public static function bind(
 		RecordStateStore $records,
 		RepresentationSchema $schema,
-		callable $read,
+		array $valuesByPath,
 		?Key $rootKey,
 		?callable $removedMessage = null,
 	): array {
@@ -45,8 +44,8 @@ final class CleanSourceBinder
 		$keys = [];
 		$valuesByKey = [];
 		foreach ($sources as $source) {
-			[$reads, $values] = RepresentationSourceReader::read($source, $read);
-			$key = RepresentationSourceReader::resolveKey($source, $reads, $source->isRoot() ? $rootKey : null)
+			$values = RepresentationSourceReader::agreedValues($source, $valuesByPath);
+			$key = RepresentationSourceReader::resolveKey($source, $valuesByPath, $source->isRoot() ? $rootKey : null)
 				?? throw StateException::writableResultMissingIdentity($source->getCollection()->getName(), $source->getCollection()->getPrimaryKey());
 			$keys[$source->getPathKey()] = $key;
 			$hash = $key->getHash();

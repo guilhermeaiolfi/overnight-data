@@ -7,6 +7,7 @@ namespace Tests\ON\Data\ORM\Relation;
 use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Relation\ToOneRelationState;
+use ON\Data\Schema\RelationLoadKnowledge;
 use PHPUnit\Framework\TestCase;
 use Tests\ON\Data\ORM\Support\OrmFixture;
 
@@ -14,17 +15,16 @@ final class ToOneRelationStateTest extends TestCase
 {
 	use OrmFixture;
 
-	public function testConstructorStoresOwnerRelationNameRelatedSchemaBaselineTargetAndCurrentTarget(): void
+	public function testConstructorStoresOwnerRelationNameBaselineTargetAndCurrentTarget(): void
 	{
 		$owner = RecordState::new($this->users());
-		$schema = $this->postSchema();
 		$target = $this->targetRecord();
 
-		$reference = new ToOneRelationState($owner, 'author', $schema, $target);
+		$reference = new ToOneRelationState($owner, 'author', $target);
 
 		self::assertSame($owner, $reference->getOwner());
 		self::assertSame('author', $reference->getRelationName());
-		self::assertSame($schema, $reference->getRelatedSchema());
+		self::assertSame(RelationLoadKnowledge::Full, $reference->getLoadKnowledge());
 		self::assertSame($target, $reference->getBaselineTarget());
 		self::assertSame($target, $reference->getTarget());
 	}
@@ -33,7 +33,7 @@ final class ToOneRelationStateTest extends TestCase
 	{
 		$this->expectException(StateException::class);
 
-		new ToOneRelationState(RecordState::new($this->users()), '', $this->postSchema());
+		new ToOneRelationState(RecordState::new($this->users()), '');
 	}
 
 	public function testSetChangesCurrentTarget(): void
@@ -117,21 +117,15 @@ final class ToOneRelationStateTest extends TestCase
 		self::assertFalse($reference->hasChanges());
 	}
 
-	public function testGetRelatedSchemaReturnsExactSchemaInstance(): void
-	{
-		$schema = $this->postSchema();
-
-		self::assertSame($schema, (new ToOneRelationState(RecordState::new($this->users()), 'author', $schema))->getRelatedSchema());
-	}
-
 	public function testExistingOwnerWithoutTargetStartsUnloadedAndClearMarksPendingChange(): void
 	{
 		$users = $this->users();
 		$owner = RecordState::clean($users->getKey(10), ['id' => 10, 'name' => 'Ada']);
-		$unloaded = new ToOneRelationState($owner, 'profile', $this->postSchema());
+		$unloaded = new ToOneRelationState($owner, 'profile');
 
 		self::assertTrue($unloaded->isUnloaded());
 		self::assertFalse($unloaded->isBaselineKnown());
+		self::assertSame(RelationLoadKnowledge::Unknown, $unloaded->getLoadKnowledge());
 		self::assertFalse($unloaded->hasChanges());
 
 		$unloaded->clear();
@@ -143,6 +137,7 @@ final class ToOneRelationStateTest extends TestCase
 
 		self::assertFalse($unloaded->hasChanges());
 		self::assertTrue($unloaded->isBaselineKnown());
+		self::assertSame(RelationLoadKnowledge::Full, $unloaded->getLoadKnowledge());
 		self::assertFalse($unloaded->isUnloaded());
 	}
 
@@ -150,10 +145,11 @@ final class ToOneRelationStateTest extends TestCase
 	{
 		$users = $this->users();
 		$owner = RecordState::clean($users->getKey(10), ['id' => 10, 'name' => 'Ada']);
-		$reference = ToOneRelationState::known($owner, 'profile', $this->postSchema());
+		$reference = ToOneRelationState::known($owner, 'profile');
 
 		self::assertFalse($reference->isUnloaded());
 		self::assertTrue($reference->isBaselineKnown());
+		self::assertSame(RelationLoadKnowledge::Full, $reference->getLoadKnowledge());
 		self::assertNull($reference->getBaselineTarget());
 		self::assertFalse($reference->hasChanges());
 	}
@@ -166,7 +162,7 @@ final class ToOneRelationStateTest extends TestCase
 		$pendingTarget = $this->targetRecord();
 
 		// Unloaded & unchanged: unknown merge is ignored; known merge populates baseline and current target.
-		$unchanged = new ToOneRelationState($owner, 'profile', $this->postSchema());
+		$unchanged = new ToOneRelationState($owner, 'profile');
 		$unchanged->mergeBaseline(null, false);
 		self::assertFalse($unchanged->isBaselineKnown());
 
@@ -177,7 +173,7 @@ final class ToOneRelationStateTest extends TestCase
 		self::assertFalse($unchanged->hasChanges());
 
 		// Unloaded with pending edit: merge fills baselineTarget without overwriting pending target.
-		$edited = new ToOneRelationState($owner, 'profile', $this->postSchema());
+		$edited = new ToOneRelationState($owner, 'profile');
 		$edited->set($pendingTarget);
 		$edited->mergeBaseline($loadedTarget, true);
 		self::assertTrue($edited->isBaselineKnown());
@@ -193,7 +189,7 @@ final class ToOneRelationStateTest extends TestCase
 
 	private function reference(?RecordState $target = null): ToOneRelationState
 	{
-		return new ToOneRelationState(RecordState::new($this->users()), 'author', $this->postSchema(), $target);
+		return new ToOneRelationState(RecordState::new($this->users()), 'author', $target);
 	}
 
 	private function targetRecord(): RecordState

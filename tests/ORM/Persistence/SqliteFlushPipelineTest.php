@@ -182,11 +182,6 @@ final class SqliteFlushPipelineTest extends TestCase
 		$session->getRelations()->add(ToOneRelationState::known(
 			$user1State,
 			'profile',
-			$this->schemaForRecordFields($profiles, [
-				'id' => ['field' => 'id'],
-				'user_id' => ['field' => 'user_id'],
-				'bio' => ['field' => 'bio'],
-			]),
 			$oldProfileState,
 		));
 
@@ -735,10 +730,9 @@ final class SqliteFlushPipelineTest extends TestCase
 		$session->getRecords()->add($user);
 		$session->getRecords()->add($tag);
 		$session->getRecords()->add($pivot);
-		$pivotSchema = $this->schemaForRecordFields($through, ['id' => ['field' => 'id'], 'user_id' => ['field' => 'user_id'], 'tag_id' => ['field' => 'tag_id']]);
-		$userPivots = new ToManyRelationState($user, 'pivots', $pivotSchema);
+		$userPivots = new ToManyRelationState($user, 'pivots');
 		$userPivots->add($pivot);
-		$tagPivots = new ToManyRelationState($tag, 'pivots', $pivotSchema);
+		$tagPivots = new ToManyRelationState($tag, 'pivots');
 		$tagPivots->add($pivot);
 		$session->getRelations()->add($userPivots);
 		$session->getRelations()->add($tagPivots);
@@ -1037,7 +1031,7 @@ final class SqliteFlushPipelineTest extends TestCase
 
 		$triggerState = RecordState::new($logs, ['note' => 'trigger']);
 		$session->getRecords()->add($triggerState);
-		$relState = new ToManyRelationState($itemState, 'logs', $this->schemaForRecordFields($logs, ['note' => ['field' => 'note']]));
+		$relState = new ToManyRelationState($itemState, 'logs');
 		$relState->add($triggerState);
 		$session->getRelations()->add($relState);
 
@@ -1079,7 +1073,7 @@ final class SqliteFlushPipelineTest extends TestCase
 		$session2->getRecords()->add($itemState2);
 		$depState = RecordState::new($items, ['id' => 2, 'version' => 1, 'title' => null]);
 		$session2->getRecords()->add($depState);
-		$rel2 = new ToManyRelationState($itemState2, 'logs', $this->schemaForRecordFields($logs, ['note' => ['field' => 'note']]));
+		$rel2 = new ToManyRelationState($itemState2, 'logs');
 		$rel2->add($depState);
 		$session2->getRelations()->add($rel2);
 
@@ -1274,8 +1268,8 @@ final class SqliteFlushPipelineTest extends TestCase
 		$prof100State = $relSession->getRecords()->getByKey($profiles->getKey(100));
 		self::assertInstanceOf(RecordState::class, $prof100State);
 
-		$relSession->getRelations()->add(ToManyRelationState::full($ownerState, 'posts', $this->schemaForRecordFields($posts, ['id' => ['field' => 'id']]), [$post10State, $post20State]));
-		$relSession->getRelations()->add(ToOneRelationState::known($ownerState, 'profile', $this->schemaForRecordFields($profiles, ['id' => ['field' => 'id']]), $prof100State));
+		$relSession->getRelations()->add(ToManyRelationState::full($ownerState, 'posts', [$post10State, $post20State]));
+		$relSession->getRelations()->add(ToOneRelationState::known($ownerState, 'profile', $prof100State));
 
 		// Directly remove post10 and prof100 and flush.
 		$relSession->remove($post10);
@@ -1308,7 +1302,7 @@ final class SqliteFlushPipelineTest extends TestCase
 		$session = new Session($db->commandExecutor);
 		$actor = RecordState::clean($users->getKey(1), ['id' => 1, 'email' => 'old@example.test']);
 		$session->getRecords()->add($actor);
-		$rel = new ToManyRelationState($actor, 'self_links', $this->schemaForRecordFields($users, ['id' => ['field' => 'id']]));
+		$rel = new ToManyRelationState($actor, 'self_links');
 		$rel->add($actor);
 		$session->getRelations()->add($rel);
 

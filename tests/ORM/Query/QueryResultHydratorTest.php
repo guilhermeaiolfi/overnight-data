@@ -536,7 +536,7 @@ final class QueryResultHydratorTest extends TestCase
 		$session = new Session(new RecordingCommandExecutor());
 		$secondRecord = RecordState::clean($users->getKey(2), ['id' => 2]);
 		$session->getRecords()->add($secondRecord);
-		$wrongRelation = new ToManyRelationState($secondRecord, 'manager', $managerSchema);
+		$wrongRelation = new ToManyRelationState($secondRecord, 'manager');
 		$session->getRelations()->add($wrongRelation);
 
 		try {
