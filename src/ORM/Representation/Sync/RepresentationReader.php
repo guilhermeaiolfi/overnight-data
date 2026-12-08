@@ -8,6 +8,9 @@ use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Mapper\Exception\MappingException;
 use function ON\Data\Mapper\map;
 use ON\Data\Mapper\Mapping;
+use ON\Data\ORM\Exception\SyncException;
+use ON\Data\Schema\RepresentationRelationSchema;
+use Throwable;
 use WeakMap;
 
 /** Shares shallow-mapped properties across DTOs during one ORM operation. */
@@ -15,7 +18,7 @@ final class RepresentationReader
 {
 	private ConversionGateway $gateway;
 
-	/** @var WeakMap<ConversionGateway, WeakMap<object, array<array-key, mixed>>> */
+	/** @var WeakMap<object, array<array-key, mixed>> */
 	private readonly WeakMap $snapshots;
 
 	public function __construct(?ConversionGateway $gateway = null)
@@ -24,31 +27,184 @@ final class RepresentationReader
 		$this->snapshots = new WeakMap();
 	}
 
-	/** @internal Share the operation cache with a synchronizer using its own gateway. */
-	public function forGateway(?ConversionGateway $gateway): self
+	public function readPath(object $source, string $path): mixed
 	{
-		$gateway ??= Mapping::getDefaultGateway();
-		if ($gateway === $this->gateway) {
-			return $this;
+		[$status, $result] = $this->resolvePath($source, $path);
+		if ($status !== 'present') {
+			throw new SyncException((string) $result);
 		}
 
-		$reader = clone $this;
-		$reader->gateway = $gateway;
-
-		return $reader;
+		return $result;
 	}
 
-	public function withObject(object $source): ObjectRepresentationReader
+	/**
+	 * @param iterable<string> $paths
+	 * @return array<string, mixed>
+	 */
+	public function readFields(object $source, iterable $paths, bool $throwOnInvalid = false): array
 	{
-		return new ObjectRepresentationReader($source, $this->propertiesOf(...));
+		$values = [];
+		foreach ($paths as $path) {
+			if (array_key_exists($path, $values)) {
+				continue;
+			}
+
+			[$status, $result] = $this->resolvePath($source, $path);
+			if ($status === 'present') {
+				$values[$path] = $result;
+			} elseif ($status === 'invalid' && $throwOnInvalid) {
+				throw new SyncException((string) $result);
+			}
+		}
+
+		return $values;
+	}
+
+	/**
+	 * @param callable(non-empty-string): Throwable $error
+	 * @return list<object>
+	 */
+	public function readItems(
+		object $source,
+		RepresentationRelationSchema $schema,
+		callable $error,
+	): array {
+		$value = $this->readPath($source, $schema->getPath());
+		if ($value === null) {
+			return [];
+		}
+
+		if (! is_iterable($value)) {
+			throw $error(sprintf(
+				"Representation relation path '%s' must contain an iterable value or null.",
+				$schema->getPath(),
+			));
+		}
+
+		$items = [];
+		foreach ($value as $item) {
+			if (! is_object($item)) {
+				throw $error(sprintf(
+					"Representation relation path '%s' can only contain objects.",
+					$schema->getPath(),
+				));
+			}
+
+			$items[] = $item;
+		}
+
+		return $items;
+	}
+
+	/**
+	 * @param callable(non-empty-string): Throwable $error
+	 */
+	public function readTarget(
+		object $source,
+		RepresentationRelationSchema $schema,
+		callable $error,
+	): ?object {
+		$value = $this->readPath($source, $schema->getPath());
+		if ($value === null || is_object($value)) {
+			return $value;
+		}
+
+		throw $error(sprintf(
+			"Representation relation path '%s' must contain an object value or null.",
+			$schema->getPath(),
+		));
+	}
+
+	/**
+	 * @param callable(non-empty-string): Throwable $error
+	 * @return list<object>
+	 */
+	public function readRelatedObjects(
+		object $source,
+		RepresentationRelationSchema $schema,
+		callable $error,
+	): array {
+		if ($schema->isMany()) {
+			return $this->readItems($source, $schema, $error);
+		}
+
+		$target = $this->readTarget($source, $schema, $error);
+
+		return $target === null ? [] : [$target];
+	}
+
+	/**
+	 * @return array{0: 'present'|'missing'|'invalid', 1: mixed}
+	 */
+	private function resolvePath(object $source, string $path): array
+	{
+		$root = $this->propertiesOf($source);
+		if (array_key_exists($path, $root)) {
+			return ['present', $root[$path]];
+		}
+
+		return $this->traversePath($root, $path);
+	}
+
+	/**
+	 * @param array<array-key, mixed> $properties
+	 * @return array{0: 'present'|'missing'|'invalid', 1: mixed}
+	 */
+	private function traversePath(array $properties, string $path): array
+	{
+		$segments = explode('.', $path);
+		$first = array_shift($segments);
+		if (! array_key_exists($first, $properties)) {
+			return ['missing', sprintf("Cannot read representation path '%s' because segment '%s' is missing.", $path, $first)];
+		}
+
+		$current = $properties[$first];
+		foreach ($segments as $segment) {
+			if (is_array($current)) {
+				if (! ctype_digit($segment)) {
+					return ['invalid', sprintf(
+						"Cannot read representation path '%s' because segment '%s' is not an array offset.",
+						$path,
+						$segment,
+					)];
+				}
+
+				$offset = (int) $segment;
+				if (! array_key_exists($offset, $current)) {
+					return ['missing', sprintf("Cannot read representation path '%s' because segment '%s' is missing.", $path, $segment)];
+				}
+
+				$current = $current[$offset];
+
+				continue;
+			}
+
+			if (is_object($current)) {
+				$properties = $this->propertiesOf($current);
+				if (! array_key_exists($segment, $properties)) {
+					return ['missing', sprintf("Cannot read representation path '%s' because segment '%s' is missing.", $path, $segment)];
+				}
+
+				$current = $properties[$segment];
+
+				continue;
+			}
+
+			return ['invalid', sprintf(
+				"Cannot read representation path '%s' because segment '%s' is not on an object or supported array path.",
+				$path,
+				$segment,
+			)];
+		}
+
+		return ['present', $current];
 	}
 
 	/** @return array<array-key, mixed> */
 	private function propertiesOf(object $source): array
 	{
-		$properties = $this->snapshots[$this->gateway] ??= new WeakMap();
-		if (isset($properties[$source])) {
-			return $properties[$source];
+		if (isset($this->snapshots[$source])) {
+			return $this->snapshots[$source];
 		}
 
 		$result = map($source, gateway: $this->gateway)->shallow()->to([]);
@@ -56,6 +212,6 @@ final class RepresentationReader
 			throw new MappingException('Reading representation properties requires an array mapping result.');
 		}
 
-		return $properties[$source] = $result;
+		return $this->snapshots[$source] = $result;
 	}
 }

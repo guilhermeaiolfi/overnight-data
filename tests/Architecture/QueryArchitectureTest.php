@@ -414,7 +414,7 @@ final class QueryArchitectureTest extends TestCase
 		self::assertStringNotContainsString('getByTag', $fetchMapping);
 		self::assertStringNotContainsString('SelectionTag::', $fetchMapping);
 
-		self::assertStringContainsString('$this->projection()', $selectQuery);
+		self::assertStringContainsString('$handler->prepare($this)', $selectQuery);
 		self::assertStringContainsString('getIdentityRows()', $selectQuery);
 		self::assertStringNotContainsString('compileFetchSchema', $selectQuery);
 		self::assertStringNotContainsString('stripTaggedPrivateKeys', $selectQuery);

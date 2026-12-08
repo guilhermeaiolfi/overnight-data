@@ -17,16 +17,19 @@ use ON\Data\ORM\Persistence\CommandExecutor;
 use ON\Data\ORM\Persistence\FlushExecutor;
 use ON\Data\ORM\Persistence\RowEffect;
 use ON\Data\ORM\Persistence\RowEffectOperation;
+use ON\Data\ORM\Persistence\RowTarget;
 use ON\Data\ORM\Record\RecordSnapshot;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Record\ValueRef;
 use ON\Data\ORM\Relation\Persistence\HasOnePersistencePlanner;
+use ON\Data\ORM\Relation\Persistence\InverseOwnershipGuard;
 use ON\Data\ORM\Relation\RelationStateStore;
 use ON\Data\ORM\Relation\ToManyRelationChange;
 use ON\Data\ORM\Relation\ToOneRelationChange;
 use ON\Data\ORM\Relation\ToOneRelationState;
+use ON\Data\Query\Condition\ComparisonCondition;
+use ON\Data\Query\Condition\ExistsCondition;
 use ON\Data\Schema\RelationLoadKnowledge;
-use ON\Data\Schema\RepresentationSchema;
 use PDO;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
@@ -246,7 +249,7 @@ final class HasOnePersistencePlannerTest extends TestCase
 		$planner = new HasOnePersistencePlanner();
 
 		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
-		$wrongTarget = new ToOneRelationState($owner, 'profile', new RepresentationSchema($profiles));
+		$wrongTarget = new ToOneRelationState($owner, 'profile');
 		$wrongTarget->set(RecordState::new($users));
 
 		try {
@@ -256,7 +259,7 @@ final class HasOnePersistencePlannerTest extends TestCase
 			self::assertStringContainsString('expects targets from collection', $exception->getMessage());
 		}
 
-		$unloaded = new ToOneRelationState($owner, 'profile', new RepresentationSchema($profiles));
+		$unloaded = new ToOneRelationState($owner, 'profile');
 		$unloaded->set(RecordState::new($profiles));
 
 		try {
@@ -280,7 +283,7 @@ final class HasOnePersistencePlannerTest extends TestCase
 		}
 
 		$foreignBaseline = RecordState::clean($profiles->getKey(5), ['id' => 5, 'user_id' => 99]);
-		$conflict = ToOneRelationState::known($owner, 'profile', new RepresentationSchema($profiles), $foreignBaseline);
+		$conflict = ToOneRelationState::known($owner, 'profile', $foreignBaseline);
 		$conflict->clear();
 		$this->expectException(StateException::class);
 		$this->expectExceptionMessage('no longer belongs to this owner');
@@ -303,7 +306,7 @@ final class HasOnePersistencePlannerTest extends TestCase
 		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
 		$oldProfile = RecordState::clean($profiles->getKey(1), ['id' => 1, 'label' => 'First', 'user_id' => 10]);
 		$newProfile = RecordState::clean($profiles->getKey(2), ['id' => 2, 'label' => 'Second', 'user_id' => null]);
-		$reference = ToOneRelationState::known($owner, 'profile', new RepresentationSchema($profiles), $oldProfile);
+		$reference = ToOneRelationState::known($owner, 'profile', $oldProfile);
 		$reference->set($newProfile);
 		$relations = new RelationStateStore();
 		$relations->add($reference);
@@ -318,7 +321,7 @@ final class HasOnePersistencePlannerTest extends TestCase
 		$exOwner = RecordState::clean($exUsers->getKey(10), ['id' => 10]);
 		$exOld = RecordState::clean($exProfiles->getKey(2), ['id' => 2, 'label' => 'Second', 'user_id' => 10]);
 		$exNew = RecordState::clean($exProfiles->getKey(3), ['id' => 3, 'label' => 'Third', 'user_id' => null]);
-		$exRef = ToOneRelationState::known($exOwner, $exclusiveRelation->getName(), new RepresentationSchema($exProfiles), $exOld);
+		$exRef = ToOneRelationState::known($exOwner, $exclusiveRelation->getName(), $exOld);
 		$exRef->set($exNew);
 		$exRelations = new RelationStateStore();
 		$exRelations->add($exRef);
@@ -342,7 +345,7 @@ final class HasOnePersistencePlannerTest extends TestCase
 		[$relation, $users, $profiles] = $this->singleKeyModel(nullable: true);
 		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
 		$staleBaseline = RecordState::clean($profiles->getKey(5), ['id' => 5]);
-		$reference = ToOneRelationState::known($owner, $relation->getName(), new RepresentationSchema($profiles), $staleBaseline);
+		$reference = ToOneRelationState::known($owner, $relation->getName(), $staleBaseline);
 		$reference->clear();
 		$relations = new RelationStateStore();
 		$relations->add($reference);
@@ -356,6 +359,39 @@ final class HasOnePersistencePlannerTest extends TestCase
 		}
 
 		self::assertSame(99, (int) $pdo->query('SELECT user_id FROM profiles WHERE id = 5')->fetchColumn());
+	}
+
+	public function testGuardEffectUsesDirectComparisonOrFallsBackOnNullAndUnloadedNonPkKey(): void
+	{
+		$registry = new Registry();
+		$users = $registry->collection('users')
+			->primaryKey('id')
+			->field('id', 'int')->end()
+			->field('code', 'string')->end();
+		$profiles = $registry->collection('profiles')
+			->primaryKey('id')
+			->field('id', 'int')->end()
+			->field('owner_code', 'string')->end();
+		$relation = $users->hasOne('profile', 'profiles')->innerKey('code')->outerKey('owner_code')->nullable(true);
+
+		$target = RecordSnapshot::clean($profiles->getKey(5), ['id' => 5, 'owner_code' => 'alice']);
+		$baseEffect = RowEffect::update($target, ['owner_code' => null]);
+
+		$loadedOwner = RecordSnapshot::clean($users->getKey(10), ['id' => 10, 'code' => 'alice']);
+		$loadedEffect = InverseOwnershipGuard::guardEffect($baseEffect, $relation, $loadedOwner);
+		self::assertCount(1, $loadedEffect->getConditions());
+		self::assertInstanceOf(ComparisonCondition::class, $loadedEffect->getConditions()[0]);
+		self::assertSame([$loadedOwner], array_map(static fn (RowTarget $target): ?RecordSnapshot => $target->getRecord(), $loadedEffect->getBefore()));
+
+		$nullOwner = RecordSnapshot::clean($users->getKey(10), ['id' => 10, 'code' => null]);
+		$nullEffect = InverseOwnershipGuard::guardEffect($baseEffect, $relation, $nullOwner);
+		self::assertCount(1, $nullEffect->getConditions());
+		self::assertInstanceOf(ExistsCondition::class, $nullEffect->getConditions()[0]);
+
+		$unloadedOwner = RecordSnapshot::clean($users->getKey(10), ['id' => 10]);
+		$unloadedEffect = InverseOwnershipGuard::guardEffect($baseEffect, $relation, $unloadedOwner);
+		self::assertCount(1, $unloadedEffect->getConditions());
+		self::assertInstanceOf(ExistsCondition::class, $unloadedEffect->getConditions()[0]);
 	}
 
 	/**

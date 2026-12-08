@@ -36,7 +36,6 @@ use ON\Data\Query\Relation\RelationRef;
 use ON\Data\Query\Relation\RelationSelection;
 use ON\Data\Query\Relation\RelationSelectionTree;
 use ON\Data\Query\Result\ObjectExportClassValidator;
-use ON\Data\Query\Result\WritablePreparation;
 use ON\Data\Query\Result\WritableResultHandler;
 use ON\Data\Query\Schema\ClassRepresentationSchemaCompiler;
 use ON\Data\Query\Schema\QueryRepresentationSchemaCompiler;
@@ -623,7 +622,7 @@ final class SelectQuery implements QuerySourceInterface
 	{
 		$executionQuery = $this->fetchQuery();
 		$handler = $executionQuery->writableHandler;
-		$preparation = $executionQuery->beginFetch($handler);
+		$schema = $executionQuery->beginFetch($handler);
 		$this->fetchSchema = $executionQuery->fetchSchema;
 		$loadRuntime = $executionQuery->createLoadRuntime();
 		$publicRows = $loadRuntime->fetchAll();
@@ -636,8 +635,8 @@ final class SelectQuery implements QuerySourceInterface
 			$materialized = map($publicRows, gateway: $this->gateway)->collection()->to($executionQuery->resultClass);
 		}
 
-		if ($handler !== null && $preparation !== null) {
-			$handler->track($executionQuery, $preparation, $identityRows, $materialized);
+		if ($handler !== null && $schema !== null) {
+			$handler->track($executionQuery, $schema, $identityRows, $materialized);
 		}
 
 		return $materialized;
@@ -719,7 +718,7 @@ final class SelectQuery implements QuerySourceInterface
 		}
 
 		$handler = $executionQuery->writableHandler;
-		$preparation = $executionQuery->beginFetch($handler);
+		$schema = $executionQuery->beginFetch($handler);
 		$this->fetchSchema = $executionQuery->fetchSchema;
 		$loadRuntime = $executionQuery->createLoadRuntime();
 		$publicRow = $loadRuntime->fetchOne();
@@ -737,8 +736,8 @@ final class SelectQuery implements QuerySourceInterface
 			$materialized = map($publicRow, gateway: $this->gateway)->to($executionQuery->resultClass);
 		}
 
-		if ($handler !== null && $preparation !== null && is_object($materialized)) {
-			$handler->track($executionQuery, $preparation, $identityRows, [$materialized]);
+		if ($handler !== null && $schema !== null && is_object($materialized)) {
+			$handler->track($executionQuery, $schema, $identityRows, [$materialized]);
 		}
 
 		return $materialized;
@@ -751,13 +750,10 @@ final class SelectQuery implements QuerySourceInterface
 	 * reuses that schema. Otherwise compile once for aliases, flats, and
 	 * relation loads. Plain own-field reads skip assemble and skip schema.
 	 */
-	private function beginFetch(?WritableResultHandler $handler): ?WritablePreparation
+	private function beginFetch(?WritableResultHandler $handler): ?RepresentationSchema
 	{
 		if ($handler !== null) {
-			$preparation = $handler->prepare($this);
-			$this->applyPreparationSchema($preparation);
-
-			return $preparation;
+			return $this->fetchSchema = $handler->prepare($this);
 		}
 
 		// Count wrappers and other derived sources have no collection schema.
@@ -770,15 +766,6 @@ final class SelectQuery implements QuerySourceInterface
 		$this->fetchSchema = (new QueryRepresentationSchemaCompiler())->compile($this, forWrite: false);
 
 		return null;
-	}
-
-	private function applyPreparationSchema(WritablePreparation $preparation): void
-	{
-		$this->fetchSchema = $preparation->getFetchSchema();
-
-		if ($this->fetchSchema === null && $this->needsRowAssemble() && ! $this->isDerivedSource()) {
-			$this->fetchSchema = $this->projection();
-		}
 	}
 
 	/**

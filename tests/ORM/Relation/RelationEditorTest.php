@@ -243,7 +243,7 @@ final class RelationEditorTest extends TestCase
 		$post20 = RecordState::clean($posts->getKey(20), ['id' => 20, 'title' => 'Valid']);
 		$session->getRecords()->add($post10);
 		$session->getRecords()->add($post20);
-		$fullPosts = ToManyRelationState::full($userRecord, 'posts', $this->postSchemaWithId(), [$post10]);
+		$fullPosts = ToManyRelationState::full($userRecord, 'posts', [$post10]);
 		$session->getRelations()->add($fullPosts);
 
 		$wrongProfile = $session->identify($profiles, 5);
@@ -365,7 +365,7 @@ final class RelationEditorTest extends TestCase
 
 		$post5 = RecordState::clean($posts->getKey(5), ['id' => 5, 'title' => 'Five', 'user_id' => 1]);
 		$session->getRecords()->add($post5);
-		$partial = ToManyRelationState::partial($existing, 'posts', $this->postSchemaWithId(), [$post5]);
+		$partial = ToManyRelationState::partial($existing, 'posts', [$post5]);
 		$session->getRelations()->add($partial);
 
 		try {
@@ -385,7 +385,7 @@ final class RelationEditorTest extends TestCase
 		$session->getRecords()->add($post6);
 		$session->getRecords()->add($post7);
 		$session->getRecords()->add($post8);
-		$session->getRelations()->add(ToManyRelationState::full($ownerFull, 'posts', $this->postSchemaWithId(), [$post6, $post7]));
+		$session->getRelations()->add(ToManyRelationState::full($ownerFull, 'posts', [$post6, $post7]));
 
 		$session->relation($ownerFull, 'posts')->replace([$post7, $post8]);
 		$diff = $session->relation($ownerFull, 'posts')->diff();
@@ -444,7 +444,7 @@ final class RelationEditorTest extends TestCase
 		$session->getRecords()->add($loadedOwner);
 		$session->getRecords()->add($profileA);
 		$session->getRecords()->add($profileB);
-		$session->getRelations()->add(ToOneRelationState::known($loadedOwner, 'profile', $this->profileSchema(), $profileA));
+		$session->getRelations()->add(ToOneRelationState::known($loadedOwner, 'profile', $profileA));
 
 		$session->relation($loadedOwner, 'profile')->set($profileB);
 		$swapDiff = $session->relation($loadedOwner, 'profile')->diff();
@@ -480,8 +480,8 @@ final class RelationEditorTest extends TestCase
 		$post5 = RecordState::clean($posts->getKey(5), ['id' => 5, 'title' => 'Known', 'user_id' => 1]);
 		$session->getRecords()->add($owner);
 		$session->getRecords()->add($post5);
-		$session->getRelations()->add(ToManyRelationState::full($owner, 'posts', $this->postSchemaWithId(), [$post5]));
-		$session->getRelations()->add(ToManyRelationState::full($owner, 'tags', $this->tagSchema()));
+		$session->getRelations()->add(ToManyRelationState::full($owner, 'posts', [$post5]));
+		$session->getRelations()->add(ToManyRelationState::full($owner, 'tags'));
 
 		try {
 			$session->relation($owner, 'posts')->detach(999);
@@ -573,8 +573,8 @@ final class RelationEditorTest extends TestCase
 		$this->adoptWithRecord($session, $postDto, $this->postSchemaWithId(), $postRecord);
 		$this->adoptWithRecord($session, $otherPostDto, $this->postSchemaWithId(), $otherPostRecord);
 		$this->adoptWithRecord($session, $profileDto, $this->profileSchema(), $profileRecord);
-		$session->getRelations()->add(ToManyRelationState::full($userRecord, 'posts', $this->postSchemaWithId(), [$postRecord]));
-		$session->getRelations()->add(ToOneRelationState::known($userRecord, 'profile', $this->profileSchema(), $profileRecord));
+		$session->getRelations()->add(ToManyRelationState::full($userRecord, 'posts', [$postRecord]));
+		$session->getRelations()->add(ToOneRelationState::known($userRecord, 'profile', $profileRecord));
 
 		// Mutating DTO properties directly does NOT modify relation state or trigger writes.
 		$userDto->posts = [$otherPostDto, $this->representation(['title' => 'Untracked'])];
@@ -593,6 +593,79 @@ final class RelationEditorTest extends TestCase
 		self::assertSame(['name' => 'Alice Renamed'], $command->getChanges());
 		self::assertSame([$postRecord], $session->getRelations()->get($userRecord, 'posts')?->getItems());
 		self::assertSame($profileRecord, $session->getRelations()->get($userRecord, 'profile')?->getTarget());
+	}
+
+	public function testReplaceWithDuplicateRawKeysSharesOneRecordState(): void
+	{
+		[$users, $posts] = $this->schemaSet();
+		$session = new Session(new RecordingCommandExecutor());
+		$owner = RecordState::new($users, ['name' => 'Owner']);
+		$session->getRecords()->add($owner);
+
+		$session->relation($owner, 'posts')->replace([10, 10]);
+
+		$relation = $session->getRelations()->get($owner, 'posts');
+		self::assertInstanceOf(ToManyRelationState::class, $relation);
+		self::assertCount(1, $relation->getItems());
+		$record = $session->getRecords()->getByKey($posts->getKey(10));
+		self::assertInstanceOf(RecordState::class, $record);
+		self::assertSame([$record], $relation->getItems());
+	}
+
+	public function testFailedHasOneSetAndWrongCollectionIntentLeaveNoOrphansAndPreservePendingIntent(): void
+	{
+		$registry = new Registry();
+		$users = $registry->collection('users')
+			->primaryKey('id')
+			->field('id', 'int')->end()
+			->field('name', 'string')->end();
+		$profiles = $registry->collection('profiles')
+			->primaryKey('id')
+			->field('id', 'int')->end()
+			->field('label', 'string')->end()
+			->field('user_id', 'int')->end();
+		$users->hasOne('profile', 'profiles')
+			->innerKey('id')
+			->outerKey('user_id')
+			->nullable(false)
+			->exclusive(false);
+
+		$session = new Session(new RecordingCommandExecutor());
+		$owner = RecordState::clean($users->getKey(1), ['id' => 1, 'name' => 'Owner']);
+		$session->getRecords()->add($owner);
+
+		// Setting a raw key on an unloaded existing HasOne relation fails baseline validation before committing key 10.
+		try {
+			$session->relation($owner, 'profile')->set(10);
+			self::fail('Expected unloaded HasOne validation to fail.');
+		} catch (StateException $exception) {
+			self::assertStringContainsString('requires a known baseline', $exception->getMessage());
+		}
+
+		self::assertNull($session->getRecords()->getByKey($profiles->getKey(10)));
+		self::assertNull($session->getRelations()->get($owner, 'profile'));
+
+		// Wrong-collection staged create intent fails before admission and preserves pending intent for its own collection.
+		[$users2, , , $tags] = $this->schemaSet();
+		$tagOwner = RecordState::new($users2, ['name' => 'Tagged Owner']);
+		$session2 = new Session(new RecordingCommandExecutor());
+		$session2->getRecords()->add($tagOwner);
+		$tagDto = $this->representation(['slug' => 'php', 'label' => 'PHP']);
+		$session2->create($tagDto, $this->tagSchema());
+
+		try {
+			$session2->relation($tagOwner, 'profile')->set($tagDto);
+			self::fail('Expected wrong-collection staged intent to fail before admission.');
+		} catch (StateException $exception) {
+			self::assertStringContainsString("expects targets from collection 'profiles', got 'tags'", $exception->getMessage());
+		}
+
+		self::assertFalse($session2->getRepresentations()->has($tagDto));
+		self::assertNull($session2->getRelations()->get($tagOwner, 'profile'));
+
+		// Pending create intent was preserved and still attaches cleanly to its matching relation.
+		$session2->relation($tagOwner, 'tags')->attach($tagDto);
+		self::assertTrue($session2->getRepresentations()->has($tagDto));
 	}
 
 	/**

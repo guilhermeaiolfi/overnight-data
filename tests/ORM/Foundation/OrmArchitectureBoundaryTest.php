@@ -197,4 +197,19 @@ final class OrmArchitectureBoundaryTest extends TestCase
 			}
 		}
 	}
+
+	public function testFlushExecutorAndRelationEditorDoNotDependOnSessionCheckpoint(): void
+	{
+		$projectRoot = dirname(__DIR__, 3);
+		foreach ([
+			$projectRoot . '/src/ORM/Persistence/FlushExecutor.php',
+			$projectRoot . '/src/ORM/Relation/RelationEditor.php',
+		] as $path) {
+			$contents = file_get_contents($path);
+			self::assertIsString($contents);
+			self::assertStringNotContainsString('SessionCheckpoint', $contents, $path);
+			self::assertStringNotContainsString('->checkpoint(', $contents, $path);
+			self::assertStringNotContainsString('->atomic(', $contents, $path);
+		}
+	}
 }

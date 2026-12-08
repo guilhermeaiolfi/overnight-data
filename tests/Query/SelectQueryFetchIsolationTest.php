@@ -12,7 +12,6 @@ use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Registry;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Query\Condition\ConditionTag;
-use ON\Data\Query\Result\WritablePreparation;
 use ON\Data\Query\Result\WritableResultHandler;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Schema\RepresentationSchema;
@@ -210,29 +209,20 @@ final class SelectQueryFetchIsolationTest extends TestCase
 		$handler = new class () implements WritableResultHandler {
 			public ?SelectQuery $prepared = null;
 			public ?SelectQuery $tracked = null;
-			public ?WritablePreparation $preparation = null;
-			public ?WritablePreparation $trackedPreparation = null;
+			public ?RepresentationSchema $preparation = null;
+			public ?RepresentationSchema $trackedPreparation = null;
 
-			public function prepare(SelectQuery $query): WritablePreparation
+			public function prepare(SelectQuery $query): RepresentationSchema
 			{
 				$this->prepared = $query;
 
-				return $this->preparation = new class ($query->projection()) implements WritablePreparation {
-					public function __construct(private readonly RepresentationSchema $schema)
-					{
-					}
-
-					public function getFetchSchema(): ?RepresentationSchema
-					{
-						return $this->schema;
-					}
-				};
+				return $this->preparation = $query->projection();
 			}
 
-			public function track(SelectQuery $query, WritablePreparation $preparation, array $rawRows, array $objects): void
+			public function track(SelectQuery $query, RepresentationSchema $schema, array $rawRows, array $objects): void
 			{
 				$this->tracked = $query;
-				$this->trackedPreparation = $preparation;
+				$this->trackedPreparation = $schema;
 			}
 		};
 		$harness = $this->database();
@@ -256,7 +246,7 @@ final class SelectQueryFetchIsolationTest extends TestCase
 		self::assertSame($handler->prepared, $executedQuery);
 		self::assertSame($handler->prepared, $handler->tracked);
 		self::assertSame($handler->preparation, $handler->trackedPreparation);
-		self::assertSame($handler->preparation->getFetchSchema(), $query->getFetchSchema());
+		self::assertSame($handler->preparation, $query->getFetchSchema());
 		self::assertSame([], $query->getJoins());
 	}
 

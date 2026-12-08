@@ -165,10 +165,9 @@ final class RelationStateStoreTest extends TestCase
 	{
 		$owner = RecordState::new($this->users());
 		$store = new RelationStateStore();
-		$schema = $this->postSchema();
 
-		$first = $store->getOrCreate($owner, 'posts', RelationCardinality::MANY, $schema);
-		$second = $store->getOrCreate($owner, 'posts', RelationCardinality::MANY, $schema);
+		$first = $store->getOrCreate($owner, 'posts', RelationCardinality::MANY);
+		$second = $store->getOrCreate($owner, 'posts', RelationCardinality::MANY);
 
 		self::assertInstanceOf(ToManyRelationState::class, $first);
 		self::assertSame($first, $second);
@@ -178,51 +177,48 @@ final class RelationStateStoreTest extends TestCase
 	{
 		$owner = RecordState::new($this->users());
 		$store = new RelationStateStore();
-		$schema = $this->postSchema();
-		$store->getOrCreate($owner, 'profile', RelationCardinality::SINGLE, $schema);
+		$store->getOrCreate($owner, 'profile', RelationCardinality::SINGLE);
 
 		$this->expectException(StateException::class);
 		$this->expectExceptionMessage('incompatible cardinality');
 
-		$store->getOrCreate($owner, 'profile', RelationCardinality::MANY, $schema);
+		$store->getOrCreate($owner, 'profile', RelationCardinality::MANY);
 	}
 
 	public function testGetOrCreateManyCreatesReusesAndRejectsIncompatibleCardinality(): void
 	{
 		$owner = RecordState::new($this->users());
 		$store = new RelationStateStore();
-		$schema = $this->postSchema();
 
-		$created = $store->getOrCreateMany($owner, 'posts', $schema);
+		$created = $store->getOrCreateMany($owner, 'posts');
 		self::assertTrue($created->isUnloaded());
-		self::assertSame($created, $store->getOrCreateMany($owner, 'posts', $schema));
+		self::assertSame($created, $store->getOrCreateMany($owner, 'posts'));
 
 		$this->expectException(StateException::class);
 		$this->expectExceptionMessage('incompatible cardinality');
-		$store->getOrCreateOne($owner, 'posts', $schema);
+		$store->getOrCreateOne($owner, 'posts');
 	}
 
 	public function testGetOrCreateOneCreatesReusesAndRejectsIncompatibleCardinality(): void
 	{
 		$owner = RecordState::new($this->users());
 		$store = new RelationStateStore();
-		$schema = $this->postSchema();
 
-		$created = $store->getOrCreateOne($owner, 'profile', $schema);
-		self::assertSame($created, $store->getOrCreateOne($owner, 'profile', $schema));
+		$created = $store->getOrCreateOne($owner, 'profile');
+		self::assertSame($created, $store->getOrCreateOne($owner, 'profile'));
 
 		$this->expectException(StateException::class);
 		$this->expectExceptionMessage('incompatible cardinality');
-		$store->getOrCreateMany($owner, 'profile', $schema);
+		$store->getOrCreateMany($owner, 'profile');
 	}
 
 	private function relatedCollection(RecordState $owner, string $relationName): ToManyRelationState
 	{
-		return new ToManyRelationState($owner, $relationName, $this->postSchema());
+		return new ToManyRelationState($owner, $relationName);
 	}
 
 	private function relatedReference(RecordState $owner, string $relationName): ToOneRelationState
 	{
-		return new ToOneRelationState($owner, $relationName, $this->postSchema());
+		return new ToOneRelationState($owner, $relationName);
 	}
 }

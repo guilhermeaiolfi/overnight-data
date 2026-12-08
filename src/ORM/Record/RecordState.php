@@ -12,7 +12,7 @@ final class RecordState
 {
 	private readonly CollectionInterface $collection;
 	private ?Key $key;
-	private string $stateHash;
+	private readonly string $stateHash;
 	private RecordLifecycle $lifecycle;
 	/** @var array<string, mixed> */
 	private array $originalValues;

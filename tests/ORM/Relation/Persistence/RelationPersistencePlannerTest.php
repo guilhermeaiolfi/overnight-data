@@ -187,7 +187,7 @@ final class RelationPersistencePlannerTest extends TestCase
 		$users = $registry->getCollection('users');
 		self::assertInstanceOf(CollectionInterface::class, $users);
 		$owner = RecordState::new($users);
-		$reference = new ToOneRelationState($owner, 'profile', $this->postSchema());
+		$reference = new ToOneRelationState($owner, 'profile');
 		$oneStates = new RelationStateStore();
 		$oneStates->add($reference);
 
@@ -202,7 +202,7 @@ final class RelationPersistencePlannerTest extends TestCase
 		[$users, $tags, $through] = $this->registryWithM2MRelation();
 		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
 		$target = RecordState::clean($tags->getKey(3), ['id' => 3]);
-		$collection = new ToManyRelationState($owner, 'tags', $this->schemaFor($target));
+		$collection = new ToManyRelationState($owner, 'tags');
 		$collection->add($target);
 		$manyStates = new RelationStateStore();
 		$manyStates->add($collection);
@@ -225,7 +225,7 @@ final class RelationPersistencePlannerTest extends TestCase
 		[$users, $posts] = $this->registryWithHasManyRelation();
 		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
 		$child = RecordState::clean($posts->getKey(5), ['id' => 5, 'user_id' => null]);
-		$collection = new ToManyRelationState($owner, 'posts', $this->schemaFor($child));
+		$collection = new ToManyRelationState($owner, 'posts');
 		$collection->add($child);
 		$manyStates = new RelationStateStore();
 		$manyStates->add($collection);
@@ -247,7 +247,7 @@ final class RelationPersistencePlannerTest extends TestCase
 		[$posts, $users] = $this->registryWithBelongsToRelation();
 		$owner = RecordState::clean($posts->getKey(5), ['id' => 5, 'author_id' => null]);
 		$target = RecordState::clean($users->getKey(10), ['id' => 10]);
-		$reference = new ToOneRelationState($owner, 'author', $this->schemaFor($target));
+		$reference = new ToOneRelationState($owner, 'author');
 		$reference->set($target);
 		$oneStates = new RelationStateStore();
 		$oneStates->add($reference);
@@ -267,7 +267,7 @@ final class RelationPersistencePlannerTest extends TestCase
 		[$users, $profiles] = $this->registryWithDefaultHasOneRelation();
 		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
 		$target = RecordState::clean($profiles->getKey(5), ['id' => 5, 'user_id' => null]);
-		$reference = ToOneRelationState::known($owner, 'profile', $this->schemaFor($target));
+		$reference = ToOneRelationState::known($owner, 'profile');
 		$reference->set($target);
 		$oneStates = new RelationStateStore();
 		$oneStates->add($reference);
@@ -384,7 +384,7 @@ final class RelationPersistencePlannerTest extends TestCase
 
 		// Case 1: matching owner precondition allows update during flush.
 		$ownedPost->setValue('title', 'Post 1 Renamed');
-		$many = ToManyRelationState::partial($owner, 'posts', new RepresentationSchema($posts));
+		$many = ToManyRelationState::partial($owner, 'posts');
 		$many->add($ownedPost);
 
 		$relations = new RelationStateStore();
@@ -546,7 +546,7 @@ final class RelationPersistencePlannerTest extends TestCase
 			? RecordState::clean($posts->getKey(900), ['id' => 900])
 			: RecordState::new($posts);
 		$records?->add($target);
-		$collection = new ToManyRelationState($owner, 'posts', $this->postSchema());
+		$collection = new ToManyRelationState($owner, 'posts');
 		$collection->add($target);
 
 		return $collection;
@@ -562,7 +562,7 @@ final class RelationPersistencePlannerTest extends TestCase
 			? RecordState::clean($posts->getKey(901), ['id' => 901])
 			: RecordState::new($posts);
 		$records?->add($target);
-		$reference = new ToOneRelationState($owner, $relationName, $this->postSchema());
+		$reference = new ToOneRelationState($owner, $relationName);
 		$reference->set($target);
 
 		return $reference;

@@ -7,6 +7,7 @@ namespace Tests\ON\Data\ORM\State;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Registry;
 use ON\Data\ORM\Exception\StateException;
+use ON\Data\ORM\Record\RecordLifecycle;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Record\RecordStateStore;
 use ON\Data\ORM\Representation\State\RepresentationState;
@@ -14,6 +15,7 @@ use ON\Data\Schema\RepresentationFieldSchema;
 use ON\Data\Schema\RepresentationRelationSchema;
 use ON\Data\Schema\RepresentationSchema;
 use PHPUnit\Framework\TestCase;
+use ReflectionClass;
 use ReflectionProperty;
 use Tests\ON\Data\ORM\Support\OrmFixture;
 
@@ -137,11 +139,18 @@ final class RecordStateStoreTest extends TestCase
 
 	public function testDuplicateSameStateHashWithDifferentStateThrows(): void
 	{
+		self::assertTrue((new ReflectionProperty(RecordState::class, 'stateHash'))->isReadOnly());
+
 		$users = $this->users();
 		$existing = RecordState::new($users, ['name' => 'A1']);
-		$duplicate = RecordState::new($users, ['name' => 'A2']);
-		$stateHash = new ReflectionProperty(RecordState::class, 'stateHash');
-		$stateHash->setValue($duplicate, $existing->getStateHash());
+		$reflection = new ReflectionClass(RecordState::class);
+		$duplicate = $reflection->newInstanceWithoutConstructor();
+		$reflection->getProperty('collection')->setValue($duplicate, $users);
+		$reflection->getProperty('key')->setValue($duplicate, null);
+		$reflection->getProperty('stateHash')->setValue($duplicate, $existing->getStateHash());
+		$reflection->getProperty('lifecycle')->setValue($duplicate, RecordLifecycle::NEW);
+		$reflection->getProperty('originalValues')->setValue($duplicate, ['name' => 'A2']);
+		$reflection->getProperty('values')->setValue($duplicate, ['name' => 'A2']);
 		$map = new RecordStateStore();
 		$map->add($existing);
 

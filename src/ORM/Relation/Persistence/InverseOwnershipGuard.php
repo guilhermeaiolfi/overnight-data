@@ -111,15 +111,41 @@ final class InverseOwnershipGuard
 
 		$pairing = $relation->getKeyPairing();
 		$ownerIdentity = $ownerKey->getValues();
-		if (array_diff($pairing->getLeftFields(), array_keys($ownerIdentity)) === []) {
+		$resolvedLeftValues = [];
+		$usesNonPkLeftField = false;
+		$canGuardDirectly = true;
+
+		foreach ($pairing->getLeftFields() as $leftField) {
+			if (array_key_exists($leftField, $ownerIdentity)) {
+				$resolvedLeftValues[$leftField] = $ownerIdentity[$leftField];
+
+				continue;
+			}
+
+			if (! $owner->isNew() && $owner->hasOriginalValue($leftField)) {
+				$value = $owner->getOriginalValue($leftField);
+				if ($value !== null) {
+					$resolvedLeftValues[$leftField] = $value;
+					$usesNonPkLeftField = true;
+
+					continue;
+				}
+			}
+
+			$canGuardDirectly = false;
+
+			break;
+		}
+
+		if ($canGuardDirectly) {
 			$conditions = [];
 			foreach ($pairing->getPairs() as $pair) {
-				$conditions[] = $effect->field($pair['right'])->eq($ownerIdentity[$pair['left']]);
+				$conditions[] = $effect->field($pair['right'])->eq($resolvedLeftValues[$pair['left']]);
 			}
 
 			$guarded = $effect->where(...$conditions);
 
-			return $owner->isRemoved() ? $guarded->before($owner) : $guarded;
+			return ($owner->isRemoved() || $usesNonPkLeftField) ? $guarded->before($owner) : $guarded;
 		}
 
 		$ownerCollection = $owner->getCollection();

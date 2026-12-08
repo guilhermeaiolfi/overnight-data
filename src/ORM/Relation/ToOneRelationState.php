@@ -6,19 +6,18 @@ namespace ON\Data\ORM\Relation;
 
 use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Record\RecordState;
-use ON\Data\Schema\RepresentationSchema;
+use ON\Data\Schema\RelationLoadKnowledge;
 
 final class ToOneRelationState implements RelationStateInterface
 {
 	private ?RecordState $baselineTarget;
 	private ?RecordState $target;
-	private bool $baselineKnown;
+	private RelationLoadKnowledge $loadKnowledge;
 	private bool $assigned = false;
 
 	public function __construct(
 		private readonly RecordState $owner,
 		private readonly string $relationName,
-		private readonly RepresentationSchema $relatedSchema,
 		?RecordState $target = null,
 		?bool $baselineKnown = null,
 	) {
@@ -28,16 +27,16 @@ final class ToOneRelationState implements RelationStateInterface
 
 		$this->baselineTarget = $target;
 		$this->target = $target;
-		$this->baselineKnown = $baselineKnown ?? ($target !== null || $owner->isNew());
+		$known = $baselineKnown ?? ($target !== null || $owner->isNew());
+		$this->loadKnowledge = $known ? RelationLoadKnowledge::Full : RelationLoadKnowledge::Unknown;
 	}
 
 	public static function known(
 		RecordState $owner,
 		string $relationName,
-		RepresentationSchema $relatedSchema,
 		?RecordState $target = null,
 	): self {
-		return new self($owner, $relationName, $relatedSchema, $target, true);
+		return new self($owner, $relationName, $target, true);
 	}
 
 	public function getOwner(): RecordState
@@ -50,11 +49,6 @@ final class ToOneRelationState implements RelationStateInterface
 		return $this->relationName;
 	}
 
-	public function getRelatedSchema(): RepresentationSchema
-	{
-		return $this->relatedSchema;
-	}
-
 	public function getTarget(): ?RecordState
 	{
 		return $this->target;
@@ -65,19 +59,24 @@ final class ToOneRelationState implements RelationStateInterface
 		return $this->baselineTarget;
 	}
 
+	public function getLoadKnowledge(): RelationLoadKnowledge
+	{
+		return $this->loadKnowledge;
+	}
+
 	public function isUnloaded(): bool
 	{
-		return ! $this->baselineKnown;
+		return $this->loadKnowledge === RelationLoadKnowledge::Unknown;
 	}
 
 	public function isBaselineKnown(): bool
 	{
-		return $this->baselineKnown;
+		return $this->loadKnowledge === RelationLoadKnowledge::Full;
 	}
 
 	public function set(?RecordState $target): void
 	{
-		if (($this->baselineKnown || $this->assigned) && RelationMemberIdentity::same($this->target, $target)) {
+		if (($this->isBaselineKnown() || $this->assigned) && $this->target?->getStateHash() === $target?->getStateHash()) {
 			return;
 		}
 
@@ -88,12 +87,12 @@ final class ToOneRelationState implements RelationStateInterface
 	public function mergeBaseline(?RecordState $target, bool $known): void
 	{
 		$hasPendingEdit = $this->hasChanges();
-		if (! $known || ($this->baselineKnown && $hasPendingEdit)) {
+		if (! $known || ($this->isBaselineKnown() && $hasPendingEdit)) {
 			return;
 		}
 
 		$this->baselineTarget = $target;
-		$this->baselineKnown = true;
+		$this->loadKnowledge = RelationLoadKnowledge::Full;
 		if (! $hasPendingEdit) {
 			$this->target = $target;
 			$this->assigned = false;
@@ -112,8 +111,8 @@ final class ToOneRelationState implements RelationStateInterface
 
 	public function hasChanges(): bool
 	{
-		return $this->baselineKnown
-			? ! RelationMemberIdentity::same($this->baselineTarget, $this->target)
+		return $this->isBaselineKnown()
+			? $this->baselineTarget?->getStateHash() !== $this->target?->getStateHash()
 			: $this->assigned;
 	}
 
@@ -121,7 +120,7 @@ final class ToOneRelationState implements RelationStateInterface
 	{
 		$this->baselineTarget = $this->target;
 		if ($this->assigned) {
-			$this->baselineKnown = true;
+			$this->loadKnowledge = RelationLoadKnowledge::Full;
 		}
 		$this->assigned = false;
 	}
@@ -150,7 +149,7 @@ final class ToOneRelationState implements RelationStateInterface
 		}
 
 		if ($removedAny && $clearBaselineKnowledge) {
-			$this->baselineKnown = false;
+			$this->loadKnowledge = RelationLoadKnowledge::Unknown;
 			$this->assigned = false;
 		}
 	}

@@ -22,7 +22,6 @@ use ON\Data\ORM\Relation\ToManyRelationChange;
 use ON\Data\ORM\Relation\ToManyRelationState;
 use ON\Data\ORM\Relation\ToOneRelationChange;
 use ON\Data\Schema\RelationLoadKnowledge;
-use ON\Data\Schema\RepresentationSchema;
 use PHPUnit\Framework\TestCase;
 use Tests\ON\Data\ORM\Support\OrmFixture;
 
@@ -274,7 +273,7 @@ final class ManyToManyPersistencePlannerTest extends TestCase
 		$planner = new ManyToManyPersistencePlanner();
 
 		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
-		$wrongAdded = new ToManyRelationState($owner, 'tags', new RepresentationSchema($tags));
+		$wrongAdded = new ToManyRelationState($owner, 'tags');
 		$wrongAdded->add(RecordState::new($users));
 
 		try {
@@ -284,7 +283,7 @@ final class ManyToManyPersistencePlannerTest extends TestCase
 			self::assertStringContainsString('expects targets from collection', $exception->getMessage());
 		}
 
-		$wrongRemoved = new ToManyRelationState($owner, 'tags', new RepresentationSchema($tags));
+		$wrongRemoved = new ToManyRelationState($owner, 'tags');
 		$wrongRemoved->remove(RecordState::new($users));
 
 		try {
@@ -296,7 +295,7 @@ final class ManyToManyPersistencePlannerTest extends TestCase
 
 		$known = RecordState::clean($tags->getKey(1), ['id' => 1]);
 		$unknown = RecordState::clean($tags->getKey(2), ['id' => 2]);
-		$full = ToManyRelationState::full($owner, 'tags', new RepresentationSchema($tags), [$known]);
+		$full = ToManyRelationState::full($owner, 'tags', [$known]);
 		$full->remove($unknown);
 
 		$this->expectException(StateException::class);

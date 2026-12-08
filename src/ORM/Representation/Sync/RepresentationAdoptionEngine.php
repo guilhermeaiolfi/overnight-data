@@ -53,7 +53,7 @@ final class RepresentationAdoptionEngine
 		?RepresentationIntent $intent,
 		RepresentationIntentLifecycle $relatedPolicy,
 		SessionContext $session,
-		RepresentationReader $operation,
+		RepresentationReader $reader,
 		array &$visited,
 	): RepresentationState {
 		$id = spl_object_id($representation);
@@ -62,11 +62,10 @@ final class RepresentationAdoptionEngine
 			return $tracked ?? throw new StateException('Visited representation is missing tracked state.');
 		}
 		$visited[$id] = true;
-		$reader = $operation->withObject($representation);
 
 		$replace = $intent !== null && ($intent->getFlatOps() !== [] || $intent->getSchema() !== null);
 		if ($tracked === null || $replace) {
-			$state = $this->bindSources($reader, $schema, $intent, $relatedPolicy, $session);
+			$state = $this->bindSources($representation, $reader, $schema, $intent, $relatedPolicy, $session);
 			$session->attachRepresentation($representation, $state, $replace ? RepresentationAttachmentMode::Replace : RepresentationAttachmentMode::Add);
 		} else {
 			$state = $tracked;
@@ -77,7 +76,7 @@ final class RepresentationAdoptionEngine
 		if ($tracked === null || $replace) {
 			$ownerRecord = $state->requireRootRecord();
 			foreach ($schema->getRelations() as $relation) {
-				foreach ($reader->readRelatedObjects($relation, $this->relationError(...)) as $child) {
+				foreach ($reader->readRelatedObjects($representation, $relation, $this->relationError(...)) as $child) {
 					$childIntent = $session->getIntents()->get($child);
 					$childState = $this->attachObject(
 						$child,
@@ -85,7 +84,7 @@ final class RepresentationAdoptionEngine
 						$childIntent,
 						RepresentationIntentLifecycle::Create,
 						$session,
-						$operation,
+						$reader,
 						$visited,
 					);
 					$childRecord = $childState->requireRootRecord();
@@ -94,13 +93,11 @@ final class RepresentationAdoptionEngine
 							$session->getRelations()->getOrCreateMany(
 								$ownerRecord,
 								$relation->getRelationName(),
-								$relation->getRelatedSchema(),
 							)->add($childRecord);
 						} else {
 							$session->getRelations()->getOrCreateOne(
 								$ownerRecord,
 								$relation->getRelationName(),
-								$relation->getRelatedSchema(),
 							)->set($childRecord);
 						}
 					}
@@ -116,7 +113,8 @@ final class RepresentationAdoptionEngine
 	}
 
 	private function bindSources(
-		ObjectRepresentationReader $reader,
+		object $representation,
+		RepresentationReader $reader,
 		RepresentationSchema $schema,
 		?RepresentationIntent $intent,
 		RepresentationIntentLifecycle $relatedPolicy,
@@ -150,6 +148,12 @@ final class RepresentationAdoptionEngine
 			}
 		}
 
+		$paths = [];
+		foreach ($schema->getFields() as $field) {
+			$paths[] = $field->getPath();
+		}
+		$valuesByPath = $paths === [] ? [] : $reader->readFields($representation, $paths);
+
 		foreach ($sources as $source) {
 			$this->assertSourceFieldCollections($source);
 			$path = $source->getPathKey();
@@ -157,8 +161,8 @@ final class RepresentationAdoptionEngine
 			$policy = $op?->getLifecycle() ?? ($source->isRoot() ? $rootPolicy : $relatedPolicy);
 			$identity = $op?->getKey() ?? ($source->isRoot() ? $intent?->getIdentity() : null);
 			$key = $identity === null ? null : $source->getCollection()->getKey($identity);
-			[$reads, $values] = RepresentationSourceReader::read($source, $reader->readPath(...));
-			$bound[$path] = $this->bindSource($source, $policy, $reads, $values, $key, $records);
+			$values = RepresentationSourceReader::agreedValues($source, $valuesByPath);
+			$bound[$path] = $this->bindSource($source, $policy, $valuesByPath, $values, $key, $records);
 			if (! $source->isRoot() && $op?->isCreate() === true) {
 				$flatCreates[] = $source;
 			}
@@ -174,13 +178,13 @@ final class RepresentationAdoptionEngine
 	}
 
 	/**
-	 * @param array<string, PathReadResult<mixed>> $reads
+	 * @param array<string, mixed> $valuesByPath
 	 * @param array<string, mixed> $values
 	 */
 	private function bindSource(
 		RepresentationSource $source,
 		RepresentationIntentLifecycle $policy,
-		array $reads,
+		array $valuesByPath,
 		array $values,
 		?Key $identity,
 		RecordStateStore $records,
@@ -194,7 +198,7 @@ final class RepresentationAdoptionEngine
 
 		if ($policy === RepresentationIntentLifecycle::Create) {
 			try {
-				$key = RepresentationSourceReader::resolveKey($source, $reads, $identity);
+				$key = RepresentationSourceReader::resolveKey($source, $valuesByPath, $identity);
 			} catch (StateException) {
 				// Create uses an assigned key only to reuse an already tracked record.
 				$key = null;
@@ -216,7 +220,7 @@ final class RepresentationAdoptionEngine
 			return $record;
 		}
 
-		$key = RepresentationSourceReader::resolveKey($source, $reads, $identity)
+		$key = RepresentationSourceReader::resolveKey($source, $valuesByPath, $identity)
 			?? throw new StateException(sprintf(
 				"Cannot adopt update representation for collection '%s' because its primary key cannot be read through the schema or intent identity.",
 				$collection->getName(),
@@ -281,12 +285,10 @@ final class RepresentationAdoptionEngine
 		}
 
 		$definition = $ownerCollection->getRelation($relationName);
-		$relatedSchema = RepresentationSchema::forPrimaryKey($relatedRecord->getCollection());
 		$state = $relations->getOrCreate(
 			$owner,
 			$relationName,
 			$definition->getCardinality(),
-			$relatedSchema,
 		);
 
 		if ($state instanceof ToManyRelationState) {

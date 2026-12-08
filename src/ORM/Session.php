@@ -28,7 +28,6 @@ use ON\Data\ORM\Representation\Sync\RepresentationIntentLifecycle;
 use ON\Data\ORM\Representation\Sync\RepresentationReader;
 use ON\Data\ORM\Representation\Sync\RepresentationSyncer;
 use ON\Data\ORM\Representation\Sync\SyncResult;
-use ON\Data\Query\Result\WritablePreparation;
 use ON\Data\Query\Result\WritableResultHandler;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Schema\RepresentationSchema;
@@ -61,18 +60,18 @@ final class Session implements WritableResultHandler
 			: ($observer === null ? $flusher : $flusher->withObserver($observer));
 	}
 
-	public function prepare(SelectQuery $query): WritablePreparation
+	public function prepare(SelectQuery $query): RepresentationSchema
 	{
 		return $this->hydrator->prepare($query);
 	}
 
 	public function track(
 		SelectQuery $query,
-		WritablePreparation $preparation,
+		RepresentationSchema $schema,
 		array $rawRows,
 		array $objects,
 	): void {
-		$this->hydrator->track($query, $preparation, $rawRows, $objects);
+		$this->hydrator->track($query, $schema, $rawRows, $objects);
 	}
 
 	public function getRecords(): RecordStateStore
@@ -156,7 +155,6 @@ final class Session implements WritableResultHandler
 
 	public function relation(object $owner, string $relation): RelationEditor
 	{
-		$ownerState = null;
 		if ($owner instanceof RecordState) {
 			if ($this->getRecords()->getByStateHash($owner->getStateHash()) !== $owner) {
 				throw new StateException('Cannot edit relation because the owner RecordState is not managed by the session.');
@@ -194,16 +192,12 @@ final class Session implements WritableResultHandler
 
 		$definition = $ownerCollection->getRelation($relation);
 		$planner = RelationPersistencePlanner::resolvePlanner($definition);
-		$relatedSchema = $ownerState !== null && $ownerState->getSchema()->hasRelation($relation)
-			? $ownerState->getSchema()->getRelation($relation)->getRelatedSchema()
-			: RepresentationSchema::forPrimaryKey($definition->getCollection());
 
 		return new RelationEditor(
 			$this->context,
 			$ownerRecord,
 			$definition,
 			$planner,
-			$relatedSchema,
 			function (object $target): void {
 				$this->applyIntent($target, null);
 			},

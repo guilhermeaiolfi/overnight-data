@@ -13,7 +13,6 @@ use ON\Data\ORM\Relation\ToManyRelationState;
 use ON\Data\ORM\Relation\ToOneRelationChange;
 use ON\Data\ORM\Relation\ToOneRelationState;
 use ON\Data\ORM\SessionContext;
-use ON\Data\Schema\RelationLoadKnowledge;
 
 final readonly class ChangeSet
 {
@@ -69,7 +68,10 @@ final readonly class ChangeSet
 		$this->recordsByHash = $indexed;
 	}
 
-	public static function capture(SessionContext $context): self
+	/**
+	 * @param array<string, array<string, mixed>> $pendingRecordUpdates
+	 */
+	public static function capture(SessionContext $context, array $pendingRecordUpdates = []): self
 	{
 		$recordStatesByHash = [];
 		$allRecords = [];
@@ -78,10 +80,13 @@ final readonly class ChangeSet
 		foreach ($context->getRecords()->getAll() as $record) {
 			$hash = $record->getStateHash();
 			$recordStatesByHash[$hash] = $record;
-			$snapshot = RecordSnapshot::fromState($record);
+			$updates = $pendingRecordUpdates[$hash] ?? [];
+			$snapshot = $updates === []
+				? RecordSnapshot::fromState($record)
+				: RecordSnapshot::fromStateWithUpdates($record, $updates);
 			$allRecords[$hash] = $snapshot;
 
-			if (! $record->isClean()) {
+			if (! $snapshot->isClean()) {
 				$changedRecords[] = $snapshot;
 			}
 		}
@@ -112,7 +117,7 @@ final readonly class ChangeSet
 					$relationName,
 					$baseline !== null ? $snapshotFor($baseline, $relationName, 'target') : null,
 					$target !== null ? $snapshotFor($target, $relationName, 'target') : null,
-					$state->isBaselineKnown() ? RelationLoadKnowledge::Full : RelationLoadKnowledge::Unknown,
+					$state->getLoadKnowledge(),
 				);
 
 				continue;
@@ -123,11 +128,6 @@ final readonly class ChangeSet
 					static fn (RecordState $item): RecordSnapshot => $snapshotFor($item, $relationName, 'target'),
 					$items,
 				);
-				$knowledge = match (true) {
-					$state->isFullyLoaded() => RelationLoadKnowledge::Full,
-					$state->isPartiallyLoaded() => RelationLoadKnowledge::Partial,
-					default => RelationLoadKnowledge::Unknown,
-				};
 
 				$relationChanges[] = new ToManyRelationChange(
 					$owner,
@@ -135,7 +135,7 @@ final readonly class ChangeSet
 					$map($state->getBaselineItems()),
 					$map($state->getAdded()),
 					$map($state->getRemoved()),
-					$knowledge,
+					$state->getLoadKnowledge(),
 				);
 
 				continue;
