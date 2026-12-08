@@ -1554,4 +1554,73 @@ final class FlushExecutorTest extends TestCase
 		}
 		self::assertSame([], $events);
 	}
+
+	public function testStagedSyncFailureLeavesLiveRecordAndRepresentationBaselineUnchanged(): void
+	{
+		$users = $this->users();
+		$record = RecordState::clean($users->getKey(10), ['id' => 10, 'name' => 'Ada']);
+		$dto = $this->representation(['name' => 'Grace']);
+		$schema = new RepresentationSchema($users);
+		$schema->addField(new RepresentationFieldSchema('name', $users, 'name'));
+		$state = RepresentationStateObjectRegistry::remember(
+			$dto,
+			RepresentationState::fromRecords($schema, ['' => $record]),
+		);
+
+		$context = $this->context(
+			$this->representations($state),
+			$this->records($record),
+		);
+
+		$failingExecutor = new CallbackCommandExecutor(static function (): CommandResult {
+			throw new InvalidCommandException('simulated failure');
+		});
+
+		try {
+			(new FlushExecutor($failingExecutor))->flush($context);
+			self::fail('Expected flush failure.');
+		} catch (InvalidCommandException) {
+		}
+
+		self::assertTrue($record->isClean());
+		self::assertSame('Ada', $record->getValue('name'));
+		self::assertSame('Ada', $state->getBaseline('name'));
+
+		$recordingExecutor = new RecordingCommandExecutor();
+		(new FlushExecutor($recordingExecutor))->flush($context);
+
+		self::assertCount(1, $recordingExecutor->getCommands());
+		self::assertTrue($record->isClean());
+		self::assertSame('Grace', $record->getValue('name'));
+		self::assertSame('Grace', $state->getBaseline('name'));
+	}
+
+	public function testRevertingDirtyRecordBackToOriginalViaDtoFlushesZeroCommandsAndMarksClean(): void
+	{
+		$users = $this->users();
+		$record = RecordState::clean($users->getKey(10), ['id' => 10, 'name' => 'Ada']);
+		$record->setValue('name', 'Temp');
+		$dto = $this->representation(['name' => 'Temp']);
+		$schema = new RepresentationSchema($users);
+		$schema->addField(new RepresentationFieldSchema('name', $users, 'name'));
+		$state = RepresentationStateObjectRegistry::remember(
+			$dto,
+			RepresentationState::fromRecords($schema, ['' => $record]),
+		);
+		$dto->name = 'Ada';
+
+		$context = $this->context(
+			$this->representations($state),
+			$this->records($record),
+		);
+		$executor = new RecordingCommandExecutor();
+
+		$result = (new FlushExecutor($executor))->flush($context);
+
+		self::assertSame([], $executor->getCommands());
+		self::assertSame([], $result->getCommandResults());
+		self::assertTrue($record->isClean());
+		self::assertSame('Ada', $record->getValue('name'));
+		self::assertSame('Ada', $state->getBaseline('name'));
+	}
 }

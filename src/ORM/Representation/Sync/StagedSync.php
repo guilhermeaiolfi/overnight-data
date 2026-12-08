@@ -12,10 +12,12 @@ final readonly class StagedSync
 	/**
 	 * @param list<SyncPlan> $plans
 	 * @param list<array{plan: SyncPlan, state: RepresentationState, values: array<string, mixed>}> $applications
+	 * @param array<string, array<string, mixed>> $recordFieldUpdates
 	 */
 	public function __construct(
 		private array $plans,
 		private array $applications,
+		private array $recordFieldUpdates,
 	) {
 	}
 
@@ -23,6 +25,12 @@ final readonly class StagedSync
 	public function getSyncPlans(): array
 	{
 		return $this->plans;
+	}
+
+	/** @return array<string, array<string, mixed>> */
+	public function getRecordFieldUpdates(): array
+	{
+		return $this->recordFieldUpdates;
 	}
 
 	public function apply(): void

@@ -40,6 +40,35 @@ final readonly class RecordSnapshot
 	}
 
 	/**
+	 * @param array<string, mixed> $updates
+	 */
+	public static function fromStateWithUpdates(RecordState $state, array $updates): self
+	{
+		$values = $state->getValues();
+		$changed = false;
+		foreach ($updates as $field => $value) {
+			if (! array_key_exists($field, $values) || $values[$field] !== $value) {
+				$values[$field] = $value;
+				$changed = true;
+			}
+		}
+
+		$lifecycle = $state->getLifecycle();
+		if ($changed && $lifecycle === RecordLifecycle::CLEAN) {
+			$lifecycle = RecordLifecycle::DIRTY;
+		}
+
+		return new self(
+			$state->getCollection(),
+			$state->getKey(),
+			$state->getStateHash(),
+			$lifecycle,
+			$state->getOriginalValues(),
+			$values,
+		);
+	}
+
+	/**
 	 * @param array<string, mixed> $values
 	 */
 	public static function new(CollectionInterface $collection, array $values = [], ?string $stateHash = null): self

@@ -19,7 +19,7 @@ final class RepresentationSyncer
 	) {
 	}
 
-	private function plan(
+	public function plan(
 		SessionContext $context,
 		?object $representation = null,
 	): StagedSync {
@@ -89,7 +89,12 @@ final class RepresentationSyncer
 			));
 		}
 
-		return new StagedSync($plans, $applications);
+		$recordFieldUpdates = [];
+		foreach ($updatesByTarget as $update) {
+			$recordFieldUpdates[$update->getRecord()->getStateHash()][$update->getField()] = $update->getValue();
+		}
+
+		return new StagedSync($plans, $applications, $recordFieldUpdates);
 	}
 
 	public function sync(

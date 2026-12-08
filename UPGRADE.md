@@ -42,6 +42,7 @@
 - **Relation selections.** Use `RelationRef::isSelected()`, `SelectQuery::hasSelectedRelations()`, and `SelectQuery::getSelectedRelations()` to inspect selected refs. Pass field names, expressions, or `RelationRef` objects as variadic arguments to `RelationRef::select()`. Custom loaders implement `LoaderInterface::correlate(RelationRef): SelectQuery`. `SelectionTag` and `SelectQuery::require()` were removed. Loaders declare required fields through `LoadBranch::requireFields()`.
 - **Query conditions.** `ConditionTag` is a backed enum with `USER`, `CORRELATION`, and `IDENTITY` cases. Conditional row commands resolve their field sources by collection. The per-condition field source API was removed.
 - **Direct unique-target flushing.** `FlushCompiler` no longer cross-binds `RowTarget::unique()` effects onto tracked `RecordSnapshot` handles or uses `ValueRefEquivalence` union-find (`ValueRefEquivalence`, `PlannedWrite::$evictOnZeroRows`, and `CollectedEffect::withBinding()` were removed). `RowTarget::unique()` writes execute directly by unique tuple (still coalescing identical concrete or exact-`ValueRef` tuples); manage first-class pivot records directly through `RecordState`.
+- **Flush staging.** `RepresentationSyncer` stages field and baseline updates for `FlushExecutor` to publish after the transaction commits. `SessionContext::checkpoint()` was removed.
 
 ## What documentation means
 
