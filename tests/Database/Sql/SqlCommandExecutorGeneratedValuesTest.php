@@ -40,6 +40,20 @@ final class SqlCommandExecutorGeneratedValuesTest extends TestCase
 		self::assertSame(['id' => 7, 'status' => 'draft'], $result->getGeneratedValues());
 	}
 
+	public function testMySqlZeroLastInsertIdDoesNotSupplyKeyForReadback(): void
+	{
+		$connection = $this->createMock(ConnectionInterface::class);
+		$connection->method('family')->willReturn(DatabaseFamily::MySQL);
+		$connection->expects(self::once())->method('execute')->willReturn(1);
+		$connection->expects(self::once())->method('lastInsertId')->willReturn('0');
+		$connection->expects(self::never())->method('fetchOne');
+
+		$result = (new SqlCommandExecutor($connection))->execute(new InsertCommand($this->notes(), ['title' => 'Hello']));
+
+		self::assertSame(1, $result->getAffectedRows());
+		self::assertSame([], $result->getGeneratedValues());
+	}
+
 	/**
 	 * @param array<string, mixed> $row
 	 * @param array<string, mixed> $generated

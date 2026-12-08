@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ON\Data\Database\Sql\Dialect;
 
 use InvalidArgumentException;
+use ON\Data\Database\ConnectionInterface;
 use ON\Data\Database\DatabaseFamily;
 use ON\Data\Query\QueryFunction\Standard\Temporal\TemporalPart;
 
@@ -38,6 +39,13 @@ final class MySqlDialect extends AbstractDialect
 	public function supportsInsertReturning(): bool
 	{
 		return $this->family === DatabaseFamily::MariaDB && $this->returning;
+	}
+
+	public function readLastInsertId(ConnectionInterface $connection, ?string $sequence): ?string
+	{
+		$id = parent::readLastInsertId($connection, $sequence);
+
+		return $id === '0' ? null : $id;
 	}
 
 	public function compileTemporal(TemporalPart $part, string $argumentSql): string

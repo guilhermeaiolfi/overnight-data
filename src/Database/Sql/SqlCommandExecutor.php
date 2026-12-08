@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace ON\Data\Database\Sql;
 
 use ON\Data\Database\ConnectionInterface;
-use ON\Data\Database\DatabaseFamily;
 use ON\Data\Database\Sql\Dialect\DialectFactory;
 use ON\Data\Database\Sql\Dialect\DialectInterface;
 use ON\Data\Definition\Collection\CollectionInterface;
@@ -68,18 +67,19 @@ final class SqlCommandExecutor implements TransactionalCommandExecutorInterface
 		if ($pending !== [] && $this->dialect->supportsInsertReturning()) {
 			$stmt = $this->compiler->insert($command, $pending);
 			$row = $this->connection->fetchOne($stmt->sql, $stmt->params);
+			$affected = $row === null ? $this->dialect->recoverInsertAffectedRows($this->connection) : 1;
 
-			return new CommandResult($row === null ? $this->sqliteChanges() : 1, $this->mapReadback($row, $pending));
+			return new CommandResult($affected, $this->mapReadback($row, $pending));
 		}
 
 		$generatedKey = $this->generatedPrimaryKey($command);
-		if ($generatedKey !== null && $this->dialect->family() === DatabaseFamily::SqlServer) {
-			throw new InvalidCommandException('SQL Server requires OUTPUT to recover a generated primary key safely.');
+		if ($generatedKey !== null) {
+			$this->dialect->assertCanReadLastInsertId();
 		}
 
 		$affected = $this->executeStatement($this->compiler->insert($command, []));
 		if ($affected === 0) {
-			$affected = $this->sqliteChanges();
+			$affected = $this->dialect->recoverInsertAffectedRows($this->connection);
 		}
 
 		$generated = $generatedKey !== null && $affected > 0
@@ -120,15 +120,6 @@ final class SqlCommandExecutor implements TransactionalCommandExecutorInterface
 	private function executeStatement(SqlFragment $stmt): int
 	{
 		return max(0, $this->connection->execute($stmt->sql, $stmt->params));
-	}
-
-	private function sqliteChanges(): int
-	{
-		if ($this->dialect->family() !== DatabaseFamily::Sqlite) {
-			return 0;
-		}
-
-		return max(0, (int) ($this->connection->fetchOne('SELECT CHANGES() AS affected')['affected'] ?? 0));
 	}
 
 	/** @return list<FieldInterface> */
@@ -239,12 +230,8 @@ final class SqlCommandExecutor implements TransactionalCommandExecutorInterface
 	/** @return array<string, mixed> */
 	private function generatedValuesViaLastInsertId(FieldInterface $field): array
 	{
-		$id = $this->connection->lastInsertId($field->getGeneratorSequence());
-		if ($id === false || $id === '') {
-			return [];
-		}
-
-		if ($id === '0' && in_array($this->dialect->family(), [DatabaseFamily::MySQL, DatabaseFamily::MariaDB], true)) {
+		$id = $this->dialect->readLastInsertId($this->connection, $field->getGeneratorSequence());
+		if ($id === null) {
 			return [];
 		}
 

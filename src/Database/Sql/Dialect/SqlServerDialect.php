@@ -6,6 +6,7 @@ namespace ON\Data\Database\Sql\Dialect;
 
 use ON\Data\Database\DatabaseFamily;
 use ON\Data\Database\Sql\SqlFragment;
+use ON\Data\ORM\Exception\InvalidCommandException;
 use ON\Data\Query\QueryFunction\Standard\Temporal\TemporalPart;
 
 /** @internal */
@@ -63,6 +64,11 @@ final class SqlServerDialect extends AbstractDialect
 	public function supportsInsertReturning(): bool
 	{
 		return $this->returning;
+	}
+
+	public function assertCanReadLastInsertId(): void
+	{
+		throw new InvalidCommandException('SQL Server requires OUTPUT to recover a generated primary key safely.');
 	}
 
 	public function compileTemporal(TemporalPart $part, string $argumentSql): string

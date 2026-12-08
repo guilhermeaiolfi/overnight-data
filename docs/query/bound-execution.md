@@ -54,7 +54,7 @@ The compiler supplies dialects for SQLite, PostgreSQL, MySQL, MariaDB, and SQL S
 
 ### Custom SQL dialects
 
-Implement `ON\Data\Database\Sql\Dialect\DialectInterface` to supply custom quoting or SQL syntax. Pass the implementation to either executor using its `dialect:` argument.
+Implement `ON\Data\Database\Sql\Dialect\DialectInterface` to supply custom quoting, SQL syntax, and insert readback. Pass the implementation to either executor using its `dialect:` argument.
 
 ```php
 use ON\Data\Database\Sql\SqlCommandExecutor;
@@ -65,6 +65,8 @@ $commands = new SqlCommandExecutor($connection, dialect: $customDialect);
 ```
 
 Return an `ON\Data\Database\Sql\SqlFragment` from the SELECT prefix and pagination methods. The fragment pairs SQL text with its positional parameters in placeholder order.
+
+When an insert reports zero affected rows or returns no row, `recoverInsertAffectedRows()` can look up the count on the same connection. Return zero if the dialect has no fallback. For a generated primary key without returned columns, the executor calls `assertCanReadLastInsertId()` before writing and calls `readLastInsertId()` after a successful insert. Return `null` from `readLastInsertId()` when the connection reports no generated ID.
 
 ## Result modes
 

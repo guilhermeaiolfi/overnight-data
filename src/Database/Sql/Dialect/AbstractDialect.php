@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace ON\Data\Database\Sql\Dialect;
 
+use ON\Data\Database\ConnectionInterface;
 use ON\Data\Database\Sql\SqlFragment;
 use ON\Data\Query\QueryFunction\Standard\Temporal\TemporalPart;
 
@@ -73,6 +74,22 @@ abstract class AbstractDialect implements DialectInterface
 	public function supportsInsertReturning(): bool
 	{
 		return true;
+	}
+
+	public function recoverInsertAffectedRows(ConnectionInterface $connection): int
+	{
+		return 0;
+	}
+
+	public function assertCanReadLastInsertId(): void
+	{
+	}
+
+	public function readLastInsertId(ConnectionInterface $connection, ?string $sequence): ?string
+	{
+		$id = $connection->lastInsertId($sequence);
+
+		return $id === false || $id === '' ? null : $id;
 	}
 
 	public function compileTemporal(TemporalPart $part, string $argumentSql): ?string
