@@ -181,7 +181,7 @@ final class FlushExecutorTest extends TestCase
 		[$users, $posts] = $this->usersWithDefaultHasManyPosts();
 		$owner = RecordState::new($users, ['name' => 'Owner']);
 		$child = RecordState::new($posts, ['title' => 'Post']);
-		$collection = new ToManyRelationState($owner, 'posts', $this->schemaFor($child));
+		$collection = new ToManyRelationState($owner, 'posts');
 		$collection->add($child);
 		$executor = new CallbackCommandExecutor(static function (CommandInterface $command, array $commands): CommandResult {
 			throw new LogicException('owner insert failed');
@@ -209,7 +209,7 @@ final class FlushExecutorTest extends TestCase
 		[$users, $posts] = $this->usersWithDefaultHasManyPosts();
 		$owner = RecordState::new($users, ['name' => 'Owner']);
 		$child = RecordState::new($posts, ['title' => 'Post']);
-		$collection = new ToManyRelationState($owner, 'posts', $this->schemaFor($child));
+		$collection = new ToManyRelationState($owner, 'posts');
 		$collection->add($child);
 		$executor = new CallbackCommandExecutor(static function (CommandInterface $command, array $commands): CommandResult {
 			if (count($commands) === 1) {
@@ -243,7 +243,7 @@ final class FlushExecutorTest extends TestCase
 		[$users, $tags, $through] = $this->usersWithTags();
 		$owner = RecordState::new($users, ['name' => 'Owner']);
 		$target = RecordState::clean($tags->getKey(3), ['id' => 3, 'label' => 'Tag']);
-		$collection = new ToManyRelationState($owner, 'tags', $this->schemaFor($target));
+		$collection = new ToManyRelationState($owner, 'tags');
 		$collection->add($target);
 		$executor = new RecordingCommandExecutor(new CommandResult(1));
 
@@ -268,7 +268,7 @@ final class FlushExecutorTest extends TestCase
 		[$users, $tags] = $this->usersWithTags();
 		$owner = RecordState::new($users, ['name' => 'Owner']);
 		$target = RecordState::clean($tags->getKey(3), ['id' => 3, 'label' => 'Tag']);
-		$collection = new ToManyRelationState($owner, 'tags', $this->schemaFor($target));
+		$collection = new ToManyRelationState($owner, 'tags');
 		$collection->add($target);
 		$records = $this->records($owner, $target);
 		$executor = new class () implements TransactionalCommandExecutorInterface {
@@ -423,7 +423,7 @@ final class FlushExecutorTest extends TestCase
 		[$users, $tags, $through] = $this->usersWithTags();
 		$owner = RecordState::new($users, ['name' => 'Owner']);
 		$target = RecordState::new($tags, ['label' => 'Tag']);
-		$collection = new ToManyRelationState($owner, 'tags', $this->schemaFor($target));
+		$collection = new ToManyRelationState($owner, 'tags');
 		$collection->add($target);
 		$records = $this->records($owner, $target);
 		$executor = new class () implements TransactionalCommandExecutorInterface {
@@ -648,7 +648,7 @@ final class FlushExecutorTest extends TestCase
 		[$users, $tags, $through] = $this->usersWithTags();
 		$owner = RecordState::clean($users->getKey(10), ['id' => 10, 'name' => 'Owner']);
 		$target = RecordState::clean($tags->getKey(5), ['id' => 5, 'label' => 'Tag']);
-		$collection = new ToManyRelationState($owner, 'tags', $this->schemaFor($target));
+		$collection = new ToManyRelationState($owner, 'tags');
 		$collection->add($target);
 		$executor = new RecordingCommandExecutor();
 		$flusher = new FlushExecutor($executor);
@@ -672,7 +672,7 @@ final class FlushExecutorTest extends TestCase
 		[$users, $tags, $through] = $this->usersWithTags();
 		$owner = RecordState::clean($users->getKey(10), ['id' => 10, 'name' => 'Owner']);
 		$target = RecordState::clean($tags->getKey(5), ['id' => 5, 'label' => 'Tag']);
-		$collection = ToManyRelationState::full($owner, 'tags', $this->schemaFor($target), [$target]);
+		$collection = ToManyRelationState::full($owner, 'tags', [$target]);
 		$collection->remove($target);
 		$representations = new RepresentationStateStore();
 		$records = $this->records($owner, $target);
@@ -695,7 +695,7 @@ final class FlushExecutorTest extends TestCase
 		[$posts, $users] = $this->postsWithDefaultBelongsToAuthor();
 		$owner = RecordState::clean($posts->getKey(5), ['id' => 5, 'title' => 'Post', 'author_id' => null]);
 		$target = RecordState::clean($users->getKey(10), ['id' => 10, 'name' => 'Author']);
-		$reference = new ToOneRelationState($owner, 'author', $this->schemaFor($target));
+		$reference = new ToOneRelationState($owner, 'author');
 		$reference->set($target);
 		$executor = new RecordingCommandExecutor();
 		$flusher = new FlushExecutor($executor);
@@ -713,7 +713,7 @@ final class FlushExecutorTest extends TestCase
 		[$posts, $users] = $this->postsWithDefaultBelongsToAuthor();
 		$owner = RecordState::clean($posts->getKey(5), ['id' => 5, 'title' => 'Post', 'author_id' => 10]);
 		$target = RecordState::clean($users->getKey(10), ['id' => 10, 'name' => 'Author']);
-		$reference = new ToOneRelationState($owner, 'author', $this->schemaFor($target), $target);
+		$reference = new ToOneRelationState($owner, 'author', $target);
 		$reference->clear();
 		$executor = new RecordingCommandExecutor();
 		$flusher = new FlushExecutor($executor);
@@ -892,7 +892,7 @@ final class FlushExecutorTest extends TestCase
 		[$users, $posts] = $this->usersWithDefaultHasManyPosts();
 		$owner = RecordState::clean($users->getKey(10), ['id' => 10, 'name' => 'Owner']);
 		$child = RecordState::clean($posts->getKey(5), ['id' => 5, 'title' => 'Post', 'user_id' => null]);
-		$collection = new ToManyRelationState($owner, 'posts', $this->schemaFor($child));
+		$collection = new ToManyRelationState($owner, 'posts');
 		$collection->add($child);
 		$executor = new RecordingCommandExecutor();
 
@@ -920,7 +920,7 @@ final class FlushExecutorTest extends TestCase
 		[$users, $posts] = $this->usersWithDefaultHasManyPosts();
 		$owner = RecordState::new($users, ['name' => 'Owner']);
 		$child = RecordState::new($posts, ['title' => 'Post']);
-		$collection = new ToManyRelationState($owner, 'posts', $this->schemaFor($child));
+		$collection = new ToManyRelationState($owner, 'posts');
 		$collection->add($child);
 		$executor = new RecordingCommandExecutor(results: [
 			new CommandResult(1, ['id' => 10]),
@@ -956,7 +956,7 @@ final class FlushExecutorTest extends TestCase
 		[$users, $tags, $through] = $this->usersWithTags();
 		$owner = RecordState::new($users, ['name' => 'Owner']);
 		$target = RecordState::new($tags, ['label' => 'Tag']);
-		$collection = new ToManyRelationState($owner, 'tags', $this->schemaFor($target));
+		$collection = new ToManyRelationState($owner, 'tags');
 		$collection->add($target);
 		$executor = new RecordingCommandExecutor(results: [
 			new CommandResult(1, ['id' => 10]),
@@ -991,7 +991,7 @@ final class FlushExecutorTest extends TestCase
 		[$users, $tags, $through] = $this->usersWithTags();
 		$owner = RecordState::clean($users->getKey(10), ['id' => 10, 'name' => 'Owner']);
 		$target = RecordState::new($tags, ['label' => 'Tag']);
-		$collection = new ToManyRelationState($owner, 'tags', $this->schemaFor($target));
+		$collection = new ToManyRelationState($owner, 'tags');
 		$collection->add($target);
 		$executor = new RecordingCommandExecutor(results: [
 			new CommandResult(1, ['id' => 3]),
@@ -1020,7 +1020,7 @@ final class FlushExecutorTest extends TestCase
 		[$users, $tags, $through] = $this->usersWithTags();
 		$owner = RecordState::new($users, ['name' => 'Owner']);
 		$target = RecordState::clean($tags->getKey(3), ['id' => 3, 'label' => 'Tag']);
-		$collection = new ToManyRelationState($owner, 'tags', $this->schemaFor($target));
+		$collection = new ToManyRelationState($owner, 'tags');
 		$collection->add($target);
 		$executor = new RecordingCommandExecutor(results: [
 			new CommandResult(1, ['id' => 10]),
@@ -1049,7 +1049,7 @@ final class FlushExecutorTest extends TestCase
 		[$users, $posts] = $this->usersWithDefaultHasManyPosts(nullable: true);
 		$owner = RecordState::clean($users->getKey(10), ['id' => 10, 'name' => 'Owner']);
 		$child = RecordState::clean($posts->getKey(5), ['id' => 5, 'title' => 'Post', 'user_id' => 10]);
-		$collection = ToManyRelationState::full($owner, 'posts', $this->schemaFor($child), [$child]);
+		$collection = ToManyRelationState::full($owner, 'posts', [$child]);
 		$collection->remove($child);
 		$executor = new RecordingCommandExecutor();
 
@@ -1077,7 +1077,7 @@ final class FlushExecutorTest extends TestCase
 		[$users, $profiles] = $this->usersWithDefaultHasOneProfile();
 		$owner = RecordState::clean($users->getKey(10), ['id' => 10, 'name' => 'Owner']);
 		$target = RecordState::clean($profiles->getKey(5), ['id' => 5, 'label' => 'Profile', 'user_id' => null]);
-		$reference = ToOneRelationState::known($owner, 'profile', $this->schemaFor($target));
+		$reference = ToOneRelationState::known($owner, 'profile');
 		$reference->set($target);
 		$executor = new RecordingCommandExecutor();
 
@@ -1267,7 +1267,7 @@ final class FlushExecutorTest extends TestCase
 			? RecordState::clean($posts->getKey(900), ['id' => 900])
 			: RecordState::new($posts);
 		$records?->add($target);
-		$collection = new ToManyRelationState($owner, 'posts', $this->postSchema());
+		$collection = new ToManyRelationState($owner, 'posts');
 		$collection->add($target);
 
 		return $collection;
@@ -1280,7 +1280,7 @@ final class FlushExecutorTest extends TestCase
 			? RecordState::clean($profiles->getKey(900), ['id' => 900])
 			: RecordState::new($profiles);
 		$records?->add($target);
-		$reference = new ToOneRelationState($owner, 'profile', $this->postSchema());
+		$reference = new ToOneRelationState($owner, 'profile');
 		$reference->set($target);
 
 		return $reference;

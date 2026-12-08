@@ -160,10 +160,10 @@ final class SessionTest extends TestCase
 		$user = new SessionMappedUser(11, 'Owner', $profile, [$post]);
 		$gateway = ConversionGateway::createDefault();
 		$gateway->getMapperManager()->prepend(SessionUserMapper::class);
-		$reader = (new RepresentationReader($gateway))->withObject($user);
+		$reader = new RepresentationReader($gateway);
 		$error = static fn (string $message): SyncException => new SyncException($message);
-		self::assertSame($profile, $reader->readTarget($profileRelation, $error)->getValue());
-		self::assertSame([$post], $reader->readItems($postsRelation, $error)->getValue());
+		self::assertSame($profile, $reader->readTarget($user, $profileRelation, $error));
+		self::assertSame([$post], $reader->readItems($user, $postsRelation, $error));
 
 		$executor = new RecordingCommandExecutor();
 		$session = new Session($executor, gateway: $gateway);
@@ -985,8 +985,8 @@ final class SessionTest extends TestCase
 		$session->getRecords()->add($record);
 		$representation = $this->representation(['name' => 'A1']);
 		$this->adoptWithRecord($session, $representation, $this->templateSchema(), $record);
-		$session->getRelations()->add(new ToManyRelationState($record, 'posts', new RepresentationSchema($record->getCollection())));
-		$session->getRelations()->add(new ToOneRelationState($record, 'profile', new RepresentationSchema($record->getCollection())));
+		$session->getRelations()->add(new ToManyRelationState($record, 'posts'));
+		$session->getRelations()->add(new ToOneRelationState($record, 'profile'));
 
 		$session->clear();
 
@@ -1062,7 +1062,7 @@ final class SessionTest extends TestCase
 		$owner->setValue('name', 'Ada Lovelace');
 		$target = RecordState::clean($tags->getKey(3), ['id' => 3, 'label' => 'math']);
 		$session->getRecords()->add($target);
-		$collection = new ToManyRelationState($owner, 'tags', $this->schemaFor($target));
+		$collection = new ToManyRelationState($owner, 'tags');
 		$collection->add($target);
 		$session->getRelations()->add($collection);
 
@@ -1188,7 +1188,7 @@ final class SessionTest extends TestCase
 		$ownerRepresentation = $this->representation(['name' => 'Owner']);
 		$this->adoptWithRecord($session, $profileRepresentation, $this->profileTemplateSchemaFor($profiles), $target);
 		$this->adoptWithRecord($session, $ownerRepresentation, $this->ownerTemplateSchemaWithProfile($users, $profiles), $owner);
-		$session->getRelations()->add(ToOneRelationState::known($owner, 'profile', $this->profileTemplateSchemaFor($profiles)));
+		$session->getRelations()->add(ToOneRelationState::known($owner, 'profile'));
 
 		$session->relation($ownerRepresentation, 'profile')->set($profileRepresentation);
 		$session->flush();
@@ -1384,7 +1384,7 @@ final class SessionTest extends TestCase
 		$session->getRecords()->add($owner);
 		$newChildRecord = RecordState::new($posts, ['title' => 'New child', 'user_id' => null]);
 		$session->getRecords()->add($newChildRecord);
-		$collection = new ToManyRelationState($owner, 'posts', $this->postTemplateSchemaFor($posts));
+		$collection = new ToManyRelationState($owner, 'posts');
 		$session->getRelations()->add($collection);
 
 		$collection->add($newChildRecord);
@@ -1415,7 +1415,6 @@ final class SessionTest extends TestCase
 		$collection = new ToManyRelationState(
 			$owner,
 			'posts',
-			$this->postTemplateSchemaFor($posts),
 			[$child],
 		);
 		$session->getRelations()->add($collection);
@@ -1498,7 +1497,7 @@ final class SessionTest extends TestCase
 			'user_ref' => null,
 		]);
 		$session->getRecords()->add($newChildRecord);
-		$collection = new ToManyRelationState($owner, 'children', $this->compositeChildSchemaFor($children));
+		$collection = new ToManyRelationState($owner, 'children');
 		$session->getRelations()->add($collection);
 
 		$collection->add($newChildRecord);
@@ -1525,7 +1524,7 @@ final class SessionTest extends TestCase
 		$owner = RecordState::clean($users->getKey(10), ['id' => 10, 'name' => 'Owner']);
 		$session->getRecords()->add($owner);
 		$tag = $session->identify($tags, 3);
-		$collection = new ToManyRelationState($owner, 'tags', $this->tagTemplateSchemaFor($tags));
+		$collection = new ToManyRelationState($owner, 'tags');
 		$session->getRelations()->add($collection);
 
 		$session->relation($owner, 'tags')->detach($tag);
@@ -1644,7 +1643,7 @@ final class SessionTest extends TestCase
 			? RecordState::clean($posts->getKey(900), ['id' => 900])
 			: RecordState::new($posts);
 		$session?->getRecords()->add($target);
-		$collection = new ToManyRelationState($owner, 'posts', $this->postSchema());
+		$collection = new ToManyRelationState($owner, 'posts');
 		$collection->add($target);
 
 		return $collection;
@@ -1657,7 +1656,7 @@ final class SessionTest extends TestCase
 			? RecordState::clean($profiles->getKey(900), ['id' => 900])
 			: RecordState::new($profiles);
 		$session?->getRecords()->add($target);
-		$reference = new ToOneRelationState($owner, 'profile', $this->postSchema());
+		$reference = new ToOneRelationState($owner, 'profile');
 		$reference->set($target);
 
 		return $reference;

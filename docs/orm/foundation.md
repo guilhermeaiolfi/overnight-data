@@ -387,7 +387,7 @@ Relation state records intent. `RelationEditor` applies each edit atomically and
 
 A literal dotted name on the mapped root takes precedence over traversal. Array paths accept numeric offsets. The reader distinguishes omitted mapped properties, invalid traversal, and present `null` values. Both scalar and relation paths use the names exposed by the mapper. The default object mapper omits properties marked `#[Hidden]`.
 
-`ScalarRepresentationSynchronizer` reads current values, detects conflicts, and produces `SyncPlan` instances containing field updates and conflicts. It validates the batch before applying plans. `SyncPlan::apply()` writes planned values into records and acknowledges field baselines.
+`RepresentationSyncer` reads current values, detects conflicts, and stages `StagedSync` / `SyncPlan` batches containing field updates after conflict validation. `StagedSync::apply()` writes planned values into records and acknowledges field baselines.
 
 Several field updates can target one record. Persistence planning reads that record's aggregated dirty values and can emit one update command for all its changed fields. Sync plans do not assemble SQL commands.
 
@@ -398,7 +398,7 @@ Several field updates can target one record. Persistence planning reads that rec
 | Public write operations and staged intent admission | `Session` |
 | Admit inbound create and patch graphs | `RepresentationAdoptionEngine` |
 | Prepare and track writable query results | `QueryResultHydrator` |
-| Field conflicts, sync planning, and batch application | `ScalarRepresentationSynchronizer` |
+| Field conflicts, sync planning, and batch application | `RepresentationSyncer`, `StagedSync` |
 | Edit relation membership explicitly and inspect diffs | `RelationEditor`, `RelationDiff`, `ToManyRelationState`, `ToOneRelationState` |
 | Yield declarative relation row effects | `RelationPersistencePlanner` and each relation's `RelationPersistencePlannerInterface` planner |
 | Transactional flush orchestration, compilation, and rollback | `ChangeSet`, `FlushCompiler`, `FlushPlan`, `FlushAttempt`, `FlushExecutor` |

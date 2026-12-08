@@ -156,7 +156,6 @@ final class Session implements WritableResultHandler
 
 	public function relation(object $owner, string $relation): RelationEditor
 	{
-		$ownerState = null;
 		if ($owner instanceof RecordState) {
 			if ($this->getRecords()->getByStateHash($owner->getStateHash()) !== $owner) {
 				throw new StateException('Cannot edit relation because the owner RecordState is not managed by the session.');
@@ -194,16 +193,12 @@ final class Session implements WritableResultHandler
 
 		$definition = $ownerCollection->getRelation($relation);
 		$planner = RelationPersistencePlanner::resolvePlanner($definition);
-		$relatedSchema = $ownerState !== null && $ownerState->getSchema()->hasRelation($relation)
-			? $ownerState->getSchema()->getRelation($relation)->getRelatedSchema()
-			: RepresentationSchema::forPrimaryKey($definition->getCollection());
 
 		return new RelationEditor(
 			$this->context,
 			$ownerRecord,
 			$definition,
 			$planner,
-			$relatedSchema,
 			function (object $target): void {
 				$this->applyIntent($target, null);
 			},

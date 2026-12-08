@@ -47,8 +47,8 @@ final class SessionCheckpointTest extends TestCase
 		$ownerDto = $this->representation(['name' => null]);
 		$ownerState = RepresentationState::fromRecords($userSchema, ['' => $ownerRecord]);
 
-		$manyState = ToManyRelationState::partial($ownerRecord, 'posts', new RepresentationSchema($posts), [$existingPost]);
-		$managerState = new ToOneRelationState($ownerRecord, 'manager', new RepresentationSchema($users), $ownerRecord);
+		$manyState = ToManyRelationState::partial($ownerRecord, 'posts', [$existingPost]);
+		$managerState = new ToOneRelationState($ownerRecord, 'manager', $ownerRecord);
 
 		$intentDto = $this->representation(['name' => 'Draft']);
 		$intent = new RepresentationIntent(RepresentationIntentLifecycle::Create, $userSchema);
@@ -84,7 +84,7 @@ final class SessionCheckpointTest extends TestCase
 		$context->getRecords()->add($addedRecord);
 		$addedDto = $this->representation(['name' => 'AddedLater']);
 		$context->getRepresentations()->add($addedDto, RepresentationState::fromRecords($userSchema, ['' => $addedRecord]));
-		$addedRelation = new ToManyRelationState($addedRecord, 'posts', new RepresentationSchema($posts));
+		$addedRelation = new ToManyRelationState($addedRecord, 'posts');
 		$context->getRelations()->add($addedRelation);
 		$context->getRelations()->remove($ownerRecord, 'manager');
 		$context->getIntents()->remove($intentDto);
@@ -171,7 +171,7 @@ final class SessionCheckpointTest extends TestCase
 			$ownerDto,
 			RepresentationState::fromRecords($schema, ['' => $owner]),
 		);
-		$many = ToManyRelationState::partial($owner, 'posts', new RepresentationSchema($posts));
+		$many = ToManyRelationState::partial($owner, 'posts');
 		$many->add($post);
 
 		$relations = new RelationStateStore();
@@ -210,7 +210,7 @@ final class SessionCheckpointTest extends TestCase
 	{
 		[$users, $posts] = $this->usersAndPosts();
 		$owner = RecordState::clean($users->getKey(1), ['id' => 1, 'name' => 'Ada']);
-		$many = new ToManyRelationState($owner, 'posts', new RepresentationSchema($posts));
+		$many = new ToManyRelationState($owner, 'posts');
 		$relations = new RelationStateStore();
 		$relations->add($many);
 		$context = $this->context(records: $this->records($owner), manyStates: $relations);
