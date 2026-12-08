@@ -24,8 +24,6 @@ use ON\Data\Query\JoinType;
 use function ON\Data\Query\query;
 use ON\Data\Query\Relation\LoadStrategy;
 use ON\Data\Query\Relation\RelationRef;
-use ON\Data\Query\Relation\RelationSelection;
-use ON\Data\Query\Selection\SelectionTag;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Query\SourceMap;
 use function ON\Data\Query\x;
@@ -127,7 +125,7 @@ final class RelationRefTest extends TestCase
 		$default = $users->posts;
 		$fields = $default->select('id', 'title', 'id');
 
-		self::assertTrue($default->isLoaded());
+		self::assertTrue($default->isSelected());
 		self::assertTrue($default->isVisible());
 		self::assertSame(['id', 'title'], $this->explicitSelectionKeys($fields));
 		self::assertSame($default, $users->posts);
@@ -238,7 +236,7 @@ final class RelationRefTest extends TestCase
 
 		$selections = $users->getSelections()->getAll();
 		self::assertCount(1, $selections);
-		self::assertTrue($selections[0]->hasTag(SelectionTag::DEFAULT));
+		self::assertTrue($selections[0]->isDefault());
 		self::assertSame([], $users->getConditions());
 		self::assertSame([], $users->getGroups());
 		self::assertSame([], $users->getSorts());
@@ -253,7 +251,7 @@ final class RelationRefTest extends TestCase
 		$users->select($users->posts);
 
 		self::assertTrue($users->posts->isSelected());
-		self::assertTrue($users->posts->isLoaded());
+		self::assertTrue($users->posts->isSelected());
 		self::assertNull($this->explicitSelectionKeys($users->posts));
 		self::assertSame([
 			['posts', true, true, null],
@@ -261,7 +259,7 @@ final class RelationRefTest extends TestCase
 
 		$selections = $users->getSelections()->getAll();
 		self::assertCount(1, $selections);
-		self::assertTrue($selections[0]->hasTag(SelectionTag::DEFAULT));
+		self::assertTrue($selections[0]->isDefault());
 	}
 
 	public function testSelectWithRelationAndScalarsKeepsConfiguredRelationFields(): void
@@ -273,7 +271,7 @@ final class RelationRefTest extends TestCase
 		self::assertSame([
 			['posts', true, true, ['id', 'title']],
 		], $this->selectionState($users));
-		self::assertFalse($users->getSelections()->getAll()[0]->hasTag(SelectionTag::DEFAULT));
+		self::assertFalse($users->getSelections()->getAll()[0]->isDefault());
 	}
 
 	public function testSelectQueryLoadNoLongerExists(): void
@@ -289,7 +287,7 @@ final class RelationRefTest extends TestCase
 
 		$selections = $users->getSelections()->getAll();
 		self::assertCount(1, $selections);
-		self::assertTrue($selections[0]->hasTag(SelectionTag::DEFAULT));
+		self::assertTrue($selections[0]->isDefault());
 		self::assertSame([
 			['posts', true, true, ['id', 'title']],
 		], $this->selectionState($users));
@@ -301,7 +299,7 @@ final class RelationRefTest extends TestCase
 
 		$users->posts->load();
 
-		self::assertTrue($users->posts->isLoaded());
+		self::assertTrue($users->posts->isSelected());
 		self::assertSame([
 			['posts', true, true, null],
 		], $this->selectionState($users));
@@ -346,7 +344,7 @@ final class RelationRefTest extends TestCase
 		$users->posts->select('id', 'title');
 
 		$this->expectException(RelationSelectionException::class);
-		$users->getRelationSelections();
+		$users->getSelectedRelations();
 	}
 
 	public function testScalarAliasCannotHideAnIntermediateVisibleChild(): void
@@ -356,7 +354,7 @@ final class RelationRefTest extends TestCase
 		$users->posts->author->manager->select('id');
 
 		$this->expectException(RelationSelectionException::class);
-		$users->getRelationSelections();
+		$users->getSelectedRelations();
 	}
 
 	public function testHiddenIntermediateRelationIsExcludedFromLevelAliasValidation(): void
@@ -366,8 +364,9 @@ final class RelationRefTest extends TestCase
 		$users->posts->author->hidden();
 		$users->posts->author->manager->select('id');
 
-		$tree = $users->getRelationSelections();
-		self::assertFalse($tree->childrenOf($tree->getAll()[0])['author']->isVisible());
+		$selected = $users->getSelectedRelations();
+		self::assertSame('author', $selected[1]->getName());
+		self::assertFalse($selected[1]->isVisible());
 	}
 
 	public function testNestedConfiguredRelationIsCollectedWithParentBranch(): void
@@ -401,7 +400,7 @@ final class RelationRefTest extends TestCase
 
 		self::assertSame($users->posts, $configured);
 		self::assertSame([$first, $second], $configured->getConditions());
-		self::assertTrue($configured->isLoaded());
+		self::assertTrue($configured->isSelected());
 	}
 
 	public function testRelationWhereRejectsEmptyConditionLists(): void
@@ -421,7 +420,7 @@ final class RelationRefTest extends TestCase
 
 		self::assertSame($users->posts, $configured);
 		self::assertSame([$first, $second], $configured->getSorts());
-		self::assertTrue($configured->isLoaded());
+		self::assertTrue($configured->isSelected());
 	}
 
 	public function testRelationOrderByRejectsEmptySortLists(): void
@@ -440,9 +439,9 @@ final class RelationRefTest extends TestCase
 		self::assertSame(3, $users->posts->getLimit());
 		self::assertSame(2, $users->posts->getOffset());
 		self::assertTrue($users->posts->hasOffset());
-		self::assertTrue($users->posts->isLoaded());
+		self::assertTrue($users->posts->isSelected());
 
-		$selection = $users->getRelationSelections()->getAll()[0];
+		$selection = $users->getSelectedRelations()[0];
 		self::assertSame(3, $selection->getLimit());
 		self::assertSame(2, $selection->getOffset());
 		self::assertTrue($selection->hasOffset());
@@ -539,7 +538,7 @@ final class RelationRefTest extends TestCase
 		$users->posts->select('id')->where($firstCondition)->orderBy($firstSort);
 		$users->posts->select('title')->where($secondCondition)->orderBy($secondSort);
 
-		$selection = $users->getRelationSelections()->getAll()[0];
+		$selection = $users->getSelectedRelations()[0];
 		self::assertSame(['title'], $this->explicitSelectionKeys($selection));
 		self::assertSame([$firstCondition, $secondCondition], $selection->getConditions());
 		self::assertSame([$firstSort, $secondSort], $selection->getSorts());
@@ -552,7 +551,7 @@ final class RelationRefTest extends TestCase
 
 		$users->posts->where($condition)->comments->select('id');
 
-		$selection = $users->getRelationSelections()->getAll()[0];
+		$selection = $users->getSelectedRelations()[0];
 		self::assertSame(['posts'], $selection->getPath());
 		self::assertSame([$condition], $selection->getConditions());
 	}
@@ -564,7 +563,7 @@ final class RelationRefTest extends TestCase
 
 		$users->posts->orderBy($sort)->comments->select('id');
 
-		$selection = $users->getRelationSelections()->getAll()[0];
+		$selection = $users->getSelectedRelations()[0];
 		self::assertSame(['posts'], $selection->getPath());
 		self::assertSame([$sort], $selection->getSorts());
 	}
@@ -575,7 +574,7 @@ final class RelationRefTest extends TestCase
 
 		$users->posts->join()->separate();
 
-		self::assertSame(LoadStrategy::SEPARATE_QUERY, $users->getRelationSelections()->getAll()[0]->getStrategy());
+		self::assertSame(LoadStrategy::SEPARATE_QUERY, $users->getSelectedRelations()[0]->getStrategy());
 	}
 
 	public function testRepeatedSelectionsUseLatestLimitAndOffsetValues(): void
@@ -585,7 +584,7 @@ final class RelationRefTest extends TestCase
 		$users->posts->limit(2)->offset(5);
 		$users->posts->limit(4)->offset(0);
 
-		$selection = $users->getRelationSelections()->getAll()[0];
+		$selection = $users->getSelectedRelations()[0];
 		self::assertSame(4, $selection->getLimit());
 		self::assertSame(0, $selection->getOffset());
 		self::assertTrue($selection->hasOffset());
@@ -634,8 +633,8 @@ final class RelationRefTest extends TestCase
 			$users->posts->hidden()->load();
 			self::fail('Expected hidden load to throw.');
 		} catch (RelationSelectionException) {
-			self::assertFalse($users->posts->isLoaded());
-			self::assertSame([], $users->getRelationSelections()->getAll());
+			self::assertFalse($users->posts->isSelected());
+			self::assertSame([], $users->getSelectedRelations());
 		}
 	}
 
@@ -649,7 +648,7 @@ final class RelationRefTest extends TestCase
 			self::fail('Expected hidden where to throw.');
 		} catch (RelationSelectionException) {
 			self::assertSame([], $users->posts->getConditions());
-			self::assertFalse($users->posts->isLoaded());
+			self::assertFalse($users->posts->isSelected());
 		}
 	}
 
@@ -663,7 +662,7 @@ final class RelationRefTest extends TestCase
 			self::fail('Expected hidden orderBy to throw.');
 		} catch (RelationSelectionException) {
 			self::assertSame([], $users->posts->getSorts());
-			self::assertFalse($users->posts->isLoaded());
+			self::assertFalse($users->posts->isSelected());
 		}
 	}
 
@@ -676,7 +675,7 @@ final class RelationRefTest extends TestCase
 			self::fail('Expected hidden limit to throw.');
 		} catch (RelationSelectionException) {
 			self::assertNull($users->posts->getLimit());
-			self::assertFalse($users->posts->isLoaded());
+			self::assertFalse($users->posts->isSelected());
 		}
 
 		try {
@@ -685,7 +684,7 @@ final class RelationRefTest extends TestCase
 		} catch (RelationSelectionException) {
 			self::assertSame(0, $users->posts->getOffset());
 			self::assertFalse($users->posts->hasOffset());
-			self::assertFalse($users->posts->isLoaded());
+			self::assertFalse($users->posts->isSelected());
 		}
 	}
 
@@ -698,7 +697,7 @@ final class RelationRefTest extends TestCase
 			self::fail('Expected hidden join to throw.');
 		} catch (RelationSelectionException) {
 			self::assertNull($joined->posts->getStrategy());
-			self::assertFalse($joined->posts->isLoaded());
+			self::assertFalse($joined->posts->isSelected());
 		}
 
 		$separate = $this->makeQuery('users');
@@ -708,7 +707,7 @@ final class RelationRefTest extends TestCase
 			self::fail('Expected hidden separate to throw.');
 		} catch (RelationSelectionException) {
 			self::assertNull($separate->posts->getStrategy());
-			self::assertFalse($separate->posts->isLoaded());
+			self::assertFalse($separate->posts->isSelected());
 		}
 	}
 
@@ -721,7 +720,7 @@ final class RelationRefTest extends TestCase
 			self::fail('Expected hidden strategy to throw.');
 		} catch (RelationSelectionException) {
 			self::assertNull($users->posts->getStrategy());
-			self::assertFalse($users->posts->isLoaded());
+			self::assertFalse($users->posts->isSelected());
 		}
 	}
 
@@ -749,7 +748,7 @@ final class RelationRefTest extends TestCase
 
 		$users->posts->select('id');
 
-		$selection = $users->getRelationSelections()->getAll()[0];
+		$selection = $users->getSelectedRelations()[0];
 		self::assertSame(['id'], $this->explicitSelectionKeys($selection));
 		self::assertSame([], $selection->getConditions());
 		self::assertSame([], $selection->getSorts());
@@ -765,8 +764,8 @@ final class RelationRefTest extends TestCase
 
 		$users->posts->strategy(null);
 
-		self::assertFalse($users->posts->isLoaded());
-		self::assertSame([], $users->getRelationSelections()->getAll());
+		self::assertFalse($users->posts->isSelected());
+		self::assertSame([], $users->getSelectedRelations());
 	}
 
 	public function testStrategyNullOnHiddenUnselectedRelationDoesNotSelectIt(): void
@@ -775,9 +774,9 @@ final class RelationRefTest extends TestCase
 
 		$users->posts->hidden()->strategy(null);
 
-		self::assertFalse($users->posts->isLoaded());
+		self::assertFalse($users->posts->isSelected());
 		self::assertNull($users->posts->getStrategy());
-		self::assertSame([], $users->getRelationSelections()->getAll());
+		self::assertSame([], $users->getSelectedRelations());
 	}
 
 	public function testStrategyNullAfterSeparateKeepsRelationSelectedAndClearsExplicitStrategy(): void
@@ -786,9 +785,9 @@ final class RelationRefTest extends TestCase
 
 		$users->posts->separate()->strategy(null);
 
-		self::assertTrue($users->posts->isLoaded());
+		self::assertTrue($users->posts->isSelected());
 		self::assertNull($users->posts->getStrategy());
-		self::assertCount(1, $users->getRelationSelections()->getAll());
+		self::assertCount(1, $users->getSelectedRelations());
 	}
 
 	public function testConfiguredParentFieldsRemainIntactWhenSelectingNestedChildren(): void
@@ -1303,13 +1302,13 @@ final class RelationRefTest extends TestCase
 
 		$keys = array_map(
 			static fn ($selection) => $selection->getSelectionKey(),
-			$users->posts->getSelections()->getExplicit(),
+			$users->posts->getSelections()->getAll(),
 		);
 		self::assertSame(['id', 'headline'], $keys);
 
-		$schema = $users->getRelationSelections()->getAll()[0];
-		self::assertSame(['id', 'headline'], $this->explicitSelectionKeys($schema));
-		self::assertFalse($schema->hasDefaultSelection());
+		$selected = $users->getSelectedRelations()[0];
+		self::assertSame(['id', 'headline'], $this->explicitSelectionKeys($selected));
+		self::assertFalse($selected->hasDefaultSelection());
 	}
 
 	public function testSelectWithOnlyChildRelationKeepsDefaultFields(): void
@@ -1347,7 +1346,7 @@ final class RelationRefTest extends TestCase
 
 		$keys = array_map(
 			static fn ($selection) => $selection->getSelectionKey(),
-			$users->posts->getSelections()->getExplicit(),
+			$users->posts->getSelections()->getAll(),
 		);
 		self::assertSame(['id', 'title'], $keys);
 		self::assertSame(['id', 'title'], $this->explicitSelectionKeys($users->posts));
@@ -1356,7 +1355,7 @@ final class RelationRefTest extends TestCase
 	/**
 	 * @return list<string>|null
 	 */
-	private function explicitSelectionKeys(RelationRef|RelationSelection $level): ?array
+	private function explicitSelectionKeys(RelationRef $level): ?array
 	{
 		if ($level->hasDefaultSelection()) {
 			return null;
@@ -1364,7 +1363,7 @@ final class RelationRefTest extends TestCase
 
 		return array_values(array_map(
 			static fn ($selection): string => $selection->getSelectionKey(),
-			$level->getSelections()->getExplicit(),
+			$level->getSelections()->getAll(),
 		));
 	}
 
@@ -1374,13 +1373,13 @@ final class RelationRefTest extends TestCase
 	private function selectionState(SelectQuery $query): array
 	{
 		return array_map(
-			fn ($selection): array => [
-				implode('.', $selection->getPath()),
-				$selection->isLoaded(),
-				$selection->isVisible(),
-				$this->explicitSelectionKeys($selection),
+			fn (RelationRef $relation): array => [
+				$relation->getPathKey(),
+				$relation->isSelected(),
+				$relation->isVisible(),
+				$this->explicitSelectionKeys($relation),
 			],
-			$query->getRelationSelections()->getAll(),
+			$query->getSelectedRelations(),
 		);
 	}
 }

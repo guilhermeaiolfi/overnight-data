@@ -156,7 +156,7 @@ final class RelationOutputProcessor
 			$branch,
 			$record,
 			$this->publicScalarPathsFor($branch),
-			projectScalars: $branch->getSelection()->isLoaded(),
+			projectScalars: $branch->getRelationRef()->isSelected(),
 			promotionParent: $this->promotionPath($branch),
 		);
 	}
@@ -183,7 +183,7 @@ final class RelationOutputProcessor
 			$name = $child->getRelationRef()->getName();
 			$value = $record->children[$name] ?? ($child->returnsMany() ? [] : null);
 
-			if ($child->getSelection()->isVisible()) {
+			if ($child->getRelationRef()->isVisible()) {
 				[$public[$name], $identity[$name]] = $this->splitVisibleOutput(
 					$this->buildVisibleOutput($child, $value),
 					$child->returnsMany(),
@@ -348,7 +348,7 @@ final class RelationOutputProcessor
 			$name = $child->getRelationRef()->getName();
 			$value = $record->children[$name] ?? ($child->returnsMany() ? [] : null);
 
-			if ($child->getSelection()->isVisible()) {
+			if ($child->getRelationRef()->isVisible()) {
 				$items = $this->projectPromotionItems($child, $value);
 				$first = $items !== [] ? reset($items) : null;
 				$promoted[$name] = [
@@ -386,7 +386,7 @@ final class RelationOutputProcessor
 		foreach ($branch->getChildren() as $child) {
 			$name = $child->getRelationRef()->getName();
 
-			if ($child->getSelection()->isVisible()) {
+			if ($child->getRelationRef()->isVisible()) {
 				$collection = $forceCollection || $child->returnsMany();
 				$promoted[$name] = [
 					'branch' => $child,

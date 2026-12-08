@@ -351,7 +351,7 @@ final class DtoDrivenQueryProjectionTest extends TestCase
 		self::assertSame(1, $user->id);
 		self::assertSame('Ada', $user->name);
 		self::assertNull($user->company);
-		self::assertTrue($query->getRelationSelections()->isEmpty());
+		self::assertFalse($query->hasSelectedRelations());
 	}
 
 	#[RequiresPhpExtension('pdo_sqlite')]

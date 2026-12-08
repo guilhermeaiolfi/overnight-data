@@ -126,10 +126,6 @@ final class SqlQueryCompiler
 
 		if ($root) {
 			foreach ($selections as $selection) {
-				if (! $selection->isExplicit()) {
-					continue;
-				}
-
 				$selectionExpression = $selection->getExpression();
 				$expression = $selectionExpression instanceof AliasedExpression
 					? $selectionExpression->getExpression()
@@ -165,24 +161,9 @@ final class SqlQueryCompiler
 			$aliased = $selectionExpression instanceof AliasedExpression;
 			$expression = $aliased ? $selectionExpression->getExpression() : $selectionExpression;
 			$backendName = null;
-			$publicColumn = $root && $selection->isExplicit();
 
 			if ($expression instanceof StarExpression) {
-				if ($root && ! $publicColumn && $publicNames !== []) {
-					$source = $this->resolveFieldSource($expression->getSource(), $context);
-					$sourceAlias = $context->aliasFor($source);
-					$fields = $this->starBackendFields($source);
-					if ($fields === []) {
-						throw UnsupportedQueryException::forQuery($query, 'a hidden star alongside public selections requires named source columns');
-					}
-
-					foreach ($fields as $name) {
-						$columns[] = SqlFragment::raw(
-							$this->quoteQualified($sourceAlias, $name) . ' AS '
-							. $this->quote($this->allocateImplicitAlias($usedNames, $implicitCounter)),
-						);
-					}
-				} elseif (
+				if (
 					$derived
 					&& $expression->getSource() instanceof SelectQuery
 					&& $expression->getSource()->getFrom() instanceof CollectionInterface
@@ -199,7 +180,7 @@ final class SqlQueryCompiler
 					$columns[] = $this->translateStar($expression, $context);
 				}
 
-				if ($publicColumn) {
+				if ($root) {
 					foreach ($this->starResultColumns($expression) as $resultColumn) {
 						$resultColumns[] = $resultColumn;
 					}
@@ -208,7 +189,7 @@ final class SqlQueryCompiler
 				continue;
 			}
 
-			if ($publicColumn) {
+			if ($root) {
 				$logicalName = $this->resolveRootResultName($query, $selection, $expression);
 				$backendName = isset($starBackendNames[$logicalName])
 					? $this->allocateImplicitAlias($usedNames, $implicitCounter)
@@ -223,10 +204,6 @@ final class SqlQueryCompiler
 			$sql = $this->translateExpression($expression, $context);
 
 			if ($root || $aliased || $derived) {
-				if ($root && ! $selection->isExplicit() && $backendName === null) {
-					$backendName = $this->allocateImplicitAlias($usedNames, $implicitCounter);
-				}
-
 				$alias = $backendName
 					?? ($aliased
 						? $selectionExpression->getAlias()

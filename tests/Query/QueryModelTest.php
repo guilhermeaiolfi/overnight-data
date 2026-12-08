@@ -42,7 +42,6 @@ use ON\Data\Query\Relation\LoadRuntime;
 use ON\Data\Query\Relation\LoadStrategy;
 use ON\Data\Query\Selection\SelectionItem;
 use ON\Data\Query\Selection\SelectionList;
-use ON\Data\Query\Selection\SelectionTag;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Query\Sort\Sort;
 use ON\Data\Query\Sort\SortDirection;
@@ -136,20 +135,18 @@ final class QueryModelTest extends TestCase
 		self::assertCount(1, $query->getSelections());
 		self::assertCount(1, $selections);
 		self::assertInstanceOf(StarExpression::class, $selections[0]->getExpression());
-		self::assertTrue($selections[0]->hasTag(SelectionTag::DEFAULT));
+		self::assertTrue($selections[0]->isDefault());
 	}
 
-	public function testQueryWithoutSelectStartsWithTaggedDefaultRootStarSelection(): void
+	public function testQueryWithoutSelectStartsWithDefaultRootStarSelection(): void
 	{
 		$query = query($this->makeRegistry()->getCollection('users'));
 		$selections = $query->getSelections()->getAll();
-		$explicit = $query->getSelections()->getExplicit();
 
 		self::assertCount(1, $selections);
-		self::assertCount(1, $explicit);
+		self::assertTrue($query->getSelections()->hasDefault());
 		self::assertSame($query->all(), $selections[0]->getExpression());
-		self::assertTrue($selections[0]->isExplicit());
-		self::assertTrue($selections[0]->hasTag(SelectionTag::DEFAULT));
+		self::assertTrue($selections[0]->isDefault());
 	}
 
 	public function testDerivedQueryDefaultStarTargetsFromSourceNotSelf(): void
@@ -164,24 +161,17 @@ final class QueryModelTest extends TestCase
 		self::assertNotSame($derived, $star->getSource());
 	}
 
-	public function testExplicitSelectReplacesTaggedDefaultRootStar(): void
+	public function testExplicitSelectReplacesDefaultRootStar(): void
 	{
 		$query = query($this->makeRegistry()->getCollection('users'));
-		$query->require($query->id, 'relation-key');
 		$query->select($query->name);
 
 		$selections = $query->getSelections()->getAll();
-		$explicit = $query->getSelections()->getExplicit();
 
-		self::assertCount(2, $selections);
-		self::assertCount(1, $explicit);
-		self::assertSame($query->name, $explicit[0]->getExpression());
-		self::assertSame([$query->id, $query->name], array_map(
-			static fn (SelectionItem $selection): mixed => $selection->getExpression(),
-			$selections,
-		));
-		self::assertFalse($explicit[0]->hasTag(SelectionTag::DEFAULT));
-		self::assertFalse($selections[0]->isExplicit());
+		self::assertCount(1, $selections);
+		self::assertFalse($query->getSelections()->hasDefault());
+		self::assertSame($query->name, $selections[0]->getExpression());
+		self::assertFalse($selections[0]->isDefault());
 	}
 
 	public function testSelectCreatesAnExplicitSelectionUsingTheCachedFieldReference(): void
@@ -195,18 +185,7 @@ final class QueryModelTest extends TestCase
 		self::assertCount(1, $selections);
 		self::assertInstanceOf(SelectionItem::class, $selections[0]);
 		self::assertSame($field, $selections[0]->getExpression());
-		self::assertTrue($selections[0]->isExplicit());
-		self::assertSame([SelectionTag::EXPLICIT], $selections[0]->getTags());
-	}
-
-	public function testSelectionConstructorNormalizesAndDeduplicatesTags(): void
-	{
-		$query = query($this->makeRegistry()->getCollection('users'));
-		$selection = new SelectionItem($query->id, [' relation-key ', 'relation-key', ' result-grouping-key ']);
-
-		self::assertSame(['relation-key', 'result-grouping-key'], $selection->getTags());
-		self::assertTrue($selection->hasTag('relation-key'));
-		self::assertTrue($selection->hasTag(' result-grouping-key '));
+		self::assertFalse($selections[0]->isDefault());
 	}
 
 	public function testSelectableExpressionsOwnSelectionKeys(): void
@@ -1107,7 +1086,7 @@ final class QueryModelTest extends TestCase
 
 		self::assertSame(['name', 'mail'], array_map(
 			static fn (SelectionItem $selection): string => $selection->getSelectionKey(),
-			$query->getSelections()->getExplicit(),
+			$query->getSelections()->getAll(),
 		));
 	}
 
@@ -1265,199 +1244,70 @@ final class QueryModelTest extends TestCase
 		self::assertSame($aliased, $selections[1]->getExpression());
 	}
 
-	public function testSelectionListInspectionApisExposeExplicitImplicitTagAndFilteredEntries(): void
+	public function testSelectionListInspectionAndModificationApis(): void
 	{
 		$query = query($this->makeRegistry()->getCollection('users'));
-		$query
-			->select($query->name, $query->email->as('mail'))
-			->require($query->id, 'relation-key')
-			->require($query->id, 'result-grouping-key');
+		$query->select($query->name, $query->email->as('mail'));
 
 		$selections = $query->getSelections();
 
 		self::assertInstanceOf(SelectionList::class, $selections);
-		self::assertCount(2, $selections->getExplicit());
-		self::assertCount(1, $selections->filter(
-			static fn (SelectionItem $selection): bool => ! $selection->isExplicit(),
-		)->getAll());
-		self::assertCount(1, $selections->getByTag('relation-key'));
-		self::assertCount(1, $selections->filter(static fn (SelectionItem $selection): bool => $selection->hasTag('result-grouping-key'))->getAll());
+		self::assertCount(2, $selections->getAll());
+		self::assertFalse($selections->hasDefault());
+		self::assertTrue($selections->hasNamedExpression('mail'));
 	}
 
-	public function testSelectionListFilterReturnsANewListAndPreservesOrder(): void
-	{
-		$query = query($this->makeRegistry()->getCollection('users'));
-		$query
-			->select($query->name, $query->email->as('mail'))
-			->require($query->id, 'relation-key');
-
-		$filtered = $query->getSelections()->filter(
-			static fn (SelectionItem $selection): bool => $selection->isExplicit(),
-		);
-
-		self::assertNotSame($query->getSelections(), $filtered);
-		self::assertSame(
-			[$query->name, $query->email->as('mail')->getExpression()],
-			array_map(
-				static fn (SelectionItem $selection): mixed => $selection->getExpression() instanceof AliasedExpression
-					? $selection->getExpression()->getExpression()
-					: $selection->getExpression(),
-				$filtered->getAll(),
-			),
-		);
-		self::assertCount(3, $query->getSelections()->getAll());
-	}
-
-	public function testSelectionListFilterSupportsOrLogicThroughCallbacks(): void
-	{
-		$query = query($this->makeRegistry()->getCollection('users'));
-		$query
-			->select($query->name)
-			->require($query->id, 'relation-key')
-			->require($query->title, 'audit-key');
-
-		$filtered = $query->getSelections()->filter(
-			static fn (SelectionItem $selection): bool => $selection->hasTag('relation-key')
-				|| $selection->hasTag('audit-key'),
-		);
-
-		self::assertSame([$query->id, $query->title], array_map(
-			static fn (SelectionItem $selection): mixed => $selection->getExpression(),
-			$filtered->getAll(),
-		));
-	}
-
-	public function testSelectionListAddMergesTagsAndReturnsTheUpdatedItem(): void
+	public function testSelectionListAddAllAddsNonDefaultItemsAndRejectsDuplicateAliases(): void
 	{
 		$query = query($this->makeRegistry()->getCollection('users'));
 		$list = new SelectionList();
 
-		$first = $list->add($query->id, 'relation-key');
-		$second = $list->add($query->id, ['audit-key', 'relation-key']);
+		$list->setDefault($query->all());
+		self::assertTrue($list->hasDefault());
+		$list->clearDefault();
+		self::assertFalse($list->hasDefault());
 
-		self::assertNotSame($first, $second);
-		self::assertSame(['relation-key', 'audit-key'], $second->getTags());
-		self::assertSame($second, $list->getAll()[0]);
+		$list->addAll([$query->title, x()->literal(1)->as('one')]);
+
+		self::assertCount(2, $list->getAll());
+		self::assertFalse($list->getAll()[0]->isDefault());
+		self::assertSame('one', $list->getAll()[1]->getSelectionKey());
+
+		$list->replace($query->id);
+		self::assertSame([$query->id], array_map(static fn (SelectionItem $s): mixed => $s->getExpression(), $list->getAll()));
 	}
 
-	public function testSelectionListExplicitFieldSelectionsGetExplicitTagOnly(): void
+	public function testSelectionListPromotesDefaultMatchingExpressionToExplicit(): void
 	{
 		$query = query($this->makeRegistry()->getCollection('users'));
 		$list = new SelectionList();
 
-		$list->addExplicit([$query->title]);
+		$list->setDefault($query->title);
+		self::assertTrue($list->hasDefault());
 
-		$selection = $list->getAll()[0];
+		$list->addAll([$query->title]);
 
-		self::assertTrue($selection->isExplicit());
-		self::assertSame([SelectionTag::EXPLICIT], $selection->getTags());
+		self::assertFalse($list->hasDefault());
+		self::assertFalse($list->getAll()[0]->isDefault());
 	}
 
-	public function testSelectionListExplicitAliasedExpressionGetsExplicitTag(): void
-	{
-		$list = new SelectionList();
-
-		$list->addExplicit([x()->literal(1)->as('one')]);
-
-		$selection = $list->getAll()[0];
-
-		self::assertTrue($selection->isExplicit());
-		self::assertSame([SelectionTag::EXPLICIT], $selection->getTags());
-		self::assertSame('one', $selection->getSelectionKey());
-	}
-
-	public function testSelectionTagExposesOnlyAuthoringConstants(): void
-	{
-		self::assertTrue(defined(SelectionTag::class . '::EXPLICIT'));
-		self::assertTrue(defined(SelectionTag::class . '::DEFAULT'));
-		self::assertFalse(defined(SelectionTag::class . '::COLUMN'));
-		self::assertFalse(defined(SelectionTag::class . '::SQL_ONLY'));
-		self::assertFalse(defined(SelectionTag::class . '::REQUIRED'));
-		self::assertFalse(defined(SelectionTag::class . '::IDENTITY'));
-		self::assertFalse(defined(SelectionTag::class . '::RELATION'));
-		self::assertFalse(defined(SelectionTag::class . '::INTERNAL'));
-	}
-
-	public function testSelectionListPromotesImplicitFieldToExplicitAndPreservesTags(): void
-	{
-		$query = query($this->makeRegistry()->getCollection('users'));
-		$list = new SelectionList();
-
-		$list->add($query->title, 'custom-tag');
-		$list->addExplicit([$query->title]);
-
-		$selection = $list->getAll()[0];
-
-		self::assertTrue($selection->isExplicit());
-		self::assertTrue($selection->hasTag(SelectionTag::EXPLICIT));
-		self::assertTrue($selection->hasTag('custom-tag'));
-	}
-
-	public function testSelectionListExplicitSelectionsFollowTagInsertionOrder(): void
-	{
-		$query = query($this->makeRegistry()->getCollection('users'));
-		$list = new SelectionList();
-
-		$list->add($query->id, 'custom-key');
-		$list->add($query->name, SelectionTag::EXPLICIT);
-		$list->add($query->id, SelectionTag::EXPLICIT);
-
-		self::assertSame(
-			[$query->name, $query->id],
-			array_map(static fn (SelectionItem $selection): mixed => $selection->getExpression(), $list->getByTag(SelectionTag::EXPLICIT)),
-		);
-	}
-
-	public function testSelectionListFilterPreservesTagDerivedViews(): void
-	{
-		$query = query($this->makeRegistry()->getCollection('users'));
-		$list = new SelectionList();
-
-		$list->add($query->id, 'tag-a');
-		$list->add($query->name, SelectionTag::EXPLICIT);
-		$list->add($query->id, SelectionTag::EXPLICIT);
-		$list->add($query->title, 'tag-b');
-
-		$filtered = $list->filter(static fn (SelectionItem $selection): bool => $selection->getExpression() !== $query->name);
-
-		self::assertSame(
-			[$query->id],
-			array_map(static fn (SelectionItem $selection): mixed => $selection->getExpression(), $filtered->getByTag(SelectionTag::EXPLICIT)),
-		);
-		self::assertSame(
-			[$query->title],
-			array_map(static fn (SelectionItem $selection): mixed => $selection->getExpression(), $filtered->getByTag('tag-b')),
-		);
-	}
-
-	public function testSelectionListAddDoesNotDuplicateTagOrderEntries(): void
-	{
-		$query = query($this->makeRegistry()->getCollection('users'));
-		$list = new SelectionList();
-
-		$list->add($query->id, SelectionTag::EXPLICIT);
-		$list->add($query->id, SelectionTag::EXPLICIT);
-
-		self::assertSame(
-			[$query->id],
-			array_map(static fn (SelectionItem $selection): mixed => $selection->getExpression(), $list->getByTag(SelectionTag::EXPLICIT)),
-		);
-	}
-
-	public function testSelectionListDoesNotExposeLegacyParserVisibilityHelpers(): void
+	public function testSelectionListDoesNotExposeLegacyParserOrTagHelpers(): void
 	{
 		self::assertFalse(method_exists(SelectionItem::class, 'isParserVisible'));
+		self::assertFalse(method_exists(SelectionItem::class, 'getTags'));
+		self::assertFalse(method_exists(SelectionItem::class, 'isExplicit'));
 		self::assertFalse(method_exists(SelectionList::class, 'filterForParser'));
 		self::assertFalse(method_exists(SelectionList::class, 'getParserItems'));
 		self::assertFalse(method_exists(SelectionList::class, 'getPublicItems'));
 		self::assertFalse(method_exists(SelectionList::class, 'getIdentityItems'));
+		self::assertFalse(method_exists(SelectionList::class, 'getByTag'));
 	}
 
 	public function testLocalDerivedSourceAliasingWrapsTheInnerQuery(): void
 	{
 		$inner = query($this->makeRegistry()->getCollection('posts'));
 		$inner->getSelections()->add($inner->amount);
-		$inner->getSelections()->removeByTag(SelectionTag::DEFAULT);
+		$inner->getSelections()->clearDefault();
 		$ranked = $inner->as('ranked_posts');
 
 		self::assertSame($inner, $ranked->getInnerQuery());
@@ -1469,71 +1319,6 @@ final class QueryModelTest extends TestCase
 		foreach (['asPublic', 'asIdentity', 'parse', 'includeInParser', 'asParserKey', 'asRowAlias'] as $method) {
 			self::assertFalse(method_exists(SelectionItem::class, $method), $method);
 		}
-	}
-
-	public function testRequireCreatesAnImplicitSelectionAndAccumulatesUniqueTags(): void
-	{
-		$query = query($this->makeRegistry()->getCollection('users'));
-		$query
-			->require($query->id, ' relation-key ')
-			->require($query->id, 'result-grouping-key')
-			->require($query->id, 'relation-key');
-
-		$selections = $query->getSelections()->getAll();
-		$required = array_values(array_filter(
-			$selections,
-			static fn (SelectionItem $selection): bool => $selection->getExpression() === $query->id,
-		));
-
-		self::assertCount(2, $selections);
-		self::assertCount(1, $required);
-		self::assertFalse($required[0]->isExplicit());
-		self::assertSame(['relation-key', 'result-grouping-key'], $required[0]->getTags());
-	}
-
-	public function testRequireAfterSelectAnnotatesTheExistingExplicitEntry(): void
-	{
-		$query = query($this->makeRegistry()->getCollection('users'));
-		$query->select($query->id)->require($query->id, 'relation-key');
-
-		$selection = $query->getSelections()->getAll()[0];
-
-		self::assertTrue($selection->isExplicit());
-		self::assertTrue($selection->hasTag('relation-key'));
-	}
-
-	public function testSelectAfterRequirePromotesTheExistingEntryAndAnotherExplicitSelectMayStillDuplicateIt(): void
-	{
-		$query = query($this->makeRegistry()->getCollection('users'));
-		$query->require($query->id, 'relation-key');
-		$query->select($query->id);
-
-		$selections = $query->getSelections()->getAll();
-		self::assertCount(1, $selections);
-		self::assertTrue($selections[0]->isExplicit());
-		self::assertSame(['relation-key', SelectionTag::EXPLICIT], $selections[0]->getTags());
-
-		$query->select($query->id);
-		$selections = $query->getSelections()->getAll();
-
-		self::assertCount(2, $selections);
-		self::assertSame($query->id, $selections[0]->getExpression());
-		self::assertSame($query->id, $selections[1]->getExpression());
-	}
-
-	public function testAliasedAndUnaliasedOccurrencesRemainDistinctAcrossSelectAndRequire(): void
-	{
-		$query = query($this->makeRegistry()->getCollection('users'));
-		$query
-			->select($query->id->as('user_id'))
-			->require($query->id, 'relation-key');
-
-		$selections = $query->getSelections()->getAll();
-
-		self::assertCount(2, $selections);
-		self::assertInstanceOf(AliasedExpression::class, $selections[0]->getExpression());
-		self::assertSame($query->id, $selections[1]->getExpression());
-		self::assertTrue($selections[1]->hasTag('relation-key'));
 	}
 
 	public function testInAndNotInSupportLiteralListsExpressionsAndSubqueries(): void

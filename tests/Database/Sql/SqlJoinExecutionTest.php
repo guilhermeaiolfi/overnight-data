@@ -951,7 +951,7 @@ final class SqlJoinExecutionTest extends TestCase
 
 		$users->posts->strategy(LoadStrategy::JOIN)->strategy(LoadStrategy::SEPARATE_QUERY);
 
-		self::assertSame(LoadStrategy::SEPARATE_QUERY, $users->getRelationSelections()->getAll()[0]->getStrategy());
+		self::assertSame(LoadStrategy::SEPARATE_QUERY, $users->getSelectedRelations()[0]->getStrategy());
 	}
 
 	public function testM2MJoinPreservesAnExistingThroughAlias(): void

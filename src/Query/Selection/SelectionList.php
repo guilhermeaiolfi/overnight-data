@@ -29,10 +29,72 @@ final class SelectionList implements IteratorAggregate, Countable
 	 */
 	private array $namedExpressions = [];
 
+	public function setDefault(ValueExpressionInterface|AliasedExpression|StarExpression $expression): SelectionItem
+	{
+		$this->clearDefault();
+
+		$item = new SelectionItem($expression, default: true);
+		$this->appendItem($item);
+
+		return $item;
+	}
+
+	public function hasDefault(): bool
+	{
+		foreach ($this->entries as $entry) {
+			if ($entry->isDefault()) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	public function clearDefault(): void
+	{
+		$remaining = array_values(array_filter(
+			$this->entries,
+			static fn (SelectionItem $entry): bool => ! $entry->isDefault(),
+		));
+
+		if (count($remaining) === count($this->entries)) {
+			return;
+		}
+
+		$this->entries = $remaining;
+		$this->rebuildNamedExpressions();
+	}
+
+	public function add(
+		ValueExpressionInterface|AliasedExpression|StarExpression $expression,
+		bool $default = false,
+	): SelectionItem {
+		foreach ($this->entries as $index => $entry) {
+			if (! $this->expressionsMatch($entry->getExpression(), $expression)) {
+				continue;
+			}
+
+			if ($entry->isDefault() && ! $default) {
+				return $this->entries[$index] = new SelectionItem($expression, default: false);
+			}
+
+			return $entry;
+		}
+
+		if ($expression instanceof AliasedExpression && isset($this->namedExpressions[$expression->getAlias()])) {
+			throw new InvalidArgumentException(sprintf("Query expression alias '%s' is already selected.", $expression->getAlias()));
+		}
+
+		$item = new SelectionItem($expression, $default);
+		$this->appendItem($item);
+
+		return $item;
+	}
+
 	/**
 	 * @param list<ValueExpressionInterface|AliasedExpression|StarExpression> $expressions
 	 */
-	public function addExplicit(array $expressions): void
+	public function addAll(array $expressions): void
 	{
 		$incomingAliases = [];
 		$incomingExpressions = [];
@@ -58,25 +120,24 @@ final class SelectionList implements IteratorAggregate, Countable
 		}
 
 		foreach ($expressions as $expression) {
-			$promoted = false;
+			$matched = false;
 
 			foreach ($pendingEntries as $index => $entry) {
-				if ($entry->isExplicit()) {
-					continue;
-				}
-
 				if (! $this->expressionsMatch($entry->getExpression(), $expression)) {
 					continue;
 				}
 
-				$pendingEntries[$index] = $entry->withTag(SelectionTag::EXPLICIT);
-				$promoted = true;
+				if ($entry->isDefault()) {
+					$pendingEntries[$index] = new SelectionItem($expression, default: false);
+				}
+
+				$matched = true;
 
 				break;
 			}
 
-			if (! $promoted) {
-				$pendingEntries[] = new SelectionItem($expression, [SelectionTag::EXPLICIT]);
+			if (! $matched) {
+				$pendingEntries[] = new SelectionItem($expression, default: false);
 			}
 		}
 
@@ -88,51 +149,18 @@ final class SelectionList implements IteratorAggregate, Countable
 		}
 	}
 
-	/**
-	 * @param string|list<string> $tags
-	 */
-	public function add(
-		ValueExpressionInterface|AliasedExpression|StarExpression $expression,
-		string|array $tags = [],
-	): SelectionItem {
-		$normalizedTags = $this->normalizeTags($tags);
-
-		foreach ($this->entries as $index => $entry) {
-			if (! $this->expressionsMatch($entry->getExpression(), $expression)) {
-				continue;
-			}
-
-			$updated = $entry->withTags($normalizedTags);
-			$this->entries[$index] = $updated;
-
-			return $updated;
+	public function replace(ValueExpressionInterface|AliasedExpression|StarExpression ...$expressions): void
+	{
+		$this->clear();
+		if ($expressions !== []) {
+			$this->addAll(array_values($expressions));
 		}
-
-		if ($expression instanceof AliasedExpression && isset($this->namedExpressions[$expression->getAlias()])) {
-			throw new InvalidArgumentException(sprintf("Query expression alias '%s' is already selected.", $expression->getAlias()));
-		}
-
-		$item = new SelectionItem($expression, $normalizedTags);
-		$this->appendItem($item);
-
-		return $item;
 	}
 
-	public function merge(self $other, ?bool $forceExplicit = null): void
+	public function merge(self $other): void
 	{
 		foreach ($other->getAll() as $selection) {
-			$tags = $selection->getTags();
-
-			if ($forceExplicit === true && ! in_array(SelectionTag::EXPLICIT, $tags, true)) {
-				$tags[] = SelectionTag::EXPLICIT;
-			} elseif ($forceExplicit === false) {
-				$tags = array_values(array_filter(
-					$tags,
-					static fn (string $tag): bool => $tag !== SelectionTag::EXPLICIT,
-				));
-			}
-
-			$this->add($selection->getExpression(), $tags);
+			$this->add($selection->getExpression(), $selection->isDefault());
 		}
 	}
 
@@ -143,7 +171,7 @@ final class SelectionList implements IteratorAggregate, Countable
 		foreach ($this->entries as $entry) {
 			$projected->add(
 				$entry->getProjectedExpression($sources),
-				$entry->getTags(),
+				$entry->isDefault(),
 			);
 		}
 
@@ -158,90 +186,10 @@ final class SelectionList implements IteratorAggregate, Countable
 		return $this->entries;
 	}
 
-	/**
-	 * @return list<SelectionItem>
-	 */
-	public function getExplicit(): array
-	{
-		return $this->filter(static fn (SelectionItem $selection): bool => $selection->isExplicit())->getAll();
-	}
-
-	/**
-	 * @return list<SelectionItem>
-	 */
-	public function getByTag(string $tag): array
-	{
-		$tag = trim($tag);
-
-		if ($tag === '') {
-			throw new InvalidArgumentException('Selection tag lookups require a non-empty string.');
-		}
-
-		$matches = [];
-
-		foreach ($this->entries as $index => $selection) {
-			$tagPosition = array_search($tag, $selection->getTags(), true);
-
-			if ($tagPosition === false) {
-				continue;
-			}
-
-			$matches[] = [
-				'selection' => $selection,
-				'tagPosition' => $tagPosition,
-				'entryPosition' => $index,
-			];
-		}
-
-		usort(
-			$matches,
-			static fn (array $left, array $right): int => [$left['tagPosition'], $left['entryPosition']]
-				<=> [$right['tagPosition'], $right['entryPosition']],
-		);
-
-		return array_map(
-			static fn (array $match): SelectionItem => $match['selection'],
-			$matches,
-		);
-	}
-
-	public function removeByTag(string $tag): void
-	{
-		$tag = trim($tag);
-
-		if ($tag === '') {
-			throw new InvalidArgumentException('Selection tag removals require a non-empty string.');
-		}
-
-		$this->entries = array_values(array_filter(
-			$this->entries,
-			static fn (SelectionItem $entry): bool => ! $entry->hasTag($tag),
-		));
-		$this->rebuildNamedExpressions();
-	}
-
 	public function clear(): void
 	{
 		$this->entries = [];
 		$this->namedExpressions = [];
-	}
-
-	/**
-	 * @param callable(SelectionItem): bool $predicate
-	 */
-	public function filter(callable $predicate): self
-	{
-		$filtered = new self();
-
-		foreach ($this->entries as $entry) {
-			if (! $predicate($entry)) {
-				continue;
-			}
-
-			$filtered->appendItem($entry);
-		}
-
-		return $filtered;
 	}
 
 	public function getNamedExpression(string $name): ValueExpressionInterface
@@ -289,24 +237,6 @@ final class SelectionList implements IteratorAggregate, Countable
 		if ($expression instanceof AliasedExpression) {
 			$this->namedExpressions[$expression->getAlias()] = $expression->getExpression();
 		}
-	}
-
-	/**
-	 * @param string|list<string> $tags
-	 * @return list<string>
-	 */
-	private function normalizeTags(string|array $tags): array
-	{
-		if (is_string($tags)) {
-			$tags = trim($tags);
-
-			return $tags === '' ? [] : [$tags];
-		}
-
-		return array_values(array_filter(array_map(
-			static fn (string $tag): string => trim($tag),
-			$tags,
-		), static fn (string $tag): bool => $tag !== ''));
 	}
 
 	private function findMatchingEntry(ValueExpressionInterface|AliasedExpression|StarExpression $expression): ?SelectionItem

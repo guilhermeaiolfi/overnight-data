@@ -23,7 +23,6 @@ use ON\Data\Query\Expression\ValueExpressionInterface;
 use ON\Data\Query\QuerySourceInterface;
 use ON\Data\Query\Relation\Loader\LoaderInterface;
 use ON\Data\Query\Selection\SelectionList;
-use ON\Data\Query\Selection\SelectionTag;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Query\Sort\Sort;
 use ON\Data\Query\SourceMap;
@@ -83,7 +82,7 @@ final class RelationRef implements QuerySourceInterface
 			}
 		}
 		$this->selections = new SelectionList();
-		$this->selections->add($this->all(), [SelectionTag::DEFAULT, SelectionTag::EXPLICIT]);
+		$this->selections->setDefault($this->all());
 	}
 
 	public function getQuery(): SelectQuery
@@ -101,14 +100,24 @@ final class RelationRef implements QuerySourceInterface
 		return $this->parentRelation;
 	}
 
-	public function isLoaded(): bool
+	public function isSelected(): bool
 	{
 		return $this->selected;
 	}
 
-	public function isSelected(): bool
+	public function hasSelectedSubtree(): bool
 	{
-		return $this->selected;
+		if ($this->selected) {
+			return true;
+		}
+
+		foreach ($this->relationRefs as $child) {
+			if ($child->hasSelectedSubtree()) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	public function isVisible(): bool
@@ -123,7 +132,7 @@ final class RelationRef implements QuerySourceInterface
 
 	public function hasDefaultSelection(): bool
 	{
-		return $this->selections->getByTag(SelectionTag::DEFAULT) !== [];
+		return $this->selections->hasDefault();
 	}
 
 	/**
@@ -294,6 +303,11 @@ final class RelationRef implements QuerySourceInterface
 		return $path;
 	}
 
+	public function getPathKey(): string
+	{
+		return implode('.', $this->getPath());
+	}
+
 	/**
 	 * True when this relation is a strict nested path under $ancestor on the same query.
 	 * A root {@see SelectQuery} (empty path) matches any relation on that query.
@@ -460,7 +474,7 @@ final class RelationRef implements QuerySourceInterface
 
 		if ($normalized !== []) {
 			$this->selections->clear();
-			$this->selections->addExplicit($normalized);
+			$this->selections->addAll($normalized);
 		}
 
 		$this->markSelected();
@@ -588,15 +602,14 @@ final class RelationRef implements QuerySourceInterface
 	 * Clear selection/load intent without dropping join or filter configuration.
 	 *
 	 * Used by {@see SelectQuery::count()} so relation references remain usable in
-	 * WHERE/joins while {@see SelectQuery::getRelationSelections()} stays empty.
+	 * WHERE/joins while {@see SelectQuery::hasSelectedRelations()} stays false.
 	 *
 	 * @internal
 	 */
 	public function clearSelection(): void
 	{
 		$this->selected = false;
-		$this->selections->clear();
-		$this->selections->add($this->all(), [SelectionTag::DEFAULT, SelectionTag::EXPLICIT]);
+		$this->selections->setDefault($this->all());
 
 		foreach ($this->relationRefs as $relation) {
 			$relation->clearSelection();

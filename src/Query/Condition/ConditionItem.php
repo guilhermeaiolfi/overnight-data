@@ -4,29 +4,12 @@ declare(strict_types=1);
 
 namespace ON\Data\Query\Condition;
 
-use InvalidArgumentException;
-
-final class ConditionItem
+final readonly class ConditionItem
 {
-	/**
-	 * @param list<string> $tags
-	 */
-	private readonly array $tags;
-
-	/**
-	 * @param list<string> $tags
-	 */
 	public function __construct(
-		private readonly ConditionInterface $condition,
-		array $tags = [ConditionTag::USER],
+		private ConditionInterface $condition,
+		private ConditionTag $tag = ConditionTag::USER,
 	) {
-		$this->tags = array_values(array_unique(
-			array_map($this->normalizeTag(...), $tags),
-		));
-
-		if ($this->tags === []) {
-			throw new InvalidArgumentException('Condition items require at least one tag.');
-		}
 	}
 
 	public function getCondition(): ConditionInterface
@@ -34,40 +17,23 @@ final class ConditionItem
 		return $this->condition;
 	}
 
-	/**
-	 * @return list<string>
-	 */
-	public function getTags(): array
+	public function getTag(): ConditionTag
 	{
-		return $this->tags;
+		return $this->tag;
 	}
 
-	public function hasTag(string $tag): bool
+	public function hasTag(ConditionTag $tag): bool
 	{
-		return in_array($this->normalizeTag($tag), $this->tags, true);
+		return $this->tag === $tag;
 	}
 
-	/**
-	 * @param list<string> $tags
-	 */
-	public function withTags(array $tags): self
+	public function withTag(ConditionTag $tag): self
 	{
-		return new self($this->condition, $tags);
+		return new self($this->condition, $tag);
 	}
 
 	public function withCondition(ConditionInterface $condition): self
 	{
-		return new self($condition, $this->tags);
-	}
-
-	private function normalizeTag(string $tag): string
-	{
-		$tag = trim($tag);
-
-		if ($tag === '') {
-			throw new InvalidArgumentException('Condition tags must be non-empty strings.');
-		}
-
-		return $tag;
+		return new self($condition, $this->tag);
 	}
 }

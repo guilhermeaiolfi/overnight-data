@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ON\Data\Query\Relation\Loader;
 
 use ON\Data\Query\Exception\RelationLoaderException;
+use ON\Data\Query\Exception\RelationQueryException;
 use ON\Data\Query\QuerySourceInterface;
 use ON\Data\Query\Relation\LoadRuntime;
 use ON\Data\Query\Relation\LoadStrategy;
@@ -27,7 +28,7 @@ final class FirstOfManyLoader extends AbstractLoader
 			throw RelationLoaderException::firstOfManyJoinNotSupported($relationRef);
 		}
 
-		if ($branch->getSelection()->getSorts() !== []) {
+		if ($relationRef->getSorts() !== []) {
 			throw RelationLoaderException::firstOfManySelectionOrderByNotSupported($relationRef);
 		}
 
@@ -49,6 +50,11 @@ final class FirstOfManyLoader extends AbstractLoader
 	public function join(RelationRef $relation): QuerySourceInterface
 	{
 		throw RelationLoaderException::firstOfManyJoinNotSupported($relation);
+	}
+
+	public function correlate(RelationRef $relation): SelectQuery
+	{
+		throw RelationQueryException::firstOfManyUnsupported($relation);
 	}
 
 	/**

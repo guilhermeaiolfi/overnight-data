@@ -34,7 +34,7 @@ final class SelectQueryCountTest extends TestCase
 		self::assertSame('__count', $selection->getAlias());
 		self::assertInstanceOf(AggregateExpression::class, $selection->getExpression());
 		self::assertSame(AggregateFunction::COUNT_DISTINCT, $selection->getExpression()->getFunction());
-		self::assertTrue($executor->lastQuery->getRelationSelections()->isEmpty());
+		self::assertFalse($executor->lastQuery->hasSelectedRelations());
 	}
 
 	public function testCountDoesNotMutateReceiver(): void
@@ -69,7 +69,7 @@ final class SelectQueryCountTest extends TestCase
 		self::assertTrue($users->posts->isSelected());
 		self::assertNull($executor->lastQuery?->getResultClass());
 		self::assertNull($executor->lastQuery?->getWritableResultHandler());
-		self::assertTrue($executor->lastQuery?->getRelationSelections()->isEmpty());
+		self::assertFalse($executor->lastQuery?->hasSelectedRelations());
 		self::assertSame(0, $handler->prepareCalls);
 		self::assertSame(0, $handler->trackCalls);
 	}

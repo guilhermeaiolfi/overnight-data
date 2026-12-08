@@ -81,17 +81,6 @@ final class RelationSelectionException extends InvalidArgumentException
 	/**
 	 * @param list<string> $path
 	 */
-	public static function hiddenTerminalRelation(array $path): self
-	{
-		return new self(sprintf(
-			'Relation "%s" cannot be selected as a hidden terminal relation.',
-			implode('.', $path),
-		));
-	}
-
-	/**
-	 * @param list<string> $path
-	 */
 	public static function invalidRelationFieldsType(array $path): self
 	{
 		return new self(sprintf(

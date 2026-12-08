@@ -20,6 +20,7 @@ use ON\Data\Query\Condition\ConditionList;
 use ON\Data\Query\Condition\ConditionTag;
 use ON\Data\Query\Exception\CountRequiresRootIdentityException;
 use ON\Data\Query\Exception\ObjectExportException;
+use ON\Data\Query\Exception\RelationQueryException;
 use ON\Data\Query\Exception\RelationSelectionException;
 use ON\Data\Query\Exception\UnknownQueryExpressionException;
 use ON\Data\Query\Exception\UnknownQueryFieldException;
@@ -31,16 +32,12 @@ use ON\Data\Query\Expression\SourceFieldExpression;
 use ON\Data\Query\Expression\StarExpression;
 use ON\Data\Query\Expression\SubqueryExpression;
 use ON\Data\Query\Expression\ValueExpressionInterface;
-use ON\Data\Query\Relation\RelationQueryPlanner;
 use ON\Data\Query\Relation\RelationRef;
-use ON\Data\Query\Relation\RelationSelection;
-use ON\Data\Query\Relation\RelationSelectionTree;
 use ON\Data\Query\Result\ObjectExportClassValidator;
 use ON\Data\Query\Result\WritableResultHandler;
 use ON\Data\Query\Schema\ClassRepresentationSchemaCompiler;
 use ON\Data\Query\Schema\QueryRepresentationSchemaCompiler;
 use ON\Data\Query\Selection\SelectionList;
-use ON\Data\Query\Selection\SelectionTag;
 use ON\Data\Query\Sort\Sort;
 use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RepresentationFieldSchema;
@@ -110,7 +107,7 @@ final class SelectQuery implements QuerySourceInterface
 		private readonly ?ConversionGateway $gateway = null,
 	) {
 		$this->selections = new SelectionList();
-		$this->selections->add($this->all(), [SelectionTag::DEFAULT, SelectionTag::EXPLICIT]);
+		$this->selections->setDefault($this->all());
 		$this->conditions = new ConditionList();
 	}
 
@@ -297,7 +294,7 @@ final class SelectQuery implements QuerySourceInterface
 		$copy->selections->merge($this->selections->projectTo($map));
 		$copy->conditions->clear();
 		foreach ($this->conditions->rebind($map)->getItems() as $item) {
-			$copy->conditions->add($item->getCondition(), ...$item->getTags());
+			$copy->conditions->add($item->getCondition(), $item->getTag());
 		}
 
 		foreach ($this->joins as $join) {
@@ -355,22 +352,11 @@ final class SelectQuery implements QuerySourceInterface
 		}
 
 		if ($normalized !== []) {
-			$this->selections->removeByTag(SelectionTag::DEFAULT);
-			$this->selections->addExplicit($normalized);
+			$this->selections->clearDefault();
+			$this->selections->addAll($normalized);
 		}
 
 		$this->assertNoRelationSelectionCollisions();
-
-		return $this;
-	}
-
-	public function require(FieldRef|ValueExpressionInterface|AliasedExpression|SelectQuery $field, string $tag): self
-	{
-		$expression = $field instanceof SelectQuery
-			? new SubqueryExpression($field)
-			: $field;
-
-		$this->selections->add($expression, $tag);
 
 		return $this;
 	}
@@ -504,12 +490,41 @@ final class SelectQuery implements QuerySourceInterface
 		return $this->selections;
 	}
 
-	public function getRelationSelections(): RelationSelectionTree
+	/**
+	 * @return list<RelationRef>
+	 */
+	public function getRelationRefs(): array
 	{
-		$tree = $this->buildRelationSelections();
-		$this->assertNoRelationSelectionCollisions($tree);
+		return array_values($this->relationRefs);
+	}
 
-		return $tree;
+	public function hasSelectedRelations(): bool
+	{
+		foreach ($this->relationRefs as $relation) {
+			if ($relation->hasSelectedSubtree()) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * Selected relation refs in parent-before-child order (including traversal-only
+	 * intermediate levels whose descendants are selected).
+	 *
+	 * @return list<RelationRef>
+	 */
+	public function getSelectedRelations(): array
+	{
+		$this->assertNoRelationSelectionCollisions();
+
+		$selected = [];
+		foreach ($this->relationRefs as $relation) {
+			$this->collectSelectedRelations($relation, $selected);
+		}
+
+		return $selected;
 	}
 
 	public function get(string $name): ValueExpressionInterface
@@ -673,7 +688,7 @@ final class SelectQuery implements QuerySourceInterface
 
 		if ($countQuery->groups !== [] || $countQuery->havingConditions !== []) {
 			// Count groups after HAVING: SELECT 1 … GROUP BY/HAVING, then outer COUNT(*).
-			$countQuery->selections->addExplicit([x()->literal(1)->as(self::COUNT_ROW_LITERAL_ALIAS)]);
+			$countQuery->selections->addAll([x()->literal(1)->as(self::COUNT_ROW_LITERAL_ALIAS)]);
 			$executable = new self($countQuery->as(self::COUNT_DERIVED_ALIAS), $this->executor);
 			$executable->select(x()->count($executable->all())->as(self::COUNT_AGGREGATE_ALIAS));
 		} else {
@@ -685,12 +700,12 @@ final class SelectQuery implements QuerySourceInterface
 
 			if (count($primaryKeyFields) === 1) {
 				// Single PK: COUNT(DISTINCT pk) so joins do not inflate the total.
-				$countQuery->selections->addExplicit([
+				$countQuery->selections->addAll([
 					$primaryKeyFields[0]->countDistinct()->as(self::COUNT_AGGREGATE_ALIAS),
 				]);
 			} else {
 				// Composite PK: GROUP BY every PK column, then outer COUNT(*).
-				$countQuery->selections->addExplicit([x()->literal(1)->as(self::COUNT_ROW_LITERAL_ALIAS)]);
+				$countQuery->selections->addAll([x()->literal(1)->as(self::COUNT_ROW_LITERAL_ALIAS)]);
 				$countQuery->groups = $primaryKeyFields;
 				$executable = new self($countQuery->as(self::COUNT_DERIVED_ALIAS), $this->executor);
 				$executable->select(x()->count($executable->all())->as(self::COUNT_AGGREGATE_ALIAS));
@@ -774,12 +789,12 @@ final class SelectQuery implements QuerySourceInterface
 	 */
 	public function needsRowAssemble(): bool
 	{
-		if (! $this->getRelationSelections()->isEmpty()) {
+		if ($this->hasSelectedRelations()) {
 			return true;
 		}
 
 		foreach ($this->selections->getAll() as $selection) {
-			if (! $selection->isExplicit()) {
+			if ($selection->isDefault()) {
 				continue;
 			}
 
@@ -859,7 +874,7 @@ final class SelectQuery implements QuerySourceInterface
 			throw ObjectExportException::writableIterationUnsupported();
 		}
 
-		if (! $this->getRelationSelections()->isEmpty()) {
+		if ($this->hasSelectedRelations()) {
 			throw RelationSelectionException::iterateNotSupported();
 		}
 
@@ -909,7 +924,11 @@ final class SelectQuery implements QuerySourceInterface
 		RelationRef $relation,
 		?callable $build = null,
 	): SelectQuery {
-		$target = (new RelationQueryPlanner())->plan($relation, $this);
+		if ($relation->getQuery() !== $this) {
+			throw RelationQueryException::foreignRelation($relation, $this);
+		}
+
+		$target = $relation->getLoader()->correlate($relation);
 
 		if ($build !== null) {
 			$build($target);
@@ -1108,8 +1127,7 @@ final class SelectQuery implements QuerySourceInterface
 
 	private function hasImplicitDefaultProjection(): bool
 	{
-		return $this->selections->getByTag(SelectionTag::DEFAULT) !== []
-			&& $this->getRelationSelections()->isEmpty();
+		return $this->selections->hasDefault() && ! $this->hasSelectedRelations();
 	}
 
 	private function describeSource(QuerySourceInterface $source): string
@@ -1121,35 +1139,21 @@ final class SelectQuery implements QuerySourceInterface
 			: implode('.', $path);
 	}
 
-	private function buildRelationSelections(): RelationSelectionTree
+	private function assertNoRelationSelectionCollisions(): void
 	{
-		$tree = new RelationSelectionTree();
+		$rootRelationNames = [];
 
 		foreach ($this->relationRefs as $relation) {
-			$this->collectRelationSelections($relation, $tree);
+			if ($relation->hasSelectedSubtree()) {
+				$rootRelationNames[$relation->getName()] = true;
+			}
 		}
 
-		return $tree;
-	}
-
-	private function assertNoRelationSelectionCollisions(?RelationSelectionTree $relationSelections = null): void
-	{
-		$relationSelections ??= $this->buildRelationSelections();
-		if ($relationSelections->isEmpty()) {
+		if ($rootRelationNames === []) {
 			return;
 		}
 
-		$rootRelationNames = [];
-
-		foreach ($relationSelections->getAll() as $relation) {
-			if ($relation->getParentPathKey() !== null) {
-				continue;
-			}
-
-			$rootRelationNames[$relation->getName()] = true;
-		}
-
-		foreach ($this->selections->getExplicit() as $selection) {
+		foreach ($this->selections->getAll() as $selection) {
 			$expression = $selection->getExpression();
 
 			if (! $expression instanceof AliasedExpression) {
@@ -1161,45 +1165,62 @@ final class SelectQuery implements QuerySourceInterface
 			}
 		}
 
-		foreach ($relationSelections->getAll() as $relation) {
-			$this->assertNoLevelSelectionCollision($relation, $relationSelections);
+		foreach ($this->relationRefs as $relation) {
+			if ($relation->hasSelectedSubtree()) {
+				$this->assertNoLevelSelectionCollision($relation);
+			}
 		}
 	}
 
 	/**
 	 * Extends the root check above to every selected relation level: an
 	 * explicit alias/path at that level cannot collide with one of its own
-	 * selected child relation names.
+	 * visible selected child relation names.
 	 */
-	private function assertNoLevelSelectionCollision(RelationSelection $relation, RelationSelectionTree $tree): void
+	private function assertNoLevelSelectionCollision(RelationRef $relation): void
 	{
-		$childNames = $tree->childrenOf($relation);
+		$childNames = [];
 
-		if ($childNames === []) {
-			return;
+		foreach ($relation->getRelationRefs() as $child) {
+			if ($child->hasSelectedSubtree() && $child->isVisible()) {
+				$childNames[$child->getName()] = true;
+			}
 		}
 
-		foreach ($relation->getSelections()->getExplicit() as $selection) {
-			$expression = $selection->getExpression();
+		if ($childNames !== []) {
+			foreach ($relation->getSelections()->getAll() as $selection) {
+				$expression = $selection->getExpression();
 
-			if (! $expression instanceof AliasedExpression) {
-				continue;
+				if (! $expression instanceof AliasedExpression) {
+					continue;
+				}
+
+				if (isset($childNames[$expression->getAlias()])) {
+					throw RelationSelectionException::levelAliasCollision($relation->getPath(), $expression->getAlias());
+				}
 			}
+		}
 
-			if (($childNames[$expression->getAlias()] ?? null)?->isVisible()) {
-				throw RelationSelectionException::levelAliasCollision($relation->getPath(), $expression->getAlias());
+		foreach ($relation->getRelationRefs() as $child) {
+			if ($child->hasSelectedSubtree()) {
+				$this->assertNoLevelSelectionCollision($child);
 			}
 		}
 	}
 
-	private function collectRelationSelections(RelationRef $relation, RelationSelectionTree $tree): void
+	/**
+	 * @param list<RelationRef> $selected
+	 */
+	private function collectSelectedRelations(RelationRef $relation, array &$selected): void
 	{
-		if ($relation->isSelected()) {
-			$tree->add($relation);
+		if (! $relation->hasSelectedSubtree()) {
+			return;
 		}
 
+		$selected[] = $relation;
+
 		foreach ($relation->getRelationRefs() as $child) {
-			$this->collectRelationSelections($child, $tree);
+			$this->collectSelectedRelations($child, $selected);
 		}
 	}
 }

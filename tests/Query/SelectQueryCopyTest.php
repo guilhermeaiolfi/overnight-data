@@ -203,7 +203,7 @@ final class SelectQueryCopyTest extends TestCase
 
 		self::assertTrue($users->posts->isSelected());
 		self::assertTrue($copy->posts->isSelected());
-		self::assertFalse($copy->getRelationSelections()->isEmpty());
+		self::assertTrue($copy->hasSelectedRelations());
 	}
 
 	private function makeQuery(string $collection): SelectQuery

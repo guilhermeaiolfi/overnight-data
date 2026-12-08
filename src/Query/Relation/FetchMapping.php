@@ -122,7 +122,7 @@ final class FetchMapping
 				$selects[] = $expression->as($alias);
 			}
 
-			$query->getSelections()->addExplicit($selects);
+			$query->getSelections()->addAll($selects);
 		}
 	}
 
@@ -305,7 +305,7 @@ final class FetchMapping
 			foreach ($current->getChildren() as $child) {
 				if (
 					$child->getRelationRef()->getName() === $segment
-					&& $child->getSelection()->isLoaded()
+					&& $child->getRelationRef()->isSelected()
 				) {
 					$next = $child;
 

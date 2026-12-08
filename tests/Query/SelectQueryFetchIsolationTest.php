@@ -172,7 +172,7 @@ final class SelectQueryFetchIsolationTest extends TestCase
 					throw new RuntimeException('Inner fetch failed.');
 				}
 
-				$identity = $query->getConditionList()->getConditionsByTag(ConditionTag::IDENTITY);
+				$identity = $query->getConditionList()->getByTag(ConditionTag::IDENTITY);
 
 				return ['id' => $identity === [] ? null : $identity[0]->getRight()->getValue()];
 			}

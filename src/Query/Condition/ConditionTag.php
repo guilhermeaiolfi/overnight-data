@@ -6,20 +6,14 @@ namespace ON\Data\Query\Condition;
 
 use ON\Data\Query\SelectQuery;
 
-final class ConditionTag
+enum ConditionTag: string
 {
 	/** Caller {@see SelectQuery::where()}. */
-	public const USER = 'user';
+	case USER = 'user';
 
 	/** Separate-query parent-key IN / OR correlation (chunk-replaced). */
-	public const CORRELATION = 'correlation';
+	case CORRELATION = 'correlation';
 
 	/** Temporary primary-key predicate for {@see SelectQuery::fetchOne()} identity sugar. */
-	public const IDENTITY = 'identity';
-
-	/** Reserved for definition scopes / soft-delete / tenant filters. */
-	public const SCOPE = 'scope';
-
-	/** Reserved for pipeline-owned predicates that must not surface as user intent. */
-	public const INTERNAL = 'internal';
+	case IDENTITY = 'identity';
 }
