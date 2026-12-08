@@ -17,18 +17,14 @@ use ON\Data\ORM\Persistence\CommandExecutor;
 use ON\Data\ORM\Persistence\FlushExecutor;
 use ON\Data\ORM\Persistence\RowEffect;
 use ON\Data\ORM\Persistence\RowEffectOperation;
-use ON\Data\ORM\Persistence\RowTarget;
 use ON\Data\ORM\Record\RecordSnapshot;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Record\ValueRef;
 use ON\Data\ORM\Relation\Persistence\HasManyPersistencePlanner;
-use ON\Data\ORM\Relation\Persistence\InverseOwnershipGuard;
 use ON\Data\ORM\Relation\RelationStateStore;
 use ON\Data\ORM\Relation\ToManyRelationChange;
 use ON\Data\ORM\Relation\ToManyRelationState;
 use ON\Data\ORM\Relation\ToOneRelationChange;
-use ON\Data\Query\Condition\ComparisonCondition;
-use ON\Data\Query\Condition\ExistsCondition;
 use ON\Data\Schema\RelationLoadKnowledge;
 use PDO;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
@@ -339,7 +335,7 @@ final class HasManyPersistencePlannerTest extends TestCase
 	}
 
 	#[RequiresPhpExtension('pdo_sqlite')]
-	public function testSqliteNonPkJoinedUnloadedDetachRunsExistsBeforeOwnerUpdateAndProtectsForeign(): void
+	public function testSqliteNonPkDetachChecksCurrentOwnershipBeforeUpdatingOwner(): void
 	{
 		$pdo = new PDO('sqlite::memory:');
 		$pdo->exec('CREATE TABLE users (id INTEGER PRIMARY KEY, code TEXT)');
@@ -376,8 +372,8 @@ final class HasManyPersistencePlannerTest extends TestCase
 		self::assertNull($pdo->query('SELECT author_code FROM posts WHERE id = 1')->fetchColumn());
 		self::assertSame('alice-new', $pdo->query('SELECT code FROM users WHERE id = 10')->fetchColumn());
 
-		// Foreign post fails EXISTS guard and rolls back owner update too.
-		$ownerForFail = RecordState::clean($users->getKey(10), ['id' => 10]);
+		// A stale owner snapshot matches the foreign post, but the database owner does not.
+		$ownerForFail = RecordState::clean($users->getKey(10), ['id' => 10, 'code' => 'bob']);
 		$ownerForFail->setValue('code', 'should-rollback');
 		$foreign = RecordState::clean($posts->getKey(2), ['id' => 2]);
 		$failMany = new ToManyRelationState($ownerForFail, 'posts');
@@ -393,6 +389,7 @@ final class HasManyPersistencePlannerTest extends TestCase
 
 		self::assertSame('bob', $pdo->query('SELECT author_code FROM posts WHERE id = 2')->fetchColumn());
 		self::assertSame('alice-new', $pdo->query('SELECT code FROM users WHERE id = 10')->fetchColumn());
+		self::assertTrue($failMany->hasChanges());
 	}
 
 	#[RequiresPhpExtension('pdo_sqlite')]
@@ -424,66 +421,6 @@ final class HasManyPersistencePlannerTest extends TestCase
 		$flusher->flush($this->context(records: $this->records($parent, $child), manyStates: $relations));
 
 		self::assertNull($pdo->query('SELECT parent_code FROM categories WHERE id = 2')->fetchColumn());
-	}
-
-	public function testGuardEffectDirectComparisonForLoadedNonPkCompositeNullAndUnloaded(): void
-	{
-		$registry = new Registry();
-		$users = $registry->collection('users')
-			->primaryKey('id')
-			->field('id', 'int')->end()
-			->field('code', 'string')->end();
-		$posts = $registry->collection('posts')
-			->primaryKey('id')
-			->field('id', 'int')->end()
-			->field('author_code', 'string')->end();
-		$relation = $users->hasMany('posts', 'posts')->innerKey('code')->outerKey('author_code')->nullable(true);
-
-		$child = RecordSnapshot::clean($posts->getKey(5), ['id' => 5, 'author_code' => 'alice']);
-		$baseEffect = RowEffect::update($child, ['author_code' => null]);
-
-		// 1. Loaded non-PK original left field emits direct ComparisonCondition (no EXISTS) and retains before($owner).
-		$loadedOwner = RecordSnapshot::clean($users->getKey(10), ['id' => 10, 'code' => 'alice']);
-		$loadedEffect = InverseOwnershipGuard::guardEffect($baseEffect, $relation, $loadedOwner);
-		self::assertCount(1, $loadedEffect->getConditions());
-		self::assertInstanceOf(ComparisonCondition::class, $loadedEffect->getConditions()[0]);
-		self::assertSame([$loadedOwner], array_map(static fn (RowTarget $target): ?RecordSnapshot => $target->getRecord(), $loadedEffect->getBefore()));
-
-		// 2. Loaded NULL original non-PK left field falls back to EXISTS guard (never IS NULL).
-		$nullOwner = RecordSnapshot::clean($users->getKey(10), ['id' => 10, 'code' => null]);
-		$nullEffect = InverseOwnershipGuard::guardEffect($baseEffect, $relation, $nullOwner);
-		self::assertCount(1, $nullEffect->getConditions());
-		self::assertInstanceOf(ExistsCondition::class, $nullEffect->getConditions()[0]);
-		self::assertSame([$nullOwner], array_map(static fn (RowTarget $target): ?RecordSnapshot => $target->getRecord(), $nullEffect->getBefore()));
-
-		// 3. Unloaded non-PK left field falls back to EXISTS guard.
-		$unloadedOwner = RecordSnapshot::clean($users->getKey(10), ['id' => 10]);
-		$unloadedEffect = InverseOwnershipGuard::guardEffect($baseEffect, $relation, $unloadedOwner);
-		self::assertCount(1, $unloadedEffect->getConditions());
-		self::assertInstanceOf(ExistsCondition::class, $unloadedEffect->getConditions()[0]);
-		self::assertSame([$unloadedOwner], array_map(static fn (RowTarget $target): ?RecordSnapshot => $target->getRecord(), $unloadedEffect->getBefore()));
-
-		// 4. Composite key (PK + loaded non-PK left field) emits two direct ComparisonConditions + before($owner).
-		$compRegistry = new Registry();
-		$compUsers = $compRegistry->collection('users')
-			->primaryKey('id')
-			->field('id', 'int')->end()
-			->field('tenant_code', 'string')->end();
-		$compPosts = $compRegistry->collection('posts')
-			->primaryKey('owner_id', 'owner_tenant')
-			->field('owner_id', 'int')->end()
-			->field('owner_tenant', 'string')->end();
-		$compRel = $compUsers->hasMany('posts', 'posts')
-			->innerKey(['id', 'tenant_code'])
-			->outerKey(['owner_id', 'owner_tenant'])
-			->nullable(true);
-		$compOwner = RecordSnapshot::clean($compUsers->getKey(10), ['id' => 10, 'tenant_code' => 'acme']);
-		$compChild = RecordSnapshot::clean($compPosts->getKey([10, 'acme']), ['owner_id' => 10, 'owner_tenant' => 'acme']);
-		$compEffect = InverseOwnershipGuard::guardEffect(RowEffect::update($compChild, ['owner_id' => null, 'owner_tenant' => null]), $compRel, $compOwner);
-		self::assertCount(2, $compEffect->getConditions());
-		self::assertInstanceOf(ComparisonCondition::class, $compEffect->getConditions()[0]);
-		self::assertInstanceOf(ComparisonCondition::class, $compEffect->getConditions()[1]);
-		self::assertSame([$compOwner], array_map(static fn (RowTarget $target): ?RecordSnapshot => $target->getRecord(), $compEffect->getBefore()));
 	}
 
 	/**

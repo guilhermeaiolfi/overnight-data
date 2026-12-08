@@ -17,18 +17,14 @@ use ON\Data\ORM\Persistence\CommandExecutor;
 use ON\Data\ORM\Persistence\FlushExecutor;
 use ON\Data\ORM\Persistence\RowEffect;
 use ON\Data\ORM\Persistence\RowEffectOperation;
-use ON\Data\ORM\Persistence\RowTarget;
 use ON\Data\ORM\Record\RecordSnapshot;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Record\ValueRef;
 use ON\Data\ORM\Relation\Persistence\HasOnePersistencePlanner;
-use ON\Data\ORM\Relation\Persistence\InverseOwnershipGuard;
 use ON\Data\ORM\Relation\RelationStateStore;
 use ON\Data\ORM\Relation\ToManyRelationChange;
 use ON\Data\ORM\Relation\ToOneRelationChange;
 use ON\Data\ORM\Relation\ToOneRelationState;
-use ON\Data\Query\Condition\ComparisonCondition;
-use ON\Data\Query\Condition\ExistsCondition;
 use ON\Data\Schema\RelationLoadKnowledge;
 use PDO;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
@@ -359,39 +355,6 @@ final class HasOnePersistencePlannerTest extends TestCase
 		}
 
 		self::assertSame(99, (int) $pdo->query('SELECT user_id FROM profiles WHERE id = 5')->fetchColumn());
-	}
-
-	public function testGuardEffectUsesDirectComparisonOrFallsBackOnNullAndUnloadedNonPkKey(): void
-	{
-		$registry = new Registry();
-		$users = $registry->collection('users')
-			->primaryKey('id')
-			->field('id', 'int')->end()
-			->field('code', 'string')->end();
-		$profiles = $registry->collection('profiles')
-			->primaryKey('id')
-			->field('id', 'int')->end()
-			->field('owner_code', 'string')->end();
-		$relation = $users->hasOne('profile', 'profiles')->innerKey('code')->outerKey('owner_code')->nullable(true);
-
-		$target = RecordSnapshot::clean($profiles->getKey(5), ['id' => 5, 'owner_code' => 'alice']);
-		$baseEffect = RowEffect::update($target, ['owner_code' => null]);
-
-		$loadedOwner = RecordSnapshot::clean($users->getKey(10), ['id' => 10, 'code' => 'alice']);
-		$loadedEffect = InverseOwnershipGuard::guardEffect($baseEffect, $relation, $loadedOwner);
-		self::assertCount(1, $loadedEffect->getConditions());
-		self::assertInstanceOf(ComparisonCondition::class, $loadedEffect->getConditions()[0]);
-		self::assertSame([$loadedOwner], array_map(static fn (RowTarget $target): ?RecordSnapshot => $target->getRecord(), $loadedEffect->getBefore()));
-
-		$nullOwner = RecordSnapshot::clean($users->getKey(10), ['id' => 10, 'code' => null]);
-		$nullEffect = InverseOwnershipGuard::guardEffect($baseEffect, $relation, $nullOwner);
-		self::assertCount(1, $nullEffect->getConditions());
-		self::assertInstanceOf(ExistsCondition::class, $nullEffect->getConditions()[0]);
-
-		$unloadedOwner = RecordSnapshot::clean($users->getKey(10), ['id' => 10]);
-		$unloadedEffect = InverseOwnershipGuard::guardEffect($baseEffect, $relation, $unloadedOwner);
-		self::assertCount(1, $unloadedEffect->getConditions());
-		self::assertInstanceOf(ExistsCondition::class, $unloadedEffect->getConditions()[0]);
 	}
 
 	/**

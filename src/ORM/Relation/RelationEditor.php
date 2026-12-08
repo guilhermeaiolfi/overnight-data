@@ -12,7 +12,9 @@ use ON\Data\ORM\Exception\SyncException;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Relation\Persistence\RelationPersistencePlannerInterface;
 use ON\Data\ORM\Representation\State\RepresentationState;
+use ON\Data\ORM\SessionCheckpoint;
 use ON\Data\ORM\SessionContext;
+use Throwable;
 
 /**
  * Fluent editor and diff inspector for one managed owner relation.
@@ -38,14 +40,7 @@ final class RelationEditor
 	{
 		$this->assertMany('attach');
 
-		[$existing, $candidate] = $this->prepareManyCandidate();
-		$pendingRecords = [];
-		$pendingKeyMerges = [];
-		$record = $this->resolveTarget($target, false, $pendingRecords, $pendingKeyMerges);
-		$candidate->add($record);
-		$this->planner->validate($this->relation, $candidate);
-
-		$this->commitManyEdit($existing, $candidate, $pendingRecords, $pendingKeyMerges, static fn (ToManyRelationState $state) => $state->add($record));
+		$this->editMany([$target], false, static fn (ToManyRelationState $state, array $records) => $state->add($records[0]));
 
 		return $this;
 	}
@@ -57,14 +52,7 @@ final class RelationEditor
 	{
 		$this->assertMany('detach');
 
-		[$existing, $candidate] = $this->prepareManyCandidate();
-		$pendingRecords = [];
-		$pendingKeyMerges = [];
-		$record = $this->resolveTarget($target, true, $pendingRecords, $pendingKeyMerges);
-		$candidate->remove($record);
-		$this->planner->validate($this->relation, $candidate);
-
-		$this->commitManyEdit($existing, $candidate, $pendingRecords, $pendingKeyMerges, static fn (ToManyRelationState $state) => $state->remove($record));
+		$this->editMany([$target], true, static fn (ToManyRelationState $state, array $records) => $state->remove($records[0]));
 
 		return $this;
 	}
@@ -76,21 +64,12 @@ final class RelationEditor
 	{
 		$this->assertMany('replace');
 
-		[$existing, $candidate] = $this->prepareManyCandidate();
+		[, $candidate] = $this->prepareManyCandidate();
 		if (! $candidate->isFullyLoaded()) {
 			$candidate->replace([]);
 		}
 
-		$pendingRecords = [];
-		$pendingKeyMerges = [];
-		$resolved = [];
-		foreach ($targets as $target) {
-			$resolved[] = $this->resolveTarget($target, false, $pendingRecords, $pendingKeyMerges);
-		}
-		$candidate->replace($resolved);
-		$this->planner->validate($this->relation, $candidate);
-
-		$this->commitManyEdit($existing, $candidate, $pendingRecords, $pendingKeyMerges, static fn (ToManyRelationState $state) => $state->replace($resolved));
+		$this->editMany($targets, false, static fn (ToManyRelationState $state, array $records) => $state->replace($records));
 
 		return $this;
 	}
@@ -102,19 +81,19 @@ final class RelationEditor
 	{
 		$this->assertSingle('set');
 
-		[$existing, $candidate] = $this->prepareOneCandidate();
-		$pendingRecords = [];
-		$pendingKeyMerges = [];
-		$record = $target === null ? null : $this->resolveTarget($target, false, $pendingRecords, $pendingKeyMerges);
-		$candidate->set($record);
-		$this->planner->validate($this->relation, $candidate);
+		$this->withTargets($target === null ? [] : [$target], false, function (array $records, Closure $commitRecords): void {
+			[$existing, $candidate] = $this->prepareOneCandidate();
+			$record = $records[0] ?? null;
+			$candidate->set($record);
+			$this->planner->validate($this->relation, $candidate);
 
-		$this->commitPendingRecords($pendingRecords, $pendingKeyMerges);
-		if ($existing === null) {
-			$this->context->getRelations()->add($candidate);
-		} else {
-			$existing->set($record);
-		}
+			$commitRecords();
+			if ($existing === null) {
+				$this->context->getRelations()->add($candidate);
+			} else {
+				$existing->set($record);
+			}
+		});
 
 		return $this;
 	}
@@ -151,6 +130,65 @@ final class RelationEditor
 		}
 
 		return RelationDiff::empty();
+	}
+
+	/**
+	 * @param iterable<object|array<array-key, mixed>|int|string> $targets
+	 * @param Closure(ToManyRelationState, list<RecordState>): void $edit
+	 */
+	private function editMany(iterable $targets, bool $allowRemoved, Closure $edit): void
+	{
+		$this->withTargets($targets, $allowRemoved, function (array $records, Closure $commitRecords) use ($edit): void {
+			[$existing, $candidate] = $this->prepareManyCandidate();
+			$edit($candidate, $records);
+			$this->planner->validate($this->relation, $candidate);
+
+			$commitRecords();
+			if ($existing === null) {
+				$this->context->getRelations()->add($candidate);
+
+				return;
+			}
+
+			if ($this->owner->isNew() && ! $existing->isFullyLoaded()) {
+				$existing->markFullyLoaded();
+			}
+			$edit($existing, $records);
+		});
+	}
+
+	/**
+	 * @param iterable<object|array<array-key, mixed>|int|string> $targets
+	 * @param Closure(list<RecordState>, Closure(): void): void $edit
+	 */
+	private function withTargets(iterable $targets, bool $allowRemoved, Closure $edit): void
+	{
+		$checkpoint = null;
+		$pendingRecords = [];
+		$pendingKeyMerges = [];
+		$commitRecords = function () use (&$pendingRecords, &$pendingKeyMerges): void {
+			$this->commitPendingRecords($pendingRecords, $pendingKeyMerges);
+			$pendingRecords = [];
+			$pendingKeyMerges = [];
+		};
+
+		try {
+			$records = [];
+			foreach ($targets as $target) {
+				if (is_object($target) && ! $target instanceof RecordState && ! $target instanceof Key && $this->context->getIntents()->has($target)) {
+					// Adoption can mutate the graph and must see any earlier key bindings.
+					$checkpoint ??= SessionCheckpoint::capture($this->context);
+					$commitRecords();
+				}
+				$records[] = $this->resolveTarget($target, $allowRemoved, $pendingRecords, $pendingKeyMerges);
+			}
+
+			$edit($records, $commitRecords);
+		} catch (Throwable $exception) {
+			$checkpoint?->restore();
+
+			throw $exception;
+		}
 	}
 
 	/**
@@ -293,31 +331,6 @@ final class RelationEditor
 			: new ToOneRelationState($this->owner, $relationName);
 
 		return [$existing, $candidate];
-	}
-
-	/**
-	 * @param array<string, RecordState> $pendingRecords
-	 * @param list<array{0: RecordState, 1: array<string, mixed>}> $pendingKeyMerges
-	 * @param Closure(ToManyRelationState): void $apply
-	 */
-	private function commitManyEdit(
-		?ToManyRelationState $existing,
-		ToManyRelationState $candidate,
-		array $pendingRecords,
-		array $pendingKeyMerges,
-		Closure $apply,
-	): void {
-		$this->commitPendingRecords($pendingRecords, $pendingKeyMerges);
-		if ($existing === null) {
-			$this->context->getRelations()->add($candidate);
-
-			return;
-		}
-
-		if ($this->owner->isNew() && ! $existing->isFullyLoaded()) {
-			$existing->markFullyLoaded();
-		}
-		$apply($existing);
 	}
 
 	/**
