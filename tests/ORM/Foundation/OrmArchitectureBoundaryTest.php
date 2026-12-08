@@ -207,4 +207,13 @@ final class OrmArchitectureBoundaryTest extends TestCase
 		self::assertStringNotContainsString('->checkpoint(', $contents, $path);
 		self::assertStringNotContainsString('->atomic(', $contents, $path);
 	}
+
+	public function testSessionCheckpointDoesNotUseReflection(): void
+	{
+		$path = dirname(__DIR__, 3) . '/src/ORM/SessionCheckpoint.php';
+		$contents = file_get_contents($path);
+		self::assertIsString($contents);
+		self::assertStringNotContainsString('ReflectionClass', $contents, $path);
+		self::assertStringNotContainsString('ReflectionProperty', $contents, $path);
+	}
 }

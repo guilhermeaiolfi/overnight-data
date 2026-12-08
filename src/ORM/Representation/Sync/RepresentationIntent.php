@@ -4,13 +4,15 @@ declare(strict_types=1);
 
 namespace ON\Data\ORM\Representation\Sync;
 
+use Closure;
 use ON\Data\Key;
+use ON\Data\ORM\CheckpointableInterface;
 use ON\Data\Schema\RepresentationSchema;
 
 /**
  * Pending update/create intent for one representation until sync() or flush().
  */
-final class RepresentationIntent
+final class RepresentationIntent implements CheckpointableInterface
 {
 	/** @var list<FlatIntentOp> */
 	private array $flatOps = [];
@@ -81,5 +83,24 @@ final class RepresentationIntent
 	public function addFlatOp(FlatIntentOp $op): void
 	{
 		$this->flatOps[] = $op;
+	}
+
+	/**
+	 * @internal
+	 * @return Closure(): void
+	 */
+	public function checkpoint(): Closure
+	{
+		$lifecycle = $this->lifecycle;
+		$schema = $this->schema;
+		$identity = $this->identity;
+		$flatOps = $this->flatOps;
+
+		return function () use ($lifecycle, $schema, $identity, $flatOps): void {
+			$this->lifecycle = $lifecycle;
+			$this->schema = $schema;
+			$this->identity = $identity;
+			$this->flatOps = $flatOps;
+		};
 	}
 }

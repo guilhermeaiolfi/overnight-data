@@ -4,13 +4,15 @@ declare(strict_types=1);
 
 namespace ON\Data\ORM\Representation\State;
 
+use Closure;
 use IteratorAggregate;
+use ON\Data\ORM\CheckpointableInterface;
 use ON\Data\ORM\Exception\StateException;
 use Traversable;
 use WeakMap;
 
 /** @implements IteratorAggregate<object, RepresentationState> */
-final class RepresentationStateStore implements IteratorAggregate
+final class RepresentationStateStore implements IteratorAggregate, CheckpointableInterface
 {
 	/** @var WeakMap<object, RepresentationState> */
 	private WeakMap $states;
@@ -65,5 +67,26 @@ final class RepresentationStateStore implements IteratorAggregate
 	public function getAll(): iterable
 	{
 		return $this->states;
+	}
+
+	/**
+	 * @internal
+	 * @return Closure(): void
+	 */
+	public function checkpoint(): Closure
+	{
+		$entries = [];
+		foreach ($this->states as $representation => $state) {
+			$entries[] = [$representation, $state, $state->checkpoint()];
+		}
+
+		return function () use ($entries): void {
+			$states = new WeakMap();
+			foreach ($entries as [$representation, $state, $restore]) {
+				$restore();
+				$states[$representation] = $state;
+			}
+			$this->states = $states;
+		};
 	}
 }

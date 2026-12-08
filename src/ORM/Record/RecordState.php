@@ -4,11 +4,13 @@ declare(strict_types=1);
 
 namespace ON\Data\ORM\Record;
 
+use Closure;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Key;
+use ON\Data\ORM\CheckpointableInterface;
 use ON\Data\ORM\Exception\StateException;
 
-final class RecordState
+final class RecordState implements CheckpointableInterface
 {
 	private readonly CollectionInterface $collection;
 	private ?Key $key;
@@ -240,5 +242,24 @@ final class RecordState
 		if (! $this->isNew() && ! $this->isRemoved()) {
 			$this->lifecycle = RecordLifecycle::DIRTY;
 		}
+	}
+
+	/**
+	 * @internal
+	 * @return Closure(): void
+	 */
+	public function checkpoint(): Closure
+	{
+		$key = $this->key;
+		$lifecycle = $this->lifecycle;
+		$originalValues = $this->originalValues;
+		$values = $this->values;
+
+		return function () use ($key, $lifecycle, $originalValues, $values): void {
+			$this->key = $key;
+			$this->lifecycle = $lifecycle;
+			$this->originalValues = $originalValues;
+			$this->values = $values;
+		};
 	}
 }

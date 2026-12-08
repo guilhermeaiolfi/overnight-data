@@ -4,10 +4,12 @@ declare(strict_types=1);
 
 namespace ON\Data\ORM\Record;
 
+use Closure;
 use ON\Data\Key;
+use ON\Data\ORM\CheckpointableInterface;
 use ON\Data\ORM\Exception\StateException;
 
-final class RecordStateStore
+final class RecordStateStore implements CheckpointableInterface
 {
 	/** @var array<string, RecordState> */
 	private array $statesByHash = [];
@@ -175,5 +177,30 @@ final class RecordStateStore
 	public function getAll(): array
 	{
 		return array_values($this->statesByHash);
+	}
+
+	/**
+	 * @internal
+	 * @return Closure(): void
+	 */
+	public function checkpoint(): Closure
+	{
+		$statesByHash = $this->statesByHash;
+		$statesByKeyHash = $this->statesByKeyHash;
+		$restorers = [];
+		foreach ($statesByHash as $record) {
+			$restorers[spl_object_id($record)] ??= $record->checkpoint();
+		}
+		foreach ($statesByKeyHash as $record) {
+			$restorers[spl_object_id($record)] ??= $record->checkpoint();
+		}
+
+		return function () use ($restorers, $statesByHash, $statesByKeyHash): void {
+			foreach ($restorers as $restore) {
+				$restore();
+			}
+			$this->statesByHash = $statesByHash;
+			$this->statesByKeyHash = $statesByKeyHash;
+		};
 	}
 }

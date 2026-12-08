@@ -12,6 +12,7 @@ use ON\Data\ORM\Persistence\CommandResult;
 use ON\Data\ORM\Persistence\FlushExecutor;
 use ON\Data\ORM\Record\RecordLifecycle;
 use ON\Data\ORM\Record\RecordState;
+use ON\Data\ORM\Relation\RelationStateInterface;
 use ON\Data\ORM\Relation\RelationStateStore;
 use ON\Data\ORM\Relation\ToManyRelationState;
 use ON\Data\ORM\Relation\ToOneRelationState;
@@ -77,6 +78,7 @@ final class SessionCheckpointTest extends TestCase
 		$managerState->set($existingPost);
 
 		$intent->setLifecycle(RepresentationIntentLifecycle::Update);
+		$intent->setSchema(null);
 		$intent->setIdentity($users->getKey(10));
 		$intent->addFlatOp(new FlatIntentOp('profile', RepresentationIntentLifecycle::Update));
 
@@ -122,8 +124,104 @@ final class SessionCheckpointTest extends TestCase
 		self::assertSame($intent, $context->getIntents()->get($intentDto));
 		self::assertFalse($context->getIntents()->has($addedDto));
 		self::assertTrue($intent->isCreate());
+		self::assertSame($userSchema, $intent->getSchema());
 		self::assertNull($intent->getIdentity());
 		self::assertCount(1, $intent->getFlatOps());
+	}
+
+	public function testRestoreCanBeRepeatedAfterFurtherMutations(): void
+	{
+		$users = $this->users();
+		$record = RecordState::clean($users->getKey(1), ['id' => 1, 'name' => 'Ada']);
+		$schema = new RepresentationSchema($users);
+		$schema->addField(new RepresentationFieldSchema('name', $users, 'name'));
+		$dto = $this->representation(['name' => 'Ada']);
+		$state = RepresentationState::fromRecords($schema, ['' => $record]);
+		$intent = new RepresentationIntent(RepresentationIntentLifecycle::Update, $schema);
+		$context = $this->context(records: $this->records($record));
+		$context->getRepresentations()->add($dto, $state);
+		$context->getIntents()->set($dto, $intent);
+		$checkpoint = SessionCheckpoint::capture($context);
+
+		foreach (['Grace', 'Marie'] as $name) {
+			$record->setValue('name', $name);
+			$state->acceptSyncedValues(['name' => $name]);
+			$intent->setLifecycle(RepresentationIntentLifecycle::Create);
+			$context->getRepresentations()->remove($dto);
+			$context->getIntents()->remove($dto);
+			$checkpoint->restore();
+
+			self::assertSame('Ada', $record->getValue('name'));
+			self::assertTrue($record->isClean());
+			self::assertSame($state, $context->getRepresentations()->get($dto));
+			self::assertSame('Ada', $state->getBaseline('name'));
+			self::assertSame($intent, $context->getIntents()->get($dto));
+			self::assertTrue($intent->isUpdate());
+		}
+	}
+
+	public function testRestoreKeepsRemovedKeyAliasAbsent(): void
+	{
+		$users = $this->users();
+		$key = $users->getKey(1);
+		$record = RecordState::clean($key, ['id' => 1, 'name' => 'Ada']);
+		$context = $this->context(records: $this->records($record));
+		$context->getRecords()->remove($key);
+		$checkpoint = SessionCheckpoint::capture($context);
+		$context->getRecords()->indexKey($record);
+
+		$checkpoint->restore();
+
+		self::assertNull($context->getRecords()->getByKey($key));
+		self::assertSame($record, $context->getRecords()->getByStateHash($record->getStateHash()));
+	}
+
+	public function testAtomicRetainsReassignedKeyAliasAndRethrowsOriginalException(): void
+	{
+		$users = $this->users();
+		$key = $users->getKey(1);
+		$local = RecordState::new($users, ['name' => 'Ada']);
+		$records = $this->records($local);
+		$local->markClean($key);
+		$records->indexKey($local);
+		$records->remove($key);
+		$replacement = RecordState::clean($key, ['id' => 1, 'name' => 'Grace']);
+		$records->add($replacement);
+		$context = $this->context(records: $records);
+		$failure = new RuntimeException('abort atomic');
+
+		try {
+			$context->atomic(static function () use ($records, $replacement, $local, $failure): void {
+				$records->removeState($replacement);
+				$records->indexKey($local);
+
+				throw $failure;
+			});
+			self::fail('Expected the original exception to propagate.');
+		} catch (RuntimeException $exception) {
+			self::assertSame($failure, $exception);
+		}
+
+		self::assertSame($local, $records->getByStateHash($local->getStateHash()));
+		self::assertSame($replacement, $records->getByStateHash($replacement->getStateHash()));
+		self::assertSame($replacement, $records->getByKey($key));
+	}
+
+	public function testRestoreRetainsCustomRelationStoreMembership(): void
+	{
+		$owner = RecordState::new($this->users(), []);
+		$context = $this->context(records: $this->records($owner));
+		$state = $this->createStub(RelationStateInterface::class);
+		$state->method('getOwner')->willReturn($owner);
+		$state->method('getRelationName')->willReturn('custom');
+		$context->getRelations()->add($state);
+		$checkpoint = SessionCheckpoint::capture($context);
+		$context->getRelations()->remove($owner, 'custom');
+		$context->getRelations()->add(new ToManyRelationState($owner, 'custom'));
+
+		$checkpoint->restore();
+
+		self::assertSame($state, $context->getRelations()->get($owner, 'custom'));
 	}
 
 	public function testAtomicReturnsResultOnSuccessAndRestoresOnFailure(): void

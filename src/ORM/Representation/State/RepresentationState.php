@@ -4,13 +4,15 @@ declare(strict_types=1);
 
 namespace ON\Data\ORM\Representation\State;
 
+use Closure;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\ORM\CheckpointableInterface;
 use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\Schema\RepresentationFieldSchema;
 use ON\Data\Schema\RepresentationSchema;
 
-final class RepresentationState
+final class RepresentationState implements CheckpointableInterface
 {
 	/**
 	 * @param array<string, RecordState> $recordsBySourceKey
@@ -208,5 +210,18 @@ final class RepresentationState
 		foreach ($syncedValuesByPath as $path => $value) {
 			$this->baselines[$path] = $value;
 		}
+	}
+
+	/**
+	 * @internal
+	 * @return Closure(): void
+	 */
+	public function checkpoint(): Closure
+	{
+		$baselines = $this->baselines;
+
+		return function () use ($baselines): void {
+			$this->baselines = $baselines;
+		};
 	}
 }

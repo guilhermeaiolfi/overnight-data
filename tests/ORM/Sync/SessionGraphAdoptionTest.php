@@ -4,10 +4,12 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\ORM\Sync;
 
+use ON\Data\ORM\CheckpointableInterface;
 use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Exception\SyncException;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Record\RecordStateStore;
+use ON\Data\ORM\Relation\RelationStateInterface;
 use ON\Data\ORM\Relation\ToManyRelationState;
 use ON\Data\ORM\Representation\State\RepresentationState;
 use ON\Data\ORM\Representation\State\RepresentationStateStore;
@@ -121,6 +123,121 @@ final class SessionGraphAdoptionTest extends TestCase
 		self::assertCount(2, $session->getRecords()->getAll());
 		self::assertFalse($session->getContext()->getIntents()->has($owner));
 		self::assertFalse($session->getContext()->getIntents()->has($child));
+	}
+
+	#[DataProvider('pendingAdmissionOperations')]
+	public function testPendingAdmissionRollsBackEarlierPatchWhenLaterUpdateLacksIdentity(string $operation): void
+	{
+		$schema = $this->userSchemaWithId();
+		$users = $schema->getCollection();
+		$loaded = $this->representation(['id' => 1, 'name' => 'old']);
+		$patch = $this->representation(['id' => 1, 'name' => 'patch']);
+		$invalid = $this->representation(['name' => 'second']);
+		$executor = new RecordingCommandExecutor();
+		$session = new Session($executor);
+		$session->identify($users, 1, $loaded, $schema);
+		$loadedState = $session->getRepresentations()->get($loaded);
+		self::assertNotNull($loadedState);
+		$record = $loadedState->requireRootRecord();
+		$session->update($patch, $schema);
+		$retry = $session->update($invalid, $schema);
+		$intents = $session->getContext()->getIntents();
+
+		try {
+			$session->{$operation}();
+			self::fail('Expected admission to reject an update without identity.');
+		} catch (StateException $exception) {
+			self::assertStringContainsString('primary key', $exception->getMessage());
+		}
+
+		self::assertTrue($intents->has($patch));
+		self::assertTrue($intents->has($invalid));
+		self::assertFalse($session->getRepresentations()->has($patch));
+		self::assertFalse($session->getRepresentations()->has($invalid));
+		self::assertSame([$record], $session->getRecords()->getAll());
+		self::assertTrue($record->isClean());
+		self::assertSame(['id' => 1, 'name' => 'old'], $record->getValues());
+		self::assertSame($record->getValues(), $record->getOriginalValues());
+		self::assertSame('old', $loadedState->getBaseline('name'));
+		self::assertSame([], $executor->getCommands());
+
+		$retry->identity(['id' => 2]);
+		$session->{$operation}();
+
+		self::assertFalse($intents->has($patch));
+		self::assertFalse($intents->has($invalid));
+		self::assertSame($record, $session->getRepresentations()->get($patch)?->requireRootRecord());
+		self::assertSame('patch', $record->getValue('name'));
+		self::assertSame('second', $session->getRecords()->getByKey($users->getKey(2))?->getValue('name'));
+	}
+
+	#[DataProvider('pendingAdmissionOperations')]
+	public function testPendingAdmissionRollsBackEarlierCreateWhenAnIntentHasNoSchema(string $operation): void
+	{
+		$schema = $this->userSchemaWithId();
+		$draft = $this->representation(['id' => 1, 'name' => 'first']);
+		$unresolved = $this->representation(['id' => 2, 'name' => 'second']);
+		$executor = new RecordingCommandExecutor();
+		$session = new Session($executor);
+		$session->create($draft, $schema);
+		$session->update($unresolved);
+		$intents = $session->getContext()->getIntents();
+
+		try {
+			$session->{$operation}();
+			self::fail('Expected admission to reject an unresolved schema-less intent.');
+		} catch (SyncException $exception) {
+			self::assertSame(
+				'Cannot apply pending write intents without a root RepresentationSchema. Supply a schema on update/create or stage an owning graph.',
+				$exception->getMessage(),
+			);
+		}
+
+		self::assertTrue($intents->has($draft));
+		self::assertTrue($intents->has($unresolved));
+		self::assertCount(0, $session->getRepresentations()->getAll());
+		self::assertSame([], $session->getRecords()->getAll());
+		self::assertSame([], $executor->getCommands());
+
+		$session->update($unresolved, $schema);
+		$session->{$operation}();
+
+		self::assertFalse($intents->has($draft));
+		self::assertFalse($intents->has($unresolved));
+		self::assertCount(2, $session->getRecords()->getAll());
+		self::assertSame('first', $session->getRepresentations()->get($draft)?->requireRootRecord()->getValue('name'));
+		self::assertSame('second', $session->getRepresentations()->get($unresolved)?->requireRootRecord()->getValue('name'));
+	}
+
+	/** @return iterable<string, array{'sync'|'flush'}> */
+	public static function pendingAdmissionOperations(): iterable
+	{
+		yield 'sync' => ['sync'];
+		yield 'flush' => ['flush'];
+	}
+
+	public function testPendingAdmissionCapturesOneCheckpointForMultipleRootsAndNoneForAnEmptyBatch(): void
+	{
+		$schema = $this->userSchemaWithId();
+		$owner = RecordState::new($schema->getCollection(), []);
+		$session = new Session(new RecordingCommandExecutor());
+		$session->getRecords()->add($owner);
+		$relation = $this->createMockForIntersectionOfInterfaces([RelationStateInterface::class, CheckpointableInterface::class]);
+		$relation->method('getOwner')->willReturn($owner);
+		$relation->method('getRelationName')->willReturn('custom');
+		$relation->expects(self::once())->method('checkpoint')->willReturn(static function (): void {
+		});
+		$session->getRelations()->add($relation);
+
+		$session->sync();
+
+		$first = $this->representation(['name' => 'first']);
+		$second = $this->representation(['name' => 'second']);
+		$session->create($first, $schema);
+		$session->create($second, $schema);
+		$session->sync();
+
+		self::assertCount(3, $session->getRecords()->getAll());
 	}
 
 	public function testStagedCyclicGraphBindsEachObjectOnlyOnceWithExplicitSchemas(): void

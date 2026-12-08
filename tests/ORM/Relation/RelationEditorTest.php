@@ -72,6 +72,51 @@ final class RelationEditorTest extends TestCase
 		self::assertSame($posts->getKey(10)->getHash(), $diff->getAdded()[0]->getKey()?->getHash());
 	}
 
+	public function testInvalidRelationRestoresTheStagedOwnerIntent(): void
+	{
+		[$users] = $this->schemaSet();
+		$session = new Session(new RecordingCommandExecutor());
+		$draft = $this->representation(['name' => 'Draft']);
+		$session->create($draft, $this->userSchemaForCollection($users));
+		$intents = $session->getContext()->getIntents();
+
+		try {
+			$session->relation($draft, 'nonexistent');
+			self::fail('Expected the invalid relation to be rejected.');
+		} catch (StateException $exception) {
+			self::assertStringContainsString("has no relation 'nonexistent'", $exception->getMessage());
+		}
+
+		self::assertTrue($intents->has($draft));
+		self::assertFalse($session->getRepresentations()->has($draft));
+		self::assertSame([], $session->getRecords()->getAll());
+
+		$session->relation($draft, 'posts');
+
+		self::assertFalse($intents->has($draft));
+		self::assertTrue($session->getRepresentations()->has($draft));
+		self::assertCount(1, $session->getRecords()->getAll());
+	}
+
+	public function testRemovedOwnerRetainsItsPendingIntent(): void
+	{
+		[$users] = $this->schemaSet();
+		$session = new Session(new RecordingCommandExecutor());
+		$owner = $session->identify($users, 1);
+		$session->remove($owner);
+		$session->update($owner);
+
+		try {
+			$session->relation($owner, 'posts');
+			self::fail('Expected the removed owner to be rejected.');
+		} catch (StateException $exception) {
+			self::assertStringContainsString('marked for removal', $exception->getMessage());
+		}
+
+		self::assertTrue($session->getContext()->getIntents()->has($owner));
+		self::assertTrue($session->getRecords()->getByKey($users->getKey(1))?->isRemoved());
+	}
+
 	public function testRejectsInvalidOwners(): void
 	{
 		[$users] = $this->schemaSet();
@@ -302,23 +347,30 @@ final class RelationEditorTest extends TestCase
 		$session->getRelations()->add(ToManyRelationState::full($ownerRecord, 'posts'));
 		$wrongTarget = $session->identify($profiles, 5);
 		$draft = $this->representation(['title' => 'Original title']);
+		$secondDraft = $this->representation(['title' => 'Second draft']);
 		$query = new SelectQuery($posts);
-		$session->create($draft, $query->select($query->title)->projection());
+		$schema = $query->select($query->title)->projection();
+		$session->create($draft, $schema);
+		$session->create($secondDraft, $schema);
 		$editor = $session->relation($owner, 'posts');
 
 		try {
-			$editor->replace([$draft, $wrongTarget]);
+			$editor->replace([$draft, $secondDraft, $wrongTarget]);
 			self::fail('Expected the wrong target collection to be rejected.');
 		} catch (StateException $exception) {
 			self::assertStringContainsString("expects targets from collection 'posts'", $exception->getMessage());
 		}
 
 		self::assertSame([], $editor->diff()->getAdded());
-		self::assertFalse($session->getRepresentations()->has($draft));
-		self::assertTrue($session->getContext()->getIntents()->has($draft));
+		foreach ([$draft, $secondDraft] as $target) {
+			self::assertFalse($session->getRepresentations()->has($target));
+			self::assertTrue($session->getContext()->getIntents()->has($target));
+		}
 		$draft->title = 'Corrected title';
-		$editor->replace([$draft]);
+		$editor->replace([$draft, $secondDraft]);
+		self::assertCount(2, $editor->diff()->getAdded());
 		self::assertSame('Corrected title', $editor->diff()->getAdded()[0]->getValue('title'));
+		self::assertSame('Second draft', $editor->diff()->getAdded()[1]->getValue('title'));
 	}
 
 	public function testRemovedTargetSemanticsAcrossAttachSetAndDetach(): void
