@@ -23,7 +23,8 @@ FlushCompiler
   binds RowTarget::unique, merges effects, checks conflicts/cycles, orders writes -> FlushPlan
 
 FlushExecutor / FlushAttempt
-  runs FlushPlan inside one root transaction, resolves ValueRefs, applies PHP generators, executes commands -> publishes to Session & FlushHistory after commit
+  resolves ValueRefs, applies PHP generators, and executes commands in one root transaction
+  publishes to the session and notifies the optional flush observer after commit
 
 CommandExecutorInterface
   executes neutral commands
@@ -156,7 +157,7 @@ The built-in `SqlCommandExecutor` runs parameterized insert, update, and delete 
 
 `SqlCommandExecutor` receives storage values and delegates flush transactions to `ConnectionInterface`.
 
-Database executors must implement `TransactionalCommandExecutorInterface`. `FlushExecutor` always opens and owns the outermost root transaction: it rejects plain non-transactional executors with `NonTransactionalFlushException` and rejects active outer transactions (`isInTransaction() === true`) with `HistoryException` when a `FlushHistory` is attached or `PersistenceException` otherwise (`false` proceeds normally, and adapters reporting `null` proceed only under the contract that `transaction()` commits directly at a root boundary rather than nesting a savepoint inside an active outer transaction).
+Database executors must implement `TransactionalCommandExecutorInterface`. `FlushExecutor` rejects plain non-transactional executors with `NonTransactionalFlushException` and active outer transactions (`isInTransaction() === true`) with `PersistenceException`. Adapters that return `null` must guarantee that `transaction()` commits at the root boundary.
 
 ## Affected-row validation
 
@@ -254,7 +255,7 @@ $generatedId = $record->getValue('id');
 - synchronizes representation scalar fields and applies pending staged intents into ORM runtime state
 - captures an immutable `ChangeSet` (`RecordSnapshot` + `RelationChange` objects)
 - compiles row effects from `RecordPersistencePlanner` and configured `RelationPersistencePlannerInterface` planners via `FlushCompiler` into a `FlushPlan`
-- runs `FlushAttempt` inside a flush-owned outermost transaction and publishes results to session state and `FlushHistory` only after commit
+- runs `FlushAttempt` inside a flush-owned outermost transaction, then publishes session state and notifies the configured observer after commit
 - returns `FlushResult` with sync plans and command results
 
 `Session` is the small runtime container around tracked representations, records, and relations. It provides public entry points for staging writes, explicitly editing relations via `Session::relation()`, syncing scalar fields via `sync()`, and flushing planned persistence work.
