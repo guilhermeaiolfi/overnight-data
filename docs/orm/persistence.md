@@ -8,13 +8,13 @@ It is not a full entity manager, unit of work, automatic relation cascade writer
 
 ```text
 RepresentationSyncer
-  object scalar fields -> RecordState scalar values
+  object scalar fields -> staged field updates and baseline acknowledgments
 
 RelationEditor (Session::relation())
   explicit attach / detach / replace / set / clear -> ToManyRelationState / ToOneRelationState
 
 ChangeSet (ChangeSet::capture())
-  session state -> immutable RecordSnapshot + ToOneRelationChange / ToManyRelationChange
+  session state + staged field updates -> immutable RecordSnapshot + ToOneRelationChange / ToManyRelationChange
 
 RecordPersistencePlanner & RelationPersistencePlannerInterface
   ChangeSet -> declarative RowEffect objects (insert / update / delete + RowTarget + conditions + ExpectedAffectedRows)
@@ -120,7 +120,7 @@ For a single-key `belongsTo`, the owner holds the foreign key in its inner field
 - Strips no-op updates whose planned values already match original snapshots.
 - Enforces `RowTarget::unique()` overlapping-field and `requireSameValue()` shared-column equality at compile time when concrete and defers unresolved `ValueRef` checks into `PlannedWrite::$deferredValueAgreements`.
 - Rejects unresolved generated-key `ValueRef` cycles (`StateException`) and explicit `before()`/`after()` cycles (`InvalidCommandException`) while allowing concrete app-assigned mutual `NEW` cycles, then topologically orders the remaining writes into deterministic waves.
-- Validates the resulting `FlushPlan` through `FlushPlanValidator` (which runs `ON\Data\ORM\Persistence\Validation\FlushPlanRuleInterface` implementations; built-in `FlushPlanValidator::defaultRules()` checks `DeletionConflictRule`, `ImmutablePrimaryKeyRule`, and `ResolvableKeyReferenceRule`, and custom rule stacks can be injected into `FlushCompiler`). A failed flush restores the pre-flush `SessionCheckpoint`, including staged relation edits.
+- Validates the resulting `FlushPlan` through the rules in `FlushPlanValidator`. The default rules are `DeletionConflictRule`, `ImmutablePrimaryKeyRule`, and `ResolvableKeyReferenceRule`. Pass a custom validator to `FlushCompiler` to use a different rule stack.
 
 ## Internal Value References
 
@@ -213,7 +213,7 @@ PostgreSQL, SQLite 3.35+, and MariaDB 10.5+ support `INSERT ... RETURNING`. SQL 
 
 MySQL and older SQLite or MariaDB use a single generated primary key from `lastInsertId($sequence)` and then `SELECT` any remaining values when a complete identity is available. An application-assigned key also works for the follow-up query. SQLite `RETURNING` exposes values from before AFTER triggers. SQL Server `OUTPUT` exposes pre-trigger values and fails on tables with enabled INSERT triggers. Set `insertReturning: false` in `ConnectionConfig` or `PdoConnection` to select the fallback on either engine. Supply a key for SQL Server inserts on this path because the driver's last identity can come from a table written by a trigger.
 
-Generated values use field names as keys. A requested column returned as SQL `NULL` appears with a PHP `null` value. `CommandExecutor` converts storage values before `FlushAttempt` stores them in working state and publishes them into `RecordState` on commit. When the flush transaction fails, `FlushExecutor` restores `SessionCheckpoint` so neither rolled-back generated values nor partial state edits leak into live records, and relation change markers stay pending for retry.
+Generated values use field names as keys. A requested column returned as SQL `NULL` appears with a PHP `null` value. `CommandExecutor` converts storage values before `FlushAttempt` stores them in working state. A successful commit publishes the staged scalar edits, generated values, and baseline updates. A failed transaction discards the attempt and leaves scalar and relation edits pending for retry.
 
 ## Small Example
 

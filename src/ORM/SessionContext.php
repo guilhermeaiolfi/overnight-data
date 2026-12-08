@@ -81,11 +81,6 @@ final class SessionContext
 		$this->relations->clear();
 	}
 
-	public function checkpoint(): SessionCheckpoint
-	{
-		return SessionCheckpoint::capture($this);
-	}
-
 	/**
 	 * @template T
 	 * @param Closure(): T $operation

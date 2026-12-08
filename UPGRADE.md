@@ -38,6 +38,7 @@
 - `RepresentationAdoptionEngine::attach()` accepts a schema or `null` as its second argument and reads lifecycle and identity from the staged intent. `FlatIntentOp` accepts a `RepresentationIntentLifecycle` value.
 - **SQL adapters.** Implement `DialectInterface::compileTemporal(TemporalPart $part, string $argumentSql): ?string` for temporal expressions. The SQLite executor now owns its affected-row fallback. `CommandExecutor` wraps a `TransactionalCommandExecutorInterface`.
 - **Flush observers.** Pass `observer: $history` to the session or flush executor, or call `FlushExecutor::withObserver($history)`. Use `getObserver()` to retrieve the configured observer. `FlushHistory` implements `FlushObserverInterface`, and the returned `FlushScopeInterface` receives command results and commit notifications.
+- **Flush staging.** `RepresentationSyncer` stages field and baseline updates for `FlushExecutor` to publish after the transaction commits. `SessionContext::checkpoint()`, `ScalarRepresentationSynchronizer`, `SyncConflict`, and `SyncConflictDetector` were removed.
 
 ## What documentation means
 

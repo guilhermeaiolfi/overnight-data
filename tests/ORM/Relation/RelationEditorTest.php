@@ -292,6 +292,35 @@ final class RelationEditorTest extends TestCase
 		self::assertFalse($fullPosts->hasChanges());
 	}
 
+	public function testFailedReplaceRestoresTheStagedTargetIntent(): void
+	{
+		[$users, $posts, $profiles] = $this->schemaSet();
+		$session = new Session(new RecordingCommandExecutor());
+		$owner = $session->identify($users, 1);
+		$ownerRecord = $session->getRecords()->get($users->getKey(1));
+		self::assertNotNull($ownerRecord);
+		$session->getRelations()->add(ToManyRelationState::full($ownerRecord, 'posts'));
+		$wrongTarget = $session->identify($profiles, 5);
+		$draft = $this->representation(['title' => 'Original title']);
+		$query = new SelectQuery($posts);
+		$session->create($draft, $query->select($query->title)->projection());
+		$editor = $session->relation($owner, 'posts');
+
+		try {
+			$editor->replace([$draft, $wrongTarget]);
+			self::fail('Expected the wrong target collection to be rejected.');
+		} catch (StateException $exception) {
+			self::assertStringContainsString("expects targets from collection 'posts'", $exception->getMessage());
+		}
+
+		self::assertSame([], $editor->diff()->getAdded());
+		self::assertFalse($session->getRepresentations()->has($draft));
+		self::assertTrue($session->getContext()->getIntents()->has($draft));
+		$draft->title = 'Corrected title';
+		$editor->replace([$draft]);
+		self::assertSame('Corrected title', $editor->diff()->getAdded()[0]->getValue('title'));
+	}
+
 	public function testRemovedTargetSemanticsAcrossAttachSetAndDetach(): void
 	{
 		[$users, $posts] = $this->schemaSet();
