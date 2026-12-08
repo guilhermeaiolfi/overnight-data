@@ -10,6 +10,7 @@ use ON\Data\Definition\Field\Generator\DatabaseGenerator;
 use ON\Data\Definition\Field\Generator\When;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\M2MRelation;
+use ON\Data\ORM\Exception\PersistenceException;
 use ON\Data\ORM\Exception\UnexpectedAffectedRowsException;
 use ON\Data\ORM\History\FlushChangeOperation;
 use ON\Data\ORM\History\FlushChangeSource;
@@ -43,7 +44,7 @@ final class SqliteFlushHistoryTest extends TestCase
 		$this->db = SqliteMemoryHarness::create();
 		$this->db->exec('PRAGMA foreign_keys = ON');
 		$this->history = new FlushHistory();
-		$this->session = new Session($this->db->commandExecutor, history: $this->history);
+		$this->session = new Session($this->db->commandExecutor, observer: $this->history);
 		$this->reverter = new FlushReverter($this->history, $this->db->commandExecutor);
 	}
 
@@ -222,14 +223,20 @@ final class SqliteFlushHistoryTest extends TestCase
 		$items = $this->items();
 		$this->insert($items, 'Outside');
 		$this->db->connection->transaction(function () use ($items): void {
-			foreach ([fn () => $this->insert($items, 'Inside'), $this->reverter->revertLast(...)] as $operation) {
-				try {
-					$operation();
-					self::fail('Expected an outermost transaction requirement.');
-				} catch (HistoryException $exception) {
-					self::assertSame(HistoryException::class, $exception::class);
-					self::assertStringContainsString('outermost transaction', $exception->getMessage());
-				}
+			try {
+				$this->insert($items, 'Inside');
+				self::fail('Expected an outermost transaction requirement.');
+			} catch (PersistenceException $exception) {
+				self::assertSame(PersistenceException::class, $exception::class);
+				self::assertStringContainsString('outermost transaction', $exception->getMessage());
+			}
+
+			try {
+				$this->reverter->revertLast();
+				self::fail('Expected an outermost transaction requirement.');
+			} catch (HistoryException $exception) {
+				self::assertSame(HistoryException::class, $exception::class);
+				self::assertStringContainsString('outermost transaction', $exception->getMessage());
 			}
 		});
 		self::assertCount(1, $this->history);
@@ -309,7 +316,7 @@ final class SqliteFlushHistoryTest extends TestCase
 	public function testRevertsToTheOldestReachableState(int $capacity, int $base, array $undone, ?array $retainedRow): void
 	{
 		$this->history = new FlushHistory($capacity);
-		$this->session = new Session($this->db->commandExecutor, history: $this->history);
+		$this->session = new Session($this->db->commandExecutor, observer: $this->history);
 		$this->reverter = new FlushReverter($this->history, $this->db->commandExecutor);
 		$items = $this->items();
 		$this->insert($items, 'First');

@@ -9,9 +9,9 @@ use ON\Data\Key;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Exception\SyncException;
-use ON\Data\ORM\History\FlushHistory;
 use ON\Data\ORM\Persistence\CommandExecutorInterface;
 use ON\Data\ORM\Persistence\FlushExecutor;
+use ON\Data\ORM\Persistence\FlushObserverInterface;
 use ON\Data\ORM\Persistence\FlushResult;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Record\RecordStateStore;
@@ -46,7 +46,7 @@ final class Session implements WritableResultHandler
 		?FlushExecutor $flusher = null,
 		?RepresentationSyncer $syncer = null,
 		?SessionContext $context = null,
-		?FlushHistory $history = null,
+		?FlushObserverInterface $observer = null,
 		private readonly ?ConversionGateway $gateway = null,
 	) {
 		$this->context = $context ?? new SessionContext();
@@ -57,8 +57,8 @@ final class Session implements WritableResultHandler
 		$this->adoptionEngine = new RepresentationAdoptionEngine($gateway);
 		$this->syncer = $syncer ?? new RepresentationSyncer(gateway: $gateway);
 		$this->flusher = $flusher === null
-			? new FlushExecutor($executor, $this->syncer, history: $history)
-			: ($history === null ? $flusher : $flusher->withHistory($history));
+			? new FlushExecutor($executor, $this->syncer, observer: $observer)
+			: ($observer === null ? $flusher : $flusher->withObserver($observer));
 	}
 
 	public function prepare(SelectQuery $query): WritablePreparation
@@ -283,9 +283,9 @@ final class Session implements WritableResultHandler
 		return $this->syncer->sync($this->context);
 	}
 
-	public function getHistory(): ?FlushHistory
+	public function getObserver(): ?FlushObserverInterface
 	{
-		return $this->flusher->getHistory();
+		return $this->flusher->getObserver();
 	}
 
 	public function flush(?string $label = null): FlushResult
