@@ -430,20 +430,21 @@ final class FlushAttempt
 				return null;
 			}
 
-			$command = new UpdateCommand($collection, $identity, $changes, $write->expectedAffectedRows);
-			foreach ($write->conditions as $entry) {
-				$command->addConditionWithFieldSource($entry['condition'], $entry['fieldSource']);
-			}
-
-			return $command;
+			return new UpdateCommand(
+				$collection,
+				$identity,
+				$changes,
+				$write->expectedAffectedRows,
+				$write->conditions,
+			);
 		}
 
-		$command = new DeleteCommand($collection, $identity, $write->expectedAffectedRows);
-		foreach ($write->conditions as $entry) {
-			$command->addConditionWithFieldSource($entry['condition'], $entry['fieldSource']);
-		}
-
-		return $command;
+		return new DeleteCommand(
+			$collection,
+			$identity,
+			$write->expectedAffectedRows,
+			$write->conditions,
+		);
 	}
 
 	/**

@@ -155,17 +155,23 @@ final class ConditionalRowCommandTest extends TestCase
 		$compiler = new SqlCommandCompiler(new SqliteDialect(), '');
 
 		$first = new UpdateCommand($posts, ['id' => 1], ['title' => 'New']);
-		$other = new UpdateCommand($posts, ['id' => 2], ['title' => 'Other']);
-		$first->where($other->field('user_id')->eq(10));
+		$secondSource = new CollectionFieldSource($posts);
+		$first->where($first->field('user_id')->eq(10), $secondSource->field('tag')->eq('keep'));
+		$fragment = $compiler->update($first);
+		self::assertStringContainsString('"app_posts"."user_id" = ? AND "app_posts"."tag" = ?', $fragment->sql());
+
+		$foreignCollection = new UpdateCommand($users, ['id' => 2], ['code' => 'Other']);
+		$badForeign = new UpdateCommand($posts, ['id' => 1], ['title' => 'New']);
+		$badForeign->where($foreignCollection->field('code')->eq('Other'));
 
 		try {
-			$compiler->update($first);
-			self::fail('Expected foreign command field ref to fail compilation.');
+			$compiler->update($badForeign);
+			self::fail('Expected cross-collection command field ref to fail compilation.');
 		} catch (InvalidCommandException $exception) {
 			self::assertStringContainsString('outside the active query scope', $exception->getMessage());
 		}
 
-		$unrelatedSelect = new SelectQuery($users);
+		$unrelatedSelect = new SelectQuery($posts);
 		$delete = new DeleteCommand($posts, ['id' => 1]);
 		$delete->where($unrelatedSelect->field('id')->eq(10));
 

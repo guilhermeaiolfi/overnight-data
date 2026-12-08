@@ -56,9 +56,9 @@ final class HasManyLoader extends AbstractLoader
 
 	private function usesLimitOffset(RelationLoadBranch $branch): bool
 	{
-		$selection = $branch->getSelection();
+		$relationRef = $branch->getRelationRef();
 
-		return $selection->getLimit() !== null || $selection->hasOffset();
+		return $relationRef->getLimit() !== null || $relationRef->hasOffset();
 	}
 
 	/**
@@ -66,8 +66,8 @@ final class HasManyLoader extends AbstractLoader
 	 */
 	private function rankedQuery(RelationLoadBranch $branch, SelectQuery $childQuery, array $orderBy): SelectQuery
 	{
-		$selection = $branch->getSelection();
-		$relationKeyFields = $branch->getRelationRef()->getDefinition()->getKeyPairing()->getRightFields();
+		$relationRef = $branch->getRelationRef();
+		$relationKeyFields = $relationRef->getDefinition()->getKeyPairing()->getRightFields();
 		$partitioned = PartitionedRelationQuery::wrap(
 			$childQuery,
 			$relationKeyFields,
@@ -75,7 +75,7 @@ final class HasManyLoader extends AbstractLoader
 			self::DERIVED_ALIAS,
 		);
 
-		return $partitioned->page($selection->getOffset(), $selection->getLimit());
+		return $partitioned->page($relationRef->getOffset(), $relationRef->getLimit());
 	}
 
 	/**
@@ -84,8 +84,7 @@ final class HasManyLoader extends AbstractLoader
 	private function deterministicOrder(RelationLoadBranch $branch): array
 	{
 		$relationRef = $branch->getRelationRef();
-		$selection = $branch->getSelection();
-		$orderBy = $selection->getSorts();
+		$orderBy = $relationRef->getSorts();
 		$query = $branch->getQuery();
 
 		if ($orderBy === []) {

@@ -52,47 +52,26 @@ final class CommandExecutor implements TransactionalCommandExecutorInterface
 				$this->convertValues($command->getCollection(), $command->getValues()),
 				$command->getExpectedAffectedRows(),
 			),
-			$command instanceof UpdateCommand => $this->copyConditionFieldSources(
-				$command,
-				new UpdateCommand(
-					$command->getCollection(),
-					$this->convertValues($command->getCollection(), $command->getIdentity()),
-					$this->convertValues($command->getCollection(), $command->getChanges()),
-					$command->getExpectedAffectedRows(),
-					$command->getConditionFieldSources() === [] ? $command->getConditions() : [],
-					$command->getFieldSource(),
-				),
+			$command instanceof UpdateCommand => new UpdateCommand(
+				$command->getCollection(),
+				$this->convertValues($command->getCollection(), $command->getIdentity()),
+				$this->convertValues($command->getCollection(), $command->getChanges()),
+				$command->getExpectedAffectedRows(),
+				$command->getConditions(),
+				$command->getFieldSource(),
 			),
-			$command instanceof DeleteCommand => $this->copyConditionFieldSources(
-				$command,
-				new DeleteCommand(
-					$command->getCollection(),
-					$this->convertValues($command->getCollection(), $command->getIdentity()),
-					$command->getExpectedAffectedRows(),
-					$command->getConditionFieldSources() === [] ? $command->getConditions() : [],
-					$command->getFieldSource(),
-				),
+			$command instanceof DeleteCommand => new DeleteCommand(
+				$command->getCollection(),
+				$this->convertValues($command->getCollection(), $command->getIdentity()),
+				$command->getExpectedAffectedRows(),
+				$command->getConditions(),
+				$command->getFieldSource(),
 			),
 			default => throw new InvalidCommandException(sprintf(
 				"Unsupported persistence command '%s'.",
 				$command::class,
 			)),
 		};
-	}
-
-	private function copyConditionFieldSources(
-		ConditionalRowCommand $source,
-		ConditionalRowCommand $target,
-	): ConditionalRowCommand {
-		if ($source->getConditionFieldSources() === []) {
-			return $target;
-		}
-
-		foreach ($source->getConditions() as $index => $condition) {
-			$target->addConditionWithFieldSource($condition, $source->getFieldSourceForCondition($index));
-		}
-
-		return $target;
 	}
 
 	private function fromStorageResult(CollectionInterface $collection, CommandResult $result): CommandResult

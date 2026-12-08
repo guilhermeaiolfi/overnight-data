@@ -81,7 +81,7 @@ $query->to(UserRow::class)->writable($session)->fetchAll()
 
 Read-only object export also supports lazy iteration: `to(...)->iterate()` yields objects one row at a time. `writable(...)->iterate()` is intentionally unsupported; use `fetchAll()` or `fetchOne()`.
 
-Selections tagged `SelectionTag::INTERNAL` are used for hidden identity values required by writable flat projections. They are stripped from public array and object results.
+Writable flat projections keep source identities in a separate overlay for session tracking. Public array and object results contain the selected fields.
 
 See [`docs/query/bound-execution.md`](docs/query/bound-execution.md) and [`docs/query/query-model.md`](docs/query/query-model.md) for execution and export details.
 

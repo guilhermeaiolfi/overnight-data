@@ -10,26 +10,21 @@ use ON\Data\Query\Relation\Loader\LoaderInterface;
 final class RelationLoadBranch extends LoadBranch
 {
 	public function __construct(
-		private readonly RelationSelection $selection,
+		private readonly RelationRef $relationRef,
 		private readonly LoadBranch $parent,
 		private readonly LoaderInterface $loader,
 	) {
 		$this->parent->addChild($this);
 	}
 
-	public function getSelection(): RelationSelection
-	{
-		return $this->selection;
-	}
-
 	public function getRelationRef(): RelationRef
 	{
-		return $this->selection->getRelationRef();
+		return $this->relationRef;
 	}
 
 	public function getProjectionLevel(): RelationRef
 	{
-		return $this->getRelationRef();
+		return $this->relationRef;
 	}
 
 	public function getParent(): LoadBranch
@@ -44,7 +39,7 @@ final class RelationLoadBranch extends LoadBranch
 
 	public function getCollection(): CollectionInterface
 	{
-		return $this->getRelationRef()->getCollection();
+		return $this->relationRef->getCollection();
 	}
 
 	public function isJoinedAttachment(): bool
@@ -56,6 +51,6 @@ final class RelationLoadBranch extends LoadBranch
 
 	public function returnsMany(): bool
 	{
-		return $this->getRelationRef()->getDefinition()->getCardinality()->isMany();
+		return $this->relationRef->getDefinition()->getCardinality()->isMany();
 	}
 }

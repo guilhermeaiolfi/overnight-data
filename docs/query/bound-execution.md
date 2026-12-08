@@ -112,7 +112,7 @@ $row = $runtime->query($postUser)->fetchOne(['post_id' => 1, 'user_id' => 2]);
 $row = $runtime->query($users)->fetchOne($users->getKey(2));
 ```
 
-When assemble runs (aliases, flats, or relation loads), implicit source primary keys land on a same-level identity overlay passed to writable `track()`, not on the public row. Explicit public paths such as `$users->company->id` stay public (`company.id` as a selected field). Root INTERNAL/SQL_ONLY keys are masked from public array and object results on the fast path and `iterate()`. `writable()` does not add identity columns. A writable fetch whose overlay lacks the root primary key is not tracked.
+When writable assembly runs for selected relations or writable flat related projections, implicit source primary keys go to the identity overlay passed to `track()`. Explicitly selected paths such as `$users->company->id` remain public as `company.id`. Writable queries that skip assembly must select the root primary key. Tracking throws if the executed result lacks the root identity.
 
 Writable export requirements:
 
@@ -140,9 +140,9 @@ Bound queries expose:
 
 ### Reusing a query
 
-Fetch preparation uses the existing `SelectQuery::copy()` for writable queries, relation references, joins, aliases requiring assembly, and identity fetches. Loader-generated joins and selections belong to that execution copy. Changing a relation from `join()` to `separate()` after a fetch therefore starts from the authored query rather than a previously prepared SQL shape. Failed preparation or execution also leaves the authored shape intact.
+Fetch preparation uses the existing `SelectQuery::copy()` for writable queries, relation references, joins, and identity fetches. Loader-generated joins and selections belong to that execution copy. Changing a relation from `join()` to `separate()` after a fetch therefore starts from the authored query rather than a previously prepared SQL shape. Failed preparation or execution also leaves the authored shape intact.
 
-Plain root reads without those features still pass the original query instance to the executor. Custom executors should inspect the query they receive: a prepared fetch receives its execution copy. Writable handlers receive that same per-fetch query for both `prepare()` and `track()`, along with the unchanged preparation-token API. They still track the exact object instances returned to the caller.
+Plain root reads without those features still pass the original query instance to the executor. Custom executors should inspect the query they receive: a prepared fetch receives its execution copy. Writable handlers receive that same per-fetch query for both `prepare()` and `track()`, along with the prepared `RepresentationSchema`. They still track the exact object instances returned to the caller.
 
 `getFetchSchema()` remains available on the reusable query. It exposes the schema from the last successfully prepared `fetchAll()` or `fetchOne()`, even when execution returns no rows or fails. Plain reads that skip schema compilation leave it null. It is diagnostic metadata, not a retained load runtime. Iteration keeps the existing raw-row semantics and does not compile a fetch schema.
 

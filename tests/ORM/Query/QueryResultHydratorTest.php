@@ -10,7 +10,6 @@ use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Record\RecordStateStore;
 use ON\Data\ORM\Relation\ToManyRelationState;
-use ON\Data\ORM\Representation\Schema\Query\QueryRepresentationPlan;
 use ON\Data\ORM\Representation\State\Query\QueryResultHydrator;
 use ON\Data\ORM\Representation\State\RepresentationState;
 use ON\Data\ORM\Session;
@@ -463,7 +462,6 @@ final class QueryResultHydratorTest extends TestCase
 		$managerSchema->addField(new RepresentationFieldSchema('id', $users, 'id'));
 		$schema->addRelation(new RepresentationRelationSchema('manager', $users, 'manager', $managerSchema));
 		$query = new SelectQuery($users);
-		$plan = new QueryRepresentationPlan($schema);
 		$rows = [
 			['id' => 1, 'name' => 'Ada', 'managerId' => 1, 'managerName' => 'Ada', 'manager' => null],
 			['id' => 2, 'name' => 'Grace', 'managerId' => 2, 'managerName' => 'Bob', 'manager' => null],
@@ -473,7 +471,7 @@ final class QueryResultHydratorTest extends TestCase
 		$session = new Session(new RecordingCommandExecutor());
 
 		try {
-			$session->track($query, $plan, $rows, [$first, $second]);
+			$session->track($query, $schema, $rows, [$first, $second]);
 			self::fail('Expected conflicting aliases in the second row to be rejected.');
 		} catch (StateException $exception) {
 			self::assertStringContainsString("disagree on field 'name'", $exception->getMessage());
@@ -485,7 +483,7 @@ final class QueryResultHydratorTest extends TestCase
 		self::assertSame([], $session->getRelations()->getAll());
 
 		$rows[1]['managerName'] = $second->managerName = 'Grace';
-		$session->track($query, $plan, $rows, [$first, $second]);
+		$session->track($query, $schema, $rows, [$first, $second]);
 
 		self::assertTrue($session->getRepresentations()->has($first));
 		self::assertTrue($session->getRepresentations()->has($second));
@@ -525,7 +523,6 @@ final class QueryResultHydratorTest extends TestCase
 		$managerSchema->addField(new RepresentationFieldSchema('id', $users, 'id'));
 		$schema->addRelation(new RepresentationRelationSchema('manager', $users, 'manager', $managerSchema));
 		$query = new SelectQuery($users);
-		$plan = new QueryRepresentationPlan($schema);
 		$rows = [
 			['id' => 1, 'name' => 'Ada', 'managerId' => 1, 'managerName' => 'Ada', 'manager' => null],
 			['id' => 2, 'name' => 'Grace', 'managerId' => 2, 'managerName' => 'Grace', 'manager' => null],
@@ -540,7 +537,7 @@ final class QueryResultHydratorTest extends TestCase
 		$session->getRelations()->add($wrongRelation);
 
 		try {
-			$session->track($query, $plan, $rows, [$first, $second]);
+			$session->track($query, $schema, $rows, [$first, $second]);
 			self::fail('Expected incompatible relation cardinality during batch tracking to throw.');
 		} catch (StateException $exception) {
 			self::assertStringContainsString('incompatible cardinality', $exception->getMessage());

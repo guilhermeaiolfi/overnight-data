@@ -136,7 +136,7 @@ Persistence commands are database-neutral, immutable, and strictly concrete (`Ro
 - `UpdateCommand`
 - `DeleteCommand`
 
-Each command carries the owning `CollectionInterface`, canonical field-keyed values, and optional `ConditionalRowCommand` per-condition `CollectionFieldSource` metadata. Commands do not carry physical table names, column names, SQL strings, database connections, repositories, or registry lookups.
+Each command carries the owning `CollectionInterface` and canonical values keyed by field name. `UpdateCommand` and `DeleteCommand` also accept query conditions for guarding the write.
 
 Composite identity remains first-class. Update and delete identities are keyed by primary-key field name in definition order (or unique identity fields for unbound `RowTarget::unique()` writes). Clean records do not block a flush, and removed keyless records are discarded without a command. Removed keyed records only require concrete delete identity values.
 

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ON\Data\Query\Result;
 
 use ON\Data\Query\SelectQuery;
+use ON\Data\Schema\RepresentationSchema;
 
 /**
  * Bridge for writable object export: prepare the query, then track
@@ -20,11 +21,11 @@ interface WritableResultHandler
 	 * The query is the per-fetch execution copy, also supplied to track().
 	 *
 	 * Compiles fetch schema (and identity maps from that schema). Does not
-	 * add INTERNAL identity selections. The returned token is owned by the
+	 * add INTERNAL identity selections. The returned schema is owned by the
 	 * caller for this fetch and passed to {@see track()} (or discarded if the
 	 * fetch yields nothing to track).
 	 */
-	public function prepare(SelectQuery $query): WritablePreparation;
+	public function prepare(SelectQuery $query): RepresentationSchema;
 
 	/**
 	 * Track materialized writable objects after fetch.
@@ -34,7 +35,7 @@ interface WritableResultHandler
 	 */
 	public function track(
 		SelectQuery $query,
-		WritablePreparation $preparation,
+		RepresentationSchema $schema,
 		array $rawRows,
 		array $objects,
 	): void;

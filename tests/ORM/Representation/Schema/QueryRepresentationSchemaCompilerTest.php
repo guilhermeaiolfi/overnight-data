@@ -515,6 +515,33 @@ final class QueryRepresentationSchemaCompilerTest extends TestCase
 		self::assertTrue($commentsSchema->getField('id')->isReadOnly());
 	}
 
+	public function testNestedStarWithFlatAliasPreservesBothStarFieldsAndFlatAlias(): void
+	{
+		$registry = $this->makeRegistryWithCompany();
+		$posts = $registry->collection('posts')
+			->primaryKey('id')
+			->field('id', 'int')->end()
+			->field('title', 'string')->end()
+			->field('user_id', 'int')->end();
+		$users = $registry->getCollection('users');
+		$users->hasMany('posts', 'posts')->innerKey('id')->outerKey('user_id');
+		$posts->belongsTo('company', 'companies')->innerKey('id')->outerKey('id');
+
+		$query = query($users);
+		$query->select($query->id);
+		$query->posts->select($query->posts->all(), $query->posts->company->name->as('x'));
+
+		$schema = $this->compiler->compile($query);
+		$postsSchema = $schema->getRelation('posts')->getRelatedSchema();
+
+		self::assertTrue($postsSchema->hasField('id'));
+		self::assertTrue($postsSchema->hasField('title'));
+		self::assertTrue($postsSchema->hasField('user_id'));
+		self::assertTrue($postsSchema->hasField('x'));
+		self::assertSame(['company'], $postsSchema->getField('x')->getSourcePath());
+		self::assertSame('company.id', $this->implicitSourceFieldPath($postsSchema, ['company'], 'id'));
+	}
+
 	public function testIgnoresUnsupportedExpressions(): void
 	{
 		$registry = $this->makeRegistry();

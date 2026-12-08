@@ -94,7 +94,7 @@ final class QueryArchitectureTest extends TestCase
 		self::assertFileDoesNotExist(dirname(__DIR__, 2) . '/src/Definition/Relation/BuiltInRelationTypes.php');
 	}
 
-	public function testLoaderInterfaceExposesOnlyJoinLoadAndDefaultStrategy(): void
+	public function testLoaderInterfaceExposesOnlyJoinCorrelateLoadAndDefaultStrategy(): void
 	{
 		$methods = array_map(
 			static fn (ReflectionMethod $method): string => $method->getName(),
@@ -102,7 +102,7 @@ final class QueryArchitectureTest extends TestCase
 		);
 		sort($methods);
 
-		self::assertSame(['getDefaultLoadStrategy', 'join', 'load'], $methods);
+		self::assertSame(['correlate', 'getDefaultLoadStrategy', 'join', 'load'], $methods);
 		self::assertFalse(method_exists(AbstractLoader::class, 'register'));
 		self::assertFalse(method_exists(AbstractLoader::class, 'initNode'));
 	}
@@ -138,14 +138,17 @@ final class QueryArchitectureTest extends TestCase
 		self::assertFalse($reflection->isPublic());
 	}
 
-	public function testRelationLoadBranchRequiresNonNullableParentSelectionAndLoader(): void
+	public function testRelationLoadBranchRequiresNonNullableParentRelationRefAndLoader(): void
 	{
 		self::assertSame(LoadBranch::class, $this->methodReturnType(RelationLoadBranch::class, 'getParent'));
-		self::assertSame('ON\Data\Query\Relation\RelationSelection', $this->methodReturnType(RelationLoadBranch::class, 'getSelection'));
+		self::assertFalse(class_exists('ON\Data\Query\Relation\RelationSelection'));
+		self::assertFalse(class_exists('ON\Data\Query\Relation\RelationSelectionTree'));
+		self::assertFalse(class_exists('ON\Data\Query\Relation\RelationQueryPlanner'));
+		self::assertFalse(class_exists('ON\Data\Query\Selection\SelectionTag'));
 		self::assertSame(LoaderInterface::class, $this->methodReturnType(RelationLoadBranch::class, 'getLoader'));
 		self::assertSame('ON\Data\Query\Relation\RelationRef', $this->methodReturnType(RelationLoadBranch::class, 'getRelationRef'));
-		self::assertSame('ON\Data\Query\Relation\RelationRef', $this->methodReturnType('ON\Data\Query\Relation\RelationSelection', 'getRelationRef'));
 		self::assertSame('bool', $this->methodReturnType(RelationLoadBranch::class, 'returnsMany'));
+		self::assertFalse(method_exists(RelationLoadBranch::class, 'getSelection'));
 		self::assertFalse(method_exists(RelationLoadBranch::class, 'setContinuation'));
 		self::assertFalse(method_exists(RelationLoadBranch::class, 'clearContinuation'));
 		self::assertFalse(method_exists(RelationLoadBranch::class, 'getSelections'));
@@ -155,7 +158,6 @@ final class QueryArchitectureTest extends TestCase
 		self::assertFalse(method_exists(RelationLoadBranch::class, 'nodeIsCollectionLike'));
 		self::assertFalse(method_exists(RelationLoadBranch::class, 'getParserFields'));
 		self::assertFalse(method_exists(RelationLoadBranch::class, 'getPublicFields'));
-		self::assertFalse(method_exists('ON\Data\Query\Relation\RelationSelection', 'getRelation'));
 	}
 
 	public function testRootAndRelationBranchesKeepSeparateResponsibilities(): void
@@ -382,8 +384,10 @@ final class QueryArchitectureTest extends TestCase
 	public function testRelationLoadingUsesFetchMappingAndRepresentationSchema(): void
 	{
 		$selectQuery = (string) file_get_contents(dirname(__DIR__, 2) . '/src/Query/SelectQuery.php');
-		self::assertStringContainsString('getSelectionKey()', $selectQuery);
 		self::assertStringNotContainsString('getExpression()->getField()->getName()', $selectQuery);
+
+		$schemaCompiler = (string) file_get_contents(dirname(__DIR__, 2) . '/src/Query/Schema/QueryRepresentationSchemaCompiler.php');
+		self::assertStringContainsString('getSelectionKey()', $schemaCompiler);
 
 		$abstractLoader = (string) file_get_contents(dirname(__DIR__, 2) . '/src/Query/Relation/Loader/AbstractLoader.php');
 		self::assertStringNotContainsString('columnSelectionKeys', $abstractLoader);
@@ -414,7 +418,7 @@ final class QueryArchitectureTest extends TestCase
 		self::assertStringNotContainsString('getByTag', $fetchMapping);
 		self::assertStringNotContainsString('SelectionTag::', $fetchMapping);
 
-		self::assertStringContainsString('$this->projection()', $selectQuery);
+		self::assertStringContainsString('$handler->prepare($this)', $selectQuery);
 		self::assertStringContainsString('getIdentityRows()', $selectQuery);
 		self::assertStringNotContainsString('compileFetchSchema', $selectQuery);
 		self::assertStringNotContainsString('stripTaggedPrivateKeys', $selectQuery);
@@ -584,7 +588,6 @@ final class QueryArchitectureTest extends TestCase
 			[
 				'/src/Query/Relation/Loader/',
 				'/src/Query/Relation/RelationLoadBranch.php',
-				'/src/Query/Relation/RelationQueryPlanner.php',
 			],
 			[
 				'HasOneRelation',

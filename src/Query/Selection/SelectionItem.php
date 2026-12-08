@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace ON\Data\Query\Selection;
 
-use InvalidArgumentException;
 use LogicException;
 use ON\Data\Query\Expression\AliasedExpression;
 use ON\Data\Query\Expression\FieldRef;
@@ -12,30 +11,19 @@ use ON\Data\Query\Expression\StarExpression;
 use ON\Data\Query\Expression\ValueExpressionInterface;
 use ON\Data\Query\SourceMap;
 
-final class SelectionItem
+final readonly class SelectionItem
 {
-	/**
-	 * @param list<string> $tags
-	 */
-	private readonly array $tags;
+	private ?string $selectionKey;
 
-	private readonly ?string $selectionKey;
-
-	/**
-	 * @param list<string> $tags
-	 */
 	public function __construct(
-		private readonly ValueExpressionInterface|AliasedExpression|StarExpression $expression,
-		array $tags = [],
+		private ValueExpressionInterface|AliasedExpression|StarExpression $expression,
+		private bool $default = false,
 	) {
 		try {
 			$this->selectionKey = $expression->getSelectionKey();
 		} catch (LogicException) {
 			$this->selectionKey = null;
 		}
-		$this->tags = array_values(array_unique(
-			array_map($this->normalizeTag(...), $tags),
-		));
 	}
 
 	public function getExpression(): ValueExpressionInterface|AliasedExpression|StarExpression
@@ -87,59 +75,8 @@ final class SelectionItem
 		return $expression->as($this->selectionKey);
 	}
 
-	public function isExplicit(): bool
+	public function isDefault(): bool
 	{
-		return $this->hasTag(SelectionTag::EXPLICIT);
-	}
-
-	/**
-	 * @return list<string>
-	 */
-	public function getTags(): array
-	{
-		return $this->tags;
-	}
-
-	public function hasTag(string $tag): bool
-	{
-		$tag = $this->normalizeTag($tag);
-
-		return in_array($tag, $this->tags, true);
-	}
-
-	public function withTag(string $tag): self
-	{
-		$tag = $this->normalizeTag($tag);
-
-		if (in_array($tag, $this->tags, true)) {
-			return $this;
-		}
-
-		return new self($this->expression, [...$this->tags, $tag]);
-	}
-
-	/**
-	 * @param list<string> $tags
-	 */
-	public function withTags(array $tags): self
-	{
-		$updated = $this;
-
-		foreach ($tags as $tag) {
-			$updated = $updated->withTag($tag);
-		}
-
-		return $updated;
-	}
-
-	private function normalizeTag(string $tag): string
-	{
-		$tag = trim($tag);
-
-		if ($tag === '') {
-			throw new InvalidArgumentException('Selection tags must be non-empty strings.');
-		}
-
-		return $tag;
+		return $this->default;
 	}
 }

@@ -11,7 +11,6 @@ use ON\Data\Query\Expression\AggregateExpression;
 use ON\Data\Query\Expression\AggregateFunction;
 use ON\Data\Query\Expression\AliasedExpression;
 use function ON\Data\Query\query;
-use ON\Data\Query\Result\WritablePreparation;
 use ON\Data\Query\Result\WritableResultHandler;
 use ON\Data\Query\SelectQuery;
 use function ON\Data\Query\x;
@@ -35,7 +34,7 @@ final class SelectQueryCountTest extends TestCase
 		self::assertSame('__count', $selection->getAlias());
 		self::assertInstanceOf(AggregateExpression::class, $selection->getExpression());
 		self::assertSame(AggregateFunction::COUNT_DISTINCT, $selection->getExpression()->getFunction());
-		self::assertTrue($executor->lastQuery->getRelationSelections()->isEmpty());
+		self::assertFalse($executor->lastQuery->hasSelectedRelations());
 	}
 
 	public function testCountDoesNotMutateReceiver(): void
@@ -70,7 +69,7 @@ final class SelectQueryCountTest extends TestCase
 		self::assertTrue($users->posts->isSelected());
 		self::assertNull($executor->lastQuery?->getResultClass());
 		self::assertNull($executor->lastQuery?->getWritableResultHandler());
-		self::assertTrue($executor->lastQuery?->getRelationSelections()->isEmpty());
+		self::assertFalse($executor->lastQuery?->hasSelectedRelations());
 		self::assertSame(0, $handler->prepareCalls);
 		self::assertSame(0, $handler->trackCalls);
 	}
@@ -189,21 +188,16 @@ final class CountingWritableHandler implements WritableResultHandler
 
 	public int $trackCalls = 0;
 
-	public function prepare(SelectQuery $query): WritablePreparation
+	public function prepare(SelectQuery $query): RepresentationSchema
 	{
 		++$this->prepareCalls;
 
-		return new class () implements WritablePreparation {
-			public function getFetchSchema(): ?RepresentationSchema
-			{
-				return null;
-			}
-		};
+		return $query->projection();
 	}
 
 	public function track(
 		SelectQuery $query,
-		WritablePreparation $preparation,
+		RepresentationSchema $schema,
 		array $rawRows,
 		array $objects,
 	): void {

@@ -34,7 +34,7 @@ final class SqlCommandExecutor implements TransactionalCommandExecutorInterface
 		$this->compiler = new SqlCommandCompiler(
 			$this->dialect,
 			$connection->tablePrefix(),
-			$queryCompiler ?? SqlQueryCompiler::forConnection($connection, $this->dialect),
+			($queryCompiler ?? SqlQueryCompiler::forConnection($connection, $this->dialect))->getExpressionCompiler(),
 		);
 	}
 
