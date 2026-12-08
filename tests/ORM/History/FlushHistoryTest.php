@@ -7,8 +7,8 @@ namespace Tests\ON\Data\ORM\History;
 use DateTime;
 use Fiber;
 use InvalidArgumentException;
-use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Registry;
+use ON\Data\ORM\Exception\InvalidCommandException;
 use ON\Data\ORM\Exception\NonTransactionalFlushException;
 use ON\Data\ORM\History\FlushCapture;
 use ON\Data\ORM\History\FlushChangeOperation;
@@ -17,11 +17,11 @@ use ON\Data\ORM\History\FlushHistory;
 use ON\Data\ORM\History\FlushReverter;
 use ON\Data\ORM\History\HistoryException;
 use ON\Data\ORM\History\HistoryRollbackException;
-use ON\Data\ORM\History\InspectableCommandInterface;
 use ON\Data\ORM\Persistence\CommandExecutorInterface;
 use ON\Data\ORM\Persistence\CommandInterface;
 use ON\Data\ORM\Persistence\CommandResult;
 use ON\Data\ORM\Persistence\FlushExecutor;
+use ON\Data\ORM\Persistence\InsertCommand;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Session;
 use PHPUnit\Framework\TestCase;
@@ -36,7 +36,7 @@ final class FlushHistoryTest extends TestCase
 	public function testRetainsOnlyLatestCommitsWithoutReusingSequences(): void
 	{
 		$history = new FlushHistory(2);
-		$session = new Session(new RecordingCommandExecutor(), history: $history);
+		$session = new Session(new RecordingCommandExecutor(), observer: $history);
 		$collection = (new Registry())->collection('items')->primaryKey('id')->field('id', 'int')->end();
 
 		for ($id = 1; $id <= 3; ++$id) {
@@ -74,8 +74,8 @@ final class FlushHistoryTest extends TestCase
 			Fiber::suspend();
 
 			return new CommandResult(1);
-		}), history: $history);
-		$second = new Session(new RecordingCommandExecutor(), history: $history);
+		}), observer: $history);
+		$second = new Session(new RecordingCommandExecutor(), observer: $history);
 		$collection = (new Registry())->collection('items')->primaryKey('id')->field('id', 'int')->end();
 		$first->getRecords()->add(RecordState::new($collection, ['id' => 1]));
 		$second->getRecords()->add(RecordState::new($collection, ['id' => 2]));
@@ -99,7 +99,7 @@ final class FlushHistoryTest extends TestCase
 	public function testCommitListenersCanUnsubscribeDuringNotification(): void
 	{
 		$history = new FlushHistory();
-		$session = new Session(new RecordingCommandExecutor(), history: $history);
+		$session = new Session(new RecordingCommandExecutor(), observer: $history);
 		$collection = (new Registry())->collection('items')->primaryKey('id')->field('id', 'int')->end();
 		$calls = [];
 		$first = $second = null;
@@ -130,7 +130,7 @@ final class FlushHistoryTest extends TestCase
 	{
 		$history = new FlushHistory();
 		$executor = new RecordingCommandExecutor();
-		$session = new Session($executor, history: $history);
+		$session = new Session($executor, observer: $history);
 		$reverter = new FlushReverter($history, $executor);
 		$collection = (new Registry())->collection('items')->primaryKey('id')->field('id', 'int')->end();
 		$pending = new stdClass();
@@ -158,14 +158,14 @@ final class FlushHistoryTest extends TestCase
 		$executor = new RecordingCommandExecutor();
 		$first = new FlushHistory();
 		$second = new FlushHistory();
-		$flusher = new FlushExecutor($executor, history: $first);
-		$session = new Session($executor, $flusher, history: $second);
+		$flusher = new FlushExecutor($executor, observer: $first);
+		$session = new Session($executor, $flusher, observer: $second);
 		$collection = (new Registry())->collection('items')->primaryKey('id')->field('id', 'int')->end();
 		$session->getRecords()->add(RecordState::new($collection, ['id' => 1]));
 		$session->flush('Override');
-		self::assertSame($first, $flusher->getHistory());
+		self::assertSame($first, $flusher->getObserver());
 		self::assertTrue($first->isEmpty());
-		self::assertSame($second, $session->getHistory());
+		self::assertSame($second, $session->getObserver());
 		self::assertSame('Override', $second->latest()?->label);
 	}
 
@@ -201,7 +201,7 @@ final class FlushHistoryTest extends TestCase
 	{
 		$history = new FlushHistory();
 		$executor = new RecordingCommandExecutor();
-		$session = new Session($executor, history: $history);
+		$session = new Session($executor, observer: $history);
 		$collection = (new Registry())->collection('items')->primaryKey('id')->field('id', 'int')->end();
 		$session->getRecords()->add(RecordState::new($collection));
 		$session->flush();
@@ -211,55 +211,44 @@ final class FlushHistoryTest extends TestCase
 		(new FlushReverter($history, $executor))->revertLast();
 	}
 
-	public function testCustomCommandsCanExposeDetachedDataWithoutProvidingAnInverse(): void
+	public function testSnapshotDetachesOpaqueObjectsDatesAndBinaryKeysAndRejectsUnsupportedCommands(): void
 	{
-		$collection = (new Registry())->collection('items');
+		$collection = (new Registry())->collection('items')
+			->primaryKey('id')
+			->field('id', 'int')->end()
+			->field('metadata', 'string')->end()
+			->field('time', 'datetime')->end()
+			->field('binary', 'string')->end()
+			->field('binaryMap', 'string')->end();
 		$opaque = new stdClass();
 		$opaqueReference = WeakReference::create($opaque);
 		$date = new DateTime('2026-02-01T12:30:00+00:00');
-		$command = new class ($collection, $opaque, $date) implements InspectableCommandInterface {
-			public function __construct(private CollectionInterface $collection, private object $opaque, private DateTime $date)
-			{
-			}
-
-			public function getCollection(): CollectionInterface
-			{
-				return $this->collection;
-			}
-
-			public function getHistoryData(): array
-			{
-				return ['identity' => ['id' => 1], 'values' => [
-					'metadata' => ['opaque' => $this->opaque],
-					'time' => $this->date,
-					'binary' => "\xff",
-					'binaryMap' => ["\xff" => 'value'],
-				]];
-			}
-		};
+		$command = new InsertCommand($collection, [
+			'metadata' => ['opaque' => $opaque],
+			'time' => $date,
+			'binary' => "\xff",
+			'binaryMap' => ["\xff" => 'value'],
+		]);
 		$capture = new FlushCapture();
-		$capture->record($command, new CommandResult(1, ['id' => 1]));
-		$capture->record(new TestCommand($collection), new CommandResult(1));
+		$capture->recordCommand($command, new CommandResult(1, ['id' => 1]));
 		unset($opaque, $command);
 		$date->modify('+1 day');
 		self::assertNull($opaqueReference->get());
 
-		[$inspected, $opaqueCommand] = $capture->getChanges();
-		self::assertFalse($inspected->isReversible());
-		self::assertSame(FlushChangeOperation::Custom, $inspected->operation);
-		self::assertSame('custom', $inspected->toArray()['operation']);
-		self::assertSame(['id' => 1], $inspected->identity);
-		self::assertSame(['after' => ['metadata']], $inspected->unavailableFields);
+		[$change] = $capture->getChanges();
+		self::assertFalse($change->isReversible());
+		self::assertSame(FlushChangeOperation::Insert, $change->operation);
+		self::assertSame('insert', $change->toArray()['operation']);
+		self::assertSame(['id' => 1], $change->identity);
+		self::assertSame(['after' => ['metadata']], $change->unavailableFields);
 		self::assertSame([
 			'time' => '2026-02-01T12:30:00.000000+00:00',
 			'binary' => ['base64' => '/w=='],
 			'binaryMap' => ['entries' => [[['base64' => '/w=='], 'value']]],
 			'id' => 1,
-		], $inspected->toArray()['after']);
-		self::assertFalse($opaqueCommand->isReversible());
-		self::assertSame(TestCommand::class, $opaqueCommand->commandType);
-		$this->expectException(HistoryRollbackException::class);
-		$this->expectExceptionMessage('does not expose a supported inverse');
-		$inspected->inverse();
+		], $change->toArray()['after']);
+
+		$this->expectException(InvalidCommandException::class);
+		$capture->recordCommand(new TestCommand($collection), new CommandResult(1));
 	}
 }

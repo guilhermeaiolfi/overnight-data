@@ -18,9 +18,12 @@ use ON\Data\ORM\Persistence\CommandInterface;
 use ON\Data\ORM\Persistence\CommandResult;
 use ON\Data\ORM\Persistence\DeleteCommand;
 use ON\Data\ORM\Persistence\FlushExecutor;
+use ON\Data\ORM\Persistence\FlushObserverInterface;
+use ON\Data\ORM\Persistence\FlushScopeInterface;
 use ON\Data\ORM\Persistence\InsertCommand;
 use ON\Data\ORM\Persistence\TransactionalCommandExecutorInterface;
 use ON\Data\ORM\Persistence\UpdateCommand;
+use ON\Data\ORM\Record\RecordSnapshot;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Record\RecordStateStore;
 use ON\Data\ORM\Record\ValueRef;
@@ -1456,5 +1459,99 @@ final class FlushExecutorTest extends TestCase
 		}
 
 		return false;
+	}
+
+	public function testFlushObserverReceivesScopeLifecycleAcrossCommitAndRollback(): void
+	{
+		$users = (new Registry())
+			->collection('users')
+			->primaryKey('id')
+			->field('id', 'int')->end()
+			->field('name', 'string')->end();
+
+		$events = [];
+		$observer = new class ($events) implements FlushObserverInterface {
+			/** @param list<string> $events */
+			public function __construct(
+				private array &$events,
+				public bool $failBegin = false,
+			) {
+			}
+
+			public function beginFlush(?string $label = null): FlushScopeInterface
+			{
+				if ($this->failBegin) {
+					throw new LogicException('Observer refused flush.');
+				}
+
+				$this->events[] = 'begin:' . ($label ?? '');
+
+				return new class ($this->events) implements FlushScopeInterface {
+					/** @param list<string> $events */
+					public function __construct(private array &$events)
+					{
+					}
+
+					public function recordCommand(CommandInterface $command, CommandResult $result, ?RecordSnapshot $record = null): void
+					{
+						$this->events[] = 'record:' . $command::class;
+					}
+
+					public function afterCommit(): void
+					{
+						$this->events[] = 'afterCommit';
+					}
+
+					public function end(): void
+					{
+						$this->events[] = 'end';
+					}
+				};
+			}
+		};
+
+		$records = new RecordStateStore();
+		$record = RecordState::new($users, ['id' => 1, 'name' => 'Ada']);
+		$records->add($record);
+		$context = $this->context(new RepresentationStateStore(), $records);
+		$executor = new RecordingCommandExecutor();
+
+		(new FlushExecutor($executor, observer: $observer))->flush($context, 'seed');
+		self::assertSame([
+			'begin:seed',
+			'record:' . InsertCommand::class,
+			'afterCommit',
+			'end',
+		], $events);
+		self::assertTrue($record->isClean());
+
+		// Failed transaction calls end() without afterCommit().
+		$events = [];
+		$failingExecutor = new CallbackCommandExecutor(static function (): CommandResult {
+			throw new InvalidCommandException('DB error');
+		});
+		$records->add(RecordState::new($users, ['id' => 2, 'name' => 'Grace']));
+
+		try {
+			(new FlushExecutor($failingExecutor, observer: $observer))->flush($context, 'fail');
+			self::fail('Expected DB failure.');
+		} catch (InvalidCommandException) {
+		}
+		self::assertSame(['begin:fail', 'end'], $events);
+
+		// Failed beginFlush() neither invokes $prepare nor calls end().
+		$events = [];
+		$observer->failBegin = true;
+
+		try {
+			(new FlushExecutor($executor, observer: $observer))->flush(
+				$context,
+				'blocked',
+				static fn () => self::fail('Prepare must not run if beginFlush() throws.'),
+			);
+			self::fail('Expected beginFlush failure.');
+		} catch (LogicException) {
+		}
+		self::assertSame([], $events);
 	}
 }

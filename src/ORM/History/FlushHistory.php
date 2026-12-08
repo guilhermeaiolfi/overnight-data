@@ -9,8 +9,10 @@ use Countable;
 use DateTimeImmutable;
 use DateTimeZone;
 use InvalidArgumentException;
+use ON\Data\ORM\Persistence\FlushObserverInterface;
+use ON\Data\ORM\Persistence\FlushScopeInterface;
 
-final class FlushHistory implements Countable
+final class FlushHistory implements Countable, FlushObserverInterface
 {
 	/** @var array<int, FlushCommit> Oldest to newest, keyed by sequence for direct lookup. */
 	private array $entries = [];
@@ -119,6 +121,13 @@ final class FlushHistory implements Countable
 	{
 		$this->assertIdle();
 		$this->writing = true;
+	}
+
+	public function beginFlush(?string $label = null): FlushScopeInterface
+	{
+		$this->beginWrite();
+
+		return new FlushCapture($this, $label);
 	}
 
 	/** @internal Release a successfully acquired journal in a finally block. */

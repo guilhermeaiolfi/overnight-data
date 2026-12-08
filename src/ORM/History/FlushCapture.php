@@ -6,27 +6,35 @@ namespace ON\Data\ORM\History;
 
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Field\Generator\When;
+use ON\Data\ORM\Exception\InvalidCommandException;
 use ON\Data\ORM\Persistence\CommandInterface;
 use ON\Data\ORM\Persistence\CommandResult;
 use ON\Data\ORM\Persistence\DeleteCommand;
+use ON\Data\ORM\Persistence\FlushScopeInterface;
 use ON\Data\ORM\Persistence\InsertCommand;
 use ON\Data\ORM\Persistence\UpdateCommand;
 use ON\Data\ORM\Record\RecordSnapshot;
-use ON\Data\ORM\Record\RecordState;
 
 /** @internal Stages detached changes until the enclosing flush has committed. */
-final class FlushCapture
+final class FlushCapture implements FlushScopeInterface
 {
 	/** @var list<FlushChange> */
 	private array $changes = [];
 
-	public function record(CommandInterface $command, CommandResult $result, RecordState|RecordSnapshot|null $record = null): void
+	private bool $ended = false;
+
+	public function __construct(
+		private readonly ?FlushHistory $history = null,
+		private readonly ?string $label = null,
+	) {
+	}
+
+	public function recordCommand(CommandInterface $command, CommandResult $result, ?RecordSnapshot $record = null): void
 	{
 		$collection = $command->getCollection();
 		$source = $record === null ? FlushChangeSource::Extra : FlushChangeSource::Record;
 		$original = $record?->getOriginalValues() ?? [];
 		$identity = $before = $after = [];
-		$operation = FlushChangeOperation::Custom;
 		if ($command instanceof InsertCommand) {
 			$operation = FlushChangeOperation::Insert;
 			$after = array_replace($command->getValues(), $result->getGeneratedValues());
@@ -48,9 +56,10 @@ final class FlushCapture
 			$identity = $command->getIdentity();
 			$before = $result->getAffectedRows() === 0 ? [] : $identity + $original;
 		} else {
-			$data = $command instanceof InspectableCommandInterface ? $command->getHistoryData() : [];
-			$identity = $data['identity'] ?? [];
-			$after = array_replace($data['values'] ?? [], $result->getGeneratedValues());
+			throw new InvalidCommandException(sprintf(
+				"Unsupported persistence command '%s'.",
+				$command::class,
+			));
 		}
 
 		$changedFields = $result->getAffectedRows() === 0 ? [] : array_keys($operation === FlushChangeOperation::Delete ? $before : $after);
@@ -83,6 +92,21 @@ final class FlushCapture
 		);
 	}
 
+	public function afterCommit(): void
+	{
+		$this->history?->recordCommitted($this->changes, $this->label);
+	}
+
+	public function end(): void
+	{
+		if ($this->ended) {
+			return;
+		}
+
+		$this->ended = true;
+		$this->history?->endWrite();
+	}
+
 	/** @return list<FlushChange> */
 	public function getChanges(): array
 	{
@@ -105,9 +129,6 @@ final class FlushCapture
 		array $after,
 		array $unavailable,
 	): ?string {
-		if ($operation === FlushChangeOperation::Custom) {
-			return 'The command type does not expose a supported inverse.';
-		}
 		if ($affectedRows === 0) {
 			return null;
 		}

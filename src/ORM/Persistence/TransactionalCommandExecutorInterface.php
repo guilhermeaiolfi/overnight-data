@@ -10,7 +10,7 @@ interface TransactionalCommandExecutorInterface extends CommandExecutorInterface
 	 * Returns null when the underlying adapter cannot report its transaction state.
 	 * Adapters returning null must ensure transaction() runs at an outermost root
 	 * commit boundary rather than nesting a savepoint inside an active transaction,
-	 * because FlushExecutor and FlushReverter publish state immediately on return.
+	 * because callers such as FlushExecutor publish state immediately on return.
 	 */
 	public function isInTransaction(): ?bool;
 
