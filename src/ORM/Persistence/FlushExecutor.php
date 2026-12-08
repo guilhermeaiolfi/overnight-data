@@ -94,8 +94,7 @@ final class FlushExecutor
 			});
 		}
 
-		$stagedSync->apply();
-		$attempt->publish($context);
+		$attempt->publish($context, $stagedSync);
 
 		return new FlushResult(
 			$stagedSync->getSyncPlans(),

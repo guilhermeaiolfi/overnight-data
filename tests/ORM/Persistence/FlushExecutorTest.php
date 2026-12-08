@@ -17,16 +17,19 @@ use ON\Data\ORM\Persistence\CommandExecutorInterface;
 use ON\Data\ORM\Persistence\CommandInterface;
 use ON\Data\ORM\Persistence\CommandResult;
 use ON\Data\ORM\Persistence\DeleteCommand;
+use ON\Data\ORM\Persistence\ExpectedAffectedRows;
 use ON\Data\ORM\Persistence\FlushExecutor;
 use ON\Data\ORM\Persistence\FlushObserverInterface;
 use ON\Data\ORM\Persistence\FlushScopeInterface;
 use ON\Data\ORM\Persistence\InsertCommand;
+use ON\Data\ORM\Persistence\RowEffect;
 use ON\Data\ORM\Persistence\TransactionalCommandExecutorInterface;
 use ON\Data\ORM\Persistence\UpdateCommand;
 use ON\Data\ORM\Record\RecordSnapshot;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Record\RecordStateStore;
 use ON\Data\ORM\Record\ValueRef;
+use ON\Data\ORM\Relation\RelationChange;
 use ON\Data\ORM\Relation\RelationStateStore;
 use ON\Data\ORM\Relation\ToManyRelationState;
 use ON\Data\ORM\Relation\ToOneRelationChange;
@@ -1622,5 +1625,114 @@ final class FlushExecutorTest extends TestCase
 		self::assertTrue($record->isClean());
 		self::assertSame('Ada', $record->getValue('name'));
 		self::assertSame('Ada', $state->getBaseline('name'));
+	}
+
+	public function testRemovedRecordWithStagedDtoEditDoesNotMutateRecordBeforeDelete(): void
+	{
+		$users = $this->users();
+		$record = RecordState::clean($users->getKey(10), ['id' => 10, 'name' => 'Ada']);
+		$dto = $this->representation(['name' => 'Ada']);
+		$schema = new RepresentationSchema($users);
+		$schema->addField(new RepresentationFieldSchema('name', $users, 'name'));
+		$state = RepresentationStateObjectRegistry::remember(
+			$dto,
+			RepresentationState::fromRecords($schema, ['' => $record]),
+		);
+		$dto->name = 'Grace';
+		$record->markRemoved();
+
+		$context = $this->context(
+			$this->representations($state),
+			$this->records($record),
+		);
+		$executor = new RecordingCommandExecutor(results: [new CommandResult(1)]);
+
+		(new FlushExecutor($executor))->flush($context);
+
+		self::assertCount(1, $executor->getCommands());
+		self::assertInstanceOf(DeleteCommand::class, $executor->getCommands()[0]);
+		self::assertNull($context->getRecords()->getByStateHash($record->getStateHash()));
+		self::assertFalse($context->getRepresentations()->has($dto));
+		self::assertTrue($record->isRemoved());
+		self::assertSame('Ada', $record->getValue('name'));
+		self::assertSame('Ada', $state->getBaseline('name'));
+	}
+
+	public function testSurvivingStagedEditAcknowledgesBaselineWhenSiblingRecordIsEvictedOnZeroRowUpdate(): void
+	{
+		$registry = new Registry();
+		$posts = $registry->collection('posts')
+			->primaryKey('id')
+			->field('id', 'int')->end()
+			->field('title', 'string')->end()
+			->field('user_id', 'int')->end();
+		$users = $registry->collection('users')
+			->primaryKey('id')
+			->field('id', 'int')->end()
+			->field('name', 'string')->end();
+		$users->hasMany('posts', 'posts')
+			->innerKey('id')
+			->outerKey('user_id')
+			->persistencePlanner(RecordingRelationPersistencePlanner::class);
+
+		$edited = RecordState::clean($users->getKey(10), ['id' => 10, 'name' => 'Ada']);
+		$editedDto = $this->representation(['name' => 'Ada']);
+		$schema = new RepresentationSchema($users);
+		$schema->addField(new RepresentationFieldSchema('name', $users, 'name'));
+		$editedState = RepresentationStateObjectRegistry::remember(
+			$editedDto,
+			RepresentationState::fromRecords($schema, ['' => $edited]),
+		);
+		$editedDto->name = 'Grace';
+
+		$stale = RecordState::clean($users->getKey(20), ['id' => 20, 'name' => 'Linus']);
+		$staleDto = $this->representation(['name' => 'Linus']);
+		$staleState = RepresentationStateObjectRegistry::remember(
+			$staleDto,
+			RepresentationState::fromRecords($schema, ['' => $stale]),
+		);
+
+		$post = RecordState::clean($posts->getKey(900), ['id' => 900, 'title' => 'Post', 'user_id' => 20]);
+		$relationState = new ToManyRelationState($stale, 'posts');
+		$relationState->add($post);
+
+		$records = $this->records($edited, $stale, $post);
+		$context = $this->context(
+			$this->representations($editedState, $staleState),
+			$records,
+			$this->manyStates($relationState),
+		);
+
+		RecordingRelationPersistencePlanner::$effectsCallback = static function (mixed $rel, RelationChange $change): iterable {
+			yield RowEffect::update(
+				$change->getOwner(),
+				['name' => 'Ghost'],
+				expectedAffectedRows: ExpectedAffectedRows::zeroOrOne(),
+			);
+		};
+
+		$executor = new CallbackCommandExecutor(static function (CommandInterface $command): CommandResult {
+			if ($command instanceof UpdateCommand && ($command->getIdentity()['id'] ?? null) === 10) {
+				return new CommandResult(1);
+			}
+
+			return new CommandResult(0);
+		});
+
+		try {
+			(new FlushExecutor($executor))->flush($context);
+		} finally {
+			RecordingRelationPersistencePlanner::reset();
+		}
+
+		self::assertTrue($edited->isClean());
+		self::assertSame('Grace', $edited->getValue('name'));
+		self::assertSame('Grace', $editedState->getBaseline('name'));
+		self::assertTrue($context->getRepresentations()->has($editedDto));
+
+		self::assertTrue($stale->isClean());
+		self::assertSame('Linus', $stale->getValue('name'));
+		self::assertNull($context->getRecords()->getByStateHash($stale->getStateHash()));
+		self::assertFalse($context->getRepresentations()->has($staleDto));
 	}
 }

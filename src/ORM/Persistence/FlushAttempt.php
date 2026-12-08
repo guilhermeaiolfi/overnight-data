@@ -15,6 +15,7 @@ use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Record\ValueRef;
 use ON\Data\ORM\Relation\ToManyRelationState;
 use ON\Data\ORM\Relation\ToOneRelationState;
+use ON\Data\ORM\Representation\Sync\StagedSync;
 use ON\Data\ORM\SessionContext;
 
 /**
@@ -133,7 +134,7 @@ final class FlushAttempt
 		return $this->commandResults;
 	}
 
-	public function publish(SessionContext $context): void
+	public function publish(SessionContext $context, ?StagedSync $stagedSync = null): void
 	{
 		$records = $context->getRecords();
 		$relations = $context->getRelations();
@@ -196,6 +197,10 @@ final class FlushAttempt
 			$handled[$hash] = true;
 			$state = $records->getByStateHash($hash);
 			if ($state !== null && ! $state->isRemoved()) {
+				$snapshot = $this->plan->getChangeSet()->getRecord($hash);
+				if ($snapshot !== null) {
+					$state->setValues($snapshot->getValues());
+				}
 				$state->markClean($this->getKeyIfComplete($state->getCollection(), $state->getValues()) ?? $state->getKey());
 			}
 		}
@@ -207,6 +212,8 @@ final class FlushAttempt
 
 			$relationState->clearChanges();
 		}
+
+		$stagedSync?->acknowledgeBaselines($allRemovedHashes);
 
 		if ($allRemovedHashes === []) {
 			return;

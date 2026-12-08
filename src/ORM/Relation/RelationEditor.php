@@ -66,7 +66,11 @@ final class RelationEditor
 
 		[, $candidate] = $this->prepareManyCandidate();
 		if (! $candidate->isFullyLoaded()) {
-			$candidate->replace([]);
+			throw new StateException(sprintf(
+				"Cannot replace relation '%s' on collection '%s' because it is not fully loaded.",
+				$this->relation->getName(),
+				$this->owner->getCollection()->getName(),
+			));
 		}
 
 		$this->editMany($targets, false, static fn (ToManyRelationState $state, array $records) => $state->replace($records));
