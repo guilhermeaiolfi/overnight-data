@@ -6,16 +6,20 @@ namespace ON\Data\Definition\Field\Generator;
 
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Field\FieldInterface;
-use ON\Data\ORM\Record\RecordSnapshot;
 
 final readonly class GenerationContext
 {
+	/**
+	 * @param array<string, mixed> $values
+	 * @param array<string, mixed> $originalValues
+	 */
 	public function __construct(
 		public CollectionInterface $collection,
 		public FieldInterface $field,
-		public RecordSnapshot $record,
+		public array $values,
 		public int $when,
 		public mixed $arg = null,
+		public array $originalValues = [],
 	) {
 	}
 }

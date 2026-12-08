@@ -190,32 +190,6 @@ final class RepresentationSchema
 	}
 
 	/**
-	 * Public scalar paths for flat related fields at this level (`sourcePath !== []`).
-	 * Implicit paths and own-level fields are omitted.
-	 *
-	 * @return list<string>
-	 */
-	public function getFlatFieldPaths(): array
-	{
-		return $this->fieldPaths($this->filterFields(
-			static fn (RepresentationFieldSchema $field): bool => $field->isPublic() && $field->getSourcePath() !== [],
-		));
-	}
-
-	/**
-	 * Flat scalar paths at a nested relation path from this root (empty = this level).
-	 *
-	 * @param list<string> $relationPath
-	 * @return list<string>
-	 */
-	public function flatPlaceKeysAt(array $relationPath): array
-	{
-		$node = $this->findRelatedSchemaAt($relationPath);
-
-		return $node === null ? [] : $node->getFlatFieldPaths();
-	}
-
-	/**
 	 * Ordered public scalar paths at this level (Public fields + expressions).
 	 * Excludes Implicit paths and relation containers.
 	 *
@@ -255,16 +229,6 @@ final class RepresentationSchema
 	{
 		return $this->filterFields(
 			static fn (RepresentationFieldSchema $fieldSchema): bool => $fieldSchema->isWritable(),
-		);
-	}
-
-	/**
-	 * @return list<RepresentationFieldSchema>
-	 */
-	public function getReadOnlyFieldSchemas(): array
-	{
-		return $this->filterFields(
-			static fn (RepresentationFieldSchema $fieldSchema): bool => $fieldSchema->isReadOnly(),
 		);
 	}
 

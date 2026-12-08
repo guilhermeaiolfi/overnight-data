@@ -15,11 +15,6 @@ final class DecimalFieldType implements FieldTypeInterface
 		return ['decimal'];
 	}
 
-	public static function getStorageType(): string
-	{
-		return 'decimal';
-	}
-
 	public static function toPhp(mixed $value, LeafNodeResolutionInterface $field): mixed
 	{
 		return self::convertToDecimalString($value, $field);

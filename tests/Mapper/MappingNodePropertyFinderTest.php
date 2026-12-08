@@ -43,7 +43,6 @@ final class MappingNodePropertyFinderTest extends TestCase
 			$target,
 			$this->context(),
 		)
-			->withTarget($target)
 			->createChildNode('user_score', '3.5');
 
 		$property = $this->finder()->findTargetProperty($node);
@@ -56,7 +55,6 @@ final class MappingNodePropertyFinderTest extends TestCase
 	{
 		$target = new FinderPrecedenceTarget();
 		$node = MappingNode::root([], $target, $this->context())
-			->withTarget($target)
 			->createChildNode('external_name', 'Ada');
 
 		$property = $this->finder()->findTargetProperty($node);
@@ -73,13 +71,11 @@ final class MappingNodePropertyFinderTest extends TestCase
 		$firstSource = new FinderFirstSource();
 		$firstTarget = new FinderFirstTarget();
 		$firstNode = MappingNode::root($firstSource, $firstTarget, $context)
-			->withTarget($firstTarget)
 			->createChildNode('name', 'Ada');
 
 		$secondSource = new FinderSecondSource();
 		$secondTarget = new FinderSecondTarget();
 		$secondNode = MappingNode::root($secondSource, $secondTarget, $context)
-			->withTarget($secondTarget)
 			->createChildNode('name', 'Grace');
 
 		self::assertSame('first_alias', $finder->getMappedSourceName($firstNode));
@@ -92,7 +88,6 @@ final class MappingNodePropertyFinderTest extends TestCase
 	public function testNonReflectableTargetsReturnNoTargetProperty(mixed $preparedTarget): void
 	{
 		$node = MappingNode::root([], $preparedTarget, $this->context())
-			->withTarget($preparedTarget)
 			->createChildNode('name', 'Ada');
 
 		self::assertNull($this->finder()->findTargetProperty($node));

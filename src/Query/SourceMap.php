@@ -60,20 +60,6 @@ final class SourceMap
 		return new self($sources);
 	}
 
-	public function merge(self $other): self
-	{
-		$sources = clone $this->sources;
-		$sources->addAll($other->sources);
-
-		return new self($sources);
-	}
-
-	/** @internal @param SplObjectStorage<QuerySourceInterface, QuerySourceInterface> $sources */
-	public static function fromStorage(SplObjectStorage $sources): self
-	{
-		return new self(clone $sources);
-	}
-
 	/**
 	 * Resolve an unmapped relation under the nearest anchored ancestor.
 	 *

@@ -37,11 +37,6 @@ final class TrackingCustomFieldType implements FieldTypeInterface
 		return ['tracked'];
 	}
 
-	public static function getStorageType(): string
-	{
-		return 'tracked';
-	}
-
 	public static function toPhp(mixed $value, LeafNodeResolutionInterface $field): mixed
 	{
 		self::$calls[] = 'fieldType:toPhp';

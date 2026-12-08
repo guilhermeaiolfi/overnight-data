@@ -62,10 +62,6 @@ final class FlushExecutor
 			));
 		}
 
-		if ($executor instanceof CommandExecutor) {
-			$executor->assertTransactional();
-		}
-
 		$this->history?->beginWrite();
 
 		try {

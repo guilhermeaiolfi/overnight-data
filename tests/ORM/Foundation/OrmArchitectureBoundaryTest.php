@@ -130,4 +130,25 @@ final class OrmArchitectureBoundaryTest extends TestCase
 			}
 		}
 	}
+
+	public function testFieldGeneratorsDoNotDependOnOrm(): void
+	{
+		$generatorRoot = dirname(__DIR__, 3) . '/src/Definition/Field/Generator';
+		$iterator = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($generatorRoot));
+
+		foreach ($iterator as $file) {
+			/** @var SplFileInfo $file */
+			if (! $file->isFile() || $file->getExtension() !== 'php') {
+				continue;
+			}
+
+			$contents = file_get_contents($file->getPathname());
+			self::assertNotFalse($contents);
+			self::assertStringNotContainsString(
+				'ON\\Data\\ORM',
+				$contents,
+				sprintf('ORM dependency found in %s', $file->getPathname()),
+			);
+		}
+	}
 }

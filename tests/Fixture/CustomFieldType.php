@@ -14,11 +14,6 @@ final class CustomFieldType implements FieldTypeInterface
 		return ['custom'];
 	}
 
-	public static function getStorageType(): string
-	{
-		return 'custom';
-	}
-
 	public static function toPhp(mixed $value, LeafNodeResolutionInterface $field): mixed
 	{
 		return strtoupper((string) $value);

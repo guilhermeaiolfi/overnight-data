@@ -48,7 +48,6 @@ final class FieldConversionTest extends TestCase
 		$resolver = new ReflectionPropertyNodeResolver();
 		$target = (new ReflectionClass(UserInputDto::class))->newInstanceWithoutConstructor();
 		$node = MappingNode::root($this->source(), $target, $this->options())
-			->withTarget($target)
 			->createChildNode('user_score', '3.5');
 
 		$field = $resolver->resolve($node, $this->runtimeFor($node));
@@ -62,7 +61,6 @@ final class FieldConversionTest extends TestCase
 		$resolver = new ReflectionPropertyNodeResolver();
 		$target = (new ReflectionClass(UserInputDto::class))->newInstanceWithoutConstructor();
 		$node = MappingNode::root($this->source(), $target, $this->options())
-			->withTarget($target)
 			->createChildNode('user_score', '3.5');
 
 		$field = $resolver->resolve($node, $this->runtimeFor($node));
@@ -74,7 +72,7 @@ final class FieldConversionTest extends TestCase
 	public function testReflectionPropertyResolverUsesSourcePropertyAsFallback(): void
 	{
 		$resolver = new ReflectionPropertyNodeResolver();
-		$node = $this->sourceNode('name', 'Ada')->withTarget([]);
+		$node = $this->sourceNode('name', 'Ada');
 
 		$field = $resolver->resolve($node, $this->runtimeFor($node));
 
@@ -143,7 +141,11 @@ final class FieldConversionTest extends TestCase
 			'items.price' => 'decimal',
 		]);
 		$root = MappingNode::root([], [], $this->options()->withFieldMap($fieldMap));
-		$node = $root->createChildNode('items', [])->withTarget([])->createChildNode(0, [])->withTarget([])->createChildNode('price', '12.50');
+		$node = $root->createChildNode('items', [])
+			->forMapping([], [])
+			->createChildNode(0, [])
+			->forMapping([], [])
+			->createChildNode('price', '12.50');
 
 		$field = $resolver->resolve($node, $this->runtimeFor($node));
 

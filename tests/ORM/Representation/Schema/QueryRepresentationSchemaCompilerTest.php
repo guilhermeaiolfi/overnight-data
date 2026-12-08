@@ -217,7 +217,6 @@ final class QueryRepresentationSchemaCompilerTest extends TestCase
 		$sources = $compilation->getFetchSchema()->getSources();
 
 		self::assertCount(2, $sources);
-		self::assertTrue(RepresentationSource::listHasNonRoot($sources));
 		self::assertSame([], $sources[0]->getPath());
 		self::assertSame(['company'], $sources[1]->getPath());
 		self::assertSame('companies', $sources[1]->getCollection()->getName());

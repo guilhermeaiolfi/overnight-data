@@ -21,7 +21,7 @@ final class CommandExecutor implements TransactionalCommandExecutorInterface
 	private readonly ConversionGateway $gateway;
 
 	public function __construct(
-		private readonly CommandExecutorInterface $inner,
+		private readonly TransactionalCommandExecutorInterface $inner,
 		?ConversionGateway $gateway = null,
 	) {
 		$this->gateway = $gateway ?? ConversionGateway::createDefault();
@@ -36,27 +36,12 @@ final class CommandExecutor implements TransactionalCommandExecutorInterface
 
 	public function isInTransaction(): ?bool
 	{
-		return $this->inner instanceof TransactionalCommandExecutorInterface ? $this->inner->isInTransaction() : null;
-	}
-
-	public function assertTransactional(): void
-	{
-		if (! $this->inner instanceof TransactionalCommandExecutorInterface) {
-			throw new InvalidCommandException(sprintf(
-				"Cannot open a persistence transaction because inner executor '%s' does not implement %s.",
-				$this->inner::class,
-				TransactionalCommandExecutorInterface::class,
-			));
-		}
+		return $this->inner->isInTransaction();
 	}
 
 	public function transaction(callable $callback): mixed
 	{
-		$this->assertTransactional();
-		/** @var TransactionalCommandExecutorInterface $inner */
-		$inner = $this->inner;
-
-		return $inner->transaction($callback);
+		return $this->inner->transaction($callback);
 	}
 
 	private function toStorageCommand(CommandInterface $command): CommandInterface

@@ -16,7 +16,6 @@ use ON\Data\Definition\Registry;
 use ON\Data\ORM\Persistence\FlushExecutor;
 use ON\Data\ORM\Persistence\InsertCommand;
 use ON\Data\ORM\Persistence\UpdateCommand;
-use ON\Data\ORM\Record\RecordSnapshot;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Record\RecordStateStore;
 use ON\Data\ORM\SessionContext;
@@ -34,7 +33,7 @@ final class FirstPartyFieldGeneratorsTest extends TestCase
 		$value = $generator->generate(new GenerationContext(
 			$users,
 			$field,
-			RecordSnapshot::new($users, []),
+			[],
 			When::INSERT,
 		));
 
@@ -53,7 +52,7 @@ final class FirstPartyFieldGeneratorsTest extends TestCase
 		$context = new GenerationContext(
 			$users,
 			$field,
-			RecordSnapshot::new($users, []),
+			[],
 			When::INSERT,
 		);
 
@@ -69,7 +68,7 @@ final class FirstPartyFieldGeneratorsTest extends TestCase
 		$value = (new NowGenerator())->generate(new GenerationContext(
 			$users,
 			$field,
-			RecordSnapshot::new($users, []),
+			[],
 			When::INSERT,
 		));
 
@@ -88,7 +87,7 @@ final class FirstPartyFieldGeneratorsTest extends TestCase
 		$value = (new NowGenerator('UTC'))->generate(new GenerationContext(
 			$users,
 			$field,
-			RecordSnapshot::new($users, []),
+			[],
 			When::INSERT,
 		));
 

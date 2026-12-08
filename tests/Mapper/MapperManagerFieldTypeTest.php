@@ -172,11 +172,6 @@ final class MapperManagerFieldTypeTest extends TestCase
 			self::assertTrue($getNames->isStatic());
 			self::assertSame($fieldType, $getNames->getDeclaringClass()->getName());
 
-			$getStorageType = new ReflectionMethod($fieldType, 'getStorageType');
-			self::assertTrue($getStorageType->isPublic());
-			self::assertTrue($getStorageType->isStatic());
-			self::assertSame($fieldType, $getStorageType->getDeclaringClass()->getName());
-
 			$toPhp = new ReflectionMethod($fieldType, 'toPhp');
 			self::assertTrue($toPhp->isPublic());
 			self::assertTrue($toPhp->isStatic());

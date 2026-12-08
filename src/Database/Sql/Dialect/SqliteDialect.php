@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace ON\Data\Database\Sql\Dialect;
 
 use ON\Data\Database\DatabaseFamily;
+use ON\Data\Database\Sql\SqlFragment;
+use ON\Data\Query\QueryFunction\Standard\Temporal\DatePart;
 
 /** @internal */
 final class SqliteDialect extends AbstractDialect
@@ -25,8 +27,25 @@ final class SqliteDialect extends AbstractDialect
 		return $this->returning;
 	}
 
-	public function sqliteChangesQuery(): string
+	public function compileInsertAffectedRowsFallback(): SqlFragment
 	{
-		return 'SELECT CHANGES() AS affected';
+		return SqlFragment::raw('SELECT CHANGES() AS affected');
+	}
+
+	public function compileDate(string $argumentSql): string
+	{
+		return "date({$argumentSql})";
+	}
+
+	public function compileExtract(DatePart $part, string $argumentSql): string
+	{
+		$format = match ($part) {
+			DatePart::Year => '%Y',
+			DatePart::Month => '%m',
+			DatePart::Day => '%d',
+			DatePart::Hour => '%H',
+		};
+
+		return "CAST(strftime('{$format}', {$argumentSql}) AS INTEGER)";
 	}
 }

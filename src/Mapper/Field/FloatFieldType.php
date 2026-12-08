@@ -15,11 +15,6 @@ final class FloatFieldType implements FieldTypeInterface
 		return ['float', 'double'];
 	}
 
-	public static function getStorageType(): string
-	{
-		return 'float';
-	}
-
 	public static function toPhp(mixed $value, LeafNodeResolutionInterface $field): mixed
 	{
 		return self::convertToFloat($value, $field);

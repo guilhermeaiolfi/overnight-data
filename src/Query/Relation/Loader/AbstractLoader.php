@@ -10,10 +10,7 @@ use ON\Data\Definition\Relation\RelationKeyPairing;
 use ON\Data\Query\Condition\ConditionInterface;
 use ON\Data\Query\Condition\ConditionTag;
 use ON\Data\Query\Exception\RelationLoaderException;
-use ON\Data\Query\Expression\AliasedExpression;
 use ON\Data\Query\Expression\FieldRef;
-use ON\Data\Query\Expression\StarExpression;
-use ON\Data\Query\Expression\ValueExpressionInterface;
 use ON\Data\Query\JoinType;
 use ON\Data\Query\QuerySourceInterface;
 use ON\Data\Query\Relation\KeyPairCollector;
@@ -22,8 +19,6 @@ use ON\Data\Query\Relation\LoadStrategy;
 use ON\Data\Query\Relation\RelationKeyQuery;
 use ON\Data\Query\Relation\RelationLoadBranch;
 use ON\Data\Query\Relation\RelationRef;
-use ON\Data\Query\Selection\SelectionItem;
-use ON\Data\Query\Selection\SelectionTag;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Query\Sort\Sort;
 use ON\Data\Query\SourceMap;
@@ -41,7 +36,6 @@ abstract class AbstractLoader implements LoaderInterface
 			return $relation->getJoinedSource();
 		}
 
-		$this->assertSupportedRelationPath($relation);
 		$this->assertSupportedRelationConstraints($relation);
 
 		$definition = $relation->getDefinition();
@@ -114,10 +108,6 @@ abstract class AbstractLoader implements LoaderInterface
 		return $sorts;
 	}
 
-	protected function assertSupportedRelationPath(RelationRef $relation): void
-	{
-	}
-
 	public function getDefaultLoadStrategy(): LoadStrategy
 	{
 		return LoadStrategy::SEPARATE_QUERY;
@@ -148,54 +138,6 @@ abstract class AbstractLoader implements LoaderInterface
 		if ($selection->getSorts() !== []) {
 			throw RelationLoaderException::relationOrderByNotSupported($relation);
 		}
-
-		$this->assertNoJoinedRichNestedSelection($branch);
-	}
-
-	/**
-	 * JOIN allows same-level FieldRefs (any alias), nested flat FieldRefs under
-	 * this level, stars, and aliased non-field value expressions.
-	 */
-	protected function assertNoJoinedRichNestedSelection(RelationLoadBranch $branch): void
-	{
-		$relation = $branch->getRelationRef();
-
-		foreach ($branch->getSelection()->getSelections()->getAll() as $item) {
-			if ($item->hasTag(SelectionTag::DEFAULT)) {
-				continue;
-			}
-
-			if ($this->isJoinCompatibleNestedSelection($item, $relation)) {
-				continue;
-			}
-
-			throw RelationLoaderException::richNestedSelectionRequiresSeparate($relation);
-		}
-	}
-
-	private function isJoinCompatibleNestedSelection(SelectionItem $item, RelationRef $level): bool
-	{
-		$expression = $item->getExpression();
-
-		if ($expression instanceof AliasedExpression) {
-			$expression = $expression->getExpression();
-		}
-
-		if ($expression instanceof StarExpression) {
-			return true;
-		}
-
-		if ($expression instanceof FieldRef) {
-			$source = $expression->getSource();
-
-			if ($source === $level) {
-				return true;
-			}
-
-			return $source instanceof RelationRef && $source->isUnder($level);
-		}
-
-		return $expression instanceof ValueExpressionInterface;
 	}
 
 	protected function applySeparateQueryConditions(RelationLoadBranch $branch): void

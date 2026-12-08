@@ -69,8 +69,11 @@ final class FlushAttempt
 			$uniqueIdentity = $this->resolveValueMap($write->uniqueIdentity, $write, 'identity');
 			$this->assertValueAgreements($write, $values, $uniqueIdentity);
 
-			$workingSnapshot = $this->workingSnapshot($write->record);
-			$command = $this->buildCommand($write, $values, $uniqueIdentity, $workingSnapshot);
+			$existingValues = $write->record !== null
+				? ($this->workingValues[$write->record->getStateHash()] ?? $write->record->getValues())
+				: [];
+			$originalValues = $write->record?->getOriginalValues() ?? [];
+			$command = $this->buildCommand($write, $values, $uniqueIdentity, $existingValues, $originalValues);
 
 			if ($command === null) {
 				if ($write->record !== null) {
@@ -370,17 +373,20 @@ final class FlushAttempt
 	/**
 	 * @param array<string, mixed> $values
 	 * @param array<string, mixed> $uniqueIdentity
+	 * @param array<string, mixed> $existingValues
+	 * @param array<string, mixed> $originalValues
 	 */
 	private function buildCommand(
 		PlannedWrite $write,
 		array &$values,
 		array $uniqueIdentity,
-		?RecordSnapshot $workingSnapshot,
+		array $existingValues,
+		array $originalValues,
 	): ?CommandInterface {
 		$collection = $write->collection;
 
 		if ($write->operation === RowEffectOperation::Insert) {
-			$generated = $this->fieldGenerators->generate($collection, $values, When::INSERT, $workingSnapshot);
+			$generated = $this->fieldGenerators->generate($collection, $values, When::INSERT, $existingValues, $originalValues);
 			$values = array_replace($values, $generated);
 
 			$payload = $values;
@@ -403,7 +409,7 @@ final class FlushAttempt
 			: $uniqueIdentity;
 
 		if ($write->operation === RowEffectOperation::Update) {
-			$generated = $this->fieldGenerators->generate($collection, $values, When::UPDATE, $workingSnapshot);
+			$generated = $this->fieldGenerators->generate($collection, $values, When::UPDATE, $existingValues, $originalValues);
 			$values = array_replace($values, $generated);
 
 			$changes = $values;
@@ -478,24 +484,6 @@ final class FlushAttempt
 		);
 		$this->workingValues[$hash] = $merged;
 		$this->writtenRecords[$hash] = $merged;
-	}
-
-	private function workingSnapshot(?RecordSnapshot $snapshot): ?RecordSnapshot
-	{
-		if ($snapshot === null) {
-			return null;
-		}
-
-		$hash = $snapshot->getStateHash();
-
-		return new RecordSnapshot(
-			$snapshot->getCollection(),
-			$snapshot->getKey(),
-			$hash,
-			$snapshot->getLifecycle(),
-			$snapshot->getOriginalValues(),
-			$this->workingValues[$hash] ?? $snapshot->getValues(),
-		);
 	}
 
 	/**

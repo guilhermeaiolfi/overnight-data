@@ -14,11 +14,6 @@ final class PartiallyInvalidNamesFieldType implements FieldTypeInterface
 		return ['valid-name', ''];
 	}
 
-	public static function getStorageType(): string
-	{
-		return 'partial-invalid';
-	}
-
 	public static function toPhp(mixed $value, LeafNodeResolutionInterface $field): mixed
 	{
 		return $value;

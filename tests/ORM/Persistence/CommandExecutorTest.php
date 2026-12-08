@@ -7,7 +7,6 @@ namespace Tests\ON\Data\ORM\Persistence;
 use DateTimeImmutable;
 use ON\Data\Definition\Registry;
 use ON\Data\ORM\Persistence\CommandExecutor;
-use ON\Data\ORM\Persistence\CommandExecutorInterface;
 use ON\Data\ORM\Persistence\CommandInterface;
 use ON\Data\ORM\Persistence\CommandResult;
 use ON\Data\ORM\Persistence\InsertCommand;
@@ -35,7 +34,7 @@ final class CommandExecutorTest extends TestCase
 			'meta' => $meta,
 		]);
 
-		$inner = new class () implements CommandExecutorInterface {
+		$inner = new class () implements TransactionalCommandExecutorInterface {
 			public ?CommandInterface $lastCommand = null;
 
 			public function execute(CommandInterface $command): CommandResult
@@ -43,6 +42,16 @@ final class CommandExecutorTest extends TestCase
 				$this->lastCommand = $command;
 
 				return new CommandResult(1);
+			}
+
+			public function isInTransaction(): ?bool
+			{
+				return false;
+			}
+
+			public function transaction(callable $callback): mixed
+			{
+				return $callback();
 			}
 		};
 
@@ -102,7 +111,7 @@ final class CommandExecutorTest extends TestCase
 			['publishedAt' => new DateTimeImmutable('2026-07-15 09:30:00')],
 		);
 
-		$inner = new class () implements CommandExecutorInterface {
+		$inner = new class () implements TransactionalCommandExecutorInterface {
 			public ?CommandInterface $lastCommand = null;
 
 			public function execute(CommandInterface $command): CommandResult
@@ -110,6 +119,16 @@ final class CommandExecutorTest extends TestCase
 				$this->lastCommand = $command;
 
 				return new CommandResult(1);
+			}
+
+			public function isInTransaction(): ?bool
+			{
+				return false;
+			}
+
+			public function transaction(callable $callback): mixed
+			{
+				return $callback();
 			}
 		};
 
@@ -135,12 +154,22 @@ final class CommandExecutorTest extends TestCase
 			'id' => 1,
 		]);
 
-		$inner = new class () implements CommandExecutorInterface {
+		$inner = new class () implements TransactionalCommandExecutorInterface {
 			public function execute(CommandInterface $command): CommandResult
 			{
 				return new CommandResult(1, [
 					'createdAt' => '2026-08-17 12:30:00',
 				]);
+			}
+
+			public function isInTransaction(): ?bool
+			{
+				return false;
+			}
+
+			public function transaction(callable $callback): mixed
+			{
+				return $callback();
 			}
 		};
 

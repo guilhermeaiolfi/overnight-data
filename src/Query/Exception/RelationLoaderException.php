@@ -30,14 +30,6 @@ final class RelationLoaderException extends InvalidArgumentException
 		));
 	}
 
-	public static function nestedJoinNotSupported(RelationRef $relation): self
-	{
-		return new self(sprintf(
-			'Nested relation path "%s" is not supported by flat relation joins yet.',
-			implode('.', $relation->getPath()),
-		));
-	}
-
 	public static function relationWhereNotSupported(RelationRef $relation): self
 	{
 		return new self(sprintf(
@@ -139,14 +131,6 @@ final class RelationLoaderException extends InvalidArgumentException
 	{
 		return new self(sprintf(
 			'Relation "%s" cannot use JOIN loading with relation-level limit/offset. HasMany per-parent limit/offset requires separate-query loading.',
-			implode('.', $relation->getPath()),
-		));
-	}
-
-	public static function richNestedSelectionRequiresSeparate(RelationRef $relation): self
-	{
-		return new self(sprintf(
-			'Relation "%s" cannot use JOIN loading with nested selections that are not fields of this relation (or under it), stars, or value expressions.',
 			implode('.', $relation->getPath()),
 		));
 	}

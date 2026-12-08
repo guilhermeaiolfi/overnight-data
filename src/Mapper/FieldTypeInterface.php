@@ -13,8 +13,6 @@ interface FieldTypeInterface
 	 */
 	public static function getNames(): array;
 
-	public static function getStorageType(): string;
-
 	public static function toPhp(
 		mixed $value,
 		LeafNodeResolutionInterface $field,
