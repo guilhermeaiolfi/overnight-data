@@ -7,8 +7,8 @@ namespace ON\Data;
 use ON\Data\Database\QueryExecutorInterface;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Mapper\ConversionGateway;
-use ON\Data\ORM\History\FlushHistory;
 use ON\Data\ORM\Persistence\CommandExecutorInterface;
+use ON\Data\ORM\Persistence\FlushObserverInterface;
 use ON\Data\ORM\Session;
 use ON\Data\Query\DerivedSelectQuery;
 use ON\Data\Query\SelectQuery;
@@ -40,9 +40,9 @@ final class DataRuntime
 		return $this->gateway;
 	}
 
-	public function session(?FlushHistory $history = null): Session
+	public function session(?FlushObserverInterface $observer = null): Session
 	{
-		return new Session($this->commandExecutor, history: $history, gateway: $this->gateway);
+		return new Session($this->commandExecutor, observer: $observer, gateway: $this->gateway);
 	}
 
 	public function getCommandExecutor(): CommandExecutorInterface

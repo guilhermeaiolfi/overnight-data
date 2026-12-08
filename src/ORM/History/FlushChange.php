@@ -64,7 +64,6 @@ final readonly class FlushChange
 			FlushChangeOperation::Insert => new DeleteCommand($this->collection, $this->identity),
 			FlushChangeOperation::Update => new UpdateCommand($this->collection, $this->identity, $this->before),
 			FlushChangeOperation::Delete => new InsertCommand($this->collection, $this->before),
-			FlushChangeOperation::Custom => throw new HistoryRollbackException('Unsupported command: ' . $this->commandType),
 		};
 	}
 

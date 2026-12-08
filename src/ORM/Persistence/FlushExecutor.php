@@ -7,9 +7,6 @@ namespace ON\Data\ORM\Persistence;
 use Closure;
 use ON\Data\ORM\Exception\NonTransactionalFlushException;
 use ON\Data\ORM\Exception\PersistenceException;
-use ON\Data\ORM\History\FlushCapture;
-use ON\Data\ORM\History\FlushHistory;
-use ON\Data\ORM\History\HistoryException;
 use ON\Data\ORM\Representation\Sync\RepresentationSyncer;
 use ON\Data\ORM\SessionContext;
 use Throwable;
@@ -26,7 +23,7 @@ final class FlushExecutor
 		CommandExecutorInterface $executor,
 		?RepresentationSyncer $syncer = null,
 		?FlushCompiler $compiler = null,
-		private ?FlushHistory $history = null,
+		private ?FlushObserverInterface $observer = null,
 		?FieldGeneratorApplier $fieldGenerators = null,
 		?AffectedRowsValidator $affectedRows = null,
 	) {
@@ -37,15 +34,15 @@ final class FlushExecutor
 		$this->affectedRows = $affectedRows ?? new AffectedRowsValidator();
 	}
 
-	public function getHistory(): ?FlushHistory
+	public function getObserver(): ?FlushObserverInterface
 	{
-		return $this->history;
+		return $this->observer;
 	}
 
-	public function withHistory(FlushHistory $history): self
+	public function withObserver(?FlushObserverInterface $observer): self
 	{
 		$flusher = clone $this;
-		$flusher->history = $history;
+		$flusher->observer = $observer;
 
 		return $flusher;
 	}
@@ -62,18 +59,19 @@ final class FlushExecutor
 			));
 		}
 
-		$this->history?->beginWrite();
+		if ($executor->isInTransaction() === true) {
+			throw new PersistenceException('Flush requires an outermost transaction; the executor already has an active transaction.');
+		}
+
+		$scope = $this->observer?->beginFlush($label);
 
 		try {
-			if ($executor->isInTransaction() === true) {
-				throw $this->history !== null
-					? HistoryException::activeTransaction()
-					: new PersistenceException('Flush requires an outermost transaction; the executor already has an active transaction.');
-			}
+			$result = $this->executeFlush($executor, $context, $prepare, $scope);
+			$scope?->afterCommit();
 
-			return $this->executeFlush($executor, $context, $prepare, $label);
+			return $result;
 		} finally {
-			$this->history?->endWrite();
+			$scope?->end();
 		}
 	}
 
@@ -81,17 +79,16 @@ final class FlushExecutor
 		TransactionalCommandExecutorInterface $transactionalExecutor,
 		SessionContext $context,
 		?Closure $prepare,
-		?string $label,
+		?FlushScopeInterface $scope,
 	): FlushResult {
 		$prepare?->__invoke();
 		$checkpoint = $context->checkpoint();
-		$capture = $this->history !== null ? new FlushCapture() : null;
 
 		try {
 			$syncResult = $this->syncer->sync($context);
 			$changeSet = ChangeSet::capture($context);
 			$plan = $this->compiler->compile($changeSet);
-			$attempt = new FlushAttempt($plan, $capture, $this->fieldGenerators, $this->affectedRows);
+			$attempt = new FlushAttempt($plan, $scope, $this->fieldGenerators, $this->affectedRows);
 
 			if (! $plan->isEmpty()) {
 				$transactionalExecutor->transaction(static function () use ($attempt, $transactionalExecutor, $context): void {
@@ -106,10 +103,6 @@ final class FlushExecutor
 		}
 
 		$attempt->publish($context);
-
-		if ($capture !== null) {
-			$this->history?->recordCommitted($capture->getChanges(), $label);
-		}
 
 		return new FlushResult(
 			$syncResult->getSyncPlans(),

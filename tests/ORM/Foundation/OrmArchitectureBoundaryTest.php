@@ -151,4 +151,50 @@ final class OrmArchitectureBoundaryTest extends TestCase
 			);
 		}
 	}
+
+	public function testCoreLayersDoNotDependOnOrmHistory(): void
+	{
+		$projectRoot = dirname(__DIR__, 3);
+		$paths = [
+			$projectRoot . '/src/DataRuntime.php',
+			$projectRoot . '/src/ORM/Session.php',
+			$projectRoot . '/src/ORM/SessionContext.php',
+			$projectRoot . '/src/ORM/Persistence',
+			$projectRoot . '/src/ORM/Record',
+			$projectRoot . '/src/ORM/Relation',
+			$projectRoot . '/src/ORM/Representation',
+			$projectRoot . '/src/Database',
+		];
+		$forbiddenPatterns = [
+			'ORM\\History',
+			'FlushHistory',
+			'FlushCapture',
+			'FlushReverter',
+			'HistoryException',
+			'InspectableCommandInterface',
+		];
+
+		foreach ($paths as $target) {
+			$files = is_file($target)
+				? [new SplFileInfo($target)]
+				: iterator_to_array(new RecursiveIteratorIterator(new RecursiveDirectoryIterator($target)));
+
+			foreach ($files as $file) {
+				if (! $file instanceof SplFileInfo || ! $file->isFile() || $file->getExtension() !== 'php') {
+					continue;
+				}
+
+				$contents = file_get_contents($file->getPathname());
+				self::assertNotFalse($contents);
+
+				foreach ($forbiddenPatterns as $pattern) {
+					self::assertStringNotContainsString(
+						$pattern,
+						$contents,
+						sprintf('History coupling "%s" found in %s', $pattern, $file->getPathname()),
+					);
+				}
+			}
+		}
+	}
 }

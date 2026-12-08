@@ -354,7 +354,7 @@ final class SqliteFlushPipelineTest extends TestCase
 
 		// 3f: Guarded detach alone against concurrently reassigned pivot affects 0 rows, evicts stale handle without markRemoved(), preserves DB row, and FlushReverter preserves it.
 		$history = new FlushHistory();
-		$staleSession = new Session($db->commandExecutor, history: $history);
+		$staleSession = new Session($db->commandExecutor, observer: $history);
 		$reverter = new FlushReverter($history, $db->commandExecutor);
 		$stalePivotRow = $db->fetchRow('SELECT * FROM user_tag WHERE user_id = 1 AND tag_id = 2');
 		self::assertNotNull($stalePivotRow);
@@ -802,15 +802,16 @@ final class SqliteFlushPipelineTest extends TestCase
 				self::assertStringContainsString('active transaction', $exception->getMessage());
 			}
 
-			// Journaled flush rejects active outer transaction with HistoryException.
-			$journaled = new Session($db->commandExecutor, history: new FlushHistory());
+			// Journaled flush rejects active outer transaction with PersistenceException (observer-independent).
+			$journaled = new Session($db->commandExecutor, observer: new FlushHistory());
 			$t2 = (object) ['title' => 'T2'];
 			$journaled->create($t2, $this->schemaForRecordFields($items, ['title' => ['field' => 'title']]));
 
 			try {
 				$journaled->flush();
-				self::fail('Expected HistoryException for active transaction.');
-			} catch (HistoryException $exception) {
+				self::fail('Expected PersistenceException for active transaction.');
+			} catch (PersistenceException $exception) {
+				self::assertNotInstanceOf(HistoryException::class, $exception);
 				self::assertStringContainsString('active transaction', $exception->getMessage());
 			}
 		} finally {
@@ -869,7 +870,7 @@ final class SqliteFlushPipelineTest extends TestCase
 		$users->hasMany('posts', 'posts')->innerKey('id')->outerKey('user_id');
 
 		$history = new FlushHistory();
-		$session = new Session($db->commandExecutor, history: $history);
+		$session = new Session($db->commandExecutor, observer: $history);
 		$reverter = new FlushReverter($history, $db->commandExecutor);
 
 		$user = (object) ['name' => 'Ada'];
@@ -960,7 +961,7 @@ final class SqliteFlushPipelineTest extends TestCase
 			->field('title', 'string')->end();
 
 		$history = new FlushHistory();
-		$session = new Session($db->commandExecutor, history: $history);
+		$session = new Session($db->commandExecutor, observer: $history);
 		$staleRow = $db->fetchRow('SELECT * FROM items WHERE id = 1');
 		self::assertNotNull($staleRow);
 		$staleState = RecordState::clean($items->getKey(1), $staleRow);
@@ -989,7 +990,7 @@ final class SqliteFlushPipelineTest extends TestCase
 		$sameFlushDb->exec('CREATE TABLE items (id INTEGER PRIMARY KEY, title TEXT NOT NULL)');
 		$sameFlushDb->exec("INSERT INTO items (id, title) VALUES (1, 'Original')");
 		$sameFlushHistory = new FlushHistory();
-		$sameFlushSession = new Session($sameFlushDb->commandExecutor, history: $sameFlushHistory);
+		$sameFlushSession = new Session($sameFlushDb->commandExecutor, observer: $sameFlushHistory);
 		$existingRow = $sameFlushDb->fetchRow('SELECT * FROM items WHERE id = 1');
 		self::assertNotNull($existingRow);
 		$existingState = RecordState::clean($items->getKey(1), $existingRow);
@@ -1025,7 +1026,7 @@ final class SqliteFlushPipelineTest extends TestCase
 		$items->hasMany('logs', 'logs')->persistencePlanner(RecordingRelationPersistencePlanner::class);
 
 		$history = new FlushHistory();
-		$session = new Session($db->commandExecutor, history: $history);
+		$session = new Session($db->commandExecutor, observer: $history);
 		$itemObj = $this->loadTrackedRecord($session, $items, ['id' => 1, 'version' => 1, 'title' => 'Stale'], [
 			'id' => ['field' => 'id'],
 			'version' => ['field' => 'version'],

@@ -10,7 +10,6 @@ use ON\Data\Key;
 use ON\Data\ORM\Exception\InvalidCommandException;
 use ON\Data\ORM\Exception\RelationPersistenceException;
 use ON\Data\ORM\Exception\StateException;
-use ON\Data\ORM\History\FlushCapture;
 use ON\Data\ORM\Record\RecordSnapshot;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Record\ValueRef;
@@ -49,7 +48,7 @@ final class FlushAttempt
 
 	public function __construct(
 		private readonly FlushPlan $plan,
-		private readonly ?FlushCapture $capture = null,
+		private readonly ?FlushScopeInterface $scope = null,
 		private readonly FieldGeneratorApplier $fieldGenerators = new FieldGeneratorApplier(),
 		private readonly AffectedRowsValidator $affectedRows = new AffectedRowsValidator(),
 	) {
@@ -86,7 +85,7 @@ final class FlushAttempt
 			$result = $executor->execute($command);
 			$this->affectedRows->validate($command, $result);
 			$this->commandResults[] = $result;
-			$this->capture?->record($command, $result, $write->record);
+			$this->scope?->recordCommand($command, $result, $write->record);
 
 			$this->recordOutcome($write, $values, $result);
 		}
