@@ -106,11 +106,12 @@ final class SqlCommandExecutorGeneratedValuesTest extends TestCase
 	{
 		$connection = $this->createMock(ConnectionInterface::class);
 		$connection->expects(self::never())->method('execute');
+		$connection->expects(self::never())->method('fetchOne');
 		$connection->expects(self::never())->method('lastInsertId');
 		$executor = new SqlCommandExecutor($connection, dialect: new SqlServerDialect(returning: false));
 
 		$this->expectException(InvalidCommandException::class);
-		$this->expectExceptionMessage('requires OUTPUT to recover a generated primary key safely');
+		$this->expectExceptionMessage('requires the INSERT to return the generated primary key');
 		$executor->execute(new InsertCommand($this->notes(), ['title' => 'Hello']));
 	}
 

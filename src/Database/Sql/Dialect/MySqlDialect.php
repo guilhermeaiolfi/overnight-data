@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace ON\Data\Database\Sql\Dialect;
 
 use InvalidArgumentException;
-use ON\Data\Database\ConnectionInterface;
 use ON\Data\Database\DatabaseFamily;
 use ON\Data\Query\QueryFunction\Standard\Temporal\DatePart;
 
@@ -41,6 +40,11 @@ final class MySqlDialect extends AbstractDialect
 		return $this->family === DatabaseFamily::MariaDB && $this->returning;
 	}
 
+	public function normalizeLastInsertId(string|false $id): int|string|null
+	{
+		return $id === '0' ? null : parent::normalizeLastInsertId($id);
+	}
+
 	public function compileDate(string $argumentSql): string
 	{
 		return "DATE({$argumentSql})";
@@ -49,12 +53,5 @@ final class MySqlDialect extends AbstractDialect
 	public function compileExtract(DatePart $part, string $argumentSql): string
 	{
 		return strtoupper($part->value) . "({$argumentSql})";
-	}
-
-	protected function lastInsertId(ConnectionInterface $connection, ?string $sequence): ?string
-	{
-		$id = parent::lastInsertId($connection, $sequence);
-
-		return $id === '0' ? null : $id;
 	}
 }

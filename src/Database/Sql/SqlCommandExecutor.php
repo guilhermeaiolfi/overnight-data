@@ -65,36 +65,41 @@ final class SqlCommandExecutor implements TransactionalCommandExecutorInterface
 	{
 		$pending = $this->insertReadbackFields($command);
 		if ($pending !== [] && $this->dialect->supportsInsertReturning()) {
-			$result = $this->dialect->executeInsert(
-				$this->connection,
-				$this->compiler->insert($command, $pending),
-				InsertResultMode::Returning,
-			);
+			$stmt = $this->compiler->insert($command, $pending);
+			$row = $this->connection->fetchOne($stmt->sql, $stmt->params);
+			$affected = $row === null ? $this->insertAffectedRowsFallback() : 1;
 
-			return new CommandResult($result->affectedRows, $this->mapReadback($result->row, $pending));
+			return new CommandResult($affected, $this->mapReadback($row, $pending));
 		}
 
 		$generatedKey = $this->generatedPrimaryKey($command);
-		$result = $this->dialect->executeInsert(
-			$this->connection,
-			$this->compiler->insert($command, []),
-			$generatedKey === null ? InsertResultMode::AffectedRows : InsertResultMode::InsertId,
-			$generatedKey?->getGeneratorSequence(),
-		);
+		if ($generatedKey !== null && ! $this->dialect->supportsLastInsertId()) {
+			throw new InvalidCommandException('This dialect requires the INSERT to return the generated primary key.');
+		}
 
-		if ($result->affectedRows === 0) {
+		$affected = $this->executeStatement($this->compiler->insert($command, []));
+		if ($affected === 0) {
+			$affected = $this->insertAffectedRowsFallback();
+		}
+		if ($affected === 0) {
 			return new CommandResult(0);
 		}
 
-		$generated = $generatedKey !== null && $result->insertId !== null
-			? [$generatedKey->getName() => $this->normalizeInsertId($result->insertId)]
-			: [];
+		$generated = [];
+		if ($generatedKey !== null) {
+			$id = $this->connection->lastInsertId($generatedKey->getGeneratorSequence());
+			$key = $this->dialect->normalizeLastInsertId($id);
+			if ($key !== null) {
+				$generated[$generatedKey->getName()] = $key;
+			}
+		}
+
 		$remaining = array_values(array_filter(
 			$pending,
 			static fn (FieldInterface $field): bool => ! array_key_exists($field->getName(), $generated),
 		));
 		if ($remaining === []) {
-			return new CommandResult($result->affectedRows, $generated);
+			return new CommandResult($affected, $generated);
 		}
 
 		$identity = $this->insertIdentityForReadback($command, $generated);
@@ -102,7 +107,7 @@ final class SqlCommandExecutor implements TransactionalCommandExecutorInterface
 			$generated += $this->fetchFieldValues($command->getCollection(), $remaining, $identity);
 		}
 
-		return new CommandResult($result->affectedRows, $generated);
+		return new CommandResult($affected, $generated);
 	}
 
 	private function update(UpdateCommand $command): CommandResult
@@ -119,6 +124,19 @@ final class SqlCommandExecutor implements TransactionalCommandExecutorInterface
 	private function executeStatement(SqlFragment $stmt): int
 	{
 		return max(0, $this->connection->execute($stmt->sql, $stmt->params));
+	}
+
+	private function insertAffectedRowsFallback(): int
+	{
+		$stmt = $this->dialect->compileInsertAffectedRowsFallback();
+		if ($stmt === null) {
+			return 0;
+		}
+
+		$row = $this->connection->fetchOne($stmt->sql, $stmt->params);
+		$count = $row === null ? null : reset($row);
+
+		return is_numeric($count) ? max(0, (int) $count) : 0;
 	}
 
 	/** @return list<FieldInterface> */
@@ -224,12 +242,5 @@ final class SqlCommandExecutor implements TransactionalCommandExecutorInterface
 			&& $field->isGeneratedWhen(When::INSERT)
 			? $field
 			: null;
-	}
-
-	private function normalizeInsertId(string $id): int|string
-	{
-		$integer = filter_var($id, FILTER_VALIDATE_INT);
-
-		return $integer === false ? $id : $integer;
 	}
 }

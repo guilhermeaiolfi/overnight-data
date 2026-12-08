@@ -4,12 +4,8 @@ declare(strict_types=1);
 
 namespace ON\Data\Database\Sql\Dialect;
 
-use ON\Data\Database\ConnectionInterface;
 use ON\Data\Database\DatabaseFamily;
-use ON\Data\Database\Sql\InsertResult;
-use ON\Data\Database\Sql\InsertResultMode;
 use ON\Data\Database\Sql\SqlFragment;
-use ON\Data\ORM\Exception\InvalidCommandException;
 use ON\Data\Query\QueryFunction\Standard\Temporal\DatePart;
 
 /** @internal */
@@ -57,7 +53,8 @@ final class SqlServerDialect extends AbstractDialect
 	public function compileInsert(string $table, array $columns, array $valuePlaceholders, array $returningColumns): string
 	{
 		$sql = 'INSERT INTO ' . $table . $this->insertColumns($columns);
-		if ($returningColumns !== [] && $this->supportsInsertReturning()) {
+		if ($returningColumns !== []) {
+			$this->assertSupportsInsertReturning();
 			$sql .= ' OUTPUT ' . implode(', ', array_map(static fn (string $column): string => 'INSERTED.' . $column, $returningColumns));
 		}
 
@@ -69,17 +66,9 @@ final class SqlServerDialect extends AbstractDialect
 		return $this->returning;
 	}
 
-	public function executeInsert(
-		ConnectionInterface $connection,
-		SqlFragment $statement,
-		InsertResultMode $mode,
-		?string $sequence = null,
-	): InsertResult {
-		if ($mode === InsertResultMode::InsertId) {
-			throw new InvalidCommandException('SQL Server requires OUTPUT to recover a generated primary key safely.');
-		}
-
-		return parent::executeInsert($connection, $statement, $mode, $sequence);
+	public function supportsLastInsertId(): bool
+	{
+		return false;
 	}
 
 	public function compileDate(string $argumentSql): string

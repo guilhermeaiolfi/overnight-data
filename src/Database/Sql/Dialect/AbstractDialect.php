@@ -4,9 +4,7 @@ declare(strict_types=1);
 
 namespace ON\Data\Database\Sql\Dialect;
 
-use ON\Data\Database\ConnectionInterface;
-use ON\Data\Database\Sql\InsertResult;
-use ON\Data\Database\Sql\InsertResultMode;
+use ON\Data\Database\Exception\UnsupportedQueryException;
 use ON\Data\Database\Sql\SqlFragment;
 use ON\Data\Query\QueryFunction\Standard\Temporal\DatePart;
 
@@ -66,7 +64,8 @@ abstract class AbstractDialect implements DialectInterface
 	public function compileInsert(string $table, array $columns, array $valuePlaceholders, array $returningColumns): string
 	{
 		$sql = 'INSERT INTO ' . $table . $this->insertColumns($columns) . ' ' . $this->insertValues($valuePlaceholders);
-		if ($returningColumns !== [] && $this->supportsInsertReturning()) {
+		if ($returningColumns !== []) {
+			$this->assertSupportsInsertReturning();
 			$sql .= ' RETURNING ' . implode(', ', $returningColumns);
 		}
 
@@ -78,24 +77,25 @@ abstract class AbstractDialect implements DialectInterface
 		return true;
 	}
 
-	public function executeInsert(
-		ConnectionInterface $connection,
-		SqlFragment $statement,
-		InsertResultMode $mode,
-		?string $sequence = null,
-	): InsertResult {
-		if ($mode === InsertResultMode::Returning) {
-			$row = $connection->fetchOne($statement->sql, $statement->params);
-			$affected = $row === null ? $this->insertAffectedRows($connection, 0) : 1;
+	public function supportsLastInsertId(): bool
+	{
+		return true;
+	}
 
-			return new InsertResult($affected, row: $row);
+	public function normalizeLastInsertId(string|false $id): int|string|null
+	{
+		if ($id === false || $id === '') {
+			return null;
 		}
 
-		$reportedRows = $connection->execute($statement->sql, $statement->params);
-		$affected = $this->insertAffectedRows($connection, max(0, $reportedRows));
-		$id = $mode === InsertResultMode::InsertId && $affected > 0 ? $this->lastInsertId($connection, $sequence) : null;
+		$integer = filter_var($id, FILTER_VALIDATE_INT);
 
-		return new InsertResult($affected, insertId: $id);
+		return $integer === false ? $id : $integer;
+	}
+
+	public function compileInsertAffectedRowsFallback(): ?SqlFragment
+	{
+		return null;
 	}
 
 	public function compileDate(string $argumentSql): ?string
@@ -108,20 +108,11 @@ abstract class AbstractDialect implements DialectInterface
 		return null;
 	}
 
-	/**
-	 * @param non-negative-int $reportedRows
-	 * @return non-negative-int
-	 */
-	protected function insertAffectedRows(ConnectionInterface $connection, int $reportedRows): int
+	final protected function assertSupportsInsertReturning(): void
 	{
-		return $reportedRows;
-	}
-
-	protected function lastInsertId(ConnectionInterface $connection, ?string $sequence): ?string
-	{
-		$id = $connection->lastInsertId($sequence);
-
-		return $id === false || $id === '' ? null : $id;
+		if (! $this->supportsInsertReturning()) {
+			throw UnsupportedQueryException::forReason('This dialect does not support returning columns from INSERT.');
+		}
 	}
 
 	/** @param list<string> $columns */

@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 namespace ON\Data\Database\Sql\Dialect;
 
-use ON\Data\Database\ConnectionInterface;
 use ON\Data\Database\DatabaseFamily;
+use ON\Data\Database\Sql\SqlFragment;
 use ON\Data\Query\QueryFunction\Standard\Temporal\DatePart;
 
 /** @internal */
@@ -27,6 +27,11 @@ final class SqliteDialect extends AbstractDialect
 		return $this->returning;
 	}
 
+	public function compileInsertAffectedRowsFallback(): SqlFragment
+	{
+		return SqlFragment::raw('SELECT CHANGES() AS affected');
+	}
+
 	public function compileDate(string $argumentSql): string
 	{
 		return "date({$argumentSql})";
@@ -42,12 +47,5 @@ final class SqliteDialect extends AbstractDialect
 		};
 
 		return "CAST(strftime('{$format}', {$argumentSql}) AS INTEGER)";
-	}
-
-	protected function insertAffectedRows(ConnectionInterface $connection, int $reportedRows): int
-	{
-		return $reportedRows > 0
-			? $reportedRows
-			: max(0, (int) ($connection->fetchOne('SELECT CHANGES() AS affected')['affected'] ?? 0));
 	}
 }

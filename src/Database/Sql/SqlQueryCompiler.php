@@ -487,7 +487,7 @@ final class SqlQueryCompiler
 					? $this->dialect->compileDate($value->sql())
 					: $this->dialect->compileExtract($implementation->part(), $value->sql());
 				if ($sql === null) {
-					throw UnsupportedQueryFunctionException::forPlatform($function, $this->platform->family());
+					throw UnsupportedQueryFunctionException::forPlatform($function, $this->dialect->family());
 				}
 
 				return SqlFragment::withParameters($sql, $value->parameters());

@@ -68,7 +68,9 @@ Return an `ON\Data\Database\Sql\SqlFragment` from the SELECT prefix and paginati
 
 Use `compileDate()` to convert an expression to a calendar date and `compileExtract()` to extract a numeric `DatePart`. Return `null` for unsupported operations.
 
-The command executor calls `executeInsert()` with an `InsertResultMode`. `AffectedRows` needs only the row count, `Returning` reads the columns returned by the statement, and `InsertId` requests a generated ID, optionally from a named sequence. Return an `InsertResult` with the affected-row count and any returned row or ID. Keep the insert and any follow-up reads on the same connection. Reject a mode the dialect cannot support before executing the statement.
+The command executor keeps an insert and its follow-up reads on the same connection. `supportsInsertReturning()` indicates whether the insert can return columns directly. When it cannot, `supportsLastInsertId()` indicates whether the executor can safely read a generated key through the connection. `normalizeLastInsertId()` converts the driver's result to a storage key or returns `null` when no ID was generated.
+
+`compileInsertAffectedRowsFallback()` can supply a query that returns the affected-row count in a single column. The executor runs it when an insert reports zero affected rows or returns no row. Return `null` when the dialect has no fallback.
 
 ## Result modes
 
