@@ -38,6 +38,7 @@
 - `RepresentationAdoptionEngine::attach()` accepts a schema or `null` as its second argument and reads lifecycle and identity from the staged intent. `FlatIntentOp` accepts a `RepresentationIntentLifecycle` value.
 - **SQL adapters.** Custom dialects implement `DialectInterface::compileDate()` for calendar-date conversion and `compileExtract()` for numeric `DatePart` extraction. For insert readback, implement `supportsLastInsertId()`, `normalizeLastInsertId()`, and `compileInsertAffectedRowsFallback()`. `compileInsert()` rejects unsupported requests for returned columns. `CommandExecutor` wraps a `TransactionalCommandExecutorInterface`.
 - **Flush observers.** Pass `observer: $history` to the session or flush executor, or call `FlushExecutor::withObserver($history)`. Use `getObserver()` to retrieve the configured observer. `FlushHistory` implements `FlushObserverInterface`, and the returned `FlushScopeInterface` receives command results and commit notifications.
+- **Direct unique-target flushing.** `FlushCompiler` no longer cross-binds `RowTarget::unique()` effects onto tracked `RecordSnapshot` handles or uses `ValueRefEquivalence` union-find (`ValueRefEquivalence`, `PlannedWrite::$evictOnZeroRows`, and `CollectedEffect::withBinding()` were removed). `RowTarget::unique()` writes execute directly by unique tuple (still coalescing identical concrete or exact-`ValueRef` tuples); manage first-class pivot records directly through `RecordState`.
 
 ## What documentation means
 
