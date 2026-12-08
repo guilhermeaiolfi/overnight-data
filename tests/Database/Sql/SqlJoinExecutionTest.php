@@ -951,7 +951,7 @@ final class SqlJoinExecutionTest extends TestCase
 
 		$users->posts->strategy(LoadStrategy::JOIN)->strategy(LoadStrategy::SEPARATE_QUERY);
 
-		self::assertSame(LoadStrategy::SEPARATE_QUERY, $users->getRelationSelections()->getAll()[0]->getStrategy());
+		self::assertSame(LoadStrategy::SEPARATE_QUERY, $users->getSelectedRelations()[0]->getStrategy());
 	}
 
 	public function testM2MJoinPreservesAnExistingThroughAlias(): void
@@ -1085,8 +1085,13 @@ final class SqlJoinExecutionTest extends TestCase
 	{
 		$users = $this->database->query($this->registry->getCollection('users'));
 		$employer = $users->relation('company', as: 'employer');
-		$item = (object) $users->select($users->id, $employer->name->as('employerName'))
+		$plain = (object) $users->select($users->id, $employer->name->as('employerName'))
 			->where($users->id->eq(1))->fetchOne();
+		self::assertSame('Acme', $plain->employerName);
+		self::assertNull($users->getFetchSchema());
+
+		$users->posts->select('id');
+		$item = (object) $users->fetchOne();
 		self::assertSame('Acme', $item->employerName);
 		$schema = $users->getFetchSchema();
 		self::assertNotNull($schema);
@@ -1301,12 +1306,12 @@ final class SqlJoinExecutionTest extends TestCase
 		], $rows);
 	}
 
-	public function testSelectRejectExplicitEmptyLists(): void
+	public function testSelectRejectEmptySelections(): void
 	{
 		$users = $this->database->query($this->registry->getCollection('users'));
 
 		$this->expectException(RelationSelectionException::class);
-		$users->posts->select([]);
+		$users->posts->select();
 	}
 
 	public function testItKeepsIntermediateRelationsVisibleButStructuralByDefault(): void

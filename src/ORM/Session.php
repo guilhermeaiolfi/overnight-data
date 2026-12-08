@@ -28,7 +28,6 @@ use ON\Data\ORM\Representation\Sync\RepresentationIntentLifecycle;
 use ON\Data\ORM\Representation\Sync\RepresentationReader;
 use ON\Data\ORM\Representation\Sync\RepresentationSyncer;
 use ON\Data\ORM\Representation\Sync\SyncResult;
-use ON\Data\Query\Result\WritablePreparation;
 use ON\Data\Query\Result\WritableResultHandler;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Schema\RepresentationSchema;
@@ -61,18 +60,18 @@ final class Session implements WritableResultHandler
 			: ($observer === null ? $flusher : $flusher->withObserver($observer));
 	}
 
-	public function prepare(SelectQuery $query): WritablePreparation
+	public function prepare(SelectQuery $query): RepresentationSchema
 	{
 		return $this->hydrator->prepare($query);
 	}
 
 	public function track(
 		SelectQuery $query,
-		WritablePreparation $preparation,
+		RepresentationSchema $schema,
 		array $rawRows,
 		array $objects,
 	): void {
-		$this->hydrator->track($query, $preparation, $rawRows, $objects);
+		$this->hydrator->track($query, $schema, $rawRows, $objects);
 	}
 
 	public function getRecords(): RecordStateStore

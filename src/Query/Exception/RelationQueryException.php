@@ -19,28 +19,11 @@ final class RelationQueryException extends InvalidArgumentException
 		));
 	}
 
-	public static function multiHopRelation(RelationRef $relation): self
-	{
-		return new self(sprintf(
-			'relatedQuery() does not support implicit multi-hop relation refs such as "%s"; call relatedQuery() on each hop explicitly.',
-			implode('.', $relation->getPath()),
-		));
-	}
-
 	public static function firstOfManyUnsupported(RelationRef $relation): self
 	{
 		return new self(sprintf(
 			'relatedQuery() does not support first-of-many relation "%s" until ordered predicate semantics are defined.',
 			implode('.', $relation->getPath()),
-		));
-	}
-
-	public static function unsupportedRelation(RelationRef $relation): self
-	{
-		return new self(sprintf(
-			'relatedQuery() cannot plan relation "%s" of type %s.',
-			implode('.', $relation->getPath()),
-			$relation->getDefinition()::class,
 		));
 	}
 }

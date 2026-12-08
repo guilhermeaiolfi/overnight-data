@@ -16,7 +16,7 @@ use ON\Data\Query\QueryFunction\FunctionCompilationContextInterface;
 final class SqlFunctionCompilationContext implements FunctionCompilationContextInterface
 {
 	public function __construct(
-		private readonly SqlQueryCompiler $translator,
+		private readonly SqlExpressionCompiler $translator,
 		private readonly SqlTranslationContext $translationContext,
 		private readonly DatabasePlatformInterface $platform,
 		private readonly ?Join $joinContext,
@@ -30,9 +30,10 @@ final class SqlFunctionCompilationContext implements FunctionCompilationContextI
 
 	public function compile(ValueExpressionInterface $expression): CompiledExpression
 	{
-		$fragment = $this->translator->translateExpressionForFunction(
+		$fragment = $this->translator->translateExpression(
 			$expression,
 			$this->translationContext,
+			null,
 			$this->joinContext,
 		);
 
@@ -49,6 +50,6 @@ final class SqlFunctionCompilationContext implements FunctionCompilationContextI
 
 	public function quoteIdentifier(string $identifier): string
 	{
-		return $this->translator->quoteIdentifierForFunction($identifier);
+		return $this->translator->quoteQualified(...explode('.', $identifier));
 	}
 }

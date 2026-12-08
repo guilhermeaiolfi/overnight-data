@@ -269,7 +269,7 @@ final class RecordingExecutor implements QueryExecutorInterface
 	{
 		$this->calls[] = 'fetchOne';
 		$this->lastQuery = $query;
-		$this->identityConditionsAtFetchOne = $query->getConditionList()->getConditionsByTag(ConditionTag::IDENTITY);
+		$this->identityConditionsAtFetchOne = $query->getConditionList()->getByTag(ConditionTag::IDENTITY);
 
 		return $this->fetchOneRow;
 	}

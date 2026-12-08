@@ -51,6 +51,7 @@ final class LoadRuntime
 		private readonly SelectQuery $rootQuery,
 		private readonly QueryExecutorInterface $executor,
 		private readonly ?RepresentationSchema $schema = null,
+		private readonly bool $includeIdentity = true,
 	) {
 		$this->rootBranch = new RootLoadBranch($rootQuery);
 		$this->outputProcessor = new RelationOutputProcessor();
@@ -70,7 +71,7 @@ final class LoadRuntime
 
 		if ($this->rootBranch->getChildren() === []) {
 			return $this->storeAssembledRows(
-				$this->outputProcessor->processRawRows($this->rootBranch, $rows),
+				$this->outputProcessor->processRawRows($this->rootBranch, $rows, $this->includeIdentity),
 			);
 		}
 
@@ -80,7 +81,9 @@ final class LoadRuntime
 
 		$this->loadChildBranches($this->rootBranch);
 
-		return $this->storeAssembledRows($this->outputProcessor->processRoot($this->rootBranch));
+		return $this->storeAssembledRows(
+			$this->outputProcessor->processRoot($this->rootBranch, $this->includeIdentity),
+		);
 	}
 
 	public function fetchOne(): ?array
@@ -100,7 +103,7 @@ final class LoadRuntime
 
 		if ($this->rootBranch->getChildren() === []) {
 			$public = $this->storeAssembledRows(
-				$this->outputProcessor->processRawRows($this->rootBranch, [$row]),
+				$this->outputProcessor->processRawRows($this->rootBranch, [$row], $this->includeIdentity),
 			);
 
 			return $public[0] ?? null;
@@ -112,7 +115,9 @@ final class LoadRuntime
 
 		$this->loadChildBranches($this->rootBranch);
 
-		$public = $this->storeAssembledRows($this->outputProcessor->processRoot($this->rootBranch));
+		$public = $this->storeAssembledRows(
+			$this->outputProcessor->processRoot($this->rootBranch, $this->includeIdentity),
+		);
 
 		return $public[0] ?? null;
 	}
@@ -164,7 +169,7 @@ final class LoadRuntime
 	 */
 	public function iterate(): iterable
 	{
-		if (! $this->rootQuery->getRelationSelections()->isEmpty()) {
+		if ($this->rootQuery->hasSelectedRelations()) {
 			throw RelationSelectionException::iterateNotSupported();
 		}
 
@@ -214,7 +219,7 @@ final class LoadRuntime
 	 */
 	public function collectWith(RelationLoadBranch $branch, RowCollectorInterface|Closure $collector): void
 	{
-		$key = RelationSelection::pathKey($branch->getRelationRef()->getPath());
+		$key = $branch->getRelationRef()->getPathKey();
 
 		if ($this->prepared || ($this->branches[$key] ?? null) !== $branch) {
 			throw new LoadRuntimeException('Row collectors must be registered during branch setup.');
@@ -231,7 +236,7 @@ final class LoadRuntime
 	 */
 	public function continueWith(RelationLoadBranch $branch, Closure $load): void
 	{
-		$key = RelationSelection::pathKey($branch->getRelationRef()->getPath());
+		$key = $branch->getRelationRef()->getPathKey();
 		if ($this->prepared || ($this->branches[$key] ?? null) !== $branch) {
 			throw new LoadRuntimeException('Deferred loader work must be registered during branch setup.');
 		}
@@ -279,7 +284,7 @@ final class LoadRuntime
 
 	public function getLoadStrategy(RelationLoadBranch $branch): LoadStrategy
 	{
-		$explicit = $branch->getSelection()->getStrategy();
+		$explicit = $branch->getRelationRef()->getStrategy();
 
 		if ($explicit !== null) {
 			return $explicit;
@@ -295,7 +300,7 @@ final class LoadRuntime
 	}
 
 	/**
-	 * @param array{0: list<array<string, mixed>>, 1: list<array<string, mixed>>} $assembled
+	 * @param array{0: list<array<string, mixed>>, 1: list<array<string, mixed>>|null} $assembled
 	 * @return list<array<string, mixed>>
 	 */
 	private function storeAssembledRows(array $assembled): array
@@ -325,13 +330,14 @@ final class LoadRuntime
 
 	private function createBranches(): void
 	{
-		foreach ($this->rootQuery->getRelationSelections()->getAll() as $selection) {
-			$key = RelationSelection::pathKey($selection->getPath());
-			$parent = $selection->getParentPathKey() === null
+		foreach ($this->rootQuery->getSelectedRelations() as $relation) {
+			$key = $relation->getPathKey();
+			$parentRef = $relation->getParentRelation();
+			$parent = $parentRef === null
 				? $this->rootBranch
-				: $this->branches[$selection->getParentPathKey()] ?? throw LoadRuntimeException::parentBranchMissing($selection->getRelationRef());
+				: $this->branches[$parentRef->getPathKey()] ?? throw LoadRuntimeException::parentBranchMissing($relation);
 
-			$this->branches[$key] = new RelationLoadBranch($selection, $parent, $selection->getRelationRef()->getLoader());
+			$this->branches[$key] = new RelationLoadBranch($relation, $parent, $relation->getLoader());
 		}
 	}
 
@@ -356,7 +362,7 @@ final class LoadRuntime
 
 	private function planColumns(RepresentationSchema $rootSchema): void
 	{
-		$this->mapping->planBranch($this->rootBranch, $rootSchema);
+		$this->mapping->planBranch($this->rootBranch, $rootSchema, $this->includeIdentity);
 
 		$relationBranches = $this->relationBranchesByDepth();
 
@@ -369,7 +375,7 @@ final class LoadRuntime
 			}
 
 			if ($branch->hasQuery()) {
-				$this->mapping->planBranch($branch, $nodeSchema);
+				$this->mapping->planBranch($branch, $nodeSchema, $this->includeIdentity);
 			} else {
 				$branch->setRepresentationSchema($nodeSchema);
 				$branch->setFetchMapping($this->mapping);
@@ -463,7 +469,7 @@ final class LoadRuntime
 	{
 		$usedNames = [];
 
-		foreach ($this->rootQuery->getSelections()->getExplicit() as $selection) {
+		foreach ($this->rootQuery->getSelections()->getAll() as $selection) {
 			$expression = $selection->getExpression();
 			if ($expression instanceof StarExpression) {
 				$source = $expression->getSource();

@@ -30,7 +30,7 @@ $user->profileName
   -> profiles#5.name
 ```
 
-The public object does not need to expose `profile_id`. Assemble writes the hidden source id (`profile.id`) onto the identity overlay that `track()` receives. Root `SelectionTag::INTERNAL` / `SQL_ONLY` keys are masked from public array and object results on the fast path and `iterate()`; they are not the identity bus.
+The public object does not need to expose `profile_id`. When writable assembly runs, it writes the hidden source id (`profile.id`) onto the identity overlay that `track()` receives without exposing it on public array or object results.
 
 When a writable projection is created by `SelectQuery`, the query is the field-target declaration.
 
@@ -43,7 +43,7 @@ Writable export requirements:
 - hydration and sync use the session's Mapper gateway to read scalar fields and relations. Hydration captures visible scalar baselines, and sync reads current values
 - selection aliases and schema paths must match the names exposed by the Mapper. `MapFrom` can match the alias during export, and `MapTo` or a custom mapper can expose the alias during reads
 - `map($object, gateway: $gateway)->shallow()->to([])` reads one object level and preserves nested values as written. The session tracks the exact object instances exposed as `ONE` targets and `MANY` items
-- `prepare()` returns a `WritablePreparation` token (concretely `QueryRepresentationPlan`); the query holds it for that fetch and passes it to `track()`
+- `prepare()` returns a compiled `RepresentationSchema`; the query holds it for that fetch and passes it to `track()`
 - one schema is compiled per fetch operation and reused across rows
 - each object still gets its own `RepresentationState`
 
@@ -90,7 +90,7 @@ $user->profileName
 
 `flush()` updates `profiles.name`, not `users.name`.
 
-The query/projection adopter must have enough identity in the identity overlay to resolve `profiles#5`. Flattened related fields get Implicit source primary-key paths (such as `profile.id`) on the schema; assemble fetches those onto the overlay when the shape needs them, with or without `writable()`. If that identity is missing from the executed result, tracking throws rather than guessing the target row or treating the object as new. `writable()` does not add those columns.
+The query/projection adopter needs source identity to resolve `profiles#5`. Flattened related fields get implicit source primary-key paths such as `profile.id`. Writable assembly fetches those columns into the identity overlay. Tracking throws if the executed result lacks a required identity.
 
 ## Nested flattened related field
 

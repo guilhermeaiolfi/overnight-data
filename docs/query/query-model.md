@@ -70,8 +70,6 @@ $posts->select($posts->all());
 
 `star()` remains as the backward-compatible alias for the same selection expression.
 
-`require()` records an implicit selection with a tag and is used by internal query assembly when fields must be present without becoming caller-facing API.
-
 ## Result export
 
 By default, bound queries return arrays. Object export is opt-in through `to(...)`. Bound execution starts from `DataRuntime` (for example via `SqlRuntimeFactory`):
@@ -156,7 +154,7 @@ $rows = $u
     ->fetchAll();
 ```
 
-Assemble may still fetch hidden required fields for identity. Implicit source primary keys land on the identity overlay for writable `track()`, not on public results. Root selections tagged `SelectionTag::INTERNAL` or `SQL_ONLY` are masked from public array and object results.
+Assemble may still fetch hidden required fields for identity. Implicit source primary keys land on the identity overlay for writable `track()`, not on public results.
 
 When a low-level SQL query selects both public values and a hidden `*`, the compiler gives each declared source column its own private SQL alias. For a collection, this includes hidden field definitions. Physical columns absent from the definition are outside that expansion. A derived source uses its named output columns.
 
@@ -250,8 +248,8 @@ Use getters to inspect the built query:
 
 - `getCollection()`
 - `getSelections()`
-- `getRelationSelections()`
-- `getConditions()` / `getConditionList()` — tagged WHERE list (`USER`, `CORRELATION`, …)
+- `getRelationRefs()` / `getSelectedRelations()` / `hasSelectedRelations()`
+- `getConditions()` / `getConditionList()` — tagged WHERE list (`USER`, `CORRELATION`, `IDENTITY`)
 - `getGroups()`
 - `getHavingConditions()`
 - `getSorts()`

@@ -5,16 +5,13 @@ declare(strict_types=1);
 namespace ON\Data\ORM\Representation\State\Query;
 
 use Closure;
-use InvalidArgumentException;
 use ON\Data\Key;
 use ON\Data\ORM\Exception\StateException;
-use ON\Data\ORM\Representation\Schema\Query\QueryRepresentationPlan;
 use ON\Data\ORM\Representation\State\CleanSourceBinder;
 use ON\Data\ORM\Representation\State\RepresentationState;
 use ON\Data\ORM\Representation\Sync\RepresentationReader;
 use ON\Data\ORM\Representation\Sync\RepresentationSourceReader;
 use ON\Data\ORM\SessionContext;
-use ON\Data\Query\Result\WritablePreparation;
 use ON\Data\Query\Result\WritableResultHandler;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Schema\RelationLoadKnowledge;
@@ -31,18 +28,13 @@ final readonly class QueryResultHydrator implements WritableResultHandler
 		$this->newReader = $newReader ?? static fn (): RepresentationReader => new RepresentationReader();
 	}
 
-	public function prepare(SelectQuery $query): QueryRepresentationPlan
+	public function prepare(SelectQuery $query): RepresentationSchema
 	{
-		return new QueryRepresentationPlan($query->projection());
+		return $query->projection();
 	}
 
-	public function track(SelectQuery $query, WritablePreparation $preparation, array $rawRows, array $objects): void
+	public function track(SelectQuery $query, RepresentationSchema $schema, array $rawRows, array $objects): void
 	{
-		if (! $preparation instanceof QueryRepresentationPlan) {
-			throw new InvalidArgumentException(sprintf('QueryResultHydrator requires %s; %s was provided.', QueryRepresentationPlan::class, $preparation::class));
-		}
-
-		$schema = $preparation->getFetchSchema();
 		$root = null;
 		foreach ($schema->getSources() as $source) {
 			if ($source->isRoot()) {

@@ -86,9 +86,9 @@ final class M2MLoader extends AbstractLoader
 		$branch->requireFields($relation->getCollection()->getPrimaryKey());
 		$parent->requireFields($parentFields);
 		$runtime->continueWith($branch, function (RelationLoadBranch $branch, LoadRuntime $runtime) use ($throughSource, $parentToThrough): void {
-			$selection = $branch->getSelection();
+			$relationRef = $branch->getRelationRef();
 			$rightSource = static fn () => $throughSource;
-			if ($selection->getLimit() === null && ! $selection->hasOffset()) {
+			if ($relationRef->getLimit() === null && ! $relationRef->hasOffset()) {
 				$this->applySeparateQueryOptions($branch);
 				$this->executeSeparateByReferences($branch, $runtime, $parentToThrough, rightSource: $rightSource);
 
@@ -96,8 +96,8 @@ final class M2MLoader extends AbstractLoader
 			}
 
 			$this->applySeparateQueryConditions($branch);
-			$sources = SourceMap::of($branch->getRelationRef(), $branch->getQuery());
-			$sorts = array_map(static fn (Sort $sort): Sort => $sort->rebind($sources), $selection->getSorts());
+			$sources = SourceMap::of($relationRef, $branch->getQuery());
+			$sorts = array_map(static fn (Sort $sort): Sort => $sort->rebind($sources), $relationRef->getSorts());
 			$orderBy = $this->withPrimaryKeyOrder($branch->getQuery(), $sorts);
 			$this->executeSeparateByReferences(
 				$branch,
@@ -110,7 +110,7 @@ final class M2MLoader extends AbstractLoader
 					$orderBy,
 					self::DERIVED_ALIAS,
 					through: $throughSource,
-				)->page($selection->getOffset(), $selection->getLimit()),
+				)->page($relationRef->getOffset(), $relationRef->getLimit()),
 			);
 		});
 	}
@@ -146,6 +146,36 @@ final class M2MLoader extends AbstractLoader
 		);
 
 		RelationKeyQuery::addJoinConditions($throughToTarget, $target, $throughSource);
+
+		return $target;
+	}
+
+	public function correlate(RelationRef $relation): SelectQuery
+	{
+		$definition = $this->definition($relation);
+		$through = $definition->getThrough();
+		$parentQuery = $relation->getQuery();
+		$target = $parentQuery->related($definition->getCollection());
+		$leftSource = $relation->getParentRelation() ?? $parentQuery;
+
+		$throughSource = $target->join(
+			$through->getCollection(),
+			JoinType::INNER,
+			implode('.', $relation->getPath()) . '@through',
+		);
+
+		RelationKeyQuery::addJoinConditions(
+			$through->getKeyPairing()->reverse(),
+			$throughSource,
+			$target,
+		);
+
+		RelationKeyQuery::correlateRightToLeft(
+			$definition->getKeyPairing(),
+			$target,
+			$throughSource,
+			$leftSource,
+		);
 
 		return $target;
 	}

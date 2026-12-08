@@ -689,9 +689,7 @@ final class FlushCompilerTest extends TestCase
 		self::assertCount(2, $plan->getWrites());
 		self::assertSame($card1, $plan->getWrites()[0]->record);
 		self::assertSame($card2, $plan->getWrites()[1]->record);
-		self::assertCount(2, $plan->getWrites()[1]->conditions);
-		self::assertSame($sourceA, $plan->getWrites()[1]->conditions[0]['fieldSource']);
-		self::assertSame($sourceB, $plan->getWrites()[1]->conditions[1]['fieldSource']);
+		self::assertSame([$c1, $c2], $plan->getWrites()[1]->conditions);
 	}
 
 	public function testCoalescesForwardAndInverseM2mAttachesSharingGeneratedJoinField(): void

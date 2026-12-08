@@ -12,7 +12,6 @@ use ON\Data\Query\Expression\ValueExpressionInterface;
 use ON\Data\Query\Join;
 use function ON\Data\Query\query;
 use ON\Data\Query\QuerySourceInterface;
-use ON\Data\Query\Selection\SelectionTag;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Query\Sort\Sort;
 use ON\Data\Query\SourceMap;
@@ -48,7 +47,7 @@ final class PartitionedRelationQuery
 		?Join $through = null,
 	): self {
 		$inner = $childQuery->copy();
-		$inner->getSelections()->removeByTag(SelectionTag::DEFAULT);
+		$inner->getSelections()->clearDefault();
 		$carryAliases = DerivedOutputColumns::names($inner);
 		$carryFields = [];
 		foreach ($inner->getSelections()->getAll() as $selection) {
@@ -79,7 +78,7 @@ final class PartitionedRelationQuery
 			}
 
 			$partAlias = '__ondata_part_' . $fieldName;
-			$inner->getSelections()->addExplicit([$field->as($partAlias)]);
+			$inner->getSelections()->addAll([$field->as($partAlias)]);
 			$partitionAliases[$fieldName] = $partAlias;
 		}
 
@@ -89,7 +88,7 @@ final class PartitionedRelationQuery
 			[$inner, $partitionBy, $orderBy] = self::distinctMemberships($inner, $partitionBy, $partitionAliases, $orderBy);
 		}
 
-		$inner->getSelections()->addExplicit([
+		$inner->getSelections()->addAll([
 			x()->fn()->rowNumber()->over(partitionBy: $partitionBy, orderBy: $orderBy)->as(self::RANK_ALIAS),
 		]);
 
@@ -98,7 +97,7 @@ final class PartitionedRelationQuery
 		$outer->getSelections()->clear();
 
 		if ($carryAliases !== []) {
-			$outer->getSelections()->addExplicit(array_map(
+			$outer->getSelections()->addAll(array_map(
 				static fn (string $alias) => (new SourceFieldExpression($ranked, $alias, $carryFields[$alias] ?? null))->as($alias),
 				$carryAliases,
 			));
@@ -122,14 +121,14 @@ final class PartitionedRelationQuery
 		foreach ($inner->getCollection()->getPrimaryKey() as $field) {
 			$partitionBy[] = $inner->field($field);
 		}
-		$inner->getSelections()->addExplicit([
+		$inner->getSelections()->addAll([
 			x()->fn()->rowNumber()->over(partitionBy: $partitionBy, orderBy: $orderBy)->as(self::MEMBERSHIP_RANK_ALIAS),
 		]);
 
 		$sortDirections = [];
 		foreach ($orderBy as $index => $sort) {
 			$alias = '__ondata_sort_' . $index;
-			$inner->getSelections()->addExplicit([$sort->getExpression()->as($alias)]);
+			$inner->getSelections()->addAll([$sort->getExpression()->as($alias)]);
 			$sortDirections[$alias] = $sort->getDirection();
 		}
 		$memberships = $inner->as('__ondata_memberships');
