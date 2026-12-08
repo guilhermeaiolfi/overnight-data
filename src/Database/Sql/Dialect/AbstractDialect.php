@@ -4,8 +4,9 @@ declare(strict_types=1);
 
 namespace ON\Data\Database\Sql\Dialect;
 
+use ON\Data\Database\Exception\UnsupportedQueryException;
 use ON\Data\Database\Sql\SqlFragment;
-use ON\Data\Query\QueryFunction\Standard\Temporal\TemporalPart;
+use ON\Data\Query\QueryFunction\Standard\Temporal\DatePart;
 
 /** @internal */
 abstract class AbstractDialect implements DialectInterface
@@ -63,7 +64,8 @@ abstract class AbstractDialect implements DialectInterface
 	public function compileInsert(string $table, array $columns, array $valuePlaceholders, array $returningColumns): string
 	{
 		$sql = 'INSERT INTO ' . $table . $this->insertColumns($columns) . ' ' . $this->insertValues($valuePlaceholders);
-		if ($returningColumns !== [] && $this->supportsInsertReturning()) {
+		if ($returningColumns !== []) {
+			$this->assertSupportsInsertReturning();
 			$sql .= ' RETURNING ' . implode(', ', $returningColumns);
 		}
 
@@ -75,9 +77,42 @@ abstract class AbstractDialect implements DialectInterface
 		return true;
 	}
 
-	public function compileTemporal(TemporalPart $part, string $argumentSql): ?string
+	public function supportsLastInsertId(): bool
+	{
+		return true;
+	}
+
+	public function normalizeLastInsertId(string|false $id): int|string|null
+	{
+		if ($id === false || $id === '') {
+			return null;
+		}
+
+		$integer = filter_var($id, FILTER_VALIDATE_INT);
+
+		return $integer === false ? $id : $integer;
+	}
+
+	public function compileInsertAffectedRowsFallback(): ?SqlFragment
 	{
 		return null;
+	}
+
+	public function compileDate(string $argumentSql): ?string
+	{
+		return null;
+	}
+
+	public function compileExtract(DatePart $part, string $argumentSql): ?string
+	{
+		return null;
+	}
+
+	final protected function assertSupportsInsertReturning(): void
+	{
+		if (! $this->supportsInsertReturning()) {
+			throw UnsupportedQueryException::forReason('This dialect does not support returning columns from INSERT.');
+		}
 	}
 
 	/** @param list<string> $columns */

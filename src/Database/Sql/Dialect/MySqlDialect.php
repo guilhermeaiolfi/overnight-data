@@ -6,7 +6,7 @@ namespace ON\Data\Database\Sql\Dialect;
 
 use InvalidArgumentException;
 use ON\Data\Database\DatabaseFamily;
-use ON\Data\Query\QueryFunction\Standard\Temporal\TemporalPart;
+use ON\Data\Query\QueryFunction\Standard\Temporal\DatePart;
 
 /** @internal */
 final class MySqlDialect extends AbstractDialect
@@ -40,14 +40,18 @@ final class MySqlDialect extends AbstractDialect
 		return $this->family === DatabaseFamily::MariaDB && $this->returning;
 	}
 
-	public function compileTemporal(TemporalPart $part, string $argumentSql): string
+	public function normalizeLastInsertId(string|false $id): int|string|null
 	{
-		return match ($part) {
-			TemporalPart::Date => "DATE({$argumentSql})",
-			TemporalPart::Year => "YEAR({$argumentSql})",
-			TemporalPart::Month => "MONTH({$argumentSql})",
-			TemporalPart::Day => "DAY({$argumentSql})",
-			TemporalPart::Hour => "HOUR({$argumentSql})",
-		};
+		return $id === '0' ? null : parent::normalizeLastInsertId($id);
+	}
+
+	public function compileDate(string $argumentSql): string
+	{
+		return "DATE({$argumentSql})";
+	}
+
+	public function compileExtract(DatePart $part, string $argumentSql): string
+	{
+		return strtoupper($part->value) . "({$argumentSql})";
 	}
 }

@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace ON\Data\Database\Sql;
 
 use ON\Data\Database\ConnectionInterface;
-use ON\Data\Database\DatabaseFamily;
 use ON\Data\Database\Sql\Dialect\DialectFactory;
 use ON\Data\Database\Sql\Dialect\DialectInterface;
 use ON\Data\Definition\Collection\CollectionInterface;
@@ -68,26 +67,31 @@ final class SqlCommandExecutor implements TransactionalCommandExecutorInterface
 		if ($pending !== [] && $this->dialect->supportsInsertReturning()) {
 			$stmt = $this->compiler->insert($command, $pending);
 			$row = $this->connection->fetchOne($stmt->sql, $stmt->params);
+			$affected = $row === null ? $this->insertAffectedRowsFallback() : 1;
 
-			return new CommandResult($row === null ? $this->sqliteChanges() : 1, $this->mapReadback($row, $pending));
+			return new CommandResult($affected, $this->mapReadback($row, $pending));
 		}
 
 		$generatedKey = $this->generatedPrimaryKey($command);
-		if ($generatedKey !== null && $this->dialect->family() === DatabaseFamily::SqlServer) {
-			throw new InvalidCommandException('SQL Server requires OUTPUT to recover a generated primary key safely.');
+		if ($generatedKey !== null && ! $this->dialect->supportsLastInsertId()) {
+			throw new InvalidCommandException('This dialect requires the INSERT to return the generated primary key.');
 		}
 
 		$affected = $this->executeStatement($this->compiler->insert($command, []));
 		if ($affected === 0) {
-			$affected = $this->sqliteChanges();
+			$affected = $this->insertAffectedRowsFallback();
 		}
-
-		$generated = $generatedKey !== null && $affected > 0
-			? $this->generatedValuesViaLastInsertId($generatedKey)
-			: [];
-
 		if ($affected === 0) {
 			return new CommandResult(0);
+		}
+
+		$generated = [];
+		if ($generatedKey !== null) {
+			$id = $this->connection->lastInsertId($generatedKey->getGeneratorSequence());
+			$key = $this->dialect->normalizeLastInsertId($id);
+			if ($key !== null) {
+				$generated[$generatedKey->getName()] = $key;
+			}
 		}
 
 		$remaining = array_values(array_filter(
@@ -122,13 +126,17 @@ final class SqlCommandExecutor implements TransactionalCommandExecutorInterface
 		return max(0, $this->connection->execute($stmt->sql, $stmt->params));
 	}
 
-	private function sqliteChanges(): int
+	private function insertAffectedRowsFallback(): int
 	{
-		if ($this->dialect->family() !== DatabaseFamily::Sqlite) {
+		$stmt = $this->dialect->compileInsertAffectedRowsFallback();
+		if ($stmt === null) {
 			return 0;
 		}
 
-		return max(0, (int) ($this->connection->fetchOne('SELECT CHANGES() AS affected')['affected'] ?? 0));
+		$row = $this->connection->fetchOne($stmt->sql, $stmt->params);
+		$count = $row === null ? null : reset($row);
+
+		return is_numeric($count) ? max(0, (int) $count) : 0;
 	}
 
 	/** @return list<FieldInterface> */
@@ -234,22 +242,5 @@ final class SqlCommandExecutor implements TransactionalCommandExecutorInterface
 			&& $field->isGeneratedWhen(When::INSERT)
 			? $field
 			: null;
-	}
-
-	/** @return array<string, mixed> */
-	private function generatedValuesViaLastInsertId(FieldInterface $field): array
-	{
-		$id = $this->connection->lastInsertId($field->getGeneratorSequence());
-		if ($id === false || $id === '') {
-			return [];
-		}
-
-		if ($id === '0' && in_array($this->dialect->family(), [DatabaseFamily::MySQL, DatabaseFamily::MariaDB], true)) {
-			return [];
-		}
-
-		$integer = filter_var($id, FILTER_VALIDATE_INT);
-
-		return [$field->getName() => $integer === false ? $id : $integer];
 	}
 }

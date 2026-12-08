@@ -5,7 +5,8 @@ declare(strict_types=1);
 namespace ON\Data\Database\Sql\Dialect;
 
 use ON\Data\Database\DatabaseFamily;
-use ON\Data\Query\QueryFunction\Standard\Temporal\TemporalPart;
+use ON\Data\Database\Sql\SqlFragment;
+use ON\Data\Query\QueryFunction\Standard\Temporal\DatePart;
 
 /** @internal */
 final class SqliteDialect extends AbstractDialect
@@ -26,14 +27,25 @@ final class SqliteDialect extends AbstractDialect
 		return $this->returning;
 	}
 
-	public function compileTemporal(TemporalPart $part, string $argumentSql): string
+	public function compileInsertAffectedRowsFallback(): SqlFragment
 	{
-		return match ($part) {
-			TemporalPart::Date => "date({$argumentSql})",
-			TemporalPart::Year => "CAST(strftime('%Y', {$argumentSql}) AS INTEGER)",
-			TemporalPart::Month => "CAST(strftime('%m', {$argumentSql}) AS INTEGER)",
-			TemporalPart::Day => "CAST(strftime('%d', {$argumentSql}) AS INTEGER)",
-			TemporalPart::Hour => "CAST(strftime('%H', {$argumentSql}) AS INTEGER)",
+		return SqlFragment::raw('SELECT CHANGES() AS affected');
+	}
+
+	public function compileDate(string $argumentSql): string
+	{
+		return "date({$argumentSql})";
+	}
+
+	public function compileExtract(DatePart $part, string $argumentSql): string
+	{
+		$format = match ($part) {
+			DatePart::Year => '%Y',
+			DatePart::Month => '%m',
+			DatePart::Day => '%d',
+			DatePart::Hour => '%H',
 		};
+
+		return "CAST(strftime('{$format}', {$argumentSql}) AS INTEGER)";
 	}
 }

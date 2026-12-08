@@ -4,10 +4,10 @@ declare(strict_types=1);
 
 namespace ON\Data\Query\QueryFunction\Standard\Temporal;
 
-final class Hour extends AbstractTemporalFunction
+final class Hour extends AbstractDatePartFunction
 {
-	public function part(): TemporalPart
+	public function part(): DatePart
 	{
-		return TemporalPart::Hour;
+		return DatePart::Hour;
 	}
 }

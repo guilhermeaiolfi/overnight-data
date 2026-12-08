@@ -36,7 +36,7 @@
 - Custom SQL connections and transactional command executors must implement `isInTransaction(): ?bool`. Return the adapter's actual transaction state when available, or `null` only if `transaction()` guarantees a root commit boundary rather than savepoint nesting. A transactional command executor also implements the command execution contract.
 - An update whose schema contains only relations now uses the supplied owner identity. Previously it could schedule an insert for a new owner.
 - `RepresentationAdoptionEngine::attach()` accepts a schema or `null` as its second argument and reads lifecycle and identity from the staged intent. `FlatIntentOp` accepts a `RepresentationIntentLifecycle` value.
-- **SQL adapters.** Implement `DialectInterface::compileTemporal(TemporalPart $part, string $argumentSql): ?string` for temporal expressions. The SQLite executor now owns its affected-row fallback. `CommandExecutor` wraps a `TransactionalCommandExecutorInterface`.
+- **SQL adapters.** Custom dialects implement `DialectInterface::compileDate()` for calendar-date conversion and `compileExtract()` for numeric `DatePart` extraction. For insert readback, implement `supportsLastInsertId()`, `normalizeLastInsertId()`, and `compileInsertAffectedRowsFallback()`. `compileInsert()` rejects unsupported requests for returned columns. `CommandExecutor` wraps a `TransactionalCommandExecutorInterface`.
 - **Flush observers.** Pass `observer: $history` to the session or flush executor, or call `FlushExecutor::withObserver($history)`. Use `getObserver()` to retrieve the configured observer. `FlushHistory` implements `FlushObserverInterface`, and the returned `FlushScopeInterface` receives command results and commit notifications.
 
 ## What documentation means

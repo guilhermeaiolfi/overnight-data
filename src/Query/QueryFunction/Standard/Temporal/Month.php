@@ -4,10 +4,10 @@ declare(strict_types=1);
 
 namespace ON\Data\Query\QueryFunction\Standard\Temporal;
 
-final class Month extends AbstractTemporalFunction
+final class Month extends AbstractDatePartFunction
 {
-	public function part(): TemporalPart
+	public function part(): DatePart
 	{
-		return TemporalPart::Month;
+		return DatePart::Month;
 	}
 }

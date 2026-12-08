@@ -6,6 +6,7 @@ namespace Tests\ON\Data\Database\Sql;
 
 use ON\Data\Database\DatabaseFamily;
 use ON\Data\Database\DatabasePlatformInterface;
+use ON\Data\Database\Exception\UnsupportedQueryException;
 use ON\Data\Database\Pdo\PdoConnection;
 use ON\Data\Database\Sql\Dialect\AbstractDialect;
 use ON\Data\Database\Sql\Dialect\DialectFactory;
@@ -21,11 +22,9 @@ use ON\Data\Definition\Registry;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\ORM\Persistence\DeleteCommand;
 use function ON\Data\Query\query;
+use ON\Data\Query\QueryFunction\QueryFunctionInterface;
+use ON\Data\Query\QueryFunction\Standard\Temporal\DatePart;
 use ON\Data\Query\QueryFunction\Standard\Temporal\DateValue;
-use ON\Data\Query\QueryFunction\Standard\Temporal\Day;
-use ON\Data\Query\QueryFunction\Standard\Temporal\Hour;
-use ON\Data\Query\QueryFunction\Standard\Temporal\Month;
-use ON\Data\Query\QueryFunction\Standard\Temporal\TemporalPart;
 use ON\Data\Query\QueryFunction\Standard\Temporal\Year;
 use ON\Data\Query\QueryFunction\UnsupportedQueryFunctionException;
 use function ON\Data\Query\x;
@@ -194,6 +193,20 @@ final class DialectTest extends TestCase
 		];
 	}
 
+	#[DataProvider('dialectsWithoutInsertReturning')]
+	public function testCompileInsertRejectsUnsupportedReturningColumns(DialectInterface $dialect): void
+	{
+		$this->expectException(UnsupportedQueryException::class);
+		$dialect->compileInsert('notes', [], [], ['id']);
+	}
+
+	/** @return iterable<string, array{DialectInterface}> */
+	public static function dialectsWithoutInsertReturning(): iterable
+	{
+		yield 'default syntax' => [new MySqlDialect()];
+		yield 'SQL Server syntax' => [new SqlServerDialect(returning: false)];
+	}
+
 	#[DataProvider('temporalDialects')]
 	public function testDialectsCompileTemporalFunctions(
 		DialectInterface $dialect,
@@ -204,11 +217,11 @@ final class DialectTest extends TestCase
 		string $expectedDay,
 		string $expectedHour,
 	): void {
-		self::assertSame($expectedDate, $dialect->compileTemporal(TemporalPart::Date, $argSql));
-		self::assertSame($expectedYear, $dialect->compileTemporal(TemporalPart::Year, $argSql));
-		self::assertSame($expectedMonth, $dialect->compileTemporal(TemporalPart::Month, $argSql));
-		self::assertSame($expectedDay, $dialect->compileTemporal(TemporalPart::Day, $argSql));
-		self::assertSame($expectedHour, $dialect->compileTemporal(TemporalPart::Hour, $argSql));
+		self::assertSame($expectedDate, $dialect->compileDate($argSql));
+		self::assertSame($expectedYear, $dialect->compileExtract(DatePart::Year, $argSql));
+		self::assertSame($expectedMonth, $dialect->compileExtract(DatePart::Month, $argSql));
+		self::assertSame($expectedDay, $dialect->compileExtract(DatePart::Day, $argSql));
+		self::assertSame($expectedHour, $dialect->compileExtract(DatePart::Hour, $argSql));
 	}
 
 	public static function temporalDialects(): iterable
@@ -251,7 +264,9 @@ final class DialectTest extends TestCase
 		];
 	}
 
-	public function testTemporalFunctionsThrowUnsupportedWhenDialectReturnsNull(): void
+	/** @param class-string<QueryFunctionInterface> $function */
+	#[DataProvider('unsupportedTemporalFunctions')]
+	public function testTemporalFunctionsThrowUnsupportedWhenDialectReturnsNull(string $function): void
 	{
 		$dialect = new class () extends AbstractDialect {
 			public function family(): DatabaseFamily
@@ -260,20 +275,21 @@ final class DialectTest extends TestCase
 			}
 		};
 		$platform = $this->createStub(DatabasePlatformInterface::class);
-		$platform->method('family')->willReturn(DatabaseFamily::SqlServer);
+		$platform->method('family')->willReturn(DatabaseFamily::Sqlite);
 		$events = (new Registry())->collection('events')->field('createdAt', 'datetime')->end();
 		$query = query($events);
-		$query->select(
-			x()->fn()->call(DateValue::class, $query->createdAt)->as('d'),
-			x()->fn()->call(Year::class, $query->createdAt)->as('y'),
-			x()->fn()->call(Month::class, $query->createdAt)->as('m'),
-			x()->fn()->call(Day::class, $query->createdAt)->as('day'),
-			x()->fn()->call(Hour::class, $query->createdAt)->as('h'),
-		);
+		$query->select(x()->fn()->call($function, $query->createdAt)->as('date_value'));
 		$compiler = new SqlQueryCompiler($dialect, $platform, ConversionGateway::createDefault());
 
 		$this->expectException(UnsupportedQueryFunctionException::class);
-		$this->expectExceptionMessage(DateValue::class);
+		$this->expectExceptionMessage(sprintf('Query function %s is not supported on database platform sqlserver.', $function));
 		$compiler->compile($query);
+	}
+
+	/** @return iterable<string, array{class-string<QueryFunctionInterface>}> */
+	public static function unsupportedTemporalFunctions(): iterable
+	{
+		yield 'date conversion' => [DateValue::class];
+		yield 'date part extraction' => [Year::class];
 	}
 }
