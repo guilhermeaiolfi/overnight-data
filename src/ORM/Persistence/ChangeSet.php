@@ -68,7 +68,10 @@ final readonly class ChangeSet
 		$this->recordsByHash = $indexed;
 	}
 
-	public static function capture(SessionContext $context): self
+	/**
+	 * @param array<string, array<string, mixed>> $pendingRecordUpdates
+	 */
+	public static function capture(SessionContext $context, array $pendingRecordUpdates = []): self
 	{
 		$recordStatesByHash = [];
 		$allRecords = [];
@@ -77,10 +80,13 @@ final readonly class ChangeSet
 		foreach ($context->getRecords()->getAll() as $record) {
 			$hash = $record->getStateHash();
 			$recordStatesByHash[$hash] = $record;
-			$snapshot = RecordSnapshot::fromState($record);
+			$updates = $pendingRecordUpdates[$hash] ?? [];
+			$snapshot = $updates === []
+				? RecordSnapshot::fromState($record)
+				: RecordSnapshot::fromStateWithUpdates($record, $updates);
 			$allRecords[$hash] = $snapshot;
 
-			if (! $record->isClean()) {
+			if (! $snapshot->isClean()) {
 				$changedRecords[] = $snapshot;
 			}
 		}

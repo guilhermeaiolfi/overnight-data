@@ -9,7 +9,6 @@ use ON\Data\ORM\Exception\NonTransactionalFlushException;
 use ON\Data\ORM\Exception\PersistenceException;
 use ON\Data\ORM\Representation\Sync\RepresentationSyncer;
 use ON\Data\ORM\SessionContext;
-use Throwable;
 
 final class FlushExecutor
 {
@@ -82,30 +81,23 @@ final class FlushExecutor
 		?FlushScopeInterface $scope,
 	): FlushResult {
 		$prepare?->__invoke();
-		$checkpoint = $context->checkpoint();
 
-		try {
-			$syncResult = $this->syncer->sync($context);
-			$changeSet = ChangeSet::capture($context);
-			$plan = $this->compiler->compile($changeSet);
-			$attempt = new FlushAttempt($plan, $scope, $this->fieldGenerators, $this->affectedRows);
+		$stagedSync = $this->syncer->plan($context);
+		$changeSet = ChangeSet::capture($context, $stagedSync->getRecordFieldUpdates());
+		$plan = $this->compiler->compile($changeSet);
+		$attempt = new FlushAttempt($plan, $scope, $this->fieldGenerators, $this->affectedRows);
 
-			if (! $plan->isEmpty()) {
-				$transactionalExecutor->transaction(static function () use ($attempt, $transactionalExecutor, $context): void {
-					$attempt->execute($transactionalExecutor);
-					$attempt->validatePublication($context);
-				});
-			}
-		} catch (Throwable $exception) {
-			$checkpoint->restore();
-
-			throw $exception;
+		if (! $plan->isEmpty()) {
+			$transactionalExecutor->transaction(static function () use ($attempt, $transactionalExecutor, $context): void {
+				$attempt->execute($transactionalExecutor);
+				$attempt->validatePublication($context);
+			});
 		}
 
-		$attempt->publish($context);
+		$attempt->publish($context, $stagedSync);
 
 		return new FlushResult(
-			$syncResult->getSyncPlans(),
+			$stagedSync->getSyncPlans(),
 			$attempt->getCommandResults(),
 		);
 	}
