@@ -15,18 +15,25 @@ use ON\Data\Query\Exception\RelationSelectionException;
 final class RelationOutputProcessor
 {
 	/**
-	 * @return array{0: list<array<string, mixed>>, 1: list<array<string, mixed>>}
+	 * @return array{0: list<array<string, mixed>>, 1: list<array<string, mixed>>|null}
 	 */
-	public function processRoot(RootLoadBranch $root): array
+	public function processRoot(RootLoadBranch $root, bool $includeIdentity = true): array
 	{
 		$publicPaths = $this->publicScalarPathsFor($root);
 		$projected = [];
 
 		foreach ($root->getRecords() as $record) {
-			$projected[] = $this->projectLevelRecord($root, $record, $publicPaths, projectScalars: true, promotionParent: 'root');
+			$projected[] = $this->projectLevelRecord(
+				$root,
+				$record,
+				$publicPaths,
+				projectScalars: true,
+				promotionParent: 'root',
+				includeIdentity: $includeIdentity,
+			);
 		}
 
-		return $this->splitProjectedList($projected);
+		return $this->splitProjectedList($projected, $includeIdentity);
 	}
 
 	/**
@@ -35,10 +42,13 @@ final class RelationOutputProcessor
 	 * that must keep multiplied rows.
 	 *
 	 * @param list<array<string, mixed>> $rows
-	 * @return array{0: list<array<string, mixed>>, 1: list<array<string, mixed>>}
+	 * @return array{0: list<array<string, mixed>>, 1: list<array<string, mixed>>|null}
 	 */
-	public function processRawRows(RootLoadBranch $root, array $rows): array
-	{
+	public function processRawRows(
+		RootLoadBranch $root,
+		array $rows,
+		bool $includeIdentity = true,
+	): array {
 		$publicPaths = $this->publicScalarPathsFor($root);
 		$projected = [];
 
@@ -49,24 +59,27 @@ final class RelationOutputProcessor
 				$publicPaths,
 				projectScalars: true,
 				promotionParent: 'root',
+				includeIdentity: $includeIdentity,
 			);
 		}
 
-		return $this->splitProjectedList($projected);
+		return $this->splitProjectedList($projected, $includeIdentity);
 	}
 
 	/**
 	 * @param list<ProjectedRow> $projected
-	 * @return array{0: list<array<string, mixed>>, 1: list<array<string, mixed>>}
+	 * @return array{0: list<array<string, mixed>>, 1: list<array<string, mixed>>|null}
 	 */
-	private function splitProjectedList(array $projected): array
+	private function splitProjectedList(array $projected, bool $includeIdentity): array
 	{
 		$public = [];
-		$identity = [];
+		$identity = $includeIdentity ? [] : null;
 
 		foreach ($projected as $row) {
 			$public[] = $row['public'];
-			$identity[] = $row['identity'];
+			if ($identity !== null) {
+				$identity[] = $row['identity'];
+			}
 		}
 
 		return [$public, $identity];
@@ -76,13 +89,16 @@ final class RelationOutputProcessor
 	 * @param ResultRecord|list<ResultRecord>|null $value
 	 * @return list<ProjectedRow>|ProjectedRow|null
 	 */
-	private function buildVisibleOutput(RelationLoadBranch $branch, ResultRecord|array|null $value): array|null
-	{
+	private function buildVisibleOutput(
+		RelationLoadBranch $branch,
+		ResultRecord|array|null $value,
+		bool $includeIdentity,
+	): array|null {
 		if ($branch->returnsMany()) {
 			$projected = [];
 
 			foreach (is_array($value) ? $value : [] as $record) {
-				$projected[] = $this->buildVisibleRecord($branch, $record);
+				$projected[] = $this->buildVisibleRecord($branch, $record, $includeIdentity);
 			}
 
 			return $projected;
@@ -92,14 +108,14 @@ final class RelationOutputProcessor
 			return null;
 		}
 
-		return $this->buildVisibleRecord($branch, $value);
+		return $this->buildVisibleRecord($branch, $value, $includeIdentity);
 	}
 
 	/**
 	 * @param list<ProjectedRow>|ProjectedRow|null $projected
 	 * @return array{0: mixed, 1: mixed}
 	 */
-	private function splitVisibleOutput(array|null $projected, bool $many): array
+	private function splitVisibleOutput(array|null $projected, bool $many, bool $includeIdentity): array
 	{
 		if ($many) {
 			$public = [];
@@ -107,10 +123,12 @@ final class RelationOutputProcessor
 
 			foreach (is_array($projected) ? $projected : [] as $row) {
 				$public[] = $row['public'];
-				$identity[] = $row['identity'];
+				if ($includeIdentity) {
+					$identity[] = $row['identity'];
+				}
 			}
 
-			return [$public, $identity];
+			return [$public, $includeIdentity ? $identity : null];
 		}
 
 		if ($projected === null) {
@@ -118,22 +136,26 @@ final class RelationOutputProcessor
 		}
 
 		/** @var ProjectedRow $projected */
-		return [$projected['public'], $projected['identity']];
+		return [$projected['public'], $includeIdentity ? $projected['identity'] : null];
 	}
 
 	/**
 	 * @param ResultRecord|list<ResultRecord>|null $value
 	 * @return HiddenPromotions
 	 */
-	private function collectHiddenOutput(RelationLoadBranch $branch, ResultRecord|array|null $value): array
-	{
+	private function collectHiddenOutput(
+		RelationLoadBranch $branch,
+		ResultRecord|array|null $value,
+		bool $includeIdentity,
+	): array {
 		if ($branch->returnsMany()) {
 			$promoted = $this->defaultHiddenPromotions($branch, true);
 
 			foreach (is_array($value) ? $value : [] as $record) {
 				$this->mergeHiddenCollectionPromotions(
 					$promoted,
-					$this->collectHiddenRecordOutput($branch, $record),
+					$this->collectHiddenRecordOutput($branch, $record, $includeIdentity),
+					$includeIdentity,
 				);
 			}
 
@@ -144,20 +166,24 @@ final class RelationOutputProcessor
 			return $this->defaultHiddenPromotions($branch);
 		}
 
-		return $this->collectHiddenRecordOutput($branch, $value);
+		return $this->collectHiddenRecordOutput($branch, $value, $includeIdentity);
 	}
 
 	/**
 	 * @return ProjectedRow
 	 */
-	private function buildVisibleRecord(RelationLoadBranch $branch, ResultRecord $record): array
-	{
+	private function buildVisibleRecord(
+		RelationLoadBranch $branch,
+		ResultRecord $record,
+		bool $includeIdentity,
+	): array {
 		return $this->projectLevelRecord(
 			$branch,
 			$record,
 			$this->publicScalarPathsFor($branch),
 			projectScalars: $branch->getRelationRef()->isSelected(),
 			promotionParent: $this->promotionPath($branch),
+			includeIdentity: $includeIdentity,
 		);
 	}
 
@@ -171,12 +197,13 @@ final class RelationOutputProcessor
 		array $publicPaths,
 		bool $projectScalars,
 		string $promotionParent,
+		bool $includeIdentity,
 	): array {
 		$public = [];
 		$identity = [];
 
 		if ($projectScalars) {
-			[$public, $identity] = $this->projectScalars($branch, $record, $publicPaths);
+			[$public, $identity] = $this->projectScalars($branch, $record, $publicPaths, $includeIdentity);
 		}
 
 		foreach ($branch->getChildren() as $child) {
@@ -184,15 +211,26 @@ final class RelationOutputProcessor
 			$value = $record->children[$name] ?? ($child->returnsMany() ? [] : null);
 
 			if ($child->getRelationRef()->isVisible()) {
-				[$public[$name], $identity[$name]] = $this->splitVisibleOutput(
-					$this->buildVisibleOutput($child, $value),
+				[$childPublic, $childIdentity] = $this->splitVisibleOutput(
+					$this->buildVisibleOutput($child, $value, $includeIdentity),
 					$child->returnsMany(),
+					$includeIdentity,
 				);
+				$public[$name] = $childPublic;
+				if ($includeIdentity) {
+					$identity[$name] = $childIdentity;
+				}
 
 				continue;
 			}
 
-			$this->mergePromotions($public, $identity, $this->collectHiddenOutput($child, $value), $promotionParent);
+			$this->mergePromotions(
+				$public,
+				$identity,
+				$this->collectHiddenOutput($child, $value, $includeIdentity),
+				$promotionParent,
+				$includeIdentity,
+			);
 		}
 
 		return ['public' => $public, 'identity' => $identity];
@@ -202,13 +240,21 @@ final class RelationOutputProcessor
 	 * @param list<string> $publicPaths
 	 * @return array{0: array<string, mixed>, 1: array<string, mixed>}
 	 */
-	private function projectScalars(LoadBranch $branch, ResultRecord $record, array $publicPaths): array
-	{
+	private function projectScalars(
+		LoadBranch $branch,
+		ResultRecord $record,
+		array $publicPaths,
+		bool $includeIdentity,
+	): array {
 		$public = [];
 		$identity = [];
 
 		foreach ($publicPaths as $path) {
 			$this->assignPathValue($public, $branch, $record, $path);
+		}
+
+		if (! $includeIdentity) {
+			return [$public, $identity];
 		}
 
 		foreach ($this->implicitScalarPathsFor($branch) as $path) {
@@ -340,8 +386,11 @@ final class RelationOutputProcessor
 	/**
 	 * @return HiddenPromotions
 	 */
-	private function collectHiddenRecordOutput(RelationLoadBranch $branch, ResultRecord $record): array
-	{
+	private function collectHiddenRecordOutput(
+		RelationLoadBranch $branch,
+		ResultRecord $record,
+		bool $includeIdentity,
+	): array {
 		$promoted = [];
 
 		foreach ($branch->getChildren() as $child) {
@@ -349,7 +398,7 @@ final class RelationOutputProcessor
 			$value = $record->children[$name] ?? ($child->returnsMany() ? [] : null);
 
 			if ($child->getRelationRef()->isVisible()) {
-				$items = $this->projectPromotionItems($child, $value);
+				$items = $this->projectPromotionItems($child, $value, $includeIdentity);
 				$first = $items !== [] ? reset($items) : null;
 				$promoted[$name] = [
 					'branch' => $child,
@@ -357,9 +406,11 @@ final class RelationOutputProcessor
 					'value' => $child->returnsMany()
 						? array_column($items, 'value')
 						: ($first['value'] ?? null),
-					'overlay' => $child->returnsMany()
-						? array_column($items, 'overlay')
-						: ($first['overlay'] ?? null),
+					'overlay' => $includeIdentity
+						? ($child->returnsMany()
+							? array_column($items, 'overlay')
+							: ($first['overlay'] ?? null))
+						: null,
 					'items' => $items,
 				];
 
@@ -368,7 +419,7 @@ final class RelationOutputProcessor
 
 			$this->mergeHiddenNameMaps(
 				$promoted,
-				$this->collectHiddenOutput($child, $value),
+				$this->collectHiddenOutput($child, $value, $includeIdentity),
 				$this->promotionPath($branch),
 			);
 		}
@@ -415,8 +466,11 @@ final class RelationOutputProcessor
 	 * @param ResultRecord|list<ResultRecord>|null $value
 	 * @return array<int, HiddenPromotionItem>
 	 */
-	private function projectPromotionItems(RelationLoadBranch $branch, ResultRecord|array|null $value): array
-	{
+	private function projectPromotionItems(
+		RelationLoadBranch $branch,
+		ResultRecord|array|null $value,
+		bool $includeIdentity,
+	): array {
 		if ($branch->returnsMany()) {
 			$items = [];
 
@@ -427,7 +481,7 @@ final class RelationOutputProcessor
 					continue;
 				}
 
-				$projected = $this->buildVisibleRecord($branch, $record);
+				$projected = $this->buildVisibleRecord($branch, $record, $includeIdentity);
 				$items[$identity] = [
 					'identity' => $identity,
 					'value' => $projected['public'],
@@ -443,7 +497,7 @@ final class RelationOutputProcessor
 		}
 
 		$identity = spl_object_id($value);
-		$projected = $this->buildVisibleRecord($branch, $value);
+		$projected = $this->buildVisibleRecord($branch, $value, $includeIdentity);
 
 		return [
 			$identity => [
@@ -459,15 +513,22 @@ final class RelationOutputProcessor
 	 * @param array<string, mixed> $identity
 	 * @param HiddenPromotions $promotions
 	 */
-	private function mergePromotions(array &$public, array &$identity, array $promotions, string $parentPath): void
-	{
+	private function mergePromotions(
+		array &$public,
+		array &$identity,
+		array $promotions,
+		string $parentPath,
+		bool $includeIdentity,
+	): void {
 		foreach ($promotions as $name => $entry) {
-			if (array_key_exists($name, $public) || array_key_exists($name, $identity)) {
+			if (array_key_exists($name, $public) || ($includeIdentity && array_key_exists($name, $identity))) {
 				throw RelationSelectionException::ambiguousPromotion($parentPath, $name);
 			}
 
 			$public[$name] = $entry['value'];
-			$identity[$name] = $entry['overlay'];
+			if ($includeIdentity) {
+				$identity[$name] = $entry['overlay'];
+			}
 		}
 	}
 
@@ -490,8 +551,11 @@ final class RelationOutputProcessor
 	 * @param HiddenPromotions $target
 	 * @param HiddenPromotions $incoming
 	 */
-	private function mergeHiddenCollectionPromotions(array &$target, array $incoming): void
-	{
+	private function mergeHiddenCollectionPromotions(
+		array &$target,
+		array $incoming,
+		bool $includeIdentity,
+	): void {
 		foreach ($incoming as $name => $entry) {
 			$branch = $entry['branch'];
 
@@ -511,7 +575,9 @@ final class RelationOutputProcessor
 				if (! isset($target[$name]['items'][$recordId])) {
 					$target[$name]['items'][$recordId] = $item;
 					$target[$name]['value'][] = $item['value'];
-					$target[$name]['overlay'][] = $item['overlay'];
+					if ($includeIdentity) {
+						$target[$name]['overlay'][] = $item['overlay'];
+					}
 				}
 			}
 		}

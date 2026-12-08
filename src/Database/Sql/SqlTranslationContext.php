@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ON\Data\Database\Sql;
 
 use ON\Data\Database\Exception\UnsupportedQueryException;
+use ON\Data\Query\CollectionFieldSource;
 use ON\Data\Query\DerivedSelectQuery;
 use ON\Data\Query\Expression\FieldRef;
 use ON\Data\Query\Expression\FunctionCallExpression;
@@ -52,7 +53,17 @@ final class SqlTranslationContext
 
 	public function isOuterSource(FieldSourceInterface $source): bool
 	{
-		return $this->outerSource !== null && $source === $this->outerSource;
+		if ($this->outerSource === null) {
+			return false;
+		}
+
+		if ($source === $this->outerSource) {
+			return true;
+		}
+
+		return $this->outerSource instanceof CollectionFieldSource
+			&& $source instanceof CollectionFieldSource
+			&& $source->getCollection() === $this->outerSource->getCollection();
 	}
 
 	public function outerQualifier(): ?string

@@ -384,8 +384,10 @@ final class QueryArchitectureTest extends TestCase
 	public function testRelationLoadingUsesFetchMappingAndRepresentationSchema(): void
 	{
 		$selectQuery = (string) file_get_contents(dirname(__DIR__, 2) . '/src/Query/SelectQuery.php');
-		self::assertStringContainsString('getSelectionKey()', $selectQuery);
 		self::assertStringNotContainsString('getExpression()->getField()->getName()', $selectQuery);
+
+		$schemaCompiler = (string) file_get_contents(dirname(__DIR__, 2) . '/src/Query/Schema/QueryRepresentationSchemaCompiler.php');
+		self::assertStringContainsString('getSelectionKey()', $schemaCompiler);
 
 		$abstractLoader = (string) file_get_contents(dirname(__DIR__, 2) . '/src/Query/Relation/Loader/AbstractLoader.php');
 		self::assertStringNotContainsString('columnSelectionKeys', $abstractLoader);

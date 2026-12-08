@@ -734,13 +734,9 @@ final class FlushCompiler
 
 		foreach ($items as $item) {
 			$effect = $item->effect;
-			$fieldSource = $effect->getFieldSource();
 
 			foreach ($effect->getConditions() as $condition) {
-				$conditions[] = [
-					'condition' => $condition,
-					'fieldSource' => $fieldSource,
-				];
+				$conditions[] = $condition;
 			}
 
 			foreach ($item->tupleGuardFields as $field => $guardValue) {
@@ -757,10 +753,7 @@ final class FlushCompiler
 				}
 				$emittedTupleGuards[$field][] = $guardValue;
 				$fieldRef = $effect->field($field);
-				$conditions[] = [
-					'condition' => $guardValue === null ? x()->isNull($fieldRef) : $fieldRef->eq($guardValue),
-					'fieldSource' => $fieldSource,
-				];
+				$conditions[] = $guardValue === null ? x()->isNull($fieldRef) : $fieldRef->eq($guardValue);
 			}
 
 			foreach ($effect->getValueAgreements() as $agreement) {

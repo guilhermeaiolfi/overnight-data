@@ -8,6 +8,7 @@ use ON\Data\Database\QueryExecutorInterface;
 use ON\Data\Definition\Registry;
 use ON\Data\Query\SelectQuery;
 use PHPUnit\Framework\TestCase;
+use Tests\ON\Data\Support\StubQueryRowProjector;
 
 /**
  * Plain reads without a primary key must not compile RepresentationSchema
@@ -28,14 +29,14 @@ final class LazyFetchSchemaTest extends TestCase
 			{
 				$this->called = true;
 
-				return [['message' => 'ok']];
+				return [StubQueryRowProjector::project($query, ['message' => 'ok'])];
 			}
 
 			public function fetchOne(SelectQuery $query): ?array
 			{
 				$this->called = true;
 
-				return ['message' => 'ok'];
+				return StubQueryRowProjector::project($query, ['message' => 'ok']);
 			}
 
 			public function iterate(SelectQuery $query): iterable
@@ -50,6 +51,13 @@ final class LazyFetchSchemaTest extends TestCase
 		self::assertSame([['message' => 'ok']], $query->fetchAll());
 		self::assertTrue($executor->called);
 		self::assertNull($query->getFetchSchema());
+
+		$aliased = new SelectQuery($registry->getCollection('logs'), $executor);
+		$aliased->select($aliased->message->as('msg'));
+
+		self::assertFalse($aliased->needsRowAssemble());
+		self::assertSame([['msg' => 'ok']], $aliased->fetchAll());
+		self::assertNull($aliased->getFetchSchema());
 	}
 
 	public function testRelationLoadStillCompilesFetchSchema(): void

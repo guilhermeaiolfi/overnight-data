@@ -51,6 +51,7 @@ final class LoadRuntime
 		private readonly SelectQuery $rootQuery,
 		private readonly QueryExecutorInterface $executor,
 		private readonly ?RepresentationSchema $schema = null,
+		private readonly bool $includeIdentity = true,
 	) {
 		$this->rootBranch = new RootLoadBranch($rootQuery);
 		$this->outputProcessor = new RelationOutputProcessor();
@@ -70,7 +71,7 @@ final class LoadRuntime
 
 		if ($this->rootBranch->getChildren() === []) {
 			return $this->storeAssembledRows(
-				$this->outputProcessor->processRawRows($this->rootBranch, $rows),
+				$this->outputProcessor->processRawRows($this->rootBranch, $rows, $this->includeIdentity),
 			);
 		}
 
@@ -80,7 +81,9 @@ final class LoadRuntime
 
 		$this->loadChildBranches($this->rootBranch);
 
-		return $this->storeAssembledRows($this->outputProcessor->processRoot($this->rootBranch));
+		return $this->storeAssembledRows(
+			$this->outputProcessor->processRoot($this->rootBranch, $this->includeIdentity),
+		);
 	}
 
 	public function fetchOne(): ?array
@@ -100,7 +103,7 @@ final class LoadRuntime
 
 		if ($this->rootBranch->getChildren() === []) {
 			$public = $this->storeAssembledRows(
-				$this->outputProcessor->processRawRows($this->rootBranch, [$row]),
+				$this->outputProcessor->processRawRows($this->rootBranch, [$row], $this->includeIdentity),
 			);
 
 			return $public[0] ?? null;
@@ -112,7 +115,9 @@ final class LoadRuntime
 
 		$this->loadChildBranches($this->rootBranch);
 
-		$public = $this->storeAssembledRows($this->outputProcessor->processRoot($this->rootBranch));
+		$public = $this->storeAssembledRows(
+			$this->outputProcessor->processRoot($this->rootBranch, $this->includeIdentity),
+		);
 
 		return $public[0] ?? null;
 	}
@@ -295,7 +300,7 @@ final class LoadRuntime
 	}
 
 	/**
-	 * @param array{0: list<array<string, mixed>>, 1: list<array<string, mixed>>} $assembled
+	 * @param array{0: list<array<string, mixed>>, 1: list<array<string, mixed>>|null} $assembled
 	 * @return list<array<string, mixed>>
 	 */
 	private function storeAssembledRows(array $assembled): array
@@ -357,7 +362,7 @@ final class LoadRuntime
 
 	private function planColumns(RepresentationSchema $rootSchema): void
 	{
-		$this->mapping->planBranch($this->rootBranch, $rootSchema);
+		$this->mapping->planBranch($this->rootBranch, $rootSchema, $this->includeIdentity);
 
 		$relationBranches = $this->relationBranchesByDepth();
 
@@ -370,7 +375,7 @@ final class LoadRuntime
 			}
 
 			if ($branch->hasQuery()) {
-				$this->mapping->planBranch($branch, $nodeSchema);
+				$this->mapping->planBranch($branch, $nodeSchema, $this->includeIdentity);
 			} else {
 				$branch->setRepresentationSchema($nodeSchema);
 				$branch->setFetchMapping($this->mapping);

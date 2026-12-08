@@ -81,28 +81,6 @@ final class RelationSelectionException extends InvalidArgumentException
 	/**
 	 * @param list<string> $path
 	 */
-	public static function invalidRelationFieldsType(array $path): self
-	{
-		return new self(sprintf(
-			'Relation "%s" selection option "fields" must be a list of non-empty field names.',
-			implode('.', $path),
-		));
-	}
-
-	/**
-	 * @param list<string> $path
-	 */
-	public static function emptyRelationFields(array $path): self
-	{
-		return new self(sprintf(
-			'Relation "%s" selection option "fields" must select at least one field.',
-			implode('.', $path),
-		));
-	}
-
-	/**
-	 * @param list<string> $path
-	 */
 	public static function invalidRelationFieldName(array $path, mixed $value): self
 	{
 		return new self(sprintf(

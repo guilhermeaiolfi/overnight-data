@@ -1,0 +1,184 @@
+<?php
+
+declare(strict_types=1);
+
+namespace ON\Data\Query\Schema;
+
+use InvalidArgumentException;
+use ON\Data\Database\QueryExecutorInterface;
+use ON\Data\Mapper\ConversionGateway;
+use ON\Data\Mapper\Mapping;
+use ON\Data\Query\Expression\AliasedExpression;
+use ON\Data\Query\Expression\FieldRef;
+use ON\Data\Query\Expression\ValueExpressionInterface;
+use ON\Data\Query\QuerySourceInterface;
+use ON\Data\Query\Relation\RelationRef;
+use ON\Data\Query\SelectQuery;
+use ON\Data\Query\SourceMap;
+use ON\Data\Schema\RelationLoadKnowledge;
+use ON\Data\Schema\RepresentationFieldSchema;
+use ON\Data\Schema\RepresentationSchema;
+use ReflectionClass;
+use stdClass;
+
+/**
+ * Reopens a {@see RepresentationSchema} as a {@see SelectQuery} and applies
+ * target DTO projections during {@see SelectQuery::to()}.
+ *
+ * @internal
+ */
+final class SchemaQueryBuilder
+{
+	public static function build(
+		RepresentationSchema $schema,
+		?QueryExecutorInterface $executor = null,
+		?ConversionGateway $gateway = null,
+	): SelectQuery {
+		$query = new SelectQuery($schema->getCollection(), $executor, $gateway);
+		self::applyLevel($query, $schema);
+
+		return $query;
+	}
+
+	public static function applyTargetClassProjection(
+		SelectQuery $query,
+		string $class,
+		?ConversionGateway $gateway = null,
+	): void {
+		if (! $query->canLoadRelations() || $class === stdClass::class) {
+			return;
+		}
+
+		if (! $query->getSelections()->hasDefault() || $query->hasSelectedRelations()) {
+			return;
+		}
+
+		if (! class_exists($class)) {
+			return;
+		}
+
+		$reflection = new ReflectionClass($class);
+		if ($reflection->isAbstract() || $reflection->isEnum()) {
+			return;
+		}
+
+		$resolvedGateway = $gateway ?? Mapping::getDefaultGateway();
+		$compiler = new ClassRepresentationSchemaCompiler($resolvedGateway->createListItemTypeExtractor());
+		$schema = $compiler->compile($query->getCollection(), $reflection);
+		if (! $schema instanceof RepresentationSchema) {
+			return;
+		}
+
+		self::applyLevel($query, $schema);
+	}
+
+	private static function applyLevel(
+		SelectQuery|RelationRef $level,
+		RepresentationSchema $schema,
+		bool $selectScalars = true,
+	): void {
+		$selections = [];
+
+		foreach ($schema->getPaths() as $path) {
+			if ($selectScalars && $schema->hasField($path)) {
+				$field = $schema->getField($path);
+
+				if ($field->isImplicit()) {
+					continue;
+				}
+
+				$fieldRef = self::schemaFieldRef($level, $field);
+				$selections[] = ($field->getSourcePath() === [] && $path === $field->getFieldName() && $level instanceof SelectQuery)
+					? $fieldRef
+					: $fieldRef->as($path);
+
+				continue;
+			}
+
+			if ($selectScalars && $schema->hasExpression($path)) {
+				$expressionSchema = $schema->getExpression($path);
+				$expression = $expressionSchema->getExpression();
+
+				if ($expression instanceof AliasedExpression) {
+					$expression = $expression->getExpression();
+				}
+
+				if (! $expression instanceof ValueExpressionInterface) {
+					throw new InvalidArgumentException(sprintf("Cannot reopen '%s' as a query expression.", $path));
+				}
+
+				$origin = $expressionSchema->getOriginSource();
+
+				if ($origin instanceof QuerySourceInterface) {
+					$sources = SourceMap::of($origin, $level);
+					if ($origin instanceof RelationRef && $level instanceof RelationRef && $origin->getPath() === $level->getPath()) {
+						$sources = $sources->with($origin->getQuery(), $level->getQuery());
+					}
+					$expression = $expression->rebind($sources);
+				}
+
+				$selections[] = $expression->as($path);
+
+				continue;
+			}
+
+			if ($schema->hasRelation($path)) {
+				$relationSchema = $schema->getRelation($path);
+				if ($path !== $relationSchema->getRelationName()) {
+					throw new InvalidArgumentException(sprintf("Cannot reopen aliased relation '%s'.", $path));
+				}
+				if ($relationSchema->getLoadKnowledge() === RelationLoadKnowledge::Partial) {
+					throw new InvalidArgumentException(sprintf("Cannot reopen partial relation '%s' without its original constraints.", $path));
+				}
+				$childRef = $level->relation($path);
+				$childSchema = $relationSchema->getRelatedSchema();
+
+				if ($relationSchema->shouldSkipWhenMissing() || $childRef->getCollection()->getName() !== $childSchema->getCollection()->getName()) {
+					throw new InvalidArgumentException(sprintf("Cannot reopen relation '%s' with custom source or missing-value rules.", $path));
+				}
+				$childRef->visible($relationSchema->isVisible());
+				self::applyLevel($childRef, $childSchema, $relationSchema->hasScalarSelection());
+			}
+		}
+
+		if ($selections !== []) {
+			$level->select(...$selections);
+		} elseif ($level instanceof RelationRef && $selectScalars) {
+			$level->getSelections()->clear();
+			$level->load();
+		} elseif ($level instanceof SelectQuery) {
+			if ($schema->getRelations() === []) {
+				throw new InvalidArgumentException('Cannot reopen a schema without a public projection.');
+			}
+			$level->getSelections()->clear();
+		}
+	}
+
+	private static function schemaFieldRef(SelectQuery|RelationRef $level, RepresentationFieldSchema $schema): FieldRef
+	{
+		$sourcePath = $schema->getSourcePath();
+		if ($schema->isReadOnly() || $schema->shouldSkipWhenMissing() !== ($sourcePath !== [])) {
+			throw new InvalidArgumentException(sprintf("Cannot reopen field '%s' with custom write or missing-value rules.", $schema->getPath()));
+		}
+
+		$target = $level;
+
+		foreach ($sourcePath as $segment) {
+			$target = $target->relation($segment);
+		}
+
+		$field = $target->field($schema->getFieldName());
+
+		if (! $field instanceof FieldRef) {
+			throw new InvalidArgumentException(sprintf(
+				"Schema field '%s' could not be resolved to a collection field.",
+				$schema->getFieldName(),
+			));
+		}
+		if ($target->getCollection()->getName() !== $schema->getCollectionName()) {
+			throw new InvalidArgumentException(sprintf("Cannot reopen field '%s' from a different source collection.", $schema->getPath()));
+		}
+
+		return $field;
+	}
+}

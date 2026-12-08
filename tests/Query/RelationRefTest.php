@@ -28,7 +28,6 @@ use ON\Data\Query\SelectQuery;
 use ON\Data\Query\SourceMap;
 use function ON\Data\Query\x;
 use PHPUnit\Framework\TestCase;
-use stdClass;
 use Tests\ON\Data\Fixture\CustomRelation;
 
 final class RelationRefTest extends TestCase
@@ -132,13 +131,13 @@ final class RelationRefTest extends TestCase
 		self::assertSame($default, $fields);
 	}
 
-	public function testSelectAcceptListsAndSamePathFieldRefs(): void
+	public function testSelectAcceptsStringsAndSamePathFieldRefs(): void
 	{
 		$users = $this->makeQuery('users');
-		$fromArray = $users->posts->select(['title']);
-		$fromRefs = $users->posts->select($users->posts->id, $users->posts->title);
+		$fromStrings = $users->posts->select('title');
+		self::assertSame(['title'], $this->explicitSelectionKeys($fromStrings));
 
-		self::assertSame(['id', 'title'], $this->explicitSelectionKeys($fromArray));
+		$fromRefs = $users->posts->select($users->posts->id, $users->posts->title);
 		self::assertSame(['id', 'title'], $this->explicitSelectionKeys($fromRefs));
 		self::assertSame(['id', 'title'], $this->explicitSelectionKeys($users->posts));
 	}
@@ -150,10 +149,8 @@ final class RelationRefTest extends TestCase
 		foreach ([
 			static fn () => $users->posts->select(),
 			static fn () => $users->posts->select(''),
-			static fn () => $users->posts->select(['id' => 'title']),
-			static fn () => $users->posts->select([new stdClass()]),
 			static fn () => $users->posts->select('missing'),
-			static fn () => $users->posts->select([$users->name]),
+			static fn () => $users->posts->select($users->name),
 		] as $call) {
 			try {
 				$call();
@@ -841,7 +838,7 @@ final class RelationRefTest extends TestCase
 		$otherUsers = $this->makeQuery('users', $registry);
 
 		$this->expectException(RelationSelectionException::class);
-		$users->posts->select([$otherUsers->posts->title]);
+		$users->posts->select($otherUsers->posts->title);
 	}
 
 	public function testSelectingAForeignRelationIsRejected(): void
