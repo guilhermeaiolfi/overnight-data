@@ -109,7 +109,7 @@ The public configuration API on `RelationRef` is:
 
 `load()` selects the relation with default public fields and the loader's default strategy. It does not change fields, conditions, sorts, strategy, or visibility.
 
-`select('id', 'title')` (and other string / same-path `FieldRef` inputs) restricts public relation fields to the listed field names (identity aliases).
+`select('id', 'title')` (and other variadic string / same-path `FieldRef` inputs) restricts public relation fields to the listed field names (identity aliases).
 
 `where(...)` and `orderBy(...)` configure the relation query. Built-in loaders apply these options to separate-query relation loading. Joined relation loading rejects relation-level conditions and ordering for now because those options can change root row filtering or row order in surprising ways.
 
@@ -139,20 +139,19 @@ A hidden terminal relation is rejected.
 
 ## Field Restriction Rules
 
-`select(...)` with string / `FieldRef` / list inputs accepts:
+`select(...)` accepts variadic arguments:
 
 - field names as strings;
-- `FieldRef` objects from the same relation path and same root query;
-- list arrays containing those values.
+- `FieldRef` objects from that relation path (or descendant paths) on the same root query;
+- `AliasedExpression` / other `ValueExpressionInterface` expressions, `StarExpression`, and child `RelationRef`s.
 
 The current rules are intentionally strict:
 
-- the list cannot be empty;
+- calling `select()` with no arguments is rejected;
 - field names cannot be blank;
-- associative arrays are rejected;
 - unknown field names are rejected;
-- `FieldRef` values from another query or another path are rejected;
-- repeated field names are deduplicated in stable order.
+- `FieldRef` values from another query or non-descendant path are rejected;
+- repeated own-field names are deduplicated in stable order.
 
 Because relation refs are cached mutable branch proxies, repeated calls configure the same branch. Conditions and sorts append in call order; field lists are replaced by the latest `select(...)` call; strategy uses the latest call.
 
@@ -225,7 +224,7 @@ Practical guidance:
 
 Structured loads separate **fetch destinations** (`LoadBranch` tree — one per attached relation) from **path** (where values land on the result). Flat related fields (for example `authorName` from `posts.author`) stay on the parent path; they do not invent an `author` attach unless that relation is also loaded.
 
-Assemble builds public scalar keys from `RepresentationSchema::getPublicScalarPaths()` for aliases, flat projections, and relation loads. Primary key paths are also available through an identity overlay for writable `track()`. Each execution compiles its schema from the current query. `FetchMapping` maps schema paths and fields requested by loaders through `requireFields()` to SQL column aliases (`c0`, `c1`, ...). Plain own-field reads skip assemble. See [`orm/representation-schema.md`](../orm/representation-schema.md).
+Assembly uses `RepresentationSchema::getPublicScalarPaths()` to name public scalar fields. Writable assembly also builds an identity overlay for `track()`. `FetchMapping` maps schema paths and fields requested through `LoadBranch::requireFields()` to SQL column aliases (`c0`, `c1`, ...). Read-only queries without selected relations use the executor's public rows directly. See [`orm/representation-schema.md`](../orm/representation-schema.md).
 
 ## Architecture Guardrails
 

@@ -7,14 +7,14 @@ It is not a full entity manager, unit of work, automatic relation cascade writer
 ## Flow
 
 ```text
-ScalarRepresentationSynchronizer
-  object scalar fields -> RecordState scalar values
+RepresentationSyncer
+  object scalar fields -> staged field updates and baseline acknowledgments
 
 RelationEditor (Session::relation())
   explicit attach / detach / replace / set / clear -> ToManyRelationState / ToOneRelationState
 
 ChangeSet (ChangeSet::capture())
-  session state -> immutable RecordSnapshot + ToOneRelationChange / ToManyRelationChange
+  session state + staged field updates -> immutable RecordSnapshot + ToOneRelationChange / ToManyRelationChange
 
 RecordPersistencePlanner & RelationPersistencePlannerInterface
   ChangeSet -> declarative RowEffect objects (insert / update / delete + RowTarget + conditions + ExpectedAffectedRows)
@@ -23,7 +23,8 @@ FlushCompiler
   binds RowTarget::unique, merges effects, checks conflicts/cycles, orders writes -> FlushPlan
 
 FlushExecutor / FlushAttempt
-  runs FlushPlan inside one root transaction, resolves ValueRefs, applies PHP generators, executes commands -> publishes to Session & FlushHistory after commit
+  resolves ValueRefs, applies PHP generators, and executes commands in one root transaction
+  publishes to the session and notifies the optional flush observer after commit
 
 CommandExecutorInterface
   executes neutral commands
@@ -51,7 +52,7 @@ A writable query can hydrate a custom entity through a writer registered on the 
 
 Writable query hydration and `Session::identify()` capture explicit `null` field values in clean snapshots. A field that was omitted stays absent from the snapshot.
 
-Representations are user-facing objects or values. A representation object can drift from its record state until synchronization happens. `RepresentationStateStore` associates the object with `RepresentationState` through weak object keys, so the session does not keep otherwise-unused representation objects alive. `ScalarRepresentationSynchronizer` reads field schemas only and applies planned representation field updates into `RecordState` while preserving the conflict rules from the ORM foundation: a representation edit conflicts when its value and the current record value differ from each other and from the representation baseline.
+Representations are user-facing objects or values. A representation object can drift from its record state until synchronization happens. `RepresentationStateStore` associates the object with `RepresentationState` through weak object keys, so the session does not keep otherwise-unused representation objects alive. `RepresentationSyncer` uses field schemas to stage scalar updates. A representation edit conflicts when its value and the current record value differ from each other and from the representation baseline.
 
 `Session::sync(?object $representation = null, ?RepresentationSchema $schema = null)` synchronizes scalar fields and admits pending write intents. With no argument it first applies all pending update/create intents, then syncs tracked representations and collects existing changed relation states. Flush applies the same pending intents before starting its write transaction. On an already-tracked object without a pending intent/schema, `sync($object)` synchronizes scalar fields only and never walks or mutates relation membership from DTO properties. It returns `SyncResult`, containing scalar sync plans and existing changed relation states. Scalar plans are validated as one batch: differing values targeting the same concrete record field are rejected before any plan is applied. It does not plan relation persistence, flush records, execute commands, mark records clean, or clear relation changes.
 
@@ -119,7 +120,7 @@ For a single-key `belongsTo`, the owner holds the foreign key in its inner field
 - Strips no-op updates whose planned values already match original snapshots.
 - Enforces `RowTarget::unique()` overlapping-field and `requireSameValue()` shared-column equality at compile time when concrete and defers unresolved `ValueRef` checks into `PlannedWrite::$deferredValueAgreements`.
 - Rejects unresolved generated-key `ValueRef` cycles (`StateException`) and explicit `before()`/`after()` cycles (`InvalidCommandException`) while allowing concrete app-assigned mutual `NEW` cycles, then topologically orders the remaining writes into deterministic waves.
-- Validates the resulting `FlushPlan` through `FlushPlanValidator` (which runs `ON\Data\ORM\Persistence\Validation\FlushPlanRuleInterface` implementations; built-in `FlushPlanValidator::defaultRules()` checks `DeletionConflictRule`, `ImmutablePrimaryKeyRule`, and `ResolvableKeyReferenceRule`, and custom rule stacks can be injected into `FlushCompiler`). A failed flush restores the pre-flush `SessionCheckpoint`, including staged relation edits.
+- Validates the resulting `FlushPlan` through the rules in `FlushPlanValidator`. The default rules are `DeletionConflictRule`, `ImmutablePrimaryKeyRule`, and `ResolvableKeyReferenceRule`. Pass a custom validator to `FlushCompiler` to use a different rule stack.
 
 ## Internal Value References
 
@@ -135,7 +136,7 @@ Persistence commands are database-neutral, immutable, and strictly concrete (`Ro
 - `UpdateCommand`
 - `DeleteCommand`
 
-Each command carries the owning `CollectionInterface`, canonical field-keyed values, and optional `ConditionalRowCommand` per-condition `CollectionFieldSource` metadata. Commands do not carry physical table names, column names, SQL strings, database connections, repositories, or registry lookups.
+Each command carries the owning `CollectionInterface` and canonical values keyed by field name. `UpdateCommand` and `DeleteCommand` also accept query conditions for guarding the write.
 
 Composite identity remains first-class. Update and delete identities are keyed by primary-key field name in definition order (or unique identity fields for unbound `RowTarget::unique()` writes). Clean records do not block a flush, and removed keyless records are discarded without a command. Removed keyed records only require concrete delete identity values.
 
@@ -156,7 +157,7 @@ The built-in `SqlCommandExecutor` runs parameterized insert, update, and delete 
 
 `SqlCommandExecutor` receives storage values and delegates flush transactions to `ConnectionInterface`.
 
-Database executors must implement `TransactionalCommandExecutorInterface`. `FlushExecutor` always opens and owns the outermost root transaction: it rejects plain non-transactional executors with `NonTransactionalFlushException` and rejects active outer transactions (`isInTransaction() === true`) with `HistoryException` when a `FlushHistory` is attached or `PersistenceException` otherwise (`false` proceeds normally, and adapters reporting `null` proceed only under the contract that `transaction()` commits directly at a root boundary rather than nesting a savepoint inside an active outer transaction).
+Database executors must implement `TransactionalCommandExecutorInterface`. `FlushExecutor` rejects plain non-transactional executors with `NonTransactionalFlushException` and active outer transactions (`isInTransaction() === true`) with `PersistenceException`. Adapters that return `null` must guarantee that `transaction()` commits at the root boundary.
 
 ## Affected-row validation
 
@@ -202,7 +203,7 @@ use ON\Data\Definition\Field\Generator\When;
   - The insert and update readback rules below determine which values are recovered. `CommandExecutor` converts them back to canonical PHP.
 - `UuidGenerator` — PHP-owned RFC 4122 UUID v4 string (`xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx`). No constructor arg.
 - `NowGenerator` — PHP-owned `DateTimeImmutable('now')`. Optional `$arg` is a timezone name (e.g. `UTC`) or pass `new NowGenerator('UTC')` / `new NowGenerator(new DateTimeZone('UTC'))`.
-- `PhpFieldGeneratorInterface` — PHP-owned; `FlushAttempt` invokes `FieldGeneratorApplier::generate()` with a `GenerationContext` holding the current `RecordSnapshot` before INSERT/UPDATE (`When` bitmask). `$arg` may be a scalar, a list of constructor args, or a single constructor value.
+- `PhpFieldGeneratorInterface` runs before INSERT or UPDATE, according to the `When` bitmask. `GenerationContext` provides the collection, field, current values, original values, and generator argument. `$arg` may be a scalar, a list of constructor args, or a single constructor value.
 - Instances are allowed when they implement `GeneratorDefinitionArgInterface` (or you pass an explicit `$arg`); they flatten into the array definition as `class` + `arg`.
 - `autoIncrement(true)` is sugar for `generator(DatabaseGenerator::class, null, When::INSERT)`.
 
@@ -212,7 +213,7 @@ PostgreSQL, SQLite 3.35+, and MariaDB 10.5+ support `INSERT ... RETURNING`. SQL 
 
 MySQL and older SQLite or MariaDB use a single generated primary key from `lastInsertId($sequence)` and then `SELECT` any remaining values when a complete identity is available. An application-assigned key also works for the follow-up query. SQLite `RETURNING` exposes values from before AFTER triggers. SQL Server `OUTPUT` exposes pre-trigger values and fails on tables with enabled INSERT triggers. Set `insertReturning: false` in `ConnectionConfig` or `PdoConnection` to select the fallback on either engine. Supply a key for SQL Server inserts on this path because the driver's last identity can come from a table written by a trigger.
 
-Generated values use field names as keys. A requested column returned as SQL `NULL` appears with a PHP `null` value. `CommandExecutor` converts storage values before `FlushAttempt` stores them in working state and publishes them into `RecordState` on commit. When the flush transaction fails, `FlushExecutor` restores `SessionCheckpoint` so neither rolled-back generated values nor partial state edits leak into live records, and relation change markers stay pending for retry.
+Generated values use field names as keys. A requested column returned as SQL `NULL` appears with a PHP `null` value. `CommandExecutor` converts storage values before `FlushAttempt` stores them in working state. A successful commit publishes the staged scalar edits, generated values, and baseline updates. A failed transaction discards the attempt and leaves scalar and relation edits pending for retry.
 
 ## Small Example
 
@@ -254,7 +255,7 @@ $generatedId = $record->getValue('id');
 - synchronizes representation scalar fields and applies pending staged intents into ORM runtime state
 - captures an immutable `ChangeSet` (`RecordSnapshot` + `RelationChange` objects)
 - compiles row effects from `RecordPersistencePlanner` and configured `RelationPersistencePlannerInterface` planners via `FlushCompiler` into a `FlushPlan`
-- runs `FlushAttempt` inside a flush-owned outermost transaction and publishes results to session state and `FlushHistory` only after commit
+- runs `FlushAttempt` inside a flush-owned outermost transaction, then publishes session state and notifies the configured observer after commit
 - returns `FlushResult` with sync plans and command results
 
 `Session` is the small runtime container around tracked representations, records, and relations. It provides public entry points for staging writes, explicitly editing relations via `Session::relation()`, syncing scalar fields via `sync()`, and flushing planned persistence work.
