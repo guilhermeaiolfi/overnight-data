@@ -6,6 +6,7 @@ namespace Tests\ON\Data\Query;
 
 use ON\Data\Database\QueryExecutorInterface;
 use ON\Data\Definition\Registry;
+use ON\Data\Mapper\Attribute\MapCollection;
 use function ON\Data\Mapper\map;
 use ON\Data\ORM\Session;
 use ON\Data\Query\Exception\ObjectExportException;
@@ -638,7 +639,7 @@ final class ExportUserRow
 	public int $id;
 	public string $name;
 
-	/** @var list<stdClass> */
+	#[MapCollection(stdClass::class)]
 	public array $posts = [];
 }
 

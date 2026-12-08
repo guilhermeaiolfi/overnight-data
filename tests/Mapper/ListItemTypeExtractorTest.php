@@ -10,6 +10,8 @@ use ON\Data\Mapper\ConversionGateway;
 use function ON\Data\Mapper\map;
 use ON\Data\Mapper\Metadata\CachedListItemTypeExtractor;
 use ON\Data\Mapper\Metadata\ListItemTypeExtractorInterface;
+use ON\Data\Mapper\Metadata\MapCollectionAttributeExtractor;
+use ON\Data\Mapper\Metadata\PhpDocListItemTypeExtractor;
 use PHPUnit\Framework\TestCase;
 use ReflectionProperty;
 use Tests\ON\Data\Fixture\AuthorDto;
@@ -74,6 +76,35 @@ final class ListItemTypeExtractorTest extends TestCase
 		self::assertSame(AuthorDto::class, $cache->extract($editors));
 		self::assertSame(AuthorDto::class, $cache->extract($authors));
 	}
+
+	public function testDefaultGatewaySkipsPhpDocListItemTypeExtraction(): void
+	{
+		$row = ['authors' => [['id' => 1, 'name' => 'Ada']]];
+		$propertyDto = map($row)->to(PhpDocPropertyOnlyCollectionDto::class);
+		$promotedDto = map($row)->to(PhpDocPromotedOnlyCollectionDto::class);
+
+		self::assertSame($row['authors'], $propertyDto->authors);
+		self::assertSame($row['authors'], $promotedDto->authors);
+	}
+
+	public function testGatewaySupportsOptInPhpDocListItemTypeExtraction(): void
+	{
+		$gateway = ConversionGateway::createDefault(listItemTypeExtractors: [
+			new MapCollectionAttributeExtractor(),
+			new PhpDocListItemTypeExtractor(),
+		]);
+		$row = ['authors' => [['id' => 1, 'name' => 'Ada']]];
+
+		$propertyDto = map($row, gateway: $gateway)->to(PhpDocPropertyOnlyCollectionDto::class);
+		$promotedDto = map($row, gateway: $gateway)->to(PhpDocPromotedOnlyCollectionDto::class);
+
+		self::assertCount(1, $propertyDto->authors);
+		self::assertInstanceOf(AuthorDto::class, $propertyDto->authors[0]);
+		self::assertSame('Ada', $propertyDto->authors[0]->name);
+		self::assertCount(1, $promotedDto->authors);
+		self::assertInstanceOf(AuthorDto::class, $promotedDto->authors[0]);
+		self::assertSame('Ada', $promotedDto->authors[0]->name);
+	}
 }
 
 final class ExtractedCollectionDto
@@ -81,4 +112,19 @@ final class ExtractedCollectionDto
 	public ?array $authors = null;
 
 	public array $editors = [];
+}
+
+final class PhpDocPropertyOnlyCollectionDto
+{
+	/** @var list<AuthorDto> */
+	public array $authors = [];
+}
+
+final readonly class PhpDocPromotedOnlyCollectionDto
+{
+	/** @param list<AuthorDto> $authors */
+	public function __construct(
+		public array $authors = [],
+	) {
+	}
 }

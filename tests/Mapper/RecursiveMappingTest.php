@@ -11,6 +11,8 @@ use ON\Data\Mapper\Exception\MappingException;
 use function ON\Data\Mapper\map;
 use ON\Data\Mapper\Mapper\ArrayMapperOptions;
 use ON\Data\Mapper\MappingNode;
+use ON\Data\Mapper\Metadata\MapCollectionAttributeExtractor;
+use ON\Data\Mapper\Metadata\PhpDocListItemTypeExtractor;
 use ON\Data\Mapper\Representation\StorageRepresentation;
 use ON\Data\Mapper\Representation\WireRepresentation;
 use PHPUnit\Framework\TestCase;
@@ -79,13 +81,20 @@ final class RecursiveMappingTest extends TestCase
 	public function testMapCollectionTakesPrecedenceOverPropertyAndConstructorDocblocks(): void
 	{
 		$row = ['authors' => [['id' => 2, 'name' => 'Ada']]];
-		$mutable = map($row)->to(AttributedPostDto::class);
-		$readonly = map($row)->to(ReadonlyAttributedPostDto::class);
+		$optInGateway = ConversionGateway::createDefault(listItemTypeExtractors: [
+			new MapCollectionAttributeExtractor(),
+			new PhpDocListItemTypeExtractor(),
+		]);
 
-		foreach ([$mutable, $readonly] as $post) {
-			self::assertCount(1, $post->authors);
-			self::assertInstanceOf(AuthorDto::class, $post->authors[0]);
-			self::assertSame('Ada', $post->authors[0]->name);
+		foreach ([null, $optInGateway] as $gateway) {
+			$mutable = map($row, gateway: $gateway)->to(AttributedPostDto::class);
+			$readonly = map($row, gateway: $gateway)->to(ReadonlyAttributedPostDto::class);
+
+			foreach ([$mutable, $readonly] as $post) {
+				self::assertCount(1, $post->authors);
+				self::assertInstanceOf(AuthorDto::class, $post->authors[0]);
+				self::assertSame('Ada', $post->authors[0]->name);
+			}
 		}
 	}
 

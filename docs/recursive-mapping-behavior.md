@@ -30,7 +30,7 @@ When one `DefinitionInterface` is supplied through `->args($definition)`, the ru
 - scalar field metadata for conversion;
 - relation branches for nested traversal.
 
-Definition metadata describes structure, but runtime collection behavior still comes from the actual source value, relation cardinality, PHPDoc-supported list metadata, or explicit collection mapping at the root.
+Definition metadata describes structure, but runtime collection behavior still comes from the actual source value, relation cardinality, `#[MapCollection]` (or opt-in PHPDoc list metadata), or explicit collection mapping at the root.
 
 ## Branch behavior
 
@@ -43,4 +43,4 @@ Definition metadata describes structure, but runtime collection behavior still c
 
 ## Current limits
 
-- PHPDoc list inference is intentionally limited to the forms covered by the current tests.
+- PHPDoc list inference is opt-in via `PhpDocListItemTypeExtractor` and intentionally limited to the forms covered by the current tests.

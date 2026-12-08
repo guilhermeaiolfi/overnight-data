@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Benchmarks\ON\Data\Mapper\Support;
 
+use ON\Data\Mapper\Attribute\MapCollection;
+
 final class NestedTargetDto
 {
 	public int $id;
@@ -28,6 +30,6 @@ final class NestedTargetDto
 	public string $publishedAt;
 	public NestedChildTargetDto $child;
 
-	/** @var list<NestedChildTargetDto> */
+	#[MapCollection(NestedChildTargetDto::class)]
 	public array $children = [];
 }

@@ -22,7 +22,7 @@ final class ListItemTypeExtractorChain implements ListItemTypeExtractorInterface
 
 	public function extract(ReflectionProperty $property): ?string
 	{
-		$this->extractors ??= [new MapCollectionAttributeExtractor(), PhpDocListItemTypeExtractor::forOperation()];
+		$this->extractors ??= [new MapCollectionAttributeExtractor()];
 		foreach ($this->extractors as $extractor) {
 			$type = $extractor->extract($property);
 			if ($type !== null) {

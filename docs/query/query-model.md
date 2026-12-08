@@ -120,7 +120,7 @@ Public-property class export requirements:
 - User-defined public-property classes are supported for read-only export.
 - Public result keys must match public properties (or constructor/promoted parameters via the mapper).
 - Nested typed object properties may be materialized into their declared classes when supported.
-- Array relation/list properties annotated as `@var list<stdClass>` (or another item class) receive arrays of those items; bare `array` properties keep nested arrays.
+- Array relation/list properties annotated with `#[MapCollection(stdClass::class)]` (or another item class, or using opt-in `PhpDocListItemTypeExtractor`) receive arrays of those items; bare `array` properties keep nested arrays.
 - Writable export supports `stdClass` and concrete mutable public-property classes (not readonly). Selection aliases are the schema-path contract: DTO properties / `MapFrom` must match those keys; avoid `MapTo` renaming them for sync reads.
 
 Read-only object export supports lazy iteration through `to(...)->iterate()`. `writable(...)->iterate()` is intentionally unsupported.

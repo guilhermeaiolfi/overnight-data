@@ -93,7 +93,7 @@ Queries created by `DataRuntime::query()` use the runtime's `ConversionGateway` 
 | `$query->to(stdClass::class)->writable($session)->fetchAll()` | tracked writable `stdClass` objects |
 | `$query->to(UserRow::class)->writable($session)->fetchAll()` | tracked writable mutable public-property DTOs (including DTO-derived flat fields and nested relations) |
 
-On a collection-root query with its default root selection, `to(Dto::class)` derives the projection from the DTO's visible public properties. Use `#[MapFrom('company.name')]` for aliases and flat related fields, a nested DTO type for a to-one relation, and `#[MapCollection(ChildDto::class)]` for a to-many relation. The collection attribute also works on readonly promoted properties and takes precedence over `@var list<ChildDto>` or `@param list<ChildDto>`. The compiler skips `#[Hidden]` and unmapped defaulted properties.
+On a collection-root query with its default root selection, `to(Dto::class)` derives the projection from the DTO's visible public properties. Use `#[MapFrom('company.name')]` for aliases and flat related fields, a nested DTO type for a to-one relation, and `#[MapCollection(ChildDto::class)]` for a to-many relation. The collection attribute also works on readonly promoted properties; `@var list<ChildDto>` and `@param list<ChildDto>` list types require opting into `PhpDocListItemTypeExtractor` on `ConversionGateway` (where `#[MapCollection]` still takes precedence). The compiler skips `#[Hidden]` and unmapped defaulted properties.
 
 `stdClass`, interfaces, abstract classes, and classes with no declared visible public properties keep the default root scalar selection. Explicit `select()` or relation selections before `to(...)` take precedence.
 

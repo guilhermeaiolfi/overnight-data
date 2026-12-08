@@ -4,15 +4,15 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\Fixture;
 
+use ON\Data\Mapper\Attribute\MapCollection;
+
 final class ReadonlyPromotedPostDto
 {
 	public readonly int $id;
 
 	public readonly ReadonlyPromotedAuthorDto $author;
 
-	/**
-	 * @var list<ReadonlyPromotedAuthorDto>
-	 */
+	#[MapCollection(ReadonlyPromotedAuthorDto::class)]
 	public readonly array $authors;
 
 	/**

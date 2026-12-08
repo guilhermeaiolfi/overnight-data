@@ -15,6 +15,8 @@ use ON\Data\Mapper\Attribute\MapFrom;
 use ON\Data\Mapper\Attribute\MapTo;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Mapper\Metadata\ListItemTypeExtractorInterface;
+use ON\Data\Mapper\Metadata\MapCollectionAttributeExtractor;
+use ON\Data\Mapper\Metadata\PhpDocListItemTypeExtractor;
 use ON\Data\ORM\Session;
 use ON\Data\Query\Exception\ObjectExportException;
 use function ON\Data\Query\query;
@@ -237,6 +239,37 @@ final class DtoDrivenQueryProjectionTest extends TestCase
 		self::assertInstanceOf(DtoUserWithUntypedPosts::class, $user);
 		self::assertInstanceOf(DtoPostRow::class, $user->posts[0]);
 		self::assertSame('Ada', $user->posts[0]->authorName);
+	}
+
+	#[RequiresPhpExtension('pdo_sqlite')]
+	public function testPhpDocRelationListRequiresOptInExtractor(): void
+	{
+		$harness = $this->makeSqliteHarness();
+		$users = $this->makeRegistry()->getCollection('users');
+
+		$defaultQuery = $harness->database->query($users)->to(DtoUserWithPhpDocPosts::class);
+		self::assertSame(
+			['id', 'userId', 'title', 'published'],
+			$defaultQuery->projection()->getRelation('posts')->getRelatedSchema()->getPublicScalarPaths(),
+		);
+		$defaultUser = $defaultQuery->fetchOne(1);
+		self::assertInstanceOf(DtoUserWithPhpDocPosts::class, $defaultUser);
+		self::assertIsArray($defaultUser->posts[0]);
+
+		$optInGateway = ConversionGateway::createDefault(listItemTypeExtractors: [
+			new MapCollectionAttributeExtractor(),
+			new PhpDocListItemTypeExtractor(),
+		]);
+		$optInDatabase = (new SqlRuntimeFactory())->create($harness->connection, $optInGateway);
+		$optInQuery = $optInDatabase->query($users)->to(DtoUserWithPhpDocPosts::class);
+		self::assertSame(
+			['id', 'title', 'authorName'],
+			$optInQuery->projection()->getRelation('posts')->getRelatedSchema()->getPublicScalarPaths(),
+		);
+		$optInUser = $optInQuery->fetchOne(1);
+		self::assertInstanceOf(DtoUserWithPhpDocPosts::class, $optInUser);
+		self::assertInstanceOf(DtoPostRow::class, $optInUser->posts[0]);
+		self::assertSame('Ada', $optInUser->posts[0]->authorName);
 	}
 
 	#[RequiresPhpExtension('pdo_sqlite')]
@@ -522,7 +555,7 @@ final class DtoUserCard
 	#[MapFrom('company.country.code')]
 	public ?string $countryCode = null;
 
-	/** @var list<DtoPostRow> */
+	#[MapCollection(DtoPostRow::class)]
 	public array $posts = [];
 
 	#[Hidden]
@@ -533,15 +566,13 @@ final class DtoUserCard
 
 final readonly class DtoReadonlyPromotedUser
 {
-	/**
-	 * @param list<DtoPostRow> $posts
-	 */
 	public function __construct(
 		public int $id,
 		public string $name,
 		#[MapFrom('company.name')]
 		public ?string $companyName,
 		public ?DtoCompanyCard $company,
+		#[MapCollection(DtoPostRow::class)]
 		public array $posts,
 		public string $note = 'default-note',
 	) {
@@ -561,7 +592,15 @@ final class DtoUserWithRawPosts
 {
 	public int $id;
 
-	/** @var list<stdClass> */
+	#[MapCollection(stdClass::class)]
+	public array $posts = [];
+}
+
+final class DtoUserWithPhpDocPosts
+{
+	public int $id;
+
+	/** @var list<DtoPostRow> */
 	public array $posts = [];
 }
 
@@ -619,7 +658,7 @@ final class DtoAliasedRelationUser
 {
 	public int $id;
 
-	/** @var list<DtoPostRow> */
+	#[MapCollection(DtoPostRow::class)]
 	#[MapFrom('posts')]
 	public array $articles = [];
 }
@@ -628,7 +667,7 @@ final class DtoCyclicUser
 {
 	public int $id;
 
-	/** @var list<DtoCyclicPost> */
+	#[MapCollection(DtoCyclicPost::class)]
 	public array $posts = [];
 }
 

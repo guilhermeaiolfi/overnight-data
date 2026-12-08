@@ -347,7 +347,7 @@ final readonly class PostDto
 $post = map($row)->to(PostDto::class);
 ```
 
-By default, the attribute takes precedence over property `@var` and constructor `@param` list types. When the attribute supplies the item class, the mapper skips PHPDoc parsing and source-file scanning. Existing PHPDoc list types continue to work when the attribute is absent.
+By default, only `#[MapCollection]` is enabled, so PHPDoc `@var` and constructor `@param` list parsing and source-file scanning are skipped unless configured on the gateway. When an opt-in PHPDoc extractor is also registered after `MapCollectionAttributeExtractor`, the attribute takes precedence over docblocks.
 
 An `array|stdClass` property, including a nullable one, uses the declared item class when the input value is an array. A `stdClass` or `null` value follows its normal mapping path.
 
@@ -355,7 +355,7 @@ An `array|stdClass` property, including a nullable one, uses the declared item c
 
 For `#[MapCollection(AuthorDto::class)] public ?array $authors`, `ReflectionProperty::getType()` gives the mapper and query compiler the nullable array type. A collection item extractor in `Mapper\Metadata` reads the declaration and gives them `AuthorDto`. The query compiler uses that class to decide which fields to select for the relation. During mapping, a node resolver in `Mapper\Resolver` handles a live value. `ReflectionPropertyNodeResolver` asks `BranchTargetInferrer` for the nested target, then resolves an array of author rows as a branch that maps each row to `AuthorDto`.
 
-The default order is `MapCollectionAttributeExtractor` followed by `PhpDocListItemTypeExtractor`. Set `listItemTypeExtractors:` on a gateway to supply an ordered replacement. Each extractor implements `ListItemTypeExtractorInterface` and receives a `ReflectionProperty`. Return a class name to answer the lookup or `null` to let the next extractor try.
+By default, `ListItemTypeExtractorChain` runs only `MapCollectionAttributeExtractor`. Set `listItemTypeExtractors:` on a gateway to supply an ordered replacement—for example, to opt in to `PhpDocListItemTypeExtractor` as a fallback. Each extractor implements `ListItemTypeExtractorInterface` and receives a `ReflectionProperty`. Return a class name to answer the lookup or `null` to let the next extractor try.
 
 ```php
 use ON\Data\Mapper\ConversionGateway;
@@ -400,7 +400,7 @@ The option carries into nested DTOs and collection items the mapper traverses. A
 
 ## Definition-aware resolution
 
-When one direct `DefinitionInterface` is supplied through `->args($definition)`, the default `DefinitionNodeResolver` can derive `LeafNodeResolution` values for fields and `BranchNodeResolution` values for relations. Runtime collection cardinality can come from the relation definition, `#[MapCollection]` or PHPDoc list metadata, or an explicit root `collection()` call.
+When one direct `DefinitionInterface` is supplied through `->args($definition)`, the default `DefinitionNodeResolver` can derive `LeafNodeResolution` values for fields and `BranchNodeResolution` values for relations. Runtime collection cardinality can come from the relation definition, `#[MapCollection]` (or opt-in PHPDoc list metadata), or an explicit root `collection()` call.
 
 ## FieldMap support
 

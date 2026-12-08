@@ -4,10 +4,10 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\Fixture;
 
+use ON\Data\Mapper\Attribute\MapCollection;
+
 final class RecursiveNode
 {
-	/**
-	 * @var list<RecursiveNode>
-	 */
+	#[MapCollection(RecursiveNode::class)]
 	public array $children = [];
 }
