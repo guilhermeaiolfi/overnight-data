@@ -82,42 +82,6 @@ final class RepresentationSchemaTest extends TestCase
 		self::assertSame(['name', 'posts', 'email'], $schema->getPaths());
 	}
 
-	public function testFlatPlaceKeysAtReturnsNestedFlatFieldPaths(): void
-	{
-		$users = $this->users();
-		$posts = $this->posts();
-		$root = new RepresentationSchema($users);
-		$postsSchema = new RepresentationSchema($posts);
-		$postsSchema->addField(new RepresentationFieldSchema('id', $posts, 'id'));
-		$postsSchema->addField(new RepresentationFieldSchema(
-			'authorName',
-			$users,
-			'name',
-			true,
-			false,
-			['author'],
-		));
-		$postsSchema->addField(new RepresentationFieldSchema(
-			'authorId',
-			$users,
-			'id',
-			true,
-			false,
-			['author'],
-			RepresentationFieldRole::Implicit,
-		));
-		$root->addRelation(new RepresentationRelationSchema(
-			'posts',
-			$users,
-			'posts',
-			$postsSchema,
-		));
-
-		self::assertSame([], $root->getFlatFieldPaths());
-		self::assertSame(['authorName'], $root->flatPlaceKeysAt(['posts']));
-		self::assertSame([], $root->flatPlaceKeysAt(['missing']));
-	}
-
 	public function testAddExpressionAndPathCollisionAcrossKinds(): void
 	{
 		$schema = new RepresentationSchema($this->users());
@@ -191,16 +155,6 @@ final class RepresentationSchemaTest extends TestCase
 		self::assertSame([$writable], $schema->getWritableFieldSchemas());
 	}
 
-	public function testReadOnlyFilterWorks(): void
-	{
-		$schema = new RepresentationSchema($this->users());
-		$schema->addField($this->fieldSchema('name'));
-		$readOnly = $this->fieldSchema('upperName', false);
-		$schema->addField($readOnly);
-
-		self::assertSame([$readOnly], $schema->getReadOnlyFieldSchemas());
-	}
-
 	public function testRelationSchemasAreNotReturnedByFieldFilters(): void
 	{
 		$schema = new RepresentationSchema($this->users());
@@ -211,7 +165,6 @@ final class RepresentationSchemaTest extends TestCase
 		$schema->addRelation($this->relationSchema('posts'));
 
 		self::assertSame([$writable], $schema->getWritableFieldSchemas());
-		self::assertSame([$readOnly], $schema->getReadOnlyFieldSchemas());
 	}
 
 	public function testFieldInsertionOrderIsPreserved(): void

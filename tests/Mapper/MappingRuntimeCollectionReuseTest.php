@@ -446,11 +446,6 @@ final class RuntimeReuseCountingFieldType implements FieldTypeInterface
 		return ['runtime-reuse-counting'];
 	}
 
-	public static function getStorageType(): string
-	{
-		return 'string';
-	}
-
 	public static function toPhp(
 		mixed $value,
 		LeafNodeResolutionInterface $field,

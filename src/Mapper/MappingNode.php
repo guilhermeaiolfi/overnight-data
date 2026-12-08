@@ -90,17 +90,6 @@ final readonly class MappingNode
 		return $this->parent?->getTarget();
 	}
 
-	public function withTarget(mixed $target): self
-	{
-		return new self(
-			$this->name,
-			$this->value,
-			$target,
-			$this->options,
-			$this->parent,
-		);
-	}
-
 	public function createChildNode(
 		string|int $name,
 		mixed $value,

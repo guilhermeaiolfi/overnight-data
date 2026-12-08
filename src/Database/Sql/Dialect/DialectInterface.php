@@ -6,6 +6,7 @@ namespace ON\Data\Database\Sql\Dialect;
 
 use ON\Data\Database\DatabaseFamily;
 use ON\Data\Database\Sql\SqlFragment;
+use ON\Data\Query\QueryFunction\Standard\Temporal\TemporalPart;
 
 /** SQL dialect contract for built-in and custom implementations used by the SQL executors. */
 interface DialectInterface
@@ -35,5 +36,5 @@ interface DialectInterface
 
 	public function supportsInsertReturning(): bool;
 
-	public function sqliteChangesQuery(): ?string;
+	public function compileTemporal(TemporalPart $part, string $argumentSql): ?string;
 }

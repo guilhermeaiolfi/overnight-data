@@ -14,11 +14,6 @@ final class PassthroughFieldType implements FieldTypeInterface
 		return ['text'];
 	}
 
-	public static function getStorageType(): string
-	{
-		return 'text';
-	}
-
 	public static function toPhp(mixed $value, LeafNodeResolutionInterface $field): mixed
 	{
 		return $value;

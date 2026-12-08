@@ -14,11 +14,6 @@ final class EmptyNamesFieldType implements FieldTypeInterface
 		return [];
 	}
 
-	public static function getStorageType(): string
-	{
-		return 'empty';
-	}
-
 	public static function toPhp(mixed $value, LeafNodeResolutionInterface $field): mixed
 	{
 		return $value;

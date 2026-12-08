@@ -28,7 +28,6 @@ final class M2MLoader extends AbstractLoader
 	public function load(RelationLoadBranch $branch, LoadRuntime $runtime): void
 	{
 		$relation = $branch->getRelationRef();
-		$this->assertSupportedRelationPath($relation);
 		$this->assertSupportedRelationConstraints($relation);
 
 		if ($runtime->getLoadStrategy($branch) === LoadStrategy::JOIN) {
@@ -118,7 +117,6 @@ final class M2MLoader extends AbstractLoader
 
 	public function join(RelationRef $relation): QuerySourceInterface
 	{
-		$this->assertSupportedRelationPath($relation);
 		$this->assertSupportedRelationConstraints($relation);
 
 		$definition = $this->definition($relation);

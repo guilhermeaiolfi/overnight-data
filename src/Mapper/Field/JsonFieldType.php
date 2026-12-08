@@ -15,11 +15,6 @@ final class JsonFieldType implements FieldTypeInterface
 		return ['json'];
 	}
 
-	public static function getStorageType(): string
-	{
-		return 'json';
-	}
-
 	public static function toPhp(mixed $value, LeafNodeResolutionInterface $field): mixed
 	{
 		if ($value === null || ! is_string($value)) {

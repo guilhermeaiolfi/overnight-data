@@ -17,11 +17,6 @@ final class IntFieldType implements FieldTypeInterface
 		return ['int', 'integer', 'primary', 'smallprimary'];
 	}
 
-	public static function getStorageType(): string
-	{
-		return 'int';
-	}
-
 	public static function toPhp(mixed $value, LeafNodeResolutionInterface $field): mixed
 	{
 		return self::convertToInt($value, $field);

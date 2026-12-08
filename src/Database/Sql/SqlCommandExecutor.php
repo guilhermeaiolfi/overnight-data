@@ -78,12 +78,13 @@ final class SqlCommandExecutor implements TransactionalCommandExecutorInterface
 		}
 
 		$affected = $this->executeStatement($this->compiler->insert($command, []));
-		$generated = $generatedKey !== null && ($affected > 0 || $this->dialect->sqliteChangesQuery() !== null)
-			? $this->generatedValuesViaLastInsertId($generatedKey)
-			: [];
 		if ($affected === 0) {
 			$affected = $this->sqliteChanges();
 		}
+
+		$generated = $generatedKey !== null && $affected > 0
+			? $this->generatedValuesViaLastInsertId($generatedKey)
+			: [];
 
 		if ($affected === 0) {
 			return new CommandResult(0);
@@ -123,9 +124,11 @@ final class SqlCommandExecutor implements TransactionalCommandExecutorInterface
 
 	private function sqliteChanges(): int
 	{
-		$sql = $this->dialect->sqliteChangesQuery();
+		if ($this->dialect->family() !== DatabaseFamily::Sqlite) {
+			return 0;
+		}
 
-		return $sql === null ? 0 : max(0, (int) ($this->connection->fetchOne($sql)['affected'] ?? 0));
+		return max(0, (int) ($this->connection->fetchOne('SELECT CHANGES() AS affected')['affected'] ?? 0));
 	}
 
 	/** @return list<FieldInterface> */

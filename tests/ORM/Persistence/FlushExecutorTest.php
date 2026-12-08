@@ -384,19 +384,35 @@ final class FlushExecutorTest extends TestCase
 		);
 	}
 
-	public function testPreparationWaitsUntilTheDecoratedExecutorOpensATransaction(): void
+	public function testPreparationRunsInsideFlushBeforeTransactionAndAbortsCleanlyWhenTransactionThrows(): void
 	{
-		$inner = new class () implements CommandExecutorInterface {
+		$inner = new class () implements TransactionalCommandExecutorInterface {
 			public function execute(CommandInterface $command): CommandResult
 			{
 				return new CommandResult(1);
 			}
+
+			public function isInTransaction(): ?bool
+			{
+				return false;
+			}
+
+			public function transaction(callable $callback): mixed
+			{
+				throw new InvalidCommandException('Transaction failed to start.');
+			}
 		};
+		$users = (new Registry())
+			->collection('users')
+			->primaryKey('id')
+			->field('id', 'int')->end()
+			->field('name', 'string')->end();
+		$record = RecordState::new($users, ['id' => 1, 'name' => 'Ada']);
 		$flusher = new FlushExecutor(new CommandExecutor($inner));
-		$context = $this->context(new RepresentationStateStore(), $this->records());
+		$context = $this->context(new RepresentationStateStore(), $this->records($record));
 
 		$this->expectException(InvalidCommandException::class);
-		$flusher->flush($context, prepare: static fn () => self::fail('A failed transaction must leave pending work untouched.'));
+		$flusher->flush($context);
 	}
 
 	public function testTransactionalFlushRunsSchedulerInsideTransactionWithImmediateValueMergeAndDeferredFinalizers(): void

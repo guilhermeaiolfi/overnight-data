@@ -16,11 +16,6 @@ final class UrlFieldType implements FieldTypeInterface
 		return ['url'];
 	}
 
-	public static function getStorageType(): string
-	{
-		return 'string';
-	}
-
 	public static function toPhp(mixed $value, LeafNodeResolutionInterface $field): mixed
 	{
 		return self::normalizeUrl($value, $field);

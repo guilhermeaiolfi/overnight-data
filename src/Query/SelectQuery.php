@@ -931,11 +931,6 @@ final class SelectQuery implements QuerySourceInterface
 		return $target;
 	}
 
-	public function exposesField(string $name): bool
-	{
-		return DerivedOutputColumns::exposes($this, $name);
-	}
-
 	public function isDerivedSource(): bool
 	{
 		return $this->source instanceof DerivedSelectQuery;

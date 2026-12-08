@@ -19,11 +19,6 @@ final class DateTimeFieldType implements FieldTypeInterface
 		return ['datetime', 'timestamp'];
 	}
 
-	public static function getStorageType(): string
-	{
-		return 'datetime';
-	}
-
 	public static function toPhp(mixed $value, LeafNodeResolutionInterface $field): mixed
 	{
 		if ($value instanceof DateTimeInterface) {

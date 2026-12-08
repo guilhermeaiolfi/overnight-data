@@ -15,11 +15,6 @@ final class BoolFieldType implements FieldTypeInterface
 		return ['bool', 'boolean'];
 	}
 
-	public static function getStorageType(): string
-	{
-		return 'bool';
-	}
-
 	public static function toPhp(mixed $value, LeafNodeResolutionInterface $field): mixed
 	{
 		return self::convertToBool($value, $field);

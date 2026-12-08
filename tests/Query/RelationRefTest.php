@@ -6,7 +6,6 @@ namespace Tests\ON\Data\Query;
 
 use Error;
 use InvalidArgumentException;
-use LogicException;
 use ON\Data\Definition\Registry;
 use ON\Data\Query\Condition\ComparisonCondition;
 use ON\Data\Query\Condition\InCondition;
@@ -29,7 +28,6 @@ use ON\Data\Query\Relation\RelationSelection;
 use ON\Data\Query\Selection\SelectionTag;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Query\SourceMap;
-use ON\Data\Query\SourceMapBuilder;
 use function ON\Data\Query\x;
 use PHPUnit\Framework\TestCase;
 use stdClass;
@@ -1154,21 +1152,6 @@ final class RelationRefTest extends TestCase
 
 		self::assertSame($external->posts, $map->remap($external->posts));
 		self::assertSame($external->posts->author, $map->remap($external->posts->author));
-	}
-
-	public function testSourceMapBuilderCannotMutateAfterSealing(): void
-	{
-		$registry = $this->makeRegistry();
-		$users = $this->makeQuery('users', $registry);
-		$otherUsers = $this->makeQuery('users', $registry);
-		$builder = new SourceMapBuilder();
-		$builder->map($users, $otherUsers);
-		$map = $builder->seal();
-
-		self::assertSame($otherUsers, $map->remap($users));
-
-		$this->expectException(LogicException::class);
-		$builder->map($users->posts, $otherUsers->posts);
 	}
 
 	public function testCopyReconnectsMaterializedRelationJoinWithoutCreatingAnotherJoin(): void

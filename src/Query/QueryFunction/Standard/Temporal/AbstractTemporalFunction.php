@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace ON\Data\Query\QueryFunction\Standard\Temporal;
 
-use ON\Data\Database\DatabaseFamily;
 use ON\Data\Query\QueryFunction\CompiledExpression;
 use ON\Data\Query\QueryFunction\FunctionArgumentException;
 use ON\Data\Query\QueryFunction\FunctionArguments;
@@ -25,16 +24,8 @@ abstract class AbstractTemporalFunction implements QueryFunctionInterface
 			throw FunctionArgumentException::arity(static::class, 1, $arguments->count());
 		}
 
-		$value = $context->compile($arguments->expression(0));
-		$sql = $this->compileSql($context->platform()->family(), $value->getSql());
-
-		return $context->sql($sql, $value->getParameters());
+		throw UnsupportedQueryFunctionException::forPlatform(static::class, $context->platform()->family());
 	}
 
-	abstract protected function compileSql(DatabaseFamily $family, string $argumentSql): string;
-
-	protected function unsupported(DatabaseFamily $family): never
-	{
-		throw UnsupportedQueryFunctionException::forPlatform(static::class, $family);
-	}
+	abstract public function part(): TemporalPart;
 }

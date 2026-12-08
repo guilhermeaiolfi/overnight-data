@@ -7,6 +7,7 @@ namespace Tests\ON\Data\Database\Sql;
 use ON\Data\Database\DatabaseFamily;
 use ON\Data\Database\DatabasePlatformInterface;
 use ON\Data\Database\Pdo\PdoConnection;
+use ON\Data\Database\Sql\Dialect\AbstractDialect;
 use ON\Data\Database\Sql\Dialect\DialectFactory;
 use ON\Data\Database\Sql\Dialect\DialectInterface;
 use ON\Data\Database\Sql\Dialect\MySqlDialect;
@@ -20,6 +21,13 @@ use ON\Data\Definition\Registry;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\ORM\Persistence\DeleteCommand;
 use function ON\Data\Query\query;
+use ON\Data\Query\QueryFunction\Standard\Temporal\DateValue;
+use ON\Data\Query\QueryFunction\Standard\Temporal\Day;
+use ON\Data\Query\QueryFunction\Standard\Temporal\Hour;
+use ON\Data\Query\QueryFunction\Standard\Temporal\Month;
+use ON\Data\Query\QueryFunction\Standard\Temporal\TemporalPart;
+use ON\Data\Query\QueryFunction\Standard\Temporal\Year;
+use ON\Data\Query\QueryFunction\UnsupportedQueryFunctionException;
 use function ON\Data\Query\x;
 use PDO;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -184,5 +192,88 @@ final class DialectTest extends TestCase
 			'INSERT INTO [app].[on_users] ([name]) OUTPUT INSERTED.[id] VALUES (?)',
 			'CONCAT(?, ?)', 'ORDER BY (SELECT NULL) OFFSET ? ROWS', 'OFFSET ? ROWS FETCH NEXT ? ROWS ONLY', [8, 5],
 		];
+	}
+
+	#[DataProvider('temporalDialects')]
+	public function testDialectsCompileTemporalFunctions(
+		DialectInterface $dialect,
+		string $argSql,
+		string $expectedDate,
+		string $expectedYear,
+		string $expectedMonth,
+		string $expectedDay,
+		string $expectedHour,
+	): void {
+		self::assertSame($expectedDate, $dialect->compileTemporal(TemporalPart::Date, $argSql));
+		self::assertSame($expectedYear, $dialect->compileTemporal(TemporalPart::Year, $argSql));
+		self::assertSame($expectedMonth, $dialect->compileTemporal(TemporalPart::Month, $argSql));
+		self::assertSame($expectedDay, $dialect->compileTemporal(TemporalPart::Day, $argSql));
+		self::assertSame($expectedHour, $dialect->compileTemporal(TemporalPart::Hour, $argSql));
+	}
+
+	public static function temporalDialects(): iterable
+	{
+		yield 'SQLite' => [
+			new SqliteDialect(),
+			'"q0"."created_at"',
+			'date("q0"."created_at")',
+			'CAST(strftime(\'%Y\', "q0"."created_at") AS INTEGER)',
+			'CAST(strftime(\'%m\', "q0"."created_at") AS INTEGER)',
+			'CAST(strftime(\'%d\', "q0"."created_at") AS INTEGER)',
+			'CAST(strftime(\'%H\', "q0"."created_at") AS INTEGER)',
+		];
+		yield 'PostgreSQL' => [
+			new PostgresDialect(),
+			'"q0"."created_at"',
+			'CAST("q0"."created_at" AS DATE)',
+			'CAST(EXTRACT(YEAR FROM "q0"."created_at") AS INTEGER)',
+			'CAST(EXTRACT(MONTH FROM "q0"."created_at") AS INTEGER)',
+			'CAST(EXTRACT(DAY FROM "q0"."created_at") AS INTEGER)',
+			'CAST(EXTRACT(HOUR FROM "q0"."created_at") AS INTEGER)',
+		];
+		yield 'MySQL' => [
+			new MySqlDialect(),
+			'`q0`.`created_at`',
+			'DATE(`q0`.`created_at`)',
+			'YEAR(`q0`.`created_at`)',
+			'MONTH(`q0`.`created_at`)',
+			'DAY(`q0`.`created_at`)',
+			'HOUR(`q0`.`created_at`)',
+		];
+		yield 'SQL Server' => [
+			new SqlServerDialect(),
+			'[q0].[created_at]',
+			'CAST([q0].[created_at] AS DATE)',
+			'YEAR([q0].[created_at])',
+			'MONTH([q0].[created_at])',
+			'DAY([q0].[created_at])',
+			'DATEPART(hour, [q0].[created_at])',
+		];
+	}
+
+	public function testTemporalFunctionsThrowUnsupportedWhenDialectReturnsNull(): void
+	{
+		$dialect = new class () extends AbstractDialect {
+			public function family(): DatabaseFamily
+			{
+				return DatabaseFamily::SqlServer;
+			}
+		};
+		$platform = $this->createStub(DatabasePlatformInterface::class);
+		$platform->method('family')->willReturn(DatabaseFamily::SqlServer);
+		$events = (new Registry())->collection('events')->field('createdAt', 'datetime')->end();
+		$query = query($events);
+		$query->select(
+			x()->fn()->call(DateValue::class, $query->createdAt)->as('d'),
+			x()->fn()->call(Year::class, $query->createdAt)->as('y'),
+			x()->fn()->call(Month::class, $query->createdAt)->as('m'),
+			x()->fn()->call(Day::class, $query->createdAt)->as('day'),
+			x()->fn()->call(Hour::class, $query->createdAt)->as('h'),
+		);
+		$compiler = new SqlQueryCompiler($dialect, $platform, ConversionGateway::createDefault());
+
+		$this->expectException(UnsupportedQueryFunctionException::class);
+		$this->expectExceptionMessage(DateValue::class);
+		$compiler->compile($query);
 	}
 }

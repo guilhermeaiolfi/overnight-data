@@ -6,6 +6,7 @@ namespace ON\Data\Database\Sql\Dialect;
 
 use InvalidArgumentException;
 use ON\Data\Database\DatabaseFamily;
+use ON\Data\Query\QueryFunction\Standard\Temporal\TemporalPart;
 
 /** @internal */
 final class MySqlDialect extends AbstractDialect
@@ -37,5 +38,16 @@ final class MySqlDialect extends AbstractDialect
 	public function supportsInsertReturning(): bool
 	{
 		return $this->family === DatabaseFamily::MariaDB && $this->returning;
+	}
+
+	public function compileTemporal(TemporalPart $part, string $argumentSql): string
+	{
+		return match ($part) {
+			TemporalPart::Date => "DATE({$argumentSql})",
+			TemporalPart::Year => "YEAR({$argumentSql})",
+			TemporalPart::Month => "MONTH({$argumentSql})",
+			TemporalPart::Day => "DAY({$argumentSql})",
+			TemporalPart::Hour => "HOUR({$argumentSql})",
+		};
 	}
 }

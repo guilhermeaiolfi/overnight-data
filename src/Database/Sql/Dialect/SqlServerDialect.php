@@ -6,6 +6,7 @@ namespace ON\Data\Database\Sql\Dialect;
 
 use ON\Data\Database\DatabaseFamily;
 use ON\Data\Database\Sql\SqlFragment;
+use ON\Data\Query\QueryFunction\Standard\Temporal\TemporalPart;
 
 /** @internal */
 final class SqlServerDialect extends AbstractDialect
@@ -62,5 +63,16 @@ final class SqlServerDialect extends AbstractDialect
 	public function supportsInsertReturning(): bool
 	{
 		return $this->returning;
+	}
+
+	public function compileTemporal(TemporalPart $part, string $argumentSql): string
+	{
+		return match ($part) {
+			TemporalPart::Date => "CAST({$argumentSql} AS DATE)",
+			TemporalPart::Year => "YEAR({$argumentSql})",
+			TemporalPart::Month => "MONTH({$argumentSql})",
+			TemporalPart::Day => "DAY({$argumentSql})",
+			TemporalPart::Hour => "DATEPART(hour, {$argumentSql})",
+		};
 	}
 }

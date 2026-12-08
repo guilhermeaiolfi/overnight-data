@@ -51,11 +51,6 @@ final class DerivedSelectQuery implements QuerySourceInterface
 		return $this->alias;
 	}
 
-	public function requireAlias(): string
-	{
-		return $this->getAlias();
-	}
-
 	/**
 	 * @return list<string>
 	 */

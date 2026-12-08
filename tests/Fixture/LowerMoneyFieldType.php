@@ -14,11 +14,6 @@ final class LowerMoneyFieldType implements FieldTypeInterface
 		return ['money'];
 	}
 
-	public static function getStorageType(): string
-	{
-		return 'money-lower';
-	}
-
 	public static function toPhp(mixed $value, LeafNodeResolutionInterface $field): mixed
 	{
 		return 'lower<' . (string) $value . '>';

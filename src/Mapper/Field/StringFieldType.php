@@ -15,11 +15,6 @@ final class StringFieldType implements FieldTypeInterface
 		return ['string'];
 	}
 
-	public static function getStorageType(): string
-	{
-		return 'string';
-	}
-
 	public static function toPhp(mixed $value, LeafNodeResolutionInterface $field): mixed
 	{
 		return self::convertToString($value, $field);

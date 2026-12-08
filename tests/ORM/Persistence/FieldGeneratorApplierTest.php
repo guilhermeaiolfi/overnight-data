@@ -12,7 +12,6 @@ use ON\Data\ORM\Persistence\FieldGeneratorApplier;
 use ON\Data\ORM\Persistence\FlushExecutor;
 use ON\Data\ORM\Persistence\InsertCommand;
 use ON\Data\ORM\Persistence\UpdateCommand;
-use ON\Data\ORM\Record\RecordSnapshot;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Record\RecordStateStore;
 use ON\Data\ORM\SessionContext;
@@ -54,10 +53,31 @@ final class FieldGeneratorApplierTest extends TestCase
 				->generator(FixedTokenGenerator::class, null, When::INSERT)
 				->end();
 
-		$snapshot = RecordSnapshot::new($users, ['id' => 1, 'token' => 'keep']);
-		$generated = (new FieldGeneratorApplier())->generate($users, $snapshot->getValues(), When::INSERT, $snapshot);
+		$generated = (new FieldGeneratorApplier())->generate($users, ['id' => 1, 'token' => 'keep'], When::INSERT);
 
 		self::assertSame([], $generated);
+	}
+
+	public function testUpdateGenerationReceivesFullWorkingAndOriginalValues(): void
+	{
+		$users = (new Registry())
+			->collection('users')
+			->primaryKey('id')
+			->field('id', 'int')->end()
+			->field('name', 'string')->end()
+			->field('token', 'string')
+				->generator(OriginalAwareTokenGenerator::class, null, When::UPDATE)
+				->end();
+
+		$generated = (new FieldGeneratorApplier())->generate(
+			$users,
+			['name' => 'Grace'],
+			When::UPDATE,
+			existingValues: ['id' => 1, 'name' => 'Ada', 'token' => 'old'],
+			originalValues: ['id' => 1, 'name' => 'Ada', 'token' => 'old'],
+		);
+
+		self::assertSame(['token' => 'Ada->Grace(was:old)'], $generated);
 	}
 
 	public function testUpdateFlushAppliesPhpGeneratorForWhenUpdate(): void
@@ -121,5 +141,18 @@ final class FixedTokenGenerator implements PhpFieldGeneratorInterface
 	public function generate(GenerationContext $context): mixed
 	{
 		return ($this->prefix ?? 'tok') . '-ok';
+	}
+}
+
+final class OriginalAwareTokenGenerator implements PhpFieldGeneratorInterface
+{
+	public function generate(GenerationContext $context): mixed
+	{
+		return sprintf(
+			'%s->%s(was:%s)',
+			(string) ($context->originalValues['name'] ?? ''),
+			(string) ($context->values['name'] ?? ''),
+			(string) ($context->originalValues['token'] ?? ''),
+		);
 	}
 }

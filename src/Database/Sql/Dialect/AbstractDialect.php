@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ON\Data\Database\Sql\Dialect;
 
 use ON\Data\Database\Sql\SqlFragment;
+use ON\Data\Query\QueryFunction\Standard\Temporal\TemporalPart;
 
 /** @internal */
 abstract class AbstractDialect implements DialectInterface
@@ -74,7 +75,7 @@ abstract class AbstractDialect implements DialectInterface
 		return true;
 	}
 
-	public function sqliteChangesQuery(): ?string
+	public function compileTemporal(TemporalPart $part, string $argumentSql): ?string
 	{
 		return null;
 	}

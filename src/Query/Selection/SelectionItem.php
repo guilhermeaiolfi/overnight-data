@@ -132,17 +132,6 @@ final class SelectionItem
 		return $updated;
 	}
 
-	public function hasAnyTag(string ...$tags): bool
-	{
-		foreach ($tags as $tag) {
-			if ($this->hasTag($tag)) {
-				return true;
-			}
-		}
-
-		return false;
-	}
-
 	private function normalizeTag(string $tag): string
 	{
 		$tag = trim($tag);

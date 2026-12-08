@@ -15,16 +15,6 @@ final class ArrayPathExpander
 	 *
 	 * @return array<mixed>
 	 */
-	public static function undot(array $source): array
-	{
-		return self::expand($source);
-	}
-
-	/**
-	 * @param array<mixed> $source
-	 *
-	 * @return array<mixed>
-	 */
 	public static function expand(array $source): array
 	{
 		$result = [];

@@ -14,11 +14,6 @@ final class UpperMoneyFieldType implements FieldTypeInterface
 		return ['Money'];
 	}
 
-	public static function getStorageType(): string
-	{
-		return 'money-upper';
-	}
-
 	public static function toPhp(mixed $value, LeafNodeResolutionInterface $field): mixed
 	{
 		return 'upper<' . (string) $value . '>';

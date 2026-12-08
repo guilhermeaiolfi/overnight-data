@@ -14,11 +14,6 @@ final class InvalidNamesFieldType implements FieldTypeInterface
 		return [''];
 	}
 
-	public static function getStorageType(): string
-	{
-		return 'invalid';
-	}
-
 	public static function toPhp(mixed $value, LeafNodeResolutionInterface $field): mixed
 	{
 		return $value;

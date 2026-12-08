@@ -4,11 +4,9 @@ declare(strict_types=1);
 
 namespace ON\Data\Definition\Field\Generator;
 
-use ON\Data\ORM\Persistence\CommandResult;
-
 /**
  * Declares that the database owns the value (identity / sequence / DB default).
- * Adapters fill {@see CommandResult} generated values;
+ * Persistence executors fill generated values on the command result;
  * this class does not call the database itself.
  */
 final class DatabaseGenerator implements FieldGeneratorInterface, GeneratorDefinitionArgInterface

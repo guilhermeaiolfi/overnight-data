@@ -16,11 +16,6 @@ final class BackedEnumFieldType implements FieldTypeInterface
 		return ['backed-enum'];
 	}
 
-	public static function getStorageType(): string
-	{
-		return 'string';
-	}
-
 	public static function toPhp(mixed $value, LeafNodeResolutionInterface $field): mixed
 	{
 		if ($value instanceof BackedEnum) {

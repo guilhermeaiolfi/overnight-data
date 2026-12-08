@@ -44,11 +44,10 @@ final class MappingNodeTest extends TestCase
 			->withArguments(['users'])
 			->withCollection(true);
 		$root = MappingNode::root(['author' => ['name' => 'Ada']], [], $options);
-		$frame = $root->withTarget([]);
-		$author = $frame->createChildNode('author', ['name' => 'Ada']);
-		$name = $author->withTarget([])->createChildNode('name', 'Ada');
+		$author = $root->createChildNode('author', ['name' => 'Ada']);
+		$name = $author->forMapping([], [])->createChildNode('name', 'Ada');
 
-		self::assertSame($frame, $author->getParent());
+		self::assertSame($root, $author->getParent());
 		self::assertSame($options, $author->getOptions());
 		self::assertSame($options->getArguments(), $author->getArguments());
 		self::assertSame($options->isCollection(), $author->isCollection());
@@ -63,7 +62,7 @@ final class MappingNodeTest extends TestCase
 	{
 		$root = MappingNode::root([['id' => 2]], [], new MappingOptions(ConversionGateway::createDefault()));
 		$item = $root->createChildNode(0, ['id' => 2]);
-		$field = $item->withTarget([])->createChildNode('id', 2);
+		$field = $item->forMapping([], [])->createChildNode('id', 2);
 
 		self::assertSame('0', $item->getPath());
 		self::assertSame('0.id', $field->getPath());

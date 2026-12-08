@@ -14,11 +14,6 @@ final class FieldAwareTrackingFieldType implements FieldTypeInterface
 		return ['field-aware-tracked'];
 	}
 
-	public static function getStorageType(): string
-	{
-		return 'field-aware-tracked';
-	}
-
 	public static function toPhp(mixed $value, LeafNodeResolutionInterface $field): mixed
 	{
 		return $field->getName() . '<' . (string) $value . '>';
