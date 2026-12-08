@@ -43,16 +43,16 @@ final class ChangeSetTest extends TestCase
 			$records->add($state);
 		}
 
-		$fullMany = ToManyRelationState::full($cleanUser, 'posts', $this->postSchema(), []);
+		$fullMany = ToManyRelationState::full($cleanUser, 'posts', []);
 		$fullMany->add($newPost);
 
-		$partialMany = ToManyRelationState::partial($dirtyUser, 'posts', $this->postSchema(), [$removedPost]);
+		$partialMany = ToManyRelationState::partial($dirtyUser, 'posts', [$removedPost]);
 		$partialMany->remove($removedPost);
 
-		$unknownOne = new ToOneRelationState($cleanUser, 'profile', $this->postSchema());
+		$unknownOne = new ToOneRelationState($cleanUser, 'profile');
 		$unknownOne->set($cleanProfile);
 
-		$knownOne = ToOneRelationState::known($dirtyUser, 'profile', $this->postSchema(), $cleanProfile);
+		$knownOne = ToOneRelationState::known($dirtyUser, 'profile', $cleanProfile);
 		$knownOne->clear();
 
 		$relations = new RelationStateStore();
@@ -117,7 +117,7 @@ final class ChangeSetTest extends TestCase
 		$target = RecordState::new($this->posts(), ['title' => 'Post']);
 		$records = new RecordStateStore();
 		$records->add($target);
-		$relation = new ToManyRelationState($owner, 'posts', $this->postSchema());
+		$relation = new ToManyRelationState($owner, 'posts');
 		$relation->add($target);
 		$relations = new RelationStateStore();
 		$relations->add($relation);
@@ -134,7 +134,7 @@ final class ChangeSetTest extends TestCase
 		$target = RecordState::new($this->posts(), ['title' => 'Unmanaged']);
 		$records = new RecordStateStore();
 		$records->add($owner);
-		$relation = new ToManyRelationState($owner, 'posts', $this->postSchema());
+		$relation = new ToManyRelationState($owner, 'posts');
 		$relation->add($target);
 		$relations = new RelationStateStore();
 		$relations->add($relation);

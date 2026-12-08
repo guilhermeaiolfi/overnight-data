@@ -6,7 +6,6 @@ namespace ON\Data\Query\Condition;
 
 use ArrayIterator;
 use Countable;
-use InvalidArgumentException;
 use IteratorAggregate;
 use ON\Data\Query\SourceMap;
 use Traversable;
@@ -21,38 +20,35 @@ final class ConditionList implements IteratorAggregate, Countable
 	 */
 	private array $entries = [];
 
-	public function add(ConditionInterface $condition, string ...$tags): void
+	public function add(ConditionInterface $condition, ConditionTag $tag = ConditionTag::USER): void
 	{
-		$resolved = $tags === [] ? [ConditionTag::USER] : array_values($tags);
-		$this->entries[] = new ConditionItem($condition, $resolved);
+		$this->entries[] = new ConditionItem($condition, $tag);
 	}
 
 	/**
 	 * @param list<ConditionInterface> $conditions
 	 */
-	public function addAll(array $conditions, string ...$tags): void
+	public function addAll(array $conditions, ConditionTag $tag = ConditionTag::USER): void
 	{
 		foreach ($conditions as $condition) {
-			$this->add($condition, ...$tags);
+			$this->entries[] = new ConditionItem($condition, $tag);
 		}
 	}
 
 	/**
-	 * Remove every entry with $tag, then add $conditions tagged with $tag (and optional extra tags).
+	 * Remove every entry with $tag, then append $conditions under $tag.
 	 */
-	public function replaceByTag(string $tag, ConditionInterface ...$conditions): void
+	public function replaceByTag(ConditionTag $tag, ConditionInterface ...$conditions): void
 	{
-		$tag = $this->normalizeTag($tag);
 		$this->removeByTag($tag);
 
 		foreach ($conditions as $condition) {
-			$this->add($condition, $tag);
+			$this->entries[] = new ConditionItem($condition, $tag);
 		}
 	}
 
-	public function removeByTag(string $tag): void
+	public function removeByTag(ConditionTag $tag): void
 	{
-		$tag = $this->normalizeTag($tag);
 		$this->entries = array_values(array_filter(
 			$this->entries,
 			static fn (ConditionItem $entry): bool => ! $entry->hasTag($tag),
@@ -79,41 +75,19 @@ final class ConditionList implements IteratorAggregate, Countable
 	}
 
 	/**
-	 * @return list<ConditionItem>
-	 */
-	public function getByTag(string $tag): array
-	{
-		$tag = $this->normalizeTag($tag);
-
-		return array_values(array_filter(
-			$this->entries,
-			static fn (ConditionItem $entry): bool => $entry->hasTag($tag),
-		));
-	}
-
-	/**
 	 * @return list<ConditionInterface>
 	 */
-	public function getConditionsByTag(string $tag): array
+	public function getByTag(ConditionTag $tag): array
 	{
-		return array_map(
-			static fn (ConditionItem $entry): ConditionInterface => $entry->getCondition(),
-			$this->getByTag($tag),
-		);
-	}
-
-	/**
-	 * @param callable(ConditionItem): ConditionItem $mapper
-	 */
-	public function map(callable $mapper): self
-	{
-		$mapped = new self();
+		$matched = [];
 
 		foreach ($this->entries as $entry) {
-			$mapped->entries[] = $mapper($entry);
+			if ($entry->hasTag($tag)) {
+				$matched[] = $entry->getCondition();
+			}
 		}
 
-		return $mapped;
+		return $matched;
 	}
 
 	/**
@@ -121,11 +95,13 @@ final class ConditionList implements IteratorAggregate, Countable
 	 */
 	public function rebind(SourceMap $sources): self
 	{
-		return $this->map(
-			static fn (ConditionItem $entry): ConditionItem => $entry->withCondition(
-				$entry->getCondition()->rebind($sources),
-			),
-		);
+		$rebound = new self();
+
+		foreach ($this->entries as $entry) {
+			$rebound->entries[] = $entry->withCondition($entry->getCondition()->rebind($sources));
+		}
+
+		return $rebound;
 	}
 
 	public function clear(): void
@@ -144,16 +120,5 @@ final class ConditionList implements IteratorAggregate, Countable
 	public function getIterator(): Traversable
 	{
 		return new ArrayIterator($this->entries);
-	}
-
-	private function normalizeTag(string $tag): string
-	{
-		$tag = trim($tag);
-
-		if ($tag === '') {
-			throw new InvalidArgumentException('Condition tags must be non-empty strings.');
-		}
-
-		return $tag;
 	}
 }

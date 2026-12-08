@@ -65,6 +65,21 @@ abstract class AbstractLoader implements LoaderInterface
 		throw RelationLoaderException::loadingNotImplemented($branch->getRelationRef());
 	}
 
+	public function correlate(RelationRef $relation): SelectQuery
+	{
+		$parentQuery = $relation->getQuery();
+		$target = $parentQuery->related($relation->getCollection());
+
+		RelationKeyQuery::correlateRightToLeft(
+			$relation->getDefinition()->getKeyPairing(),
+			$target,
+			$target,
+			$relation->getParentRelation() ?? $parentQuery,
+		);
+
+		return $target;
+	}
+
 	/** @param Closure(RelationLoadBranch, LoadRuntime): void $load */
 	protected function configureSeparateQuery(RelationLoadBranch $branch, LoadRuntime $runtime, Closure $load): void
 	{
@@ -128,21 +143,20 @@ abstract class AbstractLoader implements LoaderInterface
 
 	protected function assertNoJoinedSelectionOptions(RelationLoadBranch $branch): void
 	{
-		$selection = $branch->getSelection();
 		$relation = $branch->getRelationRef();
 
-		if ($selection->getConditions() !== []) {
+		if ($relation->getConditions() !== []) {
 			throw RelationLoaderException::relationWhereNotSupported($relation);
 		}
 
-		if ($selection->getSorts() !== []) {
+		if ($relation->getSorts() !== []) {
 			throw RelationLoaderException::relationOrderByNotSupported($relation);
 		}
 	}
 
 	protected function applySeparateQueryConditions(RelationLoadBranch $branch): void
 	{
-		$conditions = $branch->getSelection()->getConditions();
+		$conditions = $branch->getRelationRef()->getConditions();
 
 		if ($conditions === []) {
 			return;
@@ -164,7 +178,7 @@ abstract class AbstractLoader implements LoaderInterface
 
 		$this->applySeparateQueryConditions($branch);
 
-		$sorts = $branch->getSelection()->getSorts();
+		$sorts = $from->getSorts();
 
 		if ($sorts !== []) {
 			$query->orderBy(...array_map(

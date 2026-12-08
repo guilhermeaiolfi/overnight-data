@@ -13,7 +13,6 @@ use ON\Data\ORM\Relation\ToManyRelationState;
 use ON\Data\ORM\Relation\ToOneRelationChange;
 use ON\Data\ORM\Relation\ToOneRelationState;
 use ON\Data\ORM\SessionContext;
-use ON\Data\Schema\RelationLoadKnowledge;
 
 final readonly class ChangeSet
 {
@@ -112,7 +111,7 @@ final readonly class ChangeSet
 					$relationName,
 					$baseline !== null ? $snapshotFor($baseline, $relationName, 'target') : null,
 					$target !== null ? $snapshotFor($target, $relationName, 'target') : null,
-					$state->isBaselineKnown() ? RelationLoadKnowledge::Full : RelationLoadKnowledge::Unknown,
+					$state->getLoadKnowledge(),
 				);
 
 				continue;
@@ -123,11 +122,6 @@ final readonly class ChangeSet
 					static fn (RecordState $item): RecordSnapshot => $snapshotFor($item, $relationName, 'target'),
 					$items,
 				);
-				$knowledge = match (true) {
-					$state->isFullyLoaded() => RelationLoadKnowledge::Full,
-					$state->isPartiallyLoaded() => RelationLoadKnowledge::Partial,
-					default => RelationLoadKnowledge::Unknown,
-				};
 
 				$relationChanges[] = new ToManyRelationChange(
 					$owner,
@@ -135,7 +129,7 @@ final readonly class ChangeSet
 					$map($state->getBaselineItems()),
 					$map($state->getAdded()),
 					$map($state->getRemoved()),
-					$knowledge,
+					$state->getLoadKnowledge(),
 				);
 
 				continue;

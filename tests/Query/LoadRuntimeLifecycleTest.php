@@ -213,7 +213,7 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		]], $users->fetchAll());
 	}
 
-	public function testAliasOnlyFetchCompilesSchemaAndAssemblesFromPublicPaths(): void
+	public function testReadOnlyAliasOnlyFetchSkipsSchemaAndAssembly(): void
 	{
 		$users = new SelectQuery(
 			$this->makeBasicRegistry(ExecutingLifecycleLoader::class)->getCollection('users'),
@@ -221,14 +221,9 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		);
 		$users->select($users->name->as('displayName'));
 
-		self::assertTrue($users->needsRowAssemble());
+		self::assertFalse($users->needsRowAssemble());
 		self::assertSame([['displayName' => 'Ada']], $users->fetchAll());
-
-		$schema = $users->getFetchSchema();
-		self::assertNotNull($schema);
-		self::assertSame(['displayName'], $schema->getPublicScalarPaths());
-		self::assertTrue($schema->hasField('id'));
-		self::assertTrue($schema->getField('id')->isImplicit());
+		self::assertNull($users->getFetchSchema());
 	}
 
 	public function testPlainOwnFieldFetchSkipsPlaceSchemaCompile(): void
@@ -251,6 +246,7 @@ final class LoadRuntimeLifecycleTest extends TestCase
 			new AliasOnlyRootExecutor(),
 		);
 		$users->select($users->name->as('displayName'));
+		$users->posts->select('title')->separate();
 
 		$runtime = new LoadRuntime($users, new AliasOnlyRootExecutor(), null);
 
@@ -297,7 +293,7 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		$rootBranch = LifecycleEvents::$branches['posts']->getParent();
 		$columns = $rootBranch->getColumns();
 
-		self::assertSame(['name' => 'c0', 'id' => 'c1'], $columns);
+		self::assertSame(['name' => 'c0', 'id' => 'c4'], $columns);
 		self::assertSame(['name'], LifecycleEvents::$plannedRootColumns);
 		self::assertSame([[['name' => 'Ada']]], LifecycleEvents::$referenceSnapshots);
 		self::assertSame([[
@@ -507,6 +503,36 @@ final class LoadRuntimeLifecycleTest extends TestCase
 
 		self::assertSame([['name' => 'Ada', 'posts' => []]], $rows);
 		self::assertArrayHasKey($idAlias, $expressions);
+	}
+
+	public function testReadOnlyLoadRuntimeSkipsImplicitFlatIdentityColumnsAndIdentityOverlay(): void
+	{
+		$executor = new NestedLifecycleExecutor();
+		$users = new SelectQuery($this->makeNestedRegistry()->getCollection('users'), $executor);
+		$users->select($users->id, $users->name);
+		$users->posts->select($users->posts->title, $users->posts->author->name->as('authorName'))->separate();
+
+		$runtime = new LoadRuntime($users, $executor, $users->projection(), includeIdentity: false);
+		$rows = $runtime->fetchAll();
+
+		self::assertSame([[
+			'id' => 1,
+			'name' => 'Ada',
+			'posts' => [[
+				'title' => 'Hello',
+				'authorName' => 'Ana',
+			]],
+		]], $rows);
+		self::assertNull($runtime->getIdentityRows());
+
+		$postsBranch = LifecycleEvents::$branches['posts'];
+		$postExpressions = $runtime->getFetchMapping()->getExpressionsForQuery($postsBranch->getQuery());
+		$selectedFields = array_map(
+			static fn ($expression): string => $expression->getSelectionKey(),
+			$postExpressions,
+		);
+		self::assertContains('title', $selectedFields);
+		self::assertNotContains('author.id', $selectedFields);
 	}
 
 	private function makeBasicRegistry(string $loader): Registry

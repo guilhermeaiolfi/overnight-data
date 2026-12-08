@@ -59,8 +59,11 @@ final class FetchMapping
 	 */
 	private array $pathBindings = [];
 
-	public function planBranch(LoadBranch $branch, RepresentationSchema $schema): void
-	{
+	public function planBranch(
+		LoadBranch $branch,
+		RepresentationSchema $schema,
+		bool $includeIdentity = true,
+	): void {
 		$branch->setRepresentationSchema($schema);
 		$branch->setFetchMapping($this);
 
@@ -70,7 +73,13 @@ final class FetchMapping
 			}
 
 			if ($schema->hasField($path)) {
-				$this->planField($branch, $schema->getField($path));
+				$field = $schema->getField($path);
+
+				if (! $includeIdentity && $field->isImplicit()) {
+					continue;
+				}
+
+				$this->planField($branch, $field);
 
 				continue;
 			}
@@ -122,7 +131,7 @@ final class FetchMapping
 				$selects[] = $expression->as($alias);
 			}
 
-			$query->getSelections()->addExplicit($selects);
+			$query->getSelections()->addAll($selects);
 		}
 	}
 
@@ -305,7 +314,7 @@ final class FetchMapping
 			foreach ($current->getChildren() as $child) {
 				if (
 					$child->getRelationRef()->getName() === $segment
-					&& $child->getSelection()->isLoaded()
+					&& $child->getRelationRef()->isSelected()
 				) {
 					$next = $child;
 

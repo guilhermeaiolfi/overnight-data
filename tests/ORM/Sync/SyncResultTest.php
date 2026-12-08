@@ -11,14 +11,13 @@ use ON\Data\ORM\Representation\Sync\SyncFieldUpdate;
 use ON\Data\ORM\Representation\Sync\SyncPlan;
 use ON\Data\ORM\Representation\Sync\SyncResult;
 use ON\Data\Schema\RepresentationFieldSchema;
-use ON\Data\Schema\RepresentationSchema;
 use PHPUnit\Framework\TestCase;
 
 final class SyncResultTest extends TestCase
 {
 	public function testHasChangesIsFalseWhenPlansAndRelationChangesAreUnchanged(): void
 	{
-		self::assertFalse((new SyncResult([new SyncPlan([], [])], []))->hasChanges());
+		self::assertFalse((new SyncResult([new SyncPlan()], []))->hasChanges());
 	}
 
 	public function testHasChangesIsTrueWhenScalarPlanHasUpdates(): void
@@ -26,14 +25,14 @@ final class SyncResultTest extends TestCase
 		$record = RecordState::new((new Registry())->collection('users')->field('name', 'string')->end());
 		$schema = new RepresentationFieldSchema('name', $record->getCollection(), 'name');
 
-		self::assertTrue((new SyncResult([new SyncPlan([new SyncFieldUpdate($record, 'name', 'Ada', $schema)], [])], []))->hasChanges());
+		self::assertTrue((new SyncResult([new SyncPlan([new SyncFieldUpdate($record, 'name', 'Ada', $schema)])], []))->hasChanges());
 	}
 
 	public function testHasChangesIsTrueWhenRelationChangeHasChanges(): void
 	{
 		$collection = (new Registry())->collection('users')->field('id', 'int')->end();
 		$record = RecordState::new($collection);
-		$reference = new ToOneRelationState($record, 'profile', new RepresentationSchema($collection));
+		$reference = new ToOneRelationState($record, 'profile');
 		$reference->set(RecordState::new($collection));
 
 		self::assertTrue((new SyncResult([], [$reference]))->hasChanges());

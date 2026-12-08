@@ -4,8 +4,6 @@ declare(strict_types=1);
 
 namespace ON\Data\Database\Sql;
 
-use ON\Data\Database\DatabaseFamily;
-use ON\Data\Database\DatabasePlatformInterface;
 use ON\Data\Database\Exception\UnsupportedQueryException;
 use ON\Data\Database\Sql\Dialect\DialectInterface;
 use ON\Data\Definition\Collection\CollectionInterface;
@@ -23,7 +21,7 @@ final readonly class SqlCommandCompiler
 	public function __construct(
 		private DialectInterface $dialect,
 		private string $tablePrefix,
-		private ?SqlQueryCompiler $queryCompiler = null,
+		private ?SqlExpressionCompiler $expressionCompiler = null,
 	) {
 	}
 
@@ -93,14 +91,14 @@ final readonly class SqlCommandCompiler
 		$extra = $command->getConditions();
 
 		if ($extra !== []) {
-			$compiler = $this->queryCompiler();
+			$compiler = $this->expressionCompiler();
 			$table = $this->table($collection);
 
-			foreach ($extra as $index => $condition) {
+			foreach ($extra as $condition) {
 				try {
 					$conditions[] = $compiler->compileCondition(
 						$condition,
-						$command->getFieldSourceForCondition($index),
+						$command->getFieldSource(),
 						$table,
 					);
 				} catch (UnsupportedQueryException $exception) {
@@ -112,34 +110,11 @@ final readonly class SqlCommandCompiler
 		return SqlFragment::join(' AND ', $conditions);
 	}
 
-	private function queryCompiler(): SqlQueryCompiler
+	private function expressionCompiler(): SqlExpressionCompiler
 	{
-		if ($this->queryCompiler instanceof SqlQueryCompiler) {
-			return $this->queryCompiler;
-		}
-
-		$family = $this->dialect->family();
-		$platform = new class ($family) implements DatabasePlatformInterface {
-			public function __construct(private readonly DatabaseFamily $family)
-			{
-			}
-
-			public function family(): DatabaseFamily
-			{
-				return $this->family;
-			}
-
-			public function nativeDriver(): mixed
-			{
-				return null;
-			}
-		};
-
-		return new SqlQueryCompiler(
+		return $this->expressionCompiler ?? new SqlExpressionCompiler(
 			$this->dialect,
-			$platform,
 			ConversionGateway::createDefault(),
-			$this->tablePrefix,
 		);
 	}
 

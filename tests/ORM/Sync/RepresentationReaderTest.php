@@ -15,7 +15,6 @@ use ON\Data\Mapper\MappingBranch;
 use ON\Data\Mapper\MappingOptions;
 use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Exception\SyncException;
-use ON\Data\ORM\Representation\Sync\PathReadStatus;
 use ON\Data\ORM\Representation\Sync\RepresentationReader;
 use ON\Data\Schema\RepresentationRelationSchema;
 use PHPUnit\Framework\TestCase;
@@ -31,16 +30,16 @@ final class RepresentationReaderTest extends TestCase
 		$row = new stdClass();
 		$row->name = 'A1';
 
-		self::assertSame('A1', $this->reader()->withObject($row)->readPath('name')->getValue());
+		self::assertSame('A1', $this->reader()->readPath($row, 'name'));
 
 		$dto = new PublicPropertyUser();
 		$dto->name = 'A1';
 
-		self::assertSame('A1', $this->reader()->withObject($dto)->readPath('name')->getValue());
+		self::assertSame('A1', $this->reader()->readPath($dto, 'name'));
 
 		$row->name = null;
 
-		self::assertNull($this->reader()->withObject($row)->readPath('name')->getValue());
+		self::assertNull($this->reader()->readPath($row, 'name'));
 	}
 
 	public function testReadsNestedPath(): void
@@ -49,13 +48,13 @@ final class RepresentationReaderTest extends TestCase
 		$row->author = new stdClass();
 		$row->author->name = 'Ada';
 
-		self::assertSame('Ada', $this->reader()->withObject($row)->readPath('author.name')->getValue());
+		self::assertSame('Ada', $this->reader()->readPath($row, 'author.name'));
 
 		$post = new PublicPropertyPost();
 		$post->author = new PublicPropertyUser();
 		$post->author->name = 'Ada';
 
-		self::assertSame('Ada', $this->reader()->withObject($post)->readPath('author.name')->getValue());
+		self::assertSame('Ada', $this->reader()->readPath($post, 'author.name'));
 
 		$row = new stdClass();
 		$row->posts = [];
@@ -64,7 +63,7 @@ final class RepresentationReaderTest extends TestCase
 
 		self::assertSame(
 			'Hello',
-			$this->reader()->withObject($row)->readPath('posts.0.title')->getValue()
+			$this->reader()->readPath($row, 'posts.0.title')
 		);
 	}
 
@@ -80,25 +79,27 @@ final class RepresentationReaderTest extends TestCase
 		$post = new stdClass();
 		$post->author = $author;
 
-		$read = $this->reader()->withObject($post);
+		$reader = $this->reader();
 
-		self::assertSame($author, $read->readPath('author')->getValue());
-		self::assertSame('Ada', $read->readPath('author.name')->getValue());
-		self::assertTrue($read->readPath('author.displayName')->isMissing());
-		self::assertTrue($read->readPath('author.email')->isMissing());
+		self::assertSame($author, $reader->readPath($post, 'author'));
+		self::assertSame('Ada', $reader->readPath($post, 'author.name'));
+		self::assertSame(
+			['author' => $author, 'author.name' => 'Ada'],
+			$reader->readFields($post, ['author', 'author.name', 'author.displayName', 'author.email'])
+		);
 	}
 
 	public function testDynamicPropertiesAreReadFromEachInstance(): void
 	{
 		$source = new class () extends stdClass {};
 		$reader = $this->reader();
-		self::assertTrue($reader->withObject($source)->readPath('name')->isMissing());
+		self::assertSame([], $reader->readFields($source, ['name']));
 
 		$other = clone $source;
 		$other->name = 'Ada';
 
-		self::assertSame('Ada', $reader->withObject($other)->readPath('name')->getValue());
-		self::assertTrue($reader->withObject($source)->readPath('name')->isMissing());
+		self::assertSame('Ada', $reader->readPath($other, 'name'));
+		self::assertSame([], $reader->readFields($source, ['name']));
 
 		$third = new class () extends stdClass {
 			public string $title = 'Developer';
@@ -106,11 +107,11 @@ final class RepresentationReaderTest extends TestCase
 		$fourth = clone $third;
 		$third->name = 'Grace';
 
-		self::assertSame('Grace', $reader->withObject($third)->readPath('name')->getValue());
-		self::assertTrue($reader->withObject($fourth)->readPath('name')->isMissing());
+		self::assertSame('Grace', $reader->readPath($third, 'name'));
+		self::assertSame([], $reader->readFields($fourth, ['name']));
 	}
 
-	public function testBoundReaderMapsEachObjectOnceAndUsesTheConfiguredGateway(): void
+	public function testReaderMapsEachObjectOnceAndUsesTheConfiguredGateway(): void
 	{
 		$default = Mapping::getDefaultGateway();
 		$gateway = ConversionGateway::createDefault();
@@ -120,52 +121,23 @@ final class RepresentationReaderTest extends TestCase
 		$author->self = $author;
 		$author->profile = new stdClass();
 		$post = (object) ['author' => $author, 'editor' => $author];
+		$otherPost = (object) ['author' => $author];
 
-		$read = $reader->withObject($post);
-
-		self::assertSame('Ada', $read->readPath('author.name')->getValue());
-		self::assertSame('Ada', $read->readPath('editor.self.name')->getValue());
-		self::assertSame($author, $read->readPath('author.self')->getValue());
+		self::assertSame('Ada', $reader->readPath($post, 'author.name'));
+		self::assertSame('Ada', $reader->readPath($post, 'editor.self.name'));
+		self::assertSame($author, $reader->readPath($post, 'author.self'));
+		self::assertSame('Ada', $reader->readPath($otherPost, 'author.name'));
+		self::assertSame(['name' => 'Ada'], $reader->readFields($author, ['name', 'missing']));
 		$mapper = $gateway->getMapperManager()->getMapper(ReaderBagMapper::class);
 		self::assertInstanceOf(ReaderBagMapper::class, $mapper);
 		self::assertSame(1, $mapper->reads);
-		self::assertTrue($reader->withObject($author)->readTarget($this->profileRelationSchema(), $this->syncError(...))->isMissing());
-		self::assertSame(1, $mapper->reads);
 
 		$author->displayName = 'Grace';
-		self::assertSame('Ada', $read->readPath('author.name')->getValue());
-		self::assertSame('Grace', (new RepresentationReader($gateway))->withObject($post)->readPath('author.name')->getValue());
+		self::assertSame('Ada', $reader->readPath($post, 'author.name'));
+		self::assertSame('Grace', (new RepresentationReader($gateway))->readPath($post, 'author.name'));
 		self::assertSame(2, $mapper->reads);
 		self::assertSame($default, Mapping::getDefaultGateway());
-		self::assertTrue($this->reader()->withObject($post)->readPath('author.name')->isMissing());
-	}
-
-	public function testOperationSharesScalarAndRelationReadsAcrossRootsAndIsolatesGateways(): void
-	{
-		$gateway = ConversionGateway::createDefault();
-		$gateway->getMapperManager()->prepend(ReaderBagMapper::class);
-		$reader = new RepresentationReader($gateway);
-		$author = (object) ['displayName' => 'Ada', 'self' => null];
-		$post = (object) ['author' => $author];
-		$otherPost = (object) ['author' => $author];
-		self::assertSame('Ada', $reader->withObject($post)->readPath('author.name')->getValue());
-
-		$sharedReader = $reader->forGateway($gateway);
-		self::assertSame('Ada', $sharedReader->withObject($otherPost)->readPath('author.name')->getValue());
-		$authorReader = $sharedReader->withObject($author);
-		self::assertTrue($authorReader->readItems($this->postsRelationSchema(), $this->syncError(...))->isMissing());
-		self::assertTrue($authorReader->readTarget($this->profileRelationSchema(), $this->syncError(...))->isMissing());
-
-		$defaultReader = $reader->forGateway(ConversionGateway::createDefault());
-		self::assertTrue($defaultReader->withObject($author)->readPath('name')->isMissing());
-		self::assertSame('Ada', $defaultReader->forGateway($gateway)->withObject($author)->readPath('name')->getValue());
-
-		$mapper = $gateway->getMapperManager()->getMapper(ReaderBagMapper::class);
-		self::assertInstanceOf(ReaderBagMapper::class, $mapper);
-		self::assertSame(1, $mapper->reads);
-		$author->displayName = 'Grace';
-		self::assertSame('Grace', (new RepresentationReader($gateway))->withObject($author)->readPath('name')->getValue());
-		self::assertSame(2, $mapper->reads);
+		self::assertSame([], $this->reader()->readFields($post, ['author.name']));
 	}
 
 	public function testReaderWithoutGatewayUsesTheCurrentDefault(): void
@@ -178,35 +150,33 @@ final class RepresentationReaderTest extends TestCase
 		Mapping::setDefaultGateway($gateway);
 
 		try {
-			$operation = new RepresentationReader();
-			self::assertSame('Ada', $operation->withObject($source)->readPath('name')->getValue());
+			$reader = new RepresentationReader();
+			self::assertSame('Ada', $reader->readPath($source, 'name'));
 		} finally {
 			Mapping::setDefaultGateway($default);
 		}
 
-		self::assertSame('Ada', $operation->withObject(clone $source)->readPath('name')->getValue());
-		self::assertTrue((new RepresentationReader())->withObject($source)->readPath('name')->isMissing());
+		self::assertSame('Ada', $reader->readPath(clone $source, 'name'));
+		self::assertSame([], (new RepresentationReader())->readFields($source, ['name']));
 	}
 
-	public function testReadPathDistinguishesPresentNullMissingAndInvalidPaths(): void
+	public function testReadFieldsDistinguishesPresentNullMissingAndInvalidPaths(): void
 	{
 		$row = new stdClass();
 		$row->author = new stdClass();
 		$row->author->name = null;
 
-		$present = $this->reader()->withObject($row)->readPath('author.name');
-		self::assertSame(PathReadStatus::Present, $present->getStatus());
-		self::assertTrue($present->isPresent());
-		self::assertNull($present->getValue());
-
-		$missing = $this->reader()->withObject($row)->readPath('author.email');
-		self::assertSame(PathReadStatus::Missing, $missing->getStatus());
-		self::assertTrue($missing->isMissing());
+		self::assertSame(
+			['author.name' => null],
+			$this->reader()->readFields($row, ['author.name', 'author.email', 'author.name'])
+		);
 
 		$row->author = 'Ada';
-		$invalid = $this->reader()->withObject($row)->readPath('author.name');
-		self::assertSame(PathReadStatus::Invalid, $invalid->getStatus());
-		self::assertTrue($invalid->isInvalid());
+		self::assertSame([], $this->reader()->readFields($row, ['author.name'], throwOnInvalid: false));
+
+		$this->expectException(SyncException::class);
+		$this->expectExceptionMessage('author.name');
+		$this->reader()->readFields($row, ['author.name'], throwOnInvalid: true);
 	}
 
 	public function testReadPathPreservesLiteralDottedPropertyPrecedenceAndArrayPathRules(): void
@@ -215,32 +185,27 @@ final class RepresentationReaderTest extends TestCase
 		$row->{'author.name'} = 'Literal';
 		$row->author = ['name' => 'Nested'];
 
-		self::assertSame('Literal', $this->reader()->withObject($row)->readPath('author.name')->getValue());
+		self::assertSame('Literal', $this->reader()->readPath($row, 'author.name'));
 
 		$row = new stdClass();
 		$row->posts = [new stdClass()];
 		$row->posts[0]->title = 'Hello';
-		self::assertSame('Hello', $this->reader()->withObject($row)->readPath('posts.0.title')->getValue());
-		self::assertTrue($this->reader()->withObject($row)->readPath('posts.first.title')->isInvalid());
-		self::assertTrue($this->reader()->withObject($row)->readPath('posts.1.title')->isMissing());
-	}
-
-	public function testUnsuccessfulReadPathRetainsStrictReadError(): void
-	{
-		$result = $this->reader()->withObject(new stdClass())->readPath('name');
+		self::assertSame(
+			['posts.0.title' => 'Hello'],
+			$this->reader()->readFields($row, ['posts.0.title', 'posts.first.title', 'posts.1.title'], throwOnInvalid: false)
+		);
 
 		$this->expectException(SyncException::class);
-		$this->expectExceptionMessage("segment 'name' is missing");
-
-		$result->getValue();
+		$this->expectExceptionMessage('not an array offset');
+		$this->reader()->readPath($row, 'posts.first.title');
 	}
 
 	public function testRejectsMissingPathSegment(): void
 	{
 		$this->expectException(SyncException::class);
-		$this->expectExceptionMessage('name');
+		$this->expectExceptionMessage("segment 'name' is missing");
 
-		$this->reader()->withObject(new stdClass())->readPath('name')->getValue();
+		$this->reader()->readPath(new stdClass(), 'name');
 	}
 
 	public function testRejectsMissingNestedPathSegment(): void
@@ -251,7 +216,7 @@ final class RepresentationReaderTest extends TestCase
 		$this->expectException(SyncException::class);
 		$this->expectExceptionMessage('author.name');
 
-		$this->reader()->withObject($row)->readPath('author.name')->getValue();
+		$this->reader()->readPath($row, 'author.name');
 	}
 
 	public function testRejectsIntermediateNonObjectPathSegment(): void
@@ -262,7 +227,7 @@ final class RepresentationReaderTest extends TestCase
 		$this->expectException(SyncException::class);
 		$this->expectExceptionMessage('author.name');
 
-		$this->reader()->withObject($row)->readPath('author.name')->getValue();
+		$this->reader()->readPath($row, 'author.name');
 	}
 
 	public function testReadsManyRelationItems(): void
@@ -270,14 +235,14 @@ final class RepresentationReaderTest extends TestCase
 		$item = new stdClass();
 		$representation = $this->representation(['posts' => new ArrayIterator([$item])]);
 
-		self::assertSame([$item], $this->reader()->withObject($representation)->readItems($this->postsRelationSchema(), $this->syncError(...))->getValue());
+		self::assertSame([$item], $this->reader()->readItems($representation, $this->postsRelationSchema(), $this->syncError(...)));
 	}
 
 	public function testTreatsNullManyRelationAsEmptyList(): void
 	{
 		$representation = $this->representation(['posts' => null]);
 
-		self::assertSame([], $this->reader()->withObject($representation)->readItems($this->postsRelationSchema(), $this->syncError(...))->getValue());
+		self::assertSame([], $this->reader()->readItems($representation, $this->postsRelationSchema(), $this->syncError(...)));
 	}
 
 	public function testRejectsNonIterableManyRelationValue(): void
@@ -288,7 +253,7 @@ final class RepresentationReaderTest extends TestCase
 		$this->expectExceptionMessage('posts');
 		$this->expectExceptionMessage('iterable');
 
-		$this->reader()->withObject($representation)->readItems($this->postsRelationSchema(), $this->syncError(...));
+		$this->reader()->readItems($representation, $this->postsRelationSchema(), $this->syncError(...));
 	}
 
 	public function testRejectsNonObjectManyRelationItem(): void
@@ -299,15 +264,19 @@ final class RepresentationReaderTest extends TestCase
 		$this->expectExceptionMessage('posts');
 		$this->expectExceptionMessage('only contain objects');
 
-		$this->reader()->withObject($representation)->readItems($this->postsRelationSchema(), $this->syncError(...));
+		$this->reader()->readItems($representation, $this->postsRelationSchema(), $this->syncError(...));
 	}
 
-	public function testReadsSingleRelationTarget(): void
+	public function testReadsSingleRelationTargetAndRelatedObjects(): void
 	{
 		$target = new stdClass();
 		$representation = $this->representation(['profile' => $target]);
 
-		self::assertSame($target, $this->reader()->withObject($representation)->readTarget($this->profileRelationSchema(), $this->syncError(...))->getValue());
+		self::assertSame($target, $this->reader()->readTarget($representation, $this->profileRelationSchema(), $this->syncError(...)));
+		self::assertSame([$target], $this->reader()->readRelatedObjects($representation, $this->profileRelationSchema(), $this->syncError(...)));
+
+		$empty = $this->representation(['profile' => null]);
+		self::assertSame([], $this->reader()->readRelatedObjects($empty, $this->profileRelationSchema(), $this->syncError(...)));
 	}
 
 	public function testRelationTargetPreservesLiveObjectIdentityOnDto(): void
@@ -319,11 +288,11 @@ final class RepresentationReaderTest extends TestCase
 
 		self::assertSame(
 			$target,
-			$this->reader()->withObject($dto)->readTarget($this->profileRelationSchema(), $this->syncError(...))->getValue()
+			$this->reader()->readTarget($dto, $this->profileRelationSchema(), $this->syncError(...))
 		);
 	}
 
-	public function testHiddenRelationsAreMissingJustLikeHiddenFields(): void
+	public function testHiddenRelationsThrowMissingSyncException(): void
 	{
 		$representation = new class () {
 			#[Hidden]
@@ -339,9 +308,11 @@ final class RepresentationReaderTest extends TestCase
 		$representation->posts = [new stdClass()];
 
 		$reader = $this->reader();
-		self::assertTrue($reader->withObject($representation)->readPath('name')->isMissing());
-		self::assertTrue($reader->withObject($representation)->readTarget($this->profileRelationSchema(), $this->syncError(...))->isMissing());
-		self::assertTrue($reader->withObject($representation)->readItems($this->postsRelationSchema(), $this->syncError(...))->isMissing());
+		self::assertSame([], $reader->readFields($representation, ['name']));
+
+		$this->expectException(SyncException::class);
+		$this->expectExceptionMessage("segment 'profile' is missing");
+		$reader->readTarget($representation, $this->profileRelationSchema(), $this->syncError(...));
 	}
 
 	public function testMapperResolvesRenamedRelationPathSegments(): void
@@ -354,7 +325,7 @@ final class RepresentationReaderTest extends TestCase
 		$representation = $this->representation(['relations' => $container]);
 		$schema = new RepresentationRelationSchema('relations.profile', $this->users(), 'profile', $this->profileSchema());
 
-		self::assertSame($container->details, $this->reader()->withObject($representation)->readTarget($schema, $this->syncError(...))->getValue());
+		self::assertSame($container->details, $this->reader()->readTarget($representation, $schema, $this->syncError(...)));
 	}
 
 	public function testScalarAndRelationReadsKeepLiveValuesInACyclicGraph(): void
@@ -374,20 +345,19 @@ final class RepresentationReaderTest extends TestCase
 		$dto->date = new DateTimeImmutable();
 
 		$reader = $this->reader();
-		$read = $reader->withObject($dto);
-		self::assertSame('Owner', $read->readPath('profile.self.owner.name')->getValue());
-		self::assertSame($dto->posts, $read->readPath('posts')->getValue());
-		self::assertSame($dto->date, $read->readPath('date')->getValue());
-		self::assertSame(ExampleStatus::Ready, $read->readPath('status')->getValue());
-		self::assertSame($profile, $reader->withObject($dto)->readTarget($this->profileRelationSchema(), $this->syncError(...))->getValue());
-		self::assertSame($dto->posts, $reader->withObject($dto)->readItems($this->postsRelationSchema(), $this->syncError(...))->getValue());
+		self::assertSame('Owner', $reader->readPath($dto, 'profile.self.owner.name'));
+		self::assertSame($dto->posts, $reader->readPath($dto, 'posts'));
+		self::assertSame($dto->date, $reader->readPath($dto, 'date'));
+		self::assertSame(ExampleStatus::Ready, $reader->readPath($dto, 'status'));
+		self::assertSame($profile, $reader->readTarget($dto, $this->profileRelationSchema(), $this->syncError(...)));
+		self::assertSame($dto->posts, $reader->readItems($dto, $this->postsRelationSchema(), $this->syncError(...)));
 	}
 
 	public function testTreatsNullSingleRelationAsNull(): void
 	{
 		$representation = $this->representation(['profile' => null]);
 
-		self::assertNull($this->reader()->withObject($representation)->readTarget($this->profileRelationSchema(), $this->syncError(...))->getValue());
+		self::assertNull($this->reader()->readTarget($representation, $this->profileRelationSchema(), $this->syncError(...)));
 	}
 
 	public function testRejectsInvalidSingleRelationTarget(): void
@@ -400,7 +370,7 @@ final class RepresentationReaderTest extends TestCase
 			['profile' => ['bad']],
 		] as $values) {
 			try {
-				$this->reader()->withObject($this->representation($values))->readTarget($schema, $this->syncError(...));
+				$this->reader()->readTarget($this->representation($values), $schema, $this->syncError(...));
 				self::fail('Expected SyncException for invalid single relation target.');
 			} catch (SyncException $exception) {
 				self::assertStringContainsString('profile', $exception->getMessage());
@@ -415,7 +385,7 @@ final class RepresentationReaderTest extends TestCase
 		$row->name = 'Ada';
 		$before = clone $row;
 
-		$this->reader()->withObject($row)->readPath('name')->getValue();
+		$this->reader()->readPath($row, 'name');
 
 		self::assertEquals($before, $row);
 	}
@@ -429,7 +399,7 @@ final class RepresentationReaderTest extends TestCase
 		$this->expectExceptionMessage('iterable');
 		$this->expectExceptionMessage('during graph adoption');
 
-		$this->reader()->withObject($representation)->readItems($this->postsRelationSchema(), $this->adoptionError(...));
+		$this->reader()->readItems($representation, $this->postsRelationSchema(), $this->adoptionError(...));
 	}
 
 	private function reader(): RepresentationReader

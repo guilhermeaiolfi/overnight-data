@@ -75,7 +75,7 @@ Prefer **filter helpers** (SelectionList-style), not overloading `getPaths()`:
 | `getFields()` / `getRelations()` / `getExpressions()` | By kind |
 | `getPublicFields()` / `getImplicitFields()` / `getFieldsByRole()` | Fields by `RepresentationFieldRole` |
 | `getFieldPathsByRole()` | Field paths by role (no expressions / relations) |
-| `filterFields($predicate)` | Custom field subset (`getByTag`-style) |
+| `filterFields($predicate)` | Custom field subset |
 | `getWritableFieldSchemas()` / `getReadOnlyFieldSchemas()` | By writability |
 | `getFlatFieldPaths()` | Public fields with non-empty `sourcePath` |
 
@@ -160,19 +160,24 @@ Partial relations require a query template with their original constraints. Reop
 ### Assemble (path-first)
 
 **Schema is the path base.** When `SelectQuery::needsRowAssemble()` is true
-(aliases, flats, or relation loads), `beginFetch()` compiles a
-`RepresentationSchema` via `projection()` and `RelationOutputProcessor` writes
-public scalars via `getPublicScalarPaths()` and identity overlay keys via
-`getImplicitScalarPaths()` plus each source's `getPrimaryKeyPaths()`.
+(selected relations, or writable flat related projections needing hidden source
+identities), `beginFetch()` compiles a `RepresentationSchema` via
+`projection()` and `RelationOutputProcessor` writes public scalars via
+`getPublicScalarPaths()` and, when writable (`$includeIdentity`), identity
+overlay keys via `getImplicitScalarPaths()` plus each source's
+`getPrimaryKeyPaths()`.
 Writable `prepare()` compiles the schema from the execution query and passes it
 to assembly. `FetchMapping` binds schema scalar paths and loader-required fields
 to SQL column aliases. Loaders declare join keys through `requireFields()`.
 Hidden source primary keys are Implicit fields with source-qualified paths
-(`company.id`) when they would collide with root `id`; they stay on the
-identity overlay, not the public row.
+(`company.id`) when they would collide with root `id`; read-only relation loads
+skip planning implicit identity fields, while writable fetches place them on the
+identity overlay rather than the public row.
 
-Plain own-field reads skip assemble and skip schema compile (executor column
-names already match paths).
+Read-only queries without selected relations (including plain own-field,
+aliased, and flat reads) and writable queries without selected relations or flat
+related projections skip assemble; read-only non-relation queries also skip schema
+compile.
 
 ### `forPrimaryKey()`
 
@@ -232,6 +237,6 @@ See [`session-save-api.md`](./session-save-api.md) and [`writable-select-query-p
 - SQL generation or transactions on the schema  
 - A parallel `BindingTree` / `QueryPlan` type beside `RepresentationSchema`  
 - Storing `"*"` or DB-default expression labels as paths  
-- Sharing `SelectionList` / fetch tags as the schema store  
+- Sharing `SelectionList` as the schema store
 
 Keep `RepresentationSchema` as the graph/branch class; path is the index.

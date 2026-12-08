@@ -12,7 +12,6 @@ use ON\Data\ORM\Persistence\ExpectedAffectedRows;
 use ON\Data\ORM\Persistence\RowEffect;
 use ON\Data\ORM\Persistence\RowTarget;
 use ON\Data\ORM\Relation\RelationChange;
-use ON\Data\ORM\Relation\RelationMemberIdentity;
 use ON\Data\ORM\Relation\RelationStateInterface;
 use ON\Data\ORM\Relation\ToManyRelationChange;
 use ON\Data\ORM\Relation\ToManyRelationState;
@@ -48,17 +47,11 @@ final class ManyToManyPersistencePlanner implements RelationPersistencePlannerIn
 			return;
 		}
 
-		$baselineKeys = [];
-		if ($state->isFullyLoaded()) {
-			foreach ($state->getBaselineItems() as $baselineItem) {
-				$baselineKeys[RelationMemberIdentity::key($baselineItem)] = true;
-			}
-		}
-
+		$isFullyLoaded = $state->isFullyLoaded();
 		foreach ($removed as $item) {
 			InverseOwnershipGuard::assertTargetCollection($relation, $item);
 
-			if ($state->isFullyLoaded() && ! isset($baselineKeys[RelationMemberIdentity::key($item)])) {
+			if ($isFullyLoaded && ! $state->hasBaselineItem($item)) {
 				throw new StateException(sprintf(
 					"Cannot detach unknown target from fully loaded relation '%s' on collection '%s'.",
 					$relation->getName(),

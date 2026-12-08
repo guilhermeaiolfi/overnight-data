@@ -19,9 +19,6 @@ abstract class ConditionalRowCommand extends RowCommand
 	/** @var list<ConditionInterface> */
 	private array $conditions;
 
-	/** @var array<int, CollectionFieldSource> */
-	private array $conditionFieldSources = [];
-
 	/**
 	 * @param array<string, array<string, mixed>> $slots
 	 * @param list<ConditionInterface> $conditions
@@ -80,38 +77,5 @@ abstract class ConditionalRowCommand extends RowCommand
 	public function getFieldSource(): CollectionFieldSource
 	{
 		return $this->fieldSource;
-	}
-
-	/** @internal */
-	public function addConditionWithFieldSource(ConditionInterface $condition, CollectionFieldSource $fieldSource): static
-	{
-		if ($fieldSource->getCollection() !== $this->getCollection()) {
-			throw new InvalidCommandException(sprintf(
-				"Persistence command for collection '%s' cannot use a field source for '%s'.",
-				$this->getCollection()->getName(),
-				$fieldSource->getCollection()->getName(),
-			));
-		}
-
-		$index = count($this->conditions);
-		$this->conditions[] = $condition;
-		$this->conditionFieldSources[$index] = $fieldSource;
-
-		return $this;
-	}
-
-	/** @internal */
-	public function getFieldSourceForCondition(int $index): CollectionFieldSource
-	{
-		return $this->conditionFieldSources[$index] ?? $this->fieldSource;
-	}
-
-	/**
-	 * @internal
-	 * @return array<int, CollectionFieldSource>
-	 */
-	public function getConditionFieldSources(): array
-	{
-		return $this->conditionFieldSources;
 	}
 }

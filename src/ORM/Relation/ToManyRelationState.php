@@ -7,14 +7,9 @@ namespace ON\Data\ORM\Relation;
 use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\Schema\RelationLoadKnowledge;
-use ON\Data\Schema\RepresentationSchema;
 
 final class ToManyRelationState implements RelationStateInterface
 {
-	private const LOAD_UNLOADED = 'unloaded';
-	private const LOAD_PARTIAL = 'partial';
-	private const LOAD_FULL = 'full';
-
 	/**
 	 * Known in-memory relation members. This may be only a partial view of the
 	 * database relation when the collection is unloaded or partially loaded.
@@ -28,9 +23,7 @@ final class ToManyRelationState implements RelationStateInterface
 	private array $added = [];
 	/** @var array<string, RecordState> */
 	private array $removed = [];
-	private string $loadState = self::LOAD_UNLOADED;
-	/** @var array<string, RecordState> Records inserted before their primary keys were assigned. */
-	private array $unkeyedRecords = [];
+	private RelationLoadKnowledge $loadKnowledge = RelationLoadKnowledge::Unknown;
 
 	/**
 	 * @param list<RecordState> $items
@@ -38,7 +31,6 @@ final class ToManyRelationState implements RelationStateInterface
 	public function __construct(
 		private readonly RecordState $owner,
 		private readonly string $relationName,
-		private readonly RepresentationSchema $childSchema,
 		array $items = [],
 	) {
 		if (trim($relationName) === '') {
@@ -53,9 +45,7 @@ final class ToManyRelationState implements RelationStateInterface
 				));
 			}
 
-			$key = $this->memberKey($item);
-			$this->knownItems[$key] = $item;
-			$this->rememberUnkeyedRecord($item, $key);
+			$this->knownItems[$item->getStateHash()] = $item;
 		}
 
 		$this->baselineKnownItems = $this->knownItems;
@@ -70,10 +60,9 @@ final class ToManyRelationState implements RelationStateInterface
 	public static function full(
 		RecordState $owner,
 		string $relationName,
-		RepresentationSchema $childSchema,
 		array $items = [],
 	): self {
-		$state = new self($owner, $relationName, $childSchema, $items);
+		$state = new self($owner, $relationName, $items);
 		$state->markFullyLoaded();
 
 		return $state;
@@ -85,10 +74,9 @@ final class ToManyRelationState implements RelationStateInterface
 	public static function partial(
 		RecordState $owner,
 		string $relationName,
-		RepresentationSchema $childSchema,
 		array $items = [],
 	): self {
-		$state = new self($owner, $relationName, $childSchema, $items);
+		$state = new self($owner, $relationName, $items);
 		$state->markPartiallyLoaded();
 
 		return $state;
@@ -104,24 +92,24 @@ final class ToManyRelationState implements RelationStateInterface
 		return $this->relationName;
 	}
 
-	public function getRelatedSchema(): RepresentationSchema
+	public function getLoadKnowledge(): RelationLoadKnowledge
 	{
-		return $this->childSchema;
+		return $this->loadKnowledge;
 	}
 
 	public function isUnloaded(): bool
 	{
-		return $this->loadState === self::LOAD_UNLOADED;
+		return $this->loadKnowledge === RelationLoadKnowledge::Unknown;
 	}
 
 	public function isPartiallyLoaded(): bool
 	{
-		return $this->loadState === self::LOAD_PARTIAL;
+		return $this->loadKnowledge === RelationLoadKnowledge::Partial;
 	}
 
 	public function isFullyLoaded(): bool
 	{
-		return $this->loadState === self::LOAD_FULL;
+		return $this->loadKnowledge === RelationLoadKnowledge::Full;
 	}
 
 	public function markPartiallyLoaded(): void
@@ -130,17 +118,17 @@ final class ToManyRelationState implements RelationStateInterface
 			return;
 		}
 
-		$this->loadState = self::LOAD_PARTIAL;
+		$this->loadKnowledge = RelationLoadKnowledge::Partial;
 	}
 
 	public function markFullyLoaded(): void
 	{
-		$this->loadState = self::LOAD_FULL;
+		$this->loadKnowledge = RelationLoadKnowledge::Full;
 	}
 
 	public function add(RecordState $item): void
 	{
-		$id = $this->memberKey($item);
+		$id = $item->getStateHash();
 
 		unset($this->removed[$id]);
 
@@ -149,7 +137,6 @@ final class ToManyRelationState implements RelationStateInterface
 		}
 
 		$this->knownItems[$id] = $item;
-		$this->rememberUnkeyedRecord($item, $id);
 		if ($this->isUnloaded()) {
 			$this->markPartiallyLoaded();
 		}
@@ -161,7 +148,7 @@ final class ToManyRelationState implements RelationStateInterface
 
 	public function remove(RecordState $item): void
 	{
-		$id = $this->memberKey($item);
+		$id = $item->getStateHash();
 		$isKnown = array_key_exists($id, $this->knownItems);
 
 		if ($isKnown) {
@@ -169,40 +156,22 @@ final class ToManyRelationState implements RelationStateInterface
 		}
 
 		if (array_key_exists($id, $this->added)) {
-			unset($this->added[$id], $this->unkeyedRecords[$id]);
+			unset($this->added[$id]);
 
 			return;
 		}
 
 		$this->removed[$id] = $item;
-		$this->rememberUnkeyedRecord($item, $id);
 	}
 
 	public function contains(RecordState $item): bool
 	{
-		return array_key_exists($this->memberKey($item), $this->knownItems);
+		return array_key_exists($item->getStateHash(), $this->knownItems);
 	}
 
-	/** A generated key can become available while its record is already in this relation. */
-	private function memberKey(RecordState $item): string
+	public function hasBaselineItem(RecordState $item): bool
 	{
-		$key = RelationMemberIdentity::key($item);
-		if ($item->hasKey()) {
-			foreach ($this->unkeyedRecords as $storedKey => $member) {
-				if (RelationMemberIdentity::same($member, $item)) {
-					return $storedKey;
-				}
-			}
-		}
-
-		return $key;
-	}
-
-	private function rememberUnkeyedRecord(RecordState $item, string $key): void
-	{
-		if (! $item->hasKey()) {
-			$this->unkeyedRecords[$key] = $item;
-		}
+		return array_key_exists($item->getStateHash(), $this->baselineKnownItems);
 	}
 
 	/**
@@ -243,7 +212,7 @@ final class ToManyRelationState implements RelationStateInterface
 				));
 			}
 
-			$nextKeys[$this->memberKey($item)] = true;
+			$nextKeys[$item->getStateHash()] = true;
 			$this->add($item);
 		}
 
@@ -275,9 +244,7 @@ final class ToManyRelationState implements RelationStateInterface
 				));
 			}
 
-			$key = $this->memberKey($item);
-			$loaded[$key] = $item;
-			$this->rememberUnkeyedRecord($item, $key);
+			$loaded[$item->getStateHash()] = $item;
 		}
 
 		if ($knowledge === RelationLoadKnowledge::Full) {
@@ -335,15 +302,6 @@ final class ToManyRelationState implements RelationStateInterface
 	{
 		$this->added = [];
 		$this->removed = [];
-		if ($this->unkeyedRecords !== []) {
-			$members = $this->knownItems;
-			$this->knownItems = $this->unkeyedRecords = [];
-			foreach ($members as $member) {
-				$key = RelationMemberIdentity::key($member);
-				$this->knownItems[$key] = $member;
-				$this->rememberUnkeyedRecord($member, $key);
-			}
-		}
 		$this->baselineKnownItems = $this->knownItems;
 	}
 
@@ -373,10 +331,11 @@ final class ToManyRelationState implements RelationStateInterface
 		$filterMap($this->baselineKnownItems);
 		$filterMap($this->added);
 		$filterMap($this->removed);
-		$filterMap($this->unkeyedRecords);
 
 		if ($removedAny && $downgradeLoadKnowledge && $this->isFullyLoaded()) {
-			$this->loadState = $this->knownItems === [] ? self::LOAD_UNLOADED : self::LOAD_PARTIAL;
+			$this->loadKnowledge = $this->knownItems === []
+				? RelationLoadKnowledge::Unknown
+				: RelationLoadKnowledge::Partial;
 		}
 	}
 

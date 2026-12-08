@@ -7,12 +7,9 @@ namespace Tests\ON\Data\Database\Sql;
 use DateTimeImmutable;
 use ON\Data\Database\Exception\QueryExecutionException;
 use ON\Data\Database\Exception\UnsupportedQueryException;
-use ON\Data\Database\Pdo\PdoConnection;
-use ON\Data\Database\Sql\SqlQueryExecutor;
 use ON\Data\Database\SqlRuntimeFactory;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Registry;
-use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Query\Expression\SubqueryExpression;
 use function ON\Data\Query\query;
 use ON\Data\Query\SelectQuery;
@@ -521,130 +518,6 @@ final class SqlQueryExecutionTest extends TestCase
 		$users = $this->database->query($this->registry->getCollection('users'));
 
 		$rows = $users
-			->orderBy($users->id->asc())
-			->fetchAll();
-
-		self::assertEquals([
-			[
-				'id' => 1,
-				'name' => 'Ada',
-				'email' => 'ada@example.test',
-				'active' => true,
-				'createdAt' => new DateTimeImmutable('2026-06-24 10:00:00'),
-				'profile' => ['role' => 'admin'],
-				'nickname' => 'Ada',
-				'score' => 10,
-			],
-			[
-				'id' => 2,
-				'name' => 'Grace',
-				'email' => 'grace@example.test',
-				'active' => true,
-				'createdAt' => new DateTimeImmutable('2026-06-24 11:00:00'),
-				'profile' => ['role' => 'editor'],
-				'nickname' => 'Grace',
-				'score' => 20,
-			],
-			[
-				'id' => 3,
-				'name' => 'Linus',
-				'email' => 'linus@example.test',
-				'active' => false,
-				'createdAt' => new DateTimeImmutable('2026-06-24 12:00:00'),
-				'profile' => null,
-				'nickname' => null,
-				'score' => 30,
-			],
-		], $rows);
-	}
-
-	public function testImplicitSelectionsAreIncludedInSqlButHiddenFromPublicRows(): void
-	{
-		$users = $this->database->query($this->registry->getCollection('users'));
-
-		$rows = $users
-			->select($users->name)
-			->require($users->id, 'relation-key')
-			->orderBy($users->id->asc())
-			->fetchAll();
-
-		self::assertSame([
-			['name' => 'Ada'],
-			['name' => 'Grace'],
-			['name' => 'Linus'],
-		], $rows);
-	}
-
-	public function testHiddenSqlColumnSkipsPublicFieldConversion(): void
-	{
-		$this->pdo->exec("UPDATE users SET profile_json = 'invalid JSON' WHERE id = 1");
-		$users = $this->database->query($this->registry->getCollection('users'));
-		$users->select($users->name)->require($users->profile, 'internal')->where($users->id->eq(1));
-
-		self::assertSame([['name' => 'Ada']], $users->fetchAll());
-	}
-
-	public function testHiddenRootStarCannotOverwriteAnExplicitAlias(): void
-	{
-		$users = $this->database->query($this->registry->getCollection('users'));
-		$users->select($users->id->as('name'))->where($users->id->eq(1));
-		$users->getSelections()->add($users->all(), 'internal');
-		$executor = new SqlQueryExecutor(new PdoConnection($this->pdo), ConversionGateway::createDefault());
-
-		self::assertSame(['name' => 1], $executor->fetchOne($users));
-	}
-
-	public function testImplicitAliasesReservePhysicalColumnNamesOfAPublicStar(): void
-	{
-		$this->pdo->exec('ALTER TABLE users RENAME COLUMN mail_address TO __ondata_implicit_0');
-		$collection = $this->registry->getCollection('users');
-		$collection->getField('email')->column('__ondata_implicit_0');
-		$users = $this->database->query($collection);
-		$users->require($users->id, 'internal')->where($users->id->eq(1));
-		$executor = new SqlQueryExecutor(new PdoConnection($this->pdo), ConversionGateway::createDefault());
-
-		self::assertSame('ada@example.test', $executor->fetchOne($users)['email']);
-	}
-
-	public function testImplicitAliasesAvoidCollisionsWithExplicitBackendNames(): void
-	{
-		$users = $this->database->query($this->registry->getCollection('users'));
-
-		$rows = $users
-			->select($users->name->as('__ondata_implicit_0'))
-			->require($users->id, 'relation-key')
-			->orderBy($users->id->asc())
-			->fetchAll();
-
-		self::assertSame([
-			['__ondata_implicit_0' => 'Ada'],
-			['__ondata_implicit_0' => 'Grace'],
-			['__ondata_implicit_0' => 'Linus'],
-		], $rows);
-	}
-
-	public function testExplicitSelectionsMayAlsoCarryInternalRequirementTagsAndRemainVisible(): void
-	{
-		$users = $this->database->query($this->registry->getCollection('users'));
-
-		$rows = $users
-			->select($users->id, $users->name)
-			->require($users->id, 'relation-key')
-			->orderBy($users->id->asc())
-			->fetchAll();
-
-		self::assertSame([
-			['id' => 1, 'name' => 'Ada'],
-			['id' => 2, 'name' => 'Grace'],
-			['id' => 3, 'name' => 'Linus'],
-		], $rows);
-	}
-
-	public function testRootQueriesWithOnlyImplicitSelectionsStillExposeDefaultRootFields(): void
-	{
-		$users = $this->database->query($this->registry->getCollection('users'));
-		$rows = $users
-			->require($users->id, 'relation-key')
 			->orderBy($users->id->asc())
 			->fetchAll();
 

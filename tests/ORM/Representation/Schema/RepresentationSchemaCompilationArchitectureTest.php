@@ -59,9 +59,11 @@ final class RepresentationSchemaCompilationArchitectureTest extends TestCase
 
 	public function testSelectQueryCompilerDoesNotReferenceManualRepresentationSchema(): void
 	{
-		$root = dirname(__DIR__, 4) . '/src/ORM/Representation/Schema/Query';
+		$root = dirname(__DIR__, 4) . '/src/Query/Schema';
+		$files = glob($root . '/*.php') ?: [];
+		self::assertNotEmpty($files);
 
-		foreach (glob($root . '/*.php') ?: [] as $path) {
+		foreach ($files as $path) {
 			$contents = (string) file_get_contents($path);
 
 			self::assertStringNotContainsString('ON\Data\ORM\Representation\Schema\Manual', $contents, $path);

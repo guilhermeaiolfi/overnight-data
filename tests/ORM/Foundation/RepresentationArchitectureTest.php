@@ -79,7 +79,6 @@ final class RepresentationArchitectureTest extends TestCase
 	{
 		foreach ([
 			dirname(__DIR__, 3) . '/src/Schema',
-			dirname(__DIR__, 3) . '/src/ORM/Representation/Schema',
 			dirname(__DIR__, 3) . '/src/ORM/Representation/State',
 		] as $root) {
 			foreach ($this->phpFiles($root) as $path) {
@@ -93,19 +92,18 @@ final class RepresentationArchitectureTest extends TestCase
 
 	public function testScalarSyncStillUsesExplicitFieldSchemasOnly(): void
 	{
-		$sources = [
-			dirname(__DIR__, 3) . '/src/ORM/Representation/Sync/RepresentationSourceReader.php' => 'getFields()',
-			dirname(__DIR__, 3) . '/src/ORM/Representation/Sync/SyncConflictDetector.php' => 'getWritableFields()',
-			dirname(__DIR__, 3) . '/src/ORM/Representation/Sync/ScalarRepresentationSynchronizer.php' => 'getWritableFields()',
-		];
+		$sourceReader = file_get_contents(dirname(__DIR__, 3) . '/src/ORM/Representation/Sync/RepresentationSourceReader.php');
+		self::assertIsString($sourceReader);
+		self::assertStringContainsString('getFields()', $sourceReader);
+		self::assertStringNotContainsString('getRelations()', $sourceReader);
+		self::assertStringNotContainsString('getExpressions()', $sourceReader);
 
-		foreach ($sources as $path => $expectedCall) {
-			$contents = file_get_contents($path);
-			self::assertIsString($contents);
-			self::assertStringContainsString($expectedCall, $contents, $path);
-			self::assertStringNotContainsString('getRelations()', $contents, $path);
-			self::assertStringNotContainsString('getExpressions()', $contents, $path);
-		}
+		$syncer = file_get_contents(dirname(__DIR__, 3) . '/src/ORM/Representation/Sync/RepresentationSyncer.php');
+		self::assertIsString($syncer);
+		self::assertStringContainsString('getWritableFields()', $syncer);
+		self::assertStringNotContainsString('RepresentationRelationSchema', $syncer);
+		self::assertStringNotContainsString('->getSchema()->getRelations()', $syncer);
+		self::assertStringNotContainsString('getExpressions()', $syncer);
 	}
 
 	public function testSelectQueryMutableExportMayCompileSchemasButAvoidsPersistenceCoupling(): void

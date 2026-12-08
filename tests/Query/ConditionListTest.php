@@ -37,8 +37,8 @@ final class ConditionListTest extends TestCase
 		$query->getConditionList()->replaceByTag(ConditionTag::CORRELATION, $secondCorrelation);
 
 		self::assertSame([$user, $secondCorrelation], $query->getConditions());
-		self::assertSame([$user], $query->getConditionList()->getConditionsByTag(ConditionTag::USER));
-		self::assertSame([$secondCorrelation], $query->getConditionList()->getConditionsByTag(ConditionTag::CORRELATION));
+		self::assertSame([$user], $query->getConditionList()->getByTag(ConditionTag::USER));
+		self::assertSame([$secondCorrelation], $query->getConditionList()->getByTag(ConditionTag::CORRELATION));
 	}
 
 	public function testCopyPreservesConditionTags(): void
@@ -55,8 +55,8 @@ final class ConditionListTest extends TestCase
 		self::assertCount(1, $copy->getConditionList()->getByTag(ConditionTag::USER));
 		self::assertCount(1, $copy->getConditionList()->getByTag(ConditionTag::CORRELATION));
 		self::assertNotSame(
-			$query->getConditionList()->getConditionsByTag(ConditionTag::USER)[0],
-			$copy->getConditionList()->getConditionsByTag(ConditionTag::USER)[0],
+			$query->getConditionList()->getByTag(ConditionTag::USER)[0],
+			$copy->getConditionList()->getByTag(ConditionTag::USER)[0],
 		);
 	}
 

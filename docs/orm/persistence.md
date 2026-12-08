@@ -7,7 +7,7 @@ It is not a full entity manager, unit of work, automatic relation cascade writer
 ## Flow
 
 ```text
-ScalarRepresentationSynchronizer
+RepresentationSyncer
   object scalar fields -> RecordState scalar values
 
 RelationEditor (Session::relation())
@@ -52,7 +52,7 @@ A writable query can hydrate a custom entity through a writer registered on the 
 
 Writable query hydration and `Session::identify()` capture explicit `null` field values in clean snapshots. A field that was omitted stays absent from the snapshot.
 
-Representations are user-facing objects or values. A representation object can drift from its record state until synchronization happens. `RepresentationStateStore` associates the object with `RepresentationState` through weak object keys, so the session does not keep otherwise-unused representation objects alive. `ScalarRepresentationSynchronizer` reads field schemas only and applies planned representation field updates into `RecordState` while preserving the conflict rules from the ORM foundation: a representation edit conflicts when its value and the current record value differ from each other and from the representation baseline.
+Representations are user-facing objects or values. A representation object can drift from its record state until synchronization happens. `RepresentationStateStore` associates the object with `RepresentationState` through weak object keys, so the session does not keep otherwise-unused representation objects alive. `RepresentationSyncer` uses field schemas to stage scalar updates. A representation edit conflicts when its value and the current record value differ from each other and from the representation baseline.
 
 `Session::sync(?object $representation = null, ?RepresentationSchema $schema = null)` synchronizes scalar fields and admits pending write intents. With no argument it first applies all pending update/create intents, then syncs tracked representations and collects existing changed relation states. Flush applies the same pending intents before starting its write transaction. On an already-tracked object without a pending intent/schema, `sync($object)` synchronizes scalar fields only and never walks or mutates relation membership from DTO properties. It returns `SyncResult`, containing scalar sync plans and existing changed relation states. Scalar plans are validated as one batch: differing values targeting the same concrete record field are rejected before any plan is applied. It does not plan relation persistence, flush records, execute commands, mark records clean, or clear relation changes.
 
@@ -135,7 +135,7 @@ Persistence commands are database-neutral, immutable, and strictly concrete (`Ro
 - `UpdateCommand`
 - `DeleteCommand`
 
-Each command carries the owning `CollectionInterface`, canonical field-keyed values, and optional `ConditionalRowCommand` per-condition `CollectionFieldSource` metadata. Commands do not carry physical table names, column names, SQL strings, database connections, repositories, or registry lookups.
+Each command carries the owning `CollectionInterface` and canonical values keyed by field name. `UpdateCommand` and `DeleteCommand` also accept query conditions for guarding the write.
 
 Composite identity remains first-class. Update and delete identities are keyed by primary-key field name in definition order (or unique identity fields for `RowTarget::unique()` writes). Clean records do not block a flush, and removed keyless records are discarded without a command. Removed keyed records only require concrete delete identity values.
 

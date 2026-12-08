@@ -26,7 +26,6 @@ use ON\Data\ORM\Relation\ToManyRelationChange;
 use ON\Data\ORM\Relation\ToManyRelationState;
 use ON\Data\ORM\Relation\ToOneRelationChange;
 use ON\Data\Schema\RelationLoadKnowledge;
-use ON\Data\Schema\RepresentationSchema;
 use PDO;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
@@ -210,7 +209,7 @@ final class HasManyPersistencePlannerTest extends TestCase
 		$planner = new HasManyPersistencePlanner();
 
 		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
-		$wrongAdded = new ToManyRelationState($owner, 'posts', new RepresentationSchema($posts));
+		$wrongAdded = new ToManyRelationState($owner, 'posts');
 		$wrongAdded->add(RecordState::new($users));
 
 		try {
@@ -220,7 +219,7 @@ final class HasManyPersistencePlannerTest extends TestCase
 			self::assertStringContainsString('expects targets from collection', $exception->getMessage());
 		}
 
-		$wrongRemoved = new ToManyRelationState($owner, 'posts', new RepresentationSchema($posts));
+		$wrongRemoved = new ToManyRelationState($owner, 'posts');
 		$wrongRemoved->remove(RecordState::new($users));
 
 		try {
@@ -232,7 +231,7 @@ final class HasManyPersistencePlannerTest extends TestCase
 
 		$knownPost = RecordState::clean($posts->getKey(1), ['id' => 1, 'user_id' => 10]);
 		$unknownPost = RecordState::clean($posts->getKey(2), ['id' => 2, 'user_id' => 10]);
-		$full = ToManyRelationState::full($owner, 'posts', new RepresentationSchema($posts), [$knownPost]);
+		$full = ToManyRelationState::full($owner, 'posts', [$knownPost]);
 		$full->remove($unknownPost);
 
 		try {
@@ -243,7 +242,7 @@ final class HasManyPersistencePlannerTest extends TestCase
 		}
 
 		$foreignPost = RecordState::clean($posts->getKey(5), ['id' => 5, 'user_id' => 99]);
-		$unloaded = new ToManyRelationState($owner, 'posts', new RepresentationSchema($posts));
+		$unloaded = new ToManyRelationState($owner, 'posts');
 		$unloaded->remove($foreignPost);
 		$this->expectException(StateException::class);
 		$this->expectExceptionMessage('no longer belongs to this owner');
@@ -286,7 +285,7 @@ final class HasManyPersistencePlannerTest extends TestCase
 		// Nullable detach of owned post clears user_id in DB.
 		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
 		$owned = RecordState::clean($posts->getKey(1), ['id' => 1]);
-		$manyNullable = new ToManyRelationState($owner, $nullableRelation->getName(), new RepresentationSchema($posts));
+		$manyNullable = new ToManyRelationState($owner, $nullableRelation->getName());
 		$manyNullable->remove($owned);
 		$relations = new RelationStateStore();
 		$relations->add($manyNullable);
@@ -295,7 +294,7 @@ final class HasManyPersistencePlannerTest extends TestCase
 
 		// Foreign post on nullable detach fails affected-rows guard and leaves DB row intact.
 		$foreign = RecordState::clean($posts->getKey(3), ['id' => 3]);
-		$manyForeign = new ToManyRelationState($owner, $nullableRelation->getName(), new RepresentationSchema($posts));
+		$manyForeign = new ToManyRelationState($owner, $nullableRelation->getName());
 		$manyForeign->remove($foreign);
 		$foreignRelations = new RelationStateStore();
 		$foreignRelations->add($manyForeign);
@@ -313,7 +312,7 @@ final class HasManyPersistencePlannerTest extends TestCase
 		[$exclusiveRelation, $exUsers, $exPosts] = $this->singleKeyModel(exclusive: true);
 		$exOwner = RecordState::clean($exUsers->getKey(10), ['id' => 10]);
 		$exOwned = RecordState::clean($exPosts->getKey(2), ['id' => 2]);
-		$exMany = new ToManyRelationState($exOwner, $exclusiveRelation->getName(), new RepresentationSchema($exPosts));
+		$exMany = new ToManyRelationState($exOwner, $exclusiveRelation->getName());
 		$exMany->remove($exOwned);
 		$exRelations = new RelationStateStore();
 		$exRelations->add($exMany);
@@ -321,7 +320,7 @@ final class HasManyPersistencePlannerTest extends TestCase
 		self::assertFalse($pdo->query('SELECT id FROM posts WHERE id = 2')->fetchColumn());
 
 		$exForeign = RecordState::clean($exPosts->getKey(3), ['id' => 3]);
-		$exForeignMany = new ToManyRelationState($exOwner, $exclusiveRelation->getName(), new RepresentationSchema($exPosts));
+		$exForeignMany = new ToManyRelationState($exOwner, $exclusiveRelation->getName());
 		$exForeignMany->remove($exForeign);
 		$exForeignRelations = new RelationStateStore();
 		$exForeignRelations->add($exForeignMany);
@@ -336,7 +335,7 @@ final class HasManyPersistencePlannerTest extends TestCase
 	}
 
 	#[RequiresPhpExtension('pdo_sqlite')]
-	public function testSqliteNonPkJoinedUnloadedDetachRunsExistsBeforeOwnerUpdateAndProtectsForeign(): void
+	public function testSqliteNonPkDetachChecksCurrentOwnershipBeforeUpdatingOwner(): void
 	{
 		$pdo = new PDO('sqlite::memory:');
 		$pdo->exec('CREATE TABLE users (id INTEGER PRIMARY KEY, code TEXT)');
@@ -364,7 +363,7 @@ final class HasManyPersistencePlannerTest extends TestCase
 		$owner = RecordState::clean($users->getKey(10), ['id' => 10]);
 		$owner->setValue('code', 'alice-new');
 		$owned = RecordState::clean($posts->getKey(1), ['id' => 1]);
-		$many = new ToManyRelationState($owner, 'posts', new RepresentationSchema($posts));
+		$many = new ToManyRelationState($owner, 'posts');
 		$many->remove($owned);
 		$relations = new RelationStateStore();
 		$relations->add($many);
@@ -373,11 +372,11 @@ final class HasManyPersistencePlannerTest extends TestCase
 		self::assertNull($pdo->query('SELECT author_code FROM posts WHERE id = 1')->fetchColumn());
 		self::assertSame('alice-new', $pdo->query('SELECT code FROM users WHERE id = 10')->fetchColumn());
 
-		// Foreign post fails EXISTS guard and rolls back owner update too.
-		$ownerForFail = RecordState::clean($users->getKey(10), ['id' => 10]);
+		// A stale owner snapshot matches the foreign post, but the database owner does not.
+		$ownerForFail = RecordState::clean($users->getKey(10), ['id' => 10, 'code' => 'bob']);
 		$ownerForFail->setValue('code', 'should-rollback');
 		$foreign = RecordState::clean($posts->getKey(2), ['id' => 2]);
-		$failMany = new ToManyRelationState($ownerForFail, 'posts', new RepresentationSchema($posts));
+		$failMany = new ToManyRelationState($ownerForFail, 'posts');
 		$failMany->remove($foreign);
 		$failRelations = new RelationStateStore();
 		$failRelations->add($failMany);
@@ -390,6 +389,7 @@ final class HasManyPersistencePlannerTest extends TestCase
 
 		self::assertSame('bob', $pdo->query('SELECT author_code FROM posts WHERE id = 2')->fetchColumn());
 		self::assertSame('alice-new', $pdo->query('SELECT code FROM users WHERE id = 10')->fetchColumn());
+		self::assertTrue($failMany->hasChanges());
 	}
 
 	#[RequiresPhpExtension('pdo_sqlite')]
@@ -412,7 +412,7 @@ final class HasManyPersistencePlannerTest extends TestCase
 
 		$parent = RecordState::clean($categories->getKey(1), ['id' => 1]);
 		$child = RecordState::clean($categories->getKey(2), ['id' => 2]);
-		$many = new ToManyRelationState($parent, 'children', new RepresentationSchema($categories));
+		$many = new ToManyRelationState($parent, 'children');
 		$many->remove($child);
 		$relations = new RelationStateStore();
 		$relations->add($many);

@@ -11,12 +11,11 @@ use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Persistence\RowEffect;
 use ON\Data\ORM\Record\RecordSnapshot;
 use ON\Data\ORM\Relation\RelationChange;
-use ON\Data\ORM\Relation\RelationMemberIdentity;
 use ON\Data\ORM\Relation\RelationStateInterface;
 use ON\Data\ORM\Relation\ToOneRelationChange;
 use ON\Data\ORM\Relation\ToOneRelationState;
 
-final class HasOnePersistencePlanner implements RelationPersistencePlannerInterface
+final class HasOnePersistencePlanner extends AbstractInverseForeignKeyPlanner
 {
 	public function validate(RelationInterface $relation, RelationStateInterface $state): void
 	{
@@ -54,14 +53,9 @@ final class HasOnePersistencePlanner implements RelationPersistencePlannerInterf
 		if (
 			$state->hasChanges()
 			&& $baselineTarget !== null
-			&& ! RelationMemberIdentity::same($baselineTarget, $target)
-			&& InverseOwnershipGuard::conflictsWithOwner($relation, $owner, $baselineTarget)
+			&& $baselineTarget->getStateHash() !== $target?->getStateHash()
 		) {
-			throw new StateException(sprintf(
-				"Relation '%s' on owner collection '%s' cannot unlink target because it no longer belongs to this owner.",
-				$relation->getName(),
-				$owner->getCollection()->getName(),
-			));
+			$this->assertNoOwnershipConflict($relation, $owner, $baselineTarget);
 		}
 	}
 
@@ -90,44 +84,11 @@ final class HasOnePersistencePlanner implements RelationPersistencePlannerInterf
 
 		$effects = [];
 		if ($baselineRecord !== null) {
-			if (InverseOwnershipGuard::conflictsWithOwner($relation, $owner, $baselineRecord)) {
-				throw new RelationPersistenceException(sprintf(
-					"Relation '%s' on owner collection '%s' cannot unlink target because it no longer belongs to this owner.",
-					$relation->getName(),
-					$owner->getCollection()->getName(),
-				));
-			}
-
-			if (! $relation->isExclusive() && ! $relation->isNullable()) {
-				throw new RelationPersistenceException(sprintf(
-					"Relation '%s' on owner collection '%s' cannot unlink target by nulling outer keys because the relation is not nullable.",
-					$relation->getName(),
-					$owner->getCollection()->getName(),
-				));
-			}
-
-			InverseOwnershipGuard::assertPersistedOwnerForUnlink($relation, $owner, $baselineRecord);
-
-			if ($relation->isExclusive() || $baselineRecord->isRemoved()) {
-				$unlink = RowEffect::delete($baselineRecord);
-			} else {
-				$nullOuterKeys = [];
-				foreach ($relation->getOuterKeys() as $field) {
-					$nullOuterKeys[(string) $field] = null;
-				}
-				$unlink = RowEffect::update($baselineRecord, $nullOuterKeys);
-			}
-
-			$effects[] = InverseOwnershipGuard::guardEffect($unlink, $relation, $owner);
+			$effects[] = $this->planUnlink($relation, $owner, $baselineRecord);
 		}
 
 		if ($currentRecord !== null) {
-			$foreignKeys = [];
-			foreach ($relation->getKeyPairing()->getPairs() as ['left' => $ownerField, 'right' => $targetField]) {
-				$foreignKeys[$targetField] = $owner->getValueRef($ownerField);
-			}
-
-			$link = RowEffect::update($currentRecord, $foreignKeys);
+			$link = $this->planLink($relation, $owner, $currentRecord);
 			if ($baselineRecord !== null) {
 				$link = $link->after($baselineRecord);
 			}

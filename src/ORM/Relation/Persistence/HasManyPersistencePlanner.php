@@ -10,12 +10,11 @@ use ON\Data\ORM\Exception\RelationPersistenceException;
 use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Persistence\RowEffect;
 use ON\Data\ORM\Relation\RelationChange;
-use ON\Data\ORM\Relation\RelationMemberIdentity;
 use ON\Data\ORM\Relation\RelationStateInterface;
 use ON\Data\ORM\Relation\ToManyRelationChange;
 use ON\Data\ORM\Relation\ToManyRelationState;
 
-final class HasManyPersistencePlanner implements RelationPersistencePlannerInterface
+final class HasManyPersistencePlanner extends AbstractInverseForeignKeyPlanner
 {
 	public function validate(RelationInterface $relation, RelationStateInterface $state): void
 	{
@@ -46,17 +45,11 @@ final class HasManyPersistencePlanner implements RelationPersistencePlannerInter
 			return;
 		}
 
-		$baselineKeys = [];
-		if ($state->isFullyLoaded()) {
-			foreach ($state->getBaselineItems() as $baselineItem) {
-				$baselineKeys[RelationMemberIdentity::key($baselineItem)] = true;
-			}
-		}
-
+		$isFullyLoaded = $state->isFullyLoaded();
 		foreach ($removed as $item) {
 			InverseOwnershipGuard::assertTargetCollection($relation, $item);
 
-			if ($state->isFullyLoaded() && ! isset($baselineKeys[RelationMemberIdentity::key($item)])) {
+			if ($isFullyLoaded && ! $state->hasBaselineItem($item)) {
 				throw new StateException(sprintf(
 					"Cannot detach unknown target from fully loaded relation '%s' on collection '%s'.",
 					$relation->getName(),
@@ -64,13 +57,7 @@ final class HasManyPersistencePlanner implements RelationPersistencePlannerInter
 				));
 			}
 
-			if (InverseOwnershipGuard::conflictsWithOwner($relation, $owner, $item)) {
-				throw new StateException(sprintf(
-					"Relation '%s' on owner collection '%s' cannot remove child because it no longer belongs to this owner.",
-					$relation->getName(),
-					$owner->getCollection()->getName(),
-				));
-			}
+			$this->assertNoOwnershipConflict($relation, $owner, $item);
 		}
 	}
 
@@ -86,45 +73,11 @@ final class HasManyPersistencePlanner implements RelationPersistencePlannerInter
 		$effects = [];
 
 		foreach ($collection->getAdded() as $child) {
-			$foreignKeys = [];
-			foreach ($relation->getKeyPairing()->getPairs() as ['left' => $ownerField, 'right' => $childField]) {
-				$foreignKeys[$childField] = $owner->getValueRef($ownerField);
-			}
-
-			$effects[] = RowEffect::update($child, $foreignKeys);
+			$effects[] = $this->planLink($relation, $owner, $child);
 		}
 
 		foreach ($collection->getRemoved() as $child) {
-			if (InverseOwnershipGuard::conflictsWithOwner($relation, $owner, $child)) {
-				throw new RelationPersistenceException(sprintf(
-					"Relation '%s' on owner collection '%s' cannot remove child because it no longer belongs to this owner.",
-					$relation->getName(),
-					$owner->getCollection()->getName(),
-				));
-			}
-
-			$exclusive = $relation->isExclusive();
-			if (! $exclusive && ! $relation->isNullable()) {
-				throw new RelationPersistenceException(sprintf(
-					"Relation '%s' on owner collection '%s' cannot remove child by nulling outer keys because the relation is not nullable.",
-					$relation->getName(),
-					$owner->getCollection()->getName(),
-				));
-			}
-
-			InverseOwnershipGuard::assertPersistedOwnerForUnlink($relation, $owner, $child);
-
-			if ($exclusive || $child->isRemoved()) {
-				$unlink = RowEffect::delete($child);
-			} else {
-				$nullOuterKeys = [];
-				foreach ($relation->getOuterKeys() as $field) {
-					$nullOuterKeys[(string) $field] = null;
-				}
-				$unlink = RowEffect::update($child, $nullOuterKeys);
-			}
-
-			$effects[] = InverseOwnershipGuard::guardEffect($unlink, $relation, $owner);
+			$effects[] = $this->planUnlink($relation, $owner, $child);
 		}
 
 		yield from $effects;

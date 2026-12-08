@@ -401,13 +401,9 @@ final class FlushCompiler
 
 		foreach ($items as $item) {
 			$effect = $item->effect;
-			$fieldSource = $effect->getFieldSource();
 
 			foreach ($effect->getConditions() as $condition) {
-				$conditions[] = [
-					'condition' => $condition,
-					'fieldSource' => $fieldSource,
-				];
+				$conditions[] = $condition;
 			}
 
 			foreach ($effect->getValueAgreements() as $agreement) {
