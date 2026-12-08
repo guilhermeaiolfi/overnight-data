@@ -202,7 +202,7 @@ use ON\Data\Definition\Field\Generator\When;
   - The insert and update readback rules below determine which values are recovered. `CommandExecutor` converts them back to canonical PHP.
 - `UuidGenerator` — PHP-owned RFC 4122 UUID v4 string (`xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx`). No constructor arg.
 - `NowGenerator` — PHP-owned `DateTimeImmutable('now')`. Optional `$arg` is a timezone name (e.g. `UTC`) or pass `new NowGenerator('UTC')` / `new NowGenerator(new DateTimeZone('UTC'))`.
-- `PhpFieldGeneratorInterface` — PHP-owned; `FlushAttempt` invokes `FieldGeneratorApplier::generate()` with a `GenerationContext` holding the current `RecordSnapshot` before INSERT/UPDATE (`When` bitmask). `$arg` may be a scalar, a list of constructor args, or a single constructor value.
+- `PhpFieldGeneratorInterface` runs before INSERT or UPDATE, according to the `When` bitmask. `GenerationContext` provides the collection, field, current values, original values, and generator argument. `$arg` may be a scalar, a list of constructor args, or a single constructor value.
 - Instances are allowed when they implement `GeneratorDefinitionArgInterface` (or you pass an explicit `$arg`); they flatten into the array definition as `class` + `arg`.
 - `autoIncrement(true)` is sugar for `generator(DatabaseGenerator::class, null, When::INSERT)`.
 
