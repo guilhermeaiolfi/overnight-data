@@ -7,7 +7,7 @@ namespace ON\Data\Database\Sql\Dialect;
 use InvalidArgumentException;
 use ON\Data\Database\ConnectionInterface;
 use ON\Data\Database\DatabaseFamily;
-use ON\Data\Query\QueryFunction\Standard\Temporal\TemporalPart;
+use ON\Data\Query\QueryFunction\Standard\Temporal\DatePart;
 
 /** @internal */
 final class MySqlDialect extends AbstractDialect
@@ -41,21 +41,20 @@ final class MySqlDialect extends AbstractDialect
 		return $this->family === DatabaseFamily::MariaDB && $this->returning;
 	}
 
-	public function readLastInsertId(ConnectionInterface $connection, ?string $sequence): ?string
+	public function compileDate(string $argumentSql): string
 	{
-		$id = parent::readLastInsertId($connection, $sequence);
-
-		return $id === '0' ? null : $id;
+		return "DATE({$argumentSql})";
 	}
 
-	public function compileTemporal(TemporalPart $part, string $argumentSql): string
+	public function compileExtract(DatePart $part, string $argumentSql): string
 	{
-		return match ($part) {
-			TemporalPart::Date => "DATE({$argumentSql})",
-			TemporalPart::Year => "YEAR({$argumentSql})",
-			TemporalPart::Month => "MONTH({$argumentSql})",
-			TemporalPart::Day => "DAY({$argumentSql})",
-			TemporalPart::Hour => "HOUR({$argumentSql})",
-		};
+		return strtoupper($part->value) . "({$argumentSql})";
+	}
+
+	protected function lastInsertId(ConnectionInterface $connection, ?string $sequence): ?string
+	{
+		$id = parent::lastInsertId($connection, $sequence);
+
+		return $id === '0' ? null : $id;
 	}
 }

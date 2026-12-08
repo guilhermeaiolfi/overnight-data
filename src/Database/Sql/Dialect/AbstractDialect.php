@@ -5,8 +5,10 @@ declare(strict_types=1);
 namespace ON\Data\Database\Sql\Dialect;
 
 use ON\Data\Database\ConnectionInterface;
+use ON\Data\Database\Sql\InsertResult;
+use ON\Data\Database\Sql\InsertResultMode;
 use ON\Data\Database\Sql\SqlFragment;
-use ON\Data\Query\QueryFunction\Standard\Temporal\TemporalPart;
+use ON\Data\Query\QueryFunction\Standard\Temporal\DatePart;
 
 /** @internal */
 abstract class AbstractDialect implements DialectInterface
@@ -76,25 +78,50 @@ abstract class AbstractDialect implements DialectInterface
 		return true;
 	}
 
-	public function recoverInsertAffectedRows(ConnectionInterface $connection): int
-	{
-		return 0;
+	public function executeInsert(
+		ConnectionInterface $connection,
+		SqlFragment $statement,
+		InsertResultMode $mode,
+		?string $sequence = null,
+	): InsertResult {
+		if ($mode === InsertResultMode::Returning) {
+			$row = $connection->fetchOne($statement->sql, $statement->params);
+			$affected = $row === null ? $this->insertAffectedRows($connection, 0) : 1;
+
+			return new InsertResult($affected, row: $row);
+		}
+
+		$reportedRows = $connection->execute($statement->sql, $statement->params);
+		$affected = $this->insertAffectedRows($connection, max(0, $reportedRows));
+		$id = $mode === InsertResultMode::InsertId && $affected > 0 ? $this->lastInsertId($connection, $sequence) : null;
+
+		return new InsertResult($affected, insertId: $id);
 	}
 
-	public function assertCanReadLastInsertId(): void
+	public function compileDate(string $argumentSql): ?string
 	{
+		return null;
 	}
 
-	public function readLastInsertId(ConnectionInterface $connection, ?string $sequence): ?string
+	public function compileExtract(DatePart $part, string $argumentSql): ?string
+	{
+		return null;
+	}
+
+	/**
+	 * @param non-negative-int $reportedRows
+	 * @return non-negative-int
+	 */
+	protected function insertAffectedRows(ConnectionInterface $connection, int $reportedRows): int
+	{
+		return $reportedRows;
+	}
+
+	protected function lastInsertId(ConnectionInterface $connection, ?string $sequence): ?string
 	{
 		$id = $connection->lastInsertId($sequence);
 
 		return $id === false || $id === '' ? null : $id;
-	}
-
-	public function compileTemporal(TemporalPart $part, string $argumentSql): ?string
-	{
-		return null;
 	}
 
 	/** @param list<string> $columns */

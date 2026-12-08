@@ -6,9 +6,11 @@ namespace ON\Data\Database\Sql\Dialect;
 
 use ON\Data\Database\ConnectionInterface;
 use ON\Data\Database\DatabaseFamily;
+use ON\Data\Database\Sql\InsertResult;
+use ON\Data\Database\Sql\InsertResultMode;
 use ON\Data\Database\Sql\SqlFragment;
 use ON\Data\ORM\Exception\InvalidCommandException;
-use ON\Data\Query\QueryFunction\Standard\Temporal\TemporalPart;
+use ON\Data\Query\QueryFunction\Standard\Temporal\DatePart;
 
 /** SQL dialect contract for built-in and custom implementations used by the SQL executors. */
 interface DialectInterface
@@ -39,21 +41,21 @@ interface DialectInterface
 	public function supportsInsertReturning(): bool;
 
 	/**
-	 * Recovers the count after an insert reported zero affected rows or returned no row.
+	 * Executes a single-row INSERT. Returning expects a statement that returns columns.
+	 * InsertId requests the generated ID, with an optional sequence name.
 	 *
-	 * @return non-negative-int Zero when no fallback is available.
+	 * @throws InvalidCommandException Before writing if the requested result is unsupported.
 	 */
-	public function recoverInsertAffectedRows(ConnectionInterface $connection): int;
+	public function executeInsert(
+		ConnectionInterface $connection,
+		SqlFragment $statement,
+		InsertResultMode $mode,
+		?string $sequence = null,
+	): InsertResult;
 
-	/**
-	 * Checks generated-key readback before executing an insert without returned columns.
-	 *
-	 * @throws InvalidCommandException If reading the last insert ID would be unsafe.
-	 */
-	public function assertCanReadLastInsertId(): void;
+	/** Compiles conversion to a calendar date or returns null if unsupported. */
+	public function compileDate(string $argumentSql): ?string;
 
-	/** Reads the generated key after a successful insert, or null if unavailable. */
-	public function readLastInsertId(ConnectionInterface $connection, ?string $sequence): ?string;
-
-	public function compileTemporal(TemporalPart $part, string $argumentSql): ?string;
+	/** Compiles extraction of a numeric date part or returns null if unsupported. */
+	public function compileExtract(DatePart $part, string $argumentSql): ?string;
 }

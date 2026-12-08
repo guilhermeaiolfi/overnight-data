@@ -49,7 +49,8 @@ use ON\Data\Query\QueryFunction\FunctionArgumentException;
 use ON\Data\Query\QueryFunction\FunctionArguments;
 use ON\Data\Query\QueryFunction\InvalidQueryFunctionException;
 use ON\Data\Query\QueryFunction\QueryFunctionInterface;
-use ON\Data\Query\QueryFunction\Standard\Temporal\AbstractTemporalFunction;
+use ON\Data\Query\QueryFunction\Standard\Temporal\AbstractDatePartFunction;
+use ON\Data\Query\QueryFunction\Standard\Temporal\DateValue;
 use ON\Data\Query\QueryFunction\UnsupportedQueryFunctionException;
 use ON\Data\Query\QuerySourceInterface;
 use ON\Data\Query\Relation\RelationRef;
@@ -475,14 +476,16 @@ final class SqlQueryCompiler
 				throw InvalidQueryFunctionException::mustImplement($function);
 			}
 
-			if ($implementation instanceof AbstractTemporalFunction) {
+			if ($implementation instanceof DateValue || $implementation instanceof AbstractDatePartFunction) {
 				$arguments = $expression->getArguments();
 				if (count($arguments) !== 1) {
 					throw FunctionArgumentException::arity($function, 1, count($arguments));
 				}
 
 				$value = $this->translateExpression($arguments[0], $context, null, $joinContext);
-				$sql = $this->dialect->compileTemporal($implementation->part(), $value->sql());
+				$sql = $implementation instanceof DateValue
+					? $this->dialect->compileDate($value->sql())
+					: $this->dialect->compileExtract($implementation->part(), $value->sql());
 				if ($sql === null) {
 					throw UnsupportedQueryFunctionException::forPlatform($function, $this->platform->family());
 				}

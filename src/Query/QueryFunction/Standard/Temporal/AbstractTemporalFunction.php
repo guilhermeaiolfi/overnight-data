@@ -26,6 +26,4 @@ abstract class AbstractTemporalFunction implements QueryFunctionInterface
 
 		throw UnsupportedQueryFunctionException::forPlatform(static::class, $context->platform()->family());
 	}
-
-	abstract public function part(): TemporalPart;
 }

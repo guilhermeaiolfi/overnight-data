@@ -66,7 +66,9 @@ $commands = new SqlCommandExecutor($connection, dialect: $customDialect);
 
 Return an `ON\Data\Database\Sql\SqlFragment` from the SELECT prefix and pagination methods. The fragment pairs SQL text with its positional parameters in placeholder order.
 
-When an insert reports zero affected rows or returns no row, `recoverInsertAffectedRows()` can look up the count on the same connection. Return zero if the dialect has no fallback. For a generated primary key without returned columns, the executor calls `assertCanReadLastInsertId()` before writing and calls `readLastInsertId()` after a successful insert. Return `null` from `readLastInsertId()` when the connection reports no generated ID.
+Use `compileDate()` to convert an expression to a calendar date and `compileExtract()` to extract a numeric `DatePart`. Return `null` for unsupported operations.
+
+The command executor calls `executeInsert()` with an `InsertResultMode`. `AffectedRows` needs only the row count, `Returning` reads the columns returned by the statement, and `InsertId` requests a generated ID, optionally from a named sequence. Return an `InsertResult` with the affected-row count and any returned row or ID. Keep the insert and any follow-up reads on the same connection. Reject a mode the dialect cannot support before executing the statement.
 
 ## Result modes
 

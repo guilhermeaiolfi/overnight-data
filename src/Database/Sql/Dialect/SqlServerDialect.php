@@ -4,10 +4,13 @@ declare(strict_types=1);
 
 namespace ON\Data\Database\Sql\Dialect;
 
+use ON\Data\Database\ConnectionInterface;
 use ON\Data\Database\DatabaseFamily;
+use ON\Data\Database\Sql\InsertResult;
+use ON\Data\Database\Sql\InsertResultMode;
 use ON\Data\Database\Sql\SqlFragment;
 use ON\Data\ORM\Exception\InvalidCommandException;
-use ON\Data\Query\QueryFunction\Standard\Temporal\TemporalPart;
+use ON\Data\Query\QueryFunction\Standard\Temporal\DatePart;
 
 /** @internal */
 final class SqlServerDialect extends AbstractDialect
@@ -66,19 +69,28 @@ final class SqlServerDialect extends AbstractDialect
 		return $this->returning;
 	}
 
-	public function assertCanReadLastInsertId(): void
-	{
-		throw new InvalidCommandException('SQL Server requires OUTPUT to recover a generated primary key safely.');
+	public function executeInsert(
+		ConnectionInterface $connection,
+		SqlFragment $statement,
+		InsertResultMode $mode,
+		?string $sequence = null,
+	): InsertResult {
+		if ($mode === InsertResultMode::InsertId) {
+			throw new InvalidCommandException('SQL Server requires OUTPUT to recover a generated primary key safely.');
+		}
+
+		return parent::executeInsert($connection, $statement, $mode, $sequence);
 	}
 
-	public function compileTemporal(TemporalPart $part, string $argumentSql): string
+	public function compileDate(string $argumentSql): string
 	{
-		return match ($part) {
-			TemporalPart::Date => "CAST({$argumentSql} AS DATE)",
-			TemporalPart::Year => "YEAR({$argumentSql})",
-			TemporalPart::Month => "MONTH({$argumentSql})",
-			TemporalPart::Day => "DAY({$argumentSql})",
-			TemporalPart::Hour => "DATEPART(hour, {$argumentSql})",
-		};
+		return "CAST({$argumentSql} AS DATE)";
+	}
+
+	public function compileExtract(DatePart $part, string $argumentSql): string
+	{
+		return $part === DatePart::Hour
+			? "DATEPART(hour, {$argumentSql})"
+			: strtoupper($part->value) . "({$argumentSql})";
 	}
 }

@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace ON\Data\Database\Sql\Dialect;
 
 use ON\Data\Database\DatabaseFamily;
-use ON\Data\Query\QueryFunction\Standard\Temporal\TemporalPart;
+use ON\Data\Query\QueryFunction\Standard\Temporal\DatePart;
 
 /** @internal */
 final class PostgresDialect extends AbstractDialect
@@ -15,14 +15,15 @@ final class PostgresDialect extends AbstractDialect
 		return DatabaseFamily::PostgreSQL;
 	}
 
-	public function compileTemporal(TemporalPart $part, string $argumentSql): string
+	public function compileDate(string $argumentSql): string
 	{
-		return match ($part) {
-			TemporalPart::Date => "CAST({$argumentSql} AS DATE)",
-			TemporalPart::Year => "CAST(EXTRACT(YEAR FROM {$argumentSql}) AS INTEGER)",
-			TemporalPart::Month => "CAST(EXTRACT(MONTH FROM {$argumentSql}) AS INTEGER)",
-			TemporalPart::Day => "CAST(EXTRACT(DAY FROM {$argumentSql}) AS INTEGER)",
-			TemporalPart::Hour => "CAST(EXTRACT(HOUR FROM {$argumentSql}) AS INTEGER)",
-		};
+		return "CAST({$argumentSql} AS DATE)";
+	}
+
+	public function compileExtract(DatePart $part, string $argumentSql): string
+	{
+		$field = strtoupper($part->value);
+
+		return "CAST(EXTRACT({$field} FROM {$argumentSql}) AS INTEGER)";
 	}
 }
