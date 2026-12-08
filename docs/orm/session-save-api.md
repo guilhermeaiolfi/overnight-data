@@ -17,7 +17,7 @@ $session->update($dto, $map);
 $session->flush(); // no explicit sync required
 ```
 
-Staging applies in memory before the flush transaction. If persistence fails, admitted writes remain tracked for retry. The flush executor restores record identity, values, lifecycle, and tracked field baselines together. Explicit `sync()` does not write or commit.
+`sync()` without an object and `flush()` admit pending intents as one atomic batch in memory before persistence. If any intent fails admission, the entire batch stays pending and the session restores any records, representations, and relations changed during admission. Explicit `sync()` does not write or commit. Once the batch is admitted, a persistence failure leaves those writes tracked for retry. Generated values, clean transitions, baseline acknowledgments, and cleared relation diffs take effect only after commit.
 
 ## Shape: `RepresentationSchema`
 
@@ -81,7 +81,7 @@ When adopting an owner graph:
 
 Relation writes are explicit through `Session::relation($owner, $relation): RelationEditor` — mutating DTO array/object properties on tracked objects never triggers implicit attaches, replacements, or clears.
 
-`Session::relation()` accepts a tracked DTO (including flat projections), a staged `create()` / `update()` DTO, or a managed `RecordState`. Each mutation runs atomically, so an invalid target or relation baseline rolls back that edit. `flush()` synchronizes scalar changes and checks whether the staged relation edits can be persisted together. If flush fails, the staged edits remain pending so you can correct them and retry.
+`Session::relation()` accepts a tracked DTO (including flat projections), a staged `create()` / `update()` DTO, or a managed `RecordState`. If the session cannot open the editor for a staged owner, the owner's intent stays pending. Each mutation runs atomically, so an invalid target or relation baseline rolls back that edit. `flush()` synchronizes scalar changes and checks whether the staged relation edits can be persisted together. If flush fails, the staged edits remain pending so you can correct them and retry.
 
 ```php
 // To-many (HasMany / M2M)

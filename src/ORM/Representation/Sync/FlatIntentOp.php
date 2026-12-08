@@ -16,9 +16,9 @@ final class FlatIntentOp
 	 * @param Key|array<string, mixed>|null $key
 	 */
 	public function __construct(
-		private string $path,
-		private RepresentationIntentLifecycle $operation,
-		private Key|array|null $key = null,
+		private readonly string $path,
+		private readonly RepresentationIntentLifecycle $operation,
+		private readonly Key|array|null $key = null,
 	) {
 		if ($path === '') {
 			throw new InvalidArgumentException('Flat intent path cannot be empty.');

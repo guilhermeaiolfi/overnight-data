@@ -4,11 +4,13 @@ declare(strict_types=1);
 
 namespace ON\Data\ORM\Relation;
 
+use Closure;
 use ON\Data\Definition\Relation\RelationCardinality;
+use ON\Data\ORM\CheckpointableInterface;
 use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Record\RecordState;
 
-final class RelationStateStore
+final class RelationStateStore implements CheckpointableInterface
 {
 	/** @var array<string, RelationStateInterface> */
 	private array $states = [];
@@ -143,5 +145,27 @@ final class RelationStateStore
 		}
 
 		return $owner->getStateHash() . "\0" . $relationName;
+	}
+
+	/**
+	 * @internal
+	 * @return Closure(): void
+	 */
+	public function checkpoint(): Closure
+	{
+		$states = $this->states;
+		$restorers = [];
+		foreach ($states as $state) {
+			if ($state instanceof CheckpointableInterface) {
+				$restorers[] = $state->checkpoint();
+			}
+		}
+
+		return function () use ($states, $restorers): void {
+			foreach ($restorers as $restore) {
+				$restore();
+			}
+			$this->states = $states;
+		};
 	}
 }

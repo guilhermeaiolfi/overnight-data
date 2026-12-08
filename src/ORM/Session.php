@@ -155,16 +155,20 @@ final class Session implements WritableResultHandler
 
 	public function relation(object $owner, string $relation): RelationEditor
 	{
+		if (! $owner instanceof RecordState && $this->context->getIntents()->has($owner)) {
+			return $this->context->atomic(function () use ($owner, $relation): RelationEditor {
+				$state = $this->adoptionEngine->attachDirect($owner, null, $this->context);
+
+				return $this->createRelationEditor($state->getOwnerRecord($relation), $relation);
+			});
+		}
+
 		if ($owner instanceof RecordState) {
 			if ($this->getRecords()->getByStateHash($owner->getStateHash()) !== $owner) {
 				throw new StateException('Cannot edit relation because the owner RecordState is not managed by the session.');
 			}
 			$ownerRecord = $owner;
 		} else {
-			if ($this->context->getIntents()->has($owner)) {
-				$this->applyIntent($owner, null);
-			}
-
 			$ownerState = $this->getRepresentations()->get($owner);
 			if (! $ownerState instanceof RepresentationState) {
 				throw new SyncException('Cannot edit relation because the owner representation is not tracked.');
@@ -173,6 +177,11 @@ final class Session implements WritableResultHandler
 			$ownerRecord = $ownerState->getOwnerRecord($relation);
 		}
 
+		return $this->createRelationEditor($ownerRecord, $relation);
+	}
+
+	private function createRelationEditor(RecordState $ownerRecord, string $relation): RelationEditor
+	{
 		if ($ownerRecord->isRemoved()) {
 			throw new StateException(sprintf(
 				"Cannot edit relation '%s' because owner record in collection '%s' is marked for removal.",
@@ -199,7 +208,7 @@ final class Session implements WritableResultHandler
 			$definition,
 			$planner,
 			function (object $target): void {
-				$this->applyIntent($target, null);
+				$this->adoptionEngine->attachDirect($target, null, $this->context);
 			},
 		);
 	}
@@ -289,32 +298,7 @@ final class Session implements WritableResultHandler
 
 	private function applyPendingIntents(): void
 	{
-		$pending = [];
-		foreach ($this->context->getIntents()->getAll() as $representation => $intent) {
-			$pending[] = $representation;
-		}
-
-		while ($pending !== []) {
-			$before = count($pending);
-			foreach ($pending as $index => $representation) {
-				$intent = $this->context->getIntents()->get($representation);
-				if ($intent === null) {
-					unset($pending[$index]);
-
-					continue;
-				}
-				if ($intent->getSchema() === null && ! $this->getRepresentations()->has($representation)) {
-					continue;
-				}
-
-				$this->applyIntent($representation, null);
-				unset($pending[$index]);
-			}
-
-			if (count($pending) === $before) {
-				throw new SyncException('Cannot apply pending write intents without a root RepresentationSchema. Supply a schema on update/create or stage an owning graph.');
-			}
-		}
+		$this->adoptionEngine->attachPending($this->context);
 	}
 
 	private function applyIntent(object $representation, ?RepresentationSchema $schema): void

@@ -4,11 +4,13 @@ declare(strict_types=1);
 
 namespace ON\Data\ORM\Relation;
 
+use Closure;
+use ON\Data\ORM\CheckpointableInterface;
 use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\Schema\RelationLoadKnowledge;
 
-final class ToManyRelationState implements RelationStateInterface
+final class ToManyRelationState implements RelationStateInterface, CheckpointableInterface
 {
 	/**
 	 * Known in-memory relation members. This may be only a partial view of the
@@ -347,5 +349,26 @@ final class ToManyRelationState implements RelationStateInterface
 	public function isEmptyKnown(): bool
 	{
 		return $this->knownItems === [];
+	}
+
+	/**
+	 * @internal
+	 * @return Closure(): void
+	 */
+	public function checkpoint(): Closure
+	{
+		$knownItems = $this->knownItems;
+		$baselineKnownItems = $this->baselineKnownItems;
+		$added = $this->added;
+		$removed = $this->removed;
+		$loadKnowledge = $this->loadKnowledge;
+
+		return function () use ($knownItems, $baselineKnownItems, $added, $removed, $loadKnowledge): void {
+			$this->knownItems = $knownItems;
+			$this->baselineKnownItems = $baselineKnownItems;
+			$this->added = $added;
+			$this->removed = $removed;
+			$this->loadKnowledge = $loadKnowledge;
+		};
 	}
 }

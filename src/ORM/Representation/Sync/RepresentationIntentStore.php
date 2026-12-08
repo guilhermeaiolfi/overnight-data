@@ -4,9 +4,11 @@ declare(strict_types=1);
 
 namespace ON\Data\ORM\Representation\Sync;
 
+use Closure;
+use ON\Data\ORM\CheckpointableInterface;
 use WeakMap;
 
-final class RepresentationIntentStore
+final class RepresentationIntentStore implements CheckpointableInterface
 {
 	/** @var WeakMap<object, RepresentationIntent> */
 	private WeakMap $intents;
@@ -69,5 +71,26 @@ final class RepresentationIntentStore
 	public function clear(): void
 	{
 		$this->intents = new WeakMap();
+	}
+
+	/**
+	 * @internal
+	 * @return Closure(): void
+	 */
+	public function checkpoint(): Closure
+	{
+		$entries = [];
+		foreach ($this->intents as $representation => $intent) {
+			$entries[] = [$representation, $intent, $intent->checkpoint()];
+		}
+
+		return function () use ($entries): void {
+			$intents = new WeakMap();
+			foreach ($entries as [$representation, $intent, $restore]) {
+				$restore();
+				$intents[$representation] = $intent;
+			}
+			$this->intents = $intents;
+		};
 	}
 }

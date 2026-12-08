@@ -4,11 +4,13 @@ declare(strict_types=1);
 
 namespace ON\Data\ORM\Relation;
 
+use Closure;
+use ON\Data\ORM\CheckpointableInterface;
 use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\Schema\RelationLoadKnowledge;
 
-final class ToOneRelationState implements RelationStateInterface
+final class ToOneRelationState implements RelationStateInterface, CheckpointableInterface
 {
 	private ?RecordState $baselineTarget;
 	private ?RecordState $target;
@@ -152,5 +154,24 @@ final class ToOneRelationState implements RelationStateInterface
 			$this->loadKnowledge = RelationLoadKnowledge::Unknown;
 			$this->assigned = false;
 		}
+	}
+
+	/**
+	 * @internal
+	 * @return Closure(): void
+	 */
+	public function checkpoint(): Closure
+	{
+		$baselineTarget = $this->baselineTarget;
+		$target = $this->target;
+		$loadKnowledge = $this->loadKnowledge;
+		$assigned = $this->assigned;
+
+		return function () use ($baselineTarget, $target, $loadKnowledge, $assigned): void {
+			$this->baselineTarget = $baselineTarget;
+			$this->target = $target;
+			$this->loadKnowledge = $loadKnowledge;
+			$this->assigned = $assigned;
+		};
 	}
 }

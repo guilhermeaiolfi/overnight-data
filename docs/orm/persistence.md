@@ -164,7 +164,7 @@ Database executors must implement `TransactionalCommandExecutorInterface`. `Flus
 
 Many-to-many through-row deletes use `ExpectedAffectedRows::zeroOrOne()` so unlinking an already-absent or concurrently reassigned tuple succeeds without failing or deleting a reassigned row.
 
-When the actual affected-row count does not match the command policy, flush raises `UnexpectedAffectedRowsException` and rolls back. Failed commands leave session state unchanged at the pre-flush checkpoint.
+When the actual affected-row count does not match the command policy, flush raises `UnexpectedAffectedRowsException` and rolls back. The session retains admitted writes and pending edits for retry.
 
 ## Generated Values
 
@@ -251,7 +251,7 @@ $generatedId = $record->getValue('id');
 
 `FlushExecutor` is the orchestration service for a flush cycle. It:
 
-- synchronizes representation scalar fields and applies pending staged intents into ORM runtime state
+- runs session preparation to admit pending intents, then stages representation scalar updates
 - captures an immutable `ChangeSet` (`RecordSnapshot` + `RelationChange` objects)
 - compiles row effects from `RecordPersistencePlanner` and configured `RelationPersistencePlannerInterface` planners via `FlushCompiler` into a `FlushPlan`
 - runs `FlushAttempt` inside a flush-owned outermost transaction, then publishes session state and notifies the configured observer after commit
@@ -261,7 +261,7 @@ $generatedId = $record->getValue('id');
 
 This is deliberately not an `EntityManager`. There is no repository API, object proxy system, lifecycle event system, generated model layer, or relation cascade writer. `sync($object)` is graph synchronization only; it is not a cascade policy, orphan-removal policy, generated-key dependency sorter, or transaction boundary. `remove($object)` only removes an already-tracked representation that maps to one concrete record.
 
-Pending write admission happens in memory before persistence. If a transaction fails, the flush executor restores record identity, values, lifecycle, and tracked representation baselines together. Admitted writes stay tracked for retry.
+The session admits pending intents as one in-memory batch when you call `sync()` without an object or call `flush()`. If any intent fails admission, every intent in the batch stays pending, and the session restores any state changed during admission. After a successful admission, a persistence failure leaves the admitted writes tracked for retry. A rolled-back transaction discards the attempt's generated values, clean transitions, baseline acknowledgments, and relation diff clearing.
 
 `Session::flush()` always runs inside a database transaction via `TransactionalCommandExecutorInterface` (including `CommandExecutor` wrapping `SqlCommandExecutor`). Executors that omit that interface are rejected with `NonTransactionalFlushException`. There is no separate transaction API on `Session`.
 

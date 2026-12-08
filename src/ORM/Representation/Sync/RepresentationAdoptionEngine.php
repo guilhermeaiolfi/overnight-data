@@ -29,21 +29,92 @@ final class RepresentationAdoptionEngine
 		?RepresentationSchema $schema,
 		SessionContext $session,
 	): RepresentationState {
-		$intent = $session->getIntents()->get($representation);
-		$schema ??= $intent?->getSchema() ?? $session->getRepresentations()->get($representation)?->getSchema()
+		$schema = $this->resolveSchema($representation, $schema, $session);
+
+		return $session->atomic(fn (): RepresentationState => $this->attachRoot(
+			$representation,
+			$schema,
+			$session,
+			new RepresentationReader($this->gateway),
+		));
+	}
+
+	public function attachPending(SessionContext $session): void
+	{
+		$intents = $session->getIntents();
+		$pending = [];
+		foreach ($intents->getAll() as $representation => $intent) {
+			$pending[] = $representation;
+		}
+		if ($pending === []) {
+			return;
+		}
+
+		$session->atomic(function () use ($session, $intents, $pending): void {
+			$reader = new RepresentationReader($this->gateway);
+			$representations = $session->getRepresentations();
+			while ($pending !== []) {
+				$before = count($pending);
+				foreach ($pending as $index => $representation) {
+					$intent = $intents->get($representation);
+					if ($intent !== null) {
+						if ($intent->getSchema() === null && ! $representations->has($representation)) {
+							continue;
+						}
+						$this->attachDirect($representation, null, $session, $reader);
+					}
+					unset($pending[$index]);
+				}
+				if (count($pending) === $before) {
+					throw new SyncException('Cannot apply pending write intents without a root RepresentationSchema. Supply a schema on update/create or stage an owning graph.');
+				}
+			}
+		});
+	}
+
+	/** @internal Call within a session checkpoint. */
+	public function attachDirect(
+		object $representation,
+		?RepresentationSchema $schema,
+		SessionContext $session,
+		?RepresentationReader $reader = null,
+	): RepresentationState {
+		$schema = $this->resolveSchema($representation, $schema, $session);
+
+		return $this->attachRoot($representation, $schema, $session, $reader ?? new RepresentationReader($this->gateway));
+	}
+
+	private function resolveSchema(
+		object $representation,
+		?RepresentationSchema $schema,
+		SessionContext $session,
+	): RepresentationSchema {
+		$schema ??= $session->getIntents()->get($representation)?->getSchema()
+			?? $session->getRepresentations()->get($representation)?->getSchema()
 			?? throw new SyncException('Cannot synchronize an untracked representation object without a root RepresentationSchema.');
 		$schema->assertWritable();
+
+		return $schema;
+	}
+
+	private function attachRoot(
+		object $representation,
+		RepresentationSchema $schema,
+		SessionContext $session,
+		RepresentationReader $reader,
+	): RepresentationState {
+		$intent = $session->getIntents()->get($representation);
 		$visited = [];
 
-		return $session->atomic(fn (): RepresentationState => $this->attachObject(
+		return $this->attachObject(
 			$representation,
 			$schema,
 			$intent,
 			$intent?->getLifecycle() ?? RepresentationIntentLifecycle::Create,
 			$session,
-			new RepresentationReader($this->gateway),
+			$reader,
 			$visited,
-		));
+		);
 	}
 
 	/** @param array<int, true> $visited */

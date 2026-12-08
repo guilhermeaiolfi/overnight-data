@@ -43,6 +43,7 @@
 - **Query conditions.** `ConditionTag` is a backed enum with `USER`, `CORRELATION`, and `IDENTITY` cases. Conditional row commands resolve their field sources by collection. The per-condition field source API was removed.
 - **Direct unique-target flushing.** `FlushCompiler` no longer cross-binds `RowTarget::unique()` effects onto tracked `RecordSnapshot` handles or uses `ValueRefEquivalence` union-find (`ValueRefEquivalence`, `PlannedWrite::$evictOnZeroRows`, and `CollectedEffect::withBinding()` were removed). `RowTarget::unique()` writes execute directly by unique tuple (still coalescing identical concrete or exact-`ValueRef` tuples); manage first-class pivot records directly through `RecordState`.
 - **Flush staging.** `RepresentationSyncer` stages field and baseline updates for `FlushExecutor` to publish after the transaction commits. `SessionContext::checkpoint()` was removed.
+- **Atomic intent admission.** If any staged intent fails admission during `sync()` without an object or during `flush()`, the whole batch stays pending. If persistence fails after admission, the admitted writes stay tracked for retry. Failed relation editor construction also preserves the staged owner's intent.
 
 ## What documentation means
 

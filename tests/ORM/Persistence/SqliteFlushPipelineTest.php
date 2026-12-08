@@ -44,6 +44,7 @@ use ON\Data\ORM\Session;
 use ON\Data\Query\CollectionFieldSource;
 use ON\Data\Schema\RepresentationFieldSchema;
 use ON\Data\Schema\RepresentationSchema;
+use PDOException;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
 use stdClass;
@@ -828,6 +829,73 @@ final class SqliteFlushPipelineTest extends TestCase
 		$reverter->revertLast();
 		self::assertNull($db->fetchRow('SELECT * FROM posts'));
 		self::assertNull($db->fetchRow('SELECT * FROM users'));
+	}
+
+	public function testFailedCommitRollsBackSqlAndKeepsAdmittedCreateAndPatchForRetry(): void
+	{
+		$db = $this->createHarness();
+		$db->exec('PRAGMA foreign_keys = ON');
+		$db->exec('CREATE TABLE users (id INTEGER PRIMARY KEY)');
+		$db->exec('CREATE TABLE posts (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL REFERENCES users(id) DEFERRABLE INITIALLY DEFERRED, title TEXT NOT NULL)');
+		$db->exec('INSERT INTO users (id) VALUES (1)');
+		$db->exec("INSERT INTO posts (id, user_id, title) VALUES (5, 1, 'old')");
+
+		$registry = new Registry();
+		$posts = $registry->collection('posts')
+			->primaryKey('id')
+			->field('id', 'int')->autoIncrement(true)->end()
+			->field('user_id', 'int')->end()
+			->field('title', 'string')->end();
+		$spy = new SqliteSpyExecutor($db->commandExecutor);
+		$session = new Session($spy);
+		$loaded = $this->loadPostById($db, $session, $posts, 5);
+		$loadedState = $session->getRepresentations()->get($loaded);
+		self::assertNotNull($loadedState);
+		$record = $loadedState->requireRootRecord();
+		self::assertTrue($record->isClean());
+
+		$draft = $this->representation(['user_id' => 2, 'title' => 'draft']);
+		$patch = $this->representation(['id' => 5, 'title' => 'patch']);
+		$session->create($draft, $loadedState->getSchema());
+		$session->update($patch, $loadedState->getSchema());
+		$intents = $session->getContext()->getIntents();
+
+		try {
+			$session->flush();
+			self::fail('Expected the deferred foreign key to fail at commit.');
+		} catch (PDOException $exception) {
+			self::assertStringContainsString('FOREIGN KEY constraint failed', $exception->getMessage());
+			self::assertSame('commit', $exception->getTrace()[0]['function']);
+		}
+
+		self::assertCount(2, $spy->commands);
+		self::assertFalse($db->connection->isInTransaction());
+		self::assertSame(['id' => 5, 'user_id' => 1, 'title' => 'old'], $db->fetchRow('SELECT * FROM posts WHERE id = 5'));
+		self::assertNull($db->fetchRow('SELECT * FROM posts WHERE id <> 5'));
+		self::assertFalse($intents->has($draft));
+		self::assertFalse($intents->has($patch));
+		self::assertSame($record, $session->getRepresentations()->get($patch)?->requireRootRecord());
+		$draftRecord = $session->getRepresentations()->get($draft)?->requireRootRecord();
+		self::assertNotNull($draftRecord);
+		self::assertTrue($draftRecord->isNew());
+		self::assertNull($draftRecord->getKey());
+		self::assertFalse($draftRecord->hasValue('id'));
+		self::assertNull($session->getRecords()->getByKey($posts->getKey(6)));
+		self::assertTrue($record->isDirty());
+		self::assertSame('old', $record->getOriginalValues()['title']);
+		self::assertSame(['title' => 'patch'], $record->getDirtyValues());
+		self::assertSame('old', $loaded->title);
+		self::assertSame('old', $loadedState->getBaseline('title'));
+
+		$db->exec('INSERT INTO users (id) VALUES (2)');
+		$session->flush();
+
+		self::assertTrue($draftRecord->isClean());
+		self::assertSame($draftRecord, $session->getRecords()->getByKey($posts->getKey(6)));
+		self::assertTrue($record->isClean());
+		self::assertSame('patch', $record->getOriginalValues()['title']);
+		self::assertSame(['id' => 5, 'user_id' => 1, 'title' => 'patch'], $db->fetchRow('SELECT * FROM posts WHERE id = 5'));
+		self::assertSame(['id' => 6, 'user_id' => 2, 'title' => 'draft'], $db->fetchRow('SELECT * FROM posts WHERE id = 6'));
 	}
 
 	public function testScenario9CustomRelationWithStatelessPlannerWorksEndToEnd(): void
