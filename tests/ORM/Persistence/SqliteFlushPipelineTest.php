@@ -214,7 +214,7 @@ final class SqliteFlushPipelineTest extends TestCase
 		}
 	}
 
-	public function testScenario3SurrogatePkPivotAttachCoalesceCreateConflictAndZeroRowDetach(): void
+	public function testScenario3M2mAttachCoalesceDisjointPivotEditAndZeroRowDetach(): void
 	{
 		[$db, $users, $tags, $through] = $this->createSurrogateM2mSchema();
 		$spy = new SqliteSpyExecutor($db->commandExecutor);
@@ -236,42 +236,15 @@ final class SqliteFlushPipelineTest extends TestCase
 			$db->fetchRow('SELECT id, user_id, tag_id, role FROM user_tag WHERE user_id = 1 AND tag_id = 2'),
 		);
 
-		// 3b (both registration orders + generated user/tag IDs): Direct pivot create + M2M attach merges to 1 INSERT.
-		$db->exec("INSERT INTO users (id, name) VALUES (2, 'Grace')");
-		$db->exec("INSERT INTO tags (id, label) VALUES (3, 'SQL'), (4, 'ORM')");
-
-		$spy->commands = [];
-		$orderA = new Session($spy);
-		$pObjA = (object) ['user_id' => 2, 'tag_id' => 3, 'role' => 'lead'];
-		$orderA->create($pObjA, $this->schemaForRecordFields($through, $this->pivotMapping()));
-		$orderA->relation($orderA->identify($users, ['id' => 2]), 'tags')->attach($orderA->identify($tags, ['id' => 3]));
-		$orderA->flush();
-
-		self::assertCount(1, $spy->commands);
-		self::assertSame('lead', $db->fetchRow('SELECT role FROM user_tag WHERE user_id = 2 AND tag_id = 3')['role']);
-
-		$spy->commands = [];
-		$orderB = new Session($spy);
-		$orderB->relation($orderB->identify($users, ['id' => 2]), 'tags')->attach($orderB->identify($tags, ['id' => 4]));
-		$pObjB = (object) ['user_id' => 2, 'tag_id' => 4, 'role' => 'reviewer'];
-		$orderB->create($pObjB, $this->schemaForRecordFields($through, $this->pivotMapping()));
-		$orderB->flush();
-
-		self::assertCount(1, $spy->commands);
-		self::assertSame('reviewer', $db->fetchRow('SELECT role FROM user_tag WHERE user_id = 2 AND tag_id = 4')['role']);
-
-		// 3b with brand-new DB-generated user and tag IDs.
+		// 3b: Forward + inverse attach on brand-new generated-ID user and tag coalesces to 1 INSERT (3 SQL commands total).
 		$spy->commands = [];
 		$genSession = new Session($spy);
 		$newUser = (object) ['name' => 'GeneratedUser'];
 		$newTag = (object) ['label' => 'GeneratedTag'];
-		$newPivot = (object) ['user_id' => null, 'tag_id' => null, 'role' => 'architect'];
 		$genSession->create($newUser, $this->schemaForRecordFields($users, ['name' => ['field' => 'name']]));
 		$genSession->create($newTag, $this->schemaForRecordFields($tags, ['label' => ['field' => 'label']]));
-		$genSession->create($newPivot, $this->schemaForRecordFields($through, $this->pivotMapping()));
-		$genSession->relation($newUser, 'pivots')->attach($newPivot);
-		$genSession->relation($newTag, 'pivots')->attach($newPivot);
 		$genSession->relation($newUser, 'tags')->attach($newTag);
+		$genSession->relation($newTag, 'users')->attach($newUser);
 		$genSession->flush();
 
 		self::assertCount(3, $spy->commands);
@@ -280,59 +253,15 @@ final class SqliteFlushPipelineTest extends TestCase
 		self::assertNotNull($genUserId);
 		self::assertNotNull($genTagId);
 		self::assertSame(
-			['user_id' => $genUserId, 'tag_id' => $genTagId, 'role' => 'architect'],
+			['user_id' => $genUserId, 'tag_id' => $genTagId, 'role' => 'member'],
 			$db->fetchRow('SELECT user_id, tag_id, role FROM user_tag WHERE user_id = ? AND tag_id = ?', [$genUserId, $genTagId]),
 		);
 
-		// 3c: Tracked pivot loaded with join fields + direct edit + M2M detach -> contradictory intent before SQL.
-		$spy->commands = [];
-		$conflictSession = new Session($spy);
-		$pivotRow = $db->fetchRow('SELECT * FROM user_tag WHERE user_id = 1 AND tag_id = 2');
-		self::assertNotNull($pivotRow);
-		$pivotObj = $this->loadTrackedRecord($conflictSession, $through, $pivotRow, $this->pivotMapping());
-		$conflictSession->update($pivotObj);
-		$pivotObj->role = 'edited';
-		$conflictSession->relation($conflictSession->identify($users, ['id' => 1]), 'tags')
-			->detach($conflictSession->identify($tags, ['id' => 2]));
+		// 3c: Tracked pivot loaded with join fields + direct edit on tuple (1,2) + M2M detach of disjoint tuple (10,10) -> both succeed!
+		$db->exec("INSERT INTO users (id, name) VALUES (10, 'Linus')");
+		$db->exec("INSERT INTO tags (id, label) VALUES (10, 'SQL'), (11, 'ORM')");
+		$db->exec("INSERT INTO user_tag (id, user_id, tag_id, role) VALUES (50, 10, 10, 'member')");
 
-		try {
-			$conflictSession->flush();
-			self::fail('Expected direct edit + M2M detach conflict.');
-		} catch (StateException $exception) {
-			self::assertStringContainsString('marked for deletion', $exception->getMessage());
-			self::assertSame([], $spy->commands);
-			self::assertSame('member', $db->fetchRow('SELECT role FROM user_tag WHERE id = ?', [$pivotRow['id']])['role']);
-		}
-
-		// 3d: PK-only tracked pivot edit + unloaded M2M detach -> fail fast before SQL; attaching brand-new generated tag succeeds.
-		$spy->commands = [];
-		$pkOnlySession = new Session($spy);
-		$pkOnlyPivot = $this->loadTrackedRecord($pkOnlySession, $through, ['id' => $pivotRow['id'], 'role' => 'member'], ['role' => ['field' => 'role']]);
-		$pkOnlySession->update($pkOnlyPivot);
-		$pkOnlyPivot->role = 'co-owner';
-		$pkOnlySession->relation($pkOnlySession->identify($users, ['id' => 2]), 'tags')
-			->detach($pkOnlySession->identify($tags, ['id' => 3]));
-
-		try {
-			$pkOnlySession->flush();
-			self::fail('Expected ambiguous cross-address failure.');
-		} catch (StateException $exception) {
-			self::assertStringContainsString('Ambiguous cross-address write', $exception->getMessage());
-			self::assertSame([], $spy->commands);
-		}
-
-		// Attaching a brand-new generated-ID tag alongside the PK-only edit succeeds!
-		$pkOnlyOk = new Session($spy);
-		$pkOnlyPivot2 = $this->loadTrackedRecord($pkOnlyOk, $through, ['id' => $pivotRow['id'], 'role' => 'member'], ['role' => ['field' => 'role']]);
-		$pkOnlyOk->update($pkOnlyPivot2);
-		$pkOnlyPivot2->role = 'co-owner';
-		$freshTag = (object) ['label' => 'FreshTag'];
-		$pkOnlyOk->create($freshTag, $this->schemaForRecordFields($tags, ['label' => ['field' => 'label']]));
-		$pkOnlyOk->relation($pkOnlyOk->identify($users, ['id' => 1]), 'tags')->attach($freshTag);
-		$pkOnlyOk->flush();
-		self::assertSame('co-owner', $db->fetchRow('SELECT role FROM user_tag WHERE id = ?', [$pivotRow['id']])['role']);
-
-		// 3e: Tracked pivot loaded with join fields + direct edit on tuple (1,2) + M2M detach of different unloaded tuple (2,3) -> both succeed!
 		$spy->commands = [];
 		$disjointSession = new Session($spy);
 		$fullPivotRow = $db->fetchRow('SELECT * FROM user_tag WHERE user_id = 1 AND tag_id = 2');
@@ -340,49 +269,45 @@ final class SqliteFlushPipelineTest extends TestCase
 		$fullPivot = $this->loadTrackedRecord($disjointSession, $through, $fullPivotRow, $this->pivotMapping());
 		$disjointSession->update($fullPivot);
 		$fullPivot->role = 'maintainer';
-		$disjointSession->relation($disjointSession->identify($users, ['id' => 2]), 'tags')
-			->detach($disjointSession->identify($tags, ['id' => 3]));
+		$disjointSession->relation($disjointSession->identify($users, ['id' => 10]), 'tags')
+			->detach($disjointSession->identify($tags, ['id' => 10]));
 		$disjointSession->flush();
 
 		self::assertSame('maintainer', $db->fetchRow('SELECT role FROM user_tag WHERE user_id = 1 AND tag_id = 2')['role']);
-		self::assertNull($db->fetchRow('SELECT * FROM user_tag WHERE user_id = 2 AND tag_id = 3'));
+		self::assertNull($db->fetchRow('SELECT * FROM user_tag WHERE user_id = 10 AND tag_id = 10'));
 
-		// 3f: Guarded detach alone against concurrently reassigned pivot affects 0 rows, evicts stale handle without markRemoved(), preserves DB row, and FlushReverter preserves it.
+		// 3d: Guarded unloaded M2M detach against concurrently reassigned pivot affects 0 rows, preserves DB row, and FlushReverter preserves it.
 		$history = new FlushHistory();
 		$staleSession = new Session($db->commandExecutor, observer: $history);
 		$reverter = new FlushReverter($history, $db->commandExecutor);
-		$stalePivotRow = $db->fetchRow('SELECT * FROM user_tag WHERE user_id = 1 AND tag_id = 2');
-		self::assertNotNull($stalePivotRow);
-		$stalePivotState = RecordState::clean($through->getKey($stalePivotRow['id']), $stalePivotRow);
-		$staleSession->getRecords()->add($stalePivotState);
+		$reassignedRow = $db->fetchRow('SELECT * FROM user_tag WHERE user_id = 1 AND tag_id = 2');
+		self::assertNotNull($reassignedRow);
 		$staleSession->relation($staleSession->identify($users, ['id' => 1]), 'tags')
 			->detach($staleSession->identify($tags, ['id' => 2]));
 
-		// Concurrently reassign the pivot row in SQLite to existing tag 4!
-		$db->exec('UPDATE user_tag SET tag_id = 4 WHERE id = ' . (int) $stalePivotRow['id']);
+		// Concurrently reassign the pivot row in SQLite before flush!
+		$db->exec('UPDATE user_tag SET tag_id = 11 WHERE id = ' . (int) $reassignedRow['id']);
 
 		$staleSession->flush('Stale M2M detach');
 
-		self::assertFalse($stalePivotState->isRemoved());
-		self::assertNull($staleSession->getRecords()->getByStateHash($stalePivotState->getStateHash()));
 		self::assertSame(
-			['id' => $stalePivotRow['id'], 'user_id' => 1, 'tag_id' => 4, 'role' => 'maintainer'],
-			$db->fetchRow('SELECT * FROM user_tag WHERE id = ?', [$stalePivotRow['id']]),
+			['id' => $reassignedRow['id'], 'user_id' => 1, 'tag_id' => 11, 'role' => 'maintainer'],
+			$db->fetchRow('SELECT * FROM user_tag WHERE id = ?', [$reassignedRow['id']]),
 		);
 		self::assertSame(0, $history->latest()->changes[0]->affectedRows);
 
 		$reverter->revertLast();
 		self::assertSame(
-			['id' => $stalePivotRow['id'], 'user_id' => 1, 'tag_id' => 4, 'role' => 'maintainer'],
-			$db->fetchRow('SELECT * FROM user_tag WHERE id = ?', [$stalePivotRow['id']]),
+			['id' => $reassignedRow['id'], 'user_id' => 1, 'tag_id' => 11, 'role' => 'maintainer'],
+			$db->fetchRow('SELECT * FROM user_tag WHERE id = ?', [$reassignedRow['id']]),
 		);
 
-		// 3g: Unloaded M2M detach deletes by unique tuple.
+		// 3e: Unloaded M2M detach deletes by unique tuple.
 		$unloadSession = new Session($spy);
-		$unloadSession->relation($unloadSession->identify($users, ['id' => 2]), 'tags')
-			->detach($unloadSession->identify($tags, ['id' => 4]));
+		$unloadSession->relation($unloadSession->identify($users, ['id' => 1]), 'tags')
+			->detach($unloadSession->identify($tags, ['id' => 11]));
 		$unloadSession->flush();
-		self::assertNull($db->fetchRow('SELECT * FROM user_tag WHERE user_id = 2 AND tag_id = 4'));
+		self::assertNull($db->fetchRow('SELECT * FROM user_tag WHERE user_id = 1 AND tag_id = 11'));
 	}
 
 	public function testScenario4MutableNonPkJoinKeyForM2mAndHasManyUnderForeignKeys(): void
@@ -1107,130 +1032,67 @@ final class SqliteFlushPipelineTest extends TestCase
 		}
 	}
 
-	public function testRegressionHigh3ForwardAndInverseM2mAttachSharingGeneratedJoinFieldOnSqlite(): void
-	{
-		$db = $this->createHarness();
-		$db->exec('CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, tenant_id INTEGER NOT NULL, name TEXT NOT NULL)');
-		$db->exec('CREATE TABLE tags (id INTEGER PRIMARY KEY AUTOINCREMENT, tenant_id INTEGER NOT NULL, label TEXT NOT NULL)');
-		$db->exec('CREATE TABLE user_tag (tenant_id INTEGER NOT NULL, user_id INTEGER NOT NULL REFERENCES users(id), tag_id INTEGER NOT NULL REFERENCES tags(id), UNIQUE (tenant_id, user_id, tag_id))');
-
-		$registry = new Registry();
-		$tags = $registry->collection('tags')
-			->primaryKey('id')
-			->field('id', 'int')->autoIncrement(true)->end()
-			->field('tenant_id', 'int')->generator(TenantGenerator::class, 10, When::INSERT)->end()
-			->field('label', 'string')->end();
-		$registry->collection('user_tag')
-			->field('tenant_id', 'int')->end()
-			->field('user_id', 'int')->end()
-			->field('tag_id', 'int')->end();
-		$users = $registry->collection('users')
-			->primaryKey('id')
-			->field('id', 'int')->autoIncrement(true)->end()
-			->field('tenant_id', 'int')->generator(TenantGenerator::class, 10, When::INSERT)->end()
-			->field('name', 'string')->end();
-
-		$users->relation('tags', M2MRelation::class)
-			->collection('tags')
-			->innerKey('id')
-			->outerKey('id')
-			->through('user_tag')
-				->innerKey('user_id')
-				->outerKey('tag_id')
-				->end()
-			->persistencePlanner(SharedTenantM2mPlanner::class);
-		$tags->relation('users', M2MRelation::class)
-			->collection('users')
-			->innerKey('id')
-			->outerKey('id')
-			->through('user_tag')
-				->innerKey('tag_id')
-				->outerKey('user_id')
-				->end()
-			->persistencePlanner(SharedTenantM2mPlanner::class);
-
-		$spy = new SqliteSpyExecutor($db->commandExecutor);
-		$session = new Session($spy);
-		$user = (object) ['name' => 'Ada'];
-		$tag = (object) ['label' => 'PHP'];
-		$session->create($user, $this->schemaForRecordFields($users, ['name' => ['field' => 'name']]));
-		$session->create($tag, $this->schemaForRecordFields($tags, ['label' => ['field' => 'label']]));
-		$session->relation($user, 'tags')->attach($tag);
-		$session->relation($tag, 'users')->attach($user);
-
-		$session->flush();
-
-		// 3 SQL commands (users INSERT, tags INSERT, 1 coalesced user_tag INSERT — no duplicate!).
-		self::assertCount(3, $spy->commands);
-		self::assertSame(
-			['tenant_id' => 10, 'user_id' => 1, 'tag_id' => 1],
-			$db->fetchRow('SELECT * FROM user_tag'),
-		);
-
-		// Unequal generated tenant_id (10 vs 20) still fails inside transaction and rolls back.
-		$mRegistry = new Registry();
-		$mTags = $mRegistry->collection('tags')
-			->primaryKey('id')
-			->field('id', 'int')->autoIncrement(true)->end()
-			->field('tenant_id', 'int')->generator(TenantGenerator::class, 20, When::INSERT)->end()
-			->field('label', 'string')->end();
-		$mRegistry->collection('user_tag')
-			->field('tenant_id', 'int')->end()
-			->field('user_id', 'int')->end()
-			->field('tag_id', 'int')->end();
-		$mUsers = $mRegistry->collection('users')
-			->primaryKey('id')
-			->field('id', 'int')->autoIncrement(true)->end()
-			->field('tenant_id', 'int')->generator(TenantGenerator::class, 10, When::INSERT)->end()
-			->field('name', 'string')->end();
-		$mUsers->relation('tags', M2MRelation::class)
-			->collection('tags')->innerKey('id')->outerKey('id')
-			->through('user_tag')->innerKey('user_id')->outerKey('tag_id')->end()
-			->persistencePlanner(SharedTenantM2mPlanner::class);
-		$mTags->relation('users', M2MRelation::class)
-			->collection('users')->innerKey('id')->outerKey('id')
-			->through('user_tag')->innerKey('tag_id')->outerKey('user_id')->end()
-			->persistencePlanner(SharedTenantM2mPlanner::class);
-
-		$badSession = new Session($db->commandExecutor);
-		$badUser = (object) ['name' => 'BadTenantUser'];
-		$badTag = (object) ['label' => 'BadTenantTag'];
-		$badSession->create($badUser, $this->schemaForRecordFields($mUsers, ['name' => ['field' => 'name']]));
-		$badSession->create($badTag, $this->schemaForRecordFields($mTags, ['label' => ['field' => 'label']]));
-		$badSession->relation($badUser, 'tags')->attach($badTag);
-		$badSession->relation($badTag, 'users')->attach($badUser);
-
-		try {
-			$badSession->flush();
-			self::fail('Expected deferred tenant mismatch after coalesced insert.');
-		} catch (RelationPersistenceException) {
-			self::assertNull($db->fetchRow("SELECT * FROM users WHERE name = 'BadTenantUser'"));
-			self::assertNull($db->fetchRow("SELECT * FROM tags WHERE label = 'BadTenantTag'"));
-		}
-	}
-
 	public function testRegressionHigh5PurgesDeletedAndEvictedRecordsFromRepresentationsAndRelationBaselines(): void
 	{
-		[$db, $users, $tags, $through] = $this->createSurrogateM2mSchema();
-		$db->exec("INSERT INTO users (id, name) VALUES (1, 'Ada')");
-		$db->exec("INSERT INTO tags (id, label) VALUES (1, 'T1'), (2, 'T2')");
-		$db->exec('INSERT INTO user_tag (id, user_id, tag_id, role) VALUES (50, 1, 1, \'lead\')');
+		$db = $this->createHarness();
+		$db->exec('CREATE TABLE items (id INTEGER PRIMARY KEY, version INTEGER NOT NULL, title TEXT NOT NULL)');
+		$db->exec('CREATE TABLE logs (id INTEGER PRIMARY KEY AUTOINCREMENT, note TEXT NOT NULL)');
+		$db->exec("INSERT INTO items (id, version, title) VALUES (1, 1, 'Initial')");
 
-		// 1) Zero-row guarded pivot detach evicts loaded writable pivot DTO from RepresentationStateStore.
+		$registry = new Registry();
+		$items = $registry->collection('items')
+			->primaryKey('id')
+			->field('id', 'int')->end()
+			->field('version', 'int')->end()
+			->field('title', 'string')->end();
+		$logs = $registry->collection('logs')
+			->primaryKey('id')
+			->field('id', 'int')->autoIncrement(true)->end()
+			->field('note', 'string')->end();
+		$items->hasMany('logs', 'logs')->persistencePlanner(RecordingRelationPersistencePlanner::class);
+
+		// 1) Zero-row guarded update evicts stale DTO from RepresentationStateStore.
 		$session = new Session($db->commandExecutor);
-		$pivotRow = $db->fetchRow('SELECT * FROM user_tag WHERE id = 50');
-		self::assertNotNull($pivotRow);
-		$pivotDto = $this->loadTrackedRecord($session, $through, $pivotRow, $this->pivotMapping());
-		$db->exec('UPDATE user_tag SET tag_id = 2 WHERE id = 50');
-		$session->relation($session->identify($users, ['id' => 1]), 'tags')
-			->detach($session->identify($tags, ['id' => 1]));
-		$session->flush();
+		$itemDto = $this->loadTrackedRecord($session, $items, ['id' => 1, 'version' => 1, 'title' => 'Initial'], [
+			'id' => ['field' => 'id'],
+			'version' => ['field' => 'version'],
+			'title' => ['field' => 'title'],
+		]);
+		$itemState = $session->getRecords()->getByKey($items->getKey(1));
+		self::assertInstanceOf(RecordState::class, $itemState);
 
-		self::assertFalse($session->getRepresentations()->has($pivotDto));
-		$pivotDto->role = 'mutated';
+		$trigger = RecordState::new($logs, ['note' => 'noop']);
+		$session->getRecords()->add($trigger);
+		$triggerRel = new ToManyRelationState($itemState, 'logs');
+		$triggerRel->add($trigger);
+		$session->getRelations()->add($triggerRel);
+
+		$db->exec('UPDATE items SET version = 2 WHERE id = 1');
+
+		RecordingRelationPersistencePlanner::$effectsCallback = static function (mixed $rel, RelationChange $change): iterable {
+			$owner = $change->getOwner();
+			$source = new CollectionFieldSource($owner->getCollection());
+
+			yield RowEffect::update(
+				$owner,
+				['title' => 'Ghost'],
+				[$source->field('version')->eq(1)],
+				expectedAffectedRows: ExpectedAffectedRows::zeroOrOne(),
+				fieldSource: $source,
+			);
+		};
 
 		try {
-			$session->sync($pivotDto);
+			$session->flush();
+		} finally {
+			RecordingRelationPersistencePlanner::reset();
+		}
+
+		self::assertFalse($session->getRepresentations()->has($itemDto));
+		$itemDto->title = 'mutated';
+
+		try {
+			$session->sync($itemDto);
 			self::fail('Expected untracked DTO error after eviction.');
 		} catch (SyncException $exception) {
 			self::assertStringContainsString('untracked', $exception->getMessage());

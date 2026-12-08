@@ -28,7 +28,6 @@ final readonly class PlannedWrite
 		public ExpectedAffectedRows $expectedAffectedRows,
 		public array $deferredValueAgreements,
 		public array $origins,
-		public bool $evictOnZeroRows = false,
 		public array $fieldOrigins = [],
 	) {
 	}

@@ -35,9 +35,6 @@ final class FlushAttempt
 	private array $deletedRecords = [];
 
 	/** @var list<string> */
-	private array $evictedRecords = [];
-
-	/** @var list<string> */
 	private array $evictedOnSkippedUpdate = [];
 
 	/** @var list<string> */
@@ -96,7 +93,6 @@ final class FlushAttempt
 		$records = $context->getRecords();
 		$removedHashes = array_flip([
 			...$this->deletedRecords,
-			...$this->evictedRecords,
 			...$this->evictedOnSkippedUpdate,
 			...$this->plan->getKeylessRemovals(),
 		]);
@@ -159,10 +155,7 @@ final class FlushAttempt
 			...$this->deletedRecords,
 			...$this->plan->getKeylessRemovals(),
 		]);
-		$evictedHashes = array_flip([
-			...$this->evictedRecords,
-			...$this->evictedOnSkippedUpdate,
-		]);
+		$evictedHashes = array_flip($this->evictedOnSkippedUpdate);
 		$allRemovedHashes = $confirmedDeletedHashes + $evictedHashes;
 
 		foreach ($this->deletedRecords as $hash) {
@@ -173,7 +166,7 @@ final class FlushAttempt
 			}
 		}
 
-		foreach ([...$this->evictedRecords, ...$this->evictedOnSkippedUpdate, ...$this->plan->getKeylessRemovals()] as $hash) {
+		foreach ([...$this->evictedOnSkippedUpdate, ...$this->plan->getKeylessRemovals()] as $hash) {
 			$state = $records->getByStateHash($hash);
 			if ($state !== null) {
 				$records->removeState($state);
@@ -461,9 +454,6 @@ final class FlushAttempt
 		if ($write->operation === RowEffectOperation::Delete) {
 			if ($result->getAffectedRows() > 0) {
 				$this->deletedRecords[] = $hash;
-				unset($this->workingValues[$hash]);
-			} elseif ($write->evictOnZeroRows) {
-				$this->evictedRecords[] = $hash;
 				unset($this->workingValues[$hash]);
 			}
 

@@ -20,7 +20,7 @@ RecordPersistencePlanner & RelationPersistencePlannerInterface
   ChangeSet -> declarative RowEffect objects (insert / update / delete + RowTarget + conditions + ExpectedAffectedRows)
 
 FlushCompiler
-  binds RowTarget::unique, merges effects, checks conflicts/cycles, orders writes -> FlushPlan
+  merges effects, checks conflicts/cycles, orders writes -> FlushPlan
 
 FlushExecutor / FlushAttempt
   resolves ValueRefs, applies PHP generators, and executes commands in one root transaction
@@ -114,9 +114,8 @@ For a single-key `belongsTo`, the owner holds the foreign key in its inner field
 
 `FlushCompiler` compiles a `ChangeSet` into an immutable `FlushPlan`:
 
-- Binds `RowTarget::unique()` effects onto tracked `RecordSnapshot` handles when an unambiguous match exists (including `NEW` records and dirty non-PK join keys), adding non-PK tuple guard conditions to matched updates/deletes and marking matched unique deletes to evict stale handles on 0 affected rows.
-- Coalesces compatible effects per row (for example merging scalar patches, `NEW` insert `null` placeholders, and relation foreign-key writes into one `INSERT` or `UPDATE`, or direct surrogate-PK pivot creation with an M2M attach).
-- Rejects contradictory writes with both contributing origins (insert vs delete, conflicting field values, direct pivot edit vs M2M detach, non-no-op write against a deleted record, blind PK-only active edits combined with unloaded tuple writes except inserts carrying unresolved `ValueRef`s to `NEW` records, or disjoint `ExpectedAffectedRows`).
+- Coalesces compatible effects per row (for example merging scalar patches, `NEW` insert `null` placeholders, and relation foreign-key writes into one `INSERT` or `UPDATE`, or identical `RowTarget::unique()` tuples such as forward and inverse many-to-many attaches/detaches). `RowTarget::unique()` effects compile directly as unique-tuple writes without cross-binding against tracked `RecordState` handles.
+- Rejects contradictory writes with both contributing origins (insert vs delete, conflicting field values, non-no-op write against a deleted record, or disjoint `ExpectedAffectedRows`).
 - Strips no-op updates whose planned values already match original snapshots.
 - Enforces `RowTarget::unique()` overlapping-field and `requireSameValue()` shared-column equality at compile time when concrete and defers unresolved `ValueRef` checks into `PlannedWrite::$deferredValueAgreements`.
 - Rejects unresolved generated-key `ValueRef` cycles (`StateException`) and explicit `before()`/`after()` cycles (`InvalidCommandException`) while allowing concrete app-assigned mutual `NEW` cycles, then topologically orders the remaining writes into deterministic waves.
@@ -138,7 +137,7 @@ Persistence commands are database-neutral, immutable, and strictly concrete (`Ro
 
 Each command carries the owning `CollectionInterface` and canonical values keyed by field name. `UpdateCommand` and `DeleteCommand` also accept query conditions for guarding the write.
 
-Composite identity remains first-class. Update and delete identities are keyed by primary-key field name in definition order (or unique identity fields for unbound `RowTarget::unique()` writes). Clean records do not block a flush, and removed keyless records are discarded without a command. Removed keyed records only require concrete delete identity values.
+Composite identity remains first-class. Update and delete identities are keyed by primary-key field name in definition order (or unique identity fields for `RowTarget::unique()` writes). Clean records do not block a flush, and removed keyless records are discarded without a command. Removed keyed records only require concrete delete identity values.
 
 ## Execution
 
@@ -163,7 +162,7 @@ Database executors must implement `TransactionalCommandExecutorInterface`. `Flus
 
 `FlushAttempt` validates affected rows through `AffectedRowsValidator` after each command executes. Insert, update, and delete commands default to expecting one affected row (`ExpectedAffectedRows::exactly(1)`), and merged `RowEffect`s intersect compatible expectations via `ExpectedAffectedRows::intersect()`.
 
-Many-to-many through-row deletes use `ExpectedAffectedRows::zeroOrOne()` so unlinking an already-absent or concurrently reassigned tuple succeeds: when a matched tracked unique delete affects `0` rows, `FlushAttempt::publish()` evicts the stale handle from `RecordStateStore` without calling `markRemoved()` or deleting another session's row.
+Many-to-many through-row deletes use `ExpectedAffectedRows::zeroOrOne()` so unlinking an already-absent or concurrently reassigned tuple succeeds without failing or deleting a reassigned row.
 
 When the actual affected-row count does not match the command policy, flush raises `UnexpectedAffectedRowsException` and rolls back. Failed commands leave session state unchanged at the pre-flush checkpoint.
 

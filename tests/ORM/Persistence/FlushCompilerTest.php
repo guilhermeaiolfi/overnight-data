@@ -20,7 +20,6 @@ use ON\Data\ORM\Persistence\RowEffectOperation;
 use ON\Data\ORM\Persistence\RowTarget;
 use ON\Data\ORM\Record\RecordLifecycle;
 use ON\Data\ORM\Record\RecordSnapshot;
-use ON\Data\ORM\Record\ValueRef;
 use ON\Data\ORM\Relation\RelationChange;
 use ON\Data\ORM\Relation\ToManyRelationChange;
 use ON\Data\ORM\Relation\ToOneRelationChange;
@@ -270,77 +269,7 @@ final class FlushCompilerTest extends TestCase
 		(new FlushCompiler())->compile(new ChangeSet([$post]));
 	}
 
-	public function testBindsUniqueTargetToTrackedNewRecordByConcreteAndSymbolicValues(): void
-	{
-		[$users, $tags, $through] = $this->m2mSurrogateRegistry();
-		$user = RecordSnapshot::clean($users->getKey(1), ['id' => 1]);
-		$tag = RecordSnapshot::clean($tags->getKey(2), ['id' => 2]);
-		$pivot = RecordSnapshot::new($through, ['user_id' => 1, 'tag_id' => 2, 'role' => 'lead']);
-
-		$concretePlan = (new FlushCompiler())->compile(new ChangeSet(
-			[$pivot],
-			[new ToManyRelationChange($user, 'tags', [], [$tag], [], RelationLoadKnowledge::Unknown)],
-			[$user, $tag, $pivot],
-		));
-
-		self::assertCount(1, $concretePlan->getWrites());
-		$write = $concretePlan->getWrites()[0];
-		self::assertSame($pivot, $write->record);
-		self::assertSame('lead', $write->values['role']);
-		self::assertSame(1, $write->values['user_id']);
-
-		// Symbolic matching when owner is NEW and another planner sets ValueRef on the pivot record.
-		$registry = new Registry();
-		$sTags = $registry->collection('tags');
-		$sTags->primaryKey('id')->field('id', 'int')->end();
-		$sThrough = $registry->collection('user_tag');
-		$sThrough->primaryKey('id')
-			->field('id', 'int')->autoIncrement(true)->end()
-			->field('user_id', 'int')->end()
-			->field('tag_id', 'int')->end()
-			->field('role', 'string')->end();
-		$sUsers = $registry->collection('users')->primaryKey('id')->field('id', 'int')->autoIncrement(true)->end();
-		$sUsers->relation('tags', M2MRelation::class)->collection('tags')->innerKey('id')->outerKey('id')
-			->through('user_tag')->innerKey('user_id')->outerKey('tag_id')->end();
-		$sUsers->hasMany('pivots', 'user_tag')->innerKey('id')->outerKey('user_id');
-
-		$newUser = RecordSnapshot::new($sUsers, []);
-		$cleanTag = RecordSnapshot::clean($sTags->getKey(3), ['id' => 3]);
-		$newPivot = RecordSnapshot::new($sThrough, ['tag_id' => 3, 'role' => 'owner', 'user_id' => null]);
-
-		$symbolicPlan = (new FlushCompiler())->compile(new ChangeSet(
-			[$newUser, $newPivot],
-			[
-				new ToManyRelationChange($newUser, 'pivots', [], [$newPivot], [], RelationLoadKnowledge::Unknown),
-				new ToManyRelationChange($newUser, 'tags', [], [$cleanTag], [], RelationLoadKnowledge::Unknown),
-			],
-			[$newUser, $cleanTag, $newPivot],
-		));
-
-		self::assertCount(2, $symbolicPlan->getWrites());
-		self::assertSame($newPivot, $symbolicPlan->getWrites()[1]->record);
-		self::assertSame('owner', $symbolicPlan->getWrites()[1]->values['role']);
-	}
-
-	public function testRejectsAmbiguousMultiMatchUniqueTarget(): void
-	{
-		[$users, $tags, $through] = $this->m2mSurrogateRegistry();
-		$user = RecordSnapshot::clean($users->getKey(1), ['id' => 1]);
-		$tag = RecordSnapshot::clean($tags->getKey(2), ['id' => 2]);
-		$pivotA = RecordSnapshot::new($through, ['user_id' => 1, 'tag_id' => 2, 'role' => 'a']);
-		$pivotB = RecordSnapshot::new($through, ['user_id' => 1, 'tag_id' => 2, 'role' => 'b']);
-
-		$this->expectException(StateException::class);
-		$this->expectExceptionMessage("Ambiguous unique row target for collection 'user_tag'");
-
-		(new FlushCompiler())->compile(new ChangeSet(
-			[$pivotA, $pivotB],
-			[new ToManyRelationChange($user, 'tags', [], [$tag], [], RelationLoadKnowledge::Unknown)],
-			[$user, $tag, $pivotA, $pivotB],
-		));
-	}
-
-	public function testMatchedUniqueDeleteAddsTupleGuardsAndEvictsOnZeroRows(): void
+	public function testUniqueTargetRemainsIndependentFromTrackedRecords(): void
 	{
 		[$users, $tags, $through] = $this->m2mSurrogateRegistry();
 		$user = RecordSnapshot::clean($users->getKey(1), ['id' => 1]);
@@ -356,74 +285,9 @@ final class FlushCompilerTest extends TestCase
 		self::assertCount(1, $plan->getWrites());
 		$write = $plan->getWrites()[0];
 		self::assertSame(RowEffectOperation::Delete, $write->operation);
-		self::assertSame($pivot, $write->record);
-		self::assertTrue($write->evictOnZeroRows);
-		self::assertCount(2, $write->conditions);
-		self::assertTrue($write->expectedAffectedRows->accepts(0));
-		self::assertTrue($write->expectedAffectedRows->accepts(1));
-		self::assertFalse($write->expectedAffectedRows->accepts(2));
-	}
-
-	public function testMatchedUniqueDeleteMatchesDirtyJoinKeyChangeOnPlannedValues(): void
-	{
-		[$users, $tags, $through] = $this->m2mSurrogateRegistry();
-		$user = RecordSnapshot::clean($users->getKey(1), ['id' => 1]);
-		$tag = RecordSnapshot::clean($tags->getKey(2), ['id' => 2]);
-		$pivot = new RecordSnapshot(
-			$through,
-			$through->getKey(50),
-			$through->getKey(50)->getHash(),
-			RecordLifecycle::DIRTY,
-			['id' => 50, 'user_id' => 9, 'tag_id' => 9, 'role' => 'old'],
-			['id' => 50, 'user_id' => 1, 'tag_id' => 2, 'role' => 'edited'],
-		);
-
-		$this->expectException(StateException::class);
-		$this->expectExceptionMessage('marked for deletion while another relation writes to it');
-
-		(new FlushCompiler())->compile(new ChangeSet(
-			[$pivot],
-			[new ToManyRelationChange($user, 'tags', [], [], [$tag], RelationLoadKnowledge::Unknown)],
-			[$user, $tag, $pivot],
-		));
-	}
-
-	public function testRejectsBlindPkOnlyEditWithUnloadedTupleWriteExceptUnresolvedNewInsert(): void
-	{
-		[$users, $tags, $through] = $this->m2mSurrogateRegistry();
-		$user = RecordSnapshot::clean($users->getKey(1), ['id' => 1]);
-		$tag = RecordSnapshot::clean($tags->getKey(2), ['id' => 2]);
-		$pkOnlyPivot = new RecordSnapshot(
-			$through,
-			$through->getKey(50),
-			$through->getKey(50)->getHash(),
-			RecordLifecycle::DIRTY,
-			['id' => 50, 'role' => 'old'],
-			['id' => 50, 'role' => 'new'],
-		);
-
-		try {
-			(new FlushCompiler())->compile(new ChangeSet(
-				[$pkOnlyPivot],
-				[new ToManyRelationChange($user, 'tags', [], [], [$tag], RelationLoadKnowledge::Unknown)],
-				[$user, $tag, $pkOnlyPivot],
-			));
-			self::fail('Expected ambiguous cross-address failure.');
-		} catch (StateException $exception) {
-			self::assertStringContainsString('Ambiguous cross-address write', $exception->getMessage());
-			self::assertStringContainsString('PK-only write', $exception->getMessage());
-			self::assertStringContainsString('user_id, tag_id', $exception->getMessage());
-		}
-
-		// Attaching a brand-new record with a DB-generated key is guaranteed disjoint from any existing PK-only pivot.
-		$newTag = RecordSnapshot::new($tags, ['label' => 'NewTag']);
-		$plan = (new FlushCompiler())->compile(new ChangeSet(
-			[$pkOnlyPivot, $newTag],
-			[new ToManyRelationChange($user, 'tags', [], [$newTag], [], RelationLoadKnowledge::Unknown)],
-			[$user, $newTag, $pkOnlyPivot],
-		));
-
-		self::assertCount(3, $plan->getWrites());
+		self::assertNull($write->record);
+		self::assertSame(['user_id' => 1, 'tag_id' => 2], $write->uniqueIdentity);
+		self::assertSame([], $write->conditions);
 	}
 
 	public function testCoalescesDuplicateSameFlushUniqueInsertsFromForwardAndInverseM2M(): void
@@ -692,21 +556,20 @@ final class FlushCompilerTest extends TestCase
 		self::assertSame([$c1, $c2], $plan->getWrites()[1]->conditions);
 	}
 
-	public function testCoalescesForwardAndInverseM2mAttachesSharingGeneratedJoinField(): void
+	public function testCoalescesForwardAndInverseM2mAttachesOnNewGeneratedRecords(): void
 	{
 		$registry = new Registry();
 		$tags = $registry->collection('tags')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
-			->field('tenant_id', 'int')->generator(DatabaseGenerator::class, null, When::INSERT)->end();
-		$through = $registry->collection('user_tag')
-			->field('tenant_id', 'int')->end()
+			->field('label', 'string')->end();
+		$registry->collection('user_tag')
 			->field('user_id', 'int')->end()
 			->field('tag_id', 'int')->end();
 		$users = $registry->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
-			->field('tenant_id', 'int')->generator(DatabaseGenerator::class, null, When::INSERT)->end();
+			->field('name', 'string')->end();
 		$users->relation('tags', M2MRelation::class)
 			->collection('tags')
 			->innerKey('id')
@@ -714,8 +577,7 @@ final class FlushCompilerTest extends TestCase
 			->through('user_tag')
 				->innerKey('user_id')
 				->outerKey('tag_id')
-				->end()
-			->persistencePlanner(RecordingRelationPersistencePlanner::class);
+				->end();
 		$tags->relation('users', M2MRelation::class)
 			->collection('users')
 			->innerKey('id')
@@ -723,34 +585,10 @@ final class FlushCompilerTest extends TestCase
 			->through('user_tag')
 				->innerKey('tag_id')
 				->outerKey('user_id')
-				->end()
-			->persistencePlanner(RecordingRelationPersistencePlanner::class);
+				->end();
 
-		$newUser = RecordSnapshot::new($users, []);
-		$newTag = RecordSnapshot::new($tags, []);
-
-		RecordingRelationPersistencePlanner::$effectsCallback = static function (mixed $rel, RelationChange $change) use ($through): iterable {
-			if (! $change instanceof ToManyRelationChange) {
-				return [];
-			}
-
-			$owner = $change->getOwner();
-			$effects = [];
-			foreach ($change->getAdded() as $target) {
-				$userRef = $rel->getName() === 'tags' ? $owner : $target;
-				$tagRef = $rel->getName() === 'tags' ? $target : $owner;
-				$values = [
-					'tenant_id' => $owner->getValueRef('tenant_id'),
-					'user_id' => $userRef->getValueRef('id'),
-					'tag_id' => $tagRef->getValueRef('id'),
-				];
-				$effects[] = RowEffect::insert(RowTarget::unique($through, $values), $values)
-					->after($owner, $target)
-					->requireSameValue('tenant_id', $target->getValueRef('tenant_id'));
-			}
-
-			return $effects;
-		};
+		$newUser = RecordSnapshot::new($users, ['name' => 'Ada']);
+		$newTag = RecordSnapshot::new($tags, ['label' => 'PHP']);
 
 		$plan = (new FlushCompiler())->compile(new ChangeSet(
 			[$newUser, $newTag],
@@ -761,49 +599,34 @@ final class FlushCompilerTest extends TestCase
 			[$newUser, $newTag],
 		));
 
-		// User insert + Tag insert + 1 coalesced user_tag insert = 3 writes (not 4).
 		self::assertCount(3, $plan->getWrites());
 		$throughWrite = $plan->getWrites()[2];
 		self::assertSame(RowEffectOperation::Insert, $throughWrite->operation);
 		self::assertSame('user_tag', $throughWrite->collection->getName());
-		self::assertCount(2, $throughWrite->deferredValueAgreements);
-
-		// Mixed concrete (clean tag tenant_id=10) + generated (new user) also coalesces to 1 through insert.
-		$cleanTag = RecordSnapshot::clean($tags->getKey(5), ['id' => 5, 'tenant_id' => 10]);
-		$mixedPlan = (new FlushCompiler())->compile(new ChangeSet(
-			[$newUser],
-			[
-				new ToManyRelationChange($newUser, 'tags', [], [$cleanTag], [], RelationLoadKnowledge::Unknown),
-				new ToManyRelationChange($cleanTag, 'users', [], [$newUser], [], RelationLoadKnowledge::Unknown),
-			],
-			[$newUser, $cleanTag],
-		));
-
-		self::assertCount(2, $mixedPlan->getWrites());
-		$mixedTenant = $mixedPlan->getWrites()[1]->values['tenant_id'];
-		self::assertSame(10, $mixedTenant instanceof ValueRef ? $mixedTenant->resolve() : $mixedTenant);
-		self::assertCount(1, $mixedPlan->getWrites()[1]->deferredValueAgreements);
-		self::assertSame('tenant_id', $mixedPlan->getWrites()[1]->deferredValueAgreements[0]['field']);
+		self::assertNull($throughWrite->record);
+		self::assertCount(2, $throughWrite->origins);
 	}
 
-	public function testRejectsMergingIndependentlyGuardedOptionalDeletesWhileAllowingIdenticalTupleGuards(): void
+	public function testRejectsMergingIndependentlyGuardedOptionalDeletesWhileAllowingIdenticalUniqueDeletes(): void
 	{
-		[$users, $tags, $through] = $this->m2mSurrogateRegistry();
+		[$users, $tags] = $this->m2mSurrogateRegistry();
 		$user = RecordSnapshot::clean($users->getKey(1), ['id' => 1]);
 		$tag = RecordSnapshot::clean($tags->getKey(2), ['id' => 2]);
-		$pivot = RecordSnapshot::clean($through->getKey(50), ['id' => 50, 'user_id' => 1, 'tag_id' => 2, 'role' => 'member']);
 
-		// Forward + inverse M2M detach of a tracked pivot produces identical tuple guards and coalesces cleanly.
+		// Forward + inverse M2M detach produces identical unbound unique deletes and coalesces cleanly.
 		$coalesced = (new FlushCompiler())->compile(new ChangeSet(
 			[],
 			[
 				new ToManyRelationChange($user, 'tags', [], [], [$tag], RelationLoadKnowledge::Unknown),
 				new ToManyRelationChange($tag, 'users', [], [], [$user], RelationLoadKnowledge::Unknown),
 			],
-			[$user, $tag, $pivot],
+			[$user, $tag],
 		));
 		self::assertCount(1, $coalesced->getWrites());
-		self::assertCount(2, $coalesced->getWrites()[0]->conditions);
+		$write = $coalesced->getWrites()[0];
+		self::assertNull($write->record);
+		self::assertSame(['user_id' => 1, 'tag_id' => 2], $write->uniqueIdentity);
+		self::assertSame([], $write->conditions);
 
 		// Two independently guarded zeroOrOne() deletes must NOT collapse into one AND-ed conditional delete.
 		$registry = new Registry();
