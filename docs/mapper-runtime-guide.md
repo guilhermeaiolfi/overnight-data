@@ -155,12 +155,16 @@ final class MoneyFieldType implements FieldTypeInterface, StorageTypeProviderInt
 }
 ```
 
-Resolve a field's canonical storage type and compile it for a SQL dialect:
+Schema builders should use an explicit `dataType()` declaration first. When the field has no explicit declaration, compile the registered handler's default:
 
 ```php
 $storageType = $gateway->resolveStorageType($field); // ?StorageType
 $sqlColumnType = $storageType !== null ? $dialect->compileStorageType($storageType) : null;
 ```
+
+For example, a `decimal` field with `dataType('TEXT')` still returns `StorageType::decimal()` from `resolveStorageType()`. The schema builder uses the explicit `TEXT` declaration. If a custom storage codec writes a value that needs a different column type, declare that type explicitly.
+
+SQLite compiles the default decimal type to `TEXT` to preserve the mapper's exact decimal strings. A `NUMERIC` column can convert a fractional string to a floating-point value before the mapper reads it. With `TEXT`, ordering and range comparisons use text order (for example, `'10'` sorts before `'2'`), and SQLite does not enforce decimal precision or scale.
 
 ## Custom codec example
 

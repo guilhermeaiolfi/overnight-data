@@ -64,6 +64,7 @@ final class ConversionGateway
 		$this->routes = [];
 	}
 
+	/** Returns the registered field handler's default column type, or null if it supplies none. */
 	public function resolveStorageType(FieldInterface $field): ?StorageType
 	{
 		return $this->mapperManager->resolveStorageType($field);

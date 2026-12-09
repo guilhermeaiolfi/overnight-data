@@ -8,6 +8,7 @@ use ON\Data\Database\ConnectionConfig;
 use ON\Data\Database\ConnectionInterface;
 use ON\Data\Database\DatabaseFamily;
 use ON\Data\Database\Pdo\PdoConnection;
+use ON\Data\Database\Sql\Dialect\SqliteDialect;
 use ON\Data\Database\SqlRuntimeFactory;
 use ON\Data\Definition\Field\Generator\DatabaseGenerator;
 use ON\Data\Definition\Registry;
@@ -20,6 +21,7 @@ use ON\Data\ORM\Persistence\CommandExecutor;
 use ON\Data\ORM\Persistence\InsertCommand;
 use PDO;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Tests\ON\Data\Fixture\CustomFieldType;
 
@@ -62,6 +64,24 @@ final class SqlRuntimeFactoryTest extends TestCase
 
 		self::assertSame(['name' => 'ada'], $connection->fetchOne('SELECT name FROM users'));
 		self::assertSame(['name' => 'ADA'], $query->where($query->name->eq('Ada'))->fetchOne());
+	}
+
+	#[TestWith(['1.25'])]
+	#[TestWith(['123456789012345.6789'])]
+	public function testCompiledSqliteDecimalColumnRoundTripsExactValues(string $amount): void
+	{
+		$pdo = new PDO('sqlite::memory:');
+		$runtime = (new SqlRuntimeFactory())->create($pdo);
+		$payments = (new Registry())->collection('payments');
+		$field = $payments->field('amount', 'decimal');
+		$type = $runtime->getGateway()->resolveStorageType($field);
+		self::assertNotNull($type);
+		$columnType = (new SqliteDialect())->compileStorageType($type);
+		$pdo->exec("CREATE TABLE payments (amount {$columnType})");
+
+		$runtime->getCommandExecutor()->execute(new InsertCommand($payments, ['amount' => $amount]));
+
+		self::assertSame(['amount' => $amount], $runtime->query($payments)->fetchOne());
 	}
 
 	public function testCustomConnectionCanDisableReturning(): void

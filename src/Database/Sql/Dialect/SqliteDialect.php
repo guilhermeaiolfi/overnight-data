@@ -58,7 +58,7 @@ final class SqliteDialect extends AbstractDialect
 			StorageTypeKind::BIGINT,
 			StorageTypeKind::BOOL => 'INTEGER',
 			StorageTypeKind::FLOAT => 'REAL',
-			StorageTypeKind::DECIMAL => 'NUMERIC',
+			StorageTypeKind::DECIMAL,
 			StorageTypeKind::STRING,
 			StorageTypeKind::TEXT,
 			StorageTypeKind::DATE,

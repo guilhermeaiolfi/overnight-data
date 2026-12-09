@@ -82,7 +82,7 @@ final class DialectStorageTypeTest extends TestCase
 		yield 'sqlite bigint' => [$sqlite, StorageType::bigint(), 'INTEGER'];
 		yield 'sqlite bool' => [$sqlite, StorageType::bool(), 'INTEGER'];
 		yield 'sqlite float' => [$sqlite, StorageType::float(), 'REAL'];
-		yield 'sqlite decimal' => [$sqlite, StorageType::decimal(12, 4), 'NUMERIC'];
+		yield 'sqlite decimal' => [$sqlite, StorageType::decimal(12, 4), 'TEXT'];
 		yield 'sqlite string' => [$sqlite, StorageType::string(64), 'TEXT'];
 		yield 'sqlite text' => [$sqlite, StorageType::text(), 'TEXT'];
 		yield 'sqlite binary' => [$sqlite, StorageType::binary(), 'BLOB'];

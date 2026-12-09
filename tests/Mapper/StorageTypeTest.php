@@ -154,6 +154,17 @@ final class StorageTypeTest extends TestCase
 		self::assertTrue($expected->equals($resolved));
 	}
 
+	public function testExplicitColumnDeclarationKeepsTheDecimalHandlerDefault(): void
+	{
+		$field = (new Registry())->collection('payments')->field('amount', 'decimal');
+		$field->dataType('TEXT');
+
+		$type = ConversionGateway::createDefault()->resolveStorageType($field);
+
+		self::assertEquals(StorageType::decimal(), $type);
+		self::assertSame('TEXT', $field->getDataType());
+	}
+
 	public function testConversionGatewayResolvesCustomAndUnannotatedFieldTypes(): void
 	{
 		$registry = new Registry();
