@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ON\Data\Mapper;
 
 use Closure;
+use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Mapper\Exception\DuplicateMapperComponentRegistrationException;
 use ON\Data\Mapper\Exception\FieldTypeNotFoundException;
 use ON\Data\Mapper\Exception\IncompatibleMapperException;
@@ -204,6 +205,16 @@ final class MapperManager
 	public function getRegisteredFieldTypeCodecs(): array
 	{
 		return $this->fieldTypes->getRegisteredFieldTypeCodecs();
+	}
+
+	public function resolveStorageType(FieldInterface $field): ?StorageType
+	{
+		$fieldType = $this->fieldTypes->resolveFieldType(LeafNodeResolution::fromField($field));
+		if ($fieldType === null || ! is_a($fieldType, StorageTypeProviderInterface::class, true)) {
+			return null;
+		}
+
+		return $fieldType::getStorageType($field);
 	}
 
 	/**

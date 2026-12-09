@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace ON\Data\Mapper;
 
+use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Mapper\Exception\ConversionException;
 use ON\Data\Mapper\Exception\FieldTypeNotFoundException;
 use ON\Data\Mapper\Exception\UnsupportedConversionException;
@@ -61,6 +62,11 @@ final class ConversionGateway
 	public function clearRoutes(): void
 	{
 		$this->routes = [];
+	}
+
+	public function resolveStorageType(FieldInterface $field): ?StorageType
+	{
+		return $this->mapperManager->resolveStorageType($field);
 	}
 
 	/**

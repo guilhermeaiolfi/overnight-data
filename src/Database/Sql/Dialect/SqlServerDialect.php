@@ -6,6 +6,8 @@ namespace ON\Data\Database\Sql\Dialect;
 
 use ON\Data\Database\DatabaseFamily;
 use ON\Data\Database\Sql\SqlFragment;
+use ON\Data\Mapper\StorageType;
+use ON\Data\Mapper\StorageTypeKind;
 use ON\Data\Query\QueryFunction\Standard\Temporal\DatePart;
 
 /** @internal */
@@ -81,5 +83,24 @@ final class SqlServerDialect extends AbstractDialect
 		return $part === DatePart::Hour
 			? "DATEPART(hour, {$argumentSql})"
 			: strtoupper($part->value) . "({$argumentSql})";
+	}
+
+	public function compileStorageType(StorageType $type): string
+	{
+		return match ($type->kind) {
+			StorageTypeKind::INT => 'INT',
+			StorageTypeKind::BIGINT => 'BIGINT',
+			StorageTypeKind::FLOAT => 'FLOAT',
+			StorageTypeKind::DECIMAL => $this->formatPrecisionScaleType('DECIMAL', $type, 'DECIMAL(18, 2)'),
+			StorageTypeKind::BOOL => 'BIT',
+			StorageTypeKind::STRING => $type->length !== null ? "NVARCHAR({$type->length})" : 'NVARCHAR(MAX)',
+			StorageTypeKind::TEXT,
+			StorageTypeKind::JSON => 'NVARCHAR(MAX)',
+			StorageTypeKind::BINARY => $type->length !== null ? "VARBINARY({$type->length})" : 'VARBINARY(MAX)',
+			StorageTypeKind::DATE => 'DATE',
+			StorageTypeKind::DATETIME => $type->precision !== null ? "DATETIME2({$type->precision})" : 'DATETIME2',
+			StorageTypeKind::TIME => $type->precision !== null ? "TIME({$type->precision})" : 'TIME',
+			StorageTypeKind::UUID => 'UNIQUEIDENTIFIER',
+		};
 	}
 }

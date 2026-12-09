@@ -7,6 +7,7 @@ namespace ON\Data\Database\Sql\Dialect;
 use ON\Data\Database\DatabaseFamily;
 use ON\Data\Database\Exception\UnsupportedQueryException;
 use ON\Data\Database\Sql\SqlFragment;
+use ON\Data\Mapper\StorageType;
 use ON\Data\Query\QueryFunction\Standard\Temporal\DatePart;
 
 /** SQL dialect contract for built-in and custom implementations used by the SQL executors. */
@@ -52,4 +53,6 @@ interface DialectInterface
 
 	/** Compiles extraction of a numeric date part or returns null if unsupported. */
 	public function compileExtract(DatePart $part, string $argumentSql): ?string;
+
+	public function compileStorageType(StorageType $type): string;
 }

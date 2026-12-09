@@ -6,6 +6,8 @@ namespace ON\Data\Database\Sql\Dialect;
 
 use ON\Data\Database\DatabaseFamily;
 use ON\Data\Database\Sql\SqlFragment;
+use ON\Data\Mapper\StorageType;
+use ON\Data\Mapper\StorageTypeKind;
 use ON\Data\Query\QueryFunction\Standard\Temporal\DatePart;
 
 /** @internal */
@@ -47,5 +49,24 @@ final class SqliteDialect extends AbstractDialect
 		};
 
 		return "CAST(strftime('{$format}', {$argumentSql}) AS INTEGER)";
+	}
+
+	public function compileStorageType(StorageType $type): string
+	{
+		return match ($type->kind) {
+			StorageTypeKind::INT,
+			StorageTypeKind::BIGINT,
+			StorageTypeKind::BOOL => 'INTEGER',
+			StorageTypeKind::FLOAT => 'REAL',
+			StorageTypeKind::DECIMAL => 'NUMERIC',
+			StorageTypeKind::STRING,
+			StorageTypeKind::TEXT,
+			StorageTypeKind::DATE,
+			StorageTypeKind::DATETIME,
+			StorageTypeKind::TIME,
+			StorageTypeKind::JSON,
+			StorageTypeKind::UUID => 'TEXT',
+			StorageTypeKind::BINARY => 'BLOB',
+		};
 	}
 }

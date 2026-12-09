@@ -15,9 +15,9 @@ Representations are class-based markers implementing `ON\Data\Mapper\Representat
 Field types own:
 
 - their registered names
-- their storage type hint
 - default conversion to canonical PHP
 - default conversion from canonical PHP
+- optional dialect-agnostic column storage hints via `StorageTypeProviderInterface`
 
 Codecs own one specific `FieldType + Representation` pair.
 
@@ -57,6 +57,8 @@ Built-in handlers:
 - `DateFieldType`
 - `BackedEnumFieldType`
 - `DateTimeFieldType`
+- `JsonFieldType`
+- `UrlFieldType`
 
 Default aliases:
 
@@ -78,6 +80,8 @@ double       -> FloatFieldType
 date         -> DateFieldType
 datetime     -> DateTimeFieldType
 timestamp    -> DateTimeFieldType
+json         -> JsonFieldType
+url          -> UrlFieldType
 backed-enum  -> BackedEnumFieldType
 ```
 
@@ -118,20 +122,25 @@ final class ApiRepresentation extends WireRepresentation
 
 ## Custom field type example
 
+Implement `StorageTypeProviderInterface` alongside `FieldTypeInterface` when schema builders or migration tools need a canonical `StorageType` for the field without setting `dataType()` on every definition:
+
 ```php
+use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Mapper\FieldTypeInterface;
 use ON\Data\Mapper\Resolution\LeafNodeResolutionInterface;
+use ON\Data\Mapper\StorageType;
+use ON\Data\Mapper\StorageTypeProviderInterface;
 
-final class MoneyFieldType implements FieldTypeInterface
+final class MoneyFieldType implements FieldTypeInterface, StorageTypeProviderInterface
 {
     public static function getNames(): array
     {
         return ['money'];
     }
 
-    public static function getStorageType(): string
+    public static function getStorageType(FieldInterface $field): StorageType
     {
-        return 'decimal';
+        return StorageType::decimal();
     }
 
     public static function toPhp(mixed $value, LeafNodeResolutionInterface $field): mixed
@@ -144,6 +153,13 @@ final class MoneyFieldType implements FieldTypeInterface
         return (string) $value;
     }
 }
+```
+
+Resolve a field's canonical storage type and compile it for a SQL dialect:
+
+```php
+$storageType = $gateway->resolveStorageType($field); // ?StorageType
+$sqlColumnType = $storageType !== null ? $dialect->compileStorageType($storageType) : null;
 ```
 
 ## Custom codec example
