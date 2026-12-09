@@ -77,6 +77,10 @@ interface FieldInterface
 
 	public function getNumericPrecision(): int;
 
+	public function maxLength(int $maxLength): self;
+
+	public function getMaxLength(): int;
+
 	public function filterable(bool $filterable = true): self;
 
 	public function isFilterable(): bool;

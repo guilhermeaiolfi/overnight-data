@@ -6,6 +6,8 @@ namespace ON\Data\Database\Sql\Dialect;
 
 use ON\Data\Database\Exception\UnsupportedQueryException;
 use ON\Data\Database\Sql\SqlFragment;
+use ON\Data\Mapper\StorageType;
+use ON\Data\Mapper\StorageTypeKind;
 use ON\Data\Query\QueryFunction\Standard\Temporal\DatePart;
 
 /** @internal */
@@ -106,6 +108,36 @@ abstract class AbstractDialect implements DialectInterface
 	public function compileExtract(DatePart $part, string $argumentSql): ?string
 	{
 		return null;
+	}
+
+	public function compileStorageType(StorageType $type): string
+	{
+		return match ($type->kind) {
+			StorageTypeKind::INT => 'INTEGER',
+			StorageTypeKind::BIGINT => 'BIGINT',
+			StorageTypeKind::FLOAT => 'DOUBLE PRECISION',
+			StorageTypeKind::DECIMAL => $this->formatPrecisionScaleType('DECIMAL', $type),
+			StorageTypeKind::BOOL => 'BOOLEAN',
+			StorageTypeKind::STRING => $type->length !== null ? "VARCHAR({$type->length})" : 'VARCHAR(255)',
+			StorageTypeKind::TEXT => 'TEXT',
+			StorageTypeKind::BINARY => $type->length !== null ? "VARBINARY({$type->length})" : 'BLOB',
+			StorageTypeKind::DATE => 'DATE',
+			StorageTypeKind::DATETIME => $type->precision !== null ? "TIMESTAMP({$type->precision})" : 'TIMESTAMP',
+			StorageTypeKind::TIME => $type->precision !== null ? "TIME({$type->precision})" : 'TIME',
+			StorageTypeKind::JSON => 'TEXT',
+			StorageTypeKind::UUID => 'CHAR(36)',
+		};
+	}
+
+	protected function formatPrecisionScaleType(string $keyword, StorageType $type, ?string $default = null): string
+	{
+		if ($type->precision === null) {
+			return $default ?? $keyword;
+		}
+
+		return $type->scale !== null
+			? sprintf('%s(%d, %d)', $keyword, $type->precision, $type->scale)
+			: sprintf('%s(%d)', $keyword, $type->precision);
 	}
 
 	final protected function assertSupportsInsertReturning(): void

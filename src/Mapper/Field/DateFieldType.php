@@ -7,16 +7,24 @@ namespace ON\Data\Mapper\Field;
 use DateTimeImmutable;
 use DateTimeInterface;
 use InvalidArgumentException;
+use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Mapper\FieldTypeInterface;
 use ON\Data\Mapper\Resolution\LeafNodeResolutionInterface;
+use ON\Data\Mapper\StorageType;
+use ON\Data\Mapper\StorageTypeProviderInterface;
 
-final class DateFieldType implements FieldTypeInterface
+final class DateFieldType implements FieldTypeInterface, StorageTypeProviderInterface
 {
 	private const STORAGE_FORMAT = 'Y-m-d';
 
 	public static function getNames(): array
 	{
 		return ['date'];
+	}
+
+	public static function getStorageType(FieldInterface $field): StorageType
+	{
+		return StorageType::date();
 	}
 
 	public static function toPhp(mixed $value, LeafNodeResolutionInterface $field): mixed

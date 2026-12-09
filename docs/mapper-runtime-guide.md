@@ -15,9 +15,9 @@ Representations are class-based markers implementing `ON\Data\Mapper\Representat
 Field types own:
 
 - their registered names
-- their storage type hint
 - default conversion to canonical PHP
 - default conversion from canonical PHP
+- optional dialect-agnostic column storage hints via `StorageTypeProviderInterface`
 
 Codecs own one specific `FieldType + Representation` pair.
 
@@ -57,6 +57,8 @@ Built-in handlers:
 - `DateFieldType`
 - `BackedEnumFieldType`
 - `DateTimeFieldType`
+- `JsonFieldType`
+- `UrlFieldType`
 
 Default aliases:
 
@@ -78,6 +80,8 @@ double       -> FloatFieldType
 date         -> DateFieldType
 datetime     -> DateTimeFieldType
 timestamp    -> DateTimeFieldType
+json         -> JsonFieldType
+url          -> UrlFieldType
 backed-enum  -> BackedEnumFieldType
 ```
 
@@ -118,20 +122,25 @@ final class ApiRepresentation extends WireRepresentation
 
 ## Custom field type example
 
+Implement `StorageTypeProviderInterface` alongside `FieldTypeInterface` when schema builders or migration tools need a canonical `StorageType` for the field without setting `dataType()` on every definition:
+
 ```php
+use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Mapper\FieldTypeInterface;
 use ON\Data\Mapper\Resolution\LeafNodeResolutionInterface;
+use ON\Data\Mapper\StorageType;
+use ON\Data\Mapper\StorageTypeProviderInterface;
 
-final class MoneyFieldType implements FieldTypeInterface
+final class MoneyFieldType implements FieldTypeInterface, StorageTypeProviderInterface
 {
     public static function getNames(): array
     {
         return ['money'];
     }
 
-    public static function getStorageType(): string
+    public static function getStorageType(FieldInterface $field): StorageType
     {
-        return 'decimal';
+        return StorageType::decimal();
     }
 
     public static function toPhp(mixed $value, LeafNodeResolutionInterface $field): mixed
@@ -145,6 +154,17 @@ final class MoneyFieldType implements FieldTypeInterface
     }
 }
 ```
+
+Schema builders should use an explicit `dataType()` declaration first. When the field has no explicit declaration, compile the registered handler's default:
+
+```php
+$storageType = $gateway->resolveStorageType($field); // ?StorageType
+$sqlColumnType = $storageType !== null ? $dialect->compileStorageType($storageType) : null;
+```
+
+For example, a `decimal` field with `dataType('TEXT')` still returns `StorageType::decimal()` from `resolveStorageType()`. The schema builder uses the explicit `TEXT` declaration. If a custom storage codec writes a value that needs a different column type, declare that type explicitly.
+
+SQLite compiles the default decimal type to `TEXT` to preserve the mapper's exact decimal strings. A `NUMERIC` column can convert a fractional string to a floating-point value before the mapper reads it. With `TEXT`, ordering and range comparisons use text order (for example, `'10'` sorts before `'2'`), and SQLite does not enforce decimal precision or scale.
 
 ## Custom codec example
 

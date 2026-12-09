@@ -6,14 +6,34 @@ namespace ON\Data\Mapper\Field;
 
 use BackedEnum;
 use InvalidArgumentException;
+use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Mapper\FieldTypeInterface;
 use ON\Data\Mapper\Resolution\LeafNodeResolutionInterface;
+use ON\Data\Mapper\StorageType;
+use ON\Data\Mapper\StorageTypeProviderInterface;
+use ReflectionEnum;
+use ReflectionNamedType;
 
-final class BackedEnumFieldType implements FieldTypeInterface
+final class BackedEnumFieldType implements FieldTypeInterface, StorageTypeProviderInterface
 {
 	public static function getNames(): array
 	{
 		return ['backed-enum'];
+	}
+
+	public static function getStorageType(FieldInterface $field): StorageType
+	{
+		$type = $field->getType();
+		if (enum_exists($type) && is_a($type, BackedEnum::class, true)) {
+			$backingType = (new ReflectionEnum($type))->getBackingType();
+			if ($backingType instanceof ReflectionNamedType && $backingType->getName() === 'int') {
+				return StorageType::int();
+			}
+		}
+
+		$length = $field->getMaxLength();
+
+		return StorageType::string($length > 0 ? $length : null);
 	}
 
 	public static function toPhp(mixed $value, LeafNodeResolutionInterface $field): mixed
