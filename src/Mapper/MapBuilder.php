@@ -92,9 +92,6 @@ final class MapBuilder
 		return $this->withOptions($this->options->withAddedResolverClass($resolver));
 	}
 
-	/**
-	 * @param list<mixed> $arguments
-	 */
 	public function args(mixed ...$arguments): self
 	{
 		return $this->withOptions($this->options->withArguments($arguments));

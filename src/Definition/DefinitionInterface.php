@@ -6,6 +6,7 @@ namespace ON\Data\Definition;
 
 use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Definition\Field\FieldMap;
+use ON\Data\Definition\Plugin\DefinitionPlugin;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Definition\Relation\RelationMap;
 
@@ -37,6 +38,15 @@ interface DefinitionInterface
 	public function getRelations(): RelationMap;
 
 	public function metadata(string $key, mixed $value = null): mixed;
+
+	public function hasPlugin(string $class): bool;
+
+	/**
+	 * @template T of DefinitionPlugin
+	 * @param class-string<T> $class
+	 * @return T|null
+	 */
+	public function getPlugin(string $class): ?DefinitionPlugin;
 
 	public function end(): Registry;
 }

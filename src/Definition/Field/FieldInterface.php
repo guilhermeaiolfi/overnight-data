@@ -124,6 +124,8 @@ interface FieldInterface
 
 	public function getDescription(): ?string;
 
+	public function metadata(string $key, mixed $value = null): mixed;
+
 	public function getParent(): DefinitionInterface;
 
 	public function end(): DefinitionInterface;

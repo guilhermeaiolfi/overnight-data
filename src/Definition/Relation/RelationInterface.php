@@ -92,5 +92,7 @@ interface RelationInterface
 	 */
 	public function isJunction(): bool;
 
+	public function metadata(string $key, mixed $value = null): mixed;
+
 	public function end(): DefinitionInterface;
 }
