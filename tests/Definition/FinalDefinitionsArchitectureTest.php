@@ -13,6 +13,7 @@ use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\Definition\Relation\M2MThrough;
 use PHPUnit\Framework\TestCase;
+use ReflectionProperty;
 use stdClass;
 use Tests\ON\Data\Fixture\CustomDisplay;
 use Tests\ON\Data\Fixture\CustomInterface;
@@ -23,12 +24,12 @@ final class FinalDefinitionsArchitectureTest extends TestCase
 {
 	public function testFieldMapRejectsNonArrayBackedImplementations(): void
 	{
-		self::assertFalse(method_exists((new Registry())->collection('posts')->fields, 'set'));
+		self::assertFalse(method_exists((new Registry())->collection('posts')->getFields(), 'set'));
 	}
 
 	public function testRelationMapRejectsNonArrayBackedImplementations(): void
 	{
-		self::assertFalse(method_exists((new Registry())->collection('posts')->relations, 'set'));
+		self::assertFalse(method_exists((new Registry())->collection('posts')->getRelations(), 'set'));
 	}
 
 	public function testDisplayAndInterfaceCreationStoreCompleteDefinitionsImmediately(): void
@@ -150,10 +151,12 @@ final class FinalDefinitionsArchitectureTest extends TestCase
 		$restoredRelation = $restored->getCollection('article')?->getRelation('tags');
 
 		self::assertInstanceOf(M2MRelation::class, $restoredRelation);
-		self::assertInstanceOf(M2MThrough::class, $restoredRelation->through);
-		self::assertSame('article_tag', $restoredRelation->through->getCollectionName());
-		self::assertSame(['article_id'], $restoredRelation->through->getInnerKeys());
-		self::assertSame(['tag_id'], $restoredRelation->through->getOuterKeys());
+		self::assertTrue($restoredRelation->hasThrough());
+		$through = $restoredRelation->getThrough();
+		self::assertInstanceOf(M2MThrough::class, $through);
+		self::assertSame('article_tag', $through->getCollectionName());
+		self::assertSame(['article_id'], $through->getInnerKeys());
+		self::assertSame(['tag_id'], $through->getOuterKeys());
 		self::assertSame($before, $restored->all());
 	}
 
@@ -192,5 +195,41 @@ final class FinalDefinitionsArchitectureTest extends TestCase
 		self::assertSame('prefetch', $restoredRelation->options()->getStrategy());
 		self::assertSame(['visible' => true], $restoredRelation->options()->getFlags());
 		self::assertSame($before, $restored->all());
+	}
+
+	public function testCollectionMapsAndManyToManyThroughAreEncapsulatedBehindGetters(): void
+	{
+		foreach ([
+			[Collection::class, 'fields'],
+			[Collection::class, 'relations'],
+			[M2MRelation::class, 'through'],
+		] as [$class, $property]) {
+			$reflection = new ReflectionProperty($class, $property);
+			self::assertTrue($reflection->isProtected());
+			self::assertFalse($reflection->isPublic());
+		}
+
+		$registry = new Registry();
+		$registry->collection('article')->primaryKey('id')->field('id', 'int')->end()->end();
+		$registry->collection('tag')->primaryKey('id')->field('id', 'int')->end()->end();
+		$registry->collection('article_tag')
+			->field('article_id', 'int')->end()
+			->field('tag_id', 'int')->end()
+			->end();
+
+		$relation = $registry->getCollection('article')
+			?->relation('tags', M2MRelation::class)
+			->collection('tag');
+
+		self::assertInstanceOf(M2MRelation::class, $relation);
+		self::assertFalse($relation->hasThrough());
+
+		$relation->through('article_tag')
+			->innerKey('article_id')
+			->outerKey('tag_id')
+			->end();
+
+		self::assertTrue($relation->hasThrough());
+		self::assertSame('article_tag', $relation->getThrough()->getCollectionName());
 	}
 }

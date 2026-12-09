@@ -24,9 +24,9 @@ class Collection extends DefinitionNode implements CollectionInterface
 {
 	use MetadataTrait;
 
-	public FieldMap $fields;
+	protected FieldMap $fields;
 
-	public RelationMap $relations;
+	protected RelationMap $relations;
 
 	public function field(string $name, ?string $type = null, ?string $class = null): FieldInterface
 	{

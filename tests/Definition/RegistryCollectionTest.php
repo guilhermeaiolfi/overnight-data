@@ -89,7 +89,7 @@ final class RegistryCollectionTest extends TestCase
 		$collection->field('title', 'string')->column('post_title')->end();
 		$collection->field('secret', 'string')->column('secret_value')->hidden(true)->end();
 
-		self::assertSame($collection->fields->get('id'), $collection->field('id'));
+		self::assertSame($collection->getFields()->get('id'), $collection->field('id'));
 		self::assertTrue($collection->hasPrimaryKey());
 		self::assertSame(['id'], $collection->getPrimaryKey());
 		self::assertSame(['post_id'], $collection->getPrimaryKeyColumns());

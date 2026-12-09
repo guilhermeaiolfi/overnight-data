@@ -9,6 +9,7 @@
 - Child nodes such as fields, relations, and nested definition objects own their own defaults and nested arrays.
 - Plugins attach extra typed data through `extend()` / `getPlugin()` (UI widgets, Cycle collection bridges, and custom plugin classes).
 - Definitions are created through owner APIs such as `Registry::collection()`, `DefinitionInterface::field()`, and `DefinitionInterface::relation()`.
+- Fields, relations, and many-to-many junction metadata are accessed via getters: `getFields()` / `getField()` / `hasField()`, `getRelations()` / `getRelation()` / `hasRelation()`, and `M2MRelation::getThrough()` / `hasThrough()`.
 - `Key` represents simple and composite collection identities.
 
 ## Naming model

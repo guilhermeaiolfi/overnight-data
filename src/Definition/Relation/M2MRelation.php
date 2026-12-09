@@ -11,7 +11,7 @@ use ON\Data\Query\Relation\Loader\M2MLoader;
 
 class M2MRelation extends AbstractRelation
 {
-	public ?M2MThrough $through = null;
+	protected ?M2MThrough $through = null;
 
 	protected static function definitionDefaults(): array
 	{
@@ -21,6 +21,11 @@ class M2MRelation extends AbstractRelation
 			'loader' => M2MLoader::class,
 			'persistencePlanner' => ManyToManyPersistencePlanner::class,
 		]);
+	}
+
+	public function hasThrough(): bool
+	{
+		return isset($this->items['through']) && is_array($this->items['through']);
 	}
 
 	public function getThrough(): M2MThrough

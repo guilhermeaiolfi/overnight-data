@@ -40,14 +40,14 @@ final class PrimaryKeyAndKeyTest extends TestCase
 			->field('id', 'int')->end()
 			->field('uuid', 'string')->end();
 
-		self::assertTrue($collection->fields->get('id')->isPrimaryKey());
-		self::assertFalse($collection->fields->get('uuid')->isPrimaryKey());
+		self::assertTrue($collection->getFields()->get('id')->isPrimaryKey());
+		self::assertFalse($collection->getFields()->get('uuid')->isPrimaryKey());
 
 		$collection->primaryKey('uuid');
 
 		self::assertSame(['uuid'], $collection->getPrimaryKey());
-		self::assertFalse($collection->fields->get('id')->isPrimaryKey());
-		self::assertTrue($collection->fields->get('uuid')->isPrimaryKey());
+		self::assertFalse($collection->getFields()->get('id')->isPrimaryKey());
+		self::assertTrue($collection->getFields()->get('uuid')->isPrimaryKey());
 	}
 
 	public function testPrimaryKeyValidationRejectsInvalidDefinitionsAndMissingKeys(): void
