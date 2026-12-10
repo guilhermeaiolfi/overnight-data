@@ -21,9 +21,29 @@ final class TypeNormalizer
 		return self::normalizeTypeString($dialect->family(), $sqlType);
 	}
 
-	public static function areTypesEquivalent(ColumnSchema $left, ColumnSchema $right, DialectInterface $dialect): bool
+	public static function areTypesEquivalent(ColumnSchema $left, ColumnSchema $right, ?DialectInterface $dialect = null): bool
 	{
+		if ($dialect === null) {
+			return self::areCanonicalTypesEquivalent($left, $right);
+		}
+
 		return self::compileNormalizedType($left, $dialect) === self::compileNormalizedType($right, $dialect);
+	}
+
+	public static function areCanonicalTypesEquivalent(ColumnSchema $left, ColumnSchema $right): bool
+	{
+		if ($left->storageType !== null && $right->storageType !== null) {
+			return $left->storageType->equals($right->storageType);
+		}
+
+		if ($left->storageType === null && $right->storageType === null) {
+			$leftRaw = strtoupper(preg_replace('/\s+/', ' ', trim((string) $left->rawType)) ?? '');
+			$rightRaw = strtoupper(preg_replace('/\s+/', ' ', trim((string) $right->rawType)) ?? '');
+
+			return $leftRaw === $rightRaw;
+		}
+
+		return false;
 	}
 
 	public static function normalizeTypeString(DatabaseFamily $family, string $sqlType): string
@@ -58,27 +78,40 @@ final class TypeNormalizer
 	public static function areDefaultsEquivalent(
 		ColumnSchema $actual,
 		ColumnSchema $desired,
-		DialectInterface $dialect,
+		?DialectInterface $dialect = null,
 	): bool {
 		if (! $actual->hasDefault && ! $desired->hasDefault) {
 			return true;
 		}
 
 		if ($actual->hasDefault !== $desired->hasDefault) {
+			if ($dialect !== null && $actual->nullable && $desired->nullable) {
+				$onlyNullDefault = ($actual->hasDefault && $actual->default === null)
+					|| ($desired->hasDefault && $desired->default === null);
+				if ($onlyNullDefault) {
+					return true;
+				}
+			}
+
 			return false;
 		}
 
 		$storageType = $desired->storageType ?? $actual->storageType;
-		$left = self::normalizeDefaultValue($actual->default, $storageType, $dialect->family());
-		$right = self::normalizeDefaultValue($desired->default, $storageType, $dialect->family());
+		$left = self::normalizeDefaultValue($actual->default, $storageType);
+		$right = self::normalizeDefaultValue($desired->default, $storageType);
 
 		return $left === $right;
+	}
+
+	public static function areCanonicalDefaultsEquivalent(ColumnSchema $left, ColumnSchema $right): bool
+	{
+		return self::areDefaultsEquivalent($left, $right, null);
 	}
 
 	public static function isDestructiveChange(
 		ColumnSchema $from,
 		ColumnSchema $to,
-		DialectInterface $dialect,
+		?DialectInterface $dialect = null,
 	): bool {
 		if ($from->nullable && ! $to->nullable) {
 			return true;
@@ -88,8 +121,10 @@ final class TypeNormalizer
 			return false;
 		}
 
-		$fromType = $from->storageType ?? self::parseStorageType($dialect->family(), $from->rawType ?? '');
-		$toType = $to->storageType ?? self::parseStorageType($dialect->family(), $to->rawType ?? '');
+		$fromType = $from->storageType
+			?? ($dialect !== null ? self::parseStorageType($dialect->family(), $from->rawType ?? '') : null);
+		$toType = $to->storageType
+			?? ($dialect !== null ? self::parseStorageType($dialect->family(), $to->rawType ?? '') : null);
 		if ($fromType === null || $toType === null) {
 			return true;
 		}
@@ -375,7 +410,6 @@ final class TypeNormalizer
 	private static function normalizeDefaultValue(
 		mixed $value,
 		?StorageType $storageType,
-		DatabaseFamily $family,
 	): string {
 		if ($value === null) {
 			return 'NULL';

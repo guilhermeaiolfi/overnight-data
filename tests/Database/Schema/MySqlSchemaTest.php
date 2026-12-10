@@ -6,10 +6,17 @@ namespace Tests\ON\Data\Database\Schema;
 
 use ON\Data\Database\ConnectionInterface;
 use ON\Data\Database\DatabaseFamily;
+use ON\Data\Database\Schema\ColumnSchema;
+use ON\Data\Database\Schema\DatabaseSchema;
+use ON\Data\Database\Schema\Ddl\DdlCompilerFactory;
+use ON\Data\Database\Schema\Diff\SchemaComparator;
 use ON\Data\Database\Schema\SchemaSynchronizer;
+use ON\Data\Database\Schema\TableSchema;
+use ON\Data\Database\Sql\Dialect\MySqlDialect;
 use ON\Data\Definition\Field\SqlDefault;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\ForeignKeyAction;
+use ON\Data\Mapper\StorageType;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 
@@ -217,6 +224,46 @@ final class MySqlSchemaTest extends TestCase
 		self::assertStringContainsString('CREATE TABLE `member`', $executedSql[1]);
 		self::assertStringContainsString('CONSTRAINT `fk_member_team_id` FOREIGN KEY', $executedSql[1]);
 		self::assertStringContainsString('ALTER TABLE `team` ADD CONSTRAINT `fk_team_lead_member_id` FOREIGN KEY', $executedSql[2]);
+	}
+
+	public function testStripsAutoIncrementBeforeDroppingPrimaryKeyOnMySql(): void
+	{
+		$dialect = new MySqlDialect();
+		$compiler = DdlCompilerFactory::forDialect($dialect);
+
+		$from = new DatabaseSchema([
+			'items' => new TableSchema(
+				name: 'items',
+				columns: [
+					'id' => new ColumnSchema('id', StorageType::int(), autoIncrement: true),
+					'slug' => new ColumnSchema('slug', StorageType::string(64)),
+				],
+				primaryKey: ['id'],
+			),
+		]);
+		$to = new DatabaseSchema([
+			'items' => new TableSchema(
+				name: 'items',
+				columns: [
+					'id' => new ColumnSchema('id', StorageType::int(), autoIncrement: false),
+					'slug' => new ColumnSchema('slug', StorageType::string(64)),
+				],
+				primaryKey: ['id', 'slug'],
+			),
+		]);
+
+		$diff = (new SchemaComparator())->compare($from, $to, $dialect);
+		$sql = $compiler->compile($diff)->sqlStatements();
+
+		$modifyPos = array_search('ALTER TABLE `items` MODIFY COLUMN `id` INT NOT NULL', $sql, true);
+		$dropPkPos = array_search('ALTER TABLE `items` DROP PRIMARY KEY', $sql, true);
+		$addPkPos = array_search('ALTER TABLE `items` ADD PRIMARY KEY (`id`, `slug`)', $sql, true);
+
+		self::assertNotFalse($modifyPos);
+		self::assertNotFalse($dropPkPos);
+		self::assertNotFalse($addPkPos);
+		self::assertLessThan($dropPkPos, $modifyPos);
+		self::assertLessThan($addPkPos, $dropPkPos);
 	}
 
 	/**

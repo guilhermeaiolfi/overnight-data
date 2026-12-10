@@ -130,6 +130,31 @@ final class MySqlDdlCompiler extends AbstractDdlCompiler
 		}
 
 		foreach ($dropPks as $op) {
+			$fromTable = $diff->fromSchema->getTable($op->table);
+			if ($fromTable !== null) {
+				foreach ($op->from as $pkColumnName) {
+					$oldCol = $fromTable->getColumn($pkColumnName);
+					if ($oldCol !== null && $oldCol->autoIncrement) {
+						$withoutAutoIncrement = new ColumnSchema(
+							name: $oldCol->name,
+							storageType: $oldCol->storageType,
+							rawType: $oldCol->rawType,
+							nullable: $oldCol->nullable,
+							hasDefault: $oldCol->hasDefault,
+							default: $oldCol->default,
+							autoIncrement: false,
+						);
+						$statements[] = new DdlStatement(
+							sql: sprintf(
+								'ALTER TABLE %s MODIFY COLUMN %s',
+								$this->quoteTable($op->table),
+								$this->compileColumnDefinition($withoutAutoIncrement),
+							),
+						);
+					}
+				}
+			}
+
 			$statements[] = new DdlStatement(
 				sql: sprintf('ALTER TABLE %s DROP PRIMARY KEY', $this->quoteTable($op->table)),
 				destructive: true,
@@ -147,7 +172,19 @@ final class MySqlDdlCompiler extends AbstractDdlCompiler
 			);
 		}
 
+		$deferredAutoIncrementAlters = [];
+		$tablesAddingPk = [];
+		foreach ($addPks as $pkOp) {
+			$tablesAddingPk[$pkOp->table] = true;
+		}
+
 		foreach ($alterCols as $op) {
+			if ($op->to->autoIncrement && isset($tablesAddingPk[$op->table])) {
+				$deferredAutoIncrementAlters[] = $op;
+
+				continue;
+			}
+
 			$statements[] = new DdlStatement(
 				sql: sprintf(
 					'ALTER TABLE %s MODIFY COLUMN %s',
@@ -159,6 +196,28 @@ final class MySqlDdlCompiler extends AbstractDdlCompiler
 		}
 
 		foreach ($addCols as $op) {
+			if ($op->column->autoIncrement && isset($tablesAddingPk[$op->table])) {
+				$withoutAutoIncrement = new ColumnSchema(
+					name: $op->column->name,
+					storageType: $op->column->storageType,
+					rawType: $op->column->rawType,
+					nullable: $op->column->nullable,
+					hasDefault: $op->column->hasDefault,
+					default: $op->column->default,
+					autoIncrement: false,
+				);
+				$statements[] = new DdlStatement(
+					sql: sprintf(
+						'ALTER TABLE %s ADD COLUMN %s',
+						$this->quoteTable($op->table),
+						$this->compileColumnDefinition($withoutAutoIncrement),
+					),
+				);
+				$deferredAutoIncrementAlters[] = new AlterColumn($op->table, $withoutAutoIncrement, $op->column, false);
+
+				continue;
+			}
+
 			$statements[] = new DdlStatement(
 				sql: sprintf(
 					'ALTER TABLE %s ADD COLUMN %s',
@@ -175,6 +234,17 @@ final class MySqlDdlCompiler extends AbstractDdlCompiler
 					$this->quoteTable($op->table),
 					$this->quoteIdentifierList($op->to),
 				),
+			);
+		}
+
+		foreach ($deferredAutoIncrementAlters as $op) {
+			$statements[] = new DdlStatement(
+				sql: sprintf(
+					'ALTER TABLE %s MODIFY COLUMN %s',
+					$this->quoteTable($op->table),
+					$this->compileColumnDefinition($op->to),
+				),
+				destructive: $op->destructive,
 			);
 		}
 

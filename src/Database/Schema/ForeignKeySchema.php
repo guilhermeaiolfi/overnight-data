@@ -50,4 +50,47 @@ final readonly class ForeignKeySchema
 			$this->onUpdate->value,
 		);
 	}
+
+	/**
+	 * @return array{
+	 *     name: string,
+	 *     columns: non-empty-list<string>,
+	 *     referencedTable: string,
+	 *     referencedColumns: non-empty-list<string>,
+	 *     onDelete: string,
+	 *     onUpdate: string
+	 * }
+	 */
+	public function toArray(): array
+	{
+		return [
+			'name' => $this->name,
+			'columns' => $this->columns,
+			'referencedTable' => $this->referencedTable,
+			'referencedColumns' => $this->referencedColumns,
+			'onDelete' => $this->onDelete->value,
+			'onUpdate' => $this->onUpdate->value,
+		];
+	}
+
+	/**
+	 * @param array<string, mixed> $data
+	 */
+	public static function fromArray(array $data): self
+	{
+		$columns = array_values(array_map(static fn (mixed $col): string => (string) $col, (array) ($data['columns'] ?? [])));
+		$referencedColumns = array_values(array_map(static fn (mixed $col): string => (string) $col, (array) ($data['referencedColumns'] ?? [])));
+		if ($columns === [] || $referencedColumns === []) {
+			throw new InvalidArgumentException(sprintf('Foreign key "%s" requires non-empty columns and referencedColumns.', (string) ($data['name'] ?? '')));
+		}
+
+		return new self(
+			name: (string) ($data['name'] ?? ''),
+			columns: $columns,
+			referencedTable: (string) ($data['referencedTable'] ?? ''),
+			referencedColumns: $referencedColumns,
+			onDelete: ForeignKeyAction::fromString((string) ($data['onDelete'] ?? 'NO ACTION')),
+			onUpdate: ForeignKeyAction::fromString((string) ($data['onUpdate'] ?? 'NO ACTION')),
+		);
+	}
 }

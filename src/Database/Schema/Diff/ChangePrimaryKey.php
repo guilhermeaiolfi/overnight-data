@@ -14,6 +14,7 @@ final readonly class ChangePrimaryKey implements SchemaOperationInterface
 		public string $table,
 		public array $from,
 		public array $to,
+		public ?string $constraintName = null,
 	) {
 	}
 

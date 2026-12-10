@@ -6,6 +6,7 @@ namespace Tests\ON\Data\Database\Schema;
 
 use ON\Data\Database\ConnectionInterface;
 use ON\Data\Database\DatabaseFamily;
+use ON\Data\Database\Schema\ColumnSchema;
 use ON\Data\Database\Schema\DatabaseSchema;
 use ON\Data\Database\Schema\Ddl\DdlCompilerFactory;
 use ON\Data\Database\Schema\Diff\AddColumn;
@@ -17,6 +18,7 @@ use ON\Data\Database\Schema\Diff\SchemaDiff;
 use ON\Data\Database\Schema\IndexSchema;
 use ON\Data\Database\Schema\RegistrySchemaBuilder;
 use ON\Data\Database\Schema\SchemaSynchronizer;
+use ON\Data\Database\Schema\TableSchema;
 use ON\Data\Database\Sql\Dialect\PostgresDialect;
 use ON\Data\Definition\Field\SqlDefault;
 use ON\Data\Definition\Registry;
@@ -125,6 +127,13 @@ final class PostgresSchemaTest extends TestCase
 						['table_oid' => 101, 'index_name' => 'users_pkey', 'is_primary' => true, 'is_unique' => true, 'column_name' => 'id', 'seq' => 1],
 						['table_oid' => 101, 'index_name' => 'users_email_key', 'is_primary' => false, 'is_unique' => true, 'column_name' => 'email', 'seq' => 1],
 						['table_oid' => 102, 'index_name' => 'events_pkey', 'is_primary' => true, 'is_unique' => true, 'column_name' => 'id', 'seq' => 1],
+					];
+				}
+
+				if (str_contains($sql, 'FROM pg_catalog.pg_constraint pk')) {
+					return [
+						['table_oid' => 101, 'constraint_name' => 'pk_users_custom'],
+						['table_oid' => 102, 'constraint_name' => 'events_pkey'],
 					];
 				}
 
@@ -259,5 +268,43 @@ final class PostgresSchemaTest extends TestCase
 		self::assertInstanceOf(AddIndex::class, $ops[2]);
 		self::assertInstanceOf(IndexSchema::class, $ops[2]->index);
 		self::assertInstanceOf(CreateTable::class, $ops[3]);
+	}
+
+	public function testCompilesCustomPrimaryKeyDropConstraintAndExplicitUsingCasts(): void
+	{
+		$dialect = new PostgresDialect();
+		$compiler = DdlCompilerFactory::forDialect($dialect);
+
+		$from = new DatabaseSchema([
+			'users' => new TableSchema(
+				name: 'users',
+				columns: [
+					'id' => new ColumnSchema('id', StorageType::int()),
+					'code' => new ColumnSchema('code', StorageType::string(20)),
+					'flag' => new ColumnSchema('flag', StorageType::bool()),
+				],
+				primaryKey: ['id'],
+				primaryKeyConstraintName: 'custom_users_pk',
+			),
+		]);
+		$to = new DatabaseSchema([
+			'users' => new TableSchema(
+				name: 'users',
+				columns: [
+					'id' => new ColumnSchema('id', StorageType::int()),
+					'code' => new ColumnSchema('code', StorageType::int()),
+					'flag' => new ColumnSchema('flag', StorageType::int()),
+				],
+				primaryKey: ['id', 'code'],
+			),
+		]);
+
+		$diff = (new SchemaComparator())->compare($from, $to, $dialect);
+		$sql = $compiler->compile($diff)->sqlStatements();
+
+		self::assertContains('ALTER TABLE "users" DROP CONSTRAINT "custom_users_pk"', $sql);
+		self::assertContains('ALTER TABLE "users" ALTER COLUMN "code" TYPE INTEGER USING "code"::INTEGER', $sql);
+		self::assertContains('ALTER TABLE "users" ALTER COLUMN "flag" TYPE INTEGER USING "flag"::INTEGER', $sql);
+		self::assertContains('ALTER TABLE "users" ADD PRIMARY KEY ("id", "code")', $sql);
 	}
 }

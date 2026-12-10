@@ -15,6 +15,7 @@ use ON\Data\Database\Schema\Diff\DropTable;
 use ON\Data\Database\Schema\Diff\SchemaOperationInterface;
 use ON\Data\Database\Schema\Exception\DestructiveSchemaChangeException;
 use ON\Data\Database\Schema\Exception\SchemaException;
+use ON\Data\Database\Schema\Introspector\SchemaIntrospectorFactory;
 use ON\Data\Database\Schema\SchemaSynchronizer;
 use ON\Data\Database\SqlRuntimeFactory;
 use ON\Data\Definition\Field\SqlDefault;
@@ -320,6 +321,21 @@ final class SqliteSchemaEndToEndTest extends TestCase
 		self::assertCount(1, $diff->operations);
 		self::assertInstanceOf(AlterColumn::class, $diff->operations[0]);
 		self::assertTrue($diff->operations[0]->isDestructive());
+	}
+
+	public function testDoesNotFalsePositiveAutoIncrementFromColumnNameOrDefaultLiteral(): void
+	{
+		$connection = PdoConnection::connect(new ConnectionConfig('sqlite::memory:'));
+		$connection->execute(
+			"CREATE TABLE notes (id INTEGER PRIMARY KEY NOT NULL, \"autoincrement\" TEXT NOT NULL DEFAULT 'autoincrement')",
+		);
+
+		$schema = SchemaIntrospectorFactory::forConnection($connection)
+			->introspect($connection, ['notes']);
+		$table = $schema->getTable('notes');
+
+		self::assertNotNull($table);
+		self::assertFalse($table->getColumn('id')?->autoIncrement);
 	}
 
 	private function baseRegistry(): Registry

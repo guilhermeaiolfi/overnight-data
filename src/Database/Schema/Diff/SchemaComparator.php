@@ -17,7 +17,7 @@ final class SchemaComparator
 	public function compare(
 		DatabaseSchema $actual,
 		DatabaseSchema $desired,
-		DialectInterface $dialect,
+		?DialectInterface $dialect = null,
 		bool $dropUnmanagedTables = false,
 	): SchemaDiff {
 		$operations = [];
@@ -57,7 +57,7 @@ final class SchemaComparator
 	private function diffTable(
 		TableSchema $actual,
 		TableSchema $desired,
-		DialectInterface $dialect,
+		?DialectInterface $dialect,
 		array &$operations,
 		array &$warnings,
 	): void {
@@ -101,17 +101,22 @@ final class SchemaComparator
 		}
 
 		if ($actual->primaryKey !== $desired->primaryKey) {
-			$operations[] = new ChangePrimaryKey($tableName, $actual->primaryKey, $desired->primaryKey);
+			$operations[] = new ChangePrimaryKey(
+				$tableName,
+				$actual->primaryKey,
+				$desired->primaryKey,
+				$actual->primaryKeyConstraintName,
+			);
 		}
 
 		$this->diffForeignKeys($actual, $desired, $operations);
-		$this->diffIndexes($actual, $desired, $dialect->family(), $operations);
+		$this->diffIndexes($actual, $desired, $dialect?->family(), $operations);
 	}
 
 	private function columnsDiffer(
 		ColumnSchema $actual,
 		ColumnSchema $desired,
-		DialectInterface $dialect,
+		?DialectInterface $dialect,
 	): bool {
 		if (! TypeNormalizer::areTypesEquivalent($actual, $desired, $dialect)) {
 			return true;
@@ -170,7 +175,7 @@ final class SchemaComparator
 	private function diffIndexes(
 		TableSchema $actual,
 		TableSchema $desired,
-		DatabaseFamily $family,
+		?DatabaseFamily $family,
 		array &$operations,
 	): void {
 		$matchedActual = [];
@@ -245,7 +250,7 @@ final class SchemaComparator
 	private function isMySqlForeignKeyBackingIndex(
 		IndexSchema $actualIdx,
 		TableSchema $desired,
-		DatabaseFamily $family,
+		?DatabaseFamily $family,
 	): bool {
 		if ($family !== DatabaseFamily::MySQL && $family !== DatabaseFamily::MariaDB) {
 			return false;

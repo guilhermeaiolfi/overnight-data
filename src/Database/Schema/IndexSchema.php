@@ -25,4 +25,35 @@ final readonly class IndexSchema
 			throw new InvalidArgumentException(sprintf('Index "%s" requires at least one column.', $name));
 		}
 	}
+
+	/**
+	 * @return array{name: string, columns: non-empty-list<string>, unique: bool, autoNamed: bool}
+	 */
+	public function toArray(): array
+	{
+		return [
+			'name' => $this->name,
+			'columns' => $this->columns,
+			'unique' => $this->unique,
+			'autoNamed' => $this->autoNamed,
+		];
+	}
+
+	/**
+	 * @param array<string, mixed> $data
+	 */
+	public static function fromArray(array $data): self
+	{
+		$columns = array_values(array_map(static fn (mixed $col): string => (string) $col, (array) ($data['columns'] ?? [])));
+		if ($columns === []) {
+			throw new InvalidArgumentException(sprintf('Index "%s" requires at least one column.', (string) ($data['name'] ?? '')));
+		}
+
+		return new self(
+			name: (string) ($data['name'] ?? ''),
+			columns: $columns,
+			unique: (bool) ($data['unique'] ?? false),
+			autoNamed: (bool) ($data['autoNamed'] ?? false),
+		);
+	}
 }

@@ -141,6 +141,18 @@ final class PostgresSchemaIntrospector implements SchemaIntrospectorInterface
 			$oidList,
 		);
 
+		$pkConstraintRows = $connection->fetchAll(
+			"SELECT pk.conrelid AS table_oid, pk.conname AS constraint_name
+			 FROM pg_catalog.pg_constraint pk
+			 WHERE pk.contype = 'p'
+			   AND pk.conrelid IN ({$oidPlaceholders})",
+			$oidList,
+		);
+		$pkConstraintNames = [];
+		foreach ($pkConstraintRows as $pkRow) {
+			$pkConstraintNames[(int) $pkRow['table_oid']] = (string) $pkRow['constraint_name'];
+		}
+
 		$columnsByOid = [];
 		foreach ($columnRows as $row) {
 			$oid = (int) $row['table_oid'];
@@ -277,6 +289,7 @@ final class PostgresSchemaIntrospector implements SchemaIntrospectorInterface
 				primaryKey: $primaryKey,
 				indexes: $indexes,
 				foreignKeys: $foreignKeys,
+				primaryKeyConstraintName: $pkConstraintNames[$oid] ?? null,
 			);
 		}
 

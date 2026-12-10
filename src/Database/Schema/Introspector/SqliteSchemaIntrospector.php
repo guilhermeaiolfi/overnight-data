@@ -61,7 +61,11 @@ final class SqliteSchemaIntrospector implements SchemaIntrospectorInterface
 		ksort($pkByOrder);
 		$primaryKey = array_values($pkByOrder);
 		$singlePk = count($primaryKey) === 1;
-		$hasAutoincrementKeyword = preg_match('/\bAUTOINCREMENT\b/i', $createSql) === 1;
+		$sanitizedSql = preg_replace(["/'(?:''|[^'])*'/", '/"(?:""|[^"])*"/'], '', $createSql) ?? $createSql;
+		$hasAutoincrementKeyword = preg_match(
+			'/\bPRIMARY\s+KEY(?:\s+(?:ASC|DESC))?(?:\s+ON\s+CONFLICT\s+\w+)?\s+AUTOINCREMENT\b/i',
+			$sanitizedSql,
+		) === 1;
 
 		$columns = [];
 		foreach ($columnRows as $row) {

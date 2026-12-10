@@ -35,6 +35,17 @@ final class SchemaSynchronizer
 	/**
 	 * @param string|list<string>|null $databases
 	 */
+	public function buildSchema(
+		Registry $registry,
+		string|array|null $databases = null,
+		string $tablePrefix = '',
+	): DatabaseSchema {
+		return $this->schemaBuilder->build($registry, $databases, $tablePrefix);
+	}
+
+	/**
+	 * @param string|list<string>|null $databases
+	 */
 	public function diff(
 		Registry $registry,
 		ConnectionInterface $connection,
@@ -93,9 +104,18 @@ final class SchemaSynchronizer
 
 		if ($family === DatabaseFamily::Sqlite && $plan->requiresForeignKeysDisabled) {
 			if ($connection->isInTransaction() === true) {
-				throw new SchemaException(
-					'SQLite schema rebuilds require an idle connection outside an active transaction so PRAGMA foreign_keys = OFF takes effect.',
-				);
+				$fkState = $connection->fetchOne('PRAGMA foreign_keys');
+				if ((int) ($fkState['foreign_keys'] ?? 1) !== 0) {
+					throw new SchemaException(
+						'SQLite schema rebuilds require an idle connection outside an active transaction so PRAGMA foreign_keys = OFF takes effect.',
+					);
+				}
+
+				foreach ($plan->statements as $statement) {
+					$connection->execute($statement->sql);
+				}
+
+				return;
 			}
 
 			$connection->execute('PRAGMA foreign_keys = OFF');

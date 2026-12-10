@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace ON\Data\Database\Schema\Ddl;
 
+use ON\Data\Database\DatabaseFamily;
 use ON\Data\Database\Schema\ColumnSchema;
 use ON\Data\Database\Schema\Diff\AddColumn;
 use ON\Data\Database\Schema\Diff\AddForeignKey;
@@ -19,6 +20,8 @@ use ON\Data\Database\Schema\Diff\SchemaDiff;
 use ON\Data\Database\Schema\ForeignKeySchema;
 use ON\Data\Database\Schema\TableSchema;
 use ON\Data\Database\Schema\TypeNormalizer;
+use ON\Data\Mapper\StorageType;
+use ON\Data\Mapper\StorageTypeKind;
 
 final class PostgresDdlCompiler extends AbstractDdlCompiler
 {
@@ -127,11 +130,12 @@ final class PostgresDdlCompiler extends AbstractDdlCompiler
 
 		foreach ($dropPks as $op) {
 			$baseTable = $this->unqualifiedTable($op->table);
+			$constraintName = $op->constraintName ?? ($baseTable . '_pkey');
 			$statements[] = new DdlStatement(
 				sql: sprintf(
 					'ALTER TABLE %s DROP CONSTRAINT %s',
 					$this->quoteTable($op->table),
-					$this->quoteIdentifier($baseTable . '_pkey'),
+					$this->quoteIdentifier($constraintName),
 				),
 				destructive: true,
 			);
@@ -280,12 +284,20 @@ final class PostgresDdlCompiler extends AbstractDdlCompiler
 		$statements = [];
 
 		if (! TypeNormalizer::areTypesEquivalent($op->from, $op->to, $this->dialect)) {
+			$targetType = $this->compileColumnType($op->to);
+			$fromType = $op->from->storageType ?? TypeNormalizer::parseStorageType(DatabaseFamily::PostgreSQL, $op->from->rawType ?? '');
+			$toType = $op->to->storageType ?? TypeNormalizer::parseStorageType(DatabaseFamily::PostgreSQL, $op->to->rawType ?? '');
+			$using = $this->requiresExplicitUsingCast($fromType, $toType)
+				? sprintf(' USING %s::%s', $colSql, $targetType)
+				: '';
+
 			$statements[] = new DdlStatement(
 				sql: sprintf(
-					'ALTER TABLE %s ALTER COLUMN %s TYPE %s',
+					'ALTER TABLE %s ALTER COLUMN %s TYPE %s%s',
 					$tableSql,
 					$colSql,
-					$this->compileColumnType($op->to),
+					$targetType,
+					$using,
 				),
 				destructive: $op->destructive,
 			);
@@ -357,5 +369,34 @@ final class PostgresDdlCompiler extends AbstractDdlCompiler
 		$parts = explode('.', $table);
 
 		return (string) end($parts);
+	}
+
+	private function requiresExplicitUsingCast(?StorageType $from, ?StorageType $to): bool
+	{
+		if ($from === null || $to === null) {
+			return true;
+		}
+
+		if ($from->kind === $to->kind) {
+			return false;
+		}
+
+		$numeric = [StorageTypeKind::INT, StorageTypeKind::BIGINT, StorageTypeKind::FLOAT, StorageTypeKind::DECIMAL];
+		$string = [StorageTypeKind::STRING, StorageTypeKind::TEXT];
+		$temporal = [StorageTypeKind::DATE, StorageTypeKind::DATETIME, StorageTypeKind::TIME];
+
+		if (in_array($from->kind, $numeric, true) && (in_array($to->kind, $numeric, true) || in_array($to->kind, $string, true))) {
+			return false;
+		}
+
+		if (in_array($from->kind, $string, true) && in_array($to->kind, $string, true)) {
+			return false;
+		}
+
+		if (in_array($from->kind, $temporal, true) && in_array($to->kind, $string, true)) {
+			return false;
+		}
+
+		return ! ($from->kind === StorageTypeKind::DATE && $to->kind === StorageTypeKind::DATETIME);
 	}
 }
