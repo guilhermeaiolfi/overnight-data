@@ -2,14 +2,14 @@
 
 declare(strict_types=1);
 
-namespace ON\Data\Database\Schema\Blueprint;
+namespace ON\Data\Database\Schema\Builder;
 
 use Closure;
 use InvalidArgumentException;
 use ON\Data\Database\Schema\ColumnSchema;
 use ON\Data\Mapper\StorageType;
 
-final class ColumnBlueprint
+final class ColumnBuilder
 {
 	private bool $nullable = false;
 

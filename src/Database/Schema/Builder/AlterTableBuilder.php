@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace ON\Data\Database\Schema\Blueprint;
+namespace ON\Data\Database\Schema\Builder;
 
 use ON\Data\Database\Schema\DatabaseSchema;
 use ON\Data\Database\Schema\Diff\AddColumn;
@@ -24,12 +24,12 @@ use ON\Data\Database\Sql\Dialect\DialectInterface;
 use ON\Data\Definition\Relation\ForeignKeyAction;
 use ON\Data\Mapper\StorageType;
 
-final class TableAlterBlueprint
+final class AlterTableBuilder
 {
-	/** @var array<string, ColumnBlueprint> */
+	/** @var array<string, ColumnBuilder> */
 	private array $addColumns = [];
 
-	/** @var array<string, ColumnBlueprint> */
+	/** @var array<string, ColumnBuilder> */
 	private array $alterColumns = [];
 
 	/** @var list<string> */
@@ -61,9 +61,9 @@ final class TableAlterBlueprint
 	/** @var list<string|non-empty-list<string>> */
 	private array $dropForeignKeys = [];
 
-	public function addColumn(string $name, StorageType|string $type): ColumnBlueprint
+	public function addColumn(string $name, StorageType|string $type): ColumnBuilder
 	{
-		$column = ColumnBlueprint::fromType(
+		$column = ColumnBuilder::fromType(
 			$name,
 			$type,
 			function (string $colName, bool $unique, ?string $indexName): void {
@@ -75,9 +75,9 @@ final class TableAlterBlueprint
 		return $column;
 	}
 
-	public function alterColumn(string $name, StorageType|string $type): ColumnBlueprint
+	public function alterColumn(string $name, StorageType|string $type): ColumnBuilder
 	{
-		$column = ColumnBlueprint::fromType($name, $type);
+		$column = ColumnBuilder::fromType($name, $type);
 		$this->alterColumns[$name] = $column;
 
 		return $column;
@@ -110,7 +110,7 @@ final class TableAlterBlueprint
 	public function addIndex(string|array $columns, ?string $name = null, bool $unique = false): self
 	{
 		$this->addIndexes[] = [
-			'columns' => TableBlueprint::normalizeColumnList($columns, 'Index'),
+			'columns' => TableBuilder::normalizeColumnList($columns, 'Index'),
 			'name' => $name,
 			'unique' => $unique,
 		];
@@ -139,7 +139,7 @@ final class TableAlterBlueprint
 	public function dropIndexOn(string|array $columns, bool $unique = false): self
 	{
 		$this->dropIndexes[] = [
-			'columns' => TableBlueprint::normalizeColumnList($columns, 'Index'),
+			'columns' => TableBuilder::normalizeColumnList($columns, 'Index'),
 			'unique' => $unique,
 		];
 
@@ -159,9 +159,9 @@ final class TableAlterBlueprint
 		ForeignKeyAction $onUpdate = ForeignKeyAction::NO_ACTION,
 	): self {
 		$this->addForeignKeys[] = [
-			'columns' => TableBlueprint::normalizeColumnList($columns, 'Foreign key'),
+			'columns' => TableBuilder::normalizeColumnList($columns, 'Foreign key'),
 			'referencedTable' => $referencedTable,
-			'referencedColumns' => TableBlueprint::normalizeColumnList($referencedColumns, 'Foreign key referenced'),
+			'referencedColumns' => TableBuilder::normalizeColumnList($referencedColumns, 'Foreign key referenced'),
 			'name' => $name,
 			'onDelete' => $onDelete,
 			'onUpdate' => $onUpdate,
@@ -182,7 +182,7 @@ final class TableAlterBlueprint
 	 */
 	public function dropForeignKeyOn(string|array $columns): self
 	{
-		$this->dropForeignKeys[] = TableBlueprint::normalizeColumnList($columns, 'Foreign key');
+		$this->dropForeignKeys[] = TableBuilder::normalizeColumnList($columns, 'Foreign key');
 
 		return $this;
 	}
@@ -228,13 +228,13 @@ final class TableAlterBlueprint
 			$operations[] = new DropColumn($tableName, $existing);
 		}
 
-		foreach ($this->alterColumns as $colName => $blueprint) {
+		foreach ($this->alterColumns as $colName => $column) {
 			$existing = $columns[$colName] ?? null;
 			if ($existing === null) {
 				throw new SchemaException(sprintf('Cannot alter missing column "%s.%s".', $tableName, $colName));
 			}
 
-			$updated = $blueprint->toColumnSchema();
+			$updated = $column->toColumnSchema();
 			$columns[$colName] = $updated;
 			$operations[] = new AlterColumn(
 				$tableName,
@@ -244,12 +244,12 @@ final class TableAlterBlueprint
 			);
 		}
 
-		foreach ($this->addColumns as $colName => $blueprint) {
+		foreach ($this->addColumns as $colName => $column) {
 			if (isset($columns[$colName])) {
 				throw new SchemaException(sprintf('Column "%s.%s" already exists.', $tableName, $colName));
 			}
 
-			$added = $blueprint->toColumnSchema();
+			$added = $column->toColumnSchema();
 			$columns[$colName] = $added;
 			$operations[] = new AddColumn($tableName, $added);
 		}

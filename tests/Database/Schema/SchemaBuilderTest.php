@@ -6,9 +6,9 @@ namespace Tests\ON\Data\Database\Schema;
 
 use ON\Data\Database\ConnectionConfig;
 use ON\Data\Database\Pdo\PdoConnection;
-use ON\Data\Database\Schema\Blueprint\SchemaBuilder;
-use ON\Data\Database\Schema\Blueprint\TableAlterBlueprint;
-use ON\Data\Database\Schema\Blueprint\TableBlueprint;
+use ON\Data\Database\Schema\Builder\AlterTableBuilder;
+use ON\Data\Database\Schema\Builder\SchemaBuilder;
+use ON\Data\Database\Schema\Builder\TableBuilder;
 use ON\Data\Database\Schema\DatabaseSchema;
 use ON\Data\Database\Schema\Ddl\DdlCompilerFactory;
 use ON\Data\Database\Schema\Diff\CreateTable;
@@ -21,7 +21,7 @@ use ON\Data\Definition\Relation\ForeignKeyAction;
 use ON\Data\Mapper\StorageType;
 use PHPUnit\Framework\TestCase;
 
-final class SchemaBlueprintTest extends TestCase
+final class SchemaBuilderTest extends TestCase
 {
 	public function testPortableSchemaBuilderExecutesCreateAlterRebuildAndDropOnSqlite(): void
 	{
@@ -29,7 +29,7 @@ final class SchemaBlueprintTest extends TestCase
 		$connection->execute('PRAGMA foreign_keys = ON');
 		$schema = new SchemaBuilder($connection);
 
-		$schema->createTable('users', static function (TableBlueprint $table): void {
+		$schema->createTable('users', static function (TableBuilder $table): void {
 			$table->id();
 			$table->string('email', 180)->unique();
 			$table->string('legacy_note')->nullable();
@@ -37,7 +37,7 @@ final class SchemaBlueprintTest extends TestCase
 			$table->datetime('created_at')->default(SqlDefault::currentTimestamp());
 		});
 
-		$schema->createTable('posts', static function (TableBlueprint $table): void {
+		$schema->createTable('posts', static function (TableBuilder $table): void {
 			$table->id();
 			$table->int('user_id');
 			$table->string('title', 200);
@@ -55,13 +55,13 @@ final class SchemaBlueprintTest extends TestCase
 		// Alter table inside an already FK-disabled transaction (simulating MigrationRunner).
 		$connection->execute('PRAGMA foreign_keys = OFF');
 		$connection->transaction(static function () use ($schema): void {
-			$schema->alterTable('users', static function (TableAlterBlueprint $table): void {
+			$schema->alterTable('users', static function (AlterTableBuilder $table): void {
 				$table->dropColumn('legacy_note');
 				$table->alterColumn('email', StorageType::string(255));
 				$table->addColumn('active', StorageType::bool())->default(true);
 			});
 
-			$schema->alterTable('posts', static function (TableAlterBlueprint $table): void {
+			$schema->alterTable('posts', static function (AlterTableBuilder $table): void {
 				$table->dropIndex('idx_posts_user_title');
 				$table->addUnique(['user_id', 'title'], 'uniq_posts_user_title');
 			});
@@ -81,9 +81,9 @@ final class SchemaBlueprintTest extends TestCase
 		self::assertFalse($schema->hasTable('posts'));
 	}
 
-	public function testBlueprintsCompileCleanlyToMysqlAndPostgresDdl(): void
+	public function testBuildersCompileCleanlyToMysqlAndPostgresDdl(): void
 	{
-		$table = new TableBlueprint('invoices');
+		$table = new TableBuilder('invoices');
 		$table->bigId();
 		$table->string('number', 64)->nullable(false);
 		$table->decimal('total', 12, 2, unsigned: true)->default('0.00');
@@ -102,7 +102,7 @@ final class SchemaBlueprintTest extends TestCase
 		self::assertStringContainsString('DECIMAL(12, 2) UNSIGNED NOT NULL DEFAULT', $mysqlSql[0]);
 
 		$pgDialect = new PostgresDialect();
-		$alter = new TableAlterBlueprint();
+		$alter = new AlterTableBuilder();
 		$alter->addColumn('notes', StorageType::text())->nullable();
 		$alter->alterColumn('number', StorageType::int());
 		$alterDiff = $alter->toDiff($from, $pgDialect);

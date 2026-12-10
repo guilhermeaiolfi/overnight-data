@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace ON\Data\Database\Schema\Blueprint;
+namespace ON\Data\Database\Schema\Builder;
 
 use InvalidArgumentException;
 use ON\Data\Database\Schema\ForeignKeySchema;
@@ -12,9 +12,9 @@ use ON\Data\Database\Schema\TableSchema;
 use ON\Data\Definition\Relation\ForeignKeyAction;
 use ON\Data\Mapper\StorageType;
 
-final class TableBlueprint
+final class TableBuilder
 {
-	/** @var array<string, ColumnBlueprint> */
+	/** @var array<string, ColumnBuilder> */
 	private array $columns = [];
 
 	/** @var list<string> */
@@ -44,9 +44,9 @@ final class TableBlueprint
 		}
 	}
 
-	public function column(string $name, StorageType|string $type): ColumnBlueprint
+	public function column(string $name, StorageType|string $type): ColumnBuilder
 	{
-		$column = ColumnBlueprint::fromType(
+		$column = ColumnBuilder::fromType(
 			$name,
 			$type,
 			function (string $colName, bool $unique, ?string $indexName): void {
@@ -58,7 +58,7 @@ final class TableBlueprint
 		return $column;
 	}
 
-	public function id(string $name = 'id'): ColumnBlueprint
+	public function id(string $name = 'id'): ColumnBuilder
 	{
 		$column = $this->column($name, StorageType::int())->autoIncrement();
 		$this->primaryKey([$name]);
@@ -66,7 +66,7 @@ final class TableBlueprint
 		return $column;
 	}
 
-	public function bigId(string $name = 'id'): ColumnBlueprint
+	public function bigId(string $name = 'id'): ColumnBuilder
 	{
 		$column = $this->column($name, StorageType::bigint())->autoIncrement();
 		$this->primaryKey([$name]);
@@ -74,67 +74,67 @@ final class TableBlueprint
 		return $column;
 	}
 
-	public function int(string $name): ColumnBlueprint
+	public function int(string $name): ColumnBuilder
 	{
 		return $this->column($name, StorageType::int());
 	}
 
-	public function bigint(string $name): ColumnBlueprint
+	public function bigint(string $name): ColumnBuilder
 	{
 		return $this->column($name, StorageType::bigint());
 	}
 
-	public function float(string $name): ColumnBlueprint
+	public function float(string $name): ColumnBuilder
 	{
 		return $this->column($name, StorageType::float());
 	}
 
-	public function decimal(string $name, int $precision = 10, int $scale = 2, bool $unsigned = false): ColumnBlueprint
+	public function decimal(string $name, int $precision = 10, int $scale = 2, bool $unsigned = false): ColumnBuilder
 	{
 		return $this->column($name, StorageType::decimal($precision, $scale, $unsigned));
 	}
 
-	public function bool(string $name): ColumnBlueprint
+	public function bool(string $name): ColumnBuilder
 	{
 		return $this->column($name, StorageType::bool());
 	}
 
-	public function string(string $name, ?int $length = 255): ColumnBlueprint
+	public function string(string $name, ?int $length = 255): ColumnBuilder
 	{
 		return $this->column($name, StorageType::string($length));
 	}
 
-	public function text(string $name): ColumnBlueprint
+	public function text(string $name): ColumnBuilder
 	{
 		return $this->column($name, StorageType::text());
 	}
 
-	public function binary(string $name, ?int $length = null): ColumnBlueprint
+	public function binary(string $name, ?int $length = null): ColumnBuilder
 	{
 		return $this->column($name, StorageType::binary($length));
 	}
 
-	public function date(string $name): ColumnBlueprint
+	public function date(string $name): ColumnBuilder
 	{
 		return $this->column($name, StorageType::date());
 	}
 
-	public function datetime(string $name, ?int $precision = null): ColumnBlueprint
+	public function datetime(string $name, ?int $precision = null): ColumnBuilder
 	{
 		return $this->column($name, StorageType::datetime($precision));
 	}
 
-	public function time(string $name, ?int $precision = null): ColumnBlueprint
+	public function time(string $name, ?int $precision = null): ColumnBuilder
 	{
 		return $this->column($name, StorageType::time($precision));
 	}
 
-	public function json(string $name): ColumnBlueprint
+	public function json(string $name): ColumnBuilder
 	{
 		return $this->column($name, StorageType::json());
 	}
 
-	public function uuid(string $name): ColumnBlueprint
+	public function uuid(string $name): ColumnBuilder
 	{
 		return $this->column($name, StorageType::uuid());
 	}
@@ -202,8 +202,8 @@ final class TableBlueprint
 	{
 		$qualifiedName = SchemaNaming::qualifyTable($this->tableName, $this->tablePrefix);
 		$columns = [];
-		foreach ($this->columns as $name => $blueprint) {
-			$columns[$name] = $blueprint->toColumnSchema();
+		foreach ($this->columns as $name => $column) {
+			$columns[$name] = $column->toColumnSchema();
 		}
 
 		$indexes = [];

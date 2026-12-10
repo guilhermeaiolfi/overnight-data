@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace ON\Data\Database\Schema\Blueprint;
+namespace ON\Data\Database\Schema\Builder;
 
 use ON\Data\Database\ConnectionInterface;
 use ON\Data\Database\Schema\DatabaseSchema;
@@ -38,13 +38,13 @@ final class SchemaBuilder
 	}
 
 	/**
-	 * @param callable(TableBlueprint): void $define
+	 * @param callable(TableBuilder): void $define
 	 */
 	public function createTable(string $table, callable $define): DdlPlan
 	{
-		$blueprint = new TableBlueprint($table, $this->connection->tablePrefix());
-		$define($blueprint);
-		$tableSchema = $blueprint->toTableSchema();
+		$builder = new TableBuilder($table, $this->connection->tablePrefix());
+		$define($builder);
+		$tableSchema = $builder->toTableSchema();
 
 		$diff = new SchemaDiff(
 			operations: [new CreateTable($tableSchema)],
@@ -56,7 +56,7 @@ final class SchemaBuilder
 	}
 
 	/**
-	 * @param callable(TableAlterBlueprint): void $alter
+	 * @param callable(AlterTableBuilder): void $alter
 	 */
 	public function alterTable(string $table, callable $alter): DdlPlan
 	{
@@ -70,9 +70,9 @@ final class SchemaBuilder
 			throw new SchemaException(sprintf('Cannot alter missing table "%s".', $qualified));
 		}
 
-		$blueprint = new TableAlterBlueprint();
-		$alter($blueprint);
-		$diff = $blueprint->toDiff($fromTable, DialectFactory::forConnection($this->connection), $prefix);
+		$builder = new AlterTableBuilder();
+		$alter($builder);
+		$diff = $builder->toDiff($fromTable, DialectFactory::forConnection($this->connection), $prefix);
 
 		return $this->compileAndApply($diff);
 	}

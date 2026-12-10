@@ -7,9 +7,9 @@ namespace Tests\ON\Data\Database\Schema;
 use ON\Data\Database\ConnectionConfig;
 use ON\Data\Database\DatabaseFamily;
 use ON\Data\Database\Pdo\PdoConnection;
-use ON\Data\Database\Schema\Blueprint\SchemaBuilder;
-use ON\Data\Database\Schema\Blueprint\TableAlterBlueprint;
-use ON\Data\Database\Schema\Blueprint\TableBlueprint;
+use ON\Data\Database\Schema\Builder\AlterTableBuilder;
+use ON\Data\Database\Schema\Builder\SchemaBuilder;
+use ON\Data\Database\Schema\Builder\TableBuilder;
 use ON\Data\Database\Schema\SchemaSynchronizer;
 use ON\Data\Definition\Field\SqlDefault;
 use ON\Data\Definition\Registry;
@@ -20,21 +20,21 @@ use PHPUnit\Framework\TestCase;
 
 final class LiveDatabaseSchemaIntegrationTest extends TestCase
 {
-	public function testMysqlLivePushIdempotencyAlterAndBlueprints(): void
+	public function testMysqlLivePushIdempotencyAlterAndBuilders(): void
 	{
 		$connection = $this->connectOrSkip('ON_TEST_MYSQL_DSN', 'ON_TEST_MYSQL_USER', 'ON_TEST_MYSQL_PASS');
 		self::assertSame(DatabaseFamily::MySQL, $connection->family());
 		$this->runLiveSuite($connection);
 	}
 
-	public function testMariaDbLivePushIdempotencyAlterAndBlueprints(): void
+	public function testMariaDbLivePushIdempotencyAlterAndBuilders(): void
 	{
 		$connection = $this->connectOrSkip('ON_TEST_MARIADB_DSN', 'ON_TEST_MARIADB_USER', 'ON_TEST_MARIADB_PASS');
 		self::assertSame(DatabaseFamily::MariaDB, $connection->family());
 		$this->runLiveSuite($connection);
 	}
 
-	public function testPostgresLivePushIdempotencyAlterAndBlueprints(): void
+	public function testPostgresLivePushIdempotencyAlterAndBuilders(): void
 	{
 		$connection = $this->connectOrSkip('ON_TEST_PGSQL_DSN', 'ON_TEST_PGSQL_USER', 'ON_TEST_PGSQL_PASS');
 		self::assertSame(DatabaseFamily::PostgreSQL, $connection->family());
@@ -89,7 +89,7 @@ final class LiveDatabaseSchemaIntegrationTest extends TestCase
 
 			// 4. Portable SchemaBuilder createTable / alterTable (including type conversion & PK swap) / dropTable.
 			$builder = new SchemaBuilder($connection);
-			$builder->createTable('on_live_audit', static function (TableBlueprint $table): void {
+			$builder->createTable('on_live_audit', static function (TableBuilder $table): void {
 				$table->id();
 				$table->string('event_code', 32)->unique();
 				$table->string('legacy_ref', 20);
@@ -99,7 +99,7 @@ final class LiveDatabaseSchemaIntegrationTest extends TestCase
 
 			$connection->execute("INSERT INTO on_live_audit (event_code, legacy_ref) VALUES ('login', '42')");
 
-			$builder->alterTable('on_live_audit', static function (TableAlterBlueprint $table): void {
+			$builder->alterTable('on_live_audit', static function (AlterTableBuilder $table): void {
 				$table->alterColumn('legacy_ref', StorageType::int())->nullable(false);
 				$table->changePrimaryKey(['event_code', 'id']);
 				$table->addColumn('processed', StorageType::bool())->default(false);
