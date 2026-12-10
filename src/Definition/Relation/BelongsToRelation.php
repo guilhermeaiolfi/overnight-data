@@ -42,9 +42,23 @@ class BelongsToRelation extends AbstractRelation
 		$outerField = $this->getOuterField();
 		$innerField = $parentCollection->getField($innerName);
 		if ($innerField === null) {
-			return $parentCollection->field($innerName, $outerField->getType())
+			$generated = $parentCollection->field($innerName, $outerField->getType())
 				->nullable($this->isNullable())
 				->setGeneratedFromRelation($this->getName());
+
+			if ($outerField->isUnsigned()) {
+				$generated->unsigned(true);
+			}
+
+			if ($outerField->getMaxLength() !== 255) {
+				$generated->maxLength($outerField->getMaxLength());
+			}
+
+			if ($outerField->getDataType() !== null) {
+				$generated->dataType($outerField->getDataType());
+			}
+
+			return $generated;
 		}
 
 		if ($innerField->getType() !== $outerField->getType()) {
@@ -61,6 +75,24 @@ class BelongsToRelation extends AbstractRelation
 		}
 
 		return $innerField;
+	}
+
+	public function getForeignKeySpecs(): array
+	{
+		$parent = $this->getParent()->getName();
+
+		return [
+			new ForeignKeySpec(
+				owningCollection: $parent,
+				owningFields: $this->getInnerKeys(),
+				referencedCollection: $this->getCollectionName(),
+				referencedFields: $this->getOuterKeys(),
+				sourceLabel: $parent . '.' . $this->getName(),
+				enabled: $this->hasForeignKey(),
+				onDelete: $this->getExplicitOnDelete(),
+				onUpdate: $this->getExplicitOnUpdate(),
+			),
+		];
 	}
 
 	protected function initializeRuntimeState(): void

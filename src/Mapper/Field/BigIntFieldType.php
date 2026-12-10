@@ -20,7 +20,7 @@ final class BigIntFieldType implements FieldTypeInterface, StorageTypeProviderIn
 
 	public static function getStorageType(FieldInterface $field): StorageType
 	{
-		return StorageType::bigint();
+		return StorageType::bigint($field->isUnsigned());
 	}
 
 	public static function toPhp(mixed $value, LeafNodeResolutionInterface $field): mixed

@@ -7,6 +7,7 @@ namespace ON\Data\Definition\Field;
 use ON\Data\Definition\DefinitionInterface;
 use ON\Data\Definition\Field\Generator\FieldGeneratorInterface;
 use ON\Data\Definition\Field\Generator\When;
+use ON\Data\Mapper\StorageType;
 
 interface FieldInterface
 {
@@ -73,9 +74,35 @@ interface FieldInterface
 
 	public function isIndexed(): bool;
 
-	public function numericPrecision(int $numericPrecision): self;
+	public function numericPrecision(?int $numericPrecision): self;
 
-	public function getNumericPrecision(): int;
+	public function getNumericPrecision(): ?int;
+
+	public function numericScale(?int $numericScale): self;
+
+	public function getNumericScale(): ?int;
+
+	public function decimal(int $precision, int $scale = 0): self;
+
+	public function unsigned(bool $unsigned = true): self;
+
+	public function isUnsigned(): bool;
+
+	public function dataType(string|StorageType|null $dataType): self;
+
+	public function getDataType(): string|StorageType|null;
+
+	public function default(mixed $default, bool $castDefault = true): self;
+
+	public function getDefault(): mixed;
+
+	public function hasDefault(): bool;
+
+	public function castDefault(): bool;
+
+	public function defaultValue(mixed $defaultValue): self;
+
+	public function getDefaultValue(): mixed;
 
 	public function maxLength(int $maxLength): self;
 

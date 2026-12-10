@@ -20,7 +20,11 @@ final class DecimalFieldType implements FieldTypeInterface, StorageTypeProviderI
 
 	public static function getStorageType(FieldInterface $field): StorageType
 	{
-		return StorageType::decimal();
+		return StorageType::decimal(
+			$field->getNumericPrecision(),
+			$field->getNumericScale(),
+			$field->isUnsigned(),
+		);
 	}
 
 	public static function toPhp(mixed $value, LeafNodeResolutionInterface $field): mixed

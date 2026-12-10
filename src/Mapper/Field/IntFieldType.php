@@ -22,7 +22,7 @@ final class IntFieldType implements FieldTypeInterface, StorageTypeProviderInter
 
 	public static function getStorageType(FieldInterface $field): StorageType
 	{
-		return StorageType::int();
+		return StorageType::int($field->isUnsigned());
 	}
 
 	public static function toPhp(mixed $value, LeafNodeResolutionInterface $field): mixed

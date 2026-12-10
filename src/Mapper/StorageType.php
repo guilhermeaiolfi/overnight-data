@@ -133,4 +133,40 @@ final readonly class StorageType
 			&& $this->scale === $other->scale
 			&& $this->unsigned === $other->unsigned;
 	}
+
+	/**
+	 * @return array<string, mixed>
+	 */
+	public function toArray(): array
+	{
+		$data = ['kind' => $this->kind->value];
+		if ($this->length !== null) {
+			$data['length'] = $this->length;
+		}
+		if ($this->precision !== null) {
+			$data['precision'] = $this->precision;
+		}
+		if ($this->scale !== null) {
+			$data['scale'] = $this->scale;
+		}
+		if ($this->unsigned) {
+			$data['unsigned'] = true;
+		}
+
+		return $data;
+	}
+
+	/**
+	 * @param array<string, mixed> $data
+	 */
+	public static function fromArray(array $data): self
+	{
+		return new self(
+			kind: StorageTypeKind::from((string) ($data['kind'] ?? '')),
+			length: isset($data['length']) ? (int) $data['length'] : null,
+			precision: isset($data['precision']) ? (int) $data['precision'] : null,
+			scale: isset($data['scale']) ? (int) $data['scale'] : null,
+			unsigned: (bool) ($data['unsigned'] ?? false),
+		);
+	}
 }

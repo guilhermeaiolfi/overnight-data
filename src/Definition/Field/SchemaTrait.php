@@ -13,6 +13,8 @@ use ON\Data\Definition\Field\Generator\NowGenerator;
 use ON\Data\Definition\Field\Generator\PhpFieldGeneratorInterface;
 use ON\Data\Definition\Field\Generator\UuidGenerator;
 use ON\Data\Definition\Field\Generator\When;
+use ON\Data\Mapper\StorageType;
+use ON\Data\Mapper\StorageTypeKind;
 
 trait SchemaTrait
 {
@@ -24,8 +26,12 @@ trait SchemaTrait
 			'unique' => false,
 			'indexed' => false,
 			'max_length' => 255,
-			'numeric_precision' => 2,
-			'default_value' => null,
+			'numeric_precision' => null,
+			'numeric_scale' => null,
+			'unsigned' => false,
+			'default' => null,
+			'has_default' => false,
+			'castDefault' => false,
 			'data_type' => null,
 			'auto_increment' => false,
 			'generator' => null,
@@ -33,16 +39,72 @@ trait SchemaTrait
 		];
 	}
 
-	public function numericPrecision(int $numeric_precision): self
+	public function numericPrecision(?int $numeric_precision): self
 	{
+		if ($numeric_precision !== null && $numeric_precision < 0) {
+			throw new InvalidArgumentException('Numeric precision must be non-negative.');
+		}
+
 		$this->set('numeric_precision', $numeric_precision);
 
 		return $this;
 	}
 
-	public function getNumericPrecision(): int
+	public function getNumericPrecision(): ?int
 	{
-		return (int) $this->get('numeric_precision');
+		$value = $this->get('numeric_precision');
+
+		return $value === null ? null : (int) $value;
+	}
+
+	public function numericScale(?int $numeric_scale): self
+	{
+		if ($numeric_scale !== null && $numeric_scale < 0) {
+			throw new InvalidArgumentException('Numeric scale must be non-negative.');
+		}
+
+		$this->set('numeric_scale', $numeric_scale);
+
+		return $this;
+	}
+
+	public function getNumericScale(): ?int
+	{
+		$value = $this->get('numeric_scale');
+
+		return $value === null ? null : (int) $value;
+	}
+
+	public function decimal(int $precision, int $scale = 0): self
+	{
+		if ($precision < 1) {
+			throw new InvalidArgumentException('Decimal precision must be at least 1.');
+		}
+
+		if ($scale < 0) {
+			throw new InvalidArgumentException('Numeric scale must be non-negative.');
+		}
+
+		if ($scale > $precision) {
+			throw new InvalidArgumentException('Decimal scale cannot exceed precision.');
+		}
+
+		$this->set('numeric_precision', $precision);
+		$this->set('numeric_scale', $scale);
+
+		return $this;
+	}
+
+	public function unsigned(bool $unsigned = true): self
+	{
+		$this->set('unsigned', $unsigned);
+
+		return $this;
+	}
+
+	public function isUnsigned(): bool
+	{
+		return (bool) $this->get('unsigned');
 	}
 
 	public function autoIncrement(bool $auto_increment): self
@@ -206,28 +268,98 @@ trait SchemaTrait
 		return (bool) $this->get('filterable');
 	}
 
-	public function dataType(mixed $data_type): self
+	public function dataType(string|StorageType|null $data_type): self
 	{
+		if ($data_type instanceof StorageType) {
+			$this->set('data_type', [
+				'__storage_type' => [
+					'kind' => $data_type->kind->value,
+					'length' => $data_type->length,
+					'precision' => $data_type->precision,
+					'scale' => $data_type->scale,
+					'unsigned' => $data_type->unsigned,
+				],
+			]);
+
+			return $this;
+		}
+
 		$this->set('data_type', $data_type);
 
 		return $this;
 	}
 
-	public function getDataType(): mixed
+	public function getDataType(): string|StorageType|null
 	{
-		return $this->get('data_type');
+		$value = $this->get('data_type');
+		if (is_array($value) && isset($value['__storage_type']) && is_array($value['__storage_type'])) {
+			$raw = $value['__storage_type'];
+			$kind = $raw['kind'] ?? null;
+			if (! is_string($kind)) {
+				return null;
+			}
+
+			return new StorageType(
+				kind: StorageTypeKind::from($kind),
+				length: isset($raw['length']) ? (int) $raw['length'] : null,
+				precision: isset($raw['precision']) ? (int) $raw['precision'] : null,
+				scale: isset($raw['scale']) ? (int) $raw['scale'] : null,
+				unsigned: (bool) ($raw['unsigned'] ?? false),
+			);
+		}
+
+		return is_string($value) ? $value : null;
 	}
 
-	public function defaultValue(mixed $default_value): self
+	public function default(mixed $default, bool $castDefault = true): self
 	{
-		$this->set('default_value', $default_value);
+		$stored = $default instanceof SqlDefault ? $default->toArray() : $default;
+		$this->set('default', $stored);
+		$this->set('has_default', true);
+		$this->set('castDefault', $castDefault);
+		if (array_key_exists('default_value', $this->items)) {
+			unset($this->items['default_value']);
+		}
 
 		return $this;
 	}
 
+	public function getDefault(): mixed
+	{
+		$value = (bool) $this->get('has_default')
+			? $this->get('default')
+			: ($this->get('default') ?? $this->get('default_value'));
+
+		if (is_array($value)) {
+			$sqlDefault = SqlDefault::fromArray($value);
+			if ($sqlDefault !== null) {
+				return $sqlDefault;
+			}
+		}
+
+		return $value;
+	}
+
+	public function hasDefault(): bool
+	{
+		return (bool) $this->get('has_default')
+			|| $this->get('default') !== null
+			|| $this->get('default_value') !== null;
+	}
+
+	public function castDefault(): bool
+	{
+		return (bool) $this->get('castDefault');
+	}
+
+	public function defaultValue(mixed $default_value): self
+	{
+		return $this->default($default_value, false);
+	}
+
 	public function getDefaultValue(): mixed
 	{
-		return $this->get('default_value');
+		return $this->getDefault();
 	}
 
 	public function maxLength(int $max_length): self

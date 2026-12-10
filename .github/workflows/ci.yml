@@ -54,3 +54,76 @@ jobs:
 
       - name: Run checks
         run: composer check
+
+  schema-integration:
+    name: Schema Integration (MySQL / MariaDB / Postgres)
+    runs-on: ubuntu-latest
+
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: ondata_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -proot"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
+
+      mariadb:
+        image: mariadb:11
+        env:
+          MARIADB_ROOT_PASSWORD: root
+          MARIADB_DATABASE: ondata_test
+        ports:
+          - 3307:3306
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
+
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: root
+          POSTGRES_DB: ondata_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.3"
+          extensions: pdo_sqlite, pdo_mysql, pdo_pgsql
+          coverage: none
+          tools: composer:v2
+
+      - name: Install dependencies
+        run: composer install --prefer-dist --no-interaction --no-progress
+
+      - name: Run Live Schema Integration Tests
+        env:
+          ON_TEST_MYSQL_DSN: "mysql:host=127.0.0.1;port=3306;dbname=ondata_test;charset=utf8mb4"
+          ON_TEST_MYSQL_USER: root
+          ON_TEST_MYSQL_PASS: root
+          ON_TEST_MARIADB_DSN: "mysql:host=127.0.0.1;port=3307;dbname=ondata_test;charset=utf8mb4"
+          ON_TEST_MARIADB_USER: root
+          ON_TEST_MARIADB_PASS: root
+          ON_TEST_PGSQL_DSN: "pgsql:host=127.0.0.1;port=5432;dbname=ondata_test"
+          ON_TEST_PGSQL_USER: postgres
+          ON_TEST_PGSQL_PASS: root
+        run: php vendor/bin/phpunit tests/Database/Schema/LiveDatabaseSchemaIntegrationTest.php

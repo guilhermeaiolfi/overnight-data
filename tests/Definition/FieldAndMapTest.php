@@ -6,9 +6,11 @@ namespace Tests\ON\Data\Definition;
 
 use ON\Data\Definition\Display\BooleanDisplay;
 use ON\Data\Definition\Exception\FieldException;
+use ON\Data\Definition\Field\SqlDefault;
 use ON\Data\Definition\Interface\TextareaInterface;
 use ON\Data\Definition\Plugin\UiDefinitionPlugin;
 use ON\Data\Definition\Registry;
+use ON\Data\Mapper\StorageType;
 use PHPUnit\Framework\TestCase;
 
 final class FieldAndMapTest extends TestCase
@@ -38,6 +40,8 @@ final class FieldAndMapTest extends TestCase
 			->unique(true)
 			->indexed(true)
 			->numericPrecision(4)
+			->numericScale(2)
+			->unsigned()
 			->dataType('varchar')
 			->defaultValue('fallback')
 			->maxLength(320);
@@ -57,8 +61,10 @@ final class FieldAndMapTest extends TestCase
 		self::assertTrue($field->isSearchable());
 		self::assertTrue($field->getSensible());
 		self::assertTrue($field->isHidden());
-		self::assertSame('guest@example.com', $field->getDefault());
+		self::assertTrue($field->hasDefault());
+		self::assertSame('fallback', $field->getDefault());
 		self::assertFalse($field->castDefault());
+		self::assertSame('fallback', $field->getDefaultValue());
 		self::assertSame('profile', $field->getGeneratedFromRelation());
 		self::assertSame('required|email', $field->getValidation());
 		self::assertSame(['required' => 'Email is required'], $field->getValidationMessages());
@@ -72,12 +78,33 @@ final class FieldAndMapTest extends TestCase
 		self::assertTrue($field->isUnique());
 		self::assertTrue($field->isIndexed());
 		self::assertSame(4, $field->getNumericPrecision());
+		self::assertSame(2, $field->getNumericScale());
+		self::assertTrue($field->isUnsigned());
 		self::assertSame('varchar', $field->getDataType());
-		self::assertSame('fallback', $field->getDefaultValue());
 		self::assertSame(320, $field->getMaxLength());
 		self::assertSame('identity', $field->metadata('group'));
 		self::assertInstanceOf(BooleanDisplay::class, $ui?->getDisplay());
 		self::assertInstanceOf(TextareaInterface::class, $ui?->getInterface());
+
+		$price = $collection->field('price', 'decimal')->decimal(12, 4);
+		self::assertSame(12, $price->getNumericPrecision());
+		self::assertSame(4, $price->getNumericScale());
+
+		$createdAt = $collection->field('created_at', 'datetime')->default(SqlDefault::currentTimestamp());
+		self::assertTrue($createdAt->hasDefault());
+		self::assertInstanceOf(SqlDefault::class, $createdAt->getDefault());
+		self::assertSame('CURRENT_TIMESTAMP', $createdAt->getDefault()->expression);
+
+		$code = $collection->field('code', 'string')->dataType(StorageType::uuid());
+		self::assertInstanceOf(StorageType::class, $code->getDataType());
+		self::assertTrue(StorageType::uuid()->equals($code->getDataType()));
+
+		$unset = $collection->field('plain', 'int');
+		self::assertNull($unset->getNumericPrecision());
+		self::assertNull($unset->getNumericScale());
+		self::assertFalse($unset->isUnsigned());
+		self::assertFalse($unset->hasDefault());
+		self::assertNull($unset->getDefault());
 	}
 
 	public function testMissingFieldTypeThrowsCurrentException(): void
