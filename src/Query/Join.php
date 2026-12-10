@@ -4,21 +4,25 @@ declare(strict_types=1);
 
 namespace ON\Data\Query;
 
+use BackedEnum;
 use InvalidArgumentException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Query\Condition\ConditionInterface;
+use ON\Data\Query\Condition\ConditionList;
+use ON\Data\Query\Condition\ConditionTag;
 use ON\Data\Query\Exception\UnknownQueryFieldException;
 use ON\Data\Query\Exception\UnknownQueryMemberException;
 use ON\Data\Query\Expression\FieldRef;
 use ON\Data\Query\Expression\StarExpression;
+use ON\Data\Query\Tag\ConditionTaggableTrait;
+use ON\Data\Query\Tag\TagSet;
 
 final class Join implements QuerySourceInterface
 {
-	/**
-	 * @var list<ConditionInterface>
-	 */
-	private array $conditions = [];
+	use ConditionTaggableTrait;
+
+	private readonly ConditionList $conditions;
 
 	/**
 	 * @var array<string, FieldRef>
@@ -32,6 +36,7 @@ final class Join implements QuerySourceInterface
 		private readonly JoinType $type,
 		private readonly string $name,
 	) {
+		$this->conditions = new ConditionList();
 	}
 
 	public function on(ConditionInterface ...$conditions): self
@@ -40,9 +45,24 @@ final class Join implements QuerySourceInterface
 			throw new InvalidArgumentException('Join::on() requires at least one condition.');
 		}
 
-		array_push($this->conditions, ...$conditions);
+		[$tags, $meta] = $this->resolveActiveConditionContext();
+		$this->conditions->addAll($conditions, $tags, $meta);
 
 		return $this;
+	}
+
+	/**
+	 * @param BackedEnum|string|list<BackedEnum|string>|TagSet $tags
+	 */
+	public function onTagged(BackedEnum|string|array|TagSet $tags, ConditionInterface ...$conditions): self
+	{
+		if ($conditions === []) {
+			throw new InvalidArgumentException('Join::onTagged() requires at least one condition.');
+		}
+
+		return $this->withConditionTags($tags, function () use ($conditions): void {
+			$this->on(...$conditions);
+		});
 	}
 
 	public function getQuery(): SelectQuery
@@ -76,19 +96,12 @@ final class Join implements QuerySourceInterface
 	}
 
 	/**
-	 * @return list<ConditionInterface>
-	 */
-	public function getConditions(): array
-	{
-		return $this->conditions;
-	}
-
-	/**
 	 * @param list<ConditionInterface> $conditions
 	 */
 	public function setConditions(array $conditions): self
 	{
-		$this->conditions = array_values($conditions);
+		$this->conditions->clear();
+		$this->conditions->addAll(array_values($conditions), ConditionTag::USER);
 
 		return $this;
 	}
@@ -98,10 +111,10 @@ final class Join implements QuerySourceInterface
 		/** @var self $target */
 		$target = $sources->remap($this);
 
-		$target->setConditions(array_map(
-			static fn (ConditionInterface $condition): ConditionInterface => $condition->rebind($sources),
-			$this->conditions,
-		));
+		$target->conditions->clear();
+		foreach ($this->conditions->rebind($sources)->getItems() as $item) {
+			$target->conditions->addItem($item);
+		}
 
 		return $target;
 	}

@@ -5,9 +5,11 @@ declare(strict_types=1);
 namespace ON\Data\Query\Condition;
 
 use ArrayIterator;
+use BackedEnum;
 use Countable;
 use IteratorAggregate;
 use ON\Data\Query\SourceMap;
+use ON\Data\Query\Tag\TagSet;
 use Traversable;
 
 /**
@@ -20,39 +22,133 @@ final class ConditionList implements IteratorAggregate, Countable
 	 */
 	private array $entries = [];
 
-	public function add(ConditionInterface $condition, ConditionTag $tag = ConditionTag::USER): void
+	/**
+	 * @param BackedEnum|string|list<BackedEnum|string>|TagSet $tags
+	 * @param array<string, mixed> $meta
+	 */
+	public function add(
+		ConditionInterface $condition,
+		BackedEnum|string|array|TagSet $tags = ConditionTag::USER,
+		array $meta = [],
+	): void {
+		$this->entries[] = new ConditionItem($condition, $tags, $meta);
+	}
+
+	public function addItem(ConditionItem $item): void
 	{
-		$this->entries[] = new ConditionItem($condition, $tag);
+		$this->entries[] = $item;
 	}
 
 	/**
 	 * @param list<ConditionInterface> $conditions
+	 * @param BackedEnum|string|list<BackedEnum|string>|TagSet $tags
+	 * @param array<string, mixed> $meta
 	 */
-	public function addAll(array $conditions, ConditionTag $tag = ConditionTag::USER): void
-	{
+	public function addAll(
+		array $conditions,
+		BackedEnum|string|array|TagSet $tags = ConditionTag::USER,
+		array $meta = [],
+	): void {
+		$tagSet = TagSet::of($tags);
+
 		foreach ($conditions as $condition) {
-			$this->entries[] = new ConditionItem($condition, $tag);
+			$this->entries[] = new ConditionItem($condition, $tagSet, $meta);
 		}
 	}
 
 	/**
-	 * Remove every entry with $tag, then append $conditions under $tag.
+	 * Remove every entry matching $tag, then append $conditions under $tag.
 	 */
-	public function replaceByTag(ConditionTag $tag, ConditionInterface ...$conditions): void
+	public function replaceByTag(BackedEnum|string $tag, ConditionInterface ...$conditions): void
 	{
-		$this->removeByTag($tag);
+		$normalized = TagSet::normalizeTag($tag);
+		$this->removeByTag($normalized);
 
 		foreach ($conditions as $condition) {
-			$this->entries[] = new ConditionItem($condition, $tag);
+			$this->entries[] = new ConditionItem($condition, $normalized);
 		}
 	}
 
-	public function removeByTag(ConditionTag $tag): void
+	/**
+	 * Remove every entry under $prefix, then append $conditions under $prefix.
+	 */
+	public function replaceByPrefix(BackedEnum|string $prefix, ConditionInterface ...$conditions): void
+	{
+		$normalized = TagSet::normalizeTag($prefix);
+		$this->removeByPrefix($normalized);
+
+		foreach ($conditions as $condition) {
+			$this->entries[] = new ConditionItem($condition, $normalized);
+		}
+	}
+
+	public function removeByTag(BackedEnum|string ...$patterns): void
+	{
+		if ($patterns === []) {
+			return;
+		}
+
+		$this->entries = array_values(array_filter(
+			$this->entries,
+			static fn (ConditionItem $entry): bool => ! $entry->hasAnyTag(...$patterns),
+		));
+	}
+
+	public function removeByAllTags(BackedEnum|string ...$patterns): void
+	{
+		if ($patterns === []) {
+			return;
+		}
+
+		$this->entries = array_values(array_filter(
+			$this->entries,
+			static fn (ConditionItem $entry): bool => ! $entry->hasAllTags(...$patterns),
+		));
+	}
+
+	public function removeByPrefix(BackedEnum|string ...$prefixes): void
+	{
+		if ($prefixes === []) {
+			return;
+		}
+
+		$this->entries = array_values(array_filter(
+			$this->entries,
+			static fn (ConditionItem $entry): bool => ! $entry->getTagSet()->hasAnyPrefix(...$prefixes),
+		));
+	}
+
+	/**
+	 * @param callable(ConditionItem): bool $predicate
+	 */
+	public function removeWhere(callable $predicate): void
 	{
 		$this->entries = array_values(array_filter(
 			$this->entries,
-			static fn (ConditionItem $entry): bool => ! $entry->hasTag($tag),
+			static fn (ConditionItem $entry): bool => ! $predicate($entry),
 		));
+	}
+
+	public function hasTag(BackedEnum|string $pattern): bool
+	{
+		foreach ($this->entries as $entry) {
+			if ($entry->hasTag($pattern)) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	public function hasPrefix(BackedEnum|string $prefix): bool
+	{
+		foreach ($this->entries as $entry) {
+			if ($entry->hasTagPrefix($prefix)) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	/**
@@ -77,12 +173,12 @@ final class ConditionList implements IteratorAggregate, Countable
 	/**
 	 * @return list<ConditionInterface>
 	 */
-	public function getByTag(ConditionTag $tag): array
+	public function getByTag(BackedEnum|string $pattern): array
 	{
 		$matched = [];
 
 		foreach ($this->entries as $entry) {
-			if ($entry->hasTag($tag)) {
+			if ($entry->hasTag($pattern)) {
 				$matched[] = $entry->getCondition();
 			}
 		}
@@ -91,17 +187,67 @@ final class ConditionList implements IteratorAggregate, Countable
 	}
 
 	/**
+	 * @return list<ConditionItem>
+	 */
+	public function getItemsByTag(BackedEnum|string $pattern): array
+	{
+		return array_values(array_filter(
+			$this->entries,
+			static fn (ConditionItem $entry): bool => $entry->hasTag($pattern),
+		));
+	}
+
+	/**
+	 * @return list<ConditionInterface>
+	 */
+	public function getByPrefix(BackedEnum|string $prefix): array
+	{
+		$matched = [];
+
+		foreach ($this->entries as $entry) {
+			if ($entry->hasTagPrefix($prefix)) {
+				$matched[] = $entry->getCondition();
+			}
+		}
+
+		return $matched;
+	}
+
+	/**
+	 * @return list<ConditionItem>
+	 */
+	public function getItemsByPrefix(BackedEnum|string $prefix): array
+	{
+		return array_values(array_filter(
+			$this->entries,
+			static fn (ConditionItem $entry): bool => $entry->hasTagPrefix($prefix),
+		));
+	}
+
+	/**
+	 * @param callable(ConditionItem): ConditionItem $mapper
+	 */
+	public function map(callable $mapper): self
+	{
+		$mapped = new self();
+
+		foreach ($this->entries as $entry) {
+			$mapped->entries[] = $mapper($entry);
+		}
+
+		return $mapped;
+	}
+
+	/**
 	 * Rebind every condition through a frozen source map.
 	 */
 	public function rebind(SourceMap $sources): self
 	{
-		$rebound = new self();
-
-		foreach ($this->entries as $entry) {
-			$rebound->entries[] = $entry->withCondition($entry->getCondition()->rebind($sources));
-		}
-
-		return $rebound;
+		return $this->map(
+			static fn (ConditionItem $entry): ConditionItem => $entry->withCondition(
+				$entry->getCondition()->rebind($sources),
+			),
+		);
 	}
 
 	public function clear(): void

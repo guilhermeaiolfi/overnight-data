@@ -1291,16 +1291,14 @@ final class QueryModelTest extends TestCase
 		self::assertFalse($list->getAll()[0]->isDefault());
 	}
 
-	public function testSelectionListDoesNotExposeLegacyParserOrTagHelpers(): void
+	public function testSelectionListDoesNotExposeLegacyParserHelpers(): void
 	{
 		self::assertFalse(method_exists(SelectionItem::class, 'isParserVisible'));
-		self::assertFalse(method_exists(SelectionItem::class, 'getTags'));
 		self::assertFalse(method_exists(SelectionItem::class, 'isExplicit'));
 		self::assertFalse(method_exists(SelectionList::class, 'filterForParser'));
 		self::assertFalse(method_exists(SelectionList::class, 'getParserItems'));
 		self::assertFalse(method_exists(SelectionList::class, 'getPublicItems'));
 		self::assertFalse(method_exists(SelectionList::class, 'getIdentityItems'));
-		self::assertFalse(method_exists(SelectionList::class, 'getByTag'));
 	}
 
 	public function testLocalDerivedSourceAliasingWrapsTheInnerQuery(): void

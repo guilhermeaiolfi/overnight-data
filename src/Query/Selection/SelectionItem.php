@@ -4,21 +4,38 @@ declare(strict_types=1);
 
 namespace ON\Data\Query\Selection;
 
+use BackedEnum;
 use LogicException;
 use ON\Data\Query\Expression\AliasedExpression;
 use ON\Data\Query\Expression\FieldRef;
 use ON\Data\Query\Expression\StarExpression;
 use ON\Data\Query\Expression\ValueExpressionInterface;
 use ON\Data\Query\SourceMap;
+use ON\Data\Query\Tag\TaggableItemTrait;
+use ON\Data\Query\Tag\TagSet;
 
 final readonly class SelectionItem
 {
+	use TaggableItemTrait;
+
+	private TagSet $tags;
+
 	private ?string $selectionKey;
 
+	/**
+	 * @param BackedEnum|string|list<BackedEnum|string>|TagSet|null $tags
+	 * @param array<string, mixed> $meta
+	 */
 	public function __construct(
 		private ValueExpressionInterface|AliasedExpression|StarExpression $expression,
-		private bool $default = false,
+		bool $default = false,
+		BackedEnum|string|array|TagSet|null $tags = null,
+		private array $meta = [],
 	) {
+		$this->tags = $tags !== null
+			? TagSet::of($tags)
+			: TagSet::of($default ? SelectionTag::DEFAULT : SelectionTag::USER);
+
 		try {
 			$this->selectionKey = $expression->getSelectionKey();
 		} catch (LogicException) {
@@ -77,6 +94,63 @@ final readonly class SelectionItem
 
 	public function isDefault(): bool
 	{
-		return $this->default;
+		return $this->hasTag(SelectionTag::DEFAULT);
+	}
+
+	/**
+	 * @param BackedEnum|string|list<BackedEnum|string>|TagSet $tags
+	 */
+	public function withTags(BackedEnum|string|array|TagSet $tags): self
+	{
+		return new self($this->expression, tags: $tags, meta: $this->meta);
+	}
+
+	/**
+	 * @param BackedEnum|string|list<BackedEnum|string>|TagSet $tags
+	 */
+	public function withAddedTags(BackedEnum|string|array|TagSet $tags): self
+	{
+		return new self($this->expression, tags: $this->tags->withAdded($tags), meta: $this->meta);
+	}
+
+	public function withoutTags(BackedEnum|string ...$patterns): ?self
+	{
+		$remaining = $this->tags->without(...$patterns);
+		if ($remaining === null) {
+			return null;
+		}
+
+		return $remaining->equals($this->tags) ? $this : new self($this->expression, tags: $remaining, meta: $this->meta);
+	}
+
+	public function withoutTagPrefix(BackedEnum|string ...$prefixes): ?self
+	{
+		$remaining = $this->tags->withoutPrefix(...$prefixes);
+		if ($remaining === null) {
+			return null;
+		}
+
+		return $remaining->equals($this->tags) ? $this : new self($this->expression, tags: $remaining, meta: $this->meta);
+	}
+
+	/**
+	 * @param array<string, mixed> $meta
+	 */
+	public function withMeta(array $meta): self
+	{
+		return new self($this->expression, tags: $this->tags, meta: $meta);
+	}
+
+	/**
+	 * @param array<string, mixed> $meta
+	 */
+	public function withAddedMeta(array $meta): self
+	{
+		return new self($this->expression, tags: $this->tags, meta: array_merge($this->meta, $meta));
+	}
+
+	public function withExpression(ValueExpressionInterface|AliasedExpression|StarExpression $expression): self
+	{
+		return new self($expression, tags: $this->tags, meta: $this->meta);
 	}
 }

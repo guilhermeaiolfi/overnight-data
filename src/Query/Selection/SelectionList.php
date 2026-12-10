@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ON\Data\Query\Selection;
 
 use ArrayIterator;
+use BackedEnum;
 use Countable;
 use InvalidArgumentException;
 use IteratorAggregate;
@@ -12,6 +13,7 @@ use ON\Data\Query\Expression\AliasedExpression;
 use ON\Data\Query\Expression\StarExpression;
 use ON\Data\Query\Expression\ValueExpressionInterface;
 use ON\Data\Query\SourceMap;
+use ON\Data\Query\Tag\TagSet;
 use Traversable;
 
 /**
@@ -33,7 +35,7 @@ final class SelectionList implements IteratorAggregate, Countable
 	{
 		$this->clearDefault();
 
-		$item = new SelectionItem($expression, default: true);
+		$item = new SelectionItem($expression, tags: SelectionTag::DEFAULT);
 		$this->appendItem($item);
 
 		return $item;
@@ -41,61 +43,66 @@ final class SelectionList implements IteratorAggregate, Countable
 
 	public function hasDefault(): bool
 	{
-		foreach ($this->entries as $entry) {
-			if ($entry->isDefault()) {
-				return true;
-			}
-		}
-
-		return false;
+		return $this->hasTag(SelectionTag::DEFAULT);
 	}
 
 	public function clearDefault(): void
 	{
-		$remaining = array_values(array_filter(
-			$this->entries,
-			static fn (SelectionItem $entry): bool => ! $entry->isDefault(),
-		));
-
-		if (count($remaining) === count($this->entries)) {
-			return;
-		}
-
-		$this->entries = $remaining;
-		$this->rebuildNamedExpressions();
+		$this->removeByTag(SelectionTag::DEFAULT);
 	}
 
+	/**
+	 * @param BackedEnum|string|list<BackedEnum|string>|TagSet|null $tags
+	 * @param array<string, mixed> $meta
+	 */
 	public function add(
 		ValueExpressionInterface|AliasedExpression|StarExpression $expression,
 		bool $default = false,
+		BackedEnum|string|array|TagSet|null $tags = null,
+		array $meta = [],
 	): SelectionItem {
+		$resolvedTags = $tags !== null
+			? TagSet::of($tags)
+			: TagSet::of($default ? SelectionTag::DEFAULT : SelectionTag::USER);
+
 		foreach ($this->entries as $index => $entry) {
 			if (! $this->expressionsMatch($entry->getExpression(), $expression)) {
 				continue;
 			}
 
-			if ($entry->isDefault() && ! $default) {
-				return $this->entries[$index] = new SelectionItem($expression, default: false);
-			}
-
-			return $entry;
+			return $this->entries[$index] = $this->mergeEntry($entry, $expression, $resolvedTags, $meta);
 		}
 
 		if ($expression instanceof AliasedExpression && isset($this->namedExpressions[$expression->getAlias()])) {
 			throw new InvalidArgumentException(sprintf("Query expression alias '%s' is already selected.", $expression->getAlias()));
 		}
 
-		$item = new SelectionItem($expression, $default);
+		$item = new SelectionItem($expression, tags: $resolvedTags, meta: $meta);
 		$this->appendItem($item);
 
 		return $item;
 	}
 
+	public function addItem(SelectionItem $item): SelectionItem
+	{
+		return $this->add(
+			$item->getExpression(),
+			tags: $item->getTagSet(),
+			meta: $item->getMeta(),
+		);
+	}
+
 	/**
 	 * @param list<ValueExpressionInterface|AliasedExpression|StarExpression> $expressions
+	 * @param BackedEnum|string|list<BackedEnum|string>|TagSet $tags
+	 * @param array<string, mixed> $meta
 	 */
-	public function addAll(array $expressions): void
-	{
+	public function addAll(
+		array $expressions,
+		BackedEnum|string|array|TagSet $tags = SelectionTag::USER,
+		array $meta = [],
+	): void {
+		$resolvedTags = TagSet::of($tags);
 		$incomingAliases = [];
 		$incomingExpressions = [];
 		$pendingEntries = $this->entries;
@@ -127,17 +134,14 @@ final class SelectionList implements IteratorAggregate, Countable
 					continue;
 				}
 
-				if ($entry->isDefault()) {
-					$pendingEntries[$index] = new SelectionItem($expression, default: false);
-				}
-
+				$pendingEntries[$index] = $this->mergeEntry($entry, $expression, $resolvedTags, $meta);
 				$matched = true;
 
 				break;
 			}
 
 			if (! $matched) {
-				$pendingEntries[] = new SelectionItem($expression, default: false);
+				$pendingEntries[] = new SelectionItem($expression, tags: $resolvedTags, meta: $meta);
 			}
 		}
 
@@ -147,6 +151,86 @@ final class SelectionList implements IteratorAggregate, Countable
 		foreach ($incomingExpressions as $alias => $expression) {
 			$this->namedExpressions[$alias] = $expression;
 		}
+	}
+
+	public function removeByTag(BackedEnum|string ...$patterns): void
+	{
+		if ($patterns === []) {
+			return;
+		}
+
+		$this->detachTags(static fn (SelectionItem $entry): ?SelectionItem => $entry->withoutTags(...$patterns));
+	}
+
+	public function removeByPrefix(BackedEnum|string ...$prefixes): void
+	{
+		if ($prefixes === []) {
+			return;
+		}
+
+		$this->detachTags(static fn (SelectionItem $entry): ?SelectionItem => $entry->withoutTagPrefix(...$prefixes));
+	}
+
+	/**
+	 * @param callable(SelectionItem): bool $predicate
+	 */
+	public function removeWhere(callable $predicate): void
+	{
+		$remaining = array_values(array_filter(
+			$this->entries,
+			static fn (SelectionItem $entry): bool => ! $predicate($entry),
+		));
+
+		if (count($remaining) === count($this->entries)) {
+			return;
+		}
+
+		$this->entries = $remaining;
+		$this->rebuildNamedExpressions();
+	}
+
+	public function hasTag(BackedEnum|string $pattern): bool
+	{
+		foreach ($this->entries as $entry) {
+			if ($entry->hasTag($pattern)) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	public function hasPrefix(BackedEnum|string $prefix): bool
+	{
+		foreach ($this->entries as $entry) {
+			if ($entry->hasTagPrefix($prefix)) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * @return list<SelectionItem>
+	 */
+	public function getByTag(BackedEnum|string $pattern): array
+	{
+		return array_values(array_filter(
+			$this->entries,
+			static fn (SelectionItem $entry): bool => $entry->hasTag($pattern),
+		));
+	}
+
+	/**
+	 * @return list<SelectionItem>
+	 */
+	public function getByPrefix(BackedEnum|string $prefix): array
+	{
+		return array_values(array_filter(
+			$this->entries,
+			static fn (SelectionItem $entry): bool => $entry->hasTagPrefix($prefix),
+		));
 	}
 
 	public function replace(ValueExpressionInterface|AliasedExpression|StarExpression ...$expressions): void
@@ -160,7 +244,7 @@ final class SelectionList implements IteratorAggregate, Countable
 	public function merge(self $other): void
 	{
 		foreach ($other->getAll() as $selection) {
-			$this->add($selection->getExpression(), $selection->isDefault());
+			$this->addItem($selection);
 		}
 	}
 
@@ -171,7 +255,8 @@ final class SelectionList implements IteratorAggregate, Countable
 		foreach ($this->entries as $entry) {
 			$projected->add(
 				$entry->getProjectedExpression($sources),
-				$entry->isDefault(),
+				tags: $entry->getTagSet(),
+				meta: $entry->getMeta(),
 			);
 		}
 
@@ -259,6 +344,68 @@ final class SelectionList implements IteratorAggregate, Countable
 			if ($expression instanceof AliasedExpression) {
 				$this->namedExpressions[$expression->getAlias()] = $expression->getExpression();
 			}
+		}
+	}
+
+	/**
+	 * @param array<string, mixed> $meta
+	 */
+	private function mergeEntry(
+		SelectionItem $entry,
+		ValueExpressionInterface|AliasedExpression|StarExpression $expression,
+		TagSet $incomingTags,
+		array $meta,
+	): SelectionItem {
+		$currentTags = $entry->getTagSet();
+		if ($entry->isDefault() && ! $incomingTags->has(SelectionTag::DEFAULT)) {
+			$withoutDefault = $currentTags->without(SelectionTag::DEFAULT);
+			$mergedTags = $withoutDefault !== null ? $withoutDefault->withAdded($incomingTags) : $incomingTags;
+			$targetExpression = $expression;
+		} else {
+			$mergedTags = $currentTags->withAdded($incomingTags);
+			$targetExpression = $entry->getExpression();
+		}
+
+		$mergedMeta = array_merge($entry->getMeta(), $meta);
+		if ($mergedTags->equals($currentTags) && $mergedMeta === $entry->getMeta() && $targetExpression === $entry->getExpression()) {
+			return $entry;
+		}
+
+		return new SelectionItem($targetExpression, tags: $mergedTags, meta: $mergedMeta);
+	}
+
+	/**
+	 * @param callable(SelectionItem): ?SelectionItem $updater
+	 */
+	private function detachTags(callable $updater): void
+	{
+		$updated = [];
+		$changed = false;
+		$pruned = false;
+
+		foreach ($this->entries as $entry) {
+			$next = $updater($entry);
+			if ($next === null) {
+				$changed = true;
+				$pruned = true;
+
+				continue;
+			}
+
+			if ($next !== $entry) {
+				$changed = true;
+			}
+
+			$updated[] = $next;
+		}
+
+		if (! $changed) {
+			return;
+		}
+
+		$this->entries = $updated;
+		if ($pruned) {
+			$this->rebuildNamedExpressions();
 		}
 	}
 }
