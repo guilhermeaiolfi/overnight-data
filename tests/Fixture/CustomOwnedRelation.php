@@ -10,6 +10,8 @@ use ON\Data\Definition\DefinitionInterface;
 use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Definition\Internal\DefinitionFactory;
 use ON\Data\Definition\MetadataTrait;
+use ON\Data\Definition\Relation\ForeignKeyAction;
+use ON\Data\Definition\Relation\ForeignKeySpec;
 use ON\Data\Definition\Relation\RelationCardinality;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Definition\Relation\RelationKeyPairing;
@@ -31,6 +33,9 @@ final class CustomOwnedRelation extends DefinitionNode implements RelationInterf
 			'collectionName' => '',
 			'nullable' => false,
 			'cascade' => true,
+			'foreign_key' => true,
+			'on_delete' => null,
+			'on_update' => null,
 			'exclusive' => false,
 			'load' => 'lazy',
 			'inner_keys' => [],
@@ -97,6 +102,68 @@ final class CustomOwnedRelation extends DefinitionNode implements RelationInterf
 	public function isCascade(): bool
 	{
 		return (bool) $this->get('cascade');
+	}
+
+	public function foreignKey(bool $create = true): self
+	{
+		$this->set('foreign_key', $create);
+
+		return $this;
+	}
+
+	public function hasForeignKey(): bool
+	{
+		$value = $this->get('foreign_key');
+
+		return $value === null ? true : (bool) $value;
+	}
+
+	public function onDelete(ForeignKeyAction|string $action): self
+	{
+		$resolved = $action instanceof ForeignKeyAction ? $action : ForeignKeyAction::fromString($action);
+		$this->set('on_delete', $resolved->value);
+
+		return $this;
+	}
+
+	public function getOnDelete(): ForeignKeyAction
+	{
+		return $this->getExplicitOnDelete() ?? ForeignKeyAction::NO_ACTION;
+	}
+
+	public function getExplicitOnDelete(): ?ForeignKeyAction
+	{
+		$value = $this->get('on_delete');
+
+		return is_string($value) && $value !== '' ? ForeignKeyAction::fromString($value) : null;
+	}
+
+	public function onUpdate(ForeignKeyAction|string $action): self
+	{
+		$resolved = $action instanceof ForeignKeyAction ? $action : ForeignKeyAction::fromString($action);
+		$this->set('on_update', $resolved->value);
+
+		return $this;
+	}
+
+	public function getOnUpdate(): ForeignKeyAction
+	{
+		return $this->getExplicitOnUpdate() ?? ForeignKeyAction::NO_ACTION;
+	}
+
+	public function getExplicitOnUpdate(): ?ForeignKeyAction
+	{
+		$value = $this->get('on_update');
+
+		return is_string($value) && $value !== '' ? ForeignKeyAction::fromString($value) : null;
+	}
+
+	/**
+	 * @return list<ForeignKeySpec>
+	 */
+	public function getForeignKeySpecs(): array
+	{
+		return [];
 	}
 
 	public function exclusive(bool $exclusive): self

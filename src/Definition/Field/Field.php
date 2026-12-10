@@ -24,8 +24,6 @@ class Field extends DefinitionNode implements FieldInterface
 			'required' => false,
 			'searchable' => null,
 			'sensible' => false,
-			'default' => null,
-			'castDefault' => false,
 			'generatedFromRelation' => null,
 			'validation' => null,
 			'validationMessages' => [],
@@ -47,29 +45,6 @@ class Field extends DefinitionNode implements FieldInterface
 		$value = $this->get('generatedFromRelation');
 
 		return is_string($value) ? $value : null;
-	}
-
-	public function default(mixed $default, bool $castDefault = true): self
-	{
-		$this->set('default', $default);
-		$this->set('castDefault', $castDefault);
-
-		return $this;
-	}
-
-	public function getDefault(): mixed
-	{
-		return $this->get('default');
-	}
-
-	public function hasDefault(): bool
-	{
-		return $this->get('default') !== null;
-	}
-
-	public function castDefault(): bool
-	{
-		return (bool) $this->get('castDefault');
 	}
 
 	public function alias(string $alias): self

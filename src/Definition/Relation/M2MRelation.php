@@ -96,6 +96,37 @@ class M2MRelation extends AbstractRelation
 		return (string) $this->get('collection_factory');
 	}
 
+	public function getForeignKeySpecs(): array
+	{
+		$parent = $this->getParent()->getName();
+		$through = $this->getThrough();
+		$throughCollection = $through->getCollectionName();
+		$label = $parent . '.' . $this->getName();
+
+		return [
+			new ForeignKeySpec(
+				owningCollection: $throughCollection,
+				owningFields: $through->getInnerKeys(),
+				referencedCollection: $parent,
+				referencedFields: $this->getInnerKeys(),
+				sourceLabel: $label,
+				enabled: $this->hasForeignKey(),
+				onDelete: $this->getExplicitOnDelete(),
+				onUpdate: $this->getExplicitOnUpdate(),
+			),
+			new ForeignKeySpec(
+				owningCollection: $throughCollection,
+				owningFields: $through->getOuterKeys(),
+				referencedCollection: $this->getCollectionName(),
+				referencedFields: $this->getOuterKeys(),
+				sourceLabel: $label,
+				enabled: $this->hasForeignKey(),
+				onDelete: $this->getExplicitOnDelete(),
+				onUpdate: $this->getExplicitOnUpdate(),
+			),
+		];
+	}
+
 	protected function initializeRuntimeState(): void
 	{
 		parent::initializeRuntimeState();

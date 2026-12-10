@@ -1,0 +1,292 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tests\ON\Data\Database\Schema;
+
+use ON\Data\Database\ConnectionInterface;
+use ON\Data\Database\DatabaseFamily;
+use ON\Data\Database\Schema\SchemaSynchronizer;
+use ON\Data\Definition\Field\SqlDefault;
+use ON\Data\Definition\Registry;
+use ON\Data\Definition\Relation\ForeignKeyAction;
+use PHPUnit\Framework\TestCase;
+use RuntimeException;
+
+final class MySqlSchemaTest extends TestCase
+{
+	public function testIntrospectionAndDiffReconcileDisplayWidthsBackingIndexesAndDefaults(): void
+	{
+		$connection = $this->createStubbedConnection(DatabaseFamily::MySQL, [
+			'TABLES' => [
+				['TABLE_NAME' => 'users'],
+				['TABLE_NAME' => 'posts'],
+			],
+			'COLUMNS' => [
+				[
+					'TABLE_NAME' => 'users',
+					'COLUMN_NAME' => 'id',
+					'COLUMN_TYPE' => 'int(11) unsigned',
+					'IS_NULLABLE' => 'NO',
+					'COLUMN_DEFAULT' => null,
+					'EXTRA' => 'auto_increment',
+				],
+				[
+					'TABLE_NAME' => 'users',
+					'COLUMN_NAME' => 'email',
+					'COLUMN_TYPE' => 'varchar(180)',
+					'IS_NULLABLE' => 'NO',
+					'COLUMN_DEFAULT' => null,
+					'EXTRA' => '',
+				],
+				[
+					'TABLE_NAME' => 'users',
+					'COLUMN_NAME' => 'active',
+					'COLUMN_TYPE' => 'tinyint(1)',
+					'IS_NULLABLE' => 'NO',
+					'COLUMN_DEFAULT' => '1',
+					'EXTRA' => '',
+				],
+				[
+					'TABLE_NAME' => 'users',
+					'COLUMN_NAME' => 'balance',
+					'COLUMN_TYPE' => 'decimal(12,4) unsigned',
+					'IS_NULLABLE' => 'NO',
+					'COLUMN_DEFAULT' => '0.0000',
+					'EXTRA' => '',
+				],
+				[
+					'TABLE_NAME' => 'users',
+					'COLUMN_NAME' => 'created_at',
+					'COLUMN_TYPE' => 'datetime',
+					'IS_NULLABLE' => 'NO',
+					'COLUMN_DEFAULT' => 'CURRENT_TIMESTAMP',
+					'EXTRA' => 'DEFAULT_GENERATED',
+				],
+				[
+					'TABLE_NAME' => 'posts',
+					'COLUMN_NAME' => 'id',
+					'COLUMN_TYPE' => 'int(11) unsigned',
+					'IS_NULLABLE' => 'NO',
+					'COLUMN_DEFAULT' => null,
+					'EXTRA' => 'auto_increment',
+				],
+				[
+					'TABLE_NAME' => 'posts',
+					'COLUMN_NAME' => 'user_id',
+					'COLUMN_TYPE' => 'int(11) unsigned',
+					'IS_NULLABLE' => 'NO',
+					'COLUMN_DEFAULT' => null,
+					'EXTRA' => '',
+				],
+			],
+			'STATISTICS' => [
+				['TABLE_NAME' => 'users', 'INDEX_NAME' => 'PRIMARY', 'NON_UNIQUE' => 0, 'COLUMN_NAME' => 'id', 'SEQ_IN_INDEX' => 1],
+				['TABLE_NAME' => 'users', 'INDEX_NAME' => 'email_unique', 'NON_UNIQUE' => 0, 'COLUMN_NAME' => 'email', 'SEQ_IN_INDEX' => 1],
+				['TABLE_NAME' => 'posts', 'INDEX_NAME' => 'PRIMARY', 'NON_UNIQUE' => 0, 'COLUMN_NAME' => 'id', 'SEQ_IN_INDEX' => 1],
+				// Auto-created MySQL FK backing index must NOT produce a DropIndex op.
+				['TABLE_NAME' => 'posts', 'INDEX_NAME' => 'fk_posts_user_id', 'NON_UNIQUE' => 1, 'COLUMN_NAME' => 'user_id', 'SEQ_IN_INDEX' => 1],
+			],
+			'KEY_COLUMN_USAGE' => [
+				[
+					'TABLE_NAME' => 'posts',
+					'CONSTRAINT_NAME' => 'posts_user_fk',
+					'COLUMN_NAME' => 'user_id',
+					'REFERENCED_TABLE_NAME' => 'users',
+					'REFERENCED_COLUMN_NAME' => 'id',
+					'DELETE_RULE' => 'CASCADE',
+					'UPDATE_RULE' => 'NO ACTION',
+				],
+			],
+		]);
+
+		$registry = new Registry();
+		$registry->collection('user')
+			->table('users')
+			->primaryKey('id')
+			->field('id', 'int')->autoIncrement(true)->unsigned()->end()
+			->field('email', 'string')->maxLength(180)->unique(true)->end()
+			->field('active', 'bool')->default(true)->end()
+			->field('balance', 'decimal')->decimal(12, 4)->unsigned()->default('0.0000')->end()
+			->field('created_at', 'datetime')->default(SqlDefault::currentTimestamp())->end()
+			->end();
+		$registry->collection('post')
+			->table('posts')
+			->primaryKey('id')
+			->field('id', 'int')->autoIncrement(true)->unsigned()->end()
+			->belongsTo('author', 'user')->innerKey('user_id')->outerKey('id')->nullable(false)->onDelete(ForeignKeyAction::CASCADE)->end()
+			->end();
+
+		$diff = (new SchemaSynchronizer())->diff($registry, $connection);
+		self::assertTrue($diff->isEmpty());
+	}
+
+	public function testCompilesInitialTablesWithDeferredCycleForeignKeysAndExecutesWithoutTransaction(): void
+	{
+		$executedSql = [];
+		$transactionCalled = false;
+		$connection = new class (DatabaseFamily::MariaDB, $executedSql, $transactionCalled) implements ConnectionInterface {
+			/** @param list<string> $executedSql */
+			public function __construct(
+				private DatabaseFamily $family,
+				private array &$executedSql,
+				private bool &$transactionCalled,
+			) {
+			}
+
+			public function family(): DatabaseFamily
+			{
+				return $this->family;
+			}
+
+			public function nativeDriver(): mixed
+			{
+				return null;
+			}
+
+			public function isInTransaction(): ?bool
+			{
+				return false;
+			}
+
+			public function tablePrefix(): string
+			{
+				return '';
+			}
+
+			public function fetchAll(string $sql, array $params = []): array
+			{
+				return [];
+			}
+
+			public function fetchOne(string $sql, array $params = []): ?array
+			{
+				return null;
+			}
+
+			public function iterate(string $sql, array $params = []): iterable
+			{
+				return [];
+			}
+
+			public function execute(string $sql, array $params = []): int
+			{
+				$this->executedSql[] = $sql;
+
+				return 0;
+			}
+
+			public function lastInsertId(?string $sequence = null): string|false
+			{
+				return false;
+			}
+
+			public function transaction(callable $callback): mixed
+			{
+				$this->transactionCalled = true;
+
+				return $callback();
+			}
+		};
+
+		$registry = new Registry();
+		$registry->collection('member')
+			->primaryKey('id')
+			->field('id', 'int')->autoIncrement(true)->unsigned()->end()
+			->field('team_id', 'int')->unsigned()->nullable(false)->end()
+			->end();
+		$registry->collection('team')
+			->primaryKey('id')
+			->field('id', 'int')->autoIncrement(true)->unsigned()->end()
+			->field('lead_member_id', 'int')->unsigned()->nullable(true)->end()
+			->belongsTo('lead', 'member')->innerKey('lead_member_id')->outerKey('id')->end()
+			->end();
+		$registry->getCollection('member')
+			?->belongsTo('team', 'team')->innerKey('team_id')->outerKey('id')->end()
+			->end();
+
+		$result = (new SchemaSynchronizer())->push($registry, $connection);
+
+		self::assertTrue($result->applied);
+		self::assertFalse($transactionCalled);
+		self::assertCount(3, $executedSql);
+		self::assertStringContainsString('CREATE TABLE `team`', $executedSql[0]);
+		self::assertStringNotContainsString('ENGINE=', $executedSql[0]);
+		self::assertStringNotContainsString('CHARSET=', $executedSql[0]);
+		self::assertStringContainsString('INT UNSIGNED NOT NULL AUTO_INCREMENT', $executedSql[0]);
+		self::assertStringContainsString('CREATE TABLE `member`', $executedSql[1]);
+		self::assertStringContainsString('CONSTRAINT `fk_member_team_id` FOREIGN KEY', $executedSql[1]);
+		self::assertStringContainsString('ALTER TABLE `team` ADD CONSTRAINT `fk_team_lead_member_id` FOREIGN KEY', $executedSql[2]);
+	}
+
+	/**
+	 * @param array<string, list<array<string, mixed>>> $responses
+	 */
+	private function createStubbedConnection(DatabaseFamily $family, array $responses): ConnectionInterface
+	{
+		return new class ($family, $responses) implements ConnectionInterface {
+			/** @param array<string, list<array<string, mixed>>> $responses */
+			public function __construct(
+				private DatabaseFamily $family,
+				private array $responses,
+			) {
+			}
+
+			public function family(): DatabaseFamily
+			{
+				return $this->family;
+			}
+
+			public function nativeDriver(): mixed
+			{
+				return null;
+			}
+
+			public function isInTransaction(): ?bool
+			{
+				return false;
+			}
+
+			public function tablePrefix(): string
+			{
+				return '';
+			}
+
+			public function fetchAll(string $sql, array $params = []): array
+			{
+				foreach ($this->responses as $needle => $rows) {
+					if (str_contains($sql, $needle)) {
+						return $rows;
+					}
+				}
+
+				throw new RuntimeException('Unexpected SQL: ' . $sql);
+			}
+
+			public function fetchOne(string $sql, array $params = []): ?array
+			{
+				return null;
+			}
+
+			public function iterate(string $sql, array $params = []): iterable
+			{
+				return [];
+			}
+
+			public function execute(string $sql, array $params = []): int
+			{
+				return 0;
+			}
+
+			public function lastInsertId(?string $sequence = null): string|false
+			{
+				return false;
+			}
+
+			public function transaction(callable $callback): mixed
+			{
+				return $callback();
+			}
+		};
+	}
+}

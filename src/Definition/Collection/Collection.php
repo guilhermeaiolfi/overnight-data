@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace ON\Data\Definition\Collection;
 
+use InvalidArgumentException;
 use ON\Data\Definition\Exception\DefinitionNameConflictException;
 use ON\Data\Definition\Exception\InvalidPrimaryKeyException;
 use ON\Data\Definition\Exception\PrimaryKeyNotDefinedException;
@@ -124,6 +125,7 @@ class Collection extends DefinitionNode implements CollectionInterface
 			'metadata' => [],
 			'fields' => [],
 			'relations' => [],
+			'indexes' => [],
 		];
 	}
 
@@ -476,6 +478,92 @@ class Collection extends DefinitionNode implements CollectionInterface
 		$value = $this->get('fileLocation');
 
 		return is_string($value) ? $value : null;
+	}
+
+	public function index(array|string $fields, ?string $name = null, bool $unique = false): self
+	{
+		$fieldList = is_string($fields) ? [$fields] : array_values($fields);
+		if ($fieldList === []) {
+			throw new InvalidArgumentException(sprintf("Collection '%s' index() requires at least one field.", $this->getName()));
+		}
+
+		$normalizedFields = [];
+		foreach ($fieldList as $field) {
+			if (! is_string($field) || trim($field) === '') {
+				throw new InvalidArgumentException(sprintf("Collection '%s' index() field names must be non-empty strings.", $this->getName()));
+			}
+
+			$trimmed = trim($field);
+			if (in_array($trimmed, $normalizedFields, true)) {
+				throw new InvalidArgumentException(sprintf("Collection '%s' index() contains duplicate field '%s'.", $this->getName(), $trimmed));
+			}
+
+			$normalizedFields[] = $trimmed;
+		}
+
+		if ($name !== null) {
+			$name = trim($name);
+			if ($name === '') {
+				throw new InvalidArgumentException(sprintf("Collection '%s' index() name cannot be empty.", $this->getName()));
+			}
+		}
+
+		/** @var list<array{name: ?string, fields: non-empty-list<string>, unique: bool}> $indexes */
+		$indexes = $this->getIndexes();
+		foreach ($indexes as $existing) {
+			if ($existing['fields'] === $normalizedFields && $existing['unique'] === $unique && $existing['name'] === $name) {
+				return $this;
+			}
+		}
+
+		$indexes[] = [
+			'name' => $name,
+			'fields' => $normalizedFields,
+			'unique' => $unique,
+		];
+		$this->set('indexes', $indexes);
+
+		return $this;
+	}
+
+	public function unique(array|string $fields, ?string $name = null): self
+	{
+		return $this->index($fields, $name, true);
+	}
+
+	public function getIndexes(): array
+	{
+		$raw = $this->get('indexes');
+		if (! is_array($raw)) {
+			return [];
+		}
+
+		$normalized = [];
+		foreach ($raw as $entry) {
+			if (! is_array($entry) || ! is_array($entry['fields'] ?? null) || $entry['fields'] === []) {
+				continue;
+			}
+
+			$fields = [];
+			foreach ($entry['fields'] as $field) {
+				if (is_string($field) && $field !== '') {
+					$fields[] = $field;
+				}
+			}
+
+			if ($fields === []) {
+				continue;
+			}
+
+			$name = $entry['name'] ?? null;
+			$normalized[] = [
+				'name' => is_string($name) && $name !== '' ? $name : null,
+				'fields' => $fields,
+				'unique' => (bool) ($entry['unique'] ?? false),
+			];
+		}
+
+		return $normalized;
 	}
 
 	/**

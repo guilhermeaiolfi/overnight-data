@@ -17,6 +17,24 @@ class HasOneRelation extends AbstractRelation
 		]);
 	}
 
+	public function getForeignKeySpecs(): array
+	{
+		$parent = $this->getParent()->getName();
+
+		return [
+			new ForeignKeySpec(
+				owningCollection: $this->getCollectionName(),
+				owningFields: $this->getOuterKeys(),
+				referencedCollection: $parent,
+				referencedFields: $this->getInnerKeys(),
+				sourceLabel: $parent . '.' . $this->getName(),
+				enabled: $this->hasForeignKey(),
+				onDelete: $this->getExplicitOnDelete(),
+				onUpdate: $this->getExplicitOnUpdate(),
+			),
+		];
+	}
+
 	protected function initializeRuntimeState(): void
 	{
 		parent::initializeRuntimeState();

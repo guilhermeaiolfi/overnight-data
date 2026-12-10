@@ -27,6 +27,9 @@ abstract class AbstractRelation extends DefinitionNode implements RelationInterf
 			'class' => static::class,
 			'nullable' => false,
 			'cascade' => true,
+			'foreign_key' => true,
+			'on_delete' => null,
+			'on_update' => null,
 			'exclusive' => false,
 			'load' => 'lazy',
 			'inner_keys' => [],
@@ -143,6 +146,74 @@ abstract class AbstractRelation extends DefinitionNode implements RelationInterf
 	public function isCascade(): bool
 	{
 		return (bool) $this->get('cascade');
+	}
+
+	public function foreignKey(bool $create = true): self
+	{
+		$this->set('foreign_key', $create);
+
+		return $this;
+	}
+
+	public function hasForeignKey(): bool
+	{
+		$value = $this->get('foreign_key');
+
+		return $value === null ? true : (bool) $value;
+	}
+
+	public function onDelete(ForeignKeyAction|string $action): self
+	{
+		$resolved = $action instanceof ForeignKeyAction ? $action : ForeignKeyAction::fromString($action);
+		$this->set('on_delete', $resolved->value);
+
+		return $this;
+	}
+
+	public function getOnDelete(): ForeignKeyAction
+	{
+		return $this->getExplicitOnDelete() ?? ForeignKeyAction::NO_ACTION;
+	}
+
+	public function getExplicitOnDelete(): ?ForeignKeyAction
+	{
+		$value = $this->get('on_delete');
+		if (! is_string($value) || $value === '') {
+			return null;
+		}
+
+		return ForeignKeyAction::fromString($value);
+	}
+
+	public function onUpdate(ForeignKeyAction|string $action): self
+	{
+		$resolved = $action instanceof ForeignKeyAction ? $action : ForeignKeyAction::fromString($action);
+		$this->set('on_update', $resolved->value);
+
+		return $this;
+	}
+
+	public function getOnUpdate(): ForeignKeyAction
+	{
+		return $this->getExplicitOnUpdate() ?? ForeignKeyAction::NO_ACTION;
+	}
+
+	public function getExplicitOnUpdate(): ?ForeignKeyAction
+	{
+		$value = $this->get('on_update');
+		if (! is_string($value) || $value === '') {
+			return null;
+		}
+
+		return ForeignKeyAction::fromString($value);
+	}
+
+	/**
+	 * @return list<ForeignKeySpec>
+	 */
+	public function getForeignKeySpecs(): array
+	{
+		return [];
 	}
 
 	/**

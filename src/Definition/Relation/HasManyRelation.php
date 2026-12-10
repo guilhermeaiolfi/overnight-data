@@ -21,4 +21,26 @@ class HasManyRelation extends AbstractRelation
 	{
 		return RelationCardinality::MANY;
 	}
+
+	public function getForeignKeySpecs(): array
+	{
+		if ($this->getPersistencePlanner() === null) {
+			return [];
+		}
+
+		$parent = $this->getParent()->getName();
+
+		return [
+			new ForeignKeySpec(
+				owningCollection: $this->getCollectionName(),
+				owningFields: $this->getOuterKeys(),
+				referencedCollection: $parent,
+				referencedFields: $this->getInnerKeys(),
+				sourceLabel: $parent . '.' . $this->getName(),
+				enabled: $this->hasForeignKey(),
+				onDelete: $this->getExplicitOnDelete(),
+				onUpdate: $this->getExplicitOnUpdate(),
+			),
+		];
+	}
 }

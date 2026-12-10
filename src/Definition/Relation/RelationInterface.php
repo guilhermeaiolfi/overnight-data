@@ -30,6 +30,27 @@ interface RelationInterface
 
 	public function isCascade(): bool;
 
+	public function foreignKey(bool $create = true): self;
+
+	public function hasForeignKey(): bool;
+
+	public function onDelete(ForeignKeyAction|string $action): self;
+
+	public function getOnDelete(): ForeignKeyAction;
+
+	public function getExplicitOnDelete(): ?ForeignKeyAction;
+
+	public function onUpdate(ForeignKeyAction|string $action): self;
+
+	public function getOnUpdate(): ForeignKeyAction;
+
+	public function getExplicitOnUpdate(): ?ForeignKeyAction;
+
+	/**
+	 * @return list<ForeignKeySpec>
+	 */
+	public function getForeignKeySpecs(): array;
+
 	/**
 	 * Exclusive related rows exist only for this owner. Removing them from the
 	 * relation deletes the target row instead of nulling / disconnecting.

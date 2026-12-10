@@ -20,7 +20,7 @@ final class FloatFieldType implements FieldTypeInterface, StorageTypeProviderInt
 
 	public static function getStorageType(FieldInterface $field): StorageType
 	{
-		return StorageType::float();
+		return StorageType::float($field->isUnsigned());
 	}
 
 	public static function toPhp(mixed $value, LeafNodeResolutionInterface $field): mixed

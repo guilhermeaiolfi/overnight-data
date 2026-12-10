@@ -117,4 +117,19 @@ interface CollectionInterface extends DefinitionInterface
 	public function setFileDefinitionLocation(?string $file = null): void;
 
 	public function getFileDefinitionLocation(): ?string;
+
+	/**
+	 * @param non-empty-list<string>|string $fields
+	 */
+	public function index(array|string $fields, ?string $name = null, bool $unique = false): self;
+
+	/**
+	 * @param non-empty-list<string>|string $fields
+	 */
+	public function unique(array|string $fields, ?string $name = null): self;
+
+	/**
+	 * @return list<array{name: ?string, fields: non-empty-list<string>, unique: bool}>
+	 */
+	public function getIndexes(): array;
 }
