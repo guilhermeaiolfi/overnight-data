@@ -7,6 +7,7 @@ namespace ON\Data\Database\Schema\Ddl;
 use ON\Data\Database\Schema\ColumnSchema;
 use ON\Data\Database\Schema\Diff\CreateTable;
 use ON\Data\Database\Schema\Diff\DropTable;
+use ON\Data\Database\Schema\Diff\TableDependencyOrderer;
 use ON\Data\Database\Schema\Exception\SchemaException;
 use ON\Data\Database\Schema\ForeignKeySchema;
 use ON\Data\Database\Schema\TableSchema;
@@ -88,68 +89,7 @@ abstract class AbstractDdlCompiler implements DdlCompilerInterface
 	 */
 	protected function orderCreateTables(array $creates): array
 	{
-		/** @var array<string, CreateTable> $byTable */
-		$byTable = [];
-		foreach ($creates as $create) {
-			$byTable[$create->table->name] = $create;
-		}
-
-		$ordered = [];
-		$state = []; // 1 = visiting, 2 = visited
-		$deferredForeignKeys = [];
-		$deferredSignatures = [];
-
-		$visit = function (string $tableName) use (
-			&$visit,
-			&$byTable,
-			&$ordered,
-			&$state,
-			&$deferredForeignKeys,
-			&$deferredSignatures,
-		): void {
-			if (($state[$tableName] ?? 0) === 2) {
-				return;
-			}
-
-			$state[$tableName] = 1;
-			$create = $byTable[$tableName];
-
-			foreach ($create->table->foreignKeys as $fk) {
-				$ref = $fk->referencedTable;
-				if ($ref === $tableName || ! isset($byTable[$ref])) {
-					continue;
-				}
-
-				$refState = $state[$ref] ?? 0;
-				if ($refState === 1) {
-					$sig = $tableName . '|' . $fk->name . '|' . $fk->signature();
-					if (! isset($deferredSignatures[$sig])) {
-						$deferredSignatures[$sig] = true;
-						$deferredForeignKeys[] = ['table' => $tableName, 'foreignKey' => $fk];
-					}
-
-					continue;
-				}
-
-				if ($refState === 0) {
-					$visit($ref);
-				}
-			}
-
-			$state[$tableName] = 2;
-			$ordered[] = $create;
-		};
-
-		foreach (array_keys($byTable) as $tableName) {
-			if (($state[$tableName] ?? 0) === 0) {
-				$visit($tableName);
-			}
-		}
-
-		return [
-			'ordered' => $ordered,
-			'deferredForeignKeys' => $deferredForeignKeys,
-		];
+		return TableDependencyOrderer::orderCreates($creates);
 	}
 
 	/**
@@ -158,46 +98,7 @@ abstract class AbstractDdlCompiler implements DdlCompilerInterface
 	 */
 	protected function orderDropTables(array $drops): array
 	{
-		/** @var array<string, DropTable> $byTable */
-		$byTable = [];
-		foreach ($drops as $drop) {
-			$byTable[$drop->table->name] = $drop;
-		}
-
-		$ordered = [];
-		$state = [];
-
-		$visit = function (string $tableName) use (&$visit, &$byTable, &$ordered, &$state): void {
-			if (($state[$tableName] ?? 0) === 2) {
-				return;
-			}
-
-			$state[$tableName] = 1;
-
-			// Drop any table that references $tableName before dropping $tableName itself.
-			foreach ($byTable as $candidateName => $candidateDrop) {
-				if ($candidateName === $tableName) {
-					continue;
-				}
-
-				foreach ($candidateDrop->table->foreignKeys as $fk) {
-					if ($fk->referencedTable === $tableName && ($state[$candidateName] ?? 0) === 0) {
-						$visit($candidateName);
-					}
-				}
-			}
-
-			$state[$tableName] = 2;
-			$ordered[] = $byTable[$tableName];
-		};
-
-		foreach (array_keys($byTable) as $tableName) {
-			if (($state[$tableName] ?? 0) === 0) {
-				$visit($tableName);
-			}
-		}
-
-		return $ordered;
+		return TableDependencyOrderer::orderDrops($drops);
 	}
 
 	protected function compileForeignKeyConstraint(ForeignKeySchema $fk): string

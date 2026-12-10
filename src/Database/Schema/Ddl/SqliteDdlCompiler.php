@@ -62,7 +62,7 @@ final class SqliteDdlCompiler extends AbstractDdlCompiler
 		}
 
 		foreach ($perTableOps as $tableName => $ops) {
-			if ($this->requiresTableRebuild($ops)) {
+			if (self::operationsRequireTableRebuild($ops)) {
 				$requiresForeignKeysDisabled = true;
 				$fromTable = $diff->fromSchema->getTable($tableName);
 				$toTable = $diff->toSchema->getTable($tableName);
@@ -176,9 +176,11 @@ final class SqliteDdlCompiler extends AbstractDdlCompiler
 	}
 
 	/**
+	 * Determine whether the given per-table operations require a 12-step SQLite table rebuild.
+	 *
 	 * @param list<SchemaOperationInterface> $ops
 	 */
-	private function requiresTableRebuild(array $ops): bool
+	public static function operationsRequireTableRebuild(array $ops): bool
 	{
 		foreach ($ops as $op) {
 			if (

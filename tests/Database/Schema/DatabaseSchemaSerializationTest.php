@@ -111,4 +111,34 @@ final class DatabaseSchemaSerializationTest extends TestCase
 		self::assertFalse($stripped->hasTable('app_users'));
 		self::assertSame('users', $stripped->getTable('audit.events')?->foreignKeys[0]->referencedTable);
 	}
+
+	public function testWithTablePrefixQualifiesTablesQualifiedNamesAndForeignKeysAndRoundTrips(): void
+	{
+		$canonical = new DatabaseSchema([
+			'users' => new TableSchema(
+				name: 'users',
+				columns: ['id' => new ColumnSchema('id', StorageType::int())],
+				primaryKey: ['id'],
+				primaryKeyConstraintName: 'pk_users',
+			),
+			'public.events' => new TableSchema(
+				name: 'public.events',
+				columns: ['id' => new ColumnSchema('id', StorageType::uuid())],
+				primaryKey: ['id'],
+				foreignKeys: [
+					new ForeignKeySchema('fk_events_user', ['user_id'], 'public.users', ['id']),
+				],
+			),
+		]);
+
+		$prefixed = $canonical->withTablePrefix('app_');
+
+		self::assertTrue($prefixed->hasTable('app_users'));
+		self::assertTrue($prefixed->hasTable('public.app_events'));
+		self::assertSame('pk_users', $prefixed->getTable('app_users')?->primaryKeyConstraintName);
+		self::assertSame('public.app_users', $prefixed->getTable('public.app_events')?->foreignKeys[0]->referencedTable);
+
+		$roundTripped = $prefixed->stripTablePrefix('app_');
+		self::assertSame([], (new SchemaComparator())->compare($canonical, $roundTripped)->operations);
+	}
 }

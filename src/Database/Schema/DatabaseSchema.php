@@ -32,20 +32,41 @@ final readonly class DatabaseSchema
 		return array_keys($this->tables);
 	}
 
+	public function withTablePrefix(string $tablePrefix): self
+	{
+		if ($tablePrefix === '') {
+			return $this;
+		}
+
+		return $this->mapTableNames(
+			static fn (string $table): string => SchemaNaming::qualifyTable($table, $tablePrefix),
+		);
+	}
+
 	public function stripTablePrefix(string $tablePrefix): self
 	{
 		if ($tablePrefix === '') {
 			return $this;
 		}
 
-		$stripped = [];
+		return $this->mapTableNames(
+			static fn (string $table): string => self::unqualifyPrefix($table, $tablePrefix),
+		);
+	}
+
+	/**
+	 * @param callable(string): string $mapper
+	 */
+	private function mapTableNames(callable $mapper): self
+	{
+		$mapped = [];
 		foreach ($this->tables as $table) {
-			$name = self::unqualifyPrefix($table->name, $tablePrefix);
+			$name = $mapper($table->name);
 			$foreignKeys = array_map(
 				static fn (ForeignKeySchema $fk): ForeignKeySchema => new ForeignKeySchema(
 					name: $fk->name,
 					columns: $fk->columns,
-					referencedTable: self::unqualifyPrefix($fk->referencedTable, $tablePrefix),
+					referencedTable: $mapper($fk->referencedTable),
 					referencedColumns: $fk->referencedColumns,
 					onDelete: $fk->onDelete,
 					onUpdate: $fk->onUpdate,
@@ -53,7 +74,7 @@ final readonly class DatabaseSchema
 				$table->foreignKeys,
 			);
 
-			$stripped[$name] = new TableSchema(
+			$mapped[$name] = new TableSchema(
 				name: $name,
 				columns: $table->columns,
 				primaryKey: $table->primaryKey,
@@ -63,7 +84,7 @@ final readonly class DatabaseSchema
 			);
 		}
 
-		return new self($stripped);
+		return new self($mapped);
 	}
 
 	/**
