@@ -1,0 +1,136 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tests\ON\Data\Query;
+
+use ON\Data\Definition\Registry;
+use function ON\Data\Query\query;
+use ON\Data\Query\Selection\SelectionList;
+use ON\Data\Query\Selection\SelectionTag;
+use ON\Data\Query\SelectQuery;
+use function ON\Data\Query\x;
+use PHPUnit\Framework\TestCase;
+
+final class SelectionTagTest extends TestCase
+{
+	public function testDefaultSelectionTagPromotesWhenExplicitlySelectedAndMergesOnDeduplication(): void
+	{
+		$query = $this->makeUsersQuery();
+		$list = new SelectionList();
+
+		$defaultStar = $list->setDefault($query->title);
+		self::assertSame(['on.default'], $defaultStar->getTags());
+		self::assertTrue($list->hasDefault());
+
+		// Promoting default expression removes on.default and applies the incoming tag + metadata.
+		$promoted = $list->add($query->title, tags: 'restapi.request.field', meta: ['source' => 'request']);
+		self::assertFalse($list->hasDefault());
+		self::assertSame(['restapi.request.field'], $promoted->getTags());
+		self::assertSame(['source' => 'request'], $promoted->getMeta());
+
+		// Adding same expression under another tag deduplicates and merges tags + metadata.
+		$merged = $list->add($query->title, tags: 'on.relation_key', meta: ['internal' => true]);
+		self::assertCount(1, $list->getAll());
+		self::assertSame(['restapi.request.field', 'on.relation_key'], $merged->getTags());
+		self::assertSame(['source' => 'request', 'internal' => true], $merged->getMeta());
+
+		// Detach-and-prune: removing on.relation_key leaves title alive because restapi.request.field remains.
+		$list->removeByTag('on.relation_key');
+		self::assertCount(1, $list->getAll());
+		self::assertSame(['restapi.request.field'], $list->getAll()[0]->getTags());
+
+		// Removing remaining prefix drops the entry and updates namedExpressions.
+		$list->add(x()->literal(1)->as('extra'), tags: 'restapi.request.extra');
+		self::assertTrue($list->hasNamedExpression('extra'));
+		$list->removeByPrefix('restapi.request');
+		self::assertCount(0, $list->getAll());
+		self::assertFalse($list->hasNamedExpression('extra'));
+	}
+
+	public function testSelectQueryTaggedAndWithSelectionTagsSurviveCopyAndDetachPrune(): void
+	{
+		$query = $this->makeUsersQuery();
+
+		$query->selectTagged('on.internal.relation_key', $query->id);
+		$query->withSelectionTags('restapi.request', function (SelectQuery $q): void {
+			$q->withSelectionTags('restapi.request.public', function (SelectQuery $q): void {
+				$q->select($q->id, $q->name->as('display_name'));
+			}, ['public' => true]);
+		}, ['origin' => 'http']);
+
+		self::assertTrue($query->hasSelectionTag('on.internal.relation_key'));
+		self::assertTrue($query->hasSelectionPrefix('restapi.request'));
+		self::assertCount(2, $query->getSelections()->getByTag('restapi.request.*'));
+
+		$idItem = $query->getSelections()->getAll()[0];
+		self::assertSame(
+			['on.internal.relation_key', 'restapi.request', 'restapi.request.public'],
+			$idItem->getTags(),
+		);
+		self::assertSame(['origin' => 'http', 'public' => true], $idItem->getMeta());
+
+		$copy = $query->copy();
+		$copiedId = $copy->getSelections()->getAll()[0];
+		self::assertSame($idItem->getTags(), $copiedId->getTags());
+		self::assertSame($idItem->getMeta(), $copiedId->getMeta());
+
+		// Stripping on.internal preserves $copy->id since it is also user/restapi-requested.
+		$copy->withoutSelectionPrefix(SelectionTag::INTERNAL);
+		self::assertCount(2, $copy->getSelections()->getAll());
+		self::assertTrue($copy->getSelections()->hasNamedExpression('display_name'));
+
+		// Stripping restapi.request removes display_name AND id (no tags remain on either).
+		$copy->withoutSelectionPrefix('restapi.request');
+		self::assertCount(0, $copy->getSelections()->getAll());
+		self::assertFalse($copy->getSelections()->hasNamedExpression('display_name'));
+	}
+
+	public function testRelationRefSelectTaggedAppendsWithoutWipingExistingSelections(): void
+	{
+		$registry = new Registry();
+		$users = $registry->collection('users');
+		$users->primaryKey('id');
+		$users->field('id', 'int');
+		$users->field('name', 'string');
+		$users->hasMany('posts', 'posts')->innerKey('id')->outerKey('user_id')->end();
+
+		$posts = $registry->collection('posts');
+		$posts->primaryKey('id');
+		$posts->field('id', 'int');
+		$posts->field('user_id', 'int');
+		$posts->field('title', 'string');
+
+		$query = query($registry->getCollection('users'));
+		$rel = $query->relation('posts');
+		self::assertTrue($rel->hasDefaultSelection());
+
+		$rel->selectTagged('restapi.request.field', 'title');
+		self::assertFalse($rel->hasDefaultSelection());
+
+		$rel->selectTagged('on.internal.fk', 'user_id');
+		$items = $rel->getSelections()->getAll();
+		self::assertCount(2, $items);
+		self::assertSame(['restapi.request.field'], $items[0]->getTags());
+		self::assertSame(['on.internal.fk'], $items[1]->getTags());
+
+		$copy = $query->copy();
+		$copiedRel = $copy->relation('posts');
+		self::assertCount(2, $copiedRel->getSelections()->getAll());
+		$copiedRel->withoutSelectionPrefix(SelectionTag::INTERNAL);
+		self::assertCount(1, $copiedRel->getSelections()->getAll());
+		self::assertSame('title', $copiedRel->getSelections()->getAll()[0]->getSelectionKey());
+	}
+
+	private function makeUsersQuery(): SelectQuery
+	{
+		$registry = new Registry();
+		$users = $registry->collection('users');
+		$users->primaryKey('id');
+		$users->field('id', 'int');
+		$users->field('name', 'string');
+		$users->field('title', 'string');
+
+		return query($registry->getCollection('users'));
+	}
+}

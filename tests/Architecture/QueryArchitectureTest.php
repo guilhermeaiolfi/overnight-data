@@ -144,7 +144,6 @@ final class QueryArchitectureTest extends TestCase
 		self::assertFalse(class_exists('ON\Data\Query\Relation\RelationSelection'));
 		self::assertFalse(class_exists('ON\Data\Query\Relation\RelationSelectionTree'));
 		self::assertFalse(class_exists('ON\Data\Query\Relation\RelationQueryPlanner'));
-		self::assertFalse(class_exists('ON\Data\Query\Selection\SelectionTag'));
 		self::assertSame(LoaderInterface::class, $this->methodReturnType(RelationLoadBranch::class, 'getLoader'));
 		self::assertSame('ON\Data\Query\Relation\RelationRef', $this->methodReturnType(RelationLoadBranch::class, 'getRelationRef'));
 		self::assertSame('bool', $this->methodReturnType(RelationLoadBranch::class, 'returnsMany'));

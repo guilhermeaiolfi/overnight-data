@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace ON\Data\Query;
 
+use BackedEnum;
 use InvalidArgumentException;
 use ON\Data\Database\Exception\QueryNotExecutableException;
 use ON\Data\Database\QueryExecutorInterface;
@@ -34,11 +35,16 @@ use ON\Data\Query\Schema\QueryRepresentationSchemaCompiler;
 use ON\Data\Query\Schema\SchemaQueryBuilder;
 use ON\Data\Query\Selection\SelectionList;
 use ON\Data\Query\Sort\Sort;
+use ON\Data\Query\Tag\ConditionTaggableTrait;
+use ON\Data\Query\Tag\SelectionTaggableTrait;
+use ON\Data\Query\Tag\TagSet;
 use ON\Data\Schema\RepresentationSchema;
 
 final class SelectQuery implements QuerySourceInterface
 {
 	use CollectionMembersTrait;
+	use ConditionTaggableTrait;
+	use SelectionTaggableTrait;
 
 	/**
 	 * @var list<Join>
@@ -226,7 +232,7 @@ final class SelectQuery implements QuerySourceInterface
 		$copy->selections->merge($this->selections->projectTo($map));
 		$copy->conditions->clear();
 		foreach ($this->conditions->rebind($map)->getItems() as $item) {
-			$copy->conditions->add($item->getCondition(), $item->getTag());
+			$copy->conditions->addItem($item);
 		}
 
 		foreach ($this->joins as $join) {
@@ -284,13 +290,30 @@ final class SelectQuery implements QuerySourceInterface
 		}
 
 		if ($normalized !== []) {
+			[$tags, $meta] = $this->resolveActiveSelectionContext();
 			$this->selections->clearDefault();
-			$this->selections->addAll($normalized);
+			$this->selections->addAll($normalized, $tags, $meta);
 		}
 
 		$this->assertNoRelationSelectionCollisions();
 
 		return $this;
+	}
+
+	/**
+	 * @param BackedEnum|string|list<BackedEnum|string>|TagSet $tags
+	 */
+	public function selectTagged(
+		BackedEnum|string|array|TagSet $tags,
+		ValueExpressionInterface|AliasedExpression|StarExpression|SelectQuery|RelationRef ...$expressions,
+	): self {
+		if ($expressions === []) {
+			throw new InvalidArgumentException('SelectQuery::selectTagged() requires at least one expression.');
+		}
+
+		return $this->withSelectionTags($tags, function () use ($expressions): void {
+			$this->select(...$expressions);
+		});
 	}
 
 	public function where(ConditionInterface ...$conditions): self
@@ -299,9 +322,24 @@ final class SelectQuery implements QuerySourceInterface
 			throw new InvalidArgumentException('SelectQuery::where() requires at least one condition.');
 		}
 
-		$this->conditions->addAll($conditions, ConditionTag::USER);
+		[$tags, $meta] = $this->resolveActiveConditionContext();
+		$this->conditions->addAll($conditions, $tags, $meta);
 
 		return $this;
+	}
+
+	/**
+	 * @param BackedEnum|string|list<BackedEnum|string>|TagSet $tags
+	 */
+	public function whereTagged(BackedEnum|string|array|TagSet $tags, ConditionInterface ...$conditions): self
+	{
+		if ($conditions === []) {
+			throw new InvalidArgumentException('SelectQuery::whereTagged() requires at least one condition.');
+		}
+
+		return $this->withConditionTags($tags, function () use ($conditions): void {
+			$this->where(...$conditions);
+		});
 	}
 
 	public function groupBy(ValueExpressionInterface|SelectQuery ...$expressions): self
@@ -505,19 +543,6 @@ final class SelectQuery implements QuerySourceInterface
 	public function getJoins(): array
 	{
 		return $this->joins;
-	}
-
-	/**
-	 * @return list<ConditionInterface>
-	 */
-	public function getConditions(): array
-	{
-		return $this->conditions->getAll();
-	}
-
-	public function getConditionList(): ConditionList
-	{
-		return $this->conditions;
 	}
 
 	/**

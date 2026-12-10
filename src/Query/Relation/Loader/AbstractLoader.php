@@ -7,7 +7,6 @@ namespace ON\Data\Query\Relation\Loader;
 use Closure;
 use LogicException;
 use ON\Data\Definition\Relation\RelationKeyPairing;
-use ON\Data\Query\Condition\ConditionInterface;
 use ON\Data\Query\Condition\ConditionTag;
 use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Expression\FieldRef;
@@ -156,19 +155,17 @@ abstract class AbstractLoader implements LoaderInterface
 
 	protected function applySeparateQueryConditions(RelationLoadBranch $branch): void
 	{
-		$conditions = $branch->getRelationRef()->getConditions();
+		$conditions = $branch->getRelationRef()->getConditionList();
 
-		if ($conditions === []) {
+		if ($conditions->count() === 0) {
 			return;
 		}
 
 		$query = $branch->getQuery();
-		$query->where(...array_map(
-			static fn (ConditionInterface $condition): ConditionInterface => $condition->rebind(
-				SourceMap::of($branch->getRelationRef(), $query),
-			),
-			$conditions,
-		));
+		$rebound = $conditions->rebind(SourceMap::of($branch->getRelationRef(), $query));
+		foreach ($rebound->getItems() as $item) {
+			$query->getConditionList()->addItem($item);
+		}
 	}
 
 	protected function applySeparateQueryOptions(RelationLoadBranch $branch): void

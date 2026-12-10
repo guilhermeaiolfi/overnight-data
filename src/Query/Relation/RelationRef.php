@@ -5,12 +5,15 @@ declare(strict_types=1);
 namespace ON\Data\Query\Relation;
 
 use ArgumentCountError;
+use BackedEnum;
 use InvalidArgumentException;
 use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Query\CollectionMembersTrait;
 use ON\Data\Query\Condition\ConditionInterface;
+use ON\Data\Query\Condition\ConditionList;
+use ON\Data\Query\Condition\ConditionTag;
 use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Exception\RelationSelectionException;
 use ON\Data\Query\Expression\AliasedExpression;
@@ -23,12 +26,17 @@ use ON\Data\Query\Selection\SelectionList;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Query\Sort\Sort;
 use ON\Data\Query\SourceMap;
+use ON\Data\Query\Tag\ConditionTaggableTrait;
+use ON\Data\Query\Tag\SelectionTaggableTrait;
+use ON\Data\Query\Tag\TagSet;
 use ReflectionClass;
 use ReflectionException;
 
 final class RelationRef implements QuerySourceInterface
 {
 	use CollectionMembersTrait;
+	use ConditionTaggableTrait;
+	use SelectionTaggableTrait;
 
 	private ?LoaderInterface $loader = null;
 
@@ -40,10 +48,7 @@ final class RelationRef implements QuerySourceInterface
 
 	private readonly SelectionList $selections;
 
-	/**
-	 * @var list<ConditionInterface>
-	 */
-	private array $conditions = [];
+	private readonly ConditionList $conditions;
 
 	/**
 	 * @var list<Sort>
@@ -72,6 +77,7 @@ final class RelationRef implements QuerySourceInterface
 		}
 		$this->selections = new SelectionList();
 		$this->selections->setDefault($this->all());
+		$this->conditions = new ConditionList();
 	}
 
 	public function getQuery(): SelectQuery
@@ -125,19 +131,12 @@ final class RelationRef implements QuerySourceInterface
 	}
 
 	/**
-	 * @return list<ConditionInterface>
-	 */
-	public function getConditions(): array
-	{
-		return $this->conditions;
-	}
-
-	/**
 	 * @param list<ConditionInterface> $conditions
 	 */
 	public function setConditions(array $conditions): self
 	{
-		$this->conditions = array_values($conditions);
+		$this->conditions->clear();
+		$this->conditions->addAll(array_values($conditions), ConditionTag::USER);
 
 		return $this;
 	}
@@ -233,10 +232,10 @@ final class RelationRef implements QuerySourceInterface
 		$target->selections->merge($this->selections->projectTo($sources));
 		$target->selected = $this->selected;
 
-		$target->setConditions(array_map(
-			static fn (ConditionInterface $condition): ConditionInterface => $condition->rebind($sources),
-			$this->conditions,
-		));
+		$target->conditions->clear();
+		foreach ($this->conditions->rebind($sources)->getItems() as $item) {
+			$target->conditions->addItem($item);
+		}
 		$target->setSorts(array_map(
 			static fn (Sort $sort): Sort => $sort->rebind($sources),
 			$this->sorts
@@ -368,6 +367,53 @@ final class RelationRef implements QuerySourceInterface
 			throw RelationSelectionException::emptyRelationSelection($this->getPath());
 		}
 
+		$normalized = $this->normalizeSelectExpressions($expressions);
+
+		if ($normalized !== []) {
+			[$tags, $meta] = $this->resolveActiveSelectionContext();
+			$this->selections->clear();
+			$this->selections->addAll($normalized, $tags, $meta);
+		}
+
+		$this->markSelected();
+
+		return $this;
+	}
+
+	/**
+	 * @param BackedEnum|string|list<BackedEnum|string>|TagSet $tags
+	 */
+	public function selectTagged(
+		BackedEnum|string|array|TagSet $tags,
+		string|ValueExpressionInterface|AliasedExpression|StarExpression|self ...$expressions,
+	): self {
+		$this->assertSelectable();
+
+		if ($expressions === []) {
+			throw RelationSelectionException::emptyRelationSelection($this->getPath());
+		}
+
+		$normalized = $this->normalizeSelectExpressions($expressions);
+
+		if ($normalized !== []) {
+			$this->withSelectionTags($tags, function () use ($normalized): void {
+				[$resolvedTags, $meta] = $this->resolveActiveSelectionContext();
+				$this->selections->clearDefault();
+				$this->selections->addAll($normalized, $resolvedTags, $meta);
+			});
+		}
+
+		$this->markSelected();
+
+		return $this;
+	}
+
+	/**
+	 * @param list<string|ValueExpressionInterface|AliasedExpression|StarExpression|self> $expressions
+	 * @return list<ValueExpressionInterface|AliasedExpression|StarExpression>
+	 */
+	private function normalizeSelectExpressions(array $expressions): array
+	{
 		$normalized = [];
 		$seenOwnFields = [];
 
@@ -432,14 +478,7 @@ final class RelationRef implements QuerySourceInterface
 			$normalized[] = $item;
 		}
 
-		if ($normalized !== []) {
-			$this->selections->clear();
-			$this->selections->addAll($normalized);
-		}
-
-		$this->markSelected();
-
-		return $this;
+		return $normalized;
 	}
 
 	public function load(): self
@@ -473,10 +512,27 @@ final class RelationRef implements QuerySourceInterface
 
 		$this->assertSelectable();
 
-		array_push($this->conditions, ...$conditions);
+		[$tags, $meta] = $this->resolveActiveConditionContext();
+		$this->conditions->addAll($conditions, $tags, $meta);
 		$this->selected = true;
 
 		return $this;
+	}
+
+	/**
+	 * @param BackedEnum|string|list<BackedEnum|string>|TagSet $tags
+	 */
+	public function whereTagged(BackedEnum|string|array|TagSet $tags, ConditionInterface ...$conditions): self
+	{
+		$this->assertSelectable();
+
+		if ($conditions === []) {
+			throw new InvalidArgumentException('RelationRef::whereTagged() requires at least one condition.');
+		}
+
+		return $this->withConditionTags($tags, function () use ($conditions): void {
+			$this->where(...$conditions);
+		});
 	}
 
 	public function orderBy(Sort ...$sorts): self

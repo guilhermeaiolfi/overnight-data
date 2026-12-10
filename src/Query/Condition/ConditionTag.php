@@ -9,11 +9,17 @@ use ON\Data\Query\SelectQuery;
 enum ConditionTag: string
 {
 	/** Caller {@see SelectQuery::where()}. */
-	case USER = 'user';
+	case USER = 'on.user';
+
+	/** Toggleable application/definition scopes (e.g. soft delete, published). */
+	case SCOPE = 'scope';
+
+	/** Security / tenant / authorization policies. */
+	case POLICY = 'policy';
 
 	/** Separate-query parent-key IN / OR correlation (chunk-replaced). */
-	case CORRELATION = 'correlation';
+	case CORRELATION = 'on.correlation';
 
 	/** Temporary primary-key predicate for {@see SelectQuery::fetchOne()} identity sugar. */
-	case IDENTITY = 'identity';
+	case IDENTITY = 'on.identity';
 }
