@@ -10,7 +10,7 @@ use InvalidArgumentException;
 use ON\Data\Definition\Registry;
 use ON\Data\ORM\Exception\InvalidCommandException;
 use ON\Data\ORM\Exception\NonTransactionalFlushException;
-use ON\Data\ORM\History\FlushCapture;
+use ON\Data\ORM\History\FlushChange;
 use ON\Data\ORM\History\FlushChangeOperation;
 use ON\Data\ORM\History\FlushCommit;
 use ON\Data\ORM\History\FlushHistory;
@@ -229,13 +229,11 @@ final class FlushHistoryTest extends TestCase
 			'binary' => "\xff",
 			'binaryMap' => ["\xff" => 'value'],
 		]);
-		$capture = new FlushCapture();
-		$capture->recordCommand($command, new CommandResult(1, ['id' => 1]));
+		$change = FlushChange::fromCommand($command, new CommandResult(1, ['id' => 1]));
 		unset($opaque, $command);
 		$date->modify('+1 day');
 		self::assertNull($opaqueReference->get());
 
-		[$change] = $capture->getChanges();
 		self::assertFalse($change->isReversible());
 		self::assertSame(FlushChangeOperation::Insert, $change->operation);
 		self::assertSame('insert', $change->toArray()['operation']);
@@ -249,6 +247,6 @@ final class FlushHistoryTest extends TestCase
 		], $change->toArray()['after']);
 
 		$this->expectException(InvalidCommandException::class);
-		$capture->recordCommand(new TestCommand($collection), new CommandResult(1));
+		FlushChange::fromCommand(new TestCommand($collection), new CommandResult(1));
 	}
 }

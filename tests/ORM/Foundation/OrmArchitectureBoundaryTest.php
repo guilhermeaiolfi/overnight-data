@@ -95,7 +95,7 @@ final class OrmArchitectureBoundaryTest extends TestCase
 	{
 		$files = [
 			'ChangeSet.php',
-			'FlushAttempt.php',
+			'Internal/FlushAttempt.php',
 			'FlushCompiler.php',
 			'FlushExecutor.php',
 			'FlushPlan.php',

@@ -27,6 +27,10 @@ final class PdoConnection implements ConnectionInterface
 	/** @var array<int, mixed> */
 	private readonly array $statementOptions;
 
+	private bool $rollbackOnly = false;
+
+	private ?Throwable $rollbackCause = null;
+
 	public function __construct(
 		private readonly PDO $pdo,
 		private readonly string $tablePrefix = '',
@@ -149,19 +153,50 @@ final class PdoConnection implements ConnectionInterface
 			return $this->withinSavepoint($callback);
 		}
 
-		$this->pdo->beginTransaction();
+		$this->rollbackOnly = false;
+		$this->rollbackCause = null;
+
+		if (! $this->pdo->beginTransaction()) {
+			throw new RuntimeException('Failed to start database transaction.');
+		}
 
 		try {
 			$result = $callback();
-			$this->pdo->commit();
+
+			if (! $this->pdo->inTransaction()) {
+				throw new RuntimeException('Database transaction ended unexpectedly before commit.');
+			}
+
+			if ($this->rollbackOnly) {
+				throw new RuntimeException(
+					'Database transaction was marked rollback-only and cannot be committed.',
+					previous: $this->rollbackCause,
+				);
+			}
+
+			if (! $this->pdo->commit()) {
+				throw new RuntimeException('Database transaction commit failed.');
+			}
 
 			return $result;
 		} catch (Throwable $error) {
 			if ($this->pdo->inTransaction()) {
-				$this->pdo->rollBack();
+				try {
+					if (! $this->pdo->rollBack()) {
+						throw new RuntimeException('PDO::rollBack() returned false.');
+					}
+				} catch (Throwable $rollbackError) {
+					throw new RuntimeException(
+						'Transaction rollback failed: ' . $rollbackError->getMessage(),
+						previous: $error,
+					);
+				}
 			}
 
 			throw $error;
+		} finally {
+			$this->rollbackOnly = false;
+			$this->rollbackCause = null;
 		}
 	}
 
@@ -172,32 +207,67 @@ final class PdoConnection implements ConnectionInterface
 	 */
 	private function withinSavepoint(callable $callback): mixed
 	{
+		if ($this->family === DatabaseFamily::Other) {
+			throw new RuntimeException("Nested savepoints are not supported for database family 'other'.");
+		}
+
+		if ($this->rollbackOnly) {
+			throw new RuntimeException(
+				'Cannot start a nested savepoint because the enclosing transaction is marked rollback-only.',
+				previous: $this->rollbackCause,
+			);
+		}
+
 		$name = 'ondata_' . bin2hex(random_bytes(10));
 		$sqlServer = $this->family === DatabaseFamily::SqlServer;
-		$this->pdo->exec(($sqlServer ? 'SAVE TRANSACTION ' : 'SAVEPOINT ') . $name);
+		$this->execTransactionSql(($sqlServer ? 'SAVE TRANSACTION ' : 'SAVEPOINT ') . $name);
 
 		try {
 			$result = $callback();
+
+			if (! $this->pdo->inTransaction()) {
+				throw new RuntimeException('Database transaction ended unexpectedly inside a nested savepoint.');
+			}
+
+			if ($this->rollbackOnly) {
+				throw new RuntimeException(
+					'Nested savepoint was marked rollback-only and cannot be released.',
+					previous: $this->rollbackCause,
+				);
+			}
+
+			if (! $sqlServer) {
+				$this->execTransactionSql('RELEASE SAVEPOINT ' . $name);
+			}
+
+			return $result;
 		} catch (Throwable $error) {
 			if ($this->pdo->inTransaction()) {
 				try {
-					$this->pdo->exec(($sqlServer ? 'ROLLBACK TRANSACTION ' : 'ROLLBACK TO SAVEPOINT ') . $name);
+					$this->execTransactionSql(($sqlServer ? 'ROLLBACK TRANSACTION ' : 'ROLLBACK TO SAVEPOINT ') . $name);
 					if (! $sqlServer) {
-						$this->pdo->exec('RELEASE SAVEPOINT ' . $name);
+						$this->execTransactionSql('RELEASE SAVEPOINT ' . $name);
 					}
 				} catch (Throwable $cleanup) {
+					$this->rollbackOnly = true;
+					$this->rollbackCause ??= $cleanup;
+
 					throw new RuntimeException('Savepoint rollback failed: ' . $cleanup->getMessage(), previous: $error);
 				}
+			} else {
+				$this->rollbackOnly = false;
+				$this->rollbackCause = null;
 			}
 
 			throw $error;
 		}
+	}
 
-		if (! $sqlServer) {
-			$this->pdo->exec('RELEASE SAVEPOINT ' . $name);
+	private function execTransactionSql(string $sql): void
+	{
+		if ($this->pdo->exec($sql) === false) {
+			throw new RuntimeException('Failed to execute transaction statement: ' . $sql);
 		}
-
-		return $result;
 	}
 
 	/** @param list<mixed> $params */

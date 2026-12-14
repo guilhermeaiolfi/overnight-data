@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace ON\Data\ORM\Persistence;
+namespace ON\Data\ORM\Persistence\Internal;
 
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Field\Generator\When;
@@ -10,6 +10,17 @@ use ON\Data\Key;
 use ON\Data\ORM\Exception\InvalidCommandException;
 use ON\Data\ORM\Exception\RelationPersistenceException;
 use ON\Data\ORM\Exception\StateException;
+use ON\Data\ORM\Persistence\CommandExecutorInterface;
+use ON\Data\ORM\Persistence\CommandResult;
+use ON\Data\ORM\Persistence\DeleteCommand;
+use ON\Data\ORM\Persistence\ExecutedWrite;
+use ON\Data\ORM\Persistence\FieldGeneratorApplier;
+use ON\Data\ORM\Persistence\FlushObserverInterface;
+use ON\Data\ORM\Persistence\FlushPlan;
+use ON\Data\ORM\Persistence\InsertCommand;
+use ON\Data\ORM\Persistence\RowEffect;
+use ON\Data\ORM\Persistence\RowEffectOperation;
+use ON\Data\ORM\Persistence\UpdateCommand;
 use ON\Data\ORM\Record\RecordSnapshot;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Record\ValueRef;
@@ -41,17 +52,20 @@ final class FlushAttempt
 	/** @var list<string> */
 	private array $noOpCleanedRecords = [];
 
-	/** @var list<CommandResult> */
-	private array $commandResults = [];
+	/** @var list<ExecutedWrite> */
+	private array $executedWrites = [];
 
 	public function __construct(
 		private readonly FlushPlan $plan,
-		private readonly ?FlushScopeInterface $scope = null,
+		private readonly ?FlushObserverInterface $observer = null,
 		private readonly FieldGeneratorApplier $fieldGenerators = new FieldGeneratorApplier(),
-		private readonly AffectedRowsValidator $affectedRows = new AffectedRowsValidator(),
 	) {
+		$suppressedHashes = array_flip($plan->getSuppressedRecords());
 		foreach ($plan->getChangeSet()->getAllRecords() as $snapshot) {
-			$this->workingValues[$snapshot->getStateHash()] = $snapshot->getValues();
+			$hash = $snapshot->getStateHash();
+			$this->workingValues[$hash] = isset($suppressedHashes[$hash])
+				? ($snapshot->isNew() ? [] : $snapshot->getOriginalValues())
+				: $snapshot->getValues();
 		}
 	}
 
@@ -70,7 +84,7 @@ final class FlushAttempt
 				? ($this->workingValues[$write->record->getStateHash()] ?? $write->record->getValues())
 				: [];
 			$originalValues = $write->record?->getOriginalValues() ?? [];
-			$command = $this->buildCommand($write, $values, $uniqueIdentity, $existingValues, $originalValues);
+			[$command, $phpGenerated] = $this->buildCommand($write, $values, $uniqueIdentity, $existingValues, $originalValues);
 
 			if ($command === null) {
 				if ($write->record !== null) {
@@ -81,9 +95,10 @@ final class FlushAttempt
 			}
 
 			$result = $executor->execute($command);
-			$this->affectedRows->validate($command, $result);
-			$this->commandResults[] = $result;
-			$this->scope?->recordCommand($command, $result, $write->record);
+			$command->assertAffectedRows($result);
+			$receipt = $this->buildReceipt($write, $command, $result, $uniqueIdentity, $phpGenerated);
+			$this->executedWrites[] = $receipt;
+			$this->observer?->recordExecutedWrite($receipt);
 
 			$this->recordOutcome($write, $values, $result);
 		}
@@ -127,11 +142,11 @@ final class FlushAttempt
 	}
 
 	/**
-	 * @return list<CommandResult>
+	 * @return list<ExecutedWrite>
 	 */
-	public function getCommandResults(): array
+	public function getExecutedWrites(): array
 	{
-		return $this->commandResults;
+		return $this->executedWrites;
 	}
 
 	public function publish(SessionContext $context, ?StagedSync $stagedSync = null): void
@@ -190,8 +205,10 @@ final class FlushAttempt
 			}
 		}
 
+		$suppressedHashes = array_flip($this->plan->getSuppressedRecords());
+
 		foreach ([...$this->plan->getNoOpCleanRecords(), ...$this->noOpCleanedRecords] as $hash) {
-			if (isset($handled[$hash]) || isset($allRemovedHashes[$hash])) {
+			if (isset($handled[$hash]) || isset($allRemovedHashes[$hash]) || isset($suppressedHashes[$hash])) {
 				continue;
 			}
 			$handled[$hash] = true;
@@ -213,7 +230,7 @@ final class FlushAttempt
 			$relationState->clearChanges();
 		}
 
-		$stagedSync?->acknowledgeBaselines($allRemovedHashes);
+		$stagedSync?->acknowledgeBaselines($allRemovedHashes + $suppressedHashes);
 
 		if ($allRemovedHashes === []) {
 			return;
@@ -257,7 +274,7 @@ final class FlushAttempt
 	 * @param array<string, mixed> $values
 	 * @return array<string, mixed>
 	 */
-	private function resolveValueMap(array $values, PlannedWrite $write, string $slot): array
+	private function resolveValueMap(array $values, RowEffect $write, string $slot): array
 	{
 		$resolved = [];
 		foreach ($values as $field => $value) {
@@ -274,7 +291,7 @@ final class FlushAttempt
 	 */
 	private function resolveRef(
 		ValueRef $ref,
-		PlannedWrite $write,
+		RowEffect $write,
 		string $slot,
 		string $field,
 		array $visiting = [],
@@ -342,11 +359,11 @@ final class FlushAttempt
 	 * @param array<string, mixed> $values
 	 * @param array<string, mixed> $uniqueIdentity
 	 */
-	private function assertValueAgreements(PlannedWrite $write, array $values, array $uniqueIdentity): void
+	private function assertValueAgreements(RowEffect $write, array $values, array $uniqueIdentity): void
 	{
 		$slot = $write->operation === RowEffectOperation::Delete ? 'identity' : 'values';
 
-		foreach ($write->deferredValueAgreements as $agreement) {
+		foreach ($write->valueAgreements as $agreement) {
 			$field = $agreement['field'];
 			$agreed = $agreement['value'] instanceof ValueRef
 				? $this->resolveRef($agreement['value'], $write, $slot, $field)
@@ -374,14 +391,15 @@ final class FlushAttempt
 	 * @param array<string, mixed> $uniqueIdentity
 	 * @param array<string, mixed> $existingValues
 	 * @param array<string, mixed> $originalValues
+	 * @return array{0: ?RowCommand, 1: array<string, mixed>}
 	 */
 	private function buildCommand(
-		PlannedWrite $write,
+		RowEffect $write,
 		array &$values,
 		array $uniqueIdentity,
 		array $existingValues,
 		array $originalValues,
-	): ?CommandInterface {
+	): array {
 		$collection = $write->collection;
 
 		if ($write->operation === RowEffectOperation::Insert) {
@@ -400,7 +418,7 @@ final class FlushAttempt
 				}
 			}
 
-			return new InsertCommand($collection, $payload, $write->expectedAffectedRows);
+			return [new InsertCommand($collection, $payload, $write->expectedAffectedRows), $generated];
 		}
 
 		$identity = $write->record !== null
@@ -427,30 +445,119 @@ final class FlushAttempt
 			}
 
 			if ($changes === []) {
-				return null;
+				if ($write->removesRecord) {
+					throw new InvalidCommandException(sprintf(
+						"Removing update for collection '%s' has no writable field changes left to execute.",
+						$collection->getName(),
+					));
+				}
+
+				return [null, $generated];
 			}
 
-			return new UpdateCommand(
+			return [
+				new UpdateCommand(
+					$collection,
+					$identity,
+					$changes,
+					$write->expectedAffectedRows,
+					$write->conditions,
+					$write->getFieldSource(),
+				),
+				$generated,
+			];
+		}
+
+		return [
+			new DeleteCommand(
 				$collection,
 				$identity,
-				$changes,
 				$write->expectedAffectedRows,
 				$write->conditions,
+				$write->getFieldSource(),
+			),
+			[],
+		];
+	}
+
+	/**
+	 * @param array<string, mixed> $uniqueIdentity
+	 * @param array<string, mixed> $phpGenerated
+	 */
+	private function buildReceipt(
+		RowEffect $write,
+		RowCommand $command,
+		CommandResult $result,
+		array $uniqueIdentity,
+		array $phpGenerated,
+	): ExecutedWrite {
+		$applied = $result->getAffectedRows() > 0;
+		$dbGenerated = $result->getGeneratedValues();
+
+		if ($command instanceof InsertCommand) {
+			$receiptValues = $applied ? array_replace($command->getValues(), $dbGenerated) : [];
+			$generatedValues = $applied ? array_replace($phpGenerated, $dbGenerated) : [];
+			$identity = $uniqueIdentity;
+
+			if ($applied) {
+				$resolvedKey = $this->getKeyIfComplete($write->collection, $receiptValues);
+				if ($resolvedKey instanceof Key) {
+					$identity = $resolvedKey->getValues();
+				}
+			}
+
+			return new ExecutedWrite(
+				$write->operation,
+				$write->collection,
+				$write->record,
+				$identity,
+				$uniqueIdentity,
+				$receiptValues,
+				$generatedValues,
+				$command,
+				$result,
+				$write->removesRecord,
 			);
 		}
 
-		return new DeleteCommand(
-			$collection,
-			$identity,
-			$write->expectedAffectedRows,
-			$write->conditions,
+		if ($command instanceof UpdateCommand) {
+			$receiptValues = $applied ? array_replace($command->getChanges(), $dbGenerated) : [];
+			$generatedValues = $applied ? array_replace($phpGenerated, $dbGenerated) : [];
+
+			return new ExecutedWrite(
+				$write->operation,
+				$write->collection,
+				$write->record,
+				$command->getIdentity(),
+				$uniqueIdentity,
+				$receiptValues,
+				$generatedValues,
+				$command,
+				$result,
+				$write->removesRecord,
+			);
+		}
+
+		assert($command instanceof DeleteCommand);
+
+		return new ExecutedWrite(
+			$write->operation,
+			$write->collection,
+			$write->record,
+			$command->getIdentity(),
+			$uniqueIdentity,
+			[],
+			[],
+			$command,
+			$result,
+			$write->removesRecord,
 		);
 	}
 
 	/**
 	 * @param array<string, mixed> $values
 	 */
-	private function recordOutcome(PlannedWrite $write, array $values, CommandResult $result): void
+	private function recordOutcome(RowEffect $write, array $values, CommandResult $result): void
 	{
 		if ($write->record === null) {
 			return;
@@ -458,18 +565,18 @@ final class FlushAttempt
 
 		$hash = $write->record->getStateHash();
 
-		if ($write->operation === RowEffectOperation::Delete) {
-			if ($result->getAffectedRows() > 0) {
-				$this->deletedRecords[] = $hash;
-				unset($this->workingValues[$hash]);
-			}
+		if ($write->operation === RowEffectOperation::Update && $result->getAffectedRows() === 0) {
+			$this->evictedOnSkippedUpdate[] = $hash;
+			unset($this->workingValues[$hash]);
 
 			return;
 		}
 
-		if ($write->operation === RowEffectOperation::Update && $result->getAffectedRows() === 0) {
-			$this->evictedOnSkippedUpdate[] = $hash;
-			unset($this->workingValues[$hash]);
+		if ($write->removesRecord) {
+			if ($result->getAffectedRows() > 0) {
+				$this->deletedRecords[] = $hash;
+				unset($this->workingValues[$hash]);
+			}
 
 			return;
 		}

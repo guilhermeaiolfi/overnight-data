@@ -8,8 +8,9 @@ use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Registry;
 use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\IntentBuilder;
+use ON\Data\ORM\Persistence\ChangeSet;
+use ON\Data\ORM\Persistence\FlushCompiler;
 use ON\Data\ORM\Persistence\InsertCommand;
-use ON\Data\ORM\Persistence\RecordPersistencePlanner;
 use ON\Data\ORM\Persistence\RowEffectOperation;
 use ON\Data\ORM\Persistence\UpdateCommand;
 use ON\Data\ORM\Record\RecordSnapshot;
@@ -179,10 +180,10 @@ final class GraphSyncExistingIntentTest extends TestCase
 		$record = $session->getRepresentations()->get($post)->getSingleRecord();
 		self::assertInstanceOf(RecordState::class, $record);
 
-		$effects = iterator_to_array((new RecordPersistencePlanner())->plan(RecordSnapshot::fromState($record)), false);
-		self::assertCount(1, $effects);
-		self::assertSame(RowEffectOperation::Insert, $effects[0]->getOperation());
-		self::assertNotSame(RowEffectOperation::Update, $effects[0]->getOperation());
+		$writes = (new FlushCompiler())->compile(new ChangeSet([RecordSnapshot::fromState($record)]))->getWrites();
+		self::assertCount(1, $writes);
+		self::assertSame(RowEffectOperation::Insert, $writes[0]->operation);
+		self::assertNotSame(RowEffectOperation::Update, $writes[0]->operation);
 	}
 
 	#[RequiresPhpExtension('pdo_sqlite')]

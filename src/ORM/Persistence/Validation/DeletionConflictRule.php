@@ -17,17 +17,17 @@ final class DeletionConflictRule implements FlushPlanRuleInterface
 		$deletedHashes = array_flip($plan->getKeylessRemovals());
 
 		foreach ($plan->getWrites() as $write) {
-			if ($write->operation === RowEffectOperation::Delete && $write->record !== null) {
+			if (($write->operation === RowEffectOperation::Delete || $write->removesRecord) && $write->record !== null) {
 				$deletedHashes[$write->record->getStateHash()] = true;
 			}
 		}
 
 		foreach ($plan->getWrites() as $write) {
-			if ($write->operation !== RowEffectOperation::Insert && $write->operation !== RowEffectOperation::Update) {
+			if ($write->removesRecord || ($write->operation !== RowEffectOperation::Insert && $write->operation !== RowEffectOperation::Update)) {
 				continue;
 			}
 
-			foreach ($this->collectReferencedValues($write->values, $write->uniqueIdentity, $write->deferredValueAgreements) as $value) {
+			foreach ($this->collectReferencedValues($write->values, $write->uniqueIdentity, $write->valueAgreements) as $value) {
 				if (! $value instanceof ValueRef) {
 					continue;
 				}
@@ -48,13 +48,13 @@ final class DeletionConflictRule implements FlushPlanRuleInterface
 	/**
 	 * @param array<string, mixed> $values
 	 * @param array<string, mixed> $uniqueIdentity
-	 * @param list<array{field: string, value: mixed}> $deferredValueAgreements
+	 * @param list<array{field: string, value: mixed}> $valueAgreements
 	 * @return list<mixed>
 	 */
-	private function collectReferencedValues(array $values, array $uniqueIdentity, array $deferredValueAgreements): array
+	private function collectReferencedValues(array $values, array $uniqueIdentity, array $valueAgreements): array
 	{
 		$all = [...array_values($values), ...array_values($uniqueIdentity)];
-		foreach ($deferredValueAgreements as $agreement) {
+		foreach ($valueAgreements as $agreement) {
 			$all[] = $agreement['value'];
 		}
 

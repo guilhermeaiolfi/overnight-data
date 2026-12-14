@@ -6,7 +6,7 @@ namespace ON\Data\ORM\Persistence;
 
 final readonly class FlushPlan
 {
-	/** @var list<PlannedWrite> */
+	/** @var list<RowEffect> */
 	private array $writes;
 
 	/** @var list<string> */
@@ -15,20 +15,26 @@ final readonly class FlushPlan
 	/** @var list<string> */
 	private array $noOpCleanRecords;
 
+	/** @var list<string> */
+	private array $suppressedRecords;
+
 	/**
-	 * @param list<PlannedWrite> $writes
+	 * @param list<RowEffect> $writes
 	 * @param list<string> $keylessRemovals
 	 * @param list<string> $noOpCleanRecords
+	 * @param list<string> $suppressedRecords
 	 */
 	public function __construct(
 		private ChangeSet $changeSet,
 		array $writes,
 		array $keylessRemovals = [],
 		array $noOpCleanRecords = [],
+		array $suppressedRecords = [],
 	) {
 		$this->writes = array_values($writes);
 		$this->keylessRemovals = array_values($keylessRemovals);
 		$this->noOpCleanRecords = array_values($noOpCleanRecords);
+		$this->suppressedRecords = array_values($suppressedRecords);
 	}
 
 	public function getChangeSet(): ChangeSet
@@ -37,7 +43,7 @@ final readonly class FlushPlan
 	}
 
 	/**
-	 * @return list<PlannedWrite>
+	 * @return list<RowEffect>
 	 */
 	public function getWrites(): array
 	{
@@ -65,5 +71,14 @@ final readonly class FlushPlan
 	public function getNoOpCleanRecords(): array
 	{
 		return $this->noOpCleanRecords;
+	}
+
+	/**
+	 * @internal
+	 * @return list<string>
+	 */
+	public function getSuppressedRecords(): array
+	{
+		return $this->suppressedRecords;
 	}
 }

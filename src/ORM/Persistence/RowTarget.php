@@ -27,6 +27,11 @@ final readonly class RowTarget
 		return new self($record->getCollection(), $record, []);
 	}
 
+	public static function collection(CollectionInterface $collection): self
+	{
+		return new self($collection, null, []);
+	}
+
 	/**
 	 * @param array<string, mixed> $fields
 	 * @param array<string, mixed> ...$moreFields
@@ -77,7 +82,12 @@ final readonly class RowTarget
 
 	public function isUnique(): bool
 	{
-		return $this->record === null;
+		return $this->record === null && $this->fields !== [];
+	}
+
+	public function isAnonymous(): bool
+	{
+		return $this->record === null && $this->fields === [];
 	}
 
 	public function getRecord(): ?RecordSnapshot

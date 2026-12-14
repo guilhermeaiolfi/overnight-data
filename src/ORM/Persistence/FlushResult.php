@@ -6,22 +6,24 @@ namespace ON\Data\ORM\Persistence;
 
 use ON\Data\ORM\Representation\Sync\SyncPlan;
 
-final class FlushResult
+final readonly class FlushResult
 {
 	/** @var list<SyncPlan> */
 	private array $syncPlans;
 
-	/** @var list<CommandResult> */
-	private array $commandResults;
+	/** @var list<ExecutedWrite> */
+	private array $executedWrites;
 
 	/**
 	 * @param list<SyncPlan> $syncPlans
-	 * @param list<CommandResult> $commandResults
+	 * @param list<ExecutedWrite> $executedWrites
 	 */
-	public function __construct(array $syncPlans, array $commandResults)
-	{
+	public function __construct(
+		array $syncPlans,
+		array $executedWrites = [],
+	) {
 		$this->syncPlans = array_values($syncPlans);
-		$this->commandResults = array_values($commandResults);
+		$this->executedWrites = array_values($executedWrites);
 	}
 
 	/**
@@ -37,6 +39,17 @@ final class FlushResult
 	 */
 	public function getCommandResults(): array
 	{
-		return $this->commandResults;
+		return array_map(
+			static fn (ExecutedWrite $write): CommandResult => $write->result,
+			$this->executedWrites,
+		);
+	}
+
+	/**
+	 * @return list<ExecutedWrite>
+	 */
+	public function getExecutedWrites(): array
+	{
+		return $this->executedWrites;
 	}
 }

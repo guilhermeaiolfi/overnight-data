@@ -9,8 +9,9 @@ use Countable;
 use DateTimeImmutable;
 use DateTimeZone;
 use InvalidArgumentException;
+use ON\Data\ORM\Persistence\ExecutedWrite;
 use ON\Data\ORM\Persistence\FlushObserverInterface;
-use ON\Data\ORM\Persistence\FlushScopeInterface;
+use ON\Data\ORM\Persistence\FlushResult;
 
 final class FlushHistory implements Countable, FlushObserverInterface
 {
@@ -19,6 +20,8 @@ final class FlushHistory implements Countable, FlushObserverInterface
 	private int $sequence = 0;
 	private int $baseSequence = 0;
 	private bool $writing = false;
+	/** @var list<FlushChange> */
+	private array $pendingChanges = [];
 	/** @var array<int, Closure(FlushCommit): void> */
 	private array $commitListeners = [];
 	/** @var array<int, Closure(list<FlushCommit>, int): void> */
@@ -123,11 +126,28 @@ final class FlushHistory implements Countable, FlushObserverInterface
 		$this->writing = true;
 	}
 
-	public function beginFlush(?string $label = null): FlushScopeInterface
+	public function beginFlush(?string $label = null): void
 	{
 		$this->beginWrite();
+		$this->pendingChanges = [];
+	}
 
-		return new FlushCapture($this, $label);
+	public function recordExecutedWrite(ExecutedWrite $write): void
+	{
+		$this->pendingChanges[] = FlushChange::fromExecutedWrite($write);
+	}
+
+	public function afterCommit(FlushResult $result, ?string $label = null): void
+	{
+		$changes = $this->pendingChanges;
+		$this->pendingChanges = [];
+		$this->recordCommitted($changes, $label);
+	}
+
+	public function endFlush(): void
+	{
+		$this->pendingChanges = [];
+		$this->endWrite();
 	}
 
 	/** @internal Release a successfully acquired journal in a finally block. */

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ON\Data\ORM\Persistence;
 
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\ORM\Persistence\Internal\RowCommand;
 
 final class InsertCommand extends RowCommand
 {

@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace ON\Data\ORM\History;
 
 use ON\Data\ORM\Exception\NonTransactionalFlushException;
-use ON\Data\ORM\Persistence\AffectedRowsValidator;
 use ON\Data\ORM\Persistence\CommandExecutorInterface;
 use ON\Data\ORM\Persistence\TransactionalCommandExecutorInterface;
 
@@ -86,9 +85,8 @@ final readonly class FlushReverter
 		}
 
 		$this->executor->transaction(function () use ($commands): void {
-			$validator = new AffectedRowsValidator();
 			foreach ($commands as $command) {
-				$validator->validate($command, $this->executor->execute($command));
+				$command->assertAffectedRows($this->executor->execute($command));
 			}
 		});
 		$this->history->discardAfter($sequence);

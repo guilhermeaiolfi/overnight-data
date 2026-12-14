@@ -2,12 +2,13 @@
 
 declare(strict_types=1);
 
-namespace ON\Data\ORM\Persistence;
+namespace ON\Data\ORM\Persistence\Internal;
 
 use BackedEnum;
 use InvalidArgumentException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\ORM\Exception\InvalidCommandException;
+use ON\Data\ORM\Persistence\ExpectedAffectedRows;
 use ON\Data\Query\CollectionFieldSource;
 use ON\Data\Query\Condition\ConditionInterface;
 use ON\Data\Query\Condition\ConditionList;
@@ -16,7 +17,7 @@ use ON\Data\Query\Expression\FieldRef;
 use ON\Data\Query\Tag\ConditionTaggableTrait;
 use ON\Data\Query\Tag\TagSet;
 
-/** Base for row mutations that filter affected rows via WHERE conditions. */
+/** @internal Base for row mutations that filter affected rows via WHERE conditions. */
 abstract class ConditionalRowCommand extends RowCommand
 {
 	use ConditionTaggableTrait;

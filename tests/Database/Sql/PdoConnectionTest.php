@@ -8,6 +8,7 @@ use DateTimeImmutable;
 use ON\Data\Database\DatabaseFamily;
 use ON\Data\Database\Pdo\PdoConnection;
 use PDO;
+use PDOException;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
@@ -102,5 +103,69 @@ final class PdoConnectionTest extends TestCase
 		}));
 		$pdo->commit();
 		self::assertSame([['n' => 1], ['n' => 3]], $connection->fetchAll('SELECT n FROM numbers ORDER BY n'));
+	}
+
+	public function testNestedTransactionsCommitAndRollbackSavepointsCleanly(): void
+	{
+		$connection = new PdoConnection(new PDO('sqlite::memory:'));
+		$connection->execute('CREATE TABLE numbers (n INTEGER)');
+
+		$connection->transaction(function () use ($connection): void {
+			$connection->execute('INSERT INTO numbers VALUES (1)');
+
+			try {
+				$connection->transaction(function () use ($connection): void {
+					$connection->execute('INSERT INTO numbers VALUES (99)');
+
+					throw new RuntimeException('abort inner savepoint');
+				});
+			} catch (RuntimeException) {
+			}
+
+			$connection->transaction(function () use ($connection): void {
+				$connection->execute('INSERT INTO numbers VALUES (2)');
+			});
+		});
+
+		self::assertFalse($connection->isInTransaction());
+		self::assertSame([['n' => 1], ['n' => 2]], $connection->fetchAll('SELECT n FROM numbers ORDER BY n'));
+	}
+
+	public function testUnexpectedTransactionDisappearanceThrowsInTransactionAndSavepoint(): void
+	{
+		$pdo = new PDO('sqlite::memory:');
+		$connection = new PdoConnection($pdo);
+
+		try {
+			$connection->transaction(function () use ($connection, $pdo): void {
+				$connection->transaction(function () use ($pdo): void {
+					$pdo->commit();
+				});
+			});
+			self::fail('Expected unexpected transaction end error.');
+		} catch (RuntimeException $exception) {
+			self::assertStringContainsString('ended unexpectedly', $exception->getMessage());
+		}
+
+		self::assertFalse($connection->isInTransaction());
+	}
+
+	public function testDeferredForeignKeyCommitFailureRollsBackTransaction(): void
+	{
+		$connection = new PdoConnection(new PDO('sqlite::memory:'));
+		$connection->execute('PRAGMA foreign_keys = ON');
+		$connection->execute('CREATE TABLE owners (id INTEGER PRIMARY KEY)');
+		$connection->execute('CREATE TABLE children (id INTEGER PRIMARY KEY, owner_id INTEGER REFERENCES owners(id) DEFERRABLE INITIALLY DEFERRED)');
+
+		try {
+			$connection->transaction(function () use ($connection): void {
+				$connection->execute('INSERT INTO children VALUES (1, 999)');
+			});
+			self::fail('Expected deferred FK failure on commit.');
+		} catch (PDOException) {
+		}
+
+		self::assertFalse($connection->isInTransaction());
+		self::assertSame([], $connection->fetchAll('SELECT * FROM children'));
 	}
 }

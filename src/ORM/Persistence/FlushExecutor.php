@@ -7,6 +7,7 @@ namespace ON\Data\ORM\Persistence;
 use Closure;
 use ON\Data\ORM\Exception\NonTransactionalFlushException;
 use ON\Data\ORM\Exception\PersistenceException;
+use ON\Data\ORM\Persistence\Internal\FlushAttempt;
 use ON\Data\ORM\Representation\Sync\RepresentationSyncer;
 use ON\Data\ORM\SessionContext;
 
@@ -16,7 +17,6 @@ final class FlushExecutor
 	private RepresentationSyncer $syncer;
 	private FlushCompiler $compiler;
 	private FieldGeneratorApplier $fieldGenerators;
-	private AffectedRowsValidator $affectedRows;
 
 	public function __construct(
 		CommandExecutorInterface $executor,
@@ -24,13 +24,11 @@ final class FlushExecutor
 		?FlushCompiler $compiler = null,
 		private ?FlushObserverInterface $observer = null,
 		?FieldGeneratorApplier $fieldGenerators = null,
-		?AffectedRowsValidator $affectedRows = null,
 	) {
 		$this->executor = $executor;
 		$this->syncer = $syncer ?? new RepresentationSyncer();
 		$this->compiler = $compiler ?? new FlushCompiler();
 		$this->fieldGenerators = $fieldGenerators ?? new FieldGeneratorApplier();
-		$this->affectedRows = $affectedRows ?? new AffectedRowsValidator();
 	}
 
 	public function getObserver(): ?FlushObserverInterface
@@ -46,9 +44,17 @@ final class FlushExecutor
 		return $flusher;
 	}
 
-	/** @param (Closure(): void)|null $prepare Session preparation to run before planning. */
-	public function flush(SessionContext $context, ?string $label = null, ?Closure $prepare = null): FlushResult
-	{
+	/**
+	 * @param (Closure(): void)|null $prepare Session preparation to run before planning.
+	 * @param (Closure(FlushResult): void)|null $beforeCommit Callback executed inside the transaction after writes and publication validation, before commit.
+	 */
+	public function flush(
+		SessionContext $context,
+		?string $label = null,
+		?Closure $prepare = null,
+		?FlushPlanTransformerInterface $transformer = null,
+		?Closure $beforeCommit = null,
+	): FlushResult {
 		$executor = $this->executor;
 		if (! $executor instanceof TransactionalCommandExecutorInterface) {
 			throw new NonTransactionalFlushException(sprintf(
@@ -58,47 +64,65 @@ final class FlushExecutor
 			));
 		}
 
+		$context->assertNoPendingFlush('flush session');
+
 		if ($executor->isInTransaction() === true) {
 			throw new PersistenceException('Flush requires an outermost transaction; the executor already has an active transaction.');
 		}
 
-		$scope = $this->observer?->beginFlush($label);
+		$this->observer?->beginFlush($label);
+		$pendingGuardAcquired = false;
 
 		try {
-			$result = $this->executeFlush($executor, $context, $prepare, $scope);
-			$scope?->afterCommit();
+			$prepare?->__invoke();
+
+			// Lock session state before compilation/transforms so transformers and beforeCommit cannot alter live state.
+			$context->beginPendingFlush();
+			$pendingGuardAcquired = true;
+
+			$stagedSync = $this->syncer->plan($context);
+			$changeSet = ChangeSet::capture($context, $stagedSync->getRecordFieldUpdates());
+			$plan = $this->compiler->compile($changeSet, $transformer);
+			$attempt = new FlushAttempt($plan, $this->observer, $this->fieldGenerators);
+
+			if ($plan->isEmpty() && $beforeCommit === null) {
+				$result = new FlushResult($stagedSync->getSyncPlans());
+			} else {
+				$result = $executor->transaction(static function () use (
+					$executor,
+					$plan,
+					$attempt,
+					$context,
+					$stagedSync,
+					$beforeCommit,
+				): FlushResult {
+					if (! $plan->isEmpty()) {
+						$attempt->execute($executor);
+						$attempt->validatePublication($context);
+					}
+
+					$result = new FlushResult($stagedSync->getSyncPlans(), $attempt->getExecutedWrites());
+					$beforeCommit?->__invoke($result);
+
+					return $result;
+				});
+			}
+
+			try {
+				$attempt->publish($context, $stagedSync);
+			} finally {
+				$context->endPendingFlush();
+				$pendingGuardAcquired = false;
+			}
+
+			$this->observer?->afterCommit($result, $label);
 
 			return $result;
 		} finally {
-			$scope?->end();
+			if ($pendingGuardAcquired) {
+				$context->endPendingFlush();
+			}
+			$this->observer?->endFlush();
 		}
-	}
-
-	private function executeFlush(
-		TransactionalCommandExecutorInterface $transactionalExecutor,
-		SessionContext $context,
-		?Closure $prepare,
-		?FlushScopeInterface $scope,
-	): FlushResult {
-		$prepare?->__invoke();
-
-		$stagedSync = $this->syncer->plan($context);
-		$changeSet = ChangeSet::capture($context, $stagedSync->getRecordFieldUpdates());
-		$plan = $this->compiler->compile($changeSet);
-		$attempt = new FlushAttempt($plan, $scope, $this->fieldGenerators, $this->affectedRows);
-
-		if (! $plan->isEmpty()) {
-			$transactionalExecutor->transaction(static function () use ($attempt, $transactionalExecutor, $context): void {
-				$attempt->execute($transactionalExecutor);
-				$attempt->validatePublication($context);
-			});
-		}
-
-		$attempt->publish($context, $stagedSync);
-
-		return new FlushResult(
-			$stagedSync->getSyncPlans(),
-			$attempt->getCommandResults(),
-		);
 	}
 }
