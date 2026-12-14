@@ -242,6 +242,28 @@ Count copies the query, normalizes that copy for scalar execution (clears order/
 
 There is no executor-specific count API. Bound executors must translate ordinary aggregate expressions and derived `FROM` selects the same way they would for a hand-built query.
 
+## Collection scopes
+
+`Scope`, `ScopeSet`, and `ScopeContext` (under `ON\Data\Query\Scope`) register collection-level read predicates once on `DataRuntime` / `SqlRuntimeFactory` and evaluate them lazily against every matching `SelectQuery` and `Join` source during SQL compilation:
+
+```php
+use ON\Data\Query\FieldSourceInterface;
+use ON\Data\Query\Scope\Scope;
+use ON\Data\Query\Scope\ScopeSet;
+use function ON\Data\Query\x;
+
+$scopes = ScopeSet::empty()
+    ->with($posts, new Scope('scope.soft_delete', fn (FieldSourceInterface $s) => x()->isNull($s->field('deletedAt'))))
+    ->with($posts, new Scope('policy.tenant', fn (FieldSourceInterface $s) => x()->eq($s->field('tenantId'), 1), required: true));
+
+$runtime = (new SqlRuntimeFactory())->create($pdo, scopes: $scopes);
+$rows = $runtime->query($posts)->withoutScope('scope.soft_delete')->fetchAll();
+```
+
+- Exclusions use PR #79 dot-namespaced tag patterns (`withoutScope('scope.soft_delete')`, `withoutScope('scope.*')`), inherit across `related()`, `copy()`, and nested subqueries, and never disable `required: true` scopes.
+- Inspect active scope predicates on a root query or join without mutating caller `where()` / `on()` lists via `getScopeConditions()` / `getScopeContext()`.
+- Recursive scope expansion throws `RecursiveScopeException`. Custom `QueryExecutorInterface` implementations are responsible for applying `SelectQuery::getScopeContext()` / `getScopeConditions()` if they bypass `SqlQueryCompiler`.
+
 ## Inspecting the model
 
 Use getters to inspect the built query:

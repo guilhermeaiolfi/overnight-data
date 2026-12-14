@@ -609,9 +609,15 @@ final class QueryArchitectureTest extends TestCase
 				'->getThrough(',
 				'->getInnerKeys(',
 				'->getOuterKeys(',
+				'onThrough',
+				'throughConfigurators',
 			],
 			'Query/backend infrastructure leaked relation-specific coupling "%s" into %s',
 		);
+
+		self::assertFalse(method_exists('ON\Data\Query\Relation\RelationRef', 'onThrough'));
+		self::assertFalse(method_exists('ON\Data\Query\Relation\RelationRef', 'hasThroughConfigurators'));
+		self::assertFalse(method_exists('ON\Data\Query\Relation\RelationRef', 'applyThroughConfigurators'));
 	}
 
 	public function testLegacyDatabaseFacadeDoesNotExist(): void

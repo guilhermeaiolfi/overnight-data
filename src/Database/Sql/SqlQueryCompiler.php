@@ -352,6 +352,9 @@ final class SqlQueryCompiler
 		[$selections, $resultColumns] = $this->translateSelections($query, $context, $root, $derived);
 		$condition = fn (ConditionInterface $condition): SqlFragment => $this->expressions->translateCondition($condition, $context);
 		$where = array_map($condition, $query->getConditions());
+		if (! $query->isDerivedSource()) {
+			array_push($where, ...$this->translateScopeConditions($query, $context));
+		}
 		$groups = array_map(
 			fn (ValueExpressionInterface $expression): SqlFragment => $this->expressions->translateExpression($expression, $context),
 			$query->getGroups(),
@@ -427,9 +430,10 @@ final class SqlQueryCompiler
 	/** @return list<SqlFragment> */
 	private function translateJoins(SelectQuery $query, SqlTranslationContext $context): array
 	{
+		$scopeContext = $context->scopeContext();
 		$joins = [];
 		foreach ($query->getJoins() as $join) {
-			$type = match ($join->getType()) {
+			$type = match ($join->effectiveType($scopeContext)) {
 				JoinType::INNER => 'INNER',
 				JoinType::LEFT => 'LEFT',
 			};
@@ -477,7 +481,34 @@ final class SqlQueryCompiler
 			fn (ConditionInterface $condition): SqlFragment => $this->expressions->translateCondition($condition, $context, $join),
 			$conditions,
 		);
+		array_push($fragments, ...$this->translateScopeConditions($join, $context, $join));
 
 		return SqlFragment::join(' AND ', $this->parenthesize($fragments));
+	}
+
+	/**
+	 * @return list<SqlFragment>
+	 */
+	private function translateScopeConditions(
+		SelectQuery|Join $source,
+		SqlTranslationContext $context,
+		?Join $joinContext = null,
+	): array {
+		$collection = $source->getCollection();
+		$fragments = [];
+
+		foreach ($context->scopeContext()->activeFor($collection) as $scope) {
+			$fragments[] = $context->withinScope(
+				$collection,
+				$scope,
+				fn (): SqlFragment => $this->expressions->translateCondition(
+					$scope->condition($source),
+					$context,
+					$joinContext,
+				),
+			);
+		}
+
+		return $fragments;
 	}
 }

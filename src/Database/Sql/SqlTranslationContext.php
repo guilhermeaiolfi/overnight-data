@@ -4,14 +4,19 @@ declare(strict_types=1);
 
 namespace ON\Data\Database\Sql;
 
+use InvalidArgumentException;
 use ON\Data\Database\Exception\UnsupportedQueryException;
+use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Query\CollectionFieldSource;
 use ON\Data\Query\DerivedSelectQuery;
+use ON\Data\Query\Exception\RecursiveScopeException;
 use ON\Data\Query\Expression\FieldRef;
 use ON\Data\Query\Expression\FunctionCallExpression;
 use ON\Data\Query\FieldSourceInterface;
 use ON\Data\Query\QueryFunction\FunctionCompilationException;
 use ON\Data\Query\QuerySourceInterface;
+use ON\Data\Query\Scope\Scope;
+use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\SelectQuery;
 
 /**
@@ -24,10 +29,7 @@ final class SqlTranslationContext
 	 */
 	private array $aliases = [];
 
-	/**
-	 * @var array<int, int>
-	 */
-	private array $nextJoinAlias = [];
+	private int $nextJoinAlias = 0;
 
 	/** @var array<int, true> */
 	private array $activeFunctions = [];
@@ -38,6 +40,16 @@ final class SqlTranslationContext
 	 * @var list<SelectQuery>
 	 */
 	private array $stack = [];
+
+	/**
+	 * @var list<ScopeContext>
+	 */
+	private array $scopeStack = [];
+
+	/**
+	 * @var array<string, string>
+	 */
+	private array $activeScopes = [];
 
 	public function __construct(
 		private readonly ?SelectQuery $root = null,
@@ -100,11 +112,7 @@ final class SqlTranslationContext
 			return $this->aliases[$id] = 'q' . $this->nextQueryAlias++;
 		}
 
-		$queryId = spl_object_id($source->getQuery());
-		$next = $this->nextJoinAlias[$queryId] ?? 0;
-		$this->nextJoinAlias[$queryId] = $next + 1;
-
-		return $this->aliases[$id] = 'j' . $next;
+		return $this->aliases[$id] = 'j' . $this->nextJoinAlias++;
 	}
 
 	/**
@@ -122,14 +130,59 @@ final class SqlTranslationContext
 		}
 
 		$id = spl_object_id($query);
+		$parentScope = $this->scopeStack === [] ? null : $this->scopeStack[array_key_last($this->scopeStack)];
+
+		try {
+			$effectiveScope = $parentScope === null
+				? $query->getScopeContext()
+				: $parentScope->mergeWith($query->getScopeContext());
+		} catch (InvalidArgumentException $exception) {
+			throw UnsupportedQueryException::forQuery($query, $exception->getMessage());
+		}
+
 		$this->stack[] = $query;
+		$this->scopeStack[] = $effectiveScope;
 		$this->aliases[$id] ??= 'q' . $this->nextQueryAlias++;
-		$this->nextJoinAlias[$id] ??= 0;
 
 		try {
 			return $callback();
 		} finally {
+			array_pop($this->scopeStack);
 			array_pop($this->stack);
+		}
+	}
+
+	public function scopeContext(): ScopeContext
+	{
+		return $this->scopeStack === []
+			? ScopeContext::empty()
+			: $this->scopeStack[array_key_last($this->scopeStack)];
+	}
+
+	/**
+	 * @template T
+	 * @param callable(): T $callback
+	 * @return T
+	 */
+	public function withinScope(CollectionInterface $collection, Scope $scope, callable $callback): mixed
+	{
+		$key = spl_object_id($collection) . ':' . $scope->name;
+		$label = $collection->getName() . ':' . $scope->name;
+
+		if (isset($this->activeScopes[$key])) {
+			throw RecursiveScopeException::forCycle(
+				$collection->getName(),
+				$scope->name,
+				[...array_values($this->activeScopes), $label],
+			);
+		}
+
+		$this->activeScopes[$key] = $label;
+
+		try {
+			return $callback();
+		} finally {
+			unset($this->activeScopes[$key]);
 		}
 	}
 

@@ -122,6 +122,7 @@ final class QueryRepresentationSchemaCompiler
 			$relation->getConditions() !== []
 			|| $relation->getLimit() !== null
 			|| $relation->hasOffset()
+			|| $relation->getQuery()->getScopeContext()->restrictsRelation($relation->getDefinition())
 		) {
 			return RelationLoadKnowledge::Partial;
 		}

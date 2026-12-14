@@ -135,6 +135,7 @@ final class M2MLoader extends AbstractLoader
 			$this->throughJoinName($relation, $query),
 			$source,
 		);
+		$throughSource->preserveParentWhenScoped($through->getCollection(), $definition->getCollection());
 
 		RelationKeyQuery::addJoinConditions($parentToThrough, $throughSource, $source);
 
@@ -144,6 +145,7 @@ final class M2MLoader extends AbstractLoader
 			implode('.', $relation->getPath()),
 			$throughSource,
 		);
+		$target->preserveParentWhenScoped($through->getCollection(), $definition->getCollection());
 
 		RelationKeyQuery::addJoinConditions($throughToTarget, $target, $throughSource);
 

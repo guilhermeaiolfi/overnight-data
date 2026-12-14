@@ -15,6 +15,7 @@ use ON\Data\Query\Exception\UnknownQueryFieldException;
 use ON\Data\Query\Exception\UnknownQueryMemberException;
 use ON\Data\Query\Expression\FieldRef;
 use ON\Data\Query\Expression\StarExpression;
+use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\Tag\ConditionTaggableTrait;
 use ON\Data\Query\Tag\TagSet;
 
@@ -28,6 +29,13 @@ final class Join implements QuerySourceInterface
 	 * @var array<string, FieldRef>
 	 */
 	private array $fieldRefs = [];
+
+	/**
+	 * Collections whose active scopes widen this join to LEFT to preserve parent rows.
+	 *
+	 * @var list<CollectionInterface>
+	 */
+	private array $preserveParentScopeCollections = [];
 
 	public function __construct(
 		private readonly SelectQuery $query,
@@ -82,6 +90,66 @@ final class Join implements QuerySourceInterface
 
 	public function getType(): JoinType
 	{
+		return $this->type;
+	}
+
+	public function getScopeConditions(): ConditionList
+	{
+		return $this->query->getScopeContext()->conditionsFor($this);
+	}
+
+	public function preserveParentWhenScoped(CollectionInterface ...$collections): self
+	{
+		if ($collections === []) {
+			$collections = [$this->collection];
+		}
+
+		$existing = [];
+		foreach ($this->preserveParentScopeCollections as $collection) {
+			$existing[spl_object_id($collection)] = true;
+		}
+
+		foreach ($collections as $collection) {
+			$id = spl_object_id($collection);
+			if (! isset($existing[$id])) {
+				$existing[$id] = true;
+				$this->preserveParentScopeCollections[] = $collection;
+			}
+		}
+
+		return $this;
+	}
+
+	/**
+	 * @internal
+	 *
+	 * @return list<CollectionInterface>
+	 */
+	public function getPreserveParentScopeCollections(): array
+	{
+		return $this->preserveParentScopeCollections;
+	}
+
+	public function effectiveType(ScopeContext $context): JoinType
+	{
+		if ($this->preserveParentScopeCollections === []) {
+			return $this->type;
+		}
+
+		if ($this->type === JoinType::LEFT) {
+			return JoinType::LEFT;
+		}
+
+		if ($this->source instanceof self && $this->source->effectiveType($context) === JoinType::LEFT) {
+			return JoinType::LEFT;
+		}
+
+		foreach ($this->preserveParentScopeCollections as $collection) {
+			if ($context->hasActiveFor($collection)) {
+				return JoinType::LEFT;
+			}
+		}
+
 		return $this->type;
 	}
 

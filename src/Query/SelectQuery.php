@@ -33,6 +33,7 @@ use ON\Data\Query\Result\ObjectExportClassValidator;
 use ON\Data\Query\Result\WritableResultHandler;
 use ON\Data\Query\Schema\QueryRepresentationSchemaCompiler;
 use ON\Data\Query\Schema\SchemaQueryBuilder;
+use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\Selection\SelectionList;
 use ON\Data\Query\Sort\Sort;
 use ON\Data\Query\Tag\ConditionTaggableTrait;
@@ -84,14 +85,19 @@ final class SelectQuery implements QuerySourceInterface
 
 	private ?RepresentationSchema $fetchSchema = null;
 
+	private ScopeContext $scopeContext;
+
 	public function __construct(
 		private readonly CollectionInterface|DerivedSelectQuery $source,
 		private ?QueryExecutorInterface $executor = null,
 		private readonly ?ConversionGateway $gateway = null,
+		?ScopeContext $scopeContext = null,
 	) {
 		$this->selections = new SelectionList();
 		$this->selections->setDefault($this->all());
 		$this->conditions = new ConditionList();
+		$this->scopeContext = $scopeContext
+			?? ($source instanceof DerivedSelectQuery ? $source->getInnerQuery()->getScopeContext() : ScopeContext::empty());
 	}
 
 	/**
@@ -103,8 +109,30 @@ final class SelectQuery implements QuerySourceInterface
 		RepresentationSchema $schema,
 		?QueryExecutorInterface $executor = null,
 		?ConversionGateway $gateway = null,
+		?ScopeContext $scopeContext = null,
 	): self {
-		return SchemaQueryBuilder::build($schema, $executor, $gateway);
+		return SchemaQueryBuilder::build($schema, $executor, $gateway, $scopeContext);
+	}
+
+	public function getScopeContext(): ScopeContext
+	{
+		return $this->scopeContext;
+	}
+
+	public function withoutScope(BackedEnum|string ...$patterns): self
+	{
+		if ($patterns === []) {
+			throw new InvalidArgumentException('SelectQuery::withoutScope() requires at least one scope pattern.');
+		}
+
+		$this->scopeContext = $this->scopeContext->without(...$patterns);
+
+		return $this;
+	}
+
+	public function getScopeConditions(): ConditionList
+	{
+		return $this->scopeContext->conditionsFor($this);
 	}
 
 	public function getQuery(): SelectQuery
@@ -218,12 +246,16 @@ final class SelectQuery implements QuerySourceInterface
 	 */
 	public function rebind(SourceMap $sources): self
 	{
-		$copy = new self($this->source, $this->executor, $this->gateway);
+		$copy = new self($this->source, $this->executor, $this->gateway, $this->scopeContext);
 		$map = $sources->with($this, $copy);
 
 		foreach ($this->joins as $join) {
 			$source = $map->remap($join->getSource());
 			$copiedJoin = new Join($copy, $source, $join->getCollection(), $join->getType(), $join->getName());
+			$scopedCollections = $join->getPreserveParentScopeCollections();
+			if ($scopedCollections !== []) {
+				$copiedJoin->preserveParentWhenScoped(...$scopedCollections);
+			}
 			$copy->joins[] = $copiedJoin;
 			$map = $map->with($join, $copiedJoin);
 		}
@@ -815,7 +847,13 @@ final class SelectQuery implements QuerySourceInterface
 	 */
 	private function fetchQuery(): self
 	{
-		if ($this->writableHandler !== null || $this->relationRefs !== [] || $this->joins !== [] || $this->needsRowAssemble()) {
+		if (
+			$this->writableHandler !== null
+			|| $this->relationRefs !== []
+			|| $this->joins !== []
+			|| $this->needsRowAssemble()
+			|| ! $this->scopeContext->isEmpty()
+		) {
 			return $this->copy();
 		}
 
@@ -836,7 +874,7 @@ final class SelectQuery implements QuerySourceInterface
 
 	public function related(CollectionInterface $collection): self
 	{
-		return new self($collection, $this->executor);
+		return new self($collection, $this->executor, $this->gateway, $this->scopeContext);
 	}
 
 	/**
