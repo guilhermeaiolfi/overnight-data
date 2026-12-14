@@ -33,13 +33,13 @@ Database → record meaning → user-facing object. Tracking is optional until t
 | R1 | Declare which rows and members to fetch | The store has everything. You must name the source, the subset of fields and relations, and the filters, order, and page. |
 | R2 | Keep result paths separate from fetch destinations | A flat `authorName` sits on the parent object; a nested `posts` is both a path and a load. Mixing shape with SQL/JOIN strategy makes identity and later writes wrong. |
 | R3 | Carry provenance and identity if the result may be written | Later you must know which collection.field and which row a property came from. Expressions cannot reverse. A result without identity cannot be tracked. |
-| R4 | Translate intent into the storage language | The database does not understand field refs or relation refs. |
+| R4 | Translate intent and active collection scopes into the storage language | The database does not understand field refs, relation refs, or collection scopes. (Custom `QueryExecutorInterface` implementations must honor `SelectQuery::getScopeContext()` if they bypass `SqlQueryCompiler`.) |
 | R5 | Convert bound literals to storage types | A PHP `true` is not necessarily how `active` is stored. Predicates must use the same conversion as written columns, or filters miss rows. |
 | R6 | Execute and retrieve storage rows | Existing data only comes from the backend. This is the only step that actually reads the database. |
 | R7 | Convert storage scalars to canonical PHP | Driver types are not the application meaning. The rest of the pipeline should see PHP values, not PDO leftovers. |
 | R8 | Fold rows into the intended shape; hide identity-only columns | Joins multiply rows; separate queries arrive later. Hidden primary keys must exist for tracking but must not leak onto the user's object unless selected. |
 | R9 | Materialize the user-facing representation | Callers want arrays, `stdClass`, or DTOs — not a raw bag of columns. |
-| R10 | If writable: snapshot identity, values, and relation completeness on that same object | Without a baseline and load-knowledge, later sync cannot tell user-changed from never-loaded, or this object from a newer write of the same record. The object is not the source of truth — the snapshot is. |
+| R10 | If writable: snapshot identity, values, and relation completeness on that same object | Without a baseline and load-knowledge (including restricted scope visibility), later sync cannot tell user-changed from never-loaded, or this object from a newer write of the same record. The object is not the source of truth — the snapshot is. |
 
 ## Writes
 

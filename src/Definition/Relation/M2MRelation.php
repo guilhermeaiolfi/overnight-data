@@ -9,7 +9,7 @@ use ON\Data\Definition\Internal\DefinitionFactory;
 use ON\Data\ORM\Relation\Persistence\ManyToManyPersistencePlanner;
 use ON\Data\Query\Relation\Loader\M2MLoader;
 
-class M2MRelation extends AbstractRelation
+class M2MRelation extends AbstractRelation implements MembershipCollectionsInterface
 {
 	protected ?M2MThrough $through = null;
 
@@ -53,6 +53,13 @@ class M2MRelation extends AbstractRelation
 	public function isJunction(): bool
 	{
 		return true;
+	}
+
+	public function getMembershipCollections(): array
+	{
+		return $this->hasThrough()
+			? [$this->getCollection(), $this->getThrough()->getCollection()]
+			: [$this->getCollection()];
 	}
 
 	public function outerKey(string|array $fieldName): self

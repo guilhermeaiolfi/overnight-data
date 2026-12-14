@@ -13,6 +13,7 @@ use ON\Data\Query\Expression\FieldRef;
 use ON\Data\Query\Expression\ValueExpressionInterface;
 use ON\Data\Query\QuerySourceInterface;
 use ON\Data\Query\Relation\RelationRef;
+use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Query\SourceMap;
 use ON\Data\Schema\RelationLoadKnowledge;
@@ -33,8 +34,9 @@ final class SchemaQueryBuilder
 		RepresentationSchema $schema,
 		?QueryExecutorInterface $executor = null,
 		?ConversionGateway $gateway = null,
+		?ScopeContext $scopeContext = null,
 	): SelectQuery {
-		$query = new SelectQuery($schema->getCollection(), $executor, $gateway);
+		$query = new SelectQuery($schema->getCollection(), $executor, $gateway, $scopeContext);
 		self::applyLevel($query, $schema);
 
 		return $query;

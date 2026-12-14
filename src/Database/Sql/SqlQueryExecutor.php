@@ -11,6 +11,7 @@ use ON\Data\Database\QueryExecutorInterface;
 use ON\Data\Database\Sql\Dialect\DialectFactory;
 use ON\Data\Database\Sql\Dialect\DialectInterface;
 use ON\Data\Mapper\ConversionGateway;
+use ON\Data\Query\Exception\RecursiveScopeException;
 use ON\Data\Query\SelectQuery;
 use Throwable;
 
@@ -44,7 +45,7 @@ final class SqlQueryExecutor implements QueryExecutorInterface
 				fn (array $row): array => $this->mapper->map($row, $plan),
 				$this->connection->fetchAll($plan->sql, $plan->params),
 			);
-		} catch (UnsupportedQueryException $exception) {
+		} catch (UnsupportedQueryException|RecursiveScopeException $exception) {
 			throw $exception;
 		} catch (Throwable $exception) {
 			throw QueryExecutionException::forQuery($query, $exception);
@@ -58,7 +59,7 @@ final class SqlQueryExecutor implements QueryExecutorInterface
 			$row = $this->connection->fetchOne($plan->sql, $plan->params);
 
 			return $row === null ? null : $this->mapper->map($row, $plan);
-		} catch (UnsupportedQueryException $exception) {
+		} catch (UnsupportedQueryException|RecursiveScopeException $exception) {
 			throw $exception;
 		} catch (Throwable $exception) {
 			throw QueryExecutionException::forQuery($query, $exception);
@@ -69,7 +70,7 @@ final class SqlQueryExecutor implements QueryExecutorInterface
 	{
 		try {
 			return $this->iterateMapped($query, $this->compiler->compile($query));
-		} catch (UnsupportedQueryException $exception) {
+		} catch (UnsupportedQueryException|RecursiveScopeException $exception) {
 			throw $exception;
 		} catch (Throwable $exception) {
 			throw QueryExecutionException::forQuery($query, $exception);
@@ -83,7 +84,7 @@ final class SqlQueryExecutor implements QueryExecutorInterface
 			foreach ($this->connection->iterate($plan->sql, $plan->params) as $row) {
 				yield $this->mapper->map($row, $plan);
 			}
-		} catch (UnsupportedQueryException $exception) {
+		} catch (UnsupportedQueryException|RecursiveScopeException $exception) {
 			throw $exception;
 		} catch (Throwable $exception) {
 			throw QueryExecutionException::forQuery($query, $exception);

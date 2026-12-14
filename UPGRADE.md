@@ -47,6 +47,7 @@
 - **Flush staging.** `RepresentationSyncer` stages field and baseline updates for `FlushExecutor` to publish after the transaction commits. `SessionContext::checkpoint()` was removed.
 - **Atomic intent admission.** If any staged intent fails admission during `sync()` without an object or during `flush()`, the whole batch stays pending. If persistence fails after admission, the admitted writes stay tracked for retry. Failed relation editor construction also preserves the staged owner's intent.
 - **Definition map encapsulation.** `Collection::$fields`, `Collection::$relations`, and `M2MRelation::$through` are now `protected`. Replace direct property access with `getFields()` / `getRelations()` (or `getField()` / `hasField()` / `getRelation()` / `hasRelation()`) and `M2MRelation::getThrough()` / `hasThrough()`.
+- **Collection query scopes.** Added `ON\Data\Query\Scope` (`Scope`, `ScopeSet`, `ScopeContext`), `DataRuntime::$scopes` / `withScopes()`, `SelectQuery::withoutScope()` / `getScopeContext()` / `getScopeConditions()`, `Join::getScopeConditions()` / `preserveParentWhenScoped()` / `effectiveType()`, `MembershipCollectionsInterface`, `RecursiveScopeException`, compilation-wide SQL join aliases, and implicit `SEPARATE_QUERY` fallback in `HasOneLoader` for unpinned `RelationRef::where()`.
 
 ## What documentation means
 

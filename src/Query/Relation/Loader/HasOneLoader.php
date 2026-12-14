@@ -17,7 +17,12 @@ class HasOneLoader extends AbstractLoader
 
 	public function load(RelationLoadBranch $branch, LoadRuntime $runtime): void
 	{
-		if ($runtime->getLoadStrategy($branch) === LoadStrategy::SEPARATE_QUERY) {
+		$relation = $branch->getRelationRef();
+
+		if (
+			$runtime->getLoadStrategy($branch) === LoadStrategy::SEPARATE_QUERY
+			|| ($relation->getStrategy() === null && $relation->getConditions() !== [])
+		) {
 			$this->configureSeparateQuery($branch, $runtime, $this->loadData(...));
 
 			return;

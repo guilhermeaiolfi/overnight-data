@@ -12,6 +12,7 @@ use ON\Data\Database\Sql\SqlQueryExecutor;
 use ON\Data\DataRuntime;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\ORM\Persistence\CommandExecutor;
+use ON\Data\Query\Scope\ScopeSet;
 use PDO;
 
 final class SqlRuntimeFactory
@@ -23,13 +24,15 @@ final class SqlRuntimeFactory
 	public function connect(
 		ConnectionConfig $config,
 		?ConversionGateway $gateway = null,
+		?ScopeSet $scopes = null,
 	): DataRuntime {
-		return $this->create(PdoConnection::connect($config), $gateway);
+		return $this->create(PdoConnection::connect($config), $gateway, $scopes);
 	}
 
 	public function create(
 		ConnectionInterface|PDO $connection,
 		?ConversionGateway $gateway = null,
+		?ScopeSet $scopes = null,
 	): DataRuntime {
 		if ($connection instanceof PDO) {
 			$connection = new PdoConnection($connection);
@@ -43,6 +46,7 @@ final class SqlRuntimeFactory
 			new SqlQueryExecutor($connection, $gateway, $dialect, $queryCompiler),
 			new CommandExecutor(new SqlCommandExecutor($connection, $dialect, $queryCompiler), $gateway),
 			$gateway,
+			$scopes,
 		);
 	}
 }

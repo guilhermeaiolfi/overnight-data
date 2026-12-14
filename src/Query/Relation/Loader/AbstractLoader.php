@@ -52,6 +52,7 @@ abstract class AbstractLoader implements LoaderInterface
 			implode('.', $relation->getPath()),
 			$source,
 		);
+		$join->preserveParentWhenScoped($definition->getCollection());
 
 		RelationKeyQuery::addJoinConditions($keyPairing, $join, $source);
 		$relation->setJoinedSource($join);

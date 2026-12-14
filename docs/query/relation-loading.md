@@ -111,7 +111,7 @@ The public configuration API on `RelationRef` is:
 
 `select('id', 'title')` (and other variadic string / same-path `FieldRef` inputs) restricts public relation fields to the listed field names (identity aliases).
 
-`where(...)` and `orderBy(...)` configure the relation query. Built-in loaders apply these options to separate-query relation loading. Joined relation loading rejects relation-level conditions and ordering for now because those options can change root row filtering or row order in surprising ways.
+`where(...)` and `orderBy(...)` configure the relation query. Built-in loaders apply these options to separate-query relation loading. Joined relation loading rejects explicit relation-level conditions and ordering (`->join()->where(...)`) because those options can change root row filtering or row order in surprising ways; for `HasOne` and `BelongsTo`, adding `where(...)` without pinning `->join()` automatically falls back to `SEPARATE_QUERY`. Collection-level `Scope`s, by contrast, apply inside the generated `LEFT JOIN ... ON` clause so parent rows remain visible (`null` when the target is filtered out) without losing single-query loading.
 
 `limit(...)` and `offset(...)` are relation-local, not global root query pagination. Built-in `HasMany` separate-query loading applies them per parent row by ranking matching children inside each parent partition. `limit(...)` requires an integer `>= 1`; `offset(...)` requires an integer `>= 0`.
 
@@ -245,8 +245,9 @@ Each cached relation branch is its own query source. When a query is copied, rel
 - Structured loading for built-in `FirstOfMany` is implemented as separate-query loading. JOIN loading is intentionally unsupported, deterministic relation-level `orderBy` metadata is required, and supported SQL backends use windowed ranking internally.
 - Structured loading for built-in `HasMany` supports relation-level `limit(...)` and `offset(...)` only in separate-query mode, applies them per parent, and requires deterministic selection-level `orderBy(...)`.
 - Built-in `HasMany` and `M2M` use separate queries for structured loads. Flat related-field selections can still use SQL joins.
-- Relation-level `where` and `orderBy` are supported for separate-query loading first; joined relation conditions and ordering are rejected by built-in loaders.
+- Relation-level `where` and `orderBy` are supported for separate-query loading first (`HasOne` and `BelongsTo` auto-fall back to `SEPARATE_QUERY` when `where()` is used without pinning `->join()`), while explicit `->join()` continues to reject relation-level conditions and ordering.
+- Collection scopes (`ON\Data\Query\Scope`) are applied on `SelectQuery` and `Join` sources during compilation; loader-generated relation joins widen to `LEFT JOIN` when an active scope can hide members of that relation (including nested `LEFT` propagation and M2M `MembershipCollectionsInterface` collections).
 - Flat related FieldRefs and aliased non-field expressions in nested `select()` work with JOIN or SEPARATE. JOIN allows same-level field selections (including aliases) and default own-field projection.
 - Separate-query correlation uses `IN` (simple keys) or per-parent `OR`/`AND` (composite keys), chunked by parent-key batch (default 100); see [Batch size and separate-query correlation](#batch-size-and-separate-query-correlation).
-- Writable query export records relation membership completeness as Full (unqualified load) or Partial (relation `where` / `limit` / `offset`). Only Full collections may remove absent members on Session sync.
+- Writable query export records relation membership completeness as Full (unqualified load) or Partial (relation `where` / `limit` / `offset`, or an active restricting collection `Scope` on the relation's target or membership collections). Only Full collections may remove absent members on Session sync.
 - Future relation branch configuration should stay loader-owned and branch-local rather than moving relation-specific rules into the registry or generic runtime.
