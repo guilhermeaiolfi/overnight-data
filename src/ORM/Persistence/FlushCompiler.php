@@ -10,23 +10,32 @@ use ON\Data\Definition\Field\Generator\When;
 use ON\Data\ORM\Exception\InvalidCommandException;
 use ON\Data\ORM\Exception\RelationPersistenceException;
 use ON\Data\ORM\Exception\StateException;
+use ON\Data\ORM\Persistence\Internal\FlushWriteOrderer;
 use ON\Data\ORM\Record\RecordSnapshot;
 use ON\Data\ORM\Record\ValueRef;
 use ON\Data\ORM\Relation\Persistence\RelationPersistencePlanner;
 use ON\Data\ORM\Relation\RelationChange;
 use UnitEnum;
 
+/**
+ * @phpstan-type CollectedWrite array{
+ *   effect: RowEffect,
+ *   origin: string,
+ *   order: int,
+ *   fromRecordNewInsert: bool,
+ *   fromRelation: bool,
+ * }
+ */
 final class FlushCompiler
 {
 	public function __construct(
-		private readonly RecordPersistencePlanner $recordPlanner = new RecordPersistencePlanner(),
-		private readonly FlushWriteOrderer $orderer = new FlushWriteOrderer(),
 		private readonly FlushPlanValidator $validator = new FlushPlanValidator(),
 	) {
 	}
 
 	public function compile(ChangeSet $changeSet, ?FlushPlanTransformerInterface $transformer = null): FlushPlan
 	{
+		/** @var list<CollectedWrite> $collected */
 		$collected = [];
 		$orderIndex = 0;
 		$keylessRemovals = [];
@@ -46,8 +55,14 @@ final class FlushCompiler
 			}
 
 			$origin = $this->recordOrigin($record);
-			foreach ($this->recordPlanner->plan($record) as $effect) {
-				$collected[] = new CollectedEffect($effect, $origin, $orderIndex++, fromRecordNewInsert: $record->isNew());
+			foreach ($this->planRecord($record) as $effect) {
+				$collected[] = [
+					'effect' => $effect,
+					'origin' => $origin,
+					'order' => $orderIndex++,
+					'fromRecordNewInsert' => $record->isNew(),
+					'fromRelation' => false,
+				];
 			}
 		}
 
@@ -57,8 +72,8 @@ final class FlushCompiler
 			$origin = $this->relationOrigin($relationChange);
 
 			foreach ($planner->plan($relation, $relationChange) as $effect) {
-				if ($effect->getTarget()->isRecord()) {
-					$targetRecord = $effect->getTarget()->getRecord();
+				if ($effect->target->isRecord()) {
+					$targetRecord = $effect->record;
 					if ($targetRecord !== null && $changeSet->getRecord($targetRecord->getStateHash()) !== $targetRecord) {
 						throw new RelationPersistenceException(sprintf(
 							"Relation '%s' target RecordState is not managed by the session.",
@@ -67,7 +82,13 @@ final class FlushCompiler
 					}
 				}
 
-				$collected[] = new CollectedEffect($effect, $origin, $orderIndex++, fromRelation: true);
+				$collected[] = [
+					'effect' => $effect,
+					'origin' => $origin,
+					'order' => $orderIndex++,
+					'fromRecordNewInsert' => false,
+					'fromRelation' => true,
+				];
 			}
 		}
 
@@ -94,7 +115,7 @@ final class FlushCompiler
 
 			foreach ($buckets as $bucketKey => $items) {
 				$snapshot = str_starts_with($bucketKey, 'r:') ? $changeSet->getRecord(substr($bucketKey, 2)) : null;
-				$collection = $items[0]->effect->getCollection();
+				$collection = $items[0]['effect']->collection;
 				$uniqueIdentity = $uniqueIdentityByBucket[$bucketKey] ?? [];
 
 				$compiled = $this->mergeBucket(
@@ -116,19 +137,15 @@ final class FlushCompiler
 					continue;
 				}
 
-				[$write, $rawAgreements, $minOrder] = $compiled;
-				$before = [];
-				$after = [];
+				[$write, $minOrder] = $compiled;
+				$write->assertExecutableTarget();
+
 				$hasRelationOrigin = false;
 				foreach ($items as $entry) {
-					if ($entry->fromRelation) {
+					if ($entry['fromRelation']) {
 						$hasRelationOrigin = true;
-					}
-					foreach ($entry->effect->getBefore() as $target) {
-						$before[] = $target;
-					}
-					foreach ($entry->effect->getAfter() as $target) {
-						$after[] = $target;
+
+						break;
 					}
 				}
 
@@ -136,9 +153,6 @@ final class FlushCompiler
 					'write' => $write,
 					'order' => $minOrder,
 					'hasRelationOrigin' => $hasRelationOrigin,
-					'before' => $before,
-					'after' => $after,
-					'rawAgreements' => $rawAgreements,
 				];
 			}
 		}
@@ -236,14 +250,10 @@ final class FlushCompiler
 			}
 		}
 
-		/** @var array<string, PlannedWrite> $plannedNodes */
+		/** @var array<string, RowEffect> $plannedNodes */
 		$plannedNodes = [];
 		/** @var array<string, int> $nodeOrder */
 		$nodeOrder = [];
-		/** @var array<string, array{before: list<RowTarget|int>, after: list<RowTarget|int>}> $nodeConstraints */
-		$nodeConstraints = [];
-		/** @var array<string, list<array{field: string, value: mixed}>> $nodeRawAgreements */
-		$nodeRawAgreements = [];
 		/** @var array<int, string> $idToNodeKey */
 		$idToNodeKey = [];
 		/** @var array<string, true> $activeRecordHashes */
@@ -251,6 +261,7 @@ final class FlushCompiler
 
 		foreach ($draft->getEntries() as $entry) {
 			$write = $entry['write'];
+			$write->assertExecutableTarget();
 
 			if ($write->record !== null) {
 				$hash = $write->record->getStateHash();
@@ -276,26 +287,18 @@ final class FlushCompiler
 			$idToNodeKey[$entry['id']] = $nodeKey;
 			$plannedNodes[$nodeKey] = $write;
 			$nodeOrder[$nodeKey] = $entry['order'];
-			$nodeConstraints[$nodeKey] = [
-				'before' => $entry['before'],
-				'after' => $entry['after'],
-			];
-			$nodeRawAgreements[$nodeKey] = [
-				...$entry['rawAgreements'],
-				...$write->deferredValueAgreements,
-			];
 		}
 
 		foreach ($plannedNodes as $bucketKey => $node) {
 			$deferred = $this->resolveValueAgreements(
 				$node,
-				$nodeRawAgreements[$bucketKey],
+				$node->valueAgreements,
 				$plannedValuesByHash,
 				$activeUpdateHashes,
 				$activeDeletesByHash,
 			);
-			if ($deferred !== $node->deferredValueAgreements) {
-				$plannedNodes[$bucketKey] = $node->withDeferredValueAgreements($deferred);
+			if ($deferred !== $node->valueAgreements) {
+				$plannedNodes[$bucketKey] = $node->withValueAgreements($deferred);
 			}
 		}
 
@@ -311,6 +314,10 @@ final class FlushCompiler
 				return 'r:' . $record->getStateHash();
 			}
 
+			if ($target->isAnonymous()) {
+				return null;
+			}
+
 			return $this->canonicalUniqueSignature(
 				$target->getCollection(),
 				$target->getFields(),
@@ -319,7 +326,7 @@ final class FlushCompiler
 			);
 		};
 
-		$sortedKeys = $this->orderer->order($plannedNodes, $nodeConstraints, $nodeOrder, $resolveTargetKey);
+		$sortedKeys = (new FlushWriteOrderer())->order($plannedNodes, $nodeOrder, $resolveTargetKey);
 
 		$writes = [];
 		foreach ($sortedKeys as $key) {
@@ -337,6 +344,35 @@ final class FlushCompiler
 		$this->validator->validate($plan);
 
 		return $plan;
+	}
+
+	/**
+	 * @return iterable<RowEffect>
+	 */
+	private function planRecord(RecordSnapshot $record): iterable
+	{
+		if ($record->isNew()) {
+			yield RowEffect::insert($record, $record->getValues());
+
+			return;
+		}
+
+		if ($record->isClean()) {
+			return;
+		}
+
+		if ($record->isDirty()) {
+			$dirty = $record->getDirtyValues();
+			if ($dirty !== []) {
+				yield RowEffect::update($record, $dirty);
+			}
+
+			return;
+		}
+
+		if ($record->isRemoved() && $record->hasKey()) {
+			yield RowEffect::delete($record);
+		}
 	}
 
 	/**
@@ -363,8 +399,8 @@ final class FlushCompiler
 	}
 
 	/**
-	 * @param list<CollectedEffect> $collected
-	 * @return array{0: array<string, array<string, mixed>>, 1: array<string, list<CollectedEffect>>}
+	 * @param list<CollectedWrite> $collected
+	 * @return array{0: array<string, array<string, mixed>>, 1: array<string, list<CollectedWrite>>}
 	 */
 	private function buildPlannedStateMaps(ChangeSet $changeSet, array $collected): array
 	{
@@ -373,26 +409,22 @@ final class FlushCompiler
 			$plannedValuesByHash[$snapshot->getStateHash()] = $snapshot->getValues();
 		}
 
-		/** @var array<string, list<CollectedEffect>> $activeRecordEffectsByHash */
+		/** @var array<string, list<CollectedWrite>> $activeRecordEffectsByHash */
 		$activeRecordEffectsByHash = [];
 		foreach ($collected as $item) {
-			$target = $item->effect->getTarget();
-			if (! $target->isRecord()) {
-				continue;
-			}
-
-			$record = $target->getRecord();
+			$effect = $item['effect'];
+			$record = $effect->record;
 			if ($record === null) {
 				continue;
 			}
 
 			$hash = $record->getStateHash();
 			$activeRecordEffectsByHash[$hash][] = $item;
-			$op = $item->effect->getOperation();
+			$op = $effect->operation;
 			if ($op === RowEffectOperation::Insert || $op === RowEffectOperation::Update) {
-				foreach ($item->effect->getValues() as $field => $value) {
+				foreach ($effect->values as $field => $value) {
 					$existing = $plannedValuesByHash[$hash][$field] ?? null;
-					if (! array_key_exists($field, $plannedValuesByHash[$hash]) || ($existing === null && $value !== null) || ! $item->fromRecordNewInsert) {
+					if (! array_key_exists($field, $plannedValuesByHash[$hash]) || ($existing === null && $value !== null) || ! $item['fromRecordNewInsert']) {
 						$plannedValuesByHash[$hash][$field] = $value;
 					}
 				}
@@ -403,7 +435,7 @@ final class FlushCompiler
 	}
 
 	/**
-	 * @param array<string, list<CollectedEffect>> $activeRecordEffectsByHash
+	 * @param array<string, list<CollectedWrite>> $activeRecordEffectsByHash
 	 * @return array<string, true>
 	 */
 	private function extractActiveUpdateHashes(array $activeRecordEffectsByHash): array
@@ -411,7 +443,7 @@ final class FlushCompiler
 		$updateHashes = [];
 		foreach ($activeRecordEffectsByHash as $hash => $entries) {
 			foreach ($entries as $entry) {
-				if ($entry->effect->getOperation() === RowEffectOperation::Update) {
+				if ($entry['effect']->operation === RowEffectOperation::Update) {
 					$updateHashes[$hash] = true;
 
 					break;
@@ -423,11 +455,11 @@ final class FlushCompiler
 	}
 
 	/**
-	 * @param list<CollectedEffect> $collected
+	 * @param list<CollectedWrite> $collected
 	 * @param array<string, array<string, mixed>> $plannedValuesByHash
 	 * @param array<string, true> $activeUpdateHashes
 	 * @return array{
-	 *   0: array<string, list<CollectedEffect>>,
+	 *   0: array<string, list<CollectedWrite>>,
 	 *   1: array<string, array<string, mixed>>,
 	 * }
 	 */
@@ -436,13 +468,13 @@ final class FlushCompiler
 		array $plannedValuesByHash,
 		array $activeUpdateHashes,
 	): array {
-		/** @var array<string, list<CollectedEffect>> $buckets */
+		/** @var array<string, list<CollectedWrite>> $buckets */
 		$buckets = [];
 		/** @var array<string, array<string, mixed>> $uniqueIdentityByBucket */
 		$uniqueIdentityByBucket = [];
 
 		foreach ($collected as $item) {
-			$target = $item->effect->getTarget();
+			$target = $item['effect']->target;
 
 			if ($target->isRecord()) {
 				$record = $target->getRecord();
@@ -467,12 +499,12 @@ final class FlushCompiler
 	}
 
 	/**
-	 * @param list<CollectedEffect> $items
+	 * @param list<CollectedWrite> $items
 	 * @param array<string, mixed> $uniqueIdentity
 	 * @param array<string, array<string, mixed>> $plannedValuesByHash
 	 * @param array<string, true> $activeUpdateHashes
 	 * @param list<array{collection: string, field: string, ref: ValueRef, baseline: mixed}> $strippedRefs
-	 * @return array{0: PlannedWrite, 1: list<array{field: string, value: mixed}>, 2: int}|null
+	 * @return array{0: RowEffect, 1: int}|null
 	 */
 	private function mergeBucket(
 		string $bucketKey,
@@ -489,7 +521,7 @@ final class FlushCompiler
 		$deletes = [];
 
 		foreach ($items as $item) {
-			match ($item->effect->getOperation()) {
+			match ($item['effect']->operation) {
 				RowEffectOperation::Insert => $inserts[] = $item,
 				RowEffectOperation::Update => $updates[] = $item,
 				RowEffectOperation::Delete => $deletes[] = $item,
@@ -505,8 +537,8 @@ final class FlushCompiler
 				"Conflicting writes on collection '%s' row '%s': insert from %s conflicts with delete from %s.",
 				$collection->getName(),
 				$rowLabel,
-				$inserts[0]->origin,
-				$deletes[0]->origin,
+				$inserts[0]['origin'],
+				$deletes[0]['origin'],
 			));
 		}
 
@@ -515,8 +547,8 @@ final class FlushCompiler
 				"Conflicting writes on collection '%s' row '%s': insert from %s conflicts with update from %s.",
 				$collection->getName(),
 				$rowLabel,
-				$inserts[0]->origin,
-				$updates[0]->origin,
+				$inserts[0]['origin'],
+				$updates[0]['origin'],
 			));
 		}
 
@@ -525,9 +557,9 @@ final class FlushCompiler
 				$this->assertNoOpAgainstDeletion(
 					$collection,
 					$snapshot,
-					$updateItem->effect,
-					$deletes[0]->origin,
-					$updateItem->origin,
+					$updateItem['effect'],
+					$deletes[0]['origin'],
+					$updateItem['origin'],
 					$plannedValuesByHash,
 					$activeUpdateHashes,
 				);
@@ -537,9 +569,9 @@ final class FlushCompiler
 				$this->assertNoOpAgainstDeletion(
 					$collection,
 					$snapshot,
-					$updateItem->effect,
+					$updateItem['effect'],
 					$this->recordOrigin($snapshot),
-					$updateItem->origin,
+					$updateItem['origin'],
 					$plannedValuesByHash,
 					$activeUpdateHashes,
 				);
@@ -554,23 +586,23 @@ final class FlushCompiler
 			default => RowEffectOperation::Update,
 		};
 
-		$expected = $items[0]->effect->getExpectedAffectedRows();
-		$origins = [$items[0]->origin];
-		$minOrder = $items[0]->order;
+		$expected = $items[0]['effect']->expectedAffectedRows;
+		$origins = [$items[0]['origin']];
+		$minOrder = $items[0]['order'];
 
 		foreach (array_slice($items, 1) as $item) {
-			$origins[] = $item->origin;
-			$minOrder = min($minOrder, $item->order);
-			$mergedExpected = $expected->intersect($item->effect->getExpectedAffectedRows());
+			$origins[] = $item['origin'];
+			$minOrder = min($minOrder, $item['order']);
+			$mergedExpected = $expected->intersect($item['effect']->expectedAffectedRows);
 			if ($mergedExpected === null) {
 				throw new StateException(sprintf(
 					"Conflicting expected affected-row counts on collection '%s' row '%s' between %s (%s) and %s (%s).",
 					$collection->getName(),
 					$rowLabel,
-					$items[0]->origin,
+					$items[0]['origin'],
 					$expected->describe(),
-					$item->origin,
-					$item->effect->getExpectedAffectedRows()->describe(),
+					$item['origin'],
+					$item['effect']->expectedAffectedRows->describe(),
 				));
 			}
 			$expected = $mergedExpected;
@@ -578,15 +610,15 @@ final class FlushCompiler
 
 		if ($expected->accepts(0) && count($items) > 1) {
 			$first = $items[0];
-			$firstConditions = $first->effect->getConditions();
+			$firstConditions = $first['effect']->conditions;
 			foreach (array_slice($items, 1) as $other) {
-				if ($firstConditions !== $other->effect->getConditions()) {
+				if ($firstConditions !== $other['effect']->conditions) {
 					throw new StateException(sprintf(
 						"Conflicting conditional writes on collection '%s' row '%s': cannot merge independently guarded optional effects from %s and %s.",
 						$collection->getName(),
 						$rowLabel,
-						$first->origin,
-						$other->origin,
+						$first['origin'],
+						$other['origin'],
 					));
 				}
 			}
@@ -594,18 +626,34 @@ final class FlushCompiler
 
 		$conditions = [];
 		$rawAgreements = [];
+		$before = [];
+		$after = [];
+		$fieldSource = null;
 
 		foreach ($items as $item) {
-			$effect = $item->effect;
+			$effect = $item['effect'];
+			if ($fieldSource === null && $effect->conditions !== []) {
+				$fieldSource = $effect->getFieldSource();
+			}
 
-			foreach ($effect->getConditions() as $condition) {
+			foreach ($effect->conditions as $condition) {
 				$conditions[] = $condition;
 			}
 
-			foreach ($effect->getValueAgreements() as $agreement) {
+			foreach ($effect->valueAgreements as $agreement) {
 				$rawAgreements[] = $agreement;
 			}
+
+			foreach ($effect->before as $target) {
+				$before[] = $target;
+			}
+
+			foreach ($effect->after as $target) {
+				$after[] = $target;
+			}
 		}
+
+		$fieldSource ??= $items[0]['effect']->getFieldSource();
 
 		$mergedValues = [];
 		$fieldOrigins = [];
@@ -650,20 +698,24 @@ final class FlushCompiler
 			return null;
 		}
 
+		$target = $snapshot !== null
+			? RowTarget::record($snapshot)
+			: ($uniqueIdentity !== [] ? RowTarget::unique($collection, $uniqueIdentity) : RowTarget::collection($collection));
+
 		return [
-			new PlannedWrite(
+			new RowEffect(
 				$operation,
-				$collection,
-				$snapshot,
-				$uniqueIdentity,
+				$target,
 				$mergedValues,
 				$conditions,
 				$expected,
-				[],
+				$fieldSource,
+				$after,
+				$before,
+				$rawAgreements,
 				array_values(array_unique($origins)),
 				$fieldOrigins,
 			),
-			$rawAgreements,
 			$minOrder,
 		];
 	}
@@ -690,7 +742,7 @@ final class FlushCompiler
 			));
 		}
 
-		foreach ($updateEffect->getValues() as $field => $value) {
+		foreach ($updateEffect->values as $field => $value) {
 			[$known, $concrete] = $this->resolveKnownValue($value, $plannedValuesByHash, $activeUpdateHashes);
 			if ($known && $snapshot->hasOriginalValue($field) && $snapshot->getOriginalValue($field) === $concrete) {
 				continue;
@@ -707,7 +759,7 @@ final class FlushCompiler
 	}
 
 	/**
-	 * @param list<CollectedEffect> $items
+	 * @param list<CollectedWrite> $items
 	 * @param array<string, array<string, mixed>> $plannedValuesByHash
 	 * @param array<string, true> $activeUpdateHashes
 	 * @param list<array{field: string, value: mixed}> $rawAgreements
@@ -726,16 +778,16 @@ final class FlushCompiler
 		$placeholders = [];
 
 		foreach ($items as $item) {
-			$effect = $item->effect;
-			if ($effect->getOperation() === RowEffectOperation::Delete) {
+			$effect = $item['effect'];
+			if ($effect->operation === RowEffectOperation::Delete) {
 				continue;
 			}
 
-			foreach ($effect->getValues() as $field => $value) {
+			foreach ($effect->values as $field => $value) {
 				if (! array_key_exists($field, $merged)) {
 					$merged[$field] = $value;
-					$fieldOrigins[$field] = $item->origin;
-					$placeholders[$field] = $item->fromRecordNewInsert && $value === null;
+					$fieldOrigins[$field] = $item['origin'];
+					$placeholders[$field] = $item['fromRecordNewInsert'] && $value === null;
 
 					continue;
 				}
@@ -743,14 +795,14 @@ final class FlushCompiler
 				if ($placeholders[$field] === true) {
 					$merged[$field] = $value;
 					if ($value !== null) {
-						$fieldOrigins[$field] = $item->origin;
+						$fieldOrigins[$field] = $item['origin'];
 						$placeholders[$field] = false;
 					}
 
 					continue;
 				}
 
-				if ($item->fromRecordNewInsert && $value === null) {
+				if ($item['fromRecordNewInsert'] && $value === null) {
 					continue;
 				}
 
@@ -776,7 +828,7 @@ final class FlushCompiler
 					$field,
 					$rowLabel,
 					$fieldOrigins[$field],
-					$item->origin,
+					$item['origin'],
 				));
 			}
 		}
@@ -855,7 +907,7 @@ final class FlushCompiler
 	 * @return list<array{field: string, value: mixed}>
 	 */
 	private function resolveValueAgreements(
-		PlannedWrite $write,
+		RowEffect $write,
 		array $rawAgreements,
 		array $plannedValuesByHash,
 		array $activeUpdateHashes,

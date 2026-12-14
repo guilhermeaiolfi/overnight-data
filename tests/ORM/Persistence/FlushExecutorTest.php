@@ -17,15 +17,15 @@ use ON\Data\ORM\Persistence\CommandExecutorInterface;
 use ON\Data\ORM\Persistence\CommandInterface;
 use ON\Data\ORM\Persistence\CommandResult;
 use ON\Data\ORM\Persistence\DeleteCommand;
+use ON\Data\ORM\Persistence\ExecutedWrite;
 use ON\Data\ORM\Persistence\ExpectedAffectedRows;
 use ON\Data\ORM\Persistence\FlushExecutor;
 use ON\Data\ORM\Persistence\FlushObserverInterface;
-use ON\Data\ORM\Persistence\FlushScopeInterface;
+use ON\Data\ORM\Persistence\FlushResult;
 use ON\Data\ORM\Persistence\InsertCommand;
 use ON\Data\ORM\Persistence\RowEffect;
 use ON\Data\ORM\Persistence\TransactionalCommandExecutorInterface;
 use ON\Data\ORM\Persistence\UpdateCommand;
-use ON\Data\ORM\Record\RecordSnapshot;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Record\RecordStateStore;
 use ON\Data\ORM\Record\ValueRef;
@@ -1481,35 +1481,28 @@ final class FlushExecutorTest extends TestCase
 			) {
 			}
 
-			public function beginFlush(?string $label = null): FlushScopeInterface
+			public function beginFlush(?string $label = null): void
 			{
 				if ($this->failBegin) {
 					throw new LogicException('Observer refused flush.');
 				}
 
 				$this->events[] = 'begin:' . ($label ?? '');
+			}
 
-				return new class ($this->events) implements FlushScopeInterface {
-					/** @param list<string> $events */
-					public function __construct(private array &$events)
-					{
-					}
+			public function recordExecutedWrite(ExecutedWrite $write): void
+			{
+				$this->events[] = 'record:' . $write->command::class;
+			}
 
-					public function recordCommand(CommandInterface $command, CommandResult $result, ?RecordSnapshot $record = null): void
-					{
-						$this->events[] = 'record:' . $command::class;
-					}
+			public function afterCommit(FlushResult $result, ?string $label = null): void
+			{
+				$this->events[] = 'afterCommit';
+			}
 
-					public function afterCommit(): void
-					{
-						$this->events[] = 'afterCommit';
-					}
-
-					public function end(): void
-					{
-						$this->events[] = 'end';
-					}
-				};
+			public function endFlush(): void
+			{
+				$this->events[] = 'end';
 			}
 		};
 

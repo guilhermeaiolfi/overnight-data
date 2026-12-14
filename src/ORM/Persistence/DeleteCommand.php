@@ -6,6 +6,7 @@ namespace ON\Data\ORM\Persistence;
 
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\ORM\Exception\InvalidCommandException;
+use ON\Data\ORM\Persistence\Internal\ConditionalRowCommand;
 use ON\Data\Query\CollectionFieldSource;
 use ON\Data\Query\Condition\ConditionInterface;
 

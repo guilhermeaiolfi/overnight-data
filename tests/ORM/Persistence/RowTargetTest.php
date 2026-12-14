@@ -110,4 +110,17 @@ final class RowTargetTest extends TestCase
 			->before($owner, $tag);
 		self::assertSame([['field' => 'tenant_id', 'value' => 8]], $delete->getValueAgreements());
 	}
+
+	public function testCollectionTargetMarksAnonymousAndNonUnique(): void
+	{
+		$users = (new Registry())->collection('users')->field('name', 'string')->end();
+
+		$target = RowTarget::collection($users);
+
+		self::assertTrue($target->isAnonymous());
+		self::assertFalse($target->isUnique());
+		self::assertFalse($target->isRecord());
+		self::assertNull($target->getRecord());
+		self::assertSame([], $target->getFields());
+	}
 }

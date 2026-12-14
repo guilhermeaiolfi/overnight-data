@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace ON\Data\ORM\Persistence;
 
+use Closure;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Mapper\Representation\PhpRepresentation;
@@ -12,7 +13,7 @@ use ON\Data\Mapper\Representation\StorageRepresentation;
 use ON\Data\Mapper\Resolution\LeafNodeResolution;
 use ON\Data\ORM\Exception\InvalidCommandException;
 use ON\Data\Transaction\TransactionLifecycleInterface;
-use ON\Data\Transaction\TransactionScopeInterface;
+use RuntimeException;
 
 /**
  * Adapter-agnostic write boundary: projects concrete command values from canonical
@@ -41,11 +42,23 @@ final class CommandExecutor implements TransactionalCommandExecutorInterface, Tr
 		return $this->inner->isInTransaction();
 	}
 
-	public function currentTransaction(): ?TransactionScopeInterface
+	public function transactionDepth(): int
 	{
 		return $this->inner instanceof TransactionLifecycleInterface
-			? $this->inner->currentTransaction()
-			: null;
+			? $this->inner->transactionDepth()
+			: 0;
+	}
+
+	public function onTransactionComplete(
+		Closure $onCommit,
+		?Closure $onRollback = null,
+		?Closure $onIndeterminate = null,
+	): void {
+		if (! $this->inner instanceof TransactionLifecycleInterface) {
+			throw new RuntimeException('Underlying command executor does not support transaction completion callbacks.');
+		}
+
+		$this->inner->onTransactionComplete($onCommit, $onRollback, $onIndeterminate);
 	}
 
 	public function transaction(callable $callback): mixed

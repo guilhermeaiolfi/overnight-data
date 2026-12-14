@@ -10,9 +10,9 @@ use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\ORM\Exception\InvalidCommandException;
-use ON\Data\ORM\Persistence\ConditionalRowCommand;
 use ON\Data\ORM\Persistence\DeleteCommand;
 use ON\Data\ORM\Persistence\InsertCommand;
+use ON\Data\ORM\Persistence\Internal\ConditionalRowCommand;
 use ON\Data\ORM\Persistence\UpdateCommand;
 
 /** @internal */

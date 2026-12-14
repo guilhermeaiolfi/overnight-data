@@ -2,16 +2,19 @@
 
 declare(strict_types=1);
 
-namespace ON\Data\ORM\Persistence;
+namespace ON\Data\ORM\Persistence\Internal;
 
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Field\Generator\When;
 use ON\Data\ORM\Exception\InvalidCommandException;
 use ON\Data\ORM\Exception\StateException;
+use ON\Data\ORM\Persistence\RowEffect;
+use ON\Data\ORM\Persistence\RowEffectOperation;
+use ON\Data\ORM\Persistence\RowTarget;
 use ON\Data\ORM\Record\ValueRef;
 
 /**
- * Computes execution order over PlannedWrites, enforcing acyclicity on hard
+ * Computes execution order over row effects, enforcing acyclicity on hard
  * ordering and unresolved generated-key dependencies.
  *
  * @internal
@@ -19,15 +22,13 @@ use ON\Data\ORM\Record\ValueRef;
 final class FlushWriteOrderer
 {
 	/**
-	 * @param array<string, PlannedWrite> $nodes
-	 * @param array<string, array{before: list<RowTarget|int>, after: list<RowTarget|int>}> $nodeConstraints
+	 * @param array<string, RowEffect> $nodes
 	 * @param array<string, int> $nodeOrder
 	 * @param callable(RowTarget|int): ?string $resolveTargetKey
 	 * @return list<string>
 	 */
 	public function order(
 		array $nodes,
-		array $nodeConstraints,
 		array $nodeOrder,
 		callable $resolveTargetKey,
 	): array {
@@ -43,15 +44,14 @@ final class FlushWriteOrderer
 		$softCandidates = [];
 
 		foreach ($nodes as $bucketKey => $node) {
-			$constraints = $nodeConstraints[$bucketKey] ?? ['before' => [], 'after' => []];
-			foreach ($constraints['after'] as $afterTarget) {
+			foreach ($node->after as $afterTarget) {
 				$depKey = $resolveTargetKey($afterTarget);
 				if ($depKey !== null && $depKey !== $bucketKey && isset($nodes[$depKey])) {
 					$hardEdges[$depKey][$bucketKey] = true;
 				}
 			}
 
-			foreach ($constraints['before'] as $beforeTarget) {
+			foreach ($node->before as $beforeTarget) {
 				$afterKey = $resolveTargetKey($beforeTarget);
 				if ($afterKey !== null && $afterKey !== $bucketKey && isset($nodes[$afterKey])) {
 					$hardEdges[$bucketKey][$afterKey] = true;
@@ -59,7 +59,7 @@ final class FlushWriteOrderer
 			}
 
 			$allValues = [...array_values($node->values), ...array_values($node->uniqueIdentity)];
-			foreach ($node->deferredValueAgreements as $agreement) {
+			foreach ($node->valueAgreements as $agreement) {
 				$allValues[] = $agreement['value'];
 			}
 
@@ -154,7 +154,7 @@ final class FlushWriteOrderer
 		return $ordered;
 	}
 
-	private function isSameRowReferenceUnresolved(string $field, PlannedWrite $write): bool
+	private function isSameRowReferenceUnresolved(string $field, RowEffect $write): bool
 	{
 		$selfHash = $write->record?->getStateHash();
 		$visited = [];
@@ -197,7 +197,7 @@ final class FlushWriteOrderer
 		}
 	}
 
-	private function isFieldDeferredOnWrite(string $field, PlannedWrite $write): bool
+	private function isFieldDeferredOnWrite(string $field, RowEffect $write): bool
 	{
 		if ($write->operation === RowEffectOperation::Insert) {
 			if (! array_key_exists($field, $write->values)) {

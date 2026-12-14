@@ -9,7 +9,7 @@ use ON\Data\Definition\Field\Generator\When;
 use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Persistence\ChangeSet;
 use ON\Data\ORM\Persistence\FlushPlan;
-use ON\Data\ORM\Persistence\PlannedWrite;
+use ON\Data\ORM\Persistence\RowEffect;
 use ON\Data\ORM\Persistence\RowEffectOperation;
 use ON\Data\ORM\Record\ValueRef;
 
@@ -20,7 +20,7 @@ final class ResolvableKeyReferenceRule implements FlushPlanRuleInterface
 		$changeSet = $plan->getChangeSet();
 		$suppressedHashes = array_flip($plan->getSuppressedRecords());
 
-		/** @var array<string, PlannedWrite> $activeWritesByHash */
+		/** @var array<string, RowEffect> $activeWritesByHash */
 		$activeWritesByHash = [];
 		foreach ($plan->getWrites() as $write) {
 			if ($write->record !== null) {
@@ -37,7 +37,7 @@ final class ResolvableKeyReferenceRule implements FlushPlanRuleInterface
 				}
 			}
 
-			foreach ($write->deferredValueAgreements as $agreement) {
+			foreach ($write->valueAgreements as $agreement) {
 				if ($agreement['value'] instanceof ValueRef) {
 					$this->assertValueRefValid($write->collection, $agreement['field'], $agreement['value'], $changeSet, $activeWritesByHash, $suppressedHashes);
 				}
@@ -46,7 +46,7 @@ final class ResolvableKeyReferenceRule implements FlushPlanRuleInterface
 	}
 
 	/**
-	 * @param array<string, PlannedWrite> $activeWritesByHash
+	 * @param array<string, RowEffect> $activeWritesByHash
 	 * @param array<string, int> $suppressedHashes
 	 */
 	private function assertValueRefValid(

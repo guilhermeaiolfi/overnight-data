@@ -21,9 +21,7 @@ use ON\Data\ORM\Persistence\ChangeSet;
 use ON\Data\ORM\Persistence\ExpectedAffectedRows;
 use ON\Data\ORM\Persistence\FlushCompiler;
 use ON\Data\ORM\Persistence\FlushDraft;
-use ON\Data\ORM\Persistence\FlushPlanTransformerChain;
 use ON\Data\ORM\Persistence\FlushPlanTransformerInterface;
-use ON\Data\ORM\Persistence\PlannedWrite;
 use ON\Data\ORM\Persistence\RowEffect;
 use ON\Data\ORM\Persistence\RowEffectOperation;
 use ON\Data\ORM\Persistence\RowTarget;
@@ -40,6 +38,7 @@ use ON\Data\Query\CollectionFieldSource;
 use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RepresentationFieldSchema;
 use ON\Data\Schema\RepresentationSchema;
+use PHPUnit\Framework\Assert;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
 use Tests\ON\Data\ORM\Support\OrmFixture;
@@ -90,8 +89,8 @@ final class FlushPlanTransformTest extends TestCase
 					$draft->replace($id, $write->withValue('updated_at', '2026-01-01T00:00:00Z'));
 				}
 
-				$draft->append(PlannedWrite::insert($this->auditLogs, ['action' => 'first']));
-				$draft->append(PlannedWrite::insert($this->auditLogs, ['action' => 'second']));
+				$draft->append(RowEffect::insert($this->auditLogs, ['action' => 'first']));
+				$draft->append(RowEffect::insert($this->auditLogs, ['action' => 'second']));
 			}
 		};
 
@@ -176,17 +175,28 @@ final class FlushPlanTransformTest extends TestCase
 					}
 					$entityId = $write->record?->getKey()?->getValues()['id'] ?? $write->record?->getValueRef('id');
 					$draft->append(
-						PlannedWrite::insert($this->auditLogs, [
+						RowEffect::insert($this->auditLogs, [
 							'entity_id' => $entityId,
 							'action' => $write->removesRecord ? 'soft_delete' : $write->operation->value,
-						]),
-						after: [$id],
+						])->after($id),
 					);
 				}
 			}
 		};
 
-		$chain = new FlushPlanTransformerChain($softDelete, $timestamps, $tenantGuard, $auditable);
+		$composite = new class ([$softDelete, $timestamps, $tenantGuard, $auditable]) implements FlushPlanTransformerInterface {
+			/** @param list<FlushPlanTransformerInterface> $transformers */
+			public function __construct(private readonly array $transformers)
+			{
+			}
+
+			public function transform(FlushDraft $draft): void
+			{
+				foreach ($this->transformers as $transformer) {
+					$transformer->transform($draft);
+				}
+			}
+		};
 
 		$history = new FlushHistory();
 		$session = new Session($db->commandExecutor, observer: $history);
@@ -202,7 +212,7 @@ final class FlushPlanTransformTest extends TestCase
 		$this->adoptWithRecord($session, $postDto, $schema, $postRecord);
 
 		$session->remove($postDto);
-		$result = $session->flush('soft-delete-post', $chain);
+		$result = $session->flush('soft-delete-post', $composite);
 
 		self::assertTrue($result->isCommitted());
 		self::assertNull($session->getRecords()->getByKey($posts->getKey(1)));
@@ -446,7 +456,7 @@ final class FlushPlanTransformTest extends TestCase
 
 				public function transform(FlushDraft $draft): void
 				{
-					$draft->append(PlannedWrite::update($this->users, $this->user, ['code' => 'b']));
+					$draft->append(RowEffect::update($this->user, ['code' => 'b']));
 				}
 			},
 		);
@@ -455,7 +465,7 @@ final class FlushPlanTransformTest extends TestCase
 		// First write must be user Update because through Insert references user.tenant_id which is now deferred!
 		self::assertSame($users, $plan->getWrites()[0]->collection);
 		self::assertSame($through, $plan->getWrites()[1]->collection);
-		self::assertCount(1, $plan->getWrites()[1]->deferredValueAgreements);
+		self::assertCount(1, $plan->getWrites()[1]->valueAgreements);
 	}
 
 	public function testTransformerMutatingUniqueKeyRecomputesCanonicalSignatureAndDetectsCollision(): void
@@ -495,8 +505,11 @@ final class FlushPlanTransformTest extends TestCase
 				public function transform(FlushDraft $draft): void
 				{
 					// Change user1.code from 'alpha' to 'beta', and append another unique write targeting 'beta'.
-					$draft->append(PlannedWrite::update($this->users, $this->user1, ['code' => 'beta']));
-					$draft->append(PlannedWrite::insert($this->through, ['code' => 'beta', 'note' => 'extra'], target: ['code' => 'beta']));
+					$draft->append(RowEffect::update($this->user1, ['code' => 'beta']));
+					$draft->append(RowEffect::insert(
+						RowTarget::unique($this->through, ['code' => 'beta']),
+						['code' => 'beta', 'note' => 'extra'],
+					));
 				}
 			},
 		);
@@ -538,7 +551,7 @@ final class FlushPlanTransformTest extends TestCase
 
 				public function transform(FlushDraft $draft): void
 				{
-					$draft->append(PlannedWrite::delete($this->users, $this->owner));
+					$draft->append(RowEffect::delete($this->owner));
 				}
 			},
 		);
@@ -586,7 +599,7 @@ final class FlushPlanTransformTest extends TestCase
 
 				public function transform(FlushDraft $draft): void
 				{
-					$draft->append(PlannedWrite::update($this->users, $this->u2, ['code' => 'changed']));
+					$draft->append(RowEffect::update($this->u2, ['code' => 'changed']));
 				}
 			},
 		);
@@ -679,7 +692,7 @@ final class FlushPlanTransformTest extends TestCase
 
 					public function transform(FlushDraft $draft): void
 					{
-						$draft->append(PlannedWrite::update($this->posts, $this->post, ['title' => 'Dup']));
+						$draft->append(RowEffect::update($this->post, ['title' => 'Dup']));
 					}
 				},
 			);
@@ -703,7 +716,7 @@ final class FlushPlanTransformTest extends TestCase
 
 					public function transform(FlushDraft $draft): void
 					{
-						$draft->append(PlannedWrite::update($this->posts, $this->unmanaged, ['title' => 'Fail']));
+						$draft->append(RowEffect::update($this->unmanaged, ['title' => 'Fail']));
 					}
 				},
 			);
@@ -726,7 +739,7 @@ final class FlushPlanTransformTest extends TestCase
 					public function transform(FlushDraft $draft): void
 					{
 						foreach ($draft as $id => $_) {
-							$draft->replace($id, PlannedWrite::update($this->posts, $this->post, ['user_id' => 2]));
+							$draft->replace($id, RowEffect::update($this->post, ['user_id' => 2]));
 						}
 					}
 				},
@@ -765,7 +778,7 @@ final class FlushPlanTransformTest extends TestCase
 					public function transform(FlushDraft $draft): void
 					{
 						foreach ($draft as $id => $_) {
-							$draft->replace($id, PlannedWrite::update($this->posts, $this->post, ['title' => 'Unguarded']));
+							$draft->replace($id, RowEffect::update($this->post, ['title' => 'Unguarded']));
 						}
 					}
 				},
@@ -905,7 +918,7 @@ final class FlushPlanTransformTest extends TestCase
 			{
 				$snapshot = $draft->getChangeSet()->getRecord($this->targetHash);
 				TestCase::assertInstanceOf(RecordSnapshot::class, $snapshot);
-				$draft->append(PlannedWrite::update($this->users, $snapshot, ['touch_count' => 6]));
+				$draft->append(RowEffect::update($snapshot, ['touch_count' => 6]));
 			}
 		};
 
@@ -917,7 +930,7 @@ final class FlushPlanTransformTest extends TestCase
 		self::assertSame(6, $db->fetchRow('SELECT touch_count FROM users WHERE id = 2')['touch_count'] ?? null);
 	}
 
-	public function testPlannedWriteConstructorInvariants(): void
+	public function testRowEffectConstructorAndDraftExecutableTargetInvariants(): void
 	{
 		$users = $this->users();
 		$record = RecordSnapshot::clean($users->getKey(1), ['id' => 1, 'name' => 'Ada']);
@@ -925,59 +938,47 @@ final class FlushPlanTransformTest extends TestCase
 		$otherCollection = (new Registry())->collection('other')->primaryKey('id')->field('id', 'int')->end();
 		$source = new CollectionFieldSource($users);
 
+		// Relation planners emit RowEffect::update() against keyless NEW records before merging.
+		$preMergeUpdate = RowEffect::update($keylessNew, ['name' => 'FK']);
+		self::assertSame($keylessNew, $preMergeUpdate->record);
+
 		$cases = [
-			'insert with conditions' => static fn () => new PlannedWrite(
+			'insert with conditions' => static fn () => new RowEffect(
 				RowEffectOperation::Insert,
 				$users,
-				null,
-				[],
 				['name' => 'A'],
 				[$source->field('id')->eq(1)],
-				ExpectedAffectedRows::exactly(1),
 			),
-			'insert with removesRecord true' => static fn () => new PlannedWrite(
+			'insert with removesRecord true' => static fn () => new RowEffect(
 				RowEffectOperation::Insert,
 				$users,
-				null,
-				[],
 				['name' => 'A'],
-				[],
-				ExpectedAffectedRows::exactly(1),
 				removesRecord: true,
 			),
-			'delete with removesRecord false' => static fn () => new PlannedWrite(
+			'delete with removesRecord false' => static fn () => new RowEffect(
 				RowEffectOperation::Delete,
-				$users,
 				$record,
-				[],
-				[],
-				[],
-				ExpectedAffectedRows::exactly(1),
 				removesRecord: false,
 			),
-			'delete with values' => static fn () => new PlannedWrite(
+			'delete with values' => static fn () => new RowEffect(
 				RowEffectOperation::Delete,
-				$users,
 				$record,
-				[],
 				['name' => 'X'],
-				[],
-				ExpectedAffectedRows::exactly(1),
 			),
-			'update with empty values' => static fn () => PlannedWrite::update($users, $record, []),
-			'both record and uniqueIdentity' => static fn () => new PlannedWrite(
+			'update with empty values' => static fn () => RowEffect::update($record, []),
+			'update without target' => static fn () => new RowEffect(
 				RowEffectOperation::Update,
-				$users,
-				$record,
-				['id' => 1],
+				RowTarget::collection($users),
 				['name' => 'X'],
-				[],
-				ExpectedAffectedRows::exactly(1),
 			),
-			'mismatched collection' => static fn () => PlannedWrite::update($otherCollection, $record, ['id' => 2]),
-			'update without target' => static fn () => PlannedWrite::update($users, [], ['name' => 'X']),
-			'keyless record update' => static fn () => PlannedWrite::update($users, $keylessNew, ['name' => 'X']),
-			'insert toUpdate' => static fn () => PlannedWrite::insert($users, ['name' => 'A'])->toUpdate(['name' => 'B']),
+			'mismatched fieldSource' => static fn () => new RowEffect(
+				RowEffectOperation::Update,
+				$record,
+				['name' => 'X'],
+				fieldSource: new CollectionFieldSource($otherCollection),
+			),
+			'keyless record update executable target' => static fn () => $preMergeUpdate->assertExecutableTarget(),
+			'insert toUpdate' => static fn () => RowEffect::insert($users, ['name' => 'A'])->toUpdate(['name' => 'B']),
 		];
 
 		foreach ($cases as $label => $factory) {
@@ -988,6 +989,75 @@ final class FlushPlanTransformTest extends TestCase
 				$this->addToAssertionCount(1);
 			}
 		}
+	}
+
+	public function testFreshReplacementPreservesOrderingAndAgreementsAndDraftIdsOrderAnonymousWrites(): void
+	{
+		$registry = new Registry();
+		$users = $registry->collection('users')
+			->primaryKey('id')
+			->field('id', 'int')->autoIncrement(true)->end()
+			->field('tenant_id', 'int')->end()
+			->field('name', 'string')->end();
+		$tags = $registry->collection('tags')
+			->primaryKey('id')
+			->field('id', 'int')->autoIncrement(true)->end();
+		$userTag = $registry->collection('user_tag')
+			->field('tenant_id', 'int')->end()
+			->field('user_id', 'int')->end()
+			->field('tag_id', 'int')->end();
+		$auditLogs = $registry->collection('audit_logs')
+			->primaryKey('id')
+			->field('id', 'int')->autoIncrement(true)->end()
+			->field('event', 'string')->end();
+		$users->relation('tags', M2MRelation::class)
+			->collection('tags')
+			->innerKey('id')
+			->outerKey('id')
+			->through('user_tag')
+				->innerKey('user_id')
+				->outerKey('tag_id')
+				->end();
+
+		$owner = RecordSnapshot::new($users, ['tenant_id' => 7, 'name' => 'Ada']);
+		$tag = RecordSnapshot::clean($tags->getKey(3), ['id' => 3]);
+
+		$plan = (new FlushCompiler())->compile(
+			new ChangeSet(
+				[$owner],
+				[new ToManyRelationChange($owner, 'tags', [], [$tag], [], RelationLoadKnowledge::Unknown)],
+				[$owner, $tag],
+			),
+			new class ($auditLogs) implements FlushPlanTransformerInterface {
+				public function __construct(private readonly CollectionInterface $auditLogs)
+				{
+				}
+
+				public function transform(FlushDraft $draft): void
+				{
+					$throughId = null;
+					foreach ($draft as $id => $write) {
+						if ($write->collection->getName() === 'user_tag') {
+							$throughId = $id;
+							// Fresh replacement without calling withValue() must preserve prior ->after() and valueAgreements.
+							$draft->replace($id, RowEffect::insert(
+								$write->target,
+								[...$write->values, 'tenant_id' => 7],
+							)->requireSameValue('tenant_id', 7));
+						}
+					}
+
+					Assert::assertIsInt($throughId);
+					$firstAuditId = $draft->append(RowEffect::insert($this->auditLogs, ['event' => 'step-1'])->after($throughId));
+					$draft->append(RowEffect::insert($this->auditLogs, ['event' => 'step-2'])->after($firstAuditId));
+				}
+			},
+		);
+
+		$names = array_map(static fn (RowEffect $write): string => $write->collection->getName(), $plan->getWrites());
+		self::assertSame(['users', 'user_tag', 'audit_logs', 'audit_logs'], $names);
+		self::assertSame('step-1', $plan->getWrites()[2]->values['event']);
+		self::assertSame('step-2', $plan->getWrites()[3]->values['event']);
 	}
 
 	/**

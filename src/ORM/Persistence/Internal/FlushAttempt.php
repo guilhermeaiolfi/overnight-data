@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace ON\Data\ORM\Persistence;
+namespace ON\Data\ORM\Persistence\Internal;
 
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Field\Generator\When;
@@ -10,6 +10,17 @@ use ON\Data\Key;
 use ON\Data\ORM\Exception\InvalidCommandException;
 use ON\Data\ORM\Exception\RelationPersistenceException;
 use ON\Data\ORM\Exception\StateException;
+use ON\Data\ORM\Persistence\CommandExecutorInterface;
+use ON\Data\ORM\Persistence\CommandResult;
+use ON\Data\ORM\Persistence\DeleteCommand;
+use ON\Data\ORM\Persistence\ExecutedWrite;
+use ON\Data\ORM\Persistence\FieldGeneratorApplier;
+use ON\Data\ORM\Persistence\FlushObserverInterface;
+use ON\Data\ORM\Persistence\FlushPlan;
+use ON\Data\ORM\Persistence\InsertCommand;
+use ON\Data\ORM\Persistence\RowEffect;
+use ON\Data\ORM\Persistence\RowEffectOperation;
+use ON\Data\ORM\Persistence\UpdateCommand;
 use ON\Data\ORM\Record\RecordSnapshot;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Record\ValueRef;
@@ -41,17 +52,13 @@ final class FlushAttempt
 	/** @var list<string> */
 	private array $noOpCleanedRecords = [];
 
-	/** @var list<CommandResult> */
-	private array $commandResults = [];
-
 	/** @var list<ExecutedWrite> */
 	private array $executedWrites = [];
 
 	public function __construct(
 		private readonly FlushPlan $plan,
-		private readonly ?FlushScopeInterface $scope = null,
+		private readonly ?FlushObserverInterface $observer = null,
 		private readonly FieldGeneratorApplier $fieldGenerators = new FieldGeneratorApplier(),
-		private readonly AffectedRowsValidator $affectedRows = new AffectedRowsValidator(),
 	) {
 		$suppressedHashes = array_flip($plan->getSuppressedRecords());
 		foreach ($plan->getChangeSet()->getAllRecords() as $snapshot) {
@@ -88,10 +95,10 @@ final class FlushAttempt
 			}
 
 			$result = $executor->execute($command);
-			$this->affectedRows->validate($command, $result);
-			$this->commandResults[] = $result;
-			$this->executedWrites[] = $this->buildReceipt($write, $command, $result, $uniqueIdentity, $phpGenerated);
-			$this->scope?->recordCommand($command, $result, $write->record);
+			$command->assertAffectedRows($result);
+			$receipt = $this->buildReceipt($write, $command, $result, $uniqueIdentity, $phpGenerated);
+			$this->executedWrites[] = $receipt;
+			$this->observer?->recordExecutedWrite($receipt);
 
 			$this->recordOutcome($write, $values, $result);
 		}
@@ -132,14 +139,6 @@ final class FlushAttempt
 
 			$claimedKeys[$keyHash] = $hash;
 		}
-	}
-
-	/**
-	 * @return list<CommandResult>
-	 */
-	public function getCommandResults(): array
-	{
-		return $this->commandResults;
 	}
 
 	/**
@@ -275,7 +274,7 @@ final class FlushAttempt
 	 * @param array<string, mixed> $values
 	 * @return array<string, mixed>
 	 */
-	private function resolveValueMap(array $values, PlannedWrite $write, string $slot): array
+	private function resolveValueMap(array $values, RowEffect $write, string $slot): array
 	{
 		$resolved = [];
 		foreach ($values as $field => $value) {
@@ -292,7 +291,7 @@ final class FlushAttempt
 	 */
 	private function resolveRef(
 		ValueRef $ref,
-		PlannedWrite $write,
+		RowEffect $write,
 		string $slot,
 		string $field,
 		array $visiting = [],
@@ -360,11 +359,11 @@ final class FlushAttempt
 	 * @param array<string, mixed> $values
 	 * @param array<string, mixed> $uniqueIdentity
 	 */
-	private function assertValueAgreements(PlannedWrite $write, array $values, array $uniqueIdentity): void
+	private function assertValueAgreements(RowEffect $write, array $values, array $uniqueIdentity): void
 	{
 		$slot = $write->operation === RowEffectOperation::Delete ? 'identity' : 'values';
 
-		foreach ($write->deferredValueAgreements as $agreement) {
+		foreach ($write->valueAgreements as $agreement) {
 			$field = $agreement['field'];
 			$agreed = $agreement['value'] instanceof ValueRef
 				? $this->resolveRef($agreement['value'], $write, $slot, $field)
@@ -392,10 +391,10 @@ final class FlushAttempt
 	 * @param array<string, mixed> $uniqueIdentity
 	 * @param array<string, mixed> $existingValues
 	 * @param array<string, mixed> $originalValues
-	 * @return array{0: ?CommandInterface, 1: array<string, mixed>}
+	 * @return array{0: ?RowCommand, 1: array<string, mixed>}
 	 */
 	private function buildCommand(
-		PlannedWrite $write,
+		RowEffect $write,
 		array &$values,
 		array $uniqueIdentity,
 		array $existingValues,
@@ -463,6 +462,7 @@ final class FlushAttempt
 					$changes,
 					$write->expectedAffectedRows,
 					$write->conditions,
+					$write->getFieldSource(),
 				),
 				$generated,
 			];
@@ -474,6 +474,7 @@ final class FlushAttempt
 				$identity,
 				$write->expectedAffectedRows,
 				$write->conditions,
+				$write->getFieldSource(),
 			),
 			[],
 		];
@@ -484,8 +485,8 @@ final class FlushAttempt
 	 * @param array<string, mixed> $phpGenerated
 	 */
 	private function buildReceipt(
-		PlannedWrite $write,
-		CommandInterface $command,
+		RowEffect $write,
+		RowCommand $command,
 		CommandResult $result,
 		array $uniqueIdentity,
 		array $phpGenerated,
@@ -556,7 +557,7 @@ final class FlushAttempt
 	/**
 	 * @param array<string, mixed> $values
 	 */
-	private function recordOutcome(PlannedWrite $write, array $values, CommandResult $result): void
+	private function recordOutcome(RowEffect $write, array $values, CommandResult $result): void
 	{
 		if ($write->record === null) {
 			return;

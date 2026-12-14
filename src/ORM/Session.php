@@ -12,7 +12,6 @@ use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Exception\SyncException;
 use ON\Data\ORM\Persistence\CommandExecutorInterface;
 use ON\Data\ORM\Persistence\FlushExecutor;
-use ON\Data\ORM\Persistence\FlushNestingMode;
 use ON\Data\ORM\Persistence\FlushObserverInterface;
 use ON\Data\ORM\Persistence\FlushPlanTransformerInterface;
 use ON\Data\ORM\Persistence\FlushResult;
@@ -308,7 +307,7 @@ final class Session implements WritableResultHandler
 		?string $label = null,
 		?FlushPlanTransformerInterface $transformer = null,
 		?Closure $beforeCommit = null,
-		FlushNestingMode $nesting = FlushNestingMode::Outermost,
+		bool $allowSavepoint = false,
 	): FlushResult {
 		return $this->flusher->flush(
 			$this->context,
@@ -316,7 +315,7 @@ final class Session implements WritableResultHandler
 			$this->applyPendingIntents(...),
 			$transformer,
 			$beforeCommit,
-			$nesting,
+			$allowSavepoint,
 		);
 	}
 

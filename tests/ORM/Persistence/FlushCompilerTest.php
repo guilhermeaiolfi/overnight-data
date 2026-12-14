@@ -20,6 +20,7 @@ use ON\Data\ORM\Persistence\RowEffectOperation;
 use ON\Data\ORM\Persistence\RowTarget;
 use ON\Data\ORM\Record\RecordLifecycle;
 use ON\Data\ORM\Record\RecordSnapshot;
+use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Relation\RelationChange;
 use ON\Data\ORM\Relation\ToManyRelationChange;
 use ON\Data\ORM\Relation\ToOneRelationChange;
@@ -37,6 +38,49 @@ final class FlushCompilerTest extends TestCase
 	protected function setUp(): void
 	{
 		RecordingRelationPersistencePlanner::reset();
+	}
+
+	public function testCompilesNewCleanDirtyNoOpAndRemovedRecordsDirectly(): void
+	{
+		[$users] = $this->hasManyRegistry();
+		$compiler = new FlushCompiler();
+
+		$newSnapshot = RecordSnapshot::new($users, ['name' => 'Ada']);
+		$newPlan = $compiler->compile(new ChangeSet([$newSnapshot]));
+		self::assertCount(1, $newPlan->getWrites());
+		self::assertSame(RowEffectOperation::Insert, $newPlan->getWrites()[0]->operation);
+		self::assertSame($newSnapshot, $newPlan->getWrites()[0]->record);
+		self::assertSame(['name' => 'Ada'], $newPlan->getWrites()[0]->values);
+
+		$cleanSnapshot = RecordSnapshot::clean($users->getKey(1), ['id' => 1, 'name' => 'Ada']);
+		self::assertTrue($compiler->compile(new ChangeSet([$cleanSnapshot]))->isEmpty());
+
+		$dirtyState = RecordState::clean($users->getKey(1), ['id' => 1, 'name' => 'Before']);
+		$dirtyState->setValue('name', 'After');
+		$dirtyPlan = $compiler->compile(new ChangeSet([RecordSnapshot::fromState($dirtyState)]));
+		self::assertCount(1, $dirtyPlan->getWrites());
+		self::assertSame(RowEffectOperation::Update, $dirtyPlan->getWrites()[0]->operation);
+		self::assertSame(['name' => 'After'], $dirtyPlan->getWrites()[0]->values);
+
+		$noOpDirty = RecordState::clean($users->getKey(1), ['id' => 1, 'name' => 'Ada']);
+		$noOpDirty->setValue('name', 'Temp');
+		$noOpDirty->setValue('name', 'Ada');
+		$noOpPlan = $compiler->compile(new ChangeSet([RecordSnapshot::fromState($noOpDirty)]));
+		self::assertTrue($noOpPlan->isEmpty());
+		self::assertCount(1, $noOpPlan->getNoOpCleanRecords());
+
+		$removedKeyed = RecordState::clean($users->getKey(1), ['id' => 1, 'name' => 'Ada']);
+		$removedKeyed->markRemoved();
+		$removedNew = RecordState::new($users, ['name' => 'Ephemeral']);
+		$removedNew->markRemoved();
+		$deletePlan = $compiler->compile(new ChangeSet([
+			RecordSnapshot::fromState($removedKeyed),
+			RecordSnapshot::fromState($removedNew),
+		]));
+		self::assertCount(1, $deletePlan->getWrites());
+		self::assertSame(RowEffectOperation::Delete, $deletePlan->getWrites()[0]->operation);
+		self::assertSame([], $deletePlan->getWrites()[0]->values);
+		self::assertSame([$removedNew->getStateHash()], $deletePlan->getKeylessRemovals());
 	}
 
 	public function testMergesScalarUpdateAndRelationFkUpdateIntoSingleWrite(): void
@@ -454,8 +498,8 @@ final class FlushCompilerTest extends TestCase
 		));
 
 		self::assertCount(2, $plan->getWrites());
-		self::assertCount(1, $plan->getWrites()[1]->deferredValueAgreements);
-		self::assertSame('tenant_id', $plan->getWrites()[1]->deferredValueAgreements[0]['field']);
+		self::assertCount(1, $plan->getWrites()[1]->valueAgreements);
+		self::assertSame('tenant_id', $plan->getWrites()[1]->valueAgreements[0]['field']);
 	}
 
 	public function testRejectsHardCyclesWhileAllowingConcreteAppAssignedMutualCycle(): void

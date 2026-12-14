@@ -6,7 +6,7 @@ namespace ON\Data\ORM\Persistence;
 
 final readonly class FlushPlan
 {
-	/** @var list<PlannedWrite> */
+	/** @var list<RowEffect> */
 	private array $writes;
 
 	/** @var list<string> */
@@ -19,7 +19,7 @@ final readonly class FlushPlan
 	private array $suppressedRecords;
 
 	/**
-	 * @param list<PlannedWrite> $writes
+	 * @param list<RowEffect> $writes
 	 * @param list<string> $keylessRemovals
 	 * @param list<string> $noOpCleanRecords
 	 * @param list<string> $suppressedRecords
@@ -43,7 +43,7 @@ final readonly class FlushPlan
 	}
 
 	/**
-	 * @return list<PlannedWrite>
+	 * @return list<RowEffect>
 	 */
 	public function getWrites(): array
 	{

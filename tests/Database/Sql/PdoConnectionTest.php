@@ -7,7 +7,6 @@ namespace Tests\ON\Data\Database\Sql;
 use DateTimeImmutable;
 use ON\Data\Database\DatabaseFamily;
 use ON\Data\Database\Pdo\PdoConnection;
-use ON\Data\Transaction\TransactionScopeInterface;
 use PDO;
 use PDOException;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
@@ -106,22 +105,22 @@ final class PdoConnectionTest extends TestCase
 		self::assertSame([['n' => 1], ['n' => 3]], $connection->fetchAll('SELECT n FROM numbers ORDER BY n'));
 	}
 
-	public function testCurrentTransactionReturnsNullOutsideAndInsideRawPdoTransaction(): void
+	public function testTransactionDepthIsZeroOutsideAndInsideRawPdoTransaction(): void
 	{
 		$pdo = new PDO('sqlite::memory:');
 		$connection = new PdoConnection($pdo);
 
-		self::assertNull($connection->currentTransaction());
+		self::assertSame(0, $connection->transactionDepth());
 
 		$pdo->beginTransaction();
 
 		try {
-			self::assertNull($connection->currentTransaction());
+			self::assertSame(0, $connection->transactionDepth());
 		} finally {
 			$pdo->rollBack();
 		}
 
-		self::assertNull($connection->currentTransaction());
+		self::assertSame(0, $connection->transactionDepth());
 	}
 
 	public function testPromotesAfterCommitAndAfterRollbackCallbacksAcrossMultiLevelSavepoints(): void
@@ -131,54 +130,60 @@ final class PdoConnectionTest extends TestCase
 
 		$events = [];
 		$connection->transaction(function () use ($connection, &$events): void {
-			$rootScope = $connection->currentTransaction();
-			self::assertInstanceOf(TransactionScopeInterface::class, $rootScope);
-			$rootScope->afterCommit(static function () use (&$events): void {
-				$events[] = 'commit:root-1';
-			});
-			$rootScope->afterRollback(static function () use (&$events): void {
-				$events[] = 'rollback:root-1';
-			});
+			self::assertSame(1, $connection->transactionDepth());
+			$connection->onTransactionComplete(
+				static function () use (&$events): void {
+					$events[] = 'commit:root-1';
+				},
+				static function () use (&$events): void {
+					$events[] = 'rollback:root-1';
+				},
+			);
 
-			$connection->transaction(function () use ($connection, $rootScope, &$events): void {
-				$level1 = $connection->currentTransaction();
-				self::assertInstanceOf(TransactionScopeInterface::class, $level1);
-				self::assertNotSame($rootScope, $level1);
-				$level1->afterCommit(static function () use (&$events): void {
-					$events[] = 'commit:level1';
-				});
-				$level1->afterRollback(static function () use (&$events): void {
-					$events[] = 'rollback:level1';
-				});
+			$connection->transaction(function () use ($connection, &$events): void {
+				self::assertSame(2, $connection->transactionDepth());
+				$connection->onTransactionComplete(
+					static function () use (&$events): void {
+						$events[] = 'commit:level1';
+					},
+					static function () use (&$events): void {
+						$events[] = 'rollback:level1';
+					},
+				);
 
 				// Level 2 rolls back; its promoted/own rollback runs LIFO, commit callbacks discarded.
 				try {
-					$connection->transaction(function () use ($connection, $level1, &$events): void {
-						$level2 = $connection->currentTransaction();
-						self::assertInstanceOf(TransactionScopeInterface::class, $level2);
-						self::assertNotSame($level1, $level2);
-						$level2->afterCommit(static function () use (&$events): void {
-							$events[] = 'commit:level2-aborted';
-						});
-						$level2->afterRollback(static function () use (&$events): void {
-							$events[] = 'rollback:level2-a';
-						});
+					$connection->transaction(function () use ($connection, &$events): void {
+						self::assertSame(3, $connection->transactionDepth());
+						$connection->onTransactionComplete(
+							static function () use (&$events): void {
+								$events[] = 'commit:level2-aborted';
+							},
+							static function () use (&$events): void {
+								$events[] = 'rollback:level2-a';
+							},
+						);
 
 						$connection->transaction(function () use ($connection, &$events): void {
-							$level3 = $connection->currentTransaction();
-							self::assertInstanceOf(TransactionScopeInterface::class, $level3);
-							$level3->afterCommit(static function () use (&$events): void {
-								$events[] = 'commit:level3-promoted-then-rolled-back';
-							});
-							$level3->afterRollback(static function () use (&$events): void {
-								$events[] = 'rollback:level3';
-							});
+							self::assertSame(4, $connection->transactionDepth());
+							$connection->onTransactionComplete(
+								static function () use (&$events): void {
+									$events[] = 'commit:level3-promoted-then-rolled-back';
+								},
+								static function () use (&$events): void {
+									$events[] = 'rollback:level3';
+								},
+							);
 							$connection->execute('INSERT INTO numbers VALUES (99)');
 						});
 
-						$level2->afterRollback(static function () use (&$events): void {
-							$events[] = 'rollback:level2-b';
-						});
+						$connection->onTransactionComplete(
+							static function (): void {
+							},
+							static function () use (&$events): void {
+								$events[] = 'rollback:level2-b';
+							},
+						);
 
 						throw new RuntimeException('abort level 2');
 					});
@@ -188,7 +193,7 @@ final class PdoConnectionTest extends TestCase
 				$connection->execute('INSERT INTO numbers VALUES (1)');
 			});
 
-			$rootScope->afterCommit(static function () use (&$events): void {
+			$connection->onTransactionComplete(static function () use (&$events): void {
 				$events[] = 'commit:root-2';
 			});
 		});
@@ -202,27 +207,37 @@ final class PdoConnectionTest extends TestCase
 			'commit:root-2',
 		], $events);
 		self::assertSame([['n' => 1]], $connection->fetchAll('SELECT n FROM numbers'));
-		self::assertNull($connection->currentTransaction());
+		self::assertSame(0, $connection->transactionDepth());
 
 		// Root rollback after savepoints promotes and runs all rollback callbacks in LIFO order.
 		$rollbackEvents = [];
 
 		try {
 			$connection->transaction(function () use ($connection, &$rollbackEvents): void {
-				$connection->currentTransaction()?->afterRollback(static function () use (&$rollbackEvents): void {
-					$rollbackEvents[] = 'rb:root-1';
-				});
+				$connection->onTransactionComplete(
+					static function (): void {
+					},
+					static function () use (&$rollbackEvents): void {
+						$rollbackEvents[] = 'rb:root-1';
+					},
+				);
 				$connection->transaction(function () use ($connection, &$rollbackEvents): void {
-					$connection->currentTransaction()?->afterRollback(static function () use (&$rollbackEvents): void {
-						$rollbackEvents[] = 'rb:child';
-					});
-					$connection->currentTransaction()?->afterCommit(static function () use (&$rollbackEvents): void {
-						$rollbackEvents[] = 'commit:must-not-run';
-					});
+					$connection->onTransactionComplete(
+						static function () use (&$rollbackEvents): void {
+							$rollbackEvents[] = 'commit:must-not-run';
+						},
+						static function () use (&$rollbackEvents): void {
+							$rollbackEvents[] = 'rb:child';
+						},
+					);
 				});
-				$connection->currentTransaction()?->afterRollback(static function () use (&$rollbackEvents): void {
-					$rollbackEvents[] = 'rb:root-2';
-				});
+				$connection->onTransactionComplete(
+					static function (): void {
+					},
+					static function () use (&$rollbackEvents): void {
+						$rollbackEvents[] = 'rb:root-2';
+					},
+				);
 
 				throw new RuntimeException('abort root');
 			});
@@ -240,18 +255,18 @@ final class PdoConnectionTest extends TestCase
 
 		try {
 			$connection->transaction(function () use ($connection, &$events): void {
-				$scope = $connection->currentTransaction();
-				self::assertNotNull($scope);
-				$scope->afterCommit(static function () use (&$events): void {
-					$events[] = 'first';
+				$connection->onTransactionComplete(
+					static function () use (&$events): void {
+						$events[] = 'first';
 
-					throw new RuntimeException('listener failure');
-				});
-				$scope->afterCommit(static function () use (&$events): void {
+						throw new RuntimeException('listener failure');
+					},
+					static function () use (&$events): void {
+						$events[] = 'rollback-must-not-run';
+					},
+				);
+				$connection->onTransactionComplete(static function () use (&$events): void {
 					$events[] = 'second';
-				});
-				$scope->afterRollback(static function () use (&$events): void {
-					$events[] = 'rollback-must-not-run';
 				});
 				$connection->execute('INSERT INTO numbers VALUES (42)');
 			});
@@ -273,24 +288,27 @@ final class PdoConnectionTest extends TestCase
 
 		try {
 			$connection->transaction(function () use ($connection, $pdo, &$events): void {
-				$scope = $connection->currentTransaction();
-				self::assertNotNull($scope);
-				$scope->afterCommit(static function () use (&$events): void {
-					$events[] = 'commit';
-				});
-				$scope->afterRollback(static function () use (&$events): void {
-					$events[] = 'rollback';
-				});
-				$scope->afterIndeterminate(static function () use (&$events): void {
-					$events[] = 'indeterminate:root';
-				});
+				$connection->onTransactionComplete(
+					static function () use (&$events): void {
+						$events[] = 'commit';
+					},
+					static function () use (&$events): void {
+						$events[] = 'rollback';
+					},
+					static function () use (&$events): void {
+						$events[] = 'indeterminate:root';
+					},
+				);
 
 				$connection->transaction(function () use ($connection, $pdo, &$events): void {
-					$child = $connection->currentTransaction();
-					self::assertNotNull($child);
-					$child->afterIndeterminate(static function () use (&$events): void {
-						$events[] = 'indeterminate:child';
-					});
+					$connection->onTransactionComplete(
+						static function (): void {
+						},
+						null,
+						static function () use (&$events): void {
+							$events[] = 'indeterminate:child';
+						},
+					);
 					$pdo->commit();
 				});
 			});
@@ -300,24 +318,39 @@ final class PdoConnectionTest extends TestCase
 		}
 
 		self::assertSame(['indeterminate:child', 'indeterminate:root'], $events);
-		self::assertNull($connection->currentTransaction());
+		self::assertSame(0, $connection->transactionDepth());
 	}
 
-	public function testInactiveTransactionScopeRejectsCallbackRegistration(): void
+	public function testInactiveTransactionRejectsCallbackRegistration(): void
 	{
 		$connection = new PdoConnection(new PDO('sqlite::memory:'));
-		$capturedScope = null;
+		$pdo = $connection->nativeDriver();
 
-		$connection->transaction(function () use ($connection, &$capturedScope): void {
-			$capturedScope = $connection->currentTransaction();
+		$connection->transaction(static function () use ($connection): void {
+			self::assertSame(1, $connection->transactionDepth());
 		});
 
-		self::assertInstanceOf(TransactionScopeInterface::class, $capturedScope);
-		$this->expectException(RuntimeException::class);
-		$this->expectExceptionMessage('inactive transaction scope');
+		try {
+			$connection->onTransactionComplete(static function (): void {
+			});
+			self::fail('Expected RuntimeException when no managed transaction is active.');
+		} catch (RuntimeException $exception) {
+			self::assertStringContainsString('without an active managed transaction', $exception->getMessage());
+		}
 
-		$capturedScope->afterCommit(static function (): void {
-		});
+		$pdo->beginTransaction();
+
+		try {
+			$this->expectException(RuntimeException::class);
+			$this->expectExceptionMessage('without an active managed transaction');
+
+			$connection->onTransactionComplete(static function (): void {
+			});
+		} finally {
+			if ($pdo->inTransaction()) {
+				$pdo->rollBack();
+			}
+		}
 	}
 
 	public function testDeferredForeignKeyCommitFailureInvokesAfterRollback(): void
@@ -331,17 +364,17 @@ final class PdoConnectionTest extends TestCase
 
 		try {
 			$connection->transaction(function () use ($connection, &$events): void {
-				$scope = $connection->currentTransaction();
-				self::assertNotNull($scope);
-				$scope->afterCommit(static function () use (&$events): void {
-					$events[] = 'commit';
-				});
-				$scope->afterRollback(static function () use (&$events): void {
-					$events[] = 'rollback';
-				});
-				$scope->afterIndeterminate(static function () use (&$events): void {
-					$events[] = 'indeterminate';
-				});
+				$connection->onTransactionComplete(
+					static function () use (&$events): void {
+						$events[] = 'commit';
+					},
+					static function () use (&$events): void {
+						$events[] = 'rollback';
+					},
+					static function () use (&$events): void {
+						$events[] = 'indeterminate';
+					},
+				);
 
 				$connection->execute('INSERT INTO children VALUES (1, 999)');
 			});

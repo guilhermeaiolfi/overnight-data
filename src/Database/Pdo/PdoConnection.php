@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ON\Data\Database\Pdo;
 
 use BackedEnum;
+use Closure;
 use DateTimeImmutable;
 use DateTimeInterface;
 use DateTimeZone;
@@ -13,7 +14,6 @@ use ON\Data\Database\ConnectionConfig;
 use ON\Data\Database\ConnectionInterface;
 use ON\Data\Database\DatabaseFamily;
 use ON\Data\Transaction\TransactionLifecycleInterface;
-use ON\Data\Transaction\TransactionScopeInterface;
 use PDO;
 use PDOException;
 use PDOStatement;
@@ -29,7 +29,7 @@ final class PdoConnection implements ConnectionInterface, TransactionLifecycleIn
 	/** @var array<int, mixed> */
 	private readonly array $statementOptions;
 
-	/** @var list<PdoTransactionFrame> */
+	/** @var list<array{commit: list<Closure(): void>, rollback: list<Closure(): void>, indeterminate: list<Closure(): void>, rollbackOnly: bool, rollbackCause: ?Throwable}> */
 	private array $transactionFrames = [];
 
 	public function __construct(
@@ -148,19 +148,40 @@ final class PdoConnection implements ConnectionInterface, TransactionLifecycleIn
 		return $this->pdo->inTransaction();
 	}
 
-	public function currentTransaction(): ?TransactionScopeInterface
+	public function transactionDepth(): int
 	{
 		if ($this->transactionFrames === []) {
-			return null;
+			return 0;
 		}
 
 		if (! $this->pdo->inTransaction()) {
 			$this->invalidateFrames();
 
-			return null;
+			return 0;
 		}
 
-		return $this->transactionFrames[array_key_last($this->transactionFrames)];
+		return count($this->transactionFrames);
+	}
+
+	public function onTransactionComplete(
+		Closure $onCommit,
+		?Closure $onRollback = null,
+		?Closure $onIndeterminate = null,
+	): void {
+		if ($this->transactionDepth() === 0) {
+			throw new RuntimeException('Cannot register transaction completion callbacks without an active managed transaction.');
+		}
+
+		$topIndex = array_key_last($this->transactionFrames);
+		assert($topIndex !== null);
+
+		$this->transactionFrames[$topIndex]['commit'][] = $onCommit;
+		if ($onRollback !== null) {
+			$this->transactionFrames[$topIndex]['rollback'][] = $onRollback;
+		}
+		if ($onIndeterminate !== null) {
+			$this->transactionFrames[$topIndex]['indeterminate'][] = $onIndeterminate;
+		}
 	}
 
 	public function transaction(callable $callback): mixed
@@ -177,8 +198,7 @@ final class PdoConnection implements ConnectionInterface, TransactionLifecycleIn
 			throw new RuntimeException('Failed to start database transaction.');
 		}
 
-		$rootFrame = new PdoTransactionFrame();
-		$this->transactionFrames[] = $rootFrame;
+		$this->transactionFrames[] = self::emptyFrame();
 
 		try {
 			$result = $callback();
@@ -189,10 +209,10 @@ final class PdoConnection implements ConnectionInterface, TransactionLifecycleIn
 				throw new RuntimeException('Database transaction ended unexpectedly before commit.');
 			}
 
-			if ($rootFrame->isRollbackOnly()) {
+			if ($this->transactionFrames[0]['rollbackOnly']) {
 				throw new RuntimeException(
 					'Database transaction was marked rollback-only and cannot be committed.',
-					previous: $rootFrame->getRollbackCause(),
+					previous: $this->transactionFrames[0]['rollbackCause'],
 				);
 			}
 
@@ -208,7 +228,7 @@ final class PdoConnection implements ConnectionInterface, TransactionLifecycleIn
 						throw new RuntimeException('PDO::rollBack() returned false.');
 					}
 				} catch (Throwable $rollbackError) {
-					$this->drainFramesIndeterminate($frames);
+					$this->drainFrames($frames, 'indeterminate');
 
 					throw new RuntimeException(
 						'Transaction rollback failed: ' . $rollbackError->getMessage(),
@@ -216,16 +236,16 @@ final class PdoConnection implements ConnectionInterface, TransactionLifecycleIn
 					);
 				}
 
-				$this->drainFramesRollback($frames);
+				$this->drainFrames($frames, 'rollback');
 			} else {
-				$this->drainFramesIndeterminate($frames);
+				$this->drainFrames($frames, 'indeterminate');
 			}
 
 			throw $error;
 		}
 
-		$this->detachAllFrames();
-		$rootFrame->drainCommit();
+		$frames = $this->detachAllFrames();
+		$this->drainFrames($frames, 'commit');
 
 		return $result;
 	}
@@ -242,10 +262,10 @@ final class PdoConnection implements ConnectionInterface, TransactionLifecycleIn
 		}
 
 		$managed = $this->transactionFrames !== [];
-		if ($managed && $this->transactionFrames[0]->isRollbackOnly()) {
+		if ($managed && $this->transactionFrames[0]['rollbackOnly']) {
 			throw new RuntimeException(
 				'Cannot start a nested savepoint because the enclosing transaction is marked rollback-only.',
-				previous: $this->transactionFrames[0]->getRollbackCause(),
+				previous: $this->transactionFrames[0]['rollbackCause'],
 			);
 		}
 
@@ -253,10 +273,10 @@ final class PdoConnection implements ConnectionInterface, TransactionLifecycleIn
 		$sqlServer = $this->family === DatabaseFamily::SqlServer;
 		$this->execTransactionSql(($sqlServer ? 'SAVE TRANSACTION ' : 'SAVEPOINT ') . $name);
 
-		$childFrame = null;
+		$childIndex = null;
 		if ($managed) {
-			$childFrame = new PdoTransactionFrame();
-			$this->transactionFrames[] = $childFrame;
+			$this->transactionFrames[] = self::emptyFrame();
+			$childIndex = array_key_last($this->transactionFrames);
 		}
 
 		try {
@@ -268,10 +288,10 @@ final class PdoConnection implements ConnectionInterface, TransactionLifecycleIn
 				throw new RuntimeException('Database transaction ended unexpectedly inside a nested savepoint.');
 			}
 
-			if ($childFrame !== null && $childFrame->isRollbackOnly()) {
+			if ($childIndex !== null && ($this->transactionFrames[$childIndex]['rollbackOnly'] ?? false)) {
 				throw new RuntimeException(
 					'Nested savepoint was marked rollback-only and cannot be released.',
-					previous: $childFrame->getRollbackCause(),
+					previous: $this->transactionFrames[$childIndex]['rollbackCause'],
 				);
 			}
 
@@ -279,9 +299,7 @@ final class PdoConnection implements ConnectionInterface, TransactionLifecycleIn
 				$this->execTransactionSql('RELEASE SAVEPOINT ' . $name);
 			}
 		} catch (Throwable $error) {
-			if ($childFrame !== null) {
-				$this->popFrame($childFrame);
-			}
+			$childFrame = $childIndex !== null ? $this->popFrameAt($childIndex) : null;
 
 			if ($this->pdo->inTransaction()) {
 				try {
@@ -290,28 +308,34 @@ final class PdoConnection implements ConnectionInterface, TransactionLifecycleIn
 						$this->execTransactionSql('RELEASE SAVEPOINT ' . $name);
 					}
 				} catch (Throwable $cleanup) {
-					if ($this->transactionFrames !== []) {
-						$this->transactionFrames[0]->markRollbackOnly($cleanup);
+					if ($this->transactionFrames !== [] && ! $this->transactionFrames[0]['rollbackOnly']) {
+						$this->transactionFrames[0]['rollbackOnly'] = true;
+						$this->transactionFrames[0]['rollbackCause'] = $cleanup;
 					}
-					$childFrame?->drainIndeterminate();
+					if ($childFrame !== null) {
+						$this->drainFrames([$childFrame], 'indeterminate');
+					}
 
 					throw new RuntimeException('Savepoint rollback failed: ' . $cleanup->getMessage(), previous: $error);
 				}
 
-				$childFrame?->drainRollback();
+				if ($childFrame !== null) {
+					$this->drainFrames([$childFrame], 'rollback');
+				}
 			} else {
-				$childFrame?->drainIndeterminate();
+				if ($childFrame !== null) {
+					$this->drainFrames([$childFrame], 'indeterminate');
+				}
 				$this->invalidateFrames();
 			}
 
 			throw $error;
 		}
 
-		if ($childFrame !== null) {
-			$this->popFrame($childFrame);
-			$parent = $this->transactionFrames[array_key_last($this->transactionFrames)] ?? null;
-			if ($parent instanceof PdoTransactionFrame) {
-				$childFrame->promoteInto($parent);
+		if ($childIndex !== null) {
+			$childFrame = $this->popFrameAt($childIndex);
+			if ($childFrame !== null) {
+				$this->promoteFrame($childFrame);
 			}
 		}
 
@@ -326,7 +350,21 @@ final class PdoConnection implements ConnectionInterface, TransactionLifecycleIn
 	}
 
 	/**
-	 * @return list<PdoTransactionFrame>
+	 * @return array{commit: list<Closure(): void>, rollback: list<Closure(): void>, indeterminate: list<Closure(): void>, rollbackOnly: bool, rollbackCause: ?Throwable}
+	 */
+	private static function emptyFrame(): array
+	{
+		return [
+			'commit' => [],
+			'rollback' => [],
+			'indeterminate' => [],
+			'rollbackOnly' => false,
+			'rollbackCause' => null,
+		];
+	}
+
+	/**
+	 * @return list<array{commit: list<Closure(): void>, rollback: list<Closure(): void>, indeterminate: list<Closure(): void>, rollbackOnly: bool, rollbackCause: ?Throwable}>
 	 */
 	private function detachAllFrames(): array
 	{
@@ -336,19 +374,41 @@ final class PdoConnection implements ConnectionInterface, TransactionLifecycleIn
 		return $frames;
 	}
 
-	private function popFrame(PdoTransactionFrame $frame): void
+	/**
+	 * @return array{commit: list<Closure(): void>, rollback: list<Closure(): void>, indeterminate: list<Closure(): void>, rollbackOnly: bool, rollbackCause: ?Throwable}|null
+	 */
+	private function popFrameAt(int $index): ?array
 	{
-		$lastKey = array_key_last($this->transactionFrames);
-		if ($lastKey !== null && $this->transactionFrames[$lastKey] === $frame) {
-			array_pop($this->transactionFrames);
+		if (! isset($this->transactionFrames[$index])) {
+			return null;
+		}
 
+		$frame = $this->transactionFrames[$index];
+		unset($this->transactionFrames[$index]);
+		$this->transactionFrames = array_values($this->transactionFrames);
+
+		return $frame;
+	}
+
+	/**
+	 * @param array{commit: list<Closure(): void>, rollback: list<Closure(): void>, indeterminate: list<Closure(): void>, rollbackOnly: bool, rollbackCause: ?Throwable} $child
+	 */
+	private function promoteFrame(array $child): void
+	{
+		$parentIndex = array_key_last($this->transactionFrames);
+		if ($parentIndex === null) {
 			return;
 		}
 
-		$this->transactionFrames = array_values(array_filter(
-			$this->transactionFrames,
-			static fn (PdoTransactionFrame $candidate): bool => $candidate !== $frame,
-		));
+		foreach ($child['commit'] as $callback) {
+			$this->transactionFrames[$parentIndex]['commit'][] = $callback;
+		}
+		foreach ($child['rollback'] as $callback) {
+			$this->transactionFrames[$parentIndex]['rollback'][] = $callback;
+		}
+		foreach ($child['indeterminate'] as $callback) {
+			$this->transactionFrames[$parentIndex]['indeterminate'][] = $callback;
+		}
 	}
 
 	private function invalidateFrames(): void
@@ -358,41 +418,29 @@ final class PdoConnection implements ConnectionInterface, TransactionLifecycleIn
 			return;
 		}
 
-		$this->drainFramesIndeterminate($frames);
+		$this->drainFrames($frames, 'indeterminate');
 	}
 
 	/**
-	 * @param list<PdoTransactionFrame> $frames
+	 * @param list<array{commit: list<Closure(): void>, rollback: list<Closure(): void>, indeterminate: list<Closure(): void>, rollbackOnly: bool, rollbackCause: ?Throwable}> $frames
+	 * @param 'commit'|'rollback'|'indeterminate' $outcome
 	 */
-	private function drainFramesRollback(array $frames): void
+	private function drainFrames(array $frames, string $outcome): void
 	{
 		$firstError = null;
+		$orderedFrames = $outcome === 'commit' ? $frames : array_reverse($frames);
 
-		foreach (array_reverse($frames) as $frame) {
-			try {
-				$frame->drainRollback();
-			} catch (Throwable $error) {
-				$firstError ??= $error;
-			}
-		}
+		foreach ($orderedFrames as $frame) {
+			$callbacks = $outcome === 'commit'
+				? $frame['commit']
+				: array_reverse($frame[$outcome]);
 
-		if ($firstError !== null) {
-			throw $firstError;
-		}
-	}
-
-	/**
-	 * @param list<PdoTransactionFrame> $frames
-	 */
-	private function drainFramesIndeterminate(array $frames): void
-	{
-		$firstError = null;
-
-		foreach (array_reverse($frames) as $frame) {
-			try {
-				$frame->drainIndeterminate();
-			} catch (Throwable $error) {
-				$firstError ??= $error;
+			foreach ($callbacks as $callback) {
+				try {
+					$callback();
+				} catch (Throwable $error) {
+					$firstError ??= $error;
+				}
 			}
 		}
 

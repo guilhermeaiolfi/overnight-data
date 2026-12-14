@@ -16,10 +16,11 @@ use ON\Data\Definition\Registry;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\ORM\Exception\InvalidCommandException;
 use ON\Data\ORM\Exception\UnexpectedAffectedRowsException;
-use ON\Data\ORM\Persistence\AffectedRowsValidator;
 use ON\Data\ORM\Persistence\CommandExecutor;
+use ON\Data\ORM\Persistence\CommandResult;
 use ON\Data\ORM\Persistence\DeleteCommand;
 use ON\Data\ORM\Persistence\ExpectedAffectedRows;
+use ON\Data\ORM\Persistence\InsertCommand;
 use ON\Data\ORM\Persistence\UpdateCommand;
 use ON\Data\Query\CollectionFieldSource;
 use ON\Data\Query\Exception\UnknownQueryFieldException;
@@ -192,7 +193,6 @@ final class ConditionalRowCommandTest extends TestCase
 		$pdo->exec("INSERT INTO app_posts (id, user_id, title, tag, published_at, author_code) VALUES (1, 10, 'Initial', NULL, NULL, 'alice')");
 
 		$executor = new CommandExecutor(new SqlCommandExecutor(new PdoConnection($pdo)));
-		$validator = new AffectedRowsValidator();
 
 		$update = new UpdateCommand($posts, ['id' => 1], ['title' => 'Hijacked'], ExpectedAffectedRows::exactly(1));
 		$update->where($update->field('user_id')->eq(999));
@@ -202,7 +202,49 @@ final class ConditionalRowCommandTest extends TestCase
 		self::assertSame('Initial', $pdo->query('SELECT title FROM app_posts WHERE id = 1')->fetchColumn());
 
 		$this->expectException(UnexpectedAffectedRowsException::class);
-		$validator->validate($update, $result);
+		$update->assertAffectedRows($result);
+	}
+
+	public function testRowCommandAssertAffectedRowsValidatesInsertUpdateDeleteAndCustomPolicies(): void
+	{
+		[, $posts, $users] = $this->sqlitePostsHarness();
+
+		$insert = new InsertCommand($users, ['code' => 'Ada']);
+		$insert->assertAffectedRows(new CommandResult(1));
+
+		$update = new UpdateCommand($users, ['id' => 1], ['code' => 'Ada']);
+		$update->assertAffectedRows(new CommandResult(1));
+
+		$delete = new DeleteCommand($users, ['id' => 1]);
+		$delete->assertAffectedRows(new CommandResult(1));
+
+		$zeroOrOneDelete = new DeleteCommand($posts, ['user_id' => 1, 'tag' => 'x'], ExpectedAffectedRows::zeroOrOne());
+		$zeroOrOneDelete->assertAffectedRows(new CommandResult(0));
+
+		try {
+			$insert->assertAffectedRows(new CommandResult(0));
+			self::fail('Expected UnexpectedAffectedRowsException for insert.');
+		} catch (UnexpectedAffectedRowsException $exception) {
+			self::assertSame("Insert command for collection 'users' expected to affect 1 row, affected 0.", $exception->getMessage());
+		}
+
+		try {
+			(new UpdateCommand($users, ['tenant_id' => 5, 'id' => 10], ['code' => 'Ada']))->assertAffectedRows(new CommandResult(0));
+			self::fail('Expected UnexpectedAffectedRowsException for update.');
+		} catch (UnexpectedAffectedRowsException $exception) {
+			self::assertSame("Update command for collection 'users' with identity {\"tenant_id\":5,\"id\":10} expected to affect 1 row, affected 0.", $exception->getMessage());
+		}
+
+		try {
+			$delete->assertAffectedRows(new CommandResult(0));
+			self::fail('Expected UnexpectedAffectedRowsException for delete.');
+		} catch (UnexpectedAffectedRowsException $exception) {
+			self::assertSame("Delete command for collection 'users' with identity {\"id\":1} expected to affect 1 row, affected 0.", $exception->getMessage());
+		}
+
+		$this->expectException(UnexpectedAffectedRowsException::class);
+		$this->expectExceptionMessage("Delete command for collection 'posts' with identity {\"user_id\":1,\"tag\":\"x\"} expected to affect 0 or 1 rows, affected 2.");
+		$zeroOrOneDelete->assertAffectedRows(new CommandResult(2));
 	}
 
 	public function testValidatesWhereAndCollectionFieldSourceErrors(): void

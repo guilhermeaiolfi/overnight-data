@@ -11,36 +11,32 @@ final class FlushResult
 	/** @var list<SyncPlan> */
 	private array $syncPlans;
 
-	/** @var list<CommandResult> */
-	private array $commandResults;
-
 	/** @var list<ExecutedWrite> */
 	private array $executedWrites;
 
-	private FlushOutcomeHandle $outcome;
-
 	/**
 	 * @param list<SyncPlan> $syncPlans
-	 * @param list<CommandResult> $commandResults
 	 * @param list<ExecutedWrite> $executedWrites
 	 */
 	public function __construct(
 		array $syncPlans,
-		array $commandResults = [],
 		array $executedWrites = [],
-		FlushOutcome|FlushOutcomeHandle $outcome = FlushOutcome::Committed,
+		private FlushOutcome $outcome = FlushOutcome::Committed,
 	) {
 		$this->syncPlans = array_values($syncPlans);
 		$this->executedWrites = array_values($executedWrites);
-		if ($commandResults === [] && $this->executedWrites !== []) {
-			$this->commandResults = array_map(
-				static fn (ExecutedWrite $write): CommandResult => $write->result,
-				$this->executedWrites,
-			);
-		} else {
-			$this->commandResults = array_values($commandResults);
+	}
+
+	/** @internal */
+	public function settle(FlushOutcome $outcome): bool
+	{
+		if ($this->outcome !== FlushOutcome::Pending) {
+			return false;
 		}
-		$this->outcome = $outcome instanceof FlushOutcomeHandle ? $outcome : new FlushOutcomeHandle($outcome);
+
+		$this->outcome = $outcome;
+
+		return true;
 	}
 
 	/**
@@ -56,7 +52,10 @@ final class FlushResult
 	 */
 	public function getCommandResults(): array
 	{
-		return $this->commandResults;
+		return array_map(
+			static fn (ExecutedWrite $write): CommandResult => $write->result,
+			$this->executedWrites,
+		);
 	}
 
 	/**
@@ -69,26 +68,26 @@ final class FlushResult
 
 	public function getOutcome(): FlushOutcome
 	{
-		return $this->outcome->get();
+		return $this->outcome;
 	}
 
 	public function isPending(): bool
 	{
-		return $this->outcome->get() === FlushOutcome::Pending;
+		return $this->outcome === FlushOutcome::Pending;
 	}
 
 	public function isCommitted(): bool
 	{
-		return $this->outcome->get() === FlushOutcome::Committed;
+		return $this->outcome === FlushOutcome::Committed;
 	}
 
 	public function isRolledBack(): bool
 	{
-		return $this->outcome->get() === FlushOutcome::RolledBack;
+		return $this->outcome === FlushOutcome::RolledBack;
 	}
 
 	public function isIndeterminate(): bool
 	{
-		return $this->outcome->get() === FlushOutcome::Indeterminate;
+		return $this->outcome === FlushOutcome::Indeterminate;
 	}
 }

@@ -8,7 +8,6 @@ use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Field\Generator\UuidGenerator;
 use ON\Data\Definition\Field\Generator\When;
 use ON\Data\Definition\Registry;
-use ON\Data\ORM\Exception\FlushAbortedException;
 use ON\Data\ORM\Exception\PersistenceException;
 use ON\Data\ORM\History\FlushHistory;
 use ON\Data\ORM\Persistence\CommandInterface;
@@ -17,12 +16,10 @@ use ON\Data\ORM\Persistence\DeleteCommand;
 use ON\Data\ORM\Persistence\ExpectedAffectedRows;
 use ON\Data\ORM\Persistence\FlushDraft;
 use ON\Data\ORM\Persistence\FlushExecutor;
-use ON\Data\ORM\Persistence\FlushNestingMode;
 use ON\Data\ORM\Persistence\FlushOutcome;
 use ON\Data\ORM\Persistence\FlushPlanTransformerInterface;
 use ON\Data\ORM\Persistence\FlushResult;
 use ON\Data\ORM\Persistence\InsertCommand;
-use ON\Data\ORM\Persistence\PlannedWrite;
 use ON\Data\ORM\Persistence\RowEffect;
 use ON\Data\ORM\Persistence\RowEffectOperation;
 use ON\Data\ORM\Persistence\TransactionalCommandExecutorInterface;
@@ -35,6 +32,7 @@ use ON\Data\ORM\Session;
 use ON\Data\Schema\RepresentationFieldSchema;
 use ON\Data\Schema\RepresentationSchema;
 use PDOException;
+use PHPUnit\Framework\Assert;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
@@ -105,7 +103,7 @@ final class FlushLifecycleTest extends TestCase
 
 			public function transform(FlushDraft $draft): void
 			{
-				$draft->append(PlannedWrite::insert($this->auditLogs, ['event' => 'batch']));
+				$draft->append(RowEffect::insert($this->auditLogs, ['event' => 'batch']));
 			}
 		};
 
@@ -242,9 +240,29 @@ final class FlushLifecycleTest extends TestCase
 
 		$capturedResult = null;
 
+		$transformGuardVerified = false;
+		$guardVerifier = new class ($session, $transformGuardVerified) implements FlushPlanTransformerInterface {
+			public function __construct(
+				private readonly Session $session,
+				private bool &$verified,
+			) {
+			}
+
+			public function transform(FlushDraft $draft): void
+			{
+				try {
+					$this->session->create(new stdClass());
+					Assert::fail('Expected pending flush guard to reject session mutation inside transform().');
+				} catch (PersistenceException) {
+					$this->verified = true;
+				}
+			}
+		};
+
 		try {
 			$session->flush(
 				'deferred-check',
+				transformer: $guardVerifier,
 				beforeCommit: static function (FlushResult $result) use ($session, &$capturedResult): void {
 					$capturedResult = $result;
 					self::assertTrue($result->isPending());
@@ -261,12 +279,15 @@ final class FlushLifecycleTest extends TestCase
 					} catch (PersistenceException) {
 					}
 
-					throw new FlushAbortedException('Deferred validation failed.');
+					throw new RuntimeException('Deferred validation failed.');
 				},
 			);
-			self::fail('Expected FlushAbortedException.');
-		} catch (FlushAbortedException) {
+			self::fail('Expected RuntimeException.');
+		} catch (RuntimeException $exception) {
+			self::assertSame('Deferred validation failed.', $exception->getMessage());
 		}
+
+		self::assertTrue($transformGuardVerified);
 
 		self::assertInstanceOf(FlushResult::class, $capturedResult);
 		self::assertTrue($capturedResult->isRolledBack());
@@ -328,7 +349,7 @@ final class FlushLifecycleTest extends TestCase
 		$r2 = null;
 
 		$db->connection->transaction(function () use ($session1, $session2, &$r1, &$r2, $history): void {
-			$r1 = $session1->flush('nested-1', nesting: FlushNestingMode::AllowSavepoint);
+			$r1 = $session1->flush('nested-1', allowSavepoint: true);
 			self::assertTrue($r1->isPending());
 			self::assertTrue($session1->getContext()->isFlushPending());
 			self::assertTrue($history->isEmpty());
@@ -336,7 +357,7 @@ final class FlushLifecycleTest extends TestCase
 
 			// Pending guard blocks mutating operations and second flush on session1 until outer commit.
 			try {
-				$session1->flush(nesting: FlushNestingMode::AllowSavepoint);
+				$session1->flush(allowSavepoint: true);
 				self::fail('Expected concurrent pending flush rejection.');
 			} catch (PersistenceException) {
 			}
@@ -348,7 +369,7 @@ final class FlushLifecycleTest extends TestCase
 			}
 
 			// A separate session can participate in the same outer transaction.
-			$r2 = $session2->flush('nested-2', nesting: FlushNestingMode::AllowSavepoint);
+			$r2 = $session2->flush('nested-2', allowSavepoint: true);
 			self::assertTrue($r2->isPending());
 			self::assertTrue($r1->isPending());
 		});
@@ -390,11 +411,11 @@ final class FlushLifecycleTest extends TestCase
 		$innerResult = null;
 
 		$db->connection->transaction(function () use ($db, $outerSession, $innerSession, &$outerResult, &$innerResult): void {
-			$outerResult = $outerSession->flush('outer', nesting: FlushNestingMode::AllowSavepoint);
+			$outerResult = $outerSession->flush('outer', allowSavepoint: true);
 
 			try {
 				$db->connection->transaction(function () use ($innerSession, &$innerResult): void {
-					$innerResult = $innerSession->flush('inner', nesting: FlushNestingMode::AllowSavepoint);
+					$innerResult = $innerSession->flush('inner', allowSavepoint: true);
 
 					throw new RuntimeException('abort inner savepoint');
 				});
@@ -420,7 +441,7 @@ final class FlushLifecycleTest extends TestCase
 
 		try {
 			$db->connection->transaction(function () use ($retrySession, &$rolledBackResult): void {
-				$rolledBackResult = $retrySession->flush('outer-abort', nesting: FlushNestingMode::AllowSavepoint);
+				$rolledBackResult = $retrySession->flush('outer-abort', allowSavepoint: true);
 				self::assertTrue($rolledBackResult->isPending());
 
 				throw new RuntimeException('abort outer');
@@ -462,7 +483,7 @@ final class FlushLifecycleTest extends TestCase
 
 		try {
 			$db->connection->transaction(function () use ($session, &$pendingResult): void {
-				$pendingResult = $session->flush('deferred-fk', nesting: FlushNestingMode::AllowSavepoint);
+				$pendingResult = $session->flush('deferred-fk', allowSavepoint: true);
 				self::assertTrue($pendingResult->isPending());
 			});
 			self::fail('Expected deferred FK PDOException on outer commit.');
@@ -494,7 +515,7 @@ final class FlushLifecycleTest extends TestCase
 		try {
 			$this->expectException(PersistenceException::class);
 			$this->expectExceptionMessage('managed outer transaction');
-			$session->flush(nesting: FlushNestingMode::AllowSavepoint);
+			$session->flush(allowSavepoint: true);
 		} finally {
 			if ($db->connection->nativeDriver()->inTransaction()) {
 				$db->connection->nativeDriver()->rollBack();
@@ -510,7 +531,7 @@ final class FlushLifecycleTest extends TestCase
 		$emptyNestedResult = null;
 
 		$db->connection->transaction(function () use ($cleanSession, $dirtyNoOp, &$emptyNestedResult): void {
-			$emptyNestedResult = $cleanSession->flush('empty-nested', nesting: FlushNestingMode::AllowSavepoint);
+			$emptyNestedResult = $cleanSession->flush('empty-nested', allowSavepoint: true);
 			self::assertTrue($emptyNestedResult->isPending());
 			self::assertTrue($dirtyNoOp->isDirty());
 			self::assertTrue($cleanSession->getContext()->isFlushPending());
@@ -545,8 +566,8 @@ final class FlushLifecycleTest extends TestCase
 
 		try {
 			$db->connection->transaction(function () use ($session1, $session2, &$r1, &$r2): void {
-				$r1 = $session1->flush('s1', nesting: FlushNestingMode::AllowSavepoint);
-				$r2 = $session2->flush('s2', nesting: FlushNestingMode::AllowSavepoint);
+				$r1 = $session1->flush('s1', allowSavepoint: true);
+				$r2 = $session2->flush('s2', allowSavepoint: true);
 			});
 			self::fail('Expected post-commit listener exception.');
 		} catch (RuntimeException $exception) {
@@ -595,6 +616,6 @@ final class FlushLifecycleTest extends TestCase
 		$this->expectException(PersistenceException::class);
 		$this->expectExceptionMessage('transaction-lifecycle-aware executor');
 
-		(new FlushExecutor($executor))->flush($session->getContext(), nesting: FlushNestingMode::AllowSavepoint);
+		(new FlushExecutor($executor))->flush($session->getContext(), allowSavepoint: true);
 	}
 }

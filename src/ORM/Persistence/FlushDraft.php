@@ -8,27 +8,23 @@ use ArrayIterator;
 use IteratorAggregate;
 use ON\Data\ORM\Exception\InvalidCommandException;
 use ON\Data\ORM\Exception\StateException;
-use ON\Data\ORM\Record\RecordSnapshot;
 use ON\Data\ORM\Record\ValueRef;
 use ON\Data\Query\Condition\ConditionInterface;
 use Traversable;
 
 /**
- * Mutable pre-ordering draft of compiled planned writes exposed to flush plan transformers.
+ * Mutable pre-ordering draft of compiled row effects exposed to flush plan transformers.
  *
- * @implements IteratorAggregate<int, PlannedWrite>
+ * @implements IteratorAggregate<int, RowEffect>
  */
 final class FlushDraft implements IteratorAggregate
 {
 	/**
 	 * @var array<int, array{
 	 *   id: int,
-	 *   write: PlannedWrite,
+	 *   write: RowEffect,
 	 *   order: int,
 	 *   hasRelationOrigin: bool,
-	 *   before: list<RowTarget|int>,
-	 *   after: list<RowTarget|int>,
-	 *   rawAgreements: list<array{field: string, value: mixed}>,
 	 *   originalWriteKeys: list<string>,
 	 * }>
 	 */
@@ -48,12 +44,9 @@ final class FlushDraft implements IteratorAggregate
 	/**
 	 * @internal
 	 * @param list<array{
-	 *   write: PlannedWrite,
+	 *   write: RowEffect,
 	 *   order: int,
 	 *   hasRelationOrigin: bool,
-	 *   before: list<RowTarget|int>,
-	 *   after: list<RowTarget|int>,
-	 *   rawAgreements: list<array{field: string, value: mixed}>,
 	 * }> $entries
 	 */
 	public static function create(ChangeSet $changeSet, array $entries, int $nextOrder): self
@@ -67,9 +60,6 @@ final class FlushDraft implements IteratorAggregate
 				'write' => $entry['write'],
 				'order' => $entry['order'],
 				'hasRelationOrigin' => $entry['hasRelationOrigin'],
-				'before' => $entry['before'],
-				'after' => $entry['after'],
-				'rawAgreements' => $entry['rawAgreements'],
 				'originalWriteKeys' => array_keys($entry['write']->values),
 			];
 		}
@@ -83,7 +73,7 @@ final class FlushDraft implements IteratorAggregate
 	}
 
 	/**
-	 * @return array<int, PlannedWrite>
+	 * @return array<int, RowEffect>
 	 */
 	public function getWrites(): array
 	{
@@ -99,7 +89,7 @@ final class FlushDraft implements IteratorAggregate
 	 * Iterates over a snapshot of the current draft entries so appended writes do not
 	 * feed back into the active loop.
 	 *
-	 * @return Traversable<int, PlannedWrite>
+	 * @return Traversable<int, RowEffect>
 	 */
 	public function getIterator(): Traversable
 	{
@@ -116,7 +106,7 @@ final class FlushDraft implements IteratorAggregate
 		return isset($this->entries[$id]);
 	}
 
-	public function get(int $id): PlannedWrite
+	public function get(int $id): RowEffect
 	{
 		if (! isset($this->entries[$id])) {
 			throw new InvalidCommandException(sprintf('Flush draft has no write with id %d.', $id));
@@ -125,7 +115,7 @@ final class FlushDraft implements IteratorAggregate
 		return $this->entries[$id]['write'];
 	}
 
-	public function replace(int $id, PlannedWrite $write): void
+	public function replace(int $id, RowEffect $write): void
 	{
 		if (! isset($this->entries[$id])) {
 			throw new InvalidCommandException(sprintf('Flush draft has no write with id %d.', $id));
@@ -136,7 +126,7 @@ final class FlushDraft implements IteratorAggregate
 
 		if ($write->collection !== $current->collection) {
 			throw new StateException(sprintf(
-				"Replacement planned write cannot change collection from '%s' to '%s'.",
+				"Replacement row effect cannot change collection from '%s' to '%s'.",
 				$current->collection->getName(),
 				$write->collection->getName(),
 			));
@@ -144,24 +134,26 @@ final class FlushDraft implements IteratorAggregate
 
 		if ($write->record !== $current->record) {
 			throw new StateException(sprintf(
-				"Replacement planned write for collection '%s' must target the same record snapshot.",
+				"Replacement row effect for collection '%s' must target the same record snapshot.",
 				$current->collection->getName(),
 			));
 		}
 
 		if (! $this->sameIdentity($current->uniqueIdentity, $write->uniqueIdentity)) {
 			throw new StateException(sprintf(
-				"Replacement planned write for collection '%s' must preserve the original unique identity.",
+				"Replacement row effect for collection '%s' must preserve the original unique identity.",
 				$current->collection->getName(),
 			));
 		}
 
+		$write->assertExecutableTarget();
 		$this->assertCompatibleRecordLifecycle($write);
+		$this->assertValidOrderReferences($write);
 
 		foreach ($current->conditions as $condition) {
 			if (! $this->containsCondition($write->conditions, $condition)) {
 				throw new StateException(sprintf(
-					"Replacement planned write for collection '%s' cannot remove existing guard conditions.",
+					"Replacement row effect for collection '%s' cannot remove existing guard conditions.",
 					$current->collection->getName(),
 				));
 			}
@@ -171,7 +163,7 @@ final class FlushDraft implements IteratorAggregate
 			foreach ($entry['originalWriteKeys'] as $requiredField) {
 				if (! array_key_exists($requiredField, $write->values)) {
 					throw new StateException(sprintf(
-						"Replacement planned write for '%s' cannot drop staged field '%s'.",
+						"Replacement row effect for '%s' cannot drop staged field '%s'.",
 						$current->collection->getName(),
 						$requiredField,
 					));
@@ -179,7 +171,7 @@ final class FlushDraft implements IteratorAggregate
 			}
 		}
 
-		$this->entries[$id]['write'] = $write;
+		$this->entries[$id]['write'] = $this->mergeReplacementMetadata($current, $write);
 	}
 
 	public function remove(int $id): void
@@ -191,7 +183,7 @@ final class FlushDraft implements IteratorAggregate
 		$entry = $this->entries[$id];
 		if ($entry['hasRelationOrigin']) {
 			throw new StateException(sprintf(
-				"Cannot remove planned write for collection '%s' because it was contributed by relation changes.",
+				"Cannot remove row effect for collection '%s' because it was contributed by relation changes.",
 				$entry['write']->collection->getName(),
 			));
 		}
@@ -203,23 +195,16 @@ final class FlushDraft implements IteratorAggregate
 		unset($this->entries[$id]);
 	}
 
-	/**
-	 * @param list<RowTarget|RecordSnapshot|int> $before
-	 * @param list<RowTarget|RecordSnapshot|int> $after
-	 */
-	public function append(
-		PlannedWrite $write,
-		array $before = [],
-		array $after = [],
-	): int {
-		$normalizedBefore = $this->normalizeOrderTargets($before, 'before');
-		$normalizedAfter = $this->normalizeOrderTargets($after, 'after');
+	public function append(RowEffect $write): int
+	{
+		$this->assertValidOrderReferences($write);
+		$write->assertExecutableTarget();
 
 		if ($write->record !== null) {
 			$hash = $write->record->getStateHash();
 			if ($this->changeSet->getRecord($hash) !== $write->record) {
 				throw new StateException(sprintf(
-					"Cannot append planned write for collection '%s': target RecordSnapshot '%s' is not managed by the ChangeSet.",
+					"Cannot append row effect for collection '%s': target RecordSnapshot '%s' is not managed by the ChangeSet.",
 					$write->collection->getName(),
 					$hash,
 				));
@@ -228,7 +213,7 @@ final class FlushDraft implements IteratorAggregate
 			foreach ($this->entries as $entry) {
 				if ($entry['write']->record === $write->record) {
 					throw new StateException(sprintf(
-						"Cannot append duplicate planned write for record '%s' in collection '%s'; use replace() instead.",
+						"Cannot append duplicate row effect for record '%s' in collection '%s'; use replace() instead.",
 						$hash,
 						$write->collection->getName(),
 					));
@@ -239,15 +224,34 @@ final class FlushDraft implements IteratorAggregate
 			unset($this->suppressedRecordHashes[$hash]);
 		}
 
+		if ($write->origins === []) {
+			$fieldOrigins = $write->fieldOrigins;
+			foreach (array_keys($write->values) as $field) {
+				$fieldOrigins[(string) $field] ??= 'transform';
+			}
+
+			$write = new RowEffect(
+				$write->operation,
+				$write->target,
+				$write->values,
+				$write->conditions,
+				$write->expectedAffectedRows,
+				$write->getFieldSource(),
+				$write->after,
+				$write->before,
+				$write->valueAgreements,
+				['transform'],
+				$fieldOrigins,
+				$write->removesRecord,
+			);
+		}
+
 		$id = $this->nextId++;
 		$this->entries[$id] = [
 			'id' => $id,
 			'write' => $write,
 			'order' => $this->nextOrder++,
 			'hasRelationOrigin' => false,
-			'before' => $normalizedBefore,
-			'after' => $normalizedAfter,
-			'rawAgreements' => [],
 			'originalWriteKeys' => array_keys($write->values),
 		];
 
@@ -258,12 +262,9 @@ final class FlushDraft implements IteratorAggregate
 	 * @internal
 	 * @return array<int, array{
 	 *   id: int,
-	 *   write: PlannedWrite,
+	 *   write: RowEffect,
 	 *   order: int,
 	 *   hasRelationOrigin: bool,
-	 *   before: list<RowTarget|int>,
-	 *   after: list<RowTarget|int>,
-	 *   rawAgreements: list<array{field: string, value: mixed}>,
 	 *   originalWriteKeys: list<string>,
 	 * }>
 	 */
@@ -281,7 +282,58 @@ final class FlushDraft implements IteratorAggregate
 		return $this->suppressedRecordHashes;
 	}
 
-	private function assertCompatibleRecordLifecycle(PlannedWrite $write): void
+	private function mergeReplacementMetadata(RowEffect $current, RowEffect $replacement): RowEffect
+	{
+		$before = $this->mergeOrderTargets($current->before, $replacement->before);
+		$after = $this->mergeOrderTargets($current->after, $replacement->after);
+		$valueAgreements = $this->mergeValueAgreements($current->valueAgreements, $replacement->valueAgreements);
+		$origins = array_values(array_unique([
+			...$current->origins,
+			...($replacement->origins !== [] ? $replacement->origins : ['transform']),
+		]));
+
+		$fieldOrigins = $current->fieldOrigins;
+		foreach ($replacement->values as $field => $val) {
+			$fieldKey = (string) $field;
+			if (isset($replacement->fieldOrigins[$fieldKey])) {
+				$fieldOrigins[$fieldKey] = $replacement->fieldOrigins[$fieldKey];
+			} elseif (! array_key_exists($fieldKey, $current->values) || $current->values[$fieldKey] !== $val || ! isset($fieldOrigins[$fieldKey])) {
+				$fieldOrigins[$fieldKey] = 'transform';
+			}
+		}
+
+		$fieldSource = $replacement->conditions === $current->conditions
+			? $current->getFieldSource()
+			: $replacement->getFieldSource();
+
+		if (
+			$before === $replacement->before
+			&& $after === $replacement->after
+			&& $valueAgreements === $replacement->valueAgreements
+			&& $origins === $replacement->origins
+			&& $fieldOrigins === $replacement->fieldOrigins
+			&& $fieldSource === $replacement->getFieldSource()
+		) {
+			return $replacement;
+		}
+
+		return new RowEffect(
+			$replacement->operation,
+			$replacement->target,
+			$replacement->values,
+			$replacement->conditions,
+			$replacement->expectedAffectedRows,
+			$fieldSource,
+			$after,
+			$before,
+			$valueAgreements,
+			$origins,
+			$fieldOrigins,
+			$replacement->removesRecord,
+		);
+	}
+
+	private function assertCompatibleRecordLifecycle(RowEffect $write): void
 	{
 		if ($write->record === null) {
 			return;
@@ -305,47 +357,97 @@ final class FlushDraft implements IteratorAggregate
 		}
 	}
 
-	/**
-	 * @param list<RowTarget|RecordSnapshot|int> $targets
-	 * @return list<RowTarget|int>
-	 */
-	private function normalizeOrderTargets(array $targets, string $slot): array
+	private function assertValidOrderReferences(RowEffect $write): void
 	{
-		$normalized = [];
-
-		foreach ($targets as $target) {
-			if ($target instanceof RowTarget) {
-				$normalized[] = $target;
-
-				continue;
-			}
-
-			if ($target instanceof RecordSnapshot) {
-				$normalized[] = RowTarget::record($target);
-
-				continue;
-			}
-
-			if (is_int($target)) {
-				if (! isset($this->entries[$target])) {
+		foreach ([['before', $write->before], ['after', $write->after]] as [$slot, $targets]) {
+			foreach ($targets as $target) {
+				if (is_int($target) && ! isset($this->entries[$target])) {
 					throw new InvalidCommandException(sprintf(
-						"Flush draft %s constraint references unknown write id %d.",
+						'Flush draft %s constraint references unknown write id %d.',
 						$slot,
 						$target,
 					));
 				}
-				$normalized[] = $target;
+			}
+		}
+	}
 
-				continue;
+	/**
+	 * @param list<RowTarget|int> $existing
+	 * @param list<RowTarget|int> $incoming
+	 * @return list<RowTarget|int>
+	 */
+	private function mergeOrderTargets(array $existing, array $incoming): array
+	{
+		$merged = $existing;
+
+		foreach ($incoming as $candidate) {
+			$duplicate = false;
+			foreach ($merged as $item) {
+				if ($item === $candidate) {
+					$duplicate = true;
+
+					break;
+				}
+
+				if (
+					$item instanceof RowTarget
+					&& $candidate instanceof RowTarget
+					&& $item->isRecord()
+					&& $candidate->isRecord()
+					&& $item->getRecord() === $candidate->getRecord()
+				) {
+					$duplicate = true;
+
+					break;
+				}
 			}
 
-			throw new InvalidCommandException(sprintf(
-				'Flush draft %s constraint targets must be RowTarget, RecordSnapshot, or draft write IDs.',
-				$slot,
-			));
+			if (! $duplicate) {
+				$merged[] = $candidate;
+			}
 		}
 
-		return $normalized;
+		return $merged;
+	}
+
+	/**
+	 * @param list<array{field: string, value: mixed}> $existing
+	 * @param list<array{field: string, value: mixed}> $incoming
+	 * @return list<array{field: string, value: mixed}>
+	 */
+	private function mergeValueAgreements(array $existing, array $incoming): array
+	{
+		$merged = $existing;
+
+		foreach ($incoming as $candidate) {
+			$duplicate = false;
+			foreach ($merged as $item) {
+				if ($item['field'] !== $candidate['field']) {
+					continue;
+				}
+
+				$left = $item['value'];
+				$right = $candidate['value'];
+				if ($left instanceof ValueRef && $right instanceof ValueRef) {
+					if ($left->equals($right)) {
+						$duplicate = true;
+
+						break;
+					}
+				} elseif ($left === $right) {
+					$duplicate = true;
+
+					break;
+				}
+			}
+
+			if (! $duplicate) {
+				$merged[] = $candidate;
+			}
+		}
+
+		return $merged;
 	}
 
 	/**
