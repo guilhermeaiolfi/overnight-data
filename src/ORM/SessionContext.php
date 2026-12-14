@@ -77,7 +77,7 @@ final class SessionContext
 	{
 		if ($this->flushPending) {
 			throw new PersistenceException(sprintf(
-				'Cannot %s while a flush is pending transaction completion.',
+				'Cannot %s while a flush is in progress.',
 				$operation,
 			));
 		}

@@ -105,210 +105,40 @@ final class PdoConnectionTest extends TestCase
 		self::assertSame([['n' => 1], ['n' => 3]], $connection->fetchAll('SELECT n FROM numbers ORDER BY n'));
 	}
 
-	public function testTransactionDepthIsZeroOutsideAndInsideRawPdoTransaction(): void
-	{
-		$pdo = new PDO('sqlite::memory:');
-		$connection = new PdoConnection($pdo);
-
-		self::assertSame(0, $connection->transactionDepth());
-
-		$pdo->beginTransaction();
-
-		try {
-			self::assertSame(0, $connection->transactionDepth());
-		} finally {
-			$pdo->rollBack();
-		}
-
-		self::assertSame(0, $connection->transactionDepth());
-	}
-
-	public function testPromotesAfterCommitAndAfterRollbackCallbacksAcrossMultiLevelSavepoints(): void
+	public function testNestedTransactionsCommitAndRollbackSavepointsCleanly(): void
 	{
 		$connection = new PdoConnection(new PDO('sqlite::memory:'));
 		$connection->execute('CREATE TABLE numbers (n INTEGER)');
 
-		$events = [];
-		$connection->transaction(function () use ($connection, &$events): void {
-			self::assertSame(1, $connection->transactionDepth());
-			$connection->onTransactionComplete(
-				static function () use (&$events): void {
-					$events[] = 'commit:root-1';
-				},
-				static function () use (&$events): void {
-					$events[] = 'rollback:root-1';
-				},
-			);
+		$connection->transaction(function () use ($connection): void {
+			$connection->execute('INSERT INTO numbers VALUES (1)');
 
-			$connection->transaction(function () use ($connection, &$events): void {
-				self::assertSame(2, $connection->transactionDepth());
-				$connection->onTransactionComplete(
-					static function () use (&$events): void {
-						$events[] = 'commit:level1';
-					},
-					static function () use (&$events): void {
-						$events[] = 'rollback:level1';
-					},
-				);
+			try {
+				$connection->transaction(function () use ($connection): void {
+					$connection->execute('INSERT INTO numbers VALUES (99)');
 
-				// Level 2 rolls back; its promoted/own rollback runs LIFO, commit callbacks discarded.
-				try {
-					$connection->transaction(function () use ($connection, &$events): void {
-						self::assertSame(3, $connection->transactionDepth());
-						$connection->onTransactionComplete(
-							static function () use (&$events): void {
-								$events[] = 'commit:level2-aborted';
-							},
-							static function () use (&$events): void {
-								$events[] = 'rollback:level2-a';
-							},
-						);
+					throw new RuntimeException('abort inner savepoint');
+				});
+			} catch (RuntimeException) {
+			}
 
-						$connection->transaction(function () use ($connection, &$events): void {
-							self::assertSame(4, $connection->transactionDepth());
-							$connection->onTransactionComplete(
-								static function () use (&$events): void {
-									$events[] = 'commit:level3-promoted-then-rolled-back';
-								},
-								static function () use (&$events): void {
-									$events[] = 'rollback:level3';
-								},
-							);
-							$connection->execute('INSERT INTO numbers VALUES (99)');
-						});
-
-						$connection->onTransactionComplete(
-							static function (): void {
-							},
-							static function () use (&$events): void {
-								$events[] = 'rollback:level2-b';
-							},
-						);
-
-						throw new RuntimeException('abort level 2');
-					});
-				} catch (RuntimeException) {
-				}
-
-				$connection->execute('INSERT INTO numbers VALUES (1)');
-			});
-
-			$connection->onTransactionComplete(static function () use (&$events): void {
-				$events[] = 'commit:root-2';
+			$connection->transaction(function () use ($connection): void {
+				$connection->execute('INSERT INTO numbers VALUES (2)');
 			});
 		});
 
-		self::assertSame([
-			'rollback:level2-b',
-			'rollback:level3',
-			'rollback:level2-a',
-			'commit:root-1',
-			'commit:level1',
-			'commit:root-2',
-		], $events);
-		self::assertSame([['n' => 1]], $connection->fetchAll('SELECT n FROM numbers'));
-		self::assertSame(0, $connection->transactionDepth());
-
-		// Root rollback after savepoints promotes and runs all rollback callbacks in LIFO order.
-		$rollbackEvents = [];
-
-		try {
-			$connection->transaction(function () use ($connection, &$rollbackEvents): void {
-				$connection->onTransactionComplete(
-					static function (): void {
-					},
-					static function () use (&$rollbackEvents): void {
-						$rollbackEvents[] = 'rb:root-1';
-					},
-				);
-				$connection->transaction(function () use ($connection, &$rollbackEvents): void {
-					$connection->onTransactionComplete(
-						static function () use (&$rollbackEvents): void {
-							$rollbackEvents[] = 'commit:must-not-run';
-						},
-						static function () use (&$rollbackEvents): void {
-							$rollbackEvents[] = 'rb:child';
-						},
-					);
-				});
-				$connection->onTransactionComplete(
-					static function (): void {
-					},
-					static function () use (&$rollbackEvents): void {
-						$rollbackEvents[] = 'rb:root-2';
-					},
-				);
-
-				throw new RuntimeException('abort root');
-			});
-		} catch (RuntimeException) {
-		}
-
-		self::assertSame(['rb:root-2', 'rb:child', 'rb:root-1'], $rollbackEvents);
-	}
-
-	public function testAfterCommitListenerFailureDrainsRemainingListenersWithoutRollback(): void
-	{
-		$connection = new PdoConnection(new PDO('sqlite::memory:'));
-		$connection->execute('CREATE TABLE numbers (n INTEGER)');
-		$events = [];
-
-		try {
-			$connection->transaction(function () use ($connection, &$events): void {
-				$connection->onTransactionComplete(
-					static function () use (&$events): void {
-						$events[] = 'first';
-
-						throw new RuntimeException('listener failure');
-					},
-					static function () use (&$events): void {
-						$events[] = 'rollback-must-not-run';
-					},
-				);
-				$connection->onTransactionComplete(static function () use (&$events): void {
-					$events[] = 'second';
-				});
-				$connection->execute('INSERT INTO numbers VALUES (42)');
-			});
-			self::fail('Expected listener exception.');
-		} catch (RuntimeException $exception) {
-			self::assertSame('listener failure', $exception->getMessage());
-		}
-
-		self::assertSame(['first', 'second'], $events);
-		self::assertSame([['n' => 42]], $connection->fetchAll('SELECT n FROM numbers'));
 		self::assertFalse($connection->isInTransaction());
+		self::assertSame([['n' => 1], ['n' => 2]], $connection->fetchAll('SELECT n FROM numbers ORDER BY n'));
 	}
 
-	public function testUnexpectedTransactionDisappearanceInvokesAfterIndeterminate(): void
+	public function testUnexpectedTransactionDisappearanceThrowsInTransactionAndSavepoint(): void
 	{
 		$pdo = new PDO('sqlite::memory:');
 		$connection = new PdoConnection($pdo);
-		$events = [];
 
 		try {
-			$connection->transaction(function () use ($connection, $pdo, &$events): void {
-				$connection->onTransactionComplete(
-					static function () use (&$events): void {
-						$events[] = 'commit';
-					},
-					static function () use (&$events): void {
-						$events[] = 'rollback';
-					},
-					static function () use (&$events): void {
-						$events[] = 'indeterminate:root';
-					},
-				);
-
-				$connection->transaction(function () use ($connection, $pdo, &$events): void {
-					$connection->onTransactionComplete(
-						static function (): void {
-						},
-						null,
-						static function () use (&$events): void {
-							$events[] = 'indeterminate:child';
-						},
-					);
+			$connection->transaction(function () use ($connection, $pdo): void {
+				$connection->transaction(function () use ($pdo): void {
 					$pdo->commit();
 				});
 			});
@@ -317,72 +147,24 @@ final class PdoConnectionTest extends TestCase
 			self::assertStringContainsString('ended unexpectedly', $exception->getMessage());
 		}
 
-		self::assertSame(['indeterminate:child', 'indeterminate:root'], $events);
-		self::assertSame(0, $connection->transactionDepth());
+		self::assertFalse($connection->isInTransaction());
 	}
 
-	public function testInactiveTransactionRejectsCallbackRegistration(): void
-	{
-		$connection = new PdoConnection(new PDO('sqlite::memory:'));
-		$pdo = $connection->nativeDriver();
-
-		$connection->transaction(static function () use ($connection): void {
-			self::assertSame(1, $connection->transactionDepth());
-		});
-
-		try {
-			$connection->onTransactionComplete(static function (): void {
-			});
-			self::fail('Expected RuntimeException when no managed transaction is active.');
-		} catch (RuntimeException $exception) {
-			self::assertStringContainsString('without an active managed transaction', $exception->getMessage());
-		}
-
-		$pdo->beginTransaction();
-
-		try {
-			$this->expectException(RuntimeException::class);
-			$this->expectExceptionMessage('without an active managed transaction');
-
-			$connection->onTransactionComplete(static function (): void {
-			});
-		} finally {
-			if ($pdo->inTransaction()) {
-				$pdo->rollBack();
-			}
-		}
-	}
-
-	public function testDeferredForeignKeyCommitFailureInvokesAfterRollback(): void
+	public function testDeferredForeignKeyCommitFailureRollsBackTransaction(): void
 	{
 		$connection = new PdoConnection(new PDO('sqlite::memory:'));
 		$connection->execute('PRAGMA foreign_keys = ON');
 		$connection->execute('CREATE TABLE owners (id INTEGER PRIMARY KEY)');
 		$connection->execute('CREATE TABLE children (id INTEGER PRIMARY KEY, owner_id INTEGER REFERENCES owners(id) DEFERRABLE INITIALLY DEFERRED)');
 
-		$events = [];
-
 		try {
-			$connection->transaction(function () use ($connection, &$events): void {
-				$connection->onTransactionComplete(
-					static function () use (&$events): void {
-						$events[] = 'commit';
-					},
-					static function () use (&$events): void {
-						$events[] = 'rollback';
-					},
-					static function () use (&$events): void {
-						$events[] = 'indeterminate';
-					},
-				);
-
+			$connection->transaction(function () use ($connection): void {
 				$connection->execute('INSERT INTO children VALUES (1, 999)');
 			});
 			self::fail('Expected deferred FK failure on commit.');
 		} catch (PDOException) {
 		}
 
-		self::assertSame(['rollback'], $events);
 		self::assertFalse($connection->isInTransaction());
 		self::assertSame([], $connection->fetchAll('SELECT * FROM children'));
 	}

@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace ON\Data\Database\Sql;
 
-use Closure;
 use ON\Data\Database\ConnectionInterface;
 use ON\Data\Database\Sql\Dialect\DialectFactory;
 use ON\Data\Database\Sql\Dialect\DialectInterface;
@@ -18,11 +17,9 @@ use ON\Data\ORM\Persistence\DeleteCommand;
 use ON\Data\ORM\Persistence\InsertCommand;
 use ON\Data\ORM\Persistence\TransactionalCommandExecutorInterface;
 use ON\Data\ORM\Persistence\UpdateCommand;
-use ON\Data\Transaction\TransactionLifecycleInterface;
-use RuntimeException;
 
 /** Executes row commands containing storage values. */
-final class SqlCommandExecutor implements TransactionalCommandExecutorInterface, TransactionLifecycleInterface
+final class SqlCommandExecutor implements TransactionalCommandExecutorInterface
 {
 	private readonly DialectInterface $dialect;
 
@@ -57,25 +54,6 @@ final class SqlCommandExecutor implements TransactionalCommandExecutorInterface,
 	public function isInTransaction(): ?bool
 	{
 		return $this->connection->isInTransaction();
-	}
-
-	public function transactionDepth(): int
-	{
-		return $this->connection instanceof TransactionLifecycleInterface
-			? $this->connection->transactionDepth()
-			: 0;
-	}
-
-	public function onTransactionComplete(
-		Closure $onCommit,
-		?Closure $onRollback = null,
-		?Closure $onIndeterminate = null,
-	): void {
-		if (! $this->connection instanceof TransactionLifecycleInterface) {
-			throw new RuntimeException('Underlying database connection does not support transaction completion callbacks.');
-		}
-
-		$this->connection->onTransactionComplete($onCommit, $onRollback, $onIndeterminate);
 	}
 
 	public function transaction(callable $callback): mixed

@@ -10,19 +10,14 @@ use ON\Data\Definition\Field\Generator\When;
 use ON\Data\Definition\Registry;
 use ON\Data\ORM\Exception\PersistenceException;
 use ON\Data\ORM\History\FlushHistory;
-use ON\Data\ORM\Persistence\CommandInterface;
-use ON\Data\ORM\Persistence\CommandResult;
 use ON\Data\ORM\Persistence\DeleteCommand;
 use ON\Data\ORM\Persistence\ExpectedAffectedRows;
 use ON\Data\ORM\Persistence\FlushDraft;
-use ON\Data\ORM\Persistence\FlushExecutor;
-use ON\Data\ORM\Persistence\FlushOutcome;
 use ON\Data\ORM\Persistence\FlushPlanTransformerInterface;
 use ON\Data\ORM\Persistence\FlushResult;
 use ON\Data\ORM\Persistence\InsertCommand;
 use ON\Data\ORM\Persistence\RowEffect;
 use ON\Data\ORM\Persistence\RowEffectOperation;
-use ON\Data\ORM\Persistence\TransactionalCommandExecutorInterface;
 use ON\Data\ORM\Persistence\UpdateCommand;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Relation\RelationChange;
@@ -31,7 +26,6 @@ use ON\Data\ORM\Relation\ToManyRelationState;
 use ON\Data\ORM\Session;
 use ON\Data\Schema\RepresentationFieldSchema;
 use ON\Data\Schema\RepresentationSchema;
-use PDOException;
 use PHPUnit\Framework\Assert;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
@@ -108,7 +102,6 @@ final class FlushLifecycleTest extends TestCase
 		};
 
 		$result = $session->flush('receipts', $transformer);
-		self::assertTrue($result->isCommitted());
 		$writes = $result->getExecutedWrites();
 		self::assertCount(6, $writes);
 
@@ -265,8 +258,6 @@ final class FlushLifecycleTest extends TestCase
 				transformer: $guardVerifier,
 				beforeCommit: static function (FlushResult $result) use ($session, &$capturedResult): void {
 					$capturedResult = $result;
-					self::assertTrue($result->isPending());
-					self::assertSame(FlushOutcome::Pending, $result->getOutcome());
 					self::assertCount(2, $result->getExecutedWrites());
 
 					$childReceipt = $result->getExecutedWrites()[1];
@@ -290,8 +281,6 @@ final class FlushLifecycleTest extends TestCase
 		self::assertTrue($transformGuardVerified);
 
 		self::assertInstanceOf(FlushResult::class, $capturedResult);
-		self::assertTrue($capturedResult->isRolledBack());
-		self::assertFalse($capturedResult->isPending());
 		self::assertFalse($db->connection->isInTransaction());
 		self::assertNull($db->fetchRow('SELECT * FROM users'));
 		self::assertNull($db->fetchRow('SELECT * FROM posts'));
@@ -301,11 +290,10 @@ final class FlushLifecycleTest extends TestCase
 		// Admitted writes remain intact and retryable!
 		$postDto->title = 'Allowed';
 		$retryResult = $session->flush('retry', beforeCommit: static function (FlushResult $result): void {
-			self::assertTrue($result->isPending());
 			self::assertSame('Allowed', $result->getExecutedWrites()[1]->values['title'] ?? null);
 		});
 
-		self::assertTrue($retryResult->isCommitted());
+		self::assertCount(2, $retryResult->getExecutedWrites());
 		self::assertCount(1, $history);
 		self::assertSame('Allowed', $db->fetchRow('SELECT title FROM posts')['title'] ?? null);
 
@@ -315,190 +303,16 @@ final class FlushLifecycleTest extends TestCase
 			'empty-hook',
 			beforeCommit: static function (FlushResult $result) use ($db, &$emptyCallbackSawTx): void {
 				$emptyCallbackSawTx = $db->connection->isInTransaction();
-				self::assertTrue($result->isPending());
 				self::assertSame([], $result->getExecutedWrites());
 			},
 		);
 
 		self::assertTrue($emptyCallbackSawTx);
-		self::assertTrue($emptyResult->isCommitted());
+		self::assertSame([], $emptyResult->getExecutedWrites());
 		self::assertFalse($db->connection->isInTransaction());
 	}
 
-	public function testSavepointNestingCommitsDefersPublicationAndHistoryUntilOuterCommit(): void
-	{
-		$db = SqliteMemoryHarness::create();
-		$db->exec('CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL)');
-		$users = (new Registry())->collection('users')
-			->primaryKey('id')
-			->field('id', 'int')->autoIncrement(true)->end()
-			->field('name', 'string')->end();
-		$schema = new RepresentationSchema($users);
-		$schema->addField(new RepresentationFieldSchema('name', $users, 'name'));
-
-		$history = new FlushHistory();
-		$session1 = new Session($db->commandExecutor, observer: $history);
-		$session2 = new Session($db->commandExecutor);
-
-		$user1 = $this->representation(['name' => 'Ada']);
-		$user2 = $this->representation(['name' => 'Grace']);
-		$session1->create($user1, $schema);
-		$session2->create($user2, $schema);
-
-		$r1 = null;
-		$r2 = null;
-
-		$db->connection->transaction(function () use ($session1, $session2, &$r1, &$r2, $history): void {
-			$r1 = $session1->flush('nested-1', allowSavepoint: true);
-			self::assertTrue($r1->isPending());
-			self::assertTrue($session1->getContext()->isFlushPending());
-			self::assertTrue($history->isEmpty());
-			self::assertCount(1, $r1->getExecutedWrites());
-
-			// Pending guard blocks mutating operations and second flush on session1 until outer commit.
-			try {
-				$session1->flush(allowSavepoint: true);
-				self::fail('Expected concurrent pending flush rejection.');
-			} catch (PersistenceException) {
-			}
-
-			try {
-				$session1->sync();
-				self::fail('Expected pending flush guard to block sync.');
-			} catch (PersistenceException) {
-			}
-
-			// A separate session can participate in the same outer transaction.
-			$r2 = $session2->flush('nested-2', allowSavepoint: true);
-			self::assertTrue($r2->isPending());
-			self::assertTrue($r1->isPending());
-		});
-
-		self::assertInstanceOf(FlushResult::class, $r1);
-		self::assertInstanceOf(FlushResult::class, $r2);
-		self::assertTrue($r1->isCommitted());
-		self::assertTrue($r2->isCommitted());
-		self::assertFalse($session1->getContext()->isFlushPending());
-		self::assertFalse($session2->getContext()->isFlushPending());
-		self::assertCount(1, $history);
-		self::assertSame('Ada', $db->fetchRow('SELECT name FROM users WHERE id = 1')['name'] ?? null);
-		self::assertSame('Grace', $db->fetchRow('SELECT name FROM users WHERE id = 2')['name'] ?? null);
-
-		$record1 = $session1->getRepresentations()->get($user1)?->requireRootRecord();
-		self::assertTrue($record1?->isClean());
-		self::assertSame(1, $record1?->getValue('id'));
-	}
-
-	public function testSavepointOuterRollbackAndIntermediateSavepointRollbackSettleCorrectlyAndRemainRetryable(): void
-	{
-		$db = SqliteMemoryHarness::create();
-		$db->exec('CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL)');
-		$users = (new Registry())->collection('users')
-			->primaryKey('id')
-			->field('id', 'int')->autoIncrement(true)->end()
-			->field('name', 'string')->end();
-
-		$history = new FlushHistory();
-		$outerSession = new Session($db->commandExecutor, observer: $history);
-		$innerSession = new Session($db->commandExecutor);
-
-		$outerRecord = RecordState::new($users, ['name' => 'Outer']);
-		$innerRecord = RecordState::new($users, ['name' => 'Inner']);
-		$outerSession->getRecords()->add($outerRecord);
-		$innerSession->getRecords()->add($innerRecord);
-
-		$outerResult = null;
-		$innerResult = null;
-
-		$db->connection->transaction(function () use ($db, $outerSession, $innerSession, &$outerResult, &$innerResult): void {
-			$outerResult = $outerSession->flush('outer', allowSavepoint: true);
-
-			try {
-				$db->connection->transaction(function () use ($innerSession, &$innerResult): void {
-					$innerResult = $innerSession->flush('inner', allowSavepoint: true);
-
-					throw new RuntimeException('abort inner savepoint');
-				});
-			} catch (RuntimeException) {
-			}
-		});
-
-		self::assertTrue($outerResult?->isCommitted());
-		self::assertTrue($innerResult?->isRolledBack());
-		self::assertTrue($outerRecord->isClean());
-		self::assertTrue($innerRecord->isNew());
-		self::assertFalse($innerRecord->hasValue('id'));
-		self::assertFalse($innerSession->getContext()->isFlushPending());
-		self::assertCount(1, $history);
-		self::assertSame(['id' => 1, 'name' => 'Outer'], $db->fetchRow('SELECT * FROM users WHERE name = ?', ['Outer']));
-		self::assertNull($db->fetchRow('SELECT * FROM users WHERE name = ?', ['Inner']));
-
-		// Outer transaction rollback settles pending flush as RolledBack and keeps session retryable.
-		$retrySession = new Session($db->commandExecutor, observer: $history);
-		$retryRecord = RecordState::new($users, ['name' => 'Retryable']);
-		$retrySession->getRecords()->add($retryRecord);
-		$rolledBackResult = null;
-
-		try {
-			$db->connection->transaction(function () use ($retrySession, &$rolledBackResult): void {
-				$rolledBackResult = $retrySession->flush('outer-abort', allowSavepoint: true);
-				self::assertTrue($rolledBackResult->isPending());
-
-				throw new RuntimeException('abort outer');
-			});
-		} catch (RuntimeException) {
-		}
-
-		self::assertTrue($rolledBackResult?->isRolledBack());
-		self::assertTrue($retryRecord->isNew());
-		self::assertFalse($retryRecord->hasValue('id'));
-		self::assertFalse($retrySession->getContext()->isFlushPending());
-		self::assertCount(1, $history);
-		self::assertNull($db->fetchRow('SELECT * FROM users WHERE name = ?', ['Retryable']));
-
-		// Retry outside transaction succeeds.
-		$committed = $retrySession->flush('retry-succeeds');
-		self::assertTrue($committed->isCommitted());
-		self::assertSame('Retryable', $db->fetchRow('SELECT name FROM users WHERE name = ?', ['Retryable'])['name'] ?? null);
-	}
-
-	public function testSavepointDeferredForeignKeyFailureOnOuterCommitRollsBackAndUnlocksSession(): void
-	{
-		$db = SqliteMemoryHarness::create();
-		$db->exec('PRAGMA foreign_keys = ON');
-		$db->exec('CREATE TABLE owners (id INTEGER PRIMARY KEY)');
-		$db->exec('CREATE TABLE children (id INTEGER PRIMARY KEY AUTOINCREMENT, owner_id INTEGER REFERENCES owners(id) DEFERRABLE INITIALLY DEFERRED)');
-
-		$children = (new Registry())->collection('children')
-			->primaryKey('id')
-			->field('id', 'int')->autoIncrement(true)->end()
-			->field('owner_id', 'int')->end();
-
-		$history = new FlushHistory();
-		$session = new Session($db->commandExecutor, observer: $history);
-		$child = RecordState::new($children, ['owner_id' => 99]);
-		$session->getRecords()->add($child);
-
-		$pendingResult = null;
-
-		try {
-			$db->connection->transaction(function () use ($session, &$pendingResult): void {
-				$pendingResult = $session->flush('deferred-fk', allowSavepoint: true);
-				self::assertTrue($pendingResult->isPending());
-			});
-			self::fail('Expected deferred FK PDOException on outer commit.');
-		} catch (PDOException) {
-		}
-
-		self::assertTrue($pendingResult?->isRolledBack());
-		self::assertTrue($child->isNew());
-		self::assertFalse($child->hasValue('id'));
-		self::assertFalse($session->getContext()->isFlushPending());
-		self::assertTrue($history->isEmpty());
-		self::assertNull($db->fetchRow('SELECT * FROM children'));
-	}
-
-	public function testRawPdoTransactionIsRejectedEvenWithAllowSavepointAndEmptyNestedFlushDefersCleanup(): void
+	public function testActiveTransactionIsRejectedByOutermostFlush(): void
 	{
 		$db = SqliteMemoryHarness::create();
 		$db->exec('CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL)');
@@ -508,41 +322,31 @@ final class FlushLifecycleTest extends TestCase
 			->field('name', 'string')->end();
 
 		$session = new Session($db->commandExecutor);
-		$session->getRecords()->add(RecordState::new($users, ['name' => 'Raw']));
+		$session->getRecords()->add(RecordState::new($users, ['name' => 'Nested']));
+
+		$db->connection->transaction(function () use ($session): void {
+			try {
+				$session->flush('nested');
+				self::fail('Expected active transaction to be rejected.');
+			} catch (PersistenceException $exception) {
+				self::assertStringContainsString('outermost transaction', $exception->getMessage());
+			}
+		});
 
 		$db->connection->nativeDriver()->beginTransaction();
 
 		try {
 			$this->expectException(PersistenceException::class);
-			$this->expectExceptionMessage('managed outer transaction');
-			$session->flush(allowSavepoint: true);
+			$this->expectExceptionMessage('outermost transaction');
+			$session->flush('raw-nested');
 		} finally {
 			if ($db->connection->nativeDriver()->inTransaction()) {
 				$db->connection->nativeDriver()->rollBack();
 			}
 		}
-
-		// Empty nested flush defers no-op clean transition until outer commit.
-		$cleanSession = new Session($db->commandExecutor);
-		$dirtyNoOp = RecordState::clean($users->getKey(1), ['id' => 1, 'name' => 'Ada']);
-		$dirtyNoOp->setValue('name', 'Temp');
-		$dirtyNoOp->setValue('name', 'Ada');
-		$cleanSession->getRecords()->add($dirtyNoOp);
-		$emptyNestedResult = null;
-
-		$db->connection->transaction(function () use ($cleanSession, $dirtyNoOp, &$emptyNestedResult): void {
-			$emptyNestedResult = $cleanSession->flush('empty-nested', allowSavepoint: true);
-			self::assertTrue($emptyNestedResult->isPending());
-			self::assertTrue($dirtyNoOp->isDirty());
-			self::assertTrue($cleanSession->getContext()->isFlushPending());
-		});
-
-		self::assertTrue($emptyNestedResult?->isCommitted());
-		self::assertTrue($dirtyNoOp->isClean());
-		self::assertFalse($cleanSession->getContext()->isFlushPending());
 	}
 
-	public function testPostCommitObserverListenerFailureKeepsCommittedResultAndUnlocksAllGuards(): void
+	public function testPostCommitObserverListenerFailureUnlocksSessionAndHistoryAfterCommit(): void
 	{
 		$db = SqliteMemoryHarness::create();
 		$db->exec('CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL)');
@@ -556,66 +360,27 @@ final class FlushLifecycleTest extends TestCase
 			throw new RuntimeException('listener failed');
 		});
 
-		$session1 = new Session($db->commandExecutor, observer: $history);
-		$session2 = new Session($db->commandExecutor);
-		$session1->getRecords()->add(RecordState::new($users, ['name' => 'First']));
-		$session2->getRecords()->add(RecordState::new($users, ['name' => 'Second']));
-
-		$r1 = null;
-		$r2 = null;
+		$session = new Session($db->commandExecutor, observer: $history);
+		$first = RecordState::new($users, ['name' => 'First']);
+		$session->getRecords()->add($first);
 
 		try {
-			$db->connection->transaction(function () use ($session1, $session2, &$r1, &$r2): void {
-				$r1 = $session1->flush('s1', allowSavepoint: true);
-				$r2 = $session2->flush('s2', allowSavepoint: true);
-			});
+			$session->flush('s1');
 			self::fail('Expected post-commit listener exception.');
 		} catch (RuntimeException $exception) {
 			self::assertSame('listener failed', $exception->getMessage());
 		}
 
-		// Both results settled as Committed, both sessions & history guards released, DB committed!
-		self::assertTrue($r1?->isCommitted());
-		self::assertTrue($r2?->isCommitted());
-		self::assertFalse($session1->getContext()->isFlushPending());
-		self::assertFalse($session2->getContext()->isFlushPending());
+		self::assertTrue($first->isClean());
+		self::assertFalse($session->getContext()->isFlushPending());
 		self::assertCount(1, $history);
-		self::assertSame('Second', $db->fetchRow('SELECT name FROM users WHERE name = ?', ['Second'])['name'] ?? null);
+		self::assertSame('First', $db->fetchRow('SELECT name FROM users WHERE id = 1')['name'] ?? null);
 
-		// History guard is released so subsequent flushes work.
+		// History and session guards are released so subsequent flushes succeed.
 		$unsubscribe();
-		$session1->getRecords()->add(RecordState::new($users, ['name' => 'Third']));
-		$r3 = $session1->flush('after-listener-error');
-		self::assertTrue($r3->isCommitted());
+		$session->getRecords()->add(RecordState::new($users, ['name' => 'Second']));
+		$r2 = $session->flush('after-listener-error');
+		self::assertCount(1, $r2->getExecutedWrites());
 		self::assertCount(2, $history);
-	}
-
-	public function testSavepointRejectsNonLifecycleExecutorEvenWithAllowSavepoint(): void
-	{
-		$executor = new class () implements TransactionalCommandExecutorInterface {
-			public function execute(CommandInterface $command): CommandResult
-			{
-				return new CommandResult(1);
-			}
-
-			public function isInTransaction(): ?bool
-			{
-				return true;
-			}
-
-			public function transaction(callable $callback): mixed
-			{
-				return $callback();
-			}
-		};
-
-		$users = $this->users();
-		$session = new Session($executor);
-		$session->getRecords()->add(RecordState::new($users, ['name' => 'Ada']));
-
-		$this->expectException(PersistenceException::class);
-		$this->expectExceptionMessage('transaction-lifecycle-aware executor');
-
-		(new FlushExecutor($executor))->flush($session->getContext(), allowSavepoint: true);
 	}
 }

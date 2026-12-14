@@ -6,7 +6,7 @@ namespace ON\Data\ORM\Persistence;
 
 use ON\Data\ORM\Representation\Sync\SyncPlan;
 
-final class FlushResult
+final readonly class FlushResult
 {
 	/** @var list<SyncPlan> */
 	private array $syncPlans;
@@ -21,22 +21,9 @@ final class FlushResult
 	public function __construct(
 		array $syncPlans,
 		array $executedWrites = [],
-		private FlushOutcome $outcome = FlushOutcome::Committed,
 	) {
 		$this->syncPlans = array_values($syncPlans);
 		$this->executedWrites = array_values($executedWrites);
-	}
-
-	/** @internal */
-	public function settle(FlushOutcome $outcome): bool
-	{
-		if ($this->outcome !== FlushOutcome::Pending) {
-			return false;
-		}
-
-		$this->outcome = $outcome;
-
-		return true;
 	}
 
 	/**
@@ -64,30 +51,5 @@ final class FlushResult
 	public function getExecutedWrites(): array
 	{
 		return $this->executedWrites;
-	}
-
-	public function getOutcome(): FlushOutcome
-	{
-		return $this->outcome;
-	}
-
-	public function isPending(): bool
-	{
-		return $this->outcome === FlushOutcome::Pending;
-	}
-
-	public function isCommitted(): bool
-	{
-		return $this->outcome === FlushOutcome::Committed;
-	}
-
-	public function isRolledBack(): bool
-	{
-		return $this->outcome === FlushOutcome::RolledBack;
-	}
-
-	public function isIndeterminate(): bool
-	{
-		return $this->outcome === FlushOutcome::Indeterminate;
 	}
 }

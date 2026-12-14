@@ -212,9 +212,8 @@ final class FlushPlanTransformTest extends TestCase
 		$this->adoptWithRecord($session, $postDto, $schema, $postRecord);
 
 		$session->remove($postDto);
-		$result = $session->flush('soft-delete-post', $composite);
+		$session->flush('soft-delete-post', $composite);
 
-		self::assertTrue($result->isCommitted());
 		self::assertNull($session->getRecords()->getByKey($posts->getKey(1)));
 		self::assertNull($session->getRecords()->getByStateHash($postRecord->getStateHash()));
 		self::assertFalse($session->getRepresentations()->has($postDto));
@@ -304,7 +303,6 @@ final class FlushPlanTransformTest extends TestCase
 
 		$result = $session->flush('stale-soft-delete', $transformer);
 
-		self::assertTrue($result->isCommitted());
 		self::assertCount(1, $result->getExecutedWrites());
 		$receipt = $result->getExecutedWrites()[0];
 		self::assertSame(0, $receipt->getAffectedRows());

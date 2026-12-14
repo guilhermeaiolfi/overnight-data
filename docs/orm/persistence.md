@@ -21,8 +21,8 @@ FlushCompiler & RelationPersistencePlannerInterface
   merges effects, strips no-ops, runs optional FlushPlanTransformerInterface over FlushDraft, checks conflicts/cycles, orders writes -> FlushPlan
 
 FlushExecutor / FlushAttempt
-  resolves ValueRefs, applies PHP generators, executes commands in one transaction (or opt-in savepoint), invokes optional beforeCommit, collects ExecutedWrite receipts
-  publishes to the session and notifies the optional flush observer once the enclosing transaction commits
+  resolves ValueRefs, applies PHP generators, executes commands in an outermost transaction, invokes optional beforeCommit, collects ExecutedWrite receipts
+  publishes to the session and notifies the optional flush observer after commit
 
 CommandExecutorInterface
   executes neutral commands
@@ -30,7 +30,7 @@ CommandExecutorInterface
 
 `FlushExecutor` coordinates the pipeline: scalar representation sync, `ChangeSet` capture, `FlushCompiler` planning (with optional plan transforms), transactional `FlushAttempt` execution, optional `beforeCommit` verification, and commit-gated publication back into session stores. `Session` owns the in-memory runtime stores used by that flow: weak `RepresentationStateStore`, strong `RecordStateStore`, strong `RelationStateStore` for both to-many and to-one state.
 
-Normal callers use `Session::flush()`. Low-level callers can also construct `FlushExecutor`, inspect `ChangeSet::capture($context)`, or compile plans directly with `FlushCompiler::compile($changeSet, $transformer)`. By default (`allowSavepoint: false`), `FlushExecutor` owns an outermost root transaction via `TransactionalCommandExecutorInterface` and rejects flushes started inside an active transaction (`isInTransaction() === true`). Callers running inside a managed outer transaction (`ON\Data\Transaction\TransactionLifecycleInterface`, such as `PdoConnection::transaction()`) can opt into savepoint execution with `allowSavepoint: true`; nested flushes return `FlushOutcome::Pending` and defer session publication and observer commit notifications until the enclosing outer transaction commits.
+Normal callers use `Session::flush()`. Low-level callers can also construct `FlushExecutor`, inspect `ChangeSet::capture($context)`, or compile plans directly with `FlushCompiler::compile($changeSet, $transformer)`. `FlushExecutor` always owns an outermost root transaction via `TransactionalCommandExecutorInterface` and rejects flushes started inside an active transaction (`isInTransaction() === true`). (`PdoConnection::transaction()` supports SQL savepoints for low-level database transactions, while ORM flushes stay outermost-only.)
 
 The necessary write steps (and the matching read steps) are in [`../read-write.md`](../read-write.md). This document is the current how-it-works for change sets, row effects, relation planners, and SQL execution.
 
@@ -155,11 +155,9 @@ The built-in `SqlCommandExecutor` runs parameterized insert, update, and delete 
 
 `SqlCommandExecutor` receives storage values and delegates flush transactions to `ConnectionInterface`.
 
-Database executors must implement `TransactionalCommandExecutorInterface`. By default (`allowSavepoint: false`), `FlushExecutor` rejects plain non-transactional executors with `NonTransactionalFlushException` and active outer transactions (`isInTransaction() === true`) with `PersistenceException`. Adapters that return `null` must guarantee that `transaction()` commits at the root boundary.
+Database executors must implement `TransactionalCommandExecutorInterface`. `FlushExecutor` rejects plain non-transactional executors with `NonTransactionalFlushException` and active outer transactions (`isInTransaction() === true`) with `PersistenceException`. Adapters that return `null` must guarantee that `transaction()` commits at the root boundary. While a flush is running (including during transformers and `beforeCommit`), the session rejects concurrent flushes and session mutations (`SessionContext::isFlushPending()`).
 
-To run inside an enclosing transaction, pass `allowSavepoint: true`. This requires the executor to implement `ON\Data\Transaction\TransactionLifecycleInterface` (implemented by `PdoConnection`, `SqlCommandExecutor`, and `CommandExecutor`) inside a managed `transaction()` call so completion callbacks registered via `onTransactionComplete()` promote across savepoint boundaries to the root transaction; raw driver-level transactions without a managed transaction scope remain rejected. While a nested flush awaits outer completion, the session rejects concurrent flushes and session mutations (`SessionContext::isFlushPending()`).
-
-Both `Session::flush()` and `FlushExecutor::flush()` also accept an optional `beforeCommit` closure (`Closure(FlushResult): void`). It runs inside the transaction (even on empty plans) after all writes and publication checks complete and before commit or savepoint release, receiving the pending `FlushResult` with `ExecutedWrite` receipts (resolved canonical PHP identity, values, PHP + DB `generatedValues`, command, `CommandResult`, `removesRecord`, `getKey()`, `wasApplied()`). Throwing any exception from `beforeCommit` rolls back the transaction/savepoint, settles `FlushResult::getOutcome()` to `FlushOutcome::RolledBack`, skips observer `afterCommit()`, and keeps session edits intact for retry.
+Both `Session::flush()` and `FlushExecutor::flush()` also accept an optional `beforeCommit` closure (`Closure(FlushResult): void`). It runs inside the transaction (even on empty plans) after all writes and publication checks complete and before commit, receiving the immutable `FlushResult` with `ExecutedWrite` receipts (resolved canonical PHP identity, values, PHP + DB `generatedValues`, command, `CommandResult`, `removesRecord`, `getKey()`, `wasApplied()`). Throwing any exception from `beforeCommit` rolls back the transaction, skips observer `afterCommit()`, and keeps session edits intact for retry. (`PdoConnection::transaction()` independently supports nested SQL savepoints for direct connection users.)
 
 ## Affected-row validation
 
@@ -257,8 +255,8 @@ $generatedId = $record->getValue('id');
 - runs session preparation to admit pending intents, then stages representation scalar updates
 - captures an immutable `ChangeSet` (`RecordSnapshot` + `RelationChange` objects)
 - compiles row effects from changed record snapshots and configured `RelationPersistencePlannerInterface` planners via `FlushCompiler` (and any optional `FlushPlanTransformerInterface`) into a `FlushPlan`
-- runs `FlushAttempt` inside a flush-owned transaction (or opt-in savepoint), invokes optional `beforeCommit($pendingResult)`, then publishes session state and notifies the configured observer once the enclosing transaction commits
-- returns `FlushResult` with sync plans, `CommandResult`s, `ExecutedWrite` receipts, and `FlushOutcome` (`Committed`, `Pending`, `RolledBack`, or `Indeterminate`)
+- runs `FlushAttempt` inside a flush-owned outermost transaction, invokes optional `beforeCommit($result)`, then publishes session state and notifies the configured observer after commit
+- returns immutable `FlushResult` with sync plans, `CommandResult`s, and `ExecutedWrite` receipts
 
 `Session` is the small runtime container around tracked representations, records, and relations. It provides public entry points for staging writes, explicitly editing relations via `Session::relation()`, syncing scalar fields via `sync()`, and flushing planned persistence work.
 
@@ -279,7 +277,7 @@ For an optional, bounded journal of committed commands and transactional undo, s
 - `sync()` accepts object roots only; array input is not supported yet.
 - No automatic relation cascade writes.
 - No automatic graph adoption from `flush()`.
-- `Session::flush()` requires `TransactionalCommandExecutorInterface` and always uses executor-backed transactions; there is no separate transaction API on `Session`. One pending nested flush is permitted per session until the enclosing outer transaction finishes.
+- `Session::flush()` requires `TransactionalCommandExecutorInterface` and always uses outermost executor-backed transactions; there is no separate transaction API on `Session`.
 - Non-transactional flush is not supported (`NonTransactionalFlushException`).
 - No optimistic locking or stale-row revision conflict handling beyond representation sync baseline checks.
 - No lazy loading.

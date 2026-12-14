@@ -10,8 +10,6 @@ use ON\Data\ORM\Exception\PersistenceException;
 use ON\Data\ORM\Persistence\Internal\FlushAttempt;
 use ON\Data\ORM\Representation\Sync\RepresentationSyncer;
 use ON\Data\ORM\SessionContext;
-use ON\Data\Transaction\TransactionLifecycleInterface;
-use Throwable;
 
 final class FlushExecutor
 {
@@ -56,7 +54,6 @@ final class FlushExecutor
 		?Closure $prepare = null,
 		?FlushPlanTransformerInterface $transformer = null,
 		?Closure $beforeCommit = null,
-		bool $allowSavepoint = false,
 	): FlushResult {
 		$executor = $this->executor;
 		if (! $executor instanceof TransactionalCommandExecutorInterface) {
@@ -69,39 +66,12 @@ final class FlushExecutor
 
 		$context->assertNoPendingFlush('flush session');
 
-		$nested = false;
-		$outerDepth = 0;
 		if ($executor->isInTransaction() === true) {
-			if (! $allowSavepoint) {
-				throw new PersistenceException('Flush requires an outermost transaction; the executor already has an active transaction.');
-			}
-
-			if (! $executor instanceof TransactionLifecycleInterface || ($outerDepth = $executor->transactionDepth()) === 0) {
-				throw new PersistenceException('Nested savepoint flush requires a transaction-lifecycle-aware executor inside a managed outer transaction.');
-			}
-
-			$nested = true;
+			throw new PersistenceException('Flush requires an outermost transaction; the executor already has an active transaction.');
 		}
 
-		$observer = $this->observer;
-		$observer?->beginFlush($label);
-		$observerActive = $observer !== null;
+		$this->observer?->beginFlush($label);
 		$pendingGuardAcquired = false;
-		$deferred = false;
-
-		$releasePending = static function () use ($context, &$pendingGuardAcquired): void {
-			if ($pendingGuardAcquired) {
-				$context->endPendingFlush();
-				$pendingGuardAcquired = false;
-			}
-		};
-
-		$releaseObserver = static function () use ($observer, &$observerActive): void {
-			if ($observerActive) {
-				$observerActive = false;
-				$observer?->endFlush();
-			}
-		};
 
 		try {
 			$prepare?->__invoke();
@@ -113,127 +83,46 @@ final class FlushExecutor
 			$stagedSync = $this->syncer->plan($context);
 			$changeSet = ChangeSet::capture($context, $stagedSync->getRecordFieldUpdates());
 			$plan = $this->compiler->compile($changeSet, $transformer);
-			$attempt = new FlushAttempt($plan, $observer, $this->fieldGenerators);
-
-			$complete = static function (FlushResult $result, FlushOutcome $outcome, bool $publish) use (
-				$attempt,
-				$context,
-				$stagedSync,
-				$observer,
-				$label,
-				$releasePending,
-				$releaseObserver,
-				&$deferred,
-			): void {
-				if (! $result->settle($outcome)) {
-					return;
-				}
-
-				try {
-					if ($publish) {
-						try {
-							$attempt->publish($context, $stagedSync);
-						} finally {
-							$releasePending();
-						}
-						$observer?->afterCommit($result, $label);
-					} else {
-						$releasePending();
-					}
-				} finally {
-					if ($deferred) {
-						$releaseObserver();
-					}
-				}
-			};
+			$attempt = new FlushAttempt($plan, $this->observer, $this->fieldGenerators);
 
 			if ($plan->isEmpty() && $beforeCommit === null) {
-				$result = new FlushResult($stagedSync->getSyncPlans(), [], FlushOutcome::Pending);
-
-				if ($nested) {
-					assert($executor instanceof TransactionLifecycleInterface);
-					$deferred = true;
-					$executor->onTransactionComplete(
-						static fn () => $complete($result, FlushOutcome::Committed, true),
-						static fn () => $complete($result, FlushOutcome::RolledBack, false),
-						static fn () => $complete($result, FlushOutcome::Indeterminate, false),
-					);
-
-					return $result;
-				}
-
-				$complete($result, FlushOutcome::Committed, true);
-
-				return $result;
-			}
-
-			/** @var ?FlushResult $flushResult */
-			$flushResult = null;
-
-			try {
+				$result = new FlushResult($stagedSync->getSyncPlans());
+			} else {
 				$result = $executor->transaction(static function () use (
 					$executor,
-					$nested,
-					$outerDepth,
 					$plan,
 					$attempt,
 					$context,
 					$stagedSync,
 					$beforeCommit,
-					$complete,
-					&$flushResult,
-					&$deferred,
 				): FlushResult {
-					if ($nested) {
-						assert($executor instanceof TransactionLifecycleInterface);
-						if ($executor->transactionDepth() <= $outerDepth) {
-							throw new PersistenceException('Nested savepoint flush requires an isolated savepoint transaction scope.');
-						}
-					}
-
 					if (! $plan->isEmpty()) {
 						$attempt->execute($executor);
 						$attempt->validatePublication($context);
 					}
 
-					$flushResult = new FlushResult(
-						$stagedSync->getSyncPlans(),
-						$attempt->getExecutedWrites(),
-						FlushOutcome::Pending,
-					);
+					$result = new FlushResult($stagedSync->getSyncPlans(), $attempt->getExecutedWrites());
+					$beforeCommit?->__invoke($result);
 
-					if ($executor instanceof TransactionLifecycleInterface && $executor->transactionDepth() > 0) {
-						$executor->onTransactionComplete(
-							static fn () => $complete($flushResult, FlushOutcome::Committed, true),
-							static fn () => $complete($flushResult, FlushOutcome::RolledBack, false),
-							static fn () => $complete($flushResult, FlushOutcome::Indeterminate, false),
-						);
-						if ($nested) {
-							$deferred = true;
-						}
-					}
-
-					$beforeCommit?->__invoke($flushResult);
-
-					return $flushResult;
+					return $result;
 				});
-			} catch (Throwable $error) {
-				$deferred = false;
-				$flushResult?->settle(FlushOutcome::RolledBack);
-
-				throw $error;
 			}
 
-			if (! $nested) {
-				$complete($result, FlushOutcome::Committed, true);
+			try {
+				$attempt->publish($context, $stagedSync);
+			} finally {
+				$context->endPendingFlush();
+				$pendingGuardAcquired = false;
 			}
+
+			$this->observer?->afterCommit($result, $label);
 
 			return $result;
 		} finally {
-			if (! $deferred) {
-				$releasePending();
-				$releaseObserver();
+			if ($pendingGuardAcquired) {
+				$context->endPendingFlush();
 			}
+			$this->observer?->endFlush();
 		}
 	}
 }

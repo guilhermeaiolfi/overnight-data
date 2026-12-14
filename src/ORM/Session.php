@@ -307,7 +307,6 @@ final class Session implements WritableResultHandler
 		?string $label = null,
 		?FlushPlanTransformerInterface $transformer = null,
 		?Closure $beforeCommit = null,
-		bool $allowSavepoint = false,
 	): FlushResult {
 		return $this->flusher->flush(
 			$this->context,
@@ -315,7 +314,6 @@ final class Session implements WritableResultHandler
 			$this->applyPendingIntents(...),
 			$transformer,
 			$beforeCommit,
-			$allowSavepoint,
 		);
 	}
 
