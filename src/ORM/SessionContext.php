@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ON\Data\ORM;
 
 use Closure;
+use ON\Data\ORM\Exception\PersistenceException;
 use ON\Data\ORM\Exception\SyncException;
 use ON\Data\ORM\Record\RecordStateStore;
 use ON\Data\ORM\Relation\RelationStateStore;
@@ -19,6 +20,7 @@ final class SessionContext
 	private RepresentationStateStore $representations;
 	private RepresentationIntentStore $intents;
 	private RelationStateStore $relations;
+	private bool $flushPending = false;
 
 	public function __construct(
 		?RecordStateStore $records = null,
@@ -52,11 +54,41 @@ final class SessionContext
 		return $this->relations;
 	}
 
+	public function isFlushPending(): bool
+	{
+		return $this->flushPending;
+	}
+
+	/** @internal */
+	public function beginPendingFlush(): void
+	{
+		$this->assertNoPendingFlush('begin a pending flush on');
+		$this->flushPending = true;
+	}
+
+	/** @internal */
+	public function endPendingFlush(): void
+	{
+		$this->flushPending = false;
+	}
+
+	/** @internal */
+	public function assertNoPendingFlush(string $operation): void
+	{
+		if ($this->flushPending) {
+			throw new PersistenceException(sprintf(
+				'Cannot %s while a flush is pending transaction completion.',
+				$operation,
+			));
+		}
+	}
+
 	public function attachRepresentation(
 		object $representation,
 		RepresentationState $state,
 		RepresentationAttachmentMode $mode = RepresentationAttachmentMode::Add,
 	): RepresentationState {
+		$this->assertNoPendingFlush('attach representation');
 		$state->getSchema()->assertWritable();
 		if ($mode === RepresentationAttachmentMode::Add && $this->representations->has($representation)) {
 			throw new SyncException('Cannot attach representation because it is already tracked.');
@@ -75,6 +107,7 @@ final class SessionContext
 
 	public function clear(): void
 	{
+		$this->assertNoPendingFlush('clear session');
 		$this->records->clear();
 		$this->representations->clear();
 		$this->intents->clear();

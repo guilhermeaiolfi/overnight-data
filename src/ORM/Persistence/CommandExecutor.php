@@ -11,12 +11,14 @@ use ON\Data\Mapper\Representation\RepresentationInterface;
 use ON\Data\Mapper\Representation\StorageRepresentation;
 use ON\Data\Mapper\Resolution\LeafNodeResolution;
 use ON\Data\ORM\Exception\InvalidCommandException;
+use ON\Data\Transaction\TransactionLifecycleInterface;
+use ON\Data\Transaction\TransactionScopeInterface;
 
 /**
  * Adapter-agnostic write boundary: projects concrete command values from canonical
  * PHP to storage before delegating to a backend command executor.
  */
-final class CommandExecutor implements TransactionalCommandExecutorInterface
+final class CommandExecutor implements TransactionalCommandExecutorInterface, TransactionLifecycleInterface
 {
 	private readonly ConversionGateway $gateway;
 
@@ -37,6 +39,13 @@ final class CommandExecutor implements TransactionalCommandExecutorInterface
 	public function isInTransaction(): ?bool
 	{
 		return $this->inner->isInTransaction();
+	}
+
+	public function currentTransaction(): ?TransactionScopeInterface
+	{
+		return $this->inner instanceof TransactionLifecycleInterface
+			? $this->inner->currentTransaction()
+			: null;
 	}
 
 	public function transaction(callable $callback): mixed

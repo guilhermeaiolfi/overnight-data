@@ -16,6 +16,7 @@ final readonly class CollectedEffect
 		public string $origin,
 		public int $order,
 		public bool $fromRecordNewInsert = false,
+		public bool $fromRelation = false,
 	) {
 	}
 }

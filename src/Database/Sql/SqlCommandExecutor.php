@@ -17,9 +17,11 @@ use ON\Data\ORM\Persistence\DeleteCommand;
 use ON\Data\ORM\Persistence\InsertCommand;
 use ON\Data\ORM\Persistence\TransactionalCommandExecutorInterface;
 use ON\Data\ORM\Persistence\UpdateCommand;
+use ON\Data\Transaction\TransactionLifecycleInterface;
+use ON\Data\Transaction\TransactionScopeInterface;
 
 /** Executes row commands containing storage values. */
-final class SqlCommandExecutor implements TransactionalCommandExecutorInterface
+final class SqlCommandExecutor implements TransactionalCommandExecutorInterface, TransactionLifecycleInterface
 {
 	private readonly DialectInterface $dialect;
 
@@ -54,6 +56,13 @@ final class SqlCommandExecutor implements TransactionalCommandExecutorInterface
 	public function isInTransaction(): ?bool
 	{
 		return $this->connection->isInTransaction();
+	}
+
+	public function currentTransaction(): ?TransactionScopeInterface
+	{
+		return $this->connection instanceof TransactionLifecycleInterface
+			? $this->connection->currentTransaction()
+			: null;
 	}
 
 	public function transaction(callable $callback): mixed

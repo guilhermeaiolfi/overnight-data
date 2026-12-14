@@ -59,10 +59,12 @@ final readonly class StagedSync
 			}
 
 			$touchedRecords = [];
+			$updatedPaths = [];
 			foreach ($updates as $update) {
 				$hash = $update->getRecord()->getStateHash();
 				if (! isset($excludedRecordHashes[$hash])) {
 					$touchedRecords[$hash] = true;
+					$updatedPaths[$update->getSchema()->getPath()] = true;
 				}
 			}
 
@@ -76,7 +78,11 @@ final readonly class StagedSync
 				$field = $state->getSchema()->getField($path);
 				$record = $state->getRecordForField($field);
 				$fieldName = $field->getFieldName();
-				if (isset($touchedRecords[$record->getStateHash()]) && $record->hasValue($fieldName) && $record->getValue($fieldName) === $value) {
+				if (
+					isset($touchedRecords[$record->getStateHash()])
+					&& $record->hasValue($fieldName)
+					&& (isset($updatedPaths[$path]) || $record->getValue($fieldName) === $value)
+				) {
 					$syncedValues[$path] = $value;
 				}
 			}

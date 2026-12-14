@@ -25,7 +25,7 @@ final class FlushCompiler
 	) {
 	}
 
-	public function compile(ChangeSet $changeSet): FlushPlan
+	public function compile(ChangeSet $changeSet, ?FlushPlanTransformerInterface $transformer = null): FlushPlan
 	{
 		$collected = [];
 		$orderIndex = 0;
@@ -67,33 +67,111 @@ final class FlushCompiler
 					}
 				}
 
-				$collected[] = new CollectedEffect($effect, $origin, $orderIndex++);
+				$collected[] = new CollectedEffect($effect, $origin, $orderIndex++, fromRelation: true);
 			}
 		}
 
-		if ($collected === []) {
+		if ($collected === [] && $transformer === null) {
 			$plan = new FlushPlan($changeSet, [], $keylessRemovals, $noOpCleanRecords);
 			$this->validator->validate($plan);
 
 			return $plan;
 		}
 
-		[$plannedValuesByHash, $activeRecordEffectsByHash] = $this->buildPlannedStateMaps($changeSet, $collected);
+		$initialEntries = [];
+		/** @var list<array{collection: string, field: string, ref: ValueRef, baseline: mixed}> $strippedRefs */
+		$strippedRefs = [];
 
-		[$buckets, $uniqueIdentityByBucket] = $this->bucketEffects(
-			$collected,
-			$plannedValuesByHash,
-			$activeRecordEffectsByHash,
-		);
+		if ($collected !== []) {
+			[$plannedValuesByHash, $activeRecordEffectsByHash] = $this->buildPlannedStateMaps($changeSet, $collected);
+			$initialUpdateHashes = $this->extractActiveUpdateHashes($activeRecordEffectsByHash);
 
-		/** @var array<string, PlannedWrite> $plannedNodes */
-		$plannedNodes = [];
-		/** @var array<string, int> $nodeOrder */
-		$nodeOrder = [];
-		/** @var array<string, list<RowEffect>> $nodeEffects */
-		$nodeEffects = [];
-		/** @var array<string, list<array{field: string, value: mixed}>> $nodeRawAgreements */
-		$nodeRawAgreements = [];
+			[$buckets, $uniqueIdentityByBucket] = $this->bucketEffects(
+				$collected,
+				$plannedValuesByHash,
+				$initialUpdateHashes,
+			);
+
+			foreach ($buckets as $bucketKey => $items) {
+				$snapshot = str_starts_with($bucketKey, 'r:') ? $changeSet->getRecord(substr($bucketKey, 2)) : null;
+				$collection = $items[0]->effect->getCollection();
+				$uniqueIdentity = $uniqueIdentityByBucket[$bucketKey] ?? [];
+
+				$compiled = $this->mergeBucket(
+					$bucketKey,
+					$collection,
+					$snapshot,
+					$uniqueIdentity,
+					$items,
+					$plannedValuesByHash,
+					$initialUpdateHashes,
+					$strippedRefs,
+				);
+
+				if ($compiled === null) {
+					if ($snapshot !== null && $snapshot->isDirty()) {
+						$noOpCleanRecords[] = $snapshot->getStateHash();
+					}
+
+					continue;
+				}
+
+				[$write, $rawAgreements, $minOrder] = $compiled;
+				$before = [];
+				$after = [];
+				$hasRelationOrigin = false;
+				foreach ($items as $entry) {
+					if ($entry->fromRelation) {
+						$hasRelationOrigin = true;
+					}
+					foreach ($entry->effect->getBefore() as $target) {
+						$before[] = $target;
+					}
+					foreach ($entry->effect->getAfter() as $target) {
+						$after[] = $target;
+					}
+				}
+
+				$initialEntries[] = [
+					'write' => $write,
+					'order' => $minOrder,
+					'hasRelationOrigin' => $hasRelationOrigin,
+					'before' => $before,
+					'after' => $after,
+					'rawAgreements' => $rawAgreements,
+				];
+			}
+		}
+
+		$draft = FlushDraft::create($changeSet, $initialEntries, $orderIndex);
+		$transformer?->transform($draft);
+
+		$suppressedHashes = $draft->getSuppressedRecordHashes();
+
+		if ($draft->isEmpty()) {
+			$filteredNoOpClean = $this->filterNoOpCleanRecords($noOpCleanRecords, $suppressedHashes, []);
+			$plan = new FlushPlan(
+				$changeSet,
+				[],
+				$keylessRemovals,
+				$filteredNoOpClean,
+				array_keys($suppressedHashes),
+			);
+			$this->validator->validate($plan);
+
+			return $plan;
+		}
+
+		$plannedValuesByHash = [];
+		foreach ($changeSet->getAllRecords() as $snapshot) {
+			$hash = $snapshot->getStateHash();
+			$plannedValuesByHash[$hash] = isset($suppressedHashes[$hash])
+				? ($snapshot->isNew() ? [] : $snapshot->getOriginalValues())
+				: $snapshot->getValues();
+		}
+
+		/** @var array<string, true> $activeUpdateHashes */
+		$activeUpdateHashes = [];
 		/** @var array<string, true> $activeDeletesByHash */
 		$activeDeletesByHash = [];
 
@@ -101,38 +179,111 @@ final class FlushCompiler
 			$activeDeletesByHash[$hash] = true;
 		}
 
-		foreach ($buckets as $bucketKey => $items) {
-			$snapshot = str_starts_with($bucketKey, 'r:') ? $changeSet->getRecord(substr($bucketKey, 2)) : null;
-			$collection = $items[0]->effect->getCollection();
-			$uniqueIdentity = $uniqueIdentityByBucket[$bucketKey] ?? [];
-
-			$compiled = $this->mergeBucket(
-				$bucketKey,
-				$collection,
-				$snapshot,
-				$uniqueIdentity,
-				$items,
-				$plannedValuesByHash,
-				$activeRecordEffectsByHash,
-			);
-
-			if ($compiled === null) {
-				if ($snapshot !== null && $snapshot->isDirty()) {
-					$noOpCleanRecords[] = $snapshot->getStateHash();
-				}
-
+		foreach ($draft->getEntries() as $entry) {
+			$write = $entry['write'];
+			if ($write->record === null) {
 				continue;
 			}
 
-			[$write, $rawAgreements, $minOrder] = $compiled;
-			$plannedNodes[$bucketKey] = $write;
-			$nodeOrder[$bucketKey] = $minOrder;
-			$nodeRawAgreements[$bucketKey] = $rawAgreements;
-			$nodeEffects[$bucketKey] = array_map(static fn (CollectedEffect $entry): RowEffect => $entry->effect, $items);
-
-			if ($write->operation === RowEffectOperation::Delete && $write->record !== null) {
-				$activeDeletesByHash[$write->record->getStateHash()] = true;
+			$hash = $write->record->getStateHash();
+			if ($write->operation === RowEffectOperation::Update) {
+				$activeUpdateHashes[$hash] = true;
 			}
+
+			if ($write->operation === RowEffectOperation::Delete || $write->removesRecord) {
+				$activeDeletesByHash[$hash] = true;
+			}
+
+			if ($write->operation === RowEffectOperation::Insert || $write->operation === RowEffectOperation::Update) {
+				foreach ($write->values as $field => $value) {
+					$plannedValuesByHash[$hash][$field] = $value;
+				}
+			}
+		}
+
+		if ($transformer !== null && $strippedRefs !== []) {
+			foreach ($strippedRefs as $stripped) {
+				$srcHash = $stripped['ref']->getRecord()->getStateHash();
+				[$known, $concrete] = $this->resolveKnownValue(
+					$stripped['ref'],
+					$plannedValuesByHash,
+					$activeUpdateHashes,
+				);
+				$expectedBaseline = $stripped['baseline'];
+				if ($expectedBaseline instanceof ValueRef) {
+					[$knownExpected, $concreteExpected] = $this->resolveKnownValue(
+						$expectedBaseline,
+						$plannedValuesByHash,
+						$activeUpdateHashes,
+					);
+					if (! $knownExpected) {
+						throw new StateException(sprintf(
+							"Flush transform invalidated eliminated no-op write on '%s.%s'.",
+							$stripped['collection'],
+							$stripped['field'],
+						));
+					}
+					$expectedBaseline = $concreteExpected;
+				}
+
+				if (isset($activeDeletesByHash[$srcHash]) || ! $known || $concrete !== $expectedBaseline) {
+					throw new StateException(sprintf(
+						"Flush transform invalidated eliminated no-op write on '%s.%s'.",
+						$stripped['collection'],
+						$stripped['field'],
+					));
+				}
+			}
+		}
+
+		/** @var array<string, PlannedWrite> $plannedNodes */
+		$plannedNodes = [];
+		/** @var array<string, int> $nodeOrder */
+		$nodeOrder = [];
+		/** @var array<string, array{before: list<RowTarget|int>, after: list<RowTarget|int>}> $nodeConstraints */
+		$nodeConstraints = [];
+		/** @var array<string, list<array{field: string, value: mixed}>> $nodeRawAgreements */
+		$nodeRawAgreements = [];
+		/** @var array<int, string> $idToNodeKey */
+		$idToNodeKey = [];
+		/** @var array<string, true> $activeRecordHashes */
+		$activeRecordHashes = [];
+
+		foreach ($draft->getEntries() as $entry) {
+			$write = $entry['write'];
+
+			if ($write->record !== null) {
+				$hash = $write->record->getStateHash();
+				$nodeKey = 'r:' . $hash;
+				$activeRecordHashes[$hash] = true;
+			} elseif ($write->uniqueIdentity !== []) {
+				$nodeKey = $this->canonicalUniqueSignature(
+					$write->collection,
+					$write->uniqueIdentity,
+					$plannedValuesByHash,
+					$activeUpdateHashes,
+				);
+				if (isset($plannedNodes[$nodeKey])) {
+					throw new StateException(sprintf(
+						"Flush draft contains duplicate writes targeting unique row '%s'.",
+						$nodeKey,
+					));
+				}
+			} else {
+				$nodeKey = 'a:' . $entry['id'];
+			}
+
+			$idToNodeKey[$entry['id']] = $nodeKey;
+			$plannedNodes[$nodeKey] = $write;
+			$nodeOrder[$nodeKey] = $entry['order'];
+			$nodeConstraints[$nodeKey] = [
+				'before' => $entry['before'],
+				'after' => $entry['after'],
+			];
+			$nodeRawAgreements[$nodeKey] = [
+				...$entry['rawAgreements'],
+				...$write->deferredValueAgreements,
+			];
 		}
 
 		foreach ($plannedNodes as $bucketKey => $node) {
@@ -140,26 +291,19 @@ final class FlushCompiler
 				$node,
 				$nodeRawAgreements[$bucketKey],
 				$plannedValuesByHash,
-				$activeRecordEffectsByHash,
+				$activeUpdateHashes,
 				$activeDeletesByHash,
 			);
 			if ($deferred !== $node->deferredValueAgreements) {
-				$plannedNodes[$bucketKey] = new PlannedWrite(
-					$node->operation,
-					$node->collection,
-					$node->record,
-					$node->uniqueIdentity,
-					$node->values,
-					$node->conditions,
-					$node->expectedAffectedRows,
-					$deferred,
-					$node->origins,
-					$node->fieldOrigins,
-				);
+				$plannedNodes[$bucketKey] = $node->withDeferredValueAgreements($deferred);
 			}
 		}
 
-		$resolveTargetKey = function (RowTarget $target) use ($plannedValuesByHash, $activeRecordEffectsByHash): string {
+		$resolveTargetKey = function (RowTarget|int $target) use ($idToNodeKey, $plannedValuesByHash, $activeUpdateHashes): ?string {
+			if (is_int($target)) {
+				return $idToNodeKey[$target] ?? null;
+			}
+
 			if ($target->isRecord()) {
 				$record = $target->getRecord();
 				assert($record instanceof RecordSnapshot);
@@ -171,21 +315,51 @@ final class FlushCompiler
 				$target->getCollection(),
 				$target->getFields(),
 				$plannedValuesByHash,
-				$activeRecordEffectsByHash,
+				$activeUpdateHashes,
 			);
 		};
 
-		$sortedKeys = $this->orderer->order($plannedNodes, $nodeEffects, $nodeOrder, $resolveTargetKey);
+		$sortedKeys = $this->orderer->order($plannedNodes, $nodeConstraints, $nodeOrder, $resolveTargetKey);
 
 		$writes = [];
 		foreach ($sortedKeys as $key) {
 			$writes[] = $plannedNodes[$key];
 		}
 
-		$plan = new FlushPlan($changeSet, $writes, $keylessRemovals, array_values(array_unique($noOpCleanRecords)));
+		$filteredNoOpClean = $this->filterNoOpCleanRecords($noOpCleanRecords, $suppressedHashes, $activeRecordHashes);
+		$plan = new FlushPlan(
+			$changeSet,
+			$writes,
+			$keylessRemovals,
+			$filteredNoOpClean,
+			array_keys($suppressedHashes),
+		);
 		$this->validator->validate($plan);
 
 		return $plan;
+	}
+
+	/**
+	 * @param list<string> $noOpCleanRecords
+	 * @param array<string, true> $suppressedHashes
+	 * @param array<string, true> $activeRecordHashes
+	 * @return list<string>
+	 */
+	private function filterNoOpCleanRecords(
+		array $noOpCleanRecords,
+		array $suppressedHashes,
+		array $activeRecordHashes,
+	): array {
+		$filtered = [];
+		foreach (array_unique($noOpCleanRecords) as $hash) {
+			if (isset($suppressedHashes[$hash]) || isset($activeRecordHashes[$hash])) {
+				continue;
+			}
+
+			$filtered[] = $hash;
+		}
+
+		return $filtered;
 	}
 
 	/**
@@ -229,9 +403,29 @@ final class FlushCompiler
 	}
 
 	/**
+	 * @param array<string, list<CollectedEffect>> $activeRecordEffectsByHash
+	 * @return array<string, true>
+	 */
+	private function extractActiveUpdateHashes(array $activeRecordEffectsByHash): array
+	{
+		$updateHashes = [];
+		foreach ($activeRecordEffectsByHash as $hash => $entries) {
+			foreach ($entries as $entry) {
+				if ($entry->effect->getOperation() === RowEffectOperation::Update) {
+					$updateHashes[$hash] = true;
+
+					break;
+				}
+			}
+		}
+
+		return $updateHashes;
+	}
+
+	/**
 	 * @param list<CollectedEffect> $collected
 	 * @param array<string, array<string, mixed>> $plannedValuesByHash
-	 * @param array<string, list<CollectedEffect>> $activeRecordEffectsByHash
+	 * @param array<string, true> $activeUpdateHashes
 	 * @return array{
 	 *   0: array<string, list<CollectedEffect>>,
 	 *   1: array<string, array<string, mixed>>,
@@ -240,7 +434,7 @@ final class FlushCompiler
 	private function bucketEffects(
 		array $collected,
 		array $plannedValuesByHash,
-		array $activeRecordEffectsByHash,
+		array $activeUpdateHashes,
 	): array {
 		/** @var array<string, list<CollectedEffect>> $buckets */
 		$buckets = [];
@@ -263,7 +457,7 @@ final class FlushCompiler
 				$target->getCollection(),
 				$fields,
 				$plannedValuesByHash,
-				$activeRecordEffectsByHash,
+				$activeUpdateHashes,
 			);
 			$uniqueIdentityByBucket[$signature] ??= $fields;
 			$buckets[$signature][] = $item;
@@ -276,7 +470,8 @@ final class FlushCompiler
 	 * @param list<CollectedEffect> $items
 	 * @param array<string, mixed> $uniqueIdentity
 	 * @param array<string, array<string, mixed>> $plannedValuesByHash
-	 * @param array<string, list<CollectedEffect>> $activeRecordEffectsByHash
+	 * @param array<string, true> $activeUpdateHashes
+	 * @param list<array{collection: string, field: string, ref: ValueRef, baseline: mixed}> $strippedRefs
 	 * @return array{0: PlannedWrite, 1: list<array{field: string, value: mixed}>, 2: int}|null
 	 */
 	private function mergeBucket(
@@ -286,7 +481,8 @@ final class FlushCompiler
 		array $uniqueIdentity,
 		array $items,
 		array $plannedValuesByHash,
-		array $activeRecordEffectsByHash,
+		array $activeUpdateHashes,
+		array &$strippedRefs,
 	): ?array {
 		$inserts = [];
 		$updates = [];
@@ -333,7 +529,7 @@ final class FlushCompiler
 					$deletes[0]->origin,
 					$updateItem->origin,
 					$plannedValuesByHash,
-					$activeRecordEffectsByHash,
+					$activeUpdateHashes,
 				);
 			}
 		} elseif ($snapshot !== null && $snapshot->isRemoved() && $updates !== []) {
@@ -345,7 +541,7 @@ final class FlushCompiler
 					$this->recordOrigin($snapshot),
 					$updateItem->origin,
 					$plannedValuesByHash,
-					$activeRecordEffectsByHash,
+					$activeUpdateHashes,
 				);
 			}
 
@@ -420,7 +616,8 @@ final class FlushCompiler
 				$rowLabel,
 				$items,
 				$plannedValuesByHash,
-				$activeRecordEffectsByHash,
+				$activeUpdateHashes,
+				$rawAgreements,
 			);
 		}
 
@@ -436,10 +633,12 @@ final class FlushCompiler
 				? ($snapshot->getOriginalValues() + ($snapshot->getKey()?->getValues() ?? []))
 				: $uniqueIdentity;
 			$mergedValues = $this->stripNoOpUpdates(
+				$collection->getName(),
 				$baselineValues,
 				$mergedValues,
 				$plannedValuesByHash,
-				$activeRecordEffectsByHash,
+				$activeUpdateHashes,
+				$strippedRefs,
 			);
 
 			if ($mergedValues === []) {
@@ -471,7 +670,7 @@ final class FlushCompiler
 
 	/**
 	 * @param array<string, array<string, mixed>> $plannedValuesByHash
-	 * @param array<string, list<CollectedEffect>> $activeRecordEffectsByHash
+	 * @param array<string, true> $activeUpdateHashes
 	 */
 	private function assertNoOpAgainstDeletion(
 		CollectionInterface $collection,
@@ -480,7 +679,7 @@ final class FlushCompiler
 		string $deleteOrigin,
 		string $updateOrigin,
 		array $plannedValuesByHash,
-		array $activeRecordEffectsByHash,
+		array $activeUpdateHashes,
 	): void {
 		if ($snapshot === null) {
 			throw new StateException(sprintf(
@@ -492,7 +691,7 @@ final class FlushCompiler
 		}
 
 		foreach ($updateEffect->getValues() as $field => $value) {
-			[$known, $concrete] = $this->resolveKnownValue($value, $plannedValuesByHash, $activeRecordEffectsByHash);
+			[$known, $concrete] = $this->resolveKnownValue($value, $plannedValuesByHash, $activeUpdateHashes);
 			if ($known && $snapshot->hasOriginalValue($field) && $snapshot->getOriginalValue($field) === $concrete) {
 				continue;
 			}
@@ -510,7 +709,8 @@ final class FlushCompiler
 	/**
 	 * @param list<CollectedEffect> $items
 	 * @param array<string, array<string, mixed>> $plannedValuesByHash
-	 * @param array<string, list<CollectedEffect>> $activeRecordEffectsByHash
+	 * @param array<string, true> $activeUpdateHashes
+	 * @param list<array{field: string, value: mixed}> $rawAgreements
 	 * @return array{0: array<string, mixed>, 1: array<string, string>}
 	 */
 	private function mergeValues(
@@ -518,7 +718,8 @@ final class FlushCompiler
 		string $rowLabel,
 		array $items,
 		array $plannedValuesByHash,
-		array $activeRecordEffectsByHash,
+		array $activeUpdateHashes,
+		array &$rawAgreements,
 	): array {
 		$merged = [];
 		$fieldOrigins = [];
@@ -558,10 +759,14 @@ final class FlushCompiler
 					continue;
 				}
 
-				[$knownExisting, $concreteExisting] = $this->resolveKnownValue($existing, $plannedValuesByHash, $activeRecordEffectsByHash);
-				[$knownNext, $concreteNext] = $this->resolveKnownValue($value, $plannedValuesByHash, $activeRecordEffectsByHash);
+				[$knownExisting, $concreteExisting] = $this->resolveKnownValue($existing, $plannedValuesByHash, $activeUpdateHashes);
+				[$knownNext, $concreteNext] = $this->resolveKnownValue($value, $plannedValuesByHash, $activeUpdateHashes);
 
 				if ($knownExisting && $knownNext && $concreteExisting === $concreteNext) {
+					if ($existing instanceof ValueRef || $value instanceof ValueRef) {
+						$rawAgreements[] = ['field' => (string) $field, 'value' => $value];
+					}
+
 					continue;
 				}
 
@@ -583,14 +788,17 @@ final class FlushCompiler
 	 * @param array<string, mixed> $baselineValues
 	 * @param array<string, mixed> $mergedValues
 	 * @param array<string, array<string, mixed>> $plannedValuesByHash
-	 * @param array<string, list<CollectedEffect>> $activeRecordEffectsByHash
+	 * @param array<string, true> $activeUpdateHashes
+	 * @param list<array{collection: string, field: string, ref: ValueRef, baseline: mixed}> $strippedRefs
 	 * @return array<string, mixed>
 	 */
 	private function stripNoOpUpdates(
+		string $collectionName,
 		array $baselineValues,
 		array $mergedValues,
 		array $plannedValuesByHash,
-		array $activeRecordEffectsByHash,
+		array $activeUpdateHashes,
+		array &$strippedRefs,
 	): array {
 		foreach ($mergedValues as $field => $value) {
 			if ($value instanceof ValueRef) {
@@ -601,22 +809,13 @@ final class FlushCompiler
 
 				$srcHash = $srcRecord->getStateHash();
 				$srcField = $value->getField();
-				$srcFieldMutated = false;
+				$srcFieldMutated = array_key_exists($srcField, $plannedValuesByHash[$srcHash] ?? [])
+					&& ($srcRecord->getOriginalValues()[$srcField] ?? null) !== $plannedValuesByHash[$srcHash][$srcField];
 
-				foreach ($activeRecordEffectsByHash[$srcHash] ?? [] as $entry) {
-					if (array_key_exists($srcField, $entry->effect->getValues())) {
+				if (! $srcFieldMutated && isset($activeUpdateHashes[$srcHash])) {
+					$fieldDef = $srcRecord->getCollection()->getField($srcField);
+					if ($fieldDef !== null && $fieldDef->isGeneratedWhen(When::UPDATE)) {
 						$srcFieldMutated = true;
-
-						break;
-					}
-
-					if ($entry->effect->getOperation() === RowEffectOperation::Update) {
-						$fieldDef = $srcRecord->getCollection()->getField($srcField);
-						if ($fieldDef !== null && $fieldDef->isGeneratedWhen(When::UPDATE)) {
-							$srcFieldMutated = true;
-
-							break;
-						}
 					}
 				}
 
@@ -625,13 +824,22 @@ final class FlushCompiler
 				}
 			}
 
-			[$known, $concrete] = $this->resolveKnownValue($value, $plannedValuesByHash, $activeRecordEffectsByHash);
+			[$known, $concrete] = $this->resolveKnownValue($value, $plannedValuesByHash, $activeUpdateHashes);
 			if (! $known || ! array_key_exists($field, $baselineValues)) {
 				continue;
 			}
 
-			[$knownBaseline, $concreteBaseline] = $this->resolveKnownValue($baselineValues[$field], $plannedValuesByHash, $activeRecordEffectsByHash);
+			$baselineValue = $baselineValues[$field];
+			[$knownBaseline, $concreteBaseline] = $this->resolveKnownValue($baselineValue, $plannedValuesByHash, $activeUpdateHashes);
 			if ($knownBaseline && $concreteBaseline === $concrete) {
+				if ($value instanceof ValueRef && ! ($baselineValue instanceof ValueRef && $baselineValue->equals($value))) {
+					$strippedRefs[] = [
+						'collection' => $collectionName,
+						'field' => (string) $field,
+						'ref' => $value,
+						'baseline' => $baselineValue instanceof ValueRef ? $baselineValue : $concreteBaseline,
+					];
+				}
 				unset($mergedValues[$field]);
 			}
 		}
@@ -642,7 +850,7 @@ final class FlushCompiler
 	/**
 	 * @param list<array{field: string, value: mixed}> $rawAgreements
 	 * @param array<string, array<string, mixed>> $plannedValuesByHash
-	 * @param array<string, list<CollectedEffect>> $activeRecordEffectsByHash
+	 * @param array<string, true> $activeUpdateHashes
 	 * @param array<string, true> $activeDeletesByHash
 	 * @return list<array{field: string, value: mixed}>
 	 */
@@ -650,7 +858,7 @@ final class FlushCompiler
 		PlannedWrite $write,
 		array $rawAgreements,
 		array $plannedValuesByHash,
-		array $activeRecordEffectsByHash,
+		array $activeUpdateHashes,
 		array $activeDeletesByHash,
 	): array {
 		$deferred = [];
@@ -661,6 +869,7 @@ final class FlushCompiler
 
 			if (
 				$agreedValue instanceof ValueRef
+				&& ! $write->removesRecord
 				&& ($write->operation === RowEffectOperation::Insert || $write->operation === RowEffectOperation::Update)
 				&& ($agreedValue->getRecord()->isRemoved() || isset($activeDeletesByHash[$agreedValue->getRecord()->getStateHash()]))
 			) {
@@ -672,12 +881,13 @@ final class FlushCompiler
 			$primaryValue = match (true) {
 				array_key_exists($field, $write->values) => $write->values[$field],
 				array_key_exists($field, $write->uniqueIdentity) => $write->uniqueIdentity[$field],
+				$write->record !== null && array_key_exists($field, $plannedValuesByHash[$write->record->getStateHash()] ?? []) => $plannedValuesByHash[$write->record->getStateHash()][$field],
 				$write->record !== null && $write->record->hasValue($field) => $write->record->getValue($field),
 				default => null,
 			};
 
-			[$knownPrimary, $concretePrimary] = $this->resolveKnownValue($primaryValue, $plannedValuesByHash, $activeRecordEffectsByHash);
-			[$knownAgreed, $concreteAgreed] = $this->resolveKnownValue($agreedValue, $plannedValuesByHash, $activeRecordEffectsByHash);
+			[$knownPrimary, $concretePrimary] = $this->resolveKnownValue($primaryValue, $plannedValuesByHash, $activeUpdateHashes);
+			[$knownAgreed, $concreteAgreed] = $this->resolveKnownValue($agreedValue, $plannedValuesByHash, $activeUpdateHashes);
 
 			if ($knownPrimary && $knownAgreed) {
 				if ($concretePrimary !== $concreteAgreed) {
@@ -699,14 +909,14 @@ final class FlushCompiler
 
 	/**
 	 * @param array<string, array<string, mixed>> $plannedValuesByHash
-	 * @param array<string, list<CollectedEffect>> $activeRecordEffectsByHash
+	 * @param array<string, true> $activeUpdateHashes
 	 * @param array<string, true> $visiting
 	 * @return array{0: bool, 1: mixed}
 	 */
 	private function resolveKnownValue(
 		mixed $value,
 		array $plannedValuesByHash,
-		array $activeRecordEffectsByHash,
+		array $activeUpdateHashes,
 		array $visiting = [],
 	): array {
 		if (! $value instanceof ValueRef) {
@@ -722,14 +932,10 @@ final class FlushCompiler
 		}
 		$visiting[$visitKey] = true;
 
-		if (isset($activeRecordEffectsByHash[$hash])) {
-			foreach ($activeRecordEffectsByHash[$hash] as $entry) {
-				if ($entry->effect->getOperation() === RowEffectOperation::Update) {
-					$fieldDef = $source->getCollection()->getField($field);
-					if ($fieldDef !== null && $fieldDef->isGeneratedWhen(When::UPDATE)) {
-						return [false, $value];
-					}
-				}
+		if (isset($activeUpdateHashes[$hash])) {
+			$fieldDef = $source->getCollection()->getField($field);
+			if ($fieldDef !== null && $fieldDef->isGeneratedWhen(When::UPDATE)) {
+				return [false, $value];
 			}
 		}
 
@@ -740,7 +946,7 @@ final class FlushCompiler
 
 		$candidate = $sourceValues[$field];
 		if ($candidate instanceof ValueRef) {
-			return $this->resolveKnownValue($candidate, $plannedValuesByHash, $activeRecordEffectsByHash, $visiting);
+			return $this->resolveKnownValue($candidate, $plannedValuesByHash, $activeUpdateHashes, $visiting);
 		}
 
 		return [true, $candidate];
@@ -749,19 +955,19 @@ final class FlushCompiler
 	/**
 	 * @param array<string, mixed> $fields
 	 * @param array<string, array<string, mixed>> $plannedValuesByHash
-	 * @param array<string, list<CollectedEffect>> $activeRecordEffectsByHash
+	 * @param array<string, true> $activeUpdateHashes
 	 */
 	private function canonicalUniqueSignature(
 		CollectionInterface $collection,
 		array $fields,
 		array $plannedValuesByHash,
-		array $activeRecordEffectsByHash,
+		array $activeUpdateHashes,
 	): string {
 		ksort($fields);
 		$tokens = [];
 
 		foreach ($fields as $field => $value) {
-			[$known, $concrete] = $this->resolveKnownValue($value, $plannedValuesByHash, $activeRecordEffectsByHash);
+			[$known, $concrete] = $this->resolveKnownValue($value, $plannedValuesByHash, $activeUpdateHashes);
 			if ($known) {
 				$tokens[$field] = ['c', $this->canonicalValueToken($concrete)];
 			} elseif ($value instanceof ValueRef) {

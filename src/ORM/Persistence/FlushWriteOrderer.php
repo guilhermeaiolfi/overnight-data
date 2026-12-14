@@ -20,14 +20,14 @@ final class FlushWriteOrderer
 {
 	/**
 	 * @param array<string, PlannedWrite> $nodes
-	 * @param array<string, list<RowEffect>> $nodeEffects
+	 * @param array<string, array{before: list<RowTarget|int>, after: list<RowTarget|int>}> $nodeConstraints
 	 * @param array<string, int> $nodeOrder
-	 * @param callable(RowTarget): string $resolveTargetKey
+	 * @param callable(RowTarget|int): ?string $resolveTargetKey
 	 * @return list<string>
 	 */
 	public function order(
 		array $nodes,
-		array $nodeEffects,
+		array $nodeConstraints,
 		array $nodeOrder,
 		callable $resolveTargetKey,
 	): array {
@@ -43,19 +43,18 @@ final class FlushWriteOrderer
 		$softCandidates = [];
 
 		foreach ($nodes as $bucketKey => $node) {
-			foreach ($nodeEffects[$bucketKey] as $effect) {
-				foreach ($effect->getAfter() as $afterTarget) {
-					$depKey = $resolveTargetKey($afterTarget);
-					if ($depKey !== $bucketKey && isset($nodes[$depKey])) {
-						$hardEdges[$depKey][$bucketKey] = true;
-					}
+			$constraints = $nodeConstraints[$bucketKey] ?? ['before' => [], 'after' => []];
+			foreach ($constraints['after'] as $afterTarget) {
+				$depKey = $resolveTargetKey($afterTarget);
+				if ($depKey !== null && $depKey !== $bucketKey && isset($nodes[$depKey])) {
+					$hardEdges[$depKey][$bucketKey] = true;
 				}
+			}
 
-				foreach ($effect->getBefore() as $beforeTarget) {
-					$afterKey = $resolveTargetKey($beforeTarget);
-					if ($afterKey !== $bucketKey && isset($nodes[$afterKey])) {
-						$hardEdges[$bucketKey][$afterKey] = true;
-					}
+			foreach ($constraints['before'] as $beforeTarget) {
+				$afterKey = $resolveTargetKey($beforeTarget);
+				if ($afterKey !== null && $afterKey !== $bucketKey && isset($nodes[$afterKey])) {
+					$hardEdges[$bucketKey][$afterKey] = true;
 				}
 			}
 

@@ -17,13 +17,13 @@ final class DeletionConflictRule implements FlushPlanRuleInterface
 		$deletedHashes = array_flip($plan->getKeylessRemovals());
 
 		foreach ($plan->getWrites() as $write) {
-			if ($write->operation === RowEffectOperation::Delete && $write->record !== null) {
+			if (($write->operation === RowEffectOperation::Delete || $write->removesRecord) && $write->record !== null) {
 				$deletedHashes[$write->record->getStateHash()] = true;
 			}
 		}
 
 		foreach ($plan->getWrites() as $write) {
-			if ($write->operation !== RowEffectOperation::Insert && $write->operation !== RowEffectOperation::Update) {
+			if ($write->removesRecord || ($write->operation !== RowEffectOperation::Insert && $write->operation !== RowEffectOperation::Update)) {
 				continue;
 			}
 

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace ON\Data\ORM;
 
+use Closure;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Key;
 use ON\Data\Mapper\ConversionGateway;
@@ -11,7 +12,9 @@ use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Exception\SyncException;
 use ON\Data\ORM\Persistence\CommandExecutorInterface;
 use ON\Data\ORM\Persistence\FlushExecutor;
+use ON\Data\ORM\Persistence\FlushNestingMode;
 use ON\Data\ORM\Persistence\FlushObserverInterface;
+use ON\Data\ORM\Persistence\FlushPlanTransformerInterface;
 use ON\Data\ORM\Persistence\FlushResult;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Record\RecordStateStore;
@@ -71,6 +74,7 @@ final class Session implements WritableResultHandler
 		array $rawRows,
 		array $objects,
 	): void {
+		$this->context->assertNoPendingFlush('track query results');
 		$this->hydrator->track($query, $schema, $rawRows, $objects);
 	}
 
@@ -117,6 +121,7 @@ final class Session implements WritableResultHandler
 		object $representation,
 		?RepresentationSchema $schema = null,
 	): IntentBuilder {
+		$this->context->assertNoPendingFlush('stage update intent');
 		$schema?->assertWritable();
 		$intent = $this->context->getIntents()->ensure(
 			$representation,
@@ -131,6 +136,7 @@ final class Session implements WritableResultHandler
 
 	public function create(object $representation, ?RepresentationSchema $schema = null): IntentBuilder
 	{
+		$this->context->assertNoPendingFlush('stage create intent');
 		$schema?->assertWritable();
 		$intent = $this->context->getIntents()->ensure(
 			$representation,
@@ -155,6 +161,7 @@ final class Session implements WritableResultHandler
 
 	public function relation(object $owner, string $relation): RelationEditor
 	{
+		$this->context->assertNoPendingFlush('edit relation');
 		if (! $owner instanceof RecordState && $this->context->getIntents()->has($owner)) {
 			return $this->context->atomic(function () use ($owner, $relation): RelationEditor {
 				$state = $this->adoptionEngine->attachDirect($owner, null, $this->context);
@@ -222,6 +229,7 @@ final class Session implements WritableResultHandler
 		?object $representation = null,
 		?RepresentationSchema $schema = null,
 	): object {
+		$this->context->assertNoPendingFlush('identify record');
 		$schema?->assertWritable();
 		$key = $collection->getKey($key);
 		$keyOnly = $representation === null && $schema === null;
@@ -258,6 +266,7 @@ final class Session implements WritableResultHandler
 
 	public function remove(object $target): void
 	{
+		$this->context->assertNoPendingFlush('remove record');
 		if ($target instanceof RecordState) {
 			$this->getRecords()->add($target);
 			$target->markRemoved();
@@ -275,6 +284,7 @@ final class Session implements WritableResultHandler
 
 	public function sync(?object $representation = null, ?RepresentationSchema $schema = null): SyncResult
 	{
+		$this->context->assertNoPendingFlush('sync session');
 		if ($representation !== null) {
 			$this->applyIntent($representation, $schema);
 
@@ -291,9 +301,23 @@ final class Session implements WritableResultHandler
 		return $this->flusher->getObserver();
 	}
 
-	public function flush(?string $label = null): FlushResult
-	{
-		return $this->flusher->flush($this->context, $label, $this->applyPendingIntents(...));
+	/**
+	 * @param (Closure(FlushResult): void)|null $beforeCommit
+	 */
+	public function flush(
+		?string $label = null,
+		?FlushPlanTransformerInterface $transformer = null,
+		?Closure $beforeCommit = null,
+		FlushNestingMode $nesting = FlushNestingMode::Outermost,
+	): FlushResult {
+		return $this->flusher->flush(
+			$this->context,
+			$label,
+			$this->applyPendingIntents(...),
+			$transformer,
+			$beforeCommit,
+			$nesting,
+		);
 	}
 
 	private function applyPendingIntents(): void
