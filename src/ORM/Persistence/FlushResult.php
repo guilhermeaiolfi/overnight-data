@@ -21,9 +21,15 @@ final readonly class FlushResult
 	public function __construct(
 		array $syncPlans,
 		array $executedWrites = [],
+		private ChangeSet $changeSet = new ChangeSet(),
 	) {
 		$this->syncPlans = array_values($syncPlans);
 		$this->executedWrites = array_values($executedWrites);
+	}
+
+	public function getChangeSet(): ChangeSet
+	{
+		return $this->changeSet;
 	}
 
 	/**
