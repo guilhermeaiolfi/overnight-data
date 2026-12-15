@@ -8,6 +8,7 @@ use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Field\Generator\UuidGenerator;
 use ON\Data\Definition\Field\Generator\When;
 use ON\Data\Definition\Registry;
+use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\ORM\Exception\PersistenceException;
 use ON\Data\ORM\History\FlushHistory;
 use ON\Data\ORM\Persistence\DeleteCommand;
@@ -382,5 +383,61 @@ final class FlushLifecycleTest extends TestCase
 		$r2 = $session->flush('after-listener-error');
 		self::assertCount(1, $r2->getExecutedWrites());
 		self::assertCount(2, $history);
+	}
+
+	public function testFlushResultExposesChangeSetForRecordRelationOnlyAndEmptyFlushes(): void
+	{
+		$db = SqliteMemoryHarness::create();
+		$db->exec('CREATE TABLE posts (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL)');
+		$db->exec('CREATE TABLE tags (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL)');
+		$db->exec('CREATE TABLE post_tags (post_id INTEGER NOT NULL, tag_id INTEGER NOT NULL, PRIMARY KEY (post_id, tag_id))');
+		$db->exec("INSERT INTO posts (id, title) VALUES (1, 'Existing')");
+		$db->exec("INSERT INTO tags (id, name) VALUES (10, 'php')");
+
+		$registry = new Registry();
+		$posts = $registry->collection('posts')
+			->primaryKey('id')
+			->field('id', 'int')->autoIncrement(true)->end()
+			->field('title', 'string')->end();
+		$tags = $registry->collection('tags')
+			->primaryKey('id')
+			->field('id', 'int')->autoIncrement(true)->end()
+			->field('name', 'string')->end();
+		$registry->collection('post_tags')
+			->primaryKey('post_id', 'tag_id')
+			->field('post_id', 'int')->end()
+			->field('tag_id', 'int')->end();
+		$posts->relation('tags', M2MRelation::class)
+			->collection('tags')
+			->innerKey('id')
+			->outerKey('id')
+			->through('post_tags')
+				->innerKey('post_id')
+				->outerKey('tag_id')
+				->end();
+
+		$session = new Session($db->commandExecutor);
+		$post = RecordState::clean($posts->getKey(1), ['id' => 1, 'title' => 'Existing']);
+		$tag = RecordState::clean($tags->getKey(10), ['id' => 10, 'name' => 'php']);
+		$session->getRecords()->add($post);
+		$session->getRecords()->add($tag);
+		$session->relation($post, 'tags')->attach($tag);
+
+		// Relation-only flush: post emits no write, yet FlushResult::getChangeSet() exposes the owner and relation change.
+		$relationResult = $session->flush();
+		self::assertCount(1, $relationResult->getExecutedWrites());
+		self::assertSame('post_tags', $relationResult->getExecutedWrites()[0]->collection->getName());
+		self::assertCount(1, $relationResult->getChangeSet()->getRelationChanges());
+		$change = $relationResult->getChangeSet()->getRelationChanges()[0];
+		self::assertInstanceOf(ToManyRelationChange::class, $change);
+		self::assertSame($post->getStateHash(), $change->getOwner()->getStateHash());
+		self::assertSame('tags', $change->getRelationName());
+		self::assertCount(1, $change->getAdded());
+		self::assertSame($tag->getStateHash(), $change->getAdded()[0]->getStateHash());
+
+		// Empty flush still exposes an empty ChangeSet.
+		$emptyResult = $session->flush();
+		self::assertTrue($emptyResult->getChangeSet()->isEmpty());
+		self::assertSame([], $emptyResult->getExecutedWrites());
 	}
 }

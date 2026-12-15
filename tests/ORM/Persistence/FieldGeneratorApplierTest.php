@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\ORM\Persistence;
 
+use ON\Data\Definition\Field\Generator\DatabaseGenerator;
 use ON\Data\Definition\Field\Generator\GenerationContext;
 use ON\Data\Definition\Field\Generator\PhpFieldGeneratorInterface;
 use ON\Data\Definition\Field\Generator\When;
@@ -16,6 +17,7 @@ use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Record\RecordStateStore;
 use ON\Data\ORM\SessionContext;
 use PHPUnit\Framework\TestCase;
+use RuntimeException;
 use Tests\ON\Data\Support\RecordingCommandExecutor;
 
 final class FieldGeneratorApplierTest extends TestCase
@@ -128,6 +130,59 @@ final class FieldGeneratorApplierTest extends TestCase
 		self::assertInstanceOf(InsertCommand::class, $command);
 		self::assertArrayNotHasKey('id', $command->getValues());
 		self::assertSame('Ada', $command->getValues()['name']);
+	}
+
+	public function testPendingFieldNamesCoversAutoIncrementDatabaseAndPhpGenerators(): void
+	{
+		$items = (new Registry())
+			->collection('items')
+			->primaryKey('id')
+			->field('id', 'int')->autoIncrement(true)->end()
+			->field('uuid', 'string')->generator(FixedTokenGenerator::class, 'u', When::INSERT)->end()
+			->field('db_created', 'string')->generator(DatabaseGenerator::class, null, When::INSERT)->end()
+			->field('db_updated', 'string')->generator(DatabaseGenerator::class, null, When::UPDATE)->end()
+			->field('php_updated', 'string')->generator(FixedTokenGenerator::class, 'up', When::UPDATE)->end()
+			->field('title', 'string')->end();
+
+		$applier = new FieldGeneratorApplier();
+
+		// Missing/null fields on INSERT are pending.
+		self::assertSame(
+			['id', 'uuid', 'db_created'],
+			$applier->pendingFieldNames($items, ['id' => null, 'title' => 'Hello'], When::INSERT),
+		);
+
+		// Explicitly supplied non-null fields on INSERT are not pending.
+		self::assertSame(
+			['db_created'],
+			$applier->pendingFieldNames($items, ['id' => 42, 'uuid' => 'explicit', 'title' => 'Hello'], When::INSERT),
+		);
+
+		// On UPDATE, When::UPDATE generators (both DB and PHP) are pending even if present in payload.
+		self::assertSame(
+			['db_updated', 'php_updated'],
+			$applier->pendingFieldNames($items, ['title' => 'Changed', 'db_updated' => 'old', 'php_updated' => 'old'], When::UPDATE),
+		);
+
+		// Inspecting pending fields must not instantiate PHP generators.
+		$noInstantiate = (new Registry())
+			->collection('lazy')
+			->primaryKey('id')
+			->field('id', 'string')->generator(ThrowingCtorGenerator::class, null, When::INSERT)->end();
+		self::assertSame(['id'], $applier->pendingFieldNames($noInstantiate, [], When::INSERT));
+	}
+}
+
+final class ThrowingCtorGenerator implements PhpFieldGeneratorInterface
+{
+	public function __construct()
+	{
+		throw new RuntimeException('Generator should not be instantiated during pendingFieldNames().');
+	}
+
+	public function generate(GenerationContext $context): mixed
+	{
+		return 'never';
 	}
 }
 

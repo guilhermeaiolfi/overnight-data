@@ -86,7 +86,7 @@ final class FlushExecutor
 			$attempt = new FlushAttempt($plan, $this->observer, $this->fieldGenerators);
 
 			if ($plan->isEmpty() && $beforeCommit === null) {
-				$result = new FlushResult($stagedSync->getSyncPlans());
+				$result = new FlushResult($stagedSync->getSyncPlans(), [], $changeSet);
 			} else {
 				$result = $executor->transaction(static function () use (
 					$executor,
@@ -94,6 +94,7 @@ final class FlushExecutor
 					$attempt,
 					$context,
 					$stagedSync,
+					$changeSet,
 					$beforeCommit,
 				): FlushResult {
 					if (! $plan->isEmpty()) {
@@ -101,7 +102,7 @@ final class FlushExecutor
 						$attempt->validatePublication($context);
 					}
 
-					$result = new FlushResult($stagedSync->getSyncPlans(), $attempt->getExecutedWrites());
+					$result = new FlushResult($stagedSync->getSyncPlans(), $attempt->getExecutedWrites(), $changeSet);
 					$beforeCommit?->__invoke($result);
 
 					return $result;
