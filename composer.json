@@ -49,6 +49,7 @@
         "bench:mapping:record": "php benchmark/mapping_bench.php record",
         "bench:mapping:compare": "php benchmark/mapping_bench.php compare",
         "bench:mapping:history": "php benchmark/mapping_bench.php history",
+        "bench:definition": "php benchmark/definition_registry_bench.php",
         "check": [
             "@test",
             "@analyse",
