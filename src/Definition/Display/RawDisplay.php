@@ -30,6 +30,7 @@ class RawDisplay extends DefinitionNode implements DisplayInterface
 
 	public function type(string $type): static
 	{
+		$this->assertMutable('type');
 		$this->type = $type;
 
 		return $this;
@@ -52,6 +53,7 @@ class RawDisplay extends DefinitionNode implements DisplayInterface
 
 	public function setOptions(array $options): static
 	{
+		$this->assertMutable('setOptions');
 		$sanitized = PlainData::sanitizeArray($options, static::class . '.options');
 		$known = $this->exportState();
 

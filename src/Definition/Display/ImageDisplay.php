@@ -28,6 +28,7 @@ class ImageDisplay extends RawDisplay
 
 	public function displayAsCircle(bool $displayAsCircle): static
 	{
+		$this->assertMutable('displayAsCircle');
 		$this->displayAsCircle = $displayAsCircle;
 
 		return $this;

@@ -6,11 +6,12 @@ namespace ON\Data\Definition\Relation;
 
 use ArrayIterator;
 use IteratorAggregate;
-use ON\Data\Definition\DefinitionInterface;
+use ON\Data\Definition\Collection\AbstractCollection;
 use ON\Data\Definition\Exception\DefinitionNameConflictException;
 use ON\Data\Definition\Exception\InvalidDefinitionClassException;
 use ON\Data\Definition\Exception\InvalidDefinitionDataException;
 use ON\Data\Definition\Exception\RelationException;
+use ON\Data\Definition\Exception\SealedDefinitionException;
 use ON\Data\Definition\Internal\DefinitionFactory;
 use ON\Data\Support\DefinitionNode;
 use Traversable;
@@ -28,25 +29,28 @@ final class RelationMap implements IteratorAggregate
 	private array $relations = [];
 
 	public function __construct(
-		private DefinitionInterface $parent,
+		private AbstractCollection $parent,
 	) {
 	}
 
 	/**
-	 * Seed pending raw relation payloads for lazy restoration.
+	 * Create a map seeded with pending raw relation payloads for lazy restoration.
 	 *
 	 * @internal
 	 *
 	 * @param array<array-key, mixed> $items
 	 */
-	public function loadPending(array $items): void
+	public static function fromPending(AbstractCollection $parent, array $items): self
 	{
+		$map = new self($parent);
 		foreach ($items as $name => $entry) {
 			if (! is_array($entry)) {
-				throw new InvalidDefinitionDataException(sprintf('Stored relation "%s.%s" must be an array.', $this->parent->getName(), $name));
+				throw new InvalidDefinitionDataException(sprintf('Stored relation "%s.%s" must be an array.', $parent->getName(), $name));
 			}
-			$this->relations[(string) $name] = $entry;
+			$map->relations[(string) $name] = $entry;
 		}
+
+		return $map;
 	}
 
 	/**
@@ -96,6 +100,13 @@ final class RelationMap implements IteratorAggregate
 
 	public function createOrReturn(string $name, string $class): RelationInterface
 	{
+		if ($this->parent->isSealed()) {
+			throw new SealedDefinitionException(sprintf(
+				"Cannot mutate sealed runtime collection '%s' relation map via createOrReturn(). Edit Definitions and call build() instead.",
+				$this->parent->getName(),
+			));
+		}
+
 		if ($this->parent->hasField($name)) {
 			throw new DefinitionNameConflictException(
 				sprintf(

@@ -6,6 +6,7 @@ namespace ON\Data\Definition\Metadata;
 
 use ArrayIterator;
 use IteratorAggregate;
+use ON\Data\Definition\Exception\SealedDefinitionException;
 use ON\Data\Definition\Internal\PlainData;
 use Traversable;
 
@@ -19,11 +20,14 @@ final class MetadataMap implements IteratorAggregate
 	/** @var array<string, mixed> */
 	private array $items = [];
 
+	private readonly bool $sealed;
+
 	/**
 	 * @param array<array-key, mixed> $items
 	 */
-	public function __construct(array $items = [])
+	public function __construct(array $items = [], bool $sealed = false)
 	{
+		$this->sealed = $sealed;
 		if ($items !== []) {
 			/** @var array<string, mixed> $sanitized */
 			$sanitized = PlainData::sanitizeArray($items, 'metadata');
@@ -81,6 +85,10 @@ final class MetadataMap implements IteratorAggregate
 
 	public function set(string $key, mixed $value): self
 	{
+		if ($this->sealed) {
+			throw new SealedDefinitionException('Cannot mutate sealed runtime metadata. Edit Definitions and call build() instead.');
+		}
+
 		$sanitized = PlainData::sanitize($value, 'metadata.' . $key);
 
 		if (array_key_exists($key, $this->items) || ! str_contains($key, '.')) {
@@ -98,6 +106,10 @@ final class MetadataMap implements IteratorAggregate
 
 	public function remove(string $key): self
 	{
+		if ($this->sealed) {
+			throw new SealedDefinitionException('Cannot mutate sealed runtime metadata. Edit Definitions and call build() instead.');
+		}
+
 		if (array_key_exists($key, $this->items)) {
 			unset($this->items[$key]);
 

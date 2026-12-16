@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace ON\Data\Definition\Field;
 
+use LogicException;
+use ON\Data\Definition\Collection\CollectionDraft;
 use ON\Data\Definition\DefinitionInterface;
 use ON\Data\Definition\Exception\FieldException;
 use ON\Data\Definition\Internal\PlainData;
@@ -91,8 +93,9 @@ class Field extends DefinitionNode implements FieldInterface
 		$this->hydrateSchemaState($state);
 	}
 
-	public function setGeneratedFromRelation(?string $relation_name): self
+	public function setGeneratedFromRelation(?string $relation_name): static
 	{
+		$this->assertMutable('setGeneratedFromRelation');
 		$this->generatedFromRelation = $relation_name;
 
 		return $this;
@@ -103,8 +106,9 @@ class Field extends DefinitionNode implements FieldInterface
 		return $this->generatedFromRelation;
 	}
 
-	public function alias(string $alias): self
+	public function alias(string $alias): static
 	{
+		$this->assertMutable('alias');
 		$this->alias = $alias;
 
 		return $this;
@@ -115,8 +119,9 @@ class Field extends DefinitionNode implements FieldInterface
 		return $this->alias ?? $this->getName();
 	}
 
-	public function type(string $type): self
+	public function type(string $type): static
 	{
+		$this->assertMutable('type');
 		$this->type = $type;
 
 		return $this;
@@ -125,14 +130,18 @@ class Field extends DefinitionNode implements FieldInterface
 	public function getType(): string
 	{
 		if ($this->type === null || $this->type === '') {
-			throw new FieldException('Field(' . $this->getName() . ') type must be set in definition: ' . $this->getParent()->getName());
+			$owner = $this->owner();
+			$ownerName = $owner instanceof DefinitionNode ? $owner->getName() : '(unknown)';
+
+			throw new FieldException('Field(' . $this->getName() . ') type must be set in definition: ' . $ownerName);
 		}
 
 		return $this->type;
 	}
 
-	public function sensible(bool $sensible): self
+	public function sensible(bool $sensible): static
 	{
+		$this->assertMutable('sensible');
 		$this->sensible = $sensible;
 		if ($sensible) {
 			$this->hidden(true);
@@ -146,8 +155,9 @@ class Field extends DefinitionNode implements FieldInterface
 		return $this->sensible;
 	}
 
-	public function column(string $column): self
+	public function column(string $column): static
 	{
+		$this->assertMutable('column');
 		$this->column = $column;
 
 		return $this;
@@ -158,8 +168,9 @@ class Field extends DefinitionNode implements FieldInterface
 		return $this->column ?? $this->getName();
 	}
 
-	public function required(bool $required): self
+	public function required(bool $required): static
 	{
+		$this->assertMutable('required');
 		$this->required = $required;
 
 		return $this;
@@ -170,8 +181,9 @@ class Field extends DefinitionNode implements FieldInterface
 		return $this->required;
 	}
 
-	public function searchable(bool $searchable = true): self
+	public function searchable(bool $searchable = true): static
 	{
+		$this->assertMutable('searchable');
 		$this->searchable = $searchable;
 
 		return $this;
@@ -187,8 +199,12 @@ class Field extends DefinitionNode implements FieldInterface
 		return $this->typecast !== null;
 	}
 
-	public function typecast(array|string|null $typecast): self
+	/**
+	 * @param array<mixed>|string|null $typecast
+	 */
+	public function typecast(array|string|null $typecast): static
 	{
+		$this->assertMutable('typecast');
 		$this->typecast = is_array($typecast)
 			? PlainData::sanitizeArray($typecast, sprintf('field.%s.typecast', $this->getName()))
 			: $typecast;
@@ -201,8 +217,15 @@ class Field extends DefinitionNode implements FieldInterface
 		return $this->typecast;
 	}
 
-	public function validation(?string $rules, array $messages = []): self
+	/**
+	 * Set validation rules (pipe-delimited string, e.g. 'required|email|max:255').
+	 *
+	 * @param array<string, string> $messages Custom messages keyed by rule shorthand
+	 *                                        (e.g. 'required'), field name, field:rule, or rule.*
+	 */
+	public function validation(?string $rules, array $messages = []): static
 	{
+		$this->assertMutable('validation');
 		if ($rules === null) {
 			$this->validationMessages = [];
 		} else {
@@ -225,8 +248,9 @@ class Field extends DefinitionNode implements FieldInterface
 		return $this->validationMessages;
 	}
 
-	public function description(?string $description): self
+	public function description(?string $description): static
 	{
+		$this->assertMutable('description');
 		$this->description = $description;
 
 		return $this;
@@ -242,14 +266,20 @@ class Field extends DefinitionNode implements FieldInterface
 		$owner = $this->owner();
 
 		if (! $owner instanceof DefinitionInterface) {
-			throw new FieldException(sprintf("Field '%s' parent is invalid.", $this->getName()));
+			throw new FieldException(sprintf("Field '%s' does not belong to a built runtime collection.", $this->getName()));
 		}
 
 		return $owner;
 	}
 
-	public function end(): DefinitionInterface
+	public function end(): CollectionDraft
 	{
-		return $this->getParent();
+		$owner = $this->owner();
+
+		if (! $owner instanceof CollectionDraft) {
+			throw new LogicException(sprintf("Field '%s' cannot navigate with end() outside authoring.", $this->getName()));
+		}
+
+		return $owner;
 	}
 }

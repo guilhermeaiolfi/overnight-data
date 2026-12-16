@@ -22,9 +22,11 @@ trait DisplayTrait
 	 */
 	public function display(string $type = RawDisplay::class): DisplayInterface
 	{
+		$this->assertMutable('display');
+
 		if ($this->display !== null || $this->pendingDisplay !== null) {
 			$display = $this->getDisplay();
-			if ($display::class !== $type) {
+			if ($display === null || $display::class !== $type) {
 				throw new InvalidDefinitionClassException(sprintf('Invalid display class "%s".', $type));
 			}
 
@@ -44,14 +46,14 @@ trait DisplayTrait
 		return $this->display !== null || $this->pendingDisplay !== null;
 	}
 
-	public function getDisplay(): DisplayInterface
+	public function getDisplay(): ?DisplayInterface
 	{
 		if ($this->display !== null) {
 			return $this->display;
 		}
 
 		if ($this->pendingDisplay === null) {
-			return $this->display(RawDisplay::class);
+			return null;
 		}
 
 		$this->display = DefinitionFactory::restoreDisplay($this, 'display', $this->pendingDisplay);

@@ -50,6 +50,7 @@ class ToggleInterface extends AbstractInterface
 
 	public function label(?string $label): static
 	{
+		$this->assertMutable('label');
 		$this->label = $label;
 
 		return $this;
@@ -62,6 +63,7 @@ class ToggleInterface extends AbstractInterface
 
 	public function iconOn(?string $icon): static
 	{
+		$this->assertMutable('iconOn');
 		$this->iconOn = $icon;
 
 		return $this;
@@ -74,6 +76,7 @@ class ToggleInterface extends AbstractInterface
 
 	public function iconOff(?string $icon): static
 	{
+		$this->assertMutable('iconOff');
 		$this->iconOff = $icon;
 
 		return $this;
@@ -86,6 +89,7 @@ class ToggleInterface extends AbstractInterface
 
 	public function colorOn(?string $color): static
 	{
+		$this->assertMutable('colorOn');
 		$this->colorOn = $color;
 
 		return $this;
@@ -98,6 +102,7 @@ class ToggleInterface extends AbstractInterface
 
 	public function colorOff(?string $color): static
 	{
+		$this->assertMutable('colorOff');
 		$this->colorOff = $color;
 
 		return $this;

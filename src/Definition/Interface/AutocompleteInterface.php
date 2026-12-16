@@ -62,6 +62,7 @@ class AutocompleteInterface extends AbstractInterface
 
 	public function placeholder(?string $placeholder): static
 	{
+		$this->assertMutable('placeholder');
 		$this->placeholder = $placeholder;
 
 		return $this;
@@ -74,6 +75,7 @@ class AutocompleteInterface extends AbstractInterface
 
 	public function trigger(string $trigger): static
 	{
+		$this->assertMutable('trigger');
 		$this->trigger = $trigger;
 
 		return $this;
@@ -86,6 +88,7 @@ class AutocompleteInterface extends AbstractInterface
 
 	public function rate(int $rate): static
 	{
+		$this->assertMutable('rate');
 		$this->rate = $rate;
 
 		return $this;
@@ -98,6 +101,7 @@ class AutocompleteInterface extends AbstractInterface
 
 	public function url(?string $url): static
 	{
+		$this->assertMutable('url');
 		$this->url = $url;
 
 		return $this;
@@ -110,6 +114,7 @@ class AutocompleteInterface extends AbstractInterface
 
 	public function textPath(?string $textPath): static
 	{
+		$this->assertMutable('textPath');
 		$this->textPath = $textPath;
 
 		return $this;
@@ -122,6 +127,7 @@ class AutocompleteInterface extends AbstractInterface
 
 	public function valuePath(?string $valuePath): static
 	{
+		$this->assertMutable('valuePath');
 		$this->valuePath = $valuePath;
 
 		return $this;
@@ -134,6 +140,7 @@ class AutocompleteInterface extends AbstractInterface
 
 	public function resultPath(?string $resultPath): static
 	{
+		$this->assertMutable('resultPath');
 		$this->resultPath = $resultPath;
 
 		return $this;

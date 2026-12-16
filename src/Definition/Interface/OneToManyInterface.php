@@ -75,6 +75,7 @@ class OneToManyInterface extends AbstractInterface
 
 	public function allowDuplication(bool $allowDuplication): static
 	{
+		$this->assertMutable('allowDuplication');
 		$this->allowDuplication = $allowDuplication;
 
 		return $this;
@@ -87,6 +88,7 @@ class OneToManyInterface extends AbstractInterface
 
 	public function showLink(bool $showLink): static
 	{
+		$this->assertMutable('showLink');
 		$this->showLink = $showLink;
 
 		return $this;
@@ -99,6 +101,7 @@ class OneToManyInterface extends AbstractInterface
 
 	public function allowCreation(bool $allowCreation): static
 	{
+		$this->assertMutable('allowCreation');
 		$this->allowCreation = $allowCreation;
 
 		return $this;
@@ -111,6 +114,7 @@ class OneToManyInterface extends AbstractInterface
 
 	public function allowSelection(bool $allowSelection): static
 	{
+		$this->assertMutable('allowSelection');
 		$this->allowSelection = $allowSelection;
 
 		return $this;
@@ -123,6 +127,7 @@ class OneToManyInterface extends AbstractInterface
 
 	public function allowSearch(bool $allowSearch): static
 	{
+		$this->assertMutable('allowSearch');
 		$this->allowSearch = $allowSearch;
 
 		return $this;
@@ -135,6 +140,7 @@ class OneToManyInterface extends AbstractInterface
 
 	public function itemsPerPage(int $itemsPerPage): static
 	{
+		$this->assertMutable('itemsPerPage');
 		$this->itemsPerPage = $itemsPerPage;
 
 		return $this;
@@ -147,6 +153,7 @@ class OneToManyInterface extends AbstractInterface
 
 	public function type(string $type): static
 	{
+		$this->assertMutable('type');
 		$this->type = $type;
 
 		return $this;
@@ -159,6 +166,7 @@ class OneToManyInterface extends AbstractInterface
 
 	public function template(?string $template): static
 	{
+		$this->assertMutable('template');
 		$this->template = $template;
 
 		return $this;
@@ -174,6 +182,7 @@ class OneToManyInterface extends AbstractInterface
 	 */
 	public function columns(?array $columns): static
 	{
+		$this->assertMutable('columns');
 		$this->columns = $columns !== null
 			? PlainData::sanitizeArray($columns, static::class . '.columns')
 			: null;

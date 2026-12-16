@@ -14,6 +14,7 @@ abstract class AbstractInterface extends DefinitionNode implements InterfaceInte
 {
 	public function setOptions(array $options): static
 	{
+		$this->assertMutable('setOptions');
 		$sanitized = PlainData::sanitizeArray($options, static::class . '.options');
 		$known = $this->exportState();
 

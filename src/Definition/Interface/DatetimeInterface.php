@@ -32,6 +32,7 @@ class DatetimeInterface extends AbstractInterface
 
 	public function use24hFormat(bool $use24hFormat): static
 	{
+		$this->assertMutable('use24hFormat');
 		$this->use24hFormat = $use24hFormat;
 
 		return $this;
@@ -44,6 +45,7 @@ class DatetimeInterface extends AbstractInterface
 
 	public function includeSeconds(bool $includeSeconds): static
 	{
+		$this->assertMutable('includeSeconds');
 		$this->includeSeconds = $includeSeconds;
 
 		return $this;

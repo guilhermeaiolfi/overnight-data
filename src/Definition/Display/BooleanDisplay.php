@@ -58,6 +58,7 @@ class BooleanDisplay extends RawDisplay
 
 	public function labelOn(?string $label): static
 	{
+		$this->assertMutable('labelOn');
 		$this->labelOn = $label;
 
 		return $this;
@@ -70,6 +71,7 @@ class BooleanDisplay extends RawDisplay
 
 	public function labelOff(?string $label): static
 	{
+		$this->assertMutable('labelOff');
 		$this->labelOff = $label;
 
 		return $this;
@@ -82,6 +84,7 @@ class BooleanDisplay extends RawDisplay
 
 	public function iconOn(?string $icon): static
 	{
+		$this->assertMutable('iconOn');
 		$this->iconOn = $icon;
 
 		return $this;
@@ -94,6 +97,7 @@ class BooleanDisplay extends RawDisplay
 
 	public function iconOff(?string $icon): static
 	{
+		$this->assertMutable('iconOff');
 		$this->iconOff = $icon;
 
 		return $this;
@@ -106,6 +110,7 @@ class BooleanDisplay extends RawDisplay
 
 	public function colorOn(?string $color): static
 	{
+		$this->assertMutable('colorOn');
 		$this->colorOn = $color;
 
 		return $this;
@@ -118,6 +123,7 @@ class BooleanDisplay extends RawDisplay
 
 	public function colorOff(?string $color): static
 	{
+		$this->assertMutable('colorOff');
 		$this->colorOff = $color;
 
 		return $this;

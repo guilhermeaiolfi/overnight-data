@@ -38,6 +38,7 @@ class TextareaInterface extends AbstractInterface
 
 	public function placeholder(?string $placeholder): static
 	{
+		$this->assertMutable('placeholder');
 		$this->placeholder = $placeholder;
 
 		return $this;
@@ -50,6 +51,7 @@ class TextareaInterface extends AbstractInterface
 
 	public function trim(bool $trim): static
 	{
+		$this->assertMutable('trim');
 		$this->trim = $trim;
 
 		return $this;
@@ -62,6 +64,7 @@ class TextareaInterface extends AbstractInterface
 
 	public function limit(int $limit): static
 	{
+		$this->assertMutable('limit');
 		$this->limit = $limit;
 
 		return $this;

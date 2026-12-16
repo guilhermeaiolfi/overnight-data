@@ -35,6 +35,7 @@ abstract class DefinitionPlugin extends DefinitionNode
 
 	public function value(mixed $value): static
 	{
+		$this->assertMutable('value');
 		$this->value = PlainData::sanitize($value, static::class . '.value');
 
 		return $this;

@@ -28,6 +28,7 @@ class LabelsDisplay extends RawDisplay
 
 	public function formatEachLabel(bool $formatEachLabel): static
 	{
+		$this->assertMutable('formatEachLabel');
 		$this->formatEachLabel = $formatEachLabel;
 
 		return $this;

@@ -34,6 +34,7 @@ class IconDisplay extends RawDisplay
 
 	public function filled(bool $filled): static
 	{
+		$this->assertMutable('filled');
 		$this->filled = $filled;
 
 		return $this;
@@ -46,6 +47,7 @@ class IconDisplay extends RawDisplay
 
 	public function color(?string $color): static
 	{
+		$this->assertMutable('color');
 		$this->color = $color;
 
 		return $this;

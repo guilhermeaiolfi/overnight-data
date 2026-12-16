@@ -6,9 +6,8 @@ namespace ON\Data\Definition\Interface;
 
 interface InterfaceInterface
 {
-	public function setOptions(array $options): self;
-
+	/**
+	 * @return array<string, mixed>
+	 */
 	public function getOptions(): array;
-
-	public function end(): mixed;
 }

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace ON\Data\Definition\Internal;
 
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Display\DisplayInterface;
 use ON\Data\Definition\Exception\InvalidDefinitionClassException;
 use ON\Data\Definition\Interface\InterfaceInterface;
@@ -67,7 +68,7 @@ final class DefinitionFactory
 	 * @return T
 	 */
 	public static function create(
-		Registry|DefinitionNode $owner,
+		Definitions|Registry|DefinitionNode $owner,
 		string $name,
 		string $class,
 		string $expectedType,
@@ -89,7 +90,7 @@ final class DefinitionFactory
 	 * @return T
 	 */
 	public static function restore(
-		Registry|DefinitionNode $owner,
+		Definitions|Registry|DefinitionNode $owner,
 		string $name,
 		array $state,
 		string $expectedType,
@@ -123,7 +124,7 @@ final class DefinitionFactory
 	/**
 	 * @param class-string $expectedType
 	 */
-	private static function assertClass(string $class, string $expectedType, string $context): void
+	public static function assertClass(string $class, string $expectedType, string $context): void
 	{
 		if (! class_exists($class)) {
 			throw new InvalidDefinitionClassException(sprintf('Unknown %s class "%s".', $context, $class));

@@ -5,8 +5,7 @@ declare(strict_types=1);
 namespace ON\Data\Definition\Relation;
 
 use InvalidArgumentException;
-use ON\Data\Definition\DefinitionInterface;
-use ON\Data\Definition\Field\FieldInterface;
+use ON\Data\Definition\Build\DefinitionBuildContext;
 use ON\Data\ORM\Relation\Persistence\BelongsToPersistencePlanner;
 use ON\Data\Query\Relation\Loader\BelongsToLoader;
 
@@ -18,63 +17,77 @@ class BelongsToRelation extends AbstractRelation
 
 	protected ?string $persistencePlanner = BelongsToPersistencePlanner::class;
 
-	public function end(): DefinitionInterface
+	public function prepareForBuild(DefinitionBuildContext $context): void
 	{
-		$this->generateField();
-
-		return parent::end();
-	}
-
-	public function generateField(): ?FieldInterface
-	{
-		$parentCollection = $this->requireCollectionParent(static::class);
-
 		if (count($this->innerKeys) !== 1 || count($this->outerKeys) !== 1) {
-			return null;
+			return;
+		}
+
+		$parentCollection = $this->requireAuthoringParent(static::class);
+		$targetCollection = $context->getCollection($this->collectionName);
+		if ($targetCollection === null) {
+			return;
+		}
+
+		$outerField = $targetCollection->getField($this->outerKeys[0]);
+		if ($outerField === null) {
+			return;
 		}
 
 		$innerName = $this->innerKeys[0];
-		$outerField = $this->getOuterField();
-		$innerField = $parentCollection->getField($innerName);
-		if ($innerField === null) {
-			$generated = $parentCollection->field($innerName, $outerField->getType())
-				->nullable($this->isNullable())
-				->setGeneratedFromRelation($this->getName());
-
-			if ($outerField->isUnsigned()) {
-				$generated->unsigned(true);
-			}
-
-			if ($outerField->getMaxLength() !== 255) {
-				$generated->maxLength($outerField->getMaxLength());
-			}
-
-			if ($outerField->getDataType() !== null) {
-				$generated->dataType($outerField->getDataType());
-			}
-
-			return $generated;
+		if ($parentCollection->hasField($innerName)) {
+			return;
 		}
 
-		if ($innerField->getType() !== $outerField->getType()) {
-			throw new InvalidArgumentException(sprintf(
-				'Relation %1$s.%2$s expects %1$s.%3$s (%4$s) to match %5$s.%6$s (%7$s).',
-				$parentCollection->getName(),
-				$this->getName(),
-				$innerName,
-				$innerField->getType(),
-				$this->getCollectionName(),
-				$outerField->getName(),
-				$outerField->getType(),
-			));
+		$generated = $parentCollection->field($innerName, $outerField->getType())
+			->nullable($this->isNullable())
+			->setGeneratedFromRelation($this->getName());
+
+		if ($outerField->isUnsigned()) {
+			$generated->unsigned(true);
 		}
 
-		return $innerField;
+		if ($outerField->getMaxLength() !== 255) {
+			$generated->maxLength($outerField->getMaxLength());
+		}
+
+		if ($outerField->getDataType() !== null) {
+			$generated->dataType($outerField->getDataType());
+		}
+	}
+
+	public function validateForBuild(DefinitionBuildContext $context): void
+	{
+		$target = $this->validateRequiredTargetAndKeys($context);
+		parent::validateForBuild($context);
+
+		$parent = $this->requireAuthoringParent(static::class);
+		foreach ($this->innerKeys as $index => $innerName) {
+			$outerName = $this->outerKeys[$index];
+			$innerField = $parent->getField($innerName);
+			$outerField = $target->getField($outerName);
+			if ($innerField === null || $outerField === null) {
+				continue;
+			}
+
+			if ($innerField->getType() !== $outerField->getType()) {
+				throw new InvalidArgumentException(sprintf(
+					'Relation %1$s.%2$s expects %1$s.%3$s (%4$s) to match %5$s.%6$s (%7$s).',
+					$parent->getName(),
+					$this->getName(),
+					$innerName,
+					$innerField->getType(),
+					$target->getName(),
+					$outerName,
+					$outerField->getType(),
+				));
+			}
+		}
 	}
 
 	public function getForeignKeySpecs(): array
 	{
-		$parent = $this->getParent()->getName();
+		$parent = $this->requireCollectionOwner(static::class)->getName();
 
 		return [
 			new ForeignKeySpec(
@@ -92,6 +105,6 @@ class BelongsToRelation extends AbstractRelation
 
 	protected function initialize(): void
 	{
-		$this->requireCollectionParent(static::class);
+		$this->requireCollectionOwner(static::class);
 	}
 }

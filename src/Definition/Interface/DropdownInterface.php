@@ -54,6 +54,7 @@ class DropdownInterface extends AbstractInterface
 	 */
 	public function choices(array $choices): static
 	{
+		$this->assertMutable('choices');
 		$this->choices = PlainData::sanitizeArray($choices, static::class . '.choices');
 
 		return $this;
@@ -69,6 +70,7 @@ class DropdownInterface extends AbstractInterface
 
 	public function allowOther(bool $allowOther): static
 	{
+		$this->assertMutable('allowOther');
 		$this->allowOther = $allowOther;
 
 		return $this;
@@ -81,6 +83,7 @@ class DropdownInterface extends AbstractInterface
 
 	public function allowNone(bool $allowNone): static
 	{
+		$this->assertMutable('allowNone');
 		$this->allowNone = $allowNone;
 
 		return $this;
@@ -93,6 +96,7 @@ class DropdownInterface extends AbstractInterface
 
 	public function placeholder(?string $placeholder): static
 	{
+		$this->assertMutable('placeholder');
 		$this->placeholder = $placeholder;
 
 		return $this;
@@ -105,6 +109,7 @@ class DropdownInterface extends AbstractInterface
 
 	public function icon(?string $icon): static
 	{
+		$this->assertMutable('icon');
 		$this->icon = $icon;
 
 		return $this;

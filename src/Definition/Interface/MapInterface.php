@@ -26,6 +26,7 @@ class MapInterface extends AbstractInterface
 
 	public function defaultView(?string $defaultView): static
 	{
+		$this->assertMutable('defaultView');
 		$this->defaultView = $defaultView;
 
 		return $this;

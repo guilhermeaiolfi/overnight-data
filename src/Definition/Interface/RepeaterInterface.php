@@ -32,6 +32,7 @@ class RepeaterInterface extends AbstractInterface
 
 	public function template(?string $template): static
 	{
+		$this->assertMutable('template');
 		$this->template = $template;
 
 		return $this;
@@ -44,6 +45,7 @@ class RepeaterInterface extends AbstractInterface
 
 	public function createNewLabel(?string $label): static
 	{
+		$this->assertMutable('createNewLabel');
 		$this->createNewLabel = $label;
 
 		return $this;

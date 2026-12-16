@@ -44,6 +44,7 @@ final class CycleCollectionPlugin extends DefinitionPlugin
 
 	public function entity(string $entity): self
 	{
+		$this->assertMutable('entity');
 		$this->entity = $entity;
 
 		return $this;
@@ -56,6 +57,7 @@ final class CycleCollectionPlugin extends DefinitionPlugin
 
 	public function scope(?string $scope): self
 	{
+		$this->assertMutable('scope');
 		$this->scope = $scope;
 
 		return $this;
@@ -68,6 +70,7 @@ final class CycleCollectionPlugin extends DefinitionPlugin
 
 	public function repository(?string $repository): self
 	{
+		$this->assertMutable('repository');
 		$this->repository = $repository;
 
 		return $this;
@@ -80,6 +83,7 @@ final class CycleCollectionPlugin extends DefinitionPlugin
 
 	public function mapper(?string $mapper): self
 	{
+		$this->assertMutable('mapper');
 		$this->mapper = $mapper;
 
 		return $this;

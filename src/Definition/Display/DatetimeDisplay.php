@@ -28,6 +28,7 @@ class DatetimeDisplay extends RawDisplay
 
 	public function format(string $format): static
 	{
+		$this->assertMutable('format');
 		$this->format = $format;
 
 		return $this;

@@ -1,0 +1,385 @@
+<?php
+
+declare(strict_types=1);
+
+namespace ON\Data\Definition\Collection;
+
+use ON\Data\Definition\Exception\DefinitionNameConflictException;
+use ON\Data\Definition\Exception\InvalidPrimaryKeyException;
+use ON\Data\Definition\Exception\PrimaryKeyNotDefinedException;
+use ON\Data\Definition\Field\FieldInterface;
+use ON\Data\Definition\Field\FieldMap;
+use ON\Data\Definition\MetadataTrait;
+use ON\Data\Definition\Relation\RelationInterface;
+use ON\Data\Definition\Relation\RelationMap;
+use ON\Data\Support\DefinitionNode;
+
+/**
+ * Shared object-owned collection state and read-only accessors for
+ * {@see CollectionDraft} (authoring) and {@see Collection} (sealed runtime).
+ */
+abstract class AbstractCollection extends DefinitionNode
+{
+	use MetadataTrait;
+
+	protected FieldMap $fields;
+
+	protected RelationMap $relations;
+
+	protected string $table = '';
+
+	protected string $database = 'default';
+
+	protected ?string $parentCollection = null;
+
+	protected ?string $source = null;
+
+	protected ?string $note = null;
+
+	protected ?string $description = null;
+
+	protected bool $hidden = false;
+
+	protected ?string $fileLocation = null;
+
+	/** @var list<string> */
+	protected array $primaryKey = [];
+
+	/** @var list<array{name: ?string, fields: non-empty-list<string>, unique: bool}> */
+	protected array $indexes = [];
+
+	public function getField(string $name): ?FieldInterface
+	{
+		return $this->getFields()->has($name) ? $this->getFields()->get($name) : null;
+	}
+
+	public function hasField(string $name): bool
+	{
+		return $this->getFields()->has($name);
+	}
+
+	public function getFields(): FieldMap
+	{
+		return $this->fields;
+	}
+
+	public function getRelation(string $name): ?RelationInterface
+	{
+		return $this->getRelations()->has($name) ? $this->getRelations()->get($name) : null;
+	}
+
+	public function hasRelation(string $name): bool
+	{
+		return $this->getRelations()->has($name);
+	}
+
+	public function getRelations(): RelationMap
+	{
+		return $this->relations;
+	}
+
+	public function getTable(): string
+	{
+		return $this->table;
+	}
+
+	public function getDatabase(): string
+	{
+		return $this->database;
+	}
+
+	public function getParentCollection(): ?string
+	{
+		return $this->parentCollection;
+	}
+
+	public function getNote(): ?string
+	{
+		return $this->note;
+	}
+
+	public function getDescription(): ?string
+	{
+		return $this->description;
+	}
+
+	public function getSource(): ?string
+	{
+		return $this->source;
+	}
+
+	public function isHidden(): bool
+	{
+		return $this->hidden;
+	}
+
+	public function hasPrimaryKey(): bool
+	{
+		return $this->primaryKey !== [];
+	}
+
+	/**
+	 * @return non-empty-list<string>
+	 *
+	 * @throws PrimaryKeyNotDefinedException
+	 */
+	public function getPrimaryKey(): array
+	{
+		if ($this->primaryKey === []) {
+			throw new PrimaryKeyNotDefinedException(
+				sprintf("Collection '%s' does not define a primary key.", $this->getName())
+			);
+		}
+
+		/** @var non-empty-list<string> $primaryKey */
+		$primaryKey = $this->primaryKey;
+
+		return $primaryKey;
+	}
+
+	/**
+	 * @return non-empty-list<FieldInterface>
+	 *
+	 * @throws PrimaryKeyNotDefinedException
+	 */
+	public function getPrimaryKeyFields(): array
+	{
+		$fields = [];
+		foreach ($this->getPrimaryKey() as $fieldName) {
+			$fields[] = $this->fields->get($fieldName);
+		}
+
+		/** @var non-empty-list<FieldInterface> $fields */
+		return $fields;
+	}
+
+	/**
+	 * @return non-empty-list<string>
+	 *
+	 * @throws PrimaryKeyNotDefinedException
+	 */
+	public function getPrimaryKeyColumns(): array
+	{
+		$columns = [];
+		foreach ($this->getPrimaryKeyFields() as $field) {
+			$columns[] = $field->getColumn();
+		}
+
+		/** @var non-empty-list<string> $columns */
+		return $columns;
+	}
+
+	public function isCompositePrimaryKey(): bool
+	{
+		return count($this->getPrimaryKey()) > 1;
+	}
+
+	/**
+	 * @return list<string>
+	 */
+	public function getVisibleFields(): array
+	{
+		$visible = [];
+		foreach ($this->fields as $fieldName => $field) {
+			if (! $field->isHidden()) {
+				$visible[] = (string) $fieldName;
+			}
+		}
+
+		return $visible;
+	}
+
+	/**
+	 * @return list<string>
+	 */
+	public function getVisibleColumns(): array
+	{
+		$columns = [];
+		foreach ($this->getVisibleFields() as $fieldName) {
+			$columns[] = $this->fields->get($fieldName)->getColumn();
+		}
+
+		return $columns;
+	}
+
+	public function getFieldNameByColumn(string $columnName): string
+	{
+		return $this->fields->hasColumn($columnName)
+			? $this->fields->getKeyByColumnName($columnName)
+			: $columnName;
+	}
+
+	/**
+	 * @param array<string, mixed> $row
+	 * @return array<string, mixed>
+	 */
+	public function mapRowFromColumns(array $row): array
+	{
+		$mapped = [];
+		foreach ($row as $column => $value) {
+			$mapped[$this->getFieldNameByColumn((string) $column)] = $value;
+		}
+
+		return $mapped;
+	}
+
+	/**
+	 * @param array<string, mixed> $row
+	 * @return array<string, mixed>
+	 */
+	public function mapVisibleRowFromColumns(array $row): array
+	{
+		$item = [];
+		foreach ($this->fields as $fieldName => $field) {
+			if ($field->isHidden()) {
+				continue;
+			}
+
+			$column = $field->getColumn();
+			if (array_key_exists($column, $row)) {
+				$item[(string) $fieldName] = $row[$column];
+			}
+		}
+
+		return $item;
+	}
+
+	public function getFileDefinitionLocation(): ?string
+	{
+		return $this->fileLocation;
+	}
+
+	/**
+	 * @return list<array{name: ?string, fields: non-empty-list<string>, unique: bool}>
+	 */
+	public function getIndexes(): array
+	{
+		return $this->indexes;
+	}
+
+	protected function initialize(): void
+	{
+		$this->fields = new FieldMap($this);
+		$this->relations = new RelationMap($this);
+	}
+
+	protected function exportState(): array
+	{
+		return [
+			'table' => $this->table,
+			'database' => $this->database,
+			'parentCollection' => $this->parentCollection,
+			'source' => $this->source,
+			'note' => $this->note,
+			'description' => $this->description,
+			'hidden' => $this->hidden,
+			'fileLocation' => $this->fileLocation,
+			'primaryKey' => $this->primaryKey,
+			'metadata' => $this->exportMetadata(),
+			'fields' => $this->fields->export(),
+			'relations' => $this->relations->export(),
+			'indexes' => $this->indexes,
+		];
+	}
+
+	protected function hydrateState(array $state): void
+	{
+		if (isset($state['table']) && is_string($state['table'])) {
+			$this->table = $state['table'];
+		}
+
+		if (isset($state['database']) && is_string($state['database'])) {
+			$this->database = $state['database'];
+		}
+
+		$this->parentCollection = isset($state['parentCollection']) && is_string($state['parentCollection'])
+			? $state['parentCollection']
+			: null;
+		$this->source = isset($state['source']) && is_string($state['source'])
+			? $state['source']
+			: null;
+		$this->note = isset($state['note']) && is_string($state['note'])
+			? $state['note']
+			: null;
+		$this->description = isset($state['description']) && is_string($state['description'])
+			? $state['description']
+			: null;
+		$this->hidden = (bool) ($state['hidden'] ?? false);
+		$this->fileLocation = isset($state['fileLocation']) && is_string($state['fileLocation'])
+			? $state['fileLocation']
+			: null;
+
+		if (isset($state['primaryKey']) && is_array($state['primaryKey'])) {
+			$primaryKey = [];
+			foreach ($state['primaryKey'] as $fieldName) {
+				if (! is_string($fieldName) || $fieldName === '') {
+					throw new InvalidPrimaryKeyException(
+						sprintf("Collection '%s' contains an invalid primary key field name.", $this->getName())
+					);
+				}
+
+				$primaryKey[] = $fieldName;
+			}
+			$this->primaryKey = $primaryKey;
+		}
+
+		if (isset($state['indexes']) && is_array($state['indexes'])) {
+			$this->indexes = self::normalizeIndexes($state['indexes']);
+		}
+
+		$this->hydrateMetadata($state);
+
+		$rawFields = isset($state['fields']) && is_array($state['fields']) ? $state['fields'] : [];
+		$rawRelations = isset($state['relations']) && is_array($state['relations']) ? $state['relations'] : [];
+
+		$conflicts = array_intersect(array_keys($rawFields), array_keys($rawRelations));
+		if ($conflicts !== []) {
+			$name = (string) array_values($conflicts)[0];
+
+			throw new DefinitionNameConflictException(
+				sprintf(
+					"Definition '%s' member name '%s' is used by both a field and a relation. Field and relation member names must be unique within a collection.",
+					$this->getName(),
+					$name
+				)
+			);
+		}
+
+		$this->fields = FieldMap::fromPending($this, $rawFields);
+		$this->relations = RelationMap::fromPending($this, $rawRelations);
+	}
+
+	/**
+	 * @param array<array-key, mixed> $raw
+	 * @return list<array{name: ?string, fields: non-empty-list<string>, unique: bool}>
+	 */
+	private static function normalizeIndexes(array $raw): array
+	{
+		$normalized = [];
+		foreach ($raw as $entry) {
+			if (! is_array($entry) || ! is_array($entry['fields'] ?? null) || $entry['fields'] === []) {
+				continue;
+			}
+
+			$fields = [];
+			foreach ($entry['fields'] as $field) {
+				if (is_string($field) && $field !== '') {
+					$fields[] = $field;
+				}
+			}
+
+			if ($fields === []) {
+				continue;
+			}
+
+			$name = $entry['name'] ?? null;
+			$normalized[] = [
+				'name' => is_string($name) && $name !== '' ? $name : null,
+				'fields' => $fields,
+				'unique' => (bool) ($entry['unique'] ?? false),
+			];
+		}
+
+		return $normalized;
+	}
+}

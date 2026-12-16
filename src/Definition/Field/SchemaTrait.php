@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace ON\Data\Definition\Field;
 
 use InvalidArgumentException;
-use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Collection\AbstractCollection;
 use ON\Data\Definition\Field\Generator\DatabaseGenerator;
 use ON\Data\Definition\Field\Generator\FieldGeneratorInterface;
 use ON\Data\Definition\Field\Generator\GeneratorDefinitionArgInterface;
@@ -155,8 +155,10 @@ trait SchemaTrait
 		}
 	}
 
-	public function numericPrecision(?int $numeric_precision): self
+	public function numericPrecision(?int $numeric_precision): static
 	{
+		$this->assertMutable('numericPrecision');
+
 		if ($numeric_precision !== null && $numeric_precision < 0) {
 			throw new InvalidArgumentException('Numeric precision must be non-negative.');
 		}
@@ -171,8 +173,10 @@ trait SchemaTrait
 		return $this->numericPrecision;
 	}
 
-	public function numericScale(?int $numeric_scale): self
+	public function numericScale(?int $numeric_scale): static
 	{
+		$this->assertMutable('numericScale');
+
 		if ($numeric_scale !== null && $numeric_scale < 0) {
 			throw new InvalidArgumentException('Numeric scale must be non-negative.');
 		}
@@ -187,8 +191,10 @@ trait SchemaTrait
 		return $this->numericScale;
 	}
 
-	public function decimal(int $precision, int $scale = 0): self
+	public function decimal(int $precision, int $scale = 0): static
 	{
+		$this->assertMutable('decimal');
+
 		if ($precision < 1) {
 			throw new InvalidArgumentException('Decimal precision must be at least 1.');
 		}
@@ -207,8 +213,9 @@ trait SchemaTrait
 		return $this;
 	}
 
-	public function unsigned(bool $unsigned = true): self
+	public function unsigned(bool $unsigned = true): static
 	{
+		$this->assertMutable('unsigned');
 		$this->unsigned = $unsigned;
 
 		return $this;
@@ -219,8 +226,9 @@ trait SchemaTrait
 		return $this->unsigned;
 	}
 
-	public function autoIncrement(bool $auto_increment): self
+	public function autoIncrement(bool $auto_increment): static
 	{
+		$this->assertMutable('autoIncrement');
 		$this->autoIncrement = $auto_increment;
 
 		if ($auto_increment) {
@@ -258,7 +266,9 @@ trait SchemaTrait
 		string|FieldGeneratorInterface $generator,
 		mixed $arg = null,
 		?int $when = null,
-	): self {
+	): static {
+		$this->assertMutable('generator');
+
 		if ($generator instanceof FieldGeneratorInterface) {
 			$class = $generator::class;
 			if ($arg === null) {
@@ -343,15 +353,16 @@ trait SchemaTrait
 
 	public function isPrimaryKey(): bool
 	{
-		$parent = $this->getParent();
+		$parent = $this->owner();
 
-		return $parent instanceof CollectionInterface
+		return $parent instanceof AbstractCollection
 			&& $parent->hasPrimaryKey()
 			&& in_array($this->getName(), $parent->getPrimaryKey(), true);
 	}
 
-	public function filterable(bool $filterable = true): self
+	public function filterable(bool $filterable = true): static
 	{
+		$this->assertMutable('filterable');
 		$this->filterable = $filterable;
 
 		return $this;
@@ -362,8 +373,9 @@ trait SchemaTrait
 		return $this->filterable;
 	}
 
-	public function dataType(string|StorageType|null $data_type): self
+	public function dataType(string|StorageType|null $data_type): static
 	{
+		$this->assertMutable('dataType');
 		$this->dataType = $data_type;
 
 		return $this;
@@ -374,8 +386,9 @@ trait SchemaTrait
 		return $this->dataType;
 	}
 
-	public function default(mixed $default, bool $castDefault = true): self
+	public function default(mixed $default, bool $castDefault = true): static
 	{
+		$this->assertMutable('default');
 		$this->default = $default instanceof SqlDefault
 			? $default
 			: PlainData::sanitize($default, 'field.default');
@@ -400,7 +413,7 @@ trait SchemaTrait
 		return $this->castDefault;
 	}
 
-	public function defaultValue(mixed $default_value): self
+	public function defaultValue(mixed $default_value): static
 	{
 		return $this->default($default_value, false);
 	}
@@ -410,8 +423,9 @@ trait SchemaTrait
 		return $this->getDefault();
 	}
 
-	public function maxLength(int $max_length): self
+	public function maxLength(int $max_length): static
 	{
+		$this->assertMutable('maxLength');
 		$this->maxLength = $max_length;
 
 		return $this;
@@ -422,8 +436,9 @@ trait SchemaTrait
 		return $this->maxLength;
 	}
 
-	public function nullable(bool $nullable): self
+	public function nullable(bool $nullable): static
 	{
+		$this->assertMutable('nullable');
 		$this->nullable = $nullable;
 
 		return $this;
@@ -434,8 +449,9 @@ trait SchemaTrait
 		return $this->nullable;
 	}
 
-	public function hidden(bool $hidden): self
+	public function hidden(bool $hidden): static
 	{
+		$this->assertMutable('hidden');
 		$this->hidden = $hidden;
 
 		return $this;
@@ -446,8 +462,9 @@ trait SchemaTrait
 		return $this->hidden;
 	}
 
-	public function unique(bool $unique): self
+	public function unique(bool $unique): static
 	{
+		$this->assertMutable('unique');
 		$this->unique = $unique;
 
 		return $this;
@@ -458,8 +475,9 @@ trait SchemaTrait
 		return $this->unique;
 	}
 
-	public function indexed(bool $indexed): self
+	public function indexed(bool $indexed): static
 	{
+		$this->assertMutable('indexed');
 		$this->indexed = $indexed;
 
 		return $this;

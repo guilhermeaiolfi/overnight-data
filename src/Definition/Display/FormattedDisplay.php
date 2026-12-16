@@ -70,6 +70,7 @@ class FormattedDisplay extends RawDisplay
 
 	public function color(?string $color): static
 	{
+		$this->assertMutable('color');
 		$this->color = $color;
 
 		return $this;
@@ -82,6 +83,7 @@ class FormattedDisplay extends RawDisplay
 
 	public function font(?string $font): static
 	{
+		$this->assertMutable('font');
 		$this->font = $font;
 
 		return $this;
@@ -94,6 +96,7 @@ class FormattedDisplay extends RawDisplay
 
 	public function italic(?bool $italic): static
 	{
+		$this->assertMutable('italic');
 		$this->italic = $italic;
 
 		return $this;
@@ -106,6 +109,7 @@ class FormattedDisplay extends RawDisplay
 
 	public function bold(?bool $bold): static
 	{
+		$this->assertMutable('bold');
 		$this->bold = $bold;
 
 		return $this;
@@ -118,6 +122,7 @@ class FormattedDisplay extends RawDisplay
 
 	public function prefix(?string $prefix): static
 	{
+		$this->assertMutable('prefix');
 		$this->prefix = $prefix;
 
 		return $this;
@@ -130,6 +135,7 @@ class FormattedDisplay extends RawDisplay
 
 	public function suffix(?string $suffix): static
 	{
+		$this->assertMutable('suffix');
 		$this->suffix = $suffix;
 
 		return $this;
@@ -142,6 +148,7 @@ class FormattedDisplay extends RawDisplay
 
 	public function background(?string $background): static
 	{
+		$this->assertMutable('background');
 		$this->background = $background;
 
 		return $this;
@@ -154,6 +161,7 @@ class FormattedDisplay extends RawDisplay
 
 	public function icon(?string $icon): static
 	{
+		$this->assertMutable('icon');
 		$this->icon = $icon;
 
 		return $this;

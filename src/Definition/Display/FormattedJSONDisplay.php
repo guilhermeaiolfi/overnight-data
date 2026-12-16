@@ -28,6 +28,7 @@ class FormattedJSONDisplay extends RawDisplay
 
 	public function template(?string $template): static
 	{
+		$this->assertMutable('template');
 		$this->template = $template;
 
 		return $this;

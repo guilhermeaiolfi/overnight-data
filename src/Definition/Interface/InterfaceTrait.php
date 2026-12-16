@@ -22,9 +22,11 @@ trait InterfaceTrait
 	 */
 	public function interface(string $className): InterfaceInterface
 	{
+		$this->assertMutable('interface');
+
 		if ($this->interface !== null || $this->pendingInterface !== null) {
 			$interface = $this->getInterface();
-			if ($interface::class !== $className) {
+			if ($interface === null || $interface::class !== $className) {
 				throw new InvalidDefinitionClassException(sprintf('Invalid interface class "%s".', $className));
 			}
 
@@ -44,14 +46,14 @@ trait InterfaceTrait
 		return $this->interface !== null || $this->pendingInterface !== null;
 	}
 
-	public function getInterface(): InterfaceInterface
+	public function getInterface(): ?InterfaceInterface
 	{
 		if ($this->interface !== null) {
 			return $this->interface;
 		}
 
 		if ($this->pendingInterface === null) {
-			throw new InvalidDefinitionClassException('Interface definition is not configured.');
+			return null;
 		}
 
 		$this->interface = DefinitionFactory::restoreInterface($this, 'interface', $this->pendingInterface);

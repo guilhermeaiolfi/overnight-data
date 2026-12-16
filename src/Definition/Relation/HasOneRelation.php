@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace ON\Data\Definition\Relation;
 
+use ON\Data\Definition\Build\DefinitionBuildContext;
 use ON\Data\ORM\Relation\Persistence\HasOnePersistencePlanner;
 use ON\Data\Query\Relation\Loader\HasOneLoader;
 
@@ -13,9 +14,15 @@ class HasOneRelation extends AbstractRelation
 
 	protected ?string $persistencePlanner = HasOnePersistencePlanner::class;
 
+	public function validateForBuild(DefinitionBuildContext $context): void
+	{
+		$this->validateRequiredTargetAndKeys($context);
+		parent::validateForBuild($context);
+	}
+
 	public function getForeignKeySpecs(): array
 	{
-		$parent = $this->getParent()->getName();
+		$parent = $this->requireCollectionOwner(static::class)->getName();
 
 		return [
 			new ForeignKeySpec(
@@ -33,6 +40,6 @@ class HasOneRelation extends AbstractRelation
 
 	protected function initialize(): void
 	{
-		$this->requireCollectionParent(static::class);
+		$this->requireCollectionOwner(static::class);
 	}
 }

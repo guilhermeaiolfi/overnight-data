@@ -64,6 +64,7 @@ class TagsInterface extends AbstractInterface
 
 	public function whitespace(?int $whitespace): static
 	{
+		$this->assertMutable('whitespace');
 		$this->whitespace = $whitespace;
 
 		return $this;
@@ -76,6 +77,7 @@ class TagsInterface extends AbstractInterface
 
 	public function capitalization(?int $capitalization): static
 	{
+		$this->assertMutable('capitalization');
 		$this->capitalization = $capitalization;
 
 		return $this;
@@ -88,6 +90,7 @@ class TagsInterface extends AbstractInterface
 
 	public function allowOther(bool $allowOther): static
 	{
+		$this->assertMutable('allowOther');
 		$this->allowOther = $allowOther;
 
 		return $this;
@@ -100,6 +103,7 @@ class TagsInterface extends AbstractInterface
 
 	public function az(bool $az): static
 	{
+		$this->assertMutable('az');
 		$this->az = $az;
 
 		return $this;
@@ -115,6 +119,7 @@ class TagsInterface extends AbstractInterface
 	 */
 	public function presetTags(array $tags): static
 	{
+		$this->assertMutable('presetTags');
 		$this->presetTags = PlainData::sanitizeArray($tags, static::class . '.preset_tags');
 
 		return $this;
@@ -130,6 +135,7 @@ class TagsInterface extends AbstractInterface
 
 	public function placeholder(?string $placeholder): static
 	{
+		$this->assertMutable('placeholder');
 		$this->placeholder = $placeholder;
 
 		return $this;

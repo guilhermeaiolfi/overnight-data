@@ -36,6 +36,7 @@ class ColorInterface extends AbstractInterface
 	 */
 	public function presets(array $presets): static
 	{
+		$this->assertMutable('presets');
 		$this->presets = PlainData::sanitizeArray($presets, static::class . '.presets');
 
 		return $this;
@@ -51,6 +52,7 @@ class ColorInterface extends AbstractInterface
 
 	public function opacity(bool $opacity): static
 	{
+		$this->assertMutable('opacity');
 		$this->opacity = $opacity;
 
 		return $this;

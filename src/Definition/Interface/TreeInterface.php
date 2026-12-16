@@ -38,6 +38,7 @@ class TreeInterface extends AbstractInterface
 
 	public function template(?string $template): static
 	{
+		$this->assertMutable('template');
 		$this->template = $template;
 
 		return $this;
@@ -50,6 +51,7 @@ class TreeInterface extends AbstractInterface
 
 	public function allowCreation(bool $allowCreation): static
 	{
+		$this->assertMutable('allowCreation');
 		$this->allowCreation = $allowCreation;
 
 		return $this;
@@ -62,6 +64,7 @@ class TreeInterface extends AbstractInterface
 
 	public function allowSelection(bool $allowSelection): static
 	{
+		$this->assertMutable('allowSelection');
 		$this->allowSelection = $allowSelection;
 
 		return $this;

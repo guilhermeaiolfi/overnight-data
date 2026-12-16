@@ -26,6 +26,7 @@ class ImageInterface extends AbstractInterface
 
 	public function rootFolder(?string $rootFolder): static
 	{
+		$this->assertMutable('rootFolder');
 		$this->rootFolder = $rootFolder;
 
 		return $this;

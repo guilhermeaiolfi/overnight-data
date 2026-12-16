@@ -50,6 +50,7 @@ class CodeInterface extends AbstractInterface
 
 	public function language(?string $language): static
 	{
+		$this->assertMutable('language');
 		$this->language = $language;
 
 		return $this;
@@ -62,6 +63,7 @@ class CodeInterface extends AbstractInterface
 
 	public function wrapping(bool $wrapping): static
 	{
+		$this->assertMutable('wrapping');
 		$this->wrapping = $wrapping;
 
 		return $this;
@@ -74,6 +76,7 @@ class CodeInterface extends AbstractInterface
 
 	public function showLineNumbers(bool $lineNumbers): static
 	{
+		$this->assertMutable('showLineNumbers');
 		$this->lineNumbers = $lineNumbers;
 
 		return $this;
@@ -86,6 +89,7 @@ class CodeInterface extends AbstractInterface
 
 	public function limit(int $limit): static
 	{
+		$this->assertMutable('limit');
 		$this->limit = $limit;
 
 		return $this;
@@ -98,6 +102,7 @@ class CodeInterface extends AbstractInterface
 
 	public function template(?string $template): static
 	{
+		$this->assertMutable('template');
 		$this->template = $template;
 
 		return $this;

@@ -6,7 +6,9 @@ namespace ON\Data\Support;
 
 use InvalidArgumentException;
 use LogicException;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Exception\InvalidDefinitionClassException;
+use ON\Data\Definition\Exception\SealedDefinitionException;
 use ON\Data\Definition\Internal\DefinitionFactory;
 use ON\Data\Definition\Internal\PlainData;
 use ON\Data\Definition\Plugin\DefinitionPlugin;
@@ -22,7 +24,7 @@ use ON\Data\Definition\Registry;
  */
 abstract class DefinitionNode
 {
-	private readonly Registry|self $owner;
+	private readonly Definitions|Registry|self $owner;
 
 	private readonly string $name;
 
@@ -33,7 +35,7 @@ abstract class DefinitionNode
 	 */
 	private array $plugins = [];
 
-	final protected function __construct(Registry|self $owner, string $name)
+	final protected function __construct(Definitions|Registry|self $owner, string $name)
 	{
 		$this->owner = $owner;
 		$this->name = $name;
@@ -47,7 +49,7 @@ abstract class DefinitionNode
 	 *
 	 * @return static
 	 */
-	final public static function createNew(Registry|self $owner, string $name): static
+	final public static function createNew(Definitions|Registry|self $owner, string $name): static
 	{
 		return new static($owner, $name);
 	}
@@ -60,7 +62,7 @@ abstract class DefinitionNode
 	 * @param array<string, mixed> $state
 	 * @return static
 	 */
-	final public static function fromState(Registry|self $owner, string $name, array $state): static
+	final public static function fromState(Definitions|Registry|self $owner, string $name, array $state): static
 	{
 		$node = new static($owner, $name);
 		$node->hydratePlugins($state);
@@ -96,9 +98,25 @@ abstract class DefinitionNode
 
 	final public function getRegistry(): Registry
 	{
+		if ($this->owner instanceof Registry) {
+			return $this->owner;
+		}
+
+		if ($this->owner instanceof self) {
+			return $this->owner->getRegistry();
+		}
+
+		throw new LogicException(sprintf(
+			"Draft definition '%s' (%s) does not belong to a built Registry. Call Definitions::build() first.",
+			$this->name,
+			static::class,
+		));
+	}
+
+	final public function isSealed(): bool
+	{
 		return $this->owner instanceof Registry
-			? $this->owner
-			: $this->owner->getRegistry();
+			|| ($this->owner instanceof self && $this->owner->isSealed());
 	}
 
 	final public function __clone()
@@ -118,6 +136,8 @@ abstract class DefinitionNode
 	 */
 	public function extend(string $class, mixed ...$values): DefinitionPlugin|static
 	{
+		$this->assertMutable('extend');
+
 		if (count($values) > 1) {
 			throw new InvalidArgumentException('extend() accepts at most one plugin value.');
 		}
@@ -214,9 +234,31 @@ abstract class DefinitionNode
 	{
 	}
 
-	protected function owner(): Registry|self
+	protected function owner(): Definitions|Registry|self
 	{
 		return $this->owner;
+	}
+
+	final protected function assertMutable(?string $operation = null): void
+	{
+		if (! $this->isSealed()) {
+			return;
+		}
+
+		if ($operation !== null && $operation !== '') {
+			throw new SealedDefinitionException(sprintf(
+				"Cannot mutate sealed runtime definition '%s' (%s) via %s(). Edit Definitions and call build() instead.",
+				$this->name,
+				static::class,
+				$operation,
+			));
+		}
+
+		throw new SealedDefinitionException(sprintf(
+			"Cannot mutate sealed runtime definition '%s' (%s). Edit Definitions and call build() instead.",
+			$this->name,
+			static::class,
+		));
 	}
 
 	/**
@@ -229,6 +271,8 @@ abstract class DefinitionNode
 	 */
 	final protected function createChild(string $name, string $class, string $expectedType, string $context): self
 	{
+		$this->assertMutable();
+
 		/** @var T $child */
 		$child = DefinitionFactory::create($this, $name, $class, $expectedType, $context);
 

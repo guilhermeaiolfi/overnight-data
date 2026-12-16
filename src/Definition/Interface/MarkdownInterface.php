@@ -55,6 +55,7 @@ class MarkdownInterface extends AbstractInterface
 	 */
 	public function toolbar(array $toolbar): static
 	{
+		$this->assertMutable('toolbar');
 		$this->toolbar = PlainData::sanitizeArray($toolbar, static::class . '.toolbar');
 
 		return $this;
@@ -70,6 +71,7 @@ class MarkdownInterface extends AbstractInterface
 
 	public function folder(string $folder): static
 	{
+		$this->assertMutable('folder');
 		$this->folder = $folder;
 
 		return $this;
@@ -82,6 +84,7 @@ class MarkdownInterface extends AbstractInterface
 
 	public function limit(int $limit): static
 	{
+		$this->assertMutable('limit');
 		$this->limit = $limit;
 
 		return $this;
@@ -94,6 +97,7 @@ class MarkdownInterface extends AbstractInterface
 
 	public function view(string $view): static
 	{
+		$this->assertMutable('view');
 		$this->view = $view;
 
 		return $this;
@@ -109,6 +113,7 @@ class MarkdownInterface extends AbstractInterface
 	 */
 	public function customSyntax(array $customSyntax): static
 	{
+		$this->assertMutable('customSyntax');
 		$this->customSyntax = PlainData::sanitizeArray($customSyntax, static::class . '.custom_syntax');
 
 		return $this;
