@@ -1,6 +1,6 @@
 # Definition Extension Guide
 
-`ON\Data` supports a class-based, array-backed extension model. Custom definition nodes participate in registry export and restoration only when they follow the same storage and ownership rules as the built-in nodes.
+`ON\Data` supports a class-based, object-owned extension model. Custom definition nodes store their own typed properties and participate in registry export and restoration through a simple `exportState()` / `hydrateState()` contract.
 
 ## Plugins
 
@@ -13,58 +13,103 @@ $plugin = $users->getPlugin(SoftDeletePlugin::class);
 $plugin?->getValue();
 ```
 
-One-value plugins can be an empty `DefinitionPlugin` subclass. `extend($class, $value)` stores that payload on `value` and returns the host, so there is no nested setter or `end()`.
+One-value plugins can be an empty `DefinitionPlugin` subclass. `extend($class, $value)` stores that plain-data payload on `value` and returns the host, so there is no nested setter or `end()`.
 
-Omit the second argument to enter the plugin when it has more to configure:
+Omit the second argument to enter the plugin when it has typed properties or nested widgets to configure:
 
 ```php
-$users->extend(SoftDeletePlugin::class)
-    ->value('deleted_at')
-    ->end();
+final class AuditPlugin extends DefinitionPlugin
+{
+    private bool $enabled = false;
+    private ?string $actorField = null;
+
+    public function enabled(bool $enabled): self
+    {
+        $this->enabled = $enabled;
+
+        return $this;
+    }
+
+    public function isEnabled(): bool
+    {
+        return $this->enabled;
+    }
+
+    public function actorField(?string $actorField): self
+    {
+        $this->actorField = $actorField;
+
+        return $this;
+    }
+
+    public function getActorField(): ?string
+    {
+        return $this->actorField;
+    }
+
+    protected function exportState(): array
+    {
+        return [
+            'enabled' => $this->enabled,
+            'actorField' => $this->actorField,
+        ];
+    }
+
+    protected function hydrateState(array $state): void
+    {
+        if (array_key_exists('enabled', $state)) {
+            $this->enabled = (bool) $state['enabled'];
+        }
+        if (array_key_exists('actorField', $state)) {
+            $this->actorField = is_string($state['actorField']) ? $state['actorField'] : null;
+        }
+    }
+}
 ```
 
-- `extend(PluginClass::class)` creates the plugin in place on the host array slot, the same way `display(RawDisplay::class)` and `interface(DropdownInterface::class)` create widgets.
+- `extend(PluginClass::class)` creates the plugin in place on the host, the same way `display(RawDisplay::class)` and `interface(DropdownInterface::class)` create widgets.
 - Nested fluent `end()` returns the plugin so you can keep configuring it; plugin `end()` returns the host.
-- `extend(PluginClass::class, $value)` sets `value` and stays on the host.
+- `extend(PluginClass::class, $value)` sets `value` (validated as plain data immediately) and stays on the host.
 - A second `extend()` for the same class resumes the bound plugin instead of replacing it.
-- `getPlugin(PluginClass::class)` restores a bound instance over that slot.
+- `getPlugin(PluginClass::class)` lazily restores and caches the instance on first access.
 
 Built-in plugins: `UiDefinitionPlugin` (interface + display widgets) and `CycleCollectionPlugin` (entity / repository / mapper / scope).
 
-Custom plugins must extend `DefinitionPlugin`, use `definitionDefaults()`, keep plain array data, and avoid a custom constructor.
-
 ## Supported subclass points
 
-You can still extend the definition layer with custom subclasses of:
+You can extend the definition layer with custom subclasses of:
 
-- `Collection`
+- `Registry` (for example overriding `defaultCollectionClass()`)
+- `Collection` (for example overriding `defaultFieldClass()` or adding typed collection state)
 - `Field`
-- relation definitions
-- display definitions
-- interface-definition nodes
-- nested child nodes owned by those custom definitions or by plugins
+- relation definitions (`AbstractRelation` or `DefinitionNode implements RelationInterface`)
+- display definitions (`RawDisplay` subclasses)
+- interface definitions (`AbstractInterface` subclasses)
+- `DefinitionPlugin`
+- nested child `DefinitionNode` objects owned by custom definitions or plugins
 
-## Required contract
+## State export and restore contract
 
-Stored wrappers that must round-trip through `Registry` need to:
+Stored definition nodes that round-trip through `Registry` need to:
 
 - extend `ON\Data\Support\DefinitionNode`
-- implement the expected public interface
-- define canonical defaults through `definitionDefaults()`
-- inherit the built-in owner/name/array constructor contract
-- avoid declaring a custom constructor
-- keep exported state as plain array data only
-- initialize runtime-only caches from `initializeRuntimeState()` when they own nested children
+- implement the expected public interface (for example `CollectionInterface`, `FieldInterface`, `RelationInterface`, `DisplayInterface`, or `InterfaceInterface`)
+- declare typed properties with their default values directly on the class
+- inherit the built-in `final protected __construct(Registry|DefinitionNode $owner, string $name)` constructor (do not declare a custom constructor)
+- override `exportState(): array` and `hydrateState(array $state): void` when adding custom persisted properties (calling `parent::exportState()` and `parent::hydrateState($state)` when extending a concrete base class)
+- override `initialize(): void` only when checking constructor invariants or initializing child containers
+- use `createChild()` / `restoreChild()` on `DefinitionNode` for owned nested child nodes, keeping untouched restored payloads pending until accessed
+- sanitize any untyped/array custom properties on assignment using `self::sanitizePlainData()` / `self::sanitizePlainDataArray()`
 
-`DefinitionFactory` validates classes and constructs wrappers directly over final array slots. It does not normalize, rebind, or cache wrappers globally.
+`DefinitionNode::exportDefinition()` automatically adds the `'class'` discriminator, exports attached plugins under `'extend'`, and verifies plain-data safety. `DefinitionFactory` validates classes and constructs or restores nodes without global caches or PHP references.
 
 ## Important boundary
 
-Implementing only `FieldInterface`, `RelationInterface`, or another public interface is not enough for registry restoration. If a stored wrapper does not extend `DefinitionNode`, the registry cannot persist and restore it as canonical definition data.
+Implementing only `FieldInterface`, `RelationInterface`, or another public interface is not enough for registry restoration. If a stored node does not extend `DefinitionNode`, the registry cannot persist and restore it as canonical definition data.
 
 ## Plain-data rule
 
-Definition exports may contain only arrays, strings, integers, floats, booleans, and `null`. Objects, closures, and resources are rejected by `Registry::all()`.
+Serialized definition state may contain only arrays, strings, integers, floats, booleans, and `null`. Objects, closures, resources, and self-referential array cycles are rejected on assignment and on `Registry::all()` with `InvalidDefinitionDataException`. Typed value objects used in memory (such as `StorageType` or `SqlDefault`) must be normalized to plain arrays in `exportState()` and reconstructed in `hydrateState()`.
 
 ## Ownership rules
 

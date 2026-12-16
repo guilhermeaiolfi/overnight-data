@@ -1,12 +1,12 @@
 # Definition API
 
-`ON\Data` stores collection metadata in a single canonical `Registry` array. The public definition API is built around array-backed wrappers that read and write directly against that shared structure. This is shared step S1 in [`read-write.md`](./read-write.md).
+`ON\Data` represents schema definitions as object-owned nodes with typed properties that export to and restore from plain-data arrays. This is shared step S1 in [`read-write.md`](./read-write.md).
 
 ## Overview
 
-- `Registry` owns the collection definitions.
-- A `Collection` owns fields, relations, and definition metadata.
-- Child nodes such as fields, relations, and nested definition objects own their own defaults and nested arrays.
+- `Registry` owns the collection definitions and registry-level metadata.
+- A `Collection` owns typed collection properties, its `FieldMap`, its `RelationMap`, indexes, and metadata.
+- Child nodes (`Field`, relations, `M2MThrough`, plugins, display widgets, and interface widgets) own their own typed properties directly—there is no shared reference-bound master array.
 - Plugins attach extra typed data through `extend()` / `getPlugin()` (UI widgets, Cycle collection bridges, and custom plugin classes).
 - Definitions are created through owner APIs such as `Registry::collection()`, `DefinitionInterface::field()`, and `DefinitionInterface::relation()`.
 - Fields, relations, and many-to-many junction metadata are accessed via getters: `getFields()` / `getField()` / `hasField()`, `getRelations()` / `getRelation()` / `hasRelation()`, and `M2MRelation::getThrough()` / `hasThrough()`.
@@ -14,7 +14,7 @@
 
 ## Naming model
 
-Registries restored from older exports preserve the raw `views` data on export. Definition lookups resolve collections.
+Registries restored from older exports preserve untouched top-level sections (such as raw `views` data) on export. Definition lookups resolve collections.
 Field names and relation names share one member namespace within each collection.
 
 - Names must be strings.
@@ -29,28 +29,25 @@ $users->field('posts');
 $users->relation('posts', ...); // invalid
 ```
 
-## Canonical storage model
+## Object ownership and plain-data validation
 
-Canonical arrays are produced by the node class that owns them.
+Every definition node stores its state in typed PHP properties (with plain arrays kept where naturally data, such as lists, metadata, and pending lazy slots).
 
-- `DefinitionNode::createDefinition()` merges explicit values over class defaults.
-- Associative arrays merge recursively.
-- List values replace existing lists instead of being appended.
-- Fluent creation writes the complete canonical structure immediately.
-- The owning node creates the final array slot before the wrapper instance exists.
-- Wrapper instances bind directly to that final slot during construction.
+- Nodes do not extend `Dot` or bind to a shared PHP-reference master array.
+- Typed value objects such as `StorageType`, `SqlDefault`, and `ForeignKeyAction` stay typed in memory and normalize to plain arrays/scalars on export.
+- Plain-data validation runs on assignment for metadata, field defaults/typecasts/generator arguments/validation messages, relation `where`/`orderBy`, plugin values, and widget options: objects, closures, resources, and self-referential array cycles are rejected immediately with `InvalidDefinitionDataException`.
+- Caller arrays passed into setters are sanitized by value so external PHP references cannot alias internal definition state.
 
 ## Export and restoration
 
-`Registry::all()` returns the canonical master array.
+`Registry::all()` exports a fresh canonical plain-data array with no PHP references.
 
-- Export validates that stored state contains plain data only.
-- Reads preserve canonical definitions. Looking up a collection with missing or non-array `fields` or `relations` initializes the affected slots to empty arrays.
-- Runtime wrapper caches are never exported.
-- `new Registry($registry->all())` restores the same canonical structure.
+- Mutating the exported array—or mutating a restored `Registry`—never affects the original registry or its nodes.
+- Untouched collections, fields, relations, plugins, `M2MThrough` slots, UI widgets, and unmanaged top-level sections (such as `views`) pass straight through on export without being hydrated.
+- Export validates untouched slots so corrupted raw data cannot leak objects, resources, closures, or reference cycles.
+- `new Registry($registry->all())` restores the same canonical structure lazily.
 - Restored arrays must already be canonical and include any required class discriminators for custom stored nodes.
-- `Registry`, field maps, relation maps, and single-child owners cache wrapper instances locally for repeated lookups.
-- Repeated lookups within the same owner return the same wrapper instance.
+- Once hydrated, repeated lookups within the same owner always return the same object instance, preserving stable node identity (for example for `ScopeSet`).
 
 ## Compatibility note
 
@@ -68,6 +65,7 @@ $users->extend(SoftDeletePlugin::class, 'deleted_at');
 $users->field('status', 'string')
     ->extend(UiDefinitionPlugin::class)
         ->interface(DropdownInterface::class)
+            ->placeholder('Select status')
             ->choices(['draft' => 'Draft'])
             ->end()
         ->display(RawDisplay::class)
@@ -90,7 +88,7 @@ $users->extend(CycleCollectionPlugin::class)
 
 Stored under `'extend' => [PluginClass::class => payload]`. Nested `interface()` / `display()` `end()` returns the plugin; plugin `end()` returns the host node. `extend($class, $value)` stores `value` and returns the host.
 
-Widget classes (`DropdownInterface`, `ImageDisplay`, …) are unchanged. They are children of `UiDefinitionPlugin`, not of `Field` / `Relation`.
+Widget classes (`DropdownInterface`, `ImageDisplay`, …) are children of `UiDefinitionPlugin`, not of `Field` / `Relation`. Their setters and getters are strictly typed, and `setOptions()` / `getOptions()` operate atomically against each widget's typed state.
 
 `searchable()`, `filterable()`, `sensible()`, `validation()`, `description()`, and `required()` stay on `Field`. Relation `cascade()` and `load()` stay on the relation.
 
@@ -102,4 +100,4 @@ Cycle collection class names (`entity`, `repository`, `mapper`, `scope`) live on
 
 Relation `cascade()` / `load()` remain on the relation definition. Prefer `exclusive()` for owned-child delete-on-unlink behavior inside ON\Data.
 
-Completing a single-key belongs-to relation with `end()` creates its missing local key field using the referenced field type and the relation's nullability. An explicitly declared local field keeps its settings. A type mismatch reports both fields and their types.
+Completing a single-key belongs-to relation with `end()` creates its missing local key field using the referenced field's type and the relation's nullability. An explicitly declared local field keeps its settings. A type mismatch reports both fields and their types.
