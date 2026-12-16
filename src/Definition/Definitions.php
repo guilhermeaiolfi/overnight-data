@@ -10,6 +10,7 @@ use ON\Data\Definition\Collection\CollectionDraft;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Exception\InvalidDefinitionClassException;
 use ON\Data\Definition\Exception\InvalidPrimaryKeyException;
+use ON\Data\Definition\Exception\RelationException;
 use ON\Data\Definition\Internal\DefinitionEnvelope;
 use ON\Data\Definition\Internal\DefinitionFactory;
 use ON\Data\Definition\Internal\PlainData;
@@ -57,19 +58,8 @@ class Definitions
 	 */
 	public static function fromArray(array $data): static
 	{
-		$parsed = DefinitionEnvelope::parse(
-			$data,
-			self::FORMAT_KIND,
-			self::FORMAT_VERSION,
-			static::class . '::fromArray()',
-		);
-
 		$definitions = new static();
-		$definitions->collections = $parsed['collections'];
-		if ($parsed['metadata'] !== null) {
-			$definitions->hydrateMetadata(['metadata' => $parsed['metadata']]);
-		}
-		$definitions->passthrough = $parsed['passthrough'];
+		$definitions->restore($data, static::class . '::fromArray()');
 
 		return $definitions;
 	}
@@ -239,23 +229,12 @@ class Definitions
 	 */
 	public function build(): Registry
 	{
-		$working = $this->detachedWorkingCopy();
-
-		foreach ($working->getCollections() as $collection) {
-			foreach ($collection->getFields() as $field) {
-				// Materialize and validate every field class discriminator.
-			}
-			foreach ($collection->getRelations() as $relation) {
-				// Materialize and validate every relation class discriminator.
-			}
-		}
-
+		$working = clone $this;
 		$context = new DefinitionBuildContext($working);
-
-		$this->beforeGenerate($context);
-		$this->runRelationGeneration($context);
-		$this->afterGenerate($context);
-		$this->validateBuiltDefinitions($context);
+		$working->beforeGenerate($context);
+		$working->runRelationGeneration($context);
+		$working->afterGenerate($context);
+		$working->validateBuiltDefinitions($context);
 
 		$runtimeCollections = [];
 		foreach ($working->getCollections() as $name => $draft) {
@@ -265,15 +244,14 @@ class Definitions
 			);
 		}
 
-		$metadata = $working->hasMetadata() ? $working->exportMetadata() : [];
-		$passthrough = [];
-		foreach ($working->passthrough as $key => $value) {
-			$passthrough[$key] = PlainData::sanitize($value, sprintf('registry[%s]', $key));
-		}
+		$registryClass = $working->defaultRegistryClass();
 
-		$registryClass = $this->defaultRegistryClass();
-
-		return $registryClass::fromBuilt($runtimeCollections, $metadata, $passthrough);
+		return $registryClass::fromArray([
+			'kind' => Registry::FORMAT_KIND,
+			'version' => Registry::FORMAT_VERSION,
+			'collections' => $runtimeCollections,
+			'metadata' => $working->exportMetadata(),
+		] + $working->passthrough);
 	}
 
 	/**
@@ -317,51 +295,62 @@ class Definitions
 		return Registry::class;
 	}
 
-	private function detachedWorkingCopy(): static
+	/**
+	 * Retain subclass configuration, but rebind all owned definitions to the working copy.
+	 */
+	final protected function __clone()
 	{
-		$parsed = DefinitionEnvelope::parse(
-			$this->toArray(),
-			self::FORMAT_KIND,
-			self::FORMAT_VERSION,
-			static::class . '::build()',
-		);
+		$this->restore($this->toArray(), static::class . '::build()');
+	}
 
-		$working = clone $this;
-		$working->collections = $parsed['collections'];
-		$working->metadataMap = null;
-		if ($parsed['metadata'] !== null) {
-			$working->hydrateMetadata(['metadata' => $parsed['metadata']]);
-		}
-		$working->passthrough = $parsed['passthrough'];
-
-		return $working;
+	/**
+	 * @param array<array-key, mixed> $data
+	 */
+	private function restore(array $data, string $caller): void
+	{
+		$parsed = DefinitionEnvelope::parse($data, self::FORMAT_KIND, self::FORMAT_VERSION, $caller);
+		$this->collections = $parsed['collections'];
+		$this->hydrateMetadata($parsed);
+		$this->passthrough = $parsed['passthrough'];
 	}
 
 	private function runRelationGeneration(DefinitionBuildContext $context): void
 	{
-		$maxPasses = max(1, count($context->getCollections()) + 1);
-
-		for ($pass = 0; $pass < $maxPasses; $pass++) {
-			$beforeCount = self::countFields($context);
-
-			foreach ($context->getCollections() as $collection) {
-				foreach ($collection->getRelations() as $relation) {
-					if ($relation instanceof BuildableRelationInterface) {
-						$relation->prepareForBuild($context);
-					}
+		$relations = [];
+		foreach ($context->getCollections() as $collection) {
+			foreach ($collection->getRelations() as $relation) {
+				if ($relation instanceof BuildableRelationInterface) {
+					$relations[] = $relation;
 				}
 			}
-
-			if (self::countFields($context) === $beforeCount) {
-				break;
-			}
 		}
+
+		// Each dependency can require a pass, even within one collection.
+		// Allow one final pass to confirm that no more fields are generated.
+		$maxPasses = count($relations) + 1;
+		$previous = self::countFields($context);
+		for ($pass = 0; $pass < $maxPasses; $pass++) {
+			foreach ($relations as $relation) {
+				$relation->prepareForBuild($context);
+			}
+
+			$current = self::countFields($context);
+			if ($current === $previous) {
+				return;
+			}
+			$previous = $current;
+		}
+
+		throw new RelationException('Relation field generation did not converge. Check custom prepareForBuild() implementations.');
 	}
 
 	private function validateBuiltDefinitions(DefinitionBuildContext $context): void
 	{
 		foreach ($context->getCollections() as $collection) {
-			DefinitionFactory::assertClass($collection->getRuntimeClass(), CollectionInterface::class, 'collection');
+			// Resolve stored field classes and state, including fields added by hooks.
+			foreach ($collection->getFields()->getNames() as $fieldName) {
+				$collection->getFields()->get((string) $fieldName);
+			}
 
 			if ($collection->hasPrimaryKey()) {
 				foreach ($collection->getPrimaryKey() as $pkField) {

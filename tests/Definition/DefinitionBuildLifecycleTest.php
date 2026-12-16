@@ -7,6 +7,7 @@ namespace Tests\ON\Data\Definition;
 use InvalidArgumentException;
 use ON\Data\Database\QueryExecutorInterface;
 use ON\Data\DataRuntime;
+use ON\Data\Definition\Build\DefinitionBuildContext;
 use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\DefinitionInterface;
@@ -110,6 +111,9 @@ final class DefinitionBuildLifecycleTest extends TestCase
 
 		self::assertNotNull($constructor);
 		self::assertFalse($constructor->isPublic());
+		self::assertFalse($reflection->isCloneable());
+		self::assertFalse((new ReflectionClass(Definitions::class))->isCloneable());
+		self::assertFalse($reflection->hasMethod('fromBuilt'));
 		self::assertFalse($reflection->hasMethod('all'));
 		self::assertFalse($reflection->hasMethod('collection'));
 	}
@@ -254,6 +258,41 @@ final class DefinitionBuildLifecycleTest extends TestCase
 		self::assertTrue($recovered->getCollection('posts')?->hasField('user_id'));
 		self::assertTrue($recovered->getCollection('posts')?->hasField('reviewer_id'));
 		self::assertFalse($definitions->getCollection('posts')?->hasField('reviewer_id'));
+	}
+
+	public function testHooksRunOnTheWorkingCopyEvenWhenTheyUseThisDirectly(): void
+	{
+		$definitions = new class () extends Definitions {
+			protected function beforeGenerate(DefinitionBuildContext $context): void
+			{
+				$this->collection('people')->field('id', 'int');
+			}
+
+			protected function afterGenerate(DefinitionBuildContext $context): void
+			{
+				$this->metadata('generated', $context->hasCollection('people'));
+			}
+		};
+
+		$source = $definitions->toArray();
+		$registry = $definitions->build();
+		self::assertSame($source, $definitions->toArray());
+		self::assertTrue($registry->metadata('generated'));
+		self::assertTrue($registry->getCollection('people')?->hasField('id'));
+	}
+
+	public function testGeneratedKeysCanDependOnSeveralEarlierKeysInOneCollection(): void
+	{
+		$definitions = new Definitions();
+		$nodes = $definitions->collection('nodes');
+		$nodes->field('id', 'int');
+		$nodes->belongsTo('great_grandparent', 'nodes')->innerKey('great_grandparent_id')->outerKey('grandparent_id');
+		$nodes->belongsTo('grandparent', 'nodes')->innerKey('grandparent_id')->outerKey('parent_id');
+		$nodes->belongsTo('parent', 'nodes')->innerKey('parent_id')->outerKey('id');
+
+		$built = $definitions->build()->getCollection('nodes');
+		self::assertSame('int', $built?->getField('great_grandparent_id')?->getType());
+		self::assertFalse($nodes->hasField('parent_id'));
 	}
 
 	public function testOutOfOrderDeclarationsIncludingInverseThroughAndChainedGeneratedForeignKeys(): void

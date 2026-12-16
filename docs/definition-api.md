@@ -86,7 +86,18 @@ Every definition node stores its state in typed PHP properties (with plain array
 - **Built runtime cache:** `$registry->toArray()` exports `['kind' => 'registry', 'version' => 1, 'collections' => [...]]` and restores via `Registry::fromArray($data)`.
 - Passing a `definitions` payload to `Registry::fromArray()`, a `registry` payload to `Definitions::fromArray()`, an unversioned array, or an unsupported version throws `InvalidDefinitionDataException`.
 
-Warm cache restore properties:
+Use trusted arrays produced by `toArray()`. Restore checks the envelope and scans collection entries. It leaves nested data for first access, so loading a cache does not repeat build-time validation. Invalidate built caches when your definitions or generation rules change.
+
+To continue editing later, keep the authoring source separately. For example, a provider can resume a partially defined schema and add more fields before the next build.
+
+```php
+$source = $definitions->toArray();
+$definitions = Definitions::fromArray($source);
+$definitions->collection('posts')->field('summary', 'string');
+$nextRegistry = $definitions->build();
+```
+
+### Warm cache restore
 
 - `Registry::fromArray($cached)` restores collections, fields, relations, plugins, `M2MThrough`, and UI widgets **lazily** on first access—no field generation and no full rebuild run on warm restore.
 - Once hydrated, repeated lookups within the same `Registry` always return the same object instance (`===`), preserving stable node identity (for example for `ScopeSet`).

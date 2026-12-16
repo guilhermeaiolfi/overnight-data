@@ -111,11 +111,17 @@ Stored definition nodes that round-trip through `Definitions` and `Registry` nee
 
 `DefinitionNode::exportDefinition()` automatically adds the `'class'` discriminator and exports attached plugins under `'extend'`. `DefinitionFactory` validates classes and constructs or restores nodes without global caches or PHP references.
 
+## Build hooks
+
+Both hooks run on the working copy. Inside them, `$this` and `$context->getDefinitions()` refer to the same object. Use `beforeGenerate()` to declare fields or relations and `afterGenerate()` to inspect the generated fields before validation. Configuration objects held by custom subclasses are shared, so keep mutable schema state on the definitions themselves.
+
+`Definitions::fromArray()` calls the subclass constructor without arguments. Use optional constructor parameters if you need to restore saved source definitions. Building an existing instance preserves its constructor configuration.
+
 ## Custom relations and build steps
 
 Built-in relations implement `ON\Data\Definition\Relation\BuildableRelationInterface`:
 
-- `prepareForBuild(DefinitionBuildContext $context): void` — optional build-time preparation on the detached working graph (for example generating missing foreign-key fields).
+- `prepareForBuild(DefinitionBuildContext $context): void` — optional build-time preparation on the detached working graph (for example generating missing foreign-key fields). This method can run several times as dependencies become available. Make it idempotent.
 - `validateForBuild(DefinitionBuildContext $context): void` — structural validation once all collections and generated fields are present.
 
 Custom relations extending `AbstractRelation` inherit `BuildableRelationInterface` with non-restrictive defaults (missing keys are allowed so virtual/computed custom relations build cleanly; declared keys are still validated if present). Direct `DefinitionNode implements RelationInterface` subclasses only need to implement `BuildableRelationInterface` if they want build-time generation or validation.

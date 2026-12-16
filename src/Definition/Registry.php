@@ -45,6 +45,11 @@ class Registry
 	{
 	}
 
+	// A shallow clone would leave hydrated collections bound to the original registry.
+	final protected function __clone()
+	{
+	}
+
 	/**
 	 * Warm-restore a sealed runtime registry from a versioned {@see toArray()} cache payload.
 	 *
@@ -68,36 +73,6 @@ class Registry
 			$registry->hydrateMetadata(['metadata' => $parsed['metadata']]);
 		}
 		$registry->passthrough = $parsed['passthrough'];
-
-		return $registry;
-	}
-
-	/**
-	 * Construct a sealed runtime registry from already-validated built payloads.
-	 *
-	 * @internal Called by {@see Definitions::build()}.
-	 *
-	 * @param array<string, array<string, mixed>> $collections
-	 * @param array<string, mixed> $metadata
-	 * @param array<string, mixed> $passthrough
-	 */
-	final public static function fromBuilt(array $collections, array $metadata = [], array $passthrough = []): static
-	{
-		$registry = new static();
-		if ($metadata !== []) {
-			$registry->hydrateMetadata(['metadata' => $metadata]);
-		}
-		$registry->passthrough = $passthrough;
-
-		foreach ($collections as $name => $payload) {
-			$registry->collections[$name] = DefinitionFactory::restore(
-				$registry,
-				$name,
-				$payload,
-				CollectionInterface::class,
-				'collection',
-			);
-		}
 
 		return $registry;
 	}
