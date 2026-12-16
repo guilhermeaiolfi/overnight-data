@@ -6,6 +6,7 @@ namespace Tests\ON\Data\Query;
 
 use Error;
 use InvalidArgumentException;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use ON\Data\Query\Condition\ComparisonCondition;
 use ON\Data\Query\Condition\InCondition;
@@ -1235,20 +1236,20 @@ final class RelationRefTest extends TestCase
 
 	private function makeRegistry(): Registry
 	{
-		$registry = new Registry();
+		$definitions = new Definitions();
 
-		$addresses = $registry->collection('addresses');
+		$addresses = $definitions->collection('addresses');
 		$addresses->field('id', 'int');
 		$addresses->field('city', 'string');
 
-		$users = $registry->collection('users');
+		$users = $definitions->collection('users');
 		$users->field('id', 'int');
 		$users->field('name', 'string');
 		$users->field('managerId', 'int');
 		$users->relation('posts', CustomRelation::class)->collection('posts');
 		$users->relation('manager', CustomRelation::class)->collection('employees');
 
-		$posts = $registry->collection('posts');
+		$posts = $definitions->collection('posts');
 		$posts->field('id', 'int');
 		$posts->field('title', 'string');
 		$posts->field('createdAt', 'datetime');
@@ -1258,22 +1259,23 @@ final class RelationRefTest extends TestCase
 		$posts->relation('comments', CustomRelation::class)->collection('comments');
 		$posts->relation('fields', CustomRelation::class)->collection('postFields');
 
-		$comments = $registry->collection('comments');
+		$comments = $definitions->collection('comments');
 		$comments->field('id', 'int');
 		$comments->field('body', 'string');
 
-		$postFields = $registry->collection('postFields');
+		$postFields = $definitions->collection('postFields');
 		$postFields->field('id', 'int');
 
-		$orders = $registry->collection('orders');
+		$orders = $definitions->collection('orders');
 		$orders->field('id', 'int');
 		$orders->relation('billingAddress', CustomRelation::class)->collection('addresses');
 		$orders->relation('shippingAddress', CustomRelation::class)->collection('addresses');
 
-		$employees = $registry->collection('employees');
+		$employees = $definitions->collection('employees');
 		$employees->field('id', 'int');
 		$employees->field('name', 'string');
 		$employees->relation('manager', CustomRelation::class)->collection('employees');
+		$registry = $definitions->build();
 
 		return $registry;
 	}

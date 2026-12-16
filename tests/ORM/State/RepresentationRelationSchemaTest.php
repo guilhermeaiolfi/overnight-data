@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Tests\ON\Data\ORM\State;
 
 use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\Definition\Registry;
+use ON\Data\Definition\Definitions;
 use ON\Data\Schema\Exception\InvalidSchemaException;
 use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RepresentationRelationSchema;
@@ -57,18 +57,24 @@ final class RepresentationRelationSchemaTest extends TestCase
 
 	private function users(): CollectionInterface
 	{
-		$registry = new Registry();
-		$users = $registry->collection('users')->primaryKey('id')->field('id')->end();
-		$users->hasMany('posts', 'posts');
-		$users->hasOne('profile', 'profiles');
+		$definitions = new Definitions();
+		$definitions->collection('posts')->primaryKey('id')->field('id', 'int')->end()->field('user_id', 'int')->end();
+		$definitions->collection('profiles')->primaryKey('id')->field('id', 'int')->end()->field('user_id', 'int')->end();
+		$users = $definitions->collection('users')->primaryKey('id')->field('id', 'int')->end();
+		$users->hasMany('posts', 'posts')->innerKey('id')->outerKey('user_id');
+		$users->hasOne('profile', 'profiles')->innerKey('id')->outerKey('user_id');
+		$registry = $definitions->build();
+		$users = $registry->getCollection('users');
 
 		return $users;
 	}
 
 	private function related(): RepresentationSchema
 	{
-		$registry = new Registry();
-		$related = $registry->collection('posts')->primaryKey('id')->field('id')->end();
+		$definitions = new Definitions();
+		$related = $definitions->collection('posts')->primaryKey('id')->field('id')->end();
+		$registry = $definitions->build();
+		$related = $registry->getCollection('posts');
 
 		return new RepresentationSchema($related);
 	}

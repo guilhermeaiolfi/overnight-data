@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\ON\Data\Mapper;
 
 use DateTimeImmutable;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Mapper\Exception\ConversionException;
@@ -742,39 +743,44 @@ final class ConversionGatewayTest extends TestCase
 
 	public function testConversionDoesNotMutateRegistryDefinitions(): void
 	{
-		$registry = new Registry();
-		$field = $registry->collection('users')->field('id', 'int')->nullable(true);
-		$before = $registry->all();
+		$definitions = new Definitions();
+		$definitions->collection('users')->field('id', 'int')->nullable(true);
+		$registry = $definitions->build();
+		$field = $registry->getCollection('users')->getField('id');
+		$before = $registry->toArray();
 
 		$gateway = ConversionGateway::createDefault();
 		$result = $gateway->to(StorageRepresentation::class, '10', PhpRepresentation::class, LeafNodeResolution::fromField($field));
 
 		self::assertSame(10, $result);
-		self::assertSame($before, $registry->all());
+		self::assertSame($before, $registry->toArray());
 	}
 
 	public function testLeafNodeResolutionFromFieldRetainsOnlyNameTypeAndNullability(): void
 	{
-		$registry = new Registry();
-		$field = $registry->collection('users')->field('id', 'int')->nullable(true)->description('ignored in metadata copy');
-		$before = $registry->all();
+		$definitions = new Definitions();
+		$definitions->collection('users')->field('id', 'int')->nullable(true)->description('ignored in metadata copy');
+		$registry = $definitions->build();
+		$field = $registry->getCollection('users')->getField('id');
+		$before = $registry->toArray();
 
 		$context = LeafNodeResolution::fromField($field);
 
 		self::assertSame('id', $context->getName());
 		self::assertSame('int', $context->getType());
 		self::assertTrue($context->isNullable());
-		self::assertSame($before, $registry->all());
+		self::assertSame($before, $registry->toArray());
 	}
 
 	public function testRestoredDefinitionsBehaveIdentically(): void
 	{
-		$registry = new Registry();
-		$registry->collection('users')->field('code', 'custom')->nullable(true);
-		$restored = new Registry($registry->all());
+		$definitions = new Definitions();
+		$definitions->collection('users')->field('code', 'custom')->nullable(true);
+		$registry = $definitions->build();
+		$restored = Registry::fromArray($registry->toArray());
 
-		$originalField = $registry->collection('users')->field('code');
-		$restoredField = $restored->collection('users')->field('code');
+		$originalField = $registry->getCollection('users')->getField('code');
+		$restoredField = $restored->getCollection('users')->getField('code');
 		$gateway = new ConversionGateway();
 		$gateway->getMapperManager()->register(CustomFieldType::class);
 

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\ON\Data\ORM\Query;
 
 use ON\Data\Database\QueryExecutorInterface;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Representation\State\RepresentationState;
@@ -340,23 +341,24 @@ final class WritableQueryExportTest extends TestCase
 
 	private function makeRegistry(): Registry
 	{
-		$registry = new Registry();
+		$definitions = new Definitions();
 
-		$registry->collection('users')
+		$definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('name', 'string')->end();
 
-		$registry->collection('posts')
+		$definitions->collection('posts')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('title', 'string')->end()
 			->field('user_id', 'int')->end();
 
-		$registry->getCollection('users')
+		$definitions->getCollection('users')
 			->hasMany('posts', 'posts')
 			->innerKey('id')
 			->outerKey('user_id');
+		$registry = $definitions->build();
 
 		return $registry;
 	}

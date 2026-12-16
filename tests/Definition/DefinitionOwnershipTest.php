@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\ON\Data\Definition;
 
 use ON\Data\Definition\Collection\Collection;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Display\BooleanDisplay;
 use ON\Data\Definition\Display\RawDisplay;
 use ON\Data\Definition\Exception\InvalidDefinitionClassException;
@@ -32,15 +33,16 @@ final class DefinitionOwnershipTest extends TestCase
 {
 	use PlainDataAsserts;
 
-	public function testExportedArrayHasNoPhpReferencesAndMutatingItDoesNotMutateLiveRegistry(): void
+	public function testExportedArrayHasNoPhpReferencesAndMutatingItDoesNotMutateLiveGraph(): void
 	{
-		$registry = new Registry();
-		$users = $registry->collection('users')
+		$definitions = new Definitions();
+		$users = $definitions->collection('users')
 			->table('users')
 			->primaryKey('id')
 			->metadata('labels', ['en' => 'Users'])
 			->extend(ValuePlugin::class, ['role' => 'root']);
 
+		$users->field('id', 'int')->end();
 		$email = $users->field('email', 'string')
 			->column('user_email')
 			->metadata('ui.hint', 'Primary email')
@@ -52,8 +54,8 @@ final class DefinitionOwnershipTest extends TestCase
 					->end()
 				->end();
 
-		$registry->collection('tags')->primaryKey('id')->field('id', 'int')->end()->end();
-		$registry->collection('user_tags')
+		$definitions->collection('tags')->primaryKey('id')->field('id', 'int')->end()->end();
+		$definitions->collection('user_tags')
 			->field('user_id', 'int')->end()
 			->field('tag_id', 'int')->end()
 			->end();
@@ -69,7 +71,12 @@ final class DefinitionOwnershipTest extends TestCase
 				->where(['status' => 'ok'])
 				->end();
 
-		$exported = $registry->all();
+		$draftExported = $definitions->toArray();
+		self::assertPlainData($draftExported);
+		self::assertNoPhpReferences($draftExported);
+
+		$registry = $definitions->build();
+		$exported = $registry->toArray();
 		self::assertPlainData($exported);
 		self::assertNoPhpReferences($exported);
 
@@ -81,29 +88,45 @@ final class DefinitionOwnershipTest extends TestCase
 		$exported['collections']['users']['relations']['tags']['where']['active'] = false;
 		$exported['collections']['users']['relations']['tags']['through']['where']['status'] = 'hacked';
 
+		$builtUsers = $registry->getCollection('users');
+		$builtEmail = $builtUsers?->getField('email');
+		$builtTagsRel = $builtUsers?->getRelation('tags');
+		self::assertInstanceOf(M2MRelation::class, $builtTagsRel);
+
 		self::assertSame('users', $users->getTable());
 		self::assertSame(['en' => 'Users'], $users->metadata('labels'));
 		self::assertSame('user_email', $email->getColumn());
-		self::assertSame(['a' => 'A'], $email->getPlugin(UiDefinitionPlugin::class)?->getInterface()->getChoices());
+		$draftDropdown = $email->getPlugin(UiDefinitionPlugin::class)?->getInterface();
+		self::assertInstanceOf(DropdownInterface::class, $draftDropdown);
+		self::assertSame(['a' => 'A'], $draftDropdown->getChoices());
 		self::assertSame(['active' => true], $tagsRel->getWhere());
 		self::assertSame(['status' => 'ok'], $tagsRel->getThrough()->getWhere());
+
+		self::assertSame('users', $builtUsers?->getTable());
+		self::assertSame(['en' => 'Users'], $builtUsers?->metadata('labels'));
+		self::assertSame('user_email', $builtEmail?->getColumn());
+		$builtDropdown = $builtEmail?->getPlugin(UiDefinitionPlugin::class)?->getInterface();
+		self::assertInstanceOf(DropdownInterface::class, $builtDropdown);
+		self::assertSame(['a' => 'A'], $builtDropdown->getChoices());
+		self::assertSame(['active' => true], $builtTagsRel->getWhere());
+		self::assertSame(['status' => 'ok'], $builtTagsRel->getThrough()->getWhere());
 	}
 
-	public function testRestoredRegistryIsCompletelyIndependentFromOriginal(): void
+	public function testRestoredDefinitionsAndRegistryAreCompletelyIndependentFromOriginal(): void
 	{
-		$original = new Registry();
+		$original = new Definitions();
 		$origUsers = $original->collection('users')->table('users')->primaryKey('id');
 		$origId = $origUsers->field('id', 'int')->column('user_id');
 		$origUi = $origId->extend(UiDefinitionPlugin::class);
 		$origDisplay = $origUi->display(BooleanDisplay::class)->labelOn('Active');
 		$origInterface = $origUi->interface(DropdownInterface::class)->placeholder('Choose')->choices(['x' => 'X']);
 
-		$restored = new Registry($original->all());
-		$restoredUsers = $restored->getCollection('users');
+		$restoredDefs = Definitions::fromArray($original->toArray());
+		$restoredUsers = $restoredDefs->getCollection('users');
 		self::assertNotNull($restoredUsers);
 
 		$restoredId = $restoredUsers->getField('id');
-		self::assertNotNull($restoredId);
+		self::assertInstanceOf(Field::class, $restoredId);
 		$restoredUi = $restoredId->getPlugin(UiDefinitionPlugin::class);
 		self::assertNotNull($restoredUi);
 		$restoredDisplay = $restoredUi->getDisplay();
@@ -128,12 +151,17 @@ final class DefinitionOwnershipTest extends TestCase
 		self::assertSame('Active', $origDisplay->getLabelOn());
 		self::assertSame('Choose', $origInterface->getPlaceholder());
 		self::assertSame(['x' => 'X'], $origInterface->getChoices());
+
+		$builtOriginal = $original->build();
+		$builtRestored = $restoredDefs->build();
+		self::assertSame('users', $builtOriginal->getCollection('users')?->getTable());
+		self::assertSame('users_v2', $builtRestored->getCollection('users')?->getTable());
 	}
 
 	public function testCallerReferenceAliasingIsEliminatedOnAssignment(): void
 	{
-		$registry = new Registry();
-		$users = $registry->collection('users')->primaryKey('id');
+		$definitions = new Definitions();
+		$users = $definitions->collection('users')->primaryKey('id');
 		$field = $users->field('status', 'string');
 		$relation = $users->hasMany('posts', 'posts');
 
@@ -165,9 +193,9 @@ final class DefinitionOwnershipTest extends TestCase
 
 	public function testUntouchedPayloadsPassThroughWithoutHydratingAndPreserveLazyIdentityForScopeSet(): void
 	{
-		$seed = new Registry();
+		$seed = new Definitions();
 		$seed->collection('users')->primaryKey('id')->field('id', 'int')->end()->end();
-		$raw = $seed->all();
+		$raw = $seed->build()->toArray();
 
 		// Inject untouched payloads with invalid class discriminators that would fail if eagerly hydrated
 		$raw['collections']['untouched_collection'] = [
@@ -186,13 +214,12 @@ final class DefinitionOwnershipTest extends TestCase
 		];
 		$raw['legacy_section'] = ['version' => 1, 'notes' => ['kept']];
 
-		$restored = new Registry($raw);
+		$restored = Registry::fromArray($raw);
 
 		// Hydrate only users and its 'id' field; untouched siblings must NOT be hydrated
 		$users = $restored->getCollection('users');
 		self::assertNotNull($users);
 		self::assertSame($users, $restored->getCollection('users'));
-		self::assertSame($users, $restored->collection('users'));
 		self::assertSame($users, $restored->getDefinition('users'));
 
 		// ScopeSet relies on stable spl_object_id() identity
@@ -203,7 +230,7 @@ final class DefinitionOwnershipTest extends TestCase
 		self::assertSame([$scope], $scopeSet->forCollection($restored->getCollection('users')));
 
 		// Exporting preserves untouched payloads verbatim without hydrating them
-		$exported = $restored->all();
+		$exported = $restored->toArray();
 		self::assertSame($raw['collections']['untouched_collection'], $exported['collections']['untouched_collection']);
 		self::assertSame($raw['collections']['users']['fields']['untouched_field'], $exported['collections']['users']['fields']['untouched_field']);
 		self::assertSame($raw['collections']['users']['relations']['untouched_rel'], $exported['collections']['users']['relations']['untouched_rel']);
@@ -217,8 +244,8 @@ final class DefinitionOwnershipTest extends TestCase
 
 	public function testNonCacheableAndSelfReferentialDataAreRejectedImmediatelyOnAssignment(): void
 	{
-		$registry = new Registry();
-		$users = $registry->collection('users')->primaryKey('id');
+		$definitions = new Definitions();
+		$users = $definitions->collection('users')->primaryKey('id');
 		$field = $users->field('name', 'string');
 		$relation = $users->relation('tags', M2MRelation::class)->collection('tags');
 		$through = $relation->through('user_tags');
@@ -228,8 +255,8 @@ final class DefinitionOwnershipTest extends TestCase
 		$cycle['self'] = &$cycle;
 
 		$assignments = [
-			'registry metadata object' => static fn () => $registry->metadata('bad', new stdClass()),
-			'registry metadata cycle' => static fn () => $registry->metadata('cycle', $cycle),
+			'definitions metadata object' => static fn () => $definitions->metadata('bad', new stdClass()),
+			'definitions metadata cycle' => static fn () => $definitions->metadata('cycle', $cycle),
 			'collection metadata closure' => static fn () => $users->metadata('cb', static fn () => null),
 			'collection metadata cycle' => static fn () => $users->metadata('cycle', $cycle),
 			'field metadata object' => static fn () => $field->metadata('obj', new stdClass()),
@@ -256,8 +283,10 @@ final class DefinitionOwnershipTest extends TestCase
 			}
 		}
 
-		// Untouched raw payload containing an object is still caught by Registry::all()
-		$corrupted = new Registry([
+		// Untouched raw payload containing an object is still caught by Registry::toArray()
+		$corrupted = Registry::fromArray([
+			'kind' => Registry::FORMAT_KIND,
+			'version' => Registry::FORMAT_VERSION,
 			'collections' => [
 				'broken' => [
 					'class' => Collection::class,
@@ -267,14 +296,14 @@ final class DefinitionOwnershipTest extends TestCase
 		]);
 
 		$this->expectException(InvalidDefinitionDataException::class);
-		$corrupted->all();
+		$corrupted->toArray();
 	}
 
 	public function testFailedAssignmentsLeaveNoPartialState(): void
 	{
-		$registry = new Registry();
-		$field = $registry->collection('posts')->field('title', 'string')->validation('required');
-		$before = $registry->all();
+		$definitions = new Definitions();
+		$field = $definitions->collection('posts')->field('title', 'string')->validation('required');
+		$before = $definitions->toArray();
 		foreach ([
 			static fn () => $field->validation('other', ['other' => new stdClass()]),
 			static fn () => $field->extend(ValuePlugin::class, new stdClass()),
@@ -283,24 +312,32 @@ final class DefinitionOwnershipTest extends TestCase
 				$assign();
 				self::fail('Invalid assignment was accepted.');
 			} catch (InvalidDefinitionDataException) {
-				self::assertSame($before, $registry->all());
+				self::assertSame($before, $definitions->toArray());
 			}
 		}
 	}
 
 	public function testCacheCannotAdoptLiveNodesFromAnotherRegistry(): void
 	{
-		$source = new Registry();
-		$users = $source->collection('users');
-		$id = $users->field('id', 'int');
-		$manager = $users->hasOne('manager', 'users');
+		$source = new Definitions();
+		$usersDraft = $source->collection('users')->field('id', 'int')->end();
+		$usersDraft->hasOne('manager', 'users')->innerKey('id')->outerKey('id');
+		$built = $source->build();
+		$users = $built->getCollection('users');
+		$id = $users?->getField('id');
+		$manager = $users?->getRelation('manager');
+
 		foreach ([
 			$users,
 			['class' => Collection::class, 'fields' => ['id' => $id]],
 			['class' => Collection::class, 'relations' => ['manager' => $manager]],
 		] as $payload) {
 			try {
-				(new Registry(['collections' => ['users' => $payload]]))->getCollection('users');
+				Registry::fromArray([
+					'kind' => Registry::FORMAT_KIND,
+					'version' => Registry::FORMAT_VERSION,
+					'collections' => ['users' => $payload],
+				])->getCollection('users');
 				self::fail('A cache entry must never reuse a foreign node.');
 			} catch (InvalidDefinitionDataException $exception) {
 				self::assertStringContainsString('must be an array', $exception->getMessage());
@@ -310,8 +347,8 @@ final class DefinitionOwnershipTest extends TestCase
 
 	public function testTypedValuesLikeStorageTypeAndSqlDefaultStayTypedInMemoryAndNormalizeOnExport(): void
 	{
-		$registry = new Registry();
-		$users = $registry->collection('users');
+		$definitions = new Definitions();
+		$users = $definitions->collection('users');
 		$uuid = StorageType::uuid();
 		$now = SqlDefault::currentTimestamp();
 
@@ -322,12 +359,12 @@ final class DefinitionOwnershipTest extends TestCase
 		self::assertSame($uuid, $field->getDataType());
 		self::assertSame($now, $field->getDefault());
 
-		$exported = $registry->all();
+		$exported = $definitions->build()->toArray();
 		self::assertPlainData($exported);
 		self::assertIsArray($exported['collections']['users']['fields']['external_id']['data_type']);
 		self::assertIsArray($exported['collections']['users']['fields']['external_id']['default']);
 
-		$restoredField = (new Registry($exported))->getCollection('users')?->getField('external_id');
+		$restoredField = Registry::fromArray($exported)->getCollection('users')?->getField('external_id');
 		self::assertNotNull($restoredField);
 		self::assertInstanceOf(StorageType::class, $restoredField->getDataType());
 		self::assertTrue($uuid->equals($restoredField->getDataType()));
@@ -337,8 +374,8 @@ final class DefinitionOwnershipTest extends TestCase
 
 	public function testCustomSubclassesAndPluginsWithTypedStateRoundTripCleanly(): void
 	{
-		$registry = new Registry();
-		$users = $registry->collection('users');
+		$definitions = new Definitions();
+		$users = $definitions->collection('users');
 
 		$users->extend(AuditDefinitionPlugin::class)
 			->enabled(true)
@@ -359,11 +396,11 @@ final class DefinitionOwnershipTest extends TestCase
 				->end()
 			->end();
 
-		$exported = $registry->all();
+		$exported = $definitions->build()->toArray();
 		self::assertPlainData($exported);
 		self::assertNoPhpReferences($exported);
 
-		$restored = new Registry($exported);
+		$restored = Registry::fromArray($exported);
 		$restoredUsers = $restored->getCollection('users');
 		self::assertNotNull($restoredUsers);
 
@@ -387,7 +424,7 @@ final class DefinitionOwnershipTest extends TestCase
 		self::assertSame('AAA-999', $interface->getMask());
 		self::assertSame(['mask' => 'AAA-999'], $interface->getOptions());
 
-		self::assertSame($exported, $restored->all());
+		self::assertSame($exported, $restored->toArray());
 	}
 
 	/**
@@ -417,6 +454,7 @@ final class AuditDefinitionPlugin extends DefinitionPlugin
 
 	public function enabled(bool $enabled): self
 	{
+		$this->assertMutable('enabled');
 		$this->enabled = $enabled;
 
 		return $this;
@@ -429,6 +467,7 @@ final class AuditDefinitionPlugin extends DefinitionPlugin
 
 	public function actorField(?string $actorField): self
 	{
+		$this->assertMutable('actorField');
 		$this->actorField = $actorField;
 
 		return $this;
@@ -464,6 +503,7 @@ final class PatternField extends Field
 
 	public function pattern(?string $pattern): self
 	{
+		$this->assertMutable('pattern');
 		$this->pattern = $pattern;
 
 		return $this;
@@ -497,6 +537,7 @@ final class BadgeDisplay extends RawDisplay
 
 	public function pill(bool $pill): self
 	{
+		$this->assertMutable('pill');
 		$this->pill = $pill;
 
 		return $this;
@@ -530,6 +571,7 @@ final class MaskedInputInterface extends AbstractInterface
 
 	public function mask(?string $mask): self
 	{
+		$this->assertMutable('mask');
 		$this->mask = $mask;
 
 		return $this;

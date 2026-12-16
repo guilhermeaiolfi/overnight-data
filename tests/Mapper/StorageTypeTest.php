@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Tests\ON\Data\Mapper;
 
 use InvalidArgumentException;
-use ON\Data\Definition\Registry;
+use ON\Data\Definition\Definitions;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Mapper\Field\BackedEnumFieldType;
 use ON\Data\Mapper\Field\BigIntFieldType;
@@ -140,15 +140,15 @@ final class StorageTypeTest extends TestCase
 		?int $maxLength,
 		StorageType $expected,
 	): void {
-		$registry = new Registry();
-		$collection = $registry->collection('items');
-		$field = $collection->field('value', $fieldType);
+		$definitions = new Definitions();
+		$field = $definitions->collection('items')->field('value', $fieldType);
 		if ($maxLength !== null) {
 			$field->maxLength($maxLength);
 		}
+		$builtField = $definitions->build()->getCollection('items')->getField('value');
 
 		$gateway = ConversionGateway::createDefault();
-		$resolved = $gateway->resolveStorageType($field);
+		$resolved = $gateway->resolveStorageType($builtField);
 
 		self::assertNotNull($resolved);
 		self::assertTrue($expected->equals($resolved));
@@ -156,8 +156,9 @@ final class StorageTypeTest extends TestCase
 
 	public function testExplicitColumnDeclarationKeepsTheDecimalHandlerDefault(): void
 	{
-		$field = (new Registry())->collection('payments')->field('amount', 'decimal');
-		$field->dataType('TEXT');
+		$definitions = new Definitions();
+		$definitions->collection('payments')->field('amount', 'decimal')->dataType('TEXT');
+		$field = $definitions->build()->getCollection('payments')->getField('amount');
 
 		$type = ConversionGateway::createDefault()->resolveStorageType($field);
 
@@ -167,13 +168,19 @@ final class StorageTypeTest extends TestCase
 
 	public function testConversionGatewayResolvesCustomAndUnannotatedFieldTypes(): void
 	{
-		$registry = new Registry();
-		$collection = $registry->collection('documents');
-		$fileAlias = $collection->field('attachment', 'file');
-		$fileClass = $collection->field('thumbnail', StorageFileFieldType::class);
-		$customWithoutProvider = $collection->field('code', 'custom');
-		$customClassWithoutProvider = $collection->field('code_cls', CustomFieldType::class);
-		$unregistered = $collection->field('raw', 'varchar(32)');
+		$definitions = new Definitions();
+		$collection = $definitions->collection('documents');
+		$collection->field('attachment', 'file');
+		$collection->field('thumbnail', StorageFileFieldType::class);
+		$collection->field('code', 'custom');
+		$collection->field('code_cls', CustomFieldType::class);
+		$collection->field('raw', 'varchar(32)');
+		$built = $definitions->build()->getCollection('documents');
+		$fileAlias = $built->getField('attachment');
+		$fileClass = $built->getField('thumbnail');
+		$customWithoutProvider = $built->getField('code');
+		$customClassWithoutProvider = $built->getField('code_cls');
+		$unregistered = $built->getField('raw');
 
 		$gateway = ConversionGateway::createDefault();
 		$gateway->getMapperManager()

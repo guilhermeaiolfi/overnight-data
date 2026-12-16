@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\Mapper;
 
-use ON\Data\Definition\Registry;
+use ON\Data\Definition\Definitions;
 use ON\Data\Mapper\ConversionGateway;
 use function ON\Data\Mapper\map;
 use ON\Data\Mapper\MappingNode;
@@ -132,10 +132,12 @@ final class MappingRuntimeSharedInstanceTest extends TestCase
 	#[DataProvider('builtinResolvers')]
 	public function testRetainedResolverDoesNotRetainOperationHelpers(string $resolverClass, mixed $target): void
 	{
-		$registry = new Registry();
-		$registry->collection('children')->primaryKey('id')->field('id', 'int')->end()->field('parent_id', 'int')->end();
-		$parents = $registry->collection('parents')->primaryKey('id')->field('id', 'int')->end();
+		$definitions = new Definitions();
+		$definitions->collection('children')->primaryKey('id')->field('id', 'int')->end()->field('parent_id', 'int')->end();
+		$parents = $definitions->collection('parents')->primaryKey('id')->field('id', 'int')->end();
 		$parents->hasMany('child', 'children')->innerKey('id')->outerKey('parent_id');
+		$registry = $definitions->build();
+		$parents = $registry->getCollection('parents');
 		$gateway = ConversionGateway::createDefault();
 		$runtime = new MappingRuntime($gateway->getMapperManager());
 		$options = (new MappingOptions($gateway))->withArguments([$parents]);

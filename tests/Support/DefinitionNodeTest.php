@@ -6,6 +6,8 @@ namespace Tests\ON\Data\Support;
 
 use LogicException;
 use ON\Data\Definition\Collection\Collection;
+use ON\Data\Definition\Collection\CollectionDraft;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use PHPUnit\Framework\TestCase;
 use Tests\ON\Data\PlainDataAsserts;
@@ -16,62 +18,62 @@ final class DefinitionNodeTest extends TestCase
 
 	public function testCustomCollectionStateRoundTripsViaExportAndHydrateHooks(): void
 	{
-		$registry = new Registry();
-		$collection = $registry->collection('users', TestStatefulCollectionNode::class);
-		self::assertInstanceOf(TestStatefulCollectionNode::class, $collection);
+		$definitions = new Definitions();
+		$draft = $definitions->collection('users', TestStatefulCollectionDraft::class);
+		self::assertInstanceOf(TestStatefulCollectionDraft::class, $draft);
 
-		$collection->table('app_users')->tenantScoped(true)->tags(['core', 'auth']);
+		$draft->table('app_users')->tenantScoped(true)->tags(['core', 'auth']);
 
-		$exported = $registry->all();
+		$draftExported = $definitions->toArray();
+		self::assertPlainData($draftExported);
+		self::assertSame('app_users', $draftExported['collections']['users']['table']);
+		self::assertTrue($draftExported['collections']['users']['tenantScoped']);
+		self::assertSame(['core', 'auth'], $draftExported['collections']['users']['tags']);
+
+		$restoredDraft = Definitions::fromArray($draftExported)->getCollection('users');
+		self::assertInstanceOf(TestStatefulCollectionDraft::class, $restoredDraft);
+		self::assertTrue($restoredDraft->isTenantScoped());
+		self::assertSame(['core', 'auth'], $restoredDraft->getTags());
+
+		$registry = $definitions->build();
+		$builtCollection = $registry->getCollection('users');
+		self::assertInstanceOf(TestStatefulCollectionNode::class, $builtCollection);
+		self::assertTrue($builtCollection->isTenantScoped());
+		self::assertSame(['core', 'auth'], $builtCollection->getTags());
+
+		$exported = $registry->toArray();
 		self::assertPlainData($exported);
 		self::assertSame('app_users', $exported['collections']['users']['table']);
 		self::assertTrue($exported['collections']['users']['tenantScoped']);
 		self::assertSame(['core', 'auth'], $exported['collections']['users']['tags']);
 
-		$restored = new Registry($exported);
+		$restored = Registry::fromArray($exported);
 		$restoredCollection = $restored->getCollection('users');
 		self::assertInstanceOf(TestStatefulCollectionNode::class, $restoredCollection);
 		self::assertTrue($restoredCollection->isTenantScoped());
 		self::assertSame(['core', 'auth'], $restoredCollection->getTags());
-		self::assertSame($exported, $restored->all());
+		self::assertSame($exported, $restored->toArray());
 	}
 
 	public function testDefinitionNodesCannotBeCloned(): void
 	{
-		$node = (new Registry())->collection('users', TestCollectionNode::class);
+		$node = (new Definitions())->collection('users', TestCollectionDraft::class);
 
 		$this->expectException(LogicException::class);
 		clone $node;
 	}
 }
 
-final class TestStatefulCollectionNode extends Collection
+trait TestStatefulCollectionState
 {
 	private bool $tenantScoped = false;
 
 	/** @var list<string> */
 	private array $tags = [];
 
-	public function tenantScoped(bool $tenantScoped): self
-	{
-		$this->tenantScoped = $tenantScoped;
-
-		return $this;
-	}
-
 	public function isTenantScoped(): bool
 	{
 		return $this->tenantScoped;
-	}
-
-	/**
-	 * @param list<string> $tags
-	 */
-	public function tags(array $tags): self
-	{
-		$this->tags = array_values($tags);
-
-		return $this;
 	}
 
 	/**
@@ -103,6 +105,40 @@ final class TestStatefulCollectionNode extends Collection
 	}
 }
 
-final class TestCollectionNode extends Collection
+final class TestStatefulCollectionDraft extends CollectionDraft
+{
+	use TestStatefulCollectionState;
+
+	public function tenantScoped(bool $tenantScoped): self
+	{
+		$this->assertMutable('tenantScoped');
+		$this->tenantScoped = $tenantScoped;
+
+		return $this;
+	}
+
+	/**
+	 * @param list<string> $tags
+	 */
+	public function tags(array $tags): self
+	{
+		$this->assertMutable('tags');
+		$this->tags = array_values($tags);
+
+		return $this;
+	}
+
+	protected function defaultRuntimeClass(): string
+	{
+		return TestStatefulCollectionNode::class;
+	}
+}
+
+final class TestStatefulCollectionNode extends Collection
+{
+	use TestStatefulCollectionState;
+}
+
+final class TestCollectionDraft extends CollectionDraft
 {
 }

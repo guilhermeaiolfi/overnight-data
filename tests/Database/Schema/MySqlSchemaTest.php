@@ -13,8 +13,8 @@ use ON\Data\Database\Schema\Diff\SchemaComparator;
 use ON\Data\Database\Schema\SchemaSynchronizer;
 use ON\Data\Database\Schema\TableSchema;
 use ON\Data\Database\Sql\Dialect\MySqlDialect;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Field\SqlDefault;
-use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\ForeignKeyAction;
 use ON\Data\Mapper\StorageType;
 use PHPUnit\Framework\TestCase;
@@ -107,8 +107,8 @@ final class MySqlSchemaTest extends TestCase
 			],
 		]);
 
-		$registry = new Registry();
-		$registry->collection('user')
+		$definitions = new Definitions();
+		$definitions->collection('user')
 			->table('users')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->unsigned()->end()
@@ -117,12 +117,13 @@ final class MySqlSchemaTest extends TestCase
 			->field('balance', 'decimal')->decimal(12, 4)->unsigned()->default('0.0000')->end()
 			->field('created_at', 'datetime')->default(SqlDefault::currentTimestamp())->end()
 			->end();
-		$registry->collection('post')
+		$definitions->collection('post')
 			->table('posts')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->unsigned()->end()
 			->belongsTo('author', 'user')->innerKey('user_id')->outerKey('id')->nullable(false)->onDelete(ForeignKeyAction::CASCADE)->end()
 			->end();
+		$registry = $definitions->build();
 
 		$diff = (new SchemaSynchronizer())->diff($registry, $connection);
 		self::assertTrue($diff->isEmpty());
@@ -196,21 +197,22 @@ final class MySqlSchemaTest extends TestCase
 			}
 		};
 
-		$registry = new Registry();
-		$registry->collection('member')
+		$definitions = new Definitions();
+		$definitions->collection('member')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->unsigned()->end()
 			->field('team_id', 'int')->unsigned()->nullable(false)->end()
 			->end();
-		$registry->collection('team')
+		$definitions->collection('team')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->unsigned()->end()
 			->field('lead_member_id', 'int')->unsigned()->nullable(true)->end()
 			->belongsTo('lead', 'member')->innerKey('lead_member_id')->outerKey('id')->end()
 			->end();
-		$registry->getCollection('member')
+		$definitions->getCollection('member')
 			?->belongsTo('team', 'team')->innerKey('team_id')->outerKey('id')->end()
 			->end();
+		$registry = $definitions->build();
 
 		$result = (new SchemaSynchronizer())->push($registry, $connection);
 

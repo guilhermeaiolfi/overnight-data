@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\Mapper;
 
-use ON\Data\Definition\Registry;
+use ON\Data\Definition\Definitions;
 use ON\Data\Mapper\Attribute\MapCollection;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Mapper\Exception\MappingException;
@@ -555,29 +555,33 @@ final class RecursiveMappingTest extends TestCase
 
 	private function postsDefinition(): object
 	{
-		$registry = new Registry();
-		$users = $registry->collection('users');
+		$definitions = new Definitions();
+		$users = $definitions->collection('users');
 		$users->field('id', 'int');
 		$users->field('name', 'string');
 		$users->field('active', 'bool');
 
-		$posts = $registry->collection('posts');
+		$posts = $definitions->collection('posts');
 		$posts->field('id', 'int');
-		$posts->belongsTo('author', 'users');
-		$posts->belongsTo('writer', 'users');
+		$posts->belongsTo('author', 'users')->innerKey('author_id')->outerKey('id')->end();
+		$posts->belongsTo('writer', 'users')->innerKey('writer_id')->outerKey('id')->end();
+		$registry = $definitions->build();
+		$posts = $registry->getCollection('posts');
 
 		return $posts;
 	}
 
 	private function conflictingPostsDefinition(): object
 	{
-		$registry = new Registry();
-		$users = $registry->collection('users');
+		$definitions = new Definitions();
+		$users = $definitions->collection('users');
 		$users->field('id', 'int');
 
-		$posts = $registry->collection('posts');
+		$posts = $definitions->collection('posts');
 		$posts->field('id', 'string');
-		$posts->belongsTo('author', 'users');
+		$posts->belongsTo('author', 'users')->innerKey('author_id')->outerKey('id')->end();
+		$registry = $definitions->build();
+		$posts = $registry->getCollection('posts');
 
 		return $posts;
 	}

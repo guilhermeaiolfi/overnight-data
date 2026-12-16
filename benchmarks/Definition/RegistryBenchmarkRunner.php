@@ -16,14 +16,14 @@ final class RegistryBenchmarkRunner
 	/** @return array<string, mixed> */
 	public function run(int $modules): array
 	{
-		$registry = DefinitionSchemaFixture::author($modules);
+		$registry = DefinitionSchemaFixture::author($modules)->build();
 		$file = tempnam(sys_get_temp_dir(), 'ondata-bench-');
 		if ($file === false) {
 			throw new RuntimeException('Could not create temporary cache file.');
 		}
 
 		try {
-			$source = self::renderCachePhp($registry->all());
+			$source = self::renderCachePhp($registry->toArray());
 			if (file_put_contents($file, $source) !== strlen($source)) {
 				throw new RuntimeException('Could not write cache file.');
 			}
@@ -31,28 +31,28 @@ final class RegistryBenchmarkRunner
 			// A real PHP cache round-trip breaks references into the live definition graph.
 			$data = require $file;
 			DefinitionSchemaFixture::assertDetached($data);
-			if ($data !== $registry->all() || count($data['collections']) !== 6 * $modules) {
+			if ($data !== $registry->toArray() || count($data['collections']) !== 6 * $modules) {
 				throw new RuntimeException('Unexpected cached schema.');
 			}
 
 			$target = DefinitionSchemaFixture::firstAccessTarget($modules);
 			$targets = DefinitionSchemaFixture::repeatedLookupTargets($modules);
 			$count = count($targets);
-			$hot = new Registry($data);
+			$hot = Registry::fromArray($data);
 			foreach ($targets as $lookup) {
 				self::probeHotLookup($hot, $lookup);
 			}
 
 			$stages = [
-				'author_build' => self::measure(static fn () => DefinitionSchemaFixture::author($modules)),
-				'export_array' => self::measure($registry->all(...)),
+				'author_build' => self::measure(static fn () => DefinitionSchemaFixture::author($modules)->build()),
+				'export_array' => self::measure($registry->toArray(...)),
 				'cache_generate' => self::measure(static fn () => self::renderCachePhp($data)),
 				'cache_load' => self::measure(static fn () => require $file),
-				'restore_warm' => self::measure(static fn () => new Registry($data), 100),
+				'restore_warm' => self::measure(static fn () => Registry::fromArray($data), 100),
 				'first_access' => self::measure(
 					static fn (int $i, array $fresh) => self::probeFirstAccess($fresh[$i], $target),
 					20,
-					static fn (int $size) => array_map(static fn () => new Registry($data), range(1, $size)),
+					static fn (int $size) => array_map(static fn () => Registry::fromArray($data), range(1, $size)),
 				),
 				'repeated_lookup' => self::measure(
 					static fn (int $i) => self::probeHotLookup($hot, $targets[$i % $count]),
@@ -159,7 +159,8 @@ final class RegistryBenchmarkRunner
 			}
 
 			$interface = $ui->getInterface();
-			$sink += strlen($ui->getDisplay()->getType())
+			$display = $ui->getDisplay();
+			$sink += strlen($display !== null ? $display->getType() : '')
 				+ ($interface instanceof DropdownInterface ? count($interface->getChoices()) : 0);
 		}
 

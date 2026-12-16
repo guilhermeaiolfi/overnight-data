@@ -4,9 +4,10 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\Definition;
 
+use ON\Data\Definition\Collection\CollectionDraft;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Plugin\CycleCollectionPlugin;
-use ON\Data\Definition\Registry;
 use PHPUnit\Framework\TestCase;
 use stdClass;
 use Tests\ON\Data\Fixture\CustomMapper;
@@ -16,14 +17,24 @@ final class RegistryCollectionTest extends TestCase
 {
 	public function testRegistryTracksCollectionsAndDefinitionFiles(): void
 	{
-		$registry = new Registry();
+		$definitions = new Definitions();
 
-		$users = $registry->collection('users');
-		$posts = $registry->collection('posts');
+		$usersDraft = $definitions->collection('users');
+		$postsDraft = $definitions->collection('posts');
 
+		self::assertInstanceOf(CollectionDraft::class, $usersDraft);
+		self::assertNotInstanceOf(CollectionInterface::class, $usersDraft);
+		self::assertSame('users', $usersDraft->getName());
+		self::assertSame('users', $usersDraft->getTable());
+		self::assertSame($usersDraft, $definitions->getCollection('users'));
+		self::assertNull($definitions->getCollection('missing'));
+		self::assertSame(['users', 'posts'], array_keys($definitions->getCollections()));
+
+		$registry = $definitions->build();
+		$users = $registry->getCollection('users');
+		self::assertInstanceOf(CollectionInterface::class, $users);
 		self::assertSame('users', $users->getName());
 		self::assertSame('users', $users->getTable());
-		self::assertSame($users, $registry->getCollection('users'));
 		self::assertNull($registry->getCollection('missing'));
 		self::assertSame(['users', 'posts'], array_keys($registry->getCollections()));
 
@@ -33,23 +44,23 @@ final class RegistryCollectionTest extends TestCase
 		self::assertSame(['users', 'posts'], array_values($files)[0]);
 	}
 
-	public function testRepeatedCollectionCreationReturnsExistingWrapperAndRejectsConflictingClass(): void
+	public function testRepeatedCollectionCreationReturnsExistingDraft(): void
 	{
-		$registry = new Registry();
-		$original = $registry->collection('article');
+		$definitions = new Definitions();
+		$original = $definitions->collection('article');
 
-		self::assertSame($original, $registry->collection('article'));
+		self::assertSame($original, $definitions->collection('article'));
 	}
 
 	public function testCollectionCharacterizationIncludesStandaloneMapperAndSourceChanges(): void
 	{
-		$registry = new Registry();
-		$collection = $registry->collection('report');
+		$definitions = new Definitions();
+		$draft = $definitions->collection('report');
 
-		self::assertFalse($collection->hasPlugin(CycleCollectionPlugin::class));
-		self::assertNull($collection->getSource());
+		self::assertFalse($draft->hasPlugin(CycleCollectionPlugin::class));
+		self::assertNull($draft->getSource());
 
-		$collection
+		$draft
 			->database('analytics')
 			->parentCollection('base_report')
 			->extend(CycleCollectionPlugin::class)
@@ -64,6 +75,12 @@ final class RegistryCollectionTest extends TestCase
 			->hidden(true)
 			->table('custom_reports');
 
+		self::assertSame($definitions, $draft->end());
+
+		$registry = $definitions->build();
+		$collection = $registry->getCollection('report');
+		self::assertNotNull($collection);
+
 		$cycle = $collection->getPlugin(CycleCollectionPlugin::class);
 		self::assertSame('analytics', $collection->getDatabase());
 		self::assertSame(stdClass::class, $cycle?->getEntity());
@@ -76,20 +93,22 @@ final class RegistryCollectionTest extends TestCase
 		self::assertSame('report-description', $collection->getDescription());
 		self::assertTrue($collection->isHidden());
 		self::assertSame('custom_reports', $collection->getTable());
-		self::assertSame($registry, $collection->end());
 		self::assertSame($registry, $collection->getRegistry());
 	}
 
 	public function testCollectionFieldAndRowHelpersPreserveLegacyBehavior(): void
 	{
-		$registry = new Registry();
-		$collection = $registry->collection('post')->primaryKey('id');
+		$definitions = new Definitions();
+		$draft = $definitions->collection('post')->primaryKey('id');
 
-		$collection->field('id', 'int')->column('post_id')->nullable(false)->end();
-		$collection->field('title', 'string')->column('post_title')->end();
-		$collection->field('secret', 'string')->column('secret_value')->hidden(true)->end();
+		$draft->field('id', 'int')->column('post_id')->nullable(false)->end();
+		$draft->field('title', 'string')->column('post_title')->end();
+		$draft->field('secret', 'string')->column('secret_value')->hidden(true)->end();
 
-		self::assertSame($collection->getFields()->get('id'), $collection->field('id'));
+		self::assertSame($draft->getFields()->get('id'), $draft->field('id'));
+
+		$collection = $definitions->build()->getCollection('post');
+		self::assertNotNull($collection);
 		self::assertTrue($collection->hasPrimaryKey());
 		self::assertSame(['id'], $collection->getPrimaryKey());
 		self::assertSame(['post_id'], $collection->getPrimaryKeyColumns());
@@ -109,25 +128,27 @@ final class RegistryCollectionTest extends TestCase
 
 	public function testGetPrimaryKeyFieldsAlwaysReturnsCanonicalArray(): void
 	{
-		$registry = new Registry();
-		$single = $registry->collection('single')
+		$definitions = new Definitions();
+		$definitions->collection('single')
 			->primaryKey('id')
 			->field('id', 'int')->end()
-			->end()
-			->getCollection('single');
+			->end();
 
+		$definitions->collection('composite')
+			->primaryKey('tenant_id', 'slug')
+			->field('tenant_id', 'int')->end()
+			->field('slug', 'string')->end()
+			->end();
+
+		$registry = $definitions->build();
+
+		$single = $registry->getCollection('single');
 		self::assertInstanceOf(CollectionInterface::class, $single);
 		self::assertSame(['id'], $single->getPrimaryKey());
 		self::assertCount(1, $single->getPrimaryKeyFields());
 		self::assertSame('id', $single->getPrimaryKeyFields()[0]->getName());
 
-		$composite = $registry->collection('composite')
-			->primaryKey('tenant_id', 'slug')
-			->field('tenant_id', 'int')->end()
-			->field('slug', 'string')->end()
-			->end()
-			->getCollection('composite');
-
+		$composite = $registry->getCollection('composite');
 		$fields = $composite?->getPrimaryKeyFields();
 		self::assertIsArray($fields);
 		self::assertCount(2, $fields);

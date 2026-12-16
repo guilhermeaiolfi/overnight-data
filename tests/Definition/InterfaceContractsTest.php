@@ -6,8 +6,8 @@ namespace Tests\ON\Data\Definition;
 
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\DefinitionInterface;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Field\FieldInterface;
-use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\RelationInterface;
 use function ON\Data\Mapper\map;
 use ON\Data\Mapper\Representation\WireRepresentation;
@@ -22,22 +22,23 @@ final class InterfaceContractsTest extends TestCase
 {
 	public function testDefinitionFieldAndRelationInterfacesExposeMetadataAndPlugins(): void
 	{
-		$registry = new Registry();
-		$registry->collection('users')
+		$definitions = new Definitions();
+		$definitions->collection('users')
 			->primaryKey('id')
+			->extend(ValuePlugin::class, 'person')
 			->field('id', 'int')->end()
-			->field('name', 'string')->end()
-			->hasMany('posts', 'posts')->innerKey('id')->outerKey('user_id')->end()
+			->field('name', 'string')->metadata('ui::hint', 'Full name')->end()
+			->hasMany('posts', 'posts')->innerKey('id')->outerKey('user_id')->metadata('graphql::resolver', 'postsByUser')->end()
 			->end();
-		$registry->collection('posts')
+		$definitions->collection('posts')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('user_id', 'int')->end()
 			->end();
 
+		$registry = $definitions->build();
 		$collection = $registry->getCollection('users');
 		self::assertNotNull($collection);
-		$collection->extend(ValuePlugin::class, 'person');
 
 		$field = $collection->getField('name');
 		self::assertNotNull($field);
@@ -61,13 +62,11 @@ final class InterfaceContractsTest extends TestCase
 
 	private function assertFieldMetadataContract(FieldInterface $field): void
 	{
-		$field->metadata('ui::hint', 'Full name');
 		self::assertSame('Full name', $field->metadata('ui::hint'));
 	}
 
 	private function assertRelationMetadataContract(RelationInterface $relation): void
 	{
-		$relation->metadata('graphql::resolver', 'postsByUser');
 		self::assertSame('postsByUser', $relation->metadata('graphql::resolver'));
 	}
 

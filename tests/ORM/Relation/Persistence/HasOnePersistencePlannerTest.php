@@ -7,7 +7,7 @@ namespace Tests\ON\Data\ORM\Relation\Persistence;
 use ON\Data\Database\Pdo\PdoConnection;
 use ON\Data\Database\Sql\SqlCommandExecutor;
 use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\Definition\Registry;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Relation\BelongsToRelation;
 use ON\Data\Definition\Relation\HasOneRelation;
 use ON\Data\ORM\Exception\RelationPersistenceException;
@@ -215,10 +215,13 @@ final class HasOnePersistencePlannerTest extends TestCase
 
 	public function testPassingBelongsToRelationThrows(): void
 	{
-		$registry = new Registry();
-		$registry->collection('users')->primaryKey('id')->field('id', 'int')->end()->end();
-		$posts = $registry->collection('posts')->primaryKey('id')->field('id', 'int')->end()->field('user_id', 'int')->end();
-		$relation = $posts->belongsTo('author', 'users')->innerKey('user_id')->outerKey('id');
+		$definitions = new Definitions();
+		$definitions->collection('users')->primaryKey('id')->field('id', 'int')->end()->end();
+		$posts = $definitions->collection('posts')->primaryKey('id')->field('id', 'int')->end()->field('user_id', 'int')->end();
+		$posts->belongsTo('author', 'users')->innerKey('user_id')->outerKey('id');
+		$registry = $definitions->build();
+		$posts = $registry->getCollection('posts');
+		$relation = $posts->getRelation('author');
 		self::assertInstanceOf(BelongsToRelation::class, $relation);
 		$change = new ToOneRelationChange(RecordSnapshot::new($posts, ['user_id' => null]), 'author', null, RecordSnapshot::new($posts), RelationLoadKnowledge::Full);
 
@@ -396,21 +399,26 @@ final class HasOnePersistencePlannerTest extends TestCase
 	 */
 	private function singleKeyModel(bool $nullable = false, bool $exclusive = false): array
 	{
-		$registry = new Registry();
-		$profiles = $registry->collection('profiles')
+		$definitions = new Definitions();
+		$profiles = $definitions->collection('profiles')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('label', 'string')->end()
 			->field('user_id', 'int')->end();
-		$users = $registry->collection('users')
+		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('name', 'string')->end();
-		$relation = $users->hasOne('profile', 'profiles')
+		$users->hasOne('profile', 'profiles')
 			->innerKey('id')
 			->outerKey('user_id')
 			->nullable($nullable)
 			->exclusive($exclusive);
+		$registry = $definitions->build();
+		$profiles = $registry->getCollection('profiles');
+		$users = $registry->getCollection('users');
+		$relation = $users->getRelation('profile');
+		self::assertInstanceOf(HasOneRelation::class, $relation);
 
 		return [$relation, $users, $profiles];
 	}
@@ -420,15 +428,20 @@ final class HasOnePersistencePlannerTest extends TestCase
 	 */
 	private function customKeyModel(): array
 	{
-		$registry = new Registry();
-		$profiles = $registry->collection('profiles')
+		$definitions = new Definitions();
+		$profiles = $definitions->collection('profiles')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('owner_uuid', 'string')->end();
-		$accounts = $registry->collection('accounts')
+		$accounts = $definitions->collection('accounts')
 			->primaryKey('account_uuid')
 			->field('account_uuid', 'string')->end();
-		$relation = $accounts->hasOne('profile', 'profiles')->innerKey('account_uuid')->outerKey('owner_uuid');
+		$accounts->hasOne('profile', 'profiles')->innerKey('account_uuid')->outerKey('owner_uuid');
+		$registry = $definitions->build();
+		$profiles = $registry->getCollection('profiles');
+		$accounts = $registry->getCollection('accounts');
+		$relation = $accounts->getRelation('profile');
+		self::assertInstanceOf(HasOneRelation::class, $relation);
 
 		return [$relation, $accounts, $profiles];
 	}
@@ -438,19 +451,24 @@ final class HasOnePersistencePlannerTest extends TestCase
 	 */
 	private function compositeKeyModel(): array
 	{
-		$registry = new Registry();
-		$profiles = $registry->collection('profiles')
+		$definitions = new Definitions();
+		$profiles = $definitions->collection('profiles')
 			->primaryKey('tenant_ref', 'user_ref')
 			->field('tenant_ref', 'int')->end()
 			->field('user_ref', 'int')->end();
-		$users = $registry->collection('users')
+		$users = $definitions->collection('users')
 			->primaryKey('tenant_id', 'user_id')
 			->field('tenant_id', 'int')->end()
 			->field('user_id', 'int')->end();
-		$relation = $users
+		$users
 			->hasOne('profile', 'profiles')
 			->innerKey(['tenant_id', 'user_id'])
 			->outerKey(['tenant_ref', 'user_ref']);
+		$registry = $definitions->build();
+		$profiles = $registry->getCollection('profiles');
+		$users = $registry->getCollection('users');
+		$relation = $users->getRelation('profile');
+		self::assertInstanceOf(HasOneRelation::class, $relation);
 
 		return [$relation, $users, $profiles];
 	}

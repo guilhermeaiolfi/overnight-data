@@ -6,7 +6,7 @@ namespace Tests\ON\Data\Mapper;
 
 use DateTimeImmutable;
 use ON\Data\Definition\DefinitionInterface;
-use ON\Data\Definition\Registry;
+use ON\Data\Definition\Definitions;
 use ON\Data\Mapper\Exception\MappingException;
 use function ON\Data\Mapper\map;
 use ON\Data\Mapper\Representation\StorageRepresentation;
@@ -301,11 +301,14 @@ final class DefinitionAwareMappingTest extends TestCase
 
 	public function testAmbiguousDefinitionsFailBeforeSelectingOneArbitrarily(): void
 	{
-		$registry = new Registry();
-		$users = $registry->collection('users');
+		$definitions = new Definitions();
+		$users = $definitions->collection('users');
 		$users->field('id', 'int');
-		$posts = $registry->collection('posts');
+		$posts = $definitions->collection('posts');
 		$posts->field('id', 'int');
+		$registry = $definitions->build();
+		$users = $registry->getCollection('users');
+		$posts = $registry->getCollection('posts');
 
 		$this->expectException(MappingException::class);
 		$this->expectExceptionMessage('ambiguous');
@@ -320,8 +323,8 @@ final class DefinitionAwareMappingTest extends TestCase
 
 	private function usersDefinition(): DefinitionInterface
 	{
-		$registry = new Registry();
-		$definition = $registry->collection('users');
+		$definitions = new Definitions();
+		$definition = $definitions->collection('users');
 		$definition->field('id', 'int');
 		$definition->field('active', 'bool');
 		$definition->field('rating', 'float');
@@ -331,37 +334,45 @@ final class DefinitionAwareMappingTest extends TestCase
 		$definition->field('status', StatusEnum::class);
 		$definition->field('birthday', 'date');
 		$definition->field('published_at', 'datetime');
+		$registry = $definitions->build();
+		$definition = $registry->getCollection('users');
 
 		return $definition;
 	}
 
 	private function partialDefinition(): DefinitionInterface
 	{
-		$registry = new Registry();
-		$definition = $registry->collection('users');
+		$definitions = new Definitions();
+		$definition = $definitions->collection('users');
 		$definition->field('id', 'int');
+		$registry = $definitions->build();
+		$definition = $registry->getCollection('users');
 
 		return $definition;
 	}
 
 	private function precedenceDefinition(): DefinitionInterface
 	{
-		$registry = new Registry();
-		$definition = $registry->collection('users');
+		$definitions = new Definitions();
+		$definition = $definitions->collection('users');
 		$definition->field('id', 'string');
+		$registry = $definitions->build();
+		$definition = $registry->getCollection('users');
 
 		return $definition;
 	}
 
 	private function dtoDefinition(): DefinitionInterface
 	{
-		$registry = new Registry();
-		$definition = $registry->collection('users');
+		$definitions = new Definitions();
+		$definition = $definitions->collection('users');
 		$definition->field('id', 'int');
 		$definition->field('name', 'string');
 		$definition->field('age', 'int');
 		$definition->field('active', 'bool');
 		$definition->field('user_score', 'float');
+		$registry = $definitions->build();
+		$definition = $registry->getCollection('users');
 
 		return $definition;
 	}

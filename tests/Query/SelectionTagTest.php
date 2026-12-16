@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\Query;
 
-use ON\Data\Definition\Registry;
+use ON\Data\Definition\Definitions;
 use function ON\Data\Query\query;
 use ON\Data\Query\Selection\SelectionList;
 use ON\Data\Query\Selection\SelectionTag;
@@ -88,18 +88,19 @@ final class SelectionTagTest extends TestCase
 
 	public function testRelationRefSelectTaggedAppendsWithoutWipingExistingSelections(): void
 	{
-		$registry = new Registry();
-		$users = $registry->collection('users');
+		$definitions = new Definitions();
+		$users = $definitions->collection('users');
 		$users->primaryKey('id');
 		$users->field('id', 'int');
 		$users->field('name', 'string');
 		$users->hasMany('posts', 'posts')->innerKey('id')->outerKey('user_id')->end();
 
-		$posts = $registry->collection('posts');
+		$posts = $definitions->collection('posts');
 		$posts->primaryKey('id');
 		$posts->field('id', 'int');
 		$posts->field('user_id', 'int');
 		$posts->field('title', 'string');
+		$registry = $definitions->build();
 
 		$query = query($registry->getCollection('users'));
 		$rel = $query->relation('posts');
@@ -124,12 +125,13 @@ final class SelectionTagTest extends TestCase
 
 	private function makeUsersQuery(): SelectQuery
 	{
-		$registry = new Registry();
-		$users = $registry->collection('users');
+		$definitions = new Definitions();
+		$users = $definitions->collection('users');
 		$users->primaryKey('id');
 		$users->field('id', 'int');
 		$users->field('name', 'string');
 		$users->field('title', 'string');
+		$registry = $definitions->build();
 
 		return query($registry->getCollection('users'));
 	}

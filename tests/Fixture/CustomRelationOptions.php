@@ -34,6 +34,7 @@ final class CustomRelationOptions extends DefinitionNode
 
 	public function strategy(string $strategy): self
 	{
+		$this->assertMutable('strategy');
 		$this->strategy = $strategy;
 
 		return $this;
@@ -49,6 +50,7 @@ final class CustomRelationOptions extends DefinitionNode
 	 */
 	public function flags(array $flags): self
 	{
+		$this->assertMutable('flags');
 		$this->flags = self::sanitizePlainDataArray($flags, 'options.flags');
 
 		return $this;

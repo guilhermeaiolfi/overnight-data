@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\ORM\Representation\Schema;
 
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use function ON\Data\Query\query;
 use ON\Data\Query\Schema\QueryRepresentationSchemaCompiler;
@@ -299,10 +300,11 @@ final class QueryRepresentationSchemaCompilerTest extends TestCase
 
 	public function testCompilesNestedAliasedAndFlatFieldsOnRelationLevel(): void
 	{
-		$registry = $this->makeRegistry();
+		$definitions = $this->makeDefinitions();
+		$definitions->getCollection('posts')
+			->belongsTo('author', 'users')->innerKey('user_id')->outerKey('id');
+		$registry = $definitions->build();
 		$users = $registry->getCollection('users');
-		$posts = $registry->getCollection('posts');
-		$posts->belongsTo('author', 'users')->innerKey('user_id')->outerKey('id');
 
 		$query = query($users, function (SelectQuery $query): void {
 			$query->select($query->id);
@@ -517,15 +519,11 @@ final class QueryRepresentationSchemaCompilerTest extends TestCase
 
 	public function testNestedStarWithFlatAliasPreservesBothStarFieldsAndFlatAlias(): void
 	{
-		$registry = $this->makeRegistryWithCompany();
-		$posts = $registry->collection('posts')
-			->primaryKey('id')
-			->field('id', 'int')->end()
-			->field('title', 'string')->end()
-			->field('user_id', 'int')->end();
-		$users = $registry->getCollection('users');
-		$users->hasMany('posts', 'posts')->innerKey('id')->outerKey('user_id');
+		$definitions = $this->makeDefinitionsWithCompany();
+		$posts = $definitions->getCollection('posts');
 		$posts->belongsTo('company', 'companies')->innerKey('id')->outerKey('id');
+		$registry = $definitions->build();
+		$users = $registry->getCollection('users');
 
 		$query = query($users);
 		$query->select($query->id);
@@ -673,87 +671,97 @@ final class QueryRepresentationSchemaCompilerTest extends TestCase
 
 	private function makeRegistry(): Registry
 	{
-		$registry = new Registry();
+		return $this->makeDefinitions()->build();
+	}
 
-		$registry->collection('users')
+	private function makeDefinitions(): Definitions
+	{
+		$definitions = new Definitions();
+
+		$definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('name', 'string')->end();
 
-		$registry->collection('posts')
+		$definitions->collection('posts')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('title', 'string')->end()
 			->field('user_id', 'int')->end();
 
-		$registry->collection('comments')
+		$definitions->collection('comments')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('body', 'string')->end()
 			->field('post_id', 'int')->end();
 
-		$users = $registry->getCollection('users');
+		$users = $definitions->getCollection('users');
 		$users->hasMany('posts', 'posts')->innerKey('id')->outerKey('user_id');
 
-		$posts = $registry->getCollection('posts');
+		$posts = $definitions->getCollection('posts');
 		$posts->hasMany('comments', 'comments')->innerKey('id')->outerKey('post_id');
 
-		return $registry;
+		return $definitions;
 	}
 
 	private function makeCompositePrimaryKeyRegistry(): Registry
 	{
-		$registry = new Registry();
+		$definitions = new Definitions();
 
-		$registry->collection('memberships')
+		$definitions->collection('memberships')
 			->primaryKey('tenant_id', 'user_id')
 			->field('tenant_id', 'int')->end()
 			->field('user_id', 'int')->end()
 			->field('role', 'string')->end();
 
-		return $registry;
+		return $definitions->build();
 	}
 
 	private function makeRegistryWithProfile(): Registry
 	{
-		$registry = $this->makeRegistry();
+		$definitions = $this->makeDefinitions();
 
-		$registry->collection('profiles')
+		$definitions->collection('profiles')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('label', 'string')->end()
 			->field('user_id', 'int')->end();
 
-		$users = $registry->getCollection('users');
+		$users = $definitions->getCollection('users');
 		$users->hasOne('profile', 'profiles')->innerKey('id')->outerKey('user_id');
 
-		return $registry;
+		return $definitions->build();
 	}
 
 	private function makeRegistryWithManager(): Registry
 	{
-		$registry = $this->makeRegistry();
+		$definitions = $this->makeDefinitions();
 
-		$users = $registry->getCollection('users');
+		$users = $definitions->getCollection('users');
 		$users->field('manager_id', 'int')->end();
 		$users->belongsTo('manager', 'users')->innerKey('manager_id')->outerKey('id');
 
-		return $registry;
+		return $definitions->build();
 	}
 
 	private function makeRegistryWithCompany(): Registry
 	{
-		$registry = $this->makeRegistry();
+		return $this->makeDefinitionsWithCompany()->build();
+	}
 
-		$registry->collection('companies')
+	private function makeDefinitionsWithCompany(): Definitions
+	{
+		$definitions = $this->makeDefinitions();
+
+		$definitions->collection('companies')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('name', 'string')->end();
 
-		$users = $registry->getCollection('users');
+		$users = $definitions->getCollection('users');
 		$users->field('company_id', 'int')->end();
 		$users->belongsTo('company', 'companies')->innerKey('company_id')->outerKey('id');
 
-		return $registry;
+		return $definitions;
 	}
 }

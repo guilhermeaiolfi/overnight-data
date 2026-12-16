@@ -5,13 +5,13 @@ declare(strict_types=1);
 namespace Tests\ON\Data\Definition;
 
 use InvalidArgumentException;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Field\Generator\DatabaseGenerator;
 use ON\Data\Definition\Field\Generator\FieldGeneratorFactory;
 use ON\Data\Definition\Field\Generator\GenerationContext;
 use ON\Data\Definition\Field\Generator\GeneratorDefinitionArgInterface;
 use ON\Data\Definition\Field\Generator\PhpFieldGeneratorInterface;
 use ON\Data\Definition\Field\Generator\When;
-use ON\Data\Definition\Registry;
 use PHPUnit\Framework\TestCase;
 use stdClass;
 
@@ -19,7 +19,7 @@ final class FieldGeneratorDefinitionTest extends TestCase
 {
 	public function testAutoIncrementIsSugarForDatabaseGenerator(): void
 	{
-		$field = (new Registry())
+		$field = (new Definitions())
 			->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')
@@ -37,7 +37,7 @@ final class FieldGeneratorDefinitionTest extends TestCase
 
 	public function testGeneratorAcceptsDatabaseSequenceArgAndWhenBitmask(): void
 	{
-		$field = (new Registry())
+		$field = (new Definitions())
 			->collection('users')
 			->field('balance', 'int')
 			->generator(DatabaseGenerator::class, 'user_balance_seq', When::INSERT);
@@ -49,7 +49,7 @@ final class FieldGeneratorDefinitionTest extends TestCase
 
 	public function testGeneratorAcceptsDatabaseInstanceAndArrayArg(): void
 	{
-		$fromInstance = (new Registry())
+		$fromInstance = (new Definitions())
 			->collection('users')
 			->field('id', 'int')
 			->generator(new DatabaseGenerator('user_id_seq'));
@@ -57,7 +57,7 @@ final class FieldGeneratorDefinitionTest extends TestCase
 		self::assertSame(DatabaseGenerator::class, $fromInstance->getGenerator()['class']);
 		self::assertSame('user_id_seq', $fromInstance->getGeneratorSequence());
 
-		$fromArray = (new Registry())
+		$fromArray = (new Definitions())
 			->collection('accounts')
 			->field('balance', 'int')
 			->generator(DatabaseGenerator::class, ['sequence' => 'balance_seq']);
@@ -67,10 +67,14 @@ final class FieldGeneratorDefinitionTest extends TestCase
 
 	public function testGeneratorAcceptsListConstructorArgsForPhpGenerators(): void
 	{
-		$users = (new Registry())->collection('users');
-		$field = $users
+		$definitions = new Definitions();
+		$definitions->collection('users')
 			->field('token', 'string')
 			->generator(DefinitionTokenGenerator::class, ['pre', 'fix'], When::INSERT);
+		$users = $definitions->build()->getCollection('users');
+		self::assertNotNull($users);
+		$field = $users->getField('token');
+		self::assertNotNull($field);
 
 		$generator = (new FieldGeneratorFactory())->create(
 			$field->getGenerator()['class'],
@@ -91,7 +95,7 @@ final class FieldGeneratorDefinitionTest extends TestCase
 
 	public function testGeneratorFlattensPhpInstanceViaDefinitionArg(): void
 	{
-		$field = (new Registry())
+		$field = (new Definitions())
 			->collection('users')
 			->field('token', 'string')
 			->generator(new DefinitionTokenGenerator('flat', 'ok'));
@@ -102,7 +106,7 @@ final class FieldGeneratorDefinitionTest extends TestCase
 
 	public function testGeneratorAcceptsPhpGeneratorClass(): void
 	{
-		$field = (new Registry())
+		$field = (new Definitions())
 			->collection('users')
 			->field('token', 'string')
 			->generator(DefinitionTokenGenerator::class, 'prefix', When::INSERT | When::UPDATE);
@@ -116,7 +120,7 @@ final class FieldGeneratorDefinitionTest extends TestCase
 
 	public function testGeneratorRejectsInvalidClass(): void
 	{
-		$field = (new Registry())->collection('users')->field('id', 'int');
+		$field = (new Definitions())->collection('users')->field('id', 'int');
 
 		$this->expectException(InvalidArgumentException::class);
 		$field->generator(stdClass::class);
@@ -124,7 +128,7 @@ final class FieldGeneratorDefinitionTest extends TestCase
 
 	public function testDisablingAutoIncrementClearsDatabaseGenerator(): void
 	{
-		$field = (new Registry())
+		$field = (new Definitions())
 			->collection('users')
 			->field('id', 'int')
 			->autoIncrement(true)

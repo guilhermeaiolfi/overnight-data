@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\ORM\Persistence;
 
-use ON\Data\Definition\Registry;
+use ON\Data\Definition\Definitions;
 use ON\Data\ORM\Exception\InvalidCommandException;
 use ON\Data\ORM\Persistence\ExpectedAffectedRows;
 use ON\Data\ORM\Persistence\RowEffect;
@@ -16,11 +16,13 @@ final class RowTargetTest extends TestCase
 {
 	public function testUniqueMergesMultipleFieldMapsAndCapturesOverlappingValueAgreements(): void
 	{
-		$registry = new Registry();
-		$through = $registry->collection('user_tag')
+		$definitions = new Definitions();
+		$through = $definitions->collection('user_tag')
 			->field('tenant_id', 'int')->end()
 			->field('user_id', 'int')->end()
 			->field('tag_id', 'int')->end();
+		$registry = $definitions->build();
+		$through = $registry->getCollection('user_tag');
 
 		$target = RowTarget::unique(
 			$through,
@@ -36,10 +38,12 @@ final class RowTargetTest extends TestCase
 
 	public function testUniqueRejectsEmptyFieldsEmptyFieldNamesAndNullValues(): void
 	{
-		$registry = new Registry();
-		$through = $registry->collection('user_tag')
+		$definitions = new Definitions();
+		$through = $definitions->collection('user_tag')
 			->field('user_id', 'int')->end()
 			->field('tag_id', 'int')->end();
+		$registry = $definitions->build();
+		$through = $registry->getCollection('user_tag');
 
 		try {
 			RowTarget::unique($through, []);
@@ -70,13 +74,17 @@ final class RowTargetTest extends TestCase
 
 	public function testInsertAndDeleteInheritTargetAgreementsWithoutDuplicationAcrossFluentModifiers(): void
 	{
-		$registry = new Registry();
-		$users = $registry->collection('users')->primaryKey('id')->field('id', 'int')->end();
-		$tags = $registry->collection('tags')->primaryKey('id')->field('id', 'int')->end();
-		$through = $registry->collection('user_tag')
+		$definitions = new Definitions();
+		$users = $definitions->collection('users')->primaryKey('id')->field('id', 'int')->end();
+		$tags = $definitions->collection('tags')->primaryKey('id')->field('id', 'int')->end();
+		$through = $definitions->collection('user_tag')
 			->field('tenant_id', 'int')->end()
 			->field('user_id', 'int')->end()
 			->field('tag_id', 'int')->end();
+		$registry = $definitions->build();
+		$users = $registry->getCollection('users');
+		$tags = $registry->getCollection('tags');
+		$through = $registry->getCollection('user_tag');
 
 		$owner = RecordSnapshot::clean($users->getKey(10), ['id' => 10]);
 		$tag = RecordSnapshot::clean($tags->getKey(3), ['id' => 3]);
@@ -113,7 +121,8 @@ final class RowTargetTest extends TestCase
 
 	public function testCollectionTargetMarksAnonymousAndNonUnique(): void
 	{
-		$users = (new Registry())->collection('users')->field('name', 'string')->end();
+		$users = (new Definitions())->collection('users')->field('name', 'string')->end()
+			->end()->build()->getCollection('users');
 
 		$target = RowTarget::collection($users);
 

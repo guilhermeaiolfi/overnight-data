@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\Definition;
 
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Exception\CompositeKeyException;
 use ON\Data\Definition\Exception\InvalidPrimaryKeyException;
 use ON\Data\Definition\Exception\PrimaryKeyNotDefinedException;
@@ -15,11 +16,17 @@ final class PrimaryKeyAndKeyTest extends TestCase
 {
 	public function testCollectionPrimaryKeyIsStoredAtCollectionLevelInCanonicalOrder(): void
 	{
-		$collection = (new Registry())
+		$definitions = new Definitions();
+		$definitions
 			->collection('post_user')
 			->primaryKey('post_id', 'user_id')
 			->field('post_id', 'int')->column('post_id')->end()
-			->field('user_id', 'int')->column('user_id')->end();
+			->field('user_id', 'int')->column('user_id')->end()
+			->end();
+
+		$registry = $definitions->build();
+		$collection = $registry->getCollection('post_user');
+		self::assertNotNull($collection);
 
 		self::assertTrue($collection->hasPrimaryKey());
 		self::assertSame(['post_id', 'user_id'], $collection->getPrimaryKey());
@@ -29,12 +36,12 @@ final class PrimaryKeyAndKeyTest extends TestCase
 			['post_id', 'user_id'],
 			array_map(static fn ($field) => $field->getName(), $collection->getPrimaryKeyFields())
 		);
-		self::assertArrayNotHasKey('pk', $collection->getRegistry()->all()['collections']['post_user']['fields']['post_id']);
+		self::assertArrayNotHasKey('pk', $registry->toArray()['collections']['post_user']['fields']['post_id']);
 	}
 
 	public function testCollectionPrimaryKeyCanBeDeclaredBeforeFieldsAndReplaced(): void
 	{
-		$collection = (new Registry())
+		$collection = (new Definitions())
 			->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
@@ -52,7 +59,7 @@ final class PrimaryKeyAndKeyTest extends TestCase
 
 	public function testPrimaryKeyValidationRejectsInvalidDefinitionsAndMissingKeys(): void
 	{
-		$collection = (new Registry())->collection('users');
+		$collection = (new Definitions())->collection('users');
 
 		$this->expectException(InvalidPrimaryKeyException::class);
 		$collection->primaryKey();
@@ -60,7 +67,7 @@ final class PrimaryKeyAndKeyTest extends TestCase
 
 	public function testWhitespaceAndDuplicatePrimaryKeyDefinitionsAreRejected(): void
 	{
-		$collection = (new Registry())->collection('users');
+		$collection = (new Definitions())->collection('users');
 
 		try {
 			$collection->primaryKey(' ');
@@ -74,7 +81,13 @@ final class PrimaryKeyAndKeyTest extends TestCase
 
 	public function testMissingPrimaryKeyOperationsThrowFocusedException(): void
 	{
-		$collection = (new Registry())->collection('users')->field('id', 'int')->end();
+		$collection = (new Definitions())
+			->collection('users')
+			->field('id', 'int')->end()
+			->end()
+			->build()
+			->getCollection('users');
+		self::assertNotNull($collection);
 
 		self::assertFalse($collection->hasPrimaryKey());
 
@@ -84,10 +97,14 @@ final class PrimaryKeyAndKeyTest extends TestCase
 
 	public function testKeySupportsScalarAssociativeAndPositionalInputs(): void
 	{
-		$users = (new Registry())
+		$users = (new Definitions())
 			->collection('users')
 			->primaryKey('id')
-			->field('id', 'int')->column('user_id')->end();
+			->field('id', 'int')->column('user_id')->end()
+			->end()
+			->build()
+			->getCollection('users');
+		self::assertNotNull($users);
 
 		self::assertSame(['id' => 10], $users->getKey(10)->getValues());
 		self::assertSame(['id' => 11], $users->getKey(['id' => 11])->getValues());
@@ -97,11 +114,15 @@ final class PrimaryKeyAndKeyTest extends TestCase
 
 	public function testCompositeKeyCanonicalizesInputAndAccessors(): void
 	{
-		$postUser = (new Registry())
+		$postUser = (new Definitions())
 			->collection('post_user')
 			->primaryKey('post_id', 'user_id')
 			->field('post_id', 'int')->column('post_ref')->end()
-			->field('user_id', 'int')->column('user_ref')->end();
+			->field('user_id', 'int')->column('user_ref')->end()
+			->end()
+			->build()
+			->getCollection('post_user');
+		self::assertNotNull($postUser);
 
 		$key = $postUser->getKey(['user_ref' => 4, 'post_id' => 10]);
 
@@ -123,15 +144,23 @@ final class PrimaryKeyAndKeyTest extends TestCase
 
 	public function testSimpleAndCompositeKeyValueAccessBehavior(): void
 	{
-		$users = (new Registry())
+		$definitions = new Definitions();
+		$definitions
 			->collection('users')
 			->primaryKey('id')
-			->field('id', 'int')->end();
-		$postUser = (new Registry())
+			->field('id', 'int')->end()
+			->end()
 			->collection('post_user')
 			->primaryKey('post_id', 'user_id')
 			->field('post_id', 'int')->end()
-			->field('user_id', 'int')->end();
+			->field('user_id', 'int')->end()
+			->end();
+
+		$registry = $definitions->build();
+		$users = $registry->getCollection('users');
+		$postUser = $registry->getCollection('post_user');
+		self::assertNotNull($users);
+		self::assertNotNull($postUser);
 
 		self::assertSame(10, $users->getKey(10)->getValue());
 
@@ -141,11 +170,15 @@ final class PrimaryKeyAndKeyTest extends TestCase
 
 	public function testInvalidKeyInputsAreRejected(): void
 	{
-		$postUser = (new Registry())
+		$postUser = (new Definitions())
 			->collection('post_user')
 			->primaryKey('post_id', 'user_id')
 			->field('post_id', 'int')->column('post_ref')->end()
-			->field('user_id', 'int')->column('user_ref')->end();
+			->field('user_id', 'int')->column('user_ref')->end()
+			->end()
+			->build()
+			->getCollection('post_user');
+		self::assertNotNull($postUser);
 
 		$assertions = 0;
 		foreach (
@@ -170,11 +203,15 @@ final class PrimaryKeyAndKeyTest extends TestCase
 
 	public function testGetKeyFromRecordPrefersFieldNamesAndIgnoresExtraFields(): void
 	{
-		$collection = (new Registry())
+		$collection = (new Definitions())
 			->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->column('user_id')->end()
-			->field('name', 'string')->end();
+			->field('name', 'string')->end()
+			->end()
+			->build()
+			->getCollection('users');
+		self::assertNotNull($collection);
 
 		self::assertSame(
 			['id' => 10],
@@ -191,17 +228,18 @@ final class PrimaryKeyAndKeyTest extends TestCase
 
 	public function testEquivalentKeysCompareEqualAcrossRegistryRoundTripAndRebind(): void
 	{
-		$registry = (new Registry())
+		$registry = (new Definitions())
 			->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
-			->end();
+			->end()
+			->build();
 
 		$users = $registry->getCollection('users');
 		self::assertNotNull($users);
 		$first = $users->getKey(10);
 
-		$restored = new Registry($registry->all());
+		$restored = Registry::fromArray($registry->toArray());
 		$restoredUsers = $restored->getCollection('users');
 		self::assertNotNull($restoredUsers);
 		$second = $restoredUsers->getKey(['id' => 10]);
@@ -216,7 +254,9 @@ final class PrimaryKeyAndKeyTest extends TestCase
 
 	public function testLegacyFieldLevelPrimaryKeyFlagsAreNotMigrated(): void
 	{
-		$registry = new Registry([
+		$registry = Registry::fromArray([
+			'kind' => Registry::FORMAT_KIND,
+			'version' => Registry::FORMAT_VERSION,
 			'collections' => [
 				'users' => [
 					'class' => 'ON\\Data\\Definition\\Collection\\Collection',
@@ -228,7 +268,7 @@ final class PrimaryKeyAndKeyTest extends TestCase
 			'views' => [],
 		]);
 
-		self::assertArrayNotHasKey('primaryKey', $registry->all()['collections']['users']);
-		self::assertTrue($registry->all()['collections']['users']['fields']['id']['pk']);
+		self::assertArrayNotHasKey('primaryKey', $registry->toArray()['collections']['users']);
+		self::assertTrue($registry->toArray()['collections']['users']['fields']['id']['pk']);
 	}
 }

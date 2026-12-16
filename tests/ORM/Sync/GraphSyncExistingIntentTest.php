@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Tests\ON\Data\ORM\Sync;
 
 use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\Definition\Registry;
+use ON\Data\Definition\Definitions;
 use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\IntentBuilder;
 use ON\Data\ORM\Persistence\ChangeSet;
@@ -193,19 +193,22 @@ final class GraphSyncExistingIntentTest extends TestCase
 		$harness->exec('CREATE TABLE app_posts (post_id INTEGER PRIMARY KEY, title TEXT, user_id INTEGER)');
 		$harness->exec('INSERT INTO app_posts (post_id, title, user_id) VALUES (99, "Existing", 10)');
 
-		$registry = new Registry();
-		$users = $registry
+		$definitions = new Definitions();
+		$users = $definitions
 			->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('name', 'string')->end();
-		$posts = $registry
+		$posts = $definitions
 			->collection('posts')
 			->primaryKey('id')
 			->field('id', 'int')->column('post_id')->end()
 			->field('title', 'string')->end()
 			->field('user_id', 'int')->end();
 		$users->hasMany('posts', 'posts')->innerKey('id')->outerKey('user_id');
+		$registry = $definitions->build();
+		$users = $registry->getCollection('users');
+		$posts = $registry->getCollection('posts');
 
 		$session = new Session($harness->commandExecutor);
 		$post = $this->representation(['id' => 99, 'title' => 'Duplicate', 'user_id' => null]);
@@ -239,19 +242,22 @@ final class GraphSyncExistingIntentTest extends TestCase
 	 */
 	private function usersWithPostsRelation(): array
 	{
-		$registry = new Registry();
-		$registry->collection('posts')
+		$definitions = new Definitions();
+		$definitions->collection('posts')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('title', 'string')->end()
 			->field('user_id', 'int')->end()
 			->end();
-		$posts = $registry->getCollection('posts');
-		$users = $registry->collection('users')
+		$posts = $definitions->getCollection('posts');
+		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('name', 'string')->end();
 		$users->hasMany('posts', 'posts')->innerKey('id')->outerKey('user_id');
+		$registry = $definitions->build();
+		$users = $registry->getCollection('users');
+		$posts = $registry->getCollection('posts');
 
 		return [$users, $posts];
 	}
@@ -261,19 +267,22 @@ final class GraphSyncExistingIntentTest extends TestCase
 	 */
 	private function usersWithCompositePostsRelation(): array
 	{
-		$registry = new Registry();
-		$posts = $registry->collection('posts')
+		$definitions = new Definitions();
+		$posts = $definitions->collection('posts')
 			->primaryKey('tenant_ref', 'user_ref')
 			->field('tenant_ref', 'int')->end()
 			->field('user_ref', 'int')->end()
 			->field('title', 'string')->end();
-		$users = $registry->collection('users')
+		$users = $definitions->collection('users')
 			->primaryKey('tenant_id', 'user_id')
 			->field('tenant_id', 'int')->end()
 			->field('user_id', 'int')->end();
 		$users->hasMany('posts', 'posts')
 			->innerKey(['tenant_id', 'user_id'])
 			->outerKey(['tenant_ref', 'user_ref']);
+		$registry = $definitions->build();
+		$posts = $registry->getCollection('posts');
+		$users = $registry->getCollection('users');
 
 		return [$users, $posts];
 	}

@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Tests\ON\Data\ORM\State;
 
 use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\Definition\Registry;
+use ON\Data\Definition\Definitions;
 use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Record\RecordLifecycle;
 use ON\Data\ORM\Record\RecordState;
@@ -286,11 +286,12 @@ final class RecordStateStoreTest extends TestCase
 
 	private function postUser(): CollectionInterface
 	{
-		return (new Registry())
+		return (new Definitions())
 			->collection('post_user')
 			->primaryKey('post_id', 'user_id')
 			->field('post_id', 'int')->end()
-			->field('user_id', 'int')->end();
+			->field('user_id', 'int')->end()
+			->end()->build()->getCollection('post_user');
 	}
 
 	/**

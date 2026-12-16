@@ -10,8 +10,8 @@ use ON\Data\Database\DatabaseFamily;
 use ON\Data\Database\Pdo\PdoConnection;
 use ON\Data\Database\Sql\Dialect\SqliteDialect;
 use ON\Data\Database\SqlRuntimeFactory;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Field\Generator\DatabaseGenerator;
-use ON\Data\Definition\Registry;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Mapper\Mapper\MapperInterface;
 use ON\Data\Mapper\MappingBranch;
@@ -40,10 +40,11 @@ final class SqlRuntimeFactoryTest extends TestCase
 		$pdo = new PDO('sqlite::memory:', options: [PDO::ATTR_CASE => PDO::CASE_UPPER]);
 		$pdo->exec('CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)');
 		$runtime = (new SqlRuntimeFactory())->create($pdo);
-		$users = (new Registry())->collection('users')
+		$users = (new Definitions())->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->generator(DatabaseGenerator::class)->end()
-			->field('name', 'string')->end();
+			->field('name', 'string')->end()
+			->end()->build()->getCollection('users');
 
 		$result = $runtime->getCommandExecutor()->execute(new InsertCommand($users, ['name' => 'Ada']));
 		self::assertSame(['id' => 1], $result->getGeneratedValues());
@@ -54,7 +55,8 @@ final class SqlRuntimeFactoryTest extends TestCase
 	{
 		$connection = new PdoConnection(new PDO('sqlite::memory:'));
 		$connection->execute('CREATE TABLE users (name TEXT)');
-		$users = (new Registry())->collection('users')->field('name', 'custom')->end();
+		$users = (new Definitions())->collection('users')->field('name', 'custom')->end()
+			->end()->build()->getCollection('users');
 		$gateway = ConversionGateway::createDefault();
 		$gateway->getMapperManager()->register(CustomFieldType::class);
 		$runtime = (new SqlRuntimeFactory())->create($connection, $gateway);
@@ -72,8 +74,10 @@ final class SqlRuntimeFactoryTest extends TestCase
 	{
 		$pdo = new PDO('sqlite::memory:');
 		$runtime = (new SqlRuntimeFactory())->create($pdo);
-		$payments = (new Registry())->collection('payments');
-		$field = $payments->field('amount', 'decimal');
+		$payments = (new Definitions())->collection('payments')
+			->field('amount', 'decimal')->end()
+			->end()->build()->getCollection('payments');
+		$field = $payments->getField('amount');
 		$type = $runtime->getGateway()->resolveStorageType($field);
 		self::assertNotNull($type);
 		$columnType = (new SqliteDialect())->compileStorageType($type);
@@ -95,9 +99,10 @@ final class SqlRuntimeFactoryTest extends TestCase
 			->with('SELECT [name] FROM [users] WHERE [id] = ? ORDER BY (SELECT NULL) OFFSET ? ROWS FETCH NEXT ? ROWS ONLY', [7, 0, 1])
 			->willReturn(['name' => 'Ada']);
 		$runtime = (new SqlRuntimeFactory(insertReturning: false))->create($connection);
-		$users = (new Registry())->collection('users')->primaryKey('id')
+		$users = (new Definitions())->collection('users')->primaryKey('id')
 			->field('id', 'int')->end()
-			->field('name', 'string')->end();
+			->field('name', 'string')->end()
+			->end()->build()->getCollection('users');
 
 		$result = $runtime->getCommandExecutor()->execute(new InsertCommand($users, ['id' => 7]));
 
@@ -109,9 +114,10 @@ final class SqlRuntimeFactoryTest extends TestCase
 		$pdo = new PDO('sqlite::memory:');
 		$pdo->exec('CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL)');
 		$pdo->exec("INSERT INTO users VALUES (1, 'Ada')");
-		$users = (new Registry())->collection('users')->primaryKey('id')
+		$users = (new Definitions())->collection('users')->primaryKey('id')
 			->field('id', 'int')->end()
-			->field('name', 'string')->end();
+			->field('name', 'string')->end()
+			->end()->build()->getCollection('users');
 		$gateway = ConversionGateway::createDefault();
 		$gateway->getMapperManager()->prepend(RuntimeUserMapper::class);
 		$runtime = (new SqlRuntimeFactory())->create($pdo, $gateway);
@@ -141,10 +147,11 @@ final class SqlRuntimeFactoryTest extends TestCase
 		$connection = PdoConnection::connect(new ConnectionConfig('sqlite::memory:', tablePrefix: 'app_'));
 		$connection->execute("CREATE TABLE app_users (id INTEGER PRIMARY KEY, name TEXT DEFAULT 'Ada')");
 		$runtime = (new SqlRuntimeFactory())->create($connection);
-		$users = (new Registry())->collection('users')
+		$users = (new Definitions())->collection('users')
 			->table('main.users')->primaryKey('id')
 			->field('id', 'int')->generator(DatabaseGenerator::class)->end()
-			->field('name', 'string')->end();
+			->field('name', 'string')->end()
+			->end()->build()->getCollection('users');
 
 		$result = $runtime->getCommandExecutor()->execute(new InsertCommand($users, []));
 		self::assertSame(['id' => 1, 'name' => 'Ada'], $result->getGeneratedValues());

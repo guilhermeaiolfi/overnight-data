@@ -7,7 +7,7 @@ namespace Tests\ON\Data\ORM\Relation\Persistence;
 use ON\Data\Database\Pdo\PdoConnection;
 use ON\Data\Database\Sql\SqlCommandExecutor;
 use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\Definition\Registry;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Relation\BelongsToRelation;
 use ON\Data\Definition\Relation\HasManyRelation;
 use ON\Data\ORM\Exception\RelationPersistenceException;
@@ -179,10 +179,13 @@ final class HasManyPersistencePlannerTest extends TestCase
 
 	public function testPassingNonHasManyRelationThrows(): void
 	{
-		$registry = new Registry();
-		$registry->collection('users')->primaryKey('id')->field('id', 'int')->end()->end();
-		$posts = $registry->collection('posts')->primaryKey('id')->field('id', 'int')->end()->field('user_id', 'int')->end();
-		$relation = $posts->belongsTo('author', 'users')->innerKey('user_id')->outerKey('id');
+		$definitions = new Definitions();
+		$definitions->collection('users')->primaryKey('id')->field('id', 'int')->end()->end();
+		$posts = $definitions->collection('posts')->primaryKey('id')->field('id', 'int')->end()->field('user_id', 'int')->end();
+		$posts->belongsTo('author', 'users')->innerKey('user_id')->outerKey('id');
+		$registry = $definitions->build();
+		$posts = $registry->getCollection('posts');
+		$relation = $posts->getRelation('author');
 		self::assertInstanceOf(BelongsToRelation::class, $relation);
 		$change = new ToManyRelationChange(RecordSnapshot::new($posts, ['user_id' => 10]), 'author', [], [], [], RelationLoadKnowledge::Unknown);
 
@@ -343,12 +346,12 @@ final class HasManyPersistencePlannerTest extends TestCase
 		$pdo->exec("INSERT INTO users VALUES (10, 'alice'), (99, 'bob')");
 		$pdo->exec("INSERT INTO posts VALUES (1, 'alice'), (2, 'bob')");
 
-		$registry = new Registry();
-		$posts = $registry->collection('posts')
+		$definitions = new Definitions();
+		$posts = $definitions->collection('posts')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('author_code', 'string')->end();
-		$users = $registry->collection('users')
+		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('code', 'string')->end();
@@ -356,6 +359,9 @@ final class HasManyPersistencePlannerTest extends TestCase
 			->innerKey('code')
 			->outerKey('author_code')
 			->nullable(true);
+		$registry = $definitions->build();
+		$posts = $registry->getCollection('posts');
+		$users = $registry->getCollection('users');
 
 		$flusher = new FlushExecutor(new CommandExecutor(new SqlCommandExecutor(new PdoConnection($pdo))));
 
@@ -399,8 +405,8 @@ final class HasManyPersistencePlannerTest extends TestCase
 		$pdo->exec('CREATE TABLE categories (id INTEGER PRIMARY KEY, code TEXT, parent_code TEXT)');
 		$pdo->exec("INSERT INTO categories VALUES (1, 'root', NULL), (2, 'child', 'root')");
 
-		$registry = new Registry();
-		$categories = $registry->collection('categories')
+		$definitions = new Definitions();
+		$categories = $definitions->collection('categories')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('code', 'string')->end()
@@ -409,6 +415,8 @@ final class HasManyPersistencePlannerTest extends TestCase
 			->innerKey('code')
 			->outerKey('parent_code')
 			->nullable(true);
+		$registry = $definitions->build();
+		$categories = $registry->getCollection('categories');
 
 		$parent = RecordState::clean($categories->getKey(1), ['id' => 1]);
 		$child = RecordState::clean($categories->getKey(2), ['id' => 2]);
@@ -448,21 +456,26 @@ final class HasManyPersistencePlannerTest extends TestCase
 	 */
 	private function singleKeyModel(bool $nullable = false, bool $exclusive = false): array
 	{
-		$registry = new Registry();
-		$posts = $registry->collection('posts')
+		$definitions = new Definitions();
+		$posts = $definitions->collection('posts')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('title', 'string')->end()
 			->field('user_id', 'int')->end();
-		$users = $registry->collection('users')
+		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('name', 'string')->end();
-		$relation = $users->hasMany('posts', 'posts')
+		$users->hasMany('posts', 'posts')
 			->innerKey('id')
 			->outerKey('user_id')
 			->nullable($nullable)
 			->exclusive($exclusive);
+		$registry = $definitions->build();
+		$posts = $registry->getCollection('posts');
+		$users = $registry->getCollection('users');
+		$relation = $users->getRelation('posts');
+		self::assertInstanceOf(HasManyRelation::class, $relation);
 
 		return [$relation, $users, $posts];
 	}
@@ -472,15 +485,20 @@ final class HasManyPersistencePlannerTest extends TestCase
 	 */
 	private function customKeyModel(): array
 	{
-		$registry = new Registry();
-		$posts = $registry->collection('posts')
+		$definitions = new Definitions();
+		$posts = $definitions->collection('posts')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('author_uuid', 'string')->end();
-		$accounts = $registry->collection('accounts')
+		$accounts = $definitions->collection('accounts')
 			->primaryKey('account_uuid')
 			->field('account_uuid', 'string')->end();
-		$relation = $accounts->hasMany('posts', 'posts')->innerKey('account_uuid')->outerKey('author_uuid');
+		$accounts->hasMany('posts', 'posts')->innerKey('account_uuid')->outerKey('author_uuid');
+		$registry = $definitions->build();
+		$posts = $registry->getCollection('posts');
+		$accounts = $registry->getCollection('accounts');
+		$relation = $accounts->getRelation('posts');
+		self::assertInstanceOf(HasManyRelation::class, $relation);
 
 		return [$relation, $accounts, $posts];
 	}
@@ -490,20 +508,25 @@ final class HasManyPersistencePlannerTest extends TestCase
 	 */
 	private function compositeKeyModel(bool $nullable = false): array
 	{
-		$registry = new Registry();
-		$posts = $registry->collection('posts')
+		$definitions = new Definitions();
+		$posts = $definitions->collection('posts')
 			->primaryKey('tenant_ref', 'user_ref')
 			->field('tenant_ref', 'int')->end()
 			->field('user_ref', 'int')->end();
-		$users = $registry->collection('users')
+		$users = $definitions->collection('users')
 			->primaryKey('tenant_id', 'user_id')
 			->field('tenant_id', 'int')->end()
 			->field('user_id', 'int')->end();
-		$relation = $users
+		$users
 			->hasMany('posts', 'posts')
 			->innerKey(['tenant_id', 'user_id'])
 			->outerKey(['tenant_ref', 'user_ref'])
 			->nullable($nullable);
+		$registry = $definitions->build();
+		$posts = $registry->getCollection('posts');
+		$users = $registry->getCollection('users');
+		$relation = $users->getRelation('posts');
+		self::assertInstanceOf(HasManyRelation::class, $relation);
 
 		return [$relation, $users, $posts];
 	}

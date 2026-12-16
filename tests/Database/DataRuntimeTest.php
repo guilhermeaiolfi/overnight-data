@@ -7,7 +7,7 @@ namespace Tests\ON\Data\Database;
 use InvalidArgumentException;
 use ON\Data\Database\QueryExecutorInterface;
 use ON\Data\DataRuntime;
-use ON\Data\Definition\Registry;
+use ON\Data\Definition\Definitions;
 use ON\Data\Mapper\Attribute\Hidden;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Mapper\Mapper\MapperInterface;
@@ -33,10 +33,11 @@ final class DataRuntimeTest extends TestCase
 		$executor = new RecordingQueryExecutor([['id' => 1, 'name' => 'Ada']]);
 		$commandExecutor = new RecordingRuntimeCommandExecutor();
 		$runtime = new DataRuntime($executor, $commandExecutor);
-		$users = (new Registry())
+		$users = (new Definitions())
 			->collection('users')
 			->field('id', 'int')->end()
-			->field('name', 'string')->end();
+			->field('name', 'string')->end()
+			->end()->build()->getCollection('users');
 
 		$query = $runtime->query($users);
 		$rows = $query->select($query->id, $query->name)->fetchAll();
@@ -63,9 +64,10 @@ final class DataRuntimeTest extends TestCase
 			new RecordingRuntimeCommandExecutor(),
 			$gateway,
 		);
-		$users = (new Registry())->collection('users')
+		$users = (new Definitions())->collection('users')
 			->field('id', 'int')->end()
-			->field('name', 'string')->end();
+			->field('name', 'string')->end()
+			->end()->build()->getCollection('users');
 
 		$rows = $runtime->query($users)->to(RuntimeUserInterface::class)->fetchAll();
 
@@ -83,10 +85,11 @@ final class DataRuntimeTest extends TestCase
 			new RecordingRuntimeCommandExecutor(),
 			$gateway,
 		);
-		$users = (new Registry())->collection('users')
+		$users = (new Definitions())->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
-			->field('name', 'string')->end();
+			->field('name', 'string')->end()
+			->end()->build()->getCollection('users');
 
 		$query = $runtime->query($users)->to(AbstractUserDto::class);
 		self::assertSame(['id', 'name'], $query->projection()->getPublicScalarPaths());
@@ -103,10 +106,11 @@ final class DataRuntimeTest extends TestCase
 		$gateway->getMapperManager()->prepend(RuntimeUserWriter::class)->prepend(RuntimeUserMapper::class);
 		$commands = new RecordingRuntimeCommandExecutor();
 		$runtime = new DataRuntime(new RecordingQueryExecutor([['id' => 1, 'name' => 'Ada']]), $commands, $gateway);
-		$users = (new Registry())->collection('users')
+		$users = (new Definitions())->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
-			->field('name', 'string')->end();
+			->field('name', 'string')->end()
+			->end()->build()->getCollection('users');
 		$session = $runtime->session();
 
 		$rows = $runtime->query($users)->to(RuntimeCustomEntity::class)->writable($session)->fetchAll();

@@ -7,7 +7,7 @@ namespace Tests\ON\Data\ORM\History;
 use DateTime;
 use Fiber;
 use InvalidArgumentException;
-use ON\Data\Definition\Registry;
+use ON\Data\Definition\Definitions;
 use ON\Data\ORM\Exception\InvalidCommandException;
 use ON\Data\ORM\Exception\NonTransactionalFlushException;
 use ON\Data\ORM\History\FlushChange;
@@ -37,7 +37,8 @@ final class FlushHistoryTest extends TestCase
 	{
 		$history = new FlushHistory(2);
 		$session = new Session(new RecordingCommandExecutor(), observer: $history);
-		$collection = (new Registry())->collection('items')->primaryKey('id')->field('id', 'int')->end();
+		$collection = (new Definitions())->collection('items')->primaryKey('id')->field('id', 'int')->end()
+			->end()->build()->getCollection('items');
 
 		for ($id = 1; $id <= 3; ++$id) {
 			$session->getRecords()->add(RecordState::new($collection, ['id' => $id]));
@@ -76,7 +77,8 @@ final class FlushHistoryTest extends TestCase
 			return new CommandResult(1);
 		}), observer: $history);
 		$second = new Session(new RecordingCommandExecutor(), observer: $history);
-		$collection = (new Registry())->collection('items')->primaryKey('id')->field('id', 'int')->end();
+		$collection = (new Definitions())->collection('items')->primaryKey('id')->field('id', 'int')->end()
+			->end()->build()->getCollection('items');
 		$first->getRecords()->add(RecordState::new($collection, ['id' => 1]));
 		$second->getRecords()->add(RecordState::new($collection, ['id' => 2]));
 
@@ -100,7 +102,8 @@ final class FlushHistoryTest extends TestCase
 	{
 		$history = new FlushHistory();
 		$session = new Session(new RecordingCommandExecutor(), observer: $history);
-		$collection = (new Registry())->collection('items')->primaryKey('id')->field('id', 'int')->end();
+		$collection = (new Definitions())->collection('items')->primaryKey('id')->field('id', 'int')->end()
+			->end()->build()->getCollection('items');
 		$calls = [];
 		$first = $second = null;
 		$first = $history->onCommit(static function (FlushCommit $commit) use ($history, &$calls, &$first, &$second): void {
@@ -132,7 +135,8 @@ final class FlushHistoryTest extends TestCase
 		$executor = new RecordingCommandExecutor();
 		$session = new Session($executor, observer: $history);
 		$reverter = new FlushReverter($history, $executor);
-		$collection = (new Registry())->collection('items')->primaryKey('id')->field('id', 'int')->end();
+		$collection = (new Definitions())->collection('items')->primaryKey('id')->field('id', 'int')->end()
+			->end()->build()->getCollection('items');
 		$pending = new stdClass();
 		$history->onCommit(static function () use ($history, $session, $reverter, $pending): void {
 			$session->create($pending);
@@ -160,7 +164,8 @@ final class FlushHistoryTest extends TestCase
 		$second = new FlushHistory();
 		$flusher = new FlushExecutor($executor, observer: $first);
 		$session = new Session($executor, $flusher, observer: $second);
-		$collection = (new Registry())->collection('items')->primaryKey('id')->field('id', 'int')->end();
+		$collection = (new Definitions())->collection('items')->primaryKey('id')->field('id', 'int')->end()
+			->end()->build()->getCollection('items');
 		$session->getRecords()->add(RecordState::new($collection, ['id' => 1]));
 		$session->flush('Override');
 		self::assertSame($first, $flusher->getObserver());
@@ -202,7 +207,8 @@ final class FlushHistoryTest extends TestCase
 		$history = new FlushHistory();
 		$executor = new RecordingCommandExecutor();
 		$session = new Session($executor, observer: $history);
-		$collection = (new Registry())->collection('items')->primaryKey('id')->field('id', 'int')->end();
+		$collection = (new Definitions())->collection('items')->primaryKey('id')->field('id', 'int')->end()
+			->end()->build()->getCollection('items');
 		$session->getRecords()->add(RecordState::new($collection));
 		$session->flush();
 		self::assertFalse($history->latest()->isReversible());
@@ -213,13 +219,14 @@ final class FlushHistoryTest extends TestCase
 
 	public function testSnapshotDetachesOpaqueObjectsDatesAndBinaryKeysAndRejectsUnsupportedCommands(): void
 	{
-		$collection = (new Registry())->collection('items')
+		$collection = (new Definitions())->collection('items')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('metadata', 'string')->end()
 			->field('time', 'datetime')->end()
 			->field('binary', 'string')->end()
-			->field('binaryMap', 'string')->end();
+			->field('binaryMap', 'string')->end()
+			->end()->build()->getCollection('items');
 		$opaque = new stdClass();
 		$opaqueReference = WeakReference::create($opaque);
 		$date = new DateTime('2026-02-01T12:30:00+00:00');

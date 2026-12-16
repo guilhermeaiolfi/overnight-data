@@ -8,6 +8,7 @@ use ON\Data\Database\ConnectionConfig;
 use ON\Data\Database\Pdo\PdoConnection;
 use ON\Data\Database\QueryExecutorInterface;
 use ON\Data\Database\Sql\SqlQueryExecutor;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\ORM\Persistence\DeleteCommand;
@@ -262,18 +263,19 @@ final class ConditionListTest extends TestCase
 
 	private function makeRegistry(): Registry
 	{
-		$registry = new Registry();
-		$users = $registry->collection('users');
+		$definitions = new Definitions();
+		$users = $definitions->collection('users');
 		$users->field('id', 'int');
 		$users->field('name', 'string');
 		$users->primaryKey('id');
 		$users->hasMany('posts', 'posts')->innerKey('id')->outerKey('user_id')->end();
 
-		$posts = $registry->collection('posts');
+		$posts = $definitions->collection('posts');
 		$posts->field('id', 'int');
 		$posts->field('user_id', 'int');
 		$posts->field('title', 'string');
 		$posts->primaryKey('id');
+		$registry = $definitions->build();
 
 		return $registry;
 	}

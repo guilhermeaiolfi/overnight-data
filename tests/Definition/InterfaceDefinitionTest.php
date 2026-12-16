@@ -4,7 +4,8 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\Definition;
 
-use ON\Data\Definition\Field\FieldInterface;
+use ON\Data\Definition\Definitions;
+use ON\Data\Definition\Field\Field;
 use ON\Data\Definition\Interface\InterfaceInterface;
 use ON\Data\Definition\Interface\ManyToManyInterface;
 use ON\Data\Definition\Interface\MapInterface;
@@ -12,14 +13,13 @@ use ON\Data\Definition\Interface\TagsInterface;
 use ON\Data\Definition\Interface\ToggleInterface;
 use ON\Data\Definition\Interface\WYSIWYGInterface;
 use ON\Data\Definition\Plugin\UiDefinitionPlugin;
-use ON\Data\Definition\Registry;
 use PHPUnit\Framework\TestCase;
 
 final class InterfaceDefinitionTest extends TestCase
 {
 	public function testInterfaceClassesKeepCurrentDefaultsAndOptions(): void
 	{
-		$field = (new Registry())->collection('post')->field('title', 'string');
+		$field = (new Definitions())->collection('post')->field('title', 'string');
 		$field->extend(UiDefinitionPlugin::class)->interface(ManyToManyInterface::class)->end();
 		$many = $field->getPlugin(UiDefinitionPlugin::class)?->getInterface();
 		self::assertInstanceOf(ManyToManyInterface::class, $many);
@@ -77,7 +77,7 @@ final class InterfaceDefinitionTest extends TestCase
 	 * @param class-string<T> $interfaceClass
 	 * @return T
 	 */
-	private function interfaceOnNewField(FieldInterface $field, string $name, string $interfaceClass): mixed
+	private function interfaceOnNewField(Field $field, string $name, string $interfaceClass): mixed
 	{
 		$type = $name === 'enabled' ? 'bool' : 'string';
 		$next = $field->end()->field($name, $type);

@@ -6,6 +6,7 @@ namespace Tests\ON\Data\Query;
 
 use LogicException;
 use ON\Data\Database\QueryExecutorInterface;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Relation\Loader\BelongsToLoader;
@@ -267,14 +268,14 @@ final class NestedFlatProjectionLoadTest extends TestCase
 
 	private function makeRegistry(): Registry
 	{
-		$registry = new Registry();
+		$definitions = new Definitions();
 
-		$authors = $registry->collection('authors');
+		$authors = $definitions->collection('authors');
 		$authors->field('id', 'int');
 		$authors->field('name', 'string');
 		$authors->primaryKey('id');
 
-		$posts = $registry->collection('posts');
+		$posts = $definitions->collection('posts');
 		$posts->field('id', 'int');
 		$posts->field('userId', 'int');
 		$posts->field('authorId', 'int');
@@ -286,7 +287,7 @@ final class NestedFlatProjectionLoadTest extends TestCase
 			->loader(BelongsToLoader::class)
 			->end();
 
-		$users = $registry->collection('users');
+		$users = $definitions->collection('users');
 		$users->field('id', 'int');
 		$users->field('name', 'string');
 		$users->primaryKey('id');
@@ -300,6 +301,7 @@ final class NestedFlatProjectionLoadTest extends TestCase
 			->outerKey('userId')
 			->loader(HasOneLoader::class)
 			->end();
+		$registry = $definitions->build();
 
 		return $registry;
 	}

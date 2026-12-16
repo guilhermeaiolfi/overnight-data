@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Tests\ON\Data\ORM\Persistence;
 
 use DateTimeImmutable;
-use ON\Data\Definition\Registry;
+use ON\Data\Definition\Definitions;
 use ON\Data\ORM\Persistence\CommandExecutor;
 use ON\Data\ORM\Persistence\CommandInterface;
 use ON\Data\ORM\Persistence\CommandResult;
@@ -18,13 +18,14 @@ final class CommandExecutorTest extends TestCase
 {
 	public function testExecuteProjectsPhpValuesToStorageWithoutMutatingOriginalCommand(): void
 	{
-		$articles = (new Registry())
+		$articles = (new Definitions())
 			->collection('articles')
 			->table('articles')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('publishedAt', 'datetime')->end()
-			->field('meta', 'json')->end();
+			->field('meta', 'json')->end()
+			->end()->build()->getCollection('articles');
 
 		$publishedAt = new DateTimeImmutable('2026-06-18 13:45:12');
 		$meta = ['tags' => ['php']];
@@ -99,11 +100,12 @@ final class CommandExecutorTest extends TestCase
 
 	public function testUpdateConvertsIdentityAndChanges(): void
 	{
-		$articles = (new Registry())
+		$articles = (new Definitions())
 			->collection('articles')
 			->primaryKey('id')
 			->field('id', 'int')->end()
-			->field('publishedAt', 'datetime')->end();
+			->field('publishedAt', 'datetime')->end()
+			->end()->build()->getCollection('articles');
 
 		$command = new UpdateCommand(
 			$articles,
@@ -144,11 +146,12 @@ final class CommandExecutorTest extends TestCase
 
 	public function testExecuteConvertsGeneratedStorageValuesBackToPhp(): void
 	{
-		$articles = (new Registry())
+		$articles = (new Definitions())
 			->collection('articles')
 			->primaryKey('id')
 			->field('id', 'int')->end()
-			->field('createdAt', 'datetime')->end();
+			->field('createdAt', 'datetime')->end()
+			->end()->build()->getCollection('articles');
 
 		$command = new InsertCommand($articles, [
 			'id' => 1,

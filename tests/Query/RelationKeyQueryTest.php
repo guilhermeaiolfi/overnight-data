@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\Query;
 
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\RelationKeyPairing;
 use ON\Data\Query\Condition\ComparisonCondition;
@@ -174,19 +175,20 @@ final class RelationKeyQueryTest extends TestCase
 
 	private function makeRegistry(): Registry
 	{
-		$registry = new Registry();
+		$definitions = new Definitions();
 
-		$registry->collection('articles')
+		$definitions->collection('articles')
 			->field('id', 'int')->end()
 			->field('tenant_id', 'int')->end()
 			->field('slug', 'string')->end()
 			->primaryKey('id');
 
-		$registry->collection('article_tags')
+		$definitions->collection('article_tags')
 			->field('article_id', 'int')->end()
 			->field('article_tenant_id', 'int')->end()
 			->field('article_slug', 'string')->end()
 			->field('tag_id', 'int')->end();
+		$registry = $definitions->build();
 
 		return $registry;
 	}

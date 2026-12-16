@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\ON\Data\Architecture;
 
 use Closure;
+use ON\Data\Definition\Collection\CollectionDraft;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\BelongsToRelation;
 use ON\Data\Definition\Relation\HasManyRelation;
@@ -82,11 +83,15 @@ final class QueryArchitectureTest extends TestCase
 		}
 	}
 
-	public function testCollectionInterfaceKeepsTypedBuiltInRelationConvenienceApi(): void
+	public function testCollectionDraftKeepsTypedBuiltInRelationConvenienceApiAndRuntimeInterfaceIsReadOnly(): void
 	{
-		self::assertSame(HasManyRelation::class, $this->methodReturnType(CollectionInterface::class, 'hasMany'));
-		self::assertSame(HasOneRelation::class, $this->methodReturnType(CollectionInterface::class, 'hasOne'));
-		self::assertSame(BelongsToRelation::class, $this->methodReturnType(CollectionInterface::class, 'belongsTo'));
+		self::assertSame(HasManyRelation::class, $this->methodReturnType(CollectionDraft::class, 'hasMany'));
+		self::assertSame(HasOneRelation::class, $this->methodReturnType(CollectionDraft::class, 'hasOne'));
+		self::assertSame(BelongsToRelation::class, $this->methodReturnType(CollectionDraft::class, 'belongsTo'));
+
+		self::assertFalse(method_exists(CollectionInterface::class, 'hasMany'));
+		self::assertFalse(method_exists(CollectionInterface::class, 'hasOne'));
+		self::assertFalse(method_exists(CollectionInterface::class, 'belongsTo'));
 	}
 
 	public function testBuiltInRelationTypesHelperDoesNotExist(): void

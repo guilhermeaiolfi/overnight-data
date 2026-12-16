@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\ORM\Foundation;
 
-use ON\Data\Definition\Registry;
+use ON\Data\Definition\Definitions;
 use ON\Data\ORM\Persistence\UpdateCommand;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Session;
@@ -15,11 +15,12 @@ final class RecordStateTest extends TestCase
 {
 	public function testFlushWritesDirtyRecordStatesNotArbitraryObjectState(): void
 	{
-		$users = (new Registry())
+		$users = (new Definitions())
 			->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
-			->field('name', 'string')->end();
+			->field('name', 'string')->end()
+			->end()->build()->getCollection('users');
 		$record = RecordState::clean($users->getKey(10), ['id' => 10, 'name' => 'A1']);
 		$record->setValue('name', 'A2');
 		$executor = new RecordingCommandExecutor();

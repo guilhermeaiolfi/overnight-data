@@ -11,6 +11,7 @@ use ON\Data\Database\Exception\UnsupportedQueryException;
 use ON\Data\Database\Pdo\PdoConnection;
 use ON\Data\Database\SqlRuntimeFactory;
 use ON\Data\DataRuntime;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\FirstOfManyRelation;
 use ON\Data\Definition\Relation\M2MRelation;
@@ -662,15 +663,15 @@ final class QueryScopeExecutionTest extends TestCase
 
 	private function makeRegistry(): Registry
 	{
-		$registry = new Registry();
+		$definitions = new Definitions();
 
-		$companies = $registry->collection('companies')->primaryKey('id');
+		$companies = $definitions->collection('companies')->primaryKey('id');
 		$companies->field('id', 'int')->end();
 		$companies->field('name', 'string')->end();
 		$companies->field('tenantId', 'int')->column('tenant_id')->end();
 		$companies->field('deletedAt', 'string')->column('deleted_at')->nullable(true)->end();
 
-		$users = $registry->collection('users')->primaryKey('id');
+		$users = $definitions->collection('users')->primaryKey('id');
 		$users->field('id', 'int')->end();
 		$users->field('companyId', 'int')->column('company_id')->nullable(true)->end();
 		$users->field('managerId', 'int')->column('manager_id')->nullable(true)->end();
@@ -681,7 +682,7 @@ final class QueryScopeExecutionTest extends TestCase
 		$users->belongsTo('manager', 'users')->innerKey('managerId')->outerKey('id')->nullable(true)->end();
 		$users->hasMany('posts', 'posts')->innerKey('id')->outerKey('userId')->end();
 
-		$posts = $registry->collection('posts')->primaryKey('id');
+		$posts = $definitions->collection('posts')->primaryKey('id');
 		$posts->field('id', 'int')->end();
 		$posts->field('userId', 'int')->column('user_id')->end();
 		$posts->field('title', 'string')->end();
@@ -705,7 +706,7 @@ final class QueryScopeExecutionTest extends TestCase
 				->outerKey('tagId')
 				->end();
 
-		$comments = $registry->collection('comments')->primaryKey('id');
+		$comments = $definitions->collection('comments')->primaryKey('id');
 		$comments->field('id', 'int')->end();
 		$comments->field('postId', 'int')->column('post_id')->end();
 		$comments->field('body', 'string')->end();
@@ -713,29 +714,30 @@ final class QueryScopeExecutionTest extends TestCase
 		$comments->field('tenantId', 'int')->column('tenant_id')->end();
 		$comments->field('deletedAt', 'string')->column('deleted_at')->nullable(true)->end();
 
-		$tags = $registry->collection('tags')->primaryKey('id');
+		$tags = $definitions->collection('tags')->primaryKey('id');
 		$tags->field('id', 'int')->end();
 		$tags->field('name', 'string')->end();
 		$tags->field('deletedAt', 'string')->column('deleted_at')->nullable(true)->end();
 
-		$postTags = $registry->collection('post_tags')->primaryKey('postId', 'tagId');
+		$postTags = $definitions->collection('post_tags')->primaryKey('postId', 'tagId');
 		$postTags->field('postId', 'int')->column('post_id')->end();
 		$postTags->field('tagId', 'int')->column('tag_id')->end();
 		$postTags->field('deletedAt', 'string')->column('deleted_at')->nullable(true)->end();
 
-		$compositeDocs = $registry->collection('composite_docs')->primaryKey('tenantId', 'code');
+		$compositeDocs = $definitions->collection('composite_docs')->primaryKey('tenantId', 'code');
 		$compositeDocs->field('tenantId', 'int')->column('tenant_id')->end();
 		$compositeDocs->field('code', 'string')->end();
 		$compositeDocs->field('deletedAt', 'string')->column('deleted_at')->nullable(true)->end();
 
-		$accounts = $registry->collection('accounts')->primaryKey('id');
+		$accounts = $definitions->collection('accounts')->primaryKey('id');
 		$accounts->field('id', 'int')->end();
 		$accounts->field('active', 'int')->end();
 
-		$memberships = $registry->collection('memberships')->primaryKey('id');
+		$memberships = $definitions->collection('memberships')->primaryKey('id');
 		$memberships->field('id', 'int')->end();
 		$memberships->field('accountId', 'int')->column('account_id')->end();
 		$memberships->field('userId', 'int')->column('user_id')->end();
+		$registry = $definitions->build();
 
 		return $registry;
 	}

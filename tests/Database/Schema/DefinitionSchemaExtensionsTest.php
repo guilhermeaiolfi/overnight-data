@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\ON\Data\Database\Schema;
 
 use InvalidArgumentException;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Field\SqlDefault;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\ForeignKeyAction;
@@ -18,8 +19,8 @@ final class DefinitionSchemaExtensionsTest extends TestCase
 {
 	public function testDefinitionExtensionsAreArraySerializableAcrossVarExport(): void
 	{
-		$registry = new Registry();
-		$registry->collection('users')
+		$definitions = new Definitions();
+		$definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->unsigned()->end()
 			->field('email', 'string')->maxLength(160)->unique(true)->end()
@@ -31,7 +32,7 @@ final class DefinitionSchemaExtensionsTest extends TestCase
 			->unique(['external_id', 'email'], 'uq_users_ext_email')
 			->end();
 
-		$registry->collection('posts')
+		$definitions->collection('posts')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->unsigned()->end()
 			->belongsTo('author', 'users')
@@ -41,12 +42,13 @@ final class DefinitionSchemaExtensionsTest extends TestCase
 				->onUpdate('restrict')
 				->end()
 			->end();
+		$registry = $definitions->build();
 
-		$exported = $registry->all();
+		$exported = $registry->toArray();
 		$restoredCode = var_export($exported, true);
 		/** @var array<string, mixed> $rehydratedData */
 		$rehydratedData = eval('return ' . $restoredCode . ';');
-		$restored = new Registry($rehydratedData);
+		$restored = Registry::fromArray($rehydratedData);
 
 		$users = $restored->getCollection('users');
 		self::assertNotNull($users);
@@ -120,7 +122,7 @@ final class DefinitionSchemaExtensionsTest extends TestCase
 
 	public function testRejectsInvalidDecimalScaleGreaterThanPrecision(): void
 	{
-		$field = (new Registry())->collection('items')->field('price', 'decimal');
+		$field = (new Definitions())->collection('items')->field('price', 'decimal');
 
 		$this->expectException(InvalidArgumentException::class);
 		$field->decimal(4, 5);
@@ -128,9 +130,9 @@ final class DefinitionSchemaExtensionsTest extends TestCase
 
 	public function testRejectsInvalidForeignKeyAction(): void
 	{
-		$registry = new Registry();
-		$registry->collection('a')->primaryKey('id')->field('id', 'int')->end()->end();
-		$relation = $registry->collection('b')->belongsTo('a', 'a');
+		$definitions = new Definitions();
+		$definitions->collection('a')->primaryKey('id')->field('id', 'int')->end()->end();
+		$relation = $definitions->collection('b')->belongsTo('a', 'a');
 
 		$this->expectException(InvalidArgumentException::class);
 		$relation->onDelete('EXPLODE');
@@ -138,7 +140,7 @@ final class DefinitionSchemaExtensionsTest extends TestCase
 
 	public function testRejectsDuplicateFieldsInCompositeIndex(): void
 	{
-		$collection = (new Registry())->collection('items')->field('a', 'int')->end();
+		$collection = (new Definitions())->collection('items')->field('a', 'int')->end();
 
 		$this->expectException(InvalidArgumentException::class);
 		$collection->index(['a', 'a']);
@@ -146,22 +148,28 @@ final class DefinitionSchemaExtensionsTest extends TestCase
 
 	public function testM2MRelationSupportsForeignKeyOptOutAndActions(): void
 	{
-		$registry = new Registry();
-		$registry->collection('post')->primaryKey('id')->field('id', 'int')->end()->end();
-		$registry->collection('tag')->primaryKey('id')->field('id', 'int')->end()->end();
-		$registry->collection('post_tag')
+		$definitions = new Definitions();
+		$definitions->collection('post')->primaryKey('id')->field('id', 'int')->end()->end();
+		$definitions->collection('tag')->primaryKey('id')->field('id', 'int')->end()->end();
+		$definitions->collection('post_tag')
 			->primaryKey('post_id', 'tag_id')
 			->field('post_id', 'int')->end()
 			->field('tag_id', 'int')->end()
 			->end();
 
-		$rel = $registry->getCollection('post')
+		$definitions->getCollection('post')
 			?->relation('tags', M2MRelation::class)
 			->collection('tag')
 			->innerKey('id')
 			->outerKey('id')
 			->foreignKey(false)
-			->onDelete(ForeignKeyAction::CASCADE);
+			->onDelete(ForeignKeyAction::CASCADE)
+			->through('post_tag')
+				->innerKey('post_id')
+				->outerKey('tag_id')
+				->end();
+		$registry = $definitions->build();
+		$rel = $registry->getCollection('post')?->getRelation('tags');
 
 		self::assertNotNull($rel);
 		self::assertFalse($rel->hasForeignKey());

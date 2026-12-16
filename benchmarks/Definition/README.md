@@ -8,11 +8,11 @@ Both exercise generated and explicit foreign keys, a composite primary key, many
 
 | Stage | Work per operation |
 | --- | --- |
-| `author_build` | Declare the schema through the fluent API, including generated fields. |
-| `export_array` | Export an authored registry with `all()`, including plain-data checks. |
+| `author_build` | Declare the schema on `Definitions` and compile an independent sealed `Registry` via `build()`, including generated fields and cross-collection validation. |
+| `export_array` | Export a built `Registry` with `toArray()`, including versioned envelope and plain-data checks. |
 | `cache_generate` | Render PHP source with `var_export()`. File writes are outside the timer. |
 | `cache_load` | Load a temporary PHP cache file with `require`. The report indicates whether OPcache cached that file. |
-| `restore_warm` | Construct a registry from the already loaded array. |
+| `restore_warm` | Warm-restore a sealed `Registry` from the already loaded array via `Registry::fromArray()`. |
 | `first_access` | Resolve a collection and field on a fresh registry and read three field properties. |
 | `repeated_lookup` | Read field, relation, metadata and plugin values across six previously visited targets. |
 

@@ -18,6 +18,7 @@ use ON\Data\Database\Schema\Exception\SchemaException;
 use ON\Data\Database\Schema\Introspector\SchemaIntrospectorFactory;
 use ON\Data\Database\Schema\SchemaSynchronizer;
 use ON\Data\Database\SqlRuntimeFactory;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Field\SqlDefault;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\ForeignKeyAction;
@@ -35,8 +36,8 @@ final class SqliteSchemaEndToEndTest extends TestCase
 		$registry = $this->baseRegistry();
 		// Round-trip through var_export to verify cache compatibility with full schema generation.
 		/** @var array<string, mixed> $exported */
-		$exported = eval('return ' . var_export($registry->all(), true) . ';');
-		$restoredRegistry = new Registry($exported);
+		$exported = eval('return ' . var_export($registry->toArray(), true) . ';');
+		$restoredRegistry = Registry::fromArray($exported);
 
 		$synchronizer = new SchemaSynchronizer();
 
@@ -76,14 +77,16 @@ final class SqliteSchemaEndToEndTest extends TestCase
 	public function testInPlaceAddColumnAndIndexDoesNotTriggerRebuild(): void
 	{
 		$connection = PdoConnection::connect(new ConnectionConfig('sqlite::memory:'));
-		$registry = $this->baseRegistry();
+		$definitions = $this->baseDefinitions();
+		$registry = $definitions->build();
 		$synchronizer = new SchemaSynchronizer();
 		$synchronizer->push($registry, $connection);
 
-		$registry->getCollection('user')
+		$definitions->getCollection('user')
 			?->field('bio', 'string')->nullable(true)->default('')->end()
 			->field('tier', 'int')->nullable(false)->default(1)->indexed(true)->end()
 			->end();
+		$registry = $definitions->build();
 
 		$diff = $synchronizer->diff($registry, $connection);
 		$plan = $synchronizer->compile($diff, $connection);
@@ -117,8 +120,8 @@ final class SqliteSchemaEndToEndTest extends TestCase
 		$connection->execute('INSERT INTO posts (user_id, title) VALUES (?, ?)', [$userId, 'Hello SQLite']);
 
 		// Modify users (alter default + add NOT NULL column with SqlDefault), and drop column via rebuilding registry.
-		$updated = new Registry();
-		$updated->collection('user')
+		$definitions = new Definitions();
+		$definitions->collection('user')
 			->table('users')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
@@ -129,26 +132,26 @@ final class SqliteSchemaEndToEndTest extends TestCase
 			->field('updated_at', 'datetime')->default(SqlDefault::currentTimestamp())->end()
 			->hasMany('posts', 'post')->innerKey('id')->outerKey('user_id')->onDelete(ForeignKeyAction::CASCADE)->end()
 			->end();
-		$updated->collection('post')
+		$definitions->collection('post')
 			->table('posts')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('title', 'string')->nullable(false)->end()
 			->belongsTo('author', 'user')->innerKey('user_id')->outerKey('id')->nullable(false)->end()
 			->end();
-		$updated->collection('tag')
+		$definitions->collection('tag')
 			->table('tags')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('slug', 'string')->unique(true)->end()
 			->end();
-		$updated->collection('post_tag')
+		$definitions->collection('post_tag')
 			->table('post_tags')
 			->primaryKey('post_id', 'tag_id')
 			->field('post_id', 'int')->end()
 			->field('tag_id', 'int')->end()
 			->end();
-		$updated->getCollection('post')
+		$definitions->getCollection('post')
 			?->relation('tags', M2MRelation::class)
 			->collection('tag')
 			->innerKey('id')
@@ -158,6 +161,7 @@ final class SqliteSchemaEndToEndTest extends TestCase
 				->outerKey('tag_id')
 				->end()
 			->end();
+		$updated = $definitions->build();
 
 		$diff = $synchronizer->diff($updated, $connection);
 		self::assertTrue($diff->hasDestructiveOperations());
@@ -203,18 +207,19 @@ final class SqliteSchemaEndToEndTest extends TestCase
 		$connection->execute('CREATE TABLE posts (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, user_id INTEGER NOT NULL)');
 		$connection->execute('INSERT INTO posts (user_id) VALUES (999)');
 
-		$registry = new Registry();
-		$registry->collection('user')
+		$definitions = new Definitions();
+		$definitions->collection('user')
 			->table('users')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->end();
-		$registry->collection('post')
+		$definitions->collection('post')
 			->table('posts')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->belongsTo('author', 'user')->innerKey('user_id')->outerKey('id')->nullable(false)->end()
 			->end();
+		$registry = $definitions->build();
 
 		$synchronizer = new SchemaSynchronizer();
 
@@ -233,13 +238,14 @@ final class SqliteSchemaEndToEndTest extends TestCase
 	public function testTablePrefixRoundTripsCleanly(): void
 	{
 		$connection = PdoConnection::connect(new ConnectionConfig('sqlite::memory:', tablePrefix: 'cms_'));
-		$registry = new Registry();
-		$registry->collection('note')
+		$definitions = new Definitions();
+		$definitions->collection('note')
 			->table('notes')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('body', 'text')->end()
 			->end();
+		$registry = $definitions->build();
 
 		$synchronizer = new SchemaSynchronizer();
 		$synchronizer->push($registry, $connection);
@@ -268,24 +274,26 @@ final class SqliteSchemaEndToEndTest extends TestCase
 	public function testDetectsColumnRenameAsDropPlusAddWithWarning(): void
 	{
 		$connection = PdoConnection::connect(new ConnectionConfig('sqlite::memory:'));
-		$initial = new Registry();
-		$initial->collection('item')
+		$definitions = new Definitions();
+		$definitions->collection('item')
 			->table('items')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('title', 'string')->end()
 			->end();
+		$initial = $definitions->build();
 
 		$synchronizer = new SchemaSynchronizer();
 		$synchronizer->push($initial, $connection);
 
-		$renamed = new Registry();
-		$renamed->collection('item')
+		$definitions = new Definitions();
+		$definitions->collection('item')
 			->table('items')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('headline', 'string')->end()
 			->end();
+		$renamed = $definitions->build();
 
 		$diff = $synchronizer->diff($renamed, $connection);
 		self::assertNotEmpty($diff->warnings);
@@ -298,24 +306,26 @@ final class SqliteSchemaEndToEndTest extends TestCase
 	public function testDetectsNullableTighteningAsDestructiveAlter(): void
 	{
 		$connection = PdoConnection::connect(new ConnectionConfig('sqlite::memory:'));
-		$initial = new Registry();
-		$initial->collection('item')
+		$definitions = new Definitions();
+		$definitions->collection('item')
 			->table('items')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('label', 'string')->nullable(true)->end()
 			->end();
+		$initial = $definitions->build();
 
 		$synchronizer = new SchemaSynchronizer();
 		$synchronizer->push($initial, $connection);
 
-		$tighter = new Registry();
-		$tighter->collection('item')
+		$definitions = new Definitions();
+		$definitions->collection('item')
 			->table('items')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('label', 'string')->nullable(false)->end()
 			->end();
+		$tighter = $definitions->build();
 
 		$diff = $synchronizer->diff($tighter, $connection);
 		self::assertCount(1, $diff->operations);
@@ -340,9 +350,14 @@ final class SqliteSchemaEndToEndTest extends TestCase
 
 	private function baseRegistry(): Registry
 	{
-		$registry = new Registry();
+		return $this->baseDefinitions()->build();
+	}
 
-		$registry->collection('user')
+	private function baseDefinitions(): Definitions
+	{
+		$definitions = new Definitions();
+
+		$definitions->collection('user')
 			->table('users')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
@@ -353,7 +368,7 @@ final class SqliteSchemaEndToEndTest extends TestCase
 			->hasMany('posts', 'post')->innerKey('id')->outerKey('user_id')->onDelete(ForeignKeyAction::CASCADE)->end()
 			->end();
 
-		$registry->collection('post')
+		$definitions->collection('post')
 			->table('posts')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
@@ -361,21 +376,21 @@ final class SqliteSchemaEndToEndTest extends TestCase
 			->belongsTo('author', 'user')->innerKey('user_id')->outerKey('id')->nullable(false)->end()
 			->end();
 
-		$registry->collection('tag')
+		$definitions->collection('tag')
 			->table('tags')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('slug', 'string')->unique(true)->end()
 			->end();
 
-		$registry->collection('post_tag')
+		$definitions->collection('post_tag')
 			->table('post_tags')
 			->primaryKey('post_id', 'tag_id')
 			->field('post_id', 'int')->end()
 			->field('tag_id', 'int')->end()
 			->end();
 
-		$registry->getCollection('post')
+		$definitions->getCollection('post')
 			?->relation('tags', M2MRelation::class)
 			->collection('tag')
 			->innerKey('id')
@@ -387,6 +402,6 @@ final class SqliteSchemaEndToEndTest extends TestCase
 				->end()
 			->end();
 
-		return $registry;
+		return $definitions;
 	}
 }

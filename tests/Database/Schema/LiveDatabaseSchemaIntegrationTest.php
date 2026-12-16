@@ -11,6 +11,7 @@ use ON\Data\Database\Schema\Builder\AlterTableBuilder;
 use ON\Data\Database\Schema\Builder\SchemaBuilder;
 use ON\Data\Database\Schema\Builder\TableBuilder;
 use ON\Data\Database\Schema\SchemaSynchronizer;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Field\SqlDefault;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\ForeignKeyAction;
@@ -118,8 +119,8 @@ final class LiveDatabaseSchemaIntegrationTest extends TestCase
 
 	private function buildV1Registry(): Registry
 	{
-		$registry = new Registry();
-		$registry->collection('user')
+		$definitions = new Definitions();
+		$definitions->collection('user')
 			->table('on_live_users')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
@@ -130,14 +131,14 @@ final class LiveDatabaseSchemaIntegrationTest extends TestCase
 			->field('created_at', 'datetime')->default(SqlDefault::currentTimestamp())->end()
 			->end();
 
-		$registry->collection('tag')
+		$definitions->collection('tag')
 			->table('on_live_tags')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('slug', 'string')->maxLength(64)->unique(true)->end()
 			->end();
 
-		$registry->collection('post')
+		$definitions->collection('post')
 			->table('on_live_posts')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
@@ -153,12 +154,13 @@ final class LiveDatabaseSchemaIntegrationTest extends TestCase
 				->end()
 			->end();
 
-		$registry->collection('post_tag')
+		$definitions->collection('post_tag')
 			->table('on_live_post_tag')
 			->primaryKey('post_id', 'tag_id')
 			->field('post_id', 'int')->end()
 			->field('tag_id', 'int')->end()
 			->end();
+		$registry = $definitions->build();
 
 		return $registry;
 	}
@@ -183,8 +185,8 @@ final class LiveDatabaseSchemaIntegrationTest extends TestCase
 
 	private function buildV3Registry(): Registry
 	{
-		$registry = new Registry();
-		$registry->collection('user')
+		$definitions = new Definitions();
+		$definitions->collection('user')
 			->table('on_live_users')
 			->primaryKey('id')
 			->field('id', 'bigint')->autoIncrement(true)->end()
@@ -195,20 +197,21 @@ final class LiveDatabaseSchemaIntegrationTest extends TestCase
 			->field('created_at', 'datetime')->default(SqlDefault::currentTimestamp())->end()
 			->end();
 
-		$registry->collection('tag')
+		$definitions->collection('tag')
 			->table('on_live_tags')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('slug', 'string')->maxLength(64)->unique(true)->end()
 			->end();
 
-		$registry->collection('post')
+		$definitions->collection('post')
 			->table('on_live_posts')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('title', 'string')->maxLength(100)->end()
 			->belongsTo('author', 'user')->innerKey('user_id')->outerKey('id')->nullable(true)->onDelete(ForeignKeyAction::SET_NULL)->end()
 			->end();
+		$registry = $definitions->build();
 
 		$registry->getCollection('post')
 			?->getField('user_id')?->type('bigint');

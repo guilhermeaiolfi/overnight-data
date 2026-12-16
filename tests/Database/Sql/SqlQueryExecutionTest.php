@@ -9,6 +9,7 @@ use ON\Data\Database\Exception\QueryExecutionException;
 use ON\Data\Database\Exception\UnsupportedQueryException;
 use ON\Data\Database\SqlRuntimeFactory;
 use ON\Data\DataRuntime;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use ON\Data\Query\Expression\SubqueryExpression;
 use function ON\Data\Query\query;
@@ -853,9 +854,9 @@ final class SqlQueryExecutionTest extends TestCase
 
 	private function makeRegistry(): Registry
 	{
-		$registry = new Registry();
+		$definitions = new Definitions();
 
-		$users = $registry->collection('users');
+		$users = $definitions->collection('users');
 		$users->table('users');
 		$users->field('id', 'int');
 		$users->field('name', 'string');
@@ -871,7 +872,7 @@ final class SqlQueryExecutionTest extends TestCase
 			->outerKey('userId');
 		$users->primaryKey('id');
 
-		$posts = $registry->collection('posts');
+		$posts = $definitions->collection('posts');
 		$posts->table('posts');
 		$posts->field('id', 'int');
 		$posts->field('userId', 'int')->column('user_id');
@@ -883,6 +884,7 @@ final class SqlQueryExecutionTest extends TestCase
 			->innerKey('userId')
 			->outerKey('id');
 		$posts->primaryKey('id');
+		$registry = $definitions->build();
 
 		return $registry;
 	}

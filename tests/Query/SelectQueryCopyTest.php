@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\ON\Data\Query;
 
 use ON\Data\Database\QueryExecutorInterface;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use ON\Data\Query\Condition\ExistsCondition;
 use ON\Data\Query\Exception\DuplicateDerivedOutputColumnException;
@@ -213,14 +214,14 @@ final class SelectQueryCopyTest extends TestCase
 
 	private function makeRegistry(): Registry
 	{
-		$registry = new Registry();
+		$definitions = new Definitions();
 
-		$companies = $registry->collection('companies');
+		$companies = $definitions->collection('companies');
 		$companies->field('id', 'int');
 		$companies->field('name', 'string');
 		$companies->primaryKey('id');
 
-		$users = $registry->collection('users');
+		$users = $definitions->collection('users');
 		$users->field('id', 'int');
 		$users->field('name', 'string');
 		$users->field('companyId', 'int')->nullable(true);
@@ -228,11 +229,12 @@ final class SelectQueryCopyTest extends TestCase
 		$users->hasMany('posts', 'posts')->innerKey('id')->outerKey('userId')->end();
 		$users->primaryKey('id');
 
-		$posts = $registry->collection('posts');
+		$posts = $definitions->collection('posts');
 		$posts->field('id', 'int');
 		$posts->field('userId', 'int');
 		$posts->field('title', 'string');
 		$posts->primaryKey('id');
+		$registry = $definitions->build();
 
 		return $registry;
 	}

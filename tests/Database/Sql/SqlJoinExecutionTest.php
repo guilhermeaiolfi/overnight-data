@@ -9,8 +9,12 @@ use ON\Data\Database\Exception\UnsupportedQueryException;
 use ON\Data\Database\QueryExecutorInterface;
 use ON\Data\Database\SqlRuntimeFactory;
 use ON\Data\DataRuntime;
+use ON\Data\Definition\Collection\Collection;
+use ON\Data\Definition\Definitions;
+use ON\Data\Definition\Field\Field;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\FirstOfManyRelation;
+use ON\Data\Definition\Relation\HasOneRelation;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\Query\DerivedSelectQuery;
 use ON\Data\Query\Exception\DuplicateDerivedOutputColumnException;
@@ -1172,8 +1176,10 @@ final class SqlJoinExecutionTest extends TestCase
 	public function testM2MStructuredPaginationUsesPrimaryKeyOrderByDefault(): void
 	{
 		$this->pdo->exec('ALTER TABLE roles ADD COLUMN active INTEGER NOT NULL DEFAULT 1');
-		$this->registry->getCollection('roles')->field('active', 'bool');
-		$users = $this->database->query($this->registry->getCollection('users'));
+		$definitions = $this->makeDefinitions();
+		$definitions->getCollection('roles')?->field('active', 'bool');
+		$registry = $definitions->build();
+		$users = $this->database->query($registry->getCollection('users'));
 		$users->roles->select('name', 'active')->limit(1);
 
 		$rows = $users->select($users->name)->orderBy($users->id->asc())->fetchAll();
@@ -1221,8 +1227,10 @@ final class SqlJoinExecutionTest extends TestCase
 	{
 		$this->pdo->exec('ALTER TABLE roles ADD COLUMN active INTEGER NOT NULL DEFAULT 1');
 		$this->pdo->exec('UPDATE roles SET active = 0 WHERE id = 11');
-		$this->registry->getCollection('roles')->field('active', 'bool');
-		$users = $this->database->query($this->registry->getCollection('users'));
+		$definitions = $this->makeDefinitions();
+		$definitions->getCollection('roles')?->field('active', 'bool');
+		$registry = $definitions->build();
+		$users = $this->database->query($registry->getCollection('users'));
 		$first = $users->relation('roles', as: 'firstRole');
 		$next = $users->relation('roles', as: 'nextRole');
 		$first->select('name', 'active')->orderBy($first->relation('permissions', as: 'permissionSort')->id->asc())->limit(1);
@@ -1886,7 +1894,8 @@ final class SqlJoinExecutionTest extends TestCase
 
 	public function testMissingKeysAndMissingThroughMetadataBecomeUnsupportedQueryExceptions(): void
 	{
-		$users = $this->database->query($this->registry->getCollection('users_missing_keys'));
+		$corrupted = $this->corruptedIncompleteRelationsRegistry();
+		$users = $this->database->query($corrupted->getCollection('users_missing_keys'));
 
 		try {
 			$users->select($users->posts->title)->fetchAll();
@@ -1895,7 +1904,7 @@ final class SqlJoinExecutionTest extends TestCase
 			self::assertStringContainsString('cannot be joined because its key lists are incomplete', $exception->getMessage());
 		}
 
-		$articles = $this->database->query($this->registry->getCollection('articles_missing_through'));
+		$articles = $this->database->query($corrupted->getCollection('articles_missing_through'));
 
 		$this->expectException(UnsupportedQueryException::class);
 		$this->expectExceptionMessage('is missing through metadata');
@@ -1904,7 +1913,8 @@ final class SqlJoinExecutionTest extends TestCase
 
 	public function testFailedDirectRelationResolutionLeavesNoStoredJoinsAndRetryPreservesOriginalError(): void
 	{
-		$users = $this->database->query($this->registry->getCollection('users_missing_keys'));
+		$corrupted = $this->corruptedIncompleteRelationsRegistry();
+		$users = $this->database->query($corrupted->getCollection('users_missing_keys'));
 		$users->select($users->posts->title);
 
 		for ($attempt = 0; $attempt < 2; $attempt++) {
@@ -1921,7 +1931,8 @@ final class SqlJoinExecutionTest extends TestCase
 
 	public function testFailedManyToManyResolutionLeavesNoStoredJoinsAndRetryPreservesOriginalError(): void
 	{
-		$articles = $this->database->query($this->registry->getCollection('articles_missing_through'));
+		$corrupted = $this->corruptedIncompleteRelationsRegistry();
+		$articles = $this->database->query($corrupted->getCollection('articles_missing_through'));
 		$articles->select($articles->tags->name);
 
 		for ($attempt = 0; $attempt < 2; $attempt++) {
@@ -2369,23 +2380,28 @@ final class SqlJoinExecutionTest extends TestCase
 
 	private function makeRegistry(): Registry
 	{
-		$registry = new Registry();
+		return $this->makeDefinitions()->build();
+	}
 
-		$companies = $registry->collection('companies');
+	private function makeDefinitions(): Definitions
+	{
+		$definitions = new Definitions();
+
+		$companies = $definitions->collection('companies');
 		$companies->table('companies');
 		$companies->field('id', 'int');
 		$companies->field('name', 'string');
 		$companies->field('active', 'bool');
 		$companies->primaryKey('id');
 
-		$profiles = $registry->collection('profiles');
+		$profiles = $definitions->collection('profiles');
 		$profiles->table('profiles');
 		$profiles->field('id', 'int');
 		$profiles->field('userId', 'int')->column('user_id');
 		$profiles->field('bio', 'string');
 		$profiles->primaryKey('id');
 
-		$users = $registry->collection('users');
+		$users = $definitions->collection('users');
 		$users->table('users');
 		$users->field('id', 'int');
 		$users->field('name', 'string');
@@ -2412,28 +2428,21 @@ final class SqlJoinExecutionTest extends TestCase
 			->outerKey('userId');
 		$users->primaryKey('id');
 
-		$usersWithScopedPosts = $registry->collection('users_with_scoped_posts');
+		$usersWithScopedPosts = $definitions->collection('users_with_scoped_posts');
 		$usersWithScopedPosts->table('users');
 		$usersWithScopedPosts->field('id', 'int');
 		$usersWithScopedPosts->field('name', 'string');
 		$usersWithScopedPosts->relation('posts')->collection('posts')->innerKey('id')->outerKey('userId')->where(['published' => true]);
 		$usersWithScopedPosts->primaryKey('id');
 
-		$usersWithOrderedPosts = $registry->collection('users_with_ordered_posts');
+		$usersWithOrderedPosts = $definitions->collection('users_with_ordered_posts');
 		$usersWithOrderedPosts->table('users');
 		$usersWithOrderedPosts->field('id', 'int');
 		$usersWithOrderedPosts->field('name', 'string');
 		$usersWithOrderedPosts->relation('posts')->collection('posts')->innerKey('id')->outerKey('userId')->orderBy(['title' => 'asc']);
 		$usersWithOrderedPosts->primaryKey('id');
 
-		$usersMissingKeys = $registry->collection('users_missing_keys');
-		$usersMissingKeys->table('users');
-		$usersMissingKeys->field('id', 'int');
-		$usersMissingKeys->field('name', 'string');
-		$usersMissingKeys->relation('posts')->collection('posts');
-		$usersMissingKeys->primaryKey('id');
-
-		$posts = $registry->collection('posts');
+		$posts = $definitions->collection('posts');
 		$posts->table('posts');
 		$posts->field('id', 'int');
 		$posts->field('userId', 'int')->column('user_id');
@@ -2443,7 +2452,7 @@ final class SqlJoinExecutionTest extends TestCase
 		$posts->hasMany('comments', 'comments')->innerKey('id')->outerKey('postId')->end();
 		$posts->primaryKey('id');
 
-		$firstPosts = $registry->collection('first_posts');
+		$firstPosts = $definitions->collection('first_posts');
 		$firstPosts->table('first_posts');
 		$firstPosts->field('id', 'int');
 		$firstPosts->field('userId', 'int')->column('user_id');
@@ -2454,7 +2463,7 @@ final class SqlJoinExecutionTest extends TestCase
 		$firstPosts->belongsTo('author', 'users')->innerKey('authorId')->outerKey('id')->end();
 		$firstPosts->primaryKey('id');
 
-		$comments = $registry->collection('comments');
+		$comments = $definitions->collection('comments');
 		$comments->table('comments');
 		$comments->field('id', 'int');
 		$comments->field('postId', 'int')->column('post_id');
@@ -2463,32 +2472,32 @@ final class SqlJoinExecutionTest extends TestCase
 		$comments->belongsTo('author', 'users')->innerKey('authorId')->outerKey('id')->end();
 		$comments->primaryKey('id');
 
-		$roles = $registry->collection('roles');
+		$roles = $definitions->collection('roles');
 		$roles->table('roles');
 		$roles->field('id', 'int');
 		$roles->field('name', 'string');
 		$roles->hasMany('permissions', 'permissions')->innerKey('id')->outerKey('roleId')->end();
 		$roles->primaryKey('id');
 
-		$userRoles = $registry->collection('user_roles');
+		$userRoles = $definitions->collection('user_roles');
 		$userRoles->table('user_roles');
 		$userRoles->field('user_id', 'int');
 		$userRoles->field('role_id', 'int');
 
-		$permissions = $registry->collection('permissions');
+		$permissions = $definitions->collection('permissions');
 		$permissions->table('permissions');
 		$permissions->field('id', 'int');
 		$permissions->field('roleId', 'int')->column('role_id');
 		$permissions->field('name', 'string');
 		$permissions->primaryKey('id');
 
-		$addresses = $registry->collection('addresses');
+		$addresses = $definitions->collection('addresses');
 		$addresses->table('addresses');
 		$addresses->field('id', 'int');
 		$addresses->field('city', 'string');
 		$addresses->primaryKey('id');
 
-		$orders = $registry->collection('orders');
+		$orders = $definitions->collection('orders');
 		$orders->table('orders');
 		$orders->field('id', 'int');
 		$orders->field('billingAddressId', 'int')->column('billing_address_id');
@@ -2497,7 +2506,7 @@ final class SqlJoinExecutionTest extends TestCase
 		$orders->belongsTo('shippingAddress', 'addresses')->innerKey('shippingAddressId')->outerKey('id')->end();
 		$orders->primaryKey('id');
 
-		$articles = $registry->collection('articles');
+		$articles = $definitions->collection('articles');
 		$articles->table('articles');
 		$articles->field('id', 'int');
 		$articles->field('title', 'string');
@@ -2511,7 +2520,7 @@ final class SqlJoinExecutionTest extends TestCase
 				->outerKey('tag_id')
 				->end();
 
-		$articlesWithScopedTags = $registry->collection('articles_with_scoped_tags');
+		$articlesWithScopedTags = $definitions->collection('articles_with_scoped_tags');
 		$articlesWithScopedTags->table('articles');
 		$articlesWithScopedTags->field('id', 'int');
 		$articlesWithScopedTags->field('title', 'string');
@@ -2526,28 +2535,18 @@ final class SqlJoinExecutionTest extends TestCase
 				->end();
 		$articlesWithScopedTags->primaryKey('id');
 
-		$articlesMissingThrough = $registry->collection('articles_missing_through');
-		$articlesMissingThrough->table('articles');
-		$articlesMissingThrough->field('id', 'int');
-		$articlesMissingThrough->field('title', 'string');
-		$articlesMissingThrough->relation('tags', M2MRelation::class)
-			->collection('tags')
-			->innerKey('id')
-			->outerKey('id');
-		$articlesMissingThrough->primaryKey('id');
-
-		$tags = $registry->collection('tags');
+		$tags = $definitions->collection('tags');
 		$tags->table('tags');
 		$tags->field('id', 'int');
 		$tags->field('name', 'string');
 		$tags->primaryKey('id');
 
-		$articleTag = $registry->collection('article_tag');
+		$articleTag = $definitions->collection('article_tag');
 		$articleTag->table('article_tag');
 		$articleTag->field('article_id', 'int');
 		$articleTag->field('tag_id', 'int');
 
-		$accounts = $registry->collection('accounts');
+		$accounts = $definitions->collection('accounts');
 		$accounts->table('accounts');
 		$accounts->field('tenantId', 'int')->column('tenant_id');
 		$accounts->field('id', 'int');
@@ -2558,7 +2557,7 @@ final class SqlJoinExecutionTest extends TestCase
 			->end();
 		$accounts->primaryKey('tenantId', 'id');
 
-		$employees = $registry->collection('employees');
+		$employees = $definitions->collection('employees');
 		$employees->table('employees');
 		$employees->field('tenantId', 'int')->column('tenant_id');
 		$employees->field('accountId', 'int')->column('account_id');
@@ -2579,7 +2578,7 @@ final class SqlJoinExecutionTest extends TestCase
 			->orderBy(['label' => 'desc']);
 		$employees->primaryKey('tenantId', 'name');
 
-		$employeeBadges = $registry->collection('employee_badges');
+		$employeeBadges = $definitions->collection('employee_badges');
 		$employeeBadges->table('employee_badges');
 		$employeeBadges->field('tenantId', 'int')->column('tenant_id');
 		$employeeBadges->field('employeeName', 'string')->column('employee_name');
@@ -2587,7 +2586,7 @@ final class SqlJoinExecutionTest extends TestCase
 		$employeeBadges->field('label', 'string');
 		$employeeBadges->primaryKey('tenantId', 'employeeName', 'badgeId');
 
-		$compositeArticles = $registry->collection('composite_articles');
+		$compositeArticles = $definitions->collection('composite_articles');
 		$compositeArticles->table('composite_articles');
 		$compositeArticles->field('tenantId', 'int')->column('tenant_id');
 		$compositeArticles->field('slug', 'string');
@@ -2603,28 +2602,67 @@ final class SqlJoinExecutionTest extends TestCase
 				->outerKey(['tag_tenant_id', 'tag_slug'])
 				->end();
 
-		$compositeTags = $registry->collection('composite_tags');
+		$compositeTags = $definitions->collection('composite_tags');
 		$compositeTags->table('composite_tags');
 		$compositeTags->field('tenantId', 'int')->column('tenant_id');
 		$compositeTags->field('slug', 'string');
 		$compositeTags->field('name', 'string');
 		$compositeTags->primaryKey('tenantId', 'slug');
 
-		$compositeArticleTag = $registry->collection('composite_article_tag');
+		$compositeArticleTag = $definitions->collection('composite_article_tag');
 		$compositeArticleTag->table('composite_article_tag');
 		$compositeArticleTag->field('article_tenant_id', 'int');
 		$compositeArticleTag->field('article_slug', 'string');
 		$compositeArticleTag->field('tag_tenant_id', 'int');
 		$compositeArticleTag->field('tag_slug', 'string');
 
-		$departments = $registry->collection('departments');
+		$departments = $definitions->collection('departments');
 		$departments->table('departments');
 		$departments->field('id', 'int');
 		$departments->field('companyId', 'int')->column('company_id');
 		$departments->field('name', 'string');
 		$departments->primaryKey('id');
 
-		return $registry;
+		return $definitions;
+	}
+
+	private function corruptedIncompleteRelationsRegistry(): Registry
+	{
+		$data = $this->registry->toArray();
+		$data['collections']['users_missing_keys'] = [
+			'class' => Collection::class,
+			'table' => 'users',
+			'primaryKey' => ['id'],
+			'fields' => [
+				'id' => ['class' => Field::class, 'type' => 'int'],
+				'name' => ['class' => Field::class, 'type' => 'string'],
+			],
+			'relations' => [
+				'posts' => [
+					'class' => HasOneRelation::class,
+					'collectionName' => 'posts',
+				],
+			],
+		];
+		$data['collections']['articles_missing_through'] = [
+			'class' => Collection::class,
+			'table' => 'articles',
+			'primaryKey' => ['id'],
+			'fields' => [
+				'id' => ['class' => Field::class, 'type' => 'int'],
+				'title' => ['class' => Field::class, 'type' => 'string'],
+			],
+			'relations' => [
+				'tags' => [
+					'class' => M2MRelation::class,
+					'collectionName' => 'tags',
+					'inner_keys' => ['id'],
+					'outer_keys' => ['id'],
+				],
+			],
+		];
+
+		return Registry::fromArray($data);
 	}
 
 	private function seedDatabase(): void

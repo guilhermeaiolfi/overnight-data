@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\ORM\Persistence;
 
-use ON\Data\Definition\Registry;
+use ON\Data\Definition\Definitions;
 use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Persistence\ChangeSet;
 use ON\Data\ORM\Persistence\FlushCompiler;
@@ -34,10 +34,12 @@ final class FlushPlanValidatorTest extends TestCase
 
 	public function testRemovingImmutablePrimaryKeyRuleAllowsCompilingPrimaryKeyUpdate(): void
 	{
-		$registry = new Registry();
-		$posts = $registry->collection('posts')
+		$definitions = new Definitions();
+		$posts = $definitions->collection('posts')
 			->primaryKey('id')
 			->field('id', 'int')->end();
+		$registry = $definitions->build();
+		$posts = $registry->getCollection('posts');
 		$post = new RecordSnapshot(
 			$posts,
 			$posts->getKey(5),
@@ -62,11 +64,13 @@ final class FlushPlanValidatorTest extends TestCase
 
 	public function testCustomFlushPlanRuleCanRejectCompiledPlan(): void
 	{
-		$registry = new Registry();
-		$auditLogs = $registry->collection('audit_logs')
+		$definitions = new Definitions();
+		$auditLogs = $definitions->collection('audit_logs')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('message', 'string')->end();
+		$registry = $definitions->build();
+		$auditLogs = $registry->getCollection('audit_logs');
 
 		$customRule = new class () implements FlushPlanRuleInterface {
 			public function validate(FlushPlan $plan): void
@@ -96,16 +100,19 @@ final class FlushPlanValidatorTest extends TestCase
 
 	public function testDeletionConflictRuleRejectsWriteReferencingRemovedRecord(): void
 	{
-		$registry = new Registry();
-		$users = $registry->collection('users')
+		$definitions = new Definitions();
+		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('name', 'string')->end();
-		$posts = $registry->collection('posts')
+		$posts = $definitions->collection('posts')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('author_id', 'int')->end()
 			->field('title', 'string')->end();
+		$registry = $definitions->build();
+		$users = $registry->getCollection('users');
+		$posts = $registry->getCollection('posts');
 
 		$author = new RecordSnapshot(
 			$users,
@@ -135,18 +142,21 @@ final class FlushPlanValidatorTest extends TestCase
 
 	public function testResolvableKeyReferenceRuleRejectsMissingNonGeneratedSourceFieldOnExistingRecord(): void
 	{
-		$registry = new Registry();
-		$users = $registry->collection('users')
+		$definitions = new Definitions();
+		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('code', 'string')->nullable(true)->end();
-		$profiles = $registry->collection('profiles')
+		$profiles = $definitions->collection('profiles')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('user_code', 'string')->end();
 		$users->hasOne('profile', 'profiles')
 			->innerKey('code')
 			->outerKey('user_code');
+		$registry = $definitions->build();
+		$users = $registry->getCollection('users');
+		$profiles = $registry->getCollection('profiles');
 
 		$owner = RecordSnapshot::clean($users->getKey(1), ['id' => 1]);
 		$profile = RecordSnapshot::clean($profiles->getKey(9), ['id' => 9, 'user_code' => null]);

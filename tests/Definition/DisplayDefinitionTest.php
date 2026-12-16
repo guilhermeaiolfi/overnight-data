@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\Definition;
 
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Display\BooleanDisplay;
 use ON\Data\Definition\Display\DatetimeDisplay;
 use ON\Data\Definition\Display\FileDisplay;
@@ -14,16 +15,15 @@ use ON\Data\Definition\Display\ImageDisplay;
 use ON\Data\Definition\Display\LabelsDisplay;
 use ON\Data\Definition\Display\RawDisplay;
 use ON\Data\Definition\Display\RelatedDisplay;
-use ON\Data\Definition\Field\FieldInterface;
+use ON\Data\Definition\Field\Field;
 use ON\Data\Definition\Plugin\UiDefinitionPlugin;
-use ON\Data\Definition\Registry;
 use PHPUnit\Framework\TestCase;
 
 final class DisplayDefinitionTest extends TestCase
 {
 	public function testDisplayClassesKeepCurrentDefaultsAndConfiguration(): void
 	{
-		$field = (new Registry())->collection('post')->field('title', 'string');
+		$field = (new Definitions())->collection('post')->field('title', 'string');
 		$field->extend(UiDefinitionPlugin::class)->display(RawDisplay::class)->type('raw')->end();
 		$ui = $field->getPlugin(UiDefinitionPlugin::class);
 		$raw = $ui?->getDisplay();
@@ -68,7 +68,7 @@ final class DisplayDefinitionTest extends TestCase
 	 * @param class-string<T> $displayClass
 	 * @return T
 	 */
-	private function displayOnNewField(FieldInterface $field, string $name, string $type, string $displayClass): RawDisplay
+	private function displayOnNewField(Field $field, string $name, string $type, string $displayClass): RawDisplay
 	{
 		$next = $field->end()->field($name, $type);
 		$next->extend(UiDefinitionPlugin::class)->display($displayClass)->end();

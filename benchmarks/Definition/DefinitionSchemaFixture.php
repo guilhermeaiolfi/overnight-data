@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Benchmarks\ON\Data\Definition;
 
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Display\RawDisplay;
 use ON\Data\Definition\Field\Generator\NowGenerator;
 use ON\Data\Definition\Field\Generator\UuidGenerator;
@@ -13,7 +14,6 @@ use ON\Data\Definition\Interface\DropdownInterface;
 use ON\Data\Definition\Interface\TextareaInterface;
 use ON\Data\Definition\Plugin\CycleCollectionPlugin;
 use ON\Data\Definition\Plugin\UiDefinitionPlugin;
-use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\ForeignKeyAction;
 use ON\Data\Definition\Relation\M2MRelation;
 use ReflectionReference;
@@ -30,15 +30,15 @@ use RuntimeException;
  */
 final class DefinitionSchemaFixture
 {
-	public static function author(int $modules): Registry
+	public static function author(int $modules): Definitions
 	{
-		$registry = new Registry();
+		$definitions = new Definitions();
 
 		for ($module = 1; $module <= $modules; $module++) {
-			self::defineModule($registry, $module);
+			self::defineModule($definitions, $module);
 		}
 
-		return $registry;
+		return $definitions;
 	}
 
 	/**
@@ -108,7 +108,7 @@ final class DefinitionSchemaFixture
 		return sprintf('mod%02d_', $module);
 	}
 
-	private static function defineModule(Registry $registry, int $module): void
+	private static function defineModule(Definitions $definitions, int $module): void
 	{
 		$prefix = self::modulePrefix($module);
 		$domain = sprintf('module_%02d', $module);
@@ -121,7 +121,7 @@ final class DefinitionSchemaFixture
 		$tasksName = $prefix . 'tasks';
 		$taskTagsName = $prefix . 'task_tags';
 
-		$accounts = $registry->collection($accountsName);
+		$accounts = $definitions->collection($accountsName);
 		$accounts
 			->table($accountsName)->primaryKey('id')->description(sprintf('Tenant account root for %s.', $domain))
 			->metadata('domain', $domain)
@@ -163,7 +163,7 @@ final class DefinitionSchemaFixture
 				->nullable(true)->onDelete(ForeignKeyAction::SET_NULL)->end();
 		}
 
-		$users = $registry->collection($usersName);
+		$users = $definitions->collection($usersName);
 		$users
 			->table($usersName)->primaryKey('id')->description(sprintf('Users belonging to %s accounts.', $domain))
 			->metadata('domain', $domain)
@@ -213,7 +213,7 @@ final class DefinitionSchemaFixture
 		$users->belongsTo('account', $accountsName)->innerKey('account_id')->outerKey('id')->nullable(false)
 			->onDelete(ForeignKeyAction::CASCADE)->end();
 
-		$profiles = $registry->collection($profilesName);
+		$profiles = $definitions->collection($profilesName);
 		$profiles
 			->table($profilesName)->primaryKey('id')
 			->metadata('domain', $domain)
@@ -228,11 +228,11 @@ final class DefinitionSchemaFixture
 			->field('preferences', 'json')->nullable(true)->filterable(false)->end()
 			->field('updated_at', 'datetime')->nullable(true)->end();
 
-		// Intentionally relies on BelongsToRelation::end() to generate user_id.
+		// Intentionally relies on BelongsToRelation build step to generate user_id.
 		$profiles->belongsTo('user', $usersName)->innerKey('user_id')->outerKey('id')->nullable(false)
 			->onDelete(ForeignKeyAction::CASCADE)->end();
 
-		$tags = $registry->collection($tagsName);
+		$tags = $definitions->collection($tagsName);
 		$tags
 			->table($tagsName)->primaryKey('id')
 			->metadata('domain', $domain)
@@ -250,7 +250,7 @@ final class DefinitionSchemaFixture
 
 		$tags->belongsTo('account', $accountsName)->innerKey('account_id')->outerKey('id')->nullable(false)->end();
 
-		$tasks = $registry->collection($tasksName);
+		$tasks = $definitions->collection($tasksName);
 		$tasks
 			->table($tasksName)->primaryKey('id')
 			->metadata('domain', $domain)
@@ -300,7 +300,7 @@ final class DefinitionSchemaFixture
 		$tasks->belongsTo('assignee', $usersName)->innerKey('assignee_id')->outerKey('id')->nullable(true)
 			->onDelete(ForeignKeyAction::SET_NULL)->end();
 
-		$taskTags = $registry->collection($taskTagsName);
+		$taskTags = $definitions->collection($taskTagsName);
 		$taskTags
 			->table($taskTagsName)->primaryKey('task_id', 'tag_id')
 			->metadata('domain', $domain)

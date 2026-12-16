@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\ON\Data\Definition;
 
 use InvalidArgumentException;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Display\BooleanDisplay;
 use ON\Data\Definition\Display\DatetimeDisplay;
 use ON\Data\Definition\Display\FileDisplay;
@@ -47,8 +48,8 @@ final class UiWidgetRoundTripTest extends TestCase
 
 	public function testAllDisplayClassesRoundTripThroughSettersGettersOptionsAndRegistry(): void
 	{
-		$registry = new Registry();
-		$items = $registry->collection('items');
+		$definitions = new Definitions();
+		$items = $definitions->collection('items');
 
 		$items->field('raw', 'string')->extend(UiDefinitionPlugin::class)
 			->display(RawDisplay::class)->type('raw')->end()->end();
@@ -98,10 +99,10 @@ final class UiWidgetRoundTripTest extends TestCase
 		$items->field('related', 'string')->extend(UiDefinitionPlugin::class)
 			->display(RelatedDisplay::class)->type('related')->template('{{title}}')->end()->end();
 
-		$exported = $registry->all();
+		$exported = $definitions->build()->toArray();
 		self::assertPlainData($exported);
 
-		$restored = new Registry($exported);
+		$restored = Registry::fromArray($exported);
 		$restoredItems = $restored->getCollection('items');
 		self::assertNotNull($restoredItems);
 
@@ -161,13 +162,13 @@ final class UiWidgetRoundTripTest extends TestCase
 		self::assertInstanceOf(RelatedDisplay::class, $related);
 		self::assertSame('{{title}}', $related->getTemplate());
 
-		self::assertSame($exported, $restored->all());
+		self::assertSame($exported, $restored->toArray());
 	}
 
 	public function testAllInterfaceClassesRoundTripWithFixedTypedSetters(): void
 	{
-		$registry = new Registry();
-		$items = $registry->collection('items');
+		$definitions = new Definitions();
+		$items = $definitions->collection('items');
 
 		$items->field('autocomplete', 'string')->extend(UiDefinitionPlugin::class)
 			->interface(AutocompleteInterface::class)
@@ -319,10 +320,10 @@ final class UiWidgetRoundTripTest extends TestCase
 				->limit(5000)
 				->end()->end();
 
-		$exported = $registry->all();
+		$exported = $definitions->build()->toArray();
 		self::assertPlainData($exported);
 
-		$restored = new Registry($exported);
+		$restored = Registry::fromArray($exported);
 		$restoredItems = $restored->getCollection('items');
 		self::assertNotNull($restoredItems);
 
@@ -464,12 +465,12 @@ final class UiWidgetRoundTripTest extends TestCase
 		self::assertSame('articles', $wysiwyg->getFolder());
 		self::assertSame(5000, $wysiwyg->getLimit());
 
-		self::assertSame($exported, $restored->all());
+		self::assertSame($exported, $restored->toArray());
 	}
 
 	public function testWidgetSetOptionsSupportsNullablePropertiesAndIsAtomicOnInvalidType(): void
 	{
-		$field = (new Registry())->collection('posts')->field('status', 'string');
+		$field = (new Definitions())->collection('posts')->field('status', 'string');
 		$ui = $field->extend(UiDefinitionPlugin::class);
 
 		$display = $ui->display(BooleanDisplay::class);
