@@ -6,7 +6,6 @@ namespace ON\Data\Definition\Display;
 
 use ON\Data\Definition\Exception\InvalidDefinitionClassException;
 use ON\Data\Definition\Internal\DefinitionFactory;
-use ON\Data\Definition\Internal\PlainData;
 use ON\Data\Support\DefinitionNode;
 
 trait DisplayTrait
@@ -89,13 +88,6 @@ trait DisplayTrait
 			return $this->display->exportDefinition();
 		}
 
-		if ($this->pendingDisplay !== null) {
-			/** @var array<string, mixed> $sanitized */
-			$sanitized = PlainData::sanitizeArray($this->pendingDisplay, static::class . '.display');
-
-			return $sanitized;
-		}
-
-		return null;
+		return $this->pendingDisplay;
 	}
 }

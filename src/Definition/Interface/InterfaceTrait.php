@@ -6,7 +6,6 @@ namespace ON\Data\Definition\Interface;
 
 use ON\Data\Definition\Exception\InvalidDefinitionClassException;
 use ON\Data\Definition\Internal\DefinitionFactory;
-use ON\Data\Definition\Internal\PlainData;
 use ON\Data\Support\DefinitionNode;
 
 trait InterfaceTrait
@@ -89,13 +88,6 @@ trait InterfaceTrait
 			return $this->interface->exportDefinition();
 		}
 
-		if ($this->pendingInterface !== null) {
-			/** @var array<string, mixed> $sanitized */
-			$sanitized = PlainData::sanitizeArray($this->pendingInterface, static::class . '.interface');
-
-			return $sanitized;
-		}
-
-		return null;
+		return $this->pendingInterface;
 	}
 }

@@ -85,10 +85,8 @@ abstract class DefinitionNode
 			$data['extend'] = $plugins;
 		}
 
-		/** @var array<string, mixed> $sanitized */
-		$sanitized = PlainData::sanitizeArray($data, static::class);
-
-		return $sanitized;
+		// The registry validates each complete collection once, including custom node state.
+		return $data;
 	}
 
 	final public function getName(): string
@@ -136,16 +134,14 @@ abstract class DefinitionNode
 		} else {
 			/** @var T $plugin */
 			$plugin = DefinitionFactory::create($this, $class, $class, DefinitionPlugin::class, 'plugin');
-			$this->plugins[$class] = $plugin;
 		}
 
-		if ($values === []) {
-			return $plugin;
+		if ($values !== []) {
+			$plugin->value($values[0]);
 		}
+		$this->plugins[$class] = $plugin;
 
-		$plugin->value($values[0]);
-
-		return $this;
+		return $values === [] ? $plugin : $this;
 	}
 
 	public function hasPlugin(string $class): bool
@@ -299,9 +295,7 @@ abstract class DefinitionNode
 				continue;
 			}
 
-			/** @var array<string, mixed> $sanitized */
-			$sanitized = PlainData::sanitizeArray($entry, sprintf('%s.extend[%s]', static::class, $pluginClass));
-			$exported[$pluginClass] = $sanitized;
+			$exported[$pluginClass] = $entry;
 		}
 
 		return $exported;

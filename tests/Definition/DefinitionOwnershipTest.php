@@ -270,6 +270,44 @@ final class DefinitionOwnershipTest extends TestCase
 		$corrupted->all();
 	}
 
+	public function testFailedAssignmentsLeaveNoPartialState(): void
+	{
+		$registry = new Registry();
+		$field = $registry->collection('posts')->field('title', 'string')->validation('required');
+		$before = $registry->all();
+		foreach ([
+			static fn () => $field->validation('other', ['other' => new stdClass()]),
+			static fn () => $field->extend(ValuePlugin::class, new stdClass()),
+		] as $assign) {
+			try {
+				$assign();
+				self::fail('Invalid assignment was accepted.');
+			} catch (InvalidDefinitionDataException) {
+				self::assertSame($before, $registry->all());
+			}
+		}
+	}
+
+	public function testCacheCannotAdoptLiveNodesFromAnotherRegistry(): void
+	{
+		$source = new Registry();
+		$users = $source->collection('users');
+		$id = $users->field('id', 'int');
+		$manager = $users->hasOne('manager', 'users');
+		foreach ([
+			$users,
+			['class' => Collection::class, 'fields' => ['id' => $id]],
+			['class' => Collection::class, 'relations' => ['manager' => $manager]],
+		] as $payload) {
+			try {
+				(new Registry(['collections' => ['users' => $payload]]))->getCollection('users');
+				self::fail('A cache entry must never reuse a foreign node.');
+			} catch (InvalidDefinitionDataException $exception) {
+				self::assertStringContainsString('must be an array', $exception->getMessage());
+			}
+		}
+	}
+
 	public function testTypedValuesLikeStorageTypeAndSqlDefaultStayTypedInMemoryAndNormalizeOnExport(): void
 	{
 		$registry = new Registry();

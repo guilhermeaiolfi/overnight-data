@@ -83,7 +83,7 @@ final class MetadataMap implements IteratorAggregate
 	{
 		$sanitized = PlainData::sanitize($value, 'metadata.' . $key);
 
-		if (! str_contains($key, '.')) {
+		if (array_key_exists($key, $this->items) || ! str_contains($key, '.')) {
 			$this->items[$key] = $sanitized;
 
 			return $this;

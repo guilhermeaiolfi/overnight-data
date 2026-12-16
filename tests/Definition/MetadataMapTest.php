@@ -45,6 +45,15 @@ final class MetadataMapTest extends TestCase
 		);
 	}
 
+	public function testUpdatingAnImportedLiteralKeyUsesTheSamePrecedenceAsReadingIt(): void
+	{
+		$map = new MetadataMap(['data.policy' => 'old']);
+		$map->set('data.policy', 'new');
+		self::assertSame('new', $map->get('data.policy'));
+		$map->remove('data.policy');
+		self::assertTrue($map->isEmpty());
+	}
+
 	public function testDetachesReferencesAndRejectsInvalidOrCyclicValues(): void
 	{
 		$ref = 'v1';

@@ -101,7 +101,7 @@ Stored definition nodes that round-trip through `Registry` need to:
 - use `createChild()` / `restoreChild()` on `DefinitionNode` for owned nested child nodes, keeping untouched restored payloads pending until accessed
 - sanitize any untyped/array custom properties on assignment using `self::sanitizePlainData()` / `self::sanitizePlainDataArray()`
 
-`DefinitionNode::exportDefinition()` automatically adds the `'class'` discriminator, exports attached plugins under `'extend'`, and verifies plain-data safety. `DefinitionFactory` validates classes and constructs or restores nodes without global caches or PHP references.
+`DefinitionNode::exportDefinition()` automatically adds the `'class'` discriminator and exports attached plugins under `'extend'`. The registry validates the assembled state once per collection, including custom nodes. `DefinitionFactory` validates classes and constructs or restores nodes without global caches or PHP references.
 
 ## Important boundary
 

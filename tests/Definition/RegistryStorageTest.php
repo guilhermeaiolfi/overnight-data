@@ -71,7 +71,7 @@ final class RegistryStorageTest extends TestCase
 		self::assertInstanceOf(CustomInterface::class, $restoredUsers->getField('id')?->getPlugin(UiDefinitionPlugin::class)?->getInterface());
 	}
 
-	public function testWrappersStayBoundToMasterArrayWithStableIdentity(): void
+	public function testNodesKeepStableIdentityAndExportCurrentValues(): void
 	{
 		$registry = new Registry();
 		$field = $registry->collection('posts')

@@ -203,7 +203,6 @@ class Field extends DefinitionNode implements FieldInterface
 
 	public function validation(?string $rules, array $messages = []): self
 	{
-		$this->validation = $rules;
 		if ($rules === null) {
 			$this->validationMessages = [];
 		} else {
@@ -211,6 +210,7 @@ class Field extends DefinitionNode implements FieldInterface
 			$sanitized = PlainData::sanitizeArray($messages, sprintf('field.%s.validationMessages', $this->getName()));
 			$this->validationMessages = $sanitized;
 		}
+		$this->validation = $rules;
 
 		return $this;
 	}

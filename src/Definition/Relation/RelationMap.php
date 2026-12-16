@@ -9,9 +9,9 @@ use IteratorAggregate;
 use ON\Data\Definition\DefinitionInterface;
 use ON\Data\Definition\Exception\DefinitionNameConflictException;
 use ON\Data\Definition\Exception\InvalidDefinitionClassException;
+use ON\Data\Definition\Exception\InvalidDefinitionDataException;
 use ON\Data\Definition\Exception\RelationException;
 use ON\Data\Definition\Internal\DefinitionFactory;
-use ON\Data\Definition\Internal\PlainData;
 use ON\Data\Support\DefinitionNode;
 use Traversable;
 
@@ -42,6 +42,9 @@ final class RelationMap implements IteratorAggregate
 	public function loadPending(array $items): void
 	{
 		foreach ($items as $name => $entry) {
+			if (! is_array($entry)) {
+				throw new InvalidDefinitionDataException(sprintf('Stored relation "%s.%s" must be an array.', $this->parent->getName(), $name));
+			}
 			$this->relations[(string) $name] = $entry;
 		}
 	}
@@ -58,13 +61,7 @@ final class RelationMap implements IteratorAggregate
 		$exported = [];
 
 		foreach ($this->relations as $name => $entry) {
-			if ($entry instanceof DefinitionNode) {
-				$exported[$name] = $entry->exportDefinition();
-
-				continue;
-			}
-
-			$exported[$name] = PlainData::sanitize($entry, sprintf('%s.relations[%s]', $this->parent->getName(), $name));
+			$exported[$name] = $entry instanceof DefinitionNode ? $entry->exportDefinition() : $entry;
 		}
 
 		return $exported;

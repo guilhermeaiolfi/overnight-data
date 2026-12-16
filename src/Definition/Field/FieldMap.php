@@ -11,8 +11,8 @@ use ON\Data\Definition\DefinitionInterface;
 use ON\Data\Definition\Exception\DefinitionNameConflictException;
 use ON\Data\Definition\Exception\FieldException;
 use ON\Data\Definition\Exception\InvalidDefinitionClassException;
+use ON\Data\Definition\Exception\InvalidDefinitionDataException;
 use ON\Data\Definition\Internal\DefinitionFactory;
-use ON\Data\Definition\Internal\PlainData;
 use ON\Data\Support\DefinitionNode;
 use Traversable;
 
@@ -43,6 +43,9 @@ final class FieldMap implements IteratorAggregate, Countable
 	public function loadPending(array $items): void
 	{
 		foreach ($items as $name => $entry) {
+			if (! is_array($entry)) {
+				throw new InvalidDefinitionDataException(sprintf('Stored field "%s.%s" must be an array.', $this->parent->getName(), $name));
+			}
 			$this->fields[(string) $name] = $entry;
 		}
 	}
@@ -59,13 +62,7 @@ final class FieldMap implements IteratorAggregate, Countable
 		$exported = [];
 
 		foreach ($this->fields as $name => $entry) {
-			if ($entry instanceof DefinitionNode) {
-				$exported[$name] = $entry->exportDefinition();
-
-				continue;
-			}
-
-			$exported[$name] = PlainData::sanitize($entry, sprintf('%s.fields[%s]', $this->parent->getName(), $name));
+			$exported[$name] = $entry instanceof DefinitionNode ? $entry->exportDefinition() : $entry;
 		}
 
 		return $exported;

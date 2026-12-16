@@ -8,6 +8,7 @@ use InvalidArgumentException;
 use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Exception\InvalidDefinitionClassException;
+use ON\Data\Definition\Exception\InvalidDefinitionDataException;
 use ON\Data\Definition\Internal\DefinitionFactory;
 use ON\Data\Definition\Internal\PlainData;
 use ON\Data\Support\DefinitionNode;
@@ -44,6 +45,9 @@ class Registry
 		}
 
 		foreach ($items['collections'] as $name => $definition) {
+			if (! is_array($definition)) {
+				throw new InvalidDefinitionDataException(sprintf('Stored collection "%s" must be an array.', $name));
+			}
 			$this->collections[(string) $name] = $definition;
 		}
 
@@ -77,12 +81,10 @@ class Registry
 					));
 				}
 
-				$collections[$name] = $entry->exportDefinition();
-
-				continue;
+				$entry = $entry->exportDefinition();
 			}
 
-			$collections[$name] = PlainData::sanitize($entry, sprintf('root[collections][%s]', $name));
+			$collections[$name] = PlainData::sanitizeArray($entry, sprintf('root[collections][%s]', $name));
 		}
 
 		$result = ['collections' => $collections];

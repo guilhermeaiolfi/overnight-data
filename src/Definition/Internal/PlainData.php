@@ -208,21 +208,14 @@ final class PlainData
 		$result = [];
 
 		foreach ($value as $key => $nestedValue) {
-			$nestedPath = sprintf('%s[%s]', $path, (string) $key);
-
-			if (
-				$nestedValue === null
-				|| is_string($nestedValue)
-				|| is_int($nestedValue)
-				|| is_float($nestedValue)
-				|| is_bool($nestedValue)
-			) {
+			if ($nestedValue === null || is_scalar($nestedValue)) {
 				// By-value assignment detaches any PHP reference on scalar elements.
 				$result[$key] = $nestedValue;
 
 				continue;
 			}
 
+			$nestedPath = $path . '[' . $key . ']';
 			if (is_array($nestedValue)) {
 				$ref = ReflectionReference::fromArrayElement($value, $key);
 				if ($ref !== null) {
