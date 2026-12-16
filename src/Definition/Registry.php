@@ -11,8 +11,10 @@ use ON\Data\Definition\Exception\InvalidDefinitionDataException;
 use ON\Data\Definition\Internal\DefinitionFactory;
 use ON\Data\Support\Dot;
 
-final class Registry extends Dot
+class Registry extends Dot
 {
+	use MetadataTrait;
+
 	/** @var array<string, CollectionInterface> */
 	private array $collections = [];
 
@@ -50,7 +52,7 @@ final class Registry extends Dot
 			return $this->getCollection($name) ?? throw new InvalidArgumentException(sprintf("Collection '%s' is not defined.", $name));
 		}
 
-		$class ??= Collection::class;
+		$class ??= $this->defaultCollectionClass();
 		$this->items['collections'][$name] = [];
 		$slot = &$this->items['collections'][$name];
 		$this->collections[$name] = DefinitionFactory::create($this, $name, $slot, $class, CollectionInterface::class, 'collection', [
@@ -124,6 +126,14 @@ final class Registry extends Dot
 		}
 
 		return $files;
+	}
+
+	/**
+	 * @return class-string<CollectionInterface>
+	 */
+	protected function defaultCollectionClass(): string
+	{
+		return Collection::class;
 	}
 
 	/**
