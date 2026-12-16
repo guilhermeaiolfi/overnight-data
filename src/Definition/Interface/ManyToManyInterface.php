@@ -4,130 +4,188 @@ declare(strict_types=1);
 
 namespace ON\Data\Definition\Interface;
 
+use ON\Data\Definition\Internal\PlainData;
+
 class ManyToManyInterface extends AbstractInterface
 {
-	protected static function definitionDefaults(): array
+	private string $type = 'list';
+
+	private ?string $template = null;
+
+	/** @var array<array-key, mixed>|null */
+	private ?array $columns = null;
+
+	private bool $allowCreation = false;
+
+	private bool $allowSelection = false;
+
+	private bool $allowDuplication = false;
+
+	private bool $allowSearch = false;
+
+	private bool $showLink = false;
+
+	private int $itemsPerPage = 15;
+
+	protected function exportState(): array
 	{
-		return array_replace(parent::definitionDefaults(), [
-			'type' => 'list',
-			'template' => null,
-			'columns' => null,
-			'allow_creation' => false,
-			'allow_selection' => false,
-			'allow_duplication' => false,
-			'allow_search' => false,
-			'show_link' => false,
-			'items_per_page' => 15,
-		]);
+		return [
+			'type' => $this->type,
+			'template' => $this->template,
+			'columns' => $this->columns,
+			'allow_creation' => $this->allowCreation,
+			'allow_selection' => $this->allowSelection,
+			'allow_duplication' => $this->allowDuplication,
+			'allow_search' => $this->allowSearch,
+			'show_link' => $this->showLink,
+			'items_per_page' => $this->itemsPerPage,
+		];
 	}
 
-	public function allowDuplication(bool $allow_duplication): self
+	protected function hydrateState(array $state): void
 	{
-		$this->set('allow_duplication', $allow_duplication);
+		if (array_key_exists('type', $state)) {
+			$this->type = PlainData::requireString($state, 'type', static::class);
+		}
+		if (array_key_exists('template', $state)) {
+			$this->template = PlainData::requireNullableString($state, 'template', static::class);
+		}
+		if (array_key_exists('columns', $state)) {
+			$this->columns = PlainData::requireNullableArray($state, 'columns', static::class);
+		}
+		if (array_key_exists('allow_creation', $state)) {
+			$this->allowCreation = PlainData::requireBool($state, 'allow_creation', static::class);
+		}
+		if (array_key_exists('allow_selection', $state)) {
+			$this->allowSelection = PlainData::requireBool($state, 'allow_selection', static::class);
+		}
+		if (array_key_exists('allow_duplication', $state)) {
+			$this->allowDuplication = PlainData::requireBool($state, 'allow_duplication', static::class);
+		}
+		if (array_key_exists('allow_search', $state)) {
+			$this->allowSearch = PlainData::requireBool($state, 'allow_search', static::class);
+		}
+		if (array_key_exists('show_link', $state)) {
+			$this->showLink = PlainData::requireBool($state, 'show_link', static::class);
+		}
+		if (array_key_exists('items_per_page', $state)) {
+			$this->itemsPerPage = PlainData::requireInt($state, 'items_per_page', static::class);
+		}
+	}
+
+	public function allowDuplication(bool $allowDuplication): static
+	{
+		$this->allowDuplication = $allowDuplication;
 
 		return $this;
 	}
 
 	public function isAllowDuplication(): bool
 	{
-		return (bool) $this->get('allow_duplication');
+		return $this->allowDuplication;
 	}
 
-	public function showLink(bool $show_link): self
+	public function showLink(bool $showLink): static
 	{
-		$this->set('show_link', $show_link);
+		$this->showLink = $showLink;
 
 		return $this;
 	}
 
 	public function shouldShowLink(): bool
 	{
-		return (bool) $this->get('show_link');
+		return $this->showLink;
 	}
 
-	public function allowCreation(bool $allow_creation): self
+	public function allowCreation(bool $allowCreation): static
 	{
-		$this->set('allow_creation', $allow_creation);
+		$this->allowCreation = $allowCreation;
 
 		return $this;
 	}
 
 	public function isAllowCreation(): bool
 	{
-		return (bool) $this->get('allow_creation');
+		return $this->allowCreation;
 	}
 
-	public function allowSelection(bool $allow_selection): self
+	public function allowSelection(bool $allowSelection): static
 	{
-		$this->set('allow_selection', $allow_selection);
+		$this->allowSelection = $allowSelection;
 
 		return $this;
 	}
 
 	public function isAllowSelection(): bool
 	{
-		return (bool) $this->get('allow_selection');
+		return $this->allowSelection;
 	}
 
-	public function allowSearch(bool $allow_search): self
+	public function allowSearch(bool $allowSearch): static
 	{
-		$this->set('allow_search', $allow_search);
+		$this->allowSearch = $allowSearch;
 
 		return $this;
 	}
 
 	public function isAllowSearch(): bool
 	{
-		return (bool) $this->get('allow_search');
+		return $this->allowSearch;
 	}
 
-	public function itemsPerPage(int $items_per_page): self
+	public function itemsPerPage(int $itemsPerPage): static
 	{
-		$this->set('items_per_page', $items_per_page);
+		$this->itemsPerPage = $itemsPerPage;
 
 		return $this;
 	}
 
 	public function getItemsPerPage(): int
 	{
-		return (int) $this->get('items_per_page');
+		return $this->itemsPerPage;
 	}
 
-	public function type(string $type): self
+	public function type(string $type): static
 	{
-		$this->set('type', $type);
+		$this->type = $type;
 
 		return $this;
 	}
 
 	public function getType(): string
 	{
-		return (string) $this->get('type');
+		return $this->type;
 	}
 
-	public function template(string $template): self
+	public function template(?string $template): static
 	{
-		$this->set('template', $template);
+		$this->template = $template;
 
 		return $this;
 	}
 
 	public function getTemplate(): ?string
 	{
-		return is_string($this->get('template')) ? $this->get('template') : null;
+		return $this->template;
 	}
 
-	public function columns(array $columns): self
+	/**
+	 * @param array<array-key, mixed>|null $columns
+	 */
+	public function columns(?array $columns): static
 	{
-		$this->set('columns', $columns);
+		$this->columns = $columns !== null
+			? PlainData::sanitizeArray($columns, static::class . '.columns')
+			: null;
 
 		return $this;
 	}
 
+	/**
+	 * @return array<array-key, mixed>|null
+	 */
 	public function getColumns(): ?array
 	{
-		$value = $this->get('columns');
-
-		return is_array($value) ? $value : null;
+		return $this->columns;
 	}
 }

@@ -4,50 +4,71 @@ declare(strict_types=1);
 
 namespace ON\Data\Definition\Interface;
 
+use ON\Data\Definition\Internal\PlainData;
+
 class TextareaInterface extends AbstractInterface
 {
-	protected static function definitionDefaults(): array
+	private bool $trim = false;
+
+	private ?string $placeholder = null;
+
+	private int $limit = 255;
+
+	protected function exportState(): array
 	{
-		return array_replace(parent::definitionDefaults(), [
-			'trim' => false,
-			'placeholder' => null,
-			'limit' => 255,
-		]);
+		return [
+			'trim' => $this->trim,
+			'placeholder' => $this->placeholder,
+			'limit' => $this->limit,
+		];
 	}
 
-	public function placeholder(array $placeholder): self
+	protected function hydrateState(array $state): void
 	{
-		$this->set('placeholder', $placeholder);
+		if (array_key_exists('trim', $state)) {
+			$this->trim = PlainData::requireBool($state, 'trim', static::class);
+		}
+		if (array_key_exists('placeholder', $state)) {
+			$this->placeholder = PlainData::requireNullableString($state, 'placeholder', static::class);
+		}
+		if (array_key_exists('limit', $state)) {
+			$this->limit = PlainData::requireInt($state, 'limit', static::class);
+		}
+	}
+
+	public function placeholder(?string $placeholder): static
+	{
+		$this->placeholder = $placeholder;
 
 		return $this;
 	}
 
 	public function getPlaceholder(): ?string
 	{
-		return is_string($this->get('placeholder')) ? $this->get('placeholder') : null;
+		return $this->placeholder;
 	}
 
-	public function trim(bool $trim): self
+	public function trim(bool $trim): static
 	{
-		$this->set('trim', $trim);
+		$this->trim = $trim;
 
 		return $this;
 	}
 
 	public function getTrim(): bool
 	{
-		return (bool) $this->get('trim');
+		return $this->trim;
 	}
 
-	public function limit(int $limit): self
+	public function limit(int $limit): static
 	{
-		$this->set('limit', $limit);
+		$this->limit = $limit;
 
 		return $this;
 	}
 
 	public function getLimit(): int
 	{
-		return (int) $this->get('limit');
+		return $this->limit;
 	}
 }

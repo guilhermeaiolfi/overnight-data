@@ -9,13 +9,9 @@ use ON\Data\Query\Relation\Loader\HasManyLoader;
 
 class HasManyRelation extends AbstractRelation
 {
-	protected static function definitionDefaults(): array
-	{
-		return array_replace(parent::definitionDefaults(), [
-			'loader' => HasManyLoader::class,
-			'persistencePlanner' => HasManyPersistencePlanner::class,
-		]);
-	}
+	protected ?string $loader = HasManyLoader::class;
+
+	protected ?string $persistencePlanner = HasManyPersistencePlanner::class;
 
 	public function getCardinality(): RelationCardinality
 	{

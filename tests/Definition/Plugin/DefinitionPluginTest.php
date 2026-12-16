@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Tests\ON\Data\Definition\Plugin;
 
 use InvalidArgumentException;
-use LogicException;
 use ON\Data\Definition\Display\ImageDisplay;
 use ON\Data\Definition\Exception\InvalidDefinitionClassException;
 use ON\Data\Definition\Field\Field;
@@ -14,6 +13,7 @@ use ON\Data\Definition\Plugin\CycleCollectionPlugin;
 use ON\Data\Definition\Plugin\UiDefinitionPlugin;
 use ON\Data\Definition\Registry;
 use PHPUnit\Framework\TestCase;
+use ReflectionMethod;
 use stdClass;
 use Tests\ON\Data\Fixture\CustomMapper;
 use Tests\ON\Data\Fixture\ValuePlugin;
@@ -174,7 +174,7 @@ final class DefinitionPluginTest extends TestCase
 
 	public function testPluginCreateIsNotAnAuthoringPath(): void
 	{
-		$this->expectException(LogicException::class);
-		UiDefinitionPlugin::create();
+		self::assertFalse(method_exists(UiDefinitionPlugin::class, 'create'));
+		self::assertFalse((new ReflectionMethod(UiDefinitionPlugin::class, '__construct'))->isPublic());
 	}
 }

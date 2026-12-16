@@ -4,24 +4,37 @@ declare(strict_types=1);
 
 namespace ON\Data\Definition\Display;
 
+use ON\Data\Definition\Internal\PlainData;
+
 class RelatedDisplay extends RawDisplay
 {
-	protected static function definitionDefaults(): array
+	private ?string $template = null;
+
+	protected function exportState(): array
 	{
-		return array_replace(parent::definitionDefaults(), [
-			'template' => null,
+		return array_merge(parent::exportState(), [
+			'template' => $this->template,
 		]);
 	}
 
-	public function template(string $template): self
+	protected function hydrateState(array $state): void
 	{
-		$this->set('template', $template);
+		parent::hydrateState($state);
+
+		if (array_key_exists('template', $state)) {
+			$this->template = PlainData::requireNullableString($state, 'template', static::class);
+		}
+	}
+
+	public function template(?string $template): static
+	{
+		$this->template = $template;
 
 		return $this;
 	}
 
 	public function getTemplate(): ?string
 	{
-		return is_string($this->get('template')) ? $this->get('template') : null;
+		return $this->template;
 	}
 }

@@ -4,25 +4,53 @@ declare(strict_types=1);
 
 namespace ON\Data\Definition\Interface;
 
+use ON\Data\Definition\Internal\PlainData;
+
 class RepeaterInterface extends AbstractInterface
 {
-	protected static function definitionDefaults(): array
+	private ?string $template = null;
+
+	private ?string $createNewLabel = null;
+
+	protected function exportState(): array
 	{
-		return array_replace(parent::definitionDefaults(), [
-			'template' => null,
-			'create_new_label' => null,
-		]);
+		return [
+			'template' => $this->template,
+			'create_new_label' => $this->createNewLabel,
+		];
 	}
 
-	public function template(string $template): self
+	protected function hydrateState(array $state): void
 	{
-		$this->set('template', $template);
+		if (array_key_exists('template', $state)) {
+			$this->template = PlainData::requireNullableString($state, 'template', static::class);
+		}
+		if (array_key_exists('create_new_label', $state)) {
+			$this->createNewLabel = PlainData::requireNullableString($state, 'create_new_label', static::class);
+		}
+	}
+
+	public function template(?string $template): static
+	{
+		$this->template = $template;
 
 		return $this;
 	}
 
 	public function getTemplate(): ?string
 	{
-		return is_string($this->get('template')) ? $this->get('template') : null;
+		return $this->template;
+	}
+
+	public function createNewLabel(?string $label): static
+	{
+		$this->createNewLabel = $label;
+
+		return $this;
+	}
+
+	public function getCreateNewLabel(): ?string
+	{
+		return $this->createNewLabel;
 	}
 }

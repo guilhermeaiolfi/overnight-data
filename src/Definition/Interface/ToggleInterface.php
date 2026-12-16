@@ -4,76 +4,107 @@ declare(strict_types=1);
 
 namespace ON\Data\Definition\Interface;
 
+use ON\Data\Definition\Internal\PlainData;
+
 class ToggleInterface extends AbstractInterface
 {
-	protected static function definitionDefaults(): array
+	private ?string $label = null;
+
+	private ?string $iconOn = null;
+
+	private ?string $iconOff = null;
+
+	private ?string $colorOn = null;
+
+	private ?string $colorOff = null;
+
+	protected function exportState(): array
 	{
-		return array_replace(parent::definitionDefaults(), [
-			'label' => null,
-			'icon_on' => null,
-			'icon_off' => null,
-			'color_on' => null,
-			'color_off' => null,
-		]);
+		return [
+			'label' => $this->label,
+			'icon_on' => $this->iconOn,
+			'icon_off' => $this->iconOff,
+			'color_on' => $this->colorOn,
+			'color_off' => $this->colorOff,
+		];
 	}
 
-	public function label(string $label): self
+	protected function hydrateState(array $state): void
 	{
-		$this->set('label', $label);
+		if (array_key_exists('label', $state)) {
+			$this->label = PlainData::requireNullableString($state, 'label', static::class);
+		}
+		if (array_key_exists('icon_on', $state)) {
+			$this->iconOn = PlainData::requireNullableString($state, 'icon_on', static::class);
+		}
+		if (array_key_exists('icon_off', $state)) {
+			$this->iconOff = PlainData::requireNullableString($state, 'icon_off', static::class);
+		}
+		if (array_key_exists('color_on', $state)) {
+			$this->colorOn = PlainData::requireNullableString($state, 'color_on', static::class);
+		}
+		if (array_key_exists('color_off', $state)) {
+			$this->colorOff = PlainData::requireNullableString($state, 'color_off', static::class);
+		}
+	}
+
+	public function label(?string $label): static
+	{
+		$this->label = $label;
 
 		return $this;
 	}
 
 	public function getLabel(): ?string
 	{
-		return is_string($this->get('label')) ? $this->get('label') : null;
+		return $this->label;
 	}
 
-	public function iconOn(bool $icon): self
+	public function iconOn(?string $icon): static
 	{
-		$this->set('icon_on', $icon);
+		$this->iconOn = $icon;
 
 		return $this;
 	}
 
 	public function getIconOn(): ?string
 	{
-		return is_string($this->get('icon_on')) ? $this->get('icon_on') : null;
+		return $this->iconOn;
 	}
 
-	public function iconOff(bool $icon): self
+	public function iconOff(?string $icon): static
 	{
-		$this->set('icon_off', $icon);
+		$this->iconOff = $icon;
 
 		return $this;
 	}
 
 	public function getIconOff(): ?string
 	{
-		return is_string($this->get('icon_off')) ? $this->get('icon_off') : null;
+		return $this->iconOff;
 	}
 
-	public function colorOn(bool $color): self
+	public function colorOn(?string $color): static
 	{
-		$this->set('color_on', $color);
+		$this->colorOn = $color;
 
 		return $this;
 	}
 
 	public function getColorOn(): ?string
 	{
-		return is_string($this->get('color_on')) ? $this->get('color_on') : null;
+		return $this->colorOn;
 	}
 
-	public function colorOff(bool $color): self
+	public function colorOff(?string $color): static
 	{
-		$this->set('color_off', $color);
+		$this->colorOff = $color;
 
 		return $this;
 	}
 
 	public function getColorOff(): ?string
 	{
-		return is_string($this->get('color_off')) ? $this->get('color_off') : null;
+		return $this->colorOff;
 	}
 }

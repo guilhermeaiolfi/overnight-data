@@ -9,10 +9,5 @@ use ON\Data\Query\Relation\Loader\HasManyLoader;
 
 final class CustomRelation extends AbstractRelation
 {
-	protected static function definitionDefaults(): array
-	{
-		return array_replace(parent::definitionDefaults(), [
-			'loader' => HasManyLoader::class,
-		]);
-	}
+	protected ?string $loader = HasManyLoader::class;
 }

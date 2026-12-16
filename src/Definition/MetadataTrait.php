@@ -12,26 +12,42 @@ trait MetadataTrait
 
 	protected function getMetadataMap(): MetadataMap
 	{
-		if (! isset($this->items['metadata']) || ! is_array($this->items['metadata'])) {
-			$this->items['metadata'] = [];
-		}
-
-		$metadata = &$this->items['metadata'];
-
-		return $this->metadataMap ??= new MetadataMap($metadata);
+		return $this->metadataMap ??= new MetadataMap();
 	}
 
 	public function metadata(string $key, mixed $value = null): mixed
 	{
 		if ($value === null) {
-			if (! isset($this->items['metadata']) || ! is_array($this->items['metadata'])) {
-				return null;
-			}
-
-			return $this->getMetadataMap()->get($key);
+			return $this->metadataMap?->get($key);
 		}
+
 		$this->getMetadataMap()->set($key, $value);
 
 		return $this;
+	}
+
+	/**
+	 * @param array<string, mixed> $state
+	 */
+	protected function hydrateMetadata(array $state): void
+	{
+		if (isset($state['metadata']) && is_array($state['metadata']) && $state['metadata'] !== []) {
+			$this->metadataMap = new MetadataMap($state['metadata']);
+		} else {
+			$this->metadataMap = null;
+		}
+	}
+
+	/**
+	 * @return array<string, mixed>
+	 */
+	protected function exportMetadata(): array
+	{
+		return $this->metadataMap !== null ? $this->metadataMap->all() : [];
+	}
+
+	protected function hasMetadata(): bool
+	{
+		return $this->metadataMap !== null && ! $this->metadataMap->isEmpty();
 	}
 }

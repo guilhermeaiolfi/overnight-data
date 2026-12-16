@@ -9,13 +9,9 @@ use ON\Data\Query\Relation\Loader\HasOneLoader;
 
 class HasOneRelation extends AbstractRelation
 {
-	protected static function definitionDefaults(): array
-	{
-		return array_replace(parent::definitionDefaults(), [
-			'loader' => HasOneLoader::class,
-			'persistencePlanner' => HasOnePersistencePlanner::class,
-		]);
-	}
+	protected ?string $loader = HasOneLoader::class;
+
+	protected ?string $persistencePlanner = HasOnePersistencePlanner::class;
 
 	public function getForeignKeySpecs(): array
 	{
@@ -35,9 +31,8 @@ class HasOneRelation extends AbstractRelation
 		];
 	}
 
-	protected function initializeRuntimeState(): void
+	protected function initialize(): void
 	{
-		parent::initializeRuntimeState();
 		$this->requireCollectionParent(static::class);
 	}
 }

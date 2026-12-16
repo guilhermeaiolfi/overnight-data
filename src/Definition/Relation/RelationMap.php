@@ -11,6 +11,8 @@ use ON\Data\Definition\Exception\DefinitionNameConflictException;
 use ON\Data\Definition\Exception\InvalidDefinitionClassException;
 use ON\Data\Definition\Exception\RelationException;
 use ON\Data\Definition\Internal\DefinitionFactory;
+use ON\Data\Definition\Internal\PlainData;
+use ON\Data\Support\DefinitionNode;
 use Traversable;
 
 /**
@@ -18,42 +20,84 @@ use Traversable;
  */
 final class RelationMap implements IteratorAggregate
 {
-	/** @var array<string, mixed> */
-	private array $items;
-
-	/** @var array<string, RelationInterface> */
+	/**
+	 * Hydrated relation instances or untouched pending relation payloads, keyed by relation name.
+	 *
+	 * @var array<string, RelationInterface|array<string, mixed>>
+	 */
 	private array $relations = [];
 
-	/**
-	 * @param array<string, mixed> $items
-	 */
 	public function __construct(
 		private DefinitionInterface $parent,
-		array &$items,
 	) {
-		$this->items = &$items;
+	}
+
+	/**
+	 * Seed pending raw relation payloads for lazy restoration.
+	 *
+	 * @internal
+	 *
+	 * @param array<array-key, mixed> $items
+	 */
+	public function loadPending(array $items): void
+	{
+		foreach ($items as $name => $entry) {
+			$this->relations[(string) $name] = $entry;
+		}
+	}
+
+	/**
+	 * Export all relations as plain-data arrays, preserving untouched pending payloads without hydrating them.
+	 *
+	 * @internal
+	 *
+	 * @return array<string, mixed>
+	 */
+	public function export(): array
+	{
+		$exported = [];
+
+		foreach ($this->relations as $name => $entry) {
+			if ($entry instanceof DefinitionNode) {
+				$exported[$name] = $entry->exportDefinition();
+
+				continue;
+			}
+
+			$exported[$name] = PlainData::sanitize($entry, sprintf('%s.relations[%s]', $this->parent->getName(), $name));
+		}
+
+		return $exported;
 	}
 
 	public function has(string $name): bool
 	{
-		return array_key_exists($name, $this->items);
+		return array_key_exists($name, $this->relations);
 	}
 
 	public function get(string $name): RelationInterface
 	{
-		if (! $this->has($name) || ! is_array($this->items[$name])) {
+		if (! array_key_exists($name, $this->relations)) {
 			throw new RelationException("Undefined relation `{$name}`");
 		}
 
-		if (! isset($this->relations[$name])) {
-			$items = &$this->items[$name];
-			$this->relations[$name] = DefinitionFactory::restore($this->parent, $name, $items, RelationInterface::class, 'relation');
+		$entry = $this->relations[$name];
+		if (! is_array($entry)) {
+			if ($entry instanceof DefinitionNode) {
+				/** @var RelationInterface $entry */
+				return $entry;
+			}
+
+			throw new RelationException("Undefined relation `{$name}`");
 		}
 
-		return $this->relations[$name];
+		$relation = DefinitionFactory::restore($this->parent, $name, $entry, RelationInterface::class, 'relation');
+		$this->relations[$name] = $relation;
+
+		return $relation;
 	}
 
-	public function createOrReturn(string $name, string $class, array $values = []): RelationInterface
+	public function createOrReturn(string $name, string $class): RelationInterface
 	{
 		if ($this->parent->hasField($name)) {
 			throw new DefinitionNameConflictException(
@@ -76,11 +120,10 @@ final class RelationMap implements IteratorAggregate
 			return $relation;
 		}
 
-		$this->items[$name] = [];
-		$items = &$this->items[$name];
-		$this->relations[$name] = DefinitionFactory::create($this->parent, $name, $items, $class, RelationInterface::class, 'relation', $values);
+		$relation = DefinitionFactory::create($this->parent, $name, $class, RelationInterface::class, 'relation');
+		$this->relations[$name] = $relation;
 
-		return $this->relations[$name];
+		return $relation;
 	}
 
 	/**
@@ -89,7 +132,7 @@ final class RelationMap implements IteratorAggregate
 	public function getIterator(): Traversable
 	{
 		$relations = [];
-		foreach (array_keys($this->items) as $name) {
+		foreach (array_keys($this->relations) as $name) {
 			$relations[$name] = $this->get((string) $name);
 		}
 

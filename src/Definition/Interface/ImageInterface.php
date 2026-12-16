@@ -4,24 +4,35 @@ declare(strict_types=1);
 
 namespace ON\Data\Definition\Interface;
 
+use ON\Data\Definition\Internal\PlainData;
+
 class ImageInterface extends AbstractInterface
 {
-	protected static function definitionDefaults(): array
+	private ?string $rootFolder = null;
+
+	protected function exportState(): array
 	{
-		return array_replace(parent::definitionDefaults(), [
-			'rootFolder' => null,
-		]);
+		return [
+			'rootFolder' => $this->rootFolder,
+		];
 	}
 
-	public function rootFolder(string $rootFolder): self
+	protected function hydrateState(array $state): void
 	{
-		$this->set('rootFolder', $rootFolder);
+		if (array_key_exists('rootFolder', $state)) {
+			$this->rootFolder = PlainData::requireNullableString($state, 'rootFolder', static::class);
+		}
+	}
+
+	public function rootFolder(?string $rootFolder): static
+	{
+		$this->rootFolder = $rootFolder;
 
 		return $this;
 	}
 
 	public function getRootFolder(): ?string
 	{
-		return is_string($this->get('rootFolder')) ? $this->get('rootFolder') : null;
+		return $this->rootFolder;
 	}
 }

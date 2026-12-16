@@ -29,12 +29,34 @@ class Collection extends DefinitionNode implements CollectionInterface
 
 	protected RelationMap $relations;
 
+	private string $table = '';
+
+	private string $database = 'default';
+
+	private ?string $parentCollection = null;
+
+	private ?string $source = null;
+
+	private ?string $note = null;
+
+	private ?string $description = null;
+
+	private bool $hidden = false;
+
+	private ?string $fileLocation = null;
+
+	/** @var list<string> */
+	private array $primaryKey = [];
+
+	/** @var list<array{name: ?string, fields: non-empty-list<string>, unique: bool}> */
+	private array $indexes = [];
+
 	public function field(string $name, ?string $type = null, ?string $class = null): FieldInterface
 	{
 		return $this->fields->createOrReturn(
 			$name,
 			$class ?? $this->defaultFieldClass(),
-			$type === null ? [] : ['type' => $type],
+			$type,
 		);
 	}
 
@@ -81,18 +103,82 @@ class Collection extends DefinitionNode implements CollectionInterface
 		return Field::class;
 	}
 
-	protected function initializeRuntimeState(): void
+	protected function initialize(): void
 	{
-		parent::initializeRuntimeState();
+		$this->fields = new FieldMap($this);
+		$this->relations = new RelationMap($this);
+	}
 
-		if (! is_array($this->items['fields'] ?? null)) {
-			$this->items['fields'] = [];
-		}
-		if (! is_array($this->items['relations'] ?? null)) {
-			$this->items['relations'] = [];
+	protected function exportState(): array
+	{
+		return [
+			'table' => $this->table,
+			'database' => $this->database,
+			'parentCollection' => $this->parentCollection,
+			'source' => $this->source,
+			'note' => $this->note,
+			'description' => $this->description,
+			'hidden' => $this->hidden,
+			'fileLocation' => $this->fileLocation,
+			'primaryKey' => $this->primaryKey,
+			'metadata' => $this->exportMetadata(),
+			'fields' => $this->fields->export(),
+			'relations' => $this->relations->export(),
+			'indexes' => $this->indexes,
+		];
+	}
+
+	protected function hydrateState(array $state): void
+	{
+		if (isset($state['table']) && is_string($state['table'])) {
+			$this->table = $state['table'];
 		}
 
-		$conflicts = array_intersect(array_keys($this->items['fields']), array_keys($this->items['relations']));
+		if (isset($state['database']) && is_string($state['database'])) {
+			$this->database = $state['database'];
+		}
+
+		$this->parentCollection = isset($state['parentCollection']) && is_string($state['parentCollection'])
+			? $state['parentCollection']
+			: null;
+		$this->source = isset($state['source']) && is_string($state['source'])
+			? $state['source']
+			: null;
+		$this->note = isset($state['note']) && is_string($state['note'])
+			? $state['note']
+			: null;
+		$this->description = isset($state['description']) && is_string($state['description'])
+			? $state['description']
+			: null;
+		$this->hidden = (bool) ($state['hidden'] ?? false);
+		$this->fileLocation = isset($state['fileLocation']) && is_string($state['fileLocation'])
+			? $state['fileLocation']
+			: null;
+
+		if (isset($state['primaryKey']) && is_array($state['primaryKey'])) {
+			$primaryKey = [];
+			foreach ($state['primaryKey'] as $fieldName) {
+				if (! is_string($fieldName) || $fieldName === '') {
+					throw new InvalidPrimaryKeyException(
+						sprintf("Collection '%s' contains an invalid primary key field name.", $this->getName())
+					);
+				}
+
+				$primaryKey[] = $fieldName;
+			}
+			$this->primaryKey = $primaryKey;
+		}
+
+		if (isset($state['indexes']) && is_array($state['indexes'])) {
+			$this->indexes = self::normalizeIndexes($state['indexes']);
+		}
+
+		$this->hydrateMetadata($state);
+
+		$rawFields = isset($state['fields']) && is_array($state['fields']) ? $state['fields'] : [];
+		$rawRelations = isset($state['relations']) && is_array($state['relations']) ? $state['relations'] : [];
+
+		$conflicts = array_intersect(array_keys($rawFields), array_keys($rawRelations));
 		if ($conflicts !== []) {
 			$name = (string) array_values($conflicts)[0];
 
@@ -105,130 +191,92 @@ class Collection extends DefinitionNode implements CollectionInterface
 			);
 		}
 
-		$this->fields = new FieldMap($this, $this->items['fields']);
-		$this->relations = new RelationMap($this, $this->items['relations']);
-	}
-
-	protected static function definitionDefaults(): array
-	{
-		return [
-			'class' => static::class,
-			'table' => '',
-			'database' => 'default',
-			'parentCollection' => null,
-			'source' => null,
-			'note' => null,
-			'description' => null,
-			'hidden' => false,
-			'fileLocation' => null,
-			'primaryKey' => [],
-			'metadata' => [],
-			'fields' => [],
-			'relations' => [],
-			'indexes' => [],
-		];
-	}
-
-	/**
-	 * @return array<string, mixed>
-	 */
-	public static function defaultDefinition(string $name): array
-	{
-		return static::createDefinition([
-			'table' => $name,
-		]);
+		$this->fields->loadPending($rawFields);
+		$this->relations->loadPending($rawRelations);
 	}
 
 	public function table(string $table): self
 	{
-		$this->set('table', $table);
+		$this->table = $table;
 
 		return $this;
 	}
 
 	public function getTable(): string
 	{
-		return (string) $this->get('table');
+		return $this->table;
 	}
 
 	public function database(string $database): self
 	{
-		$this->set('database', $database);
+		$this->database = $database;
 
 		return $this;
 	}
 
 	public function getDatabase(): string
 	{
-		return (string) $this->get('database');
+		return $this->database;
 	}
 
 	public function parentCollection(string $parentCollection): self
 	{
-		$this->set('parentCollection', $parentCollection);
+		$this->parentCollection = $parentCollection;
 
 		return $this;
 	}
 
 	public function getParentCollection(): ?string
 	{
-		$value = $this->get('parentCollection');
-
-		return is_string($value) ? $value : null;
+		return $this->parentCollection;
 	}
 
 	public function note(string $note): self
 	{
-		$this->set('note', $note);
+		$this->note = $note;
 
 		return $this;
 	}
 
 	public function getNote(): ?string
 	{
-		$value = $this->get('note');
-
-		return is_string($value) ? $value : null;
+		return $this->note;
 	}
 
 	public function description(?string $description): self
 	{
-		$this->set('description', $description);
+		$this->description = $description;
 
 		return $this;
 	}
 
 	public function getDescription(): ?string
 	{
-		$value = $this->get('description');
-
-		return is_string($value) ? $value : null;
+		return $this->description;
 	}
 
 	public function source(?string $source): self
 	{
-		$this->set('source', $source);
+		$this->source = $source;
 
 		return $this;
 	}
 
 	public function getSource(): ?string
 	{
-		$value = $this->get('source');
-
-		return is_string($value) ? $value : null;
+		return $this->source;
 	}
 
 	public function hidden(bool $hidden): self
 	{
-		$this->set('hidden', $hidden);
+		$this->hidden = $hidden;
 
 		return $this;
 	}
 
 	public function isHidden(): bool
 	{
-		return (bool) $this->get('hidden');
+		return $this->hidden;
 	}
 
 	/**
@@ -294,40 +342,28 @@ class Collection extends DefinitionNode implements CollectionInterface
 			$primaryKey[] = $fieldName;
 		}
 
-		$this->set('primaryKey', $primaryKey);
+		$this->primaryKey = $primaryKey;
 
 		return $this;
 	}
 
 	public function hasPrimaryKey(): bool
 	{
-		$primaryKey = $this->get('primaryKey');
-
-		return is_array($primaryKey) && $primaryKey !== [];
+		return $this->primaryKey !== [];
 	}
 
 	public function getPrimaryKey(): array
 	{
-		$primaryKey = $this->get('primaryKey');
-		if (! is_array($primaryKey) || $primaryKey === []) {
+		if ($this->primaryKey === []) {
 			throw new PrimaryKeyNotDefinedException(
 				sprintf("Collection '%s' does not define a primary key.", $this->getName())
 			);
 		}
 
-		$normalized = [];
-		foreach ($primaryKey as $fieldName) {
-			if (! is_string($fieldName) || $fieldName === '') {
-				throw new InvalidPrimaryKeyException(
-					sprintf("Collection '%s' contains an invalid primary key field name.", $this->getName())
-				);
-			}
+		/** @var non-empty-list<string> $primaryKey */
+		$primaryKey = $this->primaryKey;
 
-			$normalized[] = $fieldName;
-		}
-
-		/** @var non-empty-list<string> $normalized */
-		return $normalized;
+		return $primaryKey;
 	}
 
 	public function getPrimaryKeyFields(): array
@@ -470,14 +506,12 @@ class Collection extends DefinitionNode implements CollectionInterface
 
 	public function setFileDefinitionLocation(?string $file = null): void
 	{
-		$this->set('fileLocation', $file);
+		$this->fileLocation = $file;
 	}
 
 	public function getFileDefinitionLocation(): ?string
 	{
-		$value = $this->get('fileLocation');
-
-		return is_string($value) ? $value : null;
+		return $this->fileLocation;
 	}
 
 	public function index(array|string $fields, ?string $name = null, bool $unique = false): self
@@ -508,20 +542,17 @@ class Collection extends DefinitionNode implements CollectionInterface
 			}
 		}
 
-		/** @var list<array{name: ?string, fields: non-empty-list<string>, unique: bool}> $indexes */
-		$indexes = $this->getIndexes();
-		foreach ($indexes as $existing) {
+		foreach ($this->indexes as $existing) {
 			if ($existing['fields'] === $normalizedFields && $existing['unique'] === $unique && $existing['name'] === $name) {
 				return $this;
 			}
 		}
 
-		$indexes[] = [
+		$this->indexes[] = [
 			'name' => $name,
 			'fields' => $normalizedFields,
 			'unique' => $unique,
 		];
-		$this->set('indexes', $indexes);
 
 		return $this;
 	}
@@ -533,11 +564,15 @@ class Collection extends DefinitionNode implements CollectionInterface
 
 	public function getIndexes(): array
 	{
-		$raw = $this->get('indexes');
-		if (! is_array($raw)) {
-			return [];
-		}
+		return $this->indexes;
+	}
 
+	/**
+	 * @param array<array-key, mixed> $raw
+	 * @return list<array{name: ?string, fields: non-empty-list<string>, unique: bool}>
+	 */
+	private static function normalizeIndexes(array $raw): array
+	{
 		$normalized = [];
 		foreach ($raw as $entry) {
 			if (! is_array($entry) || ! is_array($entry['fields'] ?? null) || $entry['fields'] === []) {

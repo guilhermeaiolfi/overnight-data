@@ -4,119 +4,163 @@ declare(strict_types=1);
 
 namespace ON\Data\Definition\Display;
 
+use ON\Data\Definition\Internal\PlainData;
+
 class FormattedDisplay extends RawDisplay
 {
-	protected static function definitionDefaults(): array
+	private ?string $color = null;
+
+	private ?string $font = null;
+
+	private ?bool $italic = null;
+
+	private ?bool $bold = null;
+
+	private ?string $prefix = null;
+
+	private ?string $suffix = null;
+
+	private ?string $background = null;
+
+	private ?string $icon = null;
+
+	protected function exportState(): array
 	{
-		return array_replace(parent::definitionDefaults(), [
-			'color' => null,
-			'font' => null,
-			'italic' => null,
-			'bold' => null,
-			'prefix' => null,
-			'suffix' => null,
-			'background' => null,
-			'icon' => null,
+		return array_merge(parent::exportState(), [
+			'color' => $this->color,
+			'font' => $this->font,
+			'italic' => $this->italic,
+			'bold' => $this->bold,
+			'prefix' => $this->prefix,
+			'suffix' => $this->suffix,
+			'background' => $this->background,
+			'icon' => $this->icon,
 		]);
 	}
 
-	public function color(string $color): self
+	protected function hydrateState(array $state): void
 	{
-		$this->set('color', $color);
+		parent::hydrateState($state);
+
+		if (array_key_exists('color', $state)) {
+			$this->color = PlainData::requireNullableString($state, 'color', static::class);
+		}
+		if (array_key_exists('font', $state)) {
+			$this->font = PlainData::requireNullableString($state, 'font', static::class);
+		}
+		if (array_key_exists('italic', $state)) {
+			$this->italic = PlainData::requireNullableBool($state, 'italic', static::class);
+		}
+		if (array_key_exists('bold', $state)) {
+			$this->bold = PlainData::requireNullableBool($state, 'bold', static::class);
+		}
+		if (array_key_exists('prefix', $state)) {
+			$this->prefix = PlainData::requireNullableString($state, 'prefix', static::class);
+		}
+		if (array_key_exists('suffix', $state)) {
+			$this->suffix = PlainData::requireNullableString($state, 'suffix', static::class);
+		}
+		if (array_key_exists('background', $state)) {
+			$this->background = PlainData::requireNullableString($state, 'background', static::class);
+		}
+		if (array_key_exists('icon', $state)) {
+			$this->icon = PlainData::requireNullableString($state, 'icon', static::class);
+		}
+	}
+
+	public function color(?string $color): static
+	{
+		$this->color = $color;
 
 		return $this;
 	}
 
 	public function getColor(): ?string
 	{
-		return is_string($this->get('color')) ? $this->get('color') : null;
+		return $this->color;
 	}
 
-	public function font(string $font): self
+	public function font(?string $font): static
 	{
-		$this->set('font', $font);
+		$this->font = $font;
 
 		return $this;
 	}
 
 	public function getFont(): ?string
 	{
-		return is_string($this->get('font')) ? $this->get('font') : null;
+		return $this->font;
 	}
 
-	public function italic(bool $italic): self
+	public function italic(?bool $italic): static
 	{
-		$this->set('italic', $italic);
+		$this->italic = $italic;
 
 		return $this;
 	}
 
 	public function getItalic(): ?bool
 	{
-		$value = $this->get('italic');
-
-		return is_bool($value) ? $value : null;
+		return $this->italic;
 	}
 
-	public function bold(bool $bold): self
+	public function bold(?bool $bold): static
 	{
-		$this->set('bold', $bold);
+		$this->bold = $bold;
 
 		return $this;
 	}
 
 	public function getBold(): ?bool
 	{
-		$value = $this->get('bold');
-
-		return is_bool($value) ? $value : null;
+		return $this->bold;
 	}
 
-	public function prefix(string $prefix): self
+	public function prefix(?string $prefix): static
 	{
-		$this->set('prefix', $prefix);
+		$this->prefix = $prefix;
 
 		return $this;
 	}
 
 	public function getPrefix(): ?string
 	{
-		return is_string($this->get('prefix')) ? $this->get('prefix') : null;
+		return $this->prefix;
 	}
 
-	public function suffix(string $suffix): self
+	public function suffix(?string $suffix): static
 	{
-		$this->set('suffix', $suffix);
+		$this->suffix = $suffix;
 
 		return $this;
 	}
 
 	public function getSuffix(): ?string
 	{
-		return is_string($this->get('suffix')) ? $this->get('suffix') : null;
+		return $this->suffix;
 	}
 
-	public function background(string $background): self
+	public function background(?string $background): static
 	{
-		$this->set('background', $background);
+		$this->background = $background;
 
 		return $this;
 	}
 
 	public function getBackground(): ?string
 	{
-		return is_string($this->get('background')) ? $this->get('background') : null;
+		return $this->background;
 	}
 
-	public function icon(string $icon): self
+	public function icon(?string $icon): static
 	{
-		$this->set('icon', $icon);
+		$this->icon = $icon;
 
 		return $this;
 	}
 
 	public function getIcon(): ?string
 	{
-		return is_string($this->get('icon')) ? $this->get('icon') : null;
+		return $this->icon;
 	}
 }

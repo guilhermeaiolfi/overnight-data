@@ -11,54 +11,50 @@ use ON\Data\Definition\Registry;
 use ON\Data\Support\DefinitionNode;
 
 /**
- * @internal Creates and restores canonical array-backed definition wrappers.
+ * @internal Creates and restores object-owned definition nodes.
  */
 final class DefinitionFactory
 {
 	/**
 	 * @param class-string<DisplayInterface> $class
-	 * @param array<string, mixed> $slot
-	 * @param array<string, mixed> $values
 	 */
-	public static function createDisplay(DefinitionNode $owner, string $name, array &$slot, string $class, array $values = []): DisplayInterface
+	public static function createDisplay(DefinitionNode $owner, string $name, string $class): DisplayInterface
 	{
 		/** @var DisplayInterface $display */
-		$display = self::create($owner, $name, $slot, $class, DisplayInterface::class, 'display', $values);
+		$display = self::create($owner, $name, $class, DisplayInterface::class, 'display');
 
 		return $display;
 	}
 
 	/**
-	 * @param array<string, mixed> $slot
+	 * @param array<string, mixed> $state
 	 */
-	public static function restoreDisplay(DefinitionNode $owner, string $name, array &$slot): DisplayInterface
+	public static function restoreDisplay(DefinitionNode $owner, string $name, array $state): DisplayInterface
 	{
 		/** @var DisplayInterface $display */
-		$display = self::restore($owner, $name, $slot, DisplayInterface::class, 'display');
+		$display = self::restore($owner, $name, $state, DisplayInterface::class, 'display');
 
 		return $display;
 	}
 
 	/**
 	 * @param class-string<InterfaceInterface> $class
-	 * @param array<string, mixed> $slot
-	 * @param array<string, mixed> $values
 	 */
-	public static function createInterface(DefinitionNode $owner, string $name, array &$slot, string $class, array $values = []): InterfaceInterface
+	public static function createInterface(DefinitionNode $owner, string $name, string $class): InterfaceInterface
 	{
 		/** @var InterfaceInterface $interface */
-		$interface = self::create($owner, $name, $slot, $class, InterfaceInterface::class, 'interface', $values);
+		$interface = self::create($owner, $name, $class, InterfaceInterface::class, 'interface');
 
 		return $interface;
 	}
 
 	/**
-	 * @param array<string, mixed> $slot
+	 * @param array<string, mixed> $state
 	 */
-	public static function restoreInterface(DefinitionNode $owner, string $name, array &$slot): InterfaceInterface
+	public static function restoreInterface(DefinitionNode $owner, string $name, array $state): InterfaceInterface
 	{
 		/** @var InterfaceInterface $interface */
-		$interface = self::restore($owner, $name, $slot, InterfaceInterface::class, 'interface');
+		$interface = self::restore($owner, $name, $state, InterfaceInterface::class, 'interface');
 
 		return $interface;
 	}
@@ -68,24 +64,19 @@ final class DefinitionFactory
 	 *
 	 * @param class-string<T> $class
 	 * @param class-string<T> $expectedType
-	 * @param array<string, mixed> $slot
-	 * @param array<string, mixed> $values
 	 * @return T
 	 */
 	public static function create(
 		Registry|DefinitionNode $owner,
 		string $name,
-		array &$slot,
 		string $class,
 		string $expectedType,
 		string $context,
-		array $values = [],
 	): object {
 		self::assertClass($class, $expectedType, $context);
-		$slot = $class::createDefinition($values);
 
 		/** @var T&DefinitionNode $node */
-		$node = $class::fromDefinition($owner, $name, $slot);
+		$node = $class::createNew($owner, $name);
 
 		return $node;
 	}
@@ -93,33 +84,33 @@ final class DefinitionFactory
 	/**
 	 * @template T of object
 	 *
+	 * @param array<string, mixed> $state
 	 * @param class-string<T> $expectedType
-	 * @param array<string, mixed> $slot
 	 * @return T
 	 */
 	public static function restore(
 		Registry|DefinitionNode $owner,
 		string $name,
-		array &$slot,
+		array $state,
 		string $expectedType,
 		string $context,
 	): object {
-		$class = self::requireStoredClass($slot, $expectedType, $context);
+		$class = self::requireStoredClass($state, $expectedType, $context);
 
 		/** @var T&DefinitionNode $node */
-		$node = $class::fromDefinition($owner, $name, $slot);
+		$node = $class::fromState($owner, $name, $state);
 
 		return $node;
 	}
 
 	/**
-	 * @param array<string, mixed> $items
+	 * @param array<string, mixed> $state
 	 * @param class-string $expectedType
 	 * @return class-string
 	 */
-	public static function requireStoredClass(array $items, string $expectedType, string $context): string
+	public static function requireStoredClass(array $state, string $expectedType, string $context): string
 	{
-		$class = $items['class'] ?? null;
+		$class = $state['class'] ?? null;
 		if (! is_string($class) || $class === '') {
 			throw new InvalidDefinitionClassException(sprintf('%s definition is missing required class discriminator.', ucfirst($context)));
 		}

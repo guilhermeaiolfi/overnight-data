@@ -109,29 +109,21 @@ final class RegistryStorageTest extends TestCase
 
 	public function testCanonicalRegistryArrayRoundTripsIdempotently(): void
 	{
-		$canonical = [
-			'collections' => [
-				' post.user ' => [
-					'class' => CustomCollection::class,
-					'table' => ' post.user ',
-					'primaryKey' => [],
-					'fields' => [
-						'id' => ['class' => CustomField::class, 'type' => 'int'],
-					],
-					'relations' => [],
-					'metadata' => [],
+		$seed = new Registry();
+		$seed->collection(' post.user ', CustomCollection::class)
+			->field('id', 'int', CustomField::class)->end()
+			->end();
+
+		$canonical = $seed->all();
+		$canonical['views'] = [
+			' report summary ' => [
+				'class' => 'ON\\Data\\Definition\\View\\ViewDefinition',
+				'source' => ' post.user ',
+				'fields' => [
+					'label' => ['class' => 'ON\\Data\\Definition\\View\\ViewField', 'type' => 'string'],
 				],
-			],
-			'views' => [
-				' report summary ' => [
-					'class' => 'ON\\Data\\Definition\\View\\ViewDefinition',
-					'source' => ' post.user ',
-					'fields' => [
-						'label' => ['class' => 'ON\\Data\\Definition\\View\\ViewField', 'type' => 'string'],
-					],
-					'relations' => [],
-					'metadata' => [],
-				],
+				'relations' => [],
+				'metadata' => [],
 			],
 		];
 
@@ -145,14 +137,12 @@ final class RegistryStorageTest extends TestCase
 		self::assertArrayHasKey(' report summary ', $restored['views']);
 	}
 
-	public function testRegistryExportRejectsObjectMetadata(): void
+	public function testRegistryRejectsObjectMetadataOnAssignment(): void
 	{
 		$registry = new Registry();
-		$registry->collection('users')
-			->metadata('payload', new stdClass());
 
 		$this->expectException(InvalidDefinitionDataException::class);
-		$registry->all();
+		$registry->collection('users')->metadata('payload', new stdClass());
 	}
 
 	public function testRegistrySubclassCanOverrideDefaultCollectionClass(): void
@@ -203,9 +193,8 @@ final class RegistryStorageTest extends TestCase
 		self::assertSame($all, $restored->all());
 
 		$badRegistry = new Registry();
-		$badRegistry->metadata('bad', new stdClass());
 
 		$this->expectException(InvalidDefinitionDataException::class);
-		$badRegistry->all();
+		$badRegistry->metadata('bad', new stdClass());
 	}
 }

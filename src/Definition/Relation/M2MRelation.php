@@ -5,36 +5,68 @@ declare(strict_types=1);
 namespace ON\Data\Definition\Relation;
 
 use LogicException;
-use ON\Data\Definition\Internal\DefinitionFactory;
 use ON\Data\ORM\Relation\Persistence\ManyToManyPersistencePlanner;
 use ON\Data\Query\Relation\Loader\M2MLoader;
 
 class M2MRelation extends AbstractRelation implements MembershipCollectionsInterface
 {
+	protected ?string $loader = M2MLoader::class;
+
+	protected ?string $persistencePlanner = ManyToManyPersistencePlanner::class;
+
 	protected ?M2MThrough $through = null;
 
-	protected static function definitionDefaults(): array
+	private string $collectionFactory = '';
+
+	/** @var array<string, mixed>|null */
+	private ?array $pendingThrough = null;
+
+	protected function exportState(): array
 	{
-		return array_replace(parent::definitionDefaults(), [
-			'collection_factory' => '',
-			'through' => null,
-			'loader' => M2MLoader::class,
-			'persistencePlanner' => ManyToManyPersistencePlanner::class,
+		return array_merge(parent::exportState(), [
+			'collection_factory' => $this->collectionFactory,
+			'through' => $this->through !== null
+				? $this->through->exportDefinition()
+				: $this->pendingThrough,
 		]);
+	}
+
+	protected function hydrateState(array $state): void
+	{
+		parent::hydrateState($state);
+
+		if (isset($state['collection_factory']) && is_string($state['collection_factory'])) {
+			$this->collectionFactory = $state['collection_factory'];
+		}
+
+		$this->through = null;
+		$this->pendingThrough = isset($state['through']) && is_array($state['through'])
+			? $state['through']
+			: null;
 	}
 
 	public function hasThrough(): bool
 	{
-		return isset($this->items['through']) && is_array($this->items['through']);
+		return $this->through !== null || $this->pendingThrough !== null;
 	}
 
 	public function getThrough(): M2MThrough
 	{
-		return $this->through ??= $this->restoreThrough()
-			?? throw new LogicException(sprintf(
+		if ($this->through !== null) {
+			return $this->through;
+		}
+
+		if ($this->pendingThrough === null) {
+			throw new LogicException(sprintf(
 				'Relation "%s" is missing through metadata.',
 				$this->getName(),
 			));
+		}
+
+		$this->through = $this->restoreChild('through', $this->pendingThrough, M2MThrough::class, 'through');
+		$this->pendingThrough = null;
+
+		return $this->through;
 	}
 
 	public function getCardinality(): RelationCardinality
@@ -72,20 +104,15 @@ class M2MRelation extends AbstractRelation implements MembershipCollectionsInter
 
 	public function through(string $collection): M2MThrough
 	{
-		if (! isset($this->items['through']) || ! is_array($this->items['through'])) {
-			$this->items['through'] = [];
-			$throughItems = &$this->items['through'];
-			$this->through = DefinitionFactory::create(
-				$this,
-				'through',
-				$throughItems,
-				M2MThrough::class,
-				M2MThrough::class,
-				'through',
-			);
+		if ($this->through === null) {
+			if ($this->pendingThrough !== null) {
+				$this->through = $this->restoreChild('through', $this->pendingThrough, M2MThrough::class, 'through');
+				$this->pendingThrough = null;
+			} else {
+				$this->through = $this->createChild('through', M2MThrough::class, M2MThrough::class, 'through');
+			}
 		}
 
-		$this->through ??= $this->restoreThrough();
 		$this->through->collection($collection);
 
 		return $this->through;
@@ -93,14 +120,14 @@ class M2MRelation extends AbstractRelation implements MembershipCollectionsInter
 
 	public function collectionFactory(string $factory): self
 	{
-		$this->set('collection_factory', $factory);
+		$this->collectionFactory = $factory;
 
 		return $this;
 	}
 
 	public function getCollectionFactory(): string
 	{
-		return (string) $this->get('collection_factory');
+		return $this->collectionFactory;
 	}
 
 	public function getForeignKeySpecs(): array
@@ -132,31 +159,5 @@ class M2MRelation extends AbstractRelation implements MembershipCollectionsInter
 				onUpdate: $this->getExplicitOnUpdate(),
 			),
 		];
-	}
-
-	protected function initializeRuntimeState(): void
-	{
-		parent::initializeRuntimeState();
-		$this->through = $this->restoreThrough();
-	}
-
-	private function restoreThrough(): ?M2MThrough
-	{
-		if (! isset($this->items['through']) || ! is_array($this->items['through'])) {
-			return null;
-		}
-
-		$throughItems = &$this->items['through'];
-
-		/** @var M2MThrough $through */
-		$through = DefinitionFactory::restore(
-			$this,
-			'through',
-			$throughItems,
-			M2MThrough::class,
-			'through',
-		);
-
-		return $through;
 	}
 }

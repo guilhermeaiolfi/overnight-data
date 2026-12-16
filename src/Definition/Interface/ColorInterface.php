@@ -4,39 +4,60 @@ declare(strict_types=1);
 
 namespace ON\Data\Definition\Interface;
 
+use ON\Data\Definition\Internal\PlainData;
+
 class ColorInterface extends AbstractInterface
 {
-	protected static function definitionDefaults(): array
+	/** @var array<array-key, mixed> */
+	private array $presets = [];
+
+	private bool $opacity = false;
+
+	protected function exportState(): array
 	{
-		return array_replace(parent::definitionDefaults(), [
-			'presets' => [],
-			'opacity' => false,
-		]);
+		return [
+			'presets' => $this->presets,
+			'opacity' => $this->opacity,
+		];
 	}
 
-	public function presets(array $presets): self
+	protected function hydrateState(array $state): void
 	{
-		$this->set('presets', $presets);
+		if (array_key_exists('presets', $state)) {
+			$this->presets = PlainData::requireArray($state, 'presets', static::class);
+		}
+		if (array_key_exists('opacity', $state)) {
+			$this->opacity = PlainData::requireBool($state, 'opacity', static::class);
+		}
+	}
+
+	/**
+	 * @param array<array-key, mixed> $presets
+	 */
+	public function presets(array $presets): static
+	{
+		$this->presets = PlainData::sanitizeArray($presets, static::class . '.presets');
 
 		return $this;
 	}
 
+	/**
+	 * @return array<array-key, mixed>
+	 */
 	public function getPresets(): array
 	{
-		$value = $this->get('presets');
-
-		return is_array($value) ? $value : [];
+		return $this->presets;
 	}
 
-	public function opacity(bool $opacity): self
+	public function opacity(bool $opacity): static
 	{
-		$this->set('opacity', $opacity);
+		$this->opacity = $opacity;
 
 		return $this;
 	}
 
 	public function getOpacity(): bool
 	{
-		return (bool) $this->get('opacity');
+		return $this->opacity;
 	}
 }

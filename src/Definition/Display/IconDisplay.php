@@ -4,39 +4,55 @@ declare(strict_types=1);
 
 namespace ON\Data\Definition\Display;
 
+use ON\Data\Definition\Internal\PlainData;
+
 class IconDisplay extends RawDisplay
 {
-	protected static function definitionDefaults(): array
+	private bool $filled = false;
+
+	private ?string $color = null;
+
+	protected function exportState(): array
 	{
-		return array_replace(parent::definitionDefaults(), [
-			'filled' => false,
-			'color' => null,
+		return array_merge(parent::exportState(), [
+			'filled' => $this->filled,
+			'color' => $this->color,
 		]);
 	}
 
-	public function filled(bool $filled): self
+	protected function hydrateState(array $state): void
 	{
-		$this->set('filled', $filled);
+		parent::hydrateState($state);
+
+		if (array_key_exists('filled', $state)) {
+			$this->filled = PlainData::requireBool($state, 'filled', static::class);
+		}
+		if (array_key_exists('color', $state)) {
+			$this->color = PlainData::requireNullableString($state, 'color', static::class);
+		}
+	}
+
+	public function filled(bool $filled): static
+	{
+		$this->filled = $filled;
 
 		return $this;
 	}
 
-	public function isFilled(): ?bool
+	public function isFilled(): bool
 	{
-		$value = $this->get('filled');
-
-		return is_bool($value) ? $value : null;
+		return $this->filled;
 	}
 
-	public function color(string $color): self
+	public function color(?string $color): static
 	{
-		$this->set('color', $color);
+		$this->color = $color;
 
 		return $this;
 	}
 
 	public function getColor(): ?string
 	{
-		return is_string($this->get('color')) ? $this->get('color') : null;
+		return $this->color;
 	}
 }

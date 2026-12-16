@@ -12,14 +12,11 @@ use ON\Data\Query\Relation\Loader\BelongsToLoader;
 
 class BelongsToRelation extends AbstractRelation
 {
-	protected static function definitionDefaults(): array
-	{
-		return array_replace(parent::definitionDefaults(), [
-			'nullable' => true,
-			'loader' => BelongsToLoader::class,
-			'persistencePlanner' => BelongsToPersistencePlanner::class,
-		]);
-	}
+	protected bool $nullable = true;
+
+	protected ?string $loader = BelongsToLoader::class;
+
+	protected ?string $persistencePlanner = BelongsToPersistencePlanner::class;
 
 	public function end(): DefinitionInterface
 	{
@@ -31,14 +28,12 @@ class BelongsToRelation extends AbstractRelation
 	public function generateField(): ?FieldInterface
 	{
 		$parentCollection = $this->requireCollectionParent(static::class);
-		$innerKeys = (array) $this->get('inner_keys');
-		$outerKeys = (array) $this->get('outer_keys');
 
-		if (count($innerKeys) !== 1 || count($outerKeys) !== 1) {
+		if (count($this->innerKeys) !== 1 || count($this->outerKeys) !== 1) {
 			return null;
 		}
 
-		$innerName = $innerKeys[0];
+		$innerName = $this->innerKeys[0];
 		$outerField = $this->getOuterField();
 		$innerField = $parentCollection->getField($innerName);
 		if ($innerField === null) {
@@ -95,9 +90,8 @@ class BelongsToRelation extends AbstractRelation
 		];
 	}
 
-	protected function initializeRuntimeState(): void
+	protected function initialize(): void
 	{
-		parent::initializeRuntimeState();
 		$this->requireCollectionParent(static::class);
 	}
 }

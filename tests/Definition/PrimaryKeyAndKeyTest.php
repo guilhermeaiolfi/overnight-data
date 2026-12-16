@@ -29,7 +29,7 @@ final class PrimaryKeyAndKeyTest extends TestCase
 			['post_id', 'user_id'],
 			array_map(static fn ($field) => $field->getName(), $collection->getPrimaryKeyFields())
 		);
-		self::assertArrayNotHasKey('pk', $collection->all()['fields']['post_id']);
+		self::assertArrayNotHasKey('pk', $collection->getRegistry()->all()['collections']['post_user']['fields']['post_id']);
 	}
 
 	public function testCollectionPrimaryKeyCanBeDeclaredBeforeFieldsAndReplaced(): void

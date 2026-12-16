@@ -12,6 +12,8 @@ use ON\Data\Definition\Exception\DefinitionNameConflictException;
 use ON\Data\Definition\Exception\FieldException;
 use ON\Data\Definition\Exception\InvalidDefinitionClassException;
 use ON\Data\Definition\Internal\DefinitionFactory;
+use ON\Data\Definition\Internal\PlainData;
+use ON\Data\Support\DefinitionNode;
 use Traversable;
 
 /**
@@ -19,27 +21,64 @@ use Traversable;
  */
 final class FieldMap implements IteratorAggregate, Countable
 {
-	/** @var array<string, mixed> */
-	private array $items;
-
-	/** @var array<string, FieldInterface> */
+	/**
+	 * Hydrated field instances or untouched pending field payloads, keyed by field name.
+	 *
+	 * @var array<string, FieldInterface|array<string, mixed>>
+	 */
 	private array $fields = [];
 
-	/**
-	 * @param array<string, mixed> $items
-	 */
 	public function __construct(
 		private DefinitionInterface $parent,
-		array &$items,
 	) {
-		$this->items = &$items;
+	}
+
+	/**
+	 * Seed pending raw field payloads for lazy restoration.
+	 *
+	 * @internal
+	 *
+	 * @param array<array-key, mixed> $items
+	 */
+	public function loadPending(array $items): void
+	{
+		foreach ($items as $name => $entry) {
+			$this->fields[(string) $name] = $entry;
+		}
+	}
+
+	/**
+	 * Export all fields as plain-data arrays, preserving untouched pending payloads without hydrating them.
+	 *
+	 * @internal
+	 *
+	 * @return array<string, mixed>
+	 */
+	public function export(): array
+	{
+		$exported = [];
+
+		foreach ($this->fields as $name => $entry) {
+			if ($entry instanceof DefinitionNode) {
+				$exported[$name] = $entry->exportDefinition();
+
+				continue;
+			}
+
+			$exported[$name] = PlainData::sanitize($entry, sprintf('%s.fields[%s]', $this->parent->getName(), $name));
+		}
+
+		return $exported;
 	}
 
 	public function count(): int
 	{
-		return count($this->items);
+		return count($this->fields);
 	}
 
+	/**
+	 * @return list<string>
+	 */
 	public function getColumnNames(): array
 	{
 		return array_values(array_map(static function (FieldInterface $field) {
@@ -47,6 +86,9 @@ final class FieldMap implements IteratorAggregate, Countable
 		}, iterator_to_array($this)));
 	}
 
+	/**
+	 * @return array<string, string>
+	 */
 	public function getFieldNameColumnNameMap(): array
 	{
 		$data = [];
@@ -57,14 +99,17 @@ final class FieldMap implements IteratorAggregate, Countable
 		return $data;
 	}
 
+	/**
+	 * @return list<string>
+	 */
 	public function getNames(): array
 	{
-		return array_keys($this->items);
+		return array_keys($this->fields);
 	}
 
 	public function has(string $name): bool
 	{
-		return array_key_exists($name, $this->items);
+		return array_key_exists($name, $this->fields);
 	}
 
 	public function hasColumn(string $name): bool
@@ -80,19 +125,27 @@ final class FieldMap implements IteratorAggregate, Countable
 
 	public function get(string $name): FieldInterface
 	{
-		if (! $this->has($name) || ! is_array($this->items[$name])) {
+		if (! array_key_exists($name, $this->fields)) {
 			throw new FieldException("Undefined field `{$name}`.");
 		}
 
-		if (! isset($this->fields[$name])) {
-			$items = &$this->items[$name];
-			$this->fields[$name] = DefinitionFactory::restore($this->parent, $name, $items, FieldInterface::class, 'field');
+		$entry = $this->fields[$name];
+		if (! is_array($entry)) {
+			if ($entry instanceof DefinitionNode) {
+				/** @var FieldInterface $entry */
+				return $entry;
+			}
+
+			throw new FieldException("Undefined field `{$name}`.");
 		}
 
-		return $this->fields[$name];
+		$field = DefinitionFactory::restore($this->parent, $name, $entry, FieldInterface::class, 'field');
+		$this->fields[$name] = $field;
+
+		return $field;
 	}
 
-	public function createOrReturn(string $name, string $class, array $values = []): FieldInterface
+	public function createOrReturn(string $name, string $class, ?string $type = null): FieldInterface
 	{
 		if ($this->parent->hasRelation($name)) {
 			throw new DefinitionNameConflictException(
@@ -115,11 +168,14 @@ final class FieldMap implements IteratorAggregate, Countable
 			return $field;
 		}
 
-		$this->items[$name] = [];
-		$items = &$this->items[$name];
-		$this->fields[$name] = DefinitionFactory::create($this->parent, $name, $items, $class, FieldInterface::class, 'field', $values);
+		$field = DefinitionFactory::create($this->parent, $name, $class, FieldInterface::class, 'field');
+		if ($type !== null) {
+			$field->type($type);
+		}
 
-		return $this->fields[$name];
+		$this->fields[$name] = $field;
+
+		return $field;
 	}
 
 	public function getKeyByColumnName(string $name): string
@@ -147,7 +203,7 @@ final class FieldMap implements IteratorAggregate, Countable
 	public function getIterator(): Traversable
 	{
 		$fields = [];
-		foreach (array_keys($this->items) as $name) {
+		foreach (array_keys($this->fields) as $name) {
 			$fields[$name] = $this->get((string) $name);
 		}
 

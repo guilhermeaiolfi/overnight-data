@@ -5,26 +5,31 @@ declare(strict_types=1);
 namespace ON\Data\Definition\Interface;
 
 use Exception;
+use InvalidArgumentException;
+use ON\Data\Definition\Internal\PlainData;
 use ON\Data\Support\DefinitionNode;
+use Throwable;
 
 abstract class AbstractInterface extends DefinitionNode implements InterfaceInterface
 {
-	protected static function definitionDefaults(): array
+	public function setOptions(array $options): static
 	{
-		return [
-			'class' => static::class,
-		];
-	}
+		$sanitized = PlainData::sanitizeArray($options, static::class . '.options');
+		$known = $this->exportState();
 
-	public function setOptions(array $options): self
-	{
-		$current = $this->all();
-		foreach ($options as $key => $value) {
-			if (! isset($current[$key])) {
-				throw new Exception("There is no property {$key} in " . self::class);
+		foreach (array_keys($sanitized) as $key) {
+			if (! is_string($key) || ! array_key_exists($key, $known)) {
+				throw new InvalidArgumentException(sprintf('There is no property %s in %s.', (string) $key, static::class));
 			}
+		}
 
-			$this->set((string) $key, $value);
+		try {
+			/** @var array<string, mixed> $sanitized */
+			$this->hydrateState($sanitized);
+		} catch (Throwable $exception) {
+			$this->hydrateState($known);
+
+			throw $exception;
 		}
 
 		return $this;
@@ -32,9 +37,10 @@ abstract class AbstractInterface extends DefinitionNode implements InterfaceInte
 
 	public function getOptions(): array
 	{
-		$properties = $this->all();
+		$properties = $this->exportState();
+
 		foreach ($properties as $key => $value) {
-			if ($key === 'class' || $properties[$key] == null) {
+			if ($value === null) {
 				unset($properties[$key]);
 			}
 		}

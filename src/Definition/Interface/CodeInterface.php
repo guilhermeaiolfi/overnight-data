@@ -4,76 +4,107 @@ declare(strict_types=1);
 
 namespace ON\Data\Definition\Interface;
 
+use ON\Data\Definition\Internal\PlainData;
+
 class CodeInterface extends AbstractInterface
 {
-	protected static function definitionDefaults(): array
+	private bool $lineNumbers = false;
+
+	private bool $wrapping = false;
+
+	private ?string $language = null;
+
+	private ?string $template = null;
+
+	private int $limit = 255;
+
+	protected function exportState(): array
 	{
-		return array_replace(parent::definitionDefaults(), [
-			'line_numbers' => false,
-			'wrapping' => false,
-			'language' => null,
-			'template' => null,
-			'limit' => 255,
-		]);
+		return [
+			'line_numbers' => $this->lineNumbers,
+			'wrapping' => $this->wrapping,
+			'language' => $this->language,
+			'template' => $this->template,
+			'limit' => $this->limit,
+		];
 	}
 
-	public function language(array $language): self
+	protected function hydrateState(array $state): void
 	{
-		$this->set('language', $language);
+		if (array_key_exists('line_numbers', $state)) {
+			$this->lineNumbers = PlainData::requireBool($state, 'line_numbers', static::class);
+		}
+		if (array_key_exists('wrapping', $state)) {
+			$this->wrapping = PlainData::requireBool($state, 'wrapping', static::class);
+		}
+		if (array_key_exists('language', $state)) {
+			$this->language = PlainData::requireNullableString($state, 'language', static::class);
+		}
+		if (array_key_exists('template', $state)) {
+			$this->template = PlainData::requireNullableString($state, 'template', static::class);
+		}
+		if (array_key_exists('limit', $state)) {
+			$this->limit = PlainData::requireInt($state, 'limit', static::class);
+		}
+	}
+
+	public function language(?string $language): static
+	{
+		$this->language = $language;
 
 		return $this;
 	}
 
 	public function getLanguage(): ?string
 	{
-		return is_string($this->get('language')) ? $this->get('language') : null;
+		return $this->language;
 	}
 
-	public function wrapping(bool $wrapping): self
+	public function wrapping(bool $wrapping): static
 	{
-		$this->set('wrapping', $wrapping);
+		$this->wrapping = $wrapping;
 
 		return $this;
 	}
 
 	public function isWrapping(): bool
 	{
-		return (bool) $this->get('wrapping');
+		return $this->wrapping;
 	}
 
-	public function showLineNumbers(bool $line_numbers): self
+	public function showLineNumbers(bool $lineNumbers): static
 	{
-		$this->set('line_numbers', $line_numbers);
+		$this->lineNumbers = $lineNumbers;
 
 		return $this;
 	}
 
 	public function shouldShowLineNumbers(): bool
 	{
-		return (bool) $this->get('line_numbers');
+		return $this->lineNumbers;
 	}
 
-	public function limit(int $limit): self
+	public function limit(int $limit): static
 	{
-		$this->set('limit', $limit);
+		$this->limit = $limit;
 
 		return $this;
 	}
 
 	public function getLimit(): int
 	{
-		return (int) $this->get('limit');
+		return $this->limit;
 	}
 
-	public function template(string $template): self
+	public function template(?string $template): static
 	{
-		$this->set('template', $template);
+		$this->template = $template;
 
 		return $this;
 	}
 
 	public function getTemplate(): ?string
 	{
-		return is_string($this->get('template')) ? $this->get('template') : null;
+		return $this->template;
 	}
 }

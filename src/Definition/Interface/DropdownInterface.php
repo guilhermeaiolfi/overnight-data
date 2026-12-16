@@ -4,78 +4,114 @@ declare(strict_types=1);
 
 namespace ON\Data\Definition\Interface;
 
+use ON\Data\Definition\Internal\PlainData;
+
 class DropdownInterface extends AbstractInterface
 {
-	protected static function definitionDefaults(): array
+	private ?string $placeholder = null;
+
+	private ?string $icon = null;
+
+	/** @var array<array-key, mixed> */
+	private array $choices = [];
+
+	private bool $allowOther = true;
+
+	private bool $allowNone = true;
+
+	protected function exportState(): array
 	{
-		return array_replace(parent::definitionDefaults(), [
-			'placeholder' => null,
-			'icon' => null,
-			'choices' => [],
-			'allow_other' => true,
-			'allow_none' => true,
-		]);
+		return [
+			'placeholder' => $this->placeholder,
+			'icon' => $this->icon,
+			'choices' => $this->choices,
+			'allow_other' => $this->allowOther,
+			'allow_none' => $this->allowNone,
+		];
 	}
 
-	public function choices(array $choices): self
+	protected function hydrateState(array $state): void
 	{
-		$this->set('choices', $choices);
+		if (array_key_exists('placeholder', $state)) {
+			$this->placeholder = PlainData::requireNullableString($state, 'placeholder', static::class);
+		}
+		if (array_key_exists('icon', $state)) {
+			$this->icon = PlainData::requireNullableString($state, 'icon', static::class);
+		}
+		if (array_key_exists('choices', $state)) {
+			$this->choices = PlainData::requireArray($state, 'choices', static::class);
+		}
+		if (array_key_exists('allow_other', $state)) {
+			$this->allowOther = PlainData::requireBool($state, 'allow_other', static::class);
+		}
+		if (array_key_exists('allow_none', $state)) {
+			$this->allowNone = PlainData::requireBool($state, 'allow_none', static::class);
+		}
+	}
+
+	/**
+	 * @param array<array-key, mixed> $choices
+	 */
+	public function choices(array $choices): static
+	{
+		$this->choices = PlainData::sanitizeArray($choices, static::class . '.choices');
 
 		return $this;
 	}
 
+	/**
+	 * @return array<array-key, mixed>
+	 */
 	public function getChoices(): array
 	{
-		$value = $this->get('choices');
-
-		return is_array($value) ? $value : [];
+		return $this->choices;
 	}
 
-	public function allowOther(bool $allow_other): self
+	public function allowOther(bool $allowOther): static
 	{
-		$this->set('allow_other', $allow_other);
+		$this->allowOther = $allowOther;
 
 		return $this;
 	}
 
 	public function isAllowOther(): bool
 	{
-		return (bool) $this->get('allow_other');
+		return $this->allowOther;
 	}
 
-	public function allowNone(bool $allow_none): self
+	public function allowNone(bool $allowNone): static
 	{
-		$this->set('allow_none', $allow_none);
+		$this->allowNone = $allowNone;
 
 		return $this;
 	}
 
 	public function isAllowNone(): bool
 	{
-		return (bool) $this->get('allow_none');
+		return $this->allowNone;
 	}
 
-	public function placeholder(array $placeholder): self
+	public function placeholder(?string $placeholder): static
 	{
-		$this->set('placeholder', $placeholder);
+		$this->placeholder = $placeholder;
 
 		return $this;
 	}
 
 	public function getPlaceholder(): ?string
 	{
-		return is_string($this->get('placeholder')) ? $this->get('placeholder') : null;
+		return $this->placeholder;
 	}
 
-	public function icon(array $icon): self
+	public function icon(?string $icon): static
 	{
-		$this->set('icon', $icon);
+		$this->icon = $icon;
 
 		return $this;
 	}
 
 	public function getIcon(): ?string
 	{
-		return is_string($this->get('icon')) ? $this->get('icon') : null;
+		return $this->icon;
 	}
 }

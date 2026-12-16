@@ -9,39 +9,57 @@ use ON\Data\Support\DefinitionNode;
 
 final class CustomRelationOptions extends DefinitionNode
 {
-	protected static function definitionDefaults(): array
+	private string $strategy = 'default';
+
+	/** @var array<array-key, mixed> */
+	private array $flags = [];
+
+	protected function exportState(): array
 	{
 		return [
-			'class' => static::class,
-			'strategy' => 'default',
-			'flags' => [],
+			'strategy' => $this->strategy,
+			'flags' => $this->flags,
 		];
+	}
+
+	protected function hydrateState(array $state): void
+	{
+		if (isset($state['strategy']) && is_string($state['strategy'])) {
+			$this->strategy = $state['strategy'];
+		}
+		if (isset($state['flags']) && is_array($state['flags'])) {
+			$this->flags = self::sanitizePlainDataArray($state['flags'], 'options.flags');
+		}
 	}
 
 	public function strategy(string $strategy): self
 	{
-		$this->set('strategy', $strategy);
+		$this->strategy = $strategy;
 
 		return $this;
 	}
 
 	public function getStrategy(): string
 	{
-		return (string) $this->get('strategy');
+		return $this->strategy;
 	}
 
+	/**
+	 * @param array<array-key, mixed> $flags
+	 */
 	public function flags(array $flags): self
 	{
-		$this->set('flags', $flags);
+		$this->flags = self::sanitizePlainDataArray($flags, 'options.flags');
 
 		return $this;
 	}
 
+	/**
+	 * @return array<array-key, mixed>
+	 */
 	public function getFlags(): array
 	{
-		$flags = $this->get('flags');
-
-		return is_array($flags) ? $flags : [];
+		return $this->flags;
 	}
 
 	public function end(): CustomOwnedRelation

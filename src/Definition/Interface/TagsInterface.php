@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace ON\Data\Definition\Interface;
 
+use ON\Data\Definition\Internal\PlainData;
+
 class TagsInterface extends AbstractInterface
 {
 	public const WHITESPACE_REMOVE = 1;
@@ -13,93 +15,128 @@ class TagsInterface extends AbstractInterface
 	public const CAPITALIZATION_CONVERT_UPPERCASE = 1;
 	public const CAPITALIZATION_CONVERT_LOWERCASE = 2;
 
-	protected static function definitionDefaults(): array
+	/** @var array<array-key, mixed> */
+	private array $presetTags = [];
+
+	private bool $allowOther = false;
+
+	private bool $az = false;
+
+	private ?int $whitespace = null;
+
+	private ?int $capitalization = null;
+
+	private ?string $placeholder = null;
+
+	protected function exportState(): array
 	{
-		return array_replace(parent::definitionDefaults(), [
-			'preset_tags' => [],
-			'allow_other' => false,
-			'az' => false,
-			'whitespace' => null,
-			'capitalization' => null,
-			'placeholder' => null,
-		]);
+		return [
+			'preset_tags' => $this->presetTags,
+			'allow_other' => $this->allowOther,
+			'az' => $this->az,
+			'whitespace' => $this->whitespace,
+			'capitalization' => $this->capitalization,
+			'placeholder' => $this->placeholder,
+		];
 	}
 
-	public function whitespace(int $whitespace): self
+	protected function hydrateState(array $state): void
 	{
-		$this->set('whitespace', $whitespace);
+		if (array_key_exists('preset_tags', $state)) {
+			$this->presetTags = PlainData::requireArray($state, 'preset_tags', static::class);
+		}
+		if (array_key_exists('allow_other', $state)) {
+			$this->allowOther = PlainData::requireBool($state, 'allow_other', static::class);
+		}
+		if (array_key_exists('az', $state)) {
+			$this->az = PlainData::requireBool($state, 'az', static::class);
+		}
+		if (array_key_exists('whitespace', $state)) {
+			$this->whitespace = PlainData::requireNullableInt($state, 'whitespace', static::class);
+		}
+		if (array_key_exists('capitalization', $state)) {
+			$this->capitalization = PlainData::requireNullableInt($state, 'capitalization', static::class);
+		}
+		if (array_key_exists('placeholder', $state)) {
+			$this->placeholder = PlainData::requireNullableString($state, 'placeholder', static::class);
+		}
+	}
+
+	public function whitespace(?int $whitespace): static
+	{
+		$this->whitespace = $whitespace;
 
 		return $this;
 	}
 
 	public function getWhitespace(): ?int
 	{
-		$value = $this->get('whitespace');
-
-		return is_int($value) ? $value : null;
+		return $this->whitespace;
 	}
 
-	public function capitalization(int $capitalization): self
+	public function capitalization(?int $capitalization): static
 	{
-		$this->set('capitalization', $capitalization);
+		$this->capitalization = $capitalization;
 
 		return $this;
 	}
 
 	public function getCapitalization(): ?int
 	{
-		$value = $this->get('capitalization');
-
-		return is_int($value) ? $value : null;
+		return $this->capitalization;
 	}
 
-	public function allowOther(bool $allow_other): self
+	public function allowOther(bool $allowOther): static
 	{
-		$this->set('allow_other', $allow_other);
+		$this->allowOther = $allowOther;
 
 		return $this;
 	}
 
 	public function isAllowOther(): bool
 	{
-		return (bool) $this->get('allow_other');
+		return $this->allowOther;
 	}
 
-	public function az(bool $az): self
+	public function az(bool $az): static
 	{
-		$this->set('az', $az);
+		$this->az = $az;
 
 		return $this;
 	}
 
 	public function isAZ(): bool
 	{
-		return (bool) $this->get('az');
+		return $this->az;
 	}
 
-	public function presetTags(array $tags): self
+	/**
+	 * @param array<array-key, mixed> $tags
+	 */
+	public function presetTags(array $tags): static
 	{
-		$this->set('preset_tags', $tags);
+		$this->presetTags = PlainData::sanitizeArray($tags, static::class . '.preset_tags');
 
 		return $this;
 	}
 
-	public function getPresetTags(): ?array
+	/**
+	 * @return array<array-key, mixed>
+	 */
+	public function getPresetTags(): array
 	{
-		$value = $this->get('preset_tags');
-
-		return is_array($value) ? $value : null;
+		return $this->presetTags;
 	}
 
-	public function placeholder(string $placeholder): self
+	public function placeholder(?string $placeholder): static
 	{
-		$this->set('placeholder', $placeholder);
+		$this->placeholder = $placeholder;
 
 		return $this;
 	}
 
-	public function getplaceholder(): ?string
+	public function getPlaceholder(): ?string
 	{
-		return is_string($this->get('placeholder')) ? $this->get('placeholder') : null;
+		return $this->placeholder;
 	}
 }

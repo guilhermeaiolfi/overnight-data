@@ -5,28 +5,39 @@ declare(strict_types=1);
 namespace ON\Data\Definition\Display;
 
 use Exception;
+use InvalidArgumentException;
+use ON\Data\Definition\Internal\PlainData;
 use ON\Data\Support\DefinitionNode;
+use Throwable;
 
 class RawDisplay extends DefinitionNode implements DisplayInterface
 {
-	protected static function definitionDefaults(): array
+	private string $type = '';
+
+	protected function exportState(): array
 	{
 		return [
-			'class' => static::class,
-			'type' => '',
+			'type' => $this->type,
 		];
 	}
 
-	public function type(string $type): self
+	protected function hydrateState(array $state): void
 	{
-		$this->set('type', $type);
+		if (array_key_exists('type', $state)) {
+			$this->type = PlainData::requireString($state, 'type', static::class);
+		}
+	}
+
+	public function type(string $type): static
+	{
+		$this->type = $type;
 
 		return $this;
 	}
 
 	public function getType(): string
 	{
-		return (string) $this->get('type');
+		return $this->type;
 	}
 
 	public function end(): DefinitionNode
@@ -39,15 +50,24 @@ class RawDisplay extends DefinitionNode implements DisplayInterface
 		return $owner;
 	}
 
-	public function setOptions(array $options): self
+	public function setOptions(array $options): static
 	{
-		$current = $this->all();
-		foreach ($options as $key => $value) {
-			if (! isset($current[$key])) {
-				throw new Exception("There is no property {$key} in " . self::class);
-			}
+		$sanitized = PlainData::sanitizeArray($options, static::class . '.options');
+		$known = $this->exportState();
 
-			$this->set((string) $key, $value);
+		foreach (array_keys($sanitized) as $key) {
+			if (! is_string($key) || ! array_key_exists($key, $known)) {
+				throw new InvalidArgumentException(sprintf('There is no property %s in %s.', (string) $key, static::class));
+			}
+		}
+
+		try {
+			/** @var array<string, mixed> $sanitized */
+			$this->hydrateState($sanitized);
+		} catch (Throwable $exception) {
+			$this->hydrateState($known);
+
+			throw $exception;
 		}
 
 		return $this;
@@ -55,10 +75,11 @@ class RawDisplay extends DefinitionNode implements DisplayInterface
 
 	public function getOptions(): array
 	{
-		$properties = $this->all();
-		$exclude = ['class', 'type'];
+		$properties = $this->exportState();
+		unset($properties['type']);
+
 		foreach ($properties as $key => $value) {
-			if (in_array($key, $exclude, true) || $properties[$key] == null) {
+			if ($value === null) {
 				unset($properties[$key]);
 			}
 		}

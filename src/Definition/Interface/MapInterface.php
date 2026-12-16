@@ -4,24 +4,35 @@ declare(strict_types=1);
 
 namespace ON\Data\Definition\Interface;
 
+use ON\Data\Definition\Internal\PlainData;
+
 class MapInterface extends AbstractInterface
 {
-	protected static function definitionDefaults(): array
+	private ?string $defaultView = null;
+
+	protected function exportState(): array
 	{
-		return array_replace(parent::definitionDefaults(), [
-			'default_view' => null,
-		]);
+		return [
+			'default_view' => $this->defaultView,
+		];
 	}
 
-	public function defaultView(string $default_view): self
+	protected function hydrateState(array $state): void
 	{
-		$this->set('default_view', $default_view);
+		if (array_key_exists('default_view', $state)) {
+			$this->defaultView = PlainData::requireNullableString($state, 'default_view', static::class);
+		}
+	}
+
+	public function defaultView(?string $defaultView): static
+	{
+		$this->defaultView = $defaultView;
 
 		return $this;
 	}
 
 	public function getDefaultView(): ?string
 	{
-		return is_string($this->get('default_view')) ? $this->get('default_view') : null;
+		return $this->defaultView;
 	}
 }

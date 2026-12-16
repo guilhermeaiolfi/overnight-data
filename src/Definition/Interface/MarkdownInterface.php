@@ -4,66 +4,121 @@ declare(strict_types=1);
 
 namespace ON\Data\Definition\Interface;
 
+use ON\Data\Definition\Internal\PlainData;
+
 class MarkdownInterface extends AbstractInterface
 {
-	protected static function definitionDefaults(): array
+	/** @var array<array-key, mixed> */
+	private array $toolbar = [];
+
+	private string $view = 'editor';
+
+	private string $folder = 'root';
+
+	private int $limit = 255;
+
+	/** @var array<array-key, mixed> */
+	private array $customSyntax = [];
+
+	protected function exportState(): array
 	{
-		return array_replace(parent::definitionDefaults(), [
-			'toolbar' => [],
-			'view' => 'editor',
-			'folder' => 'root',
-			'limit' => 255,
-			'custom_syntax' => [],
-		]);
+		return [
+			'toolbar' => $this->toolbar,
+			'view' => $this->view,
+			'folder' => $this->folder,
+			'limit' => $this->limit,
+			'custom_syntax' => $this->customSyntax,
+		];
 	}
 
-	public function toolbar(array $toolbar): self
+	protected function hydrateState(array $state): void
 	{
-		$this->set('toolbar', $toolbar);
+		if (array_key_exists('toolbar', $state)) {
+			$this->toolbar = PlainData::requireArray($state, 'toolbar', static::class);
+		}
+		if (array_key_exists('view', $state)) {
+			$this->view = PlainData::requireString($state, 'view', static::class);
+		}
+		if (array_key_exists('folder', $state)) {
+			$this->folder = PlainData::requireString($state, 'folder', static::class);
+		}
+		if (array_key_exists('limit', $state)) {
+			$this->limit = PlainData::requireInt($state, 'limit', static::class);
+		}
+		if (array_key_exists('custom_syntax', $state)) {
+			$this->customSyntax = PlainData::requireArray($state, 'custom_syntax', static::class);
+		}
+	}
+
+	/**
+	 * @param array<array-key, mixed> $toolbar
+	 */
+	public function toolbar(array $toolbar): static
+	{
+		$this->toolbar = PlainData::sanitizeArray($toolbar, static::class . '.toolbar');
 
 		return $this;
 	}
 
-	public function getToolbar(): ?array
+	/**
+	 * @return array<array-key, mixed>
+	 */
+	public function getToolbar(): array
 	{
-		$value = $this->get('toolbar');
-
-		return is_array($value) ? $value : null;
+		return $this->toolbar;
 	}
 
-	public function folder(array $folder): self
+	public function folder(string $folder): static
 	{
-		$this->set('folder', $folder);
+		$this->folder = $folder;
 
 		return $this;
 	}
 
 	public function getFolder(): string
 	{
-		return (string) $this->get('folder');
+		return $this->folder;
 	}
 
-	public function limit(int $limit): self
+	public function limit(int $limit): static
 	{
-		$this->set('limit', $limit);
+		$this->limit = $limit;
 
 		return $this;
 	}
 
 	public function getLimit(): int
 	{
-		return (int) $this->get('limit');
+		return $this->limit;
 	}
 
-	public function view(int $view): self
+	public function view(string $view): static
 	{
-		$this->set('view', $view);
+		$this->view = $view;
 
 		return $this;
 	}
 
 	public function getView(): string
 	{
-		return (string) $this->get('view');
+		return $this->view;
+	}
+
+	/**
+	 * @param array<array-key, mixed> $customSyntax
+	 */
+	public function customSyntax(array $customSyntax): static
+	{
+		$this->customSyntax = PlainData::sanitizeArray($customSyntax, static::class . '.custom_syntax');
+
+		return $this;
+	}
+
+	/**
+	 * @return array<array-key, mixed>
+	 */
+	public function getCustomSyntax(): array
+	{
+		return $this->customSyntax;
 	}
 }

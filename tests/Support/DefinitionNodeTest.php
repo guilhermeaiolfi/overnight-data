@@ -7,7 +7,6 @@ namespace Tests\ON\Data\Support;
 use LogicException;
 use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Registry;
-use ON\Data\Support\DefinitionNode;
 use PHPUnit\Framework\TestCase;
 use Tests\ON\Data\PlainDataAsserts;
 
@@ -15,41 +14,26 @@ final class DefinitionNodeTest extends TestCase
 {
 	use PlainDataAsserts;
 
-	public function testCreateDefinitionMergesAssociativeArraysAndReplacesLists(): void
-	{
-		$definition = TestDefaultDefinitionNode::createDefinition([
-			'primaryKey' => ['tenant_id', 'id'],
-			'metadata' => [
-				'label' => 'Users',
-			],
-		]);
-
-		self::assertSame(
-			[
-				'class' => TestDefaultDefinitionNode::class,
-				'primaryKey' => ['tenant_id', 'id'],
-				'metadata' => [
-					'visible' => true,
-					'label' => 'Users',
-				],
-			],
-			$definition,
-		);
-	}
-
-	public function testWrapperBindsDirectlyToFinalArraySlot(): void
+	public function testCustomCollectionStateRoundTripsViaExportAndHydrateHooks(): void
 	{
 		$registry = new Registry();
-		$registry->collection('users', TestCollectionNode::class);
-		$collection = $registry->getCollection('users');
+		$collection = $registry->collection('users', TestStatefulCollectionNode::class);
+		self::assertInstanceOf(TestStatefulCollectionNode::class, $collection);
 
-		self::assertInstanceOf(TestCollectionNode::class, $collection);
-		self::assertSame('users', $collection->getName());
+		$collection->table('app_users')->tenantScoped(true)->tags(['core', 'auth']);
 
-		$collection->table('app_users');
+		$exported = $registry->all();
+		self::assertPlainData($exported);
+		self::assertSame('app_users', $exported['collections']['users']['table']);
+		self::assertTrue($exported['collections']['users']['tenantScoped']);
+		self::assertSame(['core', 'auth'], $exported['collections']['users']['tags']);
 
-		self::assertSame('app_users', $registry->all()['collections']['users']['table']);
-		self::assertPlainData($registry->all());
+		$restored = new Registry($exported);
+		$restoredCollection = $restored->getCollection('users');
+		self::assertInstanceOf(TestStatefulCollectionNode::class, $restoredCollection);
+		self::assertTrue($restoredCollection->isTenantScoped());
+		self::assertSame(['core', 'auth'], $restoredCollection->getTags());
+		self::assertSame($exported, $restored->all());
 	}
 
 	public function testDefinitionNodesCannotBeCloned(): void
@@ -61,17 +45,61 @@ final class DefinitionNodeTest extends TestCase
 	}
 }
 
-final class TestDefaultDefinitionNode extends DefinitionNode
+final class TestStatefulCollectionNode extends Collection
 {
-	protected static function definitionDefaults(): array
+	private bool $tenantScoped = false;
+
+	/** @var list<string> */
+	private array $tags = [];
+
+	public function tenantScoped(bool $tenantScoped): self
 	{
-		return [
-			'class' => static::class,
-			'primaryKey' => ['id'],
-			'metadata' => [
-				'visible' => true,
-			],
-		];
+		$this->tenantScoped = $tenantScoped;
+
+		return $this;
+	}
+
+	public function isTenantScoped(): bool
+	{
+		return $this->tenantScoped;
+	}
+
+	/**
+	 * @param list<string> $tags
+	 */
+	public function tags(array $tags): self
+	{
+		$this->tags = array_values($tags);
+
+		return $this;
+	}
+
+	/**
+	 * @return list<string>
+	 */
+	public function getTags(): array
+	{
+		return $this->tags;
+	}
+
+	protected function exportState(): array
+	{
+		return array_merge(parent::exportState(), [
+			'tenantScoped' => $this->tenantScoped,
+			'tags' => $this->tags,
+		]);
+	}
+
+	protected function hydrateState(array $state): void
+	{
+		parent::hydrateState($state);
+
+		if (array_key_exists('tenantScoped', $state)) {
+			$this->tenantScoped = (bool) $state['tenantScoped'];
+		}
+		if (isset($state['tags']) && is_array($state['tags'])) {
+			$this->tags = array_values(array_map(static fn (mixed $tag): string => (string) $tag, $state['tags']));
+		}
 	}
 }
 

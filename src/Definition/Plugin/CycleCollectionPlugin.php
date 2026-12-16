@@ -13,68 +13,80 @@ use stdClass;
  */
 final class CycleCollectionPlugin extends DefinitionPlugin
 {
-	protected static function definitionDefaults(): array
+	private string $entity = stdClass::class;
+
+	private ?string $scope = null;
+
+	private ?string $repository = null;
+
+	private ?string $mapper = null;
+
+	protected function exportState(): array
 	{
 		return [
-			'class' => static::class,
-			'entity' => stdClass::class,
-			'scope' => null,
-			'repository' => null,
-			'mapper' => null,
+			'entity' => $this->entity,
+			'scope' => $this->scope,
+			'repository' => $this->repository,
+			'mapper' => $this->mapper,
 		];
+	}
+
+	protected function hydrateState(array $state): void
+	{
+		if (isset($state['entity']) && is_string($state['entity'])) {
+			$this->entity = $state['entity'];
+		}
+
+		$this->scope = isset($state['scope']) && is_string($state['scope']) ? $state['scope'] : null;
+		$this->repository = isset($state['repository']) && is_string($state['repository']) ? $state['repository'] : null;
+		$this->mapper = isset($state['mapper']) && is_string($state['mapper']) ? $state['mapper'] : null;
 	}
 
 	public function entity(string $entity): self
 	{
-		$this->set('entity', $entity);
+		$this->entity = $entity;
 
 		return $this;
 	}
 
 	public function getEntity(): string
 	{
-		return (string) $this->get('entity');
+		return $this->entity;
 	}
 
-	public function scope(string $scope): self
+	public function scope(?string $scope): self
 	{
-		$this->set('scope', $scope);
+		$this->scope = $scope;
 
 		return $this;
 	}
 
 	public function getScope(): ?string
 	{
-		$value = $this->get('scope');
-
-		return is_string($value) ? $value : null;
+		return $this->scope;
 	}
 
 	public function repository(?string $repository): self
 	{
-		$this->set('repository', $repository);
+		$this->repository = $repository;
 
 		return $this;
 	}
 
 	public function getRepository(): ?string
 	{
-		$value = $this->get('repository');
-
-		return is_string($value) ? $value : null;
+		return $this->repository;
 	}
 
 	public function mapper(?string $mapper): self
 	{
-		$this->set('mapper', $mapper);
+		$this->mapper = $mapper;
 
 		return $this;
 	}
 
 	public function getMapper(): ?string
 	{
-		$value = $this->get('mapper');
-
-		return is_string($value) ? $value : null;
+		return $this->mapper;
 	}
 }

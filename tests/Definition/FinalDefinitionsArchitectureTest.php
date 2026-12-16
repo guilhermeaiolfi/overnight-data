@@ -32,27 +32,39 @@ final class FinalDefinitionsArchitectureTest extends TestCase
 		self::assertFalse(method_exists((new Registry())->collection('posts')->getRelations(), 'set'));
 	}
 
-	public function testDisplayAndInterfaceCreationStoreCompleteDefinitionsImmediately(): void
+	public function testDisplayAndInterfaceCreationExportCompleteDefinitions(): void
 	{
-		$field = (new Registry())->collection('posts')->field('title', 'string');
+		$registry = new Registry();
+		$field = $registry->collection('posts')->field('title', 'string');
 
 		$field->extend(UiDefinitionPlugin::class)
 			->display(CustomDisplay::class)->type('badge')->color('green')->end()
 			->interface(CustomInterface::class)->limit(80)->end();
 
-		$ui = $field->all()['extend'][UiDefinitionPlugin::class];
+		$ui = $registry->all()['collections']['posts']['fields']['title']['extend'][UiDefinitionPlugin::class];
 		self::assertIsArray($ui);
 		self::assertSame(
-			CustomDisplay::createDefinition([
+			[
+				'class' => CustomDisplay::class,
 				'type' => 'badge',
 				'color' => 'green',
-			]),
+				'font' => null,
+				'italic' => null,
+				'bold' => null,
+				'prefix' => null,
+				'suffix' => null,
+				'background' => null,
+				'icon' => null,
+			],
 			$ui['display'],
 		);
 		self::assertSame(
-			CustomInterface::createDefinition([
+			[
+				'class' => CustomInterface::class,
+				'trim' => false,
+				'placeholder' => null,
 				'limit' => 80,
-			]),
+			],
 			$ui['interface'],
 		);
 	}

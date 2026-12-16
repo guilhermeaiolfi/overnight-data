@@ -7,25 +7,56 @@ namespace ON\Data\Definition;
 use InvalidArgumentException;
 use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\Definition\Exception\InvalidDefinitionDataException;
+use ON\Data\Definition\Exception\InvalidDefinitionClassException;
 use ON\Data\Definition\Internal\DefinitionFactory;
-use ON\Data\Support\Dot;
+use ON\Data\Definition\Internal\PlainData;
+use ON\Data\Support\DefinitionNode;
 
-class Registry extends Dot
+class Registry
 {
 	use MetadataTrait;
 
-	/** @var array<string, CollectionInterface> */
+	/**
+	 * Hydrated collections or untouched pending collection payloads, keyed by collection name.
+	 *
+	 * @var array<string, CollectionInterface|array<string, mixed>>
+	 */
 	private array $collections = [];
+
+	/**
+	 * Untouched non-collection top-level sections preserved across array round-trips (for example legacy views).
+	 *
+	 * @var array<string, mixed>
+	 */
+	private array $passthrough = [];
 
 	/**
 	 * @param array<string, mixed>|null $items
 	 */
 	public function __construct(?array $items = null)
 	{
-		parent::__construct($items ?? ['collections' => []]);
-		if (! is_array($this->items['collections'] ?? null)) {
+		if ($items === null) {
+			return;
+		}
+
+		if (! array_key_exists('collections', $items) || ! is_array($items['collections'])) {
 			throw new InvalidArgumentException('Registry collections must be an array.');
+		}
+
+		foreach ($items['collections'] as $name => $definition) {
+			$this->collections[(string) $name] = $definition;
+		}
+
+		if (array_key_exists('metadata', $items) && is_array($items['metadata'])) {
+			$this->hydrateMetadata($items);
+		}
+
+		foreach ($items as $key => $value) {
+			if ($key === 'collections' || $key === 'metadata') {
+				continue;
+			}
+
+			$this->passthrough[(string) $key] = $value;
 		}
 	}
 
@@ -34,10 +65,37 @@ class Registry extends Dot
 	 */
 	public function all(): array
 	{
-		$items = parent::all();
-		self::assertPlainData($items);
+		$collections = [];
+		foreach ($this->collections as $name => $entry) {
+			if ($entry instanceof CollectionInterface) {
+				if (! $entry instanceof DefinitionNode) {
+					throw new InvalidDefinitionClassException(sprintf(
+						'Collection "%s" (%s) must extend %s.',
+						$name,
+						$entry::class,
+						DefinitionNode::class,
+					));
+				}
 
-		return $items;
+				$collections[$name] = $entry->exportDefinition();
+
+				continue;
+			}
+
+			$collections[$name] = PlainData::sanitize($entry, sprintf('root[collections][%s]', $name));
+		}
+
+		$result = ['collections' => $collections];
+
+		if ($this->hasMetadata()) {
+			$result['metadata'] = $this->exportMetadata();
+		}
+
+		foreach ($this->passthrough as $key => $value) {
+			$result[$key] = PlainData::sanitize($value, sprintf('root[%s]', $key));
+		}
+
+		return $result;
 	}
 
 	public function collection(string $name, ?string $class = null): CollectionInterface
@@ -46,39 +104,52 @@ class Registry extends Dot
 			throw new InvalidArgumentException('Collection name cannot be empty.');
 		}
 
-		if (isset($this->items['collections'][$name]) && is_array($this->items['collections'][$name])) {
-			$this->assertStoredClassMatches($this->items['collections'][$name], $class);
+		if (isset($this->collections[$name])) {
+			$existing = $this->collections[$name];
+			if ($existing instanceof CollectionInterface) {
+				if ($class !== null && $existing::class !== $class) {
+					throw new InvalidArgumentException(
+						sprintf("Cannot redefine collection with class '%s'; stored class is '%s'.", $class, $existing::class)
+					);
+				}
 
-			return $this->getCollection($name) ?? throw new InvalidArgumentException(sprintf("Collection '%s' is not defined.", $name));
+				return $existing;
+			}
+
+			if (is_array($existing)) {
+				$this->assertStoredClassMatches($existing, $class);
+
+				return $this->getCollection($name) ?? throw new InvalidArgumentException(sprintf("Collection '%s' is not defined.", $name));
+			}
 		}
 
 		$class ??= $this->defaultCollectionClass();
-		$this->items['collections'][$name] = [];
-		$slot = &$this->items['collections'][$name];
-		$this->collections[$name] = DefinitionFactory::create($this, $name, $slot, $class, CollectionInterface::class, 'collection', [
-			'table' => $name,
-		]);
+		$collection = DefinitionFactory::create($this, $name, $class, CollectionInterface::class, 'collection');
+		$collection->table($name);
 
 		$trace = debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 2);
-		$this->collections[$name]->setFileDefinitionLocation($trace[1]['file'] ?? __FILE__);
+		$collection->setFileDefinitionLocation($trace[1]['file'] ?? __FILE__);
 
-		return $this->collections[$name];
+		$this->collections[$name] = $collection;
+
+		return $collection;
 	}
 
 	public function getCollection(string $name): ?CollectionInterface
 	{
-		if (isset($this->collections[$name])) {
-			return $this->collections[$name];
+		$entry = $this->collections[$name] ?? null;
+		if ($entry instanceof CollectionInterface) {
+			return $entry;
 		}
 
-		if (! isset($this->items['collections'][$name]) || ! is_array($this->items['collections'][$name])) {
+		if (! is_array($entry)) {
 			return null;
 		}
 
-		$items = &$this->items['collections'][$name];
-		$this->collections[$name] = DefinitionFactory::restore($this, $name, $items, CollectionInterface::class, 'collection');
+		$collection = DefinitionFactory::restore($this, $name, $entry, CollectionInterface::class, 'collection');
+		$this->collections[$name] = $collection;
 
-		return $this->collections[$name];
+		return $collection;
 	}
 
 	/**
@@ -87,7 +158,7 @@ class Registry extends Dot
 	public function getCollections(): array
 	{
 		$collections = [];
-		foreach (array_keys($this->items['collections']) as $name) {
+		foreach (array_keys($this->collections) as $name) {
 			$collection = $this->getCollection((string) $name);
 			if ($collection !== null) {
 				$collections[$name] = $collection;
@@ -99,7 +170,9 @@ class Registry extends Dot
 
 	public function hasCollection(string $name): bool
 	{
-		return isset($this->items['collections'][$name]) && is_array($this->items['collections'][$name]);
+		$entry = $this->collections[$name] ?? null;
+
+		return $entry instanceof CollectionInterface || is_array($entry);
 	}
 
 	public function getDefinition(string $name): ?DefinitionInterface
@@ -155,29 +228,6 @@ class Registry extends Dot
 			throw new InvalidArgumentException(
 				sprintf("Cannot redefine collection with class '%s'; stored class is '%s'.", $class, $storedClass)
 			);
-		}
-	}
-
-	private static function assertPlainData(mixed $value, string $path = 'root'): void
-	{
-		if (is_array($value)) {
-			foreach ($value as $key => $nestedValue) {
-				self::assertPlainData($nestedValue, sprintf('%s[%s]', $path, (string) $key));
-			}
-
-			return;
-		}
-
-		if (is_object($value)) {
-			throw new InvalidDefinitionDataException(sprintf('Definition export contains object data at %s.', $path));
-		}
-
-		if (is_resource($value)) {
-			throw new InvalidDefinitionDataException(sprintf('Definition export contains resource data at %s.', $path));
-		}
-
-		if (! is_string($value) && ! is_int($value) && ! is_float($value) && ! is_bool($value) && $value !== null) {
-			throw new InvalidDefinitionDataException(sprintf('Definition export contains unsupported data at %s.', $path));
 		}
 	}
 }

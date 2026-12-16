@@ -4,20 +4,19 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\Support;
 
-use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Registry;
 use PHPUnit\Framework\TestCase;
 
 final class ReferenceBindingTest extends TestCase
 {
-	public function testRepeatedRootLookupsReturnSameWrapperInstance(): void
+	public function testRepeatedRootLookupsReturnSameInstance(): void
 	{
-		$registry = new Registry([
-			'collections' => [
-				'users' => Collection::defaultDefinition('users'),
-			],
-			'views' => [],
-		]);
+		$seed = new Registry();
+		$seed->collection('users')->end();
+		$exported = $seed->all();
+		$exported['views'] = [];
+
+		$registry = new Registry($exported);
 
 		$first = $registry->getCollection('users');
 		$second = $registry->getCollection('users');
@@ -25,7 +24,7 @@ final class ReferenceBindingTest extends TestCase
 		self::assertSame($first, $second);
 	}
 
-	public function testRepeatedNestedLookupsReturnSameWrapperInstance(): void
+	public function testRepeatedNestedLookupsReturnSameInstance(): void
 	{
 		$registry = new Registry();
 		$field = $registry->collection('users')->field('email', 'string');
@@ -33,7 +32,7 @@ final class ReferenceBindingTest extends TestCase
 		self::assertSame($field, $registry->getCollection('users')?->getField('email'));
 	}
 
-	public function testReadOnlyLookupsDoNotMutateCanonicalArray(): void
+	public function testReadOnlyLookupsDoNotMutateCanonicalExport(): void
 	{
 		$registry = new Registry();
 		$registry->collection('users')->field('email', 'string');

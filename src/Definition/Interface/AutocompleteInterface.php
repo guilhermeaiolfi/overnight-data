@@ -4,102 +4,143 @@ declare(strict_types=1);
 
 namespace ON\Data\Definition\Interface;
 
+use ON\Data\Definition\Internal\PlainData;
+
 class AutocompleteInterface extends AbstractInterface
 {
-	protected static function definitionDefaults(): array
+	private string $trigger = 'throttle';
+
+	private int $rate = 500;
+
+	private ?string $placeholder = null;
+
+	private ?string $url = null;
+
+	private ?string $textPath = null;
+
+	private ?string $valuePath = null;
+
+	private ?string $resultPath = null;
+
+	protected function exportState(): array
 	{
-		return array_replace(parent::definitionDefaults(), [
-			'trigger' => 'throttle',
-			'rate' => 500,
-			'placeholder' => null,
-			'url' => null,
-			'text_path' => null,
-			'value_path' => null,
-			'result_path' => null,
-		]);
+		return [
+			'trigger' => $this->trigger,
+			'rate' => $this->rate,
+			'placeholder' => $this->placeholder,
+			'url' => $this->url,
+			'text_path' => $this->textPath,
+			'value_path' => $this->valuePath,
+			'result_path' => $this->resultPath,
+		];
 	}
 
-	public function placeholder(array $placeholder): self
+	protected function hydrateState(array $state): void
 	{
-		$this->set('placeholder', $placeholder);
+		if (array_key_exists('trigger', $state)) {
+			$this->trigger = PlainData::requireString($state, 'trigger', static::class);
+		}
+		if (array_key_exists('rate', $state)) {
+			$this->rate = PlainData::requireInt($state, 'rate', static::class);
+		}
+		if (array_key_exists('placeholder', $state)) {
+			$this->placeholder = PlainData::requireNullableString($state, 'placeholder', static::class);
+		}
+		if (array_key_exists('url', $state)) {
+			$this->url = PlainData::requireNullableString($state, 'url', static::class);
+		}
+		if (array_key_exists('text_path', $state)) {
+			$this->textPath = PlainData::requireNullableString($state, 'text_path', static::class);
+		}
+		if (array_key_exists('value_path', $state)) {
+			$this->valuePath = PlainData::requireNullableString($state, 'value_path', static::class);
+		}
+		if (array_key_exists('result_path', $state)) {
+			$this->resultPath = PlainData::requireNullableString($state, 'result_path', static::class);
+		}
+	}
+
+	public function placeholder(?string $placeholder): static
+	{
+		$this->placeholder = $placeholder;
 
 		return $this;
 	}
 
 	public function getPlaceholder(): ?string
 	{
-		return is_string($this->get('placeholder')) ? $this->get('placeholder') : null;
+		return $this->placeholder;
 	}
 
-	public function trigger(bool $trigger): self
+	public function trigger(string $trigger): static
 	{
-		$this->set('trigger', $trigger);
+		$this->trigger = $trigger;
 
 		return $this;
 	}
 
 	public function getTrigger(): string
 	{
-		return (string) $this->get('trigger');
+		return $this->trigger;
 	}
 
-	public function rate(int $rate): self
+	public function rate(int $rate): static
 	{
-		$this->set('rate', $rate);
+		$this->rate = $rate;
 
 		return $this;
 	}
 
 	public function getRate(): int
 	{
-		return (int) $this->get('rate');
+		return $this->rate;
 	}
 
-	public function url(int $url): self
+	public function url(?string $url): static
 	{
-		$this->set('url', $url);
+		$this->url = $url;
 
 		return $this;
 	}
 
 	public function getUrl(): ?string
 	{
-		return is_string($this->get('url')) ? $this->get('url') : null;
+		return $this->url;
 	}
 
-	public function textPath(int $text_path): self
+	public function textPath(?string $textPath): static
 	{
-		$this->set('text_path', $text_path);
+		$this->textPath = $textPath;
 
 		return $this;
 	}
 
 	public function getTextPath(): ?string
 	{
-		return is_string($this->get('text_path')) ? $this->get('text_path') : null;
+		return $this->textPath;
 	}
 
-	public function valuePath(int $value_path): self
+	public function valuePath(?string $valuePath): static
 	{
-		$this->set('value_path', $value_path);
+		$this->valuePath = $valuePath;
 
 		return $this;
 	}
 
 	public function getValuePath(): ?string
 	{
-		return is_string($this->get('value_path')) ? $this->get('value_path') : null;
+		return $this->valuePath;
 	}
 
-	public function resultPath(int $result_path): self
+	public function resultPath(?string $resultPath): static
 	{
-		$this->set('result_path', $result_path);
+		$this->resultPath = $resultPath;
 
 		return $this;
 	}
 
 	public function getResultPath(): ?string
 	{
-		return is_string($this->get('result_path')) ? $this->get('result_path') : null;
+		return $this->resultPath;
 	}
 }

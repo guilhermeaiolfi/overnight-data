@@ -13,30 +13,146 @@ use ON\Data\Definition\Field\Generator\NowGenerator;
 use ON\Data\Definition\Field\Generator\PhpFieldGeneratorInterface;
 use ON\Data\Definition\Field\Generator\UuidGenerator;
 use ON\Data\Definition\Field\Generator\When;
+use ON\Data\Definition\Internal\PlainData;
 use ON\Data\Mapper\StorageType;
 use ON\Data\Mapper\StorageTypeKind;
 
 trait SchemaTrait
 {
-	public static function schemaDefaults(): array
+	private bool $nullable = false;
+
+	private bool $hidden = false;
+
+	private bool $unique = false;
+
+	private bool $indexed = false;
+
+	private int $maxLength = 255;
+
+	private ?int $numericPrecision = null;
+
+	private ?int $numericScale = null;
+
+	private bool $unsigned = false;
+
+	private mixed $default = null;
+
+	private bool $hasDefault = false;
+
+	private bool $castDefault = false;
+
+	private string|StorageType|null $dataType = null;
+
+	private bool $autoIncrement = false;
+
+	/** @var array{class: class-string<FieldGeneratorInterface>, arg: mixed, when: int}|null */
+	private ?array $generator = null;
+
+	private bool $filterable = true;
+
+	/**
+	 * @return array<string, mixed>
+	 */
+	protected function exportSchemaState(): array
 	{
 		return [
-			'nullable' => false,
-			'hidden' => false,
-			'unique' => false,
-			'indexed' => false,
-			'max_length' => 255,
-			'numeric_precision' => null,
-			'numeric_scale' => null,
-			'unsigned' => false,
-			'default' => null,
-			'has_default' => false,
-			'castDefault' => false,
-			'data_type' => null,
-			'auto_increment' => false,
-			'generator' => null,
-			'filterable' => true,
+			'nullable' => $this->nullable,
+			'hidden' => $this->hidden,
+			'unique' => $this->unique,
+			'indexed' => $this->indexed,
+			'max_length' => $this->maxLength,
+			'numeric_precision' => $this->numericPrecision,
+			'numeric_scale' => $this->numericScale,
+			'unsigned' => $this->unsigned,
+			'default' => $this->default instanceof SqlDefault ? $this->default->toArray() : $this->default,
+			'has_default' => $this->hasDefault,
+			'castDefault' => $this->castDefault,
+			'data_type' => $this->dataType instanceof StorageType
+				? [
+					'__storage_type' => [
+						'kind' => $this->dataType->kind->value,
+						'length' => $this->dataType->length,
+						'precision' => $this->dataType->precision,
+						'scale' => $this->dataType->scale,
+						'unsigned' => $this->dataType->unsigned,
+					],
+				]
+				: $this->dataType,
+			'auto_increment' => $this->autoIncrement,
+			'generator' => $this->generator,
+			'filterable' => $this->filterable,
 		];
+	}
+
+	/**
+	 * @param array<string, mixed> $state
+	 */
+	protected function hydrateSchemaState(array $state): void
+	{
+		$this->nullable = (bool) ($state['nullable'] ?? false);
+		$this->hidden = (bool) ($state['hidden'] ?? false);
+		$this->unique = (bool) ($state['unique'] ?? false);
+		$this->indexed = (bool) ($state['indexed'] ?? false);
+		$this->maxLength = isset($state['max_length']) ? (int) $state['max_length'] : 255;
+		$this->numericPrecision = isset($state['numeric_precision']) ? (int) $state['numeric_precision'] : null;
+		$this->numericScale = isset($state['numeric_scale']) ? (int) $state['numeric_scale'] : null;
+		$this->unsigned = (bool) ($state['unsigned'] ?? false);
+		$this->filterable = array_key_exists('filterable', $state) && $state['filterable'] !== null ? (bool) $state['filterable'] : true;
+		$this->castDefault = (bool) ($state['castDefault'] ?? false);
+
+		$hasDefaultFlag = (bool) ($state['has_default'] ?? false);
+		$rawDefault = $hasDefaultFlag
+			? ($state['default'] ?? null)
+			: ($state['default'] ?? $state['default_value'] ?? null);
+		$this->hasDefault = $hasDefaultFlag
+			|| array_key_exists('default', $state) && $state['default'] !== null
+			|| array_key_exists('default_value', $state) && $state['default_value'] !== null;
+
+		if (is_array($rawDefault)) {
+			$sqlDefault = SqlDefault::fromArray($rawDefault);
+			$this->default = $sqlDefault ?? PlainData::sanitizeArray($rawDefault, 'field.default');
+		} else {
+			$this->default = PlainData::sanitize($rawDefault, 'field.default');
+		}
+
+		$rawDataType = $state['data_type'] ?? null;
+		if (is_array($rawDataType) && isset($rawDataType['__storage_type']) && is_array($rawDataType['__storage_type'])) {
+			$raw = $rawDataType['__storage_type'];
+			$kind = $raw['kind'] ?? null;
+			$this->dataType = is_string($kind)
+				? new StorageType(
+					kind: StorageTypeKind::from($kind),
+					length: isset($raw['length']) ? (int) $raw['length'] : null,
+					precision: isset($raw['precision']) ? (int) $raw['precision'] : null,
+					scale: isset($raw['scale']) ? (int) $raw['scale'] : null,
+					unsigned: (bool) ($raw['unsigned'] ?? false),
+				)
+				: null;
+		} elseif (is_string($rawDataType)) {
+			$this->dataType = $rawDataType;
+		} else {
+			$this->dataType = null;
+		}
+
+		$this->autoIncrement = (bool) ($state['auto_increment'] ?? false);
+
+		$rawGenerator = $state['generator'] ?? null;
+		if (is_array($rawGenerator)) {
+			$class = $rawGenerator['class'] ?? null;
+			$when = $rawGenerator['when'] ?? null;
+			if (is_string($class) && $class !== '' && is_int($when) && $when > 0) {
+				/** @var class-string<FieldGeneratorInterface> $class */
+				$this->generator = [
+					'class' => $class,
+					'arg' => PlainData::sanitize($rawGenerator['arg'] ?? null, 'field.generator.arg'),
+					'when' => $when,
+				];
+			} else {
+				$this->generator = null;
+			}
+		} else {
+			$this->generator = null;
+		}
 	}
 
 	public function numericPrecision(?int $numeric_precision): self
@@ -45,16 +161,14 @@ trait SchemaTrait
 			throw new InvalidArgumentException('Numeric precision must be non-negative.');
 		}
 
-		$this->set('numeric_precision', $numeric_precision);
+		$this->numericPrecision = $numeric_precision;
 
 		return $this;
 	}
 
 	public function getNumericPrecision(): ?int
 	{
-		$value = $this->get('numeric_precision');
-
-		return $value === null ? null : (int) $value;
+		return $this->numericPrecision;
 	}
 
 	public function numericScale(?int $numeric_scale): self
@@ -63,16 +177,14 @@ trait SchemaTrait
 			throw new InvalidArgumentException('Numeric scale must be non-negative.');
 		}
 
-		$this->set('numeric_scale', $numeric_scale);
+		$this->numericScale = $numeric_scale;
 
 		return $this;
 	}
 
 	public function getNumericScale(): ?int
 	{
-		$value = $this->get('numeric_scale');
-
-		return $value === null ? null : (int) $value;
+		return $this->numericScale;
 	}
 
 	public function decimal(int $precision, int $scale = 0): self
@@ -89,35 +201,34 @@ trait SchemaTrait
 			throw new InvalidArgumentException('Decimal scale cannot exceed precision.');
 		}
 
-		$this->set('numeric_precision', $precision);
-		$this->set('numeric_scale', $scale);
+		$this->numericPrecision = $precision;
+		$this->numericScale = $scale;
 
 		return $this;
 	}
 
 	public function unsigned(bool $unsigned = true): self
 	{
-		$this->set('unsigned', $unsigned);
+		$this->unsigned = $unsigned;
 
 		return $this;
 	}
 
 	public function isUnsigned(): bool
 	{
-		return (bool) $this->get('unsigned');
+		return $this->unsigned;
 	}
 
 	public function autoIncrement(bool $auto_increment): self
 	{
-		$this->set('auto_increment', $auto_increment);
+		$this->autoIncrement = $auto_increment;
 
 		if ($auto_increment) {
 			return $this->generator(DatabaseGenerator::class, null, When::INSERT);
 		}
 
-		$config = $this->getGenerator();
-		if ($config !== null && is_a($config['class'], DatabaseGenerator::class, true)) {
-			$this->set('generator', null);
+		if ($this->generator !== null && is_a($this->generator['class'], DatabaseGenerator::class, true)) {
+			$this->generator = null;
 		}
 
 		return $this;
@@ -125,7 +236,7 @@ trait SchemaTrait
 
 	public function isAutoIncrement(): bool
 	{
-		if ((bool) $this->get('auto_increment')) {
+		if ($this->autoIncrement) {
 			return true;
 		}
 
@@ -135,7 +246,7 @@ trait SchemaTrait
 	/**
 	 * Declare how this field's value is produced.
 	 *
-	 * Definitions stay array-backed: instances are flattened to class + arg.
+	 * Definitions stay serializable as plain data: instances are flattened to class + arg.
 	 * `$arg` may be a scalar, list (constructor args), or associative config array.
 	 *
 	 * @param class-string<FieldGeneratorInterface>|FieldGeneratorInterface $generator
@@ -153,7 +264,7 @@ trait SchemaTrait
 			if ($arg === null) {
 				if (! $generator instanceof GeneratorDefinitionArgInterface) {
 					throw new InvalidArgumentException(sprintf(
-						'Generator instance "%s" must implement %s (or pass an explicit $arg) so definitions can be stored as arrays.',
+						'Generator instance "%s" must implement %s (or pass an explicit $arg) so definitions can be serialized.',
 						$class,
 						GeneratorDefinitionArgInterface::class,
 					));
@@ -177,12 +288,15 @@ trait SchemaTrait
 			throw new InvalidArgumentException('Field generator $when must be a positive When bitmask.');
 		}
 
-		$this->set('generator', [
+		$sanitizedArg = PlainData::sanitize($arg, 'field.generator.arg');
+
+		/** @var class-string<FieldGeneratorInterface> $class */
+		$this->generator = [
 			'class' => $class,
-			'arg' => $arg,
+			'arg' => $sanitizedArg,
 			'when' => $when,
-		]);
-		$this->set('auto_increment', is_a($class, DatabaseGenerator::class, true));
+		];
+		$this->autoIncrement = is_a($class, DatabaseGenerator::class, true);
 
 		return $this;
 	}
@@ -192,59 +306,39 @@ trait SchemaTrait
 	 */
 	public function getGenerator(): ?array
 	{
-		$config = $this->get('generator');
-		if (! is_array($config)) {
-			return null;
-		}
-
-		$class = $config['class'] ?? null;
-		$when = $config['when'] ?? null;
-		if (! is_string($class) || $class === '' || ! is_int($when) || $when <= 0) {
-			return null;
-		}
-
-		/** @var class-string<FieldGeneratorInterface> $class */
-		return [
-			'class' => $class,
-			'arg' => $config['arg'] ?? null,
-			'when' => $when,
-		];
+		return $this->generator;
 	}
 
 	public function hasGenerator(): bool
 	{
-		return $this->getGenerator() !== null;
+		return $this->generator !== null;
 	}
 
 	public function isDatabaseGenerated(): bool
 	{
-		$config = $this->getGenerator();
-		if ($config !== null) {
-			return is_a($config['class'], DatabaseGenerator::class, true);
+		if ($this->generator !== null) {
+			return is_a($this->generator['class'], DatabaseGenerator::class, true);
 		}
 
-		// Legacy definitions that only set auto_increment.
-		return (bool) $this->get('auto_increment');
+		return $this->autoIncrement;
 	}
 
 	public function isGeneratedWhen(int $when): bool
 	{
-		$config = $this->getGenerator();
-		if ($config !== null) {
-			return When::includes($config['when'], $when);
+		if ($this->generator !== null) {
+			return When::includes($this->generator['when'], $when);
 		}
 
-		return (bool) $this->get('auto_increment') && $when === When::INSERT;
+		return $this->autoIncrement && $when === When::INSERT;
 	}
 
 	public function getGeneratorSequence(): ?string
 	{
-		$config = $this->getGenerator();
-		if ($config === null || ! is_a($config['class'], DatabaseGenerator::class, true)) {
+		if ($this->generator === null || ! is_a($this->generator['class'], DatabaseGenerator::class, true)) {
 			return null;
 		}
 
-		return DatabaseGenerator::sequenceFromArgument($config['arg']);
+		return DatabaseGenerator::sequenceFromArgument($this->generator['arg']);
 	}
 
 	public function isPrimaryKey(): bool
@@ -258,98 +352,52 @@ trait SchemaTrait
 
 	public function filterable(bool $filterable = true): self
 	{
-		$this->set('filterable', $filterable);
+		$this->filterable = $filterable;
 
 		return $this;
 	}
 
 	public function isFilterable(): bool
 	{
-		return (bool) $this->get('filterable');
+		return $this->filterable;
 	}
 
 	public function dataType(string|StorageType|null $data_type): self
 	{
-		if ($data_type instanceof StorageType) {
-			$this->set('data_type', [
-				'__storage_type' => [
-					'kind' => $data_type->kind->value,
-					'length' => $data_type->length,
-					'precision' => $data_type->precision,
-					'scale' => $data_type->scale,
-					'unsigned' => $data_type->unsigned,
-				],
-			]);
-
-			return $this;
-		}
-
-		$this->set('data_type', $data_type);
+		$this->dataType = $data_type;
 
 		return $this;
 	}
 
 	public function getDataType(): string|StorageType|null
 	{
-		$value = $this->get('data_type');
-		if (is_array($value) && isset($value['__storage_type']) && is_array($value['__storage_type'])) {
-			$raw = $value['__storage_type'];
-			$kind = $raw['kind'] ?? null;
-			if (! is_string($kind)) {
-				return null;
-			}
-
-			return new StorageType(
-				kind: StorageTypeKind::from($kind),
-				length: isset($raw['length']) ? (int) $raw['length'] : null,
-				precision: isset($raw['precision']) ? (int) $raw['precision'] : null,
-				scale: isset($raw['scale']) ? (int) $raw['scale'] : null,
-				unsigned: (bool) ($raw['unsigned'] ?? false),
-			);
-		}
-
-		return is_string($value) ? $value : null;
+		return $this->dataType;
 	}
 
 	public function default(mixed $default, bool $castDefault = true): self
 	{
-		$stored = $default instanceof SqlDefault ? $default->toArray() : $default;
-		$this->set('default', $stored);
-		$this->set('has_default', true);
-		$this->set('castDefault', $castDefault);
-		if (array_key_exists('default_value', $this->items)) {
-			unset($this->items['default_value']);
-		}
+		$this->default = $default instanceof SqlDefault
+			? $default
+			: PlainData::sanitize($default, 'field.default');
+		$this->hasDefault = true;
+		$this->castDefault = $castDefault;
 
 		return $this;
 	}
 
 	public function getDefault(): mixed
 	{
-		$value = (bool) $this->get('has_default')
-			? $this->get('default')
-			: ($this->get('default') ?? $this->get('default_value'));
-
-		if (is_array($value)) {
-			$sqlDefault = SqlDefault::fromArray($value);
-			if ($sqlDefault !== null) {
-				return $sqlDefault;
-			}
-		}
-
-		return $value;
+		return $this->default;
 	}
 
 	public function hasDefault(): bool
 	{
-		return (bool) $this->get('has_default')
-			|| $this->get('default') !== null
-			|| $this->get('default_value') !== null;
+		return $this->hasDefault;
 	}
 
 	public function castDefault(): bool
 	{
-		return (bool) $this->get('castDefault');
+		return $this->castDefault;
 	}
 
 	public function defaultValue(mixed $default_value): self
@@ -364,61 +412,61 @@ trait SchemaTrait
 
 	public function maxLength(int $max_length): self
 	{
-		$this->set('max_length', $max_length);
+		$this->maxLength = $max_length;
 
 		return $this;
 	}
 
 	public function getMaxLength(): int
 	{
-		return (int) $this->get('max_length');
+		return $this->maxLength;
 	}
 
 	public function nullable(bool $nullable): self
 	{
-		$this->set('nullable', $nullable);
+		$this->nullable = $nullable;
 
 		return $this;
 	}
 
 	public function isNullable(): bool
 	{
-		return (bool) $this->get('nullable');
+		return $this->nullable;
 	}
 
 	public function hidden(bool $hidden): self
 	{
-		$this->set('hidden', $hidden);
+		$this->hidden = $hidden;
 
 		return $this;
 	}
 
 	public function isHidden(): bool
 	{
-		return (bool) $this->get('hidden');
+		return $this->hidden;
 	}
 
 	public function unique(bool $unique): self
 	{
-		$this->set('unique', $unique);
+		$this->unique = $unique;
 
 		return $this;
 	}
 
 	public function isUnique(): bool
 	{
-		return (bool) $this->get('unique');
+		return $this->unique;
 	}
 
 	public function indexed(bool $indexed): self
 	{
-		$this->set('indexed', $indexed);
+		$this->indexed = $indexed;
 
 		return $this;
 	}
 
 	public function isIndexed(): bool
 	{
-		return (bool) $this->get('indexed');
+		return $this->indexed;
 	}
 }

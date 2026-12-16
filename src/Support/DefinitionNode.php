@@ -8,63 +8,87 @@ use InvalidArgumentException;
 use LogicException;
 use ON\Data\Definition\Exception\InvalidDefinitionClassException;
 use ON\Data\Definition\Internal\DefinitionFactory;
+use ON\Data\Definition\Internal\PlainData;
 use ON\Data\Definition\Plugin\DefinitionPlugin;
 use ON\Data\Definition\Registry;
 
 /**
- * Minimal array-backed node bound directly to a registry-owned array slot.
+ * Base class for object-owned definition nodes with plain-data state export and restoration.
+ *
+ * Subclasses declare typed properties with their own defaults and override
+ * {@see exportState()} and {@see hydrateState()} for any custom persisted state.
  *
  * @phpstan-consistent-constructor
  */
-abstract class DefinitionNode extends Dot
+abstract class DefinitionNode
 {
 	private readonly Registry|self $owner;
 
 	private readonly string $name;
 
 	/**
-	 * @var array<class-string<DefinitionPlugin>, DefinitionPlugin>
+	 * Hydrated plugin instances or untouched pending plugin payloads, keyed by plugin class.
+	 *
+	 * @var array<string, DefinitionPlugin|array<string, mixed>>
 	 */
 	private array $plugins = [];
 
-	final protected function __construct(Registry|self $owner, string $name, array &$items)
+	final protected function __construct(Registry|self $owner, string $name)
 	{
 		$this->owner = $owner;
 		$this->name = $name;
-
-		parent::__construct([]);
-		$this->setReference($items);
-		$this->initializeRuntimeState();
+		$this->initialize();
 	}
 
 	/**
-	 * Create a complete standalone definition array using this class's defaults.
+	 * Create a fresh node with its default typed property values.
 	 *
 	 * @internal
 	 *
-	 * @param array<array-key, mixed> $values
-	 * @return array<array-key, mixed>
-	 */
-	final public static function createDefinition(array $values = []): array
-	{
-		/**
-		 * @var array<array-key, mixed> $merged
-		 */
-		$merged = self::mergeDefinitionArrays(static::definitionDefaults(), $values);
-		$merged['class'] = static::class;
-
-		return $merged;
-	}
-
-	/**
-	 * @internal
-	 *
-	 * @param array<array-key, mixed> $items
 	 * @return static
 	 */
-	final public static function fromDefinition(Registry|self $owner, string $name, array &$items): static
+	final public static function createNew(Registry|self $owner, string $name): static
 	{
-		return new static($owner, $name, $items);
+		return new static($owner, $name);
+	}
+
+	/**
+	 * Restore a node from a previously exported plain-data state array.
+	 *
+	 * @internal
+	 *
+	 * @param array<string, mixed> $state
+	 * @return static
+	 */
+	final public static function fromState(Registry|self $owner, string $name, array $state): static
+	{
+		$node = new static($owner, $name);
+		$node->hydratePlugins($state);
+		$node->hydrateState($state);
+
+		return $node;
+	}
+
+	/**
+	 * Export this node's complete canonical plain-data array (including class discriminator and plugins).
+	 *
+	 * @internal
+	 *
+	 * @return array<string, mixed>
+	 */
+	final public function exportDefinition(): array
+	{
+		$data = ['class' => static::class] + $this->exportState();
+
+		$plugins = $this->exportPlugins();
+		if ($plugins !== []) {
+			$data['extend'] = $plugins;
+		}
+
+		/** @var array<string, mixed> $sanitized */
+		$sanitized = PlainData::sanitizeArray($data, static::class);
+
+		return $sanitized;
 	}
 
 	final public function getName(): string
@@ -104,19 +128,14 @@ abstract class DefinitionNode extends Dot
 			throw new InvalidDefinitionClassException(sprintf('Invalid plugin class "%s".', $class));
 		}
 
-		if (isset($this->items['extend'][$class]) && is_array($this->items['extend'][$class])) {
+		if (isset($this->plugins[$class])) {
 			$plugin = $this->getPlugin($class);
 			if ($plugin === null) {
 				throw new InvalidDefinitionClassException(sprintf('Invalid plugin class "%s".', $class));
 			}
 		} else {
-			if (! isset($this->items['extend']) || ! is_array($this->items['extend'])) {
-				$this->items['extend'] = [];
-			}
-
-			$this->items['extend'][$class] = [];
-			$slot = &$this->items['extend'][$class];
-			$plugin = DefinitionFactory::create($this, $class, $slot, $class, DefinitionPlugin::class, 'plugin');
+			/** @var T $plugin */
+			$plugin = DefinitionFactory::create($this, $class, $class, DefinitionPlugin::class, 'plugin');
 			$this->plugins[$class] = $plugin;
 		}
 
@@ -131,7 +150,7 @@ abstract class DefinitionNode extends Dot
 
 	public function hasPlugin(string $class): bool
 	{
-		return isset($this->items['extend'][$class]) && is_array($this->items['extend'][$class]);
+		return isset($this->plugins[$class]);
 	}
 
 	/**
@@ -145,19 +164,17 @@ abstract class DefinitionNode extends Dot
 			throw new InvalidDefinitionClassException(sprintf('Invalid plugin class "%s".', $class));
 		}
 
-		if (isset($this->plugins[$class])) {
-			/** @var T $cached */
-			$cached = $this->plugins[$class];
-
-			return $cached;
-		}
-
-		if (! $this->hasPlugin($class)) {
+		$entry = $this->plugins[$class] ?? null;
+		if ($entry === null) {
 			return null;
 		}
 
-		$slot = &$this->items['extend'][$class];
-		$storedClass = $slot['class'] ?? $class;
+		if ($entry instanceof DefinitionPlugin) {
+			/** @var T $entry */
+			return $entry;
+		}
+
+		$storedClass = $entry['class'] ?? $class;
 		if (! is_string($storedClass) || $storedClass !== $class) {
 			throw new InvalidDefinitionClassException(sprintf(
 				'Plugin slot "%s" has mismatched class discriminator "%s".',
@@ -166,26 +183,39 @@ abstract class DefinitionNode extends Dot
 			));
 		}
 
-		$slot['class'] = $class;
+		$entry['class'] = $class;
 
 		/** @var T $plugin */
-		$plugin = DefinitionFactory::restore($this, $class, $slot, $class, 'plugin');
+		$plugin = DefinitionFactory::restore($this, $class, $entry, $class, 'plugin');
 		$this->plugins[$class] = $plugin;
 
 		return $plugin;
 	}
 
 	/**
-	 * @return array<array-key, mixed>
+	 * Hook executed during construction for subclass invariant checks and child container setup.
 	 */
-	protected static function definitionDefaults(): array
+	protected function initialize(): void
+	{
+	}
+
+	/**
+	 * Export this node's own plain-data state (excluding class discriminator and plugins).
+	 *
+	 * @return array<string, mixed>
+	 */
+	protected function exportState(): array
 	{
 		return [];
 	}
 
-	protected function initializeRuntimeState(): void
+	/**
+	 * Restore this node's typed properties from a previously exported plain-data state array.
+	 *
+	 * @param array<string, mixed> $state
+	 */
+	protected function hydrateState(array $state): void
 	{
-		$this->plugins = [];
 	}
 
 	protected function owner(): Registry|self
@@ -194,28 +224,86 @@ abstract class DefinitionNode extends Dot
 	}
 
 	/**
-	 * @param array<array-key, mixed> $left
-	 * @param array<array-key, mixed> $right
+	 * Create a new owned child definition node.
+	 *
+	 * @template T of self
+	 * @param class-string<T> $class
+	 * @param class-string<T> $expectedType
+	 * @return T
+	 */
+	final protected function createChild(string $name, string $class, string $expectedType, string $context): self
+	{
+		/** @var T $child */
+		$child = DefinitionFactory::create($this, $name, $class, $expectedType, $context);
+
+		return $child;
+	}
+
+	/**
+	 * Restore an owned child definition node from exported state.
+	 *
+	 * @template T of self
+	 * @param array<string, mixed> $state
+	 * @param class-string<T> $expectedType
+	 * @return T
+	 */
+	final protected function restoreChild(string $name, array $state, string $expectedType, string $context): self
+	{
+		/** @var T $child */
+		$child = DefinitionFactory::restore($this, $name, $state, $expectedType, $context);
+
+		return $child;
+	}
+
+	final protected static function sanitizePlainData(mixed $value, string $path = 'value'): mixed
+	{
+		return PlainData::sanitize($value, $path);
+	}
+
+	/**
+	 * @param array<array-key, mixed> $value
 	 * @return array<array-key, mixed>
 	 */
-	private static function mergeDefinitionArrays(array $left, array $right): array
+	final protected static function sanitizePlainDataArray(array $value, string $path = 'value'): array
 	{
-		foreach ($right as $key => $value) {
-			if (
-				array_key_exists($key, $left)
-				&& is_array($left[$key])
-				&& is_array($value)
-				&& ! array_is_list($left[$key])
-				&& ! array_is_list($value)
-			) {
-				$left[$key] = self::mergeDefinitionArrays($left[$key], $value);
+		return PlainData::sanitizeArray($value, $path);
+	}
+
+	/**
+	 * @param array<string, mixed> $state
+	 */
+	private function hydratePlugins(array $state): void
+	{
+		if (! isset($state['extend']) || ! is_array($state['extend'])) {
+			return;
+		}
+
+		foreach ($state['extend'] as $pluginClass => $payload) {
+			if (is_string($pluginClass) && is_array($payload)) {
+				$this->plugins[$pluginClass] = $payload;
+			}
+		}
+	}
+
+	/**
+	 * @return array<string, array<string, mixed>>
+	 */
+	private function exportPlugins(): array
+	{
+		$exported = [];
+
+		foreach ($this->plugins as $pluginClass => $entry) {
+			if ($entry instanceof DefinitionPlugin) {
+				$exported[$pluginClass] = $entry->exportDefinition();
 
 				continue;
 			}
 
-			$left[$key] = $value;
+			/** @var array<string, mixed> $sanitized */
+			$sanitized = PlainData::sanitizeArray($entry, sprintf('%s.extend[%s]', static::class, $pluginClass));
+			$exported[$pluginClass] = $sanitized;
 		}
 
-		return $left;
+		return $exported;
 	}
 }

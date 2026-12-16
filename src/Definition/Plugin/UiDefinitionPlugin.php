@@ -15,17 +15,26 @@ final class UiDefinitionPlugin extends DefinitionPlugin
 	use DisplayTrait;
 	use InterfaceTrait;
 
-	protected static function definitionDefaults(): array
+	protected function exportState(): array
 	{
-		return [
-			'class' => static::class,
-		];
+		$state = [];
+
+		$display = $this->exportDisplayState();
+		if ($display !== null) {
+			$state['display'] = $display;
+		}
+
+		$interface = $this->exportInterfaceState();
+		if ($interface !== null) {
+			$state['interface'] = $interface;
+		}
+
+		return $state;
 	}
 
-	protected function initializeRuntimeState(): void
+	protected function hydrateState(array $state): void
 	{
-		parent::initializeRuntimeState();
-		$this->display = null;
-		$this->interface = null;
+		$this->hydrateDisplayState($state);
+		$this->hydrateInterfaceState($state);
 	}
 }

@@ -4,52 +4,78 @@ declare(strict_types=1);
 
 namespace ON\Data\Definition\Interface;
 
+use ON\Data\Definition\Internal\PlainData;
+
 class WYSIWYGInterface extends AbstractInterface
 {
-	protected static function definitionDefaults(): array
+	/** @var array<array-key, mixed> */
+	private array $toolbar = [];
+
+	private string $folder = 'root';
+
+	private int $limit = 255;
+
+	protected function exportState(): array
 	{
-		return array_replace(parent::definitionDefaults(), [
-			'toolbar' => [],
-			'folder' => 'root',
-			'limit' => 255,
-		]);
+		return [
+			'toolbar' => $this->toolbar,
+			'folder' => $this->folder,
+			'limit' => $this->limit,
+		];
 	}
 
-	public function toolbar(array $toolbar): self
+	protected function hydrateState(array $state): void
 	{
-		$this->set('toolbar', $toolbar);
+		if (array_key_exists('toolbar', $state)) {
+			$this->toolbar = PlainData::requireArray($state, 'toolbar', static::class);
+		}
+		if (array_key_exists('folder', $state)) {
+			$this->folder = PlainData::requireString($state, 'folder', static::class);
+		}
+		if (array_key_exists('limit', $state)) {
+			$this->limit = PlainData::requireInt($state, 'limit', static::class);
+		}
+	}
+
+	/**
+	 * @param array<array-key, mixed> $toolbar
+	 */
+	public function toolbar(array $toolbar): static
+	{
+		$this->toolbar = PlainData::sanitizeArray($toolbar, static::class . '.toolbar');
 
 		return $this;
 	}
 
-	public function getToolbar(): ?array
+	/**
+	 * @return array<array-key, mixed>
+	 */
+	public function getToolbar(): array
 	{
-		$value = $this->get('toolbar');
-
-		return is_array($value) ? $value : null;
+		return $this->toolbar;
 	}
 
-	public function folder(array $folder): self
+	public function folder(string $folder): static
 	{
-		$this->set('folder', $folder);
+		$this->folder = $folder;
 
 		return $this;
 	}
 
 	public function getFolder(): string
 	{
-		return (string) $this->get('folder');
+		return $this->folder;
 	}
 
-	public function limit(int $limit): self
+	public function limit(int $limit): static
 	{
-		$this->set('limit', $limit);
+		$this->limit = $limit;
 
 		return $this;
 	}
 
 	public function getLimit(): int
 	{
-		return (int) $this->get('limit');
+		return $this->limit;
 	}
 }

@@ -4,24 +4,37 @@ declare(strict_types=1);
 
 namespace ON\Data\Definition\Display;
 
+use ON\Data\Definition\Internal\PlainData;
+
 class DatetimeDisplay extends RawDisplay
 {
-	protected static function definitionDefaults(): array
+	private string $format = 'long';
+
+	protected function exportState(): array
 	{
-		return array_replace(parent::definitionDefaults(), [
-			'format' => 'long',
+		return array_merge(parent::exportState(), [
+			'format' => $this->format,
 		]);
 	}
 
-	public function format(string $format): self
+	protected function hydrateState(array $state): void
 	{
-		$this->set('format', $format);
+		parent::hydrateState($state);
+
+		if (array_key_exists('format', $state)) {
+			$this->format = PlainData::requireString($state, 'format', static::class);
+		}
+	}
+
+	public function format(string $format): static
+	{
+		$this->format = $format;
 
 		return $this;
 	}
 
 	public function getFormat(): string
 	{
-		return (string) $this->get('format');
+		return $this->format;
 	}
 }

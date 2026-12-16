@@ -4,26 +4,37 @@ declare(strict_types=1);
 
 namespace ON\Data\Definition\Display;
 
+use ON\Data\Definition\Internal\PlainData;
+
 class LabelsDisplay extends RawDisplay
 {
-	protected static function definitionDefaults(): array
+	private bool $formatEachLabel = true;
+
+	protected function exportState(): array
 	{
-		return array_replace(parent::definitionDefaults(), [
-			'formatEachLabel' => true,
+		return array_merge(parent::exportState(), [
+			'formatEachLabel' => $this->formatEachLabel,
 		]);
 	}
 
-	public function formatEachLabel(bool $formatEachLabel): self
+	protected function hydrateState(array $state): void
 	{
-		$this->set('formatEachLabel', $formatEachLabel);
+		parent::hydrateState($state);
+
+		if (array_key_exists('formatEachLabel', $state)) {
+			$this->formatEachLabel = PlainData::requireBool($state, 'formatEachLabel', static::class);
+		}
+	}
+
+	public function formatEachLabel(bool $formatEachLabel): static
+	{
+		$this->formatEachLabel = $formatEachLabel;
 
 		return $this;
 	}
 
-	public function isFormatEachLabel(): ?bool
+	public function isFormatEachLabel(): bool
 	{
-		$value = $this->get('formatEachLabel');
-
-		return is_bool($value) ? $value : null;
+		return $this->formatEachLabel;
 	}
 }

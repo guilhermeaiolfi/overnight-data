@@ -6,6 +6,7 @@ namespace ON\Data\Definition\Field;
 
 use ON\Data\Definition\DefinitionInterface;
 use ON\Data\Definition\Exception\FieldException;
+use ON\Data\Definition\Internal\PlainData;
 use ON\Data\Definition\MetadataTrait;
 use ON\Data\Support\DefinitionNode;
 
@@ -14,73 +15,125 @@ class Field extends DefinitionNode implements FieldInterface
 	use SchemaTrait;
 	use MetadataTrait;
 
-	protected static function definitionDefaults(): array
+	private ?string $column = null;
+
+	private ?string $type = null;
+
+	private ?string $alias = null;
+
+	private bool $required = false;
+
+	private ?bool $searchable = null;
+
+	private bool $sensible = false;
+
+	private ?string $generatedFromRelation = null;
+
+	private ?string $validation = null;
+
+	/** @var array<string, string> */
+	private array $validationMessages = [];
+
+	private ?string $description = null;
+
+	/** @var array<mixed>|string|null */
+	private array|string|null $typecast = null;
+
+	protected function exportState(): array
 	{
 		return [
-			'class' => static::class,
-			'column' => null,
-			'type' => null,
-			'alias' => null,
-			'required' => false,
-			'searchable' => null,
-			'sensible' => false,
-			'generatedFromRelation' => null,
-			'validation' => null,
-			'validationMessages' => [],
-			'description' => null,
-			'typecast' => null,
-			'metadata' => [],
-		] + self::schemaDefaults();
+			'column' => $this->column,
+			'type' => $this->type,
+			'alias' => $this->alias,
+			'required' => $this->required,
+			'searchable' => $this->searchable,
+			'sensible' => $this->sensible,
+			'generatedFromRelation' => $this->generatedFromRelation,
+			'validation' => $this->validation,
+			'validationMessages' => $this->validationMessages,
+			'description' => $this->description,
+			'typecast' => $this->typecast,
+			'metadata' => $this->exportMetadata(),
+		] + $this->exportSchemaState();
+	}
+
+	protected function hydrateState(array $state): void
+	{
+		$this->column = isset($state['column']) && is_string($state['column']) ? $state['column'] : null;
+		$this->type = isset($state['type']) && is_string($state['type']) ? $state['type'] : null;
+		$this->alias = isset($state['alias']) && is_string($state['alias']) ? $state['alias'] : null;
+		$this->required = (bool) ($state['required'] ?? false);
+		$this->searchable = isset($state['searchable']) && is_bool($state['searchable']) ? $state['searchable'] : null;
+		$this->sensible = (bool) ($state['sensible'] ?? false);
+		$this->generatedFromRelation = isset($state['generatedFromRelation']) && is_string($state['generatedFromRelation'])
+			? $state['generatedFromRelation']
+			: null;
+		$this->validation = isset($state['validation']) && is_string($state['validation']) ? $state['validation'] : null;
+		if (isset($state['validationMessages']) && is_array($state['validationMessages'])) {
+			/** @var array<string, string> $messages */
+			$messages = PlainData::sanitizeArray($state['validationMessages'], sprintf('field.%s.validationMessages', $this->getName()));
+			$this->validationMessages = $messages;
+		} else {
+			$this->validationMessages = [];
+		}
+		$this->description = isset($state['description']) && is_string($state['description']) ? $state['description'] : null;
+
+		$typecast = $state['typecast'] ?? null;
+		if (is_array($typecast)) {
+			$this->typecast = PlainData::sanitizeArray($typecast, sprintf('field.%s.typecast', $this->getName()));
+		} elseif (is_string($typecast)) {
+			$this->typecast = $typecast;
+		} else {
+			$this->typecast = null;
+		}
+
+		$this->hydrateMetadata($state);
+		$this->hydrateSchemaState($state);
 	}
 
 	public function setGeneratedFromRelation(?string $relation_name): self
 	{
-		$this->set('generatedFromRelation', $relation_name);
+		$this->generatedFromRelation = $relation_name;
 
 		return $this;
 	}
 
 	public function getGeneratedFromRelation(): ?string
 	{
-		$value = $this->get('generatedFromRelation');
-
-		return is_string($value) ? $value : null;
+		return $this->generatedFromRelation;
 	}
 
 	public function alias(string $alias): self
 	{
-		$this->set('alias', $alias);
+		$this->alias = $alias;
 
 		return $this;
 	}
 
 	public function getAlias(): string
 	{
-		$alias = $this->get('alias');
-
-		return is_string($alias) ? $alias : $this->getName();
+		return $this->alias ?? $this->getName();
 	}
 
 	public function type(string $type): self
 	{
-		$this->set('type', $type);
+		$this->type = $type;
 
 		return $this;
 	}
 
 	public function getType(): string
 	{
-		$type = $this->get('type');
-		if (! is_string($type) || $type === '') {
+		if ($this->type === null || $this->type === '') {
 			throw new FieldException('Field(' . $this->getName() . ') type must be set in definition: ' . $this->getParent()->getName());
 		}
 
-		return $type;
+		return $this->type;
 	}
 
 	public function sensible(bool $sensible): self
 	{
-		$this->set('sensible', $sensible);
+		$this->sensible = $sensible;
 		if ($sensible) {
 			$this->hidden(true);
 		}
@@ -90,102 +143,98 @@ class Field extends DefinitionNode implements FieldInterface
 
 	public function getSensible(): bool
 	{
-		return (bool) $this->get('sensible');
+		return $this->sensible;
 	}
 
 	public function column(string $column): self
 	{
-		$this->set('column', $column);
+		$this->column = $column;
 
 		return $this;
 	}
 
 	public function getColumn(): string
 	{
-		$column = $this->get('column');
-
-		return is_string($column) ? $column : $this->getName();
+		return $this->column ?? $this->getName();
 	}
 
 	public function required(bool $required): self
 	{
-		$this->set('required', $required);
+		$this->required = $required;
 
 		return $this;
 	}
 
 	public function isRequired(): bool
 	{
-		return (bool) $this->get('required');
+		return $this->required;
 	}
 
 	public function searchable(bool $searchable = true): self
 	{
-		$this->set('searchable', $searchable);
+		$this->searchable = $searchable;
 
 		return $this;
 	}
 
 	public function isSearchable(): ?bool
 	{
-		$value = $this->get('searchable');
-
-		return is_bool($value) ? $value : null;
+		return $this->searchable;
 	}
 
 	public function hasTypecast(): bool
 	{
-		return $this->get('typecast') !== null;
+		return $this->typecast !== null;
 	}
 
 	public function typecast(array|string|null $typecast): self
 	{
-		$this->set('typecast', $typecast);
+		$this->typecast = is_array($typecast)
+			? PlainData::sanitizeArray($typecast, sprintf('field.%s.typecast', $this->getName()))
+			: $typecast;
 
 		return $this;
 	}
 
 	public function getTypecast(): array|string|null
 	{
-		$value = $this->get('typecast');
-
-		return is_array($value) || is_string($value) || $value === null ? $value : null;
+		return $this->typecast;
 	}
 
 	public function validation(?string $rules, array $messages = []): self
 	{
-		$this->set('validation', $rules);
-		$this->set('validationMessages', $rules === null ? [] : $messages);
+		$this->validation = $rules;
+		if ($rules === null) {
+			$this->validationMessages = [];
+		} else {
+			/** @var array<string, string> $sanitized */
+			$sanitized = PlainData::sanitizeArray($messages, sprintf('field.%s.validationMessages', $this->getName()));
+			$this->validationMessages = $sanitized;
+		}
 
 		return $this;
 	}
 
 	public function getValidation(): ?string
 	{
-		$value = $this->get('validation');
-
-		return is_string($value) ? $value : null;
+		return $this->validation;
 	}
 
 	public function getValidationMessages(): array
 	{
-		$value = $this->get('validationMessages');
-
-		return is_array($value) ? $value : [];
+		return $this->validationMessages;
 	}
 
 	public function description(?string $description): self
 	{
-		$this->set('description', $description);
+		$this->description = $description;
 
 		return $this;
 	}
 
 	public function getDescription(): ?string
 	{
-		$value = $this->get('description');
-
-		return is_string($value) ? $value : null;
+		return $this->description;
 	}
 
 	public function getParent(): DefinitionInterface
@@ -202,11 +251,5 @@ class Field extends DefinitionNode implements FieldInterface
 	public function end(): DefinitionInterface
 	{
 		return $this->getParent();
-	}
-
-	protected function initializeRuntimeState(): void
-	{
-		parent::initializeRuntimeState();
-		$this->metadataMap = null;
 	}
 }

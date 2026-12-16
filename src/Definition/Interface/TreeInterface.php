@@ -4,26 +4,71 @@ declare(strict_types=1);
 
 namespace ON\Data\Definition\Interface;
 
+use ON\Data\Definition\Internal\PlainData;
+
 class TreeInterface extends AbstractInterface
 {
-	protected static function definitionDefaults(): array
+	private ?string $template = null;
+
+	private bool $allowCreation = false;
+
+	private bool $allowSelection = false;
+
+	protected function exportState(): array
 	{
-		return array_replace(parent::definitionDefaults(), [
-			'template' => null,
-			'allow_creation' => false,
-			'allow_selection' => false,
-		]);
+		return [
+			'template' => $this->template,
+			'allow_creation' => $this->allowCreation,
+			'allow_selection' => $this->allowSelection,
+		];
 	}
 
-	public function template(string $template): self
+	protected function hydrateState(array $state): void
 	{
-		$this->set('template', $template);
+		if (array_key_exists('template', $state)) {
+			$this->template = PlainData::requireNullableString($state, 'template', static::class);
+		}
+		if (array_key_exists('allow_creation', $state)) {
+			$this->allowCreation = PlainData::requireBool($state, 'allow_creation', static::class);
+		}
+		if (array_key_exists('allow_selection', $state)) {
+			$this->allowSelection = PlainData::requireBool($state, 'allow_selection', static::class);
+		}
+	}
+
+	public function template(?string $template): static
+	{
+		$this->template = $template;
 
 		return $this;
 	}
 
 	public function getTemplate(): ?string
 	{
-		return is_string($this->get('template')) ? $this->get('template') : null;
+		return $this->template;
+	}
+
+	public function allowCreation(bool $allowCreation): static
+	{
+		$this->allowCreation = $allowCreation;
+
+		return $this;
+	}
+
+	public function isAllowCreation(): bool
+	{
+		return $this->allowCreation;
+	}
+
+	public function allowSelection(bool $allowSelection): static
+	{
+		$this->allowSelection = $allowSelection;
+
+		return $this;
+	}
+
+	public function isAllowSelection(): bool
+	{
+		return $this->allowSelection;
 	}
 }
