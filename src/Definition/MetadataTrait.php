@@ -24,6 +24,10 @@ trait MetadataTrait
 	public function metadata(string $key, mixed $value = null): mixed
 	{
 		if ($value === null) {
+			if (! isset($this->items['metadata']) || ! is_array($this->items['metadata'])) {
+				return null;
+			}
+
 			return $this->getMetadataMap()->get($key);
 		}
 		$this->getMetadataMap()->set($key, $value);

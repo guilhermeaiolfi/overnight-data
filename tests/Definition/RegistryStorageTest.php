@@ -154,4 +154,58 @@ final class RegistryStorageTest extends TestCase
 		$this->expectException(InvalidDefinitionDataException::class);
 		$registry->all();
 	}
+
+	public function testRegistrySubclassCanOverrideDefaultCollectionClass(): void
+	{
+		$registry = new class () extends Registry {
+			protected function defaultCollectionClass(): string
+			{
+				return CustomCollection::class;
+			}
+		};
+
+		$users = $registry->collection('users');
+		$users->primaryKey('id')->field('id', 'int')->end();
+
+		self::assertInstanceOf(CustomCollection::class, $users);
+
+		$all = $registry->all();
+		self::assertPlainData($all);
+		self::assertSame(CustomCollection::class, $all['collections']['users']['class']);
+
+		$subclass = $registry::class;
+		$restored = new $subclass($all);
+		self::assertInstanceOf(CustomCollection::class, $restored->getCollection('users'));
+		self::assertSame($all, $restored->all());
+	}
+
+	public function testRegistryMetadataReadsWithoutMutationRoundTripsAndRejectsObjects(): void
+	{
+		$registry = new Registry();
+
+		self::assertNull($registry->metadata('missing'));
+		self::assertNull($registry->metadata('nested.key'));
+		self::assertArrayNotHasKey('metadata', $registry->all());
+
+		$registry->metadata('overnight.registryBehaviors', [
+			'MyBehavior' => ['enabled' => true],
+		]);
+		self::assertSame(['enabled' => true], $registry->metadata('overnight.registryBehaviors.MyBehavior'));
+
+		$all = $registry->all();
+		self::assertPlainData($all);
+
+		$restored = new Registry($all);
+		self::assertSame(
+			['MyBehavior' => ['enabled' => true]],
+			$restored->metadata('overnight.registryBehaviors'),
+		);
+		self::assertSame($all, $restored->all());
+
+		$badRegistry = new Registry();
+		$badRegistry->metadata('bad', new stdClass());
+
+		$this->expectException(InvalidDefinitionDataException::class);
+		$badRegistry->all();
+	}
 }
