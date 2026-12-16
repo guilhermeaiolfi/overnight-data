@@ -28,20 +28,13 @@ final class FieldMap implements IteratorAggregate, Countable
 	 */
 	private array $fields = [];
 
-	public function __construct(
-		private DefinitionInterface $parent,
-	) {
-	}
-
 	/**
-	 * Seed pending raw field payloads for lazy restoration.
-	 *
-	 * @internal
-	 *
 	 * @param array<array-key, mixed> $items
 	 */
-	public function loadPending(array $items): void
-	{
+	public function __construct(
+		private readonly DefinitionInterface $parent,
+		array $items = [],
+	) {
 		foreach ($items as $name => $entry) {
 			if (! is_array($entry)) {
 				throw new InvalidDefinitionDataException(sprintf('Stored field "%s.%s" must be an array.', $this->parent->getName(), $name));

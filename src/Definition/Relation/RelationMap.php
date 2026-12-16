@@ -27,20 +27,13 @@ final class RelationMap implements IteratorAggregate
 	 */
 	private array $relations = [];
 
-	public function __construct(
-		private DefinitionInterface $parent,
-	) {
-	}
-
 	/**
-	 * Seed pending raw relation payloads for lazy restoration.
-	 *
-	 * @internal
-	 *
 	 * @param array<array-key, mixed> $items
 	 */
-	public function loadPending(array $items): void
-	{
+	public function __construct(
+		private readonly DefinitionInterface $parent,
+		array $items = [],
+	) {
 		foreach ($items as $name => $entry) {
 			if (! is_array($entry)) {
 				throw new InvalidDefinitionDataException(sprintf('Stored relation "%s.%s" must be an array.', $this->parent->getName(), $name));

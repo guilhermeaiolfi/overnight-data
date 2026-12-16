@@ -25,9 +25,9 @@ class Collection extends DefinitionNode implements CollectionInterface
 {
 	use MetadataTrait;
 
-	protected FieldMap $fields;
+	protected readonly FieldMap $fields;
 
-	protected RelationMap $relations;
+	protected readonly RelationMap $relations;
 
 	private string $table = '';
 
@@ -50,6 +50,31 @@ class Collection extends DefinitionNode implements CollectionInterface
 
 	/** @var list<array{name: ?string, fields: non-empty-list<string>, unique: bool}> */
 	private array $indexes = [];
+
+	/**
+	 * @param array<string, mixed> $state
+	 */
+	final protected function __construct(Registry|DefinitionNode $owner, string $name, array $state = [])
+	{
+		parent::__construct($owner, $name, $state);
+
+		$rawFields = isset($state['fields']) && is_array($state['fields']) ? $state['fields'] : [];
+		$rawRelations = isset($state['relations']) && is_array($state['relations']) ? $state['relations'] : [];
+
+		$conflicts = array_intersect_key($rawFields, $rawRelations);
+		if ($conflicts !== []) {
+			throw new DefinitionNameConflictException(
+				sprintf(
+					"Definition '%s' member name '%s' is used by both a field and a relation. Field and relation member names must be unique within a collection.",
+					$name,
+					array_key_first($conflicts)
+				)
+			);
+		}
+
+		$this->fields = new FieldMap($this, $rawFields);
+		$this->relations = new RelationMap($this, $rawRelations);
+	}
 
 	public function field(string $name, ?string $type = null, ?string $class = null): FieldInterface
 	{
@@ -101,12 +126,6 @@ class Collection extends DefinitionNode implements CollectionInterface
 	protected function defaultFieldClass(): string
 	{
 		return Field::class;
-	}
-
-	protected function initialize(): void
-	{
-		$this->fields = new FieldMap($this);
-		$this->relations = new RelationMap($this);
 	}
 
 	protected function exportState(): array
@@ -174,25 +193,6 @@ class Collection extends DefinitionNode implements CollectionInterface
 		}
 
 		$this->hydrateMetadata($state);
-
-		$rawFields = isset($state['fields']) && is_array($state['fields']) ? $state['fields'] : [];
-		$rawRelations = isset($state['relations']) && is_array($state['relations']) ? $state['relations'] : [];
-
-		$conflicts = array_intersect(array_keys($rawFields), array_keys($rawRelations));
-		if ($conflicts !== []) {
-			$name = (string) array_values($conflicts)[0];
-
-			throw new DefinitionNameConflictException(
-				sprintf(
-					"Definition '%s' member name '%s' is used by both a field and a relation. Field and relation member names must be unique within a collection.",
-					$this->getName(),
-					$name
-				)
-			);
-		}
-
-		$this->fields->loadPending($rawFields);
-		$this->relations->loadPending($rawRelations);
 	}
 
 	public function table(string $table): self

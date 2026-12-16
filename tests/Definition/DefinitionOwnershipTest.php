@@ -10,6 +10,7 @@ use ON\Data\Definition\Display\RawDisplay;
 use ON\Data\Definition\Exception\InvalidDefinitionClassException;
 use ON\Data\Definition\Exception\InvalidDefinitionDataException;
 use ON\Data\Definition\Field\Field;
+use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Definition\Field\Generator\UuidGenerator;
 use ON\Data\Definition\Field\SqlDefault;
 use ON\Data\Definition\Interface\AbstractInterface;
@@ -18,6 +19,7 @@ use ON\Data\Definition\Plugin\DefinitionPlugin;
 use ON\Data\Definition\Plugin\UiDefinitionPlugin;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\M2MRelation;
+use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Mapper\StorageType;
 use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeSet;
@@ -288,6 +290,22 @@ final class DefinitionOwnershipTest extends TestCase
 		}
 	}
 
+	public function testRestoredMembersAreAvailableBeforeCustomHydrationAndKeepTheirIdentity(): void
+	{
+		$registry = new Registry();
+		$users = $registry->collection('users', UsersCollection::class);
+		$users->field('id', 'int');
+		$users->hasMany('posts', 'posts');
+
+		$restored = new Registry($registry->all());
+		$users = $restored->getCollection('users');
+		self::assertInstanceOf(UsersCollection::class, $users);
+		self::assertSame($users->idAtHydration, $users->getField('id'));
+		self::assertSame($users->postsAtHydration, $users->getRelation('posts'));
+		self::assertSame($users->idAtHydration, $users->field('id'));
+		self::assertSame($users->postsAtHydration, $users->hasMany('posts', 'posts'));
+	}
+
 	public function testCacheCannotAdoptLiveNodesFromAnotherRegistry(): void
 	{
 		$source = new Registry();
@@ -406,6 +424,21 @@ final class DefinitionOwnershipTest extends TestCase
 				self::assertNoPhpReferences($value, $nestedPath);
 			}
 		}
+	}
+}
+
+final class UsersCollection extends Collection
+{
+	public ?FieldInterface $idAtHydration = null;
+
+	public ?RelationInterface $postsAtHydration = null;
+
+	protected function hydrateState(array $state): void
+	{
+		$this->idAtHydration = $this->getFields()->get('id');
+		$this->postsAtHydration = $this->getRelations()->get('posts');
+
+		parent::hydrateState($state);
 	}
 }
 

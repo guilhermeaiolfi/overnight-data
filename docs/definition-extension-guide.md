@@ -95,11 +95,12 @@ Stored definition nodes that round-trip through `Registry` need to:
 - extend `ON\Data\Support\DefinitionNode`
 - implement the expected public interface (for example `CollectionInterface`, `FieldInterface`, `RelationInterface`, `DisplayInterface`, or `InterfaceInterface`)
 - declare typed properties with their default values directly on the class
-- inherit the built-in `final protected __construct(Registry|DefinitionNode $owner, string $name)` constructor (do not declare a custom constructor)
+- inherit the built-in constructor
 - override `exportState(): array` and `hydrateState(array $state): void` when adding custom persisted properties (calling `parent::exportState()` and `parent::hydrateState($state)` when extending a concrete base class)
-- override `initialize(): void` only when checking constructor invariants or initializing child containers
 - use `createChild()` / `restoreChild()` on `DefinitionNode` for owned nested child nodes, keeping untouched restored payloads pending until accessed
 - sanitize any untyped/array custom properties on assignment using `self::sanitizePlainData()` / `self::sanitizePlainDataArray()`
+
+The collection constructor creates both the field and relation maps before `hydrateState()` runs. Each map restores individual members on first access and returns the same objects on later lookups.
 
 `DefinitionNode::exportDefinition()` automatically adds the `'class'` discriminator and exports attached plugins under `'extend'`. The registry validates the assembled state once per collection, including custom nodes. `DefinitionFactory` validates classes and constructs or restores nodes without global caches or PHP references.
 

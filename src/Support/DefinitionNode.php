@@ -22,10 +22,6 @@ use ON\Data\Definition\Registry;
  */
 abstract class DefinitionNode
 {
-	private readonly Registry|self $owner;
-
-	private readonly string $name;
-
 	/**
 	 * Hydrated plugin instances or untouched pending plugin payloads, keyed by plugin class.
 	 *
@@ -33,11 +29,15 @@ abstract class DefinitionNode
 	 */
 	private array $plugins = [];
 
-	final protected function __construct(Registry|self $owner, string $name)
-	{
-		$this->owner = $owner;
-		$this->name = $name;
-		$this->initialize();
+	/**
+	 * @param array<string, mixed> $state
+	 */
+	protected function __construct(
+		private readonly Registry|self $owner,
+		private readonly string $name,
+		array $state = [],
+	) {
+		$this->hydratePlugins($state);
 	}
 
 	/**
@@ -62,8 +62,7 @@ abstract class DefinitionNode
 	 */
 	final public static function fromState(Registry|self $owner, string $name, array $state): static
 	{
-		$node = new static($owner, $name);
-		$node->hydratePlugins($state);
+		$node = new static($owner, $name, $state);
 		$node->hydrateState($state);
 
 		return $node;
@@ -186,13 +185,6 @@ abstract class DefinitionNode
 		$this->plugins[$class] = $plugin;
 
 		return $plugin;
-	}
-
-	/**
-	 * Hook executed during construction for subclass invariant checks and child container setup.
-	 */
-	protected function initialize(): void
-	{
 	}
 
 	/**
