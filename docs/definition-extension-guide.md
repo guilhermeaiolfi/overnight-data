@@ -96,15 +96,16 @@ You can extend the definition layer with custom subclasses of:
 
 ## State export, restore, and sealing contract
 
+The collection constructor creates both the field and relation maps before `hydrateState()` runs. Each map restores individual members on first access and returns the same objects on later lookups.
+
 Stored definition nodes that round-trip through `Definitions` and `Registry` need to:
 
 - extend `ON\Data\Support\DefinitionNode`
 - implement the expected public interface (`CollectionInterface` for runtime collections, `FieldInterface`, `RelationInterface`, `DisplayInterface`, or `InterfaceInterface`; note `CollectionDraft` subclasses intentionally do **not** implement `CollectionInterface`)
 - declare typed properties with their default values directly on the class
-- inherit the built-in `final protected __construct(Definitions|Registry|DefinitionNode $owner, string $name)` constructor (do not declare a custom constructor)
+- inherit the built-in constructor
 - guard every mutator with `$this->assertMutable('methodName')` so sealed runtime graphs reject mutations with `SealedDefinitionException`
 - override `exportState(): array` and `hydrateState(array $state): void` when adding custom persisted properties (calling `parent::exportState()` and `parent::hydrateState($state)` when extending a concrete base class)
-- override `initialize(): void` only when checking constructor invariants or initializing child containers
 - use `createChild()` / `restoreChild()` on `DefinitionNode` for owned nested child nodes, keeping untouched restored payloads pending until accessed
 - sanitize any untyped/array custom properties on assignment using `self::sanitizePlainData()` / `self::sanitizePlainDataArray()`
 

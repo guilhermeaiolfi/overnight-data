@@ -4,12 +4,14 @@ declare(strict_types=1);
 
 namespace ON\Data\Definition\Collection;
 
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Exception\DefinitionNameConflictException;
 use ON\Data\Definition\Exception\InvalidPrimaryKeyException;
 use ON\Data\Definition\Exception\PrimaryKeyNotDefinedException;
 use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Definition\Field\FieldMap;
 use ON\Data\Definition\MetadataTrait;
+use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Definition\Relation\RelationMap;
 use ON\Data\Support\DefinitionNode;
@@ -22,9 +24,9 @@ abstract class AbstractCollection extends DefinitionNode
 {
 	use MetadataTrait;
 
-	protected FieldMap $fields;
+	protected readonly FieldMap $fields;
 
-	protected RelationMap $relations;
+	protected readonly RelationMap $relations;
 
 	protected string $table = '';
 
@@ -47,6 +49,31 @@ abstract class AbstractCollection extends DefinitionNode
 
 	/** @var list<array{name: ?string, fields: non-empty-list<string>, unique: bool}> */
 	protected array $indexes = [];
+
+	/**
+	 * @param array<string, mixed> $state
+	 */
+	final protected function __construct(Definitions|Registry|DefinitionNode $owner, string $name, array $state = [])
+	{
+		parent::__construct($owner, $name, $state);
+
+		$rawFields = isset($state['fields']) && is_array($state['fields']) ? $state['fields'] : [];
+		$rawRelations = isset($state['relations']) && is_array($state['relations']) ? $state['relations'] : [];
+
+		$conflicts = array_intersect_key($rawFields, $rawRelations);
+		if ($conflicts !== []) {
+			throw new DefinitionNameConflictException(
+				sprintf(
+					"Definition '%s' member name '%s' is used by both a field and a relation. Field and relation member names must be unique within a collection.",
+					$name,
+					array_key_first($conflicts)
+				)
+			);
+		}
+
+		$this->fields = new FieldMap($this, $rawFields);
+		$this->relations = new RelationMap($this, $rawRelations);
+	}
 
 	public function getField(string $name): ?FieldInterface
 	{
@@ -257,12 +284,6 @@ abstract class AbstractCollection extends DefinitionNode
 		return $this->indexes;
 	}
 
-	protected function initialize(): void
-	{
-		$this->fields = new FieldMap($this);
-		$this->relations = new RelationMap($this);
-	}
-
 	protected function exportState(): array
 	{
 		return [
@@ -328,25 +349,6 @@ abstract class AbstractCollection extends DefinitionNode
 		}
 
 		$this->hydrateMetadata($state);
-
-		$rawFields = isset($state['fields']) && is_array($state['fields']) ? $state['fields'] : [];
-		$rawRelations = isset($state['relations']) && is_array($state['relations']) ? $state['relations'] : [];
-
-		$conflicts = array_intersect(array_keys($rawFields), array_keys($rawRelations));
-		if ($conflicts !== []) {
-			$name = (string) array_values($conflicts)[0];
-
-			throw new DefinitionNameConflictException(
-				sprintf(
-					"Definition '%s' member name '%s' is used by both a field and a relation. Field and relation member names must be unique within a collection.",
-					$this->getName(),
-					$name
-				)
-			);
-		}
-
-		$this->fields = FieldMap::fromPending($this, $rawFields);
-		$this->relations = RelationMap::fromPending($this, $rawRelations);
 	}
 
 	/**

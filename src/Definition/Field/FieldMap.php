@@ -29,29 +29,19 @@ final class FieldMap implements IteratorAggregate, Countable
 	 */
 	private array $fields = [];
 
-	public function __construct(
-		private AbstractCollection $parent,
-	) {
-	}
-
 	/**
-	 * Create a map seeded with pending raw field payloads for lazy restoration.
-	 *
-	 * @internal
-	 *
 	 * @param array<array-key, mixed> $items
 	 */
-	public static function fromPending(AbstractCollection $parent, array $items): self
-	{
-		$map = new self($parent);
+	public function __construct(
+		private readonly AbstractCollection $parent,
+		array $items = [],
+	) {
 		foreach ($items as $name => $entry) {
 			if (! is_array($entry)) {
-				throw new InvalidDefinitionDataException(sprintf('Stored field "%s.%s" must be an array.', $parent->getName(), $name));
+				throw new InvalidDefinitionDataException(sprintf('Stored field "%s.%s" must be an array.', $this->parent->getName(), $name));
 			}
-			$map->fields[(string) $name] = $entry;
+			$this->fields[(string) $name] = $entry;
 		}
-
-		return $map;
 	}
 
 	/**

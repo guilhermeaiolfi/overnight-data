@@ -6,8 +6,11 @@ namespace ON\Data\Definition\Relation;
 
 use InvalidArgumentException;
 use ON\Data\Definition\Build\DefinitionBuildContext;
+use ON\Data\Definition\Definitions;
+use ON\Data\Definition\Registry;
 use ON\Data\ORM\Relation\Persistence\BelongsToPersistencePlanner;
 use ON\Data\Query\Relation\Loader\BelongsToLoader;
+use ON\Data\Support\DefinitionNode;
 
 class BelongsToRelation extends AbstractRelation
 {
@@ -16,6 +19,15 @@ class BelongsToRelation extends AbstractRelation
 	protected ?string $loader = BelongsToLoader::class;
 
 	protected ?string $persistencePlanner = BelongsToPersistencePlanner::class;
+
+	/**
+	 * @param array<string, mixed> $state
+	 */
+	final protected function __construct(Definitions|Registry|DefinitionNode $owner, string $name, array $state = [])
+	{
+		parent::__construct($owner, $name, $state);
+		$this->requireCollectionOwner(static::class);
+	}
 
 	public function prepareForBuild(DefinitionBuildContext $context): void
 	{
@@ -101,10 +113,5 @@ class BelongsToRelation extends AbstractRelation
 				onUpdate: $this->getExplicitOnUpdate(),
 			),
 		];
-	}
-
-	protected function initialize(): void
-	{
-		$this->requireCollectionOwner(static::class);
 	}
 }
