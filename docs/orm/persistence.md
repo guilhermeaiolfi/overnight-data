@@ -219,19 +219,22 @@ Generated values use field names as keys. A requested column returned as SQL `NU
 
 ```php
 use ON\Data\Database\SqlRuntimeFactory;
-use ON\Data\Definition\Registry;
+use ON\Data\Definition\Definitions;
 use ON\Data\ORM\Record\RecordState;
 
 // Use a PDO connection with the app_users table already created.
 /** @var PDO $pdo */
 
-$registry = new Registry();
-$users = $registry
+$definitions = new Definitions();
+$definitions
     ->collection('users')
     ->table('app_users')
     ->primaryKey('id')
     ->field('id', 'int')->column('user_id')->autoIncrement(true)->end()
     ->field('name', 'string')->column('full_name')->end();
+
+$registry = $definitions->build();
+$users = $registry->getCollection('users');
 
 $runtime = (new SqlRuntimeFactory())->create($pdo);
 $session = $runtime->session();

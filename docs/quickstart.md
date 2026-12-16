@@ -19,14 +19,14 @@ composer require guilhermeaiolfi/overnight-data:^1.0
 
 ## 2. Define collections
 
-Metadata lives in a single `Registry`. Collections, fields, and relations are plain-array-backed wrappers.
+Author collections on a mutable `Definitions` source, then call `build()` to produce a validated, sealed runtime `Registry`.
 
 ```php
-use ON\Data\Definition\Registry;
+use ON\Data\Definition\Definitions;
 
-$registry = new Registry();
+$definitions = new Definitions();
 
-$registry->collection('users')
+$definitions->collection('users')
     ->table('users')
     ->primaryKey('id')
     ->field('id', 'int')->end()
@@ -37,7 +37,7 @@ $registry->collection('users')
         ->outerKey('user_id')
         ->end();
 
-$registry->collection('posts')
+$definitions->collection('posts')
     ->table('posts')
     ->primaryKey('id')
     ->field('id', 'int')->end()
@@ -45,6 +45,7 @@ $registry->collection('posts')
     ->field('title', 'string')->end()
     ->field('published', 'bool')->end();
 
+$registry = $definitions->build();
 $users = $registry->getCollection('users');
 ```
 

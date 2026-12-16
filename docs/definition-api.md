@@ -1,28 +1,68 @@
 # Definition API
 
-`ON\Data` represents schema definitions as object-owned nodes with typed properties that export to and restore from plain-data arrays. This is shared step S1 in [`read-write.md`](./read-write.md).
+`ON\Data` separates **mutable schema authoring** (`Definitions` / `CollectionDraft`) from **sealed runtime consumption** (`Registry` / `Collection`), while sharing object-owned child nodes (`Field`, relations, `M2MThrough`, plugins, and widgets) across both phases. This is shared step S1 in [`read-write.md`](./read-write.md).
 
 ## Overview
 
-- `Registry` owns the collection definitions and registry-level metadata.
-- A `Collection` owns typed collection properties, its `FieldMap`, its `RelationMap`, indexes, and metadata.
-- Child nodes (`Field`, relations, `M2MThrough`, plugins, display widgets, and interface widgets) own their own typed properties directly—there is no shared reference-bound master array.
-- Plugins attach extra typed data through `extend()` / `getPlugin()` (UI widgets, Cycle collection bridges, and custom plugin classes).
-- Definitions are created through owner APIs such as `Registry::collection()`, `DefinitionInterface::field()`, and `DefinitionInterface::relation()`.
-- Fields, relations, and many-to-many junction metadata are accessed via getters: `getFields()` / `getField()` / `hasField()`, `getRelations()` / `getRelation()` / `hasRelation()`, and `M2MRelation::getThrough()` / `hasThrough()`.
-- `Key` represents simple and composite collection identities.
+- **Authoring phase:** `Definitions` owns mutable `CollectionDraft` entries and top-level metadata. Providers can fill collections in chunks before `build()`, resume existing drafts, edit after `build()`, and rebuild cleanly.
+- **Runtime phase:** `Registry` is a sealed, read-only runtime graph obtained either from cold `$definitions->build()` or warm `Registry::fromArray($cached)`. `Registry` has no public constructor, no `collection()`, and no `all()`.
+- **Collection boundary:** `CollectionDraft` intentionally does **not** implement `CollectionInterface` or `DefinitionInterface`, so unbuilt drafts are rejected by queries, `RepresentationSchema`, `Key`, and ORM APIs. Built runtime `Collection` instances implement read-only `CollectionInterface`.
+- **Shared nodes & trimmed runtime interfaces:** `Field`, built-in relations, `M2MThrough`, plugins, and UI widgets share one implementation across authoring and runtime. Runtime interfaces (`DefinitionInterface`, `CollectionInterface`, `FieldInterface`, `RelationInterface`, `DisplayInterface`, `InterfaceInterface`) expose getters only.
+- **Sealed runtime guards:** Every mutation on a sealed runtime graph (collections, maps, fields, relations, `M2MThrough`, plugins, widgets, `setOptions()`, `extend()`, `through()`, and 2-argument `metadata($key, $value)` even with `null`) throws `SealedDefinitionException`.
+- **Non-mutating reads:** Reads never mutate state. `UiDefinitionPlugin::getDisplay()` and `getInterface()` return `null` when unconfigured, and 1-argument `metadata($key)` returns `null` without creating metadata maps.
+- **Member access:** Fields, relations, and many-to-many junction metadata are accessed via getters: `getFields()` / `getField()` / `hasField()`, `getRelations()` / `getRelation()` / `hasRelation()`, and `M2MRelation::getThrough()` / `hasThrough()`.
+- **`Key`:** Represents simple and composite collection identities over a built `CollectionInterface`.
+
+## Authoring and building
+
+```php
+use ON\Data\Definition\Definitions;
+
+$definitions = new Definitions();
+
+// Out-of-order declarations are supported: hasMany can precede the child collection and belongsTo FK.
+$definitions->collection('users')
+    ->primaryKey('id')
+    ->field('id', 'int')->end()
+    ->field('name', 'string')->end()
+    ->hasMany('posts', 'posts')->innerKey('id')->outerKey('user_id')->end();
+
+$definitions->collection('posts')
+    ->primaryKey('id')
+    ->field('id', 'int')->end()
+    ->field('title', 'string')->end()
+    ->belongsTo('author', 'users')->innerKey('user_id')->outerKey('id')->nullable(true)->end();
+
+$registry = $definitions->build();
+
+// Built runtime collection has the generated `user_id` FK field; source draft does NOT.
+$posts = $registry->getCollection('posts');
+$posts->getField('user_id')->getGeneratedFromRelation(); // 'author'
+$definitions->getCollection('posts')->hasField('user_id'); // false
+```
+
+### Cold build guarantees
+
+- **Isolated working copy:** `Definitions::build()` runs on a detached snapshot of the source graph. Generated fields and build-time mutations exist only on the built `Registry`, never on the source `Definitions`.
+- **Failure safety:** If `build()` throws a validation or relation error, the source `Definitions` and any previously built `Registry` instances remain completely untouched. Fix the source and call `build()` again.
+- **Reusable source:** You can edit `Definitions` after `build()` and call `build()` again to produce a new, independent sealed `Registry`.
+- **Navigation-only `end()`:** Calling `end()` on a collection draft, field, relation, `M2MThrough`, plugin, or UI widget only navigates to the owning node—it never generates fields or validates cross-collection references early.
+- **Deterministic polymorphic build steps:** During `build()`, relations implementing `BuildableRelationInterface` run `prepareForBuild()` (to fixed point for chained generated FKs) and then `validateForBuild()`.
+  - A single-key `BelongsToRelation` creates its missing local FK field using the referenced field's type and the relation's nullability.
+  - An explicitly declared local FK field keeps its custom settings (column, description, etc.); a type mismatch against the target field throws an `InvalidArgumentException` naming both fields and types.
+  - Collections without a primary key are allowed; if a primary key or index is declared, every referenced field must exist.
+  - Custom relations that do not require join keys (for example computed or virtual relations) are allowed.
 
 ## Naming model
 
-Registries restored from older exports preserve untouched top-level sections (such as raw `views` data) on export. Definition lookups resolve collections.
+Registries restored from exports preserve untouched top-level passthrough sections (such as legacy `views` data) on export. Definition lookups resolve collections.
 Field names and relation names share one member namespace within each collection.
 
 - Names must be strings.
 - Whitespace-only names are rejected.
 - Valid names are preserved exactly as provided.
 - Names are runtime context supplied by the owner map key and are not stored redundantly inside canonical child arrays.
-- A definition cannot contain both `field('posts')` and `relation('posts', ...)`.
-- This keeps future member access unambiguous, for example `$users->name` and `$users->posts`.
+- A collection cannot contain both `field('posts')` and `relation('posts', ...)`.
 
 ```php
 $users->field('posts');
@@ -38,24 +78,24 @@ Every definition node stores its state in typed PHP properties (with plain array
 - Plain-data validation runs on assignment for metadata, field defaults/typecasts/generator arguments/validation messages, relation `where`/`orderBy`, plugin values, and widget options: objects, closures, resources, and self-referential array cycles are rejected immediately with `InvalidDefinitionDataException`.
 - Caller arrays passed into setters are sanitized by value so external PHP references cannot alias internal definition state.
 
-## Export and restoration
+## Versioned export and lazy warm restoration
 
-`Registry::all()` exports a fresh canonical plain-data array with no PHP references.
+`Definitions` and `Registry` use distinct, explicitly versioned plain-data envelopes (no generic unversioned array bags):
 
-- Mutating the exported array—or mutating a restored `Registry`—never affects the original registry or its nodes.
-- Untouched collections, fields, relations, plugins, `M2MThrough` slots, UI widgets, and unmanaged top-level sections (such as `views`) pass straight through on export without being hydrated.
-- Export validates untouched slots so corrupted raw data cannot leak objects, resources, closures, or reference cycles.
-- `new Registry($registry->all())` restores the same canonical structure lazily.
-- Restored arrays must already be canonical and include any required class discriminators for custom stored nodes.
-- Once hydrated, repeated lookups within the same owner always return the same object instance, preserving stable node identity (for example for `ScopeSet`).
+- **Authoring source:** `$definitions->toArray()` exports `['kind' => 'definitions', 'version' => 1, 'collections' => [...]]` and restores via `Definitions::fromArray($data)`.
+- **Built runtime cache:** `$registry->toArray()` exports `['kind' => 'registry', 'version' => 1, 'collections' => [...]]` and restores via `Registry::fromArray($data)`.
+- Passing a `definitions` payload to `Registry::fromArray()`, a `registry` payload to `Definitions::fromArray()`, an unversioned array, or an unsupported version throws `InvalidDefinitionDataException`.
 
-## Compatibility note
+Warm cache restore properties:
 
-Legacy caches that depended on registry-side normalization or field-level `pk` migration are no longer supported. Regenerate those caches from current fluent definitions before restoring them.
+- `Registry::fromArray($cached)` restores collections, fields, relations, plugins, `M2MThrough`, and UI widgets **lazily** on first access—no field generation and no full rebuild run on warm restore.
+- Once hydrated, repeated lookups within the same `Registry` always return the same object instance (`===`), preserving stable node identity (for example for `ScopeSet`).
+- `toArray()` always returns a fresh detached plain-data array with no PHP references; mutating the returned array never affects the `Definitions` or `Registry` instance.
+- Untouched slots pass straight through on `toArray()` without being hydrated (while still validating plain-data safety).
 
 ## Plugins
 
-Typed extras that are not part of query/ORM kernel live on plugins. `extend(PluginClass::class)` creates the plugin in place on the host (collection, field, or relation), the same way `display()` / `interface()` create widgets. A second `extend()` for the same class resumes that plugin. Restore with `getPlugin($class)`.
+Typed extras that are not part of the query/ORM kernel live on plugins. On mutable authoring nodes, `extend(PluginClass::class)` creates or resumes the plugin in place on the host (collection draft, field, or relation). At runtime, inspect attached plugins with `hasPlugin($class)` and `getPlugin($class)`.
 
 Pass a second argument to set the plugin `value` and stay on the host. That is the one-value form; omit it to enter the plugin and configure named fields or nested widgets.
 
@@ -74,9 +114,10 @@ $users->field('status', 'string')
         ->end()
     ->end();
 
-$ui = $users->getField('status')?->getPlugin(UiDefinitionPlugin::class);
-$ui?->getInterface()->getChoices();
-$ui?->getDisplay()->getType();
+$registry = $definitions->build();
+$ui = $registry->getCollection('users')?->getField('status')?->getPlugin(UiDefinitionPlugin::class);
+$ui?->getInterface()?->getChoices();
+$ui?->getDisplay()?->getType();
 
 $users->extend(CycleCollectionPlugin::class)
     ->entity(User::class)
@@ -88,7 +129,7 @@ $users->extend(CycleCollectionPlugin::class)
 
 Stored under `'extend' => [PluginClass::class => payload]`. Nested `interface()` / `display()` `end()` returns the plugin; plugin `end()` returns the host node. `extend($class, $value)` stores `value` and returns the host.
 
-Widget classes (`DropdownInterface`, `ImageDisplay`, …) are children of `UiDefinitionPlugin`, not of `Field` / `Relation`. Their setters and getters are strictly typed, and `setOptions()` / `getOptions()` operate atomically against each widget's typed state.
+Widget classes (`DropdownInterface`, `ImageDisplay`, …) are children of `UiDefinitionPlugin`, not of `Field` / `Relation`. Their setters and getters are strictly typed, `setOptions()` / `getOptions()` operate atomically against each widget's typed state, and all widget setters throw `SealedDefinitionException` on a built or restored `Registry`.
 
 `searchable()`, `filterable()`, `sensible()`, `validation()`, `description()`, and `required()` stay on `Field`. Relation `cascade()` and `load()` stay on the relation.
 
@@ -99,5 +140,3 @@ Field `comment()` is removed; use `description()`.
 Cycle collection class names (`entity`, `repository`, `mapper`, `scope`) live on `CycleCollectionPlugin`. ON\Data Session persistence, query loading, and `CommandExecutor` do not use them.
 
 Relation `cascade()` / `load()` remain on the relation definition. Prefer `exclusive()` for owned-child delete-on-unlink behavior inside ON\Data.
-
-Completing a single-key belongs-to relation with `end()` creates its missing local key field using the referenced field's type and the relation's nullability. An explicitly declared local field keeps its settings. A type mismatch reports both fields and their types.
