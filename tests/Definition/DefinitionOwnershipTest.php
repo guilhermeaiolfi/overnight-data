@@ -1,0 +1,518 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tests\ON\Data\Definition;
+
+use ON\Data\Definition\Collection\Collection;
+use ON\Data\Definition\Display\BooleanDisplay;
+use ON\Data\Definition\Display\RawDisplay;
+use ON\Data\Definition\Exception\InvalidDefinitionClassException;
+use ON\Data\Definition\Exception\InvalidDefinitionDataException;
+use ON\Data\Definition\Field\Field;
+use ON\Data\Definition\Field\Generator\UuidGenerator;
+use ON\Data\Definition\Field\SqlDefault;
+use ON\Data\Definition\Interface\AbstractInterface;
+use ON\Data\Definition\Interface\DropdownInterface;
+use ON\Data\Definition\Plugin\DefinitionPlugin;
+use ON\Data\Definition\Plugin\UiDefinitionPlugin;
+use ON\Data\Definition\Registry;
+use ON\Data\Definition\Relation\M2MRelation;
+use ON\Data\Mapper\StorageType;
+use ON\Data\Query\Scope\Scope;
+use ON\Data\Query\Scope\ScopeSet;
+use ON\Data\Query\SelectQuery;
+use PHPUnit\Framework\TestCase;
+use ReflectionReference;
+use stdClass;
+use Tests\ON\Data\Fixture\ValuePlugin;
+use Tests\ON\Data\PlainDataAsserts;
+
+final class DefinitionOwnershipTest extends TestCase
+{
+	use PlainDataAsserts;
+
+	public function testExportedArrayHasNoPhpReferencesAndMutatingItDoesNotMutateLiveRegistry(): void
+	{
+		$registry = new Registry();
+		$users = $registry->collection('users')
+			->table('users')
+			->primaryKey('id')
+			->metadata('labels', ['en' => 'Users'])
+			->extend(ValuePlugin::class, ['role' => 'root']);
+
+		$email = $users->field('email', 'string')
+			->column('user_email')
+			->metadata('ui.hint', 'Primary email')
+			->extend(UiDefinitionPlugin::class)
+				->display(BooleanDisplay::class)->labelOn('Yes')->end()
+				->interface(DropdownInterface::class)
+					->placeholder('Select')
+					->choices(['a' => 'A'])
+					->end()
+				->end();
+
+		$registry->collection('tags')->primaryKey('id')->field('id', 'int')->end()->end();
+		$registry->collection('user_tags')
+			->field('user_id', 'int')->end()
+			->field('tag_id', 'int')->end()
+			->end();
+
+		$tagsRel = $users->relation('tags', M2MRelation::class)
+			->collection('tags')
+			->innerKey('id')
+			->outerKey('id')
+			->where(['active' => true])
+			->through('user_tags')
+				->innerKey('user_id')
+				->outerKey('tag_id')
+				->where(['status' => 'ok'])
+				->end();
+
+		$exported = $registry->all();
+		self::assertPlainData($exported);
+		self::assertNoPhpReferences($exported);
+
+		// Mutate every layer of the exported array
+		$exported['collections']['users']['table'] = 'hacked_table';
+		$exported['collections']['users']['metadata']['labels']['en'] = 'Hacked';
+		$exported['collections']['users']['fields']['email']['column'] = 'hacked_col';
+		$exported['collections']['users']['fields']['email']['extend'][UiDefinitionPlugin::class]['interface']['choices']['a'] = 'Hacked';
+		$exported['collections']['users']['relations']['tags']['where']['active'] = false;
+		$exported['collections']['users']['relations']['tags']['through']['where']['status'] = 'hacked';
+
+		self::assertSame('users', $users->getTable());
+		self::assertSame(['en' => 'Users'], $users->metadata('labels'));
+		self::assertSame('user_email', $email->getColumn());
+		self::assertSame(['a' => 'A'], $email->getPlugin(UiDefinitionPlugin::class)?->getInterface()->getChoices());
+		self::assertSame(['active' => true], $tagsRel->getWhere());
+		self::assertSame(['status' => 'ok'], $tagsRel->getThrough()->getWhere());
+	}
+
+	public function testRestoredRegistryIsCompletelyIndependentFromOriginal(): void
+	{
+		$original = new Registry();
+		$origUsers = $original->collection('users')->table('users')->primaryKey('id');
+		$origId = $origUsers->field('id', 'int')->column('user_id');
+		$origUi = $origId->extend(UiDefinitionPlugin::class);
+		$origDisplay = $origUi->display(BooleanDisplay::class)->labelOn('Active');
+		$origInterface = $origUi->interface(DropdownInterface::class)->placeholder('Choose')->choices(['x' => 'X']);
+
+		$restored = new Registry($original->all());
+		$restoredUsers = $restored->getCollection('users');
+		self::assertNotNull($restoredUsers);
+
+		$restoredId = $restoredUsers->getField('id');
+		self::assertNotNull($restoredId);
+		$restoredUi = $restoredId->getPlugin(UiDefinitionPlugin::class);
+		self::assertNotNull($restoredUi);
+		$restoredDisplay = $restoredUi->getDisplay();
+		$restoredInterface = $restoredUi->getInterface();
+
+		self::assertNotSame($origUsers, $restoredUsers);
+		self::assertNotSame($origId, $restoredId);
+		self::assertNotSame($origUi, $restoredUi);
+		self::assertNotSame($origDisplay, $restoredDisplay);
+		self::assertNotSame($origInterface, $restoredInterface);
+
+		$restoredUsers->table('users_v2')->metadata('env', 'staging');
+		$restoredId->column('id_v2');
+		self::assertInstanceOf(BooleanDisplay::class, $restoredDisplay);
+		$restoredDisplay->labelOn('Enabled');
+		self::assertInstanceOf(DropdownInterface::class, $restoredInterface);
+		$restoredInterface->placeholder('Pick one')->choices(['y' => 'Y']);
+
+		self::assertSame('users', $origUsers->getTable());
+		self::assertNull($origUsers->metadata('env'));
+		self::assertSame('user_id', $origId->getColumn());
+		self::assertSame('Active', $origDisplay->getLabelOn());
+		self::assertSame('Choose', $origInterface->getPlaceholder());
+		self::assertSame(['x' => 'X'], $origInterface->getChoices());
+	}
+
+	public function testCallerReferenceAliasingIsEliminatedOnAssignment(): void
+	{
+		$registry = new Registry();
+		$users = $registry->collection('users')->primaryKey('id');
+		$field = $users->field('status', 'string');
+		$relation = $users->hasMany('posts', 'posts');
+
+		$val = 'initial';
+		$users->metadata('meta', ['v' => &$val]);
+		$field->default(['v' => &$val]);
+		$field->typecast(['v' => &$val]);
+		$field->validation('required', ['required' => &$val]);
+		$field->generator(UuidGenerator::class, ['v' => &$val]);
+		$relation->where(['v' => &$val]);
+		$relation->orderBy(['v' => &$val]);
+		$users->extend(ValuePlugin::class, ['v' => &$val]);
+		$dropdown = $field->extend(UiDefinitionPlugin::class)
+			->interface(DropdownInterface::class)
+			->choices(['v' => &$val]);
+
+		$val = 'mutated';
+
+		self::assertSame(['v' => 'initial'], $users->metadata('meta'));
+		self::assertSame(['v' => 'initial'], $field->getDefault());
+		self::assertSame(['v' => 'initial'], $field->getTypecast());
+		self::assertSame(['required' => 'initial'], $field->getValidationMessages());
+		self::assertSame(['v' => 'initial'], $field->getGenerator()['arg']);
+		self::assertSame(['v' => 'initial'], $relation->getWhere());
+		self::assertSame(['v' => 'initial'], $relation->getOrderBy());
+		self::assertSame(['v' => 'initial'], $users->getPlugin(ValuePlugin::class)?->getValue());
+		self::assertSame(['v' => 'initial'], $dropdown->getChoices());
+	}
+
+	public function testUntouchedPayloadsPassThroughWithoutHydratingAndPreserveLazyIdentityForScopeSet(): void
+	{
+		$seed = new Registry();
+		$seed->collection('users')->primaryKey('id')->field('id', 'int')->end()->end();
+		$raw = $seed->all();
+
+		// Inject untouched payloads with invalid class discriminators that would fail if eagerly hydrated
+		$raw['collections']['untouched_collection'] = [
+			'class' => stdClass::class,
+			'table' => 'untouched',
+		];
+		$raw['collections']['users']['fields']['untouched_field'] = [
+			'class' => stdClass::class,
+			'type' => 'string',
+		];
+		$raw['collections']['users']['relations']['untouched_rel'] = [
+			'class' => stdClass::class,
+		];
+		$raw['collections']['users']['extend'] = [
+			'Untouched\\FakePlugin' => ['class' => stdClass::class, 'flag' => true],
+		];
+		$raw['legacy_section'] = ['version' => 1, 'notes' => ['kept']];
+
+		$restored = new Registry($raw);
+
+		// Hydrate only users and its 'id' field; untouched siblings must NOT be hydrated
+		$users = $restored->getCollection('users');
+		self::assertNotNull($users);
+		self::assertSame($users, $restored->getCollection('users'));
+		self::assertSame($users, $restored->collection('users'));
+		self::assertSame($users, $restored->getDefinition('users'));
+
+		// ScopeSet relies on stable spl_object_id() identity
+		$scope = new Scope('active', static function (SelectQuery $query): void {
+			$query->where('id', '>', 0);
+		});
+		$scopeSet = ScopeSet::empty()->with($users, $scope);
+		self::assertSame([$scope], $scopeSet->forCollection($restored->getCollection('users')));
+
+		// Exporting preserves untouched payloads verbatim without hydrating them
+		$exported = $restored->all();
+		self::assertSame($raw['collections']['untouched_collection'], $exported['collections']['untouched_collection']);
+		self::assertSame($raw['collections']['users']['fields']['untouched_field'], $exported['collections']['users']['fields']['untouched_field']);
+		self::assertSame($raw['collections']['users']['relations']['untouched_rel'], $exported['collections']['users']['relations']['untouched_rel']);
+		self::assertSame($raw['collections']['users']['extend']['Untouched\\FakePlugin'], $exported['collections']['users']['extend']['Untouched\\FakePlugin']);
+		self::assertSame($raw['legacy_section'], $exported['legacy_section']);
+
+		// Accessing the invalid untouched collection fails lazily on access
+		$this->expectException(InvalidDefinitionClassException::class);
+		$restored->getCollection('untouched_collection');
+	}
+
+	public function testNonCacheableAndSelfReferentialDataAreRejectedImmediatelyOnAssignment(): void
+	{
+		$registry = new Registry();
+		$users = $registry->collection('users')->primaryKey('id');
+		$field = $users->field('name', 'string');
+		$relation = $users->relation('tags', M2MRelation::class)->collection('tags');
+		$through = $relation->through('user_tags');
+		$dropdown = $field->extend(UiDefinitionPlugin::class)->interface(DropdownInterface::class);
+
+		$cycle = ['a' => 1];
+		$cycle['self'] = &$cycle;
+
+		$assignments = [
+			'registry metadata object' => static fn () => $registry->metadata('bad', new stdClass()),
+			'registry metadata cycle' => static fn () => $registry->metadata('cycle', $cycle),
+			'collection metadata closure' => static fn () => $users->metadata('cb', static fn () => null),
+			'collection metadata cycle' => static fn () => $users->metadata('cycle', $cycle),
+			'field metadata object' => static fn () => $field->metadata('obj', new stdClass()),
+			'field default object' => static fn () => $field->default(new stdClass()),
+			'field default cycle' => static fn () => $field->default($cycle),
+			'field typecast object' => static fn () => $field->typecast(['fn' => static fn () => null]),
+			'field validation messages object' => static fn () => $field->validation('required', ['required' => new stdClass()]),
+			'field generator arg object' => static fn () => $field->generator(UuidGenerator::class, new stdClass()),
+			'relation where object' => static fn () => $relation->where(['x' => new stdClass()]),
+			'relation orderBy cycle' => static fn () => $relation->orderBy($cycle),
+			'through where object' => static fn () => $through->where(['x' => new stdClass()]),
+			'plugin value object' => static fn () => $users->extend(ValuePlugin::class, new stdClass()),
+			'plugin value cycle' => static fn () => $users->extend(ValuePlugin::class, $cycle),
+			'widget choices object' => static fn () => $dropdown->choices(['a' => new stdClass()]),
+			'widget setOptions cycle' => static fn () => $dropdown->setOptions(['choices' => $cycle]),
+		];
+
+		foreach ($assignments as $label => $operation) {
+			try {
+				$operation();
+				self::fail(sprintf('Expected InvalidDefinitionDataException for %s.', $label));
+			} catch (InvalidDefinitionDataException) {
+				$this->addToAssertionCount(1);
+			}
+		}
+
+		// Untouched raw payload containing an object is still caught by Registry::all()
+		$corrupted = new Registry([
+			'collections' => [
+				'broken' => [
+					'class' => Collection::class,
+					'metadata' => ['bad' => new stdClass()],
+				],
+			],
+		]);
+
+		$this->expectException(InvalidDefinitionDataException::class);
+		$corrupted->all();
+	}
+
+	public function testTypedValuesLikeStorageTypeAndSqlDefaultStayTypedInMemoryAndNormalizeOnExport(): void
+	{
+		$registry = new Registry();
+		$users = $registry->collection('users');
+		$uuid = StorageType::uuid();
+		$now = SqlDefault::currentTimestamp();
+
+		$field = $users->field('external_id', 'string')
+			->dataType($uuid)
+			->default($now);
+
+		self::assertSame($uuid, $field->getDataType());
+		self::assertSame($now, $field->getDefault());
+
+		$exported = $registry->all();
+		self::assertPlainData($exported);
+		self::assertIsArray($exported['collections']['users']['fields']['external_id']['data_type']);
+		self::assertIsArray($exported['collections']['users']['fields']['external_id']['default']);
+
+		$restoredField = (new Registry($exported))->getCollection('users')?->getField('external_id');
+		self::assertNotNull($restoredField);
+		self::assertInstanceOf(StorageType::class, $restoredField->getDataType());
+		self::assertTrue($uuid->equals($restoredField->getDataType()));
+		self::assertInstanceOf(SqlDefault::class, $restoredField->getDefault());
+		self::assertTrue($now->equals($restoredField->getDefault()));
+	}
+
+	public function testCustomSubclassesAndPluginsWithTypedStateRoundTripCleanly(): void
+	{
+		$registry = new Registry();
+		$users = $registry->collection('users');
+
+		$users->extend(AuditDefinitionPlugin::class)
+			->enabled(true)
+			->actorField('updated_by')
+			->end();
+
+		$field = $users->field('code', 'string', PatternField::class);
+		self::assertInstanceOf(PatternField::class, $field);
+		$field->pattern('^[A-Z0-9]+$');
+
+		$field->extend(UiDefinitionPlugin::class)
+			->display(BadgeDisplay::class)
+				->type('badge')
+				->pill(true)
+				->end()
+			->interface(MaskedInputInterface::class)
+				->mask('AAA-999')
+				->end()
+			->end();
+
+		$exported = $registry->all();
+		self::assertPlainData($exported);
+		self::assertNoPhpReferences($exported);
+
+		$restored = new Registry($exported);
+		$restoredUsers = $restored->getCollection('users');
+		self::assertNotNull($restoredUsers);
+
+		$audit = $restoredUsers->getPlugin(AuditDefinitionPlugin::class);
+		self::assertInstanceOf(AuditDefinitionPlugin::class, $audit);
+		self::assertTrue($audit->isEnabled());
+		self::assertSame('updated_by', $audit->getActorField());
+
+		$restoredField = $restoredUsers->getField('code');
+		self::assertInstanceOf(PatternField::class, $restoredField);
+		self::assertSame('^[A-Z0-9]+$', $restoredField->getPattern());
+
+		$ui = $restoredField->getPlugin(UiDefinitionPlugin::class);
+		$display = $ui?->getDisplay();
+		self::assertInstanceOf(BadgeDisplay::class, $display);
+		self::assertTrue($display->isPill());
+		self::assertSame(['pill' => true], $display->getOptions());
+
+		$interface = $ui?->getInterface();
+		self::assertInstanceOf(MaskedInputInterface::class, $interface);
+		self::assertSame('AAA-999', $interface->getMask());
+		self::assertSame(['mask' => 'AAA-999'], $interface->getOptions());
+
+		self::assertSame($exported, $restored->all());
+	}
+
+	/**
+	 * @param array<array-key, mixed> $data
+	 */
+	private static function assertNoPhpReferences(array $data, string $path = 'root'): void
+	{
+		foreach ($data as $key => $value) {
+			$nestedPath = sprintf('%s[%s]', $path, (string) $key);
+			self::assertNull(
+				ReflectionReference::fromArrayElement($data, $key),
+				sprintf('Unexpected PHP reference found in exported data at %s.', $nestedPath),
+			);
+
+			if (is_array($value)) {
+				self::assertNoPhpReferences($value, $nestedPath);
+			}
+		}
+	}
+}
+
+final class AuditDefinitionPlugin extends DefinitionPlugin
+{
+	private bool $enabled = false;
+
+	private ?string $actorField = null;
+
+	public function enabled(bool $enabled): self
+	{
+		$this->enabled = $enabled;
+
+		return $this;
+	}
+
+	public function isEnabled(): bool
+	{
+		return $this->enabled;
+	}
+
+	public function actorField(?string $actorField): self
+	{
+		$this->actorField = $actorField;
+
+		return $this;
+	}
+
+	public function getActorField(): ?string
+	{
+		return $this->actorField;
+	}
+
+	protected function exportState(): array
+	{
+		return [
+			'enabled' => $this->enabled,
+			'actorField' => $this->actorField,
+		];
+	}
+
+	protected function hydrateState(array $state): void
+	{
+		if (array_key_exists('enabled', $state)) {
+			$this->enabled = (bool) $state['enabled'];
+		}
+		if (array_key_exists('actorField', $state)) {
+			$this->actorField = is_string($state['actorField']) ? $state['actorField'] : null;
+		}
+	}
+}
+
+final class PatternField extends Field
+{
+	private ?string $pattern = null;
+
+	public function pattern(?string $pattern): self
+	{
+		$this->pattern = $pattern;
+
+		return $this;
+	}
+
+	public function getPattern(): ?string
+	{
+		return $this->pattern;
+	}
+
+	protected function exportState(): array
+	{
+		return array_merge(parent::exportState(), [
+			'pattern' => $this->pattern,
+		]);
+	}
+
+	protected function hydrateState(array $state): void
+	{
+		parent::hydrateState($state);
+
+		if (array_key_exists('pattern', $state)) {
+			$this->pattern = is_string($state['pattern']) ? $state['pattern'] : null;
+		}
+	}
+}
+
+final class BadgeDisplay extends RawDisplay
+{
+	private bool $pill = false;
+
+	public function pill(bool $pill): self
+	{
+		$this->pill = $pill;
+
+		return $this;
+	}
+
+	public function isPill(): bool
+	{
+		return $this->pill;
+	}
+
+	protected function exportState(): array
+	{
+		return array_merge(parent::exportState(), [
+			'pill' => $this->pill,
+		]);
+	}
+
+	protected function hydrateState(array $state): void
+	{
+		parent::hydrateState($state);
+
+		if (array_key_exists('pill', $state)) {
+			$this->pill = (bool) $state['pill'];
+		}
+	}
+}
+
+final class MaskedInputInterface extends AbstractInterface
+{
+	private ?string $mask = null;
+
+	public function mask(?string $mask): self
+	{
+		$this->mask = $mask;
+
+		return $this;
+	}
+
+	public function getMask(): ?string
+	{
+		return $this->mask;
+	}
+
+	protected function exportState(): array
+	{
+		return [
+			'mask' => $this->mask,
+		];
+	}
+
+	protected function hydrateState(array $state): void
+	{
+		if (array_key_exists('mask', $state)) {
+			$this->mask = is_string($state['mask']) ? $state['mask'] : null;
+		}
+	}
+}
