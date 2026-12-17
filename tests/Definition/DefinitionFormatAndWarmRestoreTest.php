@@ -6,16 +6,21 @@ namespace Tests\ON\Data\Definition;
 
 use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Definitions;
+use ON\Data\Definition\Display\MutableRawDisplay;
 use ON\Data\Definition\Display\RawDisplay;
 use ON\Data\Definition\Exception\InvalidDefinitionClassException;
 use ON\Data\Definition\Exception\InvalidDefinitionDataException;
 use ON\Data\Definition\Field\Field;
+use ON\Data\Definition\Interface\MutableTextareaInterface;
 use ON\Data\Definition\Interface\TextareaInterface;
 use ON\Data\Definition\Plugin\CycleCollectionPlugin;
+use ON\Data\Definition\Plugin\MutableCycleCollectionPlugin;
+use ON\Data\Definition\Plugin\MutableUiDefinitionPlugin;
 use ON\Data\Definition\Plugin\UiDefinitionPlugin;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\BelongsToRelation;
 use ON\Data\Definition\Relation\M2MRelation;
+use ON\Data\Definition\Relation\MutableM2MRelation;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use stdClass;
@@ -200,7 +205,7 @@ final class DefinitionFormatAndWarmRestoreTest extends TestCase
 			->primaryKey('id')
 			->index(['email'], 'idx_users_email', true)
 			->metadata('audit.enabled', true)
-			->extend(CycleCollectionPlugin::class)
+			->extend(MutableCycleCollectionPlugin::class)
 				->entity(stdClass::class)
 				->end()
 			->field('id', 'int')->autoIncrement(true)->end()
@@ -208,9 +213,9 @@ final class DefinitionFormatAndWarmRestoreTest extends TestCase
 				->required(true)
 				->maxLength(191)
 				->metadata('pii', true)
-				->extend(UiDefinitionPlugin::class)
-					->display(RawDisplay::class)->end()
-					->interface(TextareaInterface::class)->placeholder('user@example.com')->end()
+				->extend(MutableUiDefinitionPlugin::class)
+					->display(MutableRawDisplay::class)->end()
+					->interface(MutableTextareaInterface::class)->placeholder('user@example.com')->end()
 					->end()
 				->end()
 			->hasMany('posts', 'posts')->innerKey('id')->outerKey('user_id')->end();
@@ -220,7 +225,7 @@ final class DefinitionFormatAndWarmRestoreTest extends TestCase
 			->field('id', 'int')->end()
 			->field('title', 'string')->end()
 			->belongsTo('author', 'users')->innerKey('user_id')->outerKey('id')->nullable(true)->end()
-			->relation('tags', M2MRelation::class)
+			->relation('tags', MutableM2MRelation::class)
 				->collection('tags')
 				->innerKey('id')
 				->outerKey('id')

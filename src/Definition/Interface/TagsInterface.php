@@ -16,17 +16,17 @@ class TagsInterface extends AbstractInterface
 	public const CAPITALIZATION_CONVERT_LOWERCASE = 2;
 
 	/** @var array<array-key, mixed> */
-	private array $presetTags = [];
+	protected array $presetTags = [];
 
-	private bool $allowOther = false;
+	protected bool $allowOther = false;
 
-	private bool $az = false;
+	protected bool $az = false;
 
-	private ?int $whitespace = null;
+	protected ?int $whitespace = null;
 
-	private ?int $capitalization = null;
+	protected ?int $capitalization = null;
 
-	private ?string $placeholder = null;
+	protected ?string $placeholder = null;
 
 	protected function exportState(): array
 	{
@@ -62,25 +62,9 @@ class TagsInterface extends AbstractInterface
 		}
 	}
 
-	public function whitespace(?int $whitespace): static
-	{
-		$this->assertMutable('whitespace');
-		$this->whitespace = $whitespace;
-
-		return $this;
-	}
-
 	public function getWhitespace(): ?int
 	{
 		return $this->whitespace;
-	}
-
-	public function capitalization(?int $capitalization): static
-	{
-		$this->assertMutable('capitalization');
-		$this->capitalization = $capitalization;
-
-		return $this;
 	}
 
 	public function getCapitalization(): ?int
@@ -88,25 +72,9 @@ class TagsInterface extends AbstractInterface
 		return $this->capitalization;
 	}
 
-	public function allowOther(bool $allowOther): static
-	{
-		$this->assertMutable('allowOther');
-		$this->allowOther = $allowOther;
-
-		return $this;
-	}
-
 	public function isAllowOther(): bool
 	{
 		return $this->allowOther;
-	}
-
-	public function az(bool $az): static
-	{
-		$this->assertMutable('az');
-		$this->az = $az;
-
-		return $this;
 	}
 
 	public function isAZ(): bool
@@ -115,30 +83,11 @@ class TagsInterface extends AbstractInterface
 	}
 
 	/**
-	 * @param array<array-key, mixed> $tags
-	 */
-	public function presetTags(array $tags): static
-	{
-		$this->assertMutable('presetTags');
-		$this->presetTags = PlainData::sanitizeArray($tags, static::class . '.preset_tags');
-
-		return $this;
-	}
-
-	/**
 	 * @return array<array-key, mixed>
 	 */
 	public function getPresetTags(): array
 	{
 		return $this->presetTags;
-	}
-
-	public function placeholder(?string $placeholder): static
-	{
-		$this->assertMutable('placeholder');
-		$this->placeholder = $placeholder;
-
-		return $this;
 	}
 
 	public function getPlaceholder(): ?string

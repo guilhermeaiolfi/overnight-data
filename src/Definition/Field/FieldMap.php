@@ -7,33 +7,33 @@ namespace ON\Data\Definition\Field;
 use ArrayIterator;
 use Countable;
 use IteratorAggregate;
-use ON\Data\Definition\Collection\AbstractCollection;
-use ON\Data\Definition\Exception\DefinitionNameConflictException;
+use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Exception\FieldException;
-use ON\Data\Definition\Exception\InvalidDefinitionClassException;
 use ON\Data\Definition\Exception\InvalidDefinitionDataException;
-use ON\Data\Definition\Exception\SealedDefinitionException;
 use ON\Data\Definition\Internal\DefinitionFactory;
+use ON\Data\Definition\Registry;
 use ON\Data\Support\DefinitionNode;
 use Traversable;
 
 /**
+ * Structurally read-only map of collection fields with lazy runtime restoration.
+ *
  * @implements IteratorAggregate<string, FieldInterface>
  */
-final class FieldMap implements IteratorAggregate, Countable
+class FieldMap implements IteratorAggregate, Countable
 {
 	/**
 	 * Hydrated field instances or untouched pending field payloads, keyed by field name.
 	 *
 	 * @var array<string, FieldInterface|array<string, mixed>>
 	 */
-	private array $fields = [];
+	protected array $fields = [];
 
 	/**
 	 * @param array<array-key, mixed> $items
 	 */
 	public function __construct(
-		private readonly AbstractCollection $parent,
+		protected readonly Collection $parent,
 		array $items = [],
 	) {
 		foreach ($items as $name => $entry) {
@@ -57,6 +57,27 @@ final class FieldMap implements IteratorAggregate, Countable
 
 		foreach ($this->fields as $name => $entry) {
 			$exported[$name] = $entry instanceof DefinitionNode ? $entry->exportDefinition() : $entry;
+		}
+
+		return $exported;
+	}
+
+	/**
+	 * Export all fields as read-only runtime plain-data arrays for {@see Registry} hydration.
+	 *
+	 * @internal
+	 *
+	 * @return array<string, mixed>
+	 */
+	public function exportRuntime(): array
+	{
+		$exported = [];
+
+		foreach (array_keys($this->fields) as $name) {
+			$field = $this->get((string) $name);
+			if ($field instanceof DefinitionNode) {
+				$exported[$name] = $field->exportRuntimeDefinition();
+			}
 		}
 
 		return $exported;
@@ -130,47 +151,7 @@ final class FieldMap implements IteratorAggregate, Countable
 			throw new FieldException("Undefined field `{$name}`.");
 		}
 
-		$field = DefinitionFactory::restore($this->parent, $name, $entry, FieldInterface::class, 'field');
-		$this->fields[$name] = $field;
-
-		return $field;
-	}
-
-	public function createOrReturn(string $name, string $class, ?string $type = null): FieldInterface
-	{
-		if ($this->parent->isSealed()) {
-			throw new SealedDefinitionException(sprintf(
-				"Cannot mutate sealed runtime collection '%s' field map via createOrReturn(). Edit Definitions and call build() instead.",
-				$this->parent->getName(),
-			));
-		}
-
-		if ($this->parent->hasRelation($name)) {
-			throw new DefinitionNameConflictException(
-				sprintf(
-					"Definition '%s' member name '%s' is already used by a relation. Field and relation member names must be unique within a collection.",
-					$this->parent->getName(),
-					$name
-				)
-			);
-		}
-
-		if ($this->has($name)) {
-			$field = $this->get($name);
-			if ($field::class !== $class) {
-				throw new InvalidDefinitionClassException(
-					sprintf("Cannot redefine field '%s' with class '%s'; stored class is '%s'.", $name, $class, $field::class)
-				);
-			}
-
-			return $field;
-		}
-
-		$field = DefinitionFactory::create($this->parent, $name, $class, FieldInterface::class, 'field');
-		if ($type !== null && method_exists($field, 'type')) {
-			$field->type($type);
-		}
-
+		$field = $this->restoreField($name, $entry);
 		$this->fields[$name] = $field;
 
 		return $field;
@@ -206,5 +187,13 @@ final class FieldMap implements IteratorAggregate, Countable
 		}
 
 		return new ArrayIterator($fields);
+	}
+
+	/**
+	 * @param array<string, mixed> $entry
+	 */
+	protected function restoreField(string $name, array $entry): FieldInterface
+	{
+		return DefinitionFactory::restoreRuntime($this->parent, $name, $entry, FieldInterface::class, 'field');
 	}
 }

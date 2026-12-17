@@ -8,7 +8,7 @@ use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Field\Generator\UuidGenerator;
 use ON\Data\Definition\Field\Generator\When;
-use ON\Data\Definition\Relation\M2MRelation;
+use ON\Data\Definition\Relation\MutableM2MRelation;
 use ON\Data\ORM\Exception\PersistenceException;
 use ON\Data\ORM\History\FlushHistory;
 use ON\Data\ORM\Persistence\DeleteCommand;
@@ -417,7 +417,7 @@ final class FlushLifecycleTest extends TestCase
 			->primaryKey('post_id', 'tag_id')
 			->field('post_id', 'int')->end()
 			->field('tag_id', 'int')->end();
-		$posts->relation('tags', M2MRelation::class)
+		$posts->relation('tags', MutableM2MRelation::class)
 			->collection('tags')
 			->innerKey('id')
 			->outerKey('id')

@@ -6,17 +6,23 @@ namespace Tests\ON\Data\Architecture;
 
 use ArrayAccess;
 use ON\Data\Definition\Collection\Collection;
+use ON\Data\Definition\Collection\MutableCollection;
+use ON\Data\Definition\Display\MutableRawDisplay;
 use ON\Data\Definition\Display\RawDisplay;
 use ON\Data\Definition\Field\Field;
+use ON\Data\Definition\Field\MutableField;
 use ON\Data\Definition\Interface\AbstractInterface;
 use ON\Data\Definition\Internal\DefinitionFactory;
 use ON\Data\Definition\Metadata\MetadataMap;
 use ON\Data\Definition\Plugin\CycleCollectionPlugin;
 use ON\Data\Definition\Plugin\DefinitionPlugin;
+use ON\Data\Definition\Plugin\MutableCycleCollectionPlugin;
+use ON\Data\Definition\Plugin\MutableUiDefinitionPlugin;
 use ON\Data\Definition\Plugin\UiDefinitionPlugin;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\AbstractRelation;
 use ON\Data\Definition\Relation\M2MThrough;
+use ON\Data\Definition\Relation\MutableM2MThrough;
 use ON\Data\Support\DefinitionNode;
 use PHPUnit\Framework\TestCase;
 use RecursiveDirectoryIterator;
@@ -37,13 +43,19 @@ final class DefinitionFactoryArchitectureTest extends TestCase
 	{
 		$classes = [
 			Collection::class,
+			MutableCollection::class,
 			Field::class,
+			MutableField::class,
 			AbstractRelation::class,
 			RawDisplay::class,
+			MutableRawDisplay::class,
 			AbstractInterface::class,
 			M2MThrough::class,
+			MutableM2MThrough::class,
 			UiDefinitionPlugin::class,
+			MutableUiDefinitionPlugin::class,
 			CycleCollectionPlugin::class,
+			MutableCycleCollectionPlugin::class,
 		];
 
 		foreach ($classes as $class) {

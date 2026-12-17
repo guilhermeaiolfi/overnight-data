@@ -4,10 +4,11 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\Definition;
 
-use ON\Data\Definition\Collection\CollectionDraft;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Collection\MutableCollection;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Plugin\CycleCollectionPlugin;
+use ON\Data\Definition\Plugin\MutableCycleCollectionPlugin;
 use PHPUnit\Framework\TestCase;
 use stdClass;
 use Tests\ON\Data\Fixture\CustomMapper;
@@ -22,8 +23,9 @@ final class RegistryCollectionTest extends TestCase
 		$usersDraft = $definitions->collection('users');
 		$postsDraft = $definitions->collection('posts');
 
-		self::assertInstanceOf(CollectionDraft::class, $usersDraft);
-		self::assertNotInstanceOf(CollectionInterface::class, $usersDraft);
+		self::assertInstanceOf(MutableCollection::class, $usersDraft);
+		self::assertInstanceOf(CollectionInterface::class, $usersDraft);
+		self::assertFalse($usersDraft->isBuilt());
 		self::assertSame('users', $usersDraft->getName());
 		self::assertSame('users', $usersDraft->getTable());
 		self::assertSame($usersDraft, $definitions->getCollection('users'));
@@ -63,7 +65,7 @@ final class RegistryCollectionTest extends TestCase
 		$draft
 			->database('analytics')
 			->parentCollection('base_report')
-			->extend(CycleCollectionPlugin::class)
+			->extend(MutableCycleCollectionPlugin::class)
 				->entity(stdClass::class)
 				->scope('ReportScope')
 				->repository('ReportRepository')

@@ -22,7 +22,7 @@ use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Field\SqlDefault;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\ForeignKeyAction;
-use ON\Data\Definition\Relation\M2MRelation;
+use ON\Data\Definition\Relation\MutableM2MRelation;
 use PHPUnit\Framework\TestCase;
 
 final class SqliteSchemaEndToEndTest extends TestCase
@@ -152,7 +152,7 @@ final class SqliteSchemaEndToEndTest extends TestCase
 			->field('tag_id', 'int')->end()
 			->end();
 		$definitions->getCollection('post')
-			?->relation('tags', M2MRelation::class)
+			?->relation('tags', MutableM2MRelation::class)
 			->collection('tag')
 			->innerKey('id')
 			->outerKey('id')
@@ -391,7 +391,7 @@ final class SqliteSchemaEndToEndTest extends TestCase
 			->end();
 
 		$definitions->getCollection('post')
-			?->relation('tags', M2MRelation::class)
+			?->relation('tags', MutableM2MRelation::class)
 			->collection('tag')
 			->innerKey('id')
 			->outerKey('id')

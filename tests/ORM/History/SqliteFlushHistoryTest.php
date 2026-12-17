@@ -9,7 +9,7 @@ use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Field\Generator\DatabaseGenerator;
 use ON\Data\Definition\Field\Generator\When;
-use ON\Data\Definition\Relation\M2MRelation;
+use ON\Data\Definition\Relation\MutableM2MRelation;
 use ON\Data\ORM\Exception\PersistenceException;
 use ON\Data\ORM\Exception\UnexpectedAffectedRowsException;
 use ON\Data\ORM\History\FlushChangeOperation;
@@ -593,7 +593,7 @@ final class SqliteFlushHistoryTest extends TestCase
 		$owners->belongsTo('group', 'groups')->innerKey('group_id')->outerKey('id');
 		$owners->hasMany('children', 'children')->innerKey('id')->outerKey('owner_id');
 		$owners->hasOne('profile', 'profiles')->innerKey('id')->outerKey('owner_id');
-		$owners->relation('tags', M2MRelation::class)->collection('tags')->innerKey('id')->outerKey('id')
+		$owners->relation('tags', MutableM2MRelation::class)->collection('tags')->innerKey('id')->outerKey('id')
 			->through('owner_tag')->innerKey('owner_id')->outerKey('tag_id');
 		$registry = $definitions->build();
 

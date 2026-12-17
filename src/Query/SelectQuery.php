@@ -9,6 +9,7 @@ use InvalidArgumentException;
 use ON\Data\Database\Exception\QueryNotExecutableException;
 use ON\Data\Database\QueryExecutorInterface;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\RuntimeDefinition;
 use ON\Data\Key;
 use ON\Data\Mapper\ConversionGateway;
 use function ON\Data\Mapper\map;
@@ -93,6 +94,10 @@ final class SelectQuery implements QuerySourceInterface
 		private readonly ?ConversionGateway $gateway = null,
 		?ScopeContext $scopeContext = null,
 	) {
+		if ($source instanceof CollectionInterface) {
+			RuntimeDefinition::assertBuilt($source, 'SelectQuery');
+		}
+
 		$this->selections = new SelectionList();
 		$this->selections->setDefault($this->all());
 		$this->conditions = new ConditionList();

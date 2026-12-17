@@ -4,13 +4,15 @@ declare(strict_types=1);
 
 namespace ON\Data\Definition\Relation;
 
-use ON\Data\Definition\Build\DefinitionBuildContext;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use ON\Data\ORM\Relation\Persistence\HasOnePersistencePlanner;
 use ON\Data\Query\Relation\Loader\HasOneLoader;
 use ON\Data\Support\DefinitionNode;
 
+/**
+ * Structurally read-only runtime has-one relation definition.
+ */
 class HasOneRelation extends AbstractRelation
 {
 	protected ?string $loader = HasOneLoader::class;
@@ -24,12 +26,6 @@ class HasOneRelation extends AbstractRelation
 	{
 		parent::__construct($owner, $name, $state);
 		$this->requireCollectionOwner(static::class);
-	}
-
-	public function validateForBuild(DefinitionBuildContext $context): void
-	{
-		$this->validateRequiredTargetAndKeys($context);
-		parent::validateForBuild($context);
 	}
 
 	public function getForeignKeySpecs(): array

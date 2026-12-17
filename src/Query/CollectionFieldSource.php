@@ -7,6 +7,7 @@ namespace ON\Data\Query;
 use InvalidArgumentException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Field\FieldInterface;
+use ON\Data\Definition\RuntimeDefinition;
 use ON\Data\Query\Exception\UnknownQueryFieldException;
 use ON\Data\Query\Expression\FieldRef;
 
@@ -18,6 +19,7 @@ final class CollectionFieldSource implements FieldSourceInterface
 	public function __construct(
 		private readonly CollectionInterface $collection,
 	) {
+		RuntimeDefinition::assertBuilt($collection, 'CollectionFieldSource');
 	}
 
 	public function getCollection(): CollectionInterface

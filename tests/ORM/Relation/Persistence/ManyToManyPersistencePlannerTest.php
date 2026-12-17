@@ -8,6 +8,7 @@ use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Relation\HasManyRelation;
 use ON\Data\Definition\Relation\M2MRelation;
+use ON\Data\Definition\Relation\MutableM2MRelation;
 use ON\Data\ORM\Exception\InvalidCommandException;
 use ON\Data\ORM\Exception\RelationPersistenceException;
 use ON\Data\ORM\Exception\StateException;
@@ -347,7 +348,7 @@ final class ManyToManyPersistencePlannerTest extends TestCase
 		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end();
-		$users->relation('tags', M2MRelation::class)
+		$users->relation('tags', MutableM2MRelation::class)
 			->collection('tags')
 			->innerKey('id')
 			->outerKey('id')
@@ -381,7 +382,7 @@ final class ManyToManyPersistencePlannerTest extends TestCase
 		$accounts = $definitions->collection('accounts')
 			->primaryKey('id')
 			->field('id', 'int')->end();
-		$accounts->relation('roles', M2MRelation::class)
+		$accounts->relation('roles', MutableM2MRelation::class)
 			->collection('roles')
 			->innerKey('id')
 			->outerKey('id')
@@ -421,7 +422,7 @@ final class ManyToManyPersistencePlannerTest extends TestCase
 			->primaryKey('tenant_id', 'user_id')
 			->field('tenant_id', 'int')->end()
 			->field('user_id', 'int')->end();
-		$users->relation('roles', M2MRelation::class)
+		$users->relation('roles', MutableM2MRelation::class)
 			->collection('roles')
 			->innerKey(['tenant_id', 'user_id'])
 			->outerKey(['tenant_id', 'role_id'])
@@ -448,7 +449,7 @@ final class ManyToManyPersistencePlannerTest extends TestCase
 		$tags = $definitions->collection('tags')->primaryKey('id', 'shard_id')->field('tenant_id', 'int')->end()->field('id', 'int')->end()->field('shard_id', 'int')->end();
 		$definitions->collection('user_tag')->field('tenant_id', 'int')->end()->field('user_id', 'int')->end()->field('tag_id', 'int')->end();
 		$users = $definitions->collection('users')->primaryKey('id')->field('tenant_id', 'int')->end()->field('id', 'int')->end();
-		$users->relation('tags', M2MRelation::class)
+		$users->relation('tags', MutableM2MRelation::class)
 			->collection('tags')
 			->innerKey(['tenant_id', 'id'])
 			->outerKey(['tenant_id', 'id'])

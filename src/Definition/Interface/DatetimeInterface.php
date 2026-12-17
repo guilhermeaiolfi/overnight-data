@@ -8,9 +8,9 @@ use ON\Data\Definition\Internal\PlainData;
 
 class DatetimeInterface extends AbstractInterface
 {
-	private bool $includeSeconds = false;
+	protected bool $includeSeconds = false;
 
-	private bool $use24hFormat = false;
+	protected bool $use24hFormat = false;
 
 	protected function exportState(): array
 	{
@@ -30,25 +30,9 @@ class DatetimeInterface extends AbstractInterface
 		}
 	}
 
-	public function use24hFormat(bool $use24hFormat): static
-	{
-		$this->assertMutable('use24hFormat');
-		$this->use24hFormat = $use24hFormat;
-
-		return $this;
-	}
-
 	public function is24hFormat(): bool
 	{
 		return $this->use24hFormat;
-	}
-
-	public function includeSeconds(bool $includeSeconds): static
-	{
-		$this->assertMutable('includeSeconds');
-		$this->includeSeconds = $includeSeconds;
-
-		return $this;
 	}
 
 	public function hasSeconds(): bool

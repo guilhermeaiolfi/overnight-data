@@ -4,51 +4,49 @@ declare(strict_types=1);
 
 namespace ON\Data\Definition\Field;
 
-use InvalidArgumentException;
-use ON\Data\Definition\Collection\AbstractCollection;
+use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Field\Generator\DatabaseGenerator;
 use ON\Data\Definition\Field\Generator\FieldGeneratorInterface;
-use ON\Data\Definition\Field\Generator\GeneratorDefinitionArgInterface;
-use ON\Data\Definition\Field\Generator\NowGenerator;
-use ON\Data\Definition\Field\Generator\PhpFieldGeneratorInterface;
-use ON\Data\Definition\Field\Generator\UuidGenerator;
 use ON\Data\Definition\Field\Generator\When;
 use ON\Data\Definition\Internal\PlainData;
 use ON\Data\Mapper\StorageType;
 use ON\Data\Mapper\StorageTypeKind;
 
+/**
+ * Structurally read-only schema state and getters shared by {@see Field} and mutable field subclasses.
+ */
 trait SchemaTrait
 {
-	private bool $nullable = false;
+	protected bool $nullable = false;
 
-	private bool $hidden = false;
+	protected bool $hidden = false;
 
-	private bool $unique = false;
+	protected bool $unique = false;
 
-	private bool $indexed = false;
+	protected bool $indexed = false;
 
-	private int $maxLength = 255;
+	protected int $maxLength = 255;
 
-	private ?int $numericPrecision = null;
+	protected ?int $numericPrecision = null;
 
-	private ?int $numericScale = null;
+	protected ?int $numericScale = null;
 
-	private bool $unsigned = false;
+	protected bool $unsigned = false;
 
-	private mixed $default = null;
+	protected mixed $default = null;
 
-	private bool $hasDefault = false;
+	protected bool $hasDefault = false;
 
-	private bool $castDefault = false;
+	protected bool $castDefault = false;
 
-	private string|StorageType|null $dataType = null;
+	protected string|StorageType|null $dataType = null;
 
-	private bool $autoIncrement = false;
+	protected bool $autoIncrement = false;
 
 	/** @var array{class: class-string<FieldGeneratorInterface>, arg: mixed, when: int}|null */
-	private ?array $generator = null;
+	protected ?array $generator = null;
 
-	private bool $filterable = true;
+	protected bool $filterable = true;
 
 	/**
 	 * @return array<string, mixed>
@@ -155,35 +153,9 @@ trait SchemaTrait
 		}
 	}
 
-	public function numericPrecision(?int $numeric_precision): static
-	{
-		$this->assertMutable('numericPrecision');
-
-		if ($numeric_precision !== null && $numeric_precision < 0) {
-			throw new InvalidArgumentException('Numeric precision must be non-negative.');
-		}
-
-		$this->numericPrecision = $numeric_precision;
-
-		return $this;
-	}
-
 	public function getNumericPrecision(): ?int
 	{
 		return $this->numericPrecision;
-	}
-
-	public function numericScale(?int $numeric_scale): static
-	{
-		$this->assertMutable('numericScale');
-
-		if ($numeric_scale !== null && $numeric_scale < 0) {
-			throw new InvalidArgumentException('Numeric scale must be non-negative.');
-		}
-
-		$this->numericScale = $numeric_scale;
-
-		return $this;
 	}
 
 	public function getNumericScale(): ?int
@@ -191,55 +163,9 @@ trait SchemaTrait
 		return $this->numericScale;
 	}
 
-	public function decimal(int $precision, int $scale = 0): static
-	{
-		$this->assertMutable('decimal');
-
-		if ($precision < 1) {
-			throw new InvalidArgumentException('Decimal precision must be at least 1.');
-		}
-
-		if ($scale < 0) {
-			throw new InvalidArgumentException('Numeric scale must be non-negative.');
-		}
-
-		if ($scale > $precision) {
-			throw new InvalidArgumentException('Decimal scale cannot exceed precision.');
-		}
-
-		$this->numericPrecision = $precision;
-		$this->numericScale = $scale;
-
-		return $this;
-	}
-
-	public function unsigned(bool $unsigned = true): static
-	{
-		$this->assertMutable('unsigned');
-		$this->unsigned = $unsigned;
-
-		return $this;
-	}
-
 	public function isUnsigned(): bool
 	{
 		return $this->unsigned;
-	}
-
-	public function autoIncrement(bool $auto_increment): static
-	{
-		$this->assertMutable('autoIncrement');
-		$this->autoIncrement = $auto_increment;
-
-		if ($auto_increment) {
-			return $this->generator(DatabaseGenerator::class, null, When::INSERT);
-		}
-
-		if ($this->generator !== null && is_a($this->generator['class'], DatabaseGenerator::class, true)) {
-			$this->generator = null;
-		}
-
-		return $this;
 	}
 
 	public function isAutoIncrement(): bool
@@ -249,66 +175,6 @@ trait SchemaTrait
 		}
 
 		return $this->isDatabaseGenerated() && $this->isGeneratedWhen(When::INSERT);
-	}
-
-	/**
-	 * Declare how this field's value is produced.
-	 *
-	 * Definitions stay serializable as plain data: instances are flattened to class + arg.
-	 * `$arg` may be a scalar, list (constructor args), or associative config array.
-	 *
-	 * @param class-string<FieldGeneratorInterface>|FieldGeneratorInterface $generator
-	 *        Use {@see DatabaseGenerator} for DB-owned values (optional $arg = sequence name).
-	 *        Use {@see UuidGenerator}, {@see NowGenerator}, or another {@see PhpFieldGeneratorInterface} for PHP values.
-	 * @param int|null $when Bitmask of {@see When} flags; defaults to {@see When::INSERT}
-	 */
-	public function generator(
-		string|FieldGeneratorInterface $generator,
-		mixed $arg = null,
-		?int $when = null,
-	): static {
-		$this->assertMutable('generator');
-
-		if ($generator instanceof FieldGeneratorInterface) {
-			$class = $generator::class;
-			if ($arg === null) {
-				if (! $generator instanceof GeneratorDefinitionArgInterface) {
-					throw new InvalidArgumentException(sprintf(
-						'Generator instance "%s" must implement %s (or pass an explicit $arg) so definitions can be serialized.',
-						$class,
-						GeneratorDefinitionArgInterface::class,
-					));
-				}
-
-				$arg = $generator->getDefinitionArg();
-			}
-		} else {
-			$class = trim($generator);
-		}
-
-		if ($class === '' || ! is_a($class, FieldGeneratorInterface::class, true)) {
-			throw new InvalidArgumentException(sprintf(
-				'Field generator must be a class implementing %s.',
-				FieldGeneratorInterface::class,
-			));
-		}
-
-		$when ??= When::INSERT;
-		if ($when <= 0) {
-			throw new InvalidArgumentException('Field generator $when must be a positive When bitmask.');
-		}
-
-		$sanitizedArg = PlainData::sanitize($arg, 'field.generator.arg');
-
-		/** @var class-string<FieldGeneratorInterface> $class */
-		$this->generator = [
-			'class' => $class,
-			'arg' => $sanitizedArg,
-			'when' => $when,
-		];
-		$this->autoIncrement = is_a($class, DatabaseGenerator::class, true);
-
-		return $this;
 	}
 
 	/**
@@ -355,17 +221,9 @@ trait SchemaTrait
 	{
 		$parent = $this->owner();
 
-		return $parent instanceof AbstractCollection
+		return $parent instanceof Collection
 			&& $parent->hasPrimaryKey()
 			&& in_array($this->getName(), $parent->getPrimaryKey(), true);
-	}
-
-	public function filterable(bool $filterable = true): static
-	{
-		$this->assertMutable('filterable');
-		$this->filterable = $filterable;
-
-		return $this;
 	}
 
 	public function isFilterable(): bool
@@ -373,29 +231,9 @@ trait SchemaTrait
 		return $this->filterable;
 	}
 
-	public function dataType(string|StorageType|null $data_type): static
-	{
-		$this->assertMutable('dataType');
-		$this->dataType = $data_type;
-
-		return $this;
-	}
-
 	public function getDataType(): string|StorageType|null
 	{
 		return $this->dataType;
-	}
-
-	public function default(mixed $default, bool $castDefault = true): static
-	{
-		$this->assertMutable('default');
-		$this->default = $default instanceof SqlDefault
-			? $default
-			: PlainData::sanitize($default, 'field.default');
-		$this->hasDefault = true;
-		$this->castDefault = $castDefault;
-
-		return $this;
 	}
 
 	public function getDefault(): mixed
@@ -413,22 +251,9 @@ trait SchemaTrait
 		return $this->castDefault;
 	}
 
-	public function defaultValue(mixed $default_value): static
-	{
-		return $this->default($default_value, false);
-	}
-
 	public function getDefaultValue(): mixed
 	{
 		return $this->getDefault();
-	}
-
-	public function maxLength(int $max_length): static
-	{
-		$this->assertMutable('maxLength');
-		$this->maxLength = $max_length;
-
-		return $this;
 	}
 
 	public function getMaxLength(): int
@@ -436,25 +261,9 @@ trait SchemaTrait
 		return $this->maxLength;
 	}
 
-	public function nullable(bool $nullable): static
-	{
-		$this->assertMutable('nullable');
-		$this->nullable = $nullable;
-
-		return $this;
-	}
-
 	public function isNullable(): bool
 	{
 		return $this->nullable;
-	}
-
-	public function hidden(bool $hidden): static
-	{
-		$this->assertMutable('hidden');
-		$this->hidden = $hidden;
-
-		return $this;
 	}
 
 	public function isHidden(): bool
@@ -462,25 +271,9 @@ trait SchemaTrait
 		return $this->hidden;
 	}
 
-	public function unique(bool $unique): static
-	{
-		$this->assertMutable('unique');
-		$this->unique = $unique;
-
-		return $this;
-	}
-
 	public function isUnique(): bool
 	{
 		return $this->unique;
-	}
-
-	public function indexed(bool $indexed): static
-	{
-		$this->assertMutable('indexed');
-		$this->indexed = $indexed;
-
-		return $this;
 	}
 
 	public function isIndexed(): bool

@@ -4,21 +4,17 @@ declare(strict_types=1);
 
 namespace ON\Data\Definition\Relation;
 
-use ON\Data\Definition\Build\DefinitionBuildContext;
 use ON\Data\ORM\Relation\Persistence\HasManyPersistencePlanner;
 use ON\Data\Query\Relation\Loader\HasManyLoader;
 
+/**
+ * Structurally read-only runtime has-many relation definition.
+ */
 class HasManyRelation extends AbstractRelation
 {
 	protected ?string $loader = HasManyLoader::class;
 
 	protected ?string $persistencePlanner = HasManyPersistencePlanner::class;
-
-	public function validateForBuild(DefinitionBuildContext $context): void
-	{
-		$this->validateRequiredTargetAndKeys($context);
-		parent::validateForBuild($context);
-	}
 
 	public function getCardinality(): RelationCardinality
 	{

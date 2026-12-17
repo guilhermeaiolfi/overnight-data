@@ -6,40 +6,19 @@ namespace ON\Data\Definition\Interface;
 
 use ON\Data\Definition\Exception\InvalidDefinitionClassException;
 use ON\Data\Definition\Internal\DefinitionFactory;
+use ON\Data\Definition\MutableDefinitionInterface;
+use ON\Data\Definition\Plugin\UiDefinitionPlugin;
 use ON\Data\Support\DefinitionNode;
 
+/**
+ * Structurally read-only interface widget access for {@see UiDefinitionPlugin}.
+ */
 trait InterfaceTrait
 {
 	protected ?InterfaceInterface $interface = null;
 
 	/** @var array<string, mixed>|null */
-	private ?array $pendingInterface = null;
-
-	/**
-	 * @template T of InterfaceInterface
-	 * @param class-string<T> $className
-	 * @return T
-	 */
-	public function interface(string $className): InterfaceInterface
-	{
-		$this->assertMutable('interface');
-
-		if ($this->interface !== null || $this->pendingInterface !== null) {
-			$interface = $this->getInterface();
-			if ($interface === null || $interface::class !== $className) {
-				throw new InvalidDefinitionClassException(sprintf('Invalid interface class "%s".', $className));
-			}
-
-			/** @var T $interface */
-			return $interface;
-		}
-
-		/** @var T $interface */
-		$interface = DefinitionFactory::createInterface($this, 'interface', $className);
-		$this->interface = $interface;
-
-		return $interface;
-	}
+	protected ?array $pendingInterface = null;
 
 	public function hasInterface(): bool
 	{
@@ -56,7 +35,9 @@ trait InterfaceTrait
 			return null;
 		}
 
-		$this->interface = DefinitionFactory::restoreInterface($this, 'interface', $this->pendingInterface);
+		$this->interface = $this instanceof MutableDefinitionInterface
+			? DefinitionFactory::restoreAuthoringInterface($this, 'interface', $this->pendingInterface)
+			: DefinitionFactory::restoreRuntimeInterface($this, 'interface', $this->pendingInterface);
 		$this->pendingInterface = null;
 
 		return $this->interface;
@@ -91,5 +72,26 @@ trait InterfaceTrait
 		}
 
 		return $this->pendingInterface;
+	}
+
+	/**
+	 * @return array<string, mixed>|null
+	 */
+	protected function exportRuntimeInterfaceState(): ?array
+	{
+		$interface = $this->getInterface();
+		if ($interface === null) {
+			return null;
+		}
+
+		if (! $interface instanceof DefinitionNode) {
+			throw new InvalidDefinitionClassException(sprintf(
+				'Interface class "%s" must extend %s.',
+				$interface::class,
+				DefinitionNode::class,
+			));
+		}
+
+		return $interface->exportRuntimeDefinition();
 	}
 }

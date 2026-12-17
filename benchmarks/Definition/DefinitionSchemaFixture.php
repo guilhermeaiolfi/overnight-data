@@ -5,17 +5,17 @@ declare(strict_types=1);
 namespace Benchmarks\ON\Data\Definition;
 
 use ON\Data\Definition\Definitions;
-use ON\Data\Definition\Display\RawDisplay;
+use ON\Data\Definition\Display\MutableRawDisplay;
 use ON\Data\Definition\Field\Generator\NowGenerator;
 use ON\Data\Definition\Field\Generator\UuidGenerator;
 use ON\Data\Definition\Field\Generator\When;
-use ON\Data\Definition\Interface\DatetimeInterface;
-use ON\Data\Definition\Interface\DropdownInterface;
-use ON\Data\Definition\Interface\TextareaInterface;
-use ON\Data\Definition\Plugin\CycleCollectionPlugin;
-use ON\Data\Definition\Plugin\UiDefinitionPlugin;
+use ON\Data\Definition\Interface\MutableDatetimeInterface;
+use ON\Data\Definition\Interface\MutableDropdownInterface;
+use ON\Data\Definition\Interface\MutableTextareaInterface;
+use ON\Data\Definition\Plugin\MutableCycleCollectionPlugin;
+use ON\Data\Definition\Plugin\MutableUiDefinitionPlugin;
 use ON\Data\Definition\Relation\ForeignKeyAction;
-use ON\Data\Definition\Relation\M2MRelation;
+use ON\Data\Definition\Relation\MutableM2MRelation;
 use ReflectionReference;
 use RuntimeException;
 
@@ -127,7 +127,7 @@ final class DefinitionSchemaFixture
 			->metadata('domain', $domain)
 			->metadata('tier', $module === 1 ? 'core' : 'tenant')
 			->metadata('audit', ['enabled' => true, 'retention_days' => 365])
-			->extend(CycleCollectionPlugin::class)->entity($entityNamespace . 'Account')
+			->extend(MutableCycleCollectionPlugin::class)->entity($entityNamespace . 'Account')
 				->repository($entityNamespace . 'AccountRepository')->mapper($entityNamespace . 'AccountMapper')->end()
 			->field('id', 'int')->unsigned(true)->autoIncrement(true)->end()
 			->field('code', 'string')->maxLength(32)->required(true)
@@ -138,15 +138,15 @@ final class DefinitionSchemaFixture
 				->unique(true)->indexed(true)->end()
 			->field('plan', 'string')->maxLength(32)->default('starter')
 				->metadata('group', 'billing')
-				->extend(UiDefinitionPlugin::class)
-					->interface(DropdownInterface::class)
+				->extend(MutableUiDefinitionPlugin::class)
+					->interface(MutableDropdownInterface::class)
 						->choices([
 							'starter' => 'Starter',
 							'pro' => 'Pro',
 							'enterprise' => 'Enterprise',
 						])
 						->allowOther(false)->allowNone(false)->end()
-					->display(RawDisplay::class)->type('badge')->end()
+					->display(MutableRawDisplay::class)->type('badge')->end()
 				->end()
 			->end()
 			->field('active', 'bool')->default(true)->indexed(true)->end()
@@ -169,7 +169,7 @@ final class DefinitionSchemaFixture
 			->metadata('domain', $domain)
 			->metadata('pii', true)
 			->metadata('search_weight', 10)
-			->extend(CycleCollectionPlugin::class)->entity($entityNamespace . 'User')
+			->extend(MutableCycleCollectionPlugin::class)->entity($entityNamespace . 'User')
 				->repository($entityNamespace . 'UserRepository')->mapper($entityNamespace . 'UserMapper')->end()
 			->field('id', 'int')->unsigned(true)->autoIncrement(true)->end()
 			->field('uuid', 'string')->maxLength(36)
@@ -181,29 +181,29 @@ final class DefinitionSchemaFixture
 				->end()
 			->field('role', 'string')->maxLength(32)->default('member')
 				->metadata('category', 'access')
-				->extend(UiDefinitionPlugin::class)
-					->interface(DropdownInterface::class)
+				->extend(MutableUiDefinitionPlugin::class)
+					->interface(MutableDropdownInterface::class)
 						->choices([
 							'owner' => 'Owner',
 							'admin' => 'Admin',
 							'member' => 'Member',
 						])
 						->allowOther(false)->allowNone(false)->end()
-					->display(RawDisplay::class)->type('label')->end()
+					->display(MutableRawDisplay::class)->type('label')->end()
 				->end()
 			->end()
 			->field('password_hash', 'string')->maxLength(255)->sensible(true)->filterable(false)->end()
 			->field('locale', 'string')->maxLength(16)->default('en-US')->end()
 			->field('bio', 'text')->nullable(true)
-				->extend(UiDefinitionPlugin::class)
-					->interface(TextareaInterface::class)->trim(true)->limit(2000)->end()
-					->display(RawDisplay::class)->type('text')->end()
+				->extend(MutableUiDefinitionPlugin::class)
+					->interface(MutableTextareaInterface::class)->trim(true)->limit(2000)->end()
+					->display(MutableRawDisplay::class)->type('text')->end()
 				->end()
 			->end()
 			->field('last_login_at', 'datetime')->nullable(true)
-				->extend(UiDefinitionPlugin::class)
-					->interface(DatetimeInterface::class)->use24hFormat(true)->includeSeconds(false)->end()
-					->display(RawDisplay::class)->type('datetime')->end()
+				->extend(MutableUiDefinitionPlugin::class)
+					->interface(MutableDatetimeInterface::class)->use24hFormat(true)->includeSeconds(false)->end()
+					->display(MutableRawDisplay::class)->type('datetime')->end()
 				->end()
 			->end()
 			->field('created_at', 'datetime')->generator(NowGenerator::class, null, When::INSERT)->end()
@@ -218,7 +218,7 @@ final class DefinitionSchemaFixture
 			->table($profilesName)->primaryKey('id')
 			->metadata('domain', $domain)
 			->metadata('visibility', 'internal')
-			->extend(CycleCollectionPlugin::class)->entity($entityNamespace . 'Profile')
+			->extend(MutableCycleCollectionPlugin::class)->entity($entityNamespace . 'Profile')
 				->repository($entityNamespace . 'ProfileRepository')->end()
 			->field('id', 'int')->unsigned(true)->autoIncrement(true)->end()
 			->field('headline', 'string')->maxLength(180)->nullable(true)->searchable(true)->end()
@@ -237,7 +237,7 @@ final class DefinitionSchemaFixture
 			->table($tagsName)->primaryKey('id')
 			->metadata('domain', $domain)
 			->metadata('color_coded', true)
-			->extend(CycleCollectionPlugin::class)->entity($entityNamespace . 'Tag')
+			->extend(MutableCycleCollectionPlugin::class)->entity($entityNamespace . 'Tag')
 				->repository($entityNamespace . 'TagRepository')->end()
 			->field('id', 'int')->unsigned(true)->autoIncrement(true)->end()
 			->field('account_id', 'int')->unsigned(true)->indexed(true)->end()
@@ -255,7 +255,7 @@ final class DefinitionSchemaFixture
 			->table($tasksName)->primaryKey('id')
 			->metadata('domain', $domain)
 			->metadata('workflow', ['statuses' => ['open', 'in_progress', 'done']])
-			->extend(CycleCollectionPlugin::class)->entity($entityNamespace . 'Task')
+			->extend(MutableCycleCollectionPlugin::class)->entity($entityNamespace . 'Task')
 				->repository($entityNamespace . 'TaskRepository')->mapper($entityNamespace . 'TaskMapper')->end()
 			->field('id', 'int')->unsigned(true)->autoIncrement(true)->end()
 			->field('uuid', 'string')->maxLength(36)
@@ -265,29 +265,29 @@ final class DefinitionSchemaFixture
 			->field('title', 'string')->maxLength(200)->required(true)->searchable(true)
 				->validation('required|max:200', ['required' => 'Task title is required.'])->end()
 			->field('status', 'string')->maxLength(32)->default('open')->indexed(true)
-				->extend(UiDefinitionPlugin::class)
-					->interface(DropdownInterface::class)
+				->extend(MutableUiDefinitionPlugin::class)
+					->interface(MutableDropdownInterface::class)
 						->choices([
 							'open' => 'Open',
 							'in_progress' => 'In Progress',
 							'done' => 'Done',
 						])
 						->allowOther(false)->allowNone(false)->end()
-					->display(RawDisplay::class)->type('badge')->end()
+					->display(MutableRawDisplay::class)->type('badge')->end()
 				->end()
 			->end()
 			->field('priority', 'int')->default(2)->indexed(true)->end()
 			->field('estimate_hours', 'float')->decimal(6, 2)->nullable(true)->end()
 			->field('due_at', 'datetime')->nullable(true)
-				->extend(UiDefinitionPlugin::class)
-					->interface(DatetimeInterface::class)->use24hFormat(true)->includeSeconds(false)->end()
-					->display(RawDisplay::class)->type('datetime')->end()
+				->extend(MutableUiDefinitionPlugin::class)
+					->interface(MutableDatetimeInterface::class)->use24hFormat(true)->includeSeconds(false)->end()
+					->display(MutableRawDisplay::class)->type('datetime')->end()
 				->end()
 			->end()
 			->field('notes', 'text')->nullable(true)
-				->extend(UiDefinitionPlugin::class)
-					->interface(TextareaInterface::class)->trim(true)->limit(4000)->end()
-					->display(RawDisplay::class)->type('text')->end()
+				->extend(MutableUiDefinitionPlugin::class)
+					->interface(MutableTextareaInterface::class)->trim(true)->limit(4000)->end()
+					->display(MutableRawDisplay::class)->type('text')->end()
 				->end()
 			->end()
 			->field('created_at', 'datetime')->generator(NowGenerator::class, null, When::INSERT)->end()
@@ -305,7 +305,7 @@ final class DefinitionSchemaFixture
 			->table($taskTagsName)->primaryKey('task_id', 'tag_id')
 			->metadata('domain', $domain)
 			->metadata('junction', true)
-			->extend(CycleCollectionPlugin::class)->entity($entityNamespace . 'TaskTag')->end()
+			->extend(MutableCycleCollectionPlugin::class)->entity($entityNamespace . 'TaskTag')->end()
 			->field('task_id', 'int')->unsigned(true)->end()
 			->field('tag_id', 'int')->unsigned(true)->end()
 			->field('sort_order', 'int')->default(0)->end()
@@ -330,11 +330,11 @@ final class DefinitionSchemaFixture
 		$users->hasMany('assigned_tasks', $tasksName)->innerKey('id')->outerKey('assignee_id')
 			->where(['status' => 'open'])->end();
 
-		$tasks->relation('tags', M2MRelation::class)->collection($tagsName)->innerKey('id')->outerKey('id')
+		$tasks->relation('tags', MutableM2MRelation::class)->collection($tagsName)->innerKey('id')->outerKey('id')
 			->through($taskTagsName)->innerKey('task_id')->outerKey('tag_id')->end()
 			->metadata('ui_group', 'taxonomy')->end();
 
-		$tags->relation('tasks', M2MRelation::class)->collection($tasksName)->innerKey('id')->outerKey('id')
+		$tags->relation('tasks', MutableM2MRelation::class)->collection($tasksName)->innerKey('id')->outerKey('id')
 			->through($taskTagsName)->innerKey('tag_id')->outerKey('task_id')->end()
 			->end();
 	}

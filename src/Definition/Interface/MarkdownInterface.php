@@ -9,16 +9,16 @@ use ON\Data\Definition\Internal\PlainData;
 class MarkdownInterface extends AbstractInterface
 {
 	/** @var array<array-key, mixed> */
-	private array $toolbar = [];
+	protected array $toolbar = [];
 
-	private string $view = 'editor';
+	protected string $view = 'editor';
 
-	private string $folder = 'root';
+	protected string $folder = 'root';
 
-	private int $limit = 255;
+	protected int $limit = 255;
 
 	/** @var array<array-key, mixed> */
-	private array $customSyntax = [];
+	protected array $customSyntax = [];
 
 	protected function exportState(): array
 	{
@@ -51,17 +51,6 @@ class MarkdownInterface extends AbstractInterface
 	}
 
 	/**
-	 * @param array<array-key, mixed> $toolbar
-	 */
-	public function toolbar(array $toolbar): static
-	{
-		$this->assertMutable('toolbar');
-		$this->toolbar = PlainData::sanitizeArray($toolbar, static::class . '.toolbar');
-
-		return $this;
-	}
-
-	/**
 	 * @return array<array-key, mixed>
 	 */
 	public function getToolbar(): array
@@ -69,25 +58,9 @@ class MarkdownInterface extends AbstractInterface
 		return $this->toolbar;
 	}
 
-	public function folder(string $folder): static
-	{
-		$this->assertMutable('folder');
-		$this->folder = $folder;
-
-		return $this;
-	}
-
 	public function getFolder(): string
 	{
 		return $this->folder;
-	}
-
-	public function limit(int $limit): static
-	{
-		$this->assertMutable('limit');
-		$this->limit = $limit;
-
-		return $this;
 	}
 
 	public function getLimit(): int
@@ -95,28 +68,9 @@ class MarkdownInterface extends AbstractInterface
 		return $this->limit;
 	}
 
-	public function view(string $view): static
-	{
-		$this->assertMutable('view');
-		$this->view = $view;
-
-		return $this;
-	}
-
 	public function getView(): string
 	{
 		return $this->view;
-	}
-
-	/**
-	 * @param array<array-key, mixed> $customSyntax
-	 */
-	public function customSyntax(array $customSyntax): static
-	{
-		$this->assertMutable('customSyntax');
-		$this->customSyntax = PlainData::sanitizeArray($customSyntax, static::class . '.custom_syntax');
-
-		return $this;
 	}
 
 	/**

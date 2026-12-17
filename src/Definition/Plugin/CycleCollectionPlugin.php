@@ -7,19 +7,19 @@ namespace ON\Data\Definition\Plugin;
 use stdClass;
 
 /**
- * Cycle ORM bridge metadata for a collection (entity, repository, mapper, scope).
+ * Structurally read-only Cycle ORM bridge metadata for a collection (entity, repository, mapper, scope).
  *
  * Unused by ON\Data Session persistence, query loading, and command execution.
  */
-final class CycleCollectionPlugin extends DefinitionPlugin
+class CycleCollectionPlugin extends DefinitionPlugin
 {
-	private string $entity = stdClass::class;
+	protected string $entity = stdClass::class;
 
-	private ?string $scope = null;
+	protected ?string $scope = null;
 
-	private ?string $repository = null;
+	protected ?string $repository = null;
 
-	private ?string $mapper = null;
+	protected ?string $mapper = null;
 
 	protected function exportState(): array
 	{
@@ -42,25 +42,9 @@ final class CycleCollectionPlugin extends DefinitionPlugin
 		$this->mapper = isset($state['mapper']) && is_string($state['mapper']) ? $state['mapper'] : null;
 	}
 
-	public function entity(string $entity): self
-	{
-		$this->assertMutable('entity');
-		$this->entity = $entity;
-
-		return $this;
-	}
-
 	public function getEntity(): string
 	{
 		return $this->entity;
-	}
-
-	public function scope(?string $scope): self
-	{
-		$this->assertMutable('scope');
-		$this->scope = $scope;
-
-		return $this;
 	}
 
 	public function getScope(): ?string
@@ -68,25 +52,9 @@ final class CycleCollectionPlugin extends DefinitionPlugin
 		return $this->scope;
 	}
 
-	public function repository(?string $repository): self
-	{
-		$this->assertMutable('repository');
-		$this->repository = $repository;
-
-		return $this;
-	}
-
 	public function getRepository(): ?string
 	{
 		return $this->repository;
-	}
-
-	public function mapper(?string $mapper): self
-	{
-		$this->assertMutable('mapper');
-		$this->mapper = $mapper;
-
-		return $this;
 	}
 
 	public function getMapper(): ?string

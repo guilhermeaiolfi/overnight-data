@@ -13,6 +13,7 @@ use ON\Data\Definition\Field\Generator\PhpFieldGeneratorInterface;
 use ON\Data\Definition\Field\Generator\UuidGenerator;
 use ON\Data\Definition\Field\Generator\When;
 use ON\Data\Definition\Relation\M2MRelation;
+use ON\Data\Definition\Relation\MutableM2MRelation;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Exception\InvalidCommandException;
 use ON\Data\ORM\Exception\PersistenceException;
@@ -48,7 +49,7 @@ use PDOException;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
 use stdClass;
-use Tests\ON\Data\Fixture\CustomRelation;
+use Tests\ON\Data\Fixture\CustomMutableRelation;
 use Tests\ON\Data\ORM\Support\OrmFixture;
 use Tests\ON\Data\Smoke\Support\SqliteMemoryHarness;
 use Tests\ON\Data\Support\Relation\RecordingRelationPersistencePlanner;
@@ -347,7 +348,7 @@ final class SqliteFlushPipelineTest extends TestCase
 			->field('id', 'int')->end()
 			->field('code', 'string')->end()
 			->field('name', 'string')->end();
-		$people->relation('tags', M2MRelation::class)
+		$people->relation('tags', MutableM2MRelation::class)
 			->collection('tags')
 			->innerKey('code')
 			->outerKey('id')
@@ -436,7 +437,7 @@ final class SqliteFlushPipelineTest extends TestCase
 		$tags = $definitions->collection('tags')->primaryKey('id')->field('id', 'int')->end()->field('code_id', 'int')->end();
 		$definitions->collection('user_tag')->field('user_id', 'int')->end()->field('tag_code', 'int')->end();
 		$tags->belongsTo('code', 'codes')->innerKey('code_id')->outerKey('id')->end();
-		$users->relation('tags', M2MRelation::class)
+		$users->relation('tags', MutableM2MRelation::class)
 			->collection('tags')->innerKey('id')->outerKey('code_id')
 			->through('user_tag')->innerKey('user_id')->outerKey('tag_code')->end();
 		$registry = $definitions->build();
@@ -477,7 +478,7 @@ final class SqliteFlushPipelineTest extends TestCase
 		$users = $definitions->collection('users')->primaryKey('id')->field('id', 'int')->end()->field('tenant_id', 'int')->end();
 		$tags = $definitions->collection('tags')->primaryKey('id', 'shard_id')->field('id', 'int')->end()->field('shard_id', 'int')->end()->field('tenant_id', 'int')->end();
 		$definitions->collection('user_tag')->field('tenant_id', 'int')->end()->field('user_id', 'int')->end()->field('tag_id', 'int')->end();
-		$users->relation('tags', M2MRelation::class)
+		$users->relation('tags', MutableM2MRelation::class)
 			->collection('tags')->innerKey(['tenant_id', 'id'])->outerKey(['tenant_id', 'id'])
 			->through('user_tag')->innerKey(['tenant_id', 'user_id'])->outerKey(['tenant_id', 'tag_id'])->end();
 		$registry = $definitions->build();
@@ -547,7 +548,7 @@ final class SqliteFlushPipelineTest extends TestCase
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('tenant_id', 'int')->generator(TenantGenerator::class, 10, When::INSERT)->end()
 			->field('name', 'string')->end();
-		$users->relation('tags', M2MRelation::class)
+		$users->relation('tags', MutableM2MRelation::class)
 			->collection('tags')
 			->innerKey('id')
 			->outerKey('id')
@@ -618,7 +619,7 @@ final class SqliteFlushPipelineTest extends TestCase
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('tenant_id', 'int')->generator(TenantGenerator::class, 10, When::INSERT)->end()
 			->field('name', 'string')->end();
-		$mUsers->relation('tags', M2MRelation::class)
+		$mUsers->relation('tags', MutableM2MRelation::class)
 			->collection('tags')
 			->innerKey('id')
 			->outerKey('id')
@@ -948,7 +949,7 @@ final class SqliteFlushPipelineTest extends TestCase
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('name', 'string')->end();
-		$users->relation('logs', CustomRelation::class)
+		$users->relation('logs', CustomMutableRelation::class)
 			->collection('logs')
 			->innerKey('id')
 			->outerKey('user_id')
@@ -1370,7 +1371,7 @@ final class SqliteFlushPipelineTest extends TestCase
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('name', 'string')->end();
 
-		$users->relation('tags', M2MRelation::class)
+		$users->relation('tags', MutableM2MRelation::class)
 			->collection('tags')
 			->innerKey('id')
 			->outerKey('id')
@@ -1378,7 +1379,7 @@ final class SqliteFlushPipelineTest extends TestCase
 				->innerKey('user_id')
 				->outerKey('tag_id')
 				->end();
-		$tags->relation('users', M2MRelation::class)
+		$tags->relation('users', MutableM2MRelation::class)
 			->collection('users')
 			->innerKey('id')
 			->outerKey('id')

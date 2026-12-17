@@ -6,6 +6,7 @@ namespace ON\Data\Query\Scope;
 
 use InvalidArgumentException;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\RuntimeDefinition;
 
 final class ScopeSet
 {
@@ -28,6 +29,7 @@ final class ScopeSet
 
 	public function with(CollectionInterface $collection, Scope $scope): self
 	{
+		RuntimeDefinition::assertBuilt($collection, 'ScopeSet::with()');
 		$id = spl_object_id($collection);
 
 		foreach ($this->scopesByCollection[$id] ?? [] as $existing) {

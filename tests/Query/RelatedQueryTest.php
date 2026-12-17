@@ -6,8 +6,8 @@ namespace Tests\ON\Data\Query;
 
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
-use ON\Data\Definition\Relation\FirstOfManyRelation;
-use ON\Data\Definition\Relation\M2MRelation;
+use ON\Data\Definition\Relation\MutableFirstOfManyRelation;
+use ON\Data\Definition\Relation\MutableM2MRelation;
 use ON\Data\Query\Condition\ComparisonCondition;
 use ON\Data\Query\Condition\ComparisonOperator;
 use ON\Data\Query\Condition\ExistsCondition;
@@ -303,7 +303,7 @@ final class RelatedQueryTest extends TestCase
 		$users->hasOne('profile', 'profiles')->innerKey('id')->outerKey('userId')->end();
 		$users->belongsTo('company', 'companies')->innerKey('companyId')->outerKey('id')->end();
 		$users->hasMany('posts', 'posts')->innerKey('id')->outerKey('userId')->end();
-		$users->relation('roles', M2MRelation::class)
+		$users->relation('roles', MutableM2MRelation::class)
 			->collection('roles')
 			->innerKey('id')
 			->outerKey('id')
@@ -311,7 +311,7 @@ final class RelatedQueryTest extends TestCase
 				->innerKey('user_id')
 				->outerKey('role_id')
 				->end();
-		$users->relation('latestPost', FirstOfManyRelation::class)
+		$users->relation('latestPost', MutableFirstOfManyRelation::class)
 			->collection('posts')
 			->innerKey('id')
 			->outerKey('userId')
@@ -359,7 +359,7 @@ final class RelatedQueryTest extends TestCase
 		$articles = $definitions->collection('composite_articles');
 		$articles->field('tenantId', 'int');
 		$articles->field('slug', 'string');
-		$articles->relation('tags', M2MRelation::class)
+		$articles->relation('tags', MutableM2MRelation::class)
 			->collection('composite_tags')
 			->innerKey(['tenantId', 'slug'])
 			->outerKey(['tenantId', 'slug'])

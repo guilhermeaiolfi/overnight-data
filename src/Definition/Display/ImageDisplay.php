@@ -8,7 +8,7 @@ use ON\Data\Definition\Internal\PlainData;
 
 class ImageDisplay extends RawDisplay
 {
-	private bool $displayAsCircle = false;
+	protected bool $displayAsCircle = false;
 
 	protected function exportState(): array
 	{
@@ -24,14 +24,6 @@ class ImageDisplay extends RawDisplay
 		if (array_key_exists('displayAsCircle', $state)) {
 			$this->displayAsCircle = PlainData::requireBool($state, 'displayAsCircle', static::class);
 		}
-	}
-
-	public function displayAsCircle(bool $displayAsCircle): static
-	{
-		$this->assertMutable('displayAsCircle');
-		$this->displayAsCircle = $displayAsCircle;
-
-		return $this;
 	}
 
 	public function shouldDisplayAsCircle(): bool

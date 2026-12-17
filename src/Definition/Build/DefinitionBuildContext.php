@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace ON\Data\Definition\Build;
 
-use ON\Data\Definition\Collection\CollectionDraft;
+use ON\Data\Definition\Collection\MutableCollection;
 use ON\Data\Definition\Definitions;
 
 /**
@@ -29,13 +29,13 @@ final class DefinitionBuildContext
 		return $this->definitions->hasCollection($name);
 	}
 
-	public function getCollection(string $name): ?CollectionDraft
+	public function getCollection(string $name): ?MutableCollection
 	{
 		return $this->definitions->getCollection($name);
 	}
 
 	/**
-	 * @return array<string, CollectionDraft>
+	 * @return array<string, MutableCollection>
 	 */
 	public function getCollections(): array
 	{

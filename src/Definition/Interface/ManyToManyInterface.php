@@ -8,24 +8,24 @@ use ON\Data\Definition\Internal\PlainData;
 
 class ManyToManyInterface extends AbstractInterface
 {
-	private string $type = 'list';
+	protected string $type = 'list';
 
-	private ?string $template = null;
+	protected ?string $template = null;
 
 	/** @var array<array-key, mixed>|null */
-	private ?array $columns = null;
+	protected ?array $columns = null;
 
-	private bool $allowCreation = false;
+	protected bool $allowCreation = false;
 
-	private bool $allowSelection = false;
+	protected bool $allowSelection = false;
 
-	private bool $allowDuplication = false;
+	protected bool $allowDuplication = false;
 
-	private bool $allowSearch = false;
+	protected bool $allowSearch = false;
 
-	private bool $showLink = false;
+	protected bool $showLink = false;
 
-	private int $itemsPerPage = 15;
+	protected int $itemsPerPage = 15;
 
 	protected function exportState(): array
 	{
@@ -73,25 +73,9 @@ class ManyToManyInterface extends AbstractInterface
 		}
 	}
 
-	public function allowDuplication(bool $allowDuplication): static
-	{
-		$this->assertMutable('allowDuplication');
-		$this->allowDuplication = $allowDuplication;
-
-		return $this;
-	}
-
 	public function isAllowDuplication(): bool
 	{
 		return $this->allowDuplication;
-	}
-
-	public function showLink(bool $showLink): static
-	{
-		$this->assertMutable('showLink');
-		$this->showLink = $showLink;
-
-		return $this;
 	}
 
 	public function shouldShowLink(): bool
@@ -99,25 +83,9 @@ class ManyToManyInterface extends AbstractInterface
 		return $this->showLink;
 	}
 
-	public function allowCreation(bool $allowCreation): static
-	{
-		$this->assertMutable('allowCreation');
-		$this->allowCreation = $allowCreation;
-
-		return $this;
-	}
-
 	public function isAllowCreation(): bool
 	{
 		return $this->allowCreation;
-	}
-
-	public function allowSelection(bool $allowSelection): static
-	{
-		$this->assertMutable('allowSelection');
-		$this->allowSelection = $allowSelection;
-
-		return $this;
 	}
 
 	public function isAllowSelection(): bool
@@ -125,25 +93,9 @@ class ManyToManyInterface extends AbstractInterface
 		return $this->allowSelection;
 	}
 
-	public function allowSearch(bool $allowSearch): static
-	{
-		$this->assertMutable('allowSearch');
-		$this->allowSearch = $allowSearch;
-
-		return $this;
-	}
-
 	public function isAllowSearch(): bool
 	{
 		return $this->allowSearch;
-	}
-
-	public function itemsPerPage(int $itemsPerPage): static
-	{
-		$this->assertMutable('itemsPerPage');
-		$this->itemsPerPage = $itemsPerPage;
-
-		return $this;
 	}
 
 	public function getItemsPerPage(): int
@@ -151,43 +103,14 @@ class ManyToManyInterface extends AbstractInterface
 		return $this->itemsPerPage;
 	}
 
-	public function type(string $type): static
-	{
-		$this->assertMutable('type');
-		$this->type = $type;
-
-		return $this;
-	}
-
 	public function getType(): string
 	{
 		return $this->type;
 	}
 
-	public function template(?string $template): static
-	{
-		$this->assertMutable('template');
-		$this->template = $template;
-
-		return $this;
-	}
-
 	public function getTemplate(): ?string
 	{
 		return $this->template;
-	}
-
-	/**
-	 * @param array<array-key, mixed>|null $columns
-	 */
-	public function columns(?array $columns): static
-	{
-		$this->assertMutable('columns');
-		$this->columns = $columns !== null
-			? PlainData::sanitizeArray($columns, static::class . '.columns')
-			: null;
-
-		return $this;
 	}
 
 	/**

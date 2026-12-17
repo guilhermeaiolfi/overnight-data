@@ -8,7 +8,7 @@ use ON\Data\Definition\Internal\PlainData;
 
 class ImageInterface extends AbstractInterface
 {
-	private ?string $rootFolder = null;
+	protected ?string $rootFolder = null;
 
 	protected function exportState(): array
 	{
@@ -22,14 +22,6 @@ class ImageInterface extends AbstractInterface
 		if (array_key_exists('rootFolder', $state)) {
 			$this->rootFolder = PlainData::requireNullableString($state, 'rootFolder', static::class);
 		}
-	}
-
-	public function rootFolder(?string $rootFolder): static
-	{
-		$this->assertMutable('rootFolder');
-		$this->rootFolder = $rootFolder;
-
-		return $this;
 	}
 
 	public function getRootFolder(): ?string

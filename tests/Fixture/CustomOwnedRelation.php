@@ -5,8 +5,7 @@ declare(strict_types=1);
 namespace Tests\ON\Data\Fixture;
 
 use LogicException;
-use ON\Data\Definition\Collection\AbstractCollection;
-use ON\Data\Definition\Collection\CollectionDraft;
+use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\DefinitionInterface;
 use ON\Data\Definition\Field\FieldInterface;
@@ -21,46 +20,46 @@ use ON\Data\Query\Relation\Loader\HasManyLoader;
 use ON\Data\Query\Relation\Loader\LoaderInterface;
 use ON\Data\Support\DefinitionNode;
 
-final class CustomOwnedRelation extends DefinitionNode implements RelationInterface
+class CustomOwnedRelation extends DefinitionNode implements RelationInterface
 {
 	use MetadataTrait;
 
-	private string $collectionName = '';
+	protected string $collectionName = '';
 
-	private bool $nullable = false;
+	protected bool $nullable = false;
 
-	private bool $cascade = true;
+	protected bool $cascade = true;
 
-	private bool $foreignKey = true;
+	protected bool $foreignKey = true;
 
-	private ?ForeignKeyAction $onDelete = null;
+	protected ?ForeignKeyAction $onDelete = null;
 
-	private ?ForeignKeyAction $onUpdate = null;
+	protected ?ForeignKeyAction $onUpdate = null;
 
-	private bool $exclusive = false;
+	protected bool $exclusive = false;
 
-	private string $load = 'lazy';
-
-	/** @var list<string> */
-	private array $innerKeys = [];
+	protected string $load = 'lazy';
 
 	/** @var list<string> */
-	private array $outerKeys = [];
+	protected array $innerKeys = [];
+
+	/** @var list<string> */
+	protected array $outerKeys = [];
 
 	/** @var array<array-key, mixed> */
-	private array $where = [];
+	protected array $where = [];
 
 	/** @var array<array-key, mixed> */
-	private array $orderBy = [];
+	protected array $orderBy = [];
 
-	private ?string $loader = HasManyLoader::class;
+	protected ?string $loader = HasManyLoader::class;
 
-	private ?string $persistencePlanner = null;
+	protected ?string $persistencePlanner = null;
 
-	private ?CustomRelationOptions $options = null;
+	protected ?CustomRelationOptions $options = null;
 
 	/** @var array<string, mixed>|null */
-	private ?array $pendingOptions = null;
+	protected ?array $pendingOptions = null;
 
 	protected function exportState(): array
 	{
@@ -84,6 +83,20 @@ final class CustomOwnedRelation extends DefinitionNode implements RelationInterf
 				? $this->options->exportDefinition()
 				: $this->pendingOptions,
 		];
+	}
+
+	protected function exportRuntimeState(): array
+	{
+		$state = parent::exportRuntimeState();
+		$state['options'] = $this->exportRuntimeChild(
+			'options',
+			$this->options,
+			$this->pendingOptions,
+			CustomRelationOptions::class,
+			'relation options',
+		);
+
+		return $state;
 	}
 
 	protected function hydrateState(array $state): void
@@ -126,11 +139,11 @@ final class CustomOwnedRelation extends DefinitionNode implements RelationInterf
 		if (isset($state['orderBy']) && is_array($state['orderBy'])) {
 			$this->orderBy = self::sanitizePlainDataArray($state['orderBy'], 'custom_relation.orderBy');
 		}
-		if (array_key_exists('loader', $state)) {
-			$this->loader = is_string($state['loader']) ? $state['loader'] : null;
+		if (isset($state['loader']) && is_string($state['loader']) && $state['loader'] !== '') {
+			$this->loader = $state['loader'];
 		}
-		if (array_key_exists('persistencePlanner', $state)) {
-			$this->persistencePlanner = is_string($state['persistencePlanner']) ? $state['persistencePlanner'] : null;
+		if (isset($state['persistencePlanner']) && is_string($state['persistencePlanner']) && $state['persistencePlanner'] !== '') {
+			$this->persistencePlanner = $state['persistencePlanner'];
 		}
 
 		$this->hydrateMetadata($state);
@@ -147,15 +160,7 @@ final class CustomOwnedRelation extends DefinitionNode implements RelationInterf
 
 		return $owner instanceof DefinitionInterface
 			? $owner
-			: throw new LogicException("Relation '{$this->getName()}' does not belong to a built runtime collection.");
-	}
-
-	public function collection(string $collectionName): self
-	{
-		$this->assertMutable('collection');
-		$this->collectionName = $collectionName;
-
-		return $this;
+			: throw new LogicException("Relation '{$this->getName()}' does not belong to a collection.");
 	}
 
 	public function getCollectionName(): string
@@ -173,25 +178,9 @@ final class CustomOwnedRelation extends DefinitionNode implements RelationInterf
 		return $collection;
 	}
 
-	public function nullable(bool $nullable): self
-	{
-		$this->assertMutable('nullable');
-		$this->nullable = $nullable;
-
-		return $this;
-	}
-
 	public function isNullable(): bool
 	{
 		return $this->nullable;
-	}
-
-	public function cascade(bool $cascade): self
-	{
-		$this->assertMutable('cascade');
-		$this->cascade = $cascade;
-
-		return $this;
 	}
 
 	public function isCascade(): bool
@@ -199,25 +188,9 @@ final class CustomOwnedRelation extends DefinitionNode implements RelationInterf
 		return $this->cascade;
 	}
 
-	public function foreignKey(bool $create = true): self
-	{
-		$this->assertMutable('foreignKey');
-		$this->foreignKey = $create;
-
-		return $this;
-	}
-
 	public function hasForeignKey(): bool
 	{
 		return $this->foreignKey;
-	}
-
-	public function onDelete(ForeignKeyAction|string $action): self
-	{
-		$this->assertMutable('onDelete');
-		$this->onDelete = $action instanceof ForeignKeyAction ? $action : ForeignKeyAction::fromString($action);
-
-		return $this;
 	}
 
 	public function getOnDelete(): ForeignKeyAction
@@ -228,14 +201,6 @@ final class CustomOwnedRelation extends DefinitionNode implements RelationInterf
 	public function getExplicitOnDelete(): ?ForeignKeyAction
 	{
 		return $this->onDelete;
-	}
-
-	public function onUpdate(ForeignKeyAction|string $action): self
-	{
-		$this->assertMutable('onUpdate');
-		$this->onUpdate = $action instanceof ForeignKeyAction ? $action : ForeignKeyAction::fromString($action);
-
-		return $this;
 	}
 
 	public function getOnUpdate(): ForeignKeyAction
@@ -256,38 +221,14 @@ final class CustomOwnedRelation extends DefinitionNode implements RelationInterf
 		return [];
 	}
 
-	public function exclusive(bool $exclusive): self
-	{
-		$this->assertMutable('exclusive');
-		$this->exclusive = $exclusive;
-
-		return $this;
-	}
-
 	public function isExclusive(): bool
 	{
 		return $this->exclusive;
 	}
 
-	public function load(string $load): self
-	{
-		$this->assertMutable('load');
-		$this->load = $load;
-
-		return $this;
-	}
-
 	public function getLoadStrategy(): string
 	{
 		return $this->load;
-	}
-
-	public function innerKey(string|array $fieldName): self
-	{
-		$this->assertMutable('innerKey');
-		$this->innerKeys = is_array($fieldName) ? array_values($fieldName) : [$fieldName];
-
-		return $this;
 	}
 
 	public function getInnerKey(): string|array
@@ -303,19 +244,11 @@ final class CustomOwnedRelation extends DefinitionNode implements RelationInterf
 	public function getInnerField(): FieldInterface
 	{
 		$owner = $this->owner();
-		if (! $owner instanceof AbstractCollection) {
+		if (! $owner instanceof Collection) {
 			throw new LogicException('Inner field is not defined.');
 		}
 
 		return $owner->getField((string) $this->getInnerKey()) ?? throw new LogicException('Inner field is not defined.');
-	}
-
-	public function outerKey(string|array $fieldName): self
-	{
-		$this->assertMutable('outerKey');
-		$this->outerKeys = is_array($fieldName) ? array_values($fieldName) : [$fieldName];
-
-		return $this;
 	}
 
 	public function getOuterKey(): string|array
@@ -338,18 +271,6 @@ final class CustomOwnedRelation extends DefinitionNode implements RelationInterf
 		return RelationKeyPairing::from($this->innerKeys, $this->outerKeys);
 	}
 
-	public function loader(string $loader): self
-	{
-		$this->assertMutable('loader');
-		if (! is_a($loader, LoaderInterface::class, true)) {
-			throw new LogicException(sprintf('Relation "%s" loader must implement %s.', $this->getName(), LoaderInterface::class));
-		}
-
-		$this->loader = $loader;
-
-		return $this;
-	}
-
 	public function getLoader(): string
 	{
 		if ($this->loader === null || $this->loader === '') {
@@ -361,18 +282,6 @@ final class CustomOwnedRelation extends DefinitionNode implements RelationInterf
 		}
 
 		return $this->loader;
-	}
-
-	public function persistencePlanner(string $planner): self
-	{
-		$this->assertMutable('persistencePlanner');
-		if (! is_a($planner, RelationPersistencePlannerInterface::class, true)) {
-			throw new LogicException(sprintf('Relation "%s" persistence planner must implement %s.', $this->getName(), RelationPersistencePlannerInterface::class));
-		}
-
-		$this->persistencePlanner = $planner;
-
-		return $this;
 	}
 
 	public function getPersistencePlanner(): ?string
@@ -388,25 +297,9 @@ final class CustomOwnedRelation extends DefinitionNode implements RelationInterf
 		return $this->persistencePlanner;
 	}
 
-	public function where(array $where): self
-	{
-		$this->assertMutable('where');
-		$this->where = self::sanitizePlainDataArray($where, 'custom_relation.where');
-
-		return $this;
-	}
-
 	public function getWhere(): array
 	{
 		return $this->where;
-	}
-
-	public function orderBy(array $orderBy): self
-	{
-		$this->assertMutable('orderBy');
-		$this->orderBy = self::sanitizePlainDataArray($orderBy, 'custom_relation.orderBy');
-
-		return $this;
 	}
 
 	public function getOrderBy(): array
@@ -448,33 +341,5 @@ final class CustomOwnedRelation extends DefinitionNode implements RelationInterf
 		$this->pendingOptions = null;
 
 		return $this->options;
-	}
-
-	public function options(): CustomRelationOptions
-	{
-		$this->assertMutable('options');
-
-		$existing = $this->getOptions();
-		if ($existing !== null) {
-			return $existing;
-		}
-
-		$this->options = $this->createChild(
-			'options',
-			CustomRelationOptions::class,
-			CustomRelationOptions::class,
-			'relation options',
-		);
-
-		return $this->options;
-	}
-
-	public function end(): CollectionDraft
-	{
-		$owner = $this->owner();
-
-		return $owner instanceof CollectionDraft
-			? $owner
-			: throw new LogicException("Relation '{$this->getName()}' cannot navigate with end() outside authoring.");
 	}
 }

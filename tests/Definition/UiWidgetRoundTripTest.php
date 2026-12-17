@@ -14,6 +14,16 @@ use ON\Data\Definition\Display\FormattedJSONDisplay;
 use ON\Data\Definition\Display\IconDisplay;
 use ON\Data\Definition\Display\ImageDisplay;
 use ON\Data\Definition\Display\LabelsDisplay;
+use ON\Data\Definition\Display\MutableBooleanDisplay;
+use ON\Data\Definition\Display\MutableDatetimeDisplay;
+use ON\Data\Definition\Display\MutableFileDisplay;
+use ON\Data\Definition\Display\MutableFormattedDisplay;
+use ON\Data\Definition\Display\MutableFormattedJSONDisplay;
+use ON\Data\Definition\Display\MutableIconDisplay;
+use ON\Data\Definition\Display\MutableImageDisplay;
+use ON\Data\Definition\Display\MutableLabelsDisplay;
+use ON\Data\Definition\Display\MutableRawDisplay;
+use ON\Data\Definition\Display\MutableRelatedDisplay;
 use ON\Data\Definition\Display\RawDisplay;
 use ON\Data\Definition\Display\RelatedDisplay;
 use ON\Data\Definition\Exception\InvalidDefinitionDataException;
@@ -30,6 +40,26 @@ use ON\Data\Definition\Interface\ManyToManyInterface;
 use ON\Data\Definition\Interface\ManyToOneInterface;
 use ON\Data\Definition\Interface\MapInterface;
 use ON\Data\Definition\Interface\MarkdownInterface;
+use ON\Data\Definition\Interface\MutableAutocompleteInterface;
+use ON\Data\Definition\Interface\MutableCodeInterface;
+use ON\Data\Definition\Interface\MutableColorInterface;
+use ON\Data\Definition\Interface\MutableDatetimeInterface;
+use ON\Data\Definition\Interface\MutableDropdownInterface;
+use ON\Data\Definition\Interface\MutableDropdownMultipleInterface;
+use ON\Data\Definition\Interface\MutableFileInterface;
+use ON\Data\Definition\Interface\MutableIconInterface;
+use ON\Data\Definition\Interface\MutableImageInterface;
+use ON\Data\Definition\Interface\MutableManyToManyInterface;
+use ON\Data\Definition\Interface\MutableManyToOneInterface;
+use ON\Data\Definition\Interface\MutableMapInterface;
+use ON\Data\Definition\Interface\MutableMarkdownInterface;
+use ON\Data\Definition\Interface\MutableOneToManyInterface;
+use ON\Data\Definition\Interface\MutableRepeaterInterface;
+use ON\Data\Definition\Interface\MutableTagsInterface;
+use ON\Data\Definition\Interface\MutableTextareaInterface;
+use ON\Data\Definition\Interface\MutableToggleInterface;
+use ON\Data\Definition\Interface\MutableTreeInterface;
+use ON\Data\Definition\Interface\MutableWYSIWYGInterface;
 use ON\Data\Definition\Interface\OneToManyInterface;
 use ON\Data\Definition\Interface\RepeaterInterface;
 use ON\Data\Definition\Interface\TagsInterface;
@@ -37,6 +67,7 @@ use ON\Data\Definition\Interface\TextareaInterface;
 use ON\Data\Definition\Interface\ToggleInterface;
 use ON\Data\Definition\Interface\TreeInterface;
 use ON\Data\Definition\Interface\WYSIWYGInterface;
+use ON\Data\Definition\Plugin\MutableUiDefinitionPlugin;
 use ON\Data\Definition\Plugin\UiDefinitionPlugin;
 use ON\Data\Definition\Registry;
 use PHPUnit\Framework\TestCase;
@@ -51,11 +82,11 @@ final class UiWidgetRoundTripTest extends TestCase
 		$definitions = new Definitions();
 		$items = $definitions->collection('items');
 
-		$items->field('raw', 'string')->extend(UiDefinitionPlugin::class)
-			->display(RawDisplay::class)->type('raw')->end()->end();
+		$items->field('raw', 'string')->extend(MutableUiDefinitionPlugin::class)
+			->display(MutableRawDisplay::class)->type('raw')->end()->end();
 
-		$items->field('bool', 'bool')->extend(UiDefinitionPlugin::class)
-			->display(BooleanDisplay::class)
+		$items->field('bool', 'bool')->extend(MutableUiDefinitionPlugin::class)
+			->display(MutableBooleanDisplay::class)
 				->type('boolean')
 				->labelOn('Yes')
 				->labelOff('No')
@@ -65,14 +96,14 @@ final class UiWidgetRoundTripTest extends TestCase
 				->colorOff('#f00')
 				->end()->end();
 
-		$items->field('dt', 'datetime')->extend(UiDefinitionPlugin::class)
-			->display(DatetimeDisplay::class)->type('datetime')->format('Y-m-d')->end()->end();
+		$items->field('dt', 'datetime')->extend(MutableUiDefinitionPlugin::class)
+			->display(MutableDatetimeDisplay::class)->type('datetime')->format('Y-m-d')->end()->end();
 
-		$items->field('file', 'string')->extend(UiDefinitionPlugin::class)
-			->display(FileDisplay::class)->type('file')->end()->end();
+		$items->field('file', 'string')->extend(MutableUiDefinitionPlugin::class)
+			->display(MutableFileDisplay::class)->type('file')->end()->end();
 
-		$items->field('formatted', 'string')->extend(UiDefinitionPlugin::class)
-			->display(FormattedDisplay::class)
+		$items->field('formatted', 'string')->extend(MutableUiDefinitionPlugin::class)
+			->display(MutableFormattedDisplay::class)
 				->type('formatted')
 				->color('#111')
 				->font('mono')
@@ -84,20 +115,20 @@ final class UiWidgetRoundTripTest extends TestCase
 				->icon('cash')
 				->end()->end();
 
-		$items->field('json', 'json')->extend(UiDefinitionPlugin::class)
-			->display(FormattedJSONDisplay::class)->type('json')->template('{{name}}')->end()->end();
+		$items->field('json', 'json')->extend(MutableUiDefinitionPlugin::class)
+			->display(MutableFormattedJSONDisplay::class)->type('json')->template('{{name}}')->end()->end();
 
-		$items->field('icon', 'string')->extend(UiDefinitionPlugin::class)
-			->display(IconDisplay::class)->type('icon')->filled(true)->color('#222')->end()->end();
+		$items->field('icon', 'string')->extend(MutableUiDefinitionPlugin::class)
+			->display(MutableIconDisplay::class)->type('icon')->filled(true)->color('#222')->end()->end();
 
-		$items->field('image', 'string')->extend(UiDefinitionPlugin::class)
-			->display(ImageDisplay::class)->type('image')->displayAsCircle(true)->end()->end();
+		$items->field('image', 'string')->extend(MutableUiDefinitionPlugin::class)
+			->display(MutableImageDisplay::class)->type('image')->displayAsCircle(true)->end()->end();
 
-		$items->field('labels', 'json')->extend(UiDefinitionPlugin::class)
-			->display(LabelsDisplay::class)->type('labels')->formatEachLabel(false)->end()->end();
+		$items->field('labels', 'json')->extend(MutableUiDefinitionPlugin::class)
+			->display(MutableLabelsDisplay::class)->type('labels')->formatEachLabel(false)->end()->end();
 
-		$items->field('related', 'string')->extend(UiDefinitionPlugin::class)
-			->display(RelatedDisplay::class)->type('related')->template('{{title}}')->end()->end();
+		$items->field('related', 'string')->extend(MutableUiDefinitionPlugin::class)
+			->display(MutableRelatedDisplay::class)->type('related')->template('{{title}}')->end()->end();
 
 		$exported = $definitions->build()->toArray();
 		self::assertPlainData($exported);
@@ -170,8 +201,8 @@ final class UiWidgetRoundTripTest extends TestCase
 		$definitions = new Definitions();
 		$items = $definitions->collection('items');
 
-		$items->field('autocomplete', 'string')->extend(UiDefinitionPlugin::class)
-			->interface(AutocompleteInterface::class)
+		$items->field('autocomplete', 'string')->extend(MutableUiDefinitionPlugin::class)
+			->interface(MutableAutocompleteInterface::class)
 				->placeholder('Search...')
 				->trigger('debounce')
 				->rate(250)
@@ -181,8 +212,8 @@ final class UiWidgetRoundTripTest extends TestCase
 				->resultPath('data.items')
 				->end()->end();
 
-		$items->field('code', 'string')->extend(UiDefinitionPlugin::class)
-			->interface(CodeInterface::class)
+		$items->field('code', 'string')->extend(MutableUiDefinitionPlugin::class)
+			->interface(MutableCodeInterface::class)
 				->language('php')
 				->wrapping(true)
 				->showLineNumbers(true)
@@ -190,20 +221,20 @@ final class UiWidgetRoundTripTest extends TestCase
 				->template('<?php')
 				->end()->end();
 
-		$items->field('color', 'string')->extend(UiDefinitionPlugin::class)
-			->interface(ColorInterface::class)
+		$items->field('color', 'string')->extend(MutableUiDefinitionPlugin::class)
+			->interface(MutableColorInterface::class)
 				->presets(['#fff', '#000'])
 				->opacity(true)
 				->end()->end();
 
-		$items->field('datetime', 'datetime')->extend(UiDefinitionPlugin::class)
-			->interface(DatetimeInterface::class)
+		$items->field('datetime', 'datetime')->extend(MutableUiDefinitionPlugin::class)
+			->interface(MutableDatetimeInterface::class)
 				->use24hFormat(true)
 				->includeSeconds(true)
 				->end()->end();
 
-		$items->field('dropdown', 'string')->extend(UiDefinitionPlugin::class)
-			->interface(DropdownInterface::class)
+		$items->field('dropdown', 'string')->extend(MutableUiDefinitionPlugin::class)
+			->interface(MutableDropdownInterface::class)
 				->placeholder('Pick one')
 				->icon('chevron-down')
 				->choices(['a' => 'Alpha', 'b' => 'Beta'])
@@ -211,8 +242,8 @@ final class UiWidgetRoundTripTest extends TestCase
 				->allowNone(false)
 				->end()->end();
 
-		$items->field('dropdown_multi', 'json')->extend(UiDefinitionPlugin::class)
-			->interface(DropdownMultipleInterface::class)
+		$items->field('dropdown_multi', 'json')->extend(MutableUiDefinitionPlugin::class)
+			->interface(MutableDropdownMultipleInterface::class)
 				->placeholder('Pick many')
 				->icon('list')
 				->choices(['x' => 'X'])
@@ -220,17 +251,17 @@ final class UiWidgetRoundTripTest extends TestCase
 				->allowNone(true)
 				->end()->end();
 
-		$items->field('file', 'string')->extend(UiDefinitionPlugin::class)
-			->interface(FileInterface::class)->rootFolder('/uploads')->end()->end();
+		$items->field('file', 'string')->extend(MutableUiDefinitionPlugin::class)
+			->interface(MutableFileInterface::class)->rootFolder('/uploads')->end()->end();
 
-		$items->field('icon', 'string')->extend(UiDefinitionPlugin::class)
-			->interface(IconInterface::class)->end()->end();
+		$items->field('icon', 'string')->extend(MutableUiDefinitionPlugin::class)
+			->interface(MutableIconInterface::class)->end()->end();
 
-		$items->field('image', 'string')->extend(UiDefinitionPlugin::class)
-			->interface(ImageInterface::class)->rootFolder('/images')->end()->end();
+		$items->field('image', 'string')->extend(MutableUiDefinitionPlugin::class)
+			->interface(MutableImageInterface::class)->rootFolder('/images')->end()->end();
 
-		$items->field('m2m', 'json')->extend(UiDefinitionPlugin::class)
-			->interface(ManyToManyInterface::class)
+		$items->field('m2m', 'json')->extend(MutableUiDefinitionPlugin::class)
+			->interface(MutableManyToManyInterface::class)
 				->type('table')
 				->template('{{name}}')
 				->columns(['name', 'slug'])
@@ -242,18 +273,18 @@ final class UiWidgetRoundTripTest extends TestCase
 				->itemsPerPage(50)
 				->end()->end();
 
-		$items->field('m2o', 'int')->extend(UiDefinitionPlugin::class)
-			->interface(ManyToOneInterface::class)
+		$items->field('m2o', 'int')->extend(MutableUiDefinitionPlugin::class)
+			->interface(MutableManyToOneInterface::class)
 				->template('{{title}}')
 				->allowCreation(true)
 				->allowSelection(true)
 				->end()->end();
 
-		$items->field('map', 'json')->extend(UiDefinitionPlugin::class)
-			->interface(MapInterface::class)->defaultView('satellite')->end()->end();
+		$items->field('map', 'json')->extend(MutableUiDefinitionPlugin::class)
+			->interface(MutableMapInterface::class)->defaultView('satellite')->end()->end();
 
-		$items->field('markdown', 'string')->extend(UiDefinitionPlugin::class)
-			->interface(MarkdownInterface::class)
+		$items->field('markdown', 'string')->extend(MutableUiDefinitionPlugin::class)
+			->interface(MutableMarkdownInterface::class)
 				->toolbar(['bold', 'italic'])
 				->folder('docs')
 				->view('preview')
@@ -261,8 +292,8 @@ final class UiWidgetRoundTripTest extends TestCase
 				->customSyntax([['name' => 'callout']])
 				->end()->end();
 
-		$items->field('o2m', 'json')->extend(UiDefinitionPlugin::class)
-			->interface(OneToManyInterface::class)
+		$items->field('o2m', 'json')->extend(MutableUiDefinitionPlugin::class)
+			->interface(MutableOneToManyInterface::class)
 				->type('cards')
 				->template('{{label}}')
 				->columns(['label'])
@@ -274,14 +305,14 @@ final class UiWidgetRoundTripTest extends TestCase
 				->itemsPerPage(20)
 				->end()->end();
 
-		$items->field('repeater', 'json')->extend(UiDefinitionPlugin::class)
-			->interface(RepeaterInterface::class)
+		$items->field('repeater', 'json')->extend(MutableUiDefinitionPlugin::class)
+			->interface(MutableRepeaterInterface::class)
 				->template('{{item}}')
 				->createNewLabel('Add row')
 				->end()->end();
 
-		$items->field('tags', 'json')->extend(UiDefinitionPlugin::class)
-			->interface(TagsInterface::class)
+		$items->field('tags', 'json')->extend(MutableUiDefinitionPlugin::class)
+			->interface(MutableTagsInterface::class)
 				->presetTags(['php', 'sql'])
 				->allowOther(true)
 				->az(true)
@@ -290,15 +321,15 @@ final class UiWidgetRoundTripTest extends TestCase
 				->placeholder('Add tag')
 				->end()->end();
 
-		$items->field('textarea', 'string')->extend(UiDefinitionPlugin::class)
-			->interface(TextareaInterface::class)
+		$items->field('textarea', 'string')->extend(MutableUiDefinitionPlugin::class)
+			->interface(MutableTextareaInterface::class)
 				->placeholder('Write something')
 				->trim(true)
 				->limit(1000)
 				->end()->end();
 
-		$items->field('toggle', 'bool')->extend(UiDefinitionPlugin::class)
-			->interface(ToggleInterface::class)
+		$items->field('toggle', 'bool')->extend(MutableUiDefinitionPlugin::class)
+			->interface(MutableToggleInterface::class)
 				->label('Enabled')
 				->iconOn('check')
 				->iconOff('x')
@@ -306,15 +337,15 @@ final class UiWidgetRoundTripTest extends TestCase
 				->colorOff('#a00')
 				->end()->end();
 
-		$items->field('tree', 'json')->extend(UiDefinitionPlugin::class)
-			->interface(TreeInterface::class)
+		$items->field('tree', 'json')->extend(MutableUiDefinitionPlugin::class)
+			->interface(MutableTreeInterface::class)
 				->template('{{node}}')
 				->allowCreation(true)
 				->allowSelection(true)
 				->end()->end();
 
-		$items->field('wysiwyg', 'string')->extend(UiDefinitionPlugin::class)
-			->interface(WYSIWYGInterface::class)
+		$items->field('wysiwyg', 'string')->extend(MutableUiDefinitionPlugin::class)
+			->interface(MutableWYSIWYGInterface::class)
 				->toolbar(['h1', 'link'])
 				->folder('articles')
 				->limit(5000)
@@ -471,14 +502,14 @@ final class UiWidgetRoundTripTest extends TestCase
 	public function testWidgetSetOptionsSupportsNullablePropertiesAndIsAtomicOnInvalidType(): void
 	{
 		$field = (new Definitions())->collection('posts')->field('status', 'string');
-		$ui = $field->extend(UiDefinitionPlugin::class);
+		$ui = $field->extend(MutableUiDefinitionPlugin::class);
 
-		$display = $ui->display(BooleanDisplay::class);
+		$display = $ui->display(MutableBooleanDisplay::class);
 		$display->setOptions(['labelOn' => 'Active', 'colorOn' => 'green']);
 		self::assertSame('Active', $display->getLabelOn());
 		self::assertSame('green', $display->getColorOn());
 
-		$interface = $ui->interface(TextareaInterface::class);
+		$interface = $ui->interface(MutableTextareaInterface::class);
 		$interface->setOptions(['placeholder' => 'Notes', 'trim' => true, 'limit' => 500]);
 		self::assertSame('Notes', $interface->getPlaceholder());
 		self::assertTrue($interface->getTrim());

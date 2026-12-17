@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Benchmarks\ON\Data\Mapper\Support;
 
 use ON\Data\Definition\DefinitionInterface;
-use ON\Data\Definition\Registry;
+use ON\Data\Definition\Definitions;
 
 final class MappingDataset
 {
@@ -107,8 +107,8 @@ final class MappingDataset
 
 	private function createFlatDefinition(): DefinitionInterface
 	{
-		$registry = new Registry();
-		$definition = $registry->collection('benchmark_rows');
+		$definitions = new Definitions();
+		$definition = $definitions->collection('benchmark_rows');
 		$definition->field('id', 'int');
 		$definition->field('tenant_id', 'int');
 		$definition->field('code', 'string');
@@ -140,7 +140,7 @@ final class MappingDataset
 		$definition->field('category', 'string');
 		$definition->field('secret_token', 'string');
 
-		return $definition;
+		return $definitions->build()->getCollection('benchmark_rows');
 	}
 
 	/**

@@ -8,11 +8,11 @@ use ON\Data\Definition\Internal\PlainData;
 
 class TreeInterface extends AbstractInterface
 {
-	private ?string $template = null;
+	protected ?string $template = null;
 
-	private bool $allowCreation = false;
+	protected bool $allowCreation = false;
 
-	private bool $allowSelection = false;
+	protected bool $allowSelection = false;
 
 	protected function exportState(): array
 	{
@@ -36,38 +36,14 @@ class TreeInterface extends AbstractInterface
 		}
 	}
 
-	public function template(?string $template): static
-	{
-		$this->assertMutable('template');
-		$this->template = $template;
-
-		return $this;
-	}
-
 	public function getTemplate(): ?string
 	{
 		return $this->template;
 	}
 
-	public function allowCreation(bool $allowCreation): static
-	{
-		$this->assertMutable('allowCreation');
-		$this->allowCreation = $allowCreation;
-
-		return $this;
-	}
-
 	public function isAllowCreation(): bool
 	{
 		return $this->allowCreation;
-	}
-
-	public function allowSelection(bool $allowSelection): static
-	{
-		$this->assertMutable('allowSelection');
-		$this->allowSelection = $allowSelection;
-
-		return $this;
 	}
 
 	public function isAllowSelection(): bool

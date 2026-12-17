@@ -8,7 +8,7 @@ use ON\Data\Definition\Internal\PlainData;
 
 class FormattedJSONDisplay extends RawDisplay
 {
-	private ?string $template = null;
+	protected ?string $template = null;
 
 	protected function exportState(): array
 	{
@@ -24,14 +24,6 @@ class FormattedJSONDisplay extends RawDisplay
 		if (array_key_exists('template', $state)) {
 			$this->template = PlainData::requireNullableString($state, 'template', static::class);
 		}
-	}
-
-	public function template(?string $template): static
-	{
-		$this->assertMutable('template');
-		$this->template = $template;
-
-		return $this;
 	}
 
 	public function getTemplate(): ?string

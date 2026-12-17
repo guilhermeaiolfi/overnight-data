@@ -6,20 +6,29 @@ namespace Tests\ON\Data\Definition;
 
 use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Definitions;
-use ON\Data\Definition\Display\BooleanDisplay;
+use ON\Data\Definition\Display\MutableBooleanDisplay;
+use ON\Data\Definition\Display\MutableDisplayTrait;
 use ON\Data\Definition\Display\RawDisplay;
 use ON\Data\Definition\Exception\InvalidDefinitionClassException;
 use ON\Data\Definition\Exception\InvalidDefinitionDataException;
 use ON\Data\Definition\Field\Field;
 use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Definition\Field\Generator\UuidGenerator;
+use ON\Data\Definition\Field\MutableField;
+use ON\Data\Definition\Field\MutableFieldTrait;
 use ON\Data\Definition\Field\SqlDefault;
 use ON\Data\Definition\Interface\AbstractInterface;
 use ON\Data\Definition\Interface\DropdownInterface;
+use ON\Data\Definition\Interface\MutableDropdownInterface;
+use ON\Data\Definition\Interface\MutableInterfaceTrait;
+use ON\Data\Definition\MutableDefinitionInterface;
 use ON\Data\Definition\Plugin\DefinitionPlugin;
+use ON\Data\Definition\Plugin\MutablePluginTrait;
+use ON\Data\Definition\Plugin\MutableUiDefinitionPlugin;
 use ON\Data\Definition\Plugin\UiDefinitionPlugin;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\M2MRelation;
+use ON\Data\Definition\Relation\MutableM2MRelation;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Mapper\StorageType;
 use ON\Data\Query\Scope\Scope;
@@ -48,9 +57,9 @@ final class DefinitionOwnershipTest extends TestCase
 		$email = $users->field('email', 'string')
 			->column('user_email')
 			->metadata('ui.hint', 'Primary email')
-			->extend(UiDefinitionPlugin::class)
-				->display(BooleanDisplay::class)->labelOn('Yes')->end()
-				->interface(DropdownInterface::class)
+			->extend(MutableUiDefinitionPlugin::class)
+				->display(MutableBooleanDisplay::class)->labelOn('Yes')->end()
+				->interface(MutableDropdownInterface::class)
 					->placeholder('Select')
 					->choices(['a' => 'A'])
 					->end()
@@ -62,7 +71,7 @@ final class DefinitionOwnershipTest extends TestCase
 			->field('tag_id', 'int')->end()
 			->end();
 
-		$tagsRel = $users->relation('tags', M2MRelation::class)
+		$tagsRel = $users->relation('tags', MutableM2MRelation::class)
 			->collection('tags')
 			->innerKey('id')
 			->outerKey('id')
@@ -119,16 +128,16 @@ final class DefinitionOwnershipTest extends TestCase
 		$original = new Definitions();
 		$origUsers = $original->collection('users')->table('users')->primaryKey('id');
 		$origId = $origUsers->field('id', 'int')->column('user_id');
-		$origUi = $origId->extend(UiDefinitionPlugin::class);
-		$origDisplay = $origUi->display(BooleanDisplay::class)->labelOn('Active');
-		$origInterface = $origUi->interface(DropdownInterface::class)->placeholder('Choose')->choices(['x' => 'X']);
+		$origUi = $origId->extend(MutableUiDefinitionPlugin::class);
+		$origDisplay = $origUi->display(MutableBooleanDisplay::class)->labelOn('Active');
+		$origInterface = $origUi->interface(MutableDropdownInterface::class)->placeholder('Choose')->choices(['x' => 'X']);
 
 		$restoredDefs = Definitions::fromArray($original->toArray());
 		$restoredUsers = $restoredDefs->getCollection('users');
 		self::assertNotNull($restoredUsers);
 
 		$restoredId = $restoredUsers->getField('id');
-		self::assertInstanceOf(Field::class, $restoredId);
+		self::assertInstanceOf(MutableField::class, $restoredId);
 		$restoredUi = $restoredId->getPlugin(UiDefinitionPlugin::class);
 		self::assertNotNull($restoredUi);
 		$restoredDisplay = $restoredUi->getDisplay();
@@ -142,9 +151,9 @@ final class DefinitionOwnershipTest extends TestCase
 
 		$restoredUsers->table('users_v2')->metadata('env', 'staging');
 		$restoredId->column('id_v2');
-		self::assertInstanceOf(BooleanDisplay::class, $restoredDisplay);
+		self::assertInstanceOf(MutableBooleanDisplay::class, $restoredDisplay);
 		$restoredDisplay->labelOn('Enabled');
-		self::assertInstanceOf(DropdownInterface::class, $restoredInterface);
+		self::assertInstanceOf(MutableDropdownInterface::class, $restoredInterface);
 		$restoredInterface->placeholder('Pick one')->choices(['y' => 'Y']);
 
 		self::assertSame('users', $origUsers->getTable());
@@ -176,8 +185,8 @@ final class DefinitionOwnershipTest extends TestCase
 		$relation->where(['v' => &$val]);
 		$relation->orderBy(['v' => &$val]);
 		$users->extend(ValuePlugin::class, ['v' => &$val]);
-		$dropdown = $field->extend(UiDefinitionPlugin::class)
-			->interface(DropdownInterface::class)
+		$dropdown = $field->extend(MutableUiDefinitionPlugin::class)
+			->interface(MutableDropdownInterface::class)
 			->choices(['v' => &$val]);
 
 		$val = 'mutated';
@@ -249,9 +258,9 @@ final class DefinitionOwnershipTest extends TestCase
 		$definitions = new Definitions();
 		$users = $definitions->collection('users')->primaryKey('id');
 		$field = $users->field('name', 'string');
-		$relation = $users->relation('tags', M2MRelation::class)->collection('tags');
+		$relation = $users->relation('tags', MutableM2MRelation::class)->collection('tags');
 		$through = $relation->through('user_tags');
-		$dropdown = $field->extend(UiDefinitionPlugin::class)->interface(DropdownInterface::class);
+		$dropdown = $field->extend(MutableUiDefinitionPlugin::class)->interface(MutableDropdownInterface::class);
 
 		$cycle = ['a' => 1];
 		$cycle['self'] = &$cycle;
@@ -396,21 +405,21 @@ final class DefinitionOwnershipTest extends TestCase
 		$definitions = new Definitions();
 		$users = $definitions->collection('users');
 
-		$users->extend(AuditDefinitionPlugin::class)
+		$users->extend(MutableAuditDefinitionPlugin::class)
 			->enabled(true)
 			->actorField('updated_by')
 			->end();
 
-		$field = $users->field('code', 'string', PatternField::class);
-		self::assertInstanceOf(PatternField::class, $field);
+		$field = $users->field('code', 'string', MutablePatternField::class);
+		self::assertInstanceOf(MutablePatternField::class, $field);
 		$field->pattern('^[A-Z0-9]+$');
 
-		$field->extend(UiDefinitionPlugin::class)
-			->display(BadgeDisplay::class)
+		$field->extend(MutableUiDefinitionPlugin::class)
+			->display(MutableBadgeDisplay::class)
 				->type('badge')
 				->pill(true)
 				->end()
-			->interface(MaskedInputInterface::class)
+			->interface(MutableMaskedInputInterface::class)
 				->mask('AAA-999')
 				->end()
 			->end();
@@ -480,31 +489,15 @@ final class UsersCollection extends Collection
 	}
 }
 
-final class AuditDefinitionPlugin extends DefinitionPlugin
+class AuditDefinitionPlugin extends DefinitionPlugin
 {
-	private bool $enabled = false;
+	protected bool $enabled = false;
 
-	private ?string $actorField = null;
-
-	public function enabled(bool $enabled): self
-	{
-		$this->assertMutable('enabled');
-		$this->enabled = $enabled;
-
-		return $this;
-	}
+	protected ?string $actorField = null;
 
 	public function isEnabled(): bool
 	{
 		return $this->enabled;
-	}
-
-	public function actorField(?string $actorField): self
-	{
-		$this->assertMutable('actorField');
-		$this->actorField = $actorField;
-
-		return $this;
 	}
 
 	public function getActorField(): ?string
@@ -531,17 +524,33 @@ final class AuditDefinitionPlugin extends DefinitionPlugin
 	}
 }
 
-final class PatternField extends Field
+final class MutableAuditDefinitionPlugin extends AuditDefinitionPlugin implements MutableDefinitionInterface
 {
-	private ?string $pattern = null;
+	use MutablePluginTrait;
 
-	public function pattern(?string $pattern): self
+	public function enabled(bool $enabled): self
 	{
-		$this->assertMutable('pattern');
-		$this->pattern = $pattern;
+		$this->enabled = $enabled;
 
 		return $this;
 	}
+
+	public function actorField(?string $actorField): self
+	{
+		$this->actorField = $actorField;
+
+		return $this;
+	}
+
+	protected function defaultRuntimeClass(): string
+	{
+		return AuditDefinitionPlugin::class;
+	}
+}
+
+class PatternField extends Field
+{
+	protected ?string $pattern = null;
 
 	public function getPattern(): ?string
 	{
@@ -565,17 +574,26 @@ final class PatternField extends Field
 	}
 }
 
-final class BadgeDisplay extends RawDisplay
+final class MutablePatternField extends PatternField implements MutableDefinitionInterface
 {
-	private bool $pill = false;
+	use MutableFieldTrait;
 
-	public function pill(bool $pill): self
+	public function pattern(?string $pattern): self
 	{
-		$this->assertMutable('pill');
-		$this->pill = $pill;
+		$this->pattern = $pattern;
 
 		return $this;
 	}
+
+	protected function defaultRuntimeClass(): string
+	{
+		return PatternField::class;
+	}
+}
+
+class BadgeDisplay extends RawDisplay
+{
+	protected bool $pill = false;
 
 	public function isPill(): bool
 	{
@@ -599,17 +617,26 @@ final class BadgeDisplay extends RawDisplay
 	}
 }
 
-final class MaskedInputInterface extends AbstractInterface
+final class MutableBadgeDisplay extends BadgeDisplay implements MutableDefinitionInterface
 {
-	private ?string $mask = null;
+	use MutableDisplayTrait;
 
-	public function mask(?string $mask): self
+	public function pill(bool $pill): self
 	{
-		$this->assertMutable('mask');
-		$this->mask = $mask;
+		$this->pill = $pill;
 
 		return $this;
 	}
+
+	protected function defaultRuntimeClass(): string
+	{
+		return BadgeDisplay::class;
+	}
+}
+
+class MaskedInputInterface extends AbstractInterface
+{
+	protected ?string $mask = null;
 
 	public function getMask(): ?string
 	{
@@ -628,5 +655,22 @@ final class MaskedInputInterface extends AbstractInterface
 		if (array_key_exists('mask', $state)) {
 			$this->mask = is_string($state['mask']) ? $state['mask'] : null;
 		}
+	}
+}
+
+final class MutableMaskedInputInterface extends MaskedInputInterface implements MutableDefinitionInterface
+{
+	use MutableInterfaceTrait;
+
+	public function mask(?string $mask): self
+	{
+		$this->mask = $mask;
+
+		return $this;
+	}
+
+	protected function defaultRuntimeClass(): string
+	{
+		return MaskedInputInterface::class;
 	}
 }

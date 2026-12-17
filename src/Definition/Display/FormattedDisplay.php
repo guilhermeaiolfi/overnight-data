@@ -8,21 +8,21 @@ use ON\Data\Definition\Internal\PlainData;
 
 class FormattedDisplay extends RawDisplay
 {
-	private ?string $color = null;
+	protected ?string $color = null;
 
-	private ?string $font = null;
+	protected ?string $font = null;
 
-	private ?bool $italic = null;
+	protected ?bool $italic = null;
 
-	private ?bool $bold = null;
+	protected ?bool $bold = null;
 
-	private ?string $prefix = null;
+	protected ?string $prefix = null;
 
-	private ?string $suffix = null;
+	protected ?string $suffix = null;
 
-	private ?string $background = null;
+	protected ?string $background = null;
 
-	private ?string $icon = null;
+	protected ?string $icon = null;
 
 	protected function exportState(): array
 	{
@@ -68,25 +68,9 @@ class FormattedDisplay extends RawDisplay
 		}
 	}
 
-	public function color(?string $color): static
-	{
-		$this->assertMutable('color');
-		$this->color = $color;
-
-		return $this;
-	}
-
 	public function getColor(): ?string
 	{
 		return $this->color;
-	}
-
-	public function font(?string $font): static
-	{
-		$this->assertMutable('font');
-		$this->font = $font;
-
-		return $this;
 	}
 
 	public function getFont(): ?string
@@ -94,25 +78,9 @@ class FormattedDisplay extends RawDisplay
 		return $this->font;
 	}
 
-	public function italic(?bool $italic): static
-	{
-		$this->assertMutable('italic');
-		$this->italic = $italic;
-
-		return $this;
-	}
-
 	public function getItalic(): ?bool
 	{
 		return $this->italic;
-	}
-
-	public function bold(?bool $bold): static
-	{
-		$this->assertMutable('bold');
-		$this->bold = $bold;
-
-		return $this;
 	}
 
 	public function getBold(): ?bool
@@ -120,25 +88,9 @@ class FormattedDisplay extends RawDisplay
 		return $this->bold;
 	}
 
-	public function prefix(?string $prefix): static
-	{
-		$this->assertMutable('prefix');
-		$this->prefix = $prefix;
-
-		return $this;
-	}
-
 	public function getPrefix(): ?string
 	{
 		return $this->prefix;
-	}
-
-	public function suffix(?string $suffix): static
-	{
-		$this->assertMutable('suffix');
-		$this->suffix = $suffix;
-
-		return $this;
 	}
 
 	public function getSuffix(): ?string
@@ -146,25 +98,9 @@ class FormattedDisplay extends RawDisplay
 		return $this->suffix;
 	}
 
-	public function background(?string $background): static
-	{
-		$this->assertMutable('background');
-		$this->background = $background;
-
-		return $this;
-	}
-
 	public function getBackground(): ?string
 	{
 		return $this->background;
-	}
-
-	public function icon(?string $icon): static
-	{
-		$this->assertMutable('icon');
-		$this->icon = $icon;
-
-		return $this;
 	}
 
 	public function getIcon(): ?string

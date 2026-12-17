@@ -1,0 +1,90 @@
+<?php
+
+declare(strict_types=1);
+
+namespace ON\Data\Definition\Relation;
+
+use InvalidArgumentException;
+use ON\Data\Definition\Build\DefinitionBuildContext;
+use ON\Data\Definition\MutableDefinitionInterface;
+
+/**
+ * Mutable authoring belongs-to relation. Builds into read-only {@see BelongsToRelation}.
+ */
+class MutableBelongsToRelation extends BelongsToRelation implements MutableDefinitionInterface, BuildableRelationInterface
+{
+	use MutableRelationTrait;
+
+	public function prepareForBuild(DefinitionBuildContext $context): void
+	{
+		if (count($this->innerKeys) !== 1 || count($this->outerKeys) !== 1) {
+			return;
+		}
+
+		$parentCollection = $this->requireAuthoringParent(static::class);
+		$targetCollection = $context->getCollection($this->collectionName);
+		if ($targetCollection === null) {
+			return;
+		}
+
+		$outerField = $targetCollection->getField($this->outerKeys[0]);
+		if ($outerField === null) {
+			return;
+		}
+
+		$innerName = $this->innerKeys[0];
+		if ($parentCollection->hasField($innerName)) {
+			return;
+		}
+
+		$generated = $parentCollection->field($innerName, $outerField->getType())
+			->nullable($this->isNullable())
+			->setGeneratedFromRelation($this->getName());
+
+		if ($outerField->isUnsigned()) {
+			$generated->unsigned(true);
+		}
+
+		if ($outerField->getMaxLength() !== 255) {
+			$generated->maxLength($outerField->getMaxLength());
+		}
+
+		if ($outerField->getDataType() !== null) {
+			$generated->dataType($outerField->getDataType());
+		}
+	}
+
+	public function validateForBuild(DefinitionBuildContext $context): void
+	{
+		$target = $this->validateRequiredTargetAndKeys($context);
+		$this->validateBaseRelationForBuild($context);
+
+		$parent = $this->requireAuthoringParent(static::class);
+		foreach ($this->innerKeys as $index => $innerName) {
+			$outerName = $this->outerKeys[$index];
+			$innerField = $parent->getField($innerName);
+			$outerField = $target->getField($outerName);
+			if ($innerField === null || $outerField === null) {
+				continue;
+			}
+
+			if ($innerField->getType() !== $outerField->getType()) {
+				throw new InvalidArgumentException(sprintf(
+					'Relation %1$s.%2$s expects %1$s.%3$s (%4$s) to match %5$s.%6$s (%7$s).',
+					$parent->getName(),
+					$this->getName(),
+					$innerName,
+					$innerField->getType(),
+					$target->getName(),
+					$outerName,
+					$outerField->getType(),
+				));
+			}
+		}
+	}
+
+	protected function defaultRuntimeClass(): string
+	{
+		return BelongsToRelation::class;
+	}
+}

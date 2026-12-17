@@ -12,7 +12,7 @@ use ON\Data\Definition\Internal\PlainData;
 use ON\Data\Support\DefinitionNode;
 
 /**
- * Sealed runtime registry of validated schema definitions.
+ * Structurally read-only runtime registry of validated schema definitions.
  *
  * Obtain a runtime registry via {@see Definitions::build()} (cold build) or
  * {@see Registry::fromArray()} (warm cache restore).
@@ -28,7 +28,7 @@ class Registry
 	public const int FORMAT_VERSION = 1;
 
 	/**
-	 * Hydrated collections or untouched pending collection payloads, keyed by collection name.
+	 * Hydrated read-only collections or untouched pending collection payloads, keyed by collection name.
 	 *
 	 * @var array<string, CollectionInterface|array<string, mixed>>
 	 */
@@ -51,10 +51,10 @@ class Registry
 	}
 
 	/**
-	 * Warm-restore a sealed runtime registry from a versioned {@see toArray()} cache payload.
+	 * Warm-restore a read-only runtime registry from a versioned {@see toArray()} cache payload.
 	 *
 	 * Collections, fields, relations, plugins, and widgets restore lazily on access with
-	 * stable object identity per registry instance.
+	 * stable object identity per registry instance. Mutable authoring classes are rejected.
 	 *
 	 * @param array<array-key, mixed> $data
 	 */
@@ -130,7 +130,7 @@ class Registry
 			return null;
 		}
 
-		$collection = DefinitionFactory::restore($this, $name, $entry, CollectionInterface::class, 'collection');
+		$collection = DefinitionFactory::restoreRuntime($this, $name, $entry, CollectionInterface::class, 'collection');
 		$this->collections[$name] = $collection;
 
 		return $collection;
@@ -186,10 +186,5 @@ class Registry
 		}
 
 		return $files;
-	}
-
-	protected function isMetadataSealed(): bool
-	{
-		return true;
 	}
 }

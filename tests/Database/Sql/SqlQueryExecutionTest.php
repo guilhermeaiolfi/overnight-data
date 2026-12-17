@@ -19,7 +19,7 @@ use PDO;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
 use ReflectionClass;
-use Tests\ON\Data\Fixture\CustomRelation;
+use Tests\ON\Data\Fixture\CustomMutableRelation;
 
 #[RequiresPhpExtension('pdo_sqlite')]
 final class SqlQueryExecutionTest extends TestCase
@@ -866,7 +866,7 @@ final class SqlQueryExecutionTest extends TestCase
 		$users->field('profile', 'json')->column('profile_json')->nullable(true);
 		$users->field('nickname', 'string')->nullable(true);
 		$users->field('score', 'int');
-		$users->relation('posts', CustomRelation::class)
+		$users->relation('posts', CustomMutableRelation::class)
 			->collection('posts')
 			->innerKey('id')
 			->outerKey('userId');
@@ -879,7 +879,7 @@ final class SqlQueryExecutionTest extends TestCase
 		$posts->field('title', 'string');
 		$posts->field('amount', 'float');
 		$posts->field('published', 'bool');
-		$posts->relation('author', CustomRelation::class)
+		$posts->relation('author', CustomMutableRelation::class)
 			->collection('users')
 			->innerKey('userId')
 			->outerKey('id');

@@ -7,6 +7,7 @@ namespace Tests\ON\Data\ORM;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Relation\M2MRelation;
+use ON\Data\Definition\Relation\MutableM2MRelation;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Mapper\Mapper\MapperInterface;
 use ON\Data\Mapper\Mapping;
@@ -1789,7 +1790,7 @@ final class SessionTest extends TestCase
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('name', 'string')->end();
-		$users->relation('tags', M2MRelation::class)
+		$users->relation('tags', MutableM2MRelation::class)
 			->collection('tags')
 			->innerKey('id')
 			->outerKey('id')
@@ -1861,7 +1862,7 @@ final class SessionTest extends TestCase
 			->field('title', 'string')->end()
 			->field('author_id', 'int')->end();
 		$posts->belongsTo('author', 'users')->innerKey('author_id')->outerKey('id');
-		$posts->relation('tags', M2MRelation::class)
+		$posts->relation('tags', MutableM2MRelation::class)
 			->collection('tags')
 			->innerKey('id')
 			->outerKey('id')

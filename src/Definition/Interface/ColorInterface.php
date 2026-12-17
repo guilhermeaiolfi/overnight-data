@@ -9,9 +9,9 @@ use ON\Data\Definition\Internal\PlainData;
 class ColorInterface extends AbstractInterface
 {
 	/** @var array<array-key, mixed> */
-	private array $presets = [];
+	protected array $presets = [];
 
-	private bool $opacity = false;
+	protected bool $opacity = false;
 
 	protected function exportState(): array
 	{
@@ -32,30 +32,11 @@ class ColorInterface extends AbstractInterface
 	}
 
 	/**
-	 * @param array<array-key, mixed> $presets
-	 */
-	public function presets(array $presets): static
-	{
-		$this->assertMutable('presets');
-		$this->presets = PlainData::sanitizeArray($presets, static::class . '.presets');
-
-		return $this;
-	}
-
-	/**
 	 * @return array<array-key, mixed>
 	 */
 	public function getPresets(): array
 	{
 		return $this->presets;
-	}
-
-	public function opacity(bool $opacity): static
-	{
-		$this->assertMutable('opacity');
-		$this->opacity = $opacity;
-
-		return $this;
 	}
 
 	public function getOpacity(): bool

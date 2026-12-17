@@ -7,37 +7,64 @@ namespace ON\Data\Definition\Collection;
 use InvalidArgumentException;
 use LogicException;
 use ON\Data\Definition\Definitions;
-use ON\Data\Definition\Exception\InvalidDefinitionDataException;
 use ON\Data\Definition\Exception\InvalidPrimaryKeyException;
-use ON\Data\Definition\Field\Field;
 use ON\Data\Definition\Field\FieldInterface;
-use ON\Data\Definition\Internal\DefinitionFactory;
-use ON\Data\Definition\Relation\BelongsToRelation;
-use ON\Data\Definition\Relation\HasManyRelation;
-use ON\Data\Definition\Relation\HasOneRelation;
+use ON\Data\Definition\Field\MutableField;
+use ON\Data\Definition\Field\MutableFieldMap;
+use ON\Data\Definition\Internal\RuntimeClassTrait;
+use ON\Data\Definition\MutableDefinitionInterface;
+use ON\Data\Definition\MutableMetadataTrait;
+use ON\Data\Definition\MutablePluginHostTrait;
+use ON\Data\Definition\Relation\MutableBelongsToRelation;
+use ON\Data\Definition\Relation\MutableHasManyRelation;
+use ON\Data\Definition\Relation\MutableHasOneRelation;
+use ON\Data\Definition\Relation\MutableRelationMap;
 use ON\Data\Definition\Relation\RelationInterface;
+use ON\Data\Support\DefinitionNode;
 
 /**
  * Mutable authoring collection owned by {@see Definitions}.
  *
- * Intentionally does NOT implement {@see CollectionInterface}: runtime queries,
- * mappers, and ORM operations require a built {@see Collection} from {@see Definitions::build()}.
+ * Extends the read-only {@see Collection} to share state and getters while adding
+ * typed fluent authoring mutators. Runtime boundaries reject authoring collections
+ * until built via {@see Definitions::build()}.
  */
-class CollectionDraft extends AbstractCollection
+class MutableCollection extends Collection implements MutableDefinitionInterface
 {
-	/** @var class-string<CollectionInterface>|null */
-	private ?string $runtimeClass = null;
+	use MutableMetadataTrait;
+	use MutablePluginHostTrait;
+
+	/** @use RuntimeClassTrait<CollectionInterface> */
+	use RuntimeClassTrait;
+
+	private const string RUNTIME_TYPE = CollectionInterface::class;
+
+	private const string RUNTIME_KIND = 'collection';
+
+	public function getFields(): MutableFieldMap
+	{
+		/** @var MutableFieldMap $fields */
+		$fields = $this->fields;
+
+		return $fields;
+	}
+
+	public function getRelations(): MutableRelationMap
+	{
+		/** @var MutableRelationMap $relations */
+		$relations = $this->relations;
+
+		return $relations;
+	}
 
 	/**
-	 * @template T of FieldInterface
+	 * @template T of FieldInterface&MutableDefinitionInterface
 	 * @param class-string<T>|null $class
-	 * @return ($class is null ? Field : T)
+	 * @return ($class is null ? MutableField : T)
 	 */
 	public function field(string $name, ?string $type = null, ?string $class = null): FieldInterface
 	{
-		$this->assertMutable('field');
-
-		return $this->fields->createOrReturn(
+		return $this->getFields()->createOrReturn(
 			$name,
 			$class ?? $this->defaultFieldClass(),
 			$type,
@@ -45,39 +72,37 @@ class CollectionDraft extends AbstractCollection
 	}
 
 	/**
-	 * @template T of RelationInterface
+	 * @template T of RelationInterface&MutableDefinitionInterface
 	 * @param class-string<T> $type
 	 * @return T
 	 */
-	public function relation(string $name, string $type = HasOneRelation::class): RelationInterface
+	public function relation(string $name, string $type = MutableHasOneRelation::class): RelationInterface
 	{
-		$this->assertMutable('relation');
+		/** @var T $relation */
+		$relation = $this->getRelations()->createOrReturn($name, $type);
 
-		return $this->relations->createOrReturn($name, $type);
+		return $relation;
 	}
 
-	public function hasMany(string $name, string $targetCollection): HasManyRelation
+	public function hasMany(string $name, string $targetCollection): MutableHasManyRelation
 	{
-		/** @var HasManyRelation $relation */
-		$relation = $this->relation($name, HasManyRelation::class);
+		$relation = $this->relation($name, MutableHasManyRelation::class);
 		$relation->collection($targetCollection);
 
 		return $relation;
 	}
 
-	public function hasOne(string $name, string $targetCollection): HasOneRelation
+	public function hasOne(string $name, string $targetCollection): MutableHasOneRelation
 	{
-		/** @var HasOneRelation $relation */
-		$relation = $this->relation($name, HasOneRelation::class);
+		$relation = $this->relation($name, MutableHasOneRelation::class);
 		$relation->collection($targetCollection);
 
 		return $relation;
 	}
 
-	public function belongsTo(string $name, string $targetCollection): BelongsToRelation
+	public function belongsTo(string $name, string $targetCollection): MutableBelongsToRelation
 	{
-		/** @var BelongsToRelation $relation */
-		$relation = $this->relation($name, BelongsToRelation::class);
+		$relation = $this->relation($name, MutableBelongsToRelation::class);
 		$relation->collection($targetCollection);
 
 		return $relation;
@@ -85,7 +110,6 @@ class CollectionDraft extends AbstractCollection
 
 	public function table(string $table): static
 	{
-		$this->assertMutable('table');
 		$this->table = $table;
 
 		return $this;
@@ -93,7 +117,6 @@ class CollectionDraft extends AbstractCollection
 
 	public function database(string $database): static
 	{
-		$this->assertMutable('database');
 		$this->database = $database;
 
 		return $this;
@@ -101,7 +124,6 @@ class CollectionDraft extends AbstractCollection
 
 	public function parentCollection(string $parentCollection): static
 	{
-		$this->assertMutable('parentCollection');
 		$this->parentCollection = $parentCollection;
 
 		return $this;
@@ -109,7 +131,6 @@ class CollectionDraft extends AbstractCollection
 
 	public function note(string $note): static
 	{
-		$this->assertMutable('note');
 		$this->note = $note;
 
 		return $this;
@@ -117,7 +138,6 @@ class CollectionDraft extends AbstractCollection
 
 	public function description(?string $description): static
 	{
-		$this->assertMutable('description');
 		$this->description = $description;
 
 		return $this;
@@ -125,7 +145,6 @@ class CollectionDraft extends AbstractCollection
 
 	public function source(?string $source): static
 	{
-		$this->assertMutable('source');
 		$this->source = $source;
 
 		return $this;
@@ -133,7 +152,6 @@ class CollectionDraft extends AbstractCollection
 
 	public function hidden(bool $hidden): static
 	{
-		$this->assertMutable('hidden');
 		$this->hidden = $hidden;
 
 		return $this;
@@ -141,8 +159,6 @@ class CollectionDraft extends AbstractCollection
 
 	public function primaryKey(string ...$fieldNames): static
 	{
-		$this->assertMutable('primaryKey');
-
 		if ($fieldNames === []) {
 			throw new InvalidPrimaryKeyException(
 				sprintf("Collection '%s' primaryKey() requires at least one field name.", $this->getName())
@@ -177,8 +193,6 @@ class CollectionDraft extends AbstractCollection
 	 */
 	public function index(array|string $fields, ?string $name = null, bool $unique = false): static
 	{
-		$this->assertMutable('index');
-
 		$fieldList = is_string($fields) ? [$fields] : array_values($fields);
 		if ($fieldList === []) {
 			throw new InvalidArgumentException(sprintf("Collection '%s' index() requires at least one field.", $this->getName()));
@@ -230,107 +244,48 @@ class CollectionDraft extends AbstractCollection
 
 	public function setFileDefinitionLocation(?string $file = null): void
 	{
-		$this->assertMutable('setFileDefinitionLocation');
 		$this->fileLocation = $file;
-	}
-
-	/**
-	 * Configure the runtime {@see CollectionInterface} class produced when building this draft.
-	 *
-	 * @param class-string<CollectionInterface> $class
-	 */
-	public function runtimeClass(string $class): static
-	{
-		$this->assertMutable('runtimeClass');
-		DefinitionFactory::assertClass($class, CollectionInterface::class, 'collection');
-		$this->runtimeClass = $class;
-
-		return $this;
-	}
-
-	/**
-	 * @return class-string<CollectionInterface>
-	 */
-	public function getRuntimeClass(): string
-	{
-		return $this->runtimeClass ?? $this->defaultRuntimeClass();
 	}
 
 	public function end(): Definitions
 	{
 		$owner = $this->owner();
 		if (! $owner instanceof Definitions) {
-			throw new LogicException(sprintf("Collection draft '%s' owner is invalid.", $this->getName()));
+			throw new LogicException(sprintf("Mutable collection '%s' owner is invalid.", $this->getName()));
 		}
 
 		return $owner;
 	}
 
 	/**
-	 * Export this draft's state formatted for runtime {@see Collection} restoration.
-	 *
-	 * @internal
-	 *
-	 * @return array<string, mixed>
+	 * @param array<array-key, mixed> $rawFields
 	 */
-	final public function exportRuntimeDefinition(): array
+	protected function createFieldMap(array $rawFields): MutableFieldMap
 	{
-		$runtimeClass = $this->getRuntimeClass();
-		DefinitionFactory::assertClass($runtimeClass, CollectionInterface::class, 'collection');
-
-		$data = $this->exportDefinition();
-		unset($data['runtimeClass']);
-		$data['class'] = $runtimeClass;
-
-		return $data;
+		return new MutableFieldMap($this, $rawFields);
 	}
 
 	/**
-	 * @return class-string<FieldInterface>
+	 * @param array<array-key, mixed> $rawRelations
+	 */
+	protected function createRelationMap(array $rawRelations): MutableRelationMap
+	{
+		return new MutableRelationMap($this, $rawRelations);
+	}
+
+	/**
+	 * @return class-string<FieldInterface&MutableDefinitionInterface>
 	 */
 	protected function defaultFieldClass(): string
 	{
-		return Field::class;
+		return MutableField::class;
 	}
 
 	/**
-	 * @return class-string<CollectionInterface>
+	 * @return class-string<CollectionInterface&DefinitionNode>
 	 */
 	protected function defaultRuntimeClass(): string
 	{
 		return Collection::class;
-	}
-
-	protected function exportState(): array
-	{
-		$state = parent::exportState();
-		if ($this->runtimeClass !== null) {
-			$state['runtimeClass'] = $this->runtimeClass;
-		}
-
-		return $state;
-	}
-
-	protected function hydrateState(array $state): void
-	{
-		parent::hydrateState($state);
-
-		if (! array_key_exists('runtimeClass', $state) || $state['runtimeClass'] === null) {
-			$this->runtimeClass = null;
-
-			return;
-		}
-
-		if (! is_string($state['runtimeClass']) || $state['runtimeClass'] === '') {
-			throw new InvalidDefinitionDataException(sprintf(
-				"Stored runtimeClass for collection draft '%s' must be a non-empty class-string.",
-				$this->getName(),
-			));
-		}
-
-		/** @var class-string<CollectionInterface> $runtimeClass */
-		$runtimeClass = $state['runtimeClass'];
-		DefinitionFactory::assertClass($runtimeClass, CollectionInterface::class, 'collection');
-		$this->runtimeClass = $runtimeClass;
 	}
 }

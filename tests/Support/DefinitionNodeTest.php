@@ -6,7 +6,7 @@ namespace Tests\ON\Data\Support;
 
 use LogicException;
 use ON\Data\Definition\Collection\Collection;
-use ON\Data\Definition\Collection\CollectionDraft;
+use ON\Data\Definition\Collection\MutableCollection;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use PHPUnit\Framework\TestCase;
@@ -19,8 +19,8 @@ final class DefinitionNodeTest extends TestCase
 	public function testCustomCollectionStateRoundTripsViaExportAndHydrateHooks(): void
 	{
 		$definitions = new Definitions();
-		$draft = $definitions->collection('users', TestStatefulCollectionDraft::class);
-		self::assertInstanceOf(TestStatefulCollectionDraft::class, $draft);
+		$draft = $definitions->collection('users', TestStatefulMutableCollection::class);
+		self::assertInstanceOf(TestStatefulMutableCollection::class, $draft);
 
 		$draft->table('app_users')->tenantScoped(true)->tags(['core', 'auth']);
 
@@ -31,7 +31,7 @@ final class DefinitionNodeTest extends TestCase
 		self::assertSame(['core', 'auth'], $draftExported['collections']['users']['tags']);
 
 		$restoredDraft = Definitions::fromArray($draftExported)->getCollection('users');
-		self::assertInstanceOf(TestStatefulCollectionDraft::class, $restoredDraft);
+		self::assertInstanceOf(TestStatefulMutableCollection::class, $restoredDraft);
 		self::assertTrue($restoredDraft->isTenantScoped());
 		self::assertSame(['core', 'auth'], $restoredDraft->getTags());
 
@@ -57,7 +57,7 @@ final class DefinitionNodeTest extends TestCase
 
 	public function testDefinitionNodesCannotBeCloned(): void
 	{
-		$node = (new Definitions())->collection('users', TestCollectionDraft::class);
+		$node = (new Definitions())->collection('users', TestMutableCollection::class);
 
 		$this->expectException(LogicException::class);
 		clone $node;
@@ -66,10 +66,10 @@ final class DefinitionNodeTest extends TestCase
 
 trait TestStatefulCollectionState
 {
-	private bool $tenantScoped = false;
+	protected bool $tenantScoped = false;
 
 	/** @var list<string> */
-	private array $tags = [];
+	protected array $tags = [];
 
 	public function isTenantScoped(): bool
 	{
@@ -105,13 +105,12 @@ trait TestStatefulCollectionState
 	}
 }
 
-final class TestStatefulCollectionDraft extends CollectionDraft
+final class TestStatefulMutableCollection extends MutableCollection
 {
 	use TestStatefulCollectionState;
 
 	public function tenantScoped(bool $tenantScoped): self
 	{
-		$this->assertMutable('tenantScoped');
 		$this->tenantScoped = $tenantScoped;
 
 		return $this;
@@ -122,7 +121,6 @@ final class TestStatefulCollectionDraft extends CollectionDraft
 	 */
 	public function tags(array $tags): self
 	{
-		$this->assertMutable('tags');
 		$this->tags = array_values($tags);
 
 		return $this;
@@ -139,6 +137,6 @@ final class TestStatefulCollectionNode extends Collection
 	use TestStatefulCollectionState;
 }
 
-final class TestCollectionDraft extends CollectionDraft
+final class TestMutableCollection extends MutableCollection
 {
 }

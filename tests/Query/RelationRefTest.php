@@ -29,7 +29,7 @@ use ON\Data\Query\SelectQuery;
 use ON\Data\Query\SourceMap;
 use function ON\Data\Query\x;
 use PHPUnit\Framework\TestCase;
-use Tests\ON\Data\Fixture\CustomRelation;
+use Tests\ON\Data\Fixture\CustomMutableRelation;
 
 final class RelationRefTest extends TestCase
 {
@@ -1246,8 +1246,8 @@ final class RelationRefTest extends TestCase
 		$users->field('id', 'int');
 		$users->field('name', 'string');
 		$users->field('managerId', 'int');
-		$users->relation('posts', CustomRelation::class)->collection('posts');
-		$users->relation('manager', CustomRelation::class)->collection('employees');
+		$users->relation('posts', CustomMutableRelation::class)->collection('posts');
+		$users->relation('manager', CustomMutableRelation::class)->collection('employees');
 
 		$posts = $definitions->collection('posts');
 		$posts->field('id', 'int');
@@ -1255,9 +1255,9 @@ final class RelationRefTest extends TestCase
 		$posts->field('createdAt', 'datetime');
 		$posts->field('published', 'bool');
 		$posts->field('getRelation', 'string');
-		$posts->relation('author', CustomRelation::class)->collection('users');
-		$posts->relation('comments', CustomRelation::class)->collection('comments');
-		$posts->relation('fields', CustomRelation::class)->collection('postFields');
+		$posts->relation('author', CustomMutableRelation::class)->collection('users');
+		$posts->relation('comments', CustomMutableRelation::class)->collection('comments');
+		$posts->relation('fields', CustomMutableRelation::class)->collection('postFields');
 
 		$comments = $definitions->collection('comments');
 		$comments->field('id', 'int');
@@ -1268,13 +1268,13 @@ final class RelationRefTest extends TestCase
 
 		$orders = $definitions->collection('orders');
 		$orders->field('id', 'int');
-		$orders->relation('billingAddress', CustomRelation::class)->collection('addresses');
-		$orders->relation('shippingAddress', CustomRelation::class)->collection('addresses');
+		$orders->relation('billingAddress', CustomMutableRelation::class)->collection('addresses');
+		$orders->relation('shippingAddress', CustomMutableRelation::class)->collection('addresses');
 
 		$employees = $definitions->collection('employees');
 		$employees->field('id', 'int');
 		$employees->field('name', 'string');
-		$employees->relation('manager', CustomRelation::class)->collection('employees');
+		$employees->relation('manager', CustomMutableRelation::class)->collection('employees');
 		$registry = $definitions->build();
 
 		return $registry;

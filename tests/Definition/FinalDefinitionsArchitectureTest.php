@@ -8,16 +8,21 @@ use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Exception\InvalidDefinitionClassException;
 use ON\Data\Definition\Field\Field;
-use ON\Data\Definition\Interface\TextareaInterface;
+use ON\Data\Definition\Interface\MutableTextareaInterface;
+use ON\Data\Definition\Plugin\MutableUiDefinitionPlugin;
 use ON\Data\Definition\Plugin\UiDefinitionPlugin;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\Definition\Relation\M2MThrough;
+use ON\Data\Definition\Relation\MutableM2MRelation;
 use PHPUnit\Framework\TestCase;
 use ReflectionProperty;
 use stdClass;
 use Tests\ON\Data\Fixture\CustomDisplay;
 use Tests\ON\Data\Fixture\CustomInterface;
+use Tests\ON\Data\Fixture\CustomMutableDisplay;
+use Tests\ON\Data\Fixture\CustomMutableInterface;
+use Tests\ON\Data\Fixture\CustomMutableOwnedRelation;
 use Tests\ON\Data\Fixture\CustomOwnedRelation;
 use Tests\ON\Data\Fixture\CustomRelationOptions;
 
@@ -38,9 +43,9 @@ final class FinalDefinitionsArchitectureTest extends TestCase
 		$definitions = new Definitions();
 		$field = $definitions->collection('posts')->field('title', 'string');
 
-		$field->extend(UiDefinitionPlugin::class)
-			->display(CustomDisplay::class)->type('badge')->color('green')->end()
-			->interface(CustomInterface::class)->limit(80)->end();
+		$field->extend(MutableUiDefinitionPlugin::class)
+			->display(CustomMutableDisplay::class)->type('badge')->color('green')->end()
+			->interface(CustomMutableInterface::class)->limit(80)->end();
 
 		$ui = $definitions->build()->toArray()['collections']['posts']['fields']['title']['extend'][UiDefinitionPlugin::class];
 		self::assertIsArray($ui);
@@ -149,7 +154,7 @@ final class FinalDefinitionsArchitectureTest extends TestCase
 			->end();
 
 		$relation = $definitions->getCollection('article')
-			?->relation('tags', M2MRelation::class)
+			?->relation('tags', MutableM2MRelation::class)
 			->collection('tag')
 			->innerKey('id')
 			->outerKey('id')
@@ -158,7 +163,7 @@ final class FinalDefinitionsArchitectureTest extends TestCase
 				->outerKey('tag_id')
 				->end();
 
-		self::assertInstanceOf(M2MRelation::class, $relation);
+		self::assertInstanceOf(MutableM2MRelation::class, $relation);
 
 		$exported = $definitions->build()->toArray();
 		$restored = Registry::fromArray($exported);
@@ -189,16 +194,16 @@ final class FinalDefinitionsArchitectureTest extends TestCase
 			->end();
 
 		$relation = $definitions->getCollection('users')
-			?->relation('groups', CustomOwnedRelation::class)
+			?->relation('groups', CustomMutableOwnedRelation::class)
 			->collection('groups')
 			->innerKey('group_id')
 			->outerKey('id');
 
-		self::assertInstanceOf(CustomOwnedRelation::class, $relation);
+		self::assertInstanceOf(CustomMutableOwnedRelation::class, $relation);
 		$relation->options()->strategy('prefetch')->flags(['visible' => true])->end();
-		$relation->extend(UiDefinitionPlugin::class)
-			->display(CustomDisplay::class)->type('relation')->end()
-			->interface(TextareaInterface::class)->limit(3)->end();
+		$relation->extend(MutableUiDefinitionPlugin::class)
+			->display(CustomMutableDisplay::class)->type('relation')->end()
+			->interface(MutableTextareaInterface::class)->limit(3)->end();
 
 		$exported = $definitions->build()->toArray();
 		$restored = Registry::fromArray($exported);
@@ -234,10 +239,10 @@ final class FinalDefinitionsArchitectureTest extends TestCase
 			->end();
 
 		$relation = $definitions->getCollection('article')
-			?->relation('tags', M2MRelation::class)
+			?->relation('tags', MutableM2MRelation::class)
 			->collection('tag');
 
-		self::assertInstanceOf(M2MRelation::class, $relation);
+		self::assertInstanceOf(MutableM2MRelation::class, $relation);
 		self::assertFalse($relation->hasThrough());
 
 		$relation->through('article_tag')

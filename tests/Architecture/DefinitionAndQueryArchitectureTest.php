@@ -54,7 +54,9 @@ final class DefinitionAndQueryArchitectureTest extends TestCase
 		}
 
 		self::assertTrue($reflection->hasMethod('requireStoredClass'));
-		self::assertTrue($reflection->hasMethod('create'));
+		self::assertTrue($reflection->hasMethod('createAuthoring'));
+		self::assertTrue($reflection->hasMethod('restoreAuthoring'));
+		self::assertTrue($reflection->hasMethod('restoreRuntime'));
 		self::assertTrue($reflection->hasMethod('restore'));
 	}
 

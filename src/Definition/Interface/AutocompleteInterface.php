@@ -8,19 +8,19 @@ use ON\Data\Definition\Internal\PlainData;
 
 class AutocompleteInterface extends AbstractInterface
 {
-	private string $trigger = 'throttle';
+	protected string $trigger = 'throttle';
 
-	private int $rate = 500;
+	protected int $rate = 500;
 
-	private ?string $placeholder = null;
+	protected ?string $placeholder = null;
 
-	private ?string $url = null;
+	protected ?string $url = null;
 
-	private ?string $textPath = null;
+	protected ?string $textPath = null;
 
-	private ?string $valuePath = null;
+	protected ?string $valuePath = null;
 
-	private ?string $resultPath = null;
+	protected ?string $resultPath = null;
 
 	protected function exportState(): array
 	{
@@ -60,25 +60,9 @@ class AutocompleteInterface extends AbstractInterface
 		}
 	}
 
-	public function placeholder(?string $placeholder): static
-	{
-		$this->assertMutable('placeholder');
-		$this->placeholder = $placeholder;
-
-		return $this;
-	}
-
 	public function getPlaceholder(): ?string
 	{
 		return $this->placeholder;
-	}
-
-	public function trigger(string $trigger): static
-	{
-		$this->assertMutable('trigger');
-		$this->trigger = $trigger;
-
-		return $this;
 	}
 
 	public function getTrigger(): string
@@ -86,25 +70,9 @@ class AutocompleteInterface extends AbstractInterface
 		return $this->trigger;
 	}
 
-	public function rate(int $rate): static
-	{
-		$this->assertMutable('rate');
-		$this->rate = $rate;
-
-		return $this;
-	}
-
 	public function getRate(): int
 	{
 		return $this->rate;
-	}
-
-	public function url(?string $url): static
-	{
-		$this->assertMutable('url');
-		$this->url = $url;
-
-		return $this;
 	}
 
 	public function getUrl(): ?string
@@ -112,38 +80,14 @@ class AutocompleteInterface extends AbstractInterface
 		return $this->url;
 	}
 
-	public function textPath(?string $textPath): static
-	{
-		$this->assertMutable('textPath');
-		$this->textPath = $textPath;
-
-		return $this;
-	}
-
 	public function getTextPath(): ?string
 	{
 		return $this->textPath;
 	}
 
-	public function valuePath(?string $valuePath): static
-	{
-		$this->assertMutable('valuePath');
-		$this->valuePath = $valuePath;
-
-		return $this;
-	}
-
 	public function getValuePath(): ?string
 	{
 		return $this->valuePath;
-	}
-
-	public function resultPath(?string $resultPath): static
-	{
-		$this->assertMutable('resultPath');
-		$this->resultPath = $resultPath;
-
-		return $this;
 	}
 
 	public function getResultPath(): ?string

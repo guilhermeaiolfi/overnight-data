@@ -6,9 +6,12 @@ namespace Tests\ON\Data\Definition;
 
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Display\BooleanDisplay;
+use ON\Data\Definition\Display\MutableBooleanDisplay;
 use ON\Data\Definition\Exception\FieldException;
 use ON\Data\Definition\Field\SqlDefault;
+use ON\Data\Definition\Interface\MutableTextareaInterface;
 use ON\Data\Definition\Interface\TextareaInterface;
+use ON\Data\Definition\Plugin\MutableUiDefinitionPlugin;
 use ON\Data\Definition\Plugin\UiDefinitionPlugin;
 use ON\Data\Mapper\StorageType;
 use PHPUnit\Framework\TestCase;
@@ -46,9 +49,9 @@ final class FieldAndMapTest extends TestCase
 			->defaultValue('fallback')
 			->maxLength(320);
 
-		$field->extend(UiDefinitionPlugin::class)
-			->display(BooleanDisplay::class)->type('boolean')->labelOn('Yes')->end()
-			->interface(TextareaInterface::class)->limit(500)->end();
+		$field->extend(MutableUiDefinitionPlugin::class)
+			->display(MutableBooleanDisplay::class)->type('boolean')->labelOn('Yes')->end()
+			->interface(MutableTextareaInterface::class)->limit(500)->end();
 		$field->metadata('group', 'identity');
 
 		$ui = $field->getPlugin(UiDefinitionPlugin::class);

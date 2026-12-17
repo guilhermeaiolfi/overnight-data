@@ -6,8 +6,8 @@ namespace ON\Data\Definition;
 
 use InvalidArgumentException;
 use ON\Data\Definition\Build\DefinitionBuildContext;
-use ON\Data\Definition\Collection\CollectionDraft;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Collection\MutableCollection;
 use ON\Data\Definition\Exception\InvalidDefinitionClassException;
 use ON\Data\Definition\Exception\InvalidPrimaryKeyException;
 use ON\Data\Definition\Exception\RelationException;
@@ -21,22 +21,22 @@ use ON\Data\Definition\Relation\BuildableRelationInterface;
  *
  * Fill collections in chunks across providers, edit them as needed, and call
  * {@see build()} to validate, run relation build steps, and produce an
- * independent sealed runtime {@see Registry}.
+ * independent structurally read-only runtime {@see Registry}.
  *
  * @phpstan-consistent-constructor
  */
 class Definitions
 {
-	use MetadataTrait;
+	use MutableMetadataTrait;
 
 	public const string FORMAT_KIND = 'definitions';
 
 	public const int FORMAT_VERSION = 1;
 
 	/**
-	 * Hydrated collection drafts or untouched pending payloads, keyed by collection name.
+	 * Hydrated mutable collections or untouched pending payloads, keyed by collection name.
 	 *
-	 * @var array<string, CollectionDraft|array<string, mixed>>
+	 * @var array<string, MutableCollection|array<string, mixed>>
 	 */
 	private array $collections = [];
 
@@ -73,7 +73,7 @@ class Definitions
 	{
 		$collections = [];
 		foreach ($this->collections as $name => $entry) {
-			if ($entry instanceof CollectionDraft) {
+			if ($entry instanceof MutableCollection) {
 				$entry = $entry->exportDefinition();
 			}
 
@@ -98,13 +98,13 @@ class Definitions
 	}
 
 	/**
-	 * Create or resume a mutable {@see CollectionDraft}.
+	 * Create or resume a {@see MutableCollection}.
 	 *
-	 * @template T of CollectionDraft
+	 * @template T of MutableCollection
 	 * @param class-string<T>|null $class
-	 * @return ($class is null ? CollectionDraft : T)
+	 * @return ($class is null ? MutableCollection : T)
 	 */
-	public function collection(string $name, ?string $class = null): CollectionDraft
+	public function collection(string $name, ?string $class = null): MutableCollection
 	{
 		if (trim($name) === '') {
 			throw new InvalidArgumentException('Collection name cannot be empty.');
@@ -112,7 +112,7 @@ class Definitions
 
 		if (isset($this->collections[$name])) {
 			$existing = $this->collections[$name];
-			if ($existing instanceof CollectionDraft) {
+			if ($existing instanceof MutableCollection) {
 				if ($class !== null && $existing::class !== $class) {
 					throw new InvalidArgumentException(
 						sprintf("Cannot redefine collection with class '%s'; stored class is '%s'.", $class, $existing::class)
@@ -135,18 +135,17 @@ class Definitions
 		}
 
 		$resolvedClass = $class ?? $this->defaultCollectionClass();
-		if (is_a($resolvedClass, CollectionInterface::class, true)) {
+		if (is_a($resolvedClass, CollectionInterface::class, true) && ! is_a($resolvedClass, MutableCollection::class, true)) {
 			throw new InvalidDefinitionClassException(sprintf(
-				'Collection draft class "%s" must extend %s and cannot implement %s. Use ->runtimeClass(%s::class) for a custom runtime collection class.',
+				'Collection authoring class "%s" must extend %s. Use ->runtimeClass(%s::class) for a custom read-only runtime collection class.',
 				$resolvedClass,
-				CollectionDraft::class,
-				CollectionInterface::class,
+				MutableCollection::class,
 				$resolvedClass,
 			));
 		}
 
 		/** @var T $collection */
-		$collection = DefinitionFactory::create($this, $name, $resolvedClass, CollectionDraft::class, 'collection draft');
+		$collection = DefinitionFactory::createAuthoring($this, $name, $resolvedClass, MutableCollection::class, 'collection');
 		$collection->table($name);
 
 		$defaultRuntimeClass = $this->defaultRuntimeCollectionClass();
@@ -162,10 +161,10 @@ class Definitions
 		return $collection;
 	}
 
-	public function getCollection(string $name): ?CollectionDraft
+	public function getCollection(string $name): ?MutableCollection
 	{
 		$entry = $this->collections[$name] ?? null;
-		if ($entry instanceof CollectionDraft) {
+		if ($entry instanceof MutableCollection) {
 			return $entry;
 		}
 
@@ -173,14 +172,14 @@ class Definitions
 			return null;
 		}
 
-		$collection = DefinitionFactory::restore($this, $name, $entry, CollectionDraft::class, 'collection draft');
+		$collection = DefinitionFactory::restoreAuthoring($this, $name, $entry, MutableCollection::class, 'collection');
 		$this->collections[$name] = $collection;
 
 		return $collection;
 	}
 
 	/**
-	 * @return array<string, CollectionDraft>
+	 * @return array<string, MutableCollection>
 	 */
 	public function getCollections(): array
 	{
@@ -199,7 +198,7 @@ class Definitions
 	{
 		$entry = $this->collections[$name] ?? null;
 
-		return $entry instanceof CollectionDraft || is_array($entry);
+		return $entry instanceof MutableCollection || is_array($entry);
 	}
 
 	/**
@@ -222,7 +221,8 @@ class Definitions
 	}
 
 	/**
-	 * Build an independent, validated, sealed runtime {@see Registry} from a detached snapshot.
+	 * Build an independent, validated, structurally read-only runtime {@see Registry}
+	 * from a detached snapshot.
 	 *
 	 * Generated fields and build-time mutations exist only on the built registry;
 	 * this source and any previously built registries remain isolated even if build fails.
@@ -237,9 +237,9 @@ class Definitions
 		$working->validateBuiltDefinitions($context);
 
 		$runtimeCollections = [];
-		foreach ($working->getCollections() as $name => $draft) {
+		foreach ($working->getCollections() as $name => $collection) {
 			$runtimeCollections[$name] = PlainData::sanitizeArray(
-				$draft->exportRuntimeDefinition(),
+				$collection->exportRuntimeDefinition(),
 				sprintf('registry[collections][%s]', $name),
 			);
 		}
@@ -270,15 +270,15 @@ class Definitions
 	}
 
 	/**
-	 * @return class-string<CollectionDraft>
+	 * @return class-string<MutableCollection>
 	 */
 	protected function defaultCollectionClass(): string
 	{
-		return CollectionDraft::class;
+		return MutableCollection::class;
 	}
 
 	/**
-	 * Optional default runtime {@see CollectionInterface} class applied to newly created drafts.
+	 * Optional default read-only runtime {@see CollectionInterface} class applied to newly created collections.
 	 *
 	 * @return class-string<CollectionInterface>|null
 	 */
@@ -403,10 +403,10 @@ class Definitions
 			return;
 		}
 
-		$storedClass = DefinitionFactory::requireStoredClass(
+		$storedClass = DefinitionFactory::requireStoredAuthoringClass(
 			$items,
-			CollectionDraft::class,
-			'collection draft',
+			MutableCollection::class,
+			'collection',
 		);
 
 		if ($storedClass !== $class) {

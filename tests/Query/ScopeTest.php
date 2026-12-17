@@ -12,6 +12,7 @@ use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Field\Field;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\M2MRelation;
+use ON\Data\Definition\Relation\MutableM2MRelation;
 use ON\Data\ORM\Persistence\CommandExecutor;
 use ON\Data\Query\Condition\ConditionTag;
 use ON\Data\Query\FieldSourceInterface;
@@ -278,7 +279,7 @@ final class ScopeTest extends TestCase
 		$posts->field('published', 'bool')->end();
 		$posts->field('deletedAt', 'string')->column('deleted_at')->nullable(true)->end();
 		$posts->belongsTo('author', 'users')->innerKey('userId')->outerKey('id')->nullable(false)->end();
-		$posts->relation('tags', M2MRelation::class)
+		$posts->relation('tags', MutableM2MRelation::class)
 			->collection('tags')
 			->innerKey('id')
 			->outerKey('id')

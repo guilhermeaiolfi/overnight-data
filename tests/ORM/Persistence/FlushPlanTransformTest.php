@@ -11,6 +11,7 @@ use ON\Data\Definition\Field\Generator\GenerationContext;
 use ON\Data\Definition\Field\Generator\PhpFieldGeneratorInterface;
 use ON\Data\Definition\Field\Generator\When;
 use ON\Data\Definition\Relation\M2MRelation;
+use ON\Data\Definition\Relation\MutableM2MRelation;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Exception\InvalidCommandException;
 use ON\Data\ORM\Exception\RelationPersistenceException;
@@ -431,7 +432,7 @@ final class FlushPlanTransformTest extends TestCase
 			->field('user_id', 'int')->end()
 			->field('tag_id', 'int')->end();
 
-		$users->relation('tags', M2MRelation::class)
+		$users->relation('tags', MutableM2MRelation::class)
 			->collection('tags')
 			->innerKey('id')
 			->outerKey('id')
@@ -1041,7 +1042,7 @@ final class FlushPlanTransformTest extends TestCase
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('event', 'string')->end();
-		$users->relation('tags', M2MRelation::class)
+		$users->relation('tags', MutableM2MRelation::class)
 			->collection('tags')
 			->innerKey('id')
 			->outerKey('id')

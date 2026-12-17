@@ -9,9 +9,9 @@ use ON\Data\Database\Schema\Exception\SchemaException;
 use ON\Data\Database\Schema\RegistrySchemaBuilder;
 use ON\Data\Database\Schema\SchemaNaming;
 use ON\Data\Definition\Definitions;
-use ON\Data\Definition\Relation\FirstOfManyRelation;
 use ON\Data\Definition\Relation\ForeignKeyAction;
-use ON\Data\Definition\Relation\M2MRelation;
+use ON\Data\Definition\Relation\MutableFirstOfManyRelation;
+use ON\Data\Definition\Relation\MutableM2MRelation;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Mapper\StorageType;
 use ON\Data\Mapper\StorageTypeKind;
@@ -34,7 +34,7 @@ final class RegistrySchemaBuilderTest extends TestCase
 			->field('role', 'string')->indexed(true)->end()
 			->field('updated_at', DateTimeImmutable::class)->nullable(true)->end()
 			->hasMany('posts', 'post')->innerKey('id')->outerKey('user_id')->onDelete(ForeignKeyAction::CASCADE)->end()
-			->relation('latest_post', FirstOfManyRelation::class)->collection('post')->innerKey('id')->outerKey('user_id')->end()
+			->relation('latest_post', MutableFirstOfManyRelation::class)->collection('post')->innerKey('id')->outerKey('user_id')->end()
 			->index(['tenant_id', 'role'])
 			->unique(['tenant_id', 'email'], 'uq_tenant_email')
 			->end();
@@ -62,7 +62,7 @@ final class RegistrySchemaBuilderTest extends TestCase
 			->end();
 
 		$definitions->getCollection('post')
-			?->relation('tags', M2MRelation::class)
+			?->relation('tags', MutableM2MRelation::class)
 			->collection('tag')
 			->innerKey('id')
 			->outerKey('id')

@@ -8,7 +8,7 @@ use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Field\Generator\DatabaseGenerator;
 use ON\Data\Definition\Field\Generator\When;
-use ON\Data\Definition\Relation\M2MRelation;
+use ON\Data\Definition\Relation\MutableM2MRelation;
 use ON\Data\ORM\Exception\InvalidCommandException;
 use ON\Data\ORM\Exception\RelationPersistenceException;
 use ON\Data\ORM\Exception\StateException;
@@ -460,7 +460,7 @@ final class FlushCompilerTest extends TestCase
 		$through->field('tenant_id', 'int')->end()
 			->field('user_id', 'int')->end()
 			->field('tag_id', 'int')->end();
-		$users->relation('tags', M2MRelation::class)->collection('tags')->innerKey('id')->outerKey('id')
+		$users->relation('tags', MutableM2MRelation::class)->collection('tags')->innerKey('id')->outerKey('id')
 			->through('user_tag')->innerKey('user_id')->outerKey('tag_id')->end()
 			->persistencePlanner(RecordingRelationPersistencePlanner::class);
 		$registry = $definitions->build();
@@ -636,7 +636,7 @@ final class FlushCompilerTest extends TestCase
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('name', 'string')->end();
-		$users->relation('tags', M2MRelation::class)
+		$users->relation('tags', MutableM2MRelation::class)
 			->collection('tags')
 			->innerKey('id')
 			->outerKey('id')
@@ -644,7 +644,7 @@ final class FlushCompilerTest extends TestCase
 				->innerKey('user_id')
 				->outerKey('tag_id')
 				->end();
-		$tags->relation('users', M2MRelation::class)
+		$tags->relation('users', MutableM2MRelation::class)
 			->collection('users')
 			->innerKey('id')
 			->outerKey('id')
@@ -864,7 +864,7 @@ final class FlushCompilerTest extends TestCase
 		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end();
-		$users->relation('tags', M2MRelation::class)
+		$users->relation('tags', MutableM2MRelation::class)
 			->collection('tags')
 			->innerKey('id')
 			->outerKey('id')
@@ -872,7 +872,7 @@ final class FlushCompilerTest extends TestCase
 				->innerKey('user_id')
 				->outerKey('tag_id')
 				->end();
-		$tags->relation('users', M2MRelation::class)
+		$tags->relation('users', MutableM2MRelation::class)
 			->collection('users')
 			->innerKey('id')
 			->outerKey('id')

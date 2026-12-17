@@ -4,9 +4,9 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\Fixture;
 
-use ON\Data\Definition\Collection\CollectionDraft;
+use ON\Data\Definition\Collection\MutableCollection;
 
-final class CustomCollectionDraft extends CollectionDraft
+final class CustomMutableCollection extends MutableCollection
 {
 	protected function defaultRuntimeClass(): string
 	{

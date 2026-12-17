@@ -8,15 +8,15 @@ use ON\Data\Definition\Internal\PlainData;
 
 class ToggleInterface extends AbstractInterface
 {
-	private ?string $label = null;
+	protected ?string $label = null;
 
-	private ?string $iconOn = null;
+	protected ?string $iconOn = null;
 
-	private ?string $iconOff = null;
+	protected ?string $iconOff = null;
 
-	private ?string $colorOn = null;
+	protected ?string $colorOn = null;
 
-	private ?string $colorOff = null;
+	protected ?string $colorOff = null;
 
 	protected function exportState(): array
 	{
@@ -48,25 +48,9 @@ class ToggleInterface extends AbstractInterface
 		}
 	}
 
-	public function label(?string $label): static
-	{
-		$this->assertMutable('label');
-		$this->label = $label;
-
-		return $this;
-	}
-
 	public function getLabel(): ?string
 	{
 		return $this->label;
-	}
-
-	public function iconOn(?string $icon): static
-	{
-		$this->assertMutable('iconOn');
-		$this->iconOn = $icon;
-
-		return $this;
 	}
 
 	public function getIconOn(): ?string
@@ -74,38 +58,14 @@ class ToggleInterface extends AbstractInterface
 		return $this->iconOn;
 	}
 
-	public function iconOff(?string $icon): static
-	{
-		$this->assertMutable('iconOff');
-		$this->iconOff = $icon;
-
-		return $this;
-	}
-
 	public function getIconOff(): ?string
 	{
 		return $this->iconOff;
 	}
 
-	public function colorOn(?string $color): static
-	{
-		$this->assertMutable('colorOn');
-		$this->colorOn = $color;
-
-		return $this;
-	}
-
 	public function getColorOn(): ?string
 	{
 		return $this->colorOn;
-	}
-
-	public function colorOff(?string $color): static
-	{
-		$this->assertMutable('colorOff');
-		$this->colorOff = $color;
-
-		return $this;
 	}
 
 	public function getColorOff(): ?string

@@ -9,7 +9,7 @@ use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Field\SqlDefault;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\ForeignKeyAction;
-use ON\Data\Definition\Relation\M2MRelation;
+use ON\Data\Definition\Relation\MutableM2MRelation;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Mapper\StorageType;
 use ON\Data\Mapper\StorageTypeKind;
@@ -158,7 +158,7 @@ final class DefinitionSchemaExtensionsTest extends TestCase
 			->end();
 
 		$definitions->getCollection('post')
-			?->relation('tags', M2MRelation::class)
+			?->relation('tags', MutableM2MRelation::class)
 			->collection('tag')
 			->innerKey('id')
 			->outerKey('id')

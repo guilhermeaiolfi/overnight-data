@@ -10,18 +10,20 @@ use ON\Data\DataRuntime;
 use ON\Data\Definition\Build\DefinitionBuildContext;
 use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Collection\MutableCollection;
 use ON\Data\Definition\DefinitionInterface;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Display\DisplayInterface;
-use ON\Data\Definition\Display\RawDisplay;
+use ON\Data\Definition\Display\MutableRawDisplay;
 use ON\Data\Definition\Exception\InvalidPrimaryKeyException;
 use ON\Data\Definition\Exception\RelationException;
+use ON\Data\Definition\Exception\UnbuiltDefinitionException;
 use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Definition\Interface\InterfaceInterface;
-use ON\Data\Definition\Interface\TextareaInterface;
-use ON\Data\Definition\Plugin\UiDefinitionPlugin;
+use ON\Data\Definition\Interface\MutableTextareaInterface;
+use ON\Data\Definition\Plugin\MutableUiDefinitionPlugin;
 use ON\Data\Definition\Registry;
-use ON\Data\Definition\Relation\M2MRelation;
+use ON\Data\Definition\Relation\MutableM2MRelation;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Key;
 use ON\Data\ORM\Persistence\CommandExecutorInterface;
@@ -33,31 +35,32 @@ use ON\Data\Schema\RepresentationSchema;
 use PHPUnit\Framework\TestCase;
 use ReflectionClass;
 use ReflectionMethod;
-use Tests\ON\Data\Fixture\CustomCollectionDraft;
-use TypeError;
+use Tests\ON\Data\Fixture\CustomMutableCollection;
 
 final class DefinitionBuildLifecycleTest extends TestCase
 {
-	public function testCollectionDraftDoesNotImplementRuntimeInterfacesAndIsRejectedByRuntimeApis(): void
+	public function testMutableCollectionImplementsCollectionInterfaceAndIsRejectedByRuntimeApis(): void
 	{
 		$definitions = new Definitions();
 		$draft = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end();
-		$customDraft = $definitions->collection('accounts', CustomCollectionDraft::class)
+		$customDraft = $definitions->collection('accounts', CustomMutableCollection::class)
 			->primaryKey('id')
 			->field('id', 'int')->end();
 
-		self::assertNotInstanceOf(CollectionInterface::class, $draft);
-		self::assertNotInstanceOf(DefinitionInterface::class, $draft);
-		self::assertNotInstanceOf(CollectionInterface::class, $customDraft);
-		self::assertNotInstanceOf(DefinitionInterface::class, $customDraft);
+		self::assertInstanceOf(MutableCollection::class, $draft);
+		self::assertInstanceOf(Collection::class, $draft);
+		self::assertInstanceOf(CollectionInterface::class, $draft);
+		self::assertInstanceOf(DefinitionInterface::class, $draft);
+		self::assertInstanceOf(CollectionInterface::class, $customDraft);
+		self::assertInstanceOf(DefinitionInterface::class, $customDraft);
 
-		$this->assertThrowsTypeError(static function () use ($draft): void {
+		$this->assertThrowsUnbuilt(static function () use ($draft): void {
 			query($draft);
 		});
 
-		$this->assertThrowsTypeError(static function () use ($draft): void {
+		$this->assertThrowsUnbuilt(static function () use ($draft): void {
 			new SelectQuery($draft);
 		});
 
@@ -87,19 +90,19 @@ final class DefinitionBuildLifecycleTest extends TestCase
 			},
 			$commandExecutor,
 		);
-		$this->assertThrowsTypeError(static function () use ($runtime, $draft): void {
+		$this->assertThrowsUnbuilt(static function () use ($runtime, $draft): void {
 			$runtime->query($draft);
 		});
 
-		$this->assertThrowsTypeError(static function () use ($draft): void {
+		$this->assertThrowsUnbuilt(static function () use ($draft): void {
 			new Key($draft, ['id' => 1]);
 		});
 
-		$this->assertThrowsTypeError(static function () use ($draft): void {
+		$this->assertThrowsUnbuilt(static function () use ($draft): void {
 			new RepresentationSchema($draft);
 		});
 
-		$this->assertThrowsTypeError(static function () use ($draft): void {
+		$this->assertThrowsUnbuilt(static function () use ($draft): void {
 			RepresentationSchema::forPrimaryKey($draft);
 		});
 	}
@@ -310,7 +313,7 @@ final class DefinitionBuildLifecycleTest extends TestCase
 		$posts = $definitions->collection('posts')
 			->primaryKey('id')
 			->field('id', 'int')->end();
-		$posts->relation('tags', M2MRelation::class)
+		$posts->relation('tags', MutableM2MRelation::class)
 			->collection('tags')
 			->through('post_tags')
 				->innerKey('post_id')
@@ -412,9 +415,9 @@ final class DefinitionBuildLifecycleTest extends TestCase
 		$posts = $definitions->collection('posts');
 
 		$field = $posts->field('title', 'string');
-		$ui = $field->extend(UiDefinitionPlugin::class);
-		$display = $ui->display(RawDisplay::class);
-		$interface = $ui->interface(TextareaInterface::class);
+		$ui = $field->extend(MutableUiDefinitionPlugin::class);
+		$display = $ui->display(MutableRawDisplay::class);
+		$interface = $ui->interface(MutableTextareaInterface::class);
 
 		self::assertSame($ui, $display->end());
 		self::assertSame($ui, $interface->end());
@@ -426,13 +429,13 @@ final class DefinitionBuildLifecycleTest extends TestCase
 		self::assertSame($posts, $belongsTo->end());
 		self::assertFalse($posts->hasField('user_id'));
 
-		// M2M through end() returns the M2MRelation, relation end() returns CollectionDraft
-		$m2m = $posts->relation('tags', M2MRelation::class)->collection('missing_tags');
+		// M2M through end() returns the MutableM2MRelation, relation end() returns MutableCollection
+		$m2m = $posts->relation('tags', MutableM2MRelation::class)->collection('missing_tags');
 		$through = $m2m->through('missing_pivot');
 		self::assertSame($m2m, $through->end());
 		self::assertSame($posts, $m2m->end());
 
-		// CollectionDraft end() returns Definitions
+		// MutableCollection end() returns Definitions
 		self::assertSame($definitions, $posts->end());
 	}
 
@@ -513,13 +516,13 @@ final class DefinitionBuildLifecycleTest extends TestCase
 		$badIndex->build();
 	}
 
-	private function assertThrowsTypeError(callable $callback): void
+	private function assertThrowsUnbuilt(callable $callback): void
 	{
 		try {
 			$callback();
-			self::fail('Expected TypeError to be thrown.');
-		} catch (TypeError) {
-			$this->addToAssertionCount(1);
+			self::fail('Expected UnbuiltDefinitionException to be thrown.');
+		} catch (UnbuiltDefinitionException $exception) {
+			self::assertStringContainsString('build()', $exception->getMessage());
 		}
 	}
 }

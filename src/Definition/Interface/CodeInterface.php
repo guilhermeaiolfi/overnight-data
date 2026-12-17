@@ -8,15 +8,15 @@ use ON\Data\Definition\Internal\PlainData;
 
 class CodeInterface extends AbstractInterface
 {
-	private bool $lineNumbers = false;
+	protected bool $lineNumbers = false;
 
-	private bool $wrapping = false;
+	protected bool $wrapping = false;
 
-	private ?string $language = null;
+	protected ?string $language = null;
 
-	private ?string $template = null;
+	protected ?string $template = null;
 
-	private int $limit = 255;
+	protected int $limit = 255;
 
 	protected function exportState(): array
 	{
@@ -48,25 +48,9 @@ class CodeInterface extends AbstractInterface
 		}
 	}
 
-	public function language(?string $language): static
-	{
-		$this->assertMutable('language');
-		$this->language = $language;
-
-		return $this;
-	}
-
 	public function getLanguage(): ?string
 	{
 		return $this->language;
-	}
-
-	public function wrapping(bool $wrapping): static
-	{
-		$this->assertMutable('wrapping');
-		$this->wrapping = $wrapping;
-
-		return $this;
 	}
 
 	public function isWrapping(): bool
@@ -74,38 +58,14 @@ class CodeInterface extends AbstractInterface
 		return $this->wrapping;
 	}
 
-	public function showLineNumbers(bool $lineNumbers): static
-	{
-		$this->assertMutable('showLineNumbers');
-		$this->lineNumbers = $lineNumbers;
-
-		return $this;
-	}
-
 	public function shouldShowLineNumbers(): bool
 	{
 		return $this->lineNumbers;
 	}
 
-	public function limit(int $limit): static
-	{
-		$this->assertMutable('limit');
-		$this->limit = $limit;
-
-		return $this;
-	}
-
 	public function getLimit(): int
 	{
 		return $this->limit;
-	}
-
-	public function template(?string $template): static
-	{
-		$this->assertMutable('template');
-		$this->template = $template;
-
-		return $this;
 	}
 
 	public function getTemplate(): ?string

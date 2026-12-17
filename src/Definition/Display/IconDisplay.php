@@ -8,9 +8,9 @@ use ON\Data\Definition\Internal\PlainData;
 
 class IconDisplay extends RawDisplay
 {
-	private bool $filled = false;
+	protected bool $filled = false;
 
-	private ?string $color = null;
+	protected ?string $color = null;
 
 	protected function exportState(): array
 	{
@@ -32,25 +32,9 @@ class IconDisplay extends RawDisplay
 		}
 	}
 
-	public function filled(bool $filled): static
-	{
-		$this->assertMutable('filled');
-		$this->filled = $filled;
-
-		return $this;
-	}
-
 	public function isFilled(): bool
 	{
 		return $this->filled;
-	}
-
-	public function color(?string $color): static
-	{
-		$this->assertMutable('color');
-		$this->color = $color;
-
-		return $this;
 	}
 
 	public function getColor(): ?string

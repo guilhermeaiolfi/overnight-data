@@ -8,7 +8,7 @@ use ON\Data\Definition\Internal\PlainData;
 
 class MapInterface extends AbstractInterface
 {
-	private ?string $defaultView = null;
+	protected ?string $defaultView = null;
 
 	protected function exportState(): array
 	{
@@ -22,14 +22,6 @@ class MapInterface extends AbstractInterface
 		if (array_key_exists('default_view', $state)) {
 			$this->defaultView = PlainData::requireNullableString($state, 'default_view', static::class);
 		}
-	}
-
-	public function defaultView(?string $defaultView): static
-	{
-		$this->assertMutable('defaultView');
-		$this->defaultView = $defaultView;
-
-		return $this;
 	}
 
 	public function getDefaultView(): ?string

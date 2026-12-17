@@ -4,42 +4,46 @@ declare(strict_types=1);
 
 namespace ON\Data\Definition\Field;
 
-use LogicException;
-use ON\Data\Definition\Collection\CollectionDraft;
+use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\DefinitionInterface;
 use ON\Data\Definition\Exception\FieldException;
 use ON\Data\Definition\Internal\PlainData;
 use ON\Data\Definition\MetadataTrait;
 use ON\Data\Support\DefinitionNode;
 
+/**
+ * Structurally read-only runtime field definition owned by {@see Collection}.
+ *
+ * Authoring fields extend this class via {@see MutableField}.
+ */
 class Field extends DefinitionNode implements FieldInterface
 {
 	use SchemaTrait;
 	use MetadataTrait;
 
-	private ?string $column = null;
+	protected ?string $column = null;
 
-	private ?string $type = null;
+	protected ?string $type = null;
 
-	private ?string $alias = null;
+	protected ?string $alias = null;
 
-	private bool $required = false;
+	protected bool $required = false;
 
-	private ?bool $searchable = null;
+	protected ?bool $searchable = null;
 
-	private bool $sensible = false;
+	protected bool $sensible = false;
 
-	private ?string $generatedFromRelation = null;
+	protected ?string $generatedFromRelation = null;
 
-	private ?string $validation = null;
+	protected ?string $validation = null;
 
 	/** @var array<string, string> */
-	private array $validationMessages = [];
+	protected array $validationMessages = [];
 
-	private ?string $description = null;
+	protected ?string $description = null;
 
 	/** @var array<mixed>|string|null */
-	private array|string|null $typecast = null;
+	protected array|string|null $typecast = null;
 
 	protected function exportState(): array
 	{
@@ -93,38 +97,14 @@ class Field extends DefinitionNode implements FieldInterface
 		$this->hydrateSchemaState($state);
 	}
 
-	public function setGeneratedFromRelation(?string $relation_name): static
-	{
-		$this->assertMutable('setGeneratedFromRelation');
-		$this->generatedFromRelation = $relation_name;
-
-		return $this;
-	}
-
 	public function getGeneratedFromRelation(): ?string
 	{
 		return $this->generatedFromRelation;
 	}
 
-	public function alias(string $alias): static
-	{
-		$this->assertMutable('alias');
-		$this->alias = $alias;
-
-		return $this;
-	}
-
 	public function getAlias(): string
 	{
 		return $this->alias ?? $this->getName();
-	}
-
-	public function type(string $type): static
-	{
-		$this->assertMutable('type');
-		$this->type = $type;
-
-		return $this;
 	}
 
 	public function getType(): string
@@ -139,28 +119,9 @@ class Field extends DefinitionNode implements FieldInterface
 		return $this->type;
 	}
 
-	public function sensible(bool $sensible): static
-	{
-		$this->assertMutable('sensible');
-		$this->sensible = $sensible;
-		if ($sensible) {
-			$this->hidden(true);
-		}
-
-		return $this;
-	}
-
 	public function getSensible(): bool
 	{
 		return $this->sensible;
-	}
-
-	public function column(string $column): static
-	{
-		$this->assertMutable('column');
-		$this->column = $column;
-
-		return $this;
 	}
 
 	public function getColumn(): string
@@ -168,25 +129,9 @@ class Field extends DefinitionNode implements FieldInterface
 		return $this->column ?? $this->getName();
 	}
 
-	public function required(bool $required): static
-	{
-		$this->assertMutable('required');
-		$this->required = $required;
-
-		return $this;
-	}
-
 	public function isRequired(): bool
 	{
 		return $this->required;
-	}
-
-	public function searchable(bool $searchable = true): static
-	{
-		$this->assertMutable('searchable');
-		$this->searchable = $searchable;
-
-		return $this;
 	}
 
 	public function isSearchable(): ?bool
@@ -199,43 +144,9 @@ class Field extends DefinitionNode implements FieldInterface
 		return $this->typecast !== null;
 	}
 
-	/**
-	 * @param array<mixed>|string|null $typecast
-	 */
-	public function typecast(array|string|null $typecast): static
-	{
-		$this->assertMutable('typecast');
-		$this->typecast = is_array($typecast)
-			? PlainData::sanitizeArray($typecast, sprintf('field.%s.typecast', $this->getName()))
-			: $typecast;
-
-		return $this;
-	}
-
 	public function getTypecast(): array|string|null
 	{
 		return $this->typecast;
-	}
-
-	/**
-	 * Set validation rules (pipe-delimited string, e.g. 'required|email|max:255').
-	 *
-	 * @param array<string, string> $messages Custom messages keyed by rule shorthand
-	 *                                        (e.g. 'required'), field name, field:rule, or rule.*
-	 */
-	public function validation(?string $rules, array $messages = []): static
-	{
-		$this->assertMutable('validation');
-		if ($rules === null) {
-			$this->validationMessages = [];
-		} else {
-			/** @var array<string, string> $sanitized */
-			$sanitized = PlainData::sanitizeArray($messages, sprintf('field.%s.validationMessages', $this->getName()));
-			$this->validationMessages = $sanitized;
-		}
-		$this->validation = $rules;
-
-		return $this;
 	}
 
 	public function getValidation(): ?string
@@ -248,14 +159,6 @@ class Field extends DefinitionNode implements FieldInterface
 		return $this->validationMessages;
 	}
 
-	public function description(?string $description): static
-	{
-		$this->assertMutable('description');
-		$this->description = $description;
-
-		return $this;
-	}
-
 	public function getDescription(): ?string
 	{
 		return $this->description;
@@ -266,18 +169,7 @@ class Field extends DefinitionNode implements FieldInterface
 		$owner = $this->owner();
 
 		if (! $owner instanceof DefinitionInterface) {
-			throw new FieldException(sprintf("Field '%s' does not belong to a built runtime collection.", $this->getName()));
-		}
-
-		return $owner;
-	}
-
-	public function end(): CollectionDraft
-	{
-		$owner = $this->owner();
-
-		if (! $owner instanceof CollectionDraft) {
-			throw new LogicException(sprintf("Field '%s' cannot navigate with end() outside authoring.", $this->getName()));
+			throw new FieldException(sprintf("Field '%s' does not belong to a collection.", $this->getName()));
 		}
 
 		return $owner;

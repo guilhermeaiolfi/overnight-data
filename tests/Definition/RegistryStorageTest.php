@@ -6,15 +6,20 @@ namespace Tests\ON\Data\Definition;
 
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Exception\InvalidDefinitionDataException;
+use ON\Data\Definition\Plugin\MutableUiDefinitionPlugin;
 use ON\Data\Definition\Plugin\UiDefinitionPlugin;
 use ON\Data\Definition\Registry;
 use PHPUnit\Framework\TestCase;
 use stdClass;
 use Tests\ON\Data\Fixture\CustomCollection;
-use Tests\ON\Data\Fixture\CustomCollectionDraft;
 use Tests\ON\Data\Fixture\CustomDisplay;
 use Tests\ON\Data\Fixture\CustomField;
 use Tests\ON\Data\Fixture\CustomInterface;
+use Tests\ON\Data\Fixture\CustomMutableCollection;
+use Tests\ON\Data\Fixture\CustomMutableDisplay;
+use Tests\ON\Data\Fixture\CustomMutableField;
+use Tests\ON\Data\Fixture\CustomMutableInterface;
+use Tests\ON\Data\Fixture\CustomMutableRelation;
 use Tests\ON\Data\Fixture\CustomRelation;
 use Tests\ON\Data\PlainDataAsserts;
 
@@ -25,25 +30,25 @@ final class RegistryStorageTest extends TestCase
 	public function testRegistryToArrayIsPlainDataAndRestoresCustomWrappers(): void
 	{
 		$definitions = new Definitions();
-		$users = $definitions->collection('users', CustomCollectionDraft::class);
+		$users = $definitions->collection('users', CustomMutableCollection::class);
 		$users->table('app_users')->primaryKey('id')->metadata('domain', 'accounts');
 
-		$id = $users->field('id', 'int', CustomField::class)
+		$id = $users->field('id', 'int', CustomMutableField::class)
 			->column('user_id')
 			->required(true)
-			->extend(UiDefinitionPlugin::class)
-				->display(CustomDisplay::class)->type('badge')->color('green')->end()
-				->interface(CustomInterface::class)->limit(32)->end()
+			->extend(MutableUiDefinitionPlugin::class)
+				->display(CustomMutableDisplay::class)->type('badge')->color('green')->end()
+				->interface(CustomMutableInterface::class)->limit(32)->end()
 				->end()
 			->metadata('kind', 'pk');
 
-		$manager = $users->relation('manager', CustomRelation::class)
+		$manager = $users->relation('manager', CustomMutableRelation::class)
 			->collection('users')
 			->innerKey('id')
 			->outerKey('id')
-			->extend(UiDefinitionPlugin::class)
-				->display(CustomDisplay::class)->type('relation')->color('blue')->end()
-				->interface(CustomInterface::class)->limit(12)->end()
+			->extend(MutableUiDefinitionPlugin::class)
+				->display(CustomMutableDisplay::class)->type('relation')->color('blue')->end()
+				->interface(CustomMutableInterface::class)->limit(12)->end()
 				->end()
 			->metadata('role', 'self');
 
@@ -82,9 +87,9 @@ final class RegistryStorageTest extends TestCase
 		$field = $definitions->collection('posts')
 			->field('title', 'string')
 			->required(true)
-			->extend(UiDefinitionPlugin::class)
-				->display(CustomDisplay::class)->type('headline')->color('red')->end()
-				->interface(CustomInterface::class)->limit(80)->end()
+			->extend(MutableUiDefinitionPlugin::class)
+				->display(CustomMutableDisplay::class)->type('headline')->color('red')->end()
+				->interface(CustomMutableInterface::class)->limit(80)->end()
 				->end();
 
 		$ui = $field->getPlugin(UiDefinitionPlugin::class);
@@ -112,7 +117,7 @@ final class RegistryStorageTest extends TestCase
 		$definitions = Definitions::fromArray([
 			'kind' => Definitions::FORMAT_KIND,
 			'version' => Definitions::FORMAT_VERSION,
-			'collections' => ['items' => ['class' => CustomCollectionDraft::class]],
+			'collections' => ['items' => ['class' => CustomMutableCollection::class]],
 			'views' => [],
 		]);
 		$items = $definitions->collection('items');
@@ -132,8 +137,8 @@ final class RegistryStorageTest extends TestCase
 	public function testCanonicalRegistryArrayRoundTripsIdempotently(): void
 	{
 		$seed = new Definitions();
-		$seed->collection(' post.user ', CustomCollectionDraft::class)
-			->field('id', 'int', CustomField::class)->end()
+		$seed->collection(' post.user ', CustomMutableCollection::class)
+			->field('id', 'int', CustomMutableField::class)->end()
 			->end();
 
 		$canonical = $seed->build()->toArray();
@@ -172,22 +177,22 @@ final class RegistryStorageTest extends TestCase
 		$definitions = new class () extends Definitions {
 			protected function defaultCollectionClass(): string
 			{
-				return CustomCollectionDraft::class;
+				return CustomMutableCollection::class;
 			}
 		};
 
 		$users = $definitions->collection('users');
 		$users->primaryKey('id')->field('id', 'int')->end();
 
-		self::assertInstanceOf(CustomCollectionDraft::class, $users);
+		self::assertInstanceOf(CustomMutableCollection::class, $users);
 
 		$draftExported = $definitions->toArray();
 		self::assertPlainData($draftExported);
-		self::assertSame(CustomCollectionDraft::class, $draftExported['collections']['users']['class']);
+		self::assertSame(CustomMutableCollection::class, $draftExported['collections']['users']['class']);
 
 		$subclass = $definitions::class;
 		$restoredDefs = $subclass::fromArray($draftExported);
-		self::assertInstanceOf(CustomCollectionDraft::class, $restoredDefs->getCollection('users'));
+		self::assertInstanceOf(CustomMutableCollection::class, $restoredDefs->getCollection('users'));
 		self::assertSame($draftExported, $restoredDefs->toArray());
 
 		$registry = $definitions->build();

@@ -19,7 +19,7 @@ composer require guilhermeaiolfi/overnight-data:^1.0
 
 ## 2. Define collections
 
-Author collections on a mutable `Definitions` source, then call `build()` to produce a validated, sealed runtime `Registry`.
+Author collections on a mutable `Definitions` source, then call `build()` to produce a validated, read-only runtime `Registry`.
 
 ```php
 use ON\Data\Definition\Definitions;

@@ -51,7 +51,7 @@ use function ON\Data\Query\x;
 use PHPUnit\Framework\TestCase;
 use stdClass;
 use Tests\ON\Data\Fixture\AbstractTestLoader;
-use Tests\ON\Data\Fixture\CustomRelation;
+use Tests\ON\Data\Fixture\CustomMutableRelation;
 use Tests\ON\Data\Fixture\RequiredCtorLoader;
 use TypeError;
 
@@ -1480,7 +1480,7 @@ final class QueryModelTest extends TestCase
 		$users->field('deletedAt', 'datetime');
 		$users->field('createdAt', 'datetime');
 		$users->field('updatedAt', 'datetime');
-		$users->relation('posts', CustomRelation::class)
+		$users->relation('posts', CustomMutableRelation::class)
 			->collection('posts')
 			->innerKey('id')
 			->outerKey('userId');

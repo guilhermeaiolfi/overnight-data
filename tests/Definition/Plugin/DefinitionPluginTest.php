@@ -7,10 +7,14 @@ namespace Tests\ON\Data\Definition\Plugin;
 use InvalidArgumentException;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Display\ImageDisplay;
+use ON\Data\Definition\Display\MutableImageDisplay;
 use ON\Data\Definition\Exception\InvalidDefinitionClassException;
 use ON\Data\Definition\Field\Field;
 use ON\Data\Definition\Interface\DropdownInterface;
+use ON\Data\Definition\Interface\MutableDropdownInterface;
 use ON\Data\Definition\Plugin\CycleCollectionPlugin;
+use ON\Data\Definition\Plugin\MutableCycleCollectionPlugin;
+use ON\Data\Definition\Plugin\MutableUiDefinitionPlugin;
 use ON\Data\Definition\Plugin\UiDefinitionPlugin;
 use ON\Data\Definition\Registry;
 use PHPUnit\Framework\TestCase;
@@ -24,17 +28,37 @@ final class DefinitionPluginTest extends TestCase
 {
 	use PlainDataAsserts;
 
+	public function testInvalidSingleValueDoesNotAttachOrReplaceAConfiguredPlugin(): void
+	{
+		$definitions = new Definitions();
+		$users = $definitions->collection('users');
+		foreach ([MutableUiDefinitionPlugin::class, UiDefinitionPlugin::class] as $class) {
+			if ($class === UiDefinitionPlugin::class) {
+				$users->extend(MutableUiDefinitionPlugin::class)->display(MutableImageDisplay::class);
+			}
+			$before = $definitions->toArray();
+
+			try {
+				$users->extend($class, 'unexpected');
+				self::fail('UI plugins do not accept a single value.');
+			} catch (InvalidDefinitionClassException) {
+				self::assertSame($before, $definitions->toArray());
+			}
+		}
+	}
+
 	public function testUiPluginRoundTripsDisplayAndInterface(): void
 	{
 		$definitions = new Definitions();
 		$field = $definitions->collection('users')
 			->field('avatar', 'string')
-			->extend(UiDefinitionPlugin::class)
-				->display(ImageDisplay::class)->displayAsCircle(true)->end()
-				->interface(DropdownInterface::class)->choices(['a' => 'A'])->end()
+			->extend(MutableUiDefinitionPlugin::class)
+				->display(MutableImageDisplay::class)->displayAsCircle(true)->end()
+				->interface(MutableDropdownInterface::class)->choices(['a' => 'A'])->end()
 				->end();
 
 		self::assertTrue($field->hasPlugin(UiDefinitionPlugin::class));
+		self::assertTrue($field->hasPlugin(MutableUiDefinitionPlugin::class));
 
 		$registry = $definitions->build();
 		$exported = $registry->toArray();
@@ -46,9 +70,11 @@ final class DefinitionPluginTest extends TestCase
 		$interface = $ui?->getInterface();
 
 		self::assertInstanceOf(ImageDisplay::class, $display);
+		self::assertSame(ImageDisplay::class, $display::class);
 		self::assertTrue($display->shouldDisplayAsCircle());
-		self::assertSame($ui, $display->end());
+		self::assertFalse(method_exists($display, 'end'));
 		self::assertInstanceOf(DropdownInterface::class, $interface);
+		self::assertSame(DropdownInterface::class, $interface::class);
 		self::assertSame(['a' => 'A'], $interface->getChoices());
 		self::assertSame($exported, $restored->toArray());
 	}
@@ -57,7 +83,7 @@ final class DefinitionPluginTest extends TestCase
 	{
 		$definitions = new Definitions();
 		$users = $definitions->collection('users')
-			->extend(CycleCollectionPlugin::class)
+			->extend(MutableCycleCollectionPlugin::class)
 				->entity(stdClass::class)
 				->repository('UserRepository')
 				->mapper(CustomMapper::class)
@@ -105,15 +131,12 @@ final class DefinitionPluginTest extends TestCase
 		self::assertNull($users->getPlugin(ValuePlugin::class)?->getValue());
 	}
 
-	public function testExtendWithoutAValueEntersThePlugin(): void
+	public function testExtendWithoutAValueRequiresAMutablePluginClass(): void
 	{
 		$users = (new Definitions())->collection('users');
-		$plugin = $users->extend(ValuePlugin::class);
 
-		self::assertInstanceOf(ValuePlugin::class, $plugin);
-		self::assertNull($plugin->getValue());
-		self::assertSame($users, $plugin->value('later')->end());
-		self::assertSame('later', $users->getPlugin(ValuePlugin::class)?->getValue());
+		$this->expectException(InvalidDefinitionClassException::class);
+		$users->extend(ValuePlugin::class);
 	}
 
 	public function testExtendRejectsMoreThanOneValue(): void
@@ -127,20 +150,21 @@ final class DefinitionPluginTest extends TestCase
 	public function testExtendCreatesInPlaceAndEndReturnsTheHost(): void
 	{
 		$field = (new Definitions())->collection('users')->field('name', 'string');
-		$plugin = $field->extend(UiDefinitionPlugin::class);
+		$plugin = $field->extend(MutableUiDefinitionPlugin::class);
 
 		self::assertSame($field, $plugin->end());
 		self::assertSame($plugin, $field->getPlugin(UiDefinitionPlugin::class));
-		self::assertSame($plugin, $field->extend(UiDefinitionPlugin::class));
+		self::assertSame($plugin, $field->getPlugin(MutableUiDefinitionPlugin::class));
+		self::assertSame($plugin, $field->extend(MutableUiDefinitionPlugin::class));
 	}
 
 	public function testExtendResumesTheSamePluginClass(): void
 	{
 		$field = (new Definitions())->collection('users')->field('name', 'string');
-		$field->extend(UiDefinitionPlugin::class)
-			->interface(DropdownInterface::class)->choices(['one' => 'One'])->end();
-		$field->extend(UiDefinitionPlugin::class)
-			->interface(DropdownInterface::class)->choices(['two' => 'Two'])->end();
+		$field->extend(MutableUiDefinitionPlugin::class)
+			->interface(MutableDropdownInterface::class)->choices(['one' => 'One'])->end();
+		$field->extend(MutableUiDefinitionPlugin::class)
+			->interface(MutableDropdownInterface::class)->choices(['two' => 'Two'])->end();
 
 		$interface = $field->getPlugin(UiDefinitionPlugin::class)?->getInterface();
 		self::assertInstanceOf(DropdownInterface::class, $interface);
@@ -150,7 +174,7 @@ final class DefinitionPluginTest extends TestCase
 	public function testGetPluginReturnsTheSameBoundInstance(): void
 	{
 		$field = (new Definitions())->collection('users')->field('name', 'string');
-		$field->extend(UiDefinitionPlugin::class);
+		$field->extend(MutableUiDefinitionPlugin::class);
 
 		self::assertSame(
 			$field->getPlugin(UiDefinitionPlugin::class),

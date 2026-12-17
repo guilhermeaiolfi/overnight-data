@@ -5,11 +5,11 @@ declare(strict_types=1);
 namespace Tests\ON\Data\Architecture;
 
 use Closure;
-use ON\Data\Definition\Collection\CollectionDraft;
 use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\Definition\Relation\BelongsToRelation;
-use ON\Data\Definition\Relation\HasManyRelation;
-use ON\Data\Definition\Relation\HasOneRelation;
+use ON\Data\Definition\Collection\MutableCollection;
+use ON\Data\Definition\Relation\MutableBelongsToRelation;
+use ON\Data\Definition\Relation\MutableHasManyRelation;
+use ON\Data\Definition\Relation\MutableHasOneRelation;
 use ON\Data\Query\Condition\ConditionInterface;
 use ON\Data\Query\Expression\FieldRef;
 use ON\Data\Query\Expression\ValueExpressionInterface;
@@ -83,11 +83,11 @@ final class QueryArchitectureTest extends TestCase
 		}
 	}
 
-	public function testCollectionDraftKeepsTypedBuiltInRelationConvenienceApiAndRuntimeInterfaceIsReadOnly(): void
+	public function testMutableCollectionKeepsTypedBuiltInRelationConvenienceApiAndRuntimeInterfaceIsReadOnly(): void
 	{
-		self::assertSame(HasManyRelation::class, $this->methodReturnType(CollectionDraft::class, 'hasMany'));
-		self::assertSame(HasOneRelation::class, $this->methodReturnType(CollectionDraft::class, 'hasOne'));
-		self::assertSame(BelongsToRelation::class, $this->methodReturnType(CollectionDraft::class, 'belongsTo'));
+		self::assertSame(MutableHasManyRelation::class, $this->methodReturnType(MutableCollection::class, 'hasMany'));
+		self::assertSame(MutableHasOneRelation::class, $this->methodReturnType(MutableCollection::class, 'hasOne'));
+		self::assertSame(MutableBelongsToRelation::class, $this->methodReturnType(MutableCollection::class, 'belongsTo'));
 
 		self::assertFalse(method_exists(CollectionInterface::class, 'hasMany'));
 		self::assertFalse(method_exists(CollectionInterface::class, 'hasOne'));

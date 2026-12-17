@@ -10,11 +10,15 @@ use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\AbstractRelation;
 use ON\Data\Definition\Relation\BelongsToRelation;
-use ON\Data\Definition\Relation\FirstOfManyRelation;
 use ON\Data\Definition\Relation\HasManyRelation;
 use ON\Data\Definition\Relation\HasOneRelation;
 use ON\Data\Definition\Relation\M2MRelation;
-use ON\Data\Definition\Relation\M2MThrough;
+use ON\Data\Definition\Relation\MutableBelongsToRelation;
+use ON\Data\Definition\Relation\MutableFirstOfManyRelation;
+use ON\Data\Definition\Relation\MutableHasManyRelation;
+use ON\Data\Definition\Relation\MutableHasOneRelation;
+use ON\Data\Definition\Relation\MutableM2MRelation;
+use ON\Data\Definition\Relation\MutableM2MThrough;
 use ON\Data\Definition\Relation\RelationCardinality;
 use ON\Data\ORM\Relation\Persistence\BelongsToPersistencePlanner;
 use ON\Data\ORM\Relation\Persistence\HasManyPersistencePlanner;
@@ -27,6 +31,7 @@ use ON\Data\Query\Relation\Loader\HasOneLoader;
 use ON\Data\Query\Relation\Loader\M2MLoader;
 use PHPUnit\Framework\TestCase;
 use stdClass;
+use Tests\ON\Data\Fixture\CustomMutableRelation;
 use Tests\ON\Data\Fixture\CustomRelation;
 use Tests\ON\Data\Support\Relation\NotAPlanner;
 use Tests\ON\Data\Support\Relation\RecordingRelationPersistencePlanner;
@@ -206,7 +211,7 @@ final class RelationDefinitionTest extends TestCase
 			->end();
 
 		$definitions->getCollection('article')
-			?->relation('tags', M2MRelation::class)
+			?->relation('tags', MutableM2MRelation::class)
 			->collection('tag')
 			->innerKey(['tenant_id', 'slug'])
 			->outerKey(['tenant_id', 'slug'])
@@ -305,7 +310,7 @@ final class RelationDefinitionTest extends TestCase
 		$hasMany = $collection->hasMany('profiles', 'profile');
 		$hasOne = $collection->hasOne('main_profile', 'profile');
 		$belongsTo = $collection->belongsTo('owner', 'profile');
-		$custom = $collection->relation('custom', CustomRelation::class);
+		$custom = $collection->relation('custom', CustomMutableRelation::class);
 
 		self::assertInstanceOf(HasManyRelation::class, $hasMany);
 		self::assertInstanceOf(HasOneRelation::class, $hasOne);
@@ -317,12 +322,12 @@ final class RelationDefinitionTest extends TestCase
 		self::assertTrue($map->has('profiles'));
 		self::assertSame($hasMany, $map->get('profiles'));
 		self::assertSame(['profiles', 'main_profile', 'owner', 'custom'], array_keys(iterator_to_array($map)));
-		self::assertSame($custom, $collection->relation('custom', CustomRelation::class));
+		self::assertSame($custom, $collection->relation('custom', CustomMutableRelation::class));
 	}
 
 	public function testFirstOfManyRelationKeepsManyCardinalityWithoutJunction(): void
 	{
-		$relation = (new Definitions())->collection('user')->relation('featured', FirstOfManyRelation::class);
+		$relation = (new Definitions())->collection('user')->relation('featured', MutableFirstOfManyRelation::class);
 
 		self::assertSame(RelationCardinality::SINGLE, $relation->getCardinality());
 		self::assertFalse($relation->isJunction());
@@ -330,7 +335,7 @@ final class RelationDefinitionTest extends TestCase
 
 	public function testFirstOfManyRelationHasNoPersistencePlannerByDefault(): void
 	{
-		$relation = (new Definitions())->collection('user')->relation('featured', FirstOfManyRelation::class);
+		$relation = (new Definitions())->collection('user')->relation('featured', MutableFirstOfManyRelation::class);
 
 		self::assertNull($relation->getPersistencePlanner());
 	}
@@ -345,29 +350,29 @@ final class RelationDefinitionTest extends TestCase
 
 		self::assertSame(
 			HasOneLoader::class,
-			$definitions->getCollection('users')?->relation('profile', HasOneRelation::class)->collection('posts')->getLoader(),
+			$definitions->getCollection('users')?->relation('profile', MutableHasOneRelation::class)->collection('posts')->getLoader(),
 		);
 		self::assertSame(
 			BelongsToLoader::class,
-			$definitions->getCollection('posts')?->relation('author', BelongsToRelation::class)->collection('users')->getLoader(),
+			$definitions->getCollection('posts')?->relation('author', MutableBelongsToRelation::class)->collection('users')->getLoader(),
 		);
 		self::assertSame(
 			HasManyLoader::class,
-			$definitions->getCollection('users')?->relation('posts', HasManyRelation::class)->collection('posts')->getLoader(),
+			$definitions->getCollection('users')?->relation('posts', MutableHasManyRelation::class)->collection('posts')->getLoader(),
 		);
 		self::assertSame(
 			FirstOfManyLoader::class,
-			$definitions->getCollection('users')?->relation('latestPost', FirstOfManyRelation::class)->collection('posts')->getLoader(),
+			$definitions->getCollection('users')?->relation('latestPost', MutableFirstOfManyRelation::class)->collection('posts')->getLoader(),
 		);
 		self::assertSame(
 			M2MLoader::class,
-			$definitions->getCollection('users')?->relation('tags', M2MRelation::class)->collection('tags')->getLoader(),
+			$definitions->getCollection('users')?->relation('tags', MutableM2MRelation::class)->collection('tags')->getLoader(),
 		);
 	}
 
 	public function testInvalidLoaderIsRejected(): void
 	{
-		$relation = (new Definitions())->collection('users')->relation('posts', CustomRelation::class);
+		$relation = (new Definitions())->collection('users')->relation('posts', CustomMutableRelation::class);
 
 		$this->expectException(InvalidArgumentException::class);
 		$this->expectExceptionMessage('loader must implement');
@@ -377,7 +382,7 @@ final class RelationDefinitionTest extends TestCase
 
 	public function testPersistencePlannerStoresValidPlannerClass(): void
 	{
-		$relation = (new Definitions())->collection('users')->relation('posts', CustomRelation::class);
+		$relation = (new Definitions())->collection('users')->relation('posts', CustomMutableRelation::class);
 
 		$result = $relation->persistencePlanner(RecordingRelationPersistencePlanner::class);
 
@@ -387,7 +392,7 @@ final class RelationDefinitionTest extends TestCase
 
 	public function testPersistencePlannerReturnsNullByDefault(): void
 	{
-		$relation = (new Definitions())->collection('users')->relation('posts', CustomRelation::class);
+		$relation = (new Definitions())->collection('users')->relation('posts', CustomMutableRelation::class);
 
 		self::assertNull($relation->getPersistencePlanner());
 	}
@@ -436,7 +441,7 @@ final class RelationDefinitionTest extends TestCase
 		$users = $definitions->getCollection('users');
 		self::assertNotNull($users);
 
-		self::assertNull($users->relation('custom', CustomRelation::class)->getPersistencePlanner());
+		self::assertNull($users->relation('custom', CustomMutableRelation::class)->getPersistencePlanner());
 	}
 
 	public function testExplicitPersistencePlannerOverridesM2MDefault(): void
@@ -486,7 +491,7 @@ final class RelationDefinitionTest extends TestCase
 
 	public function testInvalidPersistencePlannerIsRejected(): void
 	{
-		$relation = (new Definitions())->collection('users')->relation('posts', CustomRelation::class);
+		$relation = (new Definitions())->collection('users')->relation('posts', CustomMutableRelation::class);
 
 		$this->expectException(InvalidArgumentException::class);
 		$this->expectExceptionMessage('persistence planner must implement');
@@ -496,7 +501,7 @@ final class RelationDefinitionTest extends TestCase
 
 	public function testLoaderConfigurationRemainsIndependentFromPersistencePlannerConfiguration(): void
 	{
-		$relation = (new Definitions())->collection('users')->relation('posts', CustomRelation::class);
+		$relation = (new Definitions())->collection('users')->relation('posts', CustomMutableRelation::class);
 
 		$relation->loader(HasManyLoader::class);
 		$relation->persistencePlanner(RecordingRelationPersistencePlanner::class);
@@ -505,7 +510,7 @@ final class RelationDefinitionTest extends TestCase
 		self::assertSame(RecordingRelationPersistencePlanner::class, $relation->getPersistencePlanner());
 	}
 
-	private function makeM2MRelation(): M2MRelation
+	private function makeM2MRelation(): MutableM2MRelation
 	{
 		$definitions = new Definitions();
 		$definitions->collection('article')
@@ -532,7 +537,7 @@ final class RelationDefinitionTest extends TestCase
 			->end();
 
 		$relation = $definitions->getCollection('article')
-			?->relation('tags', M2MRelation::class)
+			?->relation('tags', MutableM2MRelation::class)
 			->collection('tag')
 			->innerKey(['tenant_id', 'slug'])
 			->outerKey(['tenant_id', 'slug'])
@@ -541,8 +546,8 @@ final class RelationDefinitionTest extends TestCase
 				->outerKey(['tag_tenant_id', 'tag_slug'])
 				->end();
 
-		self::assertInstanceOf(M2MRelation::class, $relation);
-		self::assertInstanceOf(M2MThrough::class, $relation->getThrough());
+		self::assertInstanceOf(MutableM2MRelation::class, $relation);
+		self::assertInstanceOf(MutableM2MThrough::class, $relation->getThrough());
 
 		return $relation;
 	}

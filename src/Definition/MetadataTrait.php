@@ -5,37 +5,31 @@ declare(strict_types=1);
 namespace ON\Data\Definition;
 
 use ON\Data\Definition\Exception\InvalidDefinitionDataException;
-use ON\Data\Definition\Exception\SealedDefinitionException;
 use ON\Data\Definition\Metadata\MetadataMap;
-use ON\Data\Support\DefinitionNode;
 
+/**
+ * Structurally read-only metadata access shared by runtime definition nodes and {@see Registry}.
+ */
 trait MetadataTrait
 {
 	protected ?MetadataMap $metadataMap = null;
 
-	protected function getMetadataMap(): MetadataMap
+	public function metadata(string $key): mixed
 	{
-		if ($this->metadataMap !== null) {
-			return $this->metadataMap;
-		}
-
-		if ($this->isMetadataSealed()) {
-			return new MetadataMap([], true);
-		}
-
-		return $this->metadataMap = new MetadataMap();
+		return $this->metadataMap?->get($key);
 	}
 
-	public function metadata(string $key, mixed $value = null): mixed
+	protected function getMetadataMap(): MetadataMap
 	{
-		if (func_num_args() < 2) {
-			return $this->metadataMap?->get($key);
-		}
+		return $this->metadataMap ?? new MetadataMap();
+	}
 
-		$this->assertMetadataMutable();
-		$this->getMetadataMap()->set($key, $value);
-
-		return $this;
+	/**
+	 * @param array<array-key, mixed> $items
+	 */
+	protected function createMetadataMap(array $items = []): MetadataMap
+	{
+		return new MetadataMap($items);
 	}
 
 	/**
@@ -53,11 +47,9 @@ trait MetadataTrait
 			throw new InvalidDefinitionDataException('Stored metadata must be an array.');
 		}
 
-		if ($state['metadata'] !== []) {
-			$this->metadataMap = new MetadataMap($state['metadata'], $this->isMetadataSealed());
-		} else {
-			$this->metadataMap = null;
-		}
+		$this->metadataMap = $state['metadata'] !== []
+			? $this->createMetadataMap($state['metadata'])
+			: null;
 	}
 
 	/**
@@ -71,26 +63,5 @@ trait MetadataTrait
 	protected function hasMetadata(): bool
 	{
 		return $this->metadataMap !== null && ! $this->metadataMap->isEmpty();
-	}
-
-	protected function isMetadataSealed(): bool
-	{
-		return $this instanceof DefinitionNode && $this->isSealed();
-	}
-
-	private function assertMetadataMutable(): void
-	{
-		if ($this instanceof DefinitionNode) {
-			$this->assertMutable('metadata');
-
-			return;
-		}
-
-		if ($this->isMetadataSealed()) {
-			throw new SealedDefinitionException(sprintf(
-				'Cannot mutate sealed runtime %s via metadata(). Edit Definitions and call build() instead.',
-				static::class,
-			));
-		}
 	}
 }

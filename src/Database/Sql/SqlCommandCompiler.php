@@ -8,6 +8,7 @@ use ON\Data\Database\Exception\UnsupportedQueryException;
 use ON\Data\Database\Sql\Dialect\DialectInterface;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Field\FieldInterface;
+use ON\Data\Definition\RuntimeDefinition;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\ORM\Exception\InvalidCommandException;
 use ON\Data\ORM\Persistence\DeleteCommand;
@@ -74,6 +75,7 @@ final readonly class SqlCommandCompiler
 	 */
 	public function selectReadback(CollectionInterface $collection, array $fields, array $identity): SqlFragment
 	{
+		RuntimeDefinition::assertBuilt($collection, 'SqlCommandCompiler::selectReadback()');
 		$where = $this->identity($collection, $identity);
 		$limit = $this->dialect->compileLimitOffset(1, null, false);
 

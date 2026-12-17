@@ -13,8 +13,8 @@ use ON\Data\Database\SqlRuntimeFactory;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
-use ON\Data\Definition\Relation\FirstOfManyRelation;
-use ON\Data\Definition\Relation\M2MRelation;
+use ON\Data\Definition\Relation\MutableFirstOfManyRelation;
+use ON\Data\Definition\Relation\MutableM2MRelation;
 use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Persistence\TransactionalCommandExecutorInterface;
 use ON\Data\ORM\Session;
@@ -692,12 +692,12 @@ final class QueryScopeExecutionTest extends TestCase
 		$posts->belongsTo('author', 'users')->innerKey('userId')->outerKey('id')->nullable(false)->end();
 		$posts->belongsTo('nullableAuthor', 'users')->innerKey('userId')->outerKey('id')->nullable(true)->end();
 		$posts->hasMany('comments', 'comments')->innerKey('id')->outerKey('postId')->end();
-		$posts->relation('latestComment', FirstOfManyRelation::class)
+		$posts->relation('latestComment', MutableFirstOfManyRelation::class)
 			->collection('comments')
 			->innerKey('id')
 			->outerKey('postId')
 			->orderBy(['createdAt' => 'desc']);
-		$posts->relation('tags', M2MRelation::class)
+		$posts->relation('tags', MutableM2MRelation::class)
 			->collection('tags')
 			->innerKey('id')
 			->outerKey('id')

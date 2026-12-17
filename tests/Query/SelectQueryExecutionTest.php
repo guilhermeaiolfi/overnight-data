@@ -21,7 +21,7 @@ use function ON\Data\Query\query;
 use ON\Data\Query\SelectQuery;
 use function ON\Data\Query\x;
 use PHPUnit\Framework\TestCase;
-use Tests\ON\Data\Fixture\CustomRelation;
+use Tests\ON\Data\Fixture\CustomMutableRelation;
 
 final class SelectQueryExecutionTest extends TestCase
 {
@@ -230,7 +230,7 @@ final class SelectQueryExecutionTest extends TestCase
 		$users->field('id', 'int');
 		$users->field('name', 'string');
 		$users->field('active', 'bool');
-		$users->relation('posts', CustomRelation::class);
+		$users->relation('posts', CustomMutableRelation::class);
 		$registry = $definitions->build();
 
 		return $registry;

@@ -13,9 +13,10 @@ use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Field\Field;
 use ON\Data\Definition\Registry;
-use ON\Data\Definition\Relation\FirstOfManyRelation;
 use ON\Data\Definition\Relation\HasOneRelation;
 use ON\Data\Definition\Relation\M2MRelation;
+use ON\Data\Definition\Relation\MutableFirstOfManyRelation;
+use ON\Data\Definition\Relation\MutableM2MRelation;
 use ON\Data\Query\DerivedSelectQuery;
 use ON\Data\Query\Exception\DuplicateDerivedOutputColumnException;
 use ON\Data\Query\Exception\RelationLoaderException;
@@ -2409,7 +2410,7 @@ final class SqlJoinExecutionTest extends TestCase
 		$users->hasOne('profile', 'profiles')->innerKey('id')->outerKey('userId')->end();
 		$users->belongsTo('company', 'companies')->innerKey('companyId')->outerKey('id')->end();
 		$users->hasMany('posts', 'posts')->innerKey('id')->outerKey('userId')->end();
-		$users->relation('roles', M2MRelation::class)
+		$users->relation('roles', MutableM2MRelation::class)
 			->collection('roles')
 			->innerKey('id')
 			->outerKey('id')
@@ -2417,12 +2418,12 @@ final class SqlJoinExecutionTest extends TestCase
 				->innerKey('user_id')
 				->outerKey('role_id')
 				->end();
-		$users->relation('latestPost', FirstOfManyRelation::class)
+		$users->relation('latestPost', MutableFirstOfManyRelation::class)
 			->collection('first_posts')
 			->innerKey('id')
 			->outerKey('userId')
 			->orderBy(['rank' => 'asc']);
-		$users->relation('latestPostMissingOrder', FirstOfManyRelation::class)
+		$users->relation('latestPostMissingOrder', MutableFirstOfManyRelation::class)
 			->collection('first_posts')
 			->innerKey('id')
 			->outerKey('userId');
@@ -2511,7 +2512,7 @@ final class SqlJoinExecutionTest extends TestCase
 		$articles->field('id', 'int');
 		$articles->field('title', 'string');
 		$articles->primaryKey('id');
-		$articles->relation('tags', M2MRelation::class)
+		$articles->relation('tags', MutableM2MRelation::class)
 			->collection('tags')
 			->innerKey('id')
 			->outerKey('id')
@@ -2524,7 +2525,7 @@ final class SqlJoinExecutionTest extends TestCase
 		$articlesWithScopedTags->table('articles');
 		$articlesWithScopedTags->field('id', 'int');
 		$articlesWithScopedTags->field('title', 'string');
-		$articlesWithScopedTags->relation('tags', M2MRelation::class)
+		$articlesWithScopedTags->relation('tags', MutableM2MRelation::class)
 			->collection('tags')
 			->innerKey('id')
 			->outerKey('id')
@@ -2571,7 +2572,7 @@ final class SqlJoinExecutionTest extends TestCase
 			->innerKey(['tenantId', 'name'])
 			->outerKey(['tenantId', 'employeeName'])
 			->end();
-		$employees->relation('latestBadge', FirstOfManyRelation::class)
+		$employees->relation('latestBadge', MutableFirstOfManyRelation::class)
 			->collection('employee_badges')
 			->innerKey(['tenantId', 'name'])
 			->outerKey(['tenantId', 'employeeName'])
@@ -2592,7 +2593,7 @@ final class SqlJoinExecutionTest extends TestCase
 		$compositeArticles->field('slug', 'string');
 		$compositeArticles->field('title', 'string');
 		$compositeArticles->primaryKey('tenantId', 'slug');
-		$compositeArticles->relation('tags', M2MRelation::class)
+		$compositeArticles->relation('tags', MutableM2MRelation::class)
 			->collection('composite_tags')
 			->innerKey(['tenantId', 'slug'])
 			->outerKey(['tenantId', 'slug'])

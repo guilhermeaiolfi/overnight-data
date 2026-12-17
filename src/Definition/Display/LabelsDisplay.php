@@ -8,7 +8,7 @@ use ON\Data\Definition\Internal\PlainData;
 
 class LabelsDisplay extends RawDisplay
 {
-	private bool $formatEachLabel = true;
+	protected bool $formatEachLabel = true;
 
 	protected function exportState(): array
 	{
@@ -24,14 +24,6 @@ class LabelsDisplay extends RawDisplay
 		if (array_key_exists('formatEachLabel', $state)) {
 			$this->formatEachLabel = PlainData::requireBool($state, 'formatEachLabel', static::class);
 		}
-	}
-
-	public function formatEachLabel(bool $formatEachLabel): static
-	{
-		$this->assertMutable('formatEachLabel');
-		$this->formatEachLabel = $formatEachLabel;
-
-		return $this;
 	}
 
 	public function isFormatEachLabel(): bool

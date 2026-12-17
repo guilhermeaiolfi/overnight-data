@@ -6,33 +6,33 @@ namespace ON\Data\Definition\Relation;
 
 use ArrayIterator;
 use IteratorAggregate;
-use ON\Data\Definition\Collection\AbstractCollection;
-use ON\Data\Definition\Exception\DefinitionNameConflictException;
-use ON\Data\Definition\Exception\InvalidDefinitionClassException;
+use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Exception\InvalidDefinitionDataException;
 use ON\Data\Definition\Exception\RelationException;
-use ON\Data\Definition\Exception\SealedDefinitionException;
 use ON\Data\Definition\Internal\DefinitionFactory;
+use ON\Data\Definition\Registry;
 use ON\Data\Support\DefinitionNode;
 use Traversable;
 
 /**
+ * Structurally read-only map of collection relations with lazy runtime restoration.
+ *
  * @implements IteratorAggregate<string, RelationInterface>
  */
-final class RelationMap implements IteratorAggregate
+class RelationMap implements IteratorAggregate
 {
 	/**
 	 * Hydrated relation instances or untouched pending relation payloads, keyed by relation name.
 	 *
 	 * @var array<string, RelationInterface|array<string, mixed>>
 	 */
-	private array $relations = [];
+	protected array $relations = [];
 
 	/**
 	 * @param array<array-key, mixed> $items
 	 */
 	public function __construct(
-		private readonly AbstractCollection $parent,
+		protected readonly Collection $parent,
 		array $items = [],
 	) {
 		foreach ($items as $name => $entry) {
@@ -61,6 +61,27 @@ final class RelationMap implements IteratorAggregate
 		return $exported;
 	}
 
+	/**
+	 * Export all relations as read-only runtime plain-data arrays for {@see Registry} hydration.
+	 *
+	 * @internal
+	 *
+	 * @return array<string, mixed>
+	 */
+	public function exportRuntime(): array
+	{
+		$exported = [];
+
+		foreach (array_keys($this->relations) as $name) {
+			$relation = $this->get((string) $name);
+			if ($relation instanceof DefinitionNode) {
+				$exported[$name] = $relation->exportRuntimeDefinition();
+			}
+		}
+
+		return $exported;
+	}
+
 	public function has(string $name): bool
 	{
 		return array_key_exists($name, $this->relations);
@@ -82,43 +103,7 @@ final class RelationMap implements IteratorAggregate
 			throw new RelationException("Undefined relation `{$name}`");
 		}
 
-		$relation = DefinitionFactory::restore($this->parent, $name, $entry, RelationInterface::class, 'relation');
-		$this->relations[$name] = $relation;
-
-		return $relation;
-	}
-
-	public function createOrReturn(string $name, string $class): RelationInterface
-	{
-		if ($this->parent->isSealed()) {
-			throw new SealedDefinitionException(sprintf(
-				"Cannot mutate sealed runtime collection '%s' relation map via createOrReturn(). Edit Definitions and call build() instead.",
-				$this->parent->getName(),
-			));
-		}
-
-		if ($this->parent->hasField($name)) {
-			throw new DefinitionNameConflictException(
-				sprintf(
-					"Definition '%s' member name '%s' is already used by a field. Field and relation member names must be unique within a collection.",
-					$this->parent->getName(),
-					$name
-				)
-			);
-		}
-
-		if ($this->has($name)) {
-			$relation = $this->get($name);
-			if ($relation::class !== $class) {
-				throw new InvalidDefinitionClassException(
-					sprintf("Cannot redefine relation '%s' with class '%s'; stored class is '%s'.", $name, $class, $relation::class)
-				);
-			}
-
-			return $relation;
-		}
-
-		$relation = DefinitionFactory::create($this->parent, $name, $class, RelationInterface::class, 'relation');
+		$relation = $this->restoreRelation($name, $entry);
 		$this->relations[$name] = $relation;
 
 		return $relation;
@@ -135,5 +120,13 @@ final class RelationMap implements IteratorAggregate
 		}
 
 		return new ArrayIterator($relations);
+	}
+
+	/**
+	 * @param array<string, mixed> $entry
+	 */
+	protected function restoreRelation(string $name, array $entry): RelationInterface
+	{
+		return DefinitionFactory::restoreRuntime($this->parent, $name, $entry, RelationInterface::class, 'relation');
 	}
 }

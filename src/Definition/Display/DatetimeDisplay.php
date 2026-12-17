@@ -8,7 +8,7 @@ use ON\Data\Definition\Internal\PlainData;
 
 class DatetimeDisplay extends RawDisplay
 {
-	private string $format = 'long';
+	protected string $format = 'long';
 
 	protected function exportState(): array
 	{
@@ -24,14 +24,6 @@ class DatetimeDisplay extends RawDisplay
 		if (array_key_exists('format', $state)) {
 			$this->format = PlainData::requireString($state, 'format', static::class);
 		}
-	}
-
-	public function format(string $format): static
-	{
-		$this->assertMutable('format');
-		$this->format = $format;
-
-		return $this;
 	}
 
 	public function getFormat(): string

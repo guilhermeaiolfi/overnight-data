@@ -10,6 +10,7 @@ use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\M2MRelation;
+use ON\Data\Definition\Relation\MutableM2MRelation;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Exception\RelationPersistenceException;
 use ON\Data\ORM\Exception\StateException;
@@ -34,7 +35,7 @@ use ON\Data\Schema\RepresentationSchema;
 use PDO;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
-use Tests\ON\Data\Fixture\CustomRelation;
+use Tests\ON\Data\Fixture\CustomMutableRelation;
 use Tests\ON\Data\ORM\Support\OrmFixture;
 use Tests\ON\Data\Support\Relation\RecordingRelationPersistencePlanner;
 
@@ -449,7 +450,7 @@ final class RelationPersistencePlannerTest extends TestCase
 			->field('name', 'string')->end();
 
 		$relation = $useCustomRelation
-			? $users->relation('posts', CustomRelation::class)->collection('posts')
+			? $users->relation('posts', CustomMutableRelation::class)->collection('posts')
 			: $users->hasMany('posts', 'posts')->innerKey('id')->outerKey('id');
 		if ($planner !== null) {
 			$relation->persistencePlanner($planner);
@@ -602,7 +603,7 @@ final class RelationPersistencePlannerTest extends TestCase
 		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end();
-		$users->relation('tags', M2MRelation::class)
+		$users->relation('tags', MutableM2MRelation::class)
 			->collection('tags')
 			->innerKey('id')
 			->outerKey('id')

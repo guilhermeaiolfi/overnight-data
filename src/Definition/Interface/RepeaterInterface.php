@@ -8,9 +8,9 @@ use ON\Data\Definition\Internal\PlainData;
 
 class RepeaterInterface extends AbstractInterface
 {
-	private ?string $template = null;
+	protected ?string $template = null;
 
-	private ?string $createNewLabel = null;
+	protected ?string $createNewLabel = null;
 
 	protected function exportState(): array
 	{
@@ -30,25 +30,9 @@ class RepeaterInterface extends AbstractInterface
 		}
 	}
 
-	public function template(?string $template): static
-	{
-		$this->assertMutable('template');
-		$this->template = $template;
-
-		return $this;
-	}
-
 	public function getTemplate(): ?string
 	{
 		return $this->template;
-	}
-
-	public function createNewLabel(?string $label): static
-	{
-		$this->assertMutable('createNewLabel');
-		$this->createNewLabel = $label;
-
-		return $this;
 	}
 
 	public function getCreateNewLabel(): ?string

@@ -7,7 +7,7 @@ namespace Tests\ON\Data\Smoke;
 use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Definitions;
-use ON\Data\Definition\Relation\M2MRelation;
+use ON\Data\Definition\Relation\MutableM2MRelation;
 use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Exception\SyncException;
 use ON\Data\ORM\Persistence\CommandExecutorInterface;
@@ -781,7 +781,7 @@ final class SessionSaveApiSmokeTest extends TestCase
 
 		$users->hasMany('posts', 'posts')->innerKey('id')->outerKey('user_id')->nullable(true);
 		$users->hasOne('profile', 'profiles')->innerKey('id')->outerKey('user_id')->nullable(true);
-		$users->relation('tags', M2MRelation::class)
+		$users->relation('tags', MutableM2MRelation::class)
 			->collection('tags')
 			->innerKey('id')
 			->outerKey('id')
@@ -861,7 +861,7 @@ final class SessionSaveApiSmokeTest extends TestCase
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('name', 'string')->end();
-		$users->relation('posts', M2MRelation::class)
+		$users->relation('posts', MutableM2MRelation::class)
 			->collection('posts')
 			->innerKey('id')
 			->outerKey('id')

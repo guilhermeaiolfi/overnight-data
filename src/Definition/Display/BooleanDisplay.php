@@ -8,17 +8,17 @@ use ON\Data\Definition\Internal\PlainData;
 
 class BooleanDisplay extends RawDisplay
 {
-	private ?string $labelOn = null;
+	protected ?string $labelOn = null;
 
-	private ?string $labelOff = null;
+	protected ?string $labelOff = null;
 
-	private ?string $iconOn = null;
+	protected ?string $iconOn = null;
 
-	private ?string $iconOff = null;
+	protected ?string $iconOff = null;
 
-	private ?string $colorOn = null;
+	protected ?string $colorOn = null;
 
-	private ?string $colorOff = null;
+	protected ?string $colorOff = null;
 
 	protected function exportState(): array
 	{
@@ -56,25 +56,9 @@ class BooleanDisplay extends RawDisplay
 		}
 	}
 
-	public function labelOn(?string $label): static
-	{
-		$this->assertMutable('labelOn');
-		$this->labelOn = $label;
-
-		return $this;
-	}
-
 	public function getLabelOn(): ?string
 	{
 		return $this->labelOn;
-	}
-
-	public function labelOff(?string $label): static
-	{
-		$this->assertMutable('labelOff');
-		$this->labelOff = $label;
-
-		return $this;
 	}
 
 	public function getLabelOff(): ?string
@@ -82,25 +66,9 @@ class BooleanDisplay extends RawDisplay
 		return $this->labelOff;
 	}
 
-	public function iconOn(?string $icon): static
-	{
-		$this->assertMutable('iconOn');
-		$this->iconOn = $icon;
-
-		return $this;
-	}
-
 	public function getIconOn(): ?string
 	{
 		return $this->iconOn;
-	}
-
-	public function iconOff(?string $icon): static
-	{
-		$this->assertMutable('iconOff');
-		$this->iconOff = $icon;
-
-		return $this;
 	}
 
 	public function getIconOff(): ?string
@@ -108,25 +76,9 @@ class BooleanDisplay extends RawDisplay
 		return $this->iconOff;
 	}
 
-	public function colorOn(?string $color): static
-	{
-		$this->assertMutable('colorOn');
-		$this->colorOn = $color;
-
-		return $this;
-	}
-
 	public function getColorOn(): ?string
 	{
 		return $this->colorOn;
-	}
-
-	public function colorOff(?string $color): static
-	{
-		$this->assertMutable('colorOff');
-		$this->colorOff = $color;
-
-		return $this;
 	}
 
 	public function getColorOff(): ?string
