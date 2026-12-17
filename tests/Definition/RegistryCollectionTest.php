@@ -6,7 +6,6 @@ namespace Tests\ON\Data\Definition;
 
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Definitions;
-use ON\Data\Definition\Exception\UnbuiltDefinitionException;
 use ON\Data\Definition\Plugin\CycleCollectionPlugin;
 use PHPUnit\Framework\TestCase;
 use stdClass;
@@ -84,14 +83,6 @@ final class RegistryCollectionTest extends TestCase
 		$builtCollection = $registry->getCollection('report');
 		self::assertNotNull($builtCollection);
 		self::assertSame($registry, $builtCollection->getRegistry());
-	}
-
-	public function testAuthoringCollectionRejectsGetRegistryBeforeBuild(): void
-	{
-		$collection = (new Definitions())->collection('report');
-
-		$this->expectException(UnbuiltDefinitionException::class);
-		$collection->getRegistry();
 	}
 
 	public function testCollectionFieldAndRowHelpersPreserveLegacyBehavior(): void

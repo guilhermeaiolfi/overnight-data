@@ -8,12 +8,16 @@ use InvalidArgumentException;
 use ON\Data\Definition\Build\DefinitionBuildContext;
 use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Definitions;
+use ON\Data\Definition\Display\RawDisplay;
+use ON\Data\Definition\Exception\FieldException;
 use ON\Data\Definition\Exception\InvalidDefinitionClassException;
 use ON\Data\Definition\Exception\InvalidDefinitionDataException;
 use ON\Data\Definition\Exception\InvalidPrimaryKeyException;
 use ON\Data\Definition\Exception\RelationException;
 use ON\Data\Definition\Exception\SealedDefinitionException;
 use ON\Data\Definition\Field\Field;
+use ON\Data\Definition\Interface\DropdownInterface;
+use ON\Data\Definition\Plugin\UiDefinitionPlugin;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\AbstractRelation;
 use ON\Data\Definition\Relation\BelongsToRelation;
@@ -43,12 +47,36 @@ final class DefinitionBuildLifecycleTest extends TestCase
 		$users->field('email', 'string')->nullable(true)->end();
 		$second = $definitions->build();
 
-		self::assertFalse($first->getCollection('users')?->hasField('email'));
-		self::assertTrue($second->getCollection('users')?->hasField('email'));
-		self::assertNotSame($first->getCollection('users'), $second->getCollection('users'));
+		$firstUsers = $first->getCollection('users');
+		$secondUsers = $second->getCollection('users');
+		self::assertNotNull($firstUsers);
+		self::assertNotNull($secondUsers);
+		self::assertFalse($firstUsers->hasField('email'));
+		self::assertTrue($secondUsers->hasField('email'));
+		self::assertNotSame($firstUsers, $secondUsers);
 		self::assertFalse($definitions->getCollection('users')?->isBuilt());
-		self::assertTrue($first->getCollection('users')?->isBuilt());
-		self::assertTrue($second->getCollection('users')?->isBuilt());
+		self::assertTrue($firstUsers->isBuilt());
+		self::assertTrue($secondUsers->isBuilt());
+	}
+
+	public function testBuildRejectsUntypedFieldAndLeavesSourceRebuildable(): void
+	{
+		$definitions = new Definitions();
+		$definitions->collection('users')
+			->primaryKey('id')
+			->field('id', 'int')->end()
+			->field('email')->end();
+
+		try {
+			$definitions->build();
+			self::fail('Expected untyped field to fail build().');
+		} catch (FieldException) {
+		}
+
+		$definitions->collection('users')->field('email')->type('string')->end();
+		$registry = $definitions->build();
+
+		self::assertSame('string', $registry->getCollection('users')?->getField('email')?->getType());
 	}
 
 	public function testFailedBuildsLeaveSourceDefinitionsIntactAndRebuildable(): void
@@ -68,10 +96,7 @@ final class DefinitionBuildLifecycleTest extends TestCase
 		} catch (RelationException) {
 		}
 
-		// Fix unknown target, then test FK type mismatch.
-		$definitions->collection('missing_users')
-			->primaryKey('id')
-			->field('id', 'int')->end();
+		$definitions->collection('missing_users')->primaryKey('id')->field('id', 'int')->end();
 		$definitions->collection('posts')->field('author_id', 'string')->end();
 
 		try {
@@ -89,7 +114,6 @@ final class DefinitionBuildLifecycleTest extends TestCase
 		} catch (InvalidPrimaryKeyException) {
 		}
 
-		// Fix primary key and confirm the original Definitions instance builds cleanly.
 		$definitions->collection('posts')->primaryKey('id');
 		$registry = $definitions->build();
 
@@ -125,7 +149,6 @@ final class DefinitionBuildLifecycleTest extends TestCase
 	{
 		$definitions = new Definitions();
 
-		// Intentionally omit ->end() and declare child before referenced target.
 		$definitions->collection('posts')
 			->primaryKey('id')
 			->field('id', 'int')->end()
@@ -160,7 +183,6 @@ final class DefinitionBuildLifecycleTest extends TestCase
 	{
 		$definitions = new Definitions();
 
-		// Order a -> b -> c so generation requires multiple passes.
 		$definitions->collection('a')
 			->primaryKey('id')
 			->field('id', 'int')->end()
@@ -181,15 +203,19 @@ final class DefinitionBuildLifecycleTest extends TestCase
 
 		$definitions->collection('c')
 			->primaryKey('id')
-			->field('id', 'string')
-				->maxLength(36)
-				->end();
+			->field('id', 'string')->maxLength(36)->end();
 
 		$registry = $definitions->build();
 
-		self::assertSame('string', $registry->getCollection('b')?->getField('c_ref_id')?->getType());
-		self::assertSame('string', $registry->getCollection('a')?->getField('b_ref_id')?->getType());
-		self::assertSame(36, $registry->getCollection('a')?->getField('b_ref_id')?->getMaxLength());
+		$builtB = $registry->getCollection('b');
+		$builtA = $registry->getCollection('a');
+		self::assertNotNull($builtB);
+		self::assertNotNull($builtA);
+		$bRef = $builtA->getField('b_ref_id');
+		self::assertNotNull($bRef);
+		self::assertSame('string', $builtB->getField('c_ref_id')?->getType());
+		self::assertSame('string', $bRef->getType());
+		self::assertSame(36, $bRef->getMaxLength());
 	}
 
 	public function testNonConvergingRelationGenerationThrowsRelationException(): void
@@ -215,21 +241,19 @@ final class DefinitionBuildLifecycleTest extends TestCase
 		self::assertTrue($definitions->hasAuthorTag());
 		self::assertSame('v2-schema', $definitions->getAuthorTag());
 
-		$definitions->collection('users')
-			->primaryKey('id')
-			->field('id', 'int')->end();
+		$definitions->collection('users')->primaryKey('id')->field('id', 'int')->end();
 
-		// Authoring-only state survives Definitions round-trips without entering Registry.
 		$reloaded = LifecycleCustomDefinitions::fromArray($definitions->toArray());
 		self::assertSame('v2-schema', $reloaded->getAuthorTag());
 
 		$registry = $reloaded->build();
 
+		$reloadedUsers = $registry->getCollection('users');
 		self::assertInstanceOf(LifecycleCustomRegistry::class, $registry);
-		self::assertInstanceOf(CustomCollection::class, $registry->getCollection('users'));
-		self::assertSame('v2-schema', $registry->getCollection('users')?->getMetadata('author_tag'));
-		self::assertTrue($registry->getCollection('users')?->hasField('added_before'));
-		self::assertTrue($registry->getCollection('users')?->hasField('added_after'));
+		self::assertInstanceOf(CustomCollection::class, $reloadedUsers);
+		self::assertSame('v2-schema', $reloadedUsers->getMetadata('author_tag'));
+		self::assertTrue($reloadedUsers->hasField('added_before'));
+		self::assertTrue($reloadedUsers->hasField('added_after'));
 		self::assertArrayNotHasKey('values', $registry->toArray());
 		self::assertTrue($reloaded->hookTracker->sawSealedExceptionInAfterBuild ?? false);
 		self::assertSame('done', $reloaded->hookTracker->afterBuildObservedTag ?? null);
@@ -240,73 +264,51 @@ final class DefinitionBuildLifecycleTest extends TestCase
 
 	public function testManyToManyValidationCatchesMissingAndMismatchedConfiguration(): void
 	{
-		// Missing through().
-		$missingThrough = new Definitions();
-		$missingThrough->collection('posts')->primaryKey('id')->field('id', 'int')->end();
-		$missingThrough->collection('tags')->primaryKey('id')->field('id', 'int')->end();
-		$missingThrough->collection('posts')->manyToMany('tags', 'tags')->innerKey('id')->outerKey('id');
+		$cases = [
+			'missing through()' => [
+				static fn (Definitions $d) => $d->collection('posts')->manyToMany('tags', 'tags')->innerKey('id')->outerKey('id'),
+				'must define through()',
+			],
+			'unknown through collection' => [
+				static fn (Definitions $d) => $d->collection('posts')->manyToMany('tags', 'tags')->innerKey('id')->outerKey('id')
+					->through('missing_pivot')->innerKey('post_id')->outerKey('tag_id'),
+				"unknown through collection 'missing_pivot'",
+			],
+			'missing through innerKey()' => [
+				static fn (Definitions $d) => $d->collection('posts')->manyToMany('tags', 'tags')->innerKey('id')->outerKey('id')
+					->through('post_tags')->outerKey('tag_id'),
+				'must define through innerKey()',
+			],
+			'missing through outerKey()' => [
+				static fn (Definitions $d) => $d->collection('posts')->manyToMany('tags', 'tags')->innerKey('id')->outerKey('id')
+					->through('post_tags')->innerKey('post_id'),
+				'must define through outerKey()',
+			],
+			'missing through field' => [
+				static fn (Definitions $d) => $d->collection('posts')->manyToMany('tags', 'tags')->innerKey('id')->outerKey('id')
+					->through('post_tags')->innerKey('post_id')->outerKey('missing_tag_id'),
+				"missing through outer field 'post_tags.missing_tag_id'",
+			],
+		];
 
-		try {
-			$missingThrough->build();
-			self::fail('Expected missing through() to fail.');
-		} catch (RelationException $exception) {
-			self::assertStringContainsString('must define through()', $exception->getMessage());
+		foreach ($cases as $label => [$configure, $expectedMessage]) {
+			$definitions = $this->makeM2MDefinitions();
+			$configure($definitions);
+
+			try {
+				$definitions->build();
+				self::fail(sprintf('Expected M2M validation failure for %s.', $label));
+			} catch (RelationException $exception) {
+				self::assertStringContainsString($expectedMessage, $exception->getMessage());
+			}
 		}
 
-		// Unknown through collection.
-		$unknownThrough = new Definitions();
-		$unknownThrough->collection('posts')->primaryKey('id')->field('id', 'int')->end();
-		$unknownThrough->collection('tags')->primaryKey('id')->field('id', 'int')->end();
-		$unknownThrough->collection('posts')->manyToMany('tags', 'tags')->innerKey('id')->outerKey('id')
-			->through('missing_pivot')->innerKey('post_id')->outerKey('tag_id');
-
-		try {
-			$unknownThrough->build();
-			self::fail('Expected unknown through collection to fail.');
-		} catch (RelationException $exception) {
-			self::assertStringContainsString("unknown through collection 'missing_pivot'", $exception->getMessage());
-		}
-
-		// Missing through innerKey().
-		$missingThroughInner = new Definitions();
-		$missingThroughInner->collection('posts')->primaryKey('id')->field('id', 'int')->end();
-		$missingThroughInner->collection('tags')->primaryKey('id')->field('id', 'int')->end();
-		$missingThroughInner->collection('post_tags')->field('post_id', 'int')->end()->field('tag_id', 'int')->end();
-		$missingThroughInner->collection('posts')->manyToMany('tags', 'tags')->innerKey('id')->outerKey('id')
-			->through('post_tags')->outerKey('tag_id');
-
-		try {
-			$missingThroughInner->build();
-			self::fail('Expected missing through innerKey() to fail.');
-		} catch (RelationException $exception) {
-			self::assertStringContainsString('must define through innerKey()', $exception->getMessage());
-		}
-
-		// Missing through outerKey().
-		$missingThroughOuter = new Definitions();
-		$missingThroughOuter->collection('posts')->primaryKey('id')->field('id', 'int')->end();
-		$missingThroughOuter->collection('tags')->primaryKey('id')->field('id', 'int')->end();
-		$missingThroughOuter->collection('post_tags')->field('post_id', 'int')->end()->field('tag_id', 'int')->end();
-		$missingThroughOuter->collection('posts')->manyToMany('tags', 'tags')->innerKey('id')->outerKey('id')
-			->through('post_tags')->innerKey('post_id');
-
-		try {
-			$missingThroughOuter->build();
-			self::fail('Expected missing through outerKey() to fail.');
-		} catch (RelationException $exception) {
-			self::assertStringContainsString('must define through outerKey()', $exception->getMessage());
-		}
-
-		// Asymmetric composite legs (valid when inner leg matches and outer leg matches independently).
-		$asymmetric = new Definitions();
-		$asymmetric->collection('posts')->primaryKey('id')->field('id', 'int')->end();
-		$asymmetric->collection('tags')->primaryKey('tenant_id', 'id')
-			->field('tenant_id', 'int')->end()
-			->field('id', 'int')->end();
-		$asymmetric->collection('post_tags')
-			->field('post_id', 'int')->end()
-			->field('tag_tenant_id', 'int')->end()
-			->field('tag_id', 'int')->end();
+		// Asymmetric composite legs (1-key inner leg + 2-key outer leg) are valid.
+		$asymmetric = $this->makeM2MDefinitions();
+		$asymmetric->collection('tags')
+			->primaryKey('tenant_id', 'id')
+			->field('tenant_id', 'int')->end();
+		$asymmetric->collection('post_tags')->field('tag_tenant_id', 'int')->end();
 		$asymmetric->collection('posts')->manyToMany('tags', 'tags')
 			->innerKey('id')
 			->outerKey(['tenant_id', 'id'])
@@ -314,26 +316,10 @@ final class DefinitionBuildLifecycleTest extends TestCase
 			->innerKey('post_id')
 			->outerKey(['tag_tenant_id', 'tag_id']);
 
-		$registry = $asymmetric->build();
-		$m2m = $registry->getCollection('posts')?->getRelation('tags');
+		$m2m = $asymmetric->build()->getCollection('posts')?->getRelation('tags');
 		self::assertInstanceOf(M2MRelation::class, $m2m);
 		self::assertSame(['id'], $m2m->getInnerKeys());
 		self::assertSame(['tenant_id', 'id'], $m2m->getOuterKeys());
-
-		// Missing field on through collection.
-		$missingThroughField = new Definitions();
-		$missingThroughField->collection('posts')->primaryKey('id')->field('id', 'int')->end();
-		$missingThroughField->collection('tags')->primaryKey('id')->field('id', 'int')->end();
-		$missingThroughField->collection('post_tags')->field('post_id', 'int')->end();
-		$missingThroughField->collection('posts')->manyToMany('tags', 'tags')->innerKey('id')->outerKey('id')
-			->through('post_tags')->innerKey('post_id')->outerKey('missing_tag_id');
-
-		try {
-			$missingThroughField->build();
-			self::fail('Expected missing through outer field to fail.');
-		} catch (RelationException $exception) {
-			self::assertStringContainsString("missing through outer field 'post_tags.missing_tag_id'", $exception->getMessage());
-		}
 
 		// Corrupted non-array through.values.inner_keys must raise InvalidDefinitionDataException, not be swallowed.
 		$corrupted = Definitions::fromArray([
@@ -342,36 +328,21 @@ final class DefinitionBuildLifecycleTest extends TestCase
 			'collections' => [
 				'posts' => [
 					'class' => Collection::class,
-					'fields' => [
-						'id' => ['class' => Field::class, 'values' => ['type' => 'int']],
-					],
+					'fields' => ['id' => ['class' => Field::class, 'values' => ['type' => 'int']]],
 					'relations' => [
 						'tags' => [
 							'class' => M2MRelation::class,
-							'values' => [
-								'collectionName' => 'tags',
-								'inner_keys' => ['id'],
-								'outer_keys' => ['id'],
-							],
+							'values' => ['collectionName' => 'tags', 'inner_keys' => ['id'], 'outer_keys' => ['id']],
 							'children' => [
 								'through' => [
 									'class' => M2MThrough::class,
-									'values' => [
-										'collectionName' => 'post_tags',
-										'inner_keys' => 'corrupted',
-										'outer_keys' => ['tag_id'],
-									],
+									'values' => ['collectionName' => 'post_tags', 'inner_keys' => 'corrupted', 'outer_keys' => ['tag_id']],
 								],
 							],
 						],
 					],
 				],
-				'tags' => [
-					'class' => Collection::class,
-					'fields' => [
-						'id' => ['class' => Field::class, 'values' => ['type' => 'int']],
-					],
-				],
+				'tags' => ['class' => Collection::class, 'fields' => ['id' => ['class' => Field::class, 'values' => ['type' => 'int']]]],
 				'post_tags' => [
 					'class' => Collection::class,
 					'fields' => [
@@ -386,11 +357,12 @@ final class DefinitionBuildLifecycleTest extends TestCase
 		$corrupted->build();
 	}
 
-	public function testResumptionChecksAndManyToManyShortcut(): void
+	public function testResumptionChecksAndFluentNestedChains(): void
 	{
 		$definitions = new Definitions();
 		$users = $definitions->collection('users', CustomCollection::class);
 		self::assertSame($users, $definitions->collection('users'));
+		$users->primaryKey('id')->field('id', 'int')->end();
 
 		$field = $users->field('name', 'string', CustomField::class);
 		self::assertSame($field, $users->field('name'));
@@ -399,9 +371,49 @@ final class DefinitionBuildLifecycleTest extends TestCase
 		$relation = $users->relation('logs', CustomRelation::class);
 		self::assertSame($relation, $users->relation('logs'));
 
-		$tags = $users->manyToMany('tags', 'tags');
-		self::assertInstanceOf(M2MRelation::class, $tags);
-		self::assertSame($tags, $users->manyToMany('tags', 'tags'));
+		// Documented nested UiDefinitionPlugin fluent chain returns cleanly through Collection and Definitions.
+		$returnedDefinitions = $definitions->collection('posts')
+			->primaryKey('id')
+			->field('id', 'int')->end()
+			->field('user_id', 'int')->end()
+			->field('status', 'string')
+				->extend(UiDefinitionPlugin::class)
+					->interface(DropdownInterface::class)
+						->choices(['draft' => 'Draft'])
+						->end()
+					->display(RawDisplay::class)
+						->type('badge')
+						->end()
+					->end()
+				->end()
+			->belongsTo('author', 'users')
+				->innerKey('user_id')
+				->outerKey('id')
+				->end()
+			->end();
+		self::assertSame($definitions, $returnedDefinitions);
+
+		// Reopening relations without repeating targetCollection preserves type and fluent setters.
+		$definitions->collection('profiles')->primaryKey('id')->field('id', 'int')->end()->field('user_id', 'int')->end();
+		$definitions->collection('tags')->primaryKey('id')->field('id', 'int')->end();
+		$definitions->collection('user_tags')->field('user_id', 'int')->end()->field('tag_id', 'int')->end();
+
+		$users->hasMany('posts', 'posts')->innerKey('id')->outerKey('user_id')->end();
+		$users->hasOne('profile', 'profiles')->innerKey('id')->outerKey('user_id')->end();
+		$users->belongsTo('primary_post', 'posts')->innerKey('primary_post_id')->outerKey('id')->end();
+		$users->manyToMany('tags', 'tags')->innerKey('id')->outerKey('id')->through('user_tags')->innerKey('user_id')->outerKey('tag_id')->end();
+
+		$users->hasMany('posts')->where(['status' => 'published'])->end();
+		$users->hasOne('profile')->exclusive(true)->end();
+		$users->belongsTo('primary_post')->nullable(true)->end();
+		$users->manyToMany('tags')->orderBy(['id' => 'ASC'])->end();
+		$users->relation('posts')->where(['status' => 'live'])->end();
+
+		$built = $definitions->build();
+		$builtUsers = $built->getCollection('users');
+		self::assertNotNull($builtUsers);
+		self::assertSame(['status' => 'live'], $builtUsers->getRelation('posts')?->getWhere());
+		self::assertTrue($builtUsers->getRelation('profile')?->isExclusive());
 
 		try {
 			$definitions->collection('users', Collection::class);
@@ -424,6 +436,18 @@ final class DefinitionBuildLifecycleTest extends TestCase
 
 		$this->expectException(InvalidDefinitionClassException::class);
 		$users->relation('logs', BelongsToRelation::class);
+	}
+
+	private function makeM2MDefinitions(): Definitions
+	{
+		$definitions = new Definitions();
+		$definitions->collection('posts')->primaryKey('id')->field('id', 'int')->end();
+		$definitions->collection('tags')->primaryKey('id')->field('id', 'int')->end();
+		$definitions->collection('post_tags')
+			->field('post_id', 'int')->end()
+			->field('tag_id', 'int')->end();
+
+		return $definitions;
 	}
 }
 

@@ -74,7 +74,7 @@ Never store persistent configuration in raw PHP properties — PHP properties ar
 ## Custom relations and build hooks
 
 - Call `$this->requireCollectionParent(static::class)` if your relation requires a `Collection` owner.
-- Implement `BuildableRelationInterface` (`prepareForBuild(DefinitionBuildContext $context)` and `validateForBuild(DefinitionBuildContext $context)`) to participate in `Definitions::build()` foreign-key generation and structural validation.
+- Implement `BuildableRelationInterface` (`prepareForBuild(DefinitionBuildContext $context)` for idempotent, additive field generation and `validateForBuild(DefinitionBuildContext $context)` for structural checks) to participate in `Definitions::build()`. Non-additive schema transforms belong in `Definitions::beforeGenerate()` / `afterGenerate()`.
 - Keep `defaultLoader()` and `defaultPersistencePlanner()` stateless static defaults when applicable.
 
 ## Required invariants

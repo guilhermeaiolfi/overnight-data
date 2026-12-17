@@ -451,9 +451,9 @@ class Definitions implements CollectionLookupInterface
 	private function validateBuiltDefinitions(DefinitionBuildContext $context): void
 	{
 		foreach ($context->getCollections() as $collection) {
-			// Hydrate every field on the working graph so malformed entries fail during build().
+			// Hydrate every field on the working graph and enforce required types during build().
 			foreach ($collection->getFields()->getNames() as $fieldName) {
-				$collection->getFields()->get($fieldName);
+				$collection->getFields()->get($fieldName)->getType();
 			}
 
 			if ($collection->hasPrimaryKey()) {

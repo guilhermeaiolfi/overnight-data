@@ -16,7 +16,7 @@ final class RepresentationStateStoreTest extends TestCase
 {
 	private function emptyState(): RepresentationState
 	{
-		$users = (new Definitions())->collection('users')->primaryKey('id')->field('id')->end()
+		$users = (new Definitions())->collection('users')->primaryKey('id')->field('id', 'int')->end()
 			->end()->build()->getCollection('users');
 
 		return RepresentationState::fromRecords(new RepresentationSchema($users), []);

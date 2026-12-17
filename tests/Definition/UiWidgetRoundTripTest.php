@@ -19,6 +19,7 @@ use ON\Data\Definition\Display\RawDisplay;
 use ON\Data\Definition\Display\RelatedDisplay;
 use ON\Data\Definition\Exception\InvalidDefinitionDataException;
 use ON\Data\Definition\Exception\SealedDefinitionException;
+use ON\Data\Definition\Interface\AbstractInterface;
 use ON\Data\Definition\Interface\AutocompleteInterface;
 use ON\Data\Definition\Interface\CodeInterface;
 use ON\Data\Definition\Interface\ColorInterface;
@@ -50,362 +51,333 @@ final class UiWidgetRoundTripTest extends TestCase
 {
 	use PlainDataAsserts;
 
-	public function testAllTenDisplayWidgetsRoundTripThroughBuildAndWarmRestore(): void
+	public function testAllDisplayWidgetsRoundTripDefaultsAndFluentOptions(): void
 	{
+		/** @var array<string, array{class: class-string<RawDisplay>, calls: list<array{0: string, 1: mixed, 2: string}>, defaults?: list<array{0: string, 1: mixed}>}> $specs */
+		$specs = [
+			'raw' => [
+				'class' => RawDisplay::class,
+				'defaults' => [['getOptions', []]],
+				'calls' => [['type', 'badge', 'getType']],
+			],
+			'boolean' => [
+				'class' => BooleanDisplay::class,
+				'calls' => [
+					['type', 'boolean', 'getType'],
+					['labelOn', 'Enabled', 'getLabelOn'],
+					['labelOff', 'Disabled', 'getLabelOff'],
+					['iconOn', 'check', 'getIconOn'],
+					['iconOff', 'close', 'getIconOff'],
+					['colorOn', '#00aa00', 'getColorOn'],
+					['colorOff', '#aa0000', 'getColorOff'],
+				],
+			],
+			'datetime' => [
+				'class' => DatetimeDisplay::class,
+				'defaults' => [['getFormat', 'long']],
+				'calls' => [['format', 'short', 'getFormat']],
+			],
+			'file' => [
+				'class' => FileDisplay::class,
+				'defaults' => [['getOptions', []]],
+				'calls' => [['type', 'file', 'getType']],
+			],
+			'formatted' => [
+				'class' => FormattedDisplay::class,
+				'calls' => [
+					['color', '#111', 'getColor'],
+					['font', 'monospace', 'getFont'],
+					['italic', false, 'getItalic'],
+					['bold', true, 'getBold'],
+					['prefix', '$', 'getPrefix'],
+					['suffix', ' USD', 'getSuffix'],
+					['background', '#fafafa', 'getBackground'],
+					['icon', 'attach_money', 'getIcon'],
+				],
+			],
+			'formatted_json' => [
+				'class' => FormattedJSONDisplay::class,
+				'calls' => [['template', '{{name}}', 'getTemplate']],
+			],
+			'icon' => [
+				'class' => IconDisplay::class,
+				'calls' => [
+					['filled', true, 'isFilled'],
+					['color', '#336699', 'getColor'],
+				],
+			],
+			'image' => [
+				'class' => ImageDisplay::class,
+				'calls' => [['displayAsCircle', true, 'shouldDisplayAsCircle']],
+			],
+			'labels' => [
+				'class' => LabelsDisplay::class,
+				'calls' => [['formatEachLabel', false, 'isFormatEachLabel']],
+			],
+			'related' => [
+				'class' => RelatedDisplay::class,
+				'calls' => [['template', '{{title}}', 'getTemplate']],
+			],
+		];
+
 		$definitions = new Definitions();
-		$fields = $definitions->collection('widgets');
+		$widgets = $definitions->collection('widgets');
 
-		$fields->field('raw', 'string')->extend(UiDefinitionPlugin::class)
-			->display(RawDisplay::class)->type('badge');
+		foreach ($specs as $field => $spec) {
+			$ui = $widgets->field($field, 'string')->extend(UiDefinitionPlugin::class);
+			$display = $ui->display($spec['class']);
+			self::assertSame($ui, $display->end());
 
-		$fields->field('boolean', 'bool')->extend(UiDefinitionPlugin::class)
-			->display(BooleanDisplay::class)
-			->type('boolean')
-			->labelOn('Enabled')->labelOff('Disabled')
-			->iconOn('check')->iconOff('close')
-			->colorOn('#00aa00')->colorOff('#aa0000');
+			foreach ($spec['defaults'] ?? [] as [$getter, $expected]) {
+				self::assertSame($expected, $display->{$getter}(), "{$spec['class']}::{$getter}");
+			}
 
-		$fields->field('datetime', 'datetime')->extend(UiDefinitionPlugin::class)
-			->display(DatetimeDisplay::class)->format('short');
+			foreach ($spec['calls'] as [$setter, $value]) {
+				$display->{$setter}($value);
+			}
+		}
 
-		$fields->field('file', 'string')->extend(UiDefinitionPlugin::class)
-			->display(FileDisplay::class)->type('file');
-
-		$fields->field('formatted', 'string')->extend(UiDefinitionPlugin::class)
-			->display(FormattedDisplay::class)
-			->color('#111')->font('monospace')->italic(false)->bold(true)
-			->prefix('$')->suffix(' USD')->background('#fafafa')->icon('attach_money');
-
-		$fields->field('formatted_json', 'json')->extend(UiDefinitionPlugin::class)
-			->display(FormattedJSONDisplay::class)->template('{{name}}');
-
-		$fields->field('icon', 'string')->extend(UiDefinitionPlugin::class)
-			->display(IconDisplay::class)->filled(true)->color('#336699');
-
-		$fields->field('image', 'string')->extend(UiDefinitionPlugin::class)
-			->display(ImageDisplay::class)->displayAsCircle(true);
-
-		$fields->field('labels', 'json')->extend(UiDefinitionPlugin::class)
-			->display(LabelsDisplay::class)->formatEachLabel(false);
-
-		$fields->field('related', 'string')->extend(UiDefinitionPlugin::class)
-			->display(RelatedDisplay::class)->template('{{title}}');
-
-		$registry = $definitions->build();
-		$payload = $registry->toArray();
+		$payload = $definitions->build()->toArray();
 		self::assertPlainData($payload);
 
-		$restored = Registry::fromArray($payload);
-		$collection = $restored->getCollection('widgets');
-		self::assertNotNull($collection);
+		$restored = Registry::fromArray($payload)->getCollection('widgets');
+		self::assertNotNull($restored);
 
-		$displayFor = static function (string $fieldName) use ($collection): DisplayInterface {
-			$display = $collection->getField($fieldName)?->getPlugin(UiDefinitionPlugin::class)?->getDisplay();
-			self::assertNotNull($display);
+		foreach ($specs as $field => $spec) {
+			$ui = $restored->getField($field)?->getPlugin(UiDefinitionPlugin::class);
+			self::assertNotNull($ui);
+			$display = $ui->getDisplay();
+			self::assertInstanceOf($spec['class'], $display);
+			self::assertInstanceOf(DisplayInterface::class, $display);
+			self::assertSame($ui, $display->end());
 
-			return $display;
-		};
+			foreach ($spec['calls'] as [$setter, $value, $getter]) {
+				self::assertSame($value, $display->{$getter}(), "{$spec['class']}::{$getter}");
+			}
+		}
 
-		$raw = $displayFor('raw');
-		self::assertInstanceOf(RawDisplay::class, $raw);
-		self::assertSame('badge', $raw->getType());
-
-		$boolean = $displayFor('boolean');
-		self::assertInstanceOf(BooleanDisplay::class, $boolean);
-		self::assertSame('boolean', $boolean->getType());
-		self::assertSame('Enabled', $boolean->getLabelOn());
-		self::assertSame('Disabled', $boolean->getLabelOff());
-		self::assertSame('check', $boolean->getIconOn());
-		self::assertSame('close', $boolean->getIconOff());
-		self::assertSame('#00aa00', $boolean->getColorOn());
-		self::assertSame('#aa0000', $boolean->getColorOff());
-
-		$datetime = $displayFor('datetime');
-		self::assertInstanceOf(DatetimeDisplay::class, $datetime);
-		self::assertSame('short', $datetime->getFormat());
-
-		$file = $displayFor('file');
-		self::assertInstanceOf(FileDisplay::class, $file);
-		self::assertSame('file', $file->getType());
-
-		$formatted = $displayFor('formatted');
-		self::assertInstanceOf(FormattedDisplay::class, $formatted);
-		self::assertSame('#111', $formatted->getColor());
-		self::assertSame('monospace', $formatted->getFont());
-		self::assertFalse($formatted->getItalic());
-		self::assertTrue($formatted->getBold());
-		self::assertSame('$', $formatted->getPrefix());
-		self::assertSame(' USD', $formatted->getSuffix());
-		self::assertSame('#fafafa', $formatted->getBackground());
-		self::assertSame('attach_money', $formatted->getIcon());
-
-		$formattedJson = $displayFor('formatted_json');
-		self::assertInstanceOf(FormattedJSONDisplay::class, $formattedJson);
-		self::assertSame('{{name}}', $formattedJson->getTemplate());
-
-		$icon = $displayFor('icon');
-		self::assertInstanceOf(IconDisplay::class, $icon);
-		self::assertTrue($icon->isFilled());
-		self::assertSame('#336699', $icon->getColor());
-
-		$image = $displayFor('image');
-		self::assertInstanceOf(ImageDisplay::class, $image);
-		self::assertTrue($image->shouldDisplayAsCircle());
-
-		$labels = $displayFor('labels');
-		self::assertInstanceOf(LabelsDisplay::class, $labels);
-		self::assertFalse($labels->isFormatEachLabel());
-
-		$related = $displayFor('related');
-		self::assertInstanceOf(RelatedDisplay::class, $related);
-		self::assertSame('{{title}}', $related->getTemplate());
-
-		// Post-build mutation throws SealedDefinitionException.
+		$first = $restored->getField('raw')?->getPlugin(UiDefinitionPlugin::class)?->getDisplay();
+		self::assertInstanceOf(RawDisplay::class, $first);
 		$this->expectException(SealedDefinitionException::class);
-		$formatted->bold(false);
+		$first->type('text');
 	}
 
-	public function testAllTwentyInterfaceWidgetsRoundTripThroughBuildAndWarmRestore(): void
+	public function testAllInterfaceWidgetsRoundTripDefaultsAndFluentOptions(): void
 	{
+		/** @var array<string, array{class: class-string<AbstractInterface>, calls: list<array{0: string, 1: mixed, 2: string}>, defaults?: list<array{0: string, 1: mixed}>}> $specs */
+		$specs = [
+			'autocomplete' => [
+				'class' => AutocompleteInterface::class,
+				'calls' => [
+					['placeholder', 'Search...', 'getPlaceholder'],
+					['trigger', 'debounce', 'getTrigger'],
+					['rate', 250, 'getRate'],
+					['url', '/api/search', 'getUrl'],
+					['textPath', 'label', 'getTextPath'],
+					['valuePath', 'id', 'getValuePath'],
+					['resultPath', 'items', 'getResultPath'],
+				],
+			],
+			'code' => [
+				'class' => CodeInterface::class,
+				'calls' => [
+					['language', 'sql', 'getLanguage'],
+					['wrapping', true, 'isWrapping'],
+					['showLineNumbers', true, 'shouldShowLineNumbers'],
+					['limit', 5000, 'getLimit'],
+					['template', '{{value}}', 'getTemplate'],
+				],
+			],
+			'color' => [
+				'class' => ColorInterface::class,
+				'calls' => [
+					['presets', ['#000000', '#ffffff'], 'getPresets'],
+					['opacity', true, 'getOpacity'],
+				],
+			],
+			'datetime' => [
+				'class' => DatetimeInterface::class,
+				'calls' => [
+					['use24hFormat', true, 'is24hFormat'],
+					['includeSeconds', true, 'hasSeconds'],
+				],
+			],
+			'dropdown' => [
+				'class' => DropdownInterface::class,
+				'calls' => [
+					['choices', ['a' => 'Alpha'], 'getChoices'],
+					['allowOther', false, 'isAllowOther'],
+					['allowNone', false, 'isAllowNone'],
+					['placeholder', 'Pick', 'getPlaceholder'],
+					['icon', 'list', 'getIcon'],
+				],
+			],
+			'dropdown_multiple' => [
+				'class' => DropdownMultipleInterface::class,
+				'calls' => [
+					['choices', ['x' => 'X'], 'getChoices'],
+					['allowOther', false, 'isAllowOther'],
+					['allowNone', false, 'isAllowNone'],
+					['placeholder', 'Pick many', 'getPlaceholder'],
+					['icon', 'checklist', 'getIcon'],
+				],
+			],
+			'file' => [
+				'class' => FileInterface::class,
+				'calls' => [['rootFolder', '/uploads/files', 'getRootFolder']],
+			],
+			'icon' => [
+				'class' => IconInterface::class,
+				'defaults' => [['getOptions', []]],
+				'calls' => [],
+			],
+			'image' => [
+				'class' => ImageInterface::class,
+				'calls' => [['rootFolder', '/uploads/images', 'getRootFolder']],
+			],
+			'm2m' => [
+				'class' => ManyToManyInterface::class,
+				'calls' => [
+					['allowDuplication', true, 'isAllowDuplication'],
+					['showLink', true, 'shouldShowLink'],
+					['allowCreation', true, 'isAllowCreation'],
+					['allowSelection', true, 'isAllowSelection'],
+					['allowSearch', true, 'isAllowSearch'],
+					['itemsPerPage', 25, 'getItemsPerPage'],
+					['type', 'table', 'getType'],
+					['template', '{{name}}', 'getTemplate'],
+					['columns', ['id', 'name'], 'getColumns'],
+				],
+			],
+			'm2o' => [
+				'class' => ManyToOneInterface::class,
+				'calls' => [
+					['template', '{{email}}', 'getTemplate'],
+					['allowCreation', true, 'isAllowCreation'],
+					['allowSelection', true, 'isAllowSelection'],
+				],
+			],
+			'map' => [
+				'class' => MapInterface::class,
+				'calls' => [['defaultView', 'satellite', 'getDefaultView']],
+			],
+			'markdown' => [
+				'class' => MarkdownInterface::class,
+				'calls' => [
+					['toolbar', ['bold', 'italic'], 'getToolbar'],
+					['folder', '/md', 'getFolder'],
+					['limit', 10000, 'getLimit'],
+					['view', 'preview', 'getView'],
+					['customSyntax', [['name' => 'note', 'prefix' => ':::']], 'getCustomSyntax'],
+				],
+			],
+			'o2m' => [
+				'class' => OneToManyInterface::class,
+				'calls' => [
+					['allowDuplication', true, 'isAllowDuplication'],
+					['showLink', true, 'shouldShowLink'],
+					['allowCreation', true, 'isAllowCreation'],
+					['allowSelection', true, 'isAllowSelection'],
+					['allowSearch', true, 'isAllowSearch'],
+					['itemsPerPage', 30, 'getItemsPerPage'],
+					['type', 'table', 'getType'],
+					['template', '{{title}}', 'getTemplate'],
+					['columns', ['title'], 'getColumns'],
+				],
+			],
+			'repeater' => [
+				'class' => RepeaterInterface::class,
+				'calls' => [
+					['template', '{{item}}', 'getTemplate'],
+					['createNewLabel', 'Add row', 'getCreateNewLabel'],
+				],
+			],
+			'tags' => [
+				'class' => TagsInterface::class,
+				'calls' => [
+					['whitespace', TagsInterface::WHITESPACE_REPLACE_WITH_HYPHEN, 'getWhitespace'],
+					['capitalization', TagsInterface::CAPITALIZATION_CONVERT_LOWERCASE, 'getCapitalization'],
+					['allowOther', true, 'isAllowOther'],
+					['az', true, 'isAZ'],
+					['presetTags', ['php', 'sql'], 'getPresetTags'],
+					['placeholder', 'Add tag', 'getPlaceholder'],
+				],
+			],
+			'textarea' => [
+				'class' => TextareaInterface::class,
+				'calls' => [
+					['placeholder', 'Enter text', 'getPlaceholder'],
+					['trim', true, 'getTrim'],
+					['limit', 400, 'getLimit'],
+				],
+			],
+			'toggle' => [
+				'class' => ToggleInterface::class,
+				'calls' => [
+					['label', 'Active', 'getLabel'],
+					['iconOn', 'check', 'getIconOn'],
+					['iconOff', 'x', 'getIconOff'],
+					['colorOn', 'green', 'getColorOn'],
+					['colorOff', 'red', 'getColorOff'],
+				],
+			],
+			'tree' => [
+				'class' => TreeInterface::class,
+				'calls' => [
+					['template', '{{node}}', 'getTemplate'],
+					['allowCreation', true, 'isAllowCreation'],
+					['allowSelection', true, 'isAllowSelection'],
+				],
+			],
+			'wysiwyg' => [
+				'class' => WYSIWYGInterface::class,
+				'defaults' => [['getFolder', 'root']],
+				'calls' => [
+					['toolbar', ['h1', 'link'], 'getToolbar'],
+					['folder', '/media', 'getFolder'],
+					['limit', 8000, 'getLimit'],
+				],
+			],
+		];
+
 		$definitions = new Definitions();
-		$fields = $definitions->collection('editors');
+		$editors = $definitions->collection('editors');
 
-		$fields->field('autocomplete', 'string')->extend(UiDefinitionPlugin::class)
-			->interface(AutocompleteInterface::class)
-			->placeholder('Search...')->trigger('debounce')->rate(250)
-			->url('/api/search')->textPath('label')->valuePath('id')->resultPath('items');
+		foreach ($specs as $field => $spec) {
+			$ui = $editors->field($field, 'string')->extend(UiDefinitionPlugin::class);
+			$widget = $ui->interface($spec['class']);
+			self::assertSame($ui, $widget->end());
 
-		$fields->field('code', 'text')->extend(UiDefinitionPlugin::class)
-			->interface(CodeInterface::class)
-			->language('sql')->wrapping(true)->showLineNumbers(true)->limit(5000)->template('{{value}}');
+			foreach ($spec['defaults'] ?? [] as [$getter, $expected]) {
+				self::assertSame($expected, $widget->{$getter}(), "{$spec['class']}::{$getter}");
+			}
 
-		$fields->field('color', 'string')->extend(UiDefinitionPlugin::class)
-			->interface(ColorInterface::class)
-			->presets(['#000000', '#ffffff'])->opacity(true);
+			foreach ($spec['calls'] as [$setter, $value]) {
+				$widget->{$setter}($value);
+			}
+		}
 
-		$fields->field('datetime', 'datetime')->extend(UiDefinitionPlugin::class)
-			->interface(DatetimeInterface::class)
-			->use24hFormat(true)->includeSeconds(true);
-
-		$fields->field('dropdown', 'string')->extend(UiDefinitionPlugin::class)
-			->interface(DropdownInterface::class)
-			->choices(['a' => 'Alpha'])->allowOther(false)->allowNone(false)->placeholder('Pick')->icon('list');
-
-		$fields->field('dropdown_multiple', 'json')->extend(UiDefinitionPlugin::class)
-			->interface(DropdownMultipleInterface::class)
-			->choices(['x' => 'X'])->allowOther(false)->allowNone(false)->placeholder('Pick many')->icon('checklist');
-
-		$fields->field('file', 'string')->extend(UiDefinitionPlugin::class)
-			->interface(FileInterface::class)->rootFolder('/uploads/files');
-
-		$fields->field('icon', 'string')->extend(UiDefinitionPlugin::class)
-			->interface(IconInterface::class);
-
-		$fields->field('image', 'string')->extend(UiDefinitionPlugin::class)
-			->interface(ImageInterface::class)->rootFolder('/uploads/images');
-
-		$fields->field('m2m', 'json')->extend(UiDefinitionPlugin::class)
-			->interface(ManyToManyInterface::class)
-			->allowDuplication(true)->showLink(true)->allowCreation(true)->allowSelection(true)
-			->allowSearch(true)->itemsPerPage(25)->type('table')->template('{{name}}')->columns(['id', 'name']);
-
-		$fields->field('m2o', 'int')->extend(UiDefinitionPlugin::class)
-			->interface(ManyToOneInterface::class)
-			->template('{{email}}')->allowCreation(true)->allowSelection(true);
-
-		$fields->field('map', 'json')->extend(UiDefinitionPlugin::class)
-			->interface(MapInterface::class)->defaultView('satellite');
-
-		$fields->field('markdown', 'text')->extend(UiDefinitionPlugin::class)
-			->interface(MarkdownInterface::class)
-			->toolbar(['bold', 'italic'])->folder('/md')->limit(10000)->view('preview')
-			->customSyntax([['name' => 'note', 'prefix' => ':::']]);
-
-		$fields->field('o2m', 'json')->extend(UiDefinitionPlugin::class)
-			->interface(OneToManyInterface::class)
-			->allowDuplication(true)->showLink(true)->allowCreation(true)->allowSelection(true)
-			->allowSearch(true)->itemsPerPage(30)->type('table')->template('{{title}}')->columns(['title']);
-
-		$fields->field('repeater', 'json')->extend(UiDefinitionPlugin::class)
-			->interface(RepeaterInterface::class)
-			->template('{{item}}')->createNewLabel('Add row');
-
-		$fields->field('tags', 'json')->extend(UiDefinitionPlugin::class)
-			->interface(TagsInterface::class)
-			->whitespace(TagsInterface::WHITESPACE_REPLACE_WITH_HYPHEN)
-			->capitalization(TagsInterface::CAPITALIZATION_CONVERT_LOWERCASE)
-			->allowOther(true)->az(true)->presetTags(['php', 'sql'])->placeholder('Add tag');
-
-		$fields->field('textarea', 'text')->extend(UiDefinitionPlugin::class)
-			->interface(TextareaInterface::class)
-			->placeholder('Enter text')->trim(true)->limit(400);
-
-		$fields->field('toggle', 'bool')->extend(UiDefinitionPlugin::class)
-			->interface(ToggleInterface::class)
-			->label('Active')->iconOn('check')->iconOff('x')->colorOn('green')->colorOff('red');
-
-		$fields->field('tree', 'json')->extend(UiDefinitionPlugin::class)
-			->interface(TreeInterface::class)
-			->template('{{node}}')->allowCreation(true)->allowSelection(true);
-
-		$fields->field('wysiwyg', 'text')->extend(UiDefinitionPlugin::class)
-			->interface(WYSIWYGInterface::class)
-			->toolbar(['h1', 'link'])->folder('/media')->limit(8000);
-
-		$registry = $definitions->build();
-		$payload = $registry->toArray();
+		$payload = $definitions->build()->toArray();
 		self::assertPlainData($payload);
 
-		$restored = Registry::fromArray($payload);
-		$collection = $restored->getCollection('editors');
-		self::assertNotNull($collection);
+		$restored = Registry::fromArray($payload)->getCollection('editors');
+		self::assertNotNull($restored);
 
-		$interfaceFor = static function (string $fieldName) use ($collection): InterfaceInterface {
-			$interface = $collection->getField($fieldName)?->getPlugin(UiDefinitionPlugin::class)?->getInterface();
-			self::assertNotNull($interface);
+		foreach ($specs as $field => $spec) {
+			$ui = $restored->getField($field)?->getPlugin(UiDefinitionPlugin::class);
+			self::assertNotNull($ui);
+			$widget = $ui->getInterface();
+			self::assertInstanceOf($spec['class'], $widget);
+			self::assertInstanceOf(InterfaceInterface::class, $widget);
+			self::assertSame($ui, $widget->end());
 
-			return $interface;
-		};
+			foreach ($spec['calls'] as [$setter, $value, $getter]) {
+				self::assertSame($value, $widget->{$getter}(), "{$spec['class']}::{$getter}");
+			}
+		}
 
-		$autocomplete = $interfaceFor('autocomplete');
-		self::assertInstanceOf(AutocompleteInterface::class, $autocomplete);
-		self::assertSame('Search...', $autocomplete->getPlaceholder());
-		self::assertSame('debounce', $autocomplete->getTrigger());
-		self::assertSame(250, $autocomplete->getRate());
-		self::assertSame('/api/search', $autocomplete->getUrl());
-		self::assertSame('label', $autocomplete->getTextPath());
-		self::assertSame('id', $autocomplete->getValuePath());
-		self::assertSame('items', $autocomplete->getResultPath());
-
-		$code = $interfaceFor('code');
-		self::assertInstanceOf(CodeInterface::class, $code);
-		self::assertSame('sql', $code->getLanguage());
-		self::assertTrue($code->isWrapping());
-		self::assertTrue($code->shouldShowLineNumbers());
-		self::assertSame(5000, $code->getLimit());
-		self::assertSame('{{value}}', $code->getTemplate());
-
-		$color = $interfaceFor('color');
-		self::assertInstanceOf(ColorInterface::class, $color);
-		self::assertSame(['#000000', '#ffffff'], $color->getPresets());
-		self::assertTrue($color->getOpacity());
-
-		$datetime = $interfaceFor('datetime');
-		self::assertInstanceOf(DatetimeInterface::class, $datetime);
-		self::assertTrue($datetime->is24hFormat());
-		self::assertTrue($datetime->hasSeconds());
-
-		$dropdown = $interfaceFor('dropdown');
-		self::assertInstanceOf(DropdownInterface::class, $dropdown);
-		self::assertSame(['a' => 'Alpha'], $dropdown->getChoices());
-		self::assertFalse($dropdown->isAllowOther());
-		self::assertFalse($dropdown->isAllowNone());
-		self::assertSame('Pick', $dropdown->getPlaceholder());
-		self::assertSame('list', $dropdown->getIcon());
-
-		$dropdownMulti = $interfaceFor('dropdown_multiple');
-		self::assertInstanceOf(DropdownMultipleInterface::class, $dropdownMulti);
-		self::assertSame(['x' => 'X'], $dropdownMulti->getChoices());
-		self::assertFalse($dropdownMulti->isAllowOther());
-		self::assertFalse($dropdownMulti->isAllowNone());
-		self::assertSame('Pick many', $dropdownMulti->getPlaceholder());
-		self::assertSame('checklist', $dropdownMulti->getIcon());
-
-		$file = $interfaceFor('file');
-		self::assertInstanceOf(FileInterface::class, $file);
-		self::assertSame('/uploads/files', $file->getRootFolder());
-
-		$icon = $interfaceFor('icon');
-		self::assertInstanceOf(IconInterface::class, $icon);
-		self::assertSame([], $icon->getOptions());
-
-		$image = $interfaceFor('image');
-		self::assertInstanceOf(ImageInterface::class, $image);
-		self::assertSame('/uploads/images', $image->getRootFolder());
-
-		$m2m = $interfaceFor('m2m');
-		self::assertInstanceOf(ManyToManyInterface::class, $m2m);
-		self::assertTrue($m2m->isAllowDuplication());
-		self::assertTrue($m2m->shouldShowLink());
-		self::assertTrue($m2m->isAllowCreation());
-		self::assertTrue($m2m->isAllowSelection());
-		self::assertTrue($m2m->isAllowSearch());
-		self::assertSame(25, $m2m->getItemsPerPage());
-		self::assertSame('table', $m2m->getType());
-		self::assertSame('{{name}}', $m2m->getTemplate());
-		self::assertSame(['id', 'name'], $m2m->getColumns());
-
-		$m2o = $interfaceFor('m2o');
-		self::assertInstanceOf(ManyToOneInterface::class, $m2o);
-		self::assertSame('{{email}}', $m2o->getTemplate());
-		self::assertTrue($m2o->isAllowCreation());
-		self::assertTrue($m2o->isAllowSelection());
-
-		$map = $interfaceFor('map');
-		self::assertInstanceOf(MapInterface::class, $map);
-		self::assertSame('satellite', $map->getDefaultView());
-
-		$markdown = $interfaceFor('markdown');
-		self::assertInstanceOf(MarkdownInterface::class, $markdown);
-		self::assertSame(['bold', 'italic'], $markdown->getToolbar());
-		self::assertSame('/md', $markdown->getFolder());
-		self::assertSame(10000, $markdown->getLimit());
-		self::assertSame('preview', $markdown->getView());
-		self::assertSame([['name' => 'note', 'prefix' => ':::']], $markdown->getCustomSyntax());
-
-		$o2m = $interfaceFor('o2m');
-		self::assertInstanceOf(OneToManyInterface::class, $o2m);
-		self::assertTrue($o2m->isAllowDuplication());
-		self::assertTrue($o2m->shouldShowLink());
-		self::assertTrue($o2m->isAllowCreation());
-		self::assertTrue($o2m->isAllowSelection());
-		self::assertTrue($o2m->isAllowSearch());
-		self::assertSame(30, $o2m->getItemsPerPage());
-		self::assertSame('table', $o2m->getType());
-		self::assertSame('{{title}}', $o2m->getTemplate());
-		self::assertSame(['title'], $o2m->getColumns());
-
-		$repeater = $interfaceFor('repeater');
-		self::assertInstanceOf(RepeaterInterface::class, $repeater);
-		self::assertSame('{{item}}', $repeater->getTemplate());
-		self::assertSame('Add row', $repeater->getCreateNewLabel());
-
-		$tags = $interfaceFor('tags');
-		self::assertInstanceOf(TagsInterface::class, $tags);
-		self::assertSame(TagsInterface::WHITESPACE_REPLACE_WITH_HYPHEN, $tags->getWhitespace());
-		self::assertSame(TagsInterface::CAPITALIZATION_CONVERT_LOWERCASE, $tags->getCapitalization());
-		self::assertTrue($tags->isAllowOther());
-		self::assertTrue($tags->isAZ());
-		self::assertSame(['php', 'sql'], $tags->getPresetTags());
-		self::assertSame('Add tag', $tags->getPlaceholder());
-
-		$textarea = $interfaceFor('textarea');
+		$textarea = $restored->getField('textarea')?->getPlugin(UiDefinitionPlugin::class)?->getInterface();
 		self::assertInstanceOf(TextareaInterface::class, $textarea);
-		self::assertSame('Enter text', $textarea->getPlaceholder());
-		self::assertTrue($textarea->getTrim());
-		self::assertSame(400, $textarea->getLimit());
-
-		$toggle = $interfaceFor('toggle');
-		self::assertInstanceOf(ToggleInterface::class, $toggle);
-		self::assertSame('Active', $toggle->getLabel());
-		self::assertSame('check', $toggle->getIconOn());
-		self::assertSame('x', $toggle->getIconOff());
-		self::assertSame('green', $toggle->getColorOn());
-		self::assertSame('red', $toggle->getColorOff());
-
-		$tree = $interfaceFor('tree');
-		self::assertInstanceOf(TreeInterface::class, $tree);
-		self::assertSame('{{node}}', $tree->getTemplate());
-		self::assertTrue($tree->isAllowCreation());
-		self::assertTrue($tree->isAllowSelection());
-
-		$wysiwyg = $interfaceFor('wysiwyg');
-		self::assertInstanceOf(WYSIWYGInterface::class, $wysiwyg);
-		self::assertSame(['h1', 'link'], $wysiwyg->getToolbar());
-		self::assertSame('/media', $wysiwyg->getFolder());
-		self::assertSame(8000, $wysiwyg->getLimit());
-
-		// Post-build mutation throws SealedDefinitionException.
 		$this->expectException(SealedDefinitionException::class);
 		$textarea->limit(100);
 	}
@@ -413,79 +385,46 @@ final class UiWidgetRoundTripTest extends TestCase
 	public function testWidgetOptionsPreserveFalsyValuesOmitNullAndRejectInvalidUpdatesAtomically(): void
 	{
 		$definitions = new Definitions();
-		$ui = $definitions->collection('items')
-			->field('meta', 'string')
-			->extend(UiDefinitionPlugin::class);
+		$ui = $definitions->collection('items')->field('meta', 'string')->extend(UiDefinitionPlugin::class);
 
 		$formatted = $ui->display(FormattedDisplay::class)
 			->type('badge')
 			->italic(false)
 			->prefix('')
 			->color(null);
+		self::assertSame(['italic' => false, 'prefix' => ''], $formatted->getOptions());
 
-		self::assertSame([
-			'italic' => false,
-			'prefix' => '',
-		], $formatted->getOptions());
-
-		$dropdown = $ui->interface(DropdownInterface::class)
-			->setOptions([
-				'choices' => [],
-				'allow_other' => false,
-				'allow_none' => false,
-				'placeholder' => null,
-			]);
-
-		self::assertSame([
+		$dropdown = $ui->interface(DropdownInterface::class)->setOptions([
 			'choices' => [],
 			'allow_other' => false,
 			'allow_none' => false,
-		], $dropdown->getOptions());
+			'placeholder' => null,
+		]);
+		self::assertSame(['choices' => [], 'allow_other' => false, 'allow_none' => false], $dropdown->getOptions());
 
 		$textarea = $definitions->collection('items')
 			->field('body', 'text')
 			->extend(UiDefinitionPlugin::class)
 			->interface(TextareaInterface::class)
-			->setOptions([
-				'trim' => false,
-				'limit' => 0,
-				'placeholder' => '',
-			]);
+			->setOptions(['trim' => false, 'limit' => 0, 'placeholder' => '']);
+		self::assertSame(['trim' => false, 'placeholder' => '', 'limit' => 0], $textarea->getOptions());
 
-		self::assertSame([
-			'trim' => false,
-			'placeholder' => '',
-			'limit' => 0,
-		], $textarea->getOptions());
-
-		// Invalid option name must not partially apply valid entries.
 		try {
-			$textarea->setOptions([
-				'limit' => 999,
-				'not_a_real_option' => true,
-			]);
+			$textarea->setOptions(['limit' => 999, 'not_a_real_option' => true]);
 			self::fail('Expected unknown option to throw.');
 		} catch (InvalidArgumentException) {
 		}
 		self::assertSame(0, $textarea->getLimit());
 
-		// Invalid option type must not partially apply valid entries.
 		try {
-			$textarea->setOptions([
-				'limit' => 999,
-				'trim' => 'yes',
-			]);
+			$textarea->setOptions(['limit' => 999, 'trim' => 'yes']);
 			self::fail('Expected wrong option type to throw.');
 		} catch (InvalidDefinitionDataException) {
 		}
 		self::assertSame(0, $textarea->getLimit());
 
-		// Non-plain object inside option array must not partially apply.
 		try {
-			$dropdown->setOptions([
-				'allow_other' => true,
-				'choices' => ['bad' => new stdClass()],
-			]);
+			$dropdown->setOptions(['allow_other' => true, 'choices' => ['bad' => new stdClass()]]);
 			self::fail('Expected non-plain option value to throw.');
 		} catch (InvalidDefinitionDataException) {
 		}

@@ -72,7 +72,7 @@ final class RepresentationRelationSchemaTest extends TestCase
 	private function related(): RepresentationSchema
 	{
 		$definitions = new Definitions();
-		$related = $definitions->collection('posts')->primaryKey('id')->field('id')->end();
+		$related = $definitions->collection('posts')->primaryKey('id')->field('id', 'int')->end();
 		$registry = $definitions->build();
 		$related = $registry->getCollection('posts');
 

@@ -345,94 +345,43 @@ final class RelationDefinitionTest extends TestCase
 		self::assertNull($relation->getPersistencePlanner());
 	}
 
-	public function testM2MRelationUsesManyToManyPersistencePlannerByDefault(): void
+	public function testBuiltInAndCustomRelationsDeclareDefaultPersistencePlanners(): void
 	{
 		$relation = $this->makeM2MRelation();
-
 		self::assertSame(ManyToManyPersistencePlanner::class, $relation->getPersistencePlanner());
-	}
 
-	public function testHasManyRelationUsesHasManyPersistencePlannerByDefault(): void
-	{
 		$definitions = new Definitions();
-		$definitions->collection('posts')->primaryKey('id')->field('id', 'int')->end()->end();
-		$users = $definitions->collection('users')->primaryKey('id')->field('id', 'int')->end();
+		$definitions->collection('posts')->primaryKey('id')->field('id', 'int')->end();
+		$definitions->collection('profiles')->primaryKey('id')->field('id', 'int')->end();
+		$users = $definitions->collection('users')->primaryKey('id')->field('id', 'int')->end()->field('profile_id', 'int')->end();
 
 		self::assertSame(HasManyPersistencePlanner::class, $users->hasMany('posts', 'posts')->getPersistencePlanner());
-	}
-
-	public function testBelongsToRelationUsesBelongsToPersistencePlannerByDefault(): void
-	{
-		$definitions = new Definitions();
-		$definitions->collection('profiles')->primaryKey('id')->field('id', 'int')->end()->end();
-		$users = $definitions->collection('users')->primaryKey('id')->field('id', 'int')->end()->field('profile_id', 'int')->end();
-
 		self::assertSame(BelongsToPersistencePlanner::class, $users->belongsTo('profile', 'profiles')->getPersistencePlanner());
-	}
-
-	public function testHasOneRelationUsesHasOnePersistencePlannerByDefault(): void
-	{
-		$definitions = new Definitions();
-		$definitions->collection('profiles')->primaryKey('id')->field('id', 'int')->end()->end();
-		$users = $definitions->collection('users')->primaryKey('id')->field('id', 'int')->end()->field('profile_id', 'int')->end();
-
 		self::assertSame(HasOnePersistencePlanner::class, $users->hasOne('mainProfile', 'profiles')->getPersistencePlanner());
-	}
-
-	public function testCustomRelationsStillDefaultToNullPersistencePlanner(): void
-	{
-		$definitions = new Definitions();
-		$definitions->collection('profiles')->primaryKey('id')->field('id', 'int')->end()->end();
-		$users = $definitions->collection('users')->primaryKey('id')->field('id', 'int')->end()->field('profile_id', 'int')->end();
-
 		self::assertNull($users->relation('custom', CustomRelation::class)->getPersistencePlanner());
 	}
 
-	public function testExplicitPersistencePlannerOverridesM2MDefault(): void
+	public function testExplicitPersistencePlannerOverridesDefaults(): void
 	{
 		$definitions = $this->makeM2MDefinitions();
-		$relation = $definitions->getCollection('article')?->getRelation('tags');
-		self::assertInstanceOf(M2MRelation::class, $relation);
+		$m2m = $definitions->getCollection('article')?->getRelation('tags');
+		self::assertInstanceOf(M2MRelation::class, $m2m);
+		$m2m->persistencePlanner(RecordingRelationPersistencePlanner::class);
+		self::assertSame(RecordingRelationPersistencePlanner::class, $m2m->getPersistencePlanner());
 
-		$relation->persistencePlanner(RecordingRelationPersistencePlanner::class);
+		$localDefinitions = new Definitions();
+		$localDefinitions->collection('posts')->primaryKey('id')->field('id', 'int')->end();
+		$localDefinitions->collection('profiles')->primaryKey('id')->field('id', 'int')->end();
+		$users = $localDefinitions->collection('users')->primaryKey('id')->field('id', 'int')->end()->field('profile_id', 'int')->end();
 
-		self::assertSame(RecordingRelationPersistencePlanner::class, $relation->getPersistencePlanner());
-	}
-
-	public function testExplicitPersistencePlannerOverridesHasManyDefault(): void
-	{
-		$definitions = new Definitions();
-		$definitions->collection('posts')->primaryKey('id')->field('id', 'int')->end()->end();
-		$users = $definitions->collection('users')->primaryKey('id')->field('id', 'int')->end();
-		$relation = $users->hasMany('posts', 'posts');
-
-		$relation->persistencePlanner(RecordingRelationPersistencePlanner::class);
-
-		self::assertSame(RecordingRelationPersistencePlanner::class, $relation->getPersistencePlanner());
-	}
-
-	public function testExplicitPersistencePlannerOverridesBelongsToDefault(): void
-	{
-		$definitions = new Definitions();
-		$definitions->collection('profiles')->primaryKey('id')->field('id', 'int')->end()->end();
-		$users = $definitions->collection('users')->primaryKey('id')->field('id', 'int')->end()->field('profile_id', 'int')->end();
-		$relation = $users->belongsTo('profile', 'profiles');
-
-		$relation->persistencePlanner(RecordingRelationPersistencePlanner::class);
-
-		self::assertSame(RecordingRelationPersistencePlanner::class, $relation->getPersistencePlanner());
-	}
-
-	public function testExplicitPersistencePlannerOverridesHasOneDefault(): void
-	{
-		$definitions = new Definitions();
-		$definitions->collection('profiles')->primaryKey('id')->field('id', 'int')->end()->end();
-		$users = $definitions->collection('users')->primaryKey('id')->field('id', 'int')->end();
-		$relation = $users->hasOne('profile', 'profiles');
-
-		$relation->persistencePlanner(RecordingRelationPersistencePlanner::class);
-
-		self::assertSame(RecordingRelationPersistencePlanner::class, $relation->getPersistencePlanner());
+		foreach ([
+			$users->hasMany('posts', 'posts'),
+			$users->belongsTo('profile', 'profiles'),
+			$users->hasOne('mainProfile', 'profiles'),
+		] as $relation) {
+			$relation->persistencePlanner(RecordingRelationPersistencePlanner::class);
+			self::assertSame(RecordingRelationPersistencePlanner::class, $relation->getPersistencePlanner());
+		}
 	}
 
 	public function testInvalidPersistencePlannerIsRejected(): void

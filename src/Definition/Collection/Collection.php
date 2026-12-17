@@ -17,6 +17,7 @@ use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Definition\Field\FieldMap;
 use ON\Data\Definition\MetadataTrait;
 use ON\Data\Definition\Registry;
+use ON\Data\Definition\Relation\AbstractRelation;
 use ON\Data\Definition\Relation\BelongsToRelation;
 use ON\Data\Definition\Relation\HasManyRelation;
 use ON\Data\Definition\Relation\HasOneRelation;
@@ -280,7 +281,7 @@ class Collection extends DefinitionNode implements CollectionInterface
 	 *
 	 * @template T of DefinitionNode&RelationInterface
 	 * @param class-string<T>|null $type
-	 * @return ($type is null ? RelationInterface : T)
+	 * @return ($type is null ? AbstractRelation : T)
 	 */
 	public function relation(string $name, ?string $type = null): RelationInterface
 	{
@@ -289,38 +290,46 @@ class Collection extends DefinitionNode implements CollectionInterface
 		return $this->relations->createOrReturn($name, $type, HasOneRelation::class);
 	}
 
-	public function hasMany(string $name, string $targetCollection): HasManyRelation
+	public function hasMany(string $name, ?string $targetCollection = null): HasManyRelation
 	{
 		/** @var HasManyRelation $relation */
 		$relation = $this->relation($name, HasManyRelation::class);
-		$relation->collection($targetCollection);
+		if ($targetCollection !== null) {
+			$relation->collection($targetCollection);
+		}
 
 		return $relation;
 	}
 
-	public function hasOne(string $name, string $targetCollection): HasOneRelation
+	public function hasOne(string $name, ?string $targetCollection = null): HasOneRelation
 	{
 		/** @var HasOneRelation $relation */
 		$relation = $this->relation($name, HasOneRelation::class);
-		$relation->collection($targetCollection);
+		if ($targetCollection !== null) {
+			$relation->collection($targetCollection);
+		}
 
 		return $relation;
 	}
 
-	public function belongsTo(string $name, string $targetCollection): BelongsToRelation
+	public function belongsTo(string $name, ?string $targetCollection = null): BelongsToRelation
 	{
 		/** @var BelongsToRelation $relation */
 		$relation = $this->relation($name, BelongsToRelation::class);
-		$relation->collection($targetCollection);
+		if ($targetCollection !== null) {
+			$relation->collection($targetCollection);
+		}
 
 		return $relation;
 	}
 
-	public function manyToMany(string $name, string $targetCollection): M2MRelation
+	public function manyToMany(string $name, ?string $targetCollection = null): M2MRelation
 	{
 		/** @var M2MRelation $relation */
 		$relation = $this->relation($name, M2MRelation::class);
-		$relation->collection($targetCollection);
+		if ($targetCollection !== null) {
+			$relation->collection($targetCollection);
+		}
 
 		return $relation;
 	}
