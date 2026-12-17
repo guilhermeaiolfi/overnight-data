@@ -117,6 +117,8 @@ The example requires PDO SQLite. Treat `FlushResult` as an internal receipt. It 
 
 For trusted application work, `withoutAuthorization()` returns a separate manager that skips policy checks while keeping behavior guards and validation. The original manager continues to enforce policies.
 
+For built-in collection behaviors (`Timestamps`, `Blameable`, `SoftDeletes`, `TenantScoped`, `Slug`, `Auditable`) and standalone `BuiltinBehaviors` service wiring, see [`behaviors.md`](./behaviors.md).
+
 ## Key Invariants
 
 ### Explicit Operation Identity and Handler Stability

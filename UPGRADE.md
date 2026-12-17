@@ -4,6 +4,7 @@
 
 ## Definition and runtime changes after `b27b9e9`
 
+- **Built-in behaviors** (`Timestamps`, `Blameable`, `SoftDeletes` + `SoftDeletePermission`, `TenantScoped`, `Slug`, `Auditable`) and `BuiltinBehaviors` standalone service wiring now live in `ON\Data\Behavior`. See [`docs/behaviors.md`](docs/behaviors.md) for standalone composition, offline `Definitions::build()`, relation-owned `TenantScoped` `ForeignKeySpec` enforcement, and `Slug` optional extension/polyfill checks (`composer.json` `suggest`).
 - **Standalone repositories** are available through `RepositoryManager::fromRuntime($registry, $runtime)`. See the [repository guide](docs/repository.md) for authorization, validation, and integration examples. Preserve the full `ScopeContext` when building adapter queries. `getScopes()` alone omits operation-specific root predicates.
 - **Flush callbacks** now include `afterCommit` on `Session::flush()` and `FlushExecutor::flush()`. It runs after publication and before the observer. Errors at that stage propagate to the caller after the database has committed.
 

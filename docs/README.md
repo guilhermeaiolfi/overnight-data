@@ -53,6 +53,7 @@ Open designs (not done until accepted and built). Closed proposals live under [`
 - [`orm/writable-select-query-projections.md`](./orm/writable-select-query-projections.md): Writable `SelectQuery` projection provenance, flattened related-field updates, relation intent from queried objects, `identify()`, and current projection boundaries.
 - [`orm/session-save-api.md`](./orm/session-save-api.md): `update` / `create` / `detach` / `sync` / `flush`, `SelectQuery::projection()`, nested and flat intents, and `RepresentationIntentStore`.
 
-## Repository
+## Repository & Behaviors
 
 - [`repository.md`](./repository.md): Standalone `RepositoryManager::fromRuntime()`, `CollectionReader`, `CollectionWriter`, source-aware `QueryScopePlanner`, `WriteGraph`, `FlushHooks`, `WriteValidatorInterface`, and current limitations.
+- [`behaviors.md`](./behaviors.md): Built-in behaviors (`Timestamps`, `Blameable`, `SoftDeletes` + `SoftDeletePermission`, `TenantScoped`, `Slug`, `Auditable`), standalone `BuiltinBehaviors` wiring, offline builds, and optional `Slug` capabilities.
