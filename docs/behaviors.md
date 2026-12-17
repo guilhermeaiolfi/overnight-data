@@ -20,17 +20,26 @@ Use `BuiltinBehaviors::resolver()` (or `BuiltinBehaviors::register()` on an exis
 - **Offline `Definitions::build()`:** Call `$definitions->build(BuiltinBehaviors::resolver())` with no database connection or `TenantResolverInterface`, or pass a lazy closure for `runtime:` — `DataRuntimeProvider` defers opening the database until a runtime behavior actually needs it.
 - **Explicit overrides:** Pass custom `clock:`, `actors:`, `tenants:`, or `runtime:` arguments, or override any service/behavior class in `services:` (or via `$services->instance(...)` / `$services->factory(...)`). `BuiltinBehaviors::register()` never overwrites explicit behavior registrations already present on the resolver.
 
+## Tenant isolation
+
+Declare `TenantScoped` on both collections through `Definitions` before building the registry. Include explicit junction collections that own tenant-specific links. Runtime-only registrations skip schema generation and the reference index. The build indexes relation-owned foreign keys, including inverse declarations and keys with DDL constraints disabled.
+
+Use the same runtime connection for the repository and the behavior. After SQL executes, `beforeCommit()` checks the applied writes against the active tenant, including generated keys and foreign keys changed by later transforms. A failed check rolls back the entire flush. The database may reject an invalid foreign key earlier when constraints are enabled.
+
 ## Ordering Recommendations
 
 Collection behaviors execute in registration order. When combining multiple built-ins:
 
-1. `TenantScoped` — stamps `tenant_id` and guards references first so downstream behaviors (like `Slug` with `uniqueBy: 'tenant_id'`) see concrete tenant IDs.
+1. `TenantScoped` — stamps `tenant_id` first so downstream behaviors (like `Slug` with `uniqueBy: 'tenant_id'`) see concrete tenant IDs.
 2. `SoftDeletes` — converts `Delete` into a `deleted_at` `Update` (`removesRecord: true`) so `Timestamps` and `Blameable` stamp `updated_at` / `updated_by` on soft-deletes.
 3. `Timestamps` and `Blameable` — stamp timestamps and actor IDs.
 4. `Slug` — generates slugs after partition fields are populated.
 5. `Auditable` — observes the finalized row effect (`removesRecord: true` logs `'delete'`, root custom permissions log their enum case name).
 
-## Optional Extensions for `Slug`
+## Slug sources and optional extensions
+
+The `from` fields must be available before SQL execution. An unresolved generated key can partition slugs via `uniqueBy`, but using it as source text raises an exception. Keep the unique index in the database to enforce uniqueness across concurrent transactions.
+
 
 `ON\Data` keeps zero runtime Composer dependencies. `Slug` checks for `Normalizer` and `mb_strtolower()` / `mb_substr()` during `Definitions::build()` **only** when `Slug` is attached to a collection, failing with a descriptive `RuntimeException` if absent. Both native extensions (`ext-intl`, `ext-mbstring`) and pure-PHP polyfills (`symfony/polyfill-intl-normalizer`, `symfony/polyfill-mbstring`) are supported and documented in `composer.json`'s `suggest` section.
 

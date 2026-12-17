@@ -98,6 +98,21 @@ final class FlushHooks implements FlushPlanTransformerInterface
 		$this->draftValidator?->validateDraft($draft);
 	}
 
+	public function beforeCommit(FlushResult $result): void
+	{
+		foreach ($result->getExecutedWrites() as $write) {
+			if (! $write->wasApplied()) {
+				continue;
+			}
+			foreach ($this->registryParticipants() as $participant) {
+				$participant['handler']->beforeCommit($write, $this->context, $participant['options']);
+			}
+			foreach ($this->behaviors->forCollection($write->collection, $this->context) as [$handler, $options]) {
+				$handler->beforeCommit($write, $this->context, $options);
+			}
+		}
+	}
+
 	public function afterCommit(FlushResult $result): void
 	{
 		$executed = $result->getExecutedWrites();

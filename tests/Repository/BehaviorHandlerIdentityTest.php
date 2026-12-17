@@ -82,6 +82,8 @@ final class BehaviorHandlerIdentityTest extends TestCase
 			'beforeFlush',
 			'transform:posts',
 			'transform:comments',
+			'beforeCommit:posts',
+			'beforeCommit:comments',
 			'afterCommit:posts',
 			'afterCommit:comments',
 			'afterFlushCommit',
@@ -96,6 +98,8 @@ final class BehaviorHandlerIdentityTest extends TestCase
 			'beforeFlush',
 			'transform:posts',
 			'transform:comments',
+			'beforeCommit:posts',
+			'beforeCommit:comments',
 			'afterCommit:posts',
 			'afterCommit:comments',
 			'afterFlushCommit',
@@ -275,6 +279,11 @@ final class TransientRegistryTracker extends RegistryBehavior
 		$this->trace->record('registry', 'transform:' . $draft->get($id)->collection->getName(), $this, $this->handleStarted);
 	}
 
+	public function beforeCommit(ExecutedWrite $write, OperationContext $context, array $options): void
+	{
+		$this->trace->record('registry', 'beforeCommit:' . $write->collection->getName(), $this, $this->handleStarted);
+	}
+
 	public function afterCommit(ExecutedWrite $write, OperationContext $context, array $options): void
 	{
 		$this->trace->record('registry', 'afterCommit:' . $write->collection->getName(), $this, $this->handleStarted);
@@ -332,6 +341,11 @@ final class TransientCollectionTracker extends Behavior
 	public function transform(FlushDraft $draft, int $id, OperationContext $context, array $options): void
 	{
 		$this->trace->record('collection', 'transform:' . $draft->get($id)->collection->getName(), $this, $this->handleStarted);
+	}
+
+	public function beforeCommit(ExecutedWrite $write, OperationContext $context, array $options): void
+	{
+		$this->trace->record('collection', 'beforeCommit:' . $write->collection->getName(), $this, $this->handleStarted);
 	}
 
 	public function afterCommit(ExecutedWrite $write, OperationContext $context, array $options): void

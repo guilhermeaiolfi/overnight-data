@@ -35,6 +35,7 @@ use ON\Data\Schema\RepresentationFieldSchema;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Support\DefinitionNode;
 use PDO;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -347,7 +348,9 @@ final class TenantScopedTest extends TestCase
 		$this->assertDenied(fn () => $trusted->update('assets', 1, ['owner_ref' => 2], $this->t1));
 	}
 
-	public function testForgedValueRefToExistingCrossTenantRecordIsRejected(): void
+	#[TestWith([true])]
+	#[TestWith([false])]
+	public function testForgedValueRefToExistingCrossTenantRecordIsRejected(bool $tenantFirst): void
 	{
 		$pdo = $this->createPdo([
 			'CREATE TABLE posts (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, tenant_id INTEGER NOT NULL)',
@@ -369,9 +372,13 @@ final class TenantScopedTest extends TestCase
 			->field('title', 'string')->end()
 			->belongsTo('post', 'posts')->innerKey('post_id')->outerKey('id')->foreignKey(false)->end();
 
-		// Register ForgedValueRefBehavior BEFORE TenantScoped so TenantScoped inspects the injected ValueRef.
+		if ($tenantFirst) {
+			$defs->use(TenantScoped::class);
+		}
 		$defs->use(ForgedValueRefBehavior::class, only: ['comments']);
-		$defs->use(TenantScoped::class);
+		if (! $tenantFirst) {
+			$defs->use(TenantScoped::class);
+		}
 
 		$forger = new ForgedValueRefBehavior();
 		$runtime = (new SqlRuntimeFactory())->create($pdo);

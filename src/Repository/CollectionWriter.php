@@ -71,7 +71,10 @@ final readonly class CollectionWriter
 
 			return $session->flush(
 				transformer: $hooks,
-				beforeCommit: $effectiveValidator === null ? null : $effectiveValidator->validateFlushResult(...),
+				beforeCommit: static function (FlushResult $result) use ($hooks, $effectiveValidator): void {
+					$hooks->beforeCommit($result);
+					$effectiveValidator?->validateFlushResult($result);
+				},
 				afterCommit: static function (FlushResult $result) use (&$committed, $hooks): void {
 					$committed = true;
 					$hooks->afterCommit($result);

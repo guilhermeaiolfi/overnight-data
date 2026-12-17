@@ -13,7 +13,7 @@
 | `QueryScopePlanner` | Builds source-aware `ScopeContext`s separating root (`operationScope()`) from nested/self-relation (`scope()`) predicates, including joins, separate queries, and correlated `EXISTS` filters. |
 | `WriteGraph` | Stages root and create-only nested records onto a `Session`, discovers touched collections (including junction/membership collections), and prepares relation-owned baselines for existing owners. |
 | `WriteScopePlan` | Pairs the operation with the scope context used to query the owner and guard writes, including records staged by `beforeFlush()`. |
-| `FlushHooks` | Dispatches registry and collection `beforeFlush`, non-recursive `transform` (plus write-time scope `WHERE` guards), `afterCommit`/`afterFlushCommit`, and reverse-order `afterFlushRollback` using the explicit root `OperationContext`. |
+| `FlushHooks` | Dispatches registry and collection `beforeFlush`, non-recursive `transform` (plus write-time scope `WHERE` guards), `beforeCommit`, `afterCommit`/`afterFlushCommit`, and reverse-order `afterFlushRollback` using the explicit root `OperationContext`. |
 | `WriteValidatorInterface` | Optional data-layer validation contract (`validateDraft(FlushDraft)` and `validateFlushResult(FlushResult)`). |
 
 ## Standalone Example
@@ -124,7 +124,7 @@ For built-in collection behaviors (`Timestamps`, `Blameable`, `SoftDeletes`, `Te
 ### Explicit Operation Identity and Handler Stability
 
 - Caller identity is passed explicitly per operation (`$user = null` denotes a guest); there is no ambient/global user or implicit active context.
-- Every behavior lookup (`BehaviorResolver::forRegistry()` / `forCollection()`) across `handle()`, `QueryScopePlanner`, `beforeFlush()`, `transform()`, `afterCommit()`, `afterFlushCommit()`, and `afterFlushRollback()` receives the exact same root `OperationContext`, keeping transient-factory handler instances stable for the whole operation (including nested writes) while isolating separate or re-entrant operations.
+- Every behavior lookup (`BehaviorResolver::forRegistry()` / `forCollection()`) across `handle()`, `QueryScopePlanner`, `beforeFlush()`, `transform()`, `beforeCommit()`, `afterCommit()`, `afterFlushCommit()`, and `afterFlushRollback()` receives the exact same root `OperationContext`, keeping transient-factory handler instances stable for the whole operation (including nested writes) while isolating separate or re-entrant operations.
 - Operations always use the original sealed `Registry` and `CollectionInterface` object identities.
 
 ### Source-Aware Scope Planning
@@ -161,6 +161,7 @@ Generic repository code does not branch on concrete relation classes:
 
 - `ON\Data` ships no built-in validation engine or HTTP error types.
 - `WriteValidatorInterface` is optional (`null` by default).
+- Registry and collection behaviors receive `beforeCommit(ExecutedWrite, OperationContext, array)` for each applied write before the optional receipt validator. Throwing here rolls back the transaction.
 - `RepositoryManager` keeps a receipt-only default (`validateDraft: false`), invoking `validateFlushResult(FlushResult)` inside `Session::flush()`'s `beforeCommit` callback after generated keys and foreign keys resolve (so failures roll back the entire flush transaction).
 - Adapters such as REST or GraphQL can call `CollectionWriter::flush(..., validateDraft: true, validator: $validator)` to run early `validateDraft(FlushDraft)` after behavior transforms and before SQL executes, followed by `validateFlushResult(FlushResult)` in `beforeCommit`.
 

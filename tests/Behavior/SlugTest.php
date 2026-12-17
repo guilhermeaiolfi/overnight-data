@@ -108,7 +108,8 @@ final class SlugTest extends TestCase
 		}
 	}
 
-	public function testUnicodeNormalizationTruncationFallbackAndPartitionsWithValueRef(): void
+	/** @param array<string, mixed> $options */
+	private function categoryRepository(array $options): RepositoryManager
 	{
 		if (! in_array('sqlite', PDO::getAvailableDrivers(), true)) {
 			self::markTestSkipped('PDO SQLite driver is required.');
@@ -135,7 +136,7 @@ final class SlugTest extends TestCase
 
 		$defs->collection('posts')
 			->policy(AllowAllPolicy::class)
-			->use(Slug::class, ['from' => 'title', 'uniqueBy' => 'category_id'])
+			->use(Slug::class, $options)
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('title', 'string')->end()
@@ -144,7 +145,21 @@ final class SlugTest extends TestCase
 		$runtime = (new SqlRuntimeFactory())->create($pdo);
 		$services = BuiltinBehaviors::resolver(runtime: $runtime);
 		$registry = $defs->build($services);
-		$repo = RepositoryManager::fromRuntime($registry, $runtime, $services);
+
+		return RepositoryManager::fromRuntime($registry, $runtime, $services);
+	}
+
+	public function testUnresolvedGeneratedKeyCannotSilentlyDisappearFromSlugText(): void
+	{
+		$repo = $this->categoryRepository(['from' => ['category_id', 'title']]);
+		$this->expectException(InvalidArgumentException::class);
+		$this->expectExceptionMessage("Slug source 'category_id'");
+		$repo->create('categories', ['name' => 'Tech', 'posts' => [['title' => 'New']]]);
+	}
+
+	public function testUnicodeNormalizationTruncationFallbackAndPartitionsWithValueRef(): void
+	{
+		$repo = $this->categoryRepository(['from' => 'title', 'uniqueBy' => 'category_id']);
 
 		// Nested create with uniqueBy = category_id (ValueRef to new category) handles same-draft collisions!
 		$repo->create('categories', [

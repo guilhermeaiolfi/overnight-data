@@ -9,7 +9,6 @@ use LogicException;
 use ON\Data\DataRuntime;
 use ON\Data\DataRuntimeProvider;
 use ON\Data\Definition\Definitions;
-use ON\Data\Support\ServiceResolverInterface;
 use ON\Data\Support\SimpleServiceResolver;
 
 /**
@@ -76,74 +75,38 @@ final class BuiltinBehaviors
 			$services->instance(DataRuntimeProvider::class, $provider);
 		}
 
-		if (! $services->has(Timestamps::class)) {
-			$services->factory(
-				Timestamps::class,
-				static fn (ServiceResolverInterface $resolver): Timestamps => new Timestamps(
-					$resolver->resolve(Clock::class),
-				),
-			);
-		}
-
-		if (! $services->has(Blameable::class)) {
-			$services->factory(
-				Blameable::class,
-				static fn (ServiceResolverInterface $resolver): Blameable => new Blameable(
-					$resolver->resolve(ActorId::class),
-				),
-			);
-		}
-
-		if (! $services->has(SoftDeletes::class)) {
-			$services->factory(
-				SoftDeletes::class,
-				static fn (ServiceResolverInterface $resolver): SoftDeletes => new SoftDeletes(
-					$resolver->resolve(Clock::class),
-				),
-			);
-		}
-
-		if (! $services->has(TenantScoped::class)) {
-			$services->factory(
-				TenantScoped::class,
-				static fn (ServiceResolverInterface $resolver): TenantScoped => new TenantScoped(
-					self::resolveTenantResolver($resolver),
-					self::resolveRuntimeProvider($resolver),
-				),
-			);
-		}
-
-		if (! $services->has(Slug::class)) {
-			$services->factory(
-				Slug::class,
-				static fn (ServiceResolverInterface $resolver): Slug => new Slug(
-					self::resolveRuntimeProvider($resolver),
-				),
-			);
-		}
-
-		if (! $services->has(Auditable::class)) {
-			$services->factory(
-				Auditable::class,
-				static fn (ServiceResolverInterface $resolver): Auditable => new Auditable(
-					self::resolveRuntimeProvider($resolver),
-					$resolver->resolve(ActorId::class),
-					$resolver->resolve(Clock::class),
-				),
-			);
+		$factories = [
+			Timestamps::class => static fn (SimpleServiceResolver $r) => new Timestamps($r->resolve(Clock::class)),
+			Blameable::class => static fn (SimpleServiceResolver $r) => new Blameable($r->resolve(ActorId::class)),
+			SoftDeletes::class => static fn (SimpleServiceResolver $r) => new SoftDeletes($r->resolve(Clock::class)),
+			TenantScoped::class => static fn (SimpleServiceResolver $r) => new TenantScoped(
+				self::resolveTenantResolver($r),
+				self::resolveRuntimeProvider($r),
+			),
+			Slug::class => static fn (SimpleServiceResolver $r) => new Slug(self::resolveRuntimeProvider($r)),
+			Auditable::class => static fn (SimpleServiceResolver $r) => new Auditable(
+				self::resolveRuntimeProvider($r),
+				$r->resolve(ActorId::class),
+				$r->resolve(Clock::class),
+			),
+		];
+		foreach ($factories as $class => $factory) {
+			if (! $services->has($class)) {
+				$services->factory($class, $factory);
+			}
 		}
 
 		return $services;
 	}
 
-	private static function resolveTenantResolver(ServiceResolverInterface $resolver): TenantResolverInterface
+	private static function resolveTenantResolver(SimpleServiceResolver $resolver): TenantResolverInterface
 	{
 		if ($resolver->has(TenantResolverInterface::class)) {
 			return $resolver->resolve(TenantResolverInterface::class);
 		}
 
 		return new class ($resolver) implements TenantResolverInterface {
-			public function __construct(private readonly ServiceResolverInterface $resolver)
+			public function __construct(private readonly SimpleServiceResolver $resolver)
 			{
 			}
 
@@ -160,7 +123,7 @@ final class BuiltinBehaviors
 		};
 	}
 
-	private static function resolveRuntimeProvider(ServiceResolverInterface $resolver): DataRuntimeProvider
+	private static function resolveRuntimeProvider(SimpleServiceResolver $resolver): DataRuntimeProvider
 	{
 		if ($resolver->has(DataRuntimeProvider::class)) {
 			return $resolver->resolve(DataRuntimeProvider::class);

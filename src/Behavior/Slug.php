@@ -92,7 +92,10 @@ final class Slug extends Behavior
 		$parts = [];
 		foreach ($from as $name) {
 			$part = $values[$name] ?? '';
-			if ($part instanceof ValueRef && $part->isResolved()) {
+			if ($part instanceof ValueRef) {
+				if (! $part->isResolved()) {
+					throw new InvalidArgumentException("Slug source '$name' must be available before SQL execution.");
+				}
 				$part = $part->resolve();
 			}
 			$parts[] = is_scalar($part) ? (string) $part : '';
@@ -180,7 +183,7 @@ final class Slug extends Behavior
 
 	private function normalizePartitionValue(mixed $value): mixed
 	{
-		if ($value instanceof ValueRef && ! $value->getRecord()->isNew() && $value->isResolved()) {
+		if ($value instanceof ValueRef && $value->isResolved()) {
 			return $value->resolve();
 		}
 
