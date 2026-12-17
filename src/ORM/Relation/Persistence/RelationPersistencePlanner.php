@@ -12,23 +12,6 @@ use ON\Data\ORM\Relation\RelationChange;
 
 final class RelationPersistencePlanner
 {
-	public static function resolvePlannerOrNull(RelationInterface $relation): ?RelationPersistencePlannerInterface
-	{
-		if ($relation->getPersistencePlanner() === null) {
-			return null;
-		}
-
-		return self::resolvePlanner($relation);
-	}
-
-	public static function requiresBaselineForExistingOwner(RelationInterface $relation): bool
-	{
-		$planner = self::resolvePlannerOrNull($relation);
-
-		return $planner instanceof BaselineRequiredPlannerInterface
-			&& $planner->requiresBaselineForExistingOwner($relation);
-	}
-
 	public static function resolvePlanner(RelationInterface $relation): RelationPersistencePlannerInterface
 	{
 		try {

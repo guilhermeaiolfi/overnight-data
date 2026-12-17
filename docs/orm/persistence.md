@@ -159,6 +159,8 @@ Database executors must implement `TransactionalCommandExecutorInterface`. `Flus
 
 Both `Session::flush()` and `FlushExecutor::flush()` also accept an optional `beforeCommit` closure (`Closure(FlushResult): void`). It runs inside the transaction (even on empty plans) after all writes and publication checks complete and before commit, receiving the immutable `FlushResult` with `ExecutedWrite` receipts (resolved canonical PHP identity, values, PHP + DB `generatedValues`, command, `CommandResult`, `removesRecord`, `getKey()`, `wasApplied()`). Throwing any exception from `beforeCommit` rolls back the transaction, skips observer `afterCommit()`, and keeps session edits intact for retry. (`PdoConnection::transaction()` independently supports nested SQL savepoints for direct connection users.)
 
+The optional `afterCommit` callback receives the same `FlushResult` after publication, before the observer's `afterCommit()`. The database has committed at that point. An exception from a post-commit callback or observer does not undo the write. If `endFlush()` also fails, the first error takes precedence.
+
 ## Affected-row validation
 
 `FlushAttempt` validates affected rows via `RowCommand::assertAffectedRows()` after each command executes. Insert, update, and delete commands default to expecting one affected row (`ExpectedAffectedRows::exactly(1)`), and merged `RowEffect`s intersect compatible expectations via `ExpectedAffectedRows::intersect()`.

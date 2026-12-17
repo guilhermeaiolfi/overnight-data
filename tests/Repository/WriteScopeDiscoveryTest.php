@@ -11,8 +11,10 @@ use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\Operation\Action;
 use ON\Data\Operation\OperationContext;
+use ON\Data\ORM\Exception\UnexpectedAffectedRowsException;
 use ON\Data\ORM\Persistence\FlushDraft;
 use ON\Data\ORM\Persistence\RowEffectOperation;
+use ON\Data\ORM\Session;
 use ON\Data\Policy\AllowAllPolicy;
 use ON\Data\Policy\PolicyGate;
 use ON\Data\Policy\PolicyResolver;
@@ -157,15 +159,15 @@ final class WriteScopeDiscoveryTest extends TestCase
 		$writer = new CollectionWriter(new PolicyGate($policies), $behaviors);
 
 		$context = new OperationContext($posts, Action::Update, key: $posts->getKey(1), data: ['tags' => []]);
-		$scopes = $planner->planForWrite(ScopeSet::empty(), $posts, $context->data, $context);
-		self::assertSame(['scope.active'], array_column($scopes->activeFor($postTags), 'name'));
+		$plan = $planner->planForWrite(ScopeSet::empty(), $context);
+		self::assertSame(['scope.active'], array_column($plan->scopes->activeFor($postTags), 'name'));
 
 		$session = $db->database->session();
 		$postRep = $session->identify($posts, 1);
 		$tagRep = $session->identify($tags, 2);
 		$session->relation($postRep, 'tags')->detach($tagRep);
 
-		$result = $writer->flush($session, $context, $scopes);
+		$result = $writer->flush($session, $plan);
 		// ExpectedAffectedRows::zeroOrOne() accepts 0 when the scope WHERE active = 1 prevented deleting the inactive link!
 		self::assertCount(1, $result->getExecutedWrites());
 		self::assertSame(0, $result->getExecutedWrites()[0]->getAffectedRows());
@@ -173,6 +175,39 @@ final class WriteScopeDiscoveryTest extends TestCase
 		$pdo = $db->connection->nativeDriver();
 		self::assertInstanceOf(PDO::class, $pdo);
 		self::assertSame(1, (int) $pdo->query('SELECT COUNT(*) FROM post_tags WHERE post_id = 1 AND tag_id = 2 AND active = 0')->fetchColumn());
+	}
+
+	public function testCompanionDeleteAddedByBeforeFlushCannotBypassItsScope(): void
+	{
+		$db = SqliteMemoryHarness::create();
+		$db->exec('CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT)');
+		$db->exec('CREATE TABLE attachments (id INTEGER PRIMARY KEY, active INTEGER)');
+		$db->exec('INSERT INTO attachments VALUES (1, 0)');
+		$cleanup = new class () extends Behavior {
+			public function beforeFlush(Session $session, OperationContext $context, array $registrations): void
+			{
+				$attachments = $context->collection->getRegistry()->getCollection('attachments');
+				$session->remove($session->identify($attachments, 1));
+			}
+		};
+		$definitions = new Definitions();
+		$definitions->collection('posts')->policy(AllowAllPolicy::class)->use($cleanup::class)
+			->primaryKey('id')->field('id', 'int')->autoIncrement(true)->end()->field('title', 'string');
+		$definitions->collection('attachments')->use(WriteScopedBehavior::class)
+			->primaryKey('id')->field('id', 'int')->end()->field('active', 'int');
+		$services = new SimpleServiceResolver([WriteScopedBehavior::class => new WriteScopedBehavior(new ScopedCollectionsRecorder())]);
+		$repo = RepositoryManager::fromRuntime($definitions->build($services), $db->database, $services);
+
+		try {
+			$repo->withoutAuthorization()->create('posts', ['title' => 'New']);
+			self::fail('The inactive attachment must be protected even with policy checks disabled.');
+		} catch (UnexpectedAffectedRowsException $error) {
+			self::assertStringContainsString('attachments', $error->getMessage());
+		}
+		$pdo = $db->connection->nativeDriver();
+		self::assertInstanceOf(PDO::class, $pdo);
+		self::assertSame(1, (int) $pdo->query('SELECT COUNT(*) FROM attachments')->fetchColumn());
+		self::assertSame(0, (int) $pdo->query('SELECT COUNT(*) FROM posts')->fetchColumn());
 	}
 
 	public function testFlushHooksAppliesRootScopesToRootAndNestedScopesToNestedSelfRelationUpdates(): void
@@ -201,7 +236,7 @@ final class WriteScopeDiscoveryTest extends TestCase
 		$writer = new CollectionWriter(new PolicyGate($policies), $behaviors);
 
 		$context = new OperationContext($items, Action::Update, key: $items->getKey(1));
-		$scopes = $planner->plan(ScopeSet::empty(), [$items], null, $context);
+		$plan = $planner->planForWrite(ScopeSet::empty(), $context);
 
 		// Stage an update to root (draft, id=1) AND nested child (published, id=3): both MUST succeed under their respective scopes!
 		$session = $db->database->session();
@@ -220,7 +255,7 @@ final class WriteScopeDiscoveryTest extends TestCase
 		self::assertIsString($childHash);
 		$context->recordParents[$childHash] = $rootHash;
 
-		$result = $writer->flush($session, $context, $scopes);
+		$result = $writer->flush($session, $plan);
 		self::assertCount(2, $result->getExecutedWrites());
 
 		$pdo = $db->connection->nativeDriver();

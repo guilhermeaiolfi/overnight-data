@@ -7,13 +7,9 @@ namespace ON\Data\Repository;
 use Closure;
 use ON\Data\Behavior\BehaviorResolver;
 use ON\Data\Operation\OperationContext;
-use ON\Data\ORM\Persistence\FlushDraft;
-use ON\Data\ORM\Persistence\FlushPlanTransformerInterface;
 use ON\Data\ORM\Persistence\FlushResult;
 use ON\Data\ORM\Session;
 use ON\Data\Policy\PolicyGate;
-use ON\Data\Query\Scope\ScopeContext;
-use ON\Data\Query\Scope\ScopeSet;
 use Throwable;
 
 /**
@@ -61,32 +57,24 @@ final readonly class CollectionWriter
 	 */
 	public function flush(
 		Session $session,
-		OperationContext $rootContext,
-		ScopeContext|ScopeSet $scopes,
+		WriteScopePlan $plan,
 		bool $validateDraft = false,
 		?WriteValidatorInterface $validator = null,
 	): FlushResult {
 		$effectiveValidator = $validator ?? $this->validator;
-		$hooks = new FlushHooks($this->behaviors, $rootContext, $scopes);
-		$transformer = $validateDraft && $effectiveValidator !== null
-			? $this->wrapDraftValidation($hooks, $effectiveValidator)
-			: $hooks;
-
+		$hooks = new FlushHooks($this->behaviors, $plan, $validateDraft ? $effectiveValidator : null);
 		$committed = false;
 
 		try {
 			$session->sync();
 			$hooks->beforeFlush($session);
 
-			$result = $session->flush(
-				transformer: $transformer,
-				beforeCommit: $effectiveValidator !== null
-					? static function (FlushResult $flushResult) use ($effectiveValidator): void {
-						$effectiveValidator->validateFlushResult($flushResult);
-					}
-				: null,
-				afterCommit: static function () use (&$committed): void {
+			return $session->flush(
+				transformer: $hooks,
+				beforeCommit: $effectiveValidator === null ? null : $effectiveValidator->validateFlushResult(...),
+				afterCommit: static function (FlushResult $result) use (&$committed, $hooks): void {
 					$committed = true;
+					$hooks->afterCommit($result);
 				},
 			);
 		} catch (Throwable $exception) {
@@ -96,28 +84,5 @@ final readonly class CollectionWriter
 
 			throw $exception;
 		}
-
-		$hooks->afterCommit($result);
-
-		return $result;
-	}
-
-	private function wrapDraftValidation(
-		FlushPlanTransformerInterface $inner,
-		WriteValidatorInterface $validator,
-	): FlushPlanTransformerInterface {
-		return new readonly class ($inner, $validator) implements FlushPlanTransformerInterface {
-			public function __construct(
-				private FlushPlanTransformerInterface $inner,
-				private WriteValidatorInterface $validator,
-			) {
-			}
-
-			public function transform(FlushDraft $draft): void
-			{
-				$this->inner->transform($draft);
-				$this->validator->validateDraft($draft);
-			}
-		};
 	}
 }

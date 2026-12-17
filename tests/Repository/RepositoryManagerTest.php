@@ -32,10 +32,13 @@ use ON\Data\Query\FieldSourceInterface;
 use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\Scope\ScopeSet;
+use ON\Data\Query\SelectQuery;
 use function ON\Data\Query\x;
+use ON\Data\Repository\AuthorizedSelection;
 use ON\Data\Repository\CollectionWriter;
 use ON\Data\Repository\QueryScopePlanner;
 use ON\Data\Repository\RepositoryManager;
+use ON\Data\Repository\WriteGraph;
 use ON\Data\Repository\WriteValidatorInterface;
 use ON\Data\Schema\RepresentationFieldSchema;
 use ON\Data\Schema\RepresentationSchema;
@@ -151,6 +154,29 @@ final class RepositoryManagerTest extends TestCase
 		$this->repository->list('posts', ['title'], $this->user);
 		self::assertSame($this->registry, $seenRegistry);
 		self::assertSame($posts, $seenCollection);
+	}
+
+	public function testFilterOnlyRelationUsesItsOwnPolicyAndBehaviorScopes(): void
+	{
+		$this->db->exec("INSERT INTO posts (title) VALUES ('A'), ('B'), ('C')");
+		$this->db->exec("INSERT INTO comments (post_id, title, owner, active) VALUES
+			(1, 'other owner', 8, 1), (2, 'inactive', 7, 0), (3, 'visible', 7, 1)");
+		$posts = $this->registry->getCollection('posts');
+		self::assertNotNull($posts);
+		$comments = $posts->getRelation('comments');
+		self::assertNotNull($comments);
+
+		$rows = $this->repository->getReader()->run(
+			new OperationContext($posts, Action::List, $this->user, fields: ['id']),
+			static function (SelectQuery $query, AuthorizedSelection $selection): array {
+				$selection->select($query);
+				$query->where(x()->exists($query->relatedQuery($query->relation('comments'))));
+
+				return $query->fetchAll();
+			},
+			additionalCollections: WriteGraph::collectionsForRelation($comments),
+		);
+		self::assertSame([['id' => 3]], $rows);
 	}
 
 	public function testDeniedActionsFieldsUncoveredRelationsAndChildVeto(): void
@@ -422,7 +448,8 @@ final class RepositoryManagerTest extends TestCase
 		$writer = $repoWithValidator->getWriter();
 
 		try {
-			$writer->flush($session, $context, ScopeSet::empty(), validateDraft: true);
+			$plan = $repoWithValidator->getScopePlanner()->planForWrite(ScopeSet::empty(), $context);
+			$writer->flush($session, $plan, validateDraft: true);
 			self::fail('Expected early draft validation failure.');
 		} catch (RuntimeException $error) {
 			self::assertSame('Draft validation failed.', $error->getMessage());

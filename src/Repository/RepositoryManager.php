@@ -55,16 +55,12 @@ final readonly class RepositoryManager
 		DataRuntime $runtime,
 		?ServiceResolverInterface $services = null,
 		?WriteValidatorInterface $validator = null,
-		?PolicyResolver $policies = null,
-		?PolicyGate $authorization = null,
-		?BehaviorResolver $behaviors = null,
-		?QueryScopePlanner $scopes = null,
 	): self {
 		$services ??= new SimpleServiceResolver();
-		$policies ??= new PolicyResolver($services);
-		$authorization ??= new PolicyGate($policies);
-		$behaviors ??= new BehaviorResolver($services);
-		$scopes ??= new QueryScopePlanner($behaviors, $policies);
+		$policies = new PolicyResolver($services);
+		$authorization = new PolicyGate($policies);
+		$behaviors = new BehaviorResolver($services);
+		$scopes = new QueryScopePlanner($behaviors, $policies);
 
 		return new self(
 			$registry,
@@ -201,6 +197,11 @@ final readonly class RepositoryManager
 		return $read ? $this->read($context) : $this->write($context);
 	}
 
+	public function getScopePlanner(): QueryScopePlanner
+	{
+		return $this->scopes;
+	}
+
 	public function getReader(): CollectionReader
 	{
 		return $this->reader;
@@ -249,17 +250,15 @@ final readonly class RepositoryManager
 	{
 		return $this->writer->run($context, function (OperationContext $authorized) use ($context): FlushResult {
 			$collection = $context->collection;
-			$scopes = $this->scopes->planForWrite(
+			$plan = $this->scopes->planForWrite(
 				$this->runtime->getScopeContext(),
-				$collection,
-				$context->data,
 				$context,
 				$this->authorize,
 			);
 
 			if ($context->key !== null) {
 				// Also check owners with relation-only patches, which may emit no owner UPDATE.
-				$query = $this->runtime->withScopeContext($scopes)->query($collection);
+				$query = $this->runtime->withScopeContext($plan->scopes)->query($collection);
 				$query->select(...array_map($query->field(...), $collection->getPrimaryKey()));
 				if ($query->fetchOne($context->key) === null) {
 					throw AccessDeniedException::forUser($context->user);
@@ -286,7 +285,7 @@ final readonly class RepositoryManager
 				unset($root);
 			}
 
-			return $this->writer->flush($session, $context, $scopes, validateDraft: false);
+			return $this->writer->flush($session, $plan);
 		}, $this->authorize);
 	}
 

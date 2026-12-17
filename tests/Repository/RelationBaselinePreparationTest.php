@@ -182,7 +182,7 @@ final class RelationBaselinePreparationTest extends TestCase
 
 		try {
 			$graphRestrictedBaseline->stageIntoExisting($rootRep, $rootRecord, $context);
-			self::fail('RelationBaselinePreparer must NEVER infer empty from a restricted runtime.');
+			self::fail('A restricted runtime cannot establish an empty baseline.');
 		} catch (StateException $error) {
 			self::assertStringContainsString('requires a known baseline', $error->getMessage());
 		}

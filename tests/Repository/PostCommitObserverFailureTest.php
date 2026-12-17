@@ -21,6 +21,7 @@ use ON\Data\Policy\PolicyGate;
 use ON\Data\Policy\PolicyResolver;
 use ON\Data\Query\Scope\ScopeSet;
 use ON\Data\Repository\CollectionWriter;
+use ON\Data\Repository\QueryScopePlanner;
 use ON\Data\Repository\WriteValidatorInterface;
 use ON\Data\Schema\RepresentationFieldSchema;
 use ON\Data\Schema\RepresentationSchema;
@@ -44,7 +45,7 @@ final class PostCommitObserverFailureTest extends TestCase
 {
 	public function testPostCommitObserverAfterCommitFailureDoesNotTriggerRollbackCleanup(): void
 	{
-		[$db, $posts, $writer, $artifactLog] = $this->fixture();
+		[$db, $posts, $writer, $artifactLog, $planner] = $this->fixture();
 
 		$observer = new ConfigurableFailingObserver(failAfterCommit: new RuntimeException('observer afterCommit failed'));
 		$session = $db->database->session($observer);
@@ -52,7 +53,7 @@ final class PostCommitObserverFailureTest extends TestCase
 		$context = new OperationContext($posts, Action::Create, data: ['title' => 'Committed1']);
 
 		try {
-			$writer->flush($session, $context, ScopeSet::empty());
+			$writer->flush($session, $planner->planForWrite(ScopeSet::empty(), $context));
 			self::fail('Expected observer afterCommit error.');
 		} catch (RuntimeException $error) {
 			self::assertSame('observer afterCommit failed', $error->getMessage());
@@ -61,13 +62,13 @@ final class PostCommitObserverFailureTest extends TestCase
 
 		// Row IS committed in SQLite AND committed artifact was NOT deleted by rollback cleanup!
 		self::assertSame(1, $this->postCount($db));
-		self::assertSame(['staged'], $artifactLog->events);
+		self::assertSame(['staged', 'committed'], $artifactLog->events);
 		self::assertSame(0, $artifactLog->rollbackCount);
 	}
 
 	public function testPostCommitObserverEndFlushFailureDoesNotTriggerRollbackCleanup(): void
 	{
-		[$db, $posts, $writer, $artifactLog] = $this->fixture();
+		[$db, $posts, $writer, $artifactLog, $planner] = $this->fixture();
 
 		$observer = new ConfigurableFailingObserver(failEndFlush: new RuntimeException('observer endFlush failed'));
 		$session = $db->database->session($observer);
@@ -75,7 +76,7 @@ final class PostCommitObserverFailureTest extends TestCase
 		$context = new OperationContext($posts, Action::Create, data: ['title' => 'Committed2']);
 
 		try {
-			$writer->flush($session, $context, ScopeSet::empty());
+			$writer->flush($session, $planner->planForWrite(ScopeSet::empty(), $context));
 			self::fail('Expected observer endFlush error.');
 		} catch (RuntimeException $error) {
 			self::assertSame('observer endFlush failed', $error->getMessage());
@@ -84,13 +85,13 @@ final class PostCommitObserverFailureTest extends TestCase
 
 		// Row IS committed in SQLite AND committed artifact was NOT deleted by rollback cleanup!
 		self::assertSame(1, $this->postCount($db));
-		self::assertSame(['staged'], $artifactLog->events);
+		self::assertSame(['staged', 'committed'], $artifactLog->events);
 		self::assertSame(0, $artifactLog->rollbackCount);
 	}
 
 	public function testPostCommitAfterCommitAndEndFlushBothFailingPreservesAfterCommitErrorWithoutRollback(): void
 	{
-		[$db, $posts, $writer, $artifactLog] = $this->fixture();
+		[$db, $posts, $writer, $artifactLog, $planner] = $this->fixture();
 
 		$observer = new ConfigurableFailingObserver(
 			failAfterCommit: new RuntimeException('primary afterCommit error'),
@@ -101,7 +102,7 @@ final class PostCommitObserverFailureTest extends TestCase
 		$context = new OperationContext($posts, Action::Create, data: ['title' => 'Committed3']);
 
 		try {
-			$writer->flush($session, $context, ScopeSet::empty());
+			$writer->flush($session, $planner->planForWrite(ScopeSet::empty(), $context));
 			self::fail('Expected primary afterCommit error.');
 		} catch (RuntimeException $error) {
 			self::assertSame('primary afterCommit error', $error->getMessage());
@@ -114,7 +115,7 @@ final class PostCommitObserverFailureTest extends TestCase
 
 	public function testInTransactionFailureRunsRollbackCleanupAndPreservesOriginalErrorEvenWhenEndFlushThrows(): void
 	{
-		[$db, $posts, $writer, $artifactLog] = $this->fixture();
+		[$db, $posts, $writer, $artifactLog, $planner] = $this->fixture();
 
 		$observer = new ConfigurableFailingObserver(
 			failEndFlush: new RuntimeException('secondary endFlush noise'),
@@ -135,7 +136,7 @@ final class PostCommitObserverFailureTest extends TestCase
 		$context = new OperationContext($posts, Action::Create, data: ['title' => 'RolledBack']);
 
 		try {
-			$writer->flush($session, $context, ScopeSet::empty(), validator: $validator);
+			$writer->flush($session, $planner->planForWrite(ScopeSet::empty(), $context), validator: $validator);
 			self::fail('Expected original beforeCommit validation failure.');
 		} catch (RuntimeException $error) {
 			// Original error MUST NOT be masked by secondary endFlush() exception!
@@ -179,9 +180,10 @@ final class PostCommitObserverFailureTest extends TestCase
 		self::assertInstanceOf(CollectionInterface::class, $posts);
 
 		$policies = new PolicyResolver($services);
-		$writer = new CollectionWriter(new PolicyGate($policies), new BehaviorResolver($services));
+		$behaviors = new BehaviorResolver($services);
+		$writer = new CollectionWriter(new PolicyGate($policies), $behaviors);
 
-		return [$db, $posts, $writer, $artifactLog];
+		return [$db, $posts, $writer, $artifactLog, new QueryScopePlanner($behaviors, $policies)];
 	}
 
 	private function stagePost(Session $session, CollectionInterface $posts, string $title): object
@@ -220,6 +222,11 @@ final class ArtifactCleanupBehavior extends Behavior
 	public function beforeFlush(Session $session, OperationContext $context, array $registrations): void
 	{
 		$this->log->events[] = 'staged';
+	}
+
+	public function afterFlushCommit(FlushResult $result, OperationContext $context, array $registrations): void
+	{
+		$this->log->events[] = 'committed';
 	}
 
 	public function afterFlushRollback(Throwable $exception, OperationContext $context, array $registrations): void

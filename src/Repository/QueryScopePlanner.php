@@ -50,22 +50,13 @@ final readonly class QueryScopePlanner
 		$baseScopes = $baseContext->getScopes();
 		$excluded = $baseContext->getExcludedPatterns();
 
+		$user = $context !== null ? $context->user : $user;
 		$allCollections = [];
-		$seen = [];
 		foreach ($collections as $collection) {
-			$id = spl_object_id($collection);
-			if (isset($seen[$id])) {
-				continue;
-			}
-			$seen[$id] = true;
-			$allCollections[] = $collection;
+			$allCollections[spl_object_id($collection)] = $collection;
 		}
 		if ($context !== null) {
-			$rootId = spl_object_id($context->collection);
-			if (! isset($seen[$rootId])) {
-				$seen[$rootId] = true;
-				$allCollections[] = $context->collection;
-			}
+			$allCollections[spl_object_id($context->collection)] = $context->collection;
 		}
 
 		$nestedScopes = $baseScopes;
@@ -104,24 +95,35 @@ final readonly class QueryScopePlanner
 	}
 
 	/**
-	 * Discover all collections touched by a root + nested write (including junction/membership collections)
-	 * and plan their source-aware scopes.
-	 *
-	 * @param array<string, mixed> $data
+	 * @param iterable<CollectionInterface> $additionalCollections Extra targets from adapter-specific input.
 	 */
 	public function planForWrite(
 		ScopeSet|ScopeContext $base,
-		CollectionInterface $root,
-		array $data,
 		OperationContext $context,
 		bool $includePolicies = true,
-	): ScopeContext {
-		return $this->plan(
-			$base,
-			WriteGraph::touchedCollections($root, $data),
-			$context->user,
+		iterable $additionalCollections = [],
+	): WriteScopePlan {
+		$collections = [...WriteGraph::touchedCollections($context->collection, $context->data), ...$additionalCollections];
+		$scopes = $this->plan($base, $collections, $context->user, $context, $includePolicies);
+
+		return new WriteScopePlan(
 			$context,
-			$includePolicies,
+			$scopes,
+			$collections,
+			function (CollectionInterface $collection) use ($scopes, $context, $includePolicies): array {
+				$excluded = $scopes->getExcludedPatterns();
+				$extended = $this->applyCollectionScopes(
+					$scopes->getScopes(),
+					$excluded,
+					$collection,
+					$context->user,
+					$context,
+					$includePolicies,
+					forRoot: false,
+				);
+
+				return (new ScopeContext($extended, $excluded))->activeFor($collection);
+			},
 		);
 	}
 

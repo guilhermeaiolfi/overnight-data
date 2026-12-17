@@ -21,6 +21,7 @@ use ON\Data\ORM\Session;
 use ON\Data\Policy\PolicyGate;
 use ON\Data\Schema\RepresentationFieldSchema;
 use ON\Data\Schema\RepresentationSchema;
+use stdClass;
 
 /**
  * Stages root and create-only nested records onto a {@see Session}, tracking child->parent
@@ -278,7 +279,7 @@ final class WriteGraph
 			}
 
 			if ($ownerRecord !== null && ! $ownerRecord->isNew()) {
-				$planner = RelationPersistencePlanner::resolvePlannerOrNull($relation);
+				$planner = RelationPersistencePlanner::resolvePlanner($relation);
 				if (
 					$planner instanceof BaselineRequiredPlannerInterface
 					&& $planner->requiresBaselineForExistingOwner($relation)
@@ -322,6 +323,14 @@ final class WriteGraph
 			return $existingState;
 		}
 
-		return RelationBaselinePreparer::load($this->baselineRuntime, $this->session, $ownerRecord, $relation);
+		// A normal writable read merges the baseline and its load knowledge into
+		// this session. A missing owner or a filtered relation cannot prove absence.
+		$owner = $ownerRecord->getCollection();
+		$query = $this->baselineRuntime->query($owner);
+		$query->select(...array_map($query->field(...), $owner->getPrimaryKey()));
+		$query->relation($relation->getName())->select(...$relation->getCollection()->getPrimaryKey());
+		$query->to(stdClass::class)->writable($this->session)->fetchOne($ownerRecord->getKey());
+
+		return $this->session->getRelations()->get($ownerRecord, $relation->getName());
 	}
 }

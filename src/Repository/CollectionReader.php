@@ -37,6 +37,7 @@ final readonly class CollectionReader
 	 * @template T
 	 * @param Closure(SelectQuery, AuthorizedSelection): T $execute
 	 * @param (Closure(AuthorizedSelection, list<string>): void)|null $afterAuthorize
+	 * @param iterable<CollectionInterface> $additionalCollections Sources referenced only in filters or ordering.
 	 * @return T
 	 */
 	public function run(
@@ -44,6 +45,7 @@ final readonly class CollectionReader
 		Closure $execute,
 		bool $authorize = true,
 		?Closure $afterAuthorize = null,
+		iterable $additionalCollections = [],
 	): mixed {
 		if ($authorize) {
 			$this->authorization->authorize($context);
@@ -57,10 +59,10 @@ final readonly class CollectionReader
 			$afterAuthorize($selection, $readable);
 		}
 
-		return $this->behaviors->run($context, function () use ($context, $selection, $authorize, $execute): mixed {
+		return $this->behaviors->run($context, function () use ($context, $selection, $authorize, $execute, $additionalCollections): mixed {
 			$scopeContext = $this->scopes->plan(
 				$this->runtime->getScopeContext(),
-				$selection->collections(),
+				[...$selection->collections(), ...$additionalCollections],
 				$context->user,
 				$context,
 				$authorize,

@@ -1,6 +1,6 @@
 # Repository Execution Layer
 
-`ON\Data\Repository` provides a standalone, framework-free execution layer over a sealed `Registry` and `DataRuntime`. It coordinates `PolicyGate`, `BehaviorResolver`, source-aware `QueryScopePlanner`, `WriteGraph`, `FlushHooks`, and optional `WriteValidatorInterface` hooks while preserving every read/write pipeline invariant in [`read-write.md`](./read-write.md).
+`ON\Data\Repository` provides a standalone, framework-free execution layer over a sealed `Registry` and `DataRuntime`. It coordinates `PolicyGate`, `BehaviorResolver`, source-aware `QueryScopePlanner`, `WriteGraph`, `FlushHooks`, and optional `WriteValidatorInterface` hooks as described in [`read-write.md`](./read-write.md).
 
 ## Components
 
@@ -12,7 +12,7 @@
 | `AuthorizedSelection` | Recursively authorizes requested fields/relations, expands `*` against visible + readable fields, selects PK correlation keys internally, and strips internal keys on export. |
 | `QueryScopePlanner` | Builds source-aware `ScopeContext`s separating root (`operationScope()`) from nested/self-relation (`scope()`) predicates, including joins, separate queries, and correlated `EXISTS` filters. |
 | `WriteGraph` | Stages root and create-only nested records onto a `Session`, discovers touched collections (including junction/membership collections), and prepares relation-owned baselines for existing owners. |
-| `RelationBaselinePreparer` | Loads relation baselines into a `Session` without ever inferring an empty baseline from a scope-restricted query. |
+| `WriteScopePlan` | Pairs the operation with the scope context used to query the owner and guard writes, including records staged by `beforeFlush()`. |
 | `FlushHooks` | Dispatches registry and collection `beforeFlush`, non-recursive `transform` (plus write-time scope `WHERE` guards), `afterCommit`/`afterFlushCommit`, and reverse-order `afterFlushRollback` using the explicit root `OperationContext`. |
 | `WriteValidatorInterface` | Optional data-layer validation contract (`validateDraft(FlushDraft)` and `validateFlushResult(FlushResult)`). |
 
@@ -23,8 +23,9 @@
 
 declare(strict_types=1);
 
+require 'vendor/autoload.php';
+
 use ON\Data\Behavior\Behavior;
-use ON\Data\Database\ConnectionConfig;
 use ON\Data\Database\SqlRuntimeFactory;
 use ON\Data\Definition\Definitions;
 use ON\Data\Operation\OperationContext;
@@ -40,11 +41,6 @@ use ON\Data\Support\SimpleServiceResolver;
 
 final class PostPolicy extends AbstractPolicy
 {
-	public function list(OperationContext $context): bool
-	{
-		return $context->user !== null;
-	}
-
 	public function get(OperationContext $context): bool
 	{
 		return $context->user !== null;
@@ -55,29 +51,14 @@ final class PostPolicy extends AbstractPolicy
 		return $context->user !== null;
 	}
 
-	public function update(OperationContext $context): bool
-	{
-		return $context->user !== null;
-	}
-
-	public function delete(OperationContext $context): bool
-	{
-		return $context->user !== null;
-	}
-
 	public function readableFields(OperationContext $context): array
 	{
-		return ['id', 'title', 'comments'];
+		return ['id', 'title'];
 	}
 
 	public function writableFields(OperationContext $context): array
 	{
 		return ['title'];
-	}
-
-	public function covers(OperationContext $context): array
-	{
-		return ['comments'];
 	}
 
 	public function scope(mixed $user, ScopeContext $scope): ?Scope
@@ -115,19 +96,13 @@ $definitions->collection('posts')
 	->field('id', 'int')->autoIncrement(true)->end()
 	->field('title', 'string')->end()
 	->field('owner_id', 'int')->end()
-	->field('active', 'int')->default(1)->end()
-	->hasMany('comments', 'comments')->innerKey('id')->outerKey('post_id')->end();
-
-$definitions->collection('comments')
-	->policy(PostPolicy::class)
-	->primaryKey('id')
-	->field('id', 'int')->autoIncrement(true)->end()
-	->field('post_id', 'int')->end()
-	->field('body', 'string')->end();
+	->field('active', 'int')->default(1)->end();
 
 // Build once with the same service resolver used at runtime.
 $registry = $definitions->build($services);
-$runtime = (new SqlRuntimeFactory())->connect(new ConnectionConfig('sqlite::memory:'));
+$pdo = new PDO('sqlite::memory:');
+$pdo->exec('CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT, owner_id INTEGER, active INTEGER)');
+$runtime = (new SqlRuntimeFactory())->create($pdo);
 $repository = RepositoryManager::fromRuntime($registry, $runtime, $services);
 
 $user = (object) ['id' => 7];
@@ -135,8 +110,12 @@ $result = $repository->create('posts', ['title' => 'Hello'], $user);
 $id = $result->getExecutedWrites()[0]->getKey();
 
 $post = $repository->reload('posts', $id, ['id', 'title'], $user);
-$trusted = $repository->withoutAuthorization(); // Immutable policy bypass; behaviors and validation remain active.
+var_export($post); // ['id' => 1, 'title' => 'Hello']
 ```
+
+The example requires PDO SQLite. Treat `FlushResult` as an internal receipt. It may include values that the caller cannot read. Return `reload()` to a client instead. It checks `Get` permission and visibility again and returns `null` when either check fails.
+
+For trusted application work, `withoutAuthorization()` returns a separate manager that skips policy checks while keeping behavior guards and validation. The original manager continues to enforce policies.
 
 ## Key Invariants
 
@@ -148,7 +127,7 @@ $trusted = $repository->withoutAuthorization(); // Immutable policy bypass; beha
 
 ### Source-Aware Scope Planning
 
-`QueryScopePlanner::plan()` returns a `ScopeContext` that separates root scopes (`operationScope()`) from nested/collection scopes (`scope()`):
+`QueryScopePlanner::plan()` returns a `ScopeContext` that separates root scopes (`operationScope()`) from nested collection scopes (`scope()`).
 
 - Root `SelectQuery` uses root scopes (base scopes + behavior `operationScope()` + policy `scope()`).
 - Joins, separate-query relation loads (`SelectQuery::related()`), correlated `EXISTS` filters (`SelectQuery::relatedQuery()`), and nested subqueries use nested scopes (base scopes + behavior `scope()` + policy `scope()`).
@@ -156,13 +135,25 @@ $trusted = $repository->withoutAuthorization(); // Immutable policy bypass; beha
 - Base scopes, `required: true` scopes, and `restrictsMembership` flags are preserved on both sides.
 - Write scope planning (`QueryScopePlanner::planForWrite()`) discovers all nested target collections and `MembershipCollectionsInterface` junction collections via `WriteGraph::touchedCollections()`.
 
+When using `CollectionReader::run()`, pass collections used only by filters or ordering through `additionalCollections`. Include the relation?s membership collections with `WriteGraph::collectionsForRelation($relation)`. Adapters must independently authorize client-supplied filter fields.
+
+For custom writes, create the plan inside `CollectionWriter::run()` after middleware has prepared the data. Query the owner with `$runtime->withScopeContext($plan->scopes)`. Pass the same plan to the writer.
+
+```php
+$plan = $repository->getScopePlanner()->planForWrite($runtime->getScopeContext(), $context);
+// Stage records in the session using the same registry and operation.
+$result = $repository->getWriter()->flush($session, $plan, validateDraft: true);
+```
+
+If `beforeFlush()` stages an update or delete outside the input graph, the plan resolves that collection?s ordinary predicates on demand. Inserts have no `WHERE` clause. Enforce insert constraints in behavior transforms or validation.
+
 ### Relation-Owned Baseline Preparation
 
 Generic repository code does not branch on concrete relation classes:
 
 - Relation persistence planners that need an authoritative existing-owner baseline implement `ON\Data\ORM\Relation\Persistence\BaselineRequiredPlannerInterface` (implemented by `HasOnePersistencePlanner`).
-- `RepositoryManager::update()` loads authoritative (unrestricted) baselines via `RelationBaselinePreparer` before staging create-only nested relations, rejecting occupied slots (even if the existing occupant is hidden by a policy or behavior scope).
-- `WriteGraph` and `RelationBaselinePreparer` never infer an empty baseline from a scope-restricted query; if an authoritative baseline is unavailable or restricted, staging fails with `StateException`.
+- `RepositoryManager::update()` loads authoritative (unrestricted) baselines through the session?s writable query path before staging create-only nested relations, rejecting occupied slots (even if the existing occupant is hidden by a policy or behavior scope).
+- `WriteGraph` uses the ORM?s relation load knowledge. If a restricted query returns no matching child, the baseline remains unknown and staging fails with `StateException`.
 
 ### Validation Hooks and Limitations
 
@@ -175,11 +166,10 @@ Generic repository code does not branch on concrete relation classes:
 
 - Every repository write executes in one outermost `Session::flush()` transaction returning `FlushResult`.
 - Draft effects appended during `Behavior::transform()` are non-recursive (initial draft write IDs are snapshotted before transforming).
-- Post-commit `FlushObserverInterface` failures (including `afterCommit()` and `endFlush()`) never trigger `afterFlushRollback()` cleanup for already-committed artifacts.
+- Behavior commit hooks run before the observer. Post-commit `FlushObserverInterface` failures (including `afterCommit()` and `endFlush()`) never trigger `afterFlushRollback()` cleanup for already-committed artifacts.
 - When a pre-commit or in-transaction failure occurs, `FlushExecutor` preserves the primary exception even if `observer::endFlush()` also throws, and `FlushHooks::afterRollback()` runs in reverse order with that primary exception.
 
 ### Current Limitations
 
 - Nested input in `WriteGraph` is create-only; existing child identities are never inferred from nested input fields.
-- Built-in behaviors (`Timestamps`, `Blameable`, `SoftDeletes`, `TenantScoped`, `Slug`, `Auditable`, `FileUpload`) are not bundled in this layer yet; custom `Behavior` / `RegistryBehavior` subclasses can be registered directly via `Definitions::use()` / `Collection::use()`.
 - `RepositoryManager` does not provide query-parameter parsing, pagination/sorting DSLs, or HTTP/GraphQL error translation; those belong to transport adapters built on `CollectionReader`, `CollectionWriter`, and `QueryScopePlanner`.

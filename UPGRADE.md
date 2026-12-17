@@ -4,11 +4,8 @@
 
 ## Definition and runtime changes after `b27b9e9`
 
-- **Standalone repository execution layer (`ON\Data\Repository`) & core scope/baseline/flush hardening:**
-  - Added `ON\Data\Repository\` (`RepositoryManager` with `fromRuntime()`, `list()`, `get()`, `reload()`, `create()`, `update()`, `delete()`, `perform()`, `withoutAuthorization()`, plus `CollectionReader`, `CollectionWriter`, `AuthorizedSelection`, `QueryScopePlanner`, `WriteGraph`, `RelationBaselinePreparer`, `FlushHooks`, and optional `WriteValidatorInterface`).
-  - Added source-aware root vs nested scope support on `ScopeContext` (`withRootScopes()`, `forNested()`, `activeForRoot()`, `activeForSource()`, `DataRuntime::getScopeContext()` / `withScopeContext()`) so root `operationScope()` and nested `scope()` predicates remain distinct across joins, separate-query loads, correlated `EXISTS` filters, and derived count queries even when they share a scope name.
-  - Added `ON\Data\ORM\Relation\Persistence\BaselineRequiredPlannerInterface` (implemented by `HasOnePersistencePlanner`) so nested existing-owner baseline preparation is relation-owned, loads authoritative baselines when needed, rejects occupied or unknown baselines, and never infers empty from a scope-restricted query.
-  - Added optional `$afterCommit` callback on `Session::flush()` / `FlushExecutor::flush()` and ensured secondary `FlushObserverInterface::endFlush()` exceptions never mask primary failures and post-commit observer failures never trigger `afterFlushRollback()` cleanup for committed artifacts.
+- **Standalone repositories** are available through `RepositoryManager::fromRuntime($registry, $runtime)`. See the [repository guide](docs/repository.md) for authorization, validation, and integration examples. Preserve the full `ScopeContext` when building adapter queries. `getScopes()` alone omits operation-specific root predicates.
+- **Flush callbacks** now include `afterCommit` on `Session::flush()` and `FlushExecutor::flush()`. It runs after publication and before the observer. Errors at that stage propagate to the caller after the database has committed.
 
 - **Collection policies and behaviors** can now be declared directly on [definitions](docs/definition-api.md#build-pipeline-policies-and-behaviors). Replace separate compilation with `Definitions::build($services)` and regenerate cached registries. Use the same service bindings for build and runtime. Pass the operation context to behavior lookups throughout a write, including rollback. Transport adapters can use `AccessDeniedException::isGuest()` to distinguish guests from authenticated callers.
 

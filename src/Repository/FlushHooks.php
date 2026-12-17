@@ -12,12 +12,8 @@ use ON\Data\Operation\OperationContext;
 use ON\Data\ORM\Persistence\FlushDraft;
 use ON\Data\ORM\Persistence\FlushPlanTransformerInterface;
 use ON\Data\ORM\Persistence\FlushResult;
-use ON\Data\ORM\Persistence\RowEffect;
 use ON\Data\ORM\Persistence\RowEffectOperation;
 use ON\Data\ORM\Session;
-use ON\Data\Query\Scope\Scope;
-use ON\Data\Query\Scope\ScopeContext;
-use ON\Data\Query\Scope\ScopeSet;
 use Throwable;
 
 /**
@@ -26,7 +22,7 @@ use Throwable;
  */
 final class FlushHooks implements FlushPlanTransformerInterface
 {
-	private readonly ScopeContext $scopes;
+	private readonly OperationContext $context;
 
 	/** @var array<int, array{handler: Behavior, registrations: array<string, array<string, mixed>>}> */
 	private array $participating = [];
@@ -38,10 +34,10 @@ final class FlushHooks implements FlushPlanTransformerInterface
 
 	public function __construct(
 		private readonly BehaviorResolver $behaviors,
-		private readonly OperationContext $context,
-		ScopeContext|ScopeSet $scopes,
+		private readonly WriteScopePlan $plan,
+		private readonly ?WriteValidatorInterface $draftValidator = null,
 	) {
-		$this->scopes = $scopes instanceof ScopeContext ? $scopes : ScopeContext::fromSet($scopes);
+		$this->context = $plan->context;
 	}
 
 	public function beforeFlush(Session $session): void
@@ -80,7 +76,7 @@ final class FlushHooks implements FlushPlanTransformerInterface
 			$effect = $draft->get($id);
 			$this->registerCollection($this->participating, $effect->collection);
 			if ($effect->operation !== RowEffectOperation::Insert) {
-				foreach ($this->scopesForEffect($effect) as $scope) {
+				foreach ($this->plan->forEffect($effect) as $scope) {
 					$effect = $effect->where($scope->condition($effect->getFieldSource()));
 					$draft->replace($id, $effect);
 				}
@@ -98,6 +94,8 @@ final class FlushHooks implements FlushPlanTransformerInterface
 				$handler->transform($draft, $id, $this->context, $options);
 			}
 		}
+
+		$this->draftValidator?->validateDraft($draft);
 	}
 
 	public function afterCommit(FlushResult $result): void
@@ -176,21 +174,6 @@ final class FlushHooks implements FlushPlanTransformerInterface
 				// Cleanup errors must never mask the primary flush failure.
 			}
 		}
-	}
-
-	/**
-	 * @return list<Scope>
-	 */
-	private function scopesForEffect(RowEffect $effect): array
-	{
-		$isNestedRecord = $effect->record !== null
-			&& isset($this->context->recordParents[$effect->record->getStateHash()]);
-
-		if (! $isNestedRecord && $effect->collection === $this->context->collection) {
-			return $this->scopes->activeForRoot($effect->collection);
-		}
-
-		return $this->scopes->activeFor($effect->collection);
 	}
 
 	/**
