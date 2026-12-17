@@ -105,7 +105,9 @@ final class ArrayPathExpander
 	/** @param array<mixed> $branch */
 	private static function detachReference(array &$branch, string $key): void
 	{
-		if (ReflectionReference::fromArrayElement($branch, $key) !== null) {
+		// Reflection requires the actual array key type, including integer list indexes.
+		$index = (string) (int) $key === $key ? (int) $key : $key;
+		if (ReflectionReference::fromArrayElement($branch, $index) !== null) {
 			// Detach the entry before writing through it so expansion cannot modify the source.
 			$branch = array_replace($branch, [$key => $branch[$key]]);
 		}

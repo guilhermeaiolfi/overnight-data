@@ -261,6 +261,22 @@ final class RecursiveMappingTest extends TestCase
 		self::assertSame(['original' => true], $nested);
 	}
 
+	public function testDottedListIndexesDetachReferencesAndPreserveLeadingZeros(): void
+	{
+		$first = ['id' => 11];
+		$source = [
+			'children' => [&$first],
+			'children.0.name' => 'Ada',
+			'children.00.name' => 'Grace',
+		];
+
+		self::assertSame(
+			['children' => [0 => ['id' => 11, 'name' => 'Ada'], '00' => ['name' => 'Grace']]],
+			map($source)->shallow()->to([]),
+		);
+		self::assertSame(['id' => 11], $first);
+	}
+
 	public function testCycleProtectionCoversCollectionItems(): void
 	{
 		$source = new RecursiveNode();
