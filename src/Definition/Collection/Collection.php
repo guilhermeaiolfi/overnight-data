@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ON\Data\Definition\Collection;
 
 use InvalidArgumentException;
+use ON\Data\Behavior\Behavior;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Exception\DefinitionNameConflictException;
 use ON\Data\Definition\Exception\InvalidDefinitionClassException;
@@ -25,7 +26,9 @@ use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Definition\Relation\RelationMap;
 use ON\Data\Key;
+use ON\Data\Policy\CollectionPolicyInterface;
 use ON\Data\Support\DefinitionNode;
+use ReflectionClass;
 
 /**
  * Collection schema definition used for fluent authoring in {@see Definitions}
@@ -274,6 +277,112 @@ class Collection extends DefinitionNode implements CollectionInterface
 	public function isHidden(): bool
 	{
 		return $this->getBool('hidden');
+	}
+
+	/**
+	 * Declare the authorization policy class for this collection during authoring.
+	 *
+	 * @param class-string<CollectionPolicyInterface> $policy
+	 */
+	public function policy(string $policy): static
+	{
+		$this->assertMutable();
+
+		if (trim($policy) === '' || ! is_a($policy, CollectionPolicyInterface::class, true) || (new ReflectionClass($policy))->isAbstract()) {
+			throw new InvalidArgumentException("Invalid policy for '{$this->getName()}'.");
+		}
+
+		return $this->set('pendingPolicy', $policy);
+	}
+
+	/**
+	 * Attach or override a collection behavior during authoring.
+	 *
+	 * @param class-string<Behavior> $behavior
+	 * @param array<string, mixed> $options
+	 */
+	public function use(string $behavior, array $options = []): static
+	{
+		$this->assertMutable();
+
+		if (trim($behavior) === '' || ! is_a($behavior, Behavior::class, true) || (new ReflectionClass($behavior))->isAbstract()) {
+			throw new InvalidArgumentException("Invalid behavior '{$behavior}' for '{$this->getName()}'.");
+		}
+
+		/** @var array<string, array<string, mixed>|null> $pending */
+		$pending = $this->getArray('pendingBehaviors');
+		if (array_key_exists($behavior, $pending) && $pending[$behavior] === null) {
+			unset($pending[$behavior]);
+		}
+		$pending[$behavior] = $options;
+
+		return $this->set('pendingBehaviors', $pending);
+	}
+
+	/**
+	 * Exclude a collection behavior (including matching global rules) during authoring.
+	 *
+	 * @param class-string<Behavior> $behavior
+	 */
+	public function without(string $behavior): static
+	{
+		$this->assertMutable();
+
+		if (trim($behavior) === '' || ! is_a($behavior, Behavior::class, true) || (new ReflectionClass($behavior))->isAbstract()) {
+			throw new InvalidArgumentException("Invalid behavior '{$behavior}' for '{$this->getName()}'.");
+		}
+
+		/** @var array<string, array<string, mixed>|null> $pending */
+		$pending = $this->getArray('pendingBehaviors');
+		$pending[$behavior] = null;
+
+		return $this->set('pendingBehaviors', $pending);
+	}
+
+	/**
+	 * @internal
+	 */
+	public function hasPendingOperationDeclarations(): bool
+	{
+		return $this->has('pendingPolicy') || $this->has('pendingBehaviors');
+	}
+
+	/**
+	 * Read and clear authoring-only pending policy and behavior declarations on a build working copy.
+	 *
+	 * @internal
+	 *
+	 * @return array{policy: ?string, overrides: array<string, array<string, mixed>|null>}
+	 */
+	public function consumePendingOperationDeclarations(): array
+	{
+		$this->assertMutable();
+
+		$policy = $this->getNullableString('pendingPolicy');
+		$rawOverrides = $this->getArray('pendingBehaviors');
+
+		/** @var array<string, array<string, mixed>|null> $overrides */
+		$overrides = [];
+		foreach ($rawOverrides as $behavior => $options) {
+			if (! is_string($behavior) || ($options !== null && ! is_array($options))) {
+				throw new InvalidDefinitionDataException(sprintf(
+					"Stored pending behavior override '%s' on collection '%s' must be an array or null.",
+					(string) $behavior,
+					$this->getName(),
+				));
+			}
+
+			/** @var array<string, mixed>|null $options */
+			$overrides[$behavior] = $options;
+		}
+
+		$this->remove('pendingPolicy');
+		$this->remove('pendingBehaviors');
+
+		return [
+			'policy' => $policy,
+			'overrides' => $overrides,
+		];
 	}
 
 	/**
