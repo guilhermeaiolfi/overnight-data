@@ -8,13 +8,13 @@ use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Display\RawDisplay;
 use ON\Data\Definition\Field\Field;
-use ON\Data\Definition\Interface\AbstractInterface;
 use ON\Data\Definition\Internal\DefinitionFactory;
-use ON\Data\Definition\Plugin\CycleCollectionPlugin;
-use ON\Data\Definition\Plugin\UiDefinitionPlugin;
+use ON\Data\Definition\Plugin\CyclePlugin;
+use ON\Data\Definition\Plugin\UiPlugin;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\AbstractRelation;
 use ON\Data\Definition\Relation\M2MThrough;
+use ON\Data\Definition\Widget\AbstractWidget;
 use PHPUnit\Framework\TestCase;
 use ReflectionClass;
 use ReflectionMethod;
@@ -34,10 +34,10 @@ final class DefinitionFactoryArchitectureTest extends TestCase
 			Field::class,
 			AbstractRelation::class,
 			RawDisplay::class,
-			AbstractInterface::class,
+			AbstractWidget::class,
 			M2MThrough::class,
-			UiDefinitionPlugin::class,
-			CycleCollectionPlugin::class,
+			UiPlugin::class,
+			CyclePlugin::class,
 		];
 
 		foreach ($classes as $class) {

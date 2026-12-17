@@ -6,7 +6,7 @@ namespace ON\Data\Definition\Display;
 
 use LogicException;
 use ON\Data\Definition\Internal\WidgetOptionsTrait;
-use ON\Data\Definition\Plugin\UiDefinitionPlugin;
+use ON\Data\Definition\Plugin\UiPlugin;
 use ON\Data\Support\DefinitionNode;
 
 /**
@@ -38,11 +38,11 @@ class RawDisplay extends DefinitionNode implements DisplayInterface
 		return $this->getString('type');
 	}
 
-	public function end(): UiDefinitionPlugin
+	public function end(): UiPlugin
 	{
 		$owner = $this->owner();
-		if (! $owner instanceof UiDefinitionPlugin) {
-			throw new LogicException(sprintf('Display owner must be a %s.', UiDefinitionPlugin::class));
+		if (! $owner instanceof UiPlugin) {
+			throw new LogicException(sprintf('Display owner must be a %s.', UiPlugin::class));
 		}
 
 		return $owner;

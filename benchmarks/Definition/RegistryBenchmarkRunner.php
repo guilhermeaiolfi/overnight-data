@@ -4,9 +4,9 @@ declare(strict_types=1);
 
 namespace Benchmarks\ON\Data\Definition;
 
-use ON\Data\Definition\Interface\DropdownInterface;
-use ON\Data\Definition\Plugin\UiDefinitionPlugin;
+use ON\Data\Definition\Plugin\UiPlugin;
 use ON\Data\Definition\Registry;
+use ON\Data\Definition\Widget\Dropdown;
 use RuntimeException;
 
 final class RegistryBenchmarkRunner
@@ -155,14 +155,14 @@ final class RegistryBenchmarkRunner
 			+ strlen((string) $collection->getMetadata('domain'));
 
 		if ($target->hasUiPlugin) {
-			$ui = $field->getPlugin(UiDefinitionPlugin::class);
+			$ui = $field->getPlugin(UiPlugin::class);
 			if ($ui === null) {
-				throw new RuntimeException(sprintf("Missing UiDefinitionPlugin on '%s.%s'.", $target->collection, $target->field));
+				throw new RuntimeException(sprintf("Missing UiPlugin on '%s.%s'.", $target->collection, $target->field));
 			}
 
-			$interface = $ui->getInterface();
+			$widget = $ui->getWidget();
 			$sink += strlen($ui->getDisplay()->getType())
-				+ ($interface instanceof DropdownInterface ? count($interface->getChoices()) : 0);
+				+ ($widget instanceof Dropdown ? count($widget->getChoices()) : 0);
 		}
 
 		return $sink;

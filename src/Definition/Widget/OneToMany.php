@@ -2,9 +2,9 @@
 
 declare(strict_types=1);
 
-namespace ON\Data\Definition\Interface;
+namespace ON\Data\Definition\Widget;
 
-class ManyToManyInterface extends AbstractInterface
+class OneToMany extends AbstractWidget
 {
 	protected static function optionSchema(): array
 	{

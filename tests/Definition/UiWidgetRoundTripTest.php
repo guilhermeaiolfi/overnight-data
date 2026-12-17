@@ -19,30 +19,30 @@ use ON\Data\Definition\Display\RawDisplay;
 use ON\Data\Definition\Display\RelatedDisplay;
 use ON\Data\Definition\Exception\InvalidDefinitionDataException;
 use ON\Data\Definition\Exception\SealedDefinitionException;
-use ON\Data\Definition\Interface\AbstractInterface;
-use ON\Data\Definition\Interface\AutocompleteInterface;
-use ON\Data\Definition\Interface\CodeInterface;
-use ON\Data\Definition\Interface\ColorInterface;
-use ON\Data\Definition\Interface\DatetimeInterface;
-use ON\Data\Definition\Interface\DropdownInterface;
-use ON\Data\Definition\Interface\DropdownMultipleInterface;
-use ON\Data\Definition\Interface\FileInterface;
-use ON\Data\Definition\Interface\IconInterface;
-use ON\Data\Definition\Interface\ImageInterface;
-use ON\Data\Definition\Interface\InterfaceInterface;
-use ON\Data\Definition\Interface\ManyToManyInterface;
-use ON\Data\Definition\Interface\ManyToOneInterface;
-use ON\Data\Definition\Interface\MapInterface;
-use ON\Data\Definition\Interface\MarkdownInterface;
-use ON\Data\Definition\Interface\OneToManyInterface;
-use ON\Data\Definition\Interface\RepeaterInterface;
-use ON\Data\Definition\Interface\TagsInterface;
-use ON\Data\Definition\Interface\TextareaInterface;
-use ON\Data\Definition\Interface\ToggleInterface;
-use ON\Data\Definition\Interface\TreeInterface;
-use ON\Data\Definition\Interface\WYSIWYGInterface;
-use ON\Data\Definition\Plugin\UiDefinitionPlugin;
+use ON\Data\Definition\Plugin\UiPlugin;
 use ON\Data\Definition\Registry;
+use ON\Data\Definition\Widget\AbstractWidget;
+use ON\Data\Definition\Widget\Autocomplete;
+use ON\Data\Definition\Widget\Code;
+use ON\Data\Definition\Widget\Color;
+use ON\Data\Definition\Widget\Datetime;
+use ON\Data\Definition\Widget\Dropdown;
+use ON\Data\Definition\Widget\DropdownMultiple;
+use ON\Data\Definition\Widget\File;
+use ON\Data\Definition\Widget\Icon;
+use ON\Data\Definition\Widget\Image;
+use ON\Data\Definition\Widget\ManyToMany;
+use ON\Data\Definition\Widget\ManyToOne;
+use ON\Data\Definition\Widget\Map;
+use ON\Data\Definition\Widget\Markdown;
+use ON\Data\Definition\Widget\OneToMany;
+use ON\Data\Definition\Widget\Repeater;
+use ON\Data\Definition\Widget\Tags;
+use ON\Data\Definition\Widget\Textarea;
+use ON\Data\Definition\Widget\Toggle;
+use ON\Data\Definition\Widget\Tree;
+use ON\Data\Definition\Widget\WidgetInterface;
+use ON\Data\Definition\Widget\Wysiwyg;
 use PHPUnit\Framework\TestCase;
 use stdClass;
 use Tests\ON\Data\PlainDataAsserts;
@@ -124,7 +124,7 @@ final class UiWidgetRoundTripTest extends TestCase
 		$widgets = $definitions->collection('widgets');
 
 		foreach ($specs as $field => $spec) {
-			$ui = $widgets->field($field, 'string')->extend(UiDefinitionPlugin::class);
+			$ui = $widgets->field($field, 'string')->extend(UiPlugin::class);
 			$display = $ui->display($spec['class']);
 			self::assertSame($ui, $display->end());
 
@@ -144,7 +144,7 @@ final class UiWidgetRoundTripTest extends TestCase
 		self::assertNotNull($restored);
 
 		foreach ($specs as $field => $spec) {
-			$ui = $restored->getField($field)?->getPlugin(UiDefinitionPlugin::class);
+			$ui = $restored->getField($field)?->getPlugin(UiPlugin::class);
 			self::assertNotNull($ui);
 			$display = $ui->getDisplay();
 			self::assertInstanceOf($spec['class'], $display);
@@ -156,18 +156,18 @@ final class UiWidgetRoundTripTest extends TestCase
 			}
 		}
 
-		$first = $restored->getField('raw')?->getPlugin(UiDefinitionPlugin::class)?->getDisplay();
+		$first = $restored->getField('raw')?->getPlugin(UiPlugin::class)?->getDisplay();
 		self::assertInstanceOf(RawDisplay::class, $first);
 		$this->expectException(SealedDefinitionException::class);
 		$first->type('text');
 	}
 
-	public function testAllInterfaceWidgetsRoundTripDefaultsAndFluentOptions(): void
+	public function testAllWidgetsRoundTripDefaultsAndFluentOptions(): void
 	{
-		/** @var array<string, array{class: class-string<AbstractInterface>, calls: list<array{0: string, 1: mixed, 2: string}>, defaults?: list<array{0: string, 1: mixed}>}> $specs */
+		/** @var array<string, array{class: class-string<AbstractWidget>, calls: list<array{0: string, 1: mixed, 2: string}>, defaults?: list<array{0: string, 1: mixed}>}> $specs */
 		$specs = [
 			'autocomplete' => [
-				'class' => AutocompleteInterface::class,
+				'class' => Autocomplete::class,
 				'calls' => [
 					['placeholder', 'Search...', 'getPlaceholder'],
 					['trigger', 'debounce', 'getTrigger'],
@@ -179,7 +179,7 @@ final class UiWidgetRoundTripTest extends TestCase
 				],
 			],
 			'code' => [
-				'class' => CodeInterface::class,
+				'class' => Code::class,
 				'calls' => [
 					['language', 'sql', 'getLanguage'],
 					['wrapping', true, 'isWrapping'],
@@ -189,21 +189,21 @@ final class UiWidgetRoundTripTest extends TestCase
 				],
 			],
 			'color' => [
-				'class' => ColorInterface::class,
+				'class' => Color::class,
 				'calls' => [
 					['presets', ['#000000', '#ffffff'], 'getPresets'],
 					['opacity', true, 'getOpacity'],
 				],
 			],
 			'datetime' => [
-				'class' => DatetimeInterface::class,
+				'class' => Datetime::class,
 				'calls' => [
 					['use24hFormat', true, 'is24hFormat'],
 					['includeSeconds', true, 'hasSeconds'],
 				],
 			],
 			'dropdown' => [
-				'class' => DropdownInterface::class,
+				'class' => Dropdown::class,
 				'calls' => [
 					['choices', ['a' => 'Alpha'], 'getChoices'],
 					['allowOther', false, 'isAllowOther'],
@@ -213,7 +213,7 @@ final class UiWidgetRoundTripTest extends TestCase
 				],
 			],
 			'dropdown_multiple' => [
-				'class' => DropdownMultipleInterface::class,
+				'class' => DropdownMultiple::class,
 				'calls' => [
 					['choices', ['x' => 'X'], 'getChoices'],
 					['allowOther', false, 'isAllowOther'],
@@ -223,20 +223,20 @@ final class UiWidgetRoundTripTest extends TestCase
 				],
 			],
 			'file' => [
-				'class' => FileInterface::class,
+				'class' => File::class,
 				'calls' => [['rootFolder', '/uploads/files', 'getRootFolder']],
 			],
 			'icon' => [
-				'class' => IconInterface::class,
+				'class' => Icon::class,
 				'defaults' => [['getOptions', []]],
 				'calls' => [],
 			],
 			'image' => [
-				'class' => ImageInterface::class,
+				'class' => Image::class,
 				'calls' => [['rootFolder', '/uploads/images', 'getRootFolder']],
 			],
 			'm2m' => [
-				'class' => ManyToManyInterface::class,
+				'class' => ManyToMany::class,
 				'calls' => [
 					['allowDuplication', true, 'isAllowDuplication'],
 					['showLink', true, 'shouldShowLink'],
@@ -250,7 +250,7 @@ final class UiWidgetRoundTripTest extends TestCase
 				],
 			],
 			'm2o' => [
-				'class' => ManyToOneInterface::class,
+				'class' => ManyToOne::class,
 				'calls' => [
 					['template', '{{email}}', 'getTemplate'],
 					['allowCreation', true, 'isAllowCreation'],
@@ -258,11 +258,11 @@ final class UiWidgetRoundTripTest extends TestCase
 				],
 			],
 			'map' => [
-				'class' => MapInterface::class,
+				'class' => Map::class,
 				'calls' => [['defaultView', 'satellite', 'getDefaultView']],
 			],
 			'markdown' => [
-				'class' => MarkdownInterface::class,
+				'class' => Markdown::class,
 				'calls' => [
 					['toolbar', ['bold', 'italic'], 'getToolbar'],
 					['folder', '/md', 'getFolder'],
@@ -272,7 +272,7 @@ final class UiWidgetRoundTripTest extends TestCase
 				],
 			],
 			'o2m' => [
-				'class' => OneToManyInterface::class,
+				'class' => OneToMany::class,
 				'calls' => [
 					['allowDuplication', true, 'isAllowDuplication'],
 					['showLink', true, 'shouldShowLink'],
@@ -286,17 +286,17 @@ final class UiWidgetRoundTripTest extends TestCase
 				],
 			],
 			'repeater' => [
-				'class' => RepeaterInterface::class,
+				'class' => Repeater::class,
 				'calls' => [
 					['template', '{{item}}', 'getTemplate'],
 					['createNewLabel', 'Add row', 'getCreateNewLabel'],
 				],
 			],
 			'tags' => [
-				'class' => TagsInterface::class,
+				'class' => Tags::class,
 				'calls' => [
-					['whitespace', TagsInterface::WHITESPACE_REPLACE_WITH_HYPHEN, 'getWhitespace'],
-					['capitalization', TagsInterface::CAPITALIZATION_CONVERT_LOWERCASE, 'getCapitalization'],
+					['whitespace', Tags::WHITESPACE_REPLACE_WITH_HYPHEN, 'getWhitespace'],
+					['capitalization', Tags::CAPITALIZATION_CONVERT_LOWERCASE, 'getCapitalization'],
 					['allowOther', true, 'isAllowOther'],
 					['az', true, 'isAZ'],
 					['presetTags', ['php', 'sql'], 'getPresetTags'],
@@ -304,7 +304,7 @@ final class UiWidgetRoundTripTest extends TestCase
 				],
 			],
 			'textarea' => [
-				'class' => TextareaInterface::class,
+				'class' => Textarea::class,
 				'calls' => [
 					['placeholder', 'Enter text', 'getPlaceholder'],
 					['trim', true, 'getTrim'],
@@ -312,7 +312,7 @@ final class UiWidgetRoundTripTest extends TestCase
 				],
 			],
 			'toggle' => [
-				'class' => ToggleInterface::class,
+				'class' => Toggle::class,
 				'calls' => [
 					['label', 'Active', 'getLabel'],
 					['iconOn', 'check', 'getIconOn'],
@@ -322,7 +322,7 @@ final class UiWidgetRoundTripTest extends TestCase
 				],
 			],
 			'tree' => [
-				'class' => TreeInterface::class,
+				'class' => Tree::class,
 				'calls' => [
 					['template', '{{node}}', 'getTemplate'],
 					['allowCreation', true, 'isAllowCreation'],
@@ -330,7 +330,7 @@ final class UiWidgetRoundTripTest extends TestCase
 				],
 			],
 			'wysiwyg' => [
-				'class' => WYSIWYGInterface::class,
+				'class' => Wysiwyg::class,
 				'defaults' => [['getFolder', 'root']],
 				'calls' => [
 					['toolbar', ['h1', 'link'], 'getToolbar'],
@@ -344,8 +344,8 @@ final class UiWidgetRoundTripTest extends TestCase
 		$editors = $definitions->collection('editors');
 
 		foreach ($specs as $field => $spec) {
-			$ui = $editors->field($field, 'string')->extend(UiDefinitionPlugin::class);
-			$widget = $ui->interface($spec['class']);
+			$ui = $editors->field($field, 'string')->extend(UiPlugin::class);
+			$widget = $ui->widget($spec['class']);
 			self::assertSame($ui, $widget->end());
 
 			foreach ($spec['defaults'] ?? [] as [$getter, $expected]) {
@@ -364,11 +364,11 @@ final class UiWidgetRoundTripTest extends TestCase
 		self::assertNotNull($restored);
 
 		foreach ($specs as $field => $spec) {
-			$ui = $restored->getField($field)?->getPlugin(UiDefinitionPlugin::class);
+			$ui = $restored->getField($field)?->getPlugin(UiPlugin::class);
 			self::assertNotNull($ui);
-			$widget = $ui->getInterface();
+			$widget = $ui->getWidget();
 			self::assertInstanceOf($spec['class'], $widget);
-			self::assertInstanceOf(InterfaceInterface::class, $widget);
+			self::assertInstanceOf(WidgetInterface::class, $widget);
 			self::assertSame($ui, $widget->end());
 
 			foreach ($spec['calls'] as [$setter, $value, $getter]) {
@@ -376,8 +376,8 @@ final class UiWidgetRoundTripTest extends TestCase
 			}
 		}
 
-		$textarea = $restored->getField('textarea')?->getPlugin(UiDefinitionPlugin::class)?->getInterface();
-		self::assertInstanceOf(TextareaInterface::class, $textarea);
+		$textarea = $restored->getField('textarea')?->getPlugin(UiPlugin::class)?->getWidget();
+		self::assertInstanceOf(Textarea::class, $textarea);
 		$this->expectException(SealedDefinitionException::class);
 		$textarea->limit(100);
 	}
@@ -385,7 +385,7 @@ final class UiWidgetRoundTripTest extends TestCase
 	public function testWidgetOptionsPreserveFalsyValuesOmitNullAndRejectInvalidUpdatesAtomically(): void
 	{
 		$definitions = new Definitions();
-		$ui = $definitions->collection('items')->field('meta', 'string')->extend(UiDefinitionPlugin::class);
+		$ui = $definitions->collection('items')->field('meta', 'string')->extend(UiPlugin::class);
 
 		$formatted = $ui->display(FormattedDisplay::class)
 			->type('badge')
@@ -394,7 +394,7 @@ final class UiWidgetRoundTripTest extends TestCase
 			->color(null);
 		self::assertSame(['italic' => false, 'prefix' => ''], $formatted->getOptions());
 
-		$dropdown = $ui->interface(DropdownInterface::class)->setOptions([
+		$dropdown = $ui->widget(Dropdown::class)->setOptions([
 			'choices' => [],
 			'allow_other' => false,
 			'allow_none' => false,
@@ -404,8 +404,8 @@ final class UiWidgetRoundTripTest extends TestCase
 
 		$textarea = $definitions->collection('items')
 			->field('body', 'text')
-			->extend(UiDefinitionPlugin::class)
-			->interface(TextareaInterface::class)
+			->extend(UiPlugin::class)
+			->widget(Textarea::class)
 			->setOptions(['trim' => false, 'limit' => 0, 'placeholder' => '']);
 		self::assertSame(['trim' => false, 'placeholder' => '', 'limit' => 0], $textarea->getOptions());
 

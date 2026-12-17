@@ -2,12 +2,12 @@
 
 declare(strict_types=1);
 
-namespace ON\Data\Definition\Interface;
+namespace ON\Data\Definition\Widget;
 
 /**
  * Read-only UI editor widget configuration contract.
  */
-interface InterfaceInterface
+interface WidgetInterface
 {
 	/**
 	 * @return array<string, mixed>
