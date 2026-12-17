@@ -20,8 +20,8 @@ use ON\Data\Database\Schema\RegistrySchemaBuilder;
 use ON\Data\Database\Schema\SchemaSynchronizer;
 use ON\Data\Database\Schema\TableSchema;
 use ON\Data\Database\Sql\Dialect\PostgresDialect;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Field\SqlDefault;
-use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\ForeignKeyAction;
 use ON\Data\Mapper\StorageType;
 use PHPUnit\Framework\TestCase;
@@ -186,8 +186,8 @@ final class PostgresSchemaTest extends TestCase
 			}
 		};
 
-		$registry = new Registry();
-		$registry->collection('user')
+		$definitions = new Definitions();
+		$definitions->collection('user')
 			->table('users')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
@@ -196,13 +196,14 @@ final class PostgresSchemaTest extends TestCase
 			->field('payload', 'json')->nullable(true)->end()
 			->end();
 
-		$registry->collection('event')
+		$definitions->collection('event')
 			->table('audit.events')
 			->primaryKey('id')
 			->field('id', 'string')->dataType(StorageType::uuid())->end()
 			->field('created_at', 'datetime')->default(SqlDefault::currentTimestamp())->end()
 			->belongsTo('user', 'user')->innerKey('user_id')->outerKey('id')->nullable(false)->onDelete(ForeignKeyAction::CASCADE)->end()
 			->end();
+		$registry = $definitions->build();
 
 		$diff = (new SchemaSynchronizer())->diff($registry, $connection);
 		self::assertTrue($diff->isEmpty());
@@ -214,28 +215,30 @@ final class PostgresSchemaTest extends TestCase
 		$compiler = DdlCompilerFactory::forDialect($dialect);
 		$builder = new RegistrySchemaBuilder();
 
-		$v1 = new Registry();
-		$v1->collection('user')
+		$definitions = new Definitions();
+		$definitions->collection('user')
 			->table('users')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('name', 'string')->maxLength(100)->nullable(false)->end()
 			->end();
+		$v1 = $definitions->build();
 
-		$v2 = new Registry();
-		$v2->collection('user')
+		$definitions = new Definitions();
+		$definitions->collection('user')
 			->table('users')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('name', 'string')->maxLength(255)->nullable(true)->default('anon')->end()
 			->field('active', 'bool')->default(true)->indexed(true)->end()
 			->end();
-		$v2->collection('event')
+		$definitions->collection('event')
 			->table('audit.events')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->belongsTo('user', 'user')->innerKey('user_id')->outerKey('id')->onDelete(ForeignKeyAction::SET_NULL)->end()
 			->end();
+		$v2 = $definitions->build();
 
 		$s1 = $builder->build($v1);
 		$s2 = $builder->build($v2);

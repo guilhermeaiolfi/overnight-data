@@ -4,7 +4,8 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\Mapper;
 
-use ON\Data\Definition\Registry;
+use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Definitions;
 use ON\Data\Mapper\Attribute\MapCollection;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Mapper\Exception\MappingException;
@@ -16,6 +17,7 @@ use ON\Data\Mapper\Metadata\PhpDocListItemTypeExtractor;
 use ON\Data\Mapper\Representation\StorageRepresentation;
 use ON\Data\Mapper\Representation\WireRepresentation;
 use PHPUnit\Framework\TestCase;
+use RuntimeException;
 use stdClass;
 use Tests\ON\Data\Fixture\AuthorDto;
 use Tests\ON\Data\Fixture\ParentAwareWriter;
@@ -569,33 +571,35 @@ final class RecursiveMappingTest extends TestCase
 		self::assertSame('Linus', $result->authors[1]->name);
 	}
 
-	private function postsDefinition(): object
+	private function postsDefinition(): CollectionInterface
 	{
-		$registry = new Registry();
-		$users = $registry->collection('users');
+		$definitions = new Definitions();
+		$users = $definitions->collection('users');
 		$users->field('id', 'int');
 		$users->field('name', 'string');
 		$users->field('active', 'bool');
 
-		$posts = $registry->collection('posts');
+		$posts = $definitions->collection('posts');
 		$posts->field('id', 'int');
-		$posts->belongsTo('author', 'users');
-		$posts->belongsTo('writer', 'users');
+		$posts->belongsTo('author', 'users')->innerKey('author_id')->outerKey('id')->end();
+		$posts->belongsTo('writer', 'users')->innerKey('writer_id')->outerKey('id')->end();
 
-		return $posts;
+		return $definitions->build()->getCollection('posts')
+			?? throw new RuntimeException("Missing 'posts' collection.");
 	}
 
-	private function conflictingPostsDefinition(): object
+	private function conflictingPostsDefinition(): CollectionInterface
 	{
-		$registry = new Registry();
-		$users = $registry->collection('users');
+		$definitions = new Definitions();
+		$users = $definitions->collection('users');
 		$users->field('id', 'int');
 
-		$posts = $registry->collection('posts');
+		$posts = $definitions->collection('posts');
 		$posts->field('id', 'string');
-		$posts->belongsTo('author', 'users');
+		$posts->belongsTo('author', 'users')->innerKey('author_id')->outerKey('id')->end();
 
-		return $posts;
+		return $definitions->build()->getCollection('posts')
+			?? throw new RuntimeException("Missing 'posts' collection.");
 	}
 }
 

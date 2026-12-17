@@ -6,22 +6,20 @@ namespace ON\Data\Definition\Display;
 
 class DatetimeDisplay extends RawDisplay
 {
-	protected static function definitionDefaults(): array
+	protected static function optionSchema(): array
 	{
-		return array_replace(parent::definitionDefaults(), [
-			'format' => 'long',
-		]);
+		return parent::optionSchema() + [
+			'format' => ['string', 'long'],
+		];
 	}
 
-	public function format(string $format): self
+	public function format(string $format): static
 	{
-		$this->set('format', $format);
-
-		return $this;
+		return $this->set('format', $format);
 	}
 
 	public function getFormat(): string
 	{
-		return (string) $this->get('format');
+		return $this->getString('format', 'long');
 	}
 }

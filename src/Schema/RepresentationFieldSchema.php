@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ON\Data\Schema;
 
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\RuntimeDefinition;
 use ON\Data\Schema\Exception\InvalidSchemaException;
 
 /**
@@ -40,6 +41,8 @@ final class RepresentationFieldSchema
 		array $sourcePath = [],
 		private RepresentationFieldRole $role = RepresentationFieldRole::Public,
 	) {
+		RuntimeDefinition::assertBuilt($collection, 'RepresentationFieldSchema');
+
 		if ($path === '') {
 			throw new InvalidSchemaException('Representation schema path cannot be empty.');
 		}

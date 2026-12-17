@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\ON\Data\ORM\Relation;
 
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Exception\InvalidPrimaryKeyException;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\M2MRelation;
@@ -214,15 +215,24 @@ final class RelationEditorTest extends TestCase
 	public function testSupportsAllValidTargetFormsIncludingStagedCreatedAndFlatDtos(): void
 	{
 		[$users, $posts, $profiles, $tags] = $this->schemaSet();
-		$registry = $users->getRegistry();
-		$memberships = $this->membershipsCollection($registry);
-		$owners = $registry->collection('owners')
+		$compositeDefs = new Definitions();
+		$compositeDefs->collection('memberships')
+			->primaryKey('tenant_id', 'member_id')
+			->field('tenant_id', 'int')->end()
+			->field('member_id', 'int')->end()
+			->field('owner_tenant_id', 'int')->end()
+			->field('owner_user_id', 'int')->end();
+		$compositeDefs->collection('owners')
 			->primaryKey('tenant_id', 'user_id')
 			->field('tenant_id', 'int')->end()
-			->field('user_id', 'int')->end();
-		$owners->hasMany('memberships', 'memberships')
-			->innerKey(['tenant_id', 'user_id'])
-			->outerKey(['owner_tenant_id', 'owner_user_id']);
+			->field('user_id', 'int')->end()
+			->hasMany('memberships', 'memberships')
+				->innerKey(['tenant_id', 'user_id'])
+				->outerKey(['owner_tenant_id', 'owner_user_id'])
+				->end();
+		$compositeRegistry = $compositeDefs->build();
+		$memberships = $compositeRegistry->getCollection('memberships');
+		$owners = $compositeRegistry->getCollection('owners');
 
 		$executor = new RecordingCommandExecutor();
 		$session = new Session($executor);
@@ -695,12 +705,12 @@ final class RelationEditorTest extends TestCase
 
 	public function testFailedHasOneSetAndWrongCollectionIntentLeaveNoOrphansAndPreservePendingIntent(): void
 	{
-		$registry = new Registry();
-		$users = $registry->collection('users')
+		$definitions = new Definitions();
+		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('name', 'string')->end();
-		$profiles = $registry->collection('profiles')
+		$profiles = $definitions->collection('profiles')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('label', 'string')->end()
@@ -710,6 +720,9 @@ final class RelationEditorTest extends TestCase
 			->outerKey('user_id')
 			->nullable(false)
 			->exclusive(false);
+		$registry = $definitions->build();
+		$users = $registry->getCollection('users');
+		$profiles = $registry->getCollection('profiles');
 
 		$session = new Session(new RecordingCommandExecutor());
 		$owner = RecordState::clean($users->getKey(1), ['id' => 1, 'name' => 'Owner']);
@@ -754,30 +767,30 @@ final class RelationEditorTest extends TestCase
 	 */
 	private function schemaSet(): array
 	{
-		$registry = new Registry();
-		$users = $registry->collection('users')
+		$definitions = new Definitions();
+		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('name', 'string')->end();
-		$posts = $registry->collection('posts')
+		$posts = $definitions->collection('posts')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('title', 'string')->end()
 			->field('user_id', 'int')->end();
-		$profiles = $registry->collection('profiles')
+		$profiles = $definitions->collection('profiles')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('label', 'string')->end()
 			->field('user_id', 'int')->end();
-		$tags = $registry->collection('tags')
+		$tags = $definitions->collection('tags')
 			->primaryKey('slug')
 			->field('slug', 'string')->end()
 			->field('label', 'string')->end();
-		$registry->collection('user_tag')
+		$definitions->collection('user_tag')
 			->field('user_id', 'int')->end()
 			->field('tag_slug', 'string')->end()
 			->end();
-		$registry->collection('user_membership')
+		$definitions->collection('user_membership')
 			->field('user_id', 'int')->end()
 			->field('tenant_id', 'int')->end()
 			->field('member_id', 'int')->end()
@@ -794,18 +807,24 @@ final class RelationEditorTest extends TestCase
 				->outerKey('tag_slug')
 				->end();
 		$posts->belongsTo('author', 'users')->innerKey('user_id')->outerKey('id')->nullable(true);
+		$registry = $definitions->build();
+		$users = $registry->getCollection('users');
+		$posts = $registry->getCollection('posts');
+		$profiles = $registry->getCollection('profiles');
+		$tags = $registry->getCollection('tags');
 
 		return [$users, $posts, $profiles, $tags];
 	}
 
 	private function membershipsCollection(Registry $registry): CollectionInterface
 	{
-		return $registry->collection('memberships')
+		return (new Definitions())->collection('memberships')
 			->primaryKey('tenant_id', 'member_id')
 			->field('tenant_id', 'int')->end()
 			->field('member_id', 'int')->end()
 			->field('owner_tenant_id', 'int')->end()
-			->field('owner_user_id', 'int')->end();
+			->field('owner_user_id', 'int')->end()
+			->end()->build()->getCollection('memberships');
 	}
 
 	private function userSchemaForCollection(CollectionInterface $users): RepresentationSchema
@@ -819,10 +838,11 @@ final class RelationEditorTest extends TestCase
 
 	private function tagSchema(): RepresentationSchema
 	{
-		$tags = (new Registry())->collection('tags')
+		$tags = (new Definitions())->collection('tags')
 			->primaryKey('slug')
 			->field('slug', 'string')->end()
-			->field('label', 'string')->end();
+			->field('label', 'string')->end()
+			->end()->build()->getCollection('tags');
 		$schema = new RepresentationSchema($tags);
 		$schema->addField(new RepresentationFieldSchema('slug', $tags, 'slug'));
 		$schema->addField(new RepresentationFieldSchema('label', $tags, 'label'));

@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\Mapper;
 
-use ON\Data\Definition\Registry;
+use ON\Data\Definition\Definitions;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Mapper\Exception\InvalidMapTargetException;
 use ON\Data\Mapper\FieldMap;
@@ -85,12 +85,13 @@ final class MapBuilderTest extends TestCase
 
 	public function testDefinitionsAndRegistryExportsRemainUnchanged(): void
 	{
-		$registry = new Registry();
-		$registry->collection('users')->field('id', 'int')->nullable(true);
-		$before = $registry->all();
+		$definitions = new Definitions();
+		$definitions->collection('users')->field('id', 'int')->nullable(true);
+		$registry = $definitions->build();
+		$before = $registry->toArray();
 
 		map(['id' => 10])->to(stdClass::class);
 
-		self::assertSame($before, $registry->all());
+		self::assertSame($before, $registry->toArray());
 	}
 }

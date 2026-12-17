@@ -9,6 +9,7 @@ use ON\Data\Database\QueryExecutorInterface;
 use ON\Data\Database\Sql\SqlCommandExecutor;
 use ON\Data\Database\Sql\SqlQueryExecutor;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\ORM\Exception\StateException;
@@ -296,23 +297,25 @@ final class WritableQueryExportPersistenceTest extends TestCase
 		$pdo->exec("INSERT INTO posts VALUES (11, 'Second', 1)");
 		$pdo->exec("INSERT INTO profiles VALUES (5, 'Private', 1)");
 
-		$registry = new Registry();
-		$registry->collection('posts')
+		$definitions = new Definitions();
+		$definitions->collection('posts')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('title', 'string')->end()
 			->field('user_id', 'int')->end();
-		$registry->collection('profiles')
+		$definitions->collection('profiles')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('label', 'string')->end()
 			->field('user_id', 'int')->end();
-		$users = $registry->collection('users')
+		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('name', 'string')->end();
 		$users->hasMany('posts', 'posts')->innerKey('id')->outerKey('user_id');
 		$users->hasOne('profile', 'profiles')->innerKey('id')->outerKey('user_id');
+		$registry = $definitions->build();
+		$users = $registry->getCollection('users');
 
 		$connection = new PdoConnection($pdo);
 		$session = new Session(new CommandExecutor(new SqlCommandExecutor($connection)));
@@ -323,24 +326,25 @@ final class WritableQueryExportPersistenceTest extends TestCase
 
 	private function makeRegistry(): Registry
 	{
-		$registry = new Registry();
+		$definitions = new Definitions();
 
-		$registry->collection('users')
+		$definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('name', 'string')->end();
 
-		$registry->collection('posts')
+		$definitions->collection('posts')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('title', 'string')->end()
 			->field('user_id', 'int')->end();
 
-		$registry->getCollection('users')
+		$definitions->getCollection('users')
 			->hasMany('posts', 'posts')
 			->innerKey('id')
 			->outerKey('user_id')
 			->nullable(true);
+		$registry = $definitions->build();
 
 		return $registry;
 	}

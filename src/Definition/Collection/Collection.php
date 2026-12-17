@@ -5,47 +5,142 @@ declare(strict_types=1);
 namespace ON\Data\Definition\Collection;
 
 use InvalidArgumentException;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Exception\DefinitionNameConflictException;
+use ON\Data\Definition\Exception\InvalidDefinitionClassException;
+use ON\Data\Definition\Exception\InvalidDefinitionDataException;
 use ON\Data\Definition\Exception\InvalidPrimaryKeyException;
 use ON\Data\Definition\Exception\PrimaryKeyNotDefinedException;
+use ON\Data\Definition\Exception\SealedDefinitionException;
 use ON\Data\Definition\Field\Field;
 use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Definition\Field\FieldMap;
 use ON\Data\Definition\MetadataTrait;
 use ON\Data\Definition\Registry;
+use ON\Data\Definition\Relation\AbstractRelation;
 use ON\Data\Definition\Relation\BelongsToRelation;
 use ON\Data\Definition\Relation\HasManyRelation;
 use ON\Data\Definition\Relation\HasOneRelation;
+use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Definition\Relation\RelationMap;
 use ON\Data\Key;
 use ON\Data\Support\DefinitionNode;
 
+/**
+ * Collection schema definition used for fluent authoring in {@see Definitions}
+ * and exposed as a sealed {@see CollectionInterface} inside {@see Registry}.
+ */
 class Collection extends DefinitionNode implements CollectionInterface
 {
 	use MetadataTrait;
 
-	protected FieldMap $fields;
+	protected readonly FieldMap $fields;
 
-	protected RelationMap $relations;
+	protected readonly RelationMap $relations;
 
-	public function field(string $name, ?string $type = null, ?string $class = null): FieldInterface
+	/** @var array<string, string>|null Derived column->field index memoized for sealed collections only. */
+	private ?array $columnToField = null;
+
+	/**
+	 * @param array<string, mixed> $values
+	 * @param array<string, array<string, mixed>> $rawChildren
+	 * @param array<string, array<string, mixed>> $rawPlugins
+	 * @param array<string, mixed> $extraState
+	 */
+	protected function __construct(
+		Definitions|Registry|DefinitionNode $owner,
+		string $name,
+		array $values = [],
+		array $rawChildren = [],
+		array $rawPlugins = [],
+		array $extraState = [],
+	) {
+		parent::__construct($owner, $name, $values, $rawChildren, $rawPlugins, $extraState);
+
+		$fields = $extraState['fields'] ?? [];
+		if (! is_array($fields)) {
+			throw new InvalidDefinitionDataException(sprintf(
+				"Stored fields for collection '%s' must be an array.",
+				$name,
+			));
+		}
+
+		$relations = $extraState['relations'] ?? [];
+		if (! is_array($relations)) {
+			throw new InvalidDefinitionDataException(sprintf(
+				"Stored relations for collection '%s' must be an array.",
+				$name,
+			));
+		}
+
+		$conflicts = array_intersect(array_keys($fields), array_keys($relations));
+		if ($conflicts !== []) {
+			$conflictName = (string) array_values($conflicts)[0];
+
+			throw new DefinitionNameConflictException(
+				sprintf(
+					"Definition '%s' member name '%s' is used by both a field and a relation. Field and relation member names must be unique within a collection.",
+					$name,
+					$conflictName,
+				)
+			);
+		}
+
+		$this->fields = new FieldMap($this, $fields);
+		$this->relations = new RelationMap($this, $relations);
+	}
+
+	/**
+	 * Create or resume a field on this collection during authoring.
+	 *
+	 * @template T of Field
+	 * @param class-string<T>|null $class
+	 * @return ($class is null ? Field : T)
+	 */
+	public function field(string $name, ?string $type = null, ?string $class = null): Field
 	{
-		return $this->fields->createOrReturn(
-			$name,
-			$class ?? $this->defaultFieldClass(),
-			$type === null ? [] : ['type' => $type],
-		);
+		$this->assertMutable();
+
+		$existed = $this->fields->has($name);
+		$field = $this->fields->createOrReturn($name, $class, $this->defaultFieldClass());
+		if (! $field instanceof Field) {
+			throw new InvalidDefinitionClassException(sprintf(
+				'Invalid field class "%s"; expected subclass of %s.',
+				$field::class,
+				Field::class,
+			));
+		}
+
+		if ($type !== null) {
+			if ($existed && $field->hasType()) {
+				$existingType = $field->getType();
+				if ($existingType !== $type) {
+					throw new InvalidArgumentException(sprintf(
+						"Cannot redefine field '%s.%s' with type '%s'; stored type is '%s'. Use type() to change it.",
+						$this->getName(),
+						$name,
+						$type,
+						$existingType,
+					));
+				}
+			} else {
+				$field->type($type);
+			}
+		}
+
+		/** @var T $field */
+		return $field;
 	}
 
 	public function getField(string $name): ?FieldInterface
 	{
-		return $this->getFields()->has($name) ? $this->getFields()->get($name) : null;
+		return $this->fields->has($name) ? $this->fields->get($name) : null;
 	}
 
 	public function hasField(string $name): bool
 	{
-		return $this->getFields()->has($name);
+		return $this->fields->has($name);
 	}
 
 	public function getFields(): FieldMap
@@ -55,12 +150,12 @@ class Collection extends DefinitionNode implements CollectionInterface
 
 	public function getRelation(string $name): ?RelationInterface
 	{
-		return $this->getRelations()->has($name) ? $this->getRelations()->get($name) : null;
+		return $this->relations->has($name) ? $this->relations->get($name) : null;
 	}
 
 	public function hasRelation(string $name): bool
 	{
-		return $this->getRelations()->has($name);
+		return $this->relations->has($name);
 	}
 
 	public function getRelations(): RelationMap
@@ -68,208 +163,181 @@ class Collection extends DefinitionNode implements CollectionInterface
 		return $this->relations;
 	}
 
-	public function end(): Registry
+	public function getDefinitions(): Definitions
 	{
-		return $this->getRegistry();
+		$root = $this->root();
+		if (! $root instanceof Definitions) {
+			throw new SealedDefinitionException(sprintf(
+				"Collection '%s' belongs to a sealed Registry and cannot return authoring Definitions.",
+				$this->getName(),
+			));
+		}
+
+		return $root;
+	}
+
+	public function end(): Definitions
+	{
+		return $this->getDefinitions();
 	}
 
 	/**
-	 * @return class-string<FieldInterface>
+	 * @return class-string<Field>
 	 */
 	protected function defaultFieldClass(): string
 	{
 		return Field::class;
 	}
 
-	protected function initializeRuntimeState(): void
+	protected function exportExtraState(): array
 	{
-		parent::initializeRuntimeState();
+		$extra = [];
 
-		if (! is_array($this->items['fields'] ?? null)) {
-			$this->items['fields'] = [];
-		}
-		if (! is_array($this->items['relations'] ?? null)) {
-			$this->items['relations'] = [];
+		$fields = $this->fields->exportAll();
+		if ($fields !== []) {
+			$extra['fields'] = $fields;
 		}
 
-		$conflicts = array_intersect(array_keys($this->items['fields']), array_keys($this->items['relations']));
-		if ($conflicts !== []) {
-			$name = (string) array_values($conflicts)[0];
-
-			throw new DefinitionNameConflictException(
-				sprintf(
-					"Definition '%s' member name '%s' is used by both a field and a relation. Field and relation member names must be unique within a collection.",
-					$this->getName(),
-					$name
-				)
-			);
+		$relations = $this->relations->exportAll();
+		if ($relations !== []) {
+			$extra['relations'] = $relations;
 		}
 
-		$this->fields = new FieldMap($this, $this->items['fields']);
-		$this->relations = new RelationMap($this, $this->items['relations']);
+		return $extra;
 	}
 
-	protected static function definitionDefaults(): array
+	public function table(string $table): static
 	{
-		return [
-			'class' => static::class,
-			'table' => '',
-			'database' => 'default',
-			'parentCollection' => null,
-			'source' => null,
-			'note' => null,
-			'description' => null,
-			'hidden' => false,
-			'fileLocation' => null,
-			'primaryKey' => [],
-			'metadata' => [],
-			'fields' => [],
-			'relations' => [],
-			'indexes' => [],
-		];
-	}
-
-	/**
-	 * @return array<string, mixed>
-	 */
-	public static function defaultDefinition(string $name): array
-	{
-		return static::createDefinition([
-			'table' => $name,
-		]);
-	}
-
-	public function table(string $table): self
-	{
-		$this->set('table', $table);
-
-		return $this;
+		return $this->set('table', $table);
 	}
 
 	public function getTable(): string
 	{
-		return (string) $this->get('table');
+		return $this->getString('table', $this->getName());
 	}
 
-	public function database(string $database): self
+	public function database(string $database): static
 	{
-		$this->set('database', $database);
-
-		return $this;
+		return $this->set('database', $database);
 	}
 
 	public function getDatabase(): string
 	{
-		return (string) $this->get('database');
+		return $this->getString('database', 'default');
 	}
 
-	public function parentCollection(string $parentCollection): self
+	public function parentCollection(string $parentCollection): static
 	{
-		$this->set('parentCollection', $parentCollection);
-
-		return $this;
+		return $this->set('parentCollection', $parentCollection);
 	}
 
 	public function getParentCollection(): ?string
 	{
-		$value = $this->get('parentCollection');
-
-		return is_string($value) ? $value : null;
+		return $this->getNullableString('parentCollection');
 	}
 
-	public function note(string $note): self
+	public function note(string $note): static
 	{
-		$this->set('note', $note);
-
-		return $this;
+		return $this->set('note', $note);
 	}
 
 	public function getNote(): ?string
 	{
-		$value = $this->get('note');
-
-		return is_string($value) ? $value : null;
+		return $this->getNullableString('note');
 	}
 
-	public function description(?string $description): self
+	public function description(?string $description): static
 	{
-		$this->set('description', $description);
-
-		return $this;
+		return $this->set('description', $description);
 	}
 
 	public function getDescription(): ?string
 	{
-		$value = $this->get('description');
-
-		return is_string($value) ? $value : null;
+		return $this->getNullableString('description');
 	}
 
-	public function source(?string $source): self
+	public function source(?string $source): static
 	{
-		$this->set('source', $source);
-
-		return $this;
+		return $this->set('source', $source);
 	}
 
 	public function getSource(): ?string
 	{
-		$value = $this->get('source');
-
-		return is_string($value) ? $value : null;
+		return $this->getNullableString('source');
 	}
 
-	public function hidden(bool $hidden): self
+	public function hidden(bool $hidden): static
 	{
-		$this->set('hidden', $hidden);
-
-		return $this;
+		return $this->set('hidden', $hidden);
 	}
 
 	public function isHidden(): bool
 	{
-		return (bool) $this->get('hidden');
+		return $this->getBool('hidden');
 	}
 
 	/**
-	 * @template T of RelationInterface
-	 * @param class-string<T> $type
-	 * @return T
+	 * Create or resume a relation on this collection during authoring.
+	 *
+	 * @template T of DefinitionNode&RelationInterface
+	 * @param class-string<T>|null $type
+	 * @return ($type is null ? AbstractRelation : T)
 	 */
-	public function relation(string $name, string $type = HasOneRelation::class): RelationInterface
+	public function relation(string $name, ?string $type = null): RelationInterface
 	{
-		return $this->relations->createOrReturn($name, $type);
+		$this->assertMutable();
+
+		return $this->relations->createOrReturn($name, $type, HasOneRelation::class);
 	}
 
-	public function hasMany(string $name, string $targetCollection): HasManyRelation
+	public function hasMany(string $name, ?string $targetCollection = null): HasManyRelation
 	{
 		/** @var HasManyRelation $relation */
 		$relation = $this->relation($name, HasManyRelation::class);
-		$relation->collection($targetCollection);
+		if ($targetCollection !== null) {
+			$relation->collection($targetCollection);
+		}
 
 		return $relation;
 	}
 
-	public function hasOne(string $name, string $targetCollection): HasOneRelation
+	public function hasOne(string $name, ?string $targetCollection = null): HasOneRelation
 	{
 		/** @var HasOneRelation $relation */
 		$relation = $this->relation($name, HasOneRelation::class);
-		$relation->collection($targetCollection);
+		if ($targetCollection !== null) {
+			$relation->collection($targetCollection);
+		}
 
 		return $relation;
 	}
 
-	public function belongsTo(string $name, string $targetCollection): BelongsToRelation
+	public function belongsTo(string $name, ?string $targetCollection = null): BelongsToRelation
 	{
 		/** @var BelongsToRelation $relation */
 		$relation = $this->relation($name, BelongsToRelation::class);
-		$relation->collection($targetCollection);
+		if ($targetCollection !== null) {
+			$relation->collection($targetCollection);
+		}
 
 		return $relation;
 	}
 
-	public function primaryKey(string ...$fieldNames): self
+	public function manyToMany(string $name, ?string $targetCollection = null): M2MRelation
 	{
+		/** @var M2MRelation $relation */
+		$relation = $this->relation($name, M2MRelation::class);
+		if ($targetCollection !== null) {
+			$relation->collection($targetCollection);
+		}
+
+		return $relation;
+	}
+
+	public function primaryKey(string ...$fieldNames): static
+	{
+		$this->assertMutable();
+
 		if ($fieldNames === []) {
 			throw new InvalidPrimaryKeyException(
 				sprintf("Collection '%s' primaryKey() requires at least one field name.", $this->getName())
@@ -294,9 +362,7 @@ class Collection extends DefinitionNode implements CollectionInterface
 			$primaryKey[] = $fieldName;
 		}
 
-		$this->set('primaryKey', $primaryKey);
-
-		return $this;
+		return $this->set('primaryKey', $primaryKey);
 	}
 
 	public function hasPrimaryKey(): bool
@@ -359,6 +425,7 @@ class Collection extends DefinitionNode implements CollectionInterface
 
 	public function getKey(Key|array|string|int|float|bool $value): Key
 	{
+		$this->assertBuilt('Collection::getKey()');
 		$primaryKey = $this->getPrimaryKey();
 
 		if ($value instanceof Key) {
@@ -371,7 +438,7 @@ class Collection extends DefinitionNode implements CollectionInterface
 					sprintf(
 						"Primary key belongs to collection '%s', expected '%s'.",
 						$value->getCollection()->getName(),
-						$this->getName()
+						$this->getName(),
 					)
 				);
 			}
@@ -387,7 +454,7 @@ class Collection extends DefinitionNode implements CollectionInterface
 							"Collection '%s' expects %d primary key value(s), %d given.",
 							$this->getName(),
 							count($primaryKey),
-							count($value)
+							count($value),
 						)
 					);
 				}
@@ -409,6 +476,8 @@ class Collection extends DefinitionNode implements CollectionInterface
 
 	public function getKeyFromRecord(array $record, bool $allowColumnNames = true): Key
 	{
+		$this->assertBuilt('Collection::getKeyFromRecord()');
+
 		return $this->keyFromFields($record, $allowColumnNames, true);
 	}
 
@@ -436,9 +505,21 @@ class Collection extends DefinitionNode implements CollectionInterface
 
 	public function getFieldNameByColumn(string $columnName): string
 	{
-		return $this->fields->hasColumn($columnName)
-			? $this->fields->getKeyByColumnName($columnName)
-			: $columnName;
+		if (! $this->isBuilt()) {
+			return $this->fields->hasColumn($columnName)
+				? $this->fields->getKeyByColumnName($columnName)
+				: $columnName;
+		}
+
+		if ($this->columnToField === null) {
+			$index = [];
+			foreach ($this->fields as $name => $field) {
+				$index[$field->getColumn()] ??= (string) $name;
+			}
+			$this->columnToField = $index;
+		}
+
+		return $this->columnToField[$columnName] ?? $columnName;
 	}
 
 	public function mapRowFromColumns(array $row): array
@@ -475,13 +556,16 @@ class Collection extends DefinitionNode implements CollectionInterface
 
 	public function getFileDefinitionLocation(): ?string
 	{
-		$value = $this->get('fileLocation');
-
-		return is_string($value) ? $value : null;
+		return $this->getNullableString('fileLocation');
 	}
 
-	public function index(array|string $fields, ?string $name = null, bool $unique = false): self
+	/**
+	 * @param non-empty-list<string>|string $fields
+	 */
+	public function index(array|string $fields, ?string $name = null, bool $unique = false): static
 	{
+		$this->assertMutable();
+
 		$fieldList = is_string($fields) ? [$fields] : array_values($fields);
 		if ($fieldList === []) {
 			throw new InvalidArgumentException(sprintf("Collection '%s' index() requires at least one field.", $this->getName()));
@@ -508,7 +592,6 @@ class Collection extends DefinitionNode implements CollectionInterface
 			}
 		}
 
-		/** @var list<array{name: ?string, fields: non-empty-list<string>, unique: bool}> $indexes */
 		$indexes = $this->getIndexes();
 		foreach ($indexes as $existing) {
 			if ($existing['fields'] === $normalizedFields && $existing['unique'] === $unique && $existing['name'] === $name) {
@@ -521,12 +604,14 @@ class Collection extends DefinitionNode implements CollectionInterface
 			'fields' => $normalizedFields,
 			'unique' => $unique,
 		];
-		$this->set('indexes', $indexes);
 
-		return $this;
+		return $this->set('indexes', $indexes);
 	}
 
-	public function unique(array|string $fields, ?string $name = null): self
+	/**
+	 * @param non-empty-list<string>|string $fields
+	 */
+	public function unique(array|string $fields, ?string $name = null): static
 	{
 		return $this->index($fields, $name, true);
 	}
@@ -591,7 +676,7 @@ class Collection extends DefinitionNode implements CollectionInterface
 							"Primary key for collection '%s' cannot define both field '%s' and column '%s'.",
 							$this->getName(),
 							$fieldName,
-							$columnName
+							$columnName,
 						)
 					);
 				}
@@ -602,7 +687,7 @@ class Collection extends DefinitionNode implements CollectionInterface
 							"Primary key record for collection '%s' contains conflicting values for field '%s' and column '%s'.",
 							$this->getName(),
 							$fieldName,
-							$columnName
+							$columnName,
 						)
 					);
 				}
@@ -621,7 +706,7 @@ class Collection extends DefinitionNode implements CollectionInterface
 						sprintf(
 							"Column '%s' is ambiguous for collection '%s' primary key extraction.",
 							$columnName,
-							$this->getName()
+							$this->getName(),
 						)
 					);
 				}

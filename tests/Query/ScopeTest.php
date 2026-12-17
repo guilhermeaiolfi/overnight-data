@@ -7,6 +7,9 @@ namespace Tests\ON\Data\Query;
 use InvalidArgumentException;
 use ON\Data\Database\QueryExecutorInterface;
 use ON\Data\DataRuntime;
+use ON\Data\Definition\Collection\Collection;
+use ON\Data\Definition\Definitions;
+use ON\Data\Definition\Field\Field;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\ORM\Persistence\CommandExecutor;
@@ -199,11 +202,41 @@ final class ScopeTest extends TestCase
 		);
 		self::assertFalse(ScopeContext::fromSet($nonRestrictingTenant)->restrictsRelation($authorRelation));
 
-		$incompleteM2M = (new Registry())->collection('articles')
-			->field('id', 'int')->end();
-		$m2mTarget = $incompleteM2M->getRegistry()->collection('labels')
-			->field('id', 'int')->end();
-		$bareM2M = $incompleteM2M->relation('labels', M2MRelation::class)->collection('labels');
+		$incompleteRegistry = Registry::fromArray([
+			'kind' => Registry::FORMAT_KIND,
+			'version' => Registry::FORMAT_VERSION,
+			'collections' => [
+				'articles' => [
+					'class' => Collection::class,
+					'values' => ['table' => 'articles'],
+					'fields' => [
+						'id' => [
+							'class' => Field::class,
+							'values' => ['type' => 'int'],
+						],
+					],
+					'relations' => [
+						'labels' => [
+							'class' => M2MRelation::class,
+							'values' => ['collectionName' => 'labels'],
+						],
+					],
+				],
+				'labels' => [
+					'class' => Collection::class,
+					'values' => ['table' => 'labels'],
+					'fields' => [
+						'id' => [
+							'class' => Field::class,
+							'values' => ['type' => 'int'],
+						],
+					],
+				],
+			],
+		]);
+		$incompleteM2M = $incompleteRegistry->getCollection('articles');
+		$m2mTarget = $incompleteRegistry->getCollection('labels');
+		$bareM2M = $incompleteM2M?->getRelation('labels');
 		self::assertInstanceOf(M2MRelation::class, $bareM2M);
 		self::assertSame([$m2mTarget], $bareM2M->getMembershipCollections());
 	}
@@ -236,14 +269,14 @@ final class ScopeTest extends TestCase
 
 	private function makeRegistry(): Registry
 	{
-		$registry = new Registry();
+		$definitions = new Definitions();
 
-		$users = $registry->collection('users')->primaryKey('id');
+		$users = $definitions->collection('users')->primaryKey('id');
 		$users->field('id', 'int')->end();
 		$users->field('tenantId', 'int')->column('tenant_id')->end();
 		$users->field('name', 'string')->end();
 
-		$posts = $registry->collection('posts')->primaryKey('id');
+		$posts = $definitions->collection('posts')->primaryKey('id');
 		$posts->field('id', 'int')->end();
 		$posts->field('userId', 'int')->column('user_id')->end();
 		$posts->field('tenantId', 'int')->column('tenant_id')->end();
@@ -260,14 +293,15 @@ final class ScopeTest extends TestCase
 				->outerKey('tagId')
 				->end();
 
-		$tags = $registry->collection('tags')->primaryKey('id');
+		$tags = $definitions->collection('tags')->primaryKey('id');
 		$tags->field('id', 'int')->end();
 		$tags->field('name', 'string')->end();
 
-		$postTags = $registry->collection('post_tags');
+		$postTags = $definitions->collection('post_tags');
 		$postTags->field('postId', 'int')->column('post_id')->end();
 		$postTags->field('tagId', 'int')->column('tag_id')->end();
 		$postTags->field('deletedAt', 'string')->column('deleted_at')->nullable(true)->end();
+		$registry = $definitions->build();
 
 		return $registry;
 	}

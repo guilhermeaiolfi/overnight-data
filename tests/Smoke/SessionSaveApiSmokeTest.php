@@ -6,7 +6,7 @@ namespace Tests\ON\Data\Smoke;
 
 use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\Definition\Registry;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Exception\SyncException;
@@ -623,12 +623,15 @@ final class SessionSaveApiSmokeTest extends TestCase
 		$harness->exec('INSERT INTO departments (id, code) VALUES (1, NULL)');
 		$harness->exec('INSERT INTO employees (id, department_code) VALUES (10, NULL)');
 
-		$registry = new Registry();
-		$employees = $registry->collection('employees')->primaryKey('id')
+		$definitions = new Definitions();
+		$employees = $definitions->collection('employees')->primaryKey('id')
 			->field('id', 'int')->end()->field('department_code', 'string')->end();
-		$departments = $registry->collection('departments')->primaryKey('id')
+		$departments = $definitions->collection('departments')->primaryKey('id')
 			->field('id', 'int')->end()->field('code', 'string')->end();
 		$departments->hasMany('employees', 'employees')->innerKey('code')->outerKey('department_code');
+		$registry = $definitions->build();
+		$employees = $registry->getCollection('employees');
+		$departments = $registry->getCollection('departments');
 
 		$session = new Session($harness->commandExecutor);
 		$query = $harness->database->query($departments);
@@ -652,18 +655,20 @@ final class SessionSaveApiSmokeTest extends TestCase
 		$pkHarness->exec("INSERT INTO users (id, name) VALUES (1, 'Ada'), (2, 'Grace')");
 		$pkHarness->exec("INSERT INTO profiles (user_id, bio) VALUES (1, 'Bio')");
 
-		$pkRegistry = new Registry();
-		$pkRegistry->collection('profiles')
+		$definitions = new Definitions();
+		$definitions->collection('profiles')
 			->table('profiles')
 			->primaryKey('user_id')
 			->field('user_id', 'int')->end()
 			->field('bio', 'string')->end();
-		$pkUsers = $pkRegistry->collection('users')
+		$pkUsers = $definitions->collection('users')
 			->table('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('name', 'string')->end();
 		$pkUsers->hasOne('profile', 'profiles')->innerKey('id')->outerKey('user_id')->nullable(true);
+		$pkRegistry = $definitions->build();
+		$pkUsers = $pkRegistry->getCollection('users');
 
 		$pkSession = new Session($pkHarness->commandExecutor);
 		$pkQuery1 = $pkHarness->database->query($pkUsers);
@@ -697,14 +702,16 @@ final class SessionSaveApiSmokeTest extends TestCase
 		$cycleHarness = SqliteMemoryHarness::create();
 		$cycleHarness->exec('CREATE TABLE nodes (id INTEGER PRIMARY KEY AUTOINCREMENT, parent_id INTEGER, label TEXT)');
 
-		$cycleRegistry = new Registry();
-		$nodes = $cycleRegistry->collection('nodes')
+		$definitions = new Definitions();
+		$nodes = $definitions->collection('nodes')
 			->table('nodes')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('parent_id', 'int')->end()
 			->field('label', 'string')->end();
 		$nodes->belongsTo('parent', 'nodes')->innerKey('parent_id')->outerKey('id')->nullable(true);
+		$cycleRegistry = $definitions->build();
+		$nodes = $cycleRegistry->getCollection('nodes');
 
 		$cycleSession = new Session($cycleHarness->commandExecutor);
 		$nodeQuery = new SelectQuery($nodes);
@@ -743,30 +750,30 @@ final class SessionSaveApiSmokeTest extends TestCase
 	 */
 	private function fullRelationRegistry(): array
 	{
-		$registry = new Registry();
-		$profiles = $registry->collection('profiles')
+		$definitions = new Definitions();
+		$profiles = $definitions->collection('profiles')
 			->table('profiles')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('label', 'string')->end()
 			->field('user_id', 'int')->end();
-		$posts = $registry->collection('posts')
+		$posts = $definitions->collection('posts')
 			->table('posts')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('title', 'string')->end()
 			->field('user_id', 'int')->end();
-		$tags = $registry->collection('tags')
+		$tags = $definitions->collection('tags')
 			->table('tags')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('label', 'string')->end();
-		$registry->collection('user_tag')
+		$definitions->collection('user_tag')
 			->table('user_tag')
 			->field('user_id', 'int')->end()
 			->field('tag_id', 'int')->end()
 			->end();
-		$users = $registry->collection('users')
+		$users = $definitions->collection('users')
 			->table('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
@@ -783,6 +790,10 @@ final class SessionSaveApiSmokeTest extends TestCase
 				->outerKey('tag_id')
 				->end();
 		$posts->belongsTo('author', 'users')->innerKey('user_id')->outerKey('id')->nullable(true);
+		$registry = $definitions->build();
+		$posts = $registry->getCollection('posts');
+		$tags = $registry->getCollection('tags');
+		$users = $registry->getCollection('users');
 
 		return [$users, $posts, $tags];
 	}
@@ -792,13 +803,15 @@ final class SessionSaveApiSmokeTest extends TestCase
 	 */
 	private function flatRegistry(bool $autoIncrement = true): array
 	{
-		$registry = new Registry();
-		$users = $registry->collection('users')
+		$definitions = new Definitions();
+		$users = $definitions->collection('users')
 			->table('users')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement($autoIncrement)->end()
 			->field('name', 'string')->end()
 			->field('email', 'string')->end();
+		$registry = $definitions->build();
+		$users = $registry->getCollection('users');
 
 		return [$users];
 	}
@@ -808,19 +821,22 @@ final class SessionSaveApiSmokeTest extends TestCase
 	 */
 	private function profileRegistry(): array
 	{
-		$registry = new Registry();
-		$profiles = $registry->collection('profiles')
+		$definitions = new Definitions();
+		$profiles = $definitions->collection('profiles')
 			->table('profiles')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('name', 'string')->end();
-		$users = $registry->collection('users')
+		$users = $definitions->collection('users')
 			->table('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('profile_id', 'int')->end()
 			->field('name', 'string')->end();
 		$users->belongsTo('profile', 'profiles')->innerKey('profile_id')->outerKey('id')->nullable(true);
+		$registry = $definitions->build();
+		$profiles = $registry->getCollection('profiles');
+		$users = $registry->getCollection('users');
 
 		return [$users, $profiles];
 	}
@@ -830,17 +846,17 @@ final class SessionSaveApiSmokeTest extends TestCase
 	 */
 	private function m2mRegistry(bool $autoIncrementPosts = true): array
 	{
-		$registry = new Registry();
-		$posts = $registry->collection('posts')
+		$definitions = new Definitions();
+		$posts = $definitions->collection('posts')
 			->table('posts')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement($autoIncrementPosts)->end()
 			->field('title', 'string')->end();
-		$registry->collection('user_post')
+		$definitions->collection('user_post')
 			->table('user_post')
 			->field('user_id', 'int')->end()
 			->field('post_id', 'int')->end();
-		$users = $registry->collection('users')
+		$users = $definitions->collection('users')
 			->table('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
@@ -853,6 +869,9 @@ final class SessionSaveApiSmokeTest extends TestCase
 				->innerKey('user_id')
 				->outerKey('post_id')
 				->end();
+		$registry = $definitions->build();
+		$posts = $registry->getCollection('posts');
+		$users = $registry->getCollection('users');
 
 		return [$users, $posts];
 	}

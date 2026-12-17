@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\Smoke;
 
-use ON\Data\Definition\Registry;
+use ON\Data\Definition\Definitions;
 use ON\Data\ORM\Session;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
@@ -22,25 +22,26 @@ final class WritableProjectionSmokeTest extends TestCase
 		$harness->exec("INSERT INTO companies (id, name) VALUES (5, 'Acme')");
 		$harness->exec("INSERT INTO users (id, company_id, name) VALUES (1, 5, 'Ada')");
 
-		$registry = new Registry();
+		$definitions = new Definitions();
 
-		$registry->collection('users')
+		$definitions->collection('users')
 			->table('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('company_id', 'int')->end()
 			->field('name', 'string')->end();
 
-		$registry->collection('companies')
+		$definitions->collection('companies')
 			->table('companies')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('name', 'string')->end();
 
-		$registry->getCollection('users')
+		$definitions->getCollection('users')
 			->belongsTo('company', 'companies')
 			->innerKey('company_id')
 			->outerKey('id');
+		$registry = $definitions->build();
 
 		$users = $registry->getCollection('users');
 		$session = new Session($harness->commandExecutor);
@@ -67,19 +68,20 @@ final class WritableProjectionSmokeTest extends TestCase
 		$harness->exec("INSERT INTO users (id, manager_id, name) VALUES (9, NULL, 'Boss')");
 		$harness->exec("INSERT INTO users (id, manager_id, name) VALUES (1, 9, 'Ada')");
 
-		$registry = new Registry();
+		$definitions = new Definitions();
 
-		$registry->collection('users')
+		$definitions->collection('users')
 			->table('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('manager_id', 'int')->end()
 			->field('name', 'string')->end();
 
-		$registry->getCollection('users')
+		$definitions->getCollection('users')
 			->belongsTo('manager', 'users')
 			->innerKey('manager_id')
 			->outerKey('id');
+		$registry = $definitions->build();
 
 		$users = $registry->getCollection('users');
 		$session = new Session($harness->commandExecutor);
@@ -109,25 +111,26 @@ final class WritableProjectionSmokeTest extends TestCase
 		$harness->exec("INSERT INTO companies (id, name) VALUES (5, 'Acme')");
 		$harness->exec("INSERT INTO users (id, company_id, name) VALUES (1, 5, 'Ada')");
 
-		$registry = new Registry();
+		$definitions = new Definitions();
 
-		$registry->collection('users')
+		$definitions->collection('users')
 			->table('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('company_id', 'int')->end()
 			->field('name', 'string')->end();
 
-		$registry->collection('companies')
+		$definitions->collection('companies')
 			->table('companies')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('name', 'string')->end();
 
-		$registry->getCollection('users')
+		$definitions->getCollection('users')
 			->belongsTo('company', 'companies')
 			->innerKey('company_id')
 			->outerKey('id');
+		$registry = $definitions->build();
 
 		$users = $registry->getCollection('users');
 		$session = new Session($harness->commandExecutor);

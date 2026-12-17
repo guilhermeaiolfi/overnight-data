@@ -12,7 +12,7 @@ use ON\Data\Database\Sql\SqlCommandCompiler;
 use ON\Data\Database\Sql\SqlCommandExecutor;
 use ON\Data\Database\SqlRuntimeFactory;
 use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\Definition\Registry;
+use ON\Data\Definition\Definitions;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\ORM\Exception\InvalidCommandException;
 use ON\Data\ORM\Exception\UnexpectedAffectedRowsException;
@@ -90,10 +90,11 @@ final class ConditionalRowCommandTest extends TestCase
 		$customPdo = new PDO('sqlite::memory:');
 		$customPdo->exec('CREATE TABLE items (id INTEGER PRIMARY KEY, status TEXT NOT NULL)');
 		$customPdo->exec("INSERT INTO items VALUES (1, 'draft')");
-		$items = (new Registry())->collection('items')
+		$items = (new Definitions())->collection('items')
 			->primaryKey('id')
 			->field('id', 'int')->end()
-			->field('status', 'custom')->end();
+			->field('status', 'custom')->end()
+			->end()->build()->getCollection('items');
 
 		$gateway = ConversionGateway::createDefault();
 		$gateway->getMapperManager()->register(CustomFieldType::class);
@@ -278,12 +279,12 @@ final class ConditionalRowCommandTest extends TestCase
 		$pdo->exec('CREATE TABLE users (id INTEGER PRIMARY KEY, code TEXT NOT NULL)');
 		$pdo->exec('CREATE TABLE app_posts (id INTEGER PRIMARY KEY, user_id INTEGER, title TEXT, tag TEXT, published_at TEXT, author_code TEXT)');
 
-		$registry = new Registry();
-		$users = $registry->collection('users')
+		$definitions = new Definitions();
+		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('code', 'string')->end();
-		$posts = $registry->collection('posts')
+		$posts = $definitions->collection('posts')
 			->table('app_posts')
 			->primaryKey('id')
 			->field('id', 'int')->end()
@@ -292,6 +293,9 @@ final class ConditionalRowCommandTest extends TestCase
 			->field('tag', 'string')->end()
 			->field('published_at', 'datetime')->end()
 			->field('author_code', 'string')->end();
+		$registry = $definitions->build();
+		$users = $registry->getCollection('users');
+		$posts = $registry->getCollection('posts');
 
 		return [$pdo, $posts, $users];
 	}

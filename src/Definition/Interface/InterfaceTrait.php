@@ -5,48 +5,38 @@ declare(strict_types=1);
 namespace ON\Data\Definition\Interface;
 
 use ON\Data\Definition\Exception\InvalidDefinitionClassException;
-use ON\Data\Definition\Internal\DefinitionFactory;
 
 trait InterfaceTrait
 {
-	protected ?InterfaceInterface $interface = null;
-
 	/**
+	 * Configure or resume the editor widget interface for this UI plugin.
+	 *
 	 * @template T of InterfaceInterface
 	 * @param class-string<T> $className
 	 * @return T
 	 */
 	public function interface(string $className): InterfaceInterface
 	{
-		if (isset($this->items['interface']) && is_array($this->items['interface'])) {
-			$interface = $this->getInterface();
-			if ($interface::class !== $className) {
-				throw new InvalidDefinitionClassException(sprintf('Invalid interface class "%s".', $className));
-			}
+		$this->assertMutable();
 
-			return $interface;
-		}
+		/** @var T $interface */
+		$interface = $this->child('interface', $className, InterfaceInterface::class, 'interface');
 
-		$this->items['interface'] = [];
-		$interfaceItems = &$this->items['interface'];
-		$this->interface = DefinitionFactory::createInterface($this, 'interface', $interfaceItems, $className);
+		return $interface;
+	}
 
-		return $this->interface;
+	public function hasInterface(): bool
+	{
+		return $this->hasChild('interface');
 	}
 
 	public function getInterface(): InterfaceInterface
 	{
-		if ($this->interface !== null) {
-			return $this->interface;
-		}
-
-		if (! isset($this->items['interface']) || ! is_array($this->items['interface'])) {
+		$interface = $this->getChild('interface', InterfaceInterface::class, 'interface');
+		if ($interface === null) {
 			throw new InvalidDefinitionClassException('Interface definition is not configured.');
 		}
 
-		$interfaceItems = &$this->items['interface'];
-		$this->interface = DefinitionFactory::restoreInterface($this, 'interface', $interfaceItems);
-
-		return $this->interface;
+		return $interface;
 	}
-};
+}

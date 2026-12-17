@@ -4,81 +4,155 @@ declare(strict_types=1);
 
 namespace ON\Data\Definition;
 
-use InvalidArgumentException;
-use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\Definition\Exception\InvalidDefinitionDataException;
+use ON\Data\Definition\Exception\InvalidDefinitionClassException;
+use ON\Data\Definition\Internal\DefinitionEnvelope;
 use ON\Data\Definition\Internal\DefinitionFactory;
-use ON\Data\Support\Dot;
+use ON\Data\Definition\Internal\MetadataPath;
+use ON\Data\Definition\Internal\PlainData;
+use ON\Data\Support\DefinitionNode;
 
-class Registry extends Dot
+/**
+ * Sealed runtime registry of validated schema definitions.
+ *
+ * Obtain an instance from {@see Definitions::build()} (cold build) or
+ * {@see Registry::fromArray()} (warm restore from canonical exported cache data).
+ *
+ * @phpstan-consistent-constructor
+ */
+class Registry implements CollectionLookupInterface
 {
-	use MetadataTrait;
+	public const string FORMAT_KIND = 'registry';
 
-	/** @var array<string, CollectionInterface> */
-	private array $collections = [];
+	public const int FORMAT_VERSION = 1;
+
+	/** @var array<string, array<string, mixed>> */
+	private array $rawCollections;
+
+	/** @var array<string, ?CollectionInterface> */
+	private array $collections;
+
+	/** @var array<string, mixed> */
+	private array $metadata;
+
+	/** @var array<string, mixed> */
+	private array $passthrough;
 
 	/**
-	 * @param array<string, mixed>|null $items
+	 * @param array<string, array<string, mixed>> $collections
+	 * @param array<string, mixed> $metadata
+	 * @param array<string, mixed> $passthrough
 	 */
-	public function __construct(?array $items = null)
+	final protected function __construct(
+		array $collections = [],
+		array $metadata = [],
+		array $passthrough = [],
+	) {
+		$this->rawCollections = $collections;
+		$this->collections = $collections === []
+			? []
+			: array_fill_keys(array_keys($collections), null);
+		$this->metadata = $metadata;
+		$this->passthrough = $passthrough;
+	}
+
+	// Shallow cloning would leave materialized collections bound to the original registry.
+	final protected function __clone()
 	{
-		parent::__construct($items ?? ['collections' => []]);
-		if (! is_array($this->items['collections'] ?? null)) {
-			throw new InvalidArgumentException('Registry collections must be an array.');
-		}
 	}
 
 	/**
+	 * Warm-restore a sealed runtime registry from a canonical {@see toArray()} cache payload.
+	 *
+	 * Collections, members, plugins, and children restore lazily on first access with stable
+	 * object identity per registry instance. Accepts canonical exported cache arrays.
+	 *
+	 * @param array<array-key, mixed> $data
+	 */
+	public static function fromArray(array $data): static
+	{
+		$parsed = DefinitionEnvelope::parse(
+			$data,
+			self::FORMAT_KIND,
+			self::FORMAT_VERSION,
+			static::class . '::fromArray()',
+		);
+
+		/** @var array<string, mixed> $metadata */
+		$metadata = $parsed['metadata'] !== null && $parsed['metadata'] !== []
+			? PlainData::sanitizeArray($parsed['metadata'], 'registry[metadata]')
+			: [];
+
+		return new static($parsed['collections'], $metadata, $parsed['passthrough']);
+	}
+
+	/**
+	 * Export a fresh, detached, versioned plain-data cache array with no PHP references.
+	 *
 	 * @return array<string, mixed>
 	 */
-	public function all(): array
+	public function toArray(): array
 	{
-		$items = parent::all();
-		self::assertPlainData($items);
+		$collections = [];
+		foreach ($this->collections as $name => $entry) {
+			if ($entry !== null) {
+				if (! $entry instanceof DefinitionNode) {
+					throw new InvalidDefinitionClassException(sprintf(
+						'Collection "%s" (%s) must extend %s.',
+						$name,
+						$entry::class,
+						DefinitionNode::class,
+					));
+				}
 
-		return $items;
-	}
+				$payload = $entry->exportDefinition();
+			} else {
+				$payload = $this->rawCollections[$name];
+			}
 
-	public function collection(string $name, ?string $class = null): CollectionInterface
-	{
-		if (trim($name) === '') {
-			throw new InvalidArgumentException('Collection name cannot be empty.');
+			$collections[$name] = PlainData::sanitizeArray($payload, sprintf('registry[collections][%s]', $name));
 		}
 
-		if (isset($this->items['collections'][$name]) && is_array($this->items['collections'][$name])) {
-			$this->assertStoredClassMatches($this->items['collections'][$name], $class);
+		$result = [
+			'kind' => self::FORMAT_KIND,
+			'version' => self::FORMAT_VERSION,
+			'collections' => $collections,
+		];
 
-			return $this->getCollection($name) ?? throw new InvalidArgumentException(sprintf("Collection '%s' is not defined.", $name));
+		if ($this->metadata !== []) {
+			$result['metadata'] = PlainData::sanitizeArray($this->metadata, 'registry[metadata]');
 		}
 
-		$class ??= $this->defaultCollectionClass();
-		$this->items['collections'][$name] = [];
-		$slot = &$this->items['collections'][$name];
-		$this->collections[$name] = DefinitionFactory::create($this, $name, $slot, $class, CollectionInterface::class, 'collection', [
-			'table' => $name,
-		]);
+		foreach ($this->passthrough as $key => $value) {
+			$result[$key] = PlainData::sanitize($value, sprintf('registry[%s]', $key));
+		}
 
-		$trace = debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 2);
-		$this->collections[$name]->setFileDefinitionLocation($trace[1]['file'] ?? __FILE__);
-
-		return $this->collections[$name];
+		return $result;
 	}
 
 	public function getCollection(string $name): ?CollectionInterface
 	{
-		if (isset($this->collections[$name])) {
-			return $this->collections[$name];
-		}
-
-		if (! isset($this->items['collections'][$name]) || ! is_array($this->items['collections'][$name])) {
+		if (! array_key_exists($name, $this->collections)) {
 			return null;
 		}
 
-		$items = &$this->items['collections'][$name];
-		$this->collections[$name] = DefinitionFactory::restore($this, $name, $items, CollectionInterface::class, 'collection');
+		$cached = $this->collections[$name];
+		if ($cached !== null) {
+			return $cached;
+		}
 
-		return $this->collections[$name];
+		/** @var CollectionInterface $collection */
+		$collection = DefinitionFactory::restore(
+			$this,
+			$name,
+			$this->rawCollections[$name],
+			CollectionInterface::class,
+			'collection',
+		);
+		$this->collections[$name] = $collection;
+		unset($this->rawCollections[$name]);
+
+		return $collection;
 	}
 
 	/**
@@ -87,7 +161,7 @@ class Registry extends Dot
 	public function getCollections(): array
 	{
 		$collections = [];
-		foreach (array_keys($this->items['collections']) as $name) {
+		foreach (array_keys($this->collections) as $name) {
 			$collection = $this->getCollection((string) $name);
 			if ($collection !== null) {
 				$collections[$name] = $collection;
@@ -99,7 +173,7 @@ class Registry extends Dot
 
 	public function hasCollection(string $name): bool
 	{
-		return isset($this->items['collections'][$name]) && is_array($this->items['collections'][$name]);
+		return array_key_exists($name, $this->collections);
 	}
 
 	public function getDefinition(string $name): ?DefinitionInterface
@@ -112,6 +186,9 @@ class Registry extends Dot
 		return $this->hasCollection($name);
 	}
 
+	/**
+	 * @return array<string, list<string>>
+	 */
 	public function getDefinitionFiles(): array
 	{
 		$files = [];
@@ -128,56 +205,13 @@ class Registry extends Dot
 		return $files;
 	}
 
-	/**
-	 * @return class-string<CollectionInterface>
-	 */
-	protected function defaultCollectionClass(): string
+	public function getMetadata(string $key, mixed $default = null): mixed
 	{
-		return Collection::class;
+		return MetadataPath::get($this->metadata, $key, $default);
 	}
 
-	/**
-	 * @param array<string, mixed> $items
-	 */
-	private function assertStoredClassMatches(array $items, ?string $class): void
+	public function hasMetadata(string $key): bool
 	{
-		if ($class === null) {
-			return;
-		}
-
-		$storedClass = DefinitionFactory::requireStoredClass(
-			$items,
-			CollectionInterface::class,
-			'collection'
-		);
-
-		if ($storedClass !== $class) {
-			throw new InvalidArgumentException(
-				sprintf("Cannot redefine collection with class '%s'; stored class is '%s'.", $class, $storedClass)
-			);
-		}
-	}
-
-	private static function assertPlainData(mixed $value, string $path = 'root'): void
-	{
-		if (is_array($value)) {
-			foreach ($value as $key => $nestedValue) {
-				self::assertPlainData($nestedValue, sprintf('%s[%s]', $path, (string) $key));
-			}
-
-			return;
-		}
-
-		if (is_object($value)) {
-			throw new InvalidDefinitionDataException(sprintf('Definition export contains object data at %s.', $path));
-		}
-
-		if (is_resource($value)) {
-			throw new InvalidDefinitionDataException(sprintf('Definition export contains resource data at %s.', $path));
-		}
-
-		if (! is_string($value) && ! is_int($value) && ! is_float($value) && ! is_bool($value) && $value !== null) {
-			throw new InvalidDefinitionDataException(sprintf('Definition export contains unsupported data at %s.', $path));
-		}
+		return MetadataPath::has($this->metadata, $key);
 	}
 }

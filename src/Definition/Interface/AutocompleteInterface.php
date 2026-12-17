@@ -6,100 +6,86 @@ namespace ON\Data\Definition\Interface;
 
 class AutocompleteInterface extends AbstractInterface
 {
-	protected static function definitionDefaults(): array
+	protected static function optionSchema(): array
 	{
-		return array_replace(parent::definitionDefaults(), [
-			'trigger' => 'throttle',
-			'rate' => 500,
-			'placeholder' => null,
-			'url' => null,
-			'text_path' => null,
-			'value_path' => null,
-			'result_path' => null,
-		]);
+		return [
+			'trigger' => ['string', 'throttle'],
+			'rate' => ['int', 500],
+			'placeholder' => ['?string', null],
+			'url' => ['?string', null],
+			'text_path' => ['?string', null],
+			'value_path' => ['?string', null],
+			'result_path' => ['?string', null],
+		];
 	}
 
-	public function placeholder(array $placeholder): self
+	public function placeholder(?string $placeholder): static
 	{
-		$this->set('placeholder', $placeholder);
-
-		return $this;
+		return $this->set('placeholder', $placeholder);
 	}
 
 	public function getPlaceholder(): ?string
 	{
-		return is_string($this->get('placeholder')) ? $this->get('placeholder') : null;
+		return $this->getNullableString('placeholder');
 	}
 
-	public function trigger(bool $trigger): self
+	public function trigger(string $trigger): static
 	{
-		$this->set('trigger', $trigger);
-
-		return $this;
+		return $this->set('trigger', $trigger);
 	}
 
 	public function getTrigger(): string
 	{
-		return (string) $this->get('trigger');
+		return $this->getString('trigger', 'throttle');
 	}
 
-	public function rate(int $rate): self
+	public function rate(int $rate): static
 	{
-		$this->set('rate', $rate);
-
-		return $this;
+		return $this->set('rate', $rate);
 	}
 
 	public function getRate(): int
 	{
-		return (int) $this->get('rate');
+		return $this->getInt('rate', 500);
 	}
 
-	public function url(int $url): self
+	public function url(?string $url): static
 	{
-		$this->set('url', $url);
-
-		return $this;
+		return $this->set('url', $url);
 	}
 
 	public function getUrl(): ?string
 	{
-		return is_string($this->get('url')) ? $this->get('url') : null;
+		return $this->getNullableString('url');
 	}
 
-	public function textPath(int $text_path): self
+	public function textPath(?string $textPath): static
 	{
-		$this->set('text_path', $text_path);
-
-		return $this;
+		return $this->set('text_path', $textPath);
 	}
 
 	public function getTextPath(): ?string
 	{
-		return is_string($this->get('text_path')) ? $this->get('text_path') : null;
+		return $this->getNullableString('text_path');
 	}
 
-	public function valuePath(int $value_path): self
+	public function valuePath(?string $valuePath): static
 	{
-		$this->set('value_path', $value_path);
-
-		return $this;
+		return $this->set('value_path', $valuePath);
 	}
 
 	public function getValuePath(): ?string
 	{
-		return is_string($this->get('value_path')) ? $this->get('value_path') : null;
+		return $this->getNullableString('value_path');
 	}
 
-	public function resultPath(int $result_path): self
+	public function resultPath(?string $resultPath): static
 	{
-		$this->set('result_path', $result_path);
-
-		return $this;
+		return $this->set('result_path', $resultPath);
 	}
 
 	public function getResultPath(): ?string
 	{
-		return is_string($this->get('result_path')) ? $this->get('result_path') : null;
+		return $this->getNullableString('result_path');
 	}
 }

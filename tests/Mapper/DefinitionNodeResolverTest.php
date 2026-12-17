@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Tests\ON\Data\Mapper;
 
 use ON\Data\Definition\DefinitionInterface;
-use ON\Data\Definition\Registry;
+use ON\Data\Definition\Definitions;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Mapper\Exception\MappingException;
 use ON\Data\Mapper\MappingNode;
@@ -36,9 +36,11 @@ final class DefinitionNodeResolverTest extends TestCase
 
 	public function testDiscoversOneDirectDefinitionArgumentInAnyPosition(): void
 	{
-		$registry = new Registry();
-		$definition = $registry->collection('users');
-		$field = $definition->field('id', 'int')->nullable(true);
+		$definitions = new Definitions();
+		$definitions->collection('users')->field('id', 'int')->nullable(true);
+		$registry = $definitions->build();
+		$definition = $registry->getCollection('users');
+		$field = $definition->getField('id');
 		$resolver = new DefinitionNodeResolver();
 		$node = $this->node('id', '42', [new stdClass(), $definition]);
 
@@ -82,9 +84,12 @@ final class DefinitionNodeResolverTest extends TestCase
 
 	public function testMultipleDefinitionsFailClearlyAndIncludeNames(): void
 	{
-		$registry = new Registry();
-		$users = $registry->collection('users');
-		$posts = $registry->collection('posts');
+		$definitions = new Definitions();
+		$users = $definitions->collection('users');
+		$posts = $definitions->collection('posts');
+		$registry = $definitions->build();
+		$users = $registry->getCollection('users');
+		$posts = $registry->getCollection('posts');
 		$resolver = new DefinitionNodeResolver();
 		$node = $this->node('id', '42', [$users, new stdClass(), $posts]);
 
@@ -98,11 +103,14 @@ final class DefinitionNodeResolverTest extends TestCase
 
 	public function testAmbiguityIsEvaluatedFromCurrentArgumentsOnEachResolve(): void
 	{
-		$registry = new Registry();
-		$users = $registry->collection('users');
+		$definitions = new Definitions();
+		$users = $definitions->collection('users');
 		$users->field('id', 'int');
-		$posts = $registry->collection('posts');
+		$posts = $definitions->collection('posts');
 		$posts->field('id', 'int');
+		$registry = $definitions->build();
+		$users = $registry->getCollection('users');
+		$posts = $registry->getCollection('posts');
 		$resolver = new DefinitionNodeResolver();
 
 		try {
@@ -148,10 +156,12 @@ final class DefinitionNodeResolverTest extends TestCase
 
 	private function collectionDefinition(): DefinitionInterface
 	{
-		$registry = new Registry();
-		$definition = $registry->collection('users');
+		$definitions = new Definitions();
+		$definition = $definitions->collection('users');
 		$definition->field('id', 'int');
 		$definition->field('active', 'bool');
+		$registry = $definitions->build();
+		$definition = $registry->getCollection('users');
 
 		return $definition;
 	}

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\ON\Data\Query\Load;
 
 use ON\Data\Database\QueryExecutorInterface;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use ON\Data\ORM\Session;
 use ON\Data\Query\Relation\Loader\BelongsToLoader;
@@ -72,14 +73,14 @@ final class FetchSchemaPhase1Test extends TestCase
 
 	private function makeRegistry(): Registry
 	{
-		$registry = new Registry();
+		$definitions = new Definitions();
 
-		$authors = $registry->collection('authors');
+		$authors = $definitions->collection('authors');
 		$authors->field('id', 'int');
 		$authors->field('name', 'string');
 		$authors->primaryKey('id');
 
-		$posts = $registry->collection('posts');
+		$posts = $definitions->collection('posts');
 		$posts->field('id', 'int');
 		$posts->field('userId', 'int');
 		$posts->field('authorId', 'int');
@@ -91,7 +92,7 @@ final class FetchSchemaPhase1Test extends TestCase
 			->loader(BelongsToLoader::class)
 			->end();
 
-		$users = $registry->collection('users');
+		$users = $definitions->collection('users');
 		$users->field('id', 'int');
 		$users->field('name', 'string');
 		$users->primaryKey('id');
@@ -100,6 +101,7 @@ final class FetchSchemaPhase1Test extends TestCase
 			->outerKey('userId')
 			->loader(HasManyLoader::class)
 			->end();
+		$registry = $definitions->build();
 
 		return $registry;
 	}

@@ -6,6 +6,7 @@ namespace ON\Data\ORM\Record;
 
 use Closure;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\RuntimeDefinition;
 use ON\Data\Key;
 use ON\Data\ORM\CheckpointableInterface;
 use ON\Data\ORM\Exception\StateException;
@@ -41,6 +42,8 @@ final class RecordState implements CheckpointableInterface
 	 */
 	public static function new(CollectionInterface $collection, array $values = []): self
 	{
+		RuntimeDefinition::assertBuilt($collection, 'RecordState::new()');
+
 		return new self($collection, null, $values, RecordLifecycle::NEW);
 	}
 

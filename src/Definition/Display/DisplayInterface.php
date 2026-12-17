@@ -4,15 +4,15 @@ declare(strict_types=1);
 
 namespace ON\Data\Definition\Display;
 
+/**
+ * Read-only UI display configuration contract.
+ */
 interface DisplayInterface
 {
-	public function type(string $type): self;
-
 	public function getType(): string;
 
-	public function setOptions(array $options): self;
-
+	/**
+	 * @return array<string, mixed>
+	 */
 	public function getOptions(): array;
-
-	public function end(): mixed;
 }

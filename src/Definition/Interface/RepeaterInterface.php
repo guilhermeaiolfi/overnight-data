@@ -6,23 +6,31 @@ namespace ON\Data\Definition\Interface;
 
 class RepeaterInterface extends AbstractInterface
 {
-	protected static function definitionDefaults(): array
+	protected static function optionSchema(): array
 	{
-		return array_replace(parent::definitionDefaults(), [
-			'template' => null,
-			'create_new_label' => null,
-		]);
+		return [
+			'template' => ['?string', null],
+			'create_new_label' => ['?string', null],
+		];
 	}
 
-	public function template(string $template): self
+	public function template(?string $template): static
 	{
-		$this->set('template', $template);
-
-		return $this;
+		return $this->set('template', $template);
 	}
 
 	public function getTemplate(): ?string
 	{
-		return is_string($this->get('template')) ? $this->get('template') : null;
+		return $this->getNullableString('template');
+	}
+
+	public function createNewLabel(?string $label): static
+	{
+		return $this->set('create_new_label', $label);
+	}
+
+	public function getCreateNewLabel(): ?string
+	{
+		return $this->getNullableString('create_new_label');
 	}
 }

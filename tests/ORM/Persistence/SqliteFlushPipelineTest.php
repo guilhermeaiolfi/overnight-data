@@ -6,12 +6,12 @@ namespace Tests\ON\Data\ORM\Persistence;
 
 use DateTimeImmutable;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Field\Generator\GenerationContext;
 use ON\Data\Definition\Field\Generator\NowGenerator;
 use ON\Data\Definition\Field\Generator\PhpFieldGeneratorInterface;
 use ON\Data\Definition\Field\Generator\UuidGenerator;
 use ON\Data\Definition\Field\Generator\When;
-use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Exception\InvalidCommandException;
@@ -67,17 +67,20 @@ final class SqliteFlushPipelineTest extends TestCase
 		$db->exec("INSERT INTO users (id, name) VALUES (1, 'Ada'), (2, 'Grace')");
 		$db->exec("INSERT INTO posts (id, user_id, title) VALUES (5, NULL, 'Old')");
 
-		$registry = new Registry();
-		$posts = $registry->collection('posts')
+		$definitions = new Definitions();
+		$posts = $definitions->collection('posts')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('user_id', 'int')->nullable(true)->end()
 			->field('title', 'string')->end();
-		$users = $registry->collection('users')
+		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('name', 'string')->end();
 		$users->hasMany('posts', 'posts')->innerKey('id')->outerKey('user_id')->nullable(true);
+		$registry = $definitions->build();
+		$posts = $registry->getCollection('posts');
+		$users = $registry->getCollection('users');
 
 		$spy = new SqliteSpyExecutor($db->commandExecutor);
 		$session = new Session($spy);
@@ -145,23 +148,27 @@ final class SqliteFlushPipelineTest extends TestCase
 		$db->exec("INSERT INTO posts (id, user_id, title) VALUES (10, 1, 'Post')");
 		$db->exec("INSERT INTO profiles (id, user_id, bio) VALUES (100, 1, 'OldBio'), (200, NULL, 'NewBio')");
 
-		$registry = new Registry();
-		$posts = $registry->collection('posts')
+		$definitions = new Definitions();
+		$posts = $definitions->collection('posts')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('user_id', 'int')->nullable(true)->end()
 			->field('title', 'string')->end();
-		$profiles = $registry->collection('profiles')
+		$profiles = $definitions->collection('profiles')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('user_id', 'int')->nullable(true)->end()
 			->field('bio', 'string')->end();
-		$users = $registry->collection('users')
+		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('name', 'string')->end();
 		$users->hasMany('posts', 'posts')->innerKey('id')->outerKey('user_id')->nullable(true);
 		$users->hasOne('profile', 'profiles')->innerKey('id')->outerKey('user_id')->exclusive(true);
+		$registry = $definitions->build();
+		$posts = $registry->getCollection('posts');
+		$profiles = $registry->getCollection('profiles');
+		$users = $registry->getCollection('users');
 
 		// HasOne replacement on UNIQUE(user_id) deletes exclusive old profile before assigning new one.
 		$session = new Session($db->commandExecutor);
@@ -323,19 +330,19 @@ final class SqliteFlushPipelineTest extends TestCase
 		$db->exec("INSERT INTO person_tag (person_code, tag_id) VALUES ('old', 1)");
 		$db->exec("INSERT INTO notes (id, person_code, body) VALUES (10, 'old', 'First'), (20, NULL, 'Second')");
 
-		$registry = new Registry();
-		$tags = $registry->collection('tags')->primaryKey('id')->field('id', 'int')->end()->field('label', 'string')->end();
-		$through = $registry->collection('person_tag')
+		$definitions = new Definitions();
+		$tags = $definitions->collection('tags')->primaryKey('id')->field('id', 'int')->end()->field('label', 'string')->end();
+		$through = $definitions->collection('person_tag')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('person_code', 'string')->end()
 			->field('tag_id', 'int')->end();
-		$notes = $registry->collection('notes')
+		$notes = $definitions->collection('notes')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('person_code', 'string')->nullable(true)->end()
 			->field('body', 'string')->end();
-		$people = $registry->collection('people')
+		$people = $definitions->collection('people')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('code', 'string')->end()
@@ -349,6 +356,10 @@ final class SqliteFlushPipelineTest extends TestCase
 				->outerKey('tag_id')
 				->end();
 		$people->hasMany('notes', 'notes')->innerKey('code')->outerKey('person_code')->nullable(true);
+		$registry = $definitions->build();
+		$tags = $registry->getCollection('tags');
+		$notes = $registry->getCollection('notes');
+		$people = $registry->getCollection('people');
 
 		$spy = new SqliteSpyExecutor($db->commandExecutor);
 		$session = new Session($spy);
@@ -419,15 +430,19 @@ final class SqliteFlushPipelineTest extends TestCase
 		$db->exec('INSERT INTO tags VALUES (2, 10)');
 		$db->exec('INSERT INTO user_tag VALUES (1, 10)');
 
-		$registry = new Registry();
-		$users = $registry->collection('users')->primaryKey('id')->field('id', 'int')->end();
-		$codes = $registry->collection('codes')->primaryKey('id')->field('id', 'int')->end();
-		$tags = $registry->collection('tags')->primaryKey('id')->field('id', 'int')->end()->field('code_id', 'int')->end();
-		$registry->collection('user_tag')->field('user_id', 'int')->end()->field('tag_code', 'int')->end();
+		$definitions = new Definitions();
+		$users = $definitions->collection('users')->primaryKey('id')->field('id', 'int')->end();
+		$codes = $definitions->collection('codes')->primaryKey('id')->field('id', 'int')->end();
+		$tags = $definitions->collection('tags')->primaryKey('id')->field('id', 'int')->end()->field('code_id', 'int')->end();
+		$definitions->collection('user_tag')->field('user_id', 'int')->end()->field('tag_code', 'int')->end();
 		$tags->belongsTo('code', 'codes')->innerKey('code_id')->outerKey('id')->end();
 		$users->relation('tags', M2MRelation::class)
 			->collection('tags')->innerKey('id')->outerKey('code_id')
 			->through('user_tag')->innerKey('user_id')->outerKey('tag_code')->end();
+		$registry = $definitions->build();
+		$users = $registry->getCollection('users');
+		$codes = $registry->getCollection('codes');
+		$tags = $registry->getCollection('tags');
 
 		$spy = new SqliteSpyExecutor($db->commandExecutor);
 		$session = new Session($spy);
@@ -458,13 +473,16 @@ final class SqliteFlushPipelineTest extends TestCase
 		$db->exec('INSERT INTO tags VALUES (2, 1, 10)');
 		$db->exec('INSERT INTO user_tag VALUES (10, 1, 2)');
 
-		$registry = new Registry();
-		$users = $registry->collection('users')->primaryKey('id')->field('id', 'int')->end()->field('tenant_id', 'int')->end();
-		$tags = $registry->collection('tags')->primaryKey('id', 'shard_id')->field('id', 'int')->end()->field('shard_id', 'int')->end()->field('tenant_id', 'int')->end();
-		$registry->collection('user_tag')->field('tenant_id', 'int')->end()->field('user_id', 'int')->end()->field('tag_id', 'int')->end();
+		$definitions = new Definitions();
+		$users = $definitions->collection('users')->primaryKey('id')->field('id', 'int')->end()->field('tenant_id', 'int')->end();
+		$tags = $definitions->collection('tags')->primaryKey('id', 'shard_id')->field('id', 'int')->end()->field('shard_id', 'int')->end()->field('tenant_id', 'int')->end();
+		$definitions->collection('user_tag')->field('tenant_id', 'int')->end()->field('user_id', 'int')->end()->field('tag_id', 'int')->end();
 		$users->relation('tags', M2MRelation::class)
 			->collection('tags')->innerKey(['tenant_id', 'id'])->outerKey(['tenant_id', 'id'])
 			->through('user_tag')->innerKey(['tenant_id', 'user_id'])->outerKey(['tenant_id', 'tag_id'])->end();
+		$registry = $definitions->build();
+		$users = $registry->getCollection('users');
+		$tags = $registry->getCollection('tags');
 
 		$spy = new SqliteSpyExecutor($db->commandExecutor);
 		$session = new Session($spy);
@@ -514,17 +532,17 @@ final class SqliteFlushPipelineTest extends TestCase
 		$db->exec('CREATE TABLE tags (id INTEGER PRIMARY KEY AUTOINCREMENT, tenant_id INTEGER NOT NULL, label TEXT NOT NULL)');
 		$db->exec('CREATE TABLE user_tag (tenant_id INTEGER NOT NULL, user_id INTEGER NOT NULL REFERENCES users(id), tag_id INTEGER NOT NULL REFERENCES tags(id), PRIMARY KEY (user_id, tag_id))');
 
-		$registry = new Registry();
-		$tags = $registry->collection('tags')
+		$definitions = new Definitions();
+		$tags = $definitions->collection('tags')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('tenant_id', 'int')->generator(TenantGenerator::class, 10, When::INSERT)->end()
 			->field('label', 'string')->end();
-		$registry->collection('user_tag')
+		$definitions->collection('user_tag')
 			->field('tenant_id', 'int')->end()
 			->field('user_id', 'int')->end()
 			->field('tag_id', 'int')->end();
-		$users = $registry->collection('users')
+		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('tenant_id', 'int')->generator(TenantGenerator::class, 10, When::INSERT)->end()
@@ -538,6 +556,9 @@ final class SqliteFlushPipelineTest extends TestCase
 				->outerKey('tag_id')
 				->end()
 			->persistencePlanner(SharedTenantM2mPlanner::class);
+		$registry = $definitions->build();
+		$tags = $registry->getCollection('tags');
+		$users = $registry->getCollection('users');
 
 		// Deferred match (both generate tenant_id = 10 on INSERT) commits cleanly.
 		$session = new Session($db->commandExecutor);
@@ -582,17 +603,17 @@ final class SqliteFlushPipelineTest extends TestCase
 		}
 
 		// Deferred mismatch fails at execution time inside transaction and rolls back both parent inserts.
-		$mismatchRegistry = new Registry();
-		$mTags = $mismatchRegistry->collection('tags')
+		$definitions = new Definitions();
+		$mTags = $definitions->collection('tags')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('tenant_id', 'int')->generator(TenantGenerator::class, 99, When::INSERT)->end()
 			->field('label', 'string')->end();
-		$mismatchRegistry->collection('user_tag')
+		$definitions->collection('user_tag')
 			->field('tenant_id', 'int')->end()
 			->field('user_id', 'int')->end()
 			->field('tag_id', 'int')->end();
-		$mUsers = $mismatchRegistry->collection('users')
+		$mUsers = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('tenant_id', 'int')->generator(TenantGenerator::class, 10, When::INSERT)->end()
@@ -606,6 +627,9 @@ final class SqliteFlushPipelineTest extends TestCase
 				->outerKey('tag_id')
 				->end()
 			->persistencePlanner(SharedTenantM2mPlanner::class);
+		$mismatchRegistry = $definitions->build();
+		$mTags = $mismatchRegistry->getCollection('tags');
+		$mUsers = $mismatchRegistry->getCollection('users');
 
 		$deferSession = new Session($db->commandExecutor);
 		$deferUser = (object) ['name' => 'RolledBackUser'];
@@ -630,24 +654,28 @@ final class SqliteFlushPipelineTest extends TestCase
 		$db->exec('CREATE TABLE tags (id TEXT PRIMARY KEY, label TEXT NOT NULL)');
 		$db->exec('CREATE TABLE user_tag (id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), tag_id TEXT NOT NULL REFERENCES tags(id), attached_at TEXT NOT NULL)');
 
-		$registry = new Registry();
-		$tags = $registry->collection('tags')
+		$definitions = new Definitions();
+		$tags = $definitions->collection('tags')
 			->primaryKey('id')
 			->field('id', 'string')->generator(UuidGenerator::class, null, When::INSERT)->end()
 			->field('label', 'string')->end();
-		$through = $registry->collection('user_tag')
+		$through = $definitions->collection('user_tag')
 			->primaryKey('id')
 			->field('id', 'string')->generator(UuidGenerator::class, null, When::INSERT)->end()
 			->field('user_id', 'string')->end()
 			->field('tag_id', 'string')->end()
 			->field('attached_at', 'datetime')->generator(NowGenerator::class, 'UTC', When::INSERT)->end();
-		$users = $registry->collection('users')
+		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'string')->generator(UuidGenerator::class, null, When::INSERT)->end()
 			->field('name', 'string')->end()
 			->field('created_at', 'datetime')->generator(NowGenerator::class, 'UTC', When::INSERT)->end();
 		$users->hasMany('pivots', 'user_tag')->innerKey('id')->outerKey('user_id');
 		$tags->hasMany('pivots', 'user_tag')->innerKey('id')->outerKey('tag_id');
+		$registry = $definitions->build();
+		$tags = $registry->getCollection('tags');
+		$through = $registry->getCollection('user_tag');
+		$users = $registry->getCollection('users');
 
 		$session = new Session($db->commandExecutor);
 		$user = RecordState::new($users, ['name' => 'Ada']);
@@ -701,10 +729,11 @@ final class SqliteFlushPipelineTest extends TestCase
 	{
 		$db = $this->createHarness();
 		$db->exec('CREATE TABLE items (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL)');
-		$items = (new Registry())->collection('items')
+		$items = (new Definitions())->collection('items')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
-			->field('title', 'string')->end();
+			->field('title', 'string')->end()
+			->end()->build()->getCollection('items');
 
 		// Unjournaled flush rejects active outer transaction.
 		$db->connection->nativeDriver()->beginTransaction();
@@ -777,17 +806,20 @@ final class SqliteFlushPipelineTest extends TestCase
 		$db->exec('CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL)');
 		$db->exec('CREATE TABLE posts (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL REFERENCES users(id), title TEXT NOT NULL CHECK (length(title) > 0))');
 
-		$registry = new Registry();
-		$posts = $registry->collection('posts')
+		$definitions = new Definitions();
+		$posts = $definitions->collection('posts')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('user_id', 'int')->end()
 			->field('title', 'string')->end();
-		$users = $registry->collection('users')
+		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('name', 'string')->end();
 		$users->hasMany('posts', 'posts')->innerKey('id')->outerKey('user_id');
+		$registry = $definitions->build();
+		$posts = $registry->getCollection('posts');
+		$users = $registry->getCollection('users');
 
 		$history = new FlushHistory();
 		$session = new Session($db->commandExecutor, observer: $history);
@@ -840,12 +872,14 @@ final class SqliteFlushPipelineTest extends TestCase
 		$db->exec('INSERT INTO users (id) VALUES (1)');
 		$db->exec("INSERT INTO posts (id, user_id, title) VALUES (5, 1, 'old')");
 
-		$registry = new Registry();
-		$posts = $registry->collection('posts')
+		$definitions = new Definitions();
+		$posts = $definitions->collection('posts')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('user_id', 'int')->end()
 			->field('title', 'string')->end();
+		$registry = $definitions->build();
+		$posts = $registry->getCollection('posts');
 		$spy = new SqliteSpyExecutor($db->commandExecutor);
 		$session = new Session($spy);
 		$loaded = $this->loadPostById($db, $session, $posts, 5);
@@ -904,13 +938,13 @@ final class SqliteFlushPipelineTest extends TestCase
 		$db->exec('CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL)');
 		$db->exec('CREATE TABLE logs (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL REFERENCES users(id), message TEXT NOT NULL)');
 
-		$registry = new Registry();
-		$logs = $registry->collection('logs')
+		$definitions = new Definitions();
+		$logs = $definitions->collection('logs')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('user_id', 'int')->end()
 			->field('message', 'string')->end();
-		$users = $registry->collection('users')
+		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('name', 'string')->end();
@@ -919,6 +953,9 @@ final class SqliteFlushPipelineTest extends TestCase
 			->innerKey('id')
 			->outerKey('user_id')
 			->persistencePlanner(CustomAuditRelationPlanner::class);
+		$registry = $definitions->build();
+		$logs = $registry->getCollection('logs');
+		$users = $registry->getCollection('users');
 
 		$session = new Session($db->commandExecutor);
 		$user = (object) ['name' => 'Ada'];
@@ -942,10 +979,11 @@ final class SqliteFlushPipelineTest extends TestCase
 		$db->exec('CREATE TABLE items (id INTEGER PRIMARY KEY, title TEXT NOT NULL)');
 		$db->exec("INSERT INTO items (id, title) VALUES (1, 'Original')");
 
-		$items = (new Registry())->collection('items')
+		$items = (new Definitions())->collection('items')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
-			->field('title', 'string')->end();
+			->field('title', 'string')->end()
+			->end()->build()->getCollection('items');
 
 		$history = new FlushHistory();
 		$session = new Session($db->commandExecutor, observer: $history);
@@ -1000,17 +1038,20 @@ final class SqliteFlushPipelineTest extends TestCase
 		$db->exec('CREATE TABLE logs (id INTEGER PRIMARY KEY AUTOINCREMENT, note TEXT NOT NULL)');
 		$db->exec("INSERT INTO items (id, version, title) VALUES (1, 2, 'ConcurrentTitle')");
 
-		$registry = new Registry();
-		$items = $registry->collection('items')
+		$definitions = new Definitions();
+		$items = $definitions->collection('items')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('version', 'int')->end()
 			->field('title', 'string')->end();
-		$logs = $registry->collection('logs')
+		$logs = $definitions->collection('logs')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('note', 'string')->end();
-		$items->hasMany('logs', 'logs')->persistencePlanner(RecordingRelationPersistencePlanner::class);
+		$items->hasMany('logs', 'logs')->innerKey('id')->outerKey('id')->persistencePlanner(RecordingRelationPersistencePlanner::class);
+		$registry = $definitions->build();
+		$items = $registry->getCollection('items');
+		$logs = $registry->getCollection('logs');
 
 		$history = new FlushHistory();
 		$session = new Session($db->commandExecutor, observer: $history);
@@ -1107,17 +1148,20 @@ final class SqliteFlushPipelineTest extends TestCase
 		$db->exec('CREATE TABLE logs (id INTEGER PRIMARY KEY AUTOINCREMENT, note TEXT NOT NULL)');
 		$db->exec("INSERT INTO items (id, version, title) VALUES (1, 1, 'Initial')");
 
-		$registry = new Registry();
-		$items = $registry->collection('items')
+		$definitions = new Definitions();
+		$items = $definitions->collection('items')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('version', 'int')->end()
 			->field('title', 'string')->end();
-		$logs = $registry->collection('logs')
+		$logs = $definitions->collection('logs')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('note', 'string')->end();
-		$items->hasMany('logs', 'logs')->persistencePlanner(RecordingRelationPersistencePlanner::class);
+		$items->hasMany('logs', 'logs')->innerKey('id')->outerKey('id')->persistencePlanner(RecordingRelationPersistencePlanner::class);
+		$registry = $definitions->build();
+		$items = $registry->getCollection('items');
+		$logs = $registry->getCollection('logs');
 
 		// 1) Zero-row guarded update evicts stale DTO from RepresentationStateStore.
 		$session = new Session($db->commandExecutor);
@@ -1175,12 +1219,16 @@ final class SqliteFlushPipelineTest extends TestCase
 		$relDb->exec("INSERT INTO posts (id, user_id, title) VALUES (10, 1, 'P1'), (20, 1, 'P2'), (30, NULL, 'P3')");
 		$relDb->exec("INSERT INTO profiles (id, user_id, bio) VALUES (100, 1, 'Old'), (200, NULL, 'New')");
 
-		$reg = new Registry();
-		$posts = $reg->collection('posts')->primaryKey('id')->field('id', 'int')->end()->field('user_id', 'int')->nullable(true)->end()->field('title', 'string')->end();
-		$profiles = $reg->collection('profiles')->primaryKey('id')->field('id', 'int')->end()->field('user_id', 'int')->nullable(true)->end()->field('bio', 'string')->end();
-		$uColl = $reg->collection('users')->primaryKey('id')->field('id', 'int')->end()->field('name', 'string')->end();
+		$definitions = new Definitions();
+		$posts = $definitions->collection('posts')->primaryKey('id')->field('id', 'int')->end()->field('user_id', 'int')->nullable(true)->end()->field('title', 'string')->end();
+		$profiles = $definitions->collection('profiles')->primaryKey('id')->field('id', 'int')->end()->field('user_id', 'int')->nullable(true)->end()->field('bio', 'string')->end();
+		$uColl = $definitions->collection('users')->primaryKey('id')->field('id', 'int')->end()->field('name', 'string')->end();
 		$uColl->hasMany('posts', 'posts')->innerKey('id')->outerKey('user_id')->nullable(true);
 		$uColl->hasOne('profile', 'profiles')->innerKey('id')->outerKey('user_id')->nullable(true);
+		$reg = $definitions->build();
+		$posts = $reg->getCollection('posts');
+		$profiles = $reg->getCollection('profiles');
+		$uColl = $reg->getCollection('users');
 
 		$relSession = new Session($relDb->commandExecutor);
 		$owner = $relSession->identify($uColl, ['id' => 1]);
@@ -1222,12 +1270,14 @@ final class SqliteFlushPipelineTest extends TestCase
 		$db->exec('CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT NOT NULL UNIQUE)');
 		$db->exec("INSERT INTO users (id, email) VALUES (1, 'old@example.test')");
 
-		$registry = new Registry();
-		$users = $registry->collection('users')
+		$definitions = new Definitions();
+		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('email', 'string')->end();
-		$users->hasMany('self_links', 'users')->persistencePlanner(RecordingRelationPersistencePlanner::class);
+		$users->hasMany('self_links', 'users')->innerKey('id')->outerKey('id')->persistencePlanner(RecordingRelationPersistencePlanner::class);
+		$registry = $definitions->build();
+		$users = $registry->getCollection('users');
 
 		$session = new Session($db->commandExecutor);
 		$actor = RecordState::clean($users->getKey(1), ['id' => 1, 'email' => 'old@example.test']);
@@ -1255,13 +1305,15 @@ final class SqliteFlushPipelineTest extends TestCase
 		$db->exec('CREATE TABLE nodes (id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE, parent_code TEXT REFERENCES nodes(code))');
 		$db->exec("INSERT INTO nodes (id, code, parent_code) VALUES (1, 'old', NULL)");
 
-		$registry = new Registry();
-		$nodes = $registry->collection('nodes')
+		$definitions = new Definitions();
+		$nodes = $definitions->collection('nodes')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('code', 'string')->end()
 			->field('parent_code', 'string')->nullable(true)->end();
 		$nodes->belongsTo('parent', 'nodes')->innerKey('parent_code')->outerKey('code')->nullable(true);
+		$registry = $definitions->build();
+		$nodes = $registry->getCollection('nodes');
 
 		$spy = new SqliteSpyExecutor($db->commandExecutor);
 		$session = new Session($spy);
@@ -1302,18 +1354,18 @@ final class SqliteFlushPipelineTest extends TestCase
 		$db->exec('CREATE TABLE tags (id INTEGER PRIMARY KEY AUTOINCREMENT, label TEXT NOT NULL)');
 		$db->exec('CREATE TABLE user_tag (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL REFERENCES users(id), tag_id INTEGER NOT NULL REFERENCES tags(id), role TEXT NOT NULL DEFAULT \'member\', UNIQUE (user_id, tag_id))');
 
-		$registry = new Registry();
-		$tags = $registry->collection('tags')
+		$definitions = new Definitions();
+		$tags = $definitions->collection('tags')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('label', 'string')->end();
-		$through = $registry->collection('user_tag')
+		$through = $definitions->collection('user_tag')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('user_id', 'int')->end()
 			->field('tag_id', 'int')->end()
 			->field('role', 'string')->end();
-		$users = $registry->collection('users')
+		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('name', 'string')->end();
@@ -1336,6 +1388,10 @@ final class SqliteFlushPipelineTest extends TestCase
 				->end();
 		$users->hasMany('pivots', 'user_tag')->innerKey('id')->outerKey('user_id');
 		$tags->hasMany('pivots', 'user_tag')->innerKey('id')->outerKey('tag_id');
+		$registry = $definitions->build();
+		$tags = $registry->getCollection('tags');
+		$through = $registry->getCollection('user_tag');
+		$users = $registry->getCollection('users');
 
 		return [$db, $users, $tags, $through];
 	}

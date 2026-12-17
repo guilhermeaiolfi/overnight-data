@@ -10,6 +10,7 @@ use ON\Data\Definition\Field\Generator\FieldGeneratorFactory;
 use ON\Data\Definition\Field\Generator\GenerationContext;
 use ON\Data\Definition\Field\Generator\PhpFieldGeneratorInterface;
 use ON\Data\Definition\Field\Generator\When;
+use ON\Data\Definition\RuntimeDefinition;
 
 /**
  * Applies PHP field generators onto row write payloads before command execution.
@@ -34,6 +35,7 @@ final class FieldGeneratorApplier
 		array $existingValues = [],
 		array $originalValues = [],
 	): array {
+		RuntimeDefinition::assertBuilt($collection, 'FieldGeneratorApplier::generate()');
 		$generatedValues = [];
 		$currentValues = $values;
 
@@ -74,6 +76,7 @@ final class FieldGeneratorApplier
 	 */
 	public function pendingFieldNames(CollectionInterface $collection, array $values, int $when): array
 	{
+		RuntimeDefinition::assertBuilt($collection, 'FieldGeneratorApplier::pendingFieldNames()');
 		$pending = [];
 
 		foreach ($collection->getFields() as $field) {

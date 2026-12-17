@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\ORM\Sync;
 
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use ON\Data\ORM\Record\RecordLifecycle;
 use ON\Data\ORM\Representation\Sync\FlatIntentOp;
@@ -58,18 +59,19 @@ final class RepresentationAdoptionEngineTest extends TestCase
 
 	private function makeSelfRelationRegistry(): Registry
 	{
-		$registry = new Registry();
+		$definitions = new Definitions();
 
-		$registry->collection('users')
+		$definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('manager_id', 'int')->end()
 			->field('name', 'string')->end();
 
-		$registry->getCollection('users')
+		$definitions->getCollection('users')
 			->belongsTo('manager', 'users')
 			->innerKey('manager_id')
 			->outerKey('id');
+		$registry = $definitions->build();
 
 		return $registry;
 	}

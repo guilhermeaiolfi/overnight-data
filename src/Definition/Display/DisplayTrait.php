@@ -4,49 +4,50 @@ declare(strict_types=1);
 
 namespace ON\Data\Definition\Display;
 
-use ON\Data\Definition\Exception\InvalidDefinitionClassException;
 use ON\Data\Definition\Internal\DefinitionFactory;
 
 trait DisplayTrait
 {
-	protected ?DisplayInterface $display = null;
+	private ?RawDisplay $defaultDisplay = null;
 
 	/**
+	 * Configure or resume the presentation display for this UI plugin.
+	 *
 	 * @template T of DisplayInterface
 	 * @param class-string<T> $type
 	 * @return T
 	 */
 	public function display(string $type = RawDisplay::class): DisplayInterface
 	{
-		if (isset($this->items['display']) && is_array($this->items['display'])) {
-			$display = $this->getDisplay();
-			if ($display::class !== $type) {
-				throw new InvalidDefinitionClassException(sprintf('Invalid display class "%s".', $type));
-			}
+		$this->assertMutable();
 
-			return $display;
-		}
+		/** @var T $display */
+		$display = $this->child('display', $type, DisplayInterface::class, 'display');
 
-		$this->items['display'] = [];
-		$displayItems = &$this->items['display'];
-		$this->display = DefinitionFactory::createDisplay($this, 'display', $displayItems, $type);
+		return $display;
+	}
 
-		return $this->display;
+	public function hasDisplay(): bool
+	{
+		return $this->hasChild('display');
 	}
 
 	public function getDisplay(): DisplayInterface
 	{
-		if ($this->display !== null) {
-			return $this->display;
+		$display = $this->getChild('display', DisplayInterface::class, 'display');
+		if ($display !== null) {
+			return $display;
 		}
 
-		if (! isset($this->items['display']) || ! is_array($this->items['display'])) {
-			return $this->display(RawDisplay::class);
-		}
+		/** @var RawDisplay $fallback */
+		$fallback = $this->defaultDisplay ??= DefinitionFactory::create(
+			$this,
+			'display',
+			RawDisplay::class,
+			DisplayInterface::class,
+			'display',
+		);
 
-		$displayItems = &$this->items['display'];
-		$this->display = DefinitionFactory::restoreDisplay($this, 'display', $displayItems);
-
-		return $this->display;
+		return $fallback;
 	}
-};
+}

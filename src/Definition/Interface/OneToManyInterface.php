@@ -6,124 +6,112 @@ namespace ON\Data\Definition\Interface;
 
 class OneToManyInterface extends AbstractInterface
 {
-	protected static function definitionDefaults(): array
+	protected static function optionSchema(): array
 	{
-		return array_replace(parent::definitionDefaults(), [
-			'type' => 'list',
-			'template' => null,
-			'columns' => null,
-			'allow_creation' => false,
-			'allow_selection' => false,
-			'allow_duplication' => false,
-			'allow_search' => false,
-			'show_link' => false,
-			'items_per_page' => 15,
-		]);
+		return [
+			'type' => ['string', 'list'],
+			'template' => ['?string', null],
+			'columns' => ['?array', null],
+			'allow_creation' => ['bool', false],
+			'allow_selection' => ['bool', false],
+			'allow_duplication' => ['bool', false],
+			'allow_search' => ['bool', false],
+			'show_link' => ['bool', false],
+			'items_per_page' => ['int', 15],
+		];
 	}
 
-	public function allowDuplication(bool $allow_duplication): self
+	public function allowDuplication(bool $allowDuplication): static
 	{
-		$this->set('allow_duplication', $allow_duplication);
-
-		return $this;
+		return $this->set('allow_duplication', $allowDuplication);
 	}
 
 	public function isAllowDuplication(): bool
 	{
-		return (bool) $this->get('allow_duplication');
+		return $this->getBool('allow_duplication');
 	}
 
-	public function showLink(bool $show_link): self
+	public function showLink(bool $showLink): static
 	{
-		$this->set('show_link', $show_link);
-
-		return $this;
+		return $this->set('show_link', $showLink);
 	}
 
 	public function shouldShowLink(): bool
 	{
-		return (bool) $this->get('show_link');
+		return $this->getBool('show_link');
 	}
 
-	public function allowCreation(bool $allow_creation): self
+	public function allowCreation(bool $allowCreation): static
 	{
-		$this->set('allow_creation', $allow_creation);
-
-		return $this;
+		return $this->set('allow_creation', $allowCreation);
 	}
 
 	public function isAllowCreation(): bool
 	{
-		return (bool) $this->get('allow_creation');
+		return $this->getBool('allow_creation');
 	}
 
-	public function allowSelection(bool $allow_selection): self
+	public function allowSelection(bool $allowSelection): static
 	{
-		$this->set('allow_selection', $allow_selection);
-
-		return $this;
+		return $this->set('allow_selection', $allowSelection);
 	}
 
 	public function isAllowSelection(): bool
 	{
-		return (bool) $this->get('allow_selection');
+		return $this->getBool('allow_selection');
 	}
 
-	public function allowSearch(bool $allow_search): self
+	public function allowSearch(bool $allowSearch): static
 	{
-		$this->set('allow_search', $allow_search);
-
-		return $this;
+		return $this->set('allow_search', $allowSearch);
 	}
 
 	public function isAllowSearch(): bool
 	{
-		return (bool) $this->get('allow_search');
+		return $this->getBool('allow_search');
 	}
 
-	public function itemsPerPage(int $items_per_page): self
+	public function itemsPerPage(int $itemsPerPage): static
 	{
-		$this->set('items_per_page', $items_per_page);
-
-		return $this;
+		return $this->set('items_per_page', $itemsPerPage);
 	}
 
 	public function getItemsPerPage(): int
 	{
-		return (int) $this->get('items_per_page');
+		return $this->getInt('items_per_page', 15);
 	}
 
-	public function type(string $type): self
+	public function type(string $type): static
 	{
-		$this->set('type', $type);
-
-		return $this;
+		return $this->set('type', $type);
 	}
 
 	public function getType(): string
 	{
-		return (string) $this->get('type');
+		return $this->getString('type', 'list');
 	}
 
-	public function template(string $template): self
+	public function template(?string $template): static
 	{
-		$this->set('template', $template);
-
-		return $this;
+		return $this->set('template', $template);
 	}
 
 	public function getTemplate(): ?string
 	{
-		return is_string($this->get('template')) ? $this->get('template') : null;
+		return $this->getNullableString('template');
 	}
 
-	public function columns(array $columns): self
+	/**
+	 * @param array<array-key, mixed>|null $columns
+	 */
+	public function columns(?array $columns): static
 	{
-		$this->set('columns', $columns);
-
-		return $this;
+		return $this->set('columns', $columns);
 	}
 
+	/**
+	 * @return array<array-key, mixed>|null
+	 */
 	public function getColumns(): ?array
 	{
 		$value = $this->get('columns');

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\ON\Data\ORM\Sync;
 
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Record\RecordState;
@@ -186,30 +187,34 @@ final class RepresentationStateFromRecordsTest extends TestCase
 
 	private function registry(): Registry
 	{
-		$registry = new Registry();
+		$definitions = new Definitions();
 
-		$registry->collection('users')
+		$definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('company_id', 'int')->end()
 			->field('name', 'string')->end();
 
-		$registry->collection('posts')
+		$definitions->collection('posts')
 			->primaryKey('id')
 			->field('id', 'int')->end()
+			->field('user_id', 'int')->end()
 			->field('title', 'string')->end();
 
-		$registry->collection('companies')
+		$definitions->collection('companies')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('name', 'string')->end();
 
-		$registry->getCollection('users')
-			->hasMany('posts', 'posts');
-		$registry->getCollection('users')
+		$definitions->getCollection('users')
+			->hasMany('posts', 'posts')
+			->innerKey('id')
+			->outerKey('user_id');
+		$definitions->getCollection('users')
 			->belongsTo('company', 'companies')
 			->innerKey('company_id')
 			->outerKey('id');
+		$registry = $definitions->build();
 
 		return $registry;
 	}

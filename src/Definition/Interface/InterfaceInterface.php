@@ -4,11 +4,13 @@ declare(strict_types=1);
 
 namespace ON\Data\Definition\Interface;
 
+/**
+ * Read-only UI editor widget configuration contract.
+ */
 interface InterfaceInterface
 {
-	public function setOptions(array $options): self;
-
+	/**
+	 * @return array<string, mixed>
+	 */
 	public function getOptions(): array;
-
-	public function end(): mixed;
 }

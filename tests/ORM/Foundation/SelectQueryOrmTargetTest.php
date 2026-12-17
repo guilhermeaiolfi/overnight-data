@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Tests\ON\Data\ORM\Foundation;
 
 use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\Definition\Registry;
+use ON\Data\Definition\Definitions;
 use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Session;
 use ON\Data\Query\Relation\RelationRef;
@@ -229,8 +229,8 @@ final class SelectQueryOrmTargetTest extends TestCase
 		$harness->exec("INSERT INTO users (id, name, email) VALUES (1, 'Ada', 'ada@example.test')");
 		$harness->exec("INSERT INTO posts (id, user_id, title) VALUES (10, 1, 'Hello')");
 
-		$registry = new Registry();
-		$registry->collection('users')
+		$definitions = new Definitions();
+		$definitions->collection('users')
 			->table('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
@@ -240,12 +240,13 @@ final class SelectQueryOrmTargetTest extends TestCase
 				->innerKey('id')
 				->outerKey('user_id')
 				->end();
-		$registry->collection('posts')
+		$definitions->collection('posts')
 			->table('posts')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('user_id', 'int')->end()
 			->field('title', 'string')->end();
+		$registry = $definitions->build();
 
 		return [$harness, $registry->getCollection('users')];
 	}

@@ -4,17 +4,29 @@ declare(strict_types=1);
 
 namespace ON\Data\Definition\Relation;
 
+use ON\Data\Definition\Build\DefinitionBuildContext;
 use ON\Data\ORM\Relation\Persistence\HasManyPersistencePlanner;
 use ON\Data\Query\Relation\Loader\HasManyLoader;
 
+/**
+ * Has-many relation definition.
+ */
 class HasManyRelation extends AbstractRelation
 {
-	protected static function definitionDefaults(): array
+	protected static function defaultLoader(): ?string
 	{
-		return array_replace(parent::definitionDefaults(), [
-			'loader' => HasManyLoader::class,
-			'persistencePlanner' => HasManyPersistencePlanner::class,
-		]);
+		return HasManyLoader::class;
+	}
+
+	protected static function defaultPersistencePlanner(): ?string
+	{
+		return HasManyPersistencePlanner::class;
+	}
+
+	public function validateForBuild(DefinitionBuildContext $context): void
+	{
+		$this->validateRequiredTargetAndKeys($context);
+		$this->validateBaseRelationForBuild($context);
 	}
 
 	public function getCardinality(): RelationCardinality
@@ -28,7 +40,7 @@ class HasManyRelation extends AbstractRelation
 			return [];
 		}
 
-		$parent = $this->getParent()->getName();
+		$parent = $this->requireCollectionParent(static::class)->getName();
 
 		return [
 			new ForeignKeySpec(

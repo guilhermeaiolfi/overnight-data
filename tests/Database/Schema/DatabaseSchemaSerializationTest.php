@@ -12,8 +12,8 @@ use ON\Data\Database\Schema\ForeignKeySchema;
 use ON\Data\Database\Schema\IndexSchema;
 use ON\Data\Database\Schema\RegistrySchemaBuilder;
 use ON\Data\Database\Schema\TableSchema;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Field\SqlDefault;
-use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\ForeignKeyAction;
 use ON\Data\Mapper\StorageType;
 use PHPUnit\Framework\TestCase;
@@ -22,8 +22,8 @@ final class DatabaseSchemaSerializationTest extends TestCase
 {
 	public function testDatabaseSchemaRoundTripsThroughJsonAndCanonicalDiffDetectsPrecisionChanges(): void
 	{
-		$registry = new Registry();
-		$registry->collection('user')
+		$definitions = new Definitions();
+		$definitions->collection('user')
 			->table('users')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->unsigned()->end()
@@ -31,6 +31,7 @@ final class DatabaseSchemaSerializationTest extends TestCase
 			->field('balance', 'decimal')->decimal(12, 4)->unsigned()->default('0.00')->end()
 			->field('created_at', 'datetime')->default(SqlDefault::currentTimestamp())->end()
 			->end();
+		$registry = $definitions->build();
 
 		$built = (new RegistrySchemaBuilder())->build($registry);
 		$original = new DatabaseSchema([
@@ -61,8 +62,8 @@ final class DatabaseSchemaSerializationTest extends TestCase
 		self::assertSame([], (new SchemaComparator())->compare($original, $restored)->operations);
 		self::assertSame('custom_users_pk', $restored->getTable('users')?->primaryKeyConstraintName);
 
-		$v2 = new Registry();
-		$v2->collection('user')
+		$definitions = new Definitions();
+		$definitions->collection('user')
 			->table('users')
 			->primaryKey('id')
 			->field('id', 'bigint')->autoIncrement(true)->unsigned()->end()
@@ -70,6 +71,7 @@ final class DatabaseSchemaSerializationTest extends TestCase
 			->field('balance', 'decimal')->decimal(10, 2)->unsigned()->default('0.00')->end()
 			->field('created_at', 'datetime')->default(SqlDefault::currentTimestamp())->end()
 			->end();
+		$v2 = $definitions->build();
 
 		$desired = (new RegistrySchemaBuilder())->build($v2);
 		$diff = (new SchemaComparator())->compare($built, $desired);

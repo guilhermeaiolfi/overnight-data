@@ -4,34 +4,47 @@ declare(strict_types=1);
 
 namespace ON\Data\Definition;
 
-use ON\Data\Definition\Metadata\MetadataMap;
+use ON\Data\Definition\Internal\MetadataPath;
+use ON\Data\Definition\Internal\PlainData;
 
+/**
+ * Provides guarded dot-path metadata storage backed by {@see DefinitionNode} values.
+ */
 trait MetadataTrait
 {
-	protected ?MetadataMap $metadataMap = null;
-
-	protected function getMetadataMap(): MetadataMap
+	public function getMetadata(string $key, mixed $default = null): mixed
 	{
-		if (! isset($this->items['metadata']) || ! is_array($this->items['metadata'])) {
-			$this->items['metadata'] = [];
-		}
-
-		$metadata = &$this->items['metadata'];
-
-		return $this->metadataMap ??= new MetadataMap($metadata);
+		return MetadataPath::get($this->getArray('metadata'), $key, $default);
 	}
 
-	public function metadata(string $key, mixed $value = null): mixed
+	public function hasMetadata(string $key): bool
 	{
-		if ($value === null) {
-			if (! isset($this->items['metadata']) || ! is_array($this->items['metadata'])) {
-				return null;
-			}
+		return MetadataPath::has($this->getArray('metadata'), $key);
+	}
 
-			return $this->getMetadataMap()->get($key);
-		}
-		$this->getMetadataMap()->set($key, $value);
+	public function metadata(string $key, mixed $value): static
+	{
+		$this->assertMutable();
+		$sanitized = PlainData::sanitize($value, 'metadata.' . $key);
+		$updated = MetadataPath::set($this->getArray('metadata'), $key, $sanitized);
+		$this->set('metadata', $updated);
 
 		return $this;
+	}
+
+	public function removeMetadata(string $key): static
+	{
+		$this->assertMutable();
+		$current = $this->getArray('metadata');
+		if ($current === []) {
+			return $this;
+		}
+
+		$updated = MetadataPath::remove($current, $key);
+		if ($updated === []) {
+			return $this->remove('metadata');
+		}
+
+		return $this->set('metadata', $updated);
 	}
 }

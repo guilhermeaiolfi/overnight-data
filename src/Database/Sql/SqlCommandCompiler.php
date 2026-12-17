@@ -8,6 +8,7 @@ use ON\Data\Database\Exception\UnsupportedQueryException;
 use ON\Data\Database\Sql\Dialect\DialectInterface;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Field\FieldInterface;
+use ON\Data\Definition\RuntimeDefinition;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\ORM\Exception\InvalidCommandException;
 use ON\Data\ORM\Persistence\DeleteCommand;
@@ -29,6 +30,8 @@ final readonly class SqlCommandCompiler
 	public function insert(InsertCommand $command, array $returning): SqlFragment
 	{
 		$collection = $command->getCollection();
+		RuntimeDefinition::assertBuilt($collection, 'SqlCommandCompiler::insert()');
+		$this->assertCollectionFields($collection, $returning, 'SqlCommandCompiler::insert()');
 		$values = $this->mapFieldValuesToColumns($collection, $command->getValues());
 		$sql = $this->dialect->compileInsert(
 			$this->table($collection),
@@ -74,6 +77,8 @@ final readonly class SqlCommandCompiler
 	 */
 	public function selectReadback(CollectionInterface $collection, array $fields, array $identity): SqlFragment
 	{
+		RuntimeDefinition::assertBuilt($collection, 'SqlCommandCompiler::selectReadback()');
+		$this->assertCollectionFields($collection, $fields, 'SqlCommandCompiler::selectReadback()');
 		$where = $this->identity($collection, $identity);
 		$limit = $this->dialect->compileLimitOffset(1, null, false);
 
@@ -179,5 +184,29 @@ final readonly class SqlCommandCompiler
 		}
 
 		return $mapped;
+	}
+
+	/**
+	 * @param list<FieldInterface> $fields
+	 */
+	private function assertCollectionFields(CollectionInterface $collection, array $fields, string $context): void
+	{
+		foreach ($fields as $field) {
+			if ($field->getParent() === $collection) {
+				continue;
+			}
+
+			if (! $field->getParent()->isBuilt()) {
+				RuntimeDefinition::assertBuilt($field->getParent(), $context);
+			}
+
+			throw new InvalidCommandException(sprintf(
+				"%s received field '%s' from '%s', expected collection '%s'.",
+				$context,
+				$field->getName(),
+				$field->getParent()->getName(),
+				$collection->getName(),
+			));
+		}
 	}
 }

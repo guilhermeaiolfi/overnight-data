@@ -10,52 +10,51 @@ use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Support\DefinitionNode;
 
+/**
+ * Junction-table configuration for a {@see M2MRelation}.
+ */
 class M2MThrough extends DefinitionNode
 {
 	private ?RelationKeyPairing $keyPairing = null;
 
-	protected static function definitionDefaults(): array
+	public function collection(string $collectionName): static
 	{
-		return [
-			'class' => static::class,
-			'collectionName' => '',
-			'inner_keys' => [],
-			'outer_keys' => [],
-			'where' => [],
-		];
-	}
-
-	public function collection(string $collectionName): self
-	{
-		$this->set('collectionName', $collectionName);
-
-		return $this;
+		return $this->set('collectionName', $collectionName);
 	}
 
 	public function getCollectionName(): string
 	{
-		return (string) $this->get('collectionName');
+		return $this->getString('collectionName');
 	}
 
 	public function getCollection(): CollectionInterface
 	{
-		$collection = $this->relation()->getParent()->getRegistry()->getCollection($this->getCollectionName());
+		$name = $this->getCollectionName();
+		$collection = $this->collectionLookup()->getCollection($name);
 		if ($collection === null) {
-			throw new LogicException("Target collection {$this->getCollectionName()} is not registered.");
+			throw new LogicException("Target collection {$name} is not registered.");
 		}
 
 		return $collection;
 	}
 
-	public function innerKey(string|array $fieldName): self
+	/**
+	 * @param string|list<string> $fieldName
+	 */
+	public function innerKey(string|array $fieldName): static
 	{
-		$this->set('inner_keys', RelationKeyPairing::normalizeFields($fieldName, 'throughInnerKey'));
-		$this->validateKeyCounts();
-		$this->relation()->resetKeyPairing();
+		$this->assertMutable();
+		$normalized = RelationKeyPairing::normalizeFields($fieldName, 'throughInnerKey');
+		if (count($normalized) !== count(array_unique($normalized))) {
+			throw new InvalidArgumentException('Many-to-many through contains duplicate inner keys.');
+		}
 
-		return $this;
+		return $this->set('inner_keys', $normalized);
 	}
 
+	/**
+	 * @return string|list<string>
+	 */
 	public function getInnerKey(): string|array
 	{
 		$keys = $this->getInnerKeys();
@@ -76,15 +75,23 @@ class M2MThrough extends DefinitionNode
 		return $this->getCollection()->getFields()->get($keys[0]);
 	}
 
-	public function outerKey(string|array $fieldName): self
+	/**
+	 * @param string|list<string> $fieldName
+	 */
+	public function outerKey(string|array $fieldName): static
 	{
-		$this->set('outer_keys', RelationKeyPairing::normalizeFields($fieldName, 'throughOuterKey'));
-		$this->validateKeyCounts();
-		$this->resetKeyPairing();
+		$this->assertMutable();
+		$normalized = RelationKeyPairing::normalizeFields($fieldName, 'throughOuterKey');
+		if (count($normalized) !== count(array_unique($normalized))) {
+			throw new InvalidArgumentException('Many-to-many through contains duplicate outer keys.');
+		}
 
-		return $this;
+		return $this->set('outer_keys', $normalized);
 	}
 
+	/**
+	 * @return string|list<string>
+	 */
 	public function getOuterKey(): string|array
 	{
 		$keys = $this->getOuterKeys();
@@ -105,42 +112,82 @@ class M2MThrough extends DefinitionNode
 		return $this->getCollection()->getFields()->get($keys[0]);
 	}
 
+	/**
+	 * @return list<string>
+	 */
 	public function getInnerKeys(): array
 	{
-		$keys = $this->get('inner_keys');
-		if (! is_array($keys) || $keys === []) {
+		/** @var list<string> $keys */
+		$keys = $this->getArray('inner_keys');
+		if ($keys === []) {
 			throw new LogicException('Inner key is not defined for many-to-many through relation.');
 		}
 
 		return $keys;
 	}
 
+	/**
+	 * @return list<string>
+	 */
 	public function getOuterKeys(): array
 	{
-		$keys = $this->get('outer_keys');
-		if (! is_array($keys) || $keys === []) {
+		/** @var list<string> $keys */
+		$keys = $this->getArray('outer_keys');
+		if ($keys === []) {
 			throw new LogicException('Outer key is not defined for many-to-many through relation.');
 		}
 
 		return $keys;
 	}
 
-	public function where(array $where): self
+	/**
+	 * @internal
+	 *
+	 * @return list<string>
+	 */
+	public function rawInnerKeys(): array
 	{
-		$this->set('where', $where);
+		/** @var list<string> $keys */
+		$keys = $this->getArray('inner_keys');
 
-		return $this;
+		return $keys;
 	}
 
+	/**
+	 * @internal
+	 *
+	 * @return list<string>
+	 */
+	public function rawOuterKeys(): array
+	{
+		/** @var list<string> $keys */
+		$keys = $this->getArray('outer_keys');
+
+		return $keys;
+	}
+
+	/**
+	 * @param array<array-key, mixed> $where
+	 */
+	public function where(array $where): static
+	{
+		return $this->set('where', $where);
+	}
+
+	/**
+	 * @return array<array-key, mixed>
+	 */
 	public function getWhere(): array
 	{
-		$where = $this->get('where');
-
-		return is_array($where) ? $where : [];
+		return $this->getArray('where');
 	}
 
 	public function getKeyPairing(): RelationKeyPairing
 	{
+		if (! $this->isBuilt()) {
+			return RelationKeyPairing::from($this->getOuterKeys(), $this->relation()->getOuterKeys());
+		}
+
 		return $this->keyPairing ??= RelationKeyPairing::from(
 			$this->getOuterKeys(),
 			$this->relation()->getOuterKeys(),
@@ -152,17 +199,6 @@ class M2MThrough extends DefinitionNode
 		return $this->relation();
 	}
 
-	protected function initializeRuntimeState(): void
-	{
-		parent::initializeRuntimeState();
-		$this->keyPairing = null;
-	}
-
-	public function resetKeyPairing(): void
-	{
-		$this->keyPairing = null;
-	}
-
 	private function relation(): M2MRelation
 	{
 		$owner = $this->owner();
@@ -170,48 +206,5 @@ class M2MThrough extends DefinitionNode
 		return $owner instanceof M2MRelation
 			? $owner
 			: throw new LogicException('Many-to-many through owner is invalid.');
-	}
-
-	private function validateKeyCounts(): void
-	{
-		$innerKeys = (array) $this->get('inner_keys');
-		$outerKeys = (array) $this->get('outer_keys');
-		if ($innerKeys !== [] && $outerKeys !== [] && count($innerKeys) !== count($outerKeys)) {
-			throw new InvalidArgumentException(
-				sprintf(
-					'Many-to-many through key count mismatch: throughInnerKeys has %d entries and throughOuterKeys has %d.',
-					count($innerKeys),
-					count($outerKeys)
-				)
-			);
-		}
-
-		try {
-			$relationInnerKeys = $this->relation()->getInnerKeys();
-			if ($innerKeys !== [] && count($innerKeys) !== count($relationInnerKeys)) {
-				throw new InvalidArgumentException(
-					sprintf(
-						'Many-to-many through inner key count mismatch: relation getInnerKeys() has %d entries and through getInnerKeys() has %d.',
-						count($relationInnerKeys),
-						count($innerKeys)
-					)
-				);
-			}
-		} catch (LogicException) {
-		}
-
-		try {
-			$relationOuterKeys = $this->relation()->getOuterKeys();
-			if ($outerKeys !== [] && count($outerKeys) !== count($relationOuterKeys)) {
-				throw new InvalidArgumentException(
-					sprintf(
-						'Many-to-many through outer key count mismatch: relation getOuterKeys() has %d entries and through getOuterKeys() has %d.',
-						count($relationOuterKeys),
-						count($outerKeys)
-					)
-				);
-			}
-		} catch (LogicException) {
-		}
 	}
 }

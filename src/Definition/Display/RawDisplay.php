@@ -4,65 +4,47 @@ declare(strict_types=1);
 
 namespace ON\Data\Definition\Display;
 
-use Exception;
+use LogicException;
+use ON\Data\Definition\Internal\WidgetOptionsTrait;
+use ON\Data\Definition\Plugin\UiDefinitionPlugin;
 use ON\Data\Support\DefinitionNode;
 
+/**
+ * Base UI presentation display definition.
+ */
 class RawDisplay extends DefinitionNode implements DisplayInterface
 {
-	protected static function definitionDefaults(): array
+	use WidgetOptionsTrait;
+
+	protected static function optionSchema(): array
 	{
 		return [
-			'class' => static::class,
-			'type' => '',
+			'type' => ['string', ''],
 		];
 	}
 
-	public function type(string $type): self
+	protected static function excludedOptionKeys(): array
 	{
-		$this->set('type', $type);
+		return ['type'];
+	}
 
-		return $this;
+	public function type(string $type): static
+	{
+		return $this->set('type', $type);
 	}
 
 	public function getType(): string
 	{
-		return (string) $this->get('type');
+		return $this->getString('type');
 	}
 
-	public function end(): DefinitionNode
+	public function end(): UiDefinitionPlugin
 	{
 		$owner = $this->owner();
-		if (! $owner instanceof DefinitionNode) {
-			throw new Exception('Display owner is invalid.');
+		if (! $owner instanceof UiDefinitionPlugin) {
+			throw new LogicException(sprintf('Display owner must be a %s.', UiDefinitionPlugin::class));
 		}
 
 		return $owner;
-	}
-
-	public function setOptions(array $options): self
-	{
-		$current = $this->all();
-		foreach ($options as $key => $value) {
-			if (! isset($current[$key])) {
-				throw new Exception("There is no property {$key} in " . self::class);
-			}
-
-			$this->set((string) $key, $value);
-		}
-
-		return $this;
-	}
-
-	public function getOptions(): array
-	{
-		$properties = $this->all();
-		$exclude = ['class', 'type'];
-		foreach ($properties as $key => $value) {
-			if (in_array($key, $exclude, true) || $properties[$key] == null) {
-				unset($properties[$key]);
-			}
-		}
-
-		return $properties;
 	}
 }

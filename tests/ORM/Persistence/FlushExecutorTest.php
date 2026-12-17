@@ -6,7 +6,7 @@ namespace Tests\ON\Data\ORM\Persistence;
 
 use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\Definition\Registry;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\ORM\Exception\InvalidCommandException;
 use ON\Data\ORM\Exception\NonTransactionalFlushException;
@@ -408,11 +408,12 @@ final class FlushExecutorTest extends TestCase
 				throw new InvalidCommandException('Transaction failed to start.');
 			}
 		};
-		$users = (new Registry())
+		$users = (new Definitions())
 			->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
-			->field('name', 'string')->end();
+			->field('name', 'string')->end()
+			->end()->build()->getCollection('users');
 		$record = RecordState::new($users, ['id' => 1, 'name' => 'Ada']);
 		$flusher = new FlushExecutor(new CommandExecutor($inner));
 		$context = $this->context(new RepresentationStateStore(), $this->records($record));
@@ -1291,38 +1292,38 @@ final class FlushExecutorTest extends TestCase
 
 	private function usersWithPosts(bool $withPlanner = true): CollectionInterface
 	{
-		$registry = new Registry();
-		$registry->collection('posts')->primaryKey('id')->field('id', 'int')->end()->field('title', 'string')->end()->end();
-		$users = $registry->collection('users')
+		$definitions = new Definitions();
+		$definitions->collection('posts')->primaryKey('id')->field('id', 'int')->end()->field('title', 'string')->end()->end();
+		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('name', 'string')->end();
-
 		$relation = $users->hasMany('posts', 'posts')->innerKey('id')->outerKey('id');
 		if ($withPlanner) {
 			$relation->persistencePlanner(RecordingRelationPersistencePlanner::class);
 		}
+		$registry = $definitions->build();
 
-		return $users;
+		return $registry->getCollection('users');
 	}
 
 	private function usersWithProfile(bool $withPlanner = true): CollectionInterface
 	{
-		$registry = new Registry();
-		$registry->collection('profiles')->primaryKey('id')->field('id', 'int')->end()->field('user_id', 'int')->end()->end();
-		$users = $registry->collection('users')
+		$definitions = new Definitions();
+		$definitions->collection('profiles')->primaryKey('id')->field('id', 'int')->end()->field('user_id', 'int')->end()->end();
+		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('name', 'string')->end();
-
 		$relation = $users->hasOne('profile', 'profiles')
 			->innerKey('id')
 			->outerKey('user_id');
 		if ($withPlanner) {
 			$relation->persistencePlanner(RecordingRelationPersistencePlanner::class);
 		}
+		$registry = $definitions->build();
 
-		return $users;
+		return $registry->getCollection('users');
 	}
 
 	/**
@@ -1330,17 +1331,20 @@ final class FlushExecutorTest extends TestCase
 	 */
 	private function usersWithDefaultHasManyPosts(bool $nullable = false): array
 	{
-		$registry = new Registry();
-		$posts = $registry->collection('posts')
+		$definitions = new Definitions();
+		$posts = $definitions->collection('posts')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('title', 'string')->end()
 			->field('user_id', 'int')->end();
-		$users = $registry->collection('users')
+		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('name', 'string')->end();
 		$users->hasMany('posts', 'posts')->innerKey('id')->outerKey('user_id')->nullable($nullable);
+		$registry = $definitions->build();
+		$posts = $registry->getCollection('posts');
+		$users = $registry->getCollection('users');
 
 		return [$users, $posts];
 	}
@@ -1350,17 +1354,20 @@ final class FlushExecutorTest extends TestCase
 	 */
 	private function usersWithDefaultHasOneProfile(): array
 	{
-		$registry = new Registry();
-		$profiles = $registry->collection('profiles')
+		$definitions = new Definitions();
+		$profiles = $definitions->collection('profiles')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('label', 'string')->end()
 			->field('user_id', 'int')->end();
-		$users = $registry->collection('users')
+		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('name', 'string')->end();
 		$users->hasOne('profile', 'profiles')->innerKey('id')->outerKey('user_id');
+		$registry = $definitions->build();
+		$profiles = $registry->getCollection('profiles');
+		$users = $registry->getCollection('users');
 
 		return [$users, $profiles];
 	}
@@ -1370,17 +1377,20 @@ final class FlushExecutorTest extends TestCase
 	 */
 	private function postsWithDefaultBelongsToAuthor(): array
 	{
-		$registry = new Registry();
-		$users = $registry->collection('users')
+		$definitions = new Definitions();
+		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('name', 'string')->end();
-		$posts = $registry->collection('posts')
+		$posts = $definitions->collection('posts')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('title', 'string')->end()
 			->field('author_id', 'int')->end();
 		$posts->belongsTo('author', 'users')->innerKey('author_id')->outerKey('id')->nullable(true);
+		$registry = $definitions->build();
+		$users = $registry->getCollection('users');
+		$posts = $registry->getCollection('posts');
 
 		return [$posts, $users];
 	}
@@ -1402,17 +1412,17 @@ final class FlushExecutorTest extends TestCase
 	 */
 	private function usersWithTags(): array
 	{
-		$registry = new Registry();
-		$registry->collection('tags')
+		$definitions = new Definitions();
+		$definitions->collection('tags')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('label', 'string')->end()
 			->end();
-		$registry->collection('user_tag')
+		$definitions->collection('user_tag')
 			->field('user_id', 'int')->end()
 			->field('tag_id', 'int')->end()
 			->end();
-		$users = $registry->collection('users')
+		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('name', 'string')->end();
@@ -1424,6 +1434,8 @@ final class FlushExecutorTest extends TestCase
 				->innerKey('user_id')
 				->outerKey('tag_id')
 				->end();
+		$registry = $definitions->build();
+		$users = $registry->getCollection('users');
 		$tags = $registry->getCollection('tags');
 		$through = $registry->getCollection('user_tag');
 		self::assertInstanceOf(CollectionInterface::class, $tags);
@@ -1466,11 +1478,12 @@ final class FlushExecutorTest extends TestCase
 
 	public function testFlushObserverReceivesScopeLifecycleAcrossCommitAndRollback(): void
 	{
-		$users = (new Registry())
+		$users = (new Definitions())
 			->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
-			->field('name', 'string')->end();
+			->field('name', 'string')->end()
+			->end()->build()->getCollection('users');
 
 		$events = [];
 		$observer = new class ($events) implements FlushObserverInterface {
@@ -1653,13 +1666,13 @@ final class FlushExecutorTest extends TestCase
 
 	public function testSurvivingStagedEditAcknowledgesBaselineWhenSiblingRecordIsEvictedOnZeroRowUpdate(): void
 	{
-		$registry = new Registry();
-		$posts = $registry->collection('posts')
+		$definitions = new Definitions();
+		$posts = $definitions->collection('posts')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('title', 'string')->end()
 			->field('user_id', 'int')->end();
-		$users = $registry->collection('users')
+		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('name', 'string')->end();
@@ -1667,6 +1680,9 @@ final class FlushExecutorTest extends TestCase
 			->innerKey('id')
 			->outerKey('user_id')
 			->persistencePlanner(RecordingRelationPersistencePlanner::class);
+		$registry = $definitions->build();
+		$posts = $registry->getCollection('posts');
+		$users = $registry->getCollection('users');
 
 		$edited = RecordState::clean($users->getKey(10), ['id' => 10, 'name' => 'Ada']);
 		$editedDto = $this->representation(['name' => 'Ada']);

@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace ON\Data\Mapper;
 
+use ON\Data\Definition\DefinitionInterface;
+use ON\Data\Definition\RuntimeDefinition;
 use ON\Data\Mapper\Mapper\MapperInterface;
 use ON\Data\Mapper\Policy\UnknownKeyPolicyInterface;
 use ON\Data\Mapper\Representation\RepresentationInterface;
@@ -33,6 +35,7 @@ final class MappingOptions
 		private bool $shallow = false,
 		private ?UnknownKeyPolicyInterface $unknownKeyPolicy = null,
 	) {
+		self::assertBuiltDefinitions($arguments);
 	}
 
 	public function getGateway(): ConversionGateway
@@ -179,6 +182,7 @@ final class MappingOptions
 	 */
 	public function withArguments(array $arguments): self
 	{
+		self::assertBuiltDefinitions($arguments);
 		$clone = clone $this;
 		$clone->arguments = $arguments;
 
@@ -220,5 +224,17 @@ final class MappingOptions
 		$clone->unknownKeyPolicy = $policy;
 
 		return $clone;
+	}
+
+	/**
+	 * @param list<mixed> $arguments
+	 */
+	private static function assertBuiltDefinitions(array $arguments): void
+	{
+		foreach ($arguments as $argument) {
+			if ($argument instanceof DefinitionInterface) {
+				RuntimeDefinition::assertBuilt($argument, 'Mapper');
+			}
+		}
 	}
 }

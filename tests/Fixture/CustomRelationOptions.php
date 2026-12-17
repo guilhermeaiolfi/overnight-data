@@ -9,39 +9,30 @@ use ON\Data\Support\DefinitionNode;
 
 final class CustomRelationOptions extends DefinitionNode
 {
-	protected static function definitionDefaults(): array
-	{
-		return [
-			'class' => static::class,
-			'strategy' => 'default',
-			'flags' => [],
-		];
-	}
-
 	public function strategy(string $strategy): self
 	{
-		$this->set('strategy', $strategy);
-
-		return $this;
+		return $this->set('strategy', $strategy);
 	}
 
 	public function getStrategy(): string
 	{
-		return (string) $this->get('strategy');
+		return $this->getString('strategy', 'default');
 	}
 
+	/**
+	 * @param array<string, mixed> $flags
+	 */
 	public function flags(array $flags): self
 	{
-		$this->set('flags', $flags);
-
-		return $this;
+		return $this->set('flags', $flags);
 	}
 
+	/**
+	 * @return array<array-key, mixed>
+	 */
 	public function getFlags(): array
 	{
-		$flags = $this->get('flags');
-
-		return is_array($flags) ? $flags : [];
+		return $this->getArray('flags');
 	}
 
 	public function end(): CustomOwnedRelation

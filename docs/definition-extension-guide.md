@@ -1,74 +1,85 @@
 # Definition Extension Guide
 
-`ON\Data` supports a class-based, array-backed extension model. Custom definition nodes participate in registry export and restoration only when they follow the same storage and ownership rules as the built-in nodes.
+`ON\Data` uses a single-class, object-owned plain-data model. Custom definition classes extend `ON\Data\Support\DefinitionNode` (or one of the built-in base classes) and store persistent state directly through `set()`, `get()`, and `child()` — with no separate `Mutable*` subclasses, no `exportState()`/`hydrateState()` boilerplate, and no reflection codecs.
 
-## Plugins
+## Authoring vs. runtime rules automatically apply
 
-Prefer a `DefinitionPlugin` subclass when you need typed extras without growing `Collection` / `Field` / `Relation` methods.
+Every `DefinitionNode` resolves its root (`Definitions` or `Registry`) from its owner:
+
+- When owned by `Definitions`, `set()`, `setMany()`, `remove()`, `child()`, and `extend()` succeed.
+- When owned by `Registry`, those central choke points automatically throw `SealedDefinitionException` — no subclass needs manual `assertMutable()` guards around ordinary `set()` calls.
+- Keep any validation **before** mutating state (or validate inside `setMany()` / before calling external callbacks) so failed calls remain atomic and sealed checks stay ahead of side effects.
+
+## Custom plugins
+
+Prefer a `DefinitionPlugin` subclass for typed extras that should attach cleanly to collections, fields, or relations:
 
 ```php
-$users->extend(SoftDeletePlugin::class, 'deleted_at');
+use ON\Data\Definition\Plugin\DefinitionPlugin;
 
-$plugin = $users->getPlugin(SoftDeletePlugin::class);
-$plugin?->getValue();
+final class SoftDeletePlugin extends DefinitionPlugin
+{
+    public function column(string $column): static
+    {
+        return $this->set('column', $column);
+    }
+
+    public function getColumn(): ?string
+    {
+        return $this->getNullableString('column');
+    }
+}
 ```
 
-One-value plugins can be an empty `DefinitionPlugin` subclass. `extend($class, $value)` stores that payload on `value` and returns the host, so there is no nested setter or `end()`.
-
-Omit the second argument to enter the plugin when it has more to configure:
+Usage:
 
 ```php
+// One-value shortcut (stores onto ->value(), returns host):
+$users->extend(SoftDeletePlugin::class, 'deleted_at');
+$users->getPlugin(SoftDeletePlugin::class)?->getValue();
+
+// Fluent plugin entry (resumes existing plugin on repeat calls):
 $users->extend(SoftDeletePlugin::class)
-    ->value('deleted_at')
+    ->column('deleted_at')
     ->end();
 ```
 
-- `extend(PluginClass::class)` creates the plugin in place on the host array slot, the same way `display(RawDisplay::class)` and `interface(DropdownInterface::class)` create widgets.
-- Nested fluent `end()` returns the plugin so you can keep configuring it; plugin `end()` returns the host.
-- `extend(PluginClass::class, $value)` sets `value` and stays on the host.
-- A second `extend()` for the same class resumes the bound plugin instead of replacing it.
-- `getPlugin(PluginClass::class)` restores a bound instance over that slot.
-
-Built-in plugins: `UiDefinitionPlugin` (interface + display widgets) and `CycleCollectionPlugin` (entity / repository / mapper / scope).
-
-Custom plugins must extend `DefinitionPlugin`, use `definitionDefaults()`, keep plain array data, and avoid a custom constructor.
+`DefinitionPlugin` uses `@template THost of DefinitionNode` so custom plugins can narrow `end()` when dedicated to a specific host type (like `CycleCollectionPlugin` returning `Collection`).
 
 ## Supported subclass points
 
-You can still extend the definition layer with custom subclasses of:
+You can extend:
 
-- `Collection`
-- `Field`
-- relation definitions
-- display definitions
-- interface-definition nodes
-- nested child nodes owned by those custom definitions or by plugins
+- `ON\Data\Definition\Definitions` (custom `defaultCollectionClass()`, `defaultRegistryClass()`, authoring-only `set()`/`get()`/`has()`/`remove()`, `beforeGenerate()`, `afterGenerate()`, and read-only `afterBuild()`)
+- `ON\Data\Definition\Registry` (override `fromArray()`/`toArray()` only if custom envelope validation is needed; keep `final protected __construct()`)
+- `ON\Data\Definition\Collection\Collection` (override `defaultFieldClass()` to use a custom `Field` subclass by default)
+- `ON\Data\Definition\Field\Field`
+- `ON\Data\Definition\Relation\AbstractRelation` (or direct `DefinitionNode` implementing `RelationInterface` and optionally `BuildableRelationInterface`)
+- `ON\Data\Definition\Display\RawDisplay`
+- `ON\Data\Definition\Interface\AbstractInterface`
+- Custom nested child nodes extending `DefinitionNode` (accessed via `child()`, `getChild()`, `hasChild()`)
 
-## Required contract
+## Storage helpers on `DefinitionNode`
 
-Stored wrappers that must round-trip through `Registry` need to:
+Persistent plain-data configuration belongs in `DefinitionNode::$values`:
 
-- extend `ON\Data\Support\DefinitionNode`
-- implement the expected public interface
-- define canonical defaults through `definitionDefaults()`
-- inherit the built-in owner/name/array constructor contract
-- avoid declaring a custom constructor
-- keep exported state as plain array data only
-- initialize runtime-only caches from `initializeRuntimeState()` when they own nested children
+- Writes: `set(string $key, mixed $value): static`, `setMany(array $values): static`, `remove(string $key): static`
+- Reads: `has(string $key): bool`, `get(string $key, mixed $default = null): mixed`, `getValues(): array`
+- Typed readers (throw `InvalidDefinitionDataException` on corrupted stored types): `getString()`, `getNullableString()`, `getBool()`, `getNullableBool()`, `getInt()`, `getNullableInt()`, `getArray()`
+- Child slots (stored separately from `$values` under `'children'` and restored lazily): `child()`, `getChild()`, `hasChild()`
+- Collection lookups (work in both `Definitions` during `build()` and `Registry` at runtime): `collectionLookup()->getCollection($name)` / `hasCollection($name)`
 
-`DefinitionFactory` validates classes and constructs wrappers directly over final array slots. It does not normalize, rebind, or cache wrappers globally.
+Never store persistent configuration in raw PHP properties — PHP properties are excluded from `exportDefinition()` and exist strictly for non-serialized runtime caches (which should only be memoized when `$this->isBuilt()` is true).
 
-## Important boundary
+## Custom relations and build hooks
 
-Implementing only `FieldInterface`, `RelationInterface`, or another public interface is not enough for registry restoration. If a stored wrapper does not extend `DefinitionNode`, the registry cannot persist and restore it as canonical definition data.
+- Call `$this->requireCollectionParent(static::class)` if your relation requires a `Collection` owner.
+- Implement `BuildableRelationInterface` (`prepareForBuild(DefinitionBuildContext $context)` for idempotent, additive field generation and `validateForBuild(DefinitionBuildContext $context)` for structural checks) to participate in `Definitions::build()`. Non-additive schema transforms belong in `Definitions::beforeGenerate()` / `afterGenerate()`.
+- Keep `defaultLoader()` and `defaultPersistencePlanner()` stateless static defaults when applicable.
 
-## Plain-data rule
+## Required invariants
 
-Definition exports may contain only arrays, strings, integers, floats, booleans, and `null`. Objects, closures, and resources are rejected by `Registry::all()`.
-
-## Ownership rules
-
-- Do not create orphan stored nodes and attach them later.
-- Create custom fields, relations, displays, interfaces, and plugins through the owning API and class-string extension points.
-- Names come from owner map keys and are not mutable.
-- Stored definition nodes cannot be cloned.
+- Inherit `DefinitionNode::__construct(...)` rather than declaring an incompatible public constructor; `DefinitionFactory` instantiates and restores nodes via `createNew()` and `fromState()`.
+- Keep exported state as plain data only: scalars (`string`, `int`, `float`, `bool`), `null`, and non-cyclic arrays of plain data. Objects, closures, and resources are rejected on assignment and export.
+- Implementing only `FieldInterface` or `RelationInterface` without extending `DefinitionNode` is unsupported for registry export/restoration.
+- Do not create orphan stored nodes or clone `DefinitionNode` instances (`__clone()` throws `LogicException`).

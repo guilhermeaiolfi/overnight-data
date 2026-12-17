@@ -8,6 +8,7 @@ use Generator;
 use InvalidArgumentException;
 use ON\Data\Database\Exception\QueryNotExecutableException;
 use ON\Data\Database\QueryExecutorInterface;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Exception\InvalidPrimaryKeyException;
 use ON\Data\Definition\Registry;
 use ON\Data\Key;
@@ -95,11 +96,13 @@ final class SelectQueryExecutionTest extends TestCase
 
 	public function testFetchOneIdentityAcceptsKeyAndCompositeValues(): void
 	{
-		$registry = new Registry();
-		$postUser = $registry->collection('post_user')
+		$definitions = new Definitions();
+		$postUser = $definitions->collection('post_user')
 			->primaryKey('post_id', 'user_id')
 			->field('post_id', 'int')->end()
 			->field('user_id', 'int')->end();
+		$registry = $definitions->build();
+		$postUser = $registry->getCollection('post_user');
 
 		$executor = new RecordingExecutor(fetchOneRow: ['post_id' => 1, 'user_id' => 2]);
 		$query = new SelectQuery($postUser, $executor);
@@ -149,9 +152,10 @@ final class SelectQueryExecutionTest extends TestCase
 	{
 		$registry = $this->makeRegistry();
 		$users = $registry->getCollection('users');
-		$posts = $registry->collection('posts')
+		$posts = (new Definitions())->collection('posts')
 			->primaryKey('id')
-			->field('id', 'int')->end();
+			->field('id', 'int')->end()
+			->end()->build()->getCollection('posts');
 
 		$query = new SelectQuery($users, new RecordingExecutor());
 
@@ -220,13 +224,14 @@ final class SelectQueryExecutionTest extends TestCase
 
 	private function makeRegistry(): Registry
 	{
-		$registry = new Registry();
-		$users = $registry->collection('users');
+		$definitions = new Definitions();
+		$users = $definitions->collection('users');
 		$users->primaryKey('id');
 		$users->field('id', 'int');
 		$users->field('name', 'string');
 		$users->field('active', 'bool');
 		$users->relation('posts', CustomRelation::class);
+		$registry = $definitions->build();
 
 		return $registry;
 	}

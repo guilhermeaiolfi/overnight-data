@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\Query;
 
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use ON\Data\Query\Expression\FunctionCallExpression;
 use ON\Data\Query\Expression\LiteralExpression;
@@ -80,16 +81,17 @@ final class FunctionCallExpressionTest extends TestCase
 
 	private function makeRegistry(): Registry
 	{
-		$registry = new Registry();
-		$users = $registry->collection('users');
+		$definitions = new Definitions();
+		$users = $definitions->collection('users');
 		$users->field('id', 'int');
 		$users->field('createdAt', 'datetime');
 		$users->primaryKey('id');
 
-		$posts = $registry->collection('posts');
+		$posts = $definitions->collection('posts');
 		$posts->field('id', 'int');
 		$posts->field('createdAt', 'datetime');
 		$posts->primaryKey('id');
+		$registry = $definitions->build();
 
 		return $registry;
 	}

@@ -10,7 +10,7 @@ use ON\Data\Database\Schema\Ddl\DdlCompilerFactory;
 use ON\Data\Database\Schema\Exception\UnsupportedDialectException;
 use ON\Data\Database\Schema\Introspector\SchemaIntrospectorFactory;
 use ON\Data\Database\Schema\SchemaSynchronizer;
-use ON\Data\Definition\Registry;
+use ON\Data\Definition\Definitions;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
@@ -45,7 +45,7 @@ final class SqlServerUnsupportedTest extends TestCase
 		$connection = $this->createConnection(DatabaseFamily::SqlServer);
 
 		$this->expectException(UnsupportedDialectException::class);
-		(new SchemaSynchronizer())->diff(new Registry(), $connection);
+		(new SchemaSynchronizer())->diff((new Definitions())->build(), $connection);
 	}
 
 	private function createConnection(DatabaseFamily $family): ConnectionInterface

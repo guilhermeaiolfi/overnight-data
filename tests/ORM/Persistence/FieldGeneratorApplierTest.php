@@ -4,11 +4,11 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\ORM\Persistence;
 
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Field\Generator\DatabaseGenerator;
 use ON\Data\Definition\Field\Generator\GenerationContext;
 use ON\Data\Definition\Field\Generator\PhpFieldGeneratorInterface;
 use ON\Data\Definition\Field\Generator\When;
-use ON\Data\Definition\Registry;
 use ON\Data\ORM\Persistence\FieldGeneratorApplier;
 use ON\Data\ORM\Persistence\FlushExecutor;
 use ON\Data\ORM\Persistence\InsertCommand;
@@ -24,13 +24,14 @@ final class FieldGeneratorApplierTest extends TestCase
 {
 	public function testInsertFlushAppliesPhpGeneratorWhenValueMissing(): void
 	{
-		$users = (new Registry())
+		$users = (new Definitions())
 			->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('token', 'string')
 				->generator(FixedTokenGenerator::class, 'x', When::INSERT)
-				->end();
+				->end()
+			->end()->build()->getCollection('users');
 
 		$record = RecordState::new($users, ['id' => 1]);
 		$records = new RecordStateStore();
@@ -47,13 +48,14 @@ final class FieldGeneratorApplierTest extends TestCase
 
 	public function testInsertPlanningSkipsPhpGeneratorWhenValuePresent(): void
 	{
-		$users = (new Registry())
+		$users = (new Definitions())
 			->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('token', 'string')
 				->generator(FixedTokenGenerator::class, null, When::INSERT)
-				->end();
+				->end()
+			->end()->build()->getCollection('users');
 
 		$generated = (new FieldGeneratorApplier())->generate($users, ['id' => 1, 'token' => 'keep'], When::INSERT);
 
@@ -62,14 +64,15 @@ final class FieldGeneratorApplierTest extends TestCase
 
 	public function testUpdateGenerationReceivesFullWorkingAndOriginalValues(): void
 	{
-		$users = (new Registry())
+		$users = (new Definitions())
 			->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('name', 'string')->end()
 			->field('token', 'string')
 				->generator(OriginalAwareTokenGenerator::class, null, When::UPDATE)
-				->end();
+				->end()
+			->end()->build()->getCollection('users');
 
 		$generated = (new FieldGeneratorApplier())->generate(
 			$users,
@@ -84,14 +87,15 @@ final class FieldGeneratorApplierTest extends TestCase
 
 	public function testUpdateFlushAppliesPhpGeneratorForWhenUpdate(): void
 	{
-		$users = (new Registry())
+		$users = (new Definitions())
 			->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('name', 'string')->end()
 			->field('token', 'string')
 				->generator(FixedTokenGenerator::class, 'u', When::UPDATE)
-				->end();
+				->end()
+			->end()->build()->getCollection('users');
 
 		$record = RecordState::clean($users->getKey(1), [
 			'id' => 1,
@@ -113,11 +117,12 @@ final class FieldGeneratorApplierTest extends TestCase
 
 	public function testInsertOmitsNullDatabaseGeneratedPrimaryKey(): void
 	{
-		$users = (new Registry())
+		$users = (new Definitions())
 			->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
-			->field('name', 'string')->end();
+			->field('name', 'string')->end()
+			->end()->build()->getCollection('users');
 
 		$record = RecordState::new($users, ['id' => null, 'name' => 'Ada']);
 		$records = new RecordStateStore();
@@ -134,7 +139,7 @@ final class FieldGeneratorApplierTest extends TestCase
 
 	public function testPendingFieldNamesCoversAutoIncrementDatabaseAndPhpGenerators(): void
 	{
-		$items = (new Registry())
+		$items = (new Definitions())
 			->collection('items')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
@@ -142,7 +147,8 @@ final class FieldGeneratorApplierTest extends TestCase
 			->field('db_created', 'string')->generator(DatabaseGenerator::class, null, When::INSERT)->end()
 			->field('db_updated', 'string')->generator(DatabaseGenerator::class, null, When::UPDATE)->end()
 			->field('php_updated', 'string')->generator(FixedTokenGenerator::class, 'up', When::UPDATE)->end()
-			->field('title', 'string')->end();
+			->field('title', 'string')->end()
+			->end()->build()->getCollection('items');
 
 		$applier = new FieldGeneratorApplier();
 
@@ -165,10 +171,11 @@ final class FieldGeneratorApplierTest extends TestCase
 		);
 
 		// Inspecting pending fields must not instantiate PHP generators.
-		$noInstantiate = (new Registry())
+		$noInstantiate = (new Definitions())
 			->collection('lazy')
 			->primaryKey('id')
-			->field('id', 'string')->generator(ThrowingCtorGenerator::class, null, When::INSERT)->end();
+			->field('id', 'string')->generator(ThrowingCtorGenerator::class, null, When::INSERT)->end()
+			->end()->build()->getCollection('lazy');
 		self::assertSame(['id'], $applier->pendingFieldNames($noInstantiate, [], When::INSERT));
 	}
 }

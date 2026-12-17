@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\ORM\State;
 
-use ON\Data\Definition\Registry;
+use ON\Data\Definition\Definitions;
 use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Representation\State\RepresentationState;
 use ON\Data\ORM\Representation\State\RepresentationStateStore;
@@ -16,7 +16,8 @@ final class RepresentationStateStoreTest extends TestCase
 {
 	private function emptyState(): RepresentationState
 	{
-		$users = (new Registry())->collection('users')->primaryKey('id')->field('id')->end();
+		$users = (new Definitions())->collection('users')->primaryKey('id')->field('id', 'int')->end()
+			->end()->build()->getCollection('users');
 
 		return RepresentationState::fromRecords(new RepresentationSchema($users), []);
 	}

@@ -6,6 +6,7 @@ namespace Tests\ON\Data\Definition;
 
 use InvalidArgumentException;
 use LogicException;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\AbstractRelation;
 use ON\Data\Definition\Relation\BelongsToRelation;
@@ -41,31 +42,35 @@ final class RelationDefinitionTest extends TestCase
 
 	public function testEndingHasOneKeepsTheOwnerKeyDefinition(): void
 	{
-		$registry = new Registry();
-		$registry->collection('profile')->primaryKey('id')
+		$definitions = new Definitions();
+		$definitions->collection('profile')->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('user_id', 'string')->end();
-		$users = $registry->collection('user')->primaryKey('id')->field('id', 'int')->end();
+		$users = $definitions->collection('user')->primaryKey('id')->field('id', 'int')->end();
 		$users->hasOne('profile', 'profile')->innerKey('id')->outerKey('user_id')->end();
 
-		self::assertSame('int', $users->getField('id')->getType());
-		self::assertNull($users->getField('id')->getGeneratedFromRelation());
+		$builtUsers = $definitions->build()->getCollection('user');
+		self::assertNotNull($builtUsers);
+		self::assertSame('int', $builtUsers->getField('id')->getType());
+		self::assertNull($builtUsers->getField('id')->getGeneratedFromRelation());
 	}
 
 	public function testSingleKeyRelationPreservesLegacyFieldAccess(): void
 	{
-		$registry = new Registry();
-		$registry->collection('user')
+		$definitions = new Definitions();
+		$definitions->collection('user')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->end();
 
-		$relation = $registry->collection('post')
+		$definitions->collection('post')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('user_id', 'int')->end()
-			->belongsTo('author', 'user')->innerKey('user_id')->outerKey('id')->end()
-			->getRelations()->get('author');
+			->belongsTo('author', 'user')->innerKey('user_id')->outerKey('id')->end();
+
+		$relation = $definitions->build()->getCollection('post')?->getRelations()->get('author');
+		self::assertNotNull($relation);
 
 		self::assertSame(['user_id'], $relation->getInnerKeys());
 		self::assertSame(['id'], $relation->getOuterKeys());
@@ -76,32 +81,41 @@ final class RelationDefinitionTest extends TestCase
 		self::assertFalse($relation->isJunction());
 	}
 
-	public function testBelongsToGeneratesMissingFieldAndRestoresIt(): void
+	public function testBelongsToGeneratesMissingFieldDuringBuildAndRestoresIt(): void
 	{
-		$registry = new Registry();
-		$registry->collection('user')->primaryKey('id')->field('id', 'int');
-		$posts = $registry->collection('post');
+		$definitions = new Definitions();
+		$definitions->collection('user')->primaryKey('id')->field('id', 'int');
+		$posts = $definitions->collection('post');
 		$posts->belongsTo('author', 'user')->innerKey('author_id')->outerKey('id')->end();
 
-		$field = (new Registry($registry->all()))->getCollection('post')?->getField('author_id');
-		self::assertNotNull($field);
-		self::assertSame('int', $field->getType());
-		self::assertSame('author', $field->getGeneratedFromRelation());
-		self::assertTrue($field->isNullable());
+		// Navigation end() does not materialize FKs before build().
+		self::assertFalse($posts->hasField('author_id'));
 
 		$posts->belongsTo('editor', 'user')->nullable(false)->innerKey('editor_id')->outerKey('id')->end();
-		self::assertFalse($posts->getFields()->get('editor_id')->isNullable());
+
+		$registry = $definitions->build();
+		$restored = Registry::fromArray($registry->toArray());
+		$authorField = $restored->getCollection('post')?->getField('author_id');
+		self::assertNotNull($authorField);
+		self::assertSame('int', $authorField->getType());
+		self::assertSame('author', $authorField->getGeneratedFromRelation());
+		self::assertTrue($authorField->isNullable());
+
+		$editorField = $restored->getCollection('post')?->getField('editor_id');
+		self::assertNotNull($editorField);
+		self::assertFalse($editorField->isNullable());
 	}
 
-	public function testBelongsToReportsMismatchedFieldWithoutMutatingIt(): void
+	public function testBelongsToReportsMismatchedFieldDuringBuildWithoutMutatingDefinitions(): void
 	{
-		$registry = new Registry();
-		$registry->collection('user')->primaryKey('id')->field('id', 'int');
-		$posts = $registry->collection('post');
+		$definitions = new Definitions();
+		$definitions->collection('user')->primaryKey('id')->field('id', 'int');
+		$posts = $definitions->collection('post');
 		$field = $posts->field('author_id', 'string')->column('writer');
+		$posts->belongsTo('author', 'user')->innerKey('author_id')->outerKey('id')->end();
 
 		try {
-			$posts->belongsTo('author', 'user')->innerKey('author_id')->outerKey('id')->end();
+			$definitions->build();
 			self::fail('Expected a field type mismatch.');
 		} catch (InvalidArgumentException $exception) {
 			self::assertSame('Relation post.author expects post.author_id (string) to match user.id (int).', $exception->getMessage());
@@ -114,21 +128,23 @@ final class RelationDefinitionTest extends TestCase
 
 	public function testCompositeRelationLegacyFieldAccessThrows(): void
 	{
-		$registry = new Registry();
-		$registry->collection('page')
+		$definitions = new Definitions();
+		$definitions->collection('page')
 			->primaryKey('tenant_id', 'slug')
 			->field('tenant_id', 'int')->end()
 			->field('slug', 'string')->end()
 			->end();
 
-		$relation = $registry->collection('article')
+		$definitions->collection('article')
 			->field('tenant_id', 'int')->end()
 			->field('page_slug', 'string')->end()
 			->belongsTo('page', 'page')
 				->innerKey(['tenant_id', 'page_slug'])
 				->outerKey(['tenant_id', 'slug'])
-			->end()
-			->getRelations()->get('page');
+			->end();
+
+		$relation = $definitions->build()->getCollection('article')?->getRelations()->get('page');
+		self::assertNotNull($relation);
 
 		self::assertSame(['tenant_id', 'page_slug'], $relation->getInnerKeys());
 		self::assertSame(['tenant_id', 'slug'], $relation->getOuterKeys());
@@ -138,57 +154,32 @@ final class RelationDefinitionTest extends TestCase
 		$relation->getInnerField();
 	}
 
-	public function testInvalidCompositeRelationDefinitionIsRejected(): void
+	public function testInvalidCompositeRelationDefinitionIsRejectedAtBuildTime(): void
 	{
-		$registry = new Registry();
-		$registry->collection('page')
+		$definitions = new Definitions();
+		$definitions->collection('page')
 			->primaryKey('tenant_id', 'slug')
 			->field('tenant_id', 'int')->end()
 			->field('slug', 'string')->end()
 			->end();
 
-		$this->expectException(InvalidArgumentException::class);
-		$this->expectExceptionMessage('key count mismatch');
-
-		$registry->collection('article')
+		$definitions->collection('article')
 			->field('tenant_id', 'int')->end()
 			->field('page_slug', 'string')->end()
 			->belongsTo('page', 'page')
 				->innerKey(['tenant_id'])
 				->outerKey(['tenant_id', 'slug']);
+
+		$this->expectException(InvalidArgumentException::class);
+		$this->expectExceptionMessage('key count mismatch');
+
+		$definitions->build();
 	}
 
 	public function testCompositeManyToManyThroughKeysAreNormalized(): void
 	{
-		$registry = new Registry();
-		$registry->collection('article')
-			->primaryKey('tenant_id', 'slug')
-			->field('tenant_id', 'int')->end()
-			->field('slug', 'string')->end()
-			->end();
-		$registry->collection('tag')
-			->primaryKey('tenant_id', 'slug')
-			->field('tenant_id', 'int')->end()
-			->field('slug', 'string')->end()
-			->end();
-		$registry->collection('article_tag')
-			->field('article_tenant_id', 'int')->end()
-			->field('article_slug', 'string')->end()
-			->field('tag_tenant_id', 'int')->end()
-			->field('tag_slug', 'string')->end()
-			->end();
+		$relation = $this->makeM2MRelation();
 
-		$relation = $registry->getCollection('article')
-			?->relation('tags', M2MRelation::class)
-			->collection('tag')
-			->innerKey(['tenant_id', 'slug'])
-			->outerKey(['tenant_id', 'slug'])
-			->through('article_tag')
-				->innerKey(['article_tenant_id', 'article_slug'])
-				->outerKey(['tag_tenant_id', 'tag_slug'])
-				->end();
-
-		self::assertNotNull($relation);
 		self::assertSame(['tenant_id', 'slug'], $relation->getInnerKeys());
 		self::assertSame(['tenant_id', 'slug'], $relation->getOuterKeys());
 		self::assertSame(['article_tenant_id', 'article_slug'], $relation->getThrough()->getInnerKeys());
@@ -197,79 +188,69 @@ final class RelationDefinitionTest extends TestCase
 		self::assertTrue($relation->isJunction());
 	}
 
-	public function testAbstractRelationKeyPairingIsCachedAndInvalidatedByKeyChanges(): void
+	public function testAbstractRelationKeyPairingTracksMutationsWhenAuthoringAndMemoizesWhenBuilt(): void
 	{
-		$registry = new Registry();
-		$registry->collection('users')->primaryKey('id')->field('id', 'int')->end()->field('tenantId', 'int')->end()->end();
-		$registry->collection('posts')->primaryKey('id')->field('id', 'int')->end()->field('userId', 'int')->end()->field('accountId', 'int')->end()->end();
+		$definitions = new Definitions();
+		$definitions->collection('users')->primaryKey('id')->field('id', 'int')->end()->field('tenantId', 'int')->end()->end();
+		$definitions->collection('posts')->primaryKey('id')->field('id', 'int')->end()->field('userId', 'int')->end()->field('accountId', 'int')->end()->end();
 
-		$relation = $registry->getCollection('users')
-			?->hasMany('posts', 'posts')
+		$relation = $definitions->collection('users')
+			->hasMany('posts', 'posts')
 			->innerKey('id')
 			->outerKey('userId');
 
-		self::assertNotNull($relation);
-
 		$first = $relation->getKeyPairing();
-		self::assertSame($first, $relation->getKeyPairing());
 		self::assertSame(['id'], $first->getLeftFields());
 		self::assertSame(['userId'], $first->getRightFields());
 
 		$relation->innerKey('tenantId');
 		$afterInnerChange = $relation->getKeyPairing();
-		self::assertNotSame($first, $afterInnerChange);
 		self::assertSame(['tenantId'], $afterInnerChange->getLeftFields());
 		self::assertSame(['userId'], $afterInnerChange->getRightFields());
 
 		$relation->outerKey('accountId');
 		$afterOuterChange = $relation->getKeyPairing();
-		self::assertNotSame($afterInnerChange, $afterOuterChange);
 		self::assertSame(['tenantId'], $afterOuterChange->getLeftFields());
 		self::assertSame(['accountId'], $afterOuterChange->getRightFields());
+
+		$builtRelation = $definitions->build()->getCollection('users')?->getRelation('posts');
+		self::assertNotNull($builtRelation);
+		$builtPairing = $builtRelation->getKeyPairing();
+		self::assertSame($builtPairing, $builtRelation->getKeyPairing());
+		self::assertSame(['tenantId'], $builtPairing->getLeftFields());
+		self::assertSame(['accountId'], $builtPairing->getRightFields());
 	}
 
-	public function testM2MRelationKeyPairingUsesRelationInnerToThroughInnerAndInvalidatesWhenThroughInnerChanges(): void
+	public function testM2MThroughKeyPairingTracksMutationsWhenAuthoringAndMemoizesWhenBuilt(): void
 	{
-		$relation = $this->makeM2MRelation();
-		$through = $relation->getThrough();
-
-		$first = $relation->getKeyPairing();
-		self::assertSame(['tenant_id', 'slug'], $first->getLeftFields());
-		self::assertSame(['article_tenant_id', 'article_slug'], $first->getRightFields());
-		self::assertSame($first, $relation->getKeyPairing());
-
-		$through->innerKey(['article_tenant_fk', 'article_slug_fk']);
-		$afterChange = $relation->getKeyPairing();
-		self::assertNotSame($first, $afterChange);
-		self::assertSame(['article_tenant_fk', 'article_slug_fk'], $afterChange->getRightFields());
-	}
-
-	public function testM2MThroughKeyPairingUsesThroughOuterToRelationOuterAndInvalidatesOnOuterChanges(): void
-	{
-		$relation = $this->makeM2MRelation();
+		$definitions = $this->makeM2MDefinitions();
+		$relation = $definitions->getCollection('article')?->getRelation('tags');
+		self::assertInstanceOf(M2MRelation::class, $relation);
 		$through = $relation->getThrough();
 
 		$first = $through->getKeyPairing();
 		self::assertSame(['tag_tenant_id', 'tag_slug'], $first->getLeftFields());
 		self::assertSame(['tenant_id', 'slug'], $first->getRightFields());
-		self::assertSame($first, $through->getKeyPairing());
 
 		$through->outerKey(['tag_tenant_fk', 'tag_slug_fk']);
 		$afterThroughOuterChange = $through->getKeyPairing();
-		self::assertNotSame($first, $afterThroughOuterChange);
 		self::assertSame(['tag_tenant_fk', 'tag_slug_fk'], $afterThroughOuterChange->getLeftFields());
 
 		$relation->outerKey(['tenant_key', 'slug_key']);
 		$afterRelationOuterChange = $through->getKeyPairing();
-		self::assertNotSame($afterThroughOuterChange, $afterRelationOuterChange);
 		self::assertSame(['tenant_key', 'slug_key'], $afterRelationOuterChange->getRightFields());
+
+		$builtRelation = $definitions->build()->getCollection('article')?->getRelation('tags');
+		self::assertInstanceOf(M2MRelation::class, $builtRelation);
+		$builtThrough = $builtRelation->getThrough();
+		self::assertSame($builtThrough->getKeyPairing(), $builtThrough->getKeyPairing());
 	}
 
 	public function testConvenienceRelationsAndMapsWorkWithCustomSubclass(): void
 	{
-		$registry = new Registry();
-		$registry->collection('profile')->primaryKey('id')->field('id', 'int')->end()->end();
-		$collection = $registry->collection('user');
+		$definitions = new Definitions();
+		$definitions->collection('profile')->primaryKey('id')->field('id', 'int')->end()->end();
+		$collection = $definitions->collection('user');
 		$collection->primaryKey('id');
 		$collection->field('id', 'int')->end();
 		$collection->field('profile_id', 'int')->end();
@@ -292,9 +273,9 @@ final class RelationDefinitionTest extends TestCase
 		self::assertSame($custom, $collection->relation('custom', CustomRelation::class));
 	}
 
-	public function testFirstOfManyRelationKeepsManyCardinalityWithoutJunction(): void
+	public function testFirstOfManyRelationKeepsSingleCardinalityWithoutJunction(): void
 	{
-		$relation = (new Registry())->collection('user')->relation('featured', FirstOfManyRelation::class);
+		$relation = (new Definitions())->collection('user')->relation('featured', FirstOfManyRelation::class);
 
 		self::assertSame(RelationCardinality::SINGLE, $relation->getCardinality());
 		self::assertFalse($relation->isJunction());
@@ -302,44 +283,44 @@ final class RelationDefinitionTest extends TestCase
 
 	public function testFirstOfManyRelationHasNoPersistencePlannerByDefault(): void
 	{
-		$relation = (new Registry())->collection('user')->relation('featured', FirstOfManyRelation::class);
+		$relation = (new Definitions())->collection('user')->relation('featured', FirstOfManyRelation::class);
 
 		self::assertNull($relation->getPersistencePlanner());
 	}
 
 	public function testBuiltInRelationsDeclareOnDataLoaderDefaults(): void
 	{
-		$registry = new Registry();
-		$registry->collection('users')->primaryKey('id')->field('id', 'int')->end()->end();
-		$registry->collection('posts')->primaryKey('id')->field('id', 'int')->end()->field('userId', 'int')->end()->end();
-		$registry->collection('article_tag')->field('article_id', 'int')->end()->field('tag_id', 'int')->end()->end();
-		$registry->collection('tags')->primaryKey('id')->field('id', 'int')->end()->end();
+		$definitions = new Definitions();
+		$definitions->collection('users')->primaryKey('id')->field('id', 'int')->end()->end();
+		$definitions->collection('posts')->primaryKey('id')->field('id', 'int')->end()->field('userId', 'int')->end()->end();
+		$definitions->collection('article_tag')->field('article_id', 'int')->end()->field('tag_id', 'int')->end()->end();
+		$definitions->collection('tags')->primaryKey('id')->field('id', 'int')->end()->end();
 
 		self::assertSame(
 			HasOneLoader::class,
-			$registry->getCollection('users')?->relation('profile', HasOneRelation::class)->collection('posts')->getLoader(),
+			$definitions->collection('users')->relation('profile', HasOneRelation::class)->collection('posts')->getLoader(),
 		);
 		self::assertSame(
 			BelongsToLoader::class,
-			$registry->getCollection('posts')?->relation('author', BelongsToRelation::class)->collection('users')->getLoader(),
+			$definitions->collection('posts')->relation('author', BelongsToRelation::class)->collection('users')->getLoader(),
 		);
 		self::assertSame(
 			HasManyLoader::class,
-			$registry->getCollection('users')?->relation('posts', HasManyRelation::class)->collection('posts')->getLoader(),
+			$definitions->collection('users')->relation('posts', HasManyRelation::class)->collection('posts')->getLoader(),
 		);
 		self::assertSame(
 			FirstOfManyLoader::class,
-			$registry->getCollection('users')?->relation('latestPost', FirstOfManyRelation::class)->collection('posts')->getLoader(),
+			$definitions->collection('users')->relation('latestPost', FirstOfManyRelation::class)->collection('posts')->getLoader(),
 		);
 		self::assertSame(
 			M2MLoader::class,
-			$registry->getCollection('users')?->relation('tags', M2MRelation::class)->collection('tags')->getLoader(),
+			$definitions->collection('users')->relation('tags', M2MRelation::class)->collection('tags')->getLoader(),
 		);
 	}
 
 	public function testInvalidLoaderIsRejected(): void
 	{
-		$relation = (new Registry())->collection('users')->relation('posts', CustomRelation::class);
+		$relation = (new Definitions())->collection('users')->relation('posts', CustomRelation::class);
 
 		$this->expectException(InvalidArgumentException::class);
 		$this->expectExceptionMessage('loader must implement');
@@ -349,7 +330,7 @@ final class RelationDefinitionTest extends TestCase
 
 	public function testPersistencePlannerStoresValidPlannerClass(): void
 	{
-		$relation = (new Registry())->collection('users')->relation('posts', CustomRelation::class);
+		$relation = (new Definitions())->collection('users')->relation('posts', CustomRelation::class);
 
 		$result = $relation->persistencePlanner(RecordingRelationPersistencePlanner::class);
 
@@ -359,106 +340,53 @@ final class RelationDefinitionTest extends TestCase
 
 	public function testPersistencePlannerReturnsNullByDefault(): void
 	{
-		$relation = (new Registry())->collection('users')->relation('posts', CustomRelation::class);
+		$relation = (new Definitions())->collection('users')->relation('posts', CustomRelation::class);
 
 		self::assertNull($relation->getPersistencePlanner());
 	}
 
-	public function testM2MRelationUsesManyToManyPersistencePlannerByDefault(): void
+	public function testBuiltInAndCustomRelationsDeclareDefaultPersistencePlanners(): void
 	{
 		$relation = $this->makeM2MRelation();
-
 		self::assertSame(ManyToManyPersistencePlanner::class, $relation->getPersistencePlanner());
-	}
 
-	public function testHasManyRelationUsesHasManyPersistencePlannerByDefault(): void
-	{
-		$registry = new Registry();
-		$registry->collection('posts')->primaryKey('id')->field('id', 'int')->end()->end();
-		$users = $registry->collection('users')->primaryKey('id')->field('id', 'int')->end();
+		$definitions = new Definitions();
+		$definitions->collection('posts')->primaryKey('id')->field('id', 'int')->end();
+		$definitions->collection('profiles')->primaryKey('id')->field('id', 'int')->end();
+		$users = $definitions->collection('users')->primaryKey('id')->field('id', 'int')->end()->field('profile_id', 'int')->end();
 
 		self::assertSame(HasManyPersistencePlanner::class, $users->hasMany('posts', 'posts')->getPersistencePlanner());
-	}
-
-	public function testBelongsToRelationUsesBelongsToPersistencePlannerByDefault(): void
-	{
-		$registry = new Registry();
-		$registry->collection('profiles')->primaryKey('id')->field('id', 'int')->end()->end();
-		$users = $registry->collection('users')->primaryKey('id')->field('id', 'int')->end()->field('profile_id', 'int')->end();
-
 		self::assertSame(BelongsToPersistencePlanner::class, $users->belongsTo('profile', 'profiles')->getPersistencePlanner());
-	}
-
-	public function testHasOneRelationUsesHasOnePersistencePlannerByDefault(): void
-	{
-		$registry = new Registry();
-		$registry->collection('profiles')->primaryKey('id')->field('id', 'int')->end()->end();
-		$registry->collection('users')->primaryKey('id')->field('id', 'int')->end()->field('profile_id', 'int')->end()->end();
-		$users = $registry->getCollection('users');
-		self::assertNotNull($users);
-
 		self::assertSame(HasOnePersistencePlanner::class, $users->hasOne('mainProfile', 'profiles')->getPersistencePlanner());
-	}
-
-	public function testCustomRelationsStillDefaultToNullPersistencePlanner(): void
-	{
-		$registry = new Registry();
-		$registry->collection('profiles')->primaryKey('id')->field('id', 'int')->end()->end();
-		$registry->collection('users')->primaryKey('id')->field('id', 'int')->end()->field('profile_id', 'int')->end()->end();
-		$users = $registry->getCollection('users');
-		self::assertNotNull($users);
-
 		self::assertNull($users->relation('custom', CustomRelation::class)->getPersistencePlanner());
 	}
 
-	public function testExplicitPersistencePlannerOverridesM2MDefault(): void
+	public function testExplicitPersistencePlannerOverridesDefaults(): void
 	{
-		$relation = $this->makeM2MRelation();
+		$definitions = $this->makeM2MDefinitions();
+		$m2m = $definitions->getCollection('article')?->getRelation('tags');
+		self::assertInstanceOf(M2MRelation::class, $m2m);
+		$m2m->persistencePlanner(RecordingRelationPersistencePlanner::class);
+		self::assertSame(RecordingRelationPersistencePlanner::class, $m2m->getPersistencePlanner());
 
-		$relation->persistencePlanner(RecordingRelationPersistencePlanner::class);
+		$localDefinitions = new Definitions();
+		$localDefinitions->collection('posts')->primaryKey('id')->field('id', 'int')->end();
+		$localDefinitions->collection('profiles')->primaryKey('id')->field('id', 'int')->end();
+		$users = $localDefinitions->collection('users')->primaryKey('id')->field('id', 'int')->end()->field('profile_id', 'int')->end();
 
-		self::assertSame(RecordingRelationPersistencePlanner::class, $relation->getPersistencePlanner());
-	}
-
-	public function testExplicitPersistencePlannerOverridesHasManyDefault(): void
-	{
-		$registry = new Registry();
-		$registry->collection('posts')->primaryKey('id')->field('id', 'int')->end()->end();
-		$users = $registry->collection('users')->primaryKey('id')->field('id', 'int')->end();
-		$relation = $users->hasMany('posts', 'posts');
-
-		$relation->persistencePlanner(RecordingRelationPersistencePlanner::class);
-
-		self::assertSame(RecordingRelationPersistencePlanner::class, $relation->getPersistencePlanner());
-	}
-
-	public function testExplicitPersistencePlannerOverridesBelongsToDefault(): void
-	{
-		$registry = new Registry();
-		$registry->collection('profiles')->primaryKey('id')->field('id', 'int')->end()->end();
-		$users = $registry->collection('users')->primaryKey('id')->field('id', 'int')->end()->field('profile_id', 'int')->end();
-		$relation = $users->belongsTo('profile', 'profiles');
-
-		$relation->persistencePlanner(RecordingRelationPersistencePlanner::class);
-
-		self::assertSame(RecordingRelationPersistencePlanner::class, $relation->getPersistencePlanner());
-	}
-
-	public function testExplicitPersistencePlannerOverridesHasOneDefault(): void
-	{
-		$registry = new Registry();
-		$registry->collection('profiles')->primaryKey('id')->field('id', 'int')->end()->end();
-		$users = $registry->collection('users')->primaryKey('id')->field('id', 'int')->end();
-		$relation = $users->hasOne('profile', 'profiles');
-
-		$relation->persistencePlanner(RecordingRelationPersistencePlanner::class);
-
-		self::assertSame(RecordingRelationPersistencePlanner::class, $relation->getPersistencePlanner());
+		foreach ([
+			$users->hasMany('posts', 'posts'),
+			$users->belongsTo('profile', 'profiles'),
+			$users->hasOne('mainProfile', 'profiles'),
+		] as $relation) {
+			$relation->persistencePlanner(RecordingRelationPersistencePlanner::class);
+			self::assertSame(RecordingRelationPersistencePlanner::class, $relation->getPersistencePlanner());
+		}
 	}
 
 	public function testInvalidPersistencePlannerIsRejected(): void
 	{
-		$relation = (new Registry())->collection('users')->relation('posts', CustomRelation::class);
+		$relation = (new Definitions())->collection('users')->relation('posts', CustomRelation::class);
 
 		$this->expectException(InvalidArgumentException::class);
 		$this->expectExceptionMessage('persistence planner must implement');
@@ -468,7 +396,7 @@ final class RelationDefinitionTest extends TestCase
 
 	public function testLoaderConfigurationRemainsIndependentFromPersistencePlannerConfiguration(): void
 	{
-		$relation = (new Registry())->collection('users')->relation('posts', CustomRelation::class);
+		$relation = (new Definitions())->collection('users')->relation('posts', CustomRelation::class);
 
 		$relation->loader(HasManyLoader::class);
 		$relation->persistencePlanner(RecordingRelationPersistencePlanner::class);
@@ -477,22 +405,22 @@ final class RelationDefinitionTest extends TestCase
 		self::assertSame(RecordingRelationPersistencePlanner::class, $relation->getPersistencePlanner());
 	}
 
-	private function makeM2MRelation(): M2MRelation
+	private function makeM2MDefinitions(): Definitions
 	{
-		$registry = new Registry();
-		$registry->collection('article')
+		$definitions = new Definitions();
+		$definitions->collection('article')
 			->primaryKey('tenant_id', 'slug')
 			->field('tenant_id', 'int')->end()
 			->field('slug', 'string')->end()
 			->end();
-		$registry->collection('tag')
+		$definitions->collection('tag')
 			->primaryKey('tenant_id', 'slug')
 			->field('tenant_id', 'int')->end()
 			->field('slug', 'string')->end()
 			->field('tenant_key', 'int')->end()
 			->field('slug_key', 'string')->end()
 			->end();
-		$registry->collection('article_tag')
+		$definitions->collection('article_tag')
 			->field('article_tenant_id', 'int')->end()
 			->field('article_slug', 'string')->end()
 			->field('article_tenant_fk', 'int')->end()
@@ -503,8 +431,8 @@ final class RelationDefinitionTest extends TestCase
 			->field('tag_slug_fk', 'string')->end()
 			->end();
 
-		$relation = $registry->getCollection('article')
-			?->relation('tags', M2MRelation::class)
+		$definitions->collection('article')
+			->relation('tags', M2MRelation::class)
 			->collection('tag')
 			->innerKey(['tenant_id', 'slug'])
 			->outerKey(['tenant_id', 'slug'])
@@ -513,6 +441,12 @@ final class RelationDefinitionTest extends TestCase
 				->outerKey(['tag_tenant_id', 'tag_slug'])
 				->end();
 
+		return $definitions;
+	}
+
+	private function makeM2MRelation(): M2MRelation
+	{
+		$relation = $this->makeM2MDefinitions()->build()->getCollection('article')?->getRelation('tags');
 		self::assertInstanceOf(M2MRelation::class, $relation);
 		self::assertInstanceOf(M2MThrough::class, $relation->getThrough());
 

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ON\Data\ORM\Persistence\Internal;
 
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\RuntimeDefinition;
 use ON\Data\ORM\Exception\InvalidCommandException;
 use ON\Data\ORM\Exception\UnexpectedAffectedRowsException;
 use ON\Data\ORM\Persistence\CommandInterface;
@@ -27,6 +28,8 @@ abstract class RowCommand implements CommandInterface
 		array $slots,
 		?ExpectedAffectedRows $expectedAffectedRows,
 	) {
+		RuntimeDefinition::assertBuilt($collection, 'RowCommand');
+
 		foreach ($slots as $slot => $values) {
 			foreach ($values as $field => $value) {
 				if ($value instanceof ValueRef) {

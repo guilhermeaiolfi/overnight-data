@@ -6,9 +6,9 @@ namespace Tests\ON\Data\ORM\History;
 
 use DateTimeImmutable;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Field\Generator\DatabaseGenerator;
 use ON\Data\Definition\Field\Generator\When;
-use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\ORM\Exception\PersistenceException;
 use ON\Data\ORM\Exception\UnexpectedAffectedRowsException;
@@ -193,9 +193,10 @@ final class SqliteFlushHistoryTest extends TestCase
 	{
 		$this->db->exec('CREATE TABLE owners (id INTEGER PRIMARY KEY)');
 		$this->db->exec('CREATE TABLE children (id INTEGER PRIMARY KEY, owner_id INTEGER REFERENCES owners(id) DEFERRABLE INITIALLY DEFERRED)');
-		$children = (new Registry())->collection('children')->primaryKey('id')
+		$children = (new Definitions())->collection('children')->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
-			->field('owner_id', 'int')->end();
+			->field('owner_id', 'int')->end()
+			->end()->build()->getCollection('children');
 		$child = RecordState::new($children, ['owner_id' => 1]);
 		$this->session->getRecords()->add($child);
 
@@ -294,10 +295,11 @@ final class SqliteFlushHistoryTest extends TestCase
 		$this->db->exec('CREATE TABLE versions (id INTEGER PRIMARY KEY, title TEXT, revision INTEGER)');
 		$this->db->exec('CREATE TRIGGER bump_revision AFTER UPDATE OF title ON versions BEGIN UPDATE versions SET revision = OLD.revision + 1 WHERE id = OLD.id; END');
 		$this->db->exec("INSERT INTO versions VALUES (1, 'Original', 3)");
-		$versions = (new Registry())->collection('versions')->primaryKey('id')
+		$versions = (new Definitions())->collection('versions')->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('title', 'string')->end()
-			->field('revision', 'int')->generator(DatabaseGenerator::class, null, When::UPDATE)->end();
+			->field('revision', 'int')->generator(DatabaseGenerator::class, null, When::UPDATE)->end()
+			->end()->build()->getCollection('versions');
 		$query = $this->db->database->query($versions);
 		$version = $query->select($query->id, $query->title, $query->revision)->to(stdClass::class)->writable($this->session)->fetchOne();
 		self::assertInstanceOf(stdClass::class, $version);
@@ -429,14 +431,25 @@ final class SqliteFlushHistoryTest extends TestCase
 
 	public function testCapturesWritableFlatProjectionAtItsSourceRecord(): void
 	{
-		$items = $this->items();
-		$this->insert($items, 'Original');
+		$this->db->exec('CREATE TABLE items (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, revision INTEGER DEFAULT 7, note TEXT DEFAULT NULL)');
 		$this->db->exec('CREATE TABLE owners (id INTEGER PRIMARY KEY, item_id INTEGER REFERENCES items(id))');
-		$this->db->exec('INSERT INTO owners VALUES (9, 1)');
-		$owners = $items->getRegistry()->collection('owners')->primaryKey('id')
+		$definitions = new Definitions();
+		$definitions->collection('items')->primaryKey('id')
+			->field('id', 'int')->autoIncrement(true)->end()
+			->field('title', 'string')->end()
+			->field('revision', 'int')->end()
+			->field('note', 'string')->nullable(true)->end()
+			->end();
+		$definitions->collection('owners')->primaryKey('id')
 			->field('id', 'int')->end()
-			->field('item_id', 'int')->end();
-		$owners->belongsTo('item', 'items')->innerKey('item_id')->outerKey('id');
+			->field('item_id', 'int')->end()
+			->belongsTo('item', 'items')->innerKey('item_id')->outerKey('id')->end()
+			->end();
+		$registry = $definitions->build();
+		$items = $registry->getCollection('items');
+		$owners = $registry->getCollection('owners');
+		$this->insert($items, 'Original');
+		$this->db->exec('INSERT INTO owners VALUES (9, 1)');
 		$this->session->clear();
 		$query = $this->db->database->query($owners);
 		$row = $query->select($query->id, $query->item->title->as('itemTitle'))->to(stdClass::class)->writable($this->session)->fetchOne();
@@ -536,11 +549,12 @@ final class SqliteFlushHistoryTest extends TestCase
 	{
 		$this->db->exec('CREATE TABLE items (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, revision INTEGER DEFAULT 7, note TEXT DEFAULT NULL)');
 
-		return (new Registry())->collection('items')->primaryKey('id')
+		return (new Definitions())->collection('items')->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('title', 'string')->end()
 			->field('revision', 'int')->end()
-			->field('note', 'string')->nullable(true)->end();
+			->field('note', 'string')->nullable(true)->end()
+			->end()->build()->getCollection('items');
 	}
 
 	private function insert(CollectionInterface $items, string $title): void
@@ -567,21 +581,22 @@ final class SqliteFlushHistoryTest extends TestCase
 		$this->db->exec('CREATE TABLE profiles (id INTEGER PRIMARY KEY, label TEXT, owner_id INTEGER NOT NULL UNIQUE REFERENCES owners(id))');
 		$this->db->exec('CREATE TABLE tags (id INTEGER PRIMARY KEY, label TEXT)');
 		$this->db->exec('CREATE TABLE owner_tag (owner_id INTEGER REFERENCES owners(id), tag_id INTEGER REFERENCES tags(id), PRIMARY KEY (owner_id, tag_id))');
-		$registry = new Registry();
+		$definitions = new Definitions();
 		foreach (['groups', 'owners', 'children', 'profiles', 'tags'] as $name) {
-			$registry->collection($name)->primaryKey('id')->field('id', 'int')->autoIncrement(true)->end()->field('label', 'string')->end();
+			$definitions->collection($name)->primaryKey('id')->field('id', 'int')->autoIncrement(true)->end()->field('label', 'string')->end();
 		}
-		$owners = $registry->getCollection('owners');
+		$owners = $definitions->getCollection('owners');
 		$owners->field('group_id', 'int');
-		$registry->getCollection('children')->field('owner_id', 'int');
-		$registry->getCollection('profiles')->field('owner_id', 'int');
-		$registry->collection('owner_tag')->field('owner_id', 'int')->end()->field('tag_id', 'int')->end();
+		$definitions->getCollection('children')->field('owner_id', 'int');
+		$definitions->getCollection('profiles')->field('owner_id', 'int');
+		$definitions->collection('owner_tag')->field('owner_id', 'int')->end()->field('tag_id', 'int')->end();
 		$owners->belongsTo('group', 'groups')->innerKey('group_id')->outerKey('id');
 		$owners->hasMany('children', 'children')->innerKey('id')->outerKey('owner_id');
 		$owners->hasOne('profile', 'profiles')->innerKey('id')->outerKey('owner_id');
 		$owners->relation('tags', M2MRelation::class)->collection('tags')->innerKey('id')->outerKey('id')
 			->through('owner_tag')->innerKey('owner_id')->outerKey('tag_id');
+		$registry = $definitions->build();
 
-		return [$owners, $registry->getCollection('tags')];
+		return [$registry->getCollection('owners'), $registry->getCollection('tags')];
 	}
 }

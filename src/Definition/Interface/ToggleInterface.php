@@ -6,74 +6,64 @@ namespace ON\Data\Definition\Interface;
 
 class ToggleInterface extends AbstractInterface
 {
-	protected static function definitionDefaults(): array
+	protected static function optionSchema(): array
 	{
-		return array_replace(parent::definitionDefaults(), [
-			'label' => null,
-			'icon_on' => null,
-			'icon_off' => null,
-			'color_on' => null,
-			'color_off' => null,
-		]);
+		return [
+			'label' => ['?string', null],
+			'icon_on' => ['?string', null],
+			'icon_off' => ['?string', null],
+			'color_on' => ['?string', null],
+			'color_off' => ['?string', null],
+		];
 	}
 
-	public function label(string $label): self
+	public function label(?string $label): static
 	{
-		$this->set('label', $label);
-
-		return $this;
+		return $this->set('label', $label);
 	}
 
 	public function getLabel(): ?string
 	{
-		return is_string($this->get('label')) ? $this->get('label') : null;
+		return $this->getNullableString('label');
 	}
 
-	public function iconOn(bool $icon): self
+	public function iconOn(?string $icon): static
 	{
-		$this->set('icon_on', $icon);
-
-		return $this;
+		return $this->set('icon_on', $icon);
 	}
 
 	public function getIconOn(): ?string
 	{
-		return is_string($this->get('icon_on')) ? $this->get('icon_on') : null;
+		return $this->getNullableString('icon_on');
 	}
 
-	public function iconOff(bool $icon): self
+	public function iconOff(?string $icon): static
 	{
-		$this->set('icon_off', $icon);
-
-		return $this;
+		return $this->set('icon_off', $icon);
 	}
 
 	public function getIconOff(): ?string
 	{
-		return is_string($this->get('icon_off')) ? $this->get('icon_off') : null;
+		return $this->getNullableString('icon_off');
 	}
 
-	public function colorOn(bool $color): self
+	public function colorOn(?string $color): static
 	{
-		$this->set('color_on', $color);
-
-		return $this;
+		return $this->set('color_on', $color);
 	}
 
 	public function getColorOn(): ?string
 	{
-		return is_string($this->get('color_on')) ? $this->get('color_on') : null;
+		return $this->getNullableString('color_on');
 	}
 
-	public function colorOff(bool $color): self
+	public function colorOff(?string $color): static
 	{
-		$this->set('color_off', $color);
-
-		return $this;
+		return $this->set('color_off', $color);
 	}
 
 	public function getColorOff(): ?string
 	{
-		return is_string($this->get('color_off')) ? $this->get('color_off') : null;
+		return $this->getNullableString('color_off');
 	}
 }

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\ON\Data\Architecture;
 
 use ON\Data\Definition\Collection\Collection;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Display\RawDisplay;
 use ON\Data\Definition\Field\Field;
 use ON\Data\Definition\Interface\AbstractInterface;
@@ -56,8 +57,12 @@ final class DefinitionFactoryArchitectureTest extends TestCase
 
 	public function testRegistryDoesNotExposeRuntimeCollectionCacheAsPublicProperty(): void
 	{
-		$reflection = new ReflectionProperty(Registry::class, 'collections');
+		foreach ([Registry::class, Definitions::class] as $rootClass) {
+			foreach (['collections', 'rawCollections'] as $property) {
+				$reflection = new ReflectionProperty($rootClass, $property);
 
-		self::assertFalse($reflection->isPublic());
+				self::assertFalse($reflection->isPublic());
+			}
+		}
 	}
 }

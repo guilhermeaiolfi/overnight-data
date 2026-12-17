@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Tests\ON\Data\Query\Load;
 
 use ON\Data\Database\QueryExecutorInterface;
-use ON\Data\Definition\Registry;
+use ON\Data\Definition\Definitions;
 use ON\Data\Query\SelectQuery;
 use PHPUnit\Framework\TestCase;
 use Tests\ON\Data\Support\StubQueryRowProjector;
@@ -18,9 +18,10 @@ final class LazyFetchSchemaTest extends TestCase
 {
 	public function testPlainReadWithoutPrimaryKeyReachesExecutor(): void
 	{
-		$registry = new Registry();
-		$registry->collection('logs')
+		$definitions = new Definitions();
+		$definitions->collection('logs')
 			->field('message', 'string')->end();
+		$registry = $definitions->build();
 
 		$executor = new class () implements QueryExecutorInterface {
 			public bool $called = false;
@@ -62,20 +63,21 @@ final class LazyFetchSchemaTest extends TestCase
 
 	public function testRelationLoadStillCompilesFetchSchema(): void
 	{
-		$registry = new Registry();
-		$registry->collection('authors')
+		$definitions = new Definitions();
+		$definitions->collection('authors')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('name', 'string')->end();
-		$registry->collection('posts')
+		$definitions->collection('posts')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('author_id', 'int')->end()
 			->field('title', 'string')->end();
-		$registry->getCollection('posts')
+		$definitions->getCollection('posts')
 			->belongsTo('author', 'authors')
 			->innerKey('author_id')
 			->outerKey('id');
+		$registry = $definitions->build();
 
 		$executor = new class () implements QueryExecutorInterface {
 			public function fetchAll(SelectQuery $query): array
