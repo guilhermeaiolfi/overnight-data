@@ -50,7 +50,7 @@ class BelongsToRelation extends AbstractRelation
 		return BelongsToPersistencePlanner::class;
 	}
 
-	public function prepareForBuild(DefinitionBuildContext $context): void
+	public function generate(DefinitionBuildContext $context): void
 	{
 		$innerKeys = $this->rawInnerKeys();
 		$outerKeys = $this->rawOuterKeys();
@@ -91,10 +91,10 @@ class BelongsToRelation extends AbstractRelation
 		}
 	}
 
-	public function validateForBuild(DefinitionBuildContext $context): void
+	public function validate(DefinitionBuildContext $context): void
 	{
 		$target = $this->validateRequiredTargetAndKeys($context);
-		$this->validateBaseRelationForBuild($context);
+		parent::validate($context);
 
 		$parent = $this->requireCollectionParent(static::class);
 		$outerKeys = $this->rawOuterKeys();

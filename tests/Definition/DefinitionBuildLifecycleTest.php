@@ -230,7 +230,7 @@ final class DefinitionBuildLifecycleTest extends TestCase
 			->outerKey('id');
 
 		$this->expectException(RelationException::class);
-		$this->expectExceptionMessage('Relation field generation did not converge.');
+		$this->expectExceptionMessage('Relation field generation did not converge. Check custom BuildableRelationInterface::generate() implementations.');
 		$definitions->build();
 	}
 
@@ -542,7 +542,7 @@ final class LifecycleNonConvergingRelation extends AbstractRelation
 		return HasManyLoader::class;
 	}
 
-	public function prepareForBuild(DefinitionBuildContext $context): void
+	public function generate(DefinitionBuildContext $context): void
 	{
 		$parent = $this->requireCollectionParent(static::class);
 		$parent->field('gen_' . count($parent->getFields()), 'string')->end();

@@ -44,10 +44,10 @@ class HasOneRelation extends AbstractRelation
 		return HasOnePersistencePlanner::class;
 	}
 
-	public function validateForBuild(DefinitionBuildContext $context): void
+	public function validate(DefinitionBuildContext $context): void
 	{
 		$this->validateRequiredTargetAndKeys($context);
-		$this->validateBaseRelationForBuild($context);
+		parent::validate($context);
 	}
 
 	public function getForeignKeySpecs(): array

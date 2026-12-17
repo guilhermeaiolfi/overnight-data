@@ -435,7 +435,7 @@ class Definitions implements CollectionLookupInterface
 		$previous = self::countFields($context);
 		for ($pass = 0; $pass < $maxPasses; $pass++) {
 			foreach ($relations as $relation) {
-				$relation->prepareForBuild($context);
+				$relation->generate($context);
 			}
 
 			$current = self::countFields($context);
@@ -445,7 +445,7 @@ class Definitions implements CollectionLookupInterface
 			$previous = $current;
 		}
 
-		throw new RelationException('Relation field generation did not converge. Check custom prepareForBuild() implementations.');
+		throw new RelationException('Relation field generation did not converge. Check custom BuildableRelationInterface::generate() implementations.');
 	}
 
 	private function validateBuiltDefinitions(DefinitionBuildContext $context): void
@@ -482,7 +482,7 @@ class Definitions implements CollectionLookupInterface
 
 			foreach ($collection->getRelations() as $relation) {
 				if ($relation instanceof BuildableRelationInterface) {
-					$relation->validateForBuild($context);
+					$relation->validate($context);
 				}
 			}
 		}

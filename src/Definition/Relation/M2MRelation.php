@@ -97,7 +97,7 @@ class M2MRelation extends AbstractRelation implements MembershipCollectionsInter
 		return $this->getString('collection_factory');
 	}
 
-	public function validateForBuild(DefinitionBuildContext $context): void
+	public function validate(DefinitionBuildContext $context): void
 	{
 		$parent = $this->requireCollectionParent(static::class);
 		$target = $this->validateRequiredTargetAndKeys($context);
