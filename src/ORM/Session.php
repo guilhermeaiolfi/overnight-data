@@ -304,11 +304,13 @@ final class Session implements WritableResultHandler
 
 	/**
 	 * @param (Closure(FlushResult): void)|null $beforeCommit
+	 * @param (Closure(FlushResult): void)|null $afterCommit
 	 */
 	public function flush(
 		?string $label = null,
 		?FlushPlanTransformerInterface $transformer = null,
 		?Closure $beforeCommit = null,
+		?Closure $afterCommit = null,
 	): FlushResult {
 		return $this->flusher->flush(
 			$this->context,
@@ -316,6 +318,7 @@ final class Session implements WritableResultHandler
 			$this->applyPendingIntents(...),
 			$transformer,
 			$beforeCommit,
+			$afterCommit,
 		);
 	}
 

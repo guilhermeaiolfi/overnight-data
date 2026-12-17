@@ -20,32 +20,37 @@ final class DataRuntime
 {
 	private readonly ConversionGateway $gateway;
 
-	private readonly ScopeSet $scopes;
+	private readonly ScopeContext $scopeContext;
 
 	public function __construct(
 		private readonly QueryExecutorInterface $queryExecutor,
 		private readonly CommandExecutorInterface $commandExecutor,
 		?ConversionGateway $gateway = null,
-		?ScopeSet $scopes = null,
+		ScopeSet|ScopeContext|null $scopes = null,
 	) {
 		$this->gateway = $gateway ?? ConversionGateway::createDefault();
-		$this->scopes = $scopes ?? ScopeSet::empty();
+		$this->scopeContext = $scopes instanceof ScopeContext
+			? $scopes
+			: ScopeContext::fromSet($scopes);
 	}
 
 	public function query(CollectionInterface|DerivedSelectQuery|RepresentationSchema $source): SelectQuery
 	{
-		$scopeContext = ScopeContext::fromSet($this->scopes);
-
 		if ($source instanceof RepresentationSchema) {
-			return SelectQuery::fromSchema($source, $this->queryExecutor, $this->gateway, $scopeContext);
+			return SelectQuery::fromSchema($source, $this->queryExecutor, $this->gateway, $this->scopeContext);
 		}
 
-		return new SelectQuery($source, $this->queryExecutor, $this->gateway, $scopeContext);
+		return new SelectQuery($source, $this->queryExecutor, $this->gateway, $this->scopeContext);
 	}
 
 	public function getScopes(): ScopeSet
 	{
-		return $this->scopes;
+		return $this->scopeContext->getScopes();
+	}
+
+	public function getScopeContext(): ScopeContext
+	{
+		return $this->scopeContext;
 	}
 
 	public function withScopes(?ScopeSet $scopes): self
@@ -55,6 +60,16 @@ final class DataRuntime
 			$this->commandExecutor,
 			$this->gateway,
 			$scopes,
+		);
+	}
+
+	public function withScopeContext(ScopeContext $scopeContext): self
+	{
+		return new self(
+			$this->queryExecutor,
+			$this->commandExecutor,
+			$this->gateway,
+			$scopeContext,
 		);
 	}
 

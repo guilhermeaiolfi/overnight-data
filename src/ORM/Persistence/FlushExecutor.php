@@ -10,6 +10,7 @@ use ON\Data\ORM\Exception\PersistenceException;
 use ON\Data\ORM\Persistence\Internal\FlushAttempt;
 use ON\Data\ORM\Representation\Sync\RepresentationSyncer;
 use ON\Data\ORM\SessionContext;
+use Throwable;
 
 final class FlushExecutor
 {
@@ -47,6 +48,7 @@ final class FlushExecutor
 	/**
 	 * @param (Closure(): void)|null $prepare Session preparation to run before planning.
 	 * @param (Closure(FlushResult): void)|null $beforeCommit Callback executed inside the transaction after writes and publication validation, before commit.
+	 * @param (Closure(FlushResult): void)|null $afterCommit Callback executed immediately after commit and session publication, before observer post-commit hooks.
 	 */
 	public function flush(
 		SessionContext $context,
@@ -54,6 +56,7 @@ final class FlushExecutor
 		?Closure $prepare = null,
 		?FlushPlanTransformerInterface $transformer = null,
 		?Closure $beforeCommit = null,
+		?Closure $afterCommit = null,
 	): FlushResult {
 		$executor = $this->executor;
 		if (! $executor instanceof TransactionalCommandExecutorInterface) {
@@ -72,6 +75,7 @@ final class FlushExecutor
 
 		$this->observer?->beginFlush($label);
 		$pendingGuardAcquired = false;
+		$failure = null;
 
 		try {
 			$prepare?->__invoke();
@@ -116,14 +120,27 @@ final class FlushExecutor
 				$pendingGuardAcquired = false;
 			}
 
+			$afterCommit?->__invoke($result);
 			$this->observer?->afterCommit($result, $label);
 
 			return $result;
+		} catch (Throwable $exception) {
+			$failure = $exception;
+
+			throw $exception;
 		} finally {
 			if ($pendingGuardAcquired) {
 				$context->endPendingFlush();
 			}
-			$this->observer?->endFlush();
+			if ($this->observer !== null) {
+				try {
+					$this->observer->endFlush();
+				} catch (Throwable $endFlushException) {
+					if ($failure === null) {
+						throw $endFlushException;
+					}
+				}
+			}
 		}
 	}
 }

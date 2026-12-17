@@ -879,7 +879,7 @@ final class SelectQuery implements QuerySourceInterface
 
 	public function related(CollectionInterface $collection): self
 	{
-		return new self($collection, $this->executor, $this->gateway, $this->scopeContext);
+		return new self($collection, $this->executor, $this->gateway, $this->scopeContext->forNested());
 	}
 
 	/**

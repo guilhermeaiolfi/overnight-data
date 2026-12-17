@@ -495,9 +495,11 @@ final class SqlQueryCompiler
 		?Join $joinContext = null,
 	): array {
 		$collection = $source->getCollection();
+		$scopeContext = $context->scopeContext();
+		$usesRoot = $scopeContext->usesRootScopesFor($source);
 		$fragments = [];
 
-		foreach ($context->scopeContext()->activeFor($collection) as $scope) {
+		foreach ($scopeContext->activeForSource($source) as $scope) {
 			$fragments[] = $context->withinScope(
 				$collection,
 				$scope,
@@ -506,6 +508,7 @@ final class SqlQueryCompiler
 					$context,
 					$joinContext,
 				),
+				$usesRoot,
 			);
 		}
 
