@@ -15,7 +15,6 @@ use ON\Data\Operation\Action;
 use ON\Data\Operation\OperationContext;
 use ON\Data\Support\ServiceResolverInterface;
 use ON\Data\Support\SimpleServiceResolver;
-use ReflectionClass;
 use UnitEnum;
 use WeakMap;
 
@@ -33,11 +32,8 @@ final class BehaviorResolver
 	/** @var array<class-string<RegistryBehavior>, array<string, mixed>> */
 	private array $runtimeRegistryBehaviors = [];
 
-	/** @var WeakMap<OperationContext, array<string, Behavior|RegistryBehavior>> */
+	/** @var WeakMap<OperationContext, BehaviorHandlers> */
 	private WeakMap $operationHandlers;
-
-	/** @var list<OperationContext> */
-	private array $activeOperations = [];
 
 	public function __construct(?ServiceResolverInterface $services = null)
 	{
@@ -110,7 +106,7 @@ final class BehaviorResolver
 			}
 		}
 
-		self::assertConcreteClass($behavior, Behavior::class, "Invalid behavior '%s' for '{$collectionName}'.");
+		BehaviorHandlers::registrations([$behavior => $options], Behavior::class);
 		$this->runtimeCollectionBehaviors[$collectionName][$behavior] = $options;
 
 		return $this;
@@ -124,7 +120,7 @@ final class BehaviorResolver
 	 */
 	public function registerForRegistry(string $behavior, array $options = []): self
 	{
-		self::assertConcreteClass($behavior, RegistryBehavior::class, "Invalid registry behavior '%s'.");
+		BehaviorHandlers::registrations([$behavior => $options], RegistryBehavior::class);
 		$this->runtimeRegistryBehaviors[$behavior] = $options;
 
 		return $this;
@@ -179,20 +175,14 @@ final class BehaviorResolver
 	 */
 	public function run(OperationContext $context, Closure $next): mixed
 	{
-		$this->activeOperations[] = $context;
-
-		try {
-			foreach (array_reverse($this->forCollection($context->collection, $context)) as [$handler, $options]) {
-				$next = static fn (): mixed => $handler->handle($context, $next, $options);
-			}
-			foreach (array_reverse($this->forRegistry($context->collection->getRegistry(), $context)) as [$handler, $options]) {
-				$next = static fn (): mixed => $handler->handle($context, $next, $options);
-			}
-
-			return $next();
-		} finally {
-			array_pop($this->activeOperations);
+		foreach (array_reverse($this->forCollection($context->collection, $context)) as [$handler, $options]) {
+			$next = static fn (): mixed => $handler->handle($context, $next, $options);
 		}
+		foreach (array_reverse($this->forRegistry($context->collection->getRegistry(), $context)) as [$handler, $options]) {
+			$next = static fn (): mixed => $handler->handle($context, $next, $options);
+		}
+
+		return $next();
 	}
 
 	/**
@@ -201,14 +191,14 @@ final class BehaviorResolver
 	public function forRegistry(Registry $registry, ?OperationContext $context = null): array
 	{
 		$specs = array_replace(
-			$this->compiledRegistryBehaviors($registry),
+			BehaviorHandlers::registrations($registry->getMetadata(DefinitionMetadata::REGISTRY_BEHAVIORS, []), RegistryBehavior::class),
 			$this->runtimeRegistryBehaviors,
 		);
 
-		$scope = $this->resolveScope($context);
+		$scope = $this->handlersFor($context);
 		$handlers = [];
 		foreach ($specs as $class => $options) {
-			$handlers[] = [$this->resolveRegistryHandler($class, $scope), $options];
+			$handlers[] = [$scope->get($class), $options];
 		}
 
 		return $handlers;
@@ -222,168 +212,29 @@ final class BehaviorResolver
 		RuntimeDefinition::assertBuilt($collection, self::class);
 
 		$specs = array_replace(
-			$this->compiledCollectionBehaviors($collection),
+			BehaviorHandlers::registrations($collection->getMetadata(DefinitionMetadata::BEHAVIORS, []), Behavior::class),
 			$this->runtimeCollectionBehaviors[$collection->getName()] ?? [],
 		);
 
-		$scope = $this->resolveScope($context);
+		$scope = $this->handlersFor($context);
 		$handlers = [];
 		foreach ($specs as $class => $options) {
-			$handlers[] = [$this->resolveCollectionHandler($class, $collection->getName(), $scope), $options];
+			$handlers[] = [$scope->get($class), $options];
 		}
 
 		return $handlers;
 	}
 
-	private function resolveScope(?OperationContext $context): ?OperationContext
-	{
-		if ($context !== null) {
-			return $context;
-		}
-
-		$count = count($this->activeOperations);
-
-		return $count > 0 ? $this->activeOperations[$count - 1] : null;
-	}
-
 	/**
-	 * @param class-string<RegistryBehavior> $class
+	 * Pass the same context to all lookups for an operation, including rollback.
+	 * Unscoped lookups are independent even while another operation is suspended.
 	 */
-	private function resolveRegistryHandler(string $class, ?OperationContext $scope): RegistryBehavior
+	private function handlersFor(?OperationContext $context): BehaviorHandlers
 	{
-		if ($scope !== null && isset($this->operationHandlers[$scope][$class])) {
-			$cached = $this->operationHandlers[$scope][$class];
-			if ($cached instanceof RegistryBehavior) {
-				return $cached;
-			}
+		if ($context === null) {
+			return new BehaviorHandlers($this->services);
 		}
 
-		$handler = $this->services->resolve($class);
-		if (! $handler instanceof RegistryBehavior) {
-			throw new InvalidArgumentException(sprintf(
-				"Invalid registry behavior '%s'; resolved %s.",
-				$class,
-				$handler::class,
-			));
-		}
-
-		if ($scope !== null) {
-			$map = $this->operationHandlers[$scope] ?? [];
-			$map[$class] = $handler;
-			$this->operationHandlers[$scope] = $map;
-		}
-
-		return $handler;
-	}
-
-	/**
-	 * @param class-string<Behavior> $class
-	 */
-	private function resolveCollectionHandler(string $class, string $collectionName, ?OperationContext $scope): Behavior
-	{
-		if ($scope !== null && isset($this->operationHandlers[$scope][$class])) {
-			$cached = $this->operationHandlers[$scope][$class];
-			if ($cached instanceof Behavior) {
-				return $cached;
-			}
-		}
-
-		$handler = $this->services->resolve($class);
-		if (! $handler instanceof Behavior) {
-			throw new InvalidArgumentException(sprintf(
-				"Invalid behavior '%s' for '%s'; resolved %s.",
-				$class,
-				$collectionName,
-				$handler::class,
-			));
-		}
-
-		if ($scope !== null) {
-			$map = $this->operationHandlers[$scope] ?? [];
-			$map[$class] = $handler;
-			$this->operationHandlers[$scope] = $map;
-		}
-
-		return $handler;
-	}
-
-	/**
-	 * @return array<class-string<RegistryBehavior>, array<string, mixed>>
-	 */
-	private function compiledRegistryBehaviors(Registry $registry): array
-	{
-		$raw = $registry->getMetadata(DefinitionMetadata::REGISTRY_BEHAVIORS);
-		if ($raw === null) {
-			return [];
-		}
-
-		if (! is_array($raw)) {
-			throw new InvalidArgumentException('Compiled registry behaviors metadata must be an array.');
-		}
-
-		/** @var array<class-string<RegistryBehavior>, array<string, mixed>> $result */
-		$result = [];
-		foreach ($raw as $class => $options) {
-			if (! is_string($class)) {
-				throw new InvalidArgumentException('Compiled registry behavior class must be a string.');
-			}
-			self::assertConcreteClass($class, RegistryBehavior::class, "Invalid registry behavior '%s'.");
-			if (! is_array($options)) {
-				throw new InvalidArgumentException("Options for registry behavior '{$class}' must be an array.");
-			}
-			$result[$class] = $options;
-		}
-
-		return $result;
-	}
-
-	/**
-	 * @return array<class-string<Behavior>, array<string, mixed>>
-	 */
-	private function compiledCollectionBehaviors(CollectionInterface $collection): array
-	{
-		$raw = $collection->getMetadata(DefinitionMetadata::BEHAVIORS);
-		if ($raw === null) {
-			return [];
-		}
-
-		if (! is_array($raw)) {
-			throw new InvalidArgumentException(sprintf(
-				"Compiled behaviors metadata for collection '%s' must be an array.",
-				$collection->getName(),
-			));
-		}
-
-		/** @var array<class-string<Behavior>, array<string, mixed>> $result */
-		$result = [];
-		foreach ($raw as $class => $options) {
-			if (! is_string($class)) {
-				throw new InvalidArgumentException(sprintf(
-					"Compiled behavior class for collection '%s' must be a string.",
-					$collection->getName(),
-				));
-			}
-			self::assertConcreteClass($class, Behavior::class, "Invalid behavior '%s' for '{$collection->getName()}'.");
-			if (! is_array($options)) {
-				throw new InvalidArgumentException(sprintf(
-					"Options for behavior '%s' on collection '%s' must be an array.",
-					$class,
-					$collection->getName(),
-				));
-			}
-			$result[$class] = $options;
-		}
-
-		return $result;
-	}
-
-	/**
-	 * @param class-string $expectedBase
-	 */
-	private static function assertConcreteClass(string $class, string $expectedBase, string $messageTemplate): void
-	{
-		if (trim($class) === '' || ! is_a($class, $expectedBase, true) || (new ReflectionClass($class))->isAbstract()) {
-			throw new InvalidArgumentException(sprintf($messageTemplate, $class));
-		}
+		return $this->operationHandlers[$context] ??= new BehaviorHandlers($this->services);
 	}
 }

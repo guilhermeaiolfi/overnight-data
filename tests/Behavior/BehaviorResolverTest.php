@@ -6,6 +6,7 @@ namespace Tests\ON\Data\Behavior;
 
 use Closure;
 use DateTimeImmutable;
+use Fiber;
 use InvalidArgumentException;
 use LogicException;
 use ON\Data\Behavior\ActorId;
@@ -168,46 +169,45 @@ final class BehaviorResolverTest extends TestCase
 		$resolver = new BehaviorResolver($services);
 
 		$op1 = new OperationContext($items, Action::Update);
-		$op1Result = $resolver->run($op1, static function () use ($resolver, $registry, $items, $op1): array {
-			$colA = $resolver->forCollection($items)[0][0];
-			$colB = $resolver->forCollection($items, $op1)[0][0];
-			$regA = $resolver->forRegistry($registry)[0][0];
-			$regB = $resolver->forRegistry($registry, $op1)[0][0];
-
-			// Nested operation gets its own distinct transient instances and does not disturb outer op1.
+		$outer = $resolver->forCollection($items, $op1)[0][0];
+		$outerRegistry = $resolver->forRegistry($registry, $op1)[0][0];
+		$resolver->run($op1, static function () use ($resolver, $items, $outer, $outerRegistry, $registry): void {
 			$nested = new OperationContext($items, Action::Get);
-			$nestedResult = $resolver->run($nested, static function () use ($resolver, $registry, $items): array {
-				return [
-					'col' => $resolver->forCollection($items)[0][0],
-					'reg' => $resolver->forRegistry($registry)[0][0],
-				];
+			$resolver->run($nested, static function () use ($resolver, $items, $outer, $outerRegistry, $registry, $nested): void {
+				self::assertNotSame($outer, $resolver->forCollection($items, $nested)[0][0]);
+				self::assertNotSame($outerRegistry, $resolver->forRegistry($registry, $nested)[0][0]);
 			});
-
-			$colAfterNested = $resolver->forCollection($items)[0][0];
-
-			return [
-				'colA' => $colA,
-				'colB' => $colB,
-				'colAfterNested' => $colAfterNested,
-				'regA' => $regA,
-				'regB' => $regB,
-				'nestedCol' => $nestedResult['col'],
-				'nestedReg' => $nestedResult['reg'],
-			];
 		});
+		self::assertSame($outer, $resolver->forCollection($items, $op1)[0][0]);
+		self::assertSame($outerRegistry, $resolver->forRegistry($registry, $op1)[0][0]);
 
-		self::assertSame($op1Result['colA'], $op1Result['colB']);
-		self::assertSame($op1Result['colA'], $op1Result['colAfterNested']);
-		self::assertSame($op1Result['regA'], $op1Result['regB']);
-		self::assertNotSame($op1Result['colA'], $op1Result['nestedCol']);
-		self::assertNotSame($op1Result['regA'], $op1Result['nestedReg']);
-
-		// A separate sequential operation gets fresh transient instances (no shared state across operations).
 		$op2 = new OperationContext($items, Action::Update);
-		$op2Col = $resolver->run($op2, static fn () => $resolver->forCollection($items)[0][0]);
-		self::assertNotSame($op1Result['colA'], $op2Col);
+		$op2Col = $resolver->run($op2, static fn () => $resolver->forCollection($items, $op2)[0][0]);
+		self::assertNotSame($outer, $op2Col);
 		self::assertSame(3, $createdCol);
 		self::assertSame(3, $createdReg);
+	}
+
+	public function testSuspendedOperationDoesNotShareItsHandlersWithUnrelatedLookups(): void
+	{
+		$definitions = new Definitions();
+		$definitions->collection('posts')->use(ResolverTransientBehavior::class);
+		$services = (new SimpleServiceResolver())->factory(
+			ResolverTransientBehavior::class,
+			static fn () => new ResolverTransientBehavior(1),
+		);
+		$posts = $definitions->build($services)->getCollection('posts');
+		self::assertNotNull($posts);
+		$resolver = new BehaviorResolver($services);
+		$operation = new OperationContext($posts, Action::Create);
+		$fiber = new Fiber(static fn () => $resolver->run($operation, static fn () => Fiber::suspend()));
+		$fiber->start();
+		$inside = $resolver->forCollection($posts, $operation)[0][0];
+		$outside = $resolver->forCollection($posts)[0][0];
+		$fiber->resume();
+
+		self::assertNotSame($inside, $outside);
+		self::assertSame($inside, $resolver->forCollection($posts, $operation)[0][0]);
 	}
 
 	public function testRuntimeOnlyRegistrationsAttachWithoutMutatingSealedRegistry(): void
@@ -366,7 +366,7 @@ final class BehaviorResolverTest extends TestCase
 		$badResolver->forCollection($builtPosts);
 	}
 
-	public function testExceptionInsideRunCleansUpActiveOperationScope(): void
+	public function testFailedOperationKeepsItsOwnHandlerForRollback(): void
 	{
 		$created = 0;
 		$services = (new SimpleServiceResolver())->factory(
@@ -392,8 +392,8 @@ final class BehaviorResolverTest extends TestCase
 		$firstHandler = null;
 
 		try {
-			$resolver->run($failedOp, static function () use ($resolver, $items, &$firstHandler): never {
-				$firstHandler = $resolver->forCollection($items)[0][0];
+			$resolver->run($failedOp, static function () use ($resolver, $items, $failedOp, &$firstHandler): never {
+				$firstHandler = $resolver->forCollection($items, $failedOp)[0][0];
 
 				throw new LogicException('boom');
 			});
@@ -401,7 +401,7 @@ final class BehaviorResolverTest extends TestCase
 		} catch (LogicException) {
 		}
 
-		// Outside run(), active operation stack is empty so a standalone lookup gets a fresh instance.
+		self::assertSame($firstHandler, $resolver->forCollection($items, $failedOp)[0][0]);
 		$afterFailure = $resolver->forCollection($items)[0][0];
 		self::assertNotNull($firstHandler);
 		self::assertNotSame($firstHandler, $afterFailure);

@@ -527,6 +527,36 @@ final class BehaviorCompilerTest extends TestCase
 		$lateDefs->build((new SimpleServiceResolver())->instance($lateRegistry::class, $lateRegistry));
 	}
 
+	public function testLateGlobalDeclarationsAreRejectedEvenWithoutCollections(): void
+	{
+		$late = new class () extends RegistryBehavior {
+			public function afterDefine(Definitions $definitions, array $options): void
+			{
+				$definitions->use(CompilerDefineFieldBehavior::class);
+			}
+		};
+
+		$this->expectException(LogicException::class);
+		(new Definitions())->use($late::class)->build();
+	}
+
+	public function testBehaviorCannotChangeOptionsAfterGeneratingItsFields(): void
+	{
+		$behavior = new class () extends Behavior {
+			public function define(Collection $collection, array $options): void
+			{
+				$collection->field($options['field'], 'string');
+				$collection->use(self::class, ['field' => 'different']);
+			}
+		};
+
+		$definitions = new Definitions();
+		$definitions->collection('posts')->use($behavior::class, ['field' => 'original']);
+
+		$this->expectException(LogicException::class);
+		$definitions->build();
+	}
+
 	private function createHookDefinitions(): Definitions
 	{
 		$definitions = new Definitions();

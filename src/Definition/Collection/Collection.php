@@ -16,7 +16,6 @@ use ON\Data\Definition\Exception\SealedDefinitionException;
 use ON\Data\Definition\Field\Field;
 use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Definition\Field\FieldMap;
-use ON\Data\Definition\Internal\PlainData;
 use ON\Data\Definition\MetadataTrait;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\AbstractRelation;
@@ -310,14 +309,12 @@ class Collection extends DefinitionNode implements CollectionInterface
 			throw new InvalidArgumentException("Invalid behavior '{$behavior}' for '{$this->getName()}'.");
 		}
 
-		$sanitizedOptions = PlainData::sanitizeArray($options, sprintf('%s.use[%s]', $this->getName(), $behavior));
-
 		/** @var array<string, array<string, mixed>|null> $pending */
 		$pending = $this->getArray('pendingBehaviors');
 		if (array_key_exists($behavior, $pending) && $pending[$behavior] === null) {
 			unset($pending[$behavior]);
 		}
-		$pending[$behavior] = $sanitizedOptions;
+		$pending[$behavior] = $options;
 
 		return $this->set('pendingBehaviors', $pending);
 	}

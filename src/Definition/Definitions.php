@@ -6,6 +6,7 @@ namespace ON\Data\Definition;
 
 use InvalidArgumentException;
 use ON\Data\Behavior\Behavior;
+use ON\Data\Behavior\BehaviorHandlers;
 use ON\Data\Behavior\RegistryBehavior;
 use ON\Data\Definition\Build\DefinitionBuildContext;
 use ON\Data\Definition\Build\OperationDefinitionCompiler;
@@ -20,6 +21,7 @@ use ON\Data\Definition\Internal\MetadataPath;
 use ON\Data\Definition\Internal\PlainData;
 use ON\Data\Definition\Relation\BuildableRelationInterface;
 use ON\Data\Support\ServiceResolverInterface;
+use ON\Data\Support\SimpleServiceResolver;
 use ReflectionClass;
 
 /**
@@ -289,9 +291,8 @@ class Definitions implements CollectionLookupInterface
 				throw new InvalidArgumentException("RegistryBehavior '{$behavior}' does not support 'only' or 'except' filters.");
 			}
 
-			$sanitizedOptions = PlainData::sanitizeArray($options, sprintf('definitions.use[%s]', $behavior));
 			$pending = $this->getPendingRegistryBehaviors();
-			$pending[$behavior] = $sanitizedOptions;
+			$pending[$behavior] = $options;
 
 			return $this->set('pendingRegistryBehaviors', $pending);
 		}
@@ -299,12 +300,11 @@ class Definitions implements CollectionLookupInterface
 		if (trim($behavior) !== '' && is_a($behavior, Behavior::class, true) && ! (new ReflectionClass($behavior))->isAbstract()) {
 			$normalizedOnly = self::normalizeCollectionFilter($only, 'only', $behavior);
 			$normalizedExcept = self::normalizeCollectionFilter($except, 'except', $behavior);
-			$sanitizedOptions = PlainData::sanitizeArray($options, sprintf('definitions.use[%s]', $behavior));
 
 			$pending = $this->getPendingGlobalBehaviors();
 			$pending[] = [
 				'behavior' => $behavior,
-				'options' => $sanitizedOptions,
+				'options' => $options,
 				'only' => $normalizedOnly,
 				'except' => $normalizedExcept,
 			];
@@ -346,36 +346,7 @@ class Definitions implements CollectionLookupInterface
 	 */
 	public function getPendingRegistryBehaviors(): array
 	{
-		$raw = $this->get('pendingRegistryBehaviors');
-		if ($raw === null) {
-			return [];
-		}
-
-		if (! is_array($raw)) {
-			throw new InvalidDefinitionDataException('Stored pendingRegistryBehaviors on Definitions must be an array.');
-		}
-
-		/** @var array<class-string<RegistryBehavior>, array<string, mixed>> $result */
-		$result = [];
-		foreach ($raw as $class => $options) {
-			if (! is_string($class) || ! is_array($options)) {
-				throw new InvalidDefinitionDataException('Stored pendingRegistryBehaviors entry on Definitions must map class names to option arrays.');
-			}
-
-			/** @var class-string<RegistryBehavior> $class */
-			/** @var array<string, mixed> $options */
-			$result[$class] = $options;
-		}
-
-		return $result;
-	}
-
-	/**
-	 * @internal
-	 */
-	public function hasPendingRegistryBehavior(string $behavior): bool
-	{
-		return array_key_exists($behavior, $this->getPendingRegistryBehaviors());
+		return BehaviorHandlers::registrations($this->get('pendingRegistryBehaviors', []), RegistryBehavior::class);
 	}
 
 	/**
@@ -432,14 +403,14 @@ class Definitions implements CollectionLookupInterface
 	public function build(?ServiceResolverInterface $services = null): Registry
 	{
 		$working = clone $this;
-		$context = new DefinitionBuildContext($working, $services);
-		$compiler = new OperationDefinitionCompiler();
+		$context = new DefinitionBuildContext($working);
+		$compiler = new OperationDefinitionCompiler($services ?? new SimpleServiceResolver());
 
 		$working->beforeGenerate($context);
-		$compiler->beforeGenerate($context);
+		$compiler->beforeGenerate($working);
 		$working->runRelationGeneration($context);
 		$working->afterGenerate($context);
-		$compiler->afterGenerate($context);
+		$compiler->afterGenerate($working);
 		$working->validateBuiltDefinitions($context);
 
 		$runtimeCollections = [];

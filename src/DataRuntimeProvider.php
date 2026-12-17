@@ -13,37 +13,18 @@ use UnexpectedValueException;
  */
 final class DataRuntimeProvider
 {
-	private ?DataRuntime $runtime;
-
-	/** @var (Closure(): DataRuntime)|null */
-	private ?Closure $factory;
-
-	/**
-	 * @param DataRuntime|(Closure(): DataRuntime) $runtime
-	 */
-	public function __construct(DataRuntime|Closure $runtime)
+	/** @param DataRuntime|(Closure(): DataRuntime) $runtime */
+	public function __construct(private DataRuntime|Closure $runtime)
 	{
-		if ($runtime instanceof DataRuntime) {
-			$this->runtime = $runtime;
-			$this->factory = null;
-		} else {
-			$this->runtime = null;
-			$this->factory = $runtime;
-		}
 	}
 
 	public function get(): DataRuntime
 	{
-		if ($this->runtime !== null) {
+		if ($this->runtime instanceof DataRuntime) {
 			return $this->runtime;
 		}
 
-		$factory = $this->factory;
-		if ($factory === null) {
-			throw new UnexpectedValueException('DataRuntimeProvider has no runtime or factory configured.');
-		}
-
-		$resolved = $factory();
+		$resolved = ($this->runtime)();
 		if (! $resolved instanceof DataRuntime) {
 			throw new UnexpectedValueException(sprintf(
 				'DataRuntimeProvider factory must return %s, %s returned.',
@@ -52,9 +33,6 @@ final class DataRuntimeProvider
 			));
 		}
 
-		$this->runtime = $resolved;
-		$this->factory = null;
-
-		return $this->runtime;
+		return $this->runtime = $resolved;
 	}
 }
