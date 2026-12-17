@@ -2,9 +2,9 @@
 
 declare(strict_types=1);
 
-namespace ON\Data\Definition\Interface;
+namespace ON\Data\Definition\Widget;
 
-class DatetimeInterface extends AbstractInterface
+class Datetime extends AbstractWidget
 {
 	protected static function optionSchema(): array
 	{

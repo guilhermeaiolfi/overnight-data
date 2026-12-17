@@ -44,7 +44,7 @@ $users->extend(SoftDeletePlugin::class)
     ->end();
 ```
 
-`DefinitionPlugin` uses `@template THost of DefinitionNode` so custom plugins can narrow `end()` when dedicated to a specific host type (like `CycleCollectionPlugin` returning `Collection`).
+`DefinitionPlugin` uses `@template THost of DefinitionNode` so custom plugins can narrow `end()` when dedicated to a specific host type (like `CyclePlugin` returning `Collection`).
 
 ## Supported subclass points
 
@@ -56,7 +56,7 @@ You can extend:
 - `ON\Data\Definition\Field\Field`
 - `ON\Data\Definition\Relation\AbstractRelation` (or direct `DefinitionNode` implementing `RelationInterface` and optionally `BuildableRelationInterface`)
 - `ON\Data\Definition\Display\RawDisplay`
-- `ON\Data\Definition\Interface\AbstractInterface`
+- `ON\Data\Definition\Widget\AbstractWidget`
 - Custom nested child nodes extending `DefinitionNode` (accessed via `child()`, `getChild()`, `hasChild()`)
 
 ## Storage helpers on `DefinitionNode`

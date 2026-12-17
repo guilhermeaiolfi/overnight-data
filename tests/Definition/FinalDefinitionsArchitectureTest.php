@@ -8,18 +8,18 @@ use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Exception\InvalidDefinitionClassException;
 use ON\Data\Definition\Field\Field;
-use ON\Data\Definition\Interface\TextareaInterface;
-use ON\Data\Definition\Plugin\UiDefinitionPlugin;
+use ON\Data\Definition\Plugin\UiPlugin;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\Definition\Relation\M2MThrough;
+use ON\Data\Definition\Widget\Textarea;
 use PHPUnit\Framework\TestCase;
 use ReflectionProperty;
 use stdClass;
 use Tests\ON\Data\Fixture\CustomDisplay;
-use Tests\ON\Data\Fixture\CustomInterface;
 use Tests\ON\Data\Fixture\CustomOwnedRelation;
 use Tests\ON\Data\Fixture\CustomRelationOptions;
+use Tests\ON\Data\Fixture\CustomWidget;
 
 final class FinalDefinitionsArchitectureTest extends TestCase
 {
@@ -33,16 +33,16 @@ final class FinalDefinitionsArchitectureTest extends TestCase
 		self::assertFalse(method_exists((new Definitions())->collection('posts')->getRelations(), 'set'));
 	}
 
-	public function testDisplayAndInterfaceCreationStoreCompleteDefinitionsImmediately(): void
+	public function testDisplayAndWidgetCreationStoreCompleteDefinitionsImmediately(): void
 	{
 		$field = (new Definitions())->collection('posts')->field('title', 'string');
 
-		$field->extend(UiDefinitionPlugin::class)
+		$field->extend(UiPlugin::class)
 			->display(CustomDisplay::class)->type('badge')->color('green')->end()
-			->interface(CustomInterface::class)->limit(80)->end();
+			->widget(CustomWidget::class)->limit(80)->end();
 
 		$exported = $field->exportDefinition();
-		$ui = $exported['plugins'][UiDefinitionPlugin::class] ?? null;
+		$ui = $exported['plugins'][UiPlugin::class] ?? null;
 		self::assertIsArray($ui);
 		self::assertSame(
 			[
@@ -56,12 +56,12 @@ final class FinalDefinitionsArchitectureTest extends TestCase
 		);
 		self::assertSame(
 			[
-				'class' => CustomInterface::class,
+				'class' => CustomWidget::class,
 				'values' => [
 					'limit' => 80,
 				],
 			],
-			$ui['children']['interface'] ?? null,
+			$ui['children']['widget'] ?? null,
 		);
 	}
 
@@ -94,11 +94,11 @@ final class FinalDefinitionsArchitectureTest extends TestCase
 							'class' => Field::class,
 							'values' => ['type' => 'string'],
 							'plugins' => [
-								UiDefinitionPlugin::class => [
-									'class' => UiDefinitionPlugin::class,
+								UiPlugin::class => [
+									'class' => UiPlugin::class,
 									'children' => [
 										'display' => ['class' => stdClass::class],
-										'interface' => ['class' => stdClass::class],
+										'widget' => ['class' => stdClass::class],
 									],
 								],
 							],
@@ -124,13 +124,13 @@ final class FinalDefinitionsArchitectureTest extends TestCase
 		}
 
 		try {
-			$registry->getCollection('summary')?->getField('title')?->getPlugin(UiDefinitionPlugin::class)?->getDisplay();
+			$registry->getCollection('summary')?->getField('title')?->getPlugin(UiPlugin::class)?->getDisplay();
 			self::fail('Expected invalid display class discriminator to fail on access.');
 		} catch (InvalidDefinitionClassException) {
 		}
 
 		$this->expectException(InvalidDefinitionClassException::class);
-		$registry->getCollection('summary')?->getField('title')?->getPlugin(UiDefinitionPlugin::class)?->getInterface();
+		$registry->getCollection('summary')?->getField('title')?->getPlugin(UiPlugin::class)?->getWidget();
 	}
 
 	public function testManyToManyThroughRestoresWithoutMutatingDefinitionArray(): void
@@ -197,9 +197,9 @@ final class FinalDefinitionsArchitectureTest extends TestCase
 
 		self::assertInstanceOf(CustomOwnedRelation::class, $relation);
 		$relation->options()->strategy('prefetch')->flags(['visible' => true])->end();
-		$relation->extend(UiDefinitionPlugin::class)
+		$relation->extend(UiPlugin::class)
 			->display(CustomDisplay::class)->type('relation')->end()
-			->interface(TextareaInterface::class)->limit(3)->end();
+			->widget(Textarea::class)->limit(3)->end();
 
 		$registry = $definitions->build();
 		$restored = Registry::fromArray($registry->toArray());

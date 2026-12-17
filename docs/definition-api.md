@@ -1,15 +1,15 @@
 # Definition API
 
-`ON\Data` separates **mutable schema authoring** (`Definitions`) from **sealed runtime consumption** (`Registry`). Every definition node (`Collection`, `Field`, relations, plugins, displays, and interfaces) is a single class extending `ON\Data\Support\DefinitionNode` that owns its own sparse plain-data state (no shared `Dot` array or live PHP references). This is shared step S1 in [`read-write.md`](./read-write.md).
+`ON\Data` separates **mutable schema authoring** (`Definitions`) from **sealed runtime consumption** (`Registry`). Every definition node (`Collection`, `Field`, relations, plugins, displays, and widgets) is a single class extending `ON\Data\Support\DefinitionNode` that owns its own sparse plain-data state (no shared `Dot` array or live PHP references). This is shared step S1 in [`read-write.md`](./read-write.md).
 
 ## Authoring vs. runtime lifecycle
 
 ```php
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Display\RawDisplay;
-use ON\Data\Definition\Interface\DropdownInterface;
-use ON\Data\Definition\Plugin\UiDefinitionPlugin;
+use ON\Data\Definition\Plugin\UiPlugin;
 use ON\Data\Definition\Registry;
+use ON\Data\Definition\Widget\Dropdown;
 
 $definitions = new Definitions();
 
@@ -19,8 +19,8 @@ $definitions->collection('users')
     ->field('id', 'int')->autoIncrement(true)->end()
     ->field('status', 'string')
         ->default('active')
-        ->extend(UiDefinitionPlugin::class)
-            ->interface(DropdownInterface::class)
+        ->extend(UiPlugin::class)
+            ->widget(Dropdown::class)
                 ->choices(['active' => 'Active', 'inactive' => 'Inactive'])
                 ->end()
             ->display(RawDisplay::class)
@@ -51,7 +51,7 @@ $warmRegistry = Registry::fromArray($cached);
 ```
 
 - **Ownership is sealing:** Nodes owned by `Definitions` are mutable for authoring (`$definitions->collection('users')`, `->field(...)`, `->hasMany(...)`, etc. return concrete classes with fluent setters). Nodes owned by `Registry` are sealed (`$registry->getCollection('users')`, `->getField(...)`, `->getRelation(...)`, etc. return read-only contracts).
-- **Read-only runtime contracts:** `CollectionInterface`, `FieldInterface`, `RelationInterface`, `FieldMapInterface`, `RelationMapInterface`, `DisplayInterface`, and `InterfaceInterface` expose read-only getters only. Even if a caller narrows a built node back to its concrete class, centralized mutation choke points (`DefinitionNode::set()`, `child()`, `extend()`, `FieldMap::createOrReturn()`, and `RelationMap::createOrReturn()`) reject post-build edits with `SealedDefinitionException`.
+- **Read-only runtime contracts:** `CollectionInterface`, `FieldInterface`, `RelationInterface`, `FieldMapInterface`, `RelationMapInterface`, `DisplayInterface`, and `WidgetInterface` expose read-only getters only. Even if a caller narrows a built node back to its concrete class, centralized mutation choke points (`DefinitionNode::set()`, `child()`, `extend()`, `FieldMap::createOrReturn()`, and `RelationMap::createOrReturn()`) reject post-build edits with `SealedDefinitionException`.
 - **Runtime readiness checks:** Query, Schema, Mapper, ORM, and SQL runtime entry points (`SelectQuery`, `Join`, `ScopeSet`, `Key`, `RepresentationSchema`, `Session`, `RecordState`, `SqlCommandCompiler`, `GenerationContext`, `MappingOptions`, etc.) verify `$collection->assertBuilt()` (via `RuntimeDefinition::assertBuilt()`) and throw `UnbuiltDefinitionException` if given an unbuilt collection from `Definitions`.
 - **Reusable authoring snapshots:** `Definitions` stays mutable and reusable after `build()`. Failed builds leave source `Definitions` untouched.
 
@@ -59,7 +59,7 @@ $warmRegistry = Registry::fromArray($cached);
 
 - `Definitions` is the mutable authoring root; `Registry` is the sealed runtime root. Both implement `CollectionLookupInterface`.
 - `Collection` owns `FieldMap` (`getFields()` / `getField()` / `hasField()`), `RelationMap` (`getRelations()` / `getRelation()` / `hasRelation()`), primary key, indexes, and collection metadata.
-- Fluent navigation uses `->end()`: `Collection::end()` returns `Definitions`, `Field::end()` and `AbstractRelation::end()` return `Collection`, `M2MThrough::end()` returns `M2MRelation`, `DefinitionPlugin::end()` returns its host node, and UI widgets (`RawDisplay::end()`, `AbstractInterface::end()`) return `UiDefinitionPlugin`.
+- Fluent navigation uses `->end()`: `Collection::end()` returns `Definitions`, `Field::end()` and `AbstractRelation::end()` return `Collection`, `M2MThrough::end()` returns `M2MRelation`, `DefinitionPlugin::end()` returns its host node, and UI widgets (`RawDisplay::end()`, `AbstractWidget::end()`) return `UiPlugin`.
 - Built-in collection relation shortcuts: `hasMany()`, `hasOne()`, `belongsTo()`, and `manyToMany()` (alongside generic `relation($name, $class)`).
 - Reopening an existing collection (`collection($name)`), field (`field($name)`), or relation (`relation($name)`) without a class resumes the stored custom subclass. Passing a mismatched class or changing an existing field's type via `field($name, $newType)` throws; use `type()` to change a field's type explicitly.
 - `Key` represents simple and composite collection identities on built collections.
@@ -105,15 +105,15 @@ Each node exports sparse plain-data arrays (`class`, plus non-empty `values`, `c
 
 ## Plugins and UI widgets
 
-Typed extras live on `DefinitionPlugin` subclasses via `extend()` / `getPlugin()` (`UiDefinitionPlugin` for `interface()` + `display()`, `CycleCollectionPlugin` for Cycle ORM bridges, or custom plugins):
+Typed extras live on `DefinitionPlugin` subclasses via `extend()` / `getPlugin()` (`UiPlugin` for `widget()` + `display()`, `CyclePlugin` for Cycle ORM bridges, or custom plugins):
 
 - `extend(PluginClass::class)` creates or resumes the plugin and returns it; `end()` returns the host node.
 - `extend(PluginClass::class, $value)` validates `$value`, stores it on the plugin, and returns the host node.
-- On `UiDefinitionPlugin`, `getDisplay()` returns the configured display or memoizes a default `RawDisplay` without mutating stored state or exported arrays.
+- On `UiPlugin`, `getDisplay()` returns the configured display or memoizes a default `RawDisplay` without mutating stored state or exported arrays.
 - Bulk widget updates via `setOptions(array $options)` validate every option name and type atomically against `optionSchema()`, accept `null` on nullable options, and `getOptions()` preserves `false`, `0`, `0.0`, `''`, and `[]` while omitting `null`.
 
 ## External schema metadata
 
-- Cycle collection class names (`entity`, `repository`, `mapper`, `scope`) live on `CycleCollectionPlugin`. `ON\Data` Session persistence, query loading, and `CommandExecutor` do not interpret them.
+- Cycle collection class names (`entity`, `repository`, `mapper`, `scope`) live on `CyclePlugin`. `ON\Data` Session persistence, query loading, and `CommandExecutor` do not interpret them.
 - Relation `cascade()` and `load()` remain on relation definitions for external schema tools; prefer `exclusive()` for owned-child delete-on-unlink behavior inside `ON\Data`.
 - Field `comment()` was removed; use `description()`.

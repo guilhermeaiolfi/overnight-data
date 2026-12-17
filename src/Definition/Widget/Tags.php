@@ -2,9 +2,9 @@
 
 declare(strict_types=1);
 
-namespace ON\Data\Definition\Interface;
+namespace ON\Data\Definition\Widget;
 
-class TagsInterface extends AbstractInterface
+class Tags extends AbstractWidget
 {
 	public const int WHITESPACE_REMOVE = 1;
 

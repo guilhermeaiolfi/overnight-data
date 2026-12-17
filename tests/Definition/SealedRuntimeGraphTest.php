@@ -19,15 +19,15 @@ use ON\Data\Definition\Field\Generator\GenerationContext;
 use ON\Data\Definition\Field\Generator\GeneratorDefinitionArgInterface;
 use ON\Data\Definition\Field\Generator\PhpFieldGeneratorInterface;
 use ON\Data\Definition\Field\Generator\When;
-use ON\Data\Definition\Interface\DropdownInterface;
-use ON\Data\Definition\Plugin\CycleCollectionPlugin;
-use ON\Data\Definition\Plugin\UiDefinitionPlugin;
+use ON\Data\Definition\Plugin\CyclePlugin;
+use ON\Data\Definition\Plugin\UiPlugin;
 use ON\Data\Definition\Relation\BelongsToRelation;
 use ON\Data\Definition\Relation\HasManyRelation;
 use ON\Data\Definition\Relation\HasOneRelation;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\Definition\Relation\M2MThrough;
 use ON\Data\Definition\Relation\RelationMap;
+use ON\Data\Definition\Widget\Dropdown;
 use ON\Data\Key;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Mapper\MappingOptions;
@@ -70,14 +70,14 @@ final class SealedRuntimeGraphTest extends TestCase
 		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->metadata('tier', 'core')
-			->extend(CycleCollectionPlugin::class)->entity('UserEntity')->end()
+			->extend(CyclePlugin::class)->entity('UserEntity')->end()
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('status', 'string')
 				->metadata('group', 'flags')
 				->extend(ValuePlugin::class, 'v1')
-				->extend(UiDefinitionPlugin::class)
+				->extend(UiPlugin::class)
 					->display(BooleanDisplay::class)->labelOn('Yes')->end()
-					->interface(DropdownInterface::class)->choices(['a' => 'A'])->end()
+					->widget(Dropdown::class)->choices(['a' => 'A'])->end()
 					->end()
 				->end()
 			->hasOne('profile', 'profiles')->innerKey('id')->outerKey('user_id')->end()
@@ -137,16 +137,16 @@ final class SealedRuntimeGraphTest extends TestCase
 		self::assertInstanceOf(M2MThrough::class, $through);
 
 		$valuePlugin = $status->getPlugin(ValuePlugin::class);
-		$cyclePlugin = $builtUsers->getPlugin(CycleCollectionPlugin::class);
-		$uiPlugin = $status->getPlugin(UiDefinitionPlugin::class);
+		$cyclePlugin = $builtUsers->getPlugin(CyclePlugin::class);
+		$uiPlugin = $status->getPlugin(UiPlugin::class);
 		self::assertInstanceOf(ValuePlugin::class, $valuePlugin);
-		self::assertInstanceOf(CycleCollectionPlugin::class, $cyclePlugin);
-		self::assertInstanceOf(UiDefinitionPlugin::class, $uiPlugin);
+		self::assertInstanceOf(CyclePlugin::class, $cyclePlugin);
+		self::assertInstanceOf(UiPlugin::class, $uiPlugin);
 
 		$display = $uiPlugin->getDisplay();
-		$interface = $uiPlugin->getInterface();
+		$widget = $uiPlugin->getWidget();
 		self::assertInstanceOf(BooleanDisplay::class, $display);
-		self::assertInstanceOf(DropdownInterface::class, $interface);
+		self::assertInstanceOf(Dropdown::class, $widget);
 
 		$spyGenerator = new SealedSpyGenerator();
 
@@ -181,7 +181,7 @@ final class SealedRuntimeGraphTest extends TestCase
 			'Field::autoIncrement' => fn () => $status->autoIncrement(false),
 			'Field::metadata' => fn () => $status->metadata('group', 'other'),
 			'Field::removeMetadata' => fn () => $status->removeMetadata('group'),
-			'Field::extend' => fn () => $status->extend(UiDefinitionPlugin::class),
+			'Field::extend' => fn () => $status->extend(UiPlugin::class),
 			'Field::generator' => fn () => $status->generator($spyGenerator),
 			'BelongsToRelation::nullable' => fn () => $belongsTo->nullable(false),
 			'HasOneRelation::exclusive' => fn () => $hasOne->exclusive(true),
@@ -193,13 +193,13 @@ final class SealedRuntimeGraphTest extends TestCase
 			'M2MThrough::outerKey' => fn () => $through->outerKey('other_tag_id'),
 			'M2MThrough::where' => fn () => $through->where(['active' => 1]),
 			'DefinitionPlugin::value' => fn () => $valuePlugin->value('v2'),
-			'CycleCollectionPlugin::entity' => fn () => $cyclePlugin->entity('OtherEntity'),
-			'UiDefinitionPlugin::display' => fn () => $uiPlugin->display(RawDisplay::class),
-			'UiDefinitionPlugin::interface' => fn () => $uiPlugin->interface(DropdownInterface::class),
+			'CyclePlugin::entity' => fn () => $cyclePlugin->entity('OtherEntity'),
+			'UiPlugin::display' => fn () => $uiPlugin->display(RawDisplay::class),
+			'UiPlugin::widget' => fn () => $uiPlugin->widget(Dropdown::class),
 			'RawDisplay::type' => fn () => $display->type('text'),
 			'BooleanDisplay::labelOn' => fn () => $display->labelOn('True'),
-			'DropdownInterface::choices' => fn () => $interface->choices(['b' => 'B']),
-			'WidgetOptionsTrait::setOptions' => fn () => $interface->setOptions(['allow_other' => false]),
+			'Dropdown::choices' => fn () => $widget->choices(['b' => 'B']),
+			'WidgetOptionsTrait::setOptions' => fn () => $widget->setOptions(['allow_other' => false]),
 		];
 
 		foreach ($mutations as $label => $mutation) {
@@ -217,8 +217,8 @@ final class SealedRuntimeGraphTest extends TestCase
 	{
 		$definitions = new Definitions();
 		$field = $definitions->collection('users')->field('role', 'string');
-		$ui = $field->extend(UiDefinitionPlugin::class)
-			->interface(DropdownInterface::class)->choices(['a' => 'A'])->end();
+		$ui = $field->extend(UiPlugin::class)
+			->widget(Dropdown::class)->choices(['a' => 'A'])->end();
 
 		// Reading getDisplay() while unbuilt must not serialize or block configuring display() afterward.
 		$fallbackAuthoring = $ui->getDisplay();
@@ -228,7 +228,7 @@ final class SealedRuntimeGraphTest extends TestCase
 		$registry = $definitions->build();
 		$beforeExport = $registry->toArray();
 
-		$builtUi = $registry->getCollection('users')?->getField('role')?->getPlugin(UiDefinitionPlugin::class);
+		$builtUi = $registry->getCollection('users')?->getField('role')?->getPlugin(UiPlugin::class);
 		self::assertNotNull($builtUi);
 		self::assertFalse($builtUi->hasDisplay());
 
@@ -248,7 +248,7 @@ final class SealedRuntimeGraphTest extends TestCase
 		$rebuilt = $definitions->build();
 		self::assertInstanceOf(
 			BooleanDisplay::class,
-			$rebuilt->getCollection('users')?->getField('role')?->getPlugin(UiDefinitionPlugin::class)?->getDisplay(),
+			$rebuilt->getCollection('users')?->getField('role')?->getPlugin(UiPlugin::class)?->getDisplay(),
 		);
 	}
 

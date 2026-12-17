@@ -9,10 +9,10 @@ use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Display\ImageDisplay;
 use ON\Data\Definition\Exception\InvalidDefinitionClassException;
 use ON\Data\Definition\Field\Field;
-use ON\Data\Definition\Interface\DropdownInterface;
-use ON\Data\Definition\Plugin\CycleCollectionPlugin;
-use ON\Data\Definition\Plugin\UiDefinitionPlugin;
+use ON\Data\Definition\Plugin\CyclePlugin;
+use ON\Data\Definition\Plugin\UiPlugin;
 use ON\Data\Definition\Registry;
+use ON\Data\Definition\Widget\Dropdown;
 use PHPUnit\Framework\TestCase;
 use ReflectionClass;
 use stdClass;
@@ -24,53 +24,53 @@ final class DefinitionPluginTest extends TestCase
 {
 	use PlainDataAsserts;
 
-	public function testUiPluginRoundTripsDisplayAndInterface(): void
+	public function testUiPluginRoundTripsDisplayAndWidget(): void
 	{
 		$definitions = new Definitions();
 		$field = $definitions->collection('users')
 			->field('avatar', 'string')
-			->extend(UiDefinitionPlugin::class)
+			->extend(UiPlugin::class)
 				->display(ImageDisplay::class)->displayAsCircle(true)->end()
-				->interface(DropdownInterface::class)->choices(['a' => 'A'])->end()
+				->widget(Dropdown::class)->choices(['a' => 'A'])->end()
 				->end();
 
 		$registry = $definitions->build();
 		$all = $registry->toArray();
 		self::assertPlainData($all);
-		self::assertTrue($field->hasPlugin(UiDefinitionPlugin::class));
+		self::assertTrue($field->hasPlugin(UiPlugin::class));
 
 		$restored = Registry::fromArray($all);
-		$ui = $restored->getCollection('users')?->getField('avatar')?->getPlugin(UiDefinitionPlugin::class);
+		$ui = $restored->getCollection('users')?->getField('avatar')?->getPlugin(UiPlugin::class);
 		$display = $ui?->getDisplay();
-		$interface = $ui?->getInterface();
+		$widget = $ui?->getWidget();
 
 		self::assertInstanceOf(ImageDisplay::class, $display);
 		self::assertTrue($display->shouldDisplayAsCircle());
 		self::assertSame($ui, $display->end());
-		self::assertInstanceOf(DropdownInterface::class, $interface);
-		self::assertSame(['a' => 'A'], $interface->getChoices());
+		self::assertInstanceOf(Dropdown::class, $widget);
+		self::assertSame(['a' => 'A'], $widget->getChoices());
 		self::assertSame($all, $restored->toArray());
 	}
 
-	public function testCycleCollectionPluginRoundTripsBridgeMetadata(): void
+	public function testCyclePluginRoundTripsBridgeMetadata(): void
 	{
 		$definitions = new Definitions();
 		$users = $definitions->collection('users')
-			->extend(CycleCollectionPlugin::class)
+			->extend(CyclePlugin::class)
 				->entity(stdClass::class)
 				->repository('UserRepository')
 				->mapper(CustomMapper::class)
 				->scope('NotDeletedScope')
 				->end();
 
-		$cycle = $users->getPlugin(CycleCollectionPlugin::class);
+		$cycle = $users->getPlugin(CyclePlugin::class);
 		self::assertSame(stdClass::class, $cycle?->getEntity());
 		self::assertSame('UserRepository', $cycle?->getRepository());
 		self::assertSame(CustomMapper::class, $cycle?->getMapper());
 		self::assertSame('NotDeletedScope', $cycle?->getScope());
 
 		$restored = Registry::fromArray($definitions->build()->toArray());
-		$restoredCycle = $restored->getCollection('users')?->getPlugin(CycleCollectionPlugin::class);
+		$restoredCycle = $restored->getCollection('users')?->getPlugin(CyclePlugin::class);
 		self::assertSame(CustomMapper::class, $restoredCycle?->getMapper());
 	}
 
@@ -126,35 +126,35 @@ final class DefinitionPluginTest extends TestCase
 	public function testExtendCreatesInPlaceAndEndReturnsTheHost(): void
 	{
 		$field = (new Definitions())->collection('users')->field('name', 'string');
-		$plugin = $field->extend(UiDefinitionPlugin::class);
+		$plugin = $field->extend(UiPlugin::class);
 
 		self::assertSame($field, $plugin->end());
-		self::assertSame($plugin, $field->getPlugin(UiDefinitionPlugin::class));
-		self::assertSame($plugin, $field->extend(UiDefinitionPlugin::class));
+		self::assertSame($plugin, $field->getPlugin(UiPlugin::class));
+		self::assertSame($plugin, $field->extend(UiPlugin::class));
 	}
 
 	public function testExtendResumesTheSamePluginClass(): void
 	{
 		$field = (new Definitions())->collection('users')->field('name', 'string');
-		$field->extend(UiDefinitionPlugin::class)
-			->interface(DropdownInterface::class)->choices(['one' => 'One'])->end();
-		$field->extend(UiDefinitionPlugin::class)
-			->interface(DropdownInterface::class)->choices(['two' => 'Two'])->end();
+		$field->extend(UiPlugin::class)
+			->widget(Dropdown::class)->choices(['one' => 'One'])->end();
+		$field->extend(UiPlugin::class)
+			->widget(Dropdown::class)->choices(['two' => 'Two'])->end();
 
 		self::assertSame(
 			['two' => 'Two'],
-			$field->getPlugin(UiDefinitionPlugin::class)?->getInterface()->getChoices(),
+			$field->getPlugin(UiPlugin::class)?->getWidget()->getChoices(),
 		);
 	}
 
 	public function testGetPluginReturnsTheSameBoundInstance(): void
 	{
 		$field = (new Definitions())->collection('users')->field('name', 'string');
-		$field->extend(UiDefinitionPlugin::class);
+		$field->extend(UiPlugin::class);
 
 		self::assertSame(
-			$field->getPlugin(UiDefinitionPlugin::class),
-			$field->getPlugin(UiDefinitionPlugin::class),
+			$field->getPlugin(UiPlugin::class),
+			$field->getPlugin(UiPlugin::class),
 		);
 	}
 
@@ -162,8 +162,8 @@ final class DefinitionPluginTest extends TestCase
 	{
 		$field = (new Definitions())->collection('users')->field('name', 'string');
 
-		self::assertFalse($field->hasPlugin(UiDefinitionPlugin::class));
-		self::assertNull($field->getPlugin(UiDefinitionPlugin::class));
+		self::assertFalse($field->hasPlugin(UiPlugin::class));
+		self::assertNull($field->getPlugin(UiPlugin::class));
 	}
 
 	public function testExtendRejectsANonPluginClass(): void

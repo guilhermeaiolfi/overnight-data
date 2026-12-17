@@ -15,7 +15,7 @@ use stdClass;
  *
  * @extends DefinitionPlugin<Collection>
  */
-final class CycleCollectionPlugin extends DefinitionPlugin
+final class CyclePlugin extends DefinitionPlugin
 {
 	public function entity(string $entity): static
 	{

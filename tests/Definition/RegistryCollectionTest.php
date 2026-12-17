@@ -6,7 +6,7 @@ namespace Tests\ON\Data\Definition;
 
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Definitions;
-use ON\Data\Definition\Plugin\CycleCollectionPlugin;
+use ON\Data\Definition\Plugin\CyclePlugin;
 use PHPUnit\Framework\TestCase;
 use stdClass;
 use Tests\ON\Data\Fixture\CustomMapper;
@@ -46,13 +46,13 @@ final class RegistryCollectionTest extends TestCase
 		$definitions = new Definitions();
 		$collection = $definitions->collection('report');
 
-		self::assertFalse($collection->hasPlugin(CycleCollectionPlugin::class));
+		self::assertFalse($collection->hasPlugin(CyclePlugin::class));
 		self::assertNull($collection->getSource());
 
 		$collection
 			->database('analytics')
 			->parentCollection('base_report')
-			->extend(CycleCollectionPlugin::class)
+			->extend(CyclePlugin::class)
 				->entity(stdClass::class)
 				->scope('ReportScope')
 				->repository('ReportRepository')
@@ -64,7 +64,7 @@ final class RegistryCollectionTest extends TestCase
 			->hidden(true)
 			->table('custom_reports');
 
-		$cycle = $collection->getPlugin(CycleCollectionPlugin::class);
+		$cycle = $collection->getPlugin(CyclePlugin::class);
 		self::assertSame('analytics', $collection->getDatabase());
 		self::assertSame(stdClass::class, $cycle?->getEntity());
 		self::assertSame('base_report', $collection->getParentCollection());

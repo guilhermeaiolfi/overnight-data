@@ -6,8 +6,8 @@ namespace ON\Data\Definition\Plugin;
 
 use ON\Data\Definition\Display\DisplayTrait;
 use ON\Data\Definition\Field\Field;
-use ON\Data\Definition\Interface\InterfaceTrait;
 use ON\Data\Definition\Relation\AbstractRelation;
+use ON\Data\Definition\Widget\WidgetTrait;
 use ON\Data\Support\DefinitionNode;
 
 /**
@@ -16,8 +16,8 @@ use ON\Data\Support\DefinitionNode;
  * @template THost of DefinitionNode = Field|AbstractRelation
  * @extends DefinitionPlugin<THost>
  */
-final class UiDefinitionPlugin extends DefinitionPlugin
+final class UiPlugin extends DefinitionPlugin
 {
 	use DisplayTrait;
-	use InterfaceTrait;
+	use WidgetTrait;
 }

@@ -9,19 +9,19 @@ use InvalidArgumentException;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Display\RawDisplay;
 use ON\Data\Definition\Exception\InvalidDefinitionDataException;
-use ON\Data\Definition\Interface\DropdownInterface;
-use ON\Data\Definition\Plugin\UiDefinitionPlugin;
+use ON\Data\Definition\Plugin\UiPlugin;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\HasManyRelation;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\Definition\Relation\M2MThrough;
+use ON\Data\Definition\Widget\Dropdown;
 use PHPUnit\Framework\TestCase;
 use stdClass;
 use Tests\ON\Data\Fixture\CustomCollection;
 use Tests\ON\Data\Fixture\CustomDisplay;
 use Tests\ON\Data\Fixture\CustomField;
-use Tests\ON\Data\Fixture\CustomInterface;
 use Tests\ON\Data\Fixture\CustomRelation;
+use Tests\ON\Data\Fixture\CustomWidget;
 use Tests\ON\Data\Fixture\ValuePlugin;
 use Tests\ON\Data\PlainDataAsserts;
 
@@ -38,9 +38,9 @@ final class RegistryStorageTest extends TestCase
 		$id = $users->field('id', 'int', CustomField::class)
 			->column('user_id')
 			->required(true)
-			->extend(UiDefinitionPlugin::class)
+			->extend(UiPlugin::class)
 				->display(CustomDisplay::class)->type('badge')->color('green')->end()
-				->interface(CustomInterface::class)->limit(32)->end()
+				->widget(CustomWidget::class)->limit(32)->end()
 				->end()
 			->metadata('kind', 'pk');
 
@@ -48,9 +48,9 @@ final class RegistryStorageTest extends TestCase
 			->collection('users')
 			->innerKey('id')
 			->outerKey('id')
-			->extend(UiDefinitionPlugin::class)
+			->extend(UiPlugin::class)
 				->display(CustomDisplay::class)->type('relation')->color('blue')->end()
-				->interface(CustomInterface::class)->limit(12)->end()
+				->widget(CustomWidget::class)->limit(12)->end()
 				->end()
 			->metadata('role', 'self');
 
@@ -63,8 +63,8 @@ final class RegistryStorageTest extends TestCase
 		self::assertSame(CustomCollection::class, $all['collections']['users']['class']);
 		self::assertSame(CustomField::class, $all['collections']['users']['fields']['id']['class']);
 		self::assertSame(CustomRelation::class, $all['collections']['users']['relations']['manager']['class']);
-		self::assertSame(CustomDisplay::class, $all['collections']['users']['fields']['id']['plugins'][UiDefinitionPlugin::class]['children']['display']['class']);
-		self::assertSame(CustomInterface::class, $all['collections']['users']['fields']['id']['plugins'][UiDefinitionPlugin::class]['children']['interface']['class']);
+		self::assertSame(CustomDisplay::class, $all['collections']['users']['fields']['id']['plugins'][UiPlugin::class]['children']['display']['class']);
+		self::assertSame(CustomWidget::class, $all['collections']['users']['fields']['id']['plugins'][UiPlugin::class]['children']['widget']['class']);
 		self::assertArrayNotHasKey('name', $all['collections']['users']);
 		self::assertArrayNotHasKey('name', $all['collections']['users']['fields']['id']);
 		self::assertArrayNotHasKey('name', $all['collections']['users']['relations']['manager']);
@@ -79,12 +79,12 @@ final class RegistryStorageTest extends TestCase
 		$restoredManager = $restoredUsers->getRelation('manager');
 		self::assertInstanceOf(CustomField::class, $restoredId);
 		self::assertInstanceOf(CustomRelation::class, $restoredManager);
-		$restoredUi = $restoredId->getPlugin(UiDefinitionPlugin::class);
-		self::assertInstanceOf(UiDefinitionPlugin::class, $restoredUi);
+		$restoredUi = $restoredId->getPlugin(UiPlugin::class);
+		self::assertInstanceOf(UiPlugin::class, $restoredUi);
 		self::assertSame($id->getName(), $restoredId->getName());
 		self::assertSame($manager->getName(), $restoredManager->getName());
 		self::assertInstanceOf(CustomDisplay::class, $restoredUi->getDisplay());
-		self::assertInstanceOf(CustomInterface::class, $restoredUi->getInterface());
+		self::assertInstanceOf(CustomWidget::class, $restoredUi->getWidget());
 	}
 
 	public function testVersionedEnvelopesRejectInvalidKindVersionAndMalformedContainers(): void
@@ -195,9 +195,9 @@ final class RegistryStorageTest extends TestCase
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('role', 'string')->required(true);
-		$field->extend(UiDefinitionPlugin::class)
+		$field->extend(UiPlugin::class)
 			->display(RawDisplay::class)->type('badge')->end()
-			->interface(DropdownInterface::class)->choices(['admin' => 'Admin'])->end();
+			->widget(Dropdown::class)->choices(['admin' => 'Admin'])->end();
 
 		$definitions->collection('users')->manyToMany('tags', 'tags')
 			->innerKey('id')
@@ -211,12 +211,12 @@ final class RegistryStorageTest extends TestCase
 			->field('user_id', 'int')->end()
 			->field('tag_id', 'int')->end();
 
-		$ui = $field->getPlugin(UiDefinitionPlugin::class);
+		$ui = $field->getPlugin(UiPlugin::class);
 		self::assertNotNull($ui);
 		self::assertSame($definitions->getCollection('users'), $definitions->getCollection('users'));
 		self::assertSame($field, $definitions->getCollection('users')?->getField('role'));
 		self::assertSame($ui->getDisplay(), $ui->getDisplay());
-		self::assertSame($ui->getInterface(), $ui->getInterface());
+		self::assertSame($ui->getWidget(), $ui->getWidget());
 
 		$field->required(false);
 		$builtPayload = $definitions->build()->toArray();
@@ -234,11 +234,11 @@ final class RegistryStorageTest extends TestCase
 		self::assertNotNull($role);
 		self::assertSame($role, $users->getField('role'));
 
-		$warmUi = $role->getPlugin(UiDefinitionPlugin::class);
+		$warmUi = $role->getPlugin(UiPlugin::class);
 		self::assertNotNull($warmUi);
-		self::assertSame($warmUi, $role->getPlugin(UiDefinitionPlugin::class));
+		self::assertSame($warmUi, $role->getPlugin(UiPlugin::class));
 		self::assertSame($warmUi->getDisplay(), $warmUi->getDisplay());
-		self::assertSame($warmUi->getInterface(), $warmUi->getInterface());
+		self::assertSame($warmUi->getWidget(), $warmUi->getWidget());
 
 		$m2m = $users->getRelation('tags');
 		self::assertInstanceOf(M2MRelation::class, $m2m);
@@ -383,8 +383,8 @@ final class RegistryStorageTest extends TestCase
 			->decimal(10, 2)
 			->validation('required', ['required' => 'Price required']);
 
-		$dropdown = $field->extend(UiDefinitionPlugin::class)
-			->interface(DropdownInterface::class)
+		$dropdown = $field->extend(UiPlugin::class)
+			->widget(Dropdown::class)
 			->choices(['a' => 'A'])
 			->allowOther(false);
 

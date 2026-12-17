@@ -8,8 +8,8 @@ use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Display\BooleanDisplay;
 use ON\Data\Definition\Exception\FieldException;
 use ON\Data\Definition\Field\SqlDefault;
-use ON\Data\Definition\Interface\TextareaInterface;
-use ON\Data\Definition\Plugin\UiDefinitionPlugin;
+use ON\Data\Definition\Plugin\UiPlugin;
+use ON\Data\Definition\Widget\Textarea;
 use ON\Data\Mapper\StorageType;
 use PHPUnit\Framework\TestCase;
 
@@ -46,12 +46,12 @@ final class FieldAndMapTest extends TestCase
 			->defaultValue('fallback')
 			->maxLength(320);
 
-		$field->extend(UiDefinitionPlugin::class)
+		$field->extend(UiPlugin::class)
 			->display(BooleanDisplay::class)->type('boolean')->labelOn('Yes')->end()
-			->interface(TextareaInterface::class)->limit(500)->end();
+			->widget(Textarea::class)->limit(500)->end();
 		$field->metadata('group', 'identity');
 
-		$ui = $field->getPlugin(UiDefinitionPlugin::class);
+		$ui = $field->getPlugin(UiPlugin::class);
 
 		self::assertSame('email', $field->getName());
 		self::assertSame('mail', $field->getAlias());
@@ -84,7 +84,7 @@ final class FieldAndMapTest extends TestCase
 		self::assertSame(320, $field->getMaxLength());
 		self::assertSame('identity', $field->getMetadata('group'));
 		self::assertInstanceOf(BooleanDisplay::class, $ui?->getDisplay());
-		self::assertInstanceOf(TextareaInterface::class, $ui?->getInterface());
+		self::assertInstanceOf(Textarea::class, $ui?->getWidget());
 
 		$price = $collection->field('price', 'decimal')->decimal(12, 4);
 		self::assertSame(12, $price->getNumericPrecision());

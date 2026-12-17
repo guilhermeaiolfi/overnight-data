@@ -65,7 +65,7 @@ final class DefinitionAndQueryArchitectureTest extends TestCase
 				'Field',
 				'ViewField',
 				'RawDisplay',
-				'InterfaceInterface',
+				'WidgetInterface',
 				'M2MThrough',
 			],
 			'src/Definition/Field/FieldMap.php' => [

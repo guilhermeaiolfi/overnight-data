@@ -9,14 +9,14 @@ use ON\Data\Definition\Display\RawDisplay;
 use ON\Data\Definition\Field\Generator\NowGenerator;
 use ON\Data\Definition\Field\Generator\UuidGenerator;
 use ON\Data\Definition\Field\Generator\When;
-use ON\Data\Definition\Interface\DatetimeInterface;
-use ON\Data\Definition\Interface\DropdownInterface;
-use ON\Data\Definition\Interface\TextareaInterface;
-use ON\Data\Definition\Plugin\CycleCollectionPlugin;
-use ON\Data\Definition\Plugin\UiDefinitionPlugin;
+use ON\Data\Definition\Plugin\CyclePlugin;
+use ON\Data\Definition\Plugin\UiPlugin;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\ForeignKeyAction;
 use ON\Data\Definition\Relation\M2MRelation;
+use ON\Data\Definition\Widget\Datetime;
+use ON\Data\Definition\Widget\Dropdown;
+use ON\Data\Definition\Widget\Textarea;
 use ReflectionReference;
 use RuntimeException;
 
@@ -26,8 +26,8 @@ use RuntimeException;
  * Each module defines 6 interconnected collections (accounts, users, profiles,
  * tags, tasks, task_tags) covering scalar/composite primary keys, generators,
  * validation, indexes, BelongsTo (including auto-generated local keys), HasMany,
- * HasOne, M2M with through junctions, nested metadata, UiDefinitionPlugin, and
- * CycleCollectionPlugin.
+ * HasOne, M2M with through junctions, nested metadata, UiPlugin, and
+ * CyclePlugin.
  */
 final class DefinitionSchemaFixture
 {
@@ -133,7 +133,7 @@ final class DefinitionSchemaFixture
 			->metadata('domain', $domain)
 			->metadata('tier', $module === 1 ? 'core' : 'tenant')
 			->metadata('audit', ['enabled' => true, 'retention_days' => 365])
-			->extend(CycleCollectionPlugin::class)->entity($entityNamespace . 'Account')
+			->extend(CyclePlugin::class)->entity($entityNamespace . 'Account')
 				->repository($entityNamespace . 'AccountRepository')->mapper($entityNamespace . 'AccountMapper')->end()
 			->field('id', 'int')->unsigned(true)->autoIncrement(true)->end()
 			->field('code', 'string')->maxLength(32)->required(true)
@@ -144,8 +144,8 @@ final class DefinitionSchemaFixture
 				->unique(true)->indexed(true)->end()
 			->field('plan', 'string')->maxLength(32)->default('starter')
 				->metadata('group', 'billing')
-				->extend(UiDefinitionPlugin::class)
-					->interface(DropdownInterface::class)
+				->extend(UiPlugin::class)
+					->widget(Dropdown::class)
 						->choices([
 							'starter' => 'Starter',
 							'pro' => 'Pro',
@@ -175,7 +175,7 @@ final class DefinitionSchemaFixture
 			->metadata('domain', $domain)
 			->metadata('pii', true)
 			->metadata('search_weight', 10)
-			->extend(CycleCollectionPlugin::class)->entity($entityNamespace . 'User')
+			->extend(CyclePlugin::class)->entity($entityNamespace . 'User')
 				->repository($entityNamespace . 'UserRepository')->mapper($entityNamespace . 'UserMapper')->end()
 			->field('id', 'int')->unsigned(true)->autoIncrement(true)->end()
 			->field('uuid', 'string')->maxLength(36)
@@ -187,8 +187,8 @@ final class DefinitionSchemaFixture
 				->end()
 			->field('role', 'string')->maxLength(32)->default('member')
 				->metadata('category', 'access')
-				->extend(UiDefinitionPlugin::class)
-					->interface(DropdownInterface::class)
+				->extend(UiPlugin::class)
+					->widget(Dropdown::class)
 						->choices([
 							'owner' => 'Owner',
 							'admin' => 'Admin',
@@ -201,14 +201,14 @@ final class DefinitionSchemaFixture
 			->field('password_hash', 'string')->maxLength(255)->sensible(true)->filterable(false)->end()
 			->field('locale', 'string')->maxLength(16)->default('en-US')->end()
 			->field('bio', 'text')->nullable(true)
-				->extend(UiDefinitionPlugin::class)
-					->interface(TextareaInterface::class)->trim(true)->limit(2000)->end()
+				->extend(UiPlugin::class)
+					->widget(Textarea::class)->trim(true)->limit(2000)->end()
 					->display(RawDisplay::class)->type('text')->end()
 				->end()
 			->end()
 			->field('last_login_at', 'datetime')->nullable(true)
-				->extend(UiDefinitionPlugin::class)
-					->interface(DatetimeInterface::class)->use24hFormat(true)->includeSeconds(false)->end()
+				->extend(UiPlugin::class)
+					->widget(Datetime::class)->use24hFormat(true)->includeSeconds(false)->end()
 					->display(RawDisplay::class)->type('datetime')->end()
 				->end()
 			->end()
@@ -224,7 +224,7 @@ final class DefinitionSchemaFixture
 			->table($profilesName)->primaryKey('id')
 			->metadata('domain', $domain)
 			->metadata('visibility', 'internal')
-			->extend(CycleCollectionPlugin::class)->entity($entityNamespace . 'Profile')
+			->extend(CyclePlugin::class)->entity($entityNamespace . 'Profile')
 				->repository($entityNamespace . 'ProfileRepository')->end()
 			->field('id', 'int')->unsigned(true)->autoIncrement(true)->end()
 			->field('headline', 'string')->maxLength(180)->nullable(true)->searchable(true)->end()
@@ -243,7 +243,7 @@ final class DefinitionSchemaFixture
 			->table($tagsName)->primaryKey('id')
 			->metadata('domain', $domain)
 			->metadata('color_coded', true)
-			->extend(CycleCollectionPlugin::class)->entity($entityNamespace . 'Tag')
+			->extend(CyclePlugin::class)->entity($entityNamespace . 'Tag')
 				->repository($entityNamespace . 'TagRepository')->end()
 			->field('id', 'int')->unsigned(true)->autoIncrement(true)->end()
 			->field('account_id', 'int')->unsigned(true)->indexed(true)->end()
@@ -261,7 +261,7 @@ final class DefinitionSchemaFixture
 			->table($tasksName)->primaryKey('id')
 			->metadata('domain', $domain)
 			->metadata('workflow', ['statuses' => ['open', 'in_progress', 'done']])
-			->extend(CycleCollectionPlugin::class)->entity($entityNamespace . 'Task')
+			->extend(CyclePlugin::class)->entity($entityNamespace . 'Task')
 				->repository($entityNamespace . 'TaskRepository')->mapper($entityNamespace . 'TaskMapper')->end()
 			->field('id', 'int')->unsigned(true)->autoIncrement(true)->end()
 			->field('uuid', 'string')->maxLength(36)
@@ -271,8 +271,8 @@ final class DefinitionSchemaFixture
 			->field('title', 'string')->maxLength(200)->required(true)->searchable(true)
 				->validation('required|max:200', ['required' => 'Task title is required.'])->end()
 			->field('status', 'string')->maxLength(32)->default('open')->indexed(true)
-				->extend(UiDefinitionPlugin::class)
-					->interface(DropdownInterface::class)
+				->extend(UiPlugin::class)
+					->widget(Dropdown::class)
 						->choices([
 							'open' => 'Open',
 							'in_progress' => 'In Progress',
@@ -285,14 +285,14 @@ final class DefinitionSchemaFixture
 			->field('priority', 'int')->default(2)->indexed(true)->end()
 			->field('estimate_hours', 'float')->decimal(6, 2)->nullable(true)->end()
 			->field('due_at', 'datetime')->nullable(true)
-				->extend(UiDefinitionPlugin::class)
-					->interface(DatetimeInterface::class)->use24hFormat(true)->includeSeconds(false)->end()
+				->extend(UiPlugin::class)
+					->widget(Datetime::class)->use24hFormat(true)->includeSeconds(false)->end()
 					->display(RawDisplay::class)->type('datetime')->end()
 				->end()
 			->end()
 			->field('notes', 'text')->nullable(true)
-				->extend(UiDefinitionPlugin::class)
-					->interface(TextareaInterface::class)->trim(true)->limit(4000)->end()
+				->extend(UiPlugin::class)
+					->widget(Textarea::class)->trim(true)->limit(4000)->end()
 					->display(RawDisplay::class)->type('text')->end()
 				->end()
 			->end()
@@ -311,7 +311,7 @@ final class DefinitionSchemaFixture
 			->table($taskTagsName)->primaryKey('task_id', 'tag_id')
 			->metadata('domain', $domain)
 			->metadata('junction', true)
-			->extend(CycleCollectionPlugin::class)->entity($entityNamespace . 'TaskTag')->end()
+			->extend(CyclePlugin::class)->entity($entityNamespace . 'TaskTag')->end()
 			->field('task_id', 'int')->unsigned(true)->end()
 			->field('tag_id', 'int')->unsigned(true)->end()
 			->field('sort_order', 'int')->default(0)->end()

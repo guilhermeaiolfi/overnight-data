@@ -16,13 +16,13 @@ use ON\Data\Definition\Exception\InvalidPrimaryKeyException;
 use ON\Data\Definition\Exception\RelationException;
 use ON\Data\Definition\Exception\SealedDefinitionException;
 use ON\Data\Definition\Field\Field;
-use ON\Data\Definition\Interface\DropdownInterface;
-use ON\Data\Definition\Plugin\UiDefinitionPlugin;
+use ON\Data\Definition\Plugin\UiPlugin;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\AbstractRelation;
 use ON\Data\Definition\Relation\BelongsToRelation;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\Definition\Relation\M2MThrough;
+use ON\Data\Definition\Widget\Dropdown;
 use ON\Data\Mapper\StorageType;
 use ON\Data\Query\Relation\Loader\HasManyLoader;
 use PHPUnit\Framework\TestCase;
@@ -371,14 +371,14 @@ final class DefinitionBuildLifecycleTest extends TestCase
 		$relation = $users->relation('logs', CustomRelation::class);
 		self::assertSame($relation, $users->relation('logs'));
 
-		// Documented nested UiDefinitionPlugin fluent chain returns cleanly through Collection and Definitions.
+		// Documented nested UiPlugin fluent chain returns cleanly through Collection and Definitions.
 		$returnedDefinitions = $definitions->collection('posts')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('user_id', 'int')->end()
 			->field('status', 'string')
-				->extend(UiDefinitionPlugin::class)
-					->interface(DropdownInterface::class)
+				->extend(UiPlugin::class)
+					->widget(Dropdown::class)
 						->choices(['draft' => 'Draft'])
 						->end()
 					->display(RawDisplay::class)

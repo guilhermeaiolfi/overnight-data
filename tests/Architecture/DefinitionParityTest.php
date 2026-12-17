@@ -37,10 +37,21 @@ final class DefinitionParityTest extends TestCase
 			if (in_array($relative, ['Collection/PrimaryKeyDefinition.php', 'Collection/PrimaryKeyValue.php', 'Metadata/MetadataMap.php', 'Schema/SchemaInterface.php'], true)) {
 				continue;
 			}
-			$expected[] = str_replace('\\', '/', $targetRoot) . '/' . ($relative === 'Display/DateTimeDisplay.php' ? 'Display/DatetimeDisplay.php' : $relative);
+			$mapped = match (true) {
+				$relative === 'Display/DateTimeDisplay.php' => 'Display/DatetimeDisplay.php',
+				$relative === 'Interface/AbstractInterface.php' => 'Widget/AbstractWidget.php',
+				$relative === 'Interface/InterfaceInterface.php' => 'Widget/WidgetInterface.php',
+				$relative === 'Interface/InterfaceTrait.php' => 'Widget/WidgetTrait.php',
+				$relative === 'Interface/WYSIWYGInterface.php' => 'Widget/Wysiwyg.php',
+				str_starts_with($relative, 'Interface/') && str_ends_with($relative, 'Interface.php') => 'Widget/' . substr($relative, strlen('Interface/'), -strlen('Interface.php')) . '.php',
+				default => $relative,
+			};
+			$expected[] = str_replace('\\', '/', $targetRoot) . '/' . $mapped;
 		}
 
 		$expected[] = str_replace('\\', '/', $targetRoot) . '/Internal/MetadataPath.php';
+		$expected[] = str_replace('\\', '/', $targetRoot) . '/Plugin/UiPlugin.php';
+		$expected[] = str_replace('\\', '/', $targetRoot) . '/Plugin/CyclePlugin.php';
 
 		foreach ($expected as $targetFile) {
 			self::assertFileExists($targetFile);
