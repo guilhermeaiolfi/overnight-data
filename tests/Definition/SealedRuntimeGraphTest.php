@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Tests\ON\Data\Definition;
 
 use LogicException;
+use ON\Data\Behavior\Behavior;
+use ON\Data\Behavior\BehaviorResolver;
 use ON\Data\Database\Sql\Dialect\SqliteDialect;
 use ON\Data\Database\Sql\SqlCommandCompiler;
 use ON\Data\Definition\Collection\Collection;
@@ -31,6 +33,8 @@ use ON\Data\Definition\Widget\Dropdown;
 use ON\Data\Key;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Mapper\MappingOptions;
+use ON\Data\Operation\Action;
+use ON\Data\Operation\OperationContext;
 use ON\Data\ORM\Persistence\CommandResult;
 use ON\Data\ORM\Persistence\DeleteCommand;
 use ON\Data\ORM\Persistence\ExecutedWrite;
@@ -44,6 +48,8 @@ use ON\Data\ORM\Record\RecordSnapshot;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Representation\State\RepresentationState;
 use ON\Data\ORM\Session;
+use ON\Data\Policy\AllowAllPolicy;
+use ON\Data\Policy\PolicyResolver;
 use ON\Data\Query\CollectionFieldSource;
 use ON\Data\Query\Join;
 use ON\Data\Query\JoinType;
@@ -164,6 +170,9 @@ final class SealedRuntimeGraphTest extends TestCase
 			'Collection::manyToMany' => fn () => $builtUsers->manyToMany('other', 'tags'),
 			'Collection::metadata' => fn () => $builtUsers->metadata('tier', 'edge'),
 			'Collection::removeMetadata' => fn () => $builtUsers->removeMetadata('tier'),
+			'Collection::policy' => fn () => $builtUsers->policy(AllowAllPolicy::class),
+			'Collection::use' => fn () => $builtUsers->use(SealedNoopBehavior::class),
+			'Collection::without' => fn () => $builtUsers->without(SealedNoopBehavior::class),
 			'Collection::extend' => fn () => $builtUsers->extend(ValuePlugin::class),
 			'Collection::setFileDefinitionLocation' => fn () => $builtUsers->setFileDefinitionLocation('file.php'),
 			'Collection::end' => fn () => $builtUsers->end(),
@@ -323,6 +332,12 @@ final class SealedRuntimeGraphTest extends TestCase
 			'SqlCommandCompiler::insert (returning field)' => fn () => $compiler->insert($builtInsert, [$unbuiltField]),
 			'MappingOptions::__construct' => fn () => new MappingOptions($gateway, arguments: [$unbuiltUsers]),
 			'MappingOptions::withArguments' => fn () => (new MappingOptions($gateway))->withArguments([$unbuiltUsers]),
+			'OperationContext::__construct' => fn () => new OperationContext($unbuiltUsers, Action::List),
+			'PolicyResolver::forCollection' => fn () => (new PolicyResolver())->forCollection($unbuiltUsers),
+			'BehaviorResolver::has' => fn () => BehaviorResolver::has($unbuiltUsers, SealedNoopBehavior::class),
+			'BehaviorResolver::forCollection' => fn () => (new BehaviorResolver())->forCollection($unbuiltUsers),
+			'BehaviorResolver::operationFor' => fn () => (new BehaviorResolver())->operationFor($unbuiltUsers, Action::List),
+			'BehaviorResolver::registerForCollection' => fn () => (new BehaviorResolver())->registerForCollection($unbuiltUsers, SealedNoopBehavior::class),
 		];
 
 		foreach ($entryPoints as $label => $call) {
@@ -369,4 +384,8 @@ final class SealedSpyGenerator implements PhpFieldGeneratorInterface, GeneratorD
 
 		return 'spy';
 	}
+}
+
+final class SealedNoopBehavior extends Behavior
+{
 }

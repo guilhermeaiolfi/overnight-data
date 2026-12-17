@@ -50,7 +50,7 @@ $users->extend(SoftDeletePlugin::class)
 
 You can extend:
 
-- `ON\Data\Definition\Definitions` (custom `defaultCollectionClass()`, `defaultRegistryClass()`, authoring-only `set()`/`get()`/`has()`/`remove()`, `beforeGenerate()`, `afterGenerate()`, and read-only `afterBuild()`)
+- `ON\Data\Definition\Definitions` (custom `defaultCollectionClass()`, `defaultRegistryClass()`, authoring-only `set()`/`get()`/`has()`/`remove()`, `beforeGenerate()`, `afterGenerate()`, and read-only `afterBuild()`; `DefinitionBuildContext::getServices()` exposes the build `ServiceResolverInterface`)
 - `ON\Data\Definition\Registry` (override `fromArray()`/`toArray()` only if custom envelope validation is needed; keep `final protected __construct()`)
 - `ON\Data\Definition\Collection\Collection` (override `defaultFieldClass()` to use a custom `Field` subclass by default)
 - `ON\Data\Definition\Field\Field`

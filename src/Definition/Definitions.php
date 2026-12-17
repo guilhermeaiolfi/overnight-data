@@ -5,9 +5,13 @@ declare(strict_types=1);
 namespace ON\Data\Definition;
 
 use InvalidArgumentException;
+use ON\Data\Behavior\Behavior;
+use ON\Data\Behavior\RegistryBehavior;
 use ON\Data\Definition\Build\DefinitionBuildContext;
+use ON\Data\Definition\Build\OperationDefinitionCompiler;
 use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Exception\InvalidDefinitionClassException;
+use ON\Data\Definition\Exception\InvalidDefinitionDataException;
 use ON\Data\Definition\Exception\InvalidPrimaryKeyException;
 use ON\Data\Definition\Exception\RelationException;
 use ON\Data\Definition\Internal\DefinitionEnvelope;
@@ -15,6 +19,8 @@ use ON\Data\Definition\Internal\DefinitionFactory;
 use ON\Data\Definition\Internal\MetadataPath;
 use ON\Data\Definition\Internal\PlainData;
 use ON\Data\Definition\Relation\BuildableRelationInterface;
+use ON\Data\Support\ServiceResolverInterface;
+use ReflectionClass;
 
 /**
  * Mutable authoring source for schema definitions.
@@ -269,15 +275,171 @@ class Definitions implements CollectionLookupInterface
 	}
 
 	/**
+	 * Register a {@see RegistryBehavior} or global collection {@see Behavior} during authoring.
+	 *
+	 * @param class-string<Behavior|RegistryBehavior> $behavior
+	 * @param array<string, mixed> $options
+	 * @param list<string> $only
+	 * @param list<string> $except
+	 */
+	public function use(string $behavior, array $options = [], array $only = [], array $except = []): static
+	{
+		if (trim($behavior) !== '' && is_a($behavior, RegistryBehavior::class, true) && ! (new ReflectionClass($behavior))->isAbstract()) {
+			if ($only !== [] || $except !== []) {
+				throw new InvalidArgumentException("RegistryBehavior '{$behavior}' does not support 'only' or 'except' filters.");
+			}
+
+			$sanitizedOptions = PlainData::sanitizeArray($options, sprintf('definitions.use[%s]', $behavior));
+			$pending = $this->getPendingRegistryBehaviors();
+			$pending[$behavior] = $sanitizedOptions;
+
+			return $this->set('pendingRegistryBehaviors', $pending);
+		}
+
+		if (trim($behavior) !== '' && is_a($behavior, Behavior::class, true) && ! (new ReflectionClass($behavior))->isAbstract()) {
+			$normalizedOnly = self::normalizeCollectionFilter($only, 'only', $behavior);
+			$normalizedExcept = self::normalizeCollectionFilter($except, 'except', $behavior);
+			$sanitizedOptions = PlainData::sanitizeArray($options, sprintf('definitions.use[%s]', $behavior));
+
+			$pending = $this->getPendingGlobalBehaviors();
+			$pending[] = [
+				'behavior' => $behavior,
+				'options' => $sanitizedOptions,
+				'only' => $normalizedOnly,
+				'except' => $normalizedExcept,
+			];
+
+			return $this->set('pendingGlobalBehaviors', $pending);
+		}
+
+		throw new InvalidArgumentException(sprintf("Invalid behavior '%s'.", $behavior));
+	}
+
+	/**
+	 * Remove a previously registered {@see RegistryBehavior} during authoring.
+	 *
+	 * @param class-string<RegistryBehavior> $behavior
+	 */
+	public function without(string $behavior): static
+	{
+		if (trim($behavior) === '' || ! is_a($behavior, RegistryBehavior::class, true) || (new ReflectionClass($behavior))->isAbstract()) {
+			throw new InvalidArgumentException(sprintf(
+				"Definitions::without() only removes RegistryBehavior subclasses; got '%s'.",
+				$behavior,
+			));
+		}
+
+		$pending = $this->getPendingRegistryBehaviors();
+		unset($pending[$behavior]);
+
+		if ($pending === []) {
+			return $this->remove('pendingRegistryBehaviors');
+		}
+
+		return $this->set('pendingRegistryBehaviors', $pending);
+	}
+
+	/**
+	 * @internal
+	 *
+	 * @return array<class-string<RegistryBehavior>, array<string, mixed>>
+	 */
+	public function getPendingRegistryBehaviors(): array
+	{
+		$raw = $this->get('pendingRegistryBehaviors');
+		if ($raw === null) {
+			return [];
+		}
+
+		if (! is_array($raw)) {
+			throw new InvalidDefinitionDataException('Stored pendingRegistryBehaviors on Definitions must be an array.');
+		}
+
+		/** @var array<class-string<RegistryBehavior>, array<string, mixed>> $result */
+		$result = [];
+		foreach ($raw as $class => $options) {
+			if (! is_string($class) || ! is_array($options)) {
+				throw new InvalidDefinitionDataException('Stored pendingRegistryBehaviors entry on Definitions must map class names to option arrays.');
+			}
+
+			/** @var class-string<RegistryBehavior> $class */
+			/** @var array<string, mixed> $options */
+			$result[$class] = $options;
+		}
+
+		return $result;
+	}
+
+	/**
+	 * @internal
+	 */
+	public function hasPendingRegistryBehavior(string $behavior): bool
+	{
+		return array_key_exists($behavior, $this->getPendingRegistryBehaviors());
+	}
+
+	/**
+	 * @internal
+	 *
+	 * @return list<array{behavior: class-string<Behavior>, options: array<string, mixed>, only: list<string>, except: list<string>}>
+	 */
+	public function getPendingGlobalBehaviors(): array
+	{
+		$raw = $this->get('pendingGlobalBehaviors');
+		if ($raw === null) {
+			return [];
+		}
+
+		if (! is_array($raw)) {
+			throw new InvalidDefinitionDataException('Stored pendingGlobalBehaviors on Definitions must be an array.');
+		}
+
+		/** @var list<array{behavior: class-string<Behavior>, options: array<string, mixed>, only: list<string>, except: list<string>}> $result */
+		$result = [];
+		foreach ($raw as $rule) {
+			if (
+				! is_array($rule)
+				|| ! is_string($rule['behavior'] ?? null)
+				|| ! is_array($rule['options'] ?? null)
+				|| ! is_array($rule['only'] ?? null)
+				|| ! is_array($rule['except'] ?? null)
+			) {
+				throw new InvalidDefinitionDataException('Stored pendingGlobalBehaviors rule on Definitions is malformed.');
+			}
+
+			$behavior = $rule['behavior'];
+			if (trim($behavior) === '' || ! is_a($behavior, Behavior::class, true) || (new ReflectionClass($behavior))->isAbstract()) {
+				throw new InvalidArgumentException(sprintf("Invalid behavior '%s'.", $behavior));
+			}
+
+			/** @var class-string<Behavior> $behavior */
+			/** @var array<string, mixed> $options */
+			$options = $rule['options'];
+			$result[] = [
+				'behavior' => $behavior,
+				'options' => $options,
+				'only' => self::normalizeCollectionFilter($rule['only'], 'only', $behavior),
+				'except' => self::normalizeCollectionFilter($rule['except'], 'except', $behavior),
+			];
+		}
+
+		return $result;
+	}
+
+	/**
 	 * Build an independent, validated, sealed runtime {@see Registry} from a detached working copy.
 	 */
-	public function build(): Registry
+	public function build(?ServiceResolverInterface $services = null): Registry
 	{
 		$working = clone $this;
-		$context = new DefinitionBuildContext($working);
+		$context = new DefinitionBuildContext($working, $services);
+		$compiler = new OperationDefinitionCompiler();
+
 		$working->beforeGenerate($context);
+		$compiler->beforeGenerate($context);
 		$working->runRelationGeneration($context);
 		$working->afterGenerate($context);
+		$compiler->afterGenerate($context);
 		$working->validateBuiltDefinitions($context);
 
 		$runtimeCollections = [];
@@ -496,5 +658,27 @@ class Definitions implements CollectionLookupInterface
 		}
 
 		return $count;
+	}
+
+	/**
+	 * @param array<array-key, mixed> $names
+	 * @return list<string>
+	 */
+	private static function normalizeCollectionFilter(array $names, string $option, string $behavior): array
+	{
+		$normalized = [];
+		foreach ($names as $name) {
+			if (! is_string($name) || trim($name) === '') {
+				throw new InvalidArgumentException(sprintf(
+					"Global behavior '%s' '%s' filter entries must be non-empty strings.",
+					$behavior,
+					$option,
+				));
+			}
+
+			$normalized[] = $name;
+		}
+
+		return $normalized;
 	}
 }
