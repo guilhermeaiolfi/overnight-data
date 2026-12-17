@@ -23,10 +23,10 @@ class HasManyRelation extends AbstractRelation
 		return HasManyPersistencePlanner::class;
 	}
 
-	public function validateForBuild(DefinitionBuildContext $context): void
+	public function validate(DefinitionBuildContext $context): void
 	{
 		$this->validateRequiredTargetAndKeys($context);
-		$this->validateBaseRelationForBuild($context);
+		parent::validate($context);
 	}
 
 	public function getCardinality(): RelationCardinality

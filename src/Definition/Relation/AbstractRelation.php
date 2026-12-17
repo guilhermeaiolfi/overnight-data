@@ -433,51 +433,11 @@ abstract class AbstractRelation extends DefinitionNode implements RelationInterf
 		return $this->requireCollectionParent(static::class);
 	}
 
-	public function prepareForBuild(DefinitionBuildContext $context): void
+	public function generate(DefinitionBuildContext $context): void
 	{
-		unset($context);
 	}
 
-	public function validateForBuild(DefinitionBuildContext $context): void
-	{
-		$this->validateBaseRelationForBuild($context);
-	}
-
-	protected function requireCollectionParent(string $context): Collection
-	{
-		$owner = $this->owner();
-		if (! $owner instanceof Collection) {
-			throw new InvalidRelationParentException(
-				sprintf("%s requires a collection parent, '%s' given.", $context, $owner::class)
-			);
-		}
-
-		return $owner;
-	}
-
-	/**
-	 * @return list<string>
-	 */
-	protected function rawInnerKeys(): array
-	{
-		/** @var list<string> $keys */
-		$keys = $this->getArray('inner_keys');
-
-		return $keys;
-	}
-
-	/**
-	 * @return list<string>
-	 */
-	protected function rawOuterKeys(): array
-	{
-		/** @var list<string> $keys */
-		$keys = $this->getArray('outer_keys');
-
-		return $keys;
-	}
-
-	protected function validateBaseRelationForBuild(DefinitionBuildContext $context): void
+	public function validate(DefinitionBuildContext $context): void
 	{
 		$parent = $this->requireCollectionParent(static::class);
 		$collectionName = $this->getCollectionName();
@@ -533,6 +493,40 @@ abstract class AbstractRelation extends DefinitionNode implements RelationInterf
 				}
 			}
 		}
+	}
+
+	protected function requireCollectionParent(string $context): Collection
+	{
+		$owner = $this->owner();
+		if (! $owner instanceof Collection) {
+			throw new InvalidRelationParentException(
+				sprintf("%s requires a collection parent, '%s' given.", $context, $owner::class)
+			);
+		}
+
+		return $owner;
+	}
+
+	/**
+	 * @return list<string>
+	 */
+	protected function rawInnerKeys(): array
+	{
+		/** @var list<string> $keys */
+		$keys = $this->getArray('inner_keys');
+
+		return $keys;
+	}
+
+	/**
+	 * @return list<string>
+	 */
+	protected function rawOuterKeys(): array
+	{
+		/** @var list<string> $keys */
+		$keys = $this->getArray('outer_keys');
+
+		return $keys;
 	}
 
 	protected function validateRequiredTargetAndKeys(DefinitionBuildContext $context): Collection

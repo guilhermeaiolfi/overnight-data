@@ -69,9 +69,9 @@ $warmRegistry = Registry::fromArray($cached);
 `Definitions::build()` clones a detached working copy of the authoring graph and runs:
 
 1. `beforeGenerate(DefinitionBuildContext $context)` — hook for registering behaviors, defaults, or derived fields before relations generate foreign keys.
-2. `BuildableRelationInterface::prepareForBuild(DefinitionBuildContext $context)` — runs idempotent, additive field generation until total field count stabilizes (for example, `BelongsToRelation` creates missing single-key local FK fields using the target field's type, `unsigned`, `maxLength`, `dataType`, and relation nullability). Because FK generation runs during `build()`, `->end()` is pure navigation and collections can be declared in any order.
+2. `BuildableRelationInterface::generate(DefinitionBuildContext $context)` — runs idempotent, additive field generation until total field count stabilizes (for example, `BelongsToRelation` creates missing single-key local FK fields using the target field's type, `unsigned`, `maxLength`, `dataType`, and relation nullability). Because FK generation runs during `build()`, `->end()` is pure navigation and collections can be declared in any order.
 3. `afterGenerate(DefinitionBuildContext $context)` — hook running after relation field generation and before structural validation.
-4. Structural validation — verifies every primary key and index references existing fields, hydrates stored field definitions and verifies every field declares a type, and runs `BuildableRelationInterface::validateForBuild($context)` (checking targets, keys, FK types, and both M2M legs independently).
+4. Structural validation — verifies every primary key and index references existing fields, hydrates stored field definitions and verifies every field declares a type, and runs `BuildableRelationInterface::validate($context)` (checking targets, keys, FK types, and both M2M legs independently).
 5. `Registry::fromArray($payload)` — emits the sealed runtime `Registry`, followed by the read-only `afterBuild(Registry $registry)` hook.
 
 ## Naming model
