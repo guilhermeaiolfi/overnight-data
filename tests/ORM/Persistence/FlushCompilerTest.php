@@ -5,9 +5,9 @@ declare(strict_types=1);
 namespace Tests\ON\Data\ORM\Persistence;
 
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Field\Generator\DatabaseGenerator;
 use ON\Data\Definition\Field\Generator\When;
-use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\ORM\Exception\InvalidCommandException;
 use ON\Data\ORM\Exception\RelationPersistenceException;
@@ -179,12 +179,15 @@ final class FlushCompilerTest extends TestCase
 
 	public function testRejectsInsertVsDeleteAndExistingInsertVsUpdateConflicts(): void
 	{
-		$registry = new Registry();
-		$posts = $registry->collection('posts');
+		$definitions = new Definitions();
+		$posts = $definitions->collection('posts');
 		$posts->primaryKey('id')->field('id', 'int')->end();
-		$users = $registry->collection('users');
+		$users = $definitions->collection('users');
 		$users->primaryKey('id')->field('id', 'int')->end();
-		$users->hasMany('posts', 'posts')->persistencePlanner(RecordingRelationPersistencePlanner::class);
+		$users->hasMany('posts', 'posts')->innerKey('id')->outerKey('id')->persistencePlanner(RecordingRelationPersistencePlanner::class);
+		$registry = $definitions->build();
+		$posts = $registry->getCollection('posts');
+		$users = $registry->getCollection('users');
 
 		$user = RecordSnapshot::clean($users->getKey(1), ['id' => 1]);
 		$target = RowTarget::unique($posts, ['id' => 77]);
@@ -295,9 +298,11 @@ final class FlushCompilerTest extends TestCase
 
 	public function testRejectsImmutablePrimaryKeyMutationWithOrigin(): void
 	{
-		$registry = new Registry();
-		$posts = $registry->collection('posts');
+		$definitions = new Definitions();
+		$posts = $definitions->collection('posts');
 		$posts->primaryKey('id')->field('id', 'int')->end();
+		$registry = $definitions->build();
+		$posts = $registry->getCollection('posts');
 		$post = new RecordSnapshot(
 			$posts,
 			$posts->getKey(5),
@@ -357,11 +362,14 @@ final class FlushCompilerTest extends TestCase
 
 	public function testIntersectsCompatibleExpectedAffectedRowsAndRejectsDisjoint(): void
 	{
-		$registry = new Registry();
-		$users = $registry->collection('users')->primaryKey('id')->field('id', 'int')->end();
-		$users->hasMany('posts', 'posts')->persistencePlanner(RecordingRelationPersistencePlanner::class);
-		$posts = $registry->collection('posts');
+		$definitions = new Definitions();
+		$users = $definitions->collection('users')->primaryKey('id')->field('id', 'int')->end();
+		$users->hasMany('posts', 'posts')->innerKey('id')->outerKey('id')->persistencePlanner(RecordingRelationPersistencePlanner::class);
+		$posts = $definitions->collection('posts');
 		$posts->primaryKey('id')->field('id', 'int')->end()->field('name', 'string')->end();
+		$registry = $definitions->build();
+		$users = $registry->getCollection('users');
+		$posts = $registry->getCollection('posts');
 		$user = RecordSnapshot::clean($users->getKey(1), ['id' => 1]);
 		$target = RecordSnapshot::clean($posts->getKey(5), ['id' => 5, 'name' => 'A']);
 
@@ -417,11 +425,14 @@ final class FlushCompilerTest extends TestCase
 		}
 
 		// Non-PK join key missing on clean existing owner fails deterministically before SQL.
-		$registry = new Registry();
-		$people = $registry->collection('people')->primaryKey('id')->field('id', 'int')->end()->field('code', 'string')->end();
-		$notes = $registry->collection('notes');
+		$definitions = new Definitions();
+		$people = $definitions->collection('people')->primaryKey('id')->field('id', 'int')->end()->field('code', 'string')->end();
+		$notes = $definitions->collection('notes');
 		$notes->primaryKey('id')->field('id', 'int')->end()->field('person_code', 'string')->end();
 		$people->hasMany('notes', 'notes')->innerKey('code')->outerKey('person_code');
+		$registry = $definitions->build();
+		$people = $registry->getCollection('people');
+		$notes = $registry->getCollection('notes');
 
 		$ownerMissingCode = RecordSnapshot::clean($people->getKey(7), ['id' => 7]);
 		$note = RecordSnapshot::new($notes, []);
@@ -438,20 +449,24 @@ final class FlushCompilerTest extends TestCase
 
 	public function testValidatesConcreteValueAgreementsAndDefersUnresolvedOnes(): void
 	{
-		$registry = new Registry();
-		$users = $registry->collection('users')
+		$definitions = new Definitions();
+		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('tenant_id', 'int')->end();
-		$tags = $registry->collection('tags');
+		$tags = $definitions->collection('tags');
 		$tags->primaryKey('id')->field('id', 'int')->end()->field('tenant_id', 'int')->end();
-		$through = $registry->collection('user_tag');
+		$through = $definitions->collection('user_tag');
 		$through->field('tenant_id', 'int')->end()
 			->field('user_id', 'int')->end()
 			->field('tag_id', 'int')->end();
 		$users->relation('tags', M2MRelation::class)->collection('tags')->innerKey('id')->outerKey('id')
 			->through('user_tag')->innerKey('user_id')->outerKey('tag_id')->end()
 			->persistencePlanner(RecordingRelationPersistencePlanner::class);
+		$registry = $definitions->build();
+		$users = $registry->getCollection('users');
+		$tags = $registry->getCollection('tags');
+		$through = $registry->getCollection('user_tag');
 
 		$userA = RecordSnapshot::clean($users->getKey(1), ['id' => 1, 'tenant_id' => 10]);
 		$tagOtherTenant = RecordSnapshot::clean($tags->getKey(2), ['id' => 2, 'tenant_id' => 20]);
@@ -504,12 +519,14 @@ final class FlushCompilerTest extends TestCase
 
 	public function testRejectsHardCyclesWhileAllowingConcreteAppAssignedMutualCycle(): void
 	{
-		$registry = new Registry();
-		$nodes = $registry->collection('nodes')
+		$definitions = new Definitions();
+		$nodes = $definitions->collection('nodes')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('parent_id', 'int')->end();
 		$nodes->belongsTo('parent', 'nodes')->innerKey('parent_id')->outerKey('id')->nullable(true);
+		$registry = $definitions->build();
+		$nodes = $registry->getCollection('nodes');
 
 		$a = RecordSnapshot::new($nodes, ['parent_id' => null]);
 		$b = RecordSnapshot::new($nodes, ['parent_id' => null]);
@@ -529,11 +546,12 @@ final class FlushCompilerTest extends TestCase
 		}
 
 		// Concrete mutual cycle with app-assigned PKs compiles without error.
-		$concreteNodes = (new Registry())->collection('nodes')
+		$concreteNodes = (new Definitions())->collection('nodes')
 			->primaryKey('id')
 			->field('id', 'int')->end()
-			->field('parent_id', 'int')->end();
-		$concreteNodes->belongsTo('parent', 'nodes')->innerKey('parent_id')->outerKey('id')->nullable(true);
+			->field('parent_id', 'int')->end()
+			->belongsTo('parent', 'nodes')->innerKey('parent_id')->outerKey('id')->nullable(true)->end()
+			->end()->build()->getCollection('nodes');
 
 		$cA = RecordSnapshot::new($concreteNodes, ['id' => 101, 'parent_id' => null]);
 		$cB = RecordSnapshot::new($concreteNodes, ['id' => 102, 'parent_id' => null]);
@@ -549,9 +567,11 @@ final class FlushCompilerTest extends TestCase
 		self::assertCount(2, $concretePlan->getWrites());
 
 		// Explicit before/after cycle throws InvalidCommandException.
-		$relRegistry2 = new Registry();
-		$cards = $relRegistry2->collection('cards')->primaryKey('id')->field('id', 'int')->end()->field('name', 'string')->end();
-		$cards->hasMany('links', 'cards')->persistencePlanner(RecordingRelationPersistencePlanner::class);
+		$definitions = new Definitions();
+		$cards = $definitions->collection('cards')->primaryKey('id')->field('id', 'int')->end()->field('name', 'string')->end();
+		$cards->hasMany('links', 'cards')->innerKey('id')->outerKey('id')->persistencePlanner(RecordingRelationPersistencePlanner::class);
+		$relRegistry2 = $definitions->build();
+		$cards = $relRegistry2->getCollection('cards');
 		$card1 = RecordSnapshot::clean($cards->getKey(1), ['id' => 1, 'name' => 'A']);
 		$card2 = RecordSnapshot::clean($cards->getKey(2), ['id' => 2, 'name' => 'B']);
 		RecordingRelationPersistencePlanner::$effectsCallback = static fn (): iterable => [
@@ -571,9 +591,11 @@ final class FlushCompilerTest extends TestCase
 
 	public function testOrdersBeforeAfterAndValueRefDependenciesAndMergesMultiSourceConditions(): void
 	{
-		$registry = new Registry();
-		$cards = $registry->collection('cards')->primaryKey('id')->field('id', 'int')->end()->field('name', 'string')->end();
-		$cards->hasMany('links', 'cards')->persistencePlanner(RecordingRelationPersistencePlanner::class);
+		$definitions = new Definitions();
+		$cards = $definitions->collection('cards')->primaryKey('id')->field('id', 'int')->end()->field('name', 'string')->end();
+		$cards->hasMany('links', 'cards')->innerKey('id')->outerKey('id')->persistencePlanner(RecordingRelationPersistencePlanner::class);
+		$registry = $definitions->build();
+		$cards = $registry->getCollection('cards');
 		$sourceA = new CollectionFieldSource($cards);
 		$sourceB = new CollectionFieldSource($cards);
 		$card1 = RecordSnapshot::clean($cards->getKey(1), ['id' => 1, 'name' => 'A']);
@@ -602,15 +624,15 @@ final class FlushCompilerTest extends TestCase
 
 	public function testCoalescesForwardAndInverseM2mAttachesOnNewGeneratedRecords(): void
 	{
-		$registry = new Registry();
-		$tags = $registry->collection('tags')
+		$definitions = new Definitions();
+		$tags = $definitions->collection('tags')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('label', 'string')->end();
-		$registry->collection('user_tag')
+		$definitions->collection('user_tag')
 			->field('user_id', 'int')->end()
 			->field('tag_id', 'int')->end();
-		$users = $registry->collection('users')
+		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('name', 'string')->end();
@@ -630,6 +652,9 @@ final class FlushCompilerTest extends TestCase
 				->innerKey('tag_id')
 				->outerKey('user_id')
 				->end();
+		$registry = $definitions->build();
+		$tags = $registry->getCollection('tags');
+		$users = $registry->getCollection('users');
 
 		$newUser = RecordSnapshot::new($users, ['name' => 'Ada']);
 		$newTag = RecordSnapshot::new($tags, ['label' => 'PHP']);
@@ -673,13 +698,16 @@ final class FlushCompilerTest extends TestCase
 		self::assertSame([], $write->conditions);
 
 		// Two independently guarded zeroOrOne() deletes must NOT collapse into one AND-ed conditional delete.
-		$registry = new Registry();
-		$posts = $registry->collection('posts')
+		$definitions = new Definitions();
+		$posts = $definitions->collection('posts')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('status', 'string')->end();
-		$owners = $registry->collection('users')->primaryKey('id')->field('id', 'int')->end();
-		$owners->hasMany('posts', 'posts')->persistencePlanner(RecordingRelationPersistencePlanner::class);
+		$owners = $definitions->collection('users')->primaryKey('id')->field('id', 'int')->end();
+		$owners->hasMany('posts', 'posts')->innerKey('id')->outerKey('id')->persistencePlanner(RecordingRelationPersistencePlanner::class);
+		$registry = $definitions->build();
+		$posts = $registry->getCollection('posts');
+		$owners = $registry->getCollection('users');
 
 		$owner = RecordSnapshot::clean($owners->getKey(1), ['id' => 1]);
 		$post = RecordSnapshot::clean($posts->getKey(5), ['id' => 5, 'status' => 'draft']);
@@ -702,12 +730,14 @@ final class FlushCompilerTest extends TestCase
 
 	public function testUnboundUniqueUpdatePreservesNonPkAddressEditsAndRejectsPkEdit(): void
 	{
-		$registry = new Registry();
-		$users = $registry->collection('users')
+		$definitions = new Definitions();
+		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('email', 'string')->end();
-		$users->hasMany('posts', 'users')->persistencePlanner(RecordingRelationPersistencePlanner::class);
+		$users->hasMany('posts', 'users')->innerKey('id')->outerKey('id')->persistencePlanner(RecordingRelationPersistencePlanner::class);
+		$registry = $definitions->build();
+		$users = $registry->getCollection('users');
 		$actor = RecordSnapshot::clean($users->getKey(1), ['id' => 1, 'email' => 'admin@example.test']);
 
 		RecordingRelationPersistencePlanner::$effectsCallback = static fn (): iterable => [
@@ -740,13 +770,15 @@ final class FlushCompilerTest extends TestCase
 
 	public function testSelfReferencingKeyUpdateWithStagedLiteralCompilesWhileGeneratedUpdateThrows(): void
 	{
-		$registry = new Registry();
-		$nodes = $registry->collection('nodes')
+		$definitions = new Definitions();
+		$nodes = $definitions->collection('nodes')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('code', 'string')->end()
 			->field('parent_code', 'string')->nullable(true)->end();
 		$nodes->belongsTo('parent', 'nodes')->innerKey('parent_code')->outerKey('code')->nullable(true);
+		$registry = $definitions->build();
+		$nodes = $registry->getCollection('nodes');
 
 		$node = new RecordSnapshot(
 			$nodes,
@@ -768,13 +800,15 @@ final class FlushCompilerTest extends TestCase
 		self::assertSame('code', $plan->getWrites()[0]->values['parent_code']->getField());
 
 		// When code is generated on UPDATE, self-referencing remains a true unresolved dependency cycle.
-		$genRegistry = new Registry();
-		$genNodes = $genRegistry->collection('nodes')
+		$definitions = new Definitions();
+		$genNodes = $definitions->collection('nodes')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('code', 'string')->generator(DatabaseGenerator::class, null, When::UPDATE)->end()
 			->field('parent_code', 'string')->nullable(true)->end();
 		$genNodes->belongsTo('parent', 'nodes')->innerKey('parent_code')->outerKey('code')->nullable(true);
+		$genRegistry = $definitions->build();
+		$genNodes = $genRegistry->getCollection('nodes');
 
 		$genNode = RecordSnapshot::clean($genNodes->getKey(1), ['id' => 1, 'code' => 'old', 'parent_code' => null]);
 
@@ -793,17 +827,20 @@ final class FlushCompilerTest extends TestCase
 	 */
 	private function hasManyRegistry(): array
 	{
-		$registry = new Registry();
-		$posts = $registry->collection('posts')
+		$definitions = new Definitions();
+		$posts = $definitions->collection('posts')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('title', 'string')->end()
 			->field('user_id', 'int')->nullable(true)->end();
-		$users = $registry->collection('users')
+		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('name', 'string')->end();
 		$users->hasMany('posts', 'posts')->innerKey('id')->outerKey('user_id')->nullable(true);
+		$registry = $definitions->build();
+		$posts = $registry->getCollection('posts');
+		$users = $registry->getCollection('users');
 
 		return [$users, $posts];
 	}
@@ -813,18 +850,18 @@ final class FlushCompilerTest extends TestCase
 	 */
 	private function m2mSurrogateRegistry(): array
 	{
-		$registry = new Registry();
-		$tags = $registry->collection('tags')
+		$definitions = new Definitions();
+		$tags = $definitions->collection('tags')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('label', 'string')->end();
-		$through = $registry->collection('user_tag')
+		$through = $definitions->collection('user_tag')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('user_id', 'int')->end()
 			->field('tag_id', 'int')->end()
 			->field('role', 'string')->end();
-		$users = $registry->collection('users')
+		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end();
 		$users->relation('tags', M2MRelation::class)
@@ -843,6 +880,10 @@ final class FlushCompilerTest extends TestCase
 				->innerKey('tag_id')
 				->outerKey('user_id')
 				->end();
+		$registry = $definitions->build();
+		$tags = $registry->getCollection('tags');
+		$through = $registry->getCollection('user_tag');
+		$users = $registry->getCollection('users');
 
 		return [$users, $tags, $through];
 	}

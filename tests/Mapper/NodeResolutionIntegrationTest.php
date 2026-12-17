@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\Mapper;
 
-use ON\Data\Definition\Registry;
+use ON\Data\Definition\Definitions;
 use ON\Data\Mapper\FieldMap;
 use function ON\Data\Mapper\map;
 use ON\Data\Mapper\Mapper\MapperInterface;
@@ -64,9 +64,11 @@ final class NodeResolutionIntegrationTest extends TestCase
 
 	public function testDefinitionArrayLeafIsConvertedAsJsonInsteadOfMappedAsBranch(): void
 	{
-		$registry = new Registry();
-		$definition = $registry->collection('profiles');
+		$definitions = new Definitions();
+		$definition = $definitions->collection('profiles');
 		$definition->field('settings', 'json');
+		$registry = $definitions->build();
+		$definition = $registry->getCollection('profiles');
 
 		$result = map([
 			'settings' => ['theme' => 'dark'],

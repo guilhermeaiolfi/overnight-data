@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Tests\ON\Data\ORM\Relation\Persistence;
 
 use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\Definition\Registry;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Relation\BelongsToRelation;
 use ON\Data\Definition\Relation\HasManyRelation;
 use ON\Data\ORM\Exception\RelationPersistenceException;
@@ -153,10 +153,13 @@ final class BelongsToPersistencePlannerTest extends TestCase
 
 	public function testPassingNonBelongsToRelationThrows(): void
 	{
-		$registry = new Registry();
-		$registry->collection('posts')->primaryKey('id')->field('id', 'int')->end()->field('user_id', 'int')->end()->end();
-		$users = $registry->collection('users')->primaryKey('id')->field('id', 'int')->end();
-		$relation = $users->hasMany('posts', 'posts')->innerKey('id')->outerKey('user_id');
+		$definitions = new Definitions();
+		$definitions->collection('posts')->primaryKey('id')->field('id', 'int')->end()->field('user_id', 'int')->end()->end();
+		$users = $definitions->collection('users')->primaryKey('id')->field('id', 'int')->end();
+		$users->hasMany('posts', 'posts')->innerKey('id')->outerKey('user_id');
+		$registry = $definitions->build();
+		$users = $registry->getCollection('users');
+		$relation = $users->getRelation('posts');
 		self::assertInstanceOf(HasManyRelation::class, $relation);
 		$owner = RecordSnapshot::new($users, ['id' => 10]);
 		$change = new ToOneRelationChange($owner, 'posts', null, RecordSnapshot::new($users), RelationLoadKnowledge::Unknown);
@@ -237,16 +240,21 @@ final class BelongsToPersistencePlannerTest extends TestCase
 	 */
 	private function singleKeyModel(bool $nullable = true): array
 	{
-		$registry = new Registry();
-		$users = $registry->collection('users')
+		$definitions = new Definitions();
+		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('name', 'string')->end();
-		$posts = $registry->collection('posts')
+		$posts = $definitions->collection('posts')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('author_id', 'int')->end();
-		$relation = $posts->belongsTo('author', 'users')->innerKey('author_id')->outerKey('id')->nullable($nullable);
+		$posts->belongsTo('author', 'users')->innerKey('author_id')->outerKey('id')->nullable($nullable);
+		$registry = $definitions->build();
+		$users = $registry->getCollection('users');
+		$posts = $registry->getCollection('posts');
+		$relation = $posts->getRelation('author');
+		self::assertInstanceOf(BelongsToRelation::class, $relation);
 
 		return [$relation, $posts, $users];
 	}
@@ -256,15 +264,20 @@ final class BelongsToPersistencePlannerTest extends TestCase
 	 */
 	private function customKeyModel(): array
 	{
-		$registry = new Registry();
-		$accounts = $registry->collection('accounts')
+		$definitions = new Definitions();
+		$accounts = $definitions->collection('accounts')
 			->primaryKey('uuid')
 			->field('uuid', 'string')->end();
-		$posts = $registry->collection('posts')
+		$posts = $definitions->collection('posts')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('author_uuid', 'string')->end();
-		$relation = $posts->belongsTo('author', 'accounts')->innerKey('author_uuid')->outerKey('uuid');
+		$posts->belongsTo('author', 'accounts')->innerKey('author_uuid')->outerKey('uuid');
+		$registry = $definitions->build();
+		$accounts = $registry->getCollection('accounts');
+		$posts = $registry->getCollection('posts');
+		$relation = $posts->getRelation('author');
+		self::assertInstanceOf(BelongsToRelation::class, $relation);
 
 		return [$relation, $posts, $accounts];
 	}
@@ -274,19 +287,24 @@ final class BelongsToPersistencePlannerTest extends TestCase
 	 */
 	private function compositeKeyModel(): array
 	{
-		$registry = new Registry();
-		$users = $registry->collection('users')
+		$definitions = new Definitions();
+		$users = $definitions->collection('users')
 			->primaryKey('tenant_id', 'user_id')
 			->field('tenant_id', 'int')->end()
 			->field('user_id', 'int')->end();
-		$posts = $registry->collection('posts')
+		$posts = $definitions->collection('posts')
 			->primaryKey('tenant_ref', 'author_ref')
 			->field('tenant_ref', 'int')->end()
 			->field('author_ref', 'int')->end();
-		$relation = $posts
+		$posts
 			->belongsTo('author', 'users')
 			->innerKey(['tenant_ref', 'author_ref'])
 			->outerKey(['tenant_id', 'user_id']);
+		$registry = $definitions->build();
+		$users = $registry->getCollection('users');
+		$posts = $registry->getCollection('posts');
+		$relation = $posts->getRelation('author');
+		self::assertInstanceOf(BelongsToRelation::class, $relation);
 
 		return [$relation, $posts, $users];
 	}

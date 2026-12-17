@@ -5,11 +5,11 @@ declare(strict_types=1);
 namespace Tests\ON\Data\ORM\Persistence;
 
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Field\Generator\DatabaseGenerator;
 use ON\Data\Definition\Field\Generator\GenerationContext;
 use ON\Data\Definition\Field\Generator\PhpFieldGeneratorInterface;
 use ON\Data\Definition\Field\Generator\When;
-use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Exception\InvalidCommandException;
@@ -63,16 +63,19 @@ final class FlushPlanTransformTest extends TestCase
 		$db->exec('CREATE TABLE audit_logs (id INTEGER PRIMARY KEY AUTOINCREMENT, action TEXT NOT NULL)');
 		$db->exec("INSERT INTO users (id, name, updated_at) VALUES (1, 'Ada', NULL)");
 
-		$registry = new Registry();
-		$users = $registry->collection('users')
+		$definitions = new Definitions();
+		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('name', 'string')->end()
 			->field('updated_at', 'string')->nullable(true)->end();
-		$auditLogs = $registry->collection('audit_logs')
+		$auditLogs = $definitions->collection('audit_logs')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('action', 'string')->end();
+		$registry = $definitions->build();
+		$users = $registry->getCollection('users');
+		$auditLogs = $registry->getCollection('audit_logs');
 
 		$seenWrites = 0;
 		$transformer = new class ($auditLogs, $seenWrites) implements FlushPlanTransformerInterface {
@@ -118,19 +121,22 @@ final class FlushPlanTransformTest extends TestCase
 		$db->exec('CREATE TABLE audit_logs (id INTEGER PRIMARY KEY AUTOINCREMENT, entity_id INTEGER NOT NULL, action TEXT NOT NULL)');
 		$db->exec("INSERT INTO posts (id, tenant_id, title, updated_at, deleted_at) VALUES (1, 42, 'Hello', NULL, NULL)");
 
-		$registry = new Registry();
-		$posts = $registry->collection('posts')
+		$definitions = new Definitions();
+		$posts = $definitions->collection('posts')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('tenant_id', 'int')->end()
 			->field('title', 'string')->end()
 			->field('updated_at', 'string')->nullable(true)->end()
 			->field('deleted_at', 'string')->nullable(true)->end();
-		$auditLogs = $registry->collection('audit_logs')
+		$auditLogs = $definitions->collection('audit_logs')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('entity_id', 'int')->end()
 			->field('action', 'string')->end();
+		$registry = $definitions->build();
+		$posts = $registry->getCollection('posts');
+		$auditLogs = $registry->getCollection('audit_logs');
 
 		$softDelete = new class () implements FlushPlanTransformerInterface {
 			public function transform(FlushDraft $draft): void
@@ -252,18 +258,21 @@ final class FlushPlanTransformTest extends TestCase
 		$db->exec("INSERT INTO users VALUES (1, 'Ada')");
 		$db->exec('INSERT INTO profiles VALUES (10, 1, 2, NULL)');
 
-		$registry = new Registry();
-		$profiles = $registry->collection('profiles')
+		$definitions = new Definitions();
+		$profiles = $definitions->collection('profiles')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('user_id', 'int')->nullable(true)->end()
 			->field('version', 'int')->end()
 			->field('deleted_at', 'string')->nullable(true)->end();
-		$users = $registry->collection('users')
+		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('name', 'string')->end();
 		$users->hasOne('profile', 'profiles')->innerKey('id')->outerKey('user_id')->exclusive(true);
+		$registry = $definitions->build();
+		$profiles = $registry->getCollection('profiles');
+		$users = $registry->getCollection('users');
 
 		$session = new Session($db->commandExecutor);
 		$user = RecordState::clean($users->getKey(1), ['id' => 1, 'name' => 'Ada']);
@@ -319,11 +328,13 @@ final class FlushPlanTransformTest extends TestCase
 
 	public function testRemovingUpdateWithOnlyDatabaseGeneratedFieldThrowsInvalidCommandException(): void
 	{
-		$registry = new Registry();
-		$items = $registry->collection('items')
+		$definitions = new Definitions();
+		$items = $definitions->collection('items')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('deleted_at', 'string')->generator(DatabaseGenerator::class, null, When::UPDATE)->end();
+		$registry = $definitions->build();
+		$items = $registry->getCollection('items');
 
 		$session = new Session(new RecordingCommandExecutor());
 		$record = RecordState::clean($items->getKey(1), ['id' => 1, 'deleted_at' => null]);
@@ -354,18 +365,21 @@ final class FlushPlanTransformTest extends TestCase
 		$db->exec("INSERT INTO users VALUES (1, 'Ada')");
 		$db->exec("INSERT INTO profiles VALUES (10, 1, 'Old', NULL), (20, NULL, 'New', NULL)");
 
-		$registry = new Registry();
-		$profiles = $registry->collection('profiles')
+		$definitions = new Definitions();
+		$profiles = $definitions->collection('profiles')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('user_id', 'int')->nullable(true)->end()
 			->field('bio', 'string')->end()
 			->field('deleted_at', 'string')->nullable(true)->end();
-		$users = $registry->collection('users')
+		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('name', 'string')->end();
 		$users->hasOne('profile', 'profiles')->innerKey('id')->outerKey('user_id')->exclusive(true);
+		$registry = $definitions->build();
+		$profiles = $registry->getCollection('profiles');
+		$users = $registry->getCollection('users');
 
 		$session = new Session($db->commandExecutor);
 		$user = RecordState::clean($users->getKey(1), ['id' => 1, 'name' => 'Ada']);
@@ -402,17 +416,17 @@ final class FlushPlanTransformTest extends TestCase
 
 	public function testTransformedGeneratedFieldInvalidatesKnownValueRefAndDefersUniqueAndAgreementResolution(): void
 	{
-		$registry = new Registry();
-		$users = $registry->collection('users')
+		$definitions = new Definitions();
+		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('tenant_id', 'int')->generator(TransformFixedTenantGenerator::class, 20, When::UPDATE)->end()
 			->field('code', 'string')->end();
-		$tags = $registry->collection('tags')
+		$tags = $definitions->collection('tags')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('tenant_id', 'int')->end();
-		$through = $registry->collection('user_tag')
+		$through = $definitions->collection('user_tag')
 			->field('tenant_id', 'int')->end()
 			->field('user_id', 'int')->end()
 			->field('tag_id', 'int')->end();
@@ -426,6 +440,10 @@ final class FlushPlanTransformTest extends TestCase
 				->outerKey('tag_id')
 				->end()
 			->persistencePlanner(TransformSharedTenantPlanner::class);
+		$registry = $definitions->build();
+		$users = $registry->getCollection('users');
+		$tags = $registry->getCollection('tags');
+		$through = $registry->getCollection('user_tag');
 
 		// Before transform, user has only a Delete write; soft-delete turns it into Update (activating When::UPDATE on tenant_id),
 		// OR an appended Update on user activates When::UPDATE so user.tenant_id is no longer concretely 10.
@@ -468,15 +486,18 @@ final class FlushPlanTransformTest extends TestCase
 
 	public function testTransformerMutatingUniqueKeyRecomputesCanonicalSignatureAndDetectsCollision(): void
 	{
-		$registry = new Registry();
-		$users = $registry->collection('users')
+		$definitions = new Definitions();
+		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('code', 'string')->end();
-		$through = $registry->collection('user_code_log')
+		$through = $definitions->collection('user_code_log')
 			->field('code', 'string')->end()
 			->field('note', 'string')->end();
-		$users->hasMany('logs', 'user_code_log')->persistencePlanner(RecordingRelationPersistencePlanner::class);
+		$users->hasMany('logs', 'user_code_log')->innerKey('code')->outerKey('code')->persistencePlanner(RecordingRelationPersistencePlanner::class);
+		$registry = $definitions->build();
+		$users = $registry->getCollection('users');
+		$through = $registry->getCollection('user_code_log');
 
 		$user1 = RecordSnapshot::clean($users->getKey(1), ['id' => 1, 'code' => 'alpha']);
 		RecordingRelationPersistencePlanner::$effectsCallback = static fn (): iterable => [
@@ -515,16 +536,19 @@ final class FlushPlanTransformTest extends TestCase
 
 	public function testStrippedNoOpValueRefInvalidatedByTransformThrowsStateException(): void
 	{
-		$registry = new Registry();
-		$users = $registry->collection('users')
+		$definitions = new Definitions();
+		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('name', 'string')->end();
-		$posts = $registry->collection('posts')
+		$posts = $definitions->collection('posts')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('user_id', 'int')->nullable(true)->end();
 		$users->hasMany('posts', 'posts')->innerKey('id')->outerKey('user_id');
+		$registry = $definitions->build();
+		$users = $registry->getCollection('users');
+		$posts = $registry->getCollection('posts');
 
 		$owner = RecordSnapshot::clean($users->getKey(10), ['id' => 10, 'name' => 'Ada']);
 		$post = RecordSnapshot::clean($posts->getKey(5), ['id' => 5, 'user_id' => 10]);
@@ -557,16 +581,19 @@ final class FlushPlanTransformTest extends TestCase
 
 	public function testPreTransformMergedAgreementCatchesPostTransformConflict(): void
 	{
-		$registry = new Registry();
-		$users = $registry->collection('users')
+		$definitions = new Definitions();
+		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('code', 'string')->end();
-		$posts = $registry->collection('posts')
+		$posts = $definitions->collection('posts')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('tag_code', 'string')->end();
-		$users->hasMany('posts', 'posts')->persistencePlanner(RecordingRelationPersistencePlanner::class);
+		$users->hasMany('posts', 'posts')->innerKey('id')->outerKey('id')->persistencePlanner(RecordingRelationPersistencePlanner::class);
+		$registry = $definitions->build();
+		$users = $registry->getCollection('users');
+		$posts = $registry->getCollection('posts');
 
 		$u1 = RecordSnapshot::clean($users->getKey(1), ['id' => 1, 'code' => 'same']);
 		$u2 = RecordSnapshot::clean($users->getKey(2), ['id' => 2, 'code' => 'same']);
@@ -748,10 +775,13 @@ final class FlushPlanTransformTest extends TestCase
 		}
 
 		// Cannot drop guard condition during replace().
-		$usersWithGuards = new Registry();
-		$gPosts = $usersWithGuards->collection('posts')->primaryKey('id')->field('id', 'int')->end()->field('user_id', 'int')->end()->field('title', 'string')->end();
-		$gUsers = $usersWithGuards->collection('users')->primaryKey('id')->field('id', 'int')->end();
-		$gUsers->hasMany('posts', 'posts')->persistencePlanner(RecordingRelationPersistencePlanner::class);
+		$definitions = new Definitions();
+		$gPosts = $definitions->collection('posts')->primaryKey('id')->field('id', 'int')->end()->field('user_id', 'int')->end()->field('title', 'string')->end();
+		$gUsers = $definitions->collection('users')->primaryKey('id')->field('id', 'int')->end();
+		$gUsers->hasMany('posts', 'posts')->innerKey('id')->outerKey('user_id')->persistencePlanner(RecordingRelationPersistencePlanner::class);
+		$usersWithGuards = $definitions->build();
+		$gPosts = $usersWithGuards->getCollection('posts');
+		$gUsers = $usersWithGuards->getCollection('users');
 		$gSource = new CollectionFieldSource($gPosts);
 		$guard = $gSource->field('user_id')->eq(1);
 		$gPost = RecordSnapshot::clean($gPosts->getKey(5), ['id' => 5, 'user_id' => 1, 'title' => 'T']);
@@ -891,12 +921,14 @@ final class FlushPlanTransformTest extends TestCase
 		$db->exec('CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL, touch_count INTEGER NOT NULL)');
 		$db->exec("INSERT INTO users VALUES (1, 'Ada', 0), (2, 'Grace', 5)");
 
-		$registry = new Registry();
-		$users = $registry->collection('users')
+		$definitions = new Definitions();
+		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('name', 'string')->end()
 			->field('touch_count', 'int')->end();
+		$registry = $definitions->build();
+		$users = $registry->getCollection('users');
 
 		$session = new Session($db->commandExecutor);
 		$cleanTarget = RecordState::clean($users->getKey(2), ['id' => 2, 'name' => 'Grace', 'touch_count' => 5]);
@@ -933,7 +965,8 @@ final class FlushPlanTransformTest extends TestCase
 		$users = $this->users();
 		$record = RecordSnapshot::clean($users->getKey(1), ['id' => 1, 'name' => 'Ada']);
 		$keylessNew = RecordSnapshot::new($users, ['name' => 'New']);
-		$otherCollection = (new Registry())->collection('other')->primaryKey('id')->field('id', 'int')->end();
+		$otherCollection = (new Definitions())->collection('other')->primaryKey('id')->field('id', 'int')->end()
+			->end()->build()->getCollection('other');
 		$source = new CollectionFieldSource($users);
 
 		// Relation planners emit RowEffect::update() against keyless NEW records before merging.
@@ -991,20 +1024,20 @@ final class FlushPlanTransformTest extends TestCase
 
 	public function testFreshReplacementPreservesOrderingAndAgreementsAndDraftIdsOrderAnonymousWrites(): void
 	{
-		$registry = new Registry();
-		$users = $registry->collection('users')
+		$definitions = new Definitions();
+		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('tenant_id', 'int')->end()
 			->field('name', 'string')->end();
-		$tags = $registry->collection('tags')
+		$tags = $definitions->collection('tags')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end();
-		$userTag = $registry->collection('user_tag')
+		$userTag = $definitions->collection('user_tag')
 			->field('tenant_id', 'int')->end()
 			->field('user_id', 'int')->end()
 			->field('tag_id', 'int')->end();
-		$auditLogs = $registry->collection('audit_logs')
+		$auditLogs = $definitions->collection('audit_logs')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('event', 'string')->end();
@@ -1016,6 +1049,10 @@ final class FlushPlanTransformTest extends TestCase
 				->innerKey('user_id')
 				->outerKey('tag_id')
 				->end();
+		$registry = $definitions->build();
+		$users = $registry->getCollection('users');
+		$tags = $registry->getCollection('tags');
+		$auditLogs = $registry->getCollection('audit_logs');
 
 		$owner = RecordSnapshot::new($users, ['tenant_id' => 7, 'name' => 'Ada']);
 		$tag = RecordSnapshot::clean($tags->getKey(3), ['id' => 3]);
@@ -1063,18 +1100,21 @@ final class FlushPlanTransformTest extends TestCase
 	 */
 	private function usersAndPosts(): array
 	{
-		$registry = new Registry();
-		$posts = $registry->collection('posts')
+		$definitions = new Definitions();
+		$posts = $definitions->collection('posts')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('user_id', 'int')->nullable(true)->end()
 			->field('title', 'string')->end();
-		$users = $registry->collection('users')
+		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('name', 'string')->end()
 			->field('deleted_at', 'string')->nullable(true)->end();
 		$users->hasMany('posts', 'posts')->innerKey('id')->outerKey('user_id')->nullable(true);
+		$registry = $definitions->build();
+		$posts = $registry->getCollection('posts');
+		$users = $registry->getCollection('users');
 
 		return [$users, $posts];
 	}

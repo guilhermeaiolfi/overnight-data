@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\ON\Data\Definition;
 
 use ON\Data\Definition\Collection\Collection;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Exception\InvalidDefinitionClassException;
 use ON\Data\Definition\Field\Field;
 use ON\Data\Definition\Interface\TextareaInterface;
@@ -24,48 +25,61 @@ final class FinalDefinitionsArchitectureTest extends TestCase
 {
 	public function testFieldMapRejectsNonArrayBackedImplementations(): void
 	{
-		self::assertFalse(method_exists((new Registry())->collection('posts')->getFields(), 'set'));
+		self::assertFalse(method_exists((new Definitions())->collection('posts')->getFields(), 'set'));
 	}
 
 	public function testRelationMapRejectsNonArrayBackedImplementations(): void
 	{
-		self::assertFalse(method_exists((new Registry())->collection('posts')->getRelations(), 'set'));
+		self::assertFalse(method_exists((new Definitions())->collection('posts')->getRelations(), 'set'));
 	}
 
 	public function testDisplayAndInterfaceCreationStoreCompleteDefinitionsImmediately(): void
 	{
-		$field = (new Registry())->collection('posts')->field('title', 'string');
+		$field = (new Definitions())->collection('posts')->field('title', 'string');
 
 		$field->extend(UiDefinitionPlugin::class)
 			->display(CustomDisplay::class)->type('badge')->color('green')->end()
 			->interface(CustomInterface::class)->limit(80)->end();
 
-		$ui = $field->all()['extend'][UiDefinitionPlugin::class];
+		$exported = $field->exportDefinition();
+		$ui = $exported['plugins'][UiDefinitionPlugin::class] ?? null;
 		self::assertIsArray($ui);
 		self::assertSame(
-			CustomDisplay::createDefinition([
-				'type' => 'badge',
-				'color' => 'green',
-			]),
-			$ui['display'],
+			[
+				'class' => CustomDisplay::class,
+				'values' => [
+					'type' => 'badge',
+					'color' => 'green',
+				],
+			],
+			$ui['children']['display'] ?? null,
 		);
 		self::assertSame(
-			CustomInterface::createDefinition([
-				'limit' => 80,
-			]),
-			$ui['interface'],
+			[
+				'class' => CustomInterface::class,
+				'values' => [
+					'limit' => 80,
+				],
+			],
+			$ui['children']['interface'] ?? null,
 		);
 	}
 
 	public function testStrictRestorationDefersInvalidNestedClassFailuresUntilAccess(): void
 	{
-		$registry = new Registry([
+		$registry = Registry::fromArray([
+			'kind' => Registry::FORMAT_KIND,
+			'version' => Registry::FORMAT_VERSION,
 			'collections' => [
 				'users' => [
 					'class' => Collection::class,
-					'table' => 'users',
+					'values' => [
+						'table' => 'users',
+					],
 					'fields' => [
-						'id' => ['type' => 'int'],
+						'id' => [
+							'values' => ['type' => 'int'],
+						],
 					],
 					'relations' => [
 						'manager' => [
@@ -78,12 +92,14 @@ final class FinalDefinitionsArchitectureTest extends TestCase
 					'fields' => [
 						'title' => [
 							'class' => Field::class,
-							'type' => 'string',
-							'extend' => [
+							'values' => ['type' => 'string'],
+							'plugins' => [
 								UiDefinitionPlugin::class => [
 									'class' => UiDefinitionPlugin::class,
-									'display' => ['class' => stdClass::class],
-									'interface' => ['class' => stdClass::class],
+									'children' => [
+										'display' => ['class' => stdClass::class],
+										'interface' => ['class' => stdClass::class],
+									],
 								],
 							],
 						],
@@ -119,22 +135,22 @@ final class FinalDefinitionsArchitectureTest extends TestCase
 
 	public function testManyToManyThroughRestoresWithoutMutatingDefinitionArray(): void
 	{
-		$registry = new Registry();
-		$registry->collection('article')
+		$definitions = new Definitions();
+		$definitions->collection('article')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->end();
-		$registry->collection('tag')
+		$definitions->collection('tag')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->end();
-		$registry->collection('article_tag')
+		$definitions->collection('article_tag')
 			->field('article_id', 'int')->end()
 			->field('tag_id', 'int')->end()
 			->end();
 
-		$relation = $registry->getCollection('article')
-			?->relation('tags', M2MRelation::class)
+		$relation = $definitions->collection('article')
+			->relation('tags', M2MRelation::class)
 			->collection('tag')
 			->innerKey('id')
 			->outerKey('id')
@@ -145,9 +161,9 @@ final class FinalDefinitionsArchitectureTest extends TestCase
 
 		self::assertInstanceOf(M2MRelation::class, $relation);
 
-		$all = $registry->all();
-		$restored = new Registry($all);
-		$before = $restored->all();
+		$registry = $definitions->build();
+		$restored = Registry::fromArray($registry->toArray());
+		$before = $restored->toArray();
 		$restoredRelation = $restored->getCollection('article')?->getRelation('tags');
 
 		self::assertInstanceOf(M2MRelation::class, $restoredRelation);
@@ -157,24 +173,24 @@ final class FinalDefinitionsArchitectureTest extends TestCase
 		self::assertSame('article_tag', $through->getCollectionName());
 		self::assertSame(['article_id'], $through->getInnerKeys());
 		self::assertSame(['tag_id'], $through->getOuterKeys());
-		self::assertSame($before, $restored->all());
+		self::assertSame($before, $restored->toArray());
 	}
 
 	public function testCustomOwnedRelationRoundTripsItsNestedChildWithoutRegistrySpecialCases(): void
 	{
-		$registry = new Registry();
-		$registry->collection('users')
+		$definitions = new Definitions();
+		$definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('group_id', 'int')->end()
 			->end();
-		$registry->collection('groups')
+		$definitions->collection('groups')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->end();
 
-		$relation = $registry->getCollection('users')
-			?->relation('groups', CustomOwnedRelation::class)
+		$relation = $definitions->collection('users')
+			->relation('groups', CustomOwnedRelation::class)
 			->collection('groups')
 			->innerKey('group_id')
 			->outerKey('id');
@@ -185,41 +201,42 @@ final class FinalDefinitionsArchitectureTest extends TestCase
 			->display(CustomDisplay::class)->type('relation')->end()
 			->interface(TextareaInterface::class)->limit(3)->end();
 
-		$all = $registry->all();
-		$restored = new Registry($all);
-		$before = $restored->all();
+		$registry = $definitions->build();
+		$restored = Registry::fromArray($registry->toArray());
+		$before = $restored->toArray();
 		$restoredRelation = $restored->getCollection('users')?->getRelation('groups');
 
 		self::assertInstanceOf(CustomOwnedRelation::class, $restoredRelation);
-		self::assertInstanceOf(CustomRelationOptions::class, $restoredRelation->options());
-		self::assertSame('prefetch', $restoredRelation->options()->getStrategy());
-		self::assertSame(['visible' => true], $restoredRelation->options()->getFlags());
-		self::assertSame($before, $restored->all());
+		self::assertInstanceOf(CustomRelationOptions::class, $restoredRelation->getOptions());
+		self::assertSame('prefetch', $restoredRelation->getOptions()->getStrategy());
+		self::assertSame(['visible' => true], $restoredRelation->getOptions()->getFlags());
+		self::assertSame($before, $restored->toArray());
 	}
 
-	public function testCollectionMapsAndManyToManyThroughAreEncapsulatedBehindGetters(): void
+	public function testCollectionMapsAreEncapsulatedBehindGetters(): void
 	{
 		foreach ([
 			[Collection::class, 'fields'],
 			[Collection::class, 'relations'],
-			[M2MRelation::class, 'through'],
 		] as [$class, $property]) {
 			$reflection = new ReflectionProperty($class, $property);
 			self::assertTrue($reflection->isProtected());
 			self::assertFalse($reflection->isPublic());
 		}
 
-		$registry = new Registry();
-		$registry->collection('article')->primaryKey('id')->field('id', 'int')->end()->end();
-		$registry->collection('tag')->primaryKey('id')->field('id', 'int')->end()->end();
-		$registry->collection('article_tag')
+		$definitions = new Definitions();
+		$definitions->collection('article')->primaryKey('id')->field('id', 'int')->end()->end();
+		$definitions->collection('tag')->primaryKey('id')->field('id', 'int')->end()->end();
+		$definitions->collection('article_tag')
 			->field('article_id', 'int')->end()
 			->field('tag_id', 'int')->end()
 			->end();
 
-		$relation = $registry->getCollection('article')
-			?->relation('tags', M2MRelation::class)
-			->collection('tag');
+		$relation = $definitions->collection('article')
+			->relation('tags', M2MRelation::class)
+			->collection('tag')
+			->innerKey('id')
+			->outerKey('id');
 
 		self::assertInstanceOf(M2MRelation::class, $relation);
 		self::assertFalse($relation->hasThrough());

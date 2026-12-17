@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ON\Data\ORM\Persistence;
 
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\RuntimeDefinition;
 use ON\Data\Key;
 use ON\Data\ORM\Record\RecordSnapshot;
 
@@ -28,6 +29,7 @@ final readonly class ExecutedWrite
 		public CommandResult $result,
 		public bool $removesRecord,
 	) {
+		RuntimeDefinition::assertBuilt($collection, 'ExecutedWrite');
 	}
 
 	public function getKey(): ?Key

@@ -6,6 +6,7 @@ namespace ON\Data\ORM;
 
 use Closure;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\RuntimeDefinition;
 use ON\Data\Key;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\ORM\Exception\StateException;
@@ -229,6 +230,7 @@ final class Session implements WritableResultHandler
 		?RepresentationSchema $schema = null,
 	): object {
 		$this->context->assertNoPendingFlush('identify record');
+		RuntimeDefinition::assertBuilt($collection, 'Session::identify()');
 		$schema?->assertWritable();
 		$key = $collection->getKey($key);
 		$keyOnly = $representation === null && $schema === null;

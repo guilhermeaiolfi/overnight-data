@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\ON\Data\Query;
 
 use ON\Data\Database\QueryExecutorInterface;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use ON\Data\Query\Exception\CountRequiresRootIdentityException;
 use ON\Data\Query\Expression\AggregateExpression;
@@ -128,18 +129,19 @@ final class SelectQueryCountTest extends TestCase
 
 	private function makeRegistry(): Registry
 	{
-		$registry = new Registry();
+		$definitions = new Definitions();
 
-		$users = $registry->collection('users');
+		$users = $definitions->collection('users');
 		$users->field('id', 'int');
 		$users->field('name', 'string');
 		$users->hasMany('posts', 'posts')->innerKey('id')->outerKey('userId')->end();
 		$users->primaryKey('id');
 
-		$posts = $registry->collection('posts');
+		$posts = $definitions->collection('posts');
 		$posts->field('id', 'int');
 		$posts->field('userId', 'int');
 		$posts->primaryKey('id');
+		$registry = $definitions->build();
 
 		return $registry;
 	}

@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Tests\ON\Data\ORM\Relation\Persistence;
 
 use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\Definition\Registry;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Relation\HasManyRelation;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\ORM\Exception\InvalidCommandException;
@@ -243,10 +243,13 @@ final class ManyToManyPersistencePlannerTest extends TestCase
 
 	public function testPassingNonM2MRelationThrows(): void
 	{
-		$registry = new Registry();
-		$registry->collection('posts')->primaryKey('id')->field('id', 'int')->end()->end();
-		$users = $registry->collection('users')->primaryKey('id')->field('id', 'int')->end();
-		$relation = $users->hasMany('posts', 'posts')->innerKey('id')->outerKey('id');
+		$definitions = new Definitions();
+		$definitions->collection('posts')->primaryKey('id')->field('id', 'int')->end()->end();
+		$users = $definitions->collection('users')->primaryKey('id')->field('id', 'int')->end();
+		$users->hasMany('posts', 'posts')->innerKey('id')->outerKey('id');
+		$registry = $definitions->build();
+		$users = $registry->getCollection('users');
+		$relation = $users->getRelation('posts');
 		self::assertInstanceOf(HasManyRelation::class, $relation);
 		$change = new ToManyRelationChange(RecordSnapshot::new($users, ['id' => 10]), 'posts', [], [], [], RelationLoadKnowledge::Unknown);
 
@@ -335,16 +338,16 @@ final class ManyToManyPersistencePlannerTest extends TestCase
 	 */
 	private function singleKeyModel(): array
 	{
-		$registry = new Registry();
-		$registry->collection('tags')->primaryKey('id')->field('id', 'int')->end()->end();
-		$registry->collection('user_tag')
+		$definitions = new Definitions();
+		$definitions->collection('tags')->primaryKey('id')->field('id', 'int')->end()->end();
+		$definitions->collection('user_tag')
 			->field('user_id', 'int')->end()
 			->field('tag_id', 'int')->end()
 			->end();
-		$users = $registry->collection('users')
+		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end();
-		$relation = $users->relation('tags', M2MRelation::class)
+		$users->relation('tags', M2MRelation::class)
 			->collection('tags')
 			->innerKey('id')
 			->outerKey('id')
@@ -352,6 +355,9 @@ final class ManyToManyPersistencePlannerTest extends TestCase
 				->innerKey('user_id')
 				->outerKey('tag_id')
 				->end();
+		$registry = $definitions->build();
+		$users = $registry->getCollection('users');
+		$relation = $users->getRelation('tags');
 		$tags = $registry->getCollection('tags');
 		$through = $registry->getCollection('user_tag');
 		self::assertInstanceOf(M2MRelation::class, $relation);
@@ -366,16 +372,16 @@ final class ManyToManyPersistencePlannerTest extends TestCase
 	 */
 	private function customKeyModel(): array
 	{
-		$registry = new Registry();
-		$registry->collection('roles')->primaryKey('id')->field('id', 'int')->end()->end();
-		$registry->collection('account_role')
+		$definitions = new Definitions();
+		$definitions->collection('roles')->primaryKey('id')->field('id', 'int')->end()->end();
+		$definitions->collection('account_role')
 			->field('account_ref', 'int')->end()
 			->field('role_ref', 'int')->end()
 			->end();
-		$accounts = $registry->collection('accounts')
+		$accounts = $definitions->collection('accounts')
 			->primaryKey('id')
 			->field('id', 'int')->end();
-		$relation = $accounts->relation('roles', M2MRelation::class)
+		$accounts->relation('roles', M2MRelation::class)
 			->collection('roles')
 			->innerKey('id')
 			->outerKey('id')
@@ -383,6 +389,9 @@ final class ManyToManyPersistencePlannerTest extends TestCase
 				->innerKey('account_ref')
 				->outerKey('role_ref')
 				->end();
+		$registry = $definitions->build();
+		$accounts = $registry->getCollection('accounts');
+		$relation = $accounts->getRelation('roles');
 		$roles = $registry->getCollection('roles');
 		self::assertInstanceOf(M2MRelation::class, $relation);
 		self::assertInstanceOf(CollectionInterface::class, $roles);
@@ -395,24 +404,24 @@ final class ManyToManyPersistencePlannerTest extends TestCase
 	 */
 	private function compositeKeyModel(): array
 	{
-		$registry = new Registry();
-		$registry->collection('roles')
+		$definitions = new Definitions();
+		$definitions->collection('roles')
 			->primaryKey('role_id', 'shard_id')
 			->field('tenant_id', 'int')->end()
 			->field('role_id', 'int')->end()
 			->field('shard_id', 'int')->end()
 			->end();
-		$registry->collection('user_role')
+		$definitions->collection('user_role')
 			->field('tenant_ref', 'int')->end()
 			->field('user_ref', 'int')->end()
 			->field('role_tenant_ref', 'int')->end()
 			->field('role_ref', 'int')->end()
 			->end();
-		$users = $registry->collection('users')
+		$users = $definitions->collection('users')
 			->primaryKey('tenant_id', 'user_id')
 			->field('tenant_id', 'int')->end()
 			->field('user_id', 'int')->end();
-		$relation = $users->relation('roles', M2MRelation::class)
+		$users->relation('roles', M2MRelation::class)
 			->collection('roles')
 			->innerKey(['tenant_id', 'user_id'])
 			->outerKey(['tenant_id', 'role_id'])
@@ -420,6 +429,9 @@ final class ManyToManyPersistencePlannerTest extends TestCase
 				->innerKey(['tenant_ref', 'user_ref'])
 				->outerKey(['role_tenant_ref', 'role_ref'])
 				->end();
+		$registry = $definitions->build();
+		$users = $registry->getCollection('users');
+		$relation = $users->getRelation('roles');
 		$roles = $registry->getCollection('roles');
 		self::assertInstanceOf(M2MRelation::class, $relation);
 		self::assertInstanceOf(CollectionInterface::class, $roles);
@@ -432,11 +444,11 @@ final class ManyToManyPersistencePlannerTest extends TestCase
 	 */
 	private function sharedThroughColumnModel(): array
 	{
-		$registry = new Registry();
-		$tags = $registry->collection('tags')->primaryKey('id', 'shard_id')->field('tenant_id', 'int')->end()->field('id', 'int')->end()->field('shard_id', 'int')->end();
-		$registry->collection('user_tag')->field('tenant_id', 'int')->end()->field('user_id', 'int')->end()->field('tag_id', 'int')->end();
-		$users = $registry->collection('users')->primaryKey('id')->field('tenant_id', 'int')->end()->field('id', 'int')->end();
-		$relation = $users->relation('tags', M2MRelation::class)
+		$definitions = new Definitions();
+		$tags = $definitions->collection('tags')->primaryKey('id', 'shard_id')->field('tenant_id', 'int')->end()->field('id', 'int')->end()->field('shard_id', 'int')->end();
+		$definitions->collection('user_tag')->field('tenant_id', 'int')->end()->field('user_id', 'int')->end()->field('tag_id', 'int')->end();
+		$users = $definitions->collection('users')->primaryKey('id')->field('tenant_id', 'int')->end()->field('id', 'int')->end();
+		$users->relation('tags', M2MRelation::class)
 			->collection('tags')
 			->innerKey(['tenant_id', 'id'])
 			->outerKey(['tenant_id', 'id'])
@@ -444,6 +456,10 @@ final class ManyToManyPersistencePlannerTest extends TestCase
 				->innerKey(['tenant_id', 'user_id'])
 				->outerKey(['tenant_id', 'tag_id'])
 				->end();
+		$registry = $definitions->build();
+		$tags = $registry->getCollection('tags');
+		$users = $registry->getCollection('users');
+		$relation = $users->getRelation('tags');
 		self::assertInstanceOf(M2MRelation::class, $relation);
 
 		return [$relation, $users, $tags];

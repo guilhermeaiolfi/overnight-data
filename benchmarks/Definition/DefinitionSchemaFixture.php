@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Benchmarks\ON\Data\Definition;
 
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Display\RawDisplay;
 use ON\Data\Definition\Field\Generator\NowGenerator;
 use ON\Data\Definition\Field\Generator\UuidGenerator;
@@ -30,15 +31,20 @@ use RuntimeException;
  */
 final class DefinitionSchemaFixture
 {
-	public static function author(int $modules): Registry
+	public static function declare(int $modules): Definitions
 	{
-		$registry = new Registry();
+		$definitions = new Definitions();
 
 		for ($module = 1; $module <= $modules; $module++) {
-			self::defineModule($registry, $module);
+			self::defineModule($definitions, $module);
 		}
 
-		return $registry;
+		return $definitions;
+	}
+
+	public static function author(int $modules): Registry
+	{
+		return self::declare($modules)->build();
 	}
 
 	/**
@@ -108,7 +114,7 @@ final class DefinitionSchemaFixture
 		return sprintf('mod%02d_', $module);
 	}
 
-	private static function defineModule(Registry $registry, int $module): void
+	private static function defineModule(Definitions $registry, int $module): void
 	{
 		$prefix = self::modulePrefix($module);
 		$domain = sprintf('module_%02d', $module);
@@ -228,7 +234,7 @@ final class DefinitionSchemaFixture
 			->field('preferences', 'json')->nullable(true)->filterable(false)->end()
 			->field('updated_at', 'datetime')->nullable(true)->end();
 
-		// Intentionally relies on BelongsToRelation::end() to generate user_id.
+		// Intentionally relies on Definitions::build() to generate user_id.
 		$profiles->belongsTo('user', $usersName)->innerKey('user_id')->outerKey('id')->nullable(false)
 			->onDelete(ForeignKeyAction::CASCADE)->end();
 

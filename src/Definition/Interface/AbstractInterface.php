@@ -4,49 +4,23 @@ declare(strict_types=1);
 
 namespace ON\Data\Definition\Interface;
 
-use Exception;
+use LogicException;
+use ON\Data\Definition\Internal\WidgetOptionsTrait;
+use ON\Data\Definition\Plugin\UiDefinitionPlugin;
 use ON\Data\Support\DefinitionNode;
 
+/**
+ * Base UI editor widget definition.
+ */
 abstract class AbstractInterface extends DefinitionNode implements InterfaceInterface
 {
-	protected static function definitionDefaults(): array
-	{
-		return [
-			'class' => static::class,
-		];
-	}
+	use WidgetOptionsTrait;
 
-	public function setOptions(array $options): self
-	{
-		$current = $this->all();
-		foreach ($options as $key => $value) {
-			if (! isset($current[$key])) {
-				throw new Exception("There is no property {$key} in " . self::class);
-			}
-
-			$this->set((string) $key, $value);
-		}
-
-		return $this;
-	}
-
-	public function getOptions(): array
-	{
-		$properties = $this->all();
-		foreach ($properties as $key => $value) {
-			if ($key === 'class' || $properties[$key] == null) {
-				unset($properties[$key]);
-			}
-		}
-
-		return $properties;
-	}
-
-	public function end(): DefinitionNode
+	public function end(): UiDefinitionPlugin
 	{
 		$owner = $this->owner();
-		if (! $owner instanceof DefinitionNode) {
-			throw new Exception('Interface owner is invalid.');
+		if (! $owner instanceof UiDefinitionPlugin) {
+			throw new LogicException(sprintf('Interface owner must be a %s.', UiDefinitionPlugin::class));
 		}
 
 		return $owner;

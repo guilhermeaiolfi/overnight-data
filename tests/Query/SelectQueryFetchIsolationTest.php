@@ -9,7 +9,7 @@ use ON\Data\Database\Exception\UnsupportedQueryException;
 use ON\Data\Database\QueryExecutorInterface;
 use ON\Data\Database\Sql\SqlQueryExecutor;
 use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\Definition\Registry;
+use ON\Data\Definition\Definitions;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Query\Condition\ConditionTag;
 use ON\Data\Query\Result\WritableResultHandler;
@@ -252,13 +252,15 @@ final class SelectQueryFetchIsolationTest extends TestCase
 
 	private function users(): CollectionInterface
 	{
-		$registry = new Registry();
-		$registry->collection('posts')->primaryKey('id')
+		$definitions = new Definitions();
+		$definitions->collection('posts')->primaryKey('id')
 			->field('id', 'int')->end()->field('user_id', 'int')->end()->field('title', 'string')->end();
-		$users = $registry->collection('users')->primaryKey('id')
+		$users = $definitions->collection('users')->primaryKey('id')
 			->field('id', 'int')->end()->field('name', 'string')->end()->field('createdAt', 'datetime')->end();
 		$users->hasMany('posts', 'posts')->innerKey('id')->outerKey('user_id');
 		$users->hasOne('featuredPost', 'posts')->innerKey('id')->outerKey('user_id');
+		$registry = $definitions->build();
+		$users = $registry->getCollection('users');
 
 		return $users;
 	}

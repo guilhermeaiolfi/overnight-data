@@ -6,76 +6,70 @@ namespace ON\Data\Definition\Interface;
 
 class DropdownMultipleInterface extends AbstractInterface
 {
-	protected static function definitionDefaults(): array
+	protected static function optionSchema(): array
 	{
-		return array_replace(parent::definitionDefaults(), [
-			'placeholder' => null,
-			'icon' => null,
-			'choices' => [],
-			'allow_other' => true,
-			'allow_none' => true,
-		]);
+		return [
+			'placeholder' => ['?string', null],
+			'icon' => ['?string', null],
+			'choices' => ['array', []],
+			'allow_other' => ['bool', true],
+			'allow_none' => ['bool', true],
+		];
 	}
 
-	public function choices(array $choices): self
+	/**
+	 * @param array<array-key, mixed> $choices
+	 */
+	public function choices(array $choices): static
 	{
-		$this->set('choices', $choices);
-
-		return $this;
+		return $this->set('choices', $choices);
 	}
 
+	/**
+	 * @return array<array-key, mixed>
+	 */
 	public function getChoices(): array
 	{
-		$value = $this->get('choices');
-
-		return is_array($value) ? $value : [];
+		return $this->getArray('choices');
 	}
 
-	public function allowOther(bool $allow_other): self
+	public function allowOther(bool $allowOther): static
 	{
-		$this->set('allow_other', $allow_other);
-
-		return $this;
+		return $this->set('allow_other', $allowOther);
 	}
 
 	public function isAllowOther(): bool
 	{
-		return (bool) $this->get('allow_other');
+		return $this->getBool('allow_other', true);
 	}
 
-	public function allowNone(bool $allow_none): self
+	public function allowNone(bool $allowNone): static
 	{
-		$this->set('allow_none', $allow_none);
-
-		return $this;
+		return $this->set('allow_none', $allowNone);
 	}
 
 	public function isAllowNone(): bool
 	{
-		return (bool) $this->get('allow_none');
+		return $this->getBool('allow_none', true);
 	}
 
-	public function placeholder(array $placeholder): self
+	public function placeholder(?string $placeholder): static
 	{
-		$this->set('placeholder', $placeholder);
-
-		return $this;
+		return $this->set('placeholder', $placeholder);
 	}
 
 	public function getPlaceholder(): ?string
 	{
-		return is_string($this->get('placeholder')) ? $this->get('placeholder') : null;
+		return $this->getNullableString('placeholder');
 	}
 
-	public function icon(array $icon): self
+	public function icon(?string $icon): static
 	{
-		$this->set('icon', $icon);
-
-		return $this;
+		return $this->set('icon', $icon);
 	}
 
 	public function getIcon(): ?string
 	{
-		return is_string($this->get('icon')) ? $this->get('icon') : null;
+		return $this->getNullableString('icon');
 	}
 }

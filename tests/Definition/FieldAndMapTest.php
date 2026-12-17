@@ -4,12 +4,12 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\Definition;
 
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Display\BooleanDisplay;
 use ON\Data\Definition\Exception\FieldException;
 use ON\Data\Definition\Field\SqlDefault;
 use ON\Data\Definition\Interface\TextareaInterface;
 use ON\Data\Definition\Plugin\UiDefinitionPlugin;
-use ON\Data\Definition\Registry;
 use ON\Data\Mapper\StorageType;
 use PHPUnit\Framework\TestCase;
 
@@ -17,7 +17,7 @@ final class FieldAndMapTest extends TestCase
 {
 	public function testFieldSupportsCurrentSettersGettersAndTraits(): void
 	{
-		$collection = (new Registry())
+		$collection = (new Definitions())
 			->collection('users')
 			->primaryKey('email');
 
@@ -82,7 +82,7 @@ final class FieldAndMapTest extends TestCase
 		self::assertTrue($field->isUnsigned());
 		self::assertSame('varchar', $field->getDataType());
 		self::assertSame(320, $field->getMaxLength());
-		self::assertSame('identity', $field->metadata('group'));
+		self::assertSame('identity', $field->getMetadata('group'));
 		self::assertInstanceOf(BooleanDisplay::class, $ui?->getDisplay());
 		self::assertInstanceOf(TextareaInterface::class, $ui?->getInterface());
 
@@ -109,7 +109,7 @@ final class FieldAndMapTest extends TestCase
 
 	public function testMissingFieldTypeThrowsCurrentException(): void
 	{
-		$field = (new Registry())->collection('users')->field('email');
+		$field = (new Definitions())->collection('users')->field('email');
 
 		$this->expectException(FieldException::class);
 		$this->expectExceptionMessage('Field(email) type must be set in definition: users');
@@ -118,7 +118,7 @@ final class FieldAndMapTest extends TestCase
 
 	public function testFieldMapPreservesInsertionOrderAndCachedIdentity(): void
 	{
-		$collection = (new Registry())->collection('users');
+		$collection = (new Definitions())->collection('users');
 		$id = $collection->field('id', 'int')->column('user_id');
 		$name = $collection->field('name', 'string');
 		$map = $collection->getFields();

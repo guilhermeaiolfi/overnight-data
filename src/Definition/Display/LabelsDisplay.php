@@ -6,24 +6,20 @@ namespace ON\Data\Definition\Display;
 
 class LabelsDisplay extends RawDisplay
 {
-	protected static function definitionDefaults(): array
+	protected static function optionSchema(): array
 	{
-		return array_replace(parent::definitionDefaults(), [
-			'formatEachLabel' => true,
-		]);
+		return parent::optionSchema() + [
+			'formatEachLabel' => ['bool', true],
+		];
 	}
 
-	public function formatEachLabel(bool $formatEachLabel): self
+	public function formatEachLabel(bool $formatEachLabel): static
 	{
-		$this->set('formatEachLabel', $formatEachLabel);
-
-		return $this;
+		return $this->set('formatEachLabel', $formatEachLabel);
 	}
 
-	public function isFormatEachLabel(): ?bool
+	public function isFormatEachLabel(): bool
 	{
-		$value = $this->get('formatEachLabel');
-
-		return is_bool($value) ? $value : null;
+		return $this->getBool('formatEachLabel', true);
 	}
 }

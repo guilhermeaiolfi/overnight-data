@@ -10,8 +10,8 @@ use ON\Data\Database\Pdo\PdoConnection;
 use ON\Data\Database\Sql\Dialect\SqlServerDialect;
 use ON\Data\Database\Sql\SqlCommandExecutor;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Field\Generator\DatabaseGenerator;
-use ON\Data\Definition\Registry;
 use ON\Data\ORM\Exception\InvalidCommandException;
 use ON\Data\ORM\Persistence\InsertCommand;
 use PDO;
@@ -133,9 +133,10 @@ final class SqlCommandExecutorGeneratedValuesTest extends TestCase
 	{
 		$connection = new PdoConnection(new PDO('sqlite::memory:'), insertReturning: false);
 		$connection->execute("CREATE TABLE notes (title TEXT, note_status TEXT DEFAULT 'draft')");
-		$notes = (new Registry())->collection('notes')
+		$notes = (new Definitions())->collection('notes')
 			->field('title', 'string')->end()
-			->field('status', 'string')->column('note_status')->end();
+			->field('status', 'string')->column('note_status')->end()
+			->end()->build()->getCollection('notes');
 
 		$result = (new SqlCommandExecutor($connection))->execute(new InsertCommand($notes, ['title' => 'Hello']));
 
@@ -164,9 +165,10 @@ final class SqlCommandExecutorGeneratedValuesTest extends TestCase
 
 	private function notes(): CollectionInterface
 	{
-		return (new Registry())->collection('notes')->primaryKey('id')
+		return (new Definitions())->collection('notes')->primaryKey('id')
 			->field('id', 'int')->generator(DatabaseGenerator::class, 'notes_id_seq')->end()
 			->field('title', 'string')->end()
-			->field('status', 'string')->column('note_status')->end();
+			->field('status', 'string')->column('note_status')->end()
+			->end()->build()->getCollection('notes');
 	}
 }

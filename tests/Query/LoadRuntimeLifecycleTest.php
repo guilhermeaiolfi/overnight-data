@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\ON\Data\Query;
 
 use ON\Data\Database\QueryExecutorInterface;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use ON\Data\Query\Exception\LoadRuntimeException;
 use ON\Data\Query\Exception\RelationLoaderException;
@@ -537,9 +538,9 @@ final class LoadRuntimeLifecycleTest extends TestCase
 
 	private function makeBasicRegistry(string $loader): Registry
 	{
-		$registry = new Registry();
+		$definitions = new Definitions();
 
-		$users = $registry->collection('users');
+		$users = $definitions->collection('users');
 		$users->field('id', 'int');
 		$users->field('name', 'string');
 		$users->primaryKey('id');
@@ -549,25 +550,26 @@ final class LoadRuntimeLifecycleTest extends TestCase
 			->loader($loader)
 			->end();
 
-		$posts = $registry->collection('posts');
+		$posts = $definitions->collection('posts');
 		$posts->field('id', 'int');
 		$posts->field('userId', 'int');
 		$posts->field('title', 'string');
 		$posts->primaryKey('id');
+		$registry = $definitions->build();
 
 		return $registry;
 	}
 
 	private function makeNestedRegistry(): Registry
 	{
-		$registry = new Registry();
+		$definitions = new Definitions();
 
-		$authors = $registry->collection('authors');
+		$authors = $definitions->collection('authors');
 		$authors->field('id', 'int');
 		$authors->field('name', 'string');
 		$authors->primaryKey('id');
 
-		$posts = $registry->collection('posts');
+		$posts = $definitions->collection('posts');
 		$posts->field('id', 'int');
 		$posts->field('userId', 'int');
 		$posts->field('authorId', 'int');
@@ -575,96 +577,100 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		$posts->primaryKey('id');
 		$posts->belongsTo('author', 'authors')->innerKey('authorId')->outerKey('id')->loader(NestedAuthorLoader::class)->end();
 
-		$users = $registry->collection('users');
+		$users = $definitions->collection('users');
 		$users->field('id', 'int');
 		$users->field('name', 'string');
 		$users->primaryKey('id');
 		$users->hasMany('posts', 'posts')->innerKey('id')->outerKey('userId')->loader(NestedPostsLoader::class)->end();
+		$registry = $definitions->build();
 
 		return $registry;
 	}
 
 	private function makeRootRequirementRegistry(): Registry
 	{
-		$registry = new Registry();
+		$definitions = new Definitions();
 
-		$users = $registry->collection('users');
+		$users = $definitions->collection('users');
 		$users->field('id', 'int');
 		$users->field('name', 'string');
 		$users->primaryKey('id');
 		$users->hasMany('posts', 'posts')->innerKey('name')->outerKey('title')->loader(RootFieldRequirementLoader::class)->end();
 
-		$posts = $registry->collection('posts');
+		$posts = $definitions->collection('posts');
 		$posts->field('id', 'int');
 		$posts->field('userId', 'int');
 		$posts->field('title', 'string');
 		$posts->primaryKey('id');
+		$registry = $definitions->build();
 
 		return $registry;
 	}
 
 	private function makeHiddenRootRequirementRegistry(): Registry
 	{
-		$registry = new Registry();
+		$definitions = new Definitions();
 
-		$users = $registry->collection('users');
+		$users = $definitions->collection('users');
 		$users->field('id', 'int');
 		$users->field('name', 'string');
 		$users->field('secret', 'string')->hidden(true)->end();
 		$users->primaryKey('id');
 		$users->hasMany('posts', 'posts')->innerKey('secret')->outerKey('title')->loader(HiddenRootFieldRequirementLoader::class)->end();
 
-		$posts = $registry->collection('posts');
+		$posts = $definitions->collection('posts');
 		$posts->field('id', 'int');
 		$posts->field('title', 'string');
 		$posts->primaryKey('id');
+		$registry = $definitions->build();
 
 		return $registry;
 	}
 
 	private function makeMixedAttachmentRegistry(): Registry
 	{
-		$registry = new Registry();
+		$definitions = new Definitions();
 
-		$profiles = $registry->collection('profiles');
+		$profiles = $definitions->collection('profiles');
 		$profiles->field('id', 'int');
 		$profiles->field('userId', 'int');
 		$profiles->field('bio', 'string');
 		$profiles->primaryKey('id');
 
-		$posts = $registry->collection('posts');
+		$posts = $definitions->collection('posts');
 		$posts->field('id', 'int');
 		$posts->field('userId', 'int');
 		$posts->field('title', 'string');
 		$posts->primaryKey('id');
 
-		$users = $registry->collection('users');
+		$users = $definitions->collection('users');
 		$users->field('id', 'int');
 		$users->field('name', 'string');
 		$users->field('userId', 'int');
 		$users->primaryKey('id');
 		$users->hasOne('profile', 'profiles')->innerKey('id')->outerKey('userId')->loader(JoinedProfileLoader::class)->end();
 		$users->hasMany('posts', 'posts')->innerKey('id')->outerKey('userId')->loader(ExecutingLifecycleLoader::class)->end();
+		$registry = $definitions->build();
 
 		return $registry;
 	}
 
 	private function makeNestedAttachmentRegistry(): Registry
 	{
-		$registry = new Registry();
+		$definitions = new Definitions();
 
-		$authors = $registry->collection('authors');
+		$authors = $definitions->collection('authors');
 		$authors->field('id', 'int');
 		$authors->field('name', 'string');
 		$authors->primaryKey('id');
 
-		$comments = $registry->collection('comments');
+		$comments = $definitions->collection('comments');
 		$comments->field('id', 'int');
 		$comments->field('postId', 'int');
 		$comments->field('body', 'string');
 		$comments->primaryKey('id');
 
-		$posts = $registry->collection('posts');
+		$posts = $definitions->collection('posts');
 		$posts->field('id', 'int');
 		$posts->field('userId', 'int');
 		$posts->field('authorId', 'int');
@@ -674,52 +680,54 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		$posts->belongsTo('author', 'authors')->innerKey('authorId')->outerKey('id')->loader(NestedAuthorLoader::class)->end();
 		$posts->hasMany('comments', 'comments')->innerKey('id')->outerKey('postId')->loader(NestedCommentsLoader::class)->end();
 
-		$users = $registry->collection('users');
+		$users = $definitions->collection('users');
 		$users->field('id', 'int');
 		$users->field('name', 'string');
 		$users->primaryKey('id');
 		$users->hasMany('posts', 'posts')->innerKey('id')->outerKey('userId')->loader(SeparateNestedPostsLoader::class)->end();
+		$registry = $definitions->build();
 
 		return $registry;
 	}
 
 	private function makeMultiPassBoundaryRegistry(): Registry
 	{
-		$registry = new Registry();
+		$definitions = new Definitions();
 
-		$comments = $registry->collection('comments');
+		$comments = $definitions->collection('comments');
 		$comments->field('id', 'int');
 		$comments->field('postId', 'int');
 		$comments->field('body', 'string');
 		$comments->primaryKey('id');
 
-		$posts = $registry->collection('posts');
+		$posts = $definitions->collection('posts');
 		$posts->field('id', 'int');
 		$posts->field('userId', 'int');
 		$posts->field('title', 'string');
 		$posts->primaryKey('id');
 		$posts->hasMany('comments', 'comments')->innerKey('id')->outerKey('postId')->loader(BoundaryChildLoader::class)->end();
 
-		$users = $registry->collection('users');
+		$users = $definitions->collection('users');
 		$users->field('id', 'int');
 		$users->field('name', 'string');
 		$users->primaryKey('id');
 		$users->hasMany('posts', 'posts')->innerKey('id')->outerKey('userId')->loader(BoundaryParentLoader::class)->end();
+		$registry = $definitions->build();
 
 		return $registry;
 	}
 
 	private function makeCompositeDedupRegistry(): Registry
 	{
-		$registry = new Registry();
+		$definitions = new Definitions();
 
-		$badges = $registry->collection('employee_badges');
+		$badges = $definitions->collection('employee_badges');
 		$badges->field('tenantId', 'int');
 		$badges->field('employeeName', 'string');
 		$badges->field('label', 'string');
 		$badges->primaryKey('tenantId', 'employeeName');
 
-		$employees = $registry->collection('employees');
+		$employees = $definitions->collection('employees');
 		$employees->field('tenantId', 'int');
 		$employees->field('accountId', 'int');
 		$employees->field('name', 'string');
@@ -728,6 +736,7 @@ final class LoadRuntimeLifecycleTest extends TestCase
 			->outerKey(['tenantId', 'employeeName'])
 			->end();
 		$employees->primaryKey('tenantId', 'name');
+		$registry = $definitions->build();
 
 		return $registry;
 	}
@@ -736,20 +745,20 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		string $postsLoader,
 		string $authorLoader = BelongsToLoader::class,
 	): Registry {
-		$registry = new Registry();
+		$definitions = new Definitions();
 
-		$authors = $registry->collection('authors');
+		$authors = $definitions->collection('authors');
 		$authors->field('id', 'int');
 		$authors->field('name', 'string');
 		$authors->primaryKey('id');
 
-		$comments = $registry->collection('comments');
+		$comments = $definitions->collection('comments');
 		$comments->field('id', 'int');
 		$comments->field('postId', 'int');
 		$comments->field('body', 'string');
 		$comments->primaryKey('id');
 
-		$posts = $registry->collection('posts');
+		$posts = $definitions->collection('posts');
 		$posts->field('id', 'int');
 		$posts->field('userId', 'int');
 		$posts->field('authorId', 'int');
@@ -758,11 +767,12 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		$posts->belongsTo('author', 'authors')->innerKey('authorId')->outerKey('id')->loader($authorLoader)->end();
 		$posts->hasMany('comments', 'comments')->innerKey('id')->outerKey('postId')->loader(HasManyLoader::class)->end();
 
-		$users = $registry->collection('users');
+		$users = $definitions->collection('users');
 		$users->field('id', 'int');
 		$users->field('name', 'string');
 		$users->primaryKey('id');
 		$users->hasMany('posts', 'posts')->innerKey('id')->outerKey('userId')->loader($postsLoader)->end();
+		$registry = $definitions->build();
 
 		return $registry;
 	}

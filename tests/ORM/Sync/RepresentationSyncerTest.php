@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Tests\ON\Data\ORM\Sync;
 
 use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\Definition\Registry;
+use ON\Data\Definition\Definitions;
 use ON\Data\Mapper\Attribute\Hidden;
 use ON\Data\ORM\Exception\SyncException;
 use ON\Data\ORM\Record\RecordState;
@@ -592,11 +592,12 @@ final class RepresentationSyncerTest extends TestCase
 
 	private function profiles(): CollectionInterface
 	{
-		return (new Registry())
+		return (new Definitions())
 			->collection('profiles')
 			->primaryKey('id')
 			->field('id', 'int')->end()
-			->field('nickname', 'string')->end();
+			->field('nickname', 'string')->end()
+			->end()->build()->getCollection('profiles');
 	}
 
 	public function testRepresentationSyncerDoesNotDependOnPersistenceClasses(): void
@@ -644,9 +645,9 @@ final class RepresentationSyncerTest extends TestCase
 
 	private function usersWithPosts(): CollectionInterface
 	{
-		$registry = new Registry();
-		$registry->collection('posts')->primaryKey('id')->field('id', 'int')->end()->field('title', 'string')->end()->end();
-		$users = $registry->collection('users')
+		$definitions = new Definitions();
+		$definitions->collection('posts')->primaryKey('id')->field('id', 'int')->end()->field('title', 'string')->end()->end();
+		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('name', 'string')->end();
@@ -654,6 +655,8 @@ final class RepresentationSyncerTest extends TestCase
 			->innerKey('id')
 			->outerKey('id')
 			->persistencePlanner(RecordingRelationPersistencePlanner::class);
+		$registry = $definitions->build();
+		$users = $registry->getCollection('users');
 
 		return $users;
 	}

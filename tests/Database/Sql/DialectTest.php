@@ -18,7 +18,7 @@ use ON\Data\Database\Sql\Dialect\SqlServerDialect;
 use ON\Data\Database\Sql\SqlCommandExecutor;
 use ON\Data\Database\Sql\SqlQueryCompiler;
 use ON\Data\Database\Sql\SqlQueryExecutor;
-use ON\Data\Definition\Registry;
+use ON\Data\Definition\Definitions;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\ORM\Persistence\DeleteCommand;
 use function ON\Data\Query\query;
@@ -52,7 +52,8 @@ final class DialectTest extends TestCase
 		$dialect->method('compileSelectPrefix')->willReturnCallback($sqlite->compileSelectPrefix(...));
 		$dialect->method('compileLimitOffset')->willReturnCallback($sqlite->compileLimitOffset(...));
 
-		$notes = (new Registry())->collection('notes')->table('archive.notes')->field('id', 'int')->end();
+		$notes = (new Definitions())->collection('notes')->table('archive.notes')->field('id', 'int')->end()
+			->end()->build()->getCollection('notes');
 		$query = query($notes);
 		$query->select($query->id);
 		$queries = new SqlQueryExecutor($connection, ConversionGateway::createDefault(), dialect: $dialect);
@@ -99,7 +100,8 @@ final class DialectTest extends TestCase
 
 	public function testSqlServerBindsNestedParametersInPlaceholderOrder(): void
 	{
-		$notes = (new Registry())->collection('notes')->table('app.notes')->field('id', 'int')->end();
+		$notes = (new Definitions())->collection('notes')->table('app.notes')->field('id', 'int')->end()
+			->end()->build()->getCollection('notes');
 		$inner = query($notes);
 		$inner->select($inner->id)->where($inner->id->gt(10))->orderBy($inner->id->asc());
 		$wrapped = $inner->as('wrapped');
@@ -276,7 +278,8 @@ final class DialectTest extends TestCase
 		};
 		$platform = $this->createStub(DatabasePlatformInterface::class);
 		$platform->method('family')->willReturn(DatabaseFamily::Sqlite);
-		$events = (new Registry())->collection('events')->field('createdAt', 'datetime')->end();
+		$events = (new Definitions())->collection('events')->field('createdAt', 'datetime')->end()
+			->end()->build()->getCollection('events');
 		$query = query($events);
 		$query->select(x()->fn()->call($function, $query->createdAt)->as('date_value'));
 		$compiler = new SqlQueryCompiler($dialect, $platform, ConversionGateway::createDefault());

@@ -7,7 +7,7 @@ namespace Tests\ON\Data\Smoke;
 use ON\Data\Database\ConnectionConfig;
 use ON\Data\Database\SqlRuntimeFactory;
 use ON\Data\DataRuntime;
-use ON\Data\Definition\Registry;
+use ON\Data\Definition\Definitions;
 use function ON\Data\Mapper\map;
 use ON\Data\Mapper\Representation\WireRepresentation;
 use function ON\Data\Query\x;
@@ -22,9 +22,9 @@ final class QuickstartSmokeTest extends TestCase
 	{
 		self::assertInstanceOf(DataRuntime::class, (new SqlRuntimeFactory())->connect(new ConnectionConfig('sqlite::memory:')));
 
-		$registry = new Registry();
+		$definitions = new Definitions();
 
-		$registry->collection('users')
+		$definitions->collection('users')
 			->table('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
@@ -35,13 +35,14 @@ final class QuickstartSmokeTest extends TestCase
 				->outerKey('user_id')
 				->end();
 
-		$registry->collection('posts')
+		$definitions->collection('posts')
 			->table('posts')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('user_id', 'int')->column('user_id')->end()
 			->field('title', 'string')->end()
 			->field('published', 'bool')->end();
+		$registry = $definitions->build();
 
 		$users = $registry->getCollection('users');
 

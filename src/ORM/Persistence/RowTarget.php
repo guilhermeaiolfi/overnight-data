@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ON\Data\ORM\Persistence;
 
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\RuntimeDefinition;
 use ON\Data\ORM\Exception\InvalidCommandException;
 use ON\Data\ORM\Record\RecordSnapshot;
 
@@ -29,6 +30,8 @@ final readonly class RowTarget
 
 	public static function collection(CollectionInterface $collection): self
 	{
+		RuntimeDefinition::assertBuilt($collection, 'RowTarget::collection()');
+
 		return new self($collection, null, []);
 	}
 
@@ -38,6 +41,7 @@ final readonly class RowTarget
 	 */
 	public static function unique(CollectionInterface $collection, array $fields, array ...$moreFields): self
 	{
+		RuntimeDefinition::assertBuilt($collection, 'RowTarget::unique()');
 		$merged = [];
 		$agreements = [];
 

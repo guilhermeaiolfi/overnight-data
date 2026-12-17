@@ -8,36 +8,21 @@ use ON\Data\Definition\DefinitionInterface;
 use ON\Data\Definition\Exception\InvalidPrimaryKeyException;
 use ON\Data\Definition\Exception\PrimaryKeyNotDefinedException;
 use ON\Data\Definition\Field\FieldInterface;
-use ON\Data\Definition\Relation\BelongsToRelation;
-use ON\Data\Definition\Relation\HasManyRelation;
-use ON\Data\Definition\Relation\HasOneRelation;
+use ON\Data\Definition\Registry;
 use ON\Data\Key;
 
+/**
+ * Read-only runtime collection contract exposed by {@see Registry}.
+ */
 interface CollectionInterface extends DefinitionInterface
 {
-	public function table(string $table): self;
-
 	public function getTable(): string;
-
-	public function source(?string $source): self;
 
 	public function getSource(): ?string;
 
-	public function database(string $database): self;
-
 	public function getDatabase(): string;
 
-	public function hidden(bool $hidden): self;
-
 	public function isHidden(): bool;
-
-	public function hasMany(string $name, string $targetCollection): HasManyRelation;
-
-	public function hasOne(string $name, string $targetCollection): HasOneRelation;
-
-	public function belongsTo(string $name, string $targetCollection): BelongsToRelation;
-
-	public function primaryKey(string ...$fieldNames): self;
 
 	public function hasPrimaryKey(): bool;
 
@@ -65,6 +50,8 @@ interface CollectionInterface extends DefinitionInterface
 	public function isCompositePrimaryKey(): bool;
 
 	/**
+	 * @param array<string|int, mixed>|bool|float|int|Key|string $value
+	 *
 	 * @throws InvalidPrimaryKeyException
 	 * @throws PrimaryKeyNotDefinedException
 	 */
@@ -102,31 +89,13 @@ interface CollectionInterface extends DefinitionInterface
 	 */
 	public function mapVisibleRowFromColumns(array $row): array;
 
-	public function note(string $note): self;
-
 	public function getNote(): ?string;
-
-	public function description(?string $description): self;
 
 	public function getDescription(): ?string;
 
-	public function parentCollection(string $parentCollection): self;
-
 	public function getParentCollection(): ?string;
 
-	public function setFileDefinitionLocation(?string $file = null): void;
-
 	public function getFileDefinitionLocation(): ?string;
-
-	/**
-	 * @param non-empty-list<string>|string $fields
-	 */
-	public function index(array|string $fields, ?string $name = null, bool $unique = false): self;
-
-	/**
-	 * @param non-empty-list<string>|string $fields
-	 */
-	public function unique(array|string $fields, ?string $name = null): self;
 
 	/**
 	 * @return list<array{name: ?string, fields: non-empty-list<string>, unique: bool}>

@@ -7,6 +7,7 @@ namespace Tests\ON\Data\Database\Sql;
 use ON\Data\Database\DatabaseFamily;
 use ON\Data\Database\SqlRuntimeFactory;
 use ON\Data\DataRuntime;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use ON\Data\Query\Expression\FunctionCallExpression;
 use ON\Data\Query\QueryFunction\CompiledExpression;
@@ -210,9 +211,9 @@ final class SqlFunctionCompilationTest extends TestCase
 
 	private function makeRegistry(): Registry
 	{
-		$registry = new Registry();
+		$definitions = new Definitions();
 
-		$users = $registry->collection('users');
+		$users = $definitions->collection('users');
 		$users->table('users');
 		$users->field('id', 'int');
 		$users->field('firstName', 'string')->column('first_name');
@@ -221,12 +222,13 @@ final class SqlFunctionCompilationTest extends TestCase
 		$users->field('oddCreated', 'datetime')->column('odd-created');
 		$users->primaryKey('id');
 
-		$orders = $registry->collection('orders');
+		$orders = $definitions->collection('orders');
 		$orders->table('orders');
 		$orders->field('id', 'int');
 		$orders->field('userId', 'int')->column('user_id');
 		$orders->field('createdAt', 'datetime')->column('created_at');
 		$orders->primaryKey('id');
+		$registry = $definitions->build();
 
 		return $registry;
 	}

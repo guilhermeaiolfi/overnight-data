@@ -7,40 +7,32 @@ namespace ON\Data\Definition\Relation;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\DefinitionInterface;
 use ON\Data\Definition\Field\FieldInterface;
+use ON\Data\Definition\Plugin\DefinitionPlugin;
 use ON\Data\ORM\Relation\Persistence\RelationPersistencePlannerInterface;
 use ON\Data\Query\Relation\Loader\LoaderInterface;
 
+/**
+ * Read-only relation definition contract.
+ */
 interface RelationInterface
 {
 	public function getParent(): DefinitionInterface;
 
 	public function getName(): string;
 
-	public function collection(string $collectionName): self;
-
 	public function getCollectionName(): string;
 
 	public function getCollection(): CollectionInterface;
 
-	public function nullable(bool $nullable): self;
-
 	public function isNullable(): bool;
-
-	public function cascade(bool $cascade): self;
 
 	public function isCascade(): bool;
 
-	public function foreignKey(bool $create = true): self;
-
 	public function hasForeignKey(): bool;
-
-	public function onDelete(ForeignKeyAction|string $action): self;
 
 	public function getOnDelete(): ForeignKeyAction;
 
 	public function getExplicitOnDelete(): ?ForeignKeyAction;
-
-	public function onUpdate(ForeignKeyAction|string $action): self;
 
 	public function getOnUpdate(): ForeignKeyAction;
 
@@ -51,56 +43,54 @@ interface RelationInterface
 	 */
 	public function getForeignKeySpecs(): array;
 
-	/**
-	 * Exclusive related rows exist only for this owner. Removing them from the
-	 * relation deletes the target row instead of nulling / disconnecting.
-	 */
-	public function exclusive(bool $exclusive): self;
-
 	public function isExclusive(): bool;
-
-	public function load(string $load): self;
 
 	public function getLoadStrategy(): string;
 
-	public function innerKey(string|array $fieldName): self;
-
+	/**
+	 * @return string|list<string>
+	 */
 	public function getInnerKey(): string|array;
 
+	/**
+	 * @return list<string>
+	 */
 	public function getInnerKeys(): array;
 
 	public function getInnerField(): FieldInterface;
 
-	public function outerKey(string|array $fieldName): self;
-
+	/**
+	 * @return string|list<string>
+	 */
 	public function getOuterKey(): string|array;
 
+	/**
+	 * @return list<string>
+	 */
 	public function getOuterKeys(): array;
 
 	public function getOuterField(): FieldInterface;
 
 	public function getKeyPairing(): RelationKeyPairing;
 
-	public function loader(string $loader): self;
-
 	/**
 	 * @return class-string<LoaderInterface>
 	 */
 	public function getLoader(): string;
-
-	public function persistencePlanner(string $planner): self;
 
 	/**
 	 * @return class-string<RelationPersistencePlannerInterface>|null
 	 */
 	public function getPersistencePlanner(): ?string;
 
-	public function where(array $where): self;
-
+	/**
+	 * @return array<array-key, mixed>
+	 */
 	public function getWhere(): array;
 
-	public function orderBy(array $orderBy): self;
-
+	/**
+	 * @return array<array-key, mixed>
+	 */
 	public function getOrderBy(): array;
 
 	/**
@@ -113,7 +103,16 @@ interface RelationInterface
 	 */
 	public function isJunction(): bool;
 
-	public function metadata(string $key, mixed $value = null): mixed;
+	public function getMetadata(string $key, mixed $default = null): mixed;
 
-	public function end(): DefinitionInterface;
+	public function hasMetadata(string $key): bool;
+
+	public function hasPlugin(string $class): bool;
+
+	/**
+	 * @template T of DefinitionPlugin
+	 * @param class-string<T> $class
+	 * @return T|null
+	 */
+	public function getPlugin(string $class): ?DefinitionPlugin;
 }

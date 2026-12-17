@@ -6,35 +6,31 @@ namespace ON\Data\Definition\Interface;
 
 class DatetimeInterface extends AbstractInterface
 {
-	protected static function definitionDefaults(): array
+	protected static function optionSchema(): array
 	{
-		return array_replace(parent::definitionDefaults(), [
-			'include_seconds' => false,
-			'use24hformat' => false,
-		]);
+		return [
+			'include_seconds' => ['bool', false],
+			'use24hformat' => ['bool', false],
+		];
 	}
 
-	public function use24hFormat(bool $use24hformat): self
+	public function use24hFormat(bool $use24hFormat): static
 	{
-		$this->set('use24hformat', $use24hformat);
-
-		return $this;
+		return $this->set('use24hformat', $use24hFormat);
 	}
 
 	public function is24hFormat(): bool
 	{
-		return (bool) $this->get('use24hformat');
+		return $this->getBool('use24hformat');
 	}
 
-	public function includeSeconds(bool $include_seconds): self
+	public function includeSeconds(bool $includeSeconds): static
 	{
-		$this->set('include_seconds', $include_seconds);
-
-		return $this;
+		return $this->set('include_seconds', $includeSeconds);
 	}
 
 	public function hasSeconds(): bool
 	{
-		return (bool) $this->get('include_seconds');
+		return $this->getBool('include_seconds');
 	}
 }

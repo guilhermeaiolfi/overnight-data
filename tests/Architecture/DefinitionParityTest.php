@@ -34,11 +34,13 @@ final class DefinitionParityTest extends TestCase
 		$expected = [];
 		foreach ($sourceFiles as $sourceFile) {
 			$relative = substr($sourceFile, strlen(str_replace('\\', '/', $sourceRoot)) + 1);
-			if (in_array($relative, ['Collection/PrimaryKeyDefinition.php', 'Collection/PrimaryKeyValue.php', 'Schema/SchemaInterface.php'], true)) {
+			if (in_array($relative, ['Collection/PrimaryKeyDefinition.php', 'Collection/PrimaryKeyValue.php', 'Metadata/MetadataMap.php', 'Schema/SchemaInterface.php'], true)) {
 				continue;
 			}
 			$expected[] = str_replace('\\', '/', $targetRoot) . '/' . ($relative === 'Display/DateTimeDisplay.php' ? 'Display/DatetimeDisplay.php' : $relative);
 		}
+
+		$expected[] = str_replace('\\', '/', $targetRoot) . '/Internal/MetadataPath.php';
 
 		foreach ($expected as $targetFile) {
 			self::assertFileExists($targetFile);

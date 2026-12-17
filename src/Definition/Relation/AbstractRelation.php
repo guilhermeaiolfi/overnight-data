@@ -6,41 +6,46 @@ namespace ON\Data\Definition\Relation;
 
 use InvalidArgumentException;
 use LogicException;
+use ON\Data\Definition\Build\DefinitionBuildContext;
+use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\DefinitionInterface;
 use ON\Data\Definition\Exception\InvalidRelationParentException;
+use ON\Data\Definition\Exception\RelationException;
 use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Definition\MetadataTrait;
 use ON\Data\ORM\Relation\Persistence\RelationPersistencePlannerInterface;
 use ON\Data\Query\Relation\Loader\LoaderInterface;
 use ON\Data\Support\DefinitionNode;
 
-abstract class AbstractRelation extends DefinitionNode implements RelationInterface
+/**
+ * Shared base class for relation definitions.
+ */
+abstract class AbstractRelation extends DefinitionNode implements RelationInterface, BuildableRelationInterface
 {
 	use MetadataTrait;
 
-	protected ?RelationKeyPairing $keyPairing = null;
+	private ?RelationKeyPairing $keyPairing = null;
 
-	protected static function definitionDefaults(): array
+	protected static function defaultNullable(): bool
 	{
-		return [
-			'class' => static::class,
-			'nullable' => false,
-			'cascade' => true,
-			'foreign_key' => true,
-			'on_delete' => null,
-			'on_update' => null,
-			'exclusive' => false,
-			'load' => 'lazy',
-			'inner_keys' => [],
-			'outer_keys' => [],
-			'collectionName' => '',
-			'where' => [],
-			'orderBy' => [],
-			'loader' => null,
-			'persistencePlanner' => null,
-			'metadata' => [],
-		];
+		return false;
+	}
+
+	/**
+	 * @return class-string<LoaderInterface>|null
+	 */
+	protected static function defaultLoader(): ?string
+	{
+		return null;
+	}
+
+	/**
+	 * @return class-string<RelationPersistencePlannerInterface>|null
+	 */
+	protected static function defaultPersistencePlanner(): ?string
+	{
+		return null;
 	}
 
 	public function getParent(): DefinitionInterface
@@ -54,120 +59,112 @@ abstract class AbstractRelation extends DefinitionNode implements RelationInterf
 		return $owner;
 	}
 
-	public function collection(string $collectionName): self
+	public function collection(string $collectionName): static
 	{
-		$this->set('collectionName', $collectionName);
-
-		return $this;
+		return $this->set('collectionName', $collectionName);
 	}
 
 	public function getCollectionName(): string
 	{
-		return (string) $this->get('collectionName');
+		return $this->getString('collectionName');
 	}
 
 	public function getCollection(): CollectionInterface
 	{
-		$collection = $this->getParent()->getRegistry()->getCollection($this->getCollectionName());
+		$name = $this->getCollectionName();
+		$collection = $this->collectionLookup()->getCollection($name);
 		if ($collection === null) {
-			throw new LogicException("Target collection {$this->getCollectionName()} is not registered.");
+			throw new LogicException("Target collection {$name} is not registered.");
 		}
 
 		return $collection;
 	}
 
-	public function nullable(bool $nullable): self
+	public function nullable(bool $nullable): static
 	{
-		$this->set('nullable', $nullable);
-
-		return $this;
+		return $this->set('nullable', $nullable);
 	}
 
 	public function isNullable(): bool
 	{
-		return (bool) $this->get('nullable');
+		return $this->getBool('nullable', static::defaultNullable());
 	}
 
 	/**
 	 * Exclusive related rows exist only for this owner. Removing them from the
 	 * relation deletes the target row instead of nulling outer keys.
 	 */
-	public function exclusive(bool $exclusive): self
+	public function exclusive(bool $exclusive): static
 	{
-		$this->set('exclusive', $exclusive);
-
-		return $this;
+		return $this->set('exclusive', $exclusive);
 	}
 
 	public function isExclusive(): bool
 	{
-		return (bool) $this->get('exclusive');
-	}
-
-	public function where(array $where): self
-	{
-		$this->set('where', $where);
-
-		return $this;
-	}
-
-	public function getWhere(): array
-	{
-		$where = $this->get('where');
-
-		return is_array($where) ? $where : [];
-	}
-
-	public function orderBy(array $orderBy): self
-	{
-		$this->set('orderBy', $orderBy);
-
-		return $this;
-	}
-
-	public function getOrderBy(): array
-	{
-		$orderBy = $this->get('orderBy');
-
-		return is_array($orderBy) ? $orderBy : [];
+		return $this->getBool('exclusive');
 	}
 
 	/**
-	 * Stored for external schema tools (for example Cycle ORM bridges).
-	 * ON\Data Session persistence does not interpret cascade.
+	 * @param array<array-key, mixed> $where
 	 */
-	public function cascade(bool $cascade): self
+	public function where(array $where): static
 	{
-		$this->set('cascade', $cascade);
+		return $this->set('where', $where);
+	}
 
-		return $this;
+	/**
+	 * @return array<array-key, mixed>
+	 */
+	public function getWhere(): array
+	{
+		return $this->getArray('where');
+	}
+
+	/**
+	 * @param array<array-key, mixed> $orderBy
+	 */
+	public function orderBy(array $orderBy): static
+	{
+		return $this->set('orderBy', $orderBy);
+	}
+
+	/**
+	 * @return array<array-key, mixed>
+	 */
+	public function getOrderBy(): array
+	{
+		return $this->getArray('orderBy');
+	}
+
+	/**
+	 * Stored for external schema tools. ON\Data Session persistence does not interpret cascade.
+	 */
+	public function cascade(bool $cascade): static
+	{
+		return $this->set('cascade', $cascade);
 	}
 
 	public function isCascade(): bool
 	{
-		return (bool) $this->get('cascade');
+		return $this->getBool('cascade', true);
 	}
 
-	public function foreignKey(bool $create = true): self
+	public function foreignKey(bool $create = true): static
 	{
-		$this->set('foreign_key', $create);
-
-		return $this;
+		return $this->set('foreign_key', $create);
 	}
 
 	public function hasForeignKey(): bool
 	{
-		$value = $this->get('foreign_key');
-
-		return $value === null ? true : (bool) $value;
+		return $this->getBool('foreign_key', true);
 	}
 
-	public function onDelete(ForeignKeyAction|string $action): self
+	public function onDelete(ForeignKeyAction|string $action): static
 	{
+		$this->assertMutable();
 		$resolved = $action instanceof ForeignKeyAction ? $action : ForeignKeyAction::fromString($action);
-		$this->set('on_delete', $resolved->value);
 
-		return $this;
+		return $this->set('on_delete', $resolved->value);
 	}
 
 	public function getOnDelete(): ForeignKeyAction
@@ -177,20 +174,20 @@ abstract class AbstractRelation extends DefinitionNode implements RelationInterf
 
 	public function getExplicitOnDelete(): ?ForeignKeyAction
 	{
-		$value = $this->get('on_delete');
-		if (! is_string($value) || $value === '') {
+		$value = $this->getNullableString('on_delete');
+		if ($value === null || $value === '') {
 			return null;
 		}
 
 		return ForeignKeyAction::fromString($value);
 	}
 
-	public function onUpdate(ForeignKeyAction|string $action): self
+	public function onUpdate(ForeignKeyAction|string $action): static
 	{
+		$this->assertMutable();
 		$resolved = $action instanceof ForeignKeyAction ? $action : ForeignKeyAction::fromString($action);
-		$this->set('on_update', $resolved->value);
 
-		return $this;
+		return $this->set('on_update', $resolved->value);
 	}
 
 	public function getOnUpdate(): ForeignKeyAction
@@ -200,8 +197,8 @@ abstract class AbstractRelation extends DefinitionNode implements RelationInterf
 
 	public function getExplicitOnUpdate(): ?ForeignKeyAction
 	{
-		$value = $this->get('on_update');
-		if (! is_string($value) || $value === '') {
+		$value = $this->getNullableString('on_update');
+		if ($value === null || $value === '') {
 			return null;
 		}
 
@@ -217,30 +214,35 @@ abstract class AbstractRelation extends DefinitionNode implements RelationInterf
 	}
 
 	/**
-	 * Stored for external schema tools (for example Cycle ORM bridges).
-	 * ON\Data does not implement lazy loading; query relation loading is explicit.
+	 * Stored for external schema tools. ON\Data does not implement implicit lazy loading.
 	 */
-	public function load(string $load): self
+	public function load(string $load): static
 	{
-		$this->set('load', $load);
-
-		return $this;
+		return $this->set('load', $load);
 	}
 
 	public function getLoadStrategy(): string
 	{
-		return (string) $this->get('load');
+		return $this->getString('load', 'lazy');
 	}
 
-	public function innerKey(string|array $fieldName): self
+	/**
+	 * @param string|list<string> $fieldName
+	 */
+	public function innerKey(string|array $fieldName): static
 	{
-		$this->set('inner_keys', RelationKeyPairing::normalizeFields($fieldName, 'innerKey'));
-		$this->validateRelationKeys();
-		$this->resetKeyPairing();
+		$this->assertMutable();
+		$normalized = RelationKeyPairing::normalizeFields($fieldName, 'innerKey');
+		if (count($normalized) !== count(array_unique($normalized))) {
+			throw new InvalidArgumentException("Relation '{$this->getName()}' contains duplicate inner keys.");
+		}
 
-		return $this;
+		return $this->set('inner_keys', $normalized);
 	}
 
+	/**
+	 * @return string|list<string>
+	 */
 	public function getInnerKey(): string|array
 	{
 		$keys = $this->getInnerKeys();
@@ -251,10 +253,14 @@ abstract class AbstractRelation extends DefinitionNode implements RelationInterf
 		return $keys[0];
 	}
 
+	/**
+	 * @return list<string>
+	 */
 	public function getInnerKeys(): array
 	{
-		$keys = $this->get('inner_keys');
-		if (! is_array($keys) || $keys === []) {
+		/** @var list<string> $keys */
+		$keys = $this->getArray('inner_keys');
+		if ($keys === []) {
 			throw new LogicException("Inner key is not defined for relation {$this->getName()}.");
 		}
 
@@ -271,15 +277,23 @@ abstract class AbstractRelation extends DefinitionNode implements RelationInterf
 		return $this->getParent()->getFields()->get($keys[0]);
 	}
 
-	public function outerKey(string|array $fieldName): self
+	/**
+	 * @param string|list<string> $fieldName
+	 */
+	public function outerKey(string|array $fieldName): static
 	{
-		$this->set('outer_keys', RelationKeyPairing::normalizeFields($fieldName, 'outerKey'));
-		$this->validateRelationKeys();
-		$this->resetKeyPairing();
+		$this->assertMutable();
+		$normalized = RelationKeyPairing::normalizeFields($fieldName, 'outerKey');
+		if (count($normalized) !== count(array_unique($normalized))) {
+			throw new InvalidArgumentException("Relation '{$this->getName()}' contains duplicate outer keys.");
+		}
 
-		return $this;
+		return $this->set('outer_keys', $normalized);
 	}
 
+	/**
+	 * @return string|list<string>
+	 */
 	public function getOuterKey(): string|array
 	{
 		$keys = $this->getOuterKeys();
@@ -290,10 +304,14 @@ abstract class AbstractRelation extends DefinitionNode implements RelationInterf
 		return $keys[0];
 	}
 
+	/**
+	 * @return list<string>
+	 */
 	public function getOuterKeys(): array
 	{
-		$keys = $this->get('outer_keys');
-		if (! is_array($keys) || $keys === []) {
+		/** @var list<string> $keys */
+		$keys = $this->getArray('outer_keys');
+		if ($keys === []) {
 			throw new LogicException("Outer key is not defined for relation {$this->getName()}.");
 		}
 
@@ -312,14 +330,19 @@ abstract class AbstractRelation extends DefinitionNode implements RelationInterf
 
 	public function getKeyPairing(): RelationKeyPairing
 	{
+		if (! $this->isBuilt()) {
+			return RelationKeyPairing::from($this->getInnerKeys(), $this->getOuterKeys());
+		}
+
 		return $this->keyPairing ??= RelationKeyPairing::from(
 			$this->getInnerKeys(),
 			$this->getOuterKeys(),
 		);
 	}
 
-	public function loader(string $loader): self
+	public function loader(string $loader): static
 	{
+		$this->assertMutable();
 		if (! is_a($loader, LoaderInterface::class, true)) {
 			throw new InvalidArgumentException(sprintf(
 				'Relation "%s" loader must implement %s.',
@@ -328,16 +351,19 @@ abstract class AbstractRelation extends DefinitionNode implements RelationInterf
 			));
 		}
 
-		$this->set('loader', $loader);
-
-		return $this;
+		return $this->set('loader', $loader);
 	}
 
+	/**
+	 * @return class-string<LoaderInterface>
+	 */
 	public function getLoader(): string
 	{
-		$value = $this->get('loader');
+		$value = $this->has('loader')
+			? $this->getNullableString('loader')
+			: static::defaultLoader();
 
-		if (! is_string($value) || $value === '') {
+		if ($value === null || $value === '') {
 			throw new LogicException(sprintf('Relation "%s" does not define a loader.', $this->getName()));
 		}
 
@@ -349,11 +375,13 @@ abstract class AbstractRelation extends DefinitionNode implements RelationInterf
 			));
 		}
 
+		/** @var class-string<LoaderInterface> $value */
 		return $value;
 	}
 
-	public function persistencePlanner(string $planner): self
+	public function persistencePlanner(string $planner): static
 	{
+		$this->assertMutable();
 		if (! is_a($planner, RelationPersistencePlannerInterface::class, true)) {
 			throw new InvalidArgumentException(sprintf(
 				'Relation "%s" persistence planner must implement %s.',
@@ -362,19 +390,23 @@ abstract class AbstractRelation extends DefinitionNode implements RelationInterf
 			));
 		}
 
-		$this->set('persistencePlanner', $planner);
-
-		return $this;
+		return $this->set('persistencePlanner', $planner);
 	}
 
+	/**
+	 * @return class-string<RelationPersistencePlannerInterface>|null
+	 */
 	public function getPersistencePlanner(): ?string
 	{
-		$value = $this->get('persistencePlanner');
+		$value = $this->has('persistencePlanner')
+			? $this->getNullableString('persistencePlanner')
+			: static::defaultPersistencePlanner();
+
 		if ($value === null) {
 			return null;
 		}
 
-		if (! is_string($value) || $value === '' || ! is_a($value, RelationPersistencePlannerInterface::class, true)) {
+		if ($value === '' || ! is_a($value, RelationPersistencePlannerInterface::class, true)) {
 			throw new InvalidArgumentException(sprintf(
 				'Relation "%s" persistence planner must implement %s.',
 				$this->getName(),
@@ -382,6 +414,7 @@ abstract class AbstractRelation extends DefinitionNode implements RelationInterf
 			));
 		}
 
+		/** @var class-string<RelationPersistencePlannerInterface> $value */
 		return $value;
 	}
 
@@ -395,73 +428,152 @@ abstract class AbstractRelation extends DefinitionNode implements RelationInterf
 		return false;
 	}
 
-	public function end(): DefinitionInterface
+	public function end(): Collection
 	{
-		return $this->getParent();
+		return $this->requireCollectionParent(static::class);
 	}
 
-	protected function requireCollectionParent(string $context): CollectionInterface
+	public function prepareForBuild(DefinitionBuildContext $context): void
 	{
-		$parent = $this->getParent();
-		if (! $parent instanceof CollectionInterface) {
+		unset($context);
+	}
+
+	public function validateForBuild(DefinitionBuildContext $context): void
+	{
+		$this->validateBaseRelationForBuild($context);
+	}
+
+	protected function requireCollectionParent(string $context): Collection
+	{
+		$owner = $this->owner();
+		if (! $owner instanceof Collection) {
 			throw new InvalidRelationParentException(
-				sprintf("%s requires a collection parent, '%s' given.", $context, $parent::class)
+				sprintf("%s requires a collection parent, '%s' given.", $context, $owner::class)
 			);
 		}
 
-		return $parent;
+		return $owner;
 	}
 
-	protected function validateRelationKeys(): void
+	/**
+	 * @return list<string>
+	 */
+	protected function rawInnerKeys(): array
 	{
-		$innerKeys = (array) $this->get('inner_keys');
-		$outerKeys = (array) $this->get('outer_keys');
+		/** @var list<string> $keys */
+		$keys = $this->getArray('inner_keys');
+
+		return $keys;
+	}
+
+	/**
+	 * @return list<string>
+	 */
+	protected function rawOuterKeys(): array
+	{
+		/** @var list<string> $keys */
+		$keys = $this->getArray('outer_keys');
+
+		return $keys;
+	}
+
+	protected function validateBaseRelationForBuild(DefinitionBuildContext $context): void
+	{
+		$parent = $this->requireCollectionParent(static::class);
+		$collectionName = $this->getCollectionName();
+
+		$target = null;
+		if ($collectionName !== '') {
+			$target = $context->getCollection($collectionName);
+			if ($target === null) {
+				throw new RelationException(sprintf(
+					"Relation '%s.%s' references unknown target collection '%s'.",
+					$parent->getName(),
+					$this->getName(),
+					$collectionName,
+				));
+			}
+		}
+
+		$innerKeys = $this->rawInnerKeys();
+		$outerKeys = $this->rawOuterKeys();
 
 		if ($innerKeys !== [] && $outerKeys !== [] && count($innerKeys) !== count($outerKeys)) {
-			throw new InvalidArgumentException(
-				sprintf(
-					"Relation '%s' key count mismatch: innerKeys has %d entries and outerKeys has %d.",
-					$this->getName() ?: '(unnamed)',
-					count($innerKeys),
-					count($outerKeys)
-				)
-			);
+			throw new InvalidArgumentException(sprintf(
+				"Relation '%s.%s' key count mismatch: innerKeys has %d entries and outerKeys has %d.",
+				$parent->getName(),
+				$this->getName(),
+				count($innerKeys),
+				count($outerKeys),
+			));
 		}
 
-		if ($innerKeys !== [] && count($innerKeys) !== count(array_unique($innerKeys))) {
-			throw new InvalidArgumentException("Relation '{$this->getName()}' contains duplicate inner keys.");
+		foreach ($innerKeys as $innerKey) {
+			if (! $parent->hasField($innerKey)) {
+				throw new RelationException(sprintf(
+					"Relation '%s.%s' references missing inner field '%s.%s'.",
+					$parent->getName(),
+					$this->getName(),
+					$parent->getName(),
+					$innerKey,
+				));
+			}
 		}
 
-		if ($outerKeys !== [] && count($outerKeys) !== count(array_unique($outerKeys))) {
-			throw new InvalidArgumentException("Relation '{$this->getName()}' contains duplicate outer keys.");
-		}
-
-		$target = $this->getParent()->getRegistry()->getCollection($this->getCollectionName());
-		if ($target !== null && $outerKeys !== []) {
-			$targetPrimaryKeyCount = count($target->getPrimaryKey());
-			if ($targetPrimaryKeyCount !== count($outerKeys)) {
-				throw new InvalidArgumentException(
-					sprintf(
-						"Relation '%s' outerKeys count %d does not match target collection '%s' primary key count %d.",
-						$this->getName() ?: '(unnamed)',
-						count($outerKeys),
+		if ($target !== null) {
+			foreach ($outerKeys as $outerKey) {
+				if (! $target->hasField($outerKey)) {
+					throw new RelationException(sprintf(
+						"Relation '%s.%s' references missing outer field '%s.%s'.",
+						$parent->getName(),
+						$this->getName(),
 						$target->getName(),
-						$targetPrimaryKeyCount
-					)
-				);
+						$outerKey,
+					));
+				}
 			}
 		}
 	}
 
-	protected function initializeRuntimeState(): void
+	protected function validateRequiredTargetAndKeys(DefinitionBuildContext $context): Collection
 	{
-		parent::initializeRuntimeState();
-		$this->metadataMap = null;
-		$this->keyPairing = null;
-	}
+		$parent = $this->requireCollectionParent(static::class);
+		$collectionName = $this->getCollectionName();
 
-	public function resetKeyPairing(): void
-	{
-		$this->keyPairing = null;
+		if ($collectionName === '') {
+			throw new RelationException(sprintf(
+				"Relation '%s.%s' must define a target collection.",
+				$parent->getName(),
+				$this->getName(),
+			));
+		}
+
+		$target = $context->getCollection($collectionName);
+		if ($target === null) {
+			throw new RelationException(sprintf(
+				"Relation '%s.%s' references unknown target collection '%s'.",
+				$parent->getName(),
+				$this->getName(),
+				$collectionName,
+			));
+		}
+
+		if ($this->rawInnerKeys() === []) {
+			throw new RelationException(sprintf(
+				"Relation '%s.%s' must define innerKey().",
+				$parent->getName(),
+				$this->getName(),
+			));
+		}
+
+		if ($this->rawOuterKeys() === []) {
+			throw new RelationException(sprintf(
+				"Relation '%s.%s' must define outerKey().",
+				$parent->getName(),
+				$this->getName(),
+			));
+		}
+
+		return $target;
 	}
 }

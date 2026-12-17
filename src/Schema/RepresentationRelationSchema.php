@@ -7,6 +7,7 @@ namespace ON\Data\Schema;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\RelationCardinality;
 use ON\Data\Definition\Relation\RelationInterface;
+use ON\Data\Definition\RuntimeDefinition;
 use ON\Data\Schema\Exception\InvalidSchemaException;
 
 final class RepresentationRelationSchema
@@ -21,6 +22,8 @@ final class RepresentationRelationSchema
 		private bool $visible = true,
 		private bool $hasScalarSelection = true,
 	) {
+		RuntimeDefinition::assertBuilt($ownerCollection, 'RepresentationRelationSchema');
+
 		if ($path === '') {
 			throw new InvalidSchemaException('Representation relation schema path cannot be empty.');
 		}

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\Query;
 
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\FirstOfManyRelation;
 use ON\Data\Definition\Relation\M2MRelation;
@@ -282,20 +283,20 @@ final class RelatedQueryTest extends TestCase
 
 	private function makeRegistry(): Registry
 	{
-		$registry = new Registry();
+		$definitions = new Definitions();
 
-		$profiles = $registry->collection('profiles');
+		$profiles = $definitions->collection('profiles');
 		$profiles->field('id', 'int');
 		$profiles->field('userId', 'int');
 		$profiles->field('bio', 'string');
 		$profiles->primaryKey('id');
 
-		$companies = $registry->collection('companies');
+		$companies = $definitions->collection('companies');
 		$companies->field('id', 'int');
 		$companies->field('name', 'string');
 		$companies->primaryKey('id');
 
-		$users = $registry->collection('users');
+		$users = $definitions->collection('users');
 		$users->field('id', 'int');
 		$users->field('name', 'string');
 		$users->field('companyId', 'int')->nullable(true);
@@ -317,7 +318,7 @@ final class RelatedQueryTest extends TestCase
 			->orderBy(['id' => 'desc']);
 		$users->primaryKey('id');
 
-		$posts = $registry->collection('posts');
+		$posts = $definitions->collection('posts');
 		$posts->field('id', 'int');
 		$posts->field('userId', 'int');
 		$posts->field('title', 'string');
@@ -325,22 +326,22 @@ final class RelatedQueryTest extends TestCase
 		$posts->hasMany('comments', 'comments')->innerKey('id')->outerKey('postId')->end();
 		$posts->primaryKey('id');
 
-		$comments = $registry->collection('comments');
+		$comments = $definitions->collection('comments');
 		$comments->field('id', 'int');
 		$comments->field('postId', 'int');
 		$comments->field('spam', 'bool');
 		$comments->primaryKey('id');
 
-		$roles = $registry->collection('roles');
+		$roles = $definitions->collection('roles');
 		$roles->field('id', 'int');
 		$roles->field('name', 'string');
 		$roles->primaryKey('id');
 
-		$userRoles = $registry->collection('user_roles');
+		$userRoles = $definitions->collection('user_roles');
 		$userRoles->field('user_id', 'int');
 		$userRoles->field('role_id', 'int');
 
-		$accounts = $registry->collection('accounts');
+		$accounts = $definitions->collection('accounts');
 		$accounts->field('tenantId', 'int');
 		$accounts->field('id', 'int');
 		$accounts->hasMany('employees', 'employees')
@@ -349,13 +350,13 @@ final class RelatedQueryTest extends TestCase
 			->end();
 		$accounts->primaryKey('tenantId', 'id');
 
-		$employees = $registry->collection('employees');
+		$employees = $definitions->collection('employees');
 		$employees->field('tenantId', 'int');
 		$employees->field('accountId', 'int');
 		$employees->field('name', 'string');
 		$employees->primaryKey('tenantId', 'name');
 
-		$articles = $registry->collection('composite_articles');
+		$articles = $definitions->collection('composite_articles');
 		$articles->field('tenantId', 'int');
 		$articles->field('slug', 'string');
 		$articles->relation('tags', M2MRelation::class)
@@ -368,16 +369,17 @@ final class RelatedQueryTest extends TestCase
 				->end();
 		$articles->primaryKey('tenantId', 'slug');
 
-		$tags = $registry->collection('composite_tags');
+		$tags = $definitions->collection('composite_tags');
 		$tags->field('tenantId', 'int');
 		$tags->field('slug', 'string');
 		$tags->primaryKey('tenantId', 'slug');
 
-		$pivot = $registry->collection('composite_article_tag');
+		$pivot = $definitions->collection('composite_article_tag');
 		$pivot->field('article_tenant_id', 'int');
 		$pivot->field('article_slug', 'string');
 		$pivot->field('tag_tenant_id', 'int');
 		$pivot->field('tag_slug', 'string');
+		$registry = $definitions->build();
 
 		return $registry;
 	}

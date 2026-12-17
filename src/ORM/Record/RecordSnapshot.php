@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ON\Data\ORM\Record;
 
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\RuntimeDefinition;
 use ON\Data\Key;
 use ON\Data\ORM\Exception\StateException;
 
@@ -24,6 +25,7 @@ final readonly class RecordSnapshot
 		private array $originalValues,
 		private array $values,
 	) {
+		RuntimeDefinition::assertBuilt($collection, 'RecordSnapshot');
 		$this->stateHash = $stateHash ?? sprintf('%s#s%d', $collection->getName(), spl_object_id($this));
 	}
 

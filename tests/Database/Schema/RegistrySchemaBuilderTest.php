@@ -8,7 +8,7 @@ use DateTimeImmutable;
 use ON\Data\Database\Schema\Exception\SchemaException;
 use ON\Data\Database\Schema\RegistrySchemaBuilder;
 use ON\Data\Database\Schema\SchemaNaming;
-use ON\Data\Definition\Registry;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Relation\FirstOfManyRelation;
 use ON\Data\Definition\Relation\ForeignKeyAction;
 use ON\Data\Definition\Relation\M2MRelation;
@@ -23,9 +23,9 @@ final class RegistrySchemaBuilderTest extends TestCase
 {
 	public function testBuildsSchemaWithImplicitDeduplicatedForeignKeysIndexesAndPrefix(): void
 	{
-		$registry = new Registry();
+		$definitions = new Definitions();
 
-		$registry->collection('user')
+		$definitions->collection('user')
 			->table('users')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->unsigned()->end()
@@ -39,7 +39,7 @@ final class RegistrySchemaBuilderTest extends TestCase
 			->unique(['tenant_id', 'email'], 'uq_tenant_email')
 			->end();
 
-		$registry->collection('post')
+		$definitions->collection('post')
 			->table('posts')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->unsigned()->end()
@@ -47,21 +47,21 @@ final class RegistrySchemaBuilderTest extends TestCase
 			->belongsTo('author', 'user')->innerKey('user_id')->outerKey('id')->nullable(false)->end()
 			->end();
 
-		$registry->collection('tag')
+		$definitions->collection('tag')
 			->table('tags')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->unsigned()->end()
 			->field('slug', 'string')->unique(true)->end()
 			->end();
 
-		$registry->collection('post_tag')
+		$definitions->collection('post_tag')
 			->table('post_tags')
 			->primaryKey('post_id', 'tag_id')
 			->field('post_id', 'int')->unsigned()->end()
 			->field('tag_id', 'int')->unsigned()->end()
 			->end();
 
-		$registry->getCollection('post')
+		$definitions->getCollection('post')
 			?->relation('tags', M2MRelation::class)
 			->collection('tag')
 			->innerKey('id')
@@ -74,12 +74,13 @@ final class RegistrySchemaBuilderTest extends TestCase
 			->end();
 
 		// Audit collection in a separate DB should be excluded by $databases = 'default' and skip cross-DB FK.
-		$registry->collection('audit_log')
+		$definitions->collection('audit_log')
 			->database('audit')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->belongsTo('actor', 'user')->innerKey('actor_id')->outerKey('id')->end()
 			->end();
+		$registry = $definitions->build();
 
 		$schema = (new RegistrySchemaBuilder())->build($registry, databases: 'default', tablePrefix: 'app_');
 
@@ -115,14 +116,15 @@ final class RegistrySchemaBuilderTest extends TestCase
 		$gateway = ConversionGateway::createDefault();
 		$gateway->getMapperManager()->register(StorageFileFieldType::class);
 
-		$registry = new Registry();
-		$registry->collection('documents')
+		$definitions = new Definitions();
+		$definitions->collection('documents')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('file_id', 'file')->end()
 			->field('legacy_code', 'string')->dataType('CHAR(10)')->end()
 			->field('ext_uuid', 'string')->dataType(StorageType::uuid())->end()
 			->end();
+		$registry = $definitions->build();
 
 		$schema = (new RegistrySchemaBuilder($gateway))->build($registry);
 		$docs = $schema->getTable('documents');
@@ -135,17 +137,18 @@ final class RegistrySchemaBuilderTest extends TestCase
 
 	public function testForeignKeyOptOutOnOneSideSuppressesInverseForeignKey(): void
 	{
-		$registry = new Registry();
-		$registry->collection('user')
+		$definitions = new Definitions();
+		$definitions->collection('user')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->hasMany('posts', 'post')->innerKey('id')->outerKey('user_id')->foreignKey(false)->end()
 			->end();
-		$registry->collection('post')
+		$definitions->collection('post')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->belongsTo('author', 'user')->innerKey('user_id')->outerKey('id')->end()
 			->end();
+		$registry = $definitions->build();
 
 		$schema = (new RegistrySchemaBuilder())->build($registry);
 		self::assertSame([], $schema->getTable('post')?->foreignKeys);
@@ -153,17 +156,18 @@ final class RegistrySchemaBuilderTest extends TestCase
 
 	public function testConflictingInverseForeignKeyActionsThrow(): void
 	{
-		$registry = new Registry();
-		$registry->collection('user')
+		$definitions = new Definitions();
+		$definitions->collection('user')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->hasMany('posts', 'post')->innerKey('id')->outerKey('user_id')->onDelete(ForeignKeyAction::CASCADE)->end()
 			->end();
-		$registry->collection('post')
+		$definitions->collection('post')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->belongsTo('author', 'user')->innerKey('user_id')->outerKey('id')->onDelete(ForeignKeyAction::SET_NULL)->end()
 			->end();
+		$registry = $definitions->build();
 
 		$this->expectException(SchemaException::class);
 		$this->expectExceptionMessage('Conflicting foreign key onDelete actions');
@@ -172,8 +176,9 @@ final class RegistrySchemaBuilderTest extends TestCase
 
 	public function testUnknownFieldTypeThrows(): void
 	{
-		$registry = new Registry();
-		$registry->collection('items')->field('bad', stdClass::class)->end()->end();
+		$definitions = new Definitions();
+		$definitions->collection('items')->field('bad', stdClass::class)->end()->end();
+		$registry = $definitions->build();
 
 		$this->expectException(SchemaException::class);
 		$this->expectExceptionMessage('Cannot resolve storage type');

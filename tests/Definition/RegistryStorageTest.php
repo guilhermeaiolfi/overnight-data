@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\Definition;
 
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Exception\InvalidDefinitionDataException;
 use ON\Data\Definition\Plugin\UiDefinitionPlugin;
 use ON\Data\Definition\Registry;
@@ -20,10 +21,10 @@ final class RegistryStorageTest extends TestCase
 {
 	use PlainDataAsserts;
 
-	public function testRegistryAllIsPlainDataAndRestoresCustomWrappers(): void
+	public function testRegistryToArrayIsPlainDataAndRestoresCustomNodes(): void
 	{
-		$registry = new Registry();
-		$users = $registry->collection('users', CustomCollection::class);
+		$definitions = new Definitions();
+		$users = $definitions->collection('users', CustomCollection::class);
 		$users->table('app_users')->primaryKey('id')->metadata('domain', 'accounts');
 
 		$id = $users->field('id', 'int', CustomField::class)
@@ -45,23 +46,26 @@ final class RegistryStorageTest extends TestCase
 				->end()
 			->metadata('role', 'self');
 
-		$all = $registry->all();
+		$registry = $definitions->build();
+		$all = $registry->toArray();
 
 		self::assertPlainData($all);
+		self::assertSame(Registry::FORMAT_KIND, $all['kind']);
+		self::assertSame(Registry::FORMAT_VERSION, $all['version']);
 		self::assertSame(CustomCollection::class, $all['collections']['users']['class']);
 		self::assertSame(CustomField::class, $all['collections']['users']['fields']['id']['class']);
 		self::assertSame(CustomRelation::class, $all['collections']['users']['relations']['manager']['class']);
-		self::assertSame(CustomDisplay::class, $all['collections']['users']['fields']['id']['extend'][UiDefinitionPlugin::class]['display']['class']);
-		self::assertSame(CustomInterface::class, $all['collections']['users']['fields']['id']['extend'][UiDefinitionPlugin::class]['interface']['class']);
+		self::assertSame(CustomDisplay::class, $all['collections']['users']['fields']['id']['plugins'][UiDefinitionPlugin::class]['children']['display']['class']);
+		self::assertSame(CustomInterface::class, $all['collections']['users']['fields']['id']['plugins'][UiDefinitionPlugin::class]['children']['interface']['class']);
 		self::assertArrayNotHasKey('name', $all['collections']['users']);
 		self::assertArrayNotHasKey('name', $all['collections']['users']['fields']['id']);
 		self::assertArrayNotHasKey('name', $all['collections']['users']['relations']['manager']);
 
-		$restored = new Registry($all);
+		$restored = Registry::fromArray($all);
 		$restoredUsers = $restored->getCollection('users');
 
 		self::assertNotNull($restoredUsers);
-		self::assertSame($all, $restored->all());
+		self::assertSame($all, $restored->toArray());
 		self::assertInstanceOf(CustomCollection::class, $restoredUsers);
 		self::assertSame($id->getName(), $restoredUsers->getField('id')?->getName());
 		self::assertSame($manager->getName(), $restoredUsers->getRelation('manager')?->getName());
@@ -71,10 +75,10 @@ final class RegistryStorageTest extends TestCase
 		self::assertInstanceOf(CustomInterface::class, $restoredUsers->getField('id')?->getPlugin(UiDefinitionPlugin::class)?->getInterface());
 	}
 
-	public function testWrappersStayBoundToMasterArrayWithStableIdentity(): void
+	public function testNodesStayConsistentWithExportedStateAndPreserveIdentity(): void
 	{
-		$registry = new Registry();
-		$field = $registry->collection('posts')
+		$definitions = new Definitions();
+		$field = $definitions->collection('posts')
 			->field('title', 'string')
 			->required(true)
 			->extend(UiDefinitionPlugin::class)
@@ -83,129 +87,142 @@ final class RegistryStorageTest extends TestCase
 				->end();
 
 		$ui = $field->getPlugin(UiDefinitionPlugin::class);
-		self::assertSame($registry->getCollection('posts'), $registry->getCollection('posts'));
-		self::assertSame($field, $registry->getCollection('posts')?->getField('title'));
+		self::assertSame($definitions->getCollection('posts'), $definitions->getCollection('posts'));
+		self::assertSame($field, $definitions->getCollection('posts')?->getField('title'));
 		self::assertSame($ui?->getDisplay(), $ui?->getDisplay());
 		self::assertSame($ui?->getInterface(), $ui?->getInterface());
 
 		$field->required(false);
-		self::assertFalse($registry->all()['collections']['posts']['fields']['title']['required']);
+		self::assertFalse($definitions->toArray()['collections']['posts']['fields']['title']['values']['required']);
+		self::assertFalse($definitions->build()->toArray()['collections']['posts']['fields']['title']['values']['required']);
 	}
 
-	public function testMissingRestoredMemberMapsWriteToCollectionStorage(): void
+	public function testDefinitionsCanResumeRestoredCollectionsWithoutPrepopulatedMaps(): void
 	{
-		$registry = new Registry([
+		$definitions = Definitions::fromArray([
+			'kind' => Definitions::FORMAT_KIND,
+			'version' => Definitions::FORMAT_VERSION,
 			'collections' => ['items' => ['class' => CustomCollection::class]],
-			'views' => [],
 		]);
-		$items = $registry->collection('items');
+		$items = $definitions->collection('items');
 		$items->field('id', 'int');
-		$items->hasOne('parent', 'items');
+		$items->hasOne('parent', 'items')->innerKey('id')->outerKey('id')->end();
 
-		$restored = (new Registry($registry->all()))->collection('items');
+		$restored = Registry::fromArray($definitions->build()->toArray())->getCollection('items');
+		self::assertNotNull($restored);
 		self::assertNotNull($restored->getField('id'));
 		self::assertNotNull($restored->getRelation('parent'));
 	}
 
-	public function testCanonicalRegistryArrayRoundTripsIdempotently(): void
+	public function testCanonicalRegistryArrayRoundTripsIdempotentlyIncludingPassthrough(): void
 	{
 		$canonical = [
+			'kind' => Registry::FORMAT_KIND,
+			'version' => Registry::FORMAT_VERSION,
 			'collections' => [
 				' post.user ' => [
 					'class' => CustomCollection::class,
-					'table' => ' post.user ',
-					'primaryKey' => [],
-					'fields' => [
-						'id' => ['class' => CustomField::class, 'type' => 'int'],
+					'values' => [
+						'table' => ' post.user ',
 					],
-					'relations' => [],
-					'metadata' => [],
+					'fields' => [
+						'id' => [
+							'class' => CustomField::class,
+							'values' => ['type' => 'int'],
+						],
+					],
 				],
 			],
 			'views' => [
 				' report summary ' => [
 					'class' => 'ON\\Data\\Definition\\View\\ViewDefinition',
-					'source' => ' post.user ',
-					'fields' => [
-						'label' => ['class' => 'ON\\Data\\Definition\\View\\ViewField', 'type' => 'string'],
+					'values' => [
+						'source' => ' post.user ',
 					],
-					'relations' => [],
-					'metadata' => [],
+					'fields' => [
+						'label' => [
+							'class' => 'ON\\Data\\Definition\\View\\ViewField',
+							'values' => ['type' => 'string'],
+						],
+					],
 				],
 			],
 		];
 
-		$registry = new Registry($canonical);
-		self::assertFalse($registry->hasDefinition(' report summary '));
+		$registry = Registry::fromArray($canonical);
+		self::assertFalse($registry->hasCollection(' report summary '));
 		self::assertNotNull($registry->getCollection(' post.user '));
-		$restored = $registry->all();
+		$restored = $registry->toArray();
 
 		self::assertSame($canonical, $restored);
 		self::assertArrayHasKey(' post.user ', $restored['collections']);
 		self::assertArrayHasKey(' report summary ', $restored['views']);
 	}
 
-	public function testRegistryExportRejectsObjectMetadata(): void
+	public function testObjectMetadataIsRejectedImmediately(): void
 	{
-		$registry = new Registry();
-		$registry->collection('users')
-			->metadata('payload', new stdClass());
+		$definitions = new Definitions();
 
 		$this->expectException(InvalidDefinitionDataException::class);
-		$registry->all();
+		$definitions->collection('users')->metadata('payload', new stdClass());
 	}
 
-	public function testRegistrySubclassCanOverrideDefaultCollectionClass(): void
+	public function testDefinitionsSubclassCanOverrideDefaultCollectionClass(): void
 	{
-		$registry = new class () extends Registry {
+		$definitions = new class () extends Definitions {
 			protected function defaultCollectionClass(): string
 			{
 				return CustomCollection::class;
 			}
 		};
 
-		$users = $registry->collection('users');
+		$users = $definitions->collection('users');
 		$users->primaryKey('id')->field('id', 'int')->end();
 
 		self::assertInstanceOf(CustomCollection::class, $users);
 
-		$all = $registry->all();
+		$registry = $definitions->build();
+		$all = $registry->toArray();
 		self::assertPlainData($all);
 		self::assertSame(CustomCollection::class, $all['collections']['users']['class']);
 
-		$subclass = $registry::class;
-		$restored = new $subclass($all);
-		self::assertInstanceOf(CustomCollection::class, $restored->getCollection('users'));
-		self::assertSame($all, $restored->all());
+		$subclass = $definitions::class;
+		$restoredDefinitions = $subclass::fromArray($definitions->toArray());
+		self::assertInstanceOf(CustomCollection::class, $restoredDefinitions->getCollection('users'));
+
+		$restoredRegistry = Registry::fromArray($all);
+		self::assertInstanceOf(CustomCollection::class, $restoredRegistry->getCollection('users'));
+		self::assertSame($all, $restoredRegistry->toArray());
 	}
 
-	public function testRegistryMetadataReadsWithoutMutationRoundTripsAndRejectsObjects(): void
+	public function testRootMetadataRoundTripsAndRejectsObjects(): void
 	{
-		$registry = new Registry();
+		$definitions = new Definitions();
 
-		self::assertNull($registry->metadata('missing'));
-		self::assertNull($registry->metadata('nested.key'));
-		self::assertArrayNotHasKey('metadata', $registry->all());
+		self::assertNull($definitions->getMetadata('missing'));
+		self::assertNull($definitions->getMetadata('nested.key'));
+		self::assertFalse($definitions->hasMetadata('nested.key'));
+		self::assertArrayNotHasKey('metadata', $definitions->toArray());
 
-		$registry->metadata('overnight.registryBehaviors', [
+		$definitions->metadata('app.registryBehaviors', [
 			'MyBehavior' => ['enabled' => true],
 		]);
-		self::assertSame(['enabled' => true], $registry->metadata('overnight.registryBehaviors.MyBehavior'));
+		self::assertSame(['enabled' => true], $definitions->getMetadata('app.registryBehaviors.MyBehavior'));
 
-		$all = $registry->all();
+		$registry = $definitions->build();
+		self::assertSame(['enabled' => true], $registry->getMetadata('app.registryBehaviors.MyBehavior'));
+
+		$all = $registry->toArray();
 		self::assertPlainData($all);
 
-		$restored = new Registry($all);
+		$restored = Registry::fromArray($all);
 		self::assertSame(
 			['MyBehavior' => ['enabled' => true]],
-			$restored->metadata('overnight.registryBehaviors'),
+			$restored->getMetadata('app.registryBehaviors'),
 		);
-		self::assertSame($all, $restored->all());
-
-		$badRegistry = new Registry();
-		$badRegistry->metadata('bad', new stdClass());
+		self::assertSame($all, $restored->toArray());
 
 		$this->expectException(InvalidDefinitionDataException::class);
-		$badRegistry->all();
+		$definitions->metadata('bad', new stdClass());
 	}
 }

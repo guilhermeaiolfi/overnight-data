@@ -11,6 +11,7 @@ use ON\Data\Database\Schema\Builder\AlterTableBuilder;
 use ON\Data\Database\Schema\Builder\SchemaBuilder;
 use ON\Data\Database\Schema\Builder\TableBuilder;
 use ON\Data\Database\Schema\SchemaSynchronizer;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Field\SqlDefault;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\ForeignKeyAction;
@@ -50,7 +51,8 @@ final class LiveDatabaseSchemaIntegrationTest extends TestCase
 
 		try {
 			// 1. Initial push across rich Registry types, indexes, composite PKs, FKs, and SqlDefault.
-			$v1 = $this->buildV1Registry();
+			$definitions = $this->v1Definitions();
+			$v1 = $definitions->build();
 			$push1 = $synchronizer->push($v1, $connection);
 			self::assertTrue($push1->applied);
 			self::assertFalse($push1->isEmpty());
@@ -63,8 +65,9 @@ final class LiveDatabaseSchemaIntegrationTest extends TestCase
 				sprintf('Expected zero drift after initial push on %s.', $connection->family()->value),
 			);
 
-			// 2. Non-destructive evolution: add column, widen string/decimal, int->bigint, add composite index.
-			$v2 = $this->buildV2Registry();
+			// 2. Add a column, widen string/decimal and add a composite index.
+			$this->applyV2Changes($definitions);
+			$v2 = $definitions->build();
 			$push2 = $synchronizer->push($v2, $connection);
 			self::assertTrue($push2->applied);
 
@@ -75,7 +78,7 @@ final class LiveDatabaseSchemaIntegrationTest extends TestCase
 				sprintf('Expected zero drift after non-destructive alter on %s.', $connection->family()->value),
 			);
 
-			// 3. Destructive evolution + portable SchemaBuilder.
+			// 3. Widen the user key and its foreign key together as the constraint changes.
 			$v3 = $this->buildV3Registry();
 			$push3 = $synchronizer->push($v3, $connection, acceptDataLoss: true);
 			self::assertTrue($push3->applied);
@@ -116,10 +119,10 @@ final class LiveDatabaseSchemaIntegrationTest extends TestCase
 		}
 	}
 
-	private function buildV1Registry(): Registry
+	private function v1Definitions(): Definitions
 	{
-		$registry = new Registry();
-		$registry->collection('user')
+		$definitions = new Definitions();
+		$definitions->collection('user')
 			->table('on_live_users')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
@@ -130,14 +133,14 @@ final class LiveDatabaseSchemaIntegrationTest extends TestCase
 			->field('created_at', 'datetime')->default(SqlDefault::currentTimestamp())->end()
 			->end();
 
-		$registry->collection('tag')
+		$definitions->collection('tag')
 			->table('on_live_tags')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('slug', 'string')->maxLength(64)->unique(true)->end()
 			->end();
 
-		$registry->collection('post')
+		$definitions->collection('post')
 			->table('on_live_posts')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
@@ -153,38 +156,32 @@ final class LiveDatabaseSchemaIntegrationTest extends TestCase
 				->end()
 			->end();
 
-		$registry->collection('post_tag')
+		$definitions->collection('post_tag')
 			->table('on_live_post_tag')
 			->primaryKey('post_id', 'tag_id')
 			->field('post_id', 'int')->end()
 			->field('tag_id', 'int')->end()
 			->end();
 
-		return $registry;
+		return $definitions;
 	}
 
-	private function buildV2Registry(): Registry
+	private function applyV2Changes(Definitions $definitions): void
 	{
-		$registry = $this->buildV1Registry();
-		$registry->getCollection('user')
-			?->field('id', 'bigint')->autoIncrement(true)->end()
-			->field('email', 'string')->maxLength(255)->unique(true)->end()
-			->field('balance', 'decimal')->decimal(12, 4)->default('0.00')->end()
+		$definitions->collection('user')
+			->field('email')->maxLength(255)->end()
+			->field('balance')->decimal(12, 4)->end()
 			->field('role', 'string')->maxLength(32)->default('member')->end()
 			->index(['role', 'active'])
 			->end();
 
-		$registry->getCollection('post')
-			?->field('title', 'string')->maxLength(255)->end()
-			->end();
-
-		return $registry;
+		$definitions->collection('post')->field('title')->maxLength(255);
 	}
 
 	private function buildV3Registry(): Registry
 	{
-		$registry = new Registry();
-		$registry->collection('user')
+		$definitions = new Definitions();
+		$definitions->collection('user')
 			->table('on_live_users')
 			->primaryKey('id')
 			->field('id', 'bigint')->autoIncrement(true)->end()
@@ -195,14 +192,14 @@ final class LiveDatabaseSchemaIntegrationTest extends TestCase
 			->field('created_at', 'datetime')->default(SqlDefault::currentTimestamp())->end()
 			->end();
 
-		$registry->collection('tag')
+		$definitions->collection('tag')
 			->table('on_live_tags')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('slug', 'string')->maxLength(64)->unique(true)->end()
 			->end();
 
-		$registry->collection('post')
+		$definitions->collection('post')
 			->table('on_live_posts')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
@@ -210,10 +207,7 @@ final class LiveDatabaseSchemaIntegrationTest extends TestCase
 			->belongsTo('author', 'user')->innerKey('user_id')->outerKey('id')->nullable(true)->onDelete(ForeignKeyAction::SET_NULL)->end()
 			->end();
 
-		$registry->getCollection('post')
-			?->getField('user_id')?->type('bigint');
-
-		return $registry;
+		return $definitions->build();
 	}
 
 	private function connectOrSkip(string $dsnEnv, string $userEnv, string $passEnv): PdoConnection

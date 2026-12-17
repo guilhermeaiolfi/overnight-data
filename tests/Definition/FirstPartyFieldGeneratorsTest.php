@@ -7,12 +7,12 @@ namespace Tests\ON\Data\Definition;
 use DateTimeImmutable;
 use DateTimeZone;
 use InvalidArgumentException;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Field\Generator\FieldGeneratorFactory;
 use ON\Data\Definition\Field\Generator\GenerationContext;
 use ON\Data\Definition\Field\Generator\NowGenerator;
 use ON\Data\Definition\Field\Generator\UuidGenerator;
 use ON\Data\Definition\Field\Generator\When;
-use ON\Data\Definition\Registry;
 use ON\Data\ORM\Persistence\FlushExecutor;
 use ON\Data\ORM\Persistence\InsertCommand;
 use ON\Data\ORM\Persistence\UpdateCommand;
@@ -26,8 +26,12 @@ final class FirstPartyFieldGeneratorsTest extends TestCase
 {
 	public function testUuidGeneratorReturnsRfc4122Version4String(): void
 	{
-		$users = (new Registry())->collection('users');
-		$field = $users->field('id', 'string');
+		$definitions = new Definitions();
+		$definitions->collection('users')->field('id', 'string');
+		$users = $definitions->build()->getCollection('users');
+		self::assertNotNull($users);
+		$field = $users->getField('id');
+		self::assertNotNull($field);
 		$generator = new UuidGenerator();
 
 		$value = $generator->generate(new GenerationContext(
@@ -47,8 +51,12 @@ final class FirstPartyFieldGeneratorsTest extends TestCase
 	public function testUuidGeneratorProducesDistinctValues(): void
 	{
 		$generator = new UuidGenerator();
-		$users = (new Registry())->collection('users');
-		$field = $users->field('id', 'string');
+		$definitions = new Definitions();
+		$definitions->collection('users')->field('id', 'string');
+		$users = $definitions->build()->getCollection('users');
+		self::assertNotNull($users);
+		$field = $users->getField('id');
+		self::assertNotNull($field);
 		$context = new GenerationContext(
 			$users,
 			$field,
@@ -61,8 +69,12 @@ final class FirstPartyFieldGeneratorsTest extends TestCase
 
 	public function testNowGeneratorReturnsDateTimeImmutable(): void
 	{
-		$users = (new Registry())->collection('users');
-		$field = $users->field('createdAt', 'datetime');
+		$definitions = new Definitions();
+		$definitions->collection('users')->field('createdAt', 'datetime');
+		$users = $definitions->build()->getCollection('users');
+		self::assertNotNull($users);
+		$field = $users->getField('createdAt');
+		self::assertNotNull($field);
 		$before = new DateTimeImmutable('now');
 
 		$value = (new NowGenerator())->generate(new GenerationContext(
@@ -81,8 +93,12 @@ final class FirstPartyFieldGeneratorsTest extends TestCase
 
 	public function testNowGeneratorHonorsTimezoneArg(): void
 	{
-		$users = (new Registry())->collection('users');
-		$field = $users->field('createdAt', 'datetime');
+		$definitions = new Definitions();
+		$definitions->collection('users')->field('createdAt', 'datetime');
+		$users = $definitions->build()->getCollection('users');
+		self::assertNotNull($users);
+		$field = $users->getField('createdAt');
+		self::assertNotNull($field);
 
 		$value = (new NowGenerator('UTC'))->generate(new GenerationContext(
 			$users,
@@ -116,12 +132,16 @@ final class FirstPartyFieldGeneratorsTest extends TestCase
 
 	public function testInsertFlushAppliesUuidAndNowGenerators(): void
 	{
-		$users = (new Registry())
+		$definitions = new Definitions();
+		$definitions
 			->collection('users')
 			->primaryKey('id')
 			->field('id', 'string')->generator(UuidGenerator::class, null, When::INSERT)->end()
 			->field('createdAt', 'datetime')->generator(NowGenerator::class, 'UTC', When::INSERT)->end()
 			->field('name', 'string')->end();
+
+		$users = $definitions->build()->getCollection('users');
+		self::assertNotNull($users);
 
 		$records = new RecordStateStore();
 		$record = RecordState::new($users, ['name' => 'Ada']);
@@ -142,7 +162,8 @@ final class FirstPartyFieldGeneratorsTest extends TestCase
 
 	public function testUpdateFlushAppliesNowGenerator(): void
 	{
-		$users = (new Registry())
+		$definitions = new Definitions();
+		$definitions
 			->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
@@ -150,6 +171,9 @@ final class FirstPartyFieldGeneratorsTest extends TestCase
 			->field('updatedAt', 'datetime')
 				->generator(NowGenerator::class, null, When::UPDATE)
 				->end();
+
+		$users = $definitions->build()->getCollection('users');
+		self::assertNotNull($users);
 
 		$records = new RecordStateStore();
 		$record = RecordState::clean($users->getKey(1), [
@@ -171,7 +195,7 @@ final class FirstPartyFieldGeneratorsTest extends TestCase
 
 	public function testDefinitionFlattensNowGeneratorInstance(): void
 	{
-		$field = (new Registry())
+		$field = (new Definitions())
 			->collection('users')
 			->field('updatedAt', 'datetime')
 			->generator(new NowGenerator('UTC'), null, When::INSERT | When::UPDATE);

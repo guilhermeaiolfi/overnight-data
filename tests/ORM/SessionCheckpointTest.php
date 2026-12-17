@@ -5,8 +5,8 @@ declare(strict_types=1);
 namespace Tests\ON\Data\ORM;
 
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Field\Generator\DatabaseGenerator;
-use ON\Data\Definition\Registry;
 use ON\Data\ORM\Persistence\CommandInterface;
 use ON\Data\ORM\Persistence\CommandResult;
 use ON\Data\ORM\Persistence\FlushExecutor;
@@ -334,18 +334,21 @@ final class SessionCheckpointTest extends TestCase
 	 */
 	private function usersAndPosts(): array
 	{
-		$registry = new Registry();
-		$users = $registry->collection('users')
+		$definitions = new Definitions();
+		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->generator(DatabaseGenerator::class)->end()
 			->field('name', 'string')->end()
 			->field('email', 'string')->end();
-		$posts = $registry->collection('posts')
+		$posts = $definitions->collection('posts')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('title', 'string')->end()
 			->field('user_id', 'int')->end();
 		$users->hasMany('posts', 'posts')->innerKey('id')->outerKey('user_id')->end();
+		$registry = $definitions->build();
+		$users = $registry->getCollection('users');
+		$posts = $registry->getCollection('posts');
 
 		return [$users, $posts];
 	}

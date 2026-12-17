@@ -6,37 +6,37 @@ namespace ON\Data\Definition\Interface;
 
 class ColorInterface extends AbstractInterface
 {
-	protected static function definitionDefaults(): array
+	protected static function optionSchema(): array
 	{
-		return array_replace(parent::definitionDefaults(), [
-			'presets' => [],
-			'opacity' => false,
-		]);
+		return [
+			'presets' => ['array', []],
+			'opacity' => ['bool', false],
+		];
 	}
 
-	public function presets(array $presets): self
+	/**
+	 * @param array<array-key, mixed> $presets
+	 */
+	public function presets(array $presets): static
 	{
-		$this->set('presets', $presets);
-
-		return $this;
+		return $this->set('presets', $presets);
 	}
 
+	/**
+	 * @return array<array-key, mixed>
+	 */
 	public function getPresets(): array
 	{
-		$value = $this->get('presets');
-
-		return is_array($value) ? $value : [];
+		return $this->getArray('presets');
 	}
 
-	public function opacity(bool $opacity): self
+	public function opacity(bool $opacity): static
 	{
-		$this->set('opacity', $opacity);
-
-		return $this;
+		return $this->set('opacity', $opacity);
 	}
 
 	public function getOpacity(): bool
 	{
-		return (bool) $this->get('opacity');
+		return $this->getBool('opacity');
 	}
 }

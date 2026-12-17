@@ -32,8 +32,6 @@ final class SessionGraphAdoptionTest extends TestCase
 	public function testChildIntentPreservesIndependentFlatSourcePolicy(bool $createChild, ?string $flatOperation): void
 	{
 		$users = $this->users();
-		$users->hasMany('reports', 'users')->innerKey('id')->outerKey('manager_id');
-		$users->belongsTo('manager', 'users')->innerKey('manager_id')->outerKey('id');
 		$childSchema = new RepresentationSchema($users);
 		$childSchema->addField(new RepresentationFieldSchema('id', $users, 'id'));
 		$childSchema->addField(new RepresentationFieldSchema('name', $users, 'name'));
@@ -79,7 +77,6 @@ final class SessionGraphAdoptionTest extends TestCase
 	public function testUpdatingARelationOnlySchemaWithAnExplicitOwnerIdentityDoesNotInsertTheOwner(): void
 	{
 		$users = $this->users();
-		$users->hasMany('reports', 'users')->innerKey('id')->outerKey('manager_id');
 		$schema = new RepresentationSchema($users);
 		$schema->addRelation(new RepresentationRelationSchema('reports', $users, 'reports', $this->userSchemaWithId()));
 		$owner = (object) ['reports' => []];
@@ -100,7 +97,6 @@ final class SessionGraphAdoptionTest extends TestCase
 	public function testFailedChildCanBeCorrectedAndRetriedWithoutCreatingTheOwnerTwice(): void
 	{
 		$users = $this->users();
-		$users->hasMany('reports', 'users')->innerKey('id')->outerKey('manager_id');
 		$schema = $this->userSchemaWithId();
 		$schema->addRelation(new RepresentationRelationSchema('reports', $users, 'reports', $this->userSchemaWithId()));
 		$child = (object) ['name' => 'Child'];
@@ -243,7 +239,6 @@ final class SessionGraphAdoptionTest extends TestCase
 	public function testStagedCyclicGraphBindsEachObjectOnlyOnceWithExplicitSchemas(): void
 	{
 		$users = $this->users();
-		$users->belongsTo('manager', 'users')->innerKey('manager_id')->outerKey('id')->nullable(true);
 		$query = new SelectQuery($users);
 		$query->select($query->name);
 		$query->manager->select('name');

@@ -14,18 +14,4 @@ final class UiDefinitionPlugin extends DefinitionPlugin
 {
 	use DisplayTrait;
 	use InterfaceTrait;
-
-	protected static function definitionDefaults(): array
-	{
-		return [
-			'class' => static::class,
-		];
-	}
-
-	protected function initializeRuntimeState(): void
-	{
-		parent::initializeRuntimeState();
-		$this->display = null;
-		$this->interface = null;
-	}
 }

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\ON\Data\Query;
 
 use ON\Data\Database\QueryExecutorInterface;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use ON\Data\Mapper\Attribute\MapCollection;
 use function ON\Data\Mapper\map;
@@ -557,12 +558,13 @@ final class ObjectResultExportTest extends TestCase
 
 	private function makeRegistry(): Registry
 	{
-		$registry = new Registry();
+		$definitions = new Definitions();
 
-		$registry->collection('users')
+		$definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('name', 'string')->end();
+		$registry = $definitions->build();
 
 		return $registry;
 	}

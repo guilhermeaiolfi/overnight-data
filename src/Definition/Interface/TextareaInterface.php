@@ -6,48 +6,42 @@ namespace ON\Data\Definition\Interface;
 
 class TextareaInterface extends AbstractInterface
 {
-	protected static function definitionDefaults(): array
+	protected static function optionSchema(): array
 	{
-		return array_replace(parent::definitionDefaults(), [
-			'trim' => false,
-			'placeholder' => null,
-			'limit' => 255,
-		]);
+		return [
+			'trim' => ['bool', false],
+			'placeholder' => ['?string', null],
+			'limit' => ['int', 255],
+		];
 	}
 
-	public function placeholder(array $placeholder): self
+	public function placeholder(?string $placeholder): static
 	{
-		$this->set('placeholder', $placeholder);
-
-		return $this;
+		return $this->set('placeholder', $placeholder);
 	}
 
 	public function getPlaceholder(): ?string
 	{
-		return is_string($this->get('placeholder')) ? $this->get('placeholder') : null;
+		return $this->getNullableString('placeholder');
 	}
 
-	public function trim(bool $trim): self
+	public function trim(bool $trim): static
 	{
-		$this->set('trim', $trim);
-
-		return $this;
+		return $this->set('trim', $trim);
 	}
 
 	public function getTrim(): bool
 	{
-		return (bool) $this->get('trim');
+		return $this->getBool('trim');
 	}
 
-	public function limit(int $limit): self
+	public function limit(int $limit): static
 	{
-		$this->set('limit', $limit);
-
-		return $this;
+		return $this->set('limit', $limit);
 	}
 
 	public function getLimit(): int
 	{
-		return (int) $this->get('limit');
+		return $this->getInt('limit', 255);
 	}
 }

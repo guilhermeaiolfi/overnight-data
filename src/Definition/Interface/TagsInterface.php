@@ -6,100 +6,91 @@ namespace ON\Data\Definition\Interface;
 
 class TagsInterface extends AbstractInterface
 {
-	public const WHITESPACE_REMOVE = 1;
-	public const WHITESPACE_REPLACE_WITH_HYPHEN = 2;
-	public const WHITESPACE_REPLACE_WITH_UNDERSCORE = 3;
+	public const int WHITESPACE_REMOVE = 1;
 
-	public const CAPITALIZATION_CONVERT_UPPERCASE = 1;
-	public const CAPITALIZATION_CONVERT_LOWERCASE = 2;
+	public const int WHITESPACE_REPLACE_WITH_HYPHEN = 2;
 
-	protected static function definitionDefaults(): array
+	public const int WHITESPACE_REPLACE_WITH_UNDERSCORE = 3;
+
+	public const int CAPITALIZATION_CONVERT_UPPERCASE = 1;
+
+	public const int CAPITALIZATION_CONVERT_LOWERCASE = 2;
+
+	protected static function optionSchema(): array
 	{
-		return array_replace(parent::definitionDefaults(), [
-			'preset_tags' => [],
-			'allow_other' => false,
-			'az' => false,
-			'whitespace' => null,
-			'capitalization' => null,
-			'placeholder' => null,
-		]);
+		return [
+			'preset_tags' => ['array', []],
+			'allow_other' => ['bool', false],
+			'az' => ['bool', false],
+			'whitespace' => ['?int', null],
+			'capitalization' => ['?int', null],
+			'placeholder' => ['?string', null],
+		];
 	}
 
-	public function whitespace(int $whitespace): self
+	public function whitespace(?int $whitespace): static
 	{
-		$this->set('whitespace', $whitespace);
-
-		return $this;
+		return $this->set('whitespace', $whitespace);
 	}
 
 	public function getWhitespace(): ?int
 	{
-		$value = $this->get('whitespace');
-
-		return is_int($value) ? $value : null;
+		return $this->getNullableInt('whitespace');
 	}
 
-	public function capitalization(int $capitalization): self
+	public function capitalization(?int $capitalization): static
 	{
-		$this->set('capitalization', $capitalization);
-
-		return $this;
+		return $this->set('capitalization', $capitalization);
 	}
 
 	public function getCapitalization(): ?int
 	{
-		$value = $this->get('capitalization');
-
-		return is_int($value) ? $value : null;
+		return $this->getNullableInt('capitalization');
 	}
 
-	public function allowOther(bool $allow_other): self
+	public function allowOther(bool $allowOther): static
 	{
-		$this->set('allow_other', $allow_other);
-
-		return $this;
+		return $this->set('allow_other', $allowOther);
 	}
 
 	public function isAllowOther(): bool
 	{
-		return (bool) $this->get('allow_other');
+		return $this->getBool('allow_other');
 	}
 
-	public function az(bool $az): self
+	public function az(bool $az): static
 	{
-		$this->set('az', $az);
-
-		return $this;
+		return $this->set('az', $az);
 	}
 
 	public function isAZ(): bool
 	{
-		return (bool) $this->get('az');
+		return $this->getBool('az');
 	}
 
-	public function presetTags(array $tags): self
+	/**
+	 * @param array<array-key, mixed> $tags
+	 */
+	public function presetTags(array $tags): static
 	{
-		$this->set('preset_tags', $tags);
-
-		return $this;
+		return $this->set('preset_tags', $tags);
 	}
 
-	public function getPresetTags(): ?array
+	/**
+	 * @return array<array-key, mixed>
+	 */
+	public function getPresetTags(): array
 	{
-		$value = $this->get('preset_tags');
-
-		return is_array($value) ? $value : null;
+		return $this->getArray('preset_tags');
 	}
 
-	public function placeholder(string $placeholder): self
+	public function placeholder(?string $placeholder): static
 	{
-		$this->set('placeholder', $placeholder);
-
-		return $this;
+		return $this->set('placeholder', $placeholder);
 	}
 
-	public function getplaceholder(): ?string
+	public function getPlaceholder(): ?string
 	{
-		return is_string($this->get('placeholder')) ? $this->get('placeholder') : null;
+		return $this->getNullableString('placeholder');
 	}
 }

@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\ORM\Representation\Schema;
 
-use ON\Data\Definition\Registry;
+use ON\Data\Definition\Definitions;
 use ON\Data\ORM\Representation\Sync\RepresentationSourceReader;
 use ON\Data\Schema\RepresentationFieldRole;
 use ON\Data\Schema\RepresentationFieldSchema;
@@ -15,11 +15,12 @@ final class QuerySourceKeyTest extends TestCase
 {
 	public function testGetIdentityReadsSourceQualifiedSchemaPath(): void
 	{
-		$registry = new Registry();
-		$registry->collection('companies')
+		$definitions = new Definitions();
+		$definitions->collection('companies')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('name', 'string')->end();
+		$registry = $definitions->build();
 		$companies = $registry->getCollection('companies');
 		$path = 'company.id';
 		$source = new RepresentationSource(
@@ -50,11 +51,12 @@ final class QuerySourceKeyTest extends TestCase
 
 	public function testGetIdentityReturnsNullWhenAPrimaryKeyPlaceIsMissingFromTheRow(): void
 	{
-		$registry = new Registry();
-		$registry->collection('companies')
+		$definitions = new Definitions();
+		$definitions->collection('companies')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('name', 'string')->end();
+		$registry = $definitions->build();
 		$companies = $registry->getCollection('companies');
 		$source = new RepresentationSource(
 			['company'],
@@ -79,11 +81,12 @@ final class QuerySourceKeyTest extends TestCase
 
 	public function testGetIdentityReturnsNullWhenAPrimaryKeyHasNoPlacePath(): void
 	{
-		$registry = new Registry();
-		$registry->collection('companies')
+		$definitions = new Definitions();
+		$definitions->collection('companies')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('name', 'string')->end();
+		$registry = $definitions->build();
 		$companies = $registry->getCollection('companies');
 		$source = new RepresentationSource(
 			['company'],

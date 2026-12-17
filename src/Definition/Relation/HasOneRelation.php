@@ -4,22 +4,55 @@ declare(strict_types=1);
 
 namespace ON\Data\Definition\Relation;
 
+use ON\Data\Definition\Build\DefinitionBuildContext;
+use ON\Data\Definition\Definitions;
+use ON\Data\Definition\Registry;
 use ON\Data\ORM\Relation\Persistence\HasOnePersistencePlanner;
 use ON\Data\Query\Relation\Loader\HasOneLoader;
+use ON\Data\Support\DefinitionNode;
 
+/**
+ * Has-one relation definition.
+ */
 class HasOneRelation extends AbstractRelation
 {
-	protected static function definitionDefaults(): array
+	/**
+	 * @param array<string, mixed> $values
+	 * @param array<string, array<string, mixed>> $rawChildren
+	 * @param array<string, array<string, mixed>> $rawPlugins
+	 * @param array<string, mixed> $extraState
+	 */
+	protected function __construct(
+		Definitions|Registry|DefinitionNode $owner,
+		string $name,
+		array $values = [],
+		array $rawChildren = [],
+		array $rawPlugins = [],
+		array $extraState = [],
+	) {
+		parent::__construct($owner, $name, $values, $rawChildren, $rawPlugins, $extraState);
+		$this->requireCollectionParent(static::class);
+	}
+
+	protected static function defaultLoader(): ?string
 	{
-		return array_replace(parent::definitionDefaults(), [
-			'loader' => HasOneLoader::class,
-			'persistencePlanner' => HasOnePersistencePlanner::class,
-		]);
+		return HasOneLoader::class;
+	}
+
+	protected static function defaultPersistencePlanner(): ?string
+	{
+		return HasOnePersistencePlanner::class;
+	}
+
+	public function validateForBuild(DefinitionBuildContext $context): void
+	{
+		$this->validateRequiredTargetAndKeys($context);
+		$this->validateBaseRelationForBuild($context);
 	}
 
 	public function getForeignKeySpecs(): array
 	{
-		$parent = $this->getParent()->getName();
+		$parent = $this->requireCollectionParent(static::class)->getName();
 
 		return [
 			new ForeignKeySpec(
@@ -33,11 +66,5 @@ class HasOneRelation extends AbstractRelation
 				onUpdate: $this->getExplicitOnUpdate(),
 			),
 		];
-	}
-
-	protected function initializeRuntimeState(): void
-	{
-		parent::initializeRuntimeState();
-		$this->requireCollectionParent(static::class);
 	}
 }

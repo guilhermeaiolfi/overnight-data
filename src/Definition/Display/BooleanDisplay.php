@@ -6,87 +6,75 @@ namespace ON\Data\Definition\Display;
 
 class BooleanDisplay extends RawDisplay
 {
-	protected static function definitionDefaults(): array
+	protected static function optionSchema(): array
 	{
-		return array_replace(parent::definitionDefaults(), [
-			'labelOn' => null,
-			'labelOff' => null,
-			'iconOn' => null,
-			'iconOff' => null,
-			'colorOn' => null,
-			'colorOff' => null,
-		]);
+		return parent::optionSchema() + [
+			'labelOn' => ['?string', null],
+			'labelOff' => ['?string', null],
+			'iconOn' => ['?string', null],
+			'iconOff' => ['?string', null],
+			'colorOn' => ['?string', null],
+			'colorOff' => ['?string', null],
+		];
 	}
 
-	public function labelOn(string $label): self
+	public function labelOn(?string $label): static
 	{
-		$this->set('labelOn', $label);
-
-		return $this;
+		return $this->set('labelOn', $label);
 	}
 
 	public function getLabelOn(): ?string
 	{
-		return is_string($this->get('labelOn')) ? $this->get('labelOn') : null;
+		return $this->getNullableString('labelOn');
 	}
 
-	public function labelOff(string $label): self
+	public function labelOff(?string $label): static
 	{
-		$this->set('labelOff', $label);
-
-		return $this;
+		return $this->set('labelOff', $label);
 	}
 
 	public function getLabelOff(): ?string
 	{
-		return is_string($this->get('labelOff')) ? $this->get('labelOff') : null;
+		return $this->getNullableString('labelOff');
 	}
 
-	public function iconOn(string $icon): self
+	public function iconOn(?string $icon): static
 	{
-		$this->set('iconOn', $icon);
-
-		return $this;
+		return $this->set('iconOn', $icon);
 	}
 
 	public function getIconOn(): ?string
 	{
-		return is_string($this->get('iconOn')) ? $this->get('iconOn') : null;
+		return $this->getNullableString('iconOn');
 	}
 
-	public function iconOff(string $icon): self
+	public function iconOff(?string $icon): static
 	{
-		$this->set('iconOff', $icon);
-
-		return $this;
+		return $this->set('iconOff', $icon);
 	}
 
 	public function getIconOff(): ?string
 	{
-		return is_string($this->get('iconOff')) ? $this->get('iconOff') : null;
+		return $this->getNullableString('iconOff');
 	}
 
-	public function colorOn(string $color): self
+	public function colorOn(?string $color): static
 	{
-		$this->set('colorOn', $color);
-
-		return $this;
+		return $this->set('colorOn', $color);
 	}
 
 	public function getColorOn(): ?string
 	{
-		return is_string($this->get('colorOn')) ? $this->get('colorOn') : null;
+		return $this->getNullableString('colorOn');
 	}
 
-	public function colorOff(string $color): self
+	public function colorOff(?string $color): static
 	{
-		$this->set('colorOff', $color);
-
-		return $this;
+		return $this->set('colorOff', $color);
 	}
 
 	public function getColorOff(): ?string
 	{
-		return is_string($this->get('colorOff')) ? $this->get('colorOff') : null;
+		return $this->getNullableString('colorOff');
 	}
 }

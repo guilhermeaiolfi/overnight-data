@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\ON\Data\Definition;
 
 use ON\Data\Definition\Collection\Collection;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Exception\DefinitionNameConflictException;
 use ON\Data\Definition\Field\Field;
 use ON\Data\Definition\Registry;
@@ -15,8 +16,8 @@ final class DefinitionMemberNameConflictTest extends TestCase
 {
 	public function testRelationFollowedByFieldIsRejectedWithoutMutatingStorage(): void
 	{
-		$registry = new Registry();
-		$users = $registry->collection('users');
+		$definitions = new Definitions();
+		$users = $definitions->collection('users');
 		$users->relation('posts', HasManyRelation::class);
 
 		try {
@@ -29,13 +30,13 @@ final class DefinitionMemberNameConflictTest extends TestCase
 
 		self::assertTrue($users->hasRelation('posts'));
 		self::assertFalse($users->hasField('posts'));
-		self::assertArrayNotHasKey('posts', $registry->all()['collections']['users']['fields']);
+		self::assertArrayNotHasKey('posts', $definitions->toArray()['collections']['users']['fields'] ?? []);
 	}
 
 	public function testFieldFollowedByRelationIsRejectedWithoutMutatingStorage(): void
 	{
-		$registry = new Registry();
-		$users = $registry->collection('users');
+		$definitions = new Definitions();
+		$users = $definitions->collection('users');
 		$users->field('posts', 'string');
 
 		try {
@@ -48,13 +49,13 @@ final class DefinitionMemberNameConflictTest extends TestCase
 
 		self::assertTrue($users->hasField('posts'));
 		self::assertFalse($users->hasRelation('posts'));
-		self::assertArrayNotHasKey('posts', $registry->all()['collections']['users']['relations']);
+		self::assertArrayNotHasKey('posts', $definitions->toArray()['collections']['users']['relations'] ?? []);
 	}
 
 	public function testDirectFieldMapMutationPathHonorsRelationConflict(): void
 	{
-		$registry = new Registry();
-		$users = $registry->collection('users');
+		$definitions = new Definitions();
+		$users = $definitions->collection('users');
 		$users->relation('posts', HasManyRelation::class);
 
 		$this->expectException(DefinitionNameConflictException::class);
@@ -64,8 +65,8 @@ final class DefinitionMemberNameConflictTest extends TestCase
 
 	public function testDirectRelationMapMutationPathHonorsFieldConflict(): void
 	{
-		$registry = new Registry();
-		$users = $registry->collection('users');
+		$definitions = new Definitions();
+		$users = $definitions->collection('users');
 		$users->field('posts', 'string');
 
 		$this->expectException(DefinitionNameConflictException::class);
@@ -75,7 +76,7 @@ final class DefinitionMemberNameConflictTest extends TestCase
 
 	public function testRepeatedValidFieldLookupPreservesWrapperIdentity(): void
 	{
-		$users = (new Registry())->collection('users');
+		$users = (new Definitions())->collection('users');
 
 		$field = $users->field('name', 'string');
 
@@ -85,7 +86,7 @@ final class DefinitionMemberNameConflictTest extends TestCase
 
 	public function testRepeatedValidRelationLookupPreservesWrapperIdentityAndClassChecks(): void
 	{
-		$users = (new Registry())->collection('users');
+		$users = (new Definitions())->collection('users');
 
 		$relation = $users->relation('posts', HasManyRelation::class);
 
@@ -96,22 +97,21 @@ final class DefinitionMemberNameConflictTest extends TestCase
 
 	public function testRestoredCollectionCollisionIsRejectedOnWrapperRestore(): void
 	{
-		$registry = new Registry([
+		$registry = Registry::fromArray([
+			'kind' => Registry::FORMAT_KIND,
+			'version' => Registry::FORMAT_VERSION,
 			'collections' => [
 				'users' => [
 					'class' => Collection::class,
-					'table' => 'users',
+					'values' => ['table' => 'users'],
 					'fields' => [
-						'posts' => ['class' => Field::class, 'type' => 'string'],
+						'posts' => ['class' => Field::class, 'values' => ['type' => 'string']],
 					],
 					'relations' => [
 						'posts' => ['class' => HasManyRelation::class],
 					],
-					'metadata' => [],
-					'primaryKey' => [],
 				],
 			],
-			'views' => [],
 		]);
 
 		$this->expectException(DefinitionNameConflictException::class);
@@ -121,9 +121,13 @@ final class DefinitionMemberNameConflictTest extends TestCase
 
 	public function testSameNameInSeparateDefinitionsRemainsValid(): void
 	{
-		$registry = new Registry();
-		$registry->collection('users')->field('posts', 'string');
-		$registry->collection('articles')->relation('posts', HasManyRelation::class);
+		$definitions = new Definitions();
+		$definitions->collection('users')->field('posts', 'string');
+		$definitions->collection('articles')->relation('posts', HasManyRelation::class)->collection('users')->innerKey('id')->outerKey('id')->end();
+		$definitions->collection('articles')->field('id', 'int')->end();
+		$definitions->collection('users')->field('id', 'int')->end();
+
+		$registry = $definitions->build();
 
 		self::assertTrue($registry->getCollection('users')?->hasField('posts'));
 		self::assertTrue($registry->getCollection('articles')?->hasRelation('posts'));
@@ -131,19 +135,20 @@ final class DefinitionMemberNameConflictTest extends TestCase
 
 	public function testRejectedMutationLeavesExportCanonical(): void
 	{
-		$registry = new Registry();
-		$users = $registry->collection('users');
+		$definitions = new Definitions();
+		$users = $definitions->collection('users');
 		$users->field('posts', 'string');
-		$before = $registry->all();
+		$before = $definitions->toArray();
 
 		try {
 			$users->relation('posts', HasManyRelation::class);
 			self::fail('Expected field/relation name conflict.');
 		} catch (DefinitionNameConflictException) {
-			self::assertSame($before, $registry->all());
-			self::assertSame(Field::class, $registry->all()['collections']['users']['fields']['posts']['class']);
-			self::assertSame('string', $registry->all()['collections']['users']['fields']['posts']['type']);
-			self::assertArrayNotHasKey('posts', $registry->all()['collections']['users']['relations']);
+			$after = $definitions->toArray();
+			self::assertSame($before, $after);
+			self::assertSame(Field::class, $after['collections']['users']['fields']['posts']['class']);
+			self::assertSame('string', $after['collections']['users']['fields']['posts']['values']['type']);
+			self::assertArrayNotHasKey('relations', $after['collections']['users']);
 		}
 	}
 }

@@ -6,74 +6,64 @@ namespace ON\Data\Definition\Interface;
 
 class CodeInterface extends AbstractInterface
 {
-	protected static function definitionDefaults(): array
+	protected static function optionSchema(): array
 	{
-		return array_replace(parent::definitionDefaults(), [
-			'line_numbers' => false,
-			'wrapping' => false,
-			'language' => null,
-			'template' => null,
-			'limit' => 255,
-		]);
+		return [
+			'line_numbers' => ['bool', false],
+			'wrapping' => ['bool', false],
+			'language' => ['?string', null],
+			'template' => ['?string', null],
+			'limit' => ['int', 255],
+		];
 	}
 
-	public function language(array $language): self
+	public function language(?string $language): static
 	{
-		$this->set('language', $language);
-
-		return $this;
+		return $this->set('language', $language);
 	}
 
 	public function getLanguage(): ?string
 	{
-		return is_string($this->get('language')) ? $this->get('language') : null;
+		return $this->getNullableString('language');
 	}
 
-	public function wrapping(bool $wrapping): self
+	public function wrapping(bool $wrapping): static
 	{
-		$this->set('wrapping', $wrapping);
-
-		return $this;
+		return $this->set('wrapping', $wrapping);
 	}
 
 	public function isWrapping(): bool
 	{
-		return (bool) $this->get('wrapping');
+		return $this->getBool('wrapping');
 	}
 
-	public function showLineNumbers(bool $line_numbers): self
+	public function showLineNumbers(bool $lineNumbers): static
 	{
-		$this->set('line_numbers', $line_numbers);
-
-		return $this;
+		return $this->set('line_numbers', $lineNumbers);
 	}
 
 	public function shouldShowLineNumbers(): bool
 	{
-		return (bool) $this->get('line_numbers');
+		return $this->getBool('line_numbers');
 	}
 
-	public function limit(int $limit): self
+	public function limit(int $limit): static
 	{
-		$this->set('limit', $limit);
-
-		return $this;
+		return $this->set('limit', $limit);
 	}
 
 	public function getLimit(): int
 	{
-		return (int) $this->get('limit');
+		return $this->getInt('limit', 255);
 	}
 
-	public function template(string $template): self
+	public function template(?string $template): static
 	{
-		$this->set('template', $template);
-
-		return $this;
+		return $this->set('template', $template);
 	}
 
 	public function getTemplate(): ?string
 	{
-		return is_string($this->get('template')) ? $this->get('template') : null;
+		return $this->getNullableString('template');
 	}
 }

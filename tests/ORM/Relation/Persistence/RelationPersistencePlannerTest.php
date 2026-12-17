@@ -7,6 +7,7 @@ namespace Tests\ON\Data\ORM\Relation\Persistence;
 use ON\Data\Database\Pdo\PdoConnection;
 use ON\Data\Database\Sql\SqlCommandExecutor;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\Definition\Relation\RelationInterface;
@@ -73,7 +74,8 @@ final class RelationPersistencePlannerTest extends TestCase
 
 	public function testChangedRelationWithMissingDefinitionThrows(): void
 	{
-		$users = (new Registry())->collection('users')->primaryKey('id')->field('id', 'int')->end();
+		$users = (new Definitions())->collection('users')->primaryKey('id')->field('id', 'int')->end()
+			->end()->build()->getCollection('users');
 		$owner = RecordState::new($users);
 		$records = new RecordStateStore();
 		$records->add($owner);
@@ -344,13 +346,13 @@ final class RelationPersistencePlannerTest extends TestCase
 		$pdo->exec("INSERT INTO posts VALUES (1, 'Post 1', 10)");
 		$pdo->exec("INSERT INTO posts VALUES (2, 'Stolen', 99)");
 
-		$registry = new Registry();
-		$registry->collection('posts')
+		$definitions = new Definitions();
+		$definitions->collection('posts')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('title', 'string')->end()
 			->field('user_id', 'int')->end();
-		$users = $registry->collection('users')
+		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('name', 'string')->end();
@@ -358,6 +360,8 @@ final class RelationPersistencePlannerTest extends TestCase
 			->innerKey('id')
 			->outerKey('user_id')
 			->persistencePlanner(RecordingRelationPersistencePlanner::class);
+		$registry = $definitions->build();
+		$users = $registry->getCollection('users');
 		$posts = $registry->getCollection('posts');
 		self::assertInstanceOf(CollectionInterface::class, $posts);
 
@@ -437,9 +441,9 @@ final class RelationPersistencePlannerTest extends TestCase
 
 	private function registryWithRelation(?string $planner = null, bool $useCustomRelation = false): Registry
 	{
-		$registry = new Registry();
-		$registry->collection('posts')->primaryKey('id')->field('id', 'int')->end()->field('title', 'string')->end()->end();
-		$users = $registry->collection('users')
+		$definitions = new Definitions();
+		$definitions->collection('posts')->primaryKey('id')->field('id', 'int')->end()->field('title', 'string')->end()->end();
+		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('name', 'string')->end();
@@ -451,14 +455,14 @@ final class RelationPersistencePlannerTest extends TestCase
 			$relation->persistencePlanner($planner);
 		}
 
-		return $registry;
+		return $definitions->build();
 	}
 
 	private function registryWithOneRelation(?string $planner = null): Registry
 	{
-		$registry = new Registry();
-		$registry->collection('profiles')->primaryKey('id')->field('id', 'int')->end()->field('user_id', 'int')->end()->end();
-		$users = $registry->collection('users')
+		$definitions = new Definitions();
+		$definitions->collection('profiles')->primaryKey('id')->field('id', 'int')->end()->field('user_id', 'int')->end()->end();
+		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('name', 'string')->end();
@@ -468,21 +472,28 @@ final class RelationPersistencePlannerTest extends TestCase
 			$relation->persistencePlanner($planner);
 		}
 
-		return $registry;
+		return $definitions->build();
 	}
 
 	private function registryWithManyAndOneRelations(): Registry
 	{
-		$registry = $this->registryWithRelation(RecordingRelationPersistencePlanner::class);
-		$registry->collection('profiles')->primaryKey('id')->field('user_id', 'int')->end()->end();
-		$users = $registry->getCollection('users');
-		self::assertInstanceOf(CollectionInterface::class, $users);
+		$definitions = new Definitions();
+		$definitions->collection('posts')->primaryKey('id')->field('id', 'int')->end()->field('title', 'string')->end()->end();
+		$definitions->collection('profiles')->primaryKey('id')->field('id', 'int')->end()->field('user_id', 'int')->end()->end();
+		$users = $definitions->collection('users')
+			->primaryKey('id')
+			->field('id', 'int')->end()
+			->field('name', 'string')->end();
+		$users->hasMany('posts', 'posts')
+			->innerKey('id')
+			->outerKey('id')
+			->persistencePlanner(RecordingRelationPersistencePlanner::class);
 		$users->hasOne('profile', 'profiles')
 			->innerKey('id')
 			->outerKey('user_id')
 			->persistencePlanner(RecordingRelationPersistencePlanner::class);
 
-		return $registry;
+		return $definitions->build();
 	}
 
 	/**
@@ -490,15 +501,18 @@ final class RelationPersistencePlannerTest extends TestCase
 	 */
 	private function registryWithHasManyRelation(): array
 	{
-		$registry = new Registry();
-		$posts = $registry->collection('posts')
+		$definitions = new Definitions();
+		$posts = $definitions->collection('posts')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('user_id', 'int')->end();
-		$users = $registry->collection('users')
+		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end();
 		$users->hasMany('posts', 'posts')->innerKey('id')->outerKey('user_id');
+		$registry = $definitions->build();
+		$posts = $registry->getCollection('posts');
+		$users = $registry->getCollection('users');
 
 		return [$users, $posts];
 	}
@@ -508,15 +522,18 @@ final class RelationPersistencePlannerTest extends TestCase
 	 */
 	private function registryWithBelongsToRelation(): array
 	{
-		$registry = new Registry();
-		$users = $registry->collection('users')
+		$definitions = new Definitions();
+		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end();
-		$posts = $registry->collection('posts')
+		$posts = $definitions->collection('posts')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('author_id', 'int')->end();
 		$posts->belongsTo('author', 'users')->innerKey('author_id')->outerKey('id');
+		$registry = $definitions->build();
+		$users = $registry->getCollection('users');
+		$posts = $registry->getCollection('posts');
 
 		return [$posts, $users];
 	}
@@ -526,15 +543,18 @@ final class RelationPersistencePlannerTest extends TestCase
 	 */
 	private function registryWithDefaultHasOneRelation(): array
 	{
-		$registry = new Registry();
-		$profiles = $registry->collection('profiles')
+		$definitions = new Definitions();
+		$profiles = $definitions->collection('profiles')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('user_id', 'int')->end();
-		$users = $registry->collection('users')
+		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end();
 		$users->hasOne('profile', 'profiles')->innerKey('id')->outerKey('user_id');
+		$registry = $definitions->build();
+		$profiles = $registry->getCollection('profiles');
+		$users = $registry->getCollection('users');
 
 		return [$users, $profiles];
 	}
@@ -573,16 +593,16 @@ final class RelationPersistencePlannerTest extends TestCase
 	 */
 	private function registryWithM2MRelation(): array
 	{
-		$registry = new Registry();
-		$registry->collection('tags')->primaryKey('id')->field('id', 'int')->end()->end();
-		$registry->collection('user_tag')
+		$definitions = new Definitions();
+		$definitions->collection('tags')->primaryKey('id')->field('id', 'int')->end()->end();
+		$definitions->collection('user_tag')
 			->field('user_id', 'int')->end()
 			->field('tag_id', 'int')->end()
 			->end();
-		$users = $registry->collection('users')
+		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end();
-		$relation = $users->relation('tags', M2MRelation::class)
+		$users->relation('tags', M2MRelation::class)
 			->collection('tags')
 			->innerKey('id')
 			->outerKey('id')
@@ -590,6 +610,9 @@ final class RelationPersistencePlannerTest extends TestCase
 				->innerKey('user_id')
 				->outerKey('tag_id')
 				->end();
+		$registry = $definitions->build();
+		$users = $registry->getCollection('users');
+		$relation = $users->getRelation('tags');
 
 		self::assertInstanceOf(M2MRelation::class, $relation);
 		$tags = $registry->getCollection('tags');

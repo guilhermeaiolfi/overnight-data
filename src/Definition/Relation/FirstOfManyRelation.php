@@ -14,12 +14,14 @@ use ON\Data\Query\Relation\Loader\FirstOfManyLoader;
  */
 class FirstOfManyRelation extends HasManyRelation
 {
-	protected static function definitionDefaults(): array
+	protected static function defaultLoader(): ?string
 	{
-		return array_replace(parent::definitionDefaults(), [
-			'loader' => FirstOfManyLoader::class,
-			'persistencePlanner' => null,
-		]);
+		return FirstOfManyLoader::class;
+	}
+
+	protected static function defaultPersistencePlanner(): ?string
+	{
+		return null;
 	}
 
 	public function getCardinality(): RelationCardinality

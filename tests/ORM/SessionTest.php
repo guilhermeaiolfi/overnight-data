@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Tests\ON\Data\ORM;
 
 use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\Definition\Registry;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Mapper\Mapper\MapperInterface;
@@ -138,13 +138,29 @@ final class SessionTest extends TestCase
 
 	public function testCustomMapperExposesPrivateRelationsForCreateSyncAndFlush(): void
 	{
-		[$users, $posts] = $this->usersWithDefaultHasManyPosts();
-		$profiles = $users->getRegistry()->collection('profiles')
+		$definitions = new Definitions();
+		$definitions->collection('posts')
+			->primaryKey('id')
+			->field('id', 'int')->end()
+			->field('title', 'string')->end()
+			->field('user_id', 'int')->end()
+			->end();
+		$definitions->collection('profiles')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('label', 'string')->end()
-			->field('user_id', 'int')->end();
-		$users->hasOne('profile', 'profiles')->innerKey('id')->outerKey('user_id');
+			->field('user_id', 'int')->end()
+			->end();
+		$userDraft = $definitions->collection('users')
+			->primaryKey('id')
+			->field('id', 'int')->end()
+			->field('name', 'string')->end();
+		$userDraft->hasMany('posts', 'posts')->innerKey('id')->outerKey('user_id');
+		$userDraft->hasOne('profile', 'profiles')->innerKey('id')->outerKey('user_id');
+		$registry = $definitions->build();
+		$users = $registry->getCollection('users');
+		$posts = $registry->getCollection('posts');
+		$profiles = $registry->getCollection('profiles');
 		$schema = $this->userTemplateSchemaFor($users);
 		$profileRelation = new RepresentationRelationSchema('profile', $users, 'profile', $this->profileTemplateSchemaFor($profiles));
 		$postsRelation = new RepresentationRelationSchema('posts', $users, 'posts', $this->postTemplateSchemaFor($posts));
@@ -1720,9 +1736,9 @@ final class SessionTest extends TestCase
 
 	private function usersWithPosts(): CollectionInterface
 	{
-		$registry = new Registry();
-		$registry->collection('posts')->primaryKey('id')->field('id', 'int')->end()->field('title', 'string')->end()->end();
-		$users = $registry->collection('users')
+		$definitions = new Definitions();
+		$definitions->collection('posts')->primaryKey('id')->field('id', 'int')->end()->field('title', 'string')->end()->end();
+		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('name', 'string')->end();
@@ -1730,15 +1746,17 @@ final class SessionTest extends TestCase
 			->innerKey('id')
 			->outerKey('id')
 			->persistencePlanner(RecordingRelationPersistencePlanner::class);
+		$registry = $definitions->build();
+		$users = $registry->getCollection('users');
 
 		return $users;
 	}
 
 	private function usersWithProfile(): CollectionInterface
 	{
-		$registry = new Registry();
-		$registry->collection('profiles')->primaryKey('id')->field('id', 'int')->end()->field('user_id', 'int')->end()->end();
-		$users = $registry->collection('users')
+		$definitions = new Definitions();
+		$definitions->collection('profiles')->primaryKey('id')->field('id', 'int')->end()->field('user_id', 'int')->end()->end();
+		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('name', 'string')->end();
@@ -1746,6 +1764,8 @@ final class SessionTest extends TestCase
 			->innerKey('id')
 			->outerKey('user_id')
 			->persistencePlanner(RecordingRelationPersistencePlanner::class);
+		$registry = $definitions->build();
+		$users = $registry->getCollection('users');
 
 		return $users;
 	}
@@ -1755,21 +1775,21 @@ final class SessionTest extends TestCase
 	 */
 	private function usersWithTags(): array
 	{
-		$registry = new Registry();
-		$registry->collection('tags')
+		$definitions = new Definitions();
+		$definitions->collection('tags')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('label', 'string')->end()
 			->end();
-		$registry->collection('user_tag')
+		$definitions->collection('user_tag')
 			->field('user_id', 'int')->end()
 			->field('tag_id', 'int')->end()
 			->end();
-		$users = $registry->collection('users')
+		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('name', 'string')->end();
-		$relation = $users->relation('tags', M2MRelation::class)
+		$users->relation('tags', M2MRelation::class)
 			->collection('tags')
 			->innerKey('id')
 			->outerKey('id')
@@ -1777,6 +1797,9 @@ final class SessionTest extends TestCase
 				->innerKey('user_id')
 				->outerKey('tag_id')
 				->end();
+		$registry = $definitions->build();
+		$users = $registry->getCollection('users');
+		$relation = $users->getRelation('tags');
 
 		self::assertInstanceOf(M2MRelation::class, $relation);
 		$tags = $registry->getCollection('tags');
@@ -1792,20 +1815,22 @@ final class SessionTest extends TestCase
 	 */
 	private function usersWithNullablePosts(): array
 	{
-		$registry = new Registry();
-		$registry->collection('posts')
+		$definitions = new Definitions();
+		$definitions->collection('posts')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('title', 'string')->end()
 			->field('user_id', 'int')->end()
 			->end();
-		$posts = $registry->getCollection('posts');
-		$users = $registry->collection('users')
+		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('name', 'string')->end();
-		self::assertInstanceOf(CollectionInterface::class, $posts);
 		$users->hasMany('posts', 'posts')->innerKey('id')->outerKey('user_id')->nullable(true);
+		$registry = $definitions->build();
+		$users = $registry->getCollection('users');
+		$posts = $registry->getCollection('posts');
+		self::assertInstanceOf(CollectionInterface::class, $posts);
 
 		return [$users, $posts];
 	}
@@ -1815,28 +1840,28 @@ final class SessionTest extends TestCase
 	 */
 	private function postsWithAuthorAndTags(): array
 	{
-		$registry = new Registry();
-		$registry->collection('users')
+		$definitions = new Definitions();
+		$definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('name', 'string')->end()
 			->end();
-		$registry->collection('tags')
+		$definitions->collection('tags')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('label', 'string')->end()
 			->end();
-		$registry->collection('post_tag')
+		$definitions->collection('post_tag')
 			->field('post_id', 'int')->end()
 			->field('tag_id', 'int')->end()
 			->end();
-		$posts = $registry->collection('posts')
+		$posts = $definitions->collection('posts')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('title', 'string')->end()
 			->field('author_id', 'int')->end();
 		$posts->belongsTo('author', 'users')->innerKey('author_id')->outerKey('id');
-		$relation = $posts->relation('tags', M2MRelation::class)
+		$posts->relation('tags', M2MRelation::class)
 			->collection('tags')
 			->innerKey('id')
 			->outerKey('id')
@@ -1844,6 +1869,9 @@ final class SessionTest extends TestCase
 				->innerKey('post_id')
 				->outerKey('tag_id')
 				->end();
+		$registry = $definitions->build();
+		$posts = $registry->getCollection('posts');
+		$relation = $posts->getRelation('tags');
 
 		self::assertInstanceOf(M2MRelation::class, $relation);
 		$users = $registry->getCollection('users');
@@ -1861,13 +1889,13 @@ final class SessionTest extends TestCase
 	 */
 	private function compositeOwnersWithChildren(): array
 	{
-		$registry = new Registry();
-		$children = $registry->collection('children')
+		$definitions = new Definitions();
+		$children = $definitions->collection('children')
 			->primaryKey('tenant_ref', 'user_ref')
 			->field('label', 'string')->end()
 			->field('tenant_ref', 'int')->end()
 			->field('user_ref', 'int')->end();
-		$owners = $registry->collection('owners')
+		$owners = $definitions->collection('owners')
 			->primaryKey('tenant_id', 'user_id')
 			->field('tenant_id', 'int')->end()
 			->field('user_id', 'int')->end()
@@ -1875,6 +1903,9 @@ final class SessionTest extends TestCase
 		$owners->hasMany('children', 'children')
 			->innerKey(['tenant_id', 'user_id'])
 			->outerKey(['tenant_ref', 'user_ref']);
+		$registry = $definitions->build();
+		$children = $registry->getCollection('children');
+		$owners = $registry->getCollection('owners');
 
 		return [$owners, $children];
 	}
@@ -1884,20 +1915,22 @@ final class SessionTest extends TestCase
 	 */
 	private function usersWithDefaultHasManyPosts(): array
 	{
-		$registry = new Registry();
-		$registry->collection('posts')
+		$definitions = new Definitions();
+		$definitions->collection('posts')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('title', 'string')->end()
 			->field('user_id', 'int')->end()
 			->end();
-		$posts = $registry->getCollection('posts');
-		$users = $registry->collection('users')
+		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('name', 'string')->end();
-		self::assertInstanceOf(CollectionInterface::class, $posts);
 		$users->hasMany('posts', 'posts')->innerKey('id')->outerKey('user_id');
+		$registry = $definitions->build();
+		$users = $registry->getCollection('users');
+		$posts = $registry->getCollection('posts');
+		self::assertInstanceOf(CollectionInterface::class, $posts);
 
 		return [$users, $posts];
 	}
@@ -1907,20 +1940,22 @@ final class SessionTest extends TestCase
 	 */
 	private function usersWithDefaultHasOneProfile(): array
 	{
-		$registry = new Registry();
-		$registry->collection('profiles')
+		$definitions = new Definitions();
+		$definitions->collection('profiles')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('label', 'string')->end()
 			->field('user_id', 'int')->end()
 			->end();
-		$profiles = $registry->getCollection('profiles');
-		$users = $registry->collection('users')
+		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('name', 'string')->end();
-		self::assertInstanceOf(CollectionInterface::class, $profiles);
 		$users->hasOne('profile', 'profiles')->innerKey('id')->outerKey('user_id');
+		$registry = $definitions->build();
+		$users = $registry->getCollection('users');
+		$profiles = $registry->getCollection('profiles');
+		self::assertInstanceOf(CollectionInterface::class, $profiles);
 
 		return [$users, $profiles];
 	}
@@ -1930,31 +1965,34 @@ final class SessionTest extends TestCase
 	 */
 	private function postsWithDefaultBelongsToAuthor(): array
 	{
-		$registry = new Registry();
-		$registry->collection('users')
+		$definitions = new Definitions();
+		$definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('name', 'string')->end()
 			->end();
-		$users = $registry->getCollection('users');
-		$posts = $registry->collection('posts')
+		$posts = $definitions->collection('posts')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('title', 'string')->end()
 			->field('author_id', 'int')->end();
-		self::assertInstanceOf(CollectionInterface::class, $users);
 		$posts->belongsTo('author', 'users')->innerKey('author_id')->outerKey('id');
+		$registry = $definitions->build();
+		$posts = $registry->getCollection('posts');
+		$users = $registry->getCollection('users');
+		self::assertInstanceOf(CollectionInterface::class, $users);
 
 		return [$posts, $users];
 	}
 
 	private function compositeMemberships(): CollectionInterface
 	{
-		return (new Registry())
+		return (new Definitions())
 			->collection('memberships')
 			->primaryKey('user_id', 'group_id')
 			->field('user_id', 'int')->end()
-			->field('group_id', 'int')->end();
+			->field('group_id', 'int')->end()
+			->end()->build()->getCollection('memberships');
 	}
 }
 

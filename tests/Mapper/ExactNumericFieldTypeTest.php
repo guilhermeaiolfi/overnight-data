@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Tests\ON\Data\Mapper;
 
 use InvalidArgumentException;
-use ON\Data\Definition\Registry;
+use ON\Data\Definition\Definitions;
 use ON\Data\Mapper\Field\BigIntFieldType;
 use ON\Data\Mapper\Field\DecimalFieldType;
 use function ON\Data\Mapper\map;
@@ -132,11 +132,13 @@ final class ExactNumericFieldTypeTest extends TestCase
 
 	public function testBigPrimaryAliasDoesNotModifyDefinitionPrimaryKeyMetadata(): void
 	{
-		$registry = new Registry();
-		$definition = $registry->collection('orders')
+		$definitions = new Definitions();
+		$definition = $definitions->collection('orders')
 			->field('id', 'bigprimary')
 			->end()
 			->primaryKey('id');
+		$registry = $definitions->build();
+		$definition = $registry->getCollection('orders');
 		$before = $definition->getPrimaryKey();
 
 		$result = map(['id' => '9223372036854775808'])
@@ -151,10 +153,12 @@ final class ExactNumericFieldTypeTest extends TestCase
 
 	private function numbersDefinition(): object
 	{
-		$registry = new Registry();
-		$definition = $registry->collection('numbers');
+		$definitions = new Definitions();
+		$definition = $definitions->collection('numbers');
 		$definition->field('id', 'bigint');
 		$definition->field('amount', 'decimal');
+		$registry = $definitions->build();
+		$definition = $registry->getCollection('numbers');
 
 		return $definition;
 	}

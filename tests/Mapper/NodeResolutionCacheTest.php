@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Tests\ON\Data\Mapper;
 
 use LogicException;
-use ON\Data\Definition\Registry;
+use ON\Data\Definition\Definitions;
 use ON\Data\Mapper\FieldMap;
 use function ON\Data\Mapper\map;
 use ON\Data\Mapper\Mapper\MapperInterface;
@@ -56,9 +56,11 @@ final class NodeResolutionCacheTest extends TestCase
 
 	public function testDefinitionLeafResolutionIsReusedAcrossDirectCollectionItems(): void
 	{
-		$registry = new Registry();
-		$definition = $registry->collection('users');
+		$definitions = new Definitions();
+		$definition = $definitions->collection('users');
 		$definition->field('id', 'int');
+		$registry = $definitions->build();
+		$definition = $registry->getCollection('users');
 
 		$result = map([
 			['id' => 1],

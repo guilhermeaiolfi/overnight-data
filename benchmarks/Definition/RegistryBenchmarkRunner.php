@@ -16,14 +16,15 @@ final class RegistryBenchmarkRunner
 	/** @return array<string, mixed> */
 	public function run(int $modules): array
 	{
-		$registry = DefinitionSchemaFixture::author($modules);
+		$definitions = DefinitionSchemaFixture::declare($modules);
+		$registry = $definitions->build();
 		$file = tempnam(sys_get_temp_dir(), 'ondata-bench-');
 		if ($file === false) {
 			throw new RuntimeException('Could not create temporary cache file.');
 		}
 
 		try {
-			$source = self::renderCachePhp($registry->all());
+			$source = self::renderCachePhp($registry->toArray());
 			if (file_put_contents($file, $source) !== strlen($source)) {
 				throw new RuntimeException('Could not write cache file.');
 			}
@@ -31,28 +32,29 @@ final class RegistryBenchmarkRunner
 			// A real PHP cache round-trip breaks references into the live definition graph.
 			$data = require $file;
 			DefinitionSchemaFixture::assertDetached($data);
-			if ($data !== $registry->all() || count($data['collections']) !== 6 * $modules) {
+			if ($data !== $registry->toArray() || count($data['collections']) !== 6 * $modules) {
 				throw new RuntimeException('Unexpected cached schema.');
 			}
 
 			$target = DefinitionSchemaFixture::firstAccessTarget($modules);
 			$targets = DefinitionSchemaFixture::repeatedLookupTargets($modules);
 			$count = count($targets);
-			$hot = new Registry($data);
+			$hot = Registry::fromArray($data);
 			foreach ($targets as $lookup) {
 				self::probeHotLookup($hot, $lookup);
 			}
 
 			$stages = [
 				'author_build' => self::measure(static fn () => DefinitionSchemaFixture::author($modules)),
-				'export_array' => self::measure($registry->all(...)),
+				'rebuild' => self::measure(static fn () => $definitions->build()),
+				'export_array' => self::measure($registry->toArray(...)),
 				'cache_generate' => self::measure(static fn () => self::renderCachePhp($data)),
 				'cache_load' => self::measure(static fn () => require $file),
-				'restore_warm' => self::measure(static fn () => new Registry($data), 100),
+				'restore_warm' => self::measure(static fn () => Registry::fromArray($data), 100),
 				'first_access' => self::measure(
 					static fn (int $i, array $fresh) => self::probeFirstAccess($fresh[$i], $target),
 					20,
-					static fn (int $size) => array_map(static fn () => new Registry($data), range(1, $size)),
+					static fn (int $size) => array_map(static fn () => Registry::fromArray($data), range(1, $size)),
 				),
 				'repeated_lookup' => self::measure(
 					static fn (int $i) => self::probeHotLookup($hot, $targets[$i % $count]),
@@ -63,8 +65,8 @@ final class RegistryBenchmarkRunner
 
 			return [
 				'collections' => count($data['collections']),
-				'fields' => array_sum(array_map('count', array_column($data['collections'], 'fields'))),
-				'relations' => array_sum(array_map('count', array_column($data['collections'], 'relations'))),
+				'fields' => array_sum(array_map(static fn (array $collection): int => count($collection['fields'] ?? []), $data['collections'])),
+				'relations' => array_sum(array_map(static fn (array $collection): int => count($collection['relations'] ?? []), $data['collections'])),
 				'cache_bytes' => strlen($source),
 				'cached_by_opcache' => function_exists('opcache_is_script_cached') && opcache_is_script_cached($file),
 				'stages' => $stages,
@@ -150,7 +152,7 @@ final class RegistryBenchmarkRunner
 			+ ($field->isNullable() ? 1 : 0)
 			+ strlen($relation->getCollectionName())
 			+ count($relation->getInnerKeys())
-			+ strlen((string) $collection->metadata('domain'));
+			+ strlen((string) $collection->getMetadata('domain'));
 
 		if ($target->hasUiPlugin) {
 			$ui = $field->getPlugin(UiDefinitionPlugin::class);

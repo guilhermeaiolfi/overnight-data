@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Tests\ON\Data\Mapper;
 
 use DateTimeImmutable;
-use ON\Data\Definition\Registry;
+use ON\Data\Definition\Definitions;
 use ON\Data\Mapper\FieldMap;
 use function ON\Data\Mapper\map;
 use ON\Data\Mapper\Representation\StorageRepresentation;
@@ -91,12 +91,14 @@ final class FieldMapIntegrationTest extends TestCase
 
 	public function testFieldMapOverridesDefinitionOnlyOnExplicitPathsAndCoexistsWithArgs(): void
 	{
-		$registry = new Registry();
-		$definition = $registry->collection('orders');
+		$definitions = new Definitions();
+		$definition = $definitions->collection('orders');
 		$definition->field('id', 'int');
 		$definition->field('amount', 'float');
 		$definition->field('flag', 'bool');
-		$definitionBefore = $registry->all();
+		$registry = $definitions->build();
+		$definition = $registry->getCollection('orders');
+		$definitionBefore = $registry->toArray();
 		$fieldMap = FieldMap::fromArray([
 			'amount' => 'decimal',
 		]);
@@ -115,7 +117,7 @@ final class FieldMapIntegrationTest extends TestCase
 		self::assertSame(42, $result['id']);
 		self::assertSame('12.34', $result['amount']);
 		self::assertTrue($result['flag']);
-		self::assertSame($definitionBefore, $registry->all());
+		self::assertSame($definitionBefore, $registry->toArray());
 		self::assertSame($fieldMapBefore, $fieldMap->getFields());
 	}
 

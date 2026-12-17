@@ -6,22 +6,20 @@ namespace ON\Data\Definition\Interface;
 
 class ImageInterface extends AbstractInterface
 {
-	protected static function definitionDefaults(): array
+	protected static function optionSchema(): array
 	{
-		return array_replace(parent::definitionDefaults(), [
-			'rootFolder' => null,
-		]);
+		return [
+			'rootFolder' => ['?string', null],
+		];
 	}
 
-	public function rootFolder(string $rootFolder): self
+	public function rootFolder(?string $rootFolder): static
 	{
-		$this->set('rootFolder', $rootFolder);
-
-		return $this;
+		return $this->set('rootFolder', $rootFolder);
 	}
 
 	public function getRootFolder(): ?string
 	{
-		return is_string($this->get('rootFolder')) ? $this->get('rootFolder') : null;
+		return $this->getNullableString('rootFolder');
 	}
 }

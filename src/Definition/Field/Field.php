@@ -4,133 +4,107 @@ declare(strict_types=1);
 
 namespace ON\Data\Definition\Field;
 
+use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\DefinitionInterface;
 use ON\Data\Definition\Exception\FieldException;
 use ON\Data\Definition\MetadataTrait;
 use ON\Data\Support\DefinitionNode;
 
+/**
+ * Field definition within a {@see Collection}.
+ */
 class Field extends DefinitionNode implements FieldInterface
 {
 	use SchemaTrait;
 	use MetadataTrait;
 
-	protected static function definitionDefaults(): array
+	public function setGeneratedFromRelation(?string $relation_name): static
 	{
-		return [
-			'class' => static::class,
-			'column' => null,
-			'type' => null,
-			'alias' => null,
-			'required' => false,
-			'searchable' => null,
-			'sensible' => false,
-			'generatedFromRelation' => null,
-			'validation' => null,
-			'validationMessages' => [],
-			'description' => null,
-			'typecast' => null,
-			'metadata' => [],
-		] + self::schemaDefaults();
-	}
-
-	public function setGeneratedFromRelation(?string $relation_name): self
-	{
-		$this->set('generatedFromRelation', $relation_name);
-
-		return $this;
+		return $this->set('generatedFromRelation', $relation_name);
 	}
 
 	public function getGeneratedFromRelation(): ?string
 	{
-		$value = $this->get('generatedFromRelation');
-
-		return is_string($value) ? $value : null;
+		return $this->getNullableString('generatedFromRelation');
 	}
 
-	public function alias(string $alias): self
+	public function alias(string $alias): static
 	{
-		$this->set('alias', $alias);
-
-		return $this;
+		return $this->set('alias', $alias);
 	}
 
 	public function getAlias(): string
 	{
-		$alias = $this->get('alias');
-
-		return is_string($alias) ? $alias : $this->getName();
+		return $this->getNullableString('alias') ?? $this->getName();
 	}
 
-	public function type(string $type): self
+	public function type(string $type): static
 	{
-		$this->set('type', $type);
+		return $this->set('type', $type);
+	}
 
-		return $this;
+	public function hasType(): bool
+	{
+		$type = $this->getNullableString('type');
+
+		return $type !== null && $type !== '';
 	}
 
 	public function getType(): string
 	{
-		$type = $this->get('type');
-		if (! is_string($type) || $type === '') {
+		$type = $this->getNullableString('type');
+		if ($type === null || $type === '') {
 			throw new FieldException('Field(' . $this->getName() . ') type must be set in definition: ' . $this->getParent()->getName());
 		}
 
 		return $type;
 	}
 
-	public function sensible(bool $sensible): self
+	public function sensible(bool $sensible): static
 	{
-		$this->set('sensible', $sensible);
 		if ($sensible) {
-			$this->hidden(true);
+			return $this->setMany([
+				'sensible' => true,
+				'hidden' => true,
+			]);
 		}
 
-		return $this;
+		return $this->set('sensible', false);
 	}
 
 	public function getSensible(): bool
 	{
-		return (bool) $this->get('sensible');
+		return $this->getBool('sensible');
 	}
 
-	public function column(string $column): self
+	public function column(string $column): static
 	{
-		$this->set('column', $column);
-
-		return $this;
+		return $this->set('column', $column);
 	}
 
 	public function getColumn(): string
 	{
-		$column = $this->get('column');
-
-		return is_string($column) ? $column : $this->getName();
+		return $this->getNullableString('column') ?? $this->getName();
 	}
 
-	public function required(bool $required): self
+	public function required(bool $required): static
 	{
-		$this->set('required', $required);
-
-		return $this;
+		return $this->set('required', $required);
 	}
 
 	public function isRequired(): bool
 	{
-		return (bool) $this->get('required');
+		return $this->getBool('required');
 	}
 
-	public function searchable(bool $searchable = true): self
+	public function searchable(bool $searchable = true): static
 	{
-		$this->set('searchable', $searchable);
-
-		return $this;
+		return $this->set('searchable', $searchable);
 	}
 
 	public function isSearchable(): ?bool
 	{
-		$value = $this->get('searchable');
-
-		return is_bool($value) ? $value : null;
+		return $this->getNullableBool('searchable');
 	}
 
 	public function hasTypecast(): bool
@@ -138,13 +112,17 @@ class Field extends DefinitionNode implements FieldInterface
 		return $this->get('typecast') !== null;
 	}
 
-	public function typecast(array|string|null $typecast): self
+	/**
+	 * @param array<mixed>|string|null $typecast
+	 */
+	public function typecast(array|string|null $typecast): static
 	{
-		$this->set('typecast', $typecast);
-
-		return $this;
+		return $this->set('typecast', $typecast);
 	}
 
+	/**
+	 * @return array<mixed>|string|null
+	 */
 	public function getTypecast(): array|string|null
 	{
 		$value = $this->get('typecast');
@@ -152,40 +130,53 @@ class Field extends DefinitionNode implements FieldInterface
 		return is_array($value) || is_string($value) || $value === null ? $value : null;
 	}
 
-	public function validation(?string $rules, array $messages = []): self
+	/**
+	 * Set validation rules (pipe-delimited string, e.g. 'required|email|max:255').
+	 *
+	 * @param array<string, string> $messages Custom messages keyed by rule shorthand
+	 *                                        (e.g. 'required'), field name, field:rule, or rule.*
+	 */
+	public function validation(?string $rules, array $messages = []): static
 	{
-		$this->set('validation', $rules);
-		$this->set('validationMessages', $rules === null ? [] : $messages);
+		$this->assertMutable();
 
-		return $this;
+		if ($rules === null) {
+			return $this->setMany([
+				'validation' => null,
+				'validationMessages' => [],
+			]);
+		}
+
+		return $this->setMany([
+			'validation' => $rules,
+			'validationMessages' => $messages,
+		]);
 	}
 
 	public function getValidation(): ?string
 	{
-		$value = $this->get('validation');
-
-		return is_string($value) ? $value : null;
+		return $this->getNullableString('validation');
 	}
 
+	/**
+	 * @return array<string, string>
+	 */
 	public function getValidationMessages(): array
 	{
-		$value = $this->get('validationMessages');
+		/** @var array<string, string> $messages */
+		$messages = $this->getArray('validationMessages');
 
-		return is_array($value) ? $value : [];
+		return $messages;
 	}
 
-	public function description(?string $description): self
+	public function description(?string $description): static
 	{
-		$this->set('description', $description);
-
-		return $this;
+		return $this->set('description', $description);
 	}
 
 	public function getDescription(): ?string
 	{
-		$value = $this->get('description');
-
-		return is_string($value) ? $value : null;
+		return $this->getNullableString('description');
 	}
 
 	public function getParent(): DefinitionInterface
@@ -199,14 +190,14 @@ class Field extends DefinitionNode implements FieldInterface
 		return $owner;
 	}
 
-	public function end(): DefinitionInterface
+	public function end(): Collection
 	{
-		return $this->getParent();
-	}
+		$owner = $this->owner();
 
-	protected function initializeRuntimeState(): void
-	{
-		parent::initializeRuntimeState();
-		$this->metadataMap = null;
+		if (! $owner instanceof Collection) {
+			throw new FieldException(sprintf("Field '%s' parent must be a %s.", $this->getName(), Collection::class));
+		}
+
+		return $owner;
 	}
 }

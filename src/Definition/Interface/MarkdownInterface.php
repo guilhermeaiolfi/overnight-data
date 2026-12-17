@@ -6,64 +6,76 @@ namespace ON\Data\Definition\Interface;
 
 class MarkdownInterface extends AbstractInterface
 {
-	protected static function definitionDefaults(): array
+	protected static function optionSchema(): array
 	{
-		return array_replace(parent::definitionDefaults(), [
-			'toolbar' => [],
-			'view' => 'editor',
-			'folder' => 'root',
-			'limit' => 255,
-			'custom_syntax' => [],
-		]);
+		return [
+			'toolbar' => ['array', []],
+			'view' => ['string', 'editor'],
+			'folder' => ['string', 'root'],
+			'limit' => ['int', 255],
+			'custom_syntax' => ['array', []],
+		];
 	}
 
-	public function toolbar(array $toolbar): self
+	/**
+	 * @param array<array-key, mixed> $toolbar
+	 */
+	public function toolbar(array $toolbar): static
 	{
-		$this->set('toolbar', $toolbar);
-
-		return $this;
+		return $this->set('toolbar', $toolbar);
 	}
 
-	public function getToolbar(): ?array
+	/**
+	 * @return array<array-key, mixed>
+	 */
+	public function getToolbar(): array
 	{
-		$value = $this->get('toolbar');
-
-		return is_array($value) ? $value : null;
+		return $this->getArray('toolbar');
 	}
 
-	public function folder(array $folder): self
+	public function folder(string $folder): static
 	{
-		$this->set('folder', $folder);
-
-		return $this;
+		return $this->set('folder', $folder);
 	}
 
 	public function getFolder(): string
 	{
-		return (string) $this->get('folder');
+		return $this->getString('folder', 'root');
 	}
 
-	public function limit(int $limit): self
+	public function limit(int $limit): static
 	{
-		$this->set('limit', $limit);
-
-		return $this;
+		return $this->set('limit', $limit);
 	}
 
 	public function getLimit(): int
 	{
-		return (int) $this->get('limit');
+		return $this->getInt('limit', 255);
 	}
 
-	public function view(int $view): self
+	public function view(string $view): static
 	{
-		$this->set('view', $view);
-
-		return $this;
+		return $this->set('view', $view);
 	}
 
 	public function getView(): string
 	{
-		return (string) $this->get('view');
+		return $this->getString('view', 'editor');
+	}
+
+	/**
+	 * @param array<array-key, mixed> $customSyntax
+	 */
+	public function customSyntax(array $customSyntax): static
+	{
+		return $this->set('custom_syntax', $customSyntax);
+	}
+
+	/**
+	 * @return array<array-key, mixed>
+	 */
+	public function getCustomSyntax(): array
+	{
+		return $this->getArray('custom_syntax');
 	}
 }

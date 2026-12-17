@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\ON\Data\ORM\Query;
 
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Record\RecordState;
@@ -614,18 +615,19 @@ final class QueryResultHydratorTest extends TestCase
 
 	private function makeSelfRelationRegistry(): Registry
 	{
-		$registry = new Registry();
+		$definitions = new Definitions();
 
-		$registry->collection('users')
+		$definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('manager_id', 'int')->end()
 			->field('name', 'string')->end();
 
-		$registry->getCollection('users')
+		$definitions->getCollection('users')
 			->belongsTo('manager', 'users')
 			->innerKey('manager_id')
 			->outerKey('id');
+		$registry = $definitions->build();
 
 		return $registry;
 	}
@@ -643,23 +645,24 @@ final class QueryResultHydratorTest extends TestCase
 
 	private function makeRegistry(): Registry
 	{
-		$registry = new Registry();
+		$definitions = new Definitions();
 
-		$registry->collection('users')
+		$definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('company_id', 'int')->end()
 			->field('name', 'string')->end();
 
-		$registry->collection('companies')
+		$definitions->collection('companies')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('name', 'string')->end();
 
-		$registry->getCollection('users')
+		$definitions->getCollection('users')
 			->belongsTo('company', 'companies')
 			->innerKey('company_id')
 			->outerKey('id');
+		$registry = $definitions->build();
 
 		return $registry;
 	}

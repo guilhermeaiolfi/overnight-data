@@ -6,24 +6,42 @@ namespace ON\Data\Definition\Interface;
 
 class TreeInterface extends AbstractInterface
 {
-	protected static function definitionDefaults(): array
+	protected static function optionSchema(): array
 	{
-		return array_replace(parent::definitionDefaults(), [
-			'template' => null,
-			'allow_creation' => false,
-			'allow_selection' => false,
-		]);
+		return [
+			'template' => ['?string', null],
+			'allow_creation' => ['bool', false],
+			'allow_selection' => ['bool', false],
+		];
 	}
 
-	public function template(string $template): self
+	public function template(?string $template): static
 	{
-		$this->set('template', $template);
-
-		return $this;
+		return $this->set('template', $template);
 	}
 
 	public function getTemplate(): ?string
 	{
-		return is_string($this->get('template')) ? $this->get('template') : null;
+		return $this->getNullableString('template');
+	}
+
+	public function allowCreation(bool $allowCreation): static
+	{
+		return $this->set('allow_creation', $allowCreation);
+	}
+
+	public function isAllowCreation(): bool
+	{
+		return $this->getBool('allow_creation');
+	}
+
+	public function allowSelection(bool $allowSelection): static
+	{
+		return $this->set('allow_selection', $allowSelection);
+	}
+
+	public function isAllowSelection(): bool
+	{
+		return $this->getBool('allow_selection');
 	}
 }

@@ -6,65 +6,191 @@ namespace ON\Data\Support;
 
 use InvalidArgumentException;
 use LogicException;
+use ON\Data\Definition\CollectionLookupInterface;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Exception\InvalidDefinitionClassException;
+use ON\Data\Definition\Exception\InvalidDefinitionDataException;
+use ON\Data\Definition\Exception\SealedDefinitionException;
+use ON\Data\Definition\Exception\UnbuiltDefinitionException;
 use ON\Data\Definition\Internal\DefinitionFactory;
+use ON\Data\Definition\Internal\PlainData;
 use ON\Data\Definition\Plugin\DefinitionPlugin;
 use ON\Data\Definition\Registry;
 
 /**
- * Minimal array-backed node bound directly to a registry-owned array slot.
+ * Minimal object-owned base node backed by private plain-data state.
+ *
+ * Root ownership determines both mutability ({@see Definitions}) and runtime readiness
+ * ({@see Registry}). Persistent configuration flows through {@see set()}, child nodes
+ * through {@see child()}, and plugins through {@see extend()}.
  *
  * @phpstan-consistent-constructor
  */
-abstract class DefinitionNode extends Dot
+abstract class DefinitionNode
 {
-	private readonly Registry|self $owner;
+	private readonly Definitions|Registry|self $owner;
+
+	private readonly Definitions|Registry $root;
 
 	private readonly string $name;
 
-	/**
-	 * @var array<class-string<DefinitionPlugin>, DefinitionPlugin>
-	 */
-	private array $plugins = [];
+	/** @var array<string, mixed> */
+	private array $values;
 
-	final protected function __construct(Registry|self $owner, string $name, array &$items)
-	{
+	/** @var array<string, array<string, mixed>> */
+	private array $rawChildren;
+
+	/** @var array<string, ?self> */
+	private array $children;
+
+	/** @var array<string, array<string, mixed>> */
+	private array $rawPlugins;
+
+	/** @var array<string, ?DefinitionPlugin> */
+	private array $plugins;
+
+	/**
+	 * @param array<string, mixed> $values
+	 * @param array<string, array<string, mixed>> $rawChildren
+	 * @param array<string, array<string, mixed>> $rawPlugins
+	 * @param array<string, mixed> $extraState
+	 */
+	protected function __construct(
+		Definitions|Registry|self $owner,
+		string $name,
+		array $values = [],
+		array $rawChildren = [],
+		array $rawPlugins = [],
+		array $extraState = [],
+	) {
 		$this->owner = $owner;
+		$this->root = ($owner instanceof Definitions || $owner instanceof Registry) ? $owner : $owner->root;
 		$this->name = $name;
-
-		parent::__construct([]);
-		$this->setReference($items);
-		$this->initializeRuntimeState();
+		$this->values = $values;
+		$this->rawChildren = $rawChildren;
+		$this->children = $rawChildren === [] ? [] : array_fill_keys(array_keys($rawChildren), null);
+		$this->rawPlugins = $rawPlugins;
+		$this->plugins = $rawPlugins === [] ? [] : array_fill_keys(array_keys($rawPlugins), null);
+		unset($extraState);
 	}
 
 	/**
-	 * Create a complete standalone definition array using this class's defaults.
+	 * Create a fresh node with sparse defaults.
 	 *
 	 * @internal
 	 *
-	 * @param array<array-key, mixed> $values
-	 * @return array<array-key, mixed>
-	 */
-	final public static function createDefinition(array $values = []): array
-	{
-		/**
-		 * @var array<array-key, mixed> $merged
-		 */
-		$merged = self::mergeDefinitionArrays(static::definitionDefaults(), $values);
-		$merged['class'] = static::class;
-
-		return $merged;
-	}
-
-	/**
-	 * @internal
-	 *
-	 * @param array<array-key, mixed> $items
 	 * @return static
 	 */
-	final public static function fromDefinition(Registry|self $owner, string $name, array &$items): static
+	final public static function createNew(Definitions|Registry|self $owner, string $name): static
 	{
-		return new static($owner, $name, $items);
+		return new static($owner, $name);
+	}
+
+	/**
+	 * Restore a node from an exported plain-data state array.
+	 *
+	 * @internal
+	 *
+	 * @param array<string, mixed> $state
+	 * @return static
+	 */
+	final public static function fromState(Definitions|Registry|self $owner, string $name, array $state): static
+	{
+		$rawValues = $state['values'] ?? [];
+		if (! is_array($rawValues)) {
+			throw new InvalidDefinitionDataException(sprintf(
+				"Stored values for %s '%s' must be an array.",
+				static::class,
+				$name,
+			));
+		}
+
+		if (array_key_exists('metadata', $rawValues) && ! is_array($rawValues['metadata'])) {
+			throw new InvalidDefinitionDataException('Stored metadata must be an array.');
+		}
+
+		$rawChildrenInput = $state['children'] ?? [];
+		if (! is_array($rawChildrenInput)) {
+			throw new InvalidDefinitionDataException(sprintf(
+				"Stored children for %s '%s' must be an array.",
+				static::class,
+				$name,
+			));
+		}
+
+		/** @var array<string, array<string, mixed>> $rawChildren */
+		$rawChildren = [];
+		foreach ($rawChildrenInput as $slot => $childState) {
+			if (! is_string($slot) || $slot === '' || ! is_array($childState)) {
+				throw new InvalidDefinitionDataException(sprintf(
+					"Stored child '%s' on %s '%s' must be an array.",
+					(string) $slot,
+					static::class,
+					$name,
+				));
+			}
+
+			/** @var array<string, mixed> $childState */
+			$rawChildren[$slot] = $childState;
+		}
+
+		$rawPluginsInput = $state['plugins'] ?? [];
+		if (! is_array($rawPluginsInput)) {
+			throw new InvalidDefinitionDataException(sprintf(
+				"Stored plugins for %s '%s' must be an array.",
+				static::class,
+				$name,
+			));
+		}
+
+		/** @var array<string, array<string, mixed>> $rawPlugins */
+		$rawPlugins = [];
+		foreach ($rawPluginsInput as $pluginClass => $pluginState) {
+			if (! is_string($pluginClass) || $pluginClass === '' || ! is_array($pluginState)) {
+				throw new InvalidDefinitionDataException(sprintf(
+					"Stored plugin '%s' on %s '%s' must be an array.",
+					(string) $pluginClass,
+					static::class,
+					$name,
+				));
+			}
+
+			/** @var array<string, mixed> $pluginState */
+			$rawPlugins[$pluginClass] = $pluginState;
+		}
+
+		/** @var array<string, mixed> $rawValues */
+		return new static($owner, $name, $rawValues, $rawChildren, $rawPlugins, $state);
+	}
+
+	/**
+	 * Export this node's complete canonical plain-data array.
+	 *
+	 * @internal
+	 *
+	 * @return array<string, mixed>
+	 */
+	final public function exportDefinition(): array
+	{
+		$data = [
+			'class' => static::class,
+		];
+
+		if ($this->values !== []) {
+			$data['values'] = $this->values;
+		}
+
+		$children = $this->exportChildren();
+		if ($children !== []) {
+			$data['children'] = $children;
+		}
+
+		$plugins = $this->exportPlugins();
+		if ($plugins !== []) {
+			$data['plugins'] = $plugins;
+		}
+
+		return $data + $this->exportExtraState();
 	}
 
 	final public function getName(): string
@@ -72,11 +198,36 @@ abstract class DefinitionNode extends Dot
 		return $this->name;
 	}
 
+	final public function isBuilt(): bool
+	{
+		return $this->root instanceof Registry;
+	}
+
+	final public function assertBuilt(?string $context = null): void
+	{
+		if ($this->root instanceof Registry) {
+			return;
+		}
+
+		throw new UnbuiltDefinitionException(sprintf(
+			"Cannot use authoring definition '%s' (%s)%s. Call Definitions::build() and pass the built Registry collection instead.",
+			$this->name,
+			static::class,
+			$context !== null && $context !== '' ? ' in ' . $context : '',
+		));
+	}
+
 	final public function getRegistry(): Registry
 	{
-		return $this->owner instanceof Registry
-			? $this->owner
-			: $this->owner->getRegistry();
+		if (! $this->root instanceof Registry) {
+			throw new UnbuiltDefinitionException(sprintf(
+				"Definition '%s' (%s) belongs to unbuilt Definitions and has no runtime Registry yet.",
+				$this->name,
+				static::class,
+			));
+		}
+
+		return $this->root;
 	}
 
 	final public function __clone()
@@ -94,8 +245,10 @@ abstract class DefinitionNode extends Dot
 	 * @param class-string<T> $class
 	 * @return ($values is array{} ? T : static)
 	 */
-	public function extend(string $class, mixed ...$values): DefinitionPlugin|static
+	final public function extend(string $class, mixed ...$values): DefinitionPlugin|static
 	{
+		$this->assertMutable();
+
 		if (count($values) > 1) {
 			throw new InvalidArgumentException('extend() accepts at most one plugin value.');
 		}
@@ -104,34 +257,32 @@ abstract class DefinitionNode extends Dot
 			throw new InvalidDefinitionClassException(sprintf('Invalid plugin class "%s".', $class));
 		}
 
-		if (isset($this->items['extend'][$class]) && is_array($this->items['extend'][$class])) {
+		$hasValue = $values !== [];
+		$sanitizedValue = $hasValue
+			? PlainData::sanitize($values[0], sprintf('%s.extend[%s].value', $this->name, $class))
+			: null;
+
+		if (array_key_exists($class, $this->plugins)) {
 			$plugin = $this->getPlugin($class);
 			if ($plugin === null) {
 				throw new InvalidDefinitionClassException(sprintf('Invalid plugin class "%s".', $class));
 			}
 		} else {
-			if (! isset($this->items['extend']) || ! is_array($this->items['extend'])) {
-				$this->items['extend'] = [];
-			}
-
-			$this->items['extend'][$class] = [];
-			$slot = &$this->items['extend'][$class];
-			$plugin = DefinitionFactory::create($this, $class, $slot, $class, DefinitionPlugin::class, 'plugin');
+			/** @var T $plugin */
+			$plugin = DefinitionFactory::create($this, $class, $class, DefinitionPlugin::class, 'plugin');
 			$this->plugins[$class] = $plugin;
 		}
 
-		if ($values === []) {
-			return $plugin;
+		if ($hasValue) {
+			$plugin->value($sanitizedValue);
 		}
 
-		$plugin->value($values[0]);
-
-		return $this;
+		return $hasValue ? $this : $plugin;
 	}
 
-	public function hasPlugin(string $class): bool
+	final public function hasPlugin(string $class): bool
 	{
-		return isset($this->items['extend'][$class]) && is_array($this->items['extend'][$class]);
+		return array_key_exists($class, $this->plugins);
 	}
 
 	/**
@@ -139,24 +290,23 @@ abstract class DefinitionNode extends Dot
 	 * @param class-string<T> $class
 	 * @return T|null
 	 */
-	public function getPlugin(string $class): ?DefinitionPlugin
+	final public function getPlugin(string $class): ?DefinitionPlugin
 	{
 		if (! is_a($class, DefinitionPlugin::class, true)) {
 			throw new InvalidDefinitionClassException(sprintf('Invalid plugin class "%s".', $class));
 		}
 
-		if (isset($this->plugins[$class])) {
-			/** @var T $cached */
-			$cached = $this->plugins[$class];
-
-			return $cached;
-		}
-
-		if (! $this->hasPlugin($class)) {
+		if (! array_key_exists($class, $this->plugins)) {
 			return null;
 		}
 
-		$slot = &$this->items['extend'][$class];
+		$cached = $this->plugins[$class];
+		if ($cached !== null) {
+			/** @var T $cached */
+			return $cached;
+		}
+
+		$slot = $this->rawPlugins[$class];
 		$storedClass = $slot['class'] ?? $class;
 		if (! is_string($storedClass) || $storedClass !== $class) {
 			throw new InvalidDefinitionClassException(sprintf(
@@ -171,51 +321,357 @@ abstract class DefinitionNode extends Dot
 		/** @var T $plugin */
 		$plugin = DefinitionFactory::restore($this, $class, $slot, $class, 'plugin');
 		$this->plugins[$class] = $plugin;
+		unset($this->rawPlugins[$class]);
 
 		return $plugin;
 	}
 
-	/**
-	 * @return array<array-key, mixed>
-	 */
-	protected static function definitionDefaults(): array
+	final protected function assertMutable(): void
 	{
-		return [];
+		if ($this->root instanceof Registry) {
+			throw new SealedDefinitionException(sprintf(
+				"Cannot modify sealed definition '%s' (%s) after building.",
+				$this->name,
+				static::class,
+			));
+		}
 	}
 
-	protected function initializeRuntimeState(): void
+	final protected function root(): Definitions|Registry
 	{
-		$this->plugins = [];
+		return $this->root;
 	}
 
-	protected function owner(): Registry|self
+	final protected function collectionLookup(): CollectionLookupInterface
+	{
+		return $this->root;
+	}
+
+	final protected function owner(): Definitions|Registry|self
 	{
 		return $this->owner;
 	}
 
-	/**
-	 * @param array<array-key, mixed> $left
-	 * @param array<array-key, mixed> $right
-	 * @return array<array-key, mixed>
-	 */
-	private static function mergeDefinitionArrays(array $left, array $right): array
+	final protected function set(string $key, mixed $value): static
 	{
-		foreach ($right as $key => $value) {
-			if (
-				array_key_exists($key, $left)
-				&& is_array($left[$key])
-				&& is_array($value)
-				&& ! array_is_list($left[$key])
-				&& ! array_is_list($value)
-			) {
-				$left[$key] = self::mergeDefinitionArrays($left[$key], $value);
+		$this->assertMutable();
+		$this->values[$key] = PlainData::sanitize($value, sprintf('%s.%s', $this->name, $key));
 
-				continue;
-			}
+		return $this;
+	}
 
-			$left[$key] = $value;
+	/**
+	 * Atomically validate and store multiple configuration entries at once.
+	 *
+	 * @param array<string, mixed> $values
+	 */
+	final protected function setMany(array $values): static
+	{
+		$this->assertMutable();
+
+		$sanitized = [];
+		foreach ($values as $key => $value) {
+			$sanitized[$key] = PlainData::sanitize($value, sprintf('%s.%s', $this->name, $key));
 		}
 
-		return $left;
+		foreach ($sanitized as $key => $value) {
+			$this->values[$key] = $value;
+		}
+
+		return $this;
+	}
+
+	final protected function remove(string $key): static
+	{
+		$this->assertMutable();
+		unset($this->values[$key]);
+
+		return $this;
+	}
+
+	final protected function has(string $key): bool
+	{
+		return array_key_exists($key, $this->values);
+	}
+
+	final protected function get(string $key, mixed $default = null): mixed
+	{
+		return array_key_exists($key, $this->values)
+			? $this->values[$key]
+			: $default;
+	}
+
+	/**
+	 * @return array<string, mixed>
+	 */
+	final protected function getValues(): array
+	{
+		return $this->values;
+	}
+
+	final protected function getString(string $key, string $default = ''): string
+	{
+		if (! array_key_exists($key, $this->values)) {
+			return $default;
+		}
+
+		$value = $this->values[$key];
+		if (! is_string($value)) {
+			throw new InvalidDefinitionDataException(sprintf(
+				"Stored '%s' on %s '%s' must be a string, %s given.",
+				$key,
+				static::class,
+				$this->name,
+				get_debug_type($value),
+			));
+		}
+
+		return $value;
+	}
+
+	final protected function getNullableString(string $key, ?string $default = null): ?string
+	{
+		if (! array_key_exists($key, $this->values)) {
+			return $default;
+		}
+
+		$value = $this->values[$key];
+		if ($value === null || is_string($value)) {
+			return $value;
+		}
+
+		throw new InvalidDefinitionDataException(sprintf(
+			"Stored '%s' on %s '%s' must be a string or null, %s given.",
+			$key,
+			static::class,
+			$this->name,
+			get_debug_type($value),
+		));
+	}
+
+	final protected function getBool(string $key, bool $default = false): bool
+	{
+		if (! array_key_exists($key, $this->values)) {
+			return $default;
+		}
+
+		$value = $this->values[$key];
+		if (! is_bool($value)) {
+			throw new InvalidDefinitionDataException(sprintf(
+				"Stored '%s' on %s '%s' must be a bool, %s given.",
+				$key,
+				static::class,
+				$this->name,
+				get_debug_type($value),
+			));
+		}
+
+		return $value;
+	}
+
+	final protected function getNullableBool(string $key, ?bool $default = null): ?bool
+	{
+		if (! array_key_exists($key, $this->values)) {
+			return $default;
+		}
+
+		$value = $this->values[$key];
+		if ($value === null || is_bool($value)) {
+			return $value;
+		}
+
+		throw new InvalidDefinitionDataException(sprintf(
+			"Stored '%s' on %s '%s' must be a bool or null, %s given.",
+			$key,
+			static::class,
+			$this->name,
+			get_debug_type($value),
+		));
+	}
+
+	final protected function getInt(string $key, int $default = 0): int
+	{
+		if (! array_key_exists($key, $this->values)) {
+			return $default;
+		}
+
+		$value = $this->values[$key];
+		if (! is_int($value)) {
+			throw new InvalidDefinitionDataException(sprintf(
+				"Stored '%s' on %s '%s' must be an int, %s given.",
+				$key,
+				static::class,
+				$this->name,
+				get_debug_type($value),
+			));
+		}
+
+		return $value;
+	}
+
+	final protected function getNullableInt(string $key, ?int $default = null): ?int
+	{
+		if (! array_key_exists($key, $this->values)) {
+			return $default;
+		}
+
+		$value = $this->values[$key];
+		if ($value === null || is_int($value)) {
+			return $value;
+		}
+
+		throw new InvalidDefinitionDataException(sprintf(
+			"Stored '%s' on %s '%s' must be an int or null, %s given.",
+			$key,
+			static::class,
+			$this->name,
+			get_debug_type($value),
+		));
+	}
+
+	/**
+	 * @param array<array-key, mixed> $default
+	 * @return array<array-key, mixed>
+	 */
+	final protected function getArray(string $key, array $default = []): array
+	{
+		if (! array_key_exists($key, $this->values)) {
+			return $default;
+		}
+
+		$value = $this->values[$key];
+		if (! is_array($value)) {
+			if ($key === 'metadata') {
+				throw new InvalidDefinitionDataException('Stored metadata must be an array.');
+			}
+
+			throw new InvalidDefinitionDataException(sprintf(
+				"Stored '%s' on %s '%s' must be an array, %s given.",
+				$key,
+				static::class,
+				$this->name,
+				get_debug_type($value),
+			));
+		}
+
+		return $value;
+	}
+
+	/**
+	 * Create or resume a nested child node stored lazily under a reserved child slot.
+	 *
+	 * @template T of self
+	 * @param class-string<T> $class
+	 * @param class-string $expectedInterface
+	 * @return T
+	 */
+	final protected function child(string $slot, string $class, string $expectedInterface, string $context = 'child'): self
+	{
+		$this->assertMutable();
+
+		if (array_key_exists($slot, $this->children)) {
+			$existing = $this->getChild($slot, $expectedInterface, $context);
+			if ($existing === null || $existing::class !== $class) {
+				throw new InvalidDefinitionClassException(sprintf('Invalid %s class "%s".', $context, $class));
+			}
+
+			/** @var T $existing */
+			return $existing;
+		}
+
+		$created = DefinitionFactory::create($this, $slot, $class, $expectedInterface, $context);
+		$this->children[$slot] = $created;
+
+		/** @var T $created */
+		return $created;
+	}
+
+	final protected function hasChild(string $slot): bool
+	{
+		return array_key_exists($slot, $this->children);
+	}
+
+	/**
+	 * Lazily restore an existing child node from its slot without modifying configuration.
+	 *
+	 * @template T of object
+	 * @param class-string<T> $expectedInterface
+	 * @return (T&self)|null
+	 */
+	final protected function getChild(string $slot, string $expectedInterface, string $context = 'child'): ?self
+	{
+		if (! array_key_exists($slot, $this->children)) {
+			return null;
+		}
+
+		$cached = $this->children[$slot];
+		if ($cached !== null) {
+			if (! $cached instanceof $expectedInterface) {
+				throw new InvalidDefinitionClassException(sprintf('Invalid %s class "%s".', $context, $cached::class));
+			}
+
+			/** @var T&self $cached */
+			return $cached;
+		}
+
+		$raw = $this->rawChildren[$slot];
+
+		/** @var T&self $restored */
+		$restored = DefinitionFactory::restore($this, $slot, $raw, $expectedInterface, $context);
+		$this->children[$slot] = $restored;
+		unset($this->rawChildren[$slot]);
+
+		return $restored;
+	}
+
+	/**
+	 * Structural serialization extension hook for {@see Collection} member maps.
+	 *
+	 * Ordinary definition subclasses should store state via {@see set()} and {@see child()}
+	 * rather than overriding this method.
+	 *
+	 * @return array<string, mixed>
+	 */
+	protected function exportExtraState(): array
+	{
+		return [];
+	}
+
+	/**
+	 * @return array<string, array<string, mixed>>
+	 */
+	private function exportChildren(): array
+	{
+		if ($this->children === []) {
+			return [];
+		}
+
+		$exported = [];
+		foreach ($this->children as $slot => $child) {
+			$exported[$slot] = $child !== null
+				? $child->exportDefinition()
+				: $this->rawChildren[$slot];
+		}
+
+		return $exported;
+	}
+
+	/**
+	 * @return array<string, array<string, mixed>>
+	 */
+	private function exportPlugins(): array
+	{
+		if ($this->plugins === []) {
+			return [];
+		}
+
+		$exported = [];
+		foreach ($this->plugins as $class => $plugin) {
+			$exported[$class] = $plugin !== null
+				? $plugin->exportDefinition()
+				: $this->rawPlugins[$class];
+		}
+
+		return $exported;
 	}
 }

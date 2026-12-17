@@ -6,37 +6,31 @@ namespace ON\Data\Definition\Display;
 
 class IconDisplay extends RawDisplay
 {
-	protected static function definitionDefaults(): array
+	protected static function optionSchema(): array
 	{
-		return array_replace(parent::definitionDefaults(), [
-			'filled' => false,
-			'color' => null,
-		]);
+		return parent::optionSchema() + [
+			'filled' => ['bool', false],
+			'color' => ['?string', null],
+		];
 	}
 
-	public function filled(bool $filled): self
+	public function filled(bool $filled): static
 	{
-		$this->set('filled', $filled);
-
-		return $this;
+		return $this->set('filled', $filled);
 	}
 
-	public function isFilled(): ?bool
+	public function isFilled(): bool
 	{
-		$value = $this->get('filled');
-
-		return is_bool($value) ? $value : null;
+		return $this->getBool('filled');
 	}
 
-	public function color(string $color): self
+	public function color(?string $color): static
 	{
-		$this->set('color', $color);
-
-		return $this;
+		return $this->set('color', $color);
 	}
 
 	public function getColor(): ?string
 	{
-		return is_string($this->get('color')) ? $this->get('color') : null;
+		return $this->getNullableString('color');
 	}
 }

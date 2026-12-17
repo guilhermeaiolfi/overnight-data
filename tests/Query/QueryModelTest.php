@@ -9,6 +9,7 @@ use Error;
 use InvalidArgumentException;
 use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use ON\Data\Query\Condition\ComparisonCondition;
 use ON\Data\Query\Condition\ComparisonOperator;
@@ -485,7 +486,7 @@ final class QueryModelTest extends TestCase
 	{
 		$registry = $this->makeRegistry();
 		$users = $registry->getCollection('users');
-		$before = $registry->all();
+		$before = $registry->toArray();
 		$query = query($users);
 		$alias = $query->email->as(' contact_email ');
 
@@ -493,7 +494,7 @@ final class QueryModelTest extends TestCase
 		self::assertSame('contact_email', $alias->getAlias());
 		self::assertSame($query->email, $alias->getExpression());
 		self::assertSame('mail_address', $users->getField('email')->getAlias());
-		self::assertSame($before, $registry->all());
+		self::assertSame($before, $registry->toArray());
 
 		$this->expectException(Error::class);
 		$alias->as('again');
@@ -1134,9 +1135,9 @@ final class QueryModelTest extends TestCase
 
 	public function testRelationLoaderRejectsAbstractAndArgumentfulClasses(): void
 	{
-		$registry = $this->makeRegistry();
-		$users = query($registry->getCollection('users'));
-		$users->getCollection()->getRelation('posts')?->loader(AbstractTestLoader::class);
+		$definitions = $this->makeDefinitions();
+		$definitions->getCollection('users')?->getRelation('posts')?->loader(AbstractTestLoader::class);
+		$users = query($definitions->build()->getCollection('users'));
 
 		try {
 			$users->posts->getLoader();
@@ -1145,8 +1146,8 @@ final class QueryModelTest extends TestCase
 			self::assertStringContainsString('not instantiable', $exception->getMessage());
 		}
 
-		$usersWithCtor = query($registry->getCollection('users'));
-		$usersWithCtor->getCollection()->getRelation('posts')?->loader(RequiredCtorLoader::class);
+		$definitions->getCollection('users')?->getRelation('posts')?->loader(RequiredCtorLoader::class);
+		$usersWithCtor = query($definitions->build()->getCollection('users'));
 
 		$this->expectException(InvalidArgumentException::class);
 		$this->expectExceptionMessage('constructor must not require arguments');
@@ -1170,16 +1171,17 @@ final class QueryModelTest extends TestCase
 
 	public function testBuiltInLoaderDefaultsMatchStructuredLoadingStrategies(): void
 	{
-		$registry = new Registry();
-		$users = $registry->collection('users');
+		$definitions = new Definitions();
+		$users = $definitions->collection('users');
 		$users->field('id', 'int');
 		$users->primaryKey('id');
-		$posts = $registry->collection('posts');
+		$posts = $definitions->collection('posts');
 		$posts->field('id', 'int');
 		$posts->field('userId', 'int');
 		$posts->primaryKey('id');
 		$users->hasMany('posts', 'posts')->innerKey('id')->outerKey('userId')->end();
 		$posts->belongsTo('author', 'users')->innerKey('userId')->outerKey('id')->end();
+		$registry = $definitions->build();
 
 		$userQuery = query($registry->getCollection('users'));
 		$postQuery = query($registry->getCollection('posts'));
@@ -1456,8 +1458,13 @@ final class QueryModelTest extends TestCase
 
 	private function makeRegistry(): Registry
 	{
-		$registry = new Registry();
-		$users = $registry->collection('users');
+		return $this->makeDefinitions()->build();
+	}
+
+	private function makeDefinitions(): Definitions
+	{
+		$definitions = new Definitions();
+		$users = $definitions->collection('users');
 		$users->field('id', 'int');
 		$users->field('name', 'string');
 		$users->field('firstName', 'string');
@@ -1478,12 +1485,12 @@ final class QueryModelTest extends TestCase
 			->innerKey('id')
 			->outerKey('userId');
 
-		$posts = $registry->collection('posts');
+		$posts = $definitions->collection('posts');
 		$posts->field('id', 'int');
 		$posts->field('userId', 'int');
 		$posts->field('amount', 'float');
 		$posts->field('published', 'bool');
 
-		return $registry;
+		return $definitions;
 	}
 }

@@ -6,22 +6,20 @@ namespace ON\Data\Definition\Display;
 
 class ImageDisplay extends RawDisplay
 {
-	protected static function definitionDefaults(): array
+	protected static function optionSchema(): array
 	{
-		return array_replace(parent::definitionDefaults(), [
-			'displayAsCircle' => false,
-		]);
+		return parent::optionSchema() + [
+			'displayAsCircle' => ['bool', false],
+		];
 	}
 
-	public function displayAsCircle(bool $displayAsCircle): self
+	public function displayAsCircle(bool $displayAsCircle): static
 	{
-		$this->set('displayAsCircle', $displayAsCircle);
-
-		return $this;
+		return $this->set('displayAsCircle', $displayAsCircle);
 	}
 
 	public function shouldDisplayAsCircle(): bool
 	{
-		return (bool) $this->get('displayAsCircle');
+		return $this->getBool('displayAsCircle');
 	}
 }

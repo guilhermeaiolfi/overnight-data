@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Tests\ON\Data\ORM\Representation\Schema;
 
 use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\Definition\Registry;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\ORM\Exception\SyncException;
 use ON\Data\ORM\Record\RecordState;
@@ -230,21 +230,21 @@ final class RepresentationSchemaCompilationArchitectureTest extends TestCase
 	 */
 	private function usersWithTags(): array
 	{
-		$registry = new Registry();
-		$registry->collection('tags')
+		$definitions = new Definitions();
+		$definitions->collection('tags')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('label', 'string')->end()
 			->end();
-		$registry->collection('user_tag')
+		$definitions->collection('user_tag')
 			->field('user_id', 'int')->end()
 			->field('tag_id', 'int')->end()
 			->end();
-		$users = $registry->collection('users')
+		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('name', 'string')->end();
-		$relation = $users->relation('tags', M2MRelation::class)
+		$users->relation('tags', M2MRelation::class)
 			->collection('tags')
 			->innerKey('id')
 			->outerKey('id')
@@ -252,6 +252,9 @@ final class RepresentationSchemaCompilationArchitectureTest extends TestCase
 				->innerKey('user_id')
 				->outerKey('tag_id')
 				->end();
+		$registry = $definitions->build();
+		$users = $registry->getCollection('users');
+		$relation = $users->getRelation('tags');
 
 		self::assertInstanceOf(M2MRelation::class, $relation);
 		$tags = $registry->getCollection('tags');

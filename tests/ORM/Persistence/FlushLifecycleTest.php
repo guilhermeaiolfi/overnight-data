@@ -5,9 +5,9 @@ declare(strict_types=1);
 namespace Tests\ON\Data\ORM\Persistence;
 
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Field\Generator\UuidGenerator;
 use ON\Data\Definition\Field\Generator\When;
-use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\ORM\Exception\PersistenceException;
 use ON\Data\ORM\History\FlushHistory;
@@ -55,26 +55,31 @@ final class FlushLifecycleTest extends TestCase
 		$db->exec('CREATE TABLE audit_logs (id INTEGER PRIMARY KEY AUTOINCREMENT, event TEXT NOT NULL)');
 		$db->exec("INSERT INTO memberships (tenant_id, user_id, status) VALUES (1, 99, 'active'), (1, 100, 'active')");
 
-		$registry = new Registry();
-		$users = $registry->collection('users')
+		$definitions = new Definitions();
+		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('name', 'string')->end()
 			->field('role', 'string')->end();
-		$tokens = $registry->collection('tokens')
+		$tokens = $definitions->collection('tokens')
 			->primaryKey('id')
 			->field('id', 'string')->generator(UuidGenerator::class, null, When::INSERT)->end()
 			->field('label', 'string')->end();
-		$memberships = $registry->collection('memberships')
+		$memberships = $definitions->collection('memberships')
 			->primaryKey('tenant_id', 'user_id')
 			->field('tenant_id', 'int')->end()
 			->field('user_id', 'int')->end()
 			->field('status', 'string')->end();
-		$auditLogs = $registry->collection('audit_logs')
+		$auditLogs = $definitions->collection('audit_logs')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('event', 'string')->end();
-		$users->hasMany('hooks', 'memberships')->persistencePlanner(RecordingRelationPersistencePlanner::class);
+		$users->hasMany('hooks', 'memberships')->innerKey('id')->outerKey('user_id')->persistencePlanner(RecordingRelationPersistencePlanner::class);
+		$registry = $definitions->build();
+		$users = $registry->getCollection('users');
+		$tokens = $registry->getCollection('tokens');
+		$memberships = $registry->getCollection('memberships');
+		$auditLogs = $registry->getCollection('audit_logs');
 
 		$session = new Session($db->commandExecutor);
 		$user = RecordState::new($users, ['name' => 'Ada']);
@@ -206,17 +211,20 @@ final class FlushLifecycleTest extends TestCase
 		$db->exec('CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL)');
 		$db->exec('CREATE TABLE posts (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL REFERENCES users(id), title TEXT NOT NULL)');
 
-		$registry = new Registry();
-		$posts = $registry->collection('posts')
+		$definitions = new Definitions();
+		$posts = $definitions->collection('posts')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('user_id', 'int')->end()
 			->field('title', 'string')->end();
-		$users = $registry->collection('users')
+		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('name', 'string')->end();
 		$users->hasMany('posts', 'posts')->innerKey('id')->outerKey('user_id');
+		$registry = $definitions->build();
+		$posts = $registry->getCollection('posts');
+		$users = $registry->getCollection('users');
 
 		$history = new FlushHistory();
 		$session = new Session($db->commandExecutor, observer: $history);
@@ -317,10 +325,11 @@ final class FlushLifecycleTest extends TestCase
 	{
 		$db = SqliteMemoryHarness::create();
 		$db->exec('CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL)');
-		$users = (new Registry())->collection('users')
+		$users = (new Definitions())->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
-			->field('name', 'string')->end();
+			->field('name', 'string')->end()
+			->end()->build()->getCollection('users');
 
 		$session = new Session($db->commandExecutor);
 		$session->getRecords()->add(RecordState::new($users, ['name' => 'Nested']));
@@ -351,10 +360,11 @@ final class FlushLifecycleTest extends TestCase
 	{
 		$db = SqliteMemoryHarness::create();
 		$db->exec('CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL)');
-		$users = (new Registry())->collection('users')
+		$users = (new Definitions())->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
-			->field('name', 'string')->end();
+			->field('name', 'string')->end()
+			->end()->build()->getCollection('users');
 
 		$history = new FlushHistory();
 		$unsubscribe = $history->onCommit(static function (): void {
@@ -394,16 +404,16 @@ final class FlushLifecycleTest extends TestCase
 		$db->exec("INSERT INTO posts (id, title) VALUES (1, 'Existing')");
 		$db->exec("INSERT INTO tags (id, name) VALUES (10, 'php')");
 
-		$registry = new Registry();
-		$posts = $registry->collection('posts')
+		$definitions = new Definitions();
+		$posts = $definitions->collection('posts')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('title', 'string')->end();
-		$tags = $registry->collection('tags')
+		$tags = $definitions->collection('tags')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('name', 'string')->end();
-		$registry->collection('post_tags')
+		$definitions->collection('post_tags')
 			->primaryKey('post_id', 'tag_id')
 			->field('post_id', 'int')->end()
 			->field('tag_id', 'int')->end();
@@ -415,6 +425,9 @@ final class FlushLifecycleTest extends TestCase
 				->innerKey('post_id')
 				->outerKey('tag_id')
 				->end();
+		$registry = $definitions->build();
+		$posts = $registry->getCollection('posts');
+		$tags = $registry->getCollection('tags');
 
 		$session = new Session($db->commandExecutor);
 		$post = RecordState::clean($posts->getKey(1), ['id' => 1, 'title' => 'Existing']);

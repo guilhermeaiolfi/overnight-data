@@ -6,22 +6,20 @@ namespace ON\Data\Definition\Interface;
 
 class MapInterface extends AbstractInterface
 {
-	protected static function definitionDefaults(): array
+	protected static function optionSchema(): array
 	{
-		return array_replace(parent::definitionDefaults(), [
-			'default_view' => null,
-		]);
+		return [
+			'default_view' => ['?string', null],
+		];
 	}
 
-	public function defaultView(string $default_view): self
+	public function defaultView(?string $defaultView): static
 	{
-		$this->set('default_view', $default_view);
-
-		return $this;
+		return $this->set('default_view', $defaultView);
 	}
 
 	public function getDefaultView(): ?string
 	{
-		return is_string($this->get('default_view')) ? $this->get('default_view') : null;
+		return $this->getNullableString('default_view');
 	}
 }

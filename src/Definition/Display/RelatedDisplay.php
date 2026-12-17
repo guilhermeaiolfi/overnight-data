@@ -6,22 +6,20 @@ namespace ON\Data\Definition\Display;
 
 class RelatedDisplay extends RawDisplay
 {
-	protected static function definitionDefaults(): array
+	protected static function optionSchema(): array
 	{
-		return array_replace(parent::definitionDefaults(), [
-			'template' => null,
-		]);
+		return parent::optionSchema() + [
+			'template' => ['?string', null],
+		];
 	}
 
-	public function template(string $template): self
+	public function template(?string $template): static
 	{
-		$this->set('template', $template);
-
-		return $this;
+		return $this->set('template', $template);
 	}
 
 	public function getTemplate(): ?string
 	{
-		return is_string($this->get('template')) ? $this->get('template') : null;
+		return $this->getNullableString('template');
 	}
 }

@@ -6,117 +6,97 @@ namespace ON\Data\Definition\Display;
 
 class FormattedDisplay extends RawDisplay
 {
-	protected static function definitionDefaults(): array
+	protected static function optionSchema(): array
 	{
-		return array_replace(parent::definitionDefaults(), [
-			'color' => null,
-			'font' => null,
-			'italic' => null,
-			'bold' => null,
-			'prefix' => null,
-			'suffix' => null,
-			'background' => null,
-			'icon' => null,
-		]);
+		return parent::optionSchema() + [
+			'color' => ['?string', null],
+			'font' => ['?string', null],
+			'italic' => ['?bool', null],
+			'bold' => ['?bool', null],
+			'prefix' => ['?string', null],
+			'suffix' => ['?string', null],
+			'background' => ['?string', null],
+			'icon' => ['?string', null],
+		];
 	}
 
-	public function color(string $color): self
+	public function color(?string $color): static
 	{
-		$this->set('color', $color);
-
-		return $this;
+		return $this->set('color', $color);
 	}
 
 	public function getColor(): ?string
 	{
-		return is_string($this->get('color')) ? $this->get('color') : null;
+		return $this->getNullableString('color');
 	}
 
-	public function font(string $font): self
+	public function font(?string $font): static
 	{
-		$this->set('font', $font);
-
-		return $this;
+		return $this->set('font', $font);
 	}
 
 	public function getFont(): ?string
 	{
-		return is_string($this->get('font')) ? $this->get('font') : null;
+		return $this->getNullableString('font');
 	}
 
-	public function italic(bool $italic): self
+	public function italic(?bool $italic): static
 	{
-		$this->set('italic', $italic);
-
-		return $this;
+		return $this->set('italic', $italic);
 	}
 
 	public function getItalic(): ?bool
 	{
-		$value = $this->get('italic');
-
-		return is_bool($value) ? $value : null;
+		return $this->getNullableBool('italic');
 	}
 
-	public function bold(bool $bold): self
+	public function bold(?bool $bold): static
 	{
-		$this->set('bold', $bold);
-
-		return $this;
+		return $this->set('bold', $bold);
 	}
 
 	public function getBold(): ?bool
 	{
-		$value = $this->get('bold');
-
-		return is_bool($value) ? $value : null;
+		return $this->getNullableBool('bold');
 	}
 
-	public function prefix(string $prefix): self
+	public function prefix(?string $prefix): static
 	{
-		$this->set('prefix', $prefix);
-
-		return $this;
+		return $this->set('prefix', $prefix);
 	}
 
 	public function getPrefix(): ?string
 	{
-		return is_string($this->get('prefix')) ? $this->get('prefix') : null;
+		return $this->getNullableString('prefix');
 	}
 
-	public function suffix(string $suffix): self
+	public function suffix(?string $suffix): static
 	{
-		$this->set('suffix', $suffix);
-
-		return $this;
+		return $this->set('suffix', $suffix);
 	}
 
 	public function getSuffix(): ?string
 	{
-		return is_string($this->get('suffix')) ? $this->get('suffix') : null;
+		return $this->getNullableString('suffix');
 	}
 
-	public function background(string $background): self
+	public function background(?string $background): static
 	{
-		$this->set('background', $background);
-
-		return $this;
+		return $this->set('background', $background);
 	}
 
 	public function getBackground(): ?string
 	{
-		return is_string($this->get('background')) ? $this->get('background') : null;
+		return $this->getNullableString('background');
 	}
 
-	public function icon(string $icon): self
+	public function icon(?string $icon): static
 	{
-		$this->set('icon', $icon);
-
-		return $this;
+		return $this->set('icon', $icon);
 	}
 
 	public function getIcon(): ?string
 	{
-		return is_string($this->get('icon')) ? $this->get('icon') : null;
+		return $this->getNullableString('icon');
 	}
 }

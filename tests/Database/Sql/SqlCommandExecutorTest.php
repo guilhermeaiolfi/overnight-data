@@ -9,9 +9,9 @@ use ON\Data\Database\Pdo\PdoConnection;
 use ON\Data\Database\Sql\SqlCommandCompiler;
 use ON\Data\Database\Sql\SqlCommandExecutor;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Field\Generator\DatabaseGenerator;
 use ON\Data\Definition\Field\Generator\When;
-use ON\Data\Definition\Registry;
 use ON\Data\ORM\Exception\InvalidCommandException;
 use ON\Data\ORM\Persistence\CommandExecutor;
 use ON\Data\ORM\Persistence\CommandInterface;
@@ -91,13 +91,14 @@ final class SqlCommandExecutorTest extends TestCase
 
 	public function testInsertCommandWithNamedSequenceStillRecoversAutoIncrementPrimaryKey(): void
 	{
-		$users = (new Registry())
+		$users = (new Definitions())
 			->collection('users')
 			->table('app_users')
 			->primaryKey('id')
 			->field('id', 'int')->column('user_id')->generator(DatabaseGenerator::class, 'users_id_seq')->end()
 			->field('name', 'string')->column('full_name')->end()
-			->field('email', 'string')->column('email_address')->end();
+			->field('email', 'string')->column('email_address')->end()
+			->end()->build()->getCollection('users');
 
 		$result = $this->executor->execute(new InsertCommand($users, [
 			'name' => 'Seq',
@@ -565,7 +566,7 @@ final class SqlCommandExecutorTest extends TestCase
 
 	private function notes(): CollectionInterface
 	{
-		return (new Registry())
+		return (new Definitions())
 			->collection('notes')
 			->table('app_notes')
 			->primaryKey('id')
@@ -573,51 +574,56 @@ final class SqlCommandExecutorTest extends TestCase
 			->field('title', 'string')->column('title')->end()
 			->field('status', 'string')->column('status')->end()
 			->field('stamp', 'string')->column('stamp')->generator(DatabaseGenerator::class, null, When::UPDATE)->end()
-			->field('createdAt', 'datetime')->column('created_at')->end();
+			->field('createdAt', 'datetime')->column('created_at')->end()
+			->end()->build()->getCollection('notes');
 	}
 
 	private function makeArticles(): CollectionInterface
 	{
-		return (new Registry())
+		return (new Definitions())
 			->collection('articles')
 			->table('app_articles')
 			->primaryKey('id')
 			->field('id', 'int')->column('article_id')->end()
 			->field('title', 'string')->column('title')->end()
 			->field('publishedAt', 'datetime')->column('published_at')->end()
-			->field('meta', 'json')->column('meta_json')->end();
+			->field('meta', 'json')->column('meta_json')->end()
+			->end()->build()->getCollection('articles');
 	}
 
 	private function makeUsers(): CollectionInterface
 	{
-		return (new Registry())
+		return (new Definitions())
 			->collection('users')
 			->table('app_users')
 			->primaryKey('id')
 			->field('id', 'int')->column('user_id')->autoIncrement(true)->end()
 			->field('name', 'string')->column('full_name')->end()
-			->field('email', 'string')->column('email_address')->end();
+			->field('email', 'string')->column('email_address')->end()
+			->end()->build()->getCollection('users');
 	}
 
 	private function makeExternalUsers(): CollectionInterface
 	{
-		return (new Registry())
+		return (new Definitions())
 			->collection('external_users')
 			->table('app_external_users')
 			->primaryKey('id')
 			->field('id', 'string')->column('external_id')->end()
-			->field('name', 'string')->column('full_name')->end();
+			->field('name', 'string')->column('full_name')->end()
+			->end()->build()->getCollection('external_users');
 	}
 
 	private function makeMemberships(): CollectionInterface
 	{
-		return (new Registry())
+		return (new Definitions())
 			->collection('memberships')
 			->table('app_memberships')
 			->primaryKey('tenantId', 'userId')
 			->field('tenantId', 'int')->column('tenant_key')->end()
 			->field('userId', 'int')->column('member_key')->end()
-			->field('role', 'string')->column('role_name')->end();
+			->field('role', 'string')->column('role_name')->end()
+			->end()->build()->getCollection('memberships');
 	}
 
 	private function seedDatabase(PDO $pdo): void

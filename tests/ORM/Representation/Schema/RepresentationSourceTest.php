@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\ORM\Representation\Schema;
 
-use ON\Data\Definition\Registry;
+use ON\Data\Definition\Definitions;
 use ON\Data\Schema\RepresentationFieldSchema;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Schema\RepresentationSource;
@@ -38,15 +38,18 @@ final class RepresentationSourceTest extends TestCase
 
 	public function testFromRepresentationSchemaGroupsFieldsBySourcePath(): void
 	{
-		$registry = new Registry();
-		$users = $registry->collection('users')
+		$definitions = new Definitions();
+		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('name', 'string')->end();
-		$companies = $registry->collection('companies')
+		$companies = $definitions->collection('companies')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('name', 'string')->end();
+		$registry = $definitions->build();
+		$users = $registry->getCollection('users');
+		$companies = $registry->getCollection('companies');
 
 		$schema = new RepresentationSchema($users);
 		$schema->addField(new RepresentationFieldSchema('name', $users, 'name'));
@@ -69,11 +72,13 @@ final class RepresentationSourceTest extends TestCase
 
 	public function testFirstPlacementIsTheBindingWhenTheSameFieldIsAliasedTwice(): void
 	{
-		$registry = new Registry();
-		$users = $registry->collection('users')
+		$definitions = new Definitions();
+		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('name', 'string')->end();
+		$registry = $definitions->build();
+		$users = $registry->getCollection('users');
 
 		$schema = new RepresentationSchema($users);
 		$first = new RepresentationFieldSchema('name', $users, 'name');
@@ -90,11 +95,13 @@ final class RepresentationSourceTest extends TestCase
 
 	public function testPrimaryKeyPlacePathsFollowFirstBindingInKeyOrder(): void
 	{
-		$registry = new Registry();
-		$users = $registry->collection('users')
+		$definitions = new Definitions();
+		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('name', 'string')->end();
+		$registry = $definitions->build();
+		$users = $registry->getCollection('users');
 
 		$schema = new RepresentationSchema($users);
 		$schema->addField(new RepresentationFieldSchema('userId', $users, 'id'));
@@ -107,11 +114,13 @@ final class RepresentationSourceTest extends TestCase
 
 	public function testPrimaryKeyPlacePathsKeepNullSlotsWhenAKeyIsUnbound(): void
 	{
-		$registry = new Registry();
-		$users = $registry->collection('users')
+		$definitions = new Definitions();
+		$users = $definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('name', 'string')->end();
+		$registry = $definitions->build();
+		$users = $registry->getCollection('users');
 
 		$schema = new RepresentationSchema($users);
 		$schema->addField(new RepresentationFieldSchema('name', $users, 'name'));
@@ -125,10 +134,11 @@ final class RepresentationSourceTest extends TestCase
 	 */
 	private function source(array $path): RepresentationSource
 	{
-		$collection = (new Registry())
+		$collection = (new Definitions())
 			->collection('users')
 			->primaryKey('id')
-			->field('id', 'int')->end();
+			->field('id', 'int')->end()
+			->end()->build()->getCollection('users');
 
 		return new RepresentationSource($path, $collection, []);
 	}

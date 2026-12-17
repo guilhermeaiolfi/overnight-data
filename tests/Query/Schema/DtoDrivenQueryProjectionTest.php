@@ -8,6 +8,7 @@ use ON\Data\Database\DatabasePlatformInterface;
 use ON\Data\Database\Sql\Dialect\SqliteDialect;
 use ON\Data\Database\Sql\SqlQueryCompiler;
 use ON\Data\Database\SqlRuntimeFactory;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use ON\Data\Mapper\Attribute\Hidden;
 use ON\Data\Mapper\Attribute\MapCollection;
@@ -192,8 +193,9 @@ final class DtoDrivenQueryProjectionTest extends TestCase
 	public function testMapCollectionProjectsAndHydratesRelationWithoutDocblocks(): void
 	{
 		$harness = $this->makeSqliteHarness();
-		$posts = $this->makeRegistry()->getCollection('posts');
-		$posts->hasMany('authors', 'users')->innerKey('userId')->outerKey('id');
+		$definitions = $this->makeDefinitions();
+		$definitions->getCollection('posts')?->hasMany('authors', 'users')->innerKey('userId')->outerKey('id');
+		$posts = $definitions->build()->getCollection('posts');
 		$query = $harness->database->query($posts);
 		$rows = $query->to(DtoPostWithAuthors::class)->orderBy($query->id->asc())->fetchAll();
 
@@ -209,8 +211,9 @@ final class DtoDrivenQueryProjectionTest extends TestCase
 	public function testCollectionItemTypeProjectsAndHydratesAnArrayInAStdClassUnion(): void
 	{
 		$harness = $this->makeSqliteHarness();
-		$posts = $this->makeRegistry()->getCollection('posts');
-		$posts->hasMany('authors', 'users')->innerKey('userId')->outerKey('id');
+		$definitions = $this->makeDefinitions();
+		$definitions->getCollection('posts')?->hasMany('authors', 'users')->innerKey('userId')->outerKey('id');
+		$posts = $definitions->build()->getCollection('posts');
 		$query = $harness->database->query($posts)->to(DtoPostWithUnionAuthors::class);
 
 		self::assertSame(['id', 'name'], $query->projection()->getRelation('authors')->getRelatedSchema()->getPublicScalarPaths());
@@ -446,21 +449,26 @@ final class DtoDrivenQueryProjectionTest extends TestCase
 
 	private function makeRegistry(): Registry
 	{
-		$registry = new Registry();
+		return $this->makeDefinitions()->build();
+	}
 
-		$countries = $registry->collection('countries');
+	private function makeDefinitions(): Definitions
+	{
+		$definitions = new Definitions();
+
+		$countries = $definitions->collection('countries');
 		$countries->primaryKey('id');
 		$countries->field('id', 'int')->end();
 		$countries->field('code', 'string')->end();
 
-		$companies = $registry->collection('companies');
+		$companies = $definitions->collection('companies');
 		$companies->primaryKey('id');
 		$companies->field('id', 'int')->end();
 		$companies->field('name', 'string')->end();
 		$companies->field('countryId', 'int')->column('country_id')->nullable(true)->end();
 		$companies->belongsTo('country', 'countries')->innerKey('countryId')->outerKey('id');
 
-		$users = $registry->collection('users');
+		$users = $definitions->collection('users');
 		$users->primaryKey('id');
 		$users->field('id', 'int')->end();
 		$users->field('name', 'string')->end();
@@ -469,7 +477,7 @@ final class DtoDrivenQueryProjectionTest extends TestCase
 		$users->field('companyId', 'int')->column('company_id')->nullable(true)->end();
 		$users->belongsTo('company', 'companies')->innerKey('companyId')->outerKey('id');
 
-		$posts = $registry->collection('posts');
+		$posts = $definitions->collection('posts');
 		$posts->primaryKey('id');
 		$posts->field('id', 'int')->end();
 		$posts->field('userId', 'int')->column('user_id')->end();
@@ -479,7 +487,7 @@ final class DtoDrivenQueryProjectionTest extends TestCase
 		$users->hasMany('posts', 'posts')->innerKey('id')->outerKey('userId');
 		$posts->belongsTo('author', 'users')->innerKey('userId')->outerKey('id');
 
-		return $registry;
+		return $definitions;
 	}
 
 	private function makeSqliteHarness(): SqliteMemoryHarness

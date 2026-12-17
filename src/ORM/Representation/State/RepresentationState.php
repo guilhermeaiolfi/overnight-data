@@ -6,6 +6,7 @@ namespace ON\Data\ORM\Representation\State;
 
 use Closure;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\RuntimeDefinition;
 use ON\Data\ORM\CheckpointableInterface;
 use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Record\RecordState;
@@ -140,6 +141,8 @@ final class RepresentationState implements CheckpointableInterface
 	/** @return list<RecordState> */
 	public function getRecordsForCollection(CollectionInterface $collection): array
 	{
+		RuntimeDefinition::assertBuilt($collection, 'RepresentationState::getRecordsForCollection()');
+
 		return array_values(array_filter(
 			$this->getUniqueRecords(),
 			static fn (RecordState $record): bool => $record->getCollection()->getName() === $collection->getName(),
