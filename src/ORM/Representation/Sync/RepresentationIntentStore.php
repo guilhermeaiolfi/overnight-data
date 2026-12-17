@@ -13,9 +13,18 @@ final class RepresentationIntentStore implements CheckpointableInterface
 	/** @var WeakMap<object, RepresentationIntent> */
 	private WeakMap $intents;
 
+	/** @var array<int, object> Array inputs have no caller-owned root keeping their graph alive. */
+	private array $owned = [];
+
 	public function __construct()
 	{
 		$this->intents = new WeakMap();
+	}
+
+	/** @internal Keep a generated root alive until admission. */
+	public function retain(object $representation): void
+	{
+		$this->owned[spl_object_id($representation)] = $representation;
 	}
 
 	public function get(object $representation): ?RepresentationIntent
@@ -65,11 +74,12 @@ final class RepresentationIntentStore implements CheckpointableInterface
 
 	public function remove(object $representation): void
 	{
-		unset($this->intents[$representation]);
+		unset($this->intents[$representation], $this->owned[spl_object_id($representation)]);
 	}
 
 	public function clear(): void
 	{
+		$this->owned = [];
 		$this->intents = new WeakMap();
 	}
 
@@ -84,7 +94,10 @@ final class RepresentationIntentStore implements CheckpointableInterface
 			$entries[] = [$representation, $intent, $intent->checkpoint()];
 		}
 
-		return function () use ($entries): void {
+		$owned = $this->owned;
+
+		return function () use ($entries, $owned): void {
+			$this->owned = $owned;
 			$intents = new WeakMap();
 			foreach ($entries as [$representation, $intent, $restore]) {
 				$restore();

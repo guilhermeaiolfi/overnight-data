@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Tests\ON\Data\Repository;
+namespace Tests\ON\Data\Runtime;
 
 use InvalidArgumentException;
 use ON\Data\Behavior\Behavior;
@@ -12,18 +12,15 @@ use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\AbstractRelation;
 use ON\Data\Definition\Relation\RelationInterface;
-use ON\Data\Operation\Action;
-use ON\Data\Operation\OperationContext;
+use ON\Data\Definition\Relation\RequiresEmptyTarget;
 use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Persistence\RowEffect;
-use ON\Data\ORM\Relation\Persistence\BaselineRequiredPlannerInterface;
+use ON\Data\ORM\Relation\Persistence\RelationPersistencePlannerInterface;
 use ON\Data\ORM\Relation\RelationChange;
 use ON\Data\ORM\Relation\RelationStateInterface;
 use ON\Data\ORM\Relation\ToOneRelationChange;
 use ON\Data\ORM\Relation\ToOneRelationState;
 use ON\Data\Policy\AllowAllPolicy;
-use ON\Data\Policy\PolicyGate;
-use ON\Data\Policy\PolicyResolver;
 use ON\Data\Query\FieldSourceInterface;
 use ON\Data\Query\Relation\Loader\AbstractLoader;
 use ON\Data\Query\Relation\LoadRuntime;
@@ -33,8 +30,8 @@ use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\Scope\ScopeSet;
 use function ON\Data\Query\x;
-use ON\Data\Repository\RepositoryManager;
-use ON\Data\Repository\WriteGraph;
+use ON\Data\Schema\RepresentationFieldSchema;
+use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Support\SimpleServiceResolver;
 use PDO;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
@@ -44,11 +41,11 @@ use Tests\ON\Data\Smoke\Support\SqliteMemoryHarness;
 
 /**
  * Regression tests for Audit Finding (4):
- * - Relation-owned baseline preparation via BaselineRequiredPlannerInterface (ZERO HasOneRelation branches in generic code)
+ * - Relation-owned baseline preparation via RequiresEmptyTarget (ZERO HasOneRelation branches in generic code)
  * - Authoritative baseline loaded for nested updates on existing owners
  * - Rejects occupied (including scope-hidden occupants!) and unknown baselines
  * - NEVER infers an empty baseline from a restricted/scoped query
- * - Works identically for custom relation types implementing BaselineRequiredPlannerInterface
+ * - Works identically for custom relation types implementing RequiresEmptyTarget
  */
 #[RequiresPhpExtension('pdo_sqlite')]
 final class RelationBaselinePreparationTest extends TestCase
@@ -56,7 +53,6 @@ final class RelationBaselinePreparationTest extends TestCase
 	private SqliteMemoryHarness $db;
 	private Registry $registry;
 	private SimpleServiceResolver $services;
-	private RepositoryManager $repository;
 
 	protected function setUp(): void
 	{
@@ -71,7 +67,7 @@ final class RelationBaselinePreparationTest extends TestCase
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('name', 'string')->end()
-			->hasOne('profile', 'profiles')->innerKey('id')->outerKey('user_id')->nullable(true)->end()
+			->hasOne('profile', 'profiles')->innerKey('id')->outerKey('user_id')->nullable(true)->exclusive(true)->end()
 			->relation('badge', CustomInverseOneRelation::class)
 				->collection('custom_badges')
 				->innerKey('id')
@@ -96,23 +92,24 @@ final class RelationBaselinePreparationTest extends TestCase
 			->field('active', 'int')->default(1)->end();
 
 		$this->registry = $definitions->build($this->services);
-		$this->repository = RepositoryManager::fromRuntime($this->registry, $this->db->database, $this->services);
 	}
 
-	public function testRepositoryUpdateCreatesHasOneWhenAuthoritativelyEmptyEvenWhenTargetCollectionIsScoped(): void
+	public function testSessionUpdateCreatesHasOneWhenAuthoritativelyEmptyEvenWhenTargetCollectionIsScoped(): void
 	{
 		$this->db->exec("INSERT INTO users (id, name) VALUES (1, 'Ada')");
 
 		// Even though `profiles` has ActiveOnlyProfileBehavior (which restricts scoped queries),
-		// RepositoryManager loads an authoritative baseline, proves user 1 has no profile, and succeeds!
-		$this->repository->update('users', 1, ['profile' => ['bio' => 'Mathematician']]);
+		// Session loads an authoritative baseline, proves user 1 has no profile, and succeeds!
+		$session = $this->db->database->withServices($this->services)->forUser(null)->session();
+		$session->update(['profile' => ['bio' => 'Mathematician']], $this->registry->getCollection('users'))->identity(['id' => 1]);
+		$session->flush();
 
 		$pdo = $this->db->connection->nativeDriver();
 		self::assertInstanceOf(PDO::class, $pdo);
 		self::assertSame('Mathematician', $pdo->query('SELECT bio FROM profiles WHERE user_id = 1')->fetchColumn());
 	}
 
-	public function testRepositoryUpdateRejectsHasOneOccupiedByVisibleOrScopeHiddenRow(): void
+	public function testSessionUpdateRejectsHasOneOccupiedByVisibleOrScopeHiddenRow(): void
 	{
 		$this->db->exec("INSERT INTO users (id, name) VALUES (1, 'Ada'), (2, 'Grace')");
 		// User 1 has an ACTIVE (visible) profile; User 2 has an INACTIVE (hidden by ActiveOnlyProfileBehavior!) profile!
@@ -120,7 +117,9 @@ final class RelationBaselinePreparationTest extends TestCase
 
 		// Visible occupant rejected.
 		try {
-			$this->repository->update('users', 1, ['profile' => ['bio' => 'Duplicate']]);
+			$session = $this->db->database->withServices($this->services)->forUser(null)->session();
+			$session->update(['profile' => ['bio' => 'Duplicate']], $this->registry->getCollection('users'))->identity(['id' => 1]);
+			$session->flush();
 			self::fail('Expected occupied HasOne relation to be rejected.');
 		} catch (InvalidArgumentException $error) {
 			self::assertStringContainsString("Relation 'profile' already has a related record.", $error->getMessage());
@@ -128,7 +127,9 @@ final class RelationBaselinePreparationTest extends TestCase
 
 		// Scope-hidden occupant MUST ALSO be rejected via authoritative baseline!
 		try {
-			$this->repository->update('users', 2, ['profile' => ['bio' => 'SneakDuplicate']]);
+			$session = $this->db->database->withServices($this->services)->forUser(null)->session();
+			$session->update(['profile' => ['bio' => 'SneakDuplicate']], $this->registry->getCollection('users'))->identity(['id' => 2]);
+			$session->flush();
 			self::fail('Expected scope-hidden HasOne occupant to be rejected.');
 		} catch (InvalidArgumentException $error) {
 			self::assertStringContainsString("Relation 'profile' already has a related record.", $error->getMessage());
@@ -139,7 +140,56 @@ final class RelationBaselinePreparationTest extends TestCase
 		self::assertSame(2, (int) $pdo->query('SELECT COUNT(*) FROM profiles')->fetchColumn());
 	}
 
-	public function testWriteGraphNeverInfersEmptyBaselineFromRestrictedQuery(): void
+	public function testNestedDtoCreateRejectsAnOccupiedProfile(): void
+	{
+		$this->db->exec("INSERT INTO users (id, name) VALUES (1, 'Ada')");
+		$this->db->exec("INSERT INTO profiles (id, user_id, bio) VALUES (1, 1, 'Old')");
+		$users = $this->registry->getCollection('users');
+		$query = $this->db->database->query($users);
+		$query->relation('profile')->select('bio');
+		$dto = (object) ['id' => 1, 'profile' => (object) ['bio' => 'New']];
+		$session = $this->db->database->forUser(null)->session();
+		$session->update($dto, $query->projection());
+		$this->expectException(InvalidArgumentException::class);
+		$this->expectExceptionMessage("Relation 'profile' already has a related record.");
+		$session->flush();
+	}
+
+	public function testOnlyExplicitReplacementCanDisplaceAnExistingProfile(): void
+	{
+		$this->db->exec("INSERT INTO users (id, name) VALUES (1, 'Ada')");
+		$this->db->exec("INSERT INTO profiles (id, user_id, bio) VALUES (1, 1, 'Old')");
+		$users = $this->registry->getCollection('users');
+		$profiles = $this->registry->getCollection('profiles');
+		$runtime = $this->db->database->withoutBehaviors();
+		$session = $runtime->session();
+		$query = $runtime->query($users);
+		$query->relation('profile')->select('id', 'bio');
+		$owner = $query->to(stdClass::class)->writable($session)->fetchOne(1);
+		self::assertIsObject($owner);
+		$replacement = (object) ['bio' => 'New'];
+		$schema = new RepresentationSchema($profiles);
+		$schema->addField(new RepresentationFieldSchema('bio', $profiles, 'bio'));
+		$session->create($replacement, $schema);
+		$session->relation($owner, 'profile')->set($replacement);
+		$session->flush();
+
+		self::assertNull($runtime->query($profiles)->fetchOne(1));
+		self::assertSame(['New'], array_column($runtime->query($profiles)->fetchAll(), 'bio'));
+	}
+
+	public function testAnAssignedNestedIdNeverUpdatesAnAlreadyTrackedChild(): void
+	{
+		$this->db->exec("INSERT INTO users (id, name) VALUES (1, 'Ada')");
+		$this->db->exec("INSERT INTO profiles (id, user_id, bio) VALUES (1, 1, 'Old')");
+		$session = $this->db->database->session();
+		$session->identify($this->registry->getCollection('profiles'), 1);
+		$session->update(['profile' => ['id' => 1, 'bio' => 'New']], $this->registry->getCollection('users'))->identity(['id' => 1]);
+		$this->expectException(StateException::class);
+		$session->flush();
+	}
+
+	public function testSessionNeverInfersEmptyBaselineFromRestrictedQuery(): void
 	{
 		$this->db->exec("INSERT INTO users (id, name) VALUES (1, 'Ada')");
 		// Hidden profile row exists in DB (active = 0), so a scoped query returns profile = null!
@@ -166,36 +216,9 @@ final class RelationBaselinePreparationTest extends TestCase
 		$rootRecord = $session->getRepresentations()->get($rootRep)?->getSingleRecord();
 		self::assertNotNull($rootRecord);
 
-		$gate = new PolicyGate(new PolicyResolver($this->services));
-		$graphNoBaseline = new WriteGraph($session, $gate, authorize: false);
-		$context = new OperationContext($users, Action::Update, key: $users->getKey(1), data: ['profile' => ['bio' => 'Forbidden']]);
-
-		try {
-			$graphNoBaseline->stageIntoExisting($rootRep, $rootRecord, $context);
-			self::fail('WriteGraph must NEVER infer an empty baseline from a restricted query.');
-		} catch (StateException $error) {
-			self::assertStringContainsString('requires a known baseline', $error->getMessage());
-		}
-
-		// Case 2: Even if a caller passes a RESTRICTED runtime as baselineRuntime, WriteGraph still refuses to infer empty!
-		$graphRestrictedBaseline = new WriteGraph($session, $gate, authorize: false, baselineRuntime: $restrictedRuntime);
-
-		try {
-			$graphRestrictedBaseline->stageIntoExisting($rootRep, $rootRecord, $context);
-			self::fail('A restricted runtime cannot establish an empty baseline.');
-		} catch (StateException $error) {
-			self::assertStringContainsString('requires a known baseline', $error->getMessage());
-		}
-
-		// Case 3: With an unrestricted baselineRuntime, WriteGraph discovers the hidden row and rejects as occupied!
-		$graphUnrestricted = new WriteGraph($session, $gate, authorize: false, baselineRuntime: $this->db->database->withScopes(ScopeSet::empty()));
-
-		try {
-			$graphUnrestricted->stageIntoExisting($rootRep, $rootRecord, $context);
-			self::fail('Authoritative baseline must detect the scope-hidden occupant.');
-		} catch (InvalidArgumentException $error) {
-			self::assertStringContainsString("Relation 'profile' already has a related record.", $error->getMessage());
-		}
+		$this->expectException(InvalidArgumentException::class);
+		$session->update(['profile' => ['bio' => 'Forbidden']], $users)->identity(['id' => 1]);
+		$session->flush();
 	}
 
 	public function testCustomInverseOneRelationUsesBaselineCapabilityWithoutHasOneBranching(): void
@@ -204,8 +227,10 @@ final class RelationBaselinePreparationTest extends TestCase
 		// User 2 already has a hidden custom badge (active = 0).
 		$this->db->exec("INSERT INTO custom_badges (user_id, label, active) VALUES (2, 'HiddenBadge', 0)");
 
-		// User 1 has no badge -> succeeds through custom relation's BaselineRequiredPlannerInterface!
-		$this->repository->update('users', 1, ['badge' => ['label' => 'Pioneer']]);
+		// User 1 has no badge -> succeeds through custom relation's RequiresEmptyTarget!
+		$session = $this->db->database->withServices($this->services)->forUser(null)->session();
+		$session->update(['badge' => ['label' => 'Pioneer']], $this->registry->getCollection('users'))->identity(['id' => 1]);
+		$session->flush();
 
 		$pdo = $this->db->connection->nativeDriver();
 		self::assertInstanceOf(PDO::class, $pdo);
@@ -213,7 +238,9 @@ final class RelationBaselinePreparationTest extends TestCase
 
 		// User 1 is now occupied -> rejected by custom planner!
 		try {
-			$this->repository->update('users', 1, ['badge' => ['label' => 'Second']]);
+			$session = $this->db->database->withServices($this->services)->forUser(null)->session();
+			$session->update(['badge' => ['label' => 'Second']], $this->registry->getCollection('users'))->identity(['id' => 1]);
+			$session->flush();
 			self::fail('Expected occupied custom inverse-to-one relation to be rejected.');
 		} catch (InvalidArgumentException $error) {
 			self::assertStringContainsString("Relation 'badge' already has a related record.", $error->getMessage());
@@ -221,7 +248,9 @@ final class RelationBaselinePreparationTest extends TestCase
 
 		// User 2 has a scope-hidden occupant -> detected via authoritative baseline and rejected!
 		try {
-			$this->repository->update('users', 2, ['badge' => ['label' => 'Duplicate']]);
+			$session = $this->db->database->withServices($this->services)->forUser(null)->session();
+			$session->update(['badge' => ['label' => 'Duplicate']], $this->registry->getCollection('users'))->identity(['id' => 2]);
+			$session->flush();
 			self::fail('Expected scope-hidden custom relation occupant to be rejected.');
 		} catch (InvalidArgumentException $error) {
 			self::assertStringContainsString("Relation 'badge' already has a related record.", $error->getMessage());
@@ -244,10 +273,7 @@ final class RelationBaselinePreparationTest extends TestCase
 		$rootRecord = $session->getRepresentations()->get($rootRep)?->getSingleRecord();
 		self::assertNotNull($rootRecord);
 
-		$gate = new PolicyGate(new PolicyResolver($this->services));
-		$graph = new WriteGraph($session, $gate, authorize: false);
-		$context = new OperationContext($users, Action::Update, key: $users->getKey(1), data: ['profile' => ['bio' => 'Fresh']]);
-		$graph->stageIntoExisting($rootRep, $rootRecord, $context);
+		$session->update(['profile' => ['bio' => 'Fresh']], $users)->identity(['id' => 1]);
 		$session->flush();
 
 		$pdo = $this->db->connection->nativeDriver();
@@ -264,7 +290,7 @@ final class ActiveOnlyProfileBehavior extends Behavior
 	}
 }
 
-final class CustomInverseOneRelation extends AbstractRelation
+final class CustomInverseOneRelation extends AbstractRelation implements RequiresEmptyTarget
 {
 	protected static function defaultLoader(): ?string
 	{
@@ -303,24 +329,8 @@ final class CustomInverseOneLoader extends AbstractLoader
 	}
 }
 
-final class CustomInverseOnePersistencePlanner implements BaselineRequiredPlannerInterface
+final class CustomInverseOnePersistencePlanner implements RelationPersistencePlannerInterface
 {
-	public function requiresBaselineForExistingOwner(RelationInterface $relation): bool
-	{
-		return true;
-	}
-
-	public function assertBaselineAllowsCreate(RelationInterface $relation, ?RelationStateInterface $state): void
-	{
-		if ($state instanceof ToOneRelationState && ($state->getBaselineTarget() !== null || $state->getTarget() !== null)) {
-			throw new InvalidArgumentException(sprintf("Relation '%s' already has a related record.", $relation->getName()));
-		}
-
-		if (! $state instanceof ToOneRelationState || ! $state->isBaselineKnown()) {
-			throw new StateException(sprintf("Relation '%s' requires a known baseline.", $relation->getName()));
-		}
-	}
-
 	public function validate(RelationInterface $relation, RelationStateInterface $state): void
 	{
 		if ($state instanceof ToOneRelationState && $state->hasChanges() && ! $state->getOwner()->isNew() && ! $state->isBaselineKnown()) {

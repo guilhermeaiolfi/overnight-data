@@ -2,15 +2,14 @@
 
 declare(strict_types=1);
 
-namespace ON\Data\Repository;
+namespace ON\Data\Operation;
 
+use Closure;
 use ON\Data\Behavior\Behavior;
 use ON\Data\Behavior\BehaviorResolver;
 use ON\Data\Behavior\RegistryBehavior;
 use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\Operation\OperationContext;
 use ON\Data\ORM\Persistence\FlushDraft;
-use ON\Data\ORM\Persistence\FlushPlanTransformerInterface;
 use ON\Data\ORM\Persistence\FlushResult;
 use ON\Data\ORM\Persistence\RowEffectOperation;
 use ON\Data\ORM\Session;
@@ -20,7 +19,7 @@ use Throwable;
  * Coordinates registry and collection behavior persistence hooks across a single flush
  * using the explicit root {@see OperationContext} to preserve handler instance identity.
  */
-final class FlushHooks implements FlushPlanTransformerInterface
+final class FlushHooks
 {
 	private readonly OperationContext $context;
 
@@ -35,12 +34,12 @@ final class FlushHooks implements FlushPlanTransformerInterface
 	public function __construct(
 		private readonly BehaviorResolver $behaviors,
 		private readonly WriteScopePlan $plan,
-		private readonly ?WriteValidatorInterface $draftValidator = null,
 	) {
 		$this->context = $plan->context;
 	}
 
-	public function beforeFlush(Session $session): void
+	/** @param list<CollectionInterface> $collections */
+	public function beforeFlush(Session $session, array $collections): void
 	{
 		foreach ($this->registryParticipants() as $participant) {
 			$participant['handler']->beforeFlush($session, $this->context, $participant['options']);
@@ -49,8 +48,8 @@ final class FlushHooks implements FlushPlanTransformerInterface
 		/** @var array<int, array{handler: Behavior, registrations: array<string, array<string, mixed>>}> $participants */
 		$participants = [];
 		$this->registerCollection($participants, $this->context->collection);
-		foreach ($session->getRecords()->getAll() as $record) {
-			$this->registerCollection($participants, $record->getCollection());
+		foreach ($collections as $collection) {
+			$this->registerCollection($participants, $collection);
 		}
 
 		foreach ($participants as $id => $participant) {
@@ -66,39 +65,32 @@ final class FlushHooks implements FlushPlanTransformerInterface
 		}
 	}
 
-	public function transform(FlushDraft $draft): void
+	public function transformWrite(FlushDraft $draft, int $id): void
 	{
-		// Snapshot initial write IDs so effects appended by behaviors are never re-transformed recursively.
-		foreach (array_keys($draft->getWrites()) as $id) {
-			if (! $draft->has($id)) {
-				continue;
-			}
-			$effect = $draft->get($id);
-			$this->registerCollection($this->participating, $effect->collection);
-			if ($effect->operation !== RowEffectOperation::Insert) {
-				foreach ($this->plan->forEffect($effect) as $scope) {
-					$effect = $effect->where($scope->condition($effect->getFieldSource()));
-					$draft->replace($id, $effect);
-				}
-			}
-			foreach ($this->registryParticipants() as $participant) {
-				if (! $draft->has($id)) {
-					break;
-				}
-				$participant['handler']->transform($draft, $id, $this->context, $participant['options']);
-			}
-			foreach ($this->behaviors->forCollection($effect->collection, $this->context) as [$handler, $options]) {
-				if (! $draft->has($id)) {
-					break;
-				}
-				$handler->transform($draft, $id, $this->context, $options);
+		$effect = $draft->get($id);
+		$this->registerCollection($this->participating, $effect->collection);
+		if ($effect->operation !== RowEffectOperation::Insert) {
+			foreach ($this->plan->forEffect($effect) as $scope) {
+				$effect = $effect->where($scope->condition($effect->getFieldSource()));
+				$draft->replace($id, $effect);
 			}
 		}
-
-		$this->draftValidator?->validateDraft($draft);
+		foreach ($this->registryParticipants() as $participant) {
+			if (! $draft->has($id)) {
+				break;
+			}
+			$participant['handler']->transform($draft, $id, $this->context, $participant['options']);
+		}
+		foreach ($this->behaviors->forCollection($effect->collection, $this->context) as [$handler, $options]) {
+			if (! $draft->has($id)) {
+				break;
+			}
+			$handler->transform($draft, $id, $this->context, $options);
+		}
 	}
 
-	public function afterCommit(FlushResult $result): void
+	/** @param Closure(?string, ?string): bool $belongs */
+	public function afterCommit(FlushResult $result, Closure $belongs): void
 	{
 		$executed = $result->getExecutedWrites();
 		$registryParticipants = $this->registryParticipants();
@@ -107,7 +99,7 @@ final class FlushHooks implements FlushPlanTransformerInterface
 		$applied = false;
 
 		foreach ($executed as $write) {
-			if (! $write->wasApplied()) {
+			if (! $belongs($write->record?->getStateHash(), $write->relationOwnerHash) || ! $write->wasApplied()) {
 				continue;
 			}
 			$applied = true;
@@ -139,6 +131,9 @@ final class FlushHooks implements FlushPlanTransformerInterface
 
 			$changeSet = $result->getChangeSet();
 			foreach ($changeSet->getRelationChanges() as $change) {
+				if (! $belongs($change->getOwner()->getStateHash(), null)) {
+					continue;
+				}
 				$this->registerCollection($participants, $change->getOwner()->getCollection());
 			}
 			foreach ($this->context->recordParents as $parentHash) {

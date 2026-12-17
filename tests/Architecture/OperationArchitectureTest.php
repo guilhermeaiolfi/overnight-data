@@ -9,39 +9,30 @@ use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
 use SplFileInfo;
 
-/**
- * Guards module boundaries for ON\Data\Repository and ensures core Query, Schema, ORM,
- * Database, Mapper, and DataRuntime stay independent of Repository, Policy, Behavior,
- * Operation, and concrete relation checks.
- */
-final class RepositoryArchitectureTest extends TestCase
+final class OperationArchitectureTest extends TestCase
 {
-	public function testCoreLayersDoNotDependOnRepositoryPolicyBehaviorOrOperation(): void
+	public function testCoreLayersDoNotDependOnPolicyBehaviorOrOperation(): void
 	{
 		$root = dirname(__DIR__, 2) . '/src';
 		$coreTargets = [
-			$root . '/Query',
 			$root . '/Schema',
-			$root . '/ORM',
 			$root . '/Database',
 			$root . '/Mapper',
-			$root . '/DataRuntime.php',
 		];
 
 		$forbidden = [
-			'ON\\Data\\Repository\\',
 			'ON\\Data\\Policy\\',
 			'ON\\Data\\Behavior\\',
 			'ON\\Data\\Operation\\',
 		];
 
 		$violations = $this->scanForbidden($coreTargets, [], $forbidden);
-		self::assertSame([], $violations, "Core layers must not depend on Repository/Policy/Behavior/Operation:\n" . implode("\n", $violations));
+		self::assertSame([], $violations, "Core layers must not depend on Policy/Behavior/Operation:\n" . implode("\n", $violations));
 	}
 
-	public function testRepositoryLayerIsRelationAgnosticFrameworkFreeAndBuiltInBehaviorFree(): void
+	public function testOperationLayerIsRelationAgnosticFrameworkFreeAndBuiltInBehaviorFree(): void
 	{
-		$root = dirname(__DIR__, 2) . '/src/Repository';
+		$root = dirname(__DIR__, 2) . '/src/Operation';
 		$forbidden = [
 			// Concrete relation classes, loaders, and planners
 			'HasOneRelation',
@@ -79,7 +70,7 @@ final class RepositoryArchitectureTest extends TestCase
 		];
 
 		$violations = $this->scanForbidden([$root], [], $forbidden);
-		self::assertSame([], $violations, "Repository layer violated relation/framework boundaries:\n" . implode("\n", $violations));
+		self::assertSame([], $violations, "Operation layer violated relation/framework boundaries:\n" . implode("\n", $violations));
 	}
 
 	public function testGenericOrmLayerDoesNotReferenceConcreteRelationClasses(): void

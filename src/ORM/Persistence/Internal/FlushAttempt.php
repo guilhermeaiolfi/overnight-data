@@ -517,6 +517,7 @@ final class FlushAttempt
 				$command,
 				$result,
 				$write->removesRecord,
+				$write->relationOwnerHash,
 			);
 		}
 
@@ -535,6 +536,7 @@ final class FlushAttempt
 				$command,
 				$result,
 				$write->removesRecord,
+				$write->relationOwnerHash,
 			);
 		}
 
@@ -551,6 +553,7 @@ final class FlushAttempt
 			$command,
 			$result,
 			$write->removesRecord,
+			$write->relationOwnerHash,
 		);
 	}
 

@@ -2,27 +2,21 @@
 
 declare(strict_types=1);
 
-namespace Tests\ON\Data\Repository;
+namespace Tests\ON\Data\Runtime;
 
 use ON\Data\Behavior\Behavior;
-use ON\Data\Behavior\BehaviorResolver;
 use ON\Data\Behavior\RegistryBehavior;
+use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Definitions;
-use ON\Data\Operation\Action;
 use ON\Data\Operation\OperationContext;
+use ON\Data\Operation\WriteValidatorInterface;
 use ON\Data\ORM\Persistence\ExecutedWrite;
 use ON\Data\ORM\Persistence\FlushDraft;
 use ON\Data\ORM\Persistence\FlushObserverInterface;
 use ON\Data\ORM\Persistence\FlushResult;
 use ON\Data\ORM\Session;
 use ON\Data\Policy\AllowAllPolicy;
-use ON\Data\Policy\PolicyGate;
-use ON\Data\Policy\PolicyResolver;
-use ON\Data\Query\Scope\ScopeSet;
-use ON\Data\Repository\CollectionWriter;
-use ON\Data\Repository\QueryScopePlanner;
-use ON\Data\Repository\WriteValidatorInterface;
 use ON\Data\Schema\RepresentationFieldSchema;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Support\SimpleServiceResolver;
@@ -45,15 +39,14 @@ final class PostCommitObserverFailureTest extends TestCase
 {
 	public function testPostCommitObserverAfterCommitFailureDoesNotTriggerRollbackCleanup(): void
 	{
-		[$db, $posts, $writer, $artifactLog, $planner] = $this->fixture();
+		[$db, $posts, $runtime, $artifactLog] = $this->fixture();
 
 		$observer = new ConfigurableFailingObserver(failAfterCommit: new RuntimeException('observer afterCommit failed'));
-		$session = $db->database->session($observer);
+		$session = $runtime->session($observer);
 		$row = $this->stagePost($session, $posts, 'Committed1');
-		$context = new OperationContext($posts, Action::Create, data: ['title' => 'Committed1']);
 
 		try {
-			$writer->flush($session, $planner->planForWrite(ScopeSet::empty(), $context));
+			$session->flush();
 			self::fail('Expected observer afterCommit error.');
 		} catch (RuntimeException $error) {
 			self::assertSame('observer afterCommit failed', $error->getMessage());
@@ -68,15 +61,14 @@ final class PostCommitObserverFailureTest extends TestCase
 
 	public function testPostCommitObserverEndFlushFailureDoesNotTriggerRollbackCleanup(): void
 	{
-		[$db, $posts, $writer, $artifactLog, $planner] = $this->fixture();
+		[$db, $posts, $runtime, $artifactLog] = $this->fixture();
 
 		$observer = new ConfigurableFailingObserver(failEndFlush: new RuntimeException('observer endFlush failed'));
-		$session = $db->database->session($observer);
+		$session = $runtime->session($observer);
 		$row = $this->stagePost($session, $posts, 'Committed2');
-		$context = new OperationContext($posts, Action::Create, data: ['title' => 'Committed2']);
 
 		try {
-			$writer->flush($session, $planner->planForWrite(ScopeSet::empty(), $context));
+			$session->flush();
 			self::fail('Expected observer endFlush error.');
 		} catch (RuntimeException $error) {
 			self::assertSame('observer endFlush failed', $error->getMessage());
@@ -91,18 +83,17 @@ final class PostCommitObserverFailureTest extends TestCase
 
 	public function testPostCommitAfterCommitAndEndFlushBothFailingPreservesAfterCommitErrorWithoutRollback(): void
 	{
-		[$db, $posts, $writer, $artifactLog, $planner] = $this->fixture();
+		[$db, $posts, $runtime, $artifactLog] = $this->fixture();
 
 		$observer = new ConfigurableFailingObserver(
 			failAfterCommit: new RuntimeException('primary afterCommit error'),
 			failEndFlush: new RuntimeException('secondary endFlush error'),
 		);
-		$session = $db->database->session($observer);
+		$session = $runtime->session($observer);
 		$row = $this->stagePost($session, $posts, 'Committed3');
-		$context = new OperationContext($posts, Action::Create, data: ['title' => 'Committed3']);
 
 		try {
-			$writer->flush($session, $planner->planForWrite(ScopeSet::empty(), $context));
+			$session->flush();
 			self::fail('Expected primary afterCommit error.');
 		} catch (RuntimeException $error) {
 			self::assertSame('primary afterCommit error', $error->getMessage());
@@ -115,7 +106,7 @@ final class PostCommitObserverFailureTest extends TestCase
 
 	public function testInTransactionFailureRunsRollbackCleanupAndPreservesOriginalErrorEvenWhenEndFlushThrows(): void
 	{
-		[$db, $posts, $writer, $artifactLog, $planner] = $this->fixture();
+		[$db, $posts, $runtime, $artifactLog] = $this->fixture();
 
 		$observer = new ConfigurableFailingObserver(
 			failEndFlush: new RuntimeException('secondary endFlush noise'),
@@ -131,12 +122,11 @@ final class PostCommitObserverFailureTest extends TestCase
 			}
 		};
 
-		$session = $db->database->session($observer);
+		$session = $runtime->withValidator($validator)->session($observer);
 		$row = $this->stagePost($session, $posts, 'RolledBack');
-		$context = new OperationContext($posts, Action::Create, data: ['title' => 'RolledBack']);
 
 		try {
-			$writer->flush($session, $planner->planForWrite(ScopeSet::empty(), $context), validator: $validator);
+			$session->flush();
 			self::fail('Expected original beforeCommit validation failure.');
 		} catch (RuntimeException $error) {
 			// Original error MUST NOT be masked by secondary endFlush() exception!
@@ -155,7 +145,7 @@ final class PostCommitObserverFailureTest extends TestCase
 	}
 
 	/**
-	 * @return array{0: SqliteMemoryHarness, 1: CollectionInterface, 2: CollectionWriter, 3: ArtifactCleanupLog}
+	 * @return array{0: SqliteMemoryHarness, 1: CollectionInterface, 2: DataRuntime, 3: ArtifactCleanupLog}
 	 */
 	private function fixture(): array
 	{
@@ -179,11 +169,7 @@ final class PostCommitObserverFailureTest extends TestCase
 		$posts = $registry->getCollection('posts');
 		self::assertInstanceOf(CollectionInterface::class, $posts);
 
-		$policies = new PolicyResolver($services);
-		$behaviors = new BehaviorResolver($services);
-		$writer = new CollectionWriter(new PolicyGate($policies), $behaviors);
-
-		return [$db, $posts, $writer, $artifactLog, new QueryScopePlanner($behaviors, $policies)];
+		return [$db, $posts, $db->database->withServices($services), $artifactLog];
 	}
 
 	private function stagePost(Session $session, CollectionInterface $posts, string $title): object

@@ -4,8 +4,6 @@ declare(strict_types=1);
 
 namespace ON\Data\ORM\Relation\Persistence;
 
-use InvalidArgumentException;
-use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\HasOneRelation;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Exception\RelationPersistenceException;
@@ -17,37 +15,8 @@ use ON\Data\ORM\Relation\RelationStateInterface;
 use ON\Data\ORM\Relation\ToOneRelationChange;
 use ON\Data\ORM\Relation\ToOneRelationState;
 
-final class HasOnePersistencePlanner extends AbstractInverseForeignKeyPlanner implements BaselineRequiredPlannerInterface
+final class HasOnePersistencePlanner extends AbstractInverseForeignKeyPlanner
 {
-	public function requiresBaselineForExistingOwner(RelationInterface $relation): bool
-	{
-		return true;
-	}
-
-	public function assertBaselineAllowsCreate(
-		RelationInterface $relation,
-		?RelationStateInterface $state,
-	): void {
-		if ($state instanceof ToOneRelationState && ($state->getBaselineTarget() !== null || $state->getTarget() !== null)) {
-			throw new InvalidArgumentException(sprintf(
-				"Relation '%s' already has a related record.",
-				$relation->getName(),
-			));
-		}
-
-		if (! $state instanceof ToOneRelationState || ! $state->isBaselineKnown()) {
-			$ownerName = $relation->getParent() instanceof CollectionInterface
-				? $relation->getParent()->getName()
-				: $relation->getCollectionName();
-
-			throw new StateException(sprintf(
-				"Relation '%s' on collection '%s' requires a known baseline before changing an existing owner.",
-				$relation->getName(),
-				$ownerName,
-			));
-		}
-	}
-
 	public function validate(RelationInterface $relation, RelationStateInterface $state): void
 	{
 		if (! $state instanceof ToOneRelationState) {

@@ -4,7 +4,8 @@
 
 ## Definition and runtime changes after `b27b9e9`
 
-- **Standalone repositories** are available through `RepositoryManager::fromRuntime($registry, $runtime)`. See the [repository guide](docs/repository.md) for authorization, validation, and integration examples. Preserve the full `ScopeContext` when building adapter queries. `getScopes()` alone omits operation-specific root predicates.
+- **Unified runtime.** Use `DataRuntime::query()` and `session()` for both trusted code and requests. Behaviors run by default. Apply `forUser($actor)` at the request boundary, including `forUser(null)` for guests. See the [runtime guide](docs/runtime.md) for policies, permissions, and validation.
+- **Array input.** `Session::create()` and `update()` accept a record array followed by a collection or writable representation schema. [Nested input](docs/orm/session-save-api.md#array-inputs) creates children. Use explicit updates for existing rows and the relation editor for replacement.
 - **Flush callbacks** now include `afterCommit` on `Session::flush()` and `FlushExecutor::flush()`. It runs after publication and before the observer. Errors at that stage propagate to the caller after the database has committed.
 
 - **Collection policies and behaviors** can now be declared directly on [definitions](docs/definition-api.md#build-pipeline-policies-and-behaviors). Replace separate compilation with `Definitions::build($services)` and regenerate cached registries. Use the same service bindings for build and runtime. Pass the operation context to behavior lookups throughout a write, including rollback. Transport adapters can use `AccessDeniedException::isGuest()` to distinguish guests from authenticated callers.

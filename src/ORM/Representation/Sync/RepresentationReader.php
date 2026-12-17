@@ -124,6 +124,10 @@ final class RepresentationReader
 		RepresentationRelationSchema $schema,
 		callable $error,
 	): array {
+		if ($schema->shouldSkipWhenMissing() && $this->resolvePath($source, $schema->getPath())[0] === 'missing') {
+			return [];
+		}
+
 		if ($schema->isMany()) {
 			return $this->readItems($source, $schema, $error);
 		}

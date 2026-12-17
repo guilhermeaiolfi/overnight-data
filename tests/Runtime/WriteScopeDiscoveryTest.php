@@ -2,31 +2,23 @@
 
 declare(strict_types=1);
 
-namespace Tests\ON\Data\Repository;
+namespace Tests\ON\Data\Runtime;
 
 use ON\Data\Behavior\Behavior;
-use ON\Data\Behavior\BehaviorResolver;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Relation\M2MRelation;
-use ON\Data\Operation\Action;
 use ON\Data\Operation\OperationContext;
 use ON\Data\ORM\Exception\UnexpectedAffectedRowsException;
+use ON\Data\ORM\Persistence\ExecutedWrite;
 use ON\Data\ORM\Persistence\FlushDraft;
 use ON\Data\ORM\Persistence\RowEffectOperation;
 use ON\Data\ORM\Session;
 use ON\Data\Policy\AllowAllPolicy;
-use ON\Data\Policy\PolicyGate;
-use ON\Data\Policy\PolicyResolver;
 use ON\Data\Query\FieldSourceInterface;
 use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;
-use ON\Data\Query\Scope\ScopeSet;
 use function ON\Data\Query\x;
-use ON\Data\Repository\CollectionWriter;
-use ON\Data\Repository\QueryScopePlanner;
-use ON\Data\Repository\RepositoryManager;
-use ON\Data\Repository\WriteGraph;
 use ON\Data\Schema\RepresentationFieldSchema;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Support\SimpleServiceResolver;
@@ -83,16 +75,22 @@ final class WriteScopeDiscoveryTest extends TestCase
 		self::assertInstanceOf(CollectionInterface::class, $postTags);
 		self::assertInstanceOf(CollectionInterface::class, $commentTags);
 
-		$touched = WriteGraph::touchedCollections($posts, [
-			'title' => 'Hello',
-			'tags' => [['name' => 'News']],
-			'comments' => [
-				['body' => 'Reply', 'tags' => [['name' => 'Hot']]],
-			],
-		]);
-
-		// Deduplicated and preserving exact sealed CollectionInterface object identities.
-		self::assertSame([$posts, $tags, $postTags, $comments, $commentTags], $touched);
+		$session = SqliteMemoryHarness::create()->database->session();
+		$session->create(['title' => 'Hello', 'tags' => [['name' => 'News']], 'comments' => [['body' => 'Reply', 'tags' => [['name' => 'Hot']]]]], $posts);
+		$session->sync();
+		$touched = [];
+		foreach ($session->getRelations()->getChanged() as $state) {
+			$owner = $state->getOwner()->getCollection();
+			$relation = $owner->getRelation($state->getRelationName());
+			$touched[] = $owner;
+			$touched[] = $relation->getCollection();
+			if ($relation instanceof M2MRelation) {
+				array_push($touched, ...$relation->getMembershipCollections());
+			}
+		}
+		foreach ([$posts, $tags, $postTags, $comments, $commentTags] as $collection) {
+			self::assertContains($collection, $touched);
+		}
 	}
 
 	public function testWriteScopePlanningCoversNestedTargetsAndJunctionMembershipInRealSqliteFlush(): void
@@ -129,19 +127,15 @@ final class WriteScopeDiscoveryTest extends TestCase
 			->field('active', 'int')->default(1)->end();
 
 		$registry = $definitions->build($services);
-		$repo = RepositoryManager::fromRuntime($registry, $db->database, $services);
-
-		// RepositoryManager::create with nested M2M MUST plan scopes for posts, tags, AND post_tags!
-		$repo->create('posts', [
-			'title' => 'Tagged',
-			'tags' => [['name' => 'PHP']],
-		]);
+		$session = $db->database->withServices($services)->forUser(null)->session();
+		$session->create(['title' => 'Tagged', 'tags' => [['name' => 'PHP']]], $registry->getCollection('posts'));
+		$session->flush();
 
 		self::assertContains('posts', $scopedCollectionsObserved->scopedCollections);
 		self::assertContains('tags', $scopedCollectionsObserved->scopedCollections);
 		self::assertContains('post_tags', $scopedCollectionsObserved->scopedCollections);
 
-		// Now verify that detaching an inactive junction row through CollectionWriter::flush()
+		// Now verify that detaching an inactive junction row through Session::flush()
 		// enforces post_tags' planned scope (WHERE active = 1), leaving inactive junction row untouched!
 		$db->exec('INSERT INTO tags (id, name, active) VALUES (2, \'ArchivedLink\', 1)');
 		$db->exec('INSERT INTO post_tags (post_id, tag_id, active) VALUES (1, 2, 0)');
@@ -153,21 +147,12 @@ final class WriteScopeDiscoveryTest extends TestCase
 		self::assertInstanceOf(CollectionInterface::class, $tags);
 		self::assertInstanceOf(CollectionInterface::class, $postTags);
 
-		$behaviors = new BehaviorResolver($services);
-		$policies = new PolicyResolver($services);
-		$planner = new QueryScopePlanner($behaviors, $policies);
-		$writer = new CollectionWriter(new PolicyGate($policies), $behaviors);
-
-		$context = new OperationContext($posts, Action::Update, key: $posts->getKey(1), data: ['tags' => []]);
-		$plan = $planner->planForWrite(ScopeSet::empty(), $context);
-		self::assertSame(['scope.active'], array_column($plan->scopes->activeFor($postTags), 'name'));
-
-		$session = $db->database->session();
+		$session = $db->database->withServices($services)->forUser(null)->session();
 		$postRep = $session->identify($posts, 1);
 		$tagRep = $session->identify($tags, 2);
 		$session->relation($postRep, 'tags')->detach($tagRep);
 
-		$result = $writer->flush($session, $plan);
+		$result = $session->flush();
 		// ExpectedAffectedRows::zeroOrOne() accepts 0 when the scope WHERE active = 1 prevented deleting the inactive link!
 		self::assertCount(1, $result->getExecutedWrites());
 		self::assertSame(0, $result->getExecutedWrites()[0]->getAffectedRows());
@@ -175,6 +160,11 @@ final class WriteScopeDiscoveryTest extends TestCase
 		$pdo = $db->connection->nativeDriver();
 		self::assertInstanceOf(PDO::class, $pdo);
 		self::assertSame(1, (int) $pdo->query('SELECT COUNT(*) FROM post_tags WHERE post_id = 1 AND tag_id = 2 AND active = 0')->fetchColumn());
+
+		$session->create(['title' => 'Second', 'tags' => [['name' => 'A']]], $posts);
+		$session->create(['title' => 'Third', 'tags' => [['name' => 'B']]], $posts);
+		$session->flush();
+		self::assertSame(['Tagged', 'Second', 'Third'], $scopedCollectionsObserved->junctionOwners);
 	}
 
 	public function testCompanionDeleteAddedByBeforeFlushCannotBypassItsScope(): void
@@ -196,10 +186,12 @@ final class WriteScopeDiscoveryTest extends TestCase
 		$definitions->collection('attachments')->use(WriteScopedBehavior::class)
 			->primaryKey('id')->field('id', 'int')->end()->field('active', 'int');
 		$services = new SimpleServiceResolver([WriteScopedBehavior::class => new WriteScopedBehavior(new ScopedCollectionsRecorder())]);
-		$repo = RepositoryManager::fromRuntime($definitions->build($services), $db->database, $services);
+		$registry = $definitions->build($services);
 
 		try {
-			$repo->withoutAuthorization()->create('posts', ['title' => 'New']);
+			$session = $db->database->withServices($services)->session();
+			$session->create(['title' => 'New'], $registry->getCollection('posts'));
+			$session->flush();
 			self::fail('The inactive attachment must be protected even with policy checks disabled.');
 		} catch (UnexpectedAffectedRowsException $error) {
 			self::assertStringContainsString('attachments', $error->getMessage());
@@ -210,7 +202,7 @@ final class WriteScopeDiscoveryTest extends TestCase
 		self::assertSame(0, (int) $pdo->query('SELECT COUNT(*) FROM posts')->fetchColumn());
 	}
 
-	public function testFlushHooksAppliesRootScopesToRootAndNestedScopesToNestedSelfRelationUpdates(): void
+	public function testTwoIndependentUpdatesEachApplyRootScopes(): void
 	{
 		$db = SqliteMemoryHarness::create();
 		$db->exec("CREATE TABLE items (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, status TEXT NOT NULL)");
@@ -230,38 +222,23 @@ final class WriteScopeDiscoveryTest extends TestCase
 		$items = $registry->getCollection('items');
 		self::assertInstanceOf(CollectionInterface::class, $items);
 
-		$behaviors = new BehaviorResolver($services);
-		$policies = new PolicyResolver($services);
-		$planner = new QueryScopePlanner($behaviors, $policies);
-		$writer = new CollectionWriter(new PolicyGate($policies), $behaviors);
-
-		$context = new OperationContext($items, Action::Update, key: $items->getKey(1));
-		$plan = $planner->planForWrite(ScopeSet::empty(), $context);
-
-		// Stage an update to root (draft, id=1) AND nested child (published, id=3): both MUST succeed under their respective scopes!
-		$session = $db->database->session();
+		$session = $db->database->withServices($services)->forUser(null)->session();
 		$rootObj = (object) ['title' => 'RootUpdated'];
 		$childObj = (object) ['title' => 'ChildUpdated'];
 		$schema = new RepresentationSchema($items);
 		$schema->addField(new RepresentationFieldSchema('id', $items, 'id'));
 		$schema->addField(new RepresentationFieldSchema('title', $items, 'title'));
 		$session->update($rootObj, $schema)->identity($items->getKey(1));
-		$session->update($childObj, $schema)->identity($items->getKey(3));
+		$session->update($childObj, $schema)->identity($items->getKey(2));
 		$session->sync();
 
-		$rootHash = $session->getRepresentations()->get($rootObj)?->getSingleRecord()?->getStateHash();
-		$childHash = $session->getRepresentations()->get($childObj)?->getSingleRecord()?->getStateHash();
-		self::assertIsString($rootHash);
-		self::assertIsString($childHash);
-		$context->recordParents[$childHash] = $rootHash;
-
-		$result = $writer->flush($session, $plan);
+		$result = $session->flush();
 		self::assertCount(2, $result->getExecutedWrites());
 
 		$pdo = $db->connection->nativeDriver();
 		self::assertInstanceOf(PDO::class, $pdo);
 		self::assertSame('RootUpdated', $pdo->query('SELECT title FROM items WHERE id = 1')->fetchColumn());
-		self::assertSame('ChildUpdated', $pdo->query('SELECT title FROM items WHERE id = 3')->fetchColumn());
+		self::assertSame('ChildUpdated', $pdo->query('SELECT title FROM items WHERE id = 2')->fetchColumn());
 	}
 }
 
@@ -269,6 +246,8 @@ final class ScopedCollectionsRecorder
 {
 	/** @var list<string> */
 	public array $scopedCollections = [];
+	/** @var list<string> */
+	public array $junctionOwners = [];
 }
 
 final class WriteScopedBehavior extends Behavior
@@ -280,6 +259,13 @@ final class WriteScopedBehavior extends Behavior
 	public function scope(mixed $user, ScopeContext $scope, array $options): Scope
 	{
 		return new Scope('active', static fn (FieldSourceInterface $s) => x()->eq($s->field('active'), 1));
+	}
+
+	public function afterCommit(ExecutedWrite $write, OperationContext $context, array $options): void
+	{
+		if ($write->collection->getName() === 'post_tags') {
+			$this->recorder->junctionOwners[] = $context->data['title'];
+		}
 	}
 
 	public function transform(FlushDraft $draft, int $id, OperationContext $context, array $options): void

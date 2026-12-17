@@ -16,6 +16,7 @@ final class ToOneRelationState implements RelationStateInterface, Checkpointable
 	private ?RecordState $target;
 	private RelationLoadKnowledge $loadKnowledge;
 	private bool $assigned = false;
+	private bool $nestedCreate = false;
 
 	public function __construct(
 		private readonly RecordState $owner,
@@ -76,8 +77,17 @@ final class ToOneRelationState implements RelationStateInterface, Checkpointable
 		return $this->loadKnowledge === RelationLoadKnowledge::Full;
 	}
 
-	public function set(?RecordState $target): void
+	public function isNestedCreate(): bool
 	{
+		return $this->nestedCreate;
+	}
+
+	public function set(?RecordState $target, bool $nestedCreate = false): void
+	{
+		if ($nestedCreate && $this->assigned && $this->target !== null && $this->target !== $target) {
+			throw new StateException("Relation '$this->relationName' already has a pending target.");
+		}
+		$this->nestedCreate = $nestedCreate;
 		if (($this->isBaselineKnown() || $this->assigned) && $this->target?->getStateHash() === $target?->getStateHash()) {
 			return;
 		}
@@ -97,6 +107,7 @@ final class ToOneRelationState implements RelationStateInterface, Checkpointable
 		$this->loadKnowledge = RelationLoadKnowledge::Full;
 		if (! $hasPendingEdit) {
 			$this->target = $target;
+			$this->nestedCreate = false;
 			$this->assigned = false;
 		}
 	}
@@ -124,6 +135,7 @@ final class ToOneRelationState implements RelationStateInterface, Checkpointable
 		if ($this->assigned) {
 			$this->loadKnowledge = RelationLoadKnowledge::Full;
 		}
+		$this->nestedCreate = false;
 		$this->assigned = false;
 	}
 
@@ -152,6 +164,7 @@ final class ToOneRelationState implements RelationStateInterface, Checkpointable
 
 		if ($removedAny && $clearBaselineKnowledge) {
 			$this->loadKnowledge = RelationLoadKnowledge::Unknown;
+			$this->nestedCreate = false;
 			$this->assigned = false;
 		}
 	}
@@ -166,8 +179,10 @@ final class ToOneRelationState implements RelationStateInterface, Checkpointable
 		$target = $this->target;
 		$loadKnowledge = $this->loadKnowledge;
 		$assigned = $this->assigned;
+		$nestedCreate = $this->nestedCreate;
 
-		return function () use ($baselineTarget, $target, $loadKnowledge, $assigned): void {
+		return function () use ($baselineTarget, $target, $loadKnowledge, $assigned, $nestedCreate): void {
+			$this->nestedCreate = $nestedCreate;
 			$this->baselineTarget = $baselineTarget;
 			$this->target = $target;
 			$this->loadKnowledge = $loadKnowledge;

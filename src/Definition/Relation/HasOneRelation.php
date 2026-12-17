@@ -14,7 +14,7 @@ use ON\Data\Support\DefinitionNode;
 /**
  * Has-one relation definition.
  */
-class HasOneRelation extends AbstractRelation
+class HasOneRelation extends AbstractRelation implements RequiresEmptyTarget
 {
 	/**
 	 * @param array<string, mixed> $values

@@ -19,6 +19,25 @@ $session->flush(); // no explicit sync required
 
 `sync()` without an object and `flush()` admit pending intents as one atomic batch in memory before persistence. If any intent fails admission, the entire batch stays pending and the session restores any records, representations, and relations changed during admission. Explicit `sync()` does not write or commit. Once the batch is admitted, a persistence failure leaves those writes tracked for retry. Generated values, clean transitions, baseline acknowledgments, and cleared relation diffs take effect only after commit.
 
+## Array inputs
+
+Pass the values first, as with a DTO. Pass a collection to infer fields and nested relations, or a writable representation schema to supply the shape explicitly.
+
+```php
+$session->create([
+    'title' => 'First post',
+    'comments' => [['body' => 'Hello']],
+], $posts);
+$session->update(['bio' => null], $authors)->identity(['id' => 7]);
+$result = $session->flush();
+```
+
+Array writes take a snapshot of the record structure. The session retains the generated object graph until admission or `clear()`. Changes to the caller's array do not edit pending fields. Read generated keys from the corresponding executed writes in the flush result. A field omitted from an update is untouched. Passing `null` writes a scalar null.
+
+Use a record for a to-one relation and a list of records for a to-many relation. Only relation keys cause recursion. Nested records follow ordinary Session creation semantics, including the existing baseline rules for to-one edits. Omitted relations and empty lists do not clear links. Use the relation editor for explicit removals. When inferring a schema, siblings can have different fields and nested relations. Explicit schemas retain their own rules for missing relations.
+
+An ID in nested data does not request an update. Use an explicit child update after verifying ownership. An occupied `HasOne` rejects a nested create. See the [runtime guide](../runtime.md#writes) for explicit replacement and request authorization.
+
 ## Shape: `RepresentationSchema`
 
 ```php

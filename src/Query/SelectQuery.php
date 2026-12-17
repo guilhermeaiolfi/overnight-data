@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ON\Data\Query;
 
 use BackedEnum;
+use Closure;
 use InvalidArgumentException;
 use ON\Data\Database\Exception\QueryNotExecutableException;
 use ON\Data\Database\QueryExecutorInterface;
@@ -15,6 +16,9 @@ use ON\Data\Mapper\ConversionGateway;
 use function ON\Data\Mapper\map;
 use ON\Data\Mapper\MapperManager;
 use ON\Data\Mapper\Mapping;
+use ON\Data\Operation\Action;
+use ON\Data\Operation\Execution;
+use ON\Data\Operation\ReadOperation;
 use ON\Data\Query\Condition\ConditionInterface;
 use ON\Data\Query\Condition\ConditionList;
 use ON\Data\Query\Condition\ConditionTag;
@@ -41,6 +45,7 @@ use ON\Data\Query\Tag\ConditionTaggableTrait;
 use ON\Data\Query\Tag\SelectionTaggableTrait;
 use ON\Data\Query\Tag\TagSet;
 use ON\Data\Schema\RepresentationSchema;
+use UnitEnum;
 
 final class SelectQuery implements QuerySourceInterface
 {
@@ -58,6 +63,9 @@ final class SelectQuery implements QuerySourceInterface
 	private readonly SelectionList $selections;
 
 	private readonly ConditionList $conditions;
+	private ?RelationRef $correlation = null;
+	/** @var list<ConditionInterface> */
+	private array $correlationConditions = [];
 
 	/**
 	 * @var list<ValueExpressionInterface>
@@ -93,6 +101,8 @@ final class SelectQuery implements QuerySourceInterface
 		private ?QueryExecutorInterface $executor = null,
 		private readonly ?ConversionGateway $gateway = null,
 		?ScopeContext $scopeContext = null,
+		private ?Execution $execution = null,
+		private readonly ?UnitEnum $permission = null,
 	) {
 		if ($source instanceof CollectionInterface) {
 			RuntimeDefinition::assertBuilt($source, 'SelectQuery');
@@ -115,13 +125,41 @@ final class SelectQuery implements QuerySourceInterface
 		?QueryExecutorInterface $executor = null,
 		?ConversionGateway $gateway = null,
 		?ScopeContext $scopeContext = null,
+		?Execution $execution = null,
+		?UnitEnum $permission = null,
 	): self {
-		return SchemaQueryBuilder::build($schema, $executor, $gateway, $scopeContext);
+		return SchemaQueryBuilder::build($schema, $executor, $gateway, $scopeContext, $execution, $permission);
 	}
 
 	public function getScopeContext(): ScopeContext
 	{
 		return $this->scopeContext;
+	}
+
+	private function requiresOperation(): bool
+	{
+		return $this->execution !== null && ($this->permission !== null || $this->isDerivedSource() || $this->execution->appliesTo($this->getCollection()->getRegistry()));
+	}
+
+	private function execute(Action $action, ?Key $key, Closure $fetch): mixed
+	{
+		assert($this->execution !== null);
+		$access = new ReadOperation($this->execution);
+		$query = $this->rebind(SourceMap::inspecting($access->field(...), $access->query(...)));
+
+		return $access->run($query, $action, $key, $this->permission, function (ScopeContext $scopes, array $parts) use ($query, $fetch) {
+			foreach ($parts as $part) {
+				if ($part !== $query && $part->scopeContext->getScopes() === $query->scopeContext->getScopes()) {
+					$part->scopeContext = new ScopeContext($scopes->getScopes(), $part->scopeContext->getExcludedPatterns());
+				}
+			}
+			$query->scopeContext = $scopes;
+			$query->execution = null;
+			$result = $fetch($query);
+			$this->fetchSchema = $query->fetchSchema;
+
+			return $result;
+		});
 	}
 
 	public function withoutScope(BackedEnum|string ...$patterns): self
@@ -133,6 +171,11 @@ final class SelectQuery implements QuerySourceInterface
 		$this->scopeContext = $this->scopeContext->without(...$patterns);
 
 		return $this;
+	}
+
+	public function getCorrelation(): ?RelationRef
+	{
+		return $this->correlation;
 	}
 
 	public function getScopeConditions(): ConditionList
@@ -251,7 +294,18 @@ final class SelectQuery implements QuerySourceInterface
 	 */
 	public function rebind(SourceMap $sources): self
 	{
-		$copy = new self($this->source, $this->executor, $this->gateway, $this->scopeContext);
+		$ancestor = $sources->remap($this);
+		if ($sources->isInspecting() && $ancestor instanceof self && $ancestor !== $this) {
+			return $ancestor;
+		}
+		$source = $this->source;
+		if ($source instanceof DerivedSelectQuery && $sources->isInspecting()) {
+			$inner = $source->getInnerQuery()->rebind($sources);
+			$source = new DerivedSelectQuery($inner, $source->getAlias());
+			$sources = $sources->with($this->source, $source);
+		}
+		$copy = new self($source, $this->executor, $this->gateway, $this->scopeContext, $this->execution, $this->permission);
+		$sources->query($copy);
 		$map = $sources->with($this, $copy);
 
 		foreach ($this->joins as $join) {
@@ -268,8 +322,18 @@ final class SelectQuery implements QuerySourceInterface
 		$copy->selections->clear();
 		$copy->selections->merge($this->selections->projectTo($map));
 		$copy->conditions->clear();
-		foreach ($this->conditions->rebind($map)->getItems() as $item) {
-			$copy->conditions->addItem($item);
+		$correlation = $this->correlation === null ? null : $map->remap($this->correlation);
+		foreach ($this->conditions->getItems() as $item) {
+			$condition = $item->getCondition();
+			$generated = in_array($condition, $this->correlationConditions, true);
+			$rebound = $condition->rebind($generated ? $map->withoutFieldInspection() : $map);
+			$copy->conditions->addItem($item->withCondition($rebound));
+			if ($generated) {
+				$copy->correlationConditions[] = $rebound;
+			}
+		}
+		if ($correlation instanceof RelationRef && count($copy->correlationConditions) === count($this->correlationConditions)) {
+			$copy->correlation = $correlation;
 		}
 
 		foreach ($this->joins as $join) {
@@ -621,6 +685,9 @@ final class SelectQuery implements QuerySourceInterface
 	 */
 	public function fetchAll(): array
 	{
+		if ($this->requiresOperation()) {
+			return $this->execute(Action::List, null, static fn (self $query) => $query->fetchAll());
+		}
 		$executionQuery = $this->fetchQuery();
 		[$handler, $schema, $loadRuntime] = $this->prepareFetch($executionQuery);
 		$publicRows = $loadRuntime->fetchAll();
@@ -645,6 +712,9 @@ final class SelectQuery implements QuerySourceInterface
 	 */
 	public function count(): int
 	{
+		if ($this->requiresOperation()) {
+			return $this->execute(Action::List, null, static fn (self $query) => $query->count());
+		}
 		$executor = $this->executor ?? throw QueryNotExecutableException::forQuery($this);
 
 		return CountQueryBuilder::count($this, $executor);
@@ -679,6 +749,11 @@ final class SelectQuery implements QuerySourceInterface
 	 */
 	public function fetchOne(Key|array|string|int|float|bool|null $identity = null): array|object|null
 	{
+		if ($this->requiresOperation()) {
+			$key = $identity === null ? null : $this->getCollection()->getKey($identity);
+
+			return $this->execute($key === null ? Action::List : Action::Get, $key, static fn (self $query) => $query->fetchOne($key));
+		}
 		$executionQuery = $identity !== null ? $this->copy() : $this->fetchQuery();
 		if ($identity !== null) {
 			$executionQuery->applyIdentityConstraint($identity);
@@ -828,6 +903,9 @@ final class SelectQuery implements QuerySourceInterface
 	 */
 	public function iterate(): iterable
 	{
+		if ($this->requiresOperation()) {
+			return $this->execute(Action::List, null, static fn (self $query) => $query->iterate());
+		}
 		if ($this->writableHandler !== null) {
 			throw ObjectExportException::writableIterationUnsupported();
 		}
@@ -879,7 +957,7 @@ final class SelectQuery implements QuerySourceInterface
 
 	public function related(CollectionInterface $collection): self
 	{
-		return new self($collection, $this->executor, $this->gateway, $this->scopeContext->forNested());
+		return new self($collection, $this->executor, $this->gateway, $this->scopeContext->forNested(), $this->execution);
 	}
 
 	/**
@@ -898,6 +976,10 @@ final class SelectQuery implements QuerySourceInterface
 		}
 
 		$target = $relation->getLoader()->correlate($relation);
+		$target->correlation = $relation;
+		foreach ($target->conditions->getItems() as $item) {
+			$target->correlationConditions[] = $item->getCondition();
+		}
 
 		if ($build !== null) {
 			$build($target);

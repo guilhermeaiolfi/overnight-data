@@ -51,6 +51,7 @@ final class SourceFieldExpression extends AbstractAggregateableExpression
 	public function rebind(SourceMap $sources): self
 	{
 		$source = $sources->remap($this->source);
+		$sources->field($source, $this->getName());
 
 		return $source === $this->source ? $this : new self($source, $this->name, $this->field);
 	}

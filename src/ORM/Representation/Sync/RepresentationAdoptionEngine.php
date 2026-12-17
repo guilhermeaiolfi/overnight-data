@@ -136,7 +136,7 @@ final class RepresentationAdoptionEngine
 
 		$replace = $intent !== null && ($intent->getFlatOps() !== [] || $intent->getSchema() !== null);
 		if ($tracked === null || $replace) {
-			$state = $this->bindSources($representation, $reader, $schema, $intent, $relatedPolicy, $session);
+			$state = $this->bindSources($representation, $reader, $schema, $intent, $relatedPolicy, $session, $intent === null && count($visited) === 1);
 			$session->attachRepresentation($representation, $state, $replace ? RepresentationAttachmentMode::Replace : RepresentationAttachmentMode::Add);
 		} else {
 			$state = $tracked;
@@ -169,7 +169,7 @@ final class RepresentationAdoptionEngine
 							$session->getRelations()->getOrCreateOne(
 								$ownerRecord,
 								$relation->getRelationName(),
-							)->set($childRecord);
+							)->set($childRecord, nestedCreate: $childRecord->isNew());
 						}
 					}
 				}
@@ -190,6 +190,7 @@ final class RepresentationAdoptionEngine
 		?RepresentationIntent $intent,
 		RepresentationIntentLifecycle $relatedPolicy,
 		SessionContext $session,
+		bool $implicitRoot,
 	): RepresentationState {
 		$sources = $schema->getSources();
 		if ($sources === [] && $schema->getRelations() === []) {
@@ -233,7 +234,7 @@ final class RepresentationAdoptionEngine
 			$identity = $op?->getKey() ?? ($source->isRoot() ? $intent?->getIdentity() : null);
 			$key = $identity === null ? null : $source->getCollection()->getKey($identity);
 			$values = RepresentationSourceReader::agreedValues($source, $valuesByPath);
-			$bound[$path] = $this->bindSource($source, $policy, $valuesByPath, $values, $key, $records);
+			$bound[$path] = $this->bindSource($source, $policy, $valuesByPath, $values, $key, $records, $implicitRoot && $source->isRoot());
 			if (! $source->isRoot() && $op?->isCreate() === true) {
 				$flatCreates[] = $source;
 			}
@@ -259,6 +260,7 @@ final class RepresentationAdoptionEngine
 		array $values,
 		?Key $identity,
 		RecordStateStore $records,
+		bool $allowTracked,
 	): RecordState {
 		$collection = $source->getCollection();
 		foreach ($collection->getPrimaryKey() as $field) {
@@ -271,7 +273,7 @@ final class RepresentationAdoptionEngine
 			try {
 				$key = RepresentationSourceReader::resolveKey($source, $valuesByPath, $identity);
 			} catch (StateException) {
-				// Create uses an assigned key only to reuse an already tracked record.
+				// A generated key may be absent on a new record.
 				$key = null;
 			}
 			if ($key !== null) {
@@ -280,8 +282,11 @@ final class RepresentationAdoptionEngine
 					$collection->getName(),
 					$key->getDebugString(),
 				));
-				if ($existing !== null) {
+				if ($existing !== null && $allowTracked) {
 					return $existing;
+				}
+				if ($existing !== null) {
+					throw new StateException("Cannot create an already tracked record in '{$collection->getName()}'. Use an explicit update.");
 				}
 			}
 
@@ -368,7 +373,7 @@ final class RepresentationAdoptionEngine
 			return;
 		}
 
-		$state->set($relatedRecord);
+		$state->set($relatedRecord, nestedCreate: true);
 	}
 
 	/**

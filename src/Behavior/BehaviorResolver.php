@@ -35,7 +35,8 @@ final class BehaviorResolver
 	/** @var WeakMap<OperationContext, BehaviorHandlers> */
 	private WeakMap $operationHandlers;
 
-	public function __construct(?ServiceResolverInterface $services = null)
+	/** @param list<class-string>|null $disabled Null disables all behavior dispatch. */
+	public function __construct(?ServiceResolverInterface $services = null, private readonly ?array $disabled = [])
 	{
 		$this->services = $services ?? new SimpleServiceResolver();
 		$this->operationHandlers = new WeakMap();
@@ -198,6 +199,9 @@ final class BehaviorResolver
 		$scope = $this->handlersFor($context);
 		$handlers = [];
 		foreach ($specs as $class => $options) {
+			if ($this->disabled === null || in_array($class, $this->disabled, true)) {
+				continue;
+			}
 			$handlers[] = [$scope->get($class), $options];
 		}
 
@@ -219,6 +223,9 @@ final class BehaviorResolver
 		$scope = $this->handlersFor($context);
 		$handlers = [];
 		foreach ($specs as $class => $options) {
+			if ($this->disabled === null || in_array($class, $this->disabled, true)) {
+				continue;
+			}
 			$handlers[] = [$scope->get($class), $options];
 		}
 

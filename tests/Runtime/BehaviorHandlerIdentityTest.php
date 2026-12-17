@@ -2,15 +2,17 @@
 
 declare(strict_types=1);
 
-namespace Tests\ON\Data\Repository;
+namespace Tests\ON\Data\Runtime;
 
 use Closure;
 use ON\Data\Behavior\Behavior;
 use ON\Data\Behavior\RegistryBehavior;
+use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Definitions;
 use ON\Data\Operation\Action;
 use ON\Data\Operation\OperationContext;
+use ON\Data\Operation\WriteValidatorInterface;
 use ON\Data\ORM\Persistence\ExecutedWrite;
 use ON\Data\ORM\Persistence\FlushDraft;
 use ON\Data\ORM\Persistence\FlushResult;
@@ -18,8 +20,6 @@ use ON\Data\ORM\Session;
 use ON\Data\Policy\AllowAllPolicy;
 use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;
-use ON\Data\Repository\RepositoryManager;
-use ON\Data\Repository\WriteValidatorInterface;
 use ON\Data\Support\SimpleServiceResolver;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
@@ -62,12 +62,14 @@ final class BehaviorHandlerIdentityTest extends TestCase
 			->field('body', 'string')->end();
 
 		$registry = $definitions->build($services);
-		$repo = RepositoryManager::fromRuntime($registry, $db->database, $services);
+		$runtime = $db->database->withServices($services)->forUser(null);
 
-		$repo->create('posts', [
+		$session = $runtime->session();
+		$session->create([
 			'title' => 'First',
 			'comments' => [['body' => 'Nested']],
-		]);
+		], $registry->getCollection('posts'));
+		$session->flush();
 
 		// Every phase of operation #1 (including nested child collection scope & transform & afterCommit!)
 		// MUST observe the exact same handler instance ID for RegistryBehavior and Behavior respectively.
@@ -107,7 +109,10 @@ final class BehaviorHandlerIdentityTest extends TestCase
 
 		// A second independent operation MUST get fresh handler instances (no leaked state).
 		$trace->reset();
-		$repo->list('posts', ['title', 'comments' => ['body']]);
+		$query = $runtime->query($registry->getCollection('posts'));
+		$query->select($query->field('title'));
+		$query->relation('comments')->select('body');
+		$query->fetchAll();
 
 		$regReadEvents = $trace->eventsFor('registry');
 		$colReadEvents = $trace->eventsFor('collection');
@@ -146,10 +151,12 @@ final class BehaviorHandlerIdentityTest extends TestCase
 				throw new RuntimeException('boom in beforeCommit');
 			}
 		};
-		$repo = RepositoryManager::fromRuntime($registry, $db->database, $services, validator: $failingValidator);
+		$runtime = $db->database->withServices($services)->withValidator($failingValidator)->forUser(null);
 
 		try {
-			$repo->create('posts', ['title' => 'Will Fail']);
+			$session = $runtime->session();
+			$session->create(['title' => 'Will Fail'], $registry->getCollection('posts'));
+			$session->flush();
 			self::fail('Expected beforeCommit failure.');
 		} catch (RuntimeException $error) {
 			self::assertSame('boom in beforeCommit', $error->getMessage());
@@ -175,11 +182,11 @@ final class BehaviorHandlerIdentityTest extends TestCase
 		$trace = new HandlerIdentityTrace();
 		$innerIds = [];
 		$outerHandleIds = [];
-		$repoRef = null;
+		$runtimeRef = null;
 
 		$services = new SimpleServiceResolver();
-		$services->factory(ReentrantTransientBehavior::class, static function () use (&$repoRef, &$innerIds, &$outerHandleIds): ReentrantTransientBehavior {
-			return new ReentrantTransientBehavior($repoRef, $innerIds, $outerHandleIds);
+		$services->factory(ReentrantTransientBehavior::class, static function () use (&$runtimeRef, &$innerIds, &$outerHandleIds): ReentrantTransientBehavior {
+			return new ReentrantTransientBehavior($runtimeRef, $innerIds, $outerHandleIds);
 		});
 
 		$definitions = new Definitions();
@@ -190,9 +197,11 @@ final class BehaviorHandlerIdentityTest extends TestCase
 			->field('title', 'string')->end();
 
 		$registry = $definitions->build($services);
-		$repoRef = RepositoryManager::fromRuntime($registry, $db->database, $services);
+		$runtimeRef = $db->database->withServices($services)->forUser(null);
 
-		$repoRef->create('posts', ['title' => 'Outer']);
+		$session = $runtimeRef->session();
+		$session->create(['title' => 'Outer'], $registry->getCollection('posts'));
+		$session->flush();
 
 		// Outer handle -> transform -> afterCommit -> handle-exit all saw the SAME outer instance,
 		// while the re-entrant inner list() inside afterFlushCommit got a DIFFERENT instance!
@@ -357,7 +366,7 @@ final class ReentrantTransientBehavior extends Behavior
 	 * @param list<int> $outerIds
 	 */
 	public function __construct(
-		private ?RepositoryManager &$repo,
+		private ?DataRuntime &$runtime,
 		private array &$innerIds,
 		private array &$outerIds,
 	) {
@@ -386,6 +395,6 @@ final class ReentrantTransientBehavior extends Behavior
 	public function afterFlushCommit(FlushResult $result, OperationContext $context, array $registrations): void
 	{
 		$this->outerIds[] = spl_object_id($this);
-		$this->repo?->list('posts', ['title']);
+		$this->runtime?->query($context->collection)->fetchAll();
 	}
 }
