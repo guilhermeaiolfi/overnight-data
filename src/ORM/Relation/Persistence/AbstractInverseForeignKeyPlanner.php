@@ -16,8 +16,13 @@ use ON\Data\ORM\Record\RecordState;
  *
  * @internal
  */
-abstract class AbstractInverseForeignKeyPlanner implements RelationPersistencePlannerInterface
+abstract class AbstractInverseForeignKeyPlanner implements RelationPersistencePlannerInterface, MemberWriteGuard
 {
+	public function guardMemberWrite(RowEffect $effect, RelationInterface $relation, RecordSnapshot $owner): RowEffect
+	{
+		return InverseOwnershipGuard::guardEffect($effect, $relation, $owner);
+	}
+
 	protected function assertNoOwnershipConflict(
 		RelationInterface $relation,
 		RecordState $owner,

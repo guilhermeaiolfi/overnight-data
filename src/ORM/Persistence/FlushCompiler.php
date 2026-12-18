@@ -11,6 +11,8 @@ use ON\Data\ORM\Exception\InvalidCommandException;
 use ON\Data\ORM\Exception\RelationPersistenceException;
 use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Persistence\Internal\FlushWriteOrderer;
+use ON\Data\ORM\Persistence\Internal\MergeAffectedRows;
+use ON\Data\ORM\Persistence\Internal\MergeRelationOrigins;
 use ON\Data\ORM\Record\RecordSnapshot;
 use ON\Data\ORM\Record\ValueRef;
 use ON\Data\ORM\Relation\Persistence\RelationPersistencePlanner;
@@ -23,7 +25,7 @@ use UnitEnum;
  *   origin: string,
  *   order: int,
  *   fromRecordNewInsert: bool,
- *   relationOwnerHash: ?string,
+ *   relationChange: ?RelationChange,
  * }
  */
 final class FlushCompiler
@@ -61,7 +63,7 @@ final class FlushCompiler
 					'origin' => $origin,
 					'order' => $orderIndex++,
 					'fromRecordNewInsert' => $record->isNew(),
-					'relationOwnerHash' => null,
+					'relationChange' => null,
 				];
 			}
 		}
@@ -87,7 +89,7 @@ final class FlushCompiler
 					'origin' => $origin,
 					'order' => $orderIndex++,
 					'fromRecordNewInsert' => false,
-					'relationOwnerHash' => $relationChange->getOwner()->getStateHash(),
+					'relationChange' => $relationChange,
 				];
 			}
 		}
@@ -137,13 +139,14 @@ final class FlushCompiler
 					continue;
 				}
 
-				[$write, $minOrder] = $compiled;
+				[$write, $minOrder, $relations] = $compiled;
 				$write->assertExecutableTarget();
 
 				$initialEntries[] = [
 					'write' => $write,
 					'order' => $minOrder,
-					'hasRelationOrigin' => $write->relationOwnerHash !== null,
+					'hasRelationOrigin' => $relations !== [],
+					'relations' => $relations,
 				];
 			}
 		}
@@ -495,7 +498,7 @@ final class FlushCompiler
 	 * @param array<string, array<string, mixed>> $plannedValuesByHash
 	 * @param array<string, true> $activeUpdateHashes
 	 * @param list<array{collection: string, field: string, ref: ValueRef, baseline: mixed}> $strippedRefs
-	 * @return array{0: RowEffect, 1: int}|null
+	 * @return array{0: RowEffect, 1: int, 2: list<RelationChange>}|null
 	 */
 	private function mergeBucket(
 		string $bucketKey,
@@ -577,45 +580,10 @@ final class FlushCompiler
 			default => RowEffectOperation::Update,
 		};
 
-		$expected = $items[0]['effect']->expectedAffectedRows;
-		$origins = [$items[0]['origin']];
-		$relationOwnerHash = $items[0]['relationOwnerHash'];
-		$minOrder = $items[0]['order'];
-
-		foreach (array_slice($items, 1) as $item) {
-			$origins[] = $item['origin'];
-			$relationOwnerHash ??= $item['relationOwnerHash'];
-			$minOrder = min($minOrder, $item['order']);
-			$mergedExpected = $expected->intersect($item['effect']->expectedAffectedRows);
-			if ($mergedExpected === null) {
-				throw new StateException(sprintf(
-					"Conflicting expected affected-row counts on collection '%s' row '%s' between %s (%s) and %s (%s).",
-					$collection->getName(),
-					$rowLabel,
-					$items[0]['origin'],
-					$expected->describe(),
-					$item['origin'],
-					$item['effect']->expectedAffectedRows->describe(),
-				));
-			}
-			$expected = $mergedExpected;
-		}
-
-		if ($expected->accepts(0) && count($items) > 1) {
-			$first = $items[0];
-			$firstConditions = $first['effect']->conditions;
-			foreach (array_slice($items, 1) as $other) {
-				if ($firstConditions !== $other['effect']->conditions) {
-					throw new StateException(sprintf(
-						"Conflicting conditional writes on collection '%s' row '%s': cannot merge independently guarded optional effects from %s and %s.",
-						$collection->getName(),
-						$rowLabel,
-						$first['origin'],
-						$other['origin'],
-					));
-				}
-			}
-		}
+		$expected = MergeAffectedRows::resolve($items, $collection, $rowLabel);
+		$relations = MergeRelationOrigins::collect($items);
+		$origins = array_column($items, 'origin');
+		$minOrder = min(array_column($items, 'order'));
 
 		$conditions = [];
 		$rawAgreements = [];
@@ -708,9 +676,10 @@ final class FlushCompiler
 				$rawAgreements,
 				array_values(array_unique($origins)),
 				$fieldOrigins,
-				relationOwnerHash: $relationOwnerHash,
+				relationOwnerHash: $relations === [] ? null : $relations[0]->getOwner()->getStateHash(),
 			),
 			$minOrder,
+			$relations,
 		];
 	}
 

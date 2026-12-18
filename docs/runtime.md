@@ -132,7 +132,9 @@ $page = $query->limit(20)->fetchWithCounts(['matched' => [], 'total' => ['reques
 
 Stage [arrays or DTOs](orm/session-save-api.md#array-inputs) together. `sync()` admits and synchronizes data in memory. `flush()` checks all submitted roots and nested creates before middleware, applies write scopes, and persists the batch in one outermost transaction. A relationship-only edit still checks the owner.
 
-Nested records create children. An ID can be an assigned primary key. To edit an existing child, call `update()` with its identity or edit a child loaded by a writable query. The child normally uses its own update policy. When an adapter stages an edit as part of a parent operation, call `$session->relation($owner, $relation)->includeWrite($childRecord)` for the tracked member. The child policy then receives the parent and relation in its operation context. The registration lasts through the next successful flush. An occupied `HasOne` rejects a nested create even when the child is hidden. Custom inverse to-one relations can implement `RequiresEmptyTarget` to request the same check. Enforce uniqueness in the database to protect concurrent inserts.
+Nested records create children. An ID can be an assigned primary key. For a direct update, edit a writable DTO or use `Session::update()`. To update an existing member through its parent, stage a [member patch](orm/session-save-api.md#explicit-relation-edits-sessionrelation) on the relation editor. Loading the relation alone leaves writes independent.
+
+An occupied `HasOne` rejects a nested create even when the child is hidden. Custom inverse to-one relations can implement `RequiresEmptyTarget` to request the same check. Enforce uniqueness in the database to protect concurrent inserts.
 
 For intentional replacement, load the current relationship into a writable session. Stage the new DTO and use the relation editor. An exclusive relationship deletes the old child. A nullable, non-exclusive relationship clears its foreign key.
 
@@ -154,7 +156,7 @@ Collection and registry behaviors run on trusted operations too. For a maintenan
 
 To use a behavior-defined permission, call `$request->query($posts, permission: PostPermission::ViewInactive)` or stage `$session->perform($posts, PostPermission::Activate, $key)` and flush. A behavior must claim the permission and provide the update data.
 
-A flush stages DTO edits once, so middleware can normalize array and DTO values in the same way. Each root has its own `handle()` call. `transform()` runs per planned write, `beforeCommit()` runs per applied write inside the transaction after generated keys resolve and before `WriteValidatorInterface`, and `afterCommit()` runs per applied write after commit, each with the owning operation’s context.
+A flush stages DTO edits once, so middleware can normalize array and DTO values in the same way. Each root and each explicitly updated or deleted member has its own `handle()` call. Shared members run middleware once after all submitted paths pass authorization. `transform()` runs per planned write, `beforeCommit()` runs per applied write inside the transaction after generated keys resolve and before `WriteValidatorInterface`, and `afterCommit()` runs per applied write after commit, each with the owning operation’s context.
 
 Roots in the same flush share handler instances and an opaque object in `$context->flushId`. Use it as a `WeakMap` key for batch-local state. Reads and standalone permission checks have a null flush ID. Each participating handler receives `beforeFlush()` once and uses its first participating context for batch callbacks. `afterFlushCommit()` receives the full result even when a transformer removes every write, so handlers can release staged resources. On failure, `afterFlushRollback()` runs in reverse order for handlers that started. Reentrant queries have their own context.
 

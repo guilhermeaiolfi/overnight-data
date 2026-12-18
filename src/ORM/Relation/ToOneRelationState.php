@@ -12,6 +12,8 @@ use ON\Data\Schema\RelationLoadKnowledge;
 
 final class ToOneRelationState implements RelationStateInterface, CheckpointableInterface
 {
+	use MemberWrites;
+
 	private ?RecordState $baselineTarget;
 	private ?RecordState $target;
 	private RelationLoadKnowledge $loadKnowledge;
@@ -92,6 +94,7 @@ final class ToOneRelationState implements RelationStateInterface, Checkpointable
 			return;
 		}
 
+		$this->clearMemberWrites();
 		$this->target = $target;
 		$this->assigned = true;
 	}
@@ -151,6 +154,7 @@ final class ToOneRelationState implements RelationStateInterface, Checkpointable
 			return;
 		}
 
+		$this->memberWrites = array_diff_key($this->memberWrites, $stateHashes);
 		$removedAny = false;
 		if ($this->baselineTarget !== null && isset($stateHashes[$this->baselineTarget->getStateHash()])) {
 			$this->baselineTarget = null;
@@ -181,7 +185,10 @@ final class ToOneRelationState implements RelationStateInterface, Checkpointable
 		$assigned = $this->assigned;
 		$nestedCreate = $this->nestedCreate;
 
-		return function () use ($baselineTarget, $target, $loadKnowledge, $assigned, $nestedCreate): void {
+		$memberWrites = $this->memberWrites;
+
+		return function () use ($memberWrites, $baselineTarget, $target, $loadKnowledge, $assigned, $nestedCreate): void {
+			$this->memberWrites = $memberWrites;
 			$this->nestedCreate = $nestedCreate;
 			$this->baselineTarget = $baselineTarget;
 			$this->target = $target;

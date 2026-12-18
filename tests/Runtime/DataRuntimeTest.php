@@ -369,24 +369,107 @@ final class DataRuntimeTest extends TestCase
 
 		$comments = $this->registry->getCollection('comments');
 		$unrelated = $session->identify($comments, 2);
-		$unrelatedRecord = $session->getRepresentations()->get($unrelated)->requireRootRecord();
 		$editor = $session->relation($parent, 'comments');
 
 		try {
-			$editor->includeWrite($unrelatedRecord);
+			$editor->update($unrelated, ['title' => 'Wrong post']);
 			self::fail('Expected the editor to reject an unrelated record.');
 		} catch (StateException $error) {
-			self::assertStringContainsString('untracked member', $error->getMessage());
+			self::assertStringContainsString('existing member', $error->getMessage());
 		}
 
-		$comment = $session->getRepresentations()->get($parent->comments[0])->requireRootRecord();
-		$editor->includeWrite($comment);
+		$parent->comments[0]->title = 'Before';
+		$editor->update($parent->comments[0], ['title' => 'After']);
 		self::assertCount(1, $session->flush()->getExecutedWrites());
 		self::assertSame('After', $this->pdo()->query('SELECT title FROM comments WHERE id = 1')->fetchColumn());
 
-		$parent->comments[0]->title = 'Direct';
+		$session->update(['id' => 1, 'title' => 'Direct'], $comments);
 		$this->assertDenied($session->flush(...), guest: false);
 		self::assertSame('After', $this->pdo()->query('SELECT title FROM comments WHERE id = 1')->fetchColumn());
+	}
+
+	public function testCancelingAttachmentAlsoCancelsItsPatch(): void
+	{
+		$this->db->exec("INSERT INTO posts (id, title) VALUES (1, 'Parent'), (2, 'Other')");
+		$this->db->exec("INSERT INTO comments (id, post_id, title) VALUES (2, 2, 'Before')");
+		$session = $this->runtime->forUser($this->user)->session();
+		$parent = $session->identify($this->registry->getCollection('posts'), 1);
+		$editor = $session->relation($parent, 'comments');
+		$editor->attach(2)->update(2, ['title' => 'Canceled'])->detach(2);
+		self::assertTrue($editor->diff()->isEmpty());
+		$session->update(['id' => 2, 'title' => 'Direct'], $this->registry->getCollection('comments'));
+		$this->assertDenied($session->flush(...), guest: false);
+		self::assertSame('Before', $this->pdo()->query('SELECT title FROM comments WHERE id = 2')->fetchColumn());
+	}
+
+	public function testRelatedUpdateChecksMembershipAtWriteTimeAndCanRetry(): void
+	{
+		$this->db->exec("INSERT INTO posts (id, title) VALUES (1, 'Parent'), (2, 'Other')");
+		$this->db->exec("INSERT INTO comments (id, post_id, title) VALUES (1, 1, 'Before')");
+		$session = $this->runtime->forUser($this->user)->session();
+		$query = $this->runtime->query($this->registry->getCollection('posts'));
+		$query->select($query->field('id'));
+		$query->relation('comments')->select('title');
+		$parent = $query->to(stdClass::class)->writable($session)->fetchOne(1);
+		$session->relation($parent, 'comments')->update(1, ['title' => 'After']);
+		$this->db->exec('UPDATE comments SET post_id = 2 WHERE id = 1');
+
+		try {
+			$session->flush();
+			self::fail('Expected the stale member update to fail.');
+		} catch (PersistenceException) {
+			self::assertSame('Before', $this->pdo()->query('SELECT title FROM comments WHERE id = 1')->fetchColumn());
+		}
+		$this->db->exec('UPDATE comments SET post_id = 1 WHERE id = 1');
+		self::assertCount(1, $session->flush()->getExecutedWrites());
+		self::assertSame('After', $this->pdo()->query('SELECT title FROM comments WHERE id = 1')->fetchColumn());
+	}
+
+	public function testMembershipGuardRejectsRemovedJunctionRow(): void
+	{
+		$this->db->exec("INSERT INTO posts (id, title) VALUES (1, 'Parent')");
+		$this->db->exec("INSERT INTO open (id, title) VALUES (1, 'Before')");
+		$this->db->exec('INSERT INTO membership (post_id, open_id) VALUES (1, 1)');
+		$session = $this->runtime->session();
+		$query = $this->runtime->query($this->registry->getCollection('posts'));
+		$query->select($query->field('id'));
+		$query->relation('items')->select('title');
+		$parent = $query->to(stdClass::class)->writable($session)->fetchOne(1);
+		$session->relation($parent, 'items')->update(1, ['title' => 'After']);
+		$this->db->exec('DELETE FROM membership');
+
+		try {
+			$session->flush();
+			self::fail('Expected the stale junction update to fail.');
+		} catch (PersistenceException) {
+			self::assertSame('Before', $this->pdo()->query('SELECT title FROM open WHERE id = 1')->fetchColumn());
+		}
+		$this->db->exec('INSERT INTO membership (post_id, open_id) VALUES (1, 1)');
+		$session->flush();
+		self::assertSame('After', $this->pdo()->query('SELECT title FROM open WHERE id = 1')->fetchColumn());
+	}
+
+	public function testToOneMemberUpdateRejectsChangedOwnerForeignKey(): void
+	{
+		$this->db->exec("INSERT INTO posts (id, title) VALUES (1, 'Before'), (2, 'Other')");
+		$this->db->exec("INSERT INTO open (id, post_id, title) VALUES (1, 1, 'Child')");
+		$session = $this->runtime->session();
+		$query = $this->runtime->query($this->registry->getCollection('open'));
+		$query->select($query->field('id'));
+		$query->relation('post')->select('title');
+		$item = $query->to(stdClass::class)->writable($session)->fetchOne(1);
+		$session->relation($item, 'post')->update($item->post, ['title' => 'After']);
+		$this->db->exec('UPDATE open SET post_id = 2');
+
+		try {
+			$session->flush();
+			self::fail('Expected the stale to-one edit to fail.');
+		} catch (PersistenceException) {
+			self::assertSame('Before', $this->pdo()->query('SELECT title FROM posts WHERE id = 1')->fetchColumn());
+		}
+		$this->db->exec('UPDATE open SET post_id = 1');
+		$session->flush();
+		self::assertSame('After', $this->pdo()->query('SELECT title FROM posts WHERE id = 1')->fetchColumn());
 	}
 
 	public function testSharedExistingChildIsAuthorizedThroughEachSubmittedRelation(): void
@@ -400,11 +483,8 @@ final class DataRuntimeTest extends TestCase
 		$query->relation('comments')->select('title');
 		$query->relation('otherComments')->select('title');
 		$parent = $query->to(stdClass::class)->writable($session)->fetchOne(1);
-		$parent->comments[0]->title = 'After';
-		$comment = $session->getRepresentations()->get($parent->comments[0])->requireRootRecord();
-
-		$session->relation($parent, 'comments')->includeWrite($comment);
-		$session->relation($parent, 'otherComments')->includeWrite($comment);
+		$session->relation($parent, 'comments')->update(1, ['title' => 'After']);
+		$session->relation($parent, 'otherComments')->update(1, ['title' => 'After']);
 		$this->assertDenied($session->flush(...), guest: false);
 		self::assertSame('Before', $this->pdo()->query('SELECT title FROM comments WHERE id = 1')->fetchColumn());
 	}

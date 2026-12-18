@@ -353,7 +353,6 @@ final class Session implements WritableResultHandler
 			},
 			function (FlushResult $result) use ($afterCommit, $batch): void {
 				$this->permissions = [];
-				$this->context->getRelations()->clearRelatedWrites();
 				$batch->afterCommit($result);
 				$afterCommit?->__invoke($result);
 			},

@@ -110,24 +110,49 @@ final class RelationEditor
 	}
 
 	/**
-	 * Include a staged write to a tracked member in this owner's operation.
-	 * Membership is loaded or set separately, and this method stages no row changes.
+	 * Patch a current member without changing membership.
+	 * @param object|array<array-key, mixed>|int|string $target
+	 * @param array<string, mixed> $values
 	 */
-	public function includeWrite(RecordState $target): self
+	public function update(object|array|int|string $target, array $values): self
 	{
-		$this->context->assertNoPendingFlush('include a related write');
-		$relations = $this->context->getRelations();
-		$state = $relations->get($this->owner, $this->relation->getName());
-		$isMember = match (true) {
-			$state instanceof ToManyRelationState => $state->contains($target) || $state->hasBaselineItem($target),
-			$state instanceof ToOneRelationState => $state->getTarget() === $target || $state->getBaselineTarget() === $target,
-			default => false,
-		};
-		if (! $isMember || $this->context->getRecords()->getByStateHash($target->getStateHash()) !== $target) {
-			throw new StateException(sprintf("Cannot include a write to an untracked member of relation '%s'.", $this->relation->getName()));
+		$collection = $this->relation->getCollection();
+		foreach (array_keys($values) as $field) {
+			if (! $collection->hasField($field) || in_array($field, $collection->getPrimaryKey(), true)) {
+				throw new StateException("Expected a non-key field for related update, got '$field'.");
+			}
 		}
 
-		$relations->includeWrite($this->owner, $this->relation->getName(), $target);
+		return $this->stageMember($target, $values);
+	}
+
+	/** @param object|array<array-key, mixed>|int|string $target */
+	public function delete(object|array|int|string $target): self
+	{
+		return $this->stageMember($target, null);
+	}
+
+	/**
+	 * @param object|array<array-key, mixed>|int|string $target
+	 * @param array<string, mixed>|null $values
+	 */
+	private function stageMember(object|array|int|string $target, ?array $values): self
+	{
+		$this->context->assertNoPendingFlush('edit a related record');
+		$this->withTargets([$target], false, function (array $records) use ($values): void {
+			$record = $records[0];
+			$name = $this->relation->getName();
+			$state = $this->context->getRelations()->get($this->owner, $name);
+			$member = match (true) {
+				$state instanceof ToManyRelationState => $state->contains($record),
+				$state instanceof ToOneRelationState => $state->getTarget() === $record,
+				default => false,
+			};
+			if (! $member || $record->isNew()) {
+				throw new StateException("Expected an existing member of relation '$name'.");
+			}
+			$state->stageMemberWrite($record, $values);
+		});
 
 		return $this;
 	}

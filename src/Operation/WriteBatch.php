@@ -36,6 +36,11 @@ final class WriteBatch implements FlushPlanTransformerInterface
 	private readonly FlushHooks $hooks;
 	private readonly object $flushId;
 	private bool $committed = false;
+	private readonly MemberWriteBatch $members;
+	/** @var array<string, OperationContext> */
+	private array $contexts = [];
+	/** @var array<string, array{RecordState, OperationContext, list<CollectionInterface>}> */
+	private array $memberOperations = [];
 
 	/**
 	 * @param (Closure(CollectionInterface, ?ScopeContext): SelectQuery)|null $queryFactory
@@ -49,6 +54,7 @@ final class WriteBatch implements FlushPlanTransformerInterface
 		private readonly array $permissions,
 		private readonly ?FlushPlanTransformerInterface $transformer,
 	) {
+		$this->members = new MemberWriteBatch($session);
 		$this->flushId = new stdClass();
 		$this->hooks = new FlushHooks($execution->behaviors);
 	}
@@ -98,7 +104,7 @@ final class WriteBatch implements FlushPlanTransformerInterface
 
 	private function requiresOperations(): bool
 	{
-		if ($this->execution->authorize || ! $this->scopes->isEmpty() || $this->permissions !== []) {
+		if (! $this->members->isEmpty() || $this->execution->authorize || ! $this->scopes->isEmpty() || $this->permissions !== []) {
 			return true;
 		}
 		foreach ($this->session->getRecords()->getAll() as $record) {
@@ -119,7 +125,7 @@ final class WriteBatch implements FlushPlanTransformerInterface
 	private function operations(): array
 	{
 		$relations = $this->session->getRelations();
-		$links = $relations->getRelatedWrites();
+		$links = $this->members->stage();
 		foreach ($relations->getChanged() as $state) {
 			$owner = $state->getOwner()->getStateHash();
 			$targets = $state instanceof ToManyRelationState ? $state->getAdded() : ($state instanceof ToOneRelationState ? [$state->getTarget()] : []);
@@ -160,6 +166,11 @@ final class WriteBatch implements FlushPlanTransformerInterface
 			$operations[] = [$record, $context, $collections];
 		}
 
+		foreach ($this->memberOperations as [$record, $context, $collections]) {
+			$this->execution->behaviors->shareHandlers($operations[0][1], $context);
+			$operations[] = [$record, $context, $collections];
+		}
+
 		return $operations;
 	}
 
@@ -191,16 +202,24 @@ final class WriteBatch implements FlushPlanTransformerInterface
 		}
 		$context = new OperationContext($record->getCollection(), $action, $this->execution->user, $record->getKey(), $data, parent: $parent, relation: $relation, permission: $permission, flushId: $this->flushId);
 		$this->execution->authorize($context);
+		$this->contexts[$hash] ??= $context;
 		foreach ($links[$hash] ?? [] as $name => $targets) {
 			foreach ($targets as $child) {
 				$id = $child->getStateHash();
 				// Check a shared child through each submitted path, stopping only at cycles.
 				if (! isset($ancestors[$id])) {
-					$childContext = $this->authorize($child, $links, $seen, $collections, $context, $name, $ancestors);
+					$childCollections = [$child->getCollection()];
+					$childContext = $this->authorize($child, $links, $seen, $childCollections, $context, $name, $ancestors);
+					array_push($collections, ...$childCollections);
 					$context->recordParents[$id] = $hash;
 					$context->recordParents += $childContext->recordParents;
 				}
 			}
+		}
+
+		if ($parent !== null && ! $record->isNew()) {
+			// Check each path, but run an existing row's update middleware only once.
+			$this->memberOperations[$hash] ??= [$record, $context, $collections];
 		}
 
 		return $context;
@@ -276,12 +295,20 @@ final class WriteBatch implements FlushPlanTransformerInterface
 			if (! $draft->has($id)) {
 				continue;
 			}
+			$this->members->guard($draft, $id);
 			$effect = $draft->get($id);
 			$record = $effect->record;
 			// Explicit relation edits can unlink or delete an otherwise clean child.
 			if ($this->execution->authorize && $record?->isClean() && ! isset($this->plans[$record->getStateHash()])) {
 				$action = $effect->operation === RowEffectOperation::Delete ? Action::Delete : Action::Update;
-				$this->execution->authorize(new OperationContext($effect->collection, $action, $this->execution->user, $record->getKey(), $effect->getValues(), flushId: $this->flushId));
+				$origins = $draft->getRelationOrigins($id);
+				if ($origins === []) {
+					$this->execution->authorize(new OperationContext($effect->collection, $action, $this->execution->user, $record->getKey(), $effect->getValues(), flushId: $this->flushId));
+				}
+				foreach ($origins as $origin) {
+					$parent = $this->contexts[$origin->getOwner()->getStateHash()] ?? null;
+					$this->execution->authorize(new OperationContext($effect->collection, $action, $this->execution->user, $record->getKey(), $effect->getValues(), parent: $parent, relation: $origin->getRelationName(), flushId: $this->flushId));
+				}
 			}
 			$plan = $this->planFor($record?->getStateHash(), $effect->relationOwnerHash);
 			if ($plan === null) {
@@ -327,6 +354,7 @@ final class WriteBatch implements FlushPlanTransformerInterface
 	public function afterCommit(FlushResult $result): void
 	{
 		$this->committed = true;
+		$this->members->committed();
 		foreach ($result->getExecutedWrites() as $write) {
 			$plan = $this->planFor($write->record?->getStateHash(), $write->relationOwnerHash);
 			if ($plan !== null && $write->wasApplied()) {

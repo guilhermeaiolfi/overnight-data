@@ -12,6 +12,8 @@ use ON\Data\Schema\RelationLoadKnowledge;
 
 final class ToManyRelationState implements RelationStateInterface, CheckpointableInterface
 {
+	use MemberWrites;
+
 	/**
 	 * Known in-memory relation members. This may be only a partial view of the
 	 * database relation when the collection is unloaded or partially loaded.
@@ -151,6 +153,7 @@ final class ToManyRelationState implements RelationStateInterface, Checkpointabl
 	public function remove(RecordState $item): void
 	{
 		$id = $item->getStateHash();
+		unset($this->memberWrites[$id]);
 		$isKnown = array_key_exists($id, $this->knownItems);
 
 		if ($isKnown) {
@@ -319,6 +322,7 @@ final class ToManyRelationState implements RelationStateInterface, Checkpointabl
 			return;
 		}
 
+		$this->memberWrites = array_diff_key($this->memberWrites, $stateHashes);
 		$removedAny = false;
 		$filterMap = static function (array &$map) use ($stateHashes, &$removedAny): void {
 			foreach ($map as $key => $item) {
@@ -363,7 +367,10 @@ final class ToManyRelationState implements RelationStateInterface, Checkpointabl
 		$removed = $this->removed;
 		$loadKnowledge = $this->loadKnowledge;
 
-		return function () use ($knownItems, $baselineKnownItems, $added, $removed, $loadKnowledge): void {
+		$memberWrites = $this->memberWrites;
+
+		return function () use ($memberWrites, $knownItems, $baselineKnownItems, $added, $removed, $loadKnowledge): void {
+			$this->memberWrites = $memberWrites;
 			$this->knownItems = $knownItems;
 			$this->baselineKnownItems = $baselineKnownItems;
 			$this->added = $added;

@@ -9,6 +9,7 @@ use IteratorAggregate;
 use ON\Data\ORM\Exception\InvalidCommandException;
 use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Record\ValueRef;
+use ON\Data\ORM\Relation\RelationChange;
 use ON\Data\Query\Condition\ConditionInterface;
 use Traversable;
 
@@ -25,6 +26,7 @@ final class FlushDraft implements IteratorAggregate
 	 *   write: RowEffect,
 	 *   order: int,
 	 *   hasRelationOrigin: bool,
+	 *   relations?: list<RelationChange>,
 	 *   originalWriteKeys: list<string>,
 	 * }>
 	 */
@@ -47,6 +49,7 @@ final class FlushDraft implements IteratorAggregate
 	 *   write: RowEffect,
 	 *   order: int,
 	 *   hasRelationOrigin: bool,
+	 *   relations?: list<RelationChange>,
 	 * }> $entries
 	 */
 	public static function create(ChangeSet $changeSet, array $entries, int $nextOrder): self
@@ -60,6 +63,7 @@ final class FlushDraft implements IteratorAggregate
 				'write' => $entry['write'],
 				'order' => $entry['order'],
 				'hasRelationOrigin' => $entry['hasRelationOrigin'],
+				'relations' => $entry['relations'] ?? [],
 				'originalWriteKeys' => array_keys($entry['write']->values),
 			];
 		}
@@ -99,6 +103,12 @@ final class FlushDraft implements IteratorAggregate
 	public function isEmpty(): bool
 	{
 		return $this->entries === [];
+	}
+
+	/** @return list<RelationChange> */
+	public function getRelationOrigins(int $id): array
+	{
+		return $this->entries[$id]['relations'] ?? [];
 	}
 
 	public function has(int $id): bool
@@ -265,6 +275,7 @@ final class FlushDraft implements IteratorAggregate
 	 *   write: RowEffect,
 	 *   order: int,
 	 *   hasRelationOrigin: bool,
+	 *   relations?: list<RelationChange>,
 	 *   originalWriteKeys: list<string>,
 	 * }>
 	 */

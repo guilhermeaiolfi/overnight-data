@@ -11,13 +11,46 @@ use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Persistence\ExpectedAffectedRows;
 use ON\Data\ORM\Persistence\RowEffect;
 use ON\Data\ORM\Persistence\RowTarget;
+use ON\Data\ORM\Record\RecordSnapshot;
 use ON\Data\ORM\Relation\RelationChange;
 use ON\Data\ORM\Relation\RelationStateInterface;
 use ON\Data\ORM\Relation\ToManyRelationChange;
 use ON\Data\ORM\Relation\ToManyRelationState;
+use ON\Data\Query\SelectQuery;
+use function ON\Data\Query\x;
 
-final class ManyToManyPersistencePlanner implements RelationPersistencePlannerInterface
+final class ManyToManyPersistencePlanner implements RelationPersistencePlannerInterface, MemberWriteGuard
 {
+	public function guardMemberWrite(RowEffect $effect, RelationInterface $relation, RecordSnapshot $owner): RowEffect
+	{
+		if (! $relation instanceof M2MRelation || $owner->getKey() === null) {
+			throw new RelationPersistenceException('A member write requires a persisted many-to-many owner.');
+		}
+
+		$membership = new SelectQuery($relation->getThrough()->getCollection());
+		$membership->select(x()->literal(1));
+		$identity = $owner->getKey()->getValues();
+		$pairing = $relation->getKeyPairing();
+		if (array_diff($pairing->getLeftFields(), array_keys($identity)) === []) {
+			foreach ($pairing->getPairs() as $pair) {
+				$membership->where($membership->field($pair['right'])->eq($identity[$pair['left']]));
+			}
+		} else {
+			$source = $membership->join($owner->getCollection(), name: 'member_owner');
+			foreach ($pairing->getPairs() as $pair) {
+				$source->on($membership->field($pair['right'])->eq($source->field($pair['left'])));
+			}
+			foreach ($identity as $field => $value) {
+				$membership->where($source->field($field)->eq($value));
+			}
+		}
+		foreach ($relation->getThrough()->getKeyPairing()->getPairs() as $pair) {
+			$membership->where($membership->field($pair['left'])->eq($effect->field($pair['right'])));
+		}
+
+		return $effect->where(x()->exists($membership));
+	}
+
 	public function validate(RelationInterface $relation, RelationStateInterface $state): void
 	{
 		if (! $state instanceof ToManyRelationState) {

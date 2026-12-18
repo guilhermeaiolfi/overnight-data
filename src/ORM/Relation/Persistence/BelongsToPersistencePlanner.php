@@ -8,13 +8,19 @@ use ON\Data\Definition\Relation\BelongsToRelation;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Exception\RelationPersistenceException;
 use ON\Data\ORM\Persistence\RowEffect;
+use ON\Data\ORM\Record\RecordSnapshot;
 use ON\Data\ORM\Relation\RelationChange;
 use ON\Data\ORM\Relation\RelationStateInterface;
 use ON\Data\ORM\Relation\ToOneRelationChange;
 use ON\Data\ORM\Relation\ToOneRelationState;
 
-final class BelongsToPersistencePlanner implements RelationPersistencePlannerInterface
+final class BelongsToPersistencePlanner implements RelationPersistencePlannerInterface, MemberWriteGuard
 {
+	public function guardMemberWrite(RowEffect $effect, RelationInterface $relation, RecordSnapshot $owner): RowEffect
+	{
+		return InverseOwnershipGuard::guardEffect($effect, $relation, $owner);
+	}
+
 	public function validate(RelationInterface $relation, RelationStateInterface $state): void
 	{
 		if (! $state instanceof ToOneRelationState) {

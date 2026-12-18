@@ -36,7 +36,7 @@ Array writes take a snapshot of the record structure. The session retains the ge
 
 Use a record for a to-one relation and a list of records for a to-many relation. Only relation keys cause recursion. Nested records follow ordinary Session creation semantics, including the existing baseline rules for to-one edits. Omitted relations and empty lists do not clear links. Use the relation editor for explicit removals. When inferring a schema, siblings can have different fields and nested relations. Explicit schemas retain their own rules for missing relations.
 
-An ID in nested data does not request an update. Use an explicit child update after verifying ownership. An occupied `HasOne` rejects a nested create. See the [runtime guide](../runtime.md#writes) for explicit replacement and request authorization.
+An ID in nested data does not request an update. Use the relation editor to patch an existing member through its owner. An occupied `HasOne` rejects a nested create. See the [runtime guide](../runtime.md#writes) for explicit replacement and request authorization.
 
 ## Shape: `RepresentationSchema`
 
@@ -118,6 +118,19 @@ $session->relation($post, 'author')->clear();        // BelongsTo allows clear()
 // Inspect pending relation changes
 $diff = $session->relation($user, 'posts')->diff(); // RelationDiff: getAdded(), getRemoved(), isCleared(), hasChanges(), isEmpty()
 ```
+
+For an existing member, pass the tracked DTO or its key and the scalar fields to change. The relation must already contain the member. Use `attach()` or `set()` first for a deliberate assignment.
+
+```php
+$images = $session->relation($article, 'images');
+$images->update($image, ['caption' => 'New caption']);
+$images->update(42, ['sequence' => 1]);
+$session->flush();
+```
+
+The patch uses PHP field values and takes effect at flush. It does not mutate the supplied DTO. Reload a DTO to see the persisted values. For a given row, use either member patches or direct edits in one flush. Removing a member before flush cancels its pending patch. The built-in persistence planners check existing membership in the write itself. A failed flush retains the patch for retry.
+
+Use `$images->delete($image)` to explicitly delete a member row through its parent. Use `detach()` for membership changes governed by the relation's removal rules.
 
 Note the distinction between unlinking and row deletion:
 - `$session->relation($user, 'posts')->detach(12)` unlinks the child (nulls foreign keys on nullable relations, deletes through-rows on M2M, or removes on exclusive `HasMany`).
