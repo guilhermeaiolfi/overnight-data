@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace ON\Data\Query;
 
+use Closure;
 use LogicException;
 use ON\Data\Query\Relation\RelationRef;
 use SplObjectStorage;
@@ -21,9 +22,36 @@ final class SourceMap
 	private SplObjectStorage $sources;
 
 	/** @param SplObjectStorage<QuerySourceInterface, QuerySourceInterface> $sources */
-	private function __construct(SplObjectStorage $sources)
+	private function __construct(SplObjectStorage $sources, private readonly ?Closure $onField = null, private readonly ?Closure $onQuery = null)
 	{
 		$this->sources = $sources;
+	}
+
+	/** @internal Inspect all references while preparing an execution copy. */
+	public static function inspecting(Closure $onField, Closure $onQuery): self
+	{
+		return new self(new SplObjectStorage(), $onField, $onQuery);
+	}
+
+	public function field(QuerySourceInterface $source, string $name): void
+	{
+		$this->onField?->__invoke($source, $name);
+	}
+
+	public function query(SelectQuery $query): void
+	{
+		$this->onQuery?->__invoke($query);
+	}
+
+	/** @internal Loader-generated key matches are not caller-selected fields. */
+	public function withoutFieldInspection(): self
+	{
+		return new self($this->sources, null, $this->onQuery);
+	}
+
+	public function isInspecting(): bool
+	{
+		return $this->onQuery !== null;
 	}
 
 	public static function empty(): self
@@ -57,7 +85,7 @@ final class SourceMap
 		$sources = clone $this->sources;
 		$sources[$from] = $to;
 
-		return new self($sources);
+		return new self($sources, $this->onField, $this->onQuery);
 	}
 
 	/**

@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Tests\ON\Data\Repository;
+namespace Tests\ON\Data\Runtime;
 
 use ON\Data\Behavior\Behavior;
 use ON\Data\Behavior\BehaviorResolver;
@@ -12,6 +12,7 @@ use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\Operation\Action;
 use ON\Data\Operation\OperationContext;
+use ON\Data\Operation\QueryScopePlanner;
 use ON\Data\Policy\AllowAllPolicy;
 use ON\Data\Policy\PolicyResolver;
 use ON\Data\Query\FieldSourceInterface;
@@ -19,8 +20,6 @@ use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\Scope\ScopeSet;
 use function ON\Data\Query\x;
-use ON\Data\Repository\QueryScopePlanner;
-use ON\Data\Repository\RepositoryManager;
 use ON\Data\Support\SimpleServiceResolver;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
@@ -41,7 +40,6 @@ final class SourceAwareScopePlanningTest extends TestCase
 	private Registry $registry;
 	private SimpleServiceResolver $services;
 	private QueryScopePlanner $planner;
-	private RepositoryManager $repository;
 
 	protected function setUp(): void
 	{
@@ -106,7 +104,6 @@ final class SourceAwareScopePlanningTest extends TestCase
 		$behaviors = new BehaviorResolver($this->services);
 		$policies = new PolicyResolver($this->services);
 		$this->planner = new QueryScopePlanner($behaviors, $policies);
-		$this->repository = RepositoryManager::fromRuntime($this->registry, $this->db->database, $this->services);
 
 		// Seed tenant 1 & tenant 2 nodes with mixed draft/published statuses.
 		// 1: published parent (tenant 1)
@@ -141,15 +138,15 @@ final class SourceAwareScopePlanningTest extends TestCase
 			$this->nodes(),
 			new Scope('base.tenant', static fn (FieldSourceInterface $s) => x()->eq($s->field('tenant_id'), 1), required: true),
 		);
-		$repo = RepositoryManager::fromRuntime($this->registry, $this->db->database->withScopes($baseTenant), $this->services);
+		$nodes = $this->registry->getCollection('nodes');
+		$runtime = $this->db->database->withScopes($baseTenant)->withServices($this->services)->forUser(null);
 
-		$rows = $repo->list('nodes', [
-			'id',
-			'title',
-			'parent' => ['id', 'title'],
-			'children' => ['id', 'title'],
-			'relatedNodes' => ['id', 'title'],
-		]);
+		$query = $runtime->query($nodes);
+		$query->select($query->field('id'), $query->field('title'));
+		foreach (['parent', 'children', 'relatedNodes'] as $name) {
+			$query->relation($name)->select('id', 'title');
+		}
+		$rows = $query->fetchAll();
 
 		// Only tenant 1 draft rows at root (2, 3, 5). Tenant 2 (6) and published (1, 4) are excluded!
 		self::assertSame([2, 3, 5], array_column($rows, 'id'));
@@ -171,7 +168,10 @@ final class SourceAwareScopePlanningTest extends TestCase
 
 		// Self-referencing HasOne (JOIN): node 2 has draft child 3 and published child 4;
 		// nested scope picks ONLY published child 4!
-		$withHasOne = $repo->get('nodes', 2, ['id', 'featuredChild' => ['id', 'title']]);
+		$query = $runtime->query($nodes);
+		$query->select($query->field('id'));
+		$query->relation('featuredChild')->select('id', 'title');
+		$withHasOne = $query->fetchOne(2);
 		self::assertSame(['id' => 2, 'featuredChild' => ['id' => 4, 'title' => 'Published Child']], $withHasOne);
 	}
 
@@ -183,14 +183,14 @@ final class SourceAwareScopePlanningTest extends TestCase
 			$this->nodes(),
 			new Scope('base.tenant', static fn (FieldSourceInterface $s) => x()->eq($s->field('tenant_id'), 1), required: true),
 		);
-		$repo = RepositoryManager::fromRuntime($this->registry, $this->db->database->withScopes($baseTenant), $this->services);
+		$nodes = $this->registry->getCollection('nodes');
+		$runtime = $this->db->database->withScopes($baseTenant)->withServices($this->services)->forUser(null);
 
-		$rows = $repo->perform('nodes', NodeScopePermission::ViewAll, fields: [
-			'id',
-			'status',
-			'children' => ['id', 'status'],
-			'relatedNodes' => ['id', 'status'],
-		]);
+		$query = $runtime->query($nodes, NodeScopePermission::ViewAll);
+		$query->select($query->field('id'), $query->field('status'));
+		$query->relation('children')->select('id', 'status');
+		$query->relation('relatedNodes')->select('id', 'status');
+		$rows = $query->fetchAll();
 
 		self::assertIsArray($rows);
 		// Root sees ALL 5 tenant-1 rows (both published & draft), never tenant-2 (6)!
@@ -212,7 +212,7 @@ final class SourceAwareScopePlanningTest extends TestCase
 		);
 		$context = new OperationContext($nodes, Action::List);
 		$scopeContext = $this->planner->plan($baseTenant, [$nodes, $links], null, $context);
-		$scopedRuntime = $this->db->database->withScopeContext($scopeContext);
+		$scopedRuntime = $this->db->database->withoutBehaviors()->withScopeContext($scopeContext);
 
 		// 1. EXISTS filter on self-relation 'children' (WITHOUT selecting 'children'!).
 		// Node 2 has draft child 3 and published child 4.
@@ -275,7 +275,7 @@ final class SourceAwareScopePlanningTest extends TestCase
 		$scopeContext = $this->planner->plan($baseTenant, [$composite], null, $context);
 
 		// Composite-PK count() wraps the inner query in a DerivedSelectQuery; root 'draft' scope MUST survive!
-		self::assertSame(2, $this->db->database->withScopeContext($scopeContext)->query($composite)->count());
+		self::assertSame(2, $this->db->database->withoutBehaviors()->withScopeContext($scopeContext)->query($composite)->count());
 	}
 
 	private function nodes(): CollectionInterface

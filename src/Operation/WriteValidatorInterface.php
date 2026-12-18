@@ -2,13 +2,13 @@
 
 declare(strict_types=1);
 
-namespace ON\Data\Repository;
+namespace ON\Data\Operation;
 
 use ON\Data\ORM\Persistence\FlushDraft;
 use ON\Data\ORM\Persistence\FlushResult;
 
 /**
- * Optional data-layer validation hook for repository writes.
+ * Optional data-layer validation hook for session writes.
  *
  * Implementations may validate available fields on a transformed {@see FlushDraft}
  * before SQL executes (when early draft validation is requested) and validate final

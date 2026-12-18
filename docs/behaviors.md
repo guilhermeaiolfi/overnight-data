@@ -1,6 +1,6 @@
 # Built-in Behaviors
 
-`ON\Data\Behavior` ships six framework-free, standalone collection behaviors and a service wiring helper (`BuiltinBehaviors`) that compose with `Definitions::build()` and `ON\Data\Repository\RepositoryManager` without any runtime Composer dependencies or generic DI container magic.
+`ON\Data\Behavior` ships six framework-free, standalone collection behaviors and a service wiring helper (`BuiltinBehaviors`) that compose with `Definitions::build()` and `ON\Data\DataRuntime` / `ON\Data\ORM\Session` without any runtime Composer dependencies or generic DI container magic.
 
 ## Overview
 
@@ -8,14 +8,14 @@
 |---|---|---|---|
 | `Timestamps` | `created_at`, `updated_at` (`datetime`) | Stamps both on insert, stamps `updated_at` on update, rejects caller edits to `created_at` (`AccessDeniedException`), skips hard deletes. | `Clock` |
 | `Blameable` | `created_by`, `updated_by` (nullable, default `int`, configurable via `type`) | Stamps actor IDs via `ActorId::resolve($user)` (guests resolve to `null`), rejects caller edits to `created_by`, skips hard deletes. | `ActorId` |
-| `SoftDeletes` | `deleted_at` (nullable `datetime`) | Scopes reads/writes to live rows (`deleted_at IS NULL`), turns ordinary deletes into `Update` with `removesRecord: true`, guards `deleted_at`, and owns `SoftDeletePermission::{ViewTrashed, Restore, ForceDelete}` with `SoftDeletes::trashed()`, `restore()`, and `forceDelete()`. | `Clock` |
+| `SoftDeletes` | `deleted_at` (nullable `datetime`) | Scopes reads/writes to live rows (`deleted_at IS NULL`), turns ordinary deletes into `Update` with `removesRecord: true`, guards `deleted_at`, and owns `SoftDeletePermission::{ViewTrashed, Restore, ForceDelete}` with `SoftDeletes::trashed($runtime, $collection)`, `restore($runtime, $collection, $key)`, and `forceDelete($runtime, $collection, $key)`. | `Clock` |
 | `TenantScoped` | `tenant_id` (indexed, default `int`, configurable via `type`) | Adds a `required: true` tenant scope, stamps `tenant_id` on insert, rejects missing/empty/forged `tenant_id`, and validates all relation-owned `ForeignKeySpec` references (direct, inverse, self-relations, composite keys, M2M junctions, custom relations, and `ValueRef` writes) against the active tenant. | `TenantResolverInterface`, `DataRuntimeProvider` |
 | `Slug` | `slug` (or custom `field`, `string(191)`) + unique index (`[field]` or `[uniqueBy, field]`) | Generates Unicode-normalized, collision-safe slugs across DB rows (including policy/soft-delete hidden rows) and same-draft writes; rejects caller edits to the slug field. Validates `from` and `uniqueBy` fields in `validate()` after generated foreign keys. | `DataRuntimeProvider` + `Normalizer` & `mb_strtolower`/`mb_substr` (only when enabled) |
 | `Auditable` | Hidden `audit_logs` collection (`id`, `collection`, `record_id`, `action`, `actor_id`, `created_at`) | `failSilently: false` appends a non-recursive `audit_logs` insert in the same flush transaction (`after: [$id]`); `failSilently: true` (default) writes best-effort in `afterCommit()` outside the transaction and swallows audit failures. Records custom root permission names (e.g. `Restore`, `ForceDelete`). | `DataRuntimeProvider`, `ActorId`, `Clock` |
 
 ## Standalone Service Composition & Offline Builds
 
-Use `BuiltinBehaviors::resolver()` (or `BuiltinBehaviors::register()` on an existing `SimpleServiceResolver`) to wire the built-in behaviors explicitly without adding reflection autowiring to `SimpleServiceResolver` or hardcoding built-ins into `RepositoryManager`:
+Use `BuiltinBehaviors::resolver()` (or `BuiltinBehaviors::register()` on an existing `SimpleServiceResolver`) to wire the built-in behaviors explicitly without adding reflection autowiring to `SimpleServiceResolver` or hardcoding built-ins into `DataRuntime`:
 
 - **Offline `Definitions::build()`:** Call `$definitions->build(BuiltinBehaviors::resolver())` with no database connection or `TenantResolverInterface`, or pass a lazy closure for `runtime:` — `DataRuntimeProvider` defers opening the database until a runtime behavior actually needs it.
 - **Explicit overrides:** Pass custom `clock:`, `actors:`, `tenants:`, or `runtime:` arguments, or override any service/behavior class in `services:` (or via `$services->instance(...)` / `$services->factory(...)`). `BuiltinBehaviors::register()` never overwrites explicit behavior registrations already present on the resolver.
@@ -24,7 +24,7 @@ Use `BuiltinBehaviors::resolver()` (or `BuiltinBehaviors::register()` on an exis
 
 Declare `TenantScoped` on both collections through `Definitions` before building the registry. Include explicit junction collections that own tenant-specific links. Runtime-only registrations skip schema generation and the reference index. The build indexes relation-owned foreign keys, including inverse declarations and keys with DDL constraints disabled.
 
-Use the same runtime connection for the repository and the behavior. After SQL executes, `beforeCommit()` checks the applied writes against the active tenant, including generated keys and foreign keys changed by later transforms. A failed check rolls back the entire flush. The database may reject an invalid foreign key earlier when constraints are enabled.
+Use the same runtime connection for `DataRuntime` and the behavior. Internal checks by `TenantScoped` and `Slug` run with `withoutAuthorization()->withoutBehaviors()` on the same connection (avoiding recursive behavior execution) while applying explicit tenant or partition filters. After SQL executes, `beforeCommit()` checks each applied write against the active tenant using its owning operation context, including generated keys and foreign keys changed by later transforms, prior to `WriteValidatorInterface`. A failed check rolls back the entire flush. The database may reject an invalid foreign key earlier when constraints are enabled.
 
 ## Ordering Recommendations
 
@@ -67,7 +67,6 @@ use ON\Data\DataRuntimeProvider;
 use ON\Data\Definition\Definitions;
 use ON\Data\Operation\OperationContext;
 use ON\Data\Policy\AbstractPolicy;
-use ON\Data\Repository\RepositoryManager;
 
 final readonly class AppUser
 {
@@ -151,18 +150,36 @@ $definitions->use(Slug::class, ['uniqueBy' => 'tenant_id']);
 $definitions->use(Auditable::class, ['failSilently' => false]);
 
 $registry = $definitions->build($services);
-$runtime = $services->resolve(DataRuntimeProvider::class)->get();
-$repository = RepositoryManager::fromRuntime($registry, $runtime, $services);
+$articles = $registry->getCollection('articles');
+$runtime = $services->resolve(DataRuntimeProvider::class)->get()->withServices($services);
 
 $admin = new AppUser(id: 7, tenantId: 1, isAdmin: true);
+$request = $runtime->forUser($admin);
 
-$repository->create('articles', ['title' => 'Olá, Mundo!'], $admin);
-$article = $repository->get('articles', 1, ['id', 'title', 'slug', 'tenant_id', 'created_by'], $admin);
+$session = $request->session();
+$session->create(['title' => 'Olá, Mundo!'], $articles);
+$session->flush();
+
+$query = $request->query($articles);
+$article = $query->select(
+	$query->field('id'),
+	$query->field('title'),
+	$query->field('slug'),
+	$query->field('tenant_id'),
+	$query->field('created_by'),
+)->fetchOne(1);
 // ['id' => 1, 'title' => 'Olá, Mundo!', 'slug' => 'ola-mundo', 'tenant_id' => 1, 'created_by' => 7]
 
-$repository->delete('articles', 1, $admin);
-$trashed = SoftDeletes::trashed($repository, 'articles', ['id', 'slug'], $admin);
-SoftDeletes::restore($repository, 'articles', 1, $admin);
-$repository->delete('articles', 1, $admin);
-SoftDeletes::forceDelete($repository, 'articles', 1, $admin);
+$deleteSession = $request->session();
+$deleteSession->remove($deleteSession->identify($articles, 1));
+$deleteSession->flush();
+
+$trashedQuery = SoftDeletes::trashed($request, $articles);
+$trashed = $trashedQuery->select($trashedQuery->field('id'), $trashedQuery->field('slug'))->fetchAll();
+SoftDeletes::restore($request, $articles, 1);
+
+$deleteAgain = $request->session();
+$deleteAgain->remove($deleteAgain->identify($articles, 1));
+$deleteAgain->flush();
+SoftDeletes::forceDelete($request, $articles, 1);
 ```

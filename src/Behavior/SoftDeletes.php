@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace ON\Data\Behavior;
 
 use Closure;
+use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\Collection;
+use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Key;
 use ON\Data\Operation\Action;
 use ON\Data\Operation\OperationContext;
@@ -16,8 +18,8 @@ use ON\Data\Policy\Exception\AccessDeniedException;
 use ON\Data\Query\FieldSourceInterface;
 use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;
+use ON\Data\Query\SelectQuery;
 use function ON\Data\Query\x;
-use ON\Data\Repository\RepositoryManager;
 use UnitEnum;
 
 /**
@@ -31,51 +33,39 @@ final class SoftDeletes extends Behavior
 	{
 	}
 
-	/**
-	 * @param array<int|string, mixed> $fields
-	 * @return list<array<string, mixed>>
-	 */
 	public static function trashed(
-		RepositoryManager $repositories,
-		string $collection,
-		array $fields = ['*'],
-		mixed $user = null,
-	): array {
-		$result = $repositories->perform($collection, SoftDeletePermission::ViewTrashed, $user, fields: $fields);
-		assert(is_array($result));
-
-		/** @var list<array<string, mixed>> $result */
-		return $result;
+		DataRuntime $runtime,
+		CollectionInterface $collection,
+	): SelectQuery {
+		return $runtime->query($collection, permission: SoftDeletePermission::ViewTrashed);
 	}
 
 	/**
 	 * @param Key|array<array-key, mixed>|int|string $key
 	 */
 	public static function restore(
-		RepositoryManager $repositories,
-		string $collection,
+		DataRuntime $runtime,
+		CollectionInterface $collection,
 		Key|array|int|string $key,
-		mixed $user = null,
 	): FlushResult {
-		$result = $repositories->perform($collection, SoftDeletePermission::Restore, $user, key: $key);
-		assert($result instanceof FlushResult);
+		$session = $runtime->session();
+		$session->perform($collection, SoftDeletePermission::Restore, $key);
 
-		return $result;
+		return $session->flush();
 	}
 
 	/**
 	 * @param Key|array<array-key, mixed>|int|string $key
 	 */
 	public static function forceDelete(
-		RepositoryManager $repositories,
-		string $collection,
+		DataRuntime $runtime,
+		CollectionInterface $collection,
 		Key|array|int|string $key,
-		mixed $user = null,
 	): FlushResult {
-		$result = $repositories->perform($collection, SoftDeletePermission::ForceDelete, $user, key: $key);
-		assert($result instanceof FlushResult);
+		$session = $runtime->session();
+		$session->perform($collection, SoftDeletePermission::ForceDelete, $key);
 
-		return $result;
+		return $session->flush();
 	}
 
 	public function operationFor(UnitEnum $permission, array $options): ?Action

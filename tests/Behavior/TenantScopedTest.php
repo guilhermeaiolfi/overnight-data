@@ -8,29 +8,34 @@ use Closure;
 use LogicException;
 use ON\Data\Behavior\Behavior;
 use ON\Data\Behavior\BuiltinBehaviors;
+use ON\Data\Behavior\RegistryBehavior;
 use ON\Data\Behavior\Slug;
 use ON\Data\Behavior\TenantResolverInterface;
 use ON\Data\Behavior\TenantScoped;
 use ON\Data\Database\SqlRuntimeFactory;
+use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\DefinitionInterface;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Definition\MetadataTrait;
+use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\ForeignKeyAction;
 use ON\Data\Definition\Relation\ForeignKeySpec;
 use ON\Data\Definition\Relation\RelationCardinality;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Definition\Relation\RelationKeyPairing;
+use ON\Data\Key;
 use ON\Data\Operation\OperationContext;
+use ON\Data\Operation\WriteValidatorInterface;
 use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Persistence\FlushDraft;
+use ON\Data\ORM\Persistence\FlushResult;
 use ON\Data\ORM\Persistence\RowEffectOperation;
 use ON\Data\ORM\Session;
 use ON\Data\Policy\AllowAllPolicy;
 use ON\Data\Policy\Exception\AccessDeniedException;
 use ON\Data\Query\Relation\Loader\BelongsToLoader;
-use ON\Data\Repository\RepositoryManager;
 use ON\Data\Schema\RepresentationFieldSchema;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Support\DefinitionNode;
@@ -93,40 +98,42 @@ final class TenantScopedTest extends TestCase
 
 		$defs->use(TenantScoped::class);
 
-		$repo = $this->buildRepository($pdo, $defs);
-		$trusted = $repo->withoutAuthorization();
+		[$runtime, $registry] = $this->buildRuntime($pdo, $defs);
+		$t1 = $runtime->forUser($this->t1);
+		$t2 = $runtime->forUser($this->t2);
+		$t2Trusted = $t2->withoutAuthorization();
 
-		$repo->create('posts', [
+		$this->create($t1, $registry, 'posts', [
 			'title' => 'T1 Post',
 			'comments' => [['title' => 'T1 Comment']],
 			'detail' => ['body' => 'T1 Detail'],
-		], $this->t1);
+		]);
 
-		$repo->create('posts', ['title' => 'T2 Post'], $this->t2);
+		$this->create($t2, $registry, 'posts', ['title' => 'T2 Post']);
 
 		// Cross-tenant direct creates on inverse-owned child collections MUST fail in both normal and trusted mode.
-		$this->assertDenied(fn () => $repo->create('comments', ['post_id' => 1, 'title' => 'Cross'], $this->t2));
-		$this->assertDenied(fn () => $trusted->create('comments', ['post_id' => 1, 'title' => 'Cross'], $this->t2));
-		$this->assertDenied(fn () => $repo->create('details', ['post_id' => 1, 'body' => 'Cross'], $this->t2));
-		$this->assertDenied(fn () => $trusted->create('details', ['post_id' => 1, 'body' => 'Cross'], $this->t2));
+		$this->assertDenied(fn () => $this->create($t2, $registry, 'comments', ['post_id' => 1, 'title' => 'Cross']));
+		$this->assertDenied(fn () => $this->create($t2Trusted, $registry, 'comments', ['post_id' => 1, 'title' => 'Cross']));
+		$this->assertDenied(fn () => $this->create($t2, $registry, 'details', ['post_id' => 1, 'body' => 'Cross']));
+		$this->assertDenied(fn () => $this->create($t2Trusted, $registry, 'details', ['post_id' => 1, 'body' => 'Cross']));
 
 		// Same-tenant direct creates and nullable unlinked creates succeed.
-		$repo->create('comments', ['post_id' => 2, 'title' => 'T2 Comment'], $this->t2);
-		$repo->create('comments', ['post_id' => null, 'title' => 'Orphan'], $this->t2);
-		$repo->create('details', ['post_id' => 2, 'body' => 'T2 Detail'], $this->t2);
+		$this->create($t2, $registry, 'comments', ['post_id' => 2, 'title' => 'T2 Comment']);
+		$this->create($t2, $registry, 'comments', ['post_id' => null, 'title' => 'Orphan']);
+		$this->create($t2, $registry, 'details', ['post_id' => 2, 'body' => 'T2 Detail']);
 
 		// Cross-tenant updates on inverse-owned child collections MUST fail (including under withoutAuthorization()).
-		$this->assertDenied(fn () => $repo->update('comments', 2, ['post_id' => 1], $this->t2));
-		$this->assertDenied(fn () => $trusted->update('comments', 2, ['post_id' => 1], $this->t2));
-		$this->assertDenied(fn () => $trusted->update('details', 2, ['post_id' => 1], $this->t2));
+		$this->assertDenied(fn () => $this->update($t2, $registry, 'comments', 2, ['post_id' => 1]));
+		$this->assertDenied(fn () => $this->update($t2Trusted, $registry, 'comments', 2, ['post_id' => 1]));
+		$this->assertDenied(fn () => $this->update($t2Trusted, $registry, 'details', 2, ['post_id' => 1]));
 
 		// Unlinking a nullable FK on update succeeds.
-		$repo->update('comments', 2, ['post_id' => null], $this->t2);
-		self::assertNull($repo->get('comments', 2, ['post_id'], $this->t2)['post_id']);
+		$this->update($t2, $registry, 'comments', 2, ['post_id' => null]);
+		self::assertNull($this->get($t2, $registry, 'comments', 2, ['post_id'])['post_id']);
 
 		// Existing-owner nested create via update() uses a ValueRef to the existing parent record.
-		$repo->update('posts', 2, ['comments' => [['title' => 'Nested on existing T2']]], $this->t2);
-		self::assertCount(3, $repo->list('comments', ['id'], $this->t2));
+		$this->update($t2, $registry, 'posts', 2, ['comments' => [['title' => 'Nested on existing T2']]]);
+		self::assertCount(3, $this->list($t2, $registry, 'comments', ['id']));
 	}
 
 	public function testSelfRelationDistinguishesSourceFromInverseOwnership(): void
@@ -147,27 +154,29 @@ final class TenantScopedTest extends TestCase
 
 		$defs->use(TenantScoped::class);
 
-		$repo = $this->buildRepository($pdo, $defs);
-		$trusted = $repo->withoutAuthorization();
+		[$runtime, $registry] = $this->buildRuntime($pdo, $defs);
+		$t1 = $runtime->forUser($this->t1);
+		$t2 = $runtime->forUser($this->t2);
+		$t2Trusted = $t2->withoutAuthorization();
 
 		// Root node with no parent_id succeeds (id is referencedField, NOT owningField!).
-		$repo->create('nodes', [
+		$this->create($t1, $registry, 'nodes', [
 			'title' => 'T1 Root',
 			'children' => [['title' => 'T1 Nested Child']],
-		], $this->t1);
+		]);
 
-		$repo->create('nodes', ['title' => 'T2 Root'], $this->t2);
+		$this->create($t2, $registry, 'nodes', ['title' => 'T2 Root']);
 
 		// Cross-tenant parent_id on create and update is rejected in both modes.
-		$this->assertDenied(fn () => $repo->create('nodes', ['title' => 'Bad Child', 'parent_id' => 1], $this->t2));
-		$this->assertDenied(fn () => $trusted->create('nodes', ['title' => 'Bad Child', 'parent_id' => 1], $this->t2));
-		$this->assertDenied(fn () => $repo->update('nodes', 3, ['parent_id' => 1], $this->t2));
-		$this->assertDenied(fn () => $trusted->update('nodes', 3, ['parent_id' => 1], $this->t2));
+		$this->assertDenied(fn () => $this->create($t2, $registry, 'nodes', ['title' => 'Bad Child', 'parent_id' => 1]));
+		$this->assertDenied(fn () => $this->create($t2Trusted, $registry, 'nodes', ['title' => 'Bad Child', 'parent_id' => 1]));
+		$this->assertDenied(fn () => $this->update($t2, $registry, 'nodes', 3, ['parent_id' => 1]));
+		$this->assertDenied(fn () => $this->update($t2Trusted, $registry, 'nodes', 3, ['parent_id' => 1]));
 
 		// Same-tenant parent_id and clearing parent_id to null succeed.
-		$repo->create('nodes', ['title' => 'T2 Child', 'parent_id' => 3], $this->t2);
-		$repo->update('nodes', 4, ['parent_id' => null], $this->t2);
-		self::assertNull($repo->get('nodes', 4, ['parent_id'], $this->t2)['parent_id']);
+		$this->create($t2, $registry, 'nodes', ['title' => 'T2 Child', 'parent_id' => 3]);
+		$this->update($t2, $registry, 'nodes', 4, ['parent_id' => null]);
+		self::assertNull($this->get($t2, $registry, 'nodes', 4, ['parent_id'])['parent_id']);
 	}
 
 	public function testCompositeKeysIncludingTenantIdCoverNestedValueRefAndSlug(): void
@@ -198,55 +207,57 @@ final class TenantScopedTest extends TestCase
 		$defs->use(TenantScoped::class);
 		$defs->use(Slug::class, ['uniqueBy' => 'tenant_id']);
 
-		$repo = $this->buildRepository($pdo, $defs);
-		$trusted = $repo->withoutAuthorization();
+		[$runtime, $registry] = $this->buildRuntime($pdo, $defs);
+		$t1 = $runtime->forUser($this->t1);
+		$t2 = $runtime->forUser($this->t2);
+		$t2Trusted = $t2->withoutAuthorization();
 
 		// Nested create with composite key ['tenant_id', 'code'] generates ValueRefs for BOTH tenant_id and project_code!
-		$repo->create('projects', [
+		$this->create($t1, $registry, 'projects', [
 			'code' => 'ALPHA',
 			'title' => 'Alpha Project',
 			'tasks' => [
 				['title' => 'Build'],
 				['title' => 'Build'],
 			],
-		], $this->t1);
+		]);
 
-		self::assertSame(['build', 'build-2'], array_column($repo->list('tasks', ['slug'], $this->t1), 'slug'));
+		self::assertSame(['build', 'build-2'], array_column($this->list($t1, $registry, 'tasks', ['slug']), 'slug'));
 
 		// Standalone nullable task without project_code succeeds even though tenant_id is stamped.
-		$repo->create('tasks', ['title' => 'Unassigned'], $this->t1);
-		self::assertNull($repo->get('tasks', 3, ['project_code'], $this->t1)['project_code']);
+		$this->create($t1, $registry, 'tasks', ['title' => 'Unassigned']);
+		self::assertNull($this->get($t1, $registry, 'tasks', 3, ['project_code'])['project_code']);
 
 		// Tenant 2 cannot reference Tenant 1's ALPHA project code!
-		$this->assertDenied(fn () => $repo->create('tasks', ['project_code' => 'ALPHA', 'title' => 'Stolen'], $this->t2));
-		$this->assertDenied(fn () => $trusted->create('tasks', ['project_code' => 'ALPHA', 'title' => 'Stolen'], $this->t2));
+		$this->assertDenied(fn () => $this->create($t2, $registry, 'tasks', ['project_code' => 'ALPHA', 'title' => 'Stolen']));
+		$this->assertDenied(fn () => $this->create($t2Trusted, $registry, 'tasks', ['project_code' => 'ALPHA', 'title' => 'Stolen']));
 
 		// Tenant 2 CAN create its own ALPHA project and tasks referencing it!
-		$repo->create('projects', ['code' => 'ALPHA', 'title' => 'T2 Alpha'], $this->t2);
-		$repo->create('tasks', ['project_code' => 'ALPHA', 'title' => 'T2 Task'], $this->t2);
+		$this->create($t2, $registry, 'projects', ['code' => 'ALPHA', 'title' => 'T2 Alpha']);
+		$this->create($t2, $registry, 'tasks', ['project_code' => 'ALPHA', 'title' => 'T2 Task']);
 
 		// Tenant 2 cannot reference a non-existent code in tenant 2 or forge tenant_id in nested child.
-		$this->assertDenied(fn () => $repo->create('tasks', ['project_code' => 'NOPE', 'title' => 'Bad'], $this->t2));
+		$this->assertDenied(fn () => $this->create($t2, $registry, 'tasks', ['project_code' => 'NOPE', 'title' => 'Bad']));
 
 		// Forging tenant_id on a nested child whose composite relation also writes tenant_id is rejected before execution.
 		try {
-			$trusted->create('projects', [
+			$this->create($t2Trusted, $registry, 'projects', [
 				'code' => 'BETA',
 				'title' => 'Beta',
 				'tasks' => [['title' => 'Forged', 'tenant_id' => 1]],
-			], $this->t2);
+			]);
 			self::fail('Expected forged nested tenant_id to fail.');
 		} catch (StateException|AccessDeniedException) {
 			$this->addToAssertionCount(1);
 		}
 		// Forging tenant_id on a standalone create/update with composite FK is rejected with AccessDeniedException.
-		$this->assertDenied(fn () => $trusted->create('tasks', ['project_code' => 'ALPHA', 'title' => 'Forged', 'tenant_id' => 1], $this->t2));
+		$this->assertDenied(fn () => $this->create($t2Trusted, $registry, 'tasks', ['project_code' => 'ALPHA', 'title' => 'Forged', 'tenant_id' => 1]));
 
 		// Update on existing composite-key owner with nested create validates ValueRef against existing parent.
-		$repo->update('projects', ['tenant_id' => 2, 'code' => 'ALPHA'], [
+		$this->update($t2, $registry, 'projects', ['tenant_id' => 2, 'code' => 'ALPHA'], [
 			'tasks' => [['title' => 'Nested on existing composite owner']],
-		], $this->t2);
-		self::assertCount(2, $repo->list('tasks', ['id'], $this->t2));
+		]);
+		self::assertCount(2, $this->list($t2, $registry, 'tasks', ['id']));
 	}
 
 	public function testCompositeKeysWithoutTenantIdValidatePartialUpdates(): void
@@ -280,33 +291,35 @@ final class TenantScopedTest extends TestCase
 
 		$defs->use(TenantScoped::class);
 
-		$repo = $this->buildRepository($pdo, $defs);
-		$trusted = $repo->withoutAuthorization();
+		[$runtime, $registry] = $this->buildRuntime($pdo, $defs);
+		$t1 = $runtime->forUser($this->t1);
+		$t1Trusted = $t1->withoutAuthorization();
+		$t2 = $runtime->forUser($this->t2);
 
-		$repo->create('regions', ['region_code' => 'us', 'item_code' => 'A1', 'title' => 'T1 US A1'], $this->t1);
-		$repo->create('regions', ['region_code' => 'us', 'item_code' => 'A2', 'title' => 'T1 US A2'], $this->t1);
-		$repo->create('regions', ['region_code' => 'eu', 'item_code' => 'A1', 'title' => 'T2 EU A1'], $this->t2);
+		$this->create($t1, $registry, 'regions', ['region_code' => 'us', 'item_code' => 'A1', 'title' => 'T1 US A1']);
+		$this->create($t1, $registry, 'regions', ['region_code' => 'us', 'item_code' => 'A2', 'title' => 'T1 US A2']);
+		$this->create($t2, $registry, 'regions', ['region_code' => 'eu', 'item_code' => 'A1', 'title' => 'T2 EU A1']);
 
 		// Valid composite insert and nullable-item_code unlinked insert.
-		$repo->create('links', ['region_code' => 'us', 'item_code' => 'A1', 'label' => 'Link 1'], $this->t1);
-		$repo->create('links', ['region_code' => 'eu', 'label' => 'Unlinked EU'], $this->t1);
+		$this->create($t1, $registry, 'links', ['region_code' => 'us', 'item_code' => 'A1', 'label' => 'Link 1']);
+		$this->create($t1, $registry, 'links', ['region_code' => 'eu', 'label' => 'Unlinked EU']);
 
 		// Cross-tenant composite insert denied.
-		$this->assertDenied(fn () => $repo->create('links', ['region_code' => 'eu', 'item_code' => 'A1', 'label' => 'Cross'], $this->t1));
-		$this->assertDenied(fn () => $trusted->create('links', ['region_code' => 'eu', 'item_code' => 'A1', 'label' => 'Cross'], $this->t1));
+		$this->assertDenied(fn () => $this->create($t1, $registry, 'links', ['region_code' => 'eu', 'item_code' => 'A1', 'label' => 'Cross']));
+		$this->assertDenied(fn () => $this->create($t1Trusted, $registry, 'links', ['region_code' => 'eu', 'item_code' => 'A1', 'label' => 'Cross']));
 
 		// Partial update changing ONLY item_code to another valid item in same region_code succeeds!
-		$repo->update('links', 1, ['item_code' => 'A2'], $this->t1);
-		self::assertSame('A2', $repo->get('links', 1, ['item_code'], $this->t1)['item_code']);
+		$this->update($t1, $registry, 'links', 1, ['item_code' => 'A2']);
+		self::assertSame('A2', $this->get($t1, $registry, 'links', 1, ['item_code'])['item_code']);
 
 		// Partial update changing ONLY region_code from 'us' to 'eu' (while existing item_code is 'A2' or 'A1') MUST fail!
-		$repo->update('links', 1, ['item_code' => 'A1'], $this->t1);
-		$this->assertDenied(fn () => $repo->update('links', 1, ['region_code' => 'eu'], $this->t1));
-		$this->assertDenied(fn () => $trusted->update('links', 1, ['region_code' => 'eu'], $this->t1));
+		$this->update($t1, $registry, 'links', 1, ['item_code' => 'A1']);
+		$this->assertDenied(fn () => $this->update($t1, $registry, 'links', 1, ['region_code' => 'eu']));
+		$this->assertDenied(fn () => $this->update($t1Trusted, $registry, 'links', 1, ['region_code' => 'eu']));
 
 		// Partial update on unlinked row (item_code is null) changing region_code succeeds.
-		$repo->update('links', 2, ['region_code' => 'ap'], $this->t1);
-		self::assertSame('ap', $repo->get('links', 2, ['region_code'], $this->t1)['region_code']);
+		$this->update($t1, $registry, 'links', 2, ['region_code' => 'ap']);
+		self::assertSame('ap', $this->get($t1, $registry, 'links', 2, ['region_code'])['region_code']);
 	}
 
 	public function testCustomRelationImplementingForeignKeySpecsIsEnforcedWithoutInstanceof(): void
@@ -336,16 +349,19 @@ final class TenantScopedTest extends TestCase
 
 		$defs->use(TenantScoped::class);
 
-		$repo = $this->buildRepository($pdo, $defs);
-		$trusted = $repo->withoutAuthorization();
+		[$runtime, $registry] = $this->buildRuntime($pdo, $defs);
+		$t1 = $runtime->forUser($this->t1);
+		$t1Trusted = $t1->withoutAuthorization();
+		$t2 = $runtime->forUser($this->t2);
+		$t2Trusted = $t2->withoutAuthorization();
 
-		$repo->create('owners', ['name' => 'T1 Owner'], $this->t1);
-		$repo->create('owners', ['name' => 'T2 Owner'], $this->t2);
+		$this->create($t1, $registry, 'owners', ['name' => 'T1 Owner']);
+		$this->create($t2, $registry, 'owners', ['name' => 'T2 Owner']);
 
-		$repo->create('assets', ['owner_ref' => 1, 'name' => 'Valid'], $this->t1);
-		$this->assertDenied(fn () => $repo->create('assets', ['owner_ref' => 1, 'name' => 'Cross'], $this->t2));
-		$this->assertDenied(fn () => $trusted->create('assets', ['owner_ref' => 1, 'name' => 'Cross'], $this->t2));
-		$this->assertDenied(fn () => $trusted->update('assets', 1, ['owner_ref' => 2], $this->t1));
+		$this->create($t1, $registry, 'assets', ['owner_ref' => 1, 'name' => 'Valid']);
+		$this->assertDenied(fn () => $this->create($t2, $registry, 'assets', ['owner_ref' => 1, 'name' => 'Cross']));
+		$this->assertDenied(fn () => $this->create($t2Trusted, $registry, 'assets', ['owner_ref' => 1, 'name' => 'Cross']));
+		$this->assertDenied(fn () => $this->update($t1Trusted, $registry, 'assets', 1, ['owner_ref' => 2]));
 	}
 
 	#[TestWith([true])]
@@ -388,20 +404,23 @@ final class TenantScopedTest extends TestCase
 			services: [ForgedValueRefBehavior::class => $forger],
 		);
 		$registry = $defs->build($services);
-		$repo = RepositoryManager::fromRuntime($registry, $runtime, $services);
+		$configured = $runtime->withServices($services);
+		$t1 = $configured->forUser($this->t1);
+		$t2 = $configured->forUser($this->t2);
+		$t2Trusted = $t2->withoutAuthorization();
 
-		$repo->create('posts', ['title' => 'T1 Post'], $this->t1);
-		$repo->create('posts', ['title' => 'T2 Post'], $this->t2);
+		$this->create($t1, $registry, 'posts', ['title' => 'T1 Post']);
+		$this->create($t2, $registry, 'posts', ['title' => 'T2 Post']);
 
 		// Forging a ValueRef pointing to existing T1 Post (id=1) while acting as T2 MUST be rejected!
 		$forger->forgedPostId = 1;
-		$this->assertDenied(fn () => $repo->create('comments', ['post_id' => 2, 'title' => 'Sneaky'], $this->t2));
-		$this->assertDenied(fn () => $repo->withoutAuthorization()->create('comments', ['post_id' => 2, 'title' => 'Sneaky'], $this->t2));
+		$this->assertDenied(fn () => $this->create($t2, $registry, 'comments', ['post_id' => 2, 'title' => 'Sneaky']));
+		$this->assertDenied(fn () => $this->create($t2Trusted, $registry, 'comments', ['post_id' => 2, 'title' => 'Sneaky']));
 
 		// Pointing ValueRef to same-tenant existing Post (id=2) succeeds.
 		$forger->forgedPostId = 2;
-		$repo->create('comments', ['post_id' => 2, 'title' => 'Legit'], $this->t2);
-		self::assertCount(1, $repo->list('comments', ['id'], $this->t2));
+		$this->create($t2, $registry, 'comments', ['post_id' => 2, 'title' => 'Legit']);
+		self::assertCount(1, $this->list($t2, $registry, 'comments', ['id']));
 	}
 
 	public function testTenantScopedM2MJunctionValidatesBothReferencedCollections(): void
@@ -438,19 +457,21 @@ final class TenantScopedTest extends TestCase
 
 		$defs->use(TenantScoped::class);
 
-		$repo = $this->buildRepository($pdo, $defs);
-		$trusted = $repo->withoutAuthorization();
+		[$runtime, $registry] = $this->buildRuntime($pdo, $defs);
+		$t1 = $runtime->forUser($this->t1);
+		$t2 = $runtime->forUser($this->t2);
+		$t2Trusted = $t2->withoutAuthorization();
 
-		$repo->create('posts', ['title' => 'T1 Post', 'tags' => [['name' => 'PHP']]], $this->t1);
-		$repo->create('posts', ['title' => 'T2 Post'], $this->t2);
-		$repo->create('tags', ['name' => 'T2 Tag'], $this->t2);
+		$this->create($t1, $registry, 'posts', ['title' => 'T1 Post', 'tags' => [['name' => 'PHP']]]);
+		$this->create($t2, $registry, 'posts', ['title' => 'T2 Post']);
+		$this->create($t2, $registry, 'tags', ['name' => 'T2 Tag']);
 
 		// Valid same-tenant junction row succeeds.
-		$repo->create('post_tags', ['post_id' => 2, 'tag_id' => 2], $this->t2);
+		$this->create($t2, $registry, 'post_tags', ['post_id' => 2, 'tag_id' => 2]);
 
 		// Cross-tenant post_id or cross-tenant tag_id on junction row is rejected (no belongsTo declared on post_tags!).
-		$this->assertDenied(fn () => $repo->create('post_tags', ['post_id' => 1, 'tag_id' => 2], $this->t2));
-		$this->assertDenied(fn () => $trusted->create('post_tags', ['post_id' => 2, 'tag_id' => 1], $this->t2));
+		$this->assertDenied(fn () => $this->create($t2, $registry, 'post_tags', ['post_id' => 1, 'tag_id' => 2]));
+		$this->assertDenied(fn () => $this->create($t2Trusted, $registry, 'post_tags', ['post_id' => 2, 'tag_id' => 1]));
 	}
 
 	public function testStringTenantIdTypeWorksAcrossReadsAndWrites(): void
@@ -467,16 +488,97 @@ final class TenantScopedTest extends TestCase
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('title', 'string')->end();
 
-		$repo = $this->buildRepository($pdo, $defs);
-		$acme = (object) ['id' => 1, 'tenant' => 'org-acme'];
-		$globex = (object) ['id' => 2, 'tenant' => 'org-globex'];
-		$empty = (object) ['id' => 3, 'tenant' => ''];
+		[$runtime, $registry] = $this->buildRuntime($pdo, $defs);
+		$acme = $runtime->forUser((object) ['id' => 1, 'tenant' => 'org-acme']);
+		$globex = $runtime->forUser((object) ['id' => 2, 'tenant' => 'org-globex']);
+		$empty = $runtime->forUser((object) ['id' => 3, 'tenant' => '']);
 
-		$repo->create('docs', ['title' => 'Acme Doc'], $acme);
-		self::assertSame([['title' => 'Acme Doc', 'tenant_id' => 'org-acme']], $repo->list('docs', ['title', 'tenant_id'], $acme));
-		self::assertSame([], $repo->list('docs', ['title'], $globex));
-		$this->assertDenied(fn () => $repo->list('docs', ['title'], $empty));
-		$this->assertDenied(fn () => $repo->create('docs', ['title' => 'Forged', 'tenant_id' => 'org-globex'], $acme));
+		$this->create($acme, $registry, 'docs', ['title' => 'Acme Doc']);
+		self::assertSame([['title' => 'Acme Doc', 'tenant_id' => 'org-acme']], $this->list($acme, $registry, 'docs', ['title', 'tenant_id']));
+		self::assertSame([], $this->list($globex, $registry, 'docs', ['title']));
+		$this->assertDenied(fn () => $this->list($empty, $registry, 'docs', ['title']));
+		$this->assertDenied(fn () => $this->create($acme, $registry, 'docs', ['title' => 'Forged', 'tenant_id' => 'org-globex']));
+	}
+
+	public function testMultiRootTenantCheckRunsBeforeValidatorRollsBackAllRootsAndAvoidsRecursiveBehaviors(): void
+	{
+		$pdo = $this->createPdo([
+			'CREATE TABLE posts (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, tenant_id INTEGER NOT NULL)',
+			'CREATE TABLE comments (id INTEGER PRIMARY KEY AUTOINCREMENT, post_id INTEGER NOT NULL, title TEXT NOT NULL, tenant_id INTEGER NOT NULL)',
+		]);
+
+		$spy = new class () extends RegistryBehavior {
+			public int $handleCalls = 0;
+
+			public function handle(OperationContext $context, Closure $next, array $options): mixed
+			{
+				$this->handleCalls++;
+
+				return $next();
+			}
+		};
+
+		$validator = new class () implements WriteValidatorInterface {
+			public int $resultCalls = 0;
+
+			public function validateDraft(FlushDraft $draft): void
+			{
+			}
+
+			public function validateFlushResult(FlushResult $result): void
+			{
+				$this->resultCalls++;
+			}
+		};
+
+		$defs = new Definitions();
+		$defs->use($spy::class);
+		$defs->collection('posts')
+			->policy(AllowAllPolicy::class)
+			->primaryKey('id')
+			->field('id', 'int')->autoIncrement(true)->end()
+			->field('title', 'string')->end();
+		$defs->collection('comments')
+			->policy(AllowAllPolicy::class)
+			->primaryKey('id')
+			->field('id', 'int')->autoIncrement(true)->end()
+			->field('post_id', 'int')->end()
+			->field('title', 'string')->end()
+			->belongsTo('post', 'posts')->innerKey('post_id')->outerKey('id')->foreignKey(false)->end();
+		$defs->use(TenantScoped::class);
+
+		$base = (new SqlRuntimeFactory())->create($pdo);
+		$runtimeBox = $base;
+		$services = BuiltinBehaviors::resolver(
+			// Supply a request runtime with behaviors and policies active to prove internal lookups disable both.
+			runtime: static function () use (&$runtimeBox): DataRuntime {
+				return $runtimeBox;
+			},
+			tenants: $this->tenantResolver(),
+			services: [$spy::class => $spy],
+		);
+		$registry = $defs->build($services);
+		$configured = $base->withServices($services)->withValidator($validator);
+		$runtimeBox = $configured->forUser($this->t1);
+
+		$this->create($configured->forUser($this->t1), $registry, 'posts', ['title' => 'T1 Post']);
+		$this->create($configured->forUser($this->t2), $registry, 'posts', ['title' => 'T2 Post']);
+		$validator->resultCalls = 0;
+		$spy->handleCalls = 0;
+
+		// Multi-root batch: root 1 is a valid T2 post, root 2 is a T2 comment referencing T1's post.
+		$session = $configured->forUser($this->t2)->session();
+		$session->create(['title' => 'Should Roll Back'], $registry->getCollection('posts'));
+		$session->create(['post_id' => 1, 'title' => 'Cross Tenant'], $registry->getCollection('comments'));
+
+		$this->assertDenied(static fn () => $session->flush());
+
+		// TenantScoped::beforeCommit() ran BEFORE the validator and rolled back BOTH roots.
+		self::assertSame(0, $validator->resultCalls);
+		self::assertSame(2, $spy->handleCalls, 'Internal TenantScoped lookup must not trigger recursive behavior dispatch.');
+		self::assertFalse($pdo->inTransaction());
+		self::assertSame(1, count($this->list($configured->forUser($this->t2), $registry, 'posts', ['id'])));
+		self::assertSame(0, count($this->list($configured->forUser($this->t2), $registry, 'comments', ['id'])));
 	}
 
 	/**
@@ -493,7 +595,10 @@ final class TenantScopedTest extends TestCase
 		return $pdo;
 	}
 
-	private function buildRepository(PDO $pdo, Definitions $definitions): RepositoryManager
+	/**
+	 * @return array{DataRuntime, Registry}
+	 */
+	private function buildRuntime(PDO $pdo, Definitions $definitions): array
 	{
 		$runtime = (new SqlRuntimeFactory())->create($pdo);
 		$services = BuiltinBehaviors::resolver(
@@ -502,7 +607,58 @@ final class TenantScopedTest extends TestCase
 		);
 		$registry = $definitions->build($services);
 
-		return RepositoryManager::fromRuntime($registry, $runtime, $services);
+		return [$runtime->withServices($services), $registry];
+	}
+
+	/** @param array<string, mixed> $data */
+	private function create(DataRuntime $runtime, Registry $registry, string $collection, array $data): void
+	{
+		$session = $runtime->session();
+		$session->create($data, $registry->getCollection($collection));
+		$session->flush();
+	}
+
+	/**
+	 * @param Key|array<string, mixed>|int|string $key
+	 * @param array<string, mixed> $data
+	 */
+	private function update(DataRuntime $runtime, Registry $registry, string $collection, Key|array|int|string $key, array $data): void
+	{
+		$session = $runtime->session();
+		$target = $registry->getCollection($collection);
+		self::assertNotNull($target);
+		$session->update($data, $target)->identity($target->getKey($key));
+		$session->flush();
+	}
+
+	/**
+	 * @param list<string> $fields
+	 * @return array<string, mixed>|null
+	 */
+	private function get(DataRuntime $runtime, Registry $registry, string $collection, int $id, array $fields): ?array
+	{
+		$target = $registry->getCollection($collection);
+		self::assertNotNull($target);
+		$query = $runtime->query($target);
+		$query->select(...array_map($query->field(...), $fields));
+
+		/** @var array<string, mixed>|null */
+		return $query->fetchOne($id);
+	}
+
+	/**
+	 * @param list<string> $fields
+	 * @return list<array<string, mixed>>
+	 */
+	private function list(DataRuntime $runtime, Registry $registry, string $collection, array $fields): array
+	{
+		$target = $registry->getCollection($collection);
+		self::assertNotNull($target);
+		$query = $runtime->query($target);
+		$query->select(...array_map($query->field(...), $fields));
+
+		/** @var list<array<string, mixed>> */
+		return $query->fetchAll();
 	}
 
 	private function tenantResolver(): TenantResolverInterface

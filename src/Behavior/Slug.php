@@ -74,7 +74,7 @@ final class Slug extends Behavior
 		$values = $effect->values;
 		$key = $effect->record?->getKey();
 		if ($key !== null && array_diff($sources, array_keys($values)) !== []) {
-			$query = $this->runtime->get()->withScopes(ScopeSet::empty())->query($effect->collection);
+			$query = $this->runtime->get()->withoutAuthorization()->withoutBehaviors()->withScopes(ScopeSet::empty())->query($effect->collection);
 			$values += $query->select(...array_map($query->field(...), $sources))->fetchOne($key) ?? [];
 		}
 
@@ -155,7 +155,7 @@ final class Slug extends Behavior
 	 */
 	private function existing(RowEffect $effect, string $field, string $base, array $partition): array
 	{
-		$query = $this->runtime->get()->withScopes(ScopeSet::empty())->query($effect->collection);
+		$query = $this->runtime->get()->withoutAuthorization()->withoutBehaviors()->withScopes(ScopeSet::empty())->query($effect->collection);
 		$slug = $query->field($field);
 		$query->select($slug)->where(x()->or(x()->eq($slug, $base), x()->like($slug, $base . '-%')));
 		foreach ($partition as $name => $value) {

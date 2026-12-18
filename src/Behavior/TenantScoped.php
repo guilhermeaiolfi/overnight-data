@@ -137,7 +137,7 @@ final class TenantScoped extends Behavior
 			$missing = array_keys(array_diff_key($fields, $values));
 			if ($missing !== []) {
 				$key = $write->getKey() ?? throw AccessDeniedException::forUser($context->user);
-				$query = $this->runtime->get()->withScopes(ScopeSet::empty())->query($write->collection);
+				$query = $this->runtime->get()->withoutAuthorization()->withoutBehaviors()->withScopes(ScopeSet::empty())->query($write->collection);
 				$query->select(...array_map($query->field(...), $missing))->where(x()->eq($query->field('tenant_id'), $tenant));
 				$values += $query->fetchOne($key) ?? throw AccessDeniedException::forUser($context->user);
 			}
@@ -145,7 +145,7 @@ final class TenantScoped extends Behavior
 				continue;
 			}
 
-			$query = $this->runtime->get()->withScopes(ScopeSet::empty())->query($target);
+			$query = $this->runtime->get()->withoutAuthorization()->withoutBehaviors()->withScopes(ScopeSet::empty())->query($target);
 			$tenantField = $query->field('tenant_id');
 			$query->select($tenantField)->where(x()->eq($tenantField, $tenant));
 			foreach ($fields as $owner => $referenced) {

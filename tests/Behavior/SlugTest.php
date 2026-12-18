@@ -4,15 +4,20 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\Behavior;
 
+use Closure;
 use InvalidArgumentException;
 use ON\Data\Behavior\BuiltinBehaviors;
+use ON\Data\Behavior\RegistryBehavior;
 use ON\Data\Behavior\Slug;
+use ON\Data\Behavior\SoftDeletes;
 use ON\Data\Behavior\TenantScoped;
 use ON\Data\Database\SqlRuntimeFactory;
+use ON\Data\DataRuntime;
 use ON\Data\Definition\Definitions;
+use ON\Data\Definition\Registry;
+use ON\Data\Operation\OperationContext;
 use ON\Data\Policy\AllowAllPolicy;
 use ON\Data\Policy\Exception\AccessDeniedException;
-use ON\Data\Repository\RepositoryManager;
 use PDO;
 use PHPUnit\Framework\TestCase;
 
@@ -108,8 +113,11 @@ final class SlugTest extends TestCase
 		}
 	}
 
-	/** @param array<string, mixed> $options */
-	private function categoryRepository(array $options): RepositoryManager
+	/**
+	 * @param array<string, mixed> $options
+	 * @return array{DataRuntime, Registry}
+	 */
+	private function categoryRuntime(array $options): array
 	{
 		if (! in_array('sqlite', PDO::getAvailableDrivers(), true)) {
 			self::markTestSkipped('PDO SQLite driver is required.');
@@ -146,23 +154,44 @@ final class SlugTest extends TestCase
 		$services = BuiltinBehaviors::resolver(runtime: $runtime);
 		$registry = $defs->build($services);
 
-		return RepositoryManager::fromRuntime($registry, $runtime, $services);
+		return [$runtime->withServices($services), $registry];
+	}
+
+	/** @param array<string, mixed> $data */
+	private function create(DataRuntime $runtime, Registry $registry, string $collection, array $data): void
+	{
+		$session = $runtime->session();
+		$session->create($data, $registry->getCollection($collection));
+		$session->flush();
+	}
+
+	/** @param array<string, mixed> $data */
+	private function update(DataRuntime $runtime, Registry $registry, string $collection, int $id, array $data): void
+	{
+		$session = $runtime->session();
+		$target = $registry->getCollection($collection);
+		self::assertNotNull($target);
+		$session->update($data, $target)->identity($target->getKey($id));
+		$session->flush();
 	}
 
 	public function testUnresolvedGeneratedKeyCannotSilentlyDisappearFromSlugText(): void
 	{
-		$repo = $this->categoryRepository(['from' => ['category_id', 'title']]);
+		[$runtime, $registry] = $this->categoryRuntime(['from' => ['category_id', 'title']]);
 		$this->expectException(InvalidArgumentException::class);
 		$this->expectExceptionMessage("Slug source 'category_id'");
-		$repo->create('categories', ['name' => 'Tech', 'posts' => [['title' => 'New']]]);
+		$this->create($runtime->forUser(null), $registry, 'categories', ['name' => 'Tech', 'posts' => [['title' => 'New']]]);
 	}
 
 	public function testUnicodeNormalizationTruncationFallbackAndPartitionsWithValueRef(): void
 	{
-		$repo = $this->categoryRepository(['from' => 'title', 'uniqueBy' => 'category_id']);
+		[$baseRuntime, $registry] = $this->categoryRuntime(['from' => 'title', 'uniqueBy' => 'category_id']);
+		$runtime = $baseRuntime->forUser(null);
+		$posts = $registry->getCollection('posts');
+		self::assertNotNull($posts);
 
 		// Nested create with uniqueBy = category_id (ValueRef to new category) handles same-draft collisions!
-		$repo->create('categories', [
+		$this->create($runtime, $registry, 'categories', [
 			'name' => 'Tech',
 			'posts' => [
 				['title' => 'Café Über & Olá!'],
@@ -173,38 +202,45 @@ final class SlugTest extends TestCase
 			],
 		]);
 
+		$listQuery = $runtime->query($posts);
+		$listQuery->select($listQuery->field('slug'));
 		self::assertEqualsCanonicalizing(
 			['cafe-uber-ola', 'cafe-uber-ola-2', 'привет-мир', '日本語-テスト', 'item'],
-			array_column($repo->list('posts', ['slug']), 'slug'),
+			array_column($listQuery->fetchAll(), 'slug'),
 		);
 
 		// Long multibyte title truncates safely within 191 - 12 = 179 chars and still appends collision suffix.
 		$longUnicode = str_repeat('é', 220);
-		$repo->create('posts', ['category_id' => 1, 'title' => $longUnicode]);
-		$repo->create('posts', ['category_id' => 1, 'title' => $longUnicode]);
-		$long1 = $repo->get('posts', 6, ['slug'])['slug'];
-		$long2 = $repo->get('posts', 7, ['slug'])['slug'];
+		$this->create($runtime, $registry, 'posts', ['category_id' => 1, 'title' => $longUnicode]);
+		$this->create($runtime, $registry, 'posts', ['category_id' => 1, 'title' => $longUnicode]);
+		$q1 = $runtime->query($posts);
+		$long1 = $q1->select($q1->field('slug'))->fetchOne(6)['slug'];
+		$q2 = $runtime->query($posts);
+		$long2 = $q2->select($q2->field('slug'))->fetchOne(7)['slug'];
 		self::assertSame(str_repeat('e', 179), $long1);
 		self::assertSame(str_repeat('e', 179) . '-2', $long2);
 
 		// Separate partition allows reusing the same slug; moving a post between partitions regenerates slug cleanly.
-		$repo->create('categories', ['name' => 'News']);
-		$repo->create('posts', ['category_id' => 2, 'title' => 'Café Über & Olá!']);
-		self::assertSame('cafe-uber-ola', $repo->get('posts', 8, ['slug'])['slug']);
+		$this->create($runtime, $registry, 'categories', ['name' => 'News']);
+		$this->create($runtime, $registry, 'posts', ['category_id' => 2, 'title' => 'Café Über & Olá!']);
+		$q8 = $runtime->query($posts);
+		self::assertSame('cafe-uber-ola', $q8->select($q8->field('slug'))->fetchOne(8)['slug']);
 
 		// Move post 8 from category 2 into category 1 (where cafe-uber-ola and cafe-uber-ola-2 already exist).
-		$repo->update('posts', 8, ['category_id' => 1]);
-		self::assertSame('cafe-uber-ola-3', $repo->get('posts', 8, ['slug'])['slug']);
+		$this->update($runtime, $registry, 'posts', 8, ['category_id' => 1]);
+		$q8b = $runtime->query($posts);
+		self::assertSame('cafe-uber-ola-3', $q8b->select($q8b->field('slug'))->fetchOne(8)['slug']);
 
 		// Updating post 8 with the same title in category 1 does not collide with itself.
-		$repo->update('posts', 8, ['title' => 'Cafe Uber Ola']);
-		self::assertSame('cafe-uber-ola-3', $repo->get('posts', 8, ['slug'])['slug']);
+		$this->update($runtime, $registry, 'posts', 8, ['title' => 'Cafe Uber Ola']);
+		$q8c = $runtime->query($posts);
+		self::assertSame('cafe-uber-ola-3', $q8c->select($q8c->field('slug'))->fetchOne(8)['slug']);
 
 		// Forged slug rejected on create and update (including under withoutAuthorization()).
 		foreach ([
-			fn () => $repo->create('posts', ['category_id' => 1, 'title' => 'A', 'slug' => 'custom']),
-			fn () => $repo->withoutAuthorization()->create('posts', ['category_id' => 1, 'title' => 'A', 'slug' => 'custom']),
-			fn () => $repo->update('posts', 1, ['slug' => 'custom']),
+			fn () => $this->create($runtime, $registry, 'posts', ['category_id' => 1, 'title' => 'A', 'slug' => 'custom']),
+			fn () => $this->create($runtime->withoutAuthorization(), $registry, 'posts', ['category_id' => 1, 'title' => 'A', 'slug' => 'custom']),
+			fn () => $this->update($runtime, $registry, 'posts', 1, ['slug' => 'custom']),
 		] as $attempt) {
 			try {
 				$attempt();
@@ -213,6 +249,70 @@ final class SlugTest extends TestCase
 				$this->addToAssertionCount(1);
 			}
 		}
+	}
+
+	public function testInternalSlugQueriesAvoidRecursiveBehaviorsAndStillSeeSoftDeletedRows(): void
+	{
+		if (! in_array('sqlite', PDO::getAvailableDrivers(), true)) {
+			self::markTestSkipped('PDO SQLite driver is required.');
+		}
+
+		$pdo = new PDO('sqlite::memory:');
+		$pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+		$pdo->exec('CREATE TABLE articles (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			title TEXT NOT NULL,
+			deleted_at TEXT NULL,
+			slug TEXT NOT NULL UNIQUE
+		)');
+
+		$spy = new class () extends RegistryBehavior {
+			public int $handleCalls = 0;
+
+			public function handle(OperationContext $context, Closure $next, array $options): mixed
+			{
+				$this->handleCalls++;
+
+				return $next();
+			}
+		};
+
+		$defs = new Definitions();
+		$defs->use($spy::class);
+		$defs->collection('articles')
+			->policy(AllowAllPolicy::class)
+			->use(SoftDeletes::class)
+			->use(Slug::class)
+			->primaryKey('id')
+			->field('id', 'int')->autoIncrement(true)->end()
+			->field('title', 'string')->end();
+
+		$base = (new SqlRuntimeFactory())->create($pdo);
+		$runtimeBox = $base;
+		$services = BuiltinBehaviors::resolver(
+			// Supply a request runtime with behaviors/policies active to prove Slug disables both internally.
+			runtime: static function () use (&$runtimeBox): DataRuntime {
+				return $runtimeBox;
+			},
+			services: [$spy::class => $spy],
+		);
+		$registry = $defs->build($services);
+		$request = $base->withServices($services)->forUser(null);
+		$runtimeBox = $request;
+		$articles = $registry->getCollection('articles');
+		self::assertNotNull($articles);
+
+		$this->create($request, $registry, 'articles', ['title' => 'Hello']);
+		$deleteSession = $request->session();
+		$deleteSession->remove($deleteSession->identify($articles, 1));
+		$deleteSession->flush();
+
+		$spy->handleCalls = 0;
+		$this->create($request, $registry, 'articles', ['title' => 'Hello']);
+		// Exactly 1 handle() call for the create itself — zero recursive handle() calls from Slug::existing().
+		self::assertSame(1, $spy->handleCalls);
+		$q = $request->query($articles);
+		self::assertSame('hello-2', $q->select($q->field('slug'))->fetchOne(2)['slug']);
 	}
 
 	public function testCapabilityChecksFailDescriptivelyOnlyWhenSlugIsEnabledAndSupportPolyfills(): void

@@ -2,11 +2,10 @@
 
 declare(strict_types=1);
 
-namespace ON\Data\Repository;
+namespace ON\Data\Operation;
 
 use ON\Data\Behavior\BehaviorResolver;
 use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\Operation\OperationContext;
 use ON\Data\Policy\PolicyResolver;
 use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;
@@ -103,7 +102,7 @@ final readonly class QueryScopePlanner
 		bool $includePolicies = true,
 		iterable $additionalCollections = [],
 	): WriteScopePlan {
-		$collections = [...WriteGraph::touchedCollections($context->collection, $context->data), ...$additionalCollections];
+		$collections = [$context->collection, ...$additionalCollections];
 		$scopes = $this->plan($base, $collections, $context->user, $context, $includePolicies);
 
 		return new WriteScopePlan(

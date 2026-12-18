@@ -2,11 +2,10 @@
 
 declare(strict_types=1);
 
-namespace ON\Data\Repository;
+namespace ON\Data\Operation;
 
 use Closure;
 use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\Operation\OperationContext;
 use ON\Data\ORM\Persistence\RowEffect;
 use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;

@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Tests\ON\Data\Repository;
+namespace Tests\ON\Data\Runtime;
 
 use Closure;
 use InvalidArgumentException;
@@ -10,13 +10,17 @@ use LogicException;
 use ON\Data\Behavior\Behavior;
 use ON\Data\Behavior\BehaviorResolver;
 use ON\Data\Behavior\RegistryBehavior;
+use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\M2MRelation;
+use ON\Data\Key;
 use ON\Data\Operation\Action;
 use ON\Data\Operation\OperationContext;
+use ON\Data\Operation\QueryScopePlanner;
+use ON\Data\Operation\WriteValidatorInterface;
 use ON\Data\ORM\Exception\PersistenceException;
 use ON\Data\ORM\Persistence\FlushDraft;
 use ON\Data\ORM\Persistence\FlushResult;
@@ -34,12 +38,6 @@ use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\Scope\ScopeSet;
 use ON\Data\Query\SelectQuery;
 use function ON\Data\Query\x;
-use ON\Data\Repository\AuthorizedSelection;
-use ON\Data\Repository\CollectionWriter;
-use ON\Data\Repository\QueryScopePlanner;
-use ON\Data\Repository\RepositoryManager;
-use ON\Data\Repository\WriteGraph;
-use ON\Data\Repository\WriteValidatorInterface;
 use ON\Data\Schema\RepresentationFieldSchema;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Support\SimpleServiceResolver;
@@ -47,19 +45,20 @@ use PDO;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
+use stdClass;
 use Tests\ON\Data\Smoke\Support\SqliteMemoryHarness;
 use Throwable;
 use UnitEnum;
 
 #[RequiresPhpExtension('pdo_sqlite')]
-final class RepositoryManagerTest extends TestCase
+final class DataRuntimeTest extends TestCase
 {
 	private SqliteMemoryHarness $db;
 	private Registry $registry;
 	private SimpleServiceResolver $services;
 	private RepoHookLog $log;
 	private RepoPublishingBehavior $publishing;
-	private RepositoryManager $repository;
+	private DataRuntime $runtime;
 	private RepoUser $user;
 	private RepoUser $other;
 
@@ -118,7 +117,7 @@ final class RepositoryManagerTest extends TestCase
 			->field('label', 'string')->end();
 
 		$this->registry = $definitions->build($this->services);
-		$this->repository = RepositoryManager::fromRuntime($this->registry, $this->db->database, $this->services);
+		$this->runtime = $this->db->database->withServices($this->services);
 		$this->user = new RepoUser(7);
 		$this->other = new RepoUser(8);
 	}
@@ -133,9 +132,9 @@ final class RepositoryManagerTest extends TestCase
 		self::assertSame([
 			['id' => 1, 'title' => 'shown', 'comments' => [['title' => 'public']]],
 			['id' => 4, 'title' => 'empty', 'comments' => []],
-		], $this->repository->list('posts', ['*', 'comments' => ['*']], $this->user));
-		self::assertNull($this->repository->get('posts', 2, user: $this->user));
-		self::assertSame(['comments' => [['title' => 'public']]], $this->repository->get('posts', 1, ['comments'], $this->user));
+		], $this->projection($this->runtime->forUser($this->user), 'posts', ['*', 'comments' => ['*']])->fetchAll());
+		self::assertNull($this->runtime->forUser($this->user)->query($this->registry->getCollection('posts'))->fetchOne(2));
+		self::assertSame(['comments' => [['title' => 'public']]], $this->projection($this->runtime->forUser($this->user), 'posts', ['comments'])->fetchOne(1));
 
 		$posts = $this->registry->getCollection('posts');
 		self::assertInstanceOf(CollectionInterface::class, $posts);
@@ -151,7 +150,7 @@ final class RepositoryManagerTest extends TestCase
 			$seenRegistry = $ctx->collection->getRegistry();
 			$seenCollection = $ctx->collection;
 		};
-		$this->repository->list('posts', ['title'], $this->user);
+		$this->projection($this->runtime->forUser($this->user), 'posts', ['title'])->fetchAll();
 		self::assertSame($this->registry, $seenRegistry);
 		self::assertSame($posts, $seenCollection);
 	}
@@ -166,41 +165,35 @@ final class RepositoryManagerTest extends TestCase
 		$comments = $posts->getRelation('comments');
 		self::assertNotNull($comments);
 
-		$rows = $this->repository->getReader()->run(
-			new OperationContext($posts, Action::List, $this->user, fields: ['id']),
-			static function (SelectQuery $query, AuthorizedSelection $selection): array {
-				$selection->select($query);
-				$query->where(x()->exists($query->relatedQuery($query->relation('comments'))));
-
-				return $query->fetchAll();
-			},
-			additionalCollections: WriteGraph::collectionsForRelation($comments),
-		);
+		$query = $this->runtime->forUser($this->user)->query($posts);
+		$query->select($query->field('id'));
+		$query->where(x()->exists($query->relatedQuery($query->relation('comments'))));
+		$rows = $query->fetchAll();
 		self::assertSame([['id' => 3]], $rows);
 	}
 
 	public function testDeniedActionsFieldsUncoveredRelationsAndChildVeto(): void
 	{
-		$this->assertDenied(fn () => $this->repository->list('unconfigured'), guest: true);
-		$this->assertDenied(fn () => $this->repository->list('posts'), guest: true);
-		$this->assertDenied(fn () => $this->repository->list('comments', user: $this->user), guest: false);
-		$this->assertDenied(fn () => $this->repository->get('posts', 1, ['owner'], $this->user), guest: false);
-		$this->assertDenied(fn () => $this->repository->get('posts', 1, ['secret'], $this->user), guest: false);
-		$this->assertDenied(fn () => $this->repository->list('posts', ['comments' => ['owner']], $this->user), guest: false);
-		$this->assertDenied(fn () => $this->repository->list('posts', ['otherComments'], $this->user), guest: false);
-		$this->assertDenied(fn () => $this->repository->create('posts', ['owner' => 8], $this->user), guest: false);
-		$this->assertDenied(fn () => $this->repository->create('posts', ['comments' => [['owner' => 8]]], $this->user), guest: false);
-		$this->assertDenied(fn () => $this->repository->create('posts', ['otherComments' => [['title' => 'x']]], $this->user), guest: false);
+		$this->assertDenied(fn () => $this->runtime->forUser(null)->query($this->registry->getCollection('unconfigured'))->fetchAll(), guest: true);
+		$this->assertDenied(fn () => $this->runtime->forUser(null)->query($this->registry->getCollection('posts'))->fetchAll(), guest: true);
+		$this->assertDenied(fn () => $this->runtime->forUser($this->user)->query($this->registry->getCollection('comments'))->fetchAll(), guest: false);
+		$this->assertDenied(fn () => $this->projection($this->runtime->forUser($this->user), 'posts', ['owner'])->fetchOne(1), guest: false);
+		$this->assertDenied(fn () => $this->projection($this->runtime->forUser($this->user), 'posts', ['secret'])->fetchOne(1), guest: false);
+		$this->assertDenied(fn () => $this->projection($this->runtime->forUser($this->user), 'posts', ['comments' => ['owner']])->fetchAll(), guest: false);
+		$this->assertDenied(fn () => $this->projection($this->runtime->forUser($this->user), 'posts', ['otherComments'])->fetchAll(), guest: false);
+		$this->assertDenied(fn () => $this->create($this->runtime->forUser($this->user), 'posts', ['owner' => 8]), guest: false);
+		$this->assertDenied(fn () => $this->create($this->runtime->forUser($this->user), 'posts', ['comments' => [['owner' => 8]]]), guest: false);
+		$this->assertDenied(fn () => $this->create($this->runtime->forUser($this->user), 'posts', ['otherComments' => [['title' => 'x']]]), guest: false);
 
 		// Child before() veto blocks even when parent covers() the relation.
 		$vetoedUser = new RepoUser(99);
-		$this->assertDenied(fn () => $this->repository->list('posts', ['comments' => ['title']], $vetoedUser), guest: false);
-		$this->assertDenied(fn () => $this->repository->create('posts', [
+		$this->assertDenied(fn () => $this->projection($this->runtime->forUser($vetoedUser), 'posts', ['comments' => ['title']])->fetchAll(), guest: false);
+		$this->assertDenied(fn () => $this->create($this->runtime->forUser($vetoedUser), 'posts', [
 			'title' => 'OK',
 			'comments' => [['title' => 'Vetoed']],
-		], $vetoedUser), guest: false);
+		]), guest: false);
 
-		self::assertSame([], $this->repository->list('open'));
+		self::assertSame([], $this->runtime->forUser(null)->query($this->registry->getCollection('open'))->fetchAll());
 	}
 
 	public function testMembershipScopesAndToOneScopesPreserveParents(): void
@@ -211,65 +204,148 @@ final class RepositoryManagerTest extends TestCase
 
 		self::assertSame(
 			[['items' => [['title' => 'first']]]],
-			$this->repository->list('posts', ['items' => ['title']], $this->user),
+			$this->projection($this->runtime->forUser($this->user), 'posts', ['items' => ['title']])->fetchAll(),
 		);
 		self::assertSame(
 			[['post' => ['title' => 'shown']], ['post' => null]],
-			$this->repository->list('open', ['post' => ['title']], $this->user),
+			$this->projection($this->runtime->forUser($this->user), 'open', ['post' => ['title']])->fetchAll(),
 		);
 	}
 
 	public function testWildcardWithNoReadableScalarsDoesNotExposeDefaultFields(): void
 	{
 		$this->db->exec("INSERT INTO restricted (title) VALUES ('secret')");
-		self::assertSame([[]], $this->repository->list('restricted'));
-		$this->assertDenied(fn () => $this->repository->list('restricted', ['id']), guest: true);
+		self::assertSame([[]], $this->runtime->forUser(null)->query($this->registry->getCollection('restricted'))->fetchAll());
+		$this->assertDenied(fn () => $this->projection($this->runtime->forUser(null), 'restricted', ['id'])->fetchAll(), guest: true);
+	}
+
+	public function testTrustedDefaultAndGuestEnforcementAreIndependentOfBehaviorSwitches(): void
+	{
+		$this->db->exec("INSERT INTO posts (title, owner, active) VALUES ('live', 7, 1), ('hidden', 7, 0), ('other', 8, 1)");
+		$posts = $this->registry->getCollection('posts');
+		self::assertSame(2, $this->runtime->query($posts)->count());
+		$maintenance = $this->runtime->withoutBehaviors(RepoActiveBehavior::class);
+		self::assertSame(3, $maintenance->query($posts)->count());
+		self::assertSame(3, $this->runtime->withoutBehaviors()->query($posts)->count());
+		$this->assertDenied(fn () => $maintenance->forUser(null)->query($posts)->count(), guest: true);
+		$request = $maintenance->forUser($this->user);
+		$query = $request->query($posts);
+		self::assertSame(1, $query->count());
+		self::assertSame([['id' => 1, 'title' => 'live']], iterator_to_array($query->iterate(), false));
+		self::assertSame(1, $query->count());
+		self::assertSame(2, $request->query($posts)->withoutScope('*')->count());
+		$this->expectException(LogicException::class);
+		$request->withoutBehaviors();
+	}
+
+	public function testPrivateFieldsCannotBeReadThroughAliasesOrFilters(): void
+	{
+		$runtime = $this->runtime->forUser($this->user);
+		$posts = $this->registry->getCollection('posts');
+		$query = $runtime->query($posts);
+		$query->select($query->field('secret')->as('title'));
+		$this->assertDenied(fn () => $query->fetchAll(), guest: false);
+		$query = $runtime->query($posts);
+		$query->where(x()->eq($query->field('secret'), 'guess'));
+		$this->assertDenied(fn () => $query->count(), guest: false);
+		$query = $runtime->query($posts);
+		$child = $query->relatedQuery($query->relation('comments'));
+		$child->where(x()->eq($child->field('post_id'), 1));
+		$query->where(x()->exists($child));
+		$this->assertDenied(fn () => $query->fetchAll(), guest: false);
+	}
+
+	public function testMultipleRootsAreAuthorizedBeforeAnyWriteEvenAfterSync(): void
+	{
+		$session = $this->runtime->forUser($this->user)->session();
+		$posts = $this->registry->getCollection('posts');
+		$session->create(['title' => 'Allowed'], $posts);
+		$session->create(['title' => 'Forbidden', 'owner' => 8], $posts);
+		$session->sync();
+		$this->assertDenied(fn () => $session->flush(), guest: false);
+		self::assertSame(0, $this->runtime->query($posts)->count());
+		$session->clear();
+		$session->create(['title' => 'First'], $posts);
+		$session->create(['title' => 'Second'], $posts);
+		self::assertCount(2, $session->flush()->getExecutedWrites());
+		self::assertSame(2, $this->publishing->transformCalls);
+	}
+
+	public function testMiddlewareNormalizesArrayAndDtoEditsOnlyOnceAndCanRetryAfterRollback(): void
+	{
+		$this->db->exec("INSERT INTO posts (title) VALUES ('old')");
+		$posts = $this->registry->getCollection('posts');
+		$runtime = $this->runtime->forUser($this->user);
+		$this->log->onHandle = static function (OperationContext $context): void {
+			if (isset($context->data['title'])) {
+				$context->data['title'] = trim($context->data['title']);
+			}
+		};
+		$this->update($runtime, 'posts', 1, ['title' => ' array ']);
+		$session = $runtime->session();
+		$dto = $runtime->query($posts)->to(stdClass::class)->writable($session)->fetchOne(1);
+		self::assertSame('array', $dto->title);
+		$dto->title = ' dto ';
+		$session->create(['title' => ' other '], $posts);
+		$failure = new RuntimeException('reject');
+
+		try {
+			$session->flush(beforeCommit: static fn () => throw $failure);
+			self::fail('Expected rollback.');
+		} catch (Throwable $error) {
+			self::assertSame($failure, $error);
+		}
+		self::assertSame(1, array_count_values($this->log->calls)['rollback:active']);
+		self::assertSame('array', $session->getRepresentations()->get($dto)->requireRootRecord()->getValue('title'));
+		self::assertCount(2, $session->flush()->getExecutedWrites());
+		self::assertEqualsCanonicalizing(['dto', 'other'], array_column($runtime->query($posts)->fetchAll(), 'title'));
+		self::assertSame([], $session->flush()->getExecutedWrites());
 	}
 
 	public function testStandaloneCreateRelationOnlyPatchUpdateDeleteAndReload(): void
 	{
-		$result = $this->repository->create('posts', ['title' => 'Root'], $this->user);
+		$result = $this->create($this->runtime->forUser($this->user), 'posts', ['title' => 'Root']);
 		self::assertInstanceOf(FlushResult::class, $result);
 		$key = $result->getExecutedWrites()[0]->getKey();
 
-		$this->repository->update('posts', $key, ['comments' => [['title' => 'New']]], $this->user);
-		self::assertSame(['comments' => [['title' => 'New']]], $this->repository->get('posts', $key, ['comments'], $this->user));
+		$this->update($this->runtime->forUser($this->user), 'posts', $key, ['comments' => [['title' => 'New']]]);
+		self::assertSame(['comments' => [['title' => 'New']]], $this->projection($this->runtime->forUser($this->user), 'posts', ['comments'])->fetchOne($key));
 
-		// Authorized reload succeeds for owner and returns null for out-of-scope user or write-only user.
-		self::assertSame(['id' => 1, 'title' => 'Root'], $this->repository->reload('posts', $key, ['*'], $this->user));
-		self::assertNull($this->repository->reload('posts', $key, ['*'], $this->other));
-		self::assertNull($this->repository->reload('posts', $key, ['*'], null));
-		self::assertNull($this->repository->reload('comments', 1, ['*'], $this->user));
+		// Reload distinguishes a missing row from a denied request.
+		self::assertSame(['id' => 1, 'title' => 'Root'], $this->runtime->forUser($this->user)->query($this->registry->getCollection('posts'))->fetchOne($key));
+		self::assertNull($this->runtime->forUser($this->other)->query($this->registry->getCollection('posts'))->fetchOne($key));
+		$this->assertDenied(fn () => $this->runtime->forUser(null)->query($this->registry->getCollection('posts'))->fetchOne($key), guest: true);
+		$this->assertDenied(fn () => $this->runtime->forUser($this->user)->query($this->registry->getCollection('comments'))->fetchOne(1), guest: false);
 
 		// Explicit unreadable field still throws on reload when Action::Get is granted.
-		$this->assertDenied(fn () => $this->repository->reload('posts', $key, ['owner'], $this->user), guest: false);
+		$this->assertDenied(fn () => $this->projection($this->runtime->forUser($this->user), 'posts', ['owner'])->fetchOne($key), guest: false);
 
 		// Scoped update and delete reject out-of-scope rows.
 		$this->db->exec("INSERT INTO posts (title, owner, active) VALUES ('other', 8, 1)");
-		$this->assertDenied(fn () => $this->repository->update('posts', 2, ['title' => 'hacked'], $this->user), guest: false);
-		$this->assertDenied(fn () => $this->repository->delete('posts', 2, $this->user), guest: false);
+		$this->assertDenied(fn () => $this->update($this->runtime->forUser($this->user), 'posts', 2, ['title' => 'hacked']), guest: false);
+		$this->assertDenied(fn () => $this->delete($this->runtime->forUser($this->user), 'posts', 2), guest: false);
 
-		$this->repository->update('posts', 1, ['title' => 'Changed'], $this->user);
-		self::assertSame(['id' => 1, 'title' => 'Changed'], $this->repository->get('posts', 1, user: $this->user));
+		$this->update($this->runtime->forUser($this->user), 'posts', 1, ['title' => 'Changed']);
+		self::assertSame(['id' => 1, 'title' => 'Changed'], $this->runtime->forUser($this->user)->query($this->registry->getCollection('posts'))->fetchOne(1));
 
-		$this->repository->delete('posts', 1, $this->user);
-		self::assertNull($this->repository->get('posts', 1, user: $this->user));
+		$this->delete($this->runtime->forUser($this->user), 'posts', 1);
+		self::assertNull($this->runtime->forUser($this->user)->query($this->registry->getCollection('posts'))->fetchOne(1));
 		self::assertSame(['other'], $this->pdo()->query('SELECT title FROM posts')->fetchAll(PDO::FETCH_COLUMN));
 	}
 
 	public function testGraphMiddlewareOrderSingleFlushAndBehaviorMutatedDataPreservesCoveredAuthorization(): void
 	{
-		$this->assertDenied(fn () => $this->repository->create('posts', [
+		$this->assertDenied(fn () => $this->create($this->runtime->forUser($this->user), 'posts', [
 			'title' => 'Forged',
 			'active' => 1,
 			'comments' => [['title' => 'Reply']],
-		], $this->user), guest: false);
+		]), guest: false);
 
 		$this->publishing->injectActive = true;
-		$result = $this->repository->create('posts', [
+		$result = $this->create($this->runtime->forUser($this->user), 'posts', [
 			'title' => 'Hello',
 			'comments' => [['title' => 'Reply']],
-		], $this->user);
+		]);
 
 		self::assertCount(2, $result->getExecutedWrites());
 		self::assertSame(1, $result->getExecutedWrites()[1]->values['post_id']);
@@ -285,7 +361,7 @@ final class RepositoryManagerTest extends TestCase
 		], $this->log->calls);
 		self::assertSame(
 			['id' => 1, 'title' => 'Hello', 'comments' => [['title' => 'Reply']]],
-			$this->repository->get('posts', 1, ['*', 'comments'], $this->user),
+			$this->projection($this->runtime->forUser($this->user), 'posts', ['*', 'comments'])->fetchOne(1),
 		);
 	}
 
@@ -296,12 +372,12 @@ final class RepositoryManagerTest extends TestCase
 		$pdo->exec("INSERT INTO posts (title, owner, active) VALUES ('caller', 7, 1)");
 
 		try {
-			$this->repository->create('posts', ['title' => 'nested'], $this->user);
+			$this->create($this->runtime->forUser($this->user), 'posts', ['title' => 'nested']);
 			self::fail('Expected an active transaction to reject the flush.');
 		} catch (PersistenceException $error) {
 			self::assertStringContainsString('outermost', $error->getMessage());
 			self::assertTrue($pdo->inTransaction());
-			self::assertSame([['title' => 'caller']], $this->repository->list('posts', ['title'], $this->user));
+			self::assertSame([['title' => 'caller']], $this->projection($this->runtime->forUser($this->user), 'posts', ['title'])->fetchAll());
 		} finally {
 			$pdo->rollBack();
 		}
@@ -309,30 +385,30 @@ final class RepositoryManagerTest extends TestCase
 
 	public function testWithoutAuthorizationIsImmutablePreservesBehaviorsSchemaVisibilityAndGuards(): void
 	{
-		$trusted = $this->repository->withoutAuthorization();
-		self::assertNotSame($this->repository, $trusted);
+		$trusted = $this->runtime->forUser($this->user)->withoutAuthorization();
+		self::assertNotSame($this->runtime, $trusted);
 		self::assertSame($trusted, $trusted->withoutAuthorization());
 
-		$this->assertDenied(fn () => $this->repository->list('unconfigured'), guest: true);
-		$trusted->create('unconfigured', ['title' => 'Trusted']);
-		self::assertSame([['id' => 1, 'title' => 'Trusted']], $trusted->list('unconfigured'));
+		$this->assertDenied(fn () => $this->runtime->forUser(null)->query($this->registry->getCollection('unconfigured'))->fetchAll(), guest: true);
+		$this->create($trusted, 'unconfigured', ['title' => 'Trusted']);
+		self::assertSame([['id' => 1, 'title' => 'Trusted']], $trusted->query($this->registry->getCollection('unconfigured'))->fetchAll());
 
-		// Original manager remains enforced.
-		$this->assertDenied(fn () => $this->repository->list('unconfigured', user: $this->user), guest: false);
+		// The request runtime remains enforced.
+		$this->assertDenied(fn () => $this->runtime->forUser($this->user)->query($this->registry->getCollection('unconfigured'))->fetchAll(), guest: false);
 
 		// Trusted mode bypasses policy scopes & readableFields, but keeps behavior scopes, schema hidden on '*', and behavior guards.
 		$this->db->exec("INSERT INTO posts (title, owner, active, secret) VALUES ('p1', 8, 1, 'top'), ('p2', 8, 0, 'off')");
-		$rows = $trusted->list('posts', ['*'], $this->user);
+		$rows = $trusted->query($this->registry->getCollection('posts'))->fetchAll();
 		self::assertCount(1, $rows);
 		self::assertSame('p1', $rows[0]['title']);
 		self::assertArrayHasKey('owner', $rows[0]);
 		self::assertArrayNotHasKey('secret', $rows[0]);
 		// Explicit selection of schema-hidden field is allowed in trusted mode.
-		self::assertSame(['secret' => 'top'], $trusted->get('posts', 1, ['secret'], $this->user));
+		self::assertSame(['secret' => 'top'], $this->projection($trusted, 'posts', ['secret'])->fetchOne(1));
 
 		// Policy-independent behavior guard still runs even in withoutAuthorization() mode!
 		$this->publishing->requireHardGuard = true;
-		$this->assertDenied(fn () => $trusted->create('posts', ['title' => 'BlockedByBehavior'], $this->other), guest: false);
+		$this->assertDenied(fn () => $this->create($this->runtime->forUser($this->other)->withoutAuthorization(), 'posts', ['title' => 'BlockedByBehavior']), guest: false);
 	}
 
 	public function testPerformTranslatesPermissionsAndEnforcesClaimAndArgumentGuards(): void
@@ -341,43 +417,39 @@ final class RepositoryManagerTest extends TestCase
 
 		self::assertSame(
 			[['title' => 'Inactive']],
-			$this->repository->perform('posts', RepoPermission::ViewInactive, $this->user, fields: ['title']),
+			$this->projection($this->runtime->forUser($this->user), 'posts', ['title'], RepoPermission::ViewInactive)->fetchAll(),
 		);
 
-		$this->repository->perform('posts', RepoPermission::Activate, $this->user, key: 2);
-		self::assertSame(['id' => 2, 'title' => 'Inactive'], $this->repository->get('posts', 2, user: $this->user));
+		$session = $this->runtime->forUser($this->user)->session();
+		$session->perform($this->registry->getCollection('posts'), RepoPermission::Activate, 2);
+		$session->flush();
+		self::assertSame(['id' => 2, 'title' => 'Inactive'], $this->runtime->forUser($this->user)->query($this->registry->getCollection('posts'))->fetchOne(2));
 
 		// Raw Action or unclaimed permissions are denied even under withoutAuthorization().
-		$trusted = $this->repository->withoutAuthorization();
-		$this->assertDenied(fn () => $trusted->perform('posts', Action::Delete, $this->user, key: 1), guest: false);
-		$this->assertDenied(fn () => $trusted->perform('posts', RepoPermission::Unclaimed, $this->user), guest: false);
-		$this->assertDenied(fn () => $trusted->perform('unconfigured', RepoPermission::ViewInactive, $this->user), guest: false);
-
-		// Invalid key/selection arguments fail with InvalidArgumentException.
-		try {
-			$this->repository->perform('posts', RepoPermission::ViewInactive, $this->user, key: 1);
-			self::fail('Expected invalid key rejection.');
-		} catch (InvalidArgumentException $error) {
-			self::assertStringContainsString('ViewInactive', $error->getMessage());
-		}
+		$trusted = $this->runtime->forUser($this->user)->withoutAuthorization();
+		$this->assertDenied(fn () => $trusted->session()->perform($this->registry->getCollection('posts'), Action::Delete, 1), guest: false);
+		$this->assertDenied(fn () => $trusted->session()->perform($this->registry->getCollection('posts'), RepoPermission::Unclaimed, 1), guest: false);
+		$this->assertDenied(fn () => $trusted->session()->perform($this->registry->getCollection('unconfigured'), RepoPermission::ViewInactive, 1), guest: false);
 
 		try {
-			$this->repository->perform('posts', RepoPermission::Activate, $this->user, key: 1, fields: ['title']);
-			self::fail('Expected invalid fields rejection.');
+			$trusted->session()->perform($this->registry->getCollection('posts'), RepoPermission::Activate);
+			self::fail('Expected missing key rejection.');
 		} catch (InvalidArgumentException $error) {
 			self::assertStringContainsString('Activate', $error->getMessage());
 		}
 
 		// Translated update permission that supplies no write data throws LogicException.
 		try {
-			$trusted->perform('posts', RepoPermission::EmptyUpdate, $this->user, key: 1);
+			$session = $trusted->session();
+			$session->perform($this->registry->getCollection('posts'), RepoPermission::EmptyUpdate, 1);
+			$session->flush();
 			self::fail('Expected empty translated update failure.');
 		} catch (LogicException $error) {
 			self::assertStringContainsString('EmptyUpdate', $error->getMessage());
 		}
 	}
 
-	public function testOptionalWriteValidatorPreservesReceiptOnlyRepositoryDefaultAndSupportsEarlyDraftValidation(): void
+	public function testOptionalWriteValidatorPreservesReceiptOnlyDefaultAndSupportsEarlyDraftValidation(): void
 	{
 		$validator = new class () implements WriteValidatorInterface {
 			public int $draftCalls = 0;
@@ -409,16 +481,16 @@ final class RepositoryManagerTest extends TestCase
 			}
 		};
 
-		$repoWithValidator = RepositoryManager::fromRuntime($this->registry, $this->db->database, $this->services, validator: $validator);
+		$validated = $this->runtime->withValidator($validator);
 
-		// RepositoryManager default is receipt-only (validateDraft: false).
+		// The default is receipt-only (validateDraft: false).
 		$validator->failOnCommentId2 = true;
 
 		try {
-			$repoWithValidator->create('posts', [
+			$this->create($validated->forUser($this->user), 'posts', [
 				'title' => 'Will Rollback',
 				'comments' => [['title' => 'First'], ['title' => 'Second']],
-			], $this->user);
+			]);
 			self::fail('Expected beforeCommit receipt validation to roll back.');
 		} catch (RuntimeException $error) {
 			self::assertSame('Generated comment id 2 rejected.', $error->getMessage());
@@ -431,7 +503,7 @@ final class RepositoryManagerTest extends TestCase
 		self::assertSame(0, (int) $this->pdo()->query('SELECT COUNT(*) FROM comments')->fetchColumn());
 		self::assertContains('rollback:active', $this->log->calls);
 
-		// CollectionWriter::flush(validateDraft: true) runs draft validation AFTER behavior transforms and BEFORE SQL.
+		// withValidator(validateDraft: true) runs draft validation AFTER behavior transforms and BEFORE SQL.
 		$validator->failOnCommentId2 = false;
 		$validator->failDraft = true;
 		$this->log->calls = [];
@@ -439,17 +511,14 @@ final class RepositoryManagerTest extends TestCase
 		$posts = $this->registry->getCollection('posts');
 		self::assertInstanceOf(CollectionInterface::class, $posts);
 		$context = new OperationContext($posts, Action::Create, $this->user, data: ['title' => 'Early']);
-		$session = $this->db->database->session();
+		$session = $this->runtime->forUser($this->user)->withValidator($validator, validateDraft: true)->session();
 		$schema = new RepresentationSchema($posts);
 		$schema->addField(new RepresentationFieldSchema('title', $posts, 'title'));
 		$earlyRow = (object) ['title' => 'Early'];
 		$session->create($earlyRow, $schema);
 
-		$writer = $repoWithValidator->getWriter();
-
 		try {
-			$plan = $repoWithValidator->getScopePlanner()->planForWrite(ScopeSet::empty(), $context);
-			$writer->flush($session, $plan, validateDraft: true);
+			$session->flush();
 			self::fail('Expected early draft validation failure.');
 		} catch (RuntimeException $error) {
 			self::assertSame('Draft validation failed.', $error->getMessage());
@@ -471,10 +540,59 @@ final class RepositoryManagerTest extends TestCase
 		self::assertInstanceOf(CollectionInterface::class, $auditCollection);
 		$this->publishing->appendAuditTarget = $auditCollection;
 
-		$result = $this->repository->create('posts', ['title' => 'Audited'], $this->user);
+		$result = $this->create($this->runtime->forUser($this->user), 'posts', ['title' => 'Audited']);
 		self::assertCount(2, $result->getExecutedWrites());
 		self::assertSame(1, $this->publishing->transformCalls);
 		self::assertSame(['post:Audited'], $this->pdo()->query('SELECT label FROM audit_entries')->fetchAll(PDO::FETCH_COLUMN));
+	}
+
+	/** @param array<int|string, mixed> $fields */
+	private function projection(DataRuntime $runtime, string $name, array $fields, ?UnitEnum $permission = null): SelectQuery
+	{
+		$query = $runtime->query($this->registry->getCollection($name), $permission);
+		$selected = [];
+		foreach ($fields as $key => $value) {
+			$field = is_int($key) ? $value : $key;
+			if ($query->getCollection()->hasRelation($field)) {
+				$relation = $query->relation($field);
+				$children = is_array($value) ? $value : ['*'];
+				$relation->select(...($children === ['*'] ? [$relation->all()] : $children));
+			} else {
+				$selected[] = $field === '*' ? $query->all() : $query->field($field);
+			}
+		}
+		if ($selected === []) {
+			$query->getSelections()->clearDefault();
+		} else {
+			$query->select(...$selected);
+		}
+
+		return $query;
+	}
+
+	/** @param array<string, mixed> $data */
+	private function create(DataRuntime $runtime, string $name, array $data): FlushResult
+	{
+		$session = $runtime->session();
+		$session->create($data, $this->registry->getCollection($name));
+
+		return $session->flush();
+	}
+
+	/** @param array<string, mixed> $data */
+	private function update(DataRuntime $runtime, string $name, int|Key $id, array $data): void
+	{
+		$session = $runtime->session();
+		$collection = $this->registry->getCollection($name);
+		$session->update($data, $collection)->identity($collection->getKey($id));
+		$session->flush();
+	}
+
+	private function delete(DataRuntime $runtime, string $name, int $id): void
+	{
+		$session = $runtime->session();
+		$session->remove($session->identify($this->registry->getCollection($name), $id));
+		$session->flush();
 	}
 
 	private function pdo(): PDO

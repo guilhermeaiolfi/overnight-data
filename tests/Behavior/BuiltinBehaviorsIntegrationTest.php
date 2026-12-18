@@ -9,6 +9,7 @@ use DateTimeImmutable;
 use InvalidArgumentException;
 use ON\Data\Behavior\Auditable;
 use ON\Data\Behavior\Behavior;
+use ON\Data\Behavior\BehaviorResolver;
 use ON\Data\Behavior\Blameable;
 use ON\Data\Behavior\BuiltinBehaviors;
 use ON\Data\Behavior\Clock;
@@ -22,10 +23,14 @@ use ON\Data\Behavior\Timestamps;
 use ON\Data\Database\SqlRuntimeFactory;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\Collection;
+use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
+use ON\Data\Key;
 use ON\Data\Operation\Action;
 use ON\Data\Operation\OperationContext;
+use ON\Data\Operation\QueryScopePlanner;
+use ON\Data\Operation\WriteValidatorInterface;
 use ON\Data\ORM\Persistence\ExecutedWrite;
 use ON\Data\ORM\Persistence\FlushDraft;
 use ON\Data\ORM\Persistence\FlushResult;
@@ -33,13 +38,13 @@ use ON\Data\ORM\Persistence\RowEffectOperation;
 use ON\Data\Policy\AbstractPolicy;
 use ON\Data\Policy\AllowAllPolicy;
 use ON\Data\Policy\Exception\AccessDeniedException;
+use ON\Data\Policy\PolicyResolver;
 use ON\Data\Query\FieldSourceInterface;
 use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\Scope\ScopeSet;
+use ON\Data\Query\SelectQuery;
 use function ON\Data\Query\x;
-use ON\Data\Repository\RepositoryManager;
-use ON\Data\Repository\WriteValidatorInterface;
 use ON\Data\Support\SimpleServiceResolver;
 use PDO;
 use PHPUnit\Framework\TestCase;
@@ -55,10 +60,10 @@ use UnitEnum;
 final class BuiltinBehaviorsIntegrationTest extends TestCase
 {
 	private PDO $pdo;
+	private DataRuntime $rawRuntime;
 	private DataRuntime $runtime;
 	private Registry $registry;
 	private SimpleServiceResolver $services;
-	private RepositoryManager $repository;
 	private BuiltinFrozenClock $clock;
 	private BuiltinPreviewBehavior $preview;
 	private BuiltinTestUser $admin;
@@ -83,9 +88,9 @@ final class BuiltinBehaviorsIntegrationTest extends TestCase
 		$this->pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
 		$this->createSchema($this->pdo);
 
-		$this->runtime = (new SqlRuntimeFactory())->create($this->pdo);
+		$this->rawRuntime = (new SqlRuntimeFactory())->create($this->pdo);
 		$this->services = BuiltinBehaviors::resolver(
-			runtime: $this->runtime,
+			runtime: $this->rawRuntime,
 			tenants: new BuiltinTenantResolver(),
 			clock: $this->clock,
 			services: [
@@ -99,12 +104,9 @@ final class BuiltinBehaviorsIntegrationTest extends TestCase
 			$this->registry = $this->buildDefinitions()->build($this->services);
 		}
 
-		$this->repository = RepositoryManager::fromRuntime(
-			$this->registry,
-			$this->runtime,
-			$this->services,
-			$validator ?? new BuiltinTitleRequiredValidator(),
-		);
+		$this->runtime = $this->rawRuntime
+			->withServices($this->services)
+			->withValidator($validator ?? new BuiltinTitleRequiredValidator());
 	}
 
 	private function buildDefinitions(): Definitions
@@ -197,7 +199,7 @@ final class BuiltinBehaviorsIntegrationTest extends TestCase
 		)');
 	}
 
-	public function testColdAndWarmRegistrationsRunThroughTheRepository(): void
+	public function testColdAndWarmRegistrationsRunThroughDataRuntime(): void
 	{
 		$cached = null;
 
@@ -209,24 +211,27 @@ final class BuiltinBehaviorsIntegrationTest extends TestCase
 			self::assertSame($expectedDefineCalls, $this->preview->calls);
 			self::assertTrue($this->registry->getCollection('audit_logs')?->isHidden());
 
-			$this->repository->create('posts', ['title' => 'News'], $this->admin);
-			$row = $this->repository->get('posts', 1, user: $this->admin);
+			$admin = $this->runtime->forUser($this->admin);
+			$guest = $this->runtime->forUser(null);
+
+			$this->create($admin, 'posts', ['title' => 'News']);
+			$row = $this->get($admin, 'posts', 1);
 			self::assertNotNull($row);
 			self::assertSame('news', $row['slug']);
 			self::assertSame(1, $row['tenant_id']);
 			self::assertSame(7, $row['created_by']);
 			self::assertEquals($this->clock->now(), $row['created_at']);
 
-			$this->repository->delete('posts', 1, $this->admin);
-			self::assertNull($this->repository->get('posts', 1, user: $this->admin));
+			$this->delete($admin, 'posts', 1);
+			self::assertNull($this->get($admin, 'posts', 1));
 			self::assertSame(
 				['insert', 'delete'],
 				$this->pdo->query('SELECT action FROM audit_logs ORDER BY id')->fetchAll(PDO::FETCH_COLUMN),
 			);
 
-			$this->repository->create('plain', ['title' => 'Plain']);
-			self::assertSame([['id' => 1, 'title' => 'Plain']], $this->repository->list('plain'));
-			self::assertSame([], $this->repository->perform('plain', BuiltinPreviewAction::Preview));
+			$this->create($guest, 'plain', ['title' => 'Plain']);
+			self::assertSame([['id' => 1, 'title' => 'Plain']], $this->list($guest, 'plain'));
+			self::assertSame([], $guest->query($this->collection('plain'), permission: BuiltinPreviewAction::Preview)->fetchAll());
 		}
 	}
 
@@ -258,15 +263,17 @@ final class BuiltinBehaviorsIntegrationTest extends TestCase
 
 	public function testServerStampsInsertsAndUpdatesAndRecordsGuestsAsNull(): void
 	{
+		$admin = $this->runtime->forUser($this->admin);
+		$guest = $this->runtime->forUser(null);
 		$created = $this->clock->now();
-		$this->repository->create('notes', [
+		$this->create($admin, 'notes', [
 			'title' => 'Note',
 			'created_by' => 999,
 			'updated_by' => 999,
 			'created_at' => $created->modify('-1 day'),
-		], $this->admin);
+		]);
 
-		$row = $this->repository->get('notes', 1);
+		$row = $this->get($guest, 'notes', 1);
 		self::assertNotNull($row);
 		self::assertSame(7, $row['created_by']);
 		self::assertSame(7, $row['updated_by']);
@@ -274,19 +281,19 @@ final class BuiltinBehaviorsIntegrationTest extends TestCase
 		self::assertEquals($created, $row['updated_at']);
 
 		$this->clock->time = $created->modify('+1 hour');
-		$this->repository->update('notes', 1, ['title' => 'Edited', 'updated_by' => 99]);
-		$row = $this->repository->get('notes', 1);
+		$this->update($guest, 'notes', 1, ['title' => 'Edited', 'updated_by' => 99]);
+		$row = $this->get($guest, 'notes', 1);
 		self::assertNotNull($row);
 		self::assertSame(7, $row['created_by']);
 		self::assertNull($row['updated_by']);
 		self::assertEquals($created, $row['created_at']);
 		self::assertEquals($this->clock->now(), $row['updated_at']);
 
-		$this->assertDenied(fn () => $this->repository->update('notes', 1, ['created_by' => 10]), guest: true);
-		$this->assertDenied(fn () => $this->repository->update('notes', 1, ['created_at' => $this->clock->now()]), guest: true);
+		$this->assertDenied(fn () => $this->update($guest, 'notes', 1, ['created_by' => 10]), guest: true);
+		$this->assertDenied(fn () => $this->update($guest, 'notes', 1, ['created_at' => $this->clock->now()]), guest: true);
 
-		$this->repository->create('notes', ['title' => 'Guest']);
-		$guestNote = $this->repository->get('notes', 2);
+		$this->create($guest, 'notes', ['title' => 'Guest']);
+		$guestNote = $this->get($guest, 'notes', 2);
 		self::assertNotNull($guestNote);
 		self::assertArrayHasKey('created_by', $guestNote);
 		self::assertNull($guestNote['created_by']);
@@ -294,69 +301,77 @@ final class BuiltinBehaviorsIntegrationTest extends TestCase
 
 	public function testTenantScopesRelatedReadsAndRejectsForgedAndCrossTenantWrites(): void
 	{
-		$r = $this->repository;
-		$r->create('posts', ['title' => 'Root', 'comments' => [['title' => 'Reply']]], $this->admin);
-		$this->assertDenied(fn () => $r->create('comments', ['post_id' => 1, 'title' => 'Other'], $this->other));
+		$admin = $this->runtime->forUser($this->admin);
+		$other = $this->runtime->forUser($this->other);
+		$guest = $this->runtime->forUser(null);
 
-		$r->create('posts', ['title' => 'Root', 'comments' => [['title' => 'Other']]], $this->other);
-		self::assertSame('root', $r->get('posts', 2, user: $this->other)['slug']);
-		$this->assertDenied(fn () => $r->update('comments', 2, ['post_id' => 1], $this->other));
+		$this->create($admin, 'posts', ['title' => 'Root', 'comments' => [['title' => 'Reply']]]);
+		$this->assertDenied(fn () => $this->create($other, 'comments', ['post_id' => 1, 'title' => 'Other']));
+
+		$this->create($other, 'posts', ['title' => 'Root', 'comments' => [['title' => 'Other']]]);
+		self::assertSame('root', $this->get($other, 'posts', 2)['slug']);
+		$this->assertDenied(fn () => $this->update($other, 'comments', 2, ['post_id' => 1]));
 
 		// Simulate an inconsistent legacy link and check both traversal directions.
 		$this->pdo->exec('UPDATE comments SET post_id = 1 WHERE id = 2');
 		self::assertSame(
 			[['comments' => [['title' => 'Reply', 'tenant_id' => 1]]]],
-			$r->list('posts', ['comments' => ['title', 'tenant_id']], $this->admin),
+			$this->list($admin, 'posts', ['comments' => ['title', 'tenant_id']]),
 		);
-		self::assertSame([['post' => null]], $r->list('comments', ['post' => ['title']], $this->other));
-		self::assertNull($r->get('posts', 1, user: $this->other));
+		self::assertSame([['post' => null]], $this->list($other, 'comments', ['post' => ['title']]));
+		self::assertNull($this->get($other, 'posts', 1));
 
-		$this->assertDenied(fn () => $r->list('posts'), guest: true);
-		$this->assertDenied(fn () => $r->create('posts', ['title' => 'X']), guest: true);
-		$this->assertDenied(fn () => $r->update('posts', 1, ['title' => 'X'], $this->other));
-		$this->assertDenied(fn () => $r->delete('posts', 1, $this->other));
-		$this->assertDenied(fn () => $r->update('posts', 1, ['tenant_id' => 2], $this->admin));
-		$this->assertDenied(fn () => $r->create('posts', ['title' => 'X', 'tenant_id' => 2], $this->admin));
-		$this->assertDenied(fn () => $r->create('posts', [
+		$this->assertDenied(fn () => $this->list($guest, 'posts'), guest: true);
+		$this->assertDenied(fn () => $this->create($guest, 'posts', ['title' => 'X']), guest: true);
+		$this->assertDenied(fn () => $this->update($other, 'posts', 1, ['title' => 'X']));
+		$this->assertDenied(fn () => $this->delete($other, 'posts', 1));
+		$this->assertDenied(fn () => $this->update($admin, 'posts', 1, ['tenant_id' => 2]));
+		$this->assertDenied(fn () => $this->create($admin, 'posts', ['title' => 'X', 'tenant_id' => 2]));
+		$this->assertDenied(fn () => $this->create($admin, 'posts', [
 			'title' => 'X',
 			'comments' => [['title' => 'Y', 'tenant_id' => 2]],
-		], $this->admin));
-		self::assertSame([['title' => 'Root']], $r->list('posts', ['title'], $this->admin));
+		]));
+		self::assertSame([['title' => 'Root']], $this->list($admin, 'posts', ['title']));
 	}
 
 	public function testTrashPermissionsAndRowGuardsAreIndependentOfNormalCrud(): void
 	{
-		$r = $this->repository;
-		$editor = new BuiltinTestUser(8, 1);
-		$r->create('posts', ['title' => 'Root'], $this->admin);
+		$admin = $this->runtime->forUser($this->admin);
+		$other = $this->runtime->forUser($this->other);
+		$editor = $this->runtime->forUser(new BuiltinTestUser(8, 1));
+		$posts = $this->collection('posts');
+		$plain = $this->collection('plain');
 
-		$this->assertDenied(fn () => SoftDeletes::forceDelete($r, 'posts', 1, $this->admin));
-		$this->assertDenied(fn () => SoftDeletes::forceDelete($r, 'plain', 1, $this->admin));
-		$this->assertDenied(fn () => $r->update('posts', 1, ['deleted_at' => $this->clock->now()], $editor));
+		$this->create($admin, 'posts', ['title' => 'Root']);
 
-		$write = $r->delete('posts', 1, $editor)->getExecutedWrites()[0];
+		$this->assertDenied(fn () => SoftDeletes::forceDelete($admin, $posts, 1));
+		$this->assertDenied(fn () => SoftDeletes::forceDelete($admin, $plain, 1));
+		$this->assertDenied(fn () => $this->update($editor, 'posts', 1, ['deleted_at' => $this->clock->now()]));
+
+		$write = $this->delete($editor, 'posts', 1)->getExecutedWrites()[0];
 		self::assertSame(RowEffectOperation::Update, $write->operation);
 		self::assertTrue($write->removesRecord);
 		self::assertCount(2, $write->command->getConditions());
 		self::assertEquals($this->clock->now(), $write->values['deleted_at']);
 		self::assertSame(8, $write->values['updated_by']);
-		self::assertSame([], $r->list('posts', user: $this->admin));
+		self::assertSame([], $this->list($admin, 'posts'));
 
-		$this->assertDenied(fn () => $r->update('posts', 1, ['deleted_at' => null], $editor));
-		$this->assertDenied(fn () => SoftDeletes::trashed($r, 'posts', user: $editor));
-		$this->assertDenied(fn () => SoftDeletes::restore($r, 'posts', 1, $editor));
-		$this->assertDenied(fn () => SoftDeletes::forceDelete($r, 'posts', 1, $editor));
-		self::assertSame([], SoftDeletes::trashed($r, 'posts', user: $this->other));
-		$this->assertDenied(fn () => SoftDeletes::restore($r, 'posts', 1, $this->other));
-		$this->assertDenied(fn () => SoftDeletes::forceDelete($r, 'posts', 1, $this->other));
+		$this->assertDenied(fn () => $this->update($editor, 'posts', 1, ['deleted_at' => null]));
+		$this->assertDenied(fn () => SoftDeletes::trashed($editor, $posts)->fetchAll());
+		$this->assertDenied(fn () => SoftDeletes::restore($editor, $posts, 1));
+		$this->assertDenied(fn () => SoftDeletes::forceDelete($editor, $posts, 1));
+		self::assertSame([], SoftDeletes::trashed($other, $posts)->fetchAll());
+		$this->assertDenied(fn () => SoftDeletes::restore($other, $posts, 1));
+		$this->assertDenied(fn () => SoftDeletes::forceDelete($other, $posts, 1));
 
-		self::assertSame([['id' => 1]], SoftDeletes::trashed($r, 'posts', ['id'], $this->admin));
-		$restore = SoftDeletes::restore($r, 'posts', 1, $this->admin);
+		$trashedQuery = SoftDeletes::trashed($admin, $posts);
+		self::assertSame([['id' => 1]], $trashedQuery->select($trashedQuery->field('id'))->fetchAll());
+		$restore = SoftDeletes::restore($admin, $posts, 1);
 		self::assertCount(2, $restore->getExecutedWrites()[0]->command->getConditions());
-		self::assertSame(['deleted_at' => null], $r->get('posts', 1, ['deleted_at'], $editor));
+		self::assertSame(['deleted_at' => null], $this->get($editor, 'posts', 1, ['deleted_at']));
 
-		$r->delete('posts', 1, $editor);
-		$force = SoftDeletes::forceDelete($r, 'posts', 1, $this->admin);
+		$this->delete($editor, 'posts', 1);
+		$force = SoftDeletes::forceDelete($admin, $posts, 1);
 		self::assertSame(RowEffectOperation::Delete, $force->getExecutedWrites()[0]->operation);
 		self::assertCount(2, $force->getExecutedWrites()[0]->command->getConditions());
 		self::assertSame(0, (int) $this->pdo->query('SELECT COUNT(*) FROM posts')->fetchColumn());
@@ -368,37 +383,39 @@ final class BuiltinBehaviorsIntegrationTest extends TestCase
 
 	public function testEachTrashPermissionCoversOnlyItsOwnOperation(): void
 	{
-		$r = $this->repository;
-		$viewer = new BuiltinTestUser(9, 1, permission: SoftDeletePermission::ViewTrashed);
-		$restorer = new BuiltinTestUser(10, 1, permission: SoftDeletePermission::Restore);
-		$purger = new BuiltinTestUser(11, 1, permission: SoftDeletePermission::ForceDelete);
+		$admin = $this->runtime->forUser($this->admin);
+		$viewer = $this->runtime->forUser(new BuiltinTestUser(9, 1, permission: SoftDeletePermission::ViewTrashed));
+		$restorer = $this->runtime->forUser(new BuiltinTestUser(10, 1, permission: SoftDeletePermission::Restore));
+		$purger = $this->runtime->forUser(new BuiltinTestUser(11, 1, permission: SoftDeletePermission::ForceDelete));
+		$posts = $this->collection('posts');
 
 		foreach (['Visible', 'Protected'] as $title) {
-			$r->create('posts', ['title' => $title], $this->admin);
+			$this->create($admin, 'posts', ['title' => $title]);
 		}
-		$this->assertDenied(fn () => $r->delete('posts', 1, $purger));
-		$this->assertDenied(fn () => SoftDeletes::forceDelete($r, 'posts', 1, $purger));
-		$r->delete('posts', 1, $this->admin);
-		$r->delete('posts', 2, $this->admin);
+		$this->assertDenied(fn () => $this->delete($purger, 'posts', 1));
+		$this->assertDenied(fn () => SoftDeletes::forceDelete($purger, $posts, 1));
+		$this->delete($admin, 'posts', 1);
+		$this->delete($admin, 'posts', 2);
 
-		$this->assertDenied(fn () => $r->list('posts', user: $viewer));
-		self::assertSame([['title' => 'Visible']], SoftDeletes::trashed($r, 'posts', user: $viewer));
-		$this->assertDenied(fn () => SoftDeletes::trashed($r, 'posts', ['tenant_id'], $viewer));
-		$this->assertDenied(fn () => SoftDeletes::restore($r, 'posts', 1, $viewer));
-		$this->assertDenied(fn () => SoftDeletes::forceDelete($r, 'posts', 1, $restorer));
-		$this->assertDenied(fn () => SoftDeletes::restore($r, 'posts', 2, $restorer));
-		$this->assertDenied(fn () => SoftDeletes::forceDelete($r, 'posts', 2, $purger));
+		$this->assertDenied(fn () => $this->list($viewer, 'posts'));
+		self::assertSame([['title' => 'Visible']], SoftDeletes::trashed($viewer, $posts)->fetchAll());
+		$this->assertDenied(fn () => $this->projection($viewer, 'posts', ['tenant_id'], SoftDeletePermission::ViewTrashed)->fetchAll());
+		$this->assertDenied(fn () => SoftDeletes::restore($viewer, $posts, 1));
+		$this->assertDenied(fn () => SoftDeletes::forceDelete($restorer, $posts, 1));
+		$this->assertDenied(fn () => SoftDeletes::restore($restorer, $posts, 2));
+		$this->assertDenied(fn () => SoftDeletes::forceDelete($purger, $posts, 2));
 
-		SoftDeletes::restore($r, 'posts', 1, $restorer);
-		$this->assertDenied(fn () => $r->update('posts', 1, ['title' => 'Edited'], $restorer));
+		SoftDeletes::restore($restorer, $posts, 1);
+		$this->assertDenied(fn () => $this->update($restorer, 'posts', 1, ['title' => 'Edited']));
 		self::assertSame(
 			['title' => 'Visible', 'updated_by' => 10, 'deleted_at' => null],
-			$r->get('posts', 1, ['title', 'updated_by', 'deleted_at'], $this->admin),
+			$this->get($admin, 'posts', 1, ['title', 'updated_by', 'deleted_at']),
 		);
 
-		$r->delete('posts', 1, $this->admin);
-		SoftDeletes::forceDelete($r, 'posts', 1, $purger);
-		self::assertSame([['title' => 'Protected']], SoftDeletes::trashed($r, 'posts', ['title'], $this->admin));
+		$this->delete($admin, 'posts', 1);
+		SoftDeletes::forceDelete($purger, $posts, 1);
+		$q = SoftDeletes::trashed($admin, $posts);
+		self::assertSame([['title' => 'Protected']], $q->select($q->field('title'))->fetchAll());
 	}
 
 	public function testUnansweredPermissionCannotFallBackToAnAllowedCrudMethod(): void
@@ -406,68 +423,99 @@ final class BuiltinBehaviorsIntegrationTest extends TestCase
 		$definitions = $this->buildDefinitions();
 		$definitions->collection('posts')->policy(BuiltinCrudOnlyPolicy::class);
 		$registry = $definitions->build($this->services);
-		$r = RepositoryManager::fromRuntime($registry, $this->runtime, $this->services);
+		$posts = $registry->getCollection('posts');
+		self::assertNotNull($posts);
+		$admin = $this->rawRuntime->withServices($this->services)->forUser($this->admin);
 
-		$r->create('posts', ['title' => 'Original'], $this->admin);
-		$r->update('posts', 1, ['title' => 'Edited'], $this->admin);
-		self::assertSame([['title' => 'Edited']], $r->list('posts', ['title'], $this->admin));
-		$r->delete('posts', 1, $this->admin);
-		$this->assertDenied(fn () => SoftDeletes::trashed($r, 'posts', user: $this->admin));
-		$this->assertDenied(fn () => SoftDeletes::restore($r, 'posts', 1, $this->admin));
-		$this->assertDenied(fn () => SoftDeletes::forceDelete($r, 'posts', 1, $this->admin));
+		$session = $admin->session();
+		$session->create(['title' => 'Original'], $posts);
+		$session->flush();
+
+		$updateSession = $admin->session();
+		$updateSession->update(['title' => 'Edited'], $posts)->identity($posts->getKey(1));
+		$updateSession->flush();
+
+		$query = $admin->query($posts);
+		self::assertSame([['title' => 'Edited']], $query->select($query->field('title'))->fetchAll());
+
+		$deleteSession = $admin->session();
+		$deleteSession->remove($deleteSession->identify($posts, 1));
+		$deleteSession->flush();
+
+		$this->assertDenied(fn () => SoftDeletes::trashed($admin, $posts)->fetchAll());
+		$this->assertDenied(fn () => SoftDeletes::restore($admin, $posts, 1));
+		$this->assertDenied(fn () => SoftDeletes::forceDelete($admin, $posts, 1));
 	}
 
 	public function testBehaviorActionsRejectUnrelatedKeysAndWritePayloads(): void
 	{
-		foreach ([
-			[SoftDeletePermission::ViewTrashed, 1, null],
-			[SoftDeletePermission::Restore, null, null],
-			[SoftDeletePermission::Restore, 1, ['title' => 'Edited']],
-			[SoftDeletePermission::ForceDelete, 1, ['title']],
-		] as [$action, $key, $fields]) {
+		$admin = $this->runtime->forUser($this->admin);
+		$posts = $this->collection('posts');
+
+		$this->create($admin, 'posts', ['title' => 'Item']);
+		$this->delete($admin, 'posts', 1);
+
+		// ViewTrashed maps to List, so fetchOne($key) and Session::perform() are rejected.
+		$this->assertDenied(fn () => SoftDeletes::trashed($admin, $posts)->fetchOne(1));
+		$this->assertDenied(fn () => $admin->session()->perform($posts, SoftDeletePermission::ViewTrashed));
+
+		// Write permissions cannot be used on SelectQuery or without a key on Session::perform().
+		$this->assertDenied(fn () => $admin->query($posts, permission: SoftDeletePermission::Restore)->fetchAll());
+		$this->assertDenied(fn () => $admin->query($posts, permission: SoftDeletePermission::ForceDelete)->fetchAll());
+
+		foreach ([SoftDeletePermission::Restore, SoftDeletePermission::ForceDelete] as $action) {
 			try {
-				$this->repository->perform('posts', $action, $this->admin, $key, $fields);
-				self::fail('Expected invalid behavior action arguments.');
+				$admin->session()->perform($posts, $action);
+				self::fail('Expected missing key rejection.');
 			} catch (InvalidArgumentException $error) {
 				self::assertStringContainsString($action->name, $error->getMessage());
 			}
 		}
+
+		// Attaching caller write data to a Restore permission record is rejected.
+		$session = $admin->session();
+		$session->perform($posts, SoftDeletePermission::Restore, 1);
+		$record = $session->getRecords()->getByKey($posts->getKey(1));
+		self::assertNotNull($record);
+		$record->setValue('title', 'Edited');
+		$this->assertDenied(static fn () => $session->flush());
 	}
 
 	public function testTrashViewRequiresExplicitCoverageForRestrictedRelations(): void
 	{
-		$r = $this->repository;
-		$r->create('posts', ['title' => 'Post', 'comments' => [['title' => 'Reply']]], $this->admin);
-		$r->delete('posts', 1, $this->admin);
+		$admin = $this->runtime->forUser($this->admin);
+		$this->create($admin, 'posts', ['title' => 'Post', 'comments' => [['title' => 'Reply']]]);
+		$this->delete($admin, 'posts', 1);
 
-		$viewer = new BuiltinTestUser(9, 1, permission: SoftDeletePermission::ViewTrashed);
+		$viewerUser = new BuiltinTestUser(9, 1, permission: SoftDeletePermission::ViewTrashed);
+		$viewer = $this->runtime->forUser($viewerUser);
 		$fields = ['comments' => ['title']];
-		$this->assertDenied(fn () => SoftDeletes::trashed($r, 'posts', $fields, $viewer));
+		$this->assertDenied(fn () => $this->projection($viewer, 'posts', $fields, SoftDeletePermission::ViewTrashed)->fetchAll());
 
-		$viewer->includeComments = true;
-		self::assertSame([['comments' => [['title' => 'Reply']]]], SoftDeletes::trashed($r, 'posts', $fields, $viewer));
-		$this->assertDenied(fn () => SoftDeletes::trashed($r, 'posts', ['comments' => ['tenant_id']], $viewer));
-		$this->assertDenied(fn () => $r->list('comments', ['title'], $viewer));
+		$viewerUser->includeComments = true;
+		self::assertSame([['comments' => [['title' => 'Reply']]]], $this->projection($viewer, 'posts', $fields, SoftDeletePermission::ViewTrashed)->fetchAll());
+		$this->assertDenied(fn () => $this->projection($viewer, 'posts', ['comments' => ['tenant_id']], SoftDeletePermission::ViewTrashed)->fetchAll());
+		$this->assertDenied(fn () => $this->list($viewer, 'comments', ['title']));
 	}
 
 	public function testPerformViewTrashedWithSelfRelationAppliesOrdinaryScopeToNestedParent(): void
 	{
-		$this->repository->create('posts', ['title' => 'Live Parent'], $this->admin);
-		$this->repository->create('posts', ['title' => 'Trashed Parent'], $this->admin);
-		$this->repository->create('posts', ['title' => 'Child Of Live', 'parent_id' => 1], $this->admin);
-		$this->repository->create('posts', ['title' => 'Child Of Trashed', 'parent_id' => 2], $this->admin);
+		$admin = $this->runtime->forUser($this->admin);
+		$this->create($admin, 'posts', ['title' => 'Live Parent']);
+		$this->create($admin, 'posts', ['title' => 'Trashed Parent']);
+		$this->create($admin, 'posts', ['title' => 'Child Of Live', 'parent_id' => 1]);
+		$this->create($admin, 'posts', ['title' => 'Child Of Trashed', 'parent_id' => 2]);
 
-		$this->repository->delete('posts', 2, $this->admin);
-		$this->repository->delete('posts', 3, $this->admin);
-		$this->repository->delete('posts', 4, $this->admin);
+		$this->delete($admin, 'posts', 2);
+		$this->delete($admin, 'posts', 3);
+		$this->delete($admin, 'posts', 4);
 
-		$trashed = $this->repository->perform(
+		$trashed = $this->projection(
+			$admin,
 			'posts',
+			['id', 'title', 'parent' => ['id', 'title']],
 			SoftDeletePermission::ViewTrashed,
-			$this->admin,
-			fields: ['id', 'title', 'parent' => ['id', 'title']],
-		);
-		self::assertIsArray($trashed);
+		)->fetchAll();
 
 		$byTitle = array_column($trashed, null, 'title');
 		self::assertArrayNotHasKey('Live Parent', $byTitle);
@@ -477,22 +525,24 @@ final class BuiltinBehaviorsIntegrationTest extends TestCase
 
 	public function testSlugsHandleStoredPendingAndSelfCollisionsAndPartialChanges(): void
 	{
-		$r = $this->repository;
-		$r->create('posts', ['title' => 'Olá, Mundo!', 'comments' => [['title' => 'Hi'], ['title' => 'Hi']]], $this->admin);
-		self::assertSame(['hi', 'hi-2'], array_column($r->list('comments', ['slug'], $this->admin), 'slug'));
+		$admin = $this->runtime->forUser($this->admin);
+		$guest = $this->runtime->forUser(null);
 
-		$r->create('posts', ['title' => 'Ola Mundo'], $this->admin);
-		$r->update('posts', 2, ['title' => 'OLA MUNDO'], $this->admin);
-		self::assertSame(['ola-mundo', 'ola-mundo-2'], array_column($r->list('posts', ['slug'], $this->admin), 'slug'));
+		$this->create($admin, 'posts', ['title' => 'Olá, Mundo!', 'comments' => [['title' => 'Hi'], ['title' => 'Hi']]]);
+		self::assertSame(['hi', 'hi-2'], array_column($this->list($admin, 'comments', ['slug']), 'slug'));
 
-		$r->delete('posts', 1, $this->admin);
-		$r->create('posts', ['title' => 'ola mundo'], $this->admin);
-		self::assertSame('ola-mundo-3', $r->get('posts', 3, user: $this->admin)['slug']);
+		$this->create($admin, 'posts', ['title' => 'Ola Mundo']);
+		$this->update($admin, 'posts', 2, ['title' => 'OLA MUNDO']);
+		self::assertSame(['ola-mundo', 'ola-mundo-2'], array_column($this->list($admin, 'posts', ['slug']), 'slug'));
 
-		$r->create('notes', ['title' => 'News', 'section' => 'Tech']);
-		$r->update('notes', 1, ['title' => 'New version']);
-		self::assertSame('tech-new-version', $r->get('notes', 1)['path']);
-		$this->assertDenied(fn () => $r->update('notes', 1, ['path' => 'forged']), guest: true);
+		$this->delete($admin, 'posts', 1);
+		$this->create($admin, 'posts', ['title' => 'ola mundo']);
+		self::assertSame('ola-mundo-3', $this->get($admin, 'posts', 3)['slug']);
+
+		$this->create($guest, 'notes', ['title' => 'News', 'section' => 'Tech']);
+		$this->update($guest, 'notes', 1, ['title' => 'New version']);
+		self::assertSame('tech-new-version', $this->get($guest, 'notes', 1)['path']);
+		$this->assertDenied(fn () => $this->update($guest, 'notes', 1, ['path' => 'forged']), guest: true);
 	}
 
 	public function testStrictLogsShareFlushAndResolveGeneratedIdsWhileOptionalLogsFollowCommit(): void
@@ -506,10 +556,11 @@ final class BuiltinBehaviorsIntegrationTest extends TestCase
 			. 'BEGIN SELECT capture_transaction(NEW.collection); END'
 		);
 
-		$result = $this->repository->create('posts', [
+		$admin = $this->runtime->forUser($this->admin);
+		$result = $this->create($admin, 'posts', [
 			'title' => 'Post',
 			'comments' => [['title' => 'Reply']],
-		], $this->admin);
+		]);
 
 		self::assertCount(3, $result->getExecutedWrites());
 		self::assertSame(['posts' => true, 'comments' => false], $transactions);
@@ -526,27 +577,29 @@ final class BuiltinBehaviorsIntegrationTest extends TestCase
 			$this->pdo->query('SELECT actor_id FROM audit_logs ORDER BY id')->fetchAll(PDO::FETCH_COLUMN),
 		);
 
-		$this->repository->update('posts', 1, ['title' => 'Revision'], $this->admin);
+		$this->update($admin, 'posts', 1, ['title' => 'Revision']);
 		self::assertSame('update', $this->pdo->query('SELECT action FROM audit_logs WHERE id = 3')->fetchColumn());
 	}
 
 	public function testAuditFailureAbortsStrictGraphButNotBestEffortWrite(): void
 	{
 		$this->pdo->exec('DROP TABLE audit_logs');
+		$admin = $this->runtime->forUser($this->admin);
+		$guest = $this->runtime->forUser(null);
 
 		try {
-			$this->repository->create('posts', ['title' => 'Root', 'comments' => [['title' => 'Reply']]], $this->admin);
+			$this->create($admin, 'posts', ['title' => 'Root', 'comments' => [['title' => 'Reply']]]);
 			self::fail('Expected strict audit failure.');
 		} catch (Throwable $error) {
 			self::assertStringContainsString('audit_logs', $error->getMessage());
 		}
 
 		self::assertFalse($this->pdo->inTransaction());
-		self::assertSame([], $this->repository->list('posts', user: $this->admin));
-		self::assertSame([], $this->repository->list('comments', user: $this->admin));
+		self::assertSame([], $this->list($admin, 'posts'));
+		self::assertSame([], $this->list($admin, 'comments'));
 
-		$this->repository->create('notes', ['title' => 'Still committed']);
-		self::assertSame('Still committed', $this->repository->get('notes', 1)['title']);
+		$this->create($guest, 'notes', ['title' => 'Still committed']);
+		self::assertSame('Still committed', $this->get($guest, 'notes', 1)['title']);
 	}
 
 	public function testValidationRollsBackStrictLogAndSkipsOptionalAudit(): void
@@ -560,8 +613,10 @@ final class BuiltinBehaviorsIntegrationTest extends TestCase
 			. 'BEGIN SELECT capture_attempt(NEW.collection); END'
 		);
 
+		$admin = $this->runtime->forUser($this->admin);
+
 		try {
-			$this->repository->create('posts', ['title' => 'Root', 'comments' => [['title' => '']]], $this->admin);
+			$this->create($admin, 'posts', ['title' => 'Root', 'comments' => [['title' => '']]]);
 			self::fail('Expected invalid child.');
 		} catch (BuiltinValidationException $error) {
 			self::assertStringContainsString('title', $error->getMessage());
@@ -573,91 +628,142 @@ final class BuiltinBehaviorsIntegrationTest extends TestCase
 		}
 	}
 
+	public function testMultiRootFlushValidatesAllRootsRollsBackStrictLogsAndPreservesPerRootPermissions(): void
+	{
+		$admin = $this->runtime->forUser($this->admin);
+		$posts = $this->collection('posts');
+		$notes = $this->collection('notes');
+
+		// 1. Multi-root batch where root 1 is valid (strict audit) and root 2 fails validation rolls back everything.
+		$failingSession = $admin->session();
+		$failingSession->create(['title' => 'Valid Post'], $posts);
+		$failingSession->create(['title' => '   '], $notes);
+
+		try {
+			$failingSession->flush();
+			self::fail('Expected multi-root validation failure.');
+		} catch (BuiltinValidationException $error) {
+			self::assertStringContainsString('title', $error->getMessage());
+		}
+
+		self::assertFalse($this->pdo->inTransaction());
+		foreach (['posts', 'notes', 'audit_logs'] as $table) {
+			self::assertSame(0, (int) $this->pdo->query("SELECT COUNT(*) FROM {$table}")->fetchColumn());
+		}
+
+		// 2. Multi-root batch mixing an ordinary update on live post #1 and SoftDeletePermission::Restore on trashed post #2.
+		$this->create($admin, 'posts', ['title' => 'Live One']);
+		$this->create($admin, 'posts', ['title' => 'Trashed Two']);
+		$this->delete($admin, 'posts', 2);
+
+		$mixed = $admin->session();
+		$mixed->update(['title' => 'Live One Edited'], $posts)->identity($posts->getKey(1));
+		$mixed->perform($posts, SoftDeletePermission::Restore, 2);
+		$mixed->flush();
+
+		self::assertSame('Live One Edited', $this->get($admin, 'posts', 1)['title']);
+		self::assertNull($this->get($admin, 'posts', 2)['deleted_at']);
+		self::assertSame(
+			[
+				['record_id' => '1', 'action' => 'insert'],
+				['record_id' => '2', 'action' => 'insert'],
+				['record_id' => '2', 'action' => 'delete'],
+				['record_id' => '2', 'action' => 'Restore'],
+				['record_id' => '1', 'action' => 'update'],
+			],
+			$this->pdo->query('SELECT record_id, action FROM audit_logs ORDER BY id')->fetchAll(PDO::FETCH_ASSOC),
+		);
+	}
+
 	public function testWithoutAuthorizationEnforcesAllBuiltInBehaviorsAndValidation(): void
 	{
-		$trusted = $this->repository->withoutAuthorization();
 		$created = $this->clock->now();
-		$bob = new BuiltinTestUser(8, 1);
+		$bobUser = new BuiltinTestUser(8, 1);
+		$adminTrusted = $this->runtime->forUser($this->admin)->withoutAuthorization();
+		$bobTrusted = $this->runtime->forUser($bobUser)->withoutAuthorization();
+		$otherTrusted = $this->runtime->forUser($this->other)->withoutAuthorization();
+		$guestTrusted = $this->runtime->withoutAuthorization();
+		$posts = $this->collection('posts');
 
 		// Scope planner keeps behavior scopes and omits policy.* when includePolicies is false.
-		$posts = $this->registry->getCollection('posts');
-		self::assertNotNull($posts);
 		$viewer = new BuiltinTestUser(9, 1, permission: SoftDeletePermission::ViewTrashed);
-		$withPolicies = $this->repository->getScopePlanner()->plan(ScopeSet::empty(), [$posts], $viewer);
-		$withoutPolicies = $this->repository->getScopePlanner()->plan(ScopeSet::empty(), [$posts], $viewer, includePolicies: false);
+		$planner = new QueryScopePlanner(new BehaviorResolver($this->services), new PolicyResolver($this->services));
+		$withPolicies = $planner->plan(ScopeSet::empty(), [$posts], $viewer);
+		$withoutPolicies = $planner->plan(ScopeSet::empty(), [$posts], $viewer, includePolicies: false);
 		self::assertSame(['scope.tenant', 'scope.live', 'policy.unprotected'], array_column($withPolicies->getScopes()->forCollection($posts), 'name'));
 		self::assertSame(['scope.tenant', 'scope.live'], array_column($withoutPolicies->getScopes()->forCollection($posts), 'name'));
 
 		// TenantScoped: missing tenant denied, cross-tenant isolated, forged tenant_id and cross-tenant FK rejected.
-		$this->assertDenied(fn () => $trusted->list('posts'), guest: true);
-		$this->assertDenied(fn () => $trusted->create('posts', ['title' => 'No tenant']), guest: true);
+		$this->assertDenied(fn () => $this->list($guestTrusted, 'posts'), guest: true);
+		$this->assertDenied(fn () => $this->create($guestTrusted, 'posts', ['title' => 'No tenant']), guest: true);
 
-		$trusted->create('posts', [
+		$this->create($adminTrusted, 'posts', [
 			'title' => 'Olá Mundo',
 			'comments' => [['title' => 'First']],
-		], $this->admin);
-		$trusted->create('posts', ['title' => 'Ola Mundo'], $bob);
-		$trusted->create('posts', ['title' => 'Ola Mundo'], $this->other);
+		]);
+		$this->create($bobTrusted, 'posts', ['title' => 'Ola Mundo']);
+		$this->create($otherTrusted, 'posts', ['title' => 'Ola Mundo']);
 
 		// Slug collisions grouped by tenant_id + forged slug rejected.
-		self::assertSame(['ola-mundo', 'ola-mundo-2'], array_column($trusted->list('posts', ['slug'], $this->admin), 'slug'));
-		self::assertSame('ola-mundo', $trusted->get('posts', 3, ['slug'], $this->other)['slug']);
-		$this->assertDenied(fn () => $trusted->create('posts', ['title' => 'Bad', 'slug' => 'forged'], $this->admin));
-		$this->assertDenied(fn () => $trusted->update('posts', 1, ['slug' => 'forged'], $this->admin));
+		self::assertSame(['ola-mundo', 'ola-mundo-2'], array_column($this->list($adminTrusted, 'posts', ['slug']), 'slug'));
+		self::assertSame('ola-mundo', $this->get($otherTrusted, 'posts', 3, ['slug'])['slug']);
+		$this->assertDenied(fn () => $this->create($adminTrusted, 'posts', ['title' => 'Bad', 'slug' => 'forged']));
+		$this->assertDenied(fn () => $this->update($adminTrusted, 'posts', 1, ['slug' => 'forged']));
 
 		// Cross-tenant read/update/delete, forged tenant_id, and cross-tenant FK rejected even under withoutAuthorization().
-		self::assertNull($trusted->get('posts', 1, ['id'], $this->other));
-		$this->assertDenied(fn () => $trusted->update('posts', 1, ['title' => 'Hacked'], $this->other));
-		$this->assertDenied(fn () => $trusted->delete('posts', 1, $this->other));
-		$this->assertDenied(fn () => $trusted->create('posts', ['title' => 'Forge', 'tenant_id' => 2], $this->admin));
-		$this->assertDenied(fn () => $trusted->update('posts', 1, ['tenant_id' => 2], $this->admin));
-		$this->assertDenied(fn () => $trusted->create('posts', [
+		self::assertNull($this->get($otherTrusted, 'posts', 1, ['id']));
+		$this->assertDenied(fn () => $this->update($otherTrusted, 'posts', 1, ['title' => 'Hacked']));
+		$this->assertDenied(fn () => $this->delete($otherTrusted, 'posts', 1));
+		$this->assertDenied(fn () => $this->create($adminTrusted, 'posts', ['title' => 'Forge', 'tenant_id' => 2]));
+		$this->assertDenied(fn () => $this->update($adminTrusted, 'posts', 1, ['tenant_id' => 2]));
+		$this->assertDenied(fn () => $this->create($adminTrusted, 'posts', [
 			'title' => 'Forge Child',
 			'comments' => [['title' => 'Child', 'tenant_id' => 2]],
-		], $this->admin));
-		$this->assertDenied(fn () => $trusted->create('comments', ['post_id' => 1, 'title' => 'Cross FK'], $this->other));
-		$trusted->create('comments', ['post_id' => 3, 'title' => 'Tenant 2 comment'], $this->other);
-		$this->assertDenied(fn () => $trusted->update('comments', 2, ['post_id' => 1], $this->other));
+		]));
+		$this->assertDenied(fn () => $this->create($otherTrusted, 'comments', ['post_id' => 1, 'title' => 'Cross FK']));
+		$this->create($otherTrusted, 'comments', ['post_id' => 3, 'title' => 'Tenant 2 comment']);
+		$this->assertDenied(fn () => $this->update($otherTrusted, 'comments', 2, ['post_id' => 1]));
 
 		// SoftDeletes: direct deleted_at writes rejected; ordinary delete soft-deletes; trash permissions still scope tenant & trashed.
-		$this->assertDenied(fn () => $trusted->create('posts', ['title' => 'Pre-deleted', 'deleted_at' => $created], $this->admin));
-		$this->assertDenied(fn () => $trusted->update('posts', 1, ['deleted_at' => $created], $this->admin));
-		$deleteWrite = $trusted->delete('posts', 2, $bob)->getExecutedWrites()[0];
+		$this->assertDenied(fn () => $this->create($adminTrusted, 'posts', ['title' => 'Pre-deleted', 'deleted_at' => $created]));
+		$this->assertDenied(fn () => $this->update($adminTrusted, 'posts', 1, ['deleted_at' => $created]));
+		$deleteWrite = $this->delete($bobTrusted, 'posts', 2)->getExecutedWrites()[0];
 		self::assertSame(RowEffectOperation::Update, $deleteWrite->operation);
 		self::assertTrue($deleteWrite->removesRecord);
-		self::assertNull($trusted->get('posts', 2, ['id'], $bob));
-		$this->assertDenied(fn () => $trusted->update('posts', 2, ['title' => 'Dead'], $bob));
-		self::assertSame([], SoftDeletes::trashed($trusted, 'posts', ['id'], $this->other));
-		$this->assertDenied(fn () => SoftDeletes::restore($trusted, 'posts', 2, $this->other));
-		$this->assertDenied(fn () => SoftDeletes::forceDelete($trusted, 'posts', 2, $this->other));
+		self::assertNull($this->get($bobTrusted, 'posts', 2, ['id']));
+		$this->assertDenied(fn () => $this->update($bobTrusted, 'posts', 2, ['title' => 'Dead']));
+		$otherTrashed = SoftDeletes::trashed($otherTrusted, $posts);
+		self::assertSame([], $otherTrashed->select($otherTrashed->field('id'))->fetchAll());
+		$this->assertDenied(fn () => SoftDeletes::restore($otherTrusted, $posts, 2));
+		$this->assertDenied(fn () => SoftDeletes::forceDelete($otherTrusted, $posts, 2));
 
 		// Restore and forceDelete succeed under withoutAuthorization() for same-tenant trashed row (even for user without trash policy permission).
-		SoftDeletes::restore($trusted, 'posts', 2, $bob);
-		self::assertSame('Ola Mundo', $trusted->get('posts', 2, ['title'], $bob)['title']);
-		$this->assertDenied(fn () => SoftDeletes::restore($trusted, 'posts', 2, $bob));
-		$trusted->delete('posts', 2, $bob);
-		$force = SoftDeletes::forceDelete($trusted, 'posts', 2, $bob);
+		SoftDeletes::restore($bobTrusted, $posts, 2);
+		self::assertSame('Ola Mundo', $this->get($bobTrusted, 'posts', 2, ['title'])['title']);
+		$this->assertDenied(fn () => SoftDeletes::restore($bobTrusted, $posts, 2));
+		$this->delete($bobTrusted, 'posts', 2);
+		$force = SoftDeletes::forceDelete($bobTrusted, $posts, 2);
 		self::assertSame(RowEffectOperation::Delete, $force->getExecutedWrites()[0]->operation);
 
 		// Timestamps & Blameable remain enforced under withoutAuthorization().
-		$trusted->create('notes', [
+		$this->create($adminTrusted, 'notes', [
 			'title' => 'Note 1',
 			'created_by' => 999,
 			'updated_by' => 999,
 			'created_at' => $created->modify('-1 day'),
-		], $this->admin);
-		$note = $trusted->get('notes', 1);
+		]);
+		$note = $this->get($guestTrusted, 'notes', 1);
 		self::assertSame(7, $note['created_by']);
 		self::assertEquals($created, $note['created_at']);
 
 		$this->clock->time = $created->modify('+1 hour');
-		$trusted->update('notes', 1, ['title' => 'Edited']);
-		$note = $trusted->get('notes', 1);
+		$this->update($guestTrusted, 'notes', 1, ['title' => 'Edited']);
+		$note = $this->get($guestTrusted, 'notes', 1);
 		self::assertSame(7, $note['created_by']);
 		self::assertNull($note['updated_by']);
 		self::assertEquals($this->clock->now(), $note['updated_at']);
-		$this->assertDenied(fn () => $trusted->update('notes', 1, ['created_by' => 1]), guest: true);
-		$this->assertDenied(fn () => $trusted->update('notes', 1, ['created_at' => $this->clock->now()]), guest: true);
+		$this->assertDenied(fn () => $this->update($guestTrusted, 'notes', 1, ['created_by' => 1]), guest: true);
+		$this->assertDenied(fn () => $this->update($guestTrusted, 'notes', 1, ['created_at' => $this->clock->now()]), guest: true);
 	}
 
 	public function testAuditableValidationAndCompositeKeyRules(): void
@@ -700,8 +806,10 @@ final class BuiltinBehaviorsIntegrationTest extends TestCase
 			->field('role', 'string')->end();
 
 		$registry = $defs->build($services);
-		$repo = RepositoryManager::fromRuntime($registry, $runtime, $services);
-		$repo->create('memberships', ['org_id' => 10, 'user_id' => 20, 'role' => 'admin'], $this->admin);
+		$request = $runtime->withServices($services)->forUser($this->admin);
+		$session = $request->session();
+		$session->create(['org_id' => 10, 'user_id' => 20, 'role' => 'admin'], $registry->getCollection('memberships'));
+		$session->flush();
 
 		$recordId = $pdo->query('SELECT record_id FROM audit_logs WHERE id = 1')->fetchColumn();
 		self::assertSame('{"org_id":10,"user_id":20}', $recordId);
@@ -717,11 +825,12 @@ final class BuiltinBehaviorsIntegrationTest extends TestCase
 			->field('name', 'string')->end();
 		$pdo->exec('CREATE TABLE composite_auto (tenant_id INTEGER NOT NULL, seq INTEGER, name TEXT NOT NULL)');
 		$regAuto = $defsAuto->build($services);
-		$repoAuto = RepositoryManager::fromRuntime($regAuto, $runtime, $services);
 
 		$this->expectException(InvalidArgumentException::class);
 		$this->expectExceptionMessage('composite keys');
-		$repoAuto->create('composite_auto', ['tenant_id' => 1, 'name' => 'A'], $this->admin);
+		$autoSession = $request->session();
+		$autoSession->create(['tenant_id' => 1, 'name' => 'A'], $regAuto->getCollection('composite_auto'));
+		$autoSession->flush();
 	}
 
 	public function testStrictAuditAppendIsNonRecursiveEvenWithRegistryBehavior(): void
@@ -749,12 +858,96 @@ final class BuiltinBehaviorsIntegrationTest extends TestCase
 			->field('title', 'string')->end();
 
 		$registry = $defs->build($services);
-		$repo = RepositoryManager::fromRuntime($registry, $runtime, $services);
+		$request = $runtime->withServices($services)->forUser($this->admin);
+		$session = $request->session();
+		$session->create(['title' => 'First'], $registry->getCollection('items'));
+		$result = $session->flush();
 
-		$result = $repo->create('items', ['title' => 'First'], $this->admin);
 		self::assertCount(2, $result->getExecutedWrites());
 		self::assertSame(['items'], $spy->transformedCollections);
 		self::assertSame(1, (int) $pdo->query('SELECT COUNT(*) FROM audit_logs')->fetchColumn());
+	}
+
+	private function collection(string $name): CollectionInterface
+	{
+		$collection = $this->registry->getCollection($name);
+		self::assertNotNull($collection);
+
+		return $collection;
+	}
+
+	/** @param array<int|string, mixed> $fields */
+	private function projection(DataRuntime $runtime, string $name, array $fields = ['*'], ?UnitEnum $permission = null): SelectQuery
+	{
+		$query = $runtime->query($this->collection($name), $permission);
+		if ($fields === ['*']) {
+			return $query;
+		}
+		$selected = [];
+		foreach ($fields as $key => $value) {
+			$field = is_int($key) ? $value : $key;
+			if ($query->getCollection()->hasRelation($field)) {
+				$relation = $query->relation($field);
+				$children = is_array($value) ? $value : ['*'];
+				$relation->select(...($children === ['*'] ? [$relation->all()] : $children));
+			} else {
+				$selected[] = $field === '*' ? $query->all() : $query->field($field);
+			}
+		}
+		if ($selected === []) {
+			$query->getSelections()->clearDefault();
+		} else {
+			$query->select(...$selected);
+		}
+
+		return $query;
+	}
+
+	/**
+	 * @param array<int|string, mixed> $fields
+	 * @return array<string, mixed>|null
+	 */
+	private function get(DataRuntime $runtime, string $name, int|Key $id, array $fields = ['*']): ?array
+	{
+		/** @var array<string, mixed>|null */
+		return $this->projection($runtime, $name, $fields)->fetchOne($id);
+	}
+
+	/**
+	 * @param array<int|string, mixed> $fields
+	 * @return list<array<string, mixed>>
+	 */
+	private function list(DataRuntime $runtime, string $name, array $fields = ['*']): array
+	{
+		/** @var list<array<string, mixed>> */
+		return $this->projection($runtime, $name, $fields)->fetchAll();
+	}
+
+	/** @param array<string, mixed> $data */
+	private function create(DataRuntime $runtime, string $name, array $data): FlushResult
+	{
+		$session = $runtime->session();
+		$session->create($data, $this->collection($name));
+
+		return $session->flush();
+	}
+
+	/** @param array<string, mixed> $data */
+	private function update(DataRuntime $runtime, string $name, int|Key $id, array $data): FlushResult
+	{
+		$collection = $this->collection($name);
+		$session = $runtime->session();
+		$session->update($data, $collection)->identity($collection->getKey($id));
+
+		return $session->flush();
+	}
+
+	private function delete(DataRuntime $runtime, string $name, int|Key $id): FlushResult
+	{
+		$session = $runtime->session();
+		$session->remove($session->identify($this->collection($name), $id));
+
+		return $session->flush();
 	}
 
 	private function assertDenied(Closure $call, bool $guest = false): void

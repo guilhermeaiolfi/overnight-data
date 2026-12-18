@@ -8,6 +8,7 @@ use InvalidArgumentException;
 use ON\Data\Database\QueryExecutorInterface;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Mapper\Mapping;
+use ON\Data\Operation\Execution;
 use ON\Data\Query\Expression\AliasedExpression;
 use ON\Data\Query\Expression\FieldRef;
 use ON\Data\Query\Expression\ValueExpressionInterface;
@@ -21,6 +22,7 @@ use ON\Data\Schema\RepresentationFieldSchema;
 use ON\Data\Schema\RepresentationSchema;
 use ReflectionClass;
 use stdClass;
+use UnitEnum;
 
 /**
  * Reopens a {@see RepresentationSchema} as a {@see SelectQuery} and applies
@@ -35,8 +37,10 @@ final class SchemaQueryBuilder
 		?QueryExecutorInterface $executor = null,
 		?ConversionGateway $gateway = null,
 		?ScopeContext $scopeContext = null,
+		?Execution $execution = null,
+		?UnitEnum $permission = null,
 	): SelectQuery {
-		$query = new SelectQuery($schema->getCollection(), $executor, $gateway, $scopeContext);
+		$query = new SelectQuery($schema->getCollection(), $executor, $gateway, $scopeContext, $execution, $permission);
 		self::applyLevel($query, $schema);
 
 		return $query;

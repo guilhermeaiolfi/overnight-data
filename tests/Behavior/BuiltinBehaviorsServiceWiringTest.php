@@ -21,7 +21,6 @@ use ON\Data\DataRuntime;
 use ON\Data\DataRuntimeProvider;
 use ON\Data\Definition\Definitions;
 use ON\Data\Policy\AllowAllPolicy;
-use ON\Data\Repository\RepositoryManager;
 use ON\Data\Support\SimpleServiceResolver;
 use PDO;
 use PHPUnit\Framework\TestCase;
@@ -71,12 +70,18 @@ final class BuiltinBehaviorsServiceWiringTest extends TestCase
 		$runtime = $services->resolve(DataRuntimeProvider::class)->get();
 		self::assertSame(1, $runtimeCalls);
 
-		$repository = RepositoryManager::fromRuntime($registry, $runtime, $services);
+		$posts = $registry->getCollection('posts');
+		self::assertNotNull($posts);
 		$user = new WiringActorUser('usr-1', 1);
-		$repository->create('posts', ['title' => 'Lazy Runtime'], $user);
+		$request = $runtime->withServices($services)->forUser($user);
+		$session = $request->session();
+		$session->create(['title' => 'Lazy Runtime'], $posts);
+		$session->flush();
 
 		self::assertSame(1, $runtimeCalls, 'DataRuntimeProvider must memoize the resolved DataRuntime.');
-		self::assertSame('lazy-runtime', $repository->get('posts', 1, ['slug'], $user)['slug']);
+		$query = $request->query($posts);
+		$row = $query->select($query->field('slug'))->fetchOne(1);
+		self::assertSame('lazy-runtime', $row['slug']);
 	}
 
 	public function testLateBindingOfRuntimeAndTenantResolverAfterOfflineBuild(): void
@@ -90,12 +95,15 @@ final class BuiltinBehaviorsServiceWiringTest extends TestCase
 
 		$pdo = $this->createSqlitePdo();
 		$runtime = (new SqlRuntimeFactory())->create($pdo);
-		$repository = RepositoryManager::fromRuntime($registry, $runtime, $services);
+		$posts = $registry->getCollection('posts');
+		self::assertNotNull($posts);
 		$user = new WiringActorUser('usr-42', 1);
+		$request = $runtime->withServices($services)->forUser($user);
 
 		// Before binding TenantResolverInterface, running TenantScoped fails clearly.
 		try {
-			$repository->list('posts', ['id'], $user);
+			$query = $request->query($posts);
+			$query->select($query->field('id'))->fetchAll();
 			self::fail('Expected missing TenantResolverInterface to fail at runtime.');
 		} catch (LogicException $error) {
 			self::assertStringContainsString('TenantResolverInterface', $error->getMessage());
@@ -110,8 +118,11 @@ final class BuiltinBehaviorsServiceWiringTest extends TestCase
 		});
 		$services->instance(DataRuntime::class, $runtime);
 
-		$repository->create('posts', ['title' => 'Late Bound'], $user);
-		$row = $repository->get('posts', 1, ['slug', 'tenant_id', 'created_by'], $user);
+		$session = $request->session();
+		$session->create(['title' => 'Late Bound'], $posts);
+		$session->flush();
+		$query = $request->query($posts);
+		$row = $query->select($query->field('slug'), $query->field('tenant_id'), $query->field('created_by'))->fetchOne(1);
 		self::assertSame(['slug' => 'late-bound', 'tenant_id' => 1, 'created_by' => 'usr-42'], $row);
 	}
 
@@ -135,12 +146,15 @@ final class BuiltinBehaviorsServiceWiringTest extends TestCase
 		$pdo = new PDO('sqlite::memory:');
 		$pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
 		$pdo->exec('CREATE TABLE articles (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, slug TEXT NOT NULL UNIQUE)');
-		$runtime = (new SqlRuntimeFactory())->create($pdo);
-		$repository = RepositoryManager::fromRuntime($registry, $runtime, $services);
+		$runtime = (new SqlRuntimeFactory())->create($pdo)->withServices($services)->forUser(null);
+		$articles = $registry->getCollection('articles');
+		self::assertNotNull($articles);
 
 		$this->expectException(LogicException::class);
 		$this->expectExceptionMessage('DataRuntimeProvider');
-		$repository->create('articles', ['title' => 'Needs Runtime']);
+		$session = $runtime->session();
+		$session->create(['title' => 'Needs Runtime'], $articles);
+		$session->flush();
 	}
 
 	public function testExplicitOverridesArePreservedAndSharedClockActorOverridesPropagate(): void
@@ -203,18 +217,26 @@ final class BuiltinBehaviorsServiceWiringTest extends TestCase
 		self::assertSame($overrideTimestamps, $services->resolve(Timestamps::class));
 
 		$registry = $this->createAllBehaviorsDefinitions()->build($services);
-		$repository = RepositoryManager::fromRuntime($registry, $runtime, $services);
+		$posts = $registry->getCollection('posts');
+		self::assertNotNull($posts);
 		$caller = ['actor' => 'svc-bot', 'tenant' => 5];
+		$request = $runtime->withServices($services)->forUser($caller);
 
-		$repository->create('posts', ['title' => 'Override Check'], $caller);
-		$row = $repository->get('posts', 1, ['created_at', 'created_by', 'tenant_id'], $caller);
+		$session = $request->session();
+		$session->create(['title' => 'Override Check'], $posts);
+		$session->flush();
+
+		$query = $request->query($posts);
+		$row = $query->select($query->field('created_at'), $query->field('created_by'), $query->field('tenant_id'))->fetchOne(1);
 		self::assertNotNull($row);
 		// Timestamps used explicit override clock (2020), while SoftDeletes/Auditable use sharedClock (2026).
 		self::assertEquals($customTimestampsClock, $row['created_at']);
 		self::assertSame('svc-bot', $row['created_by']);
 		self::assertSame(5, $row['tenant_id']);
 
-		$deleted = $repository->delete('posts', 1, $caller)->getExecutedWrites()[0];
+		$deleteSession = $request->session();
+		$deleteSession->remove($deleteSession->identify($posts, 1));
+		$deleted = $deleteSession->flush()->getExecutedWrites()[0];
 		self::assertEquals($fixedTime, $deleted->values['deleted_at']);
 		self::assertEquals($customTimestampsClock, $deleted->values['updated_at']);
 
@@ -230,8 +252,12 @@ final class BuiltinBehaviorsServiceWiringTest extends TestCase
 				return $this->now;
 			}
 		});
-		$repository->create('posts', ['title' => 'Second Post'], $caller);
-		$secondDeleted = $repository->delete('posts', 2, $caller)->getExecutedWrites()[0];
+		$secondSession = $request->session();
+		$secondSession->create(['title' => 'Second Post'], $posts);
+		$secondSession->flush();
+		$secondDelete = $request->session();
+		$secondDelete->remove($secondDelete->identify($posts, 2));
+		$secondDeleted = $secondDelete->flush()->getExecutedWrites()[0];
 		self::assertEquals($later, $secondDeleted->values['deleted_at']);
 	}
 
