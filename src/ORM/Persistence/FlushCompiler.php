@@ -23,7 +23,7 @@ use UnitEnum;
  *   origin: string,
  *   order: int,
  *   fromRecordNewInsert: bool,
- *   fromRelation: bool,
+ *   relationOwnerHash: ?string,
  * }
  */
 final class FlushCompiler
@@ -61,7 +61,7 @@ final class FlushCompiler
 					'origin' => $origin,
 					'order' => $orderIndex++,
 					'fromRecordNewInsert' => $record->isNew(),
-					'fromRelation' => false,
+					'relationOwnerHash' => null,
 				];
 			}
 		}
@@ -87,7 +87,7 @@ final class FlushCompiler
 					'origin' => $origin,
 					'order' => $orderIndex++,
 					'fromRecordNewInsert' => false,
-					'fromRelation' => true,
+					'relationOwnerHash' => $relationChange->getOwner()->getStateHash(),
 				];
 			}
 		}
@@ -140,19 +140,10 @@ final class FlushCompiler
 				[$write, $minOrder] = $compiled;
 				$write->assertExecutableTarget();
 
-				$hasRelationOrigin = false;
-				foreach ($items as $entry) {
-					if ($entry['fromRelation']) {
-						$hasRelationOrigin = true;
-
-						break;
-					}
-				}
-
 				$initialEntries[] = [
 					'write' => $write,
 					'order' => $minOrder,
-					'hasRelationOrigin' => $hasRelationOrigin,
+					'hasRelationOrigin' => $write->relationOwnerHash !== null,
 				];
 			}
 		}
@@ -588,10 +579,12 @@ final class FlushCompiler
 
 		$expected = $items[0]['effect']->expectedAffectedRows;
 		$origins = [$items[0]['origin']];
+		$relationOwnerHash = $items[0]['relationOwnerHash'];
 		$minOrder = $items[0]['order'];
 
 		foreach (array_slice($items, 1) as $item) {
 			$origins[] = $item['origin'];
+			$relationOwnerHash ??= $item['relationOwnerHash'];
 			$minOrder = min($minOrder, $item['order']);
 			$mergedExpected = $expected->intersect($item['effect']->expectedAffectedRows);
 			if ($mergedExpected === null) {
@@ -715,6 +708,7 @@ final class FlushCompiler
 				$rawAgreements,
 				array_values(array_unique($origins)),
 				$fieldOrigins,
+				relationOwnerHash: $relationOwnerHash,
 			),
 			$minOrder,
 		];

@@ -24,6 +24,7 @@ See [`CHANGELOG.md`](CHANGELOG.md) for release history and [`docs/quickstart.md`
 - ORM persistence: `RecordState`-backed scalar insert/update/delete planning, scalar and relation representation synchronization, configured relation persistence planning, `FlushExecutor` / `Session` orchestration, parameterized SQL command execution, affected-row validation, and simple auto-increment primary-key merge after inserts.
 - Query result export: array results by default, read-only `stdClass` and public-property class export, and writable `stdClass` or mutable public-property DTO query export with flat projection provenance.
 - Session save API: `update` / `create` / `detach` with `SelectQuery::projection()` or `schemaOf()` for inbound shapes; `flush()` applies pending intents and writes changes. `sync()` is available for early synchronization and validation.
+- DataRuntime runs behaviors for queries and session writes. Use `forUser($actor)` or `forUser(null)` to enforce policies for requests. Trusted application code skips policy checks.
 
 ## Query shape and persistence source are independent
 
@@ -127,7 +128,8 @@ Public-property class export requirements:
 - `Session::flush()` requires `TransactionalCommandExecutorInterface` and always runs inside that executor-backed transaction (including `CommandExecutor` wrapping `SqlCommandExecutor`). Non-transactional executors are rejected. There is no separate transaction API on `Session`.
 - No optimistic locking or stale-row revision conflict handling beyond representation sync baseline checks.
 - No lazy loading.
-- No repositories, `EntityManager`, `UnitOfWork`, events, proxies, or generated model layer.
+- No `EntityManager`, `UnitOfWork`, global event bus, proxies, or generated model layer.
+- No built-in validation engine or transport/HTTP adapters; optional write validation plugs in via `WriteValidatorInterface` (see [`docs/runtime.md`](docs/runtime.md)).
 - No `Session::refresh()` of an existing row. Insert and update recover omitted insert columns and `DatabaseGenerator` update columns through `RETURNING` or a follow-up select when the adapter can.
 - Writable iteration is not supported yet.
 - Flat projection provenance is available for writable `stdClass` and mutable public-property DTO query export.
@@ -186,3 +188,4 @@ GitHub Actions runs `composer validate --strict` and `composer check` on PHP 8.3
 - `docs/orm/representation-schema.md` documents representation schema, flat projection adoption, mapper/query/tracking boundaries, and scalar sync guardrails.
 - `docs/orm/writable-select-query-projections.md` documents writable `SelectQuery` projection provenance, flattened related-field updates, relation intent from queried objects, and current projection boundaries.
 - `docs/orm/session-save-api.md` documents `update` / `create` / `detach` / `sync` / `flush`, `SelectQuery::projection()`, and `RepresentationIntentStore`.
+- [Runtime guide](docs/runtime.md) covers request policies, behavior hooks, validation, array inputs, and explicit relationship replacement.

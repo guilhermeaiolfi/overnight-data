@@ -20,7 +20,7 @@ use WeakMap;
 
 /**
  * Resolves compiled and runtime-only behaviors, runs operation middleware pipelines,
- * and keeps resolved handler instances stable within a single {@see OperationContext}.
+ * and keeps resolved handler instances stable within a read or a session flush.
  */
 final class BehaviorResolver
 {
@@ -35,7 +35,8 @@ final class BehaviorResolver
 	/** @var WeakMap<OperationContext, BehaviorHandlers> */
 	private WeakMap $operationHandlers;
 
-	public function __construct(?ServiceResolverInterface $services = null)
+	/** @param list<class-string>|null $disabled Null disables all behavior dispatch. */
+	public function __construct(?ServiceResolverInterface $services = null, private readonly ?array $disabled = [])
 	{
 		$this->services = $services ?? new SimpleServiceResolver();
 		$this->operationHandlers = new WeakMap();
@@ -163,11 +164,17 @@ final class BehaviorResolver
 		return $operation;
 	}
 
+	/** @internal Root operations in the same flush share their participating handlers. */
+	public function shareHandlers(OperationContext $first, OperationContext $other): void
+	{
+		$this->operationHandlers[$other] = $this->handlersFor($first);
+	}
+
 	/**
 	 * Execute the ordered behavior handle() middleware pipeline for the context's collection.
 	 *
 	 * Resolved handler instances remain stable for the lifetime of this {@see OperationContext}
-	 * even when backed by transient factories, without sharing state across operations.
+	 * even when backed by transient factories. Roots in one flush share handlers.
 	 *
 	 * @template T
 	 * @param Closure(): T $next
@@ -198,6 +205,9 @@ final class BehaviorResolver
 		$scope = $this->handlersFor($context);
 		$handlers = [];
 		foreach ($specs as $class => $options) {
+			if ($this->disabled === null || in_array($class, $this->disabled, true)) {
+				continue;
+			}
 			$handlers[] = [$scope->get($class), $options];
 		}
 
@@ -219,6 +229,9 @@ final class BehaviorResolver
 		$scope = $this->handlersFor($context);
 		$handlers = [];
 		foreach ($specs as $class => $options) {
+			if ($this->disabled === null || in_array($class, $this->disabled, true)) {
+				continue;
+			}
 			$handlers[] = [$scope->get($class), $options];
 		}
 

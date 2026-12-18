@@ -52,3 +52,7 @@ Open designs (not done until accepted and built). Closed proposals live under [`
 - [`orm/representation-schema.md`](./orm/representation-schema.md): Canonical place + provenance spec (path-as-index, Public/Implicit, expressions, assemble); flat adoption and sync boundaries.
 - [`orm/writable-select-query-projections.md`](./orm/writable-select-query-projections.md): Writable `SelectQuery` projection provenance, flattened related-field updates, relation intent from queried objects, `identify()`, and current projection boundaries.
 - [`orm/session-save-api.md`](./orm/session-save-api.md): `update` / `create` / `detach` / `sync` / `flush`, `SelectQuery::projection()`, nested and flat intents, and `RepresentationIntentStore`.
+
+## Runtime
+
+- [Runtime guide](./runtime.md) covers trusted and request execution, scopes, behavior hooks, and validation.

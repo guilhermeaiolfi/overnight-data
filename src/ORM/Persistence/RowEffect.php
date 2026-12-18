@@ -72,6 +72,7 @@ final readonly class RowEffect
 		array $origins = [],
 		array $fieldOrigins = [],
 		?bool $removesRecord = null,
+		public ?string $relationOwnerHash = null,
 	) {
 		$normalizedTarget = self::normalizeTarget($target);
 		$collection = $normalizedTarget->getCollection();
@@ -459,6 +460,7 @@ final readonly class RowEffect
 			$origins ?? $this->origins,
 			$fieldOrigins ?? $this->fieldOrigins,
 			$removesRecord ?? $this->removesRecord,
+			$this->relationOwnerHash,
 		);
 	}
 

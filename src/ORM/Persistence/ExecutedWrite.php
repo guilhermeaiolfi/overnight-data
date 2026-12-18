@@ -28,6 +28,7 @@ final readonly class ExecutedWrite
 		public CommandInterface $command,
 		public CommandResult $result,
 		public bool $removesRecord,
+		public ?string $relationOwnerHash = null,
 	) {
 		RuntimeDefinition::assertBuilt($collection, 'ExecutedWrite');
 	}

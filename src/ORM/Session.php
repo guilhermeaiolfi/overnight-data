@@ -5,10 +5,14 @@ declare(strict_types=1);
 namespace ON\Data\ORM;
 
 use Closure;
+use InvalidArgumentException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\RuntimeDefinition;
 use ON\Data\Key;
 use ON\Data\Mapper\ConversionGateway;
+use ON\Data\Operation\Action;
+use ON\Data\Operation\Execution;
+use ON\Data\Operation\WriteBatch;
 use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Exception\SyncException;
 use ON\Data\ORM\Persistence\CommandExecutorInterface;
@@ -25,24 +29,33 @@ use ON\Data\ORM\Representation\State\Query\QueryResultHydrator;
 use ON\Data\ORM\Representation\State\RepresentationIdentifier;
 use ON\Data\ORM\Representation\State\RepresentationState;
 use ON\Data\ORM\Representation\State\RepresentationStateStore;
+use ON\Data\ORM\Representation\Sync\ArrayInput;
 use ON\Data\ORM\Representation\Sync\RepresentationAdoptionEngine;
 use ON\Data\ORM\Representation\Sync\RepresentationAttachmentMode;
 use ON\Data\ORM\Representation\Sync\RepresentationIntentLifecycle;
 use ON\Data\ORM\Representation\Sync\RepresentationReader;
 use ON\Data\ORM\Representation\Sync\RepresentationSyncer;
 use ON\Data\ORM\Representation\Sync\SyncResult;
+use ON\Data\Policy\Exception\AccessDeniedException;
 use ON\Data\Query\Result\WritableResultHandler;
+use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Schema\RepresentationSchema;
+use ON\Data\Support\SimpleServiceResolver;
+use UnitEnum;
 
 final class Session implements WritableResultHandler
 {
+	/** @var array<string, UnitEnum> */
+	private array $permissions = [];
+	private readonly Execution $execution;
 	private SessionContext $context;
 	private FlushExecutor $flusher;
 	private RepresentationSyncer $syncer;
 	private RepresentationAdoptionEngine $adoptionEngine;
 	private QueryResultHydrator $hydrator;
 
+	/** @param (Closure(CollectionInterface, ?ScopeContext): SelectQuery)|null $queryFactory */
 	public function __construct(
 		CommandExecutorInterface $executor,
 		?FlushExecutor $flusher = null,
@@ -50,7 +63,11 @@ final class Session implements WritableResultHandler
 		?SessionContext $context = null,
 		?FlushObserverInterface $observer = null,
 		private readonly ?ConversionGateway $gateway = null,
+		?Execution $execution = null,
+		private readonly ?Closure $queryFactory = null,
+		private readonly ?ScopeContext $scopes = null,
 	) {
+		$this->execution = $execution ?? new Execution(new SimpleServiceResolver());
 		$this->context = $context ?? new SessionContext();
 		$this->hydrator = new QueryResultHydrator(
 			$this->context,
@@ -104,6 +121,7 @@ final class Session implements WritableResultHandler
 	public function clear(): void
 	{
 		$this->context->clear();
+		$this->permissions = [];
 	}
 
 	/**
@@ -117,31 +135,41 @@ final class Session implements WritableResultHandler
 		return $this->context->attachRepresentation($representation, $state, $mode);
 	}
 
+	/** @param object|array<array-key, mixed> $representation */
 	public function update(
-		object $representation,
-		?RepresentationSchema $schema = null,
+		object|array $representation,
+		RepresentationSchema|CollectionInterface|null $schema = null,
 	): IntentBuilder {
-		$this->context->assertNoPendingFlush('stage update intent');
-		$schema?->assertWritable();
-		$intent = $this->context->getIntents()->ensure(
-			$representation,
-			RepresentationIntentLifecycle::Update,
-		);
-		if ($schema instanceof RepresentationSchema) {
-			$intent->setSchema($schema);
-		}
-
-		return new IntentBuilder($representation, $intent);
+		return $this->stage($representation, $schema, RepresentationIntentLifecycle::Update);
 	}
 
-	public function create(object $representation, ?RepresentationSchema $schema = null): IntentBuilder
-	{
-		$this->context->assertNoPendingFlush('stage create intent');
+	/** @param object|array<array-key, mixed> $representation */
+	public function create(
+		object|array $representation,
+		RepresentationSchema|CollectionInterface|null $schema = null,
+	): IntentBuilder {
+		return $this->stage($representation, $schema, RepresentationIntentLifecycle::Create);
+	}
+
+	/** @param object|array<array-key, mixed> $representation */
+	private function stage(
+		object|array $representation,
+		RepresentationSchema|CollectionInterface|null $schema,
+		RepresentationIntentLifecycle $lifecycle,
+	): IntentBuilder {
+		$this->context->assertNoPendingFlush($lifecycle === RepresentationIntentLifecycle::Create ? 'stage create intent' : 'stage update intent');
+		$intents = $this->context->getIntents();
+		if (is_array($representation)) {
+			if ($schema === null) {
+				throw new SyncException('Array input requires a collection or representation schema.');
+			}
+			[$representation, $schema] = ArrayInput::prepare($representation, $schema);
+			$intents->retain($representation);
+		} elseif ($schema instanceof CollectionInterface) {
+			throw new SyncException('Use a representation schema for an object input.');
+		}
 		$schema?->assertWritable();
-		$intent = $this->context->getIntents()->ensure(
-			$representation,
-			RepresentationIntentLifecycle::Create,
-		);
+		$intent = $intents->ensure($representation, $lifecycle);
 		if ($schema instanceof RepresentationSchema) {
 			$intent->setSchema($schema);
 		}
@@ -304,19 +332,56 @@ final class Session implements WritableResultHandler
 
 	/**
 	 * @param (Closure(FlushResult): void)|null $beforeCommit
+	 * @param (Closure(FlushResult): void)|null $afterCommit
 	 */
 	public function flush(
 		?string $label = null,
 		?FlushPlanTransformerInterface $transformer = null,
 		?Closure $beforeCommit = null,
+		?Closure $afterCommit = null,
 	): FlushResult {
+		$batch = new WriteBatch($this, $this->execution, $this->scopes ?? ScopeContext::empty(), $this->queryFactory, $this->permissions, $transformer);
+
 		return $this->flusher->flush(
 			$this->context,
 			$label,
 			$this->applyPendingIntents(...),
-			$transformer,
-			$beforeCommit,
+			$batch,
+			$this->execution->validator === null && $beforeCommit === null ? null : function (FlushResult $result) use ($beforeCommit): void {
+				$this->execution->validator?->validateFlushResult($result);
+				$beforeCommit?->__invoke($result);
+			},
+			function (FlushResult $result) use ($afterCommit, $batch): void {
+				$this->permissions = [];
+				$batch->afterCommit($result);
+				$afterCommit?->__invoke($result);
+			},
+			fn (Closure $execute): FlushResult => $batch->run($this->syncer->plan($this->context), $execute, $this->applyPendingIntents(...)),
 		);
+	}
+
+	/** @param Key|array<string, mixed>|int|string|null $key */
+	public function perform(CollectionInterface $collection, UnitEnum $permission, Key|array|int|string|null $key = null): void
+	{
+		$this->context->assertNoPendingFlush('stage permission');
+		$action = $this->execution->behaviors->operationFor($collection, $permission);
+		if (! in_array($action, [Action::Create, Action::Update, Action::Delete], true)) {
+			throw AccessDeniedException::forUser($this->execution->user);
+		}
+		if (($action === Action::Create) !== ($key === null)) {
+			throw new InvalidArgumentException("Invalid key for permission '$permission->name'.");
+		}
+		if ($key === null) {
+			$record = RecordState::new($collection);
+			$this->getRecords()->add($record);
+		} else {
+			$identity = $collection->getKey($key);
+			$record = $this->getRecords()->bindClean($identity, $identity->getValues());
+			if ($action === Action::Delete) {
+				$this->removeRecord($record);
+			}
+		}
+		$this->permissions[$record->getStateHash()] = $permission;
 	}
 
 	private function applyPendingIntents(): void

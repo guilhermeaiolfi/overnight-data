@@ -66,6 +66,7 @@ final class FieldRef extends AbstractAggregateableExpression
 		}
 
 		$source = $sources->remap($this->source);
+		$sources->field($source, $this->getName());
 
 		return $source === $this->source ? $this : $source->field($this->getName());
 	}

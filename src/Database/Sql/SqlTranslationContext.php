@@ -130,12 +130,16 @@ final class SqlTranslationContext
 		}
 
 		$id = spl_object_id($query);
+		$parentQuery = $this->stack === [] ? null : $this->stack[array_key_last($this->stack)];
 		$parentScope = $this->scopeStack === [] ? null : $this->scopeStack[array_key_last($this->scopeStack)];
 
 		try {
 			$effectiveScope = $parentScope === null
 				? $query->getScopeContext()
-				: $parentScope->mergeWith($query->getScopeContext());
+				: $parentScope->mergeWith(
+					$query->getScopeContext(),
+					preserveRoot: $parentQuery !== null && $parentQuery->isDerivedSource(),
+				);
 		} catch (InvalidArgumentException $exception) {
 			throw UnsupportedQueryException::forQuery($query, $exception->getMessage());
 		}
@@ -164,9 +168,9 @@ final class SqlTranslationContext
 	 * @param callable(): T $callback
 	 * @return T
 	 */
-	public function withinScope(CollectionInterface $collection, Scope $scope, callable $callback): mixed
+	public function withinScope(CollectionInterface $collection, Scope $scope, callable $callback, bool $root = false): mixed
 	{
-		$key = spl_object_id($collection) . ':' . $scope->name;
+		$key = ($root ? 'root:' : 'nested:') . spl_object_id($collection) . ':' . $scope->name;
 		$label = $collection->getName() . ':' . $scope->name;
 
 		if (isset($this->activeScopes[$key])) {

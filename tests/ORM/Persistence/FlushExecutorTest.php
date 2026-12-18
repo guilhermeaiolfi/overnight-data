@@ -1744,4 +1744,95 @@ final class FlushExecutorTest extends TestCase
 		self::assertNull($context->getRecords()->getByStateHash($stale->getStateHash()));
 		self::assertFalse($context->getRepresentations()->has($staleDto));
 	}
+
+	public function testAfterCommitCallbackRunsBeforeObserverPostCommitAndEndFlushDoesNotMaskPrimaryError(): void
+	{
+		$users = $this->users();
+		$record = RecordState::new($users, ['id' => 1, 'name' => 'Ada']);
+		$context = $this->context(new RepresentationStateStore(), $this->records($record));
+
+		$events = [];
+		$observer = new class ($events) implements FlushObserverInterface {
+			/** @param list<string> $events */
+			public function __construct(
+				private array &$events,
+				public bool $failAfterCommit = false,
+				public bool $failEndFlush = false,
+			) {
+			}
+
+			public function beginFlush(?string $label = null): void
+			{
+				$this->events[] = 'begin';
+			}
+
+			public function recordExecutedWrite(ExecutedWrite $write): void
+			{
+				$this->events[] = 'record';
+			}
+
+			public function afterCommit(FlushResult $result, ?string $label = null): void
+			{
+				$this->events[] = 'observer:afterCommit';
+				if ($this->failAfterCommit) {
+					throw new LogicException('observer afterCommit error');
+				}
+			}
+
+			public function endFlush(): void
+			{
+				$this->events[] = 'end';
+				if ($this->failEndFlush) {
+					throw new LogicException('observer endFlush error');
+				}
+			}
+		};
+
+		// Post-commit: $afterCommit callback runs BEFORE observer::afterCommit(), and primary observer error wins over endFlush.
+		$observer->failAfterCommit = true;
+		$observer->failEndFlush = true;
+		$committed = false;
+
+		try {
+			(new FlushExecutor(new RecordingCommandExecutor(), observer: $observer))->flush(
+				$context,
+				afterCommit: static function () use (&$committed, &$events): void {
+					$committed = true;
+					$events[] = 'callback:afterCommit';
+				},
+			);
+			self::fail('Expected observer afterCommit error.');
+		} catch (LogicException $error) {
+			self::assertSame('observer afterCommit error', $error->getMessage());
+		}
+
+		self::assertTrue($committed);
+		self::assertSame(['begin', 'record', 'callback:afterCommit', 'observer:afterCommit', 'end'], $events);
+
+		// Pre-commit error: $afterCommit does NOT run and primary error is not masked by endFlush().
+		$events = [];
+		$observer->failAfterCommit = false;
+		$observer->failEndFlush = true;
+		$committed = false;
+		$record2 = RecordState::new($users, ['id' => 2, 'name' => 'Grace']);
+		$context2 = $this->context(new RepresentationStateStore(), $this->records($record2));
+		$failingExecutor = new CallbackCommandExecutor(static function (): CommandResult {
+			throw new InvalidCommandException('primary execute failure');
+		});
+
+		try {
+			(new FlushExecutor($failingExecutor, observer: $observer))->flush(
+				$context2,
+				afterCommit: static function () use (&$committed): void {
+					$committed = true;
+				},
+			);
+			self::fail('Expected primary execute failure.');
+		} catch (InvalidCommandException $error) {
+			self::assertSame('primary execute failure', $error->getMessage());
+		}
+
+		self::assertFalse($committed);
+		self::assertSame(['begin', 'end'], $events);
+	}
 }

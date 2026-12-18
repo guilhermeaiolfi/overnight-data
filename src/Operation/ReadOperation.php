@@ -1,0 +1,137 @@
+<?php
+
+declare(strict_types=1);
+
+namespace ON\Data\Operation;
+
+use Closure;
+use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Relation\MembershipCollectionsInterface;
+use ON\Data\Key;
+use ON\Data\Policy\Exception\AccessDeniedException;
+use ON\Data\Query\Expression\StarExpression;
+use ON\Data\Query\Join;
+use ON\Data\Query\QuerySourceInterface;
+use ON\Data\Query\Relation\RelationRef;
+use ON\Data\Query\Selection\SelectionItem;
+use ON\Data\Query\SelectQuery;
+use UnitEnum;
+
+/** @internal Gather references from the execution copy before ORM identity fields are added. */
+final class ReadOperation
+{
+	/** @var array<int, array<string, true>> */
+	private array $fields = [];
+	/** @var array<int, OperationContext> */
+	private array $inspected = [];
+	/** @var list<SelectQuery> */
+	private array $queries = [];
+	/** @var array<int, CollectionInterface> */
+	private array $collections = [];
+
+	public function __construct(private readonly Execution $execution)
+	{
+	}
+
+	public function field(QuerySourceInterface $source, string $name): void
+	{
+		$this->fields[spl_object_id($source)][$name] = true;
+	}
+
+	public function query(SelectQuery $query): void
+	{
+		$this->queries[] = $query;
+	}
+
+	public function run(SelectQuery $query, Action $action, ?Key $key, ?UnitEnum $permission, Closure $fetch): mixed
+	{
+		$root = $query;
+		while ($root->isDerivedSource()) {
+			$root = $root->getFrom()->getInnerQuery();
+		}
+		$collection = $root->getCollection();
+		$e = $this->execution;
+		if ($permission !== null && $e->behaviors->operationFor($collection, $permission) !== $action) {
+			throw AccessDeniedException::forUser($e->user);
+		}
+		$context = $this->inspect($root, $action, $key, $permission);
+		foreach ($this->queries as $part) {
+			if ($part !== $root && ! $part->isDerivedSource()) {
+				$relation = $part->getCorrelation();
+				$covered = $relation === null ? null : ($this->inspected[spl_object_id($relation)] ?? null);
+				$this->inspect($part, $covered?->operation ?? Action::List, parent: $covered?->parent);
+			}
+			foreach ($part->getJoins() as $join) {
+				$this->inspect($join, Action::List);
+			}
+		}
+
+		return $e->behaviors->run($context, function () use ($e, $context, $query, $fetch) {
+			$scopes = $e->planner->plan($query->getScopeContext(), $this->collections, $e->user, $context, $e->authorize);
+
+			return $fetch($scopes, $this->queries);
+		});
+	}
+
+	private function inspect(
+		SelectQuery|RelationRef|Join $source,
+		Action $action,
+		?Key $key = null,
+		?UnitEnum $permission = null,
+		?OperationContext $parent = null,
+	): OperationContext {
+		$collection = $source->getCollection();
+		$this->collections[spl_object_id($collection)] = $collection;
+		$names = $this->fields[spl_object_id($source)] ?? [];
+		$children = $source instanceof Join ? [] : $source->getRelationRefs();
+		foreach ($children as $child) {
+			$names[$child->getDefinition()->getName()] = true;
+		}
+		$context = new OperationContext(
+			$collection,
+			$action,
+			$this->execution->user,
+			$key,
+			fields: array_keys($names),
+			parent: $parent,
+			relation: $source instanceof RelationRef ? $source->getDefinition()->getName() : ($source instanceof SelectQuery ? $source->getCorrelation()?->getDefinition()->getName() : null),
+			permission: $permission,
+		);
+		$this->execution->authorize($context);
+		$this->inspected[spl_object_id($source)] = $context;
+		if ($this->execution->authorize && ! $source instanceof Join && (! $source instanceof RelationRef || $source->hasSelectedSubtree())) {
+			$this->restrictSelection($source, $context);
+		}
+		foreach ($children as $child) {
+			$relation = $child->getDefinition();
+			if ($relation instanceof MembershipCollectionsInterface) {
+				foreach ($relation->getMembershipCollections() as $member) {
+					$this->collections[spl_object_id($member)] = $member;
+				}
+			}
+			$this->inspect($child, $relation->getCardinality()->isMany() ? Action::List : Action::Get, parent: $context);
+		}
+
+		return $context;
+	}
+
+	private function restrictSelection(SelectQuery|RelationRef $source, OperationContext $context): void
+	{
+		$selections = $source->getSelections();
+		foreach ($selections->getAll() as $item) {
+			$expr = $item->getExpression();
+			if (! $expr instanceof StarExpression) {
+				continue;
+			}
+			if ($expr->getSource() !== $source) {
+				throw AccessDeniedException::forUser($context->user);
+			}
+			$selections->removeWhere(static fn (SelectionItem $candidate) => $candidate === $item);
+			$readable = $this->execution->policies->readableFields($context);
+			foreach (array_intersect($context->collection->getVisibleFields(), $readable) as $name) {
+				$field = $source->field($name);
+				$selections->add($source instanceof RelationRef ? $field->as($name) : $field);
+			}
+		}
+	}
+}
