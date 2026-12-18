@@ -702,6 +702,30 @@ final class SelectQuery implements QuerySourceInterface
 	}
 
 	/**
+	 * Fetch a page and named counts inside one list operation. Each count ignores
+	 * pagination and can omit conditions by tag prefix. Policy and behavior scopes
+	 * apply to every statement. The original query retains all its conditions.
+	 *
+	 * @param array<string, list<BackedEnum|string>> $counts Condition prefixes to omit per count.
+	 * @return array{rows: list<array<string, mixed>>|list<object>, counts: array<string, int>}
+	 */
+	public function fetchWithCounts(array $counts = ['total' => []]): array
+	{
+		if ($this->requiresOperation()) {
+			return $this->execute(Action::List, null, static fn (self $query) => $query->fetchWithCounts($counts));
+		}
+
+		$rows = $this->fetchAll();
+		$totals = [];
+		foreach ($counts as $name => $prefixes) {
+			$query = $prefixes === [] ? $this : $this->copy()->withoutConditionPrefix(...$prefixes);
+			$totals[$name] = $query->count();
+		}
+
+		return ['rows' => $rows, 'counts' => $totals];
+	}
+
+	/**
 	 * Count matching root rows (or groups) for the current live query without mutating it.
 	 *
 	 * Copies the query, applies scalar count normalization (no result class, writable

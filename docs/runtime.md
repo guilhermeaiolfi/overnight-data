@@ -117,6 +117,17 @@ Keep the flush receipt internal. It can contain values that the caller cannot re
 
 Root operation scopes and nested visibility scopes are planned separately, including self-relations and membership collections. Policy scopes are required and survive `withoutScope("*")`. A covered relation still checks the child policy for vetoes and field permissions.
 
+### Page totals
+
+`fetchWithCounts()` fetches rows and counts under one authorized list operation. Each named count runs a separate SQL statement without pagination. To omit request filters from a total, tag those conditions. Authorization still checks all requested fields and every count retains policy and behavior scopes.
+
+```php
+$query = $request->query($posts);
+$query->whereTagged('request.search', x()->like($query->field('title'), 'Hello%'));
+$page = $query->limit(20)->fetchWithCounts(['matched' => [], 'total' => ['request']]);
+// $page['rows'], $page['counts']['matched'], $page['counts']['total']
+```
+
 ## Writes
 
 Stage [arrays or DTOs](orm/session-save-api.md#array-inputs) together. `sync()` admits and synchronizes data in memory. `flush()` checks all submitted roots and nested creates before middleware, applies write scopes, and persists the batch in one outermost transaction. A relationship-only edit still checks the owner.
