@@ -251,6 +251,24 @@ final class SharedRuntimeBehaviorsTest extends TestCase
 		self::assertNotSame($innerIds[0], $innerIds[1]);
 	}
 
+	public function testReplacingBehaviorResolverOnlyRetainsExplicitRuntimeServices(): void
+	{
+		$log = new SharedRuntimeBehaviorLog();
+		$first = new SimpleServiceResolver([
+			SharedRuntimeRegistryAddon::class => new SharedRuntimeRegistryAddon($log, 'first'),
+		]);
+		$second = new SimpleServiceResolver([
+			SharedRuntimeRegistryAddon::class => new SharedRuntimeRegistryAddon($log, 'second'),
+		]);
+		$runtime = (new SqlRuntimeFactory())->create($this->pdo)->withBehaviors(new BehaviorResolver($first));
+		$replacement = (new BehaviorResolver($second))->registerForRegistry(SharedRuntimeRegistryAddon::class);
+
+		$runtime->withBehaviors($replacement)->query($this->articles)->count();
+		$runtime->withServices($first)->withBehaviors($replacement)->query($this->articles)->count();
+
+		self::assertSame(['registry:second:handle:List', 'registry:first:handle:List'], $log->events);
+	}
+
 	public function testServiceResolverAdoptionAndUnrelatedCollectionRegistrations(): void
 	{
 		$log = new SharedRuntimeBehaviorLog();

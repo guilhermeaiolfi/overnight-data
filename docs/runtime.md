@@ -164,4 +164,6 @@ $behaviors->registerForRegistry(AuditAddon::class);
 $behaviors->registerForCollection('posts', ExtraScopeBehavior::class);
 ```
 
+The runtime uses services from the current behavior resolver unless you supply services explicitly in the runtime constructor or through `withServices()`. Replacing the resolver preserves that explicit choice.
+
 You can also register directly on `$runtime->getBehaviors()`. Derived runtimes keep independent disabled-handler lists (`withoutBehaviors()`) and per-operation handler instances, while `forUser()` re-enables all compiled and runtime-only handlers. Runtime-only registrations skip build-time schema hooks (`define()` / `validate()`).

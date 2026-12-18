@@ -24,9 +24,7 @@ use WeakMap;
  */
 final class BehaviorResolver
 {
-	private readonly ServiceResolverInterface $services;
-
-	private readonly bool $hasExplicitServices;
+	private ServiceResolverInterface $services;
 
 	private readonly RuntimeBehaviors $runtime;
 
@@ -36,13 +34,10 @@ final class BehaviorResolver
 	/** @param list<class-string>|null $disabled Null disables all behavior dispatch. */
 	public function __construct(
 		?ServiceResolverInterface $services = null,
-		private readonly ?array $disabled = [],
-		?RuntimeBehaviors $runtime = null,
-		?bool $hasExplicitServices = null,
+		private ?array $disabled = [],
 	) {
-		$this->hasExplicitServices = $hasExplicitServices ?? ($services !== null);
 		$this->services = $services ?? new SimpleServiceResolver();
-		$this->runtime = $runtime ?? new RuntimeBehaviors();
+		$this->runtime = new RuntimeBehaviors();
 		$this->operationHandlers = new WeakMap();
 	}
 
@@ -54,13 +49,18 @@ final class BehaviorResolver
 	 */
 	public function derive(ServiceResolverInterface $services, ?array $disabled = []): self
 	{
-		return new self($services, $disabled, $this->runtime, hasExplicitServices: true);
+		$derived = clone $this;
+		$derived->services = $services;
+		$derived->disabled = $disabled;
+		$derived->operationHandlers = new WeakMap();
+
+		return $derived;
 	}
 
 	/** @internal */
-	public function getExplicitServices(): ?ServiceResolverInterface
+	public function getServices(): ServiceResolverInterface
 	{
-		return $this->hasExplicitServices ? $this->services : null;
+		return $this->services;
 	}
 
 	/**

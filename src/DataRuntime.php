@@ -29,19 +29,16 @@ final class DataRuntime
 
 	private ScopeContext $scopeContext;
 	private Execution $execution;
-	private bool $hasServices;
 
 	public function __construct(
 		private readonly QueryExecutorInterface $queryExecutor,
 		private readonly CommandExecutorInterface $commandExecutor,
 		?ConversionGateway $gateway = null,
 		ScopeSet|ScopeContext|null $scopes = null,
-		?ServiceResolverInterface $services = null,
+		private ?ServiceResolverInterface $services = null,
 		?BehaviorResolver $behaviors = null,
 	) {
-		$explicitServices = $services ?? $behaviors?->getExplicitServices();
-		$this->hasServices = $explicitServices !== null;
-		$this->execution = new Execution($explicitServices ?? new SimpleServiceResolver(), behaviors: $behaviors);
+		$this->execution = new Execution($services ?? $behaviors?->getServices() ?? new SimpleServiceResolver(), behaviors: $behaviors);
 		$this->gateway = $gateway ?? ConversionGateway::createDefault();
 		$this->scopeContext = $scopes instanceof ScopeContext
 			? $scopes
@@ -88,19 +85,16 @@ final class DataRuntime
 	public function withBehaviors(BehaviorResolver $behaviors): self
 	{
 		$e = $this->execution;
-		$behaviorServices = $behaviors->getExplicitServices();
-		$services = $this->hasServices ? $e->services : ($behaviorServices ?? $e->services);
-		$runtime = $this->configured(new Execution($services, $e->user, $e->authorize, $e->disabled, $e->validator, $e->validateDraft, $behaviors));
-		$runtime->hasServices = $this->hasServices || $behaviorServices !== null;
+		$services = $this->services ?? $behaviors->getServices();
 
-		return $runtime;
+		return $this->configured(new Execution($services, $e->user, $e->authorize, $e->disabled, $e->validator, $e->validateDraft, $behaviors));
 	}
 
 	public function withServices(ServiceResolverInterface $services): self
 	{
 		$e = $this->execution;
 		$runtime = $this->configured(new Execution($services, $e->user, $e->authorize, $e->disabled, $e->validator, $e->validateDraft, $e->behaviors));
-		$runtime->hasServices = true;
+		$runtime->services = $services;
 
 		return $runtime;
 	}
