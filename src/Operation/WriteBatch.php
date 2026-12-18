@@ -111,24 +111,31 @@ final class WriteBatch implements FlushPlanTransformerInterface
 	}
 
 	/**
-	 * Index only changed links. Record values and lifecycle come from the session.
+	 * Index changed links and explicitly related writes. Values and lifecycle come from the session.
 	 * Authorize every root before entering the first middleware handler.
 	 *
 	 * @return list<array{RecordState, OperationContext, list<CollectionInterface>}>
 	 */
 	private function operations(): array
 	{
-		$links = $nested = [];
-		foreach ($this->session->getRelations()->getChanged() as $state) {
+		$relations = $this->session->getRelations();
+		$links = $relations->getRelatedWrites();
+		foreach ($relations->getChanged() as $state) {
 			$owner = $state->getOwner()->getStateHash();
 			$targets = $state instanceof ToManyRelationState ? $state->getAdded() : ($state instanceof ToOneRelationState ? [$state->getTarget()] : []);
 			$name = $state->getRelationName();
-			$links[$owner][$name] = [];
+			$links[$owner][$name] ??= [];
 			foreach ($targets as $target) {
 				if ($target !== null && $target->isNew()) {
-					$links[$owner][$name][] = $target;
-					$nested[$target->getStateHash()] = $target;
+					$links[$owner][$name][$target->getStateHash()] = $target;
 				}
+			}
+		}
+
+		$nested = [];
+		foreach ($links as $byRelation) {
+			foreach ($byRelation as $targets) {
+				$nested += $targets;
 			}
 		}
 
@@ -157,7 +164,7 @@ final class WriteBatch implements FlushPlanTransformerInterface
 	}
 
 	/**
-	 * @param array<string, array<string, list<RecordState>>> $links
+	 * @param array<string, array<string, array<string, RecordState>>> $links
 	 * @param array<string, true> $seen
 	 * @param list<CollectionInterface> $collections
 	 */
@@ -173,7 +180,7 @@ final class WriteBatch implements FlushPlanTransformerInterface
 			if ($definition instanceof MembershipCollectionsInterface) {
 				array_push($collections, ...$definition->getMembershipCollections());
 			}
-			$items = array_map(static fn (RecordState $child) => $child->getValues(), $targets);
+			$items = array_map(static fn (RecordState $child) => $child->isNew() ? $child->getValues() : $child->getDirtyValues(), array_values($targets));
 			$data[$name] = $definition->getCardinality()->isMany() ? $items : ($items[0] ?? null);
 		}
 		$permission = $this->permissions[$hash] ?? null;

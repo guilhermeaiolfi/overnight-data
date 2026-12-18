@@ -22,6 +22,7 @@ use ON\Data\Operation\OperationContext;
 use ON\Data\Operation\QueryScopePlanner;
 use ON\Data\Operation\WriteValidatorInterface;
 use ON\Data\ORM\Exception\PersistenceException;
+use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Persistence\FlushDraft;
 use ON\Data\ORM\Persistence\FlushResult;
 use ON\Data\ORM\Persistence\RowEffect;
@@ -352,6 +353,42 @@ final class DataRuntimeTest extends TestCase
 		self::assertSame(['other'], $this->pdo()->query('SELECT title FROM posts')->fetchAll(PDO::FETCH_COLUMN));
 	}
 
+	public function testExistingChildWriteKeepsItsExplicitRelationContextForOneFlush(): void
+	{
+		$this->db->exec("INSERT INTO posts (id, title) VALUES (1, 'Parent'), (2, 'Other parent')");
+		$this->db->exec("INSERT INTO comments (id, post_id, title) VALUES (1, 1, 'Before'), (2, 2, 'Not related')");
+
+		$runtime = $this->runtime->forUser($this->user);
+		$session = $runtime->session();
+		$query = $runtime->query($this->registry->getCollection('posts'));
+		$query->select($query->field('id'));
+		$query->relation('comments')->select('title');
+		$parent = $query->to(stdClass::class)->writable($session)->fetchOne(1);
+		$parent->comments[0]->title = 'After';
+		$this->assertDenied($session->flush(...), guest: false);
+
+		$comments = $this->registry->getCollection('comments');
+		$unrelated = $session->identify($comments, 2);
+		$unrelatedRecord = $session->getRepresentations()->get($unrelated)->requireRootRecord();
+		$editor = $session->relation($parent, 'comments');
+
+		try {
+			$editor->includeWrite($unrelatedRecord);
+			self::fail('Expected the editor to reject an unrelated record.');
+		} catch (StateException $error) {
+			self::assertStringContainsString('untracked member', $error->getMessage());
+		}
+
+		$comment = $session->getRepresentations()->get($parent->comments[0])->requireRootRecord();
+		$editor->includeWrite($comment);
+		self::assertCount(1, $session->flush()->getExecutedWrites());
+		self::assertSame('After', $this->pdo()->query('SELECT title FROM comments WHERE id = 1')->fetchColumn());
+
+		$parent->comments[0]->title = 'Direct';
+		$this->assertDenied($session->flush(...), guest: false);
+		self::assertSame('After', $this->pdo()->query('SELECT title FROM comments WHERE id = 1')->fetchColumn());
+	}
+
 	public function testGraphMiddlewareOrderSingleFlushAndBehaviorMutatedDataPreservesCoveredAuthorization(): void
 	{
 		$this->assertDenied(fn () => $this->create($this->runtime->forUser($this->user), 'posts', [
@@ -680,6 +717,11 @@ class RepoCommentPolicy extends AbstractPolicy
 		}
 
 		return null;
+	}
+
+	public function update(OperationContext $context): bool
+	{
+		return $context->parent?->collection->getName() === 'posts' && $context->relation === 'comments';
 	}
 
 	public function scope(mixed $user, ScopeContext $scope): ?Scope

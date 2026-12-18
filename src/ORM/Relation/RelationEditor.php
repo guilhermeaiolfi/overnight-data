@@ -109,6 +109,29 @@ final class RelationEditor
 		return $this->set(null);
 	}
 
+	/**
+	 * Include a staged write to a tracked member in this owner's operation.
+	 * Membership is loaded or set separately, and this method stages no row changes.
+	 */
+	public function includeWrite(RecordState $target): self
+	{
+		$this->context->assertNoPendingFlush('include a related write');
+		$relations = $this->context->getRelations();
+		$state = $relations->get($this->owner, $this->relation->getName());
+		$isMember = match (true) {
+			$state instanceof ToManyRelationState => $state->contains($target) || $state->hasBaselineItem($target),
+			$state instanceof ToOneRelationState => $state->getTarget() === $target || $state->getBaselineTarget() === $target,
+			default => false,
+		};
+		if (! $isMember || $this->context->getRecords()->getByStateHash($target->getStateHash()) !== $target) {
+			throw new StateException(sprintf("Cannot include a write to an untracked member of relation '%s'.", $this->relation->getName()));
+		}
+
+		$relations->includeWrite($this->owner, $this->relation->getName(), $target);
+
+		return $this;
+	}
+
 	public function diff(): RelationDiff
 	{
 		$state = $this->context->getRelations()->get($this->owner, $this->relation->getName());
