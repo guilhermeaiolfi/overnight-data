@@ -389,6 +389,26 @@ final class DataRuntimeTest extends TestCase
 		self::assertSame('After', $this->pdo()->query('SELECT title FROM comments WHERE id = 1')->fetchColumn());
 	}
 
+	public function testSharedExistingChildIsAuthorizedThroughEachSubmittedRelation(): void
+	{
+		$this->db->exec("INSERT INTO posts (id, title) VALUES (1, 'Parent')");
+		$this->db->exec("INSERT INTO comments (id, post_id, title) VALUES (1, 1, 'Before')");
+
+		$session = $this->runtime->forUser($this->user)->session();
+		$query = $this->runtime->query($this->registry->getCollection('posts'));
+		$query->select($query->field('id'));
+		$query->relation('comments')->select('title');
+		$query->relation('otherComments')->select('title');
+		$parent = $query->to(stdClass::class)->writable($session)->fetchOne(1);
+		$parent->comments[0]->title = 'After';
+		$comment = $session->getRepresentations()->get($parent->comments[0])->requireRootRecord();
+
+		$session->relation($parent, 'comments')->includeWrite($comment);
+		$session->relation($parent, 'otherComments')->includeWrite($comment);
+		$this->assertDenied($session->flush(...), guest: false);
+		self::assertSame('Before', $this->pdo()->query('SELECT title FROM comments WHERE id = 1')->fetchColumn());
+	}
+
 	public function testGraphMiddlewareOrderSingleFlushAndBehaviorMutatedDataPreservesCoveredAuthorization(): void
 	{
 		$this->assertDenied(fn () => $this->create($this->runtime->forUser($this->user), 'posts', [

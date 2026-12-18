@@ -15,7 +15,7 @@ final class RelationStateStore implements CheckpointableInterface
 	/** @var array<string, RelationStateInterface> */
 	private array $states = [];
 
-	/** @var array<string, array{owner: string, relation: string, target: RecordState}> */
+	/** @var array<string, array<string, array<string, RecordState>>> */
 	private array $relatedWrites = [];
 
 	public function add(RelationStateInterface $state): void
@@ -122,24 +122,13 @@ final class RelationStateStore implements CheckpointableInterface
 	/** @internal Use the relation editor to verify membership before registering a write. */
 	public function includeWrite(RecordState $owner, string $relation, RecordState $target): void
 	{
-		$hash = $target->getStateHash();
-		$write = ['owner' => $owner->getStateHash(), 'relation' => $relation, 'target' => $target];
-		if (isset($this->relatedWrites[$hash]) && $this->relatedWrites[$hash] !== $write) {
-			throw new StateException('A related write must have a single owner and relation in a flush.');
-		}
-
-		$this->relatedWrites[$hash] = $write;
+		$this->relatedWrites[$owner->getStateHash()][$relation][$target->getStateHash()] = $target;
 	}
 
 	/** @return array<string, array<string, array<string, RecordState>>> */
 	public function getRelatedWrites(): array
 	{
-		$writes = [];
-		foreach ($this->relatedWrites as $hash => $write) {
-			$writes[$write['owner']][$write['relation']][$hash] = $write['target'];
-		}
-
-		return $writes;
+		return $this->relatedWrites;
 	}
 
 	/** @internal */

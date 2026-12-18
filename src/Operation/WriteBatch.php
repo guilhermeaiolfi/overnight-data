@@ -167,11 +167,13 @@ final class WriteBatch implements FlushPlanTransformerInterface
 	 * @param array<string, array<string, array<string, RecordState>>> $links
 	 * @param array<string, true> $seen
 	 * @param list<CollectionInterface> $collections
+	 * @param array<string, true> $ancestors
 	 */
-	private function authorize(RecordState $record, array $links, array &$seen, array &$collections, ?OperationContext $parent = null, ?string $relation = null): OperationContext
+	private function authorize(RecordState $record, array $links, array &$seen, array &$collections, ?OperationContext $parent = null, ?string $relation = null, array $ancestors = []): OperationContext
 	{
 		$hash = $record->getStateHash();
 		$seen[$hash] = true;
+		$ancestors[$hash] = true;
 		$action = $record->isRemoved() ? Action::Delete : ($record->isNew() ? Action::Create : Action::Update);
 		$data = $record->isRemoved() ? [] : $record->getDirtyValues();
 		foreach ($links[$hash] ?? [] as $name => $targets) {
@@ -192,8 +194,9 @@ final class WriteBatch implements FlushPlanTransformerInterface
 		foreach ($links[$hash] ?? [] as $name => $targets) {
 			foreach ($targets as $child) {
 				$id = $child->getStateHash();
-				if (! isset($seen[$id])) {
-					$childContext = $this->authorize($child, $links, $seen, $collections, $context, $name);
+				// Check a shared child through each submitted path, stopping only at cycles.
+				if (! isset($ancestors[$id])) {
+					$childContext = $this->authorize($child, $links, $seen, $collections, $context, $name, $ancestors);
 					$context->recordParents[$id] = $hash;
 					$context->recordParents += $childContext->recordParents;
 				}
@@ -227,7 +230,7 @@ final class WriteBatch implements FlushPlanTransformerInterface
 		}
 		$this->plans[$record->getStateHash()] = $plan;
 		foreach ($context->recordParents as $child => $_) {
-			$this->plans[$child] = $plan;
+			$this->plans[$child] ??= $plan;
 		}
 		$this->hooks->register($context, $collections);
 	}
