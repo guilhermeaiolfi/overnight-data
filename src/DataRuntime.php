@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ON\Data;
 
 use LogicException;
+use ON\Data\Behavior\BehaviorResolver;
 use ON\Data\Database\QueryExecutorInterface;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Mapper\ConversionGateway;
@@ -28,6 +29,7 @@ final class DataRuntime
 
 	private ScopeContext $scopeContext;
 	private Execution $execution;
+	private bool $hasServices;
 
 	public function __construct(
 		private readonly QueryExecutorInterface $queryExecutor,
@@ -35,8 +37,11 @@ final class DataRuntime
 		?ConversionGateway $gateway = null,
 		ScopeSet|ScopeContext|null $scopes = null,
 		?ServiceResolverInterface $services = null,
+		?BehaviorResolver $behaviors = null,
 	) {
-		$this->execution = new Execution($services ?? new SimpleServiceResolver());
+		$explicitServices = $services ?? $behaviors?->getExplicitServices();
+		$this->hasServices = $explicitServices !== null;
+		$this->execution = new Execution($explicitServices ?? new SimpleServiceResolver(), behaviors: $behaviors);
 		$this->gateway = $gateway ?? ConversionGateway::createDefault();
 		$this->scopeContext = $scopes instanceof ScopeContext
 			? $scopes
@@ -75,11 +80,29 @@ final class DataRuntime
 		return $runtime;
 	}
 
+	public function getBehaviors(): BehaviorResolver
+	{
+		return $this->execution->behaviors;
+	}
+
+	public function withBehaviors(BehaviorResolver $behaviors): self
+	{
+		$e = $this->execution;
+		$behaviorServices = $behaviors->getExplicitServices();
+		$services = $this->hasServices ? $e->services : ($behaviorServices ?? $e->services);
+		$runtime = $this->configured(new Execution($services, $e->user, $e->authorize, $e->disabled, $e->validator, $e->validateDraft, $behaviors));
+		$runtime->hasServices = $this->hasServices || $behaviorServices !== null;
+
+		return $runtime;
+	}
+
 	public function withServices(ServiceResolverInterface $services): self
 	{
 		$e = $this->execution;
+		$runtime = $this->configured(new Execution($services, $e->user, $e->authorize, $e->disabled, $e->validator, $e->validateDraft, $e->behaviors));
+		$runtime->hasServices = true;
 
-		return $this->configured(new Execution($services, $e->user, $e->authorize, $e->disabled, $e->validator, $e->validateDraft));
+		return $runtime;
 	}
 
 	/** Null represents an anonymous caller, with policy checks enabled. */
@@ -87,7 +110,7 @@ final class DataRuntime
 	{
 		$e = $this->execution;
 
-		return $this->configured(new Execution($e->services, $user, true, [], $e->validator, $e->validateDraft));
+		return $this->configured(new Execution($e->services, $user, true, [], $e->validator, $e->validateDraft, $e->behaviors));
 	}
 
 	public function withoutAuthorization(): self
@@ -97,7 +120,7 @@ final class DataRuntime
 		}
 		$e = $this->execution;
 
-		return $this->configured(new Execution($e->services, $e->user, false, $e->disabled, $e->validator, $e->validateDraft));
+		return $this->configured(new Execution($e->services, $e->user, false, $e->disabled, $e->validator, $e->validateDraft, $e->behaviors));
 	}
 
 	/** @param class-string ...$classes Omit the list to disable all runtime behaviors for maintenance. */
@@ -109,14 +132,14 @@ final class DataRuntime
 		}
 		$disabled = $classes === [] || $e->disabled === null ? null : [...$e->disabled, ...$classes];
 
-		return $this->configured(new Execution($e->services, $e->user, false, $disabled, $e->validator, $e->validateDraft));
+		return $this->configured(new Execution($e->services, $e->user, false, $disabled, $e->validator, $e->validateDraft, $e->behaviors));
 	}
 
 	public function withValidator(?WriteValidatorInterface $validator, bool $validateDraft = false): self
 	{
 		$e = $this->execution;
 
-		return $this->configured(new Execution($e->services, $e->user, $e->authorize, $e->disabled, $validator, $validateDraft));
+		return $this->configured(new Execution($e->services, $e->user, $e->authorize, $e->disabled, $validator, $validateDraft, $e->behaviors));
 	}
 
 	private function configured(Execution $execution): self

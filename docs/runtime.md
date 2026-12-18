@@ -148,3 +148,20 @@ A flush stages DTO edits once, so middleware can normalize array and DTO values 
 Roots in the same flush share handler instances. Each participating handler receives `beforeFlush()` once and uses its first participating context for batch callbacks. `afterFlushCommit()` receives the full result when there are executed writes. On failure, `afterFlushRollback()` runs in reverse order for handlers that started. Reentrant queries have their own context.
 
 `withValidator($validator)` accepts `ON\Data\Operation\WriteValidatorInterface` and validates final receipts inside the transaction. Set `validateDraft: true` to also check the transformed draft before SQL. Exceptions after commit propagate without running rollback cleanup.
+
+### Runtime-only behavior registration
+
+To attach a `RegistryBehavior` or collection `Behavior` after `Definitions::build()` without mutating the sealed `Registry`, share a `BehaviorResolver` with `DataRuntime`:
+
+```php
+$behaviors = new BehaviorResolver($services);
+$runtime = $runtime->withServices($services)->withBehaviors($behaviors);
+
+// Registrations apply to $runtime and every derived runtime (forUser(), withValidator(),
+// withoutAuthorization(), withServices()), including runtimes created before registration
+// and registries with no compiled behaviors.
+$behaviors->registerForRegistry(AuditAddon::class);
+$behaviors->registerForCollection('posts', ExtraScopeBehavior::class);
+```
+
+You can also register directly on `$runtime->getBehaviors()`. Derived runtimes keep independent disabled-handler lists (`withoutBehaviors()`) and per-operation handler instances, while `forUser()` re-enables all compiled and runtime-only handlers. Runtime-only registrations skip build-time schema hooks (`define()` / `validate()`).

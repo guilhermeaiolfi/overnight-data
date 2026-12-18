@@ -30,9 +30,12 @@ final readonly class Execution
 		public ?array $disabled = [],
 		public ?WriteValidatorInterface $validator = null,
 		public bool $validateDraft = false,
+		?BehaviorResolver $behaviors = null,
 	) {
 		$this->active = new WeakMap();
-		$this->behaviors = new BehaviorResolver($services, $disabled);
+		$this->behaviors = $behaviors === null
+			? new BehaviorResolver($services, $disabled)
+			: $behaviors->derive($services, $disabled);
 		$this->policies = new PolicyResolver($services);
 		$this->gate = new PolicyGate($this->policies);
 		$this->planner = new QueryScopePlanner($this->behaviors, $this->policies);
@@ -45,6 +48,9 @@ final readonly class Execution
 		}
 		if ($this->disabled === null) {
 			return false;
+		}
+		if ($this->behaviors->hasActiveRuntimeBehaviors($registry)) {
+			return true;
 		}
 		if (isset($this->active[$registry])) {
 			return $this->active[$registry];

@@ -33,6 +33,7 @@ final class OperationPolicyBehaviorArchitectureTest extends TestCase
 			$root . '/Behavior/BehaviorResolver.php',
 			$root . '/Behavior/Clock.php',
 			$root . '/Behavior/RegistryBehavior.php',
+			$root . '/Behavior/RuntimeBehaviors.php',
 			$root . '/Behavior/TenantResolverInterface.php',
 		];
 
@@ -64,6 +65,7 @@ final class OperationPolicyBehaviorArchitectureTest extends TestCase
 			$root . '/Behavior/BehaviorResolver.php',
 			$root . '/Behavior/Clock.php',
 			$root . '/Behavior/RegistryBehavior.php',
+			$root . '/Behavior/RuntimeBehaviors.php',
 			$root . '/Behavior/TenantResolverInterface.php',
 		];
 		$builtInShortNames = [
