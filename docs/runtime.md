@@ -143,4 +143,8 @@ Collection and registry behaviors run on trusted operations too. For a maintenan
 
 To use a behavior-defined permission, call `$request->query($posts, permission: PostPermission::ViewInactive)` or stage `$session->perform($posts, PostPermission::Activate, $key)` and flush. A behavior must claim the permission and provide the update data.
 
-Handler instances are scoped to the root operation through middleware, scope planning, and persistence hooks. A nested or reentrant operation receives its own context. `withValidator($validator)` accepts `ON\Data\Operation\WriteValidatorInterface` and validates final receipts inside the transaction. Set `validateDraft: true` to also check the transformed draft before SQL. Exceptions after commit propagate without running rollback cleanup.
+A flush stages DTO edits once, so middleware can normalize array and DTO values in the same way. Each root has its own `handle()` call. `transform()` runs per planned write and `afterCommit()` per applied write, both with the owning operation’s context.
+
+Roots in the same flush share handler instances. Each participating handler receives `beforeFlush()` once and uses its first participating context for batch callbacks. `afterFlushCommit()` receives the full result when there are executed writes. On failure, `afterFlushRollback()` runs in reverse order for handlers that started. Reentrant queries have their own context.
+
+`withValidator($validator)` accepts `ON\Data\Operation\WriteValidatorInterface` and validates final receipts inside the transaction. Set `validateDraft: true` to also check the transformed draft before SQL. Exceptions after commit propagate without running rollback cleanup.

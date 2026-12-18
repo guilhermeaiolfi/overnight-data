@@ -230,7 +230,7 @@ final class FlushAttempt
 			$relationState->clearChanges();
 		}
 
-		$stagedSync?->acknowledgeBaselines($allRemovedHashes + $suppressedHashes);
+		$stagedSync?->acknowledgeBaselines($allRemovedHashes, $suppressedHashes);
 
 		if ($allRemovedHashes === []) {
 			return;

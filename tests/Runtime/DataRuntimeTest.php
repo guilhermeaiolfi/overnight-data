@@ -45,6 +45,7 @@ use PDO;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
+use stdClass;
 use Tests\ON\Data\Smoke\Support\SqliteMemoryHarness;
 use Throwable;
 use UnitEnum;
@@ -268,6 +269,37 @@ final class DataRuntimeTest extends TestCase
 		$session->create(['title' => 'Second'], $posts);
 		self::assertCount(2, $session->flush()->getExecutedWrites());
 		self::assertSame(2, $this->publishing->transformCalls);
+	}
+
+	public function testMiddlewareNormalizesArrayAndDtoEditsOnlyOnceAndCanRetryAfterRollback(): void
+	{
+		$this->db->exec("INSERT INTO posts (title) VALUES ('old')");
+		$posts = $this->registry->getCollection('posts');
+		$runtime = $this->runtime->forUser($this->user);
+		$this->log->onHandle = static function (OperationContext $context): void {
+			if (isset($context->data['title'])) {
+				$context->data['title'] = trim($context->data['title']);
+			}
+		};
+		$this->update($runtime, 'posts', 1, ['title' => ' array ']);
+		$session = $runtime->session();
+		$dto = $runtime->query($posts)->to(stdClass::class)->writable($session)->fetchOne(1);
+		self::assertSame('array', $dto->title);
+		$dto->title = ' dto ';
+		$session->create(['title' => ' other '], $posts);
+		$failure = new RuntimeException('reject');
+
+		try {
+			$session->flush(beforeCommit: static fn () => throw $failure);
+			self::fail('Expected rollback.');
+		} catch (Throwable $error) {
+			self::assertSame($failure, $error);
+		}
+		self::assertSame(1, array_count_values($this->log->calls)['rollback:active']);
+		self::assertSame('array', $session->getRepresentations()->get($dto)->requireRootRecord()->getValue('title'));
+		self::assertCount(2, $session->flush()->getExecutedWrites());
+		self::assertEqualsCanonicalizing(['dto', 'other'], array_column($runtime->query($posts)->fetchAll(), 'title'));
+		self::assertSame([], $session->flush()->getExecutedWrites());
 	}
 
 	public function testStandaloneCreateRelationOnlyPatchUpdateDeleteAndReload(): void

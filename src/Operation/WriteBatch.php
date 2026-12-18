@@ -18,6 +18,7 @@ use ON\Data\ORM\Persistence\RowEffectOperation;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Relation\ToManyRelationState;
 use ON\Data\ORM\Relation\ToOneRelationState;
+use ON\Data\ORM\Representation\Sync\StagedSync;
 use ON\Data\ORM\Session;
 use ON\Data\ORM\SessionCheckpoint;
 use ON\Data\Policy\Exception\AccessDeniedException;
@@ -29,18 +30,9 @@ use UnitEnum;
 /** @internal A single session flush, potentially containing several independent roots. */
 final class WriteBatch implements FlushPlanTransformerInterface
 {
-	/** @var array<string, array<string, list<RecordState>>> */
-	private array $children = [];
-	/** @var array<string, string> */
-	private array $roots = [];
-	/** @var array<string, FlushHooks> */
-	private array $hooks = [];
-	/** @var array<string, RecordState> */
-	private array $records = [];
-	/** @var array<string, OperationContext> */
-	private array $contexts = [];
-	/** @var array<string, array<string, mixed>> */
-	private array $updates;
+	/** @var array<string, WriteScopePlan> Root and child hashes point to the same operation. */
+	private array $plans = [];
+	private readonly FlushHooks $hooks;
 	private bool $committed = false;
 
 	/**
@@ -55,44 +47,46 @@ final class WriteBatch implements FlushPlanTransformerInterface
 		private readonly array $permissions,
 		private readonly ?FlushPlanTransformerInterface $transformer,
 	) {
+		$this->hooks = new FlushHooks($execution->behaviors);
 	}
 
 	/**
-	 * @param Closure(): array<string, array<string, mixed>> $updates
-	 * @param Closure(): FlushResult $flush
+	 * @param Closure(StagedSync): FlushResult $execute
+	 * @param Closure(): void $admit
 	 */
-	public function run(Closure $updates, Closure $flush): FlushResult
+	public function run(StagedSync $sync, Closure $execute, Closure $admit): FlushResult
 	{
 		if (! $this->requiresOperations()) {
-			foreach ($this->session->getRelations()->getChanged() as $state) {
-				if ($state instanceof ToOneRelationState) {
-					$this->guardCreate($state);
-				}
-			}
+			$this->guardCreates();
 
-			return $flush();
-		}
-		$this->updates = $updates();
-		$this->collect();
-		$next = $flush;
-		foreach (array_reverse($this->contexts) as $hash => $context) {
-			$next = fn (): FlushResult => $this->execution->behaviors->run($context, function () use ($context, $hash, $next): FlushResult {
-				$this->prepare($hash, $context);
-
-				return $next();
-			});
+			return $execute($sync);
 		}
 
 		$checkpoint = SessionCheckpoint::capture($this->session->getContext());
 
 		try {
+			$staged = $sync->stageForFlush();
+			$operations = $this->operations();
+			$next = function () use ($admit, $execute, $staged): FlushResult {
+				$this->hooks->beforeFlush($this->session);
+				$admit(); // Only pending companion intents created by hooks.
+				$this->guardCreates();
+
+				return $execute($staged);
+			};
+			foreach (array_reverse($operations) as [$record, $context, $collections]) {
+				$next = fn (): FlushResult => $this->execution->behaviors->run($context, function () use ($record, $context, $collections, $next): FlushResult {
+					$this->prepare($record, $context, $collections);
+
+					return $next();
+				});
+			}
+
 			return $next();
 		} catch (Throwable $failure) {
 			if (! $this->committed) {
 				$checkpoint->restore();
-				foreach (array_reverse($this->hooks) as $hooks) {
-					$hooks->afterRollback($failure);
-				}
+				$this->hooks->afterRollback($failure);
 			}
 
 			throw $failure;
@@ -113,47 +107,71 @@ final class WriteBatch implements FlushPlanTransformerInterface
 		return false;
 	}
 
-	private function collect(): void
+	/**
+	 * Index only changed links. Record values and lifecycle come from the session.
+	 * Authorize every root before entering the first middleware handler.
+	 *
+	 * @return list<array{RecordState, OperationContext, list<CollectionInterface>}>
+	 */
+	private function operations(): array
 	{
-		$nested = [];
+		$links = $nested = [];
 		foreach ($this->session->getRelations()->getChanged() as $state) {
-			$owner = $state->getOwner();
-			$hash = $owner->getStateHash();
-			$this->records[$hash] = $owner;
-			$name = $state->getRelationName();
+			$owner = $state->getOwner()->getStateHash();
 			$targets = $state instanceof ToManyRelationState ? $state->getAdded() : ($state instanceof ToOneRelationState ? [$state->getTarget()] : []);
-			$this->children[$hash][$name] = [];
+			$name = $state->getRelationName();
+			$links[$owner][$name] = [];
 			foreach ($targets as $target) {
 				if ($target !== null && $target->isNew()) {
-					$this->children[$hash][$name][] = $target;
-					$nested[$target->getStateHash()] = true;
+					$links[$owner][$name][] = $target;
+					$nested[$target->getStateHash()] = $target;
 				}
 			}
 		}
+
+		$roots = $operations = $seen = [];
 		foreach ($this->session->getRecords()->getAll() as $record) {
 			$hash = $record->getStateHash();
-			if (! $record->isClean() || isset($this->updates[$hash]) || isset($this->permissions[$hash])) {
-				$this->records[$hash] = $record;
+			if (! isset($nested[$hash]) && (! $record->isClean() || isset($links[$hash]) || isset($this->permissions[$hash]))) {
+				$roots[$hash] = $record;
 			}
 		}
-		// Start at owners. A disconnected cycle still needs its own authorized root.
-		foreach (array_diff_key($this->records, $nested) + $this->records as $hash => $record) {
-			if (isset($this->roots[$hash])) {
+		// Visit owners first. A disconnected cycle still needs an authorized root.
+		foreach ($roots + $nested as $hash => $record) {
+			if (isset($seen[$hash])) {
 				continue;
 			}
-			$this->contexts[$hash] = $this->authorize($record, $hash);
+			$collections = [$record->getCollection()];
+			$context = $this->authorize($record, $links, $seen, $collections);
+			if (isset($first)) {
+				$this->execution->behaviors->shareHandlers($first, $context);
+			}
+			$first ??= $context;
+			$operations[] = [$record, $context, $collections];
 		}
+
+		return $operations;
 	}
 
-	private function authorize(RecordState $record, string $root, ?OperationContext $parent = null, ?string $relation = null): OperationContext
+	/**
+	 * @param array<string, array<string, list<RecordState>>> $links
+	 * @param array<string, true> $seen
+	 * @param list<CollectionInterface> $collections
+	 */
+	private function authorize(RecordState $record, array $links, array &$seen, array &$collections, ?OperationContext $parent = null, ?string $relation = null): OperationContext
 	{
 		$hash = $record->getStateHash();
-		$this->roots[$hash] = $root;
+		$seen[$hash] = true;
 		$action = $record->isRemoved() ? Action::Delete : ($record->isNew() ? Action::Create : Action::Update);
-		$data = $record->isRemoved() ? [] : ($this->updates[$hash] ?? []) + $record->getDirtyValues();
-		foreach ($this->children[$hash] ?? [] as $name => $targets) {
+		$data = $record->isRemoved() ? [] : $record->getDirtyValues();
+		foreach ($links[$hash] ?? [] as $name => $targets) {
+			$definition = $record->getCollection()->getRelation($name);
+			$collections[] = $definition->getCollection();
+			if ($definition instanceof MembershipCollectionsInterface) {
+				array_push($collections, ...$definition->getMembershipCollections());
+			}
 			$items = array_map(static fn (RecordState $child) => $child->getValues(), $targets);
-			$data[$name] = $record->getCollection()->getRelation($name)->getCardinality()->isMany() ? $items : ($items[0] ?? null);
+			$data[$name] = $definition->getCardinality()->isMany() ? $items : ($items[0] ?? null);
 		}
 		$permission = $this->permissions[$hash] ?? null;
 		if ($permission !== null && ($data !== [] || $parent !== null || $this->execution->behaviors->operationFor($record->getCollection(), $permission) !== $action)) {
@@ -161,11 +179,11 @@ final class WriteBatch implements FlushPlanTransformerInterface
 		}
 		$context = new OperationContext($record->getCollection(), $action, $this->execution->user, $record->getKey(), $data, parent: $parent, relation: $relation, permission: $permission);
 		$this->execution->authorize($context);
-		foreach ($this->children[$hash] ?? [] as $name => $targets) {
+		foreach ($links[$hash] ?? [] as $name => $targets) {
 			foreach ($targets as $child) {
 				$id = $child->getStateHash();
-				if (! isset($this->roots[$id])) {
-					$childContext = $this->authorize($child, $root, $context, $name);
+				if (! isset($seen[$id])) {
+					$childContext = $this->authorize($child, $links, $seen, $collections, $context, $name);
 					$context->recordParents[$id] = $hash;
 					$context->recordParents += $childContext->recordParents;
 				}
@@ -175,23 +193,9 @@ final class WriteBatch implements FlushPlanTransformerInterface
 		return $context;
 	}
 
-	private function prepare(string $hash, OperationContext $context): void
+	/** @param list<CollectionInterface> $collections */
+	private function prepare(RecordState $record, OperationContext $context, array $collections): void
 	{
-		$collections = [];
-		foreach ($this->roots as $id => $root) {
-			if ($hash !== $root) {
-				continue;
-			}
-			$collection = $this->records[$id]->getCollection();
-			$collections[] = $collection;
-			foreach (array_keys($this->children[$id] ?? []) as $name) {
-				$relation = $collection->getRelation($name);
-				$collections[] = $relation->getCollection();
-				if ($relation instanceof MembershipCollectionsInterface) {
-					array_push($collections, ...$relation->getMembershipCollections());
-				}
-			}
-		}
 		$plan = $this->execution->planner->planForWrite($this->scopes, $context, $this->execution->authorize, $collections);
 		$collection = $context->collection;
 		if ($context->key !== null && ($this->execution->authorize || $plan->scopes->activeForRoot($collection) !== [])) {
@@ -209,69 +213,74 @@ final class WriteBatch implements FlushPlanTransformerInterface
 			throw new LogicException("Behavior permission '{$context->permission->name}' must supply write data.");
 		}
 		if ($context->operation !== Action::Delete) {
-			foreach (array_diff_key($context->data, $this->children[$hash] ?? []) as $field => $value) {
-				if (! array_key_exists($field, $this->updates[$hash] ?? []) || $this->updates[$hash][$field] !== $value) {
-					$this->records[$hash]->setValue($field, $value);
-				}
-			}
+			$record->setValues(array_filter($context->data, $collection->hasField(...), ARRAY_FILTER_USE_KEY));
 		}
-		foreach ($this->session->getRelations()->getChanged() as $state) {
-			if ($state instanceof ToOneRelationState && $state->getOwner() === $this->records[$hash]) {
-				$this->guardCreate($state);
-			}
+		$this->plans[$record->getStateHash()] = $plan;
+		foreach ($context->recordParents as $child => $_) {
+			$this->plans[$child] = $plan;
 		}
-		$hooks = $this->hooks[$hash] = new FlushHooks($this->execution->behaviors, $plan);
-		$hooks->beforeFlush($this->session, $collections);
-		foreach ($this->session->getRecords()->getAll() as $record) {
-			if (! $record->isClean()) {
-				$this->roots[$record->getStateHash()] ??= $hash;
-			}
-		}
+		$this->hooks->register($context, $collections);
 	}
 
-	private function guardCreate(ToOneRelationState $state): void
+	private function guardCreates(): void
 	{
-		$owner = $state->getOwner();
-		$name = $state->getRelationName();
-		$collection = $owner->getCollection();
-		$relation = $collection->getRelation($name);
-		if (! $state->isNestedCreate() || $owner->isNew() || ! $relation instanceof RequiresEmptyTarget) {
-			return;
-		}
-		if (! $state->isBaselineKnown() && $this->queryFactory !== null && $owner->hasKey()) {
-			// A filtered absence cannot prove vacancy. Probe keys only and never
-			// attach an invisible child to the caller's session.
-			$query = ($this->queryFactory)($collection, null);
-			$query->select(...array_map($query->field(...), $collection->getPrimaryKey()));
-			$query->relation($name)->select(...$relation->getCollection()->getPrimaryKey());
-			$row = $query->fetchOne($owner->getKey());
-			if (is_array($row) && array_key_exists($name, $row) && $row[$name] === null) {
-				$state->mergeBaseline(null, true);
-			} elseif ($row !== null) {
+		foreach ($this->session->getRelations()->getChanged() as $state) {
+			if (! $state instanceof ToOneRelationState || ! $state->isNestedCreate() || $state->getOwner()->isNew()) {
+				continue;
+			}
+			$owner = $state->getOwner();
+			$name = $state->getRelationName();
+			$collection = $owner->getCollection();
+			$relation = $collection->getRelation($name);
+			if (! $relation instanceof RequiresEmptyTarget) {
+				continue;
+			}
+			if (! $state->isBaselineKnown() && $this->queryFactory !== null && $owner->hasKey()) {
+				// A filtered absence cannot prove vacancy. Probe keys only and never
+				// attach an invisible child to the caller's session.
+				$query = ($this->queryFactory)($collection, null);
+				$query->select(...array_map($query->field(...), $collection->getPrimaryKey()));
+				$query->relation($name)->select(...$relation->getCollection()->getPrimaryKey());
+				$row = $query->fetchOne($owner->getKey());
+				if (is_array($row) && array_key_exists($name, $row) && $row[$name] === null) {
+					$state->mergeBaseline(null, true);
+				} elseif ($row !== null) {
+					throw new InvalidArgumentException("Relation '$name' already has a related record.");
+				}
+			}
+			if (! $state->isBaselineKnown()) {
+				throw new StateException("Relation '$name' requires a known baseline before changing an existing owner.");
+			}
+			if ($state->getBaselineTarget() !== null) {
 				throw new InvalidArgumentException("Relation '$name' already has a related record.");
 			}
-		}
-		if (! $state->isBaselineKnown()) {
-			throw new StateException("Relation '$name' requires a known baseline before changing an existing owner.");
-		}
-		if ($state->getBaselineTarget() !== null) {
-			throw new InvalidArgumentException("Relation '$name' already has a related record.");
 		}
 	}
 
 	public function transform(FlushDraft $draft): void
 	{
 		foreach (array_keys($draft->getWrites()) as $id) {
-			if ($draft->has($id)) {
-				$effect = $draft->get($id);
-				$record = $effect->record;
-				// Explicit relation edits can unlink or delete an otherwise clean child.
-				if ($this->execution->authorize && $record?->isClean() && ! isset($this->contexts[$record->getStateHash()])) {
-					$action = $effect->operation === RowEffectOperation::Delete ? Action::Delete : Action::Update;
-					$this->execution->authorize(new OperationContext($effect->collection, $action, $this->execution->user, $record->getKey(), $effect->getValues()));
-				}
-				$this->hooksFor($record?->getStateHash(), $effect->relationOwnerHash)?->transformWrite($draft, $id);
+			if (! $draft->has($id)) {
+				continue;
 			}
+			$effect = $draft->get($id);
+			$record = $effect->record;
+			// Explicit relation edits can unlink or delete an otherwise clean child.
+			if ($this->execution->authorize && $record?->isClean() && ! isset($this->plans[$record->getStateHash()])) {
+				$action = $effect->operation === RowEffectOperation::Delete ? Action::Delete : Action::Update;
+				$this->execution->authorize(new OperationContext($effect->collection, $action, $this->execution->user, $record->getKey(), $effect->getValues()));
+			}
+			$plan = $this->planFor($record?->getStateHash(), $effect->relationOwnerHash);
+			if ($plan === null) {
+				continue;
+			}
+			if ($effect->operation !== RowEffectOperation::Insert) {
+				foreach ($plan->forEffect($effect) as $scope) {
+					$effect = $effect->where($scope->condition($effect->getFieldSource()));
+					$draft->replace($id, $effect);
+				}
+			}
+			$this->hooks->transformWrite($draft, $id, $plan->context);
 		}
 		$this->transformer?->transform($draft);
 		if ($this->execution->validateDraft) {
@@ -279,18 +288,20 @@ final class WriteBatch implements FlushPlanTransformerInterface
 		}
 	}
 
-	private function hooksFor(?string $hash, ?string $owner): ?FlushHooks
+	private function planFor(?string $hash, ?string $owner): ?WriteScopePlan
 	{
-		$root = $this->roots[$hash] ?? $this->roots[$owner] ?? array_key_first($this->hooks);
-
-		return $this->hooks[$root] ?? null;
+		return $this->plans[$hash] ?? $this->plans[$owner] ?? $this->plans[array_key_first($this->plans)] ?? null;
 	}
 
 	public function afterCommit(FlushResult $result): void
 	{
 		$this->committed = true;
-		foreach ($this->hooks as $hooks) {
-			$hooks->afterCommit($result, fn (?string $hash, ?string $owner): bool => $this->hooksFor($hash, $owner) === $hooks);
+		foreach ($result->getExecutedWrites() as $write) {
+			$plan = $this->planFor($write->record?->getStateHash(), $write->relationOwnerHash);
+			if ($plan !== null && $write->wasApplied()) {
+				$this->hooks->afterWrite($write, $plan->context);
+			}
 		}
+		$this->hooks->afterCommit($result);
 	}
 }

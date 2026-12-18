@@ -356,15 +356,7 @@ final class Session implements WritableResultHandler
 				$batch->afterCommit($result);
 				$afterCommit?->__invoke($result);
 			},
-			function (Closure $execute) use ($batch): FlushResult {
-				$updates = fn (): array => $this->syncer->plan($this->context)->getRecordFieldUpdates();
-
-				return $batch->run($updates, function () use ($execute): FlushResult {
-					$this->applyPendingIntents();
-
-					return $execute();
-				});
-			},
+			fn (Closure $execute): FlushResult => $batch->run($this->syncer->plan($this->context), $execute, $this->applyPendingIntents(...)),
 		);
 	}
 

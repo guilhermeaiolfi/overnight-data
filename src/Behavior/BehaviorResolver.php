@@ -20,7 +20,7 @@ use WeakMap;
 
 /**
  * Resolves compiled and runtime-only behaviors, runs operation middleware pipelines,
- * and keeps resolved handler instances stable within a single {@see OperationContext}.
+ * and keeps resolved handler instances stable within a read or a session flush.
  */
 final class BehaviorResolver
 {
@@ -164,11 +164,17 @@ final class BehaviorResolver
 		return $operation;
 	}
 
+	/** @internal Root operations in the same flush share their participating handlers. */
+	public function shareHandlers(OperationContext $first, OperationContext $other): void
+	{
+		$this->operationHandlers[$other] = $this->handlersFor($first);
+	}
+
 	/**
 	 * Execute the ordered behavior handle() middleware pipeline for the context's collection.
 	 *
 	 * Resolved handler instances remain stable for the lifetime of this {@see OperationContext}
-	 * even when backed by transient factories, without sharing state across operations.
+	 * even when backed by transient factories. Roots in one flush share handlers.
 	 *
 	 * @template T
 	 * @param Closure(): T $next

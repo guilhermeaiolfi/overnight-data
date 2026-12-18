@@ -9,6 +9,7 @@ use ON\Data\ORM\Exception\NonTransactionalFlushException;
 use ON\Data\ORM\Exception\PersistenceException;
 use ON\Data\ORM\Persistence\Internal\FlushAttempt;
 use ON\Data\ORM\Representation\Sync\RepresentationSyncer;
+use ON\Data\ORM\Representation\Sync\StagedSync;
 use ON\Data\ORM\SessionContext;
 use Throwable;
 
@@ -46,7 +47,7 @@ final class FlushExecutor
 	}
 
 	/**
-	 * @param (Closure(Closure(): FlushResult): FlushResult)|null $aroundPlan
+	 * @param (Closure(Closure(StagedSync=): FlushResult): FlushResult)|null $aroundPlan
 	 * @param (Closure(): void)|null $prepare Session preparation to run before planning.
 	 * @param (Closure(FlushResult): void)|null $beforeCommit Callback executed inside the transaction after writes and publication validation, before commit.
 	 * @param (Closure(FlushResult): void)|null $afterCommit Callback executed immediately after commit and session publication, before observer post-commit hooks.
@@ -81,7 +82,7 @@ final class FlushExecutor
 		try {
 			$prepare?->__invoke();
 
-			$execute = fn (): FlushResult => $this->execute($context, $executor, $transformer, $beforeCommit, $afterCommit, $label);
+			$execute = fn (?StagedSync $prepared = null): FlushResult => $this->execute($context, $executor, $transformer, $beforeCommit, $afterCommit, $label, $prepared);
 
 			return $aroundPlan === null ? $execute() : $aroundPlan($execute);
 		} catch (Throwable $exception) {
@@ -112,11 +113,12 @@ final class FlushExecutor
 		?Closure $beforeCommit,
 		?Closure $afterCommit,
 		?string $label,
+		?StagedSync $prepared,
 	): FlushResult {
 		$context->beginPendingFlush();
 
 		try {
-			$stagedSync = $this->syncer->plan($context);
+			$stagedSync = $prepared ?? $this->syncer->plan($context);
 			$changeSet = ChangeSet::capture($context, $stagedSync->getRecordFieldUpdates());
 			$plan = $this->compiler->compile($changeSet, $transformer);
 			$attempt = new FlushAttempt($plan, $this->observer, $this->fieldGenerators);

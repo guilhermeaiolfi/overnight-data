@@ -120,6 +120,20 @@ final class BehaviorHandlerIdentityTest extends TestCase
 		self::assertCount(1, array_unique(array_column($colReadEvents, 'instanceId')));
 		self::assertNotSame($firstRegistryId, $regReadEvents[0]['instanceId']);
 		self::assertNotSame($firstCollectionId, $colReadEvents[0]['instanceId']);
+
+		$trace->reset();
+		$session->create(['title' => 'Second'], $registry->getCollection('posts'));
+		$session->create(['title' => 'Third'], $registry->getCollection('posts'));
+		$session->flush();
+		foreach (['registry', 'collection'] as $kind) {
+			$events = $trace->eventsFor($kind);
+			$counts = array_count_values(array_column($events, 'phase'));
+			self::assertCount(1, array_unique(array_column($events, 'instanceId')));
+			self::assertSame(2, $counts['handle']);
+			self::assertSame(1, $counts['beforeFlush']);
+			self::assertSame(2, $counts['afterCommit:posts']);
+			self::assertSame(1, $counts['afterFlushCommit']);
+		}
 	}
 
 	public function testTransientHandlersStayIdenticalAcrossRollbackAndSeeInstanceStateFromHandle(): void
