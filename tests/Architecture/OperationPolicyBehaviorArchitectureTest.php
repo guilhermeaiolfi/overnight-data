@@ -22,12 +22,19 @@ final class OperationPolicyBehaviorArchitectureTest extends TestCase
 	public function testCoreOperationPolicyAndBehaviorNamespacesRemainFrameworkAndBuiltInFree(): void
 	{
 		$root = dirname(__DIR__, 2) . '/src';
-		$directories = [
+		$targets = [
 			$root . '/Operation',
 			$root . '/Policy',
-			$root . '/Behavior',
 			$root . '/Support',
 			$root . '/Definition',
+			$root . '/Behavior/ActorId.php',
+			$root . '/Behavior/Behavior.php',
+			$root . '/Behavior/BehaviorHandlers.php',
+			$root . '/Behavior/BehaviorResolver.php',
+			$root . '/Behavior/Clock.php',
+			$root . '/Behavior/RegistryBehavior.php',
+			$root . '/Behavior/RuntimeBehaviors.php',
+			$root . '/Behavior/TenantResolverInterface.php',
 		];
 
 		$forbiddenFragments = [
@@ -37,36 +44,116 @@ final class OperationPolicyBehaviorArchitectureTest extends TestCase
 			'ON\\DataIntegration\\',
 			'ON\\Storage\\',
 			'ON\\Validation\\',
+			'ON\\RestApi\\',
+			'ON\\GraphQL\\',
 			'ON\\Data\\Behavior\\Auditable',
 			'ON\\Data\\Behavior\\Blameable',
+			'ON\\Data\\Behavior\\BuiltinBehaviors',
 			'ON\\Data\\Behavior\\FileUpload',
 			'ON\\Data\\Behavior\\Slug',
+			'ON\\Data\\Behavior\\SoftDeletePermission',
 			'ON\\Data\\Behavior\\SoftDeletes',
 			'ON\\Data\\Behavior\\TenantScoped',
 			'ON\\Data\\Behavior\\Timestamps',
 		];
 
-		$violations = [];
-		foreach ($directories as $directory) {
-			$iterator = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($directory));
-			foreach ($iterator as $file) {
-				/** @var SplFileInfo $file */
-				if (! $file->isFile() || $file->getExtension() !== 'php') {
-					continue;
-				}
+		$violations = $this->scanForbidden($targets, $forbiddenFragments);
+		$coreBehaviorFiles = [
+			$root . '/Behavior/ActorId.php',
+			$root . '/Behavior/Behavior.php',
+			$root . '/Behavior/BehaviorHandlers.php',
+			$root . '/Behavior/BehaviorResolver.php',
+			$root . '/Behavior/Clock.php',
+			$root . '/Behavior/RegistryBehavior.php',
+			$root . '/Behavior/RuntimeBehaviors.php',
+			$root . '/Behavior/TenantResolverInterface.php',
+		];
+		$builtInShortNames = [
+			'Auditable',
+			'Blameable',
+			'BuiltinBehaviors',
+			'FileUpload',
+			'Slug',
+			'SoftDeletePermission',
+			'SoftDeletes',
+			'TenantScoped',
+			'Timestamps',
+		];
+		$violations = [...$violations, ...$this->scanForbidden($coreBehaviorFiles, $builtInShortNames)];
+		self::assertSame([], $violations, "Forbidden dependencies found:\n" . implode("\n", $violations));
+	}
 
-				$contents = file_get_contents($file->getPathname());
+	public function testBuiltInBehaviorsRemainFrameworkFreeAndRelationAgnostic(): void
+	{
+		$root = dirname(__DIR__, 2) . '/src/Behavior';
+		$forbiddenFragments = [
+			'Psr\\Http\\',
+			'Psr\\Container\\',
+			'ON\\Auth\\',
+			'ON\\DataIntegration\\',
+			'ON\\Storage\\',
+			'ON\\Validation\\',
+			'ON\\RestApi\\',
+			'ON\\GraphQL\\',
+			'FileUpload',
+			'RevisionAddon',
+			'HasOneRelation',
+			'HasManyRelation',
+			'BelongsToRelation',
+			'M2MRelation',
+			'FirstOfManyRelation',
+			'M2MThrough',
+			'HasOneLoader',
+			'HasManyLoader',
+			'BelongsToLoader',
+			'M2MLoader',
+			'FirstOfManyLoader',
+			'HasOnePersistencePlanner',
+			'HasManyPersistencePlanner',
+			'BelongsToPersistencePlanner',
+			'ManyToManyPersistencePlanner',
+		];
+
+		$violations = $this->scanForbidden([$root], $forbiddenFragments);
+		self::assertSame([], $violations, "Built-in behaviors violated framework or relation-agnostic boundaries:\n" . implode("\n", $violations));
+	}
+
+	/**
+	 * @param list<string> $targets
+	 * @param list<string> $forbiddenFragments
+	 * @return list<string>
+	 */
+	private function scanForbidden(array $targets, array $forbiddenFragments): array
+	{
+		$violations = [];
+		foreach ($targets as $target) {
+			$files = [];
+			if (is_file($target)) {
+				$files[] = $target;
+			} else {
+				$iterator = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($target));
+				foreach ($iterator as $file) {
+					/** @var SplFileInfo $file */
+					if (! $file->isFile() || $file->getExtension() !== 'php') {
+						continue;
+					}
+					$files[] = $file->getPathname();
+				}
+			}
+
+			foreach ($files as $pathname) {
+				$contents = file_get_contents($pathname);
 				self::assertNotFalse($contents);
 
 				foreach ($forbiddenFragments as $fragment) {
 					if (str_contains($contents, $fragment)) {
-						$violations[] = sprintf('%s references %s', $file->getPathname(), $fragment);
+						$violations[] = sprintf('%s references %s', $pathname, $fragment);
 					}
 				}
 			}
 		}
 
-		self::assertSame([], $violations, "Forbidden dependencies found:\n" . implode("\n", $violations));
+		return $violations;
 	}
 
 	public function testSealedRuntimeRegistryAndCollectionInterfaceDoNotExposeAuthoringDsl(): void

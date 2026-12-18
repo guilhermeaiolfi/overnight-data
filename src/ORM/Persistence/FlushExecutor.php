@@ -47,7 +47,7 @@ final class FlushExecutor
 	}
 
 	/**
-	 * @param (Closure(Closure(StagedSync=): FlushResult): FlushResult)|null $aroundPlan
+	 * @param (Closure(Closure(StagedSync=, ?Closure=): FlushResult): FlushResult)|null $aroundPlan
 	 * @param (Closure(): void)|null $prepare Session preparation to run before planning.
 	 * @param (Closure(FlushResult): void)|null $beforeCommit Callback executed inside the transaction after writes and publication validation, before commit.
 	 * @param (Closure(FlushResult): void)|null $afterCommit Callback executed immediately after commit and session publication, before observer post-commit hooks.
@@ -82,7 +82,7 @@ final class FlushExecutor
 		try {
 			$prepare?->__invoke();
 
-			$execute = fn (?StagedSync $prepared = null): FlushResult => $this->execute($context, $executor, $transformer, $beforeCommit, $afterCommit, $label, $prepared);
+			$execute = fn (?StagedSync $prepared = null, ?Closure $onBeforeCommit = null): FlushResult => $this->execute($context, $executor, $transformer, $beforeCommit, $afterCommit, $label, $prepared, $onBeforeCommit);
 
 			return $aroundPlan === null ? $execute() : $aroundPlan($execute);
 		} catch (Throwable $exception) {
@@ -105,6 +105,7 @@ final class FlushExecutor
 	/**
 	 * @param (Closure(FlushResult): void)|null $beforeCommit
 	 * @param (Closure(FlushResult): void)|null $afterCommit
+	 * @param (Closure(FlushResult): void)|null $onBeforeCommit
 	 */
 	private function execute(
 		SessionContext $context,
@@ -114,6 +115,7 @@ final class FlushExecutor
 		?Closure $afterCommit,
 		?string $label,
 		?StagedSync $prepared,
+		?Closure $onBeforeCommit = null,
 	): FlushResult {
 		$context->beginPendingFlush();
 
@@ -134,6 +136,7 @@ final class FlushExecutor
 					$stagedSync,
 					$changeSet,
 					$beforeCommit,
+					$onBeforeCommit,
 				): FlushResult {
 					if (! $plan->isEmpty()) {
 						$attempt->execute($executor);
@@ -141,6 +144,9 @@ final class FlushExecutor
 					}
 
 					$result = new FlushResult($stagedSync->getSyncPlans(), $attempt->getExecutedWrites(), $changeSet);
+					if (! $plan->isEmpty()) {
+						$onBeforeCommit?->__invoke($result);
+					}
 					$beforeCommit?->__invoke($result);
 
 					return $result;

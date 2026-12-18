@@ -155,6 +155,25 @@ final class DataRuntimeTest extends TestCase
 		self::assertSame($posts, $seenCollection);
 	}
 
+	public function testPageAndCountsUseOneAuthorizedListOperation(): void
+	{
+		$this->db->exec("INSERT INTO posts (title, owner, active) VALUES
+			('A', 7, 1), ('A', 7, 1), ('B', 7, 1), ('A', 8, 1), ('A', 7, 0)");
+		$query = $this->projection($this->runtime->forUser($this->user), 'posts', ['title']);
+		$query->whereTagged('request.search', x()->eq($query->field('title'), 'A'))->limit(1);
+
+		self::assertSame([
+			'rows' => [['title' => 'A']],
+			'counts' => ['filtered' => 2, 'all' => 3],
+		], $query->fetchWithCounts(['filtered' => [], 'all' => ['request']]));
+		self::assertSame(['registry in', 'active in', 'publishing in', 'publishing out', 'active out', 'registry out'], $this->log->calls);
+		self::assertSame(2, $query->count());
+		self::assertSame(1, $query->getLimit());
+
+		$denied = $this->projection($this->runtime->forUser($this->user), 'posts', ['secret']);
+		$this->assertDenied(fn () => $denied->fetchWithCounts(), guest: false);
+	}
+
 	public function testFilterOnlyRelationUsesItsOwnPolicyAndBehaviorScopes(): void
 	{
 		$this->db->exec("INSERT INTO posts (title) VALUES ('A'), ('B'), ('C')");

@@ -117,6 +117,17 @@ Keep the flush receipt internal. It can contain values that the caller cannot re
 
 Root operation scopes and nested visibility scopes are planned separately, including self-relations and membership collections. Policy scopes are required and survive `withoutScope("*")`. A covered relation still checks the child policy for vetoes and field permissions.
 
+### Page totals
+
+`fetchWithCounts()` fetches rows and counts under one authorized list operation. Each named count runs a separate SQL statement without pagination. To omit request filters from a total, tag those conditions. Authorization still checks all requested fields and every count retains policy and behavior scopes.
+
+```php
+$query = $request->query($posts);
+$query->whereTagged('request.search', x()->like($query->field('title'), 'Hello%'));
+$page = $query->limit(20)->fetchWithCounts(['matched' => [], 'total' => ['request']]);
+// $page['rows'], $page['counts']['matched'], $page['counts']['total']
+```
+
 ## Writes
 
 Stage [arrays or DTOs](orm/session-save-api.md#array-inputs) together. `sync()` admits and synchronizes data in memory. `flush()` checks all submitted roots and nested creates before middleware, applies write scopes, and persists the batch in one outermost transaction. A relationship-only edit still checks the owner.
@@ -143,8 +154,27 @@ Collection and registry behaviors run on trusted operations too. For a maintenan
 
 To use a behavior-defined permission, call `$request->query($posts, permission: PostPermission::ViewInactive)` or stage `$session->perform($posts, PostPermission::Activate, $key)` and flush. A behavior must claim the permission and provide the update data.
 
-A flush stages DTO edits once, so middleware can normalize array and DTO values in the same way. Each root has its own `handle()` call. `transform()` runs per planned write and `afterCommit()` per applied write, both with the owning operation’s context.
+A flush stages DTO edits once, so middleware can normalize array and DTO values in the same way. Each root has its own `handle()` call. `transform()` runs per planned write, `beforeCommit()` runs per applied write inside the transaction after generated keys resolve and before `WriteValidatorInterface`, and `afterCommit()` runs per applied write after commit, each with the owning operation’s context.
 
-Roots in the same flush share handler instances. Each participating handler receives `beforeFlush()` once and uses its first participating context for batch callbacks. `afterFlushCommit()` receives the full result when there are executed writes. On failure, `afterFlushRollback()` runs in reverse order for handlers that started. Reentrant queries have their own context.
+Roots in the same flush share handler instances and an opaque object in `$context->flushId`. Use it as a `WeakMap` key for batch-local state. Reads and standalone permission checks have a null flush ID. Each participating handler receives `beforeFlush()` once and uses its first participating context for batch callbacks. `afterFlushCommit()` receives the full result even when a transformer removes every write, so handlers can release staged resources. On failure, `afterFlushRollback()` runs in reverse order for handlers that started. Reentrant queries have their own context.
 
 `withValidator($validator)` accepts `ON\Data\Operation\WriteValidatorInterface` and validates final receipts inside the transaction. Set `validateDraft: true` to also check the transformed draft before SQL. Exceptions after commit propagate without running rollback cleanup.
+
+### Runtime-only behavior registration
+
+To attach a `RegistryBehavior` or collection `Behavior` after `Definitions::build()` without mutating the sealed `Registry`, share a `BehaviorResolver` with `DataRuntime`:
+
+```php
+$behaviors = new BehaviorResolver($services);
+$runtime = $runtime->withServices($services)->withBehaviors($behaviors);
+
+// Registrations apply to $runtime and every derived runtime (forUser(), withValidator(),
+// withoutAuthorization(), withServices()), including runtimes created before registration
+// and registries with no compiled behaviors.
+$behaviors->registerForRegistry(AuditAddon::class);
+$behaviors->registerForCollection('posts', ExtraScopeBehavior::class);
+```
+
+The runtime uses services from the current behavior resolver unless you supply services explicitly in the runtime constructor or through `withServices()`. Replacing the resolver preserves that explicit choice.
+
+You can also register directly on `$runtime->getBehaviors()`. Derived runtimes keep independent disabled-handler lists (`withoutBehaviors()`) and per-operation handler instances, while `forUser()` re-enables all compiled and runtime-only handlers. Runtime-only registrations skip build-time schema hooks (`define()` / `validate()`).

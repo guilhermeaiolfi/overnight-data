@@ -24,22 +24,72 @@ use WeakMap;
  */
 final class BehaviorResolver
 {
-	private readonly ServiceResolverInterface $services;
+	private ServiceResolverInterface $services;
 
-	/** @var array<string, array<class-string<Behavior>, array<string, mixed>>> */
-	private array $runtimeCollectionBehaviors = [];
-
-	/** @var array<class-string<RegistryBehavior>, array<string, mixed>> */
-	private array $runtimeRegistryBehaviors = [];
+	private readonly RuntimeBehaviors $runtime;
 
 	/** @var WeakMap<OperationContext, BehaviorHandlers> */
 	private WeakMap $operationHandlers;
 
 	/** @param list<class-string>|null $disabled Null disables all behavior dispatch. */
-	public function __construct(?ServiceResolverInterface $services = null, private readonly ?array $disabled = [])
-	{
+	public function __construct(
+		?ServiceResolverInterface $services = null,
+		private ?array $disabled = [],
+	) {
 		$this->services = $services ?? new SimpleServiceResolver();
+		$this->runtime = new RuntimeBehaviors();
 		$this->operationHandlers = new WeakMap();
+	}
+
+	/**
+	 * Create an isolated resolver view that shares runtime-only behavior registrations
+	 * while keeping independent service bindings, disabled handlers, and operation-local state.
+	 *
+	 * @param list<class-string>|null $disabled Null disables all behavior dispatch.
+	 */
+	public function derive(ServiceResolverInterface $services, ?array $disabled = []): self
+	{
+		$derived = clone $this;
+		$derived->services = $services;
+		$derived->disabled = $disabled;
+		$derived->operationHandlers = new WeakMap();
+
+		return $derived;
+	}
+
+	/** @internal */
+	public function getServices(): ServiceResolverInterface
+	{
+		return $this->services;
+	}
+
+	/**
+	 * Check whether any non-disabled runtime-only behavior applies to the given registry.
+	 */
+	public function hasActiveRuntimeBehaviors(Registry $registry): bool
+	{
+		if ($this->disabled === null) {
+			return false;
+		}
+
+		foreach ($this->runtime->registry as $class => $_) {
+			if (! in_array($class, $this->disabled, true)) {
+				return true;
+			}
+		}
+
+		foreach ($this->runtime->collections as $collectionName => $behaviors) {
+			if (! $registry->hasCollection($collectionName)) {
+				continue;
+			}
+			foreach ($behaviors as $class => $_) {
+				if (! in_array($class, $this->disabled, true)) {
+					return true;
+				}
+			}
+		}
+
+		return false;
 	}
 
 	/**
@@ -75,7 +125,7 @@ final class BehaviorResolver
 	public function hasForCollection(CollectionInterface $collection, string $behavior): bool
 	{
 		return self::has($collection, $behavior)
-			|| array_key_exists($behavior, $this->runtimeCollectionBehaviors[$collection->getName()] ?? []);
+			|| array_key_exists($behavior, $this->runtime->collections[$collection->getName()] ?? []);
 	}
 
 	/**
@@ -86,7 +136,7 @@ final class BehaviorResolver
 	public function hasForRegistry(Registry $registry, string $behavior): bool
 	{
 		return self::hasOnRegistry($registry, $behavior)
-			|| array_key_exists($behavior, $this->runtimeRegistryBehaviors);
+			|| array_key_exists($behavior, $this->runtime->registry);
 	}
 
 	/**
@@ -108,7 +158,7 @@ final class BehaviorResolver
 		}
 
 		BehaviorHandlers::registrations([$behavior => $options], Behavior::class);
-		$this->runtimeCollectionBehaviors[$collectionName][$behavior] = $options;
+		$this->runtime->collections[$collectionName][$behavior] = $options;
 
 		return $this;
 	}
@@ -122,7 +172,7 @@ final class BehaviorResolver
 	public function registerForRegistry(string $behavior, array $options = []): self
 	{
 		BehaviorHandlers::registrations([$behavior => $options], RegistryBehavior::class);
-		$this->runtimeRegistryBehaviors[$behavior] = $options;
+		$this->runtime->registry[$behavior] = $options;
 
 		return $this;
 	}
@@ -199,7 +249,7 @@ final class BehaviorResolver
 	{
 		$specs = array_replace(
 			BehaviorHandlers::registrations($registry->getMetadata(DefinitionMetadata::REGISTRY_BEHAVIORS, []), RegistryBehavior::class),
-			$this->runtimeRegistryBehaviors,
+			$this->runtime->registry,
 		);
 
 		$scope = $this->handlersFor($context);
@@ -223,7 +273,7 @@ final class BehaviorResolver
 
 		$specs = array_replace(
 			BehaviorHandlers::registrations($collection->getMetadata(DefinitionMetadata::BEHAVIORS, []), Behavior::class),
-			$this->runtimeCollectionBehaviors[$collection->getName()] ?? [],
+			$this->runtime->collections[$collection->getName()] ?? [],
 		);
 
 		$scope = $this->handlersFor($context);

@@ -61,6 +61,14 @@ final class FlushHooks
 		}
 	}
 
+	public function beforeWrite(ExecutedWrite $write, OperationContext $context): void
+	{
+		foreach ($this->handlers($context, $write->collection) as [$handler, $options]) {
+			$this->started[spl_object_id($handler)] = true;
+			$handler->beforeCommit($write, $context, $options);
+		}
+	}
+
 	public function afterWrite(ExecutedWrite $write, OperationContext $context): void
 	{
 		foreach ($this->handlers($context, $write->collection) as [$handler, $options]) {
@@ -70,9 +78,7 @@ final class FlushHooks
 
 	public function afterCommit(FlushResult $result): void
 	{
-		if ($result->getExecutedWrites() === []) {
-			return;
-		}
+		// A transformer may have removed every write after handlers staged resources.
 		foreach ($this->registry + $this->collections as [$handler, $context, $options]) {
 			$handler->afterFlushCommit($result, $context, $options);
 		}

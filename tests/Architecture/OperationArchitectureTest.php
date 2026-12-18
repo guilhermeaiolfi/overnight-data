@@ -62,8 +62,10 @@ final class OperationArchitectureTest extends TestCase
 			// Built-in concrete behaviors
 			'ON\\Data\\Behavior\\Auditable',
 			'ON\\Data\\Behavior\\Blameable',
+			'ON\\Data\\Behavior\\BuiltinBehaviors',
 			'ON\\Data\\Behavior\\FileUpload',
 			'ON\\Data\\Behavior\\Slug',
+			'ON\\Data\\Behavior\\SoftDeletePermission',
 			'ON\\Data\\Behavior\\SoftDeletes',
 			'ON\\Data\\Behavior\\TenantScoped',
 			'ON\\Data\\Behavior\\Timestamps',

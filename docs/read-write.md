@@ -2,7 +2,7 @@
 
 This is the birds-eye map of **what must happen** on reads and writes. Class names and file layout are the current pointers, not the design: they can be rethought. These steps cannot.
 
-Living how-it-works for each layer: [`definition-api.md`](./definition-api.md), [`mapper-runtime-guide.md`](./mapper-runtime-guide.md), [`query/query-model.md`](./query/query-model.md), [`query/bound-execution.md`](./query/bound-execution.md), [`orm/foundation.md`](./orm/foundation.md), [`orm/persistence.md`](./orm/persistence.md), [`orm/representation-schema.md`](./orm/representation-schema.md), [`orm/session-save-api.md`](./orm/session-save-api.md).
+Living how-it-works for each layer: [`definition-api.md`](./definition-api.md), [`mapper-runtime-guide.md`](./mapper-runtime-guide.md), [`query/query-model.md`](./query/query-model.md), [`query/bound-execution.md`](./query/bound-execution.md), [`orm/foundation.md`](./orm/foundation.md), [`orm/persistence.md`](./orm/persistence.md), [`orm/representation-schema.md`](./orm/representation-schema.md), [`orm/session-save-api.md`](./orm/session-save-api.md), [`runtime.md`](./runtime.md), [`behaviors.md`](./behaviors.md).
 
 ## Invariant
 

@@ -24,7 +24,7 @@ See [`CHANGELOG.md`](CHANGELOG.md) for release history and [`docs/quickstart.md`
 - ORM persistence: `RecordState`-backed scalar insert/update/delete planning, scalar and relation representation synchronization, configured relation persistence planning, `FlushExecutor` / `Session` orchestration, parameterized SQL command execution, affected-row validation, and simple auto-increment primary-key merge after inserts.
 - Query result export: array results by default, read-only `stdClass` and public-property class export, and writable `stdClass` or mutable public-property DTO query export with flat projection provenance.
 - Session save API: `update` / `create` / `detach` with `SelectQuery::projection()` or `schemaOf()` for inbound shapes; `flush()` applies pending intents and writes changes. `sync()` is available for early synchronization and validation.
-- DataRuntime runs behaviors for queries and session writes. Use `forUser($actor)` or `forUser(null)` to enforce policies for requests. Trusted application code skips policy checks.
+- Runtime execution and behaviors: `DataRuntime` runs behaviors for queries and session writes (`forUser($actor)` or `forUser(null)` enforces default-deny policies for requests; trusted application code skips policy checks), with six built-in behaviors (`Timestamps`, `Blameable`, `SoftDeletes` + `SoftDeletePermission`, `TenantScoped`, `Slug`, `Auditable`) and `BuiltinBehaviors` standalone service wiring.
 
 ## Query shape and persistence source are independent
 
@@ -188,4 +188,5 @@ GitHub Actions runs `composer validate --strict` and `composer check` on PHP 8.3
 - `docs/orm/representation-schema.md` documents representation schema, flat projection adoption, mapper/query/tracking boundaries, and scalar sync guardrails.
 - `docs/orm/writable-select-query-projections.md` documents writable `SelectQuery` projection provenance, flattened related-field updates, relation intent from queried objects, and current projection boundaries.
 - `docs/orm/session-save-api.md` documents `update` / `create` / `detach` / `sync` / `flush`, `SelectQuery::projection()`, and `RepresentationIntentStore`.
-- [Runtime guide](docs/runtime.md) covers request policies, behavior hooks, validation, array inputs, and explicit relationship replacement.
+- [`docs/runtime.md`](docs/runtime.md) covers request policies, behavior hooks, validation, array inputs, and explicit relationship replacement.
+- [`docs/behaviors.md`](docs/behaviors.md) documents the built-in behaviors (`Timestamps`, `Blameable`, `SoftDeletes`, `TenantScoped`, `Slug`, `Auditable`), `BuiltinBehaviors` standalone service wiring, and optional `Slug` capabilities.

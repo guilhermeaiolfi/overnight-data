@@ -24,6 +24,7 @@ use ON\Data\ORM\SessionCheckpoint;
 use ON\Data\Policy\Exception\AccessDeniedException;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\SelectQuery;
+use stdClass;
 use Throwable;
 use UnitEnum;
 
@@ -33,6 +34,7 @@ final class WriteBatch implements FlushPlanTransformerInterface
 	/** @var array<string, WriteScopePlan> Root and child hashes point to the same operation. */
 	private array $plans = [];
 	private readonly FlushHooks $hooks;
+	private readonly object $flushId;
 	private bool $committed = false;
 
 	/**
@@ -47,11 +49,12 @@ final class WriteBatch implements FlushPlanTransformerInterface
 		private readonly array $permissions,
 		private readonly ?FlushPlanTransformerInterface $transformer,
 	) {
+		$this->flushId = new stdClass();
 		$this->hooks = new FlushHooks($execution->behaviors);
 	}
 
 	/**
-	 * @param Closure(StagedSync): FlushResult $execute
+	 * @param Closure(StagedSync, ?Closure=): FlushResult $execute
 	 * @param Closure(): void $admit
 	 */
 	public function run(StagedSync $sync, Closure $execute, Closure $admit): FlushResult
@@ -72,7 +75,7 @@ final class WriteBatch implements FlushPlanTransformerInterface
 				$admit(); // Only pending companion intents created by hooks.
 				$this->guardCreates();
 
-				return $execute($staged);
+				return $execute($staged, $this->beforeCommit(...));
 			};
 			foreach (array_reverse($operations) as [$record, $context, $collections]) {
 				$next = fn (): FlushResult => $this->execution->behaviors->run($context, function () use ($record, $context, $collections, $next): FlushResult {
@@ -177,7 +180,7 @@ final class WriteBatch implements FlushPlanTransformerInterface
 		if ($permission !== null && ($data !== [] || $parent !== null || $this->execution->behaviors->operationFor($record->getCollection(), $permission) !== $action)) {
 			throw AccessDeniedException::forUser($this->execution->user);
 		}
-		$context = new OperationContext($record->getCollection(), $action, $this->execution->user, $record->getKey(), $data, parent: $parent, relation: $relation, permission: $permission);
+		$context = new OperationContext($record->getCollection(), $action, $this->execution->user, $record->getKey(), $data, parent: $parent, relation: $relation, permission: $permission, flushId: $this->flushId);
 		$this->execution->authorize($context);
 		foreach ($links[$hash] ?? [] as $name => $targets) {
 			foreach ($targets as $child) {
@@ -268,7 +271,7 @@ final class WriteBatch implements FlushPlanTransformerInterface
 			// Explicit relation edits can unlink or delete an otherwise clean child.
 			if ($this->execution->authorize && $record?->isClean() && ! isset($this->plans[$record->getStateHash()])) {
 				$action = $effect->operation === RowEffectOperation::Delete ? Action::Delete : Action::Update;
-				$this->execution->authorize(new OperationContext($effect->collection, $action, $this->execution->user, $record->getKey(), $effect->getValues()));
+				$this->execution->authorize(new OperationContext($effect->collection, $action, $this->execution->user, $record->getKey(), $effect->getValues(), flushId: $this->flushId));
 			}
 			$plan = $this->planFor($record?->getStateHash(), $effect->relationOwnerHash);
 			if ($plan === null) {
@@ -290,7 +293,25 @@ final class WriteBatch implements FlushPlanTransformerInterface
 
 	private function planFor(?string $hash, ?string $owner): ?WriteScopePlan
 	{
-		return $this->plans[$hash] ?? $this->plans[$owner] ?? $this->plans[array_key_first($this->plans)] ?? null;
+		if ($hash !== null && isset($this->plans[$hash])) {
+			return $this->plans[$hash];
+		}
+		if ($owner !== null && isset($this->plans[$owner])) {
+			return $this->plans[$owner];
+		}
+		$first = array_key_first($this->plans);
+
+		return $first === null ? null : $this->plans[$first];
+	}
+
+	public function beforeCommit(FlushResult $result): void
+	{
+		foreach ($result->getExecutedWrites() as $write) {
+			$plan = $this->planFor($write->record?->getStateHash(), $write->relationOwnerHash);
+			if ($plan !== null && $write->wasApplied()) {
+				$this->hooks->beforeWrite($write, $plan->context);
+			}
+		}
 	}
 
 	public function afterCommit(FlushResult $result): void

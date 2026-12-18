@@ -4,7 +4,11 @@
 
 ## Definition and runtime changes after `b27b9e9`
 
-- **Unified runtime.** Use `DataRuntime::query()` and `session()` for both trusted code and requests. Behaviors run by default. Apply `forUser($actor)` at the request boundary, including `forUser(null)` for guests. See the [runtime guide](docs/runtime.md) for policies, permissions, and validation.
+- **Unified runtime.** Use `DataRuntime::query()` and `session()` for both trusted code and requests. Behaviors run by default. Apply `forUser($actor)` at the request boundary, including `forUser(null)` for guests. Share runtime-only behavior registrations across derived runtimes via `DataRuntime::withBehaviors($behaviors)` (or `getBehaviors()`). See the [runtime guide](docs/runtime.md) for policies, permissions, runtime-only handlers, and validation.
+- **Authorized page counts.** `SelectQuery::fetchWithCounts()` fetches a page and named counts under the same list authorization and behavior scopes.
+- **Batch cleanup.** `OperationContext::$flushId` identifies one session flush across all roots. Participating handlers receive `afterFlushCommit()` even if a transformer suppresses every write.
+- **Built-in behaviors.** `Timestamps`, `Blameable`, `SoftDeletes` (+ `SoftDeletePermission`), `TenantScoped`, `Slug`, and `Auditable` with `BuiltinBehaviors` standalone service wiring live in `ON\Data\Behavior`. `SoftDeletes::trashed()`, `restore()`, and `forceDelete()` accept `DataRuntime` and `CollectionInterface`. See [`docs/behaviors.md`](docs/behaviors.md) for standalone composition, offline `Definitions::build()`, relation-owned `TenantScoped` `ForeignKeySpec` enforcement, and `Slug` optional extension/polyfill checks (`composer.json` `suggest`).
+- **Behavior `beforeCommit()` hook.** Registry and collection behaviors support `beforeCommit()` for transactional checks against applied writes after key resolution and prior to `WriteValidatorInterface`. Use `afterCommit()` for work that requires a successful commit.
 - **Array input.** `Session::create()` and `update()` accept a record array followed by a collection or writable representation schema. [Nested input](docs/orm/session-save-api.md#array-inputs) creates children. Use explicit updates for existing rows and the relation editor for replacement.
 - **Flush callbacks** now include `afterCommit` on `Session::flush()` and `FlushExecutor::flush()`. It runs after publication and before the observer. Errors at that stage propagate to the caller after the database has committed.
 

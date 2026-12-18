@@ -99,6 +99,15 @@ abstract class Behavior
 	}
 
 	/**
+	 * Validate an applied write after generated keys resolve. Throw to roll back the transaction.
+	 *
+	 * @param array<string, mixed> $options
+	 */
+	public function beforeCommit(ExecutedWrite $write, OperationContext $context, array $options): void
+	{
+	}
+
+	/**
 	 * @param array<string, mixed> $options
 	 */
 	public function afterCommit(ExecutedWrite $write, OperationContext $context, array $options): void

@@ -53,6 +53,7 @@ Open designs (not done until accepted and built). Closed proposals live under [`
 - [`orm/writable-select-query-projections.md`](./orm/writable-select-query-projections.md): Writable `SelectQuery` projection provenance, flattened related-field updates, relation intent from queried objects, `identify()`, and current projection boundaries.
 - [`orm/session-save-api.md`](./orm/session-save-api.md): `update` / `create` / `detach` / `sync` / `flush`, `SelectQuery::projection()`, nested and flat intents, and `RepresentationIntentStore`.
 
-## Runtime
+## Runtime & Behaviors
 
-- [Runtime guide](./runtime.md) covers trusted and request execution, scopes, behavior hooks, and validation.
+- [`runtime.md`](./runtime.md): Trusted and request execution via `DataRuntime`, scopes, behavior hooks, permissions, and write validation.
+- [`behaviors.md`](./behaviors.md): Built-in behaviors (`Timestamps`, `Blameable`, `SoftDeletes` + `SoftDeletePermission`, `TenantScoped`, `Slug`, `Auditable`), standalone `BuiltinBehaviors` wiring, offline builds, and optional `Slug` capabilities.
