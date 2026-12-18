@@ -15,6 +15,7 @@ use ON\Data\Operation\OperationContext;
 use ON\Data\Operation\WriteValidatorInterface;
 use ON\Data\ORM\Persistence\ExecutedWrite;
 use ON\Data\ORM\Persistence\FlushDraft;
+use ON\Data\ORM\Persistence\FlushPlanTransformerInterface;
 use ON\Data\ORM\Persistence\FlushResult;
 use ON\Data\ORM\Session;
 use ON\Data\Policy\AllowAllPolicy;
@@ -136,6 +137,24 @@ final class BehaviorHandlerIdentityTest extends TestCase
 			self::assertSame(2, $counts['handle']);
 			self::assertSame(1, $counts['beforeFlush']);
 			self::assertSame(2, $counts['afterCommit:posts']);
+			self::assertSame(1, $counts['afterFlushCommit']);
+		}
+
+		$trace->reset();
+		$session->create(['title' => 'Suppressed'], $registry->getCollection('posts'));
+		$result = $session->flush(transformer: new class () implements FlushPlanTransformerInterface {
+			public function transform(FlushDraft $draft): void
+			{
+				foreach (array_keys($draft->getWrites()) as $id) {
+					$draft->remove($id);
+				}
+			}
+		});
+		self::assertSame([], $result->getExecutedWrites());
+		foreach (['registry', 'collection'] as $kind) {
+			$counts = array_count_values(array_column($trace->eventsFor($kind), 'phase'));
+			self::assertSame(1, $counts['beforeFlush']);
+			self::assertArrayNotHasKey('afterCommit:posts', $counts);
 			self::assertSame(1, $counts['afterFlushCommit']);
 		}
 	}

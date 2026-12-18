@@ -78,9 +78,7 @@ final class FlushHooks
 
 	public function afterCommit(FlushResult $result): void
 	{
-		if ($result->getExecutedWrites() === []) {
-			return;
-		}
+		// A transformer may have removed every write after handlers staged resources.
 		foreach ($this->registry + $this->collections as [$handler, $context, $options]) {
 			$handler->afterFlushCommit($result, $context, $options);
 		}

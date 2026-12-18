@@ -156,7 +156,7 @@ To use a behavior-defined permission, call `$request->query($posts, permission: 
 
 A flush stages DTO edits once, so middleware can normalize array and DTO values in the same way. Each root has its own `handle()` call. `transform()` runs per planned write, `beforeCommit()` runs per applied write inside the transaction after generated keys resolve and before `WriteValidatorInterface`, and `afterCommit()` runs per applied write after commit, each with the owning operation’s context.
 
-Roots in the same flush share handler instances. Each participating handler receives `beforeFlush()` once and uses its first participating context for batch callbacks. `afterFlushCommit()` receives the full result when there are executed writes. On failure, `afterFlushRollback()` runs in reverse order for handlers that started. Reentrant queries have their own context.
+Roots in the same flush share handler instances and an opaque object in `$context->flushId`. Use it as a `WeakMap` key for batch-local state. Reads and standalone permission checks have a null flush ID. Each participating handler receives `beforeFlush()` once and uses its first participating context for batch callbacks. `afterFlushCommit()` receives the full result even when a transformer removes every write, so handlers can release staged resources. On failure, `afterFlushRollback()` runs in reverse order for handlers that started. Reentrant queries have their own context.
 
 `withValidator($validator)` accepts `ON\Data\Operation\WriteValidatorInterface` and validates final receipts inside the transaction. Set `validateDraft: true` to also check the transformed draft before SQL. Exceptions after commit propagate without running rollback cleanup.
 

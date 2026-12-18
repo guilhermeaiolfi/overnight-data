@@ -27,6 +27,7 @@ final class OperationContext
 	 *
 	 * @param array<string, mixed> $data
 	 * @param array<int|string, mixed> $fields
+	 * @param object|null $flushId Opaque identity shared by all operations in one session flush.
 	 */
 	public function __construct(
 		public readonly CollectionInterface $collection,
@@ -38,6 +39,7 @@ final class OperationContext
 		public readonly ?self $parent = null,
 		public readonly ?string $relation = null,
 		?UnitEnum $permission = null,
+		public readonly ?object $flushId = null,
 	) {
 		RuntimeDefinition::assertBuilt($collection, self::class);
 		$this->permission = $permission ?? $operation ?? throw new InvalidArgumentException('An operation or permission is required.');

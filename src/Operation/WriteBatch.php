@@ -24,6 +24,7 @@ use ON\Data\ORM\SessionCheckpoint;
 use ON\Data\Policy\Exception\AccessDeniedException;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\SelectQuery;
+use stdClass;
 use Throwable;
 use UnitEnum;
 
@@ -33,6 +34,7 @@ final class WriteBatch implements FlushPlanTransformerInterface
 	/** @var array<string, WriteScopePlan> Root and child hashes point to the same operation. */
 	private array $plans = [];
 	private readonly FlushHooks $hooks;
+	private readonly object $flushId;
 	private bool $committed = false;
 
 	/**
@@ -47,6 +49,7 @@ final class WriteBatch implements FlushPlanTransformerInterface
 		private readonly array $permissions,
 		private readonly ?FlushPlanTransformerInterface $transformer,
 	) {
+		$this->flushId = new stdClass();
 		$this->hooks = new FlushHooks($execution->behaviors);
 	}
 
@@ -177,7 +180,7 @@ final class WriteBatch implements FlushPlanTransformerInterface
 		if ($permission !== null && ($data !== [] || $parent !== null || $this->execution->behaviors->operationFor($record->getCollection(), $permission) !== $action)) {
 			throw AccessDeniedException::forUser($this->execution->user);
 		}
-		$context = new OperationContext($record->getCollection(), $action, $this->execution->user, $record->getKey(), $data, parent: $parent, relation: $relation, permission: $permission);
+		$context = new OperationContext($record->getCollection(), $action, $this->execution->user, $record->getKey(), $data, parent: $parent, relation: $relation, permission: $permission, flushId: $this->flushId);
 		$this->execution->authorize($context);
 		foreach ($links[$hash] ?? [] as $name => $targets) {
 			foreach ($targets as $child) {
@@ -268,7 +271,7 @@ final class WriteBatch implements FlushPlanTransformerInterface
 			// Explicit relation edits can unlink or delete an otherwise clean child.
 			if ($this->execution->authorize && $record?->isClean() && ! isset($this->plans[$record->getStateHash()])) {
 				$action = $effect->operation === RowEffectOperation::Delete ? Action::Delete : Action::Update;
-				$this->execution->authorize(new OperationContext($effect->collection, $action, $this->execution->user, $record->getKey(), $effect->getValues()));
+				$this->execution->authorize(new OperationContext($effect->collection, $action, $this->execution->user, $record->getKey(), $effect->getValues(), flushId: $this->flushId));
 			}
 			$plan = $this->planFor($record?->getStateHash(), $effect->relationOwnerHash);
 			if ($plan === null) {
