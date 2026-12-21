@@ -8,8 +8,11 @@ use InvalidArgumentException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Definitions;
 use ON\Data\ORM\Exception\StateException;
+use ON\Data\ORM\Persistence\RowEffectOperation;
 use ON\Data\Query\SelectQuery;
+use PDOException;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Tests\ON\Data\Smoke\Support\SqliteMemoryHarness;
 use WeakReference;
@@ -35,6 +38,77 @@ final class SessionArrayInputTest extends TestCase
 			'SELECT name, title, body FROM comments c JOIN posts p ON c.post_id = p.id JOIN authors a ON p.author_id = a.id',
 		));
 		self::assertSame(['n' => 3], $db->fetchRow('SELECT COUNT(*) AS n FROM posts WHERE author_id = 1'));
+	}
+
+	#[TestWith([false], 'arrays')]
+	#[TestWith([true], 'DTOs')]
+	public function testNewAuthorAndAttachedPostCanRetryAfterInsertRollback(bool $useDtos): void
+	{
+		[$db, $authors, $posts] = $this->fixture();
+		// The trigger fails only when the post INSERT can already see its new author.
+		$db->exec(<<<'SQL'
+			CREATE TRIGGER reject_attached_post BEFORE INSERT ON posts
+			WHEN EXISTS (SELECT 1 FROM authors WHERE id = NEW.author_id AND name = 'Tom')
+			BEGIN
+				SELECT RAISE(ABORT, 'Attached post insert rejected');
+			END
+			SQL);
+
+		$session = $db->database->session();
+		$authorInput = ['name' => 'Tom'];
+		$postInput = ['title' => 'Novo'];
+		if ($useDtos) {
+			$authorQuery = new SelectQuery($authors);
+			$postQuery = new SelectQuery($posts);
+			$author = (object) $authorInput;
+			$post = (object) $postInput;
+			$session->create($author, $authorQuery->select($authorQuery->name)->projection());
+			$session->create($post, $postQuery->select($postQuery->title)->projection());
+		} else {
+			$author = $session->create($authorInput, $authors)->getRepresentation();
+			$post = $session->create($postInput, $posts)->getRepresentation();
+		}
+		$session->relation($author, 'posts')->attach($post);
+
+		try {
+			$session->flush();
+			self::fail('Expected the attached post INSERT to fail.');
+		} catch (PDOException $exception) {
+			self::assertStringContainsString('Attached post insert rejected', $exception->getMessage());
+		}
+
+		self::assertFalse($db->connection->isInTransaction());
+		self::assertNull($db->fetchRow('SELECT id FROM authors'));
+		self::assertNull($db->fetchRow('SELECT id FROM posts'));
+		foreach ([$author, $post] as $representation) {
+			$record = $session->getRepresentations()->get($representation)?->getSingleRecord();
+			self::assertNotNull($record);
+			self::assertTrue($record->isNew());
+			self::assertFalse($record->hasKey());
+			self::assertFalse($record->hasValue('id'));
+			self::assertNull(get_object_vars($representation)['id'] ?? null);
+		}
+
+		$db->exec('DROP TRIGGER reject_attached_post');
+		// Occupy the rolled-back ID so a stale foreign key cannot pass the retry.
+		$db->exec("INSERT INTO authors (id, name) VALUES (1, 'Ada')");
+		$writes = $session->flush()->getExecutedWrites();
+		self::assertCount(2, $writes);
+		self::assertSame($authors, $writes[0]->collection);
+		self::assertSame($posts, $writes[1]->collection);
+		self::assertSame(RowEffectOperation::Insert, $writes[0]->operation);
+		self::assertSame(RowEffectOperation::Insert, $writes[1]->operation);
+		$authorId = $writes[0]->getKey()?->getValues()['id'] ?? null;
+		$postId = $writes[1]->getKey()?->getValues()['id'] ?? null;
+		self::assertIsInt($authorId);
+		self::assertIsInt($postId);
+		self::assertNotSame(1, $authorId);
+		self::assertSame([], $session->flush()->getExecutedWrites());
+		self::assertSame([
+			['id' => 1, 'name' => 'Ada'],
+			['id' => $authorId, 'name' => 'Tom'],
+		], $db->connection->fetchAll('SELECT id, name FROM authors ORDER BY id'));
+		self::assertSame([['id' => $postId, 'author_id' => $authorId, 'title' => 'Novo']], $db->connection->fetchAll('SELECT id, author_id, title FROM posts'));
 	}
 
 	public function testArrayPatchPreservesOmissionsAndExplicitNullInSameFlushAsDto(): void
@@ -105,7 +179,7 @@ final class SessionArrayInputTest extends TestCase
 		self::assertSame(['name' => 'Original'], $db->fetchRow('SELECT name FROM authors WHERE id = 1'));
 	}
 
-	/** @return array{SqliteMemoryHarness, CollectionInterface} */
+	/** @return array{SqliteMemoryHarness, CollectionInterface, CollectionInterface} */
 	private function fixture(): array
 	{
 		$db = SqliteMemoryHarness::create();
@@ -124,9 +198,10 @@ final class SessionArrayInputTest extends TestCase
 		$defs->collection('comments')->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('body', 'string')->end()->field('post_id', 'int');
-		$authors = $defs->build()->getCollection('authors');
+		$registry = $defs->build();
+		$authors = $registry->getCollection('authors');
 		self::assertInstanceOf(CollectionInterface::class, $authors);
 
-		return [$db, $authors];
+		return [$db, $authors, $registry->getCollection('posts')];
 	}
 }
