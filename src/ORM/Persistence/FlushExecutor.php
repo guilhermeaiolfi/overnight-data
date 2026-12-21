@@ -47,8 +47,13 @@ final class FlushExecutor
 		return $flusher;
 	}
 
+	/** @internal */
+	public function assertCanFlush(SessionContext $context): void
+	{
+		$this->requireTransactionalExecutor($context);
+	}
+
 	/**
-	 * @param (Closure(Closure(StagedSync=, ?Closure=): FlushResult): FlushResult)|null $aroundPlan
 	 * @param (Closure(): void)|null $prepare Session preparation to run before planning.
 	 * @param (Closure(FlushResult): void)|null $beforeCommit Callback executed inside the transaction after writes, before commit.
 	 * @param (Closure(FlushResult): void)|null $afterCommit Callback executed immediately after commit and session publication, before observer post-commit hooks.
@@ -60,8 +65,64 @@ final class FlushExecutor
 		?FlushPlanTransformerInterface $transformer = null,
 		?Closure $beforeCommit = null,
 		?Closure $afterCommit = null,
-		?Closure $aroundPlan = null,
 	): FlushResult {
+		$executor = $this->requireTransactionalExecutor($context);
+
+		return $this->observe($label, function () use (
+			$context,
+			$executor,
+			$prepare,
+			$transformer,
+			$beforeCommit,
+			$afterCommit,
+			$label,
+		): FlushResult {
+			$prepare?->__invoke();
+
+			return $this->execute(
+				$context,
+				$executor,
+				$this->syncer->plan($context),
+				$transformer,
+				null,
+				$beforeCommit,
+				$afterCommit,
+				$label,
+			);
+		});
+	}
+
+	/**
+	 * @internal Execute a flush from an already planned scalar sync.
+	 * @param (Closure(FlushResult): void)|null $onBeforeCommit Callback executed inside the transaction when writes are planned.
+	 * @param (Closure(FlushResult): void)|null $beforeCommit Callback executed inside the transaction after writes, before commit.
+	 * @param (Closure(FlushResult): void)|null $afterCommit Callback executed immediately after commit and session publication, before observer post-commit hooks.
+	 */
+	public function flushStaged(
+		SessionContext $context,
+		StagedSync $stagedSync,
+		?string $label = null,
+		?FlushPlanTransformerInterface $transformer = null,
+		?Closure $onBeforeCommit = null,
+		?Closure $beforeCommit = null,
+		?Closure $afterCommit = null,
+	): FlushResult {
+		$executor = $this->requireTransactionalExecutor($context);
+
+		return $this->observe($label, fn (): FlushResult => $this->execute(
+			$context,
+			$executor,
+			$stagedSync,
+			$transformer,
+			$onBeforeCommit,
+			$beforeCommit,
+			$afterCommit,
+			$label,
+		));
+	}
+
+	private function requireTransactionalExecutor(SessionContext $context): TransactionalCommandExecutorInterface
+	{
 		$executor = $this->executor;
 		if (! $executor instanceof TransactionalCommandExecutorInterface) {
 			throw new NonTransactionalFlushException(sprintf(
@@ -77,15 +138,19 @@ final class FlushExecutor
 			throw new PersistenceException('Flush requires an outermost transaction; the executor already has an active transaction.');
 		}
 
+		return $executor;
+	}
+
+	/**
+	 * @param Closure(): FlushResult $action
+	 */
+	private function observe(?string $label, Closure $action): FlushResult
+	{
 		$this->observer?->beginFlush($label);
 		$failure = null;
 
 		try {
-			$prepare?->__invoke();
-
-			$execute = fn (?StagedSync $prepared = null, ?Closure $onBeforeCommit = null): FlushResult => $this->execute($context, $executor, $transformer, $beforeCommit, $afterCommit, $label, $prepared, $onBeforeCommit);
-
-			return $aroundPlan === null ? $execute() : $aroundPlan($execute);
+			return $action();
 		} catch (Throwable $exception) {
 			$failure = $exception;
 
@@ -104,30 +169,26 @@ final class FlushExecutor
 	}
 
 	/**
+	 * @param (Closure(FlushResult): void)|null $onBeforeCommit
 	 * @param (Closure(FlushResult): void)|null $beforeCommit
 	 * @param (Closure(FlushResult): void)|null $afterCommit
-	 * @param (Closure(FlushResult): void)|null $onBeforeCommit
 	 */
 	private function execute(
 		SessionContext $context,
 		TransactionalCommandExecutorInterface $executor,
+		StagedSync $stagedSync,
 		?FlushPlanTransformerInterface $transformer,
+		?Closure $onBeforeCommit,
 		?Closure $beforeCommit,
 		?Closure $afterCommit,
 		?string $label,
-		?StagedSync $prepared,
-		?Closure $onBeforeCommit = null,
 	): FlushResult {
 		$context->beginPendingFlush();
 		$publicationFailure = null;
 
 		try {
-			$stagedSync = $prepared ?? $this->syncer->plan($context);
 			$reconciliation = $stagedSync->reconciliation();
-			if ($onBeforeCommit !== null) {
-				// WriteBatch hooks can stage companion objects after the initial sync.
-				$reconciliation->observeAdmitted($context->getRepresentations());
-			}
+			$reconciliation->observeAdmitted($context->getRepresentations());
 			$changeSet = ChangeSet::capture($context, $stagedSync->getRecordFieldUpdates());
 			$plan = $this->compiler->compile($changeSet, $transformer);
 			$attempt = new FlushAttempt($plan, $this->observer, $this->fieldGenerators);

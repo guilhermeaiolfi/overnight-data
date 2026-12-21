@@ -11,12 +11,14 @@ use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\MembershipCollectionsInterface;
 use ON\Data\Definition\Relation\RequiresEmptyTarget;
 use ON\Data\ORM\Exception\StateException;
+use ON\Data\ORM\Persistence\ChangeSet;
 use ON\Data\ORM\Persistence\FlushDraft;
 use ON\Data\ORM\Persistence\FlushPlanTransformerInterface;
 use ON\Data\ORM\Persistence\FlushResult;
 use ON\Data\ORM\Persistence\RowEffectOperation;
-use ON\Data\ORM\Record\RecordState;
-use ON\Data\ORM\Relation\ToManyRelationState;
+use ON\Data\ORM\Record\RecordSnapshot;
+use ON\Data\ORM\Relation\ToManyRelationChange;
+use ON\Data\ORM\Relation\ToOneRelationChange;
 use ON\Data\ORM\Relation\ToOneRelationState;
 use ON\Data\ORM\Representation\Sync\StagedSync;
 use ON\Data\ORM\Session;
@@ -33,6 +35,8 @@ final class WriteBatch implements FlushPlanTransformerInterface
 {
 	/** @var array<string, WriteScopePlan> Root and child hashes point to the same operation. */
 	private array $plans = [];
+	/** @var array<string, array<string, mixed>> Scalar field updates derived by middleware handlers. */
+	private array $derivedFieldUpdates = [];
 	private readonly FlushHooks $hooks;
 	private readonly object $flushId;
 	private bool $committed = false;
@@ -65,12 +69,19 @@ final class WriteBatch implements FlushPlanTransformerInterface
 			return $execute($sync);
 		}
 
+		$changeSet = ChangeSet::capture($this->session->getContext(), $sync->getRecordFieldUpdates());
+		$operations = $this->operations($changeSet);
+		if ($operations === []) {
+			$this->guardCreates();
+
+			return $execute($sync);
+		}
+
 		$checkpoint = SessionCheckpoint::capture($this->session->getContext());
 
 		try {
-			$staged = $sync->stageForFlush();
-			$operations = $this->operations();
-			$next = function () use ($admit, $execute, $staged): FlushResult {
+			$next = function () use ($admit, $execute, $sync): FlushResult {
+				$staged = $sync->stageForFlush($this->session->getContext(), $this->derivedFieldUpdates);
 				$this->hooks->beforeFlush($this->session);
 				$admit(); // Only pending companion intents created by hooks.
 				$this->guardCreates();
@@ -111,18 +122,20 @@ final class WriteBatch implements FlushPlanTransformerInterface
 	}
 
 	/**
-	 * Index only changed links. Record values and lifecycle come from the session.
+	 * Build logical operations from the consolidated ChangeSet.
 	 * Authorize every root before entering the first middleware handler.
 	 *
-	 * @return list<array{RecordState, OperationContext, list<CollectionInterface>}>
+	 * @return list<array{RecordSnapshot, OperationContext, list<CollectionInterface>}>
 	 */
-	private function operations(): array
+	private function operations(ChangeSet $changeSet): array
 	{
 		$links = $nested = [];
-		foreach ($this->session->getRelations()->getChanged() as $state) {
-			$owner = $state->getOwner()->getStateHash();
-			$targets = $state instanceof ToManyRelationState ? $state->getAdded() : ($state instanceof ToOneRelationState ? [$state->getTarget()] : []);
-			$name = $state->getRelationName();
+		foreach ($changeSet->getRelationChanges() as $change) {
+			$owner = $change->getOwner()->getStateHash();
+			$targets = $change instanceof ToManyRelationChange
+				? $change->getAdded()
+				: ($change instanceof ToOneRelationChange ? [$change->getTarget()] : []);
+			$name = $change->getRelationName();
 			$links[$owner][$name] = [];
 			foreach ($targets as $target) {
 				if ($target !== null && $target->isNew()) {
@@ -133,7 +146,7 @@ final class WriteBatch implements FlushPlanTransformerInterface
 		}
 
 		$roots = $operations = $seen = [];
-		foreach ($this->session->getRecords()->getAll() as $record) {
+		foreach ($changeSet->getAllRecords() as $record) {
 			$hash = $record->getStateHash();
 			if (! isset($nested[$hash]) && (! $record->isClean() || isset($links[$hash]) || isset($this->permissions[$hash]))) {
 				$roots[$hash] = $record;
@@ -157,11 +170,11 @@ final class WriteBatch implements FlushPlanTransformerInterface
 	}
 
 	/**
-	 * @param array<string, array<string, list<RecordState>>> $links
+	 * @param array<string, array<string, list<RecordSnapshot>>> $links
 	 * @param array<string, true> $seen
 	 * @param list<CollectionInterface> $collections
 	 */
-	private function authorize(RecordState $record, array $links, array &$seen, array &$collections, ?OperationContext $parent = null, ?string $relation = null): OperationContext
+	private function authorize(RecordSnapshot $record, array $links, array &$seen, array &$collections, ?OperationContext $parent = null, ?string $relation = null): OperationContext
 	{
 		$hash = $record->getStateHash();
 		$seen[$hash] = true;
@@ -173,7 +186,7 @@ final class WriteBatch implements FlushPlanTransformerInterface
 			if ($definition instanceof MembershipCollectionsInterface) {
 				array_push($collections, ...$definition->getMembershipCollections());
 			}
-			$items = array_map(static fn (RecordState $child) => $child->getValues(), $targets);
+			$items = array_map(static fn (RecordSnapshot $child) => $child->getValues(), $targets);
 			$data[$name] = $definition->getCardinality()->isMany() ? $items : ($items[0] ?? null);
 		}
 		$permission = $this->permissions[$hash] ?? null;
@@ -197,7 +210,7 @@ final class WriteBatch implements FlushPlanTransformerInterface
 	}
 
 	/** @param list<CollectionInterface> $collections */
-	private function prepare(RecordState $record, OperationContext $context, array $collections): void
+	private function prepare(RecordSnapshot $record, OperationContext $context, array $collections): void
 	{
 		$plan = $this->execution->planner->planForWrite($this->scopes, $context, $this->execution->authorize, $collections);
 		$collection = $context->collection;
@@ -215,10 +228,16 @@ final class WriteBatch implements FlushPlanTransformerInterface
 		if ($context->permission !== $context->operation && $context->operation === Action::Update && $context->data === []) {
 			throw new LogicException("Behavior permission '{$context->permission->name}' must supply write data.");
 		}
+		$hash = $record->getStateHash();
 		if ($context->operation !== Action::Delete) {
-			$record->setValues(array_filter($context->data, $collection->hasField(...), ARRAY_FILTER_USE_KEY));
+			$fields = array_filter($context->data, $collection->hasField(...), ARRAY_FILTER_USE_KEY);
+			foreach ($fields as $field => $value) {
+				if (! $record->hasValue($field) || $record->getValue($field) !== $value) {
+					$this->derivedFieldUpdates[$hash][$field] = $value;
+				}
+			}
 		}
-		$this->plans[$record->getStateHash()] = $plan;
+		$this->plans[$hash] = $plan;
 		foreach ($context->recordParents as $child => $_) {
 			$this->plans[$child] = $plan;
 		}

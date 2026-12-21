@@ -23,10 +23,13 @@ use ON\Data\Operation\QueryScopePlanner;
 use ON\Data\Operation\WriteValidatorInterface;
 use ON\Data\ORM\Exception\PersistenceException;
 use ON\Data\ORM\Persistence\FlushDraft;
+use ON\Data\ORM\Persistence\FlushPlanTransformerInterface;
 use ON\Data\ORM\Persistence\FlushResult;
 use ON\Data\ORM\Persistence\RowEffect;
 use ON\Data\ORM\Persistence\RowEffectOperation;
 use ON\Data\ORM\Persistence\RowTarget;
+use ON\Data\ORM\Relation\ToManyRelationChange;
+use ON\Data\ORM\Session;
 use ON\Data\Policy\AbstractPolicy;
 use ON\Data\Policy\AllowAllPolicy;
 use ON\Data\Policy\Exception\AccessDeniedException;
@@ -563,6 +566,145 @@ final class DataRuntimeTest extends TestCase
 		self::assertCount(2, $result->getExecutedWrites());
 		self::assertSame(1, $this->publishing->transformCalls);
 		self::assertSame(['post:Audited'], $this->pdo()->query('SELECT label FROM audit_entries')->fetchAll(PDO::FETCH_COLUMN));
+	}
+
+	public function testMiddlewareDerivedUpdatesPreserveRelationSnapshotIdentityAndCleanOwnerRelationOnlyWrites(): void
+	{
+		$posts = $this->registry->getCollection('posts');
+		$open = $this->registry->getCollection('open');
+		self::assertInstanceOf(CollectionInterface::class, $posts);
+		self::assertInstanceOf(CollectionInterface::class, $open);
+
+		$this->log->onHandle = static function (OperationContext $context): void {
+			if (isset($context->data['title']) && is_string($context->data['title'])) {
+				$context->data['title'] = trim($context->data['title']);
+			}
+		};
+
+		// Middleware normalizes parent title while parent also owns a nested child create.
+		$runtime = $this->runtime->forUser($this->user);
+		$result = $this->create($runtime, 'posts', [
+			'title' => '  Parent  ',
+			'comments' => [['title' => 'Child']],
+		]);
+
+		self::assertCount(2, $result->getExecutedWrites());
+		self::assertSame('Parent', $result->getExecutedWrites()[0]->values['title']);
+		$changeSet = $result->getChangeSet();
+		$relationChanges = $changeSet->getRelationChanges();
+		self::assertCount(1, $relationChanges);
+		self::assertInstanceOf(ToManyRelationChange::class, $relationChanges[0]);
+		$ownerSnapshot = $changeSet->getRecord($relationChanges[0]->getOwner()->getStateHash());
+		self::assertSame($ownerSnapshot, $relationChanges[0]->getOwner());
+		self::assertSame('Parent', $ownerSnapshot?->getValue('title'));
+
+		// Relation-only M2M edit on a clean owner authorizes the owner without emitting an owner UPDATE.
+		$this->db->exec("INSERT INTO open (id, title) VALUES (10, 'Tag')");
+		$session = $runtime->session();
+		$postRef = $session->identify($posts, 1);
+		$openRef = $session->identify($open, 10);
+		$session->relation($postRef, 'items')->attach($openRef);
+		$linkResult = $session->flush();
+
+		self::assertCount(1, $linkResult->getExecutedWrites());
+		self::assertSame('membership', $linkResult->getExecutedWrites()[0]->collection->getName());
+		self::assertSame(1, (int) $this->pdo()->query('SELECT COUNT(*) FROM membership WHERE post_id = 1 AND open_id = 10')->fetchColumn());
+
+		// A suppressed DTO edit with middleware never dirties live RecordState before commit.
+		$editSession = $runtime->session();
+		$dto = $runtime->query($posts)->to(stdClass::class)->writable($editSession)->fetchOne(1);
+		self::assertIsObject($dto);
+		$record = $editSession->getRepresentations()->get($dto)?->requireRootRecord();
+		self::assertNotNull($record);
+		$dto->title = '  Suppressed  ';
+		$suppress = new class () implements FlushPlanTransformerInterface {
+			public function transform(FlushDraft $draft): void
+			{
+				foreach (array_keys($draft->getWrites()) as $id) {
+					$draft->remove($id);
+				}
+			}
+		};
+		self::assertSame([], $editSession->flush(transformer: $suppress)->getExecutedWrites());
+		self::assertTrue($record->isClean());
+		self::assertSame('Parent', $record->getValue('title'));
+
+		// Subsequent unsuppressed flush writes the normalized title cleanly.
+		self::assertCount(1, $editSession->flush()->getExecutedWrites());
+		self::assertSame('Suppressed', $dto->title);
+		self::assertSame('Suppressed', $this->pdo()->query('SELECT title FROM posts WHERE id = 1')->fetchColumn());
+	}
+
+	public function testBeforeFlushSeesNormalizedSyncedValuesReconcilesCompanionDtoAndRollsBackCleanly(): void
+	{
+		$this->db->exec("INSERT INTO posts (id, title, owner, active) VALUES (1, 'Before', 7, 1)");
+		$posts = $this->registry->getCollection('posts');
+		$audit = $this->registry->getCollection('audit_entries');
+		self::assertInstanceOf(CollectionInterface::class, $posts);
+		self::assertInstanceOf(CollectionInterface::class, $audit);
+
+		$auditSchema = new RepresentationSchema($audit);
+		$auditSchema->addField(new RepresentationFieldSchema('id', $audit, 'id'));
+		$auditSchema->addField(new RepresentationFieldSchema('label', $audit, 'label'));
+
+		$companion = (object) ['label' => ''];
+		$observedTitle = null;
+		$hook = new class ($auditSchema, $companion, $observedTitle) extends Behavior {
+			public function __construct(
+				private readonly RepresentationSchema $auditSchema,
+				private readonly stdClass $companion,
+				private ?string &$observedTitle,
+			) {
+			}
+
+			public function beforeFlush(Session $session, OperationContext $context, array $registrations): void
+			{
+				$record = $session->getRecords()->getByKey($context->collection->getKey(1));
+				$this->observedTitle = is_string($record?->getValue('title')) ? $record->getValue('title') : null;
+				$this->companion->label = 'beforeFlush:' . ($this->observedTitle ?? '');
+				$session->create($this->companion, $this->auditSchema);
+			}
+		};
+
+		$this->log->onHandle = static function (OperationContext $context): void {
+			if (isset($context->data['title']) && is_string($context->data['title'])) {
+				$context->data['title'] = trim($context->data['title']);
+			}
+		};
+
+		$behaviors = new BehaviorResolver($this->services);
+		$behaviors->registerForCollection('posts', $hook::class);
+		$this->services->instance($hook::class, $hook);
+
+		$runtime = $this->runtime->withBehaviors($behaviors)->forUser($this->user);
+		$session = $runtime->session();
+		$dto = $runtime->query($posts)->to(stdClass::class)->writable($session)->fetchOne(1);
+		self::assertIsObject($dto);
+		$record = $session->getRepresentations()->get($dto)?->requireRootRecord();
+		self::assertNotNull($record);
+		$dto->title = '  After  ';
+
+		$failure = new RuntimeException('abort after beforeFlush');
+
+		try {
+			$session->flush(beforeCommit: static fn () => throw $failure);
+			self::fail('Expected rollback.');
+		} catch (RuntimeException $error) {
+			self::assertSame($failure, $error);
+		}
+
+		self::assertSame('After', $observedTitle);
+		self::assertTrue($record->isClean());
+		self::assertSame('Before', $record->getValue('title'));
+		self::assertFalse(isset($companion->id));
+		self::assertSame(0, (int) $this->pdo()->query('SELECT COUNT(*) FROM audit_entries')->fetchColumn());
+
+		$result = $session->flush();
+		self::assertCount(2, $result->getExecutedWrites());
+		self::assertSame('After', $dto->title);
+		self::assertSame(1, $companion->id);
+		self::assertSame(['beforeFlush:After'], $this->pdo()->query('SELECT label FROM audit_entries')->fetchAll(PDO::FETCH_COLUMN));
+		self::assertSame([], $session->flush()->getExecutedWrites());
 	}
 
 	/** @param array<int|string, mixed> $fields */

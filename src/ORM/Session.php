@@ -35,6 +35,7 @@ use ON\Data\ORM\Representation\Sync\RepresentationAttachmentMode;
 use ON\Data\ORM\Representation\Sync\RepresentationIntentLifecycle;
 use ON\Data\ORM\Representation\Sync\RepresentationReader;
 use ON\Data\ORM\Representation\Sync\RepresentationSyncer;
+use ON\Data\ORM\Representation\Sync\StagedSync;
 use ON\Data\ORM\Representation\Sync\SyncResult;
 use ON\Data\Policy\Exception\AccessDeniedException;
 use ON\Data\Query\Result\WritableResultHandler;
@@ -343,23 +344,34 @@ final class Session implements WritableResultHandler
 		?Closure $beforeCommit = null,
 		?Closure $afterCommit = null,
 	): FlushResult {
+		$this->flusher->assertCanFlush($this->context);
+		$this->applyPendingIntents();
+		$sync = $this->syncer->plan($this->context);
 		$batch = new WriteBatch($this, $this->execution, $this->scopes ?? ScopeContext::empty(), $this->queryFactory, $this->permissions, $transformer);
-
-		return $this->flusher->flush(
-			$this->context,
-			$label,
-			$this->applyPendingIntents(...),
-			$batch,
-			$this->execution->validator === null && $beforeCommit === null ? null : function (FlushResult $result) use ($beforeCommit): void {
+		$validateAndBeforeCommit = $this->execution->validator === null && $beforeCommit === null
+			? null
+			: function (FlushResult $result) use ($beforeCommit): void {
 				$this->execution->validator?->validateFlushResult($result);
 				$beforeCommit?->__invoke($result);
-			},
-			function (FlushResult $result) use ($afterCommit, $batch): void {
-				$this->permissions = [];
-				$batch->afterCommit($result);
-				$afterCommit?->__invoke($result);
-			},
-			fn (Closure $execute): FlushResult => $batch->run($this->syncer->plan($this->context), $execute, $this->applyPendingIntents(...)),
+			};
+		$finalizeAfterCommit = function (FlushResult $result) use ($afterCommit, $batch): void {
+			$this->permissions = [];
+			$batch->afterCommit($result);
+			$afterCommit?->__invoke($result);
+		};
+
+		return $batch->run(
+			$sync,
+			fn (StagedSync $staged, ?Closure $onBeforeCommit = null): FlushResult => $this->flusher->flushStaged(
+				$this->context,
+				$staged,
+				$label,
+				$batch,
+				$onBeforeCommit,
+				$validateAndBeforeCommit,
+				$finalizeAfterCommit,
+			),
+			$this->applyPendingIntents(...),
 		);
 	}
 

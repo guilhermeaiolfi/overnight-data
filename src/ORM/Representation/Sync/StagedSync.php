@@ -7,6 +7,7 @@ namespace ON\Data\ORM\Representation\Sync;
 use Closure;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\ORM\Representation\State\RepresentationState;
+use ON\Data\ORM\SessionContext;
 use WeakMap;
 
 /** @internal */
@@ -47,11 +48,27 @@ final readonly class StagedSync
 		$this->acknowledgeBaselines();
 	}
 
-	/** Apply once for middleware. Only publication can acknowledge DTO baselines. */
-	public function stageForFlush(): self
+	/**
+	 * Apply staged sync and derived middleware updates onto live records for beforeFlush hooks.
+	 * Only publication can acknowledge DTO baselines; suppressed records restore from checkpoints.
+	 *
+	 * @param array<string, array<string, mixed>> $derivedFieldUpdates
+	 */
+	public function stageForFlush(SessionContext $context, array $derivedFieldUpdates = []): self
 	{
 		$restore = [];
 		$this->applyValues($restore);
+		foreach ($derivedFieldUpdates as $hash => $values) {
+			if ($values === []) {
+				continue;
+			}
+			$record = $context->getRecords()->getByStateHash($hash);
+			if ($record === null) {
+				continue;
+			}
+			$restore[$hash] ??= $record->checkpoint();
+			$record->setValues($values);
+		}
 
 		return new self($this->plans, $this->applications, [], $this->observations, $this->gateway, $restore);
 	}
