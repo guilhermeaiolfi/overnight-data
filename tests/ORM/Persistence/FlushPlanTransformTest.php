@@ -704,28 +704,6 @@ final class FlushPlanTransformTest extends TestCase
 			self::assertStringContainsString('contributed by relation changes', $exception->getMessage());
 		}
 
-		// Cannot append duplicate record write.
-		try {
-			$compiler->compile(
-				new ChangeSet([$post]),
-				new class ($posts, $post) implements FlushPlanTransformerInterface {
-					public function __construct(
-						private readonly CollectionInterface $posts,
-						private readonly RecordSnapshot $post,
-					) {
-					}
-
-					public function transform(FlushDraft $draft): void
-					{
-						$draft->append(RowEffect::update($this->post, ['title' => 'Dup']));
-					}
-				},
-			);
-			self::fail('Expected duplicate record append rejection.');
-		} catch (StateException $exception) {
-			self::assertStringContainsString('use replace() instead', $exception->getMessage());
-		}
-
 		// Cannot append unmanaged snapshot.
 		$unmanaged = RecordSnapshot::clean($posts->getKey(99), ['id' => 99, 'title' => 'Ghost']);
 
@@ -1094,6 +1072,133 @@ final class FlushPlanTransformTest extends TestCase
 		self::assertSame(['users', 'user_tag', 'audit_logs', 'audit_logs'], $names);
 		self::assertSame('step-1', $plan->getWrites()[2]->values['event']);
 		self::assertSame('step-2', $plan->getWrites()[3]->values['event']);
+	}
+
+	public function testMultipleWritesForSameRecordStayOrderedResolvableAndPublishCleanly(): void
+	{
+		$db = SqliteMemoryHarness::create();
+		$db->exec('CREATE TABLE posts (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, slug TEXT NULL)');
+
+		$definitions = new Definitions();
+		$definitions->collection('posts')
+			->primaryKey('id')
+			->field('id', 'int')->nullable(true)->generator(new DatabaseGenerator())->end()
+			->field('title', 'string')->end()
+			->field('slug', 'string')->nullable(true)->end();
+		$registry = $definitions->build();
+		$posts = $registry->getCollection('posts');
+
+		$session = new Session($db->commandExecutor);
+		$newRecord = RecordState::new($posts, ['title' => 'Hello']);
+		$session->getRecords()->add($newRecord);
+
+		// Insert + follow-up update on the same NEW record using the DB-generated primary key.
+		$insertResult = $session->flush(transformer: new class () implements FlushPlanTransformerInterface {
+			public function transform(FlushDraft $draft): void
+			{
+				foreach ($draft as $id => $write) {
+					if ($write->record !== null && $write->operation === RowEffectOperation::Insert) {
+						$draft->append(RowEffect::update($write->record, ['slug' => 'hello-post'])->after($id));
+					}
+				}
+			}
+		});
+
+		self::assertCount(2, $insertResult->getExecutedWrites());
+		self::assertSame(RowEffectOperation::Insert, $insertResult->getExecutedWrites()[0]->operation);
+		self::assertSame(RowEffectOperation::Update, $insertResult->getExecutedWrites()[1]->operation);
+		self::assertSame(['id' => 1], $insertResult->getExecutedWrites()[1]->identity);
+		self::assertTrue($newRecord->isClean());
+		self::assertSame(1, $newRecord->getValue('id'));
+		self::assertSame('hello-post', $newRecord->getValue('slug'));
+		self::assertSame(
+			['id' => 1, 'title' => 'Hello', 'slug' => 'hello-post'],
+			$db->fetchRow('SELECT id, title, slug FROM posts WHERE id = 1'),
+		);
+
+		// Sequential Update + Delete on the same existing record removes it after commit.
+		$newRecord->setValue('title', 'Archiving');
+		$archiveDeleteResult = $session->flush(transformer: new class () implements FlushPlanTransformerInterface {
+			public function transform(FlushDraft $draft): void
+			{
+				foreach ($draft as $id => $write) {
+					if ($write->record !== null && $write->operation === RowEffectOperation::Update) {
+						$draft->append(RowEffect::delete($write->record)->after($id));
+					}
+				}
+			}
+		});
+
+		self::assertCount(2, $archiveDeleteResult->getExecutedWrites());
+		self::assertSame(RowEffectOperation::Update, $archiveDeleteResult->getExecutedWrites()[0]->operation);
+		self::assertSame(RowEffectOperation::Delete, $archiveDeleteResult->getExecutedWrites()[1]->operation);
+		self::assertTrue($newRecord->isRemoved());
+		self::assertNull($session->getRecords()->getByKey($posts->getKey(1)));
+		self::assertNull($db->fetchRow('SELECT id FROM posts'));
+	}
+
+	public function testDuplicateInsertForSameRecordFailsBeforeWriteAndThreeStepInsertUpdateOrderDependsOnInsert(): void
+	{
+		$db = SqliteMemoryHarness::create();
+		$db->exec('CREATE TABLE posts (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, slug TEXT NULL)');
+
+		$definitions = new Definitions();
+		$definitions->collection('posts')
+			->primaryKey('id')
+			->field('id', 'int')->nullable(true)->generator(new DatabaseGenerator())->end()
+			->field('title', 'string')->end()
+			->field('slug', 'string')->nullable(true)->end();
+		$registry = $definitions->build();
+		$posts = $registry->getCollection('posts');
+
+		// Appending a second INSERT for the same RecordSnapshot fails before touching the database.
+		$session = new Session($db->commandExecutor);
+		$record = RecordState::new($posts, ['title' => 'one']);
+		$session->getRecords()->add($record);
+
+		try {
+			$session->flush(transformer: new class () implements FlushPlanTransformerInterface {
+				public function transform(FlushDraft $draft): void
+				{
+					foreach ($draft as $write) {
+						if ($write->record !== null && $write->operation === RowEffectOperation::Insert) {
+							$draft->append(RowEffect::insert($write->record, ['title' => 'two']));
+						}
+					}
+				}
+			});
+			self::fail('Expected duplicate insert rejection.');
+		} catch (StateException $exception) {
+			self::assertStringContainsString('duplicate insert', $exception->getMessage());
+		}
+
+		self::assertNull($db->fetchRow('SELECT id FROM posts'));
+		self::assertTrue($record->isNew());
+
+		// INSERT -> UPDATE #1 -> UPDATE #2 with before(UPDATE #1): both updates depend on INSERT, so order is INSERT -> #2 -> #1.
+		$result = $session->flush(transformer: new class () implements FlushPlanTransformerInterface {
+			public function transform(FlushDraft $draft): void
+			{
+				foreach ($draft as $id => $write) {
+					if ($write->record !== null && $write->operation === RowEffectOperation::Insert) {
+						$firstUpdateId = $draft->append(RowEffect::update($write->record, ['title' => 'final', 'slug' => 'from-first'])->after($id));
+						$draft->append(RowEffect::update($write->record, ['title' => 'middle', 'slug' => 'from-second'])->before($firstUpdateId));
+					}
+				}
+			}
+		});
+
+		self::assertCount(3, $result->getExecutedWrites());
+		self::assertSame(RowEffectOperation::Insert, $result->getExecutedWrites()[0]->operation);
+		self::assertSame('middle', $result->getExecutedWrites()[1]->values['title']);
+		self::assertSame('final', $result->getExecutedWrites()[2]->values['title']);
+		self::assertSame(
+			['id' => 1, 'title' => 'final', 'slug' => 'from-first'],
+			$db->fetchRow('SELECT id, title, slug FROM posts WHERE id = 1'),
+		);
+		self::assertTrue($record->isClean());
+		self::assertSame(1, $record->getValue('id'));
+		self::assertSame('final', $record->getValue('title'));
 	}
 
 	/**

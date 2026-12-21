@@ -8,6 +8,7 @@ use ArrayIterator;
 use IteratorAggregate;
 use ON\Data\ORM\Exception\InvalidCommandException;
 use ON\Data\ORM\Exception\StateException;
+use ON\Data\ORM\Record\RecordSnapshot;
 use ON\Data\ORM\Record\ValueRef;
 use ON\Data\Query\Condition\ConditionInterface;
 use Traversable;
@@ -147,7 +148,7 @@ final class FlushDraft implements IteratorAggregate
 		}
 
 		$write->assertExecutableTarget();
-		$this->assertCompatibleRecordLifecycle($write);
+		$this->assertCompatibleRecordLifecycle($write, $id);
 		$this->assertValidOrderReferences($write);
 
 		foreach ($current->conditions as $condition) {
@@ -188,17 +189,26 @@ final class FlushDraft implements IteratorAggregate
 			));
 		}
 
-		if ($entry['write']->record !== null) {
-			$this->suppressedRecordHashes[$entry['write']->record->getStateHash()] = true;
-		}
-
 		unset($this->entries[$id]);
+
+		if ($entry['write']->record !== null) {
+			$hasRemaining = false;
+			foreach ($this->entries as $remaining) {
+				if ($remaining['write']->record === $entry['write']->record) {
+					$hasRemaining = true;
+
+					break;
+				}
+			}
+			if (! $hasRemaining) {
+				$this->suppressedRecordHashes[$entry['write']->record->getStateHash()] = true;
+			}
+		}
 	}
 
 	public function append(RowEffect $write): int
 	{
 		$this->assertValidOrderReferences($write);
-		$write->assertExecutableTarget();
 
 		if ($write->record !== null) {
 			$hash = $write->record->getStateHash();
@@ -210,18 +220,13 @@ final class FlushDraft implements IteratorAggregate
 				));
 			}
 
-			foreach ($this->entries as $entry) {
-				if ($entry['write']->record === $write->record) {
-					throw new StateException(sprintf(
-						"Cannot append duplicate row effect for record '%s' in collection '%s'; use replace() instead.",
-						$hash,
-						$write->collection->getName(),
-					));
-				}
-			}
-
 			$this->assertCompatibleRecordLifecycle($write);
+			if (! ($write->record->isNew() && $this->hasInsertFor($write->record))) {
+				$write->assertExecutableTarget();
+			}
 			unset($this->suppressedRecordHashes[$hash]);
+		} else {
+			$write->assertExecutableTarget();
 		}
 
 		if ($write->origins === []) {
@@ -333,21 +338,33 @@ final class FlushDraft implements IteratorAggregate
 		);
 	}
 
-	private function assertCompatibleRecordLifecycle(RowEffect $write): void
+	private function assertCompatibleRecordLifecycle(RowEffect $write, ?int $excludeId = null): void
 	{
 		if ($write->record === null) {
 			return;
 		}
 
-		if ($write->operation === RowEffectOperation::Insert && ! $write->record->isNew()) {
-			throw new StateException(sprintf(
-				"Cannot plan an insert for non-new record '%s' in collection '%s'.",
-				$write->record->getStateHash(),
-				$write->collection->getName(),
-			));
+		if ($write->operation === RowEffectOperation::Insert) {
+			if (! $write->record->isNew()) {
+				throw new StateException(sprintf(
+					"Cannot plan an insert for non-new record '%s' in collection '%s'.",
+					$write->record->getStateHash(),
+					$write->collection->getName(),
+				));
+			}
+
+			if ($this->hasInsertFor($write->record, $excludeId)) {
+				throw new StateException(sprintf(
+					"Cannot plan duplicate insert for record '%s' in collection '%s'; use replace() or an anonymous target instead.",
+					$write->record->getStateHash(),
+					$write->collection->getName(),
+				));
+			}
+
+			return;
 		}
 
-		if ($write->operation !== RowEffectOperation::Insert && $write->record->isNew()) {
+		if ($write->record->isNew() && ! $this->hasInsertFor($write->record, $excludeId)) {
 			throw new StateException(sprintf(
 				"Cannot plan %s for new record '%s' in collection '%s'.",
 				$write->operation->value,
@@ -355,6 +372,20 @@ final class FlushDraft implements IteratorAggregate
 				$write->collection->getName(),
 			));
 		}
+	}
+
+	private function hasInsertFor(RecordSnapshot $record, ?int $excludeId = null): bool
+	{
+		foreach ($this->entries as $id => $entry) {
+			if ($id === $excludeId) {
+				continue;
+			}
+			if ($entry['write']->record === $record && $entry['write']->operation === RowEffectOperation::Insert) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	private function assertValidOrderReferences(RowEffect $write): void

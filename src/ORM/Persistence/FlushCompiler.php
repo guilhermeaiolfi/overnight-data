@@ -241,46 +241,66 @@ final class FlushCompiler
 			}
 		}
 
-		/** @var array<string, RowEffect> $plannedNodes */
+		/** @var array<int, RowEffect> $plannedNodes */
 		$plannedNodes = [];
-		/** @var array<string, int> $nodeOrder */
+		/** @var array<int, int> $nodeOrder */
 		$nodeOrder = [];
-		/** @var array<int, string> $idToNodeKey */
-		$idToNodeKey = [];
+		/** @var array<string, list<int>> $recordWriteIds */
+		$recordWriteIds = [];
+		/** @var array<string, list<int>> $uniqueWriteIds */
+		$uniqueWriteIds = [];
 		/** @var array<string, true> $activeRecordHashes */
 		$activeRecordHashes = [];
 
+		/** @var array<string, true> $insertedRecordHashes */
+		$insertedRecordHashes = [];
 		foreach ($draft->getEntries() as $entry) {
 			$write = $entry['write'];
-			$write->assertExecutableTarget();
+			if ($write->record !== null && $write->operation === RowEffectOperation::Insert) {
+				$hash = $write->record->getStateHash();
+				if (isset($insertedRecordHashes[$hash])) {
+					throw new StateException(sprintf(
+						"Flush draft contains duplicate inserts targeting record '%s' in collection '%s'.",
+						$hash,
+						$write->collection->getName(),
+					));
+				}
+				$insertedRecordHashes[$hash] = true;
+			}
+		}
+
+		foreach ($draft->getEntries() as $entry) {
+			$id = $entry['id'];
+			$write = $entry['write'];
+			if (! ($write->record !== null && $write->record->isNew() && isset($insertedRecordHashes[$write->record->getStateHash()]))) {
+				$write->assertExecutableTarget();
+			}
 
 			if ($write->record !== null) {
 				$hash = $write->record->getStateHash();
-				$nodeKey = 'r:' . $hash;
 				$activeRecordHashes[$hash] = true;
+				$recordWriteIds[$hash][] = $id;
 			} elseif ($write->uniqueIdentity !== []) {
-				$nodeKey = $this->canonicalUniqueSignature(
+				$signature = $this->canonicalUniqueSignature(
 					$write->collection,
 					$write->uniqueIdentity,
 					$plannedValuesByHash,
 					$activeUpdateHashes,
 				);
-				if (isset($plannedNodes[$nodeKey])) {
+				if (isset($uniqueWriteIds[$signature])) {
 					throw new StateException(sprintf(
 						"Flush draft contains duplicate writes targeting unique row '%s'.",
-						$nodeKey,
+						$signature,
 					));
 				}
-			} else {
-				$nodeKey = 'a:' . $entry['id'];
+				$uniqueWriteIds[$signature] = [$id];
 			}
 
-			$idToNodeKey[$entry['id']] = $nodeKey;
-			$plannedNodes[$nodeKey] = $write;
-			$nodeOrder[$nodeKey] = $entry['order'];
+			$plannedNodes[$id] = $write;
+			$nodeOrder[$id] = $entry['order'];
 		}
 
-		foreach ($plannedNodes as $bucketKey => $node) {
+		foreach ($plannedNodes as $id => $node) {
 			$deferred = $this->resolveValueAgreements(
 				$node,
 				$node->valueAgreements,
@@ -289,39 +309,41 @@ final class FlushCompiler
 				$activeDeletesByHash,
 			);
 			if ($deferred !== $node->valueAgreements) {
-				$plannedNodes[$bucketKey] = $node->withValueAgreements($deferred);
+				$plannedNodes[$id] = $node->withValueAgreements($deferred);
 			}
 		}
 
-		$resolveTargetKey = function (RowTarget|int $target) use ($idToNodeKey, $plannedValuesByHash, $activeUpdateHashes): ?string {
+		$resolveTargetIds = function (RowTarget|int $target) use ($plannedNodes, $recordWriteIds, $uniqueWriteIds, $plannedValuesByHash, $activeUpdateHashes): array {
 			if (is_int($target)) {
-				return $idToNodeKey[$target] ?? null;
+				return isset($plannedNodes[$target]) ? [$target] : [];
 			}
 
 			if ($target->isRecord()) {
 				$record = $target->getRecord();
 				assert($record instanceof RecordSnapshot);
 
-				return 'r:' . $record->getStateHash();
+				return $recordWriteIds[$record->getStateHash()] ?? [];
 			}
 
 			if ($target->isAnonymous()) {
-				return null;
+				return [];
 			}
 
-			return $this->canonicalUniqueSignature(
+			$signature = $this->canonicalUniqueSignature(
 				$target->getCollection(),
 				$target->getFields(),
 				$plannedValuesByHash,
 				$activeUpdateHashes,
 			);
+
+			return $uniqueWriteIds[$signature] ?? [];
 		};
 
-		$sortedKeys = (new FlushWriteOrderer())->order($plannedNodes, $nodeOrder, $resolveTargetKey);
+		$sortedIds = (new FlushWriteOrderer())->order($plannedNodes, $nodeOrder, $resolveTargetIds);
 
 		$writes = [];
-		foreach ($sortedKeys as $key) {
-			$writes[] = $plannedNodes[$key];
+		foreach ($sortedIds as $id) {
+			$writes[] = $plannedNodes[$id];
 		}
 
 		$filteredNoOpClean = $this->filterNoOpCleanRecords($noOpCleanRecords, $suppressedHashes, $activeRecordHashes);

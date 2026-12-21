@@ -22,39 +22,57 @@ use ON\Data\ORM\Record\ValueRef;
 final class FlushWriteOrderer
 {
 	/**
-	 * @param array<string, RowEffect> $nodes
-	 * @param array<string, int> $nodeOrder
-	 * @param callable(RowTarget|int): ?string $resolveTargetKey
-	 * @return list<string>
+	 * @param array<int, RowEffect> $nodes
+	 * @param array<int, int> $nodeOrder
+	 * @param callable(RowTarget|int): list<int> $resolveTargetIds
+	 * @return list<int>
 	 */
 	public function order(
 		array $nodes,
 		array $nodeOrder,
-		callable $resolveTargetKey,
+		callable $resolveTargetIds,
 	): array {
 		if ($nodes === []) {
 			return [];
 		}
 
-		/** @var array<string, array<string, true>> $hardEdges */
+		/** @var array<int, array<int, true>> $hardEdges */
 		$hardEdges = [];
-		/** @var array<string, array<string, true>> $valueRefEdges */
+		/** @var array<int, array<int, true>> $valueRefEdges */
 		$valueRefEdges = [];
-		/** @var list<array{0: string, 1: string}> $softCandidates */
+		/** @var list<array{0: int, 1: int}> $softCandidates */
 		$softCandidates = [];
+		/** @var array<string, list<int>> $recordChains */
+		$recordChains = [];
+		/** @var array<string, int> $recordInsertIds */
+		$recordInsertIds = [];
 
-		foreach ($nodes as $bucketKey => $node) {
+		foreach ($nodes as $writeId => $node) {
+			if ($node->record !== null) {
+				$hash = $node->record->getStateHash();
+				if ($node->operation === RowEffectOperation::Insert) {
+					$recordInsertIds[$hash] = $writeId;
+				}
+				if (isset($recordChains[$hash])) {
+					$prevId = $recordChains[$hash][array_key_last($recordChains[$hash])];
+					$softCandidates[] = [$prevId, $writeId];
+				}
+				$recordChains[$hash][] = $writeId;
+			}
+
 			foreach ($node->after as $afterTarget) {
-				$depKey = $resolveTargetKey($afterTarget);
-				if ($depKey !== null && $depKey !== $bucketKey && isset($nodes[$depKey])) {
-					$hardEdges[$depKey][$bucketKey] = true;
+				foreach ($resolveTargetIds($afterTarget) as $depId) {
+					if ($depId !== $writeId && isset($nodes[$depId])) {
+						$hardEdges[$depId][$writeId] = true;
+					}
 				}
 			}
 
 			foreach ($node->before as $beforeTarget) {
-				$afterKey = $resolveTargetKey($beforeTarget);
-				if ($afterKey !== null && $afterKey !== $bucketKey && isset($nodes[$afterKey])) {
-					$hardEdges[$bucketKey][$afterKey] = true;
+				foreach ($resolveTargetIds($beforeTarget) as $afterId) {
+					if ($afterId !== $writeId && isset($nodes[$afterId])) {
+						$hardEdges[$writeId][$afterId] = true;
+					}
 				}
 			}
 
@@ -69,31 +87,41 @@ final class FlushWriteOrderer
 				}
 
 				$srcRecord = $value->getRecord();
-				$srcKey = 'r:' . $srcRecord->getStateHash();
-				if (! isset($nodes[$srcKey])) {
-					continue;
-				}
-
 				$srcField = $value->getField();
-				$srcWrite = $nodes[$srcKey];
 
-				if ($srcKey === $bucketKey) {
-					if ($this->isSameRowReferenceUnresolved($srcField, $srcWrite)) {
-						throw new StateException(sprintf(
-							"Circular unresolved key dependency on '%s' record '%s'.",
-							$node->collection->getName(),
-							$srcRecord->getStateHash(),
-						));
+				foreach ($resolveTargetIds(RowTarget::record($srcRecord)) as $srcId) {
+					if (! isset($nodes[$srcId])) {
+						continue;
 					}
 
-					continue;
-				}
+					$srcWrite = $nodes[$srcId];
 
-				if ($this->isFieldDeferredOnWrite($srcField, $srcWrite)) {
-					$hardEdges[$srcKey][$bucketKey] = true;
-					$valueRefEdges[$srcKey][$bucketKey] = true;
-				} else {
-					$softCandidates[] = [$srcKey, $bucketKey];
+					if ($srcId === $writeId) {
+						if ($this->isSameRowReferenceUnresolved($srcField, $srcWrite)) {
+							throw new StateException(sprintf(
+								"Circular unresolved key dependency on '%s' record '%s'.",
+								$node->collection->getName(),
+								$srcRecord->getStateHash(),
+							));
+						}
+
+						continue;
+					}
+
+					if ($this->isFieldDeferredOnWrite($srcField, $srcWrite)) {
+						$hardEdges[$srcId][$writeId] = true;
+						$valueRefEdges[$srcId][$writeId] = true;
+					} else {
+						$softCandidates[] = [$srcId, $writeId];
+					}
+				}
+			}
+		}
+
+		foreach ($recordInsertIds as $hash => $insertId) {
+			foreach ($recordChains[$hash] as $memberId) {
+				if ($memberId !== $insertId) {
+					$hardEdges[$insertId][$memberId] = true;
 				}
 			}
 		}
@@ -101,17 +129,17 @@ final class FlushWriteOrderer
 		$this->assertAcyclic($hardEdges, $valueRefEdges);
 
 		$edges = $hardEdges;
-		foreach ($softCandidates as [$srcKey, $dstKey]) {
-			if (isset($edges[$srcKey][$dstKey]) || $this->canReach($dstKey, $srcKey, $edges)) {
+		foreach ($softCandidates as [$srcId, $dstId]) {
+			if (isset($edges[$srcId][$dstId]) || $this->canReach($dstId, $srcId, $edges)) {
 				continue;
 			}
 
-			$edges[$srcKey][$dstKey] = true;
+			$edges[$srcId][$dstId] = true;
 		}
 
 		$inDegree = [];
-		foreach (array_keys($nodes) as $key) {
-			$inDegree[$key] = 0;
+		foreach (array_keys($nodes) as $id) {
+			$inDegree[$id] = 0;
 		}
 		foreach ($edges as $targets) {
 			foreach ($targets as $to => $_) {
@@ -120,7 +148,7 @@ final class FlushWriteOrderer
 		}
 
 		$sortWave = static function (array &$wave) use ($nodes, $nodeOrder): void {
-			usort($wave, static function (string $left, string $right) use ($nodes, $nodeOrder): int {
+			usort($wave, static function (int $left, int $right) use ($nodes, $nodeOrder): int {
 				$leftUnique = $nodes[$left]->record === null ? 1 : 0;
 				$rightUnique = $nodes[$right]->record === null ? 1 : 0;
 
@@ -129,9 +157,9 @@ final class FlushWriteOrderer
 		};
 
 		$wave = [];
-		foreach ($inDegree as $key => $deg) {
+		foreach ($inDegree as $id => $deg) {
 			if ($deg === 0) {
-				$wave[] = $key;
+				$wave[] = $id;
 			}
 		}
 		$sortWave($wave);
@@ -139,9 +167,9 @@ final class FlushWriteOrderer
 		$ordered = [];
 		while ($wave !== []) {
 			$nextWave = [];
-			foreach ($wave as $key) {
-				$ordered[] = $key;
-				foreach (array_keys($edges[$key] ?? []) as $next) {
+			foreach ($wave as $id) {
+				$ordered[] = $id;
+				foreach (array_keys($edges[$id] ?? []) as $next) {
 					if (--$inDegree[$next] === 0) {
 						$nextWave[] = $next;
 					}
@@ -231,8 +259,8 @@ final class FlushWriteOrderer
 	}
 
 	/**
-	 * @param array<string, array<string, true>> $edges
-	 * @param array<string, array<string, true>> $valueRefEdges
+	 * @param array<int, array<int, true>> $edges
+	 * @param array<int, array<int, true>> $valueRefEdges
 	 */
 	private function assertAcyclic(array $edges, array $valueRefEdges): void
 	{
@@ -247,13 +275,13 @@ final class FlushWriteOrderer
 	}
 
 	/**
-	 * @param array<string, array<string, true>> $edges
-	 * @param array<string, array<string, true>> $valueRefEdges
-	 * @param array<string, int> $state
-	 * @param array<string, string> $parent
+	 * @param array<int, array<int, true>> $edges
+	 * @param array<int, array<int, true>> $valueRefEdges
+	 * @param array<int, int> $state
+	 * @param array<int, int> $parent
 	 */
 	private function visitCycleCheck(
-		string $node,
+		int $node,
 		array $edges,
 		array $valueRefEdges,
 		array &$state,
@@ -291,9 +319,9 @@ final class FlushWriteOrderer
 	}
 
 	/**
-	 * @param array<string, array<string, true>> $edges
+	 * @param array<int, array<int, true>> $edges
 	 */
-	private function canReach(string $start, string $target, array $edges): bool
+	private function canReach(int $start, int $target, array $edges): bool
 	{
 		if ($start === $target) {
 			return true;

@@ -84,9 +84,9 @@ final class FlushAttempt
 				? ($this->workingValues[$write->record->getStateHash()] ?? $write->record->getValues())
 				: [];
 			$originalValues = $write->record?->getOriginalValues() ?? [];
-			[$command, $phpGenerated] = $this->buildCommand($write, $values, $uniqueIdentity, $existingValues, $originalValues);
+			$materialized = $this->materializeCommand($write, $values, $uniqueIdentity, $existingValues, $originalValues);
 
-			if ($command === null) {
+			if ($materialized === null) {
 				if ($write->record !== null) {
 					$this->noOpCleanedRecords[] = $write->record->getStateHash();
 				}
@@ -94,9 +94,11 @@ final class FlushAttempt
 				continue;
 			}
 
+			[$command, $identity, $writtenValues, $phpGenerated] = $materialized;
+
 			$result = $executor->execute($command);
 			$command->assertAffectedRows($result);
-			$receipt = $this->buildReceipt($write, $command, $result, $uniqueIdentity, $phpGenerated);
+			$receipt = $this->buildReceipt($write, $command, $result, $identity, $uniqueIdentity, $writtenValues, $phpGenerated);
 			$this->executedWrites[] = $receipt;
 			$this->observer?->recordExecutedWrite($receipt);
 
@@ -394,15 +396,15 @@ final class FlushAttempt
 	 * @param array<string, mixed> $uniqueIdentity
 	 * @param array<string, mixed> $existingValues
 	 * @param array<string, mixed> $originalValues
-	 * @return array{0: ?RowCommand, 1: array<string, mixed>}
+	 * @return array{0: RowCommand, 1: array<string, mixed>, 2: array<string, mixed>, 3: array<string, mixed>}|null
 	 */
-	private function buildCommand(
+	private function materializeCommand(
 		RowEffect $write,
 		array &$values,
 		array $uniqueIdentity,
 		array $existingValues,
 		array $originalValues,
-	): array {
+	): ?array {
 		$collection = $write->collection;
 
 		if ($write->operation === RowEffectOperation::Insert) {
@@ -421,11 +423,11 @@ final class FlushAttempt
 				}
 			}
 
-			return [new InsertCommand($collection, $payload, $write->expectedAffectedRows), $generated];
+			return [new InsertCommand($collection, $payload, $write->expectedAffectedRows), $uniqueIdentity, $payload, $generated];
 		}
 
 		$identity = $write->record !== null
-			? ($write->record->getKey()?->getValues() ?? [])
+			? ($write->record->getKey()?->getValues() ?? $this->getKeyIfComplete($collection, $existingValues)?->getValues() ?? [])
 			: $uniqueIdentity;
 
 		if ($write->operation === RowEffectOperation::Update) {
@@ -455,7 +457,7 @@ final class FlushAttempt
 					));
 				}
 
-				return [null, $generated];
+				return null;
 			}
 
 			return [
@@ -467,6 +469,8 @@ final class FlushAttempt
 					$write->conditions,
 					$write->getFieldSource(),
 				),
+				$identity,
+				$changes,
 				$generated,
 			];
 		}
@@ -479,80 +483,48 @@ final class FlushAttempt
 				$write->conditions,
 				$write->getFieldSource(),
 			),
+			$identity,
+			[],
 			[],
 		];
 	}
 
 	/**
+	 * @param array<string, mixed> $identity
 	 * @param array<string, mixed> $uniqueIdentity
+	 * @param array<string, mixed> $writtenValues
 	 * @param array<string, mixed> $phpGenerated
 	 */
 	private function buildReceipt(
 		RowEffect $write,
 		RowCommand $command,
 		CommandResult $result,
+		array $identity,
 		array $uniqueIdentity,
+		array $writtenValues,
 		array $phpGenerated,
 	): ExecutedWrite {
 		$applied = $result->getAffectedRows() > 0;
 		$dbGenerated = $result->getGeneratedValues();
+		$isDelete = $write->operation === RowEffectOperation::Delete;
+		$receiptValues = $applied && ! $isDelete ? array_replace($writtenValues, $dbGenerated) : [];
+		$generatedValues = $applied && ! $isDelete ? array_replace($phpGenerated, $dbGenerated) : [];
 
-		if ($command instanceof InsertCommand) {
-			$receiptValues = $applied ? array_replace($command->getValues(), $dbGenerated) : [];
-			$generatedValues = $applied ? array_replace($phpGenerated, $dbGenerated) : [];
-			$identity = $uniqueIdentity;
-
-			if ($applied) {
-				$resolvedKey = $this->getKeyIfComplete($write->collection, $receiptValues);
-				if ($resolvedKey instanceof Key) {
-					$identity = $resolvedKey->getValues();
-				}
+		if ($applied && $write->operation === RowEffectOperation::Insert) {
+			$resolvedKey = $this->getKeyIfComplete($write->collection, $receiptValues);
+			if ($resolvedKey instanceof Key) {
+				$identity = $resolvedKey->getValues();
 			}
-
-			return new ExecutedWrite(
-				$write->operation,
-				$write->collection,
-				$write->record,
-				$identity,
-				$uniqueIdentity,
-				$receiptValues,
-				$generatedValues,
-				$command,
-				$result,
-				$write->removesRecord,
-				$write->relationOwnerHash,
-			);
 		}
-
-		if ($command instanceof UpdateCommand) {
-			$receiptValues = $applied ? array_replace($command->getChanges(), $dbGenerated) : [];
-			$generatedValues = $applied ? array_replace($phpGenerated, $dbGenerated) : [];
-
-			return new ExecutedWrite(
-				$write->operation,
-				$write->collection,
-				$write->record,
-				$command->getIdentity(),
-				$uniqueIdentity,
-				$receiptValues,
-				$generatedValues,
-				$command,
-				$result,
-				$write->removesRecord,
-				$write->relationOwnerHash,
-			);
-		}
-
-		assert($command instanceof DeleteCommand);
 
 		return new ExecutedWrite(
 			$write->operation,
 			$write->collection,
 			$write->record,
-			$command->getIdentity(),
+			$identity,
 			$uniqueIdentity,
-			[],
-			[],
+			$receiptValues,
+			$generatedValues,
 			$command,
 			$result,
 			$write->removesRecord,
@@ -574,17 +546,15 @@ final class FlushAttempt
 		if ($result->getAffectedRows() === 0) {
 			if ($write->operation === RowEffectOperation::Update) {
 				$this->evictedOnSkippedUpdate[] = $hash;
-				unset($this->workingValues[$hash]);
+				unset($this->workingValues[$hash], $this->writtenRecords[$hash]);
 			}
 
 			return;
 		}
 
 		if ($write->removesRecord) {
-			if ($result->getAffectedRows() > 0) {
-				$this->deletedRecords[] = $hash;
-				unset($this->workingValues[$hash]);
-			}
+			$this->deletedRecords[] = $hash;
+			unset($this->workingValues[$hash], $this->writtenRecords[$hash]);
 
 			return;
 		}

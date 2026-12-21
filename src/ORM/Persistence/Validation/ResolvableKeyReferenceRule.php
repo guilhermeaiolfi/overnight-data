@@ -20,11 +20,11 @@ final class ResolvableKeyReferenceRule implements FlushPlanRuleInterface
 		$changeSet = $plan->getChangeSet();
 		$suppressedHashes = array_flip($plan->getSuppressedRecords());
 
-		/** @var array<string, RowEffect> $activeWritesByHash */
+		/** @var array<string, list<RowEffect>> $activeWritesByHash */
 		$activeWritesByHash = [];
 		foreach ($plan->getWrites() as $write) {
 			if ($write->record !== null) {
-				$activeWritesByHash[$write->record->getStateHash()] = $write;
+				$activeWritesByHash[$write->record->getStateHash()][] = $write;
 			}
 		}
 
@@ -46,7 +46,7 @@ final class ResolvableKeyReferenceRule implements FlushPlanRuleInterface
 	}
 
 	/**
-	 * @param array<string, RowEffect> $activeWritesByHash
+	 * @param array<string, list<RowEffect>> $activeWritesByHash
 	 * @param array<string, int> $suppressedHashes
 	 */
 	private function assertValueRefValid(
@@ -71,10 +71,13 @@ final class ResolvableKeyReferenceRule implements FlushPlanRuleInterface
 			));
 		}
 
+		$sourceWrites = $activeWritesByHash[$sourceHash] ?? [];
+
 		if ($source->isNew()) {
-			$sourceWrite = $activeWritesByHash[$sourceHash] ?? null;
-			if ($sourceWrite !== null && $sourceWrite->operation === RowEffectOperation::Insert) {
-				return;
+			foreach ($sourceWrites as $sourceWrite) {
+				if ($sourceWrite->operation === RowEffectOperation::Insert) {
+					return;
+				}
 			}
 
 			throw new StateException(sprintf(
@@ -106,8 +109,7 @@ final class ResolvableKeyReferenceRule implements FlushPlanRuleInterface
 			return;
 		}
 
-		$sourceWrite = $activeWritesByHash[$sourceHash] ?? null;
-		if ($sourceWrite !== null) {
+		foreach ($sourceWrites as $sourceWrite) {
 			if (array_key_exists($sourceField, $sourceWrite->values)) {
 				return;
 			}
