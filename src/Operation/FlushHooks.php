@@ -9,8 +9,9 @@ use ON\Data\Behavior\BehaviorResolver;
 use ON\Data\Behavior\RegistryBehavior;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\ORM\Persistence\ExecutedWrite;
-use ON\Data\ORM\Persistence\FlushDraft;
+use ON\Data\ORM\Persistence\FlushPlan;
 use ON\Data\ORM\Persistence\FlushResult;
+use ON\Data\ORM\Record\RecordSnapshot;
 use ON\Data\ORM\Session;
 use Throwable;
 
@@ -41,6 +42,11 @@ final class FlushHooks
 		}
 	}
 
+	public function hasParticipants(): bool
+	{
+		return $this->registry !== [] || $this->collections !== [];
+	}
+
 	public function beforeFlush(Session $session): void
 	{
 		foreach ($this->registry + $this->collections as $id => [$handler, $context, $options]) {
@@ -49,15 +55,23 @@ final class FlushHooks
 		}
 	}
 
-	public function transformWrite(FlushDraft $draft, int $id, OperationContext $context): void
+	public function planOperation(FlushPlan $plan, RecordSnapshot $record, OperationContext $context): void
 	{
-		$collection = $draft->get($id)->collection;
+		foreach ($this->handlers($context, $record->getCollection()) as [$handler, $options]) {
+			$this->started[spl_object_id($handler)] = true;
+			$handler->planOperation($plan, $record, $context, $options);
+		}
+	}
+
+	public function transformWrite(FlushPlan $plan, int $id, OperationContext $context): void
+	{
+		$collection = $plan->get($id)->collection;
 		foreach ($this->handlers($context, $collection) as [$handler, $options]) {
-			if (! $draft->has($id)) {
+			if (! $plan->has($id)) {
 				break;
 			}
 			$this->started[spl_object_id($handler)] = true;
-			$handler->transform($draft, $id, $context, $options);
+			$handler->transform($plan, $id, $context, $options);
 		}
 	}
 

@@ -11,7 +11,7 @@ use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Key;
 use ON\Data\Operation\Action;
 use ON\Data\Operation\OperationContext;
-use ON\Data\ORM\Persistence\FlushDraft;
+use ON\Data\ORM\Persistence\FlushPlan;
 use ON\Data\ORM\Persistence\FlushResult;
 use ON\Data\ORM\Persistence\RowEffectOperation;
 use ON\Data\Policy\Exception\AccessDeniedException;
@@ -106,16 +106,16 @@ final class SoftDeletes extends Behavior
 		return $next();
 	}
 
-	public function transform(FlushDraft $draft, int $id, OperationContext $context, array $options): void
+	public function transform(FlushPlan $plan, int $id, OperationContext $context, array $options): void
 	{
-		$effect = $draft->get($id);
+		$effect = $plan->get($id);
 		$isRootTarget = $effect->collection === $context->collection
 			&& ($context->key === null || ($effect->record?->getKey()?->equals($context->key) ?? false));
 		$permission = $isRootTarget ? $context->permission : null;
 
 		if ($effect->operation === RowEffectOperation::Delete) {
 			if ($permission !== SoftDeletePermission::ForceDelete) {
-				$draft->replace($id, $effect->toUpdate(['deleted_at' => $this->clock->now()], removesRecord: true));
+				$plan->replace($id, $effect->toUpdate(['deleted_at' => $this->clock->now()], removesRecord: true));
 			}
 
 			return;

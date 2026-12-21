@@ -13,7 +13,7 @@ use ON\Data\ORM\Exception\PersistenceException;
 use ON\Data\ORM\History\FlushHistory;
 use ON\Data\ORM\Persistence\DeleteCommand;
 use ON\Data\ORM\Persistence\ExpectedAffectedRows;
-use ON\Data\ORM\Persistence\FlushDraft;
+use ON\Data\ORM\Persistence\FlushPlan;
 use ON\Data\ORM\Persistence\FlushPlanTransformerInterface;
 use ON\Data\ORM\Persistence\FlushResult;
 use ON\Data\ORM\Persistence\InsertCommand;
@@ -101,9 +101,9 @@ final class FlushLifecycleTest extends TestCase
 			{
 			}
 
-			public function transform(FlushDraft $draft): void
+			public function transform(FlushPlan $draft): void
 			{
-				$draft->append(RowEffect::insert($this->auditLogs, ['event' => 'batch']));
+				$draft->add(RowEffect::insert($this->auditLogs, ['event' => 'batch']));
 			}
 		};
 
@@ -250,7 +250,7 @@ final class FlushLifecycleTest extends TestCase
 			) {
 			}
 
-			public function transform(FlushDraft $draft): void
+			public function transform(FlushPlan $draft): void
 			{
 				try {
 					$this->session->create(new stdClass());

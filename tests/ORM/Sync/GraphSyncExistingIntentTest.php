@@ -9,7 +9,7 @@ use ON\Data\Definition\Definitions;
 use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\IntentBuilder;
 use ON\Data\ORM\Persistence\ChangeSet;
-use ON\Data\ORM\Persistence\FlushCompiler;
+use ON\Data\ORM\Persistence\FlushPlanner;
 use ON\Data\ORM\Persistence\InsertCommand;
 use ON\Data\ORM\Persistence\RowEffectOperation;
 use ON\Data\ORM\Persistence\UpdateCommand;
@@ -180,7 +180,7 @@ final class GraphSyncExistingIntentTest extends TestCase
 		$record = $session->getRepresentations()->get($post)->getSingleRecord();
 		self::assertInstanceOf(RecordState::class, $record);
 
-		$writes = (new FlushCompiler())->compile(new ChangeSet([RecordSnapshot::fromState($record)]))->getWrites();
+		$writes = (new FlushPlanner())->plan(new ChangeSet([RecordSnapshot::fromState($record)]))->getWrites();
 		self::assertCount(1, $writes);
 		self::assertSame(RowEffectOperation::Insert, $writes[0]->operation);
 		self::assertNotSame(RowEffectOperation::Update, $writes[0]->operation);

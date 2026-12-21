@@ -96,7 +96,7 @@ final class OrmArchitectureBoundaryTest extends TestCase
 		$files = [
 			'ChangeSet.php',
 			'Internal/FlushAttempt.php',
-			'FlushCompiler.php',
+			'FlushPlanner.php',
 			'FlushExecutor.php',
 			'FlushPlan.php',
 			'RowEffect.php',
@@ -198,9 +198,9 @@ final class OrmArchitectureBoundaryTest extends TestCase
 		}
 	}
 
-	public function testFlushExecutorDoesNotDependOnSessionCheckpoint(): void
+	public function testFlushPlannerDoesNotDependOnSessionCheckpoint(): void
 	{
-		$path = dirname(__DIR__, 3) . '/src/ORM/Persistence/FlushExecutor.php';
+		$path = dirname(__DIR__, 3) . '/src/ORM/Persistence/FlushPlanner.php';
 		$contents = file_get_contents($path);
 		self::assertIsString($contents);
 		self::assertStringNotContainsString('SessionCheckpoint', $contents, $path);

@@ -16,7 +16,7 @@ use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Exception\UnexpectedAffectedRowsException;
 use ON\Data\ORM\Persistence\ChangeSet;
 use ON\Data\ORM\Persistence\CommandExecutor;
-use ON\Data\ORM\Persistence\FlushCompiler;
+use ON\Data\ORM\Persistence\FlushPlanner;
 use ON\Data\ORM\Persistence\FlushExecutor;
 use ON\Data\ORM\Persistence\FlushPlan;
 use ON\Data\ORM\Persistence\RowEffect;
@@ -49,7 +49,7 @@ final class RelationPersistencePlannerTest extends TestCase
 
 	public function testNoChangedRelationsReturnsEmptyPlan(): void
 	{
-		$plan = $this->compile();
+		$plan = $this->plan();
 
 		self::assertSame([], $plan->getChangeSet()->getRelationChanges());
 		self::assertSame([], $plan->getWrites());
@@ -69,7 +69,7 @@ final class RelationPersistencePlannerTest extends TestCase
 		$this->expectException(RelationPersistenceException::class);
 		$this->expectExceptionMessage('no configured persistence planner');
 
-		$this->compile($manyStates, records: $records);
+		$this->plan($manyStates, records: $records);
 	}
 
 	public function testChangedRelationWithMissingDefinitionThrows(): void
@@ -86,7 +86,7 @@ final class RelationPersistencePlannerTest extends TestCase
 		$this->expectException(RelationPersistenceException::class);
 		$this->expectExceptionMessage('no relation definition');
 
-		$this->compile($manyStates, records: $records);
+		$this->plan($manyStates, records: $records);
 	}
 
 	public function testChangedRelationWithPlannerInvokesPlannerWithRelationAndRelationChange(): void
@@ -101,7 +101,7 @@ final class RelationPersistencePlannerTest extends TestCase
 		$manyStates = new RelationStateStore();
 		$manyStates->add($collection);
 
-		$plan = $this->compile($manyStates, records: $records);
+		$plan = $this->plan($manyStates, records: $records);
 
 		self::assertSame(1, RecordingRelationPersistencePlanner::$calls);
 		self::assertCount(1, RecordingRelationPersistencePlanner::$collections);
@@ -122,7 +122,7 @@ final class RelationPersistencePlannerTest extends TestCase
 		$manyStates = new RelationStateStore();
 		$manyStates->add($this->changedToManyRelationState($owner, $records));
 
-		$plan = $this->compile($manyStates, records: $records);
+		$plan = $this->plan($manyStates, records: $records);
 
 		self::assertCount(1, $plan->getWrites());
 		self::assertSame(RowEffectOperation::Insert, $plan->getWrites()[0]->operation);
@@ -141,7 +141,7 @@ final class RelationPersistencePlannerTest extends TestCase
 		$oneStates = new RelationStateStore();
 		$oneStates->add($reference);
 
-		$plan = $this->compile(oneStates: $oneStates, records: $records);
+		$plan = $this->plan(oneStates: $oneStates, records: $records);
 
 		self::assertSame(1, RecordingRelationPersistencePlanner::$calls);
 		self::assertCount(1, $plan->getChangeSet()->getRelationChanges());
@@ -162,7 +162,7 @@ final class RelationPersistencePlannerTest extends TestCase
 		$relations->add($collection);
 		$relations->add($reference);
 
-		$plan = $this->compile($relations, records: $records);
+		$plan = $this->plan($relations, records: $records);
 
 		self::assertCount(2, $plan->getChangeSet()->getRelationChanges());
 		self::assertSame($plan->getChangeSet()->getRelationChanges(), RecordingRelationPersistencePlanner::$changes);
@@ -193,7 +193,7 @@ final class RelationPersistencePlannerTest extends TestCase
 		$oneStates = new RelationStateStore();
 		$oneStates->add($reference);
 
-		$plan = $this->compile(oneStates: $oneStates, records: $this->records($owner));
+		$plan = $this->plan(oneStates: $oneStates, records: $this->records($owner));
 
 		self::assertSame(0, RecordingRelationPersistencePlanner::$calls);
 		self::assertSame([], $plan->getChangeSet()->getRelationChanges());
@@ -209,7 +209,7 @@ final class RelationPersistencePlannerTest extends TestCase
 		$manyStates = new RelationStateStore();
 		$manyStates->add($collection);
 
-		$plan = $this->compile(
+		$plan = $this->plan(
 			$manyStates,
 			records: $this->records($owner, $target),
 		);
@@ -232,7 +232,7 @@ final class RelationPersistencePlannerTest extends TestCase
 		$manyStates = new RelationStateStore();
 		$manyStates->add($collection);
 
-		$plan = $this->compile(
+		$plan = $this->plan(
 			$manyStates,
 			records: $this->records($owner, $child),
 		);
@@ -254,7 +254,7 @@ final class RelationPersistencePlannerTest extends TestCase
 		$oneStates = new RelationStateStore();
 		$oneStates->add($reference);
 
-		$plan = $this->compile(
+		$plan = $this->plan(
 			oneStates: $oneStates,
 			records: $this->records($owner, $target),
 		);
@@ -274,7 +274,7 @@ final class RelationPersistencePlannerTest extends TestCase
 		$oneStates = new RelationStateStore();
 		$oneStates->add($reference);
 
-		$plan = $this->compile(
+		$plan = $this->plan(
 			oneStates: $oneStates,
 			records: $this->records($owner, $target),
 		);
@@ -296,7 +296,7 @@ final class RelationPersistencePlannerTest extends TestCase
 		$manyStates = new RelationStateStore();
 		$manyStates->add($collection);
 
-		$this->compile($manyStates, records: $records);
+		$this->plan($manyStates, records: $records);
 
 		self::assertTrue($collection->hasChanges());
 	}
@@ -313,7 +313,7 @@ final class RelationPersistencePlannerTest extends TestCase
 		$manyStates = new RelationStateStore();
 		$manyStates->add($this->changedToManyRelationState($owner, $records));
 
-		$plan = $this->compile($manyStates, records: $records);
+		$plan = $this->plan($manyStates, records: $records);
 
 		self::assertCount(1, $plan->getWrites());
 		self::assertSame(1, RecordingRelationPersistencePlanner::$calls);
@@ -417,7 +417,7 @@ final class RelationPersistencePlannerTest extends TestCase
 		self::assertTrue($foreignPost->isDirty());
 	}
 
-	private function compile(
+	private function plan(
 		?RelationStateStore $manyStates = null,
 		?RelationStateStore $oneStates = null,
 		?RecordStateStore $records = null,
@@ -436,7 +436,7 @@ final class RelationPersistencePlannerTest extends TestCase
 			$relations,
 		);
 
-		return (new FlushCompiler())->compile(ChangeSet::capture($context));
+		return (new FlushPlanner())->plan(ChangeSet::capture($context));
 	}
 
 	private function registryWithRelation(?string $planner = null, bool $useCustomRelation = false): Registry

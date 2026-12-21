@@ -10,8 +10,9 @@ use ON\Data\Definition\Definitions;
 use ON\Data\Operation\Action;
 use ON\Data\Operation\OperationContext;
 use ON\Data\ORM\Persistence\ExecutedWrite;
-use ON\Data\ORM\Persistence\FlushDraft;
+use ON\Data\ORM\Persistence\FlushPlan;
 use ON\Data\ORM\Persistence\FlushResult;
+use ON\Data\ORM\Record\RecordSnapshot;
 use ON\Data\ORM\Session;
 use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;
@@ -92,9 +93,19 @@ abstract class Behavior
 	}
 
 	/**
+	 * Observe a logical record operation during planning—even when it produced no own-row write
+	 * (such as an M2M relation change)—and optionally contribute writes to the plan.
+	 *
 	 * @param array<string, mixed> $options
 	 */
-	public function transform(FlushDraft $draft, int $id, OperationContext $context, array $options): void
+	public function planOperation(FlushPlan $plan, RecordSnapshot $record, OperationContext $context, array $options): void
+	{
+	}
+
+	/**
+	 * @param array<string, mixed> $options
+	 */
+	public function transform(FlushPlan $plan, int $id, OperationContext $context, array $options): void
 	{
 	}
 

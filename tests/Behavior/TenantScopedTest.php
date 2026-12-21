@@ -29,7 +29,7 @@ use ON\Data\Key;
 use ON\Data\Operation\OperationContext;
 use ON\Data\Operation\WriteValidatorInterface;
 use ON\Data\ORM\Exception\StateException;
-use ON\Data\ORM\Persistence\FlushDraft;
+use ON\Data\ORM\Persistence\FlushPlan;
 use ON\Data\ORM\Persistence\FlushResult;
 use ON\Data\ORM\Persistence\RowEffectOperation;
 use ON\Data\ORM\Session;
@@ -521,7 +521,7 @@ final class TenantScopedTest extends TestCase
 		$validator = new class () implements WriteValidatorInterface {
 			public int $resultCalls = 0;
 
-			public function validateDraft(FlushDraft $draft): void
+			public function validatePlan(FlushPlan $draft): void
 			{
 			}
 
@@ -887,7 +887,7 @@ final class ForgedValueRefBehavior extends Behavior
 		$this->identifiedHash = $session->getRepresentations()->get($stub)?->getSingleRecord()?->getStateHash();
 	}
 
-	public function transform(FlushDraft $draft, int $id, OperationContext $context, array $options): void
+	public function transform(FlushPlan $draft, int $id, OperationContext $context, array $options): void
 	{
 		if ($this->identifiedHash === null) {
 			return;

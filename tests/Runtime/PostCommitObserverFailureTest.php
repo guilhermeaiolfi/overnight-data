@@ -12,7 +12,7 @@ use ON\Data\Definition\Definitions;
 use ON\Data\Operation\OperationContext;
 use ON\Data\Operation\WriteValidatorInterface;
 use ON\Data\ORM\Persistence\ExecutedWrite;
-use ON\Data\ORM\Persistence\FlushDraft;
+use ON\Data\ORM\Persistence\FlushPlan;
 use ON\Data\ORM\Persistence\FlushObserverInterface;
 use ON\Data\ORM\Persistence\FlushResult;
 use ON\Data\ORM\Session;
@@ -112,7 +112,7 @@ final class PostCommitObserverFailureTest extends TestCase
 			failEndFlush: new RuntimeException('secondary endFlush noise'),
 		);
 		$validator = new class () implements WriteValidatorInterface {
-			public function validateDraft(FlushDraft $draft): void
+			public function validatePlan(FlushPlan $draft): void
 			{
 			}
 

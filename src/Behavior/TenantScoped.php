@@ -10,7 +10,7 @@ use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Relation\ForeignKeySpec;
 use ON\Data\Operation\OperationContext;
 use ON\Data\ORM\Persistence\ExecutedWrite;
-use ON\Data\ORM\Persistence\FlushDraft;
+use ON\Data\ORM\Persistence\FlushPlan;
 use ON\Data\ORM\Persistence\RowEffectOperation;
 use ON\Data\ORM\Record\ValueRef;
 use ON\Data\Policy\Exception\AccessDeniedException;
@@ -86,9 +86,9 @@ final class TenantScoped extends Behavior
 		);
 	}
 
-	public function transform(FlushDraft $draft, int $id, OperationContext $context, array $options): void
+	public function transform(FlushPlan $plan, int $id, OperationContext $context, array $options): void
 	{
-		$effect = $draft->get($id);
+		$effect = $plan->get($id);
 		$tenant = $this->tenant($context->user);
 		$hasTenant = array_key_exists('tenant_id', $effect->values);
 		if ($hasTenant) {
@@ -102,7 +102,7 @@ final class TenantScoped extends Behavior
 		}
 
 		if ($effect->operation === RowEffectOperation::Insert || $hasTenant) {
-			$draft->replace($id, $effect->withValue('tenant_id', $tenant));
+			$plan->replace($id, $effect->withValue('tenant_id', $tenant));
 		}
 	}
 

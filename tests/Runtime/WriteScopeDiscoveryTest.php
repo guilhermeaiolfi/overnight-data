@@ -11,7 +11,7 @@ use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\Operation\OperationContext;
 use ON\Data\ORM\Exception\UnexpectedAffectedRowsException;
 use ON\Data\ORM\Persistence\ExecutedWrite;
-use ON\Data\ORM\Persistence\FlushDraft;
+use ON\Data\ORM\Persistence\FlushPlan;
 use ON\Data\ORM\Persistence\RowEffectOperation;
 use ON\Data\ORM\Session;
 use ON\Data\Policy\AllowAllPolicy;
@@ -268,7 +268,7 @@ final class WriteScopedBehavior extends Behavior
 		}
 	}
 
-	public function transform(FlushDraft $draft, int $id, OperationContext $context, array $options): void
+	public function transform(FlushPlan $draft, int $id, OperationContext $context, array $options): void
 	{
 		$effect = $draft->get($id);
 		$this->recorder->scopedCollections[] = $effect->collection->getName();

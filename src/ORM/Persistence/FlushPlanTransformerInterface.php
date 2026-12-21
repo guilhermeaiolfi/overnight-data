@@ -6,5 +6,5 @@ namespace ON\Data\ORM\Persistence;
 
 interface FlushPlanTransformerInterface
 {
-	public function transform(FlushDraft $draft): void;
+	public function transform(FlushPlan $plan): void;
 }

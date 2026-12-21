@@ -32,7 +32,7 @@ use ON\Data\Operation\OperationContext;
 use ON\Data\Operation\QueryScopePlanner;
 use ON\Data\Operation\WriteValidatorInterface;
 use ON\Data\ORM\Persistence\ExecutedWrite;
-use ON\Data\ORM\Persistence\FlushDraft;
+use ON\Data\ORM\Persistence\FlushPlan;
 use ON\Data\ORM\Persistence\FlushResult;
 use ON\Data\ORM\Persistence\RowEffectOperation;
 use ON\Data\Policy\AbstractPolicy;
@@ -1127,7 +1127,7 @@ final class BuiltinValidationException extends RuntimeException
 
 final class BuiltinTitleRequiredValidator implements WriteValidatorInterface
 {
-	public function validateDraft(FlushDraft $draft): void
+	public function validatePlan(FlushPlan $draft): void
 	{
 	}
 
@@ -1146,7 +1146,7 @@ final class BuiltinTransformSpyRegistryBehavior extends RegistryBehavior
 	/** @var list<string> */
 	public array $transformedCollections = [];
 
-	public function transform(FlushDraft $draft, int $id, OperationContext $context, array $options): void
+	public function transform(FlushPlan $draft, int $id, OperationContext $context, array $options): void
 	{
 		$this->transformedCollections[] = $draft->get($id)->collection->getName();
 	}

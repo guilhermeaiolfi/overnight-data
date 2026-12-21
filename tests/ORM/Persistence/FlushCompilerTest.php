@@ -14,7 +14,7 @@ use ON\Data\ORM\Exception\RelationPersistenceException;
 use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Persistence\ChangeSet;
 use ON\Data\ORM\Persistence\ExpectedAffectedRows;
-use ON\Data\ORM\Persistence\FlushCompiler;
+use ON\Data\ORM\Persistence\FlushPlanner;
 use ON\Data\ORM\Persistence\RowEffect;
 use ON\Data\ORM\Persistence\RowEffectOperation;
 use ON\Data\ORM\Persistence\RowTarget;
@@ -43,21 +43,21 @@ final class FlushCompilerTest extends TestCase
 	public function testCompilesNewCleanDirtyNoOpAndRemovedRecordsDirectly(): void
 	{
 		[$users] = $this->hasManyRegistry();
-		$compiler = new FlushCompiler();
+		$compiler = new FlushPlanner();
 
 		$newSnapshot = RecordSnapshot::new($users, ['name' => 'Ada']);
-		$newPlan = $compiler->compile(new ChangeSet([$newSnapshot]));
+		$newPlan = $compiler->plan(new ChangeSet([$newSnapshot]));
 		self::assertCount(1, $newPlan->getWrites());
 		self::assertSame(RowEffectOperation::Insert, $newPlan->getWrites()[0]->operation);
 		self::assertSame($newSnapshot, $newPlan->getWrites()[0]->record);
 		self::assertSame(['name' => 'Ada'], $newPlan->getWrites()[0]->values);
 
 		$cleanSnapshot = RecordSnapshot::clean($users->getKey(1), ['id' => 1, 'name' => 'Ada']);
-		self::assertTrue($compiler->compile(new ChangeSet([$cleanSnapshot]))->isEmpty());
+		self::assertTrue($compiler->plan(new ChangeSet([$cleanSnapshot]))->isEmpty());
 
 		$dirtyState = RecordState::clean($users->getKey(1), ['id' => 1, 'name' => 'Before']);
 		$dirtyState->setValue('name', 'After');
-		$dirtyPlan = $compiler->compile(new ChangeSet([RecordSnapshot::fromState($dirtyState)]));
+		$dirtyPlan = $compiler->plan(new ChangeSet([RecordSnapshot::fromState($dirtyState)]));
 		self::assertCount(1, $dirtyPlan->getWrites());
 		self::assertSame(RowEffectOperation::Update, $dirtyPlan->getWrites()[0]->operation);
 		self::assertSame(['name' => 'After'], $dirtyPlan->getWrites()[0]->values);
@@ -65,7 +65,7 @@ final class FlushCompilerTest extends TestCase
 		$noOpDirty = RecordState::clean($users->getKey(1), ['id' => 1, 'name' => 'Ada']);
 		$noOpDirty->setValue('name', 'Temp');
 		$noOpDirty->setValue('name', 'Ada');
-		$noOpPlan = $compiler->compile(new ChangeSet([RecordSnapshot::fromState($noOpDirty)]));
+		$noOpPlan = $compiler->plan(new ChangeSet([RecordSnapshot::fromState($noOpDirty)]));
 		self::assertTrue($noOpPlan->isEmpty());
 		self::assertCount(1, $noOpPlan->getNoOpCleanRecords());
 
@@ -73,7 +73,7 @@ final class FlushCompilerTest extends TestCase
 		$removedKeyed->markRemoved();
 		$removedNew = RecordState::new($users, ['name' => 'Ephemeral']);
 		$removedNew->markRemoved();
-		$deletePlan = $compiler->compile(new ChangeSet([
+		$deletePlan = $compiler->plan(new ChangeSet([
 			RecordSnapshot::fromState($removedKeyed),
 			RecordSnapshot::fromState($removedNew),
 		]));
@@ -96,7 +96,7 @@ final class FlushCompilerTest extends TestCase
 			['id' => 5, 'title' => 'New', 'user_id' => null],
 		);
 
-		$plan = (new FlushCompiler())->compile(new ChangeSet(
+		$plan = (new FlushPlanner())->plan(new ChangeSet(
 			[$post],
 			[new ToManyRelationChange($owner, 'posts', [], [$post], [], RelationLoadKnowledge::Unknown)],
 			[$owner, $post],
@@ -116,7 +116,7 @@ final class FlushCompilerTest extends TestCase
 		$owner = RecordSnapshot::clean($users->getKey(10), ['id' => 10, 'name' => 'Ada']);
 		$post = RecordSnapshot::new($posts, ['title' => 'Draft', 'user_id' => null]);
 
-		$plan = (new FlushCompiler())->compile(new ChangeSet(
+		$plan = (new FlushPlanner())->plan(new ChangeSet(
 			[$post],
 			[new ToManyRelationChange($owner, 'posts', [], [$post], [], RelationLoadKnowledge::Unknown)],
 			[$owner, $post],
@@ -148,7 +148,7 @@ final class FlushCompilerTest extends TestCase
 		$this->expectExceptionMessage("record 'posts'");
 		$this->expectExceptionMessage("relation 'users.posts'");
 
-		(new FlushCompiler())->compile(new ChangeSet(
+		(new FlushPlanner())->plan(new ChangeSet(
 			[$post],
 			[new ToManyRelationChange($owner, 'posts', [], [$post], [], RelationLoadKnowledge::Unknown)],
 			[$owner, $post],
@@ -167,7 +167,7 @@ final class FlushCompilerTest extends TestCase
 		$this->expectExceptionMessage("relation 'users.posts' (users#id=1)");
 		$this->expectExceptionMessage("relation 'users.posts' (users#id=2)");
 
-		(new FlushCompiler())->compile(new ChangeSet(
+		(new FlushPlanner())->plan(new ChangeSet(
 			[],
 			[
 				new ToManyRelationChange($u1, 'posts', [], [$post], [], RelationLoadKnowledge::Unknown),
@@ -198,7 +198,7 @@ final class FlushCompilerTest extends TestCase
 		};
 
 		try {
-			(new FlushCompiler())->compile(new ChangeSet(
+			(new FlushPlanner())->plan(new ChangeSet(
 				[],
 				[new ToManyRelationChange($user, 'posts', [], [], [], RelationLoadKnowledge::Unknown)],
 				[$user],
@@ -218,7 +218,7 @@ final class FlushCompilerTest extends TestCase
 		$this->expectException(StateException::class);
 		$this->expectExceptionMessage('conflicts with update from');
 
-		(new FlushCompiler())->compile(new ChangeSet(
+		(new FlushPlanner())->plan(new ChangeSet(
 			[],
 			[new ToManyRelationChange($user, 'posts', [], [], [], RelationLoadKnowledge::Unknown)],
 			[$user, $existing],
@@ -239,7 +239,7 @@ final class FlushCompilerTest extends TestCase
 		);
 
 		try {
-			(new FlushCompiler())->compile(new ChangeSet(
+			(new FlushPlanner())->plan(new ChangeSet(
 				[$removedPost],
 				[new ToManyRelationChange($owner, 'posts', [], [$removedPost], [], RelationLoadKnowledge::Unknown)],
 				[$owner, $removedPost],
@@ -259,7 +259,7 @@ final class FlushCompilerTest extends TestCase
 			['id' => 5, 'user_id' => 10],
 		);
 
-		$plan = (new FlushCompiler())->compile(new ChangeSet(
+		$plan = (new FlushPlanner())->plan(new ChangeSet(
 			[$removedMatchingPost],
 			[new ToManyRelationChange($owner, 'posts', [], [$removedMatchingPost], [], RelationLoadKnowledge::Unknown)],
 			[$owner, $removedMatchingPost],
@@ -279,7 +279,7 @@ final class FlushCompilerTest extends TestCase
 			['id' => 7, 'user_id' => 10],
 			['id' => 7, 'user_id' => 10],
 		);
-		$noOpPlan = (new FlushCompiler())->compile(new ChangeSet(
+		$noOpPlan = (new FlushPlanner())->plan(new ChangeSet(
 			[$dirtyNoOpPost],
 			[new ToManyRelationChange(
 				RecordSnapshot::clean($users->getKey(10), ['id' => 10]),
@@ -315,7 +315,7 @@ final class FlushCompilerTest extends TestCase
 		$this->expectException(StateException::class);
 		$this->expectExceptionMessage("Cannot edit primary key field 'posts.id' on existing record via record 'posts'");
 
-		(new FlushCompiler())->compile(new ChangeSet([$post]));
+		(new FlushPlanner())->plan(new ChangeSet([$post]));
 	}
 
 	public function testUniqueTargetRemainsIndependentFromTrackedRecords(): void
@@ -325,7 +325,7 @@ final class FlushCompilerTest extends TestCase
 		$tag = RecordSnapshot::clean($tags->getKey(2), ['id' => 2]);
 		$pivot = RecordSnapshot::clean($through->getKey(50), ['id' => 50, 'user_id' => 1, 'tag_id' => 2, 'role' => 'member']);
 
-		$plan = (new FlushCompiler())->compile(new ChangeSet(
+		$plan = (new FlushPlanner())->plan(new ChangeSet(
 			[],
 			[new ToManyRelationChange($user, 'tags', [], [], [$tag], RelationLoadKnowledge::Unknown)],
 			[$user, $tag, $pivot],
@@ -345,7 +345,7 @@ final class FlushCompilerTest extends TestCase
 		$user = RecordSnapshot::clean($users->getKey(1), ['id' => 1]);
 		$tag = RecordSnapshot::clean($tags->getKey(2), ['id' => 2]);
 
-		$plan = (new FlushCompiler())->compile(new ChangeSet(
+		$plan = (new FlushPlanner())->plan(new ChangeSet(
 			[],
 			[
 				new ToManyRelationChange($user, 'tags', [], [$tag], [], RelationLoadKnowledge::Unknown),
@@ -378,7 +378,7 @@ final class FlushCompilerTest extends TestCase
 			yield RowEffect::update($target, ['name' => 'B'], expectedAffectedRows: ExpectedAffectedRows::exactly(1));
 		};
 
-		$plan = (new FlushCompiler())->compile(new ChangeSet(
+		$plan = (new FlushPlanner())->plan(new ChangeSet(
 			[],
 			[new ToManyRelationChange($user, 'posts', [], [], [], RelationLoadKnowledge::Unknown)],
 			[$user, $target],
@@ -393,7 +393,7 @@ final class FlushCompilerTest extends TestCase
 		$this->expectException(StateException::class);
 		$this->expectExceptionMessage('Conflicting expected affected-row counts');
 
-		(new FlushCompiler())->compile(new ChangeSet(
+		(new FlushPlanner())->plan(new ChangeSet(
 			[],
 			[new ToManyRelationChange($user, 'posts', [], [], [], RelationLoadKnowledge::Unknown)],
 			[$user, $target],
@@ -414,7 +414,7 @@ final class FlushCompilerTest extends TestCase
 		$child = RecordSnapshot::new($posts, ['title' => 'T']);
 
 		try {
-			(new FlushCompiler())->compile(new ChangeSet(
+			(new FlushPlanner())->plan(new ChangeSet(
 				[$removedOwner, $child],
 				[new ToManyRelationChange($removedOwner, 'posts', [], [$child], [], RelationLoadKnowledge::Unknown)],
 				[$removedOwner, $child],
@@ -440,7 +440,7 @@ final class FlushCompilerTest extends TestCase
 		$this->expectException(StateException::class);
 		$this->expectExceptionMessage("missing required key field 'code'");
 
-		(new FlushCompiler())->compile(new ChangeSet(
+		(new FlushPlanner())->plan(new ChangeSet(
 			[$note],
 			[new ToManyRelationChange($ownerMissingCode, 'notes', [], [$note], [], RelationLoadKnowledge::Unknown)],
 			[$ownerMissingCode, $note],
@@ -483,7 +483,7 @@ final class FlushCompilerTest extends TestCase
 		];
 
 		try {
-			(new FlushCompiler())->compile(new ChangeSet(
+			(new FlushPlanner())->plan(new ChangeSet(
 				[],
 				[new ToManyRelationChange($userA, 'tags', [], [$tagOtherTenant], [], RelationLoadKnowledge::Unknown)],
 				[$userA, $tagOtherTenant],
@@ -506,7 +506,7 @@ final class FlushCompilerTest extends TestCase
 			)->requireSameValue('tenant_id', $tagOtherTenant->getValueRef('tenant_id')),
 		];
 
-		$plan = (new FlushCompiler())->compile(new ChangeSet(
+		$plan = (new FlushPlanner())->plan(new ChangeSet(
 			[$newUser],
 			[new ToManyRelationChange($newUser, 'tags', [], [$tagOtherTenant], [], RelationLoadKnowledge::Unknown)],
 			[$newUser, $tagOtherTenant],
@@ -532,7 +532,7 @@ final class FlushCompilerTest extends TestCase
 		$b = RecordSnapshot::new($nodes, ['parent_id' => null]);
 
 		try {
-			(new FlushCompiler())->compile(new ChangeSet(
+			(new FlushPlanner())->plan(new ChangeSet(
 				[$a, $b],
 				[
 					new ToOneRelationChange($a, 'parent', null, $b, RelationLoadKnowledge::Unknown),
@@ -556,7 +556,7 @@ final class FlushCompilerTest extends TestCase
 		$cA = RecordSnapshot::new($concreteNodes, ['id' => 101, 'parent_id' => null]);
 		$cB = RecordSnapshot::new($concreteNodes, ['id' => 102, 'parent_id' => null]);
 
-		$concretePlan = (new FlushCompiler())->compile(new ChangeSet(
+		$concretePlan = (new FlushPlanner())->plan(new ChangeSet(
 			[$cA, $cB],
 			[
 				new ToOneRelationChange($cA, 'parent', null, $cB, RelationLoadKnowledge::Unknown),
@@ -582,7 +582,7 @@ final class FlushCompilerTest extends TestCase
 		$this->expectException(InvalidCommandException::class);
 		$this->expectExceptionMessage('cyclic ordering dependency');
 
-		(new FlushCompiler())->compile(new ChangeSet(
+		(new FlushPlanner())->plan(new ChangeSet(
 			[],
 			[new ToManyRelationChange($card1, 'links', [], [], [], RelationLoadKnowledge::Unknown)],
 			[$card1, $card2],
@@ -610,7 +610,7 @@ final class FlushCompilerTest extends TestCase
 			RowEffect::update($card1, ['name' => 'A2']),
 		];
 
-		$plan = (new FlushCompiler())->compile(new ChangeSet(
+		$plan = (new FlushPlanner())->plan(new ChangeSet(
 			[],
 			[new ToManyRelationChange($card1, 'links', [], [], [], RelationLoadKnowledge::Unknown)],
 			[$card1, $card2],
@@ -659,7 +659,7 @@ final class FlushCompilerTest extends TestCase
 		$newUser = RecordSnapshot::new($users, ['name' => 'Ada']);
 		$newTag = RecordSnapshot::new($tags, ['label' => 'PHP']);
 
-		$plan = (new FlushCompiler())->compile(new ChangeSet(
+		$plan = (new FlushPlanner())->plan(new ChangeSet(
 			[$newUser, $newTag],
 			[
 				new ToManyRelationChange($newUser, 'tags', [], [$newTag], [], RelationLoadKnowledge::Unknown),
@@ -683,7 +683,7 @@ final class FlushCompilerTest extends TestCase
 		$tag = RecordSnapshot::clean($tags->getKey(2), ['id' => 2]);
 
 		// Forward + inverse M2M detach produces identical unbound unique deletes and coalesces cleanly.
-		$coalesced = (new FlushCompiler())->compile(new ChangeSet(
+		$coalesced = (new FlushPlanner())->plan(new ChangeSet(
 			[],
 			[
 				new ToManyRelationChange($user, 'tags', [], [], [$tag], RelationLoadKnowledge::Unknown),
@@ -721,7 +721,7 @@ final class FlushCompilerTest extends TestCase
 		$this->expectException(StateException::class);
 		$this->expectExceptionMessage('cannot merge independently guarded optional effects');
 
-		(new FlushCompiler())->compile(new ChangeSet(
+		(new FlushPlanner())->plan(new ChangeSet(
 			[],
 			[new ToManyRelationChange($owner, 'posts', [], [], [], RelationLoadKnowledge::Unknown)],
 			[$owner, $post],
@@ -744,7 +744,7 @@ final class FlushCompilerTest extends TestCase
 			RowEffect::update(RowTarget::unique($users, ['email' => 'old@example.test']), ['email' => 'new@example.test']),
 		];
 
-		$plan = (new FlushCompiler())->compile(new ChangeSet(
+		$plan = (new FlushPlanner())->plan(new ChangeSet(
 			[],
 			[new ToManyRelationChange($actor, 'posts', [], [], [], RelationLoadKnowledge::Unknown)],
 			[$actor],
@@ -761,7 +761,7 @@ final class FlushCompilerTest extends TestCase
 		$this->expectException(StateException::class);
 		$this->expectExceptionMessage("Cannot edit primary key field 'users.id' on existing record");
 
-		(new FlushCompiler())->compile(new ChangeSet(
+		(new FlushPlanner())->plan(new ChangeSet(
 			[],
 			[new ToManyRelationChange($actor, 'posts', [], [], [], RelationLoadKnowledge::Unknown)],
 			[$actor],
@@ -789,7 +789,7 @@ final class FlushCompilerTest extends TestCase
 			['id' => 1, 'code' => 'new', 'parent_code' => null],
 		);
 
-		$plan = (new FlushCompiler())->compile(new ChangeSet(
+		$plan = (new FlushPlanner())->plan(new ChangeSet(
 			[$node],
 			[new ToOneRelationChange($node, 'parent', null, $node, RelationLoadKnowledge::Unknown)],
 			[$node],
@@ -815,7 +815,7 @@ final class FlushCompilerTest extends TestCase
 		$this->expectException(StateException::class);
 		$this->expectExceptionMessage('Circular unresolved key dependency');
 
-		(new FlushCompiler())->compile(new ChangeSet(
+		(new FlushPlanner())->plan(new ChangeSet(
 			[],
 			[new ToOneRelationChange($genNode, 'parent', null, $genNode, RelationLoadKnowledge::Unknown)],
 			[$genNode],

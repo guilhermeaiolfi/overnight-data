@@ -9,7 +9,7 @@ use Normalizer;
 use ON\Data\DataRuntimeProvider;
 use ON\Data\Definition\Collection\Collection;
 use ON\Data\Operation\OperationContext;
-use ON\Data\ORM\Persistence\FlushDraft;
+use ON\Data\ORM\Persistence\FlushPlan;
 use ON\Data\ORM\Persistence\RowEffect;
 use ON\Data\ORM\Persistence\RowEffectOperation;
 use ON\Data\ORM\Record\ValueRef;
@@ -58,9 +58,9 @@ final class Slug extends Behavior
 		}
 	}
 
-	public function transform(FlushDraft $draft, int $id, OperationContext $context, array $options): void
+	public function transform(FlushPlan $plan, int $id, OperationContext $context, array $options): void
 	{
-		$effect = $draft->get($id);
+		$effect = $plan->get($id);
 		[$field, $from, $group] = self::parseOptions($options);
 		$sources = $group === null ? $from : [...$from, $group];
 
@@ -108,7 +108,7 @@ final class Slug extends Behavior
 			$taken = $this->existing($effect, $field, $base, $partition);
 		}
 
-		foreach ($draft as $otherId => $other) {
+		foreach ($plan as $otherId => $other) {
 			if ($otherId === $id || $other->collection !== $effect->collection || ! isset($other->values[$field])) {
 				continue;
 			}
@@ -126,7 +126,7 @@ final class Slug extends Behavior
 			$slug = $base . '-' . $suffix;
 		}
 
-		$draft->replace($id, $effect->withValue($field, $slug));
+		$plan->replace($id, $effect->withValue($field, $slug));
 	}
 
 	private function normalize(string $text): string

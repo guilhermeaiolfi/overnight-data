@@ -17,7 +17,7 @@ use ON\Data\Operation\Action;
 use ON\Data\Operation\OperationContext;
 use ON\Data\Operation\WriteValidatorInterface;
 use ON\Data\ORM\Persistence\ExecutedWrite;
-use ON\Data\ORM\Persistence\FlushDraft;
+use ON\Data\ORM\Persistence\FlushPlan;
 use ON\Data\ORM\Persistence\FlushResult;
 use ON\Data\ORM\Session;
 use ON\Data\Policy\AllowAllPolicy;
@@ -70,7 +70,7 @@ final class SharedRuntimeBehaviorsTest extends TestCase
 		$validator = new class () implements WriteValidatorInterface {
 			public int $calls = 0;
 
-			public function validateDraft(FlushDraft $draft): void
+			public function validatePlan(FlushPlan $draft): void
 			{
 			}
 
@@ -323,7 +323,7 @@ final class SharedRuntimeRegistryAddon extends RegistryBehavior
 		return $next();
 	}
 
-	public function transform(FlushDraft $draft, int $id, OperationContext $context, array $options): void
+	public function transform(FlushPlan $draft, int $id, OperationContext $context, array $options): void
 	{
 		$this->log->events[] = "registry:{$this->label}:transform:{$draft->get($id)->collection->getName()}";
 	}
@@ -362,7 +362,7 @@ final class SharedRuntimeVisibleAddon extends Behavior
 		return $next();
 	}
 
-	public function transform(FlushDraft $draft, int $id, OperationContext $context, array $options): void
+	public function transform(FlushPlan $draft, int $id, OperationContext $context, array $options): void
 	{
 		$this->log->events[] = "visible:transform:{$draft->get($id)->collection->getName()}";
 	}
@@ -425,7 +425,7 @@ final class SharedTransientRuntimeAddon extends RegistryBehavior
 		// Participates in flush without changing outer count check below.
 	}
 
-	public function transform(FlushDraft $draft, int $id, OperationContext $context, array $options): void
+	public function transform(FlushPlan $draft, int $id, OperationContext $context, array $options): void
 	{
 		$this->outerIds[] = spl_object_id($this);
 	}

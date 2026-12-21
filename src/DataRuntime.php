@@ -87,13 +87,13 @@ final class DataRuntime
 		$e = $this->execution;
 		$services = $this->services ?? $behaviors->getServices();
 
-		return $this->configured(new Execution($services, $e->user, $e->authorize, $e->disabled, $e->validator, $e->validateDraft, $behaviors));
+		return $this->configured(new Execution($services, $e->user, $e->authorize, $e->disabled, $e->validator, $e->validatePlan, $behaviors));
 	}
 
 	public function withServices(ServiceResolverInterface $services): self
 	{
 		$e = $this->execution;
-		$runtime = $this->configured(new Execution($services, $e->user, $e->authorize, $e->disabled, $e->validator, $e->validateDraft, $e->behaviors));
+		$runtime = $this->configured(new Execution($services, $e->user, $e->authorize, $e->disabled, $e->validator, $e->validatePlan, $e->behaviors));
 		$runtime->services = $services;
 
 		return $runtime;
@@ -104,7 +104,7 @@ final class DataRuntime
 	{
 		$e = $this->execution;
 
-		return $this->configured(new Execution($e->services, $user, true, [], $e->validator, $e->validateDraft, $e->behaviors));
+		return $this->configured(new Execution($e->services, $user, true, [], $e->validator, $e->validatePlan, $e->behaviors));
 	}
 
 	public function withoutAuthorization(): self
@@ -114,7 +114,7 @@ final class DataRuntime
 		}
 		$e = $this->execution;
 
-		return $this->configured(new Execution($e->services, $e->user, false, $e->disabled, $e->validator, $e->validateDraft, $e->behaviors));
+		return $this->configured(new Execution($e->services, $e->user, false, $e->disabled, $e->validator, $e->validatePlan, $e->behaviors));
 	}
 
 	/** @param class-string ...$classes Omit the list to disable all runtime behaviors for maintenance. */
@@ -126,14 +126,14 @@ final class DataRuntime
 		}
 		$disabled = $classes === [] || $e->disabled === null ? null : [...$e->disabled, ...$classes];
 
-		return $this->configured(new Execution($e->services, $e->user, false, $disabled, $e->validator, $e->validateDraft, $e->behaviors));
+		return $this->configured(new Execution($e->services, $e->user, false, $disabled, $e->validator, $e->validatePlan, $e->behaviors));
 	}
 
-	public function withValidator(?WriteValidatorInterface $validator, bool $validateDraft = false): self
+	public function withValidator(?WriteValidatorInterface $validator, bool $validatePlan = false): self
 	{
 		$e = $this->execution;
 
-		return $this->configured(new Execution($e->services, $e->user, $e->authorize, $e->disabled, $validator, $validateDraft, $e->behaviors));
+		return $this->configured(new Execution($e->services, $e->user, $e->authorize, $e->disabled, $validator, $validatePlan, $e->behaviors));
 	}
 
 	private function configured(Execution $execution): self

@@ -10,7 +10,7 @@ use ON\Data\DataRuntimeProvider;
 use ON\Data\Definition\Collection\Collection;
 use ON\Data\Operation\OperationContext;
 use ON\Data\ORM\Persistence\ExecutedWrite;
-use ON\Data\ORM\Persistence\FlushDraft;
+use ON\Data\ORM\Persistence\FlushPlan;
 use ON\Data\ORM\Persistence\InsertCommand;
 use ON\Data\ORM\Persistence\RowEffect;
 use ON\Data\ORM\Persistence\RowEffectOperation;
@@ -54,13 +54,13 @@ final class Auditable extends Behavior
 		}
 	}
 
-	public function transform(FlushDraft $draft, int $id, OperationContext $context, array $options): void
+	public function transform(FlushPlan $plan, int $id, OperationContext $context, array $options): void
 	{
 		if ($options['failSilently'] ?? true) {
 			return;
 		}
 
-		$effect = $draft->get($id);
+		$effect = $plan->get($id);
 		$collection = $effect->collection;
 		$logCollection = $collection->getRegistry()->getCollection(self::LOG_COLLECTION);
 		if ($logCollection === null) {
@@ -74,7 +74,7 @@ final class Auditable extends Behavior
 			}
 		}
 
-		$draft->append(RowEffect::insert(
+		$plan->add(RowEffect::insert(
 			$logCollection,
 			$this->entry($effect, $identity, $context),
 			after: [$id],

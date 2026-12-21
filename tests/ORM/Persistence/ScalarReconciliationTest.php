@@ -11,7 +11,7 @@ use ON\Data\ORM\History\FlushHistory;
 use ON\Data\ORM\Persistence\CommandInterface;
 use ON\Data\ORM\Persistence\CommandResult;
 use ON\Data\ORM\Persistence\ExpectedAffectedRows;
-use ON\Data\ORM\Persistence\FlushDraft;
+use ON\Data\ORM\Persistence\FlushPlan;
 use ON\Data\ORM\Persistence\FlushPlanTransformerInterface;
 use ON\Data\ORM\Persistence\TransactionalCommandExecutorInterface;
 use ON\Data\ORM\Record\RecordState;
@@ -43,7 +43,7 @@ final class ScalarReconciliationTest extends TestCase
 		$skip = new class () implements FlushPlanTransformerInterface {
 			public bool $remove = true;
 
-			public function transform(FlushDraft $draft): void
+			public function transform(FlushPlan $draft): void
 			{
 				foreach ($draft as $id => $effect) {
 					if ($this->remove) {

@@ -14,7 +14,7 @@ use ON\Data\Operation\Action;
 use ON\Data\Operation\OperationContext;
 use ON\Data\Operation\WriteValidatorInterface;
 use ON\Data\ORM\Persistence\ExecutedWrite;
-use ON\Data\ORM\Persistence\FlushDraft;
+use ON\Data\ORM\Persistence\FlushPlan;
 use ON\Data\ORM\Persistence\FlushPlanTransformerInterface;
 use ON\Data\ORM\Persistence\FlushResult;
 use ON\Data\ORM\Session;
@@ -143,7 +143,7 @@ final class BehaviorHandlerIdentityTest extends TestCase
 		$trace->reset();
 		$session->create(['title' => 'Suppressed'], $registry->getCollection('posts'));
 		$result = $session->flush(transformer: new class () implements FlushPlanTransformerInterface {
-			public function transform(FlushDraft $draft): void
+			public function transform(FlushPlan $draft): void
 			{
 				foreach (array_keys($draft->getWrites()) as $id) {
 					$draft->remove($id);
@@ -179,7 +179,7 @@ final class BehaviorHandlerIdentityTest extends TestCase
 
 		$registry = $definitions->build($services);
 		$failingValidator = new class () implements WriteValidatorInterface {
-			public function validateDraft(FlushDraft $draft): void
+			public function validatePlan(FlushPlan $draft): void
 			{
 			}
 
@@ -316,7 +316,7 @@ final class TransientRegistryTracker extends RegistryBehavior
 		$this->trace->record('registry', 'beforeFlush', $this, $this->handleStarted);
 	}
 
-	public function transform(FlushDraft $draft, int $id, OperationContext $context, array $options): void
+	public function transform(FlushPlan $draft, int $id, OperationContext $context, array $options): void
 	{
 		$this->trace->record('registry', 'transform:' . $draft->get($id)->collection->getName(), $this, $this->handleStarted);
 	}
@@ -380,7 +380,7 @@ final class TransientCollectionTracker extends Behavior
 		$this->trace->record('collection', 'beforeFlush', $this, $this->handleStarted);
 	}
 
-	public function transform(FlushDraft $draft, int $id, OperationContext $context, array $options): void
+	public function transform(FlushPlan $draft, int $id, OperationContext $context, array $options): void
 	{
 		$this->trace->record('collection', 'transform:' . $draft->get($id)->collection->getName(), $this, $this->handleStarted);
 	}
@@ -434,7 +434,7 @@ final class ReentrantTransientBehavior extends Behavior
 		return $result;
 	}
 
-	public function transform(FlushDraft $draft, int $id, OperationContext $context, array $options): void
+	public function transform(FlushPlan $draft, int $id, OperationContext $context, array $options): void
 	{
 		$this->outerIds[] = spl_object_id($this);
 	}

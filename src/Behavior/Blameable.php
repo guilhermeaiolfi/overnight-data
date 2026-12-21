@@ -7,7 +7,7 @@ namespace ON\Data\Behavior;
 use InvalidArgumentException;
 use ON\Data\Definition\Collection\Collection;
 use ON\Data\Operation\OperationContext;
-use ON\Data\ORM\Persistence\FlushDraft;
+use ON\Data\ORM\Persistence\FlushPlan;
 use ON\Data\ORM\Persistence\RowEffectOperation;
 use ON\Data\Policy\Exception\AccessDeniedException;
 
@@ -31,9 +31,9 @@ final class Blameable extends Behavior
 		$collection->field('updated_by', $type)->nullable(true);
 	}
 
-	public function transform(FlushDraft $draft, int $id, OperationContext $context, array $options): void
+	public function transform(FlushPlan $plan, int $id, OperationContext $context, array $options): void
 	{
-		$effect = $draft->get($id);
+		$effect = $plan->get($id);
 		if ($effect->operation === RowEffectOperation::Delete) {
 			return;
 		}
@@ -46,6 +46,6 @@ final class Blameable extends Behavior
 			throw AccessDeniedException::forUser($context->user);
 		}
 
-		$draft->replace($id, $effect->withValues($values));
+		$plan->replace($id, $effect->withValues($values));
 	}
 }

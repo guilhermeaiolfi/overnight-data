@@ -22,7 +22,7 @@ use ON\Data\Operation\OperationContext;
 use ON\Data\Operation\QueryScopePlanner;
 use ON\Data\Operation\WriteValidatorInterface;
 use ON\Data\ORM\Exception\PersistenceException;
-use ON\Data\ORM\Persistence\FlushDraft;
+use ON\Data\ORM\Persistence\FlushPlan;
 use ON\Data\ORM\Persistence\FlushPlanTransformerInterface;
 use ON\Data\ORM\Persistence\FlushResult;
 use ON\Data\ORM\Persistence\RowEffect;
@@ -481,7 +481,7 @@ final class DataRuntimeTest extends TestCase
 			/** @var list<array<string, mixed>> */
 			public array $draftValues = [];
 
-			public function validateDraft(FlushDraft $draft): void
+			public function validatePlan(FlushPlan $draft): void
 			{
 				++$this->draftCalls;
 				foreach ($draft->getWrites() as $effect) {
@@ -505,7 +505,7 @@ final class DataRuntimeTest extends TestCase
 
 		$validated = $this->runtime->withValidator($validator);
 
-		// The default is receipt-only (validateDraft: false).
+		// The default is receipt-only (validatePlan: false).
 		$validator->failOnCommentId2 = true;
 
 		try {
@@ -525,7 +525,7 @@ final class DataRuntimeTest extends TestCase
 		self::assertSame(0, (int) $this->pdo()->query('SELECT COUNT(*) FROM comments')->fetchColumn());
 		self::assertContains('rollback:active', $this->log->calls);
 
-		// withValidator(validateDraft: true) runs draft validation AFTER behavior transforms and BEFORE SQL.
+		// withValidator(validatePlan: true) runs draft validation AFTER behavior transforms and BEFORE SQL.
 		$validator->failOnCommentId2 = false;
 		$validator->failDraft = true;
 		$this->log->calls = [];
@@ -533,7 +533,7 @@ final class DataRuntimeTest extends TestCase
 		$posts = $this->registry->getCollection('posts');
 		self::assertInstanceOf(CollectionInterface::class, $posts);
 		$context = new OperationContext($posts, Action::Create, $this->user, data: ['title' => 'Early']);
-		$session = $this->runtime->forUser($this->user)->withValidator($validator, validateDraft: true)->session();
+		$session = $this->runtime->forUser($this->user)->withValidator($validator, validatePlan: true)->session();
 		$schema = new RepresentationSchema($posts);
 		$schema->addField(new RepresentationFieldSchema('title', $posts, 'title'));
 		$earlyRow = (object) ['title' => 'Early'];
@@ -618,7 +618,7 @@ final class DataRuntimeTest extends TestCase
 		self::assertNotNull($record);
 		$dto->title = '  Suppressed  ';
 		$suppress = new class () implements FlushPlanTransformerInterface {
-			public function transform(FlushDraft $draft): void
+			public function transform(FlushPlan $draft): void
 			{
 				foreach (array_keys($draft->getWrites()) as $id) {
 					$draft->remove($id);
@@ -953,7 +953,7 @@ final class RepoActiveBehavior extends Behavior
 		return $result;
 	}
 
-	public function transform(FlushDraft $draft, int $id, OperationContext $operation, array $options): void
+	public function transform(FlushPlan $draft, int $id, OperationContext $operation, array $options): void
 	{
 		$effect = $draft->get($id);
 		$this->log->calls[] = 'transform:' . $effect->collection->getName();
@@ -1003,12 +1003,12 @@ final class RepoPublishingBehavior extends Behavior
 		return $result;
 	}
 
-	public function transform(FlushDraft $draft, int $id, OperationContext $context, array $options): void
+	public function transform(FlushPlan $draft, int $id, OperationContext $context, array $options): void
 	{
 		++$this->transformCalls;
 		if ($this->appendAuditTarget !== null) {
 			$effect = $draft->get($id);
-			$draft->append(RowEffect::insert(
+			$draft->add(RowEffect::insert(
 				RowTarget::collection($this->appendAuditTarget),
 				['label' => 'post:' . (string) ($effect->values['title'] ?? '')],
 			));
