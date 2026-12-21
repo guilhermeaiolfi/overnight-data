@@ -20,6 +20,9 @@ final class RepresentationState implements CheckpointableInterface
 	/** @var WeakReference<RepresentationIntent>|null */
 	private ?WeakReference $admittedIntent = null;
 
+	/** @var array<string, mixed> */
+	private array $recordBaselines = [];
+
 	/**
 	 * @param array<string, RecordState> $recordsBySourceKey
 	 * @param array<string, mixed> $baselines
@@ -229,7 +232,25 @@ final class RepresentationState implements CheckpointableInterface
 	{
 		foreach ($syncedValuesByPath as $path => $value) {
 			$this->baselines[$path] = $value;
+			unset($this->recordBaselines[$path]);
 		}
+	}
+
+	/** @internal Representation assignment can coerce a confirmed record value. */
+	public function acceptConfirmedValue(string $path, mixed $localValue, mixed $recordValue): void
+	{
+		$this->baselines[$path] = $localValue;
+		if ($recordValue === $localValue) {
+			unset($this->recordBaselines[$path]);
+		} else {
+			$this->recordBaselines[$path] = $recordValue;
+		}
+	}
+
+	/** @internal The record-side equivalent of the representation baseline. */
+	public function getRecordBaseline(string $path): mixed
+	{
+		return array_key_exists($path, $this->recordBaselines) ? $this->recordBaselines[$path] : $this->getBaseline($path);
 	}
 
 	/**
@@ -239,10 +260,12 @@ final class RepresentationState implements CheckpointableInterface
 	public function checkpoint(): Closure
 	{
 		$baselines = $this->baselines;
+		$recordBaselines = $this->recordBaselines;
 		$admittedIntent = $this->admittedIntent;
 
-		return function () use ($baselines, $admittedIntent): void {
+		return function () use ($baselines, $recordBaselines, $admittedIntent): void {
 			$this->baselines = $baselines;
+			$this->recordBaselines = $recordBaselines;
 			$this->admittedIntent = $admittedIntent;
 		};
 	}

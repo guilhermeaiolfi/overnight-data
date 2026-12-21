@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace ON\Data\ORM\Representation\Sync;
 
 use Closure;
+use ON\Data\Mapper\ConversionGateway;
 use ON\Data\ORM\Representation\State\RepresentationState;
+use WeakMap;
 
 /** @internal */
 final readonly class StagedSync
@@ -14,12 +16,15 @@ final readonly class StagedSync
 	 * @param list<SyncPlan> $plans
 	 * @param list<array{plan: SyncPlan, state: RepresentationState, values: array<string, mixed>}> $applications
 	 * @param array<string, array<string, mixed>> $recordFieldUpdates
+	 * @param WeakMap<object, array<string, mixed>> $observations
 	 * @param array<string, Closure(): void> $restoreSuppressed
 	 */
 	public function __construct(
 		private array $plans,
 		private array $applications,
 		private array $recordFieldUpdates,
+		private WeakMap $observations,
+		private ConversionGateway $gateway,
 		private array $restoreSuppressed = [],
 	) {
 	}
@@ -48,7 +53,39 @@ final readonly class StagedSync
 		$restore = [];
 		$this->applyValues($restore);
 
-		return new self($this->plans, $this->applications, [], $restore);
+		return new self($this->plans, $this->applications, [], $this->observations, $this->gateway, $restore);
+	}
+
+	public function reconciliation(): ScalarReconciliation
+	{
+		return new ScalarReconciliation($this->gateway, $this->observations);
+	}
+
+	/** @param array<string, int> $suppressed */
+	public function restoreSuppressed(array $suppressed): void
+	{
+		foreach (array_intersect_key($this->restoreSuppressed, $suppressed) as $restore) {
+			$restore();
+		}
+	}
+
+	/** @param array<string, array<string, mixed>> $cleaned */
+	public function acknowledgeNoOpValues(array $cleaned): void
+	{
+		if ($cleaned === []) {
+			return;
+		}
+		foreach ($this->applications as $entry) {
+			$state = $entry['state'];
+			foreach ($entry['plan']->getUpdates() as $update) {
+				$record = $update->getRecord();
+				$field = $update->getField();
+				$value = $update->getValue();
+				if (array_key_exists($field, $cleaned[$record->getStateHash()] ?? []) && $cleaned[$record->getStateHash()][$field] === $value) {
+					$state->acceptSyncedValues([$update->getSchema()->getPath() => $value]);
+				}
+			}
+		}
 	}
 
 	/** @param array<string, Closure(): void>|null $restore */
@@ -66,14 +103,10 @@ final readonly class StagedSync
 	}
 
 	/**
-	 * @param array<string, int> $removed
-	 * @param array<string, int> $suppressed
+	 * @internal Acknowledge observations for standalone sync without publishing to objects.
 	 */
-	public function acknowledgeBaselines(array $removed = [], array $suppressed = []): void
+	private function acknowledgeBaselines(): void
 	{
-		foreach (array_intersect_key($this->restoreSuppressed, $suppressed) as $restore) {
-			$restore();
-		}
 		foreach ($this->applications as $entry) {
 			$updates = $entry['plan']->getUpdates();
 			if ($updates === []) {
@@ -84,14 +117,8 @@ final readonly class StagedSync
 			$updatedPaths = [];
 			foreach ($updates as $update) {
 				$hash = $update->getRecord()->getStateHash();
-				if (! isset($removed[$hash]) && ! isset($suppressed[$hash])) {
-					$touchedRecords[$hash] = true;
-					$updatedPaths[$update->getSchema()->getPath()] = true;
-				}
-			}
-
-			if ($touchedRecords === []) {
-				continue;
+				$touchedRecords[$hash] = true;
+				$updatedPaths[$update->getSchema()->getPath()] = true;
 			}
 
 			$state = $entry['state'];

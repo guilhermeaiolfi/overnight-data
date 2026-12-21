@@ -59,7 +59,7 @@ Intent → tracked records → relation effects → commands → storage. `updat
 | W10 | Order writes so dependents wait for generated keys | A new child cannot store `parent_id` until the parent insert returns. Temporary references must collapse before they hit the adapter. |
 | W11 | Convert command values PHP → storage | Same conversion authority as reads, opposite direction. Adapters should not invent a second type system. |
 | W12 | Execute as one transaction; validate affected rows | A half-written graph is worse than failing. Zero-row updates usually mean the identity was wrong. |
-| W13 | Merge generated and defaulted values back into records | Later commands and later reads in this session must see the real identity. |
+| W13 | Publish confirmed values to records and reconcile writable scalar projections | Each object needs the committed values and a matching baseline for its visible fields. Later local edits must survive. |
 | W14 | Discard persistence-attempt results if the flush transaction rolls back | Generated values, clean transitions, baseline acknowledgments, and cleared relation diffs take effect only after commit. Admitted writes and pending edits remain available for retry. |
 
 ## Where it currently happens

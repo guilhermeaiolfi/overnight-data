@@ -7,6 +7,7 @@ namespace ON\Data\ORM\Persistence;
 use Closure;
 use ON\Data\ORM\Exception\NonTransactionalFlushException;
 use ON\Data\ORM\Exception\PersistenceException;
+use ON\Data\ORM\Exception\PostCommitPublicationException;
 use ON\Data\ORM\Persistence\Internal\FlushAttempt;
 use ON\Data\ORM\Representation\Sync\RepresentationSyncer;
 use ON\Data\ORM\Representation\Sync\StagedSync;
@@ -49,7 +50,7 @@ final class FlushExecutor
 	/**
 	 * @param (Closure(Closure(StagedSync=, ?Closure=): FlushResult): FlushResult)|null $aroundPlan
 	 * @param (Closure(): void)|null $prepare Session preparation to run before planning.
-	 * @param (Closure(FlushResult): void)|null $beforeCommit Callback executed inside the transaction after writes and publication validation, before commit.
+	 * @param (Closure(FlushResult): void)|null $beforeCommit Callback executed inside the transaction after writes, before commit.
 	 * @param (Closure(FlushResult): void)|null $afterCommit Callback executed immediately after commit and session publication, before observer post-commit hooks.
 	 */
 	public function flush(
@@ -118,9 +119,15 @@ final class FlushExecutor
 		?Closure $onBeforeCommit = null,
 	): FlushResult {
 		$context->beginPendingFlush();
+		$publicationFailure = null;
 
 		try {
 			$stagedSync = $prepared ?? $this->syncer->plan($context);
+			$reconciliation = $stagedSync->reconciliation();
+			if ($onBeforeCommit !== null) {
+				// WriteBatch hooks can stage companion objects after the initial sync.
+				$reconciliation->observeAdmitted($context->getRepresentations());
+			}
 			$changeSet = ChangeSet::capture($context, $stagedSync->getRecordFieldUpdates());
 			$plan = $this->compiler->compile($changeSet, $transformer);
 			$attempt = new FlushAttempt($plan, $this->observer, $this->fieldGenerators);
@@ -137,6 +144,7 @@ final class FlushExecutor
 					$changeSet,
 					$beforeCommit,
 					$onBeforeCommit,
+					$reconciliation,
 				): FlushResult {
 					if (! $plan->isEmpty()) {
 						$attempt->execute($executor);
@@ -148,18 +156,41 @@ final class FlushExecutor
 						$onBeforeCommit?->__invoke($result);
 					}
 					$beforeCommit?->__invoke($result);
+					$reconciliation->prepare($context->getRepresentations(), $result->getExecutedWrites());
 
 					return $result;
 				});
 			}
 
-			$attempt->publish($context, $stagedSync);
+			try {
+				$attempt->publish($context, $stagedSync);
+				$reconciliation->publish();
+			} catch (Throwable $failure) {
+				if ($result->getExecutedWrites() === []) {
+					throw $failure;
+				}
+				$publicationFailure = new PostCommitPublicationException($result, $failure);
+			}
 		} finally {
 			$context->endPendingFlush();
 		}
 
-		$afterCommit?->__invoke($result);
-		$this->observer?->afterCommit($result, $label);
+		// WriteBatch and history must see the commit even if a DTO could not be updated.
+		try {
+			$afterCommit?->__invoke($result);
+		} catch (Throwable $failure) {
+			if ($publicationFailure === null) {
+				throw $failure;
+			}
+		}
+
+		try {
+			$this->observer?->afterCommit($result, $label);
+		} finally {
+			if ($publicationFailure !== null) {
+				throw $publicationFailure;
+			}
+		}
 
 		return $result;
 	}

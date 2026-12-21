@@ -7,7 +7,7 @@ update / create / remove            → register intent / mark record removal
 relation($owner, $relation)         → edit relation membership explicitly (RelationEditor)
 sync($object)                       → adopt RepresentationState + push scalar values into RecordState
 sync()                              → apply pending intents + synchronize tracked scalar values
-flush()                             → apply pending intents + synchronize + write commands
+flush()                             → apply pending intents + synchronize + write + reconcile
 ```
 
 Pending `update` / `create` intents live in `RepresentationIntentStore` until `sync($object)`, `sync()`, or `flush()` applies them. A root needs a supplied or tracked schema. A nested object can inherit its schema when a staged owning graph is attached, regardless of intent registration order. An unresolved intent raises `SyncException` before database writes; it is never silently ignored.
@@ -18,6 +18,25 @@ $session->flush(); // no explicit sync required
 ```
 
 `sync()` without an object and `flush()` admit pending intents as one atomic batch in memory before persistence. If any intent fails admission, the entire batch stays pending and the session restores any records, representations, and relations changed during admission. Explicit `sync()` does not write or commit. Once the batch is admitted, a persistence failure leaves those writes tracked for retry. Generated values, clean transitions, baseline acknowledgments, and cleared relation diffs take effect only after commit.
+
+## Scalar values after commit
+
+Two writable projections of one record can have different property names. After a successful flush, the session publishes confirmed scalar values to each eligible projection before calling `afterCommit`.
+
+```php
+$user = $runtime->query($users)->to(stdClass::class)->writable($session)->fetchOne(1);
+$query = $runtime->query($users);
+$card = $query->select($query->id, $query->name->as('displayName'))
+    ->to(stdClass::class)->writable($session)->fetchOne(1);
+
+$user->name = 'Marina';
+$session->flush();
+// $card->displayName is now 'Marina'. A second flush has nothing to write.
+```
+
+An array PATCH against the same identity also updates both objects. Each projection keeps its own shape. Visible generated fields such as an ID can be populated on creation. Hidden keys stay hidden, computed expressions keep their previous result, and relation lists are left alone. Reconciliation does not issue refresh queries.
+
+`sync()` alone leaves other objects unchanged. If you edit a property after synchronization, for example in `beforeCommit`, the session preserves that edit for the next flush. A rollback leaves the other projections unchanged and the pending write available for retry.
 
 ## Array inputs
 

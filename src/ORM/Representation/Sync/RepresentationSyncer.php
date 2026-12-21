@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ON\Data\ORM\Representation\Sync;
 
 use ON\Data\Mapper\ConversionGateway;
+use ON\Data\Mapper\Mapping;
 use ON\Data\ORM\Exception\SyncException;
 use ON\Data\ORM\Relation\RelationStateInterface;
 use ON\Data\ORM\Representation\State\RepresentationState;
@@ -27,6 +28,7 @@ final class RepresentationSyncer
 		$reader = new RepresentationReader($this->gateway);
 		$plans = [];
 		$applications = [];
+		$observations = new WeakMap();
 		$updatesByTarget = [];
 		$conflictCount = 0;
 		$firstConflictPath = '';
@@ -38,6 +40,7 @@ final class RepresentationSyncer
 				$paths[] = $fieldSchema->getPath();
 			}
 			$currentValues = $paths === [] ? [] : $reader->readFields($rep, $paths, throwOnInvalid: true);
+			$observations[$rep] = $currentValues;
 
 			$conflictPaths = [];
 			foreach ($writableFields as $fieldSchema) {
@@ -59,7 +62,7 @@ final class RepresentationSyncer
 				}
 
 				$recordValue = $record->getValue($fieldName);
-				if ($recordValue === $baselineValue || $recordValue === $representationValue) {
+				if ($recordValue === $state->getRecordBaseline($path) || $recordValue === $representationValue) {
 					continue;
 				}
 
@@ -94,7 +97,7 @@ final class RepresentationSyncer
 			$recordFieldUpdates[$update->getRecord()->getStateHash()][$update->getField()] = $update->getValue();
 		}
 
-		return new StagedSync($plans, $applications, $recordFieldUpdates);
+		return new StagedSync($plans, $applications, $recordFieldUpdates, $observations, $this->gateway ?? Mapping::getDefaultGateway());
 	}
 
 	public function sync(

@@ -878,7 +878,7 @@ final class FlushPlanTransformTest extends TestCase
 		);
 	}
 
-	public function testStagedSyncAcknowledgesDtoBaselineWhenTransformerOverridesEditedField(): void
+	public function testFlushReconcilesDtoAndBaselineWhenTransformerOverridesEditedField(): void
 	{
 		$users = $this->users();
 		$record = RecordState::clean($users->getKey(10), ['id' => 10, 'name' => 'Original']);
@@ -906,7 +906,8 @@ final class FlushPlanTransformTest extends TestCase
 		$session->flush('trim-name', $trimmer);
 
 		self::assertSame('Ada', $record->getValue('name'));
-		self::assertSame('  Ada  ', $state->getBaseline('name'));
+		self::assertSame('Ada', $dto->name);
+		self::assertSame('Ada', $state->getBaseline('name'));
 		self::assertCount(1, $executor->getCommands());
 
 		// Flushing again without touching DTO must be a clean no-op without SyncException.

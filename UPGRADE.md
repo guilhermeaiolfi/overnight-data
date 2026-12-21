@@ -4,6 +4,8 @@
 
 ## Definition and runtime changes after `b27b9e9`
 
+- **Writable projections after flush.** A successful `flush()` now updates matching scalar properties on other tracked objects for the same record, including changes made through an array PATCH. Code that needs the pre-flush value should capture it before flushing. Check readonly properties that map to changing fields. See [scalar values after commit](docs/orm/session-save-api.md#scalar-values-after-commit).
+
 - **Unified runtime.** Use `DataRuntime::query()` and `session()` for both trusted code and requests. Behaviors run by default. Apply `forUser($actor)` at the request boundary, including `forUser(null)` for guests. Share runtime-only behavior registrations across derived runtimes via `DataRuntime::withBehaviors($behaviors)` (or `getBehaviors()`). See the [runtime guide](docs/runtime.md) for policies, permissions, runtime-only handlers, and validation.
 - **Authorized page counts.** `SelectQuery::fetchWithCounts()` fetches a page and named counts under the same list authorization and behavior scopes.
 - **Batch cleanup.** `OperationContext::$flushId` identifies one session flush across all roots. Participating handlers receive `afterFlushCommit()` even if a transformer suppresses every write.

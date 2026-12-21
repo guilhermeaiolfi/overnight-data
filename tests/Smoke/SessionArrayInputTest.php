@@ -141,6 +141,7 @@ final class SessionArrayInputTest extends TestCase
 		$session->remove($representation);
 		$session->flush();
 
+		unset($representation->id);
 		$session->identify($authors, 1, $representation);
 		self::assertTrue($session->relation($representation, 'posts')->diff()->isEmpty());
 		$this->expectException(SyncException::class);

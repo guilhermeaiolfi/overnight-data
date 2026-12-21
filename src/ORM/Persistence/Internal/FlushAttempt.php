@@ -206,6 +206,7 @@ final class FlushAttempt
 		}
 
 		$suppressedHashes = array_flip($this->plan->getSuppressedRecords());
+		$cleaned = [];
 
 		foreach ([...$this->plan->getNoOpCleanRecords(), ...$this->noOpCleanedRecords] as $hash) {
 			if (isset($handled[$hash]) || isset($allRemovedHashes[$hash]) || isset($suppressedHashes[$hash])) {
@@ -218,6 +219,7 @@ final class FlushAttempt
 				if ($snapshot !== null) {
 					$state->setValues($snapshot->getValues());
 				}
+				$cleaned[$hash] = $state->getOriginalValues();
 				$state->markClean($this->getKeyIfComplete($state->getCollection(), $state->getValues()) ?? $state->getKey());
 			}
 		}
@@ -230,7 +232,8 @@ final class FlushAttempt
 			$relationState->clearChanges();
 		}
 
-		$stagedSync?->acknowledgeBaselines($allRemovedHashes, $suppressedHashes);
+		$stagedSync?->restoreSuppressed($suppressedHashes);
+		$stagedSync?->acknowledgeNoOpValues($cleaned);
 
 		if ($allRemovedHashes === []) {
 			return;
@@ -568,9 +571,11 @@ final class FlushAttempt
 
 		$hash = $write->record->getStateHash();
 
-		if ($write->operation === RowEffectOperation::Update && $result->getAffectedRows() === 0) {
-			$this->evictedOnSkippedUpdate[] = $hash;
-			unset($this->workingValues[$hash]);
+		if ($result->getAffectedRows() === 0) {
+			if ($write->operation === RowEffectOperation::Update) {
+				$this->evictedOnSkippedUpdate[] = $hash;
+				unset($this->workingValues[$hash]);
+			}
 
 			return;
 		}
