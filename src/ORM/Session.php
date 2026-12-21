@@ -190,6 +190,9 @@ final class Session implements WritableResultHandler
 	public function relation(object $owner, string $relation): RelationEditor
 	{
 		$this->context->assertNoPendingFlush('edit relation');
+		if ($owner instanceof IntentBuilder) {
+			$owner = $this->context->resolveIntentBuilder($owner);
+		}
 		if (! $owner instanceof RecordState && $this->context->getIntents()->has($owner)) {
 			return $this->context->atomic(function () use ($owner, $relation): RelationEditor {
 				$state = $this->adoptionEngine->attachDirect($owner, null, $this->context);

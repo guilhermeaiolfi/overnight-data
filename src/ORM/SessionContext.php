@@ -39,6 +39,18 @@ final class SessionContext
 		return $this->intents;
 	}
 
+	/** @internal */
+	public function resolveIntentBuilder(IntentBuilder $builder): object
+	{
+		$representation = $builder->getRepresentation();
+		$intent = $this->intents->get($representation) ?? $this->representations->get($representation)?->getAdmittedIntent();
+		if ($intent !== $builder->getIntent()) {
+			throw new SyncException('Cannot edit relation because the IntentBuilder does not belong to a current write intent in this session.');
+		}
+
+		return $representation;
+	}
+
 	public function getRecords(): RecordStateStore
 	{
 		return $this->records;

@@ -10,11 +10,16 @@ use ON\Data\Definition\RuntimeDefinition;
 use ON\Data\ORM\CheckpointableInterface;
 use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Record\RecordState;
+use ON\Data\ORM\Representation\Sync\RepresentationIntent;
 use ON\Data\Schema\RepresentationFieldSchema;
 use ON\Data\Schema\RepresentationSchema;
+use WeakReference;
 
 final class RepresentationState implements CheckpointableInterface
 {
+	/** @var WeakReference<RepresentationIntent>|null */
+	private ?WeakReference $admittedIntent = null;
+
 	/**
 	 * @param array<string, RecordState> $recordsBySourceKey
 	 * @param array<string, mixed> $baselines
@@ -88,6 +93,18 @@ final class RepresentationState implements CheckpointableInterface
 	public function getSchema(): RepresentationSchema
 	{
 		return $this->schema;
+	}
+
+	/** @internal */
+	public function markIntentAdmitted(RepresentationIntent $intent): void
+	{
+		$this->admittedIntent = WeakReference::create($intent);
+	}
+
+	/** @internal */
+	public function getAdmittedIntent(): ?RepresentationIntent
+	{
+		return $this->admittedIntent?->get();
 	}
 
 	public function hasRecordForField(RepresentationFieldSchema $field): bool
@@ -222,9 +239,11 @@ final class RepresentationState implements CheckpointableInterface
 	public function checkpoint(): Closure
 	{
 		$baselines = $this->baselines;
+		$admittedIntent = $this->admittedIntent;
 
-		return function () use ($baselines): void {
+		return function () use ($baselines, $admittedIntent): void {
 			$this->baselines = $baselines;
+			$this->admittedIntent = $admittedIntent;
 		};
 	}
 }

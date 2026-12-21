@@ -8,6 +8,7 @@ use InvalidArgumentException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Definitions;
 use ON\Data\ORM\Exception\StateException;
+use ON\Data\ORM\Exception\SyncException;
 use ON\Data\ORM\Persistence\RowEffectOperation;
 use ON\Data\Query\SelectQuery;
 use PDOException;
@@ -60,13 +61,11 @@ final class SessionArrayInputTest extends TestCase
 		if ($useDtos) {
 			$authorQuery = new SelectQuery($authors);
 			$postQuery = new SelectQuery($posts);
-			$author = (object) $authorInput;
-			$post = (object) $postInput;
-			$session->create($author, $authorQuery->select($authorQuery->name)->projection());
-			$session->create($post, $postQuery->select($postQuery->title)->projection());
+			$author = $session->create((object) $authorInput, $authorQuery->select($authorQuery->name)->projection());
+			$post = $session->create((object) $postInput, $postQuery->select($postQuery->title)->projection());
 		} else {
-			$author = $session->create($authorInput, $authors)->getRepresentation();
-			$post = $session->create($postInput, $posts)->getRepresentation();
+			$author = $session->create($authorInput, $authors);
+			$post = $session->create($postInput, $posts);
 		}
 		$session->relation($author, 'posts')->attach($post);
 
@@ -80,7 +79,8 @@ final class SessionArrayInputTest extends TestCase
 		self::assertFalse($db->connection->isInTransaction());
 		self::assertNull($db->fetchRow('SELECT id FROM authors'));
 		self::assertNull($db->fetchRow('SELECT id FROM posts'));
-		foreach ([$author, $post] as $representation) {
+		foreach ([$author, $post] as $builder) {
+			$representation = $builder->getRepresentation();
 			$record = $session->getRepresentations()->get($representation)?->getSingleRecord();
 			self::assertNotNull($record);
 			self::assertTrue($record->isNew());
@@ -88,6 +88,10 @@ final class SessionArrayInputTest extends TestCase
 			self::assertFalse($record->hasValue('id'));
 			self::assertNull(get_object_vars($representation)['id'] ?? null);
 		}
+		$editor = $session->relation($author, 'posts');
+		self::assertCount(1, $editor->diff()->getAdded());
+		self::assertTrue($editor->detach($post)->diff()->isEmpty());
+		$editor->attach($post);
 
 		$db->exec('DROP TRIGGER reject_attached_post');
 		// Occupy the rolled-back ID so a stale foreign key cannot pass the retry.
@@ -103,12 +107,45 @@ final class SessionArrayInputTest extends TestCase
 		self::assertIsInt($authorId);
 		self::assertIsInt($postId);
 		self::assertNotSame(1, $authorId);
+		self::assertTrue($session->relation($author, 'posts')->attach($post)->diff()->isEmpty());
 		self::assertSame([], $session->flush()->getExecutedWrites());
 		self::assertSame([
 			['id' => 1, 'name' => 'Ada'],
 			['id' => $authorId, 'name' => 'Tom'],
 		], $db->connection->fetchAll('SELECT id, name FROM authors ORDER BY id'));
 		self::assertSame([['id' => $postId, 'author_id' => $authorId, 'title' => 'Novo']], $db->connection->fetchAll('SELECT id, author_id, title FROM posts'));
+	}
+
+	public function testInlineCreateAttachesToAnExistingOwnerWithoutKeepingTheBuilder(): void
+	{
+		[$db, $authors, $posts] = $this->fixture();
+		$db->exec("INSERT INTO authors (id, name) VALUES (7, 'Ada')");
+		$session = $db->database->session();
+		$author = $session->identify($authors, 7);
+
+		$session->relation($author, 'posts')->attach($session->create(['title' => 'Notes'], $posts));
+
+		self::assertCount(1, $session->flush()->getExecutedWrites());
+		self::assertSame(['author_id' => 7, 'title' => 'Notes'], $db->fetchRow('SELECT author_id, title FROM posts'));
+		self::assertSame([], $session->flush()->getExecutedWrites());
+	}
+
+	public function testAdmittedBuilderCannotEditRelationsAfterItsRepresentationIsRebound(): void
+	{
+		[$db, $authors] = $this->fixture();
+		$db->exec("INSERT INTO authors (id, name) VALUES (1, 'Ada')");
+		$session = $db->database->session();
+		$builder = $session->create(['name' => 'Tom'], $authors);
+		$representation = $builder->getRepresentation();
+		$session->flush();
+		$session->remove($representation);
+		$session->flush();
+
+		$session->identify($authors, 1, $representation);
+		self::assertTrue($session->relation($representation, 'posts')->diff()->isEmpty());
+		$this->expectException(SyncException::class);
+		$this->expectExceptionMessage('current write intent in this session');
+		$session->relation($builder, 'posts');
 	}
 
 	public function testArrayPatchPreservesOmissionsAndExplicitNullInSameFlushAsDto(): void

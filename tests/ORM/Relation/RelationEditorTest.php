@@ -78,11 +78,11 @@ final class RelationEditorTest extends TestCase
 		[$users] = $this->schemaSet();
 		$session = new Session(new RecordingCommandExecutor());
 		$draft = $this->representation(['name' => 'Draft']);
-		$session->create($draft, $this->userSchemaForCollection($users));
+		$builder = $session->create($draft, $this->userSchemaForCollection($users));
 		$intents = $session->getContext()->getIntents();
 
 		try {
-			$session->relation($draft, 'nonexistent');
+			$session->relation($builder, 'nonexistent');
 			self::fail('Expected the invalid relation to be rejected.');
 		} catch (StateException $exception) {
 			self::assertStringContainsString("has no relation 'nonexistent'", $exception->getMessage());
@@ -92,11 +92,63 @@ final class RelationEditorTest extends TestCase
 		self::assertFalse($session->getRepresentations()->has($draft));
 		self::assertSame([], $session->getRecords()->getAll());
 
-		$session->relation($draft, 'posts');
+		$session->relation($builder, 'posts');
 
 		self::assertFalse($intents->has($draft));
 		self::assertTrue($session->getRepresentations()->has($draft));
 		self::assertCount(1, $session->getRecords()->getAll());
+	}
+
+	public function testBuilderMustReferToTheCurrentIntentInThisSession(): void
+	{
+		[$users, $posts] = $this->schemaSet();
+		$session = new Session(new RecordingCommandExecutor());
+		$otherSession = new Session(new RecordingCommandExecutor());
+		$draft = $this->representation(['name' => 'Draft']);
+		$schema = $this->userSchemaForCollection($users);
+		$foreign = $otherSession->create($draft, $schema);
+		$original = $session->create($draft, $schema);
+		$session->relation($original, 'posts');
+		$session->clear();
+		$current = $session->create($draft, $schema);
+		$post = $session->identify($posts, 10);
+		$editor = $session->relation($post, 'author');
+
+		foreach ([$foreign, $original] as $invalid) {
+			try {
+				$session->relation($invalid, 'posts');
+				self::fail('Expected an invalid owner builder to be rejected.');
+			} catch (SyncException $exception) {
+				self::assertStringContainsString('current write intent in this session', $exception->getMessage());
+			}
+
+			try {
+				$editor->set($invalid);
+				self::fail('Expected an invalid target builder to be rejected.');
+			} catch (SyncException $exception) {
+				self::assertStringContainsString('current write intent in this session', $exception->getMessage());
+			}
+		}
+
+		self::assertFalse($session->getRepresentations()->has($draft));
+		self::assertTrue($editor->diff()->isEmpty());
+		$editor->set($current);
+		self::assertSame([$session->getRepresentations()->get($draft)?->getSingleRecord()], $editor->diff()->getAdded());
+	}
+
+	public function testUpdateBuildersCanBeUsedAsOwnerAndTargetAfterSync(): void
+	{
+		[$users, $posts] = $this->schemaSet();
+		$session = new Session(new RecordingCommandExecutor());
+		$user = $session->update(['id' => 1, 'name' => 'Updated owner'], $users);
+		$post = $session->update(['id' => 10, 'title' => 'Updated target'], $posts);
+		$session->sync();
+
+		$editor = $session->relation($user, 'posts')->attach($post);
+		$record = $session->getRecords()->get($posts->getKey(10));
+		self::assertNotNull($record);
+		self::assertSame('Updated target', $record->getValue('title'));
+		self::assertSame([$record], $editor->diff()->getAdded());
 	}
 
 	public function testRemovedOwnerRetainsItsPendingIntent(): void
@@ -360,12 +412,12 @@ final class RelationEditorTest extends TestCase
 		$secondDraft = $this->representation(['title' => 'Second draft']);
 		$query = new SelectQuery($posts);
 		$schema = $query->select($query->title)->projection();
-		$session->create($draft, $schema);
-		$session->create($secondDraft, $schema);
+		$builder = $session->create($draft, $schema);
+		$secondBuilder = $session->create($secondDraft, $schema);
 		$editor = $session->relation($owner, 'posts');
 
 		try {
-			$editor->replace([$draft, $secondDraft, $wrongTarget]);
+			$editor->replace([$builder, $secondBuilder, $wrongTarget]);
 			self::fail('Expected the wrong target collection to be rejected.');
 		} catch (StateException $exception) {
 			self::assertStringContainsString("expects targets from collection 'posts'", $exception->getMessage());
@@ -377,7 +429,7 @@ final class RelationEditorTest extends TestCase
 			self::assertTrue($session->getContext()->getIntents()->has($target));
 		}
 		$draft->title = 'Corrected title';
-		$editor->replace([$draft, $secondDraft]);
+		$editor->replace([$builder, $secondBuilder]);
 		self::assertCount(2, $editor->diff()->getAdded());
 		self::assertSame('Corrected title', $editor->diff()->getAdded()[0]->getValue('title'));
 		self::assertSame('Second draft', $editor->diff()->getAdded()[1]->getValue('title'));

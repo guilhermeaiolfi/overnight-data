@@ -100,12 +100,23 @@ When adopting an owner graph:
 
 Relation writes are explicit through `Session::relation($owner, $relation): RelationEditor` — mutating DTO array/object properties on tracked objects never triggers implicit attaches, replacements, or clears.
 
-`Session::relation()` accepts a tracked DTO (including flat projections), a staged `create()` / `update()` DTO, or a managed `RecordState`. If the session cannot open the editor for a staged owner, the owner's intent stays pending. Each mutation runs atomically, so an invalid target or relation baseline rolls back that edit. `flush()` synchronizes scalar changes and checks whether the staged relation edits can be persisted together. If flush fails, the staged edits remain pending so you can correct them and retry.
+`Session::relation()` accepts a tracked DTO (including flat projections), a staged `create()` / `update()` DTO, a managed `RecordState`, or the builder returned by `create()` or `update()`. Pass a builder to `attach()`, `detach()`, `set()`, or as an element of `replace()` to use its representation as a target. Builders work with both array and DTO inputs. A raw array passed as a relation target is a primary key.
+
+```php
+$author = $session->create(['name' => 'Ada'], $authors);
+$session->relation($author, 'posts')
+    ->attach($session->create(['title' => 'Notes'], $posts));
+$session->flush();
+```
+
+Use a builder with the session that staged it. After the session admits the write intent, the builder can be reused for relation edits while its representation remains tracked with that intent. `clear()` invalidates builders, even if you stage the same DTO again. Staging a new write intent for the representation after admission supersedes the previous builder.
+
+If the session cannot open the editor for a staged owner, the owner's intent stays pending. Each mutation runs atomically, so an invalid target or relation baseline rolls back that edit. `flush()` synchronizes scalar changes and checks whether the staged relation edits can be persisted together. If flush fails, the staged edits remain pending so you can correct them and retry.
 
 ```php
 // To-many (HasMany / M2M)
 $session->relation($user, 'posts')
-    ->attach($post)       // RecordState, tracked/staged DTO, Key, array, or scalar PK
+    ->attach($post)       // builder, RecordState, tracked/staged DTO, Key, key array, or scalar PK
     ->detach(12);         // unlink only
 
 $session->relation($user, 'tags')
@@ -121,7 +132,7 @@ $diff = $session->relation($user, 'posts')->diff(); // RelationDiff: getAdded(),
 
 Note the distinction between unlinking and row deletion:
 - `$session->relation($user, 'posts')->detach(12)` unlinks the child (nulls foreign keys on nullable relations, deletes through-rows on M2M, or removes on exclusive `HasMany`).
-- `$session->remove($post)` deletes the `post` row itself (`DELETE`).
+- `$session->remove($postDto)` marks the tracked post for deletion. Pass the DTO or a managed `RecordState` to `remove()`. Builder support applies to relation edits.
 
 ## Flat related paths
 

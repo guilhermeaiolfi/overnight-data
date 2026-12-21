@@ -90,6 +90,8 @@ $session->flush();
 
 Removal is record deletion only. It does not cascade to related records, perform orphan removal, or infer child deletion from object graph shape. Relation unlinking and membership changes go through `Session::relation($owner, $relation)` (`RelationEditor` backed by `ToManyRelationState` / `ToOneRelationState`, storing `RecordState` members directly) and the configured relation persistence planners. For example, `Session::remove($post)` deletes the represented post row, while `$session->relation($user, 'posts')->detach($post)` unlinks that child from the relation. For many-to-many relations, detaching an identified or scalar-keyed child from an unloaded `ToManyRelationState` deletes the through row without marking the collection fully loaded.
 
+The [relation editing API](session-save-api.md#explicit-relation-edits-sessionrelation) accepts write intent builders from the same session as owners and targets. The editor admits pending intents through the same representation path as DTOs and resolves admitted builders to their tracked record states. A failed admission during editor construction or mutation restores that operation's pending intents and in-memory changes.
+
 `Session::flush()` runs scalar representation sync before relation persistence planning and record flushing. Pre-flush sync never adopts untracked objects off DTO relation properties.
 
 For long-lived workers, prefer one `Session` per request/job. When intentionally reusing a session, call `Session::clear()` between jobs to drop all four runtime stores. If sessions are discarded normally, an extra clear step is unnecessary.

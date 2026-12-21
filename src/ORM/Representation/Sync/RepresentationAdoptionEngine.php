@@ -177,6 +177,7 @@ final class RepresentationAdoptionEngine
 		}
 
 		if ($intent !== null) {
+			$state->markIntentAdmitted($intent);
 			$session->getIntents()->remove($representation);
 		}
 

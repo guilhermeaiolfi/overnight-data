@@ -9,6 +9,7 @@ use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Key;
 use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Exception\SyncException;
+use ON\Data\ORM\IntentBuilder;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Relation\Persistence\RelationPersistencePlannerInterface;
 use ON\Data\ORM\Representation\State\RepresentationState;
@@ -179,6 +180,9 @@ final class RelationEditor
 		try {
 			$records = [];
 			foreach ($targets as $target) {
+				if ($target instanceof IntentBuilder) {
+					$target = $this->context->resolveIntentBuilder($target);
+				}
 				if (is_object($target) && ! $target instanceof RecordState && ! $target instanceof Key && $this->context->getIntents()->has($target)) {
 					// Adoption can mutate the graph and must see any earlier key bindings.
 					$checkpoint ??= SessionCheckpoint::capture($this->context);
