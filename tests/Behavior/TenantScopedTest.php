@@ -27,6 +27,7 @@ use ON\Data\Definition\Relation\RelationCardinality;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Definition\Relation\RelationKeyPairing;
 use ON\Data\Key;
+use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Operation\Action;
 use ON\Data\Operation\OperationContext;
 use ON\Data\ORM\Execution\Outcome;
@@ -48,9 +49,11 @@ use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Support\DefinitionNode;
 use PDO;
+use PDOStatement;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
+use Tests\ON\Data\Fixture\CustomFieldType;
 
 /**
  * Exhaustive SQLite tests for relation-owned ForeignKeySpec validation in {@see TenantScoped}:
@@ -518,6 +521,166 @@ final class TenantScopedTest extends TestCase
 		$this->assertDenied(fn () => $this->create($acme, $registry, 'docs', ['title' => 'Forged', 'tenant_id' => 'org-globex']));
 	}
 
+	#[TestWith([false, false])]
+	#[TestWith([true, false])]
+	#[TestWith([false, true])]
+	#[TestWith([true, true])]
+	public function testFinalTenantReadBatches128UpdatesAndDetectsLateTrigger(bool $observe, bool $moveFirst): void
+	{
+		$pdo = $this->createPdo([
+			'CREATE TABLE items (id INTEGER PRIMARY KEY, label TEXT NOT NULL, tenant_id INTEGER NOT NULL)',
+			"WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM ids WHERE n < 128)
+				INSERT INTO items SELECT n, 'before', 2 FROM ids",
+			'CREATE TRIGGER normalize AFTER UPDATE OF label ON items BEGIN
+				UPDATE items SET label = upper(NEW.label) WHERE id = NEW.id;
+			END',
+		]);
+		if ($moveFirst) {
+			$pdo->exec('CREATE TRIGGER move_first AFTER UPDATE OF label ON items WHEN NEW.id = 128 BEGIN
+				UPDATE items SET tenant_id = 1 WHERE id = 1;
+			END');
+		}
+
+		$defs = new Definitions();
+		$defs->use(TenantScoped::class);
+		$defs->collection('items')->primaryKey('id')->policy(AllowAllPolicy::class)
+			->field('id', 'int')->end()
+			->field('label', 'string')->end();
+		[$runtime, $registry] = $this->buildRuntime($pdo, $defs);
+		$session = $runtime->forUser($this->t2)->session($registry);
+		$observed = [];
+		if ($observe) {
+			$session->on(ExecutionHook::After, static function (Outcome $outcome, AfterExecution $after) use (&$observed): void {
+				$found = false;
+				$observed[] = $after->provisionalField($outcome->command->record(), 'label', $found);
+				self::assertTrue($found);
+			});
+		}
+		for ($id = 1; $id <= 128; $id++) {
+			$session->update(['label' => "after-{$id}"], $registry->getCollection('items'))->identity($id);
+		}
+
+		$pdo->setAttribute(PDO::ATTR_STATEMENT_CLASS, [TenantLookupStatement::class]);
+		TenantLookupStatement::$parameterCounts = [];
+		if ($moveFirst) {
+			$this->assertDenied(static fn () => $session->flush());
+			self::assertSame(128, (int) $pdo->query("SELECT COUNT(*) FROM items WHERE tenant_id = 2 AND label = 'before'")->fetchColumn());
+		} else {
+			self::assertTrue($session->flush());
+			self::assertCount(257, TenantLookupStatement::$parameterCounts);
+			self::assertSame(128, (int) $pdo->query("SELECT COUNT(*) FROM items WHERE label = 'AFTER-' || id")->fetchColumn());
+		}
+		self::assertCount($observe ? 128 : 0, $observed);
+		if ($observe) {
+			self::assertSame('AFTER-1', $observed[0]);
+		}
+	}
+
+	public function testCompositeOwnerAndReferenceReadsAreBatchedAndRequireEntireTuples(): void
+	{
+		$pdo = $this->createPdo([
+			'CREATE TABLE targets (a INTEGER, b INTEGER, tenant_id INTEGER NOT NULL, PRIMARY KEY (a, b))',
+			'CREATE TABLE links (a INTEGER, b INTEGER, ref_a INTEGER, ref_b INTEGER, label TEXT, tenant_id INTEGER NOT NULL, PRIMARY KEY (a, b))',
+			'WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM ids WHERE n < 401)
+				INSERT INTO targets SELECT n, n, 2 FROM ids',
+			'INSERT INTO targets VALUES (1, 2, 1)',
+			"INSERT INTO links SELECT a, b, a, b, 'before', 2 FROM targets WHERE tenant_id = 2",
+			"INSERT INTO links VALUES (402, 402, 402, NULL, 'before', 2)",
+		]);
+		$defs = new Definitions();
+		$defs->use(TenantScoped::class);
+		$defs->collection('targets')->primaryKey('first', 'second')->policy(AllowAllPolicy::class)
+			->field('first', 'int')->column('a')->end()
+			->field('second', 'int')->column('b')->end();
+		$defs->collection('links')->primaryKey('first', 'second')->policy(AllowAllPolicy::class)
+			->field('first', 'int')->column('a')->end()
+			->field('second', 'int')->column('b')->end()
+			->field('ref_first', 'int')->column('ref_a')->end()
+			->field('ref_second', 'int')->column('ref_b')->nullable(true)->end()
+			->field('label', 'string')->end()
+			->belongsTo('target', 'targets')->innerKey(['ref_first', 'ref_second'])->outerKey(['first', 'second'])
+				->foreignKey(false)->end();
+		[$runtime, $registry] = $this->buildRuntime($pdo, $defs);
+		$runtime = $runtime->forUser($this->t2);
+		$links = $registry->getCollection('links');
+
+		$pdo->setAttribute(PDO::ATTR_STATEMENT_CLASS, [TenantLookupStatement::class]);
+		TenantLookupStatement::$parameterCounts = [];
+		$session = $runtime->session($registry);
+		$session->on(ExecutionHook::After, static function (): void {
+			// Count final validation alone, excluding the command's own scope checks.
+			TenantLookupStatement::$parameterCounts = [];
+		});
+		$session->bulk($links)->all()->update(['label' => 'valid']);
+		self::assertTrue($session->flush());
+		$parameters = TenantLookupStatement::$parameterCounts;
+		sort($parameters);
+		self::assertSame([3, 5, 801, 801], $parameters);
+		self::assertSame(402, (int) $pdo->query("SELECT COUNT(*) FROM links WHERE label = 'valid'")->fetchColumn());
+
+		$pdo->exec("CREATE TRIGGER cross_reference AFTER UPDATE OF label ON links WHEN NEW.a = 1 BEGIN
+			UPDATE links SET ref_b = 2 WHERE a = 1 AND b = 1;
+		END");
+		$session = $runtime->session($registry);
+		$session->bulk($links)->all()->update(['label' => 'invalid']);
+		$this->assertDenied(static fn () => $session->flush());
+		self::assertSame(402, (int) $pdo->query("SELECT COUNT(*) FROM links WHERE label = 'valid'")->fetchColumn());
+		self::assertSame(1, (int) $pdo->query('SELECT ref_b FROM links WHERE a = 1 AND b = 1')->fetchColumn());
+	}
+
+	#[TestWith(['string', 'NOCASE'])]
+	#[TestWith(['custom', 'BINARY'])]
+	public function testReferenceBatchPreservesDatabaseCollationAndTargetConversion(string $type, string $collation): void
+	{
+		$pdo = $this->createPdo([
+			"CREATE TABLE targets (code TEXT COLLATE {$collation} PRIMARY KEY, tenant_id INTEGER NOT NULL)",
+			'CREATE TABLE links (id INTEGER PRIMARY KEY, target_code TEXT NOT NULL, tenant_id INTEGER NOT NULL)',
+			"INSERT INTO targets VALUES ('north', 2), ('south', 2), ('west', 1)",
+		]);
+		$defs = new Definitions();
+		$defs->use(TenantScoped::class);
+		$defs->collection('targets')->primaryKey('code')->policy(AllowAllPolicy::class)
+			->field('code', $type)->end();
+		$defs->collection('links')->primaryKey('id')->policy(AllowAllPolicy::class)
+			->field('id', 'int')->end()
+			->field('target_code', $type)->end()
+			->belongsTo('target', 'targets')->innerKey('target_code')->outerKey('code')->foreignKey(false)->end();
+		$gateway = ConversionGateway::createDefault();
+		$gateway->getMapperManager()->register(CustomFieldType::class);
+		[$runtime, $registry] = $this->buildRuntime($pdo, $defs, $gateway);
+		$runtime = $runtime->forUser($this->t2);
+		$links = $registry->getCollection('links');
+
+		$session = $runtime->session($registry);
+		$session->create(['id' => 1, 'target_code' => 'NORTH'], $links);
+		$session->create(['id' => 2, 'target_code' => 'South'], $links);
+		self::assertTrue($session->flush());
+
+		$session = $runtime->session($registry);
+		$session->update(['target_code' => 'WEST'], $links)->identity(1);
+		$session->update(['target_code' => 'SOUTH'], $links)->identity(2);
+		$this->assertDenied(static fn () => $session->flush());
+		self::assertSame($type === 'custom' ? ['north', 'south'] : ['NORTH', 'South'], $pdo->query('SELECT target_code FROM links ORDER BY id')->fetchAll(PDO::FETCH_COLUMN));
+	}
+
+	public function testFinalReferenceCheckAcceptsRepairInScheduledRound(): void
+	{
+		[$pdo, $runtime, $registry] = $this->runtimeWithLinkedComments();
+		$comments = $registry->getCollection('comments');
+		$session = $runtime->session($registry);
+		$repaired = false;
+		$session->on(ExecutionHook::After, static function (Outcome $outcome, AfterExecution $after) use ($comments, &$repaired): void {
+			if (! $repaired) {
+				$repaired = true;
+				$after->schedule(ChangeSet::update($comments)->all()->set('post_id', 3));
+			}
+		});
+		$session->update(['post_id' => 1], $comments)->identity(10);
+
+		self::assertTrue($session->flush());
+		self::assertSame(3, (int) $pdo->query('SELECT post_id FROM comments WHERE id = 10')->fetchColumn());
+	}
+
 	public function testTriggerCannotRedirectAnUntouchedForeignKeyOrMoveTheOwner(): void
 	{
 		[$pdo, $runtime, $registry] = $this->runtimeWithLinkedComments();
@@ -721,9 +884,9 @@ final class TenantScopedTest extends TestCase
 	/**
 	 * @return array{DataRuntime, Registry}
 	 */
-	private function buildRuntime(PDO $pdo, Definitions $definitions): array
+	private function buildRuntime(PDO $pdo, Definitions $definitions, ?ConversionGateway $gateway = null): array
 	{
-		$runtime = (new SqlRuntimeFactory())->create($pdo);
+		$runtime = (new SqlRuntimeFactory())->create($pdo, $gateway);
 		$services = BuiltinBehaviors::resolver(
 			runtime: $runtime,
 			tenants: $this->tenantResolver(),
@@ -809,6 +972,23 @@ final class TenantScopedTest extends TestCase
  * Custom RelationInterface implementation (does not extend any built-in concrete relation)
  * declaring its reference ownership via {@see ForeignKeySpec}.
  */
+final class TenantLookupStatement extends PDOStatement
+{
+	/** @var list<int> */
+	public static array $parameterCounts = [];
+
+	protected function __construct()
+	{
+	}
+
+	public function execute(?array $params = null): bool
+	{
+		self::$parameterCounts[] = substr_count($this->queryString, '?');
+
+		return parent::execute($params);
+	}
+}
+
 final class CustomSpecRelation extends DefinitionNode implements RelationInterface
 {
 	use MetadataTrait;

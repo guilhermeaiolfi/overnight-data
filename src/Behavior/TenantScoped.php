@@ -9,6 +9,9 @@ use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\ForeignKeySpec;
+use ON\Data\Mapper\Representation\PhpRepresentation;
+use ON\Data\Mapper\Representation\StorageRepresentation;
+use ON\Data\Mapper\Resolution\LeafNodeResolution;
 use ON\Data\ORM\Execution\Outcome;
 use ON\Data\ORM\Hook\BeforeExecution;
 use ON\Data\ORM\Hook\CommandHook;
@@ -19,6 +22,7 @@ use ON\Data\ORM\Planning\ValueRef;
 use function ON\Data\ORM\Support\collectionFieldColumn;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\Policy\Exception\AccessDeniedException;
+use ON\Data\Query\Condition\ConditionInterface;
 use ON\Data\Query\FieldSourceInterface;
 use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;
@@ -33,6 +37,9 @@ use WeakMap;
  */
 final class TenantScoped extends Behavior implements WriteBehavior
 {
+	private const LOOKUP_PARAMETER_BUDGET = 900;
+	private const LOOKUP_TUPLE_LIMIT = 400;
+
 	private const REFERENCES = 'data.tenantReferences';
 
 	public function __construct(private readonly TenantResolverInterface $tenants)
@@ -97,7 +104,7 @@ final class TenantScoped extends Behavior implements WriteBehavior
 		$references = $this->references($collection);
 		$prepared = new WeakMap();
 		$hasWriteToValidate = false;
-		$fields = ['tenant_id' => true];
+		$fields = [];
 		foreach ($references as $reference) {
 			$fields += $reference['fields'];
 		}
@@ -150,6 +157,7 @@ final class TenantScoped extends Behavior implements WriteBehavior
 			$tenant = $this->tenant($user);
 			$keyFields = array_fill_keys($key, true);
 			$seen = [];
+			$pending = [];
 			// Validate the final state of each row after every scheduled round has run.
 			/** @var Outcome $outcome */
 			foreach (array_reverse($outcomes) as $outcome) {
@@ -181,16 +189,48 @@ final class TenantScoped extends Behavior implements WriteBehavior
 					if ($command->kind === ChangeOperation::Delete) {
 						continue;
 					}
-					$query = $this->tenantQuery($runtime, $collection, $tenant);
-					$query->select(...array_map($query->field(...), array_keys($fields)));
-					$values = $query->fetchOne($identity);
-					if (! is_array($values)) {
+					$pending[] = $identity;
+				}
+			}
+
+			$targets = [];
+			foreach ($this->validateTuples($runtime, $collection, $pending, array_keys($fields), $tenant, $user) as $values) {
+				foreach ($references as $reference) {
+					$referenceValues = array_intersect_key($values, $reference['fields']);
+					if (count($referenceValues) !== count($reference['fields'])) {
 						throw AccessDeniedException::forUser($user);
 					}
-					foreach ($references as $reference) {
-						$this->validateReference($runtime, $reference['target'], $reference['fields'], $values, $tenant, $user);
+					if (in_array(null, $referenceValues, true)) {
+						continue;
 					}
+
+					$tuple = [];
+					foreach ($reference['fields'] as $owner => $referenced) {
+						$tuple[$referenced] = $referenceValues[$owner];
+					}
+					$target = $reference['target'];
+					if (count($tuple) !== count($referenceValues)) {
+						// A custom spec can require several owner fields to match the same target field.
+						$query = $this->tenantQuery($runtime, $target, $tenant);
+						$query->select($query->field('tenant_id'));
+						foreach ($reference['fields'] as $owner => $referenced) {
+							$query->where(x()->eq($query->field($referenced), $referenceValues[$owner]));
+						}
+						if ($query->fetchOne() === null) {
+							throw AccessDeniedException::forUser($user);
+						}
+
+						continue;
+					}
+					ksort($tuple);
+					$group = serialize([$target->getName(), array_keys($tuple)]);
+					$targets[$group]['collection'] = $target;
+					$targets[$group]['tuples'][serialize($tuple)] = $tuple;
 				}
+			}
+
+			foreach ($targets as $target) {
+				$this->validateTuples($runtime, $target['collection'], array_values($target['tuples']), [], $tenant, $user);
 			}
 		});
 	}
@@ -230,21 +270,107 @@ final class TenantScoped extends Behavior implements WriteBehavior
 		return $query->where(x()->eq($query->field('tenant_id'), $tenant));
 	}
 
-	/** @param array<string, string> $fields @param array<string, mixed> $values */
-	private function validateReference(DataRuntime $runtime, CollectionInterface $target, array $fields, array $values, int|string $tenant, mixed $user): void
-	{
-		if (in_array(null, array_intersect_key($values, $fields), true)) {
-			return;
+	/**
+	 * @param list<array<string, mixed>> $tuples
+	 * @param list<string> $fields Additional logical fields to read from the matching rows.
+	 * @return list<array<string, mixed>>
+	 */
+	private function validateTuples(
+		DataRuntime $runtime,
+		CollectionInterface $collection,
+		array $tuples,
+		array $fields,
+		int|string $tenant,
+		mixed $user,
+	): array {
+		if ($tuples === []) {
+			return [];
 		}
 
-		$query = $this->tenantQuery($runtime, $target, $tenant);
-		$query->select($query->field('tenant_id'));
-		foreach ($fields as $owner => $referenced) {
-			$query->where(x()->eq($query->field($referenced), $values[$owner]));
-		}
-		if ($query->fetchOne() === null) {
+		$keys = array_keys($tuples[0]);
+		// Leave one parameter for the tenant and limit the depth of composite predicates.
+		$batchSize = min(self::LOOKUP_TUPLE_LIMIT, intdiv(self::LOOKUP_PARAMETER_BUDGET - 1, count($keys)));
+		if ($batchSize === 0) {
 			throw AccessDeniedException::forUser($user);
 		}
+
+		$validated = [];
+		foreach (array_chunk($tuples, $batchSize) as $batch) {
+			$query = $this->tenantQuery($runtime, $collection, $tenant);
+			if ($fields !== []) {
+				$query->select(...array_map($query->field(...), $fields));
+			}
+
+			$aliases = [];
+			$resolutions = [];
+			foreach ($keys as $key) {
+				$field = $query->field($key);
+				$alias = '__tenant_lookup_' . count($aliases);
+				while (in_array($alias, $fields, true) || in_array($alias, $aliases, true)) {
+					$alias .= '_';
+				}
+				$aliases[$key] = $alias;
+				$resolutions[$key] = LeafNodeResolution::fromField($field->getField());
+				// Keep the database value for matching. Decoding may collapse distinct storage values.
+				$query->select(x()->coalesce($field, $field)->as($alias));
+			}
+
+			if (count($keys) === 1) {
+				$query->where(x()->in($query->field($keys[0]), array_column($batch, $keys[0])));
+			} else {
+				$query->where(x()->or(...array_map(fn (array $tuple) => $this->tupleCondition($query, $tuple), $batch)));
+			}
+
+			$matches = [];
+			foreach ($query->fetchAll() as $row) {
+				$stored = array_intersect_key($row, array_flip($aliases));
+				if (count($stored) !== count($keys)) {
+					throw AccessDeniedException::forUser($user);
+				}
+				$matches[serialize(array_map(static fn (string $alias) => $stored[$alias], $aliases))] = $row;
+			}
+			if ($matches === []) {
+				throw AccessDeniedException::forUser($user);
+			}
+
+			foreach ($batch as $tuple) {
+				$stored = [];
+				foreach ($tuple as $key => $value) {
+					$stored[$key] = $runtime->getGateway()->to(
+						PhpRepresentation::class,
+						$value,
+						StorageRepresentation::class,
+						$resolutions[$key],
+					);
+				}
+				$row = $matches[serialize($stored)] ?? null;
+				if ($row === null) {
+					// Collations and driver types can match in SQL without strict PHP equality.
+					$query = $this->tenantQuery($runtime, $collection, $tenant);
+					$query->select(...array_map($query->field(...), $fields ?: ['tenant_id']));
+					$row = $query->where($this->tupleCondition($query, $tuple))->fetchOne();
+					if (! is_array($row)) {
+						throw AccessDeniedException::forUser($user);
+					}
+				}
+				if ($fields !== []) {
+					$validated[] = $row;
+				}
+			}
+		}
+
+		return $validated;
+	}
+
+	/** @param array<string, mixed> $tuple */
+	private function tupleCondition(SelectQuery $query, array $tuple): ConditionInterface
+	{
+		$conditions = [];
+		foreach ($tuple as $field => $value) {
+			$conditions[] = x()->eq($query->field($field), $value);
+		}
+
+		return x()->and(...$conditions);
 	}
 
 	private function tenant(mixed $user): int|string

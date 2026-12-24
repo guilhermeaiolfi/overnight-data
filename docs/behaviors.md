@@ -21,6 +21,8 @@ Ordinary queries see live records. `SoftDeletes::trashed()`, `restore()` and `fo
 
 Declare `TenantScoped` on both sides of tenant-owned references and on explicit junction collections. Runtime-only registrations skip schema generation and the reference index. The build indexes relation-owned foreign keys, including inverse declarations and keys with DDL constraints disabled. `withoutAuthorization()` keeps behaviors active. Disabling behaviors also disables their protections.
 
+After all scheduled rounds, `TenantScoped` checks the last applicable write for each identity. It batches owner reads and groups references by target collection and referenced fields. Composite references match complete tuples. A nullable foreign key with a null component needs no target. A missing owner or a missing required target under the tenant filter vetoes the transaction. When a stored key differs in type or collation from its expected value, a targeted query lets the database decide equality. See the [tenant tests](../tests/Behavior/TenantScopedTest.php).
+
 Tenant checks can add reads for each distinct written identity and its references. The checks run after all rounds so they see generated keys and trigger changes. Writes requiring final verification need a primary key. Collective updates must return the affected keys. A later delete in a mixed batch may also need to return keys to distinguish an intentional removal from a missing row. ON\Database rejects unsupported requests for these results. Rollback of the full flush requires transactional storage.
 
 ## Slugs and auditing
