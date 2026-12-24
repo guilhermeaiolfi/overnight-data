@@ -23,19 +23,19 @@ use ON\Data\ORM\Hook\HookRegistry;
 use ON\Data\ORM\Hook\PlanHook;
 use ON\Data\ORM\Hook\Planning;
 use ON\Data\ORM\Persistence\SessionAccess;
-use ON\Data\ORM\Record\Record;
-use ON\Data\ORM\Record\RecordStore;
 use ON\Data\ORM\Relation\KnownInverses;
 use ON\Data\ORM\Relation\Planning\RelationMutation;
 use ON\Data\ORM\Relation\RelationDispatcher;
-use function ON\Data\ORM\Support\collectionPrimaryKey;
-use function ON\Data\ORM\Support\collectionUniqueKeys;
-use function ON\Data\ORM\Support\extractKeyTuple;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\ORM\Write\Origin;
 use ON\Data\ORM\Write\RelationLink;
 use ON\Data\ORM\Write\RelationReplace;
+use function ON\Data\Record\collectionPrimaryKey;
+use function ON\Data\Record\extractKeyTuple;
+use ON\Data\Record\Record;
+use ON\Data\Record\RecordStore;
+use ON\Data\Record\ValueRef;
 use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
 use ON\Data\Support\ServiceResolverInterface;
 use ON\Database\Query\SelectBuilder;
@@ -225,7 +225,7 @@ final class Attempt
 		bool $ignoreIfExists = false,
 	): Record {
 		$this->bindCollection?->__invoke($collection);
-		$uniqueKeys = collectionUniqueKeys($collection);
+		$uniqueKeys = $collection->getUniqueKeyColumns();
 		foreach ($uniqueKeys as $uk) {
 			$tuple = $this->extractConcreteTuple($uk, $values);
 			if ($tuple === null) {

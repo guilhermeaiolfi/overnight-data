@@ -4,83 +4,16 @@ declare(strict_types=1);
 
 namespace ON\Data\ORM\Support;
 
-use function array_values;
-use function implode;
 use function in_array;
 use InvalidArgumentException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\ORM\Write\FieldRef;
+use function ON\Data\Record\collectionFieldColumn;
 use ON\Database\Query\Condition\ConditionInterface;
 use ON\Database\Query\Expression\ColumnExpr;
 use ON\Database\Query\Expression\ValueExpressionInterface;
 use ON\Database\Query\ExprRewriter;
 use function sprintf;
-
-/** Mapeia nome de campo lógico da CollectionInterface para nome de coluna física. */
-function collectionFieldColumn(CollectionInterface $collection, string $fieldName): string
-{
-	return $collection->hasField($fieldName)
-		? $collection->getFields()->get($fieldName)->getColumn()
-		: $fieldName;
-}
-
-/** @return list<string> Colunas físicas da PK (vazio se a coleção não definir PK). */
-function collectionPrimaryKey(CollectionInterface $collection): array
-{
-	return $collection->hasPrimaryKey() ? $collection->getPrimaryKeyColumns() : [];
-}
-
-/**
- * @param list<string> $columns
- * @param array<string, mixed> $fields
- * @return list<int|string>|null
- */
-function extractKeyTuple(array $columns, array $fields): ?array
-{
-	$tuple = [];
-	foreach ($columns as $column) {
-		$value = $fields[$column] ?? null;
-		if (! is_int($value) && ! is_string($value)) {
-			return null;
-		}
-		$tuple[] = $value;
-	}
-
-	return $tuple;
-}
-
-/**
- * @return list<list<string>> Todas as chaves únicas em colunas físicas (PK primeiro + índices unique).
- */
-function collectionUniqueKeys(CollectionInterface $collection): array
-{
-	$specs = [];
-	if ($collection->hasPrimaryKey()) {
-		$specs[] = $collection->getPrimaryKeyColumns();
-	}
-	foreach ($collection->getIndexes() as $idx) {
-		if (! $idx['unique']) {
-			continue;
-		}
-		$cols = [];
-		foreach ($idx['fields'] as $fieldName) {
-			$cols[] = collectionFieldColumn($collection, $fieldName);
-		}
-		$specs[] = $cols;
-	}
-
-	$seen = [];
-	$out = [];
-	foreach ($specs as $spec) {
-		$k = specKey($spec);
-		if (! isset($seen[$k])) {
-			$seen[$k] = true;
-			$out[] = array_values($spec);
-		}
-	}
-
-	return $out;
-}
 
 /**
  * Cria FieldRef (subclasse de ON\Database\Query\Expression\ColumnExpr) mapeando
@@ -162,10 +95,4 @@ function assertConditionBelongsToCollection(
 	?string $qualifiedTable = null,
 ): void {
 	collectionExpressionCheck($collection, $qualifiedTable)->condition($condition);
-}
-
-/** @param list<string> $columns */
-function specKey(array $columns): string
-{
-	return implode("\0", $columns);
 }

@@ -12,7 +12,6 @@ use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Exception\RelationPersistenceException;
 use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Planning\ExpectedAffectedRows;
-use ON\Data\ORM\Record\RecordStore;
 use function ON\Data\ORM\Relation\foreignKeyColumnMap;
 use ON\Data\ORM\Relation\Loading\RecordStoreRowIndex;
 use function ON\Data\ORM\Relation\mapRefs;
@@ -21,6 +20,7 @@ use function ON\Data\ORM\Relation\planForeignKey;
 use function ON\Data\ORM\Relation\planInverseForeignKeyUnlink;
 use function ON\Data\ORM\Support\collectionFieldRef;
 use ON\Data\ORM\Write\ChangeOperation;
+use ON\Data\Record\RecordStore;
 use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Database\Query\Expr;
 

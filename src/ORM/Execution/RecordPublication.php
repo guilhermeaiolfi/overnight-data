@@ -25,15 +25,14 @@ use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Key;
 use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Planning\Command;
-use ON\Data\ORM\Planning\ValueRef;
-use ON\Data\ORM\Record\Record;
-use ON\Data\ORM\Record\RecordStore;
-use function ON\Data\ORM\Support\collectionFieldColumn;
-use function ON\Data\ORM\Support\collectionPrimaryKey;
-use function ON\Data\ORM\Support\collectionUniqueKeys;
-use function ON\Data\ORM\Support\extractKeyTuple;
-use function ON\Data\ORM\Support\specKey;
 use ON\Data\Query\Condition\ConditionTag;
+use function ON\Data\Record\collectionFieldColumn;
+use function ON\Data\Record\collectionPrimaryKey;
+use function ON\Data\Record\extractKeyTuple;
+use ON\Data\Record\Record;
+use ON\Data\Record\RecordStore;
+use function ON\Data\Record\specKey;
+use ON\Data\Record\ValueRef;
 use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
 use ON\Database\Database;
 use ON\Database\Query\Condition\ComparisonCondition;
@@ -87,7 +86,7 @@ final class RecordPublication
 	public function assertIdentityAvailable(Key $identity): void
 	{
 		$collection = $identity->getCollection();
-		foreach (collectionUniqueKeys($collection) as $key) {
+		foreach ($collection->getUniqueKeyColumns() as $key) {
 			$tuple = extractKeyTuple($key, $identity->getColumnValues());
 			if ($tuple === null) {
 				continue;
@@ -124,7 +123,7 @@ final class RecordPublication
 	{
 		$collection = $record->collection;
 		if ($this->memory !== null) {
-			foreach (collectionUniqueKeys($collection) as $key) {
+			foreach ($collection->getUniqueKeyColumns() as $key) {
 				$tuple = extractKeyTuple($key, $values);
 				if ($tuple === null) {
 					continue;
@@ -357,7 +356,7 @@ final class RecordPublication
 	 */
 	public function stableUpdateKey(CollectionInterface $collection, array $updatedColumns): array
 	{
-		foreach (collectionUniqueKeys($collection) as $key) {
+		foreach ($collection->getUniqueKeyColumns() as $key) {
 			if (array_intersect($key, $updatedColumns) === []) {
 				return $key;
 			}
@@ -411,7 +410,7 @@ final class RecordPublication
 	public function findExistingByUniqueKey(CollectionInterface $col, array $resolved): ?array
 	{
 		$table = $col->getTable();
-		foreach (collectionUniqueKeys($col) as $uk) {
+		foreach ($col->getUniqueKeyColumns() as $uk) {
 			$select = $this->database->table($table)->select('*')->limit(1);
 			$complete = true;
 			foreach ($uk as $c) {
@@ -664,7 +663,7 @@ final class RecordPublication
 	): array {
 		$groups = [];
 		$unidentifiable = [];
-		$uniqueKeys = $requiredKey === [] ? collectionUniqueKeys($col) : [$requiredKey];
+		$uniqueKeys = $requiredKey === [] ? $col->getUniqueKeyColumns() : [$requiredKey];
 
 		foreach ($candidates as $rec) {
 			$fields = $this->workingValues[spl_object_id($rec)] ?? $rec->fields();

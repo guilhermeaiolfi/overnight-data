@@ -6,12 +6,12 @@ namespace ON\Data\ORM\Relation;
 
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Planning\Attempt;
-use ON\Data\ORM\Record\Record;
-use ON\Data\ORM\Record\RecordStore;
 use ON\Data\ORM\Relation\Loading\RecordStoreRowIndex;
 use ON\Data\ORM\Relation\Planning\RelationMutation;
-use function ON\Data\ORM\Support\collectionFieldColumn;
 use ON\Data\Query\SelectQuery;
+use function ON\Data\Record\collectionFieldColumn;
+use ON\Data\Record\Record;
+use ON\Data\Record\RecordStore;
 use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
 use ON\Data\Support\ServiceResolverInterface;
 use RuntimeException;

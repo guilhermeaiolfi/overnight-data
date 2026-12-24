@@ -5,8 +5,8 @@ declare(strict_types=1);
 namespace ON\Data\ORM\Relation\Loading;
 
 use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\ORM\Record\Record;
-use ON\Data\ORM\Record\RecordStore;
+use ON\Data\Record\Record;
+use ON\Data\Record\RecordStore;
 use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
 
 /**

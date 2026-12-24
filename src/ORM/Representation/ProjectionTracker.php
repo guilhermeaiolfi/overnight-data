@@ -6,8 +6,8 @@ namespace ON\Data\ORM\Representation;
 
 use Closure;
 use LogicException;
-use ON\Data\ORM\Record\Record;
 use ON\Data\ORM\Sync\SyncObservation;
+use ON\Data\Record\Record;
 use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
 use Throwable;
 use WeakMap;

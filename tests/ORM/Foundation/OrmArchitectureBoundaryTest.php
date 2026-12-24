@@ -138,13 +138,25 @@ final class OrmArchitectureBoundaryTest extends TestCase
 		}
 	}
 
+	public function testSharedRecordsDoNotDependOnOrm(): void
+	{
+		$root = dirname(__DIR__, 3) . '/src/Record';
+		foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root)) as $file) {
+			if ($file instanceof SplFileInfo && $file->isFile() && $file->getExtension() === 'php') {
+				$contents = file_get_contents($file->getPathname());
+				self::assertNotFalse($contents);
+				self::assertStringNotContainsString('ON\\Data\\ORM\\', $contents, $file->getPathname());
+			}
+		}
+	}
+
 	public function testCoreLayersDoNotDependOnOrmHistory(): void
 	{
 		$projectRoot = dirname(__DIR__, 3);
 		$paths = [
 			$projectRoot . '/src/DataRuntime.php',
 			$projectRoot . '/src/ORM/Persistence',
-			$projectRoot . '/src/ORM/Record',
+			$projectRoot . '/src/Record',
 			$projectRoot . '/src/ORM/Relation',
 			$projectRoot . '/src/ORM/Representation',
 			$projectRoot . '/src/Database',

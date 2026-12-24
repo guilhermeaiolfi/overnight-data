@@ -9,9 +9,9 @@ use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\ORM\Hook\CommandHook;
 use ON\Data\ORM\Hook\Hooks;
 use ON\Data\ORM\Planning\Command;
-use function ON\Data\ORM\Support\collectionFieldColumn;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\Origin;
+use function ON\Data\Record\collectionFieldColumn;
 
 /** @internal */
 trait RegistersServerStamps

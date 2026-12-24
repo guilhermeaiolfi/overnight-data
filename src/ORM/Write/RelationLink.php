@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace ON\Data\ORM\Write;
 
 use InvalidArgumentException;
-use ON\Data\ORM\Record\Record;
+use ON\Data\Record\Record;
 
 /** Vínculo individual (Link/Unlink) dentro de um ChangeSet. */
 final readonly class RelationLink

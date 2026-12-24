@@ -16,13 +16,13 @@ use ON\Data\ORM\Hook\CommandHook;
 use ON\Data\ORM\Hook\Enrichment;
 use ON\Data\ORM\Hook\Hooks;
 use ON\Data\ORM\Planning\Command;
-use ON\Data\ORM\Planning\ValueRef as PlanningValueRef;
-use function ON\Data\ORM\Support\collectionFieldColumn;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\Origin;
 use ON\Data\Policy\Exception\AccessDeniedException;
 use ON\Data\Query\SelectQuery;
 use function ON\Data\Query\x;
+use function ON\Data\Record\collectionFieldColumn;
+use ON\Data\Record\ValueRef as PlanningValueRef;
 use RuntimeException;
 
 /**

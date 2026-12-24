@@ -12,12 +12,12 @@ use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Planning\ExpectedAffectedRows;
-use ON\Data\ORM\Record\RecordStore;
 use function ON\Data\ORM\Relation\foreignKeyColumnMap;
 use function ON\Data\ORM\Relation\planForeignKey;
 use function ON\Data\ORM\Relation\relationOwnerCollection;
 use function ON\Data\ORM\Support\collectionFieldRef;
 use ON\Data\ORM\Write\ChangeSet;
+use ON\Data\Record\RecordStore;
 use RuntimeException;
 use function sprintf;
 

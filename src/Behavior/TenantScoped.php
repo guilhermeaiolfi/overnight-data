@@ -20,8 +20,6 @@ use ON\Data\ORM\Hook\CommandHook;
 use ON\Data\ORM\Hook\Hooks;
 use ON\Data\ORM\Hook\ReportHook;
 use ON\Data\ORM\Planning\Command;
-use ON\Data\ORM\Planning\ValueRef;
-use function ON\Data\ORM\Support\collectionFieldColumn;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\Policy\Exception\AccessDeniedException;
 use ON\Data\Query\Condition\ConditionInterface;
@@ -30,6 +28,8 @@ use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\SelectQuery;
 use function ON\Data\Query\x;
+use function ON\Data\Record\collectionFieldColumn;
+use ON\Data\Record\ValueRef;
 use WeakMap;
 
 /**

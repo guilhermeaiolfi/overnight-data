@@ -7,6 +7,7 @@ namespace Tests\ON\Data\Definition;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Plugin\CyclePlugin;
+use ON\Data\Definition\Registry;
 use PHPUnit\Framework\TestCase;
 use stdClass;
 use Tests\ON\Data\Fixture\CustomMapper;
@@ -14,6 +15,31 @@ use Tests\ON\Data\Fixture\CustomSource;
 
 final class RegistryCollectionTest extends TestCase
 {
+	public function testUniqueKeysTrackAuthoringAndRestoreLogicalAndPhysicalOrder(): void
+	{
+		$definitions = new Definitions();
+		$items = $definitions->collection('items');
+		$items->field('tenant', 'int')->column('tenant_id');
+		$code = $items->field('code', 'string');
+		self::assertSame([], $items->getUniqueKeys());
+		$items->unique(['tenant', 'code']);
+		self::assertSame([['tenant_id', 'code']], $items->getUniqueKeyColumns());
+		$items->primaryKey('tenant', 'code');
+		$items->unique(['code', 'tenant']);
+		self::assertSame(['tenant_id', 'code'], $items->getPrimaryKeyColumns());
+		$code->column('item_code');
+
+		$built = $definitions->build();
+		$payload = $built->toArray();
+		foreach ([$built, Registry::fromArray($payload)] as $registry) {
+			$collection = $registry->getCollection('items');
+			self::assertSame([['tenant', 'code'], ['code', 'tenant']], $collection->getUniqueKeys());
+			self::assertSame([['tenant_id', 'item_code'], ['item_code', 'tenant_id']], $collection->getUniqueKeyColumns());
+			self::assertSame(['tenant_id', 'item_code'], $collection->getPrimaryKeyColumns());
+			self::assertSame($payload, $registry->toArray());
+		}
+	}
+
 	public function testDefinitionsTrackCollectionsAndDefinitionFiles(): void
 	{
 		$definitions = new Definitions();

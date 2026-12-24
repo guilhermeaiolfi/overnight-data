@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace ON\Data\ORM\Record;
+namespace ON\Data\Record;
 
 use function array_diff;
 use function array_replace;
@@ -14,11 +14,6 @@ use function is_int;
 use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Key;
-use function ON\Data\ORM\Support\collectionFieldColumn;
-use function ON\Data\ORM\Support\collectionPrimaryKey;
-use function ON\Data\ORM\Support\collectionUniqueKeys;
-use function ON\Data\ORM\Support\extractKeyTuple;
-use function ON\Data\ORM\Support\specKey;
 use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
 use RuntimeException;
 use function spl_object_id;
@@ -234,7 +229,7 @@ final class RecordStore
 
 		// Check all declared unique keys against the merged row before publication.
 		$mergedFields = array_replace($record->fields(), $confirmedFields);
-		foreach (collectionUniqueKeys($collection) as $uk) {
+		foreach ($collection->getUniqueKeyColumns() as $uk) {
 			$tuple = extractKeyTuple($uk, $mergedFields);
 			if ($tuple === null) {
 				continue;
@@ -456,7 +451,7 @@ final class RecordStore
 	{
 		$found = null;
 
-		foreach (collectionUniqueKeys($collection) as $uk) {
+		foreach ($collection->getUniqueKeyColumns() as $uk) {
 			$tuple = extractKeyTuple($uk, $fields);
 			if ($tuple === null) {
 				continue;
@@ -482,7 +477,7 @@ final class RecordStore
 		$this->seedDeclaredIndexes($col);
 
 		$uniqueEntries = [];
-		foreach (collectionUniqueKeys($col) as $uk) {
+		foreach ($col->getUniqueKeyColumns() as $uk) {
 			$tuple = $record->scalarTuple($uk);
 			if ($tuple === null) {
 				continue;

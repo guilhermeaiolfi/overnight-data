@@ -7,7 +7,7 @@ namespace ON\Data\ORM\Write;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Key;
 use ON\Data\ORM\Persistence\Session;
-use ON\Data\ORM\Record\Record;
+use ON\Data\Record\Record;
 
 /**
  * Referência opaca a uma identidade na Session (devolvida por $session->identify()).

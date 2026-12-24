@@ -25,7 +25,8 @@ Before wrapping up, audit your changes for API ergonomics, naming, structure, an
   - `Mapper/` — value conversion (`ConversionGateway`, field types, representations, codecs) and recursive mapping runtime (`MapperManager`).
   - `Schema/` — `RepresentationSchema` (path + provenance model shared across Query and ORM).
   - `Query/` — database-independent `SelectQuery`, expressions, conditions, relation selection/loading, and result export.
-  - `ORM/` — `Persistence\Session`, `Record\RecordStore`, representation adoption/sync, relation persistence planning, and flush orchestration.
+  - `Record/` — shared record identity, indexes, coverage and value references.
+  - `ORM/` — `Persistence\Session`, representation adoption/sync, relation persistence planning, and flush orchestration.
   - `Database/` — logical query translation, schema integration and `SqlRuntimeFactory`. ON\Database owns connections, dialects and physical query execution.
   - `Support/` — small shared internal helpers (`DefinitionNode`, `Dot`).
   - Root: `DataRuntime.php`, `Key.php`.

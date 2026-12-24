@@ -9,8 +9,8 @@ use LogicException;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use ON\Data\ORM\Persistence\Session;
-use ON\Data\ORM\Record\Record;
-use ON\Data\ORM\Record\RecordStore;
+use ON\Data\Record\Record;
+use ON\Data\Record\RecordStore;
 use ON\Database\Database;
 use PHPUnit\Framework\TestCase;
 

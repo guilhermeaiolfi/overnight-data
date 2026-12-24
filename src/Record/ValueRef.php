@@ -2,12 +2,9 @@
 
 declare(strict_types=1);
 
-namespace ON\Data\ORM\Planning;
+namespace ON\Data\Record;
 
 use function array_key_exists;
-use ON\Data\ORM\Record\Record;
-use function ON\Data\ORM\Support\collectionFieldColumn;
-use function ON\Data\ORM\Support\collectionPrimaryKey;
 use RuntimeException;
 
 /** Referência simbólica a um valor ainda não materializado (ex.: PK gerada na Execution). */

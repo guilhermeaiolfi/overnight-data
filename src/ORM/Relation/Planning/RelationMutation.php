@@ -5,9 +5,9 @@ declare(strict_types=1);
 namespace ON\Data\ORM\Relation\Planning;
 
 use ON\Data\Definition\Relation\RelationInterface;
-use ON\Data\ORM\Record\Record;
 use ON\Data\ORM\Write\RelationLink;
 use ON\Data\ORM\Write\RelationReplace;
+use ON\Data\Record\Record;
 
 /** Local relation mutation passed to a stateless Planner::plan(). */
 final readonly class RelationMutation

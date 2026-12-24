@@ -15,10 +15,10 @@ use ON\Data\Definition\Field\Generator\When;
 use ON\Data\ORM\Hook\Enrichment;
 use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Planning\Command;
-use ON\Data\ORM\Planning\ValueRef;
 use ON\Data\ORM\Support\FieldValues;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\Origin;
+use ON\Data\Record\ValueRef;
 use RuntimeException;
 
 /** Field generator work attached to one command, using the ordinary hook dispatcher. */

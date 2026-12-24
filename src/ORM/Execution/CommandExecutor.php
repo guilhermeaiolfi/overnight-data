@@ -32,15 +32,14 @@ use ON\Data\ORM\Persistence\SessionAccess;
 use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Planning\NestedCreation;
-use ON\Data\ORM\Planning\ValueRef;
-use ON\Data\ORM\Record\Record;
-use function ON\Data\ORM\Support\collectionFieldColumn;
-use function ON\Data\ORM\Support\collectionPrimaryKey;
-use function ON\Data\ORM\Support\collectionUniqueKeys;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\FieldRef;
 use ON\Data\Query\Condition\ConditionTag;
 use ON\Data\Query\Scope\ScopeContext;
+use function ON\Data\Record\collectionFieldColumn;
+use function ON\Data\Record\collectionPrimaryKey;
+use ON\Data\Record\Record;
+use ON\Data\Record\ValueRef;
 use ON\Database\Database;
 use ON\Database\Query\Condition\ComparisonCondition;
 use ON\Database\Query\Condition\ConditionInterface;
@@ -214,7 +213,7 @@ final class CommandExecutor
 				generatedIdColumn: $missingPk,
 			);
 
-		$writeResult = $this->database->executeInsert($dbCmd, collectionUniqueKeys($col), $autoIncrement, $sequence);
+		$writeResult = $this->database->executeInsert($dbCmd, $col->getUniqueKeyColumns(), $autoIncrement, $sequence);
 		$affected = $writeResult->affectedRows;
 
 		$fetched = null;

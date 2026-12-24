@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace ON\Data\ORM\Sync;
 
-use ON\Data\ORM\Record\Record;
+use ON\Data\Record\Record;
 
 /** @internal Vínculos inferidos para uma relação que ainda não tinha baseline. */
 final readonly class DiscoveredRelation

@@ -4,6 +4,8 @@
 
 ## V2 development branch
 
+- Import `Record`, `RecordStore` and `ValueRef` from `ON\Data\Record`. Regenerate the Composer autoloader. Collections now expose `getUniqueKeys()` for logical fields and `getUniqueKeyColumns()` for physical columns, with the primary key first when present. Record rows still use column names in this migration step.
+
 - Built-in relations expose structural links via `RelationSchemaResolverInterface`. Existing direct implementations of `RelationInterface` can opt in. See the [extension guide](docs/definition-extension-guide.md#structural-links).
 
 Use `$session->records()` and `$session->relation($owner, $name)->attach($target)` or `detach($target)`. The public records property and the single-target shortcuts on Session were removed. Use `Plan` to add commands and `Enrich` to modify the current command in the transaction. Replace `Planning::write()` with a lookup via `primaryCommandFor()` and explicit command registration when needed. See the [hook boundaries](docs/orm/v2.md#hook-boundaries) for registry checks, rollback and nested creation.

@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace ON\Data\ORM\Record;
+namespace ON\Data\Record;
 
 use function array_diff;
 use function array_key_exists;
@@ -14,10 +14,6 @@ use function is_string;
 use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Key;
-use ON\Data\ORM\Planning\Attempt;
-use ON\Data\ORM\Planning\ValueRef;
-use function ON\Data\ORM\Support\collectionPrimaryKey;
-use function ON\Data\ORM\Support\extractKeyTuple;
 use OutOfBoundsException;
 
 /**

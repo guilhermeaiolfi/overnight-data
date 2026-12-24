@@ -8,13 +8,13 @@ use function array_diff;
 use function array_values;
 use function count;
 use LogicException;
-use ON\Data\ORM\Record\Record;
 use function ON\Data\ORM\Relation\zipRelationColumns;
 use ON\Data\ORM\Sync\CreatedDto;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\ORM\Write\Origin;
 use ON\Data\ORM\Write\RelationLink;
+use ON\Data\Record\Record;
 use WeakMap;
 
 /** @internal Binds synchronized provenance to the initial plan and its replacements for one flush. */

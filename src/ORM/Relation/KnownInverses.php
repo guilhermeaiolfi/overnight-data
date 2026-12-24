@@ -18,14 +18,14 @@ use ON\Data\ORM\Hook\PlanHook;
 use ON\Data\ORM\Hook\Planning;
 use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Planning\Command;
-use ON\Data\ORM\Record\Record;
-use ON\Data\ORM\Record\RecordStore;
-use function ON\Data\ORM\Support\collectionPrimaryKey;
 use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\ORM\Write\Origin;
 use ON\Data\ORM\Write\RelationLink;
 use ON\Data\ORM\Write\RelationReplace;
 use ON\Data\Query\Exception\RelationLoaderException;
+use function ON\Data\Record\collectionPrimaryKey;
+use ON\Data\Record\Record;
+use ON\Data\Record\RecordStore;
 use function spl_object_id;
 
 /** Expõe os deltas inversos nos hooks e nos comandos que realizam a escrita. */

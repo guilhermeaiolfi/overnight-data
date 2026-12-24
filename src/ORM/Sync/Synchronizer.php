@@ -31,18 +31,11 @@ use ON\Data\Definition\Relation\RelationSchemaResolverInterface;
 use ON\Data\Key;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\ORM\Persistence\Session;
-use ON\Data\ORM\Record\Record;
-use ON\Data\ORM\Record\RecordStore;
 use function ON\Data\ORM\Relation\foreignKeyColumnMap;
 use ON\Data\ORM\Relation\RelationMetadataResolver;
 use ON\Data\ORM\Representation\ProjectionTracker;
 use ON\Data\ORM\Representation\Sync\RepresentationReader;
 use ON\Data\ORM\Representation\TrackedRepresentation;
-use function ON\Data\ORM\Support\collectionFieldColumn;
-use function ON\Data\ORM\Support\collectionPrimaryKey;
-use function ON\Data\ORM\Support\collectionUniqueKeys;
-use function ON\Data\ORM\Support\extractKeyTuple;
-use function ON\Data\ORM\Support\specKey;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\ORM\Write\EntityRef;
@@ -51,6 +44,12 @@ use ON\Data\ORM\Write\PendingBulkWrite;
 use ON\Data\ORM\Write\RelationLink;
 use ON\Data\ORM\Write\RelationReplace;
 use ON\Data\ORM\Write\WriteIntent;
+use function ON\Data\Record\collectionFieldColumn;
+use function ON\Data\Record\collectionPrimaryKey;
+use function ON\Data\Record\extractKeyTuple;
+use ON\Data\Record\Record;
+use ON\Data\Record\RecordStore;
+use function ON\Data\Record\specKey;
 use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
 use ON\Data\Schema\RepresentationFieldSchema;
 use ON\Data\Schema\RepresentationSchema;
@@ -982,7 +981,7 @@ final class Synchronizer
 		if (! isset($this->uniqueSpecs[$name])) {
 			$pk = collectionPrimaryKey($collection);
 			$this->uniqueSpecs[$name] = array_values(array_filter(
-				collectionUniqueKeys($collection),
+				$collection->getUniqueKeyColumns(),
 				static fn (array $columns): bool => $columns !== $pk,
 			));
 		}

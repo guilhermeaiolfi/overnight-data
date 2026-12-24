@@ -45,6 +45,15 @@ class Collection extends DefinitionNode implements CollectionInterface
 	/** @var array<string, string>|null Derived column->field index memoized for sealed collections only. */
 	private ?array $columnToField = null;
 
+	/** @var non-empty-list<string>|null */
+	private ?array $primaryKeyColumns = null;
+
+	/** @var list<list<string>>|null */
+	private ?array $uniqueKeys = null;
+
+	/** @var list<list<string>>|null */
+	private ?array $uniqueKeyColumns = null;
+
 	/**
 	 * @param array<string, mixed> $values
 	 * @param array<string, array<string, mixed>> $rawChildren
@@ -518,13 +527,62 @@ class Collection extends DefinitionNode implements CollectionInterface
 
 	public function getPrimaryKeyColumns(): array
 	{
+		if ($this->primaryKeyColumns !== null) {
+			return $this->primaryKeyColumns;
+		}
+
 		$columns = [];
 		foreach ($this->getPrimaryKeyFields() as $field) {
 			$columns[] = $field->getColumn();
 		}
 
 		/** @var non-empty-list<string> $columns */
+		if ($this->isBuilt()) {
+			$this->primaryKeyColumns = $columns;
+		}
+
 		return $columns;
+	}
+
+	public function getUniqueKeys(): array
+	{
+		if ($this->uniqueKeys !== null) {
+			return $this->uniqueKeys;
+		}
+
+		$keys = $this->hasPrimaryKey() ? [$this->getPrimaryKey()] : [];
+		foreach ($this->getIndexes() as $index) {
+			if ($index['unique'] && ! in_array($index['fields'], $keys, true)) {
+				$keys[] = $index['fields'];
+			}
+		}
+
+		if ($this->isBuilt()) {
+			$this->uniqueKeys = $keys;
+		}
+
+		return $keys;
+	}
+
+	public function getUniqueKeyColumns(): array
+	{
+		if ($this->uniqueKeyColumns !== null) {
+			return $this->uniqueKeyColumns;
+		}
+
+		$keys = [];
+		foreach ($this->getUniqueKeys() as $fields) {
+			$columns = array_map(fn (string $name): string => $this->fields->get($name)->getColumn(), $fields);
+			if (! in_array($columns, $keys, true)) {
+				$keys[] = $columns;
+			}
+		}
+
+		if ($this->isBuilt()) {
+			$this->uniqueKeyColumns = $keys;
+		}
+
+		return $keys;
 	}
 
 	public function isCompositePrimaryKey(): bool
