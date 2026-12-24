@@ -62,7 +62,7 @@ final class LoadRuntime
 	 */
 	private array $observationBuffers = [];
 
-	/** @var array<int, array{LoadBranch, array<string, string>}> */
+	/** @var array<int, array{LoadBranch, array<string, true>}> */
 	private array $observedFields = [];
 
 	public function __construct(
@@ -224,7 +224,7 @@ final class LoadRuntime
 	}
 
 	/**
-	 * @param array<string, mixed> $row physical column => value
+	 * @param array<string, mixed> $row logical field => value
 	 */
 	public function observeRow(
 		LoadBranch $branch,
@@ -245,17 +245,17 @@ final class LoadRuntime
 	}
 
 	/**
-	 * @param list<string> $columns physical column names
+	 * @param list<string> $fields logical field names
 	 * @param list<mixed> $values
 	 */
 	public function observeSlice(
 		RelationLoadBranch $branch,
 		CollectionInterface $collection,
-		array $columns,
+		array $fields,
 		array $values,
 		RelationLoadKnowledge $coverage,
 	): void {
-		if (! $this->observe || $columns === []) {
+		if (! $this->observe || $fields === []) {
 			return;
 		}
 
@@ -266,7 +266,7 @@ final class LoadRuntime
 			'slices' => [],
 		];
 		$this->observationBuffers[$key]['slices'][] = [
-			'columns' => array_values($columns),
+			'fields' => array_values($fields),
 			'values' => array_values($values),
 			'coverage' => $coverage,
 		];
@@ -292,7 +292,7 @@ final class LoadRuntime
 			$id = spl_object_id($source);
 			$this->observedFields[$id] ??= [$source, []];
 			foreach ([...$pk, ...$fields] as $field) {
-				$this->observedFields[$id][1][$field] = $collection->getField($field)->getColumn();
+				$this->observedFields[$id][1][$field] = true;
 			}
 		}
 	}
@@ -617,15 +617,15 @@ final class LoadRuntime
 
 	private function finalizeObservations(bool $includeRoot = true): void
 	{
-		foreach ($this->observedFields as [$branch, $columns]) {
+		foreach ($this->observedFields as [$branch, $fields]) {
 			if (! $includeRoot && $branch === $this->rootBranch) {
 				continue;
 			}
 			foreach ($branch->getRecords() as $record) {
 				$row = [];
-				foreach ($columns as $field => $column) {
+				foreach ($fields as $field => $_) {
 					if (array_key_exists($field, $record->values)) {
-						$row[$column] = $record->values[$field];
+						$row[$field] = $record->values[$field];
 					}
 				}
 				$this->observeRow($branch, $branch->getCollection(), $row);

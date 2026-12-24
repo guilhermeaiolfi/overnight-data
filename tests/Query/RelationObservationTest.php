@@ -98,18 +98,18 @@ final class RelationObservationTest extends TestCase
 		self::assertSame([], $objects[2]->posts);
 		self::assertCount(1, $observations);
 		self::assertSame([
-			['id' => 10, 'author_id' => 1],
-			['id' => 20, 'author_id' => 1],
-			['id' => 30, 'author_id' => 2],
-			['id' => 40, 'author_id' => 2],
-			['id' => 50, 'author_id' => 2],
+			['id' => 10, 'authorId' => 1],
+			['id' => 20, 'authorId' => 1],
+			['id' => 30, 'authorId' => 2],
+			['id' => 40, 'authorId' => 2],
+			['id' => 50, 'authorId' => 2],
 		], $observations['posts']['rows']);
-		self::assertSame($this->slices('author_id', RelationLoadKnowledge::Full, 1, 2, 3), $observations['posts']['slices']);
+		self::assertSame($this->slices('authorId', RelationLoadKnowledge::Full, 1, 2, 3), $observations['posts']['slices']);
 
 		[$empty, , $emptyObservations] = $this->observe($query, 3);
 		self::assertSame([], $empty[0]->posts);
 		self::assertSame([], $emptyObservations['posts']['rows']);
-		self::assertSame($this->slices('author_id', RelationLoadKnowledge::Full, 3), $emptyObservations['posts']['slices']);
+		self::assertSame($this->slices('authorId', RelationLoadKnowledge::Full, 3), $emptyObservations['posts']['slices']);
 	}
 
 	public function testConditionProducesPartialEvidenceEvenWhenNoChildMatches(): void
@@ -121,8 +121,8 @@ final class RelationObservationTest extends TestCase
 		[$objects, , $observations] = $this->observe($query);
 
 		self::assertSame([['B'], [], []], array_map(static fn (stdClass $owner) => array_column($owner->posts, 'title'), $objects));
-		self::assertSame([['id' => 20, 'author_id' => 1]], $observations['posts']['rows']);
-		self::assertSame($this->slices('author_id', RelationLoadKnowledge::Partial, 1, 2, 3), $observations['posts']['slices']);
+		self::assertSame([['id' => 20, 'authorId' => 1]], $observations['posts']['rows']);
+		self::assertSame($this->slices('authorId', RelationLoadKnowledge::Partial, 1, 2, 3), $observations['posts']['slices']);
 	}
 
 	public function testHasManyPaginationReportsOnlyThePageForEachOwner(): void
@@ -134,8 +134,8 @@ final class RelationObservationTest extends TestCase
 		[$objects, , $observations] = $this->observe($query);
 
 		self::assertSame([['B'], ['D'], []], array_map(static fn (stdClass $owner) => array_column($owner->posts, 'title'), $objects));
-		self::assertSame([['id' => 20, 'author_id' => 1], ['id' => 40, 'author_id' => 2]], $observations['posts']['rows']);
-		self::assertSame($this->slices('author_id', RelationLoadKnowledge::Partial, 1, 2, 3), $observations['posts']['slices']);
+		self::assertSame([['id' => 20, 'authorId' => 1], ['id' => 40, 'authorId' => 2]], $observations['posts']['rows']);
+		self::assertSame($this->slices('authorId', RelationLoadKnowledge::Partial, 1, 2, 3), $observations['posts']['slices']);
 	}
 
 	public function testSeparateBelongsToObservesTheOwnersForeignKey(): void
@@ -147,7 +147,7 @@ final class RelationObservationTest extends TestCase
 		[$objects, , $observations] = $this->observe($query, 10);
 
 		self::assertSame(['name' => 'Ada'], get_object_vars($objects[0]->author));
-		self::assertSame([['id' => 10, 'author_id' => 1]], $observations['posts']['rows']);
+		self::assertSame([['id' => 10, 'authorId' => 1]], $observations['posts']['rows']);
 		self::assertSame([['id' => 1]], $observations['users']['rows']);
 		self::assertSame([], $observations['users']['slices']);
 	}
@@ -167,16 +167,16 @@ final class RelationObservationTest extends TestCase
 			[],
 		], array_map(static fn (stdClass $owner) => array_column($owner->tags, 'name'), $objects));
 		self::assertSame([['id' => 11], ['id' => 12], ['id' => 13]], $observations['tags']['rows']);
-		$pivots = array_column($observations['post_tags']['rows'], null, 'link_id');
+		$pivots = array_column($observations['post_tags']['rows'], null, 'id');
 		ksort($pivots);
 		self::assertSame([
-			101 => ['link_id' => 101, 'post_id' => 10, 'tag_id' => 11],
-			102 => ['link_id' => 102, 'post_id' => 10, 'tag_id' => 12],
-			103 => ['link_id' => 103, 'post_id' => 10, 'tag_id' => 13],
-			104 => ['link_id' => 104, 'post_id' => 20, 'tag_id' => 11],
-			105 => ['link_id' => 105, 'post_id' => 20, 'tag_id' => 13],
+			101 => ['id' => 101, 'postId' => 10, 'tagId' => 11],
+			102 => ['id' => 102, 'postId' => 10, 'tagId' => 12],
+			103 => ['id' => 103, 'postId' => 10, 'tagId' => 13],
+			104 => ['id' => 104, 'postId' => 20, 'tagId' => 11],
+			105 => ['id' => 105, 'postId' => 20, 'tagId' => 13],
 		], $pivots);
-		self::assertSame($this->slices('post_id', RelationLoadKnowledge::Full, 10, 20, 30), $observations['post_tags']['slices']);
+		self::assertSame($this->slices('postId', RelationLoadKnowledge::Full, 10, 20, 30), $observations['post_tags']['slices']);
 	}
 
 	public function testManyToManyPaginationPreservesEachOwnersPivotKeys(): void
@@ -189,10 +189,10 @@ final class RelationObservationTest extends TestCase
 
 		self::assertSame([['orm'], ['storage'], []], array_map(static fn (stdClass $owner) => array_column($owner->tags, 'name'), $objects));
 		self::assertSame([
-			['link_id' => 102, 'post_id' => 10, 'tag_id' => 12],
-			['link_id' => 105, 'post_id' => 20, 'tag_id' => 13],
+			['id' => 102, 'postId' => 10, 'tagId' => 12],
+			['id' => 105, 'postId' => 20, 'tagId' => 13],
 		], $observations['post_tags']['rows']);
-		self::assertSame($this->slices('post_id', RelationLoadKnowledge::Partial, 10, 20, 30), $observations['post_tags']['slices']);
+		self::assertSame($this->slices('postId', RelationLoadKnowledge::Partial, 10, 20, 30), $observations['post_tags']['slices']);
 	}
 
 	/** ACL-008 */
@@ -207,8 +207,8 @@ final class RelationObservationTest extends TestCase
 		[$objects, , $observations] = $this->observe($query, 10);
 
 		self::assertSame(['php', 'orm'], array_column($objects[0]->tags, 'name'));
-		self::assertSame([101, 102], array_column($observations['post_tags']['rows'], 'link_id'));
-		self::assertSame($this->slices('post_id', RelationLoadKnowledge::Partial, 10), $observations['post_tags']['slices']);
+		self::assertSame([101, 102], array_column($observations['post_tags']['rows'], 'id'));
+		self::assertSame($this->slices('postId', RelationLoadKnowledge::Partial, 10), $observations['post_tags']['slices']);
 	}
 
 	/** REL-004 */
@@ -223,7 +223,7 @@ final class RelationObservationTest extends TestCase
 		self::assertSame([10, 20], array_column($result['rows'], 'id'));
 		self::assertCount(1, $result['observations']);
 		self::assertSame($this->registry->getCollection('posts'), $result['observations'][0]['collection']);
-		self::assertSame($this->slices('author_id', RelationLoadKnowledge::Full, 1), $result['observations'][0]['slices']);
+		self::assertSame($this->slices('authorId', RelationLoadKnowledge::Full, 1), $result['observations'][0]['slices']);
 		self::assertFalse($query->hasSelectedRelations());
 
 		$this->expectException(AccessDeniedException::class);
@@ -288,11 +288,11 @@ final class RelationObservationTest extends TestCase
 		return $tracked;
 	}
 
-	/** @return list<array{columns: list<string>, values: list<int>, coverage: RelationLoadKnowledge}> */
-	private function slices(string $column, RelationLoadKnowledge $coverage, int ...$ids): array
+	/** @return list<array{fields: list<string>, values: list<int>, coverage: RelationLoadKnowledge}> */
+	private function slices(string $field, RelationLoadKnowledge $coverage, int ...$ids): array
 	{
 		return array_map(
-			static fn (int $id): array => ['columns' => [$column], 'values' => [$id], 'coverage' => $coverage],
+			static fn (int $id): array => ['fields' => [$field], 'values' => [$id], 'coverage' => $coverage],
 			$ids,
 		);
 	}

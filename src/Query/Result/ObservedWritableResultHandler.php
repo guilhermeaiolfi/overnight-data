@@ -11,13 +11,13 @@ use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RepresentationSchema;
 
 /**
- * Extended writable result handler that receives physical row and slice
+ * Extended writable result handler that receives logical row and slice
  * observations captured by {@see LoadRuntime} and relation loaders during a
- * successful fetch. Row keys are physical column names and values use the
+ * successful fetch. Row keys are logical field names and values use the
  * query executor's mapped representation.
  *
  * @phpstan-type ObservedSlice array{
- *     columns: list<string>,
+ *     fields: list<string>,
  *     values: list<mixed>,
  *     coverage: RelationLoadKnowledge,
  * }
@@ -30,7 +30,7 @@ use ON\Data\Schema\RepresentationSchema;
 interface ObservedWritableResultHandler extends WritableResultHandler
 {
 	/**
-	 * Track materialized writable objects along with physical relation
+	 * Track materialized writable objects along with logical relation
 	 * observations captured during fetch. Called in place of {@see track()}
 	 * once the full fetch succeeds.
 	 *

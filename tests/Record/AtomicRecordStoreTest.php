@@ -14,6 +14,29 @@ use RuntimeException;
 
 final class AtomicRecordStoreTest extends TestCase
 {
+	public function testFullEmptySliceEvictsByAliasOfCompositePrimaryKey(): void
+	{
+		$definitions = new Definitions();
+		$links = $definitions->collection('links')->primaryKey('postId', 'tagId');
+		$links->field('postId', 'int')->column('post_id');
+		$links->field('legacyPostId', 'int')->column('post_id');
+		$links->field('tagId', 'int');
+		$links = $definitions->build()->getCollection('links');
+		$store = new RecordStore();
+		$stale = $store->ingest($links, ['postId' => 1, 'tagId' => 11]);
+		$other = $store->ingest($links, ['postId' => 2, 'tagId' => 11]);
+		$store->observe([[
+			'collection' => $links,
+			'rows' => [],
+			'slices' => [['fields' => ['legacyPostId'], 'values' => [1], 'coverage' => Coverage::Full]],
+		]]);
+
+		self::assertSame([], $store->findBy($links, ['postId'], [1]));
+		self::assertSame(Coverage::Full, $store->coverage($links, ['postId'], [1]));
+		self::assertSame([$other], $store->recordsOf($links));
+		self::assertFalse($stale->isDeleted());
+	}
+
 	public function testFailedBatchRestoresReferencesIndexesOrderAndCoverage(): void
 	{
 		$definitions = new Definitions();

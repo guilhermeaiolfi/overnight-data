@@ -7,7 +7,6 @@ namespace ON\Data\ORM\Relation;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Relation\Planning\RelationMutation;
-use function ON\Data\ORM\Support\recordObservations;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
@@ -38,7 +37,7 @@ final class RelationDispatcher
 			foreach ($result['rows'] as $row) {
 				$records[] = $memory->ingest($target, $row);
 			}
-			$memory->observe(recordObservations($result['observations']));
+			$memory->observe($result['observations']);
 
 			// Use this read's observations, even when a complete older index survives.
 			$coverage = RelationCoverage::Unknown;

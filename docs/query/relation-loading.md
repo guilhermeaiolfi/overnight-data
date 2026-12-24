@@ -257,3 +257,7 @@ Each cached relation branch is its own query source. When a query is copied, rel
 The loader follows the owner-to-pivot and pivot-to-target schemas for batched reads, joins and correlated subqueries. The pivot keeps its own identity when observed by a session. ORM navigation and writes use the same logical field pairs, independently of the presence or order of DDL foreign key specifications.
 
 For set-valued writes with a separate pivot ID, declare a unique key over the pair of endpoint keys and enforce it in the database. This lets replacement keep an existing link and its extra fields when inserting the requested set.
+
+## Observations for writable results
+
+Loaders report logical fields to `LoadRuntime::observeRow()` and the ordered logical key fields to `observeSlice()`. M2M reports pivot identities and both references separately from target identities. A full empty slice records an observed absence for that owner. A partial slice cannot erase a previously known complete membership. The session receives observations after all branches succeed. The selected order and paths belong to the projection, outside the shared records.

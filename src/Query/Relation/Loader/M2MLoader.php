@@ -89,19 +89,17 @@ final class M2MLoader extends AbstractLoader implements RelationNavigatorInterfa
 
 		$runtime->setQueryContext($branch, $query, $query);
 
-		$throughInnerAliases = [];
-		$throughAliasesByField = [];
+		$ownerAliases = [];
 
 		foreach ($parentToThrough->getRightFields() as $fieldName) {
-			$alias = $runtime->selectAuxiliaryColumn($branch, $throughSource->field($fieldName));
-			$throughInnerAliases[] = $alias;
-			$throughAliasesByField[$fieldName] = $alias;
+			$ownerAliases[$fieldName] = $runtime->selectAuxiliaryColumn($branch, $throughSource->field($fieldName));
 		}
 
 		$throughCollection = $toPivot->target;
 		$targetCollection = $toTarget->target;
 		$observing = $runtime->isObserving();
-		$throughColumnMap = [];
+		$throughInnerAliases = array_values($ownerAliases);
+		$throughAliasesByField = [];
 		$throughRequiredFields = [];
 
 		if ($observing) {
@@ -114,13 +112,7 @@ final class M2MLoader extends AbstractLoader implements RelationNavigatorInterfa
 			]));
 
 			foreach ($throughObservedFields as $fieldName) {
-				if (! isset($throughAliasesByField[$fieldName])) {
-					$throughAliasesByField[$fieldName] = $runtime->selectAuxiliaryColumn($branch, $throughSource->field($fieldName));
-				}
-				$throughColumnMap[$fieldName] = [
-					'alias' => $throughAliasesByField[$fieldName],
-					'column' => $throughCollection->getField($fieldName)->getColumn(),
-				];
+				$throughAliasesByField[$fieldName] = $ownerAliases[$fieldName] ?? $runtime->selectAuxiliaryColumn($branch, $throughSource->field($fieldName));
 			}
 
 			$branch->requireFields($throughToTarget->getRightFields());
@@ -135,11 +127,11 @@ final class M2MLoader extends AbstractLoader implements RelationNavigatorInterfa
 				$throughInnerAliases,
 				$observing,
 				$throughCollection,
-				$throughColumnMap,
+				$throughAliasesByField,
 				$throughRequiredFields,
 			): ?ResultRecord {
 				if ($observing) {
-					$pivotRow = self::observedPivotRow($row, $throughColumnMap, $throughRequiredFields);
+					$pivotRow = self::observedPivotRow($row, $throughAliasesByField, $throughRequiredFields);
 					if ($pivotRow !== null) {
 						$runtime->observeRow($branch, $throughCollection, $pivotRow);
 					}
@@ -279,22 +271,22 @@ final class M2MLoader extends AbstractLoader implements RelationNavigatorInterfa
 
 	/**
 	 * @param array<string, mixed> $row
-	 * @param array<string, array{alias: string, column: string}> $columns
+	 * @param array<string, string> $aliasesByField
 	 * @param list<string> $identityFields
 	 * @return array<string, mixed>|null
 	 */
-	private static function observedPivotRow(array $row, array $columns, array $identityFields): ?array
+	private static function observedPivotRow(array $row, array $aliasesByField, array $identityFields): ?array
 	{
 		foreach ($identityFields as $field) {
-			if (($row[$columns[$field]['alias']] ?? null) === null) {
+			if (($row[$aliasesByField[$field]] ?? null) === null) {
 				return null;
 			}
 		}
 
 		$pivot = [];
-		foreach ($columns as ['alias' => $alias, 'column' => $column]) {
+		foreach ($aliasesByField as $field => $alias) {
 			if (array_key_exists($alias, $row)) {
-				$pivot[$column] = $row[$alias];
+				$pivot[$field] = $row[$alias];
 			}
 		}
 

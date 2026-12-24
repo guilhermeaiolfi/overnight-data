@@ -50,7 +50,6 @@ use ON\Data\ORM\Representation\TrackedRepresentation;
 use ON\Data\ORM\Representation\WritableProjectionHydrator;
 use function ON\Data\ORM\Support\collectionFieldColumn;
 use function ON\Data\ORM\Support\collectionPrimaryKey;
-use function ON\Data\ORM\Support\recordObservations;
 use ON\Data\ORM\Sync\Synchronizer;
 use ON\Data\ORM\Sync\SyncObservationSnapshot;
 use ON\Data\ORM\Write\BulkBuilder;
@@ -278,7 +277,7 @@ final class Session implements Hooks, ObservedWritableResultHandler
 			$observations
 		): void {
 			$this->hydrator->track($query, $schema, $rawRows, $objects);
-			$this->records->observe(recordObservations($observations));
+			$this->records->observe($observations);
 		}));
 	}
 

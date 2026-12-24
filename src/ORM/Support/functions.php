@@ -62,22 +62,6 @@ function recordColumns(Record $record): array
 	return $columns;
 }
 
-/** Convert the query observation protocol to logical store inputs. */
-function recordObservations(array $observations): array
-{
-	foreach ($observations as $i => $observation) {
-		$collection = $observation['collection'];
-		$observations[$i]['rows'] = array_map($collection->mapRowFromColumns(...), $observation['rows']);
-		foreach ($observation['slices'] as $j => $slice) {
-			$slice['fields'] = array_map($collection->getFieldNameByColumn(...), $slice['columns']);
-			unset($slice['columns']);
-			$observations[$i]['slices'][$j] = $slice;
-		}
-	}
-
-	return $observations;
-}
-
 /**
  * Cria FieldRef (subclasse de ON\Database\Query\Expression\ColumnExpr) mapeando
  * campo lógico -> coluna física e preservando coleção de origem + nome lógico.

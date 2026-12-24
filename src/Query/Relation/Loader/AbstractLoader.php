@@ -241,15 +241,12 @@ abstract class AbstractLoader implements LoaderInterface
 		CollectionInterface $collection,
 		array $references,
 	): void {
-		$columns = [];
-		foreach ($pairing->getRightFields() as $field) {
-			$columns[] = $collection->getField($field)->getColumn();
-		}
+		$rightFields = $pairing->getRightFields();
 		$leftFields = $pairing->getLeftFields();
 		$coverage = $this->resolveSliceCoverage($branch);
 		foreach ($references as $reference) {
 			$values = array_map(static fn (string $field) => $reference[$field], $leftFields);
-			$runtime->observeSlice($branch, $collection, $columns, $values, $coverage);
+			$runtime->observeSlice($branch, $collection, $rightFields, $values, $coverage);
 		}
 	}
 

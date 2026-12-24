@@ -177,7 +177,10 @@ final class RecordStore implements RecordIndexInterface
 						}
 						$this->remember($record);
 						// A tupla antiga deixou de fazer parte do recorte. Não inferir DELETE.
-						if (array_diff($fields, $collection->hasPrimaryKey() ? $collection->getPrimaryKey() : []) === []) {
+						if ($collection->hasPrimaryKey() && array_diff(
+							self::canonicalFields($collection, $fields),
+							self::canonicalFields($collection, $collection->getPrimaryKey()),
+						) === []) {
 							$this->evict($record);
 						} else {
 							$this->deindex($record);
@@ -552,6 +555,15 @@ final class RecordStore implements RecordIndexInterface
 	/** @param list<string> $fields */
 	private static function fieldSpec(CollectionInterface $collection, array $fields): string
 	{
+		return specKey(self::canonicalFields($collection, $fields));
+	}
+
+	/**
+	 * @param list<string> $fields
+	 * @return list<string>
+	 */
+	private static function canonicalFields(CollectionInterface $collection, array $fields): array
+	{
 		$aliases = $collection->getFieldAliases();
 		if ($aliases !== []) {
 			foreach ($fields as $i => $name) {
@@ -559,7 +571,7 @@ final class RecordStore implements RecordIndexInterface
 			}
 		}
 
-		return specKey($fields);
+		return $fields;
 	}
 
 	private function seedDeclaredIndexes(CollectionInterface $collection): void
