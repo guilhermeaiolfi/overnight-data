@@ -94,6 +94,9 @@ final class BulkUpdateReadbackTest extends TestCase
 		self::assertSame(['PUBLISH', 'seed', 'seed'], $this->labels());
 		// Lock keys, update, read values, check scope and validate the tenant before commit.
 		self::assertCount(5, $this->pdo->statements);
+		foreach (array_slice($this->pdo->statements, 0, 2) as $sql) {
+			self::assertSame(1, substr_count($sql, 'tenant_id'), $sql);
+		}
 		$this->pdo->statements = [];
 		$this->session->flush();
 		self::assertSame([], $this->pdo->statements);

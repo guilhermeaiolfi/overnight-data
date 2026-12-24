@@ -23,6 +23,7 @@ use ON\Data\ORM\Record\RecordStore;
 use ON\Data\ORM\Relation\Planning\RelationMutation;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\ChangeSet;
+use ON\Data\ORM\Write\FieldRef;
 use ON\Data\ORM\Write\RelationLink;
 use ON\Data\Policy\Exception\AccessDeniedException;
 use ON\Data\Query\Scope\ScopeContext;
@@ -399,10 +400,48 @@ final readonly class SessionAccess
 		$visible = $this->visible($col, $scope);
 		$guards = $this->localGuards($visible) ?? [$this->membershipGuard($col, $visible)];
 		foreach ($guards as $guard) {
+			if (! $where->isEmpty()) {
+				$guard = $this->mergeCapturedFilter($col, $where, $guard);
+			}
 			$where->addItem($guard);
 		}
 
 		return true;
+	}
+
+	/** Read and write scopes may share a name but differ by operation. Keep the write guard. */
+	private function mergeCapturedFilter(CollectionInterface $col, ConditionList $where, ConditionItem $guard): ConditionItem
+	{
+		$required = $guard->getCondition();
+		if (! $required instanceof ComparisonCondition
+			|| ! $required->left instanceof ColumnExpr
+			|| ! $required->right instanceof LiteralExpr
+		) {
+			return $guard;
+		}
+
+		foreach ($where->getItems() as $item) {
+			$filter = $item->getCondition();
+			if (! $filter instanceof ComparisonCondition
+				|| ! $filter->left instanceof FieldRef
+				|| ! $filter->right instanceof LiteralExpr
+				|| $filter->operator !== $required->operator
+				|| $filter->left->name !== $required->left->name
+				|| $filter->right->value !== $required->right->value
+				|| $filter->left->qualifier !== SchemaNaming::tableName($this->database->table($col->getTable())->qualifiedName())
+			) {
+				continue;
+			}
+
+			$where->removeWhere(static fn (ConditionItem $entry): bool => $entry === $item);
+			$guard = new ConditionItem(
+				$required,
+				[...$item->getTagSet()->all(), ...$guard->getTagSet()->all()],
+				$guard->getMeta() + $item->getMeta(),
+			);
+		}
+
+		return $guard;
 	}
 
 	/** @return ?list<ConditionItem> */
