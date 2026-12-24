@@ -93,6 +93,9 @@ final class Synchronizer
 	/** @var list<array{owner: Record, change: RelationLink|RelationReplace}> */
 	private array $queuedRelations = [];
 
+	/** @var array<int, array<string, array{snapshot: ReplacementSnapshot, targets: array<int, Record>, edits: array<int, bool>}>> */
+	private array $replacements = [];
+
 	/** @var array<int, WriteIntent> */
 	private array $pendingObjectIntents = [];
 
@@ -126,7 +129,7 @@ final class Synchronizer
 	}
 
 	/**
-	 * @param list<WriteIntent|PendingBulkWrite|ChangeSet|Record|array{owner: Record, change: RelationLink|RelationReplace}> $pending
+	 * @param list<WriteIntent|PendingBulkWrite|ChangeSet|Record|array{owner: Record, change: RelationLink|RelationReplace, snapshot?: ?ReplacementSnapshot}> $pending
 	 * @return list<ChangeSet>
 	 */
 	public function synchronize(
@@ -148,6 +151,24 @@ final class Synchronizer
 		$extraChanges = [];
 
 		try {
+			foreach ($pending as $item) {
+				if (! is_array($item) || ! isset($item['snapshot'])) {
+					continue;
+				}
+				$targets = [];
+				foreach ($item['change']->targets as $target) {
+					$targets[spl_object_id($target)] = $target;
+				}
+				$this->replacements[spl_object_id($item['owner'])][$item['change']->relation] = [
+					'snapshot' => $item['snapshot'],
+					'targets' => $targets,
+					'edits' => [],
+				];
+			}
+			if ($this->replacements !== []) {
+				$pending = array_values(array_filter($pending, fn ($item) => ! is_array($item) || ! isset($item['snapshot'])
+					|| $this->replacements[spl_object_id($item['owner'])][$item['change']->relation]['snapshot'] === $item['snapshot']));
+			}
 			$phases = $this->submissionPhases($pending);
 			$dtoPhases = $this->indexWriteIntents($pending, $observations, $phases);
 			$this->reader = new RepresentationReader($this->gateway);
@@ -196,6 +217,18 @@ final class Synchronizer
 				}
 			}
 
+			// Include edits discovered by write intents submitted after the replacement.
+			foreach ($this->queuedRelations as $i => ['owner' => $owner, 'change' => $delta]) {
+				if (! $delta instanceof RelationReplace) {
+					continue;
+				}
+				$replacement = $this->replacements[spl_object_id($owner)][$delta->relation] ?? null;
+				if ($replacement !== null) {
+					$targets = array_values($replacement['targets']);
+					$observations->recordReplacement($owner, $delta->relation, $targets);
+					$this->queuedRelations[$i]['change'] = new RelationReplace($delta->relation, $targets, $delta->origin, $delta->submissionPhase);
+				}
+			}
 			$this->validateRelationGraph();
 			$this->applyQueuedRelations();
 			$result = $this->finalizeChangeSets($pendingDeletes, $extraChanges);
@@ -212,6 +245,7 @@ final class Synchronizer
 			$this->references = null;
 			$this->scalarContributions = [];
 			$this->queuedRelations = [];
+			$this->replacements = [];
 			$this->pendingObjectIntents = [];
 			$this->traversedOids = [];
 			$this->uniqueSpecs = [];
@@ -224,7 +258,7 @@ final class Synchronizer
 	}
 
 	/**
-	 * @param list<WriteIntent|PendingBulkWrite|ChangeSet|Record|array{owner: Record, change: RelationLink|RelationReplace}> $pending
+	 * @param list<WriteIntent|PendingBulkWrite|ChangeSet|Record|array{owner: Record, change: RelationLink|RelationReplace, snapshot?: ?ReplacementSnapshot}> $pending
 	 * @return list<int>
 	 */
 	private function submissionPhases(array $pending): array
@@ -287,7 +321,7 @@ final class Synchronizer
 	}
 
 	/**
-	 * @param list<WriteIntent|PendingBulkWrite|ChangeSet|Record|array{owner: Record, change: RelationLink|RelationReplace}> $pending
+	 * @param list<WriteIntent|PendingBulkWrite|ChangeSet|Record|array{owner: Record, change: RelationLink|RelationReplace, snapshot?: ?ReplacementSnapshot}> $pending
 	 * @param list<int> $phases
 	 * @return array<int, int>
 	 */
@@ -608,6 +642,11 @@ final class Synchronizer
 					? $schema->getRelation($relProp)->getRelatedSchema()
 					: null;
 
+				if (isset($this->replacements[spl_object_id($ownerRecord)][$relName])) {
+					$this->applyLocalEdits($ownerDto, $ownerRecord, $relProp, $relDef, $props[$relProp], $childSchema, $representations, $meta['members']);
+
+					continue;
+				}
 				$currentMembers = $this->extractMemberRecords(
 					$props[$relProp],
 					$meta['singular'],
@@ -706,6 +745,38 @@ final class Synchronizer
 		}
 	}
 
+	private function applyLocalEdits(
+		object $dto,
+		Record $owner,
+		string $path,
+		RelationInterface $relation,
+		mixed $items,
+		?RepresentationSchema $schema,
+		ProjectionTracker $tracker,
+		array $baseline,
+	): void {
+		if ($items !== null && ! is_array($items)) {
+			throw new RuntimeException('To-many relation property must be an array or null.');
+		}
+		$replacement = &$this->replacements[spl_object_id($owner)][$relation->getName()];
+		[$added, $removed] = $replacement['snapshot']->changes($dto, $path, $items ?? [], $tracker, $baseline, $this->pendingObjectIntents);
+		$links = $this->extractMemberRecords($added, false, $relation, $schema, true, $tracker);
+		foreach ([false => $removed, true => $links] as $link => $members) {
+			foreach ($members as $record) {
+				$id = spl_object_id($record);
+				if (isset($replacement['edits'][$id]) && $replacement['edits'][$id] !== (bool) $link) {
+					throw new RuntimeException("Conflicting relation intents on '{$relation->getName()}' after replacement.");
+				}
+				$replacement['edits'][$id] = (bool) $link;
+				if ($link) {
+					$replacement['targets'][$id] = $record;
+				} else {
+					unset($replacement['targets'][$id]);
+				}
+			}
+		}
+	}
+
 	private function syncUnknownRelation(
 		object $ownerDto,
 		Record $ownerRecord,
@@ -717,6 +788,12 @@ final class Synchronizer
 		ProjectionTracker $representations,
 	): void {
 		$this->activeObservations?->recordRelation($ownerDto, $property, $value);
+		if (isset($this->replacements[spl_object_id($ownerRecord)][$relation->getName()])) {
+			$this->applyLocalEdits($ownerDto, $ownerRecord, $property, $relation, $value, $childSchema, $representations, []);
+			$this->activeObservations?->recordNewRelation(new DiscoveredRelation($ownerDto, $property, $relation->getName(), false, []));
+
+			return;
+		}
 		$members = $this->extractMemberRecords($value, $singular, $relation, $childSchema, true, $representations);
 		if ($members === []) {
 			return;

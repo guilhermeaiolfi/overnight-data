@@ -23,6 +23,9 @@ final class ProjectionTracker
 	/** @var WeakMap<object, TrackedRepresentation> */
 	private WeakMap $representations;
 
+	/** @var WeakMap<Record, WeakMap<object, true>>|null Built on the first replacement. */
+	private ?WeakMap $byOwner = null;
+
 	/** @var list<object>|null */
 	private ?array $attachedDuringRead = null;
 
@@ -42,6 +45,9 @@ final class ProjectionTracker
 			$read();
 		} catch (Throwable $error) {
 			foreach ($this->attachedDuringRead as $dto) {
+				if ($this->byOwner !== null) {
+					unset($this->byOwner[$this->representations[$dto]->rootRecord()][$dto]);
+				}
 				unset($this->representations[$dto]);
 			}
 
@@ -57,7 +63,33 @@ final class ProjectionTracker
 		if ($this->attachedDuringRead !== null && ! isset($this->representations[$dto])) {
 			$this->attachedDuringRead[] = $dto;
 		}
+		if ($this->byOwner !== null) {
+			if (isset($this->representations[$dto])) {
+				unset($this->byOwner[$this->representations[$dto]->rootRecord()][$dto]);
+			}
+			$this->byOwner[$tracked->rootRecord()] ??= new WeakMap();
+			$this->byOwner[$tracked->rootRecord()][$dto] = true;
+		}
 		$this->representations[$dto] = $tracked;
+	}
+
+	/** @return iterable<object, TrackedRepresentation> */
+	public function projectionsOf(Record $owner): iterable
+	{
+		if ($this->byOwner === null) {
+			$this->byOwner = new WeakMap();
+			foreach ($this->representations as $dto => $tracked) {
+				$this->byOwner[$tracked->rootRecord()] ??= new WeakMap();
+				$this->byOwner[$tracked->rootRecord()][$dto] = true;
+			}
+		}
+
+		foreach ($this->byOwner[$owner] ?? [] as $dto => $_) {
+			$tracked = $this->representations[$dto];
+			if (! $tracked->ignored) {
+				yield $dto => $tracked;
+			}
+		}
 	}
 
 	/**

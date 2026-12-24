@@ -205,7 +205,7 @@ final class Reconciler
 				continue;
 			}
 			$members = array_filter($relation->members, static fn (Record $member): bool => ! $member->isDeleted());
-			if ($members === []) {
+			if ($members === [] && $relation->members !== []) {
 				continue;
 			}
 
@@ -368,6 +368,7 @@ final class Reconciler
 				$meta,
 				$current,
 				$observed,
+				$evidence->replacementOrder($rec, $relName),
 				$nav,
 				$lateEdit,
 				$removed,
@@ -494,6 +495,7 @@ final class Reconciler
 		array $meta,
 		mixed $current,
 		mixed $observed,
+		?array $replacementOrder,
 		array $nav,
 		bool $lateEdit,
 		array $removed,
@@ -576,6 +578,23 @@ final class Reconciler
 					$reconciledRecords[] = $member;
 				}
 			}
+		}
+
+		if ($isFullUnfilteredDto && $replacementOrder !== null) {
+			// Order only the members confirmed by navigation, never infer membership from intent.
+			$byId = [];
+			foreach ($reconciledRecords as $i => $record) {
+				$byId[spl_object_id($record)] = [$record, $reconciledObjects[$i]];
+			}
+			$ordered = [];
+			foreach ($replacementOrder as $record) {
+				$id = spl_object_id($record);
+				if (isset($byId[$id])) {
+					$ordered[$id] = $byId[$id];
+				}
+			}
+			$reconciledRecords = array_column($ordered + $byId, 0);
+			$reconciledObjects = array_column($ordered + $byId, 1);
 		}
 
 		if ($current === $reconciledObjects) {

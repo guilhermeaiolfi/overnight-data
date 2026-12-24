@@ -52,6 +52,7 @@ use ON\Data\ORM\Representation\TrackedRepresentation;
 use ON\Data\ORM\Representation\WritableProjectionHydrator;
 use function ON\Data\ORM\Support\collectionFieldColumn;
 use function ON\Data\ORM\Support\collectionPrimaryKey;
+use ON\Data\ORM\Sync\ReplacementSnapshot;
 use ON\Data\ORM\Sync\Synchronizer;
 use ON\Data\ORM\Sync\SyncObservationSnapshot;
 use ON\Data\ORM\Write\BulkBuilder;
@@ -116,9 +117,9 @@ final class Session implements Hooks, ObservedWritableResultHandler
 	 * - WriteIntent (create/update)
 	 * - PendingBulkWrite (bulk update/delete)
 	 * - Record (remoção individual)
-	 * - array{owner: Record, change: RelationLink|RelationReplace} (relação explícita)
+	 * - array{owner: Record, change: RelationLink|RelationReplace, snapshot?: ?ReplacementSnapshot} (relação explícita)
 	 *
-	 * @var list<WriteIntent|PendingBulkWrite|ChangeSet|Record|array{owner: Record, change: RelationLink|RelationReplace}>
+	 * @var list<WriteIntent|PendingBulkWrite|ChangeSet|Record|array{owner: Record, change: RelationLink|RelationReplace, snapshot?: ?ReplacementSnapshot}>
 	 */
 	private array $pending = [];
 
@@ -129,6 +130,9 @@ final class Session implements Hooks, ObservedWritableResultHandler
 
 	private readonly Database $database;
 	private readonly ConversionGateway $gateway;
+
+	/** @var WeakMap<Record, WeakMap<WriteIntent, true>>|null */
+	private ?WeakMap $pendingObjects = null;
 	private readonly QueryExecutorInterface $queryExecutor;
 	private readonly SessionAccess $access;
 
@@ -396,6 +400,7 @@ final class Session implements Hooks, ObservedWritableResultHandler
 		$record = new Record($col);
 
 		$intent = new WriteIntent($this, $col, ChangeOperation::Create, $data, $record, $this->gateway, $schema, $initialKey);
+		$this->indexPendingObject($intent);
 		$this->pending[] = $intent;
 
 		return $intent;
@@ -494,6 +499,18 @@ final class Session implements Hooks, ObservedWritableResultHandler
 				return true;
 			},
 		));
+	}
+
+	/** @internal Index object writes without retaining completed or cancelled intents. */
+	public function indexPendingObject(WriteIntent $intent): void
+	{
+		if ($intent->targetObject() === null || $intent->isTrackedDtoUpdate()) {
+			return;
+		}
+		$record = $intent->internalRecord();
+		$this->pendingObjects ??= new WeakMap();
+		$this->pendingObjects[$record] ??= new WeakMap();
+		$this->pendingObjects[$record][$intent] = true;
 	}
 
 	/** @internal */
@@ -683,7 +700,17 @@ final class Session implements Hooks, ObservedWritableResultHandler
 		foreach ($targets as $t) {
 			$resolved[] = $this->resolveRelationTarget($relDef, $t);
 		}
-		$this->pending[] = ['owner' => $ownerRec, 'change' => new RelationReplace($relation, $resolved, Origin::User)];
+		$this->pending[] = [
+			'owner' => $ownerRec,
+			'change' => new RelationReplace($relation, $resolved, Origin::User),
+			'snapshot' => $relDef->getCardinality()->isMany() ? new ReplacementSnapshot(
+				$this->representations,
+				$ownerRec,
+				$relation,
+				new RepresentationReader($this->gateway),
+				$this->pendingObjects[$ownerRec] ?? [],
+			) : null,
+		];
 
 		return $this;
 	}
@@ -722,7 +749,7 @@ final class Session implements Hooks, ObservedWritableResultHandler
 			}
 		}
 
-		$this->pending[] = ['owner' => $ownerRec, 'change' => new RelationReplace($relation, [], Origin::User)];
+		$this->replace($owner, $relation, []);
 	}
 
 	/**
@@ -773,7 +800,7 @@ final class Session implements Hooks, ObservedWritableResultHandler
 		});
 
 		$stage = 'execution';
-		/** @var list<WriteIntent|PendingBulkWrite|ChangeSet|Record|array{owner: Record, change: RelationLink|RelationReplace}> $batch */
+		/** @var list<WriteIntent|PendingBulkWrite|ChangeSet|Record|array{owner: Record, change: RelationLink|RelationReplace, snapshot?: ?ReplacementSnapshot}> $batch */
 		$batch = [];
 		$batchCaptured = false;
 		$evidence = new SyncObservationSnapshot();
@@ -877,7 +904,7 @@ final class Session implements Hooks, ObservedWritableResultHandler
 	}
 
 	/**
-	 * @param list<WriteIntent|PendingBulkWrite|ChangeSet|Record|array{owner: Record, change: RelationLink|RelationReplace}> $batch
+	 * @param list<WriteIntent|PendingBulkWrite|ChangeSet|Record|array{owner: Record, change: RelationLink|RelationReplace, snapshot?: ?ReplacementSnapshot}> $batch
 	 */
 	private function releasePendingBatch(array $batch): void
 	{

@@ -109,6 +109,7 @@ final class WriteIntent
 
 		if ($this->operation === ChangeOperation::Update) {
 			$this->record = $this->session->records()->identify($key);
+			$this->session->indexPendingObject($this);
 		}
 
 		return $this;
@@ -220,6 +221,12 @@ final class WriteIntent
 	public function isTrackedDtoUpdate(): bool
 	{
 		return $this->tracked !== null;
+	}
+
+	/** @internal */
+	public function isPending(): bool
+	{
+		return ! $this->inFlight && ! $this->invalidated && ! $this->committed;
 	}
 
 	/** @internal */
