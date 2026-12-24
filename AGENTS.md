@@ -31,6 +31,10 @@ Before wrapping up, audit your changes for API ergonomics, naming, structure, an
   - Root: `DataRuntime.php`, `Key.php`.
 - **Docs:** Start with [`docs/read-write.md`](docs/read-write.md) (read/write pipeline invariants) and [`docs/README.md`](docs/README.md) (living docs index). Living docs + current code win over archived proposals or ADRs under `docs/architecture/`.
 
+## V2 migration checkpoints
+
+On the V2 branch, review the diff and run `composer check` at the end of each functional step. Commit that step locally before starting the next one. Keep interdependent code and tests together, exclude unrelated changes, and report the commit hash and verification results. Leave push and merge for explicit requests.
+
 ## Commands
 
 ```bash
