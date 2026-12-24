@@ -20,7 +20,7 @@ final class RepresentationArchitectureTest extends TestCase
 		self::assertStringContainsString('Query graph', $contents);
 		self::assertStringContainsString('Shape conversion only; not persistence provenance.', $contents);
 		self::assertStringContainsString('RepresentationSchema', $contents);
-		self::assertStringContainsString('RepresentationState', $contents);
+		self::assertStringContainsString('TrackedRepresentation', $contents);
 		self::assertStringContainsString('field schemas', $contents);
 		self::assertStringContainsString('relation schemas', $contents);
 		self::assertStringContainsString('getRelatedSchema()', $contents);
@@ -77,33 +77,18 @@ final class RepresentationArchitectureTest extends TestCase
 
 	public function testRepresentationSchemaIsNotCoupledToMapperHydrationApi(): void
 	{
-		foreach ([
-			dirname(__DIR__, 3) . '/src/Schema',
-			dirname(__DIR__, 3) . '/src/ORM/Representation/State',
-		] as $root) {
-			foreach ($this->phpFiles($root) as $path) {
-				$contents = file_get_contents($path);
-				self::assertIsString($contents);
-				self::assertStringNotContainsString('ON\\Data\\Mapper', $contents, $path);
-				self::assertStringNotContainsString('map(', $contents, $path);
-			}
+		$root = dirname(__DIR__, 3) . '/src';
+		$paths = [
+			...$this->phpFiles($root . '/Schema'),
+			$root . '/ORM/Representation/TrackedRepresentation.php',
+			$root . '/ORM/Representation/ProjectionTracker.php',
+		];
+		foreach ($paths as $path) {
+			$contents = file_get_contents($path);
+			self::assertIsString($contents);
+			self::assertStringNotContainsString('ON\\Data\\Mapper', $contents, $path);
+			self::assertStringNotContainsString('map(', $contents, $path);
 		}
-	}
-
-	public function testScalarSyncStillUsesExplicitFieldSchemasOnly(): void
-	{
-		$sourceReader = file_get_contents(dirname(__DIR__, 3) . '/src/ORM/Representation/Sync/RepresentationSourceReader.php');
-		self::assertIsString($sourceReader);
-		self::assertStringContainsString('getFields()', $sourceReader);
-		self::assertStringNotContainsString('getRelations()', $sourceReader);
-		self::assertStringNotContainsString('getExpressions()', $sourceReader);
-
-		$syncer = file_get_contents(dirname(__DIR__, 3) . '/src/ORM/Representation/Sync/RepresentationSyncer.php');
-		self::assertIsString($syncer);
-		self::assertStringContainsString('getWritableFields()', $syncer);
-		self::assertStringNotContainsString('RepresentationRelationSchema', $syncer);
-		self::assertStringNotContainsString('->getSchema()->getRelations()', $syncer);
-		self::assertStringNotContainsString('getExpressions()', $syncer);
 	}
 
 	public function testSelectQueryMutableExportMayCompileSchemasButAvoidsPersistenceCoupling(): void
@@ -120,10 +105,10 @@ final class RepresentationArchitectureTest extends TestCase
 
 	public function testWritablePrepareCompilesViaSelectQueryProjection(): void
 	{
-		$contents = file_get_contents(dirname(__DIR__, 3) . '/src/ORM/Representation/State/Query/QueryResultHydrator.php');
+		$contents = file_get_contents(dirname(__DIR__, 3) . '/src/ORM/Representation/WritableProjectionHydrator.php');
 
 		self::assertIsString($contents);
-		self::assertStringContainsString('$query->projection()', $contents);
+		self::assertStringContainsString('return $query->projection();', $contents);
 		self::assertStringNotContainsString('QueryRepresentationSchemaCompiler', $contents);
 	}
 

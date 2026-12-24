@@ -4,16 +4,21 @@ declare(strict_types=1);
 
 namespace ON\Data\Behavior;
 
-use Closure;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Key;
 use ON\Data\Operation\Action;
 use ON\Data\Operation\OperationContext;
-use ON\Data\ORM\Persistence\FlushPlan;
-use ON\Data\ORM\Persistence\FlushResult;
-use ON\Data\ORM\Persistence\RowEffectOperation;
+use ON\Data\ORM\Behavior\SoftDeletesBehavior;
+use ON\Data\ORM\Hook\CommandHook;
+use ON\Data\ORM\Hook\Hooks;
+use ON\Data\ORM\Hook\PlanHook;
+use ON\Data\ORM\Hook\Planning;
+use ON\Data\ORM\Planning\Command;
+use ON\Data\ORM\Write\ChangeOperation;
+use ON\Data\ORM\Write\ChangeSet;
+use ON\Data\ORM\Write\Origin;
 use ON\Data\Policy\Exception\AccessDeniedException;
 use ON\Data\Query\FieldSourceInterface;
 use ON\Data\Query\Scope\Scope;
@@ -27,7 +32,7 @@ use UnitEnum;
  * and exposes explicit {@see SoftDeletePermission} operations for trash inspection,
  * restoration, and permanent deletion.
  */
-final class SoftDeletes extends Behavior
+final class SoftDeletes extends Behavior implements WriteBehavior
 {
 	public function __construct(private readonly Clock $clock)
 	{
@@ -40,32 +45,75 @@ final class SoftDeletes extends Behavior
 		return $runtime->query($collection, permission: SoftDeletePermission::ViewTrashed);
 	}
 
-	/**
-	 * @param Key|array<array-key, mixed>|int|string $key
-	 */
+	/** @param Key|array<string, mixed>|int|string $key */
 	public static function restore(
 		DataRuntime $runtime,
 		CollectionInterface $collection,
 		Key|array|int|string $key,
-	): FlushResult {
+	): bool {
 		$session = $runtime->session();
 		$session->perform($collection, SoftDeletePermission::Restore, $key);
 
 		return $session->flush();
 	}
 
-	/**
-	 * @param Key|array<array-key, mixed>|int|string $key
-	 */
+	/** @param Key|array<string, mixed>|int|string $key */
 	public static function forceDelete(
 		DataRuntime $runtime,
 		CollectionInterface $collection,
 		Key|array|int|string $key,
-	): FlushResult {
+	): bool {
 		$session = $runtime->session();
 		$session->perform($collection, SoftDeletePermission::ForceDelete, $key);
 
 		return $session->flush();
+	}
+
+	public function register(Hooks $hooks, CollectionInterface $collection, array $options, mixed $user, DataRuntime $runtime): void
+	{
+		$strategy = new SoftDeletesBehavior(clock: $this->clock->now(...), hardDeletePermission: SoftDeletePermission::ForceDelete);
+		$strategy->register($hooks);
+
+		$column = $collection->getField('deleted_at')->getColumn();
+		$hooks->on(PlanHook::Plan, static function (ChangeSet $change, Planning $planning) use ($column, $user): void {
+			if ($change->permission instanceof SoftDeletePermission && ! $change->values->isEmpty()) {
+				throw AccessDeniedException::forUser($user);
+			}
+			if ($change->permission === SoftDeletePermission::Restore) {
+				$restore = Command::fromChangeSet($change);
+				$restore->values->set($column, null, Origin::Behavior);
+				$planning->replacePrimaryCommand($change, $restore);
+			} elseif ($change->values->has($column) || $change->values->has('deleted_at')) {
+				throw AccessDeniedException::forUser($user);
+			}
+		});
+		$guard = static function (Command $command) use ($column, $user, $strategy): void {
+			if ($command->permission === SoftDeletePermission::ForceDelete) {
+				if ($command->kind !== ChangeOperation::Delete || ! $command->values->isEmpty()) {
+					throw AccessDeniedException::forUser($user);
+				}
+
+				return;
+			}
+			if ($command->kind === ChangeOperation::Delete) {
+				throw AccessDeniedException::forUser($user);
+			}
+			if ($command->permission === SoftDeletePermission::Restore) {
+				if ($command->kind !== ChangeOperation::Update || ! $command->values->has($column) || $command->values->get($column) !== null) {
+					throw AccessDeniedException::forUser($user);
+				}
+
+				return;
+			}
+			if ($strategy->isSoftDelete($command, $column)) {
+				return;
+			}
+			if ($command->values->has($column) || $command->values->has('deleted_at') || ($command->logicalOperation === ChangeOperation::Delete && $command->kind === ChangeOperation::Update)) {
+				throw AccessDeniedException::forUser($user);
+			}
+		};
+		$hooks->on(CommandHook::Enrich, $guard);
+		$hooks->on(CommandHook::BeforeExecute, $guard);
 	}
 
 	public function operationFor(UnitEnum $permission, array $options): ?Action
@@ -85,46 +133,20 @@ final class SoftDeletes extends Behavior
 
 	public function scope(mixed $user, ScopeContext $scope, array $options): Scope
 	{
-		return new Scope('live', static fn (FieldSourceInterface $row) => x()->isNull($row->field('deleted_at')));
+		return new Scope('live', static fn (FieldSourceInterface $row) => x()->isNull($row->field('deleted_at')), required: true);
 	}
 
 	public function operationScope(OperationContext $context, ScopeContext $scope, array $options): Scope
 	{
-		if ($context->permission instanceof SoftDeletePermission) {
-			return new Scope('trashed', static fn (FieldSourceInterface $row) => x()->isNotNull($row->field('deleted_at')));
+		if ($context->checkingWriteResult && $context->permission === SoftDeletePermission::Restore) {
+			return $this->scope($context->user, $scope, $options);
+		}
+		if ($context->permission instanceof SoftDeletePermission
+			|| ($context->checkingWriteResult && $context->permission === Action::Delete)
+		) {
+			return new Scope('trashed', static fn (FieldSourceInterface $row) => x()->isNotNull($row->field('deleted_at')), required: true);
 		}
 
 		return $this->scope($context->user, $scope, $options);
-	}
-
-	public function handle(OperationContext $context, Closure $next, array $options): mixed
-	{
-		if ($context->permission === SoftDeletePermission::Restore) {
-			$context->data = ['deleted_at' => null];
-		}
-
-		return $next();
-	}
-
-	public function transform(FlushPlan $plan, int $id, OperationContext $context, array $options): void
-	{
-		$effect = $plan->get($id);
-		$isRootTarget = $effect->collection === $context->collection
-			&& ($context->key === null || ($effect->record?->getKey()?->equals($context->key) ?? false));
-		$permission = $isRootTarget ? $context->permission : null;
-
-		if ($effect->operation === RowEffectOperation::Delete) {
-			if ($permission !== SoftDeletePermission::ForceDelete) {
-				$plan->replace($id, $effect->toUpdate(['deleted_at' => $this->clock->now()], removesRecord: true));
-			}
-
-			return;
-		}
-
-		if (array_key_exists('deleted_at', $effect->values)) {
-			if ($permission !== SoftDeletePermission::Restore || $effect->values['deleted_at'] !== null) {
-				throw AccessDeniedException::forUser($context->user);
-			}
-		}
 	}
 }

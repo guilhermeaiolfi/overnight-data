@@ -4,8 +4,6 @@ declare(strict_types=1);
 
 namespace ON\Data\Database\Schema\Introspector;
 
-use ON\Data\Database\ConnectionInterface;
-use ON\Data\Database\DatabaseFamily;
 use ON\Data\Database\Schema\ColumnSchema;
 use ON\Data\Database\Schema\DatabaseSchema;
 use ON\Data\Database\Schema\ForeignKeySchema;
@@ -13,6 +11,8 @@ use ON\Data\Database\Schema\IndexSchema;
 use ON\Data\Database\Schema\TableSchema;
 use ON\Data\Database\Schema\TypeNormalizer;
 use ON\Data\Definition\Relation\ForeignKeyAction;
+use ON\Database\ConnectionInterface;
+use ON\Database\DatabaseFamily;
 
 final class PostgresSchemaIntrospector implements SchemaIntrospectorInterface
 {

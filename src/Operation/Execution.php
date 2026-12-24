@@ -28,8 +28,6 @@ final readonly class Execution
 		public mixed $user = null,
 		public bool $authorize = false,
 		public ?array $disabled = [],
-		public ?WriteValidatorInterface $validator = null,
-		public bool $validatePlan = false,
 		?BehaviorResolver $behaviors = null,
 	) {
 		$this->active = new WeakMap();

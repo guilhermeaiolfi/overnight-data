@@ -8,7 +8,6 @@ use BackedEnum;
 use InvalidArgumentException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Field\FieldInterface;
-use ON\Data\Definition\RuntimeDefinition;
 use ON\Data\Query\Condition\ConditionInterface;
 use ON\Data\Query\Condition\ConditionList;
 use ON\Data\Query\Condition\ConditionTag;
@@ -45,7 +44,7 @@ final class Join implements QuerySourceInterface
 		private readonly JoinType $type,
 		private readonly string $name,
 	) {
-		RuntimeDefinition::assertBuilt($collection, 'Join');
+		$collection->assertBuilt('Join');
 		$this->conditions = new ConditionList();
 	}
 
@@ -107,7 +106,7 @@ final class Join implements QuerySourceInterface
 		}
 
 		foreach ($collections as $collection) {
-			RuntimeDefinition::assertBuilt($collection, 'Join::preserveParentWhenScoped()');
+			$collection->assertBuilt('Join::preserveParentWhenScoped()');
 		}
 
 		$existing = [];

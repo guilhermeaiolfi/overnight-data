@@ -4,28 +4,74 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\ORM\Query;
 
-use ON\Data\Database\QueryExecutorInterface;
+use InvalidArgumentException;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
-use ON\Data\ORM\Persistence\UpdateCommand;
-use ON\Data\ORM\Session;
 use ON\Data\Query\Relation\Loader\BelongsToLoader;
 use ON\Data\Query\Relation\Loader\HasManyLoader;
-use ON\Data\Query\SelectQuery;
+use ON\Data\Schema\RepresentationFieldSchema;
+use ON\Data\Schema\RepresentationSchema;
 use PHPUnit\Framework\TestCase;
 use stdClass;
-use Tests\ON\Data\Support\RecordingCommandExecutor;
-use Tests\ON\Data\Support\StubQueryRowProjector;
+use Tests\ON\Data\Smoke\Support\SqliteMemoryHarness;
 
 final class WritableNestedFlatRelatedFieldExportTest extends TestCase
 {
+	public function testFlatRelatedCreationRequiresADirectPathWhileNestedUpdatesAcceptAKey(): void
+	{
+		$registry = $this->makeRegistry();
+		$users = $registry->getCollection('users');
+		$posts = $registry->getCollection('posts');
+		$authors = $registry->getCollection('authors');
+		$db = SqliteMemoryHarness::create();
+		$db->exec('CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)');
+		$db->exec('CREATE TABLE posts (id INTEGER PRIMARY KEY, userId INTEGER, authorId INTEGER, title TEXT)');
+		$db->exec('CREATE TABLE authors (id INTEGER PRIMARY KEY, name TEXT)');
+		$db->exec("INSERT INTO users VALUES (1, 'Ada')");
+		$db->exec("INSERT INTO posts VALUES (10, 1, NULL, 'Hello')");
+		$nested = new RepresentationSchema($users);
+		$nested->addField(new RepresentationFieldSchema('id', $users, 'id'));
+		$nested->addField(new RepresentationFieldSchema('name', $users, 'name'));
+		$nested->addField(new RepresentationFieldSchema('authorName', $authors, 'name', sourcePath: ['posts', 'author']));
+		$session = $db->database->session($registry);
+		$session->update(['id' => 1, 'name' => 'Changed', 'authorName' => 'Orphan'], $nested)->create('posts.author');
+
+		try {
+			$session->flush();
+			self::fail('Flush accepted a creation without a direct relation to the owner.');
+		} catch (InvalidArgumentException $error) {
+			self::assertStringContainsString('posts.author', $error->getMessage());
+		}
+		self::assertSame([], $db->sql->fetchAll('SELECT * FROM authors'));
+		self::assertSame(['name' => 'Ada'], $db->fetchRow('SELECT name FROM users WHERE id = 1'));
+		self::assertSame(['authorId' => null], $db->fetchRow('SELECT authorId FROM posts WHERE id = 10'));
+
+		$direct = new RepresentationSchema($posts);
+		$direct->addField(new RepresentationFieldSchema('id', $posts, 'id'));
+		$direct->addField(new RepresentationFieldSchema('authorName', $authors, 'name', sourcePath: ['author']));
+		$session = $db->database->session($registry);
+		$session->update(['id' => 10, 'authorName' => 'Ana'], $direct)->create('author');
+		self::assertTrue($session->flush());
+		$link = $db->fetchRow('SELECT authorId FROM posts WHERE id = 10');
+		self::assertNotNull($link);
+		self::assertIsInt($link['authorId']);
+		$session->update(['id' => 1, 'authorName' => 'Grace'], $nested)->update('posts.author', $link['authorId']);
+		self::assertTrue($session->flush());
+		self::assertSame([['name' => 'Grace']], $db->sql->fetchAll('SELECT name FROM authors'));
+	}
+
 	public function testWritableNestedFlatAuthorNameFlushesUpdateToAuthors(): void
 	{
 		$registry = $this->makeRegistry();
-		$authors = $registry->getCollection('authors');
-		$executor = new RecordingCommandExecutor();
-		$session = new Session($executor);
-		$query = new SelectQuery($registry->getCollection('users'), new NestedFlatWritableExecutor());
+		$db = SqliteMemoryHarness::create();
+		$db->exec('CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)');
+		$db->exec('CREATE TABLE posts (id INTEGER PRIMARY KEY, userId INTEGER, authorId INTEGER, title TEXT)');
+		$db->exec('CREATE TABLE authors (id INTEGER PRIMARY KEY, name TEXT)');
+		$db->exec("INSERT INTO users VALUES (1, 'Ada')");
+		$db->exec("INSERT INTO posts VALUES (10, 1, 7, 'Hello')");
+		$db->exec("INSERT INTO authors VALUES (7, 'Ana'), (8, 'Other')");
+		$session = $db->database->session($registry);
+		$query = $session->query($registry->getCollection('users'));
 
 		$query->select($query->id, $query->name);
 		$query->posts
@@ -48,15 +94,9 @@ final class WritableNestedFlatRelatedFieldExportTest extends TestCase
 		self::assertFalse(property_exists($post, 'author'));
 
 		$post->authorName = 'Grace';
-		$session->sync($user);
-		$session->flush();
-
-		self::assertCount(1, $executor->getCommands());
-		$command = $executor->getCommands()[0];
-		self::assertInstanceOf(UpdateCommand::class, $command);
-		self::assertSame($authors, $command->getCollection());
-		self::assertSame(['id' => 7], $command->getIdentity());
-		self::assertSame(['name' => 'Grace'], $command->getChanges());
+		self::assertTrue($session->flush());
+		self::assertSame([['id' => 7, 'name' => 'Grace'], ['id' => 8, 'name' => 'Other']], $db->sql->fetchAll('SELECT id, name FROM authors ORDER BY id'));
+		self::assertSame(['title' => 'Hello', 'authorId' => 7], $db->fetchRow('SELECT title, authorId FROM posts WHERE id = 10'));
 	}
 
 	private function makeRegistry(): Registry
@@ -77,7 +117,7 @@ final class WritableNestedFlatRelatedFieldExportTest extends TestCase
 		$posts->belongsTo('author', 'authors')
 			->innerKey('authorId')
 			->outerKey('id')
-			->loader(BelongsToLoader::class)
+			->metadata('query.loader', BelongsToLoader::class)
 			->end();
 
 		$users = $definitions->collection('users');
@@ -87,44 +127,10 @@ final class WritableNestedFlatRelatedFieldExportTest extends TestCase
 		$users->hasMany('posts', 'posts')
 			->innerKey('id')
 			->outerKey('userId')
-			->loader(HasManyLoader::class)
+			->metadata('query.loader', HasManyLoader::class)
 			->end();
 		$registry = $definitions->build();
 
 		return $registry;
-	}
-}
-
-final class NestedFlatWritableExecutor implements QueryExecutorInterface
-{
-	public function fetchAll(SelectQuery $query): array
-	{
-		return match ($query->getCollection()->getName()) {
-			'users' => [StubQueryRowProjector::project($query, [
-				'id' => 1,
-				'name' => 'Ada',
-			])],
-			'posts' => [StubQueryRowProjector::project($query, [
-				'id' => 10,
-				'userId' => 1,
-				'authorId' => 7,
-				'title' => 'Hello',
-				'author.id' => 7,
-				'author.name' => 'Ana',
-			])],
-			default => [],
-		};
-	}
-
-	public function fetchOne(SelectQuery $query): ?array
-	{
-		$rows = $this->fetchAll($query);
-
-		return $rows[0] ?? null;
-	}
-
-	public function iterate(SelectQuery $query): iterable
-	{
-		return $this->fetchAll($query);
 	}
 }

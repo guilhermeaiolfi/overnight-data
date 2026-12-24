@@ -4,15 +4,12 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\Query;
 
-use ON\Data\Database\ConnectionConfig;
-use ON\Data\Database\Pdo\PdoConnection;
+use ON\Data\Database\Query\SelectExecutor;
 use ON\Data\Database\QueryExecutorInterface;
-use ON\Data\Database\Sql\SqlQueryExecutor;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
-use ON\Data\Mapper\ConversionGateway;
-use ON\Data\ORM\Persistence\DeleteCommand;
-use ON\Data\ORM\Persistence\UpdateCommand;
+use ON\Data\ORM\Planning\Command;
+use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\Query\Condition\ConditionItem;
 use ON\Data\Query\Condition\ConditionTag;
 use ON\Data\Query\JoinType;
@@ -20,6 +17,7 @@ use ON\Data\Query\SelectQuery;
 use function ON\Data\Query\x;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
+use Tests\ON\Data\Smoke\Support\SqliteMemoryHarness;
 
 final class ConditionListTest extends TestCase
 {
@@ -164,22 +162,22 @@ final class ConditionListTest extends TestCase
 		self::assertSame(['on.user'], $query->getConditionList()->getItems()[3]->getTags());
 	}
 
-	public function testCopyRelationRefSeparateLoaderJoinAndCommandsPreserveAndFilterTags(): void
+	public function testCopyRelationRefSeparateLoaderAndJoinPreserveAndFilterTags(): void
 	{
 		$registry = $this->makeRegistry();
-		$connection = PdoConnection::connect(new ConnectionConfig('sqlite::memory:'));
-		$connection->execute('CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)');
-		$connection->execute('CREATE TABLE posts (id INTEGER PRIMARY KEY, user_id INTEGER, title TEXT)');
-		$connection->execute("INSERT INTO users (id, name) VALUES (1, 'Ada')");
-		$connection->execute("INSERT INTO posts (id, user_id, title) VALUES (10, 1, 'Post')");
+		$harness = SqliteMemoryHarness::create();
+		$harness->exec('CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)');
+		$harness->exec('CREATE TABLE posts (id INTEGER PRIMARY KEY, user_id INTEGER, title TEXT)');
+		$harness->exec("INSERT INTO users (id, name) VALUES (1, 'Ada')");
+		$harness->exec("INSERT INTO posts (id, user_id, title) VALUES (10, 1, 'Post')");
 
-		$innerExecutor = new SqlQueryExecutor($connection, ConversionGateway::createDefault());
+		$innerExecutor = new SelectExecutor($harness->sql);
 		$executor = new class ($innerExecutor) implements QueryExecutorInterface {
 			/** @var list<SelectQuery> */
 			public array $queries = [];
 
 			public function __construct(
-				private readonly SqlQueryExecutor $inner,
+				private readonly SelectExecutor $inner,
 			) {
 			}
 
@@ -235,25 +233,27 @@ final class ConditionListTest extends TestCase
 		self::assertTrue($copiedJoinQuery->getJoins()[0]->hasConditionTag('scope.*'));
 		$copiedJoinQuery->getJoins()[0]->withoutConditionPrefix('scope');
 		self::assertSame([], $copiedJoinQuery->getJoins()[0]->getConditions());
+	}
 
-		// ConditionalRowCommand (UpdateCommand & DeleteCommand) share the same ConditionTaggableTrait API.
-		$postsCollection = $registry->getCollection('posts');
-		$update = new UpdateCommand($postsCollection, ['id' => 10], ['title' => 'Updated']);
-		$update->whereTagged('policy.app.tenant', $update->user_id->eq(1));
-		$update->withConditionTags(['scope.on.soft_delete'], static function (UpdateCommand $cmd): void {
-			$cmd->where($cmd->title->eq('Post'));
-		}, ['guard' => true]);
+	public function testV2WriteCommandsPreserveAndFilterConditionTags(): void
+	{
+		$posts = $this->makeRegistry()->getCollection('posts');
+		$update = ChangeSet::update($posts)->set('title', 'Updated');
+		$update->where($update->field('user_id')->eq(1), 'policy.app.tenant');
+		$updateCommand = Command::fromChangeSet($update);
+		$updateCommand->where($updateCommand->field('title')->eq('Post'), 'scope.on.soft_delete');
+		$conditions = $updateCommand->conditions();
+		self::assertTrue($conditions->hasTag('policy.app.tenant'));
+		self::assertTrue($conditions->hasPrefix('scope.on'));
+		$conditions->removeByPrefix('scope');
+		self::assertCount(1, $conditions->getAll());
 
-		self::assertTrue($update->hasConditionTag('policy.app.tenant'));
-		self::assertTrue($update->hasConditionPrefix('scope.on'));
-		$update->withoutConditionPrefix('scope');
-		self::assertCount(1, $update->getConditions());
-
-		$delete = new DeleteCommand($postsCollection, ['id' => 10]);
-		$delete->whereTagged('policy.app.tenant', $delete->user_id->eq(1));
-		self::assertTrue($delete->hasConditionTag('policy.*'));
-		$delete->withoutConditionTag('policy.*');
-		self::assertSame([], $delete->getConditions());
+		$delete = ChangeSet::delete($posts);
+		$delete->where($delete->field('user_id')->eq(1), 'policy.app.tenant');
+		$conditions = Command::fromChangeSet($delete)->conditions();
+		self::assertTrue($conditions->hasTag('policy.*'));
+		$conditions->removeByTag('policy.*');
+		self::assertSame([], $conditions->getAll());
 	}
 
 	private function query(): SelectQuery

@@ -13,14 +13,11 @@ use ON\Data\Definition\Field\Generator\GenerationContext;
 use ON\Data\Definition\Field\Generator\NowGenerator;
 use ON\Data\Definition\Field\Generator\UuidGenerator;
 use ON\Data\Definition\Field\Generator\When;
-use ON\Data\ORM\Persistence\FlushExecutor;
-use ON\Data\ORM\Persistence\InsertCommand;
-use ON\Data\ORM\Persistence\UpdateCommand;
-use ON\Data\ORM\Record\RecordState;
-use ON\Data\ORM\Record\RecordStateStore;
-use ON\Data\ORM\SessionContext;
+use ON\Data\ORM\Persistence\Session;
+use ON\Database\Database;
+use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
-use Tests\ON\Data\Support\RecordingCommandExecutor;
+use stdClass;
 
 final class FirstPartyFieldGeneratorsTest extends TestCase
 {
@@ -130,67 +127,57 @@ final class FirstPartyFieldGeneratorsTest extends TestCase
 		self::assertInstanceOf(NowGenerator::class, $fromInstance);
 	}
 
-	public function testInsertFlushAppliesUuidAndNowGenerators(): void
+	#[RequiresPhpExtension('pdo_sqlite')]
+	public function testInsertFlushPersistsGeneratedUuidAndCreationTime(): void
 	{
 		$definitions = new Definitions();
-		$definitions
-			->collection('users')
-			->primaryKey('id')
-			->field('id', 'string')->generator(UuidGenerator::class, null, When::INSERT)->end()
-			->field('createdAt', 'datetime')->generator(NowGenerator::class, 'UTC', When::INSERT)->end()
-			->field('name', 'string')->end();
+		$users = $definitions->collection('users')->primaryKey('id');
+		$users->field('id', 'string')->generator(UuidGenerator::class, null, When::INSERT);
+		$users->field('createdAt', 'datetime')->column('created_at')->generator(NowGenerator::class, 'UTC', When::INSERT);
+		$users->field('name', 'string');
 
-		$users = $definitions->build()->getCollection('users');
-		self::assertNotNull($users);
+		$registry = $definitions->build();
+		$database = Database::sqliteMemory();
+		$database->sql('CREATE TABLE users (id TEXT PRIMARY KEY, created_at TEXT NOT NULL, name TEXT NOT NULL)');
+		$session = new Session($database, $registry);
+		$before = new DateTimeImmutable('now', new DateTimeZone('UTC'));
+		$intent = $session->create(['name' => 'Ada'], $registry->getCollection('users'));
 
-		$records = new RecordStateStore();
-		$record = RecordState::new($users, ['name' => 'Ada']);
-		$records->add($record);
-		$executor = new RecordingCommandExecutor();
+		self::assertTrue($session->flush());
 
-		(new FlushExecutor($executor))->flush(new SessionContext($records));
-
-		$command = $executor->getCommands()[0] ?? null;
-		self::assertInstanceOf(InsertCommand::class, $command);
-		self::assertMatchesRegularExpression(
-			'/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/',
-			$command->getValues()['id'],
-		);
-		self::assertInstanceOf(DateTimeImmutable::class, $command->getValues()['createdAt']);
-		self::assertSame('UTC', $command->getValues()['createdAt']->getTimezone()->getName());
+		$after = new DateTimeImmutable('now', new DateTimeZone('UTC'));
+		$row = $database->fetchOne('SELECT id, created_at, name FROM users');
+		self::assertSame($intent->key()->getValue(), $row['id']);
+		self::assertMatchesRegularExpression('/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/', $row['id']);
+		self::assertGreaterThanOrEqual($before->format('Y-m-d H:i:s'), $row['created_at']);
+		self::assertLessThanOrEqual($after->format('Y-m-d H:i:s'), $row['created_at']);
+		self::assertSame('Ada', $row['name']);
 	}
 
-	public function testUpdateFlushAppliesNowGenerator(): void
+	#[RequiresPhpExtension('pdo_sqlite')]
+	public function testUpdateFlushRefreshesTimestampOnTheWritableProjection(): void
 	{
 		$definitions = new Definitions();
-		$definitions
-			->collection('users')
-			->primaryKey('id')
-			->field('id', 'int')->end()
-			->field('name', 'string')->end()
-			->field('updatedAt', 'datetime')
-				->generator(NowGenerator::class, null, When::UPDATE)
-				->end();
+		$users = $definitions->collection('users')->primaryKey('id');
+		$users->field('id', 'int');
+		$users->field('name', 'string');
+		$users->field('updatedAt', 'datetime')->column('updated_at')->generator(NowGenerator::class, 'UTC', When::UPDATE);
 
-		$users = $definitions->build()->getCollection('users');
-		self::assertNotNull($users);
+		$registry = $definitions->build();
+		$database = Database::sqliteMemory();
+		$database->sql('CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL, updated_at TEXT NOT NULL)');
+		$database->sql("INSERT INTO users VALUES (1, 'Ada', '2020-01-01 00:00:00')");
+		$session = new Session($database, $registry);
+		$dto = $session->query($registry->getCollection('users'))->to(stdClass::class)->writable($session)->fetchOne(1);
+		$dto->name = 'Grace';
 
-		$records = new RecordStateStore();
-		$record = RecordState::clean($users->getKey(1), [
-			'id' => 1,
-			'name' => 'Ada',
-			'updatedAt' => new DateTimeImmutable('2020-01-01 00:00:00'),
-		]);
-		$record->setValues(['name' => 'Grace']);
-		$records->add($record);
-		$executor = new RecordingCommandExecutor();
+		self::assertTrue($session->flush());
 
-		(new FlushExecutor($executor))->flush(new SessionContext($records));
-
-		$command = $executor->getCommands()[0] ?? null;
-		self::assertInstanceOf(UpdateCommand::class, $command);
-		self::assertInstanceOf(DateTimeImmutable::class, $command->getChanges()['updatedAt']);
-		self::assertNotSame('2020-01-01 00:00:00', $command->getChanges()['updatedAt']->format('Y-m-d H:i:s'));
+		$row = $database->fetchOne('SELECT name, updated_at FROM users WHERE id = 1');
+		self::assertSame('Grace', $row['name']);
+		self::assertNotSame('2020-01-01 00:00:00', $row['updated_at']);
+		self::assertInstanceOf(DateTimeImmutable::class, $dto->updatedAt);
+		self::assertSame($row['updated_at'], $dto->updatedAt->format('Y-m-d H:i:s'));
 	}
 
 	public function testDefinitionFlattensNowGeneratorInstance(): void

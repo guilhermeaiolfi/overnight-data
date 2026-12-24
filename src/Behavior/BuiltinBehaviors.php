@@ -15,9 +15,9 @@ use ON\Data\Support\SimpleServiceResolver;
  * Standalone service wiring for the built-in {@see Behavior} implementations.
  *
  * Registers explicit, magic-free factories on {@see SimpleServiceResolver} using
- * {@see Clock}, {@see ActorId}, {@see TenantResolverInterface}, and a lazy
- * {@see DataRuntimeProvider}, while preserving explicit user overrides and keeping
- * {@see Definitions::build()} completely offline.
+ * {@see Clock}, {@see ActorId}, and {@see TenantResolverInterface}. It also registers
+ * an optional {@see DataRuntimeProvider} service for consumers, preserves explicit
+ * user overrides, and keeps {@see Definitions::build()} completely offline.
  */
 final class BuiltinBehaviors
 {
@@ -25,7 +25,7 @@ final class BuiltinBehaviors
 	 * Create a standalone {@see SimpleServiceResolver} pre-wired for the built-in behaviors.
 	 *
 	 * Pass a Closure for `$runtime` (or omit it during offline definition builds) to avoid
-	 * opening database connections until a runtime behavior actually needs the runtime.
+	 * opening database connections until a consumer resolves the runtime from the provider.
 	 *
 	 * @param DataRuntimeProvider|DataRuntime|(Closure(): DataRuntime)|null $runtime
 	 * @param array<string, object|Closure> $services Additional or overriding service bindings.
@@ -79,13 +79,9 @@ final class BuiltinBehaviors
 			Timestamps::class => static fn (SimpleServiceResolver $r) => new Timestamps($r->resolve(Clock::class)),
 			Blameable::class => static fn (SimpleServiceResolver $r) => new Blameable($r->resolve(ActorId::class)),
 			SoftDeletes::class => static fn (SimpleServiceResolver $r) => new SoftDeletes($r->resolve(Clock::class)),
-			TenantScoped::class => static fn (SimpleServiceResolver $r) => new TenantScoped(
-				self::resolveTenantResolver($r),
-				self::resolveRuntimeProvider($r),
-			),
-			Slug::class => static fn (SimpleServiceResolver $r) => new Slug(self::resolveRuntimeProvider($r)),
+			TenantScoped::class => static fn (SimpleServiceResolver $r) => new TenantScoped(self::resolveTenantResolver($r)),
+			Slug::class => static fn () => new Slug(),
 			Auditable::class => static fn (SimpleServiceResolver $r) => new Auditable(
-				self::resolveRuntimeProvider($r),
 				$r->resolve(ActorId::class),
 				$r->resolve(Clock::class),
 			),
@@ -121,25 +117,5 @@ final class BuiltinBehaviors
 				);
 			}
 		};
-	}
-
-	private static function resolveRuntimeProvider(SimpleServiceResolver $resolver): DataRuntimeProvider
-	{
-		if ($resolver->has(DataRuntimeProvider::class)) {
-			return $resolver->resolve(DataRuntimeProvider::class);
-		}
-
-		return new DataRuntimeProvider(static function () use ($resolver): DataRuntime {
-			if ($resolver->has(DataRuntimeProvider::class)) {
-				return $resolver->resolve(DataRuntimeProvider::class)->get();
-			}
-			if ($resolver->has(DataRuntime::class)) {
-				return $resolver->resolve(DataRuntime::class);
-			}
-
-			throw new LogicException(
-				'A DataRuntimeProvider is required at runtime by Slug, TenantScoped, or Auditable. Register one via BuiltinBehaviors::resolver(runtime: ...) or SimpleServiceResolver::instance(DataRuntimeProvider::class, ...).'
-			);
-		});
 	}
 }

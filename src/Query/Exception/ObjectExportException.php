@@ -61,12 +61,6 @@ final class ObjectExportException extends InvalidArgumentException
 		));
 	}
 
-	/** @deprecated Use writableClassNotSupported() / writableReadonlyNotSupported() */
-	public static function writableRequiresStdClass(string $class): self
-	{
-		return self::writableClassNotSupported($class);
-	}
-
 	public static function requiresObjectExport(): self
 	{
 		return new self('Writable query export requires object export; call to(...) before writable().');

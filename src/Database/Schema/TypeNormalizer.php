@@ -4,21 +4,35 @@ declare(strict_types=1);
 
 namespace ON\Data\Database\Schema;
 
-use ON\Data\Database\DatabaseFamily;
-use ON\Data\Database\Sql\Dialect\DialectInterface;
 use ON\Data\Definition\Field\SqlDefault;
 use ON\Data\Mapper\StorageType;
 use ON\Data\Mapper\StorageTypeKind;
+use ON\Database\DatabaseFamily;
+use ON\Database\Schema\StorageType as DatabaseType;
+use ON\Database\Schema\StorageTypeKind as DatabaseTypeKind;
+use ON\Database\Sql\Dialect\DialectInterface;
 
 final class TypeNormalizer
 {
+	public static function compileType(ColumnSchema $column, DialectInterface $dialect): string
+	{
+		$type = $column->storageType;
+		if ($type === null) {
+			return (string) $column->rawType;
+		}
+
+		return $dialect->compileStorageType(new DatabaseType(
+			DatabaseTypeKind::from($type->kind->value),
+			$type->length,
+			$type->precision,
+			$type->scale,
+			$type->unsigned,
+		));
+	}
+
 	public static function compileNormalizedType(ColumnSchema $column, DialectInterface $dialect): string
 	{
-		$sqlType = $column->storageType !== null
-			? $dialect->compileStorageType($column->storageType)
-			: ($column->rawType ?? '');
-
-		return self::normalizeTypeString($dialect->family(), $sqlType);
+		return self::normalizeTypeString($dialect->family(), self::compileType($column, $dialect));
 	}
 
 	public static function areTypesEquivalent(ColumnSchema $left, ColumnSchema $right, ?DialectInterface $dialect = null): bool

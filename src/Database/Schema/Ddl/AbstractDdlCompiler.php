@@ -11,8 +11,9 @@ use ON\Data\Database\Schema\Diff\TableDependencyOrderer;
 use ON\Data\Database\Schema\Exception\SchemaException;
 use ON\Data\Database\Schema\ForeignKeySchema;
 use ON\Data\Database\Schema\TableSchema;
-use ON\Data\Database\Sql\Dialect\DialectInterface;
+use ON\Data\Database\Schema\TypeNormalizer;
 use ON\Data\Definition\Field\SqlDefault;
+use ON\Database\Sql\Dialect\DialectInterface;
 
 abstract class AbstractDdlCompiler implements DdlCompilerInterface
 {
@@ -23,7 +24,7 @@ abstract class AbstractDdlCompiler implements DdlCompilerInterface
 
 	protected function quoteTable(string $table): string
 	{
-		return $this->dialect->quoteTable($table, '');
+		return $this->dialect->quoteQualified(...explode('.', $table));
 	}
 
 	protected function quoteIdentifier(string $identifier): string
@@ -41,9 +42,7 @@ abstract class AbstractDdlCompiler implements DdlCompilerInterface
 
 	protected function compileColumnType(ColumnSchema $column): string
 	{
-		return $column->storageType !== null
-			? $this->dialect->compileStorageType($column->storageType)
-			: (string) $column->rawType;
+		return TypeNormalizer::compileType($column, $this->dialect);
 	}
 
 	protected function formatBooleanLiteral(bool $value): string

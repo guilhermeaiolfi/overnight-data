@@ -6,7 +6,7 @@ namespace ON\Data\Database\Schema\Diff;
 
 use ON\Data\Database\Schema\DatabaseSchema;
 use ON\Data\Database\Schema\TypeNormalizer;
-use ON\Data\Database\Sql\Dialect\DialectInterface;
+use ON\Database\Sql\Dialect\DialectInterface;
 
 final readonly class SchemaDiff
 {

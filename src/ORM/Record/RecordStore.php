@@ -1,0 +1,552 @@
+<?php
+
+declare(strict_types=1);
+
+namespace ON\Data\ORM\Record;
+
+use function array_diff;
+use function array_replace;
+use function array_values;
+use Closure;
+use function count;
+use function implode;
+use function is_int;
+use LogicException;
+use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Key;
+use function ON\Data\ORM\Support\collectionFieldColumn;
+use function ON\Data\ORM\Support\collectionPrimaryKey;
+use function ON\Data\ORM\Support\collectionUniqueKeys;
+use function ON\Data\ORM\Support\extractKeyTuple;
+use function ON\Data\ORM\Support\specKey;
+use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
+use RuntimeException;
+use function spl_object_id;
+use function strlen;
+use Throwable;
+
+/**
+ * Memória relacional confirmada por sessão: única dona da identidade de Record
+ * (por PK e chaves únicas declaradas na CollectionInterface), índices secundários sob demanda e cobertura por fatia.
+ * Zero conhecimento de tipos de relação, junções ou DTOs.
+ */
+final class RecordStore
+{
+	/** @var array<int, CollectionInterface> Keep indexed collections alive even for empty slices. */
+	private array $collections = [];
+
+	/** @var array<int, array<int, Record>> collectionId => oid => Record */
+	private array $records = [];
+
+	/** @var array<int, array<string, array<string, Record>>> collectionId => uniqueSpec => encodedTuple => Record */
+	private array $uniqueIndexes = [];
+
+	/** @var array<int, array<string, list<string>>> collectionId => indexSpec => columns (mantidos e completos) */
+	private array $declaredIndexes = [];
+
+	/** @var array<int, array<string, array<string, array<int, Record>>>> collectionId => indexSpec => encodedTuple => oid => Record */
+	private array $secondaryIndexes = [];
+
+	/** @var array<int, array<string, array<string, RelationCoverage>>> collectionId => indexSpec => encodedTuple => coverage */
+	private array $sliceCoverage = [];
+
+	/** @var array<int, array{unique: array<string, string>, secondary: array<string, string>}> */
+	private array $indexedKeysByOid = [];
+
+	/** @var array<int, array{Record, ?Closure}>|null Apenas identidades tocadas durante uma leitura. */
+	private ?array $readJournal = null;
+
+	/** @var ?Closure(Key): void */
+	private ?Closure $checkUnpublishedIdentity = null;
+
+	/**
+	 * @internal Restricts read publication until the flush discards or publishes its writes.
+	 *
+	 * @param Closure(Key): void $checkIdentity
+	 * @return Closure(): void Releases the restriction.
+	 */
+	public function isolateUnpublishedWrites(Closure $checkIdentity): Closure
+	{
+		$this->assertCanPublishRead();
+		$this->checkUnpublishedIdentity = $checkIdentity;
+
+		return function (): void {
+			$this->checkUnpublishedIdentity = null;
+		};
+	}
+
+	/** @internal */
+	public function assertCanPublishRead(): void
+	{
+		if ($this->checkUnpublishedIdentity !== null) {
+			throw new LogicException('Cannot publish reads to the Session while flush writes are unpublished.');
+		}
+	}
+
+	public function atomicRead(Closure $read): mixed
+	{
+		$this->assertCanPublishRead();
+		if ($this->readJournal !== null) {
+			throw new LogicException('Nested publication of a read is not supported.');
+		}
+		$this->readJournal = [];
+		$coverage = $this->sliceCoverage;
+
+		try {
+			return $read();
+		} catch (Throwable $error) {
+			foreach ($this->readJournal as [$record]) {
+				$this->detach($record, false);
+			}
+			foreach ($this->readJournal as [$record, $restore]) {
+				if ($restore !== null) {
+					$restore();
+					$this->index($record);
+				}
+			}
+			$this->sliceCoverage = $coverage;
+
+			throw $error;
+		} finally {
+			$this->readJournal = null;
+		}
+	}
+
+	private function collectionId(CollectionInterface $collection): int
+	{
+		$id = spl_object_id($collection);
+		$this->collections[$id] ??= $collection;
+
+		return $id;
+	}
+
+	private function remember(Record $record): void
+	{
+		if ($this->readJournal === null) {
+			return;
+		}
+		$id = spl_object_id($record);
+		$this->readJournal[$id] ??= [$record,
+			isset($this->records[$this->collectionId($record->collection)][$id]) ? $record->checkpoint() : null];
+	}
+
+	/** Publica somente recortes concluídos. Cada observação reúne todos os lotes de um ramo. */
+	public function observe(array $observations): void
+	{
+		$this->assertCanPublishRead();
+		foreach ($observations as $observation) {
+			$collection = $observation['collection'];
+			$seen = [];
+			foreach ($observation['rows'] as $row) {
+				$seen[spl_object_id($this->ingest($collection, $row))] = true;
+			}
+			foreach ($observation['slices'] as $slice) {
+				['columns' => $columns, 'values' => $values, 'coverage' => $coverage] = $slice;
+				if ($coverage === RelationCoverage::Full) {
+					foreach ($this->findBy($collection, $columns, $values) as $record) {
+						if (isset($seen[spl_object_id($record)])) {
+							continue;
+						}
+						$this->remember($record);
+						// A tupla antiga deixou de fazer parte do recorte. Não inferir DELETE.
+						if (array_diff($columns, collectionPrimaryKey($collection)) === []) {
+							$this->evict($record);
+						} else {
+							$this->deindex($record);
+							$record->forgetColumns($columns);
+							$this->index($record);
+						}
+					}
+				} elseif ($this->coverage($collection, $columns, $values) === RelationCoverage::Full) {
+					// Uma projeção parcial não substitui o conhecimento completo anterior.
+					continue;
+				}
+				$this->markCoverage($collection, $columns, $values, $coverage);
+			}
+		}
+	}
+
+	/** Obtém ou cria o Record canônico para uma Key confirmada (em colunas físicas). */
+	public function identify(Key $key): Record
+	{
+		Record::assertSupportedKey($key);
+		$collection = $key->getCollection();
+		if ($this->checkUnpublishedIdentity !== null) {
+			$record = $this->find($key);
+			if ($record !== null) {
+				return $record;
+			}
+			($this->checkUnpublishedIdentity)($key);
+		}
+
+		return $this->ingestRow($collection, $key->getColumnValues(), null);
+	}
+
+	/** Consulta Record já identificado por Key sem criar novo. */
+	public function find(Key $key): ?Record
+	{
+		Record::assertSupportedKey($key);
+
+		return $this->findMatchingUnique($key->getCollection(), $key->getColumnValues());
+	}
+
+	/**
+	 * Ingere uma linha confirmada (leitura ou publicação pós-commit).
+	 * Unifica por PK ou qualquer uniqueKey declarada; nunca funde quando nenhuma chave única casa.
+	 * Preserva campos omitidos (ausente !== null).
+	 *
+	 * @param array<string, mixed> $confirmedFields
+	 */
+	public function ingest(CollectionInterface $collection, array $confirmedFields, ?Record $targetRecord = null): Record
+	{
+		if ($this->checkUnpublishedIdentity !== null) {
+			// Attaching a projection to known values must not publish or replace a record.
+			$record = $targetRecord ?? $this->findMatchingUnique($collection, $confirmedFields);
+			if ($record === null || ! isset($this->records[$this->collectionId($collection)][spl_object_id($record)])) {
+				throw new LogicException('Cannot attach a new row to the Session while flush writes are unpublished.');
+			}
+			foreach ($confirmedFields as $column => $value) {
+				if (! $record->has($column) || $record->get($column) !== $value) {
+					throw new LogicException('Only values already confirmed in the Session can be attached while flush writes are unpublished.');
+				}
+			}
+
+			return $record;
+		}
+
+		return $this->ingestRow($collection, $confirmedFields, $targetRecord);
+	}
+
+	/** @param array<string, mixed> $confirmedFields */
+	private function ingestRow(CollectionInterface $collection, array $confirmedFields, ?Record $targetRecord): Record
+	{
+		if ($targetRecord !== null && $targetRecord->collection !== $collection) {
+			throw new LogicException('Target record belongs to another collection.');
+		}
+		$this->seedDeclaredIndexes($collection);
+		$matched = $this->findByAnyUniqueKey($collection, $confirmedFields);
+
+		if ($targetRecord !== null && $matched !== null && $matched !== $targetRecord) {
+			throw new RuntimeException("Identity collision on '{$collection->getName()}': confirmed row matches a different managed Record.");
+		}
+
+		$record = $matched ?? $targetRecord ?? new Record($collection);
+
+		// Check all declared unique keys against the merged row before publication.
+		$mergedFields = array_replace($record->fields(), $confirmedFields);
+		foreach (collectionUniqueKeys($collection) as $uk) {
+			$tuple = extractKeyTuple($uk, $mergedFields);
+			if ($tuple === null) {
+				continue;
+			}
+			$existing = $this->findUnique($collection, $uk, $tuple);
+			if ($existing !== null && $existing !== $record) {
+				throw new RuntimeException("Unique key violation in RecordStore on '{$collection->getName()}' (" . implode(', ', $uk) . ').');
+			}
+		}
+
+		$this->remember($record);
+		// Validate the identity before touching indexes. deindex() uses the previous stored tuples.
+		$record->confirmValues($confirmedFields);
+		$this->deindex($record);
+		$this->index($record);
+
+		return $record;
+	}
+
+	/**
+	 * Retira um Record da memória e de todos os índices SEM marcá-lo excluído
+	 * (por desconhecimento: rebaixa cobertura Full das fatias afetadas, preservando demais fatias).
+	 */
+	public function evict(Record $record): void
+	{
+		$this->assertCanPublishRead();
+		$this->detach($record, downgradeFullSlices: true);
+	}
+
+	/**
+	 * Remove um Record confirmadamente excluído da memória e de todos os índices, marcando isDeleted().
+	 * Como a remoção foi confirmada no banco, fatias Full permanecem Full (inclusive se ficarem vazias).
+	 */
+	public function remove(Record $record): void
+	{
+		$this->assertCanPublishRead();
+		$this->detach($record, downgradeFullSlices: false);
+		$record->markDeleted();
+	}
+
+	private function detach(Record $record, bool $downgradeFullSlices): void
+	{
+		$oid = spl_object_id($record);
+		$collectionId = $this->collectionId($record->collection);
+		if ($downgradeFullSlices) {
+			$entry = $this->indexedKeysByOid[$oid] ?? null;
+			if ($entry !== null) {
+				foreach ($entry['secondary'] as $spec => $encoded) {
+					if (($this->sliceCoverage[$collectionId][$spec][$encoded] ?? null) === RelationCoverage::Full) {
+						unset($this->sliceCoverage[$collectionId][$spec][$encoded]);
+					}
+				}
+			}
+		}
+
+		$this->deindex($record);
+		unset($this->records[$collectionId][$oid]);
+	}
+
+	/**
+	 * Busca Record gerenciado por qualquer uniqueKey declarada presente em $fieldMap (independente da ordem das colunas).
+	 *
+	 * @param array<string, mixed> $fieldMap
+	 */
+	public function findMatchingUnique(CollectionInterface $collection, array $fieldMap): ?Record
+	{
+		return $this->findByAnyUniqueKey($collection, $fieldMap);
+	}
+
+	/**
+	 * @param list<string> $columns
+	 * @param list<int|string> $values
+	 */
+	public function findUnique(CollectionInterface $collection, array $columns, array $values): ?Record
+	{
+		$spec = specKey($columns);
+		$encoded = self::encodeTuple($values);
+
+		return $this->uniqueIndexes[$this->collectionId($collection)][$spec][$encoded] ?? null;
+	}
+
+	/**
+	 * Busca registros por tupla exata de colunas.
+	 * Se o índice ainda não existir no store, ele é construído sob demanda incluindo todas as linhas já presentes
+	 * (evitando resultados vazios quando uma linha foi hidratada antes da consulta do índice).
+	 *
+	 * @param list<string> $columns
+	 * @param list<int|string> $values
+	 * @return list<Record>
+	 */
+	public function findBy(CollectionInterface $collection, array $columns, array $values): array
+	{
+		$spec = $this->ensureIndex($collection, $columns);
+		$encoded = self::encodeTuple($values);
+
+		return array_values($this->secondaryIndexes[$this->collectionId($collection)][$spec][$encoded] ?? []);
+	}
+
+	/**
+	 * Registra cobertura explícita (Full ou Partial, inclusive vazia) ou limpa para Unknown.
+	 *
+	 * @param list<string> $columns
+	 * @param list<int|string> $values
+	 */
+	public function markCoverage(
+		CollectionInterface $collection,
+		array $columns,
+		array $values,
+		RelationCoverage $coverage,
+	): void {
+		$this->assertCanPublishRead();
+		$spec = $this->ensureIndex($collection, $columns);
+		$encoded = self::encodeTuple($values);
+
+		if ($coverage === RelationCoverage::Unknown) {
+			unset($this->sliceCoverage[$this->collectionId($collection)][$spec][$encoded]);
+
+			return;
+		}
+
+		$this->sliceCoverage[$this->collectionId($collection)][$spec][$encoded] = $coverage;
+	}
+
+	/**
+	 * @param list<string> $columns
+	 * @param list<int|string> $values
+	 */
+	public function coverage(CollectionInterface $collection, array $columns, array $values): RelationCoverage
+	{
+		$spec = $this->ensureIndex($collection, $columns);
+		$encoded = self::encodeTuple($values);
+		$collectionId = $this->collectionId($collection);
+
+		$explicit = $this->sliceCoverage[$collectionId][$spec][$encoded] ?? null;
+		if ($explicit === RelationCoverage::Full || $explicit === RelationCoverage::Partial) {
+			return $explicit;
+		}
+
+		if (($this->secondaryIndexes[$collectionId][$spec][$encoded] ?? []) !== []) {
+			return RelationCoverage::Partial;
+		}
+
+		return RelationCoverage::Unknown;
+	}
+
+	/**
+	 * @return list<list<string>> Colunas de todos os índices secundários atualmente mantidos pelo store para esta coleção.
+	 */
+	public function indexedColumnsOf(CollectionInterface $collection): array
+	{
+		return array_values($this->declaredIndexes[$this->collectionId($collection)] ?? []);
+	}
+
+	/** Invalida cobertura de fatias da coleção após escrita coletiva arbitrária. */
+	public function invalidateCollection(CollectionInterface $collection): void
+	{
+		$this->assertCanPublishRead();
+		unset($this->sliceCoverage[$this->collectionId($collection)]);
+	}
+
+	public function countCollection(CollectionInterface $collection): int
+	{
+		return count($this->records[$this->collectionId($collection)] ?? []);
+	}
+
+	/** @return list<Record> */
+	public function recordsOf(CollectionInterface $collection): array
+	{
+		return array_values($this->records[$this->collectionId($collection)] ?? []);
+	}
+
+	/**
+	 * Garante que o índice secundário existe e está completo para todas as linhas já presentes na coleção.
+	 *
+	 * @param list<string> $columns
+	 */
+	private function ensureIndex(CollectionInterface $collection, array $columns): string
+	{
+		$collectionId = $this->collectionId($collection);
+		$spec = specKey($columns);
+		if (isset($this->declaredIndexes[$collectionId][$spec])) {
+			return $spec;
+		}
+
+		$this->declaredIndexes[$collectionId][$spec] = array_values($columns);
+
+		// Backfill de todos os registros já hidratados nesta coleção para que o índice esteja 100% completo.
+		foreach ($this->records[$collectionId] ?? [] as $oid => $record) {
+			$tuple = $record->scalarTuple($columns);
+			if ($tuple === null) {
+				continue;
+			}
+			$encoded = self::encodeTuple($tuple);
+			$this->secondaryIndexes[$collectionId][$spec][$encoded][$oid] = $record;
+			$this->indexedKeysByOid[$oid]['secondary'][$spec] = $encoded;
+		}
+
+		return $spec;
+	}
+
+	private function seedDeclaredIndexes(CollectionInterface $collection): void
+	{
+		$collectionId = $this->collectionId($collection);
+		if (isset($this->declaredIndexes[$collectionId])) {
+			return;
+		}
+		$this->declaredIndexes[$collectionId] = [];
+		foreach ($collection->getIndexes() as $idx) {
+			$cols = [];
+			foreach ($idx['fields'] as $fieldName) {
+				$cols[] = collectionFieldColumn($collection, $fieldName);
+			}
+			$this->declaredIndexes[$collectionId][specKey($cols)] = $cols;
+		}
+	}
+
+	/** @param array<string, mixed> $fields */
+	private function findByAnyUniqueKey(CollectionInterface $collection, array $fields): ?Record
+	{
+		$found = null;
+
+		foreach (collectionUniqueKeys($collection) as $uk) {
+			$tuple = extractKeyTuple($uk, $fields);
+			if ($tuple === null) {
+				continue;
+			}
+			$candidate = $this->findUnique($collection, $uk, $tuple);
+			if ($candidate !== null) {
+				if ($found !== null && $found !== $candidate) {
+					throw new RuntimeException("Ambiguous unique key match on '{$collection->getName()}'.");
+				}
+				$found = $candidate;
+			}
+		}
+
+		return $found;
+	}
+
+	private function index(Record $record): void
+	{
+		$col = $record->collection;
+		$collectionId = $this->collectionId($col);
+		$oid = spl_object_id($record);
+		$this->records[$collectionId][$oid] = $record;
+		$this->seedDeclaredIndexes($col);
+
+		$uniqueEntries = [];
+		foreach (collectionUniqueKeys($col) as $uk) {
+			$tuple = $record->scalarTuple($uk);
+			if ($tuple === null) {
+				continue;
+			}
+			$spec = specKey($uk);
+			$encoded = self::encodeTuple($tuple);
+			$existing = $this->uniqueIndexes[$collectionId][$spec][$encoded] ?? null;
+			if ($existing !== null && $existing !== $record) {
+				throw new RuntimeException("Unique key violation in RecordStore on '{$col->getName()}' (" . implode(', ', $uk) . ').');
+			}
+			$this->uniqueIndexes[$collectionId][$spec][$encoded] = $record;
+			$uniqueEntries[$spec] = $encoded;
+		}
+
+		$secondaryEntries = [];
+		foreach ($this->declaredIndexes[$collectionId] as $spec => $idxCols) {
+			$tuple = $record->scalarTuple($idxCols);
+			if ($tuple === null) {
+				continue;
+			}
+			$encoded = self::encodeTuple($tuple);
+			$this->secondaryIndexes[$collectionId][$spec][$encoded][$oid] = $record;
+			$secondaryEntries[$spec] = $encoded;
+		}
+
+		$this->indexedKeysByOid[$oid] = [
+			'unique' => $uniqueEntries,
+			'secondary' => $secondaryEntries,
+		];
+	}
+
+	private function deindex(Record $record): void
+	{
+		$oid = spl_object_id($record);
+		$entry = $this->indexedKeysByOid[$oid] ?? null;
+		if ($entry === null) {
+			return;
+		}
+
+		$collectionId = $this->collectionId($record->collection);
+		foreach ($entry['unique'] as $spec => $encoded) {
+			if (($this->uniqueIndexes[$collectionId][$spec][$encoded] ?? null) === $record) {
+				unset($this->uniqueIndexes[$collectionId][$spec][$encoded]);
+			}
+		}
+
+		foreach ($entry['secondary'] as $spec => $encoded) {
+			unset($this->secondaryIndexes[$collectionId][$spec][$encoded][$oid]);
+			if (($this->secondaryIndexes[$collectionId][$spec][$encoded] ?? []) === []) {
+				unset($this->secondaryIndexes[$collectionId][$spec][$encoded]);
+			}
+		}
+
+		unset($this->indexedKeysByOid[$oid]);
+	}
+
+	/** @param list<int|string> $values */
+	public static function encodeTuple(array $values): string
+	{
+		$parts = [];
+		foreach ($values as $v) {
+			$parts[] = is_int($v) ? 'i:' . $v : 's:' . strlen($v) . ':' . $v;
+		}
+
+		return implode('|', $parts);
+	}
+}

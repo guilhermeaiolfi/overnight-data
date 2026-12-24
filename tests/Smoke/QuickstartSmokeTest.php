@@ -4,13 +4,13 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\Smoke;
 
-use ON\Data\Database\ConnectionConfig;
 use ON\Data\Database\SqlRuntimeFactory;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Definitions;
 use function ON\Data\Mapper\map;
 use ON\Data\Mapper\Representation\WireRepresentation;
 use function ON\Data\Query\x;
+use ON\Database\ConnectionConfig;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
 use Tests\ON\Data\Smoke\Support\SqliteMemoryHarness;

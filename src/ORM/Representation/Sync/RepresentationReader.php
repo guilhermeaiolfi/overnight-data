@@ -4,12 +4,16 @@ declare(strict_types=1);
 
 namespace ON\Data\ORM\Representation\Sync;
 
+use InvalidArgumentException;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Mapper\Exception\MappingException;
 use function ON\Data\Mapper\map;
 use ON\Data\Mapper\Mapping;
 use ON\Data\ORM\Exception\SyncException;
+use function ON\Data\ORM\Support\collectionFieldColumn;
 use ON\Data\Schema\RepresentationRelationSchema;
+use ON\Data\Schema\RepresentationSchema;
+use ON\Data\Schema\RepresentationSource;
 use Throwable;
 use WeakMap;
 
@@ -204,8 +208,53 @@ final class RepresentationReader
 		return ['present', $current];
 	}
 
+	/**
+	 * @param array<array-key, mixed> $properties
+	 * @return array<string, mixed>
+	 */
+	public static function rootValues(RepresentationSchema $schema, array $properties): array
+	{
+		foreach ($schema->getSources() as $source) {
+			if ($source->isRoot()) {
+				return self::sourceValues($source, $properties);
+			}
+		}
+
+		return [];
+	}
+
+	/**
+	 * Read-only paths can identify the record, but cannot supply a write.
+	 *
+	 * @param array<array-key, mixed> $properties
+	 * @return array<string, mixed>
+	 */
+	public static function sourceValues(RepresentationSource $source, array $properties): array
+	{
+		$collection = $source->getCollection();
+		$values = [];
+		foreach ($source->getFields() as $field) {
+			$path = $field->getPath();
+			$name = $field->getFieldName();
+			if (! array_key_exists($path, $properties)
+				|| (! $field->isWritable() && ! in_array($name, $collection->getPrimaryKey(), true))) {
+				continue;
+			}
+
+			$column = collectionFieldColumn($collection, $name);
+			$value = $properties[$path];
+			if (array_key_exists($column, $values) && $values[$column] !== $value
+				&& ! (is_object($value) && is_object($values[$column]) && $values[$column] == $value)) {
+				throw new InvalidArgumentException("Projection aliases disagree on field '{$name}' of '{$collection->getName()}'.");
+			}
+			$values[$column] = $value;
+		}
+
+		return $values;
+	}
+
 	/** @return array<array-key, mixed> */
-	private function propertiesOf(object $source): array
+	public function propertiesOf(object $source): array
 	{
 		if (isset($this->snapshots[$source])) {
 			return $this->snapshots[$source];

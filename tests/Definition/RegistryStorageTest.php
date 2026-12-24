@@ -15,6 +15,7 @@ use ON\Data\Definition\Relation\HasManyRelation;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\Definition\Relation\M2MThrough;
 use ON\Data\Definition\Widget\Dropdown;
+use ON\Data\Query\Relation\Loader\HasManyLoader;
 use PHPUnit\Framework\TestCase;
 use stdClass;
 use Tests\ON\Data\Fixture\CustomCollection;
@@ -28,6 +29,49 @@ use Tests\ON\Data\PlainDataAsserts;
 final class RegistryStorageTest extends TestCase
 {
 	use PlainDataAsserts;
+
+	public function testRelationMetadataSurvivesBothCacheBoundariesWithoutLoadingServices(): void
+	{
+		$definitions = new Definitions();
+		$definitions->metadata('query.loaders.' . HasManyRelation::class, 'App\\CustomLoader');
+		$users = $definitions->collection('users')->primaryKey('id');
+		$users->field('id', 'int');
+		$users->field('manager_id', 'int');
+		$users->relation('reports', HasManyRelation::class)
+			->collection('users')->innerKey('id')->outerKey('manager_id')
+			->metadata('orm.planner', null);
+
+		$built = Definitions::fromArray($definitions->toArray())->build();
+		$restored = Registry::fromArray($built->toArray());
+		$relation = $restored->getCollection('users')?->getRelation('reports');
+		self::assertNotNull($relation);
+		self::assertSame('App\\CustomLoader', $restored->getMetadata('query.loaders.' . $relation::class));
+		self::assertNull($relation->getMetadata('orm.planner', 'fallback'));
+		self::assertFalse($relation->hasMetadata('query.loader'));
+	}
+
+	public function testVersionOneRelationOverridesCannotSilentlyFallBackToNativeHandlers(): void
+	{
+		$definitions = new Definitions();
+		$users = $definitions->collection('users')->primaryKey('id');
+		$users->field('id', 'int');
+		$users->field('manager_id', 'int');
+		$users->relation('reports', HasManyRelation::class)
+			->collection('users')->innerKey('id')->outerKey('manager_id');
+
+		foreach ([$definitions, $definitions->build()] as $source) {
+			$payload = $source->toArray();
+			$payload['version'] = 1;
+			$payload['collections']['users']['relations']['reports']['values']['loader'] = 'App\\RestrictedLoader';
+
+			try {
+				$source::fromArray($payload);
+				self::fail('Accepted a stale ' . $source::class . ' cache with a legacy loader override.');
+			} catch (InvalidDefinitionDataException $error) {
+				self::assertStringContainsString('version', $error->getMessage());
+			}
+		}
+	}
 
 	public function testRegistryToArrayIsPlainDataAndRestoresCustomNodes(): void
 	{
@@ -44,7 +88,7 @@ final class RegistryStorageTest extends TestCase
 				->end()
 			->metadata('kind', 'pk');
 
-		$manager = $users->relation('manager', CustomRelation::class)
+		$manager = $users->relation('manager', CustomRelation::class)->metadata('query.loader', HasManyLoader::class)
 			->collection('users')
 			->innerKey('id')
 			->outerKey('id')
@@ -117,11 +161,11 @@ final class RegistryStorageTest extends TestCase
 			['kind' => Registry::FORMAT_KIND, 'collections' => []],
 			['kind' => Registry::FORMAT_KIND, 'version' => '1', 'collections' => []],
 			['kind' => Registry::FORMAT_KIND, 'version' => 99, 'collections' => []],
-			['kind' => Registry::FORMAT_KIND, 'version' => 1],
-			['kind' => Registry::FORMAT_KIND, 'version' => 1, 'collections' => 'invalid'],
-			['kind' => Registry::FORMAT_KIND, 'version' => 1, 'collections' => ['' => []]],
-			['kind' => Registry::FORMAT_KIND, 'version' => 1, 'collections' => ['users' => 'invalid']],
-			['kind' => Registry::FORMAT_KIND, 'version' => 1, 'collections' => [], 'metadata' => 'invalid'],
+			['kind' => Registry::FORMAT_KIND, 'version' => Registry::FORMAT_VERSION],
+			['kind' => Registry::FORMAT_KIND, 'version' => Registry::FORMAT_VERSION, 'collections' => 'invalid'],
+			['kind' => Registry::FORMAT_KIND, 'version' => Registry::FORMAT_VERSION, 'collections' => ['' => []]],
+			['kind' => Registry::FORMAT_KIND, 'version' => Registry::FORMAT_VERSION, 'collections' => ['users' => 'invalid']],
+			['kind' => Registry::FORMAT_KIND, 'version' => Registry::FORMAT_VERSION, 'collections' => [], 'metadata' => 'invalid'],
 		];
 
 		foreach ($badPayloads as $payload) {
@@ -133,7 +177,7 @@ final class RegistryStorageTest extends TestCase
 		}
 
 		$this->expectException(InvalidDefinitionDataException::class);
-		Definitions::fromArray(['kind' => Definitions::FORMAT_KIND, 'version' => 1, 'collections' => [], 'values' => 'invalid']);
+		Definitions::fromArray(['kind' => Definitions::FORMAT_KIND, 'version' => Definitions::FORMAT_VERSION, 'collections' => [], 'values' => 'invalid']);
 	}
 
 	public function testExportsAreDetachedPreservePassthroughKeysAndIsolateMutations(): void

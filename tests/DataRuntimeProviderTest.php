@@ -4,14 +4,12 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data;
 
-use ON\Data\Database\QueryExecutorInterface;
 use ON\Data\DataRuntime;
 use ON\Data\DataRuntimeProvider;
-use ON\Data\Query\SelectQuery;
+use ON\Database\Database;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 use stdClass;
-use Tests\ON\Data\Support\RecordingCommandExecutor;
 use UnexpectedValueException;
 
 final class DataRuntimeProviderTest extends TestCase
@@ -78,23 +76,6 @@ final class DataRuntimeProviderTest extends TestCase
 
 	private function createRuntime(): DataRuntime
 	{
-		$queryExecutor = new class () implements QueryExecutorInterface {
-			public function fetchAll(SelectQuery $query): array
-			{
-				return [];
-			}
-
-			public function fetchOne(SelectQuery $query): ?array
-			{
-				return null;
-			}
-
-			public function iterate(SelectQuery $query): iterable
-			{
-				return [];
-			}
-		};
-
-		return new DataRuntime($queryExecutor, new RecordingCommandExecutor());
+		return DataRuntime::fromDatabase(Database::sqliteMemory());
 	}
 }

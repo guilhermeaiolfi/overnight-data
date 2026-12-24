@@ -7,8 +7,6 @@ namespace Tests\ON\Data\Definition;
 use LogicException;
 use ON\Data\Behavior\Behavior;
 use ON\Data\Behavior\BehaviorResolver;
-use ON\Data\Database\Sql\Dialect\SqliteDialect;
-use ON\Data\Database\Sql\SqlCommandCompiler;
 use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Display\BooleanDisplay;
@@ -35,24 +33,14 @@ use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Mapper\MappingOptions;
 use ON\Data\Operation\Action;
 use ON\Data\Operation\OperationContext;
-use ON\Data\ORM\Persistence\CommandResult;
-use ON\Data\ORM\Persistence\DeleteCommand;
-use ON\Data\ORM\Persistence\ExecutedWrite;
-use ON\Data\ORM\Persistence\FieldGeneratorApplier;
-use ON\Data\ORM\Persistence\InsertCommand;
-use ON\Data\ORM\Persistence\RowEffectOperation;
-use ON\Data\ORM\Persistence\RowTarget;
-use ON\Data\ORM\Persistence\UpdateCommand;
-use ON\Data\ORM\Record\RecordLifecycle;
-use ON\Data\ORM\Record\RecordSnapshot;
-use ON\Data\ORM\Record\RecordState;
-use ON\Data\ORM\Representation\State\RepresentationState;
-use ON\Data\ORM\Session;
+use ON\Data\ORM\Persistence\Session;
+use ON\Data\ORM\Relation\Planning\HasManyPlanner;
+use ON\Data\ORM\Write\EntityRef;
 use ON\Data\Policy\AllowAllPolicy;
 use ON\Data\Policy\PolicyResolver;
-use ON\Data\Query\CollectionFieldSource;
 use ON\Data\Query\Join;
 use ON\Data\Query\JoinType;
+use ON\Data\Query\Relation\Loader\HasManyLoader;
 use ON\Data\Query\Schema\ClassRepresentationSchemaCompiler;
 use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeSet;
@@ -62,11 +50,11 @@ use ON\Data\Schema\RepresentationRelationSchema;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Schema\RepresentationSource;
 use ON\Data\Schema\SchemaFields;
+use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
-use stdClass;
 use Tests\ON\Data\Fixture\UserInputDto;
 use Tests\ON\Data\Fixture\ValuePlugin;
-use Tests\ON\Data\Support\RecordingCommandExecutor;
+use Tests\ON\Data\Smoke\Support\SqliteMemoryHarness;
 
 final class SealedRuntimeGraphTest extends TestCase
 {
@@ -90,6 +78,8 @@ final class SealedRuntimeGraphTest extends TestCase
 			->hasMany('posts', 'posts')->innerKey('id')->outerKey('user_id')->end();
 
 		$users->relation('custom_posts', SealedPostsRelation::class)
+			->metadata('query.loader', HasManyLoader::class)
+			->metadata('orm.planner', HasManyPlanner::class)
 			->collection('posts')
 			->innerKey('id')
 			->outerKey('user_id')
@@ -261,6 +251,7 @@ final class SealedRuntimeGraphTest extends TestCase
 		);
 	}
 
+	#[RequiresPhpExtension('pdo_sqlite')]
 	public function testRuntimeEntryPointsRejectUnbuiltAuthoringDefinitions(): void
 	{
 		$definitions = new Definitions();
@@ -281,18 +272,11 @@ final class SealedRuntimeGraphTest extends TestCase
 		self::assertNotNull($builtPosts);
 
 		$builtQuery = new SelectQuery($builtUsers);
-		$builtSchema = new RepresentationSchema($builtUsers);
 		$builtPostsSchema = new RepresentationSchema($builtPosts);
-		$builtField = $builtUsers->getField('id');
 		$unbuiltField = $unbuiltUsers->getField('id');
-		self::assertNotNull($builtField);
 		self::assertNotNull($unbuiltField);
 
-		$builtState = RepresentationState::fromRecords($builtSchema, []);
-		$builtInsert = new InsertCommand($builtUsers, ['id' => 1]);
-		$compiler = new SqlCommandCompiler(new SqliteDialect(), '');
-		$session = new Session(new RecordingCommandExecutor());
-		$applier = new FieldGeneratorApplier();
+		$session = new Session(SqliteMemoryHarness::create()->sql);
 		$schemaCompiler = new ClassRepresentationSchemaCompiler();
 		$scope = new Scope('active', static fn () => throw new LogicException('unused'));
 		$gateway = ConversionGateway::createDefault();
@@ -307,7 +291,6 @@ final class SealedRuntimeGraphTest extends TestCase
 			'Join::__construct' => fn () => new Join($builtQuery, $builtQuery, $unbuiltUsers, JoinType::INNER, 'u'),
 			'ScopeSet::with' => fn () => (new ScopeSet())->with($unbuiltUsers, $scope),
 			'ScopeSet::forCollection' => fn () => (new ScopeSet())->forCollection($unbuiltUsers),
-			'CollectionFieldSource::__construct' => fn () => new CollectionFieldSource($unbuiltUsers),
 			'RepresentationSchema::__construct' => fn () => new RepresentationSchema($unbuiltUsers),
 			'RepresentationSource::__construct' => fn () => new RepresentationSource([], $unbuiltUsers, []),
 			'RepresentationFieldSchema::__construct' => fn () => new RepresentationFieldSchema('name', $unbuiltUsers, 'name'),
@@ -315,21 +298,12 @@ final class SealedRuntimeGraphTest extends TestCase
 			'SchemaFields::defaultFields' => fn () => SchemaFields::defaultFields($unbuiltUsers),
 			'ClassRepresentationSchemaCompiler::compile' => fn () => $schemaCompiler->compile($unbuiltUsers, UserInputDto::class),
 			'Session::identify' => fn () => $session->identify($unbuiltUsers, 1),
-			'RecordState::new' => fn () => RecordState::new($unbuiltUsers, ['name' => 'Ada']),
-			'RecordSnapshot::__construct' => fn () => new RecordSnapshot($unbuiltUsers, null, null, RecordLifecycle::NEW, [], []),
-			'RepresentationState::getRecordsForCollection' => fn () => $builtState->getRecordsForCollection($unbuiltUsers),
-			'RowTarget::collection' => fn () => RowTarget::collection($unbuiltUsers),
-			'RowTarget::unique' => fn () => RowTarget::unique($unbuiltUsers, ['id' => 1]),
-			'InsertCommand::__construct' => fn () => new InsertCommand($unbuiltUsers, ['name' => 'Ada']),
-			'UpdateCommand::__construct' => fn () => new UpdateCommand($unbuiltUsers, ['id' => 1], ['name' => 'Ada']),
-			'DeleteCommand::__construct' => fn () => new DeleteCommand($unbuiltUsers, ['id' => 1]),
-			'ExecutedWrite::__construct' => fn () => new ExecutedWrite(RowEffectOperation::Insert, $unbuiltUsers, null, [], [], [], [], $builtInsert, new CommandResult(1), false),
-			'FieldGeneratorApplier::generate' => fn () => $applier->generate($unbuiltUsers, [], When::INSERT),
-			'FieldGeneratorApplier::pendingFieldNames' => fn () => $applier->pendingFieldNames($unbuiltUsers, [], When::INSERT),
+			'Session::query' => fn () => $session->query($unbuiltUsers),
+			'Session::create' => fn () => $session->create(['name' => 'Ada'], $unbuiltUsers),
+			'Session::update' => fn () => $session->update(['id' => 1, 'name' => 'Ada'], $unbuiltUsers),
+			'Session::load' => fn () => $session->load($unbuiltUsers, ['id' => 1]),
 			'GenerationContext::__construct (collection)' => fn () => new GenerationContext($unbuiltUsers, $unbuiltField, [], When::INSERT),
 			'GenerationContext::__construct (field parent)' => fn () => new GenerationContext($builtUsers, $unbuiltField, [], When::INSERT),
-			'SqlCommandCompiler::selectReadback' => fn () => $compiler->selectReadback($unbuiltUsers, [$builtField], ['id' => 1]),
-			'SqlCommandCompiler::insert (returning field)' => fn () => $compiler->insert($builtInsert, [$unbuiltField]),
 			'MappingOptions::__construct' => fn () => new MappingOptions($gateway, arguments: [$unbuiltUsers]),
 			'MappingOptions::withArguments' => fn () => (new MappingOptions($gateway))->withArguments([$unbuiltUsers]),
 			'OperationContext::__construct' => fn () => new OperationContext($unbuiltUsers, Action::List),
@@ -349,7 +323,7 @@ final class SealedRuntimeGraphTest extends TestCase
 		}
 
 		// Built definitions work cleanly when passed to runtime types.
-		self::assertInstanceOf(stdClass::class, $session->identify($builtUsers, 1));
+		self::assertInstanceOf(EntityRef::class, $session->identify($builtUsers, 1));
 	}
 }
 

@@ -6,15 +6,18 @@ namespace ON\Data\Behavior;
 
 use InvalidArgumentException;
 use LogicException;
-use ON\Data\DataRuntimeProvider;
+use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\Collection;
-use ON\Data\Operation\OperationContext;
-use ON\Data\ORM\Persistence\ExecutedWrite;
-use ON\Data\ORM\Persistence\FlushPlan;
-use ON\Data\ORM\Persistence\InsertCommand;
-use ON\Data\ORM\Persistence\RowEffect;
-use ON\Data\ORM\Persistence\RowEffectOperation;
-use ON\Data\ORM\Record\ValueRef;
+use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\ORM\Execution\Outcome;
+use ON\Data\ORM\Execution\StorageValues;
+use ON\Data\ORM\Hook\CommandHook;
+use ON\Data\ORM\Hook\Hooks;
+use ON\Data\ORM\Hook\ReportHook;
+use ON\Data\ORM\Planning\Command;
+use ON\Data\ORM\Write\ChangeOperation;
+use ON\Database\Query\Write\PersistenceCommand;
+use RuntimeException;
 use Throwable;
 
 /**
@@ -22,12 +25,11 @@ use Throwable;
  * inside the same flush transaction (`failSilently: false`) or best-effort after commit
  * (`failSilently: true`, the default).
  */
-final class Auditable extends Behavior
+final class Auditable extends Behavior implements WriteBehavior
 {
 	public const string LOG_COLLECTION = 'audit_logs';
 
 	public function __construct(
-		private readonly DataRuntimeProvider $runtime,
 		private readonly ActorId $actors,
 		private readonly Clock $clock,
 	) {
@@ -54,51 +56,96 @@ final class Auditable extends Behavior
 		}
 	}
 
-	public function transform(FlushPlan $plan, int $id, OperationContext $context, array $options): void
+	public function register(Hooks $hooks, CollectionInterface $collection, array $options, mixed $user, DataRuntime $runtime): void
 	{
-		if ($options['failSilently'] ?? true) {
-			return;
+		$optional = $options['failSilently'] ?? true;
+		if (! $optional && $collection->hasPrimaryKey() && count($collection->getPrimaryKey()) > 1) {
+			$hooks->on(CommandHook::BeforeExecute, static function (Command $command) use ($collection): void {
+				if ($command->kind !== ChangeOperation::Create) {
+					return;
+				}
+				foreach ($collection->getPrimaryKeyFields() as $field) {
+					if ($field->isAutoIncrement() && ! isset($command->values->all()[$field->getColumn()])) {
+						throw new InvalidArgumentException('Strict auditing requires composite keys to be known before execution.');
+					}
+				}
+			});
 		}
 
-		$effect = $plan->get($id);
-		$collection = $effect->collection;
-		$logCollection = $collection->getRegistry()->getCollection(self::LOG_COLLECTION);
-		if ($logCollection === null) {
-			throw new LogicException(sprintf("Audit log collection '%s' is not registered.", self::LOG_COLLECTION));
-		}
+		/** @param list<Outcome> $outcomes */
+		$hooks->on($optional ? ReportHook::Committed : ReportHook::BeforeCommit, function (array $outcomes) use ($collection, $user, $runtime, $optional): void {
+			$identities = [];
+			foreach ($outcomes as $outcome) {
+				$command = $outcome->command;
+				if ($command->collection() !== $collection || $outcome->affectedRows === 0) {
+					continue;
+				}
 
-		$identity = $effect->record?->getKey()?->getValues() ?? $effect->uniqueIdentity;
-		if ($effect->record !== null && $effect->operation === RowEffectOperation::Insert && $collection->hasPrimaryKey()) {
-			foreach ($collection->getPrimaryKey() as $field) {
-				$identity[$field] = $effect->values[$field] ?? $effect->record->getValueRef($field);
+				try {
+					$record = $command->record();
+					$identity = [];
+					if ($record !== null) {
+						$id = spl_object_id($record);
+						$identity = $this->outcomeIdentity($outcome, $identities[$id] ?? []);
+						$identities[$id] = $identity;
+					}
+					$action = $command->permission?->name ?? match ($command->logicalOperation) {
+						ChangeOperation::Create => 'insert',
+						ChangeOperation::Update => 'update',
+						ChangeOperation::Delete => 'delete',
+					};
+					$this->append($collection, $identity, $action, $user, $runtime);
+				} catch (Throwable $error) {
+					if (! $optional) {
+						throw $error;
+					}
+				}
 			}
-		}
-
-		$plan->add(RowEffect::insert(
-			$logCollection,
-			$this->entry($effect, $identity, $context),
-			after: [$id],
-		));
+		});
 	}
 
-	public function afterCommit(ExecutedWrite $write, OperationContext $context, array $options): void
+	/**
+	 * @param array<string, mixed> $prior
+	 * @return array<string, mixed>
+	 */
+	private function outcomeIdentity(Outcome $outcome, array $prior): array
 	{
-		if (! ($options['failSilently'] ?? true)) {
-			return;
+		$collection = $outcome->command->collection();
+		if (! $collection->hasPrimaryKey()) {
+			return [];
 		}
 
-		try {
-			$logCollection = $write->collection->getRegistry()->getCollection(self::LOG_COLLECTION);
-			if ($logCollection === null) {
-				return;
+		$values = ($outcome->generatedKey?->getColumnValues() ?? [])
+			+ ($outcome->firstRow() ?? [])
+			+ $prior
+			+ ($outcome->command->record()?->key()?->getColumnValues() ?? []);
+		$identity = [];
+		foreach ($collection->getPrimaryKeyFields() as $field) {
+			$value = $values[$field->getColumn()] ?? null;
+			if ($value === null) {
+				return [];
 			}
+			$identity[$field->getName()] = $value;
+		}
 
-			$this->runtime->get()->getCommandExecutor()->execute(new InsertCommand(
-				$logCollection,
-				$this->entry($write, $write->identity !== [] ? $write->identity : $write->uniqueIdentity, $context),
-			));
-		} catch (Throwable) {
-			// The application write has committed. A failed optional log must not invite a retry.
+		return $identity;
+	}
+
+	/** @param array<string, mixed> $identity */
+	private function append(CollectionInterface $collection, array $identity, string $action, mixed $user, DataRuntime $runtime): void
+	{
+		$log = $collection->getRegistry()->getCollection(self::LOG_COLLECTION)
+			?? throw new LogicException(sprintf("Audit log collection '%s' is not registered.", self::LOG_COLLECTION));
+		$columns = [];
+		foreach ($this->entryValues($collection->getName(), $identity, $action, $user) as $name => $value) {
+			$field = $log->getField($name)
+				?? throw new LogicException(sprintf("Audit log collection lacks field '%s'.", $name));
+			$columns[$field->getColumn()] = $value;
+		}
+		$storage = new StorageValues($runtime->getGateway());
+		$result = $runtime->database()->execute(PersistenceCommand::insert($log->getTable(), $storage->encode($log, $columns)));
+		if ($result->affectedRows !== 1) {
+			throw new RuntimeException(sprintf("Audit insert on '%s' must write exactly one row.", $log->getName()));
 		}
 	}
 
@@ -106,20 +153,13 @@ final class Auditable extends Behavior
 	 * @param array<string, mixed> $identity
 	 * @return array<string, mixed>
 	 */
-	private function entry(RowEffect|ExecutedWrite $write, array $identity, OperationContext $context): array
+	private function entryValues(string $collection, array $identity, string $action, mixed $user): array
 	{
-		$action = $write->removesRecord ? 'delete' : $write->operation->value;
-		$isRootTarget = $write->collection === $context->collection
-			&& ($context->key === null || ($write->record?->getKey()?->equals($context->key) ?? false));
-		if ($isRootTarget && $context->permission !== $context->operation) {
-			$action = $context->permission->name;
-		}
-
 		return [
-			'collection' => $write->collection->getName(),
+			'collection' => $collection,
 			'record_id' => $this->recordId($identity),
 			'action' => $action,
-			'actor_id' => $this->actors->resolve($context->user),
+			'actor_id' => $this->actors->resolve($user),
 			'created_at' => $this->clock->now(),
 		];
 	}
@@ -130,17 +170,7 @@ final class Auditable extends Behavior
 	private function recordId(array $identity): mixed
 	{
 		if (count($identity) <= 1) {
-			// A scalar ValueRef is resolved by the ORM after the source insert.
 			return array_values($identity)[0] ?? null;
-		}
-
-		foreach ($identity as $field => $value) {
-			if ($value instanceof ValueRef) {
-				if (! $value->isResolved()) {
-					throw new InvalidArgumentException('Strict auditing requires composite keys to be known before execution.');
-				}
-				$identity[$field] = $value->resolve();
-			}
 		}
 
 		return json_encode($identity, JSON_THROW_ON_ERROR);

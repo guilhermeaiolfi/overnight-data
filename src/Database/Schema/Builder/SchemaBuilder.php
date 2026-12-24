@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace ON\Data\Database\Schema\Builder;
 
-use ON\Data\Database\ConnectionInterface;
 use ON\Data\Database\Schema\DatabaseSchema;
 use ON\Data\Database\Schema\Ddl\DdlCompilerFactory;
 use ON\Data\Database\Schema\Ddl\DdlPlan;
@@ -15,7 +14,8 @@ use ON\Data\Database\Schema\Exception\SchemaException;
 use ON\Data\Database\Schema\Introspector\SchemaIntrospectorFactory;
 use ON\Data\Database\Schema\SchemaNaming;
 use ON\Data\Database\Schema\SchemaSynchronizer;
-use ON\Data\Database\Sql\Dialect\DialectFactory;
+use ON\Database\ConnectionInterface;
+use ON\Database\Sql\Dialect\DialectFactory;
 
 final class SchemaBuilder
 {

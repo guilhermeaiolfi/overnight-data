@@ -4,17 +4,24 @@ declare(strict_types=1);
 
 namespace ON\Data\Behavior;
 
+use Closure;
 use InvalidArgumentException;
 use Normalizer;
-use ON\Data\DataRuntimeProvider;
+use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\Collection;
-use ON\Data\Operation\OperationContext;
-use ON\Data\ORM\Persistence\FlushPlan;
-use ON\Data\ORM\Persistence\RowEffect;
-use ON\Data\ORM\Persistence\RowEffectOperation;
-use ON\Data\ORM\Record\ValueRef;
+use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Key;
+use ON\Data\ORM\Execution\StorageValues;
+use ON\Data\ORM\Hook\CommandHook;
+use ON\Data\ORM\Hook\Enrichment;
+use ON\Data\ORM\Hook\Hooks;
+use ON\Data\ORM\Planning\Command;
+use ON\Data\ORM\Planning\ValueRef as PlanningValueRef;
+use function ON\Data\ORM\Support\collectionFieldColumn;
+use ON\Data\ORM\Write\ChangeOperation;
+use ON\Data\ORM\Write\Origin;
 use ON\Data\Policy\Exception\AccessDeniedException;
-use ON\Data\Query\Scope\ScopeSet;
+use ON\Data\Query\SelectQuery;
 use function ON\Data\Query\x;
 use RuntimeException;
 
@@ -26,13 +33,9 @@ use RuntimeException;
  * `mb_strtolower()` / `mb_substr()` (`ext-mbstring` or `symfony/polyfill-mbstring`)
  * when enabled on a collection.
  */
-final class Slug extends Behavior
+final class Slug extends Behavior implements WriteBehavior
 {
 	private const int LENGTH = 191;
-
-	public function __construct(private readonly DataRuntimeProvider $runtime)
-	{
-	}
 
 	public function define(Collection $collection, array $options): void
 	{
@@ -58,75 +61,146 @@ final class Slug extends Behavior
 		}
 	}
 
-	public function transform(FlushPlan $plan, int $id, OperationContext $context, array $options): void
+	public function register(Hooks $hooks, CollectionInterface $collection, array $options, mixed $user, DataRuntime $runtime): void
 	{
-		$effect = $plan->get($id);
 		[$field, $from, $group] = self::parseOptions($options);
-		$sources = $group === null ? $from : [...$from, $group];
-
-		if (array_key_exists($field, $effect->values)) {
-			throw AccessDeniedException::forUser($context->user);
+		$slugColumn = collectionFieldColumn($collection, $field);
+		$sources = array_unique($group === null ? $from : [...$from, $group]);
+		$columns = [];
+		foreach ($sources as $source) {
+			$columns[$source] = collectionFieldColumn($collection, $source);
 		}
-		if ($effect->operation !== RowEffectOperation::Insert && array_intersect($sources, array_keys($effect->values)) === []) {
-			return;
-		}
-
-		$values = $effect->values;
-		$key = $effect->record?->getKey();
-		if ($key !== null && array_diff($sources, array_keys($values)) !== []) {
-			$query = $this->runtime->get()->withoutAuthorization()->withoutBehaviors()->withScopes(ScopeSet::empty())->query($effect->collection);
-			$values += $query->select(...array_map($query->field(...), $sources))->fetchOne($key) ?? [];
-		}
-
-		$groupValue = null;
-		if ($group !== null) {
-			if (! array_key_exists($group, $values) || $values[$group] === null) {
-				throw new InvalidArgumentException("Slug grouping field '$group' must be populated before slug generation.");
+		$storage = new StorageValues($runtime->getGateway());
+		$reserved = [];
+		$generate = function (Command $command, Enrichment $scope) use (
+			$runtime,
+			$collection,
+			$user,
+			$field,
+			$slugColumn,
+			$from,
+			$group,
+			$columns,
+			$storage,
+			&$reserved,
+			&$generate,
+		): ?Closure {
+			if (array_key_exists($slugColumn, $command->authorizedValues())
+				|| $command->values->has($slugColumn) || $command->values->has($field)) {
+				throw AccessDeniedException::forUser($user);
 			}
-			$groupValue = $this->normalizePartitionValue($values[$group]);
-			if ($groupValue === null) {
-				throw new InvalidArgumentException("Slug grouping field '$group' must be populated before slug generation.");
+			if ($command->kind === ChangeOperation::Delete) {
+				return null;
 			}
-		}
 
-		$parts = [];
-		foreach ($from as $name) {
-			$part = $values[$name] ?? '';
-			if ($part instanceof ValueRef) {
-				if (! $part->isResolved()) {
-					throw new InvalidArgumentException("Slug source '$name' must be available before SQL execution.");
+			$values = [];
+			foreach ($columns as $source => $column) {
+				if ($command->values->has($column)) {
+					$values[$source] = $command->values->get($column);
+				} elseif ($command->values->has($source)) {
+					$values[$source] = $command->values->get($source);
 				}
-				$part = $part->resolve();
 			}
-			$parts[] = is_scalar($part) ? (string) $part : '';
-		}
-		$base = $this->normalize(implode(' ', $parts));
+			$insert = $command->kind === ChangeOperation::Create;
+			if (! $insert && $values === []) {
+				return null;
+			}
+			$record = $command->record();
+			if (! $insert && $record === null) {
+				throw new InvalidArgumentException('Bulk updates cannot change slug source or grouping fields.');
+			}
 
-		$taken = [];
-		if ($group === null || ! $groupValue instanceof ValueRef) {
-			$partition = $group === null ? [] : [$group => $groupValue];
-			$taken = $this->existing($effect, $field, $base, $partition);
+			$identity = $record?->primaryKeyMap();
+			$key = $identity === null ? null : $collection->getKeyFromRecord($identity);
+			$missing = array_diff_key($columns, $values);
+			if (! $insert && $missing !== []) {
+				if ($key === null) {
+					throw new InvalidArgumentException('Cannot load missing slug sources for an update without a confirmed key.');
+				}
+				$query = $runtime->query($collection);
+				$row = $query->select(...array_map($query->field(...), array_keys($missing)))->fetchOne($key);
+				if ($row === null) {
+					return null; // The keyed write determines the outcome for a missing row.
+				}
+				if (! is_array($row)) {
+					throw new RuntimeException('Expected a row when reading slug sources.');
+				}
+				$values += $row;
+			}
+
+			foreach ($values as $source => $value) {
+				if ($value instanceof PlanningValueRef) {
+					$found = false;
+					$resolved = $value->read([], $found);
+					if ($found) {
+						$values[$source] = $resolved;
+					} elseif ($source !== $group || in_array($source, $from, true) || ! $scope->isCreating($value->record)) {
+						throw new InvalidArgumentException("Slug source '$source' must be available before SQL execution.");
+					}
+				}
+			}
+
+			$partition = [];
+			$partitionKey = '';
+			if ($group !== null) {
+				$value = $values[$group] ?? null;
+				if ($value === null) {
+					if (! $scope->isStalled()) {
+						return $generate;
+					}
+
+					throw new InvalidArgumentException("Slug grouping field '$group' must be populated before slug generation.");
+				}
+				if ($value instanceof PlanningValueRef) {
+					$partitionKey = 'ref:' . spl_object_id($value->record) . ':' . $value->fieldName();
+				} else {
+					$partition[$group] = $value;
+					$column = $columns[$group];
+					$partitionKey = serialize($storage->encode($collection, [$column => $value])[$column]);
+				}
+			}
+
+			$base = $this->base($from, $values);
+			$taken = $reserved[$partitionKey] ?? [];
+			if ($group === null || $partition !== []) {
+				$taken += $this->existing($runtime->query($collection), $insert ? null : $key, $field, $base, $partition);
+			}
+
+			$slug = $this->available($base, $taken);
+			$reserved[$partitionKey][$slug] = true;
+			$command->values->set($slugColumn, $slug, Origin::Behavior);
+
+			return null;
+		};
+
+		// Read the payload after other enrichers have applied tenant and generated fields.
+		$hooks->on(CommandHook::Enrich, static fn (): Closure => $generate);
+	}
+
+	/**
+	 * @param list<string> $sources
+	 * @param array<string, mixed> $values
+	 */
+	private function base(array $sources, array $values): string
+	{
+		$parts = [];
+		foreach ($sources as $source) {
+			$value = $values[$source] ?? null;
+			$parts[] = is_scalar($value) ? (string) $value : '';
 		}
 
-		foreach ($plan as $otherId => $other) {
-			if ($otherId === $id || $other->collection !== $effect->collection || ! isset($other->values[$field])) {
-				continue;
-			}
-			if (! is_string($other->values[$field])) {
-				continue;
-			}
-			if ($group !== null && ! $this->samePartition($other, $group, $groupValue)) {
-				continue;
-			}
-			$taken[$other->values[$field]] = true;
-		}
+		return $this->normalize(implode(' ', $parts));
+	}
 
+	/** @param array<string, true> $taken */
+	private function available(string $base, array $taken): string
+	{
 		$slug = $base;
 		for ($suffix = 2; isset($taken[$slug]); $suffix++) {
 			$slug = $base . '-' . $suffix;
 		}
 
-		$plan->replace($id, $effect->withValue($field, $slug));
+		return $slug;
 	}
 
 	private function normalize(string $text): string
@@ -153,16 +227,14 @@ final class Slug extends Behavior
 	 * @param array<string, mixed> $partition
 	 * @return array<string, true>
 	 */
-	private function existing(RowEffect $effect, string $field, string $base, array $partition): array
+	private function existing(SelectQuery $query, ?Key $key, string $field, string $base, array $partition): array
 	{
-		$query = $this->runtime->get()->withoutAuthorization()->withoutBehaviors()->withScopes(ScopeSet::empty())->query($effect->collection);
 		$slug = $query->field($field);
 		$query->select($slug)->where(x()->or(x()->eq($slug, $base), x()->like($slug, $base . '-%')));
 		foreach ($partition as $name => $value) {
 			$query->where(x()->eq($query->field($name), $value));
 		}
 
-		$key = $effect->record?->getKey();
 		if ($key !== null) {
 			$different = [];
 			foreach ($key->getValues() as $name => $value) {
@@ -179,35 +251,6 @@ final class Slug extends Behavior
 		}
 
 		return $taken;
-	}
-
-	private function normalizePartitionValue(mixed $value): mixed
-	{
-		if ($value instanceof ValueRef && $value->isResolved()) {
-			return $value->resolve();
-		}
-
-		return $value;
-	}
-
-	private function samePartition(RowEffect $other, string $group, mixed $groupValue): bool
-	{
-		$otherValue = null;
-		if (array_key_exists($group, $other->values)) {
-			$otherValue = $other->values[$group];
-		} elseif ($other->record !== null && $other->record->hasValue($group)) {
-			$otherValue = $other->record->getValue($group);
-		}
-		$otherValue = $this->normalizePartitionValue($otherValue);
-
-		if ($groupValue instanceof ValueRef) {
-			return $otherValue instanceof ValueRef && $otherValue->equals($groupValue);
-		}
-		if ($otherValue instanceof ValueRef) {
-			return false;
-		}
-
-		return $otherValue === $groupValue;
 	}
 
 	/**

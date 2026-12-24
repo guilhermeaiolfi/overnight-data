@@ -5,17 +5,19 @@ declare(strict_types=1);
 namespace ON\Data\Behavior;
 
 use InvalidArgumentException;
+use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\Collection;
-use ON\Data\Operation\OperationContext;
-use ON\Data\ORM\Persistence\FlushPlan;
-use ON\Data\ORM\Persistence\RowEffectOperation;
+use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\ORM\Hook\Hooks;
 use ON\Data\Policy\Exception\AccessDeniedException;
 
 /**
  * Maintains server-owned `created_by` and `updated_by` actor fields on inserts and updates.
  */
-final class Blameable extends Behavior
+final class Blameable extends Behavior implements WriteBehavior
 {
+	use RegistersServerStamps;
+
 	public function __construct(private readonly ActorId $actors)
 	{
 	}
@@ -31,21 +33,24 @@ final class Blameable extends Behavior
 		$collection->field('updated_by', $type)->nullable(true);
 	}
 
-	public function transform(FlushPlan $plan, int $id, OperationContext $context, array $options): void
+	public function register(Hooks $hooks, CollectionInterface $collection, array $options, mixed $user, DataRuntime $runtime): void
 	{
-		$effect = $plan->get($id);
-		if ($effect->operation === RowEffectOperation::Delete) {
-			return;
+		$this->registerStamps($hooks, $collection, 'created_by', 'updated_by', $this->stamps(...), $user);
+	}
+
+	/** @return array<string, mixed> */
+	private function stamps(bool $insert, bool $hasCreated, mixed $user): array
+	{
+		if (! $insert && $hasCreated) {
+			throw AccessDeniedException::forUser($user);
 		}
 
-		$actor = $this->actors->resolve($context->user);
-		$values = ['updated_by' => $actor];
-		if ($effect->operation === RowEffectOperation::Insert) {
-			$values['created_by'] = $actor;
-		} elseif (array_key_exists('created_by', $effect->values)) {
-			throw AccessDeniedException::forUser($context->user);
+		$value = $this->actors->resolve($user);
+		$values = ['updated_by' => $value];
+		if ($insert) {
+			$values['created_by'] = $value;
 		}
 
-		$plan->replace($id, $effect->withValues($values));
+		return $values;
 	}
 }

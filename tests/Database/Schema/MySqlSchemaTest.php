@@ -4,19 +4,19 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\Database\Schema;
 
-use ON\Data\Database\ConnectionInterface;
-use ON\Data\Database\DatabaseFamily;
 use ON\Data\Database\Schema\ColumnSchema;
 use ON\Data\Database\Schema\DatabaseSchema;
 use ON\Data\Database\Schema\Ddl\DdlCompilerFactory;
 use ON\Data\Database\Schema\Diff\SchemaComparator;
 use ON\Data\Database\Schema\SchemaSynchronizer;
 use ON\Data\Database\Schema\TableSchema;
-use ON\Data\Database\Sql\Dialect\MySqlDialect;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Field\SqlDefault;
 use ON\Data\Definition\Relation\ForeignKeyAction;
 use ON\Data\Mapper\StorageType;
+use ON\Database\ConnectionInterface;
+use ON\Database\DatabaseFamily;
+use ON\Database\Sql\Dialect\MySqlDialect;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 

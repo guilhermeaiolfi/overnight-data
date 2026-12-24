@@ -5,100 +5,55 @@ declare(strict_types=1);
 namespace Tests\ON\Data\ORM\Representation\Schema;
 
 use ON\Data\Definition\Definitions;
-use ON\Data\ORM\Representation\Sync\RepresentationSourceReader;
+use ON\Data\Query\SelectQuery;
 use ON\Data\Schema\RepresentationFieldRole;
 use ON\Data\Schema\RepresentationFieldSchema;
-use ON\Data\Schema\RepresentationSource;
+use ON\Data\Schema\RepresentationSchema;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
+use Tests\ON\Data\Smoke\Support\SqliteMemoryHarness;
 
 final class QuerySourceKeyTest extends TestCase
 {
-	public function testGetIdentityReadsSourceQualifiedSchemaPath(): void
+	#[TestWith([true, ['id' => 1, 'name' => 'Acme', 'company.id' => 5], 5])]
+	#[TestWith([true, ['id' => 1, 'name' => null], null])]
+	#[TestWith([false, ['id' => 1, 'name' => null, 'company.id' => 5], null])]
+	/** @param array<string, mixed> $row */
+	public function testTrackingRequiresTheSourceQualifiedIdentityPath(bool $bindIdentity, array $row, ?int $companyId): void
 	{
 		$definitions = new Definitions();
 		$definitions->collection('companies')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('name', 'string')->end();
-		$registry = $definitions->build();
-		$companies = $registry->getCollection('companies');
-		$path = 'company.id';
-		$source = new RepresentationSource(
-			['company'],
-			$companies,
-			[
-				new RepresentationFieldSchema('name', $companies, 'name', sourcePath: ['company']),
-				new RepresentationFieldSchema(
-					$path,
-					$companies,
-					'id',
-					writable: false,
-					sourcePath: ['company'],
-					role: RepresentationFieldRole::Implicit,
-				),
-			],
-		);
-
-		$identity = RepresentationSourceReader::keyFromRow($source, [
-			'id' => 1,
-			'name' => 'Acme',
-			$path => 5,
-		]);
-
-		self::assertNotNull($identity);
-		self::assertSame(['id' => 5], $identity->getValues());
-	}
-
-	public function testGetIdentityReturnsNullWhenAPrimaryKeyPlaceIsMissingFromTheRow(): void
-	{
-		$definitions = new Definitions();
-		$definitions->collection('companies')
+		$definitions->collection('users')
 			->primaryKey('id')
-			->field('id', 'int')->end()
-			->field('name', 'string')->end();
+			->field('id', 'int')->end();
 		$registry = $definitions->build();
+		$users = $registry->getCollection('users');
 		$companies = $registry->getCollection('companies');
-		$source = new RepresentationSource(
-			['company'],
-			$companies,
-			[
-				new RepresentationFieldSchema('name', $companies, 'name', sourcePath: ['company']),
-				new RepresentationFieldSchema(
-					'company.id',
-					$companies,
-					'id',
-					writable: false,
-					sourcePath: ['company'],
-					role: RepresentationFieldRole::Implicit,
-				),
-			],
+		$schema = new RepresentationSchema($users);
+		$schema->addField(new RepresentationFieldSchema('id', $users, 'id'));
+		$schema->addField(new RepresentationFieldSchema('name', $companies, 'name', sourcePath: ['company']));
+		if ($bindIdentity) {
+			$schema->addField(new RepresentationFieldSchema(
+				'company.id',
+				$companies,
+				'id',
+				writable: false,
+				sourcePath: ['company'],
+				role: RepresentationFieldRole::Implicit,
+			));
+		}
+
+		$session = SqliteMemoryHarness::create()->database->session($registry);
+		$dto = (object) ['id' => 1, 'name' => $row['name']];
+		$session->track(new SelectQuery($users), $schema, [$row], [$dto]);
+		$tracked = $session->representations->trackedOf($dto);
+		self::assertNotNull($tracked);
+		self::assertSame(
+			$companyId === null ? null : ['id' => $companyId],
+			$tracked->recordForSourceKey('company')?->primaryKeyMap(),
 		);
-
-		self::assertNull(RepresentationSourceReader::keyFromRow($source, [
-			'name' => 'Acme',
-		]));
-	}
-
-	public function testGetIdentityReturnsNullWhenAPrimaryKeyHasNoPlacePath(): void
-	{
-		$definitions = new Definitions();
-		$definitions->collection('companies')
-			->primaryKey('id')
-			->field('id', 'int')->end()
-			->field('name', 'string')->end();
-		$registry = $definitions->build();
-		$companies = $registry->getCollection('companies');
-		$source = new RepresentationSource(
-			['company'],
-			$companies,
-			[
-				new RepresentationFieldSchema('name', $companies, 'name', sourcePath: ['company']),
-			],
-		);
-
-		self::assertNull(RepresentationSourceReader::keyFromRow($source, [
-			'id' => 5,
-			'name' => 'Acme',
-		]));
 	}
 }

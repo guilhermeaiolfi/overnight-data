@@ -7,14 +7,14 @@ namespace Tests\ON\Data\ORM\Query;
 use ON\Data\Database\QueryExecutorInterface;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
-use ON\Data\ORM\Exception\StateException;
-use ON\Data\ORM\Representation\State\RepresentationState;
-use ON\Data\ORM\Session;
+use ON\Data\ORM\Persistence\Session;
+use ON\Data\ORM\Representation\TrackedRepresentation;
 use ON\Data\Query\Exception\ObjectExportException;
 use ON\Data\Query\SelectQuery;
 use PHPUnit\Framework\TestCase;
+use RuntimeException;
 use stdClass;
-use Tests\ON\Data\Support\RecordingCommandExecutor;
+use Tests\ON\Data\Smoke\Support\SqliteMemoryHarness;
 
 final class WritableQueryExportTest extends TestCase
 {
@@ -85,17 +85,17 @@ final class WritableQueryExportTest extends TestCase
 		self::assertSame('Ada', $row->name);
 		self::assertSame(2, $row->postCount);
 
-		$state = $session->getRepresentations()->get($row);
-		self::assertInstanceOf(RepresentationState::class, $state);
+		$state = $session->representations->trackedOf($row);
+		self::assertInstanceOf(TrackedRepresentation::class, $state);
 
-		$schema = $state->getSchema();
+		$schema = $state->schema;
 		self::assertTrue($schema->hasFieldForSource([], 'id'));
 		self::assertTrue($schema->hasFieldForSource([], 'name'));
 		self::assertFalse($schema->hasField('postCount'));
 
-		self::assertTrue($state->hasRecordForField($state->getSchema()->getField('id')));
-		self::assertTrue($state->hasRecordForField($state->getSchema()->getField('name')));
-		self::assertFalse($state->hasBaseline('postCount'));
+		self::assertTrue($state->rootRecord()->has('id'));
+		self::assertTrue($state->rootRecord()->has('name'));
+		self::assertArrayNotHasKey('postCount', $state->fieldBaseline);
 	}
 
 	public function testWritableFetchAllTracksAllRootObjectsWithEquivalentSchemas(): void
@@ -111,7 +111,7 @@ final class WritableQueryExportTest extends TestCase
 		$states = $this->representationStates($session, $rows[0], $rows[1]);
 
 		self::assertCount(2, $states);
-		self::assertSame($states[0]->getSchema()->getPaths(), $states[1]->getSchema()->getPaths());
+		self::assertSame($states[0]->schema->getPaths(), $states[1]->schema->getPaths());
 	}
 
 	public function testEachRootObjectGetsItsOwnRepresentationState(): void
@@ -124,11 +124,11 @@ final class WritableQueryExportTest extends TestCase
 
 		$rows = $query->to(stdClass::class)->writable($session)->fetchAll();
 
-		$first = $session->getRepresentations()->get($rows[0]);
-		$second = $session->getRepresentations()->get($rows[1]);
+		$first = $session->representations->trackedOf($rows[0]);
+		$second = $session->representations->trackedOf($rows[1]);
 
-		self::assertInstanceOf(RepresentationState::class, $first);
-		self::assertInstanceOf(RepresentationState::class, $second);
+		self::assertInstanceOf(TrackedRepresentation::class, $first);
+		self::assertInstanceOf(TrackedRepresentation::class, $second);
 		self::assertNotSame($first, $second);
 	}
 
@@ -148,12 +148,12 @@ final class WritableQueryExportTest extends TestCase
 		$post->title = 'Hello';
 		$user->posts = [$post];
 
-		$session = new Session(new RecordingCommandExecutor());
+		$session = SqliteMemoryHarness::create()->database->session();
 		$compilation = $session->prepare($query);
 		$session->track($query, $compilation, [['id' => 1, 'name' => 'Ada']], [$user]);
 
-		self::assertTrue($session->getRepresentations()->has($user));
-		self::assertTrue($session->getRepresentations()->has($post));
+		self::assertNotNull($session->representations->trackedOf($user));
+		self::assertNotNull($session->representations->trackedOf($post));
 	}
 
 	public function testProvidedSessionIsUsedWhenPassed(): void
@@ -167,8 +167,8 @@ final class WritableQueryExportTest extends TestCase
 		$rows = $query->to(stdClass::class)->writable($session)->fetchAll();
 
 		self::assertSame($session, $query->getWritableResultHandler());
-		self::assertTrue($session->getRepresentations()->has($rows[0]));
-		self::assertTrue($session->getRepresentations()->has($rows[1]));
+		self::assertNotNull($session->representations->trackedOf($rows[0]));
+		self::assertNotNull($session->representations->trackedOf($rows[1]));
 	}
 
 	public function testWritableFetchOneTracksSingleObject(): void
@@ -183,7 +183,7 @@ final class WritableQueryExportTest extends TestCase
 
 		self::assertInstanceOf(stdClass::class, $row);
 		self::assertSame($session, $query->getWritableResultHandler());
-		self::assertTrue($session->getRepresentations()->has($row));
+		self::assertNotNull($session->representations->trackedOf($row));
 	}
 
 	public function testWritableFetchOneReturningNullDoesNotTrack(): void
@@ -196,7 +196,7 @@ final class WritableQueryExportTest extends TestCase
 
 		self::assertNull($query->to(stdClass::class)->writable($session)->fetchOne());
 		self::assertSame($session, $query->getWritableResultHandler());
-		self::assertSame([], iterator_to_array($session->getRepresentations()->getAll(), false));
+		self::assertSame([], $session->records()->recordsOf($query->getCollection()));
 	}
 
 	public function testCopyPreservesMutableAndSessionState(): void
@@ -233,7 +233,7 @@ final class WritableQueryExportTest extends TestCase
 		$query->select($query->name);
 		$query->posts->select('title');
 
-		$session = new Session(new RecordingCommandExecutor());
+		$session = SqliteMemoryHarness::create()->database->session();
 		$compilation = $session->prepare($query);
 
 		$first = $this->userWithPosts(1, 'Ada', 10, 'Hello');
@@ -244,41 +244,15 @@ final class WritableQueryExportTest extends TestCase
 			['id' => 2, 'name' => 'Grace'],
 		], [$first, $second]);
 
-		$firstState = $session->getRepresentations()->get($first);
-		$secondState = $session->getRepresentations()->get($second);
-		self::assertInstanceOf(RepresentationState::class, $firstState);
-		self::assertInstanceOf(RepresentationState::class, $secondState);
+		$firstState = $session->representations->trackedOf($first);
+		$secondState = $session->representations->trackedOf($second);
+		self::assertInstanceOf(TrackedRepresentation::class, $firstState);
+		self::assertInstanceOf(TrackedRepresentation::class, $secondState);
 
 		self::assertSame(
-			$firstState->getSchema()->getRelation('posts')->getRelatedSchema(),
-			$secondState->getSchema()->getRelation('posts')->getRelatedSchema(),
+			$firstState->schema->getRelation('posts')->getRelatedSchema(),
+			$secondState->schema->getRelation('posts')->getRelatedSchema(),
 		);
-	}
-
-	public function testTrackAllCreatesDistinctRepresentationStates(): void
-	{
-		$registry = $this->makeRegistry();
-		$users = $registry->getCollection('users');
-		$query = new SelectQuery($users);
-		$query->select($query->name);
-
-		$session = new Session(new RecordingCommandExecutor());
-		$compilation = $session->prepare($query);
-
-		$first = $this->userObject(1, 'Ada');
-		$second = $this->userObject(2, 'Grace');
-
-		$session->track($query, $compilation, [
-			['id' => 1, 'name' => 'Ada'],
-			['id' => 2, 'name' => 'Grace'],
-		], [$first, $second]);
-
-		$firstState = $session->getRepresentations()->get($first);
-		$secondState = $session->getRepresentations()->get($second);
-
-		self::assertInstanceOf(RepresentationState::class, $firstState);
-		self::assertInstanceOf(RepresentationState::class, $secondState);
-		self::assertNotSame($firstState, $secondState);
 	}
 
 	public function testTrackOneTracksObjectWithPrecompiledSchema(): void
@@ -288,14 +262,14 @@ final class WritableQueryExportTest extends TestCase
 		$query = new SelectQuery($users);
 		$query->select($query->name);
 
-		$session = new Session(new RecordingCommandExecutor());
+		$session = SqliteMemoryHarness::create()->database->session();
 		$user = $this->userObject(1, 'Ada');
 		$compilation = $session->prepare($query);
 
 		$session->track($query, $compilation, [['id' => 1, 'name' => 'Ada']], [$user]);
 
-		self::assertTrue($session->getRepresentations()->has($user));
-		self::assertTrue($session->getRepresentations()->get($user)?->getSchema()->hasField('name'));
+		self::assertNotNull($session->representations->trackedOf($user));
+		self::assertTrue($session->representations->trackedOf($user)?->schema->hasField('name'));
 	}
 
 	public function testTrackWithoutFetchedIdentityThrows(): void
@@ -305,13 +279,13 @@ final class WritableQueryExportTest extends TestCase
 		$query = new SelectQuery($users);
 		$query->select($query->name);
 
-		$session = new Session(new RecordingCommandExecutor());
+		$session = SqliteMemoryHarness::create()->database->session();
 		$compilation = $session->prepare($query);
 
-		$this->expectException(StateException::class);
-		$this->expectExceptionMessage("writable() does not add them, and results without identity are never tracked");
+		$this->expectException(RuntimeException::class);
+		$this->expectExceptionMessage("missing primary key identity");
 
-		$session->track($query, $compilation, [['name' => 'Ada']], [$this->userObject(1, 'Ada')]);
+		$session->track($query, $compilation, [['name' => 'Ada']], [(object) ['name' => 'Ada']]);
 	}
 
 	private function userWithPosts(int $userId, string $name, int $postId, string $title): stdClass
@@ -336,7 +310,7 @@ final class WritableQueryExportTest extends TestCase
 
 	private function session(): Session
 	{
-		return new Session(new RecordingCommandExecutor());
+		return SqliteMemoryHarness::create()->database->session();
 	}
 
 	private function makeRegistry(): Registry
@@ -364,15 +338,15 @@ final class WritableQueryExportTest extends TestCase
 	}
 
 	/**
-	 * @return list<RepresentationState>
+	 * @return list<TrackedRepresentation>
 	 */
 	private function representationStates(Session $session, object ...$representations): array
 	{
 		$states = [];
 
 		foreach ($representations as $representation) {
-			$state = $session->getRepresentations()->get($representation);
-			self::assertInstanceOf(RepresentationState::class, $state);
+			$state = $session->representations->trackedOf($representation);
+			self::assertInstanceOf(TrackedRepresentation::class, $state);
 			$states[] = $state;
 		}
 

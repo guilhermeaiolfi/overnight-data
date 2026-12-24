@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\Query;
 
+use ON\Data\Database\Exception\UnsupportedQueryException;
 use ON\Data\Database\QueryExecutorInterface;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
@@ -13,6 +14,9 @@ use ON\Data\Query\Exception\UnknownQueryFieldException;
 use ON\Data\Query\Expression\SourceFieldExpression;
 use ON\Data\Query\Expression\SubqueryExpression;
 use function ON\Data\Query\query;
+use ON\Data\Query\Scope\Scope;
+use ON\Data\Query\Scope\ScopeContext;
+use ON\Data\Query\Scope\ScopeSet;
 use ON\Data\Query\SelectQuery;
 use function ON\Data\Query\x;
 use PHPUnit\Framework\TestCase;
@@ -120,6 +124,39 @@ final class SelectQueryCopyTest extends TestCase
 		$expression = $copy->getSelections()->getNamedExpression('post_id');
 		self::assertInstanceOf(SubqueryExpression::class, $expression);
 		self::assertNotSame($scalar, $expression->getQuery());
+	}
+
+	/** SQL-013: a scoped fetch copies its query before the executor can reject a cycle. */
+	public function testScopedFetchRejectsCyclicSubqueryBeforeExecution(): void
+	{
+		$users = $this->makeRegistry()->getCollection('users');
+		$scopes = ScopeSet::empty()->with($users, new Scope('named', static fn ($source) => $source->field('name')->isNotNull()));
+		$executor = $this->createMock(QueryExecutorInterface::class);
+		$executor->expects(self::never())->method('fetchAll');
+		$query = new SelectQuery($users, $executor, scopeContext: ScopeContext::fromSet($scopes));
+		$query->select((new SubqueryExpression($query))->as('cycle'));
+
+		$this->expectException(UnsupportedQueryException::class);
+		$this->expectExceptionMessage('Cyclic query references are not supported.');
+		$query->fetchAll();
+	}
+
+	public function testCopyAcceptsTheSameSubqueryInSiblingSelections(): void
+	{
+		$query = $this->makeQuery('users');
+		$subquery = $query->relatedQuery($query->posts)->limit(1);
+		$value = new SubqueryExpression($subquery);
+		$query->select($value->as('first'), $value->as('second'));
+
+		$selections = $query->copy()->getSelections();
+		$first = $selections->getNamedExpression('first');
+		$second = $selections->getNamedExpression('second');
+		self::assertInstanceOf(SubqueryExpression::class, $first);
+		self::assertInstanceOf(SubqueryExpression::class, $second);
+		foreach ([$first, $second] as $selection) {
+			self::assertNotSame($subquery, $selection->getQuery());
+			self::assertSame(1, $selection->getQuery()->getLimit());
+		}
 	}
 
 	public function testAliasedQueryRejectsUnprojectedCollectionFields(): void

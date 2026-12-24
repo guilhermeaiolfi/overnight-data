@@ -27,7 +27,6 @@ final class OperationContextTest extends TestCase
 		self::assertSame(Action::Update, $context->permission);
 		self::assertSame('u1', $context->user);
 		self::assertSame(['title' => 'Hi'], $context->data);
-		self::assertSame([], $context->recordParents);
 
 		$custom = new OperationContext($posts, Action::Update, permission: OperationTestPermission::Publish);
 		self::assertSame(Action::Update, $custom->operation);

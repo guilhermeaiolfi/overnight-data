@@ -6,6 +6,8 @@ namespace Tests\ON\Data\Database\Sql;
 
 use Closure;
 use ON\Data\Database\Exception\UnsupportedQueryException;
+use ON\Data\Database\Query\SelectExecutor;
+use ON\Data\Database\Query\SelectTranslator;
 use ON\Data\Database\QueryExecutorInterface;
 use ON\Data\Database\SqlRuntimeFactory;
 use ON\Data\DataRuntime;
@@ -16,6 +18,7 @@ use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\FirstOfManyRelation;
 use ON\Data\Definition\Relation\HasOneRelation;
 use ON\Data\Definition\Relation\M2MRelation;
+use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Query\DerivedSelectQuery;
 use ON\Data\Query\Exception\DuplicateDerivedOutputColumnException;
 use ON\Data\Query\Exception\RelationLoaderException;
@@ -31,12 +34,11 @@ use ON\Data\Query\SelectQuery;
 use ON\Data\Query\SourceMap;
 use function ON\Data\Query\x;
 use ON\Data\Schema\Exception\InvalidSchemaException;
+use ON\Database\Database;
 use PDO;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
-use ReflectionClass;
-use Tests\ON\Data\Support\RecordingCommandExecutor;
 use Tests\ON\Data\Support\StubQueryRowProjector;
 
 #[RequiresPhpExtension('pdo_sqlite')]
@@ -604,10 +606,9 @@ final class SqlJoinExecutionTest extends TestCase
 				->execute([$id, 'User' . $id]);
 		}
 
-		$executor = $this->executorFromDatabase($this->database);
+		$executor = new SelectExecutor(Database::fromPdo($this->pdo));
 		$recording = new CountingQueryExecutor($executor);
-		$database = $this->runtimeForExecutor($recording);
-		$users = $database->query($this->registry->getCollection('users'));
+		$users = new SelectQuery($this->registry->getCollection('users'), $recording);
 		$users->posts->select('title');
 
 		$rows = $users
@@ -795,13 +796,12 @@ final class SqlJoinExecutionTest extends TestCase
 
 	public function testHasManyLimitedLoadingUsesWindowedDerivedQuery(): void
 	{
-		$executor = $this->executorFromDatabase($this->database);
+		$executor = new SelectExecutor(Database::fromPdo($this->pdo));
 		$recording = new RecordingQueryExecutor(
 			$executor,
-			fn (SelectQuery $query): string => $this->compileSqlWithExecutor($executor, $query),
+			$this->compileSql(...),
 		);
-		$database = $this->runtimeForExecutor($recording);
-		$users = $database->query($this->registry->getCollection('users'));
+		$users = new SelectQuery($this->registry->getCollection('users'), $recording);
 		$users->posts
 			->select('id', 'title')
 			->orderBy($users->posts->title->desc())
@@ -827,13 +827,12 @@ final class SqlJoinExecutionTest extends TestCase
 
 	public function testHasManySeparateLimitJoinsNestedAuthorWithSimpleColumnIndexAliases(): void
 	{
-		$executor = $this->executorFromDatabase($this->database);
+		$executor = new SelectExecutor(Database::fromPdo($this->pdo));
 		$recording = new RecordingQueryExecutor(
 			$executor,
-			fn (SelectQuery $query): string => $this->compileSqlWithExecutor($executor, $query),
+			$this->compileSql(...),
 		);
-		$database = $this->runtimeForExecutor($recording);
-		$users = $database->query($this->registry->getCollection('users'));
+		$users = new SelectQuery($this->registry->getCollection('users'), $recording);
 		$users->posts
 			->select('title')
 			->orderBy($users->posts->title->desc())
@@ -1055,9 +1054,6 @@ final class SqlJoinExecutionTest extends TestCase
 
 	#[TestWith(['update'])]
 	#[TestWith(['create'])]
-	#[TestWith(['sync'])]
-	#[TestWith(['identify'])]
-	#[TestWith(['withSchema'])]
 	public function testAliasedFetchSchemasCannotBeUsedBySessions(string $operation): void
 	{
 		$collection = $this->registry->getCollection('users');
@@ -1079,9 +1075,9 @@ final class SqlJoinExecutionTest extends TestCase
 		match ($operation) {
 			'update' => $session->update($item, $schema),
 			'create' => $session->create($item, $schema),
-			'sync' => $session->sync($item, $schema),
-			'identify' => $session->identify($collection, ['id' => 1], $item, $schema),
-			'withSchema' => $session->update($item)->withSchema($schema),
+
+
+
 		};
 	}
 
@@ -1590,13 +1586,12 @@ final class SqlJoinExecutionTest extends TestCase
 
 	public function testFirstOfManySeparateLoadingUsesWindowedDerivedQuery(): void
 	{
-		$executor = $this->executorFromDatabase($this->database);
+		$executor = new SelectExecutor(Database::fromPdo($this->pdo));
 		$recording = new RecordingQueryExecutor(
 			$executor,
-			fn (SelectQuery $query): string => $this->compileSqlWithExecutor($executor, $query),
+			$this->compileSql(...),
 		);
-		$database = $this->runtimeForExecutor($recording);
-		$users = $database->query($this->registry->getCollection('users'));
+		$users = new SelectQuery($this->registry->getCollection('users'), $recording);
 		$users->latestPost->select('id', 'title', 'createdAt');
 
 		$users
@@ -1631,8 +1626,7 @@ final class SqlJoinExecutionTest extends TestCase
 
 	public function testFirstOfManyRequiresExecutorSupportForDerivedWindowedQuery(): void
 	{
-		$database = $this->runtimeForExecutor(new FirstOfManyFallbackExecutor());
-		$users = $database->query($this->registry->getCollection('users'));
+		$users = new SelectQuery($this->registry->getCollection('users'), new FirstOfManyFallbackExecutor());
 		$users->latestPost->select('id', 'title');
 
 		$this->expectException(UnsupportedQueryException::class);
@@ -1676,13 +1670,12 @@ final class SqlJoinExecutionTest extends TestCase
 
 	public function testFirstOfManyNestedDefaultJoinLoadingAttachesAuthor(): void
 	{
-		$executor = $this->executorFromDatabase($this->database);
+		$executor = new SelectExecutor(Database::fromPdo($this->pdo));
 		$recording = new RecordingQueryExecutor(
 			$executor,
-			fn (SelectQuery $query): string => $this->compileSqlWithExecutor($executor, $query),
+			$this->compileSql(...),
 		);
-		$database = $this->runtimeForExecutor($recording);
-		$users = $database->query($this->registry->getCollection('users'));
+		$users = new SelectQuery($this->registry->getCollection('users'), $recording);
 		$users->latestPost->author->select('id', 'name');
 
 		$rows = $users
@@ -1704,13 +1697,12 @@ final class SqlJoinExecutionTest extends TestCase
 
 	public function testFirstOfManyNestedJoinLoadingPreservesChosenChildAuthorState(): void
 	{
-		$executor = $this->executorFromDatabase($this->database);
+		$executor = new SelectExecutor(Database::fromPdo($this->pdo));
 		$recording = new RecordingQueryExecutor(
 			$executor,
-			fn (SelectQuery $query): string => $this->compileSqlWithExecutor($executor, $query),
+			$this->compileSql(...),
 		);
-		$database = $this->runtimeForExecutor($recording);
-		$users = $database->query($this->registry->getCollection('users'));
+		$users = new SelectQuery($this->registry->getCollection('users'), $recording);
 		$users->latestPost->select('id', 'title', 'authorId')->author->select('id', 'name');
 
 		$rows = $users
@@ -2357,7 +2349,6 @@ final class SqlJoinExecutionTest extends TestCase
 
 	public function testRepeatedRelatedQueryPredicatesAllocateDistinctAliases(): void
 	{
-		$executor = $this->executorFromDatabase($this->database);
 		$users = $this->database->query($this->registry->getCollection('users'));
 		$users
 			->select($users->id)
@@ -2372,7 +2363,7 @@ final class SqlJoinExecutionTest extends TestCase
 				)),
 			);
 
-		$sql = $this->compileSqlWithExecutor($executor, $users);
+		$sql = $this->compileSql($users);
 
 		self::assertSame(2, preg_match_all('/EXISTS/i', $sql));
 		self::assertMatchesRegularExpression('/"q\d+".*"q\d+"/s', $sql);
@@ -2721,26 +2712,11 @@ final class SqlJoinExecutionTest extends TestCase
 		$pdo->exec("INSERT INTO departments (id, company_id, name) VALUES (1, 1, 'Engineering'), (2, 2, 'Archive')");
 	}
 
-	private function executorFromDatabase(DataRuntime $database): QueryExecutorInterface
+	private function compileSql(SelectQuery $query): string
 	{
-		$reflection = new ReflectionClass($database);
-		$property = $reflection->getProperty('queryExecutor');
+		[$builder] = (new SelectTranslator(Database::fromPdo($this->pdo), ConversionGateway::createDefault()))->translate($query);
 
-		return $property->getValue($database);
-	}
-
-	private function runtimeForExecutor(QueryExecutorInterface $executor): DataRuntime
-	{
-		return new DataRuntime($executor, new RecordingCommandExecutor());
-	}
-
-	private function compileSqlWithExecutor(QueryExecutorInterface $executor, SelectQuery $query): string
-	{
-		$reflection = new ReflectionClass($executor);
-		$property = $reflection->getProperty('compiler');
-		$compiler = $property->getValue($executor);
-
-		return $compiler->compile($query)->sql;
+		return $builder->toSql()->sql();
 	}
 }
 

@@ -1,0 +1,368 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tests\ON\Data\ORM\Execution;
+
+use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Definitions;
+use ON\Data\Definition\Field\Generator\DatabaseGenerator;
+use ON\Data\ORM\Execution\Outcome;
+use ON\Data\ORM\Hook\CommandHook;
+use ON\Data\ORM\Hook\ReportHook;
+use ON\Data\ORM\Persistence\Session;
+use ON\Data\ORM\Planning\Command;
+use ON\Data\Policy\Exception\AccessDeniedException;
+use ON\Data\Query\FieldSourceInterface;
+use ON\Data\Query\Scope\Scope;
+use ON\Data\Query\Scope\ScopeContext;
+use ON\Data\Query\Scope\ScopeSet;
+use ON\Database\ConnectionInterface;
+use ON\Database\Database;
+use ON\Database\DatabaseFamily;
+use ON\Database\Exception\UnsafeWriteException;
+use ON\Database\Exception\UnsupportedOperationException;
+use PDO;
+use PHPUnit\Framework\Attributes\RequiresPhpExtension;
+use PHPUnit\Framework\Attributes\TestWith;
+use PHPUnit\Framework\MockObject\MockObject;
+use PHPUnit\Framework\TestCase;
+use RuntimeException;
+
+final class GeneratedIdentityTest extends TestCase
+{
+	public function testPostgresUsesThePhysicalPrimaryKeyFromReturning(): void
+	{
+		$connection = $this->connection(DatabaseFamily::PostgreSQL);
+		$connection->expects(self::never())->method('execute');
+		$connection->expects(self::never())->method('lastInsertId');
+		$connection->expects(self::once())->method('fetchAll')->with(
+			'INSERT INTO "notes" ("title") VALUES (?) RETURNING "note_key"',
+			['draft'],
+		)->willReturn([['note_key' => '42']]);
+
+		[$session, $notes] = $this->fixture(new Database($connection), declaredIdentity: false);
+		$outcome = null;
+		$session->on(ReportHook::Committed, static function (array $outcomes) use (&$outcome): void {
+			$outcome = $outcomes[0];
+		});
+		$intent = $session->create(['title' => 'draft'], $notes);
+
+		self::assertTrue($session->flush());
+		self::assertSame(42, $intent->internalRecord()->get('note_key'));
+		self::assertInstanceOf(Outcome::class, $outcome);
+		self::assertEquals($notes->getKey(42), $outcome->generatedKey);
+		self::assertSame(['title' => 'draft', 'note_key' => 42], $outcome->rows[0]);
+	}
+
+	public function testSequenceNameReachesTheFallbackForThePhysicalIdentity(): void
+	{
+		$connection = $this->connection(DatabaseFamily::MySQL);
+		$connection->expects(self::once())->method('execute')->willReturn(1);
+		$connection->expects(self::once())->method('lastInsertId')->with('notes_id_seq')->willReturn('7');
+		$connection->expects(self::never())->method('fetchAll');
+		[$session, $notes] = $this->fixture(new Database($connection), sequence: 'notes_id_seq');
+		$intent = $session->create(['title' => 'draft'], $notes);
+
+		self::assertTrue($session->flush());
+		self::assertSame(7, $intent->key()->getValue());
+	}
+
+	#[RequiresPhpExtension('pdo_sqlite')]
+	public function testZeroGeneratedKeyCanReadBackDefaultsAndIdentifyTheSameRecord(): void
+	{
+		$database = Database::fromPdo(new PDO('sqlite::memory:'), insertReturning: false);
+		$database->sql('CREATE TABLE notes (note_key INTEGER PRIMARY KEY, title TEXT, db_stamp INTEGER DEFAULT 17)');
+		$database->sql("INSERT INTO notes (note_key, title) VALUES (-1, 'previous')");
+		[$session, $notes] = $this->fixture($database, generatedStamp: true);
+		$intent = $session->create(['title' => 'draft'], $notes);
+
+		self::assertTrue($session->flush());
+		self::assertSame(0, $intent->key()->getValue());
+		self::assertSame(17, $intent->internalRecord()->get('db_stamp'));
+		self::assertSame($intent->internalRecord(), $session->records()->find($notes->getKey(0)));
+	}
+
+	public function testMySqlReadsGeneratedFieldsByTheGeneratedPrimaryKey(): void
+	{
+		$connection = $this->connection(DatabaseFamily::MySQL);
+		$connection->expects(self::once())->method('execute')->with(
+			'INSERT INTO `notes` (`title`) VALUES (?)',
+			['draft'],
+		)->willReturn(1);
+		$connection->expects(self::once())->method('lastInsertId')->willReturn('42');
+		$connection->expects(self::once())->method('fetchAll')->willReturnCallback(static function (string $sql, array $params): array {
+			self::assertStringContainsString('`note_key`', $sql);
+			self::assertStringContainsString('`db_stamp`', $sql);
+			self::assertStringContainsString('WHERE', $sql);
+			self::assertSame(42, $params[0]);
+
+			return [['note_key' => 42, 'db_stamp' => '17']];
+		});
+
+		[$session, $notes] = $this->fixture(new Database($connection), generatedStamp: true);
+		$intent = $session->create(['title' => 'draft'], $notes);
+
+		self::assertTrue($session->flush());
+		self::assertSame(42, $intent->internalRecord()->get('note_key'));
+		self::assertSame(17, $intent->internalRecord()->get('db_stamp'));
+	}
+
+	public function testMySqlWithAnExplicitKeyAndNoReturnNeedsOnlyTheInsert(): void
+	{
+		$connection = $this->connection(DatabaseFamily::MySQL);
+		$connection->expects(self::once())->method('execute')->with(
+			'INSERT INTO `notes` (`note_key`, `title`) VALUES (?, ?)',
+			[42, 'draft'],
+		)->willReturn(1);
+		$connection->expects(self::never())->method('lastInsertId');
+		$connection->expects(self::never())->method('fetchAll');
+		[$session, $notes] = $this->fixture(new Database($connection));
+		$intent = $session->create(['noteId' => 42, 'title' => 'draft'], $notes);
+
+		self::assertTrue($session->flush());
+		self::assertSame(42, $intent->internalRecord()->get('note_key'));
+	}
+
+	public function testMySqlReturnsExplicitFieldsByTheSuppliedPrimaryKey(): void
+	{
+		$connection = $this->connection(DatabaseFamily::MySQL);
+		$connection->expects(self::once())->method('execute')->with(
+			'INSERT INTO `notes` (`note_key`, `title`) VALUES (?, ?)',
+			[42, 'DRAFT'],
+		)->willReturn(1);
+		$connection->expects(self::never())->method('lastInsertId');
+		$connection->expects(self::once())->method('fetchAll')->willReturnCallback(static function (string $sql, array $params): array {
+			self::assertStringContainsString('FROM `notes`', $sql);
+			self::assertStringContainsString('WHERE', $sql);
+			self::assertSame(42, $params[0]);
+
+			return [['title' => 'draft']];
+		});
+		[$session, $notes] = $this->fixture(new Database($connection));
+		$session->on(CommandHook::Enrich, static function (Command $command): void {
+			$command->returning->add('title');
+		});
+		$intent = $session->create(['noteId' => 42, 'title' => 'DRAFT'], $notes);
+
+		self::assertTrue($session->flush());
+		self::assertSame('draft', $intent->internalRecord()->get('title'));
+	}
+
+	public function testMySqlRejectsReturningWithoutAStableKeyBeforeWriting(): void
+	{
+		$connection = $this->connection(DatabaseFamily::MySQL);
+		$connection->expects(self::never())->method('execute');
+		$connection->expects(self::never())->method('lastInsertId');
+		$connection->expects(self::never())->method('fetchAll');
+		[$session, $notes] = $this->fixture(new Database($connection), generatedStamp: true, keyType: 'string');
+		$session->on(CommandHook::Enrich, static function (Command $command): void {
+			$command->returning->add('stamp');
+		});
+		$session->create(['title' => 'draft'], $notes);
+
+		$this->expectException(UnsupportedOperationException::class);
+		$session->flush();
+	}
+
+	#[RequiresPhpExtension('pdo_sqlite')]
+	#[TestWith(['title'])]
+	#[TestWith(['*'])]
+	public function testSqliteReturnsRequestedValuesAfterAnInsertTrigger(string $returning): void
+	{
+		$database = Database::sqliteMemory();
+		$database->sql('CREATE TABLE notes (note_key INTEGER PRIMARY KEY, title TEXT)');
+		$database->sql('CREATE TRIGGER normalize_note AFTER INSERT ON notes
+			BEGIN UPDATE notes SET title = lower(NEW.title) WHERE note_key = NEW.note_key; END');
+		[$session, $notes] = $this->fixture($database);
+		$session->on(CommandHook::Enrich, static function (Command $command) use ($returning): void {
+			$command->returning->add($returning);
+		});
+		$outcome = null;
+		$session->on(ReportHook::Committed, static function (array $outcomes) use (&$outcome): void {
+			$outcome = $outcomes[0];
+		});
+
+		$intent = $session->create(['title' => 'DRAFT'], $notes);
+		self::assertTrue($session->flush());
+		self::assertSame('draft', $intent->internalRecord()->get('title'));
+		self::assertSame(1, $intent->internalRecord()->get('note_key'));
+		self::assertSame(['title' => 'draft', 'note_key' => 1], $outcome?->firstRow());
+	}
+
+	#[RequiresPhpExtension('pdo_sqlite')]
+	public function testIgnoredInsertResolvesTheExistingIdentityByADeclaredUniqueKey(): void
+	{
+		$database = Database::sqliteMemory();
+		$database->sql('CREATE TABLE notes (note_key INTEGER PRIMARY KEY, title TEXT UNIQUE, db_stamp INTEGER)');
+		$database->sql("INSERT INTO notes VALUES (42, 'draft', 17)");
+		[$session, $notes] = $this->fixture($database, generatedStamp: true, uniqueTitle: true);
+		$session->on(CommandHook::Enrich, static function (Command $command): void {
+			$command->ignoreIfExists();
+		});
+		$outcome = null;
+		$session->on(ReportHook::Committed, static function (array $outcomes) use (&$outcome): void {
+			$outcome = $outcomes[0];
+		});
+
+		$intent = $session->create(['title' => 'draft'], $notes);
+		self::assertTrue($session->flush());
+		self::assertSame(42, $intent->internalRecord()->get('note_key'));
+		self::assertSame(17, $intent->internalRecord()->get('db_stamp'));
+		self::assertSame(0, $outcome?->affectedRows);
+		self::assertSame(1, $outcome?->matchedRows);
+		self::assertNull($outcome?->generatedKey);
+		self::assertSame([['note_key' => 42]], $database->fetchAll('SELECT note_key FROM notes'));
+	}
+
+	#[RequiresPhpExtension('pdo_sqlite')]
+	public function testSqliteReturningPublishesTheNamedKeyAndKeepsTriggerReadback(): void
+	{
+		$pdo = new class ('sqlite::memory:') extends PDO {
+			public function lastInsertId(?string $name = null): string|false
+			{
+				throw new RuntimeException('The INSERT already returned the identity.');
+			}
+		};
+		$database = Database::fromPdo($pdo);
+		$database->sql('CREATE TABLE notes (note_key INTEGER PRIMARY KEY, title TEXT, db_stamp INTEGER DEFAULT 0)');
+		$database->sql('CREATE TRIGGER stamp_note AFTER INSERT ON notes
+			BEGIN UPDATE notes SET db_stamp = 17 WHERE note_key = NEW.note_key; END');
+		[$session, $notes] = $this->fixture($database, generatedStamp: true);
+		$intent = $session->create(['title' => 'draft'], $notes);
+
+		self::assertTrue($session->flush());
+		self::assertSame(1, $intent->internalRecord()->get('note_key'));
+		self::assertSame(17, $intent->internalRecord()->get('db_stamp'));
+	}
+
+	#[RequiresPhpExtension('pdo_sqlite')]
+	public function testSqliteWithoutReturningReadsADefaultKeyByADeclaredUniqueKey(): void
+	{
+		$pdo = new class ('sqlite::memory:') extends PDO {
+			public function lastInsertId(?string $name = null): string|false
+			{
+				throw new RuntimeException('The SQLite rowid does not identify the text primary key.');
+			}
+		};
+		$database = Database::fromPdo($pdo, insertReturning: false);
+		$database->sql("CREATE TABLE notes (
+			note_key TEXT PRIMARY KEY DEFAULT '0042',
+			title TEXT UNIQUE, db_stamp INTEGER DEFAULT 17
+		)");
+		[$session, $notes] = $this->fixture($database, generatedStamp: true, keyType: 'string', uniqueTitle: true);
+		$intent = $session->create(['title' => 'draft'], $notes);
+
+		self::assertTrue($session->flush());
+		self::assertSame('0042', $intent->internalRecord()->get('note_key'));
+		self::assertSame(17, $intent->internalRecord()->get('db_stamp'));
+	}
+
+	#[RequiresPhpExtension('pdo_sqlite')]
+	public function testSqliteWithoutReturningRollsBackWhenAStableKeyIsUnavailable(): void
+	{
+		$database = Database::fromPdo(new PDO('sqlite::memory:'), insertReturning: false);
+		$database->sql("CREATE TABLE notes (note_key TEXT PRIMARY KEY DEFAULT '0042', title TEXT, db_stamp INTEGER DEFAULT 17)");
+		[$session, $notes] = $this->fixture($database, generatedStamp: true, keyType: 'string');
+		$intent = $session->create(['title' => 'draft'], $notes);
+
+		try {
+			$session->flush();
+			self::fail('Expected the generated values to require a stable key.');
+		} catch (RuntimeException $failure) {
+			self::assertStringContainsString('stable unique key', $failure->getMessage());
+		}
+
+		self::assertFalse($intent->hasKey());
+		self::assertSame([], $database->fetchAll('SELECT * FROM notes'));
+	}
+
+	#[RequiresPhpExtension('pdo_sqlite')]
+	public function testSqliteWithoutReturningRejectsAnAmbiguousLookup(): void
+	{
+		$database = Database::fromPdo(new PDO('sqlite::memory:'), insertReturning: false);
+		$database->sql("CREATE TABLE notes (note_key TEXT PRIMARY KEY DEFAULT '0042', title TEXT, db_stamp INTEGER DEFAULT 17)");
+		$database->sql("INSERT INTO notes (note_key, title) VALUES ('other', 'draft')");
+		[$session, $notes] = $this->fixture($database, generatedStamp: true, keyType: 'string', uniqueTitle: true);
+		$intent = $session->create(['title' => 'draft'], $notes);
+
+		try {
+			$session->flush();
+			self::fail('Expected to reject a lookup that matched two rows.');
+		} catch (UnsafeWriteException $failure) {
+			self::assertStringContainsString('could not re-read exactly one row', $failure->getMessage());
+		}
+
+		self::assertFalse($intent->hasKey());
+		self::assertSame([['note_key' => 'other']], $database->fetchAll('SELECT note_key FROM notes'));
+	}
+
+	#[RequiresPhpExtension('pdo_sqlite')]
+	public function testSqliteReadbackDoesNotBypassWriteScopes(): void
+	{
+		$database = Database::fromPdo(new PDO('sqlite::memory:'), insertReturning: false);
+		$database->sql('CREATE TABLE notes (note_key INTEGER PRIMARY KEY, title TEXT, db_stamp INTEGER DEFAULT 17)');
+		$scope = new Scope('drafts', static fn (FieldSourceInterface $source) => $source->field('stamp')->eq(99), required: true);
+		[$session, $notes] = $this->fixture($database, generatedStamp: true, scope: $scope);
+		$intent = $session->create(['title' => 'draft'], $notes);
+
+		try {
+			$session->flush();
+			self::fail('Expected the write scope to reject the inserted row.');
+		} catch (AccessDeniedException) {
+			self::assertFalse($intent->hasKey());
+			self::assertSame([], $database->fetchAll('SELECT * FROM notes'));
+		}
+	}
+
+	private function connection(DatabaseFamily $family): ConnectionInterface&MockObject
+	{
+		$connection = $this->createMock(ConnectionInterface::class);
+		$connection->method('family')->willReturn($family);
+		$transactionDepth = 0;
+		$connection->method('isInTransaction')->willReturnCallback(static function () use (&$transactionDepth): bool {
+			return $transactionDepth > 0;
+		});
+		$connection->method('transaction')->willReturnCallback(static function (callable $write) use (&$transactionDepth): mixed {
+			++$transactionDepth;
+
+			try {
+				return $write();
+			} finally {
+				--$transactionDepth;
+			}
+		});
+
+		return $connection;
+	}
+
+	/** @return array{Session, CollectionInterface} */
+	private function fixture(
+		Database $database,
+		bool $generatedStamp = false,
+		string $keyType = 'int',
+		bool $uniqueTitle = false,
+		?Scope $scope = null,
+		bool $declaredIdentity = true,
+		?string $sequence = null,
+	): array {
+		$definitions = new Definitions();
+		$notes = $definitions->collection('notes')->primaryKey('noteId');
+		$key = $notes->field('noteId', $keyType)->column('note_key');
+		if ($declaredIdentity) {
+			$key->generator(DatabaseGenerator::class, $sequence);
+		}
+		$notes->field('title', 'string');
+		if ($uniqueTitle) {
+			$notes->index('title', unique: true);
+		}
+		if ($generatedStamp) {
+			$notes->field('stamp', 'int')->column('db_stamp')->generator(DatabaseGenerator::class);
+		}
+		$registry = $definitions->build();
+		$notes = $registry->getCollection('notes');
+		$scopeContext = $scope === null ? null : ScopeContext::fromSet(ScopeSet::empty()->with($notes, $scope));
+
+		return [new Session($database, $registry, scopeContext: $scopeContext), $notes];
+	}
+}

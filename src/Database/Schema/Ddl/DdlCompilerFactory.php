@@ -4,11 +4,11 @@ declare(strict_types=1);
 
 namespace ON\Data\Database\Schema\Ddl;
 
-use ON\Data\Database\ConnectionInterface;
-use ON\Data\Database\DatabaseFamily;
 use ON\Data\Database\Schema\Exception\UnsupportedDialectException;
-use ON\Data\Database\Sql\Dialect\DialectFactory;
-use ON\Data\Database\Sql\Dialect\DialectInterface;
+use ON\Database\ConnectionInterface;
+use ON\Database\DatabaseFamily;
+use ON\Database\Sql\Dialect\DialectFactory;
+use ON\Database\Sql\Dialect\DialectInterface;
 
 final class DdlCompilerFactory
 {

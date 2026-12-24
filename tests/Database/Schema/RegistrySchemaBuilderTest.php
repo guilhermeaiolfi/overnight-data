@@ -11,12 +11,17 @@ use ON\Data\Database\Schema\SchemaNaming;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Relation\FirstOfManyRelation;
 use ON\Data\Definition\Relation\ForeignKeyAction;
+use ON\Data\Definition\Relation\HasManyRelation;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Mapper\StorageType;
 use ON\Data\Mapper\StorageTypeKind;
+use ON\Data\ORM\Relation\Planning\HasManyPlanner;
+use ON\Data\Query\Relation\Loader\HasManyLoader;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use stdClass;
+use Tests\ON\Data\Fixture\CustomRelation;
 use Tests\ON\Data\Fixture\StorageFileFieldType;
 
 final class RegistrySchemaBuilderTest extends TestCase
@@ -109,6 +114,79 @@ final class RegistrySchemaBuilderTest extends TestCase
 		self::assertCount(2, $postTags->foreignKeys);
 		self::assertSame(ForeignKeyAction::CASCADE, $postTags->foreignKeys[0]->onDelete);
 		self::assertSame(ForeignKeyAction::CASCADE, $postTags->foreignKeys[1]->onDelete);
+	}
+
+	public function testHasManyWithoutPersistencePlannerContributesForeignKey(): void
+	{
+		$definitions = new Definitions();
+		$relation = $definitions->collection('user')
+			->primaryKey('id')
+			->field('id', 'int')->end()
+			->relation('posts', HasManyWithoutPersistencePlanner::class)
+			->collection('post')
+			->innerKey('id')
+			->outerKey('user_id')
+			->metadata('query.loader', HasManyLoader::class)
+			->metadata('orm.planner', null);
+		$definitions->collection('post')
+			->field('user_id', 'int')->end();
+
+		self::assertTrue($relation->hasMetadata('orm.planner'));
+		self::assertNull($relation->getMetadata('orm.planner'));
+
+		$schema = (new RegistrySchemaBuilder())->build($definitions->build());
+		$posts = $schema->getTable('post');
+		self::assertNotNull($posts);
+		self::assertCount(1, $posts->foreignKeys);
+		self::assertSame(['user_id'], $posts->foreignKeys[0]->columns);
+		self::assertSame('user', $posts->foreignKeys[0]->referencedTable);
+		self::assertSame(['id'], $posts->foreignKeys[0]->referencedColumns);
+	}
+
+	#[DataProvider('firstOfManyForeignKeyCases')]
+	public function testFirstOfManyDoesNotContributeForeignKey(bool $withBaseRelation): void
+	{
+		$definitions = new Definitions();
+		$user = $definitions->collection('user')
+			->primaryKey('id')
+			->field('id', 'int')->end();
+		$user->relation('latest_post', FirstOfManyRelation::class)
+			->collection('post')
+			->innerKey('id')
+			->outerKey('user_id')
+			->metadata('orm.planner', HasManyPlanner::class)
+			->foreignKey(! $withBaseRelation);
+		if ($withBaseRelation) {
+			$user->hasMany('posts', 'post')->innerKey('id')->outerKey('user_id')->end();
+		}
+		$definitions->collection('post')
+			->field('user_id', 'int')->end();
+
+		$schema = (new RegistrySchemaBuilder())->build($definitions->build());
+		$posts = $schema->getTable('post');
+		self::assertNotNull($posts);
+		self::assertCount($withBaseRelation ? 1 : 0, $posts->foreignKeys);
+	}
+
+	/** @return iterable<string, array{bool}> */
+	public static function firstOfManyForeignKeyCases(): iterable
+	{
+		yield 'derived relation alone' => [false];
+		yield 'derived relation with base relation' => [true];
+	}
+
+	public function testVirtualRelationWithoutTargetCollectionContributesNoForeignKeys(): void
+	{
+		$definitions = new Definitions();
+		$definitions->collection('user')
+			->field('id', 'int')->end()
+			->relation('virtual', CustomRelation::class)
+			->metadata('query.loader', HasManyLoader::class)
+			->metadata('orm.planner', HasManyPlanner::class);
+
+		$schema = (new RegistrySchemaBuilder())->build($definitions->build());
+
+		self::assertSame([], $schema->getTable('user')?->foreignKeys);
 	}
 
 	public function testSupportsCustomStorageTypeProviderAndRawDataType(): void
@@ -204,4 +282,8 @@ final class RegistrySchemaBuilderTest extends TestCase
 			),
 		);
 	}
+}
+
+final class HasManyWithoutPersistencePlanner extends HasManyRelation
+{
 }

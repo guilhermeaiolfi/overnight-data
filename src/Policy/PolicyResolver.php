@@ -7,7 +7,6 @@ namespace ON\Data\Policy;
 use InvalidArgumentException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\DefinitionMetadata;
-use ON\Data\Definition\RuntimeDefinition;
 use ON\Data\Operation\OperationContext;
 use ON\Data\Support\ServiceResolverInterface;
 use ON\Data\Support\SimpleServiceResolver;
@@ -27,7 +26,7 @@ final readonly class PolicyResolver
 
 	public function forCollection(CollectionInterface $collection): ?CollectionPolicyInterface
 	{
-		RuntimeDefinition::assertBuilt($collection, self::class);
+		$collection->assertBuilt(self::class);
 
 		$class = $collection->getMetadata(DefinitionMetadata::POLICY);
 		if ($class === null) {

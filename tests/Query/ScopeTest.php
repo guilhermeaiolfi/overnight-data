@@ -5,14 +5,12 @@ declare(strict_types=1);
 namespace Tests\ON\Data\Query;
 
 use InvalidArgumentException;
-use ON\Data\Database\QueryExecutorInterface;
-use ON\Data\DataRuntime;
+use ON\Data\Database\SqlRuntimeFactory;
 use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Field\Field;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\M2MRelation;
-use ON\Data\ORM\Persistence\CommandExecutor;
 use ON\Data\Query\Condition\ConditionTag;
 use ON\Data\Query\FieldSourceInterface;
 use ON\Data\Query\JoinType;
@@ -21,8 +19,9 @@ use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\Scope\ScopeSet;
 use ON\Data\Query\SelectQuery;
 use function ON\Data\Query\x;
+use ON\Database\Database;
+use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
-use Tests\ON\Data\Support\RecordingCommandExecutor;
 
 final class ScopeTest extends TestCase
 {
@@ -141,6 +140,7 @@ final class ScopeTest extends TestCase
 		ScopeContext::fromSet($setA)->mergeWith(ScopeContext::fromSet($setB));
 	}
 
+	#[RequiresPhpExtension('pdo_sqlite')]
 	public function testQueryAndJoinInspectionDoesNotMutateUserConditionListAndCopiesIndependently(): void
 	{
 		$registry = $this->makeRegistry();
@@ -151,7 +151,7 @@ final class ScopeTest extends TestCase
 			->with($posts, new Scope('scope.soft_delete', static fn (FieldSourceInterface $s) => x()->isNull($s->field('deletedAt'))))
 			->with($users, new Scope('policy.tenant', static fn (FieldSourceInterface $s) => x()->eq($s->field('tenantId'), 1), required: true));
 
-		$runtime = $this->runtime($scopes);
+		$runtime = SqlRuntimeFactory::fromDatabase(Database::sqliteMemory(), scopes: $scopes);
 		$query = $runtime->query($posts);
 		$join = $query->join($users, JoinType::LEFT, 'author');
 
@@ -239,32 +239,6 @@ final class ScopeTest extends TestCase
 		$bareM2M = $incompleteM2M?->getRelation('labels');
 		self::assertInstanceOf(M2MRelation::class, $bareM2M);
 		self::assertSame([$m2mTarget], $bareM2M->getMembershipCollections());
-	}
-
-	private function runtime(ScopeSet $scopes): DataRuntime
-	{
-		$executor = new class () implements QueryExecutorInterface {
-			public function fetchAll(SelectQuery $query): array
-			{
-				return [];
-			}
-
-			public function fetchOne(SelectQuery $query): ?array
-			{
-				return null;
-			}
-
-			public function iterate(SelectQuery $query): iterable
-			{
-				return [];
-			}
-		};
-
-		return new DataRuntime(
-			$executor,
-			new CommandExecutor(new RecordingCommandExecutor()),
-			scopes: $scopes,
-		);
 	}
 
 	private function makeRegistry(): Registry

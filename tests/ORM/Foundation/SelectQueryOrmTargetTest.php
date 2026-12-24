@@ -6,8 +6,7 @@ namespace Tests\ON\Data\ORM\Foundation;
 
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Definitions;
-use ON\Data\ORM\Exception\StateException;
-use ON\Data\ORM\Session;
+use ON\Data\ORM\Hook\CommandHook;
 use ON\Data\Query\Relation\RelationRef;
 use ON\Data\Query\SelectQuery;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
@@ -115,23 +114,33 @@ final class SelectQueryOrmTargetTest extends TestCase
 		self::assertCount(1, $query->getSelections()->getAll());
 	}
 
-	public function testWritableFetchWithoutSelectedIdentityThrows(): void
+	public function testWritableFetchUsesHiddenIdentityWithoutExposingIt(): void
 	{
 		[$harness, $users] = $this->usersHarness();
-		$session = new Session($harness->commandExecutor);
+		$session = $harness->database->session($users->getRegistry());
 		$query = $harness->database->query($users);
 		$query->select($query->name);
 
-		$this->expectException(StateException::class);
-		$this->expectExceptionMessage('results without identity are never tracked');
+		$user = $query->to(stdClass::class)->writable($session)->fetchOne();
+		self::assertInstanceOf(stdClass::class, $user);
+		self::assertFalse(property_exists($user, 'id'));
+		self::assertSame('Ada', $user->name);
 
-		$query->to(stdClass::class)->writable($session)->fetchOne();
+		$user->name = 'Ada Lovelace';
+		$session->update($user);
+		$commands = 0;
+		$session->on(CommandHook::BeforeExecute, static function () use (&$commands): void {
+			++$commands;
+		});
+		self::assertTrue($session->flush());
+		self::assertSame(1, $commands);
+		self::assertSame(['name' => 'Ada Lovelace'], $harness->fetchRow('SELECT name FROM users WHERE id = 1'));
 	}
 
 	public function testDirectSelectedFieldsCanHaveWritableLineage(): void
 	{
 		[$harness, $users] = $this->usersHarness();
-		$session = new Session($harness->commandExecutor);
+		$session = $harness->database->session($users->getRegistry());
 		$query = $harness->database->query($users);
 		$query->select($query->id, $query->name->as('userName'));
 
@@ -139,7 +148,7 @@ final class SelectQueryOrmTargetTest extends TestCase
 		self::assertInstanceOf(stdClass::class, $user);
 
 		$user->userName = 'Ada Lovelace';
-		$session->sync($user);
+		$session->update($user);
 		$session->flush();
 
 		self::assertSame(['name' => 'Ada Lovelace'], $harness->fetchRow('SELECT name FROM users WHERE id = 1'));
@@ -148,7 +157,7 @@ final class SelectQueryOrmTargetTest extends TestCase
 	public function testExpressionSelectedValuesAreReadOnlyByDefault(): void
 	{
 		[$harness, $users] = $this->usersHarness();
-		$session = new Session($harness->commandExecutor);
+		$session = $harness->database->session($users->getRegistry());
 		$query = $harness->database->query($users);
 		$query->select($query->id, $query->name->upper()->as('upperName'));
 
@@ -158,10 +167,11 @@ final class SelectQueryOrmTargetTest extends TestCase
 		self::assertSame('ADA', $user->upperName);
 
 		$user->upperName = 'CHANGED';
-		$session->sync($user);
-		$result = $session->flush();
-
-		self::assertSame([], $result->getCommandResults());
+		$session->update($user);
+		$session->on(CommandHook::BeforeExecute, static function (): void {
+			self::fail('A read-only expression must not produce a write command.');
+		});
+		self::assertTrue($session->flush());
 		self::assertSame(
 			['name' => 'Ada'],
 			$harness->fetchRow('SELECT name FROM users WHERE id = 1'),
@@ -171,7 +181,7 @@ final class SelectQueryOrmTargetTest extends TestCase
 	public function testPartialExplicitSelectionsDoNotOverwriteMissingFieldsDuringSync(): void
 	{
 		[$harness, $users] = $this->usersHarness();
-		$session = new Session($harness->commandExecutor);
+		$session = $harness->database->session($users->getRegistry());
 		$query = $harness->database->query($users);
 		$query->select($query->id, $query->name);
 
@@ -179,7 +189,7 @@ final class SelectQueryOrmTargetTest extends TestCase
 		self::assertInstanceOf(stdClass::class, $user);
 
 		$user->name = 'Ada Lovelace';
-		$session->sync($user);
+		$session->update($user);
 		$session->flush();
 
 		self::assertSame(
@@ -191,16 +201,19 @@ final class SelectQueryOrmTargetTest extends TestCase
 	public function testDefaultSelectedRootRepresentationIsNormalWritableRootCase(): void
 	{
 		[$harness, $users] = $this->usersHarness();
-		$session = new Session($harness->commandExecutor);
+		$session = $harness->database->session($users->getRegistry());
 
 		$user = $harness->database->query($users)->to(stdClass::class)->writable($session)->fetchOne();
 		self::assertInstanceOf(stdClass::class, $user);
 
 		$user->name = 'Ada Lovelace';
-		$session->sync($user);
-		$result = $session->flush();
-
-		self::assertCount(1, $result->getCommandResults());
+		$session->update($user);
+		$commands = 0;
+		$session->on(CommandHook::BeforeExecute, static function () use (&$commands): void {
+			++$commands;
+		});
+		self::assertTrue($session->flush());
+		self::assertSame(1, $commands);
 		self::assertSame(['name' => 'Ada Lovelace'], $harness->fetchRow('SELECT name FROM users WHERE id = 1'));
 	}
 

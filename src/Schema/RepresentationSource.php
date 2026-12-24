@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace ON\Data\Schema;
 
 use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\Definition\RuntimeDefinition;
 
 /**
  * Schema fields grouped by originating record (one collection + source path).
@@ -43,7 +42,7 @@ final class RepresentationSource
 		private CollectionInterface $collection,
 		array $fields,
 	) {
-		RuntimeDefinition::assertBuilt($collection, 'RepresentationSource');
+		$collection->assertBuilt('RepresentationSource');
 		$this->path = array_values($path);
 		$this->fields = array_values($fields);
 

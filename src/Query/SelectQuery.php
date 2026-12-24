@@ -10,7 +10,6 @@ use InvalidArgumentException;
 use ON\Data\Database\Exception\QueryNotExecutableException;
 use ON\Data\Database\QueryExecutorInterface;
 use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\Definition\RuntimeDefinition;
 use ON\Data\Key;
 use ON\Data\Mapper\ConversionGateway;
 use function ON\Data\Mapper\map;
@@ -19,6 +18,7 @@ use ON\Data\Mapper\Mapping;
 use ON\Data\Operation\Action;
 use ON\Data\Operation\Execution;
 use ON\Data\Operation\ReadOperation;
+use ON\Data\Policy\Exception\AccessDeniedException;
 use ON\Data\Query\Condition\ConditionInterface;
 use ON\Data\Query\Condition\ConditionList;
 use ON\Data\Query\Condition\ConditionTag;
@@ -32,9 +32,12 @@ use ON\Data\Query\Expression\SourceFieldExpression;
 use ON\Data\Query\Expression\StarExpression;
 use ON\Data\Query\Expression\SubqueryExpression;
 use ON\Data\Query\Expression\ValueExpressionInterface;
+use ON\Data\Query\Relation\Loader\LoaderInterface;
+use ON\Data\Query\Relation\Loader\LoaderResolver;
 use ON\Data\Query\Relation\LoadRuntime;
 use ON\Data\Query\Relation\RelationRef;
 use ON\Data\Query\Result\ObjectExportClassValidator;
+use ON\Data\Query\Result\ObservedWritableResultHandler;
 use ON\Data\Query\Result\WritableResultHandler;
 use ON\Data\Query\Schema\QueryRepresentationSchemaCompiler;
 use ON\Data\Query\Schema\SchemaQueryBuilder;
@@ -45,8 +48,12 @@ use ON\Data\Query\Tag\ConditionTaggableTrait;
 use ON\Data\Query\Tag\SelectionTaggableTrait;
 use ON\Data\Query\Tag\TagSet;
 use ON\Data\Schema\RepresentationSchema;
+use ON\Data\Support\ServiceResolverInterface;
 use UnitEnum;
 
+/**
+ * @phpstan-import-type CollectionObservation from ObservedWritableResultHandler
+ */
 final class SelectQuery implements QuerySourceInterface
 {
 	use CollectionMembersTrait;
@@ -96,6 +103,8 @@ final class SelectQuery implements QuerySourceInterface
 
 	private ScopeContext $scopeContext;
 
+	private readonly ?ServiceResolverInterface $services;
+
 	public function __construct(
 		private readonly CollectionInterface|DerivedSelectQuery $source,
 		private ?QueryExecutorInterface $executor = null,
@@ -103,11 +112,13 @@ final class SelectQuery implements QuerySourceInterface
 		?ScopeContext $scopeContext = null,
 		private ?Execution $execution = null,
 		private readonly ?UnitEnum $permission = null,
+		?ServiceResolverInterface $services = null,
 	) {
 		if ($source instanceof CollectionInterface) {
-			RuntimeDefinition::assertBuilt($source, 'SelectQuery');
+			$source->assertBuilt('SelectQuery');
 		}
 
+		$this->services = $services ?? $execution?->services;
 		$this->selections = new SelectionList();
 		$this->selections->setDefault($this->all());
 		$this->conditions = new ConditionList();
@@ -136,6 +147,12 @@ final class SelectQuery implements QuerySourceInterface
 		return $this->scopeContext;
 	}
 
+	/** @internal */
+	public function resolveLoader(RelationRef $relation): LoaderInterface
+	{
+		return LoaderResolver::resolve($relation, $this->services);
+	}
+
 	private function requiresOperation(): bool
 	{
 		return $this->execution !== null && ($this->permission !== null || $this->isDerivedSource() || $this->execution->appliesTo($this->getCollection()->getRegistry()));
@@ -160,6 +177,88 @@ final class SelectQuery implements QuerySourceInterface
 
 			return $result;
 		});
+	}
+
+	/** @internal Detached filter snapshot, including access to referenced fields and relations. */
+	public function snapshotFilter(?ScopeContext $scope = null, ?Execution $execution = null): self
+	{
+		$query = $this->copyForCount();
+		if ($scope !== null) {
+			$query->scopeContext = $scope->mergeWith($query->scopeContext, preserveRoot: true);
+		}
+		$query->execution = $execution ?? $query->execution;
+
+		return $query->requiresOperation()
+			? $query->execute(Action::List, null, static fn (self $prepared): self => $prepared)
+			: $query;
+	}
+
+	/**
+	 * Execute a known-key load under the same read operation as fetchOne().
+	 *
+	 * @internal
+	 * @param list<int|string> $tuple
+	 * @return array{rows: list<array<string, mixed>>, observations: list<CollectionObservation>}
+	 */
+	public function fetchRelationByKey(
+		string $name,
+		array $tuple,
+		?Key $ownerKey = null,
+	): array {
+		$query = $this->copyForCount();
+		$relation = $query->relation($name)->separate();
+		$relation->getSelections()->clear();
+		$relation->select($relation->all());
+
+		$fields = $relation->getDefinition()->getKeyPairing()->getLeftFields();
+		if (count($fields) !== count($tuple) || ! array_is_list($tuple)) {
+			throw new InvalidArgumentException('Expected the complete, ordered relation key.');
+		}
+
+		$collection = $query->getCollection();
+		$primaryKey = $collection->getPrimaryKey();
+		if ($ownerKey !== null && $ownerKey->getCollection() !== $collection) {
+			throw new InvalidArgumentException('The supplied owner key belongs to a different collection.');
+		}
+		if ($fields === $primaryKey) {
+			$key = $collection->getKeyFromRecord(array_combine($fields, $tuple));
+			if ($ownerKey !== null && ! $ownerKey->equals($key)) {
+				throw new InvalidArgumentException('Relation key differs from the supplied owner.');
+			}
+			$ownerKey = $key;
+		}
+
+		$user = $query->execution?->user;
+		$fetch = static function (self $query) use ($name, $tuple, $ownerKey, $fields, $primaryKey, $user): array {
+			$ref = $query->relation($name);
+			$executor = $query->executor ?? throw QueryNotExecutableException::forQuery($query);
+			if (
+				$query->scopeContext->activeForSource($query) !== []
+				|| $query->getConditionList()->count() !== 0
+				|| ($ownerKey !== null && $fields !== $primaryKey)
+			) {
+				if ($ownerKey === null) {
+					throw AccessDeniedException::forUser($user);
+				}
+				$check = $query->copyForCount();
+				foreach ($primaryKey as $field) {
+					$check->where($check->field($field)->eq($ownerKey->getFieldValue($field)));
+				}
+				if ($fields !== $primaryKey) {
+					foreach ($fields as $index => $field) {
+						$check->where($check->field($field)->eq($tuple[$index]));
+					}
+				}
+				$check->select(x()->literal(1)->as('allowed'));
+				if ($executor->fetchOne($check) === null) {
+					throw AccessDeniedException::forUser($user);
+				}
+			}
+
+			return LoadRuntime::loadByKey($ref, $tuple, $executor);
+		};
+
+		return $query->requiresOperation() ? $query->execute(Action::Get, $ownerKey, $fetch) : $fetch($query);
 	}
 
 	public function withoutScope(BackedEnum|string ...$patterns): self
@@ -294,6 +393,7 @@ final class SelectQuery implements QuerySourceInterface
 	 */
 	public function rebind(SourceMap $sources): self
 	{
+		$sources = $sources->enterQuery($this);
 		$ancestor = $sources->remap($this);
 		if ($sources->isInspecting() && $ancestor instanceof self && $ancestor !== $this) {
 			return $ancestor;
@@ -304,7 +404,7 @@ final class SelectQuery implements QuerySourceInterface
 			$source = new DerivedSelectQuery($inner, $source->getAlias());
 			$sources = $sources->with($this->source, $source);
 		}
-		$copy = new self($source, $this->executor, $this->gateway, $this->scopeContext, $this->execution, $this->permission);
+		$copy = new self($source, $this->executor, $this->gateway, $this->scopeContext, $this->execution, $this->permission, $this->services);
 		$sources->query($copy);
 		$map = $sources->with($this, $copy);
 
@@ -698,6 +798,7 @@ final class SelectQuery implements QuerySourceInterface
 			$schema,
 			$publicRows,
 			$loadRuntime->getIdentityRows(),
+			observations: $loadRuntime->getObservations(),
 		);
 	}
 
@@ -797,6 +898,7 @@ final class SelectQuery implements QuerySourceInterface
 			[$publicRow],
 			$loadRuntime->getIdentityRows(),
 			single: true,
+			observations: $loadRuntime->getObservations(),
 		);
 
 		return $materialized[0] ?? null;
@@ -818,6 +920,7 @@ final class SelectQuery implements QuerySourceInterface
 	/**
 	 * @param list<array<string, mixed>> $publicRows
 	 * @param list<array<string, mixed>>|null $identityRows
+	 * @param list<CollectionObservation> $observations
 	 * @return list<array<string, mixed>>|list<object>
 	 */
 	private function finalizeFetch(
@@ -827,6 +930,7 @@ final class SelectQuery implements QuerySourceInterface
 		array $publicRows,
 		?array $identityRows,
 		bool $single = false,
+		array $observations = [],
 	): array {
 		$identityRows ??= $publicRows;
 
@@ -842,7 +946,11 @@ final class SelectQuery implements QuerySourceInterface
 		}
 
 		if ($handler !== null && $schema !== null) {
-			$handler->track($executionQuery, $schema, $identityRows, $materialized);
+			if ($handler instanceof ObservedWritableResultHandler) {
+				$handler->trackObserved($executionQuery, $schema, $identityRows, $materialized, $observations);
+			} else {
+				$handler->track($executionQuery, $schema, $identityRows, $materialized);
+			}
 		}
 
 		return $materialized;
@@ -875,9 +983,8 @@ final class SelectQuery implements QuerySourceInterface
 	}
 
 	/**
-	 * Whether fetch rows need remapped assemble (selected relations or
-	 * writable flat related projections needing hidden source identities).
-	 * When true, {@see beginFetch()} compiles a {@see RepresentationSchema}.
+	 * Whether selected relations or hidden identities require remapping fetched rows.
+	 * Observation-aware handlers also receive implicit identities on flat root reads.
 	 */
 	public function needsRowAssemble(): bool
 	{
@@ -887,6 +994,14 @@ final class SelectQuery implements QuerySourceInterface
 
 		if ($this->writableHandler === null) {
 			return false;
+		}
+
+		if ($this->writableHandler instanceof ObservedWritableResultHandler) {
+			foreach ($this->fetchSchema?->getFields() ?? [] as $field) {
+				if ($field->isImplicit()) {
+					return true;
+				}
+			}
 		}
 
 		foreach ($this->selections->getAll() as $selection) {
@@ -969,19 +1084,43 @@ final class SelectQuery implements QuerySourceInterface
 
 	private function createLoadRuntime(): LoadRuntime
 	{
+		// Related stars need the same joined source as scalar fields. Resolve on
+		// the execution copy only, after access checks and schema compilation.
+		$items = [];
+		$changed = false;
+		foreach ($this->selections->getAll() as $item) {
+			$star = $item->getExpression();
+			if ($star instanceof StarExpression && $star->getSource() instanceof RelationRef) {
+				$joined = $star->getSource()->getJoinedSource();
+				foreach ($joined->getCollection()->getVisibleFields() as $name) {
+					$items[] = $item->withExpression($joined->field($name)->as($name));
+				}
+				$changed = true;
+			} else {
+				$items[] = $item;
+			}
+		}
+		if ($changed) {
+			$this->selections->clear();
+			foreach ($items as $item) {
+				$this->selections->addItem($item);
+			}
+		}
+
 		$executor = $this->executor ?? throw QueryNotExecutableException::forQuery($this);
 
 		return new LoadRuntime(
 			$this,
 			$executor,
 			$this->fetchSchema,
-			$this->writableHandler !== null,
+			includeIdentity: $this->writableHandler !== null,
+			observe: $this->writableHandler instanceof ObservedWritableResultHandler,
 		);
 	}
 
 	public function related(CollectionInterface $collection): self
 	{
-		return new self($collection, $this->executor, $this->gateway, $this->scopeContext->forNested(), $this->execution);
+		return new self($collection, $this->executor, $this->gateway, $this->scopeContext->forNested(), $this->execution, services: $this->services);
 	}
 
 	/**

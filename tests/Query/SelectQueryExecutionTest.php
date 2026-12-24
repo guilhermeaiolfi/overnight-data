@@ -18,6 +18,7 @@ use ON\Data\Query\Condition\ConditionTag;
 use ON\Data\Query\Expression\FieldRef;
 use ON\Data\Query\Expression\LiteralExpression;
 use function ON\Data\Query\query;
+use ON\Data\Query\Relation\Loader\HasManyLoader;
 use ON\Data\Query\SelectQuery;
 use function ON\Data\Query\x;
 use PHPUnit\Framework\TestCase;
@@ -230,7 +231,7 @@ final class SelectQueryExecutionTest extends TestCase
 		$users->field('id', 'int');
 		$users->field('name', 'string');
 		$users->field('active', 'bool');
-		$users->relation('posts', CustomRelation::class);
+		$users->relation('posts', CustomRelation::class)->metadata('query.loader', HasManyLoader::class);
 		$registry = $definitions->build();
 
 		return $registry;

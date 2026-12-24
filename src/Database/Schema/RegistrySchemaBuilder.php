@@ -269,20 +269,6 @@ final class RegistrySchemaBuilder
 
 		foreach ($included as $collection) {
 			foreach ($collection->getRelations() as $relation) {
-				if ($relation->getPersistencePlanner() === null) {
-					continue;
-				}
-
-				$targetName = $relation->getCollectionName();
-				if ($registry->getCollection($targetName) === null) {
-					throw new SchemaException(sprintf(
-						'Relation "%s.%s" references unknown collection "%s".',
-						$collection->getName(),
-						$relation->getName(),
-						$targetName,
-					));
-				}
-
 				try {
 					$specs = $relation->getForeignKeySpecs();
 				} catch (LogicException $exception) {

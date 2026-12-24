@@ -20,9 +20,9 @@ use ON\Data\Database\Schema\IndexSchema;
 use ON\Data\Database\Schema\SchemaNaming;
 use ON\Data\Database\Schema\TableSchema;
 use ON\Data\Database\Schema\TypeNormalizer;
-use ON\Data\Database\Sql\Dialect\DialectInterface;
 use ON\Data\Definition\Relation\ForeignKeyAction;
 use ON\Data\Mapper\StorageType;
+use ON\Database\Sql\Dialect\DialectInterface;
 
 final class AlterTableBuilder
 {

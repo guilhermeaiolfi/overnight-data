@@ -4,20 +4,23 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\Behavior;
 
-use Closure;
 use InvalidArgumentException;
 use ON\Data\Behavior\BuiltinBehaviors;
 use ON\Data\Behavior\RegistryBehavior;
 use ON\Data\Behavior\Slug;
 use ON\Data\Behavior\SoftDeletes;
+use ON\Data\Behavior\TenantResolverInterface;
 use ON\Data\Behavior\TenantScoped;
 use ON\Data\Database\SqlRuntimeFactory;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
+use ON\Data\Operation\Action;
 use ON\Data\Operation\OperationContext;
 use ON\Data\Policy\AllowAllPolicy;
 use ON\Data\Policy\Exception\AccessDeniedException;
+use ON\Data\Query\Scope\Scope;
+use ON\Data\Query\Scope\ScopeContext;
 use PDO;
 use PHPUnit\Framework\TestCase;
 
@@ -113,6 +116,82 @@ final class SlugTest extends TestCase
 		}
 	}
 
+	public function testV2ReservesUnicodeSlugsByGeneratedParentAndClearsReservationsOnRetry(): void
+	{
+		[$runtime, $registry] = $this->categoryRuntime(['uniqueBy' => 'category_id']);
+		$categories = $registry->getCollection('categories');
+		self::assertNotNull($categories);
+		$posts = $registry->getCollection('posts');
+		self::assertNotNull($posts);
+		$session = $runtime->session();
+		$session->create(['name' => 'First', 'posts' => [
+			['title' => 'Olá, Mundo!'], ['title' => 'Ola Mundo'],
+		]], $categories);
+		$session->create(['name' => 'Second', 'posts' => [['title' => 'Olá Mundo']]], $categories);
+		self::assertFalse($session->flush(forceRollback: true));
+		self::assertSame([], $runtime->query($posts)->fetchAll());
+		self::assertTrue($session->flush());
+		$query = $runtime->query($posts);
+		self::assertSame(['ola-mundo', 'ola-mundo-2', 'ola-mundo'], array_column(
+			$query->orderBy($query->field('id')->asc())->fetchAll(),
+			'slug',
+		));
+	}
+
+	public function testV2ProvidesTenantPartitionInReverseOrderAndIncludesSoftDeletedRows(): void
+	{
+		$pdo = new PDO('sqlite::memory:');
+		$pdo->exec('CREATE TABLE articles (
+			id INTEGER PRIMARY KEY AUTOINCREMENT, tenant_id INTEGER NOT NULL,
+			section TEXT NOT NULL, title TEXT NOT NULL, slug TEXT NOT NULL, deleted_at TEXT,
+			UNIQUE (tenant_id, slug)
+		)');
+		$pdo->exec("INSERT INTO articles (tenant_id, section, title, slug, deleted_at)
+			VALUES (7, 'news', 'Hello', 'news-hello', '2026-12-24 00:00:00')");
+		$defs = new Definitions();
+		$defs->collection('articles')
+			->policy(AllowAllPolicy::class)
+			->use(Slug::class, ['uniqueBy' => 'tenant_id', 'from' => ['section', 'title']])
+			->use(TenantScoped::class)
+			->use(SoftDeletes::class)
+			->primaryKey('id')
+			->field('id', 'int')->autoIncrement(true)->end()
+			->field('section', 'string')->end()
+			->field('title', 'string')->end();
+
+		$services = BuiltinBehaviors::resolver(tenants: new class () implements TenantResolverInterface {
+			public function resolve(mixed $user): int|string|null
+			{
+				return is_int($user) ? $user : null;
+			}
+		});
+		$articles = $defs->build($services)->getCollection('articles');
+		self::assertNotNull($articles);
+		$runtime = (new SqlRuntimeFactory())->create($pdo)->withServices($services);
+		$first = $runtime->forUser(7)->session();
+		$first->create(['section' => 'news', 'title' => 'Hello'], $articles);
+		$first->create(['section' => 'news', 'title' => 'Hello'], $articles);
+		self::assertTrue($first->flush());
+		$second = $runtime->forUser(8)->session();
+		$second->create(['section' => 'news', 'title' => 'Hello'], $articles);
+		self::assertTrue($second->flush());
+		self::assertSame(
+			['news-hello', 'news-hello-2', 'news-hello-3', 'news-hello'],
+			$pdo->query('SELECT slug FROM articles ORDER BY id')->fetchAll(PDO::FETCH_COLUMN)
+		);
+
+		$partial = $runtime->forUser(7)->session();
+		$partial->update(['title' => 'Bye'], $articles)->identity(2);
+		self::assertTrue($partial->flush());
+		self::assertSame('news-bye', $pdo->query('SELECT slug FROM articles WHERE id = 2')->fetchColumn());
+
+		$bulk = $runtime->forUser(7)->session();
+		$bulk->bulk($articles)->all()->update(['title' => 'Incorrect']);
+		$this->expectException(InvalidArgumentException::class);
+		$this->expectExceptionMessage('Bulk updates cannot change slug');
+		$bulk->flush();
+	}
+
 	/**
 	 * @param array<string, mixed> $options
 	 * @return array{DataRuntime, Registry}
@@ -151,7 +230,7 @@ final class SlugTest extends TestCase
 			->belongsTo('category', 'categories')->innerKey('category_id')->outerKey('id')->nullable(false)->end();
 
 		$runtime = (new SqlRuntimeFactory())->create($pdo);
-		$services = BuiltinBehaviors::resolver(runtime: $runtime);
+		$services = BuiltinBehaviors::resolver();
 		$registry = $defs->build($services);
 
 		return [$runtime->withServices($services), $registry];
@@ -160,7 +239,7 @@ final class SlugTest extends TestCase
 	/** @param array<string, mixed> $data */
 	private function create(DataRuntime $runtime, Registry $registry, string $collection, array $data): void
 	{
-		$session = $runtime->session();
+		$session = $runtime->session($registry);
 		$session->create($data, $registry->getCollection($collection));
 		$session->flush();
 	}
@@ -168,7 +247,7 @@ final class SlugTest extends TestCase
 	/** @param array<string, mixed> $data */
 	private function update(DataRuntime $runtime, Registry $registry, string $collection, int $id, array $data): void
 	{
-		$session = $runtime->session();
+		$session = $runtime->session($registry);
 		$target = $registry->getCollection($collection);
 		self::assertNotNull($target);
 		$session->update($data, $target)->identity($target->getKey($id));
@@ -267,13 +346,15 @@ final class SlugTest extends TestCase
 		)');
 
 		$spy = new class () extends RegistryBehavior {
-			public int $handleCalls = 0;
+			public int $readScopeCalls = 0;
 
-			public function handle(OperationContext $context, Closure $next, array $options): mixed
+			public function operationScope(OperationContext $context, ScopeContext $scope, array $options): ?Scope
 			{
-				$this->handleCalls++;
+				if (in_array($context->operation, [Action::Get, Action::List], true)) {
+					$this->readScopeCalls++;
+				}
 
-				return $next();
+				return null;
 			}
 		};
 
@@ -288,31 +369,25 @@ final class SlugTest extends TestCase
 			->field('title', 'string')->end();
 
 		$base = (new SqlRuntimeFactory())->create($pdo);
-		$runtimeBox = $base;
 		$services = BuiltinBehaviors::resolver(
-			// Supply a request runtime with behaviors/policies active to prove Slug disables both internally.
-			runtime: static function () use (&$runtimeBox): DataRuntime {
-				return $runtimeBox;
-			},
 			services: [$spy::class => $spy],
 		);
 		$registry = $defs->build($services);
 		$request = $base->withServices($services)->forUser(null);
-		$runtimeBox = $request;
 		$articles = $registry->getCollection('articles');
 		self::assertNotNull($articles);
 
 		$this->create($request, $registry, 'articles', ['title' => 'Hello']);
-		$deleteSession = $request->session();
-		$deleteSession->remove($deleteSession->identify($articles, 1));
+		$deleteSession = $request->session($registry);
+		$deleteSession->delete($deleteSession->identify($articles, 1));
 		$deleteSession->flush();
 
-		$spy->handleCalls = 0;
+		$spy->readScopeCalls = 0;
 		$this->create($request, $registry, 'articles', ['title' => 'Hello']);
-		// Exactly 1 handle() call for the create itself — zero recursive handle() calls from Slug::existing().
-		self::assertSame(1, $spy->handleCalls);
+		self::assertSame(0, $spy->readScopeCalls);
 		$q = $request->query($articles);
 		self::assertSame('hello-2', $q->select($q->field('slug'))->fetchOne(2)['slug']);
+		self::assertSame(1, $spy->readScopeCalls);
 	}
 
 	public function testCapabilityChecksFailDescriptivelyOnlyWhenSlugIsEnabledAndSupportPolyfills(): void

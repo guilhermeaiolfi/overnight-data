@@ -8,7 +8,6 @@ use BackedEnum;
 use DateTimeInterface;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\RelationInterface;
-use ON\Data\Definition\RuntimeDefinition;
 use ON\Data\Mapper\Attribute\Hidden;
 use ON\Data\Mapper\Attribute\MapCollection;
 use ON\Data\Mapper\Attribute\MapFrom;
@@ -50,7 +49,7 @@ final class ClassRepresentationSchemaCompiler
 	 */
 	public function compile(CollectionInterface $collection, string|ReflectionClass $class): ?RepresentationSchema
 	{
-		RuntimeDefinition::assertBuilt($collection, 'ClassRepresentationSchemaCompiler::compile()');
+		$collection->assertBuilt('ClassRepresentationSchemaCompiler::compile()');
 		$reflection = is_string($class) ? new ReflectionClass($class) : $class;
 		if ($reflection->getName() === stdClass::class) {
 			return null;

@@ -4,11 +4,8 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\Smoke;
 
-use ON\Data\Database\Sql\SqlCommandExecutor;
 use ON\Data\Definition\Definitions;
-use ON\Data\ORM\Persistence\CommandExecutor;
-use ON\Data\ORM\Record\RecordState;
-use ON\Data\ORM\Session;
+use ON\Data\ORM\Hook\FinishHook;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
 use Tests\ON\Data\Smoke\Support\SqliteMemoryHarness;
@@ -31,21 +28,25 @@ final class PersistenceSmokeTest extends TestCase
 		$registry = $definitions->build();
 		$users = $registry->getCollection('users');
 
-		$session = new Session(new CommandExecutor(new SqlCommandExecutor($harness->connection)));
-
-		/** @var RecordState $record */
-		$record = RecordState::new($users, [
-			'name' => 'Ada Lovelace',
-		]);
-		$session->getRecords()->add($record);
+		$session = $harness->database->session($registry);
+		$dto = (object) ['name' => 'Ada Lovelace', 'id' => null];
+		$query = $session->query($users);
+		$session->create($dto, $query->select($query->id, $query->name)->projection());
 
 		$session->flush();
 
-		$generatedId = $record->getValue('id');
+		$generatedId = $dto->id;
 		self::assertIsInt($generatedId);
 		self::assertGreaterThan(0, $generatedId);
-		self::assertTrue($record->isClean());
-		self::assertSame($generatedId, $record->getValue('id'));
+		$record = $session->records()->find($users->getKey($generatedId));
+		self::assertSame($generatedId, $record?->get('user_id'));
+		$commitStates = [];
+		$session->on(FinishHook::Finished, static function (bool $committed) use (&$commitStates): void {
+			$commitStates[] = $committed;
+		});
+		self::assertTrue($session->flush());
+		self::assertSame([false], $commitStates);
+		self::assertSame($generatedId, $dto->id);
 
 		$row = $harness->fetchRow('SELECT full_name FROM app_users WHERE user_id = ?', [$generatedId]);
 		self::assertSame(['full_name' => 'Ada Lovelace'], $row);

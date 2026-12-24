@@ -94,39 +94,6 @@ final readonly class QueryScopePlanner
 	}
 
 	/**
-	 * @param iterable<CollectionInterface> $additionalCollections Extra targets from adapter-specific input.
-	 */
-	public function planForWrite(
-		ScopeSet|ScopeContext $base,
-		OperationContext $context,
-		bool $includePolicies = true,
-		iterable $additionalCollections = [],
-	): WriteScopePlan {
-		$collections = [$context->collection, ...$additionalCollections];
-		$scopes = $this->plan($base, $collections, $context->user, $context, $includePolicies);
-
-		return new WriteScopePlan(
-			$context,
-			$scopes,
-			$collections,
-			function (CollectionInterface $collection) use ($scopes, $context, $includePolicies): array {
-				$excluded = $scopes->getExcludedPatterns();
-				$extended = $this->applyCollectionScopes(
-					$scopes->getScopes(),
-					$excluded,
-					$collection,
-					$context->user,
-					$context,
-					$includePolicies,
-					forRoot: false,
-				);
-
-				return (new ScopeContext($extended, $excluded))->activeFor($collection);
-			},
-		);
-	}
-
-	/**
 	 * @param list<string> $excluded
 	 */
 	private function applyCollectionScopes(

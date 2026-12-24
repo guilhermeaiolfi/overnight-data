@@ -4,9 +4,9 @@ declare(strict_types=1);
 
 namespace ON\Data\Database\Schema\Introspector;
 
-use ON\Data\Database\ConnectionInterface;
-use ON\Data\Database\DatabaseFamily;
 use ON\Data\Database\Schema\Exception\UnsupportedDialectException;
+use ON\Database\ConnectionInterface;
+use ON\Database\DatabaseFamily;
 
 final class SchemaIntrospectorFactory
 {

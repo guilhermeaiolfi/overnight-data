@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace ON\Data\Schema;
 
 use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\Definition\RuntimeDefinition;
 
 /** @internal Shared field assembly for representation schema compilers. */
 final class SchemaFields
@@ -15,7 +14,7 @@ final class SchemaFields
 	 */
 	public static function defaultFields(CollectionInterface $collection): array
 	{
-		RuntimeDefinition::assertBuilt($collection, 'SchemaFields::defaultFields()');
+		$collection->assertBuilt('SchemaFields::defaultFields()');
 		$fields = [];
 
 		foreach ($collection->getFields() as $field) {

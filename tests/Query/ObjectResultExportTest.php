@@ -9,12 +9,11 @@ use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use ON\Data\Mapper\Attribute\MapCollection;
 use function ON\Data\Mapper\map;
-use ON\Data\ORM\Session;
 use ON\Data\Query\Exception\ObjectExportException;
 use ON\Data\Query\SelectQuery;
 use PHPUnit\Framework\TestCase;
 use stdClass;
-use Tests\ON\Data\Support\RecordingCommandExecutor;
+use Tests\ON\Data\Smoke\Support\SqliteMemoryHarness;
 
 final class ObjectResultExportTest extends TestCase
 {
@@ -247,7 +246,7 @@ final class ObjectResultExportTest extends TestCase
 			new ObjectExportRecordingExecutor(),
 		);
 
-		$writable = $query->to(ExportUserRow::class)->writable(new Session(new RecordingCommandExecutor()));
+		$writable = $query->to(ExportUserRow::class)->writable(SqliteMemoryHarness::create()->database->session());
 
 		self::assertTrue($writable->isWritable());
 		self::assertSame(ExportUserRow::class, $writable->getResultClass());
@@ -263,7 +262,7 @@ final class ObjectResultExportTest extends TestCase
 		$this->expectException(ObjectExportException::class);
 		$this->expectExceptionMessage('Writable query export does not support readonly classes or readonly public properties');
 
-		$query->to(ReadonlyExportUserRow::class)->writable(new Session(new RecordingCommandExecutor()));
+		$query->to(ReadonlyExportUserRow::class)->writable(SqliteMemoryHarness::create()->database->session());
 	}
 
 	public function testMaterializesRootUserDefinedPublicPropertyClass(): void
@@ -553,7 +552,7 @@ final class ObjectResultExportTest extends TestCase
 		$this->expectException(ObjectExportException::class);
 		$this->expectExceptionMessage('Writable object export is not supported by iterate(); use fetchAll() or fetchOne().');
 
-		$query->to(stdClass::class)->writable(new Session(new RecordingCommandExecutor()))->iterate();
+		$query->to(stdClass::class)->writable(SqliteMemoryHarness::create()->database->session())->iterate();
 	}
 
 	private function makeRegistry(): Registry

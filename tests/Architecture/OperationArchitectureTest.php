@@ -79,10 +79,14 @@ final class OperationArchitectureTest extends TestCase
 	{
 		$root = dirname(__DIR__, 2) . '/src/ORM';
 		$allowed = [
-			'/src/ORM/Relation/Persistence/BelongsToPersistencePlanner.php',
-			'/src/ORM/Relation/Persistence/HasManyPersistencePlanner.php',
-			'/src/ORM/Relation/Persistence/HasOnePersistencePlanner.php',
-			'/src/ORM/Relation/Persistence/ManyToManyPersistencePlanner.php',
+			'/src/ORM/Relation/Loading/BelongsToLoader.php',
+			'/src/ORM/Relation/Loading/HasManyLoader.php',
+			'/src/ORM/Relation/Loading/HasOneLoader.php',
+			'/src/ORM/Relation/Loading/ManyToManyLoader.php',
+			'/src/ORM/Relation/Planning/BelongsToPlanner.php',
+			'/src/ORM/Relation/Planning/HasManyPlanner.php',
+			'/src/ORM/Relation/Planning/HasOnePlanner.php',
+			'/src/ORM/Relation/Planning/ManyToManyPlanner.php',
 		];
 		$forbidden = [
 			'HasOneRelation',
@@ -93,7 +97,9 @@ final class OperationArchitectureTest extends TestCase
 			'M2MThrough',
 		];
 
-		$violations = $this->scanForbidden([$root], $allowed, $forbidden);
+		$violations = $this->scanForbidden([$root], $allowed, $forbidden, [
+			'/src/ORM/Relation/RelationMetadataResolver.php',
+		]);
 		self::assertSame([], $violations, "Generic ORM code must not reference concrete relation classes:\n" . implode("\n", $violations));
 	}
 
@@ -101,9 +107,10 @@ final class OperationArchitectureTest extends TestCase
 	 * @param list<string> $targets
 	 * @param list<string> $allowedPaths
 	 * @param list<string> $forbidden
+	 * @param list<string> $nativeMaps
 	 * @return list<string>
 	 */
-	private function scanForbidden(array $targets, array $allowedPaths, array $forbidden): array
+	private function scanForbidden(array $targets, array $allowedPaths, array $forbidden, array $nativeMaps = []): array
 	{
 		$violations = [];
 		foreach ($this->phpFiles($targets) as $path) {
@@ -122,6 +129,16 @@ final class OperationArchitectureTest extends TestCase
 
 			$contents = file_get_contents($path);
 			self::assertNotFalse($contents);
+			foreach ($nativeMaps as $map) {
+				if (str_ends_with($normalized, $map)) {
+					// Permit only imports and exact type => handler pairs in the native defaults.
+					$contents = preg_replace([
+						'/^use ON\\\\Data\\\\Definition\\\\Relation\\\\\w+;$/m',
+						'/^\h*\w+::class => \w+::class,$/m',
+					], '', str_replace("\r", '', $contents));
+					self::assertNotNull($contents);
+				}
+			}
 
 			foreach ($forbidden as $fragment) {
 				if (str_contains($contents, $fragment)) {

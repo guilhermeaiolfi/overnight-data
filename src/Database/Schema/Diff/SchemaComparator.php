@@ -4,13 +4,13 @@ declare(strict_types=1);
 
 namespace ON\Data\Database\Schema\Diff;
 
-use ON\Data\Database\DatabaseFamily;
 use ON\Data\Database\Schema\ColumnSchema;
 use ON\Data\Database\Schema\DatabaseSchema;
 use ON\Data\Database\Schema\IndexSchema;
 use ON\Data\Database\Schema\TableSchema;
 use ON\Data\Database\Schema\TypeNormalizer;
-use ON\Data\Database\Sql\Dialect\DialectInterface;
+use ON\Database\DatabaseFamily;
+use ON\Database\Sql\Dialect\DialectInterface;
 
 final class SchemaComparator
 {

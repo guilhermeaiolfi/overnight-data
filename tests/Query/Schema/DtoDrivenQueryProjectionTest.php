@@ -4,9 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\Query\Schema;
 
-use ON\Data\Database\DatabasePlatformInterface;
-use ON\Data\Database\Sql\Dialect\SqliteDialect;
-use ON\Data\Database\Sql\SqlQueryCompiler;
+use ON\Data\Database\Query\SelectTranslator;
 use ON\Data\Database\SqlRuntimeFactory;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
@@ -18,18 +16,17 @@ use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Mapper\Metadata\ListItemTypeExtractorInterface;
 use ON\Data\Mapper\Metadata\MapCollectionAttributeExtractor;
 use ON\Data\Mapper\Metadata\PhpDocListItemTypeExtractor;
-use ON\Data\ORM\Session;
 use ON\Data\Query\Exception\ObjectExportException;
 use function ON\Data\Query\query;
 use ON\Data\Query\Schema\ClassRepresentationSchemaCompiler;
 use ON\Data\Schema\Exception\InvalidSchemaException;
 use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RepresentationFieldRole;
+use ON\Database\Database;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
 use ReflectionProperty;
 use stdClass;
-use Tests\ON\Data\Smoke\Support\SqliteMemoryHarness;
 
 final class DtoDrivenQueryProjectionTest extends TestCase
 {
@@ -134,6 +131,7 @@ final class DtoDrivenQueryProjectionTest extends TestCase
 		(new ClassRepresentationSchemaCompiler())->compile($users, DtoOnlyDefaultedExtra::class);
 	}
 
+	#[RequiresPhpExtension('pdo_sqlite')]
 	public function testToDtoSelectsOnlyDtoColumnsAndStaysOnFastPathForOwnScalars(): void
 	{
 		$users = $this->makeRegistry()->getCollection('users');
@@ -141,12 +139,8 @@ final class DtoDrivenQueryProjectionTest extends TestCase
 
 		self::assertFalse($query->needsRowAssemble());
 
-		$compiled = (new SqlQueryCompiler(
-			new SqliteDialect(),
-			$this->createStub(DatabasePlatformInterface::class),
-			ConversionGateway::createDefault(),
-		))->compile($query);
-		$sql = $compiled->sql;
+		[$builder] = (new SelectTranslator(Database::sqliteMemory(), ConversionGateway::createDefault()))->translate($query);
+		$sql = $builder->toSql()->sql();
 
 		self::assertStringContainsString('"id"', $sql);
 		self::assertStringContainsString('"name"', $sql);
@@ -157,10 +151,11 @@ final class DtoDrivenQueryProjectionTest extends TestCase
 	#[RequiresPhpExtension('pdo_sqlite')]
 	public function testToDtoHydratesFlatsAndNestedRelationsEndToEnd(): void
 	{
-		$harness = $this->makeSqliteHarness();
+		$database = $this->makeSqliteDatabase();
+		$runtime = SqlRuntimeFactory::fromDatabase($database);
 		$users = $this->makeRegistry()->getCollection('users');
 
-		$query = $harness->database->query($users);
+		$query = $runtime->query($users);
 		$cards = $query
 			->to(DtoUserCard::class)
 			->orderBy($query->id->asc())
@@ -192,11 +187,12 @@ final class DtoDrivenQueryProjectionTest extends TestCase
 	#[RequiresPhpExtension('pdo_sqlite')]
 	public function testMapCollectionProjectsAndHydratesRelationWithoutDocblocks(): void
 	{
-		$harness = $this->makeSqliteHarness();
+		$database = $this->makeSqliteDatabase();
+		$runtime = SqlRuntimeFactory::fromDatabase($database);
 		$definitions = $this->makeDefinitions();
 		$definitions->getCollection('posts')?->hasMany('authors', 'users')->innerKey('userId')->outerKey('id');
 		$posts = $definitions->build()->getCollection('posts');
-		$query = $harness->database->query($posts);
+		$query = $runtime->query($posts);
 		$rows = $query->to(DtoPostWithAuthors::class)->orderBy($query->id->asc())->fetchAll();
 
 		self::assertSame(['id', 'name'], $query->projection()->getRelation('authors')->getRelatedSchema()->getPublicScalarPaths());
@@ -210,11 +206,12 @@ final class DtoDrivenQueryProjectionTest extends TestCase
 	#[RequiresPhpExtension('pdo_sqlite')]
 	public function testCollectionItemTypeProjectsAndHydratesAnArrayInAStdClassUnion(): void
 	{
-		$harness = $this->makeSqliteHarness();
+		$database = $this->makeSqliteDatabase();
+		$runtime = SqlRuntimeFactory::fromDatabase($database);
 		$definitions = $this->makeDefinitions();
 		$definitions->getCollection('posts')?->hasMany('authors', 'users')->innerKey('userId')->outerKey('id');
 		$posts = $definitions->build()->getCollection('posts');
-		$query = $harness->database->query($posts)->to(DtoPostWithUnionAuthors::class);
+		$query = $runtime->query($posts)->to(DtoPostWithUnionAuthors::class);
 
 		self::assertSame(['id', 'name'], $query->projection()->getRelation('authors')->getRelatedSchema()->getPublicScalarPaths());
 		$post = $query->fetchOne(10);
@@ -227,15 +224,15 @@ final class DtoDrivenQueryProjectionTest extends TestCase
 	#[RequiresPhpExtension('pdo_sqlite')]
 	public function testGatewayExtractorSuppliesItemTypeForBothProjectionAndHydration(): void
 	{
-		$harness = $this->makeSqliteHarness();
+		$database = $this->makeSqliteDatabase();
 		$users = $this->makeRegistry()->getCollection('users');
 		$extractor = $this->createMock(ListItemTypeExtractorInterface::class);
 		$extractor->expects(self::exactly(2))->method('extract')->willReturnCallback(
 			static fn (ReflectionProperty $property): ?string => $property->getName() === 'posts' ? DtoPostRow::class : null,
 		);
 		$gateway = ConversionGateway::createDefault(listItemTypeExtractors: [$extractor]);
-		$database = (new SqlRuntimeFactory())->create($harness->connection, $gateway);
-		$query = $database->query($users)->to(DtoUserWithUntypedPosts::class);
+		$runtime = SqlRuntimeFactory::fromDatabase($database, gateway: $gateway);
+		$query = $runtime->query($users)->to(DtoUserWithUntypedPosts::class);
 
 		self::assertSame(['id', 'title', 'authorName'], $query->projection()->getRelation('posts')->getRelatedSchema()->getPublicScalarPaths());
 		$user = $query->fetchOne(1);
@@ -247,10 +244,11 @@ final class DtoDrivenQueryProjectionTest extends TestCase
 	#[RequiresPhpExtension('pdo_sqlite')]
 	public function testPhpDocRelationListRequiresOptInExtractor(): void
 	{
-		$harness = $this->makeSqliteHarness();
+		$database = $this->makeSqliteDatabase();
+		$runtime = SqlRuntimeFactory::fromDatabase($database);
 		$users = $this->makeRegistry()->getCollection('users');
 
-		$defaultQuery = $harness->database->query($users)->to(DtoUserWithPhpDocPosts::class);
+		$defaultQuery = $runtime->query($users)->to(DtoUserWithPhpDocPosts::class);
 		self::assertSame(
 			['id', 'userId', 'title', 'published'],
 			$defaultQuery->projection()->getRelation('posts')->getRelatedSchema()->getPublicScalarPaths(),
@@ -263,7 +261,7 @@ final class DtoDrivenQueryProjectionTest extends TestCase
 			new MapCollectionAttributeExtractor(),
 			new PhpDocListItemTypeExtractor(),
 		]);
-		$optInDatabase = (new SqlRuntimeFactory())->create($harness->connection, $optInGateway);
+		$optInDatabase = SqlRuntimeFactory::fromDatabase($database, gateway: $optInGateway);
 		$optInQuery = $optInDatabase->query($users)->to(DtoUserWithPhpDocPosts::class);
 		self::assertSame(
 			['id', 'title', 'authorName'],
@@ -278,11 +276,12 @@ final class DtoDrivenQueryProjectionTest extends TestCase
 	#[RequiresPhpExtension('pdo_sqlite')]
 	public function testToDtoSupportsWritableRootFlatAndNestedUpdates(): void
 	{
-		$harness = $this->makeSqliteHarness();
+		$database = $this->makeSqliteDatabase();
+		$runtime = SqlRuntimeFactory::fromDatabase($database);
 		$users = $this->makeRegistry()->getCollection('users');
-		$session = new Session($harness->commandExecutor);
+		$session = $runtime->session();
 
-		$card = $harness->database->query($users)
+		$card = $runtime->query($users)
 			->to(DtoUserCard::class)
 			->writable($session)
 			->fetchOne(1);
@@ -296,35 +295,36 @@ final class DtoDrivenQueryProjectionTest extends TestCase
 		$card->internalTag = 'changed-locally';
 		$card->selected = true;
 
-		$session->sync($card);
+		$session->update($card);
 		$session->flush();
 
 		self::assertSame(
 			['name' => 'Ada Lovelace', 'bio' => 'Original bio'],
-			$harness->fetchRow('SELECT name, bio FROM users WHERE id = 1'),
+			$database->connection()->fetchOne('SELECT name, bio FROM users WHERE id = 1'),
 		);
 		self::assertSame(
 			['name' => 'Babbage Labs'],
-			$harness->fetchRow('SELECT name FROM companies WHERE id = 100'),
+			$database->connection()->fetchOne('SELECT name FROM companies WHERE id = 100'),
 		);
 		self::assertSame(
 			['code' => 'GB'],
-			$harness->fetchRow('SELECT code FROM countries WHERE id = 1000'),
+			$database->connection()->fetchOne('SELECT code FROM countries WHERE id = 1000'),
 		);
 		self::assertSame(
 			['title' => 'Analytical Notes'],
-			$harness->fetchRow('SELECT title FROM posts WHERE id = 10'),
+			$database->connection()->fetchOne('SELECT title FROM posts WHERE id = 10'),
 		);
 	}
 
 	#[RequiresPhpExtension('pdo_sqlite')]
 	public function testToDtoSupportsNullableToOneNestedDtoAndReadonlyConstructorPromotion(): void
 	{
-		$harness = $this->makeSqliteHarness();
+		$database = $this->makeSqliteDatabase();
+		$runtime = SqlRuntimeFactory::fromDatabase($database);
 		$users = $this->makeRegistry()->getCollection('users');
-		$session = new Session($harness->commandExecutor);
+		$session = $runtime->session();
 
-		$query = $harness->database->query($users);
+		$query = $runtime->query($users);
 		$cards = $query
 			->to(DtoReadonlyPromotedUser::class)
 			->orderBy($query->id->asc())
@@ -346,7 +346,7 @@ final class DtoDrivenQueryProjectionTest extends TestCase
 		$this->expectException(ObjectExportException::class);
 		$this->expectExceptionMessage('Writable query export does not support readonly classes or readonly public properties');
 
-		$harness->database->query($users)
+		$runtime->query($users)
 			->to(DtoReadonlyPromotedUser::class)
 			->writable($session);
 	}
@@ -354,10 +354,11 @@ final class DtoDrivenQueryProjectionTest extends TestCase
 	#[RequiresPhpExtension('pdo_sqlite')]
 	public function testRelationConstraintsAfterToDtoRefineDerivedRelation(): void
 	{
-		$harness = $this->makeSqliteHarness();
+		$database = $this->makeSqliteDatabase();
+		$runtime = SqlRuntimeFactory::fromDatabase($database);
 		$users = $this->makeRegistry()->getCollection('users');
 
-		$query = $harness->database->query($users)->to(DtoUserCard::class);
+		$query = $runtime->query($users)->to(DtoUserCard::class);
 		$query->posts->where($query->posts->published->eq(true));
 
 		$card = $query->fetchOne(1);
@@ -374,10 +375,11 @@ final class DtoDrivenQueryProjectionTest extends TestCase
 	#[RequiresPhpExtension('pdo_sqlite')]
 	public function testExplicitSelectTakesPrecedenceOverToDtoProjection(): void
 	{
-		$harness = $this->makeSqliteHarness();
+		$database = $this->makeSqliteDatabase();
+		$runtime = SqlRuntimeFactory::fromDatabase($database);
 		$users = $this->makeRegistry()->getCollection('users');
 
-		$query = $harness->database->query($users);
+		$query = $runtime->query($users);
 		$user = $query
 			->select($query->id, $query->name)
 			->to(DtoUserWithOptionalCompany::class)
@@ -393,37 +395,73 @@ final class DtoDrivenQueryProjectionTest extends TestCase
 	#[RequiresPhpExtension('pdo_sqlite')]
 	public function testSymmetricMapFromAndMapToWorksWithMapperBackedRepresentationReader(): void
 	{
-		$harness = $this->makeSqliteHarness();
+		$database = $this->makeSqliteDatabase();
+		$connection = $database->connection();
+		$connection->execute('CREATE TABLE user_updates (name TEXT NOT NULL)');
+		$connection->execute(
+			'CREATE TRIGGER log_user_update AFTER UPDATE ON users '
+			. 'BEGIN INSERT INTO user_updates (name) VALUES (NEW.name); END',
+		);
+		$runtime = SqlRuntimeFactory::fromDatabase($database);
 		$users = $this->makeRegistry()->getCollection('users');
-		$session = new Session($harness->commandExecutor);
+		$session = $runtime->session();
 
-		$user = $harness->database->query($users)
+		$query = $runtime->query($users)
 			->to(DtoSymmetricRenamedUser::class)
-			->writable($session)
-			->fetchOne(1);
+			->writable($session);
+		$user = $query->fetchOne(1);
+		$otherView = $query->fetchOne(1);
 
 		self::assertInstanceOf(DtoSymmetricRenamedUser::class, $user);
+		self::assertInstanceOf(DtoSymmetricRenamedUser::class, $otherView);
+		self::assertNotSame($user, $otherView);
 		self::assertSame(1, $user->id);
 		self::assertSame('Ada', $user->displayName);
+		self::assertSame(100, $user->employerId);
 
 		$user->displayName = 'Augusta Ada';
-		$session->sync($user);
+		$user->employerId = null;
+		$session->update($user);
 		$session->flush();
 
 		self::assertSame(
 			['name' => 'Augusta Ada'],
-			$harness->fetchRow('SELECT name FROM users WHERE id = 1'),
+			$connection->fetchOne('SELECT name FROM users WHERE id = 1'),
+		);
+		self::assertSame('Augusta Ada', $otherView->displayName);
+		self::assertSame(
+			['company_id' => null],
+			$connection->fetchOne('SELECT company_id FROM users WHERE id = 1'),
+		);
+		self::assertNull($otherView->employerId);
+
+		$otherView->displayName = 'Ada Lovelace';
+		$session->update($otherView);
+		$session->flush();
+
+		self::assertSame(
+			['name' => 'Ada Lovelace'],
+			$connection->fetchOne('SELECT name FROM users WHERE id = 1'),
+		);
+		self::assertSame('Ada Lovelace', $user->displayName);
+
+		$session->flush();
+
+		self::assertSame(
+			[['name' => 'Augusta Ada'], ['name' => 'Ada Lovelace']],
+			$connection->fetchAll('SELECT name FROM user_updates ORDER BY rowid'),
 		);
 	}
 
 	#[RequiresPhpExtension('pdo_sqlite')]
 	public function testScalarDtoSupportsIterateCountAndProjectionForManualSessionUpdate(): void
 	{
-		$harness = $this->makeSqliteHarness();
+		$database = $this->makeSqliteDatabase();
+		$runtime = SqlRuntimeFactory::fromDatabase($database);
 		$users = $this->makeRegistry()->getCollection('users');
-		$session = new Session($harness->commandExecutor);
+		$session = $runtime->session();
 
-		$query = $harness->database->query($users)->to(DtoUserSummary::class);
+		$query = $runtime->query($users)->to(DtoUserSummary::class);
 		self::assertSame(2, $query->count());
 
 		$iterated = iterator_to_array($query->orderBy($query->id->asc())->iterate(), false);
@@ -443,7 +481,7 @@ final class DtoDrivenQueryProjectionTest extends TestCase
 
 		self::assertSame(
 			['name' => 'Grace Hopper'],
-			$harness->fetchRow('SELECT name FROM users WHERE id = 2'),
+			$database->connection()->fetchOne('SELECT name FROM users WHERE id = 2'),
 		);
 	}
 
@@ -490,20 +528,21 @@ final class DtoDrivenQueryProjectionTest extends TestCase
 		return $definitions;
 	}
 
-	private function makeSqliteHarness(): SqliteMemoryHarness
+	private function makeSqliteDatabase(): Database
 	{
-		$harness = SqliteMemoryHarness::create();
-		$harness->exec('CREATE TABLE countries (id INTEGER PRIMARY KEY, code TEXT NOT NULL)');
-		$harness->exec('CREATE TABLE companies (id INTEGER PRIMARY KEY, name TEXT NOT NULL, country_id INTEGER NULL)');
-		$harness->exec('CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL, bio TEXT NULL, company_id INTEGER NULL)');
-		$harness->exec('CREATE TABLE posts (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, title TEXT NOT NULL, published INTEGER NOT NULL)');
+		$database = Database::sqliteMemory();
+		$connection = $database->connection();
+		$connection->execute('CREATE TABLE countries (id INTEGER PRIMARY KEY, code TEXT NOT NULL)');
+		$connection->execute('CREATE TABLE companies (id INTEGER PRIMARY KEY, name TEXT NOT NULL, country_id INTEGER NULL)');
+		$connection->execute('CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL, bio TEXT NULL, company_id INTEGER NULL)');
+		$connection->execute('CREATE TABLE posts (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, title TEXT NOT NULL, published INTEGER NOT NULL)');
 
-		$harness->exec("INSERT INTO countries (id, code) VALUES (1000, 'UK')");
-		$harness->exec("INSERT INTO companies (id, name, country_id) VALUES (100, 'Analytical Inc', 1000)");
-		$harness->exec("INSERT INTO users (id, name, email, bio, company_id) VALUES (1, 'Ada', 'ada@example.test', 'Original bio', 100), (2, 'Grace', 'grace@example.test', 'Navy bio', NULL)");
-		$harness->exec("INSERT INTO posts (id, user_id, title, published) VALUES (10, 1, 'Engine', 1), (11, 1, 'Draft', 0), (12, 2, 'Compiler', 1)");
+		$connection->execute("INSERT INTO countries (id, code) VALUES (1000, 'UK')");
+		$connection->execute("INSERT INTO companies (id, name, country_id) VALUES (100, 'Analytical Inc', 1000)");
+		$connection->execute("INSERT INTO users (id, name, email, bio, company_id) VALUES (1, 'Ada', 'ada@example.test', 'Original bio', 100), (2, 'Grace', 'grace@example.test', 'Navy bio', NULL)");
+		$connection->execute("INSERT INTO posts (id, user_id, title, published) VALUES (10, 1, 'Engine', 1), (11, 1, 'Draft', 0), (12, 2, 'Compiler', 1)");
 
-		return $harness;
+		return $database;
 	}
 }
 
@@ -626,6 +665,10 @@ final class DtoSymmetricRenamedUser
 	#[MapFrom('name')]
 	#[MapTo('name')]
 	public string $displayName;
+
+	#[MapFrom('companyId')]
+	#[MapTo('companyId')]
+	public ?int $employerId;
 }
 
 final class DtoPrivateOnlyUser

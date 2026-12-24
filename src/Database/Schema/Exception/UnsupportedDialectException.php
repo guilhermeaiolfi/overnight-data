@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace ON\Data\Database\Schema\Exception;
 
-use ON\Data\Database\DatabaseFamily;
+use ON\Database\DatabaseFamily;
 
 final class UnsupportedDialectException extends SchemaException
 {

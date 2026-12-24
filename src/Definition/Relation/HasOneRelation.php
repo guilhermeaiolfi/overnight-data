@@ -7,8 +7,6 @@ namespace ON\Data\Definition\Relation;
 use ON\Data\Definition\Build\DefinitionBuildContext;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
-use ON\Data\ORM\Relation\Persistence\HasOnePersistencePlanner;
-use ON\Data\Query\Relation\Loader\HasOneLoader;
 use ON\Data\Support\DefinitionNode;
 
 /**
@@ -34,14 +32,9 @@ class HasOneRelation extends AbstractRelation implements RequiresEmptyTarget
 		$this->requireCollectionParent(static::class);
 	}
 
-	protected static function defaultLoader(): ?string
+	public function foreignKeyOnOwner(): bool
 	{
-		return HasOneLoader::class;
-	}
-
-	protected static function defaultPersistencePlanner(): ?string
-	{
-		return HasOnePersistencePlanner::class;
+		return false;
 	}
 
 	public function validate(DefinitionBuildContext $context): void

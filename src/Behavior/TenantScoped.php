@@ -5,34 +5,38 @@ declare(strict_types=1);
 namespace ON\Data\Behavior;
 
 use InvalidArgumentException;
-use ON\Data\DataRuntimeProvider;
+use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\Collection;
+use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\ForeignKeySpec;
-use ON\Data\Operation\OperationContext;
-use ON\Data\ORM\Persistence\ExecutedWrite;
-use ON\Data\ORM\Persistence\FlushPlan;
-use ON\Data\ORM\Persistence\RowEffectOperation;
-use ON\Data\ORM\Record\ValueRef;
+use ON\Data\ORM\Execution\Outcome;
+use ON\Data\ORM\Hook\BeforeExecution;
+use ON\Data\ORM\Hook\CommandHook;
+use ON\Data\ORM\Hook\Hooks;
+use ON\Data\ORM\Hook\ReportHook;
+use ON\Data\ORM\Planning\Command;
+use ON\Data\ORM\Planning\ValueRef;
+use function ON\Data\ORM\Support\collectionFieldColumn;
+use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\Policy\Exception\AccessDeniedException;
 use ON\Data\Query\FieldSourceInterface;
 use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;
-use ON\Data\Query\Scope\ScopeSet;
+use ON\Data\Query\SelectQuery;
 use function ON\Data\Query\x;
+use WeakMap;
 
 /**
  * Enforces multi-tenant isolation through a required `tenant_id` scope, server-owned
  * tenant stamping, forged `tenant_id` rejection, and relation-owned cross-tenant
  * reference validation derived from {@see ForeignKeySpec}s.
  */
-final class TenantScoped extends Behavior
+final class TenantScoped extends Behavior implements WriteBehavior
 {
 	private const REFERENCES = 'data.tenantReferences';
 
-	public function __construct(
-		private readonly TenantResolverInterface $tenants,
-		private readonly DataRuntimeProvider $runtime,
-	) {
+	public function __construct(private readonly TenantResolverInterface $tenants)
+	{
 	}
 
 	public function define(Collection $collection, array $options): void
@@ -86,74 +90,160 @@ final class TenantScoped extends Behavior
 		);
 	}
 
-	public function transform(FlushPlan $plan, int $id, OperationContext $context, array $options): void
+	public function register(Hooks $hooks, CollectionInterface $collection, array $options, mixed $user, DataRuntime $runtime): void
 	{
-		$effect = $plan->get($id);
-		$tenant = $this->tenant($context->user);
-		$hasTenant = array_key_exists('tenant_id', $effect->values);
-		if ($hasTenant) {
-			$incoming = $effect->values['tenant_id'];
-			if ($incoming instanceof ValueRef) {
-				// A composite relation may supply the same tenant through its parent.
-				$effect = $effect->requireSameValue('tenant_id', $incoming);
-			} elseif ($incoming !== $tenant) {
-				throw AccessDeniedException::forUser($context->user);
+		$tenantColumn = collectionFieldColumn($collection, 'tenant_id');
+		$key = $collection->hasPrimaryKey() ? $collection->getPrimaryKey() : [];
+		$references = $this->references($collection);
+		$prepared = new WeakMap();
+		$hasWriteToValidate = false;
+		$fields = ['tenant_id' => true];
+		foreach ($references as $reference) {
+			$fields += $reference['fields'];
+		}
+
+		$hooks->on(CommandHook::Enrich, function (Command $command) use ($user, $tenantColumn, $key, $prepared, &$hasWriteToValidate): void {
+			$tenant = $this->tenant($user);
+			$incomingValues = $this->tenantValues($command, $tenantColumn);
+			foreach ($incomingValues as $incoming) {
+				if (! $incoming instanceof ValueRef && $incoming !== $tenant) {
+					throw AccessDeniedException::forUser($user);
+				}
+			}
+
+			if ($command->kind === ChangeOperation::Create) {
+				// Keep a relation's ValueRef intact so its dependency is still visible to planning.
+				if ($incomingValues === []) {
+					$command->values->set($tenantColumn, $tenant);
+				}
+			}
+
+			// Request DELETE keys only after seeing a write that may need final-state validation.
+			$hasWriteToValidate = $hasWriteToValidate || $command->kind !== ChangeOperation::Delete;
+			if ($hasWriteToValidate && $key !== []) {
+				$command->returning->add(...$key);
+			}
+			$prepared[$command] = true;
+		});
+
+		$hooks->on(CommandHook::BeforeExecute, function (Command $command, BeforeExecution $before) use ($user, $tenantColumn, $key, $prepared): void {
+			if (! isset($prepared[$command]) || ($command->kind !== ChangeOperation::Delete && $key === [])) {
+				throw AccessDeniedException::forUser($user);
+			}
+
+			$tenant = $this->tenant($user);
+			$submitted = array_intersect_key($command->authorizedValues(), [$tenantColumn => true]);
+			foreach ([...$submitted, ...$this->tenantValues($command, $tenantColumn)] as $incoming) {
+				if ($incoming instanceof ValueRef) {
+					$field = collectionFieldColumn($incoming->record->collection, $incoming->fieldName());
+					$found = false;
+					$value = $before->provisionalField($incoming->record, $field, $found);
+					$incoming = $found ? $value : ($incoming->record->has($field) ? $incoming->record->get($field) : null);
+				}
+				if ($incoming !== $tenant) {
+					throw AccessDeniedException::forUser($user);
+				}
+			}
+		});
+
+		$hooks->on(ReportHook::BeforeCommit, function (array $outcomes) use ($collection, $user, $runtime, $key, $references, $fields): void {
+			$tenant = $this->tenant($user);
+			$keyFields = array_fill_keys($key, true);
+			$seen = [];
+			// Validate the final state of each row after every scheduled round has run.
+			/** @var Outcome $outcome */
+			foreach (array_reverse($outcomes) as $outcome) {
+				$command = $outcome->command;
+				if ($command->collection() !== $collection || ! $outcome->applied()) {
+					continue;
+				}
+				if ($command->kind === ChangeOperation::Delete && $key === []) {
+					continue;
+				}
+				if (count($outcome->rows) !== ($outcome->matchedRows ?? $outcome->affectedRows)) {
+					if ($command->kind === ChangeOperation::Delete) {
+						continue;
+					}
+
+					throw AccessDeniedException::forUser($user);
+				}
+				foreach ($outcome->rows as $row) {
+					$identity = array_intersect_key($collection->mapRowFromColumns($row), $keyFields);
+					if (count($identity) !== count($key) || in_array(null, $identity, true)) {
+						throw AccessDeniedException::forUser($user);
+					}
+					$identity = array_replace($keyFields, $identity);
+					$token = serialize($identity);
+					if (isset($seen[$token])) {
+						continue;
+					}
+					$seen[$token] = true;
+					if ($command->kind === ChangeOperation::Delete) {
+						continue;
+					}
+					$query = $this->tenantQuery($runtime, $collection, $tenant);
+					$query->select(...array_map($query->field(...), array_keys($fields)));
+					$values = $query->fetchOne($identity);
+					if (! is_array($values)) {
+						throw AccessDeniedException::forUser($user);
+					}
+					foreach ($references as $reference) {
+						$this->validateReference($runtime, $reference['target'], $reference['fields'], $values, $tenant, $user);
+					}
+				}
+			}
+		});
+	}
+
+	/** @return list<mixed> */
+	private function tenantValues(Command $command, string $tenantColumn): array
+	{
+		$values = [];
+		foreach ($command->values->all() as $field => $value) {
+			if (collectionFieldColumn($command->collection(), $field) === $tenantColumn) {
+				$values[] = $value;
 			}
 		}
 
-		if ($effect->operation === RowEffectOperation::Insert || $hasTenant) {
-			$plan->replace($id, $effect->withValue('tenant_id', $tenant));
-		}
+		return $values;
 	}
 
-	public function beforeCommit(ExecutedWrite $write, OperationContext $context, array $options): void
+	/** @return list<array{target: CollectionInterface, fields: array<string, string>}> */
+	private function references(CollectionInterface $collection): array
 	{
-		if ($write->operation === RowEffectOperation::Delete) {
+		$registry = $collection->getRegistry();
+		$references = [];
+		foreach ($registry->getMetadata(self::REFERENCES, [])[$collection->getName()] ?? [] as $reference) {
+			$target = $registry->getCollection($reference['collection']);
+			if ($target !== null && BehaviorResolver::has($target, self::class)) {
+				$references[] = ['target' => $target, 'fields' => $reference['fields']];
+			}
+		}
+
+		return $references;
+	}
+
+	private function tenantQuery(DataRuntime $runtime, CollectionInterface $collection, int|string $tenant): SelectQuery
+	{
+		$query = $runtime->query($collection);
+
+		return $query->where(x()->eq($query->field('tenant_id'), $tenant));
+	}
+
+	/** @param array<string, string> $fields @param array<string, mixed> $values */
+	private function validateReference(DataRuntime $runtime, CollectionInterface $target, array $fields, array $values, int|string $tenant, mixed $user): void
+	{
+		if (in_array(null, array_intersect_key($values, $fields), true)) {
 			return;
 		}
 
-		$tenant = $this->tenant($context->user);
-		$values = $write->values + $write->identity + $write->uniqueIdentity;
-		$insert = $write->operation === RowEffectOperation::Insert;
-		if (($insert || array_key_exists('tenant_id', $values)) && ($values['tenant_id'] ?? null) !== $tenant) {
-			throw AccessDeniedException::forUser($context->user);
+		$query = $this->tenantQuery($runtime, $target, $tenant);
+		$query->select($query->field('tenant_id'));
+		foreach ($fields as $owner => $referenced) {
+			$query->where(x()->eq($query->field($referenced), $values[$owner]));
 		}
-		$values['tenant_id'] = $tenant;
-
-		$registry = $write->collection->getRegistry();
-		$references = $registry->getMetadata(self::REFERENCES, [])[$write->collection->getName()] ?? [];
-		foreach ($references as $reference) {
-			$fields = $reference['fields'];
-			if (! $insert && array_intersect_key($fields, $write->values) === []) {
-				continue;
-			}
-			$target = $registry->getCollection($reference['collection']);
-			if ($target === null || ! BehaviorResolver::has($target, self::class)) {
-				continue;
-			}
-
-			// A partial patch or a database default can leave part of a composite
-			// reference out of the receipt. Read it on the same transaction.
-			$missing = array_keys(array_diff_key($fields, $values));
-			if ($missing !== []) {
-				$key = $write->getKey() ?? throw AccessDeniedException::forUser($context->user);
-				$query = $this->runtime->get()->withoutAuthorization()->withoutBehaviors()->withScopes(ScopeSet::empty())->query($write->collection);
-				$query->select(...array_map($query->field(...), $missing))->where(x()->eq($query->field('tenant_id'), $tenant));
-				$values += $query->fetchOne($key) ?? throw AccessDeniedException::forUser($context->user);
-			}
-			if (in_array(null, array_intersect_key($values, $fields), true)) {
-				continue;
-			}
-
-			$query = $this->runtime->get()->withoutAuthorization()->withoutBehaviors()->withScopes(ScopeSet::empty())->query($target);
-			$tenantField = $query->field('tenant_id');
-			$query->select($tenantField)->where(x()->eq($tenantField, $tenant));
-			foreach ($fields as $owner => $referenced) {
-				$query->where(x()->eq($query->field($referenced), $values[$owner]));
-			}
-			if ($query->fetchOne() === null) {
-				throw AccessDeniedException::forUser($context->user);
-			}
+		if ($query->fetchOne() === null) {
+			throw AccessDeniedException::forUser($user);
 		}
 	}
 

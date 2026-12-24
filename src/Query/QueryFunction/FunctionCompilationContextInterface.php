@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 namespace ON\Data\Query\QueryFunction;
 
-use ON\Data\Database\DatabasePlatformInterface;
 use ON\Data\Query\Expression\ValueExpressionInterface;
+use ON\Database\DatabasePlatformInterface;
 
 interface FunctionCompilationContextInterface
 {

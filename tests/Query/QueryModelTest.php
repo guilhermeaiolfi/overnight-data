@@ -11,6 +11,8 @@ use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
+use ON\Data\Definition\Relation\FirstOfManyRelation;
+use ON\Data\Definition\Relation\HasManyRelation;
 use ON\Data\Query\Condition\ComparisonCondition;
 use ON\Data\Query\Condition\ComparisonOperator;
 use ON\Data\Query\Condition\ExistsCondition;
@@ -20,6 +22,7 @@ use ON\Data\Query\Condition\LogicalOperator;
 use ON\Data\Query\Condition\NotCondition;
 use ON\Data\Query\Condition\NullCondition;
 use ON\Data\Query\Condition\NullOperator;
+use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Exception\RelationSelectionException;
 use ON\Data\Query\Exception\UnknownQueryExpressionException;
 use ON\Data\Query\Exception\UnknownQueryFieldException;
@@ -39,6 +42,12 @@ use ON\Data\Query\Expression\WindowFunction;
 use ON\Data\Query\Expression\WindowFunctionExpression;
 use ON\Data\Query\ExpressionFactory;
 use function ON\Data\Query\query;
+use ON\Data\Query\Relation\Loader\BelongsToLoader;
+use ON\Data\Query\Relation\Loader\FirstOfManyLoader;
+use ON\Data\Query\Relation\Loader\HasManyLoader;
+use ON\Data\Query\Relation\Loader\HasOneLoader;
+use ON\Data\Query\Relation\Loader\LoaderResolver;
+use ON\Data\Query\Relation\Loader\M2MLoader;
 use ON\Data\Query\Relation\LoadRuntime;
 use ON\Data\Query\Relation\LoadStrategy;
 use ON\Data\Query\Selection\SelectionItem;
@@ -1136,7 +1145,8 @@ final class QueryModelTest extends TestCase
 	public function testRelationLoaderRejectsAbstractAndArgumentfulClasses(): void
 	{
 		$definitions = $this->makeDefinitions();
-		$definitions->getCollection('users')?->getRelation('posts')?->loader(AbstractTestLoader::class);
+		$posts = $definitions->collection('users')->relation('posts', CustomRelation::class);
+		$posts->metadata('query.loader', AbstractTestLoader::class);
 		$users = query($definitions->build()->getCollection('users'));
 
 		try {
@@ -1146,12 +1156,65 @@ final class QueryModelTest extends TestCase
 			self::assertStringContainsString('not instantiable', $exception->getMessage());
 		}
 
-		$definitions->getCollection('users')?->getRelation('posts')?->loader(RequiredCtorLoader::class);
+		$posts->metadata('query.loader', RequiredCtorLoader::class);
 		$usersWithCtor = query($definitions->build()->getCollection('users'));
 
 		$this->expectException(InvalidArgumentException::class);
 		$this->expectExceptionMessage('constructor must not require arguments');
 		$usersWithCtor->posts->getLoader();
+	}
+
+	public function testInvalidLoaderClassIsRejectedAtConsumption(): void
+	{
+		$definitions = $this->makeDefinitions();
+		$definitions->collection('users')->relation('posts', CustomRelation::class)
+			->metadata('query.loader', stdClass::class);
+		$users = query($definitions->build()->getCollection('users'));
+
+		$this->expectException(RelationLoaderException::class);
+		$this->expectExceptionMessage('loader must implement');
+		$users->posts->getLoader();
+	}
+
+	public function testLoaderMetadataUsesLocalAndExactClassRegistryOverrides(): void
+	{
+		$definitions = $this->makeDefinitions();
+		$definitions->metadata('query.loaders.' . HasManyRelation::class, HasOneLoader::class);
+		$users = $definitions->collection('users');
+		$users->hasMany('fromRegistry', 'posts')->innerKey('id')->outerKey('userId');
+		$users->hasMany('fromRelation', 'posts')->innerKey('id')->outerKey('userId')
+			->metadata('query.loader', HasManyLoader::class);
+		$users->hasMany('disabled', 'posts')->innerKey('id')->outerKey('userId')
+			->metadata('query.loader', null);
+		$users->relation('latest', FirstOfManyRelation::class)
+			->collection('posts')->innerKey('id')->outerKey('userId');
+		$registry = Registry::fromArray($definitions->build()->toArray());
+		$usersQuery = query($registry->getCollection('users'));
+
+		self::assertSame(HasOneLoader::class, $usersQuery->fromRegistry->getLoader()::class);
+		self::assertFalse(LoaderResolver::isNative($usersQuery->fromRegistry->getDefinition()));
+		self::assertInstanceOf(HasManyLoader::class, $usersQuery->fromRelation->getLoader());
+		self::assertTrue(LoaderResolver::isNative($usersQuery->fromRelation->getDefinition()));
+		self::assertSame($usersQuery->fromRelation->getLoader(), $usersQuery->fromRelation->getLoader());
+		self::assertInstanceOf(FirstOfManyLoader::class, $usersQuery->latest->getLoader());
+		self::assertTrue(LoaderResolver::isNative($usersQuery->latest->getDefinition()));
+		self::assertNull(LoaderResolver::loaderClass($usersQuery->disabled->getDefinition()));
+		self::assertFalse(LoaderResolver::isNative($usersQuery->disabled->getDefinition()));
+
+		$this->expectException(RelationLoaderException::class);
+		$this->expectExceptionMessage('Relation "disabled" has no configured loader.');
+		$usersQuery->disabled->getLoader();
+	}
+
+	public function testRegistryNullDisablesNativeLoader(): void
+	{
+		$definitions = $this->makeDefinitions();
+		$definitions->metadata('query.loaders.' . HasManyRelation::class, null);
+		$definitions->collection('users')->hasMany('disabled', 'posts')->innerKey('id')->outerKey('userId');
+		$usersQuery = query($definitions->build()->getCollection('users'));
+
+		self::assertNull(LoaderResolver::loaderClass($usersQuery->disabled->getDefinition()));
+		self::assertFalse(LoaderResolver::isNative($usersQuery->disabled->getDefinition()));
 	}
 
 	public function testIterateRejectsStructuredRelationSelections(): void
@@ -1180,12 +1243,24 @@ final class QueryModelTest extends TestCase
 		$posts->field('userId', 'int');
 		$posts->primaryKey('id');
 		$users->hasMany('posts', 'posts')->innerKey('id')->outerKey('userId')->end();
+		$users->hasOne('profile', 'posts')->innerKey('id')->outerKey('userId')->end();
+		$users->relation('latestPost', FirstOfManyRelation::class)
+			->collection('posts')->innerKey('id')->outerKey('userId')->end();
 		$posts->belongsTo('author', 'users')->innerKey('userId')->outerKey('id')->end();
+		$definitions->collection('tags')->primaryKey('id')->field('id', 'int')->end();
+		$definitions->collection('user_tags')->field('userId', 'int')->end()->field('tagId', 'int')->end();
+		$users->manyToMany('tags', 'tags')->innerKey('id')->outerKey('id')
+			->through('user_tags')->innerKey('userId')->outerKey('tagId')->end();
 		$registry = $definitions->build();
 
 		$userQuery = query($registry->getCollection('users'));
 		$postQuery = query($registry->getCollection('posts'));
 
+		self::assertInstanceOf(HasManyLoader::class, $userQuery->posts->getLoader());
+		self::assertSame(HasOneLoader::class, $userQuery->profile->getLoader()::class);
+		self::assertInstanceOf(FirstOfManyLoader::class, $userQuery->latestPost->getLoader());
+		self::assertInstanceOf(M2MLoader::class, $userQuery->tags->getLoader());
+		self::assertInstanceOf(BelongsToLoader::class, $postQuery->author->getLoader());
 		self::assertSame(LoadStrategy::SEPARATE_QUERY, $userQuery->posts->getLoader()->getDefaultLoadStrategy());
 		self::assertSame(LoadStrategy::JOIN, $postQuery->author->getLoader()->getDefaultLoadStrategy());
 	}
@@ -1480,7 +1555,7 @@ final class QueryModelTest extends TestCase
 		$users->field('deletedAt', 'datetime');
 		$users->field('createdAt', 'datetime');
 		$users->field('updatedAt', 'datetime');
-		$users->relation('posts', CustomRelation::class)
+		$users->relation('posts', CustomRelation::class)->metadata('query.loader', HasManyLoader::class)
 			->collection('posts')
 			->innerKey('id')
 			->outerKey('userId');

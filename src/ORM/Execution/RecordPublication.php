@@ -1,0 +1,708 @@
+<?php
+
+declare(strict_types=1);
+
+namespace ON\Data\ORM\Execution;
+
+use function array_chunk;
+use function array_diff_key;
+use function array_intersect;
+use function array_key_exists;
+use function array_keys;
+use function array_map;
+use function array_replace;
+use function count;
+use function intdiv;
+use function is_array;
+use function is_int;
+use function is_string;
+use LogicException;
+use function max;
+use function min;
+use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Key;
+use ON\Data\ORM\Planning\Attempt;
+use ON\Data\ORM\Planning\Command;
+use ON\Data\ORM\Planning\ValueRef;
+use ON\Data\ORM\Record\Record;
+use ON\Data\ORM\Record\RecordStore;
+use function ON\Data\ORM\Support\collectionFieldColumn;
+use function ON\Data\ORM\Support\collectionPrimaryKey;
+use function ON\Data\ORM\Support\collectionUniqueKeys;
+use function ON\Data\ORM\Support\extractKeyTuple;
+use function ON\Data\ORM\Support\specKey;
+use ON\Data\Query\Condition\ConditionTag;
+use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
+use ON\Database\Database;
+use ON\Database\Query\Condition\ComparisonCondition;
+use ON\Database\Query\Condition\ComparisonOperator;
+use ON\Database\Query\Condition\ConditionInterface;
+use ON\Database\Query\Condition\ConditionList;
+use ON\Database\Query\Condition\InCondition;
+use ON\Database\Query\Expr;
+use ON\Database\Query\Expression\ColumnExpr;
+use ON\Database\Query\Expression\LiteralExpr;
+use RuntimeException;
+use function spl_object_id;
+
+/** @internal Matches write effects to records and holds them until the attempt commits. */
+final class RecordPublication
+{
+	/** @var array<int, array<string, mixed>> */
+	private array $workingValues = [];
+
+	/**
+	 * @var list<
+	 *     array{type: 'ingest', record: Record, values: array<string, mixed>}
+	 *     |array{type: 'remove'|'evict', record: Record}
+	 *     |array{type: 'invalidate_collection', col: CollectionInterface}
+	 *     |array{type: 'invalidate_slice', col: CollectionInterface, sliceCols: list<string>, sliceVals: list<int|string>}
+	 * >
+	 */
+	private array $effects = [];
+
+	/** @var array<string, array<int, Record>> */
+	private array $stagedRecords = [];
+	private int $indexedEffectCount = 0;
+
+	private readonly ?RecordStore $memory;
+
+	public function __construct(
+		private readonly Database $database,
+		private readonly Attempt $attempt,
+		private readonly StorageValues $storage,
+	) {
+		$this->memory = $attempt->records();
+	}
+
+	/** @return array<int, array<string, mixed>> */
+	public function workingValues(): array
+	{
+		return $this->workingValues;
+	}
+
+	/** Prevents a hook from claiming an identity needed by an unpublished write. */
+	public function assertIdentityAvailable(Key $identity): void
+	{
+		$collection = $identity->getCollection();
+		foreach (collectionUniqueKeys($collection) as $key) {
+			$tuple = extractKeyTuple($key, $identity->getColumnValues());
+			if ($tuple === null) {
+				continue;
+			}
+			foreach ($this->effects as $effect) {
+				if ($effect['type'] === 'ingest' && $effect['record']->collection === $collection
+					&& extractKeyTuple($key, $effect['values'] + $effect['record']->fields()) === $tuple) {
+					throw new LogicException("Identity on '{$collection->getName()}' belongs to an unpublished flush write.");
+				}
+			}
+		}
+	}
+
+	/** @param array<string, mixed> $values */
+	public function stageInsert(Record $record, array $values): void
+	{
+		$collection = $record->collection;
+		if ($this->memory !== null) {
+			foreach (collectionUniqueKeys($collection) as $key) {
+				$tuple = extractKeyTuple($key, $values);
+				if ($tuple === null) {
+					continue;
+				}
+				$existing = $this->memory->findUnique($collection, $key, $tuple);
+				if ($existing !== null && $existing !== $record && $this->stillOccupies($existing, $key, $tuple)) {
+					throw new RuntimeException(
+						"Identity collision on '{$collection->getName()}': inserted key already exists in RecordStore for another Record.",
+					);
+				}
+			}
+		}
+
+		$this->workingValues[spl_object_id($record)] = $values;
+		$this->effects[] = ['type' => 'ingest', 'record' => $record, 'values' => $values];
+	}
+
+	/** @param list<string> $key @param list<int|string> $tuple */
+	private function stillOccupies(Record $record, array $key, array $tuple): bool
+	{
+		$working = $this->workingValues[spl_object_id($record)] ?? null;
+		if ($working !== null) {
+			$current = extractKeyTuple($key, $working);
+
+			return $current !== null && RecordStore::encodeTuple($current) === RecordStore::encodeTuple($tuple);
+		}
+
+		for ($i = count($this->effects) - 1; $i >= 0; $i--) {
+			$effect = $this->effects[$i];
+			if (($effect['record'] ?? null) === $record) {
+				return $effect['type'] !== 'remove';
+			}
+		}
+
+		return true;
+	}
+
+	/** @param array<string, mixed> $values */
+	public function stageUpdate(Record $record, array $values): void
+	{
+		$id = spl_object_id($record);
+		$this->workingValues[$id] = array_replace($this->workingValues[$id] ?? $record->fields(), $values);
+		$this->effects[] = ['type' => 'ingest', 'record' => $record, 'values' => $values];
+	}
+
+	/** @return array{list<Record>, list<Record>} Matched records and records without a usable identity. */
+	public function matchBulkUpdate(Command $command, ConditionList $conditions): array
+	{
+		if ($this->memory === null) {
+			return [[], []];
+		}
+
+		$collection = $command->collection();
+		$slice = $this->extractCorrelationSlice($collection, $conditions);
+		$candidates = $this->collectCandidates($this->memory, $collection, $slice);
+
+		return $this->matchTrackedForBulkUpdate($collection, $candidates, $conditions);
+	}
+
+	/**
+	 * @param array<string, mixed> $values
+	 * @param list<string> $generated
+	 * @param list<Record> $matched
+	 * @param list<Record> $unidentifiable
+	 * @param list<string> $readbackKey
+	 * @param list<array<string, mixed>> $returnedRows
+	 */
+	public function stageBulkUpdate(
+		CollectionInterface $collection,
+		array $values,
+		array $generated,
+		array $matched,
+		array $unidentifiable,
+		array $readbackKey,
+		array $returnedRows,
+	): void {
+		if ($this->memory === null) {
+			return;
+		}
+		$rowsByKey = [];
+		if ($readbackKey !== []) {
+			foreach ($returnedRows as $row) {
+				$tuple = extractKeyTuple($readbackKey, $row);
+				if ($tuple !== null) {
+					$rowsByKey[RecordStore::encodeTuple($tuple)] = $row;
+				}
+			}
+		}
+
+		$updatedFields = [...array_keys($values), ...$generated];
+		foreach ($this->memory->indexedColumnsOf($collection) as $indexedColumns) {
+			if (array_intersect($indexedColumns, $updatedFields) !== []) {
+				$this->effects[] = ['type' => 'invalidate_collection', 'col' => $collection];
+
+				break;
+			}
+		}
+
+		foreach ($matched as $record) {
+			$publishedValues = $values;
+			if ($readbackKey !== []) {
+				$current = $this->workingValues[spl_object_id($record)] ?? $record->fields();
+				$tuple = extractKeyTuple($readbackKey, $current);
+				if ($tuple === null) {
+					$unidentifiable[] = $record;
+
+					continue;
+				}
+				$row = $rowsByKey[RecordStore::encodeTuple($tuple)] ?? null;
+				if ($row === null) {
+					continue;
+				}
+				$publishedValues = array_replace($values, $row);
+			}
+			$this->stageUpdate($record, $publishedValues);
+		}
+		foreach ($unidentifiable as $record) {
+			$this->stageRemoval($record, 'evict');
+		}
+	}
+
+	/** @param list<Record> $matched
+	 * @param list<Record> $unidentifiable
+	 */
+	public function stageBulkRemoval(array $matched, array $unidentifiable): void
+	{
+		foreach ($matched as $record) {
+			$this->stageRemoval($record, 'remove');
+		}
+		foreach ($unidentifiable as $record) {
+			$this->stageRemoval($record, 'evict');
+		}
+	}
+
+	public function stageDelete(Command $command, ConditionList $conditions): void
+	{
+		$record = $command->record();
+		if ($record !== null) {
+			$this->stageRemoval($record, 'remove');
+
+			return;
+		}
+		if ($this->memory === null) {
+			return;
+		}
+
+		$collection = $command->collection();
+		$slice = $this->extractCorrelationSlice($collection, $conditions);
+		if ($slice !== null) {
+			[$columns, $values] = $slice;
+			$this->effects[] = ['type' => 'invalidate_slice', 'col' => $collection, 'sliceCols' => $columns, 'sliceVals' => $values];
+		} else {
+			$this->effects[] = ['type' => 'invalidate_collection', 'col' => $collection];
+		}
+		$this->reconfirmTracked($collection, $this->collectCandidates($this->memory, $collection, $slice));
+	}
+
+	/** @param 'remove'|'evict' $type */
+	private function stageRemoval(Record $record, string $type): void
+	{
+		unset($this->workingValues[spl_object_id($record)]);
+		$this->effects[] = ['type' => $type, 'record' => $record];
+	}
+
+	/** @return array<int, array<string, mixed>> */
+	public function valuesForValidation(): array
+	{
+		$changes = [];
+		foreach ($this->effects as $effect) {
+			if ($effect['type'] === 'ingest') {
+				$id = spl_object_id($effect['record']);
+				if (isset($this->workingValues[$id])) {
+					$changes[$id] = $effect['values'] + ($changes[$id] ?? []);
+				}
+			}
+		}
+
+		return $changes;
+	}
+
+	/** @return array<int, array<string, true>> Published columns by local record identity. */
+	public function publish(): array
+	{
+		$memory = $this->memory;
+		if ($memory === null) {
+			return [];
+		}
+
+		$publishedFields = [];
+		foreach ($this->effects as $item) {
+			if ($item['type'] === 'ingest') {
+				/** @var Record $rec */
+				$rec = $item['record'];
+				/** @var array<string, mixed> $vals */
+				$vals = $item['values'];
+				$memory->ingest($rec->collection, $vals, $rec);
+				$oid = spl_object_id($rec);
+				foreach (array_keys($vals) as $col) {
+					$publishedFields[$oid][$col] = true;
+				}
+
+				continue;
+			}
+			match ($item['type']) {
+				'remove' => $memory->remove($item['record']),
+				'evict' => $memory->evict($item['record']),
+				'invalidate_slice' => $memory->markCoverage($item['col'], $item['sliceCols'], $item['sliceVals'], RelationCoverage::Unknown),
+				'invalidate_collection' => $memory->invalidateCollection($item['col']),
+			};
+		}
+		foreach ($this->attempt->pendingCoverageMarks() as $mark) {
+			$resolvedVals = [];
+			foreach ($mark['values'] as $v) {
+				$val = $v instanceof ValueRef ? $this->readReference($v) : $v;
+				if (! is_int($val) && ! is_string($val)) {
+					throw new RuntimeException('Coverage slice value must resolve to int|string.');
+				}
+				$resolvedVals[] = $val;
+			}
+			$memory->markCoverage($mark['collection'], $mark['columns'], $resolvedVals, $mark['coverage']);
+		}
+
+		return $publishedFields;
+	}
+
+	/**
+	 * @param list<string> $updatedColumns
+	 * @return list<string>
+	 */
+	public function stableUpdateKey(CollectionInterface $collection, array $updatedColumns): array
+	{
+		foreach (collectionUniqueKeys($collection) as $key) {
+			if (array_intersect($key, $updatedColumns) === []) {
+				return $key;
+			}
+		}
+
+		throw new LogicException("Database-generated UPDATE on '{$collection->getName()}' requires a stable unique key.");
+	}
+
+	/**
+	 * @param list<string> $key
+	 * @param list<string> $columns
+	 * @param list<array<string, mixed>> $returnedRows
+	 * @return list<array<string, mixed>>
+	 */
+	public function readGeneratedRows(CollectionInterface $collection, array $key, array $columns, array $returnedRows): array
+	{
+		$itemsByKey = [];
+		foreach ($returnedRows as $row) {
+			$tuple = extractKeyTuple($key, $row);
+			if ($tuple === null) {
+				throw new RuntimeException("Database-generated write returned an incomplete key on '{$collection->getName()}'.");
+			}
+			$itemsByKey[RecordStore::encodeTuple($tuple)] = ['tuple' => $tuple];
+		}
+
+		$rowsByKey = [];
+		foreach (array_chunk($itemsByKey, max(1, intdiv(400, count($key)))) as $chunk) {
+			$rows = $this->database->table($collection->getTable())
+				->select(...$columns)
+				->where(self::buildKeyChunkCondition($key, $chunk))
+				->fetchAll();
+			foreach ($rows as $row) {
+				$tuple = extractKeyTuple($key, $row);
+				if ($tuple !== null) {
+					$rowsByKey[RecordStore::encodeTuple($tuple)] = $row;
+				}
+			}
+		}
+		if (count($itemsByKey) !== count($returnedRows) || array_diff_key($itemsByKey, $rowsByKey) !== []) {
+			throw new RuntimeException("Database-generated write could not re-read all affected rows on '{$collection->getName()}'.");
+		}
+
+		// Preserve the order reported by RETURNING even when SELECT orders the keys differently.
+		return array_map(static fn (string $encoded): array => $rowsByKey[$encoded], array_keys($itemsByKey));
+	}
+
+	/**
+	 * @param array<string, mixed> $resolved
+	 * @return array<string, mixed>|null
+	 */
+	public function findExistingByUniqueKey(CollectionInterface $col, array $resolved): ?array
+	{
+		$table = $col->getTable();
+		foreach (collectionUniqueKeys($col) as $uk) {
+			$select = $this->database->table($table)->select('*')->limit(1);
+			$complete = true;
+			foreach ($uk as $c) {
+				if (! array_key_exists($c, $resolved) || $resolved[$c] === null) {
+					$complete = false;
+
+					break;
+				}
+				$select->where(new ComparisonCondition(Expr::column($c), ComparisonOperator::EQ, Expr::literal($resolved[$c])));
+			}
+			if (! $complete) {
+				continue;
+			}
+			$row = $select->fetchOne();
+			if (is_array($row)) {
+				return $row;
+			}
+		}
+
+		return null;
+	}
+
+	public function readReference(ValueRef $reference): mixed
+	{
+		$found = false;
+		$resolved = $reference->read($this->workingValues[spl_object_id($reference->record)] ?? [], $found);
+		if ($found) {
+			return $resolved;
+		}
+
+		$field = collectionFieldColumn($reference->record->collection, $reference->fieldName());
+
+		throw new RuntimeException("Unresolved ValueRef '{$reference->record->collection->getName()}.{$field}'.");
+	}
+
+	/**
+	 * @return array<string, int|string>|null
+	 */
+	public function resolvedIdentity(Record $record): ?array
+	{
+		$pk = $record->primaryKeyMap();
+		if ($pk !== null) {
+			return $pk;
+		}
+		$provisional = $this->attempt->provisionalKey($record);
+		if ($provisional !== null) {
+			return $provisional->getColumnValues();
+		}
+		$oid = spl_object_id($record);
+		if (! isset($this->workingValues[$oid])) {
+			return null;
+		}
+		$pkCols = collectionPrimaryKey($record->collection);
+		if ($pkCols === []) {
+			return null;
+		}
+		$map = [];
+		foreach ($pkCols as $pkCol) {
+			$val = $this->workingValues[$oid][$pkCol] ?? null;
+			if (! is_int($val) && ! is_string($val)) {
+				return null;
+			}
+			$map[$pkCol] = $val;
+		}
+
+		return $map;
+	}
+
+	/**
+	 * @return array<string, mixed>
+	 */
+	public function identityWhere(Record $record): array
+	{
+		$oid = spl_object_id($record);
+		$source = $this->workingValues[$oid] ?? $record->fields();
+		$pkCols = collectionPrimaryKey($record->collection);
+		if ($pkCols === []) {
+			throw new RuntimeException("Record '{$record->collection->getName()}' has no primary key defined.");
+		}
+		$where = [];
+		foreach ($pkCols as $pkCol) {
+			if (! array_key_exists($pkCol, $source) || $source[$pkCol] === null) {
+				throw new RuntimeException("Record '{$record->collection->getName()}' lacks primary key '{$pkCol}'.");
+			}
+			$where[$pkCol] = $source[$pkCol];
+		}
+
+		return $where;
+	}
+
+	/**
+	 * Se ConditionTag::CORRELATION contiver igualdades simples, retorna [columns, resolvedValues]
+	 * para restringir a reconfirmação ao bucket exato (indexado sob demanda pelo RecordStore).
+	 *
+	 * @return array{0: list<string>, 1: list<int|string>}|null
+	 */
+	private function extractCorrelationSlice(CollectionInterface $col, ConditionList $conditions): ?array
+	{
+		$items = $conditions->getByTag(ConditionTag::CORRELATION);
+		if ($items === []) {
+			return null;
+		}
+
+		$cols = [];
+		$vals = [];
+		foreach ($items as $cond) {
+			if (
+				! $cond instanceof ComparisonCondition
+				|| $cond->operator !== ComparisonOperator::EQ
+				|| ! $cond->left instanceof ColumnExpr
+				|| ! $cond->right instanceof LiteralExpr
+			) {
+				return null;
+			}
+			$column = $cond->left->name;
+			$val = $this->storage->decode($col, [$column => $cond->right->value])[$column];
+			if (! is_int($val) && ! is_string($val)) {
+				return null;
+			}
+			$cols[] = $column;
+			$vals[] = $val;
+		}
+
+		return [$cols, $vals];
+	}
+
+	/**
+	 * @param array{list<string>, list<int|string>}|null $slice
+	 * @return array<int, Record>
+	 */
+	private function collectCandidates(RecordStore $memory, CollectionInterface $col, ?array $slice): array
+	{
+		$memoryRecords = $slice === null
+			? $memory->recordsOf($col)
+			: $memory->findBy($col, $slice[0], $slice[1]);
+		$candidates = [];
+		foreach ($memoryRecords as $record) {
+			$candidates[spl_object_id($record)] = $record;
+		}
+
+		// Track new effects once, keeping the confirmed index intact until commit.
+		$effectCount = count($this->effects);
+		for (; $this->indexedEffectCount < $effectCount; $this->indexedEffectCount++) {
+			$record = $this->effects[$this->indexedEffectCount]['record'] ?? null;
+			if ($record !== null) {
+				$this->stagedRecords[$record->collection->getName()][spl_object_id($record)] = $record;
+			}
+		}
+
+		foreach ($this->stagedRecords[$col->getName()] ?? [] as $id => $record) {
+			$values = $this->workingValues[$id] ?? null;
+			if ($values === null || ($slice !== null && extractKeyTuple($slice[0], $values) !== $slice[1])) {
+				unset($candidates[$id]);
+
+				continue;
+			}
+			$candidates[$id] = $record;
+		}
+
+		return $candidates;
+	}
+
+	/**
+	 * Determina ANTES do UPDATE coletivo (na mesma transação) quais Records já em memória satisfazem
+	 * exatamente o WHERE do comando, consultando em chunks apenas as chaves dos candidatos rastreados.
+	 *
+	 * @param array<int, Record> $candidates
+	 * @return array{0: list<Record>, 1: list<Record>} [matchedRecords, unidentifiableRecords]
+	 */
+	private function matchTrackedForBulkUpdate(
+		CollectionInterface $col,
+		array $candidates,
+		ConditionList $whereConditions,
+	): array {
+		[$groups, $unidentifiable] = $this->groupTrackedByKey($col, $candidates);
+		$matched = [];
+		foreach ($groups as $group) {
+			$matchedKeys = $this->selectTrackedKeys($col, $group['cols'], $group['items'], $whereConditions);
+			foreach ($group['items'] as $item) {
+				if (isset($matchedKeys[$item['encoded']])) {
+					$matched[] = $item['record'];
+				}
+			}
+			unset($matchedKeys);
+		}
+
+		return [$matched, $unidentifiable];
+	}
+
+	/**
+	 * @param array<int, Record> $candidates
+	 */
+	private function reconfirmTracked(
+		CollectionInterface $col,
+		array $candidates,
+	): void {
+		if ($candidates === []) {
+			return;
+		}
+
+		[$groups, $unidentifiable] = $this->groupTrackedByKey($col, $candidates);
+		foreach ($groups as $group) {
+			$survivingKeys = $this->selectTrackedKeys($col, $group['cols'], $group['items']);
+			foreach ($group['items'] as $item) {
+				if (! isset($survivingKeys[$item['encoded']])) {
+					$this->stageRemoval($item['record'], 'remove');
+				}
+			}
+			unset($survivingKeys);
+		}
+
+		foreach ($unidentifiable as $rec) {
+			$this->stageRemoval($rec, 'evict');
+		}
+	}
+
+	/**
+	 * @param array<int, Record> $candidates
+	 * @return array{array<string, array{cols: list<string>, items: list<array{record: Record, tuple: list<int|string>, encoded: string}>}>, list<Record>}
+	 */
+	private function groupTrackedByKey(CollectionInterface $col, array $candidates): array
+	{
+		$groups = [];
+		$unidentifiable = [];
+		$uniqueKeys = collectionUniqueKeys($col);
+
+		foreach ($candidates as $oid => $rec) {
+			$fields = $this->workingValues[$oid] ?? $rec->fields();
+			foreach ($uniqueKeys as $keyCols) {
+				$tuple = extractKeyTuple($keyCols, $fields);
+				if ($tuple !== null) {
+					$spec = specKey($keyCols);
+					$groups[$spec] ??= ['cols' => $keyCols, 'items' => []];
+					$groups[$spec]['items'][] = [
+						'record' => $rec,
+						'tuple' => $tuple,
+						'encoded' => RecordStore::encodeTuple($tuple),
+					];
+
+					continue 2;
+				}
+			}
+
+			$unidentifiable[] = $rec;
+		}
+
+		return [$groups, $unidentifiable];
+	}
+
+	/**
+	 * @param list<string> $keyCols
+	 * @param list<array{record: Record, tuple: list<int|string>, encoded: string}> $items
+	 * @return array<string, true>
+	 */
+	private function selectTrackedKeys(
+		CollectionInterface $collection,
+		array $keyCols,
+		array $items,
+		?ConditionList $whereConditions = null,
+	): array {
+		$colCount = count($keyCols);
+		$chunkSize = $colCount === 1 ? 200 : max(1, min(100, intdiv(400, $colCount)));
+		$selectedKeys = [];
+
+		foreach (array_chunk($items, $chunkSize) as $chunk) {
+			$select = $this->database->table($collection->getTable())->select(...$keyCols);
+			$storedKeys = array_map(fn (array $item): array => [
+				'tuple' => array_values($this->storage->encode($collection, array_combine($keyCols, $item['tuple']))),
+			], $chunk);
+			$select->where(self::buildKeyChunkCondition($keyCols, $storedKeys));
+			foreach ($whereConditions?->getItems() ?? [] as $item) {
+				$select->conditions()->addItem($item);
+			}
+
+			$rows = $select->fetchAll();
+			foreach ($rows as $row) {
+				$tuple = extractKeyTuple($keyCols, $this->storage->decode($collection, $row));
+				if ($tuple !== null) {
+					$selectedKeys[RecordStore::encodeTuple($tuple)] = true;
+				}
+			}
+		}
+
+		return $selectedKeys;
+	}
+
+	/**
+	 * @param list<string> $keyCols
+	 * @param list<array{tuple: list<mixed>}> $chunk
+	 */
+	private static function buildKeyChunkCondition(array $keyCols, array $chunk): ConditionInterface
+	{
+		if (count($keyCols) === 1) {
+			return new InCondition(
+				Expr::column($keyCols[0]),
+				array_map(static fn (array $item) => Expr::literal($item['tuple'][0]), $chunk),
+			);
+		}
+
+		$orBranches = [];
+		foreach ($chunk as $item) {
+			$andParts = [];
+			foreach ($keyCols as $i => $c) {
+				$andParts[] = new ComparisonCondition(
+					Expr::column($c),
+					ComparisonOperator::EQ,
+					Expr::literal($item['tuple'][$i]),
+				);
+			}
+			$orBranches[] = Expr::and(...$andParts);
+		}
+
+		return count($orBranches) === 1 ? $orBranches[0] : Expr::or(...$orBranches);
+	}
+}

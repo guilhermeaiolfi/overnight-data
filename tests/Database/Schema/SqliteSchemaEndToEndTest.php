@@ -4,8 +4,6 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\Database\Schema;
 
-use ON\Data\Database\ConnectionConfig;
-use ON\Data\Database\Pdo\PdoConnection;
 use ON\Data\Database\Schema\Ddl\DdlCompilerFactory;
 use ON\Data\Database\Schema\Diff\AddColumn;
 use ON\Data\Database\Schema\Diff\AddIndex;
@@ -23,6 +21,8 @@ use ON\Data\Definition\Field\SqlDefault;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\ForeignKeyAction;
 use ON\Data\Definition\Relation\M2MRelation;
+use ON\Database\ConnectionConfig;
+use ON\Database\Pdo\PdoConnection;
 use PHPUnit\Framework\TestCase;
 
 final class SqliteSchemaEndToEndTest extends TestCase
@@ -61,7 +61,7 @@ final class SqliteSchemaEndToEndTest extends TestCase
 		self::assertInstanceOf(DropTable::class, $unmanagedDiff->operations[0]);
 
 		// Verify DataRuntime + FKs + defaults + decimals + auto-increment work together on live DB.
-		$runtime = (new SqlRuntimeFactory())->create($connection);
+		$runtime = (new SqlRuntimeFactory())->create($connection->nativeDriver());
 		$connection->execute("INSERT INTO users (email, active, balance) VALUES ('ada@example.com', 1, '1250.7500')");
 		$userId = (int) $connection->lastInsertId();
 		$connection->execute('INSERT INTO posts (user_id, title) VALUES (?, ?)', [$userId, 'First post']);

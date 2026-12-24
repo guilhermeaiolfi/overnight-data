@@ -1,0 +1,583 @@
+<?php
+
+declare(strict_types=1);
+
+namespace ON\Data\ORM\Persistence;
+
+use LogicException;
+use ON\Data\Database\Query\SelectTranslator;
+use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Relation\MembershipCollectionsInterface;
+use ON\Data\Definition\Relation\RelationInterface;
+use ON\Data\Mapper\ConversionGateway;
+use ON\Data\Operation\Action;
+use ON\Data\Operation\Execution;
+use ON\Data\Operation\OperationContext;
+use ON\Data\ORM\Execution\StorageValues;
+use ON\Data\ORM\Planning\Attempt;
+use ON\Data\ORM\Planning\Command;
+use ON\Data\ORM\Planning\NestedCreation;
+use ON\Data\ORM\Record\Record;
+use ON\Data\ORM\Record\RecordStore;
+use ON\Data\ORM\Relation\Planning\RelationMutation;
+use ON\Data\ORM\Write\ChangeOperation;
+use ON\Data\ORM\Write\ChangeSet;
+use ON\Data\ORM\Write\RelationLink;
+use ON\Data\Policy\Exception\AccessDeniedException;
+use ON\Data\Query\Scope\ScopeContext;
+use ON\Data\Query\SelectQuery;
+use ON\Database\Database;
+use ON\Database\Query\Condition\ComparisonCondition;
+use ON\Database\Query\Condition\ConditionInterface;
+use ON\Database\Query\Condition\ConditionItem;
+use ON\Database\Query\Condition\ConditionList;
+use ON\Database\Query\Condition\ExistsCondition;
+use ON\Database\Query\Condition\InCondition;
+use ON\Database\Query\Condition\LogicalCondition;
+use ON\Database\Query\Condition\NotCondition;
+use ON\Database\Query\Condition\NullCondition;
+use ON\Database\Query\Expr;
+use ON\Database\Query\Expression\ColumnExpr;
+use ON\Database\Query\Expression\LiteralExpr;
+use ON\Database\Query\Expression\ValueExpressionInterface;
+use ON\Database\Query\ExprRewriter;
+use ON\Database\Query\SelectBuilder;
+use ON\Database\Schema\SchemaNaming;
+use UnitEnum;
+
+/** Applies logical authorization and scope to session operations. */
+final readonly class SessionAccess
+{
+	private StorageValues $storage;
+
+	public function __construct(
+		private Database $database,
+		private ScopeContext $base,
+		private ?Execution $execution,
+		private ConversionGateway $gateway,
+	) {
+		$this->storage = new StorageValues($gateway);
+	}
+
+	/**
+	 * @internal Builds the identity-anchored source used by a write guard after relation authorization.
+	 * @param list<string> $columns
+	 */
+	public function ownershipSource(Record $record, array $columns): SelectBuilder
+	{
+		$key = $record->primaryKeyMap() ?? throw new LogicException('An identified owner is required.');
+		$table = $this->database->table($record->collection->getTable());
+		$query = $table->select(...$columns)->limit(1);
+		foreach ($this->storage->encode($record->collection, $key) as $column => $value) {
+			$query->where($table->field($column)->eq($value));
+		}
+
+		return $query;
+	}
+
+	public function deny(): never
+	{
+		throw AccessDeniedException::forUser($this->execution?->user);
+	}
+
+	public function operationFor(CollectionInterface $collection, UnitEnum $permission): ChangeOperation
+	{
+		return match ($this->execution?->behaviors->operationFor($collection, $permission)) {
+			Action::Update => ChangeOperation::Update,
+			Action::Delete => ChangeOperation::Delete,
+			default => $this->deny(),
+		};
+	}
+
+	private function context(
+		CollectionInterface $col,
+		Action $action,
+		array $data = [],
+		?array $identity = null,
+	): ScopeContext {
+		if ($this->execution === null) {
+			return $this->base;
+		}
+
+		return $this->authorizeAndPlan($this->operation($col, $action, $identity, $data));
+	}
+
+	private function operation(
+		CollectionInterface $col,
+		Action $action,
+		?array $identity,
+		array $data,
+		?OperationContext $parent = null,
+		?string $relation = null,
+		?UnitEnum $permission = null,
+		bool $checkingWriteResult = false,
+	): OperationContext {
+		return new OperationContext(
+			$col,
+			$action,
+			$this->execution?->user,
+			$identity === null ? null : $col->getKeyFromRecord($identity),
+			data: $data,
+			parent: $parent,
+			relation: $relation,
+			permission: $permission,
+			checkingWriteResult: $checkingWriteResult,
+		);
+	}
+
+	private function authorizeAndPlan(OperationContext $operation): ScopeContext
+	{
+		$exec = $this->execution;
+		$exec->authorize($operation);
+
+		return $exec->planner->plan($this->base, [$operation->collection], $exec->user, $operation, $exec->authorize);
+	}
+
+	public function relation(RelationInterface $relation, RelationMutation $mutation, ?Attempt $attempt = null): void
+	{
+		$owner = $mutation->owner;
+		$ownerKey = $this->recordIdentity($owner, $attempt);
+		$link = $mutation->source;
+		if ($attempt !== null && $link instanceof RelationLink && ($source = $attempt->nestedOwnerFor($link)) !== null) {
+			$parent = $this->nestedParentOperation($source, $link, $attempt);
+			$this->verifyEndpoint($owner, $this->authorizeAndPlan($parent), $ownerKey);
+
+			// The INSERT authorizes the child with its resolved payload under every origin.
+			return;
+		}
+		$ownerScope = $this->context(
+			$owner->collection,
+			$ownerKey !== null ? Action::Update : Action::Create,
+			[$relation->getName() => $mutation->action],
+			$ownerKey
+		);
+		$this->verifyEndpoint($owner, $ownerScope, $ownerKey);
+		$target = $relation->getCollection();
+		foreach ($mutation->targets as $member) {
+			$memberKey = $this->recordIdentity($member, $attempt);
+			$scope = $this->context($target, $memberKey !== null ? Action::Get : Action::Create, identity: $memberKey);
+			$this->verifyEndpoint($member, $scope, $memberKey);
+		}
+		if ($mutation->action === 'replace') {
+			$this->verifyReplacement($relation);
+		}
+	}
+
+	/** @param list<array{RelationInterface, RelationMutation}> $mutations */
+	public function relations(array $mutations, Attempt $attempt): void
+	{
+		if ($this->execution !== null) {
+			foreach ($mutations as [$relation, $mutation]) {
+				$this->relation($relation, $mutation, $attempt);
+			}
+
+			return;
+		}
+
+		$groups = [];
+		$scoped = [];
+		foreach ($mutations as [$relation, $mutation]) {
+			if ($mutation->action === 'replace') {
+				$this->verifyReplacement($relation);
+			}
+			foreach ([$mutation->owner, ...$mutation->targets] as $endpoint) {
+				$col = $endpoint->collection;
+				$collectionId = spl_object_id($col);
+				$scoped[$collectionId] ??= $this->base->activeForRoot($col) !== [];
+				if (! $scoped[$collectionId] || ($identity = $this->recordIdentity($endpoint, $attempt)) === null) {
+					continue;
+				}
+				$tuple = [];
+				foreach ($col->getPrimaryKeyColumns() as $pk) {
+					if (! isset($identity[$pk])) {
+						$this->deny();
+					}
+					$tuple[] = $identity[$pk];
+				}
+				$groups[$collectionId] ??= [$col, []];
+				$groups[$collectionId][1][RecordStore::encodeTuple($tuple)] = $identity;
+			}
+		}
+		foreach ($groups as [$col, $identities]) {
+			$this->verifyRelationEndpoints($col, $identities);
+		}
+	}
+
+	private function verifyReplacement(RelationInterface $relation): void
+	{
+		// A partial view cannot authorize the complement of a replacement.
+		$members = $relation instanceof MembershipCollectionsInterface
+			? $relation->getMembershipCollections() : [$relation->getCollection()];
+		foreach ($members as $col) {
+			$scope = $this->context($col, Action::List);
+			if ($scope->activeForRoot($col) !== [] || $scope->hasActiveFor($col)) {
+				$this->deny();
+			}
+		}
+	}
+
+	private function recordIdentity(Record $row, ?Attempt $attempt): ?array
+	{
+		return $row->primaryKeyMap() ?? $attempt?->provisionalKey($row)?->getColumnValues();
+	}
+
+	private function verifyEndpoint(Record $row, ScopeContext $scope, ?array $identity = null): void
+	{
+		$identity ??= $row->primaryKeyMap();
+		if ($identity !== null && $scope->activeForRoot($row->collection) !== []) {
+			$this->verifyRows($row->collection, $scope, [$this->storage->encode($row->collection, $identity)]);
+		}
+	}
+
+	/** Reject a forbidden request before any strategy hook. The executor checks
+	 * the final contribution, including inferred fields and resolved keys, in the transaction. */
+	public function authorizeIntent(Command $cmd, Attempt $attempt): void
+	{
+		if ($cmd->permission !== null && $this->operationFor($cmd->collection(), $cmd->permission) !== $cmd->logicalOperation) {
+			$this->deny();
+		}
+		if (! $this->execution?->authorize) {
+			return;
+		}
+		$record = $cmd->record();
+		$key = $record === null ? null : $this->recordIdentity($record, $attempt);
+		$creation = $attempt->nestedCreationFor($cmd);
+		if ($creation === null) {
+			$this->execution->authorize($this->commandOperation($cmd, $cmd->authorizedValues(), $key));
+
+			return;
+		}
+		foreach ($creation->origins as $origin) {
+			$link = $origin['link'];
+			$parent = $this->nestedParentOperation($origin['owner'], $link, $attempt);
+			$this->execution->authorize($parent);
+			$this->execution->authorize($this->commandOperation($cmd, $creation->values, $key, $parent, $link->relation));
+		}
+	}
+
+	private function commandOperation(
+		Command $cmd,
+		array $authorizedPhysical,
+		?array $identity,
+		?OperationContext $parent = null,
+		?string $relation = null,
+		bool $checkingWriteResult = false,
+	): OperationContext {
+		$col = $cmd->collection();
+		$action = match ($cmd->logicalOperation) {
+			ChangeOperation::Create => Action::Create,
+			ChangeOperation::Update => Action::Update,
+			ChangeOperation::Delete => Action::Delete,
+		};
+
+		return $this->operation($col, $action, $identity, $col->mapRowFromColumns($authorizedPhysical), $parent, $relation, $cmd->permission, $checkingWriteResult);
+	}
+
+	public function forCommand(Command $cmd, array $authorizedPhysical, ?array $identity = null, bool $checkingWriteResult = false): ScopeContext
+	{
+		if ($cmd->permission !== null && $this->operationFor($cmd->collection(), $cmd->permission) !== $cmd->logicalOperation) {
+			$this->deny();
+		}
+		if ($this->execution === null) {
+			return $this->base;
+		}
+		$identity ??= $cmd->record()?->primaryKeyMap();
+		$operation = $this->commandOperation($cmd, $authorizedPhysical, $identity, checkingWriteResult: $checkingWriteResult);
+		if ($checkingWriteResult) {
+			return $this->execution->planner->plan($this->base, [$cmd->collection()], $this->execution->user, $operation, $this->execution->authorize);
+		}
+
+		return $this->authorizeAndPlan($operation);
+	}
+
+	/**
+	 * @param non-empty-list<array<string, mixed>> $payloads
+	 * @param array<string, mixed> $values Resolved values that will be sent to storage.
+	 * @return array{scopes: non-empty-list<ScopeContext>, keys: array<string, mixed>}
+	 */
+	public function forNestedCreate(
+		Command $cmd,
+		NestedCreation $creation,
+		Attempt $attempt,
+		array $payloads,
+		array $values,
+	): array {
+		$realized = array_filter($cmd->realizedItems(), static fn ($item) => ! $item instanceof ChangeSet);
+		if ($cmd->ignoresIfExists() || count($creation->origins) !== count($realized)) {
+			$this->deny();
+		}
+		$scopes = [];
+		$keys = [];
+		foreach ($creation->origins as $origin) {
+			$link = $origin['link'];
+			if (! in_array($link, $realized, true)) {
+				$this->deny();
+			}
+			$parent = $this->nestedParentOperation($origin['owner'], $link, $attempt);
+			$identity = $parent->key?->getColumnValues();
+			if ($identity === null) {
+				$this->deny();
+			}
+			$parentScope = $this->authorizeAndPlan($parent);
+			$this->verifyNestedRow($parent->collection, $parentScope, $identity);
+
+			foreach ($origin['keys'] as $childColumn => $parentColumn) {
+				$expected = $identity[$parentColumn] ?? null;
+				if ($expected === null || ($values[$childColumn] ?? null) !== $expected) {
+					$this->deny();
+				}
+				$keys[$childColumn] = $expected;
+			}
+
+			foreach ($payloads as $payload) {
+				$operation = $this->commandOperation($cmd, $payload, null, $parent, $link->relation);
+				$scopes[] = $this->authorizeAndPlan($operation);
+			}
+		}
+
+		return ['scopes' => $scopes, 'keys' => $keys];
+	}
+
+	private function nestedParentOperation(ChangeSet $source, RelationLink $link, Attempt $attempt): OperationContext
+	{
+		$owner = $source->record();
+		if ($owner === null) {
+			$this->deny();
+		}
+
+		return $this->operation(
+			$owner->collection,
+			$source->operation === ChangeOperation::Create ? Action::Create : Action::Update,
+			$this->recordIdentity($owner, $attempt),
+			[$link->relation => $link->action],
+		);
+	}
+
+	/**
+	 * Verify both identity and the relationship on the persisted row. This also
+	 * catches a database trigger that rewrites a foreign key during INSERT.
+	 *
+	 * @param array<string, mixed> $columns Canonical key or correlation values by physical column.
+	 */
+	public function verifyNestedRow(CollectionInterface $collection, ScopeContext $scope, array $columns): void
+	{
+		$query = $this->visible($collection, $scope);
+		foreach ($this->storage->encode($collection, $columns) as $name => $value) {
+			$query->where((new ColumnExpr($name, $query->getAlias()))->eq($value));
+		}
+		if ($query->count() !== 1) {
+			$this->deny();
+		}
+	}
+
+	/** A mismatch under an operation-specific scope should follow the access denial contract. */
+	public function hidesWriteTarget(CollectionInterface $collection, ScopeContext $scope): bool
+	{
+		$base = $this->base->activeForRoot($collection);
+		foreach ($scope->activeForRoot($collection) as $predicate) {
+			if (! in_array($predicate, $base, true)) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/** Append the required row visibility predicates to a write or readback. */
+	public function guard(
+		CollectionInterface $col,
+		?ScopeContext $scope,
+		ConditionList $where,
+	): bool {
+		if ($scope === null || $scope->activeForRoot($col) === []) {
+			return false;
+		}
+		if (! $col->hasPrimaryKey()) {
+			$this->deny();
+		}
+		$visible = $this->visible($col, $scope);
+		$guards = $this->localGuards($visible) ?? [$this->membershipGuard($col, $visible)];
+		foreach ($guards as $guard) {
+			$where->addItem($guard);
+		}
+
+		return true;
+	}
+
+	/** @return ?list<ConditionItem> */
+	private function localGuards(SelectBuilder $visible): ?array
+	{
+		$alias = $visible->getAlias();
+		if ($visible->getDerivedSource() !== null || $visible->getJoins() !== [] || $visible->getGroupBy() !== []
+			|| ! $visible->havingConditions()->isEmpty() || $visible->getLimit() !== null || $visible->getOffset() !== null
+			|| $visible->conditions()->isEmpty()
+		) {
+			return null;
+		}
+		$rewrite = new ExprRewriter(
+			static fn (ValueExpressionInterface $expression) => $expression instanceof ColumnExpr
+				&& $expression->qualifier === $alias
+					? new ColumnExpr($expression->name)
+					: $expression,
+		);
+		$guards = [];
+		foreach ($visible->conditions()->getItems() as $item) {
+			if (! $this->isRowLocal($item->getCondition(), $alias)) {
+				return null;
+			}
+			$item = $rewrite->item($item);
+			$guards[] = new ConditionItem($item->getCondition(), [...$item->getTagSet()->all(), 'policy.session'], $item->getMeta());
+		}
+
+		return $guards;
+	}
+
+	private function membershipGuard(CollectionInterface $col, SelectBuilder $visible): ConditionItem
+	{
+		$root = $this->database->table($col->getTable());
+		$qualifier = SchemaNaming::tableName($root->qualifiedName());
+		$alias = strcasecmp($qualifier, 'visible_write_keys') === 0 ? 'visible_write_keys_1' : 'visible_write_keys';
+		// DISTINCT keeps the derived source materialized on MySQL when the write targets its underlying table.
+		$membership = $visible->asSource($alias)->selectRaw('1');
+		foreach ($col->getPrimaryKeyFields() as $field) {
+			$membership->where($root->field($field->getColumn())->eq(new ColumnExpr($field->getName(), $alias)));
+		}
+
+		return new ConditionItem(new ExistsCondition($membership), 'policy.session');
+	}
+
+	private function isRowLocal(ConditionInterface $condition, ?string $qualifier): bool
+	{
+		$local = static fn (ValueExpressionInterface $value): bool => match (true) {
+			$value instanceof ColumnExpr => $value->qualifier === null || $value->qualifier === $qualifier,
+			$value instanceof LiteralExpr => $value->value === null || is_scalar($value->value),
+			default => false,
+		};
+
+		return match (true) {
+			$condition instanceof ComparisonCondition => $local($condition->left) && $local($condition->right),
+			$condition instanceof NullCondition => $local($condition->expression),
+			$condition instanceof InCondition => is_array($condition->values) && $local($condition->expression)
+				&& ! in_array(false, array_map($local, $condition->values), true),
+			$condition instanceof LogicalCondition => ! in_array(false, array_map(
+				fn (ConditionInterface $part): bool => $this->isRowLocal($part, $qualifier),
+				$condition->conditions,
+			), true),
+			$condition instanceof NotCondition => $this->isRowLocal($condition->condition, $qualifier),
+			default => false,
+		};
+	}
+
+	/** @param list<string> $fields */
+	public function authorizeInspection(CollectionInterface $collection, array $fields): ScopeContext
+	{
+		if (! $this->execution) {
+			return $this->base;
+		}
+
+		return $this->authorizeAndPlan(new OperationContext($collection, Action::List, $this->execution->user, fields: $fields));
+	}
+
+	private function visible(CollectionInterface $col, ScopeContext $scope): SelectBuilder
+	{
+		$q = new SelectQuery($col, scopeContext: $scope);
+		foreach ($col->getPrimaryKey() as $pk) {
+			$q->select($q->field($pk));
+		}
+		$translator = new SelectTranslator($this->database, $this->gateway);
+
+		// Many joined records can represent the same authorized identity.
+		return $translator->translate($q)[0]->distinct();
+	}
+
+	/** @param non-empty-array<string, array<string, int|string>> $identities */
+	private function verifyRelationEndpoints(CollectionInterface $col, array $identities): void
+	{
+		if (! $col->hasPrimaryKey()) {
+			$this->deny();
+		}
+		$visible = $this->visible($col, $this->base);
+		$keyColumns = array_map(
+			fn (string $pk) => new ColumnExpr($pk, $visible->getAlias()),
+			$col->getPrimaryKeyColumns(),
+		);
+		foreach (array_chunk($identities, 100, true) as $batch) {
+			$matches = [];
+			foreach ($batch as $encoded => $identity) {
+				$identity = $this->storage->encode($col, $identity);
+				$parts = [];
+				foreach ($keyColumns as $column) {
+					$parts[] = $column->eq($identity[$column->name]);
+				}
+				$matches[$encoded] = Expr::and(...$parts);
+			}
+			$probe = $visible->copy()->where(Expr::or(...array_values($matches)));
+			if (count($batch) === 1) {
+				if ($probe->count() !== 1) {
+					$this->deny();
+				}
+
+				continue;
+			}
+			$rows = $probe->select(...$keyColumns)->limit(count($batch) + 1)->fetchAll();
+			if ($rows === []) {
+				$this->deny();
+			}
+
+			$unchecked = $matches;
+			foreach ($rows as $row) {
+				$tuple = array_values($this->storage->decode($col, $row));
+				foreach ($tuple as $value) {
+					if (! is_int($value) && ! is_string($value)) {
+						$unchecked = $matches;
+
+						break 2;
+					}
+				}
+				$encoded = RecordStore::encodeTuple($tuple);
+				if (! isset($unchecked[$encoded])) {
+					// A result without an exact identity may belong to any of the predicates.
+					$unchecked = $matches;
+
+					break;
+				}
+				unset($unchecked[$encoded]);
+			}
+			// Database equality can recognize keys with different collations or scalar types.
+			foreach ($unchecked as $match) {
+				if ($visible->copy()->where($match)->count() !== 1) {
+					$this->deny();
+				}
+			}
+		}
+	}
+
+	/** Verify rows using physical columns and storage values. */
+	public function verifyRows(CollectionInterface $col, ScopeContext $scope, array $rows): void
+	{
+		if ($scope->activeForRoot($col) === []) {
+			return;
+		}
+		if (! $rows || ! $col->hasPrimaryKey()) {
+			$this->deny();
+		}
+		$visible = $this->visible($col, $scope);
+		foreach (array_chunk($rows, 100) as $batch) {
+			$matches = [];
+			foreach ($batch as $row) {
+				$tuple = [];
+				foreach ($col->getPrimaryKeyColumns() as $pk) {
+					if (! isset($row[$pk])) {
+						$this->deny();
+					}
+					$tuple[] = (new ColumnExpr($pk, $visible->getAlias()))->eq($row[$pk]);
+				}
+				$matches[] = Expr::and(...$tuple);
+			}
+			$probe = $visible->copy()->where(Expr::or(...$matches));
+			if ($probe->count() !== count($batch)) {
+				$this->deny();
+			}
+		}
+	}
+}

@@ -7,15 +7,12 @@ namespace Tests\ON\Data\ORM\Query;
 use ON\Data\Database\QueryExecutorInterface;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
-use ON\Data\ORM\Exception\StateException;
-use ON\Data\ORM\Persistence\InsertCommand;
-use ON\Data\ORM\Persistence\UpdateCommand;
-use ON\Data\ORM\Session;
 use ON\Data\Query\SelectQuery;
 use PHPUnit\Framework\AssertionFailedError;
 use PHPUnit\Framework\TestCase;
+use RuntimeException;
 use stdClass;
-use Tests\ON\Data\Support\RecordingCommandExecutor;
+use Tests\ON\Data\Smoke\Support\SqliteMemoryHarness;
 use Tests\ON\Data\Support\StubQueryRowProjector;
 
 final class WritableFlatRelatedFieldExportTest extends TestCase
@@ -24,10 +21,13 @@ final class WritableFlatRelatedFieldExportTest extends TestCase
 	{
 		$registry = $this->makeRegistry();
 		$users = $registry->getCollection('users');
-		$companies = $registry->getCollection('companies');
-		$executor = new RecordingCommandExecutor();
-		$session = new Session($executor);
-		$query = new SelectQuery($users, new FlatCompanyUserQueryExecutor());
+		$db = SqliteMemoryHarness::create();
+		$db->exec('CREATE TABLE users (id INTEGER PRIMARY KEY, company_id INTEGER, name TEXT)');
+		$db->exec('CREATE TABLE companies (id INTEGER PRIMARY KEY, name TEXT)');
+		$db->exec("INSERT INTO users VALUES (1, 5, 'Ada')");
+		$db->exec("INSERT INTO companies VALUES (5, 'Acme'), (6, 'Other')");
+		$session = $db->database->session($registry);
+		$query = $session->query($users);
 		$query->select($query->id, $query->company->name->as('name'));
 
 		$user = $query->to(stdClass::class)->writable($session)->fetchOne();
@@ -39,61 +39,21 @@ final class WritableFlatRelatedFieldExportTest extends TestCase
 		$this->assertInternalSelectionsAreNotExported($query, $user);
 
 		$user->name = 'Dell';
-		$session->sync($user);
-		$session->flush();
-
-		self::assertCount(1, $executor->getCommands());
-		$command = $executor->getCommands()[0];
-		if (! $command instanceof UpdateCommand) {
-			self::fail('Expected an update command.');
-		}
-
-		self::assertSame($companies, $command->getCollection());
-		self::assertSame(['id' => 5], $command->getIdentity());
-		self::assertSame(['name' => 'Dell'], $command->getChanges());
-		self::assertNotSame($users, $command->getCollection());
+		self::assertTrue($session->flush());
+		self::assertSame([['id' => 5, 'name' => 'Dell'], ['id' => 6, 'name' => 'Other']], $db->sql->fetchAll('SELECT id, name FROM companies ORDER BY id'));
+		self::assertSame([['id' => 1, 'company_id' => 5, 'name' => 'Ada']], $db->sql->fetchAll('SELECT id, company_id, name FROM users'));
 	}
 
-	public function testWritableFlatRelatedFieldEditDoesNotProduceUsersNameUpdateOrInsert(): void
+	public function testMissingCompanyIdentityRejectsNonNullRelatedValue(): void
 	{
 		$registry = $this->makeRegistry();
 		$users = $registry->getCollection('users');
-		$executor = new RecordingCommandExecutor();
-		$session = new Session($executor);
-		$query = new SelectQuery($users, new FlatCompanyUserQueryExecutor());
-		$query->select($query->id, $query->company->name->as('name'));
-
-		$user = $query->to(stdClass::class)->writable($session)->fetchOne();
-		self::assertInstanceOf(stdClass::class, $user);
-
-		$user->name = 'Dell';
-		$session->sync($user);
-		$session->flush();
-
-		foreach ($executor->getCommands() as $command) {
-			self::assertNotInstanceOf(InsertCommand::class, $command);
-
-			if ($command instanceof UpdateCommand) {
-				self::assertNotSame($users, $command->getCollection());
-
-				if ($command->getCollection() === $users) {
-					self::assertArrayNotHasKey('name', $command->getChanges(), 'users.name must not be updated.');
-				}
-			}
-		}
-	}
-
-	public function testMissingHiddenCompanyIdThrowsDuringProjectionAdoption(): void
-	{
-		$registry = $this->makeRegistry();
-		$users = $registry->getCollection('users');
-		$session = new Session(new RecordingCommandExecutor());
+		$session = SqliteMemoryHarness::create()->database->session();
 		$query = new SelectQuery($users, new FlatCompanyUserQueryExecutorWithoutCompanyId());
 		$query->select($query->id, $query->company->name->as('name'));
 
-		$this->expectException(StateException::class);
-		$this->expectExceptionMessage('results without identity are never tracked');
-
+		$this->expectException(RuntimeException::class);
+		$this->expectExceptionMessage('missing primary key identity');
 		$query->to(stdClass::class)->writable($session)->fetchOne();
 	}
 
@@ -101,14 +61,14 @@ final class WritableFlatRelatedFieldExportTest extends TestCase
 	{
 		$registry = $this->makeRegistry();
 		$users = $registry->getCollection('users');
-		$session = new Session(new RecordingCommandExecutor());
+		$session = SqliteMemoryHarness::create()->database->session();
 		$query = new SelectQuery($users, new AssertingInternalCompanyIdSelectionExecutor());
 		$query->select($query->id, $query->company->name->as('name'));
 
 		$user = $query->to(stdClass::class)->writable($session)->fetchOne();
 
 		self::assertInstanceOf(stdClass::class, $user);
-		self::assertTrue($session->getRepresentations()->has($user));
+		self::assertNotNull($session->representations->trackedOf($user));
 		self::assertSame(1, $user->id);
 		self::assertSame('Acme', $user->name);
 		$this->assertInternalSelectionsAreNotExported($query, $user);
@@ -142,28 +102,6 @@ final class WritableFlatRelatedFieldExportTest extends TestCase
 		$registry = $definitions->build();
 
 		return $registry;
-	}
-}
-
-final class FlatCompanyUserQueryExecutor implements QueryExecutorInterface
-{
-	public function fetchAll(SelectQuery $query): array
-	{
-		return [$this->fetchOne($query) ?? []];
-	}
-
-	public function fetchOne(SelectQuery $query): ?array
-	{
-		return StubQueryRowProjector::project($query, [
-			'id' => 1,
-			'company.name' => 'Acme',
-			'company.id' => 5,
-		]);
-	}
-
-	public function iterate(SelectQuery $query): iterable
-	{
-		yield from $this->fetchAll($query);
 	}
 }
 

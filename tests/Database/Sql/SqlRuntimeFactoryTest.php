@@ -4,11 +4,6 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\Database\Sql;
 
-use ON\Data\Database\ConnectionConfig;
-use ON\Data\Database\ConnectionInterface;
-use ON\Data\Database\DatabaseFamily;
-use ON\Data\Database\Pdo\PdoConnection;
-use ON\Data\Database\Sql\Dialect\SqliteDialect;
 use ON\Data\Database\SqlRuntimeFactory;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Field\Generator\DatabaseGenerator;
@@ -16,9 +11,8 @@ use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Mapper\Mapper\MapperInterface;
 use ON\Data\Mapper\MappingBranch;
 use ON\Data\Mapper\MappingOptions;
-use ON\Data\ORM\History\FlushHistory;
-use ON\Data\ORM\Persistence\CommandExecutor;
-use ON\Data\ORM\Persistence\InsertCommand;
+use ON\Database\ConnectionConfig;
+use ON\Database\Database;
 use PDO;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\Attributes\TestWith;
@@ -28,11 +22,27 @@ use Tests\ON\Data\Fixture\CustomFieldType;
 #[RequiresPhpExtension('pdo_sqlite')]
 final class SqlRuntimeFactoryTest extends TestCase
 {
-	public function testConnectWrapsWritesWithConversion(): void
+	public function testConnectAppliesPrefixToReadsAndWritesWithReturningDisabled(): void
 	{
-		$runtime = (new SqlRuntimeFactory())->connect(new ConnectionConfig('sqlite::memory:'));
+		$runtime = (new SqlRuntimeFactory())->connect(new ConnectionConfig(
+			'sqlite::memory:',
+			options: [PDO::ATTR_TIMEOUT => 2],
+			tablePrefix: 'app_',
+			insertReturning: false,
+		));
+		$session = $runtime->session();
+		$database = $session->database();
+		$database->sql("CREATE TABLE app_users (id INTEGER PRIMARY KEY, name TEXT DEFAULT 'Ada')");
+		$users = (new Definitions())->collection('users')->table('main.users')->primaryKey('id')
+			->field('id', 'int')->generator(DatabaseGenerator::class)->end()
+			->field('name', 'string')->generator(DatabaseGenerator::class)->end()
+			->end()->build()->getCollection('users');
 
-		self::assertInstanceOf(CommandExecutor::class, $runtime->getCommandExecutor());
+		$created = $session->create([], $users);
+		self::assertTrue($session->flush());
+		self::assertSame(1, $created->key()->getValue());
+		self::assertSame('Ada', $session->records()->find($created->key())?->get('name'));
+		self::assertSame(['id' => 1, 'name' => 'Ada'], $runtime->query($users)->fetchOne(1));
 	}
 
 	public function testCreateUsesTheSuppliedPdo(): void
@@ -46,70 +56,92 @@ final class SqlRuntimeFactoryTest extends TestCase
 			->field('name', 'string')->end()
 			->end()->build()->getCollection('users');
 
-		$result = $runtime->getCommandExecutor()->execute(new InsertCommand($users, ['name' => 'Ada']));
-		self::assertSame(['id' => 1], $result->getGeneratedValues());
+		$session = $runtime->session();
+		$created = $session->create(['name' => 'Ada'], $users);
+		self::assertTrue($session->flush());
+		self::assertSame(1, $created->key()->getValue());
+		self::assertSame('Ada', $pdo->query('SELECT name FROM users')->fetchColumn());
 		self::assertSame(['id' => 1, 'name' => 'Ada'], $runtime->query($users)->fetchOne());
 	}
 
 	public function testCustomGatewayConvertsWritesQueryLiteralsAndResults(): void
 	{
-		$connection = new PdoConnection(new PDO('sqlite::memory:'));
-		$connection->execute('CREATE TABLE users (name TEXT)');
-		$users = (new Definitions())->collection('users')->field('name', 'custom')->end()
+		$database = Database::fromPdo(new PDO('sqlite::memory:'));
+		$database->sql('CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)');
+		$users = (new Definitions())->collection('users')->primaryKey('id')
+			->field('id', 'int')->end()
+			->field('name', 'custom')->end()
 			->end()->build()->getCollection('users');
 		$gateway = ConversionGateway::createDefault();
 		$gateway->getMapperManager()->register(CustomFieldType::class);
-		$runtime = (new SqlRuntimeFactory())->create($connection, $gateway);
+		$runtime = SqlRuntimeFactory::fromDatabase($database, $gateway);
+		self::assertSame($database, $runtime->session()->database());
 
-		$runtime->getCommandExecutor()->execute(new InsertCommand($users, ['name' => 'Ada']));
+		$session = $runtime->session();
+		$session->create(['id' => 1, 'name' => 'Ada'], $users);
+		self::assertTrue($session->flush());
 		$query = $runtime->query($users);
 
-		self::assertSame(['name' => 'ada'], $connection->fetchOne('SELECT name FROM users'));
-		self::assertSame(['name' => 'ADA'], $query->where($query->name->eq('Ada'))->fetchOne());
+		self::assertSame(['name' => 'ada'], $database->fetchOne('SELECT name FROM users'));
+		self::assertSame(['id' => 1, 'name' => 'ADA'], $query->where($query->name->eq('Ada'))->fetchOne());
+	}
+
+	public function testSessionMapsCompositeIdentityAndChangedFieldsToPhysicalColumns(): void
+	{
+		$database = Database::fromPdo(new PDO('sqlite::memory:'));
+		$database->sql('CREATE TABLE stored_notes (
+			tenant_id INTEGER, note_id INTEGER, stored_title TEXT, PRIMARY KEY (tenant_id, note_id)
+		)');
+		$notes = (new Definitions())->collection('notes')->table('stored_notes')->primaryKey('tenantId', 'id')
+			->field('tenantId', 'int')->column('tenant_id')->end()
+			->field('id', 'int')->column('note_id')->end()
+			->field('title', 'string')->column('stored_title')->end()
+			->end()->build()->getCollection('notes');
+		$session = SqlRuntimeFactory::fromDatabase($database)->session();
+		$first = ['tenantId' => 1, 'id' => 7];
+		$second = ['tenantId' => 2, 'id' => 7];
+		$created = $session->create($first + ['title' => 'Draft'], $notes);
+		$session->create($second + ['title' => 'Other tenant'], $notes);
+		self::assertTrue($session->flush());
+
+		$session->update(['title' => 'Ready'], $notes)->identity($first);
+		self::assertTrue($session->flush());
+		self::assertSame(
+			[
+				['tenant_id' => 1, 'note_id' => 7, 'stored_title' => 'Ready'],
+				['tenant_id' => 2, 'note_id' => 7, 'stored_title' => 'Other tenant'],
+			],
+			$database->fetchAll('SELECT * FROM stored_notes ORDER BY tenant_id'),
+		);
+
+		$session->delete($created);
+		self::assertTrue($session->flush());
+		self::assertSame(
+			[['tenant_id' => 2, 'note_id' => 7, 'stored_title' => 'Other tenant']],
+			$database->fetchAll('SELECT * FROM stored_notes ORDER BY tenant_id'),
+		);
 	}
 
 	#[TestWith(['1.25'])]
 	#[TestWith(['123456789012345.6789'])]
-	public function testCompiledSqliteDecimalColumnRoundTripsExactValues(string $amount): void
+	public function testSqliteDecimalFieldRoundTripsExactValues(string $amount): void
 	{
 		$pdo = new PDO('sqlite::memory:');
 		$runtime = (new SqlRuntimeFactory())->create($pdo);
-		$payments = (new Definitions())->collection('payments')
+		$payments = (new Definitions())->collection('payments')->primaryKey('id')
+			->field('id', 'int')->end()
 			->field('amount', 'decimal')->end()
 			->end()->build()->getCollection('payments');
-		$field = $payments->getField('amount');
-		$type = $runtime->getGateway()->resolveStorageType($field);
-		self::assertNotNull($type);
-		$columnType = (new SqliteDialect())->compileStorageType($type);
-		$pdo->exec("CREATE TABLE payments (amount {$columnType})");
+		$pdo->exec('CREATE TABLE payments (id INTEGER PRIMARY KEY, amount TEXT)');
 
-		$runtime->getCommandExecutor()->execute(new InsertCommand($payments, ['amount' => $amount]));
+		$session = $runtime->session();
+		$session->create(['id' => 1, 'amount' => $amount], $payments);
+		self::assertTrue($session->flush());
 
-		self::assertSame(['amount' => $amount], $runtime->query($payments)->fetchOne());
+		self::assertSame(['id' => 1, 'amount' => $amount], $runtime->query($payments)->fetchOne(1));
 	}
 
-	public function testCustomConnectionCanDisableReturning(): void
-	{
-		$connection = $this->createMock(ConnectionInterface::class);
-		$connection->method('family')->willReturn(DatabaseFamily::SqlServer);
-		$connection->expects(self::once())->method('execute')
-			->with('INSERT INTO [users] ([id]) VALUES (?)', [7])
-			->willReturn(1);
-		$connection->expects(self::once())->method('fetchOne')
-			->with('SELECT [name] FROM [users] WHERE [id] = ? ORDER BY (SELECT NULL) OFFSET ? ROWS FETCH NEXT ? ROWS ONLY', [7, 0, 1])
-			->willReturn(['name' => 'Ada']);
-		$runtime = (new SqlRuntimeFactory(insertReturning: false))->create($connection);
-		$users = (new Definitions())->collection('users')->primaryKey('id')
-			->field('id', 'int')->end()
-			->field('name', 'string')->end()
-			->end()->build()->getCollection('users');
-
-		$result = $runtime->getCommandExecutor()->execute(new InsertCommand($users, ['id' => 7]));
-
-		self::assertSame(['name' => 'Ada'], $result->getGeneratedValues());
-	}
-
-	public function testRuntimeSharesCustomMappingBetweenQueryResultsAndSessionFlush(): void
+	public function testRuntimeUsesCustomResultMapperAcrossReadEntryPoints(): void
 	{
 		$pdo = new PDO('sqlite::memory:');
 		$pdo->exec('CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL)');
@@ -130,32 +162,7 @@ final class SqlRuntimeFactoryTest extends TestCase
 		self::assertEquals([$expected], iterator_to_array($query->copy()->iterate(), false));
 		$schema = $query->projection();
 		self::assertEquals($expected, $runtime->query($schema)->to(RuntimeMappedUser::class)->fetchOne());
-
-		$history = new FlushHistory();
-		$session = $runtime->session($history);
-		$created = new RuntimeMappedUser(2, 'GRACE');
-		$session->create($created, $schema);
-		$session->flush('Create user');
-
 		self::assertSame($gateway, $runtime->getGateway());
-		self::assertSame('Create user', $history->latest()?->label);
-		self::assertSame(['id' => 2, 'name' => 'grace'], $runtime->query($users)->fetchOne(2));
-	}
-
-	public function testReadAndWriteUsePrefixOnQualifiedTable(): void
-	{
-		$connection = PdoConnection::connect(new ConnectionConfig('sqlite::memory:', tablePrefix: 'app_'));
-		$connection->execute("CREATE TABLE app_users (id INTEGER PRIMARY KEY, name TEXT DEFAULT 'Ada')");
-		$runtime = (new SqlRuntimeFactory())->create($connection);
-		$users = (new Definitions())->collection('users')
-			->table('main.users')->primaryKey('id')
-			->field('id', 'int')->generator(DatabaseGenerator::class)->end()
-			->field('name', 'string')->end()
-			->end()->build()->getCollection('users');
-
-		$result = $runtime->getCommandExecutor()->execute(new InsertCommand($users, []));
-		self::assertSame(['id' => 1, 'name' => 'Ada'], $result->getGeneratedValues());
-		self::assertSame(['id' => 1, 'name' => 'Ada'], $runtime->query($users)->fetchOne());
 	}
 }
 
@@ -164,32 +171,21 @@ final class RuntimeMappedUser
 	public function __construct(public int $id, private string $name)
 	{
 	}
-
-	public function getName(): string
-	{
-		return $this->name;
-	}
 }
 
 final class RuntimeUserMapper implements MapperInterface
 {
 	public static function canMap(mixed $source, MappingOptions $options): bool
 	{
-		return $source instanceof RuntimeMappedUser
-			|| (is_array($source) && isset($source['id'], $source['name']));
+		return is_array($source) && isset($source['id'], $source['name']);
 	}
 
 	public function map(MappingBranch $context): mixed
 	{
-		/** @var RuntimeMappedUser|array{id: int, name: string} $source */
+		/** @var array{id: int, name: string} $source */
 		$source = $context->getSource();
-		if ($source instanceof RuntimeMappedUser) {
-			$context->write('id', $source->id);
-			$context->write('name', strtolower($source->getName()));
-		} else {
-			$context->write('id', $source['id']);
-			$context->write('name', strtoupper($source['name']));
-		}
+		$context->write('id', $source['id']);
+		$context->write('name', strtoupper($source['name']));
 
 		return $context->getResult();
 	}

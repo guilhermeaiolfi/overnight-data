@@ -4,36 +4,29 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\Smoke\Support;
 
-use ON\Data\Database\ConnectionConfig;
-use ON\Data\Database\Pdo\PdoConnection;
-use ON\Data\Database\SqlRuntimeFactory;
 use ON\Data\DataRuntime;
-use ON\Data\ORM\Persistence\CommandExecutorInterface;
+use ON\Database\Database;
+use PDO;
 
 final class SqliteMemoryHarness
 {
-	private function __construct(
-		public readonly PdoConnection $connection,
-		public readonly DataRuntime $database,
-		public readonly CommandExecutorInterface $commandExecutor,
-	) {
+	public readonly Database $sql;
+	public readonly DataRuntime $database;
+
+	private function __construct(public readonly PDO $pdo)
+	{
+		$this->sql = Database::fromPdo($pdo);
+		$this->database = DataRuntime::fromDatabase($this->sql);
 	}
 
 	public static function create(): self
 	{
-		$connection = PdoConnection::connect(new ConnectionConfig('sqlite::memory:'));
-		$runtime = (new SqlRuntimeFactory())->create($connection);
-
-		return new self(
-			$connection,
-			$runtime,
-			$runtime->getCommandExecutor(),
-		);
+		return new self(new PDO('sqlite::memory:'));
 	}
 
 	public function exec(string $sql): void
 	{
-		$this->connection->execute($sql);
+		$this->sql->sql($sql);
 	}
 
 	/**
@@ -43,6 +36,6 @@ final class SqliteMemoryHarness
 	 */
 	public function fetchRow(string $sql, array $parameters = []): ?array
 	{
-		return $this->connection->fetchOne($sql, $parameters);
+		return $this->sql->fetchOne($sql, $parameters);
 	}
 }

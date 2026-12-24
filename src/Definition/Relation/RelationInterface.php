@@ -8,8 +8,6 @@ use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\DefinitionInterface;
 use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Definition\Plugin\DefinitionPlugin;
-use ON\Data\ORM\Relation\Persistence\RelationPersistencePlannerInterface;
-use ON\Data\Query\Relation\Loader\LoaderInterface;
 
 /**
  * Read-only relation definition contract.
@@ -72,16 +70,6 @@ interface RelationInterface
 	public function getOuterField(): FieldInterface;
 
 	public function getKeyPairing(): RelationKeyPairing;
-
-	/**
-	 * @return class-string<LoaderInterface>
-	 */
-	public function getLoader(): string;
-
-	/**
-	 * @return class-string<RelationPersistencePlannerInterface>|null
-	 */
-	public function getPersistencePlanner(): ?string;
 
 	/**
 	 * @return array<array-key, mixed>

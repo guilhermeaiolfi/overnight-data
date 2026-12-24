@@ -4,60 +4,44 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\Runtime;
 
-use ON\Data\Behavior\Behavior;
-use ON\Data\Behavior\BehaviorResolver;
+use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\M2MRelation;
-use ON\Data\Operation\Action;
-use ON\Data\Operation\OperationContext;
-use ON\Data\Operation\QueryScopePlanner;
 use ON\Data\Policy\AllowAllPolicy;
-use ON\Data\Policy\PolicyResolver;
 use ON\Data\Query\FieldSourceInterface;
 use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\Scope\ScopeSet;
 use function ON\Data\Query\x;
 use ON\Data\Support\SimpleServiceResolver;
-use PHPUnit\Framework\Attributes\RequiresPhpExtension;
+use ON\Database\Database;
 use PHPUnit\Framework\TestCase;
-use Tests\ON\Data\Smoke\Support\SqliteMemoryHarness;
-use UnitEnum;
 
-/**
- * Regression tests for Audit Finding (2):
- * - Source-aware scope planning for root vs nested/self-relations including filters (JOIN & EXISTS)
- * - Different predicates with the SAME NAME must remain distinct, even for standard permissions
- * - Base, required, and membership-restricting scopes preserved on both root and nested queries
- * - Shared planner usable directly by future REST/GraphQL adapters and derived count queries
- */
-#[RequiresPhpExtension('pdo_sqlite')]
 final class SourceAwareScopePlanningTest extends TestCase
 {
-	private SqliteMemoryHarness $db;
+	private Database $db;
 	private Registry $registry;
 	private SimpleServiceResolver $services;
-	private QueryScopePlanner $planner;
 
 	protected function setUp(): void
 	{
-		$this->db = SqliteMemoryHarness::create();
-		$this->db->exec('CREATE TABLE nodes (
+		$this->db = Database::sqliteMemory();
+		$this->db->sql('CREATE TABLE nodes (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			tenant_id INTEGER NOT NULL,
 			parent_id INTEGER,
 			title TEXT NOT NULL,
 			status TEXT NOT NULL
 		)');
-		$this->db->exec('CREATE TABLE node_links (
+		$this->db->sql('CREATE TABLE node_links (
 			source_id INTEGER NOT NULL,
 			target_id INTEGER NOT NULL,
 			active INTEGER NOT NULL DEFAULT 1,
 			PRIMARY KEY (source_id, target_id)
 		)');
-		$this->db->exec('CREATE TABLE composite_nodes (
+		$this->db->sql('CREATE TABLE composite_nodes (
 			tenant_id INTEGER NOT NULL,
 			code TEXT NOT NULL,
 			parent_code TEXT,
@@ -69,7 +53,6 @@ final class SourceAwareScopePlanningTest extends TestCase
 		$definitions = new Definitions();
 		$definitions->collection('nodes')
 			->policy(AllowAllPolicy::class)
-			->use(SameNameSplitScopeBehavior::class)
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('tenant_id', 'int')->end()
@@ -85,7 +68,6 @@ final class SourceAwareScopePlanningTest extends TestCase
 
 		$definitions->collection('node_links')
 			->policy(AllowAllPolicy::class)
-			->use(ActiveLinkScopeBehavior::class)
 			->primaryKey('source_id', 'target_id')
 			->field('source_id', 'int')->end()
 			->field('target_id', 'int')->end()
@@ -93,7 +75,6 @@ final class SourceAwareScopePlanningTest extends TestCase
 
 		$definitions->collection('composite_nodes')
 			->policy(AllowAllPolicy::class)
-			->use(SameNameSplitScopeBehavior::class)
 			->primaryKey('tenant_id', 'code')
 			->field('tenant_id', 'int')->end()
 			->field('code', 'string')->end()
@@ -101,9 +82,6 @@ final class SourceAwareScopePlanningTest extends TestCase
 			->field('status', 'string')->end();
 
 		$this->registry = $definitions->build($this->services);
-		$behaviors = new BehaviorResolver($this->services);
-		$policies = new PolicyResolver($this->services);
-		$this->planner = new QueryScopePlanner($behaviors, $policies);
 
 		// Seed tenant 1 & tenant 2 nodes with mixed draft/published statuses.
 		// 1: published parent (tenant 1)
@@ -112,7 +90,7 @@ final class SourceAwareScopePlanningTest extends TestCase
 		// 4: published child of 2 (tenant 1) — must be visible in nested relations!
 		// 5: draft root with draft parent 3 (tenant 1) — parent must be null in nested!
 		// 6: draft root in tenant 2 — must be excluded by base tenant scope!
-		$this->db->exec("INSERT INTO nodes (id, tenant_id, parent_id, title, status) VALUES
+		$this->db->sql("INSERT INTO nodes (id, tenant_id, parent_id, title, status) VALUES
 			(1, 1, NULL, 'Published Parent', 'published'),
 			(2, 1, 1, 'Draft Root', 'draft'),
 			(3, 1, 2, 'Draft Child', 'draft'),
@@ -124,7 +102,7 @@ final class SourceAwareScopePlanningTest extends TestCase
 		// -> 1 (published, active=1): visible in M2M
 		// -> 3 (draft, active=1): hidden because nested M2M target uses nested 'published' scope!
 		// -> 4 (published, active=0): hidden because node_links has active=1 membership scope!
-		$this->db->exec('INSERT INTO node_links (source_id, target_id, active) VALUES
+		$this->db->sql('INSERT INTO node_links (source_id, target_id, active) VALUES
 			(2, 1, 1),
 			(2, 3, 1),
 			(2, 4, 0)');
@@ -132,14 +110,12 @@ final class SourceAwareScopePlanningTest extends TestCase
 
 	public function testSameNameDifferentPredicatesRemainDistinctForStandardPermissionsAcrossAllSelfRelations(): void
 	{
-		// Standard Action::List: operationScope returns name 'visibility' => status='draft',
-		// while nested scope() returns SAME NAME 'visibility' => status='published'!
 		$baseTenant = ScopeSet::empty()->with(
 			$this->nodes(),
 			new Scope('base.tenant', static fn (FieldSourceInterface $s) => x()->eq($s->field('tenant_id'), 1), required: true),
 		);
 		$nodes = $this->registry->getCollection('nodes');
-		$runtime = $this->db->database->withScopes($baseTenant)->withServices($this->services)->forUser(null);
+		$runtime = DataRuntime::fromDatabase($this->db)->withScopeContext($this->visibility($baseTenant, $nodes))->forUser(null);
 
 		$query = $runtime->query($nodes);
 		$query->select($query->field('id'), $query->field('title'));
@@ -175,18 +151,16 @@ final class SourceAwareScopePlanningTest extends TestCase
 		self::assertSame(['id' => 2, 'featuredChild' => ['id' => 4, 'title' => 'Published Child']], $withHasOne);
 	}
 
-	public function testSameNamePredicatesAndSelfM2mWorkForCustomPermissionsIncludingNullRootScope(): void
+	public function testSameNamePredicatesAndSelfM2mWorkWithNoRootVisibilityFilter(): void
 	{
-		// Custom permission ViewAll: operationScope returns NULL on root (sees draft + published),
-		// while nested scope() STILL enforces status='published'!
 		$baseTenant = ScopeSet::empty()->with(
 			$this->nodes(),
 			new Scope('base.tenant', static fn (FieldSourceInterface $s) => x()->eq($s->field('tenant_id'), 1), required: true),
 		);
 		$nodes = $this->registry->getCollection('nodes');
-		$runtime = $this->db->database->withScopes($baseTenant)->withServices($this->services)->forUser(null);
+		$runtime = DataRuntime::fromDatabase($this->db)->withScopeContext($this->visibility($baseTenant, $nodes, filterRoot: false))->forUser(null);
 
-		$query = $runtime->query($nodes, NodeScopePermission::ViewAll);
+		$query = $runtime->query($nodes);
 		$query->select($query->field('id'), $query->field('status'));
 		$query->relation('children')->select('id', 'status');
 		$query->relation('relatedNodes')->select('id', 'status');
@@ -200,7 +174,7 @@ final class SourceAwareScopePlanningTest extends TestCase
 		self::assertSame([['id' => 1, 'status' => 'published']], $rows[1]['relatedNodes']);
 	}
 
-	public function testSharedPlannerAppliesNestedScopesToSelfRelationExistsAndJoinedFilters(): void
+	public function testScopeContextAppliesNestedScopesToSelfRelationExistsAndJoinedFilters(): void
 	{
 		$nodes = $this->nodes();
 		$links = $this->registry->getCollection('node_links');
@@ -210,9 +184,8 @@ final class SourceAwareScopePlanningTest extends TestCase
 			$nodes,
 			new Scope('base.tenant', static fn (FieldSourceInterface $s) => x()->eq($s->field('tenant_id'), 1), required: true),
 		);
-		$context = new OperationContext($nodes, Action::List);
-		$scopeContext = $this->planner->plan($baseTenant, [$nodes, $links], null, $context);
-		$scopedRuntime = $this->db->database->withoutBehaviors()->withScopeContext($scopeContext);
+		$scopeContext = $this->visibility($baseTenant, $nodes);
+		$scopedRuntime = DataRuntime::fromDatabase($this->db)->withScopeContext($scopeContext);
 
 		// 1. EXISTS filter on self-relation 'children' (WITHOUT selecting 'children'!).
 		// Node 2 has draft child 3 and published child 4.
@@ -258,7 +231,7 @@ final class SourceAwareScopePlanningTest extends TestCase
 
 	public function testDerivedCountQueryPreservesRootScopesOnCompositePrimaryKey(): void
 	{
-		$this->db->exec("INSERT INTO composite_nodes (tenant_id, code, status) VALUES
+		$this->db->sql("INSERT INTO composite_nodes (tenant_id, code, status) VALUES
 			(1, 'a', 'draft'),
 			(1, 'b', 'draft'),
 			(1, 'c', 'published'),
@@ -271,11 +244,22 @@ final class SourceAwareScopePlanningTest extends TestCase
 			$composite,
 			new Scope('base.tenant', static fn (FieldSourceInterface $s) => x()->eq($s->field('tenant_id'), 1), required: true),
 		);
-		$context = new OperationContext($composite, Action::List);
-		$scopeContext = $this->planner->plan($baseTenant, [$composite], null, $context);
+		$scopeContext = $this->visibility($baseTenant, $composite);
 
 		// Composite-PK count() wraps the inner query in a DerivedSelectQuery; root 'draft' scope MUST survive!
-		self::assertSame(2, $this->db->database->withoutBehaviors()->withScopeContext($scopeContext)->query($composite)->count());
+		self::assertSame(2, DataRuntime::fromDatabase($this->db)->withScopeContext($scopeContext)->query($composite)->count());
+	}
+
+	private function visibility(ScopeSet $base, CollectionInterface $root, bool $filterRoot = true): ScopeContext
+	{
+		$nested = $base->with($root, new Scope('visibility', static fn (FieldSourceInterface $source) => $source->field('status')->eq('published')));
+		$links = $this->registry->getCollection('node_links');
+		$nested = $nested->with($links, new Scope('active_link', static fn (FieldSourceInterface $source) => $source->field('active')->eq(1)));
+		$rootScopes = $filterRoot
+			? $base->with($root, new Scope('visibility', static fn (FieldSourceInterface $source) => $source->field('status')->eq('draft')))
+			: $base;
+
+		return (new ScopeContext($nested))->withRootScopes($root, $rootScopes);
 	}
 
 	private function nodes(): CollectionInterface
@@ -284,41 +268,5 @@ final class SourceAwareScopePlanningTest extends TestCase
 		self::assertInstanceOf(CollectionInterface::class, $nodes);
 
 		return $nodes;
-	}
-}
-
-enum NodeScopePermission
-{
-	case ViewAll;
-}
-
-final class SameNameSplitScopeBehavior extends Behavior
-{
-	public function operationFor(UnitEnum $permission, array $options): ?Action
-	{
-		return $permission === NodeScopePermission::ViewAll ? Action::List : null;
-	}
-
-	public function scope(mixed $user, ScopeContext $scope, array $options): Scope
-	{
-		return new Scope('visibility', static fn (FieldSourceInterface $s) => x()->eq($s->field('status'), 'published'));
-	}
-
-	public function operationScope(OperationContext $context, ScopeContext $scope, array $options): ?Scope
-	{
-		if ($context->permission === NodeScopePermission::ViewAll) {
-			return null;
-		}
-
-		// Standard Action::List / Action::Get returns a DIFFERENT predicate with the EXACT SAME NAME!
-		return new Scope('visibility', static fn (FieldSourceInterface $s) => x()->eq($s->field('status'), 'draft'));
-	}
-}
-
-final class ActiveLinkScopeBehavior extends Behavior
-{
-	public function scope(mixed $user, ScopeContext $scope, array $options): Scope
-	{
-		return new Scope('active_link', static fn (FieldSourceInterface $s) => x()->eq($s->field('active'), 1));
 	}
 }

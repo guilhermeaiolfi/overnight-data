@@ -6,6 +6,7 @@ namespace ON\Data\Query\Relation\Loader;
 
 use Closure;
 use LogicException;
+use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\RelationKeyPairing;
 use ON\Data\Query\Condition\ConditionTag;
 use ON\Data\Query\Exception\RelationLoaderException;
@@ -21,6 +22,7 @@ use ON\Data\Query\Relation\RelationRef;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Query\Sort\Sort;
 use ON\Data\Query\SourceMap;
+use ON\Data\Schema\RelationLoadKnowledge;
 
 abstract class AbstractLoader implements LoaderInterface
 {
@@ -94,10 +96,13 @@ abstract class AbstractLoader implements LoaderInterface
 	{
 		$relation = $branch->getRelationRef();
 		$pairing = $relation->getDefinition()->getKeyPairing();
-		$runtime->collectWith($branch, new KeyPairCollector($pairing->getLeftFields(), $pairing->getRightFields()));
-		$branch->requireFields($relation->getCollection()->getPrimaryKey());
-		$branch->requireFields($pairing->getRightFields());
-		$branch->getParent()->requireFields($pairing->getLeftFields());
+		$leftFields = $pairing->getLeftFields();
+		$rightFields = $pairing->getRightFields();
+		$runtime->collectWith($branch, new KeyPairCollector($leftFields, $rightFields));
+		$branch->requirePrimaryKey();
+		$branch->requireFields($rightFields);
+		$branch->getParent()->requireFields($leftFields);
+		$runtime->observeKeys($branch, $leftFields, $rightFields);
 	}
 
 	/**
@@ -205,8 +210,10 @@ abstract class AbstractLoader implements LoaderInterface
 		RelationKeyPairing $pairing,
 		?callable $rightSource = null,
 		?callable $finalize = null,
+		?CollectionInterface $observeSliceCollection = null,
 	): void {
-		$references = $branch->getParent()->getDistinctKeyValues($pairing->getLeftFields());
+		$leftFields = $pairing->getLeftFields();
+		$references = $branch->getParent()->getDistinctKeyValues($leftFields);
 
 		if ($references === []) {
 			return;
@@ -220,6 +227,48 @@ abstract class AbstractLoader implements LoaderInterface
 			RelationKeyQuery::filterRightByLeftReferences($pairing, $query, $source, $chunk);
 			$runtime->execute($branch, $finalize !== null ? $finalize($query) : $query);
 		}
+
+		if ($observeSliceCollection !== null && $runtime->isObserving()) {
+			$this->observeSlicesByReferences($branch, $runtime, $pairing, $observeSliceCollection, $references);
+		}
+	}
+
+	/** @param list<array<string, scalar>> $references */
+	protected function observeSlicesByReferences(
+		RelationLoadBranch $branch,
+		LoadRuntime $runtime,
+		RelationKeyPairing $pairing,
+		CollectionInterface $collection,
+		array $references,
+	): void {
+		$columns = [];
+		foreach ($pairing->getRightFields() as $field) {
+			$columns[] = $collection->getField($field)->getColumn();
+		}
+		$leftFields = $pairing->getLeftFields();
+		$coverage = $this->resolveSliceCoverage($branch);
+		foreach ($references as $reference) {
+			$values = array_map(static fn (string $field) => $reference[$field], $leftFields);
+			$runtime->observeSlice($branch, $collection, $columns, $values, $coverage);
+		}
+	}
+
+	protected function resolveSliceCoverage(RelationLoadBranch $branch): RelationLoadKnowledge
+	{
+		$relation = $branch->getRelationRef();
+		$definition = $relation->getDefinition();
+
+		if (
+			$relation->getConditions() !== []
+			|| $relation->getLimit() !== null
+			|| $relation->hasOffset()
+			|| $definition->getWhere() !== []
+			|| $relation->getQuery()->getScopeContext()->restrictsRelation($definition)
+		) {
+			return RelationLoadKnowledge::Partial;
+		}
+
+		return RelationLoadKnowledge::Full;
 	}
 
 	protected function separateQueryBatchSize(): int

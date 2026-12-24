@@ -1,0 +1,101 @@
+<?php
+
+declare(strict_types=1);
+
+namespace ON\Data\ORM\Representation;
+
+use function array_values;
+use InvalidArgumentException;
+use LogicException;
+use ON\Data\ORM\Record\Record;
+use ON\Data\ORM\Record\RecordStore;
+use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
+use ON\Data\Schema\RepresentationSchema;
+use function spl_object_id;
+
+/**
+ * Estado por representação (DTO) rastreada:
+ * - RepresentationSchema obrigatório e compartilhado pela projeção (memoriza getSources());
+ * - Mapa leve de Record canônico por origem ($recordsBySourceKey: '' raiz, 'company', 'manager', ...);
+ * - Baselines próprios por caminho, cobertura relacional própria e flag ignored.
+ * Zero fieldBindings duplicados por DTO, zero $record raiz redundante.
+ */
+final class TrackedRepresentation
+{
+	/**
+	 * @param RepresentationSchema $schema Schema obrigatório compartilhado por todos os DTOs da mesma projeção
+	 * @param array<string, Record> $recordsBySourceKey sourcePathKey ('' raiz, 'company', 'manager', ...) => Record canônico no RecordStore
+	 * @param array<string, mixed> $fieldBaseline Caminho/propriedade => valor baseline observado nesta projeção
+	 * @param array<string, array{coverage: RelationCoverage, members: list<Record>, singular: bool, filtered: bool, orderSpec: ?string, relationName?: string, storesRecords?: bool, memberClass?: class-string}> $relationBaselines
+	 */
+	public function __construct(
+		public readonly RepresentationSchema $schema,
+		public readonly array $recordsBySourceKey,
+		public array $fieldBaseline = [],
+		public array $relationBaselines = [],
+		public bool $ignored = false,
+	) {
+		if (! isset($recordsBySourceKey[''])) {
+			throw new InvalidArgumentException(
+				"TrackedRepresentation for '{$schema->getCollectionName()}' requires root source key '' in recordsBySourceKey.",
+			);
+		}
+	}
+
+	public function rootRecord(): Record
+	{
+		return $this->recordsBySourceKey['']
+			?? throw new LogicException("TrackedRepresentation for '{$this->schema->getCollectionName()}' has no root record.");
+	}
+
+	public function recordForSourceKey(string $sourceKey): ?Record
+	{
+		return $this->recordsBySourceKey[$sourceKey] ?? null;
+	}
+
+	/** @param array<int, array<string, mixed>> $fields */
+	public function hasPublishedSource(array $fields): bool
+	{
+		foreach ($this->recordsBySourceKey as $record) {
+			if (isset($fields[spl_object_id($record)])) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * @param list<Record> $members
+	 * @param class-string|null $memberClass
+	 */
+	public function setRelationBaseline(
+		string $relation,
+		RelationCoverage $coverage,
+		array $members,
+		bool $singular = false,
+		bool $filtered = false,
+		?string $orderSpec = null,
+		?string $relationName = null,
+		bool $storesRecords = false,
+		?string $memberClass = null,
+	): void {
+		$entry = [
+			'coverage' => $coverage,
+			'members' => array_values($members),
+			'singular' => $singular,
+			'filtered' => $filtered,
+			'orderSpec' => $orderSpec,
+		];
+		if ($relationName !== null && $relationName !== $relation) {
+			$entry['relationName'] = $relationName;
+		}
+		if ($storesRecords) {
+			$entry['storesRecords'] = true;
+		}
+		if ($memberClass !== null) {
+			$entry['memberClass'] = $memberClass;
+		}
+		$this->relationBaselines[$relation] = $entry;
+	}
+}

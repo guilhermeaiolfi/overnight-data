@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace ON\Data\Query\Relation;
 
-use ArgumentCountError;
 use BackedEnum;
 use InvalidArgumentException;
 use LogicException;
@@ -14,7 +13,6 @@ use ON\Data\Query\CollectionMembersTrait;
 use ON\Data\Query\Condition\ConditionInterface;
 use ON\Data\Query\Condition\ConditionList;
 use ON\Data\Query\Condition\ConditionTag;
-use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Exception\RelationSelectionException;
 use ON\Data\Query\Expression\AliasedExpression;
 use ON\Data\Query\Expression\FieldRef;
@@ -29,8 +27,6 @@ use ON\Data\Query\SourceMap;
 use ON\Data\Query\Tag\ConditionTaggableTrait;
 use ON\Data\Query\Tag\SelectionTaggableTrait;
 use ON\Data\Query\Tag\TagSet;
-use ReflectionClass;
-use ReflectionException;
 
 final class RelationRef implements QuerySourceInterface
 {
@@ -666,40 +662,6 @@ final class RelationRef implements QuerySourceInterface
 
 	public function getLoader(): LoaderInterface
 	{
-		if ($this->loader !== null) {
-			return $this->loader;
-		}
-
-		$loader = $this->getDefinition()->getLoader();
-
-		if (! is_a($loader, LoaderInterface::class, true)) {
-			throw RelationLoaderException::invalidLoader($this, $loader);
-		}
-
-		try {
-			$reflection = new ReflectionClass($loader);
-
-			if (! $reflection->isInstantiable()) {
-				throw RelationLoaderException::invalidLoaderClass($this, $loader, 'class is not instantiable.');
-			}
-
-			$constructor = $reflection->getConstructor();
-
-			if ($constructor !== null && $constructor->getNumberOfRequiredParameters() > 0) {
-				throw RelationLoaderException::invalidLoaderClass(
-					$this,
-					$loader,
-					'constructor must not require arguments.',
-				);
-			}
-
-			$instance = $reflection->newInstance();
-		} catch (RelationLoaderException $exception) {
-			throw $exception;
-		} catch (LogicException|ReflectionException|ArgumentCountError $exception) {
-			throw RelationLoaderException::invalidLoaderClass($this, $loader, $exception->getMessage());
-		}
-
-		return $this->loader = $instance;
+		return $this->loader ??= $this->query->resolveLoader($this);
 	}
 }

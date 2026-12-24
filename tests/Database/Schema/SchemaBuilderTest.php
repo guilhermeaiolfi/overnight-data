@@ -4,8 +4,6 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\Database\Schema;
 
-use ON\Data\Database\ConnectionConfig;
-use ON\Data\Database\Pdo\PdoConnection;
 use ON\Data\Database\Schema\Builder\AlterTableBuilder;
 use ON\Data\Database\Schema\Builder\SchemaBuilder;
 use ON\Data\Database\Schema\Builder\TableBuilder;
@@ -14,11 +12,13 @@ use ON\Data\Database\Schema\Ddl\DdlCompilerFactory;
 use ON\Data\Database\Schema\Diff\CreateTable;
 use ON\Data\Database\Schema\Diff\SchemaDiff;
 use ON\Data\Database\Schema\Introspector\SchemaIntrospectorFactory;
-use ON\Data\Database\Sql\Dialect\MySqlDialect;
-use ON\Data\Database\Sql\Dialect\PostgresDialect;
 use ON\Data\Definition\Field\SqlDefault;
 use ON\Data\Definition\Relation\ForeignKeyAction;
 use ON\Data\Mapper\StorageType;
+use ON\Database\ConnectionConfig;
+use ON\Database\Pdo\PdoConnection;
+use ON\Database\Sql\Dialect\MySqlDialect;
+use ON\Database\Sql\Dialect\PostgresDialect;
 use PHPUnit\Framework\TestCase;
 
 final class SchemaBuilderTest extends TestCase

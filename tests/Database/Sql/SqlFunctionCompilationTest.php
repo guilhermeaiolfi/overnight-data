@@ -4,11 +4,12 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\Database\Sql;
 
-use ON\Data\Database\DatabaseFamily;
+use ON\Data\Database\Query\SelectTranslator;
 use ON\Data\Database\SqlRuntimeFactory;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
+use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Query\Expression\FunctionCallExpression;
 use ON\Data\Query\QueryFunction\CompiledExpression;
 use ON\Data\Query\QueryFunction\FunctionArguments;
@@ -23,10 +24,11 @@ use ON\Data\Query\QueryFunction\Standard\Temporal\Year;
 use ON\Data\Query\QueryFunction\UnsupportedQueryFunctionException;
 use ON\Data\Query\SelectQuery;
 use function ON\Data\Query\x;
+use ON\Database\Database;
+use ON\Database\DatabaseFamily;
 use PDO;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
-use ReflectionClass;
 
 #[RequiresPhpExtension('pdo_sqlite')]
 final class SqlFunctionCompilationTest extends TestCase
@@ -199,8 +201,6 @@ final class SqlFunctionCompilationTest extends TestCase
 			dirname(__DIR__, 3) . '/src/Query/QueryFunction/QueryFunctionInterface.php',
 			dirname(__DIR__, 3) . '/src/Query/QueryFunction/FunctionCompilationContextInterface.php',
 			dirname(__DIR__, 3) . '/src/Query/QueryFunction/CompiledExpression.php',
-			dirname(__DIR__, 3) . '/src/Database/DatabasePlatformInterface.php',
-			dirname(__DIR__, 3) . '/src/Database/DatabaseFamily.php',
 		];
 
 		foreach ($files as $file) {
@@ -245,15 +245,9 @@ final class SqlFunctionCompilationTest extends TestCase
 
 	private function compileSql(SelectQuery $query): string
 	{
-		$databaseReflection = new ReflectionClass($this->database);
-		$executorProperty = $databaseReflection->getProperty('queryExecutor');
-		$executor = $executorProperty->getValue($this->database);
+		[$builder] = (new SelectTranslator(Database::fromPdo($this->pdo), ConversionGateway::createDefault()))->translate($query);
 
-		$executorReflection = new ReflectionClass($executor);
-		$compilerProperty = $executorReflection->getProperty('compiler');
-		$compiler = $compilerProperty->getValue($executor);
-
-		return $compiler->compile($query)->sql;
+		return $builder->toSql()->sql();
 	}
 }
 

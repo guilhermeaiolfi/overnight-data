@@ -4,17 +4,19 @@ declare(strict_types=1);
 
 namespace ON\Data\Behavior;
 
+use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\Collection;
-use ON\Data\Operation\OperationContext;
-use ON\Data\ORM\Persistence\FlushPlan;
-use ON\Data\ORM\Persistence\RowEffectOperation;
+use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\ORM\Hook\Hooks;
 use ON\Data\Policy\Exception\AccessDeniedException;
 
 /**
  * Maintains server-owned `created_at` and `updated_at` datetime fields on inserts and updates.
  */
-final class Timestamps extends Behavior
+final class Timestamps extends Behavior implements WriteBehavior
 {
+	use RegistersServerStamps;
+
 	public function __construct(private readonly Clock $clock)
 	{
 	}
@@ -25,21 +27,24 @@ final class Timestamps extends Behavior
 		$collection->field('updated_at', 'datetime');
 	}
 
-	public function transform(FlushPlan $plan, int $id, OperationContext $context, array $options): void
+	public function register(Hooks $hooks, CollectionInterface $collection, array $options, mixed $user, DataRuntime $runtime): void
 	{
-		$effect = $plan->get($id);
-		if ($effect->operation === RowEffectOperation::Delete) {
-			return;
+		$this->registerStamps($hooks, $collection, 'created_at', 'updated_at', $this->stamps(...), $user);
+	}
+
+	/** @return array<string, mixed> */
+	private function stamps(bool $insert, bool $hasCreated, mixed $user): array
+	{
+		if (! $insert && $hasCreated) {
+			throw AccessDeniedException::forUser($user);
 		}
 
-		$now = $this->clock->now();
-		$values = ['updated_at' => $now];
-		if ($effect->operation === RowEffectOperation::Insert) {
-			$values['created_at'] = $now;
-		} elseif (array_key_exists('created_at', $effect->values)) {
-			throw AccessDeniedException::forUser($context->user);
+		$value = $this->clock->now();
+		$values = ['updated_at' => $value];
+		if ($insert) {
+			$values['created_at'] = $value;
 		}
 
-		$plan->replace($id, $effect->withValues($values));
+		return $values;
 	}
 }

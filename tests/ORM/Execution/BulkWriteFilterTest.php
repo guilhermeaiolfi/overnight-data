@@ -1,0 +1,135 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tests\ON\Data\ORM\Execution;
+
+use LogicException;
+use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Definitions;
+use ON\Data\Mapper\ConversionGateway;
+use ON\Data\ORM\Persistence\Session;
+use ON\Data\ORM\Persistence\SessionAccess;
+use ON\Data\Query\FieldSourceInterface;
+use ON\Data\Query\JoinType;
+use ON\Data\Query\Scope\Scope;
+use ON\Data\Query\Scope\ScopeContext;
+use ON\Data\Query\Scope\ScopeSet;
+use ON\Data\Query\SelectQuery;
+use ON\Database\Database;
+use ON\Database\Exception\UnsafeWriteException;
+use ON\Database\Query\Condition\ComparisonCondition;
+use ON\Database\Query\Condition\ConditionList;
+use ON\Database\Query\Expr;
+use ON\Database\Query\Expression\ColumnExpr;
+use PHPUnit\Framework\Attributes\RequiresPhpExtension;
+use PHPUnit\Framework\Attributes\TestWith;
+use PHPUnit\Framework\TestCase;
+
+#[RequiresPhpExtension('pdo_sqlite')]
+final class BulkWriteFilterTest extends TestCase
+{
+	private Database $database;
+	private CollectionInterface $posts;
+	private Session $session;
+	private ScopeContext $scope;
+
+	protected function setUp(): void
+	{
+		$this->database = Database::sqliteMemory();
+		$this->database->sql('CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT)');
+		$this->database->sql("INSERT INTO posts VALUES (1, 'Draft'), (2, 'Draft')");
+
+		$definitions = new Definitions();
+		$posts = $definitions->collection('posts')->primaryKey('id');
+		$posts->field('id', 'int');
+		$posts->field('title', 'string');
+		$registry = $definitions->build();
+		$this->posts = $registry->getCollection('posts');
+		$scope = new Scope('policy.visible', static fn (FieldSourceInterface $source) => $source->field('id')->eq(1), required: true);
+		$scopes = ScopeSet::empty()->with($this->posts, $scope);
+		$this->scope = new ScopeContext($scopes);
+		$this->session = new Session($this->database, $registry, scopeContext: $this->scope);
+	}
+
+	public function testLocalWriteScopeAppendsDirectConditionsAndPreservesTags(): void
+	{
+		$access = new SessionAccess($this->database, $this->scope, null, ConversionGateway::createDefault());
+		$conditions = new ConditionList();
+		$filter = Expr::column('title')->eq('Draft');
+		$conditions->add($filter, 'filter.explicit', ['explicit' => true]);
+
+		self::assertTrue($access->guard($this->posts, $this->scope, $conditions));
+
+		[$explicit, $policy] = $conditions->getItems();
+		self::assertSame($filter, $explicit->getCondition());
+		self::assertSame(['explicit' => true], $explicit->getMeta());
+		self::assertSame(['filter.explicit'], $explicit->getTagSet()->all());
+		self::assertSame(['policy.visible', 'policy.session'], $policy->getTagSet()->all());
+		$scope = $policy->getCondition();
+		self::assertInstanceOf(ComparisonCondition::class, $scope);
+		self::assertEquals(new ColumnExpr('id'), $scope->left);
+	}
+
+	#[TestWith([false])]
+	#[TestWith([true])]
+	public function testScopeAloneCannotAuthorizeLogicalBulkDelete(bool $joined): void
+	{
+		$query = $this->query($joined);
+		self::assertSame([['id' => 1]], $query->select($query->field('id'))->fetchAll());
+
+		$this->expectException(LogicException::class);
+		$this->expectExceptionMessage('requires explicit where() filter or all()');
+		$this->session->bulk($query)->delete();
+	}
+
+	#[TestWith([false])]
+	#[TestWith([true])]
+	public function testTaggedExplicitFilterAllowsLogicalBulkUpdateWithinTheScope(bool $joined): void
+	{
+		$query = $this->query($joined);
+		$query->whereTagged('filter.draft', $query->field('title')->eq('Draft'));
+		$this->session->bulk($query)->update(['title' => 'Published']);
+
+		self::assertTrue($this->session->flush());
+		self::assertSame([['title' => 'Published'], ['title' => 'Draft']], $this->database->fetchAll('SELECT title FROM posts ORDER BY id'));
+	}
+
+	#[TestWith([false])]
+	#[TestWith([true])]
+	public function testScopeCannotMakeAnIneffectivePhysicalFilterSafe(bool $delete): void
+	{
+		$bulk = $this->session->bulk($this->posts);
+		$id = $bulk->field('id');
+
+		$this->expectException(UnsafeWriteException::class);
+		$this->expectExceptionMessage('without an effective WHERE condition');
+
+		if ($delete) {
+			$bulk->where(Expr::not(Expr::and($id->in([]), $id->eq(1))), 'filter.empty')->delete();
+		} else {
+			$bulk->where(Expr::or($id->eq(2), $id->notIn([])), 'filter.empty')->update(['title' => 'Published']);
+		}
+		$this->session->flush();
+	}
+
+	public function testAllAllowsPhysicalBulkDeleteWithinTheScope(): void
+	{
+		$bulk = $this->session->bulk($this->posts);
+		$bulk->where($bulk->field('id')->notIn([]))->all()->delete();
+
+		self::assertTrue($this->session->flush());
+		self::assertSame([['id' => 2]], $this->database->fetchAll('SELECT id FROM posts'));
+	}
+
+	private function query(bool $joined): SelectQuery
+	{
+		$query = $this->session->query($this->posts);
+		if ($joined) {
+			$other = $query->join($this->posts, JoinType::INNER, 'other');
+			$other->on($other->field('id')->eq($query->field('id')));
+		}
+
+		return $query;
+	}
+}

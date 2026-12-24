@@ -23,6 +23,7 @@ use ON\Data\Query\Expression\ValueExpressionInterface;
 use ON\Data\Query\Expression\ValueOperationExpression;
 use ON\Data\Query\JoinType;
 use function ON\Data\Query\query;
+use ON\Data\Query\Relation\Loader\HasManyLoader;
 use ON\Data\Query\Relation\LoadStrategy;
 use ON\Data\Query\Relation\RelationRef;
 use ON\Data\Query\SelectQuery;
@@ -1237,6 +1238,7 @@ final class RelationRefTest extends TestCase
 	private function makeRegistry(): Registry
 	{
 		$definitions = new Definitions();
+		$definitions->metadata('query.loaders.' . CustomRelation::class, HasManyLoader::class);
 
 		$addresses = $definitions->collection('addresses');
 		$addresses->field('id', 'int');

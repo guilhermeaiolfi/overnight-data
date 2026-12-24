@@ -10,7 +10,8 @@
         "data-layer"
     ],
     "require": {
-        "php": ">=8.3"
+        "php": ">=8.3",
+        "guilhermeaiolfi/overnight-database": "dev-main"
     },
     "suggest": {
         "ext-intl": "Required for ON\\Data\\Behavior\\Slug Unicode normalization (alternatively install symfony/polyfill-intl-normalizer).",
@@ -30,7 +31,9 @@
         },
         "files": [
             "src/Mapper/functions.php",
-            "src/Query/functions.php"
+            "src/Query/functions.php",
+            "src/ORM/Support/functions.php",
+            "src/ORM/Relation/functions.php"
         ]
     },
     "autoload-dev": {
@@ -61,5 +64,11 @@
             "@analyse",
             "@check-style"
         ]
+    },
+    "repositories": {
+        "overnight-database": {
+            "type": "git",
+            "url": "https://github.com/guilhermeaiolfi/overnight-database.git"
+        }
     }
 }

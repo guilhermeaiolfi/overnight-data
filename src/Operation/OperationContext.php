@@ -6,7 +6,6 @@ namespace ON\Data\Operation;
 
 use InvalidArgumentException;
 use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\Definition\RuntimeDefinition;
 use ON\Data\Key;
 use UnitEnum;
 
@@ -18,9 +17,6 @@ use UnitEnum;
 final class OperationContext
 {
 	public readonly UnitEnum $permission;
-
-	/** @var array<string, string> Child record state hash => parent record state hash for nested mutations. */
-	public array $recordParents = [];
 
 	/**
 	 * Omit the operation for a standalone permission check.
@@ -40,8 +36,9 @@ final class OperationContext
 		public readonly ?string $relation = null,
 		?UnitEnum $permission = null,
 		public readonly ?object $flushId = null,
+		public readonly bool $checkingWriteResult = false,
 	) {
-		RuntimeDefinition::assertBuilt($collection, self::class);
+		$collection->assertBuilt(self::class);
 		$this->permission = $permission ?? $operation ?? throw new InvalidArgumentException('An operation or permission is required.');
 	}
 

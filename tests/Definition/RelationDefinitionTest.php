@@ -16,20 +16,10 @@ use ON\Data\Definition\Relation\HasOneRelation;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\Definition\Relation\M2MThrough;
 use ON\Data\Definition\Relation\RelationCardinality;
-use ON\Data\ORM\Relation\Persistence\BelongsToPersistencePlanner;
-use ON\Data\ORM\Relation\Persistence\HasManyPersistencePlanner;
-use ON\Data\ORM\Relation\Persistence\HasOnePersistencePlanner;
-use ON\Data\ORM\Relation\Persistence\ManyToManyPersistencePlanner;
-use ON\Data\Query\Relation\Loader\BelongsToLoader;
-use ON\Data\Query\Relation\Loader\FirstOfManyLoader;
+use ON\Data\ORM\Relation\Planning\HasManyPlanner;
 use ON\Data\Query\Relation\Loader\HasManyLoader;
-use ON\Data\Query\Relation\Loader\HasOneLoader;
-use ON\Data\Query\Relation\Loader\M2MLoader;
 use PHPUnit\Framework\TestCase;
-use stdClass;
 use Tests\ON\Data\Fixture\CustomRelation;
-use Tests\ON\Data\Support\Relation\NotAPlanner;
-use Tests\ON\Data\Support\Relation\RecordingRelationPersistencePlanner;
 
 final class RelationDefinitionTest extends TestCase
 {
@@ -258,7 +248,7 @@ final class RelationDefinitionTest extends TestCase
 		$hasMany = $collection->hasMany('profiles', 'profile');
 		$hasOne = $collection->hasOne('main_profile', 'profile');
 		$belongsTo = $collection->belongsTo('owner', 'profile');
-		$custom = $collection->relation('custom', CustomRelation::class);
+		$custom = $collection->relation('custom', CustomRelation::class)->metadata('query.loader', HasManyLoader::class);
 
 		self::assertInstanceOf(HasManyRelation::class, $hasMany);
 		self::assertInstanceOf(HasOneRelation::class, $hasOne);
@@ -281,128 +271,29 @@ final class RelationDefinitionTest extends TestCase
 		self::assertFalse($relation->isJunction());
 	}
 
-	public function testFirstOfManyRelationHasNoPersistencePlannerByDefault(): void
-	{
-		$relation = (new Definitions())->collection('user')->relation('featured', FirstOfManyRelation::class);
-
-		self::assertNull($relation->getPersistencePlanner());
-	}
-
-	public function testBuiltInRelationsDeclareOnDataLoaderDefaults(): void
-	{
-		$definitions = new Definitions();
-		$definitions->collection('users')->primaryKey('id')->field('id', 'int')->end()->end();
-		$definitions->collection('posts')->primaryKey('id')->field('id', 'int')->end()->field('userId', 'int')->end()->end();
-		$definitions->collection('article_tag')->field('article_id', 'int')->end()->field('tag_id', 'int')->end()->end();
-		$definitions->collection('tags')->primaryKey('id')->field('id', 'int')->end()->end();
-
-		self::assertSame(
-			HasOneLoader::class,
-			$definitions->collection('users')->relation('profile', HasOneRelation::class)->collection('posts')->getLoader(),
-		);
-		self::assertSame(
-			BelongsToLoader::class,
-			$definitions->collection('posts')->relation('author', BelongsToRelation::class)->collection('users')->getLoader(),
-		);
-		self::assertSame(
-			HasManyLoader::class,
-			$definitions->collection('users')->relation('posts', HasManyRelation::class)->collection('posts')->getLoader(),
-		);
-		self::assertSame(
-			FirstOfManyLoader::class,
-			$definitions->collection('users')->relation('latestPost', FirstOfManyRelation::class)->collection('posts')->getLoader(),
-		);
-		self::assertSame(
-			M2MLoader::class,
-			$definitions->collection('users')->relation('tags', M2MRelation::class)->collection('tags')->getLoader(),
-		);
-	}
-
-	public function testInvalidLoaderIsRejected(): void
+	public function testRelationStoresPlannerMetadataFluently(): void
 	{
 		$relation = (new Definitions())->collection('users')->relation('posts', CustomRelation::class);
 
-		$this->expectException(InvalidArgumentException::class);
-		$this->expectExceptionMessage('loader must implement');
-
-		$relation->loader(stdClass::class);
-	}
-
-	public function testPersistencePlannerStoresValidPlannerClass(): void
-	{
-		$relation = (new Definitions())->collection('users')->relation('posts', CustomRelation::class);
-
-		$result = $relation->persistencePlanner(RecordingRelationPersistencePlanner::class);
+		$result = $relation->metadata('orm.planner', HasManyPlanner::class);
 
 		self::assertSame($relation, $result);
-		self::assertSame(RecordingRelationPersistencePlanner::class, $relation->getPersistencePlanner());
+		self::assertSame(HasManyPlanner::class, $relation->getMetadata('orm.planner'));
 	}
 
-	public function testPersistencePlannerReturnsNullByDefault(): void
+	public function testLoaderAndPlannerMetadataRoundTripIndependently(): void
 	{
-		$relation = (new Definitions())->collection('users')->relation('posts', CustomRelation::class);
-
-		self::assertNull($relation->getPersistencePlanner());
-	}
-
-	public function testBuiltInAndCustomRelationsDeclareDefaultPersistencePlanners(): void
-	{
-		$relation = $this->makeM2MRelation();
-		self::assertSame(ManyToManyPersistencePlanner::class, $relation->getPersistencePlanner());
-
 		$definitions = new Definitions();
-		$definitions->collection('posts')->primaryKey('id')->field('id', 'int')->end();
-		$definitions->collection('profiles')->primaryKey('id')->field('id', 'int')->end();
-		$users = $definitions->collection('users')->primaryKey('id')->field('id', 'int')->end()->field('profile_id', 'int')->end();
+		$relation = $definitions->collection('users')->relation('posts', CustomRelation::class);
+		$relation->metadata('query.loader', HasManyLoader::class);
+		$relation->metadata('orm.planner', HasManyPlanner::class);
 
-		self::assertSame(HasManyPersistencePlanner::class, $users->hasMany('posts', 'posts')->getPersistencePlanner());
-		self::assertSame(BelongsToPersistencePlanner::class, $users->belongsTo('profile', 'profiles')->getPersistencePlanner());
-		self::assertSame(HasOnePersistencePlanner::class, $users->hasOne('mainProfile', 'profiles')->getPersistencePlanner());
-		self::assertNull($users->relation('custom', CustomRelation::class)->getPersistencePlanner());
-	}
+		$restored = Registry::fromArray(Definitions::fromArray($definitions->toArray())->build()->toArray());
+		$restoredRelation = $restored->getCollection('users')?->getRelation('posts');
 
-	public function testExplicitPersistencePlannerOverridesDefaults(): void
-	{
-		$definitions = $this->makeM2MDefinitions();
-		$m2m = $definitions->getCollection('article')?->getRelation('tags');
-		self::assertInstanceOf(M2MRelation::class, $m2m);
-		$m2m->persistencePlanner(RecordingRelationPersistencePlanner::class);
-		self::assertSame(RecordingRelationPersistencePlanner::class, $m2m->getPersistencePlanner());
-
-		$localDefinitions = new Definitions();
-		$localDefinitions->collection('posts')->primaryKey('id')->field('id', 'int')->end();
-		$localDefinitions->collection('profiles')->primaryKey('id')->field('id', 'int')->end();
-		$users = $localDefinitions->collection('users')->primaryKey('id')->field('id', 'int')->end()->field('profile_id', 'int')->end();
-
-		foreach ([
-			$users->hasMany('posts', 'posts'),
-			$users->belongsTo('profile', 'profiles'),
-			$users->hasOne('mainProfile', 'profiles'),
-		] as $relation) {
-			$relation->persistencePlanner(RecordingRelationPersistencePlanner::class);
-			self::assertSame(RecordingRelationPersistencePlanner::class, $relation->getPersistencePlanner());
-		}
-	}
-
-	public function testInvalidPersistencePlannerIsRejected(): void
-	{
-		$relation = (new Definitions())->collection('users')->relation('posts', CustomRelation::class);
-
-		$this->expectException(InvalidArgumentException::class);
-		$this->expectExceptionMessage('persistence planner must implement');
-
-		$relation->persistencePlanner(NotAPlanner::class);
-	}
-
-	public function testLoaderConfigurationRemainsIndependentFromPersistencePlannerConfiguration(): void
-	{
-		$relation = (new Definitions())->collection('users')->relation('posts', CustomRelation::class);
-
-		$relation->loader(HasManyLoader::class);
-		$relation->persistencePlanner(RecordingRelationPersistencePlanner::class);
-
-		self::assertSame(HasManyLoader::class, $relation->getLoader());
-		self::assertSame(RecordingRelationPersistencePlanner::class, $relation->getPersistencePlanner());
+		self::assertInstanceOf(CustomRelation::class, $restoredRelation);
+		self::assertSame(HasManyLoader::class, $restoredRelation->getMetadata('query.loader'));
+		self::assertSame(HasManyPlanner::class, $restoredRelation->getMetadata('orm.planner'));
 	}
 
 	private function makeM2MDefinitions(): Definitions

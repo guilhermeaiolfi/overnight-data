@@ -4,13 +4,13 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\Database\Schema;
 
-use ON\Data\Database\ConnectionInterface;
-use ON\Data\Database\DatabaseFamily;
 use ON\Data\Database\Schema\Ddl\DdlCompilerFactory;
 use ON\Data\Database\Schema\Exception\UnsupportedDialectException;
 use ON\Data\Database\Schema\Introspector\SchemaIntrospectorFactory;
 use ON\Data\Database\Schema\SchemaSynchronizer;
 use ON\Data\Definition\Definitions;
+use ON\Database\ConnectionInterface;
+use ON\Database\DatabaseFamily;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 

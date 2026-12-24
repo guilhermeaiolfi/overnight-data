@@ -7,7 +7,6 @@ namespace ON\Data\Definition\Field\Generator;
 use InvalidArgumentException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Field\FieldInterface;
-use ON\Data\Definition\RuntimeDefinition;
 
 final readonly class GenerationContext
 {
@@ -23,10 +22,10 @@ final readonly class GenerationContext
 		public mixed $arg = null,
 		public array $originalValues = [],
 	) {
-		RuntimeDefinition::assertBuilt($collection, 'GenerationContext');
+		$collection->assertBuilt('GenerationContext');
 		if ($field->getParent() !== $collection) {
 			if (! $field->getParent()->isBuilt()) {
-				RuntimeDefinition::assertBuilt($field->getParent(), 'GenerationContext');
+				$field->getParent()->assertBuilt('GenerationContext');
 			}
 
 			throw new InvalidArgumentException(sprintf(

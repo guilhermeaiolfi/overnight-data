@@ -14,8 +14,6 @@ use ON\Data\Definition\Exception\InvalidRelationParentException;
 use ON\Data\Definition\Exception\RelationException;
 use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Definition\MetadataTrait;
-use ON\Data\ORM\Relation\Persistence\RelationPersistencePlannerInterface;
-use ON\Data\Query\Relation\Loader\LoaderInterface;
 use ON\Data\Support\DefinitionNode;
 
 /**
@@ -32,18 +30,8 @@ abstract class AbstractRelation extends DefinitionNode implements RelationInterf
 		return false;
 	}
 
-	/**
-	 * @return class-string<LoaderInterface>|null
-	 */
-	protected static function defaultLoader(): ?string
-	{
-		return null;
-	}
-
-	/**
-	 * @return class-string<RelationPersistencePlannerInterface>|null
-	 */
-	protected static function defaultPersistencePlanner(): ?string
+	/** Null when the relation does not map a direct foreign key between its endpoints. */
+	public function foreignKeyOnOwner(): ?bool
 	{
 		return null;
 	}
@@ -338,84 +326,6 @@ abstract class AbstractRelation extends DefinitionNode implements RelationInterf
 			$this->getInnerKeys(),
 			$this->getOuterKeys(),
 		);
-	}
-
-	public function loader(string $loader): static
-	{
-		$this->assertMutable();
-		if (! is_a($loader, LoaderInterface::class, true)) {
-			throw new InvalidArgumentException(sprintf(
-				'Relation "%s" loader must implement %s.',
-				$this->getName(),
-				LoaderInterface::class,
-			));
-		}
-
-		return $this->set('loader', $loader);
-	}
-
-	/**
-	 * @return class-string<LoaderInterface>
-	 */
-	public function getLoader(): string
-	{
-		$value = $this->has('loader')
-			? $this->getNullableString('loader')
-			: static::defaultLoader();
-
-		if ($value === null || $value === '') {
-			throw new LogicException(sprintf('Relation "%s" does not define a loader.', $this->getName()));
-		}
-
-		if (! is_a($value, LoaderInterface::class, true)) {
-			throw new InvalidArgumentException(sprintf(
-				'Relation "%s" loader must implement %s.',
-				$this->getName(),
-				LoaderInterface::class,
-			));
-		}
-
-		/** @var class-string<LoaderInterface> $value */
-		return $value;
-	}
-
-	public function persistencePlanner(string $planner): static
-	{
-		$this->assertMutable();
-		if (! is_a($planner, RelationPersistencePlannerInterface::class, true)) {
-			throw new InvalidArgumentException(sprintf(
-				'Relation "%s" persistence planner must implement %s.',
-				$this->getName(),
-				RelationPersistencePlannerInterface::class,
-			));
-		}
-
-		return $this->set('persistencePlanner', $planner);
-	}
-
-	/**
-	 * @return class-string<RelationPersistencePlannerInterface>|null
-	 */
-	public function getPersistencePlanner(): ?string
-	{
-		$value = $this->has('persistencePlanner')
-			? $this->getNullableString('persistencePlanner')
-			: static::defaultPersistencePlanner();
-
-		if ($value === null) {
-			return null;
-		}
-
-		if ($value === '' || ! is_a($value, RelationPersistencePlannerInterface::class, true)) {
-			throw new InvalidArgumentException(sprintf(
-				'Relation "%s" persistence planner must implement %s.',
-				$this->getName(),
-				RelationPersistencePlannerInterface::class,
-			));
-		}
-
-		/** @var class-string<RelationPersistencePlannerInterface> $value */
-		return $value;
 	}
 
 	public function getCardinality(): RelationCardinality

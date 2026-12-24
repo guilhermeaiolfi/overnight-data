@@ -284,7 +284,7 @@ final class NestedFlatProjectionLoadTest extends TestCase
 		$posts->belongsTo('author', 'authors')
 			->innerKey('authorId')
 			->outerKey('id')
-			->loader(BelongsToLoader::class)
+			->metadata('query.loader', BelongsToLoader::class)
 			->end();
 
 		$users = $definitions->collection('users');
@@ -294,12 +294,12 @@ final class NestedFlatProjectionLoadTest extends TestCase
 		$users->hasMany('posts', 'posts')
 			->innerKey('id')
 			->outerKey('userId')
-			->loader(HasManyLoader::class)
+			->metadata('query.loader', HasManyLoader::class)
 			->end();
 		$users->hasOne('featuredPost', 'posts')
 			->innerKey('id')
 			->outerKey('userId')
-			->loader(HasOneLoader::class)
+			->metadata('query.loader', HasOneLoader::class)
 			->end();
 		$registry = $definitions->build();
 

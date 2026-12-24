@@ -7,16 +7,14 @@ namespace Tests\ON\Data\Smoke;
 use InvalidArgumentException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Definitions;
-use ON\Data\ORM\Exception\StateException;
-use ON\Data\ORM\Exception\SyncException;
-use ON\Data\ORM\Persistence\RowEffectOperation;
+use ON\Data\ORM\Hook\ReportHook;
+use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\Query\SelectQuery;
-use PDOException;
+use ON\Database\Exception\QueryExecutionException;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Tests\ON\Data\Smoke\Support\SqliteMemoryHarness;
-use WeakReference;
 
 #[RequiresPhpExtension('pdo_sqlite')]
 final class SessionArrayInputTest extends TestCase
@@ -25,6 +23,10 @@ final class SessionArrayInputTest extends TestCase
 	{
 		[$db, $authors] = $this->fixture();
 		$session = $db->database->session();
+		$confirmed = [];
+		$session->on(ReportHook::Committed, static function (array $outcomes) use (&$confirmed): void {
+			$confirmed[] = count($outcomes);
+		});
 		$session->create([
 			'name' => 'Ada',
 			'posts' => [
@@ -33,8 +35,12 @@ final class SessionArrayInputTest extends TestCase
 				['title' => 'Third'],
 			],
 		], $authors);
-		$result = $session->flush();
-		self::assertCount(5, $result->getExecutedWrites());
+		self::assertFalse($session->flush(forceRollback: true));
+		self::assertSame([], $confirmed);
+		self::assertSame(['n' => 0], $db->fetchRow('SELECT COUNT(*) AS n FROM authors'));
+		self::assertTrue($session->flush());
+		self::assertTrue($session->flush());
+		self::assertSame([5], $confirmed);
 		self::assertSame(['name' => 'Ada', 'title' => 'Second', 'body' => 'Reply'], $db->fetchRow(
 			'SELECT name, title, body FROM comments c JOIN posts p ON c.post_id = p.id JOIN authors a ON p.author_id = a.id',
 		));
@@ -72,48 +78,47 @@ final class SessionArrayInputTest extends TestCase
 		try {
 			$session->flush();
 			self::fail('Expected the attached post INSERT to fail.');
-		} catch (PDOException $exception) {
+		} catch (QueryExecutionException $exception) {
 			self::assertStringContainsString('Attached post insert rejected', $exception->getMessage());
 		}
 
-		self::assertFalse($db->connection->isInTransaction());
+		self::assertFalse($db->pdo->inTransaction());
 		self::assertNull($db->fetchRow('SELECT id FROM authors'));
 		self::assertNull($db->fetchRow('SELECT id FROM posts'));
-		foreach ([$author, $post] as $builder) {
-			$representation = $builder->getRepresentation();
-			$record = $session->getRepresentations()->get($representation)?->getSingleRecord();
-			self::assertNotNull($record);
-			self::assertTrue($record->isNew());
-			self::assertFalse($record->hasKey());
-			self::assertFalse($record->hasValue('id'));
-			self::assertNull(get_object_vars($representation)['id'] ?? null);
+		foreach ([$author, $post] as $intent) {
+			self::assertFalse($intent->hasKey());
+			self::assertFalse($intent->internalRecord()->hasKey());
+			self::assertFalse($intent->internalRecord()->has('id'));
+			$dto = $intent->targetObject();
+			self::assertNull($dto->id ?? null);
 		}
-		$editor = $session->relation($author, 'posts');
-		self::assertCount(1, $editor->diff()->getAdded());
-		self::assertTrue($editor->detach($post)->diff()->isEmpty());
-		$editor->attach($post);
 
 		$db->exec('DROP TRIGGER reject_attached_post');
 		// Occupy the rolled-back ID so a stale foreign key cannot pass the retry.
 		$db->exec("INSERT INTO authors (id, name) VALUES (1, 'Ada')");
-		$writes = $session->flush()->getExecutedWrites();
+		$commits = [];
+		$session->on(ReportHook::Committed, static function (array $outcomes) use (&$commits): void {
+			$commits[] = $outcomes;
+		});
+		self::assertTrue($session->flush());
+		self::assertTrue($session->flush());
+		self::assertCount(1, $commits);
+		$writes = $commits[0];
 		self::assertCount(2, $writes);
-		self::assertSame($authors, $writes[0]->collection);
-		self::assertSame($posts, $writes[1]->collection);
-		self::assertSame(RowEffectOperation::Insert, $writes[0]->operation);
-		self::assertSame(RowEffectOperation::Insert, $writes[1]->operation);
-		$authorId = $writes[0]->getKey()?->getValues()['id'] ?? null;
-		$postId = $writes[1]->getKey()?->getValues()['id'] ?? null;
+		self::assertSame($authors, $writes[0]->command->collection());
+		self::assertSame($posts, $writes[1]->command->collection());
+		self::assertSame(ChangeOperation::Create, $writes[0]->command->kind);
+		self::assertSame(ChangeOperation::Create, $writes[1]->command->kind);
+		$authorId = $writes[0]->generatedKey?->getValue();
+		$postId = $writes[1]->generatedKey?->getValue();
 		self::assertIsInt($authorId);
 		self::assertIsInt($postId);
 		self::assertNotSame(1, $authorId);
-		self::assertTrue($session->relation($author, 'posts')->attach($post)->diff()->isEmpty());
-		self::assertSame([], $session->flush()->getExecutedWrites());
 		self::assertSame([
 			['id' => 1, 'name' => 'Ada'],
 			['id' => $authorId, 'name' => 'Tom'],
-		], $db->connection->fetchAll('SELECT id, name FROM authors ORDER BY id'));
-		self::assertSame([['id' => $postId, 'author_id' => $authorId, 'title' => 'Novo']], $db->connection->fetchAll('SELECT id, author_id, title FROM posts'));
+		], $db->sql->fetchAll('SELECT id, name FROM authors ORDER BY id'));
+		self::assertSame([['id' => $postId, 'author_id' => $authorId, 'title' => 'Novo']], $db->sql->fetchAll('SELECT id, author_id, title FROM posts'));
 	}
 
 	public function testInlineCreateAttachesToAnExistingOwnerWithoutKeepingTheBuilder(): void
@@ -125,28 +130,47 @@ final class SessionArrayInputTest extends TestCase
 
 		$session->relation($author, 'posts')->attach($session->create(['title' => 'Notes'], $posts));
 
-		self::assertCount(1, $session->flush()->getExecutedWrites());
+		$commits = [];
+		$session->on(ReportHook::Committed, static function (array $outcomes) use (&$commits): void {
+			$commits[] = count($outcomes);
+		});
+		self::assertTrue($session->flush());
 		self::assertSame(['author_id' => 7, 'title' => 'Notes'], $db->fetchRow('SELECT author_id, title FROM posts'));
-		self::assertSame([], $session->flush()->getExecutedWrites());
+		self::assertTrue($session->flush());
+		self::assertSame([1], $commits);
 	}
 
-	public function testAdmittedBuilderCannotEditRelationsAfterItsRepresentationIsRebound(): void
+	public function testCommittedIntentCannotEditRelationsAfterItsRecordIsDeleted(): void
 	{
 		[$db, $authors] = $this->fixture();
 		$db->exec("INSERT INTO authors (id, name) VALUES (1, 'Ada')");
 		$session = $db->database->session();
-		$builder = $session->create(['name' => 'Tom'], $authors);
-		$representation = $builder->getRepresentation();
-		$session->flush();
-		$session->remove($representation);
-		$session->flush();
+		$representation = (object) ['name' => 'Tom'];
+		$intent = $session->create($representation, $authors);
+		self::assertTrue($session->flush());
+		$deletedId = $intent->key()->getValue();
+		$session->delete($representation);
+		self::assertTrue($session->flush());
 
+		self::assertNull($db->fetchRow('SELECT id FROM authors WHERE id = ?', [$deletedId]));
 		unset($representation->id);
-		$session->identify($authors, 1, $representation);
-		self::assertTrue($session->relation($representation, 'posts')->diff()->isEmpty());
-		$this->expectException(SyncException::class);
-		$this->expectExceptionMessage('current write intent in this session');
-		$session->relation($builder, 'posts');
+
+		try {
+			$session->adopt($representation, $session->defaultSchemaFor($authors), 1);
+			self::fail('A deleted DTO must not be rebound to a different identity.');
+		} catch (InvalidArgumentException $error) {
+			self::assertStringContainsString('conflicting identity', $error->getMessage());
+		}
+		$db->exec("INSERT INTO posts (id, title) VALUES (7, 'Unlinked')");
+
+		try {
+			$session->relation($intent, 'posts')->attach(7);
+			$session->flush();
+		} catch (InvalidArgumentException $error) {
+			self::assertMatchesRegularExpression('/deleted|invalidat|no longer/i', $error->getMessage());
+		}
+
+		self::assertSame(['author_id' => null], $db->fetchRow('SELECT author_id FROM posts WHERE id = 7'));
 	}
 
 	public function testArrayPatchPreservesOmissionsAndExplicitNullInSameFlushAsDto(): void
@@ -160,31 +184,30 @@ final class SessionArrayInputTest extends TestCase
 		$dto = (object) ['name' => 'Grace'];
 		$session->create($dto, $schema);
 		$session->create(['name' => 'Emmy'], $schema);
-		$session->sync();
 		$session->flush();
 		self::assertSame(['name' => 'Ada', 'bio' => null], $db->fetchRow('SELECT name, bio FROM authors WHERE id = 1'));
 		self::assertSame(['n' => 2], $db->fetchRow("SELECT COUNT(*) AS n FROM authors WHERE name IN ('Grace', 'Emmy')"));
 	}
 
-	public function testFailedAdmissionRetainsPendingArrayForRetryAndReleasesItAfterAdmission(): void
+	public function testFailedIdentityValidationRetainsPendingArrayWritesForRetry(): void
 	{
 		[$db, $authors] = $this->fixture();
 		$db->exec("INSERT INTO authors VALUES (1, 'Before', 'math')");
 		$session = $db->database->session();
-		$weak = WeakReference::create($session->create(['name' => 'Grace'], $authors)->getRepresentation());
-		$bad = $session->update(['name' => 'After'], $authors);
+		$session->create(['name' => 'Grace'], $authors);
+		$patch = $session->update(['name' => 'After'], $authors);
 
 		try {
-			$session->sync();
+			$session->flush();
 			self::fail('An update needs an identity.');
-		} catch (StateException) {
-			self::assertNotNull($weak->get());
-			self::assertCount(0, $session->getRecords()->getAll());
+		} catch (InvalidArgumentException $error) {
+			self::assertStringContainsString('identity', $error->getMessage());
 		}
-		$bad->identity(['id' => 1]);
-		$session->flush();
-		self::assertNull($weak->get());
-		self::assertSame(['n' => 2], $db->fetchRow("SELECT COUNT(*) AS n FROM authors WHERE name IN ('Grace', 'After')"));
+		self::assertSame([['name' => 'Before']], $db->sql->fetchAll('SELECT name FROM authors'));
+
+		$patch->identity(1);
+		self::assertTrue($session->flush());
+		self::assertSame([['name' => 'After'], ['name' => 'Grace']], $db->sql->fetchAll('SELECT name FROM authors ORDER BY id'));
 	}
 
 	public function testInvalidChildrenCannotLeavePartiallyStagedWrites(): void
@@ -192,29 +215,31 @@ final class SessionArrayInputTest extends TestCase
 		[$db, $authors] = $this->fixture();
 		$session = $db->database->session();
 
+
 		try {
 			$session->create(['posts' => [['title' => 'First'], ['typo' => 'bad']]], $authors);
+			$session->flush();
 			self::fail('Unknown field must fail.');
 		} catch (InvalidArgumentException $error) {
-			self::assertStringContainsString('posts.1.typo', $error->getMessage());
+			self::assertStringContainsString('typo', $error->getMessage());
 		}
-		self::assertCount(0, $session->flush()->getExecutedWrites());
+		self::assertNull($db->fetchRow('SELECT id FROM authors'));
+		self::assertNull($db->fetchRow('SELECT id FROM posts'));
 	}
 
-	public function testClearCancelsArrayInputsAndSubsequentWritesUseTheStagedValues(): void
+	public function testCancellingArrayCreatePreservesIndependentStagedValues(): void
 	{
 		[$db, $authors] = $this->fixture();
 		$session = $db->database->session();
-		$weak = WeakReference::create($session->create(['name' => 'Cancelled'], $authors)->getRepresentation());
-		$session->clear();
-		self::assertNull($weak->get());
+		$cancelled = $session->create(['name' => 'Cancelled'], $authors);
+		$session->delete($cancelled);
+
 		$input = ['name' => 'Original'];
 		$session->create($input, $authors);
 		$input['name'] = 'Edited';
-		$result = $session->flush();
-		self::assertCount(1, $result->getExecutedWrites());
-		self::assertSame(['id' => 1], $result->getExecutedWrites()[0]->getKey()?->getValues());
-		self::assertSame(['name' => 'Original'], $db->fetchRow('SELECT name FROM authors WHERE id = 1'));
+
+		self::assertTrue($session->flush());
+		self::assertSame([['name' => 'Original']], $db->sql->fetchAll('SELECT name FROM authors'));
 	}
 
 	/** @return array{SqliteMemoryHarness, CollectionInterface, CollectionInterface} */

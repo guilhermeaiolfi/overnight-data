@@ -225,6 +225,7 @@ final class DefinitionBuildLifecycleTest extends TestCase
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->relation('loop', LifecycleNonConvergingRelation::class)
+			->metadata('query.loader', HasManyLoader::class)
 			->collection('items')
 			->innerKey('id')
 			->outerKey('id');
@@ -368,7 +369,8 @@ final class DefinitionBuildLifecycleTest extends TestCase
 		self::assertSame($field, $users->field('name'));
 		self::assertSame($field, $users->field('name', 'string'));
 
-		$relation = $users->relation('logs', CustomRelation::class);
+		$relation = $users->relation('logs', CustomRelation::class)
+			->metadata('query.loader', HasManyLoader::class);
 		self::assertSame($relation, $users->relation('logs'));
 
 		// Documented nested UiPlugin fluent chain returns cleanly through Collection and Definitions.
@@ -537,11 +539,6 @@ final class LifecycleCustomDefinitions extends Definitions
 
 final class LifecycleNonConvergingRelation extends AbstractRelation
 {
-	protected static function defaultLoader(): ?string
-	{
-		return HasManyLoader::class;
-	}
-
 	public function generate(DefinitionBuildContext $context): void
 	{
 		$parent = $this->requireCollectionParent(static::class);

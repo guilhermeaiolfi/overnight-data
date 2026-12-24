@@ -633,6 +633,29 @@ final class QueryArchitectureTest extends TestCase
 		self::assertFileExists(dirname(__DIR__, 2) . '/src/DataRuntime.php');
 	}
 
+	public function testDefinitionsDoNotChooseLoadersOrPlanners(): void
+	{
+		$this->assertForbiddenStringsAbsent(
+			[dirname(__DIR__, 2) . '/src/Definition'],
+			[],
+			[
+				'ON\\Data\\Query\\',
+				'ON\\Data\\ORM\\',
+				'query.loader',
+				'orm.planner',
+				'function defaultLoader(',
+				'function defaultPersistencePlanner(',
+				'function defaultProjectionLoader(',
+				'function defaultWritePlanner(',
+				'function getLoader(',
+				'function getPersistencePlanner(',
+				'function loader(',
+				'function persistencePlanner(',
+			],
+			'Definition depends on an execution strategy "%s" in %s',
+		);
+	}
+
 	public function testNeutralDefinitionInfrastructureDoesNotInterpretRelationExecutionSemantics(): void
 	{
 		$root = dirname(__DIR__, 2);

@@ -547,7 +547,7 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		$users->hasMany('posts', 'posts')
 			->innerKey('id')
 			->outerKey('userId')
-			->loader($loader)
+			->metadata('query.loader', $loader)
 			->end();
 
 		$posts = $definitions->collection('posts');
@@ -575,13 +575,13 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		$posts->field('authorId', 'int');
 		$posts->field('title', 'string');
 		$posts->primaryKey('id');
-		$posts->belongsTo('author', 'authors')->innerKey('authorId')->outerKey('id')->loader(NestedAuthorLoader::class)->end();
+		$posts->belongsTo('author', 'authors')->innerKey('authorId')->outerKey('id')->metadata('query.loader', NestedAuthorLoader::class)->end();
 
 		$users = $definitions->collection('users');
 		$users->field('id', 'int');
 		$users->field('name', 'string');
 		$users->primaryKey('id');
-		$users->hasMany('posts', 'posts')->innerKey('id')->outerKey('userId')->loader(NestedPostsLoader::class)->end();
+		$users->hasMany('posts', 'posts')->innerKey('id')->outerKey('userId')->metadata('query.loader', NestedPostsLoader::class)->end();
 		$registry = $definitions->build();
 
 		return $registry;
@@ -595,7 +595,7 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		$users->field('id', 'int');
 		$users->field('name', 'string');
 		$users->primaryKey('id');
-		$users->hasMany('posts', 'posts')->innerKey('name')->outerKey('title')->loader(RootFieldRequirementLoader::class)->end();
+		$users->hasMany('posts', 'posts')->innerKey('name')->outerKey('title')->metadata('query.loader', RootFieldRequirementLoader::class)->end();
 
 		$posts = $definitions->collection('posts');
 		$posts->field('id', 'int');
@@ -616,7 +616,7 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		$users->field('name', 'string');
 		$users->field('secret', 'string')->hidden(true)->end();
 		$users->primaryKey('id');
-		$users->hasMany('posts', 'posts')->innerKey('secret')->outerKey('title')->loader(HiddenRootFieldRequirementLoader::class)->end();
+		$users->hasMany('posts', 'posts')->innerKey('secret')->outerKey('title')->metadata('query.loader', HiddenRootFieldRequirementLoader::class)->end();
 
 		$posts = $definitions->collection('posts');
 		$posts->field('id', 'int');
@@ -648,8 +648,8 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		$users->field('name', 'string');
 		$users->field('userId', 'int');
 		$users->primaryKey('id');
-		$users->hasOne('profile', 'profiles')->innerKey('id')->outerKey('userId')->loader(JoinedProfileLoader::class)->end();
-		$users->hasMany('posts', 'posts')->innerKey('id')->outerKey('userId')->loader(ExecutingLifecycleLoader::class)->end();
+		$users->hasOne('profile', 'profiles')->innerKey('id')->outerKey('userId')->metadata('query.loader', JoinedProfileLoader::class)->end();
+		$users->hasMany('posts', 'posts')->innerKey('id')->outerKey('userId')->metadata('query.loader', ExecutingLifecycleLoader::class)->end();
 		$registry = $definitions->build();
 
 		return $registry;
@@ -677,14 +677,14 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		$posts->field('title', 'string');
 		$posts->field('postId', 'int');
 		$posts->primaryKey('id');
-		$posts->belongsTo('author', 'authors')->innerKey('authorId')->outerKey('id')->loader(NestedAuthorLoader::class)->end();
-		$posts->hasMany('comments', 'comments')->innerKey('id')->outerKey('postId')->loader(NestedCommentsLoader::class)->end();
+		$posts->belongsTo('author', 'authors')->innerKey('authorId')->outerKey('id')->metadata('query.loader', NestedAuthorLoader::class)->end();
+		$posts->hasMany('comments', 'comments')->innerKey('id')->outerKey('postId')->metadata('query.loader', NestedCommentsLoader::class)->end();
 
 		$users = $definitions->collection('users');
 		$users->field('id', 'int');
 		$users->field('name', 'string');
 		$users->primaryKey('id');
-		$users->hasMany('posts', 'posts')->innerKey('id')->outerKey('userId')->loader(SeparateNestedPostsLoader::class)->end();
+		$users->hasMany('posts', 'posts')->innerKey('id')->outerKey('userId')->metadata('query.loader', SeparateNestedPostsLoader::class)->end();
 		$registry = $definitions->build();
 
 		return $registry;
@@ -705,13 +705,13 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		$posts->field('userId', 'int');
 		$posts->field('title', 'string');
 		$posts->primaryKey('id');
-		$posts->hasMany('comments', 'comments')->innerKey('id')->outerKey('postId')->loader(BoundaryChildLoader::class)->end();
+		$posts->hasMany('comments', 'comments')->innerKey('id')->outerKey('postId')->metadata('query.loader', BoundaryChildLoader::class)->end();
 
 		$users = $definitions->collection('users');
 		$users->field('id', 'int');
 		$users->field('name', 'string');
 		$users->primaryKey('id');
-		$users->hasMany('posts', 'posts')->innerKey('id')->outerKey('userId')->loader(BoundaryParentLoader::class)->end();
+		$users->hasMany('posts', 'posts')->innerKey('id')->outerKey('userId')->metadata('query.loader', BoundaryParentLoader::class)->end();
 		$registry = $definitions->build();
 
 		return $registry;
@@ -764,14 +764,14 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		$posts->field('authorId', 'int');
 		$posts->field('title', 'string');
 		$posts->primaryKey('id');
-		$posts->belongsTo('author', 'authors')->innerKey('authorId')->outerKey('id')->loader($authorLoader)->end();
-		$posts->hasMany('comments', 'comments')->innerKey('id')->outerKey('postId')->loader(HasManyLoader::class)->end();
+		$posts->belongsTo('author', 'authors')->innerKey('authorId')->outerKey('id')->metadata('query.loader', $authorLoader)->end();
+		$posts->hasMany('comments', 'comments')->innerKey('id')->outerKey('postId')->metadata('query.loader', HasManyLoader::class)->end();
 
 		$users = $definitions->collection('users');
 		$users->field('id', 'int');
 		$users->field('name', 'string');
 		$users->primaryKey('id');
-		$users->hasMany('posts', 'posts')->innerKey('id')->outerKey('userId')->loader($postsLoader)->end();
+		$users->hasMany('posts', 'posts')->innerKey('id')->outerKey('userId')->metadata('query.loader', $postsLoader)->end();
 		$registry = $definitions->build();
 
 		return $registry;

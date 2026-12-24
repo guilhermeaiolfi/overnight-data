@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Tests\ON\Data\Smoke;
 
 use ON\Data\Definition\Definitions;
-use ON\Data\ORM\Session;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
 use stdClass;
@@ -44,8 +43,8 @@ final class WritableProjectionSmokeTest extends TestCase
 		$registry = $definitions->build();
 
 		$users = $registry->getCollection('users');
-		$session = new Session($harness->commandExecutor);
-		$query = $harness->database->query($users);
+		$session = $harness->database->session($registry);
+		$query = $session->query($users);
 		$query->select($query->id, $query->company->name->as('name'));
 
 		$user = $query->to(stdClass::class)->writable($session)->fetchOne();
@@ -54,7 +53,7 @@ final class WritableProjectionSmokeTest extends TestCase
 		self::assertSame('Acme', $user->name);
 
 		$user->name = 'Dell';
-		$session->sync($user);
+		$session->update($user);
 		$session->flush();
 
 		$row = $harness->fetchRow('SELECT name FROM companies WHERE id = 5');
@@ -84,8 +83,8 @@ final class WritableProjectionSmokeTest extends TestCase
 		$registry = $definitions->build();
 
 		$users = $registry->getCollection('users');
-		$session = new Session($harness->commandExecutor);
-		$query = $harness->database->query($users);
+		$session = $harness->database->session($registry);
+		$query = $session->query($users);
 		$query->select($query->id, $query->name, $query->manager->name->as('managerName'));
 
 		$user = $query->to(stdClass::class)->writable($session)->fetchOne();
@@ -96,7 +95,7 @@ final class WritableProjectionSmokeTest extends TestCase
 
 		$user->name = 'Ada Lovelace';
 		$user->managerName = 'Big Boss';
-		$session->sync($user);
+		$session->update($user);
 		$session->flush();
 
 		self::assertSame(['name' => 'Ada Lovelace'], $harness->fetchRow('SELECT name FROM users WHERE id = 1'));
@@ -133,8 +132,8 @@ final class WritableProjectionSmokeTest extends TestCase
 		$registry = $definitions->build();
 
 		$users = $registry->getCollection('users');
-		$session = new Session($harness->commandExecutor);
-		$query = $harness->database->query($users);
+		$session = $harness->database->session($registry);
+		$query = $session->query($users);
 		$query->select($query->id, $query->company->name->as('name'));
 
 		$user = $query->to(WritableCompanyNameRow::class)->writable($session)->fetchOne();
@@ -143,7 +142,7 @@ final class WritableProjectionSmokeTest extends TestCase
 		self::assertSame('Acme', $user->name);
 
 		$user->name = 'Dell';
-		$session->sync($user);
+		$session->update($user);
 		$session->flush();
 
 		$row = $harness->fetchRow('SELECT name FROM companies WHERE id = 5');

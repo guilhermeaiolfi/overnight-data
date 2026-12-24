@@ -13,6 +13,7 @@ use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\Definition\Relation\M2MThrough;
 use ON\Data\Definition\Widget\Textarea;
+use ON\Data\Query\Relation\Loader\HasManyLoader;
 use PHPUnit\Framework\TestCase;
 use ReflectionProperty;
 use stdClass;
@@ -191,6 +192,7 @@ final class FinalDefinitionsArchitectureTest extends TestCase
 
 		$relation = $definitions->collection('users')
 			->relation('groups', CustomOwnedRelation::class)
+			->metadata('query.loader', HasManyLoader::class)
 			->collection('groups')
 			->innerKey('group_id')
 			->outerKey('id');
@@ -207,6 +209,7 @@ final class FinalDefinitionsArchitectureTest extends TestCase
 		$restoredRelation = $restored->getCollection('users')?->getRelation('groups');
 
 		self::assertInstanceOf(CustomOwnedRelation::class, $restoredRelation);
+		self::assertSame(HasManyLoader::class, $restoredRelation->getMetadata('query.loader'));
 		self::assertInstanceOf(CustomRelationOptions::class, $restoredRelation->getOptions());
 		self::assertSame('prefetch', $restoredRelation->getOptions()->getStrategy());
 		self::assertSame(['visible' => true], $restoredRelation->getOptions()->getFlags());

@@ -4,20 +4,13 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\Database\Sql;
 
-use ON\Data\Database\ConnectionConfig;
-use ON\Data\Database\ConnectionInterface;
-use ON\Data\Database\DatabaseFamily;
 use ON\Data\Database\Exception\UnsupportedQueryException;
-use ON\Data\Database\Pdo\PdoConnection;
 use ON\Data\Database\SqlRuntimeFactory;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\FirstOfManyRelation;
 use ON\Data\Definition\Relation\M2MRelation;
-use ON\Data\ORM\Exception\StateException;
-use ON\Data\ORM\Persistence\TransactionalCommandExecutorInterface;
-use ON\Data\ORM\Session;
 use ON\Data\Query\Condition\ConditionInterface;
 use ON\Data\Query\Exception\RecursiveScopeException;
 use ON\Data\Query\Exception\RelationLoaderException;
@@ -30,8 +23,14 @@ use ON\Data\Query\Scope\ScopeSet;
 use ON\Data\Query\SelectQuery;
 use function ON\Data\Query\x;
 use ON\Data\Schema\RelationLoadKnowledge;
+use ON\Database\ConnectionInterface;
+use ON\Database\Database;
+use ON\Database\DatabaseFamily;
+use ON\Database\Pdo\PdoConnection;
+use PDO;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
+use RuntimeException;
 use stdClass;
 
 #[RequiresPhpExtension('pdo_sqlite')]
@@ -45,10 +44,10 @@ final class QueryScopeExecutionTest extends TestCase
 
 	protected function setUp(): void
 	{
-		$this->connection = new CountingPdoConnection(PdoConnection::connect(new ConnectionConfig('sqlite::memory:')));
+		$this->connection = new CountingPdoConnection(PdoConnection::sqliteMemory());
 		$this->registry = $this->makeRegistry();
 		$this->seedDatabase();
-		$this->unscopedRuntime = (new SqlRuntimeFactory())->create($this->connection);
+		$this->unscopedRuntime = SqlRuntimeFactory::fromDatabase(new Database($this->connection));
 	}
 
 	public function testRootReadsFetchAllFetchOneIterateAndRepeatExecution(): void
@@ -595,7 +594,7 @@ final class QueryScopeExecutionTest extends TestCase
 			->with($comments, new Scope('scope.soft_delete', static fn (FieldSourceInterface $s): ConditionInterface => x()->isNull($s->field('deletedAt'))))
 			->with($postTags, new Scope('scope.soft_delete', static fn (FieldSourceInterface $s): ConditionInterface => x()->isNull($s->field('deletedAt')))));
 
-		$session = new Session($this->commandExecutor());
+		$session = $restricted->session($this->registry);
 		$query = $restricted->query($posts);
 		$query->author->select('id', 'name');
 		$query->comments->select('id', 'body');
@@ -605,60 +604,55 @@ final class QueryScopeExecutionTest extends TestCase
 		/** @var list<stdClass> $loaded */
 		$loaded = $query->to(stdClass::class)->writable($session)->fetchAll();
 
-		// Post 2 has restricted null author -> to-one remains unknown (not known-null).
-		$post2Key = $posts->getKey(2);
-		$post2Record = $session->getRecords()->getByKey($post2Key);
-		self::assertNotNull($post2Record);
-		self::assertFalse($session->getRelations()->getOrCreateOne($post2Record, 'author')->isBaselineKnown());
-
-		// Empty partial collection (post 5 tags only has soft-deleted pivot row) stays Partial.
-		$post5Key = $posts->getKey(5);
-		$post5Record = $session->getRecords()->getByKey($post5Key);
-		self::assertNotNull($post5Record);
+		self::assertNull($loaded[0]->author);
+		$post2 = $session->load($posts, ['id' => 2]);
 		self::assertSame(
-			RelationLoadKnowledge::Partial,
-			$session->getRelations()->getOrCreateMany($post5Record, 'tags')->getLoadKnowledge(),
+			['members' => [], 'coverage' => RelationLoadKnowledge::Partial],
+			$session->navigate($posts->getRelation('author'), $post2),
 		);
 
-		// Explicit attach on partial collection works cleanly without triggering replace error.
-		$knownTag = $session->identify($this->registry->getCollection('tags'), 1);
-		$session->relation($loaded[1], 'tags')->attach($knownTag);
-		self::assertCount(1, $session->relation($loaded[1], 'tags')->diff()->getAdded());
+		$post5 = $session->load($posts, ['id' => 5]);
+		self::assertSame(
+			['members' => [], 'coverage' => RelationLoadKnowledge::Partial],
+			$session->navigate($posts->getRelation('tags'), $post5),
+		);
 
-		// replace() is rejected on partial collection.
+		$session->relation($loaded[1], 'tags')->attach(1);
+		self::assertTrue($session->flush());
+		self::assertSame(
+			['post_id' => 5, 'tag_id' => 1],
+			$session->database()->fetchOne('SELECT post_id, tag_id FROM post_tags WHERE post_id = 5 AND tag_id = 1'),
+		);
+		$session->relation($loaded[0], 'comments')->replace([]);
+
 		try {
-			$session->relation($loaded[0], 'comments')->replace([]);
-			self::fail('Expected partial relation replace rejection.');
-		} catch (StateException $exception) {
-			self::assertStringContainsString('not fully loaded', strtolower($exception->getMessage()));
+			$session->flush();
+			self::fail('Expected replacement to require complete membership.');
+		} catch (RuntimeException $exception) {
+			self::assertStringContainsString('current membership is not fully known', $exception->getMessage());
 		}
 
-		// Non-restricting scope preserves Full knowledge so replace() is permitted.
+		// A non-restricting scope preserves complete membership.
 		$fullRuntime = $this->runtimeWith(ScopeSet::empty()->with(
 			$comments,
 			new Scope('policy.tenant', static fn (FieldSourceInterface $s): ConditionInterface => x()->eq($s->field('tenantId'), 1), required: true, restrictsMembership: false),
 		));
-		$fullSession = new Session($this->commandExecutor());
+		$fullSession = $fullRuntime->session($this->registry);
 		$qFull = $fullRuntime->query($posts);
 		$qFull->comments->select('id', 'body');
 		$qFull->select($qFull->id)->where($qFull->id->eq(1));
 		$post1 = $qFull->to(stdClass::class)->writable($fullSession)->fetchOne();
 		self::assertInstanceOf(stdClass::class, $post1);
-		$fullSession->relation($post1, 'comments')->replace([]);
-		self::assertNotEmpty($fullSession->relation($post1, 'comments')->diff()->getRemoved());
+		$post1Record = $fullSession->load($posts, ['id' => 1]);
+		self::assertSame(
+			RelationLoadKnowledge::Full,
+			$fullSession->navigate($posts->getRelation('comments'), $post1Record)['coverage'],
+		);
 	}
 
 	private function runtimeWith(ScopeSet $scopes): DataRuntime
 	{
 		return $this->unscopedRuntime->withScopes($scopes);
-	}
-
-	private function commandExecutor(): TransactionalCommandExecutorInterface
-	{
-		$executor = $this->unscopedRuntime->getCommandExecutor();
-		self::assertInstanceOf(TransactionalCommandExecutorInterface::class, $executor);
-
-		return $executor;
 	}
 
 	private function makeRegistry(): Registry
@@ -842,7 +836,7 @@ final class CountingPdoConnection implements ConnectionInterface
 		return $this->inner->transaction($callback);
 	}
 
-	public function nativeDriver(): mixed
+	public function nativeDriver(): PDO
 	{
 		return $this->inner->nativeDriver();
 	}

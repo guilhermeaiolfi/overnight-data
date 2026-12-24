@@ -6,6 +6,10 @@ namespace Tests\ON\Data\Smoke;
 
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Definitions;
+use ON\Data\ORM\Hook\CommandHook;
+use ON\Data\ORM\Hook\ReportHook;
+use ON\Data\ORM\Planning\Command;
+use ON\Data\ORM\Reconciliation\ReconciliationIssueKind;
 use function ON\Data\Query\x;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
@@ -16,58 +20,78 @@ use Tests\ON\Data\Smoke\Support\SqliteMemoryHarness;
 #[RequiresPhpExtension('pdo_sqlite')]
 final class ScalarReconciliationTest extends TestCase
 {
-	public function testGeneratedIdentityAndDefaultFollowThePublicProjection(): void
+	public function testGeneratedIdentityAndRequestedDefaultFollowThePublicProjection(): void
 	{
 		[$db, $users] = $this->fixture();
 		$session = $db->database->session();
+		$session->on(CommandHook::Enrich, static function (Command $command): void {
+			$command->returning->add('bio');
+		});
+		$writesByCommit = [];
+		$session->on(ReportHook::Committed, static function (array $outcomes) use (&$writesByCommit): void {
+			$writesByCommit[] = count($outcomes);
+		});
 		$visible = new class () {
 			public int $userId;
 			public string $name = 'Marina';
 			public string $bio;
 		};
 		$partial = (object) ['name' => 'Ada'];
-		$query = $db->database->query($users);
+		$query = $session->query($users);
 		$session->create($visible, $query->select($query->id->as('userId'), $query->name, $query->bio)->projection());
-		$query = $db->database->query($users);
+		$query = $session->query($users);
 		$session->create($partial, $query->select($query->name)->projection());
 
-		$session->flush(beforeCommit: static function () use ($visible): void {
+		$session->on(ReportHook::BeforeCommit, static function (array $outcomes) use ($visible): void {
+			if ($outcomes === []) {
+				return;
+			}
 			self::assertFalse(isset($visible->userId));
 			self::assertFalse(isset($visible->bio));
 		});
+		$session->flush();
 		self::assertSame(['id' => $visible->userId], $db->fetchRow("SELECT id FROM users WHERE name = 'Marina'"));
 		self::assertSame('Unspecified', $visible->bio);
 		self::assertSame(['name' => 'Ada'], get_object_vars($partial));
-		self::assertSame([], $session->flush()->getExecutedWrites());
+		$writesByCommit = [];
+		$session->flush();
+		self::assertSame(0, array_sum($writesByCommit));
 	}
 
 	public function testCommitUpdatesWritableAliasesWithoutExpandingOrRecomputingProjections(): void
 	{
 		[$db, $users] = $this->fixture();
 		$session = $db->database->session();
-		$user = $db->database->query($users)->to(stdClass::class)->writable($session)->fetchOne(1);
-		$query = $db->database->query($users);
+		$user = $session->query($users)->to(stdClass::class)->writable($session)->fetchOne(1);
+		$query = $session->query($users);
 		$card = $query->select($query->id, $query->name->as('displayName'), x()->concat($query->name, '!')->as('label'))
 			->to(stdClass::class)->writable($session)->fetchOne(1);
 
 		$user->name = 'Marina';
-		$session->sync($user);
+		$session->update($user);
 		self::assertSame('Ana', $card->displayName);
-		$result = $session->flush(
-			beforeCommit: static function () use ($card): void {
+		$writesByCommit = [];
+		$session->on(ReportHook::BeforeCommit, static function () use ($card, &$writesByCommit): void {
+			if ($writesByCommit === []) {
 				self::assertSame('Ana', $card->displayName);
-			},
-			afterCommit: static function () use ($card): void {
+			}
+		});
+		$session->on(ReportHook::Committed, static function (array $outcomes) use ($card, &$writesByCommit): void {
+			if ($writesByCommit === []) {
 				self::assertSame('Marina', $card->displayName);
-			},
-		);
-		self::assertCount(1, $result->getExecutedWrites());
+			}
+			$writesByCommit[] = count($outcomes);
+		});
+		$session->flush();
+		self::assertSame(1, $writesByCommit[0]);
 		self::assertSame(['id' => 1, 'displayName' => 'Marina', 'label' => 'Ana!'], get_object_vars($card));
-		self::assertSame([], $session->flush()->getExecutedWrites());
+		$session->flush();
+		self::assertSame(1, array_sum($writesByCommit));
 
 		// The old name is a real edit against the newly published baseline.
 		$card->displayName = 'Ana';
-		self::assertCount(1, $session->flush()->getExecutedWrites());
+		$session->flush();
+		self::assertSame(1, $writesByCommit[array_key_last($writesByCommit)]);
 		self::assertSame('Ana', $user->name);
 		self::assertSame(['name' => 'Ana'], $db->fetchRow('SELECT name FROM users WHERE id = 1'));
 	}
@@ -76,13 +100,24 @@ final class ScalarReconciliationTest extends TestCase
 	{
 		[$db, $users] = $this->fixture();
 		$session = $db->database->session();
-		$query = $db->database->query($users)->to(stdClass::class)->writable($session);
+		$writesByCommit = [];
+		$session->on(ReportHook::Committed, static function (array $outcomes) use (&$writesByCommit): void {
+			$writesByCommit[] = count($outcomes);
+		});
+		$query = $session->query($users)->to(stdClass::class)->writable($session);
 		$first = $query->fetchOne(1);
 		$second = $query->fetchOne(1);
 		$session->update(['name' => 'Marina', 'bio' => null], $users)->identity(['id' => 1]);
 
+		$attempts = 0;
+		$session->on(ReportHook::BeforeCommit, static function () use (&$attempts): void {
+			if (++$attempts === 1) {
+				throw new RuntimeException('Abort patch');
+			}
+		});
+
 		try {
-			$session->flush(beforeCommit: static fn () => throw new RuntimeException('Abort patch'));
+			$session->flush();
 			self::fail('The patch should have rolled back.');
 		} catch (RuntimeException $error) {
 			self::assertSame('Abort patch', $error->getMessage());
@@ -93,37 +128,59 @@ final class ScalarReconciliationTest extends TestCase
 			self::assertSame('Math', $dto->bio);
 		}
 
-		self::assertCount(1, $session->flush()->getExecutedWrites());
+		$session->flush();
+		self::assertSame(1, $writesByCommit[array_key_last($writesByCommit)]);
 		foreach ([$first, $second] as $dto) {
 			self::assertSame('Marina', $dto->name);
 			self::assertNull($dto->bio);
 		}
-		self::assertSame([], $session->flush()->getExecutedWrites());
+		$writesByCommit = [];
+		$session->flush();
+		self::assertSame(0, array_sum($writesByCommit));
 	}
 
 	public function testLaterEditsSurvivePublicationAndAreWrittenByTheNextFlush(): void
 	{
 		[$db, $users] = $this->fixture();
 		$session = $db->database->session();
-		$query = $db->database->query($users)->to(stdClass::class)->writable($session);
+		$writesByCommit = [];
+		$session->on(ReportHook::Committed, static function (array $outcomes) use (&$writesByCommit): void {
+			$writesByCommit[] = count($outcomes);
+		});
+		$query = $session->query($users)->to(stdClass::class)->writable($session);
 		$first = $query->fetchOne(1);
 		$second = $query->fetchOne(1);
 		$first->name = 'Marina';
 		$first->bio = 'Physics';
-		$session->flush(beforeCommit: static function () use ($first, $second): void {
+		$session->on(ReportHook::BeforeCommit, static function () use ($first, $second, &$writesByCommit): void {
+			if ($writesByCommit !== []) {
+				return;
+			}
 			$first->name = 'Ana';
 			$second->bio = 'Chemistry';
 		});
+
+		$session->flush();
 
 		self::assertSame(['name' => 'Marina', 'bio' => 'Physics'], $db->fetchRow('SELECT name, bio FROM users'));
 		self::assertSame('Ana', $first->name);
 		self::assertSame('Marina', $second->name);
 		self::assertSame('Chemistry', $second->bio);
-		self::assertCount(1, $session->flush()->getExecutedWrites());
+		$report = $session->lastReconciliation();
+		self::assertTrue($report->isIncomplete());
+		self::assertTrue($report->hasIssueFor($first, 'name', ReconciliationIssueKind::LateLocalEdit));
+		self::assertFalse($report->hasIssueFor($first, 'bio'));
+		self::assertCount(1, $report->issuesFor($second));
+		self::assertTrue($report->hasIssueFor($second, 'bio', ReconciliationIssueKind::LateLocalEdit));
+		$session->flush();
+		self::assertTrue($session->lastReconciliation()->isComplete());
+		self::assertSame(1, $writesByCommit[array_key_last($writesByCommit)]);
 		self::assertSame(['name' => 'Ana', 'bio' => 'Chemistry'], $db->fetchRow('SELECT name, bio FROM users'));
 		self::assertSame('Ana', $second->name);
 		self::assertSame('Chemistry', $first->bio);
-		self::assertSame([], $session->flush()->getExecutedWrites());
+		$writesByCommit = [];
+		$session->flush();
+		self::assertSame(0, array_sum($writesByCommit));
 	}
 
 	/** @return array{SqliteMemoryHarness, CollectionInterface} */

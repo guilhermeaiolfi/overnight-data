@@ -26,7 +26,7 @@ It is separate from:
 |---|---|
 | Table/column/relation metadata | Definition `Collection` |
 | Authoring + fetch (SQL, JOIN/SEPARATE, INTERNAL/SQL_ONLY) | `SelectQuery` / `SelectionList` / `LoadBranch` |
-| Instance tracking | `RepresentationState` |
+| Instance tracking | `TrackedRepresentation` |
 | Hydration naming only | Mapper |
 
 Query may import `RepresentationSchema` as the intentional path boundary (no separate `ProjectionLayout`). Fetch tags stay on Query.
@@ -203,7 +203,7 @@ Shape conversion only; not persistence provenance.
 
 ## Runtime: state, sync, adoption
 
-### RepresentationState
+### TrackedRepresentation
 
 Binds a schema to one object instance through concrete records keyed by source path and baseline values keyed by field path. Multiple instances may share one schema.
 
@@ -213,21 +213,13 @@ Binds a schema to one object instance through concrete records keyed by source p
 - Relation sync: relation schemas only  
 - Expression paths: ignored  
 
-`Session::sync($object, $schema)` walks the schema once (sources, then relations). Untracked roots still need a schema.
+The session captures edits during `flush()`. Use `adopt()` to attach an existing representation by identity. The session checks scalar aliases and source identities before accepting the graph.
 
-### Query hydrate
+### Writable results
 
-`QueryResultHydrator` binds sources and tracks relation branches using the prepared schema and identity overlay.
+`WritableProjectionHydrator` binds sources using the prepared schema and observed row identities. An absent optional join can produce null fields. A related value with no row identity cannot establish a writable binding. A failed adoption releases its provisional attachments so that the caller can correct and retry.
 
-See [`session-save-api.md`](./session-save-api.md) and [`writable-select-query-projections.md`](./writable-select-query-projections.md).
-
----
-
-## Open / next (not blocking this spec)
-
-- `query($schema)` reopen (0001 remainder) 
-
----
+See the [session guide](v2.md#public-runtime) and [projection tests](../../tests/ORM/Query/WritableProjectionHydratorTest.php).
 
 ## Non-goals
 

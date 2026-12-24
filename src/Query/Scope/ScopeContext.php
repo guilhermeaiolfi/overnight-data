@@ -9,7 +9,6 @@ use InvalidArgumentException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\MembershipCollectionsInterface;
 use ON\Data\Definition\Relation\RelationInterface;
-use ON\Data\Definition\RuntimeDefinition;
 use ON\Data\Query\Condition\ConditionList;
 use ON\Data\Query\Join;
 use ON\Data\Query\SelectQuery;
@@ -32,7 +31,7 @@ final readonly class ScopeContext
 		private ?ScopeSet $rootScopes = null,
 	) {
 		if ($rootCollection !== null) {
-			RuntimeDefinition::assertBuilt($rootCollection, self::class);
+			$rootCollection->assertBuilt(self::class);
 		}
 		if (($rootCollection === null) !== ($rootScopes === null)) {
 			throw new InvalidArgumentException('Root collection and root ScopeSet must both be provided or both omitted.');
@@ -80,7 +79,7 @@ final readonly class ScopeContext
 
 	public function withRootScopes(CollectionInterface $collection, ScopeSet $rootScopes): self
 	{
-		RuntimeDefinition::assertBuilt($collection, 'ScopeContext::withRootScopes()');
+		$collection->assertBuilt('ScopeContext::withRootScopes()');
 
 		return new self($this->scopes, $this->excluded, $collection, $rootScopes);
 	}

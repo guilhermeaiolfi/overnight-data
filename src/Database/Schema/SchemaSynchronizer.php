@@ -4,8 +4,6 @@ declare(strict_types=1);
 
 namespace ON\Data\Database\Schema;
 
-use ON\Data\Database\ConnectionInterface;
-use ON\Data\Database\DatabaseFamily;
 use ON\Data\Database\Schema\Ddl\DdlCompilerFactory;
 use ON\Data\Database\Schema\Ddl\DdlPlan;
 use ON\Data\Database\Schema\Diff\SchemaComparator;
@@ -13,9 +11,11 @@ use ON\Data\Database\Schema\Diff\SchemaDiff;
 use ON\Data\Database\Schema\Exception\DestructiveSchemaChangeException;
 use ON\Data\Database\Schema\Exception\SchemaException;
 use ON\Data\Database\Schema\Introspector\SchemaIntrospectorFactory;
-use ON\Data\Database\Sql\Dialect\DialectFactory;
 use ON\Data\Definition\Registry;
 use ON\Data\Mapper\ConversionGateway;
+use ON\Database\ConnectionInterface;
+use ON\Database\DatabaseFamily;
+use ON\Database\Sql\Dialect\DialectFactory;
 
 final class SchemaSynchronizer
 {

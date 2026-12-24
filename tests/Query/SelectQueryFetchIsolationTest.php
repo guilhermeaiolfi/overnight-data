@@ -6,11 +6,10 @@ namespace Tests\ON\Data\Query;
 
 use DateTimeImmutable;
 use ON\Data\Database\Exception\UnsupportedQueryException;
+use ON\Data\Database\Query\SelectExecutor;
 use ON\Data\Database\QueryExecutorInterface;
-use ON\Data\Database\Sql\SqlQueryExecutor;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Definitions;
-use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Query\Condition\ConditionTag;
 use ON\Data\Query\Result\WritableResultHandler;
 use ON\Data\Query\SelectQuery;
@@ -226,7 +225,7 @@ final class SelectQueryFetchIsolationTest extends TestCase
 			}
 		};
 		$harness = $this->database();
-		$backend = new SqlQueryExecutor($harness->connection, ConversionGateway::createDefault());
+		$backend = new SelectExecutor($harness->sql);
 		$executedQuery = null;
 		$executor = $this->createMock(QueryExecutorInterface::class);
 		$executor->expects(self::once())->method('fetchAll')->willReturnCallback(

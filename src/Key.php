@@ -9,7 +9,6 @@ use JsonSerializable;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Exception\CompositeKeyException;
 use ON\Data\Definition\Exception\InvalidPrimaryKeyException;
-use ON\Data\Definition\RuntimeDefinition;
 use Stringable;
 
 final readonly class Key implements Stringable, JsonSerializable
@@ -26,7 +25,7 @@ final readonly class Key implements Stringable, JsonSerializable
 		CollectionInterface $collection,
 		array $values,
 	) {
-		RuntimeDefinition::assertBuilt($collection, 'Key');
+		$collection->assertBuilt('Key');
 		$this->collection = $collection;
 		$primaryKey = $collection->getPrimaryKey();
 		if (array_is_list($values)) {
@@ -84,6 +83,12 @@ final readonly class Key implements Stringable, JsonSerializable
 	public function getValues(): array
 	{
 		return $this->values;
+	}
+
+	/** @return non-empty-array<string, string|int|float|bool> */
+	public function getColumnValues(): array
+	{
+		return array_combine($this->collection->getPrimaryKeyColumns(), $this->values);
 	}
 
 	public function getFieldValue(string $fieldName): string|int|float|bool

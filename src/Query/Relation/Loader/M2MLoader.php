@@ -53,15 +53,61 @@ final class M2MLoader extends AbstractLoader
 		$runtime->setQueryContext($branch, $query, $query);
 
 		$throughInnerAliases = [];
+		$throughAliasesByField = [];
 
 		foreach ($through->getInnerKeys() as $fieldName) {
-			$throughInnerAliases[] = $runtime->selectAuxiliaryColumn($branch, $throughSource->field($fieldName));
+			$alias = $runtime->selectAuxiliaryColumn($branch, $throughSource->field($fieldName));
+			$throughInnerAliases[] = $alias;
+			$throughAliasesByField[$fieldName] = $alias;
+		}
+
+		$throughCollection = $through->getCollection();
+		$targetCollection = $relation->getCollection();
+		$observing = $runtime->isObserving();
+		$throughColumnMap = [];
+		$throughRequiredFields = [];
+
+		if ($observing) {
+			$throughPkFields = $throughCollection->hasPrimaryKey() ? $throughCollection->getPrimaryKey() : [];
+			$throughRequiredFields = $throughPkFields !== [] ? $throughPkFields : $through->getInnerKeys();
+			$throughObservedFields = array_values(array_unique([
+				...$throughPkFields,
+				...$through->getInnerKeys(),
+				...$through->getOuterKeys(),
+			]));
+
+			foreach ($throughObservedFields as $fieldName) {
+				if (! isset($throughAliasesByField[$fieldName])) {
+					$throughAliasesByField[$fieldName] = $runtime->selectAuxiliaryColumn($branch, $throughSource->field($fieldName));
+				}
+				$throughColumnMap[$fieldName] = [
+					'alias' => $throughAliasesByField[$fieldName],
+					'column' => $throughCollection->getField($fieldName)->getColumn(),
+				];
+			}
+
+			$branch->requireFields($throughToTarget->getRightFields());
 		}
 
 		$parentFields = $parentToThrough->getLeftFields();
 		$runtime->collectWith(
 			$branch,
-			static function (RelationLoadBranch $branch, array $row) use ($parentFields, $throughInnerAliases): ?ResultRecord {
+			function (RelationLoadBranch $branch, array $row) use (
+				$runtime,
+				$parentFields,
+				$throughInnerAliases,
+				$observing,
+				$throughCollection,
+				$throughColumnMap,
+				$throughRequiredFields,
+			): ?ResultRecord {
+				if ($observing) {
+					$pivotRow = self::observedPivotRow($row, $throughColumnMap, $throughRequiredFields);
+					if ($pivotRow !== null) {
+						$runtime->observeRow($branch, $throughCollection, $pivotRow);
+					}
+				}
+
 				$record = $branch->ingestRecord($branch->extractRow($row));
 
 				if ($record === null) {
@@ -83,14 +129,23 @@ final class M2MLoader extends AbstractLoader
 				return $record;
 			},
 		);
-		$branch->requireFields($relation->getCollection()->getPrimaryKey());
+		$branch->requireFields($targetCollection->getPrimaryKey());
 		$parent->requireFields($parentFields);
-		$runtime->continueWith($branch, function (RelationLoadBranch $branch, LoadRuntime $runtime) use ($throughSource, $parentToThrough): void {
+
+		$runtime->observeKeys($branch, $parentFields, $throughToTarget->getRightFields());
+
+		$runtime->continueWith($branch, function (RelationLoadBranch $branch, LoadRuntime $runtime) use ($throughSource, $throughCollection, $parentToThrough): void {
 			$relationRef = $branch->getRelationRef();
 			$rightSource = static fn () => $throughSource;
 			if ($relationRef->getLimit() === null && ! $relationRef->hasOffset()) {
 				$this->applySeparateQueryOptions($branch);
-				$this->executeSeparateByReferences($branch, $runtime, $parentToThrough, rightSource: $rightSource);
+				$this->executeSeparateByReferences(
+					$branch,
+					$runtime,
+					$parentToThrough,
+					rightSource: $rightSource,
+					observeSliceCollection: $throughCollection,
+				);
 
 				return;
 			}
@@ -111,6 +166,7 @@ final class M2MLoader extends AbstractLoader
 					self::DERIVED_ALIAS,
 					through: $throughSource,
 				)->page($relationRef->getOffset(), $relationRef->getLimit()),
+				observeSliceCollection: $throughCollection,
 			);
 		});
 	}
@@ -180,6 +236,30 @@ final class M2MLoader extends AbstractLoader
 		);
 
 		return $target;
+	}
+
+	/**
+	 * @param array<string, mixed> $row
+	 * @param array<string, array{alias: string, column: string}> $columns
+	 * @param list<string> $identityFields
+	 * @return array<string, mixed>|null
+	 */
+	private static function observedPivotRow(array $row, array $columns, array $identityFields): ?array
+	{
+		foreach ($identityFields as $field) {
+			if (($row[$columns[$field]['alias']] ?? null) === null) {
+				return null;
+			}
+		}
+
+		$pivot = [];
+		foreach ($columns as ['alias' => $alias, 'column' => $column]) {
+			if (array_key_exists($alias, $row)) {
+				$pivot[$column] = $row[$alias];
+			}
+		}
+
+		return $pivot;
 	}
 
 	private function through(RelationRef $relation, M2MRelation $definition): M2MThrough

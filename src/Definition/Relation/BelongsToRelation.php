@@ -8,8 +8,6 @@ use InvalidArgumentException;
 use ON\Data\Definition\Build\DefinitionBuildContext;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
-use ON\Data\ORM\Relation\Persistence\BelongsToPersistencePlanner;
-use ON\Data\Query\Relation\Loader\BelongsToLoader;
 use ON\Data\Support\DefinitionNode;
 
 /**
@@ -38,16 +36,6 @@ class BelongsToRelation extends AbstractRelation
 	protected static function defaultNullable(): bool
 	{
 		return true;
-	}
-
-	protected static function defaultLoader(): ?string
-	{
-		return BelongsToLoader::class;
-	}
-
-	protected static function defaultPersistencePlanner(): ?string
-	{
-		return BelongsToPersistencePlanner::class;
 	}
 
 	public function generate(DefinitionBuildContext $context): void
@@ -137,5 +125,10 @@ class BelongsToRelation extends AbstractRelation
 				onUpdate: $this->getExplicitOnUpdate(),
 			),
 		];
+	}
+
+	public function foreignKeyOnOwner(): bool
+	{
+		return true;
 	}
 }

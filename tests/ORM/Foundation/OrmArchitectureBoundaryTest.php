@@ -4,10 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\ORM\Foundation;
 
-use ON\Data\ORM\Persistence\CommandInterface;
-use ON\Data\ORM\Persistence\DeleteCommand;
-use ON\Data\ORM\Persistence\InsertCommand;
-use ON\Data\ORM\Persistence\UpdateCommand;
+use ON\Data\ORM\Planning\Command;
 use PHPUnit\Framework\TestCase;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
@@ -35,18 +32,9 @@ final class OrmArchitectureBoundaryTest extends TestCase
 
 	public function testPersistenceCommandsRemainNeutralDataObjects(): void
 	{
-		$commandClasses = [
-			InsertCommand::class,
-			UpdateCommand::class,
-			DeleteCommand::class,
-		];
-
-		foreach ($commandClasses as $commandClass) {
-			$reflection = new ReflectionClass($commandClass);
-
-			self::assertTrue($reflection->implementsInterface(CommandInterface::class));
-			self::assertFalse($reflection->hasMethod('execute'));
-		}
+		$reflection = new ReflectionClass(Command::class);
+		self::assertFalse($reflection->hasMethod('execute'));
+		self::assertFalse($reflection->hasMethod('commit'));
 	}
 
 	public function testPersistenceLayerDoesNotContainDatabaseSpecificCode(): void
@@ -94,13 +82,11 @@ final class OrmArchitectureBoundaryTest extends TestCase
 	public function testCorePersistenceLayerRemainsRelationTypeAgnostic(): void
 	{
 		$files = [
-			'ChangeSet.php',
-			'Internal/FlushAttempt.php',
-			'FlushPlanner.php',
-			'FlushExecutor.php',
-			'FlushPlan.php',
-			'RowEffect.php',
-			'RowTarget.php',
+			'Write/ChangeSet.php',
+			'Planning/Attempt.php',
+			'Planning/Command.php',
+			'Execution/FlushExecutor.php',
+			'Persistence/Session.php',
 		];
 		$forbiddenPatterns = [
 			'M2MRelation',
@@ -114,7 +100,7 @@ final class OrmArchitectureBoundaryTest extends TestCase
 			'getThrough',
 		];
 
-		$persistenceRoot = dirname(__DIR__, 3) . '/src/ORM/Persistence';
+		$persistenceRoot = dirname(__DIR__, 3) . '/src/ORM';
 		foreach ($files as $fileName) {
 			$path = $persistenceRoot . '/' . $fileName;
 			self::assertFileExists($path);
@@ -157,8 +143,6 @@ final class OrmArchitectureBoundaryTest extends TestCase
 		$projectRoot = dirname(__DIR__, 3);
 		$paths = [
 			$projectRoot . '/src/DataRuntime.php',
-			$projectRoot . '/src/ORM/Session.php',
-			$projectRoot . '/src/ORM/SessionContext.php',
 			$projectRoot . '/src/ORM/Persistence',
 			$projectRoot . '/src/ORM/Record',
 			$projectRoot . '/src/ORM/Relation',
@@ -196,24 +180,5 @@ final class OrmArchitectureBoundaryTest extends TestCase
 				}
 			}
 		}
-	}
-
-	public function testFlushPlannerDoesNotDependOnSessionCheckpoint(): void
-	{
-		$path = dirname(__DIR__, 3) . '/src/ORM/Persistence/FlushPlanner.php';
-		$contents = file_get_contents($path);
-		self::assertIsString($contents);
-		self::assertStringNotContainsString('SessionCheckpoint', $contents, $path);
-		self::assertStringNotContainsString('->checkpoint(', $contents, $path);
-		self::assertStringNotContainsString('->atomic(', $contents, $path);
-	}
-
-	public function testSessionCheckpointDoesNotUseReflection(): void
-	{
-		$path = dirname(__DIR__, 3) . '/src/ORM/SessionCheckpoint.php';
-		$contents = file_get_contents($path);
-		self::assertIsString($contents);
-		self::assertStringNotContainsString('ReflectionClass', $contents, $path);
-		self::assertStringNotContainsString('ReflectionProperty', $contents, $path);
 	}
 }

@@ -39,7 +39,12 @@ final class HasManyLoader extends AbstractLoader
 
 		if (! $this->usesLimitOffset($branch)) {
 			$this->applySeparateQueryOptions($branch);
-			$this->executeSeparateByReferences($branch, $runtime, $pairing);
+			$this->executeSeparateByReferences(
+				$branch,
+				$runtime,
+				$pairing,
+				observeSliceCollection: $branch->getCollection(),
+			);
 
 			return;
 		}
@@ -51,6 +56,7 @@ final class HasManyLoader extends AbstractLoader
 			$runtime,
 			$pairing,
 			finalize: fn (SelectQuery $query): SelectQuery => $this->rankedQuery($branch, $query, $orderBy),
+			observeSliceCollection: $branch->getCollection(),
 		);
 	}
 

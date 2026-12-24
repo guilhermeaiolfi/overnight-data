@@ -5,10 +5,7 @@ declare(strict_types=1);
 namespace ON\Data\Schema;
 
 use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\Definition\RuntimeDefinition;
-use ON\Data\Key;
 use ON\Data\Schema\Exception\InvalidSchemaException;
-use stdClass;
 
 /**
  * Path + persistence provenance graph for one representation shape: a root
@@ -43,7 +40,7 @@ final class RepresentationSchema
 	public function __construct(
 		private CollectionInterface $collection,
 	) {
-		RuntimeDefinition::assertBuilt($collection, 'RepresentationSchema');
+		$collection->assertBuilt('RepresentationSchema');
 	}
 
 	public static function forPrimaryKey(CollectionInterface $collection): self
@@ -54,16 +51,6 @@ final class RepresentationSchema
 		}
 
 		return $schema;
-	}
-
-	public static function representationForKey(Key $key): object
-	{
-		$representation = new stdClass();
-		foreach ($key->getValues() as $fieldName => $value) {
-			$representation->{$fieldName} = $value;
-		}
-
-		return $representation;
 	}
 
 	public function getCollection(): CollectionInterface

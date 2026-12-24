@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace ON\Data\Query\QueryFunction;
 
-use ON\Data\Database\DatabaseFamily;
+use ON\Database\DatabaseFamily;
 use RuntimeException;
 
 final class UnsupportedQueryFunctionException extends RuntimeException

@@ -1,0 +1,306 @@
+<?php
+
+declare(strict_types=1);
+
+namespace ON\Data\ORM\Write;
+
+use InvalidArgumentException;
+use LogicException;
+use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\ORM\Execution\Outcome;
+use ON\Data\ORM\Planning\ExpectedAffectedRows;
+use ON\Data\ORM\Record\Record;
+use function ON\Data\ORM\Support\assertConditionBelongsToCollection;
+use function ON\Data\ORM\Support\collectionFieldRef;
+use ON\Data\ORM\Support\FieldValues;
+use ON\Data\ORM\Support\ReturningFields;
+use ON\Data\ORM\Support\WhereArguments;
+use ON\Data\Query\Condition\ConditionTag;
+use ON\Database\Query\Condition\ConditionInterface;
+use ON\Database\Query\Condition\ConditionList;
+use ON\Database\Query\Expression\ColumnExpr;
+use ON\Database\Query\Tag\TagSet;
+use UnitEnum;
+
+/**
+ * 2/5 — ChangeSet
+ *
+ * Pacote de intenção sobre um Record (individual) ou CollectionInterface (conjunto).
+ * Usa diretamente ON\Data\Query\Condition\ConditionList com tags e metadados nativos.
+ *
+ * - Fluente durante construção; congelado via freeze() ao entrar no Planning/schedule().
+ * - Congelamento isola a lista interna mesmo se o chamador reteve referência anterior a conditions().
+ * - Rastreia condições explícitas do usuário por referência (tags organizam, nunca provam alcance sozinhas).
+ */
+final class ChangeSet
+{
+	public readonly FieldValues $values;
+	public readonly ReturningFields $returning;
+
+	private ConditionList $conditions;
+	private ?ConditionList $frozenConditions = null;
+	private ExpectedAffectedRows $expectedRows;
+	private bool $allowAll = false;
+	private bool $frozen = false;
+	private ?int $submissionPhase = null;
+
+	/** @var list<ConditionInterface> Condições explicitamente fornecidas via where()/whereTagged(). */
+	private array $explicitUserConditions = [];
+
+	/** @var list<RelationLink|RelationReplace> */
+	private array $relations = [];
+
+	private function __construct(
+		public readonly Record|CollectionInterface $target,
+		public readonly ?ChangeOperation $operation,
+		public readonly Origin $origin,
+		public readonly ?Outcome $causedBy = null,
+		public readonly ?UnitEnum $permission = null,
+	) {
+		if ($operation === ChangeOperation::Create && $target instanceof CollectionInterface) {
+			throw new InvalidArgumentException('ChangeOperation::Create requires a Record target, not a CollectionInterface.');
+		}
+
+		$this->values = new FieldValues($origin);
+		$this->returning = new ReturningFields();
+		$this->conditions = new ConditionList();
+		$this->expectedRows = $target instanceof Record
+			? ExpectedAffectedRows::exactly(1)
+			: ExpectedAffectedRows::any();
+	}
+
+	public static function create(Record $record, Origin $origin = Origin::User, ?Outcome $causedBy = null): self
+	{
+		return new self($record, ChangeOperation::Create, $origin, $causedBy);
+	}
+
+	public static function update(Record|CollectionInterface $target, Origin $origin = Origin::User, ?Outcome $causedBy = null): self
+	{
+		return new self($target, ChangeOperation::Update, $origin, $causedBy);
+	}
+
+	public static function delete(Record|CollectionInterface $target, Origin $origin = Origin::User, ?Outcome $causedBy = null): self
+	{
+		return new self($target, ChangeOperation::Delete, $origin, $causedBy);
+	}
+
+	/** @internal */
+	public static function forPermission(Record $record, ChangeOperation $operation, UnitEnum $permission): self
+	{
+		return new self($record, $operation, Origin::User, permission: $permission);
+	}
+
+	/** ChangeSet puramente relacional (sem escrita escalar padrão no dono; operation === null). */
+	public static function relational(Record $owner, Origin $origin = Origin::User): self
+	{
+		return new self($owner, null, $origin);
+	}
+
+	public function collection(): CollectionInterface
+	{
+		return $this->target instanceof Record ? $this->target->collection : $this->target;
+	}
+
+	public function record(): ?Record
+	{
+		return $this->target instanceof Record ? $this->target : null;
+	}
+
+	public function isCollective(): bool
+	{
+		return $this->target instanceof CollectionInterface;
+	}
+
+	/** @internal Batch position relative to submitted replacements and bulk writes. */
+	public function atSubmissionPhase(int $phase): self
+	{
+		$this->assertMutable();
+		$this->submissionPhase = $phase;
+
+		return $this;
+	}
+
+	/** @internal */
+	public function submissionPhase(): ?int
+	{
+		return $this->submissionPhase;
+	}
+
+	public function field(string $name): ColumnExpr
+	{
+		return collectionFieldRef($this->collection(), $name);
+	}
+
+	/**
+	 * Atalho fluente para $this->values->set(...).
+	 *
+	 * @param string|array<string, mixed> $fieldOrMap
+	 */
+	public function set(string|array $fieldOrMap, mixed $value = null): self
+	{
+		$this->assertMutable();
+		$this->values->set($fieldOrMap, $value, $this->origin);
+
+		return $this;
+	}
+
+	/**
+	 * Adiciona condições explícitas do usuário com parser unificado:
+	 * where($cond), where($a, $b), where($a, $b, 'tenant'), where($a, $b, tag: 'tenant'),
+	 * suportando BackedEnum, lista de tags e TagSet. Valida tudo antes de mutar.
+	 */
+	public function where(mixed ...$args): self
+	{
+		$parsed = WhereArguments::parse($args, 'ChangeSet::where');
+
+		return $this->addExplicitConditions($parsed['conditions'], $parsed['tags'] ?? TagSet::of(ConditionTag::USER));
+	}
+
+	/** @internal Preserve metadata from a captured filter while validating the write target. */
+	public function addExplicitConditions(array $conditions, TagSet $tags, array $meta = []): self
+	{
+		$this->assertMutable();
+		if ($this->operation === ChangeOperation::Create) {
+			throw new InvalidArgumentException('ChangeSet::create() cannot carry WHERE conditions.');
+		}
+		foreach ($conditions as $condition) {
+			$this->assertConditionTarget($condition);
+		}
+		foreach ($conditions as $condition) {
+			$this->explicitUserConditions[] = $condition;
+			$this->conditions->add($condition, $tags, $meta);
+		}
+
+		return $this;
+	}
+
+	/**
+	 * Expõe a ConditionList real com tags, metadados e operações nativas.
+	 * Após freeze(), devolve sempre cópia desacoplada (mutação externa não afeta o ChangeSet congelado).
+	 */
+	public function conditions(): ConditionList
+	{
+		if ($this->frozenConditions !== null) {
+			return self::cloneConditionList($this->frozenConditions);
+		}
+
+		return $this->conditions;
+	}
+
+	/**
+	 * @internal
+	 * @return list<ConditionInterface>
+	 */
+	public function explicitUserConditions(): array
+	{
+		return $this->explicitUserConditions;
+	}
+
+	/** Opt-in explícito para Update/Delete coletivo sem filtro de usuário. */
+	public function all(): self
+	{
+		$this->assertMutable();
+		if (! $this->isCollective()) {
+			throw new LogicException('ChangeSet::all() is only meaningful for collective targets.');
+		}
+
+		$this->allowAll = true;
+
+		return $this;
+	}
+
+	public function allowsAll(): bool
+	{
+		return $this->allowAll;
+	}
+
+	public function expect(ExpectedAffectedRows $expectedRows): self
+	{
+		$this->assertMutable();
+		$this->expectedRows = $expectedRows;
+
+		return $this;
+	}
+
+	public function expectedRows(): ExpectedAffectedRows
+	{
+		return $this->expectedRows;
+	}
+
+	public function link(string $relation, Record $target, ?Origin $origin = null): RelationLink
+	{
+		$this->assertMutable();
+		$item = new RelationLink($relation, 'link', $target, $origin ?? $this->origin);
+		$this->relations[] = $item;
+
+		return $item;
+	}
+
+	public function unlink(string $relation, Record $target, ?Origin $origin = null): RelationLink
+	{
+		$this->assertMutable();
+		$item = new RelationLink($relation, 'unlink', $target, $origin ?? $this->origin);
+		$this->relations[] = $item;
+
+		return $item;
+	}
+
+	/** @param list<Record> $targets */
+	public function replace(string $relation, array $targets, ?Origin $origin = null, ?int $submissionPhase = null): RelationReplace
+	{
+		$this->assertMutable();
+		$item = new RelationReplace($relation, $targets, $origin ?? $this->origin, $submissionPhase);
+		$this->relations[] = $item;
+
+		return $item;
+	}
+
+	/** @return list<RelationLink|RelationReplace> */
+	public function relations(): array
+	{
+		return $this->relations;
+	}
+
+	public function isFrozen(): bool
+	{
+		return $this->frozen;
+	}
+
+	/** Congela o ChangeSet e todas as suas coleções internas, isolando referências retidas à ConditionList. */
+	public function freeze(): void
+	{
+		if ($this->frozen) {
+			return;
+		}
+
+		if ($this->operation === ChangeOperation::Create && $this->conditions->count() > 0) {
+			throw new LogicException('ChangeSet::create() cannot carry WHERE conditions.');
+		}
+
+		foreach ($this->conditions->getAll() as $condition) {
+			$this->assertConditionTarget($condition);
+		}
+
+		$this->frozenConditions = self::cloneConditionList($this->conditions);
+		$this->frozen = true;
+		$this->values->freeze();
+		$this->returning->freeze();
+	}
+
+	private function assertConditionTarget(ConditionInterface $condition): void
+	{
+		assertConditionBelongsToCollection($condition, $this->collection());
+	}
+
+	private static function cloneConditionList(ConditionList $list): ConditionList
+	{
+		return $list->cloneList();
+	}
+
+	private function assertMutable(): void
+	{
+		if ($this->frozen) {
+			throw new LogicException('Cannot modify a frozen ChangeSet.');
+		}
+	}
+}

@@ -7,18 +7,21 @@ namespace Tests\ON\Data\Database\Sql;
 use DateTimeImmutable;
 use ON\Data\Database\Exception\QueryExecutionException;
 use ON\Data\Database\Exception\UnsupportedQueryException;
+use ON\Data\Database\Query\SelectTranslator;
 use ON\Data\Database\SqlRuntimeFactory;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
+use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Query\Expression\SubqueryExpression;
 use function ON\Data\Query\query;
+use ON\Data\Query\Relation\Loader\HasManyLoader;
 use ON\Data\Query\SelectQuery;
 use function ON\Data\Query\x;
+use ON\Database\Database;
 use PDO;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
-use ReflectionClass;
 use Tests\ON\Data\Fixture\CustomRelation;
 
 #[RequiresPhpExtension('pdo_sqlite')]
@@ -866,7 +869,7 @@ final class SqlQueryExecutionTest extends TestCase
 		$users->field('profile', 'json')->column('profile_json')->nullable(true);
 		$users->field('nickname', 'string')->nullable(true);
 		$users->field('score', 'int');
-		$users->relation('posts', CustomRelation::class)
+		$users->relation('posts', CustomRelation::class)->metadata('query.loader', HasManyLoader::class)
 			->collection('posts')
 			->innerKey('id')
 			->outerKey('userId');
@@ -879,7 +882,7 @@ final class SqlQueryExecutionTest extends TestCase
 		$posts->field('title', 'string');
 		$posts->field('amount', 'float');
 		$posts->field('published', 'bool');
-		$posts->relation('author', CustomRelation::class)
+		$posts->relation('author', CustomRelation::class)->metadata('query.loader', HasManyLoader::class)
 			->collection('users')
 			->innerKey('userId')
 			->outerKey('id');
@@ -910,14 +913,8 @@ final class SqlQueryExecutionTest extends TestCase
 
 	private function compileSql(SelectQuery $query): string
 	{
-		$databaseReflection = new ReflectionClass($this->database);
-		$executorProperty = $databaseReflection->getProperty('queryExecutor');
-		$executor = $executorProperty->getValue($this->database);
+		[$builder] = (new SelectTranslator(Database::fromPdo($this->pdo), ConversionGateway::createDefault()))->translate($query);
 
-		$executorReflection = new ReflectionClass($executor);
-		$compilerProperty = $executorReflection->getProperty('compiler');
-		$compiler = $compilerProperty->getValue($executor);
-
-		return $compiler->compile($query)->sql;
+		return $builder->toSql()->sql();
 	}
 }

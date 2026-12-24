@@ -1,0 +1,120 @@
+<?php
+
+declare(strict_types=1);
+
+namespace ON\Data\ORM\Representation;
+
+use Closure;
+use LogicException;
+use ON\Data\ORM\Record\Record;
+use ON\Data\ORM\Sync\SyncObservation;
+use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
+use Throwable;
+use WeakMap;
+
+/**
+ * Tracks writable projections for one session by DTO identity without keeping DTOs alive.
+ *
+ * Hydration registers projections atomically. Sync and reconciliation use the same
+ * participation rules over the tracked DTOs.
+ */
+final class ProjectionTracker
+{
+	/** @var WeakMap<object, TrackedRepresentation> */
+	private WeakMap $representations;
+
+	/** @var list<object>|null */
+	private ?array $attachedDuringRead = null;
+
+	public function __construct()
+	{
+		$this->representations = new WeakMap();
+	}
+
+	public function atomicRead(Closure $read): void
+	{
+		if ($this->attachedDuringRead !== null) {
+			throw new LogicException('Nested hydration is not supported.');
+		}
+		$this->attachedDuringRead = [];
+
+		try {
+			$read();
+		} catch (Throwable $error) {
+			foreach ($this->attachedDuringRead as $dto) {
+				unset($this->representations[$dto]);
+			}
+
+			throw $error;
+		} finally {
+			$this->attachedDuringRead = null;
+		}
+	}
+
+	/** Vincula uma TrackedRepresentation (com RepresentationSchema obrigatório) ao DTO. */
+	public function attach(object $dto, TrackedRepresentation $tracked): void
+	{
+		if ($this->attachedDuringRead !== null && ! isset($this->representations[$dto])) {
+			$this->attachedDuringRead[] = $dto;
+		}
+		$this->representations[$dto] = $tracked;
+	}
+
+	/**
+	 * Registra baseline/cobertura relacional apenas na representação (nunca em Record).
+	 *
+	 * @param list<Record> $members
+	 */
+	public function trackRelation(
+		object $dto,
+		string $relation,
+		RelationCoverage $coverage,
+		array $members,
+		bool $singular = false,
+		bool $filtered = false,
+		?string $orderSpec = null,
+		?string $relationName = null,
+		bool $storesRecords = false,
+	): void {
+		$this->representations[$dto]->setRelationBaseline($relation, $coverage, $members, $singular, $filtered, $orderSpec, $relationName, $storesRecords);
+	}
+
+	/** Exclui a representação de sync/reconciliação automática, preservando a identidade conhecida do Record. */
+	public function ignore(object $dto): void
+	{
+		if (isset($this->representations[$dto])) {
+			$this->representations[$dto]->ignored = true;
+		}
+	}
+
+	public function recordOf(object $dto): ?Record
+	{
+		return isset($this->representations[$dto]) ? $this->representations[$dto]->rootRecord() : null;
+	}
+
+	public function trackedOf(object $dto): ?TrackedRepresentation
+	{
+		return $this->representations[$dto] ?? null;
+	}
+
+	/**
+	 * Critério único de participação por fase, iterando a WeakMap uma única vez (zero listas intermediárias, zero seen):
+	 * - elegível (!ignored): participa de escalares e relações (includeRelations: true);
+	 * - ignorado presente em $evidence: participa apenas de escalares nesta tentativa (includeRelations: false).
+	 *
+	 * @return iterable<object, array{tracked: TrackedRepresentation, includeRelations: bool}>
+	 */
+	public function participating(?SyncObservation $evidence = null): iterable
+	{
+		foreach ($this->representations as $dto => $tracked) {
+			if (! $tracked->ignored) {
+				yield $dto => ['tracked' => $tracked, 'includeRelations' => true];
+
+				continue;
+			}
+			if ($evidence?->isExplicitUpdate($dto)) {
+				yield $dto => ['tracked' => $tracked, 'includeRelations' => false];
+			}
+		}
+	}
+}

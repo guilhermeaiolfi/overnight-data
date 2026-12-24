@@ -4,14 +4,10 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\ORM\Representation\Schema;
 
+use InvalidArgumentException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Relation\M2MRelation;
-use ON\Data\ORM\Exception\SyncException;
-use ON\Data\ORM\Record\RecordState;
-use ON\Data\ORM\Relation\ToManyRelationState;
-use ON\Data\ORM\Representation\State\RepresentationState;
-use ON\Data\ORM\Session;
 use ON\Data\Query\Schema\QueryRepresentationSchemaCompiler;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Schema\RepresentationFieldSchema;
@@ -19,7 +15,7 @@ use ON\Data\Schema\RepresentationRelationSchema;
 use ON\Data\Schema\RepresentationSchema;
 use PHPUnit\Framework\TestCase;
 use Tests\ON\Data\ORM\Support\OrmFixture;
-use Tests\ON\Data\Support\RecordingCommandExecutor;
+use Tests\ON\Data\Smoke\Support\SqliteMemoryHarness;
 
 final class RepresentationSchemaCompilationArchitectureTest extends TestCase
 {
@@ -96,30 +92,6 @@ final class RepresentationSchemaCompilationArchitectureTest extends TestCase
 		self::assertDirectoryDoesNotExist($root . '/src/ORM/Representation/Schema/Shape');
 	}
 
-	public function testSessionDoesNotExposeDurableProjectionStores(): void
-	{
-		$methods = get_class_methods(Session::class);
-
-		foreach ([
-			'getProjectionSources',
-			'getProjectionRecords',
-			'getProjectionRelations',
-			'trackProjectionSource',
-			'trackProjectionRelation',
-			'projection',
-			'detach',
-		] as $method) {
-			self::assertNotContains($method, $methods);
-		}
-
-		self::assertContains('getRecords', $methods);
-		self::assertContains('getRepresentations', $methods);
-		self::assertContains('getRelations', $methods);
-		self::assertContains('update', $methods);
-		self::assertContains('schemaOf', $methods);
-		self::assertContains('relation', $methods);
-	}
-
 	public function testSelectQueryProjectionReturnsCompiledRepresentationSchema(): void
 	{
 		$users = $this->users();
@@ -150,79 +122,60 @@ final class RepresentationSchemaCompilationArchitectureTest extends TestCase
 		self::assertSame('name', $viaProjection->getField('name')->getFieldName());
 	}
 
-	public function testSessionUpdateFromSyncTracksDtoAsExisting(): void
+	public function testSessionUpdatesExistingDtoUsingQueryProjection(): void
 	{
 		$users = $this->users();
-		$session = new Session(new RecordingCommandExecutor());
-		$query = new SelectQuery($users);
-		$query->select($query->id, $query->name);
-		$map = $query->projection();
+		$db = SqliteMemoryHarness::create();
+		$db->exec('CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)');
+		$db->exec("INSERT INTO users VALUES (10, 'Before')");
+		$session = $db->database->session();
+		$query = $session->query($users);
+		$schema = $query->select($query->id, $query->name)->projection();
 		$dto = $this->representation(['id' => 10, 'name' => 'Ada']);
 
-		$builder = $session->update($dto, $map);
-		$result = $session->sync($dto);
-
-		self::assertSame($dto, $builder->getRepresentation());
-		self::assertSame($map, $builder->getIntent()->getSchema());
-		self::assertSame($users, $map->getCollection());
-		// DTO values are applied as dirty during flat adopt; sync may be a no-op.
-		self::assertFalse($result->hasChanges());
-
-		$tracked = $session->getRepresentations()->get($dto);
-		self::assertInstanceOf(RepresentationState::class, $tracked);
-		$record = $tracked->getSingleRecord();
-		self::assertInstanceOf(RecordState::class, $record);
-		self::assertTrue($record->isDirty());
-		self::assertSame(['id' => 10], $record->getKey()?->getValues());
-		self::assertSame('Ada', $record->getValue('name'));
+		$session->update($dto, $schema);
+		self::assertTrue($session->flush());
+		self::assertSame([['id' => 10, 'name' => 'Ada']], $db->sql->fetchAll('SELECT id, name FROM users'));
 	}
 
-	public function testSchemaOfReturnsTrackedRepresentationSchema(): void
+	public function testAdoptionRetainsTheSuppliedRepresentationSchema(): void
 	{
-		$session = new Session(new RecordingCommandExecutor());
-		$users = $this->users();
-		$schema = $this->userSchemaWithId();
+		$session = SqliteMemoryHarness::create()->database->session();
+		$query = $session->query($this->users());
+		$schema = $query->select($query->id, $query->name)->projection();
 		$dto = $this->representation(['id' => 10, 'name' => 'Ada']);
-		$record = RecordState::clean($users->getKey(10), ['id' => 10, 'name' => 'Ada']);
-		$session->getRecords()->add($record);
-		$this->adoptWithRecord($session, $dto, $schema, $record);
+		$session->adopt($dto, $schema);
 
-		self::assertSame($schema, $session->schemaOf($dto));
-		self::assertSame(['id', 'name'], $session->schemaOf($dto)->getPaths());
+		self::assertSame($schema, $session->representations->trackedOf($dto)?->schema);
+		self::assertSame(['id', 'name'], $schema->getPaths());
 	}
 
-	public function testSchemaOfThrowsWhenRepresentationIsNotTracked(): void
+	public function testUpdateWithoutSchemaRejectsUntrackedDto(): void
 	{
-		$session = new Session(new RecordingCommandExecutor());
-
-		$this->expectException(SyncException::class);
-		$this->expectExceptionMessage('not tracked');
-
-		$session->schemaOf($this->representation(['name' => 'Ada']));
+		$session = SqliteMemoryHarness::create()->database->session();
+		$this->expectException(InvalidArgumentException::class);
+		$this->expectExceptionMessage('Untracked DTO');
+		$session->update($this->representation(['name' => 'Ada']));
 	}
 
 	public function testDetachWithIdentifyUnlinksM2MTargetWithoutDeletingIt(): void
 	{
 		[$users, $tags] = $this->usersWithTags();
-		$session = new Session(new RecordingCommandExecutor());
-		$ownerRecord = RecordState::clean($users->getKey(10), ['id' => 10, 'name' => 'Ada']);
-		$session->getRecords()->add($ownerRecord);
+		$db = SqliteMemoryHarness::create();
+		$db->exec('CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)');
+		$db->exec('CREATE TABLE tags (id INTEGER PRIMARY KEY, label TEXT)');
+		$db->exec('CREATE TABLE user_tag (user_id INTEGER, tag_id INTEGER)');
+		$db->exec("INSERT INTO users VALUES (10, 'Ada')");
+		$db->exec("INSERT INTO tags VALUES (3, 'PHP')");
+		$db->exec('INSERT INTO user_tag VALUES (10, 3)');
+		$session = $db->database->session();
 		$owner = $this->representation(['id' => 10, 'name' => 'Ada']);
-		$this->adoptWithRecord($session, $owner, $this->ownerSchemaWithTags($users, $tags), $ownerRecord);
+		$session->adopt($owner, $this->ownerSchemaWithTags($users, $tags));
 
-		$tag = $session->identify($tags, ['id' => 3]);
-		$session->relation($owner, 'tags')->detach($tag);
-
-		$relation = $session->getRelations()->get($ownerRecord, 'tags');
-		self::assertInstanceOf(ToManyRelationState::class, $relation);
-		$removed = $relation->getRemoved();
-		self::assertCount(1, $removed);
-		$tagRecord = $session->getRepresentations()->get($tag)->getSingleRecord();
-		self::assertInstanceOf(RecordState::class, $tagRecord);
-		self::assertSame($tagRecord, $removed[0]);
-		self::assertTrue($session->getRepresentations()->has($tag));
-		self::assertFalse($tagRecord->isRemoved());
-		self::assertTrue($tagRecord->isClean());
+		$session->relation($owner, 'tags')->detach($session->identify($tags, 3));
+		self::assertTrue($session->flush());
+		self::assertNull($db->fetchRow('SELECT tag_id FROM user_tag'));
+		self::assertSame(['label' => 'PHP'], $db->fetchRow('SELECT label FROM tags WHERE id = 3'));
 	}
 
 	/**

@@ -14,9 +14,6 @@ use ON\Data\Definition\Relation\ForeignKeySpec;
 use ON\Data\Definition\Relation\RelationCardinality;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Definition\Relation\RelationKeyPairing;
-use ON\Data\ORM\Relation\Persistence\RelationPersistencePlannerInterface;
-use ON\Data\Query\Relation\Loader\HasManyLoader;
-use ON\Data\Query\Relation\Loader\LoaderInterface;
 use ON\Data\Support\DefinitionNode;
 
 final class CustomOwnedRelation extends DefinitionNode implements RelationInterface
@@ -223,54 +220,6 @@ final class CustomOwnedRelation extends DefinitionNode implements RelationInterf
 	public function getKeyPairing(): RelationKeyPairing
 	{
 		return RelationKeyPairing::from($this->getInnerKeys(), $this->getOuterKeys());
-	}
-
-	public function loader(string $loader): self
-	{
-		$this->assertMutable();
-
-		if (! is_a($loader, LoaderInterface::class, true)) {
-			throw new LogicException(sprintf('Relation "%s" loader must implement %s.', $this->getName(), LoaderInterface::class));
-		}
-
-		return $this->set('loader', $loader);
-	}
-
-	public function getLoader(): string
-	{
-		$loader = $this->getString('loader', HasManyLoader::class);
-
-		if ($loader === '' || ! is_a($loader, LoaderInterface::class, true)) {
-			throw new LogicException(sprintf('Relation "%s" loader must implement %s.', $this->getName(), LoaderInterface::class));
-		}
-
-		return $loader;
-	}
-
-	public function persistencePlanner(string $planner): self
-	{
-		$this->assertMutable();
-
-		if (! is_a($planner, RelationPersistencePlannerInterface::class, true)) {
-			throw new LogicException(sprintf('Relation "%s" persistence planner must implement %s.', $this->getName(), RelationPersistencePlannerInterface::class));
-		}
-
-		return $this->set('persistencePlanner', $planner);
-	}
-
-	public function getPersistencePlanner(): ?string
-	{
-		$planner = $this->getNullableString('persistencePlanner');
-
-		if ($planner === null) {
-			return null;
-		}
-
-		if ($planner === '' || ! is_a($planner, RelationPersistencePlannerInterface::class, true)) {
-			throw new LogicException(sprintf('Relation "%s" persistence planner must implement %s.', $this->getName(), RelationPersistencePlannerInterface::class));
-		}
-
-		return $planner;
 	}
 
 	/**

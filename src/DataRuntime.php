@@ -6,14 +6,13 @@ namespace ON\Data;
 
 use LogicException;
 use ON\Data\Behavior\BehaviorResolver;
+use ON\Data\Database\Query\SelectExecutor;
 use ON\Data\Database\QueryExecutorInterface;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Registry;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Operation\Execution;
-use ON\Data\Operation\WriteValidatorInterface;
-use ON\Data\ORM\Persistence\CommandExecutorInterface;
-use ON\Data\ORM\Persistence\FlushObserverInterface;
-use ON\Data\ORM\Session;
+use ON\Data\ORM\Persistence\Session;
 use ON\Data\Query\DerivedSelectQuery;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\Scope\ScopeSet;
@@ -21,28 +20,38 @@ use ON\Data\Query\SelectQuery;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Support\ServiceResolverInterface;
 use ON\Data\Support\SimpleServiceResolver;
+use ON\Database\Database;
 use UnitEnum;
 
 final class DataRuntime
 {
-	private readonly ConversionGateway $gateway;
-
 	private ScopeContext $scopeContext;
 	private Execution $execution;
 
-	public function __construct(
+	private function __construct(
 		private readonly QueryExecutorInterface $queryExecutor,
-		private readonly CommandExecutorInterface $commandExecutor,
-		?ConversionGateway $gateway = null,
+		private readonly Database $database,
+		private readonly ConversionGateway $gateway,
 		ScopeSet|ScopeContext|null $scopes = null,
 		private ?ServiceResolverInterface $services = null,
 		?BehaviorResolver $behaviors = null,
 	) {
 		$this->execution = new Execution($services ?? $behaviors?->getServices() ?? new SimpleServiceResolver(), behaviors: $behaviors);
-		$this->gateway = $gateway ?? ConversionGateway::createDefault();
 		$this->scopeContext = $scopes instanceof ScopeContext
 			? $scopes
 			: ScopeContext::fromSet($scopes);
+	}
+
+	public static function fromDatabase(
+		Database $database,
+		?ConversionGateway $gateway = null,
+		ScopeSet|ScopeContext|null $scopes = null,
+		?ServiceResolverInterface $services = null,
+		?BehaviorResolver $behaviors = null,
+	): self {
+		$gateway ??= ConversionGateway::createDefault();
+
+		return new self(new SelectExecutor($database, $gateway), $database, $gateway, $scopes, $services, $behaviors);
 	}
 
 	public function query(CollectionInterface|DerivedSelectQuery|RepresentationSchema $source, ?UnitEnum $permission = null): SelectQuery
@@ -87,13 +96,13 @@ final class DataRuntime
 		$e = $this->execution;
 		$services = $this->services ?? $behaviors->getServices();
 
-		return $this->configured(new Execution($services, $e->user, $e->authorize, $e->disabled, $e->validator, $e->validatePlan, $behaviors));
+		return $this->configured(new Execution($services, $e->user, $e->authorize, $e->disabled, $behaviors));
 	}
 
 	public function withServices(ServiceResolverInterface $services): self
 	{
 		$e = $this->execution;
-		$runtime = $this->configured(new Execution($services, $e->user, $e->authorize, $e->disabled, $e->validator, $e->validatePlan, $e->behaviors));
+		$runtime = $this->configured(new Execution($services, $e->user, $e->authorize, $e->disabled, $e->behaviors));
 		$runtime->services = $services;
 
 		return $runtime;
@@ -104,7 +113,7 @@ final class DataRuntime
 	{
 		$e = $this->execution;
 
-		return $this->configured(new Execution($e->services, $user, true, [], $e->validator, $e->validatePlan, $e->behaviors));
+		return $this->configured(new Execution($e->services, $user, true, [], $e->behaviors));
 	}
 
 	public function withoutAuthorization(): self
@@ -114,7 +123,7 @@ final class DataRuntime
 		}
 		$e = $this->execution;
 
-		return $this->configured(new Execution($e->services, $e->user, false, $e->disabled, $e->validator, $e->validatePlan, $e->behaviors));
+		return $this->configured(new Execution($e->services, $e->user, false, $e->disabled, $e->behaviors));
 	}
 
 	/** @param class-string ...$classes Omit the list to disable all runtime behaviors for maintenance. */
@@ -126,14 +135,7 @@ final class DataRuntime
 		}
 		$disabled = $classes === [] || $e->disabled === null ? null : [...$e->disabled, ...$classes];
 
-		return $this->configured(new Execution($e->services, $e->user, false, $disabled, $e->validator, $e->validatePlan, $e->behaviors));
-	}
-
-	public function withValidator(?WriteValidatorInterface $validator, bool $validatePlan = false): self
-	{
-		$e = $this->execution;
-
-		return $this->configured(new Execution($e->services, $e->user, $e->authorize, $e->disabled, $validator, $validatePlan, $e->behaviors));
+		return $this->configured(new Execution($e->services, $e->user, false, $disabled, $e->behaviors));
 	}
 
 	private function configured(Execution $execution): self
@@ -149,20 +151,22 @@ final class DataRuntime
 		return $this->gateway;
 	}
 
-	public function session(?FlushObserverInterface $observer = null): Session
+	/** @internal Physical connection for session composition and trusted behavior writes. */
+	public function database(): Database
 	{
-		return new Session(
-			$this->commandExecutor,
-			observer: $observer,
-			gateway: $this->gateway,
-			execution: $this->execution,
-			queryFactory: fn (CollectionInterface $collection, ?ScopeContext $scopes): SelectQuery => new SelectQuery($collection, $this->queryExecutor, $this->gateway, $scopes),
-			scopes: $this->scopeContext,
-		);
+		return $this->database;
 	}
 
-	public function getCommandExecutor(): CommandExecutorInterface
+	public function session(?Registry $registry = null): Session
 	{
-		return $this->commandExecutor;
+		return new Session(
+			$this->database(),
+			registry: $registry,
+			services: $this->execution->services,
+			queryExecutor: $this->queryExecutor,
+			scopeContext: $this->scopeContext,
+			execution: $this->execution,
+			gateway: $this->gateway,
+		);
 	}
 }

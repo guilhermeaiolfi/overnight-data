@@ -8,8 +8,6 @@ use InvalidArgumentException;
 use LogicException;
 use ON\Data\Definition\Build\DefinitionBuildContext;
 use ON\Data\Definition\Exception\RelationException;
-use ON\Data\ORM\Relation\Persistence\ManyToManyPersistencePlanner;
-use ON\Data\Query\Relation\Loader\M2MLoader;
 
 /**
  * Many-to-many relation definition owning a lazy {@see M2MThrough} child configuration.
@@ -17,16 +15,6 @@ use ON\Data\Query\Relation\Loader\M2MLoader;
 class M2MRelation extends AbstractRelation implements MembershipCollectionsInterface
 {
 	private ?RelationKeyPairing $keyPairing = null;
-
-	protected static function defaultLoader(): ?string
-	{
-		return M2MLoader::class;
-	}
-
-	protected static function defaultPersistencePlanner(): ?string
-	{
-		return ManyToManyPersistencePlanner::class;
-	}
 
 	public function hasThrough(): bool
 	{

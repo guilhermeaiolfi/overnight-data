@@ -7,13 +7,12 @@ namespace Tests\ON\Data\Query\Load;
 use ON\Data\Database\QueryExecutorInterface;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
-use ON\Data\ORM\Session;
 use ON\Data\Query\Relation\Loader\BelongsToLoader;
 use ON\Data\Query\Relation\Loader\HasManyLoader;
 use ON\Data\Query\SelectQuery;
 use PHPUnit\Framework\TestCase;
 use stdClass;
-use Tests\ON\Data\Support\RecordingCommandExecutor;
+use Tests\ON\Data\Smoke\Support\SqliteMemoryHarness;
 use Tests\ON\Data\Support\StubQueryRowProjector;
 
 final class FetchSchemaPhase1Test extends TestCase
@@ -48,7 +47,7 @@ final class FetchSchemaPhase1Test extends TestCase
 
 	public function testWritablePrepareReusesPlaceSchemaOnFetch(): void
 	{
-		$session = new Session(new RecordingCommandExecutor());
+		$session = SqliteMemoryHarness::create()->database->session();
 		$users = new SelectQuery(
 			$this->makeRegistry()->getCollection('users'),
 			new FetchSchemaPhase1Executor(),
@@ -89,7 +88,7 @@ final class FetchSchemaPhase1Test extends TestCase
 		$posts->belongsTo('author', 'authors')
 			->innerKey('authorId')
 			->outerKey('id')
-			->loader(BelongsToLoader::class)
+			->metadata('query.loader', BelongsToLoader::class)
 			->end();
 
 		$users = $definitions->collection('users');
@@ -99,7 +98,7 @@ final class FetchSchemaPhase1Test extends TestCase
 		$users->hasMany('posts', 'posts')
 			->innerKey('id')
 			->outerKey('userId')
-			->loader(HasManyLoader::class)
+			->metadata('query.loader', HasManyLoader::class)
 			->end();
 		$registry = $definitions->build();
 

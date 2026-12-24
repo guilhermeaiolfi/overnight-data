@@ -9,14 +9,8 @@ use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Definitions;
 use ON\Data\Operation\Action;
 use ON\Data\Operation\OperationContext;
-use ON\Data\ORM\Persistence\ExecutedWrite;
-use ON\Data\ORM\Persistence\FlushPlan;
-use ON\Data\ORM\Persistence\FlushResult;
-use ON\Data\ORM\Record\RecordSnapshot;
-use ON\Data\ORM\Session;
 use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;
-use Throwable;
 use UnitEnum;
 
 /**
@@ -78,56 +72,5 @@ abstract class RegistryBehavior
 	public function handle(OperationContext $context, Closure $next, array $options): mixed
 	{
 		return $next();
-	}
-
-	/**
-	 * @param array<string, mixed> $options
-	 */
-	public function beforeFlush(Session $session, OperationContext $context, array $options): void
-	{
-	}
-
-	/**
-	 * @param array<string, mixed> $options
-	 */
-	public function planOperation(FlushPlan $plan, RecordSnapshot $record, OperationContext $context, array $options): void
-	{
-	}
-
-	/**
-	 * @param array<string, mixed> $options
-	 */
-	public function transform(FlushPlan $plan, int $id, OperationContext $context, array $options): void
-	{
-	}
-
-	/**
-	 * Validate an applied write after generated keys resolve. Throw to roll back the transaction.
-	 *
-	 * @param array<string, mixed> $options
-	 */
-	public function beforeCommit(ExecutedWrite $write, OperationContext $context, array $options): void
-	{
-	}
-
-	/**
-	 * @param array<string, mixed> $options
-	 */
-	public function afterCommit(ExecutedWrite $write, OperationContext $context, array $options): void
-	{
-	}
-
-	/**
-	 * @param array<string, mixed> $options
-	 */
-	public function afterFlushCommit(FlushResult $result, OperationContext $context, array $options): void
-	{
-	}
-
-	/**
-	 * @param array<string, mixed> $options
-	 */
-	public function afterFlushRollback(Throwable $exception, OperationContext $context, array $options): void
-	{
 	}
 }

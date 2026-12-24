@@ -5,19 +5,25 @@ declare(strict_types=1);
 namespace ON\Data\Query\Exception;
 
 use InvalidArgumentException;
+use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Query\Relation\Loader\LoaderInterface;
 use ON\Data\Query\Relation\RelationRef;
 
 final class RelationLoaderException extends InvalidArgumentException
 {
-	public static function invalidLoader(RelationRef $relation, string $loader): self
+	public static function invalidLoader(RelationInterface $relation, mixed $loader): self
 	{
 		return new self(sprintf(
-			'Relation "%s" has invalid loader "%s". Expected a class implementing %s.',
-			implode('.', $relation->getPath()),
-			$loader,
+			'Relation "%s" has invalid loader configuration (%s). The loader must implement %s.',
+			$relation->getName(),
+			is_string($loader) ? sprintf('"%s"', $loader) : get_debug_type($loader),
 			LoaderInterface::class,
 		));
+	}
+
+	public static function missingLoader(RelationRef $relation): self
+	{
+		return new self(sprintf('Relation "%s" has no configured loader.', implode('.', $relation->getPath())));
 	}
 
 	public static function invalidLoaderClass(RelationRef $relation, string $loader, string $reason): self

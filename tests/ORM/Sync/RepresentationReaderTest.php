@@ -6,6 +6,9 @@ namespace Tests\ON\Data\ORM\Sync;
 
 use ArrayIterator;
 use DateTimeImmutable;
+use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Definitions;
+use ON\Data\Definition\Registry;
 use ON\Data\Mapper\Attribute\Hidden;
 use ON\Data\Mapper\Attribute\MapTo;
 use ON\Data\Mapper\ConversionGateway;
@@ -13,17 +16,18 @@ use ON\Data\Mapper\Mapper\MapperInterface;
 use ON\Data\Mapper\Mapping;
 use ON\Data\Mapper\MappingBranch;
 use ON\Data\Mapper\MappingOptions;
-use ON\Data\ORM\Exception\StateException;
 use ON\Data\ORM\Exception\SyncException;
 use ON\Data\ORM\Representation\Sync\RepresentationReader;
+use ON\Data\Schema\RepresentationFieldSchema;
 use ON\Data\Schema\RepresentationRelationSchema;
+use ON\Data\Schema\RepresentationSchema;
 use PHPUnit\Framework\TestCase;
 use stdClass;
-use Tests\ON\Data\ORM\Support\OrmFixture;
+use UnexpectedValueException;
 
 final class RepresentationReaderTest extends TestCase
 {
-	use OrmFixture;
+	private ?Registry $registry = null;
 
 	public function testReadsFieldValues(): void
 	{
@@ -394,12 +398,60 @@ final class RepresentationReaderTest extends TestCase
 	{
 		$representation = $this->representation(['posts' => 'bad']);
 
-		$this->expectException(StateException::class);
+		$this->expectException(UnexpectedValueException::class);
 		$this->expectExceptionMessage('posts');
 		$this->expectExceptionMessage('iterable');
 		$this->expectExceptionMessage('during graph adoption');
 
 		$this->reader()->readItems($representation, $this->postsRelationSchema(), $this->adoptionError(...));
+	}
+
+	/** @param array<string, mixed> $properties */
+	private function representation(array $properties): stdClass
+	{
+		return (object) $properties;
+	}
+
+	private function registry(): Registry
+	{
+		if ($this->registry !== null) {
+			return $this->registry;
+		}
+
+		$definitions = new Definitions();
+		$users = $definitions->collection('users')->primaryKey('id')
+			->field('id', 'int')->end()->field('name', 'string')->end();
+		$users->hasMany('posts', 'posts')->innerKey('id')->outerKey('user_id');
+		$users->hasOne('profile', 'profiles')->innerKey('id')->outerKey('user_id');
+		$definitions->collection('posts')->primaryKey('id')
+			->field('id', 'int')->end()->field('user_id', 'int')->end()->field('title', 'string');
+		$definitions->collection('profiles')->primaryKey('id')
+			->field('id', 'int')->end()->field('user_id', 'int')->end()->field('label', 'string');
+
+		return $this->registry = $definitions->build();
+	}
+
+	private function users(): CollectionInterface
+	{
+		return $this->registry()->getCollection('users');
+	}
+
+	private function postSchema(): RepresentationSchema
+	{
+		$posts = $this->registry()->getCollection('posts');
+		$schema = new RepresentationSchema($posts);
+		$schema->addField(new RepresentationFieldSchema('title', $posts, 'title'));
+
+		return $schema;
+	}
+
+	private function profileSchema(): RepresentationSchema
+	{
+		$profiles = $this->registry()->getCollection('profiles');
+		$schema = new RepresentationSchema($profiles);
+		$schema->addField(new RepresentationFieldSchema('label', $profiles, 'label'));
+
+		return $schema;
 	}
 
 	private function reader(): RepresentationReader
@@ -418,9 +470,9 @@ final class RepresentationReaderTest extends TestCase
 	/**
 	 * @param non-empty-string $message
 	 */
-	private function adoptionError(string $message): StateException
+	private function adoptionError(string $message): UnexpectedValueException
 	{
-		return new StateException(rtrim($message, '.') . ' during graph adoption.');
+		return new UnexpectedValueException(rtrim($message, '.') . ' during graph adoption.');
 	}
 
 	private function postsRelationSchema(): RepresentationRelationSchema

@@ -33,6 +33,16 @@ class HasOneLoader extends AbstractLoader
 		$source = $this->join($queryRelation);
 		$runtime->setQueryContext($branch, $queryRelation->getQuery(), $source, $queryRelation);
 		$this->collectByKeyPairing($branch, $runtime);
+		if ($runtime->isObserving() && $this->observesTargetSlice()) {
+			$runtime->continueWith($branch, $this->observeJoinedSlices(...));
+		}
+	}
+
+	private function observeJoinedSlices(RelationLoadBranch $branch, LoadRuntime $runtime): void
+	{
+		$pairing = $branch->getRelationRef()->getDefinition()->getKeyPairing();
+		$references = $branch->getParent()->getDistinctKeyValues($pairing->getLeftFields());
+		$this->observeSlicesByReferences($branch, $runtime, $pairing, $branch->getCollection(), $references);
 	}
 
 	public function loadData(RelationLoadBranch $branch, LoadRuntime $runtime): void
@@ -42,6 +52,12 @@ class HasOneLoader extends AbstractLoader
 			$branch,
 			$runtime,
 			$branch->getRelationRef()->getDefinition()->getKeyPairing(),
+			observeSliceCollection: $this->observesTargetSlice() ? $branch->getCollection() : null,
 		);
+	}
+
+	protected function observesTargetSlice(): bool
+	{
+		return true;
 	}
 }

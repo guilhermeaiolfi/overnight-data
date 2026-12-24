@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Tests\ON\Data\Database;
 
 use InvalidArgumentException;
-use ON\Data\Database\QueryExecutorInterface;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Definitions;
 use ON\Data\Mapper\Attribute\Hidden;
@@ -17,53 +16,18 @@ use ON\Data\Mapper\MappingOptions;
 use ON\Data\Mapper\Writer\ArrayWriter;
 use ON\Data\Mapper\Writer\WriterInterface;
 use ON\Data\Mapper\Writer\WriterStateInterface;
-use ON\Data\ORM\Persistence\CommandInterface;
-use ON\Data\ORM\Persistence\CommandResult;
-use ON\Data\ORM\Persistence\TransactionalCommandExecutorInterface;
-use ON\Data\ORM\Persistence\UpdateCommand;
-use ON\Data\Query\SelectQuery;
+use ON\Database\Database;
 use PHPUnit\Framework\TestCase;
 use ReflectionClass;
 use Tests\ON\Data\Fixture\AbstractUserDto;
 
 final class DataRuntimeTest extends TestCase
 {
-	public function testQueryUsesInjectedQueryExecutor(): void
-	{
-		$executor = new RecordingQueryExecutor([['id' => 1, 'name' => 'Ada']]);
-		$commandExecutor = new RecordingRuntimeCommandExecutor();
-		$runtime = new DataRuntime($executor, $commandExecutor);
-		$users = (new Definitions())
-			->collection('users')
-			->field('id', 'int')->end()
-			->field('name', 'string')->end()
-			->end()->build()->getCollection('users');
-
-		$query = $runtime->query($users);
-		$rows = $query->select($query->id, $query->name)->fetchAll();
-
-		self::assertSame([['id' => 1, 'name' => 'Ada']], $rows);
-		self::assertSame($query, $executor->lastQuery);
-	}
-
-	public function testGetCommandExecutorReturnsInjectedExecutor(): void
-	{
-		$queryExecutor = new RecordingQueryExecutor();
-		$commandExecutor = new RecordingRuntimeCommandExecutor();
-		$runtime = new DataRuntime($queryExecutor, $commandExecutor);
-
-		self::assertSame($commandExecutor, $runtime->getCommandExecutor());
-	}
-
 	public function testQueryUsesCustomWriterForInterfaceTarget(): void
 	{
 		$gateway = ConversionGateway::createDefault();
 		$gateway->getMapperManager()->register(RuntimeUserWriter::class);
-		$runtime = new DataRuntime(
-			new RecordingQueryExecutor([['id' => 1, 'name' => 'Ada']]),
-			new RecordingRuntimeCommandExecutor(),
-			$gateway,
-		);
+		$runtime = DataRuntime::fromDatabase($this->database(), $gateway);
 		$users = (new Definitions())->collection('users')
 			->field('id', 'int')->end()
 			->field('name', 'string')->end()
@@ -80,11 +44,7 @@ final class DataRuntimeTest extends TestCase
 	{
 		$gateway = ConversionGateway::createDefault();
 		$gateway->getMapperManager()->register(RuntimeUserWriter::class);
-		$runtime = new DataRuntime(
-			new RecordingQueryExecutor([['id' => 1, 'name' => 'Ada']]),
-			new RecordingRuntimeCommandExecutor(),
-			$gateway,
-		);
+		$runtime = DataRuntime::fromDatabase($this->database(), $gateway);
 		$users = (new Definitions())->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
@@ -104,8 +64,8 @@ final class DataRuntimeTest extends TestCase
 	{
 		$gateway = ConversionGateway::createDefault();
 		$gateway->getMapperManager()->prepend(RuntimeUserWriter::class)->prepend(RuntimeUserMapper::class);
-		$commands = new RecordingRuntimeCommandExecutor();
-		$runtime = new DataRuntime(new RecordingQueryExecutor([['id' => 1, 'name' => 'Ada']]), $commands, $gateway);
+		$database = $this->database();
+		$runtime = DataRuntime::fromDatabase($database, $gateway);
 		$users = (new Definitions())->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
@@ -120,11 +80,10 @@ final class DataRuntimeTest extends TestCase
 		self::assertSame(1, $rows[0]->id);
 		self::assertSame('Ada', $rows[0]->getName());
 		$rows[0]->rename('Ada Lovelace');
-		$session->flush();
+		$session->update($rows[0]);
+		self::assertTrue($session->flush());
 
-		self::assertInstanceOf(UpdateCommand::class, $commands->lastCommand);
-		self::assertSame(['id' => 1], $commands->lastCommand->getIdentity());
-		self::assertSame(['name' => 'Ada Lovelace'], $commands->lastCommand->getChanges());
+		self::assertSame([['id' => 1, 'name' => 'Ada Lovelace']], $database->fetchAll('SELECT id, name FROM users'));
 	}
 
 	public function testSourceDoesNotReferenceAdapterNamespaces(): void
@@ -152,61 +111,14 @@ final class DataRuntimeTest extends TestCase
 		self::assertFalse(method_exists(DataRuntime::class, 'connect'));
 		self::assertFalse(method_exists(DataRuntime::class, 'fromCycle'));
 	}
-}
 
-final class RecordingQueryExecutor implements QueryExecutorInterface
-{
-	public ?SelectQuery $lastQuery = null;
-
-	/**
-	 * @param list<array<string, mixed>> $rows
-	 */
-	public function __construct(
-		private readonly array $rows = [],
-	) {
-	}
-
-	public function fetchAll(SelectQuery $query): array
+	private function database(): Database
 	{
-		$this->lastQuery = $query;
+		$database = Database::sqliteMemory();
+		$database->sql('CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL)');
+		$database->sql("INSERT INTO users VALUES (1, 'Ada')");
 
-		return $this->rows;
-	}
-
-	public function fetchOne(SelectQuery $query): ?array
-	{
-		$this->lastQuery = $query;
-
-		return $this->rows[0] ?? null;
-	}
-
-	public function iterate(SelectQuery $query): iterable
-	{
-		$this->lastQuery = $query;
-
-		return $this->rows;
-	}
-}
-
-final class RecordingRuntimeCommandExecutor implements TransactionalCommandExecutorInterface
-{
-	public ?CommandInterface $lastCommand = null;
-
-	public function execute(CommandInterface $command): CommandResult
-	{
-		$this->lastCommand = $command;
-
-		return new CommandResult(1);
-	}
-
-	public function isInTransaction(): ?bool
-	{
-		return null;
-	}
-
-	public function transaction(callable $callback): mixed
-	{
-		return $callback();
+		return $database;
 	}
 }
 

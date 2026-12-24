@@ -4,9 +4,6 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\Database\Schema;
 
-use ON\Data\Database\ConnectionConfig;
-use ON\Data\Database\DatabaseFamily;
-use ON\Data\Database\Pdo\PdoConnection;
 use ON\Data\Database\Schema\Builder\AlterTableBuilder;
 use ON\Data\Database\Schema\Builder\SchemaBuilder;
 use ON\Data\Database\Schema\Builder\TableBuilder;
@@ -17,6 +14,9 @@ use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\ForeignKeyAction;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\Mapper\StorageType;
+use ON\Database\ConnectionConfig;
+use ON\Database\DatabaseFamily;
+use ON\Database\Pdo\PdoConnection;
 use PHPUnit\Framework\TestCase;
 
 final class LiveDatabaseSchemaIntegrationTest extends TestCase

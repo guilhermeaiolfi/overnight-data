@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace ON\Data\Mapper;
 
 use ON\Data\Definition\DefinitionInterface;
-use ON\Data\Definition\RuntimeDefinition;
 use ON\Data\Mapper\Mapper\MapperInterface;
 use ON\Data\Mapper\Policy\UnknownKeyPolicyInterface;
 use ON\Data\Mapper\Representation\RepresentationInterface;
@@ -233,7 +232,7 @@ final class MappingOptions
 	{
 		foreach ($arguments as $argument) {
 			if ($argument instanceof DefinitionInterface) {
-				RuntimeDefinition::assertBuilt($argument, 'Mapper');
+				$argument->assertBuilt('Mapper');
 			}
 		}
 	}

@@ -1,0 +1,142 @@
+<?php
+
+declare(strict_types=1);
+
+namespace ON\Data\ORM\Sync;
+
+use function array_key_exists;
+use function array_values;
+use function is_array;
+use LogicException;
+use WeakMap;
+
+/**
+ * Instantâneo dos valores observados por representação e caminho durante a sincronização.
+ *
+ * O sincronizador registra valores e vínculos e fecha a captura antes de devolver as mudanças.
+ * O reconciliador lê SyncObservation para distinguir edições posteriores à captura (MEM-005).
+ */
+final class SyncObservationSnapshot implements SyncObservation
+{
+	/** @var WeakMap<object, true> */
+	private WeakMap $explicitUpdates;
+
+	/** @var WeakMap<object, array<string, mixed>> */
+	private WeakMap $scalars;
+
+	/** @var WeakMap<object, array<string, mixed>> */
+	private WeakMap $relations;
+
+	/** @var list<DiscoveredRelation> */
+	private array $newRelations = [];
+
+	/** @var list<CreatedDto> */
+	private array $createdDtos = [];
+
+	/** @var array<int, CreatedDto> */
+	private array $discoveredDtos = [];
+
+	private bool $closed = false;
+
+	public function __construct()
+	{
+		$this->explicitUpdates = new WeakMap();
+		$this->scalars = new WeakMap();
+		$this->relations = new WeakMap();
+	}
+
+	public function recordExplicitUpdate(object $dto): void
+	{
+		$this->assertOpen();
+		$this->explicitUpdates[$dto] = true;
+	}
+
+	public function isExplicitUpdate(object $dto): bool
+	{
+		return isset($this->explicitUpdates[$dto]);
+	}
+
+	public function recordScalar(object $dto, string $path, mixed $value): void
+	{
+		$this->assertOpen();
+		$this->scalars[$dto] ??= [];
+		$this->scalars[$dto][$path] = $value;
+	}
+
+	/** @param array<string, mixed> $values */
+	public function recordScalars(object $dto, array $values): void
+	{
+		$this->assertOpen();
+		if ($values !== []) {
+			$this->scalars[$dto] = $values;
+		}
+	}
+
+	public function recordRelation(object $dto, string $relationPath, mixed $value): void
+	{
+		$this->assertOpen();
+		$this->relations[$dto] ??= [];
+		$this->relations[$dto][$relationPath] = is_array($value) ? array_values($value) : $value;
+	}
+
+	public function hasScalar(object $dto, string $path): bool
+	{
+		return isset($this->scalars[$dto]) && array_key_exists($path, $this->scalars[$dto]);
+	}
+
+	public function scalar(object $dto, string $path): mixed
+	{
+		return $this->scalars[$dto][$path] ?? null;
+	}
+
+	public function hasRelation(object $dto, string $relationPath): bool
+	{
+		return isset($this->relations[$dto]) && array_key_exists($relationPath, $this->relations[$dto]);
+	}
+
+	public function relation(object $dto, string $relationPath): mixed
+	{
+		return $this->relations[$dto][$relationPath] ?? null;
+	}
+
+	public function recordNewRelation(DiscoveredRelation $relation): void
+	{
+		$this->assertOpen();
+		$this->newRelations[] = $relation;
+	}
+
+	/**
+	 * @param array<int, CreatedDto> $discoveredDtos
+	 * @param array<int, CreatedDto> $explicitCreations
+	 */
+	public function close(array $discoveredDtos, array $explicitCreations = []): void
+	{
+		$this->assertOpen();
+		$this->discoveredDtos = $discoveredDtos;
+		$this->createdDtos = [...$discoveredDtos, ...$explicitCreations];
+		$this->closed = true;
+	}
+
+	/** @return array<int, CreatedDto> */
+	public function discoveredDtos(): array
+	{
+		return $this->discoveredDtos;
+	}
+
+	public function createdDtos(): array
+	{
+		return $this->createdDtos;
+	}
+
+	private function assertOpen(): void
+	{
+		if ($this->closed) {
+			throw new LogicException('Synchronization observation is already closed.');
+		}
+	}
+
+	public function newRelations(): array
+	{
+		return $this->newRelations;
+	}
+}

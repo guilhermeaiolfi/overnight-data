@@ -5,22 +5,15 @@ declare(strict_types=1);
 namespace ON\Data\Definition\Relation;
 
 use ON\Data\Definition\Build\DefinitionBuildContext;
-use ON\Data\ORM\Relation\Persistence\HasManyPersistencePlanner;
-use ON\Data\Query\Relation\Loader\HasManyLoader;
 
 /**
  * Has-many relation definition.
  */
 class HasManyRelation extends AbstractRelation
 {
-	protected static function defaultLoader(): ?string
+	public function foreignKeyOnOwner(): bool
 	{
-		return HasManyLoader::class;
-	}
-
-	protected static function defaultPersistencePlanner(): ?string
-	{
-		return HasManyPersistencePlanner::class;
+		return false;
 	}
 
 	public function validate(DefinitionBuildContext $context): void
@@ -36,10 +29,6 @@ class HasManyRelation extends AbstractRelation
 
 	public function getForeignKeySpecs(): array
 	{
-		if ($this->getPersistencePlanner() === null) {
-			return [];
-		}
-
 		$parent = $this->requireCollectionParent(static::class)->getName();
 
 		return [

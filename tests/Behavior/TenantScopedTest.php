@@ -12,6 +12,7 @@ use ON\Data\Behavior\RegistryBehavior;
 use ON\Data\Behavior\Slug;
 use ON\Data\Behavior\TenantResolverInterface;
 use ON\Data\Behavior\TenantScoped;
+use ON\Data\Behavior\WriteBehavior;
 use ON\Data\Database\SqlRuntimeFactory;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\CollectionInterface;
@@ -26,22 +27,30 @@ use ON\Data\Definition\Relation\RelationCardinality;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Definition\Relation\RelationKeyPairing;
 use ON\Data\Key;
+use ON\Data\Operation\Action;
 use ON\Data\Operation\OperationContext;
-use ON\Data\Operation\WriteValidatorInterface;
-use ON\Data\ORM\Exception\StateException;
-use ON\Data\ORM\Persistence\FlushPlan;
-use ON\Data\ORM\Persistence\FlushResult;
-use ON\Data\ORM\Persistence\RowEffectOperation;
-use ON\Data\ORM\Session;
+use ON\Data\ORM\Execution\Outcome;
+use ON\Data\ORM\Hook\AfterExecution;
+use ON\Data\ORM\Hook\CommandHook;
+use ON\Data\ORM\Hook\ExecutionHook;
+use ON\Data\ORM\Hook\Hooks;
+use ON\Data\ORM\Hook\ReportHook;
+use ON\Data\ORM\Persistence\Session;
+use ON\Data\ORM\Planning\Command;
+use ON\Data\ORM\Planning\ValueRef;
+use ON\Data\ORM\Record\Record;
+use ON\Data\ORM\Write\ChangeOperation;
+use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\Policy\AllowAllPolicy;
 use ON\Data\Policy\Exception\AccessDeniedException;
 use ON\Data\Query\Relation\Loader\BelongsToLoader;
-use ON\Data\Schema\RepresentationFieldSchema;
-use ON\Data\Schema\RepresentationSchema;
+use ON\Data\Query\Scope\Scope;
+use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Support\DefinitionNode;
 use PDO;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
+use RuntimeException;
 
 /**
  * Exhaustive SQLite tests for relation-owned ForeignKeySpec validation in {@see TenantScoped}:
@@ -132,7 +141,10 @@ final class TenantScopedTest extends TestCase
 		self::assertNull($this->get($t2, $registry, 'comments', 2, ['post_id'])['post_id']);
 
 		// Existing-owner nested create via update() uses a ValueRef to the existing parent record.
-		$this->update($t2, $registry, 'posts', 2, ['comments' => [['title' => 'Nested on existing T2']]]);
+		$session = $t2->session($registry);
+		$post = $session->identify($registry->getCollection('posts'), 2);
+		$session->relation($post, 'comments')->attach($session->create(['title' => 'Nested on existing T2'], $registry->getCollection('comments')));
+		$session->flush();
 		self::assertCount(3, $this->list($t2, $registry, 'comments', ['id']));
 	}
 
@@ -247,16 +259,21 @@ final class TenantScopedTest extends TestCase
 				'tasks' => [['title' => 'Forged', 'tenant_id' => 1]],
 			]);
 			self::fail('Expected forged nested tenant_id to fail.');
-		} catch (StateException|AccessDeniedException) {
+		} catch (AccessDeniedException) {
 			$this->addToAssertionCount(1);
+		} catch (RuntimeException $error) {
+			self::assertSame("Shared column agreement failed on 'tasks.tenant_id'.", $error->getMessage());
 		}
 		// Forging tenant_id on a standalone create/update with composite FK is rejected with AccessDeniedException.
 		$this->assertDenied(fn () => $this->create($t2Trusted, $registry, 'tasks', ['project_code' => 'ALPHA', 'title' => 'Forged', 'tenant_id' => 1]));
 
 		// Update on existing composite-key owner with nested create validates ValueRef against existing parent.
-		$this->update($t2, $registry, 'projects', ['tenant_id' => 2, 'code' => 'ALPHA'], [
-			'tasks' => [['title' => 'Nested on existing composite owner']],
-		]);
+		$session = $t2->session($registry);
+		$project = $session->identify($registry->getCollection('projects'), ['tenant_id' => 2, 'code' => 'ALPHA']);
+		$session->relation($project, 'tasks')->attach(
+			$session->create(['title' => 'Nested on existing composite owner'], $registry->getCollection('tasks')),
+		);
+		$session->flush();
 		self::assertCount(2, $this->list($t2, $registry, 'tasks', ['id']));
 	}
 
@@ -344,7 +361,8 @@ final class TenantScopedTest extends TestCase
 			->field('name', 'string')->end();
 
 		/** @var CustomSpecRelation $custom */
-		$custom = $assets->relation('custom_owner', CustomSpecRelation::class);
+		$custom = $assets->relation('custom_owner', CustomSpecRelation::class)
+			->metadata('query.loader', BelongsToLoader::class);
 		$custom->collection('owners')->innerKey('owner_ref')->outerKey('id');
 
 		$defs->use(TenantScoped::class);
@@ -500,6 +518,120 @@ final class TenantScopedTest extends TestCase
 		$this->assertDenied(fn () => $this->create($acme, $registry, 'docs', ['title' => 'Forged', 'tenant_id' => 'org-globex']));
 	}
 
+	public function testTriggerCannotRedirectAnUntouchedForeignKeyOrMoveTheOwner(): void
+	{
+		[$pdo, $runtime, $registry] = $this->runtimeWithLinkedComments();
+		$pdo->exec("CREATE TRIGGER redirect_comment AFTER UPDATE OF title ON comments WHEN NEW.title = 'redirect' BEGIN UPDATE comments SET post_id = 1 WHERE id = NEW.id; END");
+		$pdo->exec("CREATE TRIGGER move_comment AFTER INSERT ON comments WHEN NEW.title = 'move' BEGIN UPDATE comments SET tenant_id = 1 WHERE id = NEW.id; END");
+
+		$this->assertDenied(fn () => $this->update($runtime, $registry, 'comments', 10, ['title' => 'redirect']));
+		$this->assertDenied(fn () => $this->create($runtime, $registry, 'comments', ['post_id' => 2, 'title' => 'move']));
+		self::assertSame([['id' => 10, 'post_id' => 2, 'title' => 'Original']], $this->list($runtime, $registry, 'comments', ['id', 'post_id', 'title']));
+		self::assertSame(1, (int) $pdo->query('SELECT COUNT(*) FROM comments')->fetchColumn());
+	}
+
+	public function testCollectiveUpdatesAreScopedAndScheduledCrossTenantChangesRollBack(): void
+	{
+		[$pdo, $runtime, $registry] = $this->runtimeWithLinkedComments();
+		$pdo->exec("INSERT INTO comments (id, post_id, title, tenant_id) VALUES (11, 2, 'Other', 2), (12, 1, 'Private', 1)");
+		$comments = $registry->getCollection('comments');
+		$posts = $registry->getCollection('posts');
+		$session = $runtime->session($registry);
+		$session->bulk($comments)->all()->update(['post_id' => 3, 'title' => 'Shared']);
+		$session->flush();
+		self::assertSame([3, 3, 1], $pdo->query('SELECT post_id FROM comments ORDER BY id')->fetchAll(PDO::FETCH_COLUMN));
+
+		$session = $runtime->session($registry);
+		$session->on(ExecutionHook::After, static function (Outcome $outcome, AfterExecution $after) use ($posts, $comments): void {
+			if ($outcome->command->collection() === $posts) {
+				$after->schedule(ChangeSet::update($comments)->all()->set('post_id', 1));
+			}
+		});
+		$session->update(['title' => 'Should roll back'], $posts)->identity(2);
+		$this->assertDenied(static fn () => $session->flush());
+		self::assertSame('Current tenant', $pdo->query('SELECT title FROM posts WHERE id = 2')->fetchColumn());
+		self::assertSame([3, 3, 1], $pdo->query('SELECT post_id FROM comments ORDER BY id')->fetchAll(PDO::FETCH_COLUMN));
+
+		$session = $runtime->session($registry);
+		$session->on(ExecutionHook::After, static function (Outcome $outcome, AfterExecution $after) use ($comments): void {
+			if ($outcome->command->kind === ChangeOperation::Update) {
+				$after->schedule(ChangeSet::delete($comments)->all());
+			}
+		});
+		$session->update(['title' => 'Before delete'], $comments)->identity(10);
+		$session->flush();
+		self::assertSame([12], $pdo->query('SELECT id FROM comments')->fetchAll(PDO::FETCH_COLUMN));
+	}
+
+	public function testDirectSessionScopesCollectiveDeleteWithoutReturning(): void
+	{
+		[$pdo, $runtime, $registry] = $this->runtimeWithLinkedComments();
+		$pdo->exec("INSERT INTO comments (id, post_id, title, tenant_id) VALUES (12, 1, 'Private', 1)");
+		$services = BuiltinBehaviors::resolver(
+			runtime: $runtime,
+			tenants: new class () implements TenantResolverInterface {
+				public function resolve(mixed $user): int
+				{
+					return 2;
+				}
+			},
+		);
+		$session = new Session($runtime->database(), $registry, services: $services);
+		$session->on(ExecutionHook::After, static function (Outcome $outcome): void {
+			self::assertSame(ChangeOperation::Delete, $outcome->command->kind);
+			self::assertTrue($outcome->command->returning->isEmpty());
+			self::assertSame(1, $outcome->affectedRows);
+			self::assertSame([], $outcome->rows);
+		});
+		$session->bulk($registry->getCollection('comments'))->all()->delete();
+		$session->flush();
+		self::assertSame([12], $pdo->query('SELECT id FROM comments')->fetchAll(PDO::FETCH_COLUMN));
+	}
+
+	public function testCollectiveDeleteMustProveItDeletedTheUpdatedRow(): void
+	{
+		[$pdo, $runtime, $registry] = $this->runtimeWithLinkedComments();
+		$pdo->exec("INSERT INTO comments (id, post_id, title, tenant_id) VALUES (11, 2, 'Other', 2)");
+		$pdo->exec('CREATE TRIGGER delete_other_comment AFTER DELETE ON comments WHEN OLD.id = 11 BEGIN DELETE FROM comments WHERE id = 10; END');
+
+		$comments = $registry->getCollection('comments');
+		$session = $runtime->session($registry);
+		$session->update(['title' => 'Should roll back'], $comments)->identity(10);
+		$delete = $session->bulk($comments);
+		$delete->where($delete->field('id')->eq(11))->delete();
+
+		$this->assertDenied(static fn () => $session->flush());
+		self::assertSame(['Original', 'Other'], $pdo->query('SELECT title FROM comments ORDER BY id')->fetchAll(PDO::FETCH_COLUMN));
+	}
+
+	/** @return array{PDO, DataRuntime, Registry} */
+	private function runtimeWithLinkedComments(): array
+	{
+		$pdo = $this->createPdo([
+			'CREATE TABLE posts (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, tenant_id INTEGER NOT NULL)',
+			'CREATE TABLE comments (id INTEGER PRIMARY KEY AUTOINCREMENT, post_id INTEGER NOT NULL, title TEXT NOT NULL, tenant_id INTEGER NOT NULL)',
+			"INSERT INTO posts (id, title, tenant_id) VALUES (1, 'Other tenant', 1), (2, 'Current tenant', 2), (3, 'Same tenant', 2)",
+			"INSERT INTO comments (id, post_id, title, tenant_id) VALUES (10, 2, 'Original', 2)",
+		]);
+		$defs = new Definitions();
+		$defs->collection('posts')
+			->policy(AllowAllPolicy::class)
+			->primaryKey('id')
+			->field('id', 'int')->autoIncrement(true)->end()
+			->field('title', 'string')->end();
+		$defs->collection('comments')
+			->policy(AllowAllPolicy::class)
+			->primaryKey('id')
+			->field('id', 'int')->autoIncrement(true)->end()
+			->field('post_id', 'int')->end()
+			->field('title', 'string')->end()
+			->belongsTo('post', 'posts')->innerKey('post_id')->outerKey('id')->foreignKey(false)->end();
+		$defs->use(TenantScoped::class);
+		[$runtime, $registry] = $this->buildRuntime($pdo, $defs);
+
+		return [$pdo, $runtime->forUser($this->t2)->withoutAuthorization(), $registry];
+	}
+
 	public function testMultiRootTenantCheckRunsBeforeValidatorRollsBackAllRootsAndAvoidsRecursiveBehaviors(): void
 	{
 		$pdo = $this->createPdo([
@@ -508,28 +640,18 @@ final class TenantScopedTest extends TestCase
 		]);
 
 		$spy = new class () extends RegistryBehavior {
-			public int $handleCalls = 0;
+			public int $readScopeCalls = 0;
 
-			public function handle(OperationContext $context, Closure $next, array $options): mixed
+			public function operationScope(OperationContext $context, ScopeContext $scope, array $options): ?Scope
 			{
-				$this->handleCalls++;
+				if (in_array($context->operation, [Action::Get, Action::List], true)) {
+					$this->readScopeCalls++;
+				}
 
-				return $next();
+				return null;
 			}
 		};
 
-		$validator = new class () implements WriteValidatorInterface {
-			public int $resultCalls = 0;
-
-			public function validatePlan(FlushPlan $draft): void
-			{
-			}
-
-			public function validateFlushResult(FlushResult $result): void
-			{
-				$this->resultCalls++;
-			}
-		};
 
 		$defs = new Definitions();
 		$defs->use($spy::class);
@@ -548,37 +670,38 @@ final class TenantScopedTest extends TestCase
 		$defs->use(TenantScoped::class);
 
 		$base = (new SqlRuntimeFactory())->create($pdo);
-		$runtimeBox = $base;
 		$services = BuiltinBehaviors::resolver(
-			// Supply a request runtime with behaviors and policies active to prove internal lookups disable both.
-			runtime: static function () use (&$runtimeBox): DataRuntime {
-				return $runtimeBox;
-			},
 			tenants: $this->tenantResolver(),
 			services: [$spy::class => $spy],
 		);
 		$registry = $defs->build($services);
-		$configured = $base->withServices($services)->withValidator($validator);
-		$runtimeBox = $configured->forUser($this->t1);
+		$configured = $base->withServices($services);
 
-		$this->create($configured->forUser($this->t1), $registry, 'posts', ['title' => 'T1 Post']);
-		$this->create($configured->forUser($this->t2), $registry, 'posts', ['title' => 'T2 Post']);
-		$validator->resultCalls = 0;
-		$spy->handleCalls = 0;
+		foreach ([$this->t1, $this->t2] as $user) {
+			$seed = $configured->forUser($user)->session($registry);
+			$seed->create(['title' => 'Seed Post'], $registry->getCollection('posts'));
+			$seed->flush();
+		}
+		$spy->readScopeCalls = 0;
 
 		// Multi-root batch: root 1 is a valid T2 post, root 2 is a T2 comment referencing T1's post.
-		$session = $configured->forUser($this->t2)->session();
+		$session = $configured->forUser($this->t2)->session($registry);
+		$validationCalls = 0;
+		$session->on(ReportHook::BeforeCommit, static function () use (&$validationCalls): void {
+			$validationCalls++;
+		});
 		$session->create(['title' => 'Should Roll Back'], $registry->getCollection('posts'));
 		$session->create(['post_id' => 1, 'title' => 'Cross Tenant'], $registry->getCollection('comments'));
 
 		$this->assertDenied(static fn () => $session->flush());
 
-		// TenantScoped::beforeCommit() ran BEFORE the validator and rolled back BOTH roots.
-		self::assertSame(0, $validator->resultCalls);
-		self::assertSame(2, $spy->handleCalls, 'Internal TenantScoped lookup must not trigger recursive behavior dispatch.');
+		// The tenant report hook vetoes the transaction before the session report hook.
+		self::assertSame(0, $validationCalls);
+		self::assertSame(0, $spy->readScopeCalls, 'Internal TenantScoped lookup must not trigger recursive behavior dispatch.');
 		self::assertFalse($pdo->inTransaction());
 		self::assertSame(1, count($this->list($configured->forUser($this->t2), $registry, 'posts', ['id'])));
 		self::assertSame(0, count($this->list($configured->forUser($this->t2), $registry, 'comments', ['id'])));
+		self::assertSame(2, $spy->readScopeCalls);
 	}
 
 	/**
@@ -613,7 +736,7 @@ final class TenantScopedTest extends TestCase
 	/** @param array<string, mixed> $data */
 	private function create(DataRuntime $runtime, Registry $registry, string $collection, array $data): void
 	{
-		$session = $runtime->session();
+		$session = $runtime->session($registry);
 		$session->create($data, $registry->getCollection($collection));
 		$session->flush();
 	}
@@ -624,7 +747,7 @@ final class TenantScopedTest extends TestCase
 	 */
 	private function update(DataRuntime $runtime, Registry $registry, string $collection, Key|array|int|string $key, array $data): void
 	{
-		$session = $runtime->session();
+		$session = $runtime->session($registry);
 		$target = $registry->getCollection($collection);
 		self::assertNotNull($target);
 		$session->update($data, $target)->identity($target->getKey($key));
@@ -827,16 +950,6 @@ final class CustomSpecRelation extends DefinitionNode implements RelationInterfa
 		return RelationKeyPairing::from($this->getInnerKeys(), $this->getOuterKeys());
 	}
 
-	public function getLoader(): string
-	{
-		return BelongsToLoader::class;
-	}
-
-	public function getPersistencePlanner(): ?string
-	{
-		return null;
-	}
-
 	public function getWhere(): array
 	{
 		return [];
@@ -858,51 +971,19 @@ final class CustomSpecRelation extends DefinitionNode implements RelationInterfa
 	}
 }
 
-/**
- * Test behavior that injects a ValueRef pointing to an existing identified post record
- * BEFORE TenantScoped::transform() runs, verifying TenantScoped rejects cross-tenant ValueRefs.
- */
-final class ForgedValueRefBehavior extends Behavior
+/** Injects a reference to an existing record during command enrichment. */
+final class ForgedValueRefBehavior extends Behavior implements WriteBehavior
 {
 	public ?int $forgedPostId = null;
 
-	private ?string $identifiedHash = null;
-
-	public function beforeFlush(Session $session, OperationContext $context, array $registrations): void
+	public function register(Hooks $hooks, CollectionInterface $collection, array $options, mixed $user, DataRuntime $runtime): void
 	{
-		$this->identifiedHash = null;
-		if ($this->forgedPostId === null) {
-			return;
-		}
-
-		$posts = $context->collection->getRegistry()->getCollection('posts');
-		if ($posts === null) {
-			return;
-		}
-
-		$schema = new RepresentationSchema($posts);
-		$schema->addField(new RepresentationFieldSchema('id', $posts, 'id'));
-		$stub = (object) ['id' => $this->forgedPostId];
-		$session->identify($posts, $this->forgedPostId, $stub, $schema);
-		$this->identifiedHash = $session->getRepresentations()->get($stub)?->getSingleRecord()?->getStateHash();
-	}
-
-	public function transform(FlushPlan $draft, int $id, OperationContext $context, array $options): void
-	{
-		if ($this->identifiedHash === null) {
-			return;
-		}
-
-		$effect = $draft->get($id);
-		if ($effect->collection->getName() !== 'comments' || $effect->operation !== RowEffectOperation::Insert) {
-			return;
-		}
-
-		$postSnapshot = $draft->getChangeSet()->getRecord($this->identifiedHash);
-		if ($postSnapshot === null) {
-			return;
-		}
-
-		$draft->replace($id, $effect->withValue('post_id', $postSnapshot->getValueRef('id')));
+		$posts = $collection->getRegistry()->getCollection('posts');
+		$hooks->on(CommandHook::Enrich, function (Command $command) use ($posts): void {
+			if ($posts !== null && $this->forgedPostId !== null && $command->kind === ChangeOperation::Create) {
+				$post = new Record($posts, $posts->getKey($this->forgedPostId));
+				$command->values->set('post_id', ValueRef::keyOf($post));
+			}
+		});
 	}
 }

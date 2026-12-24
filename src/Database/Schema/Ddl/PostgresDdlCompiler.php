@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace ON\Data\Database\Schema\Ddl;
 
-use ON\Data\Database\DatabaseFamily;
 use ON\Data\Database\Schema\ColumnSchema;
 use ON\Data\Database\Schema\Diff\AddColumn;
 use ON\Data\Database\Schema\Diff\AddForeignKey;
@@ -22,6 +21,7 @@ use ON\Data\Database\Schema\TableSchema;
 use ON\Data\Database\Schema\TypeNormalizer;
 use ON\Data\Mapper\StorageType;
 use ON\Data\Mapper\StorageTypeKind;
+use ON\Database\DatabaseFamily;
 
 final class PostgresDdlCompiler extends AbstractDdlCompiler
 {

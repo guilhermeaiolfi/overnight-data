@@ -110,7 +110,7 @@ final class DefinitionAndQueryArchitectureTest extends TestCase
 		self::assertFalse($reflection->hasMethod('getRelation'));
 	}
 
-	public function testRelationInterfaceRequiresConcreteLoaderClassStrings(): void
+	public function testQueryLoaderSupportsJoinsAndBatchLoading(): void
 	{
 		$reflection = new ReflectionClass(LoaderInterface::class);
 

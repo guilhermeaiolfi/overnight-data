@@ -6,6 +6,7 @@ namespace ON\Data\Query;
 
 use Closure;
 use LogicException;
+use ON\Data\Database\Exception\UnsupportedQueryException;
 use ON\Data\Query\Relation\RelationRef;
 use SplObjectStorage;
 
@@ -21,9 +22,16 @@ final class SourceMap
 	/** @var SplObjectStorage<QuerySourceInterface, QuerySourceInterface> */
 	private SplObjectStorage $sources;
 
-	/** @param SplObjectStorage<QuerySourceInterface, QuerySourceInterface> $sources */
-	private function __construct(SplObjectStorage $sources, private readonly ?Closure $onField = null, private readonly ?Closure $onQuery = null)
-	{
+	/**
+	 * @param SplObjectStorage<QuerySourceInterface, QuerySourceInterface> $sources
+	 * @param array<int, true> $activeQueries
+	 */
+	private function __construct(
+		SplObjectStorage $sources,
+		private readonly ?Closure $onField = null,
+		private readonly ?Closure $onQuery = null,
+		private readonly array $activeQueries = [],
+	) {
 		$this->sources = $sources;
 	}
 
@@ -43,10 +51,24 @@ final class SourceMap
 		$this->onQuery?->__invoke($query);
 	}
 
+	/** @internal Preserve the active path across a recursive query rebind. */
+	public function enterQuery(SelectQuery $query): self
+	{
+		$id = spl_object_id($query);
+		if (isset($this->activeQueries[$id])) {
+			throw UnsupportedQueryException::forQuery($query, 'Cyclic query references are not supported.');
+		}
+
+		$active = $this->activeQueries;
+		$active[$id] = true;
+
+		return new self($this->sources, $this->onField, $this->onQuery, $active);
+	}
+
 	/** @internal Loader-generated key matches are not caller-selected fields. */
 	public function withoutFieldInspection(): self
 	{
-		return new self($this->sources, null, $this->onQuery);
+		return new self($this->sources, null, $this->onQuery, $this->activeQueries);
 	}
 
 	public function isInspecting(): bool
@@ -85,7 +107,7 @@ final class SourceMap
 		$sources = clone $this->sources;
 		$sources[$from] = $to;
 
-		return new self($sources, $this->onField, $this->onQuery);
+		return new self($sources, $this->onField, $this->onQuery, $this->activeQueries);
 	}
 
 	/**

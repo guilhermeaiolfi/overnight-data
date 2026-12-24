@@ -36,7 +36,7 @@ class Definitions implements CollectionLookupInterface
 {
 	public const string FORMAT_KIND = 'definitions';
 
-	public const int FORMAT_VERSION = 1;
+	public const int FORMAT_VERSION = 2;
 
 	/** @var array<string, array<string, mixed>> */
 	private array $rawCollections = [];

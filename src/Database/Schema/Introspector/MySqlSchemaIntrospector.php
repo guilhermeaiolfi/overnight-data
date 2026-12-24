@@ -4,8 +4,6 @@ declare(strict_types=1);
 
 namespace ON\Data\Database\Schema\Introspector;
 
-use ON\Data\Database\ConnectionInterface;
-use ON\Data\Database\DatabaseFamily;
 use ON\Data\Database\Schema\ColumnSchema;
 use ON\Data\Database\Schema\DatabaseSchema;
 use ON\Data\Database\Schema\ForeignKeySchema;
@@ -15,6 +13,8 @@ use ON\Data\Database\Schema\TypeNormalizer;
 use ON\Data\Definition\Relation\ForeignKeyAction;
 use ON\Data\Mapper\StorageType;
 use ON\Data\Mapper\StorageTypeKind;
+use ON\Database\ConnectionInterface;
+use ON\Database\DatabaseFamily;
 
 final class MySqlSchemaIntrospector implements SchemaIntrospectorInterface
 {
