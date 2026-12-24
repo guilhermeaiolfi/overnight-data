@@ -404,11 +404,12 @@ final class Reconciler
 		$navCoverage = $nav['coverage'];
 		$baseline = &$tracked->relationBaselines[$relProp];
 		$authoritative = $target !== null || $navCoverage === RelationCoverage::Full;
+		$selectionCoverage = $meta['filtered'] ? $meta['coverage'] : $navCoverage;
 
 		if ($lateEdit) {
 			if ($authoritative) {
 				$baseline['members'] = $target !== null ? [$target] : [];
-				$baseline['coverage'] = $navCoverage;
+				$baseline['coverage'] = $selectionCoverage;
 				if ($target !== null ? $currentRecord === $target : $current === null) {
 					return;
 				}
@@ -431,6 +432,10 @@ final class Reconciler
 			return;
 		}
 
+		// A different confirmed target disproves the old link, but may not pass the filter.
+		if ($meta['filtered'] && $target !== $currentRecord) {
+			$target = null;
+		}
 		$baseline['members'] = $currentMembers;
 		if (! $authoritative
 			&& ($currentRecord === null || (! $currentRecord->isDeleted() && ! isset($removed[spl_object_id($currentRecord)])))) {
@@ -468,7 +473,7 @@ final class Reconciler
 			$baseline['members'] = $target !== null ? [$target] : [];
 		}
 		if ($authoritative) {
-			$baseline['coverage'] = $issue === null ? $navCoverage : RelationCoverage::Partial;
+			$baseline['coverage'] = $issue === null ? $selectionCoverage : RelationCoverage::Partial;
 		}
 		if ($issue !== null) {
 			$issues[] = $issue;
