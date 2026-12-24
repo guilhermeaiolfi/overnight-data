@@ -341,6 +341,14 @@ final class LoadRuntime
 		return $this->rootQuery->related($collection);
 	}
 
+	/** @return array{SelectQuery, list<string>} Nested query and permitted public fields. */
+	public function targetQuery(RelationLoadBranch $branch, CollectionInterface $target): array
+	{
+		[$scopes, $fields] = $branch->getRelationRef()->targetAccess($target);
+
+		return [new SelectQuery($target, $this->executor, scopeContext: $scopes), $fields];
+	}
+
 	public function setQueryContext(
 		RelationLoadBranch $branch,
 		SelectQuery $query,
@@ -517,6 +525,9 @@ final class LoadRuntime
 		$relationBranches = $this->relationBranchesByDepth();
 
 		foreach ($relationBranches as $branch) {
+			if (! $branch->getRelationRef()->hasFixedTarget()) {
+				continue;
+			}
 			$path = $branch->getRelationRef()->getPath();
 			$nodeSchema = $rootSchema->findRelatedSchemaAt($path);
 

@@ -93,6 +93,15 @@ final readonly class QueryScopePlanner
 		return (new ScopeContext($nestedScopes, $excluded))->withRootScopes($context->collection, $rootScopes);
 	}
 
+	/** Extend an active read with a destination discovered during loading. */
+	public function planNested(ScopeContext $base, CollectionInterface $target, OperationContext $parent, bool $includePolicies): ScopeContext
+	{
+		$excluded = $base->getExcludedPatterns();
+		$scopes = $this->applyCollectionScopes($base->getScopes(), $excluded, $target, $parent->user, $parent, $includePolicies, forRoot: false);
+
+		return new ScopeContext($scopes, $excluded);
+	}
+
 	/**
 	 * @param list<string> $excluded
 	 */

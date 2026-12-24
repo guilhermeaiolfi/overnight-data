@@ -12,6 +12,7 @@ use ON\Data\Definition\Relation\FirstOfManyRelation;
 use ON\Data\Definition\Relation\HasManyRelation;
 use ON\Data\Definition\Relation\HasOneRelation;
 use ON\Data\Definition\Relation\M2MRelation;
+use ON\Data\Definition\Relation\MorphToRelation;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Relation\RelationRef;
@@ -27,6 +28,7 @@ final class LoaderResolver
 		HasManyRelation::class => HasManyLoader::class,
 		HasOneRelation::class => HasOneLoader::class,
 		M2MRelation::class => M2MLoader::class,
+		MorphToRelation::class => MorphToLoader::class,
 	];
 
 	public static function resolve(RelationRef $ref, ?ServiceResolverInterface $services): LoaderInterface

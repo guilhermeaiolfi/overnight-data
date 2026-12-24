@@ -20,9 +20,11 @@ final class ResultRecord
 
 	/**
 	 * @param array<string, mixed> $values
+	 * @param array<string, true>|null $publicFields Explicit projection for a row-dependent target.
 	 */
 	public function __construct(
 		public array $values,
+		public readonly ?array $publicFields = null,
 	) {
 	}
 }

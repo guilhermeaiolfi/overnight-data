@@ -15,7 +15,7 @@ final class RepresentationRelationSchema
 		private string $path,
 		private CollectionInterface $ownerCollection,
 		private string $relationName,
-		private RepresentationSchema $relatedSchema,
+		private ?RepresentationSchema $relatedSchema,
 		private bool $skipWhenMissing = false,
 		private RelationLoadKnowledge $loadKnowledge = RelationLoadKnowledge::Unknown,
 		private bool $visible = true,
@@ -57,9 +57,14 @@ final class RepresentationRelationSchema
 		return $this->ownerCollection->getRelations()->get($this->relationName);
 	}
 
+	public function hasFixedSchema(): bool
+	{
+		return $this->relatedSchema !== null;
+	}
+
 	public function getRelatedSchema(): RepresentationSchema
 	{
-		return $this->relatedSchema;
+		return $this->relatedSchema ?? throw new InvalidSchemaException("Relation '{$this->path}' has a row-dependent schema.");
 	}
 
 	public function getCardinality(): RelationCardinality

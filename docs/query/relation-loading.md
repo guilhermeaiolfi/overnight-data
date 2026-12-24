@@ -261,3 +261,25 @@ For set-valued writes with a separate pivot ID, declare a unique key over the pa
 ## Observations for writable results
 
 Loaders report logical fields to `LoadRuntime::observeRow()` and the ordered logical key fields to `observeSlice()`. M2M reports pivot identities and both references separately from target identities. A full empty slice records an observed absence for that owner. A partial slice cannot erase a previously known complete membership. The session receives observations after all branches succeed. The selected order and paths belong to the projection, outside the shared records.
+
+## MorphTo
+
+A comment can refer to a post or a video. Define each possible collection normally. The source stores the type and the target primary key.
+
+```php
+use ON\Data\Definition\Relation\MorphToRelation;
+
+$comments->relation('subject', MorphToRelation::class)
+	->discriminator('kind')
+	->innerKey('subjectId')
+	->targets(['post' => 'posts', 'video' => 'videos']);
+
+$query->select($query->id, $query->subject);
+$rows = $query->fetchAll();
+```
+
+The loader groups references by destination, deduplicates keys and reads batches of up to 100 distinct keys using the nested scope context. Each destination contributes its own visible fields. With an active read operation, the runtime checks the resolved destination with the parent context, applies nested behavior and policy scopes, and limits public output to readable fields. Hidden primary keys used for matching stay private. Composite keys follow the target primary key order. A null discriminator or incomplete reference produces a null subject. A missing or scoped-out target also produces null. An unmapped type or an unregistered or unkeyed destination fails the fetch.
+
+For a runtime mapping, subclass `MorphToRelation`, override `protected function targetName(int|string $type): ?string` and register `MorphToLoader::class` through `query.loader` on the extension. Only return collection names authorized by the mapping. The method runs once per distinct referenced type within a branch fetch. Build and restore do not look up target types. See the [SQLite tests](../../tests/Query/MorphToTest.php).
+
+This selection is read-only. It supports separate queries with the default public projection. Per-type selections, joins, correlation, filtering and writable projections through the dynamic path are unsupported.

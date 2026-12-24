@@ -96,13 +96,19 @@ final class QueryRepresentationSchemaCompiler
 				throw RelationSelectionException::aliasRequiresReadOnlyQuery($child);
 			}
 
-			$relatedSchema = $this->compileLevel($child, $forWrite);
+			if (! $child->hasFixedTarget()) {
+				if ($forWrite) {
+					throw new InvalidSchemaException("Relation '{$child->getName()}' has a row-dependent target and is read-only.");
+				}
+				$schema->markReadOnly();
+			}
+			$relatedSchema = $child->hasFixedTarget() ? $this->compileLevel($child, $forWrite) : null;
 			$schema->addRelation(new RepresentationRelationSchema(
 				$child->getName(),
 				$collection,
 				$child->getDefinition()->getName(),
 				$relatedSchema,
-				loadKnowledge: $this->loadKnowledgeFor($child),
+				loadKnowledge: $relatedSchema === null ? RelationLoadKnowledge::Unknown : $this->loadKnowledgeFor($child),
 				visible: $child->isVisible(),
 				hasScalarSelection: $child->isSelected(),
 			));

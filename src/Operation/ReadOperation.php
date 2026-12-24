@@ -13,6 +13,7 @@ use ON\Data\Query\Expression\StarExpression;
 use ON\Data\Query\Join;
 use ON\Data\Query\QuerySourceInterface;
 use ON\Data\Query\Relation\RelationRef;
+use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\Selection\SelectionItem;
 use ON\Data\Query\SelectQuery;
 use UnitEnum;
@@ -109,7 +110,25 @@ final class ReadOperation
 					$this->collections[spl_object_id($member)] = $member;
 				}
 			}
-			$this->inspect($child, $relation->getCardinality()->isMany() ? Action::List : Action::Get, parent: $context);
+			$childAction = $relation->getCardinality()->isMany() ? Action::List : Action::Get;
+			if ($child->hasFixedTarget()) {
+				$this->inspect($child, $childAction, parent: $context);
+
+				continue;
+			}
+
+			$execution = $this->execution;
+			$child->deferTargetAccess(static function (CollectionInterface $target, ScopeContext $base) use ($execution, $context, $relation, $childAction): array {
+				$read = new OperationContext($target, $childAction, $execution->user, parent: $context, relation: $relation->getName());
+				$execution->authorize($read);
+				$visible = $target->getVisibleFields();
+				if ($execution->authorize) {
+					$visible = array_values(array_intersect($visible, $execution->policies->readableFields($read)));
+				}
+				$scopes = $execution->planner->planNested($base, $target, $context, $execution->authorize);
+
+				return [$scopes, $visible];
+			});
 		}
 
 		return $context;

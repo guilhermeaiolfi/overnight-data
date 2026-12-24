@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ON\Data\Query\Relation;
 
 use BackedEnum;
+use Closure;
 use InvalidArgumentException;
 use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
@@ -22,6 +23,7 @@ use ON\Data\Query\Expression\StarExpression;
 use ON\Data\Query\Expression\ValueExpressionInterface;
 use ON\Data\Query\QuerySourceInterface;
 use ON\Data\Query\Relation\Loader\LoaderInterface;
+use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\Selection\SelectionList;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Query\Sort\Sort;
@@ -35,6 +37,9 @@ final class RelationRef implements QuerySourceInterface
 	use CollectionMembersTrait;
 	use ConditionTaggableTrait;
 	use SelectionTaggableTrait;
+
+	/** @var (Closure(CollectionInterface, ScopeContext): array{ScopeContext, list<string>})|null */
+	private ?Closure $targetAccess = null;
 
 	private ?LoaderInterface $loader = null;
 
@@ -86,6 +91,27 @@ final class RelationRef implements QuerySourceInterface
 	public function getDefinition(): RelationInterface
 	{
 		return $this->relation;
+	}
+
+	/** @internal Only on the inspected execution copy. */
+	public function deferTargetAccess(Closure $access): void
+	{
+		$this->targetAccess = $access;
+	}
+
+	/** @return array{ScopeContext, list<string>} */
+	public function targetAccess(CollectionInterface $target): array
+	{
+		$base = $this->query->getScopeContext()->forNested();
+
+		return $this->targetAccess === null
+			? [$base, $target->getVisibleFields()]
+			: ($this->targetAccess)($target, $base);
+	}
+
+	public function hasFixedTarget(): bool
+	{
+		return $this->relation instanceof FixedTargetRelationInterface;
 	}
 
 	public function getFixedDefinition(): FixedTargetRelationInterface
@@ -229,6 +255,7 @@ final class RelationRef implements QuerySourceInterface
 			$target->setJoinedSource($joinedSource);
 		}
 
+		$target->targetAccess = $this->targetAccess;
 		$target->visible($this->visible);
 
 		$target->selections->clear();

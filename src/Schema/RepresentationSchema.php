@@ -329,7 +329,7 @@ final class RepresentationSchema
 		$current = $this;
 
 		foreach ($path as $segment) {
-			if (! $current->hasRelation($segment)) {
+			if (! $current->hasRelation($segment) || ! $current->getRelation($segment)->hasFixedSchema()) {
 				return null;
 			}
 

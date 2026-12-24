@@ -177,6 +177,10 @@ final class RelationOutputProcessor
 		ResultRecord $record,
 		bool $includeIdentity,
 	): array {
+		if ($record->publicFields !== null) {
+			return ['public' => array_intersect_key($record->values, $record->publicFields), 'identity' => []];
+		}
+
 		return $this->projectLevelRecord(
 			$branch,
 			$record,
