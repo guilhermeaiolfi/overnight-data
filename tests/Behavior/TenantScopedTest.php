@@ -751,6 +751,35 @@ final class TenantScopedTest extends TestCase
 		self::assertSame([12], $pdo->query('SELECT id FROM comments')->fetchAll(PDO::FETCH_COLUMN));
 	}
 
+	public function testIndividualDeleteAfterBulkOnlyRetiresItsOwnTenantCheck(): void
+	{
+		[$pdo, $runtime, $registry] = $this->runtimeWithLinkedComments();
+		$pdo->exec("INSERT INTO comments (id, post_id, title, tenant_id) VALUES (11, 2, 'Other', 2)");
+		$comments = $registry->getCollection('comments');
+		$session = $runtime->session($registry);
+		$session->bulk($comments)->all()->update(['title' => 'Published']);
+		$session->delete($session->identify($comments, 10));
+
+		self::assertFalse($session->flush(forceRollback: true));
+		self::assertSame(['Original', 'Other'], $pdo->query('SELECT title FROM comments ORDER BY id')->fetchAll(PDO::FETCH_COLUMN));
+		self::assertTrue($session->flush());
+		self::assertSame([11 => 'Published'], $pdo->query('SELECT id, title FROM comments')->fetchAll(PDO::FETCH_KEY_PAIR));
+	}
+
+	public function testIndividualDeleteCannotExcuseAnotherMissingUpdatedRow(): void
+	{
+		[$pdo, $runtime, $registry] = $this->runtimeWithLinkedComments();
+		$pdo->exec("INSERT INTO comments (id, post_id, title, tenant_id) VALUES (11, 2, 'Other', 2)");
+		$pdo->exec('CREATE TRIGGER delete_other AFTER DELETE ON comments WHEN OLD.id = 11 BEGIN DELETE FROM comments WHERE id = 10; END');
+		$session = $runtime->session($registry);
+		$comments = $registry->getCollection('comments');
+		$session->bulk($comments)->all()->update(['title' => 'Published']);
+		$session->delete($session->identify($comments, 11));
+
+		$this->assertDenied(static fn () => $session->flush());
+		self::assertSame(['Original', 'Other'], $pdo->query('SELECT title FROM comments ORDER BY id')->fetchAll(PDO::FETCH_COLUMN));
+	}
+
 	public function testCollectiveDeleteMustProveItDeletedTheUpdatedRow(): void
 	{
 		[$pdo, $runtime, $registry] = $this->runtimeWithLinkedComments();

@@ -132,12 +132,18 @@ final class TenantScoped extends Behavior implements WriteBehavior
 			if ($hasWriteToValidate && $key !== []) {
 				$command->returning->add(...$key);
 			}
-			$prepared[$command] = true;
+			$prepared[$command] = [];
 		});
 
 		$hooks->on(CommandHook::BeforeExecute, function (Command $command, BeforeExecution $before) use ($user, $tenantColumn, $key, $prepared): void {
 			if (! isset($prepared[$command]) || ($command->kind !== ChangeOperation::Delete && $key === [])) {
 				throw AccessDeniedException::forUser($user);
+			}
+
+			// Execution order can differ from enrichment order. An individual DELETE
+			// already targets one exact key, including keys generated in this flush.
+			if ($command->kind === ChangeOperation::Delete && ($record = $command->record()) !== null) {
+				$prepared[$command] = $before->provisionalKey($record)?->getColumnValues() ?? [];
 			}
 
 			$tenant = $this->tenant($user);
@@ -155,7 +161,7 @@ final class TenantScoped extends Behavior implements WriteBehavior
 			}
 		});
 
-		$hooks->on(ReportHook::BeforeCommit, function (array $outcomes) use ($collection, $user, $runtime, $key, $references, $fields): void {
+		$hooks->on(ReportHook::BeforeCommit, function (array $outcomes) use ($collection, $user, $runtime, $key, $references, $fields, $prepared): void {
 			$tenant = $this->tenant($user);
 			$keyFields = array_fill_keys($key, true);
 			$seen = [];
@@ -174,14 +180,18 @@ final class TenantScoped extends Behavior implements WriteBehavior
 				if ($command->kind === ChangeOperation::Update && $command->record() === null) {
 					$readback = WriteReadback::forBulkUpdate($runtime->database());
 				}
-				if (count($outcome->rows) !== ($outcome->matchedRows ?? $outcome->affectedRows)) {
+				$rows = $outcome->rows;
+				if ($command->kind === ChangeOperation::Delete && $outcome->affectedRows === 1 && ! empty($prepared[$command])) {
+					$rows = [($rows[0] ?? []) + $prepared[$command]];
+				}
+				if (count($rows) !== ($outcome->matchedRows ?? $outcome->affectedRows)) {
 					if ($command->kind === ChangeOperation::Delete) {
 						continue;
 					}
 
 					throw AccessDeniedException::forUser($user);
 				}
-				foreach ($outcome->rows as $row) {
+				foreach ($rows as $row) {
 					$identity = array_intersect_key($collection->mapRowFromColumns($row), $keyFields);
 					if (count($identity) !== count($key) || in_array(null, $identity, true)) {
 						throw AccessDeniedException::forUser($user);
