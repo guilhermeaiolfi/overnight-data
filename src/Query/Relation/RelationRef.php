@@ -31,6 +31,7 @@ use ON\Data\Query\SourceMap;
 use ON\Data\Query\Tag\ConditionTaggableTrait;
 use ON\Data\Query\Tag\SelectionTaggableTrait;
 use ON\Data\Query\Tag\TagSet;
+use ON\Data\Schema\RelationOrigin;
 
 final class RelationRef implements QuerySourceInterface
 {
@@ -40,6 +41,8 @@ final class RelationRef implements QuerySourceInterface
 
 	/** @var (Closure(CollectionInterface, ScopeContext): array{ScopeContext, list<string>})|null */
 	private ?Closure $targetAccess = null;
+
+	private ?RelationOrigin $origin = null;
 
 	private ?LoaderInterface $loader = null;
 
@@ -88,6 +91,11 @@ final class RelationRef implements QuerySourceInterface
 		return $this->query;
 	}
 
+	public function getOrigin(): RelationOrigin
+	{
+		return $this->origin ??= new RelationOrigin($this->relation);
+	}
+
 	public function getDefinition(): RelationInterface
 	{
 		return $this->relation;
@@ -111,7 +119,7 @@ final class RelationRef implements QuerySourceInterface
 
 	public function hasFixedTarget(): bool
 	{
-		return $this->relation instanceof FixedTargetRelationInterface;
+		return $this->getOrigin()->hasFixedTarget();
 	}
 
 	public function getFixedDefinition(): FixedTargetRelationInterface
@@ -292,7 +300,7 @@ final class RelationRef implements QuerySourceInterface
 
 	public function getCollection(): CollectionInterface
 	{
-		return $this->getFixedDefinition()->getCollection();
+		return $this->getOrigin()->resultCollection();
 	}
 
 	public function getName(): string

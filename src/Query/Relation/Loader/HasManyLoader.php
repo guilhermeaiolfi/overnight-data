@@ -16,7 +16,7 @@ use ON\Data\Query\SourceMap;
 
 final class HasManyLoader extends AbstractLoader implements RelationNavigatorInterface
 {
-	use NavigatesDirectLink;
+	use NavigatesRelationOrigin;
 
 	private const DERIVED_ALIAS = '__ondata_limited_has_many';
 
@@ -37,7 +37,7 @@ final class HasManyLoader extends AbstractLoader implements RelationNavigatorInt
 
 	public function loadData(RelationLoadBranch $branch, LoadRuntime $runtime): void
 	{
-		$pairing = $branch->getRelationRef()->getFixedDefinition()->getKeyPairing();
+		$pairing = $branch->getRelationRef()->getOrigin()->firstKeys();
 
 		if (! $this->usesLimitOffset($branch)) {
 			$this->applySeparateQueryOptions($branch);
@@ -75,7 +75,7 @@ final class HasManyLoader extends AbstractLoader implements RelationNavigatorInt
 	private function rankedQuery(RelationLoadBranch $branch, SelectQuery $childQuery, array $orderBy): SelectQuery
 	{
 		$relationRef = $branch->getRelationRef();
-		$relationKeyFields = $relationRef->getFixedDefinition()->getKeyPairing()->getRightFields();
+		$relationKeyFields = $relationRef->getOrigin()->firstKeys()->getRightFields();
 		$partitioned = PartitionedRelationQuery::wrap(
 			$childQuery,
 			$relationKeyFields,

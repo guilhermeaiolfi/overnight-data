@@ -13,7 +13,7 @@ use ON\Data\Definition\Exception\RelationException;
 /**
  * Many-to-many relation definition owning a lazy {@see M2MThrough} child configuration.
  */
-class M2MRelation extends AbstractRelation implements CollectionContributorInterface, MembershipCollectionsInterface, RelationSchemaResolverInterface
+class M2MRelation extends AbstractRelation implements CollectionContributorInterface, MembershipCollectionsInterface, RelationResultSourceInterface, RelationSchemaResolverInterface
 {
 	use ResolvesRelationSchema;
 
@@ -35,6 +35,16 @@ class M2MRelation extends AbstractRelation implements CollectionContributorInter
 		}
 
 		return $through;
+	}
+
+	public function hasResultFilter(): bool
+	{
+		return ! $this->hasThrough() || $this->getThrough()->getWhere() !== [];
+	}
+
+	public function getResultRelation(): ?RelationInterface
+	{
+		return $this->hasThrough() ? $this->getThrough()->getTargetRelation() : null;
 	}
 
 	public function getCardinality(): RelationCardinality

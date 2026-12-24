@@ -17,6 +17,7 @@ use ON\Data\Support\SimpleServiceResolver;
 use ON\Database\Database;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
+use stdClass;
 
 #[RequiresPhpExtension('pdo_sqlite')]
 final class PivotLinkTest extends TestCase
@@ -120,6 +121,53 @@ final class PivotLinkTest extends TestCase
 		self::assertSame(32, $pivot->getField('people')->getMaxLength());
 		self::assertSame(['tenant', 'other'], $forward->getTargetRelation()->getInnerKeys());
 		self::assertSame(['tenant', 'people'], $reverse->getTargetRelation()->getInnerKeys());
+	}
+
+	public function testProjectionLoadsOnlyTheMappedEndpointAndWritesItsFields(): void
+	{
+		$defs = new Definitions();
+		$posts = $defs->collection('posts')->primaryKey('id');
+		$posts->field('id', 'int');
+		$tags = $defs->collection('tags')->primaryKey('id');
+		$tags->field('id', 'int');
+		$tags->field('name', 'string');
+		$pivot = $defs->collection('post_tags')->primaryKey('postId', 'tagId');
+		$pivot->field('postId', 'int')->column('post_id');
+		$pivot->field('tagId', 'int')->column('tag_id');
+		$pivot->field('otherId', 'int')->column('other_id');
+		$pivot->belongsTo('other', 'tags')->innerKey('otherId')->outerKey('id');
+		$pivot->belongsTo('selected', 'tags')->innerKey('tagId')->outerKey('id');
+		$posts->manyToMany('tags', 'tags')->innerKey('id')->outerKey('id')
+			->through('post_tags')->innerKey('postId')->outerKey('tagId');
+		$registry = Registry::fromArray($defs->build()->toArray());
+		$db = Database::sqliteMemory();
+		$db->sql('CREATE TABLE posts (id INTEGER PRIMARY KEY)');
+		$db->sql('CREATE TABLE tags (id INTEGER PRIMARY KEY, name TEXT)');
+		$db->sql('CREATE TABLE post_tags (post_id INTEGER, tag_id INTEGER, other_id INTEGER, PRIMARY KEY(post_id, tag_id))');
+		$db->sql('INSERT INTO posts VALUES (1)');
+		$db->sql("INSERT INTO tags VALUES (2, 'target'), (3, 'unselected')");
+		$db->sql('INSERT INTO post_tags VALUES (1, 2, 3)');
+		$session = new Session($db, $registry);
+		$pivot = $registry->getCollection('post_tags');
+		$tags = $registry->getCollection('tags');
+		$plain = $session->query($pivot)->to(stdClass::class)->fetchOne();
+		self::assertFalse(property_exists($plain, 'selected'));
+		$query = $session->query($registry->getCollection('posts'));
+		$query->select($query->id);
+		$query->tags->select('name');
+		$entry = $query->projection()->getRelation('tags');
+		self::assertSame($query->tags->getOrigin(), $entry->getOrigin());
+		self::assertSame($pivot->getRelation('selected'), $entry->getOrigin()->steps[1]);
+		self::assertSame(['postId', 'tagId'], $entry->getOrigin()->observationFields(0));
+		self::assertSame($tags, $entry->getRelatedSchema()->getCollection());
+		$post = $query->to(stdClass::class)->writable($session)->fetchOne(1);
+		self::assertSame(['name' => 'target'], (array) $post->tags[0]);
+		self::assertSame(1, $session->records()->countCollection($tags));
+		self::assertSame(1, $session->records()->countCollection($pivot));
+		$post->tags[0]->name = 'changed';
+		self::assertTrue($session->flush());
+		self::assertSame(['changed', 'unselected'], array_column($db->fetchAll('SELECT name FROM tags ORDER BY id'), 'name'));
+		self::assertSame(3, $db->fetchOne('SELECT other_id FROM post_tags')['other_id']);
 	}
 
 	public function testSelfRelationUsesDirectedLogicalLinksWithoutDdlSpecifications(): void

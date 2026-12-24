@@ -31,8 +31,17 @@ abstract class AbstractLoader implements LoaderInterface
 	 */
 	protected const SEPARATE_QUERY_BATCH_SIZE = 100;
 
+	protected function assertOriginLength(RelationRef $relation, int $expected): void
+	{
+		$count = count($relation->getOrigin()->steps);
+		if ($count !== $expected) {
+			throw new RelationLoaderException("Loader for '{$relation->getName()}' expects {$expected} link(s), got {$count}.");
+		}
+	}
+
 	public function join(RelationRef $relation): QuerySourceInterface
 	{
+		$this->assertOriginLength($relation, 1);
 		if ($relation->hasJoinedSource()) {
 			return $relation->getJoinedSource();
 		}
@@ -43,7 +52,7 @@ abstract class AbstractLoader implements LoaderInterface
 		$source = $relation->getParentSource();
 
 		try {
-			$keyPairing = $definition->getKeyPairing();
+			$keyPairing = $relation->getOrigin()->firstKeys();
 		} catch (LogicException) {
 			throw RelationLoaderException::relationKeysIncomplete($relation);
 		}
@@ -69,11 +78,12 @@ abstract class AbstractLoader implements LoaderInterface
 
 	public function correlate(RelationRef $relation): SelectQuery
 	{
+		$this->assertOriginLength($relation, 1);
 		$parentQuery = $relation->getQuery();
 		$target = $parentQuery->related($relation->getCollection());
 
 		RelationKeyQuery::correlateRightToLeft(
-			$relation->getFixedDefinition()->getKeyPairing(),
+			$relation->getOrigin()->firstKeys(),
 			$target,
 			$target,
 			$relation->getParentRelation() ?? $parentQuery,
@@ -85,6 +95,7 @@ abstract class AbstractLoader implements LoaderInterface
 	/** @param Closure(RelationLoadBranch, LoadRuntime): void $load */
 	protected function configureSeparateQuery(RelationLoadBranch $branch, LoadRuntime $runtime, Closure $load): void
 	{
+		$this->assertOriginLength($branch->getRelationRef(), 1);
 		$collection = $branch->getRelationRef()->getCollection();
 		$query = $runtime->createQuery($collection);
 		$runtime->setQueryContext($branch, $query, $query);
@@ -95,7 +106,7 @@ abstract class AbstractLoader implements LoaderInterface
 	protected function collectByKeyPairing(RelationLoadBranch $branch, LoadRuntime $runtime): void
 	{
 		$relation = $branch->getRelationRef();
-		$pairing = $relation->getFixedDefinition()->getKeyPairing();
+		$pairing = $relation->getOrigin()->firstKeys();
 		$leftFields = $pairing->getLeftFields();
 		$rightFields = $pairing->getRightFields();
 		$runtime->collectWith($branch, new KeyPairCollector($leftFields, $rightFields));

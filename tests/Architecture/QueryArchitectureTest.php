@@ -516,7 +516,7 @@ final class QueryArchitectureTest extends TestCase
 	public function testBuiltInLoadersUseRelationKeyPairingsForPairedOperations(): void
 	{
 		$abstractLoaderContents = (string) file_get_contents(dirname(__DIR__, 2) . '/src/Query/Relation/Loader/AbstractLoader.php');
-		self::assertStringContainsString('getKeyPairing()', $abstractLoaderContents);
+		self::assertStringContainsString('getOrigin()->firstKeys()', $abstractLoaderContents);
 		self::assertStringContainsString('getLeftFields()', $abstractLoaderContents);
 		self::assertStringContainsString('getRightFields()', $abstractLoaderContents);
 		self::assertStringContainsString('RelationKeyQuery::addJoinConditions(', $abstractLoaderContents);
@@ -524,8 +524,8 @@ final class QueryArchitectureTest extends TestCase
 		self::assertStringContainsString('executeSeparateByReferences(', $abstractLoaderContents);
 
 		$m2mContents = (string) file_get_contents(dirname(__DIR__, 2) . '/src/Query/Relation/Loader/M2MLoader.php');
-		self::assertStringContainsString('$definition->resolveSchema()', $m2mContents);
-		self::assertStringContainsString('$through->resolveSchema()', $m2mContents);
+		self::assertStringContainsString('$relation->getOrigin()->fixedLinks()', $m2mContents);
+		self::assertStringNotContainsString('function navigate(', $m2mContents);
 		self::assertStringNotContainsString('addM2MConditions(', $m2mContents);
 		self::assertStringContainsString('RelationKeyQuery::addJoinConditions(', $m2mContents);
 		self::assertStringContainsString('executeSeparateByReferences(', $m2mContents);

@@ -111,6 +111,7 @@ final class QueryRepresentationSchemaCompiler
 				loadKnowledge: $relatedSchema === null ? RelationLoadKnowledge::Unknown : $this->loadKnowledgeFor($child),
 				visible: $child->isVisible(),
 				hasScalarSelection: $child->isSelected(),
+				origin: $child->getOrigin(),
 			));
 		}
 

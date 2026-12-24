@@ -6,17 +6,114 @@ namespace Tests\ON\Data\Record;
 
 use LogicException;
 use ON\Data\Definition\Definitions;
+use ON\Data\Definition\Relation\BelongsToRelation;
 use ON\Data\Definition\Relation\FirstOfManyRelation;
+use ON\Data\Definition\Relation\MorphToRelation;
+use ON\Data\Definition\Relation\RelationInterface;
+use ON\Data\Definition\Relation\RelationResultSourceInterface;
 use ON\Data\Definition\Relation\RelationSchemaResolverInterface;
 use ON\Data\ORM\Persistence\Session;
+use ON\Data\Query\Exception\RelationLoaderException;
+use ON\Data\Query\Relation\Loader\BelongsToLoader;
+use ON\Data\Query\Relation\Loader\M2MLoader;
+use ON\Data\Query\SelectQuery;
 use ON\Data\Record\RecordStore;
+use ON\Data\Schema\Exception\InvalidSchemaException;
 use ON\Data\Schema\RelationLoadKnowledge as Coverage;
+use ON\Data\Schema\RelationOrigin;
 use ON\Database\Database;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 
 final class LinkNavigationTest extends TestCase
 {
+	public function testNestedOriginsResolveByRoleEvenWhenEveryStepUsesTheSameCollection(): void
+	{
+		$defs = new Definitions();
+		$people = $defs->collection('people')->primaryKey('id');
+		$people->field('id', 'int');
+		$people->belongsTo('manager', 'people')->innerKey('managerId')->outerKey('id');
+		foreach (['twoUp' => 'manager', 'threeUp' => 'twoUp', 'cycle' => 'back', 'back' => 'cycle'] as $name => $via) {
+			$people->relation($name, ManagerChain::class)->collection('people')->innerKey('managerId')->outerKey('id')
+				->metadata('via', $via);
+		}
+		$people = $defs->build()->getCollection('people');
+		$relation = $people->getRelation('threeUp');
+		$origin = new RelationOrigin($relation);
+		self::assertCount(3, $origin->fixedLinks());
+		self::assertSame(['id', 'managerId'], $origin->observationFields(1));
+		$store = new RecordStore();
+		$owner = $store->ingest($people, ['id' => 1, 'managerId' => 2]);
+		$store->ingest($people, ['id' => 2, 'managerId' => 3]);
+		$store->ingest($people, ['id' => 3, 'managerId' => 4]);
+		$navigator = new BelongsToLoader();
+		self::assertSame(Coverage::Partial, $navigator->navigate($relation, $owner, $store)['coverage']);
+		$result = $store->ingest($people, ['id' => 4]);
+		self::assertSame(['members' => [$result], 'coverage' => Coverage::Full], $navigator->navigate($relation, $owner, $store));
+
+		$query = new SelectQuery($people);
+		foreach (['join', 'correlate'] as $operation) {
+			try {
+				$navigator->$operation($query->threeUp);
+				self::fail('A one-link loader must never truncate a chain.');
+			} catch (RelationLoaderException $error) {
+				self::assertStringContainsString('got 3', $error->getMessage());
+			}
+		}
+
+		$this->expectException(InvalidSchemaException::class);
+		new RelationOrigin($people->getRelation('cycle'));
+	}
+
+	public function testDynamicLastStepResolvesOnlyWithItsOwnRow(): void
+	{
+		$defs = new Definitions();
+		$people = $defs->collection('people')->primaryKey('id');
+		$people->field('id', 'int');
+		$people->field('kind', 'string');
+		$people->field('subjectId', 'int');
+		$people->relation('subject', MorphToRelation::class)->innerKey('subjectId')->discriminator('kind')->targets(['person' => 'people']);
+		$people->relation('viaManager', ManagerChain::class)->collection('people')->innerKey('managerId')->outerKey('id')
+			->metadata('via', 'subject');
+		$people = $defs->build()->getCollection('people');
+		$query = new SelectQuery($people);
+		$ref = $query->viaManager;
+		self::assertFalse($ref->hasFixedTarget());
+		$origin = $ref->getOrigin();
+		self::assertSame(['id', 'subjectId'], $origin->observationFields(0));
+		self::assertSame($people, $origin->link(1, ['kind' => 'person'])->target);
+		$this->expectException(InvalidSchemaException::class);
+		$origin->fixedLinks();
+	}
+
+	public function testPivotLoaderRejectsThirdStepAndNavigationRespectsIntermediateFilters(): void
+	{
+		$defs = new Definitions();
+		$people = $defs->collection('people')->primaryKey('id');
+		$people->field('id', 'int');
+		$people->belongsTo('manager', 'people')->innerKey('managerId')->outerKey('id');
+		$people->manyToMany('friends', 'people')->innerKey('id')->outerKey('id')
+			->through('links')->innerKey('owner')->outerKey('friend')->where(['active' => true]);
+		$people->relation('viaManager', ManagerChain::class)->collection('people')->innerKey('managerId')->outerKey('id')
+			->metadata('via', 'friends');
+		$people->manyToMany('managers', 'people')->innerKey('id')->outerKey('id')
+			->through('links')->innerKey('owner')->outerKey('friend');
+		$links = $defs->collection('links')->primaryKey('owner', 'friend');
+		$links->field('owner', 'int');
+		$links->field('friend', 'int');
+		$links->field('active', 'bool');
+		$links->relation('friendManager', ManagerChain::class)->collection('people')->innerKey('friend')->outerKey('id')
+			->metadata('via', 'manager');
+		$people = $defs->build()->getCollection('people');
+		$store = new RecordStore();
+		$owner = $store->ingest($people, ['id' => 1, 'managerId' => null]);
+		self::assertSame(Coverage::Unknown, (new BelongsToLoader())->navigate($people->getRelation('viaManager'), $owner, $store)['coverage']);
+		$query = new SelectQuery($people);
+		$this->expectException(RelationLoaderException::class);
+		$this->expectExceptionMessage('got 3');
+		(new M2MLoader())->correlate($query->managers);
+	}
+
 	public function testDirectLinksUseLogicalCompositeKeysAndRequireEvidence(): void
 	{
 		$definitions = new Definitions();
@@ -118,5 +215,18 @@ final class LinkNavigationTest extends TestCase
 		$session->load($links, ['id' => 11, 'owner' => 1, 'friend' => null]);
 		$friend = $session->load($users, ['id' => 2]);
 		self::assertSame(['members' => [$friend], 'coverage' => Coverage::Full], $session->navigate($relation, $owner));
+	}
+}
+
+final class ManagerChain extends BelongsToRelation implements RelationResultSourceInterface
+{
+	public function hasResultFilter(): bool
+	{
+		return false;
+	}
+
+	public function getResultRelation(): RelationInterface
+	{
+		return $this->getCollection()->getRelation($this->getMetadata('via'));
 	}
 }

@@ -1,0 +1,116 @@
+<?php
+
+declare(strict_types=1);
+
+namespace ON\Data\Schema;
+
+use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Relation\FixedTargetRelationInterface;
+use ON\Data\Definition\Relation\RelationInterface;
+use ON\Data\Definition\Relation\RelationKeyPairing;
+use ON\Data\Definition\Relation\RelationResultSourceInterface;
+use ON\Data\Definition\Relation\RelationSchema;
+use ON\Data\Definition\Relation\RelationSchemaResolverInterface;
+use ON\Data\Definition\Relation\RelationTarget;
+use ON\Data\Schema\Exception\InvalidSchemaException;
+
+/** Structural path behind one presented relation. Independent of query selection and execution. */
+final readonly class RelationOrigin
+{
+	/** @var non-empty-list<RelationInterface> */
+	public array $steps;
+
+	public function __construct(RelationInterface $relation)
+	{
+		$steps = [];
+		while (true) {
+			$id = spl_object_id($relation);
+			if (isset($steps[$id])) {
+				throw new InvalidSchemaException("Cyclic result origin at '{$relation->getName()}'.");
+			}
+			$steps[$id] = $relation;
+			if (! $relation instanceof RelationResultSourceInterface || ($next = $relation->getResultRelation()) === null) {
+				break;
+			}
+			$relation = $next;
+		}
+		$this->steps = array_values($steps);
+	}
+
+	public function hasFixedTarget(): bool
+	{
+		return $this->steps[array_key_last($this->steps)] instanceof FixedTargetRelationInterface;
+	}
+
+	/** The result schema binds its fields to the final collection, skipping intermediate records. */
+	public function resultCollection(): CollectionInterface
+	{
+		$last = $this->steps[array_key_last($this->steps)];
+
+		$result = RelationTarget::requireFixed($last)->getCollection();
+		$root = $this->steps[0];
+		if ($root !== $last && $root instanceof FixedTargetRelationInterface && $root->getCollection() !== $result) {
+			throw new InvalidSchemaException("Inconsistent result collection for '{$root->getName()}'.");
+		}
+
+		return $result;
+	}
+
+	/** @return list<string> Identity and incoming/outgoing keys for an observed record at this step. */
+	public function observationFields(int $index): array
+	{
+		$link = $this->link($index);
+		$target = $link->target;
+		$next = $this->steps[$index + 1] ?? null;
+		$outgoing = $next instanceof RelationSchemaResolverInterface && ! $next->isDynamic()
+			? $this->link($index + 1)->keys->getLeftFields() : ($next?->getInnerKeys() ?? []);
+
+		return array_values(array_unique([
+			...($target->hasPrimaryKey() ? $target->getPrimaryKey() : []),
+			...$link->keys->getRightFields(),
+			...$outgoing,
+		]));
+	}
+
+	public function firstKeys(): RelationKeyPairing
+	{
+		$first = $this->steps[0];
+
+		return $first instanceof RelationSchemaResolverInterface && ! $first->isDynamic()
+			? $first->resolveSchema()->keys : RelationTarget::requireFixed($first)->getKeyPairing();
+	}
+
+	/** Resolve a step using values of its own source row. */
+	public function link(int $index, array $values = []): RelationSchema
+	{
+		$step = $this->steps[$index] ?? null;
+		if (! $step instanceof RelationSchemaResolverInterface) {
+			throw new InvalidSchemaException('This origin step does not describe a structural link.');
+		}
+		$link = $step->resolveSchema($values);
+		$next = $this->steps[$index + 1] ?? null;
+		if ($link->source !== $step->getParent() || ($next !== null && $link->target !== $next->getParent())) {
+			throw new InvalidSchemaException("Disconnected result origin at '{$step->getName()}'.");
+		}
+		$root = $this->steps[0];
+		if ($next === null && $this->hasFixedTarget() && $link->target !== $this->resultCollection()) {
+			throw new InvalidSchemaException("Result origin does not reach the target of '{$root->getName()}'.");
+		}
+
+		return $link;
+	}
+
+	/** @return list<RelationSchema> */
+	public function fixedLinks(): array
+	{
+		$links = [];
+		foreach ($this->steps as $index => $step) {
+			if (! $step instanceof RelationSchemaResolverInterface || $step->isDynamic()) {
+				throw new InvalidSchemaException("Relation '{$step->getName()}' has no fixed structural link.");
+			}
+			$links[] = $this->link($index);
+		}
+
+		return $links;
+	}
+}

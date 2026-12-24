@@ -20,8 +20,12 @@ final class RepresentationRelationSchema
 		private RelationLoadKnowledge $loadKnowledge = RelationLoadKnowledge::Unknown,
 		private bool $visible = true,
 		private bool $hasScalarSelection = true,
+		private ?RelationOrigin $origin = null,
 	) {
 		$ownerCollection->assertBuilt('RepresentationRelationSchema');
+		if ($origin !== null && $origin->steps[0] !== $ownerCollection->getRelation($relationName)) {
+			throw new InvalidSchemaException("Origin does not belong to relation '{$relationName}'.");
+		}
 
 		if ($path === '') {
 			throw new InvalidSchemaException('Representation relation schema path cannot be empty.');
@@ -55,6 +59,11 @@ final class RepresentationRelationSchema
 	public function getDefinition(): RelationInterface
 	{
 		return $this->ownerCollection->getRelations()->get($this->relationName);
+	}
+
+	public function getOrigin(): RelationOrigin
+	{
+		return $this->origin ??= new RelationOrigin($this->getDefinition());
 	}
 
 	public function hasFixedSchema(): bool

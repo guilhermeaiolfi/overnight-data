@@ -6,5 +6,5 @@ namespace ON\Data\Query\Relation\Loader;
 
 final class HasOneLoader extends AbstractSingularLoader implements RelationNavigatorInterface
 {
-	use NavigatesDirectLink;
+	use NavigatesRelationOrigin;
 }

@@ -112,6 +112,12 @@ A relation implementing `CollectionContributorInterface` can call `$context->ens
 
 M2M uses the union of both through key lists for a generated primary key, retaining shared components once. It binds each endpoint by collection and ordered field pairs, reusing matching unfiltered BelongsTo declarations. If a name collides with a field or another endpoint, a numeric suffix disambiguates it. The binding survives cache restoration. Explicit pivots retain their primary key, extra fields and column mappings. No inverse is added to the owner or target.
 
+## Relation result origins
+
+A direct relation presents its structural target. A relation implementing `RelationResultSourceInterface` supplies the next declaration via `getResultRelation()`. Use `hasResultFilter()` to flag intermediate restrictions that indexes cannot reproduce. The schema follows those declarations until it reaches a direct result. The resulting `RelationOrigin` keeps the exact roles even when a collection occurs more than once. Cycles of declarations are rejected. A dynamic step resolves against its own source row.
+
+For `posts.tags.name`, M2M contributes the pivot's tag relation. The nested representation belongs to tags. Its visible fields come from the selection. The pivot identity and both link keys are internal observations. No selection of a second pivot relation is implied. The specialized loader uses this path for its SQL joins, while in-memory navigation follows the same links through the record index. A custom multi-step SQL plan needs a loader that handles its entire path. Built-in loaders reject unsupported path lengths. Membership changes remain the planner's responsibility.
+
 ## Structural links
 
 Implement `RelationSchemaResolverInterface` on a relation that describes a directed link. On a `DefinitionNode` using `ResolvesRelationSchema`, implement `createSchema(array $sourceValues)` and return a `RelationSchema` with the source and target collections, logical field pairing, structural cardinality and `ReferenceSide`. The reference side carries the referencing fields even when DDL is disabled.

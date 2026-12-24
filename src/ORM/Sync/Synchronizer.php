@@ -24,7 +24,6 @@ use const JSON_THROW_ON_ERROR;
 use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\AbstractRelation;
-use ON\Data\Definition\Relation\FixedTargetRelationInterface;
 use ON\Data\Definition\Relation\ReferenceSide;
 use ON\Data\Definition\Relation\RelationCardinality;
 use ON\Data\Definition\Relation\RelationInterface;
@@ -52,6 +51,7 @@ use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
 use function ON\Data\Record\specKey;
 use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
+use ON\Data\Schema\RelationOrigin;
 use ON\Data\Schema\RepresentationFieldSchema;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Schema\SchemaFields;
@@ -838,12 +838,16 @@ final class Synchronizer
 			$items = $value;
 		}
 
-		$targetCol = $relDef instanceof FixedTargetRelationInterface ? $relDef->getCollection() : null;
+		$origin = $relDef === null ? null : new RelationOrigin($relDef);
+		$targetCol = $origin?->hasFixedTarget() ? $origin->resultCollection() : null;
+		if ($relDef !== null && $childSchema !== null && $targetCol !== $childSchema->getCollection()) {
+			throw new RuntimeException('Relation member schema belongs to another collection.');
+		}
 		$records = [];
 
 		foreach ($items as $item) {
 			if ($item instanceof Record) {
-				$this->assertTargetCollection($item->collection, $relDef);
+				$this->assertTargetCollection($item->collection, $relDef, $targetCol);
 				$records[spl_object_id($item)] = $item;
 
 				continue;
@@ -854,7 +858,7 @@ final class Synchronizer
 					throw new InvalidArgumentException('EntityRef in relation property belongs to a different Session.');
 				}
 				$rec = $item->internalRecord();
-				$this->assertTargetCollection($rec->collection, $relDef);
+				$this->assertTargetCollection($rec->collection, $relDef, $targetCol);
 				$records[spl_object_id($rec)] = $rec;
 
 				continue;
@@ -865,7 +869,7 @@ final class Synchronizer
 					throw new InvalidArgumentException('WriteIntent in relation property belongs to a different Session.');
 				}
 				$rec = $item->internalRecord();
-				$this->assertTargetCollection($rec->collection, $relDef);
+				$this->assertTargetCollection($rec->collection, $relDef, $targetCol);
 				$records[spl_object_id($rec)] = $rec;
 
 				continue;
@@ -878,7 +882,7 @@ final class Synchronizer
 			$trackedItem = $representations->trackedOf($item);
 			if ($trackedItem !== null) {
 				$rec = $trackedItem->rootRecord();
-				$this->assertTargetCollection($rec->collection, $relDef);
+				$this->assertTargetCollection($rec->collection, $relDef, $targetCol);
 				// ignore() preserva referência de identidade, mas nunca percorre relações nem sincroniza o objeto ignorado.
 				if (! $trackedItem->ignored) {
 					$this->syncObjectRelations($item, $rec, $trackedItem->schema, $trackedItem, $representations);
@@ -892,7 +896,7 @@ final class Synchronizer
 			$pendingIntent = $this->pendingObjectIntents[$itemOid] ?? null;
 			if ($pendingIntent !== null) {
 				$rec = $pendingIntent->internalRecord();
-				$this->assertTargetCollection($rec->collection, $relDef);
+				$this->assertTargetCollection($rec->collection, $relDef, $targetCol);
 				$this->syncObjectRelations($item, $rec, $pendingIntent->targetSchema(), null, $representations);
 				$records[spl_object_id($rec)] = $rec;
 
@@ -901,7 +905,7 @@ final class Synchronizer
 
 			if (isset($this->discoveredByOid[$itemOid])) {
 				$rec = $this->discoveredByOid[$itemOid]->record;
-				$this->assertTargetCollection($rec->collection, $relDef);
+				$this->assertTargetCollection($rec->collection, $relDef, $targetCol);
 				$records[spl_object_id($rec)] = $rec;
 
 				continue;
@@ -1227,12 +1231,14 @@ final class Synchronizer
 		}
 	}
 
-	private function assertTargetCollection(CollectionInterface $actual, ?RelationInterface $relDef): void
+	private function assertTargetCollection(CollectionInterface $actual, ?RelationInterface $relDef, ?CollectionInterface $expected): void
 	{
 		if ($relDef === null) {
 			return;
 		}
-		$expected = RelationTarget::requireFixed($relDef)->getCollection();
+		if ($expected === null) {
+			throw new RuntimeException('Cannot write a relation without a fixed result collection.');
+		}
 		if ($actual->getName() !== $expected->getName() || $actual->getRegistry() !== $expected->getRegistry()) {
 			throw new InvalidArgumentException(sprintf(
 				"Relation '%s' expects target collection '%s', got '%s'.",

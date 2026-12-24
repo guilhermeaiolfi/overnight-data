@@ -40,7 +40,7 @@ abstract class AbstractSingularLoader extends AbstractLoader
 
 	private function observeJoinedSlices(RelationLoadBranch $branch, LoadRuntime $runtime): void
 	{
-		$pairing = $branch->getRelationRef()->getFixedDefinition()->getKeyPairing();
+		$pairing = $branch->getRelationRef()->getOrigin()->firstKeys();
 		$references = $branch->getParent()->getDistinctKeyValues($pairing->getLeftFields());
 		$this->observeSlicesByReferences($branch, $runtime, $pairing, $branch->getCollection(), $references);
 	}
@@ -51,7 +51,7 @@ abstract class AbstractSingularLoader extends AbstractLoader
 		$this->executeSeparateByReferences(
 			$branch,
 			$runtime,
-			$branch->getRelationRef()->getFixedDefinition()->getKeyPairing(),
+			$branch->getRelationRef()->getOrigin()->firstKeys(),
 			observeSliceCollection: $this->observesTargetSlice() ? $branch->getCollection() : null,
 		);
 	}

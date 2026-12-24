@@ -6,8 +6,6 @@ namespace ON\Data\Query\Relation\Loader;
 
 use LogicException;
 use ON\Data\Definition\Relation\M2MRelation;
-use ON\Data\Definition\Relation\M2MThrough;
-use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\JoinType;
 use ON\Data\Query\QuerySourceInterface;
@@ -21,44 +19,11 @@ use ON\Data\Query\Relation\ResultRecord;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Query\Sort\Sort;
 use ON\Data\Query\SourceMap;
-use ON\Data\Record\Record;
-use ON\Data\Record\RecordIndexInterface;
-use ON\Data\Schema\RelationLoadKnowledge;
 
 final class M2MLoader extends AbstractLoader implements RelationNavigatorInterface
 {
+	use NavigatesRelationOrigin;
 	private const DERIVED_ALIAS = '__ondata_limited_many_to_many';
-
-	public function navigate(RelationInterface $relation, Record $owner, RecordIndexInterface $index): array
-	{
-		if (! $relation instanceof M2MRelation || $relation->isDynamic() || $relation->getWhere() !== []
-			|| $relation->getOrderBy() !== [] || $relation->getThrough()->getWhere() !== []
-			|| $relation->getThrough()->getTargetRelation()->isDynamic()) {
-			return ['members' => [], 'coverage' => RelationLoadKnowledge::Unknown];
-		}
-
-		$toPivot = $relation->resolveSchema();
-		$toTarget = $relation->getThrough()->resolveSchema();
-		if ($toPivot->cardinality !== $relation->getCardinality() || $toPivot->target !== $toTarget->source
-			|| ! $toTarget->cardinality->isSingle() || $toTarget->target !== $relation->getCollection()) {
-			return ['members' => [], 'coverage' => RelationLoadKnowledge::Unknown];
-		}
-
-		$pivots = $index->follow($owner, $toPivot);
-		$coverage = $pivots['coverage'];
-		$members = [];
-		foreach ($pivots['members'] as $pivot) {
-			$result = $index->follow($pivot, $toTarget);
-			if ($result['coverage'] !== RelationLoadKnowledge::Full) {
-				$coverage = RelationLoadKnowledge::Partial;
-			}
-			foreach ($result['members'] as $target) {
-				$members[spl_object_id($target)] = $target;
-			}
-		}
-
-		return ['members' => array_values($members), 'coverage' => $coverage];
-	}
 
 	public function load(RelationLoadBranch $branch, LoadRuntime $runtime): void
 	{
@@ -71,9 +36,8 @@ final class M2MLoader extends AbstractLoader implements RelationNavigatorInterfa
 
 		$definition = $this->definition($relation);
 
-		$through = $this->through($relation, $definition);
-		$toPivot = $definition->resolveSchema();
-		$toTarget = $through->resolveSchema();
+		$this->assertThrough($relation, $definition);
+		[$toPivot, $toTarget] = $relation->getOrigin()->fixedLinks();
 		$parentToThrough = $toPivot->keys;
 		$throughToTarget = $toTarget->keys;
 		$parent = $branch->getParent();
@@ -105,11 +69,7 @@ final class M2MLoader extends AbstractLoader implements RelationNavigatorInterfa
 		if ($observing) {
 			$throughPkFields = $throughCollection->hasPrimaryKey() ? $throughCollection->getPrimaryKey() : [];
 			$throughRequiredFields = $throughPkFields !== [] ? $throughPkFields : $parentToThrough->getRightFields();
-			$throughObservedFields = array_values(array_unique([
-				...$throughPkFields,
-				...$parentToThrough->getRightFields(),
-				...$throughToTarget->getLeftFields(),
-			]));
+			$throughObservedFields = $relation->getOrigin()->observationFields(0);
 
 			foreach ($throughObservedFields as $fieldName) {
 				$throughAliasesByField[$fieldName] = $ownerAliases[$fieldName] ?? $runtime->selectAuxiliaryColumn($branch, $throughSource->field($fieldName));
@@ -206,9 +166,8 @@ final class M2MLoader extends AbstractLoader implements RelationNavigatorInterfa
 
 		$definition = $this->definition($relation);
 
-		$through = $this->through($relation, $definition);
-		$toPivot = $definition->resolveSchema();
-		$toTarget = $through->resolveSchema();
+		$this->assertThrough($relation, $definition);
+		[$toPivot, $toTarget] = $relation->getOrigin()->fixedLinks();
 
 		$source = $relation->getParentSource();
 		$type = $definition->isNullable() ? JoinType::LEFT : JoinType::INNER;
@@ -240,9 +199,8 @@ final class M2MLoader extends AbstractLoader implements RelationNavigatorInterfa
 	public function correlate(RelationRef $relation): SelectQuery
 	{
 		$definition = $this->definition($relation);
-		$through = $this->through($relation, $definition);
-		$toPivot = $definition->resolveSchema();
-		$toTarget = $through->resolveSchema();
+		$this->assertThrough($relation, $definition);
+		[$toPivot, $toTarget] = $relation->getOrigin()->fixedLinks();
 		$parentQuery = $relation->getQuery();
 		$target = $parentQuery->related($toTarget->target);
 		$leftSource = $relation->getParentRelation() ?? $parentQuery;
@@ -293,18 +251,17 @@ final class M2MLoader extends AbstractLoader implements RelationNavigatorInterfa
 		return $pivot;
 	}
 
-	private function through(RelationRef $relation, M2MRelation $definition): M2MThrough
+	private function assertThrough(RelationRef $relation, M2MRelation $definition): void
 	{
 		try {
 			$through = $definition->getThrough();
 		} catch (LogicException) {
 			throw RelationLoaderException::missingThrough($relation);
 		}
+		$this->assertOriginLength($relation, 2);
 		if ($through->getWhere() !== []) {
 			throw RelationLoaderException::throughWhereNotSupported($relation);
 		}
-
-		return $through;
 	}
 
 	private function definition(RelationRef $relation): M2MRelation

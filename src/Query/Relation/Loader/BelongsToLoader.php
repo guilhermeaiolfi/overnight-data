@@ -6,7 +6,7 @@ namespace ON\Data\Query\Relation\Loader;
 
 final class BelongsToLoader extends AbstractSingularLoader implements RelationNavigatorInterface
 {
-	use NavigatesDirectLink;
+	use NavigatesRelationOrigin;
 
 	protected function observesTargetSlice(): bool
 	{
