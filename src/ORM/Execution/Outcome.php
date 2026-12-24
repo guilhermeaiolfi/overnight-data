@@ -70,6 +70,14 @@ final readonly class Outcome
 		return $this->matchedRows !== null && $this->matchedRows > 0 && $this->affectedRows === 0;
 	}
 
+	/** @return list<AffectedRecord> */
+	public function records(): array
+	{
+		$collection = $this->command->collection();
+
+		return array_map(static fn (array $row): AffectedRecord => new AffectedRecord($collection->mapRowFromColumns($row)), $this->rows);
+	}
+
 	/** @return ?array<string, mixed> Primeira linha retornada (útil em comandos individuais). */
 	public function firstRow(): ?array
 	{

@@ -11,7 +11,6 @@ use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Mapper\FieldTypeInterface;
 use ON\Data\Mapper\Resolution\LeafNodeResolutionInterface;
 use ON\Data\ORM\Execution\Outcome;
-use ON\Data\ORM\Hook\BeforeExecution;
 use ON\Data\ORM\Hook\CommandHook;
 use ON\Data\ORM\Hook\ReportHook;
 use ON\Data\ORM\Persistence\Session;
@@ -84,13 +83,10 @@ final class WriteConversionTest extends TestCase
 
 		$nextDate = new DateTimeImmutable('2026-07-15 09:30:00');
 		$nextMeta = ['tags' => ['sqlite']];
-		$session->on(CommandHook::BeforeExecute, static function (Command $command, BeforeExecution $before) use ($nextDate, $nextMeta): void {
+		$session->on(CommandHook::BeforeExecute, static function (Command $command) use ($nextDate, $nextMeta): void {
 			self::assertSame($nextDate, $command->values->all()['published_at']);
 			self::assertSame($nextMeta, $command->values->all()['metadata']);
-			self::assertSame(
-				[['id' => 1, 'publishedAt' => '2026-06-18 13:45:12', 'meta' => '{"tags":["php"]}']],
-				$before->previousRows('publishedAt', 'meta')
-			);
+
 		});
 		$projection->publishedAt = $nextDate;
 		$projection->meta = $nextMeta;

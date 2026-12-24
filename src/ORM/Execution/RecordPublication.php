@@ -303,7 +303,11 @@ final class RecordPublication
 		}
 	}
 
-	public function stageDelete(Command $command, ConditionList $conditions): void
+	/**
+	 * @param array<int, Record> $tracked
+	 * @param list<array<string, mixed>> $deleted
+	 */
+	public function stageDelete(Command $command, ConditionList $conditions, array $tracked = [], array $deleted = []): void
 	{
 		$record = $command->record();
 		if ($record !== null) {
@@ -322,6 +326,26 @@ final class RecordPublication
 			$this->effects[] = ['type' => 'invalidate_slice', 'col' => $collection, 'sliceCols' => $columns, 'sliceVals' => $values];
 		} else {
 			$this->effects[] = ['type' => 'invalidate_collection', 'col' => $collection];
+		}
+		if ($tracked !== []) {
+			$key = $collection->getPrimaryKeyColumns();
+			$removed = [];
+			foreach ($deleted as $row) {
+				$tuple = extractKeyTuple($key, $row) ?? throw new LogicException('Missing deleted identity.');
+				$removed[RecordStore::encodeTuple($tuple)] = true;
+			}
+			[$groups, $unknown] = $this->groupTrackedByKey($collection, $tracked, requiredKey: $key);
+			$matches = [];
+			foreach ($groups as $group) {
+				foreach ($group['items'] as $item) {
+					if (isset($removed[$item['encoded']])) {
+						$matches[] = $item['record'];
+					}
+				}
+			}
+			$this->stageBulkRemoval($matches, $unknown);
+
+			return;
 		}
 		$this->reconfirmTracked($collection, $this->collectCandidates($this->memory, $collection, $slice));
 	}

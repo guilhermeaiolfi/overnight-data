@@ -20,6 +20,9 @@ final class HookRegistry implements Hooks
 	/** @var array<string, array<string, list<Closure>>> collectionName => pointKey => handlers */
 	private array $collectionHandlers = [];
 
+	/** @var array<string, list<DeleteHook>> */
+	private array $deletes = [];
+
 	private ?self $base = null;
 	/** @var ?Closure(string, self): array<class-string, true> */
 	private ?Closure $install = null;
@@ -56,7 +59,7 @@ final class HookRegistry implements Hooks
 	/** @internal Counts hooks installed into this attempt for the given collection. */
 	public function collectionHandlerCount(string $name): int
 	{
-		return array_sum(array_map(count(...), $this->collectionHandlers[$name] ?? []));
+		return count($this->deletes[$name] ?? []) + array_sum(array_map(count(...), $this->collectionHandlers[$name] ?? []));
 	}
 
 	public function on(HookPoint $point, Closure $handler): static
@@ -71,6 +74,20 @@ final class HookRegistry implements Hooks
 		$behavior->register($this);
 
 		return $this;
+	}
+
+	/** @internal */
+	public function addDeleteHook(string $name, Closure $handler): DeleteHook
+	{
+		return $this->deletes[$name][] = new DeleteHook($handler);
+	}
+
+	/** @internal @return list<DeleteHook> */
+	public function deleteHooksFor(string $name): array
+	{
+		$this->installFor($name);
+
+		return [...($this->base?->deleteHooksFor($name) ?? []), ...($this->deletes[$name] ?? [])];
 	}
 
 	public function forCollection(CollectionInterface|string $collection): CollectionHooks

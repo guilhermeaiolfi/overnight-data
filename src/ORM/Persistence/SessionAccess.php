@@ -24,6 +24,7 @@ use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\ORM\Write\FieldRef;
 use ON\Data\ORM\Write\RelationLink;
+use ON\Data\ORM\Write\RelationReplace;
 use ON\Data\Policy\Exception\AccessDeniedException;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\SelectQuery;
@@ -507,14 +508,58 @@ final readonly class SessionAccess
 		};
 	}
 
-	/** @param list<string> $fields */
-	public function authorizeInspection(CollectionInterface $collection, array $fields): ScopeContext
+	public function requiresDeleteKeys(Command $command): bool
 	{
-		if (! $this->execution) {
-			return $this->base;
-		}
+		return $command->record() === null && $this->execution?->authorize === true;
+	}
 
-		return $this->authorizeAndPlan(new OperationContext($collection, Action::List, $this->execution->user, fields: $fields));
+	/** @param list<string> $fields */
+	public function authorizeDeleteFields(CollectionInterface $collection, array $fields, ConditionList $where): void
+	{
+		$scope = $this->execution === null ? $this->base : $this->authorizeAndPlan(
+			new OperationContext($collection, Action::List, $this->execution->user, fields: $fields),
+		);
+		// Never narrow a write to satisfy a reader. Require each visibility predicate
+		// to already be enforced by the DELETE itself, including its bound values.
+		$required = new ConditionList();
+		if (! $this->guard($collection, $scope, $required)) {
+			return;
+		}
+		$table = $this->database->table($collection->getTable());
+		foreach ($required as $item) {
+			$read = $table->select()->where($item->getCondition())->toSql();
+			foreach ($where as $candidate) {
+				$write = $table->select()->where($candidate->getCondition())->toSql();
+				if ($read->sql() === $write->sql() && $read->parameters() === $write->parameters()) {
+					continue 2;
+				}
+			}
+			$this->deny();
+		}
+	}
+
+	/** Validate the actual deleted keys before dispatch or publication.
+	 * @param list<array<string, mixed>> $rows
+	 */
+	public function authorizeDeletedKeys(Command $command, array $rows): void
+	{
+		if (! $this->requiresDeleteKeys($command)) {
+			return;
+		}
+		$owner = $command->source->record();
+		$parent = null;
+		$relation = null;
+		foreach ($command->realizedItems() as $item) {
+			if ($owner !== null && $item instanceof RelationReplace) {
+				$parent = $this->operation($owner->collection, Action::Update, $owner->primaryKeyMap(), []);
+				$relation = $item->relation;
+
+				break;
+			}
+		}
+		foreach ($rows as $row) {
+			$this->execution->authorize($this->commandOperation($command, [], $row, $parent, $relation));
+		}
 	}
 
 	private function visible(CollectionInterface $col, ScopeContext $scope): SelectBuilder

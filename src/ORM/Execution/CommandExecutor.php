@@ -26,8 +26,10 @@ use ON\Data\Mapper\Field\IntFieldType;
 use ON\Data\Mapper\StorageType;
 use ON\Data\Mapper\StorageTypeKind;
 use ON\Data\ORM\Behavior\FieldGenerators;
+use ON\Data\ORM\Hook\AfterExecution;
 use ON\Data\ORM\Hook\BeforeExecution;
 use ON\Data\ORM\Hook\CommandHook;
+use ON\Data\ORM\Hook\DeleteHook;
 use ON\Data\ORM\Hook\HookRegistry;
 use ON\Data\ORM\Persistence\SessionAccess;
 use ON\Data\ORM\Planning\Attempt;
@@ -56,6 +58,7 @@ use ON\Database\Query\Expression\LiteralExpr;
 use ON\Database\Query\Expression\ValueExpressionInterface;
 use ON\Database\Query\ExprRewriter;
 use ON\Database\Query\Write\PersistenceCommand;
+use ON\Database\Query\Write\WriteIdentity;
 use ON\Database\Schema\SchemaNaming;
 use RuntimeException;
 use function sprintf;
@@ -102,8 +105,6 @@ final class CommandExecutor
 					&& ($cmd->logicalOperation === ChangeOperation::Update || ($scope !== null && $scope->activeForRoot($col) !== []))
 				) {
 					$keyedIdentity = $identity;
-				} elseif ($cmd->kind === ChangeOperation::Delete && ! $cmd->returning->isEmpty()) {
-					$keyedIdentity = $identity;
 				} else {
 					$this->addIdentityConditions($conditions, $this->storage->encode($col, $identity));
 				}
@@ -126,18 +127,13 @@ final class CommandExecutor
 		$verifyMatch = ! $cmd->expectedRows()->accepts(0)
 			&& ($cmd->permission !== null || ($scope !== null && $this->access->hidesWriteTarget($col, $scope)));
 		if ($before && $conditions !== null) {
-			BeforeExecution::inspect(
-				$before,
-				$cmd,
-				$this->attempt,
-				fn (array $fields) => $this->previousRows($col, $conditions, $fields, $keyedIdentity)
-			);
+			BeforeExecution::dispatch($before, $cmd, $this->attempt);
 		}
 
 		return match ($cmd->kind) {
 			ChangeOperation::Create => $this->execCreate($cmd, $generators, $scope, $creation, $before ?? []),
 			ChangeOperation::Update => $this->execUpdate($cmd, $generators, $conditions, $guarded, $postScope, $keyedIdentity, $guarded ? $postConditions : null, $verifyMatch),
-			ChangeOperation::Delete => $this->execDelete($cmd, $conditions, $keyedIdentity, $verifyMatch),
+			ChangeOperation::Delete => $this->execDelete($cmd, $conditions, $hooks?->deleteHooksFor($col->getName()) ?? [], $verifyMatch),
 		};
 	}
 
@@ -321,7 +317,7 @@ final class CommandExecutor
 		$candidates = $record === null ? $this->publication->bulkCandidates($col, $dbConditions) : [];
 		$readback = WriteReadback::forBulkUpdate($this->database);
 		$lockAllMatches = $readback === WriteReadback::Locked && ($returning !== [] || $generated !== []);
-		$readbackKey = $lockAllMatches || $generated !== [] ? $this->publication->stableUpdateKey($col, $updatedFields) : [];
+		$readbackKey = $returning !== [] || $generated !== [] ? $this->publication->stableUpdateKey($col, $updatedFields) : [];
 		if ($generated !== []) {
 			$returning = array_values(array_unique([...$returning, ...$generated, ...$readbackKey]));
 		}
@@ -344,10 +340,13 @@ final class CommandExecutor
 			returning: $readbackColumns,
 		);
 
-		$request = $readbackKey === [] ? $dbCmd : $dbCmd->readBackBy(...$readbackKey);
+		$request = $dbCmd;
+		if ($readbackKey !== []) {
+			$request = $dbCmd->withIdentity(new WriteIdentity($readbackKey));
+		}
 		if ($guarded && $lockAllMatches) {
 			// Evaluate the result scope after writing. The original selection may no longer match.
-			$request = $request->requiring(function () use ($col, $scope): ConditionList {
+			$request = $dbCmd->readBackBy(...$readbackKey)->requiring(function () use ($col, $scope): ConditionList {
 				$conditions = new ConditionList();
 				$this->access->guard($col, $scope, $conditions);
 
@@ -505,41 +504,66 @@ final class CommandExecutor
 		return $outcome;
 	}
 
-	/** @param ?array<string, mixed> $identity */
-	private function execDelete(
-		Command $cmd,
-		ConditionList $dbConditions,
-		?array $identity,
-		bool $verifyMatch,
-	): Outcome {
+	/** @param list<DeleteHook> $hooks */
+	private function execDelete(Command $cmd, ConditionList $dbConditions, array $hooks, bool $verifyMatch): Outcome
+	{
 		$col = $cmd->collection();
-		$table = $col->getTable();
+		$requested = $this->mapReturningColumns($col, $cmd->returning->all());
+		$columns = $requested;
+		$views = [];
+		$tracked = $cmd->record() === null && $col->hasPrimaryKey() ? $this->publication->bulkCandidates($col, $dbConditions) : [];
+		if ($hooks !== [] || $tracked !== [] || $this->access?->requiresDeleteKeys($cmd)) {
+			if (! $col->hasPrimaryKey()) {
+				throw new LogicException('Affected records require a primary key.');
+			}
+			$columns = [...$columns, ...$col->getPrimaryKeyColumns()];
+		}
+		foreach ($hooks as $hook) {
+			$fields = array_values(array_unique([...$col->getPrimaryKey(), ...$hook->fields()]));
+			foreach ($fields as $field) {
+				if ($col->getField($field)?->isHidden() !== false) {
+					throw new InvalidArgumentException("Cannot return field '{$field}'.");
+				}
+			}
+			$this->access?->authorizeDeleteFields($col, $fields, $dbConditions);
+			$view = $this->mapReturningColumns($col, $fields);
+			$views[] = [$hook->handler, $view];
+			$columns = [...$columns, ...$view];
+		}
 
 		$dbCmd = PersistenceCommand::delete(
-			table: $table,
+			table: $col->getTable(),
 			conditions: $dbConditions,
 			all: $cmd->allowsAll(),
-			returning: $this->mapReturningColumns($col, $cmd->returning->all()),
+			returning: in_array('*', $columns, true) ? ['*'] : array_values(array_unique($columns)),
 		);
-
-		$writeResult = $identity === null
-			? $this->database->execute($dbCmd)
-			: $this->database->executeDeleteByKey($dbCmd, $this->storage->encode($col, $identity));
-		$affected = $writeResult->affectedRows;
+		if ($columns !== [] && $col->hasPrimaryKey()) {
+			$dbCmd = $dbCmd->withIdentity(new WriteIdentity($col->getPrimaryKeyColumns()));
+		}
+		$result = $this->database->execute($dbCmd);
+		$affected = $result->affectedRows;
 		if ($affected === 0 && $verifyMatch) {
 			$this->access?->deny();
 		}
 
-		$outcome = new Outcome(
-			$cmd,
-			affectedRows: $affected,
-			matchedRows: $affected,
-			rows: $this->decodeRows($col, $writeResult->rows),
-		);
-		$this->attempt->recordOutcome($outcome);
+		$rows = $this->decodeRows($col, $result->rows);
+		$this->access?->authorizeDeletedKeys($cmd, $rows);
+		$project = static function (array $fields) use ($cmd, $affected, $rows): Outcome {
+			$mask = array_fill_keys($fields, true);
+			$visible = isset($mask['*']) ? $rows : ($fields === [] ? [] : array_map(
+				static fn (array $row): array => array_intersect_key($row, $mask),
+				$rows,
+			));
 
+			return new Outcome($cmd, $affected, matchedRows: $affected, rows: $visible);
+		};
+		$outcome = $project($requested);
+		$this->attempt->recordOutcome($outcome);
 		if ($affected > 0) {
-			$this->publication->stageDelete($cmd, $dbConditions);
+			$this->publication->stageDelete($cmd, $dbConditions, $tracked, $rows);
+		}
+		foreach ($views as [$handler, $fields]) {
+			AfterExecution::dispatch([$handler], $project($fields), $this->attempt);
 		}
 
 		return $outcome;
@@ -552,43 +576,6 @@ final class CommandExecutor
 	private function decodeRows(CollectionInterface $collection, array $rows): array
 	{
 		return array_map(fn (array $row): array => $this->storage->decode($collection, $row), $rows);
-	}
-
-	/**
-	 * Leitura optativa na mesma transação. Uma projeção parcial por política não pode
-	 * ser usada para aprovar a escrita inteira. O leitor não hidrata a sessão.
-	 * @param list<string> $fields
-	 * @param ?array<string, mixed> $identity
-	 * @return list<array<string, mixed>>
-	 */
-	private function previousRows(CollectionInterface $col, ConditionList $conditions, array $fields, ?array $identity): array
-	{
-		if (! $col->hasPrimaryKey()) {
-			throw new LogicException('Inspecting previous rows requires a primary key.');
-		}
-		$fields = array_values(array_unique([...$col->getPrimaryKey(), ...$fields]));
-		$columns = [];
-		foreach ($fields as $name) {
-			$field = $col->getField($name);
-			if (! $field || $field->isHidden()) {
-				throw new InvalidArgumentException("Cannot inspect field '{$name}'.");
-			}
-			$columns[] = $field->getColumn();
-		}
-		$scope = $this->access?->authorizeInspection($col, $fields);
-		$query = $this->database->table($col->getTable())->select(...$columns);
-		foreach ($conditions->getItems() as $item) {
-			$query->conditions()->addItem($item);
-		}
-		if ($identity !== null) {
-			$this->addIdentityConditions($query->conditions(), $this->storage->encode($col, $identity));
-		}
-		$rows = $query->fetchAll();
-		if ($scope && $rows) {
-			$this->access->verifyRows($col, $scope, $rows);
-		}
-
-		return array_map($col->mapRowFromColumns(...), $rows);
 	}
 
 	/** @param array<string, mixed> $key */
