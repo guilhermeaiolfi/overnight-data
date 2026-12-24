@@ -76,6 +76,21 @@ final class CanonicalIdentityTest extends TestCase
 		self::assertSame('B', $created->internalRecord()->get('id'));
 	}
 
+	public function testConflictingAliasesCannotOverwriteEachOtherDuringCreate(): void
+	{
+		$definitions = new Definitions();
+		$items = $definitions->collection('items')->primaryKey('id');
+		$items->field('id', 'int');
+		$items->field('owner', 'int');
+		$items->field('legacyOwner', 'int')->column('owner');
+		$items = $definitions->build()->getCollection('items');
+		$session = new Session(Database::sqliteMemory(), $items->getRegistry());
+		$this->expectException(InvalidArgumentException::class);
+		$this->expectExceptionMessage('Conflicting aliases');
+		$session->create(['id' => 8, 'owner' => 1, 'legacyOwner' => 2], $items);
+		$session->flush();
+	}
+
 	public function testSharedColumnAliasesStayConsistentAcrossPrimaryAndUniqueIndexes(): void
 	{
 		$definitions = new Definitions();

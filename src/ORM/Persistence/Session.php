@@ -946,6 +946,7 @@ final class Session implements Hooks, ObservedWritableResultHandler
 	public static function mapFieldsToColumns(CollectionInterface $definition, array $values): array
 	{
 		$mapped = [];
+		\ON\Data\Record\expandFieldAliases($definition, $values);
 		foreach ($values as $field => $val) {
 			$col = collectionFieldColumn($definition, $field);
 			$mapped[$col] = $val;
