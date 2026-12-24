@@ -5,21 +5,8 @@ declare(strict_types=1);
 namespace ON\Data\Record;
 
 use function implode;
+use InvalidArgumentException;
 use ON\Data\Definition\Collection\CollectionInterface;
-
-/** Mapeia nome de campo lógico da CollectionInterface para nome de coluna física. */
-function collectionFieldColumn(CollectionInterface $collection, string $fieldName): string
-{
-	return $collection->hasField($fieldName)
-		? $collection->getFields()->get($fieldName)->getColumn()
-		: $fieldName;
-}
-
-/** @return list<string> Colunas físicas da PK (vazio se a coleção não definir PK). */
-function collectionPrimaryKey(CollectionInterface $collection): array
-{
-	return $collection->hasPrimaryKey() ? $collection->getPrimaryKeyColumns() : [];
-}
 
 /**
  * @param list<string> $columns
@@ -44,4 +31,23 @@ function extractKeyTuple(array $columns, array $fields): ?array
 function specKey(array $columns): string
 {
 	return implode("\0", $columns);
+}
+
+/** @internal Keep logical names of a shared field consistent, including explicit nulls. */
+function expandFieldAliases(CollectionInterface $collection, array $values): array
+{
+	$aliases = $collection->getFieldAliases();
+	if ($aliases === []) {
+		return $values;
+	}
+	foreach ($values as $name => $value) {
+		foreach ($aliases[$name] ?? [] as $alias) {
+			if (array_key_exists($alias, $values) && $values[$alias] !== $value) {
+				throw new InvalidArgumentException("Conflicting aliases '{$name}' and '{$alias}' on '{$collection->getName()}'.");
+			}
+			$values[$alias] = $value;
+		}
+	}
+
+	return $values;
 }

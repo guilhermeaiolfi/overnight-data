@@ -68,19 +68,19 @@ final class WriteConversionTest extends TestCase
 		);
 		$record = $session->records()->find($articles->getKey(['id' => 1]));
 		self::assertNotNull($record);
-		self::assertSame($firstDate, $record->get('published_at'));
-		self::assertSame($firstMeta, $record->get('metadata'));
-		self::assertEquals(new DateTimeImmutable('2026-08-17 12:30:00'), $record->get('created_at'));
+		self::assertSame($firstDate, $record->get('publishedAt'));
+		self::assertSame($firstMeta, $record->get('meta'));
+		self::assertEquals(new DateTimeImmutable('2026-08-17 12:30:00'), $record->get('createdAt'));
 		self::assertInstanceOf(Outcome::class, $outcomes[0]);
 		self::assertSame($firstDate, $outcomes[0]->rows[0]['published_at']);
 		self::assertSame($firstMeta, $outcomes[0]->rows[0]['metadata']);
-		self::assertSame($record->get('created_at'), $outcomes[0]->rows[0]['created_at']);
+		self::assertSame($record->get('createdAt'), $outcomes[0]->rows[0]['created_at']);
 
 		$projection = $session->query($articles)->to(ArticleProjection::class)->writable($session)->fetchOne(1);
 		self::assertInstanceOf(ArticleProjection::class, $projection);
 		self::assertEquals($firstDate, $projection->publishedAt);
 		self::assertSame($firstMeta, $projection->meta);
-		self::assertEquals($record->get('created_at'), $projection->createdAt);
+		self::assertEquals($record->get('createdAt'), $projection->createdAt);
 
 		$nextDate = new DateTimeImmutable('2026-07-15 09:30:00');
 		$nextMeta = ['tags' => ['sqlite']];
@@ -99,8 +99,8 @@ final class WriteConversionTest extends TestCase
 			['published_at' => '2026-07-15 09:30:00', 'metadata' => '{"tags":["sqlite"]}'],
 			$database->fetchOne('SELECT published_at, metadata FROM articles WHERE id = 1')
 		);
-		self::assertSame($nextDate, $record->get('published_at'));
-		self::assertSame($nextMeta, $record->get('metadata'));
+		self::assertSame($nextDate, $record->get('publishedAt'));
+		self::assertSame($nextMeta, $record->get('meta'));
 		self::assertInstanceOf(Outcome::class, $outcomes[1]);
 		self::assertInstanceOf(DateTimeImmutable::class, $outcomes[1]->rows[0]['created_at']);
 
@@ -126,11 +126,11 @@ final class WriteConversionTest extends TestCase
 			$command->returning->add('publishedAt');
 		});
 		$original = $session->create(['id' => 1], $articles)->internalRecord();
-		$copy = $session->create(['id' => 2, 'publishedAt' => $original->ref('published_at')], $articles)->internalRecord();
+		$copy = $session->create(['id' => 2, 'publishedAt' => $original->ref('publishedAt')], $articles)->internalRecord();
 
 		self::assertTrue($session->flush());
-		self::assertEquals(new DateTimeImmutable('2026-08-17 12:30:00'), $original->get('published_at'));
-		self::assertEquals($original->get('published_at'), $copy->get('published_at'));
+		self::assertEquals(new DateTimeImmutable('2026-08-17 12:30:00'), $original->get('publishedAt'));
+		self::assertEquals($original->get('publishedAt'), $copy->get('publishedAt'));
 		self::assertSame(
 			['published_at' => '2026-08-17 12:30:00'],
 			$database->fetchOne('SELECT published_at FROM articles WHERE id = 2')
@@ -157,7 +157,7 @@ final class WriteConversionTest extends TestCase
 		self::assertTrue($session->flush());
 		self::assertEquals(
 			new DateTimeImmutable('2026-07-15 00:00:00'),
-			$session->records()->find($articles->getKey(['id' => 1]))?->get('published_at'),
+			$session->records()->find($articles->getKey(['id' => 1]))?->get('publishedAt'),
 		);
 	}
 

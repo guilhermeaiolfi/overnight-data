@@ -8,12 +8,75 @@ use function in_array;
 use InvalidArgumentException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\ORM\Write\FieldRef;
-use function ON\Data\Record\collectionFieldColumn;
+use ON\Data\Record\Record;
+use ON\Data\Record\ValueRef;
 use ON\Database\Query\Condition\ConditionInterface;
 use ON\Database\Query\Expression\ColumnExpr;
 use ON\Database\Query\Expression\ValueExpressionInterface;
 use ON\Database\Query\ExprRewriter;
 use function sprintf;
+
+/** Mapeia nome de campo lógico da CollectionInterface para nome de coluna física. */
+function collectionFieldColumn(CollectionInterface $collection, string $fieldName): string
+{
+	return $collection->hasField($fieldName)
+		? $collection->getFields()->get($fieldName)->getColumn()
+		: $fieldName;
+}
+
+/** @return list<string> Colunas físicas da PK (vazio se a coleção não definir PK). */
+function collectionPrimaryKey(CollectionInterface $collection): array
+{
+	return $collection->hasPrimaryKey() ? $collection->getPrimaryKeyColumns() : [];
+}
+
+/** Command payloads already use physical columns. Hooks can also supply unambiguous field names. */
+function commandColumn(CollectionInterface $collection, string $input): string
+{
+	return $collection->getFieldNameByColumn($input) !== $input ? $input : collectionFieldColumn($collection, $input);
+}
+
+/** @param array<string, mixed> $workingColumns */
+function readWorkingValue(ValueRef $reference, array $workingColumns, bool &$found): mixed
+{
+	$field = $reference->fieldName();
+	$column = collectionFieldColumn($reference->record->collection, $field);
+	if (array_key_exists($column, $workingColumns)) {
+		$found = true;
+
+		return $workingColumns[$column];
+	}
+	$found = $reference->record->has($field);
+
+	return $found ? $reference->record->get($field) : null;
+}
+
+/** @return array<string, mixed> Confirmed values for physical commands. */
+function recordColumns(Record $record): array
+{
+	$columns = [];
+	foreach ($record->fields() as $field => $value) {
+		$columns[collectionFieldColumn($record->collection, $field)] = $value;
+	}
+
+	return $columns;
+}
+
+/** Convert the query observation protocol to logical store inputs. */
+function recordObservations(array $observations): array
+{
+	foreach ($observations as $i => $observation) {
+		$collection = $observation['collection'];
+		$observations[$i]['rows'] = array_map($collection->mapRowFromColumns(...), $observation['rows']);
+		foreach ($observation['slices'] as $j => $slice) {
+			$slice['fields'] = array_map($collection->getFieldNameByColumn(...), $slice['columns']);
+			unset($slice['columns']);
+			$observations[$i]['slices'][$j] = $slice;
+		}
+	}
+
+	return $observations;
+}
 
 /**
  * Cria FieldRef (subclasse de ON\Database\Query\Expression\ColumnExpr) mapeando

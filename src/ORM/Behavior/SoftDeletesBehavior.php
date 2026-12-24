@@ -10,10 +10,10 @@ use ON\Data\ORM\Hook\Hooks;
 use ON\Data\ORM\Hook\PlanHook;
 use ON\Data\ORM\Hook\Planning;
 use ON\Data\ORM\Planning\Command;
+use function ON\Data\ORM\Support\collectionFieldColumn;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\ORM\Write\Origin;
-use function ON\Data\Record\collectionFieldColumn;
 use UnitEnum;
 use WeakMap;
 

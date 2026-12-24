@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace ON\Data\Record;
 
-use function array_key_exists;
 use RuntimeException;
 
 /** Referência simbólica a um valor ainda não materializado (ex.: PK gerada na Execution). */
@@ -32,29 +31,12 @@ final readonly class ValueRef
 		if ($this->field !== null) {
 			return $this->field;
 		}
-		$pk = collectionPrimaryKey($this->record->collection);
-		if ($pk === []) {
+		$collection = $this->record->collection;
+		if (! $collection->hasPrimaryKey()) {
 			throw new RuntimeException("Collection '{$this->record->collection->getName()}' has no primary key for ValueRef::keyOf().");
 		}
 
-		return $pk[0];
-	}
-
-	/**
-	 * @internal Lê a linha provisória antes do Record, preservando a diferença entre nulo e ausente.
-	 * @param array<string, mixed> $provisional
-	 */
-	public function read(array $provisional, bool &$found): mixed
-	{
-		$column = collectionFieldColumn($this->record->collection, $this->fieldName());
-		if (array_key_exists($column, $provisional)) {
-			$found = true;
-
-			return $provisional[$column];
-		}
-		$found = $this->record->has($column);
-
-		return $found ? $this->record->get($column) : null;
+		return $collection->getPrimaryKey()[0];
 	}
 
 	public function equals(self $other): bool

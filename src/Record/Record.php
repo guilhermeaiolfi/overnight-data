@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace ON\Data\Record;
 
-use function array_diff;
 use function array_key_exists;
 use function array_replace;
 use Closure;
@@ -61,13 +60,13 @@ final class Record
 	/** @return array<string, int|string>|null */
 	public function primaryKeyMap(): ?array
 	{
-		return $this->key?->getColumnValues();
+		return $this->key?->getValues();
 	}
 
 	/** Produz ValueRef para um campo deste registro (PK simples gera ValueRef::keyOf). */
 	public function ref(string $field): ValueRef
 	{
-		if (collectionPrimaryKey($this->collection) === [$field]) {
+		if ($this->collection->hasPrimaryKey() && $this->collection->getPrimaryKey() === [$field]) {
 			return ValueRef::keyOf($this);
 		}
 
@@ -109,22 +108,29 @@ final class Record
 	}
 
 	/** @internal A ausência na recarga invalida a FK anterior sem afirmar que ela virou null. */
-	public function forgetColumns(array $columns): void
+	public function forgetFields(array $fields): void
 	{
-		foreach (array_diff($columns, collectionPrimaryKey($this->collection)) as $column) {
-			unset($this->confirmedValues[$column]);
+		$primary = $this->collection->hasPrimaryKey() ? $this->collection->getPrimaryKey() : [];
+		$aliases = $this->collection->getFieldAliases();
+		foreach ($fields as $field) {
+			$names = $aliases[$field] ?? [$field];
+			if (array_intersect($names, $primary) === []) {
+				foreach ($names as $name) {
+					unset($this->confirmedValues[$name]);
+				}
+			}
 		}
 	}
 
 	/**
-	 * Returns an ordered list of scalar values for $columns if ALL columns are present and non-null.
+	 * Returns an ordered list of scalar values for $fields if all fields are present and non-null.
 	 *
-	 * @param list<string> $columns
+	 * @param list<string> $fields
 	 * @return list<int|string>|null
 	 */
-	public function scalarTuple(array $columns): ?array
+	public function scalarTuple(array $fields): ?array
 	{
-		return extractKeyTuple($columns, $this->confirmedValues);
+		return extractKeyTuple($fields, $this->confirmedValues);
 	}
 
 	public function isDeleted(): bool
@@ -157,7 +163,7 @@ final class Record
 		}
 
 		$this->key = $key;
-		foreach ($key->getColumnValues() as $field => $value) {
+		foreach (expandFieldAliases($this->collection, $key->getValues()) as $field => $value) {
 			$this->confirmedValues[$field] = $value;
 		}
 	}
@@ -165,9 +171,10 @@ final class Record
 	/** @param array<string, mixed> $values */
 	public function confirmValues(array $values): void
 	{
+		$values = expandFieldAliases($this->collection, $values);
 		if ($this->key !== null) {
-			foreach ($this->key->getColumnValues() as $column => $expected) {
-				if (array_key_exists($column, $values) && $values[$column] !== $expected) {
+			foreach ($this->key->getValues() as $field => $expected) {
+				if (array_key_exists($field, $values) && $values[$field] !== $expected) {
 					throw new LogicException("Record already has a different confirmed Key on '{$this->collection->getName()}'.");
 				}
 			}
@@ -175,7 +182,7 @@ final class Record
 
 		$merged = array_replace($this->confirmedValues, $values);
 		if ($this->key === null && $this->collection->hasPrimaryKey()) {
-			$tuple = extractKeyTuple($this->collection->getPrimaryKeyColumns(), $merged);
+			$tuple = extractKeyTuple($this->collection->getPrimaryKey(), $merged);
 			if ($tuple !== null) {
 				$this->key = $this->collection->getKey($tuple);
 			}

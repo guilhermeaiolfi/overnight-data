@@ -71,7 +71,7 @@ final class PreviousRowsTest extends TestCase
 			self::assertSame([['orderId' => 4, 'position' => 1]], $before->previousRows());
 			self::assertSame([['orderId' => 4, 'position' => 1, 'label' => 'old']], $before->previousRows('label'));
 			self::assertSame(['SELECT', 'SELECT'], $this->pdo->statements);
-			self::assertSame(['order_id' => 4, 'seq' => 1], $command->record()?->fields());
+			self::assertSame(['orderId' => 4, 'position' => 1], $command->record()?->fields());
 		});
 
 		$session->update(['orderId' => 4, 'position' => 1, 'label' => 'changed'], $lines);

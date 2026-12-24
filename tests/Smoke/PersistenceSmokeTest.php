@@ -39,7 +39,7 @@ final class PersistenceSmokeTest extends TestCase
 		self::assertIsInt($generatedId);
 		self::assertGreaterThan(0, $generatedId);
 		$record = $session->records()->find($users->getKey($generatedId));
-		self::assertSame($generatedId, $record?->get('user_id'));
+		self::assertSame($generatedId, $record?->get('id'));
 		$commitStates = [];
 		$session->on(FinishHook::Finished, static function (bool $committed) use (&$commitStates): void {
 			$commitStates[] = $committed;

@@ -48,6 +48,9 @@ use ON\Data\ORM\Representation\ProjectionTracker;
 use ON\Data\ORM\Representation\Sync\RepresentationReader;
 use ON\Data\ORM\Representation\TrackedRepresentation;
 use ON\Data\ORM\Representation\WritableProjectionHydrator;
+use function ON\Data\ORM\Support\collectionFieldColumn;
+use function ON\Data\ORM\Support\collectionPrimaryKey;
+use function ON\Data\ORM\Support\recordObservations;
 use ON\Data\ORM\Sync\Synchronizer;
 use ON\Data\ORM\Sync\SyncObservationSnapshot;
 use ON\Data\ORM\Write\BulkBuilder;
@@ -63,8 +66,6 @@ use ON\Data\ORM\Write\WriteIntent;
 use ON\Data\Query\Result\ObservedWritableResultHandler;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\SelectQuery;
-use function ON\Data\Record\collectionFieldColumn;
-use function ON\Data\Record\collectionPrimaryKey;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
 use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
@@ -277,7 +278,7 @@ final class Session implements Hooks, ObservedWritableResultHandler
 			$observations
 		): void {
 			$this->hydrator->track($query, $schema, $rawRows, $objects);
-			$this->records->observe($observations);
+			$this->records->observe(recordObservations($observations));
 		}));
 	}
 
@@ -532,10 +533,11 @@ final class Session implements Hooks, ObservedWritableResultHandler
 	public function load(CollectionInterface $collection, array $row, ?object $dto = null, ?RepresentationSchema $schema = null): Record
 	{
 		$this->bindCollection($collection);
-		$record = $this->records->ingest($collection, $row);
+		$fields = $collection->mapRowFromColumns($row);
+		$record = $this->records->ingest($collection, $fields);
 		if ($dto !== null) {
 			$resolvedSchema = $schema ?? $this->defaultSchemaFor($collection);
-			$this->trackConfirmedProjection($dto, $record, $row, $resolvedSchema);
+			$this->trackConfirmedProjection($dto, $record, $fields, $resolvedSchema);
 		}
 
 		return $record;
@@ -921,40 +923,26 @@ final class Session implements Hooks, ObservedWritableResultHandler
 		return $mapped;
 	}
 
-	/**
-	 * Ingere colunas confirmadas no RecordStore e anexa a projeção no ProjectionTracker (sem misturar os dois stores).
-	 *
-	 * @param array<string, mixed> $fieldBaseline
-	 */
+	/** @param array<string, mixed> $fields Confirmed logical fields from this load only. */
 	private function trackConfirmedProjection(
 		object $dto,
 		Record $record,
-		array $fieldBaseline,
+		array $fields,
 		RepresentationSchema $schema,
-	): TrackedRepresentation {
-		$confirmedCols = [];
+	): void {
+		$baseline = [];
 		foreach ($schema->getSources() as $source) {
 			if (! $source->isRoot()) {
 				continue;
 			}
-			$colDef = $source->getCollection();
 			foreach ($source->getFields() as $field) {
-				$path = $field->getPath();
-				if (array_key_exists($path, $fieldBaseline)) {
-					$colName = collectionFieldColumn($colDef, $field->getFieldName());
-					$confirmedCols[$colName] = $fieldBaseline[$path];
+				$name = $field->getFieldName();
+				if (array_key_exists($name, $fields)) {
+					$baseline[$field->getPath()] = $fields[$name];
 				}
 			}
 		}
-		if ($confirmedCols === [] && $fieldBaseline !== []) {
-			$confirmedCols = $fieldBaseline;
-		}
-
-		$canonical = $this->records->ingest($record->collection, $confirmedCols, $record);
-		$tracked = new TrackedRepresentation($schema, ['' => $canonical], $fieldBaseline);
-		$this->representations->attach($dto, $tracked);
-
-		return $tracked;
+		$this->representations->attach($dto, new TrackedRepresentation($schema, ['' => $record], $baseline));
 	}
 
 	/**
@@ -1061,7 +1049,7 @@ final class Session implements Hooks, ObservedWritableResultHandler
 			if (! array_key_exists($pkCol, $values) || $values[$pkCol] === null) {
 				return null;
 			}
-			$pkValues[$pkCol] = $values[$pkCol];
+			$pkValues[] = $values[$pkCol];
 		}
 
 		return self::normalizeKey($collection, $pkValues);

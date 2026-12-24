@@ -21,11 +21,11 @@ use function ON\Data\ORM\Relation\m2mColumnMaps;
 use function ON\Data\ORM\Relation\mapRefs;
 use function ON\Data\ORM\Relation\pendingJoinInputs;
 use function ON\Data\ORM\Support\collectionFieldRef;
+use function ON\Data\ORM\Support\collectionPrimaryKey;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\ORM\Write\RelationLink;
 use ON\Data\ORM\Write\RelationReplace;
-use function ON\Data\Record\collectionPrimaryKey;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
 use ON\Data\Record\ValueRef;
@@ -115,7 +115,7 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 		$target = $mutation->targets[0] ?? throw new RuntimeException('M2M unlink requires a target.');
 		[$joinMap] = $this->mergeEndpointRefs($relation, $mutation->owner, $target, requireConfirmed: true);
 
-		$pivot = $memory->findMatchingUnique($through, $joinMap);
+		$pivot = $memory->findMatchingUnique($through, $through->mapRowFromColumns($joinMap));
 		if ($pivot !== null) {
 			$cs = ChangeSet::delete($pivot)->expect(ExpectedAffectedRows::zeroOrOne());
 			$guards = array_diff_key($joinMap, array_flip(collectionPrimaryKey($through)));
@@ -214,12 +214,12 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 		$values = mapRefs($owner, $ownerKey);
 		$agreements = [];
 		foreach ($ownerPending as $col => $_) {
-			$values[$col] = $owner->ref($ownerKey[$col]);
+			$values[$col] = $owner->ref($owner->collection->getFieldNameByColumn($ownerKey[$col]));
 		}
 
 		foreach (mapRefs($target, $targetKey) as $col => $val) {
 			if (isset($targetPending[$col])) {
-				$val = $target->ref($targetKey[$col]);
+				$val = $target->ref($target->collection->getFieldNameByColumn($targetKey[$col]));
 			}
 			if (array_key_exists($col, $values)) {
 				$existing = $values[$col];

@@ -45,6 +45,9 @@ class Collection extends DefinitionNode implements CollectionInterface
 	/** @var array<string, string>|null Derived column->field index memoized for sealed collections only. */
 	private ?array $columnToField = null;
 
+	/** @var array<string, list<string>>|null */
+	private ?array $fieldAliases = null;
+
 	/** @var non-empty-list<string>|null */
 	private ?array $primaryKeyColumns = null;
 
@@ -670,30 +673,56 @@ class Collection extends DefinitionNode implements CollectionInterface
 		return $columns;
 	}
 
+	public function getFieldAliases(): array
+	{
+		$this->indexColumns();
+
+		return $this->fieldAliases;
+	}
+
 	public function getFieldNameByColumn(string $columnName): string
 	{
-		if (! $this->isBuilt()) {
-			return $this->fields->hasColumn($columnName)
-				? $this->fields->getKeyByColumnName($columnName)
-				: $columnName;
-		}
-
-		if ($this->columnToField === null) {
-			$index = [];
-			foreach ($this->fields as $name => $field) {
-				$index[$field->getColumn()] ??= (string) $name;
-			}
-			$this->columnToField = $index;
-		}
+		$this->indexColumns();
 
 		return $this->columnToField[$columnName] ?? $columnName;
+	}
+
+	private function indexColumns(): void
+	{
+		if ($this->columnToField !== null && $this->isBuilt()) {
+			return;
+		}
+
+		$index = [];
+		$groups = [];
+		foreach ($this->fields as $name => $field) {
+			$column = $field->getColumn();
+			if (isset($index[$column])) {
+				$groups[$column] ??= [$index[$column]];
+				$groups[$column][] = (string) $name;
+			} else {
+				$index[$column] = (string) $name;
+			}
+		}
+		$aliases = [];
+		foreach ($groups as $names) {
+			foreach ($names as $name) {
+				$aliases[$name] = $names;
+			}
+		}
+		$this->columnToField = $index;
+		$this->fieldAliases = $aliases;
 	}
 
 	public function mapRowFromColumns(array $row): array
 	{
 		$mapped = [];
 		foreach ($row as $column => $value) {
-			$mapped[$this->getFieldNameByColumn((string) $column)] = $value;
+			$name = $this->getFieldNameByColumn((string) $column);
+			$mapped[$name] = $value;
+			foreach ($this->fieldAliases[$name] ?? [] as $alias) {
+				$mapped[$alias] = $value;
+			}
 		}
 
 		return $mapped;

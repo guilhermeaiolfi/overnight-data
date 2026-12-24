@@ -26,12 +26,13 @@ use ON\Data\ORM\Persistence\SessionAccess;
 use ON\Data\ORM\Relation\KnownInverses;
 use ON\Data\ORM\Relation\Planning\RelationMutation;
 use ON\Data\ORM\Relation\RelationDispatcher;
+use function ON\Data\ORM\Support\collectionFieldColumn;
+use function ON\Data\ORM\Support\collectionPrimaryKey;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\ORM\Write\Origin;
 use ON\Data\ORM\Write\RelationLink;
 use ON\Data\ORM\Write\RelationReplace;
-use function ON\Data\Record\collectionPrimaryKey;
 use function ON\Data\Record\extractKeyTuple;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
@@ -232,7 +233,7 @@ final class Attempt
 				continue;
 			}
 			$existing = $this->findProvisionalInsert($collection, $uk, $tuple)
-				?? $this->records()?->findUnique($collection, $uk, $tuple);
+				?? $this->records()?->findUnique($collection, array_map($collection->getFieldNameByColumn(...), $uk), $tuple);
 			if ($existing === null) {
 				continue;
 			}
@@ -293,7 +294,7 @@ final class Attempt
 			}
 			$values = [];
 			foreach ($columns as $column) {
-				$values[$column] = $this->provisionalField($record, $column);
+				$values[$column] = $this->provisionalField($record, $collection->getFieldNameByColumn($column));
 			}
 			if ($this->extractConcreteTuple($columns, $values) === $tuple) {
 				return $record;
@@ -714,6 +715,7 @@ final class Attempt
 			return $value;
 		}
 
+		$column = collectionFieldColumn($record->collection, $field);
 		for ($i = count($this->outcomes) - 1; $i >= 0; $i--) {
 			$outcome = $this->outcomes[$i];
 			if (! $outcome->applied() || $outcome->command->record() !== $record) {
@@ -721,14 +723,16 @@ final class Attempt
 			}
 
 			$row = $outcome->firstRow();
-			if ($row !== null && array_key_exists($field, $row)) {
+			if ($row !== null && array_key_exists($column, $row)) {
 				$found = true;
 
-				return $row[$field];
+				return $row[$column];
 			}
 
-			if ($outcome->command->values->has($field)) {
-				$val = $outcome->command->values->get($field);
+			$values = $outcome->command->values;
+			$input = $values->has($column) ? $column : $field;
+			if ($values->has($input)) {
+				$val = $values->get($input);
 				if ($val instanceof ValueRef) {
 					// Última escrita foi ValueRef sem retorno em $row: nunca ressuscitar valor anterior obsoleto.
 					return null;
@@ -829,9 +833,14 @@ final class Attempt
 		if ($value->record->has($field)) {
 			return $value->record->get($field);
 		}
+		$column = collectionFieldColumn($value->record->collection, $field);
 		foreach ($this->commands as $cmd) {
-			if ($cmd->kind === ChangeOperation::Create && $cmd->record() === $value->record && $cmd->values->has($field)) {
-				$candidate = $cmd->values->get($field);
+			if ($cmd->kind !== ChangeOperation::Create || $cmd->record() !== $value->record) {
+				continue;
+			}
+			$input = $cmd->values->has($column) ? $column : $field;
+			if ($cmd->values->has($input)) {
+				$candidate = $cmd->values->get($input);
 				// NULL is a placeholder for a generated key. Keep the record identity
 				// until the database supplies the key, even when both IDs are null.
 				if ($candidate === null) {

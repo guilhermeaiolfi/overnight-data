@@ -65,7 +65,7 @@ final readonly class SessionAccess
 	 */
 	public function ownershipSource(Record $record, array $columns): SelectBuilder
 	{
-		$key = $record->primaryKeyMap() ?? throw new LogicException('An identified owner is required.');
+		$key = $record->key()?->getColumnValues() ?? throw new LogicException('An identified owner is required.');
 		$table = $this->database->table($record->collection->getTable());
 		$query = $table->select(...$columns)->limit(1);
 		foreach ($this->storage->encode($record->collection, $key) as $column => $value) {
@@ -116,7 +116,7 @@ final readonly class SessionAccess
 			$col,
 			$action,
 			$this->execution?->user,
-			$identity === null ? null : $col->getKeyFromRecord($identity),
+			$identity === null ? null : $col->getKeyFromRecord($col->mapRowFromColumns($identity), false),
 			data: $data,
 			parent: $parent,
 			relation: $relation,
@@ -218,12 +218,12 @@ final readonly class SessionAccess
 
 	private function recordIdentity(Record $row, ?Attempt $attempt): ?array
 	{
-		return $row->primaryKeyMap() ?? $attempt?->provisionalKey($row)?->getColumnValues();
+		return $row->key()?->getColumnValues() ?? $attempt?->provisionalKey($row)?->getColumnValues();
 	}
 
 	private function verifyEndpoint(Record $row, ScopeContext $scope, ?array $identity = null): void
 	{
-		$identity ??= $row->primaryKeyMap();
+		$identity ??= $row->key()?->getColumnValues();
 		if ($identity !== null && $scope->activeForRoot($row->collection) !== []) {
 			$this->verifyRows($row->collection, $scope, [$this->storage->encode($row->collection, $identity)]);
 		}
@@ -281,7 +281,7 @@ final readonly class SessionAccess
 		if ($this->execution === null) {
 			return $this->base;
 		}
-		$identity ??= $cmd->record()?->primaryKeyMap();
+		$identity ??= $cmd->record()?->key()?->getColumnValues();
 		$operation = $this->commandOperation($cmd, $authorizedPhysical, $identity, checkingWriteResult: $checkingWriteResult);
 		if ($checkingWriteResult) {
 			return $this->execution->planner->plan($this->base, [$cmd->collection()], $this->execution->user, $operation, $this->execution->authorize);

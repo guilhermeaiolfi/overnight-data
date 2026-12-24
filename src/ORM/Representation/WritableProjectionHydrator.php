@@ -17,11 +17,11 @@ use ON\Data\Key;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\ORM\Representation\Sync\RepresentationReader;
+use function ON\Data\ORM\Support\collectionFieldColumn;
 use ON\Data\ORM\Write\EntityRef;
 use ON\Data\ORM\Write\WriteIntent;
 use ON\Data\Query\Result\WritableResultHandler;
 use ON\Data\Query\SelectQuery;
-use function ON\Data\Record\collectionFieldColumn;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
 use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
@@ -111,12 +111,12 @@ final readonly class WritableProjectionHydrator implements WritableResultHandler
 				$rootSource = $this->findRootSource($schema);
 				if ($rootSource !== null) {
 					$resolvedRootPk = $this->resolveRootPrimaryKey($rootSource, $sourceRow, $scalars, $explicitRootKey, $schema->getCollectionName());
-					if ($existing->rootRecord()->hasKey() && $existing->rootRecord()->key()->getColumnValues() !== $resolvedRootPk) {
+					if ($existing->rootRecord()->hasKey() && $existing->rootRecord()->key()->getValues() !== $resolvedRootPk) {
 						throw new InvalidArgumentException(sprintf(
 							"Cannot re-adopt '%s' with conflicting identity %s (already tracked as %s).",
 							$schema->getCollectionName(),
 							json_encode($resolvedRootPk, JSON_THROW_ON_ERROR),
-							json_encode($existing->rootRecord()->key()->getColumnValues(), JSON_THROW_ON_ERROR),
+							json_encode($existing->rootRecord()->key()->getValues(), JSON_THROW_ON_ERROR),
 						));
 					}
 				}
@@ -191,7 +191,7 @@ final readonly class WritableProjectionHydrator implements WritableResultHandler
 				$value = $inRow ? $sourceRow[$path] : $scalars[$path];
 				$column = collectionFieldColumn($colDef, $field->getFieldName());
 				if ($confirmedFromStorage) {
-					$loadedFields[$column] = $value;
+					$loadedFields[$field->getFieldName()] = $value;
 				}
 				$fieldValues[] = [$column, $field->getFieldName(), $path, $value];
 			}
@@ -199,7 +199,7 @@ final readonly class WritableProjectionHydrator implements WritableResultHandler
 			// Adoption binds identity without importing any values from the external DTO.
 			$record = $confirmedFromStorage
 				? $this->session->records()->ingest($colDef, $loadedFields)
-				: $this->session->records()->identify($colDef->getKey($pkMap));
+				: $this->session->records()->identify($colDef->getKeyFromRecord($pkMap, false));
 			$recordsBySourceKey[$source->getPathKey()] = $record;
 
 			$recordId = spl_object_id($record);
@@ -345,7 +345,7 @@ final readonly class WritableProjectionHydrator implements WritableResultHandler
 				}
 			}
 
-			return $explicitRootKey->getColumnValues();
+			return $explicitRootKey->getValues();
 		}
 
 		$extracted = $this->extractSourcePrimaryKey($source, $sourceRow, $visible);
@@ -361,7 +361,7 @@ final readonly class WritableProjectionHydrator implements WritableResultHandler
 	}
 
 	/**
-	 * Extrai a PK completa da fonte (em nomes de coluna física) a partir de $sourceRow (incluindo PK oculta)
+	 * Extrai a PK completa da fonte (em nomes de campos lógicos) a partir de $sourceRow (incluindo PK oculta)
 	 * com fallback para propriedades visíveis do DTO.
 	 *
 	 * @param array<string, mixed> $sourceRow
@@ -401,8 +401,7 @@ final readonly class WritableProjectionHydrator implements WritableResultHandler
 				return null;
 			}
 
-			$colName = collectionFieldColumn($colDef, $fieldName);
-			$pkMap[$colName] = $value;
+			$pkMap[$fieldName] = $value;
 		}
 
 		return $pkMap;
@@ -461,7 +460,7 @@ final readonly class WritableProjectionHydrator implements WritableResultHandler
 				$val = $visible[$path];
 			} elseif (array_key_exists($fieldName, $visible)) {
 				$val = $visible[$fieldName];
-			} elseif (array_key_exists($colName, $visible)) {
+			} elseif (! $colDef->hasField($colName) && array_key_exists($colName, $visible)) {
 				$val = $visible[$colName];
 			}
 			if ($val !== null) {

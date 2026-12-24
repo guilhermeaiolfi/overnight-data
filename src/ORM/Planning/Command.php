@@ -12,6 +12,8 @@ use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use function ON\Data\ORM\Support\assertConditionBelongsToCollection;
 use function ON\Data\ORM\Support\collectionFieldRef;
+use function ON\Data\ORM\Support\collectionPrimaryKey;
+use function ON\Data\ORM\Support\commandColumn;
 use ON\Data\ORM\Support\FieldValues;
 use ON\Data\ORM\Support\ReturningFields;
 use ON\Data\ORM\Support\WhereArguments;
@@ -21,8 +23,6 @@ use ON\Data\ORM\Write\Origin;
 use ON\Data\ORM\Write\RelationLink;
 use ON\Data\ORM\Write\RelationReplace;
 use ON\Data\Query\Condition\ConditionTag;
-use function ON\Data\Record\collectionFieldColumn;
-use function ON\Data\Record\collectionPrimaryKey;
 use ON\Data\Record\Record;
 use ON\Data\Record\ValueRef;
 use ON\Database\Query\Condition\ConditionInterface;
@@ -363,7 +363,7 @@ final class Command
 		foreach ($source->values->all() as $field => $value) {
 			$origin = $source->values->originOf($field) ?? $source->origin;
 			if (self::requiresFieldAuthorization($origin)) {
-				$col = collectionFieldColumn($this->collection(), $field);
+				$col = commandColumn($this->collection(), $field);
 				if (! array_key_exists($col, $this->authorizedValues)) {
 					$this->authorizedValues[$col] = $value;
 				}
@@ -475,7 +475,7 @@ final class Command
 
 	private function recordAuthorizedValue(string $field, mixed $value): void
 	{
-		$col = collectionFieldColumn($this->collection(), $field);
+		$col = commandColumn($this->collection(), $field);
 		$this->authorizedValues[$col] = $value;
 	}
 

@@ -23,7 +23,6 @@ use ON\Data\ORM\Write\Origin;
 use ON\Data\ORM\Write\RelationLink;
 use ON\Data\ORM\Write\RelationReplace;
 use ON\Data\Query\Exception\RelationLoaderException;
-use function ON\Data\Record\collectionPrimaryKey;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
 use function spl_object_id;
@@ -139,9 +138,9 @@ final class KnownInverses
 		$child = $command->record();
 		if ($child === null) {
 			// Replace coletivo só permite observar membros que a sessão já conhece.
-			$tuple = $owner->scalarTuple(array_values($fk));
+			$tuple = $owner->scalarTuple(array_map($parents->getFieldNameByColumn(...), array_values($fk)));
 			if ($delta instanceof RelationReplace && $tuple !== null && $belongsTo !== []) {
-				foreach ($memory->findBy($children, array_keys($fk), $tuple) as $member) {
+				foreach ($memory->findBy($children, array_map($children->getFieldNameByColumn(...), array_keys($fk)), $tuple) as $member) {
 					if (! in_array($member, $delta->targets, true)) {
 						foreach ($belongsTo as $name) {
 							yield [$member, $name, 'unlink', $owner];
@@ -184,11 +183,11 @@ final class KnownInverses
 		RecordStore $memory,
 		Attempt $attempt,
 	): ?Record {
-		$tuple = $child->scalarTuple(array_keys($fk));
+		$tuple = $child->scalarTuple(array_map($child->collection->getFieldNameByColumn(...), array_keys($fk)));
 		if ($tuple === null) {
 			return null;
 		}
-		$columns = array_values($fk);
+		$columns = array_map($parents->getFieldNameByColumn(...), array_values($fk));
 		if ($target?->scalarTuple($columns) === $tuple) {
 			return $target;
 		}
@@ -199,7 +198,7 @@ final class KnownInverses
 			return $known;
 		}
 
-		$pk = collectionPrimaryKey($parents);
+		$pk = $parents->hasPrimaryKey() ? $parents->getPrimaryKey() : [];
 
 		return $pk !== [] && count($pk) === count($values) && array_diff($pk, $columns) === []
 			? $attempt->reference($parents->getKey($values))

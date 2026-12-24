@@ -36,6 +36,9 @@ use ON\Data\ORM\Relation\RelationMetadataResolver;
 use ON\Data\ORM\Representation\ProjectionTracker;
 use ON\Data\ORM\Representation\Sync\RepresentationReader;
 use ON\Data\ORM\Representation\TrackedRepresentation;
+use function ON\Data\ORM\Support\collectionFieldColumn;
+use function ON\Data\ORM\Support\collectionPrimaryKey;
+use function ON\Data\ORM\Support\recordColumns;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\ORM\Write\EntityRef;
@@ -44,8 +47,6 @@ use ON\Data\ORM\Write\PendingBulkWrite;
 use ON\Data\ORM\Write\RelationLink;
 use ON\Data\ORM\Write\RelationReplace;
 use ON\Data\ORM\Write\WriteIntent;
-use function ON\Data\Record\collectionFieldColumn;
-use function ON\Data\Record\collectionPrimaryKey;
 use function ON\Data\Record\extractKeyTuple;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
@@ -349,7 +350,7 @@ final class Synchronizer
 	): array {
 		$rootCollection = $rootRecord->collection;
 		$confirmedRoot = $includeRelations && $this->uniqueSpecsFor($rootCollection) !== []
-			? $rootRecord->fields()
+			? recordColumns($rootRecord)
 			: null;
 		$observedRoot = $confirmedRoot;
 		// Compartilha o array de baseline enquanto os valores observados coincidirem.
@@ -421,7 +422,7 @@ final class Synchronizer
 		if ($item->hasRecord() && $this->uniqueSpecsFor($item->targetCollection()) !== []) {
 			$rootValues = $item->rootScalarValues($this->reader);
 			$record = $item->internalRecord();
-			$this->indexLocalUniqueKeys($record->collection, array_replace($record->fields(), $rootValues));
+			$this->indexLocalUniqueKeys($record->collection, array_replace(recordColumns($record), $rootValues));
 		}
 		$item->applyToSync($this, $this->reader, $rootValues);
 		$attachment = $item->createdDtoAttachment();
@@ -1001,7 +1002,7 @@ final class Synchronizer
 
 			$spec = specKey($columns);
 			$encoded = RecordStore::encodeTuple($tuple);
-			$record = $this->activeRecords?->findUnique($collection, $columns, $tuple);
+			$record = $this->activeRecords?->findUnique($collection, array_map($collection->getFieldNameByColumn(...), $columns), $tuple);
 			$previous = $this->knownUniqueKeys[$name][$spec][$encoded] ?? null;
 			if ($previous === true || ($discovered && ($previous === false || $record !== null))) {
 				throw new RuntimeException(sprintf(
@@ -1065,7 +1066,7 @@ final class Synchronizer
 						));
 					}
 					$assignedFkParent[$childOid][$fkCol] = $parent;
-					if (! $parent->has($parentRefCol)) {
+					if (! $parent->has($parent->collection->getFieldNameByColumn($parentRefCol))) {
 						$dependencies[$childOid][$parentOid] = $delta->relation;
 					}
 				}

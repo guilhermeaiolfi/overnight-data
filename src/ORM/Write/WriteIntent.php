@@ -607,7 +607,7 @@ final class WriteIntent
 
 	/**
 	 * @param array<string, mixed> $values
-	 * @return array<string, mixed>|null
+	 * @return list<mixed>|null
 	 */
 	private function extractPrimaryKeyFromValues(CollectionInterface $def, array $values): ?array
 	{
@@ -619,7 +619,7 @@ final class WriteIntent
 			if (! array_key_exists($col, $values) || $values[$col] === null) {
 				return null;
 			}
-			$pk[$col] = $values[$col];
+			$pk[] = $values[$col];
 		}
 
 		return $pk;

@@ -25,9 +25,9 @@ use ON\Data\ORM\Representation\ProjectionTracker;
 use ON\Data\ORM\Representation\Sync\PropertyAssignment;
 use ON\Data\ORM\Representation\Sync\RepresentationReader;
 use ON\Data\ORM\Representation\TrackedRepresentation;
+use function ON\Data\ORM\Support\collectionFieldColumn;
 use ON\Data\ORM\Sync\DiscoveredRelation;
 use ON\Data\ORM\Sync\SyncObservation;
-use function ON\Data\Record\collectionFieldColumn;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
 use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
@@ -258,7 +258,7 @@ final class Reconciler
 				if (! $created && ! isset($published[$column])) {
 					continue;
 				}
-				if (! $record->has($column)) {
+				if (! $record->has($field->getFieldName())) {
 					if ($created && $present) {
 						$tracked->fieldBaseline[$path] = $props[$path];
 					}
@@ -266,7 +266,7 @@ final class Reconciler
 					continue;
 				}
 
-				$confirmed = $record->get($column);
+				$confirmed = $record->get($field->getFieldName());
 				if ($property !== null) {
 					$confirmed = PropertyAssignment::convert($property, $confirmed);
 				}

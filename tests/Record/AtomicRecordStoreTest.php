@@ -27,7 +27,7 @@ final class AtomicRecordStoreTest extends TestCase
 		$second = $store->ingest($items, ['code' => 'b', 'owner' => 7, 'id' => 2]);
 		$external = new Record($items);
 		$store->markCoverage($items, ['owner'], [7], Coverage::Full);
-		$indexes = $store->indexedColumnsOf($items);
+		$indexes = $store->indexedFieldsOf($items);
 		$error = new RuntimeException('Later branch failed');
 
 		try {
@@ -53,7 +53,7 @@ final class AtomicRecordStoreTest extends TestCase
 		self::assertSame([], $external->fields());
 		self::assertFalse($external->hasKey());
 		self::assertSame([$first, $second], $store->recordsOf($items));
-		self::assertSame($indexes, $store->indexedColumnsOf($items));
+		self::assertSame($indexes, $store->indexedFieldsOf($items));
 		self::assertSame([$first, $second], $store->findBy($items, ['owner'], [7]));
 		self::assertSame(Coverage::Full, $store->coverage($items, ['owner'], [7]));
 		self::assertSame($first, $store->findUnique($items, ['code'], ['a']));
@@ -97,7 +97,7 @@ final class AtomicRecordStoreTest extends TestCase
 		$row = $store->ingest($items, ['id' => 1, 'owner' => 7]);
 		$store->markCoverage($items, ['owner'], [7], Coverage::Full);
 		$empty = [['collection' => $items, 'rows' => [], 'slices' => [
-			['columns' => ['owner'], 'values' => [7], 'coverage' => Coverage::Full],
+			['fields' => ['owner'], 'values' => [7], 'coverage' => Coverage::Full],
 		]]];
 
 		try {

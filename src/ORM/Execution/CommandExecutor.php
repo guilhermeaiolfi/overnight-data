@@ -32,12 +32,13 @@ use ON\Data\ORM\Persistence\SessionAccess;
 use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Planning\NestedCreation;
+use function ON\Data\ORM\Support\collectionFieldColumn;
+use function ON\Data\ORM\Support\collectionPrimaryKey;
+use function ON\Data\ORM\Support\commandColumn;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\FieldRef;
 use ON\Data\Query\Condition\ConditionTag;
 use ON\Data\Query\Scope\ScopeContext;
-use function ON\Data\Record\collectionFieldColumn;
-use function ON\Data\Record\collectionPrimaryKey;
 use ON\Data\Record\Record;
 use ON\Data\Record\ValueRef;
 use ON\Database\Database;
@@ -295,7 +296,7 @@ final class CommandExecutor
 		$this->assertAgreements($col, $resolvedValues, $cmd->agreements());
 
 		$record = $cmd->record();
-		$identity = $updateIdentity ?? $record?->primaryKeyMap() ?? [];
+		$identity = $updateIdentity ?? $record?->key()?->getColumnValues() ?? [];
 		foreach ($identity as $pkCol => $pkVal) {
 			if (array_key_exists($pkCol, $resolvedValues) && $resolvedValues[$pkCol] !== $pkVal) {
 				throw new LogicException(sprintf(
@@ -644,7 +645,7 @@ final class CommandExecutor
 	{
 		$out = [];
 		foreach ($map as $field => $v) {
-			$out[collectionFieldColumn($col, $field)] = $this->resolveValue($v);
+			$out[commandColumn($col, $field)] = $this->resolveValue($v);
 		}
 
 		return $out;
@@ -669,7 +670,7 @@ final class CommandExecutor
 	private function assertAgreements(CollectionInterface $col, array $resolved, array $agreements): void
 	{
 		foreach ($agreements as [$field, $expected]) {
-			$physicalCol = collectionFieldColumn($col, $field);
+			$physicalCol = commandColumn($col, $field);
 			$resolvedExpected = $this->resolveValue($expected);
 			if (! array_key_exists($physicalCol, $resolved) || $resolved[$physicalCol] !== $resolvedExpected) {
 				throw new RuntimeException("Shared column agreement failed on '{$col->getName()}.{$physicalCol}'.");

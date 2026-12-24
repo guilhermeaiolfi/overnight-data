@@ -81,6 +81,9 @@ interface CollectionInterface extends DefinitionInterface
 	 */
 	public function getVisibleColumns(): array;
 
+	/** @return array<string, list<string>> Fields sharing a column, keyed by each name in the group. */
+	public function getFieldAliases(): array;
+
 	public function getFieldNameByColumn(string $columnName): string;
 
 	/**

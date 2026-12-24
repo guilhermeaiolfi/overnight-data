@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\ORM\Execution;
 
+use DateTimeImmutable;
 use LogicException;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Definitions;
@@ -11,6 +12,7 @@ use ON\Data\ORM\Execution\Outcome;
 use ON\Data\ORM\Hook\AfterExecution;
 use ON\Data\ORM\Hook\CommandHook;
 use ON\Data\ORM\Hook\ExecutionHook;
+use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\Record\Record;
@@ -21,6 +23,28 @@ use PHPUnit\Framework\TestCase;
 
 final class ProvisionalFieldTest extends TestCase
 {
+	#[TestWith(['code'])]
+	#[TestWith(['item_code'])]
+	public function testPendingAndExecutedCommandsResolveRenamedFieldReferences(string $input): void
+	{
+		$definitions = new Definitions();
+		$definitions->collection('items')->primaryKey('id')->field('id', 'int')->end()->field('code', 'string')->column('item_code');
+		$definitions->collection('links')->primaryKey('code')->field('code', 'string');
+		$registry = $definitions->build();
+		$attempt = new Attempt(new DateTimeImmutable());
+		$item = new Record($registry->getCollection('items'));
+		$command = Command::fromChangeSet(ChangeSet::create($item)->set([$input => 'A']));
+		$attempt->addCommand($command);
+		$links = $registry->getCollection('links');
+		$pending = $attempt->upsertInsert($links, ['code' => $item->ref('code')]);
+		self::assertSame($pending, $attempt->upsertInsert($links, ['code' => 'A']));
+		$command->freeze();
+		$attempt->recordOutcome(new Outcome($command, 1));
+		$found = false;
+		self::assertSame('A', $attempt->provisionalField($item, 'code', $found));
+		self::assertTrue($found);
+	}
+
 	#[TestWith(['after', 'AFTER'])]
 	#[TestWith(['clear', null])]
 	public function testAfterHookUsesObservedFieldOutsideOutcomeProjection(string $input, ?string $stored): void

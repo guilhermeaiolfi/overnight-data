@@ -26,7 +26,6 @@ use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\ORM\Write\Origin;
 use ON\Data\ORM\Write\RelationLink;
 use ON\Data\ORM\Write\RelationReplace;
-use function ON\Data\Record\collectionPrimaryKey;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
 use ON\Data\Record\ValueRef;
@@ -94,7 +93,7 @@ final readonly class HasManyPlanner implements RelationPlannerInterface
 
 		$ownerConds = [];
 		foreach ($fkMap as $fkCol => $ownerVal) {
-			$ownerConds[] = collectionFieldRef($childCol, $fkCol)->eq($ownerVal);
+			$ownerConds[] = collectionFieldRef($childCol, $childCol->getFieldNameByColumn($fkCol))->eq($ownerVal);
 		}
 
 		$removeCmd = Command::derived(
@@ -112,8 +111,8 @@ final readonly class HasManyPlanner implements RelationPlannerInterface
 		}
 
 		if ($targets !== []) {
-			$pkCols = collectionPrimaryKey($childCol);
-			if ($pkCols === []) {
+			$pkFields = $childCol->hasPrimaryKey() ? $childCol->getPrimaryKey() : [];
+			if ($pkFields === []) {
 				throw new RuntimeException(sprintf(
 					"HasMany replace on '%s.%s' requires target collection '%s' to define a primary key.",
 					relationOwnerCollection($relation)->getName(),
@@ -123,12 +122,12 @@ final readonly class HasManyPlanner implements RelationPlannerInterface
 			}
 			$orBranches = [];
 			foreach ($targets as $target) {
-				if (count($pkCols) === 1) {
-					$orBranches[] = $removeCmd->field($pkCols[0])->eq($target->ref($pkCols[0]));
+				if (count($pkFields) === 1) {
+					$orBranches[] = $removeCmd->field($pkFields[0])->eq($target->ref($pkFields[0]));
 				} else {
 					$andParts = [];
-					foreach ($pkCols as $pkCol) {
-						$andParts[] = $removeCmd->field($pkCol)->eq($target->ref($pkCol));
+					foreach ($pkFields as $pkField) {
+						$andParts[] = $removeCmd->field($pkField)->eq($target->ref($pkField));
 					}
 					$orBranches[] = Expr::and(...$andParts);
 				}
@@ -172,7 +171,7 @@ final readonly class HasManyPlanner implements RelationPlannerInterface
 
 		$ownerTuple = readScalarTuple($owner, array_values($fk), new RecordStoreRowIndex($memory));
 		$childCol = $relation->getCollection();
-		$fkCols = array_keys($fk);
+		$fkCols = array_map($childCol->getFieldNameByColumn(...), array_keys($fk));
 
 		if ($ownerTuple === null || $memory->coverage($childCol, $fkCols, $ownerTuple) !== RelationCoverage::Full) {
 			throw new RuntimeException(sprintf(
@@ -219,7 +218,8 @@ final readonly class HasManyPlanner implements RelationPlannerInterface
 		$differsFromOwner = false;
 		foreach ($ownerFkMap as $fkCol => $ownerVal) {
 			if (! $cmd->values->has($fkCol)) {
-				if (! $member->has($fkCol) || $member->get($fkCol) === null) {
+				$field = $member->collection->getFieldNameByColumn($fkCol);
+				if (! $member->has($field) || $member->get($field) === null) {
 					return false;
 				}
 

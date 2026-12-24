@@ -37,7 +37,7 @@ final class RecordStore
 	/** @var array<int, array<string, array<string, Record>>> collectionId => uniqueSpec => encodedTuple => Record */
 	private array $uniqueIndexes = [];
 
-	/** @var array<int, array<string, list<string>>> collectionId => indexSpec => columns (mantidos e completos) */
+	/** @var array<int, array<string, list<string>>> collectionId => indexSpec => fields (mantidos e completos) */
 	private array $declaredIndexes = [];
 
 	/** @var array<int, array<string, array<string, array<int, Record>>>> collectionId => indexSpec => encodedTuple => oid => Record */
@@ -166,32 +166,32 @@ final class RecordStore
 				$seen[spl_object_id($this->ingest($collection, $row))] = true;
 			}
 			foreach ($observation['slices'] as $slice) {
-				['columns' => $columns, 'values' => $values, 'coverage' => $coverage] = $slice;
+				['fields' => $fields, 'values' => $values, 'coverage' => $coverage] = $slice;
 				if ($coverage === RelationCoverage::Full) {
-					foreach ($this->findBy($collection, $columns, $values) as $record) {
+					foreach ($this->findBy($collection, $fields, $values) as $record) {
 						if (isset($seen[spl_object_id($record)])) {
 							continue;
 						}
 						$this->remember($record);
 						// A tupla antiga deixou de fazer parte do recorte. Não inferir DELETE.
-						if (array_diff($columns, collectionPrimaryKey($collection)) === []) {
+						if (array_diff($fields, $collection->hasPrimaryKey() ? $collection->getPrimaryKey() : []) === []) {
 							$this->evict($record);
 						} else {
 							$this->deindex($record);
-							$record->forgetColumns($columns);
+							$record->forgetFields($fields);
 							$this->index($record);
 						}
 					}
-				} elseif ($this->coverage($collection, $columns, $values) === RelationCoverage::Full) {
+				} elseif ($this->coverage($collection, $fields, $values) === RelationCoverage::Full) {
 					// Uma projeção parcial não substitui o conhecimento completo anterior.
 					continue;
 				}
-				$this->markCoverage($collection, $columns, $values, $coverage);
+				$this->markCoverage($collection, $fields, $values, $coverage);
 			}
 		}
 	}
 
-	/** Obtém ou cria o Record canônico para uma Key confirmada (em colunas físicas). */
+	/** Obtém ou cria o Record canônico para uma Key confirmada (em campos físicas). */
 	public function identify(Key $key): Record
 	{
 		Record::assertSupportedKey($key);
@@ -204,7 +204,7 @@ final class RecordStore
 			($this->checkUnpublishedIdentity)($key);
 		}
 
-		return $this->ingestRow($collection, $key->getColumnValues(), null);
+		return $this->ingestRow($collection, $key->getValues(), null);
 	}
 
 	/** Consulta Record já identificado por Key sem criar novo. */
@@ -212,7 +212,7 @@ final class RecordStore
 	{
 		Record::assertSupportedKey($key);
 
-		return $this->findMatchingUnique($key->getCollection(), $key->getColumnValues());
+		return $this->findMatchingUnique($key->getCollection(), $key->getValues());
 	}
 
 	/**
@@ -230,8 +230,8 @@ final class RecordStore
 			if ($record === null || ! isset($this->records[$this->collectionId($collection)][spl_object_id($record)])) {
 				throw new LogicException('Cannot attach a new row to the Session while flush writes are unpublished.');
 			}
-			foreach ($confirmedFields as $column => $value) {
-				if (! $record->has($column) || $record->get($column) !== $value) {
+			foreach ($confirmedFields as $field => $value) {
+				if (! $record->has($field) || $record->get($field) !== $value) {
 					throw new LogicException('Only values already confirmed in the Session can be attached while flush writes are unpublished.');
 				}
 			}
@@ -248,6 +248,7 @@ final class RecordStore
 		if ($targetRecord !== null && $targetRecord->collection !== $collection) {
 			throw new LogicException('Target record belongs to another collection.');
 		}
+		$confirmedFields = expandFieldAliases($collection, $confirmedFields);
 		$this->seedDeclaredIndexes($collection);
 		$matched = $this->findByAnyUniqueKey($collection, $confirmedFields);
 
@@ -259,7 +260,7 @@ final class RecordStore
 
 		// Check all declared unique keys against the merged row before publication.
 		$mergedFields = array_replace($record->fields(), $confirmedFields);
-		foreach ($collection->getUniqueKeyColumns() as $uk) {
+		foreach ($collection->getUniqueKeys() as $uk) {
 			$tuple = extractKeyTuple($uk, $mergedFields);
 			if ($tuple === null) {
 				continue;
@@ -328,39 +329,39 @@ final class RecordStore
 	}
 
 	/**
-	 * Busca Record gerenciado por qualquer uniqueKey declarada presente em $fieldMap (independente da ordem das colunas).
+	 * Busca Record gerenciado por qualquer uniqueKey declarada presente em $fieldMap (independente da ordem das campos).
 	 *
 	 * @param array<string, mixed> $fieldMap
 	 */
 	public function findMatchingUnique(CollectionInterface $collection, array $fieldMap): ?Record
 	{
-		return $this->findByAnyUniqueKey($collection, $fieldMap);
+		return $this->findByAnyUniqueKey($collection, expandFieldAliases($collection, $fieldMap));
 	}
 
 	/**
-	 * @param list<string> $columns
+	 * @param list<string> $fields
 	 * @param list<int|string> $values
 	 */
-	public function findUnique(CollectionInterface $collection, array $columns, array $values): ?Record
+	public function findUnique(CollectionInterface $collection, array $fields, array $values): ?Record
 	{
-		$spec = specKey($columns);
+		$spec = self::fieldSpec($collection, $fields);
 		$encoded = self::encodeTuple($values);
 
 		return $this->uniqueIndexes[$this->collectionId($collection)][$spec][$encoded] ?? null;
 	}
 
 	/**
-	 * Busca registros por tupla exata de colunas.
+	 * Busca registros por tupla exata de campos.
 	 * Se o índice ainda não existir no store, ele é construído sob demanda incluindo todas as linhas já presentes
 	 * (evitando resultados vazios quando uma linha foi hidratada antes da consulta do índice).
 	 *
-	 * @param list<string> $columns
+	 * @param list<string> $fields
 	 * @param list<int|string> $values
 	 * @return list<Record>
 	 */
-	public function findBy(CollectionInterface $collection, array $columns, array $values): array
+	public function findBy(CollectionInterface $collection, array $fields, array $values): array
 	{
-		$spec = $this->ensureIndex($collection, $columns);
+		$spec = $this->ensureIndex($collection, $fields);
 		$encoded = self::encodeTuple($values);
 
 		return array_values($this->secondaryIndexes[$this->collectionId($collection)][$spec][$encoded] ?? []);
@@ -369,17 +370,17 @@ final class RecordStore
 	/**
 	 * Registra cobertura explícita (Full ou Partial, inclusive vazia) ou limpa para Unknown.
 	 *
-	 * @param list<string> $columns
+	 * @param list<string> $fields
 	 * @param list<int|string> $values
 	 */
 	public function markCoverage(
 		CollectionInterface $collection,
-		array $columns,
+		array $fields,
 		array $values,
 		RelationCoverage $coverage,
 	): void {
 		$this->assertCanPublishRead();
-		$spec = $this->ensureIndex($collection, $columns);
+		$spec = $this->ensureIndex($collection, $fields);
 		$encoded = self::encodeTuple($values);
 
 		$this->setCoverage($this->collectionId($collection), $spec, $encoded, $coverage);
@@ -409,12 +410,12 @@ final class RecordStore
 	}
 
 	/**
-	 * @param list<string> $columns
+	 * @param list<string> $fields
 	 * @param list<int|string> $values
 	 */
-	public function coverage(CollectionInterface $collection, array $columns, array $values): RelationCoverage
+	public function coverage(CollectionInterface $collection, array $fields, array $values): RelationCoverage
 	{
-		$spec = $this->ensureIndex($collection, $columns);
+		$spec = $this->ensureIndex($collection, $fields);
 		$encoded = self::encodeTuple($values);
 		$collectionId = $this->collectionId($collection);
 
@@ -431,9 +432,9 @@ final class RecordStore
 	}
 
 	/**
-	 * @return list<list<string>> Colunas de todos os índices secundários atualmente mantidos pelo store para esta coleção.
+	 * @return list<list<string>> Campos de todos os índices secundários atualmente mantidos pelo store para esta coleção.
 	 */
-	public function indexedColumnsOf(CollectionInterface $collection): array
+	public function indexedFieldsOf(CollectionInterface $collection): array
 	{
 		return array_values($this->declaredIndexes[$this->collectionId($collection)] ?? []);
 	}
@@ -466,21 +467,21 @@ final class RecordStore
 	/**
 	 * Garante que o índice secundário existe e está completo para todas as linhas já presentes na coleção.
 	 *
-	 * @param list<string> $columns
+	 * @param list<string> $fields
 	 */
-	private function ensureIndex(CollectionInterface $collection, array $columns): string
+	private function ensureIndex(CollectionInterface $collection, array $fields): string
 	{
 		$collectionId = $this->collectionId($collection);
-		$spec = specKey($columns);
+		$spec = self::fieldSpec($collection, $fields);
 		if (isset($this->declaredIndexes[$collectionId][$spec])) {
 			return $spec;
 		}
 
-		$this->declaredIndexes[$collectionId][$spec] = array_values($columns);
+		$this->declaredIndexes[$collectionId][$spec] = array_values($fields);
 
 		// Backfill de todos os registros já hidratados nesta coleção para que o índice esteja 100% completo.
 		foreach ($this->records[$collectionId] ?? [] as $oid => $record) {
-			$tuple = $record->scalarTuple($columns);
+			$tuple = $record->scalarTuple($fields);
 			if ($tuple === null) {
 				continue;
 			}
@@ -492,6 +493,19 @@ final class RecordStore
 		return $spec;
 	}
 
+	/** @param list<string> $fields */
+	private static function fieldSpec(CollectionInterface $collection, array $fields): string
+	{
+		$aliases = $collection->getFieldAliases();
+		if ($aliases !== []) {
+			foreach ($fields as $i => $name) {
+				$fields[$i] = $aliases[$name][0] ?? $name;
+			}
+		}
+
+		return specKey($fields);
+	}
+
 	private function seedDeclaredIndexes(CollectionInterface $collection): void
 	{
 		$collectionId = $this->collectionId($collection);
@@ -500,11 +514,8 @@ final class RecordStore
 		}
 		$this->declaredIndexes[$collectionId] = [];
 		foreach ($collection->getIndexes() as $idx) {
-			$cols = [];
-			foreach ($idx['fields'] as $fieldName) {
-				$cols[] = collectionFieldColumn($collection, $fieldName);
-			}
-			$this->declaredIndexes[$collectionId][specKey($cols)] = $cols;
+			$fields = $idx['fields'];
+			$this->declaredIndexes[$collectionId][self::fieldSpec($collection, $fields)] = $fields;
 		}
 	}
 
@@ -513,7 +524,7 @@ final class RecordStore
 	{
 		$found = null;
 
-		foreach ($collection->getUniqueKeyColumns() as $uk) {
+		foreach ($collection->getUniqueKeys() as $uk) {
 			$tuple = extractKeyTuple($uk, $fields);
 			if ($tuple === null) {
 				continue;
@@ -546,12 +557,12 @@ final class RecordStore
 		$this->seedDeclaredIndexes($col);
 
 		$uniqueEntries = [];
-		foreach ($col->getUniqueKeyColumns() as $uk) {
+		foreach ($col->getUniqueKeys() as $uk) {
 			$tuple = $record->scalarTuple($uk);
 			if ($tuple === null) {
 				continue;
 			}
-			$spec = specKey($uk);
+			$spec = self::fieldSpec($col, $uk);
 			$encoded = self::encodeTuple($tuple);
 			$existing = $this->uniqueIndexes[$collectionId][$spec][$encoded] ?? null;
 			if ($existing !== null && $existing !== $record) {

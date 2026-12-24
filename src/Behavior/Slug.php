@@ -16,12 +16,12 @@ use ON\Data\ORM\Hook\CommandHook;
 use ON\Data\ORM\Hook\Enrichment;
 use ON\Data\ORM\Hook\Hooks;
 use ON\Data\ORM\Planning\Command;
+use function ON\Data\ORM\Support\collectionFieldColumn;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\Origin;
 use ON\Data\Policy\Exception\AccessDeniedException;
 use ON\Data\Query\SelectQuery;
 use function ON\Data\Query\x;
-use function ON\Data\Record\collectionFieldColumn;
 use ON\Data\Record\ValueRef as PlanningValueRef;
 use RuntimeException;
 
@@ -110,8 +110,7 @@ final class Slug extends Behavior implements WriteBehavior
 				throw new InvalidArgumentException('Bulk updates cannot change slug source or grouping fields.');
 			}
 
-			$identity = $record?->primaryKeyMap();
-			$key = $identity === null ? null : $collection->getKeyFromRecord($identity);
+			$key = $record?->key();
 			$missing = array_diff_key($columns, $values);
 			if (! $insert && $missing !== []) {
 				if ($key === null) {
@@ -130,10 +129,9 @@ final class Slug extends Behavior implements WriteBehavior
 
 			foreach ($values as $source => $value) {
 				if ($value instanceof PlanningValueRef) {
-					$found = false;
-					$resolved = $value->read([], $found);
-					if ($found) {
-						$values[$source] = $resolved;
+					$fieldName = $value->fieldName();
+					if ($value->record->has($fieldName)) {
+						$values[$source] = $value->record->get($fieldName);
 					} elseif ($source !== $group || in_array($source, $from, true) || ! $scope->isCreating($value->record)) {
 						throw new InvalidArgumentException("Slug source '$source' must be available before SQL execution.");
 					}

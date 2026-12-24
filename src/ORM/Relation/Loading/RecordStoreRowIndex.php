@@ -24,10 +24,11 @@ final readonly class RecordStoreRowIndex implements RowIndexInterface
 	{
 		$out = [];
 		foreach ($columns as $col) {
-			if (! $row->has($col)) {
+			$field = $row->collection->getFieldNameByColumn($col);
+			if (! $row->has($field)) {
 				return null;
 			}
-			$out[$col] = $row->get($col);
+			$out[$col] = $row->get($field);
 		}
 
 		return $out;
@@ -35,16 +36,16 @@ final readonly class RecordStoreRowIndex implements RowIndexInterface
 
 	public function findUnique(CollectionInterface $collection, array $columns, array $values): mixed
 	{
-		return $this->memory->findUnique($collection, $columns, $values);
+		return $this->memory->findUnique($collection, array_map($collection->getFieldNameByColumn(...), $columns), $values);
 	}
 
 	public function findBy(CollectionInterface $collection, array $columns, array $values): array
 	{
-		return $this->memory->findBy($collection, $columns, $values);
+		return $this->memory->findBy($collection, array_map($collection->getFieldNameByColumn(...), $columns), $values);
 	}
 
 	public function coverage(CollectionInterface $collection, array $columns, array $values): RelationCoverage
 	{
-		return $this->memory->coverage($collection, $columns, $values);
+		return $this->memory->coverage($collection, array_map($collection->getFieldNameByColumn(...), $columns), $values);
 	}
 }

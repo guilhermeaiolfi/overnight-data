@@ -19,15 +19,15 @@ use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Planning\ExpectedAffectedRows;
 use ON\Data\ORM\Relation\Loading\RowIndexInterface;
+use function ON\Data\ORM\Support\collectionFieldColumn;
 use function ON\Data\ORM\Support\collectionFieldRef;
+use function ON\Data\ORM\Support\collectionPrimaryKey;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\ORM\Write\Origin;
 use ON\Data\ORM\Write\RelationLink;
 use ON\Data\ORM\Write\RelationReplace;
 use ON\Data\Query\Condition\ConditionTag;
-use function ON\Data\Record\collectionFieldColumn;
-use function ON\Data\Record\collectionPrimaryKey;
 use ON\Data\Record\Record;
 use ON\Data\Record\ValueRef;
 use ON\Data\Schema\RelationLoadKnowledge;
@@ -80,7 +80,11 @@ function zipRelationColumns(
 function mapRefs(Record $source, array $dstToSrc): array
 {
 	return array_map(
-		static fn (string $srcCol): mixed => $source->has($srcCol) ? $source->get($srcCol) : $source->ref($srcCol),
+		static function (string $srcCol) use ($source): mixed {
+			$field = $source->collection->getFieldNameByColumn($srcCol);
+
+			return $source->has($field) ? $source->get($field) : $source->ref($field);
+		},
 		$dstToSrc,
 	);
 }
@@ -286,7 +290,7 @@ function planForeignKey(
 			// A merged self-link must use the same assignment as the referenced column.
 			$values[$column] = $merge && $parentCommand === $existing
 				? $parentCommand->values->get($input)
-				: $parent->ref($foreignKey[$column]);
+				: $parent->ref($parent->collection->getFieldNameByColumn($foreignKey[$column]));
 		}
 
 		if ($merge) {

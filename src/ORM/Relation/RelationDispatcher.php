@@ -8,8 +8,8 @@ use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Relation\Loading\RecordStoreRowIndex;
 use ON\Data\ORM\Relation\Planning\RelationMutation;
+use function ON\Data\ORM\Support\recordObservations;
 use ON\Data\Query\SelectQuery;
-use function ON\Data\Record\collectionFieldColumn;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
 use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
@@ -30,25 +30,16 @@ final class RelationDispatcher
 		?Record $owner,
 		RecordStore $memory,
 	): array {
-		$key = $owner?->primaryKeyMap();
-		$result = $query->fetchRelationByKey(
-			$relation->getName(),
-			$ownerKeyValues,
-			$key === null ? null : $owner->collection->getKeyFromRecord($key),
-		);
+		$result = $query->fetchRelationByKey($relation->getName(), $ownerKeyValues, $owner?->key());
 
 		$target = $relation->getCollection();
 
 		return $memory->atomic(static function () use ($result, $target, $memory): array {
 			$records = [];
 			foreach ($result['rows'] as $row) {
-				$fields = [];
-				foreach ($row as $name => $value) {
-					$fields[collectionFieldColumn($target, $name)] = $value;
-				}
-				$records[] = $memory->ingest($target, $fields);
+				$records[] = $memory->ingest($target, $row);
 			}
-			$memory->observe($result['observations']);
+			$memory->observe(recordObservations($result['observations']));
 
 			// Use this read's observations, even when a complete older index survives.
 			$coverage = RelationCoverage::Unknown;

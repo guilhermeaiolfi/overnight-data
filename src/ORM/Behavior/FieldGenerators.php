@@ -16,6 +16,7 @@ use ON\Data\ORM\Hook\Enrichment;
 use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Support\FieldValues;
+use function ON\Data\ORM\Support\readWorkingValue;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\Origin;
 use ON\Data\Record\ValueRef;
@@ -154,7 +155,7 @@ final class FieldGenerators
 		Enrichment $scope,
 		array $workingValues,
 	): bool {
-		$changes = $this->logicalValues($payload->all());
+		$changes = $this->collection->mapRowFromColumns($payload->all());
 		$column = $field->getColumn();
 		if ($this->when === When::INSERT && (isset($changes[$name]) || isset($cmd->authorizedValues()[$column]))) {
 			unset($this->pending[$name]);
@@ -173,14 +174,14 @@ final class FieldGenerators
 			$this->generators[$name] = $generator;
 		}
 		$record = $cmd->record();
-		$original = $this->logicalValues($record?->fields() ?? []);
+		$original = $record?->fields() ?? [];
 		$provisional = $record === null ? [] : ($workingValues[spl_object_id($record)] ?? []);
-		$current = array_replace($original, $this->logicalValues($provisional), $changes);
+		$current = array_replace($original, $this->collection->mapRowFromColumns($provisional), $changes);
 		$references = [];
 		foreach ($current as $logical => $value) {
 			if ($value instanceof ValueRef) {
 				$found = false;
-				$resolved = $value->read($workingValues[spl_object_id($value->record)] ?? [], $found);
+				$resolved = readWorkingValue($value, $workingValues[spl_object_id($value->record)] ?? [], $found);
 				if ($found) {
 					$current[$logical] = $resolved;
 				} else {
@@ -251,20 +252,5 @@ final class FieldGenerators
 		$dependencies = implode(', ', array_keys($this->blocked[$name]));
 
 		return new RuntimeException("Unresolved field generator dependencies for '{$this->collection->getName()}.{$name}': {$dependencies}.");
-	}
-
-	/**
-	 * @param array<string, mixed> $values
-	 * @return array<string, mixed>
-	 */
-	private function logicalValues(array $values): array
-	{
-		$logicalByColumn = array_flip($this->columns);
-		$logicalValues = [];
-		foreach ($values as $name => $value) {
-			$logicalValues[isset($this->columns[$name]) ? $name : ($logicalByColumn[$name] ?? $name)] = $value;
-		}
-
-		return $logicalValues;
 	}
 }
