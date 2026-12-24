@@ -1,5 +1,7 @@
 # Session save API
 
+> **Legacy reference.** This page describes the original session and its extensions. For the default session on this branch, see the [V2 runtime](v2.md#public-runtime).
+
 ON Data persists through **bind → synchronize → write**. `flush()` performs synchronization for staged writes and tracked objects; `sync()` lets callers synchronize and validate earlier without writing. The necessary write steps behind these calls are in [`../read-write.md`](../read-write.md).
 
 ```text

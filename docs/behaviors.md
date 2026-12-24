@@ -1,47 +1,41 @@
-# Built-in Behaviors
+# Built-in behaviors
 
-`ON\Data\Behavior` ships six framework-free, standalone collection behaviors and a service wiring helper (`BuiltinBehaviors`) that compose with `Definitions::build()` and `ON\Data\DataRuntime` / `ON\Data\ORM\Session` without any runtime Composer dependencies or generic DI container magic.
+The six behaviors in `ON\Data\Behavior` work with [V2 sessions](orm/v2.md#public-runtime). Declare them on the collection or via `Definitions::use()` before building the registry. Use the same service resolver at build time and when creating the runtime. The build can run offline. Supply a tenant resolver when running tenant-scoped operations. V2 uses the session connection directly and needs no `DataRuntimeProvider`.
 
-## Overview
+## What happens during a flush
 
-| Behavior | Schema additions (`define()`) | Runtime behavior | Dependencies |
-|---|---|---|---|
-| `Timestamps` | `created_at`, `updated_at` (`datetime`) | Stamps both on insert, stamps `updated_at` on update, rejects caller edits to `created_at` (`AccessDeniedException`), skips hard deletes. | `Clock` |
-| `Blameable` | `created_by`, `updated_by` (nullable, default `int`, configurable via `type`) | Stamps actor IDs via `ActorId::resolve($user)` (guests resolve to `null`), rejects caller edits to `created_by`, skips hard deletes. | `ActorId` |
-| `SoftDeletes` | `deleted_at` (nullable `datetime`) | Scopes reads/writes to live rows (`deleted_at IS NULL`), turns ordinary deletes into `Update` with `removesRecord: true`, guards `deleted_at`, and owns `SoftDeletePermission::{ViewTrashed, Restore, ForceDelete}` with `SoftDeletes::trashed($runtime, $collection)`, `restore($runtime, $collection, $key)`, and `forceDelete($runtime, $collection, $key)`. | `Clock` |
-| `TenantScoped` | `tenant_id` (indexed, default `int`, configurable via `type`) | Adds a `required: true` tenant scope, stamps `tenant_id` on insert, rejects missing/empty/forged `tenant_id`, and validates all relation-owned `ForeignKeySpec` references (direct, inverse, self-relations, composite keys, M2M junctions, custom relations, and `ValueRef` writes) against the active tenant. | `TenantResolverInterface`, `DataRuntimeProvider` |
-| `Slug` | `slug` (or custom `field`, `string(191)`) + unique index (`[field]` or `[uniqueBy, field]`) | Generates Unicode-normalized, collision-safe slugs across DB rows (including policy/soft-delete hidden rows) and same-draft writes; rejects caller edits to the slug field. Validates `from` and `uniqueBy` fields in `validate()` after generated foreign keys. | `DataRuntimeProvider` + `Normalizer` & `mb_strtolower`/`mb_substr` (only when enabled) |
-| `Auditable` | Hidden `audit_logs` collection (`id`, `collection`, `record_id`, `action`, `actor_id`, `created_at`) | `failSilently: false` appends a non-recursive `audit_logs` insert in the same flush transaction (`after: [$id]`); `failSilently: true` (default) writes best-effort in `afterCommit()` outside the transaction and swallows audit failures. Records custom root permission names (e.g. `Restore`, `ForceDelete`). | `DataRuntimeProvider`, `ActorId`, `Clock` |
+| Behavior | Fields and services | Contract |
+|---|---|---|
+| `Timestamps` | `created_at`, `updated_at`, `Clock` | Enrichment sets both on insert and only the update stamp on subsequent updates. |
+| `Blameable` | `created_by`, `updated_by`, `ActorId` | Same rules for the actor. Guest IDs are nullable. The default field type is `int`. |
+| `SoftDeletes` | `deleted_at`, `Clock` | Planning turns an ordinary delete into a timestamp update. The logical action remains delete. |
+| `TenantScoped` | Indexed `tenant_id`, `TenantResolverInterface` | Requires a tenant, stamps inserts, applies a mandatory scope and verifies stored rows and tenant-owned references before commit. |
+| `Slug` | `slug` or configured `field`, unique index | Generates normalized slugs from `from` fields. The optional `uniqueBy` field partitions the index and the search for collisions. |
+| `Auditable` | Hidden `audit_logs` collection, `ActorId`, `Clock` | Writes one audit entry per command reporting affected rows. A bulk operation has no individual `record_id`. |
 
-## Standalone Service Composition & Offline Builds
+Creation stamps are server-owned. Updates that submit them are denied. Soft deletes and restores receive update stamps. Physical deletes skip the stamps. The slug generator runs after enrichment so it can see the tenant even if declared first.
 
-Use `BuiltinBehaviors::resolver()` (or `BuiltinBehaviors::register()` on an existing `SimpleServiceResolver`) to wire the built-in behaviors explicitly without adding reflection autowiring to `SimpleServiceResolver` or hardcoding built-ins into `DataRuntime`:
+## Scopes and permissions
 
-- **Offline `Definitions::build()`:** Call `$definitions->build(BuiltinBehaviors::resolver())` with no database connection or `TenantResolverInterface`, or pass a lazy closure for `runtime:` — `DataRuntimeProvider` defers opening the database until a runtime behavior actually needs it.
-- **Explicit overrides:** Pass custom `clock:`, `actors:`, `tenants:`, or `runtime:` arguments, or override any service/behavior class in `services:` (or via `$services->instance(...)` / `$services->factory(...)`). `BuiltinBehaviors::register()` never overwrites explicit behavior registrations already present on the resolver.
+Ordinary queries see live records. `SoftDeletes::trashed()`, `restore()` and `forceDelete()` require independent permissions on request runtimes. A restore targets a trashed row and checks the live scope after the update. Both write helpers return the boolean result of `flush()`. To include a restoration in a larger transaction, stage `$session->perform($articles, SoftDeletePermission::Restore, $key)` and flush the session once. Direct edits to `deleted_at` are denied. An unconverted physical delete generated by a relationship cannot inherit permission from the root.
 
-## Tenant isolation
+Declare `TenantScoped` on both sides of tenant-owned references and on explicit junction collections. Runtime-only registrations skip schema generation and the reference index. The build indexes relation-owned foreign keys, including inverse declarations and keys with DDL constraints disabled. `withoutAuthorization()` keeps behaviors active. Disabling behaviors also disables their protections.
 
-Declare `TenantScoped` on both collections through `Definitions` before building the registry. Include explicit junction collections that own tenant-specific links. Runtime-only registrations skip schema generation and the reference index. The build indexes relation-owned foreign keys, including inverse declarations and keys with DDL constraints disabled.
+Tenant checks can add reads for each distinct written identity and its references. The checks run after all rounds so they see generated keys and trigger changes. Writes requiring final verification need a primary key. Collective updates must return the affected keys. A later delete in a mixed batch may also need to return keys to distinguish an intentional removal from a missing row. ON\Database rejects unsupported requests for these results. Rollback of the full flush requires transactional storage.
 
-Use the same runtime connection for `DataRuntime` and the behavior. Internal checks by `TenantScoped` and `Slug` run with `withoutAuthorization()->withoutBehaviors()` on the same connection (avoiding recursive behavior execution) while applying explicit tenant or partition filters. After SQL executes, `beforeCommit()` checks each applied write against the active tenant using its owning operation context, including generated keys and foreign keys changed by later transforms, prior to `WriteValidatorInterface`. A failed check rolls back the entire flush. The database may reject an invalid foreign key earlier when constraints are enabled.
+## Slugs and auditing
 
-## Ordering Recommendations
+Slug lookup includes hidden and soft-deleted rows. Reservations are local to one attempt. The database unique index protects concurrent writes. Generated references can partition inserts but cannot supply unresolved source text. Bulk edits of the source or partition are rejected because one value cannot represent every row.
 
-Collection behaviors execute in registration order. When combining multiple built-ins:
+`Slug` checks for `Normalizer`, `mb_strtolower()` and `mb_substr()` at build time when enabled. Install `ext-intl` and `ext-mbstring` or the polyfills listed in Composer's `suggest` section.
 
-1. `TenantScoped` — stamps `tenant_id` first so downstream behaviors (like `Slug` with `uniqueBy: 'tenant_id'`) see concrete tenant IDs.
-2. `SoftDeletes` — converts `Delete` into a `deleted_at` `Update` (`removesRecord: true`) so `Timestamps` and `Blameable` stamp `updated_at` / `updated_by` on soft-deletes.
-3. `Timestamps` and `Blameable` — stamp timestamps and actor IDs.
-4. `Slug` — generates slugs after partition fields are populated.
-5. `Auditable` — observes the finalized row effect (`removesRecord: true` logs `'delete'`, root custom permissions log their enum case name).
+Set `failSilently` to `false` for mandatory audit writes. An insert into the audit table runs inside the flush transaction before commit and bypasses recursive behavior dispatch. A failure aborts the flush. The default is best effort after commit. A soft delete records `delete`, and explicit permissions record their case names such as `Restore` and `ForceDelete`. Audit entries contain no field history.
 
-## Slug sources and optional extensions
+## Custom behaviors
 
-The `from` fields must be available before SQL execution. An unresolved generated key can partition slugs via `uniqueBy`, but using it as source text raises an exception. Keep the unique index in the database to enforce uniqueness across concurrent transactions.
+Implement [WriteBehavior](../src/Behavior/WriteBehavior.php) alongside the existing behavior base class. Register collection hooks once per flush attempt. Keep attempt state in those closures. Use the supplied actor for decisions. The runtime supplied to the hook installer is trusted and shares the connection. Its internal queries skip request policies and behaviors, so apply the relevant constraints explicitly. Scope-only behaviors can continue to use their existing API.
 
-
-`ON\Data` keeps zero runtime Composer dependencies. `Slug` checks for `Normalizer` and `mb_strtolower()` / `mb_substr()` during `Definitions::build()` **only** when `Slug` is attached to a collection, failing with a descriptive `RuntimeException` if absent. Both native extensions (`ext-intl`, `ext-mbstring`) and pure-PHP polyfills (`symfony/polyfill-intl-normalizer`, `symfony/polyfill-mbstring`) are supported and documented in `composer.json`'s `suggest` section.
+`BuiltinBehaviors::register()` can extend an existing `SimpleServiceResolver`. Explicit registrations take precedence. Provide custom `clock`, `actors` or `tenants` services when needed.
 
 ## Runnable Standalone Example
 
@@ -61,9 +55,8 @@ use ON\Data\Behavior\SoftDeletes;
 use ON\Data\Behavior\TenantResolverInterface;
 use ON\Data\Behavior\TenantScoped;
 use ON\Data\Behavior\Timestamps;
-use ON\Data\Database\SqlRuntimeFactory;
+use ON\Database\Database;
 use ON\Data\DataRuntime;
-use ON\Data\DataRuntimeProvider;
 use ON\Data\Definition\Definitions;
 use ON\Data\Operation\OperationContext;
 use ON\Data\Policy\AbstractPolicy;
@@ -129,11 +122,7 @@ $pdo->exec('CREATE TABLE audit_logs (
 	created_at TEXT NOT NULL
 )');
 
-// Lazy runtime factory keeps Definitions::build() completely offline.
-$services = BuiltinBehaviors::resolver(
-	runtime: static fn (): DataRuntime => (new SqlRuntimeFactory())->create($pdo),
-	tenants: new AppTenantResolver(),
-);
+$services = BuiltinBehaviors::resolver(tenants: new AppTenantResolver());
 
 $definitions = new Definitions();
 $definitions->collection('articles')
@@ -151,7 +140,7 @@ $definitions->use(Auditable::class, ['failSilently' => false]);
 
 $registry = $definitions->build($services);
 $articles = $registry->getCollection('articles');
-$runtime = $services->resolve(DataRuntimeProvider::class)->get()->withServices($services);
+$runtime = DataRuntime::fromDatabase(Database::fromPdo($pdo), services: $services);
 
 $admin = new AppUser(id: 7, tenantId: 1, isAdmin: true);
 $request = $runtime->forUser($admin);
@@ -171,7 +160,7 @@ $article = $query->select(
 // ['id' => 1, 'title' => 'Olá, Mundo!', 'slug' => 'ola-mundo', 'tenant_id' => 1, 'created_by' => 7]
 
 $deleteSession = $request->session();
-$deleteSession->remove($deleteSession->identify($articles, 1));
+$deleteSession->delete($deleteSession->identify($articles, 1));
 $deleteSession->flush();
 
 $trashedQuery = SoftDeletes::trashed($request, $articles);
@@ -179,7 +168,7 @@ $trashed = $trashedQuery->select($trashedQuery->field('id'), $trashedQuery->fiel
 SoftDeletes::restore($request, $articles, 1);
 
 $deleteAgain = $request->session();
-$deleteAgain->remove($deleteAgain->identify($articles, 1));
+$deleteAgain->delete($deleteAgain->identify($articles, 1));
 $deleteAgain->flush();
 SoftDeletes::forceDelete($request, $articles, 1);
 ```

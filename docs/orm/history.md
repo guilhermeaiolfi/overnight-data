@@ -1,5 +1,7 @@
 # Flush History
 
+> **Legacy reference.** This page describes the original session and its extensions. For the default session on this branch, see the [V2 runtime](v2.md#public-runtime).
+
 Pass a `FlushHistory` to a session or a low-level `FlushExecutor` to collect committed writes. Each flush can have a label for display in tools or logs.
 
 ```php
@@ -8,7 +10,7 @@ use ON\Data\ORM\History\FlushReverter;
 
 $executor = $runtime->getCommandExecutor();
 $history = new FlushHistory(maxEntries: 100);
-$session = $runtime->session($history);
+$session = $runtime->legacySession($history);
 
 // Stage writes on the session.
 $session->flush('Publish draft');

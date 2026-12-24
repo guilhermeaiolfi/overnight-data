@@ -262,7 +262,7 @@ $rows = $runtime->query($posts)->withoutScope('scope.soft_delete')->fetchAll();
 
 - Exclusions use PR #79 dot-namespaced tag patterns (`withoutScope('scope.soft_delete')`, `withoutScope('scope.*')`), inherit across `related()`, `copy()`, and nested subqueries, and never disable `required: true` scopes.
 - Inspect active scope predicates on a root query or join without mutating caller `where()` / `on()` lists via `getScopeConditions()` / `getScopeContext()`.
-- Recursive scope expansion throws `RecursiveScopeException`. Custom `QueryExecutorInterface` implementations are responsible for applying `SelectQuery::getScopeContext()` / `getScopeConditions()` if they bypass `SqlQueryCompiler`.
+- Recursive scope expansion throws `RecursiveScopeException`. Custom `QueryExecutorInterface` implementations are responsible for applying `SelectQuery::getScopeContext()` / `getScopeConditions()` if they bypass `SelectTranslator`.
 
 ## Inspecting the model
 

@@ -1,8 +1,6 @@
 # Read and write pipeline
 
-This is the birds-eye map of **what must happen** on reads and writes. Class names and file layout are the current pointers, not the design: they can be rethought. These steps cannot.
-
-Living how-it-works for each layer: [`definition-api.md`](./definition-api.md), [`mapper-runtime-guide.md`](./mapper-runtime-guide.md), [`query/query-model.md`](./query/query-model.md), [`query/bound-execution.md`](./query/bound-execution.md), [`orm/foundation.md`](./orm/foundation.md), [`orm/persistence.md`](./orm/persistence.md), [`orm/representation-schema.md`](./orm/representation-schema.md), [`orm/session-save-api.md`](./orm/session-save-api.md), [`runtime.md`](./runtime.md), [`behaviors.md`](./behaviors.md).
+See the [session and phase contracts](orm/v2.md#boundaries), [representation schemas](orm/representation-schema.md) and [bound reads](query/bound-execution.md).
 
 ## Invariant
 
@@ -33,7 +31,7 @@ Database → record meaning → user-facing object. Tracking is optional until t
 | R1 | Declare which rows and members to fetch | The store has everything. You must name the source, the subset of fields and relations, and the filters, order, and page. |
 | R2 | Keep result paths separate from fetch destinations | A flat `authorName` sits on the parent object; a nested `posts` is both a path and a load. Mixing shape with SQL/JOIN strategy makes identity and later writes wrong. |
 | R3 | Carry provenance and identity if the result may be written | Later you must know which collection.field and which row a property came from. Expressions cannot reverse. A result without identity cannot be tracked. |
-| R4 | Translate intent and active collection scopes into the storage language | The database does not understand field refs, relation refs, or collection scopes. (Custom `QueryExecutorInterface` implementations must honor `SelectQuery::getScopeContext()` if they bypass `SqlQueryCompiler`.) |
+| R4 | Translate intent and active collection scopes into the storage language | The database does not understand field refs, relation refs, or collection scopes. (Custom `QueryExecutorInterface` implementations must honor `SelectQuery::getScopeContext()` if they bypass `SelectTranslator`.) |
 | R5 | Convert bound literals to storage types | A PHP `true` is not necessarily how `active` is stored. Predicates must use the same conversion as written columns, or filters miss rows. |
 | R6 | Execute and retrieve storage rows | Existing data only comes from the backend. This is the only step that actually reads the database. |
 | R7 | Convert storage scalars to canonical PHP | Driver types are not the application meaning. The rest of the pipeline should see PHP values, not PDO leftovers. |
@@ -62,57 +60,8 @@ Intent → tracked records → relation effects → commands → storage. `updat
 | W13 | Publish confirmed values to records and reconcile writable scalar projections | Each object needs the committed values and a matching baseline for its visible fields. Later local edits must survive. |
 | W14 | Discard persistence-attempt results if the flush transaction rolls back | Generated values, clean transitions, baseline acknowledgments, and cleared relation diffs take effect only after commit. Admitted writes and pending edits remain available for retry. |
 
-## Where it currently happens
+## Implementation
 
-Grouped by current package. If you redesign, keep the step and move or merge the group.
+The [V2 guide](orm/v2.md#following-one-flush) follows one flush across phase boundaries. The session records edits in change sets. The record store only publishes confirmed writes. The latest reconciliation report identifies edits that occurred after capture and fields that could not be refreshed. A confirmed rollback keeps the batch available for correction and retry.
 
-| Group | Serves | Where | Classes today |
-|---|---|---|---|
-| Definition | S1 — and every later step consults it | [`src/Definition`](../src/Definition), [`src/Key.php`](../src/Key.php) | [`Definitions`](../src/Definition/Definitions.php), [`Registry`](../src/Definition/Registry.php), [`Collection`](../src/Definition/Collection/Collection.php), [`Field`](../src/Definition/Field/Field.php), [`HasManyRelation`](../src/Definition/Relation/HasManyRelation.php), [`BelongsToRelation`](../src/Definition/Relation/BelongsToRelation.php), [`HasOneRelation`](../src/Definition/Relation/HasOneRelation.php), [`M2MRelation`](../src/Definition/Relation/M2MRelation.php), [`Key`](../src/Key.php) |
-| Conversion | S2, R5, R7, W4, W11, W13 | [`src/Mapper`](../src/Mapper) | [`ConversionGateway`](../src/Mapper/ConversionGateway.php), [`FieldTypeInterface`](../src/Mapper/FieldTypeInterface.php), field types under [`src/Mapper/Field`](../src/Mapper/Field), [`PhpRepresentation`](../src/Mapper/Representation/PhpRepresentation.php), [`StorageRepresentation`](../src/Mapper/Representation/StorageRepresentation.php), [`WireRepresentation`](../src/Mapper/Representation/WireRepresentation.php), [`map()`](../src/Mapper/functions.php) |
-| Query authoring | R1 | [`src/Query`](../src/Query) | [`SelectQuery`](../src/Query/SelectQuery.php), [`FieldRef`](../src/Query/Expression/FieldRef.php), [`RelationRef`](../src/Query/Relation/RelationRef.php), [`SelectionList`](../src/Query/Selection/SelectionList.php), conditions under [`src/Query/Condition`](../src/Query/Condition), [`Sort`](../src/Query/Sort/Sort.php), [`StarExpression`](../src/Query/Expression/StarExpression.php), [`query()`](../src/Query/functions.php) |
-| Path and provenance | R2, R3, W2 | [`src/Schema`](../src/Schema), [`src/Query/Schema`](../src/Query/Schema) | [`RepresentationSchema`](../src/Schema/RepresentationSchema.php), [`RepresentationFieldSchema`](../src/Schema/RepresentationFieldSchema.php), [`RepresentationRelationSchema`](../src/Schema/RepresentationRelationSchema.php), [`RepresentationExpressionSchema`](../src/Schema/RepresentationExpressionSchema.php), [`QueryRepresentationSchemaCompiler`](../src/Query/Schema/QueryRepresentationSchemaCompiler.php), [`SelectQuery::projection()`](../src/Query/SelectQuery.php) |
-| Fetch destinations and assemble | R2, R8 | [`src/Query/Relation`](../src/Query/Relation) | [`LoadRuntime`](../src/Query/Relation/LoadRuntime.php), [`FetchMapping`](../src/Query/Relation/FetchMapping.php), [`RowCollectorInterface`](../src/Query/Relation/RowCollectorInterface.php), [`KeyPairCollector`](../src/Query/Relation/KeyPairCollector.php), [`ResultRecord`](../src/Query/Relation/ResultRecord.php), [`KeyEncoder`](../src/Query/Relation/KeyEncoder.php), [`LoadBranch`](../src/Query/Relation/LoadBranch.php), [`RootLoadBranch`](../src/Query/Relation/RootLoadBranch.php), [`HasManyLoader`](../src/Query/Relation/Loader/HasManyLoader.php), [`BelongsToLoader`](../src/Query/Relation/Loader/BelongsToLoader.php), [`HasOneLoader`](../src/Query/Relation/Loader/HasOneLoader.php), [`M2MLoader`](../src/Query/Relation/Loader/M2MLoader.php), [`RelationOutputProcessor`](../src/Query/Relation/RelationOutputProcessor.php) |
-| Read adapter | R4, R5, R6, R7 | [`src/Database`](../src/Database), [`src/Database/Sql`](../src/Database/Sql) | [`QueryExecutorInterface`](../src/Database/QueryExecutorInterface.php), [`SqlQueryCompiler`](../src/Database/Sql/SqlQueryCompiler.php), [`SqlExpressionCompiler`](../src/Database/Sql/SqlExpressionCompiler.php), [`SqlQueryExecutor`](../src/Database/Sql/SqlQueryExecutor.php), [`SqlResultMapper`](../src/Database/Sql/SqlResultMapper.php) |
-| User materialization | R9 | [`SelectQuery`](../src/Query/SelectQuery.php) + Mapper | [`SelectQuery::to()`](../src/Query/SelectQuery.php), [`map()->to()`](../src/Mapper/functions.php), [`ObjectMapper`](../src/Mapper/Mapper/ObjectMapper.php), [`ArrayMapper`](../src/Mapper/Mapper/ArrayMapper.php) |
-| Session stores | R10, W2–W7, W14 | [`src/ORM`](../src/ORM) | [`Session`](../src/ORM/Session.php), [`SessionContext`](../src/ORM/SessionContext.php), [`RecordState`](../src/ORM/Record/RecordState.php), [`RecordStateStore`](../src/ORM/Record/RecordStateStore.php), [`RepresentationState`](../src/ORM/Representation/State/RepresentationState.php), [`RepresentationStateStore`](../src/ORM/Representation/State/RepresentationStateStore.php), [`RelationStateStore`](../src/ORM/Relation/RelationStateStore.php) |
-| Adoption / hydrate / intent | R10, W1, W2 | [`src/ORM/Representation/Sync`](../src/ORM/Representation/Sync), [`src/ORM/Representation/State/Query`](../src/ORM/Representation/State/Query) | [`RepresentationAdoptionEngine`](../src/ORM/Representation/Sync/RepresentationAdoptionEngine.php), [`RepresentationIntentLifecycle`](../src/ORM/Representation/Sync/RepresentationIntentLifecycle.php) (`Update` / `Create`), [`QueryResultHydrator`](../src/ORM/Representation/State/Query/QueryResultHydrator.php), [`RepresentationIntentStore`](../src/ORM/Representation/Sync/RepresentationIntentStore.php), [`IntentBuilder`](../src/ORM/IntentBuilder.php), [`Session::update`](../src/ORM/Session.php) / `create` / `identify` / `relation` / `remove` |
-| Scalar sync | W3–W6 | [`src/ORM/Representation/Sync`](../src/ORM/Representation/Sync) | [`RepresentationSyncer`](../src/ORM/Representation/Sync/RepresentationSyncer.php), [`RepresentationReader`](../src/ORM/Representation/Sync/RepresentationReader.php), [`StagedSync`](../src/ORM/Representation/Sync/StagedSync.php), [`SyncPlan`](../src/ORM/Representation/Sync/SyncPlan.php), [`SyncFieldUpdate`](../src/ORM/Representation/Sync/SyncFieldUpdate.php), [`SyncResult`](../src/ORM/Representation/Sync/SyncResult.php) |
-| Relation editing | W7 | [`src/ORM/Relation`](../src/ORM/Relation) | [`RelationEditor`](../src/ORM/Relation/RelationEditor.php), [`RelationDiff`](../src/ORM/Relation/RelationDiff.php), [`ToManyRelationState`](../src/ORM/Relation/ToManyRelationState.php), [`ToOneRelationState`](../src/ORM/Relation/ToOneRelationState.php), [`RelationLoadKnowledge`](../src/Schema/RelationLoadKnowledge.php) |
-| Relation persistence | W8, W10 | [`src/ORM/Relation/Persistence`](../src/ORM/Relation/Persistence), [`src/ORM/Persistence`](../src/ORM/Persistence) | [`RelationPersistencePlanner`](../src/ORM/Relation/Persistence/RelationPersistencePlanner.php), [`RelationChange`](../src/ORM/Relation/RelationChange.php), [`RowEffect`](../src/ORM/Persistence/RowEffect.php), [`RowTarget`](../src/ORM/Persistence/RowTarget.php), [`HasManyPersistencePlanner`](../src/ORM/Relation/Persistence/HasManyPersistencePlanner.php), [`BelongsToPersistencePlanner`](../src/ORM/Relation/Persistence/BelongsToPersistencePlanner.php), [`HasOnePersistencePlanner`](../src/ORM/Relation/Persistence/HasOnePersistencePlanner.php), [`ManyToManyPersistencePlanner`](../src/ORM/Relation/Persistence/ManyToManyPersistencePlanner.php), [`ValueRef`](../src/ORM/Record/ValueRef.php) |
-| Flush and commands | W6, W9–W14 | [`src/ORM/Persistence`](../src/ORM/Persistence) | [`ChangeSet`](../src/ORM/Persistence/ChangeSet.php), [`RecordSnapshot`](../src/ORM/Record/RecordSnapshot.php), [`FlushPlanner`](../src/ORM/Persistence/FlushPlanner.php), [`FlushPlan`](../src/ORM/Persistence/FlushPlan.php), [`FlushAttempt`](../src/ORM/Persistence/Internal/FlushAttempt.php), [`FlushExecutor`](../src/ORM/Persistence/FlushExecutor.php), [`FieldGeneratorApplier`](../src/ORM/Persistence/FieldGeneratorApplier.php), [`InsertCommand`](../src/ORM/Persistence/InsertCommand.php), [`UpdateCommand`](../src/ORM/Persistence/UpdateCommand.php), [`DeleteCommand`](../src/ORM/Persistence/DeleteCommand.php), [`ExecutedWrite`](../src/ORM/Persistence/ExecutedWrite.php), [`FlushResult`](../src/ORM/Persistence/FlushResult.php) |
-| Write adapter | W11–W13 | [`src/ORM/Persistence`](../src/ORM/Persistence), [`src/Database/Sql`](../src/Database/Sql) | [`CommandExecutorInterface`](../src/ORM/Persistence/CommandExecutorInterface.php), [`CommandExecutor`](../src/ORM/Persistence/CommandExecutor.php), [`SqlCommandExecutor`](../src/Database/Sql/SqlCommandExecutor.php), [`CommandResult`](../src/ORM/Persistence/CommandResult.php) |
-| Runtime execution | Reads and writes | [Operations](../src/Operation) | [ReadOperation](../src/Operation/ReadOperation.php), [FlushHooks](../src/Operation/FlushHooks.php) |
-
-## Public entry points today
-
-| Job | Call | Then |
-|---|---|---|
-| Read only | `query(…)->select(…)->fetchAll()` | Stops at R9. No session, no baseline. |
-| Read writable | `to(…)->writable($session)->fetchOne()` | R1–R10. Same object is tracked as clean. |
-| Write inbound graph | `update` / `create`, then `flush` (`sync` optional) | W1–W14. Staged roots supply schemas for their nested intents. |
-| Write loaded object | `relation(…)` + `flush()` (`sync($obj)` optional) | Skip W1 if hydrate already set lifecycle. `flush()` performs W3–W6 scalar sync and W8 relation persistence for explicit relation edits. Mutating DTO relation properties does not edit relation state; use `create($owner)` / `update($owner)` overlays or `Session::relation()`. |
-| Unlink vs delete | `relation($owner, $rel)->detach($target)` / `clear()` vs `remove($obj)` | W7/W8 vs W6 delete. Relation planners own FK vs through-row. |
-| Request data access | [DataRuntime](runtime.md) | Call `forUser($actor)` before `query()` or `session()` to enforce policies alongside behaviors. |
-
-## Maintaining adoption policy
-
-`QueryResultHydrator` prepares the schema once per fetch. For each result it binds records using the assembled identity overlay, captures visible values as baselines, and registers loaded relations. `Session::identify()` attaches an existing reference by key and honors a supplied object and schema. `RepresentationSyncer` synchronizes already-tracked objects.
-
-For inbound writes, `Session` supplies the requested schema and mode to `RepresentationAdoptionEngine`. The engine resolves a staged child intent once when it reaches that child. An explicit flat operation wins for its source. Otherwise a staged child update patches the child's root, while the child's flat related sources default to Create. Relation-only schemas retain an empty-root binding.
-
-Scalar sync acknowledges a field baseline only when the plan targeted its record and the representation's observed value equals the resulting record value. Missing paths and paths that still show a stale value retain their baselines.
-
-## Rethinkable
-
-These are current implementation choices, not the work itself:
-
-- `Session` as the container
-- the optional early synchronization call (`sync`)
-- PDO as the built-in SQL connection
-- `RepresentationSchema` as the path type
-- command objects as the write boundary
-- wave-based flushing
-- mapper as a separate runtime
-- `LoadBranch` as the fetch tree
-- collection wrappers for relations
+Use [the transaction tests](../tests/ORM/Persistence/TransactionalSessionTest.php) and [the retry tests](../tests/ORM/Persistence/SessionRollbackTest.php) to verify changes to these boundaries.

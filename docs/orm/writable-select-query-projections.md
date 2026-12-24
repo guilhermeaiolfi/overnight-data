@@ -1,5 +1,7 @@
 # Writable SelectQuery Projections
 
+> **Legacy reference.** This page describes the original session and its extensions. For the default session on this branch, see the [V2 runtime](v2.md#public-runtime).
+
 Writable `SelectQuery` export is more than a convenient object shape. When data comes from a writable query export, the executed query itself is the field-target declaration. For objects that did not come from a query, use [`session-save-api.md`](./session-save-api.md) (`update` / `create` with `SelectQuery::projection()`).
 
 This page explains how query selection provenance and hidden internal identity selections let ON Data route public object writes to the correct `RecordState` fields — including flattened related fields, nested relation items, and relation intent created after the query runs.

@@ -2,7 +2,7 @@
 
 `ON\Data` is a standalone PHP data-layer library focused on metadata definitions, value conversion, mapping, database-independent read-query modeling, relation loading, and ORM persistence.
 
-It is independent from the Overnight framework and requires PHP 8.3+ with no runtime Composer packages. The built-in SQL runtime uses PDO and the PDO driver for your database. Implement `ConnectionInterface` to reuse the SQL runtime with a different connection library.
+ON\Data runs independently of the Overnight framework. V2 requires PHP 8.3+, PDO and [ON\Database](https://github.com/guilhermeaiolfi/overnight-database). Install the PDO driver for your database. See the [V2 migration guide](docs/orm/v2.md) for Composer setup, the two session paths during migration and their test coverage.
 
 ## Stability
 
@@ -19,20 +19,23 @@ See [`CHANGELOG.md`](CHANGELOG.md) for release history and [`docs/quickstart.md`
 - Field metadata and conversion: field types, representations, codecs, and the `ConversionGateway` used to convert values through canonical PHP representations.
 - Mapper runtime: recursive mapping across arrays, `stdClass`, and public-property DTOs, with definition-aware resolution, `FieldMap` support, delayed object creation for constructor and readonly targets, and reusable mapper/writer/resolver registration through `MapperManager`.
 - Query model: database-independent `SelectQuery`, field and relation refs, selections, aliases, semantic value operations, aggregates, subqueries, joins, conditions, grouping, ordering, and pagination.
-- Bound execution: optional execution binding through `ON\Data\Database\QueryExecutorInterface`, plus `DataRuntime` / `SqlRuntimeFactory` and `ConnectionConfig`.
+- Bound execution: optional execution binding through `ON\Data\Database\QueryExecutorInterface`, plus `DataRuntime` / `SqlRuntimeFactory` and `ON\Database\ConnectionConfig`.
 - Relation loading: structured relation selection for nested results, loader-owned join or separate-query execution, and parser-backed result assembly for built-in `BelongsTo`, `HasOne`, `HasMany`, `FirstOfMany`, and `M2M` relations.
-- ORM persistence: `RecordState`-backed scalar insert/update/delete planning, scalar and relation representation synchronization, configured relation persistence planning, `FlushExecutor` / `Session` orchestration, parameterized SQL command execution, affected-row validation, and simple auto-increment primary-key merge after inserts.
+- ORM persistence through a record store, writable projections, explicit writes and transactional execution using ON\Database.
 - Query result export: array results by default, read-only `stdClass` and public-property class export, and writable `stdClass` or mutable public-property DTO query export with flat projection provenance.
-- Session save API: `update` / `create` / `detach` with `SelectQuery::projection()` or `schemaOf()` for inbound shapes; `flush()` applies pending intents and writes changes. `sync()` is available for early synchronization and validation.
-- Runtime execution and behaviors: `DataRuntime` runs behaviors for queries and session writes (`forUser($actor)` or `forUser(null)` enforces default-deny policies for requests; trusted application code skips policy checks), with six built-in behaviors (`Timestamps`, `Blameable`, `SoftDeletes` + `SoftDeletePermission`, `TenantScoped`, `Slug`, `Auditable`) and `BuiltinBehaviors` standalone service wiring.
+- `DataRuntime::session()` opens an `ORM\Persistence\Session`. Use `create()`, `update()` and `flush()` for explicit writes. A writable query tracks changes to the loaded DTO automatically.
+- Request policies apply through `forUser($actor)` or `forUser(null)`. The [built-in behaviors](docs/behaviors.md) use V2 session hooks. [Port custom write handlers](docs/orm/v2.md#public-runtime) through `ON\Data\Behavior\WriteBehavior`.
 
 ## Query shape and persistence source are independent
 
-The result object is flat, but writable query export remembers where each property came from. A property aliased from a related field still updates the underlying table column after `sync()` and `flush()`. This works through writable query provenance and flat projection adoption.
+The result object is flat, but writable query export remembers where each property came from. A property aliased from a related field still updates the underlying table column when you call `flush()`. This works through writable query provenance and flat projection adoption.
 
-Given a bound query and a `Session` backed by a command executor (for example from `SqlRuntimeFactory` / `CommandExecutor`):
+Using a database and the registry that defines `$users`,
 
 ```php
+$runtime = ON\Data\DataRuntime::fromDatabase($database);
+$session = $runtime->session($registry);
+$q = $session->query($users);
 $user = $q
     ->select(
         $q->id,
@@ -44,13 +47,12 @@ $user = $q
 
 $user->name = 'Dell';
 
-$session->sync($user);
 $session->flush();
 
 // Updates companies.name.
 ```
 
-For objects that did not come from a query, compile shape with `SelectQuery::projection()` (or reuse `Session::schemaOf($tracked)`), then bind with `Session::update` / `create`, call `sync()`, and `flush()`. See [`docs/orm/session-save-api.md`](docs/orm/session-save-api.md). Writable export accepts `stdClass` or a concrete non-readonly public-property class. User-defined classes are also supported for read-only export.
+For inbound DTOs, pass the collection or a compatible `SelectQuery::projection()` to `create()` or `update()`. The [V2 guide](docs/orm/v2.md) covers authorization, ordering and the result of a flush.
 
 ## Query result modes
 
@@ -118,18 +120,18 @@ Public-property class export requirements:
 - Writable export requires an explicit `Session`.
 - Binding and provenance are compiled only for writable export, not for normal fast array queries or read-only object export.
 - One binding is compiled per fetch operation and reused across rows.
-- Each object still gets its own `RepresentationState`.
+- Each tracked object has its own baseline.
 
 ## Current Limitations
 
 - Structured relation loading supports the built-in `BelongsTo`, `HasOne`, `HasMany`, `FirstOfMany`, and `M2M` relation types.
 - Built-in `FirstOfMany` loading is separate-query-only, uses windowed ranking on supported SQL backends, and requires deterministic relation-level `orderBy` metadata; JOIN loading is intentionally unsupported.
 - No automatic relation cascade writes or broad orphan-removal policy unless explicitly implemented by a relation planner. Relation definition `cascade()` / `load()` metadata is stored for interoperability with external Cycle ORM schema tools; `ON\Data` Session persistence does not interpret those flags. Use `exclusive()` for owned-child unlink deletion.
-- `Session::flush()` requires `TransactionalCommandExecutorInterface` and always runs inside that executor-backed transaction (including `CommandExecutor` wrapping `SqlCommandExecutor`). Non-transactional executors are rejected. There is no separate transaction API on `Session`.
+- A non-empty `flush()` requires a top-level transaction on an idle connection.
 - No optimistic locking or stale-row revision conflict handling beyond representation sync baseline checks.
 - No lazy loading.
 - No `EntityManager`, `UnitOfWork`, global event bus, proxies, or generated model layer.
-- No built-in validation engine or transport/HTTP adapters; optional write validation plugs in via `WriteValidatorInterface` (see [`docs/runtime.md`](docs/runtime.md)).
+- A `ReportHook::BeforeCommit` handler can veto a write. Use session hooks in place of the removed `WriteValidatorInterface`.
 - No `Session::refresh()` of an existing row. Insert and update recover omitted insert columns and `DatabaseGenerator` update columns through `RETURNING` or a follow-up select when the adapter can.
 - Writable iteration is not supported yet.
 - Flat projection provenance is available for writable `stdClass` and mutable public-property DTO query export.
@@ -140,20 +142,8 @@ Production code autoloads from the `ON\Data\` namespace.
 
 ## Installation
 
-Requires PHP `>=8.3`.
+Use PHP 8.3 or newer. In a checkout of this branch, run `composer install`. See [application setup for V2](docs/orm/v2.md#installation) before integrating ON\Database.
 
-```bash
-composer require guilhermeaiolfi/overnight-data:1.1.1
-```
-
-If Composer cannot resolve the package from Packagist yet, register the GitHub repository first:
-
-```bash
-composer config repositories.overnight-data vcs https://github.com/guilhermeaiolfi/overnight-data
-composer require guilhermeaiolfi/overnight-data:1.1.1
-```
-
-Pin an exact version (or a very narrow constraint); see [`UPGRADE.md`](UPGRADE.md).
 ## Quality Commands
 
 ```bash

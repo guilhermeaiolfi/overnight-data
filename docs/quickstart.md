@@ -6,16 +6,7 @@ It assumes PHP 8.3+, Composer, and SQLite with PDO available for the database se
 
 ## 1. Install
 
-```bash
-composer require guilhermeaiolfi/overnight-data:^1.0
-```
-
-If Composer cannot resolve the package yet, add the GitHub repository explicitly:
-
-```bash
-composer config repositories.overnight-data vcs https://github.com/guilhermeaiolfi/overnight-data
-composer require guilhermeaiolfi/overnight-data:^1.0
-```
+Use this V2 checkout and run `composer install`. Load `vendor/autoload.php` before running the examples together. See [Composer setup](orm/v2.md#installation) for dependencies in a consuming application.
 
 ## 2. Define collections
 
@@ -143,7 +134,19 @@ $objects = $userQuery
     ->fetchAll();
 ```
 
-Writable tracked export for persistence workflows requires `stdClass` or a mutable public-property DTO, plus an explicit `Session`. See [`query/bound-execution.md`](./query/bound-execution.md) and [`orm/persistence.md`](./orm/persistence.md).
+## 7. Edit a tracked projection
+
+```php
+$session = $runtime->session($registry);
+$ada = $session->query($users)->to(UserRow::class)->writable($session)->fetchOne(1);
+$ada->name = 'Ada Lovelace';
+$session->flush();
+
+$stored = $runtime->query($users)->fetchOne(1);
+// $stored['name'] === 'Ada Lovelace'
+```
+
+This example uses a trusted runtime. For requests, choose the actor with `$runtime->forUser($actor)` before creating the session and queries. See the [V2 runtime guide](orm/v2.md#public-runtime).
 
 ## Next steps
 

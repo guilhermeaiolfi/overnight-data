@@ -2,6 +2,36 @@
 
 `guilhermeaiolfi/overnight-data` is still evolving. This file is **not** a compatibility guarantee.
 
+## V2 development branch
+
+Use `$session->records()` and `$session->relation($owner, $name)->attach($target)` or `detach($target)`. The public records property and the single-target shortcuts on Session were removed. Use `Plan` to add commands and `Enrich` to modify the current command in the transaction. Replace `Planning::write()` with a lookup via `primaryCommandFor()` and explicit command registration when needed. See the [hook boundaries](docs/orm/v2.md#hook-boundaries) for registry checks, rollback and nested creation.
+
+Use `$definition->assertBuilt($context)` directly and obtain fields from the logical query instead of `CollectionFieldSource`. Removed `RuntimeDefinition`, `WriteIntent::relatedPaths()`, `RepresentationSchema::representationForKey()` and the deprecated `ObjectExportException::writableRequiresStdClass()`. Pass a key directly to `identify()` and use `writableClassNotSupported()` for unsupported export classes. Check cached composite keys for repeated physical columns before upgrade.
+
+`DataRuntime::session()` now returns `ON\Data\ORM\Persistence\Session`. Its optional argument is a registry. Use `DataRuntime::fromDatabase($database)` with an `ON\Database\Database`, or `(new SqlRuntimeFactory())->create($pdo)`. The constructor is private. `SqlRuntimeFactory::fromDatabase()` no longer accepts a separate write executor. Move custom connections into ON\Database. See the [runtime example and limits](docs/orm/v2.md#public-runtime).
+
+The prototype's `ORM\Record\Key` was removed. Use `ON\Data\Key` through the collection's `getKey()` method. Replace `scalar()` with `getValue()`, use `getValues()` for logical fields and `getColumnValues()` for physical writes. `RecordStore::identify()` and `find()` take a single key. See [record identity](docs/orm/v2.md#record-identity).
+
+The legacy read executor and result mapper were removed. Use [SelectExecutor](src/Database/Query/SelectExecutor.php) with `ON\Database` for custom runtimes. The old session, `fromExecutors()`, `legacySession()`, `withValidator()` and `SqlRuntimeFactory::legacy()` have been removed. Pass an `ON\Database\ConnectionConfig` to `connect()`. Import the connection, PDO adapter, platform and dialect types from `ON\Database`. Update `guilhermeaiolfi/overnight-database` to `67d5129` or a newer compatible revision for named sequences and SQLite identity zero. The standalone prototype `TimestampsBehavior` and `WriteSuppressed` exception were removed. Use the native Timestamps behavior for server-owned stamps. It overrides submitted creation stamps on insert, which differs from filling only absent values.
+
+The [six built-in behaviors](docs/behaviors.md) support V2 sessions with `BuiltinBehaviors::resolver()` and no runtime provider. `SoftDeletes::restore()` and `forceDelete()` now return `bool`. For custom write behaviors, implement `ON\Data\Behavior\WriteBehavior` and register hooks for the current attempt. A write behavior with retired callbacks must register write hooks. Register observers through session hooks. Use explicit relation operations for nested patches on an existing owner. [Review the migration examples](docs/orm/v2.md#porting-existing-writes) for DTO mapping, nested inserts and default values. `flush()` returns a boolean, so callers using `FlushResult` or history still require review.
+
+Read the [migration guide](docs/orm/v2.md) before upgrading. The V2 branch includes the six persistence changes through `1feaf464`. Use command enrichment for per-command adjustments, a before-commit hook for a veto and a committed hook for irreversible side effects. The previous journal and reverter are retired. Hooks expose the current attempt and do not retain a reversible history. Check how a logical operation maps to the final commands before porting an existing transformer. Re-run tests for authorization, generated keys, retries and post-commit effects.
+
+Configure custom field conversions once with `ON\Data\ORM\Persistence\Session`'s `gateway:` argument. Write outcomes and the record store carry PHP values. `BeforeExecution::previousRows()` exposes driver values under logical field names.
+
+Update `guilhermeaiolfi/overnight-database` to a revision containing `67d5129` before enabling the V2 session. Individual writes use its key-based readback methods. Review the [write guarantees and driver options](docs/orm/v2.md#updates-by-identity) before relying on affected-row counts or retrying a failed transaction.
+
+Check schema diffs for custom relations. A `HasMany` with no persistence planner now contributes its declared foreign key. A derived relation that owns no physical constraint should return `[]` from `getForeignKeySpecs()`, as `FirstOfManyRelation` does. An explicit `foreignKey(false)` can suppress a shared constraint, so use it only when that suppression is intended.
+
+Move relation `loader()` and `persistencePlanner()` settings to `metadata('query.loader', ...)` and `metadata('orm.planner', ...)`. Replace default methods on custom relation classes with [exact-class metadata](docs/definition-extension-guide.md#relation-loaders-and-planners). An explicit `null` disables fallback. Consumers now validate handlers when resolving them. Relation definitions no longer expose `getLoader()` or `getPersistencePlanner()`. The query's `RelationRef::getLoader()` still returns the runtime loader.
+
+Regenerate both `Definitions` and `Registry` caches from the updated source definitions. Version 2 rejects version 1 payloads because their stored loader and planner overrides would otherwise be ignored. Changing only the version number loses those overrides.
+
+For the V2 session, a successful empty `flush()` skips transaction callbacks. Use `FinishHook::Finished` for per-attempt cleanup. After successful reconciliation, one reporting hook throwing no longer suppresses the other observers. A `PostCommitException` means the database already committed. Never retry that batch. See [flush outcomes](docs/orm/v2.md#what-a-successful-flush-means).
+
+Check the [order of explicit writes](docs/orm/v2.md#ordering-explicit-writes-in-a-flush) when combining individual edits with bulk operations or relation replacements. Planning hooks may see separate updates to the same record in a single flush. To use [parent policy coverage](docs/orm/v2.md#authorizing-a-nested-creation), keep new child DTOs under the parent relation. An explicit child create requires independent permission.
+
 ## Definition and runtime changes after `b27b9e9`
 
 - **Writable projections after flush.** A successful `flush()` now updates matching scalar properties on other tracked objects for the same record, including changes made through an array PATCH. Code that needs the pre-flush value should capture it before flushing. Check readonly properties that map to changing fields. See [scalar values after commit](docs/orm/session-save-api.md#scalar-values-after-commit).

@@ -1,5 +1,7 @@
 # ORM Persistence
 
+> **Legacy reference.** This page describes the original session and its extensions. For the default session on this branch, see the [V2 runtime](v2.md#public-runtime).
+
 The ORM persistence layer writes scalar record fields and plans configured relation changes. It is intentionally small: representations synchronize into `RecordState` and relation state, `ChangeSet::capture()` snapshots changed state once, `FlushPlanner` runs the single linear planning pipeline (authorize → generate → transform → consolidate → order & validate → seal) over a single `FlushPlan`, and `FlushAttempt` executes neutral commands inside an executor-backed transaction.
 
 It is not a full entity manager, unit of work, automatic relation cascade writer, or public transaction coordinator. Command executors used with `Session::flush()` must implement `TransactionalCommandExecutorInterface`; flush always runs inside that executor-backed transaction and refuses executors that do not provide one.
@@ -50,7 +52,7 @@ During inbound adoption, identification, writable query hydration, and sync, the
 
 `new Session($executor, gateway: $gateway)` uses that `ConversionGateway` for representation reads in the session's default components. Sessions without an explicit gateway use `Mapping::getDefaultGateway()` for those reads. Custom mappers that override the default object mapper can be placed first with `$gateway->getMapperManager()->prepend(MyMapper::class)`.
 
-`$runtime->session()` uses the runtime's command executor and the same gateway as `$runtime->query(...)`. Pass a `FlushHistory` to `$runtime->session($history)` to journal writes. `SqlRuntimeFactory::create($pdo, $gateway)` and `connect($config, $gateway)` share the supplied gateway across SQL value conversion, query object export, and sessions created by the runtime. `$runtime->getGateway()` returns that instance.
+`$runtime->legacySession()` uses the runtime's command executor and the same gateway as `$runtime->query(...)`. Pass a `FlushHistory` to `$runtime->legacySession($history)` to journal writes. `(new SqlRuntimeFactory())->legacy($pdo, $gateway)` shares the supplied gateway across SQL value conversion, query object export, and sessions created by the runtime. `$runtime->getGateway()` returns that instance.
 
 Expose live relation targets through public properties with the default object mapper, or through a custom mapper. The session uses the original PHP instances to resolve their tracked state.
 
@@ -254,8 +256,8 @@ $definitions
 $registry = $definitions->build();
 $users = $registry->getCollection('users');
 
-$runtime = (new SqlRuntimeFactory())->create($pdo);
-$session = $runtime->session();
+$runtime = (new SqlRuntimeFactory())->legacy($pdo);
+$session = $runtime->legacySession();
 
 $record = RecordState::new($users, [
     'name' => 'Ada Lovelace',
@@ -267,7 +269,7 @@ $session->flush();
 $generatedId = $record->getValue('id');
 ```
 
-`SqlRuntimeFactory` wires `CommandExecutor` around `SqlCommandExecutor` automatically.
+The legacy factory wires `CommandExecutor` around `SqlCommandExecutor`.
 
 ## Public Runtime
 

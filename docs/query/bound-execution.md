@@ -27,16 +27,16 @@ $u = new SelectQuery($users, $executor);
 Use the built-in SQL runtime to open a PDO connection from a DSN.
 
 ```php
-use ON\Data\Database\ConnectionConfig;
+use ON\Database\ConnectionConfig;
 use ON\Data\Database\SqlRuntimeFactory;
 
 $runtime = (new SqlRuntimeFactory())->connect(new ConnectionConfig('sqlite:/path/to/app.sqlite'));
 $u = $runtime->query($users);
 ```
 
-`SqlRuntimeFactory::connect()` creates a PDO connection and shares it across the query and command executors.
+`SqlRuntimeFactory::connect()` opens an ON\Database connection shared by queries and sessions.
 
-Pass an existing PDO handle to reuse its connection settings, transaction, or in-memory SQLite database.
+Pass an existing PDO handle to reuse its connection settings or in-memory SQLite database. End any external transaction before flushing a session.
 
 ```php
 use ON\Data\Database\SqlRuntimeFactory;
@@ -46,31 +46,11 @@ $runtime = (new SqlRuntimeFactory())->create($pdo);
 
 The PDO wrapper enables exception mode, preserves SQL result labels with `PDO::CASE_NATURAL`, and uses native prepares where supported.
 
-You can also pass an ON\Data `ConnectionInterface`. Its methods consume SQL with positional `?` placeholders and matching parameter lists. DML returning rows uses the fetch methods. An adapter must keep a write, its generated ID, and any follow-up read on the same physical connection. Its transaction callback should participate in an existing transaction and roll back its own writes on failure.
+When the application already owns an `ON\Database\Database`, use `DataRuntime::fromDatabase($database)` to share the same connection, prefix and dialect settings. Custom database adapters belong in ON\Database.
 
 Use `new SqlRuntimeFactory(insertReturning: false)` if a custom SQLite, MariaDB, or SQL Server connection needs insert readback by key. A MariaDB adapter can opt in with `insertReturning: true` when its server supports `INSERT ... RETURNING`.
 
 The compiler supplies dialects for SQLite, PostgreSQL, MySQL, MariaDB, and SQL Server. PDO execution requires the corresponding PHP extension (`pdo_sqlite`, `pdo_pgsql`, `pdo_mysql`, or `pdo_sqlsrv`). PDO yields rows lazily to ON\Data, and the driver may buffer its result set.
-
-### Custom SQL dialects
-
-Implement `ON\Data\Database\Sql\Dialect\DialectInterface` to supply custom quoting, SQL syntax, and insert readback. Pass the implementation to either executor using its `dialect:` argument.
-
-```php
-use ON\Data\Database\Sql\SqlCommandExecutor;
-use ON\Data\Database\Sql\SqlQueryExecutor;
-
-$queries = new SqlQueryExecutor($connection, $gateway, dialect: $customDialect);
-$commands = new SqlCommandExecutor($connection, dialect: $customDialect);
-```
-
-Return an `ON\Data\Database\Sql\SqlFragment` from the SELECT prefix and pagination methods. The fragment pairs SQL text with its positional parameters in placeholder order.
-
-Use `compileDate()` to convert an expression to a calendar date and `compileExtract()` to extract a numeric `DatePart`. Return `null` for unsupported operations.
-
-The command executor keeps an insert and its follow-up reads on the same connection. `supportsInsertReturning()` indicates whether the insert can return columns directly. When it cannot, `supportsLastInsertId()` indicates whether the executor can safely read a generated key through the connection. `normalizeLastInsertId()` converts the driver's result to a storage key or returns `null` when no ID was generated.
-
-`compileInsertAffectedRowsFallback()` can supply a query that returns the affected-row count in a single column. The executor runs it when an insert reports zero affected rows or returns no row. Return `null` when the dialect has no fallback.
 
 ## Result modes
 

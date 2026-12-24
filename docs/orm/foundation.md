@@ -1,5 +1,7 @@
 # ORM Foundation
 
+> **Legacy reference.** This page describes the original session and its extensions. For the default session on this branch, see the [V2 runtime](v2.md#public-runtime).
+
 This guide describes the current ORM model and component responsibilities. See [`persistence.md`](./persistence.md) for command execution, [`session-save-api.md`](./session-save-api.md) for write examples, and [`representation-schema.md`](./representation-schema.md) for the schema model.
 
 The current implementation includes production record state, representation tracking, scalar sync, explicit relation editing (`RelationEditor`), relation persistence planning, scalar command planning, flush orchestration, session orchestration, and parameterized SQL command execution. It still does not include lazy loading, generated repositories, service containers, events, proxy objects, `EntityManager`, or `UnitOfWork`.

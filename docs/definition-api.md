@@ -52,7 +52,7 @@ $warmRegistry = Registry::fromArray($cached);
 
 - **Ownership is sealing:** Nodes owned by `Definitions` are mutable for authoring (`$definitions->collection('users')`, `->field(...)`, `->hasMany(...)`, etc. return concrete classes with fluent setters). Nodes owned by `Registry` are sealed (`$registry->getCollection('users')`, `->getField(...)`, `->getRelation(...)`, etc. return read-only contracts).
 - **Read-only runtime contracts:** `CollectionInterface`, `FieldInterface`, `RelationInterface`, `FieldMapInterface`, `RelationMapInterface`, `DisplayInterface`, and `WidgetInterface` expose read-only getters only. Even if a caller narrows a built node back to its concrete class, centralized mutation choke points (`DefinitionNode::set()`, `child()`, `extend()`, `FieldMap::createOrReturn()`, and `RelationMap::createOrReturn()`) reject post-build edits with `SealedDefinitionException`.
-- **Runtime readiness checks:** Query, Schema, Mapper, ORM, and SQL runtime entry points (`SelectQuery`, `Join`, `ScopeSet`, `Key`, `RepresentationSchema`, `Session`, `RecordState`, `SqlCommandCompiler`, `GenerationContext`, `MappingOptions`, etc.) verify `$collection->assertBuilt()` (via `RuntimeDefinition::assertBuilt()`) and throw `UnbuiltDefinitionException` if given an unbuilt collection from `Definitions`.
+- **Runtime readiness checks:** Query, Schema, Mapper, ORM, and SQL runtime entry points (`SelectQuery`, `Join`, `ScopeSet`, `Key`, `RepresentationSchema`, `Session`, `GenerationContext`, `MappingOptions`, etc.) verify `$collection->assertBuilt()` and throw `UnbuiltDefinitionException` if given an unbuilt collection from `Definitions`.
 - **Reusable authoring snapshots:** `Definitions` stays mutable and reusable after `build()`. Failed builds leave source `Definitions` untouched.
 
 ## Overview
@@ -137,8 +137,9 @@ Authoring-only state on `Definitions` subclasses can also use `set()`, `get()`, 
 
 Each node exports sparse plain-data arrays (`class`, plus non-empty `values`, `children`, `plugins`, and `fields`/`relations` on `Collection`) with zero PHP references:
 
-- `Definitions::toArray()` / `Definitions::fromArray(array $data)` use envelope `'kind' => 'definitions'`, `'version' => 1`.
-- `Registry::toArray()` / `Registry::fromArray(array $data)` use envelope `'kind' => 'registry'`, `'version' => 1`.
+- `Definitions::toArray()` / `Definitions::fromArray(array $data)` use envelope `'kind' => 'definitions'`, `'version' => 2`.
+- `Registry::toArray()` / `Registry::fromArray(array $data)` use envelope `'kind' => 'registry'`, `'version' => 2`.
+- Rebuild version 1 caches from source after migrating [relation overrides](definition-extension-guide.md#relation-loaders-and-planners). Both readers reject the old format to prevent silently losing custom behavior.
 - Plain-data validation (`PlainData::sanitize()`) runs at assignment (`set()`, `metadata()`, `extend($class, $value)`) and on export, rejecting closures, objects, resources, and cyclic array references while detaching any PHP references.
 - `Registry::fromArray()` keeps collection, member, child, and plugin slots as raw arrays until first accessed (O(1) warm startup), restoring each wrapper lazily once with stable object identity (`===`) per registry instance.
 - Unknown top-level keys (such as legacy `views`) pass through round-trips untouched. Legacy unversioned caches must be regenerated from `Definitions::build()`.

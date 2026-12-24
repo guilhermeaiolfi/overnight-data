@@ -1,5 +1,7 @@
 # Queries and writes with DataRuntime
 
+> **Legacy reference.** This page describes the original session and its extensions. For the default session on this branch, see the [V2 runtime](orm/v2.md#public-runtime).
+
 Use the same query and session API for trusted application work and external requests. Choose a runtime before constructing a query or a session.
 
 | Runtime | Behaviors | Policies |
@@ -96,11 +98,11 @@ $definitions->collection('posts')
 $registry = $definitions->build($services);
 $pdo = new PDO('sqlite::memory:');
 $pdo->exec('CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT, owner_id INTEGER, active INTEGER)');
-$runtime = (new SqlRuntimeFactory())->create($pdo);
+$runtime = (new SqlRuntimeFactory())->legacy($pdo);
 $posts = $registry->getCollection('posts');
 $user = (object) ['id' => 7];
 $request = $runtime->withServices($services)->forUser($user);
-$session = $request->session();
+$session = $request->legacySession();
 $session->create(['title' => 'Hello'], $posts);
 $result = $session->flush();
 $id = $result->getExecutedWrites()[0]->getKey();
@@ -137,7 +139,7 @@ Nested records create children. An ID can be an assigned primary key. To edit an
 For intentional replacement, load the current relationship into a writable session. Stage the new DTO and use the relation editor. An exclusive relationship deletes the old child. A nullable, non-exclusive relationship clears its foreign key.
 
 ```php
-$session = $request->session();
+$session = $request->legacySession();
 $query = $request->query($users);
 $query->relation('profile')->select('id');
 $owner = $query->to(stdClass::class)->writable($session)->fetchOne($userId);

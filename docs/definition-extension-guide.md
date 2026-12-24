@@ -73,13 +73,31 @@ Never store persistent configuration in raw PHP properties — PHP properties ar
 
 ## Custom relations and build hooks
 
-- Call `$this->requireCollectionParent(static::class)` if your relation requires a `Collection` owner.
-- Keep `defaultLoader()` and `defaultPersistencePlanner()` stateless static defaults when applicable.
+Call `$this->requireCollectionParent(static::class)` if your relation requires a `Collection` owner. Describe its target, key pairing, cardinality and physical constraints here. Query and ORM choose how to read and write it.
 
 `Definitions::build()` calls two hooks on relations that implement `BuildableRelationInterface`. Both run on a detached working copy. Subclasses of `AbstractRelation` inherit both hooks.
 
 1. `generate(DefinitionBuildContext $context): void` adds missing fields. Generation repeats until the total field count stabilizes, so leave existing fields unchanged. Use `Definitions::beforeGenerate()` or `Definitions::afterGenerate()` for other schema changes. The default implementation adds nothing.
 2. `validate(DefinitionBuildContext $context): void` checks the result after `afterGenerate()`. Call `parent::validate($context)` to keep the checks for a declared target, matching key counts and existing fields. Relations that pair keys through a junction can validate each side independently, as `M2MRelation` does.
+
+## Relation loaders and planners
+
+Register custom behavior before `build()`. This example assumes an application-defined `MorphRelation` and existing key fields. All relations of this exact type use the registered handlers except where a relation overrides them.
+
+```php
+$definitions
+    ->metadata('query.loaders.' . MorphRelation::class, MorphLoader::class)
+    ->metadata('orm.planners.' . MorphRelation::class, MorphPlanner::class);
+
+$definitions->collection('posts')->relation('pinnedComments', MorphRelation::class)
+    ->collection('comments')->innerKey('id')->outerKey('parent_id')
+    ->metadata('query.loader', PinnedCommentsLoader::class)
+    ->metadata('orm.planner', null);
+```
+
+Query and ORM resolve each key independently. Local metadata wins, followed by registry metadata for the **exact** relation class, then the consumer's built-in handler. Subclasses have to opt in. A missing handler leaves that operation unavailable. An explicit `null` at either level stops the search. Here, `pinnedComments` can be loaded but cannot be edited through a relation planner. Its physical foreign keys stay unchanged.
+
+Only class names and plain values enter the cache. Each consumer checks its interface when resolving the handler. See the [session contracts](orm/v2.md#relation-handlers) for the differences between SQL loading, in-memory navigation and write planning.
 
 ## Required invariants
 

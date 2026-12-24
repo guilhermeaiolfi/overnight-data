@@ -2,7 +2,7 @@
 
 Docs describe how the code works **today**. They are not a support contract or stability guarantee — see [`../UPGRADE.md`](../UPGRADE.md).
 
-The files linked below are the current reference material.
+Begin with the [V2 runtime](./orm/v2.md#public-runtime) for new writes. Pages marked **Legacy reference** describe retired APIs and remain available for migration research only.
 
 ## Getting started
 
@@ -11,6 +11,8 @@ The files linked below are the current reference material.
 - [`../UPGRADE.md`](../UPGRADE.md): What docs mean, upgrade expectations, no compatibility promise.
 
 ## Overview
+
+- [V2 migration](./orm/v2.md) covers package setup, namespace boundaries, relationship inspection and remaining compatibility work.
 
 - [`read-write.md`](./read-write.md): What must happen on reads and writes, then where it currently lives (class and file pointers). The steps are the design; class layout can change.
 
@@ -47,13 +49,10 @@ Open designs (not done until accepted and built). Closed proposals live under [`
 
 ## ORM
 
-- [`orm/foundation.md`](./orm/foundation.md): ORM foundation concepts, record-state persistence model, representation lineage, sync conflicts, and relation state.
-- [`orm/persistence.md`](./orm/persistence.md): Scalar ORM persistence pipeline, command planning, affected-row validation, SQL command execution, generated primary-key merge, and write-side limits.
+- [Session and persistence](orm/v2.md) covers writable projections, hooks, transaction outcomes and the migration of existing writes.
+
 - [`orm/representation-schema.md`](./orm/representation-schema.md): Canonical place + provenance spec (path-as-index, Public/Implicit, expressions, assemble); flat adoption and sync boundaries.
-- [`orm/writable-select-query-projections.md`](./orm/writable-select-query-projections.md): Writable `SelectQuery` projection provenance, flattened related-field updates, relation intent from queried objects, `identify()`, and current projection boundaries.
-- [`orm/session-save-api.md`](./orm/session-save-api.md): `update` / `create` / `detach` / `sync` / `flush`, `SelectQuery::projection()`, nested and flat intents, and `RepresentationIntentStore`.
 
 ## Runtime & Behaviors
 
-- [`runtime.md`](./runtime.md): Trusted and request execution via `DataRuntime`, scopes, behavior hooks, permissions, and write validation.
 - [`behaviors.md`](./behaviors.md): Built-in behaviors (`Timestamps`, `Blameable`, `SoftDeletes` + `SoftDeletePermission`, `TenantScoped`, `Slug`, `Auditable`), standalone `BuiltinBehaviors` wiring, offline builds, and optional `Slug` capabilities.
