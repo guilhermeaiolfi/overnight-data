@@ -17,9 +17,6 @@ use ON\Data\ORM\Hook\PlanHook;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\ORM\Planning\Attempt;
 use function ON\Data\ORM\Relation\foreignKeyColumnMap;
-use ON\Data\ORM\Relation\Loading\HasManyLoader as NativeNavigator;
-use ON\Data\ORM\Relation\Loading\RelationLoaderInterface;
-use ON\Data\ORM\Relation\Loading\RowIndexInterface;
 use function ON\Data\ORM\Relation\planForeignKey;
 use ON\Data\ORM\Relation\Planning\RelationMutation;
 use ON\Data\ORM\Relation\Planning\RelationPlannerInterface;
@@ -30,9 +27,11 @@ use ON\Data\Policy\AllowAllPolicy;
 use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Relation\Loader\AbstractLoader;
 use ON\Data\Query\Relation\Loader\LoaderInterface;
+use ON\Data\Query\Relation\Loader\RelationNavigatorInterface;
 use ON\Data\Query\Relation\LoadRuntime;
 use ON\Data\Query\Relation\RelationLoadBranch;
 use ON\Data\Record\Record;
+use ON\Data\Record\RecordIndexInterface;
 use ON\Data\Record\RecordStore;
 use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Support\SimpleServiceResolver;
@@ -286,7 +285,7 @@ final class SessionRelationMetadataTest extends TestCase
 		$session->relation($session->identify($owners, 10), 'children')->attach(3);
 	}
 
-	#[TestWith([['query.loader' => NativeNavigator::class], true])]
+	#[TestWith([['query.loader' => MetadataRelationPlanner::class], true])]
 	#[TestWith([['orm.planner' => MetadataQueryLoader::class], false])]
 	public function testSqlLoaderAndPlannerRequireTheirOwnInterfaces(array $metadata, bool $read): void
 	{
@@ -312,7 +311,7 @@ final class SessionRelationMetadataTest extends TestCase
 	#[TestWith([[], false, ['owner']])]
 	#[TestWith([[self::TYPE_LOADER => MetadataQueryLoader::class], false, []])]
 	#[TestWith([[self::TYPE_LOADER => null], false, []])]
-	#[TestWith([[self::TYPE_LOADER => NativeNavigator::class], false, []])]
+	#[TestWith([[self::TYPE_LOADER => MetadataRelationPlanner::class], false, []])]
 	public function testOnlyNativeLoadersInferInverseLinks(array $metadata, bool $writeFromChild, array $expected): void
 	{
 		[$database, $registry] = $this->fixture($metadata);
@@ -424,9 +423,9 @@ final class MetadataServiceQueryLoader extends MetadataQueryLoader
 	}
 }
 
-final class MetadataNavigableQueryLoader extends MetadataQueryLoader implements RelationLoaderInterface
+final class MetadataNavigableQueryLoader extends MetadataQueryLoader implements RelationNavigatorInterface
 {
-	public function navigate(RelationInterface $relation, mixed $ownerRow, RowIndexInterface $index): array
+	public function navigate(RelationInterface $relation, Record $owner, RecordIndexInterface $index): array
 	{
 		$member = $index->findUnique($relation->getCollection(), ['id'], [$this->id]);
 

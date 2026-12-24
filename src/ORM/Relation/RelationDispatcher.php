@@ -6,7 +6,6 @@ namespace ON\Data\ORM\Relation;
 
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Planning\Attempt;
-use ON\Data\ORM\Relation\Loading\RecordStoreRowIndex;
 use ON\Data\ORM\Relation\Planning\RelationMutation;
 use function ON\Data\ORM\Support\recordObservations;
 use ON\Data\Query\SelectQuery;
@@ -65,7 +64,7 @@ final class RelationDispatcher
 	): array {
 		$navigator = RelationMetadataResolver::navigatorFor($relation, $services);
 
-		return $navigator?->navigate($relation, $owner, new RecordStoreRowIndex($memory))
+		return $navigator?->navigate($relation, $owner, $memory)
 			?? ['members' => [], 'coverage' => RelationCoverage::Unknown];
 	}
 

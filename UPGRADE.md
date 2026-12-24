@@ -4,6 +4,8 @@
 
 ## V2 development branch
 
+- For custom in-memory navigation implement `ON\Data\Query\Relation\Loader\RelationNavigatorInterface` on the query loader. Its `navigate()` receives the relation, a `Record` and a read-only `ON\Data\Record\RecordIndexInterface`. This replaces the ORM row adapter and `RelationLoaderInterface`. Use logical field names for lookups. Extend `AbstractSingularLoader` for custom singular SQL loading. `HasOneLoader` is now final so custom loaders opt into navigation explicitly.
+
 - Replace `RecordStore::atomicRead()` with `RecordStore::atomic()`. Nested store operations now have independent rollback scopes. Do not flush inside a store operation.
 
 - Import `Record`, `RecordStore` and `ValueRef` from `ON\Data\Record`. Regenerate the Composer autoloader. Collections now expose `getUniqueKeys()` for logical fields and `getUniqueKeyColumns()` for physical columns, with the primary key first when present. Record values and indexes now use logical field names. Update `Record::get()`, `has()`, `fields()`, `primaryKeyMap()`, `ref()` and direct `RecordStore` calls. Replace `indexedColumnsOf()` with `indexedFieldsOf()` and use `fields` for store observation slices. `Session::load()` still accepts a database row. SQL command outcomes still use physical columns.

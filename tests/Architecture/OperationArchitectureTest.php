@@ -79,10 +79,6 @@ final class OperationArchitectureTest extends TestCase
 	{
 		$root = dirname(__DIR__, 2) . '/src/ORM';
 		$allowed = [
-			'/src/ORM/Relation/Loading/BelongsToLoader.php',
-			'/src/ORM/Relation/Loading/HasManyLoader.php',
-			'/src/ORM/Relation/Loading/HasOneLoader.php',
-			'/src/ORM/Relation/Loading/ManyToManyLoader.php',
 			'/src/ORM/Relation/Planning/BelongsToPlanner.php',
 			'/src/ORM/Relation/Planning/HasManyPlanner.php',
 			'/src/ORM/Relation/Planning/HasOnePlanner.php',

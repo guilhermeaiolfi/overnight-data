@@ -14,8 +14,10 @@ use ON\Data\Query\SelectQuery;
 use ON\Data\Query\Sort\Sort;
 use ON\Data\Query\SourceMap;
 
-final class HasManyLoader extends AbstractLoader
+final class HasManyLoader extends AbstractLoader implements RelationNavigatorInterface
 {
+	use NavigatesDirectLink;
+
 	private const DERIVED_ALIAS = '__ondata_limited_has_many';
 
 	public function load(RelationLoadBranch $branch, LoadRuntime $runtime): void

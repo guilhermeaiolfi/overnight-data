@@ -15,10 +15,8 @@ use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Planning\ExpectedAffectedRows;
 use function ON\Data\ORM\Relation\foreignKeyColumnMap;
 use function ON\Data\ORM\Relation\inverseOwnerForeignKeyValues;
-use ON\Data\ORM\Relation\Loading\RecordStoreRowIndex;
 use function ON\Data\ORM\Relation\planForeignKey;
 use function ON\Data\ORM\Relation\planInverseForeignKeyUnlink;
-use function ON\Data\ORM\Relation\readScalarTuple;
 use function ON\Data\ORM\Relation\relationOwnerCollection;
 use function ON\Data\ORM\Support\collectionFieldRef;
 use ON\Data\ORM\Write\ChangeOperation;
@@ -82,7 +80,7 @@ final readonly class HasManyPlanner implements RelationPlannerInterface
 		$fkMap = inverseOwnerForeignKeyValues($relation, $owner, $fk, $attempt, allowUnpersisted: true);
 
 		if (! $exclusive && ! $nullable) {
-			$this->assertNoRemovalsForRequiredReplace($relation, $owner, $targets, $fk, $fkMap, $memory, $attempt);
+			$this->assertNoRemovalsForRequiredReplace($relation, $owner, $targets, $fkMap, $memory, $attempt);
 			foreach ($targets as $child) {
 				planForeignKey('link', $fk, $owner, $child, $attempt, realized: $realized);
 			}
@@ -152,14 +150,12 @@ final readonly class HasManyPlanner implements RelationPlannerInterface
 	 * every current member is kept, deleted, or reassigned to another non-null owner).
 	 *
 	 * @param list<Record> $keptTargets
-	 * @param array<string, string> $fk
 	 * @param array<string, mixed> $fkMap
 	 */
 	private function assertNoRemovalsForRequiredReplace(
 		HasManyRelation $relation,
 		Record $owner,
 		array $keptTargets,
-		array $fk,
 		array $fkMap,
 		RecordStore $memory,
 		Attempt $attempt,
@@ -169,11 +165,8 @@ final readonly class HasManyPlanner implements RelationPlannerInterface
 			return;
 		}
 
-		$ownerTuple = readScalarTuple($owner, array_values($fk), new RecordStoreRowIndex($memory));
-		$childCol = $relation->getCollection();
-		$fkCols = array_map($childCol->getFieldNameByColumn(...), array_keys($fk));
-
-		if ($ownerTuple === null || $memory->coverage($childCol, $fkCols, $ownerTuple) !== RelationCoverage::Full) {
+		$loaded = $memory->follow($owner, $relation->resolveSchema());
+		if ($loaded['coverage'] !== RelationCoverage::Full) {
 			throw new RuntimeException(sprintf(
 				"Relation '%s.%s' cannot replace targets by nulling foreign keys because the relation is not nullable and current membership is not fully known.",
 				relationOwnerCollection($relation)->getName(),
@@ -181,7 +174,7 @@ final readonly class HasManyPlanner implements RelationPlannerInterface
 			));
 		}
 
-		foreach ($memory->findBy($childCol, $fkCols, $ownerTuple) as $member) {
+		foreach ($loaded['members'] as $member) {
 			if (in_array($member, $keptTargets, true)) {
 				continue;
 			}

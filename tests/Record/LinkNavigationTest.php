@@ -1,0 +1,122 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tests\ON\Data\Record;
+
+use LogicException;
+use ON\Data\Definition\Definitions;
+use ON\Data\Definition\Relation\FirstOfManyRelation;
+use ON\Data\Definition\Relation\RelationSchemaResolverInterface;
+use ON\Data\ORM\Persistence\Session;
+use ON\Data\Record\RecordStore;
+use ON\Data\Schema\RelationLoadKnowledge as Coverage;
+use ON\Database\Database;
+use PHPUnit\Framework\TestCase;
+use RuntimeException;
+
+final class LinkNavigationTest extends TestCase
+{
+	public function testDirectLinksUseLogicalCompositeKeysAndRequireEvidence(): void
+	{
+		$definitions = new Definitions();
+		$authors = $definitions->collection('authors')->primaryKey('id')->unique(['code', 'region']);
+		$authors->field('id', 'int');
+		$authors->field('region', 'string')->column('region_code');
+		$authors->field('code', 'int')->column('author_code');
+		$posts = $definitions->collection('posts')->primaryKey('id');
+		$posts->field('id', 'int');
+		$posts->field('area', 'string');
+		$posts->field('writer', 'int')->column('writer_code');
+		$posts->belongsTo('author', 'authors')->innerKey(['area', 'writer'])->outerKey(['region', 'code']);
+		$authors->hasMany('posts', 'posts')->innerKey(['region', 'code'])->outerKey(['area', 'writer']);
+		$registry = $definitions->build();
+		$posts = $registry->getCollection('posts');
+		$authors = $registry->getCollection('authors');
+		$relation = $posts->getRelation('author');
+		self::assertInstanceOf(RelationSchemaResolverInterface::class, $relation);
+		$link = $relation->resolveSchema();
+		$index = new RecordStore();
+		$post = $index->identify($posts->getKey(1));
+		self::assertSame(Coverage::Unknown, $index->follow($post, $link)['coverage']);
+		$index->ingest($posts, ['id' => 1, 'writer' => null]);
+		self::assertSame(Coverage::Unknown, $index->follow($post, $link)['coverage']);
+		$index->ingest($posts, ['id' => 1, 'area' => 'BR', 'writer' => null]);
+		self::assertSame(['members' => [], 'coverage' => Coverage::Full], $index->follow($post, $link));
+		$index->ingest($posts, ['id' => 1, 'writer' => 9]);
+		self::assertSame(Coverage::Partial, $index->follow($post, $link)['coverage']);
+		$author = $index->ingest($authors, ['id' => 8, 'region' => 'BR', 'code' => 9]);
+		self::assertSame(['members' => [$author], 'coverage' => Coverage::Full], $index->follow($post, $link));
+		$inverse = $authors->getRelation('posts');
+		self::assertInstanceOf(RelationSchemaResolverInterface::class, $inverse);
+		self::assertSame(['members' => [$post], 'coverage' => Coverage::Partial], $index->follow($author, $inverse->resolveSchema()));
+		$index->markCoverage($posts, ['area', 'writer'], ['BR', 9], Coverage::Full);
+		self::assertSame(['members' => [$post], 'coverage' => Coverage::Full], $index->follow($author, $inverse->resolveSchema()));
+		$this->expectException(LogicException::class);
+		$index->follow($author, $link);
+	}
+
+	public function testUndeclaredUniqueTargetOnlyHasPartialEvidence(): void
+	{
+		$definitions = new Definitions();
+		$items = $definitions->collection('items')->primaryKey('id')->field('id', 'int')->end();
+		$items->field('parentCode', 'int');
+		$items->field('code', 'int');
+		$items->belongsTo('parent', 'items')->innerKey('parentCode')->outerKey('code');
+		$registry = $definitions->build();
+		$items = $registry->getCollection('items');
+		$session = new Session(Database::sqliteMemory(), $registry);
+		$item = $session->load($items, ['id' => 1, 'parentCode' => 9]);
+		$parent = $session->load($items, ['id' => 2, 'code' => 9]);
+		self::assertSame(['members' => [$parent], 'coverage' => Coverage::Partial], $session->navigate($items->getRelation('parent'), $item));
+	}
+
+	public function testFilteredAndDerivedSelectionsCannotBorrowFullMembership(): void
+	{
+		$definitions = new Definitions();
+		$owners = $definitions->collection('owners')->primaryKey('id')->field('id', 'int')->end();
+		$owners->hasMany('images', 'images')->innerKey('id')->outerKey('owner');
+		$owners->hasMany('filtered', 'images')->innerKey('id')->outerKey('owner')->where(['id' => 16]);
+		$owners->relation('latest', FirstOfManyRelation::class)->collection('images')->innerKey('id')->outerKey('owner');
+		$owners->hasOne('only', 'images')->innerKey('id')->outerKey('owner');
+		$definitions->collection('images')->primaryKey('id')->field('id', 'int')->end()->field('owner', 'int');
+		$registry = $definitions->build();
+		$session = new Session(Database::sqliteMemory(), $registry);
+		$owners = $registry->getCollection('owners');
+		$images = $registry->getCollection('images');
+		$owner = $session->load($owners, ['id' => 1]);
+		foreach ([14, 15, 16] as $id) {
+			$session->load($images, ['id' => $id, 'owner' => 1]);
+		}
+		$session->records()->markCoverage($images, ['owner'], [1], Coverage::Full);
+		self::assertCount(3, $session->navigate($owners->getRelation('images'), $owner)['members']);
+		foreach (['filtered', 'latest'] as $name) {
+			self::assertSame(['members' => [], 'coverage' => Coverage::Unknown], $session->navigate($owners->getRelation($name), $owner));
+		}
+		$this->expectException(RuntimeException::class);
+		$this->expectExceptionMessage('more than one target');
+		$session->navigate($owners->getRelation('only'), $owner);
+	}
+
+	public function testCompletePivotSliceWithMissingTargetIsPartial(): void
+	{
+		$definitions = new Definitions();
+		$users = $definitions->collection('users')->primaryKey('id')->field('id', 'int')->end();
+		$users->manyToMany('friends', 'users')->innerKey('id')->outerKey('id')
+			->through('links')->innerKey('owner')->outerKey('friend');
+		$definitions->collection('links')->primaryKey('id')->field('id', 'int')->end()
+			->field('owner', 'int')->end()->field('friend', 'int');
+		$registry = $definitions->build();
+		$session = new Session(Database::sqliteMemory(), $registry);
+		$users = $registry->getCollection('users');
+		$links = $registry->getCollection('links');
+		$relation = $users->getRelation('friends');
+		$owner = $session->load($users, ['id' => 1]);
+		$session->load($links, ['id' => 10, 'owner' => 1, 'friend' => 2]);
+		$session->records()->markCoverage($links, ['owner'], [1], Coverage::Full);
+		self::assertSame(['members' => [], 'coverage' => Coverage::Partial], $session->navigate($relation, $owner));
+		$session->load($links, ['id' => 11, 'owner' => 1, 'friend' => null]);
+		$friend = $session->load($users, ['id' => 2]);
+		self::assertSame(['members' => [$friend], 'coverage' => Coverage::Full], $session->navigate($relation, $owner));
+	}
+}

@@ -8,17 +8,12 @@ use function array_fill_keys;
 use function array_keys;
 use function array_map;
 use function array_values;
-use function count;
-use function is_int;
-use function is_string;
 use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\Definition\Relation\RelationCardinality;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Definition\Relation\RelationSchema;
 use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Planning\ExpectedAffectedRows;
-use ON\Data\ORM\Relation\Loading\RowIndexInterface;
 use function ON\Data\ORM\Support\collectionFieldColumn;
 use function ON\Data\ORM\Support\collectionFieldRef;
 use function ON\Data\ORM\Support\collectionPrimaryKey;
@@ -30,7 +25,6 @@ use ON\Data\ORM\Write\RelationReplace;
 use ON\Data\Query\Condition\ConditionTag;
 use ON\Data\Record\Record;
 use ON\Data\Record\ValueRef;
-use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Database\Query\Expr;
 use ON\Database\Query\Expression\SubqueryExpr;
 use RuntimeException;
@@ -113,33 +107,6 @@ function pendingJoinInputs(?Command $command, array $dstToSrc): array
 }
 
 /**
- * Pure scalar tuple helper for Loaders (Query layer — zero ORM dependency).
- *
- * @template TRow
- * @param TRow $row
- * @param list<string> $columns
- * @param RowIndexInterface<TRow> $index
- * @return list<int|string>|null
- */
-function readScalarTuple(mixed $row, array $columns, RowIndexInterface $index): ?array
-{
-	$vals = $index->read($row, $columns);
-	if ($vals === null) {
-		return null;
-	}
-
-	$tuple = [];
-	foreach ($vals as $v) {
-		if (! is_int($v) && ! is_string($v)) {
-			return null;
-		}
-		$tuple[] = $v;
-	}
-
-	return $tuple;
-}
-
-/**
  * Mapa dirigido de colunas físicas de FK (childFkCol => parentReferencedCol) a partir da RelationInterface real do master.
  *
  * @return array<string, string>
@@ -154,30 +121,6 @@ function foreignKeyColumnMap(RelationInterface $relation, bool $onOwner): array
 	}
 
 	return zipRelationColumns($target, $relation->getOuterKeys(), $owner, $relation->getInnerKeys());
-}
-
-/**
- * @template TRow
- * @param TRow $owner
- * @param RowIndexInterface<TRow> $index
- * @return array{members: list<TRow>, coverage: RelationLoadKnowledge}
- */
-function navigateInverseForeignKey(RelationInterface $relation, mixed $owner, RowIndexInterface $index): array
-{
-	$fk = foreignKeyColumnMap($relation, onOwner: false);
-	$tuple = readScalarTuple($owner, array_values($fk), $index);
-	if ($tuple === null) {
-		return ['members' => [], 'coverage' => RelationLoadKnowledge::Unknown];
-	}
-
-	$columns = array_keys($fk);
-	$target = $relation->getCollection();
-	$members = $index->findBy($target, $columns, $tuple);
-	if ($relation->getCardinality() === RelationCardinality::SINGLE && count($members) > 1) {
-		throw new RuntimeException("Singular relation '{$relation->getName()}' has more than one target.");
-	}
-
-	return ['members' => $members, 'coverage' => $index->coverage($target, $columns, $tuple)];
 }
 
 /**

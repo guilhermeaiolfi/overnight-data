@@ -13,9 +13,7 @@ use ON\Data\ORM\Exception\RelationPersistenceException;
 use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Planning\ExpectedAffectedRows;
 use function ON\Data\ORM\Relation\foreignKeyColumnMap;
-use ON\Data\ORM\Relation\Loading\RecordStoreRowIndex;
 use function ON\Data\ORM\Relation\mapRefs;
-use function ON\Data\ORM\Relation\navigateInverseForeignKey;
 use function ON\Data\ORM\Relation\planForeignKey;
 use function ON\Data\ORM\Relation\planInverseForeignKeyUnlink;
 use function ON\Data\ORM\Support\collectionFieldRef;
@@ -48,7 +46,7 @@ final readonly class HasOnePlanner implements RelationPlannerInterface
 		$creatingOwner = $attempt->hasPendingCreate($owner);
 		$baseline = null;
 		if (! $creatingOwner) {
-			$loaded = navigateInverseForeignKey($relation, $owner, new RecordStoreRowIndex($memory));
+			$loaded = $memory->follow($owner, $relation->resolveSchema());
 			if ($loaded['coverage'] !== RelationLoadKnowledge::Full) {
 				throw new RelationPersistenceException(
 					"Relation '{$owner->collection->getName()}.{$relation->getName()}' requires a known baseline before changing an existing owner.",

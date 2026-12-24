@@ -15,17 +15,13 @@ use ON\Data\Definition\Relation\HasManyRelation;
 use ON\Data\Definition\Relation\HasOneRelation;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\Definition\Relation\RelationInterface;
-use ON\Data\ORM\Relation\Loading\BelongsToLoader;
-use ON\Data\ORM\Relation\Loading\HasManyLoader;
-use ON\Data\ORM\Relation\Loading\HasOneLoader;
-use ON\Data\ORM\Relation\Loading\ManyToManyLoader;
-use ON\Data\ORM\Relation\Loading\RelationLoaderInterface;
 use ON\Data\ORM\Relation\Planning\BelongsToPlanner;
 use ON\Data\ORM\Relation\Planning\HasManyPlanner;
 use ON\Data\ORM\Relation\Planning\HasOnePlanner;
 use ON\Data\ORM\Relation\Planning\ManyToManyPlanner;
 use ON\Data\ORM\Relation\Planning\RelationPlannerInterface;
 use ON\Data\Query\Relation\Loader\LoaderResolver;
+use ON\Data\Query\Relation\Loader\RelationNavigatorInterface;
 use ON\Data\Support\ServiceResolverInterface;
 use ON\Data\Support\SimpleServiceResolver;
 use RuntimeException;
@@ -37,31 +33,19 @@ final class RelationMetadataResolver
 	public static function navigatorFor(
 		RelationInterface $relation,
 		?ServiceResolverInterface $services = null,
-	): ?RelationLoaderInterface {
-		$class = self::nativeNavigatorClass($relation) ?? LoaderResolver::loaderClass($relation);
+	): ?RelationNavigatorInterface {
+		$class = LoaderResolver::loaderClass($relation);
 
-		return $class !== null && is_a($class, RelationLoaderInterface::class, true)
-			? self::instantiate($class, RelationLoaderInterface::class, $relation, $services)
+		return $class !== null && is_a($class, RelationNavigatorInterface::class, true)
+			? self::instantiate($class, RelationNavigatorInterface::class, $relation, $services)
 			: null;
 	}
 
 	public static function hasNativeNavigator(RelationInterface $relation): bool
 	{
-		return self::nativeNavigatorClass($relation) !== null;
-	}
+		$class = LoaderResolver::loaderClass($relation);
 
-	/** @return class-string<RelationLoaderInterface>|null */
-	private static function nativeNavigatorClass(RelationInterface $relation): ?string
-	{
-		$class = match ($relation::class) {
-			BelongsToRelation::class => BelongsToLoader::class,
-			HasManyRelation::class => HasManyLoader::class,
-			HasOneRelation::class => HasOneLoader::class,
-			M2MRelation::class => ManyToManyLoader::class,
-			default => null,
-		};
-
-		return $class !== null && LoaderResolver::isNative($relation) ? $class : null;
+		return $class !== null && is_a($class, RelationNavigatorInterface::class, true) && LoaderResolver::isNative($relation);
 	}
 
 	public static function plannerFor(
