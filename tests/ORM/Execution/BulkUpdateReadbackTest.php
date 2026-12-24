@@ -61,7 +61,8 @@ final class BulkUpdateReadbackTest extends TestCase
 		}
 	}
 
-	public function testPlainUntrackedUpdateExecutesOneStatement(): void
+	/** @return array{Session, CollectionInterface} */
+	private function plainSession(): array
 	{
 		$definitions = new Definitions();
 		$items = $definitions->collection($this->table)->primaryKey('id');
@@ -69,7 +70,18 @@ final class BulkUpdateReadbackTest extends TestCase
 		$items->field('label', 'string');
 		$registry = $definitions->build();
 		$session = new Session(Database::fromPdo($this->pdo), $registry);
-		$bulk = $session->bulk($registry->getCollection($this->table));
+
+		return [$session, $registry->getCollection($this->table)];
+	}
+
+	public function testPlainUntrackedUpdateExecutesOneStatement(): void
+	{
+		[$session, $items] = $this->plainSession();
+		$session->on(ReportHook::BeforeCommit, static function (array $outcomes): void {
+			self::assertSame(1, $outcomes[0]->affectedRows);
+			self::assertNull($outcomes[0]->matchedRows);
+		});
+		$bulk = $session->bulk($items);
 		$bulk->where($bulk->field('id')->eq(1))->update(['label' => 'plain']);
 		$this->pdo->statements = [];
 
@@ -77,6 +89,57 @@ final class BulkUpdateReadbackTest extends TestCase
 		self::assertCount(1, $this->pdo->statements);
 		self::assertStringStartsWith('UPDATE ', $this->pdo->statements[0]);
 		self::assertSame(['plain', 'seed', 'seed'], $this->labels());
+	}
+
+	public function testPlainNoOpRefreshesOnlyTrackedMatchesAcrossAnOlderSnapshot(): void
+	{
+		$this->pdo->exec('SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+		[$session, $items] = $this->plainSession();
+		$query = $session->query($items);
+		$dtos = $query->where($query->field('id')->lte(2))->to(stdClass::class)->writable($session)->fetchAll();
+		$byId = array_column($dtos, null, 'id');
+		$record = $session->records()->find($items->getKey(1));
+		$other = $this->connect();
+		$session->on(CommandHook::BeforeExecute, function () use ($other): void {
+			self::assertSame(['seed', 'seed', 'seed'], $this->labels());
+			$other->exec("UPDATE {$this->table} SET label='same' WHERE id IN (1, 3)");
+		});
+		$session->on(ReportHook::BeforeCommit, static function (array $outcomes) use ($byId, $record): void {
+			self::assertSame(0, $outcomes[0]->affectedRows);
+			self::assertNull($outcomes[0]->matchedRows);
+			self::assertSame([], $outcomes[0]->rows);
+			self::assertSame('seed', $byId[1]->label);
+			self::assertSame('seed', $record->get('label'));
+		});
+		$bulk = $session->bulk($items);
+		$bulk->where($bulk->field('label')->eq('same'))->update(['label' => 'same']);
+		$this->pdo->statements = [];
+
+		self::assertTrue($session->flush());
+		self::assertSame('same', $byId[1]->label);
+		self::assertSame('same', $record->get('label'));
+		self::assertSame('seed', $byId[2]->label);
+		self::assertNull($session->records()->find($items->getKey(3)));
+		self::assertCount(3, $this->pdo->statements);
+		self::assertStringEndsWith('FOR UPDATE', $this->pdo->statements[0]);
+		self::assertStringEndsWith('FOR UPDATE', $this->pdo->statements[2]);
+		$this->pdo->statements = [];
+		$session->flush();
+		self::assertSame([], $this->pdo->statements);
+	}
+
+	public function testPlainNoOpDiscardsSynchronizationOnRollbackAndRetries(): void
+	{
+		[$session, $items] = $this->plainSession();
+		$dto = $session->query($items)->to(stdClass::class)->writable($session)->fetchOne(1);
+		$this->connect()->exec("UPDATE {$this->table} SET label='same' WHERE id=1");
+		$bulk = $session->bulk($items);
+		$bulk->where($bulk->field('id')->eq(1))->update(['label' => 'same']);
+
+		self::assertFalse($session->flush(forceRollback: true));
+		self::assertSame('seed', $dto->label);
+		self::assertTrue($session->flush());
+		self::assertSame('same', $dto->label);
 	}
 
 	public function testTrackedRowsReuseTheLockedReadbackWithoutExpandingTheReport(): void

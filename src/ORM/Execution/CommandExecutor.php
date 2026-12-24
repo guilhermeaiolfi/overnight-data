@@ -318,17 +318,17 @@ final class CommandExecutor
 		if ($guarded) {
 			$returning = array_values(array_unique([...$returning, ...$col->getPrimaryKeyColumns()]));
 		}
-		$readback = $returning !== [] || $generated !== [] ? WriteReadback::forBulkUpdate($this->database) : WriteReadback::Standard;
-		$locked = $readback === WriteReadback::Locked;
-		$readbackKey = $locked || $generated !== [] ? $this->publication->stableUpdateKey($col, $updatedFields) : [];
+		$candidates = $record === null ? $this->publication->bulkCandidates($col, $dbConditions) : [];
+		$readback = WriteReadback::forBulkUpdate($this->database);
+		$lockAllMatches = $readback === WriteReadback::Locked && ($returning !== [] || $generated !== []);
+		$readbackKey = $lockAllMatches || $generated !== [] ? $this->publication->stableUpdateKey($col, $updatedFields) : [];
 		if ($generated !== []) {
 			$returning = array_values(array_unique([...$returning, ...$generated, ...$readbackKey]));
 		}
 
-		$candidates = $record === null ? $this->publication->bulkCandidates($col, $dbConditions) : [];
 		$unidentifiable = [];
-		if (! $locked && $candidates !== []) {
-			[$candidates, $unidentifiable] = $this->publication->matchTrackedForBulkUpdate($col, $candidates, $dbConditions);
+		if (! $lockAllMatches && $candidates !== []) {
+			[$candidates, $unidentifiable] = $this->publication->matchTrackedForBulkUpdate($col, $candidates, $dbConditions, $readback);
 		}
 
 		$readbackColumns = $returning;
@@ -345,7 +345,7 @@ final class CommandExecutor
 		);
 
 		$request = $readbackKey === [] ? $dbCmd : $dbCmd->readBackBy(...$readbackKey);
-		if ($guarded && $locked) {
+		if ($guarded && $lockAllMatches) {
 			// Evaluate the result scope after writing. The original selection may no longer match.
 			$request = $request->requiring(function () use ($col, $scope): ConditionList {
 				$conditions = new ConditionList();
@@ -370,7 +370,7 @@ final class CommandExecutor
 			if (count($returnedRows) !== $matched) {
 				$this->access->deny();
 			}
-			if (! $locked) {
+			if (! $lockAllMatches) {
 				$this->access->verifyRows($col, $scope, $returnedRows);
 			}
 		}
@@ -387,12 +387,14 @@ final class CommandExecutor
 		$outcome = new Outcome(
 			$cmd,
 			affectedRows: $affected,
-			matchedRows: $matched,
+			matchedRows: $readback === WriteReadback::Locked ? $writeResult->matchedRows : $matched,
 			rows: $outcomeRows,
 		);
 		$this->attempt->recordOutcome($outcome);
 
-		$preselected = ! $locked && $record === null && ($guarded || $generated !== []);
+		// A locked tracked match may already contain the requested value in storage.
+		$preselected = ! $lockAllMatches && $record === null
+			&& ($guarded || $generated !== [] || ($readback === WriteReadback::Locked && $candidates !== []));
 		if ($matched === 0 && (! $preselected || $cmd->logicalOperation === ChangeOperation::Delete)) {
 			return $outcome;
 		}
@@ -422,6 +424,7 @@ final class CommandExecutor
 				$unidentifiable,
 				$guarded ? $col->getPrimaryKeyColumns() : [],
 				$returnedRows,
+				$readback,
 			);
 		}
 

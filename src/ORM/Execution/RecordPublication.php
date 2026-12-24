@@ -20,6 +20,7 @@ use function is_string;
 use LogicException;
 use function max;
 use function min;
+use ON\Data\Database\WriteReadback;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Key;
 use ON\Data\ORM\Planning\Attempt;
@@ -176,6 +177,7 @@ final class RecordPublication
 		array $unidentifiable,
 		array $confirmationKey,
 		array $confirmedRows,
+		WriteReadback $readback,
 	): void {
 		$this->invalidateUpdatedIndexes($collection, $updatedFields);
 
@@ -197,7 +199,7 @@ final class RecordPublication
 			$items = $confirmationKey === []
 				? $group['items']
 				: array_values(array_filter($group['items'], static fn (array $item): bool => isset($confirmedByKey[$item['encoded']])));
-			$rows = $this->selectTrackedRows($collection, $group['cols'], $items, fields: $updatedFields);
+			$rows = $this->selectTrackedRows($collection, $group['cols'], $items, fields: $updatedFields, readback: $readback);
 			foreach ($group['items'] as $item) {
 				$row = $rows[$item['encoded']] ?? null;
 				if ($row === null) {
@@ -610,11 +612,12 @@ final class RecordPublication
 		CollectionInterface $col,
 		array $candidates,
 		ConditionList $whereConditions,
+		WriteReadback $readback,
 	): array {
 		[$groups, $unidentifiable] = $this->groupTrackedByKey($col, $candidates);
 		$matched = [];
 		foreach ($groups as $group) {
-			$matchedKeys = $this->selectTrackedRows($col, $group['cols'], $group['items'], $whereConditions);
+			$matchedKeys = $this->selectTrackedRows($col, $group['cols'], $group['items'], $whereConditions, readback: $readback);
 			foreach ($group['items'] as $item) {
 				if (isset($matchedKeys[$item['encoded']])) {
 					$matched[] = $item['record'];
@@ -707,6 +710,7 @@ final class RecordPublication
 		array $items,
 		?ConditionList $whereConditions = null,
 		array $fields = [],
+		WriteReadback $readback = WriteReadback::Standard,
 	): array {
 		$colCount = count($keyCols);
 		$chunkSize = $colCount === 1 ? 200 : max(1, min(100, intdiv(400, $colCount)));
@@ -722,7 +726,7 @@ final class RecordPublication
 				$select->conditions()->addItem($item);
 			}
 
-			$rows = $select->fetchAll();
+			$rows = $readback->fetch($select);
 			foreach ($rows as $row) {
 				$decoded = $this->storage->decode($collection, $row);
 				$tuple = extractKeyTuple($keyCols, $decoded);
