@@ -15,7 +15,6 @@ use ON\Data\Definition\Relation\RelationTarget;
 use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Planning\ExpectedAffectedRows;
-use function ON\Data\ORM\Support\collectionFieldColumn;
 use function ON\Data\ORM\Support\collectionFieldRef;
 use function ON\Data\ORM\Support\collectionPrimaryKey;
 use ON\Data\ORM\Write\ChangeOperation;
@@ -43,30 +42,6 @@ function relationOwnerCollection(RelationInterface $relation): CollectionInterfa
 }
 
 /**
- * Emparelha nomes lógicos de campos em colunas físicas dirigidas (leftCol => rightCol).
- *
- * @param list<string> $leftFields
- * @param list<string> $rightFields
- * @return array<string, string>
- */
-function zipRelationColumns(
-	CollectionInterface $leftDef,
-	array $leftFields,
-	CollectionInterface $rightDef,
-	array $rightFields,
-): array {
-	$map = [];
-	foreach ($leftFields as $i => $lField) {
-		$rField = $rightFields[$i] ?? $lField;
-		$lCol = collectionFieldColumn($leftDef, $lField);
-		$rCol = collectionFieldColumn($rightDef, $rField);
-		$map[$lCol] = $rCol;
-	}
-
-	return $map;
-}
-
-/**
  * Pure ORM-side helper: maps a directed field map (dstCol => srcCol) to confirmed values or ValueRefs.
  *
  * @param array<string, string> $dstToSrc
@@ -76,7 +51,7 @@ function mapRefs(Record $source, array $dstToSrc): array
 {
 	return array_map(
 		static function (string $srcCol) use ($source): mixed {
-			$field = $source->collection->getFieldNameByColumn($srcCol);
+			$field = $srcCol;
 
 			return $source->has($field) ? $source->get($field) : $source->ref($field);
 		},
@@ -96,11 +71,8 @@ function pendingJoinInputs(?Command $command, array $dstToSrc): array
 
 	$inputs = [];
 	foreach ($dstToSrc as $destination => $source) {
-		$field = $command->collection()->getFieldNameByColumn($source);
 		if ($command->values->has($source)) {
 			$inputs[$destination] = $source;
-		} elseif ($command->values->has($field)) {
-			$inputs[$destination] = $field;
 		}
 	}
 
@@ -108,21 +80,19 @@ function pendingJoinInputs(?Command $command, array $dstToSrc): array
 }
 
 /**
- * Mapa dirigido de colunas físicas de FK (childFkCol => parentReferencedCol) a partir da RelationInterface real do master.
+ * Child foreign key fields mapped to referenced parent fields.
  *
  * @return array<string, string>
  */
-function foreignKeyColumnMap(RelationInterface $relation, bool $onOwner): array
+function foreignKeyFieldMap(RelationInterface $relation, bool $onOwner): array
 {
-	$owner = relationOwnerCollection($relation);
 	$relation = RelationTarget::requireFixed($relation);
-	$target = $relation->getCollection();
 
 	if ($onOwner) {
-		return zipRelationColumns($owner, $relation->getInnerKeys(), $target, $relation->getOuterKeys());
+		return array_combine($relation->getInnerKeys(), $relation->getOuterKeys());
 	}
 
-	return zipRelationColumns($target, $relation->getOuterKeys(), $owner, $relation->getInnerKeys());
+	return array_combine($relation->getOuterKeys(), $relation->getInnerKeys());
 }
 
 /**
@@ -235,18 +205,16 @@ function planForeignKey(
 			// A merged self-link must use the same assignment as the referenced column.
 			$values[$column] = $merge && $parentCommand === $existing
 				? $parentCommand->values->get($input)
-				: $parent->ref($parent->collection->getFieldNameByColumn($foreignKey[$column]));
+				: $parent->ref($foreignKey[$column]);
 		}
 
 		if ($merge) {
 			foreach ($values as $col => $val) {
-				$field = $child->collection->getFieldNameByColumn($col);
-				foreach (array_unique([$field, $col]) as $input) {
-					// A new DTO may hold a null placeholder until the parent key is generated.
-					if ($existing->values->originOf($input) === Origin::User
-						&& ($existing->kind !== ChangeOperation::Create || $existing->values->get($input) !== null)) {
-						$existing->requireSame($col, $existing->values->get($input));
-					}
+				$input = $col;
+				// A new DTO may hold a null placeholder until the parent key is generated.
+				if ($existing->values->originOf($input) === Origin::User
+					&& ($existing->kind !== ChangeOperation::Create || $existing->values->get($input) !== null)) {
+					$existing->requireSame($col, $existing->values->get($input));
 				}
 				$existing->values->set($col, $val, Origin::Inferred);
 			}
@@ -312,20 +280,16 @@ function planForeignKey(
  *
  * @return array{through: CollectionInterface, ownerKey: array<string, string>, targetKey: array<string, string>}
  */
-function m2mColumnMaps(RelationSchema $toPivot, RelationSchema $toTarget): array
+function m2mFieldMaps(RelationSchema $toPivot, RelationSchema $toTarget): array
 {
 	return [
 		'through' => $toPivot->target,
-		'ownerKey' => zipRelationColumns(
-			$toPivot->target,
+		'ownerKey' => array_combine(
 			$toPivot->keys->getRightFields(),
-			$toPivot->source,
 			$toPivot->keys->getLeftFields(),
 		),
-		'targetKey' => zipRelationColumns(
-			$toTarget->source,
+		'targetKey' => array_combine(
 			$toTarget->keys->getLeftFields(),
-			$toTarget->target,
 			$toTarget->keys->getRightFields(),
 		),
 	];

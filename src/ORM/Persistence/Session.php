@@ -50,7 +50,6 @@ use ON\Data\ORM\Representation\ProjectionTracker;
 use ON\Data\ORM\Representation\Sync\RepresentationReader;
 use ON\Data\ORM\Representation\TrackedRepresentation;
 use ON\Data\ORM\Representation\WritableProjectionHydrator;
-use function ON\Data\ORM\Support\collectionFieldColumn;
 use function ON\Data\ORM\Support\collectionPrimaryKey;
 use ON\Data\ORM\Sync\ReplacementSnapshot;
 use ON\Data\ORM\Sync\Synchronizer;
@@ -336,7 +335,7 @@ final class Session implements Hooks, ObservedWritableResultHandler
 
 	/**
 	 * Identifica um registro por chave simples (10), composta (['tenant_id' => 1, 'id' => 10]) ou Key.
-	 * Mapeia sempre chaves lógicas para colunas físicas do Record. Retorna EntityRef opaco (sem expor Record).
+	 * Returns an opaque EntityRef.
 	 * Durante flush, uma chave reservada por escrita ainda não publicada pertence à intenção original.
 	 *
 	 * @param Key|array<string, mixed>|int|string $identity
@@ -938,23 +937,6 @@ final class Session implements Hooks, ObservedWritableResultHandler
 		return $record;
 	}
 
-	/**
-	 * @internal Mapeia array de campos lógicos para colunas físicas usando a CollectionInterface.
-	 * @param array<string, mixed> $values
-	 * @return array<string, mixed>
-	 */
-	public static function mapFieldsToColumns(CollectionInterface $definition, array $values): array
-	{
-		$mapped = [];
-		\ON\Data\Record\expandFieldAliases($definition, $values);
-		foreach ($values as $field => $val) {
-			$col = collectionFieldColumn($definition, $field);
-			$mapped[$col] = $val;
-		}
-
-		return $mapped;
-	}
-
 	/** @param array<string, mixed> $fields Confirmed logical fields from this load only. */
 	private function trackConfirmedProjection(
 		object $dto,
@@ -1060,7 +1042,7 @@ final class Session implements Hooks, ObservedWritableResultHandler
 	{
 		$raw = is_array($data) ? $data : (new RepresentationReader($this->gateway))->propertiesOf($data);
 		if ($schema === null) {
-			return self::mapFieldsToColumns($definition, $raw);
+			return $raw;
 		}
 
 		return RepresentationReader::rootValues($schema, $raw);

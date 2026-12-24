@@ -8,7 +8,6 @@ use function in_array;
 use InvalidArgumentException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\ORM\Write\FieldRef;
-use ON\Data\Record\Record;
 use ON\Data\Record\ValueRef;
 use ON\Database\Query\Condition\ConditionInterface;
 use ON\Database\Query\Expression\ColumnExpr;
@@ -19,47 +18,29 @@ use function sprintf;
 /** Mapeia nome de campo lógico da CollectionInterface para nome de coluna física. */
 function collectionFieldColumn(CollectionInterface $collection, string $fieldName): string
 {
-	return $collection->hasField($fieldName)
-		? $collection->getFields()->get($fieldName)->getColumn()
-		: $fieldName;
+	return $collection->getField($fieldName)?->getColumn()
+			?? throw new InvalidArgumentException("Unknown field '{$collection->getName()}.{$fieldName}'.");
 }
 
 /** @return list<string> Colunas físicas da PK (vazio se a coleção não definir PK). */
 function collectionPrimaryKey(CollectionInterface $collection): array
 {
-	return $collection->hasPrimaryKey() ? $collection->getPrimaryKeyColumns() : [];
+	return $collection->hasPrimaryKey() ? $collection->getPrimaryKey() : [];
 }
 
-/** Command payloads already use physical columns. Hooks can also supply unambiguous field names. */
-function commandColumn(CollectionInterface $collection, string $input): string
-{
-	return $collection->getFieldNameByColumn($input) !== $input ? $input : collectionFieldColumn($collection, $input);
-}
-
-/** @param array<string, mixed> $workingColumns */
-function readWorkingValue(ValueRef $reference, array $workingColumns, bool &$found): mixed
+/** @param array<string, mixed> $workingFields */
+function readWorkingValue(ValueRef $reference, array $workingFields, bool &$found): mixed
 {
 	$field = $reference->fieldName();
-	$column = collectionFieldColumn($reference->record->collection, $field);
-	if (array_key_exists($column, $workingColumns)) {
+
+	if (array_key_exists($field, $workingFields)) {
 		$found = true;
 
-		return $workingColumns[$column];
+		return $workingFields[$field];
 	}
 	$found = $reference->record->has($field);
 
 	return $found ? $reference->record->get($field) : null;
-}
-
-/** @return array<string, mixed> Confirmed values for physical commands. */
-function recordColumns(Record $record): array
-{
-	$columns = [];
-	foreach ($record->fields() as $field => $value) {
-		$columns[collectionFieldColumn($record->collection, $field)] = $value;
-	}
-
-	return $columns;
 }
 
 /**
@@ -68,14 +49,14 @@ function recordColumns(Record $record): array
  */
 function collectionFieldRef(
 	CollectionInterface $collection,
-	string $fieldOrColumn,
+	string $fieldName,
 	?string $qualifier = null,
 ): FieldRef {
-	$physicalCol = collectionFieldColumn($collection, $fieldOrColumn);
+	$physicalCol = collectionFieldColumn($collection, $fieldName);
 
 	return new FieldRef(
 		$collection->getName(),
-		$fieldOrColumn,
+		$fieldName,
 		$physicalCol,
 		$qualifier ?? $collection->getTable(),
 	);

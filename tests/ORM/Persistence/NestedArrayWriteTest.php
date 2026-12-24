@@ -51,7 +51,7 @@ final class NestedArrayWriteTest extends TestCase
 				['text' => 'First', 'replies' => [['text' => 'Nested']]],
 				['text' => 'Second'],
 			],
-			'settings' => ['theme' => 'dark'],
+			'preferences' => ['theme' => 'dark'],
 		], $registry->getCollection('users'))->identity(2);
 
 		self::assertTrue($session->flush());
@@ -140,13 +140,13 @@ final class NestedArrayWriteTest extends TestCase
 		self::assertSame(['bio' => 'Old'], $db->fetchOne('SELECT bio FROM profiles WHERE user_id = 1'));
 	}
 
-	public function testScalarAndJsonColumnsTakePrecedenceOverNamedRelations(): void
+	public function testLogicalFieldsRemainDistinctFromRelationsNamedAfterColumns(): void
 	{
 		[$db, $registry] = $this->fixture();
 		$session = new Session($db, $registry);
 		$users = $registry->getCollection('users');
-		$session->update(['id' => 1, 'nickname' => 'Ada', 'settings' => ['theme' => 'dark']], $users);
-		$session->update(['nickname' => 'Grace'], $users)->identity(1);
+		$session->update(['userId' => 1, 'displayName' => 'Ada', 'preferences' => ['theme' => 'dark']], $users);
+		$session->update(['displayName' => 'Grace'], $users)->identity(1);
 
 		self::assertTrue($session->flush());
 		self::assertSame(['id' => 1, 'nickname' => 'Grace', 'settings' => '{"theme":"dark"}'], $db->fetchOne('SELECT * FROM users WHERE id = 1'));

@@ -66,9 +66,9 @@ final readonly class SessionAccess
 	 */
 	public function ownershipSource(Record $record, array $columns): SelectBuilder
 	{
-		$key = $record->key()?->getColumnValues() ?? throw new LogicException('An identified owner is required.');
+		$key = $record->key()?->getValues() ?? throw new LogicException('An identified owner is required.');
 		$table = $this->database->table($record->collection->getTable());
-		$query = $table->select(...$columns)->limit(1);
+		$query = $table->select(...array_map(static fn (string $name) => $table->field($record->collection->getFields()->get($name)->getColumn())->as($name), $columns))->limit(1);
 		foreach ($this->storage->encode($record->collection, $key) as $column => $value) {
 			$query->where($table->field($column)->eq($value));
 		}
@@ -117,7 +117,7 @@ final readonly class SessionAccess
 			$col,
 			$action,
 			$this->execution?->user,
-			$identity === null ? null : $col->getKeyFromRecord($col->mapRowFromColumns($identity), false),
+			$identity === null ? null : $col->getKeyFromRecord($identity, false),
 			data: $data,
 			parent: $parent,
 			relation: $relation,
@@ -189,7 +189,7 @@ final readonly class SessionAccess
 					continue;
 				}
 				$tuple = [];
-				foreach ($col->getPrimaryKeyColumns() as $pk) {
+				foreach ($col->getPrimaryKey() as $pk) {
 					if (! isset($identity[$pk])) {
 						$this->deny();
 					}
@@ -219,12 +219,12 @@ final readonly class SessionAccess
 
 	private function recordIdentity(Record $row, ?Attempt $attempt): ?array
 	{
-		return $row->key()?->getColumnValues() ?? $attempt?->provisionalKey($row)?->getColumnValues();
+		return $row->key()?->getValues() ?? $attempt?->provisionalKey($row)?->getValues();
 	}
 
 	private function verifyEndpoint(Record $row, ScopeContext $scope, ?array $identity = null): void
 	{
-		$identity ??= $row->key()?->getColumnValues();
+		$identity ??= $row->key()?->getValues();
 		if ($identity !== null && $scope->activeForRoot($row->collection) !== []) {
 			$this->verifyRows($row->collection, $scope, [$this->storage->encode($row->collection, $identity)]);
 		}
@@ -258,7 +258,7 @@ final readonly class SessionAccess
 
 	private function commandOperation(
 		Command $cmd,
-		array $authorizedPhysical,
+		array $authorizedFields,
 		?array $identity,
 		?OperationContext $parent = null,
 		?string $relation = null,
@@ -271,10 +271,10 @@ final readonly class SessionAccess
 			ChangeOperation::Delete => Action::Delete,
 		};
 
-		return $this->operation($col, $action, $identity, $col->mapRowFromColumns($authorizedPhysical), $parent, $relation, $cmd->permission, $checkingWriteResult);
+		return $this->operation($col, $action, $identity, $authorizedFields, $parent, $relation, $cmd->permission, $checkingWriteResult);
 	}
 
-	public function forCommand(Command $cmd, array $authorizedPhysical, ?array $identity = null, bool $checkingWriteResult = false): ScopeContext
+	public function forCommand(Command $cmd, array $authorizedFields, ?array $identity = null, bool $checkingWriteResult = false): ScopeContext
 	{
 		if ($cmd->permission !== null && $this->operationFor($cmd->collection(), $cmd->permission) !== $cmd->logicalOperation) {
 			$this->deny();
@@ -282,8 +282,8 @@ final readonly class SessionAccess
 		if ($this->execution === null) {
 			return $this->base;
 		}
-		$identity ??= $cmd->record()?->key()?->getColumnValues();
-		$operation = $this->commandOperation($cmd, $authorizedPhysical, $identity, checkingWriteResult: $checkingWriteResult);
+		$identity ??= $cmd->record()?->key()?->getValues();
+		$operation = $this->commandOperation($cmd, $authorizedFields, $identity, checkingWriteResult: $checkingWriteResult);
 		if ($checkingWriteResult) {
 			return $this->execution->planner->plan($this->base, [$cmd->collection()], $this->execution->user, $operation, $this->execution->authorize);
 		}
@@ -315,7 +315,7 @@ final readonly class SessionAccess
 				$this->deny();
 			}
 			$parent = $this->nestedParentOperation($origin['owner'], $link, $attempt);
-			$identity = $parent->key?->getColumnValues();
+			$identity = $parent->key?->getValues();
 			if ($identity === null) {
 				$this->deny();
 			}
@@ -358,7 +358,7 @@ final readonly class SessionAccess
 	 * Verify both identity and the relationship on the persisted row. This also
 	 * catches a database trigger that rewrites a foreign key during INSERT.
 	 *
-	 * @param array<string, mixed> $columns Canonical key or correlation values by physical column.
+	 * @param array<string, mixed> $columns Canonical key or correlation values by logical field.
 	 */
 	public function verifyNestedRow(CollectionInterface $collection, ScopeContext $scope, array $columns): void
 	{

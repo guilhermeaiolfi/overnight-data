@@ -33,14 +33,12 @@ use ON\Data\Definition\Relation\RelationTarget;
 use ON\Data\Key;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\ORM\Persistence\Session;
-use function ON\Data\ORM\Relation\foreignKeyColumnMap;
+use function ON\Data\ORM\Relation\foreignKeyFieldMap;
 use ON\Data\ORM\Relation\RelationMetadataResolver;
 use ON\Data\ORM\Representation\ProjectionTracker;
 use ON\Data\ORM\Representation\Sync\RepresentationReader;
 use ON\Data\ORM\Representation\TrackedRepresentation;
-use function ON\Data\ORM\Support\collectionFieldColumn;
 use function ON\Data\ORM\Support\collectionPrimaryKey;
-use function ON\Data\ORM\Support\recordColumns;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\ORM\Write\EntityRef;
@@ -386,7 +384,7 @@ final class Synchronizer
 	): array {
 		$rootCollection = $rootRecord->collection;
 		$confirmedRoot = $includeRelations && $this->uniqueSpecsFor($rootCollection) !== []
-			? recordColumns($rootRecord)
+			? $rootRecord->fields()
 			: null;
 		$observedRoot = $confirmedRoot;
 		// Compartilha o array de baseline enquanto os valores observados coincidirem.
@@ -407,7 +405,7 @@ final class Synchronizer
 				}
 				$currentValue = $props[$path];
 				if ($indexRoot) {
-					$column = collectionFieldColumn($rootCollection, $field->getFieldName());
+					$column = $field->getFieldName();
 					if (! array_key_exists($column, $observedRoot) || $observedRoot[$column] !== $currentValue) {
 						$observedRoot[$column] = $currentValue;
 					}
@@ -425,7 +423,7 @@ final class Synchronizer
 					continue;
 				}
 
-				$column = collectionFieldColumn($colDef, $field->getFieldName());
+				$column = $field->getFieldName();
 				$this->applyScalar($targetRec, ChangeOperation::Update, $column, $currentValue, allowOrderedPatchOverwrite: false);
 			}
 		}
@@ -458,7 +456,7 @@ final class Synchronizer
 		if ($item->hasRecord() && $this->uniqueSpecsFor($item->targetCollection()) !== []) {
 			$rootValues = $item->rootScalarValues($this->reader);
 			$record = $item->internalRecord();
-			$this->indexLocalUniqueKeys($record->collection, array_replace(recordColumns($record), $rootValues));
+			$this->indexLocalUniqueKeys($record->collection, array_replace($record->fields(), $rootValues));
 		}
 		$item->applyToSync($this, $this->reader, $rootValues);
 		$attachment = $item->createdDtoAttachment();
@@ -969,7 +967,7 @@ final class Synchronizer
 	 * expressões calculadas, caminhos planos de outras coleções ou placeholders null de PK.
 	 *
 	 * @param array<string, mixed> $props
-	 * @return array{0: array<string, mixed>, 1: array<string, string>} [physicalCol => value, extraPropPath => logicalFieldName]
+	 * @return array{0: array<string, mixed>, 1: array<string, string>} [field => value, extraPropPath => logicalFieldName]
 	 */
 	private function extractDiscoveredScalars(
 		CollectionInterface $collection,
@@ -992,14 +990,13 @@ final class Synchronizer
 			}
 		}
 
-		// Nenhum valor de PK, alias ou coluna física autoriza escrita implícita.
+		// An assigned identity requires explicit lifecycle intent.
 		$pkNames = $pkColSet === [] ? [] : $collection->getPrimaryKey();
 		foreach ($pkNames as $fieldName) {
-			$col = collectionFieldColumn($collection, $fieldName);
-			if (array_key_exists($fieldName, $props) && $props[$fieldName] !== null) {
-				$present[$col] = $props[$fieldName];
-			} elseif (array_key_exists($col, $props) && $props[$col] !== null) {
-				$present[$col] = $props[$col];
+			foreach ($collection->getFieldAliases()[$fieldName] ?? [$fieldName] as $alias) {
+				if (isset($props[$alias])) {
+					$present[$fieldName] = $props[$alias];
+				}
 			}
 		}
 
@@ -1011,27 +1008,16 @@ final class Synchronizer
 			));
 		}
 
-		// Mapa auxiliar coluna física => nome lógico para campos declarados na coleção
-		$fieldByCol = [];
-		foreach ($collection->getFields() as $fieldDef) {
-			$fieldByCol[$fieldDef->getColumn()] = $fieldDef->getName();
-		}
-
 		foreach ($props as $prop => $val) {
 			$propName = (string) $prop;
 			if ($schema?->hasPath($propName)) {
 				continue;
 			}
-			if ($collection->hasField($propName)) {
-				$logicalName = $propName;
-				$col = collectionFieldColumn($collection, $propName);
-			} elseif (isset($fieldByCol[$propName])) {
-				$logicalName = $fieldByCol[$propName];
-				$col = $propName;
-			} else {
-				// Propriedade auxiliar/extra da classe PHP fora da coleção não vira coluna SQL.
+			if (! $collection->hasField($propName)) {
 				continue;
 			}
+			$logicalName = $propName;
+			$col = $propName;
 
 			if (isset($pkColSet[$col])) {
 				continue;
@@ -1061,7 +1047,7 @@ final class Synchronizer
 		if (! isset($this->uniqueSpecs[$name])) {
 			$pk = collectionPrimaryKey($collection);
 			$this->uniqueSpecs[$name] = array_values(array_filter(
-				$collection->getUniqueKeyColumns(),
+				$collection->getUniqueKeys(),
 				static fn (array $columns): bool => $columns !== $pk,
 			));
 		}
@@ -1081,7 +1067,7 @@ final class Synchronizer
 
 			$spec = specKey($columns);
 			$encoded = RecordStore::encodeTuple($tuple);
-			$record = $this->activeRecords?->findUnique($collection, array_map($collection->getFieldNameByColumn(...), $columns), $tuple);
+			$record = $this->activeRecords?->findUnique($collection, $columns, $tuple);
 			$previous = $this->knownUniqueKeys[$name][$spec][$encoded] ?? null;
 			if ($previous === true || ($discovered && ($previous === false || $record !== null))) {
 				throw new RuntimeException(sprintf(
@@ -1129,7 +1115,7 @@ final class Synchronizer
 				continue;
 			}
 
-			$fk = foreignKeyColumnMap($relDef, $onOwner);
+			$fk = foreignKeyFieldMap($relDef, $onOwner);
 			foreach ($targets as $target) {
 				$child = $onOwner ? $owner : $target;
 				$parent = $onOwner ? $target : $owner;
@@ -1145,7 +1131,7 @@ final class Synchronizer
 						));
 					}
 					$assignedFkParent[$childOid][$fkCol] = $parent;
-					if (! $parent->has($parent->collection->getFieldNameByColumn($parentRefCol))) {
+					if (! $parent->has($parentRefCol)) {
 						$dependencies[$childOid][$parentOid] = $delta->relation;
 					}
 				}
@@ -1263,7 +1249,7 @@ final class Synchronizer
 			return;
 		}
 
-		$confirmedPk = $record->key()->getColumnValues();
+		$confirmedPk = $record->key()->getValues();
 		if (($confirmedPk[$column] ?? null) !== $value) {
 			throw new LogicException(sprintf(
 				"Cannot modify primary key column '%s.%s' on an existing Record.",

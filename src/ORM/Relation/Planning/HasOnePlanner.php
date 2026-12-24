@@ -12,7 +12,7 @@ use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Exception\RelationPersistenceException;
 use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Planning\ExpectedAffectedRows;
-use function ON\Data\ORM\Relation\foreignKeyColumnMap;
+use function ON\Data\ORM\Relation\foreignKeyFieldMap;
 use function ON\Data\ORM\Relation\mapRefs;
 use function ON\Data\ORM\Relation\planForeignKey;
 use function ON\Data\ORM\Relation\planInverseForeignKeyUnlink;
@@ -66,7 +66,7 @@ final readonly class HasOnePlanner implements RelationPlannerInterface
 			return;
 		}
 
-		$fk = foreignKeyColumnMap($relation, onOwner: false);
+		$fk = foreignKeyFieldMap($relation, onOwner: false);
 		$ownerValues = mapRefs($owner, $fk);
 		$realized = $mutation->contribution($relation);
 		$unlink = null;

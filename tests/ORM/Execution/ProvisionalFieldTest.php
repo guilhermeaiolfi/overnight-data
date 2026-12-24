@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\ON\Data\ORM\Execution;
 
 use DateTimeImmutable;
+use InvalidArgumentException;
 use LogicException;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Definitions;
@@ -33,6 +34,10 @@ final class ProvisionalFieldTest extends TestCase
 		$registry = $definitions->build();
 		$attempt = new Attempt(new DateTimeImmutable());
 		$item = new Record($registry->getCollection('items'));
+		if ($input === 'item_code') {
+			$this->expectException(InvalidArgumentException::class);
+			$this->expectExceptionMessage('Unknown field');
+		}
 		$command = Command::fromChangeSet(ChangeSet::create($item)->set([$input => 'A']));
 		$attempt->addCommand($command);
 		$links = $registry->getCollection('links');

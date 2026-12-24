@@ -42,7 +42,8 @@ function expandFieldAliases(CollectionInterface $collection, array $values): arr
 	}
 	foreach ($values as $name => $value) {
 		foreach ($aliases[$name] ?? [] as $alias) {
-			if (array_key_exists($alias, $values) && $values[$alias] !== $value) {
+			if (array_key_exists($alias, $values) && $values[$alias] !== $value
+				&& ! (is_object($value) && is_object($values[$alias]) && $values[$alias] == $value)) {
 				throw new InvalidArgumentException("Conflicting aliases '{$name}' and '{$alias}' on '{$collection->getName()}'.");
 			}
 			$values[$alias] = $value;

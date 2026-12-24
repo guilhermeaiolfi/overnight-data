@@ -10,8 +10,10 @@ use ON\Data\Mapper\Representation\PhpRepresentation;
 use ON\Data\Mapper\Representation\RepresentationInterface;
 use ON\Data\Mapper\Representation\StorageRepresentation;
 use ON\Data\Mapper\Resolution\LeafNodeResolution;
+use function ON\Data\ORM\Support\collectionFieldColumn;
+use function ON\Data\Record\expandFieldAliases;
 
-/** @internal Converts values at the database boundary while preserving physical column names. */
+/** @internal Converts values at the database boundary between logical PHP fields and physical storage rows. */
 final readonly class StorageValues
 {
 	public function __construct(private ConversionGateway $gateway)
@@ -24,7 +26,13 @@ final readonly class StorageValues
 	 */
 	public function encode(CollectionInterface $collection, array $values): array
 	{
-		return $this->convert($collection, $values, PhpRepresentation::class, StorageRepresentation::class);
+		expandFieldAliases($collection, $values);
+		$columns = [];
+		foreach ($values as $name => $value) {
+			$columns[collectionFieldColumn($collection, $name)] = $value;
+		}
+
+		return $this->convert($collection, $columns, PhpRepresentation::class, StorageRepresentation::class);
 	}
 
 	/**
@@ -33,7 +41,19 @@ final readonly class StorageValues
 	 */
 	public function decode(CollectionInterface $collection, array $values): array
 	{
-		return $this->convert($collection, $values, StorageRepresentation::class, PhpRepresentation::class);
+		return $collection->mapRowFromColumns($this->convert($collection, $values, StorageRepresentation::class, PhpRepresentation::class));
+	}
+
+	/**
+	 * @param list<string> $fields
+	 * @return list<string>
+	 */
+	public function columns(CollectionInterface $collection, array $fields): array
+	{
+		return array_values(array_unique(array_map(
+			static fn (string $field): string => $field === '*' ? '*' : collectionFieldColumn($collection, $field),
+			$fields,
+		)));
 	}
 
 	/**
@@ -46,7 +66,9 @@ final readonly class StorageValues
 	{
 		foreach ($values as $column => $value) {
 			$field = $collection->getField($collection->getFieldNameByColumn($column));
-			if ($field !== null && $field->getColumn() === $column) {
+			if ($field === null || $field->getColumn() !== $column) {
+				unset($values[$column]);
+			} else {
 				$values[$column] = $this->gateway->to($from, $value, $to, LeafNodeResolution::fromField($field));
 			}
 		}

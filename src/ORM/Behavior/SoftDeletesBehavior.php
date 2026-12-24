@@ -10,7 +10,6 @@ use ON\Data\ORM\Hook\Hooks;
 use ON\Data\ORM\Hook\PlanHook;
 use ON\Data\ORM\Hook\Planning;
 use ON\Data\ORM\Planning\Command;
-use function ON\Data\ORM\Support\collectionFieldColumn;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\ORM\Write\Origin;
@@ -57,7 +56,7 @@ final readonly class SoftDeletesBehavior implements Behavior
 		}
 
 		$cmd = Command::fromChangeSet($change, ChangeOperation::Update);
-		$deletedCol = collectionFieldColumn($cmd->collection(), $this->deletedAtField);
+		$deletedCol = $this->deletedAtField;
 		$timestamp = $this->clock !== null ? ($this->clock)() : $scope->now()->format($this->format);
 		$cmd->values->set($deletedCol, $timestamp, Origin::Behavior);
 		$cmd->where($cmd->field($this->deletedAtField)->isNull(), 'policy.soft_delete');

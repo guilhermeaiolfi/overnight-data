@@ -34,7 +34,6 @@ use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Planning\NestedCreation;
 use function ON\Data\ORM\Support\collectionFieldColumn;
 use function ON\Data\ORM\Support\collectionPrimaryKey;
-use function ON\Data\ORM\Support\commandColumn;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\FieldRef;
 use ON\Data\Query\Condition\ConditionTag;
@@ -78,13 +77,13 @@ final class CommandExecutor
 	): Outcome {
 		$col = $cmd->collection();
 		$record = $cmd->record();
-		$authorizedPhysical = [];
+		$authorizedFields = [];
 		$scope = null;
 		$creation = $this->attempt->nestedCreationFor($cmd);
 		if ($this->access !== null && $creation === null) {
-			$authorizedPhysical = $this->resolvePhysicalMap($col, $cmd->authorizedValues());
+			$authorizedFields = $this->resolveValues($cmd->authorizedValues());
 			$identity = $record !== null ? $this->publication->resolvedIdentity($record) : null;
-			$scope = $this->access->forCommand($cmd, $authorizedPhysical, $identity);
+			$scope = $this->access->forCommand($cmd, $authorizedFields, $identity);
 		}
 
 		$conditions = null;
@@ -110,7 +109,7 @@ final class CommandExecutor
 			$this->access?->guard($col, $scope, $conditions);
 			if ($cmd->kind === ChangeOperation::Update && $scope !== null) {
 				$postScope = $cmd->permission !== null || $cmd->kind !== $cmd->logicalOperation
-					? $this->access->forCommand($cmd, $authorizedPhysical, $keyedIdentity, checkingWriteResult: true)
+					? $this->access->forCommand($cmd, $authorizedFields, $keyedIdentity, checkingWriteResult: true)
 					: $scope;
 				if ($keyedIdentity !== null) {
 					$postConditions = new ConditionList();
@@ -152,14 +151,14 @@ final class CommandExecutor
 		if ($creation === null && $before !== []) {
 			BeforeExecution::dispatch($before, $cmd, $this->attempt);
 		}
-		$resolved = $this->resolvePhysicalMap($col, $cmd->values->all());
+		$resolved = $this->resolveValues($cmd->values->all());
 		$resolved = $generators?->finish($cmd, $this->attempt, $resolved, $this->publication->workingValues()) ?? $resolved;
 		$this->assertAgreements($col, $resolved, $cmd->agreements());
 		$access = $this->access;
 		$nested = null;
 		if ($creation !== null && $access !== null) {
-			$original = $this->resolvePhysicalMap($col, $creation->values);
-			$captured = $this->resolvePhysicalMap($col, $cmd->authorizedValues()) + $original;
+			$original = $this->resolveValues($creation->values);
+			$captured = $this->resolveValues($cmd->authorizedValues()) + $original;
 			$submitted = array_replace($captured, $original);
 			$final = array_replace($captured, array_intersect_key($resolved, $captured));
 			$payloads = [$submitted];
@@ -178,9 +177,9 @@ final class CommandExecutor
 		$singlePk = \count($pkCols) === 1 ? $pkCols[0] : null;
 		$missingPk = $singlePk !== null && ! isset($resolved[$singlePk]) ? $singlePk : null;
 
-		$returning = $this->mapReturningColumns($col, $cmd->returning->all());
+		$returning = $cmd->returning->all();
 		$expected = [];
-		foreach ($generators?->databaseColumns() ?? [] as $column) {
+		foreach ($generators?->databaseFields() ?? [] as $column) {
 			if (! isset($resolved[$column])) {
 				unset($resolved[$column]);
 				$expected[] = $column;
@@ -203,6 +202,9 @@ final class CommandExecutor
 			$autoIncrement = $field->isAutoIncrement() && $generated && ! $field->hasDefault() && $integerIdentity;
 		}
 		$returning = in_array('*', $returning, true) ? ['*'] : array_values(array_unique([...$returning, ...$expected]));
+		$returning = $this->storage->columns($col, $returning);
+		$expected = $this->storage->columns($col, $expected);
+		$missingPk = $missingPk === null ? null : collectionFieldColumn($col, $missingPk);
 		$storedValues = $this->storage->encode($col, $resolved);
 		$dbCmd = $resolved === [] && ! $cmd->ignoresIfExists()
 			? PersistenceCommand::insertDefaults($table, returning: $returning, generatedIdColumn: $missingPk)
@@ -254,7 +256,7 @@ final class CommandExecutor
 		}
 		$generatedKey = null;
 		if ($missingPk !== null && $affected > 0) {
-			$pkVal = $resolved[$missingPk] ?? null;
+			$pkVal = $resolved[$singlePk] ?? null;
 			if (! is_int($pkVal) && ! is_string($pkVal)) {
 				throw new RuntimeException("Database-generated INSERT on '{$col->getName()}' did not produce a valid primary key.");
 			}
@@ -291,12 +293,12 @@ final class CommandExecutor
 		bool $verifyMatch = false,
 	): Outcome {
 		$col = $cmd->collection();
-		$resolvedValues = $this->resolvePhysicalMap($col, $cmd->values->all());
+		$resolvedValues = $this->resolveValues($cmd->values->all());
 		$resolvedValues = $generators?->finish($cmd, $this->attempt, $resolvedValues, $this->publication->workingValues()) ?? $resolvedValues;
 		$this->assertAgreements($col, $resolvedValues, $cmd->agreements());
 
 		$record = $cmd->record();
-		$identity = $updateIdentity ?? $record?->key()?->getColumnValues() ?? [];
+		$identity = $updateIdentity ?? $record?->key()?->getValues() ?? [];
 		foreach ($identity as $pkCol => $pkVal) {
 			if (array_key_exists($pkCol, $resolvedValues) && $resolvedValues[$pkCol] !== $pkVal) {
 				throw new LogicException(sprintf(
@@ -306,7 +308,7 @@ final class CommandExecutor
 				));
 			}
 		}
-		$generated = $generators?->databaseColumns() ?? [];
+		$generated = $generators?->databaseFields() ?? [];
 		if ($generated !== []) {
 			$resolvedValues = array_diff_key($resolvedValues, array_fill_keys($generated, true), $identity);
 			if ($resolvedValues === []) {
@@ -327,9 +329,9 @@ final class CommandExecutor
 
 		$updatedFields = [...array_keys($resolvedValues), ...$generated];
 		$verifyPostState = $guarded;
-		$returning = $this->mapReturningColumns($col, $cmd->returning->all());
+		$returning = $cmd->returning->all();
 		if ($verifyPostState) {
-			$returning = array_values(array_unique([...$returning, ...$col->getPrimaryKeyColumns()]));
+			$returning = array_values(array_unique([...$returning, ...$col->getPrimaryKey()]));
 		}
 		if ($readbackKey !== []) {
 			$returning = \array_values(\array_unique([...$returning, ...$generated, ...$readbackKey]));
@@ -339,7 +341,7 @@ final class CommandExecutor
 			values: $this->storage->encode($col, $resolvedValues),
 			conditions: $dbConditions,
 			all: $cmd->allowsAll(),
-			returning: $returning,
+			returning: $this->storage->columns($col, $returning),
 		);
 
 		$writeResult = $this->database->execute($dbCmd);
@@ -353,7 +355,7 @@ final class CommandExecutor
 			if ($matchedTracked !== [] && $cmd->logicalOperation !== ChangeOperation::Delete && ! in_array('*', $returning, true)) {
 				$readbackColumns = array_values(array_unique([...$returning, ...$updatedFields]));
 			}
-			$returnedRows = $this->publication->readGeneratedRows($col, $readbackKey, $readbackColumns, $returnedRows);
+			$returnedRows = $this->publication->readGeneratedRows($col, $this->storage->columns($col, $readbackKey), $this->storage->columns($col, $readbackColumns), $returnedRows);
 		}
 		if ($verifyPostState && $affected > 0) {
 			if (count($returnedRows) !== $affected) {
@@ -379,7 +381,7 @@ final class CommandExecutor
 		);
 		$this->attempt->recordOutcome($outcome);
 
-		$confirmationKey = $readbackKey !== [] ? $readbackKey : ($verifyPostState ? $col->getPrimaryKeyColumns() : []);
+		$confirmationKey = $readbackKey !== [] ? $readbackKey : ($verifyPostState ? $col->getPrimaryKey() : []);
 		if ($affected === 0 && ($confirmationKey === [] || $record !== null || $cmd->logicalOperation === ChangeOperation::Delete)) {
 			return $outcome;
 		}
@@ -424,7 +426,7 @@ final class CommandExecutor
 	): Outcome {
 		$col = $record->collection;
 		$keyColumns = array_keys($identity);
-		$returning = $this->mapReturningColumns($col, $cmd->returning->all());
+		$returning = $cmd->returning->all();
 		$allColumns = in_array('*', $returning, true);
 		$outcomeColumns = $returning !== [] ? $returning : match (true) {
 			$postConditions !== null => $keyColumns,
@@ -439,7 +441,7 @@ final class CommandExecutor
 			values: $this->storage->encode($col, array_diff_key($values, $identity)),
 			conditions: $conditions,
 			all: $cmd->allowsAll(),
-			returning: $columns,
+			returning: $this->storage->columns($col, $columns),
 		);
 		$result = $this->database->executeUpdateByKey($dbCmd, $this->storage->encode($col, $identity), $postConditions);
 		if ($result->matchedRows === 0 && $verifyMatch) {
@@ -495,7 +497,7 @@ final class CommandExecutor
 			table: $table,
 			conditions: $dbConditions,
 			all: $cmd->allowsAll(),
-			returning: $this->mapReturningColumns($col, $cmd->returning->all()),
+			returning: $this->storage->columns($col, $cmd->returning->all()),
 		);
 
 		$writeResult = $identity === null
@@ -589,10 +591,10 @@ final class CommandExecutor
 			if ($expr instanceof LiteralExpr && $expr->value instanceof ValueRef) {
 				$ref = $expr->value;
 				$collection = $ref->record->collection;
-				$column = collectionFieldColumn($collection, $ref->fieldName());
+				$column = $ref->fieldName();
 				$value = $this->publication->readReference($ref);
 
-				return new LiteralExpr($this->storage->encode($collection, [$column => $value])[$column]);
+				return new LiteralExpr(array_values($this->storage->encode($collection, [$column => $value]))[0]);
 			}
 			if ($rawTable !== $qualifier && $expr instanceof ColumnExpr && $expr->qualifier === $rawTable) {
 				return new ColumnExpr($expr->name, $qualifier);
@@ -622,13 +624,13 @@ final class CommandExecutor
 			));
 		}
 		if ($condition instanceof ComparisonCondition && $condition->left instanceof FieldRef && $condition->right instanceof LiteralExpr) {
-			$column = $condition->left->name;
+			$column = $condition->left->logicalName;
 			$value = $this->resolveValue($condition->right->value);
 
 			return new ComparisonCondition(
 				$condition->left,
 				$condition->operator,
-				new LiteralExpr($this->storage->encode($collection, [$column => $value])[$column]),
+				new LiteralExpr(array_values($this->storage->encode($collection, [$column => $value]))[0]),
 			);
 		}
 
@@ -636,31 +638,19 @@ final class CommandExecutor
 	}
 
 	/**
-	 * Resolve ValueRefs e mapeia nomes de campos lógicos para colunas físicas.
+	 * Resolve references while preserving logical names.
 	 *
 	 * @param array<string, mixed> $map
 	 * @return array<string, mixed>
 	 */
-	private function resolvePhysicalMap(CollectionInterface $col, array $map): array
+	private function resolveValues(array $map): array
 	{
 		$out = [];
 		foreach ($map as $field => $v) {
-			$out[commandColumn($col, $field)] = $this->resolveValue($v);
+			$out[$field] = $this->resolveValue($v);
 		}
 
 		return $out;
-	}
-
-	/**
-	 * @param list<string> $fields
-	 * @return list<string>
-	 */
-	private function mapReturningColumns(CollectionInterface $col, array $fields): array
-	{
-		return \array_values(\array_map(
-			static fn (string $f): string => collectionFieldColumn($col, $f),
-			$fields,
-		));
 	}
 
 	/**
@@ -670,10 +660,9 @@ final class CommandExecutor
 	private function assertAgreements(CollectionInterface $col, array $resolved, array $agreements): void
 	{
 		foreach ($agreements as [$field, $expected]) {
-			$physicalCol = commandColumn($col, $field);
 			$resolvedExpected = $this->resolveValue($expected);
-			if (! array_key_exists($physicalCol, $resolved) || $resolved[$physicalCol] !== $resolvedExpected) {
-				throw new RuntimeException("Shared column agreement failed on '{$col->getName()}.{$physicalCol}'.");
+			if (! array_key_exists($field, $resolved) || $resolved[$field] !== $resolvedExpected) {
+				throw new RuntimeException("Shared column agreement failed on '{$col->getName()}.{$field}'.");
 			}
 		}
 	}

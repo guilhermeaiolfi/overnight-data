@@ -25,7 +25,6 @@ use ON\Data\ORM\Representation\ProjectionTracker;
 use ON\Data\ORM\Representation\Sync\PropertyAssignment;
 use ON\Data\ORM\Representation\Sync\RepresentationReader;
 use ON\Data\ORM\Representation\TrackedRepresentation;
-use function ON\Data\ORM\Support\collectionFieldColumn;
 use ON\Data\ORM\Sync\DiscoveredRelation;
 use ON\Data\ORM\Sync\SyncObservation;
 use ON\Data\Record\Record;
@@ -103,7 +102,7 @@ final class Reconciler
 				if (! $initialized && ! $field->isPublic()) {
 					continue;
 				}
-				$column = collectionFieldColumn($source->getCollection(), $field->getFieldName());
+				$column = $field->getFieldName();
 				if (! array_key_exists($column, $values)) {
 					continue;
 				}
@@ -254,7 +253,7 @@ final class Reconciler
 				if (! $present && ! ($field->isPublic() && $property !== null && ! $property->isInitialized($dto))) {
 					continue;
 				}
-				$column = collectionFieldColumn($source->getCollection(), $field->getFieldName());
+				$column = $field->getFieldName();
 				if (! $created && ! isset($published[$column])) {
 					continue;
 				}

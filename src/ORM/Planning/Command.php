@@ -13,7 +13,6 @@ use ON\Data\Definition\Collection\CollectionInterface;
 use function ON\Data\ORM\Support\assertConditionBelongsToCollection;
 use function ON\Data\ORM\Support\collectionFieldRef;
 use function ON\Data\ORM\Support\collectionPrimaryKey;
-use function ON\Data\ORM\Support\commandColumn;
 use ON\Data\ORM\Support\FieldValues;
 use ON\Data\ORM\Support\ReturningFields;
 use ON\Data\ORM\Support\WhereArguments;
@@ -23,6 +22,7 @@ use ON\Data\ORM\Write\Origin;
 use ON\Data\ORM\Write\RelationLink;
 use ON\Data\ORM\Write\RelationReplace;
 use ON\Data\Query\Condition\ConditionTag;
+use function ON\Data\Record\expandFieldAliases;
 use ON\Data\Record\Record;
 use ON\Data\Record\ValueRef;
 use ON\Database\Query\Condition\ConditionInterface;
@@ -95,7 +95,7 @@ final class Command
 	) {
 		$this->logicalOperation = $logicalOperation ?? $kind;
 		$this->permission = $permission;
-		$this->values = new FieldValues(Origin::Behavior);
+		$this->values = new FieldValues(Origin::Behavior, $this->collection());
 		$this->returning = new ReturningFields();
 		$this->conditions = new ConditionList();
 		$this->expectedRows = $source->expectedRows();
@@ -363,23 +363,22 @@ final class Command
 		foreach ($source->values->all() as $field => $value) {
 			$origin = $source->values->originOf($field) ?? $source->origin;
 			if (self::requiresFieldAuthorization($origin)) {
-				$col = commandColumn($this->collection(), $field);
-				if (! array_key_exists($col, $this->authorizedValues)) {
-					$this->authorizedValues[$col] = $value;
+				if (! array_key_exists($field, $this->authorizedValues)) {
+					$this->authorizedValues[$field] = $value;
 				}
 			}
 		}
 	}
 
 	/**
-	 * Mapa de colunas físicas que exigem autorização de escrita (origem User ou Inferred),
+	 * Fields requiring authorization for user and inferred writes,
 	 * preservando campos do usuário mesmo que um behavior os sobrescreva posteriormente.
 	 *
 	 * @return array<string, mixed>
 	 */
 	public function authorizedValues(): array
 	{
-		return $this->authorizedValues;
+		return expandFieldAliases($this->collection(), $this->authorizedValues);
 	}
 
 	public function isFrozen(): bool
@@ -451,7 +450,7 @@ final class Command
 		}
 
 		if ($this->kind === ChangeOperation::Update && $this->target instanceof Record && $this->target->hasKey()) {
-			$confirmedPk = $this->target->key()->getColumnValues();
+			$confirmedPk = $this->target->key()->getValues();
 			foreach (collectionPrimaryKey($this->target->collection) as $pkCol) {
 				if ($this->values->has($pkCol)) {
 					$val = $this->values->get($pkCol);
@@ -475,8 +474,7 @@ final class Command
 
 	private function recordAuthorizedValue(string $field, mixed $value): void
 	{
-		$col = commandColumn($this->collection(), $field);
-		$this->authorizedValues[$col] = $value;
+		$this->authorizedValues[$field] = $value;
 	}
 
 	private static function requiresFieldAuthorization(Origin $origin): bool

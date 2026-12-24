@@ -13,7 +13,7 @@ use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Planning\ExpectedAffectedRows;
-use function ON\Data\ORM\Relation\foreignKeyColumnMap;
+use function ON\Data\ORM\Relation\foreignKeyFieldMap;
 use function ON\Data\ORM\Relation\inverseOwnerForeignKeyValues;
 use function ON\Data\ORM\Relation\planForeignKey;
 use function ON\Data\ORM\Relation\planInverseForeignKeyUnlink;
@@ -41,7 +41,7 @@ final readonly class HasManyPlanner implements RelationPlannerInterface
 			throw new RuntimeException('HasManyPlanner requires HasManyRelation.');
 		}
 
-		$fk = foreignKeyColumnMap($relation, onOwner: false);
+		$fk = foreignKeyFieldMap($relation, onOwner: false);
 		$realized = $mutation->contribution($relation);
 		$exclusive = $relation->isExclusive();
 		$nullable = $relation->isNullable();
@@ -91,7 +91,7 @@ final readonly class HasManyPlanner implements RelationPlannerInterface
 
 		$ownerConds = [];
 		foreach ($fkMap as $fkCol => $ownerVal) {
-			$ownerConds[] = collectionFieldRef($childCol, $childCol->getFieldNameByColumn($fkCol))->eq($ownerVal);
+			$ownerConds[] = collectionFieldRef($childCol, $fkCol)->eq($ownerVal);
 		}
 
 		$removeCmd = Command::derived(
@@ -211,7 +211,7 @@ final readonly class HasManyPlanner implements RelationPlannerInterface
 		$differsFromOwner = false;
 		foreach ($ownerFkMap as $fkCol => $ownerVal) {
 			if (! $cmd->values->has($fkCol)) {
-				$field = $member->collection->getFieldNameByColumn($fkCol);
+				$field = $fkCol;
 				if (! $member->has($field) || $member->get($field) === null) {
 					return false;
 				}

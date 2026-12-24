@@ -17,7 +17,7 @@ use ON\Data\Definition\Relation\RelationTarget;
 use ON\Data\ORM\Hook\PlanHook;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\ORM\Planning\Attempt;
-use function ON\Data\ORM\Relation\foreignKeyColumnMap;
+use function ON\Data\ORM\Relation\foreignKeyFieldMap;
 use function ON\Data\ORM\Relation\planForeignKey;
 use ON\Data\ORM\Relation\Planning\RelationMutation;
 use ON\Data\ORM\Relation\Planning\RelationPlannerInterface;
@@ -444,7 +444,7 @@ readonly class MetadataRelationPlanner implements RelationPlannerInterface
 	{
 		$command = planForeignKey(
 			$mutation->action,
-			foreignKeyColumnMap($relation, onOwner: false),
+			foreignKeyFieldMap($relation, onOwner: false),
 			$mutation->owner,
 			$mutation->targets[0],
 			$attempt,

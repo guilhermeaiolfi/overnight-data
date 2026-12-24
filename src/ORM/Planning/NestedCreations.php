@@ -9,7 +9,6 @@ use function array_values;
 use function count;
 use LogicException;
 use ON\Data\Definition\Relation\FixedTargetRelationInterface;
-use function ON\Data\ORM\Relation\zipRelationColumns;
 use ON\Data\ORM\Sync\CreatedDto;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\ChangeSet;
@@ -146,8 +145,8 @@ final class NestedCreations
 		) {
 			return [];
 		}
-		$keys = zipRelationColumns($child, $spec->owningFields, $ownerCollection, $spec->referencedFields);
-		$primaryKey = $ownerCollection->getPrimaryKeyColumns();
+		$keys = array_combine($spec->owningFields, $spec->referencedFields);
+		$primaryKey = $ownerCollection->getPrimaryKey();
 
 		return count($keys) === count($primaryKey) && array_diff($primaryKey, $keys) === [] ? $keys : [];
 	}

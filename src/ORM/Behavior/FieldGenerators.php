@@ -19,6 +19,7 @@ use ON\Data\ORM\Support\FieldValues;
 use function ON\Data\ORM\Support\readWorkingValue;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\Origin;
+use function ON\Data\Record\expandFieldAliases;
 use ON\Data\Record\ValueRef;
 use RuntimeException;
 
@@ -34,10 +35,7 @@ final class FieldGenerators
 	/** @var array<string, array<string, bool>> true means an execution-time reference */
 	private array $blocked = [];
 
-	/** @var array<string, string> */
-	private array $columns = [];
-
-	/** @var array<string, string> Logical names to physical columns. */
+	/** @var array<string, string> Database-generated fields. */
 	private array $databaseFields = [];
 
 	private readonly int $when;
@@ -58,12 +56,11 @@ final class FieldGenerators
 
 		foreach ($this->collection->getFields() as $field) {
 			$name = $field->getName();
-			$this->columns[$name] = $field->getColumn();
 			if (! $field->isGeneratedWhen($this->when)) {
 				continue;
 			}
 			if ($field->isDatabaseGenerated()) {
-				$this->databaseFields[$name] = $field->getColumn();
+				$this->databaseFields[$name] = $name;
 
 				continue;
 			}
@@ -75,7 +72,7 @@ final class FieldGenerators
 	}
 
 	/** @return list<string> */
-	public function databaseColumns(): array
+	public function databaseFields(): array
 	{
 		return array_values($this->databaseFields);
 	}
@@ -122,17 +119,17 @@ final class FieldGenerators
 	}
 
 	/**
-	 * @param array<string, mixed> $physical
+	 * @param array<string, mixed> $fields
 	 * @param array<int, array<string, mixed>> $workingValues
 	 * @return array<string, mixed>
 	 */
-	public function finish(Command $cmd, Attempt $attempt, array $physical, array $workingValues): array
+	public function finish(Command $cmd, Attempt $attempt, array $fields, array $workingValues): array
 	{
 		if ($this->pending === []) {
-			return $physical;
+			return $fields;
 		}
-		$values = new FieldValues();
-		$values->set($physical);
+		$values = new FieldValues(collection: $this->collection);
+		$values->set($fields);
 		Enrichment::dispatch($this->handlers($workingValues, $values), $cmd, $attempt);
 		$this->assertComplete();
 
@@ -155,9 +152,8 @@ final class FieldGenerators
 		Enrichment $scope,
 		array $workingValues,
 	): bool {
-		$changes = $this->collection->mapRowFromColumns($payload->all());
-		$column = $field->getColumn();
-		if ($this->when === When::INSERT && (isset($changes[$name]) || isset($cmd->authorizedValues()[$column]))) {
+		$changes = expandFieldAliases($this->collection, $payload->all());
+		if ($this->when === When::INSERT && (isset($changes[$name]) || isset($cmd->authorizedValues()[$name]))) {
 			unset($this->pending[$name]);
 
 			return true;
@@ -176,7 +172,7 @@ final class FieldGenerators
 		$record = $cmd->record();
 		$original = $record?->fields() ?? [];
 		$provisional = $record === null ? [] : ($workingValues[spl_object_id($record)] ?? []);
-		$current = array_replace($original, $this->collection->mapRowFromColumns($provisional), $changes);
+		$current = array_replace($original, $provisional, $changes);
 		$references = [];
 		foreach ($current as $logical => $value) {
 			if ($value instanceof ValueRef) {
@@ -194,7 +190,7 @@ final class FieldGenerators
 		$blocked = $generator instanceof DependentFieldGenerator ? [] : $references;
 		if ($generator instanceof DependentFieldGenerator) {
 			foreach ($generator->dependencies() as $dependency) {
-				if (! isset($this->columns[$dependency])) {
+				if (! $this->collection->hasField($dependency)) {
 					throw new InvalidArgumentException("Unknown dependency '{$this->collection->getName()}.{$dependency}' of generator '{$name}'.");
 				}
 				$waitingOnThisWrite = isset($this->databaseFields[$dependency])
@@ -220,12 +216,7 @@ final class FieldGenerators
 			$config['arg'],
 			$original,
 		));
-		if ($payload->has($name)) {
-			$payload->set($name, $generated, Origin::Behavior);
-		}
-		if (! $payload->has($name) || $payload->has($column)) {
-			$payload->set($column, $generated, Origin::Behavior);
-		}
+		$payload->set($name, $generated, Origin::Behavior);
 		unset($this->pending[$name], $this->blocked[$name], $this->generators[$name]);
 
 		return true;

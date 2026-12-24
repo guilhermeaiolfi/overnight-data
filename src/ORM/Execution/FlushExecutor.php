@@ -310,7 +310,7 @@ final class FlushExecutor
 				static fn (): string => self::commandFingerprint($cmd),
 			);
 			$cmd->freeze();
-			if ($fields->hasDeferredWork() || $fields->databaseColumns() !== []) {
+			if ($fields->hasDeferredWork() || $fields->databaseFields() !== []) {
 				$generators[$cmd] = $fields;
 			}
 		});

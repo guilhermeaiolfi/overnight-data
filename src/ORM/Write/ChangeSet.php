@@ -61,7 +61,7 @@ final class ChangeSet
 			throw new InvalidArgumentException('ChangeOperation::Create requires a Record target, not a CollectionInterface.');
 		}
 
-		$this->values = new FieldValues($origin);
+		$this->values = new FieldValues($origin, $this->collection());
 		$this->returning = new ReturningFields();
 		$this->conditions = new ConditionList();
 		$this->expectedRows = $target instanceof Record

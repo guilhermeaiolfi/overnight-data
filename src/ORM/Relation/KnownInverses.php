@@ -100,7 +100,7 @@ final class KnownInverses
 		RecordStore $memory,
 		Attempt $attempt,
 	): iterable {
-		$fk = foreignKeyColumnMap($relation, $onOwner);
+		$fk = foreignKeyFieldMap($relation, $onOwner);
 		$targetCollection = RelationTarget::requireFixed($relation)->getCollection();
 		$parents = $onOwner ? $targetCollection : $owner->collection;
 		$children = $onOwner ? $owner->collection : $targetCollection;
@@ -140,9 +140,9 @@ final class KnownInverses
 		$child = $command->record();
 		if ($child === null) {
 			// Replace coletivo só permite observar membros que a sessão já conhece.
-			$tuple = $owner->scalarTuple(array_map($parents->getFieldNameByColumn(...), array_values($fk)));
+			$tuple = $owner->scalarTuple(array_values($fk));
 			if ($delta instanceof RelationReplace && $tuple !== null && $belongsTo !== []) {
-				foreach ($memory->findBy($children, array_map($children->getFieldNameByColumn(...), array_keys($fk)), $tuple) as $member) {
+				foreach ($memory->findBy($children, array_keys($fk), $tuple) as $member) {
 					if (! in_array($member, $delta->targets, true)) {
 						foreach ($belongsTo as $name) {
 							yield [$member, $name, 'unlink', $owner];
@@ -185,11 +185,11 @@ final class KnownInverses
 		RecordStore $memory,
 		Attempt $attempt,
 	): ?Record {
-		$tuple = $child->scalarTuple(array_map($child->collection->getFieldNameByColumn(...), array_keys($fk)));
+		$tuple = $child->scalarTuple(array_keys($fk));
 		if ($tuple === null) {
 			return null;
 		}
-		$columns = array_map($parents->getFieldNameByColumn(...), array_values($fk));
+		$columns = array_values($fk);
 		if ($target?->scalarTuple($columns) === $tuple) {
 			return $target;
 		}
@@ -213,7 +213,7 @@ final class KnownInverses
 		foreach ($owner->getRelations() as $candidate) {
 			if ($candidate instanceof FixedTargetRelationInterface && self::eligibleForeignKeySide($candidate) === $onOwner
 				&& $candidate->getCollection() === $target
-				&& foreignKeyColumnMap($candidate, $onOwner) == $fk
+				&& foreignKeyFieldMap($candidate, $onOwner) == $fk
 			) {
 				$names[] = $candidate->getName();
 			}

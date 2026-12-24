@@ -20,7 +20,6 @@ use ON\Data\ORM\Hook\CommandHook;
 use ON\Data\ORM\Hook\Hooks;
 use ON\Data\ORM\Hook\ReportHook;
 use ON\Data\ORM\Planning\Command;
-use function ON\Data\ORM\Support\collectionFieldColumn;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\Policy\Exception\AccessDeniedException;
 use ON\Data\Query\Condition\ConditionInterface;
@@ -109,7 +108,7 @@ final class TenantScoped extends Behavior implements WriteBehavior
 
 	public function register(Hooks $hooks, CollectionInterface $collection, array $options, mixed $user, DataRuntime $runtime): void
 	{
-		$tenantColumn = collectionFieldColumn($collection, 'tenant_id');
+		$tenantColumn = 'tenant_id';
 		$key = $collection->hasPrimaryKey() ? $collection->getPrimaryKey() : [];
 		$references = $this->references($collection);
 		$prepared = new WeakMap();
@@ -186,7 +185,7 @@ final class TenantScoped extends Behavior implements WriteBehavior
 					throw AccessDeniedException::forUser($user);
 				}
 				foreach ($outcome->rows as $row) {
-					$identity = array_intersect_key($collection->mapRowFromColumns($row), $keyFields);
+					$identity = array_intersect_key($row, $keyFields);
 					if (count($identity) !== count($key) || in_array(null, $identity, true)) {
 						throw AccessDeniedException::forUser($user);
 					}
@@ -248,14 +247,7 @@ final class TenantScoped extends Behavior implements WriteBehavior
 	/** @return list<mixed> */
 	private function tenantValues(Command $command, string $tenantColumn): array
 	{
-		$values = [];
-		foreach ($command->values->all() as $field => $value) {
-			if (collectionFieldColumn($command->collection(), $field) === $tenantColumn) {
-				$values[] = $value;
-			}
-		}
-
-		return $values;
+		return $command->values->has($tenantColumn) ? [$command->values->get($tenantColumn)] : [];
 	}
 
 	/** @return list<array{target: CollectionInterface, fields: array<string, string>}> */

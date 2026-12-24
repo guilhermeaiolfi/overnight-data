@@ -10,7 +10,6 @@ use ON\Data\Mapper\Exception\MappingException;
 use function ON\Data\Mapper\map;
 use ON\Data\Mapper\Mapping;
 use ON\Data\ORM\Exception\SyncException;
-use function ON\Data\ORM\Support\collectionFieldColumn;
 use ON\Data\Schema\RepresentationRelationSchema;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Schema\RepresentationSource;
@@ -241,7 +240,7 @@ final class RepresentationReader
 				continue;
 			}
 
-			$column = collectionFieldColumn($collection, $name);
+			$column = $name;
 			$value = $properties[$path];
 			if (array_key_exists($column, $values) && $values[$column] !== $value
 				&& ! (is_object($value) && is_object($values[$column]) && $values[$column] == $value)) {

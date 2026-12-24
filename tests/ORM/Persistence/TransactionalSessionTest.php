@@ -147,7 +147,7 @@ final class TransactionalSessionTest extends TestCase
 		$enrichments = 0;
 		$session->on(CommandHook::Enrich, static function (Command $command) use (&$enrichments): void {
 			++$enrichments;
-			$command->values->set('post_title', 'Final');
+			$command->values->set('title', 'Final');
 		});
 
 		self::assertTrue($session->flush());

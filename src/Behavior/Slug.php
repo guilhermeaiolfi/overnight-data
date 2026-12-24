@@ -16,7 +16,6 @@ use ON\Data\ORM\Hook\CommandHook;
 use ON\Data\ORM\Hook\Enrichment;
 use ON\Data\ORM\Hook\Hooks;
 use ON\Data\ORM\Planning\Command;
-use function ON\Data\ORM\Support\collectionFieldColumn;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\Origin;
 use ON\Data\Policy\Exception\AccessDeniedException;
@@ -64,12 +63,8 @@ final class Slug extends Behavior implements WriteBehavior
 	public function register(Hooks $hooks, CollectionInterface $collection, array $options, mixed $user, DataRuntime $runtime): void
 	{
 		[$field, $from, $group] = self::parseOptions($options);
-		$slugColumn = collectionFieldColumn($collection, $field);
 		$sources = array_unique($group === null ? $from : [...$from, $group]);
-		$columns = [];
-		foreach ($sources as $source) {
-			$columns[$source] = collectionFieldColumn($collection, $source);
-		}
+		$columns = array_fill_keys($sources, true);
 		$storage = new StorageValues($runtime->getGateway());
 		$reserved = [];
 		$generate = function (Command $command, Enrichment $scope) use (
@@ -77,7 +72,6 @@ final class Slug extends Behavior implements WriteBehavior
 			$collection,
 			$user,
 			$field,
-			$slugColumn,
 			$from,
 			$group,
 			$columns,
@@ -85,8 +79,8 @@ final class Slug extends Behavior implements WriteBehavior
 			&$reserved,
 			&$generate,
 		): ?Closure {
-			if (array_key_exists($slugColumn, $command->authorizedValues())
-				|| $command->values->has($slugColumn) || $command->values->has($field)) {
+			if (array_key_exists($field, $command->authorizedValues())
+				|| $command->values->has($field)) {
 				throw AccessDeniedException::forUser($user);
 			}
 			if ($command->kind === ChangeOperation::Delete) {
@@ -94,10 +88,8 @@ final class Slug extends Behavior implements WriteBehavior
 			}
 
 			$values = [];
-			foreach ($columns as $source => $column) {
-				if ($command->values->has($column)) {
-					$values[$source] = $command->values->get($column);
-				} elseif ($command->values->has($source)) {
+			foreach (array_keys($columns) as $source) {
+				if ($command->values->has($source)) {
 					$values[$source] = $command->values->get($source);
 				}
 			}
@@ -153,8 +145,8 @@ final class Slug extends Behavior implements WriteBehavior
 					$partitionKey = 'ref:' . spl_object_id($value->record) . ':' . $value->fieldName();
 				} else {
 					$partition[$group] = $value;
-					$column = $columns[$group];
-					$partitionKey = serialize($storage->encode($collection, [$column => $value])[$column]);
+					$column = $group;
+					$partitionKey = serialize(array_values($storage->encode($collection, [$column => $value]))[0]);
 				}
 			}
 
@@ -166,7 +158,7 @@ final class Slug extends Behavior implements WriteBehavior
 
 			$slug = $this->available($base, $taken);
 			$reserved[$partitionKey][$slug] = true;
-			$command->values->set($slugColumn, $slug, Origin::Behavior);
+			$command->values->set($field, $slug, Origin::Behavior);
 
 			return null;
 		};

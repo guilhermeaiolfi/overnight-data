@@ -52,7 +52,7 @@ final class GeneratedIdentityTest extends TestCase
 		self::assertSame(42, $intent->internalRecord()->get('noteId'));
 		self::assertInstanceOf(Outcome::class, $outcome);
 		self::assertEquals($notes->getKey(42), $outcome->generatedKey);
-		self::assertSame(['title' => 'draft', 'note_key' => 42], $outcome->rows[0]);
+		self::assertSame(['title' => 'draft', 'noteId' => 42], $outcome->rows[0]);
 	}
 
 	public function testSequenceNameReachesTheFallbackForThePhysicalIdentity(): void
@@ -187,7 +187,7 @@ final class GeneratedIdentityTest extends TestCase
 		self::assertTrue($session->flush());
 		self::assertSame('draft', $intent->internalRecord()->get('title'));
 		self::assertSame(1, $intent->internalRecord()->get('noteId'));
-		self::assertSame(['title' => 'draft', 'note_key' => 1], $outcome?->firstRow());
+		self::assertSame(['title' => 'draft', 'noteId' => 1], $outcome?->firstRow());
 	}
 
 	#[RequiresPhpExtension('pdo_sqlite')]

@@ -100,8 +100,8 @@ final class WriteIntent
 			throw new InvalidArgumentException(sprintf(
 				"Conflicting identity on '%s': existing key %s disagrees with identity(%s).",
 				$this->collection->getName(),
-				json_encode($currentKey->getColumnValues(), JSON_THROW_ON_ERROR),
-				json_encode($key->getColumnValues(), JSON_THROW_ON_ERROR),
+				json_encode($currentKey->getValues(), JSON_THROW_ON_ERROR),
+				json_encode($key->getValues(), JSON_THROW_ON_ERROR),
 			));
 		}
 
@@ -304,7 +304,7 @@ final class WriteIntent
 			$record = $this->record ?? throw new LogicException("Create intent on '{$this->collection->getName()}' lacks a Record.");
 			$rootValues ??= $this->extractRootValues($reader);
 			if ($this->resolvedKey !== null) {
-				foreach ($this->resolvedKey->getColumnValues() as $pkCol => $pkVal) {
+				foreach ($this->resolvedKey->getValues() as $pkCol => $pkVal) {
 					if (array_key_exists($pkCol, $rootValues) && $rootValues[$pkCol] !== null && $rootValues[$pkCol] !== $pkVal) {
 						throw new InvalidArgumentException(sprintf(
 							"Conflicting identity on '%s.%s': data has %s but identity() set %s.",
@@ -333,7 +333,7 @@ final class WriteIntent
 			if ($this->tracked === null) {
 				$isOrderedPatch = is_array($this->data);
 				$rootValues ??= $this->extractRootValues($reader);
-				foreach ($this->resolvedKey->getColumnValues() as $pkCol => $pkVal) {
+				foreach ($this->resolvedKey->getValues() as $pkCol => $pkVal) {
 					if (array_key_exists($pkCol, $rootValues)) {
 						if ($rootValues[$pkCol] !== $pkVal) {
 							throw new LogicException(sprintf(
@@ -391,7 +391,7 @@ final class WriteIntent
 					);
 				}
 				$relKey = Session::normalizeKey($relColDef, $relKeyRaw);
-				foreach ($relKey->getColumnValues() as $pkCol => $pkVal) {
+				foreach ($relKey->getValues() as $pkCol => $pkVal) {
 					if (array_key_exists($pkCol, $relValues)) {
 						if ($relValues[$pkCol] !== $pkVal) {
 							throw new LogicException(sprintf(
@@ -489,7 +489,6 @@ final class WriteIntent
 					if (
 						$this->collection->hasRelation($propName)
 						&& ! $this->collection->hasField($propName)
-						&& ! $this->collection->getFields()->hasColumn($propName)
 					) {
 						continue;
 					}
@@ -498,7 +497,7 @@ final class WriteIntent
 				$raw = $scalarRaw;
 			}
 
-			return Session::mapFieldsToColumns($this->collection, $raw);
+			return $raw;
 		}
 
 		return RepresentationReader::rootValues($this->schema, $raw);
@@ -522,7 +521,7 @@ final class WriteIntent
 			}
 
 			$mapping = $schema?->hasRelation($path) ? $schema->getRelation($path) : null;
-			if ($mapping === null && ($collection->hasField($path) || $collection->getFields()->hasColumn($path))) {
+			if ($mapping === null && $collection->hasField($path)) {
 				continue;
 			}
 			$relation = $mapping?->getDefinition() ?? ($collection->hasRelation($path) ? $collection->getRelation($path) : null);
@@ -579,20 +578,6 @@ final class WriteIntent
 		}
 
 		$nested = $this->adaptArrayRelations($value, $collection, $schema);
-		foreach ($value as $column => $fieldValue) {
-			$column = (string) $column;
-			if (! $collection->hasRelation($column) || ! $collection->getFields()->hasColumn($column) || $schema?->hasPath($column)) {
-				continue;
-			}
-
-			// DTO relation discovery uses property names, so pass this physical column under its field name.
-			$name = $collection->getFieldNameByColumn($column);
-			if (array_key_exists($name, $value) || $schema?->hasPath($name)) {
-				throw new InvalidArgumentException("Ambiguous child column '{$column}' in relation '{$relation}'.");
-			}
-			$value[$name] = $fieldValue;
-			unset($value[$column]);
-		}
 
 		return (object) array_replace($value, $nested === null ? [] : get_object_vars($nested));
 	}
@@ -623,7 +608,7 @@ final class WriteIntent
 			return null;
 		}
 		$pk = [];
-		foreach ($def->getPrimaryKeyColumns() as $col) {
+		foreach ($def->getPrimaryKey() as $col) {
 			if (! array_key_exists($col, $values) || $values[$col] === null) {
 				return null;
 			}

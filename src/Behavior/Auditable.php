@@ -65,7 +65,7 @@ final class Auditable extends Behavior implements WriteBehavior
 					return;
 				}
 				foreach ($collection->getPrimaryKeyFields() as $field) {
-					if ($field->isAutoIncrement() && ! isset($command->values->all()[$field->getColumn()])) {
+					if ($field->isAutoIncrement() && ! isset($command->values->all()[$field->getName()])) {
 						throw new InvalidArgumentException('Strict auditing requires composite keys to be known before execution.');
 					}
 				}
@@ -115,13 +115,13 @@ final class Auditable extends Behavior implements WriteBehavior
 			return [];
 		}
 
-		$values = ($outcome->generatedKey?->getColumnValues() ?? [])
+		$values = ($outcome->generatedKey?->getValues() ?? [])
 			+ ($outcome->firstRow() ?? [])
 			+ $prior
-			+ ($outcome->command->record()?->key()?->getColumnValues() ?? []);
+			+ ($outcome->command->record()?->key()?->getValues() ?? []);
 		$identity = [];
 		foreach ($collection->getPrimaryKeyFields() as $field) {
-			$value = $values[$field->getColumn()] ?? null;
+			$value = $values[$field->getName()] ?? null;
 			if ($value === null) {
 				return [];
 			}
@@ -140,7 +140,7 @@ final class Auditable extends Behavior implements WriteBehavior
 		foreach ($this->entryValues($collection->getName(), $identity, $action, $user) as $name => $value) {
 			$field = $log->getField($name)
 				?? throw new LogicException(sprintf("Audit log collection lacks field '%s'.", $name));
-			$columns[$field->getColumn()] = $value;
+			$columns[$field->getName()] = $value;
 		}
 		$storage = new StorageValues($runtime->getGateway());
 		$result = $runtime->database()->execute(PersistenceCommand::insert($log->getTable(), $storage->encode($log, $columns)));

@@ -17,7 +17,6 @@ use ON\Data\Key;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\ORM\Representation\Sync\RepresentationReader;
-use function ON\Data\ORM\Support\collectionFieldColumn;
 use ON\Data\ORM\Write\EntityRef;
 use ON\Data\ORM\Write\WriteIntent;
 use ON\Data\Query\Result\WritableResultHandler;
@@ -189,7 +188,7 @@ final readonly class WritableProjectionHydrator implements WritableResultHandler
 
 				$baselines[$path] = $inObject ? $scalars[$path] : $sourceRow[$path];
 				$value = $inRow ? $sourceRow[$path] : $scalars[$path];
-				$column = collectionFieldColumn($colDef, $field->getFieldName());
+				$column = $field->getFieldName();
 				if ($confirmedFromStorage) {
 					$loadedFields[$field->getFieldName()] = $value;
 				}
@@ -454,7 +453,7 @@ final readonly class WritableProjectionHydrator implements WritableResultHandler
 		$presentNonNull = 0;
 		foreach ($pkFields as $idx => $fieldName) {
 			$path = $pkPaths[$idx] ?? $fieldName;
-			$colName = collectionFieldColumn($colDef, $fieldName);
+			$colName = $fieldName;
 			$val = null;
 			if (array_key_exists($path, $visible)) {
 				$val = $visible[$path];

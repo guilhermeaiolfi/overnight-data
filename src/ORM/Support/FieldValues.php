@@ -8,6 +8,7 @@ use function array_key_exists;
 use InvalidArgumentException;
 use function is_array;
 use LogicException;
+use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\ORM\Write\Origin;
 
 /**
@@ -28,6 +29,7 @@ final class FieldValues
 
 	public function __construct(
 		private readonly Origin $defaultOrigin = Origin::Behavior,
+		private readonly ?CollectionInterface $collection = null,
 	) {
 	}
 
@@ -56,7 +58,18 @@ final class FieldValues
 
 	public function has(string $field): bool
 	{
-		return array_key_exists($field, $this->values);
+		return array_key_exists($this->assignedName($field), $this->values);
+	}
+
+	private function assignedName(string $field): string
+	{
+		foreach ($this->collection?->getFieldAliases()[$field] ?? [] as $alias) {
+			if (array_key_exists($alias, $this->values)) {
+				return $alias;
+			}
+		}
+
+		return $field;
 	}
 
 	public function get(string $field): mixed
@@ -65,12 +78,12 @@ final class FieldValues
 			throw new InvalidArgumentException("Field '{$field}' is not present.");
 		}
 
-		return $this->values[$field];
+		return $this->values[$this->assignedName($field)];
 	}
 
 	public function originOf(string $field): ?Origin
 	{
-		return $this->origins[$field] ?? null;
+		return $this->origins[$this->assignedName($field)] ?? null;
 	}
 
 	/** @return array<string, mixed> */
@@ -100,6 +113,14 @@ final class FieldValues
 			throw new InvalidArgumentException('Field name cannot be empty.');
 		}
 
+		if ($this->collection !== null && ! $this->collection->hasField($field)) {
+			throw new InvalidArgumentException("Unknown field '{$this->collection->getName()}.{$field}'.");
+		}
+		$assigned = $this->assignedName($field);
+		if ($assigned !== $field && $this->values[$assigned] !== $value
+			&& ! (is_object($value) && is_object($this->values[$assigned]) && $this->values[$assigned] == $value)) {
+			throw new InvalidArgumentException("Conflicting aliases '{$assigned}' and '{$field}'.");
+		}
 		$this->values[$field] = $value;
 		$this->origins[$field] = $origin;
 	}

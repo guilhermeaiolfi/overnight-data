@@ -26,7 +26,6 @@ use ON\Data\ORM\Persistence\SessionAccess;
 use ON\Data\ORM\Relation\KnownInverses;
 use ON\Data\ORM\Relation\Planning\RelationMutation;
 use ON\Data\ORM\Relation\RelationDispatcher;
-use function ON\Data\ORM\Support\collectionFieldColumn;
 use function ON\Data\ORM\Support\collectionPrimaryKey;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\ChangeSet;
@@ -226,14 +225,14 @@ final class Attempt
 		bool $ignoreIfExists = false,
 	): Record {
 		$this->bindCollection?->__invoke($collection);
-		$uniqueKeys = $collection->getUniqueKeyColumns();
+		$uniqueKeys = $collection->getUniqueKeys();
 		foreach ($uniqueKeys as $uk) {
 			$tuple = $this->extractConcreteTuple($uk, $values);
 			if ($tuple === null) {
 				continue;
 			}
 			$existing = $this->findProvisionalInsert($collection, $uk, $tuple)
-				?? $this->records()?->findUnique($collection, array_map($collection->getFieldNameByColumn(...), $uk), $tuple);
+				?? $this->records()?->findUnique($collection, $uk, $tuple);
 			if ($existing === null) {
 				continue;
 			}
@@ -294,7 +293,7 @@ final class Attempt
 			}
 			$values = [];
 			foreach ($columns as $column) {
-				$values[$column] = $this->provisionalField($record, $collection->getFieldNameByColumn($column));
+				$values[$column] = $this->provisionalField($record, $column);
 			}
 			if ($this->extractConcreteTuple($columns, $values) === $tuple) {
 				return $record;
@@ -715,7 +714,7 @@ final class Attempt
 			return $value;
 		}
 
-		$column = collectionFieldColumn($record->collection, $field);
+		$column = $field;
 		for ($i = count($this->outcomes) - 1; $i >= 0; $i--) {
 			$outcome = $this->outcomes[$i];
 			if (! $outcome->applied() || $outcome->command->record() !== $record) {
@@ -730,7 +729,7 @@ final class Attempt
 			}
 
 			$values = $outcome->command->values;
-			$input = $values->has($column) ? $column : $field;
+			$input = $field;
 			if ($values->has($input)) {
 				$val = $values->get($input);
 				if ($val instanceof ValueRef) {
@@ -833,12 +832,12 @@ final class Attempt
 		if ($value->record->has($field)) {
 			return $value->record->get($field);
 		}
-		$column = collectionFieldColumn($value->record->collection, $field);
+		$column = $field;
 		foreach ($this->commands as $cmd) {
 			if ($cmd->kind !== ChangeOperation::Create || $cmd->record() !== $value->record) {
 				continue;
 			}
-			$input = $cmd->values->has($column) ? $column : $field;
+			$input = $field;
 			if ($cmd->values->has($input)) {
 				$candidate = $cmd->values->get($input);
 				// NULL is a placeholder for a generated key. Keep the record identity
