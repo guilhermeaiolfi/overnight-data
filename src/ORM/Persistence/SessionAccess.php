@@ -6,6 +6,7 @@ namespace ON\Data\ORM\Persistence;
 
 use LogicException;
 use ON\Data\Database\Query\SelectTranslator;
+use ON\Data\Database\WriteReadback;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\MembershipCollectionsInterface;
 use ON\Data\Definition\Relation\RelationInterface;
@@ -553,8 +554,12 @@ final readonly class SessionAccess
 	}
 
 	/** Verify rows using physical columns and storage values. */
-	public function verifyRows(CollectionInterface $col, ScopeContext $scope, array $rows): void
-	{
+	public function verifyRows(
+		CollectionInterface $col,
+		ScopeContext $scope,
+		array $rows,
+		WriteReadback $readback = WriteReadback::Standard,
+	): void {
 		if ($scope->activeForRoot($col) === []) {
 			return;
 		}
@@ -562,6 +567,8 @@ final readonly class SessionAccess
 			$this->deny();
 		}
 		$visible = $this->visible($col, $scope);
+		// A local scope selects one row per primary key. Joined scopes need DISTINCT.
+		$lock = $readback === WriteReadback::Locked && $this->localGuards($visible) !== null;
 		foreach (array_chunk($rows, 100) as $batch) {
 			$matches = [];
 			foreach ($batch as $row) {
@@ -575,7 +582,8 @@ final readonly class SessionAccess
 				$matches[] = Expr::and(...$tuple);
 			}
 			$probe = $visible->copy()->where(Expr::or(...$matches));
-			if ($probe->count() !== count($batch)) {
+			$count = $lock ? count($readback->fetch($probe->distinct(false))) : $probe->count();
+			if ($count !== count($batch)) {
 				$this->deny();
 			}
 		}

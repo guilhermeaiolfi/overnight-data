@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace ON\Data\Behavior;
 
 use InvalidArgumentException;
+use ON\Data\Database\Query\SelectExecutor;
+use ON\Data\Database\WriteReadback;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Collection\CollectionInterface;
@@ -158,6 +160,7 @@ final class TenantScoped extends Behavior implements WriteBehavior
 			$keyFields = array_fill_keys($key, true);
 			$seen = [];
 			$pending = [];
+			$readback = WriteReadback::Standard;
 			// Validate the final state of each row after every scheduled round has run.
 			/** @var Outcome $outcome */
 			foreach (array_reverse($outcomes) as $outcome) {
@@ -167,6 +170,9 @@ final class TenantScoped extends Behavior implements WriteBehavior
 				}
 				if ($command->kind === ChangeOperation::Delete && $key === []) {
 					continue;
+				}
+				if ($command->kind === ChangeOperation::Update && $command->record() === null) {
+					$readback = WriteReadback::forBulkUpdate($runtime->database());
 				}
 				if (count($outcome->rows) !== ($outcome->matchedRows ?? $outcome->affectedRows)) {
 					if ($command->kind === ChangeOperation::Delete) {
@@ -193,8 +199,11 @@ final class TenantScoped extends Behavior implements WriteBehavior
 				}
 			}
 
+			if ($pending === []) {
+				return;
+			}
 			$targets = [];
-			foreach ($this->validateTuples($runtime, $collection, $pending, array_keys($fields), $tenant, $user) as $values) {
+			foreach ($this->validateTuples($readback, $runtime, $collection, $pending, array_keys($fields), $tenant, $user) as $values) {
 				foreach ($references as $reference) {
 					$referenceValues = array_intersect_key($values, $reference['fields']);
 					if (count($referenceValues) !== count($reference['fields'])) {
@@ -216,7 +225,8 @@ final class TenantScoped extends Behavior implements WriteBehavior
 						foreach ($reference['fields'] as $owner => $referenced) {
 							$query->where(x()->eq($query->field($referenced), $referenceValues[$owner]));
 						}
-						if ($query->fetchOne() === null) {
+						$executor = new SelectExecutor($runtime->database(), $runtime->getGateway());
+						if ($executor->fetchForVerification($query->limit(1), $readback) === []) {
 							throw AccessDeniedException::forUser($user);
 						}
 
@@ -230,7 +240,7 @@ final class TenantScoped extends Behavior implements WriteBehavior
 			}
 
 			foreach ($targets as $target) {
-				$this->validateTuples($runtime, $target['collection'], array_values($target['tuples']), [], $tenant, $user);
+				$this->validateTuples($readback, $runtime, $target['collection'], array_values($target['tuples']), [], $tenant, $user);
 			}
 		});
 	}
@@ -276,6 +286,7 @@ final class TenantScoped extends Behavior implements WriteBehavior
 	 * @return list<array<string, mixed>>
 	 */
 	private function validateTuples(
+		WriteReadback $readback,
 		DataRuntime $runtime,
 		CollectionInterface $collection,
 		array $tuples,
@@ -294,6 +305,7 @@ final class TenantScoped extends Behavior implements WriteBehavior
 			throw AccessDeniedException::forUser($user);
 		}
 
+		$executor = new SelectExecutor($runtime->database(), $runtime->getGateway());
 		$validated = [];
 		foreach (array_chunk($tuples, $batchSize) as $batch) {
 			$query = $this->tenantQuery($runtime, $collection, $tenant);
@@ -312,7 +324,7 @@ final class TenantScoped extends Behavior implements WriteBehavior
 				$aliases[$key] = $alias;
 				$resolutions[$key] = LeafNodeResolution::fromField($field->getField());
 				// Keep the database value for matching. Decoding may collapse distinct storage values.
-				$query->select(x()->coalesce($field, $field)->as($alias));
+				$query->select($field->as($alias));
 			}
 
 			if (count($keys) === 1) {
@@ -322,7 +334,7 @@ final class TenantScoped extends Behavior implements WriteBehavior
 			}
 
 			$matches = [];
-			foreach ($query->fetchAll() as $row) {
+			foreach ($executor->fetchForVerification($query, $readback, array_values($aliases)) as $row) {
 				$stored = array_intersect_key($row, array_flip($aliases));
 				if (count($stored) !== count($keys)) {
 					throw AccessDeniedException::forUser($user);
@@ -348,7 +360,8 @@ final class TenantScoped extends Behavior implements WriteBehavior
 					// Collations and driver types can match in SQL without strict PHP equality.
 					$query = $this->tenantQuery($runtime, $collection, $tenant);
 					$query->select(...array_map($query->field(...), $fields ?: ['tenant_id']));
-					$row = $query->where($this->tupleCondition($query, $tuple))->fetchOne();
+					$query->where($this->tupleCondition($query, $tuple))->limit(1);
+					$row = $executor->fetchForVerification($query, $readback)[0] ?? null;
 					if (! is_array($row)) {
 						throw AccessDeniedException::forUser($user);
 					}

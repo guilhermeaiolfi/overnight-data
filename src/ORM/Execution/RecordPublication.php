@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace ON\Data\ORM\Execution;
 
 use function array_chunk;
-use function array_diff_key;
 use function array_fill_keys;
 use function array_intersect;
 use function array_intersect_key;
@@ -33,6 +32,7 @@ use function ON\Data\ORM\Support\collectionPrimaryKey;
 use function ON\Data\ORM\Support\collectionUniqueKeys;
 use function ON\Data\ORM\Support\extractKeyTuple;
 use function ON\Data\ORM\Support\specKey;
+use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\Query\Condition\ConditionTag;
 use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
 use ON\Database\Database;
@@ -152,18 +152,14 @@ final class RecordPublication
 		$this->effects[] = ['type' => 'ingest', 'record' => $record, 'values' => $values];
 	}
 
-	/** @return array{list<Record>, list<Record>} Matched records and records without a usable identity. */
-	public function matchBulkUpdate(Command $command, ConditionList $conditions): array
+	/** @return array<int, Record> */
+	public function bulkCandidates(CollectionInterface $collection, ConditionList $conditions): array
 	{
 		if ($this->memory === null) {
-			return [[], []];
+			return [];
 		}
 
-		$collection = $command->collection();
-		$slice = $this->extractCorrelationSlice($collection, $conditions);
-		$candidates = $this->collectCandidates($this->memory, $collection, $slice);
-
-		return $this->matchTrackedForBulkUpdate($collection, $candidates, $conditions);
+		return $this->collectCandidates($this->memory, $collection, $this->extractCorrelationSlice($collection, $conditions));
 	}
 
 	/**
@@ -180,18 +176,8 @@ final class RecordPublication
 		array $unidentifiable,
 		array $confirmationKey,
 		array $confirmedRows,
-		bool $hasFinalValues,
 	): void {
-		if ($this->memory === null) {
-			return;
-		}
-		foreach ($this->memory->indexedColumnsOf($collection) as $indexedColumns) {
-			if (array_intersect($indexedColumns, $updatedFields) !== []) {
-				$this->effects[] = ['type' => 'invalidate_collection', 'col' => $collection];
-
-				break;
-			}
-		}
+		$this->invalidateUpdatedIndexes($collection, $updatedFields);
 
 		if ($matched === [] && $unidentifiable === []) {
 			return;
@@ -203,17 +189,15 @@ final class RecordPublication
 		foreach ($confirmationKey === [] ? [] : $confirmedRows as $row) {
 			$tuple = extractKeyTuple($confirmationKey, $row);
 			if ($tuple !== null) {
-				$confirmedByKey[RecordStore::encodeTuple($tuple)] = $row;
+				$confirmedByKey[RecordStore::encodeTuple($tuple)] = true;
 			}
 		}
 		$publicationFields = array_fill_keys($updatedFields, true);
 		foreach ($groups as $group) {
-			$items = $hasFinalValues || $confirmationKey === []
+			$items = $confirmationKey === []
 				? $group['items']
 				: array_values(array_filter($group['items'], static fn (array $item): bool => isset($confirmedByKey[$item['encoded']])));
-			$rows = $hasFinalValues
-				? $confirmedByKey
-				: $this->selectTrackedRows($collection, $group['cols'], $items, fields: $updatedFields);
+			$rows = $this->selectTrackedRows($collection, $group['cols'], $items, fields: $updatedFields);
 			foreach ($group['items'] as $item) {
 				$row = $rows[$item['encoded']] ?? null;
 				if ($row === null) {
@@ -226,6 +210,81 @@ final class RecordPublication
 		}
 		foreach ([...$unidentifiable, ...$unstable] as $record) {
 			$this->stageRemoval($record, 'evict');
+		}
+	}
+
+	/**
+	 * A preselected record missing from RETURNING may have been changed by a trigger.
+	 * Without a preselection the locked rows themselves define the entire match set.
+	 *
+	 * @param array<int, Record> $candidates
+	 * @param list<string> $key
+	 * @param list<string> $updatedFields
+	 * @param list<array<string, mixed>> $rows
+	 */
+	public function stageBulkReadback(
+		Command $command,
+		array $candidates,
+		array $key,
+		array $updatedFields,
+		array $rows,
+		bool $preselected,
+	): void {
+		$removal = $command->logicalOperation === ChangeOperation::Delete;
+		if (! $removal) {
+			$this->invalidateUpdatedIndexes($command->collection(), $updatedFields);
+		}
+		if ($candidates === []) {
+			return;
+		}
+
+		$byKey = [];
+		foreach ($candidates as $record) {
+			$tuple = extractKeyTuple($key, $this->workingValues[spl_object_id($record)] ?? $record->fields());
+			if ($tuple === null) {
+				$this->stageRemoval($record, 'evict');
+
+				continue;
+			}
+			$byKey[RecordStore::encodeTuple($tuple)][] = $record;
+		}
+		$fields = array_fill_keys($updatedFields, true);
+		foreach ($rows as $row) {
+			$tuple = extractKeyTuple($key, $row);
+			if ($tuple === null) {
+				throw new RuntimeException("Incomplete UPDATE readback key on '{$command->collection()->getName()}'.");
+			}
+			$encoded = RecordStore::encodeTuple($tuple);
+			foreach ($byKey[$encoded] ?? [] as $record) {
+				if ($removal) {
+					$this->stageRemoval($record, 'remove');
+				} else {
+					$this->stageUpdate($record, array_intersect_key($row, $fields));
+				}
+			}
+			unset($byKey[$encoded]);
+		}
+		if ($preselected) {
+			foreach ($byKey as $records) {
+				foreach ($records as $record) {
+					$this->stageRemoval($record, 'evict');
+				}
+			}
+		}
+	}
+
+	/** @param list<string> $updatedFields */
+	private function invalidateUpdatedIndexes(CollectionInterface $collection, array $updatedFields): void
+	{
+		if ($this->memory === null) {
+			return;
+		}
+		foreach ($this->memory->indexedColumnsOf($collection) as $indexedColumns) {
+			if (array_intersect($indexedColumns, $updatedFields) !== []) {
+				$this->effects[] = ['type' => 'invalidate_collection', 'col' => $collection];
+
+				break;
+			}
 		}
 	}
 
@@ -345,45 +404,7 @@ final class RecordPublication
 			}
 		}
 
-		throw new LogicException("Database-generated UPDATE on '{$collection->getName()}' requires a stable unique key.");
-	}
-
-	/**
-	 * @param list<string> $key
-	 * @param list<string> $columns
-	 * @param list<array<string, mixed>> $returnedRows
-	 * @return list<array<string, mixed>>
-	 */
-	public function readGeneratedRows(CollectionInterface $collection, array $key, array $columns, array $returnedRows): array
-	{
-		$itemsByKey = [];
-		foreach ($returnedRows as $row) {
-			$tuple = extractKeyTuple($key, $row);
-			if ($tuple === null) {
-				throw new RuntimeException("Database-generated write returned an incomplete key on '{$collection->getName()}'.");
-			}
-			$itemsByKey[RecordStore::encodeTuple($tuple)] = ['tuple' => $tuple];
-		}
-
-		$rowsByKey = [];
-		foreach (array_chunk($itemsByKey, max(1, intdiv(400, count($key)))) as $chunk) {
-			$rows = $this->database->table($collection->getTable())
-				->select(...$columns)
-				->where(self::buildKeyChunkCondition($key, $chunk))
-				->fetchAll();
-			foreach ($rows as $row) {
-				$tuple = extractKeyTuple($key, $row);
-				if ($tuple !== null) {
-					$rowsByKey[RecordStore::encodeTuple($tuple)] = $row;
-				}
-			}
-		}
-		if (count($itemsByKey) !== count($returnedRows) || array_diff_key($itemsByKey, $rowsByKey) !== []) {
-			throw new RuntimeException("Database-generated write could not re-read all affected rows on '{$collection->getName()}'.");
-		}
-
-		// Preserve the order reported by RETURNING even when SELECT orders the keys differently.
-		return array_map(static fn (string $encoded): array => $rowsByKey[$encoded], array_keys($itemsByKey));
+		throw new LogicException("UPDATE readback on '{$collection->getName()}' requires a stable unique key.");
 	}
 
 	/**
@@ -585,7 +606,7 @@ final class RecordPublication
 	 * @param array<int, Record> $candidates
 	 * @return array{0: list<Record>, 1: list<Record>} [matchedRecords, unidentifiableRecords]
 	 */
-	private function matchTrackedForBulkUpdate(
+	public function matchTrackedForBulkUpdate(
 		CollectionInterface $col,
 		array $candidates,
 		ConditionList $whereConditions,

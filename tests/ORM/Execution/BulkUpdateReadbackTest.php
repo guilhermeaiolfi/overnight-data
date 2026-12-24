@@ -1,0 +1,194 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tests\ON\Data\ORM\Execution;
+
+use ON\Data\Behavior\BuiltinBehaviors;
+use ON\Data\Behavior\TenantResolverInterface;
+use ON\Data\Behavior\TenantScoped;
+use ON\Data\DataRuntime;
+use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Definitions;
+use ON\Data\ORM\Execution\Outcome;
+use ON\Data\ORM\Hook\CommandHook;
+use ON\Data\ORM\Hook\ReportHook;
+use ON\Data\ORM\Persistence\Session;
+use ON\Data\Policy\AllowAllPolicy;
+use ON\Data\Policy\Exception\AccessDeniedException;
+use function ON\Data\Query\x;
+use ON\Database\Database;
+use PDO;
+use PDOStatement;
+use PHPUnit\Framework\TestCase;
+use stdClass;
+
+final class BulkUpdateReadbackTest extends TestCase
+{
+	private BulkReadbackPdo $pdo;
+	private string $table;
+	private Session $session;
+	private CollectionInterface $items;
+
+	protected function setUp(): void
+	{
+		$this->pdo = $this->connect();
+		$this->table = 'bulk_items_' . bin2hex(random_bytes(5));
+		$this->pdo->exec("CREATE TABLE {$this->table} (id INT PRIMARY KEY, label VARCHAR(80) NOT NULL, tenant_id INT NOT NULL) ENGINE=InnoDB");
+		$this->pdo->exec("INSERT INTO {$this->table} VALUES (1, 'seed', 7), (2, 'seed', 7), (3, 'seed', 8)");
+
+		$runtime = DataRuntime::fromDatabase(Database::fromPdo($this->pdo));
+		$definitions = new Definitions();
+		$items = $definitions->collection($this->table)->primaryKey('id')->policy(AllowAllPolicy::class);
+		$items->field('id', 'int');
+		$items->field('label', 'string');
+		$definitions->use(TenantScoped::class);
+		$services = BuiltinBehaviors::resolver(runtime: $runtime, tenants: new class () implements TenantResolverInterface {
+			public function resolve(mixed $user): int|string|null
+			{
+				return 7;
+			}
+		});
+		$registry = $definitions->build($services);
+		$this->items = $registry->getCollection($this->table);
+		$this->session = $runtime->withServices($services)->forUser((object) ['id' => 1])->session($registry);
+	}
+
+	protected function tearDown(): void
+	{
+		if (isset($this->table)) {
+			$this->pdo->exec("DROP TABLE IF EXISTS {$this->table}");
+		}
+	}
+
+	public function testPlainUntrackedUpdateExecutesOneStatement(): void
+	{
+		$definitions = new Definitions();
+		$items = $definitions->collection($this->table)->primaryKey('id');
+		$items->field('id', 'int');
+		$items->field('label', 'string');
+		$registry = $definitions->build();
+		$session = new Session(Database::fromPdo($this->pdo), $registry);
+		$bulk = $session->bulk($registry->getCollection($this->table));
+		$bulk->where($bulk->field('id')->eq(1))->update(['label' => 'plain']);
+		$this->pdo->statements = [];
+
+		self::assertTrue($session->flush());
+		self::assertCount(1, $this->pdo->statements);
+		self::assertStringStartsWith('UPDATE ', $this->pdo->statements[0]);
+		self::assertSame(['plain', 'seed', 'seed'], $this->labels());
+	}
+
+	public function testTrackedRowsReuseTheLockedReadbackWithoutExpandingTheReport(): void
+	{
+		$this->pdo->exec("CREATE TRIGGER normalize_{$this->table} BEFORE UPDATE ON {$this->table} FOR EACH ROW SET NEW.label = UPPER(NEW.label)");
+		$dtos = $this->session->query($this->items)->to(stdClass::class)->writable($this->session)->fetchAll();
+		$byId = array_column($dtos, null, 'id');
+		self::assertCount(2, $byId);
+		$this->pdo->statements = [];
+		$outcome = $this->update('publish', [1, 3]);
+		self::assertSame([['id' => 1]], $outcome->rows);
+		self::assertSame('PUBLISH', $byId[1]->label);
+		self::assertSame('seed', $byId[2]->label);
+		self::assertNotNull($this->session->records()->find($this->items->getKey(2)));
+		self::assertSame(['PUBLISH', 'seed', 'seed'], $this->labels());
+		// Lock keys, update, read values, check scope and validate the tenant before commit.
+		self::assertCount(5, $this->pdo->statements);
+		$this->pdo->statements = [];
+		$this->session->flush();
+		self::assertSame([], $this->pdo->statements);
+	}
+
+	public function testMixedBatchRefreshesAnUnchangedRecordAcrossValidationChunks(): void
+	{
+		$values = array_map(static fn (int $id): string => "($id, 'seed', 7)", range(4, 129));
+		$this->pdo->exec("INSERT INTO {$this->table} VALUES " . implode(', ', $values));
+		$query = $this->session->query($this->items);
+		$dto = $query->where($query->field('id')->eq(1))->to(stdClass::class)->writable($this->session)->fetchOne();
+		$this->pdo->exec("UPDATE {$this->table} SET label = 'same' WHERE id = 1");
+		$this->pdo->statements = [];
+
+		$outcome = $this->update('same', range(1, 129));
+		self::assertSame(127, $outcome->affectedRows);
+		self::assertSame(128, $outcome->matchedRows);
+		self::assertSame('same', $dto->label);
+		self::assertCount(128, $outcome->rows);
+		self::assertNotContains(3, array_column($outcome->rows, 'id'));
+		self::assertCount(6, $this->pdo->statements);
+	}
+
+	public function testUnchangedMatchUsesCurrentTenantDespiteAnOlderSnapshot(): void
+	{
+		$this->pdo->exec('SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+		$other = $this->connect();
+		$this->session->on(CommandHook::BeforeExecute, function () use ($other): void {
+			self::assertTrue($this->pdo->inTransaction());
+			self::assertSame(8, $this->pdo->query("SELECT tenant_id FROM {$this->table} WHERE id = 3")->fetchColumn());
+			$other->exec("UPDATE {$this->table} SET tenant_id = 7, label = 'same' WHERE id = 3");
+		});
+
+		$outcome = $this->update('same', [3]);
+		self::assertSame(0, $outcome->affectedRows);
+		self::assertSame(1, $outcome->matchedRows);
+		self::assertSame([['id' => 3]], $outcome->rows);
+	}
+
+	public function testTriggerLeavingScopeRollsBackTheWholeBatch(): void
+	{
+		$this->pdo->exec("CREATE TRIGGER move_{$this->table} BEFORE UPDATE ON {$this->table} FOR EACH ROW SET NEW.tenant_id = IF(OLD.id = 2, 8, OLD.tenant_id)");
+		$dtos = $this->session->query($this->items)->to(stdClass::class)->writable($this->session)->fetchAll();
+
+		try {
+			$this->update('escape', [1, 2]);
+			self::fail('Expected the scope check to reject the batch.');
+		} catch (AccessDeniedException) {
+			self::assertFalse($this->pdo->inTransaction());
+			self::assertSame(['seed', 'seed', 'seed'], $this->labels());
+			self::assertSame(['seed', 'seed'], array_column($dtos, 'label'));
+		}
+	}
+
+	/** @param list<int> $ids */
+	private function update(string $label, array $ids): Outcome
+	{
+		$outcome = null;
+		$this->session->on(ReportHook::Committed, static function (array $outcomes) use (&$outcome): void {
+			$outcome = $outcomes[0] ?? null;
+		});
+		$bulk = $this->session->bulk($this->session->query($this->items));
+		$bulk->where(x()->in($bulk->field('id'), $ids))->update(['label' => $label]);
+		$this->session->flush();
+		self::assertInstanceOf(Outcome::class, $outcome);
+
+		return $outcome;
+	}
+
+	/** @return list<string> */
+	private function labels(): array
+	{
+		return $this->pdo->query("SELECT label FROM {$this->table} ORDER BY id")->fetchAll(PDO::FETCH_COLUMN);
+	}
+
+	private function connect(): BulkReadbackPdo
+	{
+		$dsn = getenv('ON_DATABASE_TEST_MYSQL_DSN');
+		if (! is_string($dsn) || $dsn === '') {
+			self::markTestSkipped('Set ON_DATABASE_TEST_MYSQL_DSN to run on MySQL.');
+		}
+
+		return new BulkReadbackPdo($dsn, getenv('ON_DATABASE_TEST_MYSQL_USER') ?: null, getenv('ON_DATABASE_TEST_MYSQL_PASSWORD') ?: null);
+	}
+}
+
+final class BulkReadbackPdo extends PDO
+{
+	/** @var list<string> */
+	public array $statements = [];
+
+	public function prepare(string $query, array $options = []): PDOStatement|false
+	{
+		$this->statements[] = $query;
+
+		return parent::prepare($query, $options);
+	}
+}

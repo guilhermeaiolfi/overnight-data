@@ -17,6 +17,7 @@ use InvalidArgumentException;
 use function is_int;
 use function is_string;
 use LogicException;
+use ON\Data\Database\WriteReadback;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Field\Generator\When;
 use ON\Data\Key;
@@ -311,55 +312,54 @@ final class CommandExecutor
 		if ($record !== null && $updateIdentity !== null) {
 			return $this->execIdentityUpdate($cmd, $record, $updateIdentity, $dbConditions, $postConditions, $resolvedValues, $generated, $verifyMatch);
 		}
-		$table = $col->getTable();
-		$readbackKey = $generated === []
-			? []
-			: $this->publication->stableUpdateKey($col, [...array_keys($resolvedValues), ...$generated]);
-
-		[$matchedTracked, $unidentifiableTracked] = $record === null
-			? $this->publication->matchBulkUpdate($cmd, $dbConditions)
-			: [[], []];
-
 		$updatedFields = [...array_keys($resolvedValues), ...$generated];
-		$verifyPostState = $guarded;
 		$returning = $this->mapReturningColumns($col, $cmd->returning->all());
-		if ($verifyPostState) {
+		if ($guarded) {
 			$returning = array_values(array_unique([...$returning, ...$col->getPrimaryKeyColumns()]));
 		}
-		if ($readbackKey !== []) {
-			$returning = \array_values(\array_unique([...$returning, ...$generated, ...$readbackKey]));
+		$readback = $returning !== [] || $generated !== [] ? WriteReadback::forBulkUpdate($this->database) : WriteReadback::Standard;
+		$locked = $readback === WriteReadback::Locked;
+		$readbackKey = $locked || $generated !== [] ? $this->publication->stableUpdateKey($col, $updatedFields) : [];
+		if ($generated !== []) {
+			$returning = array_values(array_unique([...$returning, ...$generated, ...$readbackKey]));
+		}
+
+		$candidates = $record === null ? $this->publication->bulkCandidates($col, $dbConditions) : [];
+		$unidentifiable = [];
+		if (! $locked && $candidates !== []) {
+			[$candidates, $unidentifiable] = $this->publication->matchTrackedForBulkUpdate($col, $candidates, $dbConditions);
+		}
+
+		$readbackColumns = $returning;
+		if ($readbackKey !== [] && ! in_array('*', $returning, true) && $candidates !== []) {
+			$fields = $cmd->logicalOperation === ChangeOperation::Delete ? [] : $updatedFields;
+			$readbackColumns = array_values(array_unique([...$returning, ...$readbackKey, ...$fields]));
 		}
 		$dbCmd = PersistenceCommand::update(
-			table: $table,
+			table: $col->getTable(),
 			values: $this->storage->encode($col, $resolvedValues),
 			conditions: $dbConditions,
 			all: $cmd->allowsAll(),
-			returning: $returning,
+			returning: $readbackColumns,
 		);
 
-		$writeResult = $this->database->execute($dbCmd);
+		$writeResult = $this->database->execute($readbackKey === [] ? $dbCmd : $dbCmd->readBackBy(...$readbackKey));
 		$affected = $writeResult->affectedRows;
-		if ($affected === 0 && $verifyMatch) {
+		$matched = $writeResult->matchedRows ?? $affected;
+		if ($matched === 0 && $verifyMatch) {
 			$this->access?->deny();
 		}
 		$returnedRows = $writeResult->rows;
-		$readbackColumns = $returning;
-		if ($readbackKey !== [] && $returnedRows !== []) {
-			if ($matchedTracked !== [] && $cmd->logicalOperation !== ChangeOperation::Delete && ! in_array('*', $returning, true)) {
-				$readbackColumns = array_values(array_unique([...$returning, ...$updatedFields]));
-			}
-			$returnedRows = $this->publication->readGeneratedRows($col, $readbackKey, $readbackColumns, $returnedRows);
-		}
-		if ($verifyPostState && $affected > 0) {
-			if (count($returnedRows) !== $affected) {
+		if ($guarded && $matched > 0) {
+			if (count($returnedRows) !== $matched) {
 				$this->access->deny();
 			}
-			$this->access->verifyRows($col, $scope, $returnedRows);
+			$this->access->verifyRows($col, $scope, $returnedRows, $readback);
 		}
 		$returnedRows = $this->decodeRows($col, $returnedRows);
 		$outcomeRows = $returnedRows !== []
 			? $returnedRows
-			: ($affected > 0 ? [$resolvedValues] : []);
+			: ($matched > 0 ? [$resolvedValues] : []);
 
 		if ($readbackColumns !== $returning) {
 			$outcomeFields = array_fill_keys($returning, true);
@@ -369,21 +369,30 @@ final class CommandExecutor
 		$outcome = new Outcome(
 			$cmd,
 			affectedRows: $affected,
-			matchedRows: $affected,
+			matchedRows: $matched,
 			rows: $outcomeRows,
 		);
 		$this->attempt->recordOutcome($outcome);
 
-		$confirmationKey = $readbackKey !== [] ? $readbackKey : ($verifyPostState ? $col->getPrimaryKeyColumns() : []);
-		if ($affected === 0 && ($confirmationKey === [] || $record !== null || $cmd->logicalOperation === ChangeOperation::Delete)) {
+		$preselected = ! $locked && $record === null && ($guarded || $generated !== []);
+		if ($matched === 0 && (! $preselected || $cmd->logicalOperation === ChangeOperation::Delete)) {
 			return $outcome;
 		}
 
-		if ($cmd->logicalOperation === ChangeOperation::Delete) {
+		if ($readbackKey !== [] && $record === null) {
+			$this->publication->stageBulkReadback(
+				$cmd,
+				$unidentifiable === [] ? $candidates : [...$candidates, ...$unidentifiable],
+				$readbackKey,
+				$updatedFields,
+				$returnedRows,
+				$preselected,
+			);
+		} elseif ($cmd->logicalOperation === ChangeOperation::Delete) {
 			if ($record !== null) {
 				$this->publication->stageDelete($cmd, $dbConditions);
 			} else {
-				$this->publication->stageBulkRemoval($matchedTracked, $unidentifiableTracked);
+				$this->publication->stageBulkRemoval($candidates, $unidentifiable);
 			}
 		} elseif ($record !== null) {
 			$this->publication->stageUpdate($record, array_replace($resolvedValues, $returnedRows[0] ?? []));
@@ -391,11 +400,10 @@ final class CommandExecutor
 			$this->publication->stageBulkUpdate(
 				$col,
 				$updatedFields,
-				$matchedTracked,
-				$unidentifiableTracked,
-				$confirmationKey,
+				$candidates,
+				$unidentifiable,
+				$guarded ? $col->getPrimaryKeyColumns() : [],
 				$returnedRows,
-				$readbackKey !== [],
 			);
 		}
 
