@@ -9,6 +9,8 @@ use LogicException;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use ON\Data\ORM\Persistence\Session;
+use ON\Data\ORM\Planning\Command;
+use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
 use ON\Database\Database;
@@ -87,6 +89,33 @@ final class CanonicalIdentityTest extends TestCase
 		self::assertTrue($session->flush());
 		self::assertSame(8, $created->internalRecord()->get('itemId'));
 		self::assertSame('B', $created->internalRecord()->get('id'));
+	}
+
+	public function testAliasWritesReachGuardsAndPublishOneLogicalIdentity(): void
+	{
+		$definitions = new Definitions();
+		$items = $definitions->collection('items')->primaryKey('itemId');
+		$items->field('itemId', 'int')->column('id');
+		$items->field('legacyId', 'int')->column('id');
+		$items->field('owner', 'int')->column('owner_id');
+		$items->field('legacyOwner', 'int')->column('owner_id');
+		$items = $definitions->build()->getCollection('items');
+		$command = Command::fromChangeSet(ChangeSet::create(new Record($items))->set('legacyOwner', 3));
+		self::assertSame(3, $command->values->get('owner'));
+		self::assertSame(3, $command->authorizedValues()['owner']);
+
+		$db = Database::sqliteMemory();
+		$db->sql('CREATE TABLE items (id INTEGER PRIMARY KEY, owner_id INTEGER)');
+		$session = new Session($db, $items->getRegistry());
+		$created = $session->create(['legacyId' => 7, 'owner' => 3, 'legacyOwner' => 3], $items);
+		$session->flush();
+		$row = $created->internalRecord();
+		self::assertSame(7, $row->key()->getValue());
+		$session->update(['legacyOwner' => 4], $items)->identity(7);
+		$session->flush();
+		self::assertSame(4, $row->get('owner'));
+		self::assertSame(4, $row->get('legacyOwner'));
+		self::assertSame(['id' => 7, 'owner_id' => 4], $db->fetchOne('SELECT * FROM items'));
 	}
 
 	public function testConflictingAliasesCannotOverwriteEachOtherDuringCreate(): void

@@ -714,7 +714,6 @@ final class Attempt
 			return $value;
 		}
 
-		$column = $field;
 		for ($i = count($this->outcomes) - 1; $i >= 0; $i--) {
 			$outcome = $this->outcomes[$i];
 			if (! $outcome->applied() || $outcome->command->record() !== $record) {
@@ -722,16 +721,15 @@ final class Attempt
 			}
 
 			$row = $outcome->firstRow();
-			if ($row !== null && array_key_exists($column, $row)) {
+			if ($row !== null && array_key_exists($field, $row)) {
 				$found = true;
 
-				return $row[$column];
+				return $row[$field];
 			}
 
 			$values = $outcome->command->values;
-			$input = $field;
-			if ($values->has($input)) {
-				$val = $values->get($input);
+			if ($values->has($field)) {
+				$val = $values->get($field);
 				if ($val instanceof ValueRef) {
 					// Última escrita foi ValueRef sem retorno em $row: nunca ressuscitar valor anterior obsoleto.
 					return null;
@@ -832,14 +830,12 @@ final class Attempt
 		if ($value->record->has($field)) {
 			return $value->record->get($field);
 		}
-		$column = $field;
 		foreach ($this->commands as $cmd) {
 			if ($cmd->kind !== ChangeOperation::Create || $cmd->record() !== $value->record) {
 				continue;
 			}
-			$input = $field;
-			if ($cmd->values->has($input)) {
-				$candidate = $cmd->values->get($input);
+			if ($cmd->values->has($field)) {
+				$candidate = $cmd->values->get($field);
 				// NULL is a placeholder for a generated key. Keep the record identity
 				// until the database supplies the key, even when both IDs are null.
 				if ($candidate === null) {

@@ -527,7 +527,8 @@ final readonly class SessionAccess
 
 			$unchecked = $matches;
 			foreach ($rows as $row) {
-				$tuple = array_values($this->storage->decode($col, $row));
+				$decoded = $this->storage->decode($col, $row);
+				$tuple = array_map(static fn (string $field) => $decoded[$field] ?? null, $col->getPrimaryKey());
 				foreach ($tuple as $value) {
 					if (! is_int($value) && ! is_string($value)) {
 						$unchecked = $matches;

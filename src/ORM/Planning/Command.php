@@ -371,8 +371,7 @@ final class Command
 	}
 
 	/**
-	 * Fields requiring authorization for user and inferred writes,
-	 * preservando campos do usuário mesmo que um behavior os sobrescreva posteriormente.
+	 * Fields requiring authorization retain their pre-enrichment values.
 	 *
 	 * @return array<string, mixed>
 	 */

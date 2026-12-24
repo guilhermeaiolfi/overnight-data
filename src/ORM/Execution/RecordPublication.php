@@ -202,9 +202,8 @@ final class RecordPublication
 		if ($this->memory === null) {
 			return;
 		}
-		$updatedNames = $updatedFields;
 		foreach ($this->memory->indexedFieldsOf($collection) as $indexedFields) {
-			if (array_intersect($indexedFields, $updatedNames) !== []) {
+			if (array_intersect($indexedFields, $updatedFields) !== []) {
 				$this->effects[] = ['type' => 'invalidate_collection', 'col' => $collection];
 
 				break;
@@ -306,7 +305,7 @@ final class RecordPublication
 		return $changes;
 	}
 
-	/** @return array<int, array<string, true>> Published columns by local record identity. */
+	/** @return array<int, array<string, true>> Published fields by local record identity. */
 	public function publish(): array
 	{
 		$memory = $this->memory;

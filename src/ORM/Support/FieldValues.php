@@ -63,6 +63,9 @@ final class FieldValues
 
 	private function assignedName(string $field): string
 	{
+		if (array_key_exists($field, $this->values)) {
+			return $field;
+		}
 		foreach ($this->collection?->getFieldAliases()[$field] ?? [] as $alias) {
 			if (array_key_exists($alias, $this->values)) {
 				return $alias;
