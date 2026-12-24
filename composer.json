@@ -11,7 +11,7 @@
     ],
     "require": {
         "php": ">=8.3",
-        "guilhermeaiolfi/overnight-database": "dev-portable-returning"
+        "guilhermeaiolfi/overnight-database": "dev-main"
     },
     "suggest": {
         "ext-intl": "Required for ON\\Data\\Behavior\\Slug Unicode normalization (alternatively install symfony/polyfill-intl-normalizer).",
