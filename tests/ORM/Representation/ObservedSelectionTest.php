@@ -13,6 +13,7 @@ use ON\Data\Schema\RelationLoadKnowledge as Coverage;
 use ON\Database\Database;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
+use RuntimeException;
 use stdClass;
 
 final class ObservedSelectionTest extends TestCase
@@ -142,6 +143,107 @@ final class ObservedSelectionTest extends TestCase
 		self::assertSame([], $session->representations->trackedOf($post)->relationBaselines['cover']['members']);
 	}
 
+	public function testFailedSecondBranchRestoresTrackedProjectionsAndAllowsRetry(): void
+	{
+		[$session, $posts, $images, $tags] = $this->fixture();
+		$store = $session->records();
+		$tracker = $session->representations;
+		$query = $session->query($posts);
+		$query->select($query->id);
+		$query->images->select('id', 'caption')->orderBy($query->images->id->asc());
+		$original = $query->to(stdClass::class)->writable($session)->fetchOne(1);
+		$owner = $tracker->recordOf($original);
+		$first = $tracker->recordOf($original->images[0]);
+		$baseline = $tracker->trackedOf($original)->relationBaselines;
+		self::assertSame(1, iterator_count($tracker->projectionsOf($owner)));
+		self::assertSame(1, iterator_count($tracker->projectionsOf($first)));
+		$tag = $store->ingest($tags, ['id' => 21, 'code' => 'old']);
+		$other = $store->ingest($tags, ['id' => 22, 'code' => 'new']);
+		$db = $session->database();
+		$db->sql("UPDATE images SET caption = 'changed' WHERE id = 14");
+		$db->sql("INSERT INTO images VALUES (17, 1, 'extra')");
+		$db->sql("INSERT INTO tags VALUES (21, 1, 'new')");
+		$query->tags->select('id', 'code');
+
+		try {
+			$query->fetchOne(1);
+			self::fail('The second branch must reject conflicting identities.');
+		} catch (RuntimeException $error) {
+			self::assertStringContainsString("Ambiguous unique key match on 'tags'", $error->getMessage());
+		}
+
+		self::assertSame($owner, $tracker->recordOf($original));
+		self::assertSame($baseline, $tracker->trackedOf($original)->relationBaselines);
+		self::assertSame(1, iterator_count($tracker->projectionsOf($owner)));
+		self::assertSame(1, iterator_count($tracker->projectionsOf($first)));
+		self::assertSame($first, $store->find($images->getKey(14)));
+		self::assertSame('a', $first->get('caption'));
+		self::assertNull($store->find($images->getKey(17)));
+		self::assertSame($baseline['images']['members'], $store->findBy($images, ['postId'], [1]));
+		self::assertSame(Coverage::Full, $store->coverage($images, ['postId'], [1]));
+		self::assertSame(Coverage::Unknown, $store->coverage($tags, ['postId'], [1]));
+		self::assertSame($other, $store->findUnique($tags, ['code'], ['new']));
+
+		$db->sql("UPDATE tags SET code = 'old' WHERE id = 21");
+		$retry = $query->fetchOne(1);
+		self::assertSame($owner, $tracker->recordOf($retry));
+		self::assertSame($tag, $tracker->recordOf($retry->tags[0]));
+		self::assertSame($first, $tracker->recordOf($retry->images[0]));
+		self::assertSame('changed', $first->get('caption'));
+		self::assertSame([14, 15, 16, 17], array_column($retry->images, 'id'));
+		self::assertSame(Coverage::Full, $store->coverage($tags, ['postId'], [1]));
+	}
+
+	public function testFailedObservationRestoresPartialIndexAndDetachesLiveObjects(): void
+	{
+		[$session, $posts, $images, $tags] = $this->fixture();
+		$store = $session->records();
+		$tracker = $session->representations;
+		$query = $session->query($posts);
+		$query->select($query->id);
+		$query->images->select('id', 'caption');
+		$schema = $query->projection();
+		$owner = $store->ingest($posts, ['id' => 1]);
+		$previous = $store->ingest($images, ['id' => 15, 'postId' => 1]);
+		$store->markCoverage($images, ['postId'], [1], Coverage::Partial);
+		$store->ingest($tags, ['id' => 21, 'code' => 'old']);
+		$store->ingest($tags, ['id' => 22, 'code' => 'new']);
+		self::assertSame([$previous], $store->findBy($images, ['postId'], [1]));
+		self::assertSame(0, iterator_count($tracker->projectionsOf($owner)));
+
+		// Hold both objects alive so garbage collection cannot hide leaked attachments.
+		$child = (object) ['id' => 14, 'caption' => 'a'];
+		$dto = (object) ['id' => 1, 'images' => [$child]];
+		$rows = [['id' => 1, 'images' => [(array) $child]]];
+		$slice = ['fields' => ['postId'], 'values' => [1], 'coverage' => Coverage::Full];
+		$observations = [
+			['collection' => $images, 'rows' => [['id' => 14, 'postId' => 1]], 'slices' => [$slice]],
+			['collection' => $tags, 'rows' => [['id' => 21, 'code' => 'new', 'postId' => 1]], 'slices' => [$slice]],
+		];
+
+		try {
+			$session->trackObserved($query, $schema, $rows, [$dto], $observations);
+			self::fail('Only the second observation contains the conflicting tag.');
+		} catch (RuntimeException $error) {
+			self::assertStringContainsString("Ambiguous unique key match on 'tags'", $error->getMessage());
+		}
+
+		self::assertNull($tracker->trackedOf($dto));
+		self::assertNull($tracker->trackedOf($child));
+		self::assertSame(0, iterator_count($tracker->projectionsOf($owner)));
+		self::assertSame(1, $previous->get('postId'));
+		self::assertSame([$previous], $store->findBy($images, ['postId'], [1]));
+		self::assertSame(Coverage::Partial, $store->coverage($images, ['postId'], [1]));
+		self::assertNull($store->find($images->getKey(14)));
+
+		$observations[1]['rows'][0]['code'] = 'old';
+		$session->trackObserved($query, $schema, $rows, [$dto], $observations);
+		self::assertSame($owner, $tracker->recordOf($dto));
+		self::assertSame([$tracker->recordOf($child)], $store->findBy($images, ['postId'], [1]));
+		self::assertFalse($previous->has('postId'));
+		self::assertSame(Coverage::Full, $store->coverage($images, ['postId'], [1]));
+	}
+
 	private function fixture(): array
 	{
 		$definitions = new Definitions();
@@ -156,13 +258,19 @@ final class ObservedSelectionTest extends TestCase
 		$images->field('postId', 'int')->column('post_id')->nullable(true);
 		$images->field('caption', 'string');
 		$images->belongsTo('post', 'posts')->innerKey('postId')->outerKey('id')->nullable(true);
+		$posts->hasMany('tags', 'tags')->innerKey('id')->outerKey('postId');
+		$tags = $definitions->collection('tags')->primaryKey('id')->unique('code');
+		$tags->field('id', 'int');
+		$tags->field('postId', 'int')->column('post_id');
+		$tags->field('code', 'string');
 		$registry = $definitions->build();
 		$database = Database::sqliteMemory();
+		$database->sql('CREATE TABLE tags (id INTEGER PRIMARY KEY, post_id INTEGER, code TEXT UNIQUE)');
 		$database->sql('CREATE TABLE posts (id INTEGER PRIMARY KEY)');
 		$database->sql('CREATE TABLE images (id INTEGER PRIMARY KEY, post_id INTEGER, caption TEXT)');
 		$database->sql('INSERT INTO posts VALUES (1), (2)');
 		$database->sql("INSERT INTO images VALUES (14, 1, 'a'), (15, 1, 'b'), (16, 1, 'c')");
 
-		return [new Session($database, $registry), $registry->getCollection('posts'), $registry->getCollection('images')];
+		return [new Session($database, $registry), $registry->getCollection('posts'), $registry->getCollection('images'), $registry->getCollection('tags')];
 	}
 }
