@@ -14,6 +14,7 @@ use function is_string;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\RelationCardinality;
 use ON\Data\Definition\Relation\RelationInterface;
+use ON\Data\Definition\Relation\RelationSchema;
 use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Planning\ExpectedAffectedRows;
@@ -362,17 +363,21 @@ function planForeignKey(
  *
  * @return array{through: CollectionInterface, ownerKey: array<string, string>, targetKey: array<string, string>}
  */
-function m2mColumnMaps(RelationInterface $relation): array
+function m2mColumnMaps(RelationSchema $toPivot, RelationSchema $toTarget): array
 {
-	$owner = relationOwnerCollection($relation);
-	$target = $relation->getCollection();
-	$foreignKeys = $relation->getForeignKeySpecs();
-	[$ownerKey, $targetKey] = $foreignKeys;
-	$throughCol = $owner->getRegistry()->getCollection($ownerKey->owningCollection);
-
 	return [
-		'through' => $throughCol,
-		'ownerKey' => zipRelationColumns($throughCol, $ownerKey->owningFields, $owner, $ownerKey->referencedFields),
-		'targetKey' => zipRelationColumns($throughCol, $targetKey->owningFields, $target, $targetKey->referencedFields),
+		'through' => $toPivot->target,
+		'ownerKey' => zipRelationColumns(
+			$toPivot->target,
+			$toPivot->keys->getRightFields(),
+			$toPivot->source,
+			$toPivot->keys->getLeftFields(),
+		),
+		'targetKey' => zipRelationColumns(
+			$toTarget->source,
+			$toTarget->keys->getLeftFields(),
+			$toTarget->target,
+			$toTarget->keys->getRightFields(),
+		),
 	];
 }

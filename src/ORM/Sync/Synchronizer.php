@@ -24,8 +24,10 @@ use const JSON_THROW_ON_ERROR;
 use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\AbstractRelation;
+use ON\Data\Definition\Relation\ReferenceSide;
 use ON\Data\Definition\Relation\RelationCardinality;
 use ON\Data\Definition\Relation\RelationInterface;
+use ON\Data\Definition\Relation\RelationSchemaResolverInterface;
 use ON\Data\Key;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\ORM\Persistence\Session;
@@ -236,8 +238,14 @@ final class Synchronizer
 				$phases[] = ++$phase;
 				$relation = $item['owner']->collection->getRelation($item['change']->relation);
 				$collections = [];
-				foreach ($relation->getForeignKeySpecs() as $spec) {
-					$collections[$spec->owningCollection] = true;
+				if ($relation instanceof RelationSchemaResolverInterface && ! $relation->isDynamic()) {
+					$link = $relation->resolveSchema();
+					$affected = $link->referenceSide === ReferenceSide::SOURCE ? $link->source : $link->target;
+					$collections[$affected->getName()] = true;
+				} else {
+					foreach ($relation->getForeignKeySpecs() as $spec) {
+						$collections[$spec->owningCollection] = true;
+					}
 				}
 				foreach (array_keys($collections ?: [$relation->getCollection()->getName() => true]) as $name) {
 					$this->collectivePhases[$name][] = $phase;

@@ -251,3 +251,9 @@ Each cached relation branch is its own query source. When a query is copied, rel
 - Separate-query correlation uses `IN` (simple keys) or per-parent `OR`/`AND` (composite keys), chunked by parent-key batch (default 100); see [Batch size and separate-query correlation](#batch-size-and-separate-query-correlation).
 - Writable query export records relation membership completeness as Full (unqualified load) or Partial (relation `where` / `limit` / `offset`, or an active restricting collection `Scope` on the relation's target or membership collections). Only Full collections may remove absent members on Session sync.
 - Future relation branch configuration should stay loader-owned and branch-local rather than moving relation-specific rules into the registry or generic runtime.
+
+## Many-to-many links
+
+The loader follows the owner-to-pivot and pivot-to-target schemas for batched reads, joins and correlated subqueries. The pivot keeps its own identity when observed by a session. ORM navigation and writes use the same logical field pairs, independently of the presence or order of DDL foreign key specifications.
+
+For set-valued writes with a separate pivot ID, declare a unique key over the pair of endpoint keys and enforce it in the database. This lets replacement keep an existing link and its extra fields when inserting the requested set.

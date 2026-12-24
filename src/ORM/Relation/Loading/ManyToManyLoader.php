@@ -21,8 +21,12 @@ final readonly class ManyToManyLoader implements RelationLoaderInterface
 			throw new RuntimeException('ManyToManyLoader requires M2MRelation.');
 		}
 
-		['through' => $through, 'ownerKey' => $ownerKey, 'targetKey' => $targetKey] = m2mColumnMaps($relation);
-		$targetCol = $relation->getCollection();
+		$toTarget = $relation->getThrough()->resolveSchema();
+		['through' => $through, 'ownerKey' => $ownerKey, 'targetKey' => $targetKey] = m2mColumnMaps(
+			$relation->resolveSchema(),
+			$toTarget,
+		);
+		$targetCol = $toTarget->target;
 
 		$ownerTuple = readScalarTuple($ownerRow, array_values($ownerKey), $index);
 		if ($ownerTuple === null) {

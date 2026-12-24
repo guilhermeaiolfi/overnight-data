@@ -101,6 +101,24 @@ final class RecordPublication
 		}
 	}
 
+	/** @param array<string, mixed> $values Existing row recovered after a conflict. */
+	public function stageExisting(Record $provisional, array $values): void
+	{
+		$collection = $provisional->collection;
+		$key = collectionPrimaryKey($collection);
+		$tuple = $key === [] ? null : extractKeyTuple($key, $values);
+		$known = $tuple === null ? null : $this->memory?->findUnique($collection, $key, $tuple);
+		if ($known !== null && $this->stillOccupies($known, $key, $tuple)) {
+			// Commands may still reference the provisional record until publication.
+			$this->workingValues[spl_object_id($provisional)] = $values;
+			$this->stageInsert($known, $values);
+
+			return;
+		}
+
+		$this->stageInsert($provisional, $values);
+	}
+
 	/** @param array<string, mixed> $values */
 	public function stageInsert(Record $record, array $values): void
 	{

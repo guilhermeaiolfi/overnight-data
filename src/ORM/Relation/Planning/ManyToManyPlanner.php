@@ -58,7 +58,10 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 		bool $ignoreIfExists,
 		RelationLink|RelationReplace $realized,
 	): void {
-		['through' => $through, 'ownerKey' => $ownerKey, 'targetKey' => $targetKey] = m2mColumnMaps($relation);
+		['through' => $through, 'ownerKey' => $ownerKey, 'targetKey' => $targetKey] = m2mColumnMaps(
+			$relation->resolveSchema(),
+			$relation->getThrough()->resolveSchema(),
+		);
 		$target = $mutation->targets[0] ?? throw new RuntimeException('M2M link requires a target.');
 		$owner = $mutation->owner;
 		$ownerUpdate = $attempt->primaryCommandFor($owner);
@@ -105,7 +108,10 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 		Attempt $attempt,
 		RelationLink|RelationReplace $realized,
 	): void {
-		['through' => $through, 'ownerKey' => $ownerKey, 'targetKey' => $targetKey] = m2mColumnMaps($relation);
+		['through' => $through, 'ownerKey' => $ownerKey, 'targetKey' => $targetKey] = m2mColumnMaps(
+			$relation->resolveSchema(),
+			$relation->getThrough()->resolveSchema(),
+		);
 		$target = $mutation->targets[0] ?? throw new RuntimeException('M2M unlink requires a target.');
 		[$joinMap] = $this->mergeEndpointRefs($relation, $mutation->owner, $target, requireConfirmed: true);
 
@@ -139,7 +145,10 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 		Attempt $attempt,
 		RelationLink|RelationReplace $realized,
 	): void {
-		['through' => $through, 'ownerKey' => $ownerKey, 'targetKey' => $targetKey] = m2mColumnMaps($relation);
+		['through' => $through, 'ownerKey' => $ownerKey, 'targetKey' => $targetKey] = m2mColumnMaps(
+			$relation->resolveSchema(),
+			$relation->getThrough()->resolveSchema(),
+		);
 		$nonSharedTarget = array_diff_key($targetKey, $ownerKey);
 		if ($nonSharedTarget === []) {
 			throw new RuntimeException("M2M relation '{$relation->getName()}' has no non-shared target key columns.");
@@ -198,7 +207,10 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 		array $targetPending = [],
 		bool $requireConfirmed = false,
 	): array {
-		['through' => $through, 'ownerKey' => $ownerKey, 'targetKey' => $targetKey] = m2mColumnMaps($relation);
+		['through' => $through, 'ownerKey' => $ownerKey, 'targetKey' => $targetKey] = m2mColumnMaps(
+			$relation->resolveSchema(),
+			$relation->getThrough()->resolveSchema(),
+		);
 		$values = mapRefs($owner, $ownerKey);
 		$agreements = [];
 		foreach ($ownerPending as $col => $_) {

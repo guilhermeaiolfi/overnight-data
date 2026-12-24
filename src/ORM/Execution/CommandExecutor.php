@@ -217,6 +217,7 @@ final class CommandExecutor
 		$writeResult = $this->database->executeInsert($dbCmd, collectionUniqueKeys($col), $autoIncrement, $sequence);
 		$affected = $writeResult->affectedRows;
 
+		$fetched = null;
 		$returnedRow = $writeResult->firstRow() ?? [];
 		if ($missingPk !== null && ! isset($returnedRow[$missingPk])) {
 			if ($affected > 0 && $writeResult->generatedId !== null) {
@@ -260,7 +261,11 @@ final class CommandExecutor
 			$generatedKey = $col->getKey($pkVal);
 		}
 
-		$this->publication->stageInsert($record, $resolved);
+		if ($fetched !== null && $cmd->ignoresIfExists()) {
+			$this->publication->stageExisting($record, $resolved);
+		} else {
+			$this->publication->stageInsert($record, $resolved);
+		}
 
 		$outcome = new Outcome(
 			$cmd,

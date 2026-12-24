@@ -37,13 +37,15 @@ final class M2MLoader extends AbstractLoader
 		$definition = $this->definition($relation);
 
 		$through = $this->through($relation, $definition);
-		$parentToThrough = $definition->getKeyPairing();
-		$throughToTarget = $through->getKeyPairing();
+		$toPivot = $definition->resolveSchema();
+		$toTarget = $through->resolveSchema();
+		$parentToThrough = $toPivot->keys;
+		$throughToTarget = $toTarget->keys;
 		$parent = $branch->getParent();
 
-		$query = $runtime->createQuery($relation->getCollection());
+		$query = $runtime->createQuery($toTarget->target);
 		$throughSource = $query->join(
-			$through->getCollection(),
+			$toPivot->target,
 			$definition->isNullable() ? JoinType::LEFT : JoinType::INNER,
 			$this->throughJoinName($relation, $query),
 		);
@@ -55,25 +57,25 @@ final class M2MLoader extends AbstractLoader
 		$throughInnerAliases = [];
 		$throughAliasesByField = [];
 
-		foreach ($through->getInnerKeys() as $fieldName) {
+		foreach ($parentToThrough->getRightFields() as $fieldName) {
 			$alias = $runtime->selectAuxiliaryColumn($branch, $throughSource->field($fieldName));
 			$throughInnerAliases[] = $alias;
 			$throughAliasesByField[$fieldName] = $alias;
 		}
 
-		$throughCollection = $through->getCollection();
-		$targetCollection = $relation->getCollection();
+		$throughCollection = $toPivot->target;
+		$targetCollection = $toTarget->target;
 		$observing = $runtime->isObserving();
 		$throughColumnMap = [];
 		$throughRequiredFields = [];
 
 		if ($observing) {
 			$throughPkFields = $throughCollection->hasPrimaryKey() ? $throughCollection->getPrimaryKey() : [];
-			$throughRequiredFields = $throughPkFields !== [] ? $throughPkFields : $through->getInnerKeys();
+			$throughRequiredFields = $throughPkFields !== [] ? $throughPkFields : $parentToThrough->getRightFields();
 			$throughObservedFields = array_values(array_unique([
 				...$throughPkFields,
-				...$through->getInnerKeys(),
-				...$through->getOuterKeys(),
+				...$parentToThrough->getRightFields(),
+				...$throughToTarget->getLeftFields(),
 			]));
 
 			foreach ($throughObservedFields as $fieldName) {
@@ -178,32 +180,32 @@ final class M2MLoader extends AbstractLoader
 		$definition = $this->definition($relation);
 
 		$through = $this->through($relation, $definition);
-		$parentToThrough = $definition->getKeyPairing();
-		$throughToTarget = $through->getKeyPairing();
+		$toPivot = $definition->resolveSchema();
+		$toTarget = $through->resolveSchema();
 
 		$source = $relation->getParentSource();
 		$type = $definition->isNullable() ? JoinType::LEFT : JoinType::INNER;
 		$query = $relation->getQuery();
 
 		$throughSource = $query->join(
-			$through->getCollection(),
+			$toPivot->target,
 			$type,
 			$this->throughJoinName($relation, $query),
 			$source,
 		);
-		$throughSource->preserveParentWhenScoped($through->getCollection(), $definition->getCollection());
+		$throughSource->preserveParentWhenScoped($toPivot->target, $toTarget->target);
 
-		RelationKeyQuery::addJoinConditions($parentToThrough, $throughSource, $source);
+		RelationKeyQuery::addJoinConditions($toPivot->keys, $throughSource, $source);
 
 		$target = $query->join(
-			$definition->getCollection(),
+			$toTarget->target,
 			$type,
 			implode('.', $relation->getPath()),
 			$throughSource,
 		);
-		$target->preserveParentWhenScoped($through->getCollection(), $definition->getCollection());
+		$target->preserveParentWhenScoped($toPivot->target, $toTarget->target);
 
-		RelationKeyQuery::addJoinConditions($throughToTarget, $target, $throughSource);
+		RelationKeyQuery::addJoinConditions($toTarget->keys, $target, $throughSource);
 
 		return $target;
 	}
@@ -211,25 +213,27 @@ final class M2MLoader extends AbstractLoader
 	public function correlate(RelationRef $relation): SelectQuery
 	{
 		$definition = $this->definition($relation);
-		$through = $definition->getThrough();
+		$through = $this->through($relation, $definition);
+		$toPivot = $definition->resolveSchema();
+		$toTarget = $through->resolveSchema();
 		$parentQuery = $relation->getQuery();
-		$target = $parentQuery->related($definition->getCollection());
+		$target = $parentQuery->related($toTarget->target);
 		$leftSource = $relation->getParentRelation() ?? $parentQuery;
 
 		$throughSource = $target->join(
-			$through->getCollection(),
+			$toPivot->target,
 			JoinType::INNER,
 			implode('.', $relation->getPath()) . '@through',
 		);
 
 		RelationKeyQuery::addJoinConditions(
-			$through->getKeyPairing()->reverse(),
+			$toTarget->keys->reverse(),
 			$throughSource,
 			$target,
 		);
 
 		RelationKeyQuery::correlateRightToLeft(
-			$definition->getKeyPairing(),
+			$toPivot->keys,
 			$target,
 			$throughSource,
 			$leftSource,

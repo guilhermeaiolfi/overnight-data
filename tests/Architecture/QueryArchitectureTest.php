@@ -524,8 +524,8 @@ final class QueryArchitectureTest extends TestCase
 		self::assertStringContainsString('executeSeparateByReferences(', $abstractLoaderContents);
 
 		$m2mContents = (string) file_get_contents(dirname(__DIR__, 2) . '/src/Query/Relation/Loader/M2MLoader.php');
-		self::assertStringContainsString('$definition->getKeyPairing()', $m2mContents);
-		self::assertStringContainsString('$through->getKeyPairing()', $m2mContents);
+		self::assertStringContainsString('$definition->resolveSchema()', $m2mContents);
+		self::assertStringContainsString('$through->resolveSchema()', $m2mContents);
 		self::assertStringNotContainsString('addM2MConditions(', $m2mContents);
 		self::assertStringContainsString('RelationKeyQuery::addJoinConditions(', $m2mContents);
 		self::assertStringContainsString('executeSeparateByReferences(', $m2mContents);
