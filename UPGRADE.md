@@ -22,6 +22,8 @@ Configure custom field conversions once with `ON\Data\ORM\Persistence\Session`'s
 
 Update `guilhermeaiolfi/overnight-database` to a revision containing `67d5129` before enabling the V2 session. Individual writes use its key-based readback methods. Review the [write guarantees and driver options](docs/orm/v2.md#updates-by-identity) before relying on affected-row counts or retrying a failed transaction.
 
+An execution hook reading a written field through `provisionalField()` now gets the observed value even when the outcome projection omits that field. For collective updates, allow for batched reads of tracked records before publication. Declare database-generated fields and review [collective write semantics](docs/orm/v2.md#relationship-coverage-and-field-conversion) and [tenant validation](docs/behaviors.md) when migrating hooks.
+
 Check schema diffs for custom relations. A `HasMany` with no persistence planner now contributes its declared foreign key. A derived relation that owns no physical constraint should return `[]` from `getForeignKeySpecs()`, as `FirstOfManyRelation` does. An explicit `foreignKey(false)` can suppress a shared constraint, so use it only when that suppression is intended.
 
 Move relation `loader()` and `persistencePlanner()` settings to `metadata('query.loader', ...)` and `metadata('orm.planner', ...)`. Replace default methods on custom relation classes with [exact-class metadata](docs/definition-extension-guide.md#relation-loaders-and-planners). An explicit `null` disables fallback. Consumers now validate handlers when resolving them. Relation definitions no longer expose `getLoader()` or `getPersistencePlanner()`. The query's `RelationRef::getLoader()` still returns the runtime loader.

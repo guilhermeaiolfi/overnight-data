@@ -6,7 +6,9 @@ namespace ON\Data\ORM\Execution;
 
 use function array_chunk;
 use function array_diff_key;
+use function array_fill_keys;
 use function array_intersect;
+use function array_intersect_key;
 use function array_key_exists;
 use function array_keys;
 use function array_map;
@@ -165,36 +167,24 @@ final class RecordPublication
 	}
 
 	/**
-	 * @param array<string, mixed> $values
-	 * @param list<string> $generated
+	 * @param list<string> $updatedFields
 	 * @param list<Record> $matched
 	 * @param list<Record> $unidentifiable
-	 * @param list<string> $readbackKey
-	 * @param list<array<string, mixed>> $returnedRows
+	 * @param list<string> $confirmationKey
+	 * @param list<array<string, mixed>> $confirmedRows
 	 */
 	public function stageBulkUpdate(
 		CollectionInterface $collection,
-		array $values,
-		array $generated,
+		array $updatedFields,
 		array $matched,
 		array $unidentifiable,
-		array $readbackKey,
-		array $returnedRows,
+		array $confirmationKey,
+		array $confirmedRows,
+		bool $hasFinalValues,
 	): void {
 		if ($this->memory === null) {
 			return;
 		}
-		$rowsByKey = [];
-		if ($readbackKey !== []) {
-			foreach ($returnedRows as $row) {
-				$tuple = extractKeyTuple($readbackKey, $row);
-				if ($tuple !== null) {
-					$rowsByKey[RecordStore::encodeTuple($tuple)] = $row;
-				}
-			}
-		}
-
-		$updatedFields = [...array_keys($values), ...$generated];
 		foreach ($this->memory->indexedColumnsOf($collection) as $indexedColumns) {
 			if (array_intersect($indexedColumns, $updatedFields) !== []) {
 				$this->effects[] = ['type' => 'invalidate_collection', 'col' => $collection];
@@ -203,25 +193,38 @@ final class RecordPublication
 			}
 		}
 
-		foreach ($matched as $record) {
-			$publishedValues = $values;
-			if ($readbackKey !== []) {
-				$current = $this->workingValues[spl_object_id($record)] ?? $record->fields();
-				$tuple = extractKeyTuple($readbackKey, $current);
-				if ($tuple === null) {
-					$unidentifiable[] = $record;
+		if ($matched === [] && $unidentifiable === []) {
+			return;
+		}
+
+		// The pre-write match finds candidates. Triggers can skip or modify their writes.
+		[$groups, $unstable] = $this->groupTrackedByKey($collection, $matched, $updatedFields, $confirmationKey);
+		$confirmedByKey = [];
+		foreach ($confirmationKey === [] ? [] : $confirmedRows as $row) {
+			$tuple = extractKeyTuple($confirmationKey, $row);
+			if ($tuple !== null) {
+				$confirmedByKey[RecordStore::encodeTuple($tuple)] = $row;
+			}
+		}
+		$publicationFields = array_fill_keys($updatedFields, true);
+		foreach ($groups as $group) {
+			$items = $hasFinalValues || $confirmationKey === []
+				? $group['items']
+				: array_values(array_filter($group['items'], static fn (array $item): bool => isset($confirmedByKey[$item['encoded']])));
+			$rows = $hasFinalValues
+				? $confirmedByKey
+				: $this->selectTrackedRows($collection, $group['cols'], $items, fields: $updatedFields);
+			foreach ($group['items'] as $item) {
+				$row = $rows[$item['encoded']] ?? null;
+				if ($row === null) {
+					$this->stageRemoval($item['record'], 'evict');
 
 					continue;
 				}
-				$row = $rowsByKey[RecordStore::encodeTuple($tuple)] ?? null;
-				if ($row === null) {
-					continue;
-				}
-				$publishedValues = array_replace($values, $row);
+				$this->stageUpdate($item['record'], array_intersect_key($row, $publicationFields));
 			}
-			$this->stageUpdate($record, $publishedValues);
 		}
-		foreach ($unidentifiable as $record) {
+		foreach ([...$unidentifiable, ...$unstable] as $record) {
 			$this->stageRemoval($record, 'evict');
 		}
 	}
@@ -590,7 +593,7 @@ final class RecordPublication
 		[$groups, $unidentifiable] = $this->groupTrackedByKey($col, $candidates);
 		$matched = [];
 		foreach ($groups as $group) {
-			$matchedKeys = $this->selectTrackedKeys($col, $group['cols'], $group['items'], $whereConditions);
+			$matchedKeys = $this->selectTrackedRows($col, $group['cols'], $group['items'], $whereConditions);
 			foreach ($group['items'] as $item) {
 				if (isset($matchedKeys[$item['encoded']])) {
 					$matched[] = $item['record'];
@@ -615,7 +618,7 @@ final class RecordPublication
 
 		[$groups, $unidentifiable] = $this->groupTrackedByKey($col, $candidates);
 		foreach ($groups as $group) {
-			$survivingKeys = $this->selectTrackedKeys($col, $group['cols'], $group['items']);
+			$survivingKeys = $this->selectTrackedRows($col, $group['cols'], $group['items']);
 			foreach ($group['items'] as $item) {
 				if (! isset($survivingKeys[$item['encoded']])) {
 					$this->stageRemoval($item['record'], 'remove');
@@ -631,17 +634,26 @@ final class RecordPublication
 
 	/**
 	 * @param array<int, Record> $candidates
+	 * @param list<string> $updatedFields
+	 * @param list<string> $requiredKey
 	 * @return array{array<string, array{cols: list<string>, items: list<array{record: Record, tuple: list<int|string>, encoded: string}>}>, list<Record>}
 	 */
-	private function groupTrackedByKey(CollectionInterface $col, array $candidates): array
-	{
+	private function groupTrackedByKey(
+		CollectionInterface $col,
+		array $candidates,
+		array $updatedFields = [],
+		array $requiredKey = [],
+	): array {
 		$groups = [];
 		$unidentifiable = [];
-		$uniqueKeys = collectionUniqueKeys($col);
+		$uniqueKeys = $requiredKey === [] ? collectionUniqueKeys($col) : [$requiredKey];
 
-		foreach ($candidates as $oid => $rec) {
-			$fields = $this->workingValues[$oid] ?? $rec->fields();
+		foreach ($candidates as $rec) {
+			$fields = $this->workingValues[spl_object_id($rec)] ?? $rec->fields();
 			foreach ($uniqueKeys as $keyCols) {
+				if (array_intersect($keyCols, $updatedFields) !== []) {
+					continue;
+				}
 				$tuple = extractKeyTuple($keyCols, $fields);
 				if ($tuple !== null) {
 					$spec = specKey($keyCols);
@@ -665,20 +677,22 @@ final class RecordPublication
 	/**
 	 * @param list<string> $keyCols
 	 * @param list<array{record: Record, tuple: list<int|string>, encoded: string}> $items
-	 * @return array<string, true>
+	 * @param list<string> $fields
+	 * @return array<string, array<string, mixed>>
 	 */
-	private function selectTrackedKeys(
+	private function selectTrackedRows(
 		CollectionInterface $collection,
 		array $keyCols,
 		array $items,
 		?ConditionList $whereConditions = null,
+		array $fields = [],
 	): array {
 		$colCount = count($keyCols);
 		$chunkSize = $colCount === 1 ? 200 : max(1, min(100, intdiv(400, $colCount)));
-		$selectedKeys = [];
+		$selectedRows = [];
 
 		foreach (array_chunk($items, $chunkSize) as $chunk) {
-			$select = $this->database->table($collection->getTable())->select(...$keyCols);
+			$select = $this->database->table($collection->getTable())->select(...$keyCols, ...$fields);
 			$storedKeys = array_map(fn (array $item): array => [
 				'tuple' => array_values($this->storage->encode($collection, array_combine($keyCols, $item['tuple']))),
 			], $chunk);
@@ -689,14 +703,15 @@ final class RecordPublication
 
 			$rows = $select->fetchAll();
 			foreach ($rows as $row) {
-				$tuple = extractKeyTuple($keyCols, $this->storage->decode($collection, $row));
+				$decoded = $this->storage->decode($collection, $row);
+				$tuple = extractKeyTuple($keyCols, $decoded);
 				if ($tuple !== null) {
-					$selectedKeys[RecordStore::encodeTuple($tuple)] = true;
+					$selectedRows[RecordStore::encodeTuple($tuple)] = $decoded;
 				}
 			}
 		}
 
-		return $selectedKeys;
+		return $selectedRows;
 	}
 
 	/**

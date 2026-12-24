@@ -320,6 +320,7 @@ final class CommandExecutor
 			? $this->publication->matchBulkUpdate($cmd, $dbConditions)
 			: [[], []];
 
+		$updatedFields = [...array_keys($resolvedValues), ...$generated];
 		$verifyPostState = $guarded;
 		$returning = $this->mapReturningColumns($col, $cmd->returning->all());
 		if ($verifyPostState) {
@@ -342,9 +343,12 @@ final class CommandExecutor
 			$this->access?->deny();
 		}
 		$returnedRows = $writeResult->rows;
+		$readbackColumns = $returning;
 		if ($readbackKey !== [] && $returnedRows !== []) {
-			// Read the final state by a stable key after any database-side effects.
-			$returnedRows = $this->publication->readGeneratedRows($col, $readbackKey, $returning, $returnedRows);
+			if ($matchedTracked !== [] && $cmd->logicalOperation !== ChangeOperation::Delete && ! in_array('*', $returning, true)) {
+				$readbackColumns = array_values(array_unique([...$returning, ...$updatedFields]));
+			}
+			$returnedRows = $this->publication->readGeneratedRows($col, $readbackKey, $readbackColumns, $returnedRows);
 		}
 		if ($verifyPostState && $affected > 0) {
 			if (count($returnedRows) !== $affected) {
@@ -357,6 +361,11 @@ final class CommandExecutor
 			? $returnedRows
 			: ($affected > 0 ? [$resolvedValues] : []);
 
+		if ($readbackColumns !== $returning) {
+			$outcomeFields = array_fill_keys($returning, true);
+			$outcomeRows = array_map(static fn (array $row): array => array_intersect_key($row, $outcomeFields), $outcomeRows);
+		}
+
 		$outcome = new Outcome(
 			$cmd,
 			affectedRows: $affected,
@@ -365,7 +374,8 @@ final class CommandExecutor
 		);
 		$this->attempt->recordOutcome($outcome);
 
-		if ($affected === 0) {
+		$confirmationKey = $readbackKey !== [] ? $readbackKey : ($verifyPostState ? $col->getPrimaryKeyColumns() : []);
+		if ($affected === 0 && ($confirmationKey === [] || $record !== null || $cmd->logicalOperation === ChangeOperation::Delete)) {
 			return $outcome;
 		}
 
@@ -380,12 +390,12 @@ final class CommandExecutor
 		} else {
 			$this->publication->stageBulkUpdate(
 				$col,
-				$resolvedValues,
-				$generated,
+				$updatedFields,
 				$matchedTracked,
 				$unidentifiableTracked,
-				$readbackKey,
+				$confirmationKey,
 				$returnedRows,
+				$readbackKey !== [],
 			);
 		}
 
