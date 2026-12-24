@@ -6,6 +6,34 @@ Use este índice para retomar uma conversa. **Decidir** indica uma escolha abert
 
 O [guia da V2](../orm/v2.md) descreve o comportamento atual. As [propostas](proposals/README.md) detalham desenhos mais maduros. Os exemplos de API abaixo são ilustrativos.
 
+## Retomada da branch `v2-loader-rethink` em 24/12/2026
+
+**Próximo passo sugerido** — começar pela [proposta 0004, nós e origens](proposals/0004-representation-nodes-and-sources.md#where-to-resume). Usar dois posts com a mesma tag 10 em posições 1 e 4. A pergunta em aberto é como associar cada item da lista à sua ocorrência no pivô e à tag compartilhada.
+
+1. Partir do [teste de projeção M2M](../../tests/ORM/Persistence/PivotLinkTest.php). A seleção de `tags.name` já alcança o destino correto, preserva o pivô e não carrega a outra referência. Acrescentar um autor achatado e verificar que as chaves internas continuam invisíveis.
+2. Mapear `tags[].position` a cada vínculo e `tags[].name` ao registro compartilhado. Testar leitura e destino de escrita sem fechar uma API pública de edição do pivô (E6).
+3. Cobrir lista vazia, página filtrada, dois aliases de leitura e rollback no segundo ramo. Depois, experimentar um campo calculado externo e quatro níveis com um passo dinâmico. Medir consultas por destino e lote (L7).
+
+**Base já disponível.** `20a45e4e` introduziu coleções internas genéricas e o cache de Registry v3. `7da1ee8e` integrou [RelationOrigin](../../src/Schema/RelationOrigin.php) à projeção, carga, navegação e escrita. Reutilizar a origem para derivar dependências, sem repetir caminhos. Os commits até `1d3000b1` consolidaram campos lógicos em chaves, sessão, comandos, hooks e publicação. Consultar o [guia de migração](../../UPGRADE.md) e regenerar caches antigos.
+
+**Integração pendente.** A base comum com `V2` é `17ee7239`. Na retomada, conferir `git log --oneline HEAD..origin/V2`. Em `f064994b` havia sete commits exclusivos de V2. Antes de integrar, conciliar as guardas de tenant, a releitura de operações coletivas e os hooks de exclusão com os campos lógicos. Nesta branch ainda existe `previousRows()`. Em V2, `b972834e` substituiu essa inspeção por registros afetados autorizados nos hooks de exclusão. Revisar E4 e I3 à luz dessa diferença. A integração não foi feita.
+
+### Ambiente para continuar em outra máquina
+
+Usar PHP 8.3+, Composer e PDO SQLite. Em um clone existente com o remoto `origin`, a primeira troca para a branch pode ser feita com `git fetch origin` e `git switch --track origin/v2-loader-rethink`. Se a branch já existir localmente, usar `git switch v2-loader-rethink` e `git pull --ff-only`.
+
+`vendor/` e `composer.lock` são locais. Em instalação limpa, o Composer resolveu ON Database `dev-main` em `b98b300`. Três testes de contagem de SQL falharam em `PreviousRowsTest` e `BulkWriteConditionsTest`. Com a revisão `67d5129`, o `composer check` passou nos dois ambientes sem alterar `composer.json`. Foram 2.070 testes, 70.562 asserções e 24 testes ignorados.
+
+```sh
+composer install
+composer update "guilhermeaiolfi/overnight-database:dev-main#67d512926ce45cf527a1c317745f16ee1d8872d0" --no-audit
+composer check
+```
+
+O segundo comando fixa a revisão apenas no lock local. Rever essa dependência ao integrar V2. Para os testes de MySQL, configurar `ON_DATABASE_TEST_MYSQL_DSN`, `ON_DATABASE_TEST_MYSQL_USER` e `ON_DATABASE_TEST_MYSQL_PASSWORD` em um banco de testes.
+
+Ver também as [prioridades da revisão do ORM](#prioridades-da-revisão-do-orm-em-24122026), especialmente a ordem de `findBy()` após rollback.
+
 ## Definições e vínculos
 
 - [x] **D1 · [RelationSchema implementado](../definition-extension-guide.md#structural-links).** Um vínculo simples, orientado, entre duas coleções, com pareamento de campos das definições, lado da referência e cardinalidade estrutural no sentido percorrido. Separar a cardinalidade apresentada pela relação. Em `latestImage`, várias imagens podem corresponder e apenas uma é apresentada. Validar também 1:1, chaves compostas e referências a chaves únicas.
@@ -20,13 +48,13 @@ O [guia da V2](../orm/v2.md) descreve o comportamento atual. As [propostas](prop
 
 ## Leitura, memória e representações
 
-- [ ] **L1 · Desenhar o RecordStore compartilhado.** Record, RecordStore e ValueRef foram extraídos para [Record](../../src/Record). A sessão integra as observações lógicas da Query e usa um único `Record` por identidade dentro da sessão, inclusive para pivôs. Deixar o store validar e unir dados recebidos do loader. Testar uma linha parcial, outra mais completa, ausência versus `null`, valores contraditórios e isolamento entre registries. Revisar dependências de `ValueRef` apenas se dificultarem esse uso.
+- [ ] **L1 · Verificar a união de observações no RecordStore compartilhado.** Record, RecordStore e ValueRef foram extraídos para [Record](../../src/Record). A sessão integra as observações lógicas da Query e usa um único `Record` por identidade dentro da sessão, inclusive para pivôs. Deixar o store validar e unir dados recebidos do loader. Testar uma linha parcial, outra mais completa, ausência versus `null`, valores contraditórios e isolamento entre registries. Revisar dependências de `ValueRef` apenas se dificultarem esse uso.
 - [x] **L2 · [Campos lógicos no Record e nos índices](../../tests/ORM/Persistence/CanonicalIdentityTest.php).** A coleção mantém as chaves lógicas e físicas após o build. Os loaders enviam observações em campos lógicos diretamente ao store. A sessão converte linhas e resultados físicos na fronteira de execução.
 - [x] **L3 · [Atomicidade das cargas](../../tests/ORM/Representation/ObservedSelectionTest.php).** A sessão publica observações e rastreamento em conjunto. Se a segunda relação falha, a primeira recupera valores, índices, cobertura e referências. A mesma consulta pode ser repetida. Os [testes do store](../../tests/Record/AtomicRecordStoreTest.php) cobrem remoções e operações aninhadas.
 - [x] **L4 · [Seleção observada](../../tests/ORM/Representation/ObservedSelectionTest.php).** O ramo de execução monta o resultado. Cada representação gravável mantém os membros ordenados e a cobertura por caminho, inclusive para resultados vazios. Uma seleção singular filtrada não recebe outro alvo só porque a FK coincide.
 - [x] **L5 · Montagem das representações.** O schema orienta a hidratação e o rastreamento. As projeções podem compartilhar um registro sem compartilhar a seleção. Arrays e DTOs comuns dispensam o tracker. A recarga de derivações continua em L8.
-- [x] **L6 · [Navegação sem SQL](../../tests/Record/LinkNavigationTest.php).** O índice percorre um vínculo por vez. O loader pode compor vínculos ou implementar navegação própria. Sem informação suficiente para avaliar filtros ou derivações, a cobertura continua desconhecida.
-- [ ] **L7 · Decidir quando generalizar os loaders.** Manter os especializados inicialmente. Experimentar um carregador 1:1, 1:N e N:1, composição para M2M e agrupamento por destino para Morph. Medir JOIN versus consultas separadas, carga em lote, filtros, paginação por dono e deduplicação de alvos antes do limite. Preservar a extensão por metadados e o resolvedor de serviços.
+- [x] **L6 · [Navegação sem SQL](../../tests/Record/LinkNavigationTest.php).** O índice percorre um vínculo por vez. A navegação comum percorre a cadeia de origens, inclusive M2M, e detecta ciclos. Extensões podem fornecer navegação própria. Sem informação suficiente para avaliar filtros ou derivações, a cobertura continua desconhecida.
+- [ ] **L7 · Decidir quando generalizar os loaders.** Os loaders especializados já usam a origem, com JOIN no pivô e agrupamento por destino no Morph. Eles recusam caminhos maiores do que o plano suporta. Avaliar um executor comum para caminhos arbitrários. Medir JOIN versus consultas separadas, carga em lote, filtros, paginação por dono e deduplicação de alvos antes do limite. Preservar a extensão por metadados e o resolvedor de serviços.
 - [ ] **L8 · Decidir a recarga após o flush.** Se a imagem 16 sair, como descobrir a 15 respeitando escopos e ordenação? Comparar recarga automática em lote com modo manual que informe a desatualização. Definir padrão, custo, momento da consulta, invalidação conservadora e falhas após commit. Limitar o trabalho às seleções observadas. Considerar atualização explícita sem escrita.
 - [ ] **L9 · Decidir a API para o desenvolvedor.** Distinguir consultar, adotar um objeto externo e pedir atualização de uma relação. Verificar quem usa `Session::loadRelation()` antes de decidir sua visibilidade. Evitar exigir que a aplicação monte ramos de carga ou opere o navegador do ORM.
 - [ ] **L10 · Retomar a [proposta de schema reutilizável](proposals/0001-representation-schema-as-reusable-model.md).** Reabrir uma consulta a partir da projeção, definir o executor e o cache de `projection()`, testar aliases, expressões e campos achatados. Avaliar serialização entre requisições separadamente. A [proposta arquivada de carga](proposals/archive/0003-load-graph-and-schema-as-place.md) também adiou unificar `requireFields()` na raiz e nos ramos.
