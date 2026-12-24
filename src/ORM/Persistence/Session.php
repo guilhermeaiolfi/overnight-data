@@ -269,7 +269,7 @@ final class Session implements Hooks, ObservedWritableResultHandler
 		foreach ($observations as $entry) {
 			$this->bindCollection($entry['collection']);
 		}
-		$this->records->atomicRead(fn () => $this->representations->atomicRead(function () use (
+		$this->records->atomic(fn () => $this->representations->atomicRead(function () use (
 			$query,
 			$schema,
 			$rawRows,
@@ -737,6 +737,7 @@ final class Session implements Hooks, ObservedWritableResultHandler
 			throw new LogicException('A flush is already in progress on this Session.');
 		}
 
+		$this->records->assertCanFlush();
 		$this->flushInProgress = true;
 
 		try {

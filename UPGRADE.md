@@ -4,6 +4,8 @@
 
 ## V2 development branch
 
+- Replace `RecordStore::atomicRead()` with `RecordStore::atomic()`. Nested store operations now have independent rollback scopes. Do not flush inside a store operation.
+
 - Import `Record`, `RecordStore` and `ValueRef` from `ON\Data\Record`. Regenerate the Composer autoloader. Collections now expose `getUniqueKeys()` for logical fields and `getUniqueKeyColumns()` for physical columns, with the primary key first when present. Record rows still use column names in this migration step.
 
 - Built-in relations expose structural links via `RelationSchemaResolverInterface`. Existing direct implementations of `RelationInterface` can opt in. See the [extension guide](docs/definition-extension-guide.md#structural-links).

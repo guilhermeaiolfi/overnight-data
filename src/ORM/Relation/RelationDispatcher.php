@@ -39,7 +39,7 @@ final class RelationDispatcher
 
 		$target = $relation->getCollection();
 
-		return $memory->atomicRead(static function () use ($result, $target, $memory): array {
+		return $memory->atomic(static function () use ($result, $target, $memory): array {
 			$records = [];
 			foreach ($result['rows'] as $row) {
 				$fields = [];

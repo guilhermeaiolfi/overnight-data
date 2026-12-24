@@ -99,8 +99,10 @@ final class Record
 	{
 		$values = $this->confirmedValues;
 		$key = $this->key;
+		$deleted = $this->deleted;
 
-		return function () use ($values, $key): void {
+		return function () use ($values, $key, $deleted): void {
+			$this->deleted = $deleted;
 			$this->confirmedValues = $values;
 			$this->key = $key;
 		};

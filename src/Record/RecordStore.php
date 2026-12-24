@@ -6,6 +6,7 @@ namespace ON\Data\Record;
 
 use function array_diff;
 use function array_replace;
+use function array_reverse;
 use function array_values;
 use Closure;
 use function count;
@@ -48,8 +49,8 @@ final class RecordStore
 	/** @var array<int, array{unique: array<string, string>, secondary: array<string, string>}> */
 	private array $indexedKeysByOid = [];
 
-	/** @var array<int, array{Record, ?Closure}>|null Apenas identidades tocadas durante uma leitura. */
-	private ?array $readJournal = null;
+	/** @var array<int|string, Closure(): void>|null First change to each record, membership or slice in the current scope. */
+	private ?array $journal = null;
 
 	/** @var ?Closure(Key): void */
 	private ?Closure $checkUnpublishedIdentity = null;
@@ -63,11 +64,20 @@ final class RecordStore
 	public function isolateUnpublishedWrites(Closure $checkIdentity): Closure
 	{
 		$this->assertCanPublishRead();
+		$this->assertCanFlush();
 		$this->checkUnpublishedIdentity = $checkIdentity;
 
 		return function (): void {
 			$this->checkUnpublishedIdentity = null;
 		};
+	}
+
+	/** @internal */
+	public function assertCanFlush(): void
+	{
+		if ($this->journal !== null) {
+			throw new LogicException('Cannot flush during an atomic record operation.');
+		}
 	}
 
 	/** @internal */
@@ -78,32 +88,55 @@ final class RecordStore
 		}
 	}
 
-	public function atomicRead(Closure $read): mixed
+	/**
+	 * Roll back store mutations in place, including changes made by successful nested scopes.
+	 *
+	 * @template T
+	 * @param Closure(): T $operation
+	 * @return T
+	 */
+	public function atomic(Closure $operation): mixed
 	{
 		$this->assertCanPublishRead();
-		if ($this->readJournal !== null) {
-			throw new LogicException('Nested publication of a read is not supported.');
-		}
-		$this->readJournal = [];
-		$coverage = $this->sliceCoverage;
+		$parent = $this->journal;
+		$collections = $this->collections;
+		$indexes = $this->declaredIndexes;
+		$this->journal = [];
 
 		try {
-			return $read();
+			$result = $operation();
 		} catch (Throwable $error) {
-			foreach ($this->readJournal as [$record]) {
-				$this->detach($record, false);
+			foreach (array_reverse($this->journal) as $restore) {
+				$restore();
 			}
-			foreach ($this->readJournal as [$record, $restore]) {
-				if ($restore !== null) {
-					$restore();
-					$this->index($record);
-				}
-			}
-			$this->sliceCoverage = $coverage;
+			$this->journal = $parent;
+			$this->collections = $collections;
+			$this->declaredIndexes = $indexes;
+			$this->rebuildIndexes();
 
 			throw $error;
-		} finally {
-			$this->readJournal = null;
+		}
+
+		if ($parent !== null) {
+			foreach ($this->journal as $key => $restore) {
+				$parent[$key] ??= $restore;
+			}
+		}
+		$this->journal = $parent;
+
+		return $result;
+	}
+
+	/** Rebuild only on rollback so successful reads never copy the full index maps. */
+	private function rebuildIndexes(): void
+	{
+		$this->uniqueIndexes = [];
+		$this->secondaryIndexes = [];
+		$this->indexedKeysByOid = [];
+		foreach ($this->records as $rows) {
+			foreach ($rows as $record) {
+				$this->index($record);
+			}
 		}
 	}
 
@@ -117,12 +150,9 @@ final class RecordStore
 
 	private function remember(Record $record): void
 	{
-		if ($this->readJournal === null) {
-			return;
+		if ($this->journal !== null) {
+			$this->journal[spl_object_id($record)] ??= $record->checkpoint();
 		}
-		$id = spl_object_id($record);
-		$this->readJournal[$id] ??= [$record,
-			isset($this->records[$this->collectionId($record->collection)][$id]) ? $record->checkpoint() : null];
 	}
 
 	/** Publica somente recortes concluídos. Cada observação reúne todos os lotes de um ramo. */
@@ -266,6 +296,7 @@ final class RecordStore
 	public function remove(Record $record): void
 	{
 		$this->assertCanPublishRead();
+		$this->remember($record);
 		$this->detach($record, downgradeFullSlices: false);
 		$record->markDeleted();
 	}
@@ -279,12 +310,19 @@ final class RecordStore
 			if ($entry !== null) {
 				foreach ($entry['secondary'] as $spec => $encoded) {
 					if (($this->sliceCoverage[$collectionId][$spec][$encoded] ?? null) === RelationCoverage::Full) {
-						unset($this->sliceCoverage[$collectionId][$spec][$encoded]);
+						$this->setCoverage($collectionId, $spec, $encoded, RelationCoverage::Unknown);
 					}
 				}
 			}
 		}
 
+		// Only a removal needs the previous membership order. Appends undo individually.
+		if ($this->journal !== null && ! isset($this->journal["order:$collectionId"])) {
+			$rows = $this->records[$collectionId] ?? [];
+			$this->journal["order:$collectionId"] = function () use ($collectionId, $rows): void {
+				$this->records[$collectionId] = $rows;
+			};
+		}
 		$this->deindex($record);
 		unset($this->records[$collectionId][$oid]);
 	}
@@ -344,13 +382,30 @@ final class RecordStore
 		$spec = $this->ensureIndex($collection, $columns);
 		$encoded = self::encodeTuple($values);
 
-		if ($coverage === RelationCoverage::Unknown) {
-			unset($this->sliceCoverage[$this->collectionId($collection)][$spec][$encoded]);
+		$this->setCoverage($this->collectionId($collection), $spec, $encoded, $coverage);
+	}
 
+	private function setCoverage(int $id, string $spec, string $tuple, RelationCoverage $coverage): void
+	{
+		$previous = $this->sliceCoverage[$id][$spec][$tuple] ?? RelationCoverage::Unknown;
+		if ($previous === $coverage) {
 			return;
 		}
-
-		$this->sliceCoverage[$this->collectionId($collection)][$spec][$encoded] = $coverage;
+		if ($this->journal !== null) {
+			$key = "slice:$id:" . strlen($spec) . ":$spec$tuple";
+			$this->journal[$key] ??= function () use ($id, $spec, $tuple, $previous): void {
+				if ($previous === RelationCoverage::Unknown) {
+					unset($this->sliceCoverage[$id][$spec][$tuple]);
+				} else {
+					$this->sliceCoverage[$id][$spec][$tuple] = $previous;
+				}
+			};
+		}
+		if ($coverage === RelationCoverage::Unknown) {
+			unset($this->sliceCoverage[$id][$spec][$tuple]);
+		} else {
+			$this->sliceCoverage[$id][$spec][$tuple] = $coverage;
+		}
 	}
 
 	/**
@@ -387,7 +442,14 @@ final class RecordStore
 	public function invalidateCollection(CollectionInterface $collection): void
 	{
 		$this->assertCanPublishRead();
-		unset($this->sliceCoverage[$this->collectionId($collection)]);
+		$id = $this->collectionId($collection);
+		if ($this->journal !== null && isset($this->sliceCoverage[$id])) {
+			$previous = $this->sliceCoverage[$id];
+			$this->journal["coverage:$id"] ??= function () use ($id, $previous): void {
+				$this->sliceCoverage[$id] = $previous;
+			};
+		}
+		unset($this->sliceCoverage[$id]);
 	}
 
 	public function countCollection(CollectionInterface $collection): int
@@ -473,7 +535,14 @@ final class RecordStore
 		$col = $record->collection;
 		$collectionId = $this->collectionId($col);
 		$oid = spl_object_id($record);
-		$this->records[$collectionId][$oid] = $record;
+		if (! isset($this->records[$collectionId][$oid])) {
+			if ($this->journal !== null) {
+				$this->journal["add:$oid"] ??= function () use ($collectionId, $oid): void {
+					unset($this->records[$collectionId][$oid]);
+				};
+			}
+			$this->records[$collectionId][$oid] = $record;
+		}
 		$this->seedDeclaredIndexes($col);
 
 		$uniqueEntries = [];

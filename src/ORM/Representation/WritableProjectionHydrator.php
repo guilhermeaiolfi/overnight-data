@@ -80,7 +80,7 @@ final readonly class WritableProjectionHydrator implements WritableResultHandler
 		RepresentationSchema $schema,
 		?Key $rootKey = null,
 	): void {
-		$this->session->records()->atomicRead(fn () => $this->session->representations->atomicRead(
+		$this->session->records()->atomic(fn () => $this->session->representations->atomicRead(
 			function () use ($representation, $schema, $rootKey): void {
 				$visited = [];
 				$this->hydrateObject($representation, $schema, [], $visited, $rootKey, confirmedFromStorage: false);

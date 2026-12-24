@@ -4,11 +4,13 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\ORM\Persistence;
 
+use LogicException;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use ON\Data\ORM\Execution\PostCommitException;
 use ON\Data\ORM\Hook\CommandHook;
 use ON\Data\ORM\Hook\FinishHook;
+use ON\Data\ORM\Hook\FlushHook;
 use ON\Data\ORM\Hook\ReportHook;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\ORM\Planning\Command;
@@ -23,6 +25,32 @@ use Throwable;
 #[RequiresPhpExtension('pdo_sqlite')]
 final class TransactionalSessionTest extends TestCase
 {
+	public function testAtomicStoreRejectsFlushBeforeHooksOrConsumingPendingWork(): void
+	{
+		[$database, $registry] = $this->postsDatabase();
+		$session = new Session($database, $registry);
+		$calls = 0;
+		$session->on(FlushHook::Before, static function () use (&$calls): void {
+			++$calls;
+		});
+		foreach ([false, true] as $pending) {
+			if ($pending) {
+				$session->create(['title' => 'Pending'], $registry->getCollection('posts'));
+			}
+
+			try {
+				$session->records()->atomic(fn () => $session->flush());
+				self::fail('Flush must not run inside an atomic store operation.');
+			} catch (LogicException $error) {
+				self::assertStringContainsString('Cannot flush', $error->getMessage());
+			}
+			self::assertSame(0, $calls);
+		}
+		self::assertTrue($session->flush());
+		self::assertSame(1, $calls);
+		self::assertSame(['title' => 'Pending'], $database->fetchOne('SELECT post_title AS title FROM app_posts'));
+	}
+
 	public function testAnEmptyFlushFinishesWithoutAnnouncingACommitOrReplayingTheLastBatch(): void
 	{
 		[$database, $registry] = $this->postsDatabase();

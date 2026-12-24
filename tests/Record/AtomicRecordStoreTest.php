@@ -1,0 +1,154 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tests\ON\Data\Record;
+
+use LogicException;
+use ON\Data\Definition\Definitions;
+use ON\Data\Record\Record;
+use ON\Data\Record\RecordStore;
+use ON\Data\Schema\RelationLoadKnowledge as Coverage;
+use PHPUnit\Framework\TestCase;
+use RuntimeException;
+
+final class AtomicRecordStoreTest extends TestCase
+{
+	public function testFailedBatchRestoresReferencesIndexesOrderAndCoverage(): void
+	{
+		$definitions = new Definitions();
+		$items = $definitions->collection('items')->primaryKey('id')->unique('code');
+		$items->field('id', 'int');
+		$items->field('owner', 'int');
+		$items->field('code', 'string');
+		$items = $definitions->build()->getCollection('items');
+		$store = new RecordStore();
+		$first = $store->ingest($items, ['code' => 'a', 'owner' => 7]);
+		$second = $store->ingest($items, ['code' => 'b', 'owner' => 7, 'id' => 2]);
+		$external = new Record($items);
+		$store->markCoverage($items, ['owner'], [7], Coverage::Full);
+		$indexes = $store->indexedColumnsOf($items);
+		$error = new RuntimeException('Later branch failed');
+
+		try {
+			$store->atomic(function () use ($store, $items, $first, $second, $external, $error): void {
+				$store->ingest($items, ['id' => 1, 'owner' => 8], $first);
+				$store->atomic(function () use ($store, $items, $first, $second, $external): void {
+					$store->remove($first);
+					$store->evict($second);
+					$store->ingest($items, ['code' => 'a', 'id' => 3], $external);
+					$store->invalidateCollection($items);
+					$store->findBy($items, ['owner', 'id'], [8, 1]);
+				});
+
+				throw $error;
+			});
+		} catch (RuntimeException $caught) {
+			self::assertSame($error, $caught);
+		}
+
+		self::assertFalse($first->isDeleted());
+		self::assertFalse($first->hasKey());
+		self::assertSame(7, $first->get('owner'));
+		self::assertSame([], $external->fields());
+		self::assertFalse($external->hasKey());
+		self::assertSame([$first, $second], $store->recordsOf($items));
+		self::assertSame($indexes, $store->indexedColumnsOf($items));
+		self::assertSame([$first, $second], $store->findBy($items, ['owner'], [7]));
+		self::assertSame(Coverage::Full, $store->coverage($items, ['owner'], [7]));
+		self::assertSame($first, $store->findUnique($items, ['code'], ['a']));
+		self::assertNull($store->find($items->getKey(3)));
+		self::assertSame($first, $store->atomic(fn () => $store->ingest($items, ['code' => 'a', 'id' => 1])));
+	}
+
+	public function testCaughtInnerFailureRestoresOuterChangesOnly(): void
+	{
+		$definitions = new Definitions();
+		$definitions->collection('items')->primaryKey('id')->field('id', 'int')->end()->field('name', 'string');
+		$items = $definitions->build()->getCollection('items');
+		$store = new RecordStore();
+		$record = $store->atomic(function () use ($store, $items): Record {
+			$row = $store->ingest($items, ['id' => 1, 'name' => 'outer']);
+
+			try {
+				$store->atomic(function () use ($store, $row): void {
+					$store->remove($row);
+
+					throw new RuntimeException('inner');
+				});
+			} catch (RuntimeException $error) {
+				self::assertSame('inner', $error->getMessage());
+			}
+
+			return $row;
+		});
+
+		self::assertSame($record, $store->find($items->getKey(1)));
+		self::assertFalse($record->isDeleted());
+		self::assertSame('outer', $record->get('name'));
+	}
+
+	public function testRetryAfterNestedEvictionAndFailedObservationRestoresTheOriginalSlice(): void
+	{
+		$definitions = new Definitions();
+		$definitions->collection('items')->primaryKey('id')->field('id', 'int')->end()->field('owner', 'int');
+		$items = $definitions->build()->getCollection('items');
+		$store = new RecordStore();
+		$row = $store->ingest($items, ['id' => 1, 'owner' => 7]);
+		$store->markCoverage($items, ['owner'], [7], Coverage::Full);
+		$empty = [['collection' => $items, 'rows' => [], 'slices' => [
+			['columns' => ['owner'], 'values' => [7], 'coverage' => Coverage::Full],
+		]]];
+
+		try {
+			$store->atomic(function () use ($row, $store, $items, $empty): void {
+				$store->identify($items->getKey(2));
+
+				try {
+					$store->atomic(function () use ($row, $store, $items): void {
+						$store->evict($row);
+						self::assertSame(Coverage::Unknown, $store->coverage($items, ['owner'], [7]));
+
+						throw new RuntimeException('inner');
+					});
+				} catch (RuntimeException $error) {
+					self::assertSame('inner', $error->getMessage());
+				}
+				self::assertSame(Coverage::Full, $store->coverage($items, ['owner'], [7]));
+				$store->observe($empty);
+				self::assertFalse($row->has('owner'));
+				$store->markCoverage($items, ['owner'], [7], Coverage::Partial);
+				$store->invalidateCollection($items);
+				$store->markCoverage($items, ['owner'], [9], Coverage::Full);
+
+				throw new RuntimeException('outer');
+			});
+		} catch (RuntimeException $error) {
+			self::assertSame('outer', $error->getMessage());
+		}
+		self::assertSame([$row], $store->recordsOf($items));
+		self::assertSame([$row], $store->findBy($items, ['owner'], [7]));
+		self::assertSame(Coverage::Full, $store->coverage($items, ['owner'], [7]));
+		self::assertSame(Coverage::Unknown, $store->coverage($items, ['owner'], [9]));
+		$store->atomic(fn () => $store->observe($empty));
+		self::assertFalse($row->has('owner'));
+	}
+
+	public function testAtomicScopesCannotOverlapUnpublishedWrites(): void
+	{
+		$store = new RecordStore();
+		$release = $store->isolateUnpublishedWrites(static fn () => null);
+
+		try {
+			$store->atomic(static fn () => self::fail('Unexpected publication'));
+		} catch (LogicException $error) {
+			self::assertStringContainsString('unpublished', $error->getMessage());
+		} finally {
+			$release();
+		}
+
+		$this->expectException(LogicException::class);
+		$this->expectExceptionMessage('Cannot flush');
+		$store->atomic(fn () => $store->isolateUnpublishedWrites(static fn () => null));
+	}
+}
