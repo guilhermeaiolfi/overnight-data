@@ -105,3 +105,11 @@ Only class names and plain values enter the cache. Each consumer checks its inte
 - Keep exported state as plain data only: scalars (`string`, `int`, `float`, `bool`), `null`, and non-cyclic arrays of plain data. Objects, closures, and resources are rejected on assignment and export.
 - Implementing only `FieldInterface` or `RelationInterface` without extending `DefinitionNode` is unsupported for registry export/restoration.
 - Do not create orphan stored nodes or clone `DefinitionNode` instances (`__clone()` throws `LogicException`).
+
+## Structural links
+
+Implement `RelationSchemaResolverInterface` on a relation that describes a directed link. On a `DefinitionNode` using `ResolvesRelationSchema`, implement `createSchema(array $sourceValues)` and return a `RelationSchema` with the source and target collections, logical field pairing, structural cardinality and `ReferenceSide`. The reference side carries the referencing fields even when DDL is disabled.
+
+Call `resolveSchema()` for a fixed link. Only built nodes cache the result. A dynamic extension overrides `isDynamic()` to return true and receives logical source values on every call to `resolveSchema($sourceValues)`. The extension defines which values it needs. For dynamic links, extend `AbstractRelation` directly or override any inherited static FK declarations and build checks. Schema tools and tenant validation have no source row. Query support for dynamic targets is separate.
+
+For `FirstOfMany`, the schema reports MANY and `getCardinality()` reports SINGLE. This derived relation contributes no foreign key. For M2M, `$relation->resolveSchema()` links the owner to the pivot and `$relation->getThrough()->resolveSchema()` links the pivot to the final target. Each link describes one pair of collections. Filters, ordering, loaders and planners stay on the declaration or its metadata.

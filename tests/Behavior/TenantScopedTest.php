@@ -18,6 +18,7 @@ use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\DefinitionInterface;
 use ON\Data\Definition\Definitions;
+use ON\Data\Definition\Exception\RelationException;
 use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Definition\MetadataTrait;
 use ON\Data\Definition\Registry;
@@ -74,6 +75,26 @@ final class TenantScopedTest extends TestCase
 
 		$this->t1 = (object) ['id' => 1, 'tenant' => 1];
 		$this->t2 = (object) ['id' => 2, 'tenant' => 2];
+	}
+
+	#[TestWith([false])]
+	#[TestWith([true])]
+	public function testInvalidReferenceReportsRelationDuringTenantValidation(bool $pivot): void
+	{
+		$defs = new Definitions();
+		$defs->use(TenantScoped::class);
+		$posts = $defs->collection('posts')->primaryKey('id')->field('id', 'int')->end();
+		if ($pivot) {
+			$defs->collection('tags')->primaryKey('id')->field('id', 'int');
+			$posts->manyToMany('related', 'tags')->innerKey('id')->outerKey('id')
+				->through('missing')->innerKey('post_id')->outerKey('tag_id');
+		} else {
+			$posts->hasMany('related', 'missing')->innerKey('id')->outerKey('post_id');
+		}
+
+		$this->expectException(RelationException::class);
+		$this->expectExceptionMessage('posts.related');
+		$this->buildRuntime($this->createPdo([]), $defs);
 	}
 
 	public function testInverseOnlyHasManyAndHasOnePreventCrossTenantReferencesWithoutBelongsTo(): void

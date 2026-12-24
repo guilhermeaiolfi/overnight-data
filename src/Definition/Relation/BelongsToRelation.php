@@ -13,8 +13,10 @@ use ON\Data\Support\DefinitionNode;
 /**
  * Belongs-to relation definition. Generates missing local foreign-key fields during {@see Definitions::build()}.
  */
-class BelongsToRelation extends AbstractRelation
+class BelongsToRelation extends AbstractRelation implements RelationSchemaResolverInterface
 {
+	use ResolvesRelationSchema;
+
 	/**
 	 * @param array<string, mixed> $values
 	 * @param array<string, array<string, mixed>> $rawChildren
@@ -109,22 +111,20 @@ class BelongsToRelation extends AbstractRelation
 		}
 	}
 
+	protected function createSchema(array $sourceValues): RelationSchema
+	{
+		return new RelationSchema(
+			$this->requireCollectionParent(static::class),
+			$this->getCollection(),
+			$this->getKeyPairing(),
+			RelationCardinality::SINGLE,
+			ReferenceSide::SOURCE,
+		);
+	}
+
 	public function getForeignKeySpecs(): array
 	{
-		$parent = $this->requireCollectionParent(static::class)->getName();
-
-		return [
-			new ForeignKeySpec(
-				owningCollection: $parent,
-				owningFields: $this->getInnerKeys(),
-				referencedCollection: $this->getCollectionName(),
-				referencedFields: $this->getOuterKeys(),
-				sourceLabel: $parent . '.' . $this->getName(),
-				enabled: $this->hasForeignKey(),
-				onDelete: $this->getExplicitOnDelete(),
-				onUpdate: $this->getExplicitOnUpdate(),
-			),
-		];
+		return [ForeignKeySpec::fromSchema($this->resolveSchema(), $this)];
 	}
 
 	public function foreignKeyOnOwner(): bool

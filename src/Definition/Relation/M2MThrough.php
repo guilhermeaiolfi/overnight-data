@@ -13,8 +13,10 @@ use ON\Data\Support\DefinitionNode;
 /**
  * Junction-table configuration for a {@see M2MRelation}.
  */
-class M2MThrough extends DefinitionNode
+class M2MThrough extends DefinitionNode implements RelationSchemaResolverInterface
 {
+	use ResolvesRelationSchema;
+
 	private ?RelationKeyPairing $keyPairing = null;
 
 	public function collection(string $collectionName): static
@@ -191,6 +193,17 @@ class M2MThrough extends DefinitionNode
 		return $this->keyPairing ??= RelationKeyPairing::from(
 			$this->getOuterKeys(),
 			$this->relation()->getOuterKeys(),
+		);
+	}
+
+	protected function createSchema(array $sourceValues): RelationSchema
+	{
+		return new RelationSchema(
+			$this->getCollection(),
+			$this->relation()->getCollection(),
+			$this->getKeyPairing(),
+			RelationCardinality::SINGLE,
+			ReferenceSide::SOURCE,
 		);
 	}
 

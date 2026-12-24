@@ -5,9 +5,11 @@ declare(strict_types=1);
 namespace ON\Data\Behavior;
 
 use InvalidArgumentException;
+use LogicException;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Exception\RelationException;
 use ON\Data\Definition\Relation\ForeignKeySpec;
 use ON\Data\Mapper\Representation\PhpRepresentation;
 use ON\Data\Mapper\Representation\StorageRepresentation;
@@ -69,7 +71,15 @@ final class TenantScoped extends Behavior implements WriteBehavior
 		$references = [];
 		foreach ($definitions->getCollections() as $source) {
 			foreach ($source->getRelations() as $relation) {
-				foreach ($relation->getForeignKeySpecs() as $spec) {
+				// Behavior validation runs before the final relation validation pass.
+				try {
+					$specs = $relation->getForeignKeySpecs();
+				} catch (InvalidArgumentException $error) {
+					throw new InvalidArgumentException("Invalid foreign key specification for {$source->getName()}.{$relation->getName()}.", 0, $error);
+				} catch (LogicException $error) {
+					throw new RelationException("Relation '{$source->getName()}.{$relation->getName()}': {$error->getMessage()}", 0, $error);
+				}
+				foreach ($specs as $spec) {
 					if ($spec->owningFields === [] || count($spec->owningFields) !== count($spec->referencedFields)) {
 						throw new InvalidArgumentException("Invalid foreign key specification for {$spec->sourceLabel}.");
 					}

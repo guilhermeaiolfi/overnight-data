@@ -12,8 +12,10 @@ use ON\Data\Support\DefinitionNode;
 /**
  * Has-one relation definition.
  */
-class HasOneRelation extends AbstractRelation implements RequiresEmptyTarget
+class HasOneRelation extends AbstractRelation implements RequiresEmptyTarget, RelationSchemaResolverInterface
 {
+	use ResolvesRelationSchema;
+
 	/**
 	 * @param array<string, mixed> $values
 	 * @param array<string, array<string, mixed>> $rawChildren
@@ -43,21 +45,19 @@ class HasOneRelation extends AbstractRelation implements RequiresEmptyTarget
 		parent::validate($context);
 	}
 
+	protected function createSchema(array $sourceValues): RelationSchema
+	{
+		return new RelationSchema(
+			$this->requireCollectionParent(static::class),
+			$this->getCollection(),
+			$this->getKeyPairing(),
+			RelationCardinality::SINGLE,
+			ReferenceSide::TARGET,
+		);
+	}
+
 	public function getForeignKeySpecs(): array
 	{
-		$parent = $this->requireCollectionParent(static::class)->getName();
-
-		return [
-			new ForeignKeySpec(
-				owningCollection: $this->getCollectionName(),
-				owningFields: $this->getOuterKeys(),
-				referencedCollection: $parent,
-				referencedFields: $this->getInnerKeys(),
-				sourceLabel: $parent . '.' . $this->getName(),
-				enabled: $this->hasForeignKey(),
-				onDelete: $this->getExplicitOnDelete(),
-				onUpdate: $this->getExplicitOnUpdate(),
-			),
-		];
+		return [ForeignKeySpec::fromSchema($this->resolveSchema(), $this)];
 	}
 }

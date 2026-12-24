@@ -12,8 +12,10 @@ use ON\Data\Definition\Exception\RelationException;
 /**
  * Many-to-many relation definition owning a lazy {@see M2MThrough} child configuration.
  */
-class M2MRelation extends AbstractRelation implements MembershipCollectionsInterface
+class M2MRelation extends AbstractRelation implements MembershipCollectionsInterface, RelationSchemaResolverInterface
 {
+	use ResolvesRelationSchema;
+
 	private ?RelationKeyPairing $keyPairing = null;
 
 	public function hasThrough(): bool
@@ -208,34 +210,22 @@ class M2MRelation extends AbstractRelation implements MembershipCollectionsInter
 		}
 	}
 
+	protected function createSchema(array $sourceValues): RelationSchema
+	{
+		return new RelationSchema(
+			$this->requireCollectionParent(static::class),
+			$this->getThrough()->getCollection(),
+			$this->getKeyPairing(),
+			RelationCardinality::MANY,
+			ReferenceSide::TARGET,
+		);
+	}
+
 	public function getForeignKeySpecs(): array
 	{
-		$parent = $this->requireCollectionParent(static::class)->getName();
-		$through = $this->getThrough();
-		$throughCollection = $through->getCollectionName();
-		$label = $parent . '.' . $this->getName();
-
 		return [
-			new ForeignKeySpec(
-				owningCollection: $throughCollection,
-				owningFields: $through->getInnerKeys(),
-				referencedCollection: $parent,
-				referencedFields: $this->getInnerKeys(),
-				sourceLabel: $label,
-				enabled: $this->hasForeignKey(),
-				onDelete: $this->getExplicitOnDelete(),
-				onUpdate: $this->getExplicitOnUpdate(),
-			),
-			new ForeignKeySpec(
-				owningCollection: $throughCollection,
-				owningFields: $through->getOuterKeys(),
-				referencedCollection: $this->getCollectionName(),
-				referencedFields: $this->getOuterKeys(),
-				sourceLabel: $label,
-				enabled: $this->hasForeignKey(),
-				onDelete: $this->getExplicitOnDelete(),
-				onUpdate: $this->getExplicitOnUpdate(),
-			),
+			ForeignKeySpec::fromSchema($this->resolveSchema(), $this),
+			ForeignKeySpec::fromSchema($this->getThrough()->resolveSchema(), $this),
 		];
 	}
 }

@@ -176,6 +176,18 @@ final class RelationDefinitionTest extends TestCase
 		self::assertSame(['tag_tenant_id', 'tag_slug'], $relation->getThrough()->getOuterKeys());
 		self::assertSame(RelationCardinality::MANY, $relation->getCardinality());
 		self::assertTrue($relation->isJunction());
+
+		$first = $relation->resolveSchema();
+		$second = $relation->getThrough()->resolveSchema();
+		self::assertSame($relation->getKeyPairing(), $first->keys);
+		self::assertSame($relation->getThrough()->getKeyPairing(), $second->keys);
+		self::assertSame($second, $relation->getThrough()->resolveSchema());
+		[$owner, $target] = $relation->getForeignKeySpecs();
+		self::assertSame(['article_tenant_id', 'article_slug'], $owner->owningFields);
+		self::assertSame(['tag_tenant_id', 'tag_slug'], $target->owningFields);
+		self::assertSame('article', $owner->referencedCollection);
+		self::assertSame('tag', $target->referencedCollection);
+		self::assertSame('article.tags', $target->sourceLabel);
 	}
 
 	public function testAbstractRelationKeyPairingTracksMutationsWhenAuthoringAndMemoizesWhenBuilt(): void

@@ -9,8 +9,10 @@ use ON\Data\Definition\Build\DefinitionBuildContext;
 /**
  * Has-many relation definition.
  */
-class HasManyRelation extends AbstractRelation
+class HasManyRelation extends AbstractRelation implements RelationSchemaResolverInterface
 {
+	use ResolvesRelationSchema;
+
 	public function foreignKeyOnOwner(): bool
 	{
 		return false;
@@ -27,21 +29,19 @@ class HasManyRelation extends AbstractRelation
 		return RelationCardinality::MANY;
 	}
 
+	protected function createSchema(array $sourceValues): RelationSchema
+	{
+		return new RelationSchema(
+			$this->requireCollectionParent(static::class),
+			$this->getCollection(),
+			$this->getKeyPairing(),
+			RelationCardinality::MANY,
+			ReferenceSide::TARGET,
+		);
+	}
+
 	public function getForeignKeySpecs(): array
 	{
-		$parent = $this->requireCollectionParent(static::class)->getName();
-
-		return [
-			new ForeignKeySpec(
-				owningCollection: $this->getCollectionName(),
-				owningFields: $this->getOuterKeys(),
-				referencedCollection: $parent,
-				referencedFields: $this->getInnerKeys(),
-				sourceLabel: $parent . '.' . $this->getName(),
-				enabled: $this->hasForeignKey(),
-				onDelete: $this->getExplicitOnDelete(),
-				onUpdate: $this->getExplicitOnUpdate(),
-			),
-		];
+		return [ForeignKeySpec::fromSchema($this->resolveSchema(), $this)];
 	}
 }

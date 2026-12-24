@@ -4,6 +4,8 @@
 
 ## V2 development branch
 
+- Built-in relations expose structural links via `RelationSchemaResolverInterface`. Existing direct implementations of `RelationInterface` can opt in. See the [extension guide](docs/definition-extension-guide.md#structural-links).
+
 Use `$session->records()` and `$session->relation($owner, $name)->attach($target)` or `detach($target)`. The public records property and the single-target shortcuts on Session were removed. Use `Plan` to add commands and `Enrich` to modify the current command in the transaction. Replace `Planning::write()` with a lookup via `primaryCommandFor()` and explicit command registration when needed. See the [hook boundaries](docs/orm/v2.md#hook-boundaries) for registry checks, rollback and nested creation.
 
 Use `$definition->assertBuilt($context)` directly and obtain fields from the logical query instead of `CollectionFieldSource`. Removed `RuntimeDefinition`, `WriteIntent::relatedPaths()`, `RepresentationSchema::representationForKey()` and the deprecated `ObjectExportException::writableRequiresStdClass()`. Pass a key directly to `identify()` and use `writableClassNotSupported()` for unsupported export classes. Check cached composite keys for repeated physical columns before upgrade.
