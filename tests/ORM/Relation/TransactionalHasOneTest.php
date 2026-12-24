@@ -165,7 +165,7 @@ final class TransactionalHasOneTest extends TestCase
 		[$database, $registry] = $this->fixture(uniqueInStorage: false);
 		$session = new Session($database, $registry);
 		$profiles = $registry->getCollection('profiles');
-		$session->load($profiles, ['id' => 1, 'user_id' => 10]);
+		$session->load($profiles, ['id' => 1, 'user' => 10]);
 		$session->update(['id' => 1, 'label' => 'Updated'], $profiles);
 		$session->create(['user' => 10], $profiles);
 
@@ -204,7 +204,7 @@ final class TransactionalHasOneTest extends TestCase
 		$users = $registry->getCollection('users');
 		$session = new Session($database, $registry);
 		$owner = $session->load($users, ['id' => 10]);
-		$session->load($registry->getCollection('profiles'), ['id' => 1, 'user_id' => 10]);
+		$session->load($registry->getCollection('profiles'), ['id' => 1, 'user' => 10]);
 		self::assertSame(RelationLoadKnowledge::Partial, $session->navigate($users->getRelation('profile'), $owner)['coverage']);
 
 		$handle = $session->relation($owner, 'profile');

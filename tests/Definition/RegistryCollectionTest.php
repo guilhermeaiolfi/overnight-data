@@ -127,7 +127,7 @@ final class RegistryCollectionTest extends TestCase
 		self::assertSame(['id', 'title'], $collection->getVisibleFields());
 		self::assertSame(['post_id', 'post_title'], $collection->getVisibleColumns());
 		self::assertSame('title', $collection->getFieldNameByColumn('post_title'));
-		self::assertSame('unknown', $collection->getFieldNameByColumn('unknown'));
+		self::assertNull($collection->getFieldNameByColumn('unknown'));
 		self::assertSame(
 			['id' => 10, 'title' => 'Hello', 'secret' => 'x'],
 			$collection->mapRowFromColumns(['post_id' => 10, 'post_title' => 'Hello', 'secret_value' => 'x']),

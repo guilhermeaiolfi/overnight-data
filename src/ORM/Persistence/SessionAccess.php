@@ -117,7 +117,7 @@ final readonly class SessionAccess
 			$col,
 			$action,
 			$this->execution?->user,
-			$identity === null ? null : $col->getKeyFromRecord($identity, false),
+			$identity === null ? null : $col->getKeyFromRecord($identity),
 			data: $data,
 			parent: $parent,
 			relation: $relation,

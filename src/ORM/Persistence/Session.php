@@ -67,6 +67,7 @@ use ON\Data\ORM\Write\WriteIntent;
 use ON\Data\Query\Result\ObservedWritableResultHandler;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\SelectQuery;
+use function ON\Data\Record\expandFieldAliases;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
 use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
@@ -550,7 +551,12 @@ final class Session implements Hooks, ObservedWritableResultHandler
 	public function load(CollectionInterface $collection, array $row, ?object $dto = null, ?RepresentationSchema $schema = null): Record
 	{
 		$this->bindCollection($collection);
-		$fields = $collection->mapRowFromColumns($row);
+		foreach ($row as $name => $_) {
+			if (! $collection->hasField($name)) {
+				throw new InvalidArgumentException("Unknown field '{$collection->getName()}.{$name}'.");
+			}
+		}
+		$fields = expandFieldAliases($collection, $row);
 		$record = $this->records->ingest($collection, $fields);
 		if ($dto !== null) {
 			$resolvedSchema = $schema ?? $this->defaultSchemaFor($collection);

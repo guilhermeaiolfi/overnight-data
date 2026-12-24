@@ -273,7 +273,7 @@ final class BulkBuilder
 		$translated = $translator->translateBulk(
 			$snapshot,
 			static fn (CollectionInterface $collection, FieldInterface $field, string $qualifier): FieldRef =>
-				new FieldRef($collection->getName(), $field->getName(), $field->getColumn(), $qualifier),
+				collectionFieldRef($collection, $field->getName(), $qualifier),
 		);
 
 		if (! $this->allowAll && ! ConditionList::hasEffectiveFilter($translated['userConditions'])) {

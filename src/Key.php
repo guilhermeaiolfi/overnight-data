@@ -85,12 +85,6 @@ final readonly class Key implements Stringable, JsonSerializable
 		return $this->values;
 	}
 
-	/** @return non-empty-array<string, string|int|float|bool> */
-	public function getColumnValues(): array
-	{
-		return array_combine($this->collection->getPrimaryKeyColumns(), $this->values);
-	}
-
 	public function getFieldValue(string $fieldName): string|int|float|bool
 	{
 		if (! array_key_exists($fieldName, $this->values)) {

@@ -171,7 +171,7 @@ final class CorrelatedPublicationTest extends TestCase
 		self::assertFalse($child->hasKey());
 		self::assertSame([], $database->fetchAll('SELECT id FROM posts WHERE author_id = 2'));
 		self::assertTrue($session->flush());
-		self::assertSame([['id' => $child->key()->getColumnValues()['id']]], $database->fetchAll('SELECT id FROM posts WHERE author_id = 2'));
+		self::assertSame([['id' => $child->key()->getValues()['id']]], $database->fetchAll('SELECT id FROM posts WHERE author_id = 2'));
 		self::assertSame(2, $child->internalRecord()->fields()['author']);
 	}
 

@@ -198,7 +198,7 @@ final readonly class WritableProjectionHydrator implements WritableResultHandler
 			// Adoption binds identity without importing any values from the external DTO.
 			$record = $confirmedFromStorage
 				? $this->session->records()->ingest($colDef, $loadedFields)
-				: $this->session->records()->identify($colDef->getKeyFromRecord($pkMap, false));
+				: $this->session->records()->identify($colDef->getKeyFromRecord($pkMap));
 			$recordsBySourceKey[$source->getPathKey()] = $record;
 
 			$recordId = spl_object_id($record);

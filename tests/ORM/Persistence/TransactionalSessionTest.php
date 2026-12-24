@@ -252,7 +252,7 @@ final class TransactionalSessionTest extends TestCase
 		$collection = $registry->getCollection('posts');
 		$tagRecords = $session->loadRelation($collection->getRelation('tags'), [$post->key()->getValue()]);
 		self::assertCount(1, $tagRecords);
-		self::assertSame($tag->key()->getColumnValues(), $tagRecords[0]->key()->getColumnValues());
+		self::assertSame($tag->key()->getValues(), $tagRecords[0]->key()->getValues());
 
 		$otherUser = $session->create(['name' => 'Grace'], $registry->getCollection('users'));
 		$session->relation($post, 'writer')->set($otherUser);

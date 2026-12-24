@@ -92,7 +92,7 @@ final class AttemptIdentityTest extends TestCase
 		$companies = $registry->getCollection('companies');
 		$next = $session->load($companies, ['id' => 6, 'name' => 'New company']);
 		foreach ([1, 3] as $id) {
-			$user = $session->load($users, ['id' => $id, 'company_id' => 5]);
+			$user = $session->load($users, ['id' => $id, 'companyId' => 5]);
 			$session->relation($user, 'company')->set($next);
 		}
 		$previousOwners = [];
@@ -169,7 +169,7 @@ final class AttemptIdentityTest extends TestCase
 		$session = new Session($database, $registry);
 		$users = $registry->getCollection('users');
 		$companies = $registry->getCollection('companies');
-		$user = $session->load($users, ['id' => 1, 'company_id' => 5]);
+		$user = $session->load($users, ['id' => 1, 'companyId' => 5]);
 		$next = $session->load($companies, ['id' => 6, 'name' => 'New company']);
 		$session->relation($user, 'company')->set($next);
 		$schema = new RepresentationSchema($users);

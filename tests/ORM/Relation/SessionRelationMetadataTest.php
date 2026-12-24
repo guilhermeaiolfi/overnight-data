@@ -180,7 +180,7 @@ final class SessionRelationMetadataTest extends TestCase
 		$owners = $registry->getCollection('owners');
 		$relation = $owners->getRelation('children');
 		$members = $session->loadRelation($relation, [10]);
-		$session->load($registry->getCollection('children'), ['id' => 2, 'owner_id' => 10]);
+		$session->load($registry->getCollection('children'), ['id' => 2, 'ownerId' => 10]);
 		self::assertSame(
 			['members' => $members, 'coverage' => RelationLoadKnowledge::Partial],
 			$session->navigate($relation, $session->load($owners, ['id' => 10])),

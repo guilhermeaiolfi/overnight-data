@@ -273,12 +273,12 @@ final class PreviousRowsTest extends TestCase
 				$this->pdo->exec("DELETE FROM app_images WHERE id = 11; INSERT INTO app_images VALUES (13, 1, 'late')");
 			}
 		});
-		$session->on(ReportHook::BeforeCommit, function (array $outcomes) use ($images, $approved, $exclusive, &$affected): void {
+		$session->on(ReportHook::BeforeCommit, function (array $outcomes) use ($approved, $exclusive, &$affected): void {
 			self::assertTrue($this->pdo->inTransaction());
 			self::assertCount(1, $outcomes);
 			$outcome = $outcomes[0];
 			self::assertInstanceOf(Outcome::class, $outcome);
-			$rows = array_map($images->mapRowFromColumns(...), $outcome->rows);
+			$rows = $outcome->rows;
 			$keys = array_column($rows, 'id');
 			sort($keys);
 			$affected[] = $keys;

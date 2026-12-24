@@ -28,19 +28,27 @@ final class CanonicalIdentityTest extends TestCase
 		return $definitions->build();
 	}
 
-	public function testSameKeyForFieldsColumnsAndRecordInDefinitionOrder(): void
+	public function testSameKeyForLogicalFieldsAndRecordInDefinitionOrder(): void
 	{
 		$images = $this->definitions()->getCollection('images');
 		$session = new Session(Database::sqliteMemory());
 		$logical = $images->getKey(['imageId' => 16, 'newsId' => 9]);
-		$record = $session->load($images, ['id' => 16, 'news_id' => 9]);
+		$record = $session->load($images, ['imageId' => 16, 'newsId' => 9]);
 		$key = $record->key();
 		self::assertTrue($logical->equals($key));
 		self::assertSame($logical->getHash(), $key->getHash());
 		self::assertSame(['newsId' => 9, 'imageId' => 16], $key->getValues());
-		self::assertSame(['news_id' => 9, 'id' => 16], $key->getColumnValues());
 		self::assertSame($key, $session->identify($images, $logical)->key());
-		self::assertSame($key, $session->identify($images, ['id' => 16, 'news_id' => 9])->key());
+		self::assertSame($key, $session->identify($images, ['imageId' => 16, 'newsId' => 9])->key());
+	}
+
+	public function testLoadRejectsStorageNames(): void
+	{
+		$images = $this->definitions()->getCollection('images');
+		$session = new Session(Database::sqliteMemory());
+		$this->expectException(InvalidArgumentException::class);
+		$this->expectExceptionMessage('Unknown field');
+		$session->load($images, ['news_id' => 9, 'id' => 16]);
 	}
 
 	public function testColumnOverlappingAnotherFieldDoesNotAliasRecordValues(): void
@@ -55,7 +63,7 @@ final class CanonicalIdentityTest extends TestCase
 		$database->sql("INSERT INTO items VALUES (7, 'A')");
 		$session = new Session($database, $items->getRegistry());
 		$dto = (object) ['itemId' => 7, 'id' => 'A'];
-		$row = $session->load($items, ['id' => 7, 'external_code' => 'A'], $dto);
+		$row = $session->load($items, ['itemId' => 7, 'id' => 'A'], $dto);
 		self::assertSame(['itemId' => 7, 'id' => 'A'], $session->representations->trackedOf($dto)->fieldBaseline);
 		$other = clone $dto;
 		$session->adopt($other, $session->defaultSchemaFor($items), $items->getKey(7));
@@ -70,6 +78,11 @@ final class CanonicalIdentityTest extends TestCase
 		$session->update($dto);
 		self::assertTrue($session->flush());
 		self::assertSame(['n' => 1], $database->fetchOne('SELECT total_changes() AS n'));
+		$dto->id = 'C';
+		$session->update($dto);
+		self::assertTrue($session->flush());
+		self::assertSame(['id' => 7, 'external_code' => 'C'], $database->fetchOne('SELECT * FROM items'));
+		self::assertSame('C', $row->get('id'));
 		$created = $session->create(['itemId' => 8, 'id' => 'B'], $items);
 		self::assertTrue($session->flush());
 		self::assertSame(8, $created->internalRecord()->get('itemId'));
@@ -101,7 +114,7 @@ final class CanonicalIdentityTest extends TestCase
 		$items->field('sku', 'string')->column('code');
 		$items = $definitions->build()->getCollection('items');
 		$session = new Session(Database::sqliteMemory());
-		$row = $session->load($items, ['id' => 7, 'code' => 'A']);
+		$row = $session->load($items, ['itemId' => 7, 'sku' => 'A']);
 		$store = $session->records();
 		self::assertSame(7, $row->key()->getValue());
 		self::assertSame($row, $store->findUnique($items, ['legacyCode'], ['A']));

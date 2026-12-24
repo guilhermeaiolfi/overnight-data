@@ -65,10 +65,11 @@ final readonly class StorageValues
 	private function convert(CollectionInterface $collection, array $values, string $from, string $to): array
 	{
 		foreach ($values as $column => $value) {
-			$field = $collection->getField($collection->getFieldNameByColumn($column));
-			if ($field === null || $field->getColumn() !== $column) {
+			$name = $collection->getFieldNameByColumn($column);
+			if ($name === null) {
 				unset($values[$column]);
 			} else {
+				$field = $collection->getFields()->get($name);
 				$values[$column] = $this->gateway->to($from, $value, $to, LeafNodeResolution::fromField($field));
 			}
 		}

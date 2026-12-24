@@ -71,7 +71,7 @@ interface CollectionInterface extends DefinitionInterface
 	 * @throws InvalidPrimaryKeyException
 	 * @throws PrimaryKeyNotDefinedException
 	 */
-	public function getKeyFromRecord(array $record, bool $allowColumnNames = true): Key;
+	public function getKeyFromRecord(array $record): Key;
 
 	/**
 	 * @return list<string>
@@ -86,7 +86,7 @@ interface CollectionInterface extends DefinitionInterface
 	/** @return array<string, list<string>> Fields sharing a column, keyed by each name in the group. */
 	public function getFieldAliases(): array;
 
-	public function getFieldNameByColumn(string $columnName): string;
+	public function getFieldNameByColumn(string $columnName): ?string;
 
 	/**
 	 * @param array<string, mixed> $row

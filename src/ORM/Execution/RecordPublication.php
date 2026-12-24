@@ -550,6 +550,9 @@ final class RecordPublication
 			}
 			$column = $cond->left->name;
 			$field = $col->getFieldNameByColumn($column);
+			if ($field === null) {
+				return null;
+			}
 			$val = $this->storage->decode($col, [$column => $cond->right->value])[$field];
 			if (! is_int($val) && ! is_string($val)) {
 				return null;
