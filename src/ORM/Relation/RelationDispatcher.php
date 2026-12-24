@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ON\Data\ORM\Relation;
 
 use ON\Data\Definition\Relation\RelationInterface;
+use ON\Data\Definition\Relation\RelationTarget;
 use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Relation\Planning\RelationMutation;
 use ON\Data\Query\SelectQuery;
@@ -30,7 +31,7 @@ final class RelationDispatcher
 	): array {
 		$result = $query->fetchRelationByKey($relation->getName(), $ownerKeyValues, $owner?->key());
 
-		$target = $relation->getCollection();
+		$target = RelationTarget::requireFixed($relation)->getCollection();
 
 		return $memory->atomic(static function () use ($result, $target, $memory): array {
 			$records = [];

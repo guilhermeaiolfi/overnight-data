@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace ON\Data\Policy;
 
+use ON\Data\Definition\Relation\FixedTargetRelationInterface;
 use ON\Data\Operation\Action;
 use ON\Data\Operation\OperationContext;
 use ON\Data\Policy\Exception\AccessDeniedException;
@@ -71,7 +72,7 @@ final readonly class PolicyGate
 		}
 
 		$relation = $parent->collection->getRelation($context->relation);
-		if ($relation === null || $relation->getCollection() !== $context->collection) {
+		if (! $relation instanceof FixedTargetRelationInterface || $relation->getCollection() !== $context->collection) {
 			return false;
 		}
 

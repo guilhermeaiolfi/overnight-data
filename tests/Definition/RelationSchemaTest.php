@@ -7,16 +7,22 @@ namespace Tests\ON\Data\Definition;
 use LogicException;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
-use ON\Data\Definition\Relation\AbstractRelation;
 use ON\Data\Definition\Relation\FirstOfManyRelation;
+use ON\Data\Definition\Relation\FixedTargetRelationInterface;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\Definition\Relation\ReferenceSide;
 use ON\Data\Definition\Relation\RelationCardinality;
+use ON\Data\Definition\Relation\RelationDefinition;
 use ON\Data\Definition\Relation\RelationKeyPairing;
 use ON\Data\Definition\Relation\RelationSchema;
 use ON\Data\Definition\Relation\RelationSchemaResolverInterface;
+use ON\Data\Definition\Relation\RelationTarget;
 use ON\Data\Definition\Relation\ResolvesRelationSchema;
+use ON\Data\ORM\Persistence\Session;
+use ON\Data\Schema\RelationLoadKnowledge;
+use ON\Database\Database;
 use PHPUnit\Framework\TestCase;
+use RuntimeException;
 
 final class RelationSchemaTest extends TestCase
 {
@@ -100,20 +106,36 @@ final class RelationSchemaTest extends TestCase
 		foreach (['posts', 'videos'] as $name) {
 			$definitions->collection($name)->primaryKey('id')->field('id', 'int');
 		}
-		$comments = $definitions->collection('comments')->field('subjectId', 'int')->end()->field('kind', 'string')->end();
-		$comments->relation('subject', DynamicSubject::class);
+		$comments = $definitions->collection('comments')->primaryKey('id')->field('id', 'int')->end()->field('subjectId', 'int')->end()->field('kind', 'string')->end();
+		$comments->relation('subject', DynamicSubject::class)->innerKey('subjectId')->foreignKey(false);
 		$registry = Registry::fromArray($definitions->build()->toArray());
 		$subject = $registry->getCollection('comments')?->getRelation('subject');
 		self::assertInstanceOf(DynamicSubject::class, $subject);
 		self::assertTrue($subject->isDynamic());
+		self::assertNotInstanceOf(FixedTargetRelationInterface::class, $subject);
+		self::assertFalse(method_exists($subject, 'getCollection'));
+		self::assertSame([], $subject->getForeignKeySpecs());
 		self::assertNotSame($subject->resolveSchema(['kind' => 'posts']), $subject->resolveSchema(['kind' => 'posts']));
 		foreach (['posts', 'videos', 'posts'] as $kind) {
 			self::assertSame($registry->getCollection($kind), $subject->resolveSchema(['kind' => $kind])->target);
 		}
+		$session = new Session(Database::sqliteMemory(), $registry);
+		$owner = $session->load($registry->getCollection('comments'), ['id' => 1, 'kind' => 'posts', 'subjectId' => 10]);
+		self::assertSame(['members' => [], 'coverage' => RelationLoadKnowledge::Unknown], $session->navigate($subject, $owner));
+
+		try {
+			$session->relation($owner, 'subject')->set(10);
+			self::fail('Expected a read-only relation.');
+		} catch (RuntimeException $exception) {
+			self::assertStringContainsString('read-only', $exception->getMessage());
+		}
+		$this->expectException(LogicException::class);
+		$this->expectExceptionMessage('requires a source row');
+		RelationTarget::requireFixed($subject);
 	}
 }
 
-final class DynamicSubject extends AbstractRelation implements RelationSchemaResolverInterface
+final class DynamicSubject extends RelationDefinition implements RelationSchemaResolverInterface
 {
 	use ResolvesRelationSchema;
 
@@ -129,7 +151,7 @@ final class DynamicSubject extends AbstractRelation implements RelationSchemaRes
 		return new RelationSchema(
 			$this->requireCollectionParent(static::class),
 			$target ?? throw new LogicException(),
-			RelationKeyPairing::from(['subjectId'], ['id']),
+			RelationKeyPairing::from($this->getInnerKeys(), ['id']),
 			RelationCardinality::SINGLE,
 			ReferenceSide::SOURCE,
 		);

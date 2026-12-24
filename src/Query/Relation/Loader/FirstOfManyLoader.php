@@ -42,7 +42,7 @@ final class FirstOfManyLoader extends AbstractLoader
 		$this->executeSeparateByReferences(
 			$branch,
 			$runtime,
-			$branch->getRelationRef()->getDefinition()->getKeyPairing(),
+			$branch->getRelationRef()->getFixedDefinition()->getKeyPairing(),
 			finalize: fn (SelectQuery $query): SelectQuery => $this->rankedQuery($branch, $query, $orderBy),
 		);
 	}
@@ -64,7 +64,7 @@ final class FirstOfManyLoader extends AbstractLoader
 	{
 		$partitioned = PartitionedRelationQuery::wrap(
 			$childQuery,
-			$branch->getRelationRef()->getDefinition()->getKeyPairing()->getRightFields(),
+			$branch->getRelationRef()->getFixedDefinition()->getKeyPairing()->getRightFields(),
 			$orderBy,
 			self::DERIVED_ALIAS,
 		);

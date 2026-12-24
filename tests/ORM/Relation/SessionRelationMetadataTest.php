@@ -13,6 +13,7 @@ use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\FirstOfManyRelation;
 use ON\Data\Definition\Relation\HasManyRelation;
 use ON\Data\Definition\Relation\RelationInterface;
+use ON\Data\Definition\Relation\RelationTarget;
 use ON\Data\ORM\Hook\PlanHook;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\ORM\Planning\Attempt;
@@ -402,7 +403,7 @@ class MetadataQueryLoader extends AbstractLoader
 		$this->configureSeparateQuery($branch, $runtime, function (RelationLoadBranch $branch, LoadRuntime $runtime): void {
 			$query = $branch->getQuery();
 			$query->where($query->field('id')->eq($this->id));
-			$this->executeSeparateByReferences($branch, $runtime, $branch->getRelationRef()->getDefinition()->getKeyPairing());
+			$this->executeSeparateByReferences($branch, $runtime, $branch->getRelationRef()->getFixedDefinition()->getKeyPairing());
 		});
 	}
 }
@@ -427,7 +428,7 @@ final class MetadataNavigableQueryLoader extends MetadataQueryLoader implements 
 {
 	public function navigate(RelationInterface $relation, Record $owner, RecordIndexInterface $index): array
 	{
-		$member = $index->findUnique($relation->getCollection(), ['id'], [$this->id]);
+		$member = $index->findUnique(RelationTarget::requireFixed($relation)->getCollection(), ['id'], [$this->id]);
 
 		return ['members' => $member === null ? [] : [$member], 'coverage' => RelationLoadKnowledge::Partial];
 	}

@@ -4,6 +4,8 @@
 
 ## V2 development branch
 
+- Direct implementations with a fixed destination should implement `FixedTargetRelationInterface`. It extends `RelationInterface` with `getCollection()`, `getCollectionName()`, the outer key accessors and `getKeyPairing()`. Existing subclasses of `AbstractRelation` inherit this contract. `RelationDefinition` supports extensions with no fixed destination.
+
 - Loaders and `ObservedWritableResultHandler` now exchange logical field names. Use `fields` instead of `columns` in observed slices. Pass logical keys to `LoadRuntime::observeRow()` and `observeSlice()`, including pivot keys.
 
 - For custom in-memory navigation implement `ON\Data\Query\Relation\Loader\RelationNavigatorInterface` on the query loader. Its `navigate()` receives the relation, a `Record` and a read-only `ON\Data\Record\RecordIndexInterface`. This replaces the ORM row adapter and `RelationLoaderInterface`. Use logical field names for lookups. Extend `AbstractSingularLoader` for custom singular SQL loading. `HasOneLoader` is now final so custom loaders opt into navigation explicitly.

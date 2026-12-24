@@ -17,6 +17,7 @@ use function json_encode;
 use const JSON_THROW_ON_ERROR;
 use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Relation\RelationTarget;
 use ON\Data\Key;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\ORM\Persistence\Session;
@@ -541,7 +542,7 @@ final class WriteIntent
 			}
 
 			$childSchema = $mapping?->getRelatedSchema();
-			$target = $relation->getCollection();
+			$target = RelationTarget::requireFixed($relation)->getCollection();
 			if ($value === null) {
 				$relations[$path] = null;
 			} elseif ($relation->getCardinality()->isSingle()) {

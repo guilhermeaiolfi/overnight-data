@@ -9,6 +9,7 @@ use InvalidArgumentException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\MembershipCollectionsInterface;
 use ON\Data\Definition\Relation\RelationInterface;
+use ON\Data\Definition\Relation\RelationTarget;
 use ON\Data\Query\Condition\ConditionList;
 use ON\Data\Query\Join;
 use ON\Data\Query\SelectQuery;
@@ -213,7 +214,7 @@ final readonly class ScopeContext
 	{
 		$collections = $relation instanceof MembershipCollectionsInterface
 			? $relation->getMembershipCollections()
-			: [$relation->getCollection()];
+			: [RelationTarget::requireFixed($relation)->getCollection()];
 
 		foreach ($collections as $collection) {
 			if ($this->restrictsMembership($collection)) {

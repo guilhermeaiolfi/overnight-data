@@ -8,7 +8,9 @@ use BackedEnum;
 use InvalidArgumentException;
 use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Relation\FixedTargetRelationInterface;
 use ON\Data\Definition\Relation\RelationInterface;
+use ON\Data\Definition\Relation\RelationTarget;
 use ON\Data\Query\CollectionMembersTrait;
 use ON\Data\Query\Condition\ConditionInterface;
 use ON\Data\Query\Condition\ConditionList;
@@ -84,6 +86,11 @@ final class RelationRef implements QuerySourceInterface
 	public function getDefinition(): RelationInterface
 	{
 		return $this->relation;
+	}
+
+	public function getFixedDefinition(): FixedTargetRelationInterface
+	{
+		return RelationTarget::requireFixed($this->relation);
 	}
 
 	public function getParentRelation(): ?self
@@ -258,7 +265,7 @@ final class RelationRef implements QuerySourceInterface
 
 	public function getCollection(): CollectionInterface
 	{
-		return $this->getDefinition()->getCollection();
+		return $this->getFixedDefinition()->getCollection();
 	}
 
 	public function getName(): string

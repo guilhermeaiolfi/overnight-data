@@ -20,8 +20,10 @@ use ON\Data\Database\QueryExecutorInterface;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Registry;
+use ON\Data\Definition\Relation\FixedTargetRelationInterface;
 use ON\Data\Definition\Relation\RelationCardinality;
 use ON\Data\Definition\Relation\RelationInterface;
+use ON\Data\Definition\Relation\RelationTarget;
 use ON\Data\Key;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Operation\Execution;
@@ -559,7 +561,7 @@ final class Session implements Hooks, ObservedWritableResultHandler
 	): array {
 		$this->records->assertCanPublishRead();
 		$this->bindCollection(relationOwnerCollection($relation));
-		$this->bindCollection($relation->getCollection());
+		$this->bindCollection(RelationTarget::requireFixed($relation)->getCollection());
 
 		$ownerRecord = $ownerDto === null ? null : $this->representations->recordOf($ownerDto);
 		if ($ownerDto !== null && $ownerRecord === null) {
@@ -602,7 +604,10 @@ final class Session implements Hooks, ObservedWritableResultHandler
 	public function navigate(RelationInterface $relation, Record $owner): array
 	{
 		$this->bindCollection(relationOwnerCollection($relation));
-		$this->bindCollection($relation->getCollection());
+		$this->bindCollection($owner->collection);
+		if ($relation instanceof FixedTargetRelationInterface) {
+			$this->bindCollection($relation->getCollection());
+		}
 
 		return RelationDispatcher::navigate($relation, $owner, $this->records, $this->services);
 	}
@@ -981,7 +986,6 @@ final class Session implements Hooks, ObservedWritableResultHandler
 		}
 
 		$rel = $owner->collection->getRelation($relationName);
-		$this->bindCollection($rel->getCollection());
 
 		if (! RelationMetadataResolver::hasPlanner($rel)) {
 			throw new RuntimeException(sprintf(
@@ -992,13 +996,15 @@ final class Session implements Hooks, ObservedWritableResultHandler
 			));
 		}
 
+		$this->bindCollection(RelationTarget::requireFixed($rel)->getCollection());
+
 		return $rel;
 	}
 
 	/** @param object|int|string|array<string, mixed> $target */
 	private function resolveRelationTarget(RelationInterface $relDef, object|int|string|array $target): Record
 	{
-		$targetCol = $relDef->getCollection();
+		$targetCol = RelationTarget::requireFixed($relDef)->getCollection();
 		if (is_object($target) && ! $target instanceof Key) {
 			$rec = $this->resolveRecord($target);
 			if ($rec->collection->getName() !== $targetCol->getName()) {

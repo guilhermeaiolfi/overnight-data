@@ -89,7 +89,7 @@ final class LoadRuntime
 		QueryExecutorInterface $executor,
 	): array {
 		$loader = $ref->getLoader();
-		$fields = $ref->getDefinition()->getKeyPairing()->getLeftFields();
+		$fields = $ref->getFixedDefinition()->getKeyPairing()->getLeftFields();
 		if ($fields === [] || count($fields) !== count($values) || ! array_is_list($values)) {
 			throw new InvalidArgumentException('Expected the complete, ordered relation key.');
 		}

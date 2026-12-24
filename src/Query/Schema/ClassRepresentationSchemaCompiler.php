@@ -8,6 +8,7 @@ use BackedEnum;
 use DateTimeInterface;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\RelationInterface;
+use ON\Data\Definition\Relation\RelationTarget;
 use ON\Data\Mapper\Attribute\Hidden;
 use ON\Data\Mapper\Attribute\MapCollection;
 use ON\Data\Mapper\Attribute\MapFrom;
@@ -196,7 +197,7 @@ final class ClassRepresentationSchemaCompiler
 				));
 			}
 
-			$current = $relation->getCollection();
+			$current = RelationTarget::requireFixed($relation)->getCollection();
 		}
 
 		if (! $current->hasField($fieldName)) {
@@ -249,7 +250,7 @@ final class ClassRepresentationSchemaCompiler
 			));
 		}
 
-		$targetCollection = $relation->getCollection();
+		$targetCollection = RelationTarget::requireFixed($relation)->getCollection();
 		$nestedClass = $this->resolveNestedDtoClass($property);
 
 		if ($nestedClass !== null) {

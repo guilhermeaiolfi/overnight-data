@@ -9,6 +9,7 @@ use ON\Data\Database\Query\SelectTranslator;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\MembershipCollectionsInterface;
 use ON\Data\Definition\Relation\RelationInterface;
+use ON\Data\Definition\Relation\RelationTarget;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Operation\Action;
 use ON\Data\Operation\Execution;
@@ -152,7 +153,7 @@ final readonly class SessionAccess
 			$ownerKey
 		);
 		$this->verifyEndpoint($owner, $ownerScope, $ownerKey);
-		$target = $relation->getCollection();
+		$target = RelationTarget::requireFixed($relation)->getCollection();
 		foreach ($mutation->targets as $member) {
 			$memberKey = $this->recordIdentity($member, $attempt);
 			$scope = $this->context($target, $memberKey !== null ? Action::Get : Action::Create, identity: $memberKey);
@@ -207,7 +208,7 @@ final readonly class SessionAccess
 	{
 		// A partial view cannot authorize the complement of a replacement.
 		$members = $relation instanceof MembershipCollectionsInterface
-			? $relation->getMembershipCollections() : [$relation->getCollection()];
+			? $relation->getMembershipCollections() : [RelationTarget::requireFixed($relation)->getCollection()];
 		foreach ($members as $col) {
 			$scope = $this->context($col, Action::List);
 			if ($scope->activeForRoot($col) !== [] || $scope->hasActiveFor($col)) {

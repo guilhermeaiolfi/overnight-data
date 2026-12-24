@@ -9,14 +9,14 @@ use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\DefinitionInterface;
 use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Definition\MetadataTrait;
+use ON\Data\Definition\Relation\FixedTargetRelationInterface;
 use ON\Data\Definition\Relation\ForeignKeyAction;
 use ON\Data\Definition\Relation\ForeignKeySpec;
 use ON\Data\Definition\Relation\RelationCardinality;
-use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Definition\Relation\RelationKeyPairing;
 use ON\Data\Support\DefinitionNode;
 
-final class CustomOwnedRelation extends DefinitionNode implements RelationInterface
+final class CustomOwnedRelation extends DefinitionNode implements FixedTargetRelationInterface
 {
 	use MetadataTrait;
 

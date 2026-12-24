@@ -24,10 +24,12 @@ use const JSON_THROW_ON_ERROR;
 use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\AbstractRelation;
+use ON\Data\Definition\Relation\FixedTargetRelationInterface;
 use ON\Data\Definition\Relation\ReferenceSide;
 use ON\Data\Definition\Relation\RelationCardinality;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Definition\Relation\RelationSchemaResolverInterface;
+use ON\Data\Definition\Relation\RelationTarget;
 use ON\Data\Key;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\ORM\Persistence\Session;
@@ -247,7 +249,7 @@ final class Synchronizer
 						$collections[$spec->owningCollection] = true;
 					}
 				}
-				foreach (array_keys($collections ?: [$relation->getCollection()->getName() => true]) as $name) {
+				foreach (array_keys($collections ?: [RelationTarget::requireFixed($relation)->getCollection()->getName() => true]) as $name) {
 					$this->collectivePhases[$name][] = $phase;
 				}
 				++$phase;
@@ -761,7 +763,7 @@ final class Synchronizer
 			$items = $value;
 		}
 
-		$targetCol = $relDef?->getCollection();
+		$targetCol = $relDef instanceof FixedTargetRelationInterface ? $relDef->getCollection() : null;
 		$records = [];
 
 		foreach ($items as $item) {
@@ -1167,7 +1169,7 @@ final class Synchronizer
 		if ($relDef === null) {
 			return;
 		}
-		$expected = $relDef->getCollection();
+		$expected = RelationTarget::requireFixed($relDef)->getCollection();
 		if ($actual->getName() !== $expected->getName() || $actual->getRegistry() !== $expected->getRegistry()) {
 			throw new InvalidArgumentException(sprintf(
 				"Relation '%s' expects target collection '%s', got '%s'.",

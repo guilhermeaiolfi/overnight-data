@@ -12,7 +12,9 @@ use function count;
 use function in_array;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\AbstractRelation;
+use ON\Data\Definition\Relation\FixedTargetRelationInterface;
 use ON\Data\Definition\Relation\RelationInterface;
+use ON\Data\Definition\Relation\RelationTarget;
 use ON\Data\ORM\Hook\HookRegistry;
 use ON\Data\ORM\Hook\PlanHook;
 use ON\Data\ORM\Hook\Planning;
@@ -99,7 +101,7 @@ final class KnownInverses
 		Attempt $attempt,
 	): iterable {
 		$fk = foreignKeyColumnMap($relation, $onOwner);
-		$targetCollection = $relation->getCollection();
+		$targetCollection = RelationTarget::requireFixed($relation)->getCollection();
 		$parents = $onOwner ? $targetCollection : $owner->collection;
 		$children = $onOwner ? $owner->collection : $targetCollection;
 		$hasMany = self::matching($parents, $children, false, $fk);
@@ -209,7 +211,7 @@ final class KnownInverses
 	{
 		$names = [];
 		foreach ($owner->getRelations() as $candidate) {
-			if (self::eligibleForeignKeySide($candidate) === $onOwner
+			if ($candidate instanceof FixedTargetRelationInterface && self::eligibleForeignKeySide($candidate) === $onOwner
 				&& $candidate->getCollection() === $target
 				&& foreignKeyColumnMap($candidate, $onOwner) == $fk
 			) {

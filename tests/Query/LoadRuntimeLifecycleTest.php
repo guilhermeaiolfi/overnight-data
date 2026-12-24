@@ -1216,10 +1216,10 @@ final class NestedCommentsLoader extends LifecycleTestLoader
 	{
 		$relation = $branch->getRelationRef();
 		$query = new SelectQuery($relation->getCollection(), new NestedAttachmentExecutor());
-		$runtime->collectWith($branch, new KeyPairCollector($relation->getDefinition()->getInnerKeys(), $relation->getDefinition()->getOuterKeys()));
+		$runtime->collectWith($branch, new KeyPairCollector($relation->getDefinition()->getInnerKeys(), $relation->getFixedDefinition()->getOuterKeys()));
 		$runtime->setQueryContext($branch, $query, $query);
 		$branch->requireFields($relation->getCollection()->getPrimaryKey());
-		$branch->requireFields($relation->getDefinition()->getOuterKeys());
+		$branch->requireFields($relation->getFixedDefinition()->getOuterKeys());
 		$branch->getParent()->requireFields($relation->getDefinition()->getInnerKeys());
 		$runtime->continueWith($branch, $this->loadData(...));
 	}
@@ -1237,10 +1237,10 @@ final class BoundaryParentLoader extends LifecycleTestLoader
 		$relation = $branch->getRelationRef();
 		LifecycleEvents::$events[] = 'load:' . $relation->getName();
 		$query = new SelectQuery($relation->getCollection(), new MultiPassBoundaryExecutor());
-		$runtime->collectWith($branch, new KeyPairCollector($relation->getDefinition()->getInnerKeys(), $relation->getDefinition()->getOuterKeys()));
+		$runtime->collectWith($branch, new KeyPairCollector($relation->getDefinition()->getInnerKeys(), $relation->getFixedDefinition()->getOuterKeys()));
 		$runtime->setQueryContext($branch, $query, $query);
 		$branch->requireFields($relation->getCollection()->getPrimaryKey());
-		$branch->requireFields($relation->getDefinition()->getOuterKeys());
+		$branch->requireFields($relation->getFixedDefinition()->getOuterKeys());
 		$branch->getParent()->requireFields($relation->getDefinition()->getInnerKeys());
 		$runtime->continueWith($branch, $this->loadData(...));
 	}
@@ -1262,10 +1262,10 @@ final class BoundaryChildLoader extends LifecycleTestLoader
 		$relation = $branch->getRelationRef();
 		LifecycleEvents::$events[] = 'load:' . $relation->getName();
 		$query = new SelectQuery($relation->getCollection(), new MultiPassBoundaryExecutor());
-		$runtime->collectWith($branch, new KeyPairCollector($relation->getDefinition()->getInnerKeys(), $relation->getDefinition()->getOuterKeys()));
+		$runtime->collectWith($branch, new KeyPairCollector($relation->getDefinition()->getInnerKeys(), $relation->getFixedDefinition()->getOuterKeys()));
 		$runtime->setQueryContext($branch, $query, $query);
 		$branch->requireFields($relation->getCollection()->getPrimaryKey());
-		$branch->requireFields($relation->getDefinition()->getOuterKeys());
+		$branch->requireFields($relation->getFixedDefinition()->getOuterKeys());
 		$branch->getParent()->requireFields($relation->getDefinition()->getInnerKeys());
 		$runtime->continueWith($branch, $this->loadData(...));
 	}

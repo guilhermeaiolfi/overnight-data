@@ -39,7 +39,7 @@ abstract class AbstractLoader implements LoaderInterface
 
 		$this->assertSupportedRelationConstraints($relation);
 
-		$definition = $relation->getDefinition();
+		$definition = $relation->getFixedDefinition();
 		$source = $relation->getParentSource();
 
 		try {
@@ -73,7 +73,7 @@ abstract class AbstractLoader implements LoaderInterface
 		$target = $parentQuery->related($relation->getCollection());
 
 		RelationKeyQuery::correlateRightToLeft(
-			$relation->getDefinition()->getKeyPairing(),
+			$relation->getFixedDefinition()->getKeyPairing(),
 			$target,
 			$target,
 			$relation->getParentRelation() ?? $parentQuery,
@@ -95,7 +95,7 @@ abstract class AbstractLoader implements LoaderInterface
 	protected function collectByKeyPairing(RelationLoadBranch $branch, LoadRuntime $runtime): void
 	{
 		$relation = $branch->getRelationRef();
-		$pairing = $relation->getDefinition()->getKeyPairing();
+		$pairing = $relation->getFixedDefinition()->getKeyPairing();
 		$leftFields = $pairing->getLeftFields();
 		$rightFields = $pairing->getRightFields();
 		$runtime->collectWith($branch, new KeyPairCollector($leftFields, $rightFields));

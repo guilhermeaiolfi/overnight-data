@@ -22,10 +22,10 @@ use ON\Data\Definition\Exception\RelationException;
 use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Definition\MetadataTrait;
 use ON\Data\Definition\Registry;
+use ON\Data\Definition\Relation\FixedTargetRelationInterface;
 use ON\Data\Definition\Relation\ForeignKeyAction;
 use ON\Data\Definition\Relation\ForeignKeySpec;
 use ON\Data\Definition\Relation\RelationCardinality;
-use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Definition\Relation\RelationKeyPairing;
 use ON\Data\Key;
 use ON\Data\Mapper\ConversionGateway;
@@ -1010,7 +1010,7 @@ final class TenantLookupStatement extends PDOStatement
 	}
 }
 
-final class CustomSpecRelation extends DefinitionNode implements RelationInterface
+final class CustomSpecRelation extends DefinitionNode implements FixedTargetRelationInterface
 {
 	use MetadataTrait;
 

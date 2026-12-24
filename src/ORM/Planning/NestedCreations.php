@@ -8,6 +8,7 @@ use function array_diff;
 use function array_values;
 use function count;
 use LogicException;
+use ON\Data\Definition\Relation\FixedTargetRelationInterface;
 use function ON\Data\ORM\Relation\zipRelationColumns;
 use ON\Data\ORM\Sync\CreatedDto;
 use ON\Data\ORM\Write\ChangeOperation;
@@ -132,7 +133,7 @@ final class NestedCreations
 		$ownerCollection = $owner->collection();
 		$child = $link->target->collection;
 		$relation = $ownerCollection->getRelation($link->relation);
-		if ($relation === null || $relation->getCollection() !== $child || ! $child->hasPrimaryKey() || $relation->getWhere() !== []) {
+		if (! $relation instanceof FixedTargetRelationInterface || $relation->getCollection() !== $child || ! $child->hasPrimaryKey() || $relation->getWhere() !== []) {
 			return [];
 		}
 		$specs = array_values($relation->getForeignKeySpecs());

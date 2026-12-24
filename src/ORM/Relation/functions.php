@@ -11,6 +11,7 @@ use function array_values;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Definition\Relation\RelationSchema;
+use ON\Data\Definition\Relation\RelationTarget;
 use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Planning\ExpectedAffectedRows;
@@ -114,6 +115,7 @@ function pendingJoinInputs(?Command $command, array $dstToSrc): array
 function foreignKeyColumnMap(RelationInterface $relation, bool $onOwner): array
 {
 	$owner = relationOwnerCollection($relation);
+	$relation = RelationTarget::requireFixed($relation);
 	$target = $relation->getCollection();
 
 	if ($onOwner) {
