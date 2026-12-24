@@ -1,0 +1,67 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tests\ON\Data\ORM\Execution;
+
+use LogicException;
+use ON\Data\DataRuntime;
+use ON\Data\Definition\Definitions;
+use ON\Data\ORM\Execution\Outcome;
+use ON\Data\ORM\Hook\AfterExecution;
+use ON\Data\ORM\Hook\CommandHook;
+use ON\Data\ORM\Hook\ExecutionHook;
+use ON\Data\ORM\Planning\Command;
+use ON\Data\ORM\Planning\ValueRef;
+use ON\Data\ORM\Record\Record;
+use ON\Data\ORM\Write\ChangeSet;
+use ON\Database\Database;
+use PHPUnit\Framework\Attributes\TestWith;
+use PHPUnit\Framework\TestCase;
+
+final class ProvisionalFieldTest extends TestCase
+{
+	#[TestWith(['after', 'AFTER'])]
+	#[TestWith(['clear', null])]
+	public function testAfterHookUsesObservedFieldOutsideOutcomeProjection(string $input, ?string $stored): void
+	{
+		$db = Database::sqliteMemory();
+		$db->sql('CREATE TABLE items (id INTEGER PRIMARY KEY, label TEXT)');
+		$db->sql('CREATE TABLE events (id INTEGER PRIMARY KEY, copied TEXT, referenced TEXT)');
+		$db->sql("INSERT INTO items VALUES (1, 'before')");
+		$db->sql("CREATE TRIGGER normalize AFTER UPDATE OF label ON items BEGIN
+			UPDATE items SET label = NULLIF(upper(NEW.label), 'CLEAR') WHERE id = NEW.id;
+		END");
+
+		$definitions = new Definitions();
+		$definitions->collection('items')->primaryKey('id')->field('id', 'int')->end()->field('label', 'string');
+		$definitions->collection('events')->primaryKey('id')->field('id', 'int')->end()->field('copied', 'string')->end()->field('referenced', 'string');
+		$registry = $definitions->build();
+		$items = $registry->getCollection('items');
+		$events = $registry->getCollection('events');
+		$session = DataRuntime::fromDatabase($db)->session($registry);
+		$hooks = $session->forCollection($items);
+		$hooks->on(CommandHook::Enrich, static function (Command $command): void {
+			$command->returning->add('id');
+		});
+		$hooks->on(ExecutionHook::After, static function (Outcome $outcome, AfterExecution $after) use ($events): void {
+			self::assertSame([['id' => 1]], $outcome->rows);
+			$record = $outcome->command->record() ?? throw new LogicException('Expected an identity update.');
+			$found = false;
+			$value = $after->provisionalField($record, 'label', $found);
+			self::assertTrue($found);
+			self::assertNull($after->provisionalField($record, 'unobserved', $found));
+			self::assertFalse($found);
+			$after->schedule(ChangeSet::create(new Record($events))->set([
+				'id' => 1,
+				'copied' => $value,
+				'referenced' => ValueRef::fieldOf($record, 'label'),
+			]));
+		});
+
+		$session->update(['label' => $input], $items)->identity(1);
+		self::assertTrue($session->flush());
+		self::assertSame([['copied' => $stored, 'referenced' => $stored]], $db->fetchAll('SELECT copied, referenced FROM events'));
+		self::assertSame(['id' => 1, 'label' => $stored], $session->records()->find($items->getKey(1))?->fields());
+	}
+}

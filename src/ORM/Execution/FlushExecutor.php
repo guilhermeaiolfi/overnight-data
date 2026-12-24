@@ -104,6 +104,7 @@ final class FlushExecutor
 
 		try {
 			$this->assertIdleConnection();
+			$attempt->setObservedFieldReader($publication->readObservedField(...));
 			$releaseIsolation = $attempt->records()?->isolateUnpublishedWrites($publication->assertIdentityAvailable(...));
 
 			$this->database->transaction(function () use ($attempt, $hooks, $services, $validateWrites, $publication, $executor, $generators, $rollback, &$callbackStarted, &$stage): void {
@@ -188,6 +189,8 @@ final class FlushExecutor
 			}
 
 			throw $e;
+		} finally {
+			$attempt->setObservedFieldReader(null);
 		}
 
 		return $this->completeCommit($attempt, $publication, $hooks, $onCommitted, $onReconcile, $onReconciliationFailed, $releaseIsolation);

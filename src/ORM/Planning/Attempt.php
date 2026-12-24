@@ -53,10 +53,13 @@ use function usort;
  * - Cooperação de hooks no ponto atual: isStalled() e reportProgress().
  * - Planejamento local: primaryCommandFor() consulta o comando primário e addCommand() registra novos comandos.
  * - Agendamento de trabalho adicional em ExecutionHook::After: schedule(ChangeSet) (congela ao agendar).
- * - Estado provisório e reflexos inversos derivados exclusivamente dos Outcomes aplicados.
+ * - Estado provisório e reflexos inversos derivados da execução da tentativa.
  */
 final class Attempt
 {
+	/** @var ?Closure(Record, string, bool &$found): mixed */
+	private ?Closure $readObservedField = null;
+
 	/** @var list<ChangeSet> */
 	private array $scheduled = [];
 
@@ -646,6 +649,15 @@ final class Attempt
 		return $batch;
 	}
 
+	/**
+	 * @internal
+	 * @param ?Closure(Record, string, bool &$found): mixed $reader
+	 */
+	public function setObservedFieldReader(?Closure $reader): void
+	{
+		$this->readObservedField = $reader;
+	}
+
 	/** @internal Registra um Outcome provisório na ordem exata de execução. */
 	public function recordOutcome(Outcome $outcome): void
 	{
@@ -690,13 +702,17 @@ final class Attempt
 	}
 
 	/**
-	 * Valor provisório de um campo do Record derivado dos Outcomes ordenados (último aplicado vence).
-	 * Limite: retorna null se o campo não apareceu em nenhum Outcome/Command aplicado da tentativa;
+	 * Valor provisório observado na execução, com fallback pelos Outcomes ordenados.
+	 * Limite: retorna null se o campo não foi observado nem apareceu em um Outcome/Command aplicado;
 	 * quem exige certeza sobre dado ausente deve consultar a conexão na transação ou falhar.
 	 */
 	public function provisionalField(Record $record, string $field, bool &$found = false): mixed
 	{
 		$found = false;
+		$value = ($this->readObservedField)?->__invoke($record, $field, $found);
+		if ($found) {
+			return $value;
+		}
 
 		for ($i = count($this->outcomes) - 1; $i >= 0; $i--) {
 			$outcome = $this->outcomes[$i];

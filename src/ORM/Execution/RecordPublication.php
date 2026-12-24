@@ -413,6 +413,28 @@ final class RecordPublication
 		return null;
 	}
 
+	public function readObservedField(Record $record, string $field, bool &$found): mixed
+	{
+		$column = collectionFieldColumn($record->collection, $field);
+		$found = false;
+		for ($i = count($this->effects) - 1; $i >= 0; $i--) {
+			$effect = $this->effects[$i];
+			if (($effect['record'] ?? null) !== $record) {
+				continue;
+			}
+			if ($effect['type'] !== 'ingest') {
+				break;
+			}
+			if (array_key_exists($column, $effect['values'])) {
+				$found = true;
+
+				return $effect['values'][$column];
+			}
+		}
+
+		return null;
+	}
+
 	public function readReference(ValueRef $reference): mixed
 	{
 		$found = false;
