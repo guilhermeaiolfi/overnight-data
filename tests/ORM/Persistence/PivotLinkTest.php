@@ -4,10 +4,16 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\ORM\Persistence;
 
+use ON\Data\Behavior\SoftDeletes;
+use ON\Data\Database\Schema\RegistrySchemaBuilder;
 use ON\Data\Definition\Definitions;
+use ON\Data\Definition\Registry;
+use ON\Data\Definition\Relation\BelongsToRelation;
 use ON\Data\Definition\Relation\M2MRelation;
+use ON\Data\Operation\Execution;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\ORM\Relation\Planning\ManyToManyPlanner;
+use ON\Data\Support\SimpleServiceResolver;
 use ON\Database\Database;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
@@ -15,6 +21,107 @@ use PHPUnit\Framework\TestCase;
 #[RequiresPhpExtension('pdo_sqlite')]
 final class PivotLinkTest extends TestCase
 {
+	public function testInternalCollectionUsesEndpointDatabaseAndParticipatesInRuntimeBehaviors(): void
+	{
+		$defs = new Definitions();
+		$posts = $defs->collection('posts')->database('app')->primaryKey('id');
+		$posts->field('id', 'int');
+		$defs->collection('tags')->database('app')->primaryKey('id')->field('id', 'int');
+		$posts->manyToMany('tags', 'tags')->innerKey('id')->outerKey('id')
+			->through('post_tags')->innerKey('post_id')->outerKey('tag_id');
+		$registry = $defs->build();
+		$schema = (new RegistrySchemaBuilder())->build($registry, databases: 'app');
+		self::assertCount(2, $schema->getTable('post_tags')->foreignKeys);
+		$execution = new Execution(new SimpleServiceResolver());
+		self::assertFalse($execution->appliesTo($registry));
+		$execution->behaviors->registerForCollection('post_tags', SoftDeletes::class);
+		self::assertTrue($execution->appliesTo($registry));
+	}
+
+	public function testExplicitPivotKeepsItsPublicSurfaceAndGeneratedFieldNames(): void
+	{
+		$defs = new Definitions();
+		$posts = $defs->collection('posts')->primaryKey('id');
+		$posts->field('id', 'int');
+		$defs->collection('tags')->primaryKey('id')->field('id', 'int');
+		$defs->collection('users')->primaryKey('id')->field('id', 'int');
+		$pivot = $defs->collection('post_tags')->primaryKey('post_id', 'tag_id');
+		$pivot->field('post_id', 'int');
+		$pivot->field('tag_id', 'int');
+		$pivot->belongsTo('creator', 'users')->innerKey('post')->outerKey('id');
+		$relation = $posts->manyToMany('tags', 'tags')->innerKey('id')->outerKey('id');
+		$relation->through('post_tags')->innerKey('post_id')->outerKey('tag_id');
+		self::assertCount(2, $relation->getForeignKeySpecs());
+		$registry = $defs->build();
+		$built = $registry->getCollection('post_tags');
+		self::assertTrue($built->hasField('post'));
+		self::assertCount(1, $built->getRelations());
+		self::assertTrue($built->hasRelation('creator'));
+		$through = $registry->getCollection('posts')->getRelation('tags')->getThrough();
+		self::assertSame($built, $through->resolveSchema()->source);
+		self::assertSame($registry->getCollection('tags'), $through->resolveSchema()->target);
+	}
+
+	public function testImplicitCollectionIsInternalAndSurvivesRestore(): void
+	{
+		$defs = new Definitions();
+		$posts = $defs->collection('posts')->primaryKey('id');
+		$posts->field('id', 'int')->column('post_key');
+		$defs->collection('tags')->primaryKey('id')->field('id', 'int')->column('tag_key');
+		$posts->manyToMany('tags', 'tags')->innerKey('id')->outerKey('id')
+			->through('post_tags')->innerKey('post_id')->outerKey('tag_id');
+		$built = $defs->build();
+		self::assertFalse($defs->hasCollection('post_tags'));
+		$registry = Registry::fromArray($built->toArray());
+		self::assertSame($built->toArray(), $registry->toArray());
+		self::assertFalse($registry->hasCollection('post_tags'));
+		self::assertNull($registry->getCollection('post_tags'));
+		self::assertSame(['posts', 'tags'], array_keys($registry->getCollections()));
+		$posts = $registry->getCollection('posts');
+		self::assertFalse($posts->hasRelation('postTags'));
+		$relation = $posts->getRelation('tags');
+		$pivot = $relation->resolveSchema()->target;
+		self::assertTrue($pivot->isGenerated());
+		self::assertSame(['post_id', 'tag_id'], $pivot->getPrimaryKey());
+		self::assertInstanceOf(BelongsToRelation::class, $pivot->getRelation('post'));
+		self::assertSame($pivot->getRelation('tag'), $relation->getThrough()->getTargetRelation());
+		self::assertSame($pivot->getRelation('tag')->resolveSchema(), $relation->getThrough()->resolveSchema());
+
+		$db = Database::sqliteMemory();
+		$db->sql('CREATE TABLE posts (post_key INTEGER PRIMARY KEY)');
+		$db->sql('CREATE TABLE tags (tag_key INTEGER PRIMARY KEY)');
+		$db->sql('CREATE TABLE post_tags (post_id INTEGER, tag_id INTEGER, PRIMARY KEY(post_id, tag_id))');
+		$db->sql('INSERT INTO posts VALUES (1)');
+		$db->sql('INSERT INTO tags VALUES (2)');
+		$session = new Session($db, $registry);
+		$session->relation($session->identify($posts, 1), 'tags')->attach(2);
+		self::assertTrue($session->flush());
+		$read = new Session($db, $registry);
+		self::assertSame(2, $read->loadRelation($relation, [1])[0]->key()->getValue());
+		self::assertSame(1, $read->records()->countCollection($pivot));
+	}
+
+	public function testGeneratedCompositeSelfLinksReuseExactEndpointInReverse(): void
+	{
+		$defs = new Definitions();
+		$people = $defs->collection('people')->primaryKey('tenant', 'id');
+		$people->field('tenant', 'int');
+		$people->field('id', 'string')->maxLength(32);
+		foreach (['following' => ['people', 'other'], 'followers' => ['other', 'people']] as $name => [$from, $to]) {
+			$people->manyToMany($name, 'people')->innerKey(['tenant', 'id'])->outerKey(['tenant', 'id'])
+				->through('links')->innerKey(['tenant', $from])->outerKey(['tenant', $to]);
+		}
+		$people = $defs->build()->getCollection('people');
+		$forward = $people->getRelation('following')->getThrough();
+		$reverse = $people->getRelation('followers')->getThrough();
+		$pivot = $forward->getCollection();
+		self::assertCount(2, $pivot->getRelations());
+		self::assertSame(['tenant', 'people', 'other'], $pivot->getPrimaryKey());
+		self::assertSame(32, $pivot->getField('people')->getMaxLength());
+		self::assertSame(['tenant', 'other'], $forward->getTargetRelation()->getInnerKeys());
+		self::assertSame(['tenant', 'people'], $reverse->getTargetRelation()->getInnerKeys());
+	}
+
 	public function testSelfRelationUsesDirectedLogicalLinksWithoutDdlSpecifications(): void
 	{
 		$db = Database::sqliteMemory();
@@ -41,6 +148,7 @@ final class PivotLinkTest extends TestCase
 		$session = new Session($db, $registry);
 		$users = $registry->getCollection('people');
 		$links = $registry->getCollection('follows');
+		self::assertFalse($links->isGenerated());
 		$known = $session->identify($links, 11)->internalRecord();
 		$owner = $session->identify($users, 1);
 		$session->relation($owner, 'following')->replace([2, 3]);

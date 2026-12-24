@@ -22,6 +22,8 @@ interface CollectionInterface extends DefinitionInterface
 
 	public function getDatabase(): string;
 
+	public function isGenerated(): bool;
+
 	public function isHidden(): bool;
 
 	public function hasPrimaryKey(): bool;

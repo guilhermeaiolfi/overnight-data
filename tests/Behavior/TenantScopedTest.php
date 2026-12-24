@@ -85,8 +85,7 @@ final class TenantScopedTest extends TestCase
 		$defs->use(TenantScoped::class);
 		$posts = $defs->collection('posts')->primaryKey('id')->field('id', 'int')->end();
 		if ($pivot) {
-			$defs->collection('tags')->primaryKey('id')->field('id', 'int');
-			$posts->manyToMany('related', 'tags')->innerKey('id')->outerKey('id')
+			$posts->manyToMany('related', 'missing_target')->innerKey('id')->outerKey('id')
 				->through('missing')->innerKey('post_id')->outerKey('tag_id');
 		} else {
 			$posts->hasMany('related', 'missing')->innerKey('id')->outerKey('post_id');

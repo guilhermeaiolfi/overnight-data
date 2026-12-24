@@ -6,6 +6,7 @@ namespace ON\Data\Definition\Relation;
 
 use InvalidArgumentException;
 use LogicException;
+use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Support\DefinitionNode;
@@ -13,11 +14,9 @@ use ON\Data\Support\DefinitionNode;
 /**
  * Junction-table configuration for a {@see M2MRelation}.
  */
-class M2MThrough extends DefinitionNode implements RelationSchemaResolverInterface
+class M2MThrough extends DefinitionNode
 {
-	use ResolvesRelationSchema;
-
-	private ?RelationKeyPairing $keyPairing = null;
+	private ?BelongsToRelation $targetRelation = null;
 
 	public function collection(string $collectionName): static
 	{
@@ -32,7 +31,7 @@ class M2MThrough extends DefinitionNode implements RelationSchemaResolverInterfa
 	public function getCollection(): CollectionInterface
 	{
 		$name = $this->getCollectionName();
-		$collection = $this->collectionLookup()->getCollection($name);
+		$collection = $this->collectionLookup()->resolveCollection($name);
 		if ($collection === null) {
 			throw new LogicException("Target collection {$name} is not registered.");
 		}
@@ -184,27 +183,49 @@ class M2MThrough extends DefinitionNode implements RelationSchemaResolverInterfa
 		return $this->getArray('where');
 	}
 
-	public function getKeyPairing(): RelationKeyPairing
+	/** @internal */
+	public function bindTargetRelation(BelongsToRelation $relation): void
 	{
-		if (! $this->isBuilt()) {
-			return RelationKeyPairing::from($this->getOuterKeys(), $this->relation()->getOuterKeys());
-		}
-
-		return $this->keyPairing ??= RelationKeyPairing::from(
-			$this->getOuterKeys(),
-			$this->relation()->getOuterKeys(),
-		);
+		$this->set('target_relation', $relation->getName());
 	}
 
-	protected function createSchema(array $sourceValues): RelationSchema
+	public function getTargetRelation(): BelongsToRelation
 	{
-		return new RelationSchema(
-			$this->getCollection(),
-			$this->relation()->getCollection(),
-			$this->getKeyPairing(),
-			RelationCardinality::SINGLE,
-			ReferenceSide::SOURCE,
-		);
+		if ($this->targetRelation !== null) {
+			return $this->targetRelation;
+		}
+		$pivot = $this->getCollection();
+		$name = $this->getString('target_relation');
+		$relation = $this->relation();
+		if ($name === '') {
+			if (! $pivot instanceof Collection || $pivot->isGenerated()) {
+				throw new LogicException('Missing pivot target relation.');
+			}
+			$link = PivotEndpoint::forExplicitCollection($pivot, $this);
+		} else {
+			$link = $pivot->getRelation($name);
+			if (! $link instanceof BelongsToRelation || $link->getCollectionName() !== $relation->getCollectionName()
+				|| $link->getInnerKeys() !== $this->getOuterKeys() || $link->getOuterKeys() !== $relation->getOuterKeys()
+				|| $link->getWhere() !== []) {
+				throw new LogicException("Invalid pivot target relation '{$name}'.");
+			}
+		}
+		if ($this->isBuilt()) {
+			$this->targetRelation = $link;
+		}
+
+		return $link;
+	}
+
+	public function getKeyPairing(): RelationKeyPairing
+	{
+		return $this->isBuilt() ? $this->getTargetRelation()->getKeyPairing()
+			: RelationKeyPairing::from($this->getOuterKeys(), $this->relation()->getOuterKeys());
+	}
+
+	public function resolveSchema(): RelationSchema
+	{
+		return $this->getTargetRelation()->resolveSchema();
 	}
 
 	public function end(): M2MRelation

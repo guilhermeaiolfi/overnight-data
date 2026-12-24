@@ -40,7 +40,7 @@ final class BehaviorCompilerTest extends TestCase
 		$registry = $definitions->build($services);
 
 		foreach (['outside', 'excluded', 'hidden', 'pivot', 'disabled'] as $name) {
-			$collection = $registry->getCollection($name);
+			$collection = $registry->resolveCollection($name);
 			self::assertNotNull($collection);
 			self::assertNull($collection->getMetadata(DefinitionMetadata::BEHAVIORS), $name);
 			self::assertFalse($collection->hasField('global'), $name);
@@ -576,7 +576,7 @@ final class BehaviorCompilerTest extends TestCase
 
 		$definitions->collection('hidden')->hidden(true);
 		$definitions->collection('hiddenOptIn')->hidden(true);
-		$definitions->collection('pivot')->metadata(DefinitionMetadata::AUTO_GENERATED_PIVOT, true);
+		$definitions->collection('pivot')->markGenerated();
 
 		return $definitions;
 	}

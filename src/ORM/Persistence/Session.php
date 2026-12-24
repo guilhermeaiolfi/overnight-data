@@ -794,7 +794,7 @@ final class Session implements Hooks, ObservedWritableResultHandler
 			$this->execution->user,
 		);
 		$hooks = $this->hooks->forAttempt(function (string $name, HookRegistry $hooks) use ($install): array {
-			$collection = $this->registry?->getCollection($name);
+			$collection = $this->registry?->resolveCollection($name);
 
 			return $collection === null ? [] : $install($collection, $hooks);
 		});

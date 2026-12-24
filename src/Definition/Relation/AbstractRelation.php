@@ -30,7 +30,7 @@ abstract class AbstractRelation extends RelationDefinition implements FixedTarge
 	public function getCollection(): CollectionInterface
 	{
 		$name = $this->getCollectionName();
-		$collection = $this->collectionLookup()->getCollection($name);
+		$collection = $this->collectionLookup()->resolveCollection($name);
 		if ($collection === null) {
 			throw new LogicException("Target collection {$name} is not registered.");
 		}

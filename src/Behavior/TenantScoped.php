@@ -264,7 +264,7 @@ final class TenantScoped extends Behavior implements WriteBehavior
 		$registry = $collection->getRegistry();
 		$references = [];
 		foreach ($registry->getMetadata(self::REFERENCES, [])[$collection->getName()] ?? [] as $reference) {
-			$target = $registry->getCollection($reference['collection']);
+			$target = $registry->resolveCollection($reference['collection']);
 			if ($target !== null && BehaviorResolver::has($target, self::class)) {
 				$references[] = ['target' => $target, 'fields' => $reference['fields']];
 			}

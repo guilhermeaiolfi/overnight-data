@@ -5,10 +5,13 @@ declare(strict_types=1);
 namespace Tests\ON\Data\Definition;
 
 use LogicException;
+use ON\Data\Definition\Build\DefinitionBuildContext;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
+use ON\Data\Definition\Relation\CollectionContributorInterface;
 use ON\Data\Definition\Relation\FirstOfManyRelation;
 use ON\Data\Definition\Relation\FixedTargetRelationInterface;
+use ON\Data\Definition\Relation\HasManyRelation;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\Definition\Relation\ReferenceSide;
 use ON\Data\Definition\Relation\RelationCardinality;
@@ -26,6 +29,27 @@ use RuntimeException;
 
 final class RelationSchemaTest extends TestCase
 {
+	public function testAnExtensionCanContributeAnInternalCollectionOrReuseAnExplicitOne(): void
+	{
+		$definitions = new Definitions();
+		$posts = $definitions->collection('posts')->primaryKey('id');
+		$posts->field('id', 'int');
+		$posts->relation('translations', TranslationLookup::class)->collection('translations')->innerKey('id')->outerKey('postId');
+		$implicit = $definitions->build();
+		self::assertFalse($definitions->hasCollection('translations'));
+		self::assertSame($implicit->resolveCollection('translations'), $implicit->getCollection('posts')->getRelation('translations')->resolveSchema()->target);
+		self::assertFalse($implicit->hasDefinition('translations'));
+		self::assertNull($implicit->getDefinition('translations'));
+		self::assertTrue($implicit->resolveCollection('translations')->isGenerated());
+		self::assertTrue($implicit->resolveCollection('translations')->hasField('locale'));
+
+		$definitions->collection('translations')->primaryKey('code')->field('code', 'string')->end()->field('postId', 'int');
+		$explicit = $definitions->build()->getCollection('translations');
+		self::assertFalse($explicit->isGenerated());
+		self::assertFalse($explicit->hasField('locale'));
+		self::assertSame(['code'], $explicit->getPrimaryKey());
+	}
+
 	public function testStructuralLinksSurviveRestoreWithoutExportingCachedObjects(): void
 	{
 		$definitions = new Definitions();
@@ -155,5 +179,16 @@ final class DynamicSubject extends RelationDefinition implements RelationSchemaR
 			RelationCardinality::SINGLE,
 			ReferenceSide::SOURCE,
 		);
+	}
+}
+
+final class TranslationLookup extends HasManyRelation implements CollectionContributorInterface
+{
+	public function contributeCollections(DefinitionBuildContext $context): void
+	{
+		$collection = $context->ensureCollection('translations');
+		if ($collection->isGenerated()) {
+			$collection->primaryKey('locale')->field('locale', 'string')->end()->field('postId', 'int');
+		}
 	}
 }

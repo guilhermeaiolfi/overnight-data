@@ -106,6 +106,12 @@ Only class names and plain values enter the cache. Each consumer checks its inte
 - Implementing only `FieldInterface` or `RelationInterface` without extending `DefinitionNode` is unsupported for registry export/restoration.
 - Do not create orphan stored nodes or clone `DefinitionNode` instances (`__clone()` throws `LogicException`).
 
+## Generated collections
+
+A relation implementing `CollectionContributorInterface` can call `$context->ensureCollection($name)` after behavior declarations and before field generation. The build works on a detached graph. It returns an existing explicit collection unchanged or creates an internal collection with `isGenerated()` set to true. Generated collections are excluded from the public registry catalog and global behavior defaults. Internal consumers use `resolveCollection()` or `allCollections()`, including schema generation. This distinction controls discovery and does not grant permissions.
+
+M2M uses the union of both through key lists for a generated primary key, retaining shared components once. It binds each endpoint by collection and ordered field pairs, reusing matching unfiltered BelongsTo declarations. If a name collides with a field or another endpoint, a numeric suffix disambiguates it. The binding survives cache restoration. Explicit pivots retain their primary key, extra fields and column mappings. No inverse is added to the owner or target.
+
 ## Structural links
 
 Implement `RelationSchemaResolverInterface` on a relation that describes a directed link. On a `DefinitionNode` using `ResolvesRelationSchema`, implement `createSchema(array $sourceValues)` and return a `RelationSchema` with the source and target collections, logical field pairing, structural cardinality and `ReferenceSide`. The reference side carries the referencing fields even when DDL is disabled.

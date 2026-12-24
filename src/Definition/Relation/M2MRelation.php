@@ -7,12 +7,13 @@ namespace ON\Data\Definition\Relation;
 use InvalidArgumentException;
 use LogicException;
 use ON\Data\Definition\Build\DefinitionBuildContext;
+use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Exception\RelationException;
 
 /**
  * Many-to-many relation definition owning a lazy {@see M2MThrough} child configuration.
  */
-class M2MRelation extends AbstractRelation implements MembershipCollectionsInterface, RelationSchemaResolverInterface
+class M2MRelation extends AbstractRelation implements CollectionContributorInterface, MembershipCollectionsInterface, RelationSchemaResolverInterface
 {
 	use ResolvesRelationSchema;
 
@@ -85,6 +86,75 @@ class M2MRelation extends AbstractRelation implements MembershipCollectionsInter
 	public function getCollectionFactory(): string
 	{
 		return $this->getString('collection_factory');
+	}
+
+	public function contributeCollections(DefinitionBuildContext $context): void
+	{
+		if (! $this->hasThrough()) {
+			return;
+		}
+		$through = $this->getThrough();
+		$name = $through->getCollectionName();
+		$inner = $through->rawInnerKeys();
+		$outer = $through->rawOuterKeys();
+		$target = $context->getCollection($this->getCollectionName());
+		if ($name === '' || $target === null || ! $inner || ! $outer
+			|| count($inner) !== count($this->rawInnerKeys()) || count($outer) !== count($this->rawOuterKeys())) {
+			return;
+		}
+
+		$source = $this->requireCollectionParent(static::class);
+		$pivot = $context->getCollection($name);
+		$keys = array_values(array_unique([...$inner, ...$outer]));
+		if ($pivot === null) {
+			$pivot = $context->ensureCollection($name)->database($source->getDatabase())->primaryKey(...$keys);
+		}
+		if ($pivot->isGenerated()) {
+			if ($pivot->getDatabase() !== $source->getDatabase() || $pivot->getDatabase() !== $target->getDatabase()) {
+				throw new RelationException("Declare pivot '{$name}' explicitly for endpoints on different databases.");
+			}
+			$primary = $pivot->getPrimaryKey();
+			if (array_diff($keys, $primary) || array_diff($primary, $keys)) {
+				throw new RelationException("Conflicting keys for generated pivot '{$name}'.");
+			}
+			$this->endpoint($pivot, $source, $inner, $this->getInnerKeys(), $keys);
+		}
+		$link = $this->endpoint($pivot, $target, $outer, $this->getOuterKeys(), $keys);
+		if ($link !== null) {
+			$through->bindTargetRelation($link);
+		}
+	}
+
+	private function endpoint(Collection $pivot, Collection $target, array $local, array $remote, array $reserved): ?BelongsToRelation
+	{
+		foreach ($pivot->getRelations() as $candidate) {
+			if (! $candidate instanceof BelongsToRelation || $candidate->rawInnerKeys() !== $local || $candidate->getWhere() !== []) {
+				continue;
+			}
+			if ($candidate->getCollectionName() === $target->getName() && $candidate->rawOuterKeys() === $remote) {
+				return $candidate;
+			}
+			if ($pivot->isGenerated()) {
+				throw new RelationException("Conflicting endpoint on generated pivot '{$pivot->getName()}'.");
+			}
+		}
+
+		// Explicit collections expose only the relations declared by their author.
+		if (! $pivot->isGenerated()) {
+			return null;
+		}
+
+		$base = preg_replace('/(?<!s)s$/', '', $target->getName()) ?: $target->getName();
+		$name = $base;
+		for ($i = 2; in_array($name, $reserved, true) || $pivot->hasField($name) || $pivot->hasRelation($name); $i++) {
+			$name = $base . $i;
+		}
+
+		// The M2M declaration owns DDL options for both constraints.
+		/** @var PivotEndpoint $link */
+		$link = $pivot->relation($name, PivotEndpoint::class);
+
+		return $link->collection($target->getName())->innerKey($local)->outerKey($remote)->nullable(false)->foreignKey(false);
 	}
 
 	public function validate(DefinitionBuildContext $context): void
@@ -208,6 +278,7 @@ class M2MRelation extends AbstractRelation implements MembershipCollectionsInter
 				));
 			}
 		}
+		$through->getTargetRelation()->validate($context);
 	}
 
 	protected function createSchema(array $sourceValues): RelationSchema

@@ -42,9 +42,16 @@ class BelongsToRelation extends AbstractRelation implements RelationSchemaResolv
 
 	public function generate(DefinitionBuildContext $context): void
 	{
+		if (count($this->rawInnerKeys()) === 1) {
+			$this->generateKeyFields($context);
+		}
+	}
+
+	protected function generateKeyFields(DefinitionBuildContext $context): void
+	{
 		$innerKeys = $this->rawInnerKeys();
 		$outerKeys = $this->rawOuterKeys();
-		if (count($innerKeys) !== 1 || count($outerKeys) !== 1) {
+		if (count($innerKeys) !== count($outerKeys)) {
 			return;
 		}
 
@@ -54,30 +61,31 @@ class BelongsToRelation extends AbstractRelation implements RelationSchemaResolv
 			return;
 		}
 
-		$outerField = $targetCollection->getField($outerKeys[0]);
-		if ($outerField === null) {
-			return;
-		}
+		foreach ($innerKeys as $index => $innerName) {
+			$outerField = $targetCollection->getField($outerKeys[$index]);
+			if ($outerField === null) {
+				continue;
+			}
 
-		$innerName = $innerKeys[0];
-		if ($parentCollection->hasField($innerName)) {
-			return;
-		}
+			if ($parentCollection->hasField($innerName)) {
+				continue;
+			}
 
-		$generated = $parentCollection->field($innerName, $outerField->getType())
-			->nullable($this->isNullable())
-			->setGeneratedFromRelation($this->getName());
+			$generated = $parentCollection->field($innerName, $outerField->getType())
+				->nullable($this->isNullable())
+				->setGeneratedFromRelation($this->getName());
 
-		if ($outerField->isUnsigned()) {
-			$generated->unsigned(true);
-		}
+			if ($outerField->isUnsigned()) {
+				$generated->unsigned(true);
+			}
 
-		if ($outerField->getMaxLength() !== 255) {
-			$generated->maxLength($outerField->getMaxLength());
-		}
+			if ($outerField->getMaxLength() !== 255) {
+				$generated->maxLength($outerField->getMaxLength());
+			}
 
-		if ($outerField->getDataType() !== null) {
-			$generated->dataType($outerField->getDataType());
+			if ($outerField->getDataType() !== null) {
+				$generated->dataType($outerField->getDataType());
+			}
 		}
 	}
 

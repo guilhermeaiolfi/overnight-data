@@ -1,5 +1,10 @@
 # Upgrade Notes
 
+## Internal collections
+
+Rebuild registry caches from Definitions. Registry format 3 stores the exact pivot endpoint. An undeclared M2M through collection is now generated. Declare it explicitly to expose it in the public registry or to supply a custom primary key, columns or additional fields. Collection implementations expose isGenerated(). Internal collection lookups include generated collections through resolveCollection().
+
+
 `guilhermeaiolfi/overnight-data` is still evolving. This file is **not** a compatibility guarantee.
 
 ## V2 development branch

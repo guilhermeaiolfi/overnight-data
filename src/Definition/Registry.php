@@ -26,7 +26,7 @@ class Registry implements CollectionLookupInterface
 {
 	public const string FORMAT_KIND = 'registry';
 
-	public const int FORMAT_VERSION = 2;
+	public const int FORMAT_VERSION = 3;
 
 	/** @var array<string, array<string, mixed>> */
 	private array $rawCollections;
@@ -94,7 +94,7 @@ class Registry implements CollectionLookupInterface
 				continue;
 			}
 
-			$collection = $registry->getCollection($name);
+			$collection = $registry->resolveCollection($name);
 			if ($collection === null || ! $collection->hasPrimaryKey() || ! $collection->isCompositePrimaryKey()) {
 				continue;
 			}
@@ -162,6 +162,14 @@ class Registry implements CollectionLookupInterface
 
 	public function getCollection(string $name): ?CollectionInterface
 	{
+		$collection = $this->resolveCollection($name);
+
+		return $collection?->isGenerated() ? null : $collection;
+	}
+
+	/** @internal Includes collections used only for relation execution. */
+	public function resolveCollection(string $name): ?CollectionInterface
+	{
 		if (! array_key_exists($name, $this->collections)) {
 			return null;
 		}
@@ -190,9 +198,18 @@ class Registry implements CollectionLookupInterface
 	 */
 	public function getCollections(): array
 	{
+		return array_filter($this->allCollections(), static fn (CollectionInterface $collection) => ! $collection->isGenerated());
+	}
+
+	/**
+	 * @internal
+	 * @return array<string, CollectionInterface>
+	 */
+	public function allCollections(): array
+	{
 		$collections = [];
 		foreach (array_keys($this->collections) as $name) {
-			$collection = $this->getCollection((string) $name);
+			$collection = $this->resolveCollection((string) $name);
 			if ($collection !== null) {
 				$collections[$name] = $collection;
 			}
@@ -203,7 +220,11 @@ class Registry implements CollectionLookupInterface
 
 	public function hasCollection(string $name): bool
 	{
-		return array_key_exists($name, $this->collections);
+		if (! array_key_exists($name, $this->collections)) {
+			return false;
+		}
+
+		return ! ($this->collections[$name]?->isGenerated() ?? $this->rawCollections[$name]['values']['generated'] ?? false);
 	}
 
 	public function getDefinition(string $name): ?DefinitionInterface

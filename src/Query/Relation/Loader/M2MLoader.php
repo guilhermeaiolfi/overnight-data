@@ -33,7 +33,7 @@ final class M2MLoader extends AbstractLoader implements RelationNavigatorInterfa
 	{
 		if (! $relation instanceof M2MRelation || $relation->isDynamic() || $relation->getWhere() !== []
 			|| $relation->getOrderBy() !== [] || $relation->getThrough()->getWhere() !== []
-			|| $relation->getThrough()->isDynamic()) {
+			|| $relation->getThrough()->getTargetRelation()->isDynamic()) {
 			return ['members' => [], 'coverage' => RelationLoadKnowledge::Unknown];
 		}
 

@@ -57,7 +57,7 @@ final readonly class Execution
 		if ($registry->getMetadata(DefinitionMetadata::REGISTRY_BEHAVIORS, []) !== []) {
 			return $this->active[$registry] = true;
 		}
-		foreach ($registry->getCollections() as $collection) {
+		foreach ($registry->allCollections() as $collection) {
 			if ($collection->getMetadata(DefinitionMetadata::BEHAVIORS, []) !== []) {
 				return $this->active[$registry] = true;
 			}

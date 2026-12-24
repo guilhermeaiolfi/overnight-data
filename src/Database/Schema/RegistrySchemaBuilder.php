@@ -82,7 +82,7 @@ final class RegistrySchemaBuilder
 	private function filterCollections(Registry $registry, string|array|null $databases): array
 	{
 		$included = [];
-		foreach ($registry->getCollections() as $name => $collection) {
+		foreach ($registry->allCollections() as $name => $collection) {
 			if ($databases === null) {
 				$included[$name] = $collection;
 
@@ -329,7 +329,7 @@ final class RegistrySchemaBuilder
 		RelationInterface $relation,
 		array &$candidates,
 	): void {
-		$owning = $registry->getCollection($spec->owningCollection);
+		$owning = $registry->resolveCollection($spec->owningCollection);
 		if ($owning === null) {
 			throw new SchemaException(sprintf(
 				'Relation "%s.%s" references unknown owning collection "%s".',
@@ -339,7 +339,7 @@ final class RegistrySchemaBuilder
 			));
 		}
 
-		$referenced = $registry->getCollection($spec->referencedCollection);
+		$referenced = $registry->resolveCollection($spec->referencedCollection);
 		if ($referenced === null) {
 			throw new SchemaException(sprintf(
 				'Relation "%s.%s" references unknown target collection "%s".',

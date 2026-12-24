@@ -81,7 +81,7 @@ final class BehaviorResolver
 		}
 
 		foreach ($this->runtime->collections as $collectionName => $behaviors) {
-			if (! $registry->hasCollection($collectionName)) {
+			if ($registry->resolveCollection($collectionName) === null) {
 				continue;
 			}
 			foreach ($behaviors as $class => $_) {

@@ -24,6 +24,12 @@ final class DefinitionBuildContext
 		return $this->definitions;
 	}
 
+	/** Reuse an explicit collection unchanged or create an internal collection. */
+	public function ensureCollection(string $name): Collection
+	{
+		return $this->getCollection($name) ?? $this->definitions->collection($name)->markGenerated();
+	}
+
 	public function hasCollection(string $name): bool
 	{
 		return $this->definitions->hasCollection($name);

@@ -281,6 +281,17 @@ class Collection extends DefinitionNode implements CollectionInterface
 		return $this->getNullableString('source');
 	}
 
+	/** @internal Generated collections belong to the working graph only. */
+	public function markGenerated(): static
+	{
+		return $this->set('generated', true);
+	}
+
+	public function isGenerated(): bool
+	{
+		return $this->getBool('generated');
+	}
+
 	public function hidden(bool $hidden): static
 	{
 		return $this->set('hidden', $hidden);

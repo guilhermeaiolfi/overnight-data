@@ -11,6 +11,9 @@ use ON\Data\Definition\Collection\CollectionInterface;
  */
 interface CollectionLookupInterface
 {
+	/** @internal Resolve declared and generated collections. */
+	public function resolveCollection(string $name): ?CollectionInterface;
+
 	public function hasCollection(string $name): bool;
 
 	public function getCollection(string $name): ?CollectionInterface;
