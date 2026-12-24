@@ -32,6 +32,7 @@ use PDO;
 use PDOStatement;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use WeakMap;
 
@@ -360,6 +361,74 @@ final class PreviousRowsTest extends TestCase
 		)->fetchAll(PDO::FETCH_KEY_PAIR));
 	}
 
+	#[TestWith([true])]
+	#[TestWith([false])]
+	public function testScopedReplacementCannotRemoveHiddenChildren(bool $exclusive): void
+	{
+		$registry = $this->imageRegistry($exclusive);
+		$this->user->newsScope = 1;
+		$session = new Session($this->database, $registry, execution: $this->execution);
+		$owner = $session->identify($registry->getCollection('news'), 2);
+		$session->relation($owner, 'images')->replace([]);
+
+		try {
+			$session->flush();
+			self::fail('A restricted listing cannot authorize clearing hidden children.');
+		} catch (AccessDeniedException) {
+			self::assertSame(2, $this->pdo->query('SELECT news_id FROM app_images WHERE id = 12')->fetchColumn());
+			self::assertSame([], $this->user->writes);
+		}
+	}
+
+	public function testTransferRequiresChildUpdatePermissionAndCanBeRetried(): void
+	{
+		$registry = $this->imageRegistry();
+		$session = new Session($this->database, $registry, execution: $this->execution);
+		$owner = $session->identify($registry->getCollection('news'), 1);
+		$session->relation($owner, 'images')->attach(12);
+		$this->user->deniedId = 12;
+		$this->pdo->statements = [];
+
+		try {
+			$session->flush();
+			self::fail('The child policy must authorize the transfer.');
+		} catch (AccessDeniedException) {
+			self::assertSame([10, 11], $this->ownerImageIds());
+			self::assertSame([], $this->pdo->statements);
+			$denied = $this->user->writes[0];
+			self::assertSame(Action::Update, $denied->operation);
+			self::assertSame(12, $denied->key->getValue());
+			self::assertSame(1, $denied->data['newsId']);
+			self::assertSame(2, $this->pdo->query('SELECT news_id FROM app_images WHERE id = 12')->fetchColumn());
+		}
+		$this->user->deniedId = null;
+		self::assertTrue($session->flush());
+		self::assertSame([10, 11, 12], $this->ownerImageIds());
+	}
+
+	#[TestWith([true, ['DELETE', 'SELECT', 'UPDATE', 'SELECT']])]
+	#[TestWith([false, ['SELECT', 'UPDATE', 'SELECT', 'UPDATE', 'SELECT']])]
+	public function testReplacingFiftyThousandLinksUsesBoundedSqlAndRecordStorage(bool $exclusive, array $expected): void
+	{
+		$registry = $this->imageRegistry($exclusive);
+		$images = $registry->getCollection('images');
+		$session = new Session($this->database, $registry, execution: $this->execution);
+		$owner = $session->identify($registry->getCollection('news'), 1);
+		$session->loadRelation($registry->getCollection('news')->getRelation('images'), [1]);
+		$this->pdo->exec("WITH RECURSIVE ids(id) AS (SELECT 13 UNION ALL SELECT id + 1 FROM ids WHERE id < 50010)
+			INSERT INTO app_images SELECT id, 1, 'extra' FROM ids");
+		self::assertSame(2, $session->records()->countCollection($images));
+		$this->pdo->statements = [];
+		$this->pdo->setAttribute(PDO::ATTR_STATEMENT_CLASS, [PreviousRowsStatement::class, [$this->pdo]]);
+		$session->relation($owner, 'images')->replace([10]);
+		self::assertTrue($session->flush());
+		self::assertLessThanOrEqual(2, $this->pdo->largestBatch);
+		self::assertSame($expected, $this->pdo->statements);
+		self::assertSame([10], $this->ownerImageIds());
+		self::assertSame($exclusive ? 2 : 50001, $this->pdo->query('SELECT count(*) FROM app_images')->fetchColumn());
+		self::assertSame($exclusive ? 1 : 2, $session->records()->countCollection($images));
+	}
+
 	private function imageRegistry(bool $exclusive = false): Registry
 	{
 		$nullability = $exclusive ? 'NOT NULL' : 'NULL';
@@ -386,8 +455,25 @@ final class PreviousRowsTest extends TestCase
 	}
 }
 
+final class PreviousRowsStatement extends PDOStatement
+{
+	protected function __construct(private readonly PreviousRowsPdo $connection)
+	{
+	}
+
+	public function fetchAll(int $mode = PDO::FETCH_DEFAULT, mixed ...$args): array
+	{
+		$rows = parent::fetchAll($mode, ...$args);
+		$this->connection->largestBatch = max($this->connection->largestBatch, count($rows));
+
+		return $rows;
+	}
+}
+
 final class PreviousRowsPdo extends PDO
 {
+	public int $largestBatch = 0;
+
 	/** @var list<string> */
 	public array $statements = [];
 

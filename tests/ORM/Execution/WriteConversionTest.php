@@ -16,6 +16,7 @@ use ON\Data\ORM\Hook\CommandHook;
 use ON\Data\ORM\Hook\ReportHook;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\ORM\Planning\Command;
+use ON\Data\Policy\Exception\AccessDeniedException;
 use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\Scope\ScopeSet;
@@ -23,6 +24,7 @@ use ON\Data\Query\SelectQuery;
 use ON\Database\Database;
 use PDO;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use stdClass;
 use Tests\ON\Data\Fixture\ContractDto;
@@ -258,6 +260,27 @@ final class WriteConversionTest extends TestCase
 		$gateway->getMapperManager()->register(ArticleCodeFieldType::class);
 
 		return [$database, $registry, $gateway];
+	}
+
+	#[TestWith(['article_tags', 'tag'])]
+	#[TestWith(['tags', 'id'])]
+	public function testReplacementRequiresVisibilityOfBothMembershipCollections(string $collection, string $field): void
+	{
+		[$database, $registry, $gateway] = $this->pivotDatabase();
+		$database->sql("INSERT INTO articles VALUES ('db:a1')");
+		$database->sql("INSERT INTO tags VALUES ('db:t1')");
+		$database->sql("INSERT INTO article_tags VALUES ('db:a1', 'db:t1', 'hidden')");
+		$scope = new Scope('visible', static fn ($source) => $source->field($field)->eq('t2'));
+		$context = ScopeContext::fromSet((new ScopeSet())->with($registry->getCollection($collection), $scope));
+		$session = new Session($database, $registry, gateway: $gateway, scopeContext: $context);
+		$session->relation($session->identify($registry->getCollection('articles'), 'a1'), 'tags')->replace([]);
+
+		try {
+			$session->flush();
+			self::fail('A restricted target or pivot must prevent a whole-set replacement.');
+		} catch (AccessDeniedException) {
+			self::assertSame([['note' => 'hidden']], $database->fetchAll('SELECT note FROM article_tags'));
+		}
 	}
 
 	public function testManyToManyReplacementKeepsTheExistingPivotWithAConvertedTargetKey(): void

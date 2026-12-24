@@ -165,6 +165,22 @@ final class ReplacementOrderTest extends TestCase
 		self::assertSame([11, 12], $this->stored($session));
 	}
 
+	public function testRemovingFromFilteredProjectionPreservesOtherKnownAndUnseenMembers(): void
+	{
+		[$session, $owner] = $this->fixture();
+		$query = $session->query($session->representations->recordOf($owner)->collection);
+		$query->select($query->id);
+		$query->items->select('id')->where($query->items->id->eq(11));
+		$partial = $query->to(stdClass::class)->writable($session)->fetchOne(1);
+		self::assertSame([11], array_column($partial->items, 'id'));
+		$session->database()->sql("INSERT INTO items VALUES (14, 'E', 1)");
+		$partial->items = [];
+		$session->flush();
+		self::assertSame([10, 14], $this->stored($session));
+		self::assertSame([], $partial->items);
+		self::assertSame([10], array_column($owner->items, 'id'));
+	}
+
 	private function stored(Session $session): array
 	{
 		return array_column($session->database()->fetchAll('SELECT id FROM items WHERE owner_id = 1 ORDER BY id'), 'id');
