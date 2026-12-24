@@ -92,9 +92,9 @@ final class BulkUpdateReadbackTest extends TestCase
 		self::assertSame('seed', $byId[2]->label);
 		self::assertNotNull($this->session->records()->find($this->items->getKey(2)));
 		self::assertSame(['PUBLISH', 'seed', 'seed'], $this->labels());
-		// Lock keys, update, read values, check scope and validate the tenant before commit.
-		self::assertCount(5, $this->pdo->statements);
-		foreach (array_slice($this->pdo->statements, 0, 2) as $sql) {
+		// Lock keys, update, read values under the post-write scope, then validate the tenant.
+		self::assertCount(4, $this->pdo->statements);
+		foreach (array_slice($this->pdo->statements, 0, 3) as $sql) {
 			self::assertSame(1, substr_count($sql, 'tenant_id'), $sql);
 		}
 		$this->pdo->statements = [];
@@ -117,7 +117,25 @@ final class BulkUpdateReadbackTest extends TestCase
 		self::assertSame('same', $dto->label);
 		self::assertCount(128, $outcome->rows);
 		self::assertNotContains(3, array_column($outcome->rows, 'id'));
-		self::assertCount(6, $this->pdo->statements);
+		self::assertCount(4, $this->pdo->statements);
+	}
+
+	public function testReadbackDoesNotRepeatTheOriginalSelectionAfterUpdatingItsField(): void
+	{
+		$bulk = $this->session->bulk($this->session->query($this->items));
+		$bulk->where($bulk->field('label')->eq('seed'))->update(['label' => 'published']);
+
+		self::assertTrue($this->session->flush());
+		self::assertSame(['published', 'published', 'seed'], $this->labels());
+	}
+
+	public function testIndividualDeleteAfterBulkRetiresOnlyItsOwnTenantCheck(): void
+	{
+		$bulk = $this->session->bulk($this->session->query($this->items));
+		$bulk->all()->update(['label' => 'new']);
+		$this->session->delete($this->session->identify($this->items, 1));
+		self::assertTrue($this->session->flush());
+		self::assertSame(['new', 'seed'], $this->labels());
 	}
 
 	public function testUnchangedMatchUsesCurrentTenantDespiteAnOlderSnapshot(): void
@@ -138,15 +156,17 @@ final class BulkUpdateReadbackTest extends TestCase
 
 	public function testTriggerLeavingScopeRollsBackTheWholeBatch(): void
 	{
-		$this->pdo->exec("CREATE TRIGGER move_{$this->table} BEFORE UPDATE ON {$this->table} FOR EACH ROW SET NEW.tenant_id = IF(OLD.id = 2, 8, OLD.tenant_id)");
 		$dtos = $this->session->query($this->items)->to(stdClass::class)->writable($this->session)->fetchAll();
+		$values = array_map(static fn (int $id): string => "($id, 'seed', 7)", range(4, 902));
+		$this->pdo->exec("INSERT INTO {$this->table} VALUES " . implode(', ', $values));
+		$this->pdo->exec("CREATE TRIGGER move_{$this->table} BEFORE UPDATE ON {$this->table} FOR EACH ROW SET NEW.tenant_id = IF(OLD.id = 902, 8, OLD.tenant_id)");
 
 		try {
-			$this->update('escape', [1, 2]);
+			$this->update('escape', range(1, 902));
 			self::fail('Expected the scope check to reject the batch.');
 		} catch (AccessDeniedException) {
 			self::assertFalse($this->pdo->inTransaction());
-			self::assertSame(['seed', 'seed', 'seed'], $this->labels());
+			self::assertSame(array_fill(0, 902, 'seed'), $this->labels());
 			self::assertSame(['seed', 'seed'], array_column($dtos, 'label'));
 		}
 	}

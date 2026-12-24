@@ -43,6 +43,7 @@ use ON\Data\ORM\Write\FieldRef;
 use ON\Data\Query\Condition\ConditionTag;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Database\Database;
+use ON\Database\Exception\ReadbackConditionException;
 use ON\Database\Query\Condition\ComparisonCondition;
 use ON\Database\Query\Condition\ConditionInterface;
 use ON\Database\Query\Condition\ConditionItem;
@@ -343,7 +344,22 @@ final class CommandExecutor
 			returning: $readbackColumns,
 		);
 
-		$writeResult = $this->database->execute($readbackKey === [] ? $dbCmd : $dbCmd->readBackBy(...$readbackKey));
+		$request = $readbackKey === [] ? $dbCmd : $dbCmd->readBackBy(...$readbackKey);
+		if ($guarded && $locked) {
+			// Evaluate the result scope after writing. The original selection may no longer match.
+			$request = $request->requiring(function () use ($col, $scope): ConditionList {
+				$conditions = new ConditionList();
+				$this->access->guard($col, $scope, $conditions);
+
+				return $conditions;
+			});
+		}
+
+		try {
+			$writeResult = $this->database->execute($request);
+		} catch (ReadbackConditionException) {
+			$this->access->deny();
+		}
 		$affected = $writeResult->affectedRows;
 		$matched = $writeResult->matchedRows ?? $affected;
 		if ($matched === 0 && $verifyMatch) {
@@ -354,7 +370,9 @@ final class CommandExecutor
 			if (count($returnedRows) !== $matched) {
 				$this->access->deny();
 			}
-			$this->access->verifyRows($col, $scope, $returnedRows, $readback);
+			if (! $locked) {
+				$this->access->verifyRows($col, $scope, $returnedRows);
+			}
 		}
 		$returnedRows = $this->decodeRows($col, $returnedRows);
 		$outcomeRows = $returnedRows !== []
