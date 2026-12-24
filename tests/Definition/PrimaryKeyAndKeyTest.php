@@ -77,6 +77,49 @@ final class PrimaryKeyAndKeyTest extends TestCase
 		$collection->primaryKey('id', 'id');
 	}
 
+	public function testBuildRejectsPrimaryKeyFieldsSharingAColumn(): void
+	{
+		$definitions = new Definitions();
+		$items = $definitions->collection('items')->primaryKey('a', 'b');
+		$items->field('a', 'int')->column('shared_id');
+		$items->field('b', 'int')->column('shared_id');
+
+		$this->expectException(InvalidPrimaryKeyException::class);
+		$this->expectExceptionMessage("Collection 'items' primary key maps more than one field to column 'shared_id'.");
+		$definitions->build();
+	}
+
+	public function testRegistryRestoreRejectsPrimaryKeyFieldsSharingAColumn(): void
+	{
+		$definitions = new Definitions();
+		$items = $definitions->collection('items')->primaryKey('a', 'b');
+		$items->field('a', 'int')->column('shared_id');
+		$items->field('b', 'int')->column('other_id');
+		$payload = $definitions->build()->toArray();
+		$payload['collections']['items']['fields']['b']['values']['column'] = 'shared_id';
+
+		$this->expectException(InvalidPrimaryKeyException::class);
+		$this->expectExceptionMessage("Collection 'items' primary key maps more than one field to column 'shared_id'.");
+		Registry::fromArray($payload);
+	}
+
+	public function testNonPrimaryKeyAliasCanShareAPrimaryKeyColumn(): void
+	{
+		$definitions = new Definitions();
+		$items = $definitions->collection('items')->primaryKey('a', 'b');
+		$items->field('a', 'int')->column('first_id');
+		$items->field('b', 'int')->column('second_id');
+		$items->field('alias', 'int')->column('first_id');
+		$built = $definitions->build();
+
+		foreach ([$built, Registry::fromArray($built->toArray())] as $registry) {
+			$collection = $registry->getCollection('items');
+			self::assertNotNull($collection);
+			self::assertSame('first_id', $collection->getFields()->get('alias')->getColumn());
+			self::assertSame(['first_id' => 1, 'second_id' => 2], $collection->getKey(['a' => 1, 'b' => 2])->getColumnValues());
+		}
+	}
+
 	public function testMissingPrimaryKeyOperationsThrowFocusedException(): void
 	{
 		$collection = (new Definitions())->collection('users')->field('id', 'int')->end();

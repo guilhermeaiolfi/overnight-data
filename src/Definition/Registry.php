@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace ON\Data\Definition;
 
+use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Exception\InvalidDefinitionClassException;
+use ON\Data\Definition\Exception\InvalidPrimaryKeyException;
 use ON\Data\Definition\Internal\DefinitionEnvelope;
 use ON\Data\Definition\Internal\DefinitionFactory;
 use ON\Data\Definition\Internal\MetadataPath;
@@ -64,8 +66,8 @@ class Registry implements CollectionLookupInterface
 	/**
 	 * Warm-restore a sealed runtime registry from a canonical {@see toArray()} cache payload.
 	 *
-	 * Collections, members, plugins, and children restore lazily on first access with stable
-	 * object identity per registry instance. Accepts canonical exported cache arrays.
+	 * Collections with composite keys and custom collection classes are checked on restore.
+	 * Other collections restore on first access. Object identity is stable per registry instance.
 	 *
 	 * @param array<array-key, mixed> $data
 	 */
@@ -83,7 +85,35 @@ class Registry implements CollectionLookupInterface
 			? PlainData::sanitizeArray($parsed['metadata'], 'registry[metadata]')
 			: [];
 
-		return new static($parsed['collections'], $metadata, $parsed['passthrough']);
+		$registry = new static($parsed['collections'], $metadata, $parsed['passthrough']);
+		foreach ($parsed['collections'] as $name => $payload) {
+			$values = $payload['values'] ?? null;
+			$primaryKey = is_array($values) ? ($values['primaryKey'] ?? null) : null;
+			// The built-in collection cannot have colliding key columns with fewer than two parts.
+			if (($payload['class'] ?? null) === Collection::class && (! is_array($primaryKey) || count($primaryKey) < 2)) {
+				continue;
+			}
+
+			$collection = $registry->getCollection($name);
+			if ($collection === null || ! $collection->hasPrimaryKey() || ! $collection->isCompositePrimaryKey()) {
+				continue;
+			}
+
+			$seenColumns = [];
+			foreach ($collection->getPrimaryKeyColumns() as $column) {
+				if (isset($seenColumns[$column])) {
+					throw new InvalidPrimaryKeyException(sprintf(
+						"Collection '%s' primary key maps more than one field to column '%s'.",
+						$name,
+						$column,
+					));
+				}
+
+				$seenColumns[$column] = true;
+			}
+		}
+
+		return $registry;
 	}
 
 	/**
