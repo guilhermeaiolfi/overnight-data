@@ -20,12 +20,12 @@ final class FirstOfManyLoader extends AbstractLoader
 {
 	private const DERIVED_ALIAS = '__ondata_first_of_many';
 
-	public function fetch(Load $branch): ?Closure
+	public function fetch(Load $load): ?Closure
 	{
-		$runtime = $branch->sql;
-		$branch->setCoverage(RelationLoadKnowledge::Full);
-		$relationRef = $branch->selection;
-		$strategy = $runtime->strategy($branch);
+		$sql = $load->sql;
+		$load->setCoverage(RelationLoadKnowledge::Full);
+		$relationRef = $load->selection;
+		$strategy = $sql->strategy($load);
 
 		if ($strategy === LoadStrategy::JOIN) {
 			throw RelationLoaderException::firstOfManyJoinNotSupported($relationRef);
@@ -35,7 +35,7 @@ final class FirstOfManyLoader extends AbstractLoader
 			throw RelationLoaderException::firstOfManySelectionOrderByNotSupported($relationRef);
 		}
 
-		return $this->configureSeparateQuery($branch, $this->loadData(...));
+		return $this->configureSeparateQuery($load, $this->loadData(...));
 	}
 
 	private function loadData(Load $branch): void

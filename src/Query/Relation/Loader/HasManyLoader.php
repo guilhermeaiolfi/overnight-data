@@ -15,12 +15,12 @@ final class HasManyLoader extends AbstractLoader implements MatchesByKey
 {
 	private const DERIVED_ALIAS = '__ondata_limited_has_many';
 
-	public function fetch(Load $branch): ?Closure
+	public function fetch(Load $load): ?Closure
 	{
-		$runtime = $branch->sql;
-		$relationRef = $branch->selection;
+		$sql = $load->sql;
+		$relationRef = $load->selection;
 
-		if ($runtime->strategy($branch) === LoadStrategy::JOIN) {
+		if ($sql->strategy($load) === LoadStrategy::JOIN) {
 			if ($relationRef->hasPagination()) {
 				throw RelationLoaderException::hasManyLimitOffsetJoinNotSupported($relationRef);
 			}
@@ -28,7 +28,7 @@ final class HasManyLoader extends AbstractLoader implements MatchesByKey
 			throw RelationLoaderException::joinedLoadingNotImplemented($relationRef);
 		}
 
-		return $this->configureSeparateQuery($branch, $this->loadData(...));
+		return $this->configureSeparateQuery($load, $this->loadData(...));
 	}
 
 	private function loadData(Load $branch): void

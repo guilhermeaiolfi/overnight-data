@@ -128,13 +128,15 @@ For `orders.products`, the first link reaches `order_items`. The product link ca
 
 For a relation exposing an intermediate field, override `resolveMember($name)` and delegate ordinary names to the parent. Reject ambiguous names. Return `ResolvedMember::expose($this, $field)` for a declared intermediate field. Supply `writable: true` only for editable fields.
 
-A selected relation has one `Load` per resolved link. The public `$load->selection` stays the same across the chain. `$load->getRelation()`, `getCollection()` and `keys()` describe the current step. `$load->next` leads to the next step and `$load->result` leads to the represented destination. Each step has a distinct parent, input and set of matching records.
+A selected relation has one `Load` per resolved link. The public `$load->selection` stays the same across the chain. Only the first loader receives `selectionOptions()`. It applies the requested strategy, filtering and ordering once. Subsequent loaders receive `null`. `$load->getRelation()`, `getCollection()` and `keys()` describe the current step. `$load->next` leads to the next step and `$load->result` leads to the represented destination. Each step has a distinct parent, input and set of matching records.
 
 For `orders.products`, map the private item level to the join that reads `order_items` and the result level to the product query. The two levels read the same SQL rows. The product loader can see its existing mapping, and a separate prices loader receives distinct products. A queryless item loader may instead supply logical item fields and let the product loader prepare a separate statement.
 
 ```php
-$load->sql->map($query, $load, $itemsJoin);
-$load->sql->map($query, $load->result);
+// Inside the order item loader, $query selects products and joins order_items.
+$sql = $load->sql;
+$sql->map($query, $load, $itemsJoin); // quantity and slot from order_items
+$sql->map($query, $load->result);     // name and identity from products
 ```
 
 Use `AbstractLoader::load()` for ordinary mapped rows. A custom loop can call `$load->sql->put($load, $row)` to retain the planned expressions, or `$load->store->put($fields)` for logical data. Supply `owner: $item` to bind a specific parent. The store checks the oriented keys and the level that produced the handle. It rejects a second target for a singular link. Repeated copies of a keyed item collapse while different slots remain distinct. Unkeyed links retain one appearance per destination. See [custom ordered items](../tests/ORM/Query/OccurrenceLoaderTest.php) and the [loader lifecycle](query/relation-loading.md#custom-loaders).

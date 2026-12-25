@@ -32,7 +32,7 @@ final readonly class LoadSql
 		}
 
 		$source = $this->mapping->anchor($parent);
-		if ($branch->step > 0) {
+		if ($branch !== $branch->first) {
 			return new RelationRef($source->getQuery(), $branch->getRelation(), $source instanceof RelationRef ? $source : null);
 		}
 
@@ -169,7 +169,7 @@ final readonly class LoadSql
 
 	public function strategy(Load $branch, LoadStrategy $default = LoadStrategy::SEPARATE_QUERY): LoadStrategy
 	{
-		$explicit = $branch->step === 0 ? $branch->selection->getStrategy() : null;
+		$explicit = $branch->selectionOptions()?->getStrategy();
 
 		if ($explicit !== null) {
 			return $explicit;

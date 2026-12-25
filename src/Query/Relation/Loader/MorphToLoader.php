@@ -15,16 +15,16 @@ use ON\Data\Schema\RelationLoadKnowledge;
 
 final class MorphToLoader extends AbstractLoader
 {
-	public function fetch(Load $branch): ?Closure
+	public function fetch(Load $load): ?Closure
 	{
-		$runtime = $branch->sql;
-		$branch->setCoverage(RelationLoadKnowledge::Full);
-		$ref = $branch->selection;
+		$sql = $load->sql;
+		$load->setCoverage(RelationLoadKnowledge::Full);
+		$ref = $load->selection;
 		$this->assertPathLength($ref, 1);
 		$relation = $ref->getDefinition();
 		$this->assertSupportedRelationConstraints($ref);
-		if (! $relation instanceof RelationSchemaResolverInterface || $ref->getRelationPath()->destination !== null || $branch->returnsMany()
-			|| $runtime->strategy($branch) !== LoadStrategy::SEPARATE_QUERY
+		if (! $relation instanceof RelationSchemaResolverInterface || $ref->getRelationPath()->destination !== null || $load->returnsMany()
+			|| $sql->strategy($load) !== LoadStrategy::SEPARATE_QUERY
 			|| $ref->getConditions() !== [] || $ref->getSorts() !== [] || $ref->getLimit() !== null || $ref->hasOffset()) {
 			throw new RelationLoaderException('MorphTo requires a row-dependent singular relation and a separate query without filters, sorting or pagination.');
 		}

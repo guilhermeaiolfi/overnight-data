@@ -86,9 +86,9 @@ abstract class AbstractLoader implements SqlLoaderInterface
 		return $join;
 	}
 
-	public function fetch(Load $branch): ?Closure
+	public function fetch(Load $load): ?Closure
 	{
-		throw RelationLoaderException::loadingNotImplemented($branch->selection);
+		throw RelationLoaderException::loadingNotImplemented($load->selection);
 	}
 
 	public function load(Load $load): void

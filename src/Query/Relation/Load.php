@@ -50,7 +50,7 @@ final class Load extends LoadBranch
 		LoadBranch $parent,
 		private readonly LoaderInterface $loader,
 		public readonly LoadSql $sql,
-		public readonly int $step = 0,
+		private readonly int $step = 0,
 	) {
 		parent::__construct($parent);
 		$this->store = new LoadStore($this);
@@ -78,6 +78,12 @@ final class Load extends LoadBranch
 		$this->expectsRows = $work !== null || ($this->sql->isMapped($this) && ! $this->isJoinedAttachment());
 
 		return $work;
+	}
+
+	/** Only the first loader applies the public selection's filters, ordering and strategy. */
+	public function selectionOptions(): ?RelationRef
+	{
+		return $this === $this->first ? $this->selection : null;
 	}
 
 	public function keys(): RelationKeyPairing

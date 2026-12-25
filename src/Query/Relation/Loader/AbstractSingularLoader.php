@@ -10,35 +10,32 @@ use ON\Data\Query\Relation\LoadStrategy;
 
 abstract class AbstractSingularLoader extends AbstractLoader implements MatchesByKey
 {
-	public function fetch(Load $branch): ?Closure
+	public function fetch(Load $load): ?Closure
 	{
-		if ($branch->sql->isMapped($branch)) {
+		if ($load->sql->isMapped($load)) {
 			return null;
 		}
 		if ($this->observesTargetSlice()) {
-			$branch->observeSlices($this->resolveSliceCoverage($branch));
+			$load->observeSlices($this->resolveSliceCoverage($load));
 		}
-		$runtime = $branch->sql;
-		$relation = $branch->selection;
-
-		if (
-			$runtime->strategy($branch, LoadStrategy::JOIN) === LoadStrategy::SEPARATE_QUERY
-			|| ($branch->step === 0 && $relation->getStrategy() === null && $relation->getConditions() !== [])
-		) {
-			return $this->configureSeparateQuery($branch, $this->loadData(...));
+		$sql = $load->sql;
+		$options = $load->selectionOptions();
+		$default = $options !== null && $options->getConditions() !== [] ? LoadStrategy::SEPARATE_QUERY : LoadStrategy::JOIN;
+		if ($sql->strategy($load, $default) === LoadStrategy::SEPARATE_QUERY) {
+			return $this->configureSeparateQuery($load, $this->loadData(...));
 		}
 
-		if ($branch->step === 0) {
-			$this->assertNoJoinedSelectionOptions($branch);
+		if ($options !== null) {
+			$this->assertNoJoinedSelectionOptions($load);
 		}
-		$runtime->join($branch);
+		$sql->join($load);
 
 		return null;
 	}
 
 	protected function loadData(Load $branch): void
 	{
-		if ($branch->step === 0) {
+		if ($branch->selectionOptions() !== null) {
 			$this->applySeparateQueryOptions($branch);
 		}
 		$this->executeSeparateByReferences($branch);

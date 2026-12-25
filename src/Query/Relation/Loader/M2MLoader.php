@@ -22,29 +22,30 @@ final class M2MLoader extends AbstractLoader implements MatchesByKey
 {
 	private const DERIVED_ALIAS = '__ondata_limited_many_to_many';
 
-	public function fetch(Load $branch): ?Closure
+	public function fetch(Load $load): ?Closure
 	{
-		$runtime = $branch->sql;
-		$relation = $branch->selection;
+		$sql = $load->sql;
+		$relation = $load->selection;
 		$this->assertSupportedRelationConstraints($relation);
 
-		if ($runtime->strategy($branch) === LoadStrategy::JOIN) {
+		if ($sql->strategy($load) === LoadStrategy::JOIN) {
 			throw RelationLoaderException::joinedLoadingNotImplemented($relation);
 		}
 
 		[$toPivot, $toTarget] = $this->pivotPath($relation);
-		$query = $runtime->query($toTarget->target);
-		$through = $this->joinThrough($relation, $query, $toTarget);
-		$runtime->map($query, $branch, $through);
-		$runtime->map($query, $branch->result);
+		$query = $sql->query($toTarget->target);
+		$itemJoin = $this->joinThrough($relation, $query, $toTarget);
+		// The item comes from the join, the destination from the query itself.
+		$sql->map($query, $load, $itemJoin);
+		$sql->map($query, $load->result);
 
 		if ($toPivot->target->hasPrimaryKey()) {
-			$branch->observeSlices($this->resolveSliceCoverage($branch));
+			$load->observeSlices($this->resolveSliceCoverage($load));
 		}
 
-		return function (Load $items): void {
-			$page = $this->prepareCollectionQuery($items, self::DERIVED_ALIAS);
-			$this->executeSeparateByReferences($items, $page);
+		return function (Load $load): void {
+			$page = $this->prepareCollectionQuery($load, self::DERIVED_ALIAS);
+			$this->executeSeparateByReferences($load, $page);
 		};
 	}
 

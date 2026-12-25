@@ -110,6 +110,9 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		$schema = $query->projection()->getRelation('tags')->getRelatedSchema();
 		$runtime = new LoadRuntime($query, new LifecycleExecutor());
 		$branch = new Load($tags, new RootLoadBranch($query), $tags->getLoader(), $runtime->getSql());
+		self::assertSame($tags, $branch->selectionOptions());
+		self::assertSame($tags, $branch->result->selection);
+		self::assertNull($branch->result->selectionOptions());
 		$branch->result->setRepresentationSchema($schema);
 		$target = new SelectQuery($tags->getCollection());
 		$runtime->getSql()->map($target, $branch, $target->join($registry->getCollection('links')));
