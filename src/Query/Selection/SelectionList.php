@@ -17,6 +17,7 @@ use ON\Data\Query\SourceMap;
 use ON\Data\Query\Tag\TagSet;
 use ON\Data\Schema\ComputedNode;
 use ON\Data\Schema\ObjectSelection;
+use ON\Data\Schema\RepresentationSchema;
 use Traversable;
 
 /**
@@ -33,6 +34,24 @@ final class SelectionList implements IteratorAggregate, Countable
 	 * @var array<string, ValueExpressionInterface>
 	 */
 	private array $namedExpressions = [];
+
+	private ?RepresentationSchema $projection = null;
+
+	/** @var list<SelectionItem> Immutable items, shared by PHP until the list changes. */
+	private array $resolvedEntries = [];
+
+	/** @internal Binds this level only. Relation selections live on their own lists. */
+	public function bindProjection(RepresentationSchema $schema): void
+	{
+		$this->projection = $schema;
+		$this->resolvedEntries = $this->entries;
+	}
+
+	/** @internal */
+	public function resolvedProjection(): ?RepresentationSchema
+	{
+		return $this->entries === $this->resolvedEntries ? $this->projection : null;
+	}
 
 	public function setDefault(ValueExpressionInterface|AliasedExpression|StarExpression|ComputedNode|DeferredRef|ObjectSelection $expression): SelectionItem
 	{
@@ -254,16 +273,28 @@ final class SelectionList implements IteratorAggregate, Countable
 	public function projectTo(SourceMap $sources): self
 	{
 		$projected = new self();
+		$projected->rebindFrom($this, $sources);
 
-		foreach ($this->entries as $entry) {
-			$projected->add(
+		return $projected;
+	}
+
+	/** @internal Rebind every reference for inspection, even when the shape is shared. */
+	public function rebindFrom(self $original, SourceMap $sources): void
+	{
+		$this->clear();
+
+		foreach ($original->entries as $entry) {
+			$this->add(
 				$entry->getProjectedExpression($sources),
 				tags: $entry->getTagSet(),
 				meta: $entry->getMeta(),
 			);
 		}
 
-		return $projected;
+		$projection = $original->resolvedProjection();
+		if ($projection !== null && $projection->getExpressions() === []) {
+			$this->bindProjection($projection);
+		}
 	}
 
 	/**
@@ -276,6 +307,8 @@ final class SelectionList implements IteratorAggregate, Countable
 
 	public function clear(): void
 	{
+		$this->projection = null;
+		$this->resolvedEntries = [];
 		$this->entries = [];
 		$this->namedExpressions = [];
 	}

@@ -627,7 +627,7 @@ final class QueryRepresentationSchemaCompilerTest extends TestCase
 		self::assertFalse($posts->hasField('user_id'));
 	}
 
-	public function testReturnsNewRepresentationSchemaEachTime(): void
+	public function testUnchangedSelectionsShareTheirResolvedSchema(): void
 	{
 		$registry = $this->makeRegistry();
 		$users = $registry->getCollection('users');
@@ -636,7 +636,7 @@ final class QueryRepresentationSchemaCompilerTest extends TestCase
 		$first = $this->compiler->compile($query);
 		$second = $this->compiler->compile($query);
 
-		self::assertNotSame($first, $second);
+		self::assertSame($first, $second);
 	}
 
 	/**

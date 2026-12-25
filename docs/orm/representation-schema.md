@@ -210,11 +210,23 @@ Writable prepare captures the schema for the fetch. Hydration reads each source'
 - Missing PKs for each source → Implicit field schemas  
 - Star/default → expand to Public fields  
 
+DTO inference turns public properties and mapper attributes into the same named selections accepted by the schema constructor. Each nested DTO uses the incoming relation to resolve its properties, including exposed fields. Fluent queries supply query references and aliases to the same field binder. The resolver fills in source identities as it finishes each level. A manually assembled schema still needs validation when reopened, even if sealed.
+
 ### Reopen a projection
 
 `query($schema)` and `DataRuntime::query($schema)` build a fresh query from the projection shape. The new query starts with default load strategies and empty filters, ordering, and pagination. Nested expressions can reference their original query level and its ancestors. Hidden relation paths retain their promoted output.
 
-Reopening applies the new execution's scopes. Explicit relation `where`, `limit` and `offset` require the original query template because the shape omits those constraints. Reopening also rejects relation path aliases and custom write or missing-value rules that a query projection cannot express.
+The sealed projection supplies the initial selection. Each query owns its editable lists and relation references. This example opens a schema for users and their posts twice.
+
+```php
+$first = $runtime->query($schema);
+$second = $runtime->query($schema);
+$first->posts->select('title', 'published');
+```
+
+Only `$first` changes. Repeated `projection()` calls can return the same sealed instance. Each level compares its immutable selection items and the currently selected child nodes, including visibility and constraint requirements. Direct `getSelections()` edits count too. A changed child can reuse the parent's scalar bindings. Query copies rebind expressions to their new sources, including ancestor references. Plain scalar reads still skip schema assembly.
+
+Every execution checks the current read permissions and scopes. Explicit relation `where`, `limit` and `offset` require the original query template because the shape omits those constraints. Reopening also rejects relation path aliases and custom write or missing-value rules that a query projection cannot express.
 
 ### Assemble (path-first)
 

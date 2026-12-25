@@ -284,8 +284,7 @@ final class RelationRef implements QuerySourceInterface
 		$target->targetAccess = $this->targetAccess;
 		$target->visible($this->visible);
 
-		$target->selections->clear();
-		$target->selections->merge($this->selections->projectTo($sources));
+		$target->selections->rebindFrom($this->selections, $sources);
 		$target->selected = $this->selected;
 
 		$target->conditions->clear();

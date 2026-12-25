@@ -103,10 +103,12 @@ final class ReadOperation
 		$names = $this->fields[spl_object_id($source)] ?? [];
 		$origins = $this->exposures[spl_object_id($source)] ?? [];
 		if (! $source instanceof Join) {
+			$resolved = $source->getSelections()->resolvedProjection();
 			foreach ($source->getSelections() as $selection) {
 				$node = $selection->getExpression();
 				if ($node instanceof ObjectSelection) {
-					$node = $node->bind($collection, $source instanceof RelationRef ? $source->getDefinition() : null, $node->getPath());
+					$node = $resolved?->getBindings()[$node->getPath()]
+						?? $node->bind($collection, $source instanceof RelationRef ? $source->getDefinition() : null, $node->getPath());
 				}
 				$leaves = $node instanceof ObjectNode ? $node->descendants() : [$node];
 				foreach ($leaves as $leaf) {

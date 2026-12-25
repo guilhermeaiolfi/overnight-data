@@ -91,6 +91,28 @@ final class OrderProductsTest extends TestCase
 		self::assertSame(['qty' => 2], $db->fetchOne('SELECT qty FROM order_items WHERE order_id=1 AND slot=1'));
 	}
 
+	#[TestWith([true])]
+	#[TestWith([false])]
+	public function testDtoNamedAndFluentSelectionsBindTheSameItemFields(bool $writable): void
+	{
+		[$orders] = $this->fixture('sku', writable: $writable);
+		$named = new RepresentationSchema($orders->getCollection(), [
+			'id', 'products' => ['name', 'quantity', 'maker' => 'manufacturer.name'],
+		]);
+		$fluent = $orders->copy()->select('id');
+		$fluent->products->select('name', 'quantity', $fluent->products->manufacturer->name->as('maker'));
+		$dto = $orders->to(OrderDto::class)->projection();
+		$expected = $named->getRelation('products')->getRelatedSchema();
+		self::assertSame($writable, $expected->getField('quantity')->isWritable());
+		foreach ([$dto, $fluent->projection()] as $schema) {
+			$actual = $schema->getRelation('products')->getRelatedSchema();
+			self::assertSame($expected->getOrigin(), $actual->getOrigin());
+			self::assertEquals($expected->getBindings(), $actual->getBindings());
+		}
+		self::assertSame([2, 5], array_column($orders->fetchOne(1)->products, 'quantity'));
+		self::assertSame($dto, $orders->getFetchSchema());
+	}
+
 	public function testDtoAndReusableGroupsShareTheSameSources(): void
 	{
 		[$orders, $session, $db] = $this->fixture(writable: true);

@@ -428,8 +428,7 @@ final class SelectQuery implements QuerySourceInterface
 			$map = $map->with($join, $copiedJoin);
 		}
 
-		$copy->selections->clear();
-		$copy->selections->merge($this->selections->projectTo($map));
+		$copy->selections->rebindFrom($this->selections, $map);
 		$copy->conditions->clear();
 		$correlation = $this->correlation === null ? null : $map->remap($this->correlation);
 		foreach ($this->conditions->getItems() as $item) {

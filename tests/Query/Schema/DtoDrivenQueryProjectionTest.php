@@ -383,6 +383,15 @@ final class DtoDrivenQueryProjectionTest extends TestCase
 		self::assertSame(RelationLoadKnowledge::Partial, $query->posts->getLoadKnowledge());
 	}
 
+	public function testDirectSelectionsAlongsideTheDefaultPreventDtoInference(): void
+	{
+		$query = query($this->makeRegistry()->getCollection('users'));
+		$query->getSelections()->add($query->name->as('display'));
+		$query->to(DtoUserSummary::class);
+		self::assertTrue($query->projection()->hasField('display'));
+		self::assertTrue($query->projection()->hasField('email'));
+	}
+
 	#[RequiresPhpExtension('pdo_sqlite')]
 	public function testExplicitSelectTakesPrecedenceOverToDtoProjection(): void
 	{

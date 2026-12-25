@@ -67,6 +67,6 @@ final class ObjectSelection implements ProjectionSelection
 			};
 		}
 
-		return new ObjectNode($path, $children);
+		return new ObjectNode($path === $this->path ? $this : $this->named($path), $children);
 	}
 }

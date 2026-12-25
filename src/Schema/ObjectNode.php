@@ -8,7 +8,7 @@ namespace ON\Data\Schema;
 final readonly class ObjectNode implements RepresentationNode
 {
 	/** @param array<string, FieldNode|self|ComputedNode> $children */
-	public function __construct(private string $path, public array $children)
+	public function __construct(public ObjectSelection $selection, public array $children)
 	{
 	}
 
@@ -16,7 +16,7 @@ final readonly class ObjectNode implements RepresentationNode
 	public function descendants(): iterable
 	{
 		foreach ($this->children as $name => $child) {
-			yield $this->path . '.' . $name => $child;
+			yield $this->selection->getPath() . '.' . $name => $child;
 			if ($child instanceof self) {
 				yield from $child->descendants();
 			}
@@ -25,6 +25,6 @@ final readonly class ObjectNode implements RepresentationNode
 
 	public function getPath(): string
 	{
-		return $this->path;
+		return $this->selection->getPath();
 	}
 }

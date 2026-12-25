@@ -28,11 +28,15 @@ use ON\Data\Schema\Exception\InvalidSchemaException;
  */
 final class RepresentationSchema implements RepresentationNode
 {
+	private const OPEN = 0;
+	private const SEALED = 1;
+	private const RESOLVED = 2;
+
 	/** @var array<string, RepresentationNode> */
 	private array $nodes = [];
 	/** @var array<string, non-empty-list<string>> Only explicit object children have nested output paths. */
 	private array $groupedPaths = [];
-	private bool $sealed = false;
+	private int $state = self::OPEN;
 	/** @var list<RepresentationSource>|null */
 	private ?array $sourcesCache = null;
 	private bool $readOnly = false;
@@ -92,8 +96,7 @@ final class RepresentationSchema implements RepresentationNode
 			}
 			$this->addSelection($selection, is_string($key) ? $key : null);
 		}
-		SchemaFields::assembleIdentities($this);
-		$this->seal();
+		$this->finishProjection();
 	}
 
 	/** Resolve a request in the same context for fluent queries and reusable schemas. */
@@ -186,6 +189,19 @@ final class RepresentationSchema implements RepresentationNode
 		}
 	}
 
+	/** @internal Start a level with the same scalar bindings. New relations may change implicit key paths. */
+	public function copyScalarSelections(): self
+	{
+		$copy = new self($this->collection, origin: $this->origin);
+		$copy->nodes = array_filter(
+			$this->nodes,
+			static fn (RepresentationNode $node): bool => ! $node instanceof RelationNode && ! ($node instanceof FieldNode && $node->isImplicit()),
+		);
+		$copy->groupedPaths = $this->groupedPaths;
+
+		return $copy;
+	}
+
 	/** @internal Extend one tracked projection without changing the shared schema or rebuilding its tree. */
 	public function withAdditionalFields(FieldNode ...$fields): self
 	{
@@ -193,7 +209,7 @@ final class RepresentationSchema implements RepresentationNode
 			return $this;
 		}
 		$extended = clone $this;
-		$extended->sealed = false;
+		$extended->state = self::OPEN;
 		foreach ($fields as $field) {
 			$extended->addField($field);
 		}
@@ -512,15 +528,31 @@ final class RepresentationSchema implements RepresentationNode
 		}
 	}
 
-	/** @internal The compiler finishes children before sealing their parent. */
+	/** @internal A frozen, manually assembled schema can still have custom field rules. */
 	public function seal(): void
 	{
-		$this->sealed = true;
+		if ($this->state === self::OPEN) {
+			$this->state = self::SEALED;
+		}
+	}
+
+	/** @internal Only the selection resolvers complete a projection, after resolving its children. */
+	public function finishProjection(): void
+	{
+		$this->assertMutable();
+		SchemaFields::assembleIdentities($this);
+		$this->state = self::RESOLVED;
+	}
+
+	/** @internal */
+	public function isResolved(): bool
+	{
+		return $this->state === self::RESOLVED;
 	}
 
 	private function assertMutable(): void
 	{
-		if ($this->sealed) {
+		if ($this->state !== self::OPEN) {
 			throw new InvalidSchemaException('Compiled representation schemas are immutable.');
 		}
 	}
