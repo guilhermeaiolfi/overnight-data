@@ -45,7 +45,7 @@ final class FetchMapping
 		}
 
 		if (! $source instanceof SelectQuery && ! $source instanceof RelationRef) {
-			$source = new RelationRef($query, $load->getRelation());
+			$source = new RelationRef($query, $load->getRelation(), alias: $load === $load->first ? $load->selection->getAlias() : null);
 			$source->setJoinedSource($actual);
 		}
 		$this->bindings[spl_object_id($load)] = $source;

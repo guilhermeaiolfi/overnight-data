@@ -8,7 +8,7 @@ use Closure;
 use ON\Data\Query\Relation\Load;
 use ON\Data\Query\Relation\LoadStrategy;
 
-abstract class AbstractSingularLoader extends AbstractLoader implements MatchesByKey
+abstract class AbstractSingularLoader extends AbstractLoader
 {
 	public function fetch(Load $load): ?Closure
 	{

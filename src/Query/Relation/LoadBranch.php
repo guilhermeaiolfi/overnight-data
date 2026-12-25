@@ -20,7 +20,7 @@ abstract class LoadBranch
 
 	private ?array $rows = null;
 	protected bool $expectsRows = false;
-	private ?iterable $batches = null;
+	protected ?iterable $batches = null;
 
 	public function save(string $key, mixed $value): void
 	{

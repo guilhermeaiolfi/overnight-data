@@ -310,6 +310,16 @@ final class Load extends LoadBranch
 		return $this->link?->target ?? $this->selection->getCollection();
 	}
 
+	/** @internal */
+	public function consumeRows(): void
+	{
+		$this->loader->load($this);
+		if ($this->batches !== null) {
+			throw new RelationLoaderException("Supply batches during fetch(), before load() runs for {$this->label()}.");
+		}
+		$this->store->finish();
+	}
+
 	/** Let descendants share this query or join and include their required columns. */
 	public function bindSource(QuerySourceInterface $source): void
 	{

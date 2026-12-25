@@ -13,6 +13,7 @@ use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\FirstOfManyRelation;
 use ON\Data\Definition\Relation\HasManyRelation;
+use ON\Data\Definition\Relation\HasOneRelation;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Hook\PlanHook;
 use ON\Data\ORM\Persistence\Session;
@@ -29,6 +30,7 @@ use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\QuerySourceInterface;
 use ON\Data\Query\Relation\Load;
 use ON\Data\Query\Relation\Loader\AbstractLoader;
+use ON\Data\Query\Relation\Loader\AbstractSingularLoader;
 use ON\Data\Query\Relation\Loader\HasManyLoader;
 use ON\Data\Query\Relation\Loader\LoaderInterface;
 use ON\Data\Query\Relation\Loader\MatchesByKey;
@@ -263,6 +265,23 @@ final class SessionRelationMetadataTest extends TestCase
 				: $query->children->id->eq($id));
 			self::assertSame($id === 1 ? [['id' => 10, 'children' => [['id' => 1]]]] : [], $query->fetchAll());
 		}
+	}
+
+	public function testFilteredSingularLoaderCannotInferMembershipFromKeys(): void
+	{
+		[$database, $registry] = $this->fixture(localMetadata: ['query.loader' => SelectedOneLoader::class], relationType: HasOneRelation::class);
+		$session = new Session($database, $registry);
+		$owners = $registry->getCollection('owners');
+		$query = $session->query($owners)->select('id');
+		$query->children->select('id');
+		self::assertSame(['id' => 20, 'children' => null], $query->fetchOne(20));
+
+		$owner = $session->load($owners, ['id' => 20]);
+		$session->load($registry->getCollection('children'), ['id' => 4, 'ownerId' => 20]);
+		self::assertSame(
+			['members' => [], 'coverage' => RelationLoadKnowledge::Unknown],
+			$session->navigate($owners->getRelation('children'), $owner),
+		);
 	}
 
 	public function testFullLoaderReportCannotOverrideQueryFilter(): void
@@ -532,6 +551,14 @@ final class KeyedChildrenLoader extends AbstractLoader implements MatchesByKey
 	{
 
 		return (new HasManyLoader())->fetch($branch);
+	}
+}
+
+final class SelectedOneLoader extends AbstractSingularLoader
+{
+	protected function relationFilter(): Closure
+	{
+		return static fn (QuerySourceInterface $child) => $child->field('id')->eq(1);
 	}
 }
 

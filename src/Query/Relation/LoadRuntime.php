@@ -18,6 +18,7 @@ use ON\Data\Query\Expression\StarExpression;
 use ON\Data\Query\Result\FetchedRow;
 use ON\Data\Query\Result\WritableResultHandler;
 use ON\Data\Query\SelectQuery;
+use ON\Data\Query\SourceMap;
 use ON\Data\Schema\AbstractRelationNode;
 use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RelationNode;
@@ -79,7 +80,6 @@ final class LoadRuntime
 		array $values,
 		QueryExecutorInterface $executor,
 	): array {
-		$loader = $ref->getLoader();
 		$fields = $ref->getRelationPath()->ownerKeyPairing()->getLeftFields();
 		if ($fields === [] || count($fields) !== count($values) || ! array_is_list($values)) {
 			throw new InvalidArgumentException('Expected the complete, ordered relation key.');
@@ -91,7 +91,11 @@ final class LoadRuntime
 		}
 		$query = $ref->getQuery();
 		$runtime = new self($query, $executor, $query->projection(), observe: true);
-		$branch = new Load($ref, $runtime->rootBranch, $loader, $runtime);
+		if ($query !== $runtime->rootQuery) {
+			$ref = SourceMap::of($query, $runtime->rootQuery)->remap($ref);
+			assert($ref instanceof RelationRef);
+		}
+		$branch = new Load($ref, $runtime->rootBranch, $ref->getLoader(), $runtime);
 
 		try {
 			$runtime->prepare($branch);
@@ -508,8 +512,7 @@ final class LoadRuntime
 	private function consume(LoadBranch $branch, array &$separate): void
 	{
 		if ($branch instanceof Load) {
-			$branch->getLoader()->load($branch);
-			$branch->store->finish();
+			$branch->consumeRows();
 		}
 		foreach ($branch->getChildren() as $child) {
 			if ($child->hasOwnInput()) {

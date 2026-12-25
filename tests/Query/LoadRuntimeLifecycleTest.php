@@ -836,6 +836,38 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		self::assertNull(SharedInput::$token->get());
 	}
 
+	#[TestWith([false])]
+	#[TestWith([true])]
+	public function testLoadByKeyUsesSuppliedExecutorAndPreservesAliasedSelection(bool $bound): void
+	{
+		$users = $this->makeBasicRegistry(HasManyLoader::class)->getCollection('users');
+		$query = new SelectQuery($users, $bound ? new SelectExecutor(Database::sqliteMemory()) : null);
+		$posts = $query->relation('posts', 'recent');
+		$posts->select('id')->separate();
+		$posts->where($posts->id->gt(10));
+		$db = Database::sqliteMemory();
+		$db->sql('CREATE TABLE posts (id INTEGER PRIMARY KEY, userId INTEGER, title TEXT)');
+		$db->sql("INSERT INTO posts VALUES (10, 1, 'old'), (11, 1, 'recent'), (12, 2, 'other')");
+		$result = LoadRuntime::loadByKey($posts, [1], new SelectExecutor($db));
+		self::assertSame([11], array_column($result['targets']['rows'], 'id'));
+		self::assertSame($bound, $query->isExecutable());
+	}
+
+	public function testSeparateRowsRequireIdentityEvenWhenAllKeyFieldsAreNull(): void
+	{
+		$users = $this->makeBasicRegistry(HasManyLoader::class)->getCollection('users');
+		$db = Database::sqliteMemory();
+		$db->sql('CREATE TABLE posts (id INTEGER, userId INTEGER, title TEXT)');
+		$db->sql("INSERT INTO posts VALUES (NULL, 1, 'missing')");
+		$query = new SelectQuery($users);
+		$query->posts->select('title')->separate();
+
+		$this->expectException(RelationLoaderException::class);
+		$this->expectExceptionMessage('Incomplete identity for posts');
+		LoadRuntime::loadByKey($query->posts, [1], new SelectExecutor($db));
+	}
+
+	#[TestWith(['lateBatches', 'Supply batches during fetch()'])]
 	#[TestWith(['unfinished', 'Unfinished input for unfinished'])]
 	#[TestWith(['forgotten', 'Unfinished input for forgotten'])]
 	#[TestWith(['ambiguous', 'supplied and returned rows for ambiguous'])]
@@ -851,7 +883,7 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		try {
 			$query->fetchAll();
 			self::fail('Invalid producer completed.');
-		} catch (LoadRuntimeException|RuntimeException $error) {
+		} catch (LoadRuntimeException|RelationLoaderException|RuntimeException $error) {
 			self::assertStringContainsString($reason, $error->getMessage());
 		}
 		self::assertFalse(LifecycleEvents::$branches[$name]->has('local'));
@@ -1850,6 +1882,11 @@ final class SharedInput implements LoaderInterface
 
 	public function load(Load $load): void
 	{
+		if ($load->selection->getName() === 'lateBatches') {
+			$load->setBatches([]);
+
+			return;
+		}
 		if ($load->selection->getName() === 'transform') {
 			$load->setRows(array_map(static fn ($row) => [$row[0] + 1], $load->getRows()));
 		}

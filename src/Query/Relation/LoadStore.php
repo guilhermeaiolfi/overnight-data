@@ -74,7 +74,7 @@ final class LoadStore
 					++$nulls;
 				}
 			}
-			if ($nulls === count($key)) {
+			if ($nulls === count($key) && $load->isJoinedAttachment()) {
 				return null;
 			}
 			if ($nulls > 0) {
