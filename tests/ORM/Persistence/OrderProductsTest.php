@@ -24,6 +24,10 @@ final class OrderProductsTest extends TestCase
 	{
 		[$orders] = $this->fixture();
 		$orders->products->select('name');
+		$item = $orders->projection()->getRelation('products')->getRelatedSchema();
+		self::assertSame(['name' => $item->getField('name')], $item->getNodes());
+		self::assertSame(['orderId', 'productId', 'slot'], $item->getSource([])->getPrimaryKeyPaths());
+		self::assertTrue($item->getBindings()['slot']->isImplicit());
 		$product = ['name' => 'Keyboard'];
 		self::assertSame([[$product, $product], [$product]], array_column($orders->fetchAll(), 'products'));
 		$orders->products->offset(1)->limit(1);

@@ -207,6 +207,7 @@ final class RepresentationSchemaTest extends TestCase
 			$schema->filterFields(static fn (FieldNode $field): bool => $field->getPath() === 'email'),
 		);
 		self::assertSame(['name', 'id', 'email', 'posts', 'lineTotal'], $schema->getPaths());
+		self::assertSame(['name', 'email', 'posts', 'lineTotal'], array_keys($schema->getNodes()));
 	}
 
 	public function testFlatHeterogeneousFieldsCanTargetCollectionsOtherThanRoot(): void

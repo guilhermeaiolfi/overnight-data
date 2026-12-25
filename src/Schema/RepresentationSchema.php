@@ -296,7 +296,7 @@ final class RepresentationSchema implements RepresentationNode
 	{
 		$paths = [];
 		foreach ($this->getNodes() as $node) {
-			if ($node instanceof RelationNode || ($node instanceof FieldNode && $node->isImplicit())) {
+			if ($node instanceof RelationNode) {
 				continue;
 			}
 			$paths[] = $node->getPath();
@@ -448,16 +448,22 @@ final class RepresentationSchema implements RepresentationNode
 	 */
 	public function getPaths(): array
 	{
-		return array_keys($this->getNodes());
+		return array_keys($this->directBindings());
 	}
 
-	/** @return array<string, RepresentationNode> Direct children in presentation order. */
+	/** @return array<string, RepresentationNode> Selected children in presentation order, excluding implicit keys. */
 	public function getNodes(): array
+	{
+		return array_filter($this->directBindings(), static fn (RepresentationNode $node): bool => ! $node instanceof FieldNode || $node->isPublic());
+	}
+
+	/** @return array<string, RepresentationNode> */
+	private function directBindings(): array
 	{
 		return $this->groupedPaths === [] ? $this->nodes : array_diff_key($this->nodes, $this->groupedPaths);
 	}
 
-	/** @return array<string, RepresentationNode> All bound nodes at this level, including grouped children. */
+	/** @return array<string, RepresentationNode> All bindings, including implicit keys and grouped children. */
 	public function getBindings(): array
 	{
 		return $this->nodes;

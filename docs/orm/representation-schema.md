@@ -106,7 +106,7 @@ Two rows with different slots for product 10 yield two objects even if the query
 
 ### Inside the schema
 
-Use logical names or field definitions for fields. `RelationSelection` and `ObjectSelection` describe explicit relation and group requests. `getNodes()` returns resolved children in presentation order. `getBindings()` indexes those same nodes, including grouped descendants. Query assembly, synchronization and reconciliation share the segments in `getGroupedPaths()`. `ComputedNode` can serve in both places because its implementation already supplies the calculation and its inputs.
+Use logical names or field definitions for fields. `RelationSelection` and `ObjectSelection` describe explicit relation and group requests. `getNodes()` returns selected children in presentation order. Selecting only `products.name` leaves just `name` in the child tree. `getBindings()` also indexes grouped descendants and implicit identity fields used for tracking. Query assembly, synchronization and reconciliation share the segments in `getGroupedPaths()`. `ComputedNode` can serve in both places because its implementation already supplies the calculation and its inputs.
 
 ### Rules
 
