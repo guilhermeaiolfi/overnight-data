@@ -12,21 +12,23 @@ O [guia da V2](../orm/v2.md) descreve o comportamento atual. As [propostas](prop
 
 **Base já disponível.** `20a45e4e` introduziu coleções internas genéricas e o cache de Registry v3. `7da1ee8e` integrou `RelationOrigin` (hoje [RelationPath](../../src/Definition/Relation/RelationPath.php)) à projeção, carga, navegação e escrita. Reutilizar a origem para derivar dependências, sem repetir caminhos. Os commits até `1d3000b1` consolidaram campos lógicos em chaves, sessão, comandos, hooks e publicação. Consultar o [guia de migração](../../UPGRADE.md) e regenerar caches antigos.
 
-**Integração pendente.** A base comum com `V2` é `17ee7239`. Na retomada, conferir `git log --oneline HEAD..origin/V2`. Em `f064994b` havia sete commits exclusivos de V2. Antes de integrar, conciliar as guardas de tenant, a releitura de operações coletivas e os hooks de exclusão com os campos lógicos. Nesta branch ainda existe `previousRows()`. Em V2, `b972834e` substituiu essa inspeção por registros afetados autorizados nos hooks de exclusão. Revisar E4 e I3 à luz dessa diferença. A integração não foi feita.
+**Persistência.** O commit `5a3f6698` trouxe as correções da V2 até `f064994b` e manteve os nomes lógicos nas chaves e nos resultados. Os [hooks de exclusão](../orm/v2.md#affected-records) recebem registros afetados após a autorização de cada chave. O histórico das branches ainda precisa de merge.
+
+**Loaders.** Em `44a2656e`, `load()` passou a ser o único método obrigatório. O [contrato de extensão](../query/relation-loading.md#custom-loaders) separa a cobertura por dono, as regras de consulta e a navegação pelo índice. Em `bbc53c2e`, a sessão passou a publicar os registros e o hidratador passou a vincular os objetos diretamente aos registros publicados.
 
 ### Ambiente para continuar em outra máquina
 
 Usar PHP 8.3+, Composer e PDO SQLite. Em um clone existente com o remoto `origin`, a primeira troca para a branch pode ser feita com `git fetch origin` e `git switch --track origin/v2-loader-rethink`. Se a branch já existir localmente, usar `git switch v2-loader-rethink` e `git pull --ff-only`.
 
-`vendor/` e `composer.lock` são locais. Em instalação limpa, o Composer resolveu ON Database `dev-main` em `b98b300`. Três testes de contagem de SQL falharam em `PreviousRowsTest` e `BulkWriteConditionsTest`. Com a revisão `67d5129`, o `composer check` passou nos dois ambientes sem alterar `composer.json`. Foram 2.070 testes, 70.562 asserções e 24 testes ignorados.
+`vendor/` e `composer.lock` são locais. Com ON Database `dev-main` em `b98b300`, as verificações passaram com SQLite e MySQL 8.0.30 em 25/12/2026. Em uma instalação existente com lock antigo, atualizar a dependência antes dos testes.
 
 ```sh
 composer install
-composer update "guilhermeaiolfi/overnight-database:dev-main#67d512926ce45cf527a1c317745f16ee1d8872d0" --no-audit
+composer update guilhermeaiolfi/overnight-database --no-audit
 composer check
 ```
 
-O segundo comando fixa a revisão apenas no lock local. Rever essa dependência ao integrar V2. Para os testes de MySQL, configurar `ON_DATABASE_TEST_MYSQL_DSN`, `ON_DATABASE_TEST_MYSQL_USER` e `ON_DATABASE_TEST_MYSQL_PASSWORD` em um banco de testes.
+Para os testes de MySQL, configurar `ON_DATABASE_TEST_MYSQL_DSN`, `ON_DATABASE_TEST_MYSQL_USER` e `ON_DATABASE_TEST_MYSQL_PASSWORD` em um banco de testes.
 
 Ver também as [prioridades da revisão do ORM](#prioridades-da-revisão-do-orm-em-24122026), especialmente a ordem de `findBy()` após rollback.
 
@@ -58,7 +60,7 @@ Ver também as [prioridades da revisão do ORM](#prioridades-da-revisão-do-orm-
 ## Intenções, mudanças e autorização
 
 - [x] **E1 · [Ordem de edição em replace](../../tests/ORM/Relation/ReplacementOrderTest.php).** A sessão registra os membros locais ao substituir uma lista. A sincronização incorpora diferenças posteriores antes do planejamento. O DTO só muda na reconciliação confirmada. Os testes cobrem as duas ordens, remoção, limpeza seguida de criação e rollback.
-- [x] **E2 · Alcance das remoções.** [Edição parcial e concorrência](../../tests/ORM/Relation/ReplacementOrderTest.php) preservam membros não selecionados. A substituição integral alcança inclusive vínculos posteriores à leitura. [Testes de execução](../../tests/ORM/Execution/PreviousRowsTest.php) verificam 50 mil vínculos, SQL e tamanho do store. [Escopos restritivos em HasMany](../../tests/ORM/Execution/PreviousRowsTest.php), [M2M com restrição no pivô ou destino](../../tests/ORM/Execution/WriteConversionTest.php) e [HasOne incompleto](../../tests/ORM/Relation/TransactionalHasOneTest.php) impedem substituição sem visibilidade suficiente.
+- [x] **E2 · Alcance das remoções.** [Edição parcial e concorrência](../../tests/ORM/Relation/ReplacementOrderTest.php) preservam membros não selecionados. A substituição integral alcança inclusive vínculos posteriores à leitura. [Testes de execução](../../tests/ORM/Execution/AffectedRecordsTest.php) verificam 50 mil vínculos, SQL e tamanho do store. [Escopos restritivos em HasMany](../../tests/ORM/Execution/AffectedRecordsTest.php), [M2M com restrição no pivô ou destino](../../tests/ORM/Execution/WriteConversionTest.php) e [HasOne incompleto](../../tests/ORM/Relation/TransactionalHasOneTest.php) impedem substituição sem visibilidade suficiente.
 - [ ] **E3 · Decidir a inspeção pública de alterações.** Avaliar `RelationChange`, `relation(...)->changes()` e uma visão da sessão inteira. Separar intenção local, comparação com baseline de cobertura conhecida, plano efetivo e resultado confirmado. Identificar adições, remoções, limpeza de relação singular, destinos novos e alterações no vínculo. Uma prévia para confirmação exigiria revalidação. Comparar interfaces de leitura existentes antes de criar outro objeto.
 - [ ] **E5 · Desenhar a autorização por efeito.** Permitir transferências conforme políticas. Distinguir mover, anular FK, excluir filho exclusivo e remover pivô. Verificar a autorização de cada efeito, inclusive omissões de um replace. Definir como lidar com membros invisíveis sem vazar dados. Testar criação direta, criação pelo pai, veto do filho e transferência entre donos. Não presumir delegação de permissões em toda relação.
 - [ ] **E6 · Decidir os atributos de novos vínculos M2M.** Para vínculos existentes, [campos expostos](../query/relation-loading.md#order-item-fields) são somente leitura por padrão. A edição exige `expose('position', writable: true)` e as permissões normais de escrita. Para novos vínculos, avaliar `attach($tag, ['position' => 3])`, inclusive autorrelações e IDs gerados durante a tentativa.
