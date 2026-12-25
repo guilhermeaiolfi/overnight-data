@@ -656,6 +656,9 @@ final class SelectTranslator
 	/** @param array<int, string> $sourceTables */
 	private function translateFieldRef(FieldRef $ref, array $sourceTables): DbColumnExpr
 	{
+		if ($ref->getSourceRelation() !== null) {
+			throw UnsupportedQueryException::forReason('An exposed field cannot use the destination table alias.');
+		}
 		$source = $ref->getSource();
 		if (! $source instanceof QuerySourceInterface) {
 			throw UnsupportedQueryException::forReason('FieldRef is not bound to a QuerySourceInterface.');

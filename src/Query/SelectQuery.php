@@ -25,10 +25,13 @@ use ON\Data\Query\Condition\ConditionInterface;
 use ON\Data\Query\Condition\ConditionList;
 use ON\Data\Query\Condition\ConditionTag;
 use ON\Data\Query\Exception\ObjectExportException;
+use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Exception\RelationQueryException;
 use ON\Data\Query\Exception\RelationSelectionException;
 use ON\Data\Query\Exception\UnknownQueryExpressionException;
+use ON\Data\Query\Exception\UnknownQueryMemberException;
 use ON\Data\Query\Expression\AliasedExpression;
+use ON\Data\Query\Expression\DeferredRef;
 use ON\Data\Query\Expression\FieldRef;
 use ON\Data\Query\Expression\SourceFieldExpression;
 use ON\Data\Query\Expression\StarExpression;
@@ -41,7 +44,6 @@ use ON\Data\Query\Relation\RelationRef;
 use ON\Data\Query\Result\ObjectExportClassValidator;
 use ON\Data\Query\Result\ObservedWritableResultHandler;
 use ON\Data\Query\Result\WritableResultHandler;
-use ON\Data\Query\Schema\DeferredSelection;
 use ON\Data\Query\Schema\QueryRepresentationSchemaCompiler;
 use ON\Data\Query\Schema\SchemaQueryBuilder;
 use ON\Data\Query\Scope\ScopeContext;
@@ -51,7 +53,6 @@ use ON\Data\Query\Tag\ConditionTaggableTrait;
 use ON\Data\Query\Tag\SelectionTaggableTrait;
 use ON\Data\Query\Tag\TagSet;
 use ON\Data\Schema\ComputedNode;
-use ON\Data\Schema\FieldSelection;
 use ON\Data\Schema\ObjectSelection;
 use ON\Data\Schema\ProjectionSelection;
 use ON\Data\Schema\RepresentationSchema;
@@ -470,7 +471,7 @@ final class SelectQuery implements QuerySourceInterface
 		return $copy;
 	}
 
-	public function select(string|ValueExpressionInterface|AliasedExpression|StarExpression|SelectQuery|RelationRef|ComputedNode|FieldSelection|ObjectSelection ...$expressions): self
+	public function select(string|ValueExpressionInterface|AliasedExpression|StarExpression|SelectQuery|RelationRef|ComputedNode|ObjectSelection ...$expressions): self
 	{
 		if ($expressions === []) {
 			throw new InvalidArgumentException('SelectQuery::select() requires at least one expression.');
@@ -479,6 +480,12 @@ final class SelectQuery implements QuerySourceInterface
 		$normalized = [];
 
 		foreach ($expressions as $expression) {
+			if (is_string($expression)) {
+				$expression = $this->source instanceof DerivedSelectQuery ? $this->field($expression) : $this->resolvePath($expression);
+			}
+			if ($expression instanceof DeferredRef) {
+				throw RelationSelectionException::invalidRelationFieldReference([], $expression->getSelectionKey());
+			}
 			if ($expression instanceof RelationRef) {
 				if ($expression->getQuery() !== $this) {
 					throw RelationSelectionException::foreignQueryRelation($expression, $this);
@@ -492,11 +499,7 @@ final class SelectQuery implements QuerySourceInterface
 				continue;
 			}
 
-			$normalized[] = match (true) {
-				is_string($expression) => $this->field($expression),
-				$expression instanceof SelectQuery => new SubqueryExpression($expression),
-				default => $expression,
-			};
+			$normalized[] = $expression instanceof SelectQuery ? new SubqueryExpression($expression) : $expression;
 		}
 
 		if ($normalized !== []) {
@@ -515,7 +518,7 @@ final class SelectQuery implements QuerySourceInterface
 	 */
 	public function selectTagged(
 		BackedEnum|string|array|TagSet $tags,
-		string|ValueExpressionInterface|AliasedExpression|StarExpression|SelectQuery|RelationRef|ComputedNode|FieldSelection|ObjectSelection ...$expressions,
+		string|ValueExpressionInterface|AliasedExpression|StarExpression|SelectQuery|RelationRef|ComputedNode|ObjectSelection ...$expressions,
 	): self {
 		if ($expressions === []) {
 			throw new InvalidArgumentException('SelectQuery::selectTagged() requires at least one expression.');
@@ -1145,11 +1148,41 @@ final class SelectQuery implements QuerySourceInterface
 	public function forRelationTarget(RelationRef $relation, CollectionInterface $target, array $paths): self
 	{
 		$query = $this->related($target);
-		DeferredSelection::bind($query, $paths);
+		if ($paths !== []) {
+			$query->selectNestedPaths($paths);
+		}
 		[$query, $scopes] = $relation->targetAccess($query);
 		$query->scopeContext = $scopes;
 
 		return $query;
+	}
+
+	/** @param list<string> $paths */
+	private function selectNestedPaths(array $paths): void
+	{
+		$levels = [];
+		$this->getSelections()->clearDefault();
+		foreach ($paths as $path) {
+			try {
+				$ref = $this->resolvePath($path);
+			} catch (UnknownQueryMemberException) {
+				$ref = null;
+			}
+			if (! $ref instanceof FieldRef && ! $ref instanceof DeferredRef) {
+				throw new RelationLoaderException("Cannot select '{$path}' on destination '{$this->getCollection()->getName()}'.");
+			}
+			$source = $ref->getSource();
+			$id = spl_object_id($source);
+			$levels[$id] ??= [$source, []];
+			$levels[$id][1][] = $ref;
+			for ($parent = $source; $parent instanceof RelationRef; $parent = $parent->getParentRelation()) {
+				$parent->getSelections()->clearDefault();
+				$parent->load();
+			}
+		}
+		foreach ($levels as [$source, $fields]) {
+			$source->select(...$fields);
+		}
 	}
 
 	/**

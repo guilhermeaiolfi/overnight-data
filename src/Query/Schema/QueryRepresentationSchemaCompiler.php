@@ -5,10 +5,12 @@ declare(strict_types=1);
 namespace ON\Data\Query\Schema;
 
 use InvalidArgumentException;
+use ON\Data\Database\Exception\UnsupportedQueryException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Exception\RelationSelectionException;
 use ON\Data\Query\Expression\AliasedExpression;
+use ON\Data\Query\Expression\DeferredRef;
 use ON\Data\Query\Expression\FieldRef;
 use ON\Data\Query\Expression\StarExpression;
 use ON\Data\Query\Expression\ValueExpressionInterface;
@@ -21,7 +23,6 @@ use ON\Data\Query\SelectQuery;
 use ON\Data\Schema\Exception\InvalidSchemaException;
 use ON\Data\Schema\ExpressionNode;
 use ON\Data\Schema\FieldNode;
-use ON\Data\Schema\FieldSelection;
 use ON\Data\Schema\ProjectionSelection;
 use ON\Data\Schema\RelationNode;
 use ON\Data\Schema\RepresentationSchema;
@@ -142,10 +143,10 @@ final class QueryRepresentationSchemaCompiler
 		$paths = [];
 		foreach ($items as $item) {
 			$selection = $item->getExpression();
-			if (! $selection instanceof FieldSelection || $selection->getFieldPath() !== $selection->getPath()) {
+			if (! $selection instanceof DeferredRef || $selection->getSource() !== $relation) {
 				throw new RelationLoaderException("Dynamic relation '{$relation->getName()}' requires field paths or its default selection.");
 			}
-			$paths[] = $selection->getPath();
+			$paths[] = $selection->getSelectionKey();
 		}
 
 		return $paths;
@@ -188,6 +189,13 @@ final class QueryRepresentationSchemaCompiler
 		bool $forWrite,
 	): ?FieldNode {
 		$source = $fieldRef->getSource();
+		if ($fieldRef->getSourceRelation() !== null) {
+			if (! $level instanceof RelationRef || $source !== $level) {
+				throw UnsupportedQueryException::forReason('An exposed field must be selected on its own relation.');
+			}
+
+			return SchemaFields::bindField($level->getCollection(), $level->getRelationPath(), $fieldRef->getField(), $publicPath);
+		}
 		if ($source instanceof Join) {
 			return null;
 		}

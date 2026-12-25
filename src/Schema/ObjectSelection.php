@@ -13,11 +13,11 @@ use ON\Data\Schema\Exception\InvalidSchemaException;
 final class ObjectSelection implements ProjectionSelection
 {
 	private string $path;
-	/** @var array<string, FieldSelection|self|ComputedNode> */
+	/** @var array<string, string|FieldInterface|self|ComputedNode> */
 	public readonly array $children;
 
-	/** @param string|array<array-key, string|FieldInterface|FieldSelection|self|ComputedNode> $path */
-	public function __construct(string|array $path, string|FieldInterface|FieldSelection|self|ComputedNode ...$children)
+	/** @param string|array<array-key, string|FieldInterface|self|ComputedNode> $path */
+	public function __construct(string|array $path, string|FieldInterface|self|ComputedNode ...$children)
 	{
 		if (is_array($path)) {
 			if ($children !== []) {
@@ -28,8 +28,11 @@ final class ObjectSelection implements ProjectionSelection
 		}
 		$items = [];
 		foreach ($children as $key => $child) {
-			$child = is_string($child) || $child instanceof FieldInterface ? new FieldSelection($child) : $child;
-			$name = is_string($key) ? $key : $child->getPath();
+			$name = is_string($key) ? $key : match (true) {
+				is_string($child) => $child,
+				$child instanceof FieldInterface => $child->getName(),
+				default => $child->getPath(),
+			};
 			if ($name === '' || str_contains($name, '.') || isset($items[$name])) {
 				throw new InvalidSchemaException("Invalid or duplicate child '{$name}' on '{$path}'.");
 			}
@@ -56,9 +59,12 @@ final class ObjectSelection implements ProjectionSelection
 	{
 		$children = [];
 		foreach ($this->children as $name => $child) {
-			$children[$name] = $child instanceof ComputedNode
-				? $child
-				: $child->bind($collection, $relationPath, $path . '.' . $name);
+			$childPath = $path . '.' . $name;
+			$children[$name] = match (true) {
+				$child instanceof ComputedNode => $child,
+				$child instanceof self => $child->bind($collection, $relationPath, $childPath),
+				default => SchemaFields::bindField($collection, $relationPath, $child, $childPath),
+			};
 		}
 
 		return new ObjectNode($path, $children);

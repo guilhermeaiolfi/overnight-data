@@ -5,8 +5,7 @@ declare(strict_types=1);
 namespace ON\Data\Schema;
 
 use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\Definition\Relation\RelationPath;
-use ON\Data\Schema\Exception\InvalidSchemaException;
+use ON\Data\Definition\Relation\RelationInterface;
 
 /**
  * Schema fields grouped by originating record (one collection + source path).
@@ -22,30 +21,8 @@ use ON\Data\Schema\Exception\InvalidSchemaException;
  */
 final class RepresentationSource
 {
-	/** @return list<string> The destination is local. Earlier records are identified by their role. */
-	public static function pathForStep(RelationPath $relation, int $index): array
-	{
-		if (! isset($relation->steps[$index])) {
-			throw new InvalidSchemaException("Unknown relation step '{$index}'.");
-		}
-
-		return $index === array_key_last($relation->steps) ? [] : ['@' . $index];
-	}
-
-	/** @param list<string> $path */
-	public static function isIntermediate(RelationPath $relation, array $path): bool
-	{
-		for ($i = 0; $i < count($relation->steps) - 1; ++$i) {
-			if (self::pathForStep($relation, $i) === $path) {
-				return true;
-			}
-		}
-
-		return false;
-	}
-
-	/** @var list<string> */
-	private array $path;
+	/** @var list<string>|RelationInterface */
+	private array|RelationInterface $path;
 	/** @var list<FieldNode> */
 	private array $fields;
 
@@ -58,16 +35,16 @@ final class RepresentationSource
 	private array $primaryKeyPaths = [];
 
 	/**
-	 * @param list<string> $path
+	 * @param list<string>|RelationInterface $path
 	 * @param list<FieldNode> $fields
 	 */
 	public function __construct(
-		array $path,
+		array|RelationInterface $path,
 		private CollectionInterface $collection,
 		array $fields,
 	) {
 		$collection->assertBuilt('RepresentationSource');
-		$this->path = array_values($path);
+		$this->path = is_array($path) ? array_values($path) : $path;
 		$this->fields = array_values($fields);
 
 		foreach ($this->collection->getPrimaryKey() as $fieldName) {
@@ -76,14 +53,14 @@ final class RepresentationSource
 	}
 
 	/**
-	 * @return list<string>
+	 * @return list<string>|RelationInterface
 	 */
-	public function getPath(): array
+	public function getPath(): array|RelationInterface
 	{
 		return $this->path;
 	}
 
-	public function getPathKey(): string
+	public function getPathKey(): string|int
 	{
 		return FieldNode::sourcePathKey($this->path);
 	}
@@ -145,23 +122,14 @@ final class RepresentationSource
 	 */
 	public static function fromRepresentationSchema(RepresentationSchema $schema): array
 	{
-		/** @var array<string, list<FieldNode>> $fieldsByPath */
 		$fieldsByPath = [];
-		/** @var array<string, list<string>> $pathsByKey */
-		$pathsByKey = [];
-		/** @var array<string, CollectionInterface> $collectionsByKey */
-		$collectionsByKey = [];
-
 		foreach ($schema->getFields() as $field) {
-			$key = $field->getSourcePathKey();
-			$fieldsByPath[$key][] = $field;
-			$pathsByKey[$key] ??= $field->getSourcePath();
-			$collectionsByKey[$key] ??= $field->getCollection();
+			$fieldsByPath[$field->getSourcePathKey()][] = $field;
 		}
 
 		$sources = [];
-		foreach ($fieldsByPath as $key => $fields) {
-			$sources[] = new self($pathsByKey[$key], $collectionsByKey[$key], $fields);
+		foreach ($fieldsByPath as $fields) {
+			$sources[] = new self($fields[0]->getSourcePath(), $fields[0]->getCollection(), $fields);
 		}
 
 		return $sources;

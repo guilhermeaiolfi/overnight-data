@@ -9,6 +9,7 @@ use InvalidArgumentException;
 use LogicException;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
+use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
 use ON\Data\Schema\RepresentationSchema;
 use function spl_object_id;
@@ -24,7 +25,7 @@ final class TrackedRepresentation
 {
 	/**
 	 * @param RepresentationSchema $schema Schema obrigatório compartilhado por todos os DTOs da mesma projeção
-	 * @param array<string, Record> $recordsBySourceKey sourcePathKey ('' raiz, 'company', 'manager', ...) => Record canônico no RecordStore
+	 * @param array<string|int, Record> $recordsBySourceKey sourcePathKey ('' raiz, 'company', 'manager', ...) => Record canônico no RecordStore
 	 * @param array<string, mixed> $fieldBaseline Caminho/propriedade => valor baseline observado nesta projeção
 	 * @param array<string, array{coverage: RelationCoverage, members: list<Record>, singular: bool, filtered: bool, orderSpec: ?string, relationName?: string, storesRecords?: bool, memberClass?: class-string, occurrences?: array<int, array{Record, Record}>}> $relationBaselines
 	 */
@@ -49,7 +50,12 @@ final class TrackedRepresentation
 			?? throw new LogicException("TrackedRepresentation for '{$this->schema->getCollectionName()}' has no root record.");
 	}
 
-	public function recordForSourceKey(string $sourceKey): ?Record
+	public function recordForField(FieldNode $field): ?Record
+	{
+		return $this->recordForSourceKey($field->getSourcePathKey());
+	}
+
+	public function recordForSourceKey(string|int $sourceKey): ?Record
 	{
 		return $this->recordsBySourceKey[$sourceKey] ?? null;
 	}

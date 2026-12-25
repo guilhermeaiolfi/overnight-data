@@ -19,6 +19,8 @@ use ON\Data\Policy\AbstractPolicy;
 use ON\Data\Policy\AllowAllPolicy;
 use ON\Data\Policy\Exception\AccessDeniedException;
 use ON\Data\Query\Exception\RelationLoaderException;
+use ON\Data\Query\Exception\RelationSelectionException;
+use ON\Data\Query\Expression\DeferredRef;
 use ON\Data\Query\Relation\Loader\MorphToLoader;
 use ON\Data\Query\Relation\LoadRuntime;
 use ON\Data\Query\Schema\QueryRepresentationSchemaCompiler;
@@ -200,6 +202,30 @@ final class MorphToTest extends TestCase
 		}
 	}
 
+	public function testDeferredReferencesShareOrdinaryMemberResolutionAndKeepSiblingsOnCopy(): void
+	{
+		[$query, , $db] = $this->fixture(3, deep: true);
+		$subject = $query->subject;
+		$country = $subject->author->company->country;
+		self::assertInstanceOf(DeferredRef::class, $country->name);
+		$subject->select($country->name, 'author.company.country.name', $country->id);
+		self::assertCount(2, $subject->getSelections());
+		$copy = $query->copy();
+		$copy->fetchAll();
+		$row = $copy->fetchOne(1);
+		$values = $row['subject']['author']['company']['country'];
+		self::assertSame('BR', $values['name']);
+		self::assertArrayHasKey('id', $values);
+		self::assertSame($row, DataRuntime::fromDatabase($db)->query($copy->getFetchSchema())->fetchOne(1));
+	}
+
+	public function testDeferredReferenceRequiresItsOwnParent(): void
+	{
+		[$query] = $this->fixture(1);
+		$this->expectException(RelationSelectionException::class);
+		$query->subject->select($query->copy()->subject->title);
+	}
+
 	public function testDeferredPathReusesTheDestinationBatchAndHidesIntermediateKeys(): void
 	{
 		[$query, $executor, $db] = $this->fixture(4, deep: true);
@@ -237,7 +263,7 @@ final class MorphToTest extends TestCase
 			null,
 			['author' => ['company' => ['country' => ['name' => 'PT']]]],
 		], array_column($query->fetchAll(), 'subject'));
-		$query->subject->select('author.company.country.id');
+		$query->subject->select($query->subject->author->company->country->id);
 		$this->expectException(AccessDeniedException::class);
 		$query->fetchAll();
 	}

@@ -49,8 +49,8 @@ final class M2MLoader extends AbstractLoader
 
 		$runtime->setQueryContext($branch, $query, $query);
 
-		$readMembership = $runtime->mapIntermediate($branch, 0, $throughSource);
-		$membership = $branch->sourceAt(0);
+		$readMembership = $runtime->mapIntermediate($branch, $relation->getDefinition(), $throughSource);
+		$membership = $branch->sourceAt($relation->getDefinition());
 		$throughCollection = $toPivot->target;
 		$parentFields = $parentToThrough->getLeftFields();
 		$ownerFields = $parentToThrough->getRightFields();
@@ -200,9 +200,10 @@ final class M2MLoader extends AbstractLoader
 		if ($definition->hasResultFilter()) {
 			throw RelationLoaderException::throughWhereNotSupported($relation);
 		}
-		$relationPath = $relation->getRelationPath();
 
-		return [$relationPath->resolveStep(0), $relationPath->resolveStep(1)];
+		$path = $relation->getRelationPath();
+
+		return array_map($path->resolveStep(...), array_keys($path->steps));
 	}
 
 	private function throughJoinName(RelationRef $relation, SelectQuery $query): string

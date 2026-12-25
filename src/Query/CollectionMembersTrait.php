@@ -11,7 +11,9 @@ use ON\Data\Query\Exception\RelationSelectionException;
 use ON\Data\Query\Exception\UnknownQueryFieldException;
 use ON\Data\Query\Exception\UnknownQueryMemberException;
 use ON\Data\Query\Exception\UnknownQueryRelationException;
+use ON\Data\Query\Expression\DeferredRef;
 use ON\Data\Query\Expression\FieldRef;
+use ON\Data\Query\Expression\ValueExpressionInterface;
 use ON\Data\Query\Relation\RelationRef;
 
 /**
@@ -46,6 +48,20 @@ trait CollectionMembersTrait
 	public function getRelationRefs(): array
 	{
 		return array_values($this->relationRefs);
+	}
+
+	/** @internal Walk a logical path exactly as a chain of property reads. */
+	public function resolvePath(string $path): ValueExpressionInterface|RelationRef|DeferredRef
+	{
+		$parent = $this;
+		foreach (explode('.', $path) as $segment) {
+			if ($segment === '' || $parent instanceof ValueExpressionInterface) {
+				throw UnknownQueryMemberException::forDefinition($path);
+			}
+			$parent = $parent->__get($segment);
+		}
+
+		return $parent;
 	}
 
 	protected function resolveCollectionField(CollectionInterface $collection, string $name): FieldRef

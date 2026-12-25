@@ -6,6 +6,7 @@ namespace ON\Data\Query\Schema;
 
 use InvalidArgumentException;
 use ON\Data\Database\QueryExecutorInterface;
+use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Mapper\Mapping;
 use ON\Data\Operation\Execution;
@@ -19,11 +20,10 @@ use ON\Data\Query\SelectQuery;
 use ON\Data\Query\SourceMap;
 use ON\Data\Schema\ComputedNode;
 use ON\Data\Schema\FieldNode;
-use ON\Data\Schema\FieldSelection;
 use ON\Data\Schema\ObjectNode;
 use ON\Data\Schema\ObjectSelection;
 use ON\Data\Schema\RepresentationSchema;
-use ON\Data\Schema\RepresentationSource;
+use ON\Data\Schema\SchemaFields;
 use ReflectionClass;
 use stdClass;
 use UnitEnum;
@@ -104,8 +104,8 @@ final class SchemaQueryBuilder
 					continue;
 				}
 
-				if ($level instanceof RelationRef && RepresentationSource::isIntermediate($level->getRelationPath(), $field->getSourcePath())) {
-					$selections[] = self::fieldSelection($level, $field, $path);
+				if ($level instanceof RelationRef && $field->getSourcePath() instanceof RelationInterface) {
+					$selections[] = $level->field(self::logicalField($level, $field))->as($path);
 
 					continue;
 				}
@@ -195,7 +195,7 @@ final class SchemaQueryBuilder
 		$children = [];
 		foreach ($group->children as $key => $child) {
 			$children[$key] = match (true) {
-				$child instanceof FieldNode => self::fieldSelection($level, $child, $key),
+				$child instanceof FieldNode => self::logicalField($level, $child),
 				$child instanceof ObjectNode => self::objectSelection($level, $child, $key),
 				default => $child,
 			};
@@ -204,15 +204,15 @@ final class SchemaQueryBuilder
 		return (new ObjectSelection($children))->named($name);
 	}
 
-	private static function fieldSelection(SelectQuery|RelationRef $level, FieldNode $field, string $alias): FieldSelection
+	private static function logicalField(SelectQuery|RelationRef $level, FieldNode $field): string
 	{
 		$relation = $level instanceof RelationRef ? $level->getRelationPath() : null;
 		$source = $field->getSourcePath();
-		if ($relation !== null && RepresentationSource::isIntermediate($relation, $source)) {
+		if ($source instanceof RelationInterface) {
 			$source = [];
 		}
-		$selection = new FieldSelection(implode('.', [...$source, $field->getFieldName()]), as: $alias);
-		$mapped = $selection->bind($level->getCollection(), $relation, $field->getPath());
+		$selection = implode('.', [...$source, $field->getFieldName()]);
+		$mapped = SchemaFields::bindField($level->getCollection(), $relation, $selection, $field->getPath());
 		if ($mapped->getCollection() !== $field->getCollection()
 			|| $mapped->getSourcePath() !== $field->getSourcePath()
 			|| $mapped->getFieldName() !== $field->getFieldName()
@@ -227,7 +227,7 @@ final class SchemaQueryBuilder
 	private static function schemaFieldRef(SelectQuery|RelationRef $level, FieldNode $schema): FieldRef
 	{
 		$sourcePath = $schema->getSourcePath();
-		if ($schema->isReadOnly() || $schema->shouldSkipWhenMissing() !== ($sourcePath !== [])) {
+		if ($sourcePath instanceof RelationInterface || $schema->isReadOnly() || $schema->shouldSkipWhenMissing() !== ($sourcePath !== [])) {
 			throw new InvalidArgumentException(sprintf("Cannot reopen field '%s' with custom write or missing-value rules.", $schema->getPath()));
 		}
 

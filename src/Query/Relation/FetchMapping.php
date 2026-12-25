@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace ON\Data\Query\Relation;
 
+use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Expression\AliasedExpression;
 use ON\Data\Query\Expression\ValueExpressionInterface;
@@ -14,7 +15,6 @@ use ON\Data\Schema\ComputedNode;
 use ON\Data\Schema\ExpressionNode;
 use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RepresentationSchema;
-use ON\Data\Schema\RepresentationSource;
 
 /**
  * Bidirectional mapping between the schema/branch abstraction and flat SQL
@@ -41,10 +41,10 @@ final class FetchMapping
 	 */
 	private array $expressionsByQuery = [];
 
-	/** @var array<int, array<string, QuerySourceInterface>> SQL sources by branch and intermediate role. */
+	/** @var array<int, array<int, QuerySourceInterface>> SQL sources by branch and intermediate role. */
 	private array $sources = [];
 
-	/** @var array<int, array<string, array<string, string>>> Branch, source path, logical key → SQL alias. */
+	/** @var array<int, array<string|int, array<string, string>>> Branch, source path, logical key → SQL alias. */
 	private array $columnsByBranch = [];
 
 	/**
@@ -134,7 +134,7 @@ final class FetchMapping
 	 *
 	 * @return array<string, string>
 	 */
-	public function columnsFor(LoadBranch $branch, string $sourceKey = ''): array
+	public function columnsFor(LoadBranch $branch, string|int $sourceKey = ''): array
 	{
 		return $this->columnsByBranch[spl_object_id($branch)][$sourceKey] ?? [];
 	}
@@ -145,7 +145,7 @@ final class FetchMapping
 	 * @param array<string, mixed> $sqlRow
 	 * @return array<string, mixed>
 	 */
-	public function extractRow(LoadBranch $branch, array $sqlRow, bool $includeMissingAsNull = true, string $sourceKey = ''): array
+	public function extractRow(LoadBranch $branch, array $sqlRow, bool $includeMissingAsNull = true, string|int $sourceKey = ''): array
 	{
 		$values = [];
 
@@ -188,7 +188,7 @@ final class FetchMapping
 		$sourcePath = $field->getSourcePath();
 
 		if ($sourcePath !== []) {
-			if ($branch instanceof RelationLoadBranch && RepresentationSource::isIntermediate($branch->getRelationRef()->getRelationPath(), $sourcePath)) {
+			if ($sourcePath instanceof RelationInterface) {
 				$this->ensureField($branch, $fieldName, $field->getSourcePathKey());
 
 				return;
@@ -258,13 +258,13 @@ final class FetchMapping
 	}
 
 	/** @param list<string> $required Logical correlation and observation inputs. */
-	public function bindIntermediate(RelationLoadBranch $branch, int $step, QuerySourceInterface $source, array $required): string
+	public function bindIntermediate(RelationLoadBranch $branch, RelationInterface $role, QuerySourceInterface $source, array $required): int
 	{
-		$path = RepresentationSource::pathForStep($branch->getRelationRef()->getRelationPath(), $step);
-		$sourceKey = FieldNode::sourcePathKey($path);
+		$path = $branch->getRelationRef()->getRelationPath();
+		$sourceKey = spl_object_id($role);
 		$id = spl_object_id($branch);
-		if ($sourceKey === '' || $source->getQuery() !== $branch->getQuery() || isset($this->sources[$id][$sourceKey])) {
-			throw new RelationLoaderException("Invalid or duplicate intermediate source at step '{$step}'.");
+		if (! $path->isIntermediate($role) || $source->getQuery() !== $branch->getQuery() || isset($this->sources[$id][$sourceKey])) {
+			throw new RelationLoaderException("Invalid or duplicate intermediate source for '{$role->getName()}'.");
 		}
 		$this->sources[$id][$sourceKey] = $source;
 		foreach ($required as $field) {
@@ -274,7 +274,7 @@ final class FetchMapping
 		return $sourceKey;
 	}
 
-	private function ensureField(LoadBranch $branch, string $fieldName, string $sourceKey = ''): void
+	private function ensureField(LoadBranch $branch, string $fieldName, string|int $sourceKey = ''): void
 	{
 		$id = spl_object_id($branch);
 		if (isset($this->columnsByBranch[$id][$sourceKey][$fieldName])) {

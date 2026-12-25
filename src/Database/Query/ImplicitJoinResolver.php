@@ -6,6 +6,7 @@ namespace ON\Data\Database\Query;
 
 use ON\Data\Database\Exception\UnsupportedQueryException;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Query\Condition\ConditionItem;
 use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Expression\StarExpression;
@@ -51,7 +52,10 @@ final class ImplicitJoinResolver
 
 		// Inspect the statement clauses so separate load configuration stays out of the plan.
 		$refs = [];
-		$observe = static function (QuerySourceInterface $source) use ($working, &$refs): void {
+		$observe = static function (QuerySourceInterface $source, ?string $name = null, ?RelationInterface $role = null) use ($working, &$refs): void {
+			if ($role !== null) {
+				throw UnsupportedQueryException::forReason("Exposed field '{$name}' requires a mapped relation source.");
+			}
 			if ($source instanceof RelationRef && $source->getQuery() === $working) {
 				$refs[spl_object_id($source)] = $source;
 			}

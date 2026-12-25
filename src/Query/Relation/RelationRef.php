@@ -18,7 +18,10 @@ use ON\Data\Query\Condition\ConditionInterface;
 use ON\Data\Query\Condition\ConditionList;
 use ON\Data\Query\Condition\ConditionTag;
 use ON\Data\Query\Exception\RelationSelectionException;
+use ON\Data\Query\Exception\UnknownQueryFieldException;
+use ON\Data\Query\Exception\UnknownQueryMemberException;
 use ON\Data\Query\Expression\AliasedExpression;
+use ON\Data\Query\Expression\DeferredRef;
 use ON\Data\Query\Expression\FieldRef;
 use ON\Data\Query\Expression\StarExpression;
 use ON\Data\Query\Expression\ValueExpressionInterface;
@@ -33,7 +36,6 @@ use ON\Data\Query\Tag\ConditionTaggableTrait;
 use ON\Data\Query\Tag\SelectionTaggableTrait;
 use ON\Data\Query\Tag\TagSet;
 use ON\Data\Schema\ComputedNode;
-use ON\Data\Schema\FieldSelection;
 use ON\Data\Schema\ObjectSelection;
 use ON\Data\Schema\ProjectionSelection;
 use ON\Data\Schema\RelationLoadKnowledge;
@@ -48,6 +50,9 @@ final class RelationRef implements QuerySourceInterface
 	private ?Closure $targetAccess = null;
 
 	private ?RelationPath $relationPath = null;
+
+	/** @var array<string, DeferredRef> */
+	private array $deferred = [];
 
 	private ?LoaderInterface $loader = null;
 
@@ -382,7 +387,7 @@ final class RelationRef implements QuerySourceInterface
 
 	public function field(string $name): FieldRef
 	{
-		return $this->resolveCollectionField($this->getCollection(), $name);
+		return $this->selectionField($name) ?? throw UnknownQueryFieldException::forDefinition($name, $this->getCollection()->getName());
 	}
 
 	public function relation(string $name, ?string $as = null): self
@@ -413,7 +418,7 @@ final class RelationRef implements QuerySourceInterface
 	 * matching {@see SelectQuery::select()}'s handling of bare RelationRefs.
 	 * Any scalar/value argument replaces this level's scalar projection.
 	 */
-	public function select(string|ValueExpressionInterface|AliasedExpression|StarExpression|self|ComputedNode|FieldSelection|ObjectSelection ...$expressions): self
+	public function select(string|ValueExpressionInterface|AliasedExpression|StarExpression|self|ComputedNode|DeferredRef|ObjectSelection ...$expressions): self
 	{
 		$this->assertSelectable();
 
@@ -439,7 +444,7 @@ final class RelationRef implements QuerySourceInterface
 	 */
 	public function selectTagged(
 		BackedEnum|string|array|TagSet $tags,
-		string|ValueExpressionInterface|AliasedExpression|StarExpression|self|ComputedNode|FieldSelection|ObjectSelection ...$expressions,
+		string|ValueExpressionInterface|AliasedExpression|StarExpression|self|ComputedNode|DeferredRef|ObjectSelection ...$expressions,
 	): self {
 		$this->assertSelectable();
 
@@ -463,8 +468,8 @@ final class RelationRef implements QuerySourceInterface
 	}
 
 	/**
-	 * @param list<string|ValueExpressionInterface|AliasedExpression|StarExpression|self|ComputedNode|FieldSelection|ObjectSelection> $expressions
-	 * @return list<ValueExpressionInterface|AliasedExpression|StarExpression|ComputedNode|FieldSelection|ObjectSelection>
+	 * @param list<string|ValueExpressionInterface|AliasedExpression|StarExpression|self|ComputedNode|DeferredRef|ObjectSelection> $expressions
+	 * @return list<ValueExpressionInterface|AliasedExpression|StarExpression|ComputedNode|DeferredRef|ObjectSelection>
 	 */
 	private function normalizeSelectExpressions(array $expressions): array
 	{
@@ -472,6 +477,21 @@ final class RelationRef implements QuerySourceInterface
 		$seenOwnFields = [];
 
 		foreach ($expressions as $expression) {
+			if (is_string($expression)) {
+				if (trim($expression) === '' || in_array('', explode('.', $expression), true)) {
+					throw RelationSelectionException::invalidRelationFieldName($this->getPath(), $expression);
+				}
+				$name = $expression;
+
+				try {
+					$expression = $this->resolvePath($name);
+				} catch (UnknownQueryMemberException) {
+					throw RelationSelectionException::unknownRelationField($this->getPath(), $name);
+				}
+				if ($expression instanceof FieldRef && $expression->getSource() !== $this) {
+					$expression = $expression->as($name);
+				}
+			}
 			if ($expression instanceof self) {
 				if ($expression->getQuery() !== $this->query) {
 					throw RelationSelectionException::foreignQueryRelation($expression, $this->query);
@@ -484,24 +504,11 @@ final class RelationRef implements QuerySourceInterface
 				continue;
 			}
 
-			if ($expression instanceof ProjectionSelection) {
-				$normalized[] = $expression;
-
-				continue;
+			if ($expression instanceof DeferredRef && $expression->getSource() !== $this) {
+				throw RelationSelectionException::invalidRelationFieldReference($this->getPath(), $expression->getSelectionKey());
 			}
-
-			if (is_string($expression)) {
-				if (trim($expression) === '' || in_array('', explode('.', $expression), true)) {
-					throw RelationSelectionException::invalidRelationFieldName($this->getPath(), $expression);
-				}
-				if (isset($seenOwnFields[$expression])) {
-					continue;
-				}
-				$seenOwnFields[$expression] = true;
-				$field = $this->hasFixedTarget()
-					? $this->selectionField($expression) ?? throw RelationSelectionException::unknownRelationField($this->getPath(), $expression)
-					: new FieldSelection($expression);
-				$normalized[] = $field instanceof FieldRef ? $field->as($expression) : $field;
+			if ($expression instanceof ProjectionSelection || $expression instanceof DeferredRef) {
+				$normalized[] = $expression;
 
 				continue;
 			}
@@ -662,8 +669,16 @@ final class RelationRef implements QuerySourceInterface
 		return $this;
 	}
 
-	public function __get(string $name): FieldRef|FieldSelection|self
+	public function __get(string $name): FieldRef|DeferredRef|self
 	{
+		if (! $this->hasFixedTarget()) {
+			if ($name === '' || str_contains($name, '.')) {
+				throw UnknownQueryMemberException::forDefinition($name, $this->getName());
+			}
+
+			return $this->deferred[$name] ??= new DeferredRef($this, $name);
+		}
+
 		return $this->selectionField($name) ?? $this->resolveCollectionMember($this->getCollection(), $name);
 	}
 
@@ -714,17 +729,14 @@ final class RelationRef implements QuerySourceInterface
 		return $expression;
 	}
 
-	/** Intermediate fields are selectable, but cannot act as SQL columns on the destination. */
-	private function selectionField(string $name): FieldRef|FieldSelection|null
+	private function selectionField(string $name): ?FieldRef
 	{
-		$source = $this->getRelationPath()->fieldSource($name);
-		if ($source === null) {
-			return null;
+		if (isset($this->fieldRefs[$name])) {
+			return $this->fieldRefs[$name];
 		}
+		$source = $this->getRelationPath()->fieldSource($name);
 
-		return $source['step'] === null
-			? $this->field($name)
-			: new FieldSelection($source['collection']->getField($name));
+		return $source === null ? null : $this->fieldRefs[$name] = new FieldRef($this, $source['field'], $source['role']);
 	}
 
 	public function getLoader(): LoaderInterface

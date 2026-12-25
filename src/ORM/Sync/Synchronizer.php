@@ -448,7 +448,7 @@ final class Synchronizer
 					? $tracked->schema->getField((string) $path)
 					: null;
 				if ($field === null || ! $field->isWritable() || ! array_key_exists($path, $props)
-					|| $tracked->recordForSourceKey($field->getSourcePathKey()) === null
+					|| $tracked->recordForField($field) === null
 				) {
 					unset($captured[$path]);
 				}

@@ -6,6 +6,7 @@ namespace ON\Data\Definition\Relation;
 
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Exception\RelationException;
+use ON\Data\Definition\Field\FieldInterface;
 
 /** Structural path behind one presented relation. Independent of query selection and execution. */
 final readonly class RelationPath
@@ -59,32 +60,36 @@ final readonly class RelationPath
 		return array_values($collections);
 	}
 
-	/**
-	 * Resolve a logical selection against the destination and explicit exposures along the path.
-	 * A null step means the destination. Earlier steps retain their role even on self-relations.
-	 *
-	 * @return array{collection: CollectionInterface, step: ?int, writable: bool}|null
-	 */
+	public function isIntermediate(RelationInterface $role): bool
+	{
+		return $this->indexOf($role) !== array_key_last($this->steps);
+	}
+
+	public function indexOf(RelationInterface $role): int
+	{
+		$index = array_search($role, $this->steps, true);
+
+		return $index === false ? throw new RelationException("Unknown structural role '{$role->getName()}'.") : $index;
+	}
+
+	/** @return array{collection: CollectionInterface, field: FieldInterface, role: ?RelationInterface, writable: bool}|null */
 	public function fieldSource(string $name): ?array
 	{
 		$result = $this->resultCollection();
-		$source = $result->hasField($name) ? ['collection' => $result, 'step' => null, 'writable' => true] : null;
-		foreach ($this->steps as $index => $step) {
-			if (! $step instanceof RelationResultSourceInterface) {
-				continue;
-			}
-			$fields = $step->getExposedFields();
-			if (! isset($fields[$name])) {
+		$field = $result->getField($name);
+		$source = $field === null ? null : ['collection' => $result, 'field' => $field, 'role' => null, 'writable' => true];
+		foreach ($this->steps as $step) {
+			if (! $step instanceof RelationResultSourceInterface || ($exposed = $step->resolveExposedField($name)) === null) {
 				continue;
 			}
 			if ($source !== null || $result->hasRelation($name)) {
 				throw new RelationException("Ambiguous exposed field '{$name}'.");
 			}
-			$collection = $this->resolveStep($index)->target;
-			if (! $collection->hasField($name)) {
+			$collection = $this->resolveStep($this->indexOf($step))->target;
+			if ($collection->getField($name) !== $exposed['field']) {
 				throw new RelationException("Unknown exposed field '{$name}' on '{$collection->getName()}'.");
 			}
-			$source = ['collection' => $collection, 'step' => $index, 'writable' => $fields[$name]];
+			$source = ['collection' => $collection, 'role' => $step] + $exposed;
 		}
 
 		return $source;

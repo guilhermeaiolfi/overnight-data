@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ON\Data\Query\Relation;
 
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Query\Relation\Loader\LoaderInterface;
 use ON\Data\Schema\RepresentationSource;
 
@@ -24,11 +25,11 @@ final class RelationLoadBranch extends LoadBranch
 	}
 
 	/** Selected bindings on a structural step, including implicit identity fields. */
-	public function sourceAt(int $index): ?RepresentationSource
+	public function sourceAt(RelationInterface $role): ?RepresentationSource
 	{
-		$path = RepresentationSource::pathForStep($this->relationRef->getRelationPath(), $index);
+		$path = $this->relationRef->getRelationPath();
 
-		return $this->getRepresentationSchema()->getSource($path);
+		return $this->getRepresentationSchema()->getSource($path->isIntermediate($role) ? $role : []);
 	}
 
 	public function getProjectionLevel(): RelationRef

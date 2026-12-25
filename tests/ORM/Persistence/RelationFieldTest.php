@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\ORM\Persistence;
 
+use ON\Data\Database\Exception\UnsupportedQueryException;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Exception\RelationException;
@@ -14,9 +15,9 @@ use ON\Data\Policy\AllowAllPolicy;
 use ON\Data\Policy\Exception\AccessDeniedException;
 use ON\Data\Query\Exception\RelationSelectionException;
 use ON\Data\Query\Exception\UnknownQueryMemberException;
+use ON\Data\Query\Expression\FieldRef;
 use ON\Data\Schema\ComputedNode;
 use ON\Data\Schema\Exception\InvalidSchemaException;
-use ON\Data\Schema\FieldSelection;
 use ON\Data\Schema\ObjectSelection;
 use ON\Data\Schema\RelationSelection;
 use ON\Data\Schema\RepresentationSchema;
@@ -140,7 +141,7 @@ final class RelationFieldTest extends TestCase
 	public function testOneFieldRequestCanResolveAgainstIndependentRelations(): void
 	{
 		[, , $db, $registry] = $this->fixture();
-		$name = new FieldSelection('name');
+		$name = 'name';
 		$schema = new RepresentationSchema($registry->getCollection('posts'), [
 			'author' => ['writer' => $name],
 			'tags' => ['label' => $name],
@@ -150,7 +151,8 @@ final class RelationFieldTest extends TestCase
 		$label = $schema->getRelation('tags')->getRelatedSchema()->getField('label');
 		self::assertSame('authors', $writer->getCollectionName());
 		self::assertSame('tags', $label->getCollectionName());
-		self::assertSame('name', $name->getPath());
+		self::assertSame('name', $writer->getFieldName());
+		self::assertSame('name', $label->getFieldName());
 		self::assertSame([
 			'author' => ['writer' => 'Ada'],
 			'tags' => [['label' => 'PHP']],
@@ -184,7 +186,7 @@ final class RelationFieldTest extends TestCase
 		$membership = $registry->getCollection('post_tags');
 		$schema = new RepresentationSchema($posts, [
 			'id' => $posts->getField('id'),
-			'authorName' => new FieldSelection('author.name'),
+			'authorName' => 'author.name',
 			'tags' => new RelationSelection($posts->getRelation('tags'), [
 				'membership' => new ObjectSelection([
 					'label' => $tags->getField('name'),
@@ -259,7 +261,7 @@ final class RelationFieldTest extends TestCase
 	{
 		[, $session, $db, $registry] = $this->fixture();
 		$query = DataRuntime::fromDatabase($db)->query($registry->getCollection('posts'));
-		$query->select(new ObjectSelection('info', 'id', writer: new FieldSelection('author.name')));
+		$query->select(new ObjectSelection('info', 'id', writer: 'author.name'));
 		$copy = $query->copy();
 		self::assertSame(['info' => ['id' => 1, 'writer' => 'Ada']], $copy->fetchOne(1));
 		$reopened = DataRuntime::fromDatabase($db)->query($copy->projection());
@@ -556,6 +558,64 @@ final class RelationFieldTest extends TestCase
 		[$query] = $this->fixture();
 		$this->expectException(UnknownQueryMemberException::class);
 		$query->tags->select($query->tags->$field->as('rank'));
+	}
+
+	public function testTrackedFieldsUseTheMembershipLinkAndShareTheTargetRecord(): void
+	{
+		[$query, $session] = $this->fixture();
+		$tags = $query->tags;
+		$tags->select('name', $tags->position->as('rank'));
+		[$one, $two] = $query->to(stdClass::class)->writable($session)->fetchAll();
+		$first = $session->representations->trackedOf($one->tags[0]);
+		$second = $session->representations->trackedOf($two->tags[0]);
+		self::assertSame($first->rootRecord(), $second->rootRecord());
+		self::assertSame('tags', $first->rootRecord()->collection->getName());
+		self::assertNotSame($first->occurrence, $second->occurrence);
+		foreach ([$first, $second] as $item) {
+			$rank = $item->schema->getField('rank');
+			self::assertSame($tags->getDefinition(), $rank->getSourcePath());
+			self::assertSame($item->rootRecord(), $item->recordForField($item->schema->getField('name')));
+			self::assertSame('post_tags', $item->occurrence->collection->getName());
+			self::assertSame($item->occurrence, $item->recordForField($rank));
+		}
+	}
+
+	public function testMembershipFieldsAreOrdinaryReferencesScopedToTheirBranch(): void
+	{
+		[$query] = $this->fixture();
+		$a = $query->relation('tags', 'first');
+		$b = $query->relation('tags', 'second');
+		self::assertInstanceOf(FieldRef::class, $a->position);
+		self::assertSame($a->position, $a->field('position'));
+		self::assertSame($a->getDefinition(), $a->position->getSourceRelation());
+		self::assertNotSame($a->position, $b->position);
+		$a->select('position');
+		$b->select($b->position->as('rank'));
+		$copy = $query->copy();
+		$row = $copy->fetchOne(2);
+		self::assertSame([['position' => 4]], $row['first']);
+		self::assertSame([['rank' => 4]], $row['second']);
+	}
+
+	#[TestWith(['rootFilter'])]
+	#[TestWith(['filter'])]
+	#[TestWith(['sort'])]
+	#[TestWith(['expression'])]
+	#[TestWith(['flatten'])]
+	public function testMembershipFieldCannotBeMisqualifiedAsATargetColumn(string $use): void
+	{
+		[$query] = $this->fixture();
+		$tags = $query->tags;
+		$tags->select('name');
+		$this->expectException(UnsupportedQueryException::class);
+		match ($use) {
+			'rootFilter' => $query->where($tags->position->eq(1)),
+			'filter' => $tags->where($tags->position->eq(1)),
+			'sort' => $tags->orderBy($tags->position->asc()),
+			'expression' => $tags->select($tags->position->sum()->as('total')),
+			'flatten' => $query->select($tags->position),
+		};
+		$query->fetchAll();
 	}
 
 	public function testDottedAliasesStayLiteralDuringHydrationSyncAndPublication(): void

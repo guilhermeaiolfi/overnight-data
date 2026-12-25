@@ -6,6 +6,7 @@ namespace ON\Data\Operation;
 
 use Closure;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Key;
 use ON\Data\Policy\Exception\AccessDeniedException;
 use ON\Data\Query\Expression\StarExpression;
@@ -17,10 +18,9 @@ use ON\Data\Query\SelectQuery;
 use ON\Data\Query\SourceMap;
 use ON\Data\Schema\ComputedNode;
 use ON\Data\Schema\FieldNode;
-use ON\Data\Schema\FieldSelection;
 use ON\Data\Schema\ObjectNode;
 use ON\Data\Schema\ObjectSelection;
-use ON\Data\Schema\RepresentationSource;
+use ON\Data\Schema\SchemaFields;
 use UnitEnum;
 
 /** @internal Gather references from the execution copy before ORM identity fields are added. */
@@ -39,9 +39,12 @@ final class ReadOperation
 	{
 	}
 
-	public function field(QuerySourceInterface $source, string $name): void
+	public function field(QuerySourceInterface $source, string $name, ?RelationInterface $role = null): void
 	{
-		$this->fields[spl_object_id($source)][$name] = true;
+		// Direct exposed selections are authorized against their own collection below.
+		if ($role === null) {
+			$this->fields[spl_object_id($source)][$name] = true;
+		}
 	}
 
 	public function query(SelectQuery $query): void
@@ -95,7 +98,10 @@ final class ReadOperation
 			foreach ($source->getSelections() as $selection) {
 				$node = $selection->getExpression();
 				$relationPath = $source instanceof RelationRef ? $source->getRelationPath() : null;
-				if ($node instanceof FieldSelection || $node instanceof ObjectSelection) {
+				$fieldRef = $selection->getFieldRef();
+				if ($fieldRef?->getSourceRelation() !== null && $fieldRef->getSource() === $source) {
+					$node = SchemaFields::bindField($collection, $relationPath, $fieldRef->getField(), $selection->getSelectionKey());
+				} elseif ($node instanceof ObjectSelection) {
 					$node = $node->bind($collection, $relationPath, $node->getPath());
 				}
 				$leaves = $node instanceof ObjectNode ? $node->descendants() : [$node];
@@ -118,7 +124,7 @@ final class ReadOperation
 					$aliases = $owner->getFieldAliases()[$name] ?? [$name];
 					if ($field->isRootSource()) {
 						$names += array_fill_keys($aliases, true);
-					} elseif ($relationPath !== null && RepresentationSource::isIntermediate($relationPath, $field->getSourcePath())) {
+					} elseif ($field->getSourcePath() instanceof RelationInterface) {
 						$path = $field->getSourcePathKey();
 						$origins[$path] ??= [$owner, []];
 						$origins[$path][1] += array_fill_keys($aliases, true);

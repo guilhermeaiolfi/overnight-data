@@ -70,11 +70,9 @@ final class RelationNode implements RepresentationNode
 	}
 
 	/** The record reached from the owner identifies each item when it differs from the destination. */
-	public function getOccurrenceSourceKey(): ?string
+	public function getOccurrenceSource(): ?RepresentationSource
 	{
-		$path = RepresentationSource::pathForStep($this->getRelationPath(), 0);
-
-		return $path === [] ? null : $this->getRelatedSchema()->getSource($path)?->getPathKey();
+		return $this->relatedSchema?->getSource($this->getDefinition());
 	}
 
 	public function hasFixedSchema(): bool

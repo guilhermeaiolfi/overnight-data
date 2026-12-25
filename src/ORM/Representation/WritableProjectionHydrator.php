@@ -115,7 +115,7 @@ final readonly class WritableProjectionHydrator implements WritableResultHandler
 		array &$visited,
 		?Key $explicitRootKey,
 		?array $loads,
-		?string $occurrenceKey = null,
+		?RepresentationSource $occurrenceSource = null,
 	): TrackedRepresentation {
 		$confirmedFromStorage = $loads !== null;
 		$oid = spl_object_id($representation);
@@ -168,7 +168,7 @@ final readonly class WritableProjectionHydrator implements WritableResultHandler
 				if (! $this->canSkipUnidentifiedSource($source, $sourceRow, $scalars)) {
 					throw new RuntimeException(sprintf(
 						"Writable related source '%s' on '%s' is missing primary key identity.",
-						$source->getPathKey(),
+						$source->getCollection()->getName(),
 						$schema->getCollectionName(),
 					));
 				}
@@ -185,7 +185,7 @@ final readonly class WritableProjectionHydrator implements WritableResultHandler
 			));
 		}
 
-		/** @var array<string, Record> $recordsBySourceKey */
+		/** @var array<string|int, Record> $recordsBySourceKey */
 		$recordsBySourceKey = [];
 		/** @var array<string, mixed> $baselines */
 		$baselines = [];
@@ -247,7 +247,7 @@ final readonly class WritableProjectionHydrator implements WritableResultHandler
 			schema: $schema,
 			recordsBySourceKey: $recordsBySourceKey,
 			fieldBaseline: $baselines,
-			occurrence: $occurrenceKey !== null ? ($recordsBySourceKey[$occurrenceKey] ?? null) : null,
+			occurrence: $occurrenceSource !== null ? ($recordsBySourceKey[$occurrenceSource->getPathKey()] ?? null) : null,
 		);
 		$this->session->representations->attach($representation, $tracked);
 
@@ -267,7 +267,7 @@ final readonly class WritableProjectionHydrator implements WritableResultHandler
 			if ($relSchema->isMany()) {
 				$items = is_array($visible[$relPath]) ? $visible[$relPath] : [];
 				$childRecords = [];
-				$sourceKey = $confirmedFromStorage ? $relSchema->getOccurrenceSourceKey() : null;
+				$childOccurrenceSource = $confirmedFromStorage ? $relSchema->getOccurrenceSource() : null;
 				$memberClass = null;
 				foreach ($items as $idx => $item) {
 					if (! is_object($item)) {
@@ -280,7 +280,7 @@ final readonly class WritableProjectionHydrator implements WritableResultHandler
 						continue;
 					}
 					$memberClass ??= $item::class;
-					$child = $this->hydrateObject($item, $childSchema, $childRow, $visited, null, $loads, $sourceKey);
+					$child = $this->hydrateObject($item, $childSchema, $childRow, $visited, null, $loads, $childOccurrenceSource);
 					$childRecords[] = $child->rootRecord();
 				}
 				if ($coverage === RelationCoverage::Unknown && $childRecords !== []) {
@@ -294,7 +294,7 @@ final readonly class WritableProjectionHydrator implements WritableResultHandler
 					filtered: $coverage === RelationCoverage::Partial,
 					relationName: $relName,
 					memberClass: $memberClass,
-					occurrences: $sourceKey === null ? [] : $this->session->representations->occurrencesOf($items),
+					occurrences: $childOccurrenceSource === null ? [] : $this->session->representations->occurrencesOf($items),
 				);
 
 				continue;

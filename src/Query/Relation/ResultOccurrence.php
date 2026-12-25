@@ -10,7 +10,7 @@ use ON\Data\Schema\RepresentationSource;
 /** A displayed item keeps the shared destination and the records specific to this link. */
 final readonly class ResultOccurrence
 {
-	/** @param array<string, array<string, mixed>> $sources Logical values indexed by source path. */
+	/** @param array<int|string, array<string, mixed>> $sources Logical values indexed by source path. */
 	public function __construct(
 		public ResultRecord $target,
 		public string $identity,

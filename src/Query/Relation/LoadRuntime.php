@@ -9,6 +9,7 @@ use InvalidArgumentException;
 use ON\Data\Database\Exception\UnsupportedQueryException;
 use ON\Data\Database\QueryExecutorInterface;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Query\DerivedOutputColumns;
 use ON\Data\Query\Exception\LoadRuntimeException;
 use ON\Data\Query\Exception\RelationLoaderException;
@@ -387,19 +388,20 @@ final class LoadRuntime
 	 *
 	 * @return Closure(array<string, mixed>): array<string, mixed>
 	 */
-	public function mapIntermediate(RelationLoadBranch $branch, int $step, Join $source): Closure
+	public function mapIntermediate(RelationLoadBranch $branch, RelationInterface $role, Join $source): Closure
 	{
 		$path = $branch->getRelationRef()->getRelationPath();
+		$step = $path->indexOf($role);
 		$link = $path->resolveStep($step);
 		if ($source->getCollection() !== $link->target) {
 			throw new RelationLoaderException("Join does not match the collection at relation step '{$step}'.");
 		}
 		$required = $link->keys->getRightFields();
 		$identity = $link->target->hasPrimaryKey() ? $link->target->getPrimaryKey() : $required;
-		if ($this->observe || $branch->sourceAt($step) !== null) {
+		if ($this->observe || $branch->sourceAt($role) !== null) {
 			$required = $path->observationFields($step);
 		}
-		$key = $this->mapping->bindIntermediate($branch, $step, $source, $required);
+		$key = $this->mapping->bindIntermediate($branch, $role, $source, $required);
 
 		return function (array $row) use ($branch, $link, $key, $identity): array {
 			$values = $this->mapping->extractRow($branch, $row, includeMissingAsNull: false, sourceKey: $key);

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ON\Data\Schema;
 
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Schema\Exception\InvalidSchemaException;
 
 /**
@@ -22,14 +23,13 @@ use ON\Data\Schema\Exception\InvalidSchemaException;
  */
 final class FieldNode implements RepresentationNode
 {
-	/** @var list<string> */
-	private array $sourcePath;
+	/** @var list<string>|RelationInterface */
+	private array|RelationInterface $sourcePath;
 
 	private bool $skipWhenMissing;
 
 	/**
-	 * @param list<string> $sourcePath relation path from the schema root to the
-	 *                                  record that owns this field ([] for root)
+	 * @param list<string>|RelationInterface $sourcePath to-one path ([] for root) or the link to an intermediate record
 	 */
 	public function __construct(
 		private string $path,
@@ -37,7 +37,7 @@ final class FieldNode implements RepresentationNode
 		private string $fieldName,
 		private bool $writable = true,
 		?bool $skipWhenMissing = null,
-		array $sourcePath = [],
+		array|RelationInterface $sourcePath = [],
 		private RepresentationFieldRole $role = RepresentationFieldRole::Public,
 	) {
 		$collection->assertBuilt('FieldNode');
@@ -50,7 +50,7 @@ final class FieldNode implements RepresentationNode
 			throw new InvalidSchemaException('Representation schema field name cannot be empty.');
 		}
 
-		$this->sourcePath = array_values($sourcePath);
+		$this->sourcePath = is_array($sourcePath) ? array_values($sourcePath) : $sourcePath;
 		$this->skipWhenMissing = $skipWhenMissing ?? $this->sourcePath !== [];
 	}
 
@@ -75,24 +75,25 @@ final class FieldNode implements RepresentationNode
 	}
 
 	/**
-	 * @return list<string>
+	 * @return list<string>|RelationInterface
 	 */
-	public function getSourcePath(): array
+	public function getSourcePath(): array|RelationInterface
 	{
 		return $this->sourcePath;
 	}
 
-	public function getSourcePathKey(): string
+	public function getSourcePathKey(): string|int
 	{
 		return self::sourcePathKey($this->sourcePath);
 	}
 
 	/**
-	 * @param list<string> $sourcePath
+	 * In-memory index only. Record identity comes from the collection and primary key.
+	 * @param list<string>|RelationInterface $sourcePath
 	 */
-	public static function sourcePathKey(array $sourcePath): string
+	public static function sourcePathKey(array|RelationInterface $sourcePath): string|int
 	{
-		return implode('.', $sourcePath);
+		return $sourcePath instanceof RelationInterface ? spl_object_id($sourcePath) : implode('.', $sourcePath);
 	}
 
 	public function isRootSource(): bool

@@ -101,7 +101,7 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		$target = new SelectQuery($tags->getCollection());
 		$runtime = new LoadRuntime($query, new LifecycleExecutor());
 		$runtime->setQueryContext($branch, $target, $target);
-		$read = $runtime->mapIntermediate($branch, 0, $target->join($registry->getCollection('links')));
+		$read = $runtime->mapIntermediate($branch, $tags->getDefinition(), $target->join($registry->getCollection('links')));
 		$mapping = $runtime->getFetchMapping();
 		$mapping->planBranch($branch, $schema);
 		$columns = $mapping->columnsFor($branch, $schema->getField('rank')->getSourcePathKey());
@@ -115,7 +115,7 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		self::assertEquals($values, $read($row));
 
 		$this->expectException(RelationLoaderException::class);
-		$runtime->mapIntermediate($branch, 0, $target->join($registry->getCollection('posts')));
+		$runtime->mapIntermediate($branch, $tags->getDefinition(), $target->join($registry->getCollection('posts')));
 	}
 
 	public function testRelationLoadBranchNoLongerKeepsLegacySelectionOrParserProperties(): void

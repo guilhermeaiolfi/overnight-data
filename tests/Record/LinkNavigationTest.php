@@ -231,9 +231,9 @@ final class LinkNavigationTest extends TestCase
 
 final class ManagerChain extends BelongsToRelation implements RelationResultSourceInterface
 {
-	public function getExposedFields(): array
+	public function resolveExposedField(string $name): ?array
 	{
-		return [];
+		return null;
 	}
 
 	public function hasResultFilter(): bool

@@ -16,7 +16,7 @@ Logical names, relation arrays and fluent field references are unchanged. For ex
 
 | Previous explicit type | Current type |
 | --- | --- |
-| `FieldNode` used to request a field | `FieldSelection` |
+| `FieldNode` or `FieldSelection` used to request a field | Logical name or field definition in schemas, logical name or `FieldRef` in queries |
 | `RelationNode` used to request a relation | `RelationSelection` |
 | `ObjectNode` used to group selections | `ObjectSelection` |
 | `RepresentationFieldSchema` | `FieldNode` |
@@ -27,13 +27,14 @@ The schema's `ObjectNode` contains the same resolved children as the path index.
 
 Custom loaders with selected fields on an intermediate join must register it through [`LoadRuntime::mapIntermediate()`](docs/definition-extension-guide.md#structural-links). `FetchMapping` now plans these fields and rejects missing source bindings. Auxiliary SQL expressions can still use `selectAuxiliaryColumn()`.
 
-An explicitly exposed membership field now supports `$tags->select($tags->position->as('rank'))`. The reference is a selection node. SQL expressions still refer to fields of the destination. `RelationPath::fieldSource()` replaces `exposedField()` and resolves both destination and exposed fields.
+An explicitly exposed membership field now supports `$tags->select($tags->position->as('rank'))`. The reference is a `FieldRef`. Use it on its own relation for selection and aliasing. Ordering, predicates, SQL expressions and flattening cannot use this membership reference. A row-dependent path such as `$subject->author->name` returns a `DeferredRef` for `$subject->select(...)`. `RelationPath::fieldSource()` replaces `exposedField()` and resolves both destination and exposed fields.
 
-Use `ON\Data\Definition\Relation\RelationPath` in place of `Schema\RelationOrigin`. On `RelationRef` and `RelationNode`, use `getRelationPath()` in place of `getOrigin()`. When constructing `RelationNode`, rename the argument `origin:` to `relationPath:`. The same rename applies to `FieldSelection::bind()` and `RepresentationSchema::addSelection()`. Structural path errors raise `RelationException`.
+Use `ON\Data\Definition\Relation\RelationPath` in place of `Schema\RelationOrigin`. On `RelationRef` and `RelationNode`, use `getRelationPath()` in place of `getOrigin()`. When constructing `RelationNode`, rename the argument `origin:` to `relationPath:`. The same rename applies to `RepresentationSchema::addSelection()`. Structural path errors raise `RelationException`.
 
 - `resolveStep($index, $sourceValues)` replaces `link()`. Provide the step's source row for dynamic targets. The eager `fixedLinks()` method is removed. Use `navigationPath()` for key-based traversal and `ownerKeyPairing()` for the owner's correlation keys.
 - `RelationSchemaResolverInterface::getResolverFields()` replaces `RelationResolverInputs`. The `ResolvesRelationSchema` trait returns `[]` by default.
-- `RelationResultSourceInterface::getExposedFields()` replaces `ExposesRelationFields`. Return a map of field names to write permissions, or `[]` for no exposed fields.
+- Implement `RelationResultSourceInterface::resolveExposedField($name)`. Return `['field' => $definition, 'writable' => $writable]` or `null`.
+- Pass the relation definition to `mapIntermediate()` and `sourceAt()`. For intermediate sources, `FieldNode::getSourcePath()` and `RepresentationSource::getPath()` now return that definition. Use `RelationNode::getOccurrenceSource()` and `TrackedRepresentation::recordForField($node)` to inspect the source and record. Array indexes are local to execution and must never be persisted.
 - `MembershipCollectionsInterface` is removed. Declare intermediate steps through `getResultRelation()`. Scopes, read policies and replacement checks derive the affected collections from that path.
 
 Dynamic relation reads now accept [explicit destination paths](docs/query/relation-loading.md#morphto). Custom dynamic loaders using `LoadRuntime::targetQuery()` receive a scoped query. Use `targetRows()` to iterate pairs of private identities and public results. A `ResultRecord` can carry the assembled destination projection in its second argument.

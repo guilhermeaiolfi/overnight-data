@@ -77,7 +77,7 @@ final class Reconciler
 	}
 
 	/**
-	 * @param array<string, Record> $records
+	 * @param array<string|int, Record> $records
 	 * @param array<int, array<string, mixed>> $changes
 	 */
 	private function validateScalarFields(object $dto, RepresentationSchema $schema, array $records, array $changes, bool $created): void

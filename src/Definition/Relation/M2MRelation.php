@@ -17,9 +17,21 @@ class M2MRelation extends AbstractRelation implements CollectionContributorInter
 {
 	use ResolvesRelationSchema;
 
-	public function getExposedFields(): array
+	public function resolveExposedField(string $name): ?array
 	{
-		return $this->hasThrough() ? $this->getThrough()->getExposedFields() : [];
+		if (! $this->hasThrough()) {
+			return null;
+		}
+		$through = $this->getThrough();
+		$writable = $through->getExposedFields()[$name] ?? null;
+		if ($writable === null) {
+			return null;
+		}
+
+		return [
+			'field' => $through->getCollection()->getField($name) ?? throw new LogicException("Unknown membership field '{$name}'."),
+			'writable' => $writable,
+		];
 	}
 
 	private ?RelationKeyPairing $keyPairing = null;

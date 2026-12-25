@@ -12,7 +12,7 @@ use ON\Data\Schema\Exception\InvalidSchemaException;
 /** The definition supplies the cardinality and the context for selecting children. */
 final readonly class RelationSelection implements ProjectionSelection
 {
-	/** @param array<array-key, string|FieldInterface|FieldSelection|ObjectSelection|self|ComputedNode|array> $children */
+	/** @param array<array-key, string|FieldInterface|ObjectSelection|self|ComputedNode|array> $children */
 	public function __construct(private string|RelationInterface $relation, public array $children)
 	{
 	}

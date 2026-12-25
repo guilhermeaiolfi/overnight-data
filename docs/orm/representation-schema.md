@@ -108,9 +108,29 @@ A dotted alias such as `as('membership.rank')` stays a single key. Read it as `$
 
 Opening the same schema twice yields independent queries. Later `select()` calls leave the original schema unchanged.
 
+### How an item refers to two records
+
+Suppose posts 1 and 2 both use tag 10. Its name is PHP. The `post_tags` rows have positions 1 and 4. With `expose('position')` on the through definition, the same selection returns a different rank on each post.
+
+```php
+$tags = $query->tags;
+$tags->select('name', $tags->position->as('rank'));
+[$one, $two] = $query->to(stdClass::class)->writable($session)->fetchAll();
+$first = $session->representations->trackedOf($one->tags[0]);
+$second = $session->representations->trackedOf($two->tags[0]);
+$rank = $first->schema->getField('rank');
+
+assert($rank->getSourcePath() === $tags->getDefinition());
+assert($first->rootRecord() === $second->rootRecord());
+assert($first->recordForField($rank) === $first->occurrence);
+assert($first->occurrence !== $second->occurrence);
+```
+
+The definition identifies the link that supplies `position`. The membership key identifies the row for each item. The record store uses `tags(id)` and `post_tags(postId, tagId)` in this example. An alias changes only the output property. Membership fields remain read-only unless explicitly exposed for writing.
+
 ### Inside the schema
 
-`FieldSelection`, `RelationSelection` and `ObjectSelection` describe requests. `getNodes()` returns resolved children in presentation order. `getBindings()` indexes those same nodes, including grouped descendants. Query assembly, synchronization and reconciliation share the segments in `getGroupedPaths()`. `ComputedNode` can serve in both places because its implementation already supplies the calculation and its inputs.
+Use logical names or field definitions for fields. `RelationSelection` and `ObjectSelection` describe explicit relation and group requests. `getNodes()` returns resolved children in presentation order. `getBindings()` indexes those same nodes, including grouped descendants. Query assembly, synchronization and reconciliation share the segments in `getGroupedPaths()`. `ComputedNode` can serve in both places because its implementation already supplies the calculation and its inputs.
 
 ### Rules
 

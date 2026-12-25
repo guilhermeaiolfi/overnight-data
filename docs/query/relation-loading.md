@@ -87,7 +87,7 @@ $tags = $query->tags;
 $tags->select($tags->name, $tags->position->as('rank'));
 ```
 
-The alias changes the output name only. The exposed reference selects a logical field on the membership. It does not provide a SQL expression for filtering or ordering the target.
+Both `$tags->position` and `$tags->field('position')` return the same `FieldRef`. Its `getSourceRelation()` identifies the definition that exposes the field. The alias changes the output name only. The exposed reference selects a logical field on the membership. It does not provide a SQL expression for filtering or ordering the target.
 
 The default selection still returns only visible target fields. An exposed name must be unambiguous on the target. Membership keys, primary keys and their column aliases cannot be exposed for writing. Read policies on the pivot govern its selected fields. Normal write policies and behaviors still apply.
 
@@ -220,7 +220,7 @@ $users->posts
 
 That means "top 3 posts per user", not "top 3 posts total".
 
-Built-in `M2M` loading joins the through table inside the separate target query. The loader binds the join to step zero with `$readMembership = $runtime->mapIntermediate($branch, 0, $throughSource)`. `FetchMapping` assigns SQL aliases to the fields of each source independently. It selects the owner correlation fields and adds identity and link fields when the session observes the record or the projection uses the membership. Selecting a field several times reuses its SQL column.
+Built-in `M2M` loading joins the through table inside the separate target query. The loader binds the join to the relation definition with `$readMembership = $runtime->mapIntermediate($branch, $relation->getDefinition(), $throughSource)`. `FetchMapping` assigns SQL aliases to the fields of each source independently. It selects the owner correlation fields and adds identity and link fields when the session observes the record or the projection uses the membership. Selecting a field several times reuses its SQL column.
 
 The collector calls `$readMembership($row)` to read logical pivot values and record observations when enabled. The loader correlates the owner and attaches the shared tag, preserving a separate occurrence when the caller selects membership fields. Only the requested fields appear in the output.
 
@@ -323,9 +323,12 @@ For a runtime mapping, subclass `MorphToRelation`, override `protected function 
 To narrow the result, select logical paths relative to the destination.
 
 ```php
-$query->subject->select('author.company.country.name');
+$subject = $query->subject;
+$subject->select($subject->author->company->country->name);
+// Equivalent shorthand
+$subject->select('author.company.country.name');
 ```
 
-Each encountered destination must support the requested paths. Missing members raise a `RelationLoaderException` identifying the failing path and collection. Each intermediate object contains only the selected fields and branches. The compiler defers the suffix at a dynamic step and binds it again under the resolved destination's own permissions and scopes. Reopening the read schema retains the paths. A new fetch resolves its own destinations.
+The fluent chain produces a `DeferredRef` until a row identifies the destination. The destination then resolves each segment using ordinary member lookup. Each encountered destination must support the requested paths. Missing members raise a `RelationLoaderException` identifying the failing path and collection. Each intermediate object contains only the selected fields and branches. The compiler defers the suffix at a dynamic step and binds it again under the resolved destination's own permissions and scopes. Reopening the read schema retains the paths. A new fetch resolves its own destinations.
 
 The dynamic step uses separate, read-only batches. Descendants use their ordinary loading strategies. Per-type overrides, joins on the dynamic step, correlation, filters, sorting, pagination and writable projections through that step are unsupported.
