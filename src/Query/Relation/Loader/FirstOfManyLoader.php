@@ -40,16 +40,10 @@ final class FirstOfManyLoader extends AbstractLoader
 
 	private function loadData(Load $branch): void
 	{
-
 		$this->applySeparateQueryConditions($branch);
 		$pairing = $branch->keys();
-		$partitioned = new PartitionedRelationQuery($branch->getQuery(), $pairing->getRightFields(), self::DERIVED_ALIAS);
-		$first = $partitioned->first($this->deterministicOrder($branch));
-		$this->executeSeparateByReferences(
-			$branch,
-			$pairing,
-			finalize: static fn (): SelectQuery => $first,
-		);
+		$partitioned = new PartitionedRelationQuery($branch->sql->queryFor($branch), $pairing->getRightFields(), self::DERIVED_ALIAS);
+		$this->executeSeparateByReferences($branch, $partitioned->first($this->deterministicOrder($branch)));
 	}
 
 	public function join(RelationRef $relation): QuerySourceInterface
@@ -73,7 +67,7 @@ final class FirstOfManyLoader extends AbstractLoader
 			throw RelationLoaderException::firstOfManyOrderRequired($relationRef);
 		}
 
-		$query = $branch->getQuery();
+		$query = $branch->sql->queryFor($branch);
 		$sorts = [];
 
 		foreach ($orderBy as $fieldName => $direction) {

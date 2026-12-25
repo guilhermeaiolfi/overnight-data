@@ -14,44 +14,36 @@ abstract class AbstractSingularLoader extends AbstractLoader
 
 	public function fetch(Load $branch): ?Closure
 	{
-		if ($branch->hasQuery()) {
+		if ($branch->sql->isMapped($branch)) {
 			return null;
+		}
+		if ($this->observesTargetSlice()) {
+			$branch->observeSlices($this->resolveSliceCoverage($branch));
 		}
 		$runtime = $branch->sql;
 		$relation = $branch->selection;
 
 		if (
 			$runtime->strategy($branch, LoadStrategy::JOIN) === LoadStrategy::SEPARATE_QUERY
-			|| ($relation->getStrategy() === null && $relation->getConditions() !== [])
+			|| ($branch->step === 0 && $relation->getStrategy() === null && $relation->getConditions() !== [])
 		) {
 			return $this->configureSeparateQuery($branch, $this->loadData(...));
 		}
 
-		$this->assertNoJoinedSelectionOptions($branch);
-		$runtime->join($branch);
-		if ($branch->store->observations->isObserving() && $this->observesTargetSlice()) {
-			return $this->observeJoinedSlices(...);
+		if ($branch->step === 0) {
+			$this->assertNoJoinedSelectionOptions($branch);
 		}
+		$runtime->join($branch);
 
 		return null;
 	}
 
-	private function observeJoinedSlices(Load $branch): void
-	{
-		$pairing = $branch->keys();
-		$references = $branch->parent->getDistinctKeyValues($pairing->getLeftFields());
-		$this->observeSlicesByReferences($branch, $pairing, $branch->getCollection(), $references);
-	}
-
 	protected function loadData(Load $branch): void
 	{
-
-		$this->applySeparateQueryOptions($branch);
-		$this->executeSeparateByReferences(
-			$branch,
-			$branch->keys(),
-			observeSliceCollection: $this->observesTargetSlice() ? $branch->getCollection() : null,
-		);
+		if ($branch->step === 0) {
+			$this->applySeparateQueryOptions($branch);
+		}
+		$this->executeSeparateByReferences($branch);
 	}
 
 	protected function observesTargetSlice(): bool

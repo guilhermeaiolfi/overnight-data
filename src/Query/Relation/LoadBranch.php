@@ -8,9 +8,7 @@ use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Query\Exception\LoadRuntimeException;
-use ON\Data\Query\QuerySourceInterface;
 use ON\Data\Query\SelectQuery;
-use function ON\Data\Record\expandFieldAliases;
 use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RepresentationSchema;
 
@@ -63,6 +61,7 @@ abstract class LoadBranch
 		return $this instanceof Load ? $this->selection->getPathKey() : $this->getCollection()->getName();
 	}
 
+	/** Declare an independent input before returning deferred work from fetch(). */
 	public function reserveRows(): void
 	{
 		$this->reserved = true;
@@ -72,6 +71,7 @@ abstract class LoadBranch
 	public function setBatches(iterable $batches): void
 	{
 		$this->reserved = true;
+		$this->rows = null;
 		$this->batches = $batches;
 	}
 
@@ -112,6 +112,7 @@ abstract class LoadBranch
 	public function releaseRows(): void
 	{
 		$this->rows = $this->batches = null;
+		$this->reserved = false;
 	}
 
 	/** @internal */
@@ -120,12 +121,6 @@ abstract class LoadBranch
 		$this->releaseRows();
 		$this->saved = [];
 	}
-
-	private ?SelectQuery $query = null;
-
-	private ?QuerySourceInterface $source = null;
-
-	private ?RelationRef $queryLocalRelation = null;
 
 	/**
 	 * @var list<Load>
@@ -175,7 +170,7 @@ abstract class LoadBranch
 	private array $recordIndexCounts = [];
 
 	/**
-	 * Bind this branch's schema node for the current fetch.
+	 * @internal Bind this branch's schema node for the current fetch.
 	 */
 	public function setRepresentationSchema(RepresentationSchema $schema): void
 	{
@@ -187,6 +182,7 @@ abstract class LoadBranch
 		return $this->representationSchema ?? throw LoadRuntimeException::schemaMissing();
 	}
 
+	/** @internal */
 	public function setFetchMapping(FetchMapping $fetchMapping): void
 	{
 		$this->fetchMapping = $fetchMapping;
@@ -272,39 +268,6 @@ abstract class LoadBranch
 	}
 
 	/**
-	 * Store the query/source chosen during the initial load-planning stage.
-	 */
-	public function setQueryContext(
-		SelectQuery $query,
-		QuerySourceInterface $source,
-		?RelationRef $queryLocalRelation,
-	): void {
-		$this->query = $query;
-		$this->source = $source;
-		$this->queryLocalRelation = $queryLocalRelation;
-	}
-
-	public function hasQuery(): bool
-	{
-		return $this->query !== null;
-	}
-
-	public function getQuery(): SelectQuery
-	{
-		return $this->query ?? throw new LogicException('Load branch query context is not configured.');
-	}
-
-	public function getSource(): QuerySourceInterface
-	{
-		return $this->source ?? throw new LogicException('Load branch source context is not configured.');
-	}
-
-	public function getQueryLocalRelation(): ?RelationRef
-	{
-		return $this->queryLocalRelation;
-	}
-
-	/**
 	 * @return list<Load>
 	 */
 	public function getChildren(): array
@@ -339,35 +302,36 @@ abstract class LoadBranch
 		return isset($this->storedRecordIds[spl_object_id($record)]);
 	}
 
-	/** @param array<string, mixed> $values */
-	public function ingestRecord(array $values, ?CollectionInterface $destination = null, ?array $projection = null): ?ResultRecord
+	private ?ResultRecord $lastRecord = null;
+
+	/** @internal */
+	public function ingestRecord(array $fields, ?CollectionInterface $destination = null, ?array $projection = null, array $extras = []): ?ResultRecord
 	{
 		$collection = $destination ?? $this->getCollection();
-		$extras = array_intersect_key($values, $this->getFetchMapping()->projectionKeys($this));
-		$fields = $extras === [] ? $values : array_diff_key($values, $extras);
-		if ($collection->getFieldAliases() !== []) {
-			$fields = expandFieldAliases($collection, $fields);
+		// A join often repeats a complete keyed destination for consecutive items.
+		if ($destination === null && $extras === [] && $this->lastRecord !== null && $this->lastRecord->fields() === $fields) {
+			return $this->lastRecord;
 		}
-		if ($collection->hasPrimaryKey() && KeyEncoder::extractTuple($collection->getPrimaryKey(), $fields) === null) {
+		$batch = $this->store->batch();
+		$slot = $batch->add($collection, $fields);
+		$keyed = $collection->hasPrimaryKey();
+		if ($keyed && KeyEncoder::extractTuple($collection->getPrimaryKey(), $batch->fields($slot)) === null) {
 			return null;
 		}
-		$slot = $this->store->batch->add($collection, $fields);
-		if (isset($this->placements[$slot])) {
-			if ($extras !== []) {
-				$this->placements[$slot]->mergeProjection($extras);
-			}
-
-			return $this->placements[$slot];
+		$record = $this->placements[$slot] ??= new ResultRecord([], $projection, $batch, $slot);
+		if ($keyed && $destination === null) {
+			$this->lastRecord = $record;
 		}
-
-		$record = $this->placements[$slot] = new ResultRecord($extras, $projection, $this->store->batch, $slot);
+		if ($extras !== []) {
+			$record->mergeProjection($extras);
+		}
 
 		return $this->parent === null ? $this->register($record) : $record;
 	}
 
 	protected function owns(ResultRecord $record, CollectionInterface $collection): bool
 	{
-		return ($this->placements[$record->slot] ?? null) === $record && $this->store->batch->collection($record->slot) === $collection;
+		return ($this->placements[$record->slot] ?? null) === $record && $this->store->batch()->collection($record->slot) === $collection;
 	}
 
 	/**
@@ -393,19 +357,13 @@ abstract class LoadBranch
 		$distinct = [];
 
 		foreach ($this->records as $record) {
-			$tuple = KeyEncoder::extractTuple($fields, $record->values());
+			$tuple = KeyEncoder::extractTuple($fields, $record->fields());
 
 			if ($tuple === null) {
 				continue;
 			}
 
-			$named = [];
-
-			foreach ($fields as $index => $field) {
-				$named[$field] = $tuple[$index];
-			}
-
-			$distinct[KeyEncoder::encodeTuple($tuple)] = $named;
+			$distinct[KeyEncoder::encodeTuple($tuple)] = array_combine($fields, $tuple);
 		}
 
 		return array_values($distinct);
@@ -427,7 +385,7 @@ abstract class LoadBranch
 		if ($indexedCount < $total) {
 			for ($i = $indexedCount; $i < $total; ++$i) {
 				$record = $this->records[$i];
-				$tuple = KeyEncoder::extractTuple($fields, $record->values());
+				$tuple = KeyEncoder::extractTuple($fields, $record->fields());
 
 				if ($tuple === null) {
 					continue;

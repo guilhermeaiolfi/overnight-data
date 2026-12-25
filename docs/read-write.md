@@ -41,6 +41,14 @@ Database → record meaning → user-facing object. Tracking is optional until t
 | R9 | Materialize the user-facing representation | Callers want arrays, `stdClass`, or DTOs — not a raw bag of columns. |
 | R10 | If writable: snapshot identity, values, and relation completeness on that same object | Without a baseline and load-knowledge (including restricted scope visibility), later sync cannot tell user-changed from never-loaded, or this object from a newer write of the same record. The object is not the source of truth — the snapshot is. |
 
+### Shared rows during assembly
+
+Each structured fetch uses a local `ReadBatch` to merge canonical logical fields by collection and declared key. Loaders can supply an ID and enrich it in a later pass. Missing and null are distinct. Conflicting aliases or repeated values fail before mapping. SQL expressions and the order of appearances belong to the projection. The two order items for one product can share its name while each keeps its own quantity and writer identity.
+
+Each level correlates its completed input against the actual parent records. Only matches feed child references and writable observations. A supplied owner key for `loadRelation()` is correlation input and cannot confirm that owner. Independent descendants run after the shared input has been released.
+
+Publication uses a separate session batch because the session must match already managed identities and exclude unselected or unreachable data. `FetchedRow` carries the selected sources before mapping. If a constructor turns `'007'` into `'REF-007'`, the record confirms `'007'` and the object's baseline keeps `'REF-007'`. An unchanged flush has no update to send.
+
 ### Where a read ends
 
 - A plain `select('id', 'name')->fetchAll()` returns arrays directly. A nested selection first uses `RelationOutputProcessor` to group fields, render child lists, and keep private keys out of the result.

@@ -29,11 +29,17 @@ final class ResultRecord
 	/** @internal Keep projection-only columns local to this placement. */
 	public function mergeProjection(array $extras): void
 	{
+		self::mergeValues($this->values, $extras);
+	}
+
+	/** @internal */
+	public static function mergeValues(array &$known, array $extras): void
+	{
 		foreach ($extras as $field => $value) {
-			if (array_key_exists($field, $this->values) && $this->values[$field] !== $value) {
+			if (array_key_exists($field, $known) && $known[$field] !== $value && ! (is_object($value) && is_object($known[$field]) && $known[$field] == $value)) {
 				throw new RuntimeException("Fetched projections disagree on '{$field}'.");
 			}
-			$this->values[$field] = $value;
+			$known[$field] = $value;
 		}
 	}
 

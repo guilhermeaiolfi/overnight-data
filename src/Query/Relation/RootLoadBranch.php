@@ -11,10 +11,8 @@ final class RootLoadBranch extends LoadBranch
 {
 	public function __construct(
 		private readonly SelectQuery $query,
-		?LoadRuntime $runtime = null,
 	) {
-		parent::__construct(new LoadStore($runtime));
-		$this->setQueryContext($query, $query, null);
+		parent::__construct(new LoadStore());
 	}
 
 	/** @internal Register a correlation-only owner without confirming it. */

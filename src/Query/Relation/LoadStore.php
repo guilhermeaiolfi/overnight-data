@@ -4,16 +4,15 @@ declare(strict_types=1);
 
 namespace ON\Data\Query\Relation;
 
-use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Query\Exception\LoadRuntimeException;
 use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Record\ReadBatch;
 
 /** Logical fragments and associations local to one execution. */
 final class LoadStore
 {
-	/** @internal */
-	public readonly ReadBatch $batch;
+	private ?ReadBatch $batch = null;
 
 	/** @var array<int, array<int, array<int, ResultRecord>>> */
 	private array $owners = [];
@@ -21,9 +20,10 @@ final class LoadStore
 	/** @var array<int, array<int, ResultRecord>> */
 	private array $pending = [];
 
-	public function __construct(/** @internal */ public readonly ?LoadRuntime $observations = null)
+	/** @internal */
+	public function batch(): ReadBatch
 	{
-		$this->batch = new ReadBatch();
+		return $this->batch ??= new ReadBatch();
 	}
 
 	/** @return list<int|string|array<string, scalar>> */
@@ -40,6 +40,9 @@ final class LoadStore
 	public function put(Load $load, array $fields, ?ResultRecord $owner = null): ResultRecord
 	{
 		$this->check($load);
+		if ($load->link === null && $load->selection->getRelationPath()->destination === null) {
+			throw new RelationLoaderException("Use putTarget() with a resolved destination for {$load->label()}.");
+		}
 		$record = $load->ingestRecord($fields) ?? throw new RelationLoaderException("Missing identity on {$load->label()}.");
 		$id = spl_object_id($load);
 		$key = spl_object_id($record);
@@ -59,7 +62,7 @@ final class LoadStore
 			throw new RelationLoaderException("Invalid destination for {$load->label()}.");
 		}
 		$record = $load->ingestRecord($fields, $target, $projection) ?? throw new RelationLoaderException('Missing dynamic destination identity.');
-		$load->attach($owner, $record);
+		$load->correlate($record, [$owner]);
 	}
 
 	/** @internal Correlate only after all enrichment passes have finished. */
@@ -69,27 +72,15 @@ final class LoadStore
 		if (! isset($this->pending[$id])) {
 			return;
 		}
+		$required = $load->getRequiredFieldNames();
 		foreach ($this->pending[$id] as $key => $record) {
-			if (isset($this->owners[$id][$key])) {
-				foreach ($this->owners[$id][$key] as $owner) {
-					$load->attach($owner, $record);
+			$fields = $record->fields();
+			foreach ($required as $field) {
+				if (! array_key_exists($field, $fields)) {
+					throw LoadRuntimeException::missingRecordField($field);
 				}
-
-				continue;
 			}
-
-			try {
-				$keys = $load->keys();
-			} catch (LogicException $error) {
-				throw new RelationLoaderException("Supply an explicit owner for {$load->label()} without a key pairing.", previous: $error);
-			}
-			$tuple = KeyEncoder::extractTuple($keys->getRightFields(), $record->fields());
-			if ($tuple === null) {
-				continue;
-			}
-			foreach ($load->parent->findRecordsByKey($keys->getLeftFields(), $tuple) as $owner) {
-				$load->attach($owner, $record);
-			}
+			$load->correlate($record, $this->owners[$id][$key] ?? []);
 		}
 		unset($this->pending[$id], $this->owners[$id]);
 	}

@@ -698,6 +698,47 @@ final class OrderProductsTest extends TestCase
 		self::assertCount(2, $pdo->statements);
 	}
 
+	public function testWritableSharedRowsReconcileProductAndSlotAcrossBatches(): void
+	{
+		[$orders, $session, $db] = $this->fixture(link: null, writable: true);
+		$db->sql('WITH RECURSIVE ids(i) AS (VALUES(3) UNION ALL SELECT i+1 FROM ids WHERE i<101) INSERT INTO orders SELECT i FROM ids');
+		$db->sql('INSERT INTO order_items VALUES (101,10,1,11)');
+		$orders->select('id')->orderBy($orders->id->asc());
+		$orders->products->select('name', 'quantity')->manufacturer->select('name');
+		$orders->products->prices->select('amount')->separate();
+		$all = $orders->to(stdClass::class)->writable($session)->fetchAll();
+		$first = $all[0]->products[0];
+		$second = $all[0]->products[1];
+		$last = $all[100]->products[0];
+		self::assertSame($session->representations->recordOf($second), $session->representations->recordOf($last));
+		self::assertSame([100, 140], array_column($last->prices, 'amount'));
+		$second->quantity = 9;
+		$last->name = 'Revised';
+		$read = static fn () => array_column($db->fetchAll('SELECT qty FROM order_items ORDER BY order_id, slot'), 'qty');
+		self::assertFalse($session->flush(forceRollback: true));
+		self::assertSame([2, 5, 8, 11], $read());
+		self::assertTrue($session->flush());
+		self::assertSame([2, 9, 8, 11], $read());
+		self::assertSame('Revised', $first->name);
+		self::assertSame('Revised', $second->name);
+		self::assertSame(11, $last->quantity);
+		$session->relation($all[0], 'products')->detach($second);
+		self::assertTrue($session->flush());
+		self::assertSame([2, 8, 11], $read());
+		self::assertSame([$first], $all[0]->products);
+	}
+
+	public function testConflictingExpressionsForTheSameSlotCannotPublish(): void
+	{
+		[$orders, $session] = $this->fixture();
+		$items = $orders->products;
+		$items->select('quantity', x()->add($items->quantity, $items->prices->amount)->as('total'));
+
+		$this->expectException(RuntimeException::class);
+		$this->expectExceptionMessage('disagree');
+		$orders->to(stdClass::class)->writable($session)->fetchAll();
+	}
+
 	public function testJoiningSeveralPricesDoesNotDuplicateAnItemOrConsumeItsPage(): void
 	{
 		[$orders] = $this->fixture();

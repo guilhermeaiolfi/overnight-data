@@ -122,15 +122,22 @@ A direct relation presents its structural target. A relation implementing `Relat
 
 `membershipCollections()` lists each intermediate collection and the fixed destination once. Scopes, read policies and replacement checks use this list. The read operation checks a dynamic destination when its source row identifies it.
 
-For `orders.products`, the first link reaches `order_items`. The product link can be a declared relation or a private endpoint. `resolveMember('quantity')` on the products relation returns an exposed item field with an empty `via`. `resolveMember('manufacturer')` returns the product's manufacturer relation with the product link in `via`. The compiler appends that manufacturer relation when entering the next item. A flat `manufacturer.name` reaches the same record. The specialized loader uses this path for its SQL joins, while in-memory navigation follows the same links through the record index. A custom multi-step SQL plan needs a loader that handles its entire path. Built-in loaders reject unsupported path lengths. The relation planner decides how to add or remove links.
+For `orders.products`, the first link reaches `order_items`. The product link can be a declared relation or a private endpoint. `resolveMember('quantity')` on the products relation returns an exposed item field with an empty `via`. `resolveMember('manufacturer')` returns the product's manufacturer relation with the product link in `via`. The compiler appends that manufacturer relation when entering the next item. A flat `manufacturer.name` reaches the same record. The specialized loader uses this path for its SQL joins, while in-memory navigation follows the same links through the record index. Each structural step runs its own loader. The loader that owns the statement can map several steps before execution. The relation planner decides how to add or remove links.
 
 ## Structural links
 
 For a relation exposing an intermediate field, override `resolveMember($name)` and delegate ordinary names to the parent. Reject ambiguous names. Return `ResolvedMember::expose($this, $field)` for a declared intermediate field. Supply `writable: true` only for editable fields.
 
-After setting the query context, call `$read = $runtime->mapIntermediate($branch, $link, $source)`. Pass the exact relation definition that leads to the intermediate collection and the query root or join that reads it. Call `$read($row)` in the collector to obtain the logical values for that step.
+A selected relation has one `Load` per resolved link. The public `$load->selection` stays the same across the chain. `$load->getRelation()`, `getCollection()` and `keys()` describe the current step. `$load->next` leads to the next step and `$load->result` leads to the represented destination. Each step has a distinct parent, input and set of matching records.
 
-For a keyed link, attach `$branch->occurrence($target, $branch->sourceAt($link), $read($row), $row)` even when only target fields are selected. `attachChild()` registers a fresh target for separate descendant loads and shares it by primary key. A singular branch keeps the first attachment. A collection keeps one item per link identity per parent. Both retain the link fields and identity for writable reads. See the [custom loader example](../tests/ORM/Query/OccurrenceLoaderTest.php).
+For `orders.products`, map the private item level to the join that reads `order_items` and the result level to the product query. The two levels read the same SQL rows. The product loader can see its existing mapping, and a separate prices loader receives distinct products. A queryless item loader may instead supply logical item fields and let the product loader prepare a separate statement.
+
+```php
+$load->sql->map($query, $load, $itemsJoin);
+$load->sql->map($query, $load->result);
+```
+
+Use `AbstractLoader::load()` for ordinary mapped rows. A custom loop can call `$load->sql->put($load, $row)` to retain the planned expressions, or `$load->store->put($load, $fields)` for logical data. Supply `owner: $item` to bind a specific parent. The store checks the oriented keys and the level that produced the handle. It rejects a second target for a singular link. Repeated copies of a keyed item collapse while different slots remain distinct. Unkeyed links retain one appearance per destination. See [custom ordered items](../tests/ORM/Query/OccurrenceLoaderTest.php) and the [loader lifecycle](query/relation-loading.md#custom-loaders).
 
 Implement `RelationSchemaResolverInterface` on a relation that describes a directed link. On a `DefinitionNode` using `ResolvesRelationSchema`, implement `createSchema(array $sourceValues)` and return a `RelationSchema` with the source and target collections, logical field pairing, structural cardinality and `ReferenceSide`. The reference side carries the referencing fields even when DDL is disabled.
 

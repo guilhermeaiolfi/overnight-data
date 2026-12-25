@@ -6,10 +6,7 @@ namespace ON\Data\Query\Relation\Loader;
 
 use Closure;
 use LogicException;
-use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\Definition\Relation\RelationKeyPairing;
 use ON\Data\Query\Condition\ConditionInterface;
-use ON\Data\Query\Condition\ConditionTag;
 use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Expression\FieldRef;
 use ON\Data\Query\Join;
@@ -97,13 +94,7 @@ abstract class AbstractLoader implements SqlLoaderInterface
 	public function load(Load $load): void
 	{
 		foreach ($load->getRows() as $row) {
-			$fields = $load->sql->extract($load, $row);
-			if ($fields !== null) {
-				$record = $load->store->put($load, $fields);
-				if ($load->next !== null) {
-					$load->captureExpressions($record, $row);
-				}
-			}
+			$load->sql->put($load, $row);
 		}
 	}
 
@@ -143,7 +134,6 @@ abstract class AbstractLoader implements SqlLoaderInterface
 			$query->where($filter($query));
 		}
 		$runtime->map($query, $branch);
-
 
 		return $load;
 	}
@@ -205,7 +195,7 @@ abstract class AbstractLoader implements SqlLoaderInterface
 			return;
 		}
 
-		$query = $branch->getQuery();
+		$query = $branch->sql->queryFor($branch);
 		$rebound = $conditions->rebind($branch->getFetchMapping()->sourceMap($branch));
 		foreach ($rebound->getItems() as $item) {
 			$query->getConditionList()->addItem($item);
@@ -231,22 +221,17 @@ abstract class AbstractLoader implements SqlLoaderInterface
 		$this->applySeparateQueryConditions($branch);
 		$sorts = $this->rebindSorts($branch);
 		if ($sorts !== []) {
-			$branch->getQuery()->orderBy(...$sorts);
+			$branch->sql->queryFor($branch)->orderBy(...$sorts);
 		}
 	}
 
 	/**
 	 * Apply filters and ordering once. For a page, order inside the window instead
 	 * and reuse the same window for every batch.
-	 *
-	 * @return (Closure(SelectQuery): SelectQuery)|null
 	 */
-	protected function prepareCollectionQuery(
-		Load $branch,
-		RelationKeyPairing $pairing,
-		string $alias,
-		?Join $correlationSource = null,
-	): ?Closure {
+	protected function prepareCollectionQuery(Load $input, string $alias): ?SelectQuery
+	{
+		$branch = $input->result;
 		$relation = $branch->selection;
 		if (! $relation->hasPagination()) {
 			$this->applySeparateQueryOptions($branch);
@@ -255,65 +240,33 @@ abstract class AbstractLoader implements SqlLoaderInterface
 		}
 
 		$this->applySeparateQueryConditions($branch);
-		$orderBy = $this->withPrimaryKeyOrder($branch->getQuery(), $this->rebindSorts($branch));
+		$orderBy = $this->withPrimaryKeyOrder($branch->sql->queryFor($branch), $this->rebindSorts($branch));
 
-		$partitioned = new PartitionedRelationQuery($correlationSource ?? $branch->getQuery(), $pairing->getRightFields(), $alias);
-		$page = $partitioned->page($orderBy, $relation->getOffset(), $relation->getLimit());
-
-		return static fn (): SelectQuery => $page;
-	}
-
-	/**
-	 * Run separate queries in parent-key chunks (default 100).
-	 *
-	 * Callers should apply template options (where/orderBy) on {@see Load::getQuery()}
-	 * before calling. Each chunk replaces {@see ConditionTag::CORRELATION} on the condition list.
-	 *
-	 * @param (callable(SelectQuery): QuerySourceInterface)|null $rightSource
-	 *        Resolves the correlated source (defaults to the branch query itself).
-	 * @param (callable(SelectQuery): SelectQuery)|null $finalize
-	 *        Optional transform after correlation (e.g. windowed HasMany / FirstOfMany wrappers).
-	 */
-	protected function executeSeparateByReferences(
-		Load $branch,
-		RelationKeyPairing $pairing,
-		?callable $rightSource = null,
-		?callable $finalize = null,
-		?CollectionInterface $observeSliceCollection = null,
-	): void {
-		$leftFields = $pairing->getLeftFields();
-		$references = $branch->parent->getDistinctKeyValues($leftFields);
-
-		$runtime = $branch->sql;
-		$query = $branch->getQuery();
-		$source = $rightSource !== null ? $rightSource($query) : $query;
-		$statement = $finalize !== null ? $finalize($query) : $query;
-		$chunks = array_chunk($references, max(1, $this->separateQueryBatchSize()));
-		$branch->setBatches((static function () use ($chunks, $pairing, $query, $source, $statement, $runtime): iterable {
-			foreach ($chunks as $chunk) {
-				RelationKeyQuery::filterRightByLeftReferences($pairing, $query, $source, $chunk);
-				yield $runtime->rows($statement);
-			}
-		})());
-
-		if ($observeSliceCollection !== null && $branch->store->observations->isObserving()) {
-			$this->observeSlicesByReferences($branch, $pairing, $observeSliceCollection, $references);
+		$source = $input->sql->sourceFor($input);
+		if (! $source instanceof SelectQuery && ! $source instanceof Join) {
+			throw new RelationLoaderException("Pagination requires a query or join for {$input->label()}.");
 		}
+		$partitioned = new PartitionedRelationQuery($source, $input->keys()->getRightFields(), $alias);
+
+		return $partitioned->page($orderBy, $relation->getOffset(), $relation->getLimit());
 	}
 
-	/** @param list<array<string, scalar>> $references */
-	protected function observeSlicesByReferences(
-		Load $branch,
-		RelationKeyPairing $pairing,
-		CollectionInterface $collection,
-		array $references,
-	): void {
-		$rightFields = $pairing->getRightFields();
-		$leftFields = $pairing->getLeftFields();
-		$coverage = $this->resolveSliceCoverage($branch);
-		foreach ($references as $reference) {
-			$values = array_map(static fn (string $field) => $reference[$field], $leftFields);
-			$branch->store->observations->observeSlice($branch, $collection, $rightFields, $values, $coverage);
+	/** Reuse the planned statement, replacing only the correlation for each chunk. */
+	protected function executeSeparateByReferences(Load $branch, ?SelectQuery $statement = null): void
+	{
+		$branch->setBatches($this->queryBatches($branch, $statement));
+	}
+
+	private function queryBatches(Load $branch, ?SelectQuery $statement): iterable
+	{
+		$pairing = $branch->keys();
+		$references = $branch->parent->getDistinctKeyValues($pairing->getLeftFields());
+		$size = max(1, $this->separateQueryBatchSize());
+		$source = $branch->sql->sourceFor($branch);
+		$query = $source->getQuery();
+		foreach (array_chunk($references, $size) as $chunk) {
+			RelationKeyQuery::filterRightByLeftReferences($pairing, $query, $source, $chunk);
+			yield $branch->sql->rows($statement ?? $query);
 		}
 	}
 

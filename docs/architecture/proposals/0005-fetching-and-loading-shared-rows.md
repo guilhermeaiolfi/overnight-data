@@ -1,6 +1,6 @@
 # Proposal 0005 — Fetching and loading shared rows
 
-**Status — execution plan for a future change.** The direction is agreed. The method names below are sketches for the first implementation review. At baseline `193b01fd`, the [current loader contract](../../../src/Query/Relation/Loader/LoaderInterface.php) and [relation loading guide](../../query/relation-loading.md) still apply.
+**Implemented.** This document preserves the design and baseline evidence. See the [loader contract](../../../src/Query/Relation/Loader/LoaderInterface.php), [extension guide](../../query/relation-loading.md#custom-loaders) and [read pipeline](../../read-write.md#shared-rows-during-assembly) for the shipped API.
 
 ## The rule a loader author should remember
 
@@ -158,8 +158,21 @@ For row-dependent destinations, collect the discriminator and reference fields f
 
 - Local `master` at `a17dcec8` separated query preparation, node registration and later work. Cycle ORM 2.15.0 separates query-only joins from loaded relations and continues to visit descendants of joined loaders. Keep that composition. Use resolved links and logical field mappings in place of positional parser conventions.
 - With the current SQLite engine, the example above used three statements. Separating manufacturer used four with country still joined to manufacturer. Two price rows multiplied three order items into six input rows. Product 10 still needed one prices lookup.
-- Disposable experiments tested structural correlation, an ID-first file parent with an SQL child, chained callbacks, and per-row loader dispatch. The dispatch experiment used the existing M2M loader and an adapter. The pull-based `load(Load $load)` proposed here still needs integration tests. A separate in-memory check verified nearest-ancestor lookup, replay, sibling isolation, explicit emptiness and missing input.
-- Two existing failures motivate the first step. [LoadBranch](../../../src/Query/Relation/LoadBranch.php) can ignore a name supplied after an ID. An unchecked custom attachment let a quantity edit made through order 1 update order 2's item. These were reproduced at the baseline and remain open.
+- Disposable experiments tested structural correlation, an ID-first file parent with an SQL child, chained callbacks, and per-row loader dispatch. The dispatch experiment used the existing M2M loader and an adapter. The [lifecycle tests](../../../tests/Query/LoadRuntimeLifecycleTest.php) now exercise the pull-based `load(Load $load)`. A separate in-memory check verified nearest-ancestor lookup, replay, sibling isolation, explicit emptiness and missing input.
+- Two existing failures motivate the first step. [LoadBranch](../../../src/Query/Relation/LoadBranch.php) can ignore a name supplied after an ID. An unchecked custom attachment let a quantity edit made through order 1 update order 2's item. Both baseline failures now have [regression coverage](../../../tests/ORM/Query/OccurrenceLoaderTest.php).
+
+### Implementation measurements
+
+The [SQLite benchmark](../../../benchmark/shared_rows.php) reads 201 orders and 402 keyed items sharing one product. It joins the manufacturer and fetches prices separately. Both versions prepared five statements per read. The same vendor tree and PHP 8.3.13 ran both versions, with the archived `src` directory from `ed895f73` supplied as the optional first argument for the baseline. Each run warms up three times and times 21 fetches with fresh sessions. The table reports the median of three run medians and the largest increase in PHP peak memory during a measured fetch.
+
+| Result | Baseline ms | Shared rows ms | Baseline peak bytes | Shared rows peak bytes |
+|---|---:|---:|---:|---:|
+| Array | 18.474 | 21.113 | 1,789,912 | 1,867,064 |
+| stdClass | 48.292 | 51.362 | 1,874,872 | 1,950,424 |
+| Typed DTO | 55.009 | 57.698 | 1,292,080 | 1,336,216 |
+| Writable typed DTO | 134.723 | 137.896 | 9,021,912 | 9,173,080 |
+
+The extra validation and link placements have a measurable cost on this repeated-product workload. The [one-shot input test](../../../tests/Query/LoadRuntimeLifecycleTest.php) checks release between batches separately. SQL chunking limits the input buffer. The execution still retains the records and ordered associations needed for the full result.
 
 ## Implementation sequence and acceptance tests
 

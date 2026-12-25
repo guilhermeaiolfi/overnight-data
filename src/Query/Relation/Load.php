@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace ON\Data\Query\Relation;
 
+use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Relation\FixedTargetRelationInterface;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Definition\Relation\RelationKeyPairing;
 use ON\Data\Definition\Relation\RelationSchema;
@@ -18,10 +20,25 @@ final class Load extends LoadBranch
 {
 	private ?RelationLoadKnowledge $coverage = null;
 
+	/** Coverage of the underlying key slice is independent of public membership. */
+	private ?RelationLoadKnowledge $sliceCoverage = null;
+
+	public function observeSlices(RelationLoadKnowledge $coverage): void
+	{
+		$this->sliceCoverage = $coverage === RelationLoadKnowledge::Full ? $this->selection->getLoadKnowledge() : $coverage;
+	}
+
+	/** @internal */
+	public function sliceCoverage(): ?RelationLoadKnowledge
+	{
+		return $this->sliceCoverage;
+	}
+
 	public readonly ?self $next;
 	public readonly self $first;
 	public readonly self $result;
 	public readonly ?RelationSchema $link;
+	public readonly ?RelationKeyPairing $pairing;
 	public readonly string $sourceKey;
 
 	/** @internal Build the resolved links of a single selected path. */
@@ -37,6 +54,7 @@ final class Load extends LoadBranch
 		$path = $selection->getRelationPath();
 		$this->first = $step === 0 ? $this : $parent->first;
 		$this->link = $path->fixedStep($step);
+		$this->pairing = $this->link?->keys ?? $this->customPairing();
 		$this->sourceKey = FieldNode::sourcePathKey($path->sourcePath($this->getRelation()));
 		$next = $path->steps[$step + 1] ?? null;
 		$this->next = $next === null ? null : new self(
@@ -51,7 +69,7 @@ final class Load extends LoadBranch
 
 	public function keys(): RelationKeyPairing
 	{
-		return $this->link?->keys ?? $this->selection->getRelationPath()->ownerKeyPairing();
+		return $this->pairing ?? throw new RelationLoaderException("Supply an explicit owner for {$this->label()} without a key pairing.");
 	}
 
 	/** @var array<int, RelationLoadKnowledge> */
@@ -68,7 +86,9 @@ final class Load extends LoadBranch
 	{
 		$values = $this->getFetchMapping()->itemExpressions($this->result, $row);
 		if ($values !== []) {
-			$this->expressions[spl_object_id($record)] ??= $values;
+			$id = spl_object_id($record);
+			$this->expressions[$id] ??= [];
+			ResultRecord::mergeValues($this->expressions[$id], $values);
 		}
 	}
 
@@ -89,7 +109,8 @@ final class Load extends LoadBranch
 	{
 		foreach ($this->matches[spl_object_id($owner)] ?? [] as $id => $record) {
 			if ($this->next === null) {
-				$items[$identity ?? $id] = $identity === null ? $record : new ResultOccurrence($record, $identity, $sources, $expressions);
+				$key = $identity === null ? $id : $identity . '/' . $id;
+				$items[$key] = $identity === null ? $record : new ResultOccurrence($record, (string) $key, $sources, $expressions);
 
 				continue;
 			}
@@ -131,25 +152,65 @@ final class Load extends LoadBranch
 		return $this->resolved[serialize($tuple)] ??= $this->selection->getRelationPath()->resolveStep($this->step, array_combine($fields, $tuple));
 	}
 
-	/** @internal Validate each oriented link before recording it. */
-	public function attach(ResultRecord $owner, ResultRecord $target): void
+	/** @internal An indexed lookup proves the pairing. Explicit bindings must prove it separately. */
+	public function correlate(ResultRecord $target, array $owners): void
 	{
-		$name = $this->selection->getName();
-		$link = $this->resolve($owner);
-		if (! $this->owns($target, $link?->target ?? $this->getCollection())) {
-			throw new RelationLoaderException("Foreign target for '{$name}'.");
+		if ($owners !== []) {
+			foreach ($owners as $owner) {
+				$link = $this->resolve($owner);
+				if ($link === null && $this->getRelation() instanceof RelationSchemaResolverInterface) {
+					throw new RelationLoaderException("Unresolved destination for '{$this->label()}'.");
+				}
+				if (! $this->owns($target, $link?->target ?? $this->getCollection())) {
+					throw new RelationLoaderException("Foreign target for '{$this->label()}'.");
+				}
+				$pairing = $link?->keys ?? $this->pairing;
+				if ($pairing !== null) {
+					$this->assertMatch($pairing, $owner->fields(), $target->fields());
+				}
+				$this->attach($owner, $target);
+			}
+
+			return;
 		}
-		if ($link !== null) {
-			$this->assertMatch($link->keys, $owner->fields(), $target->fields());
+		if (! $this->owns($target, $this->getCollection())) {
+			throw new RelationLoaderException("Foreign target for '{$this->label()}'.");
 		}
+
+		$keys = $this->keys();
+		$tuple = KeyEncoder::extractTuple($keys->getRightFields(), $target->fields());
+		if ($tuple !== null) {
+			foreach ($this->parent->findRecordsByKey($keys->getLeftFields(), $tuple) as $owner) {
+				$this->attach($owner, $target);
+			}
+		}
+	}
+
+	/** A custom fixed relation may have no structural schema, or no keys at all. */
+	private function customPairing(): ?RelationKeyPairing
+	{
+		$role = $this->getRelation();
+		if (! $role instanceof FixedTargetRelationInterface) {
+			return null;
+		}
+
+		try {
+			return $role->getKeyPairing();
+		} catch (LogicException) {
+			return null;
+		}
+	}
+
+	private function attach(ResultRecord $owner, ResultRecord $target): void
+	{
 		$id = spl_object_id($target);
 		$ownerId = spl_object_id($owner);
 		if (isset($this->matches[$ownerId][$id])) {
 			return;
 		}
-		$many = $this->step === 0 ? $this->returnsMany() : $this->getRelation()->getCardinality()->isMany();
+		$many = $this->getRelation()->getCardinality()->isMany();
 		if (! $many && isset($this->matches[$ownerId])) {
-			throw new RelationLoaderException("Multiple records match singular relation '{$name}'.");
+			throw new RelationLoaderException("Multiple records match singular relation '{$this->label()}'.");
 		}
 		$this->matches[$ownerId][$id] = $this->register($target);
 	}
@@ -178,10 +239,22 @@ final class Load extends LoadBranch
 
 	public function coverage(ResultRecord $owner): RelationLoadKnowledge
 	{
-		$reported = $this->ownerCoverage[spl_object_id($owner)] ?? $this->coverage
+		$id = spl_object_id($owner);
+		$reported = $this->ownerCoverage[$id] ?? $this->coverage
 			?? ($this->loader::FOLLOWS_KEYS ? RelationLoadKnowledge::Full : RelationLoadKnowledge::Unknown);
+		if ($reported !== RelationLoadKnowledge::Full) {
+			return $reported;
+		}
+		if ($this->next !== null) {
+			foreach ($this->matches[$id] ?? [] as $item) {
+				$next = $this->next->coverage($item);
+				if ($next !== RelationLoadKnowledge::Full) {
+					return $next;
+				}
+			}
+		}
 
-		return $reported === RelationLoadKnowledge::Full ? $this->selection->getLoadKnowledge() : $reported;
+		return $this->selection->getLoadKnowledge();
 	}
 
 	public function getRelation(): RelationInterface
@@ -206,9 +279,9 @@ final class Load extends LoadBranch
 
 	public function isJoinedAttachment(): bool
 	{
-		return $this->hasQuery()
-			&& $this->parent->hasQuery()
-			&& $this->getQuery() === $this->parent->getQuery();
+		return $this->sql->isMapped($this)
+			&& $this->sql->isMapped($this->parent)
+			&& $this->sql->queryFor($this) === $this->sql->queryFor($this->parent);
 	}
 
 	public function returnsMany(): bool

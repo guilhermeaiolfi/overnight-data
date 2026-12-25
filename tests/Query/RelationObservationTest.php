@@ -55,6 +55,10 @@ final class RelationObservationTest extends TestCase
 		$posts->field('id', 'int');
 		$posts->field('title', 'string');
 		$posts->field('authorId', 'int')->column('author_id');
+		$posts->hasOne('badge', 'badges')->innerKey('id')->outerKey('postId')->nullable(true);
+		$badges = $defs->collection('badges')->primaryKey('id');
+		$badges->field('id', 'int');
+		$badges->field('postId', 'int')->column('post_id');
 		$posts->belongsTo('author', 'users')->innerKey('authorId')->outerKey('id');
 		$posts->manyToMany('tags', 'tags')->innerKey('id')->outerKey('id')
 			->through('post_tags')->innerKey('postId')->outerKey('tagId');
@@ -116,6 +120,25 @@ final class RelationObservationTest extends TestCase
 		self::assertSame([], $empty[0]->posts);
 		self::assertSame([], $emptyObservations['posts']['rows']);
 		self::assertSame($this->slices('authorId', RelationLoadKnowledge::Full, 3), $emptyObservations['posts']['slices']);
+	}
+
+	public function testJoinedSlicesIncludeOwnersFromEverySeparateBatch(): void
+	{
+		$this->pdo->exec(<<<'SQL'
+			CREATE TABLE badges (id INTEGER PRIMARY KEY, post_id INTEGER);
+			WITH RECURSIVE ids(i) AS (VALUES(4) UNION ALL SELECT i+1 FROM ids WHERE i < 101)
+				INSERT INTO users SELECT i, 'User' FROM ids;
+			INSERT INTO posts VALUES (60, 'Last', 101);
+			INSERT INTO badges VALUES (7, 60);
+			SQL);
+		$query = $this->query('users');
+		$query->select('id')->orderBy($query->id->asc());
+		$query->posts->select('id')->orderBy($query->posts->id->asc())->badge->select('id');
+
+		[$objects, , $observations] = $this->observe($query);
+
+		self::assertSame(7, $objects[100]->posts[0]->badge->id);
+		self::assertSame($this->slices('postId', RelationLoadKnowledge::Full, 10, 20, 30, 40, 50, 60), $observations['badges']['slices']);
 	}
 
 	public function testConditionProducesPartialEvidenceEvenWhenNoChildMatches(): void

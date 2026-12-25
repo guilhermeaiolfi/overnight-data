@@ -520,9 +520,9 @@ class MetadataQueryLoader extends AbstractLoader
 
 		return $this->configureSeparateQuery($branch, function (Load $branch): void {
 
-			$query = $branch->getQuery();
+			$query = $branch->sql->queryFor($branch);
 			$query->where($query->field('id')->eq($this->id));
-			$this->executeSeparateByReferences($branch, $branch->selection->getFixedDefinition()->getKeyPairing());
+			$this->executeSeparateByReferences($branch);
 		});
 	}
 }
@@ -564,7 +564,7 @@ final class SelectedChildLoader extends AbstractLoader implements RecordNavigato
 				}
 			}
 			$this->applySeparateQueryOptions($branch);
-			$this->executeSeparateByReferences($branch, $branch->selection->getRelationPath()->ownerKeyPairing());
+			$this->executeSeparateByReferences($branch);
 		});
 	}
 

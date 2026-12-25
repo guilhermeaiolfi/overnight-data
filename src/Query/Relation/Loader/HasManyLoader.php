@@ -35,19 +35,13 @@ final class HasManyLoader extends AbstractLoader
 
 	private function loadData(Load $branch): void
 	{
-
 		$relation = $branch->selection;
 		if ($relation->hasPagination() && $relation->getSorts() === []) {
 			throw RelationLoaderException::hasManyLimitOffsetOrderRequired($relation);
 		}
 
-		$pairing = $branch->keys();
-		$this->executeSeparateByReferences(
-			$branch,
-			$pairing,
-			finalize: $this->prepareCollectionQuery($branch, $pairing, self::DERIVED_ALIAS),
-			observeSliceCollection: $branch->getCollection(),
-		);
+		$branch->observeSlices($this->resolveSliceCoverage($branch));
+		$this->executeSeparateByReferences($branch, $this->prepareCollectionQuery($branch, self::DERIVED_ALIAS));
 	}
 
 	public function join(RelationRef $relation): QuerySourceInterface

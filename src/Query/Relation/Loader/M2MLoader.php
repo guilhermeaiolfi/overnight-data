@@ -40,14 +40,13 @@ final class M2MLoader extends AbstractLoader
 		$runtime->map($query, $branch, $through);
 		$runtime->map($query, $branch->result);
 
-		return function (Load $items) use ($through, $toPivot): void {
-			$this->executeSeparateByReferences(
-				$items,
-				$toPivot->keys,
-				rightSource: static fn () => $through,
-				finalize: $this->prepareCollectionQuery($items->result, $toPivot->keys, self::DERIVED_ALIAS, $through),
-				observeSliceCollection: $toPivot->target->hasPrimaryKey() ? $toPivot->target : null,
-			);
+		if ($toPivot->target->hasPrimaryKey()) {
+			$branch->observeSlices($this->resolveSliceCoverage($branch));
+		}
+
+		return function (Load $items): void {
+			$page = $this->prepareCollectionQuery($items, self::DERIVED_ALIAS);
+			$this->executeSeparateByReferences($items, $page);
 		};
 	}
 

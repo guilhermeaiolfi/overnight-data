@@ -6,6 +6,7 @@ namespace ON\Data\Query\Relation;
 
 use ON\Data\Database\Exception\UnsupportedQueryException;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Query\Exception\LoadRuntimeException;
 use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Expression\AggregateExpression;
 use ON\Data\Query\Expression\AliasedExpression;
@@ -30,12 +31,52 @@ use ON\Data\Schema\RepresentationSchema;
  */
 final class FetchMapping
 {
+	/** @var array<int, SelectQuery|RelationRef> Statement root or joined relation for each mapped level. */
+	private array $bindings = [];
+
+	/** @internal Bound by LoadSql after validating the source. */
+	public function bind(Load $load, SelectQuery|RelationRef $source): void
+	{
+		$this->bindings[spl_object_id($load)] = $source;
+	}
+
+	public function isMapped(LoadBranch $level): bool
+	{
+		return $level instanceof RootLoadBranch || isset($this->bindings[spl_object_id($level)]);
+	}
+
+	public function anchor(LoadBranch $level): SelectQuery|RelationRef
+	{
+		return $level instanceof RootLoadBranch ? $level->getProjectionLevel()
+			: $this->bindings[spl_object_id($level)] ?? throw new RelationLoaderException("No SQL source for {$level->label()}.");
+	}
+
+	public function source(LoadBranch $level): QuerySourceInterface
+	{
+		$anchor = $this->anchor($level);
+
+		return $anchor instanceof RelationRef ? $anchor->getJoinedSource() : $anchor;
+	}
+
 	/** @var array<int, array<string, true>> */
 	private array $projectionKeys = [];
 
-	public function projectionKeys(LoadBranch $branch): array
+	/** @return array{array, array} Logical fields and projection-only values. */
+	public function splitRow(LoadBranch $branch, array $sqlRow): array
 	{
-		return $this->projectionKeys[spl_object_id($branch)] ?? [];
+		$values = [];
+		foreach ($this->columnsFor($branch) as $field => $alias) {
+			if (! array_key_exists($alias, $sqlRow)) {
+				throw LoadRuntimeException::missingRecordField($field);
+			}
+			$values[$field] = $sqlRow[$alias];
+		}
+		$extras = $this->projectionKeys[spl_object_id($branch)] ?? null;
+		if ($extras === null) {
+			return [$values, []];
+		}
+
+		return [array_diff_key($values, $extras), array_intersect_key($values, $extras)];
 	}
 
 	private int $nextAlias = 0;
@@ -74,7 +115,7 @@ final class FetchMapping
 	public function sourceMap(LoadBranch $branch, ?QuerySourceInterface $origin = null): SourceMap
 	{
 		$level = $branch->getProjectionLevel();
-		$target = $branch->getQueryLocalRelation() ?? $branch->getSource();
+		$target = $this->anchor($branch);
 		$map = SourceMap::of($level, $target);
 		if ($origin !== null && $origin !== $level) {
 			$map = $map->with($origin, $target);
@@ -83,11 +124,11 @@ final class FetchMapping
 			return $map;
 		}
 		for ($part = $branch->first; $part !== $branch; $part = $part->next) {
-			if (! $part->hasQuery() || $part->getQuery() !== $branch->getQuery()) {
+			if (! $this->isMapped($part) || $this->anchor($part)->getQuery() !== $this->anchor($branch)->getQuery()) {
 				continue;
 			}
 			$role = $part->getRelation();
-			$source = $part->getSource();
+			$source = $this->source($part);
 			$map = $map->withIntermediate($level, $role, $source);
 			if ($origin !== null && $origin !== $level) {
 				$map = $map->withIntermediate($origin, $role, $source);
@@ -133,7 +174,7 @@ final class FetchMapping
 			}
 
 			if ($node instanceof ExpressionNode) {
-				if (! $branch->hasQuery()) {
+				if (! $this->isMapped($branch)) {
 					throw new RelationLoaderException("Expression '{$node->getPath()}' requires a query source.");
 				}
 				$this->planExpression($branch, $node);
@@ -301,7 +342,7 @@ final class FetchMapping
 				return;
 			}
 
-			if (! $branch->hasQuery()) {
+			if (! $this->isMapped($branch)) {
 				throw new RelationLoaderException("Flat field '{$path}' requires a loaded to-one relation or a query source.");
 			}
 			$key = $field->getSourcePathKey();
@@ -311,7 +352,7 @@ final class FetchMapping
 			return;
 		}
 
-		if ($branch->hasQuery()) {
+		if ($this->isMapped($branch)) {
 			$this->ensureField($branch, $fieldName);
 		} else {
 			$branch->requireFields([$fieldName]);
@@ -397,7 +438,7 @@ final class FetchMapping
 		$origin = $expressionSchema->getOriginSource();
 		$map = $this->sourceMap($branch, $origin instanceof QuerySourceInterface ? $origin : null);
 
-		$alias = $this->allocateColumn($branch->getQuery(), $expression->rebind($map));
+		$alias = $this->allocateColumn($this->anchor($branch)->getQuery(), $expression->rebind($map));
 		// An expression can vary between two items that share a destination.
 		$schema = $branch->getRepresentationSchema();
 		if ($schema->getRepresentedPath() !== [] && $schema->getSource([]) !== null) {
@@ -431,10 +472,10 @@ final class FetchMapping
 		if (isset($this->columnsByBranch[$id][$sourceKey][$fieldName])) {
 			return $this->columnsByBranch[$id][$sourceKey][$fieldName];
 		}
-		$source = $sourceKey === $represented ? $branch->getSource()
+		$source = $sourceKey === $represented ? $this->source($branch)
 			: $this->sources[$id][$sourceKey] ?? throw new RelationLoaderException("Missing intermediate source '{$sourceKey}'.");
 
-		return $this->columnsByBranch[$id][$sourceKey][$fieldName] = $this->allocateColumn($branch->getQuery(), $source->field($fieldName));
+		return $this->columnsByBranch[$id][$sourceKey][$fieldName] = $this->allocateColumn($this->anchor($branch)->getQuery(), $source->field($fieldName));
 	}
 
 	/**
@@ -449,7 +490,7 @@ final class FetchMapping
 			$source = $source->findRelationRef($segment) ?? $source->relation($segment);
 		}
 
-		$target = $branch->getQueryLocalRelation() ?? $branch->getQuery();
+		$target = $this->anchor($branch);
 		$source = SourceMap::of($projection, $target)->remap($source);
 		if ($source instanceof RelationRef && ($source->hasJoinedSource() || $target instanceof RelationRef)) {
 			return $source->getJoinedSource();

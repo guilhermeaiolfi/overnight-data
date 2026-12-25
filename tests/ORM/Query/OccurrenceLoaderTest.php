@@ -43,6 +43,31 @@ final class OccurrenceLoaderTest extends TestCase
 		self::assertSame([], $empty['tags']);
 	}
 
+	public function testIndependentPivotInputCanLeaveDestinationPlanningToItsOwnLoader(): void
+	{
+		[$posts, $session] = $this->fixture('catalog');
+		$tags = $posts->tags->select('position', 'name')->separate();
+		$tags->creator->select('name');
+		[$first, $second, $empty] = $posts->to(stdClass::class)->writable($session)->fetchAll();
+		self::assertSame([2, 1], array_column($first->tags, 'position'));
+		self::assertSame(['PHP', 'PHP'], array_column($first->tags, 'name'));
+		self::assertSame('Ada', $second->tags[0]->creator->name);
+		self::assertSame([], $empty->tags);
+		self::assertSame(12, $session->representations->trackedOf($first->tags[0])->occurrence->get('id'));
+	}
+
+	public function testPrivateDestinationJoinLeavesPublicConditionsAndOrderOnItemStatement(): void
+	{
+		[$posts] = $this->fixture('autoJoin');
+		$tags = $posts->tags;
+		$tags->select('name', 'position')->where($tags->position->lte(2))->orderBy($tags->position->desc())->separate();
+
+		[$first, $second] = $posts->fetchAll();
+		self::assertSame([2, 1], array_column($first['tags'], 'position'));
+		self::assertSame(['PHP', 'PHP'], array_column($first['tags'], 'name'));
+		self::assertSame([], $second['tags']);
+	}
+
 	public function testSingularSelectionTracksTheFirstLinkAndItsSharedTarget(): void
 	{
 		[$posts, $session] = $this->fixture();
@@ -138,9 +163,11 @@ final class OccurrenceLoaderTest extends TestCase
 		$links->field('postId', 'int')->column('post_id');
 		$links->field('tagId', 'int')->column('tag_id');
 		$links->field('position', 'int')->column('rank');
-		$links->belongsTo('tag', 'tags')->innerKey('tagId')->outerKey('id');
+		if ($fault !== 'autoJoin') {
+			$links->belongsTo('tag', 'tags')->innerKey('tagId')->outerKey('id');
+		}
 		foreach (['tags' => M2MRelation::class, 'firstTag' => FirstTagRelation::class] as $name => $type) {
-			$posts->relation($name, $type)->metadata('query.loader', OrderedTagLoader::class)->metadata('fault', $fault)
+			$posts->relation($name, $type)->metadata('query.loader', $fault === 'catalog' ? CatalogItems::class : OrderedTagLoader::class)->metadata('fault', $fault)
 				->collection('tags')->innerKey('id')->outerKey('id')
 				->through('links')->innerKey('postId')->outerKey('tagId')->expose('position', writable: true);
 		}
@@ -169,6 +196,23 @@ final class FirstTagRelation extends M2MRelation
 	}
 }
 
+final class CatalogItems extends AbstractLoader
+{
+	public function fetch(Load $load): ?Closure
+	{
+		$load->setRows([[12, 1, 2], [11, 1, 1], [13, 2, 3]]);
+
+		return null;
+	}
+
+	public function load(Load $load): void
+	{
+		foreach ($load->getRows() as [$id, $post, $position]) {
+			$load->store->put($load, ['id' => $id, 'postId' => $post, 'tagId' => 10, 'position' => $position]);
+		}
+	}
+}
+
 /** Read in link order, building a fresh destination for every row. */
 final class OrderedTagLoader extends AbstractLoader
 {
@@ -179,27 +223,42 @@ final class OrderedTagLoader extends AbstractLoader
 		$links = $role->getRelationPath()->resolveStep(0);
 		$tags = $role->getRelationPath()->resolveStep(1);
 		$query = $runtime->query($links->target);
+		if ($role->getMetadata('fault') === 'autoJoin') {
+			$runtime->map($query, $branch);
+
+			return function (Load $items): void {
+				$this->applySeparateQueryOptions($items->result);
+				$this->executeSeparateByReferences($items);
+			};
+		}
 		$query->orderBy($query->position->asc());
 		$target = $query->join($tags->target);
 		RelationKeyQuery::addJoinConditions($tags->keys, $target, $query);
 		$runtime->map($query, $branch);
 		$runtime->map($query, $branch->result, $target);
 
-		return fn () => $this->executeSeparateByReferences($branch, $links->keys);
+		return fn () => $this->executeSeparateByReferences($branch);
 	}
 
 	public function load(Load $branch): void
 	{
 		$fault = $branch->getRelation()->getMetadata('fault');
+		if ($fault === 'autoJoin') {
+			parent::load($branch);
+
+			return;
+		}
 		$seen = [];
 		foreach ($branch->getRows() as $row) {
-			$link = $branch->sql->extract($branch, $row);
-			if (! $branch->returnsMany() && isset($seen[$link['postId']])) {
-				continue;
+			if (! $branch->returnsMany()) {
+				$link = $branch->sql->extract($branch, $row);
+				if (isset($seen[$link['postId']])) {
+					continue;
+				}
+				$seen[$link['postId']] = true;
 			}
-			$seen[$link['postId']] = true;
 			$owner = $fault === 'owner' ? $branch->parent->getRecords()[1] : null;
-			$item = $branch->store->put($branch, $link, owner: $owner);
+			$item = $branch->sql->put($branch, $row, owner: $owner);
 			$tags = $branch->result;
 			$branch->store->put($tags, ['id' => $fault === 'target' ? 20 : 10], owner: $item);
 			if (in_array($fault, ['name', 'alias', 'unknown'], true)) {

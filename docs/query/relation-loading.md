@@ -266,18 +266,31 @@ public function load(Load $load): void
 }
 ```
 
+Reserve an independent input during `fetch()`. Its continuation runs once after all parent batches have finished. Without a reservation or supplied input, a continuation runs for each inherited batch and may transform it with `setRows()`. Use `setBatches()` for a sequence of inputs. Each one-shot input is buffered once in iteration order, even when keys repeat. Siblings and joined descendants can replay it until the last consumer finishes. A reserved producer must supply rows, including `[]` when there are no references.
+
 Only rows inherit. The nearest supplied input wins, including an empty iterable. A reserved input must be filled before loading. Use `save()`, `has()` and `get()` for execution-local information. Access another level explicitly with `$load->parent->get('catalog')`. Submit declared logical fields in canonical PHP. A fragment needs an identity. Supply `owner: $owner` from `$load->parent->getRecords()` when there is no structural pairing. Declared links are checked on attachment.
 
-The store resolves row-dependent links with `$load->resolve($owner)`. A destination group runs with its own fields, scopes and policies. Returning several rows for a singular owner fails. Only matched records supply references to descendants and enter writable observations.
+The loader resolves row-dependent links with `$load->resolve($owner)`. A destination group runs with its own fields, scopes and policies. Returning several rows for a singular owner fails. Only matched records supply references to descendants and enter writable observations.
 
-Report coverage for an owner even when the list is empty. Omit the owner to set a branch default. An undeclared custom result has `Unknown` coverage. `Full` means all matches for the relation. Filters, paging and restricted scopes cap that claim at `Partial`. Only report a collection slice through `observeSlice()` when the corresponding underlying records are known. A complete list of featured products can still be a partial list of products.
+Report coverage for an owner even when the list is empty. Omit the owner to set a branch default. An undeclared custom result has `Unknown` coverage. A later structural step can narrow coverage for an owner whose items pass through that step. `Full` means all matches for the relation. Filters, paging and restricted scopes cap that claim at `Partial`. Only report a collection slice through `$load->observeSlices($coverage)` when the corresponding underlying records are known. A complete list of featured products can still be a partial list of products.
 
 `SqlLoaderInterface` adds `join()` for SQL expressions and `correlate()` for related queries. `AbstractLoader` supplies single-link helpers. Override `relationFilter()` to return a closure such as `fn ($child) => $child->field('published')->eq(true)`. The same rule runs in `configureSeparateQuery()`, `JOIN ON` and correlated queries. Adding a private condition only to a loading query cannot define a SQL predicate for other queries. In that case the default SQL methods reject the operation. A custom loader can override them independently.
 
 Declare `public const bool FOLLOWS_KEYS = true` only when the declared links fully describe the relation. This enables key-based navigation, inverse inference on a single unrestricted link and the ordinary completeness default. A loader that truncates results must report reduced coverage. See [custom loaders and navigation](../../tests/ORM/Relation/SessionRelationMetadataTest.php) and [SQL descendants of custom rows](../../tests/Query/LoadRuntimeLifecycleTest.php).
 
-Use `$load->sql->join($load)` for an inherited SQL join. For a separate statement, create `$query = $load->sql->query($load->getCollection())` and call `$load->sql->map($query, $load)` during preparation. This reserves local input and lets descendants extend the query. After correlation, call `$load->setRows($load->sql->rows($query))`. `AbstractLoader::load()` extracts each level's fields and ignores missing optional joins. SQL descendants of queryless parents default to separate loading. An explicit unsupported join fails.
+For a basic separate SQL loader extending `AbstractLoader`, the inherited `load()` already handles mapped rows. This example accepts separate loading only. The runtime rejects an explicit join if the loader does not bind one.
 
+```php
+public function fetch(Load $load): ?Closure
+{
+    return $this->configureSeparateQuery($load, function (Load $load): void {
+        $this->applySeparateQueryOptions($load);
+        $this->executeSeparateByReferences($load);
+    });
+}
+```
+
+Use `$load->sql->join($load)` for an inherited SQL join. For a separate statement, create `$query = $load->sql->query($load->getCollection())` and call `$load->sql->map($query, $load)` during preparation. This reserves local input and lets descendants extend the query. Use `$load->sql->isMapped($load)` to check for an existing mapping, `queryFor($load)` for the statement and `sourceFor($load)` for its root or join. After correlation, call `$load->setRows($load->sql->rows($query))`. `AbstractLoader::load()` calls `$load->sql->put($load, $row)` for each row. This preserves mapped expressions, flat columns and writable key observations, and skips absent optional joins. `extract()` returns only declared logical fields for custom transformations. Use `selectAuxiliaryColumn()` for a loader-only SQL expression. SQL descendants of queryless parents default to separate loading. An explicit unsupported join fails.
 
 ## Batch size and separate-query correlation
 
@@ -297,7 +310,7 @@ Practical guidance:
 
 ## Path vs fetch (assemble)
 
-Structured loads separate **fetch destinations** (`LoadBranch` tree — one per attached relation) from **path** (where values land on the result). Flat related fields (for example `authorName` from `posts.author`) stay on the parent path; they do not invent an `author` attach unless that relation is also loaded.
+A public selection may span several [structural links](../definition-extension-guide.md#structural-links). Each link gets a `Load` in the existing branch tree. The schema determines the public path. For instance, `orders.products` contains products even though a private level first matches order items. Flat related fields such as `authorName` from `posts.author` stay on the parent path without adding a nested `author`.
 
 `FetchMapping` maps schema bindings and fields requested through `LoadBranch::requireFields()` to SQL aliases (`c0`, `c1`, ...). During assembly, each resolved field can supply both its public output and the canonical value in a writable `FetchedRow`. Private identities stay off the public result. See [attachment and assembly](../orm/representation-schema.md#attachment).
 
@@ -335,7 +348,7 @@ For set-valued writes with a separate pivot ID, declare a unique key over the pa
 
 ## Observations for writable results
 
-Loaders report logical fields to `LoadRuntime::observeRow()` and the ordered logical key fields to `observeSlice()`. M2M reports pivot identities and both references separately from target identities. A full empty slice records an observed absence for that owner. A partial slice cannot erase a previously known complete membership. Every writable handler receives these observations through `track()` after all branches and object mapping succeed. The session combines them with the fetched values and applies coverage using each branch's own members. The selected order and paths belong to the projection, outside the shared records.
+The runtime takes identities and correlation keys from matched records. A loader that also knows the coverage of the underlying key slices calls `$load->observeSlices($coverage)`. The runtime enumerates distinct owner tuples after all batches, including owners without matches. M2M reports pivot identities and both references separately from target identities. A full empty slice records an observed absence for that owner. A partial slice cannot erase a previously known complete membership. Every writable handler receives these observations through `track()` after all branches and object mapping succeed. The session combines them with the fetched values and applies coverage using each branch's own members. The selected order and paths belong to the projection, outside the shared records.
 
 ## MorphTo
 
