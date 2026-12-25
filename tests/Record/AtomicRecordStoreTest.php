@@ -14,6 +14,39 @@ use RuntimeException;
 
 final class AtomicRecordStoreTest extends TestCase
 {
+	public function testFindByKeepsCollectionOrderAcrossUpdatesAndRollback(): void
+	{
+		$definitions = new Definitions();
+		$items = $definitions->collection('items')->primaryKey('id');
+		$items->field('id', 'int');
+		$items->field('owner', 'int');
+		$items->field('name', 'string');
+		$items = $definitions->build()->getCollection('items');
+		$store = new RecordStore();
+		$first = $store->ingest($items, ['id' => 2, 'owner' => 7]);
+		$second = $store->ingest($items, ['id' => 1, 'owner' => 7]);
+		$members = fn () => $store->findBy($items, ['owner'], [7]);
+		self::assertSame([$first, $second], $members());
+
+		$store->ingest($items, ['id' => 2, 'name' => 'updated']);
+		self::assertSame([$first, $second], $members());
+		$store->ingest($items, ['id' => 2, 'owner' => 8]);
+		self::assertSame([$second], $members());
+		$store->ingest($items, ['id' => 2, 'owner' => 7]);
+		self::assertSame([$first, $second], $members());
+
+		try {
+			$store->atomic(static fn () => throw new RuntimeException('rollback'));
+		} catch (RuntimeException $error) {
+			self::assertSame('rollback', $error->getMessage());
+		}
+		self::assertSame([$first, $second], $members());
+
+		$store->evict($first);
+		$store->ingest($items, ['id' => 2], $first);
+		self::assertSame([$second, $first], $members());
+	}
+
 	public function testFullEmptySliceEvictsByAliasOfCompositePrimaryKey(): void
 	{
 		$definitions = new Definitions();
@@ -155,6 +188,58 @@ final class AtomicRecordStoreTest extends TestCase
 		self::assertSame(Coverage::Unknown, $store->coverage($items, ['owner'], [9]));
 		$store->atomic(fn () => $store->observe($empty));
 		self::assertFalse($row->has('owner'));
+	}
+
+	public function testNestedRetryKeepsTheFirstCheckpointOfEachScope(): void
+	{
+		$definitions = new Definitions();
+		$definitions->collection('items')->primaryKey('id')->field('id', 'int')->end()->field('owner', 'int');
+		$items = $definitions->build()->getCollection('items');
+		$store = new RecordStore();
+		$row = $store->ingest($items, ['id' => 1, 'owner' => 7]);
+		$reference = $row->ref('owner');
+		$store->markCoverage($items, ['owner'], [7], Coverage::Full);
+
+		try {
+			$store->atomic(function () use ($store, $items, $row): void {
+				$store->ingest($items, ['id' => 1, 'owner' => 8]);
+				$store->markCoverage($items, ['owner'], [7], Coverage::Partial);
+				$retry = function () use ($store, $items): void {
+					$store->ingest($items, ['id' => 1, 'owner' => 9]);
+					$store->invalidateCollection($items);
+					$store->markCoverage($items, ['owner'], [7], Coverage::Full);
+					$store->identify($items->getKey(2));
+				};
+
+				try {
+					$store->atomic(function () use ($retry): void {
+						$retry();
+
+						throw new RuntimeException('inner');
+					});
+				} catch (RuntimeException $error) {
+					self::assertSame('inner', $error->getMessage());
+				}
+				self::assertSame([$row], $store->findBy($items, ['owner'], [8]));
+				self::assertSame(Coverage::Partial, $store->coverage($items, ['owner'], [7]));
+				self::assertNull($store->find($items->getKey(2)));
+
+				$store->atomic($retry);
+				self::assertSame(9, $row->get('owner'));
+				$store->remove($row);
+
+				throw new RuntimeException('outer');
+			});
+		} catch (RuntimeException $error) {
+			self::assertSame('outer', $error->getMessage());
+		}
+
+		self::assertSame($reference->record, $store->find($items->getKey(1)));
+		self::assertSame(7, $reference->record->get($reference->fieldName()));
+		self::assertFalse($row->isDeleted());
+		self::assertSame([$row], $store->recordsOf($items));
+		self::assertSame([$row], $store->findBy($items, ['owner'], [7]));
+		self::assertSame(Coverage::Full, $store->coverage($items, ['owner'], [7]));
 	}
 
 	public function testAtomicScopesCannotOverlapUnpublishedWrites(): void

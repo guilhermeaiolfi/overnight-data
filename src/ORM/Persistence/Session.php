@@ -10,7 +10,6 @@ use function array_values;
 use Closure;
 use function count;
 use DateTimeImmutable;
-use function in_array;
 use InvalidArgumentException;
 use function is_array;
 use function is_object;
@@ -51,7 +50,7 @@ use ON\Data\ORM\Representation\Sync\RepresentationReader;
 use ON\Data\ORM\Representation\TrackedRepresentation;
 use ON\Data\ORM\Representation\WritableProjectionHydrator;
 use function ON\Data\ORM\Support\collectionPrimaryKey;
-use ON\Data\ORM\Sync\ReplacementSnapshot;
+use ON\Data\ORM\Sync\PendingReplacement;
 use ON\Data\ORM\Sync\Synchronizer;
 use ON\Data\ORM\Sync\SyncObservationSnapshot;
 use ON\Data\ORM\Write\BulkBuilder;
@@ -62,7 +61,6 @@ use ON\Data\ORM\Write\Origin;
 use ON\Data\ORM\Write\PendingBulkWrite;
 use ON\Data\ORM\Write\RelationHandle;
 use ON\Data\ORM\Write\RelationLink;
-use ON\Data\ORM\Write\RelationReplace;
 use ON\Data\ORM\Write\WriteIntent;
 use ON\Data\Query\Result\ObservedWritableResultHandler;
 use ON\Data\Query\Scope\ScopeContext;
@@ -117,9 +115,9 @@ final class Session implements Hooks, ObservedWritableResultHandler
 	 * - WriteIntent (create/update)
 	 * - PendingBulkWrite (bulk update/delete)
 	 * - Record (remoção individual)
-	 * - array{owner: Record, change: RelationLink|RelationReplace, snapshot?: ?ReplacementSnapshot} (relação explícita)
+	 * - PendingReplacement|array{owner: Record, change: RelationLink} (relação explícita)
 	 *
-	 * @var list<WriteIntent|PendingBulkWrite|ChangeSet|Record|array{owner: Record, change: RelationLink|RelationReplace, snapshot?: ?ReplacementSnapshot}>
+	 * @var list<WriteIntent|PendingBulkWrite|ChangeSet|Record|PendingReplacement|array{owner: Record, change: RelationLink}>
 	 */
 	private array $pending = [];
 
@@ -473,7 +471,7 @@ final class Session implements Hooks, ObservedWritableResultHandler
 	{
 		$this->pending = array_values(array_filter(
 			$this->pending,
-			static function (WriteIntent|PendingBulkWrite|ChangeSet|Record|array $item) use ($intent, $canceledCreatedRecord): bool {
+			static function (WriteIntent|PendingBulkWrite|ChangeSet|Record|PendingReplacement|array $item) use ($intent, $canceledCreatedRecord): bool {
 				if ($item === $intent) {
 					return false;
 				}
@@ -483,20 +481,11 @@ final class Session implements Hooks, ObservedWritableResultHandler
 				if ($item instanceof Record) {
 					return $item !== $canceledCreatedRecord;
 				}
-				if (is_array($item)) {
-					if ($item['owner'] === $canceledCreatedRecord) {
-						return false;
-					}
-					$change = $item['change'];
-					if ($change instanceof RelationLink) {
-						return $change->target !== $canceledCreatedRecord;
-					}
-					if ($change instanceof RelationReplace) {
-						return ! in_array($canceledCreatedRecord, $change->targets, true);
-					}
+				if ($item instanceof PendingReplacement) {
+					return ! $item->references($canceledCreatedRecord);
 				}
 
-				return true;
+				return ! is_array($item) || ($item['owner'] !== $canceledCreatedRecord && $item['change']->target !== $canceledCreatedRecord);
 			},
 		));
 	}
@@ -705,17 +694,14 @@ final class Session implements Hooks, ObservedWritableResultHandler
 		foreach ($targets as $t) {
 			$resolved[] = $this->resolveRelationTarget($relDef, $t);
 		}
-		$this->pending[] = [
-			'owner' => $ownerRec,
-			'change' => new RelationReplace($relation, $resolved, Origin::User),
-			'snapshot' => $relDef->getCardinality()->isMany() ? new ReplacementSnapshot(
-				$this->representations,
-				$ownerRec,
-				$relation,
-				new RepresentationReader($this->gateway),
-				$this->pendingObjects[$ownerRec] ?? [],
-			) : null,
-		];
+		$this->pending[] = new PendingReplacement(
+			$ownerRec,
+			$relDef,
+			$resolved,
+			$this->representations,
+			new RepresentationReader($this->gateway),
+			$this->pendingObjects[$ownerRec] ?? [],
+		);
 
 		return $this;
 	}
@@ -744,10 +730,12 @@ final class Session implements Hooks, ObservedWritableResultHandler
 			// A corrected assignment must supersede its old dependency on retry.
 			$this->pending = array_values(array_filter(
 				$this->pending,
-				static fn ($item): bool => ! is_array($item)
-					|| $item['owner'] !== $ownerRec
-					|| $item['change']->relation !== $relation
-					|| ($item['change'] instanceof RelationLink && $item['change']->action === 'unlink'),
+				static fn ($item): bool => $item instanceof PendingReplacement
+					? $item->owner !== $ownerRec || $item->relation !== $definition
+					: ! is_array($item)
+						|| $item['owner'] !== $ownerRec
+						|| $item['change']->relation !== $relation
+						|| $item['change']->action === 'unlink',
 			));
 			if (! $ownerRec->hasKey()) {
 				return;
@@ -805,7 +793,7 @@ final class Session implements Hooks, ObservedWritableResultHandler
 		});
 
 		$stage = 'execution';
-		/** @var list<WriteIntent|PendingBulkWrite|ChangeSet|Record|array{owner: Record, change: RelationLink|RelationReplace, snapshot?: ?ReplacementSnapshot}> $batch */
+		/** @var list<WriteIntent|PendingBulkWrite|ChangeSet|Record|PendingReplacement|array{owner: Record, change: RelationLink}> $batch */
 		$batch = [];
 		$batchCaptured = false;
 		$evidence = new SyncObservationSnapshot();
@@ -909,7 +897,7 @@ final class Session implements Hooks, ObservedWritableResultHandler
 	}
 
 	/**
-	 * @param list<WriteIntent|PendingBulkWrite|ChangeSet|Record|array{owner: Record, change: RelationLink|RelationReplace, snapshot?: ?ReplacementSnapshot}> $batch
+	 * @param list<WriteIntent|PendingBulkWrite|ChangeSet|Record|PendingReplacement|array{owner: Record, change: RelationLink}> $batch
 	 */
 	private function releasePendingBatch(array $batch): void
 	{

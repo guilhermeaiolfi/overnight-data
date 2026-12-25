@@ -54,6 +54,21 @@ final class RelationFieldTest extends TestCase
 		self::assertTrue($session->flush());
 	}
 
+	public function testReplacingSharedTargetKeepsEachMembershipOnRetry(): void
+	{
+		[$query, $session, $db] = $this->fixture(true);
+		$query->tags->select('name', 'position');
+		[$first, $second] = $query->to(stdClass::class)->writable($session)->fetchAll();
+		$session->relation($first, 'tags')->replace([10]);
+		$first->tags[0]->position = 6;
+		self::assertFalse($session->flush(forceRollback: true));
+		$first->tags[0]->position = 8;
+		self::assertTrue($session->flush());
+		self::assertSame([8, 4], array_column($db->fetchAll('SELECT sort_position FROM post_tags ORDER BY post_id'), 'sort_position'));
+		self::assertSame(8, $first->tags[0]->position);
+		self::assertSame(4, $second->tags[0]->position);
+	}
+
 	public function testAliasesAndPaginationKeepSeparateObservations(): void
 	{
 		[$query] = $this->fixture();

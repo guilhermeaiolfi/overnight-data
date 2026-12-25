@@ -23,7 +23,7 @@ interface RecordIndexInterface
 	/**
 	 * @param list<string> $fields
 	 * @param list<int|string> $values
-	 * @return list<Record>
+	 * @return list<Record> Matches in collection insertion order, independent of query ordering.
 	 */
 	public function findBy(CollectionInterface $collection, array $fields, array $values): array;
 

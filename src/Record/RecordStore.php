@@ -6,13 +6,14 @@ namespace ON\Data\Record;
 
 use function array_combine;
 use function array_diff;
+use function array_key_last;
 use function array_replace;
-use function array_reverse;
 use function array_values;
 use Closure;
 use function count;
 use function implode;
 use function is_int;
+use function ksort;
 use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\ReferenceSide;
@@ -43,17 +44,21 @@ final class RecordStore implements RecordIndexInterface
 	/** @var array<int, array<string, list<string>>> collectionId => indexSpec => fields (mantidos e completos) */
 	private array $declaredIndexes = [];
 
-	/** @var array<int, array<string, array<string, array<int, Record>>>> collectionId => indexSpec => encodedTuple => oid => Record */
+	/** @var array<int, array<string, array<string, array<int, Record>>>> collectionId => indexSpec => encodedTuple => position => Record */
 	private array $secondaryIndexes = [];
+
+	/** @var array<int, array<string, array<string, true>>> Slices with out-of-order insertions. */
+	private array $unorderedSlices = [];
+
+	private int $nextPosition = 0;
 
 	/** @var array<int, array<string, array<string, RelationCoverage>>> collectionId => indexSpec => encodedTuple => coverage */
 	private array $sliceCoverage = [];
 
-	/** @var array<int, array{unique: array<string, string>, secondary: array<string, string>}> */
+	/** @var array<int, array{position: int, unique: array<string, string>, secondary: array<string, string>}> */
 	private array $indexedKeysByOid = [];
 
-	/** @var array<int|string, Closure(): void>|null First change to each record, membership or slice in the current scope. */
-	private ?array $journal = null;
+	private ?RecordStoreJournal $journal = null;
 
 	/** @var ?Closure(Key): void */
 	private ?Closure $checkUnpublishedIdentity = null;
@@ -104,30 +109,23 @@ final class RecordStore implements RecordIndexInterface
 		$parent = $this->journal;
 		$collections = $this->collections;
 		$indexes = $this->declaredIndexes;
-		$this->journal = [];
+		$scope = $this->journal = new RecordStoreJournal();
 
 		try {
 			$result = $operation();
+			$parent?->absorb($scope);
+
+			return $result;
 		} catch (Throwable $error) {
-			foreach (array_reverse($this->journal) as $restore) {
-				$restore();
-			}
-			$this->journal = $parent;
+			$scope->rollback();
 			$this->collections = $collections;
 			$this->declaredIndexes = $indexes;
 			$this->rebuildIndexes();
 
 			throw $error;
+		} finally {
+			$this->journal = $parent;
 		}
-
-		if ($parent !== null) {
-			foreach ($this->journal as $key => $restore) {
-				$parent[$key] ??= $restore;
-			}
-		}
-		$this->journal = $parent;
-
-		return $result;
 	}
 
 	/** Rebuild only on rollback so successful reads never copy the full index maps. */
@@ -135,7 +133,9 @@ final class RecordStore implements RecordIndexInterface
 	{
 		$this->uniqueIndexes = [];
 		$this->secondaryIndexes = [];
+		$this->unorderedSlices = [];
 		$this->indexedKeysByOid = [];
+		$this->nextPosition = 0;
 		foreach ($this->records as $rows) {
 			foreach ($rows as $record) {
 				$this->index($record);
@@ -149,13 +149,6 @@ final class RecordStore implements RecordIndexInterface
 		$this->collections[$id] ??= $collection;
 
 		return $id;
-	}
-
-	private function remember(Record $record): void
-	{
-		if ($this->journal !== null) {
-			$this->journal[spl_object_id($record)] ??= $record->checkpoint();
-		}
 	}
 
 	/** Publica somente recortes concluídos. Cada observação reúne todos os lotes de um ramo. */
@@ -175,7 +168,7 @@ final class RecordStore implements RecordIndexInterface
 						if (isset($seen[spl_object_id($record)])) {
 							continue;
 						}
-						$this->remember($record);
+						$this->journal?->remember($record);
 						// A tupla antiga deixou de fazer parte do recorte. Não inferir DELETE.
 						if ($collection->hasPrimaryKey() && array_diff(
 							self::canonicalFields($collection, $fields),
@@ -183,7 +176,6 @@ final class RecordStore implements RecordIndexInterface
 						) === []) {
 							$this->evict($record);
 						} else {
-							$this->deindex($record);
 							$record->forgetFields($fields);
 							$this->index($record);
 						}
@@ -277,10 +269,8 @@ final class RecordStore implements RecordIndexInterface
 			}
 		}
 
-		$this->remember($record);
-		// Validate the identity before touching indexes. deindex() uses the previous stored tuples.
+		$this->journal?->remember($record);
 		$record->confirmValues($confirmedFields);
-		$this->deindex($record);
 		$this->index($record);
 
 		return $record;
@@ -303,7 +293,7 @@ final class RecordStore implements RecordIndexInterface
 	public function remove(Record $record): void
 	{
 		$this->assertCanPublishRead();
-		$this->remember($record);
+		$this->journal?->remember($record);
 		$this->detach($record, downgradeFullSlices: false);
 		$record->markDeleted();
 	}
@@ -324,12 +314,9 @@ final class RecordStore implements RecordIndexInterface
 		}
 
 		// Only a removal needs the previous membership order. Appends undo individually.
-		if ($this->journal !== null && ! isset($this->journal["order:$collectionId"])) {
-			$rows = $this->records[$collectionId] ?? [];
-			$this->journal["order:$collectionId"] = function () use ($collectionId, $rows): void {
-				$this->records[$collectionId] = $rows;
-			};
-		}
+		$this->journal?->beforeRemoval($collectionId, $this->records[$collectionId] ?? [], function (array $rows) use ($collectionId): void {
+			$this->records[$collectionId] = $rows;
+		});
 		$this->deindex($record);
 		unset($this->records[$collectionId][$oid]);
 	}
@@ -423,7 +410,13 @@ final class RecordStore implements RecordIndexInterface
 		$spec = $this->ensureIndex($collection, $fields);
 		$encoded = self::encodeTuple($values);
 
-		return array_values($this->secondaryIndexes[$this->collectionId($collection)][$spec][$encoded] ?? []);
+		$id = $this->collectionId($collection);
+		if (isset($this->unorderedSlices[$id][$spec][$encoded])) {
+			ksort($this->secondaryIndexes[$id][$spec][$encoded], SORT_NUMERIC);
+			unset($this->unorderedSlices[$id][$spec][$encoded]);
+		}
+
+		return array_values($this->secondaryIndexes[$id][$spec][$encoded] ?? []);
 	}
 
 	/**
@@ -451,16 +444,14 @@ final class RecordStore implements RecordIndexInterface
 		if ($previous === $coverage) {
 			return;
 		}
-		if ($this->journal !== null) {
-			$key = "slice:$id:" . strlen($spec) . ":$spec$tuple";
-			$this->journal[$key] ??= function () use ($id, $spec, $tuple, $previous): void {
-				if ($previous === RelationCoverage::Unknown) {
-					unset($this->sliceCoverage[$id][$spec][$tuple]);
-				} else {
-					$this->sliceCoverage[$id][$spec][$tuple] = $previous;
-				}
-			};
-		}
+		$this->journal?->beforeCoverageChange($id, $spec, $tuple, function () use ($id, $spec, $tuple, $previous): void {
+			$this->writeCoverage($id, $spec, $tuple, $previous);
+		});
+		$this->writeCoverage($id, $spec, $tuple, $coverage);
+	}
+
+	private function writeCoverage(int $id, string $spec, string $tuple, RelationCoverage $coverage): void
+	{
 		if ($coverage === RelationCoverage::Unknown) {
 			unset($this->sliceCoverage[$id][$spec][$tuple]);
 		} else {
@@ -505,9 +496,9 @@ final class RecordStore implements RecordIndexInterface
 		$id = $this->collectionId($collection);
 		if ($this->journal !== null && isset($this->sliceCoverage[$id])) {
 			$previous = $this->sliceCoverage[$id];
-			$this->journal["coverage:$id"] ??= function () use ($id, $previous): void {
+			$this->journal->beforeInvalidation($id, function () use ($id, $previous): void {
 				$this->sliceCoverage[$id] = $previous;
-			};
+			});
 		}
 		unset($this->sliceCoverage[$id]);
 	}
@@ -545,7 +536,8 @@ final class RecordStore implements RecordIndexInterface
 				continue;
 			}
 			$encoded = self::encodeTuple($tuple);
-			$this->secondaryIndexes[$collectionId][$spec][$encoded][$oid] = $record;
+			$position = $this->indexedKeysByOid[$oid]['position'];
+			$this->secondaryIndexes[$collectionId][$spec][$encoded][$position] = $record;
 			$this->indexedKeysByOid[$oid]['secondary'][$spec] = $encoded;
 		}
 
@@ -614,12 +606,13 @@ final class RecordStore implements RecordIndexInterface
 		$col = $record->collection;
 		$collectionId = $this->collectionId($col);
 		$oid = spl_object_id($record);
+		// A changed tuple keeps its place in the collection. Rebuilds visit records in that same order.
+		$position = $this->indexedKeysByOid[$oid]['position'] ?? $this->nextPosition++;
+		$this->deindex($record);
 		if (! isset($this->records[$collectionId][$oid])) {
-			if ($this->journal !== null) {
-				$this->journal["add:$oid"] ??= function () use ($collectionId, $oid): void {
-					unset($this->records[$collectionId][$oid]);
-				};
-			}
+			$this->journal?->beforeAppend($oid, function () use ($collectionId, $oid): void {
+				unset($this->records[$collectionId][$oid]);
+			});
 			$this->records[$collectionId][$oid] = $record;
 		}
 		$this->seedDeclaredIndexes($col);
@@ -647,11 +640,16 @@ final class RecordStore implements RecordIndexInterface
 				continue;
 			}
 			$encoded = self::encodeTuple($tuple);
-			$this->secondaryIndexes[$collectionId][$spec][$encoded][$oid] = $record;
+			$last = array_key_last($this->secondaryIndexes[$collectionId][$spec][$encoded] ?? []);
+			if ($last !== null && $last > $position) {
+				$this->unorderedSlices[$collectionId][$spec][$encoded] = true;
+			}
+			$this->secondaryIndexes[$collectionId][$spec][$encoded][$position] = $record;
 			$secondaryEntries[$spec] = $encoded;
 		}
 
 		$this->indexedKeysByOid[$oid] = [
+			'position' => $position,
 			'unique' => $uniqueEntries,
 			'secondary' => $secondaryEntries,
 		];
@@ -673,9 +671,10 @@ final class RecordStore implements RecordIndexInterface
 		}
 
 		foreach ($entry['secondary'] as $spec => $encoded) {
-			unset($this->secondaryIndexes[$collectionId][$spec][$encoded][$oid]);
+			unset($this->secondaryIndexes[$collectionId][$spec][$encoded][$entry['position']]);
 			if (($this->secondaryIndexes[$collectionId][$spec][$encoded] ?? []) === []) {
 				unset($this->secondaryIndexes[$collectionId][$spec][$encoded]);
+				unset($this->unorderedSlices[$collectionId][$spec][$encoded]);
 			}
 		}
 
