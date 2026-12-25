@@ -91,14 +91,8 @@ final class SchemaFields
 		$path = $schema->getOrigin()?->getRelationPath();
 		$represented = $schema->getRepresentedPath();
 		self::addIdentity($schema, $schema->getCollection(), $represented, $path?->resultLinks() ?? []);
-		if ($represented !== []) {
-			$item = $path->resolveStep(0)->target;
-			if ($item->hasPrimaryKey()) {
-				self::addIdentity($schema, $item, [], []);
-			}
-		}
 		foreach ($schema->getSources() as $source) {
-			if (! $source->isRoot() && $source->getPath() !== []) {
+			if ($source->isFlat()) {
 				self::addIdentity($schema, $source->getCollection(), $source->getPath(), $source->getSourceLinks());
 			}
 		}

@@ -26,6 +26,8 @@ Relation coverage now belongs to each execution. Use `RelationRef::getLoadKnowle
 
 `RepresentationSchema::getNodes()` now omits implicit keys. Use `getBindings()` for all bindings, including grouped children and implicit identities. Explicitly selected keys remain in `getNodes()`.
 
+Use `RepresentationSource::isRepresented()` in place of `isRoot()`. An intermediate item's key no longer creates implicit properties on the destination. Inspect its collection's primary key and the corresponding `FetchedRow::sources` entry. A standalone object with the same selected fields can be reused on attachment when the link needs no separate item identity.
+
 Unchanged selections can return the same sealed schema from `projection()`, even across queries opened from that schema. Edit the query to change the selection. Direct edits to `getSelections()` still apply. A resolved `ObjectNode` now takes its named `ObjectSelection` as the first constructor argument. Use `ObjectSelection` to author groups.
 
 DTO compilation now seals every level of a projection, including default relation fields. Create a fresh query from the projection to change its selection. Tracking a newly added child with extra fields keeps the original grouping and computed nodes intact.

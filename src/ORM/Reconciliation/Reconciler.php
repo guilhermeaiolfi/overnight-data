@@ -755,7 +755,9 @@ final class Reconciler
 			if (! $other->isPublic()
 				|| $other->getCollection() !== $field->getCollection()
 				|| $other->getFieldName() !== $field->getFieldName()
-				|| $other->getSourcePathKey() !== $field->getSourcePathKey()) {
+				|| $other->isWritable() !== $field->isWritable()
+				|| $other->getSelectionPath() !== $field->getSelectionPath()
+				|| ($field->getSelectionPath() === null && $candidate->getOrigin() !== $expected->getOrigin())) {
 				return false;
 			}
 		}

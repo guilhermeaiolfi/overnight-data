@@ -39,12 +39,63 @@ final class OrderProductsTest extends TestCase
 		$orders->products->select('name');
 		$item = $orders->projection()->getRelation('products')->getRelatedSchema();
 		self::assertSame(['name' => $item->getField('name')], $item->getNodes());
-		self::assertSame(['orderId', 'productId', 'slot'], $item->getSource([])->getPrimaryKeyPaths());
-		self::assertTrue($item->getBindings()['slot']->isImplicit());
+		self::assertSame(['orderId', 'productId', 'slot'], $item->getSource([])->getCollection()->getPrimaryKey());
+		self::assertSame([], $item->getSource([])->getFields());
+		self::assertFalse($item->getSource([])->isRepresented());
+		self::assertTrue($item->getSource(['product'])->isRepresented());
+		self::assertSame(['id'], $item->getImplicitScalarPaths());
+		self::assertFalse($item->hasPath('slot'));
 		$product = ['name' => 'Keyboard'];
 		self::assertSame([[$product, $product], [$product]], array_column($orders->fetchAll(), 'products'));
 		$orders->products->offset(1)->limit(1);
 		self::assertSame([[$product], []], array_column($orders->fetchAll(), 'products'));
+	}
+
+	#[TestWith([['slot' => 7]])]
+	#[TestWith([['slot' => 7, 'orderId' => 1, 'productId' => 10]])]
+	public function testAdoptionDoesNotInferAnItemFromUnselectedProperties(array $extra): void
+	{
+		[$orders, $session] = $this->fixture();
+		$orders->select('id');
+		$orders->products->select('id', 'name');
+		$schema = $orders->projection();
+		$product = (object) (['id' => 10, 'name' => 'Keyboard'] + $extra);
+		$order = (object) ['id' => 1, 'products' => [$product]];
+		$session->adopt($order, $schema);
+
+		$items = $schema->getRelation('products')->getOccurrenceSource()->getCollection();
+		self::assertSame([], $session->records()->recordsOf($items));
+		self::assertSame('products', $session->representations->recordOf($product)->collection->getName());
+	}
+
+	public function testUnselectedProductFieldCanShareANameWithAnItemKey(): void
+	{
+		[$orders, $session, $db] = $this->fixture();
+		$orders->products->select('name');
+		$order = $orders->to(stdClass::class)->writable($session)->fetchOne(1);
+		$product = (object) ['name' => 'Mouse', 'slot' => 42];
+		$order->products[] = $product;
+		self::assertTrue($session->flush());
+		self::assertSame(['slot' => 42], $db->fetchOne("SELECT slot FROM products WHERE name='Mouse'"));
+		$product->slot = 43;
+		self::assertTrue($session->flush());
+		self::assertSame(['slot' => 43], $db->fetchOne("SELECT slot FROM products WHERE name='Mouse'"));
+		self::assertSame(['slot' => 3], $db->fetchOne('SELECT slot FROM order_items WHERE product_id <> 10'));
+	}
+
+	public function testAttachCanReuseAStandaloneProductWhenNoItemIdentityIsNeeded(): void
+	{
+		[$orders, $session, $db] = $this->fixture(keyed: false, unique: true);
+		$db->sql('DELETE FROM order_items WHERE order_id = 1');
+		$orders->products->select('name');
+		$products = $orders->projection()->getRelation('products')->getRelatedSchema()->getCollection();
+		$product = $session->query($products)->select('name')->to(stdClass::class)->writable($session)->fetchOne(10);
+		$order = $orders->to(stdClass::class)->writable($session)->fetchOne(1);
+		$session->relation($order, 'products')->attach(10);
+		self::assertTrue($session->flush());
+		self::assertSame([$product], $order->products);
+		self::assertTrue($session->flush());
+		self::assertSame([['product_id' => 10]], $db->fetchAll('SELECT product_id FROM order_items WHERE order_id=1'));
 	}
 
 	public function testNameOnlyDetachFromPageSurvivesRollbackAndPreservesSharedEdits(): void
@@ -458,7 +509,7 @@ final class OrderProductsTest extends TestCase
 		$schema = $orders->projection();
 		$item = $schema->getRelation('products')->getRelatedSchema();
 		self::assertSame(['product'], $item->getRepresentedPath());
-		self::assertSame(['id', 'name', 'manufacturerId'], $item->getPublicScalarPaths());
+		self::assertSame(['id', 'name', 'slot', 'manufacturerId'], $item->getPublicScalarPaths());
 		self::assertFalse($item->hasField('quantity'));
 		self::assertSame('order_items', $item->getSource([])->getCollection()->getName());
 		self::assertSame([10, 10], array_column($orders->fetchOne(1)['products'], 'id'));
@@ -487,6 +538,7 @@ final class OrderProductsTest extends TestCase
 		$products = $defs->collection('products')->primaryKey('id');
 		$products->field('id', 'int');
 		$products->field('name', 'string');
+		$products->field('slot', 'int');
 		$products->field('manufacturerId', 'int')->column('maker_id');
 		$products->belongsTo('manufacturer', 'manufacturers')->innerKey('manufacturerId')->outerKey('id');
 		$prices = $defs->collection('prices')->primaryKey('id');
@@ -528,13 +580,13 @@ final class OrderProductsTest extends TestCase
 		};
 		$db = Database::fromPdo($pdo);
 		$db->sql('CREATE TABLE orders (id INTEGER PRIMARY KEY)');
-		$db->sql('CREATE TABLE products (id INTEGER PRIMARY KEY, name TEXT, maker_id INTEGER)');
+		$db->sql('CREATE TABLE products (id INTEGER PRIMARY KEY, name TEXT, maker_id INTEGER, slot INTEGER)');
 		$db->sql('CREATE TABLE manufacturers (id INTEGER PRIMARY KEY, name TEXT)');
-		$db->sql('CREATE TABLE order_items (order_id INTEGER, product_id INTEGER, slot INTEGER, qty INTEGER' . ($keyed ? ', PRIMARY KEY(order_id,product_id,slot)' : '') . ')');
+		$db->sql('CREATE TABLE order_items (order_id INTEGER, product_id INTEGER, slot INTEGER DEFAULT 3, qty INTEGER' . ($keyed ? ', PRIMARY KEY(order_id,product_id,slot)' : '') . ')');
 		$db->sql('CREATE TABLE prices (id INTEGER PRIMARY KEY, product_id INTEGER, amount INTEGER)');
 		$db->sql('INSERT INTO prices VALUES (1,10,100), (2,10,140)');
 		$db->sql('INSERT INTO orders VALUES (1), (2)');
-		$db->sql("INSERT INTO products VALUES (10,'Keyboard',20)");
+		$db->sql("INSERT INTO products VALUES (10,'Keyboard',20,7)");
 		$db->sql("INSERT INTO manufacturers VALUES (20,'Acme')");
 		$db->sql('INSERT INTO order_items VALUES (1,10,1,2), (1,10,2,5), (2,10,1,8)');
 		if ($unique) {

@@ -84,10 +84,16 @@ final readonly class WritableProjectionHydrator
 				continue;
 			}
 
+			$required = ! $source->isFlat();
 			foreach ($source->getFields() as $field) {
-				if ($source->isRoot() || ! $field->shouldSkipWhenMissing() || isset($fields[$field->getFieldName()])) {
-					throw new RuntimeException("Writable result for '{$collection->getName()}' is missing primary key identity.");
+				if (! $field->shouldSkipWhenMissing() || isset($fields[$field->getFieldName()])) {
+					$required = true;
+
+					break;
 				}
+			}
+			if ($required) {
+				throw new RuntimeException("Writable result for '{$collection->getName()}' is missing primary key identity.");
 			}
 		}
 		foreach ($row->relations as $path => $children) {
@@ -316,7 +322,7 @@ final readonly class WritableProjectionHydrator
 	/** @param array<string, mixed> $properties */
 	private function bindAdopted(RepresentationSource $source, array $properties, ?Key $explicitRootKey): ?Record
 	{
-		$key = $source->isRoot()
+		$key = $source->isRepresented()
 			? $this->adoptedRootKey($source, $properties, $explicitRootKey)
 			: $this->adoptedKey($source, $properties);
 		if ($key === null) {

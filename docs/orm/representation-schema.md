@@ -200,6 +200,8 @@ For a writable query, each returned object has a corresponding `FetchedRow`. Its
 
 External `adopt()` binds an explicit key or a key read from the object. It captures a baseline without confirming external attributes as fetched values.
 
+In `orders.products`, the product source answers `isRepresented()`. A manufacturer selected as `manufacturerName` answers `isFlat()`. The item source at `[]` can have no selected fields. Its primary key travels with the fetched item, outside the product's property bindings. An extra `slot` property cannot identify an order item during adoption. If products also declare a field called `slot`, a new child can supply it even when earlier products selected only `name`.
+
 ---
 
 ## Query compile and assemble

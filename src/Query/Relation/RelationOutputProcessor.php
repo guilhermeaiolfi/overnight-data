@@ -176,7 +176,8 @@ final readonly class RelationOutputProcessor
 		bool $projectScalars,
 		array $sources,
 	): array {
-		$public = $values = [];
+		$public = [];
+		$values = $this->includeSources ? $sources : [];
 		$schema = $branch->getRepresentationSchema();
 		$groups = $schema->getGroupedPaths();
 		foreach ($schema->getBindings() as $path => $node) {
@@ -184,7 +185,7 @@ final readonly class RelationOutputProcessor
 				continue;
 			}
 			$visible = $projectScalars && ! ($node instanceof FieldNode && $node->isImplicit());
-			$capture = $this->includeSources && $node instanceof FieldNode;
+			$capture = $this->includeSources && $node instanceof FieldNode && ! isset($sources[$node->getSourcePathKey()]);
 			if (! $visible && ! $capture) {
 				continue;
 			}

@@ -916,7 +916,7 @@ final class Session implements Hooks, WritableResultHandler
 	): void {
 		$baseline = [];
 		foreach ($schema->getSources() as $source) {
-			if (! $source->isRoot()) {
+			if (! $source->isRepresented()) {
 				continue;
 			}
 			foreach ($source->getFields() as $field) {

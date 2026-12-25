@@ -13,8 +13,7 @@ use ON\Data\Definition\Relation\RelationInterface;
  * {@see getFields()} is the only inventory: every path on this record.
  * {@see getBinding()} is a lookup of the first path for a collection field.
  *
- * Carries only structure. External per-source identities for adoption are
- * supplied by the ORM identity maps.
+ * A keyed item can have no selected fields. Its identity comes from the fetch.
  *
  * Prefer {@see RepresentationSchema::getSources()} for the memoized list; this factory
  * remains for one-off derivation.
@@ -63,7 +62,7 @@ final class RepresentationSource
 	/** @return list<string>|null */
 	public function getSelectionPath(): ?array
 	{
-		return $this->fields === [] ? $this->path : $this->fields[0]->getSelectionPath();
+		return $this->fields === [] ? null : $this->fields[0]->getSelectionPath();
 	}
 
 	/** @return list<RelationInterface> */
@@ -90,9 +89,18 @@ final class RepresentationSource
 		return $this->fields;
 	}
 
-	public function isRoot(): bool
+	/** The record represented by this object, even when the item starts on another record. */
+	public function isRepresented(): bool
 	{
 		return $this->getSelectionPath() === [];
+	}
+
+	/** A related record reached from the represented record by a flat selection. */
+	public function isFlat(): bool
+	{
+		$path = $this->getSelectionPath();
+
+		return $path !== null && $path !== [];
 	}
 
 	public function hasField(string $fieldName): bool
@@ -142,6 +150,15 @@ final class RepresentationSource
 		$sources = [];
 		foreach ($fieldsByPath as $fields) {
 			$sources[] = new self($fields[0]->getSourcePath(), $fields[0]->getCollection(), $fields);
+		}
+
+		// A keyed item is a source even when none of its fields were selected.
+		// Its identity comes from the loader and has no property on the destination.
+		if ($schema->getRepresentedPath() !== [] && ! isset($fieldsByPath[''])) {
+			$item = $schema->getOrigin()->getRelationPath()->resolveStep(0)->target;
+			if ($item->hasPrimaryKey()) {
+				$sources[] = new self([], $item, []);
+			}
 		}
 
 		return $sources;

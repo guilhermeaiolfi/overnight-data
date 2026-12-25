@@ -401,7 +401,7 @@ final class Synchronizer
 				continue;
 			}
 			$colDef = $source->getCollection();
-			$indexRoot = $observedRoot !== null && $source->isRoot();
+			$indexRoot = $observedRoot !== null && $source->isRepresented();
 			foreach ($source->getFields() as $field) {
 				$path = $field->getPath();
 				if (! array_key_exists($path, $props)) {
@@ -1240,7 +1240,7 @@ final class Synchronizer
 			return;
 		}
 		foreach ($schema->getSources() as $source) {
-			if (! $source->isRoot()) {
+			if (! $source->isRepresented()) {
 				continue;
 			}
 			foreach ($source->getFields() as $field) {

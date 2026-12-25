@@ -24,7 +24,7 @@ final class RelationLoadBranch extends LoadBranch
 		return $this->relationRef;
 	}
 
-	/** Selected bindings on a structural step, including implicit identity fields. */
+	/** The structural source can identify an item even without selected fields. */
 	public function sourceAt(RelationInterface $role): ?RepresentationSource
 	{
 		$path = $this->relationRef->getRelationPath();

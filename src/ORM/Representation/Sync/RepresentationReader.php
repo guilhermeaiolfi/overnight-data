@@ -214,7 +214,7 @@ final class RepresentationReader
 	public static function rootValues(RepresentationSchema $schema, array $properties): array
 	{
 		foreach ($schema->getSources() as $source) {
-			if ($source->isRoot()) {
+			if ($source->isRepresented()) {
 				return self::sourceValues($source, $properties);
 			}
 		}
