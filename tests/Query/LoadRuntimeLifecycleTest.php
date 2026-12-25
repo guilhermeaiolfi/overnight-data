@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\ON\Data\Query;
 
 use Closure;
+use ON\Data\Database\Query\SelectExecutor;
 use ON\Data\Database\QueryExecutorInterface;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
@@ -22,6 +23,8 @@ use ON\Data\Query\Relation\LoadRuntime;
 use ON\Data\Query\Relation\LoadSql;
 use ON\Data\Query\Relation\RootLoadBranch;
 use ON\Data\Query\SelectQuery;
+use ON\Database\Database;
+use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use ReflectionClass;
@@ -698,6 +701,25 @@ final class LoadRuntimeLifecycleTest extends TestCase
 			self::assertSame([], $rows[1]['posts']);
 			self::assertFalse(LifecycleEvents::$branches['posts']->has('catalog'));
 		}
+	}
+
+	#[RequiresPhpExtension('pdo_sqlite')]
+	public function testFileEnrichmentOnlyReadsPostsForTheCurrentOwners(): void
+	{
+		$registry = $this->makeDynamicDescendantRegistry(FilePosts::class);
+		$db = Database::sqliteMemory();
+		$db->sql('CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)');
+		$db->sql("INSERT INTO users VALUES (1, 'Ada'), (2, 'Grace')");
+		$query = new SelectQuery($registry->getCollection('users'), new SelectExecutor($db));
+		$query->select('id')->posts->select('title')->author->select('name');
+
+		// No author query can run until a post matches.
+		self::assertSame(['id' => 2, 'posts' => []], $query->fetchOne(2));
+		self::assertNull($query->fetchOne(3));
+		$db->sql('CREATE TABLE authors (id INTEGER PRIMARY KEY, name TEXT)');
+		$db->sql("INSERT INTO authors VALUES (7, 'Ana')");
+		self::assertSame([['title' => 'From disk', 'author' => ['name' => 'Ana']]], $query->fetchOne(1)['posts']);
+		self::assertSame([], $query->fetchOne(2)['posts']);
 	}
 
 	public function testNearestInputReplaysDuplicateKeysAcrossThreeLevelsAndIsolatesAliases(): void
@@ -1630,12 +1652,11 @@ final class FilePosts implements LoaderInterface
 
 		return static function (Load $load): Closure {
 			$owners = $load->store->references($load);
-			$catalog = json_decode(file_get_contents(__DIR__ . '/posts.json'), true, flags: JSON_THROW_ON_ERROR);
-			$load->save('catalog', $catalog);
-			foreach ($catalog as $row) {
-				if (in_array($row['userId'], $owners, true)) {
-					$load->store->put($load, ['id' => $row['id'], 'userId' => $row['userId']]);
-				}
+			$catalog = $owners === [] ? [] : json_decode(file_get_contents(__DIR__ . '/posts.json'), true, flags: JSON_THROW_ON_ERROR);
+			$matches = array_filter($catalog, static fn ($row) => in_array($row['userId'], $owners, true));
+			$load->save('catalog', $matches);
+			foreach ($matches as $row) {
+				$load->store->put($load, ['id' => $row['id'], 'userId' => $row['userId']]);
 			}
 
 			return static function (Load $load): void {
