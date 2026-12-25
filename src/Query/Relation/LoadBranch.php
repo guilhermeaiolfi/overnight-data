@@ -261,7 +261,9 @@ abstract class LoadBranch
 			return null;
 		}
 
-		return $this->storeRecord(new ResultRecord($values), KeyEncoder::encodeTuple($pkTuple));
+		$key = KeyEncoder::encodeTuple($pkTuple);
+
+		return $this->recordsById[$key] ?? $this->storeRecord(new ResultRecord($values), $key);
 	}
 
 	/**
@@ -366,9 +368,7 @@ abstract class LoadBranch
 		}
 
 		$this->attachedChildIds[$parentId][$name][$childId] = true;
-		$existing = is_array($parentRecord->children[$name] ?? null) ? $parentRecord->children[$name] : [];
-		$existing[] = $childRecord;
-		$parentRecord->children[$name] = $existing;
+		$parentRecord->children[$name][] = $childRecord;
 	}
 
 	private function ensureRecordStored(ResultRecord $record): ResultRecord
