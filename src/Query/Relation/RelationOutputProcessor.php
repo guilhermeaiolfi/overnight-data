@@ -22,33 +22,32 @@ final class RelationOutputProcessor
 	/** @var array<int, array<int, array>> Branch and target => selected logical source values. */
 	private array $sharedSources = [];
 
-	public function __construct(private readonly bool $includeSources)
-	{
-	}
+	private bool $includeSources;
 
 	/**
 	 * Flat joins retain every raw row. With relation attachments the loaders
 	 * have already folded the rows into ordered root records.
 	 * @param list<array<string, mixed>>|null $rawRows
-	 * @return array{list<array<string, mixed>>, list<FetchedRow>|null}
+	 * @param list<FetchedRow>|null $fetched
+	 * @return iterable<int, array<string, mixed>>
 	 */
-	public function processRoot(RootLoadBranch $root, ?array $rawRows = null): array
+	public function processRoot(RootLoadBranch $root, ?array $rawRows, ?array &$fetched): iterable
 	{
-		$this->sharedSources = [];
-		$public = [];
-		$fetched = $this->includeSources ? [] : null;
-		foreach ($rawRows ?? $root->getRecords() as $item) {
-			$record = is_array($item) ? new ResultRecord($root->extractRow($item)) : $item;
-			$row = $this->projectLevelRecord($root, $record, projectScalars: true, promotionParent: 'root');
-			$public[] = $row['public'];
-			if ($fetched !== null) {
-				$fetched[] = $row['fetched'];
+		$this->includeSources = $fetched !== null;
+
+		try {
+			foreach ($rawRows ?? $root->getRecords() as $item) {
+				$record = is_array($item) ? new ResultRecord($root->extractRow($item)) : $item;
+				$row = $this->projectLevelRecord($root, $record, projectScalars: true, promotionParent: 'root');
+				if ($fetched !== null) {
+					$fetched[] = $row['fetched'];
+				}
+
+				yield $row['public'];
 			}
+		} finally {
+			$this->sharedSources = [];
 		}
-
-		$this->sharedSources = [];
-
-		return [$public, $fetched];
 	}
 
 	/**

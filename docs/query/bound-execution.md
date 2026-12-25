@@ -94,6 +94,8 @@ $row = $runtime->query($users)->fetchOne($users->getKey(2));
 
 Writable queries fetch omitted primary keys privately. An explicitly selected path such as `$users->company->id` remains public as `company.id`. Tracking requires a complete fetched root identity.
 
+For structured DTO collections, the loader assembles and maps one public root at a time after loading the related records. Each mapper receives the usual row array. A custom mapper inspecting the parent collection should treat it as a single-pass iterable. The session publishes the batch only after every root has mapped successfully.
+
 ### Writable export
 
 - Call `to(...)->writable($session)` to track the exact objects returned by `fetchOne()` or `fetchAll()`. The default writer requires a mutable target.

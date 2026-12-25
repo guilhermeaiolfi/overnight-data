@@ -901,31 +901,29 @@ final class SelectQuery implements QuerySourceInterface
 		}
 		$this->fetchSchema = $query->fetchSchema = $schema;
 		$runtime = $query->createLoadRuntime();
-		if ($single) {
-			$row = $runtime->fetchOne();
-			if ($row === null) {
-				return [];
+		$fetched = $handler === null ? null : [];
+		$rows = $runtime->fetchRows($single, $fetched);
+		if ($single || $query->resultClass === null) {
+			$rows = is_array($rows) ? $rows : iterator_to_array($rows, false);
+			if ($query->resultClass === null || ($single && $rows === [])) {
+				return $rows;
 			}
-			$rows = [$row];
-		} else {
-			$rows = $runtime->fetchAll();
-		}
-		if ($query->resultClass === null) {
-			return $rows;
 		}
 
-		$fetched = $runtime->takeFetchedRows();
 		$bind = $fetched === null ? null : FetchedRow::bindMapping($fetched, $single);
 		/** @var list<object> $objects */
 		$objects = $single
 			? [$this->mapProjection($rows[0])->to($query->resultClass, $bind)]
 			: $this->mapProjection($rows)->collection()->to($query->resultClass, $bind);
+		unset($rows, $bind);
 
 		if ($handler !== null) {
 			if ($schema === null || $fetched === null) {
 				throw new LogicException('Writable execution requires fetched source rows.');
 			}
-			$handler->track($query, $schema, $fetched, $runtime->getObservations());
+			$observations = $runtime->getObservations();
+			unset($runtime);
+			$handler->track($query, $schema, $fetched, $observations);
 		}
 
 		return $objects;
@@ -1190,7 +1188,7 @@ final class SelectQuery implements QuerySourceInterface
 	}
 
 	/** Query rows already contain explicit groups. Dots in aliases are literal. */
-	private function mapProjection(array $rows): MapBuilder
+	private function mapProjection(iterable $rows): MapBuilder
 	{
 		return map($rows, gateway: $this->gateway)->args(new ArrayMapperOptions(expandDottedKeys: false));
 	}

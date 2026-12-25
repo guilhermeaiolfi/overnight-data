@@ -47,14 +47,7 @@ final class LoadRuntime
 
 	private RootLoadBranch $rootBranch;
 
-	private RelationOutputProcessor $outputProcessor;
-
 	private FetchMapping $mapping;
-
-	/**
-	 * @var list<FetchedRow>|null
-	 */
-	private ?array $fetchedRows = null;
 
 	/**
 	 * Buffered observations keyed by branch + collection object IDs so each
@@ -79,7 +72,6 @@ final class LoadRuntime
 		private readonly bool $observe = false,
 	) {
 		$this->rootBranch = new RootLoadBranch($rootQuery);
-		$this->outputProcessor = new RelationOutputProcessor($includeIdentity);
 		$this->mapping = new FetchMapping();
 	}
 
@@ -138,18 +130,26 @@ final class LoadRuntime
 
 	public function fetchAll(): array
 	{
-		return $this->fetchRows(false);
+		$rows = $this->fetchRows(false);
+
+		return is_array($rows) ? $rows : iterator_to_array($rows, false);
 	}
 
 	public function fetchOne(): ?array
 	{
-		return $this->fetchRows(true)[0] ?? null;
+		foreach ($this->fetchRows(true) as $row) {
+			return $row;
+		}
+
+		return null;
 	}
 
-	/** @return list<array<string, mixed>> */
-	private function fetchRows(bool $single): array
+	/**
+	 * @param list<FetchedRow>|null $fetched Writable callers collect sources before each row is mapped.
+	 * @return iterable<int, array<string, mixed>>
+	 */
+	public function fetchRows(bool $single, ?array &$fetched = null): iterable
 	{
-		$this->fetchedRows = null;
 		$this->observationBuffers = [];
 		$assemble = $this->rootQuery->needsRowAssemble();
 		if ($assemble) {
@@ -167,15 +167,17 @@ final class LoadRuntime
 		}
 
 		if (! $assemble) {
-			if ($this->includeIdentity && $this->schema !== null) {
-				$this->fetchedRows = array_map(fn (array $row) => FetchedRow::fromFlat($this->schema, $row), $rows);
+			if ($fetched !== null && $this->schema !== null) {
+				foreach ($rows as $row) {
+					$fetched[] = FetchedRow::fromFlat($this->schema, $row);
+				}
 			}
 
 			return $rows;
 		}
 
 		if ($this->rootBranch->getChildren() !== []) {
-			return $this->assembleRecords($rows);
+			return $this->assembleRecords($rows, $fetched);
 		}
 
 		if ($this->flatKeys !== []) {
@@ -184,11 +186,11 @@ final class LoadRuntime
 			}
 		}
 
-		return $this->storeAssembledRows($this->outputProcessor->processRoot($this->rootBranch, $rows));
+		return (new RelationOutputProcessor())->processRoot($this->rootBranch, $rows, $fetched);
 	}
 
 	/** @param list<array<string, mixed>> $rows */
-	private function assembleRecords(array $rows): array
+	private function assembleRecords(array $rows, ?array &$fetched = null): iterable
 	{
 		foreach ($rows as $row) {
 			$this->ingestSqlRow($this->rootBranch, $row);
@@ -197,9 +199,7 @@ final class LoadRuntime
 		$this->loadChildBranches($this->rootBranch);
 		$this->finalizeObservations();
 
-		return $this->storeAssembledRows(
-			$this->outputProcessor->processRoot($this->rootBranch),
-		);
+		return (new RelationOutputProcessor())->processRoot($this->rootBranch, null, $fetched);
 	}
 
 	/**
@@ -226,15 +226,6 @@ final class LoadRuntime
 		}
 
 		return [$firstRow];
-	}
-
-	/** @return list<FetchedRow>|null Canonical source values for writable results. */
-	public function takeFetchedRows(): ?array
-	{
-		$rows = $this->fetchedRows;
-		$this->fetchedRows = null;
-
-		return $rows;
 	}
 
 	public function isObserving(): bool
@@ -519,17 +510,6 @@ final class LoadRuntime
 		}
 
 		return $default;
-	}
-
-	/**
-	 * @param array{0: list<array<string, mixed>>, 1: list<FetchedRow>|null} $assembled
-	 * @return list<array<string, mixed>>
-	 */
-	private function storeAssembledRows(array $assembled): array
-	{
-		[$public, $this->fetchedRows] = $assembled;
-
-		return $public;
 	}
 
 	private function prepare(?RelationLoadBranch $knownBranch = null): void

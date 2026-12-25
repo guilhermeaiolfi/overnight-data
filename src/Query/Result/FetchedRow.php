@@ -41,9 +41,9 @@ final class FetchedRow
 	 *
 	 * @param list<self> $rows
 	 */
-	public static function bindMapping(array $rows, bool $single): Closure
+	public static function bindMapping(array &$rows, bool $single): Closure
 	{
-		return static function (MappingNode $node, object $object) use ($rows, $single): void {
+		return static function (MappingNode $node, object $object) use (&$rows, $single): void {
 			$segments = [];
 			while (($parent = $node->getParent()) !== null) {
 				$segments[] = $node->getName();

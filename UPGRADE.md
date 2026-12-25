@@ -20,7 +20,7 @@ Promoting a child through `hidden()` produces a read-only projection. Writable t
 
 Writable DTO constructors may sort or reindex related objects. Keep each mapped child exactly once. Replacing, duplicating or dropping objects in a mapped relation fails the read before it can leave tracked state. Change the collection after fetching to express a write.
 
-For custom loaders, `LoadRuntime::takeFetchedRows()` replaces `getIdentityRows()`. `LoadBranch::extractRow()` and `FetchMapping::extractRow()` preserve missing columns and no longer accept `includeMissingAsNull`. Return explicit nulls for fetched nulls. `FetchMapping::readValue()` now resolves the planned binding directly in place of `resolvePath()`.
+For custom loaders, initialize `$fetched = []` and consume `$runtime->fetchRows(false, $fetched)` to collect each fetched source before its public row is mapped. This replaces the separate `takeFetchedRows()` and `getIdentityRows()` calls. `LoadBranch::extractRow()` and `FetchMapping::extractRow()` preserve missing columns and no longer accept `includeMissingAsNull`. Return explicit nulls for fetched nulls. `FetchMapping::readValue()` now resolves the planned binding directly in place of `resolvePath()`.
 
 Root `select()` and `selectTagged()` now accept logical field names as strings. Query object hydration preserves dotted aliases as literal properties. Read `as('details.rank')` as `$item->{'details.rank'}` or select an explicit `ObjectSelection` for nested output. Standalone mapper defaults are unchanged.
 

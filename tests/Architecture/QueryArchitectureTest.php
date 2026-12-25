@@ -409,7 +409,7 @@ final class QueryArchitectureTest extends TestCase
 		$loadRuntime = (string) file_get_contents(dirname(__DIR__, 2) . '/src/Query/Relation/LoadRuntime.php');
 		self::assertStringContainsString('needsRowAssemble()', $loadRuntime);
 		self::assertStringContainsString('planColumns(', $loadRuntime);
-		self::assertStringContainsString('takeFetchedRows()', $loadRuntime);
+		self::assertStringContainsString('fetchRows(', $loadRuntime);
 		self::assertStringContainsString('FetchMapping', $loadRuntime);
 		self::assertStringNotContainsString('includeCrossLevelFlats', $loadRuntime);
 		self::assertStringNotContainsString('bindAllDestinations', $loadRuntime);
@@ -424,7 +424,7 @@ final class QueryArchitectureTest extends TestCase
 		self::assertStringNotContainsString('SelectionTag::', $fetchMapping);
 
 		self::assertStringContainsString('$handler?->prepare($query)', $selectQuery);
-		self::assertStringContainsString('takeFetchedRows()', $selectQuery);
+		self::assertStringContainsString('fetchRows(', $selectQuery);
 		self::assertStringNotContainsString('compileFetchSchema', $selectQuery);
 		self::assertStringNotContainsString('stripTaggedPrivateKeys', $selectQuery);
 

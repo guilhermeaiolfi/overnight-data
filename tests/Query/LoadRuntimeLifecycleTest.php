@@ -149,12 +149,14 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		$users->select($users->name);
 		$users->posts->select('title')->separate();
 		$runtime = new LoadRuntime($users, $executor, $users->projection());
-
-		self::assertSame([[
-			'name' => 'Ada',
-			'posts' => [['title' => 'Hello']],
-		]], $runtime->fetchAll());
-		$row = $runtime->takeFetchedRows()[0];
+		$fetched = [];
+		$rows = $runtime->fetchRows(false, $fetched);
+		self::assertSame([], $fetched);
+		foreach ($rows as $index => $public) {
+			self::assertSame(['name' => 'Ada', 'posts' => [['title' => 'Hello']]], $public);
+			self::assertCount($index + 1, $fetched);
+		}
+		$row = $fetched[0];
 		self::assertSame(['' => ['name' => 'Ada', 'id' => 1]], $row->sources);
 		self::assertSame(['' => ['title' => 'Hello', 'id' => 10]], $row->relations['posts'][0]->sources);
 	}
@@ -566,7 +568,8 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		$users->posts->select($users->posts->title, $users->posts->author->name->as('authorName'))->separate();
 
 		$runtime = new LoadRuntime($users, $executor, $users->projection(), includeIdentity: false);
-		$rows = $runtime->fetchAll();
+		$fetched = null;
+		$rows = iterator_to_array($runtime->fetchRows(false, $fetched));
 
 		self::assertSame([[
 			'id' => 1,
@@ -576,7 +579,7 @@ final class LoadRuntimeLifecycleTest extends TestCase
 				'authorName' => 'Ana',
 			]],
 		]], $rows);
-		self::assertNull($runtime->takeFetchedRows());
+		self::assertNull($fetched);
 
 		$postsBranch = LifecycleEvents::$branches['posts'];
 		$postExpressions = $runtime->getFetchMapping()->getExpressionsForQuery($postsBranch->getQuery());
