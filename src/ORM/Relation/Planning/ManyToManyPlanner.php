@@ -13,8 +13,6 @@ use function array_replace;
 use function array_values;
 use function count;
 use function is_array;
-use function is_int;
-use function is_string;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\Definition\Relation\RelationInterface;
@@ -30,6 +28,8 @@ use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\ORM\Write\RelationLink;
 use ON\Data\ORM\Write\RelationReplace;
+use function ON\Data\Record\expandFieldAliases;
+use function ON\Data\Record\extractKeyTuple;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
 use ON\Data\Record\ValueRef;
@@ -129,19 +129,18 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 					throw new RuntimeException('Membership does not match the relation endpoints.');
 				}
 			}
-		}
-		$pivot ??= $memory->findMatchingUnique($through, $joinMap);
-		if ($pivot !== null) {
-			$cs = ChangeSet::delete($pivot)->expect(ExpectedAffectedRows::zeroOrOne());
-			$guards = array_diff_key($joinMap, array_flip(collectionPrimaryKey($through)));
-			foreach ($guards as $gCol => $gVal) {
-				$cs->where(collectionFieldRef($through, $gCol)->eq($gVal), 'relation.guard');
-			}
 		} else {
-			$cs = ChangeSet::delete($through)->expect(ExpectedAffectedRows::zeroOrOne());
-			foreach ($joinMap as $col => $val) {
-				$cs->where(collectionFieldRef($through, $col)->eq($val), 'relation.guard');
+			if (! $this->identifiesMembership($through, $joinMap)) {
+				throw new RuntimeException("Ambiguous detach on '{$relation->getName()}'. Pass a loaded item with its own key or declare a unique endpoint key on '{$through->getName()}'.");
 			}
+			$pivot = $memory->findMatchingUnique($through, $joinMap);
+		}
+		// A unique index may locate an unkeyed record. Only a primary key permits a record command.
+		$keyed = $pivot?->hasKey();
+		$cs = ChangeSet::delete($keyed ? $pivot : $through)->expect(ExpectedAffectedRows::zeroOrOne());
+		$guards = $keyed ? array_diff_key($joinMap, array_flip(collectionPrimaryKey($through))) : $joinMap;
+		foreach ($guards as $field => $value) {
+			$cs->where(collectionFieldRef($through, $field)->eq($value), 'relation.guard');
 		}
 
 		$command = Command::fromChangeSet($cs)->realizes($realized);
@@ -170,18 +169,29 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 			throw new RuntimeException("M2M relation '{$relation->getName()}' has no non-shared target key columns.");
 		}
 
-		// A default insert can create a second occurrence when the endpoints do not identify the pivot.
-		$hasExtraKey = array_diff(collectionPrimaryKey($through), array_keys($ownerKey + $targetKey)) !== [];
+		$ownerRefs = mapRefs($mutation->owner, $ownerKey);
+		$coverage = RelationCoverage::Full;
 		$toLink = [];
 		foreach ($mutation->targets as $target) {
 			[$join] = $this->mergeEndpointRefs($relation, $mutation->owner, $target);
-			if ($hasExtraKey && $this->hasMembership($memory, $through, $join)) {
+			$unique ??= $this->identifiesMembership($through, $join);
+			$fields = array_keys($join);
+			$values = extractKeyTuple($fields, $join);
+			if ($values !== null && $memory->findBy($through, $fields, $values) !== []) {
+				// Retain every existing item and its attributes, including unseen siblings.
+				if (! $unique) {
+					$knownCoverage ??= $memory->coverage($through, array_keys($ownerKey), array_values($ownerRefs));
+					$coverage = $knownCoverage === RelationCoverage::Full ? RelationCoverage::Full : RelationCoverage::Partial;
+				}
+
 				continue;
+			}
+			if (! $unique && ! $attempt->hasPendingCreate($mutation->owner) && ! $attempt->hasPendingCreate($target)) {
+				throw new RuntimeException("Ambiguous replacement on '{$relation->getName()}'. Load the retained items or declare a unique endpoint key on '{$through->getName()}'.");
 			}
 			$toLink[] = $target;
 		}
 
-		$ownerRefs = mapRefs($mutation->owner, $ownerKey);
 		$ownerConds = [];
 		foreach ($ownerRefs as $pCol => $v) {
 			$ownerConds[] = collectionFieldRef($through, $pCol)->eq($v);
@@ -214,21 +224,20 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 			$this->planLink($relation, RelationMutation::link($mutation->owner, $t, $mutation->payload), $attempt, ignoreIfExists: true, realized: $realized);
 		}
 
-		$attempt->markCoverageOnCommit($through, array_keys($ownerKey), array_values($ownerRefs), RelationCoverage::Full);
+		$attempt->markCoverageOnCommit($through, array_keys($ownerKey), array_values($ownerRefs), $coverage);
 	}
 
-	/** @param array<string, mixed> $join */
-	private function hasMembership(RecordStore $memory, CollectionInterface $through, array $join): bool
+	/** A single observed match cannot establish uniqueness, especially on a page. */
+	private function identifiesMembership(CollectionInterface $through, array $join): bool
 	{
-		$values = [];
-		foreach ($join as $value) {
-			if (! is_int($value) && ! is_string($value)) {
-				return false;
+		$fields = array_keys(expandFieldAliases($through, $join));
+		foreach ($through->getUniqueKeys() as $key) {
+			if (array_diff($key, $fields) === []) {
+				return true;
 			}
-			$values[] = $value;
 		}
 
-		return $memory->findBy($through, array_keys($join), $values) !== [];
+		return false;
 	}
 
 	/**

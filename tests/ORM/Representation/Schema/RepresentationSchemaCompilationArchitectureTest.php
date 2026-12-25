@@ -164,7 +164,7 @@ final class RepresentationSchemaCompilationArchitectureTest extends TestCase
 		$db = SqliteMemoryHarness::create();
 		$db->exec('CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)');
 		$db->exec('CREATE TABLE tags (id INTEGER PRIMARY KEY, label TEXT)');
-		$db->exec('CREATE TABLE user_tag (user_id INTEGER, tag_id INTEGER)');
+		$db->exec('CREATE TABLE user_tag (user_id INTEGER, tag_id INTEGER, UNIQUE(user_id, tag_id))');
 		$db->exec("INSERT INTO users VALUES (10, 'Ada')");
 		$db->exec("INSERT INTO tags VALUES (3, 'PHP')");
 		$db->exec('INSERT INTO user_tag VALUES (10, 3)');
@@ -190,6 +190,7 @@ final class RepresentationSchemaCompilationArchitectureTest extends TestCase
 			->field('label', 'string')->end()
 			->end();
 		$definitions->collection('user_tag')
+			->unique(['user_id', 'tag_id'])
 			->field('user_id', 'int')->end()
 			->field('tag_id', 'int')->end()
 			->end();

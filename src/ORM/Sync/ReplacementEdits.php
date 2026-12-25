@@ -33,7 +33,7 @@ final class ReplacementEdits
 
 	/**
 	 * @param array<int, Record> $added
-	 * @param list<Record> $removed
+	 * @param array<int, Record> $removed
 	 */
 	public function apply(array $added, array $removed): void
 	{

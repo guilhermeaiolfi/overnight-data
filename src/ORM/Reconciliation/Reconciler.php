@@ -5,10 +5,10 @@ declare(strict_types=1);
 namespace ON\Data\ORM\Reconciliation;
 
 use function array_column;
+use function array_fill_keys;
 use function array_filter;
 use function array_key_exists;
 use function array_keys;
-use function array_map;
 use function array_values;
 use Closure;
 use function count;
@@ -516,10 +516,11 @@ final class Reconciler
 		$rec = $tracked->rootRecord();
 		$confirmed = $nav['members'];
 		$navCoverage = $nav['coverage'];
+		$baseline = &$tracked->relationBaselines[$relProp];
 		foreach ($meta['occurrences'] ?? [] as $id => [$occurrence, $target]) {
 			if ($occurrence->isDeleted() || $target->isDeleted()
 				|| (($navCoverage === RelationCoverage::Full || isset($removed[spl_object_id($target)])) && ! in_array($target, $confirmed, true))) {
-				unset($tracked->relationBaselines[$relProp]['occurrences'][$id]);
+				unset($baseline['occurrences'][$id]);
 			}
 		}
 		$canAddConfirmedMembers = ! $meta['filtered'] && $meta['coverage'] === RelationCoverage::Full;
@@ -528,10 +529,9 @@ final class Reconciler
 		if ($lateEdit) {
 			// Preserva a edição tardia em $dto->{$relProp} e avança o baseline apenas com o que já estava refletido
 			// e permanece confirmado (sem injetar membros novos não refletidos que gerariam unlink fantasma).
-			$observedRecords = $this->extractProjectedRecords($observed, false, $representations);
 			$nextBaseline = [];
-			foreach ($observedRecords as $memberRec) {
-				if ($memberRec->isDeleted()) {
+			foreach ($this->extractProjectedPairs($observed, $representations) as [$object, $memberRec]) {
+				if ($memberRec->isDeleted() || $representations->trackedOf($object)?->occurrence?->isDeleted()) {
 					continue;
 				}
 				if ((isset($removed[spl_object_id($memberRec)]) || $navCoverage === RelationCoverage::Full)
@@ -541,11 +541,11 @@ final class Reconciler
 				$nextBaseline[] = $memberRec;
 			}
 
-			$tracked->relationBaselines[$relProp]['members'] = $nextBaseline;
+			$baseline['members'] = $nextBaseline;
 			if ($isFullUnfilteredDto) {
 				foreach ($confirmed as $memberRec) {
 					if (! in_array($memberRec, $nextBaseline, true)) {
-						$tracked->relationBaselines[$relProp]['coverage'] = RelationCoverage::Partial;
+						$baseline['coverage'] = RelationCoverage::Partial;
 
 						break;
 					}
@@ -570,7 +570,29 @@ final class Reconciler
 		/** @var list<Record> $unrepresentable */
 		$unrepresentable = [];
 
-		foreach ($currentPairs as [$object, $member]) {
+		// A replacement supersedes earlier local removals. Restore only this projection's
+		// surviving items, in their observed order, even when several share a destination.
+		$pairs = $currentPairs;
+		if ($replacementOrder !== null && isset($baseline['occurrences'])) {
+			$pairs = array_fill_keys(array_keys($baseline['occurrences']), null);
+			foreach ($currentPairs as [$object, $member]) {
+				$occurrence = $representations->trackedOf($object)?->occurrence;
+				$pairs[spl_object_id($occurrence ?? $object)] = [$object, $member];
+			}
+			foreach ($baseline['occurrences'] as $id => [$occurrence, $member]) {
+				if (isset($pairs[$id])) {
+					continue;
+				}
+				$object = $this->representMember($member, $this->relatedSchema($tracked, $relProp), $meta, null, $eligibleDtoMap, $occurrence);
+				if ($object === null) {
+					$unrepresentable[] = $member;
+					unset($pairs[$id]);
+				} else {
+					$pairs[$id] = [$object, $member];
+				}
+			}
+		}
+		foreach ($pairs as [$object, $member]) {
 			if (isset($meta['occurrences']) && $representations->trackedOf($object)?->occurrence?->isDeleted()) {
 				continue;
 			}
@@ -586,7 +608,7 @@ final class Reconciler
 			$schema = $this->relatedSchema($tracked, $relProp);
 			$sample = $schema === null ? $this->sampleDto($current, false) : null;
 			foreach ($confirmed as $member) {
-				if (in_array($member, $reconciledRecords, true)) {
+				if (in_array($member, $reconciledRecords, true) || in_array($member, $unrepresentable, true)) {
 					continue;
 				}
 				$represented = $this->representMember($member, $schema, $meta, $sample, $eligibleDtoMap);
@@ -617,19 +639,20 @@ final class Reconciler
 			$reconciledObjects = array_column($pairs, 1);
 		}
 
-		if ($current === $reconciledObjects) {
-			$tracked->relationBaselines[$relProp]['members'] = $reconciledRecords;
-		} elseif (($issue = $this->assignProperty($dto, $relProp, $reconciledObjects, $rec)) === null) {
-			$tracked->relationBaselines[$relProp]['members'] = $reconciledRecords;
+		if ($current === $reconciledObjects || ($issue = $this->assignProperty($dto, $relProp, $reconciledObjects, $rec)) === null) {
+			$baseline['members'] = $reconciledRecords;
+			if (isset($baseline['occurrences'])) {
+				$baseline['occurrences'] = $representations->occurrencesOf($reconciledObjects);
+			}
 		} else {
-			$tracked->relationBaselines[$relProp]['members'] = array_map(static fn (array $pair): Record => $pair[1], $currentPairs);
-			$tracked->relationBaselines[$relProp]['coverage'] = RelationCoverage::Partial;
+			$baseline['members'] = array_column($currentPairs, 1);
+			$baseline['coverage'] = RelationCoverage::Partial;
 
 			$issues[] = $issue;
 		}
 
 		if ($unrepresentable !== []) {
-			$tracked->relationBaselines[$relProp]['coverage'] = RelationCoverage::Partial;
+			$baseline['coverage'] = RelationCoverage::Partial;
 			foreach ($unrepresentable as $missingRec) {
 				$issue = new ReconciliationIssue(
 					$dto,
@@ -660,6 +683,7 @@ final class Reconciler
 		array $meta,
 		?object $sample,
 		Closure $eligibleDtoMap,
+		?Record $occurrence = null,
 	): ?object {
 		if ($expectedSchema === null && ($meta['storesRecords'] ?? false) && $sample === null) {
 			return $record;
@@ -675,7 +699,7 @@ final class Reconciler
 
 		foreach ($candidates as ['dto' => $candidate, 'tracked' => $tracked]) {
 			// A shared target alone cannot establish which item's fields belong to this owner.
-			if ($tracked->occurrence !== null && ! isset($meta['occurrences'][spl_object_id($tracked->occurrence)])) {
+			if ($tracked->occurrence !== $occurrence) {
 				continue;
 			}
 			if ($memberClass !== null && $candidate::class !== $memberClass) {

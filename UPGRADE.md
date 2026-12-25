@@ -12,6 +12,8 @@ Root `select()` and `selectTagged()` now accept logical field names as strings. 
 
 Structured `orders.products` reads now return one item per keyed `order_items` record, even for `select('name')` and default fields. Previously those reads collapsed repeated products unless an exposed field was selected. Offset and limit count the same items per owner. `detach($item)` uses the exact loaded row. `replace([10])` preserves repeated items for retained products. Unkeyed through collections still return distinct destinations and cannot identify an exact row.
 
+For repeated links, pass the loaded item to `detach()`. A target ID or reference alone now requires a declared primary or unique key covered by the two endpoints. For a set of unkeyed links, declare `$links->unique(['orderId', 'productId'])` and enforce it in storage. Without that guarantee, removing an unkeyed item fails before SQL. [Replacement and page edits](docs/orm/v2.md#editing-a-to-many-projection-around-replace) also preserve the identity of each visible item.
+
 Relation coverage now belongs to each execution. Use `RelationRef::getLoadKnowledge()` for the current query or the tracked object's relation baseline for an earlier read. The `loadKnowledge:` constructor argument and `RepresentationRelationSchema::getLoadKnowledge()` are removed. Reopened projections use the destination runtime's scopes. Keep the original query for explicit relation filters and pagination.
 
 ## Compiled representation nodes

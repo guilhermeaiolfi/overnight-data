@@ -105,7 +105,8 @@ final class TrackedRepresentation
 		if ($memberClass !== null) {
 			$entry['memberClass'] = $memberClass;
 		}
-		if ($occurrences !== []) {
+		if ($occurrences !== [] || (! $singular && $this->schema->hasRelation($relation)
+			&& $this->schema->getRelation($relation)->getOccurrenceSource() !== null)) {
 			$entry['occurrences'] = $occurrences;
 		}
 		$this->relationBaselines[$relation] = $entry;

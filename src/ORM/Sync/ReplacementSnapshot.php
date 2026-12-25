@@ -6,8 +6,6 @@ namespace ON\Data\ORM\Sync;
 
 use ON\Data\ORM\Representation\ProjectionTracker;
 use ON\Data\ORM\Representation\Sync\RepresentationReader;
-use ON\Data\ORM\Write\EntityRef;
-use ON\Data\ORM\Write\WriteIntent;
 use ON\Data\Record\Record;
 use ON\Data\Schema\RepresentationSchema;
 use RuntimeException;
@@ -72,16 +70,16 @@ final class ReplacementSnapshot
 		return $this->members[$dto][$path] ?? null;
 	}
 
-	/** @return array{list<object>, list<Record>} Added objects and removed records. */
+	/** @return array{list<object>, array<int, Record>} Added objects and removed records by identity. */
 	public function changes(object $dto, string $path, array $items, ProjectionTracker $tracker, array $baseline, array $intents): array
 	{
 		$before = self::index($this->membersAt($dto, $path) ?? $baseline, $tracker, $intents);
 		$after = self::index($items, $tracker, $intents);
 		$removed = [];
-		foreach (array_diff_key($before, $after) as $item) {
-			$record = self::identity($item, $tracker, $intents);
+		foreach (array_diff_key($before, $after) as $id => $item) {
+			$record = $tracker->memberIdentity($item, $intents);
 			if ($record instanceof Record) {
-				$removed[] = $record;
+				$removed[$id] = $record;
 			}
 		}
 
@@ -96,19 +94,9 @@ final class ReplacementSnapshot
 			if (! is_object($item)) {
 				throw new RuntimeException('Relation members must be objects.');
 			}
-			$members[spl_object_id(self::identity($item, $tracker, $intents))] = $item;
+			$members[spl_object_id($tracker->memberIdentity($item, $intents))] = $item;
 		}
 
 		return $members;
-	}
-
-	private static function identity(object $item, ProjectionTracker $tracker, array $intents): object
-	{
-		if ($item instanceof EntityRef) {
-			return $item->internalRecord();
-		}
-		$intent = $item instanceof WriteIntent ? $item : ($intents[spl_object_id($item)] ?? null);
-
-		return $intent?->hasRecord() ? $intent->internalRecord() : ($tracker->recordOf($item) ?? $item);
 	}
 }

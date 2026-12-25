@@ -9,13 +9,18 @@ use ON\Data\Definition\Definitions;
 use ON\Data\Mapper\Attribute\MapCollection;
 use ON\Data\Mapper\Attribute\MapFrom;
 use ON\Data\ORM\Persistence\Session;
+use ON\Data\ORM\Reconciliation\ReconciliationIssueKind;
 use ON\Data\Query\Exception\RelationSelectionException;
 use ON\Data\Schema\ObjectSelection;
+use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Database\Database;
+use PDO;
+use PDOStatement;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
+use RuntimeException;
 use stdClass;
 
 #[RequiresPhpExtension('pdo_sqlite')]
@@ -69,6 +74,195 @@ final class OrderProductsTest extends TestCase
 		self::assertSame([['slot' => 1]], $db->fetchAll('SELECT slot FROM order_items WHERE order_id=1'));
 		self::assertSame(['name' => 'Edited'], $db->fetchOne('SELECT name FROM products'));
 		self::assertTrue($session->flush());
+	}
+
+	#[TestWith([false])]
+	#[TestWith([true])]
+	public function testPageRemovalOnlyUnlinksTheObservedItemAcrossProjections(bool $replace): void
+	{
+		[$orders, $session, $db] = $this->fixture(writable: true);
+		$orders->products->select('name');
+		$orders->to(stdClass::class)->writable($session);
+		$full = $orders->fetchOne(1);
+		$other = $orders->fetchOne(2);
+		$filtered = $orders->copy();
+		$filtered->products->where($filtered->products->id->eq(99));
+		$empty = $filtered->fetchOne(1);
+		$matching = $orders->copy();
+		$matching->products->where($matching->products->id->eq(10));
+		$visible = $matching->fetchOne(1);
+		$orders->products->select('name', 'quantity');
+		$all = $orders->fetchOne(1);
+		$orders->products->offset(1)->limit(1);
+		$page = $orders->fetchOne(1);
+		$emptyPage = $orders->fetchOne(2);
+		$baseline = static fn ($dto) => $session->representations->trackedOf($dto)->relationBaselines['products'];
+		self::assertSame(RelationLoadKnowledge::Full, $baseline($full)['coverage']);
+		foreach ([$empty, $visible, $page, $emptyPage] as $projection) {
+			self::assertSame(RelationLoadKnowledge::Partial, $baseline($projection)['coverage']);
+		}
+		self::assertSame([5], array_column($page->products, 'quantity'));
+		$first = $full->products[0];
+		$second = $full->products[1];
+		if ($replace) {
+			$session->relation($full, 'products')->replace([10]);
+		}
+		$page->products = [];
+		$first->name = 'Edited';
+		$all->products[0]->quantity = 7;
+		self::assertFalse($session->flush(forceRollback: true));
+		self::assertSame([$first, $second], $full->products);
+		self::assertCount(1, $baseline($page)['occurrences']);
+		self::assertSame([2, 5], array_column($db->fetchAll('SELECT qty FROM order_items WHERE order_id=1 ORDER BY slot'), 'qty'));
+		$all->products[0]->quantity = 8;
+		self::assertTrue($session->flush());
+		self::assertSame([$first], $full->products);
+		self::assertSame(['Edited'], array_column($visible->products, 'name'));
+		self::assertSame([8], array_column($all->products, 'quantity'));
+		self::assertSame(['Edited'], array_column($other->products, 'name'));
+		foreach ([$empty, $page, $emptyPage] as $projection) {
+			self::assertSame([], $projection->products);
+			self::assertSame(RelationLoadKnowledge::Partial, $baseline($projection)['coverage']);
+			self::assertSame([], $baseline($projection)['members']);
+		}
+		self::assertTrue($session->flush());
+		self::assertSame([['slot' => 1, 'qty' => 8]], $db->fetchAll('SELECT slot, qty FROM order_items WHERE order_id=1'));
+		$visible->products = [];
+		self::assertTrue($session->flush());
+		self::assertSame([], $full->products);
+		self::assertSame([], $all->products);
+		self::assertSame([['order_id' => 2]], $db->fetchAll('SELECT order_id FROM order_items'));
+	}
+
+	#[TestWith([true, 'id'])]
+	#[TestWith([true, 'mixed'])]
+	#[TestWith([true, 'swap'])]
+	#[TestWith([false, 'id'])]
+	#[TestWith([false, 'detach'])]
+	#[TestWith([false, 'remove'])]
+	#[TestWith([false, 'replace'])]
+	public function testAmbiguousRemovalFailsBeforeSql(bool $keyed, string $edit): void
+	{
+		[$orders, $session, $db, $pdo] = $this->fixture(keyed: $keyed);
+		$orders->products->select('name')->limit(1);
+		$order = $orders->to(stdClass::class)->writable($session)->fetchOne(1);
+		$item = $order->products[0];
+		$products = $session->relation($order, 'products');
+		$pdo->prepared = 0;
+		match ($edit) {
+			'id' => $products->detach(10),
+			'mixed' => $products->detach($item, 10),
+			'detach' => $products->detach($item),
+			'remove' => $order->products = [],
+			'replace' => $products->replace([10]),
+			'swap' => $order->products = [$session->identify($orders->products->getCollection(), 10)],
+		};
+
+		try {
+			$session->flush();
+			self::fail('A product alone cannot identify one order item.');
+		} catch (RuntimeException $exception) {
+			self::assertStringContainsString('Ambiguous', $exception->getMessage());
+		}
+		self::assertSame(0, $pdo->prepared);
+		self::assertCount(2, $db->fetchAll('SELECT slot FROM order_items WHERE order_id=1'));
+	}
+
+	public function testReplacingFromAPageCannotConfirmUnobservedItems(): void
+	{
+		[$orders, $session, $db] = $this->fixture();
+		$orders->products->select('name')->offset(1)->limit(1);
+		$page = $orders->to(stdClass::class)->writable($session)->fetchOne(1);
+		$owner = $session->representations->recordOf($page);
+		$relation = $owner->collection->getRelation('products');
+		$session->relation($page, 'products')->replace([10]);
+		$page->products = [];
+		self::assertTrue($session->flush());
+		self::assertSame([['slot' => 1]], $db->fetchAll('SELECT slot FROM order_items WHERE order_id=1'));
+		self::assertSame(RelationLoadKnowledge::Partial, $session->navigate($relation, $owner)['coverage']);
+		self::assertSame([], $page->products);
+	}
+
+	public function testReplacementRestoresARepeatedItemRemovedBeforeSubmission(): void
+	{
+		[$orders, $session, $db] = $this->fixture();
+		$orders->products->select('name');
+		$order = $orders->to(stdClass::class)->writable($session)->fetchOne(1);
+		$original = $order->products;
+		array_shift($order->products);
+		$session->relation($order, 'products')->replace([10]);
+		self::assertTrue($session->flush());
+		self::assertSame($original, $order->products);
+		self::assertTrue($session->flush());
+		self::assertCount(2, $db->fetchAll('SELECT slot FROM order_items WHERE order_id=1'));
+	}
+
+	public function testMissingItemObjectIsNotReplacedByItsSiblingOrDeletedOnNextFlush(): void
+	{
+		[$orders, $session, $db] = $this->fixture();
+		$orders->products->select('name');
+		$order = $orders->to(stdClass::class)->writable($session)->fetchOne(1);
+		array_shift($order->products);
+		$remaining = $order->products;
+		$session->relation($order, 'products')->replace([10]);
+		self::assertTrue($session->flush());
+		self::assertSame($remaining, $order->products);
+		self::assertTrue($session->lastReconciliation()->hasIssueFor($order, 'products', ReconciliationIssueKind::UnrepresentableMember));
+		self::assertSame(RelationLoadKnowledge::Partial, $session->representations->trackedOf($order)->relationBaselines['products']['coverage']);
+		self::assertTrue($session->flush());
+		self::assertCount(2, $db->fetchAll('SELECT slot FROM order_items WHERE order_id=1'));
+	}
+
+	#[TestWith(['detach'])]
+	#[TestWith(['swap'])]
+	#[TestWith(['empty'])]
+	public function testSharedProductDoesNotAuthorizeAnotherOrdersItem(string $operation): void
+	{
+		[$orders, $session, , $pdo] = $this->fixture();
+		$orders->products->select('name');
+		$orders->to(stdClass::class)->writable($session);
+		$other = $orders->fetchOne(2);
+		if ($operation === 'empty') {
+			$orders->products->where($orders->products->id->eq(99));
+		}
+		$order = $orders->fetchOne(1);
+		$pdo->prepared = 0;
+		if ($operation === 'detach') {
+			$session->relation($order, 'products')->detach($other->products[0]);
+		} else {
+			$order->products[0] = $other->products[0];
+		}
+
+		try {
+			$session->flush();
+			self::fail('The item belongs to another order.');
+		} catch (RuntimeException $error) {
+			self::assertStringContainsString('Membership does not match', $error->getMessage());
+		}
+		self::assertSame(0, $pdo->prepared);
+	}
+
+	#[TestWith([true])]
+	#[TestWith([false])]
+	public function testUniqueEndpointsAllowUnkeyedRemoval(bool $explicit): void
+	{
+		[$orders, $session, $db] = $this->fixture(keyed: false, unique: true);
+		$orders->products->select('name');
+		$order = $orders->to(stdClass::class)->writable($session)->fetchOne(1);
+		if ($explicit) {
+			for ($i = 0; $i < 2; ++$i) {
+				$session->relation($order, 'products')->replace([10]);
+				self::assertTrue($session->flush());
+				self::assertCount(1, $order->products);
+			}
+			$session->relation($order, 'products')->detach(10);
+		} else {
+			$order->products = [];
+		}
+		self::assertTrue($session->flush());
+		self::assertSame([], $order->products);
+		self::assertTrue($session->flush());
+		self::assertSame([['order_id' => 2]], $db->fetchAll('SELECT order_id FROM order_items'));
 	}
 
 	#[TestWith(['product'])]
@@ -262,7 +456,7 @@ final class OrderProductsTest extends TestCase
 		self::assertSame($orders->fetchAll(), $query->fetchAll());
 	}
 
-	private function fixture(?string $link = 'product', bool $writable = false, bool $keyed = true): array
+	private function fixture(?string $link = 'product', bool $writable = false, bool $keyed = true, bool $unique = false): array
 	{
 		$defs = new Definitions();
 		$orders = $defs->collection('orders')->primaryKey('id');
@@ -294,8 +488,22 @@ final class OrderProductsTest extends TestCase
 			$items->primaryKey('orderId', 'productId', 'slot');
 			$through->expose('quantity', writable: $writable);
 		}
+		if ($unique) {
+			$items->field('ownerAlias', 'int')->column('order_id');
+			$items->unique(['ownerAlias', 'productId']);
+		}
 		$registry = $defs->build();
-		$db = Database::sqliteMemory();
+		$pdo = new class ('sqlite::memory:') extends PDO {
+			public int $prepared = 0;
+
+			public function prepare(string $query, array $options = []): PDOStatement|false
+			{
+				++$this->prepared;
+
+				return parent::prepare($query, $options);
+			}
+		};
+		$db = Database::fromPdo($pdo);
 		$db->sql('CREATE TABLE orders (id INTEGER PRIMARY KEY)');
 		$db->sql('CREATE TABLE products (id INTEGER PRIMARY KEY, name TEXT, maker_id INTEGER)');
 		$db->sql('CREATE TABLE manufacturers (id INTEGER PRIMARY KEY, name TEXT)');
@@ -306,9 +514,13 @@ final class OrderProductsTest extends TestCase
 		$db->sql("INSERT INTO products VALUES (10,'Keyboard',20)");
 		$db->sql("INSERT INTO manufacturers VALUES (20,'Acme')");
 		$db->sql('INSERT INTO order_items VALUES (1,10,1,2), (1,10,2,5), (2,10,1,8)');
+		if ($unique) {
+			$db->sql('DELETE FROM order_items WHERE slot=2');
+			$db->sql('CREATE UNIQUE INDEX endpoints ON order_items(order_id,product_id)');
+		}
 		$session = new Session($db, $registry);
 
-		return [$session->query($registry->getCollection('orders')), $session, $db];
+		return [$session->query($registry->getCollection('orders')), $session, $db, $pdo];
 	}
 }
 

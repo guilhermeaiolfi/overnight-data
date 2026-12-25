@@ -8,6 +8,8 @@ use Closure;
 use function is_object;
 use LogicException;
 use ON\Data\ORM\Sync\SyncObservation;
+use ON\Data\ORM\Write\EntityRef;
+use ON\Data\ORM\Write\WriteIntent;
 use ON\Data\Record\Record;
 use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
 use function spl_object_id;
@@ -138,6 +140,17 @@ final class ProjectionTracker
 	public function recordOf(object $dto): ?Record
 	{
 		return isset($this->representations[$dto]) ? $this->representations[$dto]->rootRecord() : null;
+	}
+
+	/** @internal Resolve a relation member without discovering or admitting a draft. */
+	public function memberIdentity(object $item, array $intents): object
+	{
+		if ($item instanceof EntityRef) {
+			return $item->internalRecord();
+		}
+		$intent = $item instanceof WriteIntent ? $item : ($intents[spl_object_id($item)] ?? null);
+
+		return $intent?->hasRecord() ? $intent->internalRecord() : ($this->recordOf($item) ?? $item);
 	}
 
 	public function trackedOf(object $dto): ?TrackedRepresentation

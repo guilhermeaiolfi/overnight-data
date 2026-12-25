@@ -7,7 +7,6 @@ namespace ON\Data\ORM\Sync;
 use function array_diff_key;
 use function array_filter;
 use function array_flip;
-use function array_intersect_key;
 use function array_key_exists;
 use function array_key_first;
 use function array_keys;
@@ -646,13 +645,14 @@ final class Synchronizer
 					: null;
 
 				$replacement = $this->replacements[spl_object_id($ownerRecord)][$relName] ?? null;
+				$handledItems = [];
+				if (isset($meta['occurrences']) && $meta['coverage'] !== RelationCoverage::Unknown) {
+					$before = $replacement?->snapshot->membersAt($ownerDto, $relProp);
+					$baseline = $before === null ? $meta['occurrences'] : $representations->occurrencesOf($before);
+					$handledItems = $this->syncOccurrences($ownerRecord, $relName, $baseline, $representations, $props[$relProp] ?? []);
+				}
 				if ($replacement !== null) {
-					$this->applyLocalEdits($replacement, $ownerDto, $relProp, $props[$relProp], $childSchema, $representations, $meta['members']);
-					if (isset($meta['occurrences'])) {
-						$before = $replacement->snapshot->membersAt($ownerDto, $relProp);
-						$baseline = $before === null ? $meta['occurrences'] : $representations->occurrencesOf($before);
-						$this->unlinkRemovedOccurrences($ownerRecord, $relName, $baseline, $representations, $props[$relProp] ?? [], null);
-					}
+					$this->applyLocalEdits($replacement, $ownerDto, $relProp, $props[$relProp], $childSchema, $representations, $meta['members'], $handledItems);
 
 					continue;
 				}
@@ -670,7 +670,7 @@ final class Synchronizer
 				}
 
 				foreach ($currentMembers as $oid => $member) {
-					if (! isset($baselineMembers[$oid])) {
+					if (! isset($baselineMembers[$oid]) && ! isset($handledItems[$oid])) {
 						$this->queueRelation($ownerRecord, new RelationLink($relName, 'link', $member, Origin::Inferred));
 					}
 				}
@@ -679,12 +679,8 @@ final class Synchronizer
 				if ($meta['coverage'] !== RelationCoverage::Unknown
 					&& (! $meta['singular'] || ! $onOwner || $currentMembers === [])
 				) {
-					if (isset($meta['occurrences'])) {
-						$unlinked = $this->unlinkRemovedOccurrences($ownerRecord, $relName, $meta['occurrences'], $representations, $props[$relProp] ?? [], $currentMembers);
-						$baselineMembers = array_diff_key($baselineMembers, $unlinked);
-					}
 					foreach ($baselineMembers as $oid => $oldMember) {
-						if (! isset($currentMembers[$oid])) {
+						if (! isset($currentMembers[$oid]) && ! isset($handledItems[$oid])) {
 							$this->queueRelation($ownerRecord, new RelationLink($relName, 'unlink', $oldMember, Origin::Inferred));
 						}
 					}
@@ -760,38 +756,56 @@ final class Synchronizer
 
 	/**
 	 * @param array<int, array{Record, Record}> $baseline
-	 * @param array<int, Record>|null $currentMembers A replacement handles all targets that disappear entirely.
-	 * @return array<int, true> Targets already handled by exact unlinks.
+	 * @return array<int, true> Targets with an exact edit that needs no target-wide link or unlink.
 	 */
-	private function unlinkRemovedOccurrences(
+	private function syncOccurrences(
 		Record $owner,
 		string $relation,
 		array $baseline,
 		ProjectionTracker $tracker,
-		array $items,
-		?array $currentMembers,
+		mixed $items,
 	): array {
-		$current = $tracker->occurrencesOf($items);
-		$removed = array_diff_key($baseline, $current);
-		if ($removed === []) {
-			return [];
+		if (! is_array($items)) {
+			throw new RuntimeException('To-many relation property must be an array or null.');
 		}
-		$retained = [];
-		foreach (array_intersect_key($baseline, $current) as [, $target]) {
-			$retained[spl_object_id($target)] = true;
-		}
-		$unlinked = [];
-		foreach ($removed as [$occurrence, $target]) {
-			$id = spl_object_id($target);
-			// A target-only reference gives no evidence about which occurrence to remove.
-			if (! isset($retained[$id]) && ($currentMembers === null || isset($currentMembers[$id]))) {
+		$handled = [];
+		$targetOnly = [];
+		foreach ($items as $item) {
+			if (! is_object($item)) {
+				throw new RuntimeException('Relation members must be objects.');
+			}
+			$tracked = $tracker->trackedOf($item);
+			if ($tracked?->occurrence === null) {
+				$targetOnly[spl_object_id($tracker->memberIdentity($item, $this->pendingObjectIntents))] = true;
+
 				continue;
 			}
+			$occurrence = $tracked->occurrence;
+			$id = spl_object_id($occurrence);
+			if (isset($baseline[$id])) {
+				unset($baseline[$id]);
+
+				continue;
+			}
+			// Objects from another projection may already represent an existing link.
+			$link ??= $owner->collection->getRelation($relation)->getRelationPath()->resolveStep(0);
+			$keys ??= $owner->scalarTuple($link->keys->getLeftFields());
+			if ($occurrence->isDeleted() || $occurrence->collection !== $link->target || $keys === null
+				|| $keys !== $occurrence->scalarTuple($link->keys->getRightFields())) {
+				throw new RuntimeException('Membership does not match the relation endpoints.');
+			}
+			$handled[spl_object_id($tracked->rootRecord())] = true;
+		}
+		foreach ($baseline as [$occurrence, $target]) {
+			$id = spl_object_id($target);
+			if (isset($targetOnly[$id])) {
+				throw new RuntimeException("Ambiguous edit on '{$relation}'. Keep the loaded item instead of a target-only reference.");
+			}
 			$this->queueRelation($owner, new RelationLink($relation, 'unlink', $target, Origin::Inferred, $occurrence));
-			$unlinked[$id] = true;
+			$handled[$id] = true;
 		}
 
-		return $unlinked;
+		return $handled;
 	}
 
 	private function applyLocalEdits(
@@ -802,13 +816,15 @@ final class Synchronizer
 		?RepresentationSchema $schema,
 		ProjectionTracker $tracker,
 		array $baseline,
+		array $unlinked = [],
 	): void {
 		if ($items !== null && ! is_array($items)) {
 			throw new RuntimeException('To-many relation property must be an array or null.');
 		}
 		[$added, $removed] = $replacement->snapshot->changes($dto, $path, $items ?? [], $tracker, $baseline, $this->pendingObjectIntents);
 		$links = $this->extractMemberRecords($added, false, $replacement->relation, $schema, true, $tracker);
-		$replacement->apply($links, $removed);
+		// Losing the last visible item on a page does not remove the entire target.
+		$replacement->apply($links, array_diff_key($removed, $unlinked));
 	}
 
 	private function syncUnknownRelation(
@@ -1290,7 +1306,7 @@ final class Synchronizer
 					));
 				}
 
-				if ($existing->occurrence !== $incoming->occurrence && $existing->occurrence !== null && $incoming->occurrence !== null) {
+				if ($existing->occurrence !== $incoming->occurrence) {
 					continue;
 				}
 
