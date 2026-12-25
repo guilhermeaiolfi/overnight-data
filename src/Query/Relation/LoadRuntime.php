@@ -21,7 +21,6 @@ use ON\Data\Query\Join;
 use ON\Data\Query\QuerySourceInterface;
 use ON\Data\Query\Result\FetchedRow;
 use ON\Data\Query\Result\WritableResultHandler;
-use ON\Data\Query\Schema\QueryRepresentationSchemaCompiler;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RepresentationSchema;
@@ -391,7 +390,7 @@ final class LoadRuntime
 	public function targetRows(SelectQuery $query, array $fields = []): iterable
 	{
 		$copy = $query->copy();
-		$schema = (new QueryRepresentationSchemaCompiler())->compile($copy, forWrite: false);
+		$schema = $copy->projection();
 		$batch = new self($copy, $this->executor, $schema, includeIdentity: false);
 		$batch->rootBranch->requireFields($fields);
 		$batch->prepare();

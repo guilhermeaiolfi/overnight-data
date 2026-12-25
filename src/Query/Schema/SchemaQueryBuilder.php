@@ -138,13 +138,13 @@ final class SchemaQueryBuilder
 
 			if ($schema->hasRelation($path)) {
 				$relationSchema = $schema->getRelation($path);
-				if ($path !== $relationSchema->getRelationName()) {
+				if (! $resolved && $path !== $relationSchema->getRelationName()) {
 					throw new InvalidArgumentException(sprintf("Cannot reopen aliased relation '%s'.", $path));
 				}
 				if ($relationSchema->requiresQueryConstraints()) {
 					throw new InvalidArgumentException(sprintf("Cannot reopen partial relation '%s' without its original constraints.", $path));
 				}
-				$childRef = $level->relation($path);
+				$childRef = $level->relation($relationSchema->getRelationName(), $path);
 				if (! $relationSchema->hasFixedSchema()) {
 					if ($relationSchema->shouldSkipWhenMissing()) {
 						throw new InvalidArgumentException("Cannot reopen custom dynamic relation '{$path}'.");
@@ -180,7 +180,8 @@ final class SchemaQueryBuilder
 			$level->getSelections()->clear();
 		}
 
-		if ($resolved && $selectScalars && $schema->getExpressions() === []) {
+		if ($resolved && $selectScalars && $schema->getExpressions() === []
+			&& ! ($level instanceof RelationRef && $level->hasAliasedPath())) {
 			$level->getSelections()->bindProjection($schema);
 		}
 	}
@@ -188,8 +189,12 @@ final class SchemaQueryBuilder
 	private static function schemaFieldRef(SelectQuery|RelationRef $level, FieldNode $field): FieldRef
 	{
 		$target = $level;
+		$links = $field->getSourceLinks();
+		$offset = $level instanceof RelationRef ? count($level->getRelationPath()->resultLinks()) : 0;
 		foreach ($field->getSelectionPath() ?? [] as $segment) {
-			$target = $target->relation($segment);
+			$link = $links[$offset] ?? null;
+			$target = $target->relation($link?->getName() ?? $segment, $segment);
+			$offset += $link === null ? 1 : count($link->getRelationPath()->steps);
 		}
 		$ref = $target->field($field->getFieldName());
 		if (! $ref instanceof FieldRef) {

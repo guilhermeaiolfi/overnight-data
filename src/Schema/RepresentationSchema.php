@@ -197,6 +197,7 @@ final class RepresentationSchema implements RepresentationNode
 			static fn (RepresentationNode $node): bool => ! $node instanceof RelationNode && ! ($node instanceof FieldNode && $node->isImplicit()),
 		);
 		$copy->groupedPaths = $this->groupedPaths;
+		$copy->readOnly = $this->readOnly;
 
 		return $copy;
 	}

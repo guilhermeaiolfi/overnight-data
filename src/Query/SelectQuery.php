@@ -977,7 +977,10 @@ final class SelectQuery implements QuerySourceInterface
 	private function beginFetch(?WritableResultHandler $handler): ?RepresentationSchema
 	{
 		if ($handler !== null) {
-			return $this->fetchSchema = $handler->prepare($this);
+			$schema = $handler->prepare($this);
+			$schema->assertWritable();
+
+			return $this->fetchSchema = $schema;
 		}
 
 		// Count wrappers, derived sources, and plain read-only queries have no assembly schema.
@@ -987,7 +990,7 @@ final class SelectQuery implements QuerySourceInterface
 			return null;
 		}
 
-		$this->fetchSchema = (new QueryRepresentationSchemaCompiler())->compile($this, forWrite: false);
+		$this->fetchSchema = $this->projection();
 
 		return null;
 	}

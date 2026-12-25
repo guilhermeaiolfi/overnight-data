@@ -2,6 +2,8 @@
 
 ## Query projections
 
+`projection()` now describes read-only selections too. Use `$schema->assertWritable()` to check eligibility explicitly. Writable fetches and session writes enforce it automatically. Replace calls to `QueryRepresentationSchemaCompiler::compile($query, forWrite: false)` with `$query->projection()`.
+
 Policies must grant access to every logical alias of a shared column. A restricted alias excludes that value from wildcard reads and prevents explicit reads or writes through another alias.
 
 `HasMany` pagination now counts each child once per owner when filters or sorting join several matching rows. Sorting by a joined field uses the first matching row in the requested order. For example, a post with two matching comments can no longer occupy two pages. Custom SQL executors handling paged collections must support `DENSE_RANK()` for direct field sorts.

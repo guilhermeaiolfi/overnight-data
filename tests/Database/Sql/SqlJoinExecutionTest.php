@@ -40,6 +40,7 @@ use PDO;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
+use stdClass;
 use Tests\ON\Data\Support\StubQueryRowProjector;
 
 #[RequiresPhpExtension('pdo_sqlite')]
@@ -1063,9 +1064,11 @@ final class SqlJoinExecutionTest extends TestCase
 		$users = $this->database->query($this->registry->getCollection('users'));
 		$users->relation('posts', as: 'recentPosts')->select('title');
 
-		$this->expectException(RelationSelectionException::class);
-		$this->expectExceptionMessage('only supported for read-only queries');
-		$users->projection();
+		$schema = $users->projection();
+		self::assertTrue($schema->hasRelation('recentPosts'));
+		self::assertSame($users->fetchAll(), $this->database->query($schema)->fetchAll());
+		$this->expectException(InvalidSchemaException::class);
+		$users->to(stdClass::class)->writable($this->database->session())->fetchAll();
 	}
 
 	#[TestWith(['update'])]
@@ -1123,8 +1126,9 @@ final class SqlJoinExecutionTest extends TestCase
 		$writer = $posts->relation('author', as: 'writer');
 		$posts->select($posts->all(), $writer->name->as('writerName'));
 
-		$this->expectException(RelationSelectionException::class);
-		$users->projection();
+		$schema = $users->projection();
+		$this->expectException(InvalidSchemaException::class);
+		$schema->assertWritable();
 	}
 
 	public function testItProjectsFlatFieldsThroughAliasedRelationsInSeparateQueries(): void

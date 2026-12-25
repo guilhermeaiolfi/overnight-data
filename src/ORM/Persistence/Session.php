@@ -272,6 +272,7 @@ final class Session implements Hooks, WritableResultHandler
 		RepresentationSchema $schema,
 		Key|array|int|string|null $identity = null,
 	): static {
+		$schema->assertWritable();
 		$colDef = $this->bindCollection($schema->getCollection());
 		$normalizedKey = $identity !== null ? self::normalizeKey($colDef, $identity) : null;
 		$this->hydrator->adopt($representation, $schema, $normalizedKey);

@@ -18,7 +18,6 @@ use ON\Data\Policy\Exception\AccessDeniedException;
 use ON\Data\Query\Exception\RelationSelectionException;
 use ON\Data\Query\Exception\UnknownQueryMemberException;
 use ON\Data\Query\Expression\FieldRef;
-use ON\Data\Query\Schema\QueryRepresentationSchemaCompiler;
 use ON\Data\Schema\ComputedNode;
 use ON\Data\Schema\Exception\InvalidSchemaException;
 use ON\Data\Schema\FieldNode;
@@ -634,7 +633,7 @@ final class RelationFieldTest extends TestCase
 		$row = $query->fetchOne(1);
 		self::assertSame('Ada', $row['firstName']);
 		self::assertSame('Ada', $row['secondName']);
-		$schema = (new QueryRepresentationSchemaCompiler())->compile($query, forWrite: false);
+		$schema = $query->projection();
 		self::assertSame(['firstAuthor'], $schema->getField('firstName')->getSourcePath());
 		self::assertSame(['secondAuthor'], $schema->getField('secondName')->getSourcePath());
 		self::assertNotSame($schema->getSource(['firstAuthor']), $schema->getSource(['secondAuthor']));

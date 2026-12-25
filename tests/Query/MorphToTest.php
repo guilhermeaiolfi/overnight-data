@@ -31,7 +31,6 @@ use ON\Data\Query\Exception\RelationSelectionException;
 use ON\Data\Query\Expression\DeferredRef;
 use ON\Data\Query\Relation\Loader\MorphToLoader;
 use ON\Data\Query\Relation\LoadRuntime;
-use ON\Data\Query\Schema\QueryRepresentationSchemaCompiler;
 use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\Scope\ScopeSet;
@@ -268,7 +267,7 @@ final class MorphToTest extends TestCase
 			$db->sql("INSERT INTO posts VALUES ($key, 'Post $key')");
 		}
 		$query->detach();
-		$schema = (new QueryRepresentationSchemaCompiler())->compile($query, forWrite: false);
+		$schema = $query->projection();
 		$rows = (new LoadRuntime($query, $executor, $schema))->fetchAll();
 		self::assertSame(['comments', 'posts', 'posts'], $executor->queries);
 		self::assertSame(['title' => 'Post 201'], $rows[0]['subject']);
@@ -318,7 +317,7 @@ final class MorphToTest extends TestCase
 	{
 		[$query, $executor, $db] = $this->fixture(4, deep: true);
 		$query->subject->select('author.company.country.name');
-		$schema = (new QueryRepresentationSchemaCompiler())->compile($query, forWrite: false);
+		$schema = $query->projection();
 		$subject = $schema->getRelation('subject');
 		self::assertSame(['author.company.country.name'], $subject->getDeferredPaths());
 		self::assertSame(['kind', 'subjectId'], $subject->getRelationPath()->inputFields());

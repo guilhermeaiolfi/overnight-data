@@ -7,7 +7,6 @@ namespace ON\Data\Query\Schema;
 use InvalidArgumentException;
 use ON\Data\Database\Exception\UnsupportedQueryException;
 use ON\Data\Query\Exception\RelationLoaderException;
-use ON\Data\Query\Exception\RelationSelectionException;
 use ON\Data\Query\Expression\AliasedExpression;
 use ON\Data\Query\Expression\DeferredRef;
 use ON\Data\Query\Expression\FieldRef;
@@ -38,19 +37,19 @@ use ON\Data\Schema\SchemaFields;
  */
 final class QueryRepresentationSchemaCompiler
 {
-	public function compile(SelectQuery $query, bool $forWrite = true): RepresentationSchema
+	public function compile(SelectQuery $query): RepresentationSchema
 	{
-		return $this->compileLevel($query, $forWrite);
+		return $this->compileLevel($query);
 	}
 
-	private function compileLevel(SelectQuery|RelationRef $level, bool $forWrite): RepresentationSchema
+	private function compileLevel(SelectQuery|RelationRef $level): RepresentationSchema
 	{
 		$selections = $level->getSelections();
 		$resolved = $selections->resolvedProjection();
 		$children = [];
 		foreach ($level->getRelationRefs() as $child) {
 			if ($child->hasSelectedSubtree()) {
-				$children[] = $this->compileRelation($level, $child, $resolved, $forWrite);
+				$children[] = $this->compileRelation($level, $child, $resolved);
 			}
 		}
 
@@ -58,14 +57,12 @@ final class QueryRepresentationSchemaCompiler
 			return $resolved;
 		}
 
-		$schema = $resolved?->copyScalarSelections() ?? $this->compileScalars($level, $forWrite);
+		$schema = $resolved?->copyScalarSelections() ?? $this->compileScalars($level);
 		foreach ($children as $node) {
 			$schema->addRelation($node);
 		}
 		$schema->finishProjection();
-		if ($forWrite) {
-			$selections->bindProjection($schema);
-		}
+		$selections->bindProjection($schema);
 
 		return $schema;
 	}
@@ -74,20 +71,12 @@ final class QueryRepresentationSchemaCompiler
 		SelectQuery|RelationRef $level,
 		RelationRef $child,
 		?RepresentationSchema $resolved,
-		bool $forWrite,
 	): RelationNode {
-		if ($forWrite && $child->getAlias() !== null) {
-			throw RelationSelectionException::aliasRequiresReadOnlyQuery($child);
-		}
-
 		$relatedSchema = null;
 		$deferred = [];
 		if ($child->getRelationPath()->destination !== null) {
-			$relatedSchema = $this->compileLevel($child, $forWrite);
+			$relatedSchema = $this->compileLevel($child);
 		} else {
-			if ($forWrite) {
-				throw new InvalidSchemaException("Relation '{$child->getName()}' has a row-dependent target and is read-only.");
-			}
 			$deferred = $this->deferredPaths($child);
 		}
 
@@ -116,7 +105,7 @@ final class QueryRepresentationSchemaCompiler
 		);
 	}
 
-	private function compileScalars(SelectQuery|RelationRef $level, bool $forWrite): RepresentationSchema
+	private function compileScalars(SelectQuery|RelationRef $level): RepresentationSchema
 	{
 		$collection = $level->getCollection();
 		$relation = $level instanceof RelationRef ? $level->getDefinition() : null;
@@ -146,7 +135,7 @@ final class QueryRepresentationSchemaCompiler
 			$path = $selection->getSelectionKey();
 			$ref = $selection->getFieldRef();
 			if ($ref !== null) {
-				$field = $this->fieldFromFieldRef($schema, $level, $ref, $path, $forWrite);
+				$field = $this->fieldFromFieldRef($schema, $level, $ref, $path);
 				if ($field !== null) {
 					$this->addFields($schema, [$field]);
 				}
@@ -209,7 +198,6 @@ final class QueryRepresentationSchemaCompiler
 		SelectQuery|RelationRef $level,
 		FieldRef $fieldRef,
 		string $publicPath,
-		bool $forWrite,
 	): ?FieldNode {
 		$source = $fieldRef->getSource();
 		if ($fieldRef->getSourceRelation() !== null && (! $level instanceof RelationRef || $source !== $level)) {
@@ -226,9 +214,6 @@ final class QueryRepresentationSchemaCompiler
 		}
 
 		if ($source instanceof RelationRef && $source->hasAliasedPath()) {
-			if ($forWrite) {
-				throw RelationSelectionException::aliasRequiresReadOnlyQuery($source);
-			}
 			$schema->markReadOnly();
 		}
 
