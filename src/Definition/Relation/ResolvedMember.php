@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace ON\Data\Definition\Relation;
 
-use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Exception\RelationException;
 use ON\Data\Definition\Field\FieldInterface;
 
@@ -20,11 +19,9 @@ final readonly class ResolvedMember
 	) {
 	}
 
-	public static function resolve(CollectionInterface|RelationInterface $scope, string $name): self|DeferredMember|null
+	public static function direct(FieldInterface|RelationInterface $member): self
 	{
-		$result = $scope->resolveMember($name);
-
-		return $result instanceof FieldInterface || $result instanceof RelationInterface ? new self($result) : $result;
+		return new self($member);
 	}
 
 	public static function expose(RelationInterface $source, FieldInterface $field, bool $writable = false): self

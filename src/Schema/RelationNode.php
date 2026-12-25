@@ -38,7 +38,7 @@ final class RelationNode implements RepresentationNode
 		if ($relationName === '') {
 			throw new InvalidSchemaException('Representation relation schema relation name cannot be empty.');
 		}
-		$result = ResolvedMember::resolve($origin ?? $ownerCollection, $relationName);
+		$result = ($origin ?? $ownerCollection)->resolveMember($relationName);
 		if (! $result instanceof ResolvedMember || ! $result->member instanceof RelationInterface) {
 			throw new InvalidSchemaException("Unknown relation '{$relationName}' on '{$ownerCollection->getName()}'.");
 		}

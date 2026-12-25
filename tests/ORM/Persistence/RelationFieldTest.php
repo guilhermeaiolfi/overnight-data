@@ -21,6 +21,7 @@ use ON\Data\Query\Expression\FieldRef;
 use ON\Data\Query\Schema\QueryRepresentationSchemaCompiler;
 use ON\Data\Schema\ComputedNode;
 use ON\Data\Schema\Exception\InvalidSchemaException;
+use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\ObjectSelection;
 use ON\Data\Schema\RelationSelection;
 use ON\Data\Schema\RepresentationSchema;
@@ -639,12 +640,24 @@ final class RelationFieldTest extends TestCase
 		self::assertNotSame($schema->getSource(['firstAuthor']), $schema->getSource(['secondAuthor']));
 	}
 
-	public function testDefinitionsResolveFieldsRelationsAndMembershipWithoutQueryObjects(): void
+	public function testExplicitSourceLinksMustMatchTheNumberOfPathSegments(): void
+	{
+		[, , , $registry] = $this->fixture();
+		$posts = $registry->getCollection('posts');
+		$this->expectException(InvalidSchemaException::class);
+		new FieldNode('name', $registry->getCollection('tags'), 'name', sourceLinks: [$posts->getRelation('tags')]);
+	}
+
+	public function testDefinitionsResolveDirectAndRelatedMembersWithoutQueryObjects(): void
 	{
 		[, , , $registry] = $this->fixture();
 		$posts = $registry->getCollection('posts');
 		$tags = $registry->getCollection('tags');
-		$relation = $posts->resolveMember('tags');
+		$resolved = $posts->resolveMember('tags');
+		self::assertSame([], $resolved->via);
+		self::assertSame($tags->getField('name'), $tags->resolveMember('name')->member);
+		self::assertNull($tags->resolveMember('missing'));
+		$relation = $resolved->member;
 		self::assertSame($posts->getRelation('tags'), $relation);
 		$name = $relation->resolveMember('name');
 		$creator = $relation->resolveMember('creator');

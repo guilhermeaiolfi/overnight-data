@@ -25,6 +25,7 @@ use ON\Data\Definition\Relation\HasOneRelation;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Definition\Relation\RelationMap;
+use ON\Data\Definition\Relation\ResolvedMember;
 use ON\Data\Key;
 use ON\Data\Policy\CollectionPolicyInterface;
 use ON\Data\Support\DefinitionNode;
@@ -148,9 +149,11 @@ class Collection extends DefinitionNode implements CollectionInterface
 		return $field;
 	}
 
-	public function resolveMember(string $name): FieldInterface|RelationInterface|null
+	public function resolveMember(string $name): ?ResolvedMember
 	{
-		return $this->getField($name) ?? $this->getRelation($name);
+		$member = $this->getField($name) ?? $this->getRelation($name);
+
+		return $member === null ? null : ResolvedMember::direct($member);
 	}
 
 	public function getField(string $name): ?FieldInterface

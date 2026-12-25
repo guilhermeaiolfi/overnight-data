@@ -24,7 +24,7 @@ trait ResolvesRelationMembers
 		$path = $this->getRelationPath();
 		$next = $path->steps[1] ?? null;
 		if ($next === null) {
-			return $path->destination === null ? new DeferredMember($name) : ResolvedMember::resolve($path->destination, $name);
+			return $path->destination === null ? new DeferredMember($name) : $path->destination->resolveMember($name);
 		}
 
 		$result = $next->resolveMember($name);

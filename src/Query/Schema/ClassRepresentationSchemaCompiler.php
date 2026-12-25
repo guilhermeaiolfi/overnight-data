@@ -139,7 +139,7 @@ final class ClassRepresentationSchemaCompiler
 			return [$path, $sourceSpec];
 		}
 
-		$result = ResolvedMember::resolve($origin ?? $collection, $sourceSpec);
+		$result = ($origin ?? $collection)->resolveMember($sourceSpec);
 		$member = $result instanceof ResolvedMember ? $result->member : null;
 		if ($member instanceof FieldInterface) {
 			return [$path, $sourceSpec];

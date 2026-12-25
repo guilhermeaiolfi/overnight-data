@@ -55,6 +55,9 @@ final class FieldNode implements RepresentationNode
 			throw new InvalidSchemaException('Representation schema field name cannot be empty.');
 		}
 
+		if ($sourceLinks !== [] && count($sourceLinks) !== count($sourcePath)) {
+			throw new InvalidSchemaException("Each link for '{$path}' needs its own source path segment.");
+		}
 		$this->sourcePath = array_values($sourcePath);
 		$this->selectionPath = $this->relativeToDestination($origin);
 		$this->skipWhenMissing = $skipWhenMissing ?? ! $this->isRootSource();

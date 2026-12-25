@@ -114,7 +114,7 @@ M2M uses the union of both through key lists for a generated primary key, retain
 
 ## Relation result origins
 
-The collection or relation definition resolves each logical name via `resolveMember($name)`. A collection returns a field definition, a relation definition or `null` for an unknown name. A relation returns a `ResolvedMember`, a `DeferredMember` when a row must identify the destination, or `null`. A resolved member contains the actual field or relation definition in `member` and the ordered links from the item to its declaring record in `via`. Only Query creates `FieldRef`, `RelationRef` and `DeferredRef`.
+Call `resolveMember($name)` on a collection or relation definition. Both return a `ResolvedMember` for a known name or `null` for an unknown name. A relation can also return a `DeferredMember` when a row must identify the destination. The resolved result holds the field or relation definition in `member` and the ordered links from the item to its declaring record in `via`. Direct members have an empty `via`. Only Query creates `FieldRef`, `RelationRef` and `DeferredRef`.
 
 `RelationDefinition` uses `ResolvesRelationMembers`. Each built definition shares one validated `getRelationPath()` across queries, schemas and loaders. Member lookup delegates to the next relation or the destination collection. A missing member on a known destination stays unknown. Each deferred path is resolved against the selected destination with its own read policy.
 

@@ -28,7 +28,7 @@ final class SchemaFields
 		$links = $names = [];
 		foreach ($references ?: $segments as $segment) {
 			$input = is_string($segment) ? $segment : $segment[0]->getName();
-			$result = ResolvedMember::resolve($scope, $input);
+			$result = $scope->resolveMember($input);
 			if (! $result instanceof ResolvedMember || ! $result->member instanceof RelationInterface) {
 				throw new InvalidSchemaException("Expected a relation at '{$input}' for '{$path}'.");
 			}
@@ -41,7 +41,7 @@ final class SchemaFields
 			$names = [...$names, ...RelationPath::names($result->via), is_string($segment) ? $segment : $segment[1]];
 		}
 
-		$result = ResolvedMember::resolve($scope, $name);
+		$result = $scope->resolveMember($name);
 		$definition = $result instanceof ResolvedMember ? $result->member : null;
 		if (! $result instanceof ResolvedMember || ! $definition instanceof FieldInterface || ($field instanceof FieldInterface && $definition !== $field)) {
 			throw new InvalidSchemaException("Projection '{$path}' references unknown field '{$name}' on collection '{$collection->getName()}'.");

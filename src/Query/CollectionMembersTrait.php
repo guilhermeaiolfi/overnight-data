@@ -71,7 +71,7 @@ trait CollectionMembersTrait
 		if (isset($this->fieldRefs[$name])) {
 			return $this->fieldRefs[$name];
 		}
-		$result = ResolvedMember::resolve($parent, $name);
+		$result = $parent->resolveMember($name);
 		if (! $result instanceof ResolvedMember || ! $result->member instanceof FieldInterface) {
 			throw UnknownQueryFieldException::forDefinition($name, $parent->getName());
 		}
@@ -84,7 +84,7 @@ trait CollectionMembersTrait
 		string $name,
 		?string $as = null,
 	): RelationRef {
-		$result = ResolvedMember::resolve($parent, $name);
+		$result = $parent->resolveMember($name);
 		if (! $result instanceof ResolvedMember || ! $result->member instanceof RelationInterface) {
 			throw UnknownQueryRelationException::forDefinition($name, $parent->getName());
 		}
@@ -121,7 +121,7 @@ trait CollectionMembersTrait
 			return $this->fieldRefs[$name];
 		}
 
-		$result = ResolvedMember::resolve($parent, $name);
+		$result = $parent->resolveMember($name);
 
 		return match (true) {
 			$result instanceof ResolvedMember && $result->member instanceof FieldInterface => $this->fieldRefs[$name] = new FieldRef($this, $result->member, $result->exposedBy),

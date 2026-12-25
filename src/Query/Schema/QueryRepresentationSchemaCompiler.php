@@ -23,6 +23,7 @@ use ON\Data\Schema\ExpressionNode;
 use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\ProjectionSelection;
 use ON\Data\Schema\RelationNode;
+use ON\Data\Schema\RepresentationNode;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Schema\SchemaFields;
 
@@ -154,7 +155,7 @@ final class QueryRepresentationSchemaCompiler
 			}
 
 			$value = $expression instanceof AliasedExpression ? $expression->getExpression() : $expression;
-			$existing = $schema->getNodes()[$path] ?? null;
+			$existing = $this->directBinding($schema, $path);
 			if ($value instanceof ValueExpressionInterface && $path !== '' && ! $existing instanceof ExpressionNode && ! $existing instanceof FieldNode) {
 				$schema->addExpression(new ExpressionNode($path, $value, $level));
 			}
@@ -189,12 +190,18 @@ final class QueryRepresentationSchemaCompiler
 	private function addFields(RepresentationSchema $schema, array $fields): void
 	{
 		foreach ($fields as $field) {
-			if (($schema->getNodes()[$field->getPath()] ?? null) instanceof FieldNode) {
+			if ($this->directBinding($schema, $field->getPath()) instanceof FieldNode) {
 				continue;
 			}
 
 			$schema->addField($field);
 		}
+	}
+
+	/** A literal alias that collides with a grouped child must reach duplicate-path validation. */
+	private function directBinding(RepresentationSchema $schema, string $path): ?RepresentationNode
+	{
+		return isset($schema->getGroupedPaths()[$path]) ? null : ($schema->getBindings()[$path] ?? null);
 	}
 
 	private function fieldFromFieldRef(
