@@ -183,6 +183,9 @@ final class RepresentationSchema implements RepresentationNode
 			}
 			$visited[$id] = true;
 			foreach ($schema->getRelations() as $relation) {
+				if (! $relation->hasFixedSchema()) {
+					throw new InvalidSchemaException('Read-only representation schemas cannot be used for writes.');
+				}
 				$pending[] = $relation->getRelatedSchema();
 			}
 		}
@@ -372,9 +375,6 @@ final class RepresentationSchema implements RepresentationNode
 	public function addRelation(RelationNode $relationSchema): void
 	{
 		$this->append($relationSchema);
-		if (! $relationSchema->hasFixedSchema()) {
-			$this->markReadOnly();
-		}
 	}
 
 	public function hasRelation(string $path): bool

@@ -15,6 +15,7 @@ use ON\Data\Query\Exception\RelationSelectionException;
 use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeSet;
 use function ON\Data\Query\x;
+use ON\Data\Schema\Exception\InvalidSchemaException;
 use ON\Data\Schema\ObjectSelection;
 use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RepresentationSchema;
@@ -76,6 +77,38 @@ final class OrderProductsTest extends TestCase
 		$products->select('name', x()->add($products->quantity->sum(), 1)->as('total'));
 		$this->expectException(UnsupportedQueryException::class);
 		$orders->fetchOne(1);
+	}
+
+	public function testLoadCannotTrackAnAliasedProjectionOrPublishItsFields(): void
+	{
+		[$orders, $session] = $this->fixture();
+		$orders->relation('products', 'few')->select('name');
+		$this->expectException(InvalidSchemaException::class);
+
+		try {
+			$session->load($orders->getCollection(), ['id' => 1], (object) ['id' => 1], $orders->projection());
+		} finally {
+			self::assertSame([], $session->records()->recordsOf($orders->getCollection()));
+		}
+	}
+
+	#[TestWith([true])]
+	#[TestWith([false])]
+	public function testItemFieldsCannotBeFlattenedOntoAnOrder(bool $expression): void
+	{
+		[$orders] = $this->fixture();
+		$quantity = $orders->products->quantity;
+		$orders->select('id', ($expression ? x()->add($quantity, 1) : $quantity)->as('amount'));
+		$this->expectException(UnsupportedQueryException::class);
+		$orders->fetchAll();
+	}
+
+	public function testUnkeyedRelationCannotCollapseItemsWithAnAggregate(): void
+	{
+		[$orders] = $this->fixture(keyed: false);
+		$orders->products->select('name', $orders->products->id->count()->as('total'));
+		$this->expectException(UnsupportedQueryException::class);
+		$orders->fetchAll();
 	}
 
 	public function testRelationAliasCannotHideAnExposedField(): void

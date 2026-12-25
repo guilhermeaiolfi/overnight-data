@@ -57,7 +57,7 @@ final class AggregateExpression extends AbstractValueExpression
 			return true;
 		}
 
-		if (! $expression instanceof ValueOperationExpression) {
+		if (! $expression instanceof ValueOperationExpression && ! $expression instanceof FunctionCallExpression) {
 			return false;
 		}
 

@@ -61,6 +61,7 @@ final class ImplicitJoinResolver
 		};
 		$inspect = SourceMap::inspecting($observe, $nested);
 		foreach ($working->getSelections()->getAll() as $item) {
+			$item->assertSource($working);
 			$expression = $item->getExpression();
 			if ($expression instanceof StarExpression) {
 				$observe($expression->getSource());

@@ -212,6 +212,20 @@ final class MorphToTest extends TestCase
 		self::assertSame(['post', 'video', 'post', 'video'], RuntimeSubject::$resolved);
 	}
 
+	public function testClearingTheDynamicRelationRestoresWritableScalars(): void
+	{
+		[$query, , $db] = $this->fixture(1);
+		$session = new Session($db, $query->getCollection()->getRegistry());
+		$original = $query->projection();
+		$copy = $query->copy();
+		$copy->subject->clearSelection();
+		$object = $copy->to(stdClass::class)->writable($session)->fetchOne();
+		self::assertNotNull($session->representations->trackedOf($object));
+
+		$this->expectException(InvalidSchemaException::class);
+		$original->assertWritable();
+	}
+
 	public function testWritableMorphSelectionFailsBeforeExecution(): void
 	{
 		[$query, $executor, $db] = $this->fixture(1);

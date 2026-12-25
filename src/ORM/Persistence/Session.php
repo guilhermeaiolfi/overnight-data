@@ -253,6 +253,7 @@ final class Session implements Hooks, WritableResultHandler
 		array $rows,
 		array $observations = [],
 	): void {
+		$schema->assertWritable();
 		$this->bindCollection($schema->getCollection());
 		$this->records->atomic(fn () => $this->representations->atomicRead(
 			fn () => $this->hydrator->track($query, $schema, $rows, $observations),
@@ -514,6 +515,9 @@ final class Session implements Hooks, WritableResultHandler
 	 */
 	public function load(CollectionInterface $collection, array $row, ?object $dto = null, ?RepresentationSchema $schema = null): Record
 	{
+		if ($dto !== null) {
+			$schema?->assertWritable();
+		}
 		$this->bindCollection($collection);
 		foreach ($row as $name => $_) {
 			if (! $collection->hasField($name)) {

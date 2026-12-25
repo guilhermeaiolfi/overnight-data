@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace ON\Data\Query\Schema;
 
 use InvalidArgumentException;
-use ON\Data\Database\Exception\UnsupportedQueryException;
 use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Expression\AliasedExpression;
 use ON\Data\Query\Expression\DeferredRef;
@@ -116,6 +115,7 @@ final class QueryRepresentationSchemaCompiler
 		}
 
 		foreach ($level->getSelections()->getAll() as $selection) {
+			$selection->assertSource($level);
 			$expression = $selection->getExpression();
 
 			if ($expression instanceof ProjectionSelection) {
@@ -200,9 +200,6 @@ final class QueryRepresentationSchemaCompiler
 		string $publicPath,
 	): ?FieldNode {
 		$source = $fieldRef->getSource();
-		if ($fieldRef->getSourceRelation() !== null && (! $level instanceof RelationRef || $source !== $level)) {
-			throw UnsupportedQueryException::forReason('An exposed field must be selected on its own relation.');
-		}
 		if ($source instanceof Join) {
 			return null;
 		}

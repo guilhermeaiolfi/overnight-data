@@ -6,11 +6,15 @@ namespace ON\Data\Query\Selection;
 
 use BackedEnum;
 use LogicException;
+use ON\Data\Database\Exception\UnsupportedQueryException;
 use ON\Data\Query\Expression\AliasedExpression;
 use ON\Data\Query\Expression\DeferredRef;
 use ON\Data\Query\Expression\FieldRef;
+use ON\Data\Query\Expression\FunctionCallExpression;
 use ON\Data\Query\Expression\StarExpression;
 use ON\Data\Query\Expression\ValueExpressionInterface;
+use ON\Data\Query\Expression\ValueOperationExpression;
+use ON\Data\Query\QuerySourceInterface;
 use ON\Data\Query\SourceMap;
 use ON\Data\Query\Tag\TaggableItemTrait;
 use ON\Data\Query\Tag\TagSet;
@@ -62,6 +66,27 @@ final readonly class SelectionItem
 			: $this->expression;
 
 		return $expression instanceof FieldRef ? $expression : null;
+	}
+
+	/** An item value has no single meaning on the owner, including inside scalar operations. */
+	public function assertSource(QuerySourceInterface $level): void
+	{
+		$value = $this->expression instanceof AliasedExpression ? $this->expression->getExpression() : $this->expression;
+		if ($value instanceof ValueExpressionInterface) {
+			self::assertValueSource($value, $level);
+		}
+	}
+
+	private static function assertValueSource(ValueExpressionInterface $value, QuerySourceInterface $level): void
+	{
+		if ($value instanceof FieldRef && $value->getSourceRelation() !== null && $value->getSource() !== $level) {
+			throw UnsupportedQueryException::forReason('An exposed field must be selected on its own relation.');
+		}
+		if ($value instanceof ValueOperationExpression || $value instanceof FunctionCallExpression) {
+			foreach ($value->getArguments() as $argument) {
+				self::assertValueSource($argument, $level);
+			}
+		}
 	}
 
 	public function getSelectionKey(): string
