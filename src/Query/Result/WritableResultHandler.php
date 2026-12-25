@@ -41,7 +41,7 @@ interface WritableResultHandler
 	/**
 	 * Track materialized writable objects after fetch.
 	 *
-	 * @param list<FetchedRow> $rows Canonical fields and nested rows captured before mapping.
+	 * @param list<FetchedRow> $rows Canonical fields, mapped instances and coverage for every nested relation.
 	 * @param list<CollectionObservation> $observations Logical correlation fields and branch-local coverage.
 	 */
 	public function track(

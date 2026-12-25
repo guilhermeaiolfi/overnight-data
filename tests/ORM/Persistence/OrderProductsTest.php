@@ -62,6 +62,61 @@ final class OrderProductsTest extends TestCase
 		self::assertSame([], $session->records()->recordsOf($orders->getCollection()));
 	}
 
+	#[TestWith([false])]
+	#[TestWith([true])]
+	public function testPromotedChildrenAreReadOnlyBeforeExecution(bool $empty): void
+	{
+		[$orders, $session, , $pdo] = $this->fixture();
+		$maker = $orders->products->hidden()->manufacturer;
+		$maker->select('name');
+		if ($empty) {
+			$maker->where($maker->id->eq(-1));
+		}
+		$schema = $orders->projection();
+		self::assertTrue($schema->hasRelation('products'));
+		$before = $pdo->prepared;
+		$this->expectException(InvalidSchemaException::class);
+		$this->expectExceptionMessage('Read-only');
+
+		try {
+			$orders->to(stdClass::class)->writable($session)->fetchOne(1);
+		} finally {
+			self::assertSame($before, $pdo->prepared);
+		}
+	}
+
+	public function testInvalidEmptyCollectionFailsWhileTracking(): void
+	{
+		[$orders, $session] = $this->fixture();
+		$orders->products->select('name')->offset(4)->limit(1);
+		$this->expectException(RuntimeException::class);
+		$this->expectExceptionMessage('array or null');
+
+		try {
+			$orders->to(InvalidEmptyOrder::class)->writable($session)->fetchOne(1);
+		} finally {
+			self::assertSame([], $session->records()->recordsOf($orders->getCollection()));
+		}
+	}
+
+	#[TestWith([false, false])]
+	#[TestWith([true, false])]
+	#[TestWith([false, true])]
+	#[TestWith([true, true])]
+	public function testWindowInputsRespectItemBoundaries(bool $partition, bool $aggregate): void
+	{
+		[$orders] = $this->fixture();
+		$products = $orders->products;
+		$input = $aggregate ? $products->quantity->sum() : $products->quantity;
+		$rank = x()->fn()->rowNumber()->over(
+			partitionBy: $partition ? $input : null,
+			orderBy: $partition ? null : $input->desc(),
+		);
+		($aggregate ? $products : $orders)->select('id', $rank->as('r'));
+		$this->expectException(UnsupportedQueryException::class);
+		$orders->fetchAll();
+	}
+
 	public function testAnExposedPredicateCannotMatchAnOutOfScopeProduct(): void
 	{
 		[$orders, , $db] = $this->fixture();
@@ -761,6 +816,16 @@ final class SortedOrder
 	public function __construct(public int $id, #[MapCollection(ProductDto::class)] array $products)
 	{
 		$this->products = array_reverse($products);
+	}
+}
+
+final class InvalidEmptyOrder
+{
+	public mixed $products;
+
+	public function __construct(#[MapCollection(ProductDto::class)] array $products)
+	{
+		$this->products = $products === [] ? 'invalid' : $products;
 	}
 }
 

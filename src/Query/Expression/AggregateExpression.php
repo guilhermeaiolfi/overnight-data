@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ON\Data\Query\Expression;
 
 use InvalidArgumentException;
+use function ON\Data\Query\scalarInputs;
 use ON\Data\Query\SourceMap;
 
 final class AggregateExpression extends AbstractValueExpression
@@ -57,11 +58,7 @@ final class AggregateExpression extends AbstractValueExpression
 			return true;
 		}
 
-		if (! $expression instanceof ValueOperationExpression && ! $expression instanceof FunctionCallExpression) {
-			return false;
-		}
-
-		foreach ($expression->getArguments() as $argument) {
+		foreach (scalarInputs($expression) as $argument) {
 			if (self::containsAggregateAtCurrentLevel($argument)) {
 				return true;
 			}

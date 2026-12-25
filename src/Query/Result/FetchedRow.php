@@ -28,6 +28,11 @@ final class FetchedRow
 		public ?object $object = null,
 		public readonly array $coverage = [],
 	) {
+		foreach ($relations as $path => $_) {
+			if (! ($coverage[$path] ?? null) instanceof RelationLoadKnowledge) {
+				throw new RuntimeException("Fetched relation '{$path}' requires explicit load coverage.");
+			}
+		}
 	}
 
 	/**

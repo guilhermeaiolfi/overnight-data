@@ -12,6 +12,7 @@ use ON\Data\ORM\Representation\TrackedRepresentation;
 use ON\Data\Query\Exception\ObjectExportException;
 use ON\Data\Query\Result\FetchedRow;
 use ON\Data\Query\SelectQuery;
+use ON\Data\Schema\RelationLoadKnowledge;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 use stdClass;
@@ -153,7 +154,7 @@ final class WritableQueryExportTest extends TestCase
 		$compilation = $session->prepare($query);
 		$row = new FetchedRow(['' => ['id' => 1, 'name' => 'Ada']], [
 			'posts' => [new FetchedRow(['' => ['id' => 10, 'title' => 'Hello']], object: $post)],
-		], $user);
+		], $user, ['posts' => RelationLoadKnowledge::Full]);
 		$session->track($query, $compilation, [$row]);
 
 		self::assertNotNull($session->representations->trackedOf($user));
@@ -229,6 +230,13 @@ final class WritableQueryExportTest extends TestCase
 		$query->to('App\\User')->writable($this->session());
 	}
 
+	public function testDirectTrackingRequiresExplicitCoverageEvenForEmptyCollections(): void
+	{
+		$this->expectException(RuntimeException::class);
+		$this->expectExceptionMessage('coverage');
+		new FetchedRow(['' => ['id' => 1]], ['posts' => []], (object) ['id' => 1, 'posts' => []]);
+	}
+
 	public function testTrackAllReusesCompiledTemplateForRelatedSchemas(): void
 	{
 		$registry = $this->makeRegistry();
@@ -246,16 +254,17 @@ final class WritableQueryExportTest extends TestCase
 		$session->track($query, $compilation, [
 			new FetchedRow(['' => ['id' => 1, 'name' => 'Ada']], [
 				'posts' => [new FetchedRow(['' => ['id' => 10, 'title' => 'Hello']], object: $first->posts[0])],
-			], $first),
+			], $first, ['posts' => RelationLoadKnowledge::Full]),
 			new FetchedRow(['' => ['id' => 2, 'name' => 'Grace']], [
 				'posts' => [new FetchedRow(['' => ['id' => 11, 'title' => 'World']], object: $second->posts[0])],
-			], $second),
+			], $second, ['posts' => RelationLoadKnowledge::Full]),
 		]);
 
 		$firstState = $session->representations->trackedOf($first);
 		$secondState = $session->representations->trackedOf($second);
 		self::assertInstanceOf(TrackedRepresentation::class, $firstState);
 		self::assertInstanceOf(TrackedRepresentation::class, $secondState);
+		self::assertSame(RelationLoadKnowledge::Full, $secondState->relationBaselines['posts']['coverage']);
 
 		self::assertSame(
 			$firstState->schema->getRelation('posts')->getRelatedSchema(),

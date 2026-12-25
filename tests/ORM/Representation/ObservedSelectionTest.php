@@ -217,7 +217,7 @@ final class ObservedSelectionTest extends TestCase
 		$dto = (object) ['id' => 1, 'images' => [$child]];
 		$rows = [new FetchedRow(['' => ['id' => 1]], [
 			'images' => [new FetchedRow(['' => ['id' => 14, 'caption' => 'a']], object: $child)],
-		], $dto)];
+		], $dto, ['images' => Coverage::Full])];
 		$slice = ['fields' => ['postId'], 'values' => [1], 'coverage' => Coverage::Full];
 		$observations = [
 			['collection' => $images, 'rows' => [['id' => 14, 'postId' => 1]], 'slices' => [$slice]],
@@ -263,7 +263,7 @@ final class ObservedSelectionTest extends TestCase
 				new FetchedRow(['' => ['id' => 14, 'caption' => 'first']], object: $child),
 				new FetchedRow(['' => ['id' => 16, 'caption' => 'second']], object: $child),
 			],
-		], $owner)];
+		], $owner, ['images' => Coverage::Full])];
 		$observations = [[
 			'collection' => $images,
 			'rows' => [['id' => 14, 'postId' => 1], ['id' => 16, 'postId' => 1]],

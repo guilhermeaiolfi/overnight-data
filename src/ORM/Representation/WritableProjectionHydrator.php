@@ -217,7 +217,10 @@ final readonly class WritableProjectionHydrator
 			$coverage = $row?->coverage[$relPath] ?? RelationCoverage::Unknown;
 
 			if ($relSchema->isMany()) {
-				$items = is_array($properties[$relPath]) ? $properties[$relPath] : [];
+				$items = $properties[$relPath] ?? [];
+				if (! is_array($items)) {
+					throw new RuntimeException("To-many relation '{$relPath}' must be an array or null.");
+				}
 				$childRecords = [];
 				$memberClass = null;
 				$ordered = $row?->childrenFor($relPath, $items);

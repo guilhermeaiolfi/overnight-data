@@ -10,11 +10,10 @@ use ON\Data\Database\Exception\UnsupportedQueryException;
 use ON\Data\Query\Expression\AliasedExpression;
 use ON\Data\Query\Expression\DeferredRef;
 use ON\Data\Query\Expression\FieldRef;
-use ON\Data\Query\Expression\FunctionCallExpression;
 use ON\Data\Query\Expression\StarExpression;
 use ON\Data\Query\Expression\ValueExpressionInterface;
-use ON\Data\Query\Expression\ValueOperationExpression;
 use ON\Data\Query\QuerySourceInterface;
+use function ON\Data\Query\scalarInputs;
 use ON\Data\Query\SourceMap;
 use ON\Data\Query\Tag\TaggableItemTrait;
 use ON\Data\Query\Tag\TagSet;
@@ -82,10 +81,8 @@ final readonly class SelectionItem
 		if ($value instanceof FieldRef && $value->getSourceRelation() !== null && $value->getSource() !== $level) {
 			throw UnsupportedQueryException::forReason('An exposed field must be selected on its own relation.');
 		}
-		if ($value instanceof ValueOperationExpression || $value instanceof FunctionCallExpression) {
-			foreach ($value->getArguments() as $argument) {
-				self::assertValueSource($argument, $level);
-			}
+		foreach (scalarInputs($value) as $argument) {
+			self::assertValueSource($argument, $level);
 		}
 	}
 
