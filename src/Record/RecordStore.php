@@ -8,7 +8,6 @@ use function array_combine;
 use function array_diff;
 use function array_key_last;
 use function array_replace;
-use function array_reverse;
 use function array_values;
 use Closure;
 use function count;
@@ -59,8 +58,7 @@ final class RecordStore implements RecordIndexInterface
 	/** @var array<int, array{position: int, unique: array<string, string>, secondary: array<string, string>}> */
 	private array $indexedKeysByOid = [];
 
-	/** @var array<int|string, Closure(): void>|null First change to each record, membership or slice in the current scope. */
-	private ?array $journal = null;
+	private ?RecordStoreJournal $journal = null;
 
 	/** @var ?Closure(Key): void */
 	private ?Closure $checkUnpublishedIdentity = null;
@@ -111,30 +109,23 @@ final class RecordStore implements RecordIndexInterface
 		$parent = $this->journal;
 		$collections = $this->collections;
 		$indexes = $this->declaredIndexes;
-		$this->journal = [];
+		$scope = $this->journal = new RecordStoreJournal();
 
 		try {
 			$result = $operation();
+			$parent?->absorb($scope);
+
+			return $result;
 		} catch (Throwable $error) {
-			foreach (array_reverse($this->journal) as $restore) {
-				$restore();
-			}
-			$this->journal = $parent;
+			$scope->rollback();
 			$this->collections = $collections;
 			$this->declaredIndexes = $indexes;
 			$this->rebuildIndexes();
 
 			throw $error;
+		} finally {
+			$this->journal = $parent;
 		}
-
-		if ($parent !== null) {
-			foreach ($this->journal as $key => $restore) {
-				$parent[$key] ??= $restore;
-			}
-		}
-		$this->journal = $parent;
-
-		return $result;
 	}
 
 	/** Rebuild only on rollback so successful reads never copy the full index maps. */
@@ -160,13 +151,6 @@ final class RecordStore implements RecordIndexInterface
 		return $id;
 	}
 
-	private function remember(Record $record): void
-	{
-		if ($this->journal !== null) {
-			$this->journal[spl_object_id($record)] ??= $record->checkpoint();
-		}
-	}
-
 	/** Publica somente recortes concluídos. Cada observação reúne todos os lotes de um ramo. */
 	public function observe(array $observations): void
 	{
@@ -184,7 +168,7 @@ final class RecordStore implements RecordIndexInterface
 						if (isset($seen[spl_object_id($record)])) {
 							continue;
 						}
-						$this->remember($record);
+						$this->journal?->remember($record);
 						// A tupla antiga deixou de fazer parte do recorte. Não inferir DELETE.
 						if ($collection->hasPrimaryKey() && array_diff(
 							self::canonicalFields($collection, $fields),
@@ -285,7 +269,7 @@ final class RecordStore implements RecordIndexInterface
 			}
 		}
 
-		$this->remember($record);
+		$this->journal?->remember($record);
 		$record->confirmValues($confirmedFields);
 		$this->index($record);
 
@@ -309,7 +293,7 @@ final class RecordStore implements RecordIndexInterface
 	public function remove(Record $record): void
 	{
 		$this->assertCanPublishRead();
-		$this->remember($record);
+		$this->journal?->remember($record);
 		$this->detach($record, downgradeFullSlices: false);
 		$record->markDeleted();
 	}
@@ -330,12 +314,9 @@ final class RecordStore implements RecordIndexInterface
 		}
 
 		// Only a removal needs the previous membership order. Appends undo individually.
-		if ($this->journal !== null && ! isset($this->journal["order:$collectionId"])) {
-			$rows = $this->records[$collectionId] ?? [];
-			$this->journal["order:$collectionId"] = function () use ($collectionId, $rows): void {
-				$this->records[$collectionId] = $rows;
-			};
-		}
+		$this->journal?->beforeRemoval($collectionId, $this->records[$collectionId] ?? [], function (array $rows) use ($collectionId): void {
+			$this->records[$collectionId] = $rows;
+		});
 		$this->deindex($record);
 		unset($this->records[$collectionId][$oid]);
 	}
@@ -463,16 +444,14 @@ final class RecordStore implements RecordIndexInterface
 		if ($previous === $coverage) {
 			return;
 		}
-		if ($this->journal !== null) {
-			$key = "slice:$id:" . strlen($spec) . ":$spec$tuple";
-			$this->journal[$key] ??= function () use ($id, $spec, $tuple, $previous): void {
-				if ($previous === RelationCoverage::Unknown) {
-					unset($this->sliceCoverage[$id][$spec][$tuple]);
-				} else {
-					$this->sliceCoverage[$id][$spec][$tuple] = $previous;
-				}
-			};
-		}
+		$this->journal?->beforeCoverageChange($id, $spec, $tuple, function () use ($id, $spec, $tuple, $previous): void {
+			$this->writeCoverage($id, $spec, $tuple, $previous);
+		});
+		$this->writeCoverage($id, $spec, $tuple, $coverage);
+	}
+
+	private function writeCoverage(int $id, string $spec, string $tuple, RelationCoverage $coverage): void
+	{
 		if ($coverage === RelationCoverage::Unknown) {
 			unset($this->sliceCoverage[$id][$spec][$tuple]);
 		} else {
@@ -517,9 +496,9 @@ final class RecordStore implements RecordIndexInterface
 		$id = $this->collectionId($collection);
 		if ($this->journal !== null && isset($this->sliceCoverage[$id])) {
 			$previous = $this->sliceCoverage[$id];
-			$this->journal["coverage:$id"] ??= function () use ($id, $previous): void {
+			$this->journal->beforeInvalidation($id, function () use ($id, $previous): void {
 				$this->sliceCoverage[$id] = $previous;
-			};
+			});
 		}
 		unset($this->sliceCoverage[$id]);
 	}
@@ -631,11 +610,9 @@ final class RecordStore implements RecordIndexInterface
 		$position = $this->indexedKeysByOid[$oid]['position'] ?? $this->nextPosition++;
 		$this->deindex($record);
 		if (! isset($this->records[$collectionId][$oid])) {
-			if ($this->journal !== null) {
-				$this->journal["add:$oid"] ??= function () use ($collectionId, $oid): void {
-					unset($this->records[$collectionId][$oid]);
-				};
-			}
+			$this->journal?->beforeAppend($oid, function () use ($collectionId, $oid): void {
+				unset($this->records[$collectionId][$oid]);
+			});
 			$this->records[$collectionId][$oid] = $record;
 		}
 		$this->seedDeclaredIndexes($col);
