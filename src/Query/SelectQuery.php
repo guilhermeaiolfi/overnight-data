@@ -215,7 +215,7 @@ final class SelectQuery implements QuerySourceInterface
 		$relation->getSelections()->clear();
 		$relation->select($relation->all());
 
-		$fields = $relation->getOrigin()->firstKeys()->getLeftFields();
+		$fields = $relation->getOrigin()->ownerKeyPairing()->getLeftFields();
 		if (count($fields) !== count($tuple) || ! array_is_list($tuple)) {
 			throw new InvalidArgumentException('Expected the complete, ordered relation key.');
 		}

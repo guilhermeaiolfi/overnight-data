@@ -2,6 +2,8 @@
 
 ## Compiled representation nodes
 
+`RelationOrigin::resolveStep($index, $sourceValues)` replaces `link()`. Only a row-dependent step needs source values. The eager `fixedLinks()` method is removed. Use `navigationPath()` for key-based traversal and `ownerKeyPairing()` for the owner's correlation keys. These replace `navigationLinks()` and `firstKeys()` respectively.
+
 Dynamic relation reads now accept [explicit destination paths](docs/query/relation-loading.md#morphto). Custom dynamic loaders using `LoadRuntime::targetQuery()` receive a scoped query. Use `targetRows()` to iterate pairs of private identities and public results. A `ResultRecord` can carry the assembled destination projection in its second argument. Dynamic definitions can declare extra resolver inputs through `RelationResolverInputs`.
 
 [Object nodes](docs/orm/representation-schema.md#named-nodes) now group real fields. Existing grouped fields on writable DTOs participate in sync according to their source permissions. Keep read-only calculations in `ComputedNode`. `ObjectNode` no longer implements that interface. Use `FieldNode`, `CollectionNode` and `RootNode` to declare a reusable schema.

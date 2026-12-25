@@ -53,7 +53,7 @@ abstract class AbstractLoader implements LoaderInterface
 		$source = $relation->getParentSource();
 
 		try {
-			$keyPairing = $relation->getOrigin()->firstKeys();
+			$keyPairing = $relation->getOrigin()->ownerKeyPairing();
 		} catch (LogicException) {
 			throw RelationLoaderException::relationKeysIncomplete($relation);
 		}
@@ -84,7 +84,7 @@ abstract class AbstractLoader implements LoaderInterface
 		$target = $parentQuery->related($relation->getCollection());
 
 		RelationKeyQuery::correlateRightToLeft(
-			$relation->getOrigin()->firstKeys(),
+			$relation->getOrigin()->ownerKeyPairing(),
 			$target,
 			$target,
 			$relation->getParentRelation() ?? $parentQuery,
@@ -107,7 +107,7 @@ abstract class AbstractLoader implements LoaderInterface
 	protected function collectByKeyPairing(RelationLoadBranch $branch, LoadRuntime $runtime): void
 	{
 		$relation = $branch->getRelationRef();
-		$pairing = $relation->getOrigin()->firstKeys();
+		$pairing = $relation->getOrigin()->ownerKeyPairing();
 		$leftFields = $pairing->getLeftFields();
 		$rightFields = $pairing->getRightFields();
 		$runtime->collectWith($branch, new KeyPairCollector($leftFields, $rightFields));

@@ -334,7 +334,7 @@ final class RecordStore implements RecordIndexInterface
 
 	public function followOrigin(Record $owner, RelationOrigin $origin): array
 	{
-		$links = $origin->navigationLinks();
+		$links = $origin->navigationPath();
 		if ($links === []) {
 			return ['members' => [], 'coverage' => RelationCoverage::Unknown];
 		}

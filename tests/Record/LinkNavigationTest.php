@@ -40,7 +40,11 @@ final class LinkNavigationTest extends TestCase
 		$people = $defs->build()->getCollection('people');
 		$relation = $people->getRelation('threeUp');
 		$origin = new RelationOrigin($relation);
-		self::assertCount(3, $origin->fixedLinks());
+		self::assertSame([
+			$relation->resolveSchema(),
+			$people->getRelation('twoUp')->resolveSchema(),
+			$people->getRelation('manager')->resolveSchema(),
+		], $origin->navigationPath());
 		self::assertSame(['id', 'managerId'], $origin->observationFields(1));
 		$store = new RecordStore();
 		$owner = $store->ingest($people, ['id' => 1, 'managerId' => 2]);
@@ -81,9 +85,11 @@ final class LinkNavigationTest extends TestCase
 		self::assertFalse($ref->hasFixedTarget());
 		$origin = $ref->getOrigin();
 		self::assertSame(['id', 'kind', 'subjectId'], $origin->observationFields(0));
-		self::assertSame($people, $origin->link(1, ['kind' => 'person'])->target);
+		self::assertSame($people, $origin->resolveStep(1, ['kind' => 'person'])->target);
+		self::assertSame([], $origin->navigationPath());
 		$this->expectException(InvalidSchemaException::class);
-		$origin->fixedLinks();
+		$this->expectExceptionMessage("Relation 'subject' requires its source row");
+		$origin->resolveStep(1);
 	}
 
 	public function testPivotLoaderRejectsThirdStepAndNavigationRespectsIntermediateFilters(): void

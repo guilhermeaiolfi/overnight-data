@@ -78,7 +78,7 @@ final readonly class RelationOrigin
 			}
 			$field = new RepresentationFieldSchema(
 				$path ?? $name,
-				$this->link($index)->target,
+				$this->resolveStep($index)->target,
 				$name,
 				writable: $step->getExposedFields()[$name],
 				sourcePath: $this->sourcePath($index),
@@ -105,7 +105,7 @@ final readonly class RelationOrigin
 	/** @return list<string> Identity and incoming/outgoing keys for an observed record at this step. */
 	public function observationFields(int $index): array
 	{
-		$link = $this->link($index);
+		$link = $this->resolveStep($index);
 		$target = $link->target;
 		$outgoing = isset($this->steps[$index + 1]) ? $this->inputFields($index + 1) : [];
 
@@ -122,7 +122,7 @@ final readonly class RelationOrigin
 		$step = $this->steps[$index] ?? throw new InvalidSchemaException("Unknown origin step '{$index}'.");
 		$keys = [];
 		if ($step instanceof RelationSchemaResolverInterface) {
-			$keys = $step->isDynamic() ? $step->getInnerKeys() : $this->link($index)->keys->getLeftFields();
+			$keys = $step->isDynamic() ? $step->getInnerKeys() : $this->resolveStep($index)->keys->getLeftFields();
 		}
 		$inputs = $step instanceof RelationResolverInputs ? $step->getResolverFields() : [];
 
@@ -139,22 +139,25 @@ final readonly class RelationOrigin
 			? $this->observationFields($last) : [];
 	}
 
-	public function firstKeys(): RelationKeyPairing
+	public function ownerKeyPairing(): RelationKeyPairing
 	{
 		$first = $this->steps[0];
 
 		return $first instanceof RelationSchemaResolverInterface && ! $first->isDynamic()
-			? $first->resolveSchema()->keys : RelationTarget::requireFixed($first)->getKeyPairing();
+			? $this->resolveStep(0)->keys : RelationTarget::requireFixed($first)->getKeyPairing();
 	}
 
 	/** Resolve a step using values of its own source row. */
-	public function link(int $index, array $values = []): RelationSchema
+	public function resolveStep(int $index, ?array $sourceValues = null): RelationSchema
 	{
-		$step = $this->steps[$index] ?? null;
+		$step = $this->steps[$index] ?? throw new InvalidSchemaException("Unknown origin step '{$index}'.");
 		if (! $step instanceof RelationSchemaResolverInterface) {
-			throw new InvalidSchemaException('This origin step does not describe a structural link.');
+			throw new InvalidSchemaException("Relation '{$step->getName()}' does not provide a relation schema.");
 		}
-		$link = $step->resolveSchema($values);
+		if ($sourceValues === null && $step->isDynamic()) {
+			throw new InvalidSchemaException("Relation '{$step->getName()}' requires its source row to resolve the target.");
+		}
+		$link = $step->resolveSchema($sourceValues ?? []);
 		$next = $this->steps[$index + 1] ?? null;
 		if ($link->source !== $step->getParent() || ($next !== null && $link->target !== $next->getParent())) {
 			throw new InvalidSchemaException("Disconnected result origin at '{$step->getName()}'.");
@@ -173,38 +176,24 @@ final readonly class RelationOrigin
 	 *
 	 * @return list<RelationSchema> Empty when structural navigation would be unsound.
 	 */
-	public function navigationLinks(): array
+	public function navigationPath(): array
 	{
 		if (! $this->hasFixedTarget()) {
 			return [];
 		}
-		foreach ($this->steps as $step) {
+		$path = [];
+		$many = false;
+		foreach ($this->steps as $index => $step) {
 			if (! $step instanceof RelationSchemaResolverInterface || $step->isDynamic()
 				|| ($step instanceof RelationResultSourceInterface && $step->hasResultFilter())
 				|| $step->getWhere() !== [] || $step->getOrderBy() !== []) {
 				return [];
 			}
-		}
-		$links = $this->fixedLinks();
-		$many = false;
-		foreach ($links as $link) {
-			$many = $many || $link->cardinality->isMany();
+			$schema = $this->resolveStep($index);
+			$path[] = $schema;
+			$many = $many || $schema->cardinality->isMany();
 		}
 
-		return $many === $this->steps[0]->getCardinality()->isMany() ? $links : [];
-	}
-
-	/** @return non-empty-list<RelationSchema> All structural steps resolvable without a source row. */
-	public function fixedLinks(): array
-	{
-		$links = [];
-		foreach ($this->steps as $index => $step) {
-			if (! $step instanceof RelationSchemaResolverInterface || $step->isDynamic()) {
-				throw new InvalidSchemaException("Relation '{$step->getName()}' has no fixed structural link.");
-			}
-			$links[] = $this->link($index);
-		}
-
-		return $links;
+		return $many === $this->steps[0]->getCardinality()->isMany() ? $path : [];
 	}
 }

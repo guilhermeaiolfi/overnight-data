@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 namespace ON\Data\Query\Relation\Loader;
 
-use LogicException;
 use ON\Data\Definition\Relation\M2MRelation;
+use ON\Data\Definition\Relation\RelationSchema;
 use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\JoinType;
 use ON\Data\Query\QuerySourceInterface;
@@ -34,17 +34,14 @@ final class M2MLoader extends AbstractLoader
 			throw RelationLoaderException::joinedLoadingNotImplemented($relation);
 		}
 
-		$definition = $this->definition($relation);
-
-		$this->assertThrough($relation, $definition);
-		[$toPivot, $toTarget] = $relation->getOrigin()->fixedLinks();
+		[$toPivot, $toTarget] = $this->pivotPath($relation);
 		$parentToThrough = $toPivot->keys;
 		$throughToTarget = $toTarget->keys;
 
 		$query = $runtime->createQuery($toTarget->target);
 		$throughSource = $query->join(
 			$toPivot->target,
-			$definition->isNullable() ? JoinType::LEFT : JoinType::INNER,
+			$relation->getDefinition()->isNullable() ? JoinType::LEFT : JoinType::INNER,
 			$this->throughJoinName($relation, $query),
 		);
 
@@ -174,13 +171,10 @@ final class M2MLoader extends AbstractLoader
 	{
 		$this->assertSupportedRelationConstraints($relation);
 
-		$definition = $this->definition($relation);
-
-		$this->assertThrough($relation, $definition);
-		[$toPivot, $toTarget] = $relation->getOrigin()->fixedLinks();
+		[$toPivot, $toTarget] = $this->pivotPath($relation);
 
 		$source = $relation->getParentSource();
-		$type = $definition->isNullable() ? JoinType::LEFT : JoinType::INNER;
+		$type = $relation->getDefinition()->isNullable() ? JoinType::LEFT : JoinType::INNER;
 		$query = $relation->getQuery();
 
 		$throughSource = $query->join(
@@ -208,9 +202,7 @@ final class M2MLoader extends AbstractLoader
 
 	public function correlate(RelationRef $relation): SelectQuery
 	{
-		$definition = $this->definition($relation);
-		$this->assertThrough($relation, $definition);
-		[$toPivot, $toTarget] = $relation->getOrigin()->fixedLinks();
+		[$toPivot, $toTarget] = $this->pivotPath($relation);
 		$parentQuery = $relation->getQuery();
 		$target = $parentQuery->related($toTarget->target);
 		$leftSource = $relation->getParentRelation() ?? $parentQuery;
@@ -261,27 +253,23 @@ final class M2MLoader extends AbstractLoader
 		return $pivot;
 	}
 
-	private function assertThrough(RelationRef $relation, M2MRelation $definition): void
-	{
-		try {
-			$through = $definition->getThrough();
-		} catch (LogicException) {
-			throw RelationLoaderException::missingThrough($relation);
-		}
-		$this->assertOriginLength($relation, 2);
-		if ($through->getWhere() !== []) {
-			throw RelationLoaderException::throughWhereNotSupported($relation);
-		}
-	}
-
-	private function definition(RelationRef $relation): M2MRelation
+	/** @return array{RelationSchema, RelationSchema} Owner to pivot, then pivot to target. */
+	private function pivotPath(RelationRef $relation): array
 	{
 		$definition = $relation->getDefinition();
 		if (! $definition instanceof M2MRelation) {
 			throw RelationLoaderException::malformedThrough($relation, 'does not use an M2M relation definition.');
 		}
+		if (! $definition->hasThrough()) {
+			throw RelationLoaderException::missingThrough($relation);
+		}
+		$this->assertOriginLength($relation, 2);
+		if ($definition->hasResultFilter()) {
+			throw RelationLoaderException::throughWhereNotSupported($relation);
+		}
+		$origin = $relation->getOrigin();
 
-		return $definition;
+		return [$origin->resolveStep(0), $origin->resolveStep(1)];
 	}
 
 	private function throughJoinName(RelationRef $relation, SelectQuery $query): string
