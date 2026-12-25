@@ -116,6 +116,8 @@ Pass the same `OperationContext` to `forCollection($collection, $context)` and `
 
 ## Naming model
 
+When two logical fields share a column, field permissions apply to both names. For example, if `title` and `internalTitle` share a value, a policy granting only `title` cannot expose it. Wildcard reads omit both names, and an explicit selection is denied. Writes also require permission for both names.
+
 Field names and relation names share one member namespace within each collection (`DefinitionNameConflictException` on collision).
 
 - Names must be non-empty, non-whitespace strings and are preserved verbatim.

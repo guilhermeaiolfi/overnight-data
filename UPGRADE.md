@@ -2,6 +2,8 @@
 
 ## Query projections
 
+Policies must grant access to every logical alias of a shared column. A restricted alias excludes that value from wildcard reads and prevents explicit reads or writes through another alias.
+
 Root `select()` and `selectTagged()` now accept logical field names as strings. Query object hydration preserves dotted aliases as literal properties. Read `as('details.rank')` as `$item->{'details.rank'}` or select an explicit `ObjectSelection` for nested output. Standalone mapper defaults are unchanged.
 
 Structured `orders.products` reads now return one item per keyed `order_items` record, even for `select('name')` and default fields. Previously those reads collapsed repeated products unless an exposed field was selected. Offset and limit count the same items per owner. `detach($item)` uses the exact loaded row. `replace([10])` preserves repeated items for retained products. Unkeyed through collections still return distinct destinations and cannot identify an exact row.
