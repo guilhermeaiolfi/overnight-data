@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\ORM\Relation;
 
+use InvalidArgumentException;
 use ON\Data\Definition\Definitions;
 use ON\Data\ORM\Persistence\Session;
 use ON\Database\Database;
@@ -36,6 +37,54 @@ final class ReplacementOrderTest extends TestCase
 		self::assertSame($expected, array_column($owner->items, 'id'));
 		$session->flush();
 		self::assertSame($expected, $this->stored($session));
+	}
+
+	public function testLastReplacementObservesItsOwnLocalMembership(): void
+	{
+		[$session, $owner, $items] = $this->fixture();
+		$handle = $session->relation($owner, 'items');
+		$handle->replace([10]);
+		$owner->items[] = $items[13];
+		$handle->replace([12, 11]);
+		$owner->items[] = $items[12];
+		array_pop($owner->items);
+		self::assertTrue($session->flush());
+		self::assertSame([11, 12], $this->stored($session));
+		self::assertSame([12, 11], array_column($owner->items, 'id'));
+	}
+
+	public function testRetryRecomputesEditsFromTheOriginalReplacement(): void
+	{
+		[$session, $owner, $items] = $this->fixture();
+		$session->relation($owner, 'items')->replace([11, 12]);
+		$owner->items[] = $items[13];
+		self::assertFalse($session->flush(forceRollback: true));
+		self::assertSame([10, 11], $this->stored($session));
+
+		array_pop($owner->items);
+		array_pop($owner->items);
+		self::assertTrue($session->flush());
+		self::assertSame([12], $this->stored($session));
+		self::assertSame([$items[12]], $owner->items);
+	}
+
+	public function testInvalidatingANewTargetCancelsTheWholeReplacement(): void
+	{
+		[$session, $owner, $items] = $this->fixture();
+		$collection = $session->representations->recordOf($items[10])->collection;
+		$new = $session->create(['id' => 14, 'label' => 'new'], $collection);
+		$session->relation($owner, 'items')->replace([12, $new]);
+		$items[10]->label = 'updated';
+
+		try {
+			$new->identity(15);
+			self::fail('A conflicting identity must invalidate the new target.');
+		} catch (InvalidArgumentException $error) {
+			self::assertStringContainsString('Conflicting identity', $error->getMessage());
+		}
+		self::assertTrue($session->flush());
+		self::assertSame([10, 11], $this->stored($session));
+		self::assertSame([['label' => 'updated']], $session->database()->fetchAll('SELECT label FROM items WHERE id IN (10, 14, 15)'));
 	}
 
 	public function testLocalRemovalAfterReplacementRemovesKeptMember(): void
