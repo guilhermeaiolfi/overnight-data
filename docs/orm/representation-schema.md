@@ -5,7 +5,7 @@ Canonical spec for `RepresentationSchema`: durable **path + provenance** for a r
 Related history (do not treat as competing specs):
 
 - [`../architecture/decisions/0002-fetch-loadbranch-vs-place-schema.md`](../architecture/decisions/0002-fetch-loadbranch-vs-place-schema.md) — accepted: fetch (`LoadBranch`) vs schema paths
-- [`../architecture/proposals/0001-representation-schema-as-reusable-model.md`](../architecture/proposals/0001-representation-schema-as-reusable-model.md) — reusable shape / `query($schema)` reopen (schema landed; reopen still open)
+- [`../architecture/proposals/0001-representation-schema-as-reusable-model.md`](../architecture/proposals/0001-representation-schema-as-reusable-model.md) — reusable shape / `query($schema)` reopen (implemented)
 - [`../architecture/proposals/archive/0002-recursive-projection-levels.md`](../architecture/proposals/archive/0002-recursive-projection-levels.md) — archived: root/nested selection parity
 - [`../architecture/proposals/archive/0003-load-graph-and-schema-as-place.md`](../architecture/proposals/archive/0003-load-graph-and-schema-as-place.md) — archived implementation history for the fetch/path split
 
@@ -25,7 +25,7 @@ It is separate from:
 | Concern | Owner |
 |---|---|
 | Table/column/relation metadata | Definition `Collection` |
-| Authoring + fetch (SQL, JOIN/SEPARATE, INTERNAL/SQL_ONLY) | `SelectQuery` / `SelectionList` / `LoadBranch` |
+| Selections and loading (SQL, JOIN/SEPARATE, INTERNAL/SQL_ONLY) | `SelectQuery` / `SelectionList` / `LoadBranch` |
 | Instance tracking | `TrackedRepresentation` |
 | Hydration naming only | Mapper |
 
@@ -42,9 +42,9 @@ Every entry has a local name. Objects keep the current occurrence. Relations sta
 ```text
 RepresentationSchema
   collection
-  nodes[path] → RepresentationFieldSchema
-              → RepresentationRelationSchema → nested RepresentationSchema
-              → RepresentationExpressionSchema
+  nodes[path] → FieldNode
+              → RelationNode → nested RepresentationSchema
+              → ExpressionNode
               → ObjectNode → named children
               → ComputedNode
 ```
@@ -61,31 +61,56 @@ Pass an immutable implementation of `ON\Data\Schema\ComputedNode` to `select()` 
 
 ### Named nodes
 
-The schema itself is the root. Give it a built collection and its children. In this example the relation exposes `position` on the membership.
+Select the fields you want to display. In this example the relation exposes `position` from the membership.
 
 ```php
-use ON\Data\Schema\{ObjectNode, RelationNode, RepresentationSchema};
-
 $schema = new RepresentationSchema($posts, [
     'id',
-    'authorName' => 'author.name',
     'author' => ['name'],
-    'tags' => [
-        'name',
-        'membership' => new ObjectNode(['rank' => 'position']),
-    ],
+    'tags' => ['name', 'rank' => 'position'],
 ]);
 
 $rows = $runtime->query($schema)->fetchAll();
 ```
 
-A string selects a logical field. A string key gives it an output name. A named child array selects a relation. `'author' => ['name']` is shorthand for `new RelationNode('author', ['name'])`. A relation definition from the same collection also works. Its cardinality determines whether each parent gets one object or a list. For row-dependent destinations, use a list of logical field paths such as `'subject' => ['author.name']`. Those selections are read-only and resolve for each encountered destination.
+The equivalent fluent selection uses the same logical fields.
 
-Use `FieldNode` to pass a field definition checked against its owner or to reuse a selection. `ObjectNode` can group fields, computations and other objects on the same item. Use a local name without dots for a grouped child. A group preserves each field's write policy.
+```php
+$query = $runtime->query($posts);
+$query->select('id');
+$query->author->select('name');
+$query->tags->select('name', $query->tags->position->as('rank'));
+```
 
-Opening the same schema twice yields independent queries. Subsequent `select()` calls obey the usual query rules and leave the original schema unchanged.
+The library resolves each name where it appears. The two `name` fields belong to different collections. Inspect the resulting nodes when you need to know where a value comes from.
 
-`getNodes()` returns the ordered shape. `getBindings()` indexes every bound node in this level. Query assembly, sync and reconciliation use the same `getGroupedPaths()` segments for object and array groups. A flat alias containing a dot stays a single key in arrays and objects. Access `as('membership.rank')` as `$item->{'membership.rank'}` on a `stdClass`. Use an explicit object node for `$item->membership->rank`. Use `$tags->select($tags->position->as('rank'))` to alias an exposed field in a query, or `'rank' => new FieldNode('position')` in a named child map. The bound field at `$schema->getRelation('tags')->getRelatedSchema()->getField('membership.rank')` belongs to post_tags. Changing the group name leaves the source path unchanged. See the [round-trip tests](../../tests/ORM/Persistence/RelationFieldTest.php).
+```php
+$tags = $schema->getRelation('tags')->getRelatedSchema();
+$rank = $tags->getField('rank');
+
+$rank->getFieldName();      // position
+$rank->getCollectionName(); // post_tags
+$rank->isWritable();        // false unless the definition opted in
+```
+
+A field definition can be passed directly in a child map. The schema checks that it belongs to the expected collection. A named child array selects a relation, whose definition determines whether the result is one object or a list. For a row-dependent destination use a list of logical paths such as `'subject' => ['author.name']`. Those selections are read-only and resolve for each encountered destination.
+
+Use `ObjectSelection` to group values on the same item. The object can mix fields from the target and its membership.
+
+```php
+$query->tags->select(new ObjectSelection('membership', 'name', rank: 'position'));
+$tags = $query->projection()->getRelation('tags')->getRelatedSchema();
+$group = $tags->getNodes()['membership'];
+assert($group->children['rank'] === $tags->getField('membership.rank'));
+```
+
+A dotted alias such as `as('membership.rank')` stays a single key. Read it as `$item->{'membership.rank'}`. A grouped child uses a local name without dots and appears as `$item->membership->rank`.
+
+Opening the same schema twice yields independent queries. Later `select()` calls leave the original schema unchanged.
+
+### Inside the schema
+
+`FieldSelection`, `RelationSelection` and `ObjectSelection` describe requests. `getNodes()` returns resolved children in presentation order. `getBindings()` indexes those same nodes, including grouped descendants. Query assembly, synchronization and reconciliation share the segments in `getGroupedPaths()`. `ComputedNode` can serve in both places because its implementation already supplies the calculation and its inputs.
 
 ### Rules
 
@@ -115,7 +140,7 @@ Prefer **filter helpers** (SelectionList-style), not overloading `getPaths()`:
 | `getPublicFields()` / `getImplicitFields()` / `getFieldsByRole()` | Fields by `RepresentationFieldRole` |
 | `getFieldPathsByRole()` | Field paths by role (no expressions / relations) |
 | `filterFields($predicate)` | Custom field subset |
-| `getWritableFieldSchemas()` / `getReadOnlyFieldSchemas()` | By writability |
+| `getWritableFieldSchemas()` | By writability |
 | `getFlatFieldPaths()` | Public fields with non-empty `sourcePath` |
 
 Do **not** make `getPaths()` mean “public only”; that loses the Implicit/collision universe. Call sites should use the helpers above instead of looping `getFields()` / `getPaths()` and checking `isPublic()` / `isImplicit()`.

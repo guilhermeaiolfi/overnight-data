@@ -19,8 +19,9 @@ use ON\Data\Query\SelectQuery;
 use ON\Data\Query\SourceMap;
 use ON\Data\Schema\ComputedNode;
 use ON\Data\Schema\FieldNode;
+use ON\Data\Schema\FieldSelection;
 use ON\Data\Schema\ObjectNode;
-use ON\Data\Schema\RepresentationFieldSchema;
+use ON\Data\Schema\ObjectSelection;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Schema\RepresentationSource;
 use ReflectionClass;
@@ -91,12 +92,12 @@ final class SchemaQueryBuilder
 		foreach ($schema->getNodes() as $node) {
 			$path = $node->getPath();
 			if ($selectScalars && ($node instanceof ComputedNode || $node instanceof ObjectNode)) {
-				$selections[] = $node;
+				$selections[] = $node instanceof ObjectNode ? self::objectSelection($level, $node, $path) : $node;
 
 				continue;
 			}
 
-			if ($selectScalars && $node instanceof RepresentationFieldSchema) {
+			if ($selectScalars && $node instanceof FieldNode) {
 				$field = $node;
 
 				if ($field->isImplicit()) {
@@ -104,16 +105,7 @@ final class SchemaQueryBuilder
 				}
 
 				if ($level instanceof RelationRef && RepresentationSource::isIntermediate($level->getRelationPath(), $field->getSourcePath())) {
-					$selection = new FieldNode($field->getFieldName(), as: $path);
-					$mapped = $selection->bind($level->getCollection(), $level->getRelationPath(), $path);
-					if ($mapped->getCollection() !== $field->getCollection()
-						|| $mapped->getSourcePath() !== $field->getSourcePath()
-						|| $mapped->getFieldName() !== $field->getFieldName()
-						|| $mapped->isWritable() !== $field->isWritable()
-						|| $mapped->shouldSkipWhenMissing() !== $field->shouldSkipWhenMissing()) {
-						throw new InvalidArgumentException("Cannot reopen modified relation field '{$path}'.");
-					}
-					$selections[] = $selection;
+					$selections[] = self::fieldSelection($level, $field, $path);
 
 					continue;
 				}
@@ -198,7 +190,41 @@ final class SchemaQueryBuilder
 		}
 	}
 
-	private static function schemaFieldRef(SelectQuery|RelationRef $level, RepresentationFieldSchema $schema): FieldRef
+	private static function objectSelection(SelectQuery|RelationRef $level, ObjectNode $group, string $name): ObjectSelection
+	{
+		$children = [];
+		foreach ($group->children as $key => $child) {
+			$children[$key] = match (true) {
+				$child instanceof FieldNode => self::fieldSelection($level, $child, $key),
+				$child instanceof ObjectNode => self::objectSelection($level, $child, $key),
+				default => $child,
+			};
+		}
+
+		return (new ObjectSelection($children))->named($name);
+	}
+
+	private static function fieldSelection(SelectQuery|RelationRef $level, FieldNode $field, string $alias): FieldSelection
+	{
+		$relation = $level instanceof RelationRef ? $level->getRelationPath() : null;
+		$source = $field->getSourcePath();
+		if ($relation !== null && RepresentationSource::isIntermediate($relation, $source)) {
+			$source = [];
+		}
+		$selection = new FieldSelection(implode('.', [...$source, $field->getFieldName()]), as: $alias);
+		$mapped = $selection->bind($level->getCollection(), $relation, $field->getPath());
+		if ($mapped->getCollection() !== $field->getCollection()
+			|| $mapped->getSourcePath() !== $field->getSourcePath()
+			|| $mapped->getFieldName() !== $field->getFieldName()
+			|| $mapped->isWritable() !== $field->isWritable()
+			|| $mapped->shouldSkipWhenMissing() !== $field->shouldSkipWhenMissing()) {
+			throw new InvalidArgumentException("Cannot reopen modified relation field '{$field->getPath()}'.");
+		}
+
+		return $selection;
+	}
+
+	private static function schemaFieldRef(SelectQuery|RelationRef $level, FieldNode $schema): FieldRef
 	{
 		$sourcePath = $schema->getSourcePath();
 		if ($schema->isReadOnly() || $schema->shouldSkipWhenMissing() !== ($sourcePath !== [])) {

@@ -6,8 +6,8 @@ namespace ON\Data\Query\Relation;
 
 use ON\Data\Query\Exception\RelationSelectionException;
 use ON\Data\Schema\ComputedNode;
+use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\ObjectNode;
-use ON\Data\Schema\RepresentationFieldSchema;
 
 /**
  * @phpstan-type ProjectedRow array{public: array<string, mixed>, identity: array<string, mixed>}
@@ -309,7 +309,7 @@ final class RelationOutputProcessor
 
 			return;
 		}
-		if ($sources !== [] && $node instanceof RepresentationFieldSchema && isset($sources[$node->getSourcePathKey()])) {
+		if ($sources !== [] && $node instanceof FieldNode && isset($sources[$node->getSourcePathKey()])) {
 			$item[$key] = $sources[$node->getSourcePathKey()][$node->getFieldName()];
 
 			return;

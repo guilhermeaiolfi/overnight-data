@@ -7,17 +7,17 @@ namespace Tests\ON\Data\ORM\State;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Definitions;
 use ON\Data\Schema\Exception\InvalidSchemaException;
-use ON\Data\Schema\RepresentationRelationSchema;
+use ON\Data\Schema\RelationNode;
 use ON\Data\Schema\RepresentationSchema;
 use PHPUnit\Framework\TestCase;
 
-final class RepresentationRelationSchemaTest extends TestCase
+final class RelationNodeTest extends TestCase
 {
 	public function testExposesStructuralRelationData(): void
 	{
 		$users = $this->users();
 		$relatedSchema = $this->related();
-		$schema = new RepresentationRelationSchema('posts', $users, 'posts', $relatedSchema, true);
+		$schema = new RelationNode('posts', $users, 'posts', $relatedSchema, true);
 
 		self::assertSame('posts', $schema->getPath());
 		self::assertSame($users, $schema->getOwnerCollection());
@@ -32,21 +32,21 @@ final class RepresentationRelationSchemaTest extends TestCase
 	{
 		$this->expectException(InvalidSchemaException::class);
 
-		new RepresentationRelationSchema('', $this->users(), 'posts', $this->related());
+		new RelationNode('', $this->users(), 'posts', $this->related());
 	}
 
 	public function testRejectsEmptyRelationName(): void
 	{
 		$this->expectException(InvalidSchemaException::class);
 
-		new RepresentationRelationSchema('posts', $this->users(), '', $this->related());
+		new RelationNode('posts', $this->users(), '', $this->related());
 	}
 
 	public function testDerivesCardinalityFromRelationDefinition(): void
 	{
 		$users = $this->users();
-		$posts = new RepresentationRelationSchema('posts', $users, 'posts', $this->related());
-		$profile = new RepresentationRelationSchema('profile', $users, 'profile', $this->related());
+		$posts = new RelationNode('posts', $users, 'posts', $this->related());
+		$profile = new RelationNode('profile', $users, 'profile', $this->related());
 
 		self::assertTrue($posts->isMany());
 		self::assertFalse($posts->isSingle());

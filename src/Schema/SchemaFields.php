@@ -10,7 +10,7 @@ use ON\Data\Definition\Collection\CollectionInterface;
 final class SchemaFields
 {
 	/**
-	 * @return list<RepresentationFieldSchema>
+	 * @return list<FieldNode>
 	 */
 	public static function defaultFields(CollectionInterface $collection): array
 	{
@@ -22,7 +22,7 @@ final class SchemaFields
 				continue;
 			}
 
-			$fields[] = new RepresentationFieldSchema(
+			$fields[] = new FieldNode(
 				$field->getName(),
 				$collection,
 				$field->getName(),
@@ -78,7 +78,7 @@ final class SchemaFields
 				continue;
 			}
 
-			$schema->addField(new RepresentationFieldSchema(
+			$schema->addField(new FieldNode(
 				self::identityPath($schema, $sourcePath, $fieldName),
 				$collection,
 				$fieldName,

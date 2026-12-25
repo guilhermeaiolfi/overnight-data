@@ -10,7 +10,7 @@ use ON\Data\Mapper\Exception\MappingException;
 use function ON\Data\Mapper\map;
 use ON\Data\Mapper\Mapping;
 use ON\Data\ORM\Exception\SyncException;
-use ON\Data\Schema\RepresentationRelationSchema;
+use ON\Data\Schema\RelationNode;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Schema\RepresentationSource;
 use Throwable;
@@ -69,7 +69,7 @@ final class RepresentationReader
 	 */
 	public function readItems(
 		object $source,
-		RepresentationRelationSchema $schema,
+		RelationNode $schema,
 		callable $error,
 	): array {
 		$value = $this->readPath($source, $schema->getPath());
@@ -104,7 +104,7 @@ final class RepresentationReader
 	 */
 	public function readTarget(
 		object $source,
-		RepresentationRelationSchema $schema,
+		RelationNode $schema,
 		callable $error,
 	): ?object {
 		$value = $this->readPath($source, $schema->getPath());
@@ -124,7 +124,7 @@ final class RepresentationReader
 	 */
 	public function readRelatedObjects(
 		object $source,
-		RepresentationRelationSchema $schema,
+		RelationNode $schema,
 		callable $error,
 	): array {
 		if ($schema->shouldSkipWhenMissing() && $this->resolvePath($source, $schema->getPath())[0] === 'missing') {

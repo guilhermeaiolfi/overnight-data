@@ -16,9 +16,9 @@ use ON\Data\Query\Exception\RelationSelectionException;
 use ON\Data\Query\Exception\UnknownQueryMemberException;
 use ON\Data\Schema\ComputedNode;
 use ON\Data\Schema\Exception\InvalidSchemaException;
-use ON\Data\Schema\FieldNode;
-use ON\Data\Schema\ObjectNode;
-use ON\Data\Schema\RelationNode;
+use ON\Data\Schema\FieldSelection;
+use ON\Data\Schema\ObjectSelection;
+use ON\Data\Schema\RelationSelection;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Database\Database;
 use PDO;
@@ -52,7 +52,7 @@ final class RelationFieldTest extends TestCase
 		self::assertSame(1, substr_count(implode(' ', $flat), 'sort_position'));
 		$pdo->statements = [];
 		$tags = $query->tags;
-		$tags->select('name', $tags->position->as('rank'), new ObjectNode('details', 'position'));
+		$tags->select('name', $tags->position->as('rank'), new ObjectSelection('details', 'position'));
 		self::assertSame([['name' => 'PHP', 'rank' => 1, 'details' => ['position' => 1]]], $query->fetchOne(1)['tags']);
 		self::assertSame($flat, $pdo->statements);
 		$pdo->statements = [];
@@ -61,7 +61,7 @@ final class RelationFieldTest extends TestCase
 		self::assertStringNotContainsString('sort_position', implode(' ', $pdo->statements));
 		foreach (['@', 'membership'] as $key) {
 			$pdo->statements = [];
-			$query->tags->select('name', new ObjectNode($key, 'position'));
+			$query->tags->select('name', new ObjectSelection($key, 'position'));
 			self::assertSame([['name' => 'PHP', $key => ['position' => 1]]], $query->fetchOne(1)['tags']);
 			self::assertSame($flat, $pdo->statements);
 		}
@@ -72,7 +72,7 @@ final class RelationFieldTest extends TestCase
 	public function testGroupedFieldsKeepTheirSourceAndWritePolicy(bool $writable): void
 	{
 		[$query, $session, $db] = $this->fixture($writable);
-		$query->tags->select('name', new ObjectNode('membership', 'position'));
+		$query->tags->select('name', new ObjectSelection('membership', 'position'));
 		$schema = $query->projection();
 		$items = $schema->getRelation('tags')->getRelatedSchema();
 		self::assertSame('post_tags', $items->getField('membership.position')->getCollectionName());
@@ -96,7 +96,7 @@ final class RelationFieldTest extends TestCase
 		$posts = $registry->getCollection('posts');
 		$schema = new RepresentationSchema($posts, [
 			'id',
-			new RelationNode('author', ['name']),
+			new RelationSelection('author', ['name']),
 			'tags' => [
 				'name',
 				'rank' => 'position',
@@ -134,7 +134,46 @@ final class RelationFieldTest extends TestCase
 		[, , , $second] = $this->fixture();
 		$foreign = $second->getCollection('posts')->getRelation('tags');
 		$this->expectException(InvalidSchemaException::class);
-		new RepresentationSchema($first->getCollection('posts'), [new RelationNode($foreign, ['name'])]);
+		new RepresentationSchema($first->getCollection('posts'), [new RelationSelection($foreign, ['name'])]);
+	}
+
+	public function testOneFieldRequestCanResolveAgainstIndependentRelations(): void
+	{
+		[, , $db, $registry] = $this->fixture();
+		$name = new FieldSelection('name');
+		$schema = new RepresentationSchema($registry->getCollection('posts'), [
+			'author' => ['writer' => $name],
+			'tags' => ['label' => $name],
+		]);
+
+		$writer = $schema->getRelation('author')->getRelatedSchema()->getField('writer');
+		$label = $schema->getRelation('tags')->getRelatedSchema()->getField('label');
+		self::assertSame('authors', $writer->getCollectionName());
+		self::assertSame('tags', $label->getCollectionName());
+		self::assertSame('name', $name->getPath());
+		self::assertSame([
+			'author' => ['writer' => 'Ada'],
+			'tags' => [['label' => 'PHP']],
+		], DataRuntime::fromDatabase($db)->query($schema)->fetchOne(1));
+	}
+
+	public function testGroupedTreeAndLookupShareTheSameResolvedFields(): void
+	{
+		[, , , $registry] = $this->fixture(true);
+		$schema = new RepresentationSchema($registry->getCollection('posts'), [
+			'tags' => [
+				'details' => new ObjectSelection([
+					'label' => 'name',
+					'meta' => new ObjectSelection(['rank' => 'position']),
+				]),
+			],
+		]);
+		$tags = $schema->getRelation('tags')->getRelatedSchema();
+		$details = $tags->getNodes()['details'];
+		self::assertSame($tags->getField('details.label'), $details->children['label']);
+		self::assertSame($tags->getField('details.meta.rank'), $details->children['meta']->children['rank']);
+		self::assertSame('post_tags', $tags->getField('details.meta.rank')->getCollectionName());
+		self::assertTrue($tags->getField('details.meta.rank')->isWritable());
 	}
 
 	public function testNamedNodesGroupFieldsAcrossSourcesAndReconcileSharedTargets(): void
@@ -144,12 +183,12 @@ final class RelationFieldTest extends TestCase
 		$tags = $registry->getCollection('tags');
 		$membership = $registry->getCollection('post_tags');
 		$schema = new RepresentationSchema($posts, [
-			'id' => new FieldNode($posts->getField('id')),
-			'authorName' => new FieldNode('author.name'),
-			'tags' => new RelationNode($posts->getRelation('tags'), [
-				'membership' => new ObjectNode([
-					'label' => new FieldNode($tags->getField('name')),
-					'meta' => new ObjectNode(['rank' => new FieldNode($membership->getField('position'))]),
+			'id' => $posts->getField('id'),
+			'authorName' => new FieldSelection('author.name'),
+			'tags' => new RelationSelection($posts->getRelation('tags'), [
+				'membership' => new ObjectSelection([
+					'label' => $tags->getField('name'),
+					'meta' => new ObjectSelection(['rank' => $membership->getField('position')]),
 				]),
 			]),
 		]);
@@ -169,7 +208,7 @@ final class RelationFieldTest extends TestCase
 	{
 		[, , $db, $registry] = $this->fixture();
 		$query = DataRuntime::fromDatabase($db)->forUser('reader')->query($registry->getCollection('posts'));
-		$query->tags->select(new ObjectNode('membership', 'name', new ObjectNode('details', 'position')));
+		$query->tags->select(new ObjectSelection('membership', 'name', new ObjectSelection('details', 'position')));
 		$this->expectException(AccessDeniedException::class);
 		$query->fetchOne(1);
 	}
@@ -200,7 +239,7 @@ final class RelationFieldTest extends TestCase
 	public function testNestedArrayGroupsPublishConfirmedValuesAndAdvanceBothBaselines(): void
 	{
 		[$query, $session, $db] = $this->fixture(true);
-		$query->tags->select(new ObjectNode('details', new ObjectNode('values', 'name', 'position')));
+		$query->tags->select(new ObjectSelection('details', new ObjectSelection('values', 'name', 'position')));
 		[$one, $two] = $query->to(stdClass::class)->writable($session)->fetchAll();
 		$tag = $two->tags[0];
 		$tag->details = ['values' => (array) $tag->details->values];
@@ -220,10 +259,11 @@ final class RelationFieldTest extends TestCase
 	{
 		[, $session, $db, $registry] = $this->fixture();
 		$query = DataRuntime::fromDatabase($db)->query($registry->getCollection('posts'));
-		$query->select(new ObjectNode('info', 'id', writer: new FieldNode('author.name')));
+		$query->select(new ObjectSelection('info', 'id', writer: new FieldSelection('author.name')));
 		$copy = $query->copy();
 		self::assertSame(['info' => ['id' => 1, 'writer' => 'Ada']], $copy->fetchOne(1));
-		$post = $query->to(stdClass::class)->writable($session)->fetchOne(1);
+		$reopened = DataRuntime::fromDatabase($db)->query($copy->projection());
+		$post = $reopened->to(stdClass::class)->writable($session)->fetchOne(1);
 		$post->info->writer = 'Changed';
 		self::assertTrue($session->flush());
 		self::assertSame(['info' => ['id' => 1, 'writer' => 'Changed']], $copy->fetchOne(1));
@@ -233,15 +273,19 @@ final class RelationFieldTest extends TestCase
 	{
 		[$query, , , $registry] = $this->fixture();
 		$author = $registry->getCollection('authors');
-		$query->tags->select(new ObjectNode('membership', new FieldNode($author->getField('name'))));
+		$query->tags->select(new ObjectSelection('membership', $author->getField('name')));
 		$this->expectException(InvalidSchemaException::class);
 		$query->projection();
 	}
 
-	public function testLiteralAliasCannotShadowGroupedFields(): void
+	#[TestWith([true])]
+	#[TestWith([false])]
+	public function testLiteralAliasCannotShadowGroupedFields(bool $groupFirst): void
 	{
 		[$query] = $this->fixture();
-		$query->select(new ObjectNode('info', 'id'), $query->id->as('info.id'));
+		$group = new ObjectSelection('info', 'id');
+		$alias = $query->id->as('info.id');
+		$query->select(...($groupFirst ? [$group, $alias] : [$alias, $group]));
 		$this->expectException(InvalidSchemaException::class);
 		$query->projection();
 	}
@@ -251,7 +295,7 @@ final class RelationFieldTest extends TestCase
 	public function testGroupsRespectExposedLogicalNames(string $field): void
 	{
 		[$query] = $this->fixture();
-		$query->tags->select(new ObjectNode('membership', $field));
+		$query->tags->select(new ObjectSelection('membership', $field));
 		$this->expectException(InvalidSchemaException::class);
 		$query->projection();
 	}

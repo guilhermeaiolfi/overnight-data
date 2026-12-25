@@ -46,7 +46,7 @@ final class RepresentationSource
 
 	/** @var list<string> */
 	private array $path;
-	/** @var list<RepresentationFieldSchema> */
+	/** @var list<FieldNode> */
 	private array $fields;
 
 	/**
@@ -59,7 +59,7 @@ final class RepresentationSource
 
 	/**
 	 * @param list<string> $path
-	 * @param list<RepresentationFieldSchema> $fields
+	 * @param list<FieldNode> $fields
 	 */
 	public function __construct(
 		array $path,
@@ -85,7 +85,7 @@ final class RepresentationSource
 
 	public function getPathKey(): string
 	{
-		return RepresentationFieldSchema::sourcePathKey($this->path);
+		return FieldNode::sourcePathKey($this->path);
 	}
 
 	public function getCollection(): CollectionInterface
@@ -94,7 +94,7 @@ final class RepresentationSource
 	}
 
 	/**
-	 * @return list<RepresentationFieldSchema>
+	 * @return list<FieldNode>
 	 */
 	public function getFields(): array
 	{
@@ -108,13 +108,13 @@ final class RepresentationSource
 
 	public function hasField(string $fieldName): bool
 	{
-		return $this->getBinding($fieldName) instanceof RepresentationFieldSchema;
+		return $this->getBinding($fieldName) instanceof FieldNode;
 	}
 
 	/**
 	 * First path of this collection field on this source.
 	 */
-	public function getBinding(string $fieldName): ?RepresentationFieldSchema
+	public function getBinding(string $fieldName): ?FieldNode
 	{
 		foreach ($this->fields as $field) {
 			if ($field->getFieldName() === $fieldName) {
@@ -145,7 +145,7 @@ final class RepresentationSource
 	 */
 	public static function fromRepresentationSchema(RepresentationSchema $schema): array
 	{
-		/** @var array<string, list<RepresentationFieldSchema>> $fieldsByPath */
+		/** @var array<string, list<FieldNode>> $fieldsByPath */
 		$fieldsByPath = [];
 		/** @var array<string, list<string>> $pathsByKey */
 		$pathsByKey = [];

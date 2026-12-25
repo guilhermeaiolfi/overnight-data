@@ -18,7 +18,7 @@ use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\Scope\ScopeSet;
 use function ON\Data\Query\x;
-use ON\Data\Schema\RepresentationFieldSchema;
+use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Support\SimpleServiceResolver;
 use ON\Database\Database;
@@ -114,7 +114,7 @@ final class RelationBaselinePreparationTest extends TestCase
 		self::assertIsObject($owner);
 		$replacement = (object) ['bio' => 'New'];
 		$schema = new RepresentationSchema($profiles);
-		$schema->addField(new RepresentationFieldSchema('bio', $profiles, 'bio'));
+		$schema->addField(new FieldNode('bio', $profiles, 'bio'));
 		$creation = $session->create($replacement, $schema);
 		$session->relation($owner, 'profile')->set($creation);
 		$session->flush();

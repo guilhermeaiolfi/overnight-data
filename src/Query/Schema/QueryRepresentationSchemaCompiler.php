@@ -18,13 +18,12 @@ use ON\Data\Query\Relation\LoadBranch;
 use ON\Data\Query\Relation\RelationRef;
 use ON\Data\Query\Selection\SelectionItem;
 use ON\Data\Query\SelectQuery;
-use ON\Data\Schema\ComputedNode;
 use ON\Data\Schema\Exception\InvalidSchemaException;
+use ON\Data\Schema\ExpressionNode;
 use ON\Data\Schema\FieldNode;
-use ON\Data\Schema\ObjectNode;
-use ON\Data\Schema\RepresentationExpressionSchema;
-use ON\Data\Schema\RepresentationFieldSchema;
-use ON\Data\Schema\RepresentationRelationSchema;
+use ON\Data\Schema\FieldSelection;
+use ON\Data\Schema\ProjectionSelection;
+use ON\Data\Schema\RelationNode;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Schema\SchemaFields;
 
@@ -57,20 +56,8 @@ final class QueryRepresentationSchemaCompiler
 		foreach ($level->getSelections()->getAll() as $selection) {
 			$expression = $selection->getExpression();
 
-			if ($expression instanceof FieldNode) {
-				$schema->addField($expression->bind($collection, $relationPath, $expression->getPath()));
-
-				continue;
-			}
-
-			if ($expression instanceof ObjectNode) {
-				$schema->addObject($expression, $relationPath);
-
-				continue;
-			}
-
-			if ($expression instanceof ComputedNode) {
-				$schema->addComputed($expression);
+			if ($expression instanceof ProjectionSelection) {
+				$schema->addSelection($expression, $relationPath);
 
 				continue;
 			}
@@ -94,7 +81,7 @@ final class QueryRepresentationSchemaCompiler
 
 			if ($inner instanceof FieldRef) {
 				$field = $this->fieldFromFieldRef($schema, $level, $inner, $publicPath, $forWrite);
-				if ($field instanceof RepresentationFieldSchema) {
+				if ($field instanceof FieldNode) {
 					$this->addFields($schema, [$field]);
 				}
 
@@ -102,7 +89,7 @@ final class QueryRepresentationSchemaCompiler
 			}
 
 			$compiledExpression = $this->expressionFromSelection($level, $selection);
-			if ($compiledExpression instanceof RepresentationExpressionSchema) {
+			if ($compiledExpression instanceof ExpressionNode) {
 				$this->addExpressions($schema, [$compiledExpression]);
 			}
 		}
@@ -126,7 +113,7 @@ final class QueryRepresentationSchemaCompiler
 				$schema->markReadOnly();
 			}
 			$relatedSchema = $child->hasFixedTarget() ? $this->compileLevel($child, $forWrite) : null;
-			$schema->addRelation(new RepresentationRelationSchema(
+			$schema->addRelation(new RelationNode(
 				$child->getName(),
 				$collection,
 				$child->getDefinition()->getName(),
@@ -155,7 +142,7 @@ final class QueryRepresentationSchemaCompiler
 		$paths = [];
 		foreach ($items as $item) {
 			$selection = $item->getExpression();
-			if (! $selection instanceof FieldNode || $selection->getFieldPath() !== $selection->getPath()) {
+			if (! $selection instanceof FieldSelection || $selection->getFieldPath() !== $selection->getPath()) {
 				throw new RelationLoaderException("Dynamic relation '{$relation->getName()}' requires field paths or its default selection.");
 			}
 			$paths[] = $selection->getPath();
@@ -165,12 +152,12 @@ final class QueryRepresentationSchemaCompiler
 	}
 
 	/**
-	 * @param list<RepresentationFieldSchema> $fields
+	 * @param list<FieldNode> $fields
 	 */
 	private function addFields(RepresentationSchema $schema, array $fields): void
 	{
 		foreach ($fields as $field) {
-			if (($schema->getNodes()[$field->getPath()] ?? null) instanceof RepresentationFieldSchema) {
+			if (($schema->getNodes()[$field->getPath()] ?? null) instanceof FieldNode) {
 				continue;
 			}
 
@@ -179,13 +166,13 @@ final class QueryRepresentationSchemaCompiler
 	}
 
 	/**
-	 * @param list<RepresentationExpressionSchema> $expressions
+	 * @param list<ExpressionNode> $expressions
 	 */
 	private function addExpressions(RepresentationSchema $schema, array $expressions): void
 	{
 		foreach ($expressions as $expression) {
 			$existing = $schema->getNodes()[$expression->getPath()] ?? null;
-			if ($existing instanceof RepresentationExpressionSchema || $existing instanceof RepresentationFieldSchema) {
+			if ($existing instanceof ExpressionNode || $existing instanceof FieldNode) {
 				continue;
 			}
 
@@ -199,7 +186,7 @@ final class QueryRepresentationSchemaCompiler
 		FieldRef $fieldRef,
 		string $publicPath,
 		bool $forWrite,
-	): ?RepresentationFieldSchema {
+	): ?FieldNode {
 		$source = $fieldRef->getSource();
 		if ($source instanceof Join) {
 			return null;
@@ -214,7 +201,7 @@ final class QueryRepresentationSchemaCompiler
 			$schema->markReadOnly();
 		}
 
-		return new RepresentationFieldSchema(
+		return new FieldNode(
 			$publicPath,
 			$collection,
 			$fieldRef->getName(),
@@ -226,7 +213,7 @@ final class QueryRepresentationSchemaCompiler
 	private function expressionFromSelection(
 		SelectQuery|RelationRef $level,
 		SelectionItem $selection,
-	): ?RepresentationExpressionSchema {
+	): ?ExpressionNode {
 		$expression = $selection->getExpression();
 		$publicPath = $selection->getSelectionKey();
 
@@ -239,7 +226,7 @@ final class QueryRepresentationSchemaCompiler
 			return null;
 		}
 
-		return new RepresentationExpressionSchema($publicPath, $expression, $level);
+		return new ExpressionNode($publicPath, $expression, $level);
 	}
 
 	/**

@@ -98,7 +98,7 @@ Removing a loaded item from the list or passing it to `$session->relation($post,
 Grouping is optional. Give the object any output name. The following selection yields an item like `{"name":"PHP","membership":{"position":1}}`. The same object can include fields from the shared target.
 
 ```php
-$query->tags->select('name', new ON\Data\Schema\ObjectNode('membership', 'position'));
+$query->tags->select('name', new ON\Data\Schema\ObjectSelection('membership', 'position'));
 ```
 
 On a writable object projection, `$post->tags[0]->membership->position` edits the membership only when the definition allows writes. See [named nodes](../orm/representation-schema.md#named-nodes) for the equivalent schema.

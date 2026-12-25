@@ -2,7 +2,7 @@
 
 ## Query projections
 
-Root `select()` and `selectTagged()` now accept logical field names as strings. Query object hydration preserves dotted aliases as literal properties. Read `as('details.rank')` as `$item->{'details.rank'}` or select an explicit `ObjectNode` for nested output. Standalone mapper defaults are unchanged.
+Root `select()` and `selectTagged()` now accept logical field names as strings. Query object hydration preserves dotted aliases as literal properties. Read `as('details.rank')` as `$item->{'details.rank'}` or select an explicit `ObjectSelection` for nested output. Standalone mapper defaults are unchanged.
 
 When a writable list selects membership fields, removing a loaded item or calling `detach($item)` now removes its specific membership. A target-based `replace()` preserves repeated loaded items for each retained target. Reconciliation no longer borrows another owner's membership values when attaching a shared target.
 
@@ -10,11 +10,24 @@ Relation coverage now belongs to each execution. Use `RelationRef::getLoadKnowle
 
 ## Compiled representation nodes
 
+Logical names, relation arrays and fluent field references are unchanged. For example, use `'tags' => ['name', 'rank' => 'position']`. Field definitions can now be passed directly in schema and group children.
+
+| Previous explicit type | Current type |
+| --- | --- |
+| `FieldNode` used to request a field | `FieldSelection` |
+| `RelationNode` used to request a relation | `RelationSelection` |
+| `ObjectNode` used to group selections | `ObjectSelection` |
+| `RepresentationFieldSchema` | `FieldNode` |
+| `RepresentationRelationSchema` | `RelationNode` |
+| `RepresentationExpressionSchema` | `ExpressionNode` |
+
+The schema's `ObjectNode` contains the same resolved children as the path index. For incremental construction replace `addObject($group)` with `addSelection($group)`.
+
 Custom loaders with selected fields on an intermediate join must register it through [`LoadRuntime::mapIntermediate()`](docs/definition-extension-guide.md#structural-links). `FetchMapping` now plans these fields and rejects missing source bindings. Auxiliary SQL expressions can still use `selectAuxiliaryColumn()`.
 
 An explicitly exposed membership field now supports `$tags->select($tags->position->as('rank'))`. The reference is a selection node. SQL expressions still refer to fields of the destination. `RelationPath::fieldSource()` replaces `exposedField()` and resolves both destination and exposed fields.
 
-Use `ON\Data\Definition\Relation\RelationPath` in place of `Schema\RelationOrigin`. On `RelationRef` and `RepresentationRelationSchema`, use `getRelationPath()` in place of `getOrigin()`. When constructing `RepresentationRelationSchema`, rename the argument `origin:` to `relationPath:`. The same rename applies to `FieldNode::bind()` and `RepresentationSchema::addObject()`. Structural path errors raise `RelationException`.
+Use `ON\Data\Definition\Relation\RelationPath` in place of `Schema\RelationOrigin`. On `RelationRef` and `RelationNode`, use `getRelationPath()` in place of `getOrigin()`. When constructing `RelationNode`, rename the argument `origin:` to `relationPath:`. The same rename applies to `FieldSelection::bind()` and `RepresentationSchema::addSelection()`. Structural path errors raise `RelationException`.
 
 - `resolveStep($index, $sourceValues)` replaces `link()`. Provide the step's source row for dynamic targets. The eager `fixedLinks()` method is removed. Use `navigationPath()` for key-based traversal and `ownerKeyPairing()` for the owner's correlation keys.
 - `RelationSchemaResolverInterface::getResolverFields()` replaces `RelationResolverInputs`. The `ResolvesRelationSchema` trait returns `[]` by default.
@@ -23,7 +36,7 @@ Use `ON\Data\Definition\Relation\RelationPath` in place of `Schema\RelationOrigi
 
 Dynamic relation reads now accept [explicit destination paths](docs/query/relation-loading.md#morphto). Custom dynamic loaders using `LoadRuntime::targetQuery()` receive a scoped query. Use `targetRows()` to iterate pairs of private identities and public results. A `ResultRecord` can carry the assembled destination projection in its second argument.
 
-[Object nodes](docs/orm/representation-schema.md#named-nodes) now group real fields. Existing grouped fields on writable DTOs participate in sync according to their source permissions. Keep read-only calculations in `ComputedNode`. `ObjectNode` no longer implements that interface. The schema is now the root. Replace `new RepresentationSchema(new RootNode($posts, $children))` with `new RepresentationSchema($posts, $children)`. Replace `CollectionNode` with `RelationNode` for either cardinality. Logical names and named child arrays allow `new RepresentationSchema($posts, ['title', 'tags' => ['name', 'rank' => 'position']])`.
+[Object nodes](docs/orm/representation-schema.md#named-nodes) now group real fields. Existing grouped fields on writable DTOs participate in sync according to their source permissions. Keep read-only calculations in `ComputedNode`. The schema is now the root. Replace `new RepresentationSchema(new RootNode($posts, $children))` with `new RepresentationSchema($posts, $children)`. Replace `CollectionNode` with `RelationSelection` for either cardinality. Logical names and named child arrays allow `new RepresentationSchema($posts, ['title', 'tags' => ['name', 'rank' => 'position']])`.
 
 `RepresentationSchema::getBindings()` replaces `getLeaves()` and includes object containers. Grouped values use the same paths during projection and reconciliation, including array-valued DTO properties. Reopened field aliases retain their logical source names.
 

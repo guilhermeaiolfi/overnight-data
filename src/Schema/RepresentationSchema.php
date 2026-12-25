@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ON\Data\Schema;
 
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Definition\Relation\RelationPath;
 use ON\Data\Schema\Exception\InvalidSchemaException;
 
@@ -35,7 +36,7 @@ final class RepresentationSchema implements RepresentationNode
 	private ?array $sourcesCache = null;
 	private bool $readOnly = false;
 
-	/** @param array<array-key, string|FieldNode|ObjectNode|RelationNode|ComputedNode|array>|null $children */
+	/** @param array<array-key, string|FieldInterface|FieldSelection|ObjectSelection|RelationSelection|ComputedNode|array>|null $children */
 	public function __construct(private readonly CollectionInterface $collection, ?array $children = null)
 	{
 		$collection->assertBuilt('RepresentationSchema');
@@ -51,52 +52,59 @@ final class RepresentationSchema implements RepresentationNode
 
 	private function bindChildren(array $children, ?RelationPath $relationPath = null): void
 	{
-		foreach ($children as $key => $node) {
-			if (is_string($node)) {
-				$node = new FieldNode($node);
-			} elseif (is_array($node) && is_string($key)) {
-				$node = new RelationNode($key, $node);
+		foreach ($children as $key => $selection) {
+			if (is_string($selection) || $selection instanceof FieldInterface) {
+				$selection = new FieldSelection($selection);
+			} elseif (is_array($selection) && is_string($key)) {
+				$selection = new RelationSelection($key, $selection);
 			}
-			if (! $node instanceof RepresentationNode) {
-				throw new InvalidSchemaException("Expected a field or a named node at '{$key}'.");
+			if (! $selection instanceof ProjectionSelection) {
+				throw new InvalidSchemaException("Expected a logical field, relation or selection at '{$key}'.");
 			}
-			$path = is_string($key) ? $key : $node->getPath();
-			if ($node instanceof RelationNode) {
-				$this->bindRelation($path, $node);
-			} elseif ($node instanceof ObjectNode) {
-				$this->addObject($node->named($path), $relationPath);
-			} elseif ($node instanceof FieldNode) {
-				$this->addField($node->bind($this->collection, $relationPath, $path));
-			} elseif ($node instanceof ComputedNode && $node->getPath() === $path) {
-				$this->addComputed($node);
-			} else {
-				throw new InvalidSchemaException("Invalid representation node at '{$path}'.");
-			}
+			$this->addSelection($selection, $relationPath, is_string($key) ? $key : null);
 		}
 		SchemaFields::assemblePrimaryKeyFields($this, $this->collection);
 		SchemaFields::assembleFlatSourcePrimaryKeys($this);
 		$this->seal();
 	}
 
-	private function bindRelation(string $path, RelationNode $node): void
+	/** Resolve a request in the same context for fluent queries and reusable schemas. */
+	public function addSelection(ProjectionSelection $selection, ?RelationPath $relationPath = null, ?string $path = null): void
 	{
-		$relation = $node->resolve($this->collection);
+		$this->assertMutable();
+		$path ??= $selection->getPath();
+		if ($selection instanceof FieldSelection) {
+			$this->addField($selection->bind($this->collection, $relationPath, $path));
+		} elseif ($selection instanceof ObjectSelection) {
+			$this->addObject($selection->bind($this->collection, $relationPath, $path));
+		} elseif ($selection instanceof RelationSelection) {
+			$this->bindRelation($path, $selection);
+		} elseif ($selection instanceof ComputedNode && $selection->getPath() === $path) {
+			$this->addComputed($selection);
+		} else {
+			throw new InvalidSchemaException("Invalid selection at '{$path}'.");
+		}
+	}
+
+	private function bindRelation(string $path, RelationSelection $selection): void
+	{
+		$relation = $selection->resolve($this->collection);
 		$origin = new RelationPath($relation);
 		$related = null;
 		$deferred = [];
 		if ($origin->hasFixedTarget()) {
 			$related = new self($origin->resultCollection());
-			$related->bindChildren($node->children, $origin);
+			$related->bindChildren($selection->children, $origin);
 		} else {
 			$this->markReadOnly();
-			foreach ($node->children as $key => $field) {
+			foreach ($selection->children as $key => $field) {
 				if (! is_int($key) || ! is_string($field) || $field === '') {
 					throw new InvalidSchemaException("Row-dependent relation '{$path}' requires a list of logical field paths.");
 				}
 				$deferred[] = $field;
 			}
 		}
-		$this->addRelation(new RepresentationRelationSchema(
+		$this->addRelation(new RelationNode(
 			$path,
 			$this->collection,
 			$relation->getName(),
@@ -110,7 +118,7 @@ final class RepresentationSchema implements RepresentationNode
 	{
 		$schema = new self($collection);
 		foreach ($collection->getPrimaryKey() as $fieldName) {
-			$schema->addField(new RepresentationFieldSchema($fieldName, $collection, $fieldName));
+			$schema->addField(new FieldNode($fieldName, $collection, $fieldName));
 		}
 
 		return $schema;
@@ -153,17 +161,17 @@ final class RepresentationSchema implements RepresentationNode
 		}
 	}
 
-	public function addField(RepresentationFieldSchema $fieldSchema): void
+	public function addField(FieldNode $fieldSchema): void
 	{
 		$this->append($fieldSchema);
 	}
 
 	public function hasField(string $path): bool
 	{
-		return ($this->nodes[$path] ?? null) instanceof RepresentationFieldSchema;
+		return ($this->nodes[$path] ?? null) instanceof FieldNode;
 	}
 
-	public function getField(string $path): RepresentationFieldSchema
+	public function getField(string $path): FieldNode
 	{
 		if (! $this->hasField($path)) {
 			throw new InvalidSchemaException(sprintf("Representation schema does not contain field path '%s'.", $path));
@@ -173,18 +181,18 @@ final class RepresentationSchema implements RepresentationNode
 	}
 
 	/**
-	 * @return list<RepresentationFieldSchema>
+	 * @return list<FieldNode>
 	 */
 	public function getFields(): array
 	{
-		return array_values(array_filter($this->nodes, static fn (RepresentationNode $node): bool => $node instanceof RepresentationFieldSchema));
+		return array_values(array_filter($this->nodes, static fn (RepresentationNode $node): bool => $node instanceof FieldNode));
 	}
 
 	/**
 	 * Fields matching a predicate, in insertion order.
 	 *
-	 * @param callable(RepresentationFieldSchema): bool $predicate
-	 * @return list<RepresentationFieldSchema>
+	 * @param callable(FieldNode): bool $predicate
+	 * @return list<FieldNode>
 	 */
 	public function filterFields(callable $predicate): array
 	{
@@ -202,17 +210,17 @@ final class RepresentationSchema implements RepresentationNode
 	}
 
 	/**
-	 * @return list<RepresentationFieldSchema>
+	 * @return list<FieldNode>
 	 */
 	public function getFieldsByRole(RepresentationFieldRole $role): array
 	{
 		return $this->filterFields(
-			static fn (RepresentationFieldSchema $field): bool => $field->getRole() === $role,
+			static fn (FieldNode $field): bool => $field->getRole() === $role,
 		);
 	}
 
 	/**
-	 * @return list<RepresentationFieldSchema>
+	 * @return list<FieldNode>
 	 */
 	public function getPublicFields(): array
 	{
@@ -220,7 +228,7 @@ final class RepresentationSchema implements RepresentationNode
 	}
 
 	/**
-	 * @return list<RepresentationFieldSchema>
+	 * @return list<FieldNode>
 	 */
 	public function getImplicitFields(): array
 	{
@@ -247,7 +255,7 @@ final class RepresentationSchema implements RepresentationNode
 	{
 		$paths = [];
 		foreach ($this->getNodes() as $node) {
-			if ($node instanceof RepresentationRelationSchema || ($node instanceof RepresentationFieldSchema && $node->isImplicit())) {
+			if ($node instanceof RelationNode || ($node instanceof FieldNode && $node->isImplicit())) {
 				continue;
 			}
 			$paths[] = $node->getPath();
@@ -267,19 +275,19 @@ final class RepresentationSchema implements RepresentationNode
 	}
 
 	/**
-	 * @return list<RepresentationFieldSchema>
+	 * @return list<FieldNode>
 	 */
 	public function getWritableFieldSchemas(): array
 	{
 		return $this->filterFields(
-			static fn (RepresentationFieldSchema $fieldSchema): bool => $fieldSchema->isWritable(),
+			static fn (FieldNode $fieldSchema): bool => $fieldSchema->isWritable(),
 		);
 	}
 
 	/**
 	 * @param list<string> $sourcePath
 	 */
-	public function getFieldForSource(array $sourcePath, string $fieldName): ?RepresentationFieldSchema
+	public function getFieldForSource(array $sourcePath, string $fieldName): ?FieldNode
 	{
 		return $this->getSource($sourcePath)?->getBinding($fieldName);
 	}
@@ -301,20 +309,20 @@ final class RepresentationSchema implements RepresentationNode
 	 */
 	public function hasFieldForSource(array $sourcePath, string $fieldName): bool
 	{
-		return $this->getFieldForSource($sourcePath, $fieldName) instanceof RepresentationFieldSchema;
+		return $this->getFieldForSource($sourcePath, $fieldName) instanceof FieldNode;
 	}
 
-	public function addRelation(RepresentationRelationSchema $relationSchema): void
+	public function addRelation(RelationNode $relationSchema): void
 	{
 		$this->append($relationSchema);
 	}
 
 	public function hasRelation(string $path): bool
 	{
-		return ($this->nodes[$path] ?? null) instanceof RepresentationRelationSchema;
+		return ($this->nodes[$path] ?? null) instanceof RelationNode;
 	}
 
-	public function getRelation(string $path): RepresentationRelationSchema
+	public function getRelation(string $path): RelationNode
 	{
 		if (! $this->hasRelation($path)) {
 			throw new InvalidSchemaException(sprintf("Representation schema does not contain relation path '%s'.", $path));
@@ -324,24 +332,24 @@ final class RepresentationSchema implements RepresentationNode
 	}
 
 	/**
-	 * @return list<RepresentationRelationSchema>
+	 * @return list<RelationNode>
 	 */
 	public function getRelations(): array
 	{
-		return array_values(array_filter($this->nodes, static fn (RepresentationNode $node): bool => $node instanceof RepresentationRelationSchema));
+		return array_values(array_filter($this->nodes, static fn (RepresentationNode $node): bool => $node instanceof RelationNode));
 	}
 
-	public function addExpression(RepresentationExpressionSchema $expressionSchema): void
+	public function addExpression(ExpressionNode $expressionSchema): void
 	{
 		$this->append($expressionSchema);
 	}
 
 	public function hasExpression(string $path): bool
 	{
-		return ($this->nodes[$path] ?? null) instanceof RepresentationExpressionSchema;
+		return ($this->nodes[$path] ?? null) instanceof ExpressionNode;
 	}
 
-	public function getExpression(string $path): RepresentationExpressionSchema
+	public function getExpression(string $path): ExpressionNode
 	{
 		if (! $this->hasExpression($path)) {
 			throw new InvalidSchemaException(sprintf("Representation schema does not contain expression path '%s'.", $path));
@@ -351,11 +359,11 @@ final class RepresentationSchema implements RepresentationNode
 	}
 
 	/**
-	 * @return list<RepresentationExpressionSchema>
+	 * @return list<ExpressionNode>
 	 */
 	public function getExpressions(): array
 	{
-		return array_values(array_filter($this->nodes, static fn (RepresentationNode $node): bool => $node instanceof RepresentationExpressionSchema));
+		return array_values(array_filter($this->nodes, static fn (RepresentationNode $node): bool => $node instanceof ExpressionNode));
 	}
 
 	/**
@@ -420,7 +428,7 @@ final class RepresentationSchema implements RepresentationNode
 		return $this->groupedPaths;
 	}
 
-	public function addObject(ObjectNode $object, ?RelationPath $relationPath = null): void
+	private function addObject(ObjectNode $object): void
 	{
 		if (str_contains($object->getPath(), '.')) {
 			throw new InvalidSchemaException('Object names cannot contain dots.');
@@ -433,7 +441,7 @@ final class RepresentationSchema implements RepresentationNode
 			if ($node instanceof ComputedNode) {
 				$this->validateInputs($node);
 			}
-			$bindings[$path] = $node instanceof FieldNode ? $node->bind($this->collection, $relationPath, $path) : $node;
+			$bindings[$path] = $node;
 		}
 		$this->append($object);
 		foreach ($bindings as $path => $binding) {
@@ -485,7 +493,7 @@ final class RepresentationSchema implements RepresentationNode
 	}
 
 	/**
-	 * @param list<RepresentationFieldSchema> $fields
+	 * @param list<FieldNode> $fields
 	 * @return list<string>
 	 */
 	private function fieldPaths(array $fields): array

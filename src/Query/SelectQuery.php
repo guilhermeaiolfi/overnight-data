@@ -51,9 +51,9 @@ use ON\Data\Query\Tag\ConditionTaggableTrait;
 use ON\Data\Query\Tag\SelectionTaggableTrait;
 use ON\Data\Query\Tag\TagSet;
 use ON\Data\Schema\ComputedNode;
-use ON\Data\Schema\FieldNode;
-use ON\Data\Schema\ObjectNode;
-use ON\Data\Schema\RepresentationNode;
+use ON\Data\Schema\FieldSelection;
+use ON\Data\Schema\ObjectSelection;
+use ON\Data\Schema\ProjectionSelection;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Support\ServiceResolverInterface;
 use UnitEnum;
@@ -470,7 +470,7 @@ final class SelectQuery implements QuerySourceInterface
 		return $copy;
 	}
 
-	public function select(string|ValueExpressionInterface|AliasedExpression|StarExpression|SelectQuery|RelationRef|ComputedNode|FieldNode|ObjectNode ...$expressions): self
+	public function select(string|ValueExpressionInterface|AliasedExpression|StarExpression|SelectQuery|RelationRef|ComputedNode|FieldSelection|ObjectSelection ...$expressions): self
 	{
 		if ($expressions === []) {
 			throw new InvalidArgumentException('SelectQuery::select() requires at least one expression.');
@@ -515,7 +515,7 @@ final class SelectQuery implements QuerySourceInterface
 	 */
 	public function selectTagged(
 		BackedEnum|string|array|TagSet $tags,
-		string|ValueExpressionInterface|AliasedExpression|StarExpression|SelectQuery|RelationRef|ComputedNode|FieldNode|ObjectNode ...$expressions,
+		string|ValueExpressionInterface|AliasedExpression|StarExpression|SelectQuery|RelationRef|ComputedNode|FieldSelection|ObjectSelection ...$expressions,
 	): self {
 		if ($expressions === []) {
 			throw new InvalidArgumentException('SelectQuery::selectTagged() requires at least one expression.');
@@ -1002,7 +1002,7 @@ final class SelectQuery implements QuerySourceInterface
 		}
 
 		foreach ($this->selections as $selection) {
-			if ($selection->getExpression() instanceof RepresentationNode) {
+			if ($selection->getExpression() instanceof ProjectionSelection) {
 				return true;
 			}
 		}

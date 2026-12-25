@@ -10,8 +10,8 @@ use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\Query\Schema\QueryRepresentationSchemaCompiler;
 use ON\Data\Query\SelectQuery;
-use ON\Data\Schema\RepresentationFieldSchema;
-use ON\Data\Schema\RepresentationRelationSchema;
+use ON\Data\Schema\FieldNode;
+use ON\Data\Schema\RelationNode;
 use ON\Data\Schema\RepresentationSchema;
 use PHPUnit\Framework\TestCase;
 use Tests\ON\Data\ORM\Support\OrmFixture;
@@ -221,11 +221,11 @@ final class RepresentationSchemaCompilationArchitectureTest extends TestCase
 	private function ownerSchemaWithTags(CollectionInterface $users, CollectionInterface $tags): RepresentationSchema
 	{
 		$schema = new RepresentationSchema($users);
-		$schema->addField(new RepresentationFieldSchema('id', $users, 'id'));
-		$schema->addField(new RepresentationFieldSchema('name', $users, 'name'));
+		$schema->addField(new FieldNode('id', $users, 'id'));
+		$schema->addField(new FieldNode('name', $users, 'name'));
 		$tagSchema = new RepresentationSchema($tags);
-		$tagSchema->addField(new RepresentationFieldSchema('id', $tags, 'id'));
-		$schema->addRelation(new RepresentationRelationSchema(
+		$tagSchema->addField(new FieldNode('id', $tags, 'id'));
+		$schema->addRelation(new RelationNode(
 			'tags',
 			$users,
 			'tags',

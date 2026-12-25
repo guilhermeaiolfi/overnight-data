@@ -11,8 +11,8 @@ use ON\Data\Query\QuerySourceInterface;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Query\SourceMap;
 use ON\Data\Schema\ComputedNode;
-use ON\Data\Schema\RepresentationExpressionSchema;
-use ON\Data\Schema\RepresentationFieldSchema;
+use ON\Data\Schema\ExpressionNode;
+use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Schema\RepresentationSource;
 
@@ -69,7 +69,7 @@ final class FetchMapping
 				continue;
 			}
 
-			if ($node instanceof RepresentationFieldSchema) {
+			if ($node instanceof FieldNode) {
 				if (! $includeIdentity && $node->isImplicit()) {
 					continue;
 				}
@@ -79,7 +79,7 @@ final class FetchMapping
 				continue;
 			}
 
-			if ($node instanceof RepresentationExpressionSchema) {
+			if ($node instanceof ExpressionNode) {
 				$this->planExpression($branch, $node);
 			}
 		}
@@ -181,7 +181,7 @@ final class FetchMapping
 		return $this->expressionsByQuery[spl_object_id($query)] ?? [];
 	}
 
-	private function planField(LoadBranch $branch, RepresentationFieldSchema $field): void
+	private function planField(LoadBranch $branch, FieldNode $field): void
 	{
 		$path = $field->getPath();
 		$fieldName = $field->getFieldName();
@@ -225,7 +225,7 @@ final class FetchMapping
 		];
 	}
 
-	private function planExpression(LoadBranch $branch, RepresentationExpressionSchema $expressionSchema): void
+	private function planExpression(LoadBranch $branch, ExpressionNode $expressionSchema): void
 	{
 		$path = $expressionSchema->getPath();
 		$expression = $expressionSchema->getExpression();
@@ -261,7 +261,7 @@ final class FetchMapping
 	public function bindIntermediate(RelationLoadBranch $branch, int $step, QuerySourceInterface $source, array $required): string
 	{
 		$path = RepresentationSource::pathForStep($branch->getRelationRef()->getRelationPath(), $step);
-		$sourceKey = RepresentationFieldSchema::sourcePathKey($path);
+		$sourceKey = FieldNode::sourcePathKey($path);
 		$id = spl_object_id($branch);
 		if ($sourceKey === '' || $source->getQuery() !== $branch->getQuery() || isset($this->sources[$id][$sourceKey])) {
 			throw new RelationLoaderException("Invalid or duplicate intermediate source at step '{$step}'.");

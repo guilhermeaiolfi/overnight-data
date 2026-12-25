@@ -12,7 +12,7 @@ use ON\Data\Query\Expression\SourceFieldExpression;
 use ON\Data\Query\Expression\StarExpression;
 use ON\Data\Query\Expression\ValueExpressionInterface;
 use ON\Data\Query\Selection\SelectionItem;
-use ON\Data\Schema\RepresentationNode;
+use ON\Data\Schema\ProjectionSelection;
 
 /**
  * Canonical output-column names for a query used as a derived FROM product.
@@ -55,7 +55,7 @@ final class DerivedOutputColumns
 	{
 		$expression = $selection->getExpression();
 
-		if ($expression instanceof RepresentationNode) {
+		if ($expression instanceof ProjectionSelection) {
 			return [$expression->getPath()];
 		}
 

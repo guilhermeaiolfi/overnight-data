@@ -4,61 +4,142 @@ declare(strict_types=1);
 
 namespace ON\Data\Schema;
 
-use InvalidArgumentException;
 use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\Definition\Field\FieldInterface;
-use ON\Data\Definition\Relation\RelationPath;
 use ON\Data\Schema\Exception\InvalidSchemaException;
 
-/** A logical field, resolved relative to the current occurrence. */
-final readonly class FieldNode implements RepresentationNode
+/**
+ * One structural scalar representation path with writability, path role, and
+ * optional skip-when-missing adoption behavior.
+ *
+ * Exists as the leaf node of RepresentationSchema used by scalar sync and flat
+ * projection adoption. {@see RepresentationFieldRole::Public} paths form the
+ * representation path spine; {@see RepresentationFieldRole::Implicit} paths are
+ * not authored paths (e.g. PK backfill for adoption).
+ *
+ * Presence: when skip-when-missing is omitted, related sources
+ * (non-empty sourcePath) skip adoption/sync if that record is absent;
+ * own-level fields require the source. Pass the flag to override.
+ */
+final class FieldNode implements RepresentationNode
 {
-	public function __construct(private string|FieldInterface $field, private ?string $as = null)
-	{
-	}
+	/** @var list<string> */
+	private array $sourcePath;
 
-	public function as(string $alias): self
-	{
-		$alias = trim($alias);
-		if ($alias === '') {
-			throw new InvalidArgumentException('Field aliases cannot be empty.');
+	private bool $skipWhenMissing;
+
+	/**
+	 * @param list<string> $sourcePath relation path from the schema root to the
+	 *                                  record that owns this field ([] for root)
+	 */
+	public function __construct(
+		private string $path,
+		private CollectionInterface $collection,
+		private string $fieldName,
+		private bool $writable = true,
+		?bool $skipWhenMissing = null,
+		array $sourcePath = [],
+		private RepresentationFieldRole $role = RepresentationFieldRole::Public,
+	) {
+		$collection->assertBuilt('FieldNode');
+
+		if ($path === '') {
+			throw new InvalidSchemaException('Representation schema path cannot be empty.');
 		}
 
-		return new self($this->field, $alias);
+		if ($fieldName === '') {
+			throw new InvalidSchemaException('Representation schema field name cannot be empty.');
+		}
+
+		$this->sourcePath = array_values($sourcePath);
+		$this->skipWhenMissing = $skipWhenMissing ?? $this->sourcePath !== [];
 	}
 
 	public function getPath(): string
 	{
-		return $this->as ?? $this->getFieldPath();
+		return $this->path;
 	}
 
-	public function getFieldPath(): string
+	public function getCollection(): CollectionInterface
 	{
-		return is_string($this->field) ? $this->field : $this->field->getName();
+		return $this->collection;
 	}
 
-	public function bind(CollectionInterface $collection, ?RelationPath $relationPath, string $path): RepresentationFieldSchema
+	public function getCollectionName(): string
 	{
-		$segments = explode('.', $this->getFieldPath());
-		$name = array_pop($segments);
-		foreach ($segments as $segment) {
-			$relation = $collection->getRelation($segment);
-			if ($relation === null || $relation->getCardinality()->isMany()) {
-				throw new InvalidSchemaException("Expected a to-one source at '{$segment}' for '{$path}'.");
-			}
-			$collection = (new RelationPath($relation))->resultCollection();
-		}
+		return $this->collection->getName();
+	}
 
-		$source = $segments === [] ? $relationPath?->fieldSource($name) : null;
-		if ($relationPath !== null && isset($source['step'])) {
-			$collection = $source['collection'];
-			$segments = RepresentationSource::pathForStep($relationPath, $source['step']);
-		}
-		$field = $collection->getField($name);
-		if ($field === null || ($this->field instanceof FieldInterface && $this->field !== $field)) {
-			throw new InvalidSchemaException("Unknown input '{$name}' for '{$path}'.");
-		}
+	public function getFieldName(): string
+	{
+		return $this->fieldName;
+	}
 
-		return new RepresentationFieldSchema($path, $collection, $name, writable: $source['writable'] ?? true, sourcePath: $segments);
+	/**
+	 * @return list<string>
+	 */
+	public function getSourcePath(): array
+	{
+		return $this->sourcePath;
+	}
+
+	public function getSourcePathKey(): string
+	{
+		return self::sourcePathKey($this->sourcePath);
+	}
+
+	/**
+	 * @param list<string> $sourcePath
+	 */
+	public static function sourcePathKey(array $sourcePath): string
+	{
+		return implode('.', $sourcePath);
+	}
+
+	public function isRootSource(): bool
+	{
+		return $this->sourcePath === [];
+	}
+
+	public function getRole(): RepresentationFieldRole
+	{
+		return $this->role;
+	}
+
+	public function isPublic(): bool
+	{
+		return $this->role === RepresentationFieldRole::Public;
+	}
+
+	public function isImplicit(): bool
+	{
+		return $this->role === RepresentationFieldRole::Implicit;
+	}
+
+	public function withSkipWhenMissing(bool $skipWhenMissing): self
+	{
+		return new self(
+			$this->path,
+			$this->collection,
+			$this->fieldName,
+			$this->writable,
+			$skipWhenMissing,
+			$this->sourcePath,
+			$this->role,
+		);
+	}
+
+	public function isWritable(): bool
+	{
+		return $this->writable;
+	}
+
+	public function isReadOnly(): bool
+	{
+		return ! $this->writable;
+	}
+
+	public function shouldSkipWhenMissing(): bool
+	{
+		return $this->skipWhenMissing;
 	}
 }

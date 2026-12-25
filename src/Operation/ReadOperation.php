@@ -17,7 +17,9 @@ use ON\Data\Query\SelectQuery;
 use ON\Data\Query\SourceMap;
 use ON\Data\Schema\ComputedNode;
 use ON\Data\Schema\FieldNode;
+use ON\Data\Schema\FieldSelection;
 use ON\Data\Schema\ObjectNode;
+use ON\Data\Schema\ObjectSelection;
 use ON\Data\Schema\RepresentationSource;
 use UnitEnum;
 
@@ -92,6 +94,10 @@ final class ReadOperation
 		if (! $source instanceof Join) {
 			foreach ($source->getSelections() as $selection) {
 				$node = $selection->getExpression();
+				$relationPath = $source instanceof RelationRef ? $source->getRelationPath() : null;
+				if ($node instanceof FieldSelection || $node instanceof ObjectSelection) {
+					$node = $node->bind($collection, $relationPath, $node->getPath());
+				}
 				$leaves = $node instanceof ObjectNode ? $node->descendants() : [$node];
 				foreach ($leaves as $leaf) {
 					if ($leaf instanceof ComputedNode) {
@@ -106,8 +112,7 @@ final class ReadOperation
 					if (! $leaf instanceof FieldNode) {
 						continue;
 					}
-					$relationPath = $source instanceof RelationRef ? $source->getRelationPath() : null;
-					$field = $leaf->bind($collection, $relationPath, $leaf->getPath());
+					$field = $leaf;
 					$owner = $field->getCollection();
 					$name = $field->getFieldName();
 					$aliases = $owner->getFieldAliases()[$name] ?? [$name];

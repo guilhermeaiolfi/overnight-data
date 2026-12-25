@@ -162,15 +162,15 @@ Borrow composition and deferred resolution. In ON Data, definitions already desc
 
 ## Implemented decisions
 
-- `RepresentationSchema` is the root. Named arrays and `RelationNode` select either cardinality. Logical names and field aliases use the same source resolution. Dotted aliases stay literal.
+- `RepresentationSchema` is the root. Named arrays and `RelationSelection` select either cardinality. Logical names and field aliases use the same source resolution. Dotted aliases stay literal.
 - [Opening a reusable schema](./0001-representation-schema-as-reusable-model.md) gives a query its initial projection. Later selections leave the original tree unchanged. Plain field queries retain the direct execution path.
 - [Coverage](../../../tests/Query/Schema/RepresentationSchemaReopenTest.php) belongs to the execution and the tracked object. Reopening evaluates the current scopes. Explicit relation filters and pagination require the original query since the projection omits their constraints.
 - [Memberships](../../../tests/ORM/Persistence/RelationFieldTest.php) retain their individual identities through edits, detachment, replacement and reconciliation. Pivot fields require explicit write permission.
 - [Deferred selections](../../../tests/Query/MorphToTest.php) support scoped paths through several levels, grouped by destination.
+- A field request can be reused in different collections. The schema resolves it to a `FieldNode` with a known source and write policy. Traversing an `ObjectNode` and looking up a grouped field by path return the same node. Relation and expression lookups return `RelationNode` and `ExpressionNode`.
 
 ## Open design questions
 
 1. Can consumers follow the existing relation definitions directly and retire `RelationPath`? Check field resolution, key dependencies, restricted navigation and repeated memberships before changing the contract.
 2. Can resolver inputs determine when a destination is available? Preserve authorization per destination and test custom relations before removing the fixed-target checks.
-3. Can the field API share one type while guaranteeing that every resolved field has a source and write policy? A reusable field request can resolve differently in two relations.
-4. Can DTOs, reusable schemas and fluent selections share one compilation path? Keep the original projection reusable and measure plain selects before replacing the current reopening workflow.
+3. Can DTOs, reusable schemas and fluent selections share one compilation path? Keep the original projection reusable and measure plain selects before replacing the current reopening workflow.

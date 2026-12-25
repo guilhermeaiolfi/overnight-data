@@ -33,10 +33,10 @@ use ON\Data\Query\Tag\ConditionTaggableTrait;
 use ON\Data\Query\Tag\SelectionTaggableTrait;
 use ON\Data\Query\Tag\TagSet;
 use ON\Data\Schema\ComputedNode;
-use ON\Data\Schema\FieldNode;
-use ON\Data\Schema\ObjectNode;
+use ON\Data\Schema\FieldSelection;
+use ON\Data\Schema\ObjectSelection;
+use ON\Data\Schema\ProjectionSelection;
 use ON\Data\Schema\RelationLoadKnowledge;
-use ON\Data\Schema\RepresentationNode;
 
 final class RelationRef implements QuerySourceInterface
 {
@@ -413,7 +413,7 @@ final class RelationRef implements QuerySourceInterface
 	 * matching {@see SelectQuery::select()}'s handling of bare RelationRefs.
 	 * Any scalar/value argument replaces this level's scalar projection.
 	 */
-	public function select(string|ValueExpressionInterface|AliasedExpression|StarExpression|self|ComputedNode|FieldNode|ObjectNode ...$expressions): self
+	public function select(string|ValueExpressionInterface|AliasedExpression|StarExpression|self|ComputedNode|FieldSelection|ObjectSelection ...$expressions): self
 	{
 		$this->assertSelectable();
 
@@ -439,7 +439,7 @@ final class RelationRef implements QuerySourceInterface
 	 */
 	public function selectTagged(
 		BackedEnum|string|array|TagSet $tags,
-		string|ValueExpressionInterface|AliasedExpression|StarExpression|self|ComputedNode|FieldNode|ObjectNode ...$expressions,
+		string|ValueExpressionInterface|AliasedExpression|StarExpression|self|ComputedNode|FieldSelection|ObjectSelection ...$expressions,
 	): self {
 		$this->assertSelectable();
 
@@ -463,8 +463,8 @@ final class RelationRef implements QuerySourceInterface
 	}
 
 	/**
-	 * @param list<string|ValueExpressionInterface|AliasedExpression|StarExpression|self|ComputedNode|FieldNode|ObjectNode> $expressions
-	 * @return list<ValueExpressionInterface|AliasedExpression|StarExpression|ComputedNode|FieldNode|ObjectNode>
+	 * @param list<string|ValueExpressionInterface|AliasedExpression|StarExpression|self|ComputedNode|FieldSelection|ObjectSelection> $expressions
+	 * @return list<ValueExpressionInterface|AliasedExpression|StarExpression|ComputedNode|FieldSelection|ObjectSelection>
 	 */
 	private function normalizeSelectExpressions(array $expressions): array
 	{
@@ -484,7 +484,7 @@ final class RelationRef implements QuerySourceInterface
 				continue;
 			}
 
-			if ($expression instanceof RepresentationNode) {
+			if ($expression instanceof ProjectionSelection) {
 				$normalized[] = $expression;
 
 				continue;
@@ -500,7 +500,7 @@ final class RelationRef implements QuerySourceInterface
 				$seenOwnFields[$expression] = true;
 				$field = $this->hasFixedTarget()
 					? $this->selectionField($expression) ?? throw RelationSelectionException::unknownRelationField($this->getPath(), $expression)
-					: new FieldNode($expression);
+					: new FieldSelection($expression);
 				$normalized[] = $field instanceof FieldRef ? $field->as($expression) : $field;
 
 				continue;
@@ -662,7 +662,7 @@ final class RelationRef implements QuerySourceInterface
 		return $this;
 	}
 
-	public function __get(string $name): FieldRef|FieldNode|self
+	public function __get(string $name): FieldRef|FieldSelection|self
 	{
 		return $this->selectionField($name) ?? $this->resolveCollectionMember($this->getCollection(), $name);
 	}
@@ -715,7 +715,7 @@ final class RelationRef implements QuerySourceInterface
 	}
 
 	/** Intermediate fields are selectable, but cannot act as SQL columns on the destination. */
-	private function selectionField(string $name): FieldRef|FieldNode|null
+	private function selectionField(string $name): FieldRef|FieldSelection|null
 	{
 		$source = $this->getRelationPath()->fieldSource($name);
 		if ($source === null) {
@@ -724,7 +724,7 @@ final class RelationRef implements QuerySourceInterface
 
 		return $source['step'] === null
 			? $this->field($name)
-			: new FieldNode($source['collection']->getField($name));
+			: new FieldSelection($source['collection']->getField($name));
 	}
 
 	public function getLoader(): LoaderInterface

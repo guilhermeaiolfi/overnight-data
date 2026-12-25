@@ -53,8 +53,8 @@ use function ON\Data\Record\extractKeyTuple;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
 use function ON\Data\Record\specKey;
+use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
-use ON\Data\Schema\RepresentationFieldSchema;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Schema\SchemaFields;
 use RuntimeException;
@@ -1236,7 +1236,7 @@ final class Synchronizer
 		}
 		foreach ($extraFieldBindings as $propPath => $logicalName) {
 			if (! $extended->hasPath($propPath)) {
-				$extended->addField(new RepresentationFieldSchema($propPath, $targetCol, $logicalName, writable: true));
+				$extended->addField(new FieldNode($propPath, $targetCol, $logicalName, writable: true));
 			}
 		}
 

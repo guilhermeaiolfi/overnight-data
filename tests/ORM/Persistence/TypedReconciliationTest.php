@@ -10,8 +10,8 @@ use ON\Data\ORM\Exception\SyncException;
 use ON\Data\ORM\Hook\SyncHook;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\ORM\Reconciliation\ReadonlyConflict;
-use ON\Data\Schema\ObjectNode;
-use ON\Data\Schema\RepresentationFieldSchema;
+use ON\Data\Schema\FieldNode;
+use ON\Data\Schema\ObjectSelection;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Database\Database;
 use PDO;
@@ -85,7 +85,7 @@ final class TypedReconciliationTest extends TestCase
 				$this->data = ['manager_id' => 2];
 			}
 		};
-		[$db, $session, $schema] = $this->fixture($dto, group: new ObjectNode('details', 'manager_id'));
+		[$db, $session, $schema] = $this->fixture($dto, group: new ObjectSelection('details', 'manager_id'));
 		$session->update(['id' => 1, 'manager_id' => 3], $schema->getCollection());
 
 		try {
@@ -154,7 +154,7 @@ final class TypedReconciliationTest extends TestCase
 	}
 
 	/** @return array{Database, Session, RepresentationSchema} */
-	private function fixture(object $dto, string $fieldType = 'int', ?ObjectNode $group = null): array
+	private function fixture(object $dto, string $fieldType = 'int', ?ObjectSelection $group = null): array
 	{
 		$definitions = new Definitions();
 		$people = $definitions->collection('people')->primaryKey('id');
@@ -168,9 +168,9 @@ final class TypedReconciliationTest extends TestCase
 		$session = new Session($database, $registry);
 		$schema = new RepresentationSchema($people);
 		if ($group !== null) {
-			$schema->addObject($group);
+			$schema->addSelection($group);
 		} else {
-			$schema->addField(new RepresentationFieldSchema('manager', $people, 'manager_id'));
+			$schema->addField(new FieldNode('manager', $people, 'manager_id'));
 		}
 		$session->load($people, ['id' => 1, 'manager_id' => 2]);
 		$session->adopt($dto, $schema, 1);

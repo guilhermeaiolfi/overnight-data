@@ -6,8 +6,8 @@ namespace Tests\ON\Data\ORM\Representation\Schema;
 
 use ON\Data\Definition\Definitions;
 use ON\Data\Query\SelectQuery;
+use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RepresentationFieldRole;
-use ON\Data\Schema\RepresentationFieldSchema;
 use ON\Data\Schema\RepresentationSchema;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
@@ -33,10 +33,10 @@ final class QuerySourceKeyTest extends TestCase
 		$users = $registry->getCollection('users');
 		$companies = $registry->getCollection('companies');
 		$schema = new RepresentationSchema($users);
-		$schema->addField(new RepresentationFieldSchema('id', $users, 'id'));
-		$schema->addField(new RepresentationFieldSchema('name', $companies, 'name', sourcePath: ['company']));
+		$schema->addField(new FieldNode('id', $users, 'id'));
+		$schema->addField(new FieldNode('name', $companies, 'name', sourcePath: ['company']));
 		if ($bindIdentity) {
-			$schema->addField(new RepresentationFieldSchema(
+			$schema->addField(new FieldNode(
 				'company.id',
 				$companies,
 				'id',

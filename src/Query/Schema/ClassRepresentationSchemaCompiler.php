@@ -17,8 +17,8 @@ use ON\Data\Mapper\Metadata\ListItemTypeExtractorChain;
 use ON\Data\Mapper\Metadata\ListItemTypeExtractorInterface;
 use ON\Data\Mapper\Representation\RepresentationInterface;
 use ON\Data\Schema\Exception\InvalidSchemaException;
-use ON\Data\Schema\RepresentationFieldSchema;
-use ON\Data\Schema\RepresentationRelationSchema;
+use ON\Data\Schema\FieldNode;
+use ON\Data\Schema\RelationNode;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Schema\SchemaFields;
 use ReflectionClass;
@@ -133,7 +133,7 @@ final class ClassRepresentationSchemaCompiler
 		}
 
 		if ($collection->hasField($sourceSpec)) {
-			$schema->addField(new RepresentationFieldSchema(
+			$schema->addField(new FieldNode(
 				$path,
 				$collection,
 				$sourceSpec,
@@ -209,7 +209,7 @@ final class ClassRepresentationSchemaCompiler
 			));
 		}
 
-		$schema->addField(new RepresentationFieldSchema(
+		$schema->addField(new FieldNode(
 			$path,
 			$current,
 			$fieldName,
@@ -270,7 +270,7 @@ final class ClassRepresentationSchemaCompiler
 			$relatedSchema = SchemaFields::defaultSchema($targetCollection);
 		}
 
-		$schema->addRelation(new RepresentationRelationSchema(
+		$schema->addRelation(new RelationNode(
 			$path,
 			$collection,
 			$relationName,

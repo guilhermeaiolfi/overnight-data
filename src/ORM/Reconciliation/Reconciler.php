@@ -30,7 +30,7 @@ use ON\Data\ORM\Sync\SyncObservation;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
 use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
-use ON\Data\Schema\RepresentationRelationSchema;
+use ON\Data\Schema\RelationNode;
 use ON\Data\Schema\RepresentationSchema;
 use ReflectionClass;
 use ReflectionProperty;
@@ -736,7 +736,7 @@ final class Reconciler
 			}
 		}
 
-		$visible = static fn (RepresentationRelationSchema $relation): bool => $relation->isVisible();
+		$visible = static fn (RelationNode $relation): bool => $relation->isVisible();
 		$relations = array_filter($expected->getRelations(), $visible);
 		if (count(array_filter($candidate->getRelations(), $visible)) !== count($relations)) {
 			return false;
