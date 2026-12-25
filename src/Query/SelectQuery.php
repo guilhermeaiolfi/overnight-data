@@ -622,7 +622,7 @@ final class SelectQuery implements QuerySourceInterface
 	}
 
 	/**
-	 * Compile this select into a structural RepresentationSchema for reuse or Session::update/create.
+	 * Describe the readable projection. Tracking and persistence check write eligibility separately.
 	 * Does not execute the query.
 	 */
 	public function projection(): RepresentationSchema
@@ -801,18 +801,8 @@ final class SelectQuery implements QuerySourceInterface
 		if ($this->requiresOperation()) {
 			return $this->execute(Action::List, null, static fn (self $query) => $query->fetchAll());
 		}
-		$executionQuery = $this->fetchQuery();
-		[$handler, $schema, $loadRuntime] = $this->prepareFetch($executionQuery);
-		$publicRows = $loadRuntime->fetchAll();
 
-		return $this->finalizeFetch(
-			$executionQuery,
-			$handler,
-			$schema,
-			$publicRows,
-			$loadRuntime->takeFetchedRows(),
-			observations: $loadRuntime->getObservations(),
-		);
+		return $this->fetchRows($this->fetchQuery(), single: false);
 	}
 
 	/**
@@ -897,103 +887,48 @@ final class SelectQuery implements QuerySourceInterface
 			$executionQuery->applyIdentityConstraint($identity);
 		}
 
-		[$handler, $schema, $loadRuntime] = $this->prepareFetch($executionQuery);
-		$publicRow = $loadRuntime->fetchOne();
-
-		if ($publicRow === null) {
-			return null;
-		}
-
-		$materialized = $this->finalizeFetch(
-			$executionQuery,
-			$handler,
-			$schema,
-			[$publicRow],
-			$loadRuntime->takeFetchedRows(),
-			single: true,
-			observations: $loadRuntime->getObservations(),
-		);
-
-		return $materialized[0] ?? null;
+		return $this->fetchRows($executionQuery, single: true)[0] ?? null;
 	}
 
-	/**
-	 * @return array{0: ?WritableResultHandler, 1: ?RepresentationSchema, 2: LoadRuntime}
-	 */
-	private function prepareFetch(self $executionQuery): array
+	/** @return list<array<string, mixed>>|list<object> */
+	private function fetchRows(self $query, bool $single): array
 	{
-		$handler = $executionQuery->writableHandler;
-		$schema = $executionQuery->beginFetch($handler);
-		$this->fetchSchema = $executionQuery->fetchSchema;
-		$loadRuntime = $executionQuery->createLoadRuntime();
-
-		return [$handler, $schema, $loadRuntime];
-	}
-
-	/**
-	 * @param list<array<string, mixed>> $publicRows
-	 * @param list<FetchedRow>|null $fetchedRows
-	 * @param list<CollectionObservation> $observations
-	 * @return list<array<string, mixed>>|list<object>
-	 */
-	private function finalizeFetch(
-		self $executionQuery,
-		?WritableResultHandler $handler,
-		?RepresentationSchema $schema,
-		array $publicRows,
-		?array $fetchedRows,
-		bool $single = false,
-		array $observations = [],
-	): array {
-		$bind = $fetchedRows === null ? null : FetchedRow::bindMapping($fetchedRows, $single);
-		if ($executionQuery->resultClass === null) {
-			$materialized = $publicRows;
-		} elseif ($single) {
-			/** @var object $mapped */
-			$mapped = $this->mapProjection($publicRows[0])->to($executionQuery->resultClass, $bind);
-			$materialized = [$mapped];
+		$handler = $query->writableHandler;
+		$schema = $handler?->prepare($query);
+		$schema?->assertWritable();
+		if ($schema === null && ! $query->isDerivedSource() && $query->needsRowAssemble()) {
+			$schema = $query->projection();
+		}
+		$this->fetchSchema = $query->fetchSchema = $schema;
+		$runtime = $query->createLoadRuntime();
+		if ($single) {
+			$row = $runtime->fetchOne();
+			if ($row === null) {
+				return [];
+			}
+			$rows = [$row];
 		} else {
-			/** @var list<object> $materialized */
-			$materialized = $this->mapProjection($publicRows)->collection()->to($executionQuery->resultClass, $bind);
+			$rows = $runtime->fetchAll();
+		}
+		if ($query->resultClass === null) {
+			return $rows;
 		}
 
-		if ($handler !== null && $schema !== null) {
-			if ($fetchedRows === null) {
+		$fetched = $runtime->takeFetchedRows();
+		$bind = $fetched === null ? null : FetchedRow::bindMapping($fetched, $single);
+		/** @var list<object> $objects */
+		$objects = $single
+			? [$this->mapProjection($rows[0])->to($query->resultClass, $bind)]
+			: $this->mapProjection($rows)->collection()->to($query->resultClass, $bind);
+
+		if ($handler !== null) {
+			if ($schema === null || $fetched === null) {
 				throw new LogicException('Writable execution requires fetched source rows.');
 			}
-			$handler->track($executionQuery, $schema, $fetchedRows, $observations);
+			$handler->track($query, $schema, $fetched, $runtime->getObservations());
 		}
 
-		return $materialized;
-	}
-
-	/**
-	 * Resolve fetch schema before LoadRuntime when row assemble needs it.
-	 *
-	 * Writable prepares first (identity planning may mutate selections) and
-	 * reuses that schema. Read-only queries compile once when selected
-	 * relations need structured assembly; plain read-only queries skip
-	 * assemble and schema compilation.
-	 */
-	private function beginFetch(?WritableResultHandler $handler): ?RepresentationSchema
-	{
-		if ($handler !== null) {
-			$schema = $handler->prepare($this);
-			$schema->assertWritable();
-
-			return $this->fetchSchema = $schema;
-		}
-
-		// Count wrappers, derived sources, and plain read-only queries have no assembly schema.
-		if ($this->isDerivedSource() || ! $this->needsRowAssemble()) {
-			$this->fetchSchema = null;
-
-			return null;
-		}
-
-		$this->fetchSchema = $this->projection();
-
-		return null;
+		return $objects;
 	}
 
 	/**

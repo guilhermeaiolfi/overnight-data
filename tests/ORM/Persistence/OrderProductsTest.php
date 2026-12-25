@@ -148,6 +148,27 @@ final class OrderProductsTest extends TestCase
 		self::assertSame([['id' => 1, 'few' => [['quantity' => 2]], 'many' => [['quantity' => 5]]]], $orders->fetchAll());
 	}
 
+	public function testSharedDestinationKeepsSeparateItemObjectsAndFlatValues(): void
+	{
+		[$orders, $session] = $this->fixture(writable: true);
+		$products = $orders->products;
+		$products->select('name', 'quantity', $products->manufacturer->name->as('maker'));
+		$orders->to(stdClass::class)->writable($session);
+		[$first, $second] = $orders->fetchAll();
+		[$a, $b] = $first->products;
+		$c = $second->products[0];
+		self::assertNotSame($a, $b);
+		self::assertSame([2, 5, 8], array_column([$a, $b, $c], 'quantity'));
+		self::assertSame(['Acme', 'Acme', 'Acme'], array_column([$a, $b, $c], 'maker'));
+		$tracker = $session->representations;
+		self::assertSame($tracker->recordOf($a), $tracker->recordOf($c));
+		self::assertNotSame($tracker->trackedOf($a)->occurrence, $tracker->trackedOf($b)->occurrence);
+		$registry = $orders->getCollection()->getRegistry();
+		foreach (['orders' => 2, 'products' => 1, 'manufacturers' => 1, 'order_items' => 3] as $name => $count) {
+			self::assertCount($count, $session->records()->recordsOf($registry->getCollection($name)));
+		}
+	}
+
 	public function testNameOnlyCountsItemsAndPagesPerOrder(): void
 	{
 		[$orders] = $this->fixture();

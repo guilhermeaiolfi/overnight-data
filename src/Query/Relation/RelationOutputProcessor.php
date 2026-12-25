@@ -17,9 +17,12 @@ use ON\Data\Schema\RelationNode;
  * @phpstan-type HiddenPromotion array{branch: RelationLoadBranch, collection: bool, items: array<int|string, ResultRecord|ResultOccurrence>}
  * @phpstan-type HiddenPromotions array<string, HiddenPromotion>
  */
-final readonly class RelationOutputProcessor
+final class RelationOutputProcessor
 {
-	public function __construct(private bool $includeSources)
+	/** @var array<int, array<int, array>> Branch and target => selected logical source values. */
+	private array $sharedSources = [];
+
+	public function __construct(private readonly bool $includeSources)
 	{
 	}
 
@@ -31,6 +34,7 @@ final readonly class RelationOutputProcessor
 	 */
 	public function processRoot(RootLoadBranch $root, ?array $rawRows = null): array
 	{
+		$this->sharedSources = [];
 		$public = [];
 		$fetched = $this->includeSources ? [] : null;
 		foreach ($rawRows ?? $root->getRecords() as $item) {
@@ -41,6 +45,8 @@ final readonly class RelationOutputProcessor
 				$fetched[] = $row['fetched'];
 			}
 		}
+
+		$this->sharedSources = [];
 
 		return [$public, $fetched];
 	}
@@ -175,9 +181,14 @@ final readonly class RelationOutputProcessor
 		bool $projectScalars,
 		?ResultOccurrence $occurrence,
 	): array {
-		$sources = $occurrence?->sources ?? [];
+		// Every placement of this target shares its selected logical fields and flat
+		// to-one sources. Only link fields and expression results vary per item.
+		$links = $occurrence?->sources ?? [];
+		$share = $this->includeSources && $branch instanceof RelationLoadBranch;
+		$shared = $share ? ($this->sharedSources[spl_object_id($branch)][spl_object_id($record)] ?? null) : null;
+		$sources = $shared === null ? $links : $links + $shared;
 		$public = [];
-		$values = $this->includeSources ? $sources : [];
+		$values = [];
 		$schema = $branch->getRepresentationSchema();
 		$groups = $schema->getGroupedPaths();
 		foreach ($schema->getBindings() as $path => $node) {
@@ -185,7 +196,7 @@ final readonly class RelationOutputProcessor
 				continue;
 			}
 			$visible = $projectScalars && ! ($node instanceof FieldNode && $node->isImplicit());
-			$capture = $this->includeSources && $node instanceof FieldNode && ! isset($sources[$node->getSourcePathKey()]);
+			$capture = $this->includeSources && $shared === null && $node instanceof FieldNode && ! isset($links[$node->getSourcePathKey()]);
 			if (! $visible && ! $capture) {
 				continue;
 			}
@@ -223,7 +234,14 @@ final readonly class RelationOutputProcessor
 			unset($group);
 		}
 
-		return [$public, $values];
+		if ($this->includeSources && $shared === null) {
+			if ($share) {
+				$this->sharedSources[spl_object_id($branch)][spl_object_id($record)] = $values;
+			}
+			$sources = $links === [] ? $values : $links + $values;
+		}
+
+		return [$public, $sources];
 	}
 
 	/**
