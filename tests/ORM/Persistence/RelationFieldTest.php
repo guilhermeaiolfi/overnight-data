@@ -9,6 +9,7 @@ use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Exception\RelationException;
 use ON\Data\Definition\Registry;
 use ON\Data\ORM\Persistence\Session;
+use ON\Data\ORM\Reconciliation\ReconciliationIssueKind;
 use ON\Data\Policy\AllowAllPolicy;
 use ON\Data\Policy\Exception\AccessDeniedException;
 use ON\Data\Query\Exception\RelationSelectionException;
@@ -306,6 +307,125 @@ final class RelationFieldTest extends TestCase
 		$query->tags->offset(1)->limit(1);
 		self::assertSame([['name' => 'PHP', 'position' => 9]], $query->fetchOne(1)['tags']);
 		self::assertSame([], $query->fetchOne(2)['tags']);
+	}
+
+	#[TestWith([0, [9]])]
+	#[TestWith([1, [1]])]
+	#[TestWith([null, []])]
+	public function testRemovingOccurrencesUsesTheirKeysAcrossRollbackAndMultipleProjections(?int $index, array $remaining): void
+	{
+		[$query, $session, $db] = $this->fixture(true, repeated: true);
+		$db->sql('INSERT INTO post_tags VALUES (1, 10, 9, 2)');
+		$query->tags->select('name', 'position');
+		$query->to(stdClass::class)->writable($session);
+		$one = $query->fetchOne(1);
+		$other = $query->fetchOne(1);
+		$positions = static fn () => array_column($db->fetchAll('SELECT sort_position FROM post_tags WHERE post_id = 1 ORDER BY slot'), 'sort_position');
+		if ($index === null) {
+			$one->tags = [];
+		} else {
+			array_splice($one->tags, $index, 1);
+		}
+		self::assertFalse($session->flush(forceRollback: true));
+		self::assertSame([1, 9], $positions());
+		self::assertTrue($session->flush());
+		self::assertSame($remaining, $positions());
+		self::assertSame($remaining, array_column($one->tags, 'position'));
+		self::assertSame($remaining, array_column($other->tags, 'position'));
+		self::assertTrue($session->flush());
+		self::assertSame($remaining, $positions());
+		self::assertSame([['name' => 'PHP', 'position' => 4]], array_map('get_object_vars', $query->fetchOne(2)->tags));
+	}
+
+	public function testDetachUsesTheSelectedOccurrenceEvenFromAPartialRead(): void
+	{
+		[$query, $session, $db] = $this->fixture(true, repeated: true);
+		$db->sql('INSERT INTO post_tags VALUES (1, 10, 9, 2)');
+		$query->tags->select('name', $query->tags->position->as('rank'));
+		$query->to(stdClass::class)->writable($session);
+		$full = $query->fetchOne(1);
+		$query->tags->offset(1)->limit(1);
+		$partial = $query->fetchOne(1);
+		self::assertSame([9], array_column($partial->tags, 'rank'));
+		$session->relation($partial, 'tags')->detach($partial->tags[0]);
+		self::assertTrue($session->flush());
+		self::assertSame([], $partial->tags);
+		self::assertSame([1], array_column($full->tags, 'rank'));
+		self::assertTrue($session->flush());
+		self::assertSame([['slot' => 1]], $db->fetchAll('SELECT slot FROM post_tags WHERE post_id=1'));
+	}
+
+	public function testDetachRejectsAMembershipFromAnotherOwner(): void
+	{
+		[$query, $session, $db] = $this->fixture(true);
+		$query->tags->select('name', 'position');
+		$query->to(stdClass::class)->writable($session);
+		$one = $query->fetchOne(1);
+		$other = $query->fetchOne(2);
+		$session->relation($one, 'tags')->detach($other->tags[0]);
+		$this->expectException(RuntimeException::class);
+		$this->expectExceptionMessage('Membership does not match the relation endpoints.');
+
+		try {
+			$session->flush();
+		} finally {
+			self::assertCount(2, $db->fetchAll('SELECT * FROM post_tags'));
+		}
+	}
+
+	public function testAttachCannotBorrowAnotherOwnersMembershipProjection(): void
+	{
+		[$query, $session, $db] = $this->fixture(true);
+		$query->tags->select('name', 'position');
+		$query->to(stdClass::class)->writable($session);
+		$one = $query->fetchOne(1);
+		$three = $query->fetchOne(3);
+		$session->relation($three, 'tags')->attach(10);
+		self::assertTrue($session->flush());
+		self::assertSame([['tag_id' => 10]], $db->fetchAll('SELECT tag_id FROM post_tags WHERE post_id=3'));
+		self::assertSame([], $three->tags);
+		self::assertTrue($session->lastReconciliation()->hasIssueFor($three, 'tags', ReconciliationIssueKind::UnrepresentableMember));
+		self::assertSame(1, $one->tags[0]->position);
+	}
+
+	public function testTargetReplacementKeepsAllOccurrencesAndTheirEditableIdentities(): void
+	{
+		[$query, $session, $db] = $this->fixture(true, repeated: true);
+		$db->sql('INSERT INTO post_tags VALUES (1, 10, 9, 2)');
+		$query->tags->select('name', 'position');
+		$one = $query->to(stdClass::class)->writable($session)->fetchOne(1);
+		$original = $one->tags;
+		$session->relation($one, 'tags')->replace([10]);
+		$one->tags[1]->position = 8;
+		self::assertTrue($session->flush());
+		self::assertSame($original, $one->tags);
+		self::assertSame([1, 8], array_column($one->tags, 'position'));
+		array_shift($one->tags);
+		self::assertTrue($session->flush());
+		self::assertSame([['slot' => 2, 'sort_position' => 8]], $db->fetchAll('SELECT slot, sort_position FROM post_tags WHERE post_id=1'));
+	}
+
+	#[TestWith([true])]
+	#[TestWith([false])]
+	public function testReplacementDoesNotRecreateARemovedOccurrence(bool $sameFlush): void
+	{
+		[$query, $session, $db] = $this->fixture(true, repeated: true);
+		$db->sql('INSERT INTO post_tags VALUES (1, 10, 9, 2)');
+		$query->tags->select('name', 'position');
+		$one = $query->to(stdClass::class)->writable($session)->fetchOne(1);
+		if ($sameFlush) {
+			$session->relation($one, 'tags')->replace([10]);
+		}
+		array_shift($one->tags);
+		self::assertTrue($session->flush());
+		$session->relation($one, 'tags')->replace([10]);
+		self::assertTrue($session->flush());
+		self::assertSame([['slot' => 2]], $db->fetchAll('SELECT slot FROM post_tags WHERE post_id=1'));
+		self::assertSame([9], array_column($one->tags, 'position'));
+		$session->relation($one, 'tags')->replace([]);
+		self::assertTrue($session->flush());
+		self::assertSame([], $one->tags);
+		self::assertTrue($session->flush());
 	}
 
 	public function testSelectionRequiresAccessToTheOrigin(): void

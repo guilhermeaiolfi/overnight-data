@@ -672,10 +672,12 @@ final class Session implements Hooks, ObservedWritableResultHandler
 
 		$resolved = [];
 		foreach ($targets as $target) {
-			$resolved[] = $this->resolveRelationTarget($relDef, $target);
+			$record = $this->resolveRelationTarget($relDef, $target);
+			$occurrence = is_object($target) ? $this->representations->trackedOf($target)?->occurrence : null;
+			$resolved[] = new RelationLink($relation, 'unlink', $record, Origin::User, $occurrence);
 		}
-		foreach ($resolved as $targetRec) {
-			$this->pending[] = ['owner' => $ownerRec, 'change' => new RelationLink($relation, 'unlink', $targetRec, Origin::User)];
+		foreach ($resolved as $change) {
+			$this->pending[] = ['owner' => $ownerRec, 'change' => $change];
 		}
 
 		return $this;

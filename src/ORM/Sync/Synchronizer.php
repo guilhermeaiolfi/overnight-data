@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace ON\Data\ORM\Sync;
 
+use function array_diff_key;
 use function array_filter;
 use function array_flip;
+use function array_intersect_key;
 use function array_key_exists;
 use function array_key_first;
 use function array_keys;
@@ -649,6 +651,11 @@ final class Synchronizer
 				$replacement = $this->replacements[spl_object_id($ownerRecord)][$relName] ?? null;
 				if ($replacement !== null) {
 					$this->applyLocalEdits($replacement, $ownerDto, $relProp, $props[$relProp], $childSchema, $representations, $meta['members']);
+					if (isset($meta['occurrences'])) {
+						$before = $replacement->snapshot->membersAt($ownerDto, $relProp);
+						$baseline = $before === null ? $meta['occurrences'] : $representations->occurrencesOf($before);
+						$this->unlinkRemovedOccurrences($ownerRecord, $relName, $baseline, $representations, $props[$relProp] ?? [], null);
+					}
 
 					continue;
 				}
@@ -675,6 +682,10 @@ final class Synchronizer
 				if ($meta['coverage'] !== RelationCoverage::Unknown
 					&& (! $meta['singular'] || ! $onOwner || $currentMembers === [])
 				) {
+					if (isset($meta['occurrences'])) {
+						$unlinked = $this->unlinkRemovedOccurrences($ownerRecord, $relName, $meta['occurrences'], $representations, $props[$relProp] ?? [], $currentMembers);
+						$baselineMembers = array_diff_key($baselineMembers, $unlinked);
+					}
 					foreach ($baselineMembers as $oid => $oldMember) {
 						if (! isset($currentMembers[$oid])) {
 							$this->queueRelation($ownerRecord, new RelationLink($relName, 'unlink', $oldMember, Origin::Inferred));
@@ -748,6 +759,42 @@ final class Synchronizer
 				$representations,
 			);
 		}
+	}
+
+	/**
+	 * @param array<int, array{Record, Record}> $baseline
+	 * @param array<int, Record>|null $currentMembers A replacement handles all targets that disappear entirely.
+	 * @return array<int, true> Targets already handled by exact unlinks.
+	 */
+	private function unlinkRemovedOccurrences(
+		Record $owner,
+		string $relation,
+		array $baseline,
+		ProjectionTracker $tracker,
+		array $items,
+		?array $currentMembers,
+	): array {
+		$current = $tracker->occurrencesOf($items);
+		$removed = array_diff_key($baseline, $current);
+		if ($removed === []) {
+			return [];
+		}
+		$retained = [];
+		foreach (array_intersect_key($baseline, $current) as [, $target]) {
+			$retained[spl_object_id($target)] = true;
+		}
+		$unlinked = [];
+		foreach ($removed as [$occurrence, $target]) {
+			$id = spl_object_id($target);
+			// A target-only reference gives no evidence about which occurrence to remove.
+			if (! isset($retained[$id]) && ($currentMembers === null || isset($currentMembers[$id]))) {
+				continue;
+			}
+			$this->queueRelation($owner, new RelationLink($relation, 'unlink', $target, Origin::Inferred, $occurrence));
+			$unlinked[$id] = true;
+		}
+
+		return $unlinked;
 	}
 
 	private function applyLocalEdits(
@@ -1278,41 +1325,29 @@ final class Synchronizer
 					));
 				}
 
+				if ($existing->occurrence !== $incoming->occurrence && $existing->occurrence !== null && $incoming->occurrence !== null) {
+					continue;
+				}
+
 				return; // mesmo delta deduplicado
 			}
 
-			if ($existing instanceof RelationLink && $incoming instanceof RelationReplace) {
-				$inTargets = in_array($existing->target, $incoming->targets, true);
-				if ($existing->action === 'link' && ! $inTargets) {
-					throw new RuntimeException(sprintf(
-						"Conflicting relation intents on '%s': link vs replace.",
-						$incoming->relation,
-					));
-				}
-				if ($existing->action === 'unlink' && $inTargets) {
-					throw new RuntimeException(sprintf(
-						"Conflicting relation intents on '%s': unlink vs replace.",
-						$incoming->relation,
-					));
-				}
-
+			if ($existing instanceof RelationReplace && $incoming instanceof RelationReplace) {
 				continue;
 			}
-
-			if ($existing instanceof RelationReplace && $incoming instanceof RelationLink) {
-				$inTargets = in_array($incoming->target, $existing->targets, true);
-				if ($incoming->action === 'link' && ! $inTargets) {
-					throw new RuntimeException(sprintf(
-						"Conflicting relation intents on '%s': replace vs link.",
-						$incoming->relation,
-					));
-				}
-				if ($incoming->action === 'unlink' && $inTargets) {
-					throw new RuntimeException(sprintf(
-						"Conflicting relation intents on '%s': replace vs unlink.",
-						$incoming->relation,
-					));
-				}
+			[$link, $replace] = $existing instanceof RelationLink ? [$existing, $incoming] : [$incoming, $existing];
+			$inTargets = in_array($link->target, $replace->targets, true);
+			// A local edit can remove one occurrence while another still represents this target.
+			if ($link->action === 'unlink' && $link->origin === Origin::Inferred && $link->occurrence !== null) {
+				continue;
+			}
+			if (($link->action === 'link') !== $inTargets) {
+				throw new RuntimeException(sprintf(
+					"Conflicting relation intents on '%s': %s vs %s.",
+					$incoming->relation,
+					$existing instanceof RelationLink ? $existing->action : 'replace',
+					$incoming instanceof RelationLink ? $incoming->action : 'replace',
+				));
 			}
 		}
 
@@ -1321,7 +1356,7 @@ final class Synchronizer
 		} elseif ($incoming->action === 'link') {
 			$cs->link($incoming->relation, $incoming->target, $incoming->origin);
 		} else {
-			$cs->unlink($incoming->relation, $incoming->target, $incoming->origin);
+			$cs->unlink($incoming->relation, $incoming->target, $incoming->origin, $incoming->occurrence);
 		}
 	}
 }

@@ -5,10 +5,12 @@ declare(strict_types=1);
 namespace ON\Data\ORM\Representation;
 
 use Closure;
+use function is_object;
 use LogicException;
 use ON\Data\ORM\Sync\SyncObservation;
 use ON\Data\Record\Record;
 use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
+use function spl_object_id;
 use Throwable;
 use WeakMap;
 
@@ -117,6 +119,20 @@ final class ProjectionTracker
 		if (isset($this->representations[$dto])) {
 			$this->representations[$dto]->ignored = true;
 		}
+	}
+
+	/** @return array<int, array{Record, Record}> Occurrence and destination by occurrence identity. */
+	public function occurrencesOf(array $items): array
+	{
+		$occurrences = [];
+		foreach ($items as $item) {
+			$tracked = is_object($item) ? $this->trackedOf($item) : null;
+			if ($tracked?->occurrence !== null) {
+				$occurrences[spl_object_id($tracked->occurrence)] = [$tracked->occurrence, $tracked->rootRecord()];
+			}
+		}
+
+		return $occurrences;
 	}
 
 	public function recordOf(object $dto): ?Record

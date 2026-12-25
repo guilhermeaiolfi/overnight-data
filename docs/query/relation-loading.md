@@ -93,6 +93,8 @@ The default selection still returns only visible target fields. An exposed name 
 
 Selecting a membership field makes each pivot identity a separate list item, even for repeated targets under one owner. Pagination uses that identity before counting items. Each item shares the target record and retains its own membership values. Editing a writable position updates that pivot, editing the name updates the shared tag, and adding or removing links remains the relation planner's responsibility. This mapping does not supply attributes for newly attached links.
 
+Removing a loaded item from the list or passing it to `$session->relation($post, 'tags')->detach($item)` identifies its exact membership. Passing the tag ID alone cannot distinguish repeated memberships. A target replacement such as `replace([10])` retains the loaded memberships for tag 10, including separate positions. If a new link has no matching item to display, reconciliation reports `UnrepresentableMember`. Reload the projection to read the new membership values.
+
 Grouping is optional. Give the object any output name. The following selection yields an item like `{"name":"PHP","membership":{"position":1}}`. The same object can include fields from the shared target.
 
 ```php

@@ -4,6 +4,8 @@
 
 Root `select()` and `selectTagged()` now accept logical field names as strings. Query object hydration preserves dotted aliases as literal properties. Read `as('details.rank')` as `$item->{'details.rank'}` or select an explicit `ObjectNode` for nested output. Standalone mapper defaults are unchanged.
 
+When a writable list selects membership fields, removing a loaded item or calling `detach($item)` now removes its specific membership. A target-based `replace()` preserves repeated loaded items for each retained target. Reconciliation no longer borrows another owner's membership values when attaching a shared target.
+
 ## Compiled representation nodes
 
 Custom loaders with selected fields on an intermediate join must register it through [`LoadRuntime::mapIntermediate()`](docs/definition-extension-guide.md#structural-links). `FetchMapping` now plans these fields and rejects missing source bindings. Auxiliary SQL expressions can still use `selectAuxiliaryColumn()`.

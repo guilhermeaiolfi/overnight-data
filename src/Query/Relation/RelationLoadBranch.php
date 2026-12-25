@@ -27,13 +27,8 @@ final class RelationLoadBranch extends LoadBranch
 	public function sourceAt(int $index): ?RepresentationSource
 	{
 		$path = RepresentationSource::pathForStep($this->relationRef->getRelationPath(), $index);
-		foreach ($this->getRepresentationSchema()->getSources() as $source) {
-			if ($source->getPath() === $path) {
-				return $source;
-			}
-		}
 
-		return null;
+		return $this->getRepresentationSchema()->getSource($path);
 	}
 
 	public function getProjectionLevel(): RelationRef

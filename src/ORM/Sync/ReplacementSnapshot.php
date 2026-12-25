@@ -16,7 +16,7 @@ use WeakMap;
 /** Membership visible when a to-many replacement was requested. No discovery or I/O. */
 final class ReplacementSnapshot
 {
-	/** @var WeakMap<object, array<string, array<int, object>>> */
+	/** @var WeakMap<object, array<string, list<object>>> */
 	private WeakMap $members;
 
 	public function __construct(
@@ -66,10 +66,16 @@ final class ReplacementSnapshot
 		}
 	}
 
+	/** @return list<object>|null */
+	public function membersAt(object $dto, string $path): ?array
+	{
+		return $this->members[$dto][$path] ?? null;
+	}
+
 	/** @return array{list<object>, list<Record>} Added objects and removed records. */
 	public function changes(object $dto, string $path, array $items, ProjectionTracker $tracker, array $baseline, array $intents): array
 	{
-		$before = self::index($this->members[$dto][$path] ?? $baseline, $tracker, $intents);
+		$before = self::index($this->membersAt($dto, $path) ?? $baseline, $tracker, $intents);
 		$after = self::index($items, $tracker, $intents);
 		$removed = [];
 		foreach (array_diff_key($before, $after) as $item) {

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace ON\Data\ORM\Relation\Planning;
 
+use function array_diff;
 use function array_diff_key;
 use function array_flip;
 use function array_key_exists;
@@ -12,6 +13,9 @@ use function array_replace;
 use function array_values;
 use function count;
 use function is_array;
+use function is_int;
+use function is_string;
+use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Planning\Attempt;
@@ -47,7 +51,7 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 		match ($mutation->action) {
 			'link' => $this->planLink($relation, $mutation, $attempt, ignoreIfExists: false, realized: $realized),
 			'unlink' => $this->planUnlink($relation, $mutation, $memory, $attempt, realized: $realized),
-			'replace' => $this->planReplace($relation, $mutation, $attempt, realized: $realized),
+			'replace' => $this->planReplace($relation, $mutation, $memory, $attempt, realized: $realized),
 		};
 	}
 
@@ -115,7 +119,18 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 		$target = $mutation->targets[0] ?? throw new RuntimeException('M2M unlink requires a target.');
 		[$joinMap] = $this->mergeEndpointRefs($relation, $mutation->owner, $target, requireConfirmed: true);
 
-		$pivot = $memory->findMatchingUnique($through, $joinMap);
+		$pivot = $realized instanceof RelationLink ? $realized->occurrence : null;
+		if ($pivot !== null) {
+			if ($pivot->collection !== $through || ! $pivot->hasKey() || $memory->find($pivot->key()) !== $pivot) {
+				throw new RuntimeException('Membership does not belong to this relation and session.');
+			}
+			foreach ($joinMap as $field => $value) {
+				if (! $pivot->has($field) || $pivot->get($field) !== $value) {
+					throw new RuntimeException('Membership does not match the relation endpoints.');
+				}
+			}
+		}
+		$pivot ??= $memory->findMatchingUnique($through, $joinMap);
 		if ($pivot !== null) {
 			$cs = ChangeSet::delete($pivot)->expect(ExpectedAffectedRows::zeroOrOne());
 			$guards = array_diff_key($joinMap, array_flip(collectionPrimaryKey($through)));
@@ -142,6 +157,7 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 	private function planReplace(
 		M2MRelation $relation,
 		RelationMutation $mutation,
+		RecordStore $memory,
 		Attempt $attempt,
 		RelationLink|RelationReplace $realized,
 	): void {
@@ -154,8 +170,15 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 			throw new RuntimeException("M2M relation '{$relation->getName()}' has no non-shared target key columns.");
 		}
 
-		foreach ($mutation->targets as $t) {
-			$this->mergeEndpointRefs($relation, $mutation->owner, $t);
+		// A default insert can create a second occurrence when the endpoints do not identify the pivot.
+		$hasExtraKey = array_diff(collectionPrimaryKey($through), array_keys($ownerKey + $targetKey)) !== [];
+		$toLink = [];
+		foreach ($mutation->targets as $target) {
+			[$join] = $this->mergeEndpointRefs($relation, $mutation->owner, $target);
+			if ($hasExtraKey && $this->hasMembership($memory, $through, $join)) {
+				continue;
+			}
+			$toLink[] = $target;
 		}
 
 		$ownerRefs = mapRefs($mutation->owner, $ownerKey);
@@ -187,11 +210,25 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 
 		$attempt->addCommand($del);
 
-		foreach ($mutation->targets as $t) {
+		foreach ($toLink as $t) {
 			$this->planLink($relation, RelationMutation::link($mutation->owner, $t, $mutation->payload), $attempt, ignoreIfExists: true, realized: $realized);
 		}
 
 		$attempt->markCoverageOnCommit($through, array_keys($ownerKey), array_values($ownerRefs), RelationCoverage::Full);
+	}
+
+	/** @param array<string, mixed> $join */
+	private function hasMembership(RecordStore $memory, CollectionInterface $through, array $join): bool
+	{
+		$values = [];
+		foreach ($join as $value) {
+			if (! is_int($value) && ! is_string($value)) {
+				return false;
+			}
+			$values[] = $value;
+		}
+
+		return $memory->findBy($through, array_keys($join), $values) !== [];
 	}
 
 	/**

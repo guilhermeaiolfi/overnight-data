@@ -98,6 +98,7 @@ final readonly class WritableProjectionHydrator implements WritableResultHandler
 		array &$visited,
 		?Key $explicitRootKey,
 		bool $confirmedFromStorage,
+		?string $occurrenceKey = null,
 	): TrackedRepresentation {
 		$oid = spl_object_id($representation);
 		$existing = $this->session->representations->trackedOf($representation);
@@ -228,6 +229,7 @@ final readonly class WritableProjectionHydrator implements WritableResultHandler
 			schema: $schema,
 			recordsBySourceKey: $recordsBySourceKey,
 			fieldBaseline: $baselines,
+			occurrence: $occurrenceKey !== null ? ($recordsBySourceKey[$occurrenceKey] ?? null) : null,
 		);
 		$this->session->representations->attach($representation, $tracked);
 
@@ -247,6 +249,7 @@ final readonly class WritableProjectionHydrator implements WritableResultHandler
 			if ($relSchema->isMany()) {
 				$items = is_array($visible[$relPath]) ? $visible[$relPath] : [];
 				$childRecords = [];
+				$sourceKey = $confirmedFromStorage ? $relSchema->getOccurrenceSourceKey() : null;
 				$memberClass = null;
 				foreach ($items as $idx => $item) {
 					if (! is_object($item)) {
@@ -259,7 +262,8 @@ final readonly class WritableProjectionHydrator implements WritableResultHandler
 						continue;
 					}
 					$memberClass ??= $item::class;
-					$childRecords[] = $this->hydrateObject($item, $childSchema, $childRow, $visited, null, $confirmedFromStorage)->rootRecord();
+					$child = $this->hydrateObject($item, $childSchema, $childRow, $visited, null, $confirmedFromStorage, $sourceKey);
+					$childRecords[] = $child->rootRecord();
 				}
 				if ($coverage === RelationCoverage::Unknown && $childRecords !== []) {
 					$coverage = RelationCoverage::Partial;
@@ -272,6 +276,7 @@ final readonly class WritableProjectionHydrator implements WritableResultHandler
 					filtered: $coverage === RelationCoverage::Partial,
 					relationName: $relName,
 					memberClass: $memberClass,
+					occurrences: $sourceKey === null ? [] : $this->session->representations->occurrencesOf($items),
 				);
 
 				continue;

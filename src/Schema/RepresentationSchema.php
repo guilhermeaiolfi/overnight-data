@@ -253,11 +253,15 @@ final class RepresentationSchema
 	 */
 	public function getFieldForSource(array $sourcePath, string $fieldName): ?RepresentationFieldSchema
 	{
-		$sourceKey = RepresentationFieldSchema::sourcePathKey($sourcePath);
+		return $this->getSource($sourcePath)?->getBinding($fieldName);
+	}
 
+	/** @param list<string> $sourcePath */
+	public function getSource(array $sourcePath): ?RepresentationSource
+	{
 		foreach ($this->getSources() as $source) {
-			if ($source->getPathKey() === $sourceKey) {
-				return $source->getBinding($fieldName);
+			if ($source->getPath() === $sourcePath) {
+				return $source;
 			}
 		}
 

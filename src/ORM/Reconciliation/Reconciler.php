@@ -45,7 +45,7 @@ use stdClass;
  * - Respeita propriedades readonly (pula atribuição redundante e sinaliza quando o valor diverge);
  * - Nunca vaza Record interno em projeções de DTO (mesmo quando vazias ou nulas), sinalizando incompleto.
  *
- * @phpstan-type RelationBaseline array{coverage: RelationCoverage, members: list<Record>, singular: bool, filtered: bool, orderSpec: ?string, relationName?: string, storesRecords?: bool, memberClass?: class-string}
+ * @phpstan-type RelationBaseline array{coverage: RelationCoverage, members: list<Record>, singular: bool, filtered: bool, orderSpec: ?string, relationName?: string, storesRecords?: bool, memberClass?: class-string, occurrences?: array<int, array{Record, Record}>}
  */
 final class Reconciler
 {
@@ -516,6 +516,12 @@ final class Reconciler
 		$rec = $tracked->rootRecord();
 		$confirmed = $nav['members'];
 		$navCoverage = $nav['coverage'];
+		foreach ($meta['occurrences'] ?? [] as $id => [$occurrence, $target]) {
+			if ($occurrence->isDeleted() || $target->isDeleted()
+				|| (($navCoverage === RelationCoverage::Full || isset($removed[spl_object_id($target)])) && ! in_array($target, $confirmed, true))) {
+				unset($tracked->relationBaselines[$relProp]['occurrences'][$id]);
+			}
+		}
 		$canAddConfirmedMembers = ! $meta['filtered'] && $meta['coverage'] === RelationCoverage::Full;
 		$isFullUnfilteredDto = $canAddConfirmedMembers && $navCoverage === RelationCoverage::Full;
 
@@ -565,6 +571,9 @@ final class Reconciler
 		$unrepresentable = [];
 
 		foreach ($currentPairs as [$object, $member]) {
+			if (isset($meta['occurrences']) && $representations->trackedOf($object)?->occurrence?->isDeleted()) {
+				continue;
+			}
 			$confirmedMember = in_array($member, $confirmed, true);
 			if ((! $isFullUnfilteredDto && $member->isDeleted())
 				|| (! $confirmedMember && (isset($removed[spl_object_id($member)]) || $navCoverage === RelationCoverage::Full))) {
@@ -594,7 +603,7 @@ final class Reconciler
 			// Order only the members confirmed by navigation, never infer membership from intent.
 			$byId = [];
 			foreach ($reconciledRecords as $i => $record) {
-				$byId[spl_object_id($record)] = [$record, $reconciledObjects[$i]];
+				$byId[spl_object_id($record)][] = [$record, $reconciledObjects[$i]];
 			}
 			$ordered = [];
 			foreach ($replacementOrder as $record) {
@@ -603,8 +612,9 @@ final class Reconciler
 					$ordered[$id] = $byId[$id];
 				}
 			}
-			$reconciledRecords = array_column($ordered + $byId, 0);
-			$reconciledObjects = array_column($ordered + $byId, 1);
+			$pairs = array_merge(...array_values($ordered + $byId));
+			$reconciledRecords = array_column($pairs, 0);
+			$reconciledObjects = array_column($pairs, 1);
 		}
 
 		if ($current === $reconciledObjects) {
@@ -664,6 +674,10 @@ final class Reconciler
 		$manualKeys = $sample !== null ? $this->sortedPropertyKeys($sample) : null;
 
 		foreach ($candidates as ['dto' => $candidate, 'tracked' => $tracked]) {
+			// A shared target alone cannot establish which item's fields belong to this owner.
+			if ($tracked->occurrence !== null && ! isset($meta['occurrences'][spl_object_id($tracked->occurrence)])) {
+				continue;
+			}
 			if ($memberClass !== null && $candidate::class !== $memberClass) {
 				continue;
 			}

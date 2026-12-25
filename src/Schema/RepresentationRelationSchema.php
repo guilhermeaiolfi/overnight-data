@@ -69,6 +69,14 @@ final class RepresentationRelationSchema implements RepresentationNode
 		return $this->relationPath ??= new RelationPath($this->getDefinition());
 	}
 
+	/** The record reached from the owner identifies each item when it differs from the destination. */
+	public function getOccurrenceSourceKey(): ?string
+	{
+		$path = RepresentationSource::pathForStep($this->getRelationPath(), 0);
+
+		return $path === [] ? null : $this->getRelatedSchema()->getSource($path)?->getPathKey();
+	}
+
 	public function hasFixedSchema(): bool
 	{
 		return $this->relatedSchema !== null;

@@ -26,7 +26,7 @@ final class TrackedRepresentation
 	 * @param RepresentationSchema $schema Schema obrigatório compartilhado por todos os DTOs da mesma projeção
 	 * @param array<string, Record> $recordsBySourceKey sourcePathKey ('' raiz, 'company', 'manager', ...) => Record canônico no RecordStore
 	 * @param array<string, mixed> $fieldBaseline Caminho/propriedade => valor baseline observado nesta projeção
-	 * @param array<string, array{coverage: RelationCoverage, members: list<Record>, singular: bool, filtered: bool, orderSpec: ?string, relationName?: string, storesRecords?: bool, memberClass?: class-string}> $relationBaselines
+	 * @param array<string, array{coverage: RelationCoverage, members: list<Record>, singular: bool, filtered: bool, orderSpec: ?string, relationName?: string, storesRecords?: bool, memberClass?: class-string, occurrences?: array<int, array{Record, Record}>}> $relationBaselines
 	 */
 	public function __construct(
 		public readonly RepresentationSchema $schema,
@@ -34,6 +34,7 @@ final class TrackedRepresentation
 		public array $fieldBaseline = [],
 		public array $relationBaselines = [],
 		public bool $ignored = false,
+		public readonly ?Record $occurrence = null,
 	) {
 		if (! isset($recordsBySourceKey[''])) {
 			throw new InvalidArgumentException(
@@ -68,6 +69,7 @@ final class TrackedRepresentation
 	/**
 	 * @param list<Record> $members
 	 * @param class-string|null $memberClass
+	 * @param array<int, array{Record, Record}> $occurrences Occurrence and target keyed by occurrence identity.
 	 */
 	public function setRelationBaseline(
 		string $relation,
@@ -79,6 +81,7 @@ final class TrackedRepresentation
 		?string $relationName = null,
 		bool $storesRecords = false,
 		?string $memberClass = null,
+		array $occurrences = [],
 	): void {
 		$entry = [
 			'coverage' => $coverage,
@@ -95,6 +98,9 @@ final class TrackedRepresentation
 		}
 		if ($memberClass !== null) {
 			$entry['memberClass'] = $memberClass;
+		}
+		if ($occurrences !== []) {
+			$entry['occurrences'] = $occurrences;
 		}
 		$this->relationBaselines[$relation] = $entry;
 	}

@@ -15,6 +15,7 @@ final readonly class RelationLink
 		public string $action, // 'link' | 'unlink'
 		public Record $target,
 		public Origin $origin = Origin::User,
+		public ?Record $occurrence = null,
 	) {
 		if ($action !== 'link' && $action !== 'unlink') {
 			throw new InvalidArgumentException("RelationLink action must be 'link' or 'unlink'.");

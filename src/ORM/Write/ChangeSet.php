@@ -236,10 +236,10 @@ final class ChangeSet
 		return $item;
 	}
 
-	public function unlink(string $relation, Record $target, ?Origin $origin = null): RelationLink
+	public function unlink(string $relation, Record $target, ?Origin $origin = null, ?Record $occurrence = null): RelationLink
 	{
 		$this->assertMutable();
-		$item = new RelationLink($relation, 'unlink', $target, $origin ?? $this->origin);
+		$item = new RelationLink($relation, 'unlink', $target, $origin ?? $this->origin, $occurrence);
 		$this->relations[] = $item;
 
 		return $item;
