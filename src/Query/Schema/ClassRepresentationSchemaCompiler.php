@@ -91,6 +91,7 @@ final class ClassRepresentationSchemaCompiler
 
 		SchemaFields::assembleFlatSourcePrimaryKeys($schema);
 		SchemaFields::assemblePrimaryKeyFields($schema, $collection);
+		$schema->seal();
 
 		return $schema;
 	}
@@ -270,6 +271,7 @@ final class ClassRepresentationSchemaCompiler
 			$relatedSchema = SchemaFields::defaultSchema($targetCollection);
 		}
 
+		$relatedSchema->seal();
 		$schema->addRelation(new RelationNode(
 			$path,
 			$collection,

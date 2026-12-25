@@ -161,6 +161,22 @@ final class RepresentationSchema implements RepresentationNode
 		}
 	}
 
+	/** @internal Extend one tracked projection without changing the shared schema or rebuilding its tree. */
+	public function withAdditionalFields(FieldNode ...$fields): self
+	{
+		if ($fields === []) {
+			return $this;
+		}
+		$extended = clone $this;
+		$extended->sealed = false;
+		foreach ($fields as $field) {
+			$extended->addField($field);
+		}
+		$extended->seal();
+
+		return $extended;
+	}
+
 	public function addField(FieldNode $fieldSchema): void
 	{
 		$this->append($fieldSchema);

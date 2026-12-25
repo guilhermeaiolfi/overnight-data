@@ -68,6 +68,20 @@ final class DtoDrivenQueryProjectionTest extends TestCase
 		self::assertFalse($schema->hasPath('selected'));
 	}
 
+	public function testDtoCompilerSealsEveryLevelIncludingUntypedRelations(): void
+	{
+		$users = $this->makeRegistry()->getCollection('users');
+		$schema = (new ClassRepresentationSchemaCompiler())->compile($users, DtoUserWithRawPosts::class);
+		foreach ([$schema, $schema->getRelation('posts')->getRelatedSchema()] as $level) {
+			try {
+				$level->markReadOnly();
+				self::fail('A compiled projection should be immutable.');
+			} catch (InvalidSchemaException $e) {
+				self::assertStringContainsString('immutable', $e->getMessage());
+			}
+		}
+	}
+
 	public function testCompilerSupportsUntypedRelationDefaultVisibleFields(): void
 	{
 		$users = $this->makeRegistry()->getCollection('users');

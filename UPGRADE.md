@@ -10,6 +10,8 @@ Relation coverage now belongs to each execution. Use `RelationRef::getLoadKnowle
 
 ## Compiled representation nodes
 
+DTO compilation now seals every level of a projection, including default relation fields. Create a fresh query from the projection to change its selection. Tracking a newly added child with extra fields keeps the original grouping and computed nodes intact.
+
 Logical names, relation arrays and fluent field references are unchanged. For example, use `'tags' => ['name', 'rank' => 'position']`. Field definitions can now be passed directly in schema and group children.
 
 | Previous explicit type | Current type |

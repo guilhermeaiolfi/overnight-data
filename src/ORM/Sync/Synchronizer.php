@@ -984,12 +984,11 @@ final class Synchronizer
 
 		$props = $this->reader->projectionValues($item, $childSchema);
 
-		[$scalars, $extraFieldBindings] = $this->extractDiscoveredScalars($targetCol, $childSchema, $props);
+		[$scalars, $effectiveSchema] = $this->extractDiscoveredScalars($targetCol, $childSchema, $props);
 
 		$this->indexLocalUniqueKeys($targetCol, $scalars, discovered: true);
 
 		$newRec = new Record($targetCol);
-		$effectiveSchema = $this->resolveAttachmentSchema($targetCol, $childSchema, $extraFieldBindings);
 
 		$this->observeRootScalars($item, $effectiveSchema, $props);
 
@@ -1011,7 +1010,7 @@ final class Synchronizer
 	 * expressões calculadas, caminhos planos de outras coleções ou placeholders null de PK.
 	 *
 	 * @param array<string, mixed> $props
-	 * @return array{0: array<string, mixed>, 1: array<string, string>} [field => value, extraPropPath => logicalFieldName]
+	 * @return array{array<string, mixed>, RepresentationSchema} Values and the complete schema for tracking this child.
 	 */
 	private function extractDiscoveredScalars(
 		CollectionInterface $collection,
@@ -1022,7 +1021,7 @@ final class Synchronizer
 		$pkColSet = array_flip(collectionPrimaryKey($collection));
 		$scalars = [];
 		$present = [];
-		$extraFieldBindings = [];
+		$extraFields = [];
 
 		if ($schema !== null) {
 			foreach (RepresentationReader::rootValues($schema, $props) as $column => $value) {
@@ -1060,7 +1059,6 @@ final class Synchronizer
 			if (! $collection->hasField($propName)) {
 				continue;
 			}
-			$logicalName = $propName;
 			$col = $propName;
 
 			if (isset($pkColSet[$col])) {
@@ -1077,11 +1075,11 @@ final class Synchronizer
 			}
 			$scalars[$col] = $val;
 			if (! $baseSchema->hasPath($propName)) {
-				$extraFieldBindings[$propName] = $logicalName;
+				$extraFields[] = new FieldNode($propName, $collection, $propName);
 			}
 		}
 
-		return [$scalars, $extraFieldBindings];
+		return [$scalars, $baseSchema->withAdditionalFields(...$extraFields)];
 	}
 
 	/** @return list<list<string>> */
@@ -1211,36 +1209,6 @@ final class Synchronizer
 				$visit($node);
 			}
 		}
-	}
-
-	/** @param array<string, string> $extraFieldBindings propPath => logicalFieldName */
-	private function resolveAttachmentSchema(
-		CollectionInterface $targetCol,
-		?RepresentationSchema $childSchema,
-		array $extraFieldBindings,
-	): RepresentationSchema {
-		$baseSchema = $childSchema ?? $this->defaultSchemaFor($targetCol);
-		if ($extraFieldBindings === []) {
-			return $baseSchema;
-		}
-
-		$extended = new RepresentationSchema($targetCol);
-		foreach ($baseSchema->getFields() as $field) {
-			$extended->addField($field);
-		}
-		foreach ($baseSchema->getRelations() as $rel) {
-			$extended->addRelation($rel);
-		}
-		foreach ($baseSchema->getExpressions() as $expr) {
-			$extended->addExpression($expr);
-		}
-		foreach ($extraFieldBindings as $propPath => $logicalName) {
-			if (! $extended->hasPath($propPath)) {
-				$extended->addField(new FieldNode($propPath, $targetCol, $logicalName, writable: true));
-			}
-		}
-
-		return $extended;
 	}
 
 	private function defaultSchemaFor(CollectionInterface $collection): RepresentationSchema
