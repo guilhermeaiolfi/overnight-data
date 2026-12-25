@@ -45,7 +45,7 @@ Database → record meaning → user-facing object. Tracking is optional until t
 
 - A plain `select('id', 'name')->fetchAll()` returns arrays directly. A nested selection first uses `RelationOutputProcessor` to group fields, render child lists, and keep private keys out of the result.
 - `to(Order::class)` maps the public values to DTOs. These objects need no session.
-- `to(Order::class)->writable($session)` also retains the logical values, exact mapped object and load coverage for each selected item. Two items can share the same product values and still have different quantities. The session merges these values with loader evidence in `ReadBatch`. It publishes each record once and attaches `TrackedRepresentation` to each mapped object in one atomic operation. If attachment fails, neither the new values nor the attachments survive.
+- `to(Order::class)->writable($session)` also retains the logical values, exact mapped object and load coverage for each selected item. Two items can share the same product values and still have different quantities. The query builds `FetchedRow` entries for the object placements. `Session::track()` stages their logical values and the loader's private observations in one `ReadBatch`. Each placement retains its source slots so the hydrator can attach it directly to the published records. The batch never creates the object tree. It publishes each record once and attaches `TrackedRepresentation` to each mapped object in one atomic operation. If attachment fails, neither the new values nor the attachments survive.
 
 ## Writes
 

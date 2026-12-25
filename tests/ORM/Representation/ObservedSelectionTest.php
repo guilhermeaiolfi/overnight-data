@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\ORM\Representation;
 
+use InvalidArgumentException;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Relation\FirstOfManyRelation;
 use ON\Data\ORM\Hook\ReportHook;
@@ -290,6 +291,28 @@ final class ObservedSelectionTest extends TestCase
 		self::assertFalse($old->has('postId'));
 		self::assertSame(Coverage::Full, $store->coverage($images, ['postId'], [1]));
 		self::assertSame('first', $session->representations->recordOf($child)->get('caption'));
+	}
+
+	public function testAnEmptySliceFromAnotherRegistryCannotAffectTheSession(): void
+	{
+		[$session, $posts] = $this->fixture();
+		[, , $foreignImages] = $this->fixture();
+		$query = $session->query($posts)->select('id');
+		$object = (object) ['id' => 1];
+		$row = new FetchedRow(['' => ['id' => 1]], object: $object);
+
+		try {
+			$session->track($query, $query->projection(), [$row], [[
+				'collection' => $foreignImages,
+				'rows' => [],
+				'slices' => [['fields' => ['postId'], 'values' => [1], 'coverage' => Coverage::Full]],
+			]]);
+			self::fail('An empty slice still belongs to a registry.');
+		} catch (InvalidArgumentException $error) {
+			self::assertStringContainsString('different Registry', $error->getMessage());
+		}
+		self::assertSame([], $session->records()->recordsOf($posts));
+		self::assertNull($session->representations->trackedOf($object));
 	}
 
 	public function testProjectionAndLoaderMustAgreeBeforeReplacingSharedLogicalFields(): void

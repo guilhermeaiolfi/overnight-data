@@ -6,6 +6,9 @@ namespace ON\Data\Query\Result;
 
 use Closure;
 use ON\Data\Mapper\MappingNode;
+use function ON\Data\Record\extractKeyTuple;
+use ON\Data\Record\ReadBatch;
+use ON\Data\Record\Record;
 use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RepresentationSchema;
@@ -17,6 +20,9 @@ use RuntimeException;
  */
 final class FetchedRow
 {
+	/** @var array<int|string, int> Structural source key to this read's record slot. */
+	private array $slots = [];
+
 	/**
 	 * @param array<int|string, array<string, mixed>> $sources Logical fields by structural source key.
 	 * @param array<string, self|list<self>|null> $relations
@@ -33,6 +39,48 @@ final class FetchedRow
 				throw new RuntimeException("Fetched relation '{$path}' requires explicit load coverage.");
 			}
 		}
+	}
+
+	/** Include selected sources even when the destination omits a child property. */
+	public function stage(ReadBatch $batch, RepresentationSchema $schema): void
+	{
+		$this->slots = [];
+		foreach ($schema->getSources() as $source) {
+			$key = $source->getPathKey();
+			$fields = $this->sources[$key] ?? [];
+			$collection = $source->getCollection();
+			if ($collection->hasPrimaryKey() && extractKeyTuple($collection->getPrimaryKey(), $fields) !== null) {
+				$this->slots[$key] = $batch->add($collection, $fields);
+
+				continue;
+			}
+			$required = ! $source->isFlat();
+			foreach ($source->getFields() as $field) {
+				if (! $field->shouldSkipWhenMissing() || isset($fields[$field->getFieldName()])) {
+					$required = true;
+
+					break;
+				}
+			}
+			if ($required) {
+				throw new RuntimeException("Writable result for '{$collection->getName()}' is missing primary key identity.");
+			}
+		}
+		foreach ($this->relations as $path => $children) {
+			if ($children === null || $children === []) {
+				continue;
+			}
+			$childSchema = $schema->getRelation($path)->getRelatedSchema();
+			foreach ($children instanceof self ? [$children] : $children as $child) {
+				$child->stage($batch, $childSchema);
+			}
+		}
+	}
+
+	/** @param list<Record> $records */
+	public function record(int|string $key, array $records): ?Record
+	{
+		return isset($this->slots[$key]) ? $records[$this->slots[$key]] : null;
 	}
 
 	/**

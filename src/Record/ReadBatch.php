@@ -6,6 +6,7 @@ namespace ON\Data\Record;
 
 use InvalidArgumentException;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Registry;
 use RuntimeException;
 
 /**
@@ -25,7 +26,7 @@ final class ReadBatch
 	/** @var list<array{CollectionInterface, list<int>, array}> */
 	private array $coverage = [];
 
-	public function __construct(private readonly RecordStore $store)
+	public function __construct(private readonly RecordStore $store, private readonly ?Registry $registry = null)
 	{
 	}
 
@@ -33,6 +34,7 @@ final class ReadBatch
 	public function observe(array $observation): array
 	{
 		$collection = $observation['collection'];
+		$this->checkRegistry($collection);
 		foreach ($observation['slices'] as $slice) {
 			foreach ($slice['fields'] as $field) {
 				self::requireField($collection, $field);
@@ -52,6 +54,7 @@ final class ReadBatch
 	/** @param array<string, mixed> $fields */
 	public function add(CollectionInterface $collection, array $fields): int
 	{
+		$this->checkRegistry($collection);
 		foreach ($fields as $field => $_) {
 			self::requireField($collection, $field);
 		}
@@ -116,6 +119,13 @@ final class ReadBatch
 		}
 
 		return $keys;
+	}
+
+	private function checkRegistry(CollectionInterface $collection): void
+	{
+		if ($this->registry !== null && $collection->getRegistry() !== $this->registry) {
+			throw new InvalidArgumentException("Collection '{$collection->getName()}' belongs to a different Registry than this read.");
+		}
 	}
 
 	private static function requireField(CollectionInterface $collection, string $field): void
