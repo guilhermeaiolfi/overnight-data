@@ -37,7 +37,7 @@ The necessary path vs fetch split (read steps R2–R3, write step W2) is in [`..
 
 ## Path as index (spine)
 
-Every entry has a local name. Objects keep the current occurrence. Relations start another schema level. The schema indexes grouped fields by their full path within the level, such as `@.position`.
+Every entry has a local name. Objects keep the current occurrence. Relations start another schema level. The schema indexes grouped fields by their full path within the level, such as `membership.position`.
 
 ```text
 RepresentationSchema
@@ -71,7 +71,7 @@ $schema = new RepresentationSchema(new RootNode($posts, [
     'authorName' => new FieldNode('author.name'),
     'tags' => new CollectionNode($posts->getRelation('tags'), [
         'name' => new FieldNode($tags->getField('name')),
-        '@' => new ObjectNode([
+        'membership' => new ObjectNode([
             'position' => new FieldNode($membership->getField('position')),
         ]),
     ]),
@@ -82,7 +82,7 @@ $rows = $runtime->query($schema)->fetchAll();
 
 `CollectionNode` takes a fixed to-many relation. Its origin describes iteration and the default record. `FieldNode` accepts a logical name, a to-one path or a field definition checked against its owner. `ObjectNode` can nest fields, computations and other objects. Use a local name without dots for a grouped child. A group preserves each field's write policy.
 
-`getNodes()` returns the ordered shape. `getLeaves()` expands groups for fetching and sync within this level. The bound field at `$schema->getRelation('tags')->getRelatedSchema()->getField('@.position')` belongs to post_tags. Changing the group name leaves the source path unchanged. See the [round-trip tests](../../tests/ORM/Persistence/RelationFieldTest.php).
+`getNodes()` returns the ordered shape. `getLeaves()` expands groups for fetching and sync within this level. The bound field at `$schema->getRelation('tags')->getRelatedSchema()->getField('membership.position')` belongs to post_tags. Changing the group name leaves the source path unchanged. See the [round-trip tests](../../tests/ORM/Persistence/RelationFieldTest.php).
 
 ### Rules
 

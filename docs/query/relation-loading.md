@@ -84,13 +84,13 @@ The default selection still returns only visible target fields. An exposed name 
 
 Selecting a membership field makes each pivot identity a separate list item, even for repeated targets under one owner. Pagination uses that identity before counting items. Each item shares the target record and retains its own membership values. Editing a writable position updates that pivot, editing the name updates the shared tag, and adding or removing links remains the relation planner's responsibility. This mapping does not supply attributes for newly attached links.
 
-To group fields, give the object any output name. The following selection yields an item like `{"name":"PHP","@":{"position":1}}`. The same object can include fields from the shared target.
+Grouping is optional. Give the object any output name. The following selection yields an item like `{"name":"PHP","membership":{"position":1}}`. The same object can include fields from the shared target.
 
 ```php
-$query->tags->select('name', new ON\Data\Schema\ObjectNode('@', 'position'));
+$query->tags->select('name', new ON\Data\Schema\ObjectNode('membership', 'position'));
 ```
 
-On a writable object projection, `$post->tags[0]->{'@'}->position` edits the membership only when the definition allows writes. See [named nodes](../orm/representation-schema.md#named-nodes) for the equivalent schema.
+On a writable object projection, `$post->tags[0]->membership->position` edits the membership only when the definition allows writes. See [named nodes](../orm/representation-schema.md#named-nodes) for the equivalent schema.
 
 ### Independent aliases
 

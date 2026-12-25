@@ -20,6 +20,8 @@ use ON\Data\Schema\ObjectNode;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Schema\RootNode;
 use ON\Database\Database;
+use PDO;
+use PDOStatement;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
@@ -29,22 +31,48 @@ use stdClass;
 #[RequiresPhpExtension('pdo_sqlite')]
 final class RelationFieldTest extends TestCase
 {
+	public function testGroupNamesOnlyAffectPresentation(): void
+	{
+		$pdo = new class ('sqlite::memory:') extends PDO {
+			public array $statements = [];
+
+			public function prepare(string $query, array $options = []): PDOStatement|false
+			{
+				$this->statements[] = $query;
+
+				return parent::prepare($query, $options);
+			}
+		};
+		[$query] = $this->fixture(db: Database::fromPdo($pdo));
+		$query->tags->select('name', 'position');
+		$pdo->statements = [];
+		self::assertSame([['name' => 'PHP', 'position' => 1]], $query->fetchOne(1)['tags']);
+		$flat = $pdo->statements;
+		self::assertStringContainsString('sort_position', implode(' ', $flat));
+		foreach (['@', 'membership'] as $key) {
+			$pdo->statements = [];
+			$query->tags->select('name', new ObjectNode($key, 'position'));
+			self::assertSame([['name' => 'PHP', $key => ['position' => 1]]], $query->fetchOne(1)['tags']);
+			self::assertSame($flat, $pdo->statements);
+		}
+	}
+
 	#[TestWith([false])]
 	#[TestWith([true])]
 	public function testGroupedFieldsKeepTheirSourceAndWritePolicy(bool $writable): void
 	{
 		[$query, $session, $db] = $this->fixture($writable);
-		$query->tags->select('name', new ObjectNode('@', 'position'));
+		$query->tags->select('name', new ObjectNode('membership', 'position'));
 		$schema = $query->projection();
 		$items = $schema->getRelation('tags')->getRelatedSchema();
-		self::assertSame('post_tags', $items->getField('@.position')->getCollectionName());
-		self::assertSame($writable, $items->getField('@.position')->isWritable());
+		self::assertSame('post_tags', $items->getField('membership.position')->getCollectionName());
+		self::assertSame($writable, $items->getField('membership.position')->isWritable());
 		$reopened = DataRuntime::fromDatabase($db)->query($schema);
-		self::assertSame([['name' => 'PHP', '@' => ['position' => 4]]], $reopened->fetchOne(2)['tags']);
+		self::assertSame([['name' => 'PHP', 'membership' => ['position' => 4]]], $reopened->fetchOne(2)['tags']);
 		[$one, $two, $empty] = $query->to(stdClass::class)->writable($session)->fetchAll();
 		self::assertSame([], $empty->tags);
-		self::assertSame(1, $one->tags[0]->{'@'}->position);
-		$two->tags[0]->{'@'}->position = 8;
+		self::assertSame(1, $one->tags[0]->membership->position);
+		$two->tags[0]->membership->position = 8;
 		self::assertSame(! $writable, $session->flush(forceRollback: true));
 		self::assertSame([1, 4], array_column($db->fetchAll('SELECT sort_position FROM post_tags ORDER BY post_id'), 'sort_position'));
 		self::assertTrue($session->flush());
@@ -62,19 +90,19 @@ final class RelationFieldTest extends TestCase
 			'id' => new FieldNode($posts->getField('id')),
 			'authorName' => new FieldNode('author.name'),
 			'tags' => new CollectionNode($posts->getRelation('tags'), [
-				'@' => new ObjectNode([
+				'membership' => new ObjectNode([
 					'label' => new FieldNode($tags->getField('name')),
 					'meta' => new ObjectNode(['rank' => new FieldNode($membership->getField('position'))]),
 				]),
 			]),
 		]));
 		$query = DataRuntime::fromDatabase($db)->query($schema);
-		self::assertSame(['id' => 1, 'authorName' => 'Ada', 'tags' => [['@' => ['label' => 'PHP', 'meta' => ['rank' => 1]]]]], $query->fetchOne(1));
+		self::assertSame(['id' => 1, 'authorName' => 'Ada', 'tags' => [['membership' => ['label' => 'PHP', 'meta' => ['rank' => 1]]]]], $query->fetchOne(1));
 		[$first, $second] = $query->to(stdClass::class)->writable($session)->fetchAll();
-		$first->tags[0]->{'@'}->label = 'Shared';
-		$second->tags[0]->{'@'}->meta->rank = 7;
+		$first->tags[0]->membership->label = 'Shared';
+		$second->tags[0]->membership->meta->rank = 7;
 		self::assertTrue($session->flush());
-		self::assertSame('Shared', $second->tags[0]->{'@'}->label);
+		self::assertSame('Shared', $second->tags[0]->membership->label);
 		self::assertSame(['name' => 'Shared'], $db->fetchOne('SELECT name FROM tags'));
 		self::assertSame([1, 7], array_column($db->fetchAll('SELECT sort_position FROM post_tags ORDER BY post_id'), 'sort_position'));
 		self::assertTrue($session->flush());
@@ -84,7 +112,7 @@ final class RelationFieldTest extends TestCase
 	{
 		[, , $db, $registry] = $this->fixture();
 		$query = DataRuntime::fromDatabase($db)->forUser('reader')->query($registry->getCollection('posts'));
-		$query->tags->select(new ObjectNode('@', 'name', new ObjectNode('details', 'position')));
+		$query->tags->select(new ObjectNode('membership', 'name', new ObjectNode('details', 'position')));
 		$this->expectException(AccessDeniedException::class);
 		$query->fetchOne(1);
 	}
@@ -106,7 +134,7 @@ final class RelationFieldTest extends TestCase
 	{
 		[$query, , , $registry] = $this->fixture();
 		$author = $registry->getCollection('authors');
-		$query->tags->select(new ObjectNode('@', new FieldNode($author->getField('name'))));
+		$query->tags->select(new ObjectNode('membership', new FieldNode($author->getField('name'))));
 		$this->expectException(InvalidSchemaException::class);
 		$query->projection();
 	}
@@ -124,7 +152,7 @@ final class RelationFieldTest extends TestCase
 	public function testGroupsRespectExposedLogicalNames(string $field): void
 	{
 		[$query] = $this->fixture();
-		$query->tags->select(new ObjectNode('@', $field));
+		$query->tags->select(new ObjectNode('membership', $field));
 		$this->expectException(InvalidSchemaException::class);
 		$query->projection();
 	}
@@ -253,7 +281,7 @@ final class RelationFieldTest extends TestCase
 		$this->fixture(true, $field);
 	}
 
-	private function fixture(bool $writable = false, string $field = 'position', bool $repeated = false): array
+	private function fixture(bool $writable = false, string $field = 'position', bool $repeated = false, ?Database $db = null): array
 	{
 		$defs = new Definitions();
 		$posts = $defs->collection('posts')->primaryKey('id')->policy(AllowAllPolicy::class);
@@ -284,7 +312,7 @@ final class RelationFieldTest extends TestCase
 			$through->expose($field);
 		}
 		$registry = Registry::fromArray($defs->build()->toArray());
-		$db = Database::sqliteMemory();
+		$db ??= Database::sqliteMemory();
 		$db->sql('CREATE TABLE posts (id INTEGER PRIMARY KEY, author_id INTEGER)');
 		$db->sql('CREATE TABLE authors (id INTEGER PRIMARY KEY, name TEXT)');
 		$db->sql('CREATE TABLE tags (id INTEGER PRIMARY KEY, name TEXT, creator_id INTEGER)');
