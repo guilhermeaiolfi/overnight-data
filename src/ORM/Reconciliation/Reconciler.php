@@ -32,7 +32,6 @@ use ON\Data\Record\RecordStore;
 use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
 use ON\Data\Schema\RepresentationRelationSchema;
 use ON\Data\Schema\RepresentationSchema;
-use ON\Data\Support\ServiceResolverInterface;
 use ReflectionClass;
 use ReflectionProperty;
 use function sort;
@@ -121,7 +120,6 @@ final class Reconciler
 	public function reconcile(
 		ProjectionTracker $representations,
 		RecordStore $records,
-		ServiceResolverInterface $services,
 		PublishedRecordChanges $publication,
 		SyncObservation $evidence,
 	): ReconciliationReport {
@@ -184,7 +182,6 @@ final class Reconciler
 				get_object_vars($dto),
 				$representations,
 				$records,
-				$services,
 				$publication->unlinks,
 				$evidence,
 				$eligibleDtoMap,
@@ -318,7 +315,6 @@ final class Reconciler
 		array $props,
 		ProjectionTracker $representations,
 		RecordStore $records,
-		ServiceResolverInterface $services,
 		array $unlinks,
 		SyncObservation $evidence,
 		Closure $eligibleDtoMap,
@@ -341,7 +337,7 @@ final class Reconciler
 				continue;
 			}
 
-			$nav = RelationDispatcher::navigate($relDef, $rec, $records, $services);
+			$nav = RelationDispatcher::navigate($relDef, $rec, $records);
 			$hasObserved = $evidence->hasRelation($dto, $relProp);
 			$observed = $hasObserved ? $evidence->relation($dto, $relProp) : null;
 			$lateEdit = $hasObserved && $current !== $observed;

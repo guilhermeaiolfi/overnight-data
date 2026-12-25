@@ -14,6 +14,7 @@ use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\AbstractRelation;
 use ON\Data\Definition\Relation\FixedTargetRelationInterface;
 use ON\Data\Definition\Relation\RelationInterface;
+use ON\Data\Definition\Relation\RelationSchemaResolverInterface;
 use ON\Data\Definition\Relation\RelationTarget;
 use ON\Data\ORM\Hook\HookRegistry;
 use ON\Data\ORM\Hook\PlanHook;
@@ -25,6 +26,7 @@ use ON\Data\ORM\Write\Origin;
 use ON\Data\ORM\Write\RelationLink;
 use ON\Data\ORM\Write\RelationReplace;
 use ON\Data\Query\Exception\RelationLoaderException;
+use ON\Data\Query\Relation\Loader\LoaderResolver;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
 use function spl_object_id;
@@ -229,7 +231,12 @@ final class KnownInverses
 		}
 
 		try {
-			return RelationMetadataResolver::hasNativeNavigator($relation) ? $relation->foreignKeyOnOwner() : null;
+			if (! $relation instanceof RelationSchemaResolverInterface || $relation->isDynamic()
+				|| ! LoaderResolver::isNative($relation) || $relation->resolveSchema()->cardinality !== $relation->getCardinality()) {
+				return null;
+			}
+
+			return $relation->foreignKeyOnOwner();
 		} catch (RelationLoaderException) {
 			// Loader validation belongs to reads. An invalid loader cannot establish an inverse link.
 			return null;

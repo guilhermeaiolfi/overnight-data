@@ -35,7 +35,7 @@ final class FirstOfManyLoader extends AbstractLoader
 		$this->configureSeparateQuery($branch, $runtime, $this->loadData(...));
 	}
 
-	public function loadData(RelationLoadBranch $branch, LoadRuntime $runtime): void
+	private function loadData(RelationLoadBranch $branch, LoadRuntime $runtime): void
 	{
 		$this->applySeparateQueryConditions($branch);
 		$orderBy = $this->deterministicOrder($branch);

@@ -21,9 +21,8 @@ use ON\Data\Query\SelectQuery;
 use ON\Data\Query\Sort\Sort;
 use ON\Data\Query\SourceMap;
 
-final class M2MLoader extends AbstractLoader implements RelationNavigatorInterface
+final class M2MLoader extends AbstractLoader
 {
-	use NavigatesRelationOrigin;
 	private const DERIVED_ALIAS = '__ondata_limited_many_to_many';
 
 	public function load(RelationLoadBranch $branch, LoadRuntime $runtime): void

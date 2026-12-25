@@ -167,7 +167,34 @@ final readonly class RelationOrigin
 		return $link;
 	}
 
-	/** @return list<RelationSchema> */
+	/**
+	 * Links whose membership can be inferred from record keys alone.
+	 * A derived result may have a different cardinality from its underlying links.
+	 *
+	 * @return list<RelationSchema> Empty when structural navigation would be unsound.
+	 */
+	public function navigationLinks(): array
+	{
+		if (! $this->hasFixedTarget()) {
+			return [];
+		}
+		foreach ($this->steps as $step) {
+			if (! $step instanceof RelationSchemaResolverInterface || $step->isDynamic()
+				|| ($step instanceof RelationResultSourceInterface && $step->hasResultFilter())
+				|| $step->getWhere() !== [] || $step->getOrderBy() !== []) {
+				return [];
+			}
+		}
+		$links = $this->fixedLinks();
+		$many = false;
+		foreach ($links as $link) {
+			$many = $many || $link->cardinality->isMany();
+		}
+
+		return $many === $this->steps[0]->getCardinality()->isMany() ? $links : [];
+	}
+
+	/** @return non-empty-list<RelationSchema> All structural steps resolvable without a source row. */
 	public function fixedLinks(): array
 	{
 		$links = [];

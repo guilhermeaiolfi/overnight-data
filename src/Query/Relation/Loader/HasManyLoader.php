@@ -14,10 +14,8 @@ use ON\Data\Query\SelectQuery;
 use ON\Data\Query\Sort\Sort;
 use ON\Data\Query\SourceMap;
 
-final class HasManyLoader extends AbstractLoader implements RelationNavigatorInterface
+final class HasManyLoader extends AbstractLoader
 {
-	use NavigatesRelationOrigin;
-
 	private const DERIVED_ALIAS = '__ondata_limited_has_many';
 
 	public function load(RelationLoadBranch $branch, LoadRuntime $runtime): void
@@ -35,7 +33,7 @@ final class HasManyLoader extends AbstractLoader implements RelationNavigatorInt
 		$this->configureSeparateQuery($branch, $runtime, $this->loadData(...));
 	}
 
-	public function loadData(RelationLoadBranch $branch, LoadRuntime $runtime): void
+	private function loadData(RelationLoadBranch $branch, LoadRuntime $runtime): void
 	{
 		$pairing = $branch->getRelationRef()->getOrigin()->firstKeys();
 

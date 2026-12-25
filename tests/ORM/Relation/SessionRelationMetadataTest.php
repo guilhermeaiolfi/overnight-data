@@ -13,7 +13,6 @@ use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\FirstOfManyRelation;
 use ON\Data\Definition\Relation\HasManyRelation;
 use ON\Data\Definition\Relation\RelationInterface;
-use ON\Data\Definition\Relation\RelationTarget;
 use ON\Data\ORM\Hook\PlanHook;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\ORM\Planning\Attempt;
@@ -27,12 +26,11 @@ use ON\Data\ORM\Write\Origin;
 use ON\Data\Policy\AllowAllPolicy;
 use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Relation\Loader\AbstractLoader;
+use ON\Data\Query\Relation\Loader\HasManyLoader;
 use ON\Data\Query\Relation\Loader\LoaderInterface;
-use ON\Data\Query\Relation\Loader\RelationNavigatorInterface;
 use ON\Data\Query\Relation\LoadRuntime;
 use ON\Data\Query\Relation\RelationLoadBranch;
 use ON\Data\Record\Record;
-use ON\Data\Record\RecordIndexInterface;
 use ON\Data\Record\RecordStore;
 use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Support\SimpleServiceResolver;
@@ -173,16 +171,34 @@ final class SessionRelationMetadataTest extends TestCase
 		self::assertSame($expected, $runtime->query($query->projection())->fetchOne(10));
 	}
 
-	public function testCustomLoaderCanAlsoNavigate(): void
+	public function testNavigationFollowsRecordKeysWithoutConstructingTheSqlLoader(): void
 	{
-		[$database, $registry] = $this->fixture(localMetadata: ['query.loader' => MetadataNavigableQueryLoader::class]);
+		[$database, $registry] = $this->fixture();
+		$services = (new SimpleServiceResolver())->factory(
+			HasManyLoader::class,
+			static fn () => throw new RuntimeException('Navigation must not instantiate the SQL loader.'),
+		);
+		$session = new Session($database, $registry, services: $services);
+		$owners = $registry->getCollection('owners');
+		$owner = $session->load($owners, ['id' => 10]);
+		$child = $session->load($registry->getCollection('children'), ['id' => 1, 'ownerId' => 10]);
+		self::assertSame(
+			['members' => [$child], 'coverage' => RelationLoadKnowledge::Partial],
+			$session->navigate($owners->getRelation('children'), $owner),
+		);
+	}
+
+	public function testCustomLoaderCannotInferMembershipFromMatchingKeys(): void
+	{
+		[$database, $registry] = $this->fixture(localMetadata: ['query.loader' => MetadataQueryLoader::class]);
 		$session = new Session($database, $registry);
 		$owners = $registry->getCollection('owners');
 		$relation = $owners->getRelation('children');
 		$members = $session->loadRelation($relation, [10]);
+		self::assertSame([1], array_map(static fn (Record $member) => $member->get('id'), $members));
 		$session->load($registry->getCollection('children'), ['id' => 2, 'ownerId' => 10]);
 		self::assertSame(
-			['members' => $members, 'coverage' => RelationLoadKnowledge::Partial],
+			['members' => [], 'coverage' => RelationLoadKnowledge::Unknown],
 			$session->navigate($relation, $session->load($owners, ['id' => 10])),
 		);
 	}
@@ -307,7 +323,7 @@ final class SessionRelationMetadataTest extends TestCase
 	}
 
 	#[TestWith([[], true, ['children']])]
-	#[TestWith([[self::TYPE_LOADER => MetadataNavigableQueryLoader::class], true, []])]
+	#[TestWith([[self::TYPE_LOADER => MetadataQueryLoader::class], true, []])]
 	#[TestWith([[self::TYPE_LOADER => null], true, []])]
 	#[TestWith([[], false, ['owner']])]
 	#[TestWith([[self::TYPE_LOADER => MetadataQueryLoader::class], false, []])]
@@ -421,16 +437,6 @@ final class MetadataServiceQueryLoader extends MetadataQueryLoader
 	public function __construct(int $id)
 	{
 		parent::__construct($id);
-	}
-}
-
-final class MetadataNavigableQueryLoader extends MetadataQueryLoader implements RelationNavigatorInterface
-{
-	public function navigate(RelationInterface $relation, Record $owner, RecordIndexInterface $index): array
-	{
-		$member = $index->findUnique(RelationTarget::requireFixed($relation)->getCollection(), ['id'], [$this->id]);
-
-		return ['members' => $member === null ? [] : [$member], 'coverage' => RelationLoadKnowledge::Partial];
 	}
 }
 

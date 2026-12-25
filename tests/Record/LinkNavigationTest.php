@@ -46,15 +46,15 @@ final class LinkNavigationTest extends TestCase
 		$owner = $store->ingest($people, ['id' => 1, 'managerId' => 2]);
 		$store->ingest($people, ['id' => 2, 'managerId' => 3]);
 		$store->ingest($people, ['id' => 3, 'managerId' => 4]);
-		$navigator = new BelongsToLoader();
-		self::assertSame(Coverage::Partial, $navigator->navigate($relation, $owner, $store)['coverage']);
+		$loader = new BelongsToLoader();
+		self::assertSame(Coverage::Partial, $store->followOrigin($owner, $origin)['coverage']);
 		$result = $store->ingest($people, ['id' => 4]);
-		self::assertSame(['members' => [$result], 'coverage' => Coverage::Full], $navigator->navigate($relation, $owner, $store));
+		self::assertSame(['members' => [$result], 'coverage' => Coverage::Full], $store->followOrigin($owner, $origin));
 
 		$query = new SelectQuery($people);
 		foreach (['join', 'correlate'] as $operation) {
 			try {
-				$navigator->$operation($query->threeUp);
+				$loader->$operation($query->threeUp);
 				self::fail('A one-link loader must never truncate a chain.');
 			} catch (RelationLoaderException $error) {
 				self::assertStringContainsString('got 3', $error->getMessage());
@@ -107,7 +107,7 @@ final class LinkNavigationTest extends TestCase
 		$people = $defs->build()->getCollection('people');
 		$store = new RecordStore();
 		$owner = $store->ingest($people, ['id' => 1, 'managerId' => null]);
-		self::assertSame(Coverage::Unknown, (new BelongsToLoader())->navigate($people->getRelation('viaManager'), $owner, $store)['coverage']);
+		self::assertSame(Coverage::Unknown, $store->followOrigin($owner, new RelationOrigin($people->getRelation('viaManager')))['coverage']);
 		$query = new SelectQuery($people);
 		$this->expectException(RelationLoaderException::class);
 		$this->expectExceptionMessage('got 3');

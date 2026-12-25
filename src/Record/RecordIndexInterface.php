@@ -7,12 +7,16 @@ namespace ON\Data\Record;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\RelationSchema;
 use ON\Data\Schema\RelationLoadKnowledge;
+use ON\Data\Schema\RelationOrigin;
 
 /** Read-only navigation over confirmed logical fields. */
 interface RecordIndexInterface
 {
 	/** @return array{members: list<Record>, coverage: RelationLoadKnowledge} */
 	public function follow(Record $source, RelationSchema $link): array;
+
+	/** @return array{members: list<Record>, coverage: RelationLoadKnowledge} */
+	public function followOrigin(Record $owner, RelationOrigin $origin): array;
 
 	/**
 	 * @param list<string> $fields

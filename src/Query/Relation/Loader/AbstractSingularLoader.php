@@ -45,7 +45,7 @@ abstract class AbstractSingularLoader extends AbstractLoader
 		$this->observeSlicesByReferences($branch, $runtime, $pairing, $branch->getCollection(), $references);
 	}
 
-	public function loadData(RelationLoadBranch $branch, LoadRuntime $runtime): void
+	protected function loadData(RelationLoadBranch $branch, LoadRuntime $runtime): void
 	{
 		$this->applySeparateQueryOptions($branch);
 		$this->executeSeparateByReferences(

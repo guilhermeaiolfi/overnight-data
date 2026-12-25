@@ -8,10 +8,13 @@ use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Definition\Relation\RelationTarget;
 use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Relation\Planning\RelationMutation;
+use ON\Data\Query\Relation\Loader\LoaderResolver;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Record\Record;
+use ON\Data\Record\RecordIndexInterface;
 use ON\Data\Record\RecordStore;
 use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
+use ON\Data\Schema\RelationOrigin;
 use ON\Data\Support\ServiceResolverInterface;
 use RuntimeException;
 use function sprintf;
@@ -59,13 +62,12 @@ final class RelationDispatcher
 	public static function navigate(
 		RelationInterface $relation,
 		Record $owner,
-		RecordStore $memory,
-		?ServiceResolverInterface $services = null,
+		RecordIndexInterface $memory,
 	): array {
-		$navigator = RelationMetadataResolver::navigatorFor($relation, $services);
-
-		return $navigator?->navigate($relation, $owner, $memory)
-			?? ['members' => [], 'coverage' => RelationCoverage::Unknown];
+		// A custom SQL loader can impose membership rules absent from the structural links.
+		return LoaderResolver::isNative($relation)
+			? $memory->followOrigin($owner, new RelationOrigin($relation))
+			: ['members' => [], 'coverage' => RelationCoverage::Unknown];
 	}
 
 	public static function plan(

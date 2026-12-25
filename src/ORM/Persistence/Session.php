@@ -620,7 +620,7 @@ final class Session implements Hooks, ObservedWritableResultHandler
 			$this->bindCollection($relation->getCollection());
 		}
 
-		return RelationDispatcher::navigate($relation, $owner, $this->records, $this->services);
+		return RelationDispatcher::navigate($relation, $owner, $this->records);
 	}
 
 	public function ignore(object $dto): void
@@ -877,7 +877,6 @@ final class Session implements Hooks, ObservedWritableResultHandler
 				$this->lastReconciliation = $this->reconciler->reconcile(
 					$this->representations,
 					$this->records,
-					$this->services,
 					$publication,
 					$evidence,
 				);

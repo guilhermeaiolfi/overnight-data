@@ -20,6 +20,7 @@ use ON\Data\Definition\Relation\ReferenceSide;
 use ON\Data\Definition\Relation\RelationSchema;
 use ON\Data\Key;
 use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
+use ON\Data\Schema\RelationOrigin;
 use RuntimeException;
 use function spl_object_id;
 use function strlen;
@@ -329,6 +330,31 @@ final class RecordStore implements RecordIndexInterface
 	public function findMatchingUnique(CollectionInterface $collection, array $fieldMap): ?Record
 	{
 		return $this->findByAnyUniqueKey($collection, expandFieldAliases($collection, $fieldMap));
+	}
+
+	public function followOrigin(Record $owner, RelationOrigin $origin): array
+	{
+		$links = $origin->navigationLinks();
+		if ($links === []) {
+			return ['members' => [], 'coverage' => RelationCoverage::Unknown];
+		}
+
+		$result = $this->follow($owner, $links[0]);
+		foreach (array_slice($links, 1) as $link) {
+			$members = [];
+			foreach ($result['members'] as $source) {
+				$next = $this->follow($source, $link);
+				if ($next['coverage'] !== RelationCoverage::Full) {
+					$result['coverage'] = RelationCoverage::Partial;
+				}
+				foreach ($next['members'] as $member) {
+					$members[spl_object_id($member)] = $member;
+				}
+			}
+			$result['members'] = array_values($members);
+		}
+
+		return $result;
 	}
 
 	public function follow(Record $source, RelationSchema $link): array
