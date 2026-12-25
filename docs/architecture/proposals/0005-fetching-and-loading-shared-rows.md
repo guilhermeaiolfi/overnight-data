@@ -169,7 +169,20 @@ The [SQLite benchmark](../../../benchmark/shared_rows.php) reads 201 orders and 
 | Typed DTO | 55.009 | 57.698 | 1,292,080 | 1,336,216 |
 | Writable typed DTO | 134.723 | 137.896 | 9,021,912 | 9,173,080 |
 
-The extra validation and link placements have a measurable cost on this repeated-product workload. The [one-shot input test](../../../tests/Query/LoadRuntimeLifecycleTest.php) checks release between batches separately. SQL chunking limits the input buffer. The execution still retains the records and ordered associations needed for the full result.
+### Follow-up measurements
+
+A second comparison used the same protocol and rotated the execution order of `ed895f73` (original), `08e02c03` (first implementation) and `2c8772e5` (revised loaders). Compare within this run because timings vary between runs. All three versions prepared five statements per read.
+
+| Result | Original ms | First ms | Revised ms | Original peak bytes | First peak bytes | Revised peak bytes |
+|---|---:|---:|---:|---:|---:|---:|
+| Array | 18.662 | 22.301 | 17.573 | 1,789,912 | 1,867,064 | 1,328,536 |
+| stdClass | 49.537 | 54.716 | 48.586 | 1,874,872 | 1,950,424 | 1,950,136 |
+| Typed DTO | 55.850 | 60.729 | 56.743 | 1,292,080 | 1,336,216 | 1,335,928 |
+| Writable typed DTO | 145.487 | 150.397 | 151.311 | 9,021,912 | 9,173,080 | 9,173,200 |
+
+The revised implementation caches primary key names on built collections and tracks parents already matched to repeated targets. For adjacent occurrences of the same product it reuses read-only child arrays without computed fields, dynamic targets or further descendants. The array workload used 21% less time and 29% less peak memory than the first implementation. This fixture favors reuse. It cannot predict the gain for distinct products.
+
+Writable reads still build individual tracking data for each placement. The revised writable run medians spanned 140.145 to 151.788 ms, so the 0.6% difference from the first implementation does not establish a speedup or a slowdown. The [one-shot input test](../../../tests/Query/LoadRuntimeLifecycleTest.php) checks release between batches separately. SQL chunking limits the input buffer. The execution still retains the records and ordered associations needed for the full result.
 
 ## Implementation sequence and acceptance tests
 
