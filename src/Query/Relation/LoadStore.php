@@ -25,7 +25,7 @@ final class LoadStore
 	public function references(Load $load): array
 	{
 		$this->check($load);
-		$fields = $load->selection->getRelationPath()->ownerKeyPairing()->getLeftFields();
+		$fields = $load->keys()->getLeftFields();
 		$tuples = $load->parent->getDistinctKeyValues($fields);
 
 		return count($fields) === 1 ? array_column($tuples, $fields[0]) : $tuples;
@@ -52,7 +52,7 @@ final class LoadStore
 		if (! isset($this->pending[$id])) {
 			return;
 		}
-		$keys = $load->selection->getRelationPath()->ownerKeyPairing();
+		$keys = $load->keys();
 		foreach ($this->pending[$id] as $record) {
 			$tuple = KeyEncoder::extractTuple($keys->getRightFields(), $record->values());
 			if ($tuple === null) {

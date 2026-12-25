@@ -103,19 +103,21 @@ final class LoadRuntime
 			}
 			$owner = $runtime->rootBranch->seed(array_combine($fields, $values));
 			$runtime->run($runtime->rootBranch);
+			unset($runtime->observedFields[spl_object_id($runtime->rootBranch)], $runtime->observedFields[spl_object_id($branch->result)]);
+			$runtime->finalizeObservations();
 		} finally {
 			$runtime->clearInputs();
 		}
-		$target = $branch->getCollection();
+		$target = $branch->result->getCollection();
 		$logicalFields = array_flip($target->getFields()->getNames());
 		$rows = [];
-		foreach ($branch->getRecords() as $record) {
+		foreach ($branch->result->getRecords() as $record) {
 			$rows[] = array_intersect_key($record->values(), $logicalFields);
 		}
 
 		// This single branch already supplies all target fields in member order.
 		// Keep additional loader evidence separate from the requested members.
-		$key = $runtime->observationKey($branch, $target);
+		$key = $runtime->observationKey($branch->result, $target);
 		$targets = $runtime->observationBuffers[$key];
 		unset($runtime->observationBuffers[$key]);
 		if ($targets['rows'] !== []) {
@@ -308,7 +310,10 @@ final class LoadRuntime
 
 		foreach ([[$branch->parent, $left], [$branch, $right]] as [$source, $fields]) {
 			$collection = $source->getCollection();
-			$pk = $collection->hasPrimaryKey() ? $collection->getPrimaryKey() : [];
+			if (! $collection->hasPrimaryKey()) {
+				continue;
+			}
+			$pk = $collection->getPrimaryKey();
 			if ($source !== $branch && array_diff($fields, $pk) === []) {
 				continue;
 			}
@@ -409,7 +414,7 @@ final class LoadRuntime
 			$parentRef = $relation->getParentRelation();
 			$parent = $parentRef === null
 				? $this->rootBranch
-				: $this->branches[$parentRef->getPathKey()] ?? throw LoadRuntimeException::parentBranchMissing($relation);
+				: $this->branches[$parentRef->getPathKey()]->result ?? throw LoadRuntimeException::parentBranchMissing($relation);
 
 			$this->branches[$key] = new Load($relation, $parent, $relation->getLoader(), $this->sql);
 		}
@@ -434,9 +439,11 @@ final class LoadRuntime
 			$relationPath = $node->getRelationPath();
 			$parent->requireFields($relationPath->inputFields());
 			if ($node instanceof RelationNode) {
-				$branch->setRepresentationSchema($node->getRelatedSchema());
-				$branch->requireFields($relationPath->resultFields());
-				$bound[] = $branch;
+				for ($level = $branch; $level !== null; $level = $level->next) {
+					$level->setRepresentationSchema($node->getRelatedSchema());
+					$level->requireFields($level->next === null ? $relationPath->resultFields() : $relationPath->observationFields($level->step));
+				}
+				$bound[] = $branch->result;
 			}
 		}
 
@@ -446,14 +453,20 @@ final class LoadRuntime
 	/** @param list<Load> $branches */
 	private function configureBranches(array $branches): void
 	{
-		foreach ($branches as $branch) {
-			$branch->setFetchMapping($this->mapping);
-			$work = $branch->getLoader()->fetch($branch);
-			if ($work !== null) {
-				$this->continuations[spl_object_id($branch)] = $work;
-			}
-			if ($branch->selection->getStrategy() === LoadStrategy::JOIN && ! $branch->isJoinedAttachment()) {
-				throw RelationLoaderException::joinedLoadingNotImplemented($branch->selection);
+		foreach ($branches as $first) {
+			for ($branch = $first; $branch !== null; $branch = $branch->next) {
+				$branch->setFetchMapping($this->mapping);
+				$link = $branch->link;
+				if ($link !== null) {
+					$this->observeKeys($branch, $link->keys->getLeftFields(), $link->keys->getRightFields());
+				}
+				$work = $branch->getLoader()->fetch($branch);
+				if ($work !== null) {
+					$this->continuations[spl_object_id($branch)] = $work;
+				}
+				if ($branch === $first && $branch->selection->getStrategy() === LoadStrategy::JOIN && ! $branch->isJoinedAttachment()) {
+					throw RelationLoaderException::joinedLoadingNotImplemented($branch->selection);
+				}
 			}
 
 		}
@@ -471,8 +484,10 @@ final class LoadRuntime
 		$this->mapping->planRequiredFields($this->rootBranch);
 
 		foreach ($relationBranches as $branch) {
-			if ($branch->hasQuery()) {
-				$this->mapping->planRequiredFields($branch);
+			for ($level = $branch->first; $level !== null; $level = $level->next) {
+				if ($level->hasQuery()) {
+					$this->mapping->planRequiredFields($level);
+				}
 			}
 		}
 	}
@@ -551,7 +566,9 @@ final class LoadRuntime
 		$this->continuations = [];
 		$this->rootBranch->clearInput();
 		foreach ($this->branches as $branch) {
-			$branch->clearInput();
+			for ($level = $branch; $level !== null; $level = $level->next) {
+				$level->clearInput();
+			}
 		}
 	}
 

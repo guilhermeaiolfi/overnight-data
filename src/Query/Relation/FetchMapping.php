@@ -6,7 +6,6 @@ namespace ON\Data\Query\Relation;
 
 use ON\Data\Database\Exception\UnsupportedQueryException;
 use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Expression\AggregateExpression;
 use ON\Data\Query\Expression\AliasedExpression;
@@ -80,19 +79,15 @@ final class FetchMapping
 		if ($origin !== null && $origin !== $level) {
 			$map = $map->with($origin, $target);
 		}
-		if (! $level instanceof RelationRef) {
+		if (! $branch instanceof Load) {
 			return $map;
 		}
-		$path = $level->getRelationPath();
-		foreach ($path->steps as $role) {
-			if (! $path->isIntermediate($role)) {
-				break;
-			}
-			$key = FieldNode::sourcePathKey($path->sourcePath($role));
-			$source = $this->sources[spl_object_id($branch)][$key] ?? null;
-			if ($source === null) {
+		for ($part = $branch->first; $part !== $branch; $part = $part->next) {
+			if (! $part->hasQuery() || $part->getQuery() !== $branch->getQuery()) {
 				continue;
 			}
+			$role = $part->getRelation();
+			$source = $part->getSource();
 			$map = $map->withIntermediate($level, $role, $source);
 			if ($origin !== null && $origin !== $level) {
 				$map = $map->withIntermediate($origin, $role, $source);
@@ -195,9 +190,9 @@ final class FetchMapping
 	 *
 	 * @return array<string, string>
 	 */
-	public function columnsFor(LoadBranch $branch, ?string $sourceKey = null): array
+	public function columnsFor(LoadBranch $branch): array
 	{
-		$sourceKey ??= $branch->getRepresentationSchema()->getRepresentedSourceKey();
+		$sourceKey = $branch instanceof Load ? $branch->sourceKey : $branch->getRepresentationSchema()->getRepresentedSourceKey();
 
 		return $this->columnsByBranch[spl_object_id($branch)][$sourceKey] ?? [];
 	}
@@ -208,11 +203,11 @@ final class FetchMapping
 	 * @param array<string, mixed> $sqlRow
 	 * @return array<string, mixed>
 	 */
-	public function extractRow(LoadBranch $branch, array $sqlRow, ?string $sourceKey = null): array
+	public function extractRow(LoadBranch $branch, array $sqlRow): array
 	{
 		$values = [];
 
-		foreach ($this->columnsFor($branch, $sourceKey) as $valueKey => $sqlAlias) {
+		foreach ($this->columnsFor($branch) as $valueKey => $sqlAlias) {
 			if (array_key_exists($sqlAlias, $sqlRow)) {
 				$values[$valueKey] = $sqlRow[$sqlAlias];
 			}
@@ -280,11 +275,17 @@ final class FetchMapping
 		$fieldName = $field->getFieldName();
 		$sourcePath = $field->getSelectionPath();
 		if ($sourcePath === null) {
-			if ($branch->hasQuery()) {
-				$this->ensureField($branch, $fieldName, $field->getSourcePathKey());
+			if ($branch instanceof Load) {
+				for ($part = $branch->first; $part !== $branch; $part = $part->next) {
+					if ($part->sourceKey === $field->getSourcePathKey()) {
+						$part->requireFields([$fieldName]);
+
+						return;
+					}
+				}
 			}
 
-			return;
+			throw new RelationLoaderException("Missing structural source for '{$path}'.");
 		}
 
 		if ($sourcePath !== []) {
@@ -422,27 +423,10 @@ final class FetchMapping
 		];
 	}
 
-	/** @param list<string> $required Logical correlation and observation inputs. */
-	public function bindIntermediate(Load $branch, RelationInterface $role, QuerySourceInterface $source, array $required): string
-	{
-		$path = $branch->selection->getRelationPath();
-		$sourceKey = FieldNode::sourcePathKey($path->sourcePath($role));
-		$id = spl_object_id($branch);
-		if (! $path->isIntermediate($role) || $source->getQuery() !== $branch->getQuery() || isset($this->sources[$id][$sourceKey])) {
-			throw new RelationLoaderException("Invalid or duplicate intermediate source for '{$role->getName()}'.");
-		}
-		$this->sources[$id][$sourceKey] = $source;
-		foreach ($required as $field) {
-			$this->ensureField($branch, $field, $sourceKey);
-		}
-
-		return $sourceKey;
-	}
-
 	private function ensureField(LoadBranch $branch, string $fieldName, ?string $sourceKey = null): string
 	{
 		$id = spl_object_id($branch);
-		$represented = $branch->getRepresentationSchema()->getRepresentedSourceKey();
+		$represented = $branch instanceof Load ? $branch->sourceKey : $branch->getRepresentationSchema()->getRepresentedSourceKey();
 		$sourceKey ??= $represented;
 		if (isset($this->columnsByBranch[$id][$sourceKey][$fieldName])) {
 			return $this->columnsByBranch[$id][$sourceKey][$fieldName];
@@ -495,7 +479,7 @@ final class FetchMapping
 					$child->selection->getName() === $segment
 					&& $child->selection->isSelected()
 				) {
-					$next = $child;
+					$next = $child->result;
 
 					break;
 				}

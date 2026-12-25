@@ -41,7 +41,7 @@ final class HasManyLoader extends AbstractLoader
 			throw RelationLoaderException::hasManyLimitOffsetOrderRequired($relation);
 		}
 
-		$pairing = $relation->getRelationPath()->ownerKeyPairing();
+		$pairing = $branch->keys();
 		$this->executeSeparateByReferences(
 			$branch,
 			$pairing,

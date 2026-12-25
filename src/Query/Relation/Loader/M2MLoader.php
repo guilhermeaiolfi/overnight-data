@@ -11,7 +11,6 @@ use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Join;
 use ON\Data\Query\JoinType;
 use ON\Data\Query\QuerySourceInterface;
-use ON\Data\Query\Relation\KeyEncoder;
 use ON\Data\Query\Relation\Load;
 use ON\Data\Query\Relation\LoadStrategy;
 use ON\Data\Query\Relation\RelationKeyQuery;
@@ -36,55 +35,20 @@ final class M2MLoader extends AbstractLoader
 		}
 
 		[$toPivot, $toTarget] = $this->pivotPath($relation);
-		$parentToThrough = $toPivot->keys;
-		$throughToTarget = $toTarget->keys;
-
 		$query = $runtime->query($toTarget->target);
-		$throughSource = $this->joinThrough($relation, $query, $toTarget);
-		$runtime->map($query, $branch);
+		$through = $this->joinThrough($relation, $query, $toTarget);
+		$runtime->map($query, $branch, $through);
+		$runtime->map($query, $branch->result);
 
-		$readItem = $runtime->mapIntermediate($branch, $relation->getDefinition(), $throughSource);
-		$throughCollection = $toPivot->target;
-		$itemSource = $throughCollection->hasPrimaryKey()
-			? $branch->sourceAt($relation->getDefinition()) ?? throw new RelationLoaderException("Missing item identity for '{$relation->getName()}'.")
-			: null;
-		$parentFields = $parentToThrough->getLeftFields();
-		$ownerFields = $parentToThrough->getRightFields();
-		$branch->save(self::class, [$readItem, $itemSource, $parentFields, $ownerFields]);
-		$branch->store->observations->observeKeys($branch, $parentFields, $throughToTarget->getRightFields());
-
-		return function (Load $branch) use ($throughSource, $parentToThrough, $itemSource): void {
+		return function (Load $items) use ($through, $toPivot): void {
 			$this->executeSeparateByReferences(
-				$branch,
-				$parentToThrough,
-				rightSource: static fn () => $throughSource,
-				finalize: $this->prepareCollectionQuery($branch, $parentToThrough, self::DERIVED_ALIAS, $throughSource),
-				observeSliceCollection: $itemSource?->getCollection(),
+				$items,
+				$toPivot->keys,
+				rightSource: static fn () => $through,
+				finalize: $this->prepareCollectionQuery($items->result, $toPivot->keys, self::DERIVED_ALIAS, $through),
+				observeSliceCollection: $toPivot->target->hasPrimaryKey() ? $toPivot->target : null,
 			);
 		};
-	}
-
-	public function load(Load $branch): void
-	{
-		[$readItem, $itemSource, $parentFields, $ownerFields] = $branch->get(self::class);
-		foreach ($branch->getRows() as $row) {
-			$pivot = $readItem($row);
-			$record = $branch->ingestRecord($branch->sql->extract($branch, $row));
-			if ($record === null) {
-				continue;
-			}
-
-			$tuple = KeyEncoder::extractTuple($ownerFields, $pivot);
-			if ($tuple === null) {
-				continue;
-			}
-
-			$item = $itemSource === null ? $record : $branch->occurrence($record, $itemSource, $pivot, $row);
-			foreach ($branch->parent->findRecordsByKey($parentFields, $tuple) as $owner) {
-				$branch->attach($owner, $item, $pivot);
-			}
-
-		}
 	}
 
 	public function join(RelationRef $relation): QuerySourceInterface

@@ -14,6 +14,9 @@ abstract class AbstractSingularLoader extends AbstractLoader
 
 	public function fetch(Load $branch): ?Closure
 	{
+		if ($branch->hasQuery()) {
+			return null;
+		}
 		$runtime = $branch->sql;
 		$relation = $branch->selection;
 
@@ -26,7 +29,6 @@ abstract class AbstractSingularLoader extends AbstractLoader
 
 		$this->assertNoJoinedSelectionOptions($branch);
 		$runtime->join($branch);
-		$this->requireKeys($branch);
 		if ($branch->store->observations->isObserving() && $this->observesTargetSlice()) {
 			return $this->observeJoinedSlices(...);
 		}
@@ -36,7 +38,7 @@ abstract class AbstractSingularLoader extends AbstractLoader
 
 	private function observeJoinedSlices(Load $branch): void
 	{
-		$pairing = $branch->selection->getRelationPath()->ownerKeyPairing();
+		$pairing = $branch->keys();
 		$references = $branch->parent->getDistinctKeyValues($pairing->getLeftFields());
 		$this->observeSlicesByReferences($branch, $pairing, $branch->getCollection(), $references);
 	}
@@ -47,7 +49,7 @@ abstract class AbstractSingularLoader extends AbstractLoader
 		$this->applySeparateQueryOptions($branch);
 		$this->executeSeparateByReferences(
 			$branch,
-			$branch->selection->getRelationPath()->ownerKeyPairing(),
+			$branch->keys(),
 			observeSliceCollection: $this->observesTargetSlice() ? $branch->getCollection() : null,
 		);
 	}

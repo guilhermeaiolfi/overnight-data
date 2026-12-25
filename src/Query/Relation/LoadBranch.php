@@ -345,7 +345,7 @@ abstract class LoadBranch
 		if ($collection->getFieldAliases() !== []) {
 			$fields = expandFieldAliases($collection, $fields);
 		}
-		if (KeyEncoder::extractTuple($collection->getPrimaryKey(), $fields) === null) {
+		if ($collection->hasPrimaryKey() && KeyEncoder::extractTuple($collection->getPrimaryKey(), $fields) === null) {
 			return null;
 		}
 		$slot = $this->store->batch->add($collection, $fields);
@@ -436,7 +436,7 @@ abstract class LoadBranch
 	{
 		foreach ($this->children as $child) {
 			if ($child->selection->getName() === $name) {
-				return $child;
+				return $child->result;
 			}
 		}
 

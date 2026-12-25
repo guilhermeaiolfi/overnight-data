@@ -4,14 +4,11 @@ declare(strict_types=1);
 
 namespace ON\Data\Query\Relation;
 
-use Closure;
 use ON\Data\Database\QueryExecutorInterface;
 use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Query\Exception\LoadRuntimeException;
 use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Expression\ValueExpressionInterface;
-use ON\Data\Query\Join;
 use ON\Data\Query\QuerySourceInterface;
 use ON\Data\Query\SelectQuery;
 
@@ -35,9 +32,8 @@ final readonly class LoadSql
 		}
 
 		$source = $parent->getQueryLocalRelation() ?? $parent->getQuery();
-		$relation = $branch->selection;
 
-		return $source->relation($relation->getDefinition()->getName(), $relation->getAlias());
+		return $source->relation($branch->getRelation()->getName(), $branch->step === 0 ? $branch->selection->getAlias() : null);
 	}
 
 	public function query(CollectionInterface $collection): SelectQuery
@@ -66,11 +62,15 @@ final readonly class LoadSql
 
 	public function map(SelectQuery $query, Load $load, ?QuerySourceInterface $source = null, ?RelationRef $relation = null): void
 	{
-		if ($source !== null && $source !== $query && $relation === null) {
+		$source ??= $query;
+		if ($source->getQuery() !== $query || $source->getCollection() !== $load->getCollection() || $load->hasQuery()) {
+			throw new RelationLoaderException("Invalid or duplicate SQL source for {$load->label()}.");
+		}
+		if ($source !== $query && $relation === null) {
 			$relation = new RelationRef($query, $load->getRelation());
 			$relation->setJoinedSource($source);
 		}
-		$load->setQueryContext($query, $source ?? $query, $relation);
+		$load->setQueryContext($query, $source, $relation);
 		if (! $load->isJoinedAttachment()) {
 			$load->reserveRows();
 		}
@@ -95,7 +95,7 @@ final readonly class LoadSql
 				throw LoadRuntimeException::missingRecordField($field);
 			}
 		}
-		if (KeyEncoder::extractTuple($load->getCollection()->getPrimaryKey(), $values) === null) {
+		if ($load->getCollection()->hasPrimaryKey() && KeyEncoder::extractTuple($load->getCollection()->getPrimaryKey(), $values) === null) {
 			foreach ($load->getCollection()->getPrimaryKey() as $field) {
 				if ($values[$field] !== null) {
 					throw new RelationLoaderException("Incomplete identity for {$load->label()}.");
@@ -107,33 +107,6 @@ final readonly class LoadSql
 		$this->runtime->observeFlatKeys($load, $row);
 
 		return $values;
-	}
-
-	/**
-	 * Bind the query root or a join to its structural role. The reader returns logical fields for this occurrence.
-	 *
-	 * @return Closure(array<string, mixed>): array<string, mixed>
-	 */
-	public function mapIntermediate(Load $branch, RelationInterface $role, SelectQuery|Join $source): Closure
-	{
-		$path = $branch->selection->getRelationPath();
-		$step = $path->indexOf($role);
-		$link = $path->resolveStep($step);
-		if ($source->getCollection() !== $link->target) {
-			throw new RelationLoaderException("Source does not match the collection at relation step '{$step}'.");
-		}
-		$identity = $link->target->hasPrimaryKey() ? $link->target->getPrimaryKey() : [];
-		$required = $path->observationFields($step);
-		$key = $this->mapping->bindIntermediate($branch, $role, $source, $required);
-
-		return function (array $row) use ($branch, $link, $key, $identity): array {
-			$values = $this->mapping->extractRow($branch, $row, $key);
-			if ($this->runtime->isObserving() && $identity !== [] && KeyEncoder::extractTuple($identity, $values) !== null) {
-				$this->runtime->observeRow($branch, $link->target, $values);
-			}
-
-			return $values;
-		};
 	}
 
 	public function selectAuxiliaryColumn(

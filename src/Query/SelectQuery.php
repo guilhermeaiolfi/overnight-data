@@ -11,6 +11,7 @@ use LogicException;
 use ON\Data\Database\Exception\QueryNotExecutableException;
 use ON\Data\Database\QueryExecutorInterface;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Key;
 use ON\Data\Mapper\ConversionGateway;
 use function ON\Data\Mapper\map;
@@ -160,9 +161,9 @@ final class SelectQuery implements QuerySourceInterface
 	}
 
 	/** @internal */
-	public function resolveLoader(RelationRef $relation): LoaderInterface
+	public function resolveLoader(RelationRef $relation, ?RelationInterface $role = null): LoaderInterface
 	{
-		return LoaderResolver::resolve($relation, $this->services);
+		return LoaderResolver::resolve($relation, $this->services, $role);
 	}
 
 	private function requiresOperation(): bool

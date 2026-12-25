@@ -6,7 +6,7 @@ Implement both `fetch(Load $load): ?Closure` and `load(Load $load): void`. Retur
 
 ## Query projections
 
-Exposed fields can participate in predicates, ordering and scalar expressions. Custom loaders should use `$branch->occurrence($target, $source, $values, $row)` in place of `ResultOccurrence::fromSource()` to retain expression results for each item. When joining a relation, register each intermediate source with `$relation->bindJoinedStep($role, $source)`.
+Exposed fields can participate in predicates, ordering and scalar expressions. Map each link with `$load->sql->map($query, $load, $source)` and submit logical fields to its own level. The runtime builds occurrences from the resolved links. When joining a relation, register each intermediate source with `$relation->bindJoinedStep($role, $source)`.
 
 `projection()` now describes read-only selections too. Use `$schema->assertWritable()` to check eligibility explicitly. Writable fetches and session writes enforce it automatically. Replace calls to `QueryRepresentationSchemaCompiler::compile($query, forWrite: false)` with `$query->projection()`.
 

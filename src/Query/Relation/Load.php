@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace ON\Data\Query\Relation;
 
-use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Definition\Relation\RelationKeyPairing;
@@ -13,78 +12,126 @@ use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Relation\Loader\LoaderInterface;
 use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RelationLoadKnowledge;
-use ON\Data\Schema\RepresentationSource;
 
 final class Load extends LoadBranch
 {
 	private ?RelationLoadKnowledge $coverage = null;
 
+	public readonly ?self $next;
+	public readonly self $first;
+	public readonly self $result;
+	public readonly ?RelationSchema $link;
+	public readonly string $sourceKey;
+
+	/** @internal Build the resolved links of a single selected path. */
 	public function __construct(
 		public readonly RelationRef $selection,
 		LoadBranch $parent,
 		private readonly LoaderInterface $loader,
 		public readonly LoadSql $sql,
+		public readonly int $step = 0,
 	) {
 		parent::__construct($parent->store, $parent);
-		$this->parent->addChild($this);
+		$parent->addChild($this);
+		$path = $selection->getRelationPath();
+		$this->first = $step === 0 ? $this : $parent->first;
+		$this->link = $path->fixedStep($step);
+		$this->sourceKey = FieldNode::sourcePathKey($path->sourcePath($this->getRelation()));
+		$next = $path->steps[$step + 1] ?? null;
+		$this->next = $next === null ? null : new self(
+			$selection,
+			$this,
+			$selection->getQuery()->resolveLoader($selection, $next),
+			$sql,
+			$step + 1,
+		);
+		$this->result = $this->next?->result ?? $this;
+	}
+
+	public function keys(): RelationKeyPairing
+	{
+		return $this->link?->keys ?? $this->selection->getRelationPath()->ownerKeyPairing();
 	}
 
 	/** @var array<int, RelationLoadKnowledge> */
 	private array $ownerCoverage = [];
 
-	/** @var array<int, array<int|string, ResultRecord|ResultOccurrence>> */
+	/** @var array<int, array<int, ResultRecord>> */
 	private array $matches = [];
 
-	public function members(ResultRecord $owner): ResultRecord|ResultOccurrence|array|null
-	{
-		$matches = $this->matches[spl_object_id($owner)] ?? [];
+	/** @var array<int, array<string, mixed>> */
+	private array $expressions = [];
 
-		return $this->returnsMany() ? array_values($matches) : (reset($matches) ?: null);
+	/** @internal */
+	public function captureExpressions(ResultRecord $record, array $row): void
+	{
+		$values = $this->getFetchMapping()->itemExpressions($this->result, $row);
+		if ($values !== []) {
+			$this->expressions[spl_object_id($record)] ??= $values;
+		}
 	}
 
-	/** Validate the entire oriented path before publishing a placement. */
-	public function attach(ResultRecord $owner, ResultRecord|ResultOccurrence $item, array $unkeyed = [], ?RelationSchema $resolved = null): void
+	/** Fold the ordered links only when the public projection needs them. */
+	public function members(ResultRecord $owner): ResultRecord|ResultOccurrence|array|null
+	{
+		$items = [];
+		if ($this->first->next === null) {
+			$items = $this->matches[spl_object_id($owner)] ?? [];
+		} else {
+			$this->first->collect($owner, $items);
+		}
+
+		return $this->returnsMany() ? array_values($items) : (reset($items) ?: null);
+	}
+
+	private function collect(ResultRecord $owner, array &$items, array $sources = [], ?string $identity = null, array $expressions = []): void
+	{
+		foreach ($this->matches[spl_object_id($owner)] ?? [] as $id => $record) {
+			if ($this->next === null) {
+				$items[$identity ?? $id] = $identity === null ? $record : new ResultOccurrence($record, $identity, $sources, $expressions);
+
+				continue;
+			}
+
+			if (! $this->getCollection()->hasPrimaryKey()) {
+				$this->next->collect($record, $items, $sources, $identity, $expressions);
+
+				continue;
+			}
+			$this->next->collect(
+				$record,
+				$items,
+				$sources + [$this->sourceKey => $record->values()],
+				($identity ?? '') . '/' . $id,
+				$expressions + ($this->expressions[$id] ?? []),
+			);
+		}
+	}
+
+	/** @internal Validate each oriented link before recording it. */
+	public function attach(ResultRecord $owner, ResultRecord $target, ?RelationSchema $resolved = null): void
 	{
 		$name = $this->selection->getName();
 		if (! $this->parent->contains($owner)) {
 			throw new RelationLoaderException("Foreign owner for '{$name}'.");
 		}
-		$target = $item instanceof ResultOccurrence ? $item->target : $item;
-		$path = $this->selection->getRelationPath();
-		if ($path->destination !== null && ! $this->contains($target)) {
+		if ($resolved === null && ! $this->contains($target)) {
 			throw new RelationLoaderException("Foreign target for '{$name}'.");
 		}
-		$left = $owner->values();
-		foreach ($path->steps as $i => $role) {
-			$link = $path->destination === null ? $resolved ?? throw new RelationLoaderException('Missing resolved link.') : $path->fixedStep($i);
-			if ($link === null) {
-				continue;
-			}
-			$right = $target->values();
-			if ($path->isIntermediate($role)) {
-				$key = FieldNode::sourcePathKey($path->sourcePath($role));
-				$right = $item instanceof ResultOccurrence ? $item->sources[$key] : $unkeyed;
-				if ($link->target->hasPrimaryKey()) {
-					$id = KeyEncoder::extractTuple($link->target->getPrimaryKey(), $right);
-					if (! $item instanceof ResultOccurrence || $id === null || $item->identity !== KeyEncoder::encodeTuple($id)) {
-						throw new RelationLoaderException("Invalid item identity for '{$name}'.");
-					}
-					$this->store->batch->add($link->target, $right);
-				}
-			}
-			$this->assertMatch($link->keys, $left, $right);
-			$left = $right;
+		$link = $this->link ?? $resolved;
+		if ($link !== null) {
+			$this->assertMatch($link->keys, $owner->values(), $target->values());
 		}
-
-		$id = $item instanceof ResultOccurrence ? $item->identity : spl_object_id($item);
+		$id = spl_object_id($target);
 		$ownerId = spl_object_id($owner);
 		if (isset($this->matches[$ownerId][$id])) {
 			return;
 		}
-		if (! $this->returnsMany() && isset($this->matches[$ownerId])) {
+		$many = $this->step === 0 ? $this->returnsMany() : $this->getRelation()->getCardinality()->isMany();
+		if (! $many && isset($this->matches[$ownerId])) {
 			throw new RelationLoaderException("Multiple records match singular relation '{$name}'.");
 		}
-		$this->matches[$ownerId][$id] = $item;
+		$this->matches[$ownerId][$id] = $target;
 	}
 
 	private function assertMatch(RelationKeyPairing $keys, array $left, array $right): void
@@ -116,31 +163,7 @@ final class Load extends LoadBranch
 
 	public function getRelation(): RelationInterface
 	{
-		return $this->selection->getDefinition();
-	}
-
-	/** The structural source can identify an item even without selected fields. */
-	public function sourceAt(RelationInterface $role): ?RepresentationSource
-	{
-		$path = $this->selection->getRelationPath();
-
-		return $this->getRepresentationSchema()->getSource($path->sourcePath($role));
-	}
-
-	/** Keep the expression results of this SQL row with its identified item. */
-	public function occurrence(ResultRecord $target, RepresentationSource $source, array $values, array $row): ResultOccurrence
-	{
-		$key = KeyEncoder::extractTuple($source->getCollection()->getPrimaryKey(), $values);
-		if ($key === null) {
-			throw new LogicException('An occurrence requires its complete source identity.');
-		}
-
-		return new ResultOccurrence(
-			$target,
-			KeyEncoder::encodeTuple($key),
-			[$source->getPathKey() => $values],
-			$this->getFetchMapping()->itemExpressions($this, $row),
-		);
+		return $this->selection->getRelationPath()->steps[$this->step];
 	}
 
 	public function getProjectionLevel(): RelationRef
@@ -155,7 +178,7 @@ final class Load extends LoadBranch
 
 	public function getCollection(): CollectionInterface
 	{
-		return $this->selection->getCollection();
+		return $this->link?->target ?? $this->selection->getCollection();
 	}
 
 	public function isJoinedAttachment(): bool

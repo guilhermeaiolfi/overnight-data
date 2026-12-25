@@ -182,35 +182,29 @@ final class OrderedTagLoader extends AbstractLoader
 		$query->orderBy($query->position->asc());
 		$target = $query->join($tags->target);
 		RelationKeyQuery::addJoinConditions($tags->keys, $target, $query);
-		$runtime->map($query, $branch, $target);
-		$read = $runtime->mapIntermediate($branch, $role, $query);
-		$source = $branch->sourceAt($role);
-		$fault = $role->getMetadata('fault');
-		$branch->save(self::class, [$read, $source, $fault]);
+		$runtime->map($query, $branch);
+		$runtime->map($query, $branch->result, $target);
 
 		return fn () => $this->executeSeparateByReferences($branch, $links->keys);
 	}
 
 	public function load(Load $branch): void
 	{
-		[$read, $source, $fault] = $branch->get(self::class);
+		$fault = $branch->getRelation()->getMetadata('fault');
+		$seen = [];
 		foreach ($branch->getRows() as $row) {
-			$link = $read($row);
-			$values = $branch->sql->extract($branch, $row);
-			$branch->ingestRecord(['id' => $values['id']]);
-			$record = $branch->ingestRecord($values);
-			if ($fault === 'target') {
-				$record = $branch->ingestRecord(['id' => 20]);
-			} elseif (in_array($fault, ['name', 'alias', 'unknown'], true)) {
-				$field = $fault === 'alias' ? 'label' : $fault;
-				$branch->ingestRecord(['id' => 10, $field => null]);
+			$link = $branch->sql->extract($branch, $row);
+			if (! $branch->returnsMany() && isset($seen[$link['postId']])) {
+				continue;
 			}
-			$parent = $branch->parent;
-			foreach ($parent->findRecordsByKey(['id'], [$link['postId']]) as $post) {
-				if (! $branch->returnsMany() && $branch->members($post) !== null) {
-					continue;
-				}
-				$branch->attach($fault === 'owner' ? $parent->getRecords()[1] : $post, $branch->occurrence($record, $source, $link, $row));
+			$seen[$link['postId']] = true;
+			$owner = $fault === 'owner' ? $branch->parent->getRecords()[1] : null;
+			$item = $branch->store->put($branch, $link, owner: $owner);
+			$tags = $branch->result;
+			$branch->store->put($tags, ['id' => $fault === 'target' ? 20 : 10], owner: $item);
+			if (in_array($fault, ['name', 'alias', 'unknown'], true)) {
+				$field = $fault === 'alias' ? 'label' : $fault;
+				$branch->store->put($tags, ['id' => 10, $field => null]);
 			}
 		}
 	}

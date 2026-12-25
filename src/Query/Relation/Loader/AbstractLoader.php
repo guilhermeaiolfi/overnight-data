@@ -8,7 +8,6 @@ use Closure;
 use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\RelationKeyPairing;
-use ON\Data\Definition\Relation\RelationSchemaResolverInterface;
 use ON\Data\Query\Condition\ConditionInterface;
 use ON\Data\Query\Condition\ConditionTag;
 use ON\Data\Query\Exception\RelationLoaderException;
@@ -100,7 +99,10 @@ abstract class AbstractLoader implements SqlLoaderInterface
 		foreach ($load->getRows() as $row) {
 			$fields = $load->sql->extract($load, $row);
 			if ($fields !== null) {
-				$load->store->put($load, $fields);
+				$record = $load->store->put($load, $fields);
+				if ($load->next !== null) {
+					$load->captureExpressions($record, $row);
+				}
 			}
 		}
 	}
@@ -135,31 +137,15 @@ abstract class AbstractLoader implements SqlLoaderInterface
 	protected function configureSeparateQuery(Load $branch, Closure $load): Closure
 	{
 		$runtime = $branch->sql;
-		$this->assertPathLength($branch->selection, 1);
-		$collection = $branch->selection->getCollection();
+		$collection = $branch->getCollection();
 		$query = $runtime->query($collection);
 		if (($filter = $this->relationFilter()) !== null) {
 			$query->where($filter($query));
 		}
 		$runtime->map($query, $branch);
-		$this->requireKeys($branch);
+
 
 		return $load;
-	}
-
-	protected function requireKeys(Load $branch): void
-	{
-		$relation = $branch->selection;
-		$pairing = $relation->getRelationPath()->ownerKeyPairing();
-		$leftFields = $pairing->getLeftFields();
-		$rightFields = $pairing->getRightFields();
-		// Non-structural extensions can still supply a key pairing directly.
-		if (! $relation->getDefinition() instanceof RelationSchemaResolverInterface) {
-			$branch->requirePrimaryKey();
-			$branch->requireFields($rightFields);
-			$branch->parent->requireFields($leftFields);
-		}
-		$branch->store->observations->observeKeys($branch, $leftFields, $rightFields);
 	}
 
 	/**

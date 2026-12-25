@@ -146,7 +146,8 @@ final class RelationOutputProcessor
 			[$public, $values] = $this->projectScalars($branch, $record, $projectScalars, $occurrence);
 		}
 
-		foreach ($branch->getChildren() as $child) {
+		foreach ($branch->getChildren() as $level) {
+			$child = $level->result;
 			$name = $child->selection->getName();
 			$value = $child->members($record);
 
@@ -253,7 +254,8 @@ final class RelationOutputProcessor
 		$record = $item instanceof ResultOccurrence ? $item->target : $item;
 		$promoted = [];
 
-		foreach ($branch->getChildren() as $child) {
+		foreach ($branch->getChildren() as $level) {
+			$child = $level->result;
 			$name = $child->selection->getName();
 			$value = $child->members($record);
 
@@ -289,7 +291,8 @@ final class RelationOutputProcessor
 	{
 		$promoted = [];
 
-		foreach ($branch->getChildren() as $child) {
+		foreach ($branch->getChildren() as $level) {
+			$child = $level->result;
 			$name = $child->selection->getName();
 
 			if ($child->selection->isVisible()) {

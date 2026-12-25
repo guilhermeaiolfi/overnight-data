@@ -223,9 +223,9 @@ Each user gets up to three distinct posts.
 
 For direct field sorts, `DENSE_RANK()` gives all SQL copies of an item the same position. The loader folds those copies during attachment. For a joined sort or expression, values can vary across copies. An inner `ROW_NUMBER()` picks the first row of each item before the outer window numbers the page. Both plans keep the owner filter inside the windowed query and reuse the plan across owner batches. `RelationRef::hasPagination()` includes an explicit `offset(0)`, which still marks the selection as partial.
 
-Built-in `M2M` loading and correlated subqueries both start from the target and require a matching through row. A missing or scoped-out target leaves the owner with an empty list in a separate load. Flat joins start from the owner and preserve it with left joins when the relation is nullable or either collection is scoped. `LoadSql::mapIntermediate()` binds the through join to its exact structural step. `FetchMapping` allocates SQL aliases for the identity and paired logical keys of each source independently. Selecting a field several times reuses its SQL column.
+Built-in `M2M` loading and correlated subqueries both start from the target and require a matching through row. A missing or scoped-out target leaves the owner with an empty list in a separate load. Flat joins start from the owner and preserve it with left joins when the relation is nullable or either collection is scoped. The first `Load` represents the order item. Its `next` level represents the product. Each uses the oriented definition returned by `getRelation()`. Both retain the public `selection` for filters, aliases and ordering. The product loader participates even when the item loader mapped the same statement for both levels.
 
-The collector reads each order item's logical values, correlates its owner and attaches a `ResultOccurrence` pointing to the shared product whenever the order item has identity. Only requested fields appear in the output.
+The output processor follows the ordered items to their shared destinations. Each keyed item keeps its own fields and expression values. Only requested fields appear in the output.
 
 ## Execution Model
 

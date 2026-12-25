@@ -107,24 +107,29 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		$schema = $query->projection()->getRelation('tags')->getRelatedSchema();
 		$runtime = new LoadRuntime($query, new LifecycleExecutor());
 		$branch = new Load($tags, new RootLoadBranch($query), $tags->getLoader(), $runtime->sql);
-		$branch->setRepresentationSchema($schema);
+		$branch->result->setRepresentationSchema($schema);
 		$target = new SelectQuery($tags->getCollection());
-		$runtime->sql->map($target, $branch);
-		$read = $runtime->sql->mapIntermediate($branch, $tags->getDefinition(), $target->join($registry->getCollection('links')));
+		$runtime->sql->map($target, $branch, $target->join($registry->getCollection('links')));
+		$runtime->sql->map($target, $branch->result);
 		$mapping = $runtime->getFetchMapping();
-		$mapping->planBranch($branch, $schema);
-		$columns = $mapping->columnsFor($branch, $schema->getField('rank')->getSourcePathKey());
+		$branch->setFetchMapping($mapping);
+		$branch->requireFields(['id', 'post', 'tag']);
+		$mapping->planBranch($branch->result, $schema);
+		$mapping->planRequiredFields($branch);
+		$columns = $branch->getColumns();
+		self::assertSame('links', $branch->getCollection()->getName());
+		self::assertSame($tags->getRelationPath()->steps[1], $branch->result->getRelation());
 		$values = ['id' => 55, 'post' => 9, 'tag' => 4, 'position' => 3];
-		$row = [$branch->getColumns()['id'] => 4];
+		$row = [$branch->result->getColumns()['id'] => 4];
 		foreach ($values as $name => $value) {
 			$row[$columns[$name]] = $value;
 		}
 		self::assertCount(5, $mapping->getExpressionsForQuery($target));
-		self::assertSame(['id' => 4], $branch->extractRow($row));
-		self::assertEquals($values, $read($row));
+		self::assertSame(['id' => 4], $branch->result->extractRow($row));
+		self::assertEquals($values, $branch->extractRow($row));
 
 		$this->expectException(RelationLoaderException::class);
-		$runtime->sql->mapIntermediate($branch, $tags->getDefinition(), $target->join($registry->getCollection('posts')));
+		$runtime->sql->map($target, $branch, $target->join($registry->getCollection('posts')));
 	}
 
 	public function testLoadNoLongerKeepsLegacySelectionOrParserProperties(): void

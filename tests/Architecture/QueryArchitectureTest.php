@@ -435,7 +435,7 @@ final class QueryArchitectureTest extends TestCase
 		] as $path) {
 			$contents = (string) file_get_contents($path);
 
-			self::assertStringContainsString('->getRows()', $contents, $path);
+			self::assertStringNotContainsString('collectWith(', $contents, $path);
 			self::assertStringNotContainsString('sqlAliases(', $contents, $path);
 			self::assertStringNotContainsString('getExpression()->getField()->getName()', $contents, $path);
 		}

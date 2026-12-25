@@ -42,7 +42,7 @@ final class FirstOfManyLoader extends AbstractLoader
 	{
 
 		$this->applySeparateQueryConditions($branch);
-		$pairing = $branch->selection->getRelationPath()->ownerKeyPairing();
+		$pairing = $branch->keys();
 		$partitioned = new PartitionedRelationQuery($branch->getQuery(), $pairing->getRightFields(), self::DERIVED_ALIAS);
 		$first = $partitioned->first($this->deterministicOrder($branch));
 		$this->executeSeparateByReferences(

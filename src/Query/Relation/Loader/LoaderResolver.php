@@ -13,6 +13,7 @@ use ON\Data\Definition\Relation\HasManyRelation;
 use ON\Data\Definition\Relation\HasOneRelation;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\Definition\Relation\MorphToRelation;
+use ON\Data\Definition\Relation\PivotEndpoint;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Relation\RelationRef;
@@ -24,6 +25,7 @@ final class LoaderResolver
 {
 	private const array DEFAULT_LOADERS = [
 		BelongsToRelation::class => BelongsToLoader::class,
+		PivotEndpoint::class => BelongsToLoader::class,
 		FirstOfManyRelation::class => FirstOfManyLoader::class,
 		HasManyRelation::class => HasManyLoader::class,
 		HasOneRelation::class => HasOneLoader::class,
@@ -31,9 +33,9 @@ final class LoaderResolver
 		MorphToRelation::class => MorphToLoader::class,
 	];
 
-	public static function resolve(RelationRef $ref, ?ServiceResolverInterface $services): LoaderInterface
+	public static function resolve(RelationRef $ref, ?ServiceResolverInterface $services, ?RelationInterface $role = null): LoaderInterface
 	{
-		$loader = self::loaderClass($ref->getDefinition())
+		$loader = self::loaderClass($role ?? $ref->getDefinition())
 			?? throw RelationLoaderException::missingLoader($ref);
 
 		if ($services !== null) {

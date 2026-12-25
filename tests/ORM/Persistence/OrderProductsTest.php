@@ -655,6 +655,49 @@ final class OrderProductsTest extends TestCase
 		self::assertSame(10, $state->rootRecord()->get('id'));
 	}
 
+	#[TestWith([null, false])]
+	#[TestWith(['sku', true])]
+	public function testSharedInputPreservesSlotsAndOnlyFetchesDistinctReferences(?string $link, bool $separate): void
+	{
+		[$orders, , $db, $pdo] = $this->fixture($link);
+		$db->sql('INSERT INTO orders VALUES (3)');
+		$orders->select('id')->orderBy($orders->id->asc());
+		$products = $orders->products;
+		$products->select('name')->orderBy($products->prices->amount->asc());
+		self::assertSame([2, 1, 0], array_map('count', array_column($orders->fetchAll(), 'products')));
+
+		$products->select('name', 'quantity', $products->manufacturer->name->as('made.by'));
+		$maker = $products->manufacturer->select('name');
+		if ($separate) {
+			$maker->separate();
+		}
+		$maker->country->select('name');
+		$products->prices->select('amount')->separate();
+		$pdo->statements = [];
+		$lists = array_column($orders->fetchAll(), 'products');
+		self::assertSame([[2, 5], [8], []], array_map(static fn ($items) => array_column($items, 'quantity'), $lists));
+		foreach ([...$lists[0], ...$lists[1]] as $row) {
+			self::assertSame('Acme', $row['made.by']);
+			self::assertSame(['name' => 'Acme', 'country' => ['name' => 'Brazil']], $row['manufacturer']);
+			self::assertSame([100, 140], array_column($row['prices'], 'amount'));
+		}
+		self::assertCount($separate ? 4 : 3, $pdo->statements);
+		self::assertStringContainsString('order_items', $pdo->statements[1]);
+		self::assertStringContainsString('prices', $pdo->statements[1]);
+		self::assertStringContainsString('countries', $pdo->statements[$separate ? 2 : 1]);
+		$price = array_values(array_filter(array_slice($pdo->statements, 2), static fn ($sql) => str_contains($sql, 'prices')));
+		self::assertCount(1, $price);
+		self::assertSame(1, preg_match_all('/\?|:\w+/', $price[0]));
+
+		$products->offset(1)->limit(1);
+		$lists = array_column($orders->fetchAll(), 'products');
+		self::assertSame([[5], [], []], array_map(static fn ($items) => array_column($items, 'quantity'), $lists));
+		$products->offset(2);
+		$pdo->statements = [];
+		self::assertSame([[], [], []], array_column($orders->fetchAll(), 'products'));
+		self::assertCount(2, $pdo->statements);
+	}
+
 	public function testJoiningSeveralPricesDoesNotDuplicateAnItemOrConsumeItsPage(): void
 	{
 		[$orders] = $this->fixture();
@@ -743,6 +786,11 @@ final class OrderProductsTest extends TestCase
 		$makers = $defs->collection('manufacturers')->primaryKey('id');
 		$makers->field('id', 'int');
 		$makers->field('name', 'string');
+		$makers->field('countryId', 'int')->column('country_id');
+		$makers->belongsTo('country', 'countries')->innerKey('countryId')->outerKey('id');
+		$countries = $defs->collection('countries')->primaryKey('id');
+		$countries->field('id', 'int');
+		$countries->field('name', 'string');
 		$items = $defs->collection('order_items');
 		$items->field('orderId', 'int')->column('order_id');
 		$items->field('productId', 'int')->column('product_id');
@@ -764,10 +812,12 @@ final class OrderProductsTest extends TestCase
 		$registry = $defs->build();
 		$pdo = new class ('sqlite::memory:') extends PDO {
 			public int $prepared = 0;
+			public array $statements = [];
 
 			public function prepare(string $query, array $options = []): PDOStatement|false
 			{
 				++$this->prepared;
+				$this->statements[] = $query;
 
 				return parent::prepare($query, $options);
 			}
@@ -775,13 +825,15 @@ final class OrderProductsTest extends TestCase
 		$db = Database::fromPdo($pdo);
 		$db->sql('CREATE TABLE orders (id INTEGER PRIMARY KEY)');
 		$db->sql('CREATE TABLE products (id INTEGER PRIMARY KEY, name TEXT, maker_id INTEGER, slot INTEGER)');
-		$db->sql('CREATE TABLE manufacturers (id INTEGER PRIMARY KEY, name TEXT)');
+		$db->sql('CREATE TABLE manufacturers (id INTEGER PRIMARY KEY, name TEXT, country_id INTEGER)');
+		$db->sql('CREATE TABLE countries (id INTEGER PRIMARY KEY, name TEXT)');
+		$db->sql("INSERT INTO countries VALUES (30,'Brazil')");
 		$db->sql('CREATE TABLE order_items (order_id INTEGER, product_id INTEGER, slot INTEGER DEFAULT 3, qty INTEGER' . ($keyed ? ', PRIMARY KEY(order_id,product_id,slot)' : '') . ')');
 		$db->sql('CREATE TABLE prices (id INTEGER PRIMARY KEY, product_id INTEGER, amount INTEGER)');
 		$db->sql('INSERT INTO prices VALUES (1,10,100), (2,10,140)');
 		$db->sql('INSERT INTO orders VALUES (1), (2)');
 		$db->sql("INSERT INTO products VALUES (10,'Keyboard',20,7)");
-		$db->sql("INSERT INTO manufacturers VALUES (20,'Acme')");
+		$db->sql("INSERT INTO manufacturers VALUES (20,'Acme',30)");
 		$db->sql('INSERT INTO order_items VALUES (1,10,1,2), (1,10,2,5), (2,10,1,8)');
 		if ($unique) {
 			$db->sql('DELETE FROM order_items WHERE slot=2');
