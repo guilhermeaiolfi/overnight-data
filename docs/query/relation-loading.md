@@ -250,9 +250,10 @@ For `fetchOne()` with a custom joined to-many branch in the root SQL query, the 
 ```php
 public function fetch(Load $load): ?Closure
 {
-    return function (Load $load): void {
+    return function (Load $load): iterable {
         $ids = $load->store->references();
-        $load->setRows($ids === [] ? [] : $this->catalog->items($ids, $load->getRequiredFieldNames()));
+
+        return $ids === [] ? [] : $this->catalog->items($ids, $load->getRequiredFieldNames());
     };
 }
 
@@ -264,7 +265,7 @@ public function load(Load $load): void
 }
 ```
 
-A file loader can read once for 201 owners, even if they arrive in batches of 100, 100 and 1. Returning a closure from `fetch()` waits for all three batches. The callback must supply rows, including `[]` when nothing matched. Use `setBatches()` for a sequence of inputs.
+A file loader can read once for 201 owners, even if they arrive in batches of 100, 100 and 1. Returning a closure from `fetch()` waits for all three batches. Return rows directly from the last callback, including `[]` for no matches. Alternatively, call `$load->setRows($rows)` or `$load->setBatches($batches)` and return nothing. Combining the two forms in one read is an error.
 
 A joined loader needs each batch as it arrives. Prepare the join and return `null`. The inherited `AbstractLoader::load()` reads the mapped columns for all three batches.
 

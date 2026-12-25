@@ -739,12 +739,17 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		$first->peers->select('name')->peers->select('name')->peers->select('name');
 		$first->relation('peers', 'closer')->select('name')->peers->select('name');
 		$first->relation('peers', 'empty')->select('name')->peers->select('name');
+		$first->relation('peers', 'explicitEmpty')->select('name')->peers->select('name');
+		$first->relation('peers', 'returned')->select('name')->peers->select('name');
 		$query->relation('peers', 'second')->select('name');
 		$query->fetchAll();
 		$seen = LifecycleEvents::$referenceSnapshots;
 		self::assertSame([1, 2], $seen['first.peers.peers.peers']);
 		self::assertSame([3], $seen['first.closer.peers']);
 		self::assertSame([], $seen['first.empty.peers']);
+		self::assertSame([], $seen['first.explicitEmpty.peers']);
+		self::assertSame([5, 6], $seen['first.returned']);
+		self::assertSame([5, 6], $seen['first.returned.peers']);
 		self::assertSame([4], $seen['second']);
 		self::assertFalse(LifecycleEvents::$branches['first']->has('local'));
 		self::assertNull(SharedInput::$token->get());
@@ -772,6 +777,8 @@ final class LoadRuntimeLifecycleTest extends TestCase
 
 	#[TestWith(['unfinished', 'Unfinished input for unfinished'])]
 	#[TestWith(['forgotten', 'Unfinished input for forgotten'])]
+	#[TestWith(['ambiguous', 'supplied and returned rows for ambiguous'])]
+	#[TestWith(['invalid', 'Invalid fetch result for invalid'])]
 	#[TestWith(['stalled', 'Stalled fetch'])]
 	#[TestWith(['throwing', 'generator'])]
 	#[TestWith(['partial', 'title'])]
@@ -1662,9 +1669,7 @@ final class FilePosts implements LoaderInterface
 				$load->store->put(['id' => $row['id'], 'userId' => $row['userId']]);
 			}
 
-			return static function (Load $load): void {
-				$load->setRows($load->get('catalog'));
-			};
+			return static fn (Load $load): array => $load->get('catalog');
 		};
 	}
 
@@ -1716,6 +1721,14 @@ final class SharedInput implements LoaderInterface
 				$load->sql->map($load->sql->query($load->getCollection()), $load);
 
 				return null;
+			case 'ambiguous':
+				return static function (Load $load): array {
+					$load->setRows([]);
+
+					return [];
+				};
+			case 'invalid':
+				return static fn () => 123;
 			case 'forgotten':
 				return static fn () => null;
 			case 'stalled':
@@ -1737,12 +1750,19 @@ final class SharedInput implements LoaderInterface
 				})());
 
 				break;
-			case 'empty':
-				$load->setRows((static function () {
-					yield from [];
-				})());
+			case 'explicitEmpty':
+				$load->setRows([]);
 
 				break;
+			case 'empty':
+				return static function (): iterable {
+					yield from [];
+				};
+			case 'returned':
+				return static function (): iterable {
+					yield 0 => [5];
+					yield 0 => [6];
+				};
 			case 'closer':
 				return static function (Load $load): void {
 					if (self::$token->get() !== null) {

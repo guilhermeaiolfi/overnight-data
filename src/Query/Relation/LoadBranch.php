@@ -72,7 +72,13 @@ abstract class LoadBranch
 	/** @internal */
 	public function hasOwnInput(): bool
 	{
-		return $this->expectsRows || $this->rows !== null || $this->batches !== null;
+		return $this->expectsRows || $this->hasSuppliedRows();
+	}
+
+	/** @internal */
+	public function hasSuppliedRows(): bool
+	{
+		return $this->rows !== null || $this->batches !== null;
 	}
 
 	/** @internal */

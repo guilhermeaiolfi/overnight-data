@@ -11,7 +11,8 @@ interface LoaderInterface
 {
 	/**
 	 * Return a callback to supply rows once all parent records are ready.
-	 * Return null to inherit each parent batch unless input was already supplied.
+	 * The callback may return an iterable, set rows or batches, or return another callback.
+	 * Return null from fetch() to inherit each parent batch unless input was already supplied.
 	 */
 	public function fetch(Load $load): ?Closure;
 

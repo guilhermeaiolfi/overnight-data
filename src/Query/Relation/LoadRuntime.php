@@ -543,6 +543,16 @@ final class LoadRuntime
 			}
 			$work = $work($load);
 		}
+		if ($work === null) {
+			return;
+		}
+		if (! is_iterable($work)) {
+			throw new LoadRuntimeException("Invalid fetch result for {$load->label()}. Expected rows, a closure or null.");
+		}
+		if ($load->hasSuppliedRows()) {
+			throw new LoadRuntimeException("Loader supplied and returned rows for {$load->label()}. Choose one.");
+		}
+		$load->setRows($work);
 	}
 
 	private function clearInputs(): void
