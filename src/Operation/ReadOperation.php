@@ -82,7 +82,7 @@ final class ReadOperation
 		}
 
 		return $e->behaviors->run($context, function () use ($e, $context, $query, $fetch) {
-			$scopes = $e->planner->plan($query->getScopeContext(), $this->collections, $e->user, $context, $e->authorize);
+			$scopes = $e->planner->planRead($query->getScopeContext(), $this->collections, $context, $e->authorize);
 
 			return $fetch($scopes, $this->queries);
 		});
@@ -193,16 +193,12 @@ final class ReadOperation
 			}
 
 			$execution = $this->execution;
-			$child->deferTargetAccess(static function (SelectQuery $target) use ($execution, $context, $relation, $childAction): array {
+			$child->deferTargetAccess(static function (SelectQuery $target) use ($execution, $context, $relation, $childAction): SelectQuery {
 				$access = new self($execution);
 				$query = $target->rebind(SourceMap::inspecting($access->field(...), $access->query(...)));
 				$access->inspect($query, $childAction, parent: $context, relationName: $relation->getName());
-				$scopes = $query->getScopeContext();
-				foreach ($access->collections as $collection) {
-					$scopes = $execution->planner->planNested($scopes, $collection, $context, $execution->authorize);
-				}
 
-				return [$query, $scopes];
+				return $query;
 			});
 		}
 

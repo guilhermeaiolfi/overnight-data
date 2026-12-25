@@ -28,7 +28,6 @@ use ON\Data\Query\Expression\ValueExpressionInterface;
 use ON\Data\Query\QuerySourceInterface;
 use ON\Data\Query\Relation\Loader\LoaderInterface;
 use ON\Data\Query\Relation\Loader\SqlLoaderInterface;
-use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\Selection\SelectionList;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Query\Sort\Sort;
@@ -47,7 +46,7 @@ final class RelationRef implements QuerySourceInterface
 	use ConditionTaggableTrait;
 	use SelectionTaggableTrait;
 
-	/** @var (Closure(SelectQuery): array{SelectQuery, ScopeContext})|null */
+	/** @var (Closure(SelectQuery): SelectQuery)|null */
 	private ?Closure $targetAccess = null;
 
 	/** @var array<string, DeferredRef> */
@@ -135,12 +134,10 @@ final class RelationRef implements QuerySourceInterface
 		$this->targetAccess = $access;
 	}
 
-	/** @return array{SelectQuery, ScopeContext} */
-	public function targetAccess(SelectQuery $target): array
+	/** @internal */
+	public function targetAccess(SelectQuery $target): SelectQuery
 	{
-		return $this->targetAccess === null
-			? [$target, $target->getScopeContext()]
-			: ($this->targetAccess)($target);
+		return $this->targetAccess === null ? $target : ($this->targetAccess)($target);
 	}
 
 	public function getFixedDefinition(): FixedTargetRelationInterface

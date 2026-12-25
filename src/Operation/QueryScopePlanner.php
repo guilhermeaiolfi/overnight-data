@@ -93,13 +93,33 @@ final readonly class QueryScopePlanner
 		return (new ScopeContext($nestedScopes, $excluded))->withRootScopes($context->collection, $rootScopes);
 	}
 
-	/** Extend an active read with a destination discovered during loading. */
-	public function planNested(ScopeContext $base, CollectionInterface $target, OperationContext $parent, bool $includePolicies): ScopeContext
+	/**
+	 * Loaders can introduce new sources after the caller's query has been inspected.
+	 * Keep these nested scopes local to the current read, including its user and behavior handlers.
+	 * @param array<int, CollectionInterface> $collections
+	 */
+	public function planRead(ScopeContext $base, array $collections, OperationContext $context, bool $includePolicies): ScopeContext
 	{
-		$excluded = $base->getExcludedPatterns();
-		$scopes = $this->applyCollectionScopes($base->getScopes(), $excluded, $target, $parent->user, $parent, $includePolicies, forRoot: false);
+		$planned = $this->plan($base, $collections, $context->user, $context, $includePolicies);
+		$excluded = $planned->getExcludedPatterns();
+		$nested = $planned->getScopes();
+		$scopes = ScopeSet::lazy(function (CollectionInterface $target) use ($collections, $nested, $excluded, $context, $includePolicies): array {
+			if (isset($collections[spl_object_id($target)])) {
+				return $nested->forCollection($target);
+			}
 
-		return new ScopeContext($scopes, $excluded);
+			return $this->applyCollectionScopes(
+				$nested,
+				$excluded,
+				$target,
+				$context->user,
+				$context,
+				$includePolicies,
+				forRoot: false,
+			)->forCollection($target);
+		});
+
+		return new ScopeContext($scopes, $excluded, $context->collection, $planned->getRootScopes());
 	}
 
 	/**

@@ -264,7 +264,7 @@ final class PublishedPosts extends AbstractLoader
 }
 ```
 
-`newQuery()` returns a real `SelectQuery` with the current executor, conversions, services and nested scopes. `fetchMany()` registers it for projection planning and returns the callback. The caller can still ask for just the latest post per user and include its author.
+`newQuery()` returns a real `SelectQuery` with the current executor, conversions, services and nested scopes. When a loader introduces another collection during a read, its nested behavior and policy scopes are resolved on first use and shared for that read. This includes joins built during SQL translation. `fetchMany()` registers the query for projection planning and returns the callback. The caller can still ask for just the latest post per user and include its author.
 
 ```php
 $posts = $users->posts;

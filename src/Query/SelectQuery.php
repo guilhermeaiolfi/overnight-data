@@ -1118,10 +1118,8 @@ final class SelectQuery implements QuerySourceInterface
 		if ($paths !== []) {
 			$query->selectNestedPaths($paths);
 		}
-		[$query, $scopes] = $relation->targetAccess($query);
-		$query->scopeContext = $scopes;
 
-		return $query;
+		return $relation->targetAccess($query);
 	}
 
 	/** @param list<string> $paths */
