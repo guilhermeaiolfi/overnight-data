@@ -186,7 +186,9 @@ final class FetchMapping
 
 					return true;
 				}
-				if (! $record instanceof ResultRecord) {
+				if ($record instanceof ResultOccurrence) {
+					$record = $record->target;
+				} elseif (is_array($record)) {
 					return false;
 				}
 			}

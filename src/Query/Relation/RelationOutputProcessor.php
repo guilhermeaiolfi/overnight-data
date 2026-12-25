@@ -13,8 +13,9 @@ use ON\Data\Schema\RelationNode;
 
 /**
  * @phpstan-type ProjectedRow array{public: array<string, mixed>, fetched: ?FetchedRow}
- * @phpstan-type HiddenPromotionItem array{identity: int, value: mixed, fetched: mixed}
- * @phpstan-type HiddenPromotion array{branch: RelationLoadBranch, collection: bool, value: mixed, fetched: mixed, items: array<int, HiddenPromotionItem>}
+ * @phpstan-import-type ChildValue from ResultRecord
+ * @phpstan-type HiddenPromotionItem array{value: mixed, fetched: mixed}
+ * @phpstan-type HiddenPromotion array{branch: RelationLoadBranch, collection: bool, value: mixed, fetched: mixed, items: array<int|string, HiddenPromotionItem>}
  * @phpstan-type HiddenPromotions array<string, HiddenPromotion>
  */
 final readonly class RelationOutputProcessor
@@ -46,16 +47,16 @@ final readonly class RelationOutputProcessor
 	}
 
 	/**
-	 * @param ResultRecord|list<ResultRecord|ResultOccurrence>|null $value
+	 * @param ChildValue $value
 	 * @return array{mixed, FetchedRow|list<FetchedRow>|null}
 	 */
 	private function buildVisibleOutput(
 		RelationLoadBranch $branch,
-		ResultRecord|array|null $value,
+		ResultRecord|ResultOccurrence|array|null $value,
 	): array {
-		if ($branch->returnsMany()) {
+		if (is_array($value)) {
 			$public = $fetched = [];
-			foreach (is_array($value) ? $value : [] as $record) {
+			foreach ($value as $record) {
 				$row = $this->buildVisibleRecord($branch, $record);
 				$public[] = $row['public'];
 				if ($this->includeSources) {
@@ -66,7 +67,7 @@ final readonly class RelationOutputProcessor
 			return [$public, $this->includeSources ? $fetched : null];
 		}
 
-		if (! $value instanceof ResultRecord) {
+		if ($value === null) {
 			return [null, null];
 		}
 
@@ -76,27 +77,27 @@ final readonly class RelationOutputProcessor
 	}
 
 	/**
-	 * @param ResultRecord|list<ResultRecord|ResultOccurrence>|null $value
+	 * @param ChildValue $value
 	 * @return HiddenPromotions
 	 */
 	private function collectHiddenOutput(
 		RelationLoadBranch $branch,
-		ResultRecord|array|null $value,
+		ResultRecord|ResultOccurrence|array|null $value,
 	): array {
-		if ($branch->returnsMany()) {
+		if (is_array($value)) {
 			$promoted = $this->defaultHiddenPromotions($branch, true);
 
-			foreach (is_array($value) ? $value : [] as $record) {
+			foreach ($value as $record) {
 				$this->mergeHiddenCollectionPromotions(
 					$promoted,
-					$this->collectHiddenRecordOutput($branch, $record instanceof ResultOccurrence ? $record->target : $record),
+					$this->collectHiddenRecordOutput($branch, $record),
 				);
 			}
 
 			return $promoted;
 		}
 
-		if (! $value instanceof ResultRecord) {
+		if ($value === null) {
 			return $this->defaultHiddenPromotions($branch);
 		}
 
@@ -227,8 +228,9 @@ final readonly class RelationOutputProcessor
 	 */
 	private function collectHiddenRecordOutput(
 		RelationLoadBranch $branch,
-		ResultRecord $record,
+		ResultRecord|ResultOccurrence $item,
 	): array {
+		$record = $item instanceof ResultOccurrence ? $item->target : $item;
 		$promoted = [];
 
 		foreach ($branch->getChildren() as $child) {
@@ -301,48 +303,32 @@ final readonly class RelationOutputProcessor
 	}
 
 	/**
-	 * @param ResultRecord|list<ResultRecord|ResultOccurrence>|null $value
-	 * @return array<int, HiddenPromotionItem>
+	 * @param ChildValue $value
+	 * @return array<int|string, HiddenPromotionItem>
 	 */
 	private function projectPromotionItems(
 		RelationLoadBranch $branch,
-		ResultRecord|array|null $value,
+		ResultRecord|ResultOccurrence|array|null $value,
 	): array {
-		if ($branch->returnsMany()) {
-			$items = [];
-
-			foreach (is_array($value) ? $value : [] as $record) {
-				$identity = spl_object_id($record);
-
-				if (isset($items[$identity])) {
-					continue;
-				}
-
-				$projected = $this->buildVisibleRecord($branch, $record);
-				$items[$identity] = [
-					'identity' => $identity,
-					'value' => $projected['public'],
-					'fetched' => $projected['fetched'],
-				];
-			}
-
-			return $items;
-		}
-
-		if (! $value instanceof ResultRecord) {
+		if ($value === null) {
 			return [];
 		}
 
-		$identity = spl_object_id($value);
-		$projected = $this->buildVisibleRecord($branch, $value);
+		$items = [];
+		foreach (is_array($value) ? $value : [$value] as $item) {
+			$identity = $item instanceof ResultOccurrence ? $item->identity : spl_object_id($item);
+			if (isset($items[$identity])) {
+				continue;
+			}
 
-		return [
-			$identity => [
-				'identity' => $identity,
+			$projected = $this->buildVisibleRecord($branch, $item);
+			$items[$identity] = [
 				'value' => $projected['public'],
 				'fetched' => $projected['fetched'],
-			],
-		];
+			];
+		}
+
+		return $items;
 	}
 
 	/**

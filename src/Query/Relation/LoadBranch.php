@@ -342,26 +342,24 @@ abstract class LoadBranch
 	{
 		$name = $child->getRelationRef()->getName();
 
-		if (! $child->returnsMany()) {
-			if ($childRecord instanceof ResultOccurrence) {
-				throw new LogicException('A list occurrence needs a collection branch.');
-			}
-			if (($parentRecord->children[$name] ?? null) !== null) {
-				return;
-			}
+		$many = $child->returnsMany();
+		if (! $many && isset($parentRecord->children[$name])) {
+			return;
+		}
 
-			$parentRecord->children[$name] = $child->ensureRecordStored($childRecord);
+		// Descendants load against the branch's canonical target, even for a fresh occurrence.
+		$childRecord = $childRecord instanceof ResultOccurrence
+			? $childRecord->withTarget($child->ensureRecordStored($childRecord->target))
+			: $child->ensureRecordStored($childRecord);
+
+		if (! $many) {
+			$parentRecord->children[$name] = $childRecord;
 
 			return;
 		}
 
 		$parentId = spl_object_id($parentRecord);
-		if ($childRecord instanceof ResultOccurrence) {
-			$childId = $childRecord->identity;
-		} else {
-			$childRecord = $child->ensureRecordStored($childRecord);
-			$childId = spl_object_id($childRecord);
-		}
+		$childId = $childRecord instanceof ResultOccurrence ? $childRecord->identity : spl_object_id($childRecord);
 
 		if (isset($this->attachedChildIds[$parentId][$name][$childId])) {
 			return;

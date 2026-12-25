@@ -43,7 +43,7 @@ Logical names, relation arrays and fluent field references are unchanged. For ex
 
 The schema's `ObjectNode` contains the same resolved children as the path index. For incremental construction replace `addObject($group)` with `addSelection($group)`.
 
-Custom loaders with selected fields on an intermediate join must register it through [`LoadRuntime::mapIntermediate()`](docs/definition-extension-guide.md#structural-links). `FetchMapping` now plans these fields and rejects missing source bindings. Auxiliary SQL expressions can still use `selectAuxiliaryColumn()`.
+Custom loaders with selected fields on an intermediate source must register the query root or join through [`LoadRuntime::mapIntermediate()`](docs/definition-extension-guide.md#structural-links). `FetchMapping` plans these fields and rejects missing source bindings. Auxiliary SQL expressions can still use `selectAuxiliaryColumn()`. `attachChild()` accepts `ResultOccurrence` for singular and plural relations and registers its target for separate descendant loads.
 
 Select a logical order item field with `$products->select($products->quantity->as('units'))`. The `FieldRef` must be selected on its own relation. It cannot be used in predicates, sorts, SQL expressions or parent-level flattening. Use `getSourceRelation()` to inspect its exposure. DTO properties and groups follow the same permission rules. A row-dependent path such as `$subject->author->name` returns a `DeferredRef` for `$subject->select(...)`.
 

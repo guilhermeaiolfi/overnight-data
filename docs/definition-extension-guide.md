@@ -128,7 +128,9 @@ For `orders.products`, the first link reaches `order_items`. The product link ca
 
 For a relation exposing an intermediate field, override `resolveMember($name)` and delegate ordinary names to the parent. Reject ambiguous names. Return `ResolvedMember::expose($this, $field)` for a declared intermediate field. Supply `writable: true` only for editable fields.
 
-For a joined intermediate source, call `$read = $runtime->mapIntermediate($branch, $link, $join)` after setting the query context. Use the exact relation definition that leads to the joined collection for `$link`. Call `$read($row)` in the collector to obtain the logical values for that step. The loader can inspect `$branch->sourceAt($link)` and attach a `ResultOccurrence` with the keyed item source and shared target. Retain the item identity even when only target fields are selected. See [order item fields](query/relation-loading.md#order-item-fields).
+After setting the query context, call `$read = $runtime->mapIntermediate($branch, $link, $source)`. Pass the exact relation definition that leads to the intermediate collection and the query root or join that reads it. Call `$read($row)` in the collector to obtain the logical values for that step.
+
+For a keyed link, attach `ResultOccurrence::fromSource($target, $branch->sourceAt($link), $read($row))` even when only target fields are selected. `attachChild()` registers a fresh target for separate descendant loads and shares it by primary key. A singular branch keeps the first attachment. A collection keeps one item per link identity per parent. Both retain the link fields and identity for writable reads. See the [custom loader example](../tests/ORM/Query/OccurrenceLoaderTest.php).
 
 Implement `RelationSchemaResolverInterface` on a relation that describes a directed link. On a `DefinitionNode` using `ResolvesRelationSchema`, implement `createSchema(array $sourceValues)` and return a `RelationSchema` with the source and target collections, logical field pairing, structural cardinality and `ReferenceSide`. The reference side carries the referencing fields even when DDL is disabled.
 

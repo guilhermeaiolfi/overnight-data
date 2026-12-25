@@ -412,17 +412,17 @@ final class LoadRuntime
 	}
 
 	/**
-	 * Bind a join to its structural role. The reader returns logical fields for this occurrence.
+	 * Bind the query root or a join to its structural role. The reader returns logical fields for this occurrence.
 	 *
 	 * @return Closure(array<string, mixed>): array<string, mixed>
 	 */
-	public function mapIntermediate(RelationLoadBranch $branch, RelationInterface $role, Join $source): Closure
+	public function mapIntermediate(RelationLoadBranch $branch, RelationInterface $role, SelectQuery|Join $source): Closure
 	{
 		$path = $branch->getRelationRef()->getRelationPath();
 		$step = $path->indexOf($role);
 		$link = $path->resolveStep($step);
 		if ($source->getCollection() !== $link->target) {
-			throw new RelationLoaderException("Join does not match the collection at relation step '{$step}'.");
+			throw new RelationLoaderException("Source does not match the collection at relation step '{$step}'.");
 		}
 		$identity = $link->target->hasPrimaryKey() ? $link->target->getPrimaryKey() : [];
 		$required = $path->observationFields($step);

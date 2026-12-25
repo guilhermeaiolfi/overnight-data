@@ -224,12 +224,12 @@ final readonly class WritableProjectionHydrator
 
 			$children = $row?->relations[$relPath] ?? null;
 			$childSchema = $relSchema->getRelatedSchema();
+			$childOccurrenceSource = $row !== null ? $relSchema->getOccurrenceSource() : null;
 			$coverage = $loads[spl_object_id($relSchema)] ?? RelationCoverage::Unknown;
 
 			if ($relSchema->isMany()) {
 				$items = is_array($properties[$relPath]) ? $properties[$relPath] : [];
 				$childRecords = [];
-				$childOccurrenceSource = $row !== null ? $relSchema->getOccurrenceSource() : null;
 				$memberClass = null;
 				foreach ($items as $idx => $item) {
 					if (! is_object($item)) {
@@ -264,7 +264,7 @@ final readonly class WritableProjectionHydrator
 			$deferredSingular = $row === null && is_object($targetObj)
 				&& $this->shouldDeferUnidentifiedChild($targetObj, $childSchema);
 			$targetRec = (is_object($targetObj) && ! $deferredSingular)
-				? $this->hydrateObject($targetObj, $childSchema, $children, $loads)->rootRecord()
+				? $this->hydrateObject($targetObj, $childSchema, $children, $loads, occurrenceSource: $childOccurrenceSource)->rootRecord()
 				: null;
 			if ($targetRec !== null && $coverage === RelationCoverage::Unknown) {
 				$coverage = RelationCoverage::Full;

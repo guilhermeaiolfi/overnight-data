@@ -18,6 +18,11 @@ final readonly class ResultOccurrence
 	) {
 	}
 
+	public function withTarget(ResultRecord $target): self
+	{
+		return $target === $this->target ? $this : new self($target, $this->identity, $this->sources);
+	}
+
 	public static function fromSource(ResultRecord $target, RepresentationSource $source, array $values): self
 	{
 		$key = KeyEncoder::extractTuple($source->getCollection()->getPrimaryKey(), $values);
