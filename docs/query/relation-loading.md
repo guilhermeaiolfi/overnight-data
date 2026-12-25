@@ -253,7 +253,7 @@ public function fetch(Load $load): ?Closure
     $load->reserveRows();
 
     return function (Load $load): void {
-        $ids = $load->store->references($load);
+        $ids = $load->store->references();
         $load->setRows($ids === [] ? [] : $this->catalog->items($ids, $load->getRequiredFieldNames()));
     };
 }
@@ -261,7 +261,7 @@ public function fetch(Load $load): ?Closure
 public function load(Load $load): void
 {
     foreach ($load->getRows() as $fields) {
-        $load->store->put($load, $fields);
+        $load->store->put($fields);
     }
 }
 ```

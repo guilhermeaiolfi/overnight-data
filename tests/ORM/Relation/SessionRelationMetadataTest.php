@@ -637,7 +637,7 @@ final class CatalogChildren implements LoaderInterface
 			$load->setCoverage($owner->fields()['id'] === 10 ? RelationLoadKnowledge::Partial : RelationLoadKnowledge::Full, $owner);
 		}
 		foreach ($load->getRows() as $fields) {
-			$load->store->put($load, $fields);
+			$load->store->put($fields);
 		}
 	}
 }

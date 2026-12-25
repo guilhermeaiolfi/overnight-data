@@ -151,7 +151,7 @@ final readonly class LoadSql
 			return null;
 		}
 		[$fields, $extras] = $mapped;
-		$record = $load->store->put($load, $fields, $owner);
+		$record = $load->store->put($fields, $owner);
 		if ($extras !== []) {
 			$record->mergeProjection($extras);
 		}

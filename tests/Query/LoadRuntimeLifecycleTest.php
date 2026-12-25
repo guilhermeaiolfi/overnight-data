@@ -548,7 +548,7 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		self::assertSame([['title' => 'Hello']], $query->fetchAll()[0]['posts']);
 	}
 
-	#[TestWith(['store', 'Foreign load'])]
+	#[TestWith(['store', 'Foreign owner'])]
 	#[TestWith(['owner', 'Foreign owner'])]
 	#[TestWith(['target', 'Foreign target'])]
 	public function testExecutionHandlesCannotCrossFetches(string $handle, string $reason): void
@@ -561,8 +561,13 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		$current = LifecycleEvents::$branches['posts'];
 		$this->expectException(RelationLoaderException::class);
 		$this->expectExceptionMessage($reason);
+		if ($handle === 'store') {
+			$current->store->put($current->getRecords()[0]->fields(), owner: $previous->parent->getRecords()[0]);
+			$current->store->finish();
+
+			return;
+		}
 		match ($handle) {
-			'store' => $current->store->references($previous),
 			'owner' => $current->correlate($current->getRecords()[0], $previous->parent->getRecords()),
 			'target' => $current->correlate($previous->getRecords()[0], $current->parent->getRecords()),
 		};
@@ -1575,7 +1580,7 @@ final class DynamicDeferredPostsLoader extends AbstractLoader
 	{
 		foreach ($load->getRows() as $row) {
 			$row['title'] = 'Dynamic ' . $row['title'];
-			$load->store->put($load, $row);
+			$load->store->put($row);
 		}
 	}
 }
@@ -1602,7 +1607,7 @@ final class DirectAttachDynamicPostsLoader implements LoaderInterface
 	{
 		foreach ($load->getRows() as $fields) {
 			foreach ($load->parent->getRecords() as $owner) {
-				$load->store->put($load, $fields, owner: $owner);
+				$load->store->put($fields, owner: $owner);
 			}
 		}
 	}
@@ -1651,12 +1656,12 @@ final class FilePosts implements LoaderInterface
 		$load->reserveRows();
 
 		return static function (Load $load): Closure {
-			$owners = $load->store->references($load);
+			$owners = $load->store->references();
 			$catalog = $owners === [] ? [] : json_decode(file_get_contents(__DIR__ . '/posts.json'), true, flags: JSON_THROW_ON_ERROR);
 			$matches = array_filter($catalog, static fn ($row) => in_array($row['userId'], $owners, true));
 			$load->save('catalog', $matches);
 			foreach ($matches as $row) {
-				$load->store->put($load, ['id' => $row['id'], 'userId' => $row['userId']]);
+				$load->store->put(['id' => $row['id'], 'userId' => $row['userId']]);
 			}
 
 			return static function (Load $load): void {
@@ -1668,7 +1673,7 @@ final class FilePosts implements LoaderInterface
 	public function load(Load $load): void
 	{
 		foreach ($load->getRows() as $row) {
-			$load->store->put($load, ['id' => $row['id'], 'title' => $row['title'], 'authorId' => $row['authorId']]);
+			$load->store->put(['id' => $row['id'], 'title' => $row['title'], 'authorId' => $row['authorId']]);
 		}
 	}
 }
@@ -1767,7 +1772,7 @@ final class SharedInput implements LoaderInterface
 	{
 		if ($load->selection->getName() === 'partial') {
 			foreach ($load->getRows() as $fields) {
-				$load->store->put($load, $fields);
+				$load->store->put($fields);
 			}
 
 			return;

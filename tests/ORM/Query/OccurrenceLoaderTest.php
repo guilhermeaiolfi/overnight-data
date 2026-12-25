@@ -208,7 +208,7 @@ final class CatalogItems extends AbstractLoader
 	public function load(Load $load): void
 	{
 		foreach ($load->getRows() as [$id, $post, $position]) {
-			$load->store->put($load, ['id' => $id, 'postId' => $post, 'tagId' => 10, 'position' => $position]);
+			$load->store->put(['id' => $id, 'postId' => $post, 'tagId' => 10, 'position' => $position]);
 		}
 	}
 }
@@ -260,10 +260,10 @@ final class OrderedTagLoader extends AbstractLoader
 			$owner = $fault === 'owner' ? $branch->parent->getRecords()[1] : null;
 			$item = $branch->sql->put($branch, $row, owner: $owner);
 			$tags = $branch->result;
-			$branch->store->put($tags, ['id' => $fault === 'target' ? 20 : 10], owner: $item);
+			$tags->store->put(['id' => $fault === 'target' ? 20 : 10], owner: $item);
 			if (in_array($fault, ['name', 'alias', 'unknown'], true)) {
 				$field = $fault === 'alias' ? 'label' : $fault;
-				$branch->store->put($tags, ['id' => 10, $field => null]);
+				$tags->store->put(['id' => 10, $field => null]);
 			}
 		}
 	}

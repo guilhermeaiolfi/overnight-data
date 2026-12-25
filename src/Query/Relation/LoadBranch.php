@@ -9,6 +9,7 @@ use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Query\Exception\LoadRuntimeException;
 use ON\Data\Query\SelectQuery;
+use ON\Data\Record\ReadBatch;
 use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RepresentationSchema;
 
@@ -149,8 +150,14 @@ abstract class LoadBranch
 	/** @var array<int, true> */
 	private array $storedRecordIds = [];
 
+	private ?ReadBatch $batch = null;
+
+	private function batch(): ReadBatch
+	{
+		return $this->batch ??= $this->parent?->batch() ?? new ReadBatch();
+	}
+
 	protected function __construct(
-		public readonly LoadStore $store,
 		public readonly ?LoadBranch $parent = null,
 	) {
 	}
@@ -312,7 +319,7 @@ abstract class LoadBranch
 		if ($destination === null && $extras === [] && $this->lastRecord !== null && $this->lastRecord->fields() === $fields) {
 			return $this->lastRecord;
 		}
-		$batch = $this->store->batch();
+		$batch = $this->batch();
 		$slot = $batch->add($collection, $fields);
 		$keyed = $collection->hasPrimaryKey();
 		if ($keyed && KeyEncoder::extractTuple($collection->getPrimaryKey(), $batch->fields($slot)) === null) {
@@ -331,7 +338,7 @@ abstract class LoadBranch
 
 	protected function owns(ResultRecord $record, CollectionInterface $collection): bool
 	{
-		return ($this->placements[$record->slot] ?? null) === $record && $this->store->batch()->collection($record->slot) === $collection;
+		return ($this->placements[$record->slot] ?? null) === $record && $this->batch()->collection($record->slot) === $collection;
 	}
 
 	/**

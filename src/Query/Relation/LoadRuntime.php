@@ -518,7 +518,7 @@ final class LoadRuntime
 	{
 		if ($branch instanceof Load) {
 			$branch->getLoader()->load($branch);
-			$branch->store->finish($branch);
+			$branch->store->finish();
 		}
 		foreach ($branch->getChildren() as $child) {
 			if ($child->hasInput()) {

@@ -12,7 +12,7 @@ final class RootLoadBranch extends LoadBranch
 	public function __construct(
 		private readonly SelectQuery $query,
 	) {
-		parent::__construct(new LoadStore());
+		parent::__construct();
 	}
 
 	/** @internal Register a correlation-only owner without confirming it. */

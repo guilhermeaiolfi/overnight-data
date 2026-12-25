@@ -35,6 +35,7 @@ final class Load extends LoadBranch
 		return $this->sliceCoverage;
 	}
 
+	public readonly LoadStore $store;
 	public readonly ?self $next;
 	public readonly self $first;
 	public readonly self $result;
@@ -50,7 +51,8 @@ final class Load extends LoadBranch
 		public readonly LoadSql $sql,
 		public readonly int $step = 0,
 	) {
-		parent::__construct($parent->store, $parent);
+		parent::__construct($parent);
+		$this->store = new LoadStore($this);
 		$parent->addChild($this);
 		$path = $selection->getRelationPath();
 		$this->first = $step === 0 ? $this : $parent->first;
