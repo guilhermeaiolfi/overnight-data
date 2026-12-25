@@ -22,13 +22,9 @@ final class RelationNode implements RepresentationNode
 		private bool $requiresQueryConstraints = false,
 		private bool $visible = true,
 		private bool $hasScalarSelection = true,
-		private ?RelationPath $relationPath = null,
 		private array $deferredPaths = [],
 	) {
 		$ownerCollection->assertBuilt('RelationNode');
-		if ($relationPath !== null && $relationPath->steps[0] !== $ownerCollection->getRelation($relationName)) {
-			throw new InvalidSchemaException("Path does not belong to relation '{$relationName}'.");
-		}
 
 		if ($path === '') {
 			throw new InvalidSchemaException('Representation relation schema path cannot be empty.');
@@ -36,6 +32,9 @@ final class RelationNode implements RepresentationNode
 
 		if ($relationName === '') {
 			throw new InvalidSchemaException('Representation relation schema relation name cannot be empty.');
+		}
+		if ($relatedSchema === null && $this->getRelationPath()->destination !== null) {
+			throw new InvalidSchemaException("Relation '{$path}' requires a destination schema.");
 		}
 	}
 
@@ -66,7 +65,7 @@ final class RelationNode implements RepresentationNode
 
 	public function getRelationPath(): RelationPath
 	{
-		return $this->relationPath ??= new RelationPath($this->getDefinition());
+		return $this->getDefinition()->getRelationPath();
 	}
 
 	/** The record reached from the owner identifies each item when it differs from the destination. */

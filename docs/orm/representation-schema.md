@@ -128,6 +128,10 @@ assert($first->occurrence !== $second->occurrence);
 
 The definition identifies the link that supplies `position`. The membership key identifies the row for each item. The record store uses `tags(id)` and `post_tags(postId, tagId)` in this example. An alias changes only the output property. Membership fields remain read-only unless explicitly exposed for writing.
 
+A string source path starts at the current schema level and follows outgoing to-one relation names or aliases. For a tag item, `[]` means the tag and `['creator']` means its creator. The `post_tags` membership is already part of this occurrence. Its source is the incoming relation definition. Walking back through every post associated with a tag would lose the selected membership, including its slot if one post links the same tag multiple times.
+
+Exposed fields must be selected at their own relation level. Even for a custom to-one relation, a flat selection of its exposed field would need both an outgoing path and an incoming link. The source model cannot represent that combination. Both schema and fluent selection reject it.
+
 ### Inside the schema
 
 Use logical names or field definitions for fields. `RelationSelection` and `ObjectSelection` describe explicit relation and group requests. `getNodes()` returns resolved children in presentation order. `getBindings()` indexes those same nodes, including grouped descendants. Query assembly, synchronization and reconciliation share the segments in `getGroupedPaths()`. `ComputedNode` can serve in both places because its implementation already supplies the calculation and its inputs.

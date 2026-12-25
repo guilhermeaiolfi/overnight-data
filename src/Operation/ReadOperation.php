@@ -6,6 +6,7 @@ namespace ON\Data\Operation;
 
 use Closure;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Relation\ExposedField;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Key;
 use ON\Data\Policy\Exception\AccessDeniedException;
@@ -20,7 +21,6 @@ use ON\Data\Schema\ComputedNode;
 use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\ObjectNode;
 use ON\Data\Schema\ObjectSelection;
-use ON\Data\Schema\SchemaFields;
 use UnitEnum;
 
 /** @internal Gather references from the execution copy before ORM identity fields are added. */
@@ -28,6 +28,8 @@ final class ReadOperation
 {
 	/** @var array<int, array<string, true>> */
 	private array $fields = [];
+	/** @var array<int, array<int, array{CollectionInterface, array<string, true>}>> */
+	private array $exposures = [];
 	/** @var array<int, OperationContext> */
 	private array $inspected = [];
 	/** @var list<SelectQuery> */
@@ -39,12 +41,19 @@ final class ReadOperation
 	{
 	}
 
-	public function field(QuerySourceInterface $source, string $name, ?RelationInterface $role = null): void
+	public function field(QuerySourceInterface $source, string $name, ?ExposedField $exposed = null): void
 	{
-		// Direct exposed selections are authorized against their own collection below.
-		if ($role === null) {
-			$this->fields[spl_object_id($source)][$name] = true;
+		$id = spl_object_id($source);
+		if ($exposed === null) {
+			$this->fields[$id][$name] = true;
+
+			return;
 		}
+
+		$key = spl_object_id($exposed->source);
+		$owner = $exposed->collection;
+		$this->exposures[$id][$key] ??= [$owner, []];
+		$this->exposures[$id][$key][1] += array_fill_keys($owner->getFieldAliases()[$name] ?? [$name], true);
 	}
 
 	public function query(SelectQuery $query): void
@@ -93,16 +102,12 @@ final class ReadOperation
 		$collection = $source->getCollection();
 		$this->collections[spl_object_id($collection)] = $collection;
 		$names = $this->fields[spl_object_id($source)] ?? [];
-		$origins = [];
+		$origins = $this->exposures[spl_object_id($source)] ?? [];
 		if (! $source instanceof Join) {
 			foreach ($source->getSelections() as $selection) {
 				$node = $selection->getExpression();
-				$relationPath = $source instanceof RelationRef ? $source->getRelationPath() : null;
-				$fieldRef = $selection->getFieldRef();
-				if ($fieldRef?->getSourceRelation() !== null && $fieldRef->getSource() === $source) {
-					$node = SchemaFields::bindField($collection, $relationPath, $fieldRef->getField(), $selection->getSelectionKey());
-				} elseif ($node instanceof ObjectSelection) {
-					$node = $node->bind($collection, $relationPath, $node->getPath());
+				if ($node instanceof ObjectSelection) {
+					$node = $node->bind($collection, $source instanceof RelationRef ? $source->getDefinition() : null, $node->getPath());
 				}
 				$leaves = $node instanceof ObjectNode ? $node->descendants() : [$node];
 				foreach ($leaves as $leaf) {
@@ -131,7 +136,7 @@ final class ReadOperation
 					} else {
 						$related = $source;
 						foreach ($field->getSourcePath() as $segment) {
-							$related = $related->relation($segment);
+							$related = $related->findRelationRef($segment) ?? $related->relation($segment);
 						}
 						foreach ($aliases as $alias) {
 							$this->field($related, $alias);
@@ -181,7 +186,7 @@ final class ReadOperation
 				$this->collections[spl_object_id($member)] = $member;
 			}
 			$childAction = $relation->getCardinality()->isMany() ? Action::List : Action::Get;
-			if ($child->hasFixedTarget()) {
+			if ($child->getRelationPath()->destination !== null) {
 				$this->inspect($child, $childAction, parent: $context);
 
 				continue;

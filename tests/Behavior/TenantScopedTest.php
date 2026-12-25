@@ -27,6 +27,7 @@ use ON\Data\Definition\Relation\ForeignKeyAction;
 use ON\Data\Definition\Relation\ForeignKeySpec;
 use ON\Data\Definition\Relation\RelationCardinality;
 use ON\Data\Definition\Relation\RelationKeyPairing;
+use ON\Data\Definition\Relation\ResolvesRelationMembers;
 use ON\Data\Key;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Operation\Action;
@@ -1011,6 +1012,7 @@ final class TenantLookupStatement extends PDOStatement
 
 final class CustomSpecRelation extends DefinitionNode implements FixedTargetRelationInterface
 {
+	use ResolvesRelationMembers;
 	use MetadataTrait;
 
 	public function getParent(): DefinitionInterface

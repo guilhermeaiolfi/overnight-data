@@ -7,6 +7,7 @@ namespace ON\Data\Query\Expression;
 use LogicException;
 use ON\Data\Database\Exception\UnsupportedQueryException;
 use ON\Data\Definition\Field\FieldInterface;
+use ON\Data\Definition\Relation\ExposedField;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Query\FieldSourceInterface;
 use ON\Data\Query\QuerySourceInterface;
@@ -18,8 +19,7 @@ final class FieldRef extends AbstractAggregateableExpression
 {
 	public function __construct(
 		private readonly FieldSourceInterface $source,
-		private readonly FieldInterface $field,
-		private readonly ?RelationInterface $role = null,
+		private readonly FieldInterface|ExposedField $field,
 	) {
 	}
 
@@ -31,7 +31,12 @@ final class FieldRef extends AbstractAggregateableExpression
 	/** The link supplying an exposed field within this occurrence. */
 	public function getSourceRelation(): ?RelationInterface
 	{
-		return $this->role;
+		return $this->getExposure()?->source;
+	}
+
+	public function getExposure(): ?ExposedField
+	{
+		return $this->field instanceof ExposedField ? $this->field : null;
 	}
 
 	public function getQuery(): SelectQuery
@@ -45,12 +50,12 @@ final class FieldRef extends AbstractAggregateableExpression
 
 	public function getField(): FieldInterface
 	{
-		return $this->field;
+		return $this->getExposure()?->field ?? $this->field;
 	}
 
 	public function getName(): string
 	{
-		return $this->field->getName();
+		return $this->getField()->getName();
 	}
 
 	public function getSelectionKey(): string
@@ -76,10 +81,11 @@ final class FieldRef extends AbstractAggregateableExpression
 		}
 
 		$source = $sources->remap($this->source);
-		if ($this->role !== null && (! $source instanceof RelationRef || $source->field($this->getName())->getSourceRelation() !== $this->role)) {
+		$exposed = $this->getExposure();
+		if ($exposed !== null && (! $source instanceof RelationRef || $source->field($this->getName())->getSourceRelation() !== $exposed->source)) {
 			throw UnsupportedQueryException::forReason('An exposed field needs its own relation source.');
 		}
-		$sources->field($source, $this->getName(), $this->role);
+		$sources->field($source, $this->getName(), $exposed);
 
 		return $source === $this->source ? $this : $source->field($this->getName());
 	}

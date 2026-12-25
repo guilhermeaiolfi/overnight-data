@@ -114,6 +114,10 @@ M2M uses the union of both through key lists for a generated primary key, retain
 
 ## Relation result origins
 
+The collection or relation definition resolves each logical name via `resolveMember($name)`. A collection returns a field definition, a relation definition or `null` for an unknown name. A relation can also return an `ExposedField` with its structural link and write permission, or a `DeferredMember` when a row must first identify the destination. Only Query creates `FieldRef`, `RelationRef` and `DeferredRef`.
+
+`RelationDefinition` uses `ResolvesRelationMembers`. Each built definition shares one validated `getRelationPath()` across queries, schemas and loaders. Member lookup delegates to the next relation or the destination collection. A missing member on a known destination stays unknown. Each deferred path is resolved against the selected destination with its own read policy.
+
 A direct relation presents its structural target. A relation implementing `RelationResultSourceInterface` supplies the next declaration via `getResultRelation()`. Use `hasResultFilter()` to flag intermediate restrictions that indexes cannot reproduce. `RelationPath` follows those declarations until it reaches a direct result. It preserves each step even when the same collection appears several times and rejects cycles of declarations. Call `resolveStep($index, $sourceValues)` with the step's own source row for a dynamic target.
 
 `membershipCollections()` lists each intermediate collection and the fixed destination once. Scopes, read policies and replacement checks use this list. The read operation checks a dynamic destination when its source row identifies it.
@@ -122,7 +126,9 @@ For `posts.tags.name`, M2M contributes the pivot's tag relation. The nested repr
 
 ## Structural links
 
-Override `getResolverFields()` from `ResolvesRelationSchema` to declare logical fields a dynamic resolver needs in addition to the inner keys. An intermediate step declares explicitly selectable fields through `RelationResultSourceInterface::resolveExposedField($name)`. Return `null` for an unrecognized logical name or `['field' => $definition, 'writable' => $writable]` for a declared field on that intermediate collection. For a joined intermediate source, call `$read = $runtime->mapIntermediate($branch, $link, $join)` after setting the query context. Use the exact relation definition that leads to the joined collection for `$link`. Call `$read($row)` in the collector to obtain the logical values for that step. The loader can inspect `$branch->sourceAt($link)` and attach a `ResultOccurrence` with the selected source and shared target. See [membership fields](query/relation-loading.md#membership-fields).
+Override `getResolverFields()` from `ResolvesRelationSchema` to declare logical fields a dynamic resolver needs in addition to the inner keys. For a relation exposing an intermediate field, override `resolveMember($name)` and delegate ordinary names to the parent. Reject ambiguous names. Return `new ExposedField($this, $field)` for a declared intermediate field. Supply `writable: true` only for editable fields.
+
+For a joined intermediate source, call `$read = $runtime->mapIntermediate($branch, $link, $join)` after setting the query context. Use the exact relation definition that leads to the joined collection for `$link`. Call `$read($row)` in the collector to obtain the logical values for that step. The loader can inspect `$branch->sourceAt($link)` and attach a `ResultOccurrence` with the selected source and shared target. See [membership fields](query/relation-loading.md#membership-fields).
 
 Implement `RelationSchemaResolverInterface` on a relation that describes a directed link. On a `DefinitionNode` using `ResolvesRelationSchema`, implement `createSchema(array $sourceValues)` and return a `RelationSchema` with the source and target collections, logical field pairing, structural cardinality and `ReferenceSide`. The reference side carries the referencing fields even when DDL is disabled.
 

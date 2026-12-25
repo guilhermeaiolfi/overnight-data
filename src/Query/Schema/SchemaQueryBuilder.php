@@ -104,12 +104,6 @@ final class SchemaQueryBuilder
 					continue;
 				}
 
-				if ($level instanceof RelationRef && $field->getSourcePath() instanceof RelationInterface) {
-					$selections[] = $level->field(self::logicalField($level, $field))->as($path);
-
-					continue;
-				}
-
 				$fieldRef = self::schemaFieldRef($level, $field);
 				$selections[] = ($field->getSourcePath() === [] && $path === $field->getFieldName() && $level instanceof SelectQuery)
 					? $fieldRef
@@ -155,7 +149,7 @@ final class SchemaQueryBuilder
 				}
 				$childRef = $level->relation($path);
 				if (! $relationSchema->hasFixedSchema()) {
-					if ($childRef->hasFixedTarget() || $relationSchema->shouldSkipWhenMissing()) {
+					if ($relationSchema->shouldSkipWhenMissing()) {
 						throw new InvalidArgumentException("Cannot reopen custom dynamic relation '{$path}'.");
 					}
 					$paths = $relationSchema->getDeferredPaths();
@@ -206,7 +200,7 @@ final class SchemaQueryBuilder
 
 	private static function logicalField(SelectQuery|RelationRef $level, FieldNode $field): string
 	{
-		$relation = $level instanceof RelationRef ? $level->getRelationPath() : null;
+		$relation = $level instanceof RelationRef ? $level->getDefinition() : null;
 		$source = $field->getSourcePath();
 		if ($source instanceof RelationInterface) {
 			$source = [];
@@ -227,7 +221,17 @@ final class SchemaQueryBuilder
 	private static function schemaFieldRef(SelectQuery|RelationRef $level, FieldNode $schema): FieldRef
 	{
 		$sourcePath = $schema->getSourcePath();
-		if ($sourcePath instanceof RelationInterface || $schema->isReadOnly() || $schema->shouldSkipWhenMissing() !== ($sourcePath !== [])) {
+		if ($sourcePath instanceof RelationInterface) {
+			$ref = $level->field($schema->getFieldName());
+			$exposed = $ref instanceof FieldRef ? $ref->getExposure() : null;
+			if ($exposed === null || $exposed->source !== $sourcePath || $exposed->collection !== $schema->getCollection()
+				|| $exposed->writable !== $schema->isWritable() || ! $schema->shouldSkipWhenMissing()) {
+				throw new InvalidArgumentException("Cannot reopen modified relation field '{$schema->getPath()}'.");
+			}
+
+			return $ref;
+		}
+		if ($schema->isReadOnly() || $schema->shouldSkipWhenMissing() !== ($sourcePath !== [])) {
 			throw new InvalidArgumentException(sprintf("Cannot reopen field '%s' with custom write or missing-value rules.", $schema->getPath()));
 		}
 

@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace ON\Data\ORM\Relation;
 
 use ON\Data\Definition\Relation\RelationInterface;
-use ON\Data\Definition\Relation\RelationPath;
 use ON\Data\Definition\Relation\RelationTarget;
 use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Relation\Planning\RelationMutation;
@@ -65,7 +64,7 @@ final class RelationDispatcher
 		RecordIndexInterface $memory,
 	): array {
 		// A custom SQL loader can impose membership rules absent from the structural links.
-		$links = LoaderResolver::isNative($relation) ? (new RelationPath($relation))->navigationPath() : [];
+		$links = LoaderResolver::isNative($relation) ? $relation->getRelationPath()->navigationPath() : [];
 
 		return $memory->followPath($owner, $links);
 	}

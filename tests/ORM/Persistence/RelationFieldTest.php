@@ -9,6 +9,9 @@ use ON\Data\DataRuntime;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Exception\RelationException;
 use ON\Data\Definition\Registry;
+use ON\Data\Definition\Relation\ExposedField;
+use ON\Data\Definition\Relation\M2MRelation;
+use ON\Data\Definition\Relation\RelationCardinality;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\ORM\Reconciliation\ReconciliationIssueKind;
 use ON\Data\Policy\AllowAllPolicy;
@@ -16,6 +19,7 @@ use ON\Data\Policy\Exception\AccessDeniedException;
 use ON\Data\Query\Exception\RelationSelectionException;
 use ON\Data\Query\Exception\UnknownQueryMemberException;
 use ON\Data\Query\Expression\FieldRef;
+use ON\Data\Query\Schema\QueryRepresentationSchemaCompiler;
 use ON\Data\Schema\ComputedNode;
 use ON\Data\Schema\Exception\InvalidSchemaException;
 use ON\Data\Schema\ObjectSelection;
@@ -204,6 +208,22 @@ final class RelationFieldTest extends TestCase
 		self::assertSame(['name' => 'Shared'], $db->fetchOne('SELECT name FROM tags'));
 		self::assertSame([1, 7], array_column($db->fetchAll('SELECT sort_position FROM post_tags ORDER BY post_id'), 'sort_position'));
 		self::assertTrue($session->flush());
+	}
+
+	#[TestWith(['filter'])]
+	#[TestWith(['order'])]
+	public function testReferencesOutsideSelectionStillRequireMembershipReadPermission(string $clause): void
+	{
+		[, , $db, $registry] = $this->fixture();
+		$query = DataRuntime::fromDatabase($db)->forUser('reader')->query($registry->getCollection('posts'));
+		$tags = $query->tags;
+		$tags->select('name');
+		match ($clause) {
+			'filter' => $tags->where($tags->position->eq(1)),
+			'order' => $tags->orderBy($tags->position->asc()),
+		};
+		$this->expectException(AccessDeniedException::class);
+		$query->fetchOne(1);
 	}
 
 	public function testGroupingCannotBypassMembershipReadPolicy(): void
@@ -574,10 +594,66 @@ final class RelationFieldTest extends TestCase
 		foreach ([$first, $second] as $item) {
 			$rank = $item->schema->getField('rank');
 			self::assertSame($tags->getDefinition(), $rank->getSourcePath());
+			self::assertSame($tags->getDefinition()->getRelationPath(), $tags->getRelationPath());
 			self::assertSame($item->rootRecord(), $item->recordForField($item->schema->getField('name')));
 			self::assertSame('post_tags', $item->occurrence->collection->getName());
 			self::assertSame($item->occurrence, $item->recordForField($rank));
 		}
+	}
+
+	public function testFlatSelectionCannotLoseAnIntermediateSource(): void
+	{
+		$defs = new Definitions();
+		$posts = $defs->collection('posts')->primaryKey('id');
+		$posts->field('id', 'int');
+		$defs->collection('tags')->primaryKey('id')->field('id', 'int');
+		$pivot = $defs->collection('featured')->primaryKey('postId');
+		$pivot->field('postId', 'int');
+		$pivot->field('tagId', 'int');
+		$pivot->field('position', 'int');
+		$pivot->belongsTo('tag', 'tags')->innerKey('tagId')->outerKey('id');
+		$posts->relation('featuredTag', FeaturedTag::class)->collection('tags')->innerKey('id')->outerKey('id')
+			->through('featured')->innerKey('postId')->outerKey('tagId')->expose('position');
+		$owner = $defs->build()->getCollection('posts');
+		$nested = new RepresentationSchema($owner, ['featuredTag' => ['position']]);
+		self::assertSame($owner->getRelation('featuredTag'), $nested->getRelation('featuredTag')->getOccurrenceSource()->getPath());
+
+		$this->expectException(InvalidSchemaException::class);
+		$this->expectExceptionMessage('own relation');
+		new RepresentationSchema($owner, ['rank' => 'featuredTag.position']);
+	}
+
+	public function testFlatAliasesOfTheSameDefinitionKeepDifferentSourcePaths(): void
+	{
+		[$query] = $this->fixture();
+		$first = $query->relation('author', 'firstAuthor');
+		$second = $query->relation('author', 'secondAuthor');
+		self::assertSame($first->getDefinition(), $second->getDefinition());
+		$query->select($first->name->as('firstName'), $second->name->as('secondName'));
+		$row = $query->fetchOne(1);
+		self::assertSame('Ada', $row['firstName']);
+		self::assertSame('Ada', $row['secondName']);
+		$schema = (new QueryRepresentationSchemaCompiler())->compile($query, forWrite: false);
+		self::assertSame(['firstAuthor'], $schema->getField('firstName')->getSourcePath());
+		self::assertSame(['secondAuthor'], $schema->getField('secondName')->getSourcePath());
+		self::assertNotSame($schema->getSource(['firstAuthor']), $schema->getSource(['secondAuthor']));
+	}
+
+	public function testDefinitionsResolveFieldsRelationsAndMembershipWithoutQueryObjects(): void
+	{
+		[, , , $registry] = $this->fixture();
+		$posts = $registry->getCollection('posts');
+		$tags = $registry->getCollection('tags');
+		$relation = $posts->resolveMember('tags');
+		self::assertSame($posts->getRelation('tags'), $relation);
+		self::assertSame($tags->getField('name'), $relation->resolveMember('name'));
+		self::assertSame($tags->getRelation('creator'), $relation->resolveMember('creator'));
+		$position = $relation->resolveMember('position');
+		self::assertInstanceOf(ExposedField::class, $position);
+		self::assertSame($registry->getCollection('post_tags')->getField('position'), $position->field);
+		self::assertSame($relation, $position->source);
+		self::assertFalse($position->writable);
+		self::assertNull($relation->resolveMember('postId'));
 	}
 
 	public function testMembershipFieldsAreOrdinaryReferencesScopedToTheirBranch(): void
@@ -719,5 +795,13 @@ final readonly class FailingLabel implements ComputedNode
 	public function evaluate(array $values): never
 	{
 		throw new RuntimeException('Invalid creator');
+	}
+}
+
+final class FeaturedTag extends M2MRelation
+{
+	public function getCardinality(): RelationCardinality
+	{
+		return RelationCardinality::SINGLE;
 	}
 }

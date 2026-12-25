@@ -536,9 +536,9 @@ final class LoadRuntime
 			$this->createBranches();
 		}
 		$branches = $this->relationBranchesByDepth();
-		$this->bindBranches($schema, $branches);
+		$bound = $this->bindBranches($schema, $branches);
 		$this->configureBranches($branches);
-		$this->planColumns($schema, $branches);
+		$this->planColumns($schema, $bound);
 		$this->mapping->applyToQueries();
 		$this->prepared = true;
 	}
@@ -556,9 +556,13 @@ final class LoadRuntime
 		}
 	}
 
-	/** @param list<RelationLoadBranch> $branches */
-	private function bindBranches(RepresentationSchema $schema, array $branches): void
+	/**
+	 * @param list<RelationLoadBranch> $branches
+	 * @return list<RelationLoadBranch> Branches with a projection ready to plan.
+	 */
+	private function bindBranches(RepresentationSchema $schema, array $branches): array
 	{
+		$bound = [];
 		$this->rootBranch->setRepresentationSchema($schema);
 		foreach ($branches as $branch) {
 			$parent = $branch->getParent();
@@ -573,8 +577,11 @@ final class LoadRuntime
 			if ($node->hasFixedSchema()) {
 				$branch->setRepresentationSchema($node->getRelatedSchema());
 				$branch->requireFields($relationPath->resultFields());
+				$bound[] = $branch;
 			}
 		}
+
+		return $bound;
 	}
 
 	/** @param list<RelationLoadBranch> $branches */
@@ -603,9 +610,6 @@ final class LoadRuntime
 		$this->mapping->planBranch($this->rootBranch, $rootSchema, $this->includeIdentity);
 
 		foreach ($relationBranches as $branch) {
-			if (! $branch->getRelationRef()->hasFixedTarget()) {
-				continue;
-			}
 			if ($branch->hasQuery()) {
 				$this->mapping->planBranch($branch, $branch->getRepresentationSchema(), $this->includeIdentity);
 			} else {

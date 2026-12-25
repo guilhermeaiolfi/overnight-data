@@ -6,13 +6,15 @@ namespace ON\Data\Definition\Relation;
 
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Exception\RelationException;
-use ON\Data\Definition\Field\FieldInterface;
 
 /** Structural path behind one presented relation. Independent of query selection and execution. */
 final readonly class RelationPath
 {
 	/** @var non-empty-list<RelationInterface> */
 	public array $steps;
+
+	/** Null until a source row determines the destination. */
+	public ?CollectionInterface $destination;
 
 	public function __construct(RelationInterface $relation)
 	{
@@ -29,11 +31,11 @@ final readonly class RelationPath
 			$relation = $next;
 		}
 		$this->steps = array_values($steps);
-	}
-
-	public function hasFixedTarget(): bool
-	{
-		return $this->steps[array_key_last($this->steps)] instanceof FixedTargetRelationInterface;
+		$this->destination = $relation instanceof FixedTargetRelationInterface ? $relation->getCollection() : null;
+		$root = $this->steps[0];
+		if ($this->destination !== null && $root !== $relation && $root instanceof FixedTargetRelationInterface && $root->getCollection() !== $this->destination) {
+			throw new RelationException("Inconsistent result collection for '{$root->getName()}'.");
+		}
 	}
 
 	/**
@@ -45,9 +47,8 @@ final readonly class RelationPath
 	public function membershipCollections(): array
 	{
 		$collections = [];
-		if ($this->hasFixedTarget()) {
-			$result = $this->resultCollection();
-			$collections[spl_object_id($result)] = $result;
+		if ($this->destination !== null) {
+			$collections[spl_object_id($this->destination)] = $this->destination;
 		}
 		foreach (array_slice($this->steps, 1) as $step) {
 			$source = $step->getParent();
@@ -70,43 +71,6 @@ final readonly class RelationPath
 		$index = array_search($role, $this->steps, true);
 
 		return $index === false ? throw new RelationException("Unknown structural role '{$role->getName()}'.") : $index;
-	}
-
-	/** @return array{collection: CollectionInterface, field: FieldInterface, role: ?RelationInterface, writable: bool}|null */
-	public function fieldSource(string $name): ?array
-	{
-		$result = $this->resultCollection();
-		$field = $result->getField($name);
-		$source = $field === null ? null : ['collection' => $result, 'field' => $field, 'role' => null, 'writable' => true];
-		foreach ($this->steps as $step) {
-			if (! $step instanceof RelationResultSourceInterface || ($exposed = $step->resolveExposedField($name)) === null) {
-				continue;
-			}
-			if ($source !== null || $result->hasRelation($name)) {
-				throw new RelationException("Ambiguous exposed field '{$name}'.");
-			}
-			$collection = $this->resolveStep($this->indexOf($step))->target;
-			if ($collection->getField($name) !== $exposed['field']) {
-				throw new RelationException("Unknown exposed field '{$name}' on '{$collection->getName()}'.");
-			}
-			$source = ['collection' => $collection, 'role' => $step] + $exposed;
-		}
-
-		return $source;
-	}
-
-	/** Default field source. A selected field may explicitly bind an earlier step. */
-	public function resultCollection(): CollectionInterface
-	{
-		$last = $this->steps[array_key_last($this->steps)];
-
-		$result = RelationTarget::requireFixed($last)->getCollection();
-		$root = $this->steps[0];
-		if ($root !== $last && $root instanceof FixedTargetRelationInterface && $root->getCollection() !== $result) {
-			throw new RelationException("Inconsistent result collection for '{$root->getName()}'.");
-		}
-
-		return $result;
 	}
 
 	/** @return list<string> Identity and incoming/outgoing keys for an observed record at this step. */
@@ -169,7 +133,7 @@ final readonly class RelationPath
 			throw new RelationException("Disconnected relation path at '{$step->getName()}'.");
 		}
 		$root = $this->steps[0];
-		if ($next === null && $this->hasFixedTarget() && $link->target !== $this->resultCollection()) {
+		if ($next === null && $this->destination !== null && $link->target !== $this->destination) {
 			throw new RelationException("Relation path does not reach the target of '{$root->getName()}'.");
 		}
 
@@ -184,7 +148,7 @@ final readonly class RelationPath
 	 */
 	public function navigationPath(): array
 	{
-		if (! $this->hasFixedTarget()) {
+		if ($this->destination === null) {
 			return [];
 		}
 		$path = [];

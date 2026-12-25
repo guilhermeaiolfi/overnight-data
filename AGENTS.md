@@ -8,6 +8,7 @@ This library aims for a beautiful developer experience: expressive APIs backed b
 
 - **API & DX first:** Keep public surfaces intuitive, consistent, and free of leaky internals or bolted-on flags.
 - **Core over patches:** Solve problems by extending or composing core abstractions rather than adding edge-case workarounds.
+- **Architectural limitations are bugs.** Report the limitation, a concrete example and the affected contract as soon as you find it. Fix the underlying design within scope. A workaround requires explicit user approval before implementation. Record each approved workaround in the living architecture documentation with the rationale, affected code, and conditions for removing it. Report any unfinished architectural goals even when the public API works and tests pass.
 - **Right code, right place:** Put every class, method, and helper where its responsibility truly belongs, with crisp separation of concerns across layers.
 - **Intentional naming & structure:** Use clear, domain-accurate, consistent names and refactor awkward seams instead of working around them.
 - **Clean design over legacy shims:** This package does not offer a SemVer compatibility promise (`UPGRADE.md`). Prefer fixing flawed abstractions or names directly over preserving backward-compatibility hacks.

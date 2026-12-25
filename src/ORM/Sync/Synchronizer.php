@@ -29,7 +29,6 @@ use ON\Data\Definition\Relation\AbstractRelation;
 use ON\Data\Definition\Relation\ReferenceSide;
 use ON\Data\Definition\Relation\RelationCardinality;
 use ON\Data\Definition\Relation\RelationInterface;
-use ON\Data\Definition\Relation\RelationPath;
 use ON\Data\Definition\Relation\RelationSchemaResolverInterface;
 use ON\Data\Definition\Relation\RelationTarget;
 use ON\Data\Key;
@@ -878,8 +877,8 @@ final class Synchronizer
 			$items = $value;
 		}
 
-		$relationPath = $relDef === null ? null : new RelationPath($relDef);
-		$targetCol = $relationPath?->hasFixedTarget() ? $relationPath->resultCollection() : null;
+		$relationPath = $relDef?->getRelationPath();
+		$targetCol = $relationPath?->destination;
 		if ($relDef !== null && $childSchema !== null && $targetCol !== $childSchema->getCollection()) {
 			throw new RuntimeException('Relation member schema belongs to another collection.');
 		}

@@ -48,7 +48,7 @@ final class QueryRepresentationSchemaCompiler
 	{
 		$collection = $level->getCollection();
 		$schema = new RepresentationSchema($collection);
-		$relationPath = $level instanceof RelationRef ? $level->getRelationPath() : null;
+		$relation = $level instanceof RelationRef ? $level->getDefinition() : null;
 
 		if ($level instanceof RelationRef && $level->hasAliasedPath()) {
 			$schema->markReadOnly();
@@ -58,7 +58,7 @@ final class QueryRepresentationSchemaCompiler
 			$expression = $selection->getExpression();
 
 			if ($expression instanceof ProjectionSelection) {
-				$schema->addSelection($expression, $relationPath);
+				$schema->addSelection($expression, $relation);
 
 				continue;
 			}
@@ -107,13 +107,15 @@ final class QueryRepresentationSchemaCompiler
 				throw RelationSelectionException::aliasRequiresReadOnlyQuery($child);
 			}
 
-			if (! $child->hasFixedTarget()) {
+			$relatedSchema = null;
+			if ($child->getRelationPath()->destination !== null) {
+				$relatedSchema = $this->compileLevel($child, $forWrite);
+			} else {
 				if ($forWrite) {
 					throw new InvalidSchemaException("Relation '{$child->getName()}' has a row-dependent target and is read-only.");
 				}
 				$schema->markReadOnly();
 			}
-			$relatedSchema = $child->hasFixedTarget() ? $this->compileLevel($child, $forWrite) : null;
 			$schema->addRelation(new RelationNode(
 				$child->getName(),
 				$collection,
@@ -122,7 +124,6 @@ final class QueryRepresentationSchemaCompiler
 				requiresQueryConstraints: $child->hasMembershipConstraints(),
 				visible: $child->isVisible(),
 				hasScalarSelection: $child->isSelected(),
-				relationPath: $child->getRelationPath(),
 				deferredPaths: $relatedSchema === null ? $this->deferredPaths($child) : [],
 			));
 		}
@@ -189,12 +190,12 @@ final class QueryRepresentationSchemaCompiler
 		bool $forWrite,
 	): ?FieldNode {
 		$source = $fieldRef->getSource();
-		if ($fieldRef->getSourceRelation() !== null) {
+		if (($exposed = $fieldRef->getExposure()) !== null) {
 			if (! $level instanceof RelationRef || $source !== $level) {
 				throw UnsupportedQueryException::forReason('An exposed field must be selected on its own relation.');
 			}
 
-			return SchemaFields::bindField($level->getCollection(), $level->getRelationPath(), $fieldRef->getField(), $publicPath);
+			return SchemaFields::exposedField($exposed, $publicPath);
 		}
 		if ($source instanceof Join) {
 			return null;

@@ -25,8 +25,8 @@ final readonly class RelationSelection implements ProjectionSelection
 	public function resolve(CollectionInterface $owner): RelationInterface
 	{
 		$name = $this->getPath();
-		$relation = $owner->getRelation($name);
-		if ($relation === null || ($this->relation instanceof RelationInterface && $this->relation !== $relation)) {
+		$relation = $owner->resolveMember($name);
+		if (! $relation instanceof RelationInterface || ($this->relation instanceof RelationInterface && $this->relation !== $relation)) {
 			throw new InvalidSchemaException("Unknown relation '{$name}' on '{$owner->getName()}'.");
 		}
 

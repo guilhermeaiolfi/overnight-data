@@ -13,6 +13,10 @@ use ON\Data\Definition\Plugin\DefinitionPlugin;
  */
 interface RelationInterface
 {
+	public function getRelationPath(): RelationPath;
+
+	public function resolveMember(string $name): FieldInterface|RelationInterface|ExposedField|DeferredMember|null;
+
 	public function getParent(): DefinitionInterface;
 
 	public function getName(): string;

@@ -8,7 +8,6 @@ use LogicException;
 use ON\Data\Database\Query\SelectTranslator;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\RelationInterface;
-use ON\Data\Definition\Relation\RelationPath;
 use ON\Data\Definition\Relation\RelationTarget;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Operation\Action;
@@ -207,7 +206,7 @@ final readonly class SessionAccess
 	private function verifyReplacement(RelationInterface $relation): void
 	{
 		// A partial view cannot authorize the complement of a replacement.
-		foreach ((new RelationPath($relation))->membershipCollections() as $col) {
+		foreach ($relation->getRelationPath()->membershipCollections() as $col) {
 			$scope = $this->context($col, Action::List);
 			if ($scope->activeForRoot($col) !== [] || $scope->hasActiveFor($col)) {
 				$this->deny();

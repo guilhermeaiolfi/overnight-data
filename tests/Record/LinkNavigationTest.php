@@ -16,6 +16,7 @@ use ON\Data\Definition\Relation\RelationResultSourceInterface;
 use ON\Data\Definition\Relation\RelationSchemaResolverInterface;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\Query\Exception\RelationLoaderException;
+use ON\Data\Query\Expression\DeferredRef;
 use ON\Data\Query\Relation\Loader\BelongsToLoader;
 use ON\Data\Query\Relation\Loader\M2MLoader;
 use ON\Data\Query\SelectQuery;
@@ -39,7 +40,8 @@ final class LinkNavigationTest extends TestCase
 		}
 		$people = $defs->build()->getCollection('people');
 		$relation = $people->getRelation('threeUp');
-		$path = new RelationPath($relation);
+		$path = $relation->getRelationPath();
+		self::assertSame($people->getField('id'), $relation->resolveMember('id'));
 		self::assertSame([
 			$relation->resolveSchema(),
 			$people->getRelation('twoUp')->resolveSchema(),
@@ -67,7 +69,7 @@ final class LinkNavigationTest extends TestCase
 		}
 
 		$this->expectException(RelationException::class);
-		new RelationPath($people->getRelation('cycle'));
+		$people->getRelation('cycle')->resolveMember('id');
 	}
 
 	public function testDynamicLastStepResolvesOnlyWithItsOwnRow(): void
@@ -83,7 +85,7 @@ final class LinkNavigationTest extends TestCase
 		$people = $defs->build()->getCollection('people');
 		$query = new SelectQuery($people);
 		$ref = $query->viaManager;
-		self::assertFalse($ref->hasFixedTarget());
+		self::assertInstanceOf(DeferredRef::class, $ref->name);
 		$path = $ref->getRelationPath();
 		self::assertSame([$people], $path->membershipCollections());
 		self::assertSame([], (new RelationPath($people->getRelation('subject')))->membershipCollections());
@@ -231,11 +233,6 @@ final class LinkNavigationTest extends TestCase
 
 final class ManagerChain extends BelongsToRelation implements RelationResultSourceInterface
 {
-	public function resolveExposedField(string $name): ?array
-	{
-		return null;
-	}
-
 	public function hasResultFilter(): bool
 	{
 		return false;

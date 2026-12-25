@@ -9,6 +9,7 @@ use ON\Data\Definition\Exception\InvalidPrimaryKeyException;
 use ON\Data\Definition\Exception\PrimaryKeyNotDefinedException;
 use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Definition\Registry;
+use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Key;
 
 /**
@@ -16,6 +17,8 @@ use ON\Data\Key;
  */
 interface CollectionInterface extends DefinitionInterface
 {
+	public function resolveMember(string $name): FieldInterface|RelationInterface|null;
+
 	public function getTable(): string;
 
 	public function getSource(): ?string;

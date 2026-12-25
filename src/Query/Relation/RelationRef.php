@@ -18,7 +18,6 @@ use ON\Data\Query\Condition\ConditionInterface;
 use ON\Data\Query\Condition\ConditionList;
 use ON\Data\Query\Condition\ConditionTag;
 use ON\Data\Query\Exception\RelationSelectionException;
-use ON\Data\Query\Exception\UnknownQueryFieldException;
 use ON\Data\Query\Exception\UnknownQueryMemberException;
 use ON\Data\Query\Expression\AliasedExpression;
 use ON\Data\Query\Expression\DeferredRef;
@@ -48,8 +47,6 @@ final class RelationRef implements QuerySourceInterface
 
 	/** @var (Closure(SelectQuery): array{SelectQuery, ScopeContext})|null */
 	private ?Closure $targetAccess = null;
-
-	private ?RelationPath $relationPath = null;
 
 	/** @var array<string, DeferredRef> */
 	private array $deferred = [];
@@ -103,7 +100,7 @@ final class RelationRef implements QuerySourceInterface
 
 	public function getRelationPath(): RelationPath
 	{
-		return $this->relationPath ??= new RelationPath($this->relation);
+		return $this->relation->getRelationPath();
 	}
 
 	public function getDefinition(): RelationInterface
@@ -123,11 +120,6 @@ final class RelationRef implements QuerySourceInterface
 		return $this->targetAccess === null
 			? [$target, $target->getScopeContext()]
 			: ($this->targetAccess)($target);
-	}
-
-	public function hasFixedTarget(): bool
-	{
-		return $this->getRelationPath()->hasFixedTarget();
 	}
 
 	public function getFixedDefinition(): FixedTargetRelationInterface
@@ -321,7 +313,7 @@ final class RelationRef implements QuerySourceInterface
 
 	public function getCollection(): CollectionInterface
 	{
-		return $this->getRelationPath()->resultCollection();
+		return $this->getRelationPath()->destination ?? throw new LogicException("Relation '{$this->getName()}' requires a source row to resolve its target.");
 	}
 
 	public function getName(): string
@@ -387,12 +379,12 @@ final class RelationRef implements QuerySourceInterface
 
 	public function field(string $name): FieldRef
 	{
-		return $this->selectionField($name) ?? throw UnknownQueryFieldException::forDefinition($name, $this->getCollection()->getName());
+		return $this->referenceField($this->relation, $name);
 	}
 
 	public function relation(string $name, ?string $as = null): self
 	{
-		return $this->resolveCollectionRelation($this->getCollection(), $name, $as);
+		return $this->referenceNamedRelation($this->relation, $name, $as);
 	}
 
 	public function all(): StarExpression
@@ -671,15 +663,7 @@ final class RelationRef implements QuerySourceInterface
 
 	public function __get(string $name): FieldRef|DeferredRef|self
 	{
-		if (! $this->hasFixedTarget()) {
-			if ($name === '' || str_contains($name, '.')) {
-				throw UnknownQueryMemberException::forDefinition($name, $this->getName());
-			}
-
-			return $this->deferred[$name] ??= new DeferredRef($this, $name);
-		}
-
-		return $this->selectionField($name) ?? $this->resolveCollectionMember($this->getCollection(), $name);
+		return $this->referenceMember($this->relation, $name);
 	}
 
 	/**
@@ -727,16 +711,6 @@ final class RelationRef implements QuerySourceInterface
 		}
 
 		return $expression;
-	}
-
-	private function selectionField(string $name): ?FieldRef
-	{
-		if (isset($this->fieldRefs[$name])) {
-			return $this->fieldRefs[$name];
-		}
-		$source = $this->getRelationPath()->fieldSource($name);
-
-		return $source === null ? null : $this->fieldRefs[$name] = new FieldRef($this, $source['field'], $source['role']);
 	}
 
 	public function getLoader(): LoaderInterface

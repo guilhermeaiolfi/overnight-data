@@ -148,6 +148,11 @@ class Collection extends DefinitionNode implements CollectionInterface
 		return $field;
 	}
 
+	public function resolveMember(string $name): FieldInterface|RelationInterface|null
+	{
+		return $this->getField($name) ?? $this->getRelation($name);
+	}
+
 	public function getField(string $name): ?FieldInterface
 	{
 		return $this->fields->has($name) ? $this->fields->get($name) : null;

@@ -8,7 +8,6 @@ use BackedEnum;
 use InvalidArgumentException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\RelationInterface;
-use ON\Data\Definition\Relation\RelationPath;
 use ON\Data\Query\Condition\ConditionList;
 use ON\Data\Query\Join;
 use ON\Data\Query\SelectQuery;
@@ -211,7 +210,7 @@ final readonly class ScopeContext
 
 	public function restrictsRelation(RelationInterface $relation): bool
 	{
-		foreach ((new RelationPath($relation))->membershipCollections() as $collection) {
+		foreach ($relation->getRelationPath()->membershipCollections() as $collection) {
 			if ($this->restrictsMembership($collection)) {
 				return true;
 			}

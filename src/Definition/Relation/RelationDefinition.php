@@ -21,6 +21,7 @@ use ON\Data\Support\DefinitionNode;
 abstract class RelationDefinition extends DefinitionNode implements RelationInterface, BuildableRelationInterface
 {
 	use MetadataTrait;
+	use ResolvesRelationMembers;
 
 	protected static function defaultNullable(): bool
 	{

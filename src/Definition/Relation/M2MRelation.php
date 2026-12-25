@@ -9,6 +9,7 @@ use LogicException;
 use ON\Data\Definition\Build\DefinitionBuildContext;
 use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Exception\RelationException;
+use ON\Data\Definition\Field\FieldInterface;
 
 /**
  * Many-to-many relation definition owning a lazy {@see M2MThrough} child configuration.
@@ -17,21 +18,24 @@ class M2MRelation extends AbstractRelation implements CollectionContributorInter
 {
 	use ResolvesRelationSchema;
 
-	public function resolveExposedField(string $name): ?array
+	public function resolveMember(string $name): FieldInterface|RelationInterface|ExposedField|DeferredMember|null
 	{
+		$member = parent::resolveMember($name);
 		if (! $this->hasThrough()) {
-			return null;
+			return $member;
 		}
 		$through = $this->getThrough();
 		$writable = $through->getExposedFields()[$name] ?? null;
 		if ($writable === null) {
-			return null;
+			return $member;
+		}
+		if ($member !== null && ! $member instanceof DeferredMember) {
+			throw new RelationException("Ambiguous exposed field '{$name}'.");
 		}
 
-		return [
-			'field' => $through->getCollection()->getField($name) ?? throw new LogicException("Unknown membership field '{$name}'."),
-			'writable' => $writable,
-		];
+		$field = $through->getCollection()->getField($name) ?? throw new RelationException("Unknown membership field '{$name}'.");
+
+		return new ExposedField($this, $field, $writable);
 	}
 
 	private ?RelationKeyPairing $keyPairing = null;

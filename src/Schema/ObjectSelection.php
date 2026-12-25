@@ -6,7 +6,7 @@ namespace ON\Data\Schema;
 
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Field\FieldInterface;
-use ON\Data\Definition\Relation\RelationPath;
+use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Schema\Exception\InvalidSchemaException;
 
 /** Group named children without changing their occurrence or source. */
@@ -55,15 +55,15 @@ final class ObjectSelection implements ProjectionSelection
 		return $node;
 	}
 
-	public function bind(CollectionInterface $collection, ?RelationPath $relationPath, string $path): ObjectNode
+	public function bind(CollectionInterface $collection, ?RelationInterface $relation, string $path): ObjectNode
 	{
 		$children = [];
 		foreach ($this->children as $name => $child) {
 			$childPath = $path . '.' . $name;
 			$children[$name] = match (true) {
 				$child instanceof ComputedNode => $child,
-				$child instanceof self => $child->bind($collection, $relationPath, $childPath),
-				default => SchemaFields::bindField($collection, $relationPath, $child, $childPath),
+				$child instanceof self => $child->bind($collection, $relation, $childPath),
+				default => SchemaFields::bindField($collection, $relation, $child, $childPath),
 			};
 		}
 

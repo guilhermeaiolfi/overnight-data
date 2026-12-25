@@ -347,7 +347,7 @@ final class SelectQuery implements QuerySourceInterface
 			return $this->source->field($name);
 		}
 
-		return $this->resolveCollectionField($this->source, $name);
+		return $this->referenceField($this->source, $name);
 	}
 
 	public function relation(string $name, ?string $as = null): RelationRef
@@ -356,7 +356,7 @@ final class SelectQuery implements QuerySourceInterface
 			throw new InvalidArgumentException('Derived query sources do not support relation loading.');
 		}
 
-		return $this->resolveCollectionRelation($this->source, $name, $as);
+		return $this->referenceNamedRelation($this->source, $name, $as);
 	}
 
 	public function __get(string $name): FieldRef|RelationRef|ValueExpressionInterface
@@ -365,7 +365,7 @@ final class SelectQuery implements QuerySourceInterface
 			return $this->field($name);
 		}
 
-		return $this->resolveCollectionMember($this->source, $name);
+		return $this->referenceMember($this->source, $name);
 	}
 
 	public function star(): StarExpression
