@@ -237,11 +237,30 @@ final readonly class WritableProjectionHydrator
 				$items = is_array($properties[$relPath]) ? $properties[$relPath] : [];
 				$childRecords = [];
 				$memberClass = null;
-				foreach ($items as $idx => $item) {
+				$byObject = [];
+				foreach ($children ?? [] as $child) {
+					if ($child->object === null || isset($byObject[spl_object_id($child->object)])) {
+						throw new RuntimeException("Writable relation '{$relPath}' needs distinct objects for different fetched sources.");
+					}
+					$byObject[spl_object_id($child->object)] = $child;
+				}
+				if ($row !== null && count($items) !== count($byObject)) {
+					throw new RuntimeException("Writable relation '{$relPath}' must retain all mapped items.");
+				}
+				foreach ($items as $item) {
 					if (! is_object($item)) {
+						if ($row !== null) {
+							throw new RuntimeException("Writable relation '{$relPath}' requires mapped objects.");
+						}
+
 						continue;
 					}
-					$childRow = $children[$idx] ?? null;
+					$id = spl_object_id($item);
+					$childRow = $byObject[$id] ?? null;
+					unset($byObject[$id]);
+					if ($row !== null && $childRow === null) {
+						throw new RuntimeException("Writable relation '{$relPath}' must retain each mapped object exactly once.");
+					}
 					if ($row === null && $this->shouldDeferUnidentifiedChild($item, $childSchema)) {
 						continue;
 					}
@@ -267,6 +286,9 @@ final readonly class WritableProjectionHydrator
 			}
 
 			$targetObj = $properties[$relPath];
+			if ($row !== null && ($targetObj !== $children?->object || ($children !== null && $targetObj === null))) {
+				throw new RuntimeException("Writable relation '{$relPath}' must retain its mapped object.");
+			}
 			$deferredSingular = $row === null && is_object($targetObj)
 				&& $this->shouldDeferUnidentifiedChild($targetObj, $childSchema);
 			$targetRec = (is_object($targetObj) && ! $deferredSingular)

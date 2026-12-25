@@ -27,6 +27,34 @@ use stdClass;
 #[RequiresPhpExtension('pdo_sqlite')]
 final class OrderProductsTest extends TestCase
 {
+	#[TestWith([true])]
+	#[TestWith([false])]
+	public function testConstructorCanReorderRepeatedProductsWithoutMovingTheirSources(bool $single): void
+	{
+		[$orders, $session, $db] = $this->fixture(writable: true);
+		$orders->select('id')->to(SortedOrder::class)->writable($session);
+		$orders->products->select('name', 'quantity');
+		$order = $single ? $orders->fetchOne(1) : $orders->fetchAll()[0];
+		self::assertSame([5, 2], array_column($order->products, 'quantity'));
+		$order->products[0]->quantity = 99;
+		self::assertTrue($session->flush());
+		self::assertSame([2, 99], array_column($db->fetchAll('SELECT qty FROM order_items WHERE order_id=1 ORDER BY slot'), 'qty'));
+	}
+
+	public function testConstructorCannotReplaceAnItemWithAnUnmappedCopy(): void
+	{
+		[$orders, $session] = $this->fixture(writable: true);
+		$orders->products->select('name', 'quantity');
+
+		try {
+			$orders->to(CopyingOrder::class)->writable($session)->fetchOne(1);
+			self::fail('A clone has no fetched source.');
+		} catch (RuntimeException $error) {
+			self::assertStringContainsString('products', $error->getMessage());
+		}
+		self::assertSame([], $session->records()->recordsOf($orders->getCollection()));
+	}
+
 	public function testRelationAliasCannotHideAnExposedField(): void
 	{
 		[$orders] = $this->fixture();
@@ -643,4 +671,23 @@ final class ProductDto
 	public int $quantity;
 	#[MapFrom('manufacturer.name')]
 	public string $maker;
+}
+
+final class SortedOrder
+{
+	#[MapCollection(ProductDto::class)]
+	public array $products;
+
+	public function __construct(public int $id, #[MapCollection(ProductDto::class)] array $products)
+	{
+		$this->products = array_reverse($products);
+	}
+}
+
+final class CopyingOrder
+{
+	public function __construct(#[MapCollection(ProductDto::class)] public array $products)
+	{
+		$this->products[0] = clone $products[0];
+	}
 }

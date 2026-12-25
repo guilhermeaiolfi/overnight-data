@@ -216,7 +216,7 @@ final class ObservedSelectionTest extends TestCase
 		$child = (object) ['id' => 14, 'caption' => 'a'];
 		$dto = (object) ['id' => 1, 'images' => [$child]];
 		$rows = [new FetchedRow(['' => ['id' => 1]], [
-			'images' => [new FetchedRow(['' => ['id' => 14, 'caption' => 'a']])],
+			'images' => [new FetchedRow(['' => ['id' => 14, 'caption' => 'a']], object: $child)],
 		])];
 		$slice = ['fields' => ['postId'], 'values' => [1], 'coverage' => Coverage::Full];
 		$observations = [
@@ -260,8 +260,8 @@ final class ObservedSelectionTest extends TestCase
 		$owner = (object) ['id' => 1, 'images' => [$child, $child]];
 		$rows = [new FetchedRow(['' => ['id' => 1]], [
 			'images' => [
-				new FetchedRow(['' => ['id' => 14, 'caption' => 'first']]),
-				new FetchedRow(['' => ['id' => 16, 'caption' => 'second']]),
+				new FetchedRow(['' => ['id' => 14, 'caption' => 'first']], object: $child),
+				new FetchedRow(['' => ['id' => 16, 'caption' => 'second']], object: $child),
 			],
 		])];
 		$observations = [[
@@ -284,7 +284,8 @@ final class ObservedSelectionTest extends TestCase
 		self::assertSame([$old], $store->findBy($images, ['postId'], [1]));
 		self::assertSame(Coverage::Partial, $store->coverage($images, ['postId'], [1]));
 
-		$owner->images[1] = (object) ['id' => 16, 'caption' => 'second'];
+		$second = $rows[0]->relations['images'][1];
+		$second->object = $owner->images[1] = (object) ['id' => 16, 'caption' => 'second'];
 		$session->track($query, $schema, $rows, [$owner], $observations);
 		self::assertFalse($old->has('postId'));
 		self::assertSame(Coverage::Full, $store->coverage($images, ['postId'], [1]));

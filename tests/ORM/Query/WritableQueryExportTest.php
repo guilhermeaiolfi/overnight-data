@@ -152,7 +152,7 @@ final class WritableQueryExportTest extends TestCase
 		$session = SqliteMemoryHarness::create()->database->session();
 		$compilation = $session->prepare($query);
 		$row = new FetchedRow(['' => ['id' => 1, 'name' => 'Ada']], [
-			'posts' => [new FetchedRow(['' => ['id' => 10, 'title' => 'Hello']])],
+			'posts' => [new FetchedRow(['' => ['id' => 10, 'title' => 'Hello']], object: $post)],
 		]);
 		$session->track($query, $compilation, [$row], [$user]);
 
@@ -245,10 +245,10 @@ final class WritableQueryExportTest extends TestCase
 
 		$session->track($query, $compilation, [
 			new FetchedRow(['' => ['id' => 1, 'name' => 'Ada']], [
-				'posts' => [new FetchedRow(['' => ['id' => 10, 'title' => 'Hello']])],
+				'posts' => [new FetchedRow(['' => ['id' => 10, 'title' => 'Hello']], object: $first->posts[0])],
 			]),
 			new FetchedRow(['' => ['id' => 2, 'name' => 'Grace']], [
-				'posts' => [new FetchedRow(['' => ['id' => 11, 'title' => 'World']])],
+				'posts' => [new FetchedRow(['' => ['id' => 11, 'title' => 'World']], object: $second->posts[0])],
 			]),
 		], [$first, $second]);
 

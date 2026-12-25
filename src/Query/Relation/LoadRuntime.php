@@ -243,9 +243,12 @@ final class LoadRuntime
 	}
 
 	/** @return list<FetchedRow>|null Canonical source values for writable results. */
-	public function getFetchedRows(): ?array
+	public function takeFetchedRows(): ?array
 	{
-		return $this->fetchedRows;
+		$rows = $this->fetchedRows;
+		$this->fetchedRows = null;
+
+		return $rows;
 	}
 
 	public function isObserving(): bool

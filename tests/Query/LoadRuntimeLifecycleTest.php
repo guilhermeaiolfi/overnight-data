@@ -154,7 +154,7 @@ final class LoadRuntimeLifecycleTest extends TestCase
 			'name' => 'Ada',
 			'posts' => [['title' => 'Hello']],
 		]], $runtime->fetchAll());
-		$row = $runtime->getFetchedRows()[0];
+		$row = $runtime->takeFetchedRows()[0];
 		self::assertSame(['' => ['name' => 'Ada', 'id' => 1]], $row->sources);
 		self::assertSame(['' => ['title' => 'Hello', 'id' => 10]], $row->relations['posts'][0]->sources);
 	}
@@ -576,7 +576,7 @@ final class LoadRuntimeLifecycleTest extends TestCase
 				'authorName' => 'Ana',
 			]],
 		]], $rows);
-		self::assertNull($runtime->getFetchedRows());
+		self::assertNull($runtime->takeFetchedRows());
 
 		$postsBranch = LifecycleEvents::$branches['posts'];
 		$postExpressions = $runtime->getFetchMapping()->getExpressionsForQuery($postsBranch->getQuery());

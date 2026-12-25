@@ -13,6 +13,8 @@ representation    →  sync            →  record state  →  flush  →  datab
 
 Reads produce a representation over record meaning. Writes push that representation back into record state, then project record state to the database. If those two collapse into “the object is the row,” identity, partial updates, nested graphs, and conflict detection all break.
 
+Writable mapping binds each child object to its input before the parent constructor runs. A constructor can reorder items even when two order items reference the same product. Tracking verifies that each mapped relation still contains the original objects exactly once, then uses the final order for its baseline. A replaced or missing child fails the read. This check applies only to fetched objects. External adoption continues to use supplied identities.
+
 ## Shared — both directions
 
 These exist before any fetch or flush. Every later step consults them.

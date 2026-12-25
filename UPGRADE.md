@@ -16,7 +16,9 @@ Writable queries capture canonical values and identities before DTO mapping and 
 
 Implement `WritableResultHandler::track($query, $schema, $rows, $objects, $observations)` for custom writable exports. This single callback replaces `ObservedWritableResultHandler::trackObserved()`. The third argument contains `list<ON\Data\Query\Result\FetchedRow>`. The fifth contains the loader's logical rows and coverage slices. Replace identity overlay lookups with `$row->sources[$source->getPathKey()][$logicalField]` and `$row->relations[$path]`. See [writable export](docs/query/bound-execution.md#writable-export).
 
-For custom loaders, `LoadRuntime::getFetchedRows()` replaces `getIdentityRows()`. `LoadBranch::extractRow()` and `FetchMapping::extractRow()` preserve missing columns and no longer accept `includeMissingAsNull`. Return explicit nulls for fetched nulls. `FetchMapping::readValue()` now resolves the planned binding directly in place of `resolvePath()`.
+Writable DTO constructors may sort or reindex related objects. Keep each mapped child exactly once. Replacing, duplicating or dropping objects in a mapped relation fails the read before it can leave tracked state. Change the collection after fetching to express a write.
+
+For custom loaders, `LoadRuntime::takeFetchedRows()` replaces `getIdentityRows()`. `LoadBranch::extractRow()` and `FetchMapping::extractRow()` preserve missing columns and no longer accept `includeMissingAsNull`. Return explicit nulls for fetched nulls. `FetchMapping::readValue()` now resolves the planned binding directly in place of `resolvePath()`.
 
 Root `select()` and `selectTagged()` now accept logical field names as strings. Query object hydration preserves dotted aliases as literal properties. Read `as('details.rank')` as `$item->{'details.rank'}` or select an explicit `ObjectSelection` for nested output. Standalone mapper defaults are unchanged.
 

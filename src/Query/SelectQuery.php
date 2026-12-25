@@ -810,7 +810,7 @@ final class SelectQuery implements QuerySourceInterface
 			$handler,
 			$schema,
 			$publicRows,
-			$loadRuntime->getFetchedRows(),
+			$loadRuntime->takeFetchedRows(),
 			observations: $loadRuntime->getObservations(),
 		);
 	}
@@ -909,7 +909,7 @@ final class SelectQuery implements QuerySourceInterface
 			$handler,
 			$schema,
 			[$publicRow],
-			$loadRuntime->getFetchedRows(),
+			$loadRuntime->takeFetchedRows(),
 			single: true,
 			observations: $loadRuntime->getObservations(),
 		);
@@ -945,15 +945,16 @@ final class SelectQuery implements QuerySourceInterface
 		bool $single = false,
 		array $observations = [],
 	): array {
+		$bind = $fetchedRows === null ? null : FetchedRow::bindMapping($fetchedRows, $single);
 		if ($executionQuery->resultClass === null) {
 			$materialized = $publicRows;
 		} elseif ($single) {
 			/** @var object $mapped */
-			$mapped = $this->mapProjection($publicRows[0])->to($executionQuery->resultClass);
+			$mapped = $this->mapProjection($publicRows[0])->to($executionQuery->resultClass, $bind);
 			$materialized = [$mapped];
 		} else {
 			/** @var list<object> $materialized */
-			$materialized = $this->mapProjection($publicRows)->collection()->to($executionQuery->resultClass);
+			$materialized = $this->mapProjection($publicRows)->collection()->to($executionQuery->resultClass, $bind);
 		}
 
 		if ($handler !== null && $schema !== null) {
