@@ -18,6 +18,21 @@ class M2MThrough extends DefinitionNode
 {
 	private ?BelongsToRelation $targetRelation = null;
 
+	/** Opt one logical membership field into explicit selections. */
+	public function expose(string $field, bool $writable = false): static
+	{
+		$fields = $this->getExposedFields();
+		$fields[$field] = $writable;
+
+		return $this->set('exposed_fields', $fields);
+	}
+
+	/** @return array<string, bool> */
+	public function getExposedFields(): array
+	{
+		return $this->getArray('exposed_fields');
+	}
+
 	public function collection(string $collectionName): static
 	{
 		return $this->set('collectionName', $collectionName);

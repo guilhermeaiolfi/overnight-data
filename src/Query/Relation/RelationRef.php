@@ -24,6 +24,7 @@ use ON\Data\Query\Expression\ValueExpressionInterface;
 use ON\Data\Query\QuerySourceInterface;
 use ON\Data\Query\Relation\Loader\LoaderInterface;
 use ON\Data\Query\Scope\ScopeContext;
+use ON\Data\Query\Selection\RelationFieldSelection;
 use ON\Data\Query\Selection\SelectionList;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Query\Sort\Sort;
@@ -449,7 +450,7 @@ final class RelationRef implements QuerySourceInterface
 
 	/**
 	 * @param list<string|ValueExpressionInterface|AliasedExpression|StarExpression|self|ComputedNode> $expressions
-	 * @return list<ValueExpressionInterface|AliasedExpression|StarExpression|ComputedNode>
+	 * @return list<ValueExpressionInterface|AliasedExpression|StarExpression|ComputedNode|RelationFieldSelection>
 	 */
 	private function normalizeSelectExpressions(array $expressions): array
 	{
@@ -476,14 +477,16 @@ final class RelationRef implements QuerySourceInterface
 			}
 
 			if (is_string($expression)) {
-				$fieldName = $this->normalizeOwnFieldName($expression);
+				$fieldName = $this->normalizeSelectedFieldName($expression);
 
 				if (isset($seenOwnFields[$fieldName])) {
 					continue;
 				}
 
 				$seenOwnFields[$fieldName] = true;
-				$normalized[] = $this->field($fieldName)->as($fieldName);
+				$normalized[] = $this->getCollection()->hasField($fieldName)
+					? $this->field($fieldName)->as($fieldName)
+					: new RelationFieldSelection($fieldName);
 
 				continue;
 			}
@@ -696,10 +699,14 @@ final class RelationRef implements QuerySourceInterface
 		return $expression;
 	}
 
-	private function normalizeOwnFieldName(string $fieldName): string
+	private function normalizeSelectedFieldName(string $fieldName): string
 	{
 		if (trim($fieldName) === '') {
 			throw RelationSelectionException::invalidRelationFieldName($this->getPath(), $fieldName);
+		}
+
+		if ($this->getOrigin()->exposedField($fieldName) !== null) {
+			return $fieldName;
 		}
 
 		if (! $this->getCollection()->hasField($fieldName)) {

@@ -69,9 +69,9 @@ abstract class LoadBranch
 	private array $recordIndexCounts = [];
 
 	/**
-	 * O(1) dedup set for to-many child attachments: [parentObjId][relationName][childObjId] => true.
+	 * Deduplicate by the selected occurrence when a loader supplies one.
 	 *
-	 * @var array<int, array<string, array<int, true>>>
+	 * @var array<int, array<string, array<int|string, true>>>
 	 */
 	private array $attachedChildIds = [];
 
@@ -336,11 +336,14 @@ abstract class LoadBranch
 		return $this->recordIndexes[$indexKey][KeyEncoder::encodeTuple($values)] ?? [];
 	}
 
-	public function attachChild(ResultRecord $parentRecord, RelationLoadBranch $child, ResultRecord $childRecord): void
+	public function attachChild(ResultRecord $parentRecord, RelationLoadBranch $child, ResultRecord|ResultOccurrence $childRecord): void
 	{
 		$name = $child->getRelationRef()->getName();
 
 		if (! $child->returnsMany()) {
+			if ($childRecord instanceof ResultOccurrence) {
+				throw new LogicException('A list occurrence needs a collection branch.');
+			}
 			if (($parentRecord->children[$name] ?? null) !== null) {
 				return;
 			}
@@ -350,9 +353,13 @@ abstract class LoadBranch
 			return;
 		}
 
-		$childRecord = $child->ensureRecordStored($childRecord);
 		$parentId = spl_object_id($parentRecord);
-		$childId = spl_object_id($childRecord);
+		if ($childRecord instanceof ResultOccurrence) {
+			$childId = $childRecord->identity;
+		} else {
+			$childRecord = $child->ensureRecordStored($childRecord);
+			$childId = spl_object_id($childRecord);
+		}
 
 		if (isset($this->attachedChildIds[$parentId][$name][$childId])) {
 			return;

@@ -480,7 +480,7 @@ final class LoadRuntime
 		} else {
 			$this->createBranches();
 		}
-		$this->configureBranches();
+		$this->configureBranches($schema);
 		$this->planColumns($schema);
 		$this->mapping->applyToQueries();
 		$this->prepared = true;
@@ -499,9 +499,13 @@ final class LoadRuntime
 		}
 	}
 
-	private function configureBranches(): void
+	private function configureBranches(RepresentationSchema $schema): void
 	{
 		foreach ($this->relationBranchesByDepth() as $branch) {
+			if ($branch->getRelationRef()->hasFixedTarget()) {
+				$path = $branch->getRelationRef()->getPath();
+				$branch->setRepresentationSchema($schema->findRelatedSchemaAt($path) ?? throw LoadRuntimeException::schemaNodeMissing($path));
+			}
 			$branch->getLoader()->load($branch, $this);
 
 			if (! $branch->hasQuery() && ! isset($this->continuations[spl_object_id($branch)])) {
@@ -528,17 +532,9 @@ final class LoadRuntime
 			if (! $branch->getRelationRef()->hasFixedTarget()) {
 				continue;
 			}
-			$path = $branch->getRelationRef()->getPath();
-			$nodeSchema = $rootSchema->findRelatedSchemaAt($path);
-
-			if (! $nodeSchema instanceof RepresentationSchema) {
-				throw LoadRuntimeException::schemaNodeMissing($path);
-			}
-
 			if ($branch->hasQuery()) {
-				$this->mapping->planBranch($branch, $nodeSchema, $this->includeIdentity);
+				$this->mapping->planBranch($branch, $branch->getRepresentationSchema(), $this->includeIdentity);
 			} else {
-				$branch->setRepresentationSchema($nodeSchema);
 				$branch->setFetchMapping($this->mapping);
 			}
 		}

@@ -14,7 +14,7 @@ namespace ON\Data\Query\Relation;
 final class ResultRecord
 {
 	/**
-	 * @var array<string, self|list<self>|null>
+	 * @var array<string, self|list<self|ResultOccurrence>|null>
 	 */
 	public array $children = [];
 

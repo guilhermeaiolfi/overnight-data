@@ -15,6 +15,7 @@ use ON\Data\Query\Join;
 use ON\Data\Query\QuerySourceInterface;
 use ON\Data\Query\Relation\LoadBranch;
 use ON\Data\Query\Relation\RelationRef;
+use ON\Data\Query\Selection\RelationFieldSelection;
 use ON\Data\Query\Selection\SelectionItem;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Schema\ComputedNode;
@@ -52,6 +53,16 @@ final class QueryRepresentationSchemaCompiler
 
 		foreach ($level->getSelections()->getAll() as $selection) {
 			$expression = $selection->getExpression();
+
+			if ($expression instanceof RelationFieldSelection) {
+				$field = $level instanceof RelationRef ? $level->getOrigin()->exposedField($expression->getPath()) : null;
+				if ($field === null) {
+					throw new InvalidSchemaException("Unknown relation field '{$expression->getPath()}'.");
+				}
+				$schema->addField($field);
+
+				continue;
+			}
 
 			if ($expression instanceof ComputedNode) {
 				$schema->addComputed($expression);

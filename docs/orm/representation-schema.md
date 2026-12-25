@@ -48,6 +48,10 @@ RepresentationSchema
               → ComputedNode
 ```
 
+### Membership occurrences
+
+An intermediate record exposed by a relation contributes ordinary field nodes and implicit identity fields. Its source path is local to the item. Use the field's source binding to find the record. The loader attaches a `ResultOccurrence` to the owner when the item needs additional records. The occurrence points to the shared destination, so nested reads and target identity are reused. See [membership fields](../query/relation-loading.md#membership-fields).
+
 ### Computed nodes
 
 `getNodes()` exposes the ordered children. A query compiles and seals each level. Reopening the schema preserves the nodes. A manually constructed schema stays mutable until sealed.

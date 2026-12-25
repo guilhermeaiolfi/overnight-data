@@ -1,0 +1,201 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tests\ON\Data\ORM\Persistence;
+
+use ON\Data\DataRuntime;
+use ON\Data\Definition\Definitions;
+use ON\Data\Definition\Exception\RelationException;
+use ON\Data\Definition\Registry;
+use ON\Data\ORM\Persistence\Session;
+use ON\Data\Policy\AllowAllPolicy;
+use ON\Data\Policy\Exception\AccessDeniedException;
+use ON\Data\Query\Exception\RelationSelectionException;
+use ON\Data\Schema\ComputedNode;
+use ON\Database\Database;
+use PHPUnit\Framework\Attributes\RequiresPhpExtension;
+use PHPUnit\Framework\Attributes\TestWith;
+use PHPUnit\Framework\TestCase;
+use RuntimeException;
+use stdClass;
+
+#[RequiresPhpExtension('pdo_sqlite')]
+final class RelationFieldTest extends TestCase
+{
+	#[TestWith([false])]
+	#[TestWith([true])]
+	public function testSharedTargetAndIndependentMemberships(bool $writable): void
+	{
+		[$query, $session, $db, $registry] = $this->fixture($writable);
+		$query->tags->select('name');
+		self::assertSame(['id' => 1, 'authorName' => 'Ada', 'tags' => [['name' => 'PHP']]], $query->fetchOne(1));
+		$query->tags->select('name', 'position');
+		$model = $query->projection();
+		$items = $model->getRelation('tags')->getRelatedSchema();
+		self::assertSame('tags', $items->getField('name')->getCollectionName());
+		self::assertSame('post_tags', $items->getField('position')->getCollectionName());
+		self::assertSame($writable, $items->getField('position')->isWritable());
+		$reopened = DataRuntime::fromDatabase($db)->query($model);
+		self::assertSame([['name' => 'PHP', 'position' => 4]], $reopened->fetchOne(2)['tags']);
+
+		$posts = $query->to(stdClass::class)->writable($session)->fetchAll();
+		self::assertSame(['name' => 'PHP', 'position' => 1], (array) $posts[0]->tags[0]);
+		self::assertSame(['name' => 'PHP', 'position' => 4], (array) $posts[1]->tags[0]);
+		self::assertSame([], $posts[2]->tags);
+		self::assertSame(1, $session->records()->countCollection($registry->getCollection('tags')));
+		self::assertSame(2, $session->records()->countCollection($registry->getCollection('post_tags')));
+		$posts[0]->tags[0]->name = 'Shared';
+		$posts[1]->tags[0]->position = 7;
+		self::assertTrue($session->flush());
+		self::assertSame('Shared', $posts[1]->tags[0]->name);
+		self::assertSame(['name' => 'Shared'], $db->fetchOne('SELECT name FROM tags'));
+		self::assertSame([1, $writable ? 7 : 4], array_column($db->fetchAll('SELECT sort_position FROM post_tags ORDER BY post_id'), 'sort_position'));
+		self::assertTrue($session->flush());
+	}
+
+	public function testAliasesAndPaginationKeepSeparateObservations(): void
+	{
+		[$query] = $this->fixture();
+		$first = $query->relation('tags', as: 'firstTag');
+		$empty = $query->relation('tags', as: 'filtered');
+		$first->select('position')->limit(1);
+		$empty->select('position')->where($empty->id->eq(12))->limit(1);
+		$rows = $query->copy()->fetchAll();
+		self::assertSame([[['position' => 1]], [['position' => 4]], []], array_column($rows, 'firstTag'));
+		self::assertSame([[], [], []], array_column($rows, 'filtered'));
+	}
+
+	public function testFailureInLaterBranchPreservesMembershipBaselineForRetry(): void
+	{
+		[$query, $session, $db, $registry] = $this->fixture(true);
+		$query->tags->select('name', 'position');
+		$post = $query->to(stdClass::class)->writable($session)->fetchOne(1);
+		$tracked = $session->representations->trackedOf($post->tags[0]);
+		$baseline = $tracked->fieldBaseline;
+		$pivot = $registry->getCollection('post_tags');
+		$link = $session->records()->find($pivot->getKey(['postId' => 1, 'tagId' => 10]));
+		$db->sql('UPDATE post_tags SET sort_position = 6 WHERE post_id = 1');
+		$query->tags->creator->select(new FailingLabel());
+
+		try {
+			$query->fetchOne(1);
+			self::fail('The nested projection should fail.');
+		} catch (RuntimeException $error) {
+			self::assertSame('Invalid creator', $error->getMessage());
+		}
+		self::assertSame($tracked, $session->representations->trackedOf($post->tags[0]));
+		self::assertSame($baseline, $tracked->fieldBaseline);
+		self::assertSame(1, $link->get('position'));
+		$query->tags->creator->select('name');
+		$retry = $query->fetchOne(1);
+		self::assertSame(6, $retry->tags[0]->position);
+		self::assertSame('Creator', $retry->tags[0]->creator->name);
+		self::assertSame($link, $session->records()->find($pivot->getKey(['postId' => 1, 'tagId' => 10])));
+	}
+
+	public function testRepeatedDestinationUsesOccurrenceIdentityBeforePagination(): void
+	{
+		[$query, , $db] = $this->fixture(repeated: true);
+		$db->sql('INSERT INTO post_tags VALUES (1, 10, 9, 2)');
+		$query->tags->select('name', 'position');
+		self::assertCount(2, $query->fetchOne(1)['tags']);
+		$query->tags->offset(1)->limit(1);
+		self::assertSame([['name' => 'PHP', 'position' => 9]], $query->fetchOne(1)['tags']);
+		self::assertSame([], $query->fetchOne(2)['tags']);
+	}
+
+	public function testSelectionRequiresAccessToTheOrigin(): void
+	{
+		[, , $db, $registry] = $this->fixture();
+		$query = DataRuntime::fromDatabase($db)->forUser('reader')->query($registry->getCollection('posts'));
+		$query->tags->select('name');
+		self::assertSame([['name' => 'PHP']], $query->fetchOne(1)['tags']);
+		$query->tags->select('position');
+		$this->expectException(AccessDeniedException::class);
+		$query->fetchOne(1);
+	}
+
+	public function testUnexposedFieldIsUnavailable(): void
+	{
+		[$query] = $this->fixture();
+		$this->expectException(RelationSelectionException::class);
+		$query->tags->select('postId');
+	}
+
+	#[TestWith(['postId'])]
+	#[TestWith(['tagId'])]
+	#[TestWith(['sort_position'])]
+	public function testKeysCannotBeEditedAndPhysicalNamesCannotBeExposed(string $field): void
+	{
+		$this->expectException(RelationException::class);
+		$this->fixture(true, $field);
+	}
+
+	private function fixture(bool $writable = false, string $field = 'position', bool $repeated = false): array
+	{
+		$defs = new Definitions();
+		$posts = $defs->collection('posts')->primaryKey('id')->policy(AllowAllPolicy::class);
+		$posts->field('id', 'int');
+		$posts->field('authorId', 'int')->column('author_id');
+		$authors = $defs->collection('authors')->primaryKey('id');
+		$authors->field('id', 'int');
+		$authors->field('name', 'string');
+		$posts->belongsTo('author', 'authors')->innerKey('authorId')->outerKey('id');
+		$tags = $defs->collection('tags')->primaryKey('id')->policy(AllowAllPolicy::class);
+		$tags->field('id', 'int');
+		$tags->field('name', 'string');
+		$tags->field('creatorId', 'int')->column('creator_id');
+		$tags->belongsTo('creator', 'authors')->innerKey('creatorId')->outerKey('id');
+		$pivot = $defs->collection('post_tags')->primaryKey(...($repeated ? ['postId', 'tagId', 'slot'] : ['postId', 'tagId']));
+		if ($repeated) {
+			$pivot->field('slot', 'int');
+		}
+		$pivot->field('postId', 'int')->column('post_id');
+		$pivot->field('tagId', 'int')->column('tag_id');
+		$pivot->field('position', 'int')->column('sort_position');
+		$pivot->belongsTo('tag', 'tags')->innerKey('tagId')->outerKey('id');
+		$through = $posts->manyToMany('tags', 'tags')->innerKey('id')->outerKey('id')
+			->through('post_tags')->innerKey('postId')->outerKey('tagId');
+		if ($writable) {
+			$through->expose($field, writable: true);
+		} else {
+			$through->expose($field);
+		}
+		$registry = Registry::fromArray($defs->build()->toArray());
+		$db = Database::sqliteMemory();
+		$db->sql('CREATE TABLE posts (id INTEGER PRIMARY KEY, author_id INTEGER)');
+		$db->sql('CREATE TABLE authors (id INTEGER PRIMARY KEY, name TEXT)');
+		$db->sql('CREATE TABLE tags (id INTEGER PRIMARY KEY, name TEXT, creator_id INTEGER)');
+		$db->sql($repeated
+			? 'CREATE TABLE post_tags (post_id INTEGER, tag_id INTEGER, sort_position INTEGER, slot INTEGER DEFAULT 1, PRIMARY KEY(post_id, tag_id, slot))'
+			: 'CREATE TABLE post_tags (post_id INTEGER, tag_id INTEGER, sort_position INTEGER, PRIMARY KEY(post_id, tag_id))');
+		$db->sql('INSERT INTO posts VALUES (1, 20), (2, 21), (3, 20)');
+		$db->sql("INSERT INTO authors VALUES (20, 'Ada'), (21, 'Ana'), (100, 'Creator')");
+		$db->sql("INSERT INTO tags VALUES (10, 'PHP', 100)");
+		$db->sql('INSERT INTO post_tags (post_id, tag_id, sort_position) VALUES (1, 10, 1), (2, 10, 4)');
+		$session = new Session($db, $registry);
+		$query = $session->query($registry->getCollection('posts'));
+		$query->select($query->id, $query->author->name->as('authorName'))->orderBy($query->id->asc());
+
+		return [$query, $session, $db, $registry];
+	}
+}
+
+final readonly class FailingLabel implements ComputedNode
+{
+	public function getPath(): string
+	{
+		return 'label';
+	}
+
+	public function inputs(): array
+	{
+		return ['name'];
+	}
+
+	public function evaluate(array $values): never
+	{
+		throw new RuntimeException('Invalid creator');
+	}
+}

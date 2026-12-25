@@ -38,6 +38,7 @@ final class PartitionedRelationQuery
 	/**
 	 * @param list<string> $partitionFieldNames
 	 * @param list<Sort> $orderBy
+	 * @param list<ValueExpressionInterface> $occurrenceKeys
 	 */
 	public static function wrap(
 		SelectQuery $childQuery,
@@ -45,6 +46,7 @@ final class PartitionedRelationQuery
 		array $orderBy,
 		string $derivedAlias,
 		?Join $through = null,
+		array $occurrenceKeys = [],
 	): self {
 		$inner = $childQuery->copy();
 		$inner->getSelections()->clearDefault();
@@ -85,6 +87,9 @@ final class PartitionedRelationQuery
 		$orderBy = array_map(static fn (Sort $sort): Sort => $sort->rebind($sources), $orderBy);
 		if ($through !== null) {
 			// Take the first sorted row of each membership before numbering the page.
+			foreach ($occurrenceKeys as $key) {
+				$partitionBy[] = $key->rebind($sources);
+			}
 			[$inner, $partitionBy, $orderBy] = self::distinctMemberships($inner, $partitionBy, $partitionAliases, $orderBy);
 		}
 

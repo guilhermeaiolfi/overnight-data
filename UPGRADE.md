@@ -2,6 +2,8 @@
 
 ## Compiled representation nodes
 
+M2M definitions can now [expose membership fields](docs/query/relation-loading.md#membership-fields). Use logical names and opt into writes with `expose('position', writable: true)`. Existing selections and default field visibility are unchanged.
+
 Query projections are sealed after compilation. Edit the selection and call `projection()` again to derive another shape. Manually constructed schemas remain editable. The [node guide](docs/orm/representation-schema.md#computed-nodes) explains how to select computed values and group fields.
 
 ## Logical ORM payloads

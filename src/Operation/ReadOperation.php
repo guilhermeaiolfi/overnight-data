@@ -14,6 +14,7 @@ use ON\Data\Query\Join;
 use ON\Data\Query\QuerySourceInterface;
 use ON\Data\Query\Relation\RelationRef;
 use ON\Data\Query\Scope\ScopeContext;
+use ON\Data\Query\Selection\RelationFieldSelection;
 use ON\Data\Query\Selection\SelectionItem;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Schema\ComputedNode;
@@ -85,12 +86,28 @@ final class ReadOperation
 		$collection = $source->getCollection();
 		$this->collections[spl_object_id($collection)] = $collection;
 		$names = $this->fields[spl_object_id($source)] ?? [];
+		$origins = [];
 		if (! $source instanceof Join) {
 			foreach ($source->getSelections() as $selection) {
 				$node = $selection->getExpression();
+				if ($source instanceof RelationRef && $node instanceof RelationFieldSelection) {
+					$field = $source->getOrigin()->exposedField($node->getPath());
+					if ($field === null) {
+						throw AccessDeniedException::forUser($this->execution->user);
+					}
+					$owner = $field->getCollection();
+					$name = $field->getFieldName();
+					$path = $field->getSourcePathKey();
+					$origins[$path] ??= [$owner, []];
+					foreach ($owner->getFieldAliases()[$name] ?? [$name] as $alias) {
+						$origins[$path][1][$alias] = true;
+					}
+				}
 				if ($node instanceof ComputedNode) {
 					foreach ($node->inputs() as $field) {
-						$names[$field] = true;
+						foreach ($collection->getFieldAliases()[$field] ?? [$field] as $alias) {
+							$names[$alias] = true;
+						}
 					}
 				}
 			}
@@ -110,6 +127,17 @@ final class ReadOperation
 			permission: $permission,
 		);
 		$this->execution->authorize($context);
+		foreach ($origins as [$owner, $fields]) {
+			$this->collections[spl_object_id($owner)] = $owner;
+			$this->execution->authorize(new OperationContext(
+				$owner,
+				$action,
+				$this->execution->user,
+				fields: array_keys($fields),
+				parent: $parent,
+				relation: $context->relation,
+			));
+		}
 		$this->inspected[spl_object_id($source)] = $context;
 		if ($this->execution->authorize && ! $source instanceof Join && (! $source instanceof RelationRef || $source->hasSelectedSubtree())) {
 			$this->restrictSelection($source, $context);

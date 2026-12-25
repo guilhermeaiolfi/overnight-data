@@ -13,9 +13,14 @@ use ON\Data\Definition\Exception\RelationException;
 /**
  * Many-to-many relation definition owning a lazy {@see M2MThrough} child configuration.
  */
-class M2MRelation extends AbstractRelation implements CollectionContributorInterface, MembershipCollectionsInterface, RelationResultSourceInterface, RelationSchemaResolverInterface
+class M2MRelation extends AbstractRelation implements CollectionContributorInterface, ExposesRelationFields, MembershipCollectionsInterface, RelationResultSourceInterface, RelationSchemaResolverInterface
 {
 	use ResolvesRelationSchema;
+
+	public function getExposedFields(): array
+	{
+		return $this->getThrough()->getExposedFields();
+	}
 
 	private ?RelationKeyPairing $keyPairing = null;
 
@@ -286,6 +291,24 @@ class M2MRelation extends AbstractRelation implements CollectionContributorInter
 					$throughCollection->getName(),
 					$throughOuterKey,
 				));
+			}
+		}
+		if ($through->getExposedFields() !== []) {
+			if ($throughCollection->isGenerated() || ! $throughCollection->hasPrimaryKey()) {
+				throw new RelationException("Exposing fields requires a declared pivot with a primary key on '{$this->getName()}'.");
+			}
+			$keys = [...$throughInnerKeys, ...$throughOuterKeys, ...$throughCollection->getPrimaryKey()];
+			foreach ($through->getExposedFields() as $name => $writable) {
+				if (! is_string($name) || ! $throughCollection->hasField($name) || $target->hasField($name) || $target->hasRelation($name)) {
+					throw new RelationException("Unknown or ambiguous exposed field '{$name}' on '{$this->getName()}'.");
+				}
+				if ($writable) {
+					foreach ($keys as $key) {
+						if ($throughCollection->getField($name)->getColumn() === $throughCollection->getField($key)->getColumn()) {
+							throw new RelationException("Cannot expose membership key '{$name}' for writes.");
+						}
+					}
+				}
 			}
 		}
 		$through->getTargetRelation()->validate($context);

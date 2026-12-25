@@ -6,6 +6,7 @@ namespace ON\Data\Query\Relation;
 
 use ON\Data\Query\Exception\RelationSelectionException;
 use ON\Data\Schema\ComputedNode;
+use ON\Data\Schema\RepresentationFieldSchema;
 
 /**
  * @phpstan-type ProjectedRow array{public: array<string, mixed>, identity: array<string, mixed>}
@@ -87,7 +88,7 @@ final class RelationOutputProcessor
 	}
 
 	/**
-	 * @param ResultRecord|list<ResultRecord>|null $value
+	 * @param ResultRecord|list<ResultRecord|ResultOccurrence>|null $value
 	 * @return list<ProjectedRow>|ProjectedRow|null
 	 */
 	private function buildVisibleOutput(
@@ -141,7 +142,7 @@ final class RelationOutputProcessor
 	}
 
 	/**
-	 * @param ResultRecord|list<ResultRecord>|null $value
+	 * @param ResultRecord|list<ResultRecord|ResultOccurrence>|null $value
 	 * @return HiddenPromotions
 	 */
 	private function collectHiddenOutput(
@@ -155,7 +156,7 @@ final class RelationOutputProcessor
 			foreach (is_array($value) ? $value : [] as $record) {
 				$this->mergeHiddenCollectionPromotions(
 					$promoted,
-					$this->collectHiddenRecordOutput($branch, $record, $includeIdentity),
+					$this->collectHiddenRecordOutput($branch, $record instanceof ResultOccurrence ? $record->target : $record, $includeIdentity),
 					$includeIdentity,
 				);
 			}
@@ -175,9 +176,10 @@ final class RelationOutputProcessor
 	 */
 	private function buildVisibleRecord(
 		RelationLoadBranch $branch,
-		ResultRecord $record,
+		ResultRecord|ResultOccurrence $item,
 		bool $includeIdentity,
 	): array {
+		$record = $item instanceof ResultOccurrence ? $item->target : $item;
 		if ($record->publicFields !== null) {
 			return ['public' => array_intersect_key($record->values, $record->publicFields), 'identity' => []];
 		}
@@ -189,6 +191,7 @@ final class RelationOutputProcessor
 			projectScalars: $branch->getRelationRef()->isSelected(),
 			promotionParent: $this->promotionPath($branch),
 			includeIdentity: $includeIdentity,
+			sources: $item instanceof ResultOccurrence ? $item->sources : [],
 		);
 	}
 
@@ -203,12 +206,13 @@ final class RelationOutputProcessor
 		bool $projectScalars,
 		string $promotionParent,
 		bool $includeIdentity,
+		array $sources = [],
 	): array {
 		$public = [];
 		$identity = [];
 
 		if ($projectScalars) {
-			[$public, $identity] = $this->projectScalars($branch, $record, $publicPaths, $includeIdentity);
+			[$public, $identity] = $this->projectScalars($branch, $record, $publicPaths, $includeIdentity, $sources);
 		}
 
 		foreach ($branch->getChildren() as $child) {
@@ -250,12 +254,13 @@ final class RelationOutputProcessor
 		ResultRecord $record,
 		array $publicPaths,
 		bool $includeIdentity,
+		array $sources,
 	): array {
 		$public = [];
 		$identity = [];
 
 		foreach ($publicPaths as $path) {
-			$this->assignPathValue($public, $branch, $record, $path);
+			$this->assignPathValue($public, $branch, $record, $path, $sources);
 		}
 
 		if (! $includeIdentity) {
@@ -263,7 +268,7 @@ final class RelationOutputProcessor
 		}
 
 		foreach ($this->implicitScalarPathsFor($branch) as $path) {
-			$this->assignPathValue($identity, $branch, $record, $path);
+			$this->assignPathValue($identity, $branch, $record, $path, $sources);
 		}
 
 		foreach ($branch->getRepresentationSchema()->getSources() as $source) {
@@ -282,9 +287,14 @@ final class RelationOutputProcessor
 	/**
 	 * @param array<string, mixed> $item
 	 */
-	private function assignPathValue(array &$item, LoadBranch $branch, ResultRecord $record, string $path): bool
+	private function assignPathValue(array &$item, LoadBranch $branch, ResultRecord $record, string $path, array $sources): bool
 	{
 		$node = $branch->getRepresentationSchema()->getNodes()[$path] ?? null;
+		if ($sources !== [] && $node instanceof RepresentationFieldSchema && isset($sources[$node->getSourcePathKey()])) {
+			$item[$path] = $sources[$node->getSourcePathKey()][$node->getFieldName()];
+
+			return true;
+		}
 		if ($node instanceof ComputedNode) {
 			$inputs = [];
 			foreach ($node->inputs() as $name) {
@@ -479,7 +489,7 @@ final class RelationOutputProcessor
 	}
 
 	/**
-	 * @param ResultRecord|list<ResultRecord>|null $value
+	 * @param ResultRecord|list<ResultRecord|ResultOccurrence>|null $value
 	 * @return array<int, HiddenPromotionItem>
 	 */
 	private function projectPromotionItems(

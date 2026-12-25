@@ -15,6 +15,7 @@ use ON\Data\Query\Relation\LoadStrategy;
 use ON\Data\Query\Relation\RelationKeyQuery;
 use ON\Data\Query\Relation\RelationLoadBranch;
 use ON\Data\Query\Relation\RelationRef;
+use ON\Data\Query\Relation\ResultOccurrence;
 use ON\Data\Query\Relation\ResultRecord;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Query\Sort\Sort;
@@ -61,17 +62,20 @@ final class M2MLoader extends AbstractLoader implements RelationNavigatorInterfa
 
 		$throughCollection = $toPivot->target;
 		$targetCollection = $toTarget->target;
-		$observing = $runtime->isObserving();
+		$membership = $branch->sourceAt(0);
 		$throughInnerAliases = array_values($ownerAliases);
 		$throughAliasesByField = [];
 		$throughRequiredFields = [];
 
-		if ($observing) {
+		if ($runtime->isObserving() || $membership !== null) {
 			$throughPkFields = $throughCollection->hasPrimaryKey() ? $throughCollection->getPrimaryKey() : [];
 			$throughRequiredFields = $throughPkFields !== [] ? $throughPkFields : $parentToThrough->getRightFields();
 			$throughObservedFields = $relation->getOrigin()->observationFields(0);
+			foreach ($membership?->getFields() ?? [] as $field) {
+				$throughObservedFields[] = $field->getFieldName();
+			}
 
-			foreach ($throughObservedFields as $fieldName) {
+			foreach (array_unique($throughObservedFields) as $fieldName) {
 				$throughAliasesByField[$fieldName] = $ownerAliases[$fieldName] ?? $runtime->selectAuxiliaryColumn($branch, $throughSource->field($fieldName));
 			}
 
@@ -85,12 +89,13 @@ final class M2MLoader extends AbstractLoader implements RelationNavigatorInterfa
 				$runtime,
 				$parentFields,
 				$throughInnerAliases,
-				$observing,
+				$membership,
 				$throughCollection,
 				$throughAliasesByField,
 				$throughRequiredFields,
 			): ?ResultRecord {
-				if ($observing) {
+				$pivotRow = null;
+				if ($throughAliasesByField !== []) {
 					$pivotRow = self::observedPivotRow($row, $throughAliasesByField, $throughRequiredFields);
 					if ($pivotRow !== null) {
 						$runtime->observeRow($branch, $throughCollection, $pivotRow);
@@ -110,9 +115,13 @@ final class M2MLoader extends AbstractLoader implements RelationNavigatorInterfa
 				}
 
 				$parent = $branch->getParent();
+				if ($membership !== null && $pivotRow === null) {
+					throw new RelationLoaderException('Cannot project a membership without its identity.');
+				}
+				$item = $membership === null ? $record : ResultOccurrence::fromSource($record, $membership, $pivotRow);
 
 				foreach ($parent->findRecordsByKey($parentFields, $throughTuple) as $parentRecord) {
-					$parent->attachChild($parentRecord, $branch, $record);
+					$parent->attachChild($parentRecord, $branch, $item);
 				}
 
 				return $record;
@@ -123,7 +132,7 @@ final class M2MLoader extends AbstractLoader implements RelationNavigatorInterfa
 
 		$runtime->observeKeys($branch, $parentFields, $throughToTarget->getRightFields());
 
-		$runtime->continueWith($branch, function (RelationLoadBranch $branch, LoadRuntime $runtime) use ($throughSource, $throughCollection, $parentToThrough): void {
+		$runtime->continueWith($branch, function (RelationLoadBranch $branch, LoadRuntime $runtime) use ($throughSource, $throughCollection, $parentToThrough, $membership): void {
 			$relationRef = $branch->getRelationRef();
 			$rightSource = static fn () => $throughSource;
 			if ($relationRef->getLimit() === null && ! $relationRef->hasOffset()) {
@@ -143,6 +152,13 @@ final class M2MLoader extends AbstractLoader implements RelationNavigatorInterfa
 			$sources = SourceMap::of($relationRef, $branch->getQuery());
 			$sorts = array_map(static fn (Sort $sort): Sort => $sort->rebind($sources), $relationRef->getSorts());
 			$orderBy = $this->withPrimaryKeyOrder($branch->getQuery(), $sorts);
+			$occurrenceKeys = [];
+			if ($membership !== null) {
+				foreach (array_diff($throughCollection->getPrimaryKey(), $parentToThrough->getRightFields()) as $key) {
+					$occurrenceKeys[] = $throughSource->field($key);
+					$orderBy[] = $throughSource->field($key)->asc();
+				}
+			}
 			$this->executeSeparateByReferences(
 				$branch,
 				$runtime,
@@ -154,6 +170,7 @@ final class M2MLoader extends AbstractLoader implements RelationNavigatorInterfa
 					$orderBy,
 					self::DERIVED_ALIAS,
 					through: $throughSource,
+					occurrenceKeys: $occurrenceKeys,
 				)->page($relationRef->getOffset(), $relationRef->getLimit()),
 				observeSliceCollection: $throughCollection,
 			);

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ON\Data\Schema;
 
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Relation\ExposesRelationFields;
 use ON\Data\Definition\Relation\FixedTargetRelationInterface;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Definition\Relation\RelationKeyPairing;
@@ -40,6 +41,50 @@ final readonly class RelationOrigin
 	public function hasFixedTarget(): bool
 	{
 		return $this->steps[array_key_last($this->steps)] instanceof FixedTargetRelationInterface;
+	}
+
+	/** @return list<string> Local source identity within the presented item. */
+	public function sourcePath(int $index): array
+	{
+		if (! isset($this->steps[$index])) {
+			throw new InvalidSchemaException("Unknown origin step '{$index}'.");
+		}
+
+		return $index === array_key_last($this->steps) ? [] : ['@' . $index];
+	}
+
+	/** @param list<string> $path */
+	public function isIntermediateSource(array $path): bool
+	{
+		for ($i = 0; $i < count($this->steps) - 1; ++$i) {
+			if ($this->sourcePath($i) === $path) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	public function exposedField(string $name): ?RepresentationFieldSchema
+	{
+		$field = null;
+		foreach ($this->steps as $index => $step) {
+			if (! $step instanceof ExposesRelationFields || ! array_key_exists($name, $step->getExposedFields())) {
+				continue;
+			}
+			if ($field !== null || $this->resultCollection()->hasField($name)) {
+				throw new InvalidSchemaException("Ambiguous exposed field '{$name}'.");
+			}
+			$field = new RepresentationFieldSchema(
+				$name,
+				$this->link($index)->target,
+				$name,
+				writable: $step->getExposedFields()[$name],
+				sourcePath: $this->sourcePath($index),
+			);
+		}
+
+		return $field;
 	}
 
 	/** The result schema binds its fields to the final collection, skipping intermediate records. */

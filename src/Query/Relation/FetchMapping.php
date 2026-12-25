@@ -202,6 +202,10 @@ final class FetchMapping
 		$sourcePath = $field->getSourcePath();
 
 		if ($sourcePath !== []) {
+			if ($branch instanceof RelationLoadBranch && $branch->getRelationRef()->getOrigin()->isIntermediateSource($sourcePath)) {
+				// The loader supplies this record per occurrence, outside the shared target row.
+				return;
+			}
 			$child = $this->loadedToOneChild($branch, $sourcePath);
 
 			if ($child instanceof RelationLoadBranch) {

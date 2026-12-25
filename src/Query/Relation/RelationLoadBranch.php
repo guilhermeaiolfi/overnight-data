@@ -6,6 +6,7 @@ namespace ON\Data\Query\Relation;
 
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Query\Relation\Loader\LoaderInterface;
+use ON\Data\Schema\RepresentationSource;
 
 final class RelationLoadBranch extends LoadBranch
 {
@@ -20,6 +21,19 @@ final class RelationLoadBranch extends LoadBranch
 	public function getRelationRef(): RelationRef
 	{
 		return $this->relationRef;
+	}
+
+	/** Selected bindings on a structural step, including implicit identity fields. */
+	public function sourceAt(int $index): ?RepresentationSource
+	{
+		$path = $this->relationRef->getOrigin()->sourcePath($index);
+		foreach ($this->getRepresentationSchema()->getSources() as $source) {
+			if ($source->getPath() === $path) {
+				return $source;
+			}
+		}
+
+		return null;
 	}
 
 	public function getProjectionLevel(): RelationRef

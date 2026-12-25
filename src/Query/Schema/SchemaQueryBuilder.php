@@ -101,6 +101,20 @@ final class SchemaQueryBuilder
 					continue;
 				}
 
+				if ($level instanceof RelationRef && $level->getOrigin()->isIntermediateSource($field->getSourcePath())) {
+					$mapped = $level->getOrigin()->exposedField($path);
+					if ($mapped === null || $mapped->getCollection() !== $field->getCollection()
+						|| $mapped->getSourcePath() !== $field->getSourcePath()
+						|| $mapped->getFieldName() !== $field->getFieldName()
+						|| $mapped->isWritable() !== $field->isWritable()
+						|| $mapped->shouldSkipWhenMissing() !== $field->shouldSkipWhenMissing()) {
+						throw new InvalidArgumentException("Cannot reopen modified relation field '{$path}'.");
+					}
+					$selections[] = $path;
+
+					continue;
+				}
+
 				$fieldRef = self::schemaFieldRef($level, $field);
 				$selections[] = ($field->getSourcePath() === [] && $path === $field->getFieldName() && $level instanceof SelectQuery)
 					? $fieldRef

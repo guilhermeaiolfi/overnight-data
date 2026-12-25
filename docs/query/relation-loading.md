@@ -67,6 +67,23 @@ $u->select($u->id, $u->name);
 
 Relation-only `select($u->posts)` keeps default root fields.
 
+### Membership fields
+
+An explicit pivot collection with a primary key can expose a logical field for selection. The default is read-only. Grant write access separately for each field that may be edited on a tracked result.
+
+```php
+$posts->manyToMany('tags', 'tags')->innerKey('id')->outerKey('id')
+    ->through('post_tags')->innerKey('postId')->outerKey('tagId')
+    ->expose('position', writable: true)
+    ->expose('addedAt');
+
+$query->tags->select('name', 'position', 'addedAt');
+```
+
+The default selection still returns only visible target fields. An exposed name must be unambiguous on the target. Membership keys, primary keys and their column aliases cannot be exposed for writing. Read policies on the pivot govern its selected fields. Normal write policies and behaviors still apply.
+
+Selecting a membership field makes each pivot identity a separate list item, even for repeated targets under one owner. Pagination uses that identity before counting items. Each item shares the target record and retains its own membership values. Editing a writable position updates that pivot, editing the name updates the shared tag, and adding or removing links remains the relation planner's responsibility. This mapping does not supply attributes for newly attached links.
+
 ### Independent aliases
 
 Use the second argument to `relation()` to load a definition under a separate

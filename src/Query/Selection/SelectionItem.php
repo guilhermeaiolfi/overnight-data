@@ -14,6 +14,7 @@ use ON\Data\Query\SourceMap;
 use ON\Data\Query\Tag\TaggableItemTrait;
 use ON\Data\Query\Tag\TagSet;
 use ON\Data\Schema\ComputedNode;
+use ON\Data\Schema\RepresentationNode;
 
 final readonly class SelectionItem
 {
@@ -28,7 +29,7 @@ final readonly class SelectionItem
 	 * @param array<string, mixed> $meta
 	 */
 	public function __construct(
-		private ValueExpressionInterface|AliasedExpression|StarExpression|ComputedNode $expression,
+		private ValueExpressionInterface|AliasedExpression|StarExpression|ComputedNode|RelationFieldSelection $expression,
 		bool $default = false,
 		BackedEnum|string|array|TagSet|null $tags = null,
 		private array $meta = [],
@@ -38,13 +39,13 @@ final readonly class SelectionItem
 			: TagSet::of($default ? SelectionTag::DEFAULT : SelectionTag::USER);
 
 		try {
-			$this->selectionKey = $expression instanceof ComputedNode ? $expression->getPath() : $expression->getSelectionKey();
+			$this->selectionKey = $expression instanceof RepresentationNode ? $expression->getPath() : $expression->getSelectionKey();
 		} catch (LogicException) {
 			$this->selectionKey = null;
 		}
 	}
 
-	public function getExpression(): ValueExpressionInterface|AliasedExpression|StarExpression|ComputedNode
+	public function getExpression(): ValueExpressionInterface|AliasedExpression|StarExpression|ComputedNode|RelationFieldSelection
 	{
 		return $this->expression;
 	}
@@ -63,16 +64,16 @@ final readonly class SelectionItem
 
 	public function getSelectionKey(): string
 	{
-		return $this->selectionKey ?? ($this->expression instanceof ComputedNode ? $this->expression->getPath() : $this->expression->getSelectionKey());
+		return $this->selectionKey ?? ($this->expression instanceof RepresentationNode ? $this->expression->getPath() : $this->expression->getSelectionKey());
 	}
 
-	public function getProjectedExpression(?SourceMap $sources = null): ValueExpressionInterface|AliasedExpression|StarExpression|ComputedNode
+	public function getProjectedExpression(?SourceMap $sources = null): ValueExpressionInterface|AliasedExpression|StarExpression|ComputedNode|RelationFieldSelection
 	{
 		$expression = $this->expression instanceof AliasedExpression
 			? $this->expression->getExpression()
 			: $this->expression;
 
-		if ($expression instanceof ComputedNode) {
+		if ($expression instanceof RepresentationNode) {
 			return $expression;
 		}
 
@@ -154,7 +155,7 @@ final readonly class SelectionItem
 		return new self($this->expression, tags: $this->tags, meta: array_merge($this->meta, $meta));
 	}
 
-	public function withExpression(ValueExpressionInterface|AliasedExpression|StarExpression|ComputedNode $expression): self
+	public function withExpression(ValueExpressionInterface|AliasedExpression|StarExpression|ComputedNode|RelationFieldSelection $expression): self
 	{
 		return new self($expression, tags: $this->tags, meta: $this->meta);
 	}
