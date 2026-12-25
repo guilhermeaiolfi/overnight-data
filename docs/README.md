@@ -25,9 +25,9 @@ Accepted lasting choices (rationale + consequences):
 - [`architecture/decisions/0001-database-adapter-boundary.md`](./architecture/decisions/0001-database-adapter-boundary.md): Database adapter boundary and compilation target.
 - [`architecture/decisions/0002-fetch-loadbranch-vs-place-schema.md`](./architecture/decisions/0002-fetch-loadbranch-vs-place-schema.md): Fetch (`LoadBranch`) vs path (`RepresentationSchema`); living detail in [`orm/representation-schema.md`](./orm/representation-schema.md).
 
-Open designs (not done until accepted and built). Closed proposals live under [`architecture/proposals/archive/`](./architecture/proposals/archive/).
+Implementation notes and open design questions. Older proposals live under [`architecture/proposals/archive/`](./architecture/proposals/archive/).
 
-- [Reusable representation schema](./architecture/proposals/0001-representation-schema-as-reusable-model.md) covers reopening and the remaining question of projection memoization.
+- [Reusable representation schema](./architecture/proposals/0001-representation-schema-as-reusable-model.md) describes reopening and reuse of unchanged projections.
 - [Representation nodes and their sources](./architecture/proposals/0004-representation-nodes-and-sources.md) covers item identity, structural sources, computed nodes and deferred destination paths.
 
 ## Definitions

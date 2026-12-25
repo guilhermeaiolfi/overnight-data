@@ -1,6 +1,6 @@
 # Proposal 0001: RepresentationSchema as reusable query model
 
-Status: **Proposed** — schema model landed; remaining work is reopen + compile memoization.
+**Implemented.** Queries reopen from a sealed schema and can reuse unchanged projection levels. The design below records the original proposal. See [the implementation decisions](./0004-representation-nodes-and-sources.md#decisions-after-implementation) and [reopening tests](../../../tests/Query/Schema/RepresentationSchemaReopenTest.php).
 
 **Canonical living model:** [`docs/orm/representation-schema.md`](../../orm/representation-schema.md) (path-as-index, Public/Implicit, expressions, path-first assemble).
 
@@ -18,7 +18,7 @@ These were Phase 1 of the original write-up and now live in the schema spec and 
 - Session sync walks fields + relations only; expression paths are ignored
 - Recursive nested schemas with the same node kinds as root (proposal 0002)
 
-`SelectQuery::projection()` compiles that graph today. It is **not** memoized, and `query()` does not accept a schema.
+`SelectQuery::projection()` compiles that graph. A subsequent call can return the same sealed instance while selections and child nodes remain unchanged.
 
 ## Problem
 
@@ -45,14 +45,11 @@ query($model)->where(...)->orderBy(...)->limit(20)->fetchAll();
 $session->update($dto, $model);
 ```
 
-Today:
+Before reopening was implemented, callers had three separate tools.
 
 - `Collection` = table definition (not a select shape).
 - `SelectQuery` = full read intent including `where` / `order` / `limit` (ephemeral, not a shared model).
 - `RepresentationSchema` via `projection()` = path + write provenance, including expressions.
-- There is no schema → query reopen; compilation is uncached across calls.
-
-There is no first-class “define this result structure once, vary only conditions” artifact.
 
 ## Goals (remaining)
 
@@ -197,10 +194,10 @@ Resolved from the living spec (not open):
 - [x] A query with field + expression + relation selections compiles to one `RepresentationSchema` that retains all three kinds.
 - [x] Path collision across field / relation / expression is rejected.
 - [x] `$session->update($dto, $schema)` / sync does not write expression paths.
-- [ ] `query($schema)->where(...)->fetchAll()` returns the same columnar/alias structure as the original select (modulo where).
-- [ ] `projection()` on the same `SelectQuery` instance is memoized.
+- [x] `query($schema)->where(...)->fetchAll()` preserves the selected fields and aliases for reopenable projections.
+- [x] `projection()` can reuse the same schema on an unchanged `SelectQuery`.
 - [x] Docs: this proposal linked from the docs index.
-- [ ] Living docs updated when reopen is built.
+- [x] The living docs describe reopening and its limits.
 
 ## References
 

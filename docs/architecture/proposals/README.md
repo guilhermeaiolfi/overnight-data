@@ -1,8 +1,8 @@
-# Open architecture proposals
+# Architecture proposals
 
 Convention: [`../README.md`](../README.md). Closed designs: [`archive/`](./archive/).
 
-| Proposal | Remaining work |
+| Proposal | Status |
 |---|---|
-| [`0001-representation-schema-as-reusable-model.md`](./0001-representation-schema-as-reusable-model.md) | `query($schema)` reopen and `projection()` memoization |
-| [0004 — Representation nodes and their sources](./0004-representation-nodes-and-sources.md) | Review the implemented node contracts and decide whether extensions need additional source mappings |
+| [0001 — Reusable representation schemas](./0001-representation-schema-as-reusable-model.md) | Reopening and reuse of unchanged projections are implemented |
+| [0004 — Representation nodes and their sources](./0004-representation-nodes-and-sources.md) | Structural selection, item identity, deferred resolution and atomic publication are implemented. A general third-party node protocol remains open. |
