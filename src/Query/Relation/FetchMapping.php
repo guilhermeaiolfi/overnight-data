@@ -210,13 +210,7 @@ final class FetchMapping
 
 			$key = $field->getSourcePathKey();
 			$this->sources[spl_object_id($branch)][$key] ??= $this->resolveFlatSource($branch, $sourcePath);
-			$alias = $this->ensureField($branch, $fieldName, $key);
-			$valueKey = '@' . $alias;
-			$this->columnsByBranch[spl_object_id($branch)][$branch->getRepresentationSchema()->getRepresentedSourceKey()][$valueKey] = $alias;
-			$this->pathBindings[spl_object_id($branch)][$path] = [
-				'valueKey' => $valueKey,
-				'childPath' => null,
-			];
+			$this->bindProjectedColumn($branch, $path, $this->ensureField($branch, $fieldName, $key));
 
 			return;
 		}
@@ -304,10 +298,16 @@ final class FetchMapping
 			$map = $map->with($originSource, $targetSource);
 		}
 
-		$rebound = $expression->rebind($map);
-		$alias = $this->nextSqlAlias();
-		$valueKey = '@' . $alias;
-		$this->recordExpression($branch->getQuery(), $alias, $rebound);
+		$this->bindProjectedColumn($branch, $path, $this->allocateColumn($branch->getQuery(), $expression->rebind($map)));
+	}
+
+	/** Flat joins and expressions share the row with logical fields. No prefix is reserved. */
+	private function bindProjectedColumn(LoadBranch $branch, string $path, string $alias): void
+	{
+		$valueKey = $alias;
+		while ($branch->getCollection()->hasField($valueKey)) {
+			$valueKey = $this->nextSqlAlias();
+		}
 		$this->columnsByBranch[spl_object_id($branch)][$branch->getRepresentationSchema()->getRepresentedSourceKey()][$valueKey] = $alias;
 		$this->pathBindings[spl_object_id($branch)][$path] = [
 			'valueKey' => $valueKey,

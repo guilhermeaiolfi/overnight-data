@@ -7,13 +7,37 @@ namespace Tests\ON\Data\Query;
 use ON\Data\Database\QueryExecutorInterface;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
+use ON\Data\ORM\Persistence\Session;
 use ON\Data\Query\SelectQuery;
+use function ON\Data\Query\x;
+use ON\Database\Database;
+use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
 use stdClass;
 use Tests\ON\Data\Support\StubQueryRowProjector;
 
 final class InternalSelectionPublicOutputTest extends TestCase
 {
+	#[RequiresPhpExtension('pdo_sqlite')]
+	public function testExpressionAndFieldNamesNeverShareAnExecutionSlot(): void
+	{
+		$definitions = new Definitions();
+		$users = $definitions->collection('users')->primaryKey('id');
+		$users->field('id', 'int');
+		$users->field('@c0', 'string')->column('name');
+		$users->field('c0', 'string')->column('email');
+		$registry = $definitions->build();
+		$db = Database::sqliteMemory();
+		$db->sql('CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, email TEXT)');
+		$db->sql("INSERT INTO users VALUES (1, 'Ada', 'ada@example.org')");
+		$session = new Session($db, $registry);
+		$query = $session->query($registry->getCollection('users'));
+		$query->select(x()->literal('hello')->as('@0'), '@c0', 'c0');
+		$user = $query->to(stdClass::class)->writable($session)->fetchOne();
+
+		self::assertSame(['@0' => 'hello', '@c0' => 'Ada', 'c0' => 'ada@example.org'], get_object_vars($user));
+	}
+
 	public function testImplicitIdentityColumnsNeverLeakIntoFetchAllOutput(): void
 	{
 		$query = $this->queryWithImplicitIdentity();
