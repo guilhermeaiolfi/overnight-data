@@ -12,6 +12,7 @@ use ON\Data\ORM\Persistence\Session;
 use ON\Data\Policy\AllowAllPolicy;
 use ON\Data\Policy\Exception\AccessDeniedException;
 use ON\Data\Query\Exception\RelationSelectionException;
+use ON\Data\Query\Exception\UnknownQueryMemberException;
 use ON\Data\Schema\CollectionNode;
 use ON\Data\Schema\ComputedNode;
 use ON\Data\Schema\Exception\InvalidSchemaException;
@@ -307,6 +308,37 @@ final class RelationFieldTest extends TestCase
 		$query->tags->select('position');
 		$this->expectException(AccessDeniedException::class);
 		$query->fetchOne(1);
+	}
+
+	#[TestWith([false])]
+	#[TestWith([true])]
+	public function testFluentMembershipReferenceKeepsItsSourceAcrossCopiesAndReopening(bool $writable): void
+	{
+		[$query, $session, $db] = $this->fixture($writable);
+		$tags = $query->tags;
+		$position = $tags->position;
+		$tags->select($tags->name, $position->as('rank'));
+		self::assertSame([['name' => 'PHP', 'rank' => 1]], $query->copy()->fetchOne(1)['tags']);
+		$runtime = DataRuntime::fromDatabase($db);
+		$schema = $query->projection();
+		$post = $runtime->query($schema)->to(stdClass::class)->writable($session)->fetchOne(2);
+		$post->tags[0]->rank = 7;
+		self::assertTrue($session->flush());
+		$tags->select($position);
+		self::assertSame([['position' => $writable ? 7 : 4]], $query->fetchOne(2)['tags']);
+		self::assertSame([['position' => 1]], $query->fetchOne(1)['tags']);
+
+		$this->expectException(AccessDeniedException::class);
+		$runtime->forUser('reader')->query($schema)->fetchOne(1);
+	}
+
+	#[TestWith(['postId'])]
+	#[TestWith(['sort_position'])]
+	public function testFluentMembershipReferencesRequireExplicitLogicalExposure(string $field): void
+	{
+		[$query] = $this->fixture();
+		$this->expectException(UnknownQueryMemberException::class);
+		$query->tags->select($query->tags->$field->as('rank'));
 	}
 
 	public function testUnexposedFieldIsUnavailable(): void

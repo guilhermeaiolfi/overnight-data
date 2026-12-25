@@ -477,27 +477,17 @@ final class RelationRef implements QuerySourceInterface
 			}
 
 			if (is_string($expression)) {
-				if (! $this->hasFixedTarget()) {
-					if (in_array('', explode('.', $expression), true)) {
-						throw RelationSelectionException::invalidRelationFieldName($this->getPath(), $expression);
-					}
-					if (! isset($seenOwnFields[$expression])) {
-						$normalized[] = new FieldNode($expression);
-						$seenOwnFields[$expression] = true;
-					}
-
+				if (trim($expression) === '' || in_array('', explode('.', $expression), true)) {
+					throw RelationSelectionException::invalidRelationFieldName($this->getPath(), $expression);
+				}
+				if (isset($seenOwnFields[$expression])) {
 					continue;
 				}
-				$fieldName = $this->normalizeSelectedFieldName($expression);
-
-				if (isset($seenOwnFields[$fieldName])) {
-					continue;
-				}
-
-				$seenOwnFields[$fieldName] = true;
-				$normalized[] = $this->getCollection()->hasField($fieldName)
-					? $this->field($fieldName)->as($fieldName)
-					: new FieldNode($fieldName);
+				$seenOwnFields[$expression] = true;
+				$field = $this->hasFixedTarget()
+					? $this->selectionField($expression) ?? throw RelationSelectionException::unknownRelationField($this->getPath(), $expression)
+					: new FieldNode($expression);
+				$normalized[] = $field instanceof FieldRef ? $field->as($expression) : $field;
 
 				continue;
 			}
@@ -658,9 +648,9 @@ final class RelationRef implements QuerySourceInterface
 		return $this;
 	}
 
-	public function __get(string $name): FieldRef|self
+	public function __get(string $name): FieldRef|FieldNode|self
 	{
-		return $this->resolveCollectionMember($this->getCollection(), $name);
+		return $this->selectionField($name) ?? $this->resolveCollectionMember($this->getCollection(), $name);
 	}
 
 	/**
@@ -710,21 +700,17 @@ final class RelationRef implements QuerySourceInterface
 		return $expression;
 	}
 
-	private function normalizeSelectedFieldName(string $fieldName): string
+	/** Intermediate fields are selectable, but cannot act as SQL columns on the destination. */
+	private function selectionField(string $name): FieldRef|FieldNode|null
 	{
-		if (trim($fieldName) === '') {
-			throw RelationSelectionException::invalidRelationFieldName($this->getPath(), $fieldName);
+		$source = $this->getRelationPath()->fieldSource($name);
+		if ($source === null) {
+			return null;
 		}
 
-		if ($this->getRelationPath()->exposedField($fieldName) !== null) {
-			return $fieldName;
-		}
-
-		if (! $this->getCollection()->hasField($fieldName)) {
-			throw RelationSelectionException::unknownRelationField($this->getPath(), $fieldName);
-		}
-
-		return $this->getCollection()->getField($fieldName)->getName();
+		return $source['step'] === null
+			? $this->field($name)
+			: new FieldNode($source['collection']->getField($name));
 	}
 
 	public function getLoader(): LoaderInterface

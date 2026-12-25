@@ -2,6 +2,8 @@
 
 ## Compiled representation nodes
 
+An explicitly exposed membership field now supports `$tags->select($tags->position->as('rank'))`. The reference is a selection node. SQL expressions still refer to fields of the destination. `RelationPath::fieldSource()` replaces `exposedField()` and resolves both destination and exposed fields.
+
 Use `ON\Data\Definition\Relation\RelationPath` in place of `Schema\RelationOrigin`. On `RelationRef` and `RepresentationRelationSchema`, use `getRelationPath()` in place of `getOrigin()`. When constructing `RepresentationRelationSchema`, rename the argument `origin:` to `relationPath:`. The same rename applies to `FieldNode::bind()` and `RepresentationSchema::addObject()`. Structural path errors raise `RelationException`.
 
 - `resolveStep($index, $sourceValues)` replaces `link()`. Provide the step's source row for dynamic targets. The eager `fixedLinks()` method is removed. Use `navigationPath()` for key-based traversal and `ownerKeyPairing()` for the owner's correlation keys.

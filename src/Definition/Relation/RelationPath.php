@@ -59,10 +59,16 @@ final readonly class RelationPath
 		return array_values($collections);
 	}
 
-	/** @return array{step: int, writable: bool}|null */
-	public function exposedField(string $name): ?array
+	/**
+	 * Resolve a logical selection against the destination and explicit exposures along the path.
+	 * A null step means the destination. Earlier steps retain their role even on self-relations.
+	 *
+	 * @return array{collection: CollectionInterface, step: ?int, writable: bool}|null
+	 */
+	public function fieldSource(string $name): ?array
 	{
-		$field = null;
+		$result = $this->resultCollection();
+		$source = $result->hasField($name) ? ['collection' => $result, 'step' => null, 'writable' => true] : null;
 		foreach ($this->steps as $index => $step) {
 			if (! $step instanceof RelationResultSourceInterface) {
 				continue;
@@ -71,13 +77,17 @@ final readonly class RelationPath
 			if (! isset($fields[$name])) {
 				continue;
 			}
-			if ($field !== null || $this->resultCollection()->hasField($name)) {
+			if ($source !== null || $result->hasRelation($name)) {
 				throw new RelationException("Ambiguous exposed field '{$name}'.");
 			}
-			$field = ['step' => $index, 'writable' => $fields[$name]];
+			$collection = $this->resolveStep($index)->target;
+			if (! $collection->hasField($name)) {
+				throw new RelationException("Unknown exposed field '{$name}' on '{$collection->getName()}'.");
+			}
+			$source = ['collection' => $collection, 'step' => $index, 'writable' => $fields[$name]];
 		}
 
-		return $field;
+		return $source;
 	}
 
 	/** Default field source. A selected field may explicitly bind an earlier step. */

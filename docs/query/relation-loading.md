@@ -80,6 +80,15 @@ $posts->manyToMany('tags', 'tags')->innerKey('id')->outerKey('id')
 $query->tags->select('name', 'position', 'addedAt');
 ```
 
+Use the same property syntax to alias an exposed field in a selection.
+
+```php
+$tags = $query->tags;
+$tags->select($tags->name, $tags->position->as('rank'));
+```
+
+The alias changes the output name only. The exposed reference selects a logical field on the membership. It does not provide a SQL expression for filtering or ordering the target.
+
 The default selection still returns only visible target fields. An exposed name must be unambiguous on the target. Membership keys, primary keys and their column aliases cannot be exposed for writing. Read policies on the pivot govern its selected fields. Normal write policies and behaviors still apply.
 
 Selecting a membership field makes each pivot identity a separate list item, even for repeated targets under one owner. Pagination uses that identity before counting items. Each item shares the target record and retains its own membership values. Editing a writable position updates that pivot, editing the name updates the shared tag, and adding or removing links remains the relation planner's responsibility. This mapping does not supply attributes for newly attached links.

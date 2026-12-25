@@ -82,7 +82,7 @@ $rows = $runtime->query($schema)->fetchAll();
 
 `CollectionNode` takes a fixed to-many relation. Its origin describes iteration and the default record. `FieldNode` accepts a logical name, a to-one path or a field definition checked against its owner. `ObjectNode` can nest fields, computations and other objects. Use a local name without dots for a grouped child. A group preserves each field's write policy.
 
-`getNodes()` returns the ordered shape. `getBindings()` indexes every bound node in this level. Query assembly, sync and reconciliation use the same `getGroupedPaths()` segments for object and array groups. A flat alias containing a dot stays a single key. Use `new FieldNode('position', as: 'rank')` to select an exposed field under another name. The bound field at `$schema->getRelation('tags')->getRelatedSchema()->getField('membership.position')` belongs to post_tags. Changing the group name leaves the source path unchanged. See the [round-trip tests](../../tests/ORM/Persistence/RelationFieldTest.php).
+`getNodes()` returns the ordered shape. `getBindings()` indexes every bound node in this level. Query assembly, sync and reconciliation use the same `getGroupedPaths()` segments for object and array groups. A flat alias containing a dot stays a single key. Use `$tags->select($tags->position->as('rank'))` to alias an exposed field in a query, or `'rank' => new FieldNode('position')` in a named child map. The bound field at `$schema->getRelation('tags')->getRelatedSchema()->getField('membership.position')` belongs to post_tags. Changing the group name leaves the source path unchanged. See the [round-trip tests](../../tests/ORM/Persistence/RelationFieldTest.php).
 
 ### Rules
 

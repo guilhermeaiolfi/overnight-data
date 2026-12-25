@@ -34,8 +34,8 @@ final class DeferredSelection
 
 				continue;
 			}
-			if (! isset($parts[1]) && ($collection->hasField($name)
-				|| ($level instanceof RelationRef && $level->getRelationPath()->exposedField($name) !== null))) {
+			if (! isset($parts[1]) && ($level instanceof RelationRef
+				? $level->getRelationPath()->fieldSource($name) !== null : $collection->hasField($name))) {
 				$fields[] = $level instanceof RelationRef ? $name : $level->field($name);
 
 				continue;
