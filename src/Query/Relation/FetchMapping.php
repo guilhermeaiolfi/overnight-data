@@ -375,7 +375,7 @@ final class FetchMapping
 		// An expression can vary between two items that share a destination.
 		$schema = $branch->getRepresentationSchema();
 		if ($schema->getRepresentedPath() !== [] && $schema->getSource([]) !== null) {
-			if ($expression instanceof AggregateExpression) {
+			if (AggregateExpression::containsAggregateAtCurrentLevel($expression)) {
 				throw UnsupportedQueryException::forReason('A grouped aggregate cannot supply a per-item value.');
 			}
 			$this->itemExpressions[spl_object_id($branch)][$path] = $alias;

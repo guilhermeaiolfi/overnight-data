@@ -18,6 +18,7 @@ use ON\Data\Query\Relation\RelationLoadBranch;
 use ON\Data\Query\Relation\RelationRef;
 use ON\Data\Query\Relation\ResultRecord;
 use ON\Data\Query\SelectQuery;
+use function ON\Data\Query\x;
 
 final class M2MLoader extends AbstractLoader
 {
@@ -104,6 +105,13 @@ final class M2MLoader extends AbstractLoader
 		$throughSource->preserveParentWhenScoped($toPivot->target, $toTarget->target);
 
 		RelationKeyQuery::addJoinConditions($toPivot->keys, $throughSource, $source);
+		// A LEFT JOIN to an invisible target would still expose the item's fields.
+		// Match the item only when its destination participates in this read.
+		if ($throughSource->effectiveType($query->getScopeContext()) === JoinType::LEFT) {
+			$visible = $query->related($toTarget->target)->select(...$toTarget->keys->getRightFields());
+			RelationKeyQuery::correlateRightToLeft($toTarget->keys, $visible, $visible, $throughSource);
+			$throughSource->on(x()->exists($visible));
+		}
 
 		$target = $query->join(
 			$toTarget->target,

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\ORM\Persistence;
 
+use ON\Data\Database\Exception\UnsupportedQueryException;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Definitions;
 use ON\Data\Mapper\Attribute\MapCollection;
@@ -11,6 +12,8 @@ use ON\Data\Mapper\Attribute\MapFrom;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\ORM\Reconciliation\ReconciliationIssueKind;
 use ON\Data\Query\Exception\RelationSelectionException;
+use ON\Data\Query\Scope\Scope;
+use ON\Data\Query\Scope\ScopeSet;
 use function ON\Data\Query\x;
 use ON\Data\Schema\ObjectSelection;
 use ON\Data\Schema\RelationLoadKnowledge;
@@ -53,6 +56,26 @@ final class OrderProductsTest extends TestCase
 			self::assertStringContainsString('products', $error->getMessage());
 		}
 		self::assertSame([], $session->records()->recordsOf($orders->getCollection()));
+	}
+
+	public function testAnExposedPredicateCannotMatchAnOutOfScopeProduct(): void
+	{
+		[$orders, , $db] = $this->fixture();
+		$source = $orders->getCollection();
+		$products = $source->getRegistry()->getCollection('products');
+		$scope = new Scope('hidden', static fn ($product) => $product->field('id')->gt(10));
+		$query = DataRuntime::fromDatabase($db)->withScopes(ScopeSet::empty()->with($products, $scope))->query($source);
+		$query->select('id')->where($query->products->quantity->eq(5));
+		self::assertSame([], $query->fetchAll());
+	}
+
+	public function testNestedAggregateCannotCollapseTwoItemsIntoOneExpression(): void
+	{
+		[$orders] = $this->fixture();
+		$products = $orders->products;
+		$products->select('name', x()->add($products->quantity->sum(), 1)->as('total'));
+		$this->expectException(UnsupportedQueryException::class);
+		$orders->fetchOne(1);
 	}
 
 	public function testRelationAliasCannotHideAnExposedField(): void
