@@ -513,11 +513,11 @@ final class WritableProjectionHydratorTest extends TestCase
 		];
 		$first = (object) $rows[0];
 		$second = (object) $rows[1];
-		$fetch = static fn (array $row) => FetchedRow::fromFlat($schema, $row);
+		$fetch = static fn (array $row, object $dto) => FetchedRow::fromFlat($schema, $row, $dto);
 		$session = SqliteMemoryHarness::create()->database->session();
 
 		try {
-			$session->track($query, $schema, array_map($fetch, $rows), [$first, $second]);
+			$session->track($query, $schema, array_map($fetch, $rows, [$first, $second]));
 			self::fail('Conflicting aliases must be rejected.');
 		} catch (RuntimeException $exception) {
 			self::assertStringContainsString("disagree on field 'name'", $exception->getMessage());
@@ -528,7 +528,7 @@ final class WritableProjectionHydratorTest extends TestCase
 		self::assertSame([], $session->records()->recordsOf($users));
 
 		$rows[1]['managerName'] = $second->managerName = 'Grace';
-		$session->track($query, $schema, array_map($fetch, $rows), [$first, $second]);
+		$session->track($query, $schema, array_map($fetch, $rows, [$first, $second]));
 
 		self::assertNotNull($session->representations->trackedOf($first));
 		self::assertNotNull($session->representations->trackedOf($second));
@@ -550,11 +550,11 @@ final class WritableProjectionHydratorTest extends TestCase
 		];
 		$first = (object) $rows[0];
 		$second = (object) $rows[1];
-		$fetch = static fn (array $row) => FetchedRow::fromFlat($schema, $row);
+		$fetch = static fn (array $row, object $dto) => FetchedRow::fromFlat($schema, $row, $dto);
 		$session = SqliteMemoryHarness::create()->database->session();
 
 		try {
-			$session->track($query, $schema, array_map($fetch, $rows), [$first, $second]);
+			$session->track($query, $schema, array_map($fetch, $rows, [$first, $second]));
 			self::fail('Expected the second row without an identity to be rejected.');
 		} catch (RuntimeException $exception) {
 			self::assertStringContainsString('missing primary key identity', $exception->getMessage());
@@ -565,7 +565,7 @@ final class WritableProjectionHydratorTest extends TestCase
 		self::assertSame([], $session->records()->recordsOf($users));
 
 		$rows[1]['id'] = $second->id = 2;
-		$session->track($query, $schema, array_map($fetch, $rows), [$first, $second]);
+		$session->track($query, $schema, array_map($fetch, $rows, [$first, $second]));
 
 		self::assertNotNull($session->representations->trackedOf($first));
 		self::assertNotNull($session->representations->trackedOf($second));
@@ -621,7 +621,7 @@ final class WritableProjectionHydratorTest extends TestCase
 		array $sourceRow,
 		Session $session,
 	): TrackedRepresentation {
-		$session->track(new SelectQuery($schema->getCollection()), $schema, [FetchedRow::fromFlat($schema, $sourceRow)], [$object]);
+		$session->track(new SelectQuery($schema->getCollection()), $schema, [FetchedRow::fromFlat($schema, $sourceRow, $object)]);
 		$tracked = $session->representations->trackedOf($object);
 		self::assertInstanceOf(TrackedRepresentation::class, $tracked);
 

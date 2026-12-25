@@ -58,7 +58,7 @@ final class FetchedRow
 	 * Direct executor results use selection aliases and need no relation assembly.
 	 * @param array<string, mixed> $row
 	 */
-	public static function fromFlat(RepresentationSchema $schema, array $row): self
+	public static function fromFlat(RepresentationSchema $schema, array $row, ?object $object = null): self
 	{
 		$sources = [];
 		foreach ($schema->getSources() as $source) {
@@ -70,7 +70,7 @@ final class FetchedRow
 			}
 		}
 
-		return new self($sources);
+		return new self($sources, object: $object);
 	}
 
 	/** @internal Keep a single value even when several output paths select the same field. */

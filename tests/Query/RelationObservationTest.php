@@ -275,12 +275,12 @@ final class RelationObservationTest extends TestCase
 		$handler->method('prepare')->willReturnCallback(static fn (SelectQuery $query) => $query->projection());
 		$tracked = [];
 		$handler->expects(self::once())->method('track')->willReturnCallback(
-			static function ($query, $schema, array $fetched, array $objects, array $observations) use (&$tracked): void {
+			static function ($query, $schema, array $fetched, array $observations) use (&$tracked): void {
 				$byCollection = [];
 				foreach ($observations as $observation) {
 					$byCollection[$observation['collection']->getName()] = $observation;
 				}
-				$tracked = [$objects, $fetched, $byCollection];
+				$tracked = [array_column($fetched, 'object'), $fetched, $byCollection];
 			},
 		);
 		$query->to(stdClass::class)->writable($handler);

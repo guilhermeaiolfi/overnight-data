@@ -201,7 +201,6 @@ final class CountingWritableHandler implements WritableResultHandler
 		SelectQuery $query,
 		RepresentationSchema $schema,
 		array $rows,
-		array $objects,
 		array $observations,
 	): void {
 		++$this->trackCalls;

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ON\Data\ORM\Representation;
 
 use function array_key_exists;
+use Closure;
 use function count;
 use function implode;
 use InvalidArgumentException;
@@ -41,45 +42,46 @@ final readonly class WritableProjectionHydrator
 
 	/**
 	 * @param list<FetchedRow> $rows
-	 * @param list<object> $objects
 	 */
 	public function track(
 		SelectQuery $query,
 		RepresentationSchema $schema,
 		array $rows,
-		array $objects,
 		array $observations,
 	): void {
-		if (count($rows) !== count($objects)) {
-			throw new RuntimeException('Expected one fetched row per object.');
-		}
+		$slots = [];
 		$batch = new ReadBatch($this->session->records());
 		foreach ($rows as $row) {
-			$this->collectSources($batch, $schema, $row);
+			$this->collectSources($batch, $slots, $schema, $row);
 		}
 		foreach ($observations as $observation) {
 			$this->session->bindCollection($observation['collection']);
 			$batch->observe($observation);
 		}
-		$batch->publish();
+		$records = $batch->publish();
 		unset($batch);
 
 		$coverage = [];
 		$this->collectCoverage($query, $schema, $coverage);
-		foreach ($objects as $index => $object) {
-			$row = $rows[$index] ?? throw new RuntimeException("Missing fetched row for object at index {$index}.");
-			$this->hydrateObject($object, $schema, $row, $coverage);
+		$resolve = static function (FetchedRow $row, int|string $key) use ($slots, $records): ?Record {
+			$slot = $slots[spl_object_id($row)][$key] ?? null;
+
+			return $slot === null ? null : $records[$slot];
+		};
+		foreach ($rows as $row) {
+			$object = $row->object ?? throw new RuntimeException('Writable result requires a mapped object.');
+			$this->hydrateObject($object, $schema, $row, $coverage, $resolve);
 		}
 	}
 
 	/** Collect from the executed selection, even when mapping omits a child property. */
-	private function collectSources(ReadBatch $batch, RepresentationSchema $schema, FetchedRow $row): void
+	private function collectSources(ReadBatch $batch, array &$slots, RepresentationSchema $schema, FetchedRow $row): void
 	{
 		foreach ($schema->getSources() as $source) {
 			$fields = $row->sources[$source->getPathKey()] ?? [];
 			$collection = $source->getCollection();
 			if ($collection->hasPrimaryKey() && extractKeyTuple($collection->getPrimaryKey(), $fields) !== null) {
-				$batch->add($this->session->bindCollection($collection), $fields);
+				$slots[spl_object_id($row)][$source->getPathKey()] = $batch->add($this->session->bindCollection($collection), $fields);
 
 				continue;
 			}
@@ -102,10 +104,10 @@ final readonly class WritableProjectionHydrator
 			}
 			$childSchema = $schema->getRelation($path)->getRelatedSchema();
 			if ($children instanceof FetchedRow) {
-				$this->collectSources($batch, $childSchema, $children);
+				$this->collectSources($batch, $slots, $childSchema, $children);
 			} else {
 				foreach ($children as $child) {
-					$this->collectSources($batch, $childSchema, $child);
+					$this->collectSources($batch, $slots, $childSchema, $child);
 				}
 			}
 		}
@@ -143,6 +145,7 @@ final readonly class WritableProjectionHydrator
 	}
 
 	/**
+	 * @param null|Closure(FetchedRow, int|string): ?Record $resolve
 	 * @param array<int, RelationCoverage>|null $loads Absent for external adoption.
 	 */
 	private function hydrateObject(
@@ -150,6 +153,7 @@ final readonly class WritableProjectionHydrator
 		RepresentationSchema $schema,
 		?FetchedRow $row = null,
 		?array $loads = null,
+		?Closure $resolve = null,
 		?Key $explicitRootKey = null,
 		?RepresentationSource $occurrenceSource = null,
 	): TrackedRepresentation {
@@ -180,9 +184,8 @@ final readonly class WritableProjectionHydrator
 		$sources = $schema->getSources();
 		foreach ($sources as $source) {
 			$key = $source->getPathKey();
-			$fields = $row?->sources[$key] ?? [];
 			$record = $row !== null
-				? $this->bindFetched($source, $fields)
+				? $resolve($row, $key)
 				: $this->bindAdopted($source, $properties, $explicitRootKey);
 			// Reusing a mapped object must never substitute its old identity for a fetched one.
 			if ($existing !== null && $existing->recordForSourceKey($key) !== $record) {
@@ -265,7 +268,7 @@ final readonly class WritableProjectionHydrator
 						continue;
 					}
 					$memberClass ??= $item::class;
-					$child = $this->hydrateObject($item, $childSchema, $childRow, $loads, occurrenceSource: $childOccurrenceSource);
+					$child = $this->hydrateObject($item, $childSchema, $childRow, $loads, $resolve, occurrenceSource: $childOccurrenceSource);
 					$childRecords[] = $child->rootRecord();
 				}
 				if ($coverage === RelationCoverage::Unknown && $childRecords !== []) {
@@ -292,7 +295,7 @@ final readonly class WritableProjectionHydrator
 			$deferredSingular = $row === null && is_object($targetObj)
 				&& $this->shouldDeferUnidentifiedChild($targetObj, $childSchema);
 			$targetRec = (is_object($targetObj) && ! $deferredSingular)
-				? $this->hydrateObject($targetObj, $childSchema, $children, $loads, occurrenceSource: $childOccurrenceSource)->rootRecord()
+				? $this->hydrateObject($targetObj, $childSchema, $children, $loads, $resolve, occurrenceSource: $childOccurrenceSource)->rootRecord()
 				: null;
 			if ($targetRec !== null && $coverage === RelationCoverage::Unknown) {
 				$coverage = RelationCoverage::Full;
@@ -329,16 +332,6 @@ final readonly class WritableProjectionHydrator
 			));
 		}
 		$seen[$id][$key] = ['path' => $field->getPath(), 'value' => $value];
-	}
-
-	/** @param array<string, mixed> $fields */
-	private function bindFetched(RepresentationSource $source, array $fields): ?Record
-	{
-		$collection = $source->getCollection();
-		$key = $collection->hasPrimaryKey() ? $collection->getPrimaryKey() : [];
-		$tuple = $key === [] ? null : extractKeyTuple($key, $fields);
-
-		return $tuple === null ? null : $this->session->records()->findUnique($collection, $key, $tuple);
 	}
 
 	/** @param array<string, mixed> $properties */

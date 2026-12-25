@@ -136,11 +136,35 @@ final class LoadRuntime
 
 	public function fetchAll(): array
 	{
+		return $this->fetchRows(false);
+	}
+
+	public function fetchOne(): ?array
+	{
+		return $this->fetchRows(true)[0] ?? null;
+	}
+
+	/** @return list<array<string, mixed>> */
+	private function fetchRows(bool $single): array
+	{
 		$this->fetchedRows = null;
 		$this->observationBuffers = [];
+		$assemble = $this->rootQuery->needsRowAssemble();
+		if ($assemble) {
+			$this->prepare();
+		}
 
-		if (! $this->rootQuery->needsRowAssemble()) {
+		if ($single) {
+			$row = $this->executor->fetchOne($this->rootQuery);
+			if ($row === null) {
+				return [];
+			}
+			$rows = $assemble ? $this->rowsForFirstRoot($row) : [$row];
+		} else {
 			$rows = $this->executor->fetchAll($this->rootQuery);
+		}
+
+		if (! $assemble) {
 			if ($this->includeIdentity && $this->schema !== null) {
 				$this->fetchedRows = array_map(fn (array $row) => FetchedRow::fromFlat($this->schema, $row), $rows);
 			}
@@ -148,22 +172,17 @@ final class LoadRuntime
 			return $rows;
 		}
 
-		$this->prepare();
-		$rows = $this->executor->fetchAll($this->rootQuery);
-
-		if ($this->rootBranch->getChildren() === []) {
-			if ($this->flatKeys !== []) {
-				foreach ($rows as $row) {
-					$this->observeFlatKeys($this->rootBranch, $row);
-				}
-			}
-
-			return $this->storeAssembledRows(
-				$this->outputProcessor->processRoot($this->rootBranch, $rows),
-			);
+		if ($this->rootBranch->getChildren() !== []) {
+			return $this->assembleRecords($rows);
 		}
 
-		return $this->assembleRecords($rows);
+		if ($this->flatKeys !== []) {
+			foreach ($rows as $row) {
+				$this->observeFlatKeys($this->rootBranch, $row);
+			}
+		}
+
+		return $this->storeAssembledRows($this->outputProcessor->processRoot($this->rootBranch, $rows));
 	}
 
 	/** @param list<array<string, mixed>> $rows */
@@ -179,41 +198,6 @@ final class LoadRuntime
 		return $this->storeAssembledRows(
 			$this->outputProcessor->processRoot($this->rootBranch),
 		);
-	}
-
-	public function fetchOne(): ?array
-	{
-		$this->fetchedRows = null;
-		$this->observationBuffers = [];
-
-		if (! $this->rootQuery->needsRowAssemble()) {
-			$row = $this->executor->fetchOne($this->rootQuery);
-			if ($this->includeIdentity && $this->schema !== null && $row !== null) {
-				$this->fetchedRows = [FetchedRow::fromFlat($this->schema, $row)];
-			}
-
-			return $row;
-		}
-
-		$this->prepare();
-		$row = $this->executor->fetchOne($this->rootQuery);
-
-		if ($row === null) {
-			return null;
-		}
-
-		if ($this->rootBranch->getChildren() === []) {
-			$this->observeFlatKeys($this->rootBranch, $row);
-			$public = $this->storeAssembledRows(
-				$this->outputProcessor->processRoot($this->rootBranch, [$row]),
-			);
-
-			return $public[0] ?? null;
-		}
-
-		$public = $this->assembleRecords($this->rowsForFirstRoot($row));
-
-		return $public[0] ?? null;
 	}
 
 	/**

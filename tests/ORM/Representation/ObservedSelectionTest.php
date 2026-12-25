@@ -217,7 +217,7 @@ final class ObservedSelectionTest extends TestCase
 		$dto = (object) ['id' => 1, 'images' => [$child]];
 		$rows = [new FetchedRow(['' => ['id' => 1]], [
 			'images' => [new FetchedRow(['' => ['id' => 14, 'caption' => 'a']], object: $child)],
-		])];
+		], $dto)];
 		$slice = ['fields' => ['postId'], 'values' => [1], 'coverage' => Coverage::Full];
 		$observations = [
 			['collection' => $images, 'rows' => [['id' => 14, 'postId' => 1]], 'slices' => [$slice]],
@@ -225,7 +225,7 @@ final class ObservedSelectionTest extends TestCase
 		];
 
 		try {
-			$session->track($query, $schema, $rows, [$dto], $observations);
+			$session->track($query, $schema, $rows, $observations);
 			self::fail('Only the second observation contains the conflicting tag.');
 		} catch (RuntimeException $error) {
 			self::assertStringContainsString("Ambiguous unique key match on 'tags'", $error->getMessage());
@@ -240,7 +240,7 @@ final class ObservedSelectionTest extends TestCase
 		self::assertNull($store->find($images->getKey(14)));
 
 		$observations[1]['rows'][0]['code'] = 'old';
-		$session->track($query, $schema, $rows, [$dto], $observations);
+		$session->track($query, $schema, $rows, $observations);
 		self::assertSame($owner, $tracker->recordOf($dto));
 		self::assertSame([$tracker->recordOf($child)], $store->findBy($images, ['postId'], [1]));
 		self::assertFalse($previous->has('postId'));
@@ -263,7 +263,7 @@ final class ObservedSelectionTest extends TestCase
 				new FetchedRow(['' => ['id' => 14, 'caption' => 'first']], object: $child),
 				new FetchedRow(['' => ['id' => 16, 'caption' => 'second']], object: $child),
 			],
-		])];
+		], $owner)];
 		$observations = [[
 			'collection' => $images,
 			'rows' => [['id' => 14, 'postId' => 1], ['id' => 16, 'postId' => 1]],
@@ -271,7 +271,7 @@ final class ObservedSelectionTest extends TestCase
 		]];
 
 		try {
-			$session->track($query, $schema, $rows, [$owner], $observations);
+			$session->track($query, $schema, $rows, $observations);
 			self::fail('One mapped child cannot represent two different sources.');
 		} catch (RuntimeException $error) {
 			self::assertStringContainsString('different fetched sources', $error->getMessage());
@@ -286,7 +286,7 @@ final class ObservedSelectionTest extends TestCase
 
 		$second = $rows[0]->relations['images'][1];
 		$second->object = $owner->images[1] = (object) ['id' => 16, 'caption' => 'second'];
-		$session->track($query, $schema, $rows, [$owner], $observations);
+		$session->track($query, $schema, $rows, $observations);
 		self::assertFalse($old->has('postId'));
 		self::assertSame(Coverage::Full, $store->coverage($images, ['postId'], [1]));
 		self::assertSame('first', $session->representations->recordOf($child)->get('caption'));
@@ -307,11 +307,11 @@ final class ObservedSelectionTest extends TestCase
 		$query = $session->query($items)->select('label');
 		$schema = $query->projection();
 		$object = (object) ['label' => 'mapped'];
-		$rows = [new FetchedRow(['' => ['id' => 7, 'label' => null]])];
+		$rows = [new FetchedRow(['' => ['id' => 7, 'label' => null]], object: $object)];
 		$observations = [['collection' => $items, 'rows' => [['id' => 7, 'alias' => 'conflict']], 'slices' => []]];
 
 		try {
-			$session->track($query, $schema, $rows, [$object], $observations);
+			$session->track($query, $schema, $rows, $observations);
 			self::fail('An explicit null must conflict with a different shared value.');
 		} catch (RuntimeException $error) {
 			self::assertStringContainsString('disagree on field', $error->getMessage());
@@ -320,7 +320,7 @@ final class ObservedSelectionTest extends TestCase
 		self::assertNull($session->representations->trackedOf($object));
 
 		unset($observations[0]['rows'][0]['alias']);
-		$session->track($query, $schema, $rows, [$object], $observations);
+		$session->track($query, $schema, $rows, $observations);
 		self::assertSame($record, $session->representations->recordOf($object));
 		self::assertNull($record->get('label'));
 		self::assertNull($record->get('alias'));

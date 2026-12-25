@@ -251,12 +251,11 @@ final class Session implements Hooks, WritableResultHandler
 		SelectQuery $query,
 		RepresentationSchema $schema,
 		array $rows,
-		array $objects,
 		array $observations = [],
 	): void {
 		$this->bindCollection($schema->getCollection());
 		$this->records->atomic(fn () => $this->representations->atomicRead(
-			fn () => $this->hydrator->track($query, $schema, $rows, $objects, $observations),
+			fn () => $this->hydrator->track($query, $schema, $rows, $observations),
 		));
 	}
 

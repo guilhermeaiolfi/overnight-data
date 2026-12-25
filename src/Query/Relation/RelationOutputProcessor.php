@@ -14,8 +14,7 @@ use ON\Data\Schema\RelationNode;
 /**
  * @phpstan-type ProjectedRow array{public: array<string, mixed>, fetched: ?FetchedRow}
  * @phpstan-import-type ChildValue from ResultRecord
- * @phpstan-type HiddenPromotionItem array{value: mixed, fetched: mixed}
- * @phpstan-type HiddenPromotion array{branch: RelationLoadBranch, collection: bool, value: mixed, fetched: mixed, items: array<int|string, HiddenPromotionItem>}
+ * @phpstan-type HiddenPromotion array{branch: RelationLoadBranch, collection: bool, items: array<int|string, ResultRecord|ResultOccurrence>}
  * @phpstan-type HiddenPromotions array<string, HiddenPromotion>
  */
 final readonly class RelationOutputProcessor
@@ -242,19 +241,14 @@ final readonly class RelationOutputProcessor
 			$value = $record->children[$name] ?? ($child->returnsMany() ? [] : null);
 
 			if ($child->getRelationRef()->isVisible()) {
-				$items = $this->projectPromotionItems($child, $value);
-				$first = $items !== [] ? reset($items) : null;
+				$items = [];
+				foreach (is_array($value) ? $value : ($value === null ? [] : [$value]) as $target) {
+					$identity = $target instanceof ResultOccurrence ? $target->identity : spl_object_id($target);
+					$items[$identity] ??= $target;
+				}
 				$promoted[$name] = [
 					'branch' => $child,
 					'collection' => $child->returnsMany(),
-					'value' => $child->returnsMany()
-						? array_column($items, 'value')
-						: ($first['value'] ?? null),
-					'fetched' => $this->includeSources
-						? ($child->returnsMany()
-							? array_column($items, 'fetched')
-							: ($first['fetched'] ?? null))
-						: null,
 					'items' => $items,
 				];
 
@@ -286,8 +280,6 @@ final readonly class RelationOutputProcessor
 				$promoted[$name] = [
 					'branch' => $child,
 					'collection' => $collection,
-					'value' => $collection ? [] : null,
-					'fetched' => $collection ? [] : null,
 					'items' => [],
 				];
 
@@ -307,35 +299,6 @@ final readonly class RelationOutputProcessor
 	}
 
 	/**
-	 * @param ChildValue $value
-	 * @return array<int|string, HiddenPromotionItem>
-	 */
-	private function projectPromotionItems(
-		RelationLoadBranch $branch,
-		ResultRecord|ResultOccurrence|array|null $value,
-	): array {
-		if ($value === null) {
-			return [];
-		}
-
-		$items = [];
-		foreach (is_array($value) ? $value : [$value] as $item) {
-			$identity = $item instanceof ResultOccurrence ? $item->identity : spl_object_id($item);
-			if (isset($items[$identity])) {
-				continue;
-			}
-
-			$projected = $this->buildVisibleRecord($branch, $item);
-			$items[$identity] = [
-				'value' => $projected['public'],
-				'fetched' => $projected['fetched'],
-			];
-		}
-
-		return $items;
-	}
-
-	/**
 	 * @param array<string, mixed> $public
 	 * @param array<string, mixed> $relations
 	 * @param HiddenPromotions $promotions
@@ -351,9 +314,11 @@ final readonly class RelationOutputProcessor
 				throw RelationSelectionException::ambiguousPromotion($parentPath, $name);
 			}
 
-			$public[$name] = $entry['value'];
+			$items = $entry['items'];
+			$value = $entry['collection'] ? array_values($items) : ($items === [] ? null : reset($items));
+			[$public[$name], $childRow] = $this->buildVisibleOutput($entry['branch'], $value);
 			if ($this->includeSources) {
-				$relations[$name] = $entry['fetched'];
+				$relations[$name] = $childRow;
 			}
 		}
 	}
@@ -388,23 +353,13 @@ final readonly class RelationOutputProcessor
 				$target[$name] = [
 					'branch' => $branch,
 					'collection' => true,
-					'value' => [],
-					'fetched' => [],
 					'items' => [],
 				];
 			} elseif ($target[$name]['branch'] !== $branch) {
 				throw RelationSelectionException::ambiguousPromotion($this->promotionPath($branch), $name);
 			}
 
-			foreach ($entry['items'] as $recordId => $item) {
-				if (! isset($target[$name]['items'][$recordId])) {
-					$target[$name]['items'][$recordId] = $item;
-					$target[$name]['value'][] = $item['value'];
-					if ($this->includeSources) {
-						$target[$name]['fetched'][] = $item['fetched'];
-					}
-				}
-			}
+			$target[$name]['items'] += $entry['items'];
 		}
 	}
 

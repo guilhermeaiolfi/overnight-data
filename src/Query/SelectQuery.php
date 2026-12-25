@@ -961,7 +961,7 @@ final class SelectQuery implements QuerySourceInterface
 			if ($fetchedRows === null) {
 				throw new LogicException('Writable execution requires fetched source rows.');
 			}
-			$handler->track($executionQuery, $schema, $fetchedRows, $materialized, $observations);
+			$handler->track($executionQuery, $schema, $fetchedRows, $observations);
 		}
 
 		return $materialized;

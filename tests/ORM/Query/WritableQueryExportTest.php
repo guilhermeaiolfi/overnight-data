@@ -153,8 +153,8 @@ final class WritableQueryExportTest extends TestCase
 		$compilation = $session->prepare($query);
 		$row = new FetchedRow(['' => ['id' => 1, 'name' => 'Ada']], [
 			'posts' => [new FetchedRow(['' => ['id' => 10, 'title' => 'Hello']], object: $post)],
-		]);
-		$session->track($query, $compilation, [$row], [$user]);
+		], $user);
+		$session->track($query, $compilation, [$row]);
 
 		self::assertNotNull($session->representations->trackedOf($user));
 		self::assertNotNull($session->representations->trackedOf($post));
@@ -246,11 +246,11 @@ final class WritableQueryExportTest extends TestCase
 		$session->track($query, $compilation, [
 			new FetchedRow(['' => ['id' => 1, 'name' => 'Ada']], [
 				'posts' => [new FetchedRow(['' => ['id' => 10, 'title' => 'Hello']], object: $first->posts[0])],
-			]),
+			], $first),
 			new FetchedRow(['' => ['id' => 2, 'name' => 'Grace']], [
 				'posts' => [new FetchedRow(['' => ['id' => 11, 'title' => 'World']], object: $second->posts[0])],
-			]),
-		], [$first, $second]);
+			], $second),
+		]);
 
 		$firstState = $session->representations->trackedOf($first);
 		$secondState = $session->representations->trackedOf($second);
@@ -274,7 +274,7 @@ final class WritableQueryExportTest extends TestCase
 		$user = $this->userObject(1, 'Ada');
 		$compilation = $session->prepare($query);
 
-		$session->track($query, $compilation, [new FetchedRow(['' => ['id' => 1, 'name' => 'Ada']])], [$user]);
+		$session->track($query, $compilation, [new FetchedRow(['' => ['id' => 1, 'name' => 'Ada']], object: $user)]);
 
 		self::assertNotNull($session->representations->trackedOf($user));
 		self::assertTrue($session->representations->trackedOf($user)?->schema->hasField('name'));
@@ -288,11 +288,11 @@ final class WritableQueryExportTest extends TestCase
 		$session = $this->session();
 		$schema = $session->prepare($query);
 		$user = $this->userObject(1, 'Ada');
-		$session->track($query, $schema, [new FetchedRow(['' => ['id' => 1, 'name' => 'Ada']])], [$user]);
+		$session->track($query, $schema, [new FetchedRow(['' => ['id' => 1, 'name' => 'Ada']], object: $user)]);
 		$user->name = 'pending';
 
 		try {
-			$session->track($query, $schema, [new FetchedRow(['' => ['id' => 2, 'name' => 'Grace']])], [$user]);
+			$session->track($query, $schema, [new FetchedRow(['' => ['id' => 2, 'name' => 'Grace']], object: $user)]);
 			self::fail('The existing object cannot supply its old identity for a new row.');
 		} catch (RuntimeException $error) {
 			self::assertStringContainsString('different fetched sources', $error->getMessage());
@@ -316,7 +316,7 @@ final class WritableQueryExportTest extends TestCase
 		$this->expectException(RuntimeException::class);
 		$this->expectExceptionMessage("missing primary key identity");
 
-		$session->track($query, $compilation, [new FetchedRow(['' => ['name' => 'Ada']])], [(object) ['id' => 1, 'name' => 'Ada']]);
+		$session->track($query, $compilation, [new FetchedRow(['' => ['name' => 'Ada']], object: (object) ['id' => 1, 'name' => 'Ada'])]);
 	}
 
 	private function userWithPosts(int $userId, string $name, int $postId, string $title): stdClass

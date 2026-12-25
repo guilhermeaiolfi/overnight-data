@@ -49,7 +49,7 @@ final class QuerySourceKeyTest extends TestCase
 
 		$session = SqliteMemoryHarness::create()->database->session($registry);
 		$dto = (object) ['id' => 1, 'name' => $row['name']];
-		$session->track(new SelectQuery($users), $schema, [FetchedRow::fromFlat($schema, $row)], [$dto]);
+		$session->track(new SelectQuery($users), $schema, [FetchedRow::fromFlat($schema, $row, $dto)]);
 		$tracked = $session->representations->trackedOf($dto);
 		self::assertNotNull($tracked);
 		self::assertSame(
