@@ -50,6 +50,9 @@ class Collection extends DefinitionNode implements CollectionInterface
 	private ?array $fieldAliases = null;
 
 	/** @var non-empty-list<string>|null */
+	private ?array $primaryKeyNames = null;
+
+	/** @var non-empty-list<string>|null */
 	private ?array $primaryKeyColumns = null;
 
 	/** @var list<list<string>>|null */
@@ -507,6 +510,9 @@ class Collection extends DefinitionNode implements CollectionInterface
 
 	public function hasPrimaryKey(): bool
 	{
+		if ($this->primaryKeyNames !== null) {
+			return true;
+		}
 		$primaryKey = $this->get('primaryKey');
 
 		return is_array($primaryKey) && $primaryKey !== [];
@@ -514,6 +520,9 @@ class Collection extends DefinitionNode implements CollectionInterface
 
 	public function getPrimaryKey(): array
 	{
+		if ($this->primaryKeyNames !== null) {
+			return $this->primaryKeyNames;
+		}
 		$primaryKey = $this->get('primaryKey');
 		if (! is_array($primaryKey) || $primaryKey === []) {
 			throw new PrimaryKeyNotDefinedException(
@@ -533,6 +542,10 @@ class Collection extends DefinitionNode implements CollectionInterface
 		}
 
 		/** @var non-empty-list<string> $normalized */
+		if ($this->isBuilt()) {
+			$this->primaryKeyNames = $normalized;
+		}
+
 		return $normalized;
 	}
 

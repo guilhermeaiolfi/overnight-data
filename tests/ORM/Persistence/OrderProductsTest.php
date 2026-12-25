@@ -15,6 +15,7 @@ use ON\Data\Query\Exception\RelationSelectionException;
 use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeSet;
 use function ON\Data\Query\x;
+use ON\Data\Schema\ComputedNode;
 use ON\Data\Schema\Exception\InvalidSchemaException;
 use ON\Data\Schema\ObjectSelection;
 use ON\Data\Schema\RelationLoadKnowledge;
@@ -696,6 +697,35 @@ final class OrderProductsTest extends TestCase
 		$pdo->statements = [];
 		self::assertSame([[], [], []], array_column($orders->fetchAll(), 'products'));
 		self::assertCount(2, $pdo->statements);
+	}
+
+	public function testReadOnlySlotsKeepIndependentArraysAndEvaluateComputationsPerAppearance(): void
+	{
+		[$orders] = $this->fixture();
+		$orders->products->select('quantity')->prices->select('amount');
+		$orders->products->manufacturer->select(new class () implements ComputedNode {
+			private int $calls = 0;
+
+			public function inputs(): array
+			{
+				return [];
+			}
+
+			public function getPath(): string
+			{
+				return 'appearance';
+			}
+
+			public function evaluate(array $values): int
+			{
+				return ++$this->calls;
+			}
+		});
+
+		$products = $orders->fetchOne(1)['products'];
+		self::assertSame([1, 2], array_column(array_column($products, 'manufacturer'), 'appearance'));
+		$products[0]['prices'][0]['amount'] = -1;
+		self::assertSame(100, $products[1]['prices'][0]['amount']);
 	}
 
 	public function testWritableSharedRowsReconcileProductAndSlotAcrossBatches(): void

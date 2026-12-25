@@ -78,6 +78,9 @@ final class Load extends LoadBranch
 	/** @var array<int, array<int, ResultRecord>> */
 	private array $matches = [];
 
+	/** @var array<int, int> Number of parents already matched to each shared target. */
+	private array $matchedCounts = [];
+
 	/** @var array<int, array<string, mixed>> */
 	private array $expressions = [];
 
@@ -179,10 +182,18 @@ final class Load extends LoadBranch
 
 		$keys = $this->keys();
 		$tuple = KeyEncoder::extractTuple($keys->getRightFields(), $target->fields());
-		if ($tuple !== null) {
-			foreach ($this->parent->findRecordsByKey($keys->getLeftFields(), $tuple) as $owner) {
-				$this->attach($owner, $target);
-			}
+		if ($tuple === null) {
+			return;
+		}
+
+		// The parent index only appends. A shared target can recur in every SQL chunk.
+		$matches = $this->parent->findRecordsByKey($keys->getLeftFields(), $tuple);
+		$count = count($matches);
+		for ($i = $this->matchedCounts[$target->slot] ?? 0; $i < $count; ++$i) {
+			$this->attach($matches[$i], $target);
+		}
+		if ($count > 1) {
+			$this->matchedCounts[$target->slot] = $count;
 		}
 	}
 

@@ -22,6 +22,9 @@ final class RelationOutputProcessor
 	/** @var array<int, array<int, array>> Branch and target => selected logical source values. */
 	private array $sharedSources = [];
 
+	/** @var array<int, array{ResultRecord, mixed}|false> Last read-only leaf per selection. */
+	private array $lastLeaf = [];
+
 	private bool $includeSources;
 
 	/**
@@ -46,7 +49,7 @@ final class RelationOutputProcessor
 				yield $row['public'];
 			}
 		} finally {
-			$this->sharedSources = [];
+			$this->sharedSources = $this->lastLeaf = [];
 		}
 	}
 
@@ -149,10 +152,14 @@ final class RelationOutputProcessor
 		foreach ($branch->getChildren() as $level) {
 			$child = $level->result;
 			$name = $child->selection->getName();
-			$value = $child->members($record);
-
 			if ($child->selection->isVisible()) {
-				[$public[$name], $childRow] = $this->buildVisibleOutput($child, $value);
+				if (! $this->includeSources && $occurrence !== null && $child->getChildren() === []
+					&& $child->selection->getRelationPath()->destination !== null) {
+					$public[$name] = $this->projectLeaf($child, $record);
+
+					continue;
+				}
+				[$public[$name], $childRow] = $this->buildVisibleOutput($child, $child->members($record));
 				if ($this->includeSources) {
 					$relations[$name] = $childRow;
 				}
@@ -163,12 +170,36 @@ final class RelationOutputProcessor
 			$this->mergePromotions(
 				$public,
 				$relations,
-				$this->collectHiddenOutput($child, $value),
+				$this->collectHiddenOutput($child, $child->members($record)),
 				$promotionParent,
 			);
 		}
 
 		return ['public' => $public, 'fetched' => $this->includeSources ? new FetchedRow($values, $relations, coverage: $branch->relationCoverage($record)) : null];
+	}
+
+	/** Repeated slots share the destination's children. Computations still run per appearance. */
+	private function projectLeaf(Load $child, ResultRecord $owner): mixed
+	{
+		$id = spl_object_id($child);
+		if (! isset($this->lastLeaf[$id])) {
+			foreach ($child->getRepresentationSchema()->getBindings() as $node) {
+				if ($node instanceof ComputedNode) {
+					$this->lastLeaf[$id] = false;
+
+					break;
+				}
+			}
+		} elseif (($this->lastLeaf[$id][0] ?? null) === $owner) {
+			return $this->lastLeaf[$id][1];
+		}
+
+		[$value] = $this->buildVisibleOutput($child, $child->members($owner));
+		if (($this->lastLeaf[$id] ?? null) !== false) {
+			$this->lastLeaf[$id] = [$owner, $value];
+		}
+
+		return $value;
 	}
 
 	/**
