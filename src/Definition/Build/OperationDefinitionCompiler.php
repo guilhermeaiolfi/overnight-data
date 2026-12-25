@@ -12,6 +12,7 @@ use ON\Data\Behavior\RegistryBehavior;
 use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\DefinitionMetadata;
 use ON\Data\Definition\Definitions;
+use ON\Data\Definition\Relation\CollectionContributorInterface;
 use ON\Data\Policy\CollectionPolicyInterface;
 use ON\Data\Support\ServiceResolverInterface;
 use ReflectionClass;
@@ -39,8 +40,9 @@ final class OperationDefinitionCompiler
 		$this->handlers = new BehaviorHandlers($services);
 	}
 
-	public function beforeGenerate(Definitions $definitions): void
+	public function beforeGenerate(DefinitionBuildContext $context): void
 	{
+		$definitions = $context->getDefinitions();
 		// Registry hooks can register other hooks or remove a pending registration.
 		$defined = [];
 		while (true) {
@@ -65,6 +67,7 @@ final class OperationDefinitionCompiler
 			$definitions->metadata(DefinitionMetadata::REGISTRY_BEHAVIORS, $pending);
 		}
 
+		$contributed = [];
 		// A behavior may create a collection or add a behavior to an earlier collection.
 		do {
 			$changed = false;
@@ -74,6 +77,20 @@ final class OperationDefinitionCompiler
 				}
 				$this->defineCollection($collection);
 				$changed = true;
+			}
+			if ($changed) {
+				continue;
+			}
+
+			// Let explicit declarations from behaviors win before creating internal collections.
+			foreach ($context->getCollections() as $collection) {
+				foreach ($collection->getRelations() as $relation) {
+					if ($relation instanceof CollectionContributorInterface && ! isset($contributed[spl_object_id($relation)])) {
+						$contributed[spl_object_id($relation)] = true;
+						$relation->contributeCollections($context);
+						$changed = true;
+					}
+				}
 			}
 		} while ($changed);
 	}
@@ -146,7 +163,7 @@ final class OperationDefinitionCompiler
 	/** @return array<class-string<Behavior>, array<string, mixed>> */
 	private function globalsFor(Collection $collection): array
 	{
-		if ($collection->isHidden() || $collection->getMetadata(DefinitionMetadata::AUTO_GENERATED_PIVOT, false)) {
+		if ($collection->isHidden() || $collection->isGenerated()) {
 			return [];
 		}
 

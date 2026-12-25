@@ -15,7 +15,6 @@ use ON\Data\ORM\Hook\CommandHook;
 use ON\Data\ORM\Hook\ReportHook;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\ORM\Planning\Command;
-use ON\Data\ORM\Record\Record;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\Policy\AbstractPolicy;
 use ON\Data\Policy\AllowAllPolicy;
@@ -23,12 +22,14 @@ use ON\Data\Policy\Exception\AccessDeniedException;
 use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\SelectQuery;
+use ON\Data\Record\Record;
 use ON\Data\Support\SimpleServiceResolver;
 use ON\Database\Database;
 use PDO;
 use PDOStatement;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 
 #[RequiresPhpExtension('pdo_sqlite')]
@@ -52,11 +53,11 @@ final class AffectedRecordsTest extends TestCase
 		$registry = $this->imageRegistry();
 		$images = $registry->getCollection('images');
 		$session = new Session($this->database, $registry);
-		$tracked = $session->load($images, ['id' => 10, 'caption' => 'confirmed']);
+		$tracked = $session->load($images, ['id' => 10, 'label' => 'confirmed']);
 		$veto = true;
 		$session->forCollection($images)->afterDelete(static function (Outcome $outcome) use ($tracked, &$veto): void {
 			self::assertFalse($tracked->isDeleted());
-			self::assertSame('confirmed', $tracked->get('caption'));
+			self::assertSame('confirmed', $tracked->get('label'));
 			self::assertEqualsCanonicalizing(['a', 'b'], array_column($outcome->records(), 'label'));
 			if ($veto) {
 				throw new DomainException('Veto');
@@ -112,7 +113,7 @@ final class AffectedRecordsTest extends TestCase
 		$session->forCollection($lines)->afterDelete(function (Outcome $outcome) use (&$seen): void {
 			self::assertTrue($this->pdo->inTransaction());
 			$seen[] = $outcome->records()[0]->fields();
-			self::assertSame(['order_id' => 4, 'seq' => 1], $outcome->firstRow());
+			self::assertSame(['orderId' => 4, 'position' => 1], $outcome->firstRow());
 		});
 		$session->forCollection($lines)->afterDelete(static function (Outcome $outcome) use (&$seen): void {
 			$seen[] = $outcome->records()[0]->fields();
@@ -261,6 +262,80 @@ final class AffectedRecordsTest extends TestCase
 		self::assertSame([], $this->ownerImageIds());
 	}
 
+	#[TestWith([true])]
+	#[TestWith([false])]
+	public function testScopedReplacementCannotRemoveHiddenChildren(bool $exclusive): void
+	{
+		$registry = $this->imageRegistry($exclusive);
+		$this->user->newsScope = 1;
+		$session = new Session($this->database, $registry, execution: $this->execution);
+		$owner = $session->identify($registry->getCollection('news'), 2);
+		$session->relation($owner, 'images')->replace([]);
+
+		try {
+			$session->flush();
+			self::fail('A restricted listing cannot authorize clearing hidden children.');
+		} catch (AccessDeniedException) {
+			self::assertSame(2, $this->pdo->query('SELECT news_id FROM app_images WHERE id = 12')->fetchColumn());
+			self::assertSame([], $this->user->writes);
+		}
+	}
+
+	public function testTransferRequiresChildUpdatePermissionAndCanBeRetried(): void
+	{
+		$registry = $this->imageRegistry();
+		$session = new Session($this->database, $registry, execution: $this->execution);
+		$owner = $session->identify($registry->getCollection('news'), 1);
+		$session->relation($owner, 'images')->attach(12);
+		$this->user->deniedId = 12;
+		$this->pdo->statements = [];
+
+		try {
+			$session->flush();
+			self::fail('The child policy must authorize the transfer.');
+		} catch (AccessDeniedException) {
+			self::assertSame([10, 11], $this->ownerImageIds());
+			self::assertSame([], $this->pdo->statements);
+			$denied = $this->user->writes[0];
+			self::assertSame(Action::Update, $denied->operation);
+			self::assertSame(12, $denied->key->getValue());
+			self::assertSame(1, $denied->data['newsId']);
+			self::assertSame(2, $this->pdo->query('SELECT news_id FROM app_images WHERE id = 12')->fetchColumn());
+		}
+		$this->user->deniedId = null;
+		self::assertTrue($session->flush());
+		self::assertSame([10, 11, 12], $this->ownerImageIds());
+	}
+
+	#[TestWith([true, ['DELETE', 'SELECT', 'UPDATE', 'SELECT']])]
+	#[TestWith([false, ['SELECT', 'UPDATE', 'SELECT', 'UPDATE', 'SELECT']])]
+	#[TestWith([true, ['DELETE', 'UPDATE', 'SELECT'], true])]
+	public function testReplacingFiftyThousandLinksUsesBoundedSqlAndRecordStorage(bool $exclusive, array $expected, bool $authorize = false): void
+	{
+		$registry = $this->imageRegistry($exclusive);
+		$images = $registry->getCollection('images');
+		$session = new Session($this->database, $registry, execution: $authorize ? $this->execution : null);
+		$owner = $session->identify($registry->getCollection('news'), 1);
+		$session->loadRelation($registry->getCollection('news')->getRelation('images'), [1]);
+		$this->pdo->exec("WITH RECURSIVE ids(id) AS (SELECT 13 UNION ALL SELECT id + 1 FROM ids WHERE id < 50010)
+			INSERT INTO app_images SELECT id, 1, 'extra' FROM ids");
+		self::assertSame(2, $session->records()->countCollection($images));
+		$this->pdo->statements = [];
+		$this->pdo->setAttribute(PDO::ATTR_STATEMENT_CLASS, [AffectedRecordsStatement::class, [$this->pdo]]);
+		$session->relation($owner, 'images')->replace([10]);
+		self::assertTrue($session->flush());
+		if ($authorize) {
+			self::assertSame(49999, $this->pdo->largestBatch);
+			self::assertCount(49999, array_filter($this->user->writes, static fn ($write) => $write->operation === Action::Delete && $write->key !== null));
+		} else {
+			self::assertLessThanOrEqual(2, $this->pdo->largestBatch);
+		}
+		self::assertSame($expected, $this->pdo->statements);
+		self::assertSame([10], $this->ownerImageIds());
+		self::assertSame($exclusive ? 2 : 50001, $this->pdo->query('SELECT count(*) FROM app_images')->fetchColumn());
+		self::assertSame($exclusive ? 1 : 2, $session->records()->countCollection($images));
+	}
+
 	private function imageRegistry(bool $exclusive = false): Registry
 	{
 		$nullability = $exclusive ? 'NOT NULL' : 'NULL';
@@ -287,8 +362,25 @@ final class AffectedRecordsTest extends TestCase
 	}
 }
 
+final class AffectedRecordsStatement extends PDOStatement
+{
+	protected function __construct(private readonly AffectedRecordsPdo $connection)
+	{
+	}
+
+	public function fetchAll(int $mode = PDO::FETCH_DEFAULT, mixed ...$args): array
+	{
+		$rows = parent::fetchAll($mode, ...$args);
+		$this->connection->largestBatch = max($this->connection->largestBatch, count($rows));
+
+		return $rows;
+	}
+}
+
 final class AffectedRecordsPdo extends PDO
 {
+	public int $largestBatch = 0;
+
 	/** @var list<string> */
 	public array $statements = [];
 

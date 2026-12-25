@@ -6,12 +6,16 @@ namespace ON\Data\Query;
 
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Field\FieldInterface;
+use ON\Data\Definition\Relation\DeferredMember;
 use ON\Data\Definition\Relation\RelationInterface;
+use ON\Data\Definition\Relation\ResolvedMember;
 use ON\Data\Query\Exception\RelationSelectionException;
 use ON\Data\Query\Exception\UnknownQueryFieldException;
 use ON\Data\Query\Exception\UnknownQueryMemberException;
 use ON\Data\Query\Exception\UnknownQueryRelationException;
+use ON\Data\Query\Expression\DeferredRef;
 use ON\Data\Query\Expression\FieldRef;
+use ON\Data\Query\Expression\ValueExpressionInterface;
 use ON\Data\Query\Relation\RelationRef;
 
 /**
@@ -48,42 +52,59 @@ trait CollectionMembersTrait
 		return array_values($this->relationRefs);
 	}
 
-	protected function resolveCollectionField(CollectionInterface $collection, string $name): FieldRef
+	/** @internal Walk a logical path exactly as a chain of property reads. */
+	public function resolvePath(string $path): ValueExpressionInterface|RelationRef|DeferredRef
+	{
+		$parent = $this;
+		foreach (explode('.', $path) as $segment) {
+			if ($segment === '' || $parent instanceof ValueExpressionInterface) {
+				throw UnknownQueryMemberException::forDefinition($path);
+			}
+			$parent = $parent->__get($segment);
+		}
+
+		return $parent;
+	}
+
+	protected function referenceField(CollectionInterface|RelationInterface $parent, string $name): FieldRef
 	{
 		if (isset($this->fieldRefs[$name])) {
 			return $this->fieldRefs[$name];
 		}
-
-		$field = $collection->getField($name);
-
-		if (! $field instanceof FieldInterface) {
-			throw UnknownQueryFieldException::forDefinition($name, $collection->getName());
+		$result = $parent->resolveMember($name);
+		if (! $result instanceof ResolvedMember || ! $result->member instanceof FieldInterface) {
+			throw UnknownQueryFieldException::forDefinition($name, $parent->getName());
 		}
 
-		return $this->fieldRefs[$name] = new FieldRef($this, $field);
+		return $this->fieldRefs[$name] = new FieldRef($this, $result->member, $result->exposedBy);
 	}
 
-	protected function resolveCollectionRelation(
-		CollectionInterface $collection,
+	protected function referenceNamedRelation(
+		CollectionInterface|RelationInterface $parent,
 		string $name,
 		?string $as = null,
 	): RelationRef {
+		$result = $parent->resolveMember($name);
+		if (! $result instanceof ResolvedMember || ! $result->member instanceof RelationInterface) {
+			throw UnknownQueryRelationException::forDefinition($name, $parent->getName());
+		}
+
+		return $this->referenceRelation($result->member, $as);
+	}
+
+	private function referenceRelation(RelationInterface $relation, ?string $as = null): RelationRef
+	{
+		$name = $relation->getName();
 		$output = $as ?? $name;
 		if (isset($this->relationRefs[$output])) {
 			$existing = $this->relationRefs[$output];
-			if ($existing->getDefinition()->getName() !== $name) {
+			if ($existing->getDefinition() !== $relation) {
 				throw $as === null
-					? UnknownQueryRelationException::forDefinition($name, $collection->getName())
+					? UnknownQueryRelationException::forDefinition($name, $relation->getParent()->getName())
 					: RelationSelectionException::invalidRelationAlias($output);
 			}
 
 			return $existing;
-		}
-
-		$relation = $collection->getRelation($name);
-
-		if (! $relation instanceof RelationInterface) {
-			throw UnknownQueryRelationException::forDefinition($name, $collection->getName());
 		}
 
 		return $this->relationRefs[$output] = new RelationRef(
@@ -94,16 +115,20 @@ trait CollectionMembersTrait
 		);
 	}
 
-	protected function resolveCollectionMember(CollectionInterface $collection, string $name): FieldRef|RelationRef
+	protected function referenceMember(CollectionInterface|RelationInterface $parent, string $name): FieldRef|RelationRef|DeferredRef
 	{
-		if ($collection->hasField($name)) {
-			return $this->resolveCollectionField($collection, $name);
+		if (isset($this->fieldRefs[$name])) {
+			return $this->fieldRefs[$name];
 		}
 
-		if ($collection->hasRelation($name)) {
-			return $this->resolveCollectionRelation($collection, $name);
-		}
+		$result = $parent->resolveMember($name);
 
-		throw UnknownQueryMemberException::forDefinition($name, $collection->getName());
+		return match (true) {
+			$result instanceof ResolvedMember && $result->member instanceof FieldInterface => $this->fieldRefs[$name] = new FieldRef($this, $result->member, $result->exposedBy),
+			$result instanceof ResolvedMember && $result->member instanceof RelationInterface => $this->referenceRelation($result->member),
+			$result instanceof DeferredMember && $this instanceof RelationRef && $name !== '' && ! str_contains($name, '.') =>
+				$this->deferred[$name] ??= new DeferredRef($this, $result->name),
+			default => throw UnknownQueryMemberException::forDefinition($name, $parent->getName()),
+		};
 	}
 }

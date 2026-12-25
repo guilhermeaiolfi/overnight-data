@@ -295,7 +295,7 @@ final class QueryRepresentationSchemaCompilerTest extends TestCase
 		self::assertTrue($posts->getRelatedSchema()->hasField('title'));
 		self::assertTrue($posts->getRelatedSchema()->hasField('id'));
 		self::assertTrue($posts->getRelatedSchema()->getField('id')->isReadOnly());
-		self::assertSame(RelationLoadKnowledge::Full, $posts->getLoadKnowledge());
+		self::assertFalse($posts->requiresQueryConstraints());
 	}
 
 	public function testCompilesNestedAliasedAndFlatFieldsOnRelationLevel(): void
@@ -367,7 +367,8 @@ final class QueryRepresentationSchemaCompilerTest extends TestCase
 
 		$schema = $this->compiler->compile($query);
 
-		self::assertSame(RelationLoadKnowledge::Full, $schema->getRelation('posts')->getLoadKnowledge());
+		self::assertFalse($schema->getRelation('posts')->requiresQueryConstraints());
+		self::assertSame(RelationLoadKnowledge::Full, $query->posts->getLoadKnowledge());
 	}
 
 	public function testRelationWhereMakesLoadKnowledgePartial(): void
@@ -381,7 +382,8 @@ final class QueryRepresentationSchemaCompilerTest extends TestCase
 
 		$schema = $this->compiler->compile($query);
 
-		self::assertSame(RelationLoadKnowledge::Partial, $schema->getRelation('posts')->getLoadKnowledge());
+		self::assertTrue($schema->getRelation('posts')->requiresQueryConstraints());
+		self::assertSame(RelationLoadKnowledge::Partial, $query->posts->getLoadKnowledge());
 	}
 
 	public function testRelationLimitMakesLoadKnowledgePartial(): void
@@ -398,7 +400,8 @@ final class QueryRepresentationSchemaCompilerTest extends TestCase
 
 		$schema = $this->compiler->compile($query);
 
-		self::assertSame(RelationLoadKnowledge::Partial, $schema->getRelation('posts')->getLoadKnowledge());
+		self::assertTrue($schema->getRelation('posts')->requiresQueryConstraints());
+		self::assertSame(RelationLoadKnowledge::Partial, $query->posts->getLoadKnowledge());
 	}
 
 	public function testRelationWithLoadAndNoFieldsFallsBackToTargetDefinitionFields(): void
@@ -624,7 +627,7 @@ final class QueryRepresentationSchemaCompilerTest extends TestCase
 		self::assertFalse($posts->hasField('user_id'));
 	}
 
-	public function testReturnsNewRepresentationSchemaEachTime(): void
+	public function testUnchangedSelectionsShareTheirResolvedSchema(): void
 	{
 		$registry = $this->makeRegistry();
 		$users = $registry->getCollection('users');
@@ -633,7 +636,7 @@ final class QueryRepresentationSchemaCompilerTest extends TestCase
 		$first = $this->compiler->compile($query);
 		$second = $this->compiler->compile($query);
 
-		self::assertNotSame($first, $second);
+		self::assertSame($first, $second);
 	}
 
 	/**

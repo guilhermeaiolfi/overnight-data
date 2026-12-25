@@ -73,9 +73,7 @@ final readonly class Outcome
 	/** @return list<AffectedRecord> */
 	public function records(): array
 	{
-		$collection = $this->command->collection();
-
-		return array_map(static fn (array $row): AffectedRecord => new AffectedRecord($collection->mapRowFromColumns($row)), $this->rows);
+		return array_map(static fn (array $row): AffectedRecord => new AffectedRecord($row), $this->rows);
 	}
 
 	/** @return ?array<string, mixed> Primeira linha retornada (útil em comandos individuais). */

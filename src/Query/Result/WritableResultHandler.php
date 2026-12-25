@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace ON\Data\Query\Result;
 
+use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Query\SelectQuery;
+use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RepresentationSchema;
 
 /**
@@ -13,6 +15,17 @@ use ON\Data\Schema\RepresentationSchema;
  *
  * Defined in Query so {@see SelectQuery} does not depend on ORM types.
  * Session is the usual implementation callers pass to {@see SelectQuery::writable()}.
+ *
+ * @phpstan-type ObservedSlice array{
+ *     fields: list<string>,
+ *     values: list<mixed>,
+ *     coverage: RelationLoadKnowledge,
+ * }
+ * @phpstan-type CollectionObservation array{
+ *     collection: CollectionInterface,
+ *     rows: list<array<string, mixed>>,
+ *     slices: list<ObservedSlice>,
+ * }
  */
 interface WritableResultHandler
 {
@@ -20,23 +33,21 @@ interface WritableResultHandler
 	 * Prepare a query for writable export before rows are fetched.
 	 * The query is the per-fetch execution copy, also supplied to track().
 	 *
-	 * Compiles fetch schema (and identity maps from that schema). Does not
-	 * add INTERNAL identity selections. The returned schema is owned by the
-	 * caller for this fetch and passed to {@see track()} (or discarded if the
-	 * fetch yields nothing to track).
+	 * Return the schema used to capture logical source fields and identities.
+	 * The caller supplies the same schema to {@see track()} after mapping succeeds.
 	 */
 	public function prepare(SelectQuery $query): RepresentationSchema;
 
 	/**
 	 * Track materialized writable objects after fetch.
 	 *
-	 * @param list<array<string, mixed>> $rawRows identity overlay (implicit + PK paths, nested overlays)
-	 * @param list<object>               $objects public objects in the same order as $rawRows
+	 * @param list<FetchedRow> $rows Canonical fields, mapped instances and coverage for every nested relation.
+	 * @param list<CollectionObservation> $observations Logical correlation fields and branch-local coverage.
 	 */
 	public function track(
 		SelectQuery $query,
 		RepresentationSchema $schema,
-		array $rawRows,
-		array $objects,
+		array $rows,
+		array $observations,
 	): void;
 }

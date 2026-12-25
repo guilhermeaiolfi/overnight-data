@@ -182,6 +182,12 @@ class Definitions implements CollectionLookupInterface
 		return $collection;
 	}
 
+	/** @internal */
+	public function resolveCollection(string $name): ?Collection
+	{
+		return $this->getCollection($name);
+	}
+
 	public function getCollection(string $name): ?Collection
 	{
 		if (! array_key_exists($name, $this->collections)) {
@@ -407,7 +413,7 @@ class Definitions implements CollectionLookupInterface
 		$compiler = new OperationDefinitionCompiler($services ?? new SimpleServiceResolver());
 
 		$working->beforeGenerate($context);
-		$compiler->beforeGenerate($working);
+		$compiler->beforeGenerate($context);
 		$working->runRelationGeneration($context);
 		$working->afterGenerate($context);
 		$compiler->afterGenerate($working);

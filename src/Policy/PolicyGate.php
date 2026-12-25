@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace ON\Data\Policy;
 
+use ON\Data\Definition\Relation\FixedTargetRelationInterface;
 use ON\Data\Operation\Action;
 use ON\Data\Operation\OperationContext;
 use ON\Data\Policy\Exception\AccessDeniedException;
@@ -45,8 +46,13 @@ final readonly class PolicyGate
 
 		if ($context->data !== []) {
 			$writable = $policy->writableFields($context);
-			if (! in_array('*', $writable, true) && array_diff(array_keys($context->data), $writable) !== []) {
-				return false;
+			if (! in_array('*', $writable, true)) {
+				$aliases = $context->collection->getFieldAliases();
+				foreach ($context->data as $name => $_) {
+					if (array_diff($aliases[$name] ?? [$name], $writable) !== []) {
+						return false;
+					}
+				}
 			}
 		}
 
@@ -71,7 +77,7 @@ final readonly class PolicyGate
 		}
 
 		$relation = $parent->collection->getRelation($context->relation);
-		if ($relation === null || $relation->getCollection() !== $context->collection) {
+		if (! $relation instanceof FixedTargetRelationInterface || $relation->getCollection() !== $context->collection) {
 			return false;
 		}
 

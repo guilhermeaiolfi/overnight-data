@@ -73,6 +73,14 @@ final readonly class PolicyResolver
 			$visible[] = $relation->getName();
 		}
 
-		return in_array('*', $allowed, true) ? $visible : array_values(array_intersect($visible, $allowed));
+		$readable = in_array('*', $allowed, true) ? $visible : array_values(array_intersect($visible, $allowed));
+		$aliases = $context->collection->getFieldAliases();
+		if ($aliases === []) {
+			return $readable;
+		}
+
+		// A wildcard and an explicit reference must grant access to the same logical values.
+		return array_values(array_filter($readable, static fn (string $name): bool =>
+			! isset($aliases[$name]) || array_diff($aliases[$name], $readable) === []));
 	}
 }

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\ON\Data\Policy;
 
 use InvalidArgumentException;
+use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\DefinitionMetadata;
 use ON\Data\Definition\Definitions;
@@ -18,12 +19,37 @@ use ON\Data\Policy\Exception\AccessDeniedException;
 use ON\Data\Policy\PolicyGate;
 use ON\Data\Policy\PolicyResolver;
 use ON\Data\Support\SimpleServiceResolver;
+use ON\Database\Database;
+use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
 use ReflectionClass;
 use stdClass;
 
 final class PolicyGateTest extends TestCase
 {
+	#[RequiresPhpExtension('pdo_sqlite')]
+	public function testAllAliasesMustBeAllowedForTheSameValue(): void
+	{
+		$definitions = new Definitions();
+		$articles = $definitions->collection('articles')->policy(RolePolicy::class)->primaryKey('id');
+		$articles->field('id', 'int');
+		$articles->field('title', 'string')->column('caption');
+		$articles->field('internalTitle', 'string')->column('caption');
+		$collection = $definitions->build()->getCollection('articles');
+		$db = Database::sqliteMemory();
+		$db->sql("CREATE TABLE articles (id INTEGER PRIMARY KEY, caption TEXT)");
+		$db->sql("INSERT INTO articles VALUES (1, 'Hidden')");
+		$editor = ['role' => 'editor'];
+		$runtime = DataRuntime::fromDatabase($db);
+		$query = $runtime->forUser($editor)->query($collection);
+		self::assertSame([['id' => 1]], $query->fetchAll());
+		self::assertSame([['title' => 'Hidden']], $runtime->forUser(['role' => 'admin'])->query($collection)->select('title')->fetchAll());
+		self::assertFalse((new PolicyGate())->can(new OperationContext($collection, Action::Update, $editor, data: ['title' => 'Changed'])));
+
+		$this->expectException(AccessDeniedException::class);
+		$query->select($query->title->as('label'))->fetchAll();
+	}
+
 	public function testDeniesByDefaultWhenNoPolicyIsRegisteredOrPolicyInheritsDefaults(): void
 	{
 		$definitions = new Definitions();

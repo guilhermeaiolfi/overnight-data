@@ -7,6 +7,8 @@ namespace ON\Data\Query;
 use Closure;
 use LogicException;
 use ON\Data\Database\Exception\UnsupportedQueryException;
+use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Query\Relation\RelationRef;
 use SplObjectStorage;
 
@@ -21,6 +23,9 @@ final class SourceMap
 {
 	/** @var SplObjectStorage<QuerySourceInterface, QuerySourceInterface> */
 	private SplObjectStorage $sources;
+
+	/** @var array<int, array<int, QuerySourceInterface>> Reference and structural role => actual execution source. */
+	private array $intermediates = [];
 
 	/**
 	 * @param SplObjectStorage<QuerySourceInterface, QuerySourceInterface> $sources
@@ -41,9 +46,9 @@ final class SourceMap
 		return new self(new SplObjectStorage(), $onField, $onQuery);
 	}
 
-	public function field(QuerySourceInterface $source, string $name): void
+	public function field(QuerySourceInterface $source, string $name, ?CollectionInterface $owner = null): void
 	{
-		$this->onField?->__invoke($source, $name);
+		$this->onField?->__invoke($source, $name, $owner);
 	}
 
 	public function query(SelectQuery $query): void
@@ -62,13 +67,19 @@ final class SourceMap
 		$active = $this->activeQueries;
 		$active[$id] = true;
 
-		return new self($this->sources, $this->onField, $this->onQuery, $active);
+		$map = new self($this->sources, $this->onField, $this->onQuery, $active);
+		$map->intermediates = $this->intermediates;
+
+		return $map;
 	}
 
 	/** @internal Loader-generated key matches are not caller-selected fields. */
 	public function withoutFieldInspection(): self
 	{
-		return new self($this->sources, null, $this->onQuery, $this->activeQueries);
+		$map = new self($this->sources, null, $this->onQuery, $this->activeQueries);
+		$map->intermediates = $this->intermediates;
+
+		return $map;
 	}
 
 	public function isInspecting(): bool
@@ -107,7 +118,24 @@ final class SourceMap
 		$sources = clone $this->sources;
 		$sources[$from] = $to;
 
-		return new self($sources, $this->onField, $this->onQuery, $this->activeQueries);
+		$map = clone $this;
+		$map->sources = $sources;
+
+		return $map;
+	}
+
+	/** @internal Bind only this reference, so two aliases can use the same definition independently. */
+	public function withIntermediate(QuerySourceInterface $from, RelationInterface $role, QuerySourceInterface $to): self
+	{
+		$map = clone $this;
+		$map->intermediates[spl_object_id($from)][spl_object_id($role)] = $to;
+
+		return $map;
+	}
+
+	public function intermediate(QuerySourceInterface $from, RelationInterface $role): ?QuerySourceInterface
+	{
+		return $this->intermediates[spl_object_id($from)][spl_object_id($role)] ?? null;
 	}
 
 	/**

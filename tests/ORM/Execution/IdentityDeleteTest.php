@@ -78,8 +78,8 @@ final class IdentityDeleteTest extends TestCase
 				self::assertInstanceOf(Outcome::class, $outcome);
 				self::assertSame(1, $outcome->affectedRows);
 				self::assertSame(1, $outcome->matchedRows);
-				self::assertSame([['db_stamp' => 17]], $outcome->rows);
-				self::assertNull($session->records()->find($notes->getKey(['note_key' => 1])));
+				self::assertSame([['stamp' => 17]], $outcome->rows);
+				self::assertNull($session->records()->find($notes->getKey(['noteId' => 1])));
 				$expected = [2, 3];
 			} else {
 				try {

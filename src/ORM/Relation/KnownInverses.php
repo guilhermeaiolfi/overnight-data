@@ -12,20 +12,23 @@ use function count;
 use function in_array;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\AbstractRelation;
+use ON\Data\Definition\Relation\FixedTargetRelationInterface;
 use ON\Data\Definition\Relation\RelationInterface;
+use ON\Data\Definition\Relation\RelationTarget;
 use ON\Data\ORM\Hook\HookRegistry;
 use ON\Data\ORM\Hook\PlanHook;
 use ON\Data\ORM\Hook\Planning;
 use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Planning\Command;
-use ON\Data\ORM\Record\Record;
-use ON\Data\ORM\Record\RecordStore;
-use function ON\Data\ORM\Support\collectionPrimaryKey;
 use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\ORM\Write\Origin;
 use ON\Data\ORM\Write\RelationLink;
 use ON\Data\ORM\Write\RelationReplace;
 use ON\Data\Query\Exception\RelationLoaderException;
+use ON\Data\Query\Relation\Loader\LoaderResolver;
+use ON\Data\Query\Relation\Loader\MatchesByKey;
+use ON\Data\Record\Record;
+use ON\Data\Record\RecordStore;
 use function spl_object_id;
 
 /** Expõe os deltas inversos nos hooks e nos comandos que realizam a escrita. */
@@ -99,8 +102,8 @@ final class KnownInverses
 		RecordStore $memory,
 		Attempt $attempt,
 	): iterable {
-		$fk = foreignKeyColumnMap($relation, $onOwner);
-		$targetCollection = $relation->getCollection();
+		$fk = foreignKeyFieldMap($relation, $onOwner);
+		$targetCollection = RelationTarget::requireFixed($relation)->getCollection();
 		$parents = $onOwner ? $targetCollection : $owner->collection;
 		$children = $onOwner ? $owner->collection : $targetCollection;
 		$hasMany = self::matching($parents, $children, false, $fk);
@@ -199,7 +202,7 @@ final class KnownInverses
 			return $known;
 		}
 
-		$pk = collectionPrimaryKey($parents);
+		$pk = $parents->hasPrimaryKey() ? $parents->getPrimaryKey() : [];
 
 		return $pk !== [] && count($pk) === count($values) && array_diff($pk, $columns) === []
 			? $attempt->reference($parents->getKey($values))
@@ -210,9 +213,9 @@ final class KnownInverses
 	{
 		$names = [];
 		foreach ($owner->getRelations() as $candidate) {
-			if (self::eligibleForeignKeySide($candidate) === $onOwner
+			if ($candidate instanceof FixedTargetRelationInterface && self::eligibleForeignKeySide($candidate) === $onOwner
 				&& $candidate->getCollection() === $target
-				&& foreignKeyColumnMap($candidate, $onOwner) == $fk
+				&& foreignKeyFieldMap($candidate, $onOwner) == $fk
 			) {
 				$names[] = $candidate->getName();
 			}
@@ -228,7 +231,12 @@ final class KnownInverses
 		}
 
 		try {
-			return RelationMetadataResolver::hasNativeNavigator($relation) ? $relation->foreignKeyOnOwner() : null;
+			$loader = LoaderResolver::loaderClass($relation);
+			if ($loader === null || ! is_a($loader, MatchesByKey::class, true) || count($relation->getRelationPath()->navigationPath()) !== 1) {
+				return null;
+			}
+
+			return $relation->foreignKeyOnOwner();
 		} catch (RelationLoaderException) {
 			// Loader validation belongs to reads. An invalid loader cannot establish an inverse link.
 			return null;

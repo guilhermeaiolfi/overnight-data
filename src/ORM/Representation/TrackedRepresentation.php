@@ -7,8 +7,9 @@ namespace ON\Data\ORM\Representation;
 use function array_values;
 use InvalidArgumentException;
 use LogicException;
-use ON\Data\ORM\Record\Record;
-use ON\Data\ORM\Record\RecordStore;
+use ON\Data\Record\Record;
+use ON\Data\Record\RecordStore;
+use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
 use ON\Data\Schema\RepresentationSchema;
 use function spl_object_id;
@@ -16,7 +17,7 @@ use function spl_object_id;
 /**
  * Estado por representação (DTO) rastreada:
  * - RepresentationSchema obrigatório e compartilhado pela projeção (memoriza getSources());
- * - Mapa leve de Record canônico por origem ($recordsBySourceKey: '' raiz, 'company', 'manager', ...);
+ * - Mapa leve de Record canônico por origem ($recordsBySourceKey, relativo ao item iterado);
  * - Baselines próprios por caminho, cobertura relacional própria e flag ignored.
  * Zero fieldBindings duplicados por DTO, zero $record raiz redundante.
  */
@@ -24,9 +25,9 @@ final class TrackedRepresentation
 {
 	/**
 	 * @param RepresentationSchema $schema Schema obrigatório compartilhado por todos os DTOs da mesma projeção
-	 * @param array<string, Record> $recordsBySourceKey sourcePathKey ('' raiz, 'company', 'manager', ...) => Record canônico no RecordStore
+	 * @param array<string|int, Record> $recordsBySourceKey sourcePathKey => Record canônico no RecordStore
 	 * @param array<string, mixed> $fieldBaseline Caminho/propriedade => valor baseline observado nesta projeção
-	 * @param array<string, array{coverage: RelationCoverage, members: list<Record>, singular: bool, filtered: bool, orderSpec: ?string, relationName?: string, storesRecords?: bool, memberClass?: class-string}> $relationBaselines
+	 * @param array<string, array{coverage: RelationCoverage, members: list<Record>, singular: bool, filtered: bool, orderSpec: ?string, relationName?: string, storesRecords?: bool, memberClass?: class-string, occurrences?: array<int, array{Record, Record}>}> $relationBaselines
 	 */
 	public function __construct(
 		public readonly RepresentationSchema $schema,
@@ -34,21 +35,27 @@ final class TrackedRepresentation
 		public array $fieldBaseline = [],
 		public array $relationBaselines = [],
 		public bool $ignored = false,
+		public readonly ?Record $occurrence = null,
 	) {
-		if (! isset($recordsBySourceKey[''])) {
+		if (! isset($recordsBySourceKey[$schema->getRepresentedSourceKey()])) {
 			throw new InvalidArgumentException(
-				"TrackedRepresentation for '{$schema->getCollectionName()}' requires root source key '' in recordsBySourceKey.",
+				"TrackedRepresentation for '{$schema->getCollectionName()}' requires the represented source key in recordsBySourceKey.",
 			);
 		}
 	}
 
 	public function rootRecord(): Record
 	{
-		return $this->recordsBySourceKey['']
+		return $this->recordsBySourceKey[$this->schema->getRepresentedSourceKey()]
 			?? throw new LogicException("TrackedRepresentation for '{$this->schema->getCollectionName()}' has no root record.");
 	}
 
-	public function recordForSourceKey(string $sourceKey): ?Record
+	public function recordForField(FieldNode $field): ?Record
+	{
+		return $this->recordForSourceKey($field->getSourcePathKey());
+	}
+
+	public function recordForSourceKey(string|int $sourceKey): ?Record
 	{
 		return $this->recordsBySourceKey[$sourceKey] ?? null;
 	}
@@ -68,6 +75,7 @@ final class TrackedRepresentation
 	/**
 	 * @param list<Record> $members
 	 * @param class-string|null $memberClass
+	 * @param array<int, array{Record, Record}> $occurrences Occurrence and target keyed by occurrence identity.
 	 */
 	public function setRelationBaseline(
 		string $relation,
@@ -79,6 +87,7 @@ final class TrackedRepresentation
 		?string $relationName = null,
 		bool $storesRecords = false,
 		?string $memberClass = null,
+		array $occurrences = [],
 	): void {
 		$entry = [
 			'coverage' => $coverage,
@@ -95,6 +104,10 @@ final class TrackedRepresentation
 		}
 		if ($memberClass !== null) {
 			$entry['memberClass'] = $memberClass;
+		}
+		if ($occurrences !== [] || (! $singular && $this->schema->hasRelation($relation)
+			&& $this->schema->getRelation($relation)->getOccurrenceSource() !== null)) {
+			$entry['occurrences'] = $occurrences;
 		}
 		$this->relationBaselines[$relation] = $entry;
 	}

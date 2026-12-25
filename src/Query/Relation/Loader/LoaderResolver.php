@@ -12,6 +12,8 @@ use ON\Data\Definition\Relation\FirstOfManyRelation;
 use ON\Data\Definition\Relation\HasManyRelation;
 use ON\Data\Definition\Relation\HasOneRelation;
 use ON\Data\Definition\Relation\M2MRelation;
+use ON\Data\Definition\Relation\MorphToRelation;
+use ON\Data\Definition\Relation\PivotEndpoint;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Relation\RelationRef;
@@ -21,17 +23,19 @@ use ReflectionException;
 
 final class LoaderResolver
 {
-	private const array NATIVE_LOADERS = [
+	private const array DEFAULT_LOADERS = [
 		BelongsToRelation::class => BelongsToLoader::class,
+		PivotEndpoint::class => BelongsToLoader::class,
 		FirstOfManyRelation::class => FirstOfManyLoader::class,
 		HasManyRelation::class => HasManyLoader::class,
 		HasOneRelation::class => HasOneLoader::class,
 		M2MRelation::class => M2MLoader::class,
+		MorphToRelation::class => MorphToLoader::class,
 	];
 
-	public static function resolve(RelationRef $ref, ?ServiceResolverInterface $services): LoaderInterface
+	public static function resolve(RelationRef $ref, ?ServiceResolverInterface $services, ?RelationInterface $role = null): LoaderInterface
 	{
-		$loader = self::loaderClass($ref->getDefinition())
+		$loader = self::loaderClass($role ?? $ref->getDefinition())
 			?? throw RelationLoaderException::missingLoader($ref);
 
 		if ($services !== null) {
@@ -76,7 +80,7 @@ final class LoaderResolver
 			$relation,
 			'query.loader',
 			'query.loaders.',
-			self::NATIVE_LOADERS[$relation::class] ?? null,
+			self::DEFAULT_LOADERS[$relation::class] ?? null,
 		);
 		if ($loader === null) {
 			return null;
@@ -87,12 +91,5 @@ final class LoaderResolver
 		}
 
 		return $loader;
-	}
-
-	public static function isNative(RelationInterface $relation): bool
-	{
-		$resolved = self::loaderClass($relation);
-
-		return $resolved !== null && $resolved === (self::NATIVE_LOADERS[$relation::class] ?? null);
 	}
 }

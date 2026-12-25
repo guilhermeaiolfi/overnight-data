@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace ON\Data\Schema;
 
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Relation\RelationInterface;
+use ON\Data\Schema\Exception\InvalidSchemaException;
 
 /**
  * Schema fields grouped by originating record (one collection + source path).
@@ -12,8 +14,7 @@ use ON\Data\Definition\Collection\CollectionInterface;
  * {@see getFields()} is the only inventory: every path on this record.
  * {@see getBinding()} is a lookup of the first path for a collection field.
  *
- * Carries only structure. External per-source identities for adoption are
- * supplied by the ORM identity maps.
+ * A keyed item can have no selected fields. Its identity comes from the fetch.
  *
  * Prefer {@see RepresentationSchema::getSources()} for the memoized list; this factory
  * remains for one-off derivation.
@@ -22,7 +23,7 @@ final class RepresentationSource
 {
 	/** @var list<string> */
 	private array $path;
-	/** @var list<RepresentationFieldSchema> */
+	/** @var list<FieldNode> */
 	private array $fields;
 
 	/**
@@ -35,7 +36,7 @@ final class RepresentationSource
 
 	/**
 	 * @param list<string> $path
-	 * @param list<RepresentationFieldSchema> $fields
+	 * @param list<FieldNode> $fields
 	 */
 	public function __construct(
 		array $path,
@@ -59,9 +60,28 @@ final class RepresentationSource
 		return $this->path;
 	}
 
+	/** @return list<string>|null */
+	public function getSelectionPath(): ?array
+	{
+		return $this->fields === [] ? null : $this->fields[0]->getSelectionPath();
+	}
+
+	/** @return list<RelationInterface> */
+	public function getSourceLinks(): array
+	{
+		foreach ($this->fields as $field) {
+			$links = $field->getSourceLinks();
+			if ($links !== []) {
+				return $links;
+			}
+		}
+
+		return [];
+	}
+
 	public function getPathKey(): string
 	{
-		return RepresentationFieldSchema::sourcePathKey($this->path);
+		return FieldNode::sourcePathKey($this->path);
 	}
 
 	public function getCollection(): CollectionInterface
@@ -70,27 +90,36 @@ final class RepresentationSource
 	}
 
 	/**
-	 * @return list<RepresentationFieldSchema>
+	 * @return list<FieldNode>
 	 */
 	public function getFields(): array
 	{
 		return $this->fields;
 	}
 
-	public function isRoot(): bool
+	/** The record represented by this object, even when the item starts on another record. */
+	public function isRepresented(): bool
 	{
-		return $this->path === [];
+		return $this->getSelectionPath() === [];
+	}
+
+	/** A related record reached from the represented record by a flat selection. */
+	public function isFlat(): bool
+	{
+		$path = $this->getSelectionPath();
+
+		return $path !== null && $path !== [];
 	}
 
 	public function hasField(string $fieldName): bool
 	{
-		return $this->getBinding($fieldName) instanceof RepresentationFieldSchema;
+		return $this->getBinding($fieldName) instanceof FieldNode;
 	}
 
 	/**
 	 * First path of this collection field on this source.
 	 */
-	public function getBinding(string $fieldName): ?RepresentationFieldSchema
+	public function getBinding(string $fieldName): ?FieldNode
 	{
 		foreach ($this->fields as $field) {
 			if ($field->getFieldName() === $fieldName) {
@@ -121,23 +150,44 @@ final class RepresentationSource
 	 */
 	public static function fromRepresentationSchema(RepresentationSchema $schema): array
 	{
-		/** @var array<string, list<RepresentationFieldSchema>> $fieldsByPath */
 		$fieldsByPath = [];
-		/** @var array<string, list<string>> $pathsByKey */
-		$pathsByKey = [];
-		/** @var array<string, CollectionInterface> $collectionsByKey */
-		$collectionsByKey = [];
-
+		$linksByPath = [];
 		foreach ($schema->getFields() as $field) {
 			$key = $field->getSourcePathKey();
+			if (isset($fieldsByPath[$key])) {
+				$first = $fieldsByPath[$key][0];
+				if ($first->getCollection() !== $field->getCollection()) {
+					throw new InvalidSchemaException("Conflicting source collections at path '{$key}'.");
+				}
+				$links = $field->getSourceLinks();
+				if ($links !== []) {
+					if (isset($linksByPath[$key]) && $linksByPath[$key] !== $links) {
+						throw new InvalidSchemaException("Conflicting structural links at path '{$key}'.");
+					}
+					$linksByPath[$key] = $links;
+				}
+			} elseif ($field->getSourceLinks() !== []) {
+				$linksByPath[$key] = $field->getSourceLinks();
+			}
 			$fieldsByPath[$key][] = $field;
-			$pathsByKey[$key] ??= $field->getSourcePath();
-			$collectionsByKey[$key] ??= $field->getCollection();
 		}
 
 		$sources = [];
-		foreach ($fieldsByPath as $key => $fields) {
-			$sources[] = new self($pathsByKey[$key], $collectionsByKey[$key], $fields);
+		foreach ($fieldsByPath as $fields) {
+			$sources[] = new self($fields[0]->getSourcePath(), $fields[0]->getCollection(), $fields);
+		}
+
+		// A keyed item is a source even when none of its fields were selected.
+		// Its identity comes from the loader and has no property on the destination.
+		if ($schema->getRepresentedPath() !== []) {
+			$item = $schema->getOrigin()->getRelationPath()->resolveStep(0)->target;
+			if (isset($fieldsByPath[''])) {
+				if ($fieldsByPath[''][0]->getCollection() !== $item) {
+					throw new InvalidSchemaException("Conflicting item source collection at path ''.");
+				}
+			} elseif ($item->hasPrimaryKey()) {
+				$sources[] = new self([], $item, []);
+			}
 		}
 
 		return $sources;

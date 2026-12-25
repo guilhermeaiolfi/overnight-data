@@ -4,10 +4,15 @@ declare(strict_types=1);
 
 namespace ON\Data\ORM\Sync;
 
+use ON\Data\Record\Record;
+
 /** Evidências de sincronização consumidas após a confirmação. */
 interface SyncObservation
 {
 	public function isExplicitUpdate(object $dto): bool;
+
+	/** @return list<Record>|null */
+	public function replacementOrder(Record $owner, string $relation): ?array;
 
 	public function hasScalar(object $dto, string $path): bool;
 

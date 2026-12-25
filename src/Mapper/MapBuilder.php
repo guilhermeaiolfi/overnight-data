@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace ON\Data\Mapper;
 
+use Closure;
 use JsonException;
 use ON\Data\Mapper\Exception\InvalidMapTargetException;
 use ON\Data\Mapper\Exception\MappingException;
@@ -122,7 +123,8 @@ final class MapBuilder
 		return $this->withOptions($this->options->withUnknownKeyPolicy($policy));
 	}
 
-	public function to(mixed $target): mixed
+	/** @param null|Closure(MappingNode, object): void $onMapped Called for each mapped object before its parent consumes it. */
+	public function to(mixed $target, ?Closure $onMapped = null): mixed
 	{
 		if (is_string($target) && class_exists($target) && is_a($target, RepresentationInterface::class, true)) {
 			throw new InvalidMapTargetException(
@@ -132,7 +134,7 @@ final class MapBuilder
 
 		return $this->options->getGateway()
 			->getMapperManager()
-			->map($this->source, $target, $this->options);
+			->map($this->source, $target, $this->options, $onMapped);
 	}
 
 	public function toJson(): string

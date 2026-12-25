@@ -6,12 +6,15 @@ namespace ON\Data\ORM\Relation;
 
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Planning\Attempt;
-use ON\Data\ORM\Record\Record;
-use ON\Data\ORM\Record\RecordStore;
-use ON\Data\ORM\Relation\Loading\RecordStoreRowIndex;
 use ON\Data\ORM\Relation\Planning\RelationMutation;
-use function ON\Data\ORM\Support\collectionFieldColumn;
+use ON\Data\Query\Relation\Loader\LoaderResolver;
+use ON\Data\Query\Relation\Loader\MatchesByKey;
 use ON\Data\Query\SelectQuery;
+use ON\Data\Record\ReadBatch;
+use ON\Data\Record\Record;
+use ON\Data\Record\RecordIndexInterface;
+use ON\Data\Record\RecordNavigator;
+use ON\Data\Record\RecordStore;
 use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
 use ON\Data\Support\ServiceResolverInterface;
 use RuntimeException;
@@ -30,52 +33,41 @@ final class RelationDispatcher
 		?Record $owner,
 		RecordStore $memory,
 	): array {
-		$key = $owner?->primaryKeyMap();
-		$result = $query->fetchRelationByKey(
-			$relation->getName(),
-			$ownerKeyValues,
-			$key === null ? null : $owner->collection->getKeyFromRecord($key),
-		);
+		$result = $query->fetchRelationByKey($relation->getName(), $ownerKeyValues, $owner?->key());
 
-		$target = $relation->getCollection();
+		$batch = new ReadBatch($memory);
+		$members = $batch->observe($result['targets']);
+		foreach ($result['observations'] as $observation) {
+			$batch->observe($observation);
+		}
+		$records = $batch->publish();
 
-		return $memory->atomicRead(static function () use ($result, $target, $memory): array {
-			$records = [];
-			foreach ($result['rows'] as $row) {
-				$fields = [];
-				foreach ($row as $name => $value) {
-					$fields[collectionFieldColumn($target, $name)] = $value;
-				}
-				$records[] = $memory->ingest($target, $fields);
-			}
-			$memory->observe($result['observations']);
-
-			// Use this read's observations, even when a complete older index survives.
-			$coverage = RelationCoverage::Unknown;
-			foreach ($result['observations'] as $observation) {
-				foreach ($observation['slices'] as $slice) {
-					$coverage = $slice['coverage'];
-					if ($coverage !== RelationCoverage::Full) {
-						break 2;
-					}
-				}
-			}
-
-			return ['members' => $records, 'coverage' => $coverage];
-		});
+		return [
+			'members' => array_map(static fn (int $slot) => $records[$slot], $members),
+			'coverage' => $result['coverage'],
+		];
 	}
 
 	/** @return array{members: list<Record>, coverage: RelationCoverage} */
 	public static function navigate(
 		RelationInterface $relation,
 		Record $owner,
-		RecordStore $memory,
-		?ServiceResolverInterface $services = null,
+		RecordIndexInterface $memory,
+		ServiceResolverInterface $services,
 	): array {
-		$navigator = RelationMetadataResolver::navigatorFor($relation, $services);
+		$loader = LoaderResolver::loaderClass($relation);
+		if ($loader !== null && is_a($loader, RecordNavigator::class, true)) {
+			$navigator = $services->resolve($loader);
+			if (! $navigator instanceof RecordNavigator) {
+				throw new RuntimeException("Loader for '{$relation->getName()}' must resolve to a record navigator.");
+			}
 
-		return $navigator?->navigate($relation, $owner, new RecordStoreRowIndex($memory))
-			?? ['members' => [], 'coverage' => RelationCoverage::Unknown];
+			return $navigator->navigate($relation, $owner, $memory);
+		}
+
+		$links = $loader !== null && is_a($loader, MatchesByKey::class, true) ? $relation->getRelationPath()->navigationPath() : [];
+
+		return $memory->followPath($owner, $links);
 	}
 
 	public static function plan(

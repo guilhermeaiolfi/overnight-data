@@ -5,12 +5,13 @@ declare(strict_types=1);
 namespace Tests\ON\Data\ORM\State;
 
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Definitions;
 use function ON\Data\Query\x;
 use ON\Data\Schema\Exception\InvalidSchemaException;
-use ON\Data\Schema\RepresentationExpressionSchema;
+use ON\Data\Schema\ExpressionNode;
+use ON\Data\Schema\FieldNode;
+use ON\Data\Schema\RelationNode;
 use ON\Data\Schema\RepresentationFieldRole;
-use ON\Data\Schema\RepresentationFieldSchema;
-use ON\Data\Schema\RepresentationRelationSchema;
 use ON\Data\Schema\RepresentationSchema;
 use PHPUnit\Framework\TestCase;
 use Tests\ON\Data\ORM\Support\OrmFixture;
@@ -86,7 +87,7 @@ final class RepresentationSchemaTest extends TestCase
 	{
 		$schema = new RepresentationSchema($this->users());
 		$schema->addField($this->fieldSchema('name'));
-		$schema->addExpression(new RepresentationExpressionSchema(
+		$schema->addExpression(new ExpressionNode(
 			'lineTotal',
 			x()->literal(1),
 		));
@@ -102,13 +103,14 @@ final class RepresentationSchemaTest extends TestCase
 
 	public function testSourcesAreMemoizedUntilFieldsChange(): void
 	{
-		$schema = new RepresentationSchema($this->users());
-		$schema->addField($this->fieldSchema('name'));
+		$users = $this->users();
+		$schema = new RepresentationSchema($users);
+		$schema->addField(new FieldNode('name', $users, 'name'));
 		$first = $schema->getSources();
 		$second = $schema->getSources();
 		self::assertSame($first, $second);
 
-		$schema->addField($this->fieldSchema('email'));
+		$schema->addField(new FieldNode('email', $users, 'email'));
 		$third = $schema->getSources();
 		self::assertNotSame($first, $third);
 		self::assertCount(1, $third);
@@ -189,7 +191,7 @@ final class RepresentationSchemaTest extends TestCase
 		$schema->addField($id);
 		$schema->addField($email);
 		$schema->addRelation($this->relationSchema('posts'));
-		$schema->addExpression(new RepresentationExpressionSchema(
+		$schema->addExpression(new ExpressionNode(
 			'lineTotal',
 			x()->literal(1),
 		));
@@ -204,9 +206,10 @@ final class RepresentationSchemaTest extends TestCase
 		self::assertSame(['id'], $schema->getImplicitScalarPaths());
 		self::assertSame(
 			[$email],
-			$schema->filterFields(static fn (RepresentationFieldSchema $field): bool => $field->getPath() === 'email'),
+			$schema->filterFields(static fn (FieldNode $field): bool => $field->getPath() === 'email'),
 		);
 		self::assertSame(['name', 'id', 'email', 'posts', 'lineTotal'], $schema->getPaths());
+		self::assertSame(['name', 'email', 'posts', 'lineTotal'], array_keys($schema->getNodes()));
 	}
 
 	public function testFlatHeterogeneousFieldsCanTargetCollectionsOtherThanRoot(): void
@@ -214,8 +217,8 @@ final class RepresentationSchemaTest extends TestCase
 		$users = $this->users();
 		$companies = $this->posts();
 		$schema = new RepresentationSchema($users);
-		$root = new RepresentationFieldSchema('name', $users, 'name');
-		$foreign = new RepresentationFieldSchema('companyName', $companies, 'title', sourcePath: ['company']);
+		$root = new FieldNode('name', $users, 'name');
+		$foreign = new FieldNode('companyName', $companies, 'title', sourcePath: ['company']);
 		$schema->addField($root);
 		$schema->addField($foreign);
 
@@ -227,7 +230,7 @@ final class RepresentationSchemaTest extends TestCase
 	public function testFindsStructuralFieldForSourcePathAndField(): void
 	{
 		$users = $this->users();
-		$field = new RepresentationFieldSchema('displayName', $users, 'name');
+		$field = new FieldNode('displayName', $users, 'name');
 		$schema = new RepresentationSchema($users);
 		$schema->addField($field);
 
@@ -240,8 +243,8 @@ final class RepresentationSchemaTest extends TestCase
 	{
 		$users = $this->users();
 		$schema = new RepresentationSchema($users);
-		$rootName = new RepresentationFieldSchema('name', $users, 'name');
-		$managerName = new RepresentationFieldSchema('managerName', $users, 'name', sourcePath: ['manager']);
+		$rootName = new FieldNode('name', $users, 'name');
+		$managerName = new FieldNode('managerName', $users, 'name', sourcePath: ['manager']);
 		$schema->addField($rootName);
 		$schema->addField($managerName);
 
@@ -255,21 +258,57 @@ final class RepresentationSchemaTest extends TestCase
 
 	public function testFieldSchemaSourcePathKeyUsesSharedEncoder(): void
 	{
-		self::assertSame('', RepresentationFieldSchema::sourcePathKey([]));
-		self::assertSame('manager.profile', RepresentationFieldSchema::sourcePathKey(['manager', 'profile']));
+		self::assertSame('', FieldNode::sourcePathKey([]));
+		self::assertSame('manager.profile', FieldNode::sourcePathKey(['manager', 'profile']));
+	}
+
+	public function testRejectsConflictingSourceCollectionsAtSamePath(): void
+	{
+		$users = $this->users();
+		$posts = $this->posts();
+		$schema = new RepresentationSchema($users);
+		$schema->addField(new FieldNode('first', $users, 'name', sourcePath: ['ref']));
+		$schema->addField(new FieldNode('second', $posts, 'title', sourcePath: ['ref']));
+
+		$this->expectException(InvalidSchemaException::class);
+		$this->expectExceptionMessage("Conflicting source collections at path 'ref'.");
+
+		$schema->getSources();
+	}
+
+	public function testRejectsConflictingStructuralLinksAtSamePath(): void
+	{
+		$definitions = new Definitions();
+		$users = $definitions->collection('users')->primaryKey('id');
+		$users->field('id', 'int');
+		$users->field('name', 'string');
+		$users->field('firstId', 'int');
+		$users->field('secondId', 'int');
+		$users->belongsTo('first', 'users')->innerKey('firstId')->outerKey('id');
+		$users->belongsTo('second', 'users')->innerKey('secondId')->outerKey('id');
+		$built = $definitions->build()->getCollection('users');
+
+		$schema = new RepresentationSchema($built);
+		$schema->addField(new FieldNode('a', $built, 'name', sourcePath: ['alias'], sourceLinks: [$built->getRelation('first')]));
+		$schema->addField(new FieldNode('b', $built, 'id', sourcePath: ['alias'], sourceLinks: [$built->getRelation('second')]));
+
+		$this->expectException(InvalidSchemaException::class);
+		$this->expectExceptionMessage("Conflicting structural links at path 'alias'.");
+
+		$schema->getSources();
 	}
 
 	private function fieldSchema(
 		string $path,
 		bool $writable = true,
 		RepresentationFieldRole $role = RepresentationFieldRole::Public,
-	): RepresentationFieldSchema {
-		return new RepresentationFieldSchema($path, $this->users(), $path, $writable, role: $role);
+	): FieldNode {
+		return new FieldNode($path, $this->users(), $path, $writable, role: $role);
 	}
 
-	private function relationSchema(string $path): RepresentationRelationSchema
+	private function relationSchema(string $path): RelationNode
 	{
-		return new RepresentationRelationSchema(
+		return new RelationNode(
 			$path,
 			$this->users(),
 			$path,

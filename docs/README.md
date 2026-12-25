@@ -25,9 +25,11 @@ Accepted lasting choices (rationale + consequences):
 - [`architecture/decisions/0001-database-adapter-boundary.md`](./architecture/decisions/0001-database-adapter-boundary.md): Database adapter boundary and compilation target.
 - [`architecture/decisions/0002-fetch-loadbranch-vs-place-schema.md`](./architecture/decisions/0002-fetch-loadbranch-vs-place-schema.md): Fetch (`LoadBranch`) vs path (`RepresentationSchema`); living detail in [`orm/representation-schema.md`](./orm/representation-schema.md).
 
-Open designs (not done until accepted and built). Closed proposals live under [`architecture/proposals/archive/`](./architecture/proposals/archive/).
+Implementation notes and open design questions. Older proposals live under [`architecture/proposals/archive/`](./architecture/proposals/archive/).
 
-- [`architecture/proposals/0001-representation-schema-as-reusable-model.md`](./architecture/proposals/0001-representation-schema-as-reusable-model.md): Reusable shape / `query($schema)` reopen — schema model landed; reopen and `projection()` memoization remain.
+- [Reusable representation schema](./architecture/proposals/0001-representation-schema-as-reusable-model.md) describes reopening and reuse of unchanged projections.
+- [Representation nodes and their sources](./architecture/proposals/0004-representation-nodes-and-sources.md) covers item identity, structural sources, computed nodes and deferred destination paths.
+- [Fetching and loading shared rows](./architecture/proposals/0005-fetching-and-loading-shared-rows.md) records the implemented design for [custom loaders](./query/relation-loading.md#custom-loaders), automatic row inheritance and validation of shared results.
 
 ## Definitions
 

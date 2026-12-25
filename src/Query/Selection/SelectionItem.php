@@ -6,13 +6,20 @@ namespace ON\Data\Query\Selection;
 
 use BackedEnum;
 use LogicException;
+use ON\Data\Database\Exception\UnsupportedQueryException;
 use ON\Data\Query\Expression\AliasedExpression;
+use ON\Data\Query\Expression\DeferredRef;
 use ON\Data\Query\Expression\FieldRef;
 use ON\Data\Query\Expression\StarExpression;
 use ON\Data\Query\Expression\ValueExpressionInterface;
+use ON\Data\Query\QuerySourceInterface;
+use function ON\Data\Query\scalarInputs;
 use ON\Data\Query\SourceMap;
 use ON\Data\Query\Tag\TaggableItemTrait;
 use ON\Data\Query\Tag\TagSet;
+use ON\Data\Schema\ComputedNode;
+use ON\Data\Schema\ObjectSelection;
+use ON\Data\Schema\ProjectionSelection;
 
 final readonly class SelectionItem
 {
@@ -27,7 +34,7 @@ final readonly class SelectionItem
 	 * @param array<string, mixed> $meta
 	 */
 	public function __construct(
-		private ValueExpressionInterface|AliasedExpression|StarExpression $expression,
+		private ValueExpressionInterface|AliasedExpression|StarExpression|ComputedNode|DeferredRef|ObjectSelection $expression,
 		bool $default = false,
 		BackedEnum|string|array|TagSet|null $tags = null,
 		private array $meta = [],
@@ -37,13 +44,13 @@ final readonly class SelectionItem
 			: TagSet::of($default ? SelectionTag::DEFAULT : SelectionTag::USER);
 
 		try {
-			$this->selectionKey = $expression->getSelectionKey();
+			$this->selectionKey = $expression instanceof ProjectionSelection ? $expression->getPath() : $expression->getSelectionKey();
 		} catch (LogicException) {
 			$this->selectionKey = null;
 		}
 	}
 
-	public function getExpression(): ValueExpressionInterface|AliasedExpression|StarExpression
+	public function getExpression(): ValueExpressionInterface|AliasedExpression|StarExpression|ComputedNode|DeferredRef|ObjectSelection
 	{
 		return $this->expression;
 	}
@@ -60,22 +67,45 @@ final readonly class SelectionItem
 		return $expression instanceof FieldRef ? $expression : null;
 	}
 
-	public function getSelectionKey(): string
+	/** An item value has no single meaning on the owner, including inside scalar operations. */
+	public function assertSource(QuerySourceInterface $level): void
 	{
-		return $this->selectionKey ?? $this->expression->getSelectionKey();
+		$value = $this->expression instanceof AliasedExpression ? $this->expression->getExpression() : $this->expression;
+		if ($value instanceof ValueExpressionInterface) {
+			self::assertValueSource($value, $level);
+		}
 	}
 
-	public function getProjectedExpression(?SourceMap $sources = null): ValueExpressionInterface|AliasedExpression|StarExpression
+	private static function assertValueSource(ValueExpressionInterface $value, QuerySourceInterface $level): void
+	{
+		if ($value instanceof FieldRef && $value->getSourceRelation() !== null && $value->getSource() !== $level) {
+			throw UnsupportedQueryException::forReason('An exposed field must be selected on its own relation.');
+		}
+		foreach (scalarInputs($value) as $argument) {
+			self::assertValueSource($argument, $level);
+		}
+	}
+
+	public function getSelectionKey(): string
+	{
+		return $this->selectionKey ?? ($this->expression instanceof ProjectionSelection ? $this->expression->getPath() : $this->expression->getSelectionKey());
+	}
+
+	public function getProjectedExpression(?SourceMap $sources = null): ValueExpressionInterface|AliasedExpression|StarExpression|ComputedNode|DeferredRef|ObjectSelection
 	{
 		$expression = $this->expression instanceof AliasedExpression
 			? $this->expression->getExpression()
 			: $this->expression;
 
+		if ($expression instanceof ProjectionSelection) {
+			return $expression;
+		}
+
 		if ($sources !== null) {
 			$expression = $expression->rebind($sources);
 		}
 
-		if ($expression instanceof StarExpression) {
+		if ($expression instanceof StarExpression || $expression instanceof DeferredRef) {
 			return $expression;
 		}
 
@@ -149,7 +179,7 @@ final readonly class SelectionItem
 		return new self($this->expression, tags: $this->tags, meta: array_merge($this->meta, $meta));
 	}
 
-	public function withExpression(ValueExpressionInterface|AliasedExpression|StarExpression $expression): self
+	public function withExpression(ValueExpressionInterface|AliasedExpression|StarExpression|ComputedNode|DeferredRef|ObjectSelection $expression): self
 	{
 		return new self($expression, tags: $this->tags, meta: $this->meta);
 	}

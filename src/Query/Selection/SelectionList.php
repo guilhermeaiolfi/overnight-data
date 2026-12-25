@@ -10,10 +10,14 @@ use Countable;
 use InvalidArgumentException;
 use IteratorAggregate;
 use ON\Data\Query\Expression\AliasedExpression;
+use ON\Data\Query\Expression\DeferredRef;
 use ON\Data\Query\Expression\StarExpression;
 use ON\Data\Query\Expression\ValueExpressionInterface;
 use ON\Data\Query\SourceMap;
 use ON\Data\Query\Tag\TagSet;
+use ON\Data\Schema\ComputedNode;
+use ON\Data\Schema\ObjectSelection;
+use ON\Data\Schema\RepresentationSchema;
 use Traversable;
 
 /**
@@ -31,7 +35,25 @@ final class SelectionList implements IteratorAggregate, Countable
 	 */
 	private array $namedExpressions = [];
 
-	public function setDefault(ValueExpressionInterface|AliasedExpression|StarExpression $expression): SelectionItem
+	private ?RepresentationSchema $projection = null;
+
+	/** @var list<SelectionItem> Immutable items, shared by PHP until the list changes. */
+	private array $resolvedEntries = [];
+
+	/** @internal Binds this level only. Relation selections live on their own lists. */
+	public function bindProjection(RepresentationSchema $schema): void
+	{
+		$this->projection = $schema;
+		$this->resolvedEntries = $this->entries;
+	}
+
+	/** @internal */
+	public function resolvedProjection(): ?RepresentationSchema
+	{
+		return $this->entries === $this->resolvedEntries ? $this->projection : null;
+	}
+
+	public function setDefault(ValueExpressionInterface|AliasedExpression|StarExpression|ComputedNode|DeferredRef|ObjectSelection $expression): SelectionItem
 	{
 		$this->clearDefault();
 
@@ -56,7 +78,7 @@ final class SelectionList implements IteratorAggregate, Countable
 	 * @param array<string, mixed> $meta
 	 */
 	public function add(
-		ValueExpressionInterface|AliasedExpression|StarExpression $expression,
+		ValueExpressionInterface|AliasedExpression|StarExpression|ComputedNode|DeferredRef|ObjectSelection $expression,
 		bool $default = false,
 		BackedEnum|string|array|TagSet|null $tags = null,
 		array $meta = [],
@@ -93,7 +115,7 @@ final class SelectionList implements IteratorAggregate, Countable
 	}
 
 	/**
-	 * @param list<ValueExpressionInterface|AliasedExpression|StarExpression> $expressions
+	 * @param list<ValueExpressionInterface|AliasedExpression|StarExpression|ComputedNode|DeferredRef|ObjectSelection> $expressions
 	 * @param BackedEnum|string|list<BackedEnum|string>|TagSet $tags
 	 * @param array<string, mixed> $meta
 	 */
@@ -233,7 +255,7 @@ final class SelectionList implements IteratorAggregate, Countable
 		));
 	}
 
-	public function replace(ValueExpressionInterface|AliasedExpression|StarExpression ...$expressions): void
+	public function replace(ValueExpressionInterface|AliasedExpression|StarExpression|ComputedNode|DeferredRef|ObjectSelection ...$expressions): void
 	{
 		$this->clear();
 		if ($expressions !== []) {
@@ -251,16 +273,28 @@ final class SelectionList implements IteratorAggregate, Countable
 	public function projectTo(SourceMap $sources): self
 	{
 		$projected = new self();
+		$projected->rebindFrom($this, $sources);
 
-		foreach ($this->entries as $entry) {
-			$projected->add(
+		return $projected;
+	}
+
+	/** @internal Rebind every reference for inspection, even when the shape is shared. */
+	public function rebindFrom(self $original, SourceMap $sources): void
+	{
+		$this->clear();
+
+		foreach ($original->entries as $entry) {
+			$this->add(
 				$entry->getProjectedExpression($sources),
 				tags: $entry->getTagSet(),
 				meta: $entry->getMeta(),
 			);
 		}
 
-		return $projected;
+		$projection = $original->resolvedProjection();
+		if ($projection !== null && $projection->getExpressions() === []) {
+			$this->bindProjection($projection);
+		}
 	}
 
 	/**
@@ -273,6 +307,8 @@ final class SelectionList implements IteratorAggregate, Countable
 
 	public function clear(): void
 	{
+		$this->projection = null;
+		$this->resolvedEntries = [];
 		$this->entries = [];
 		$this->namedExpressions = [];
 	}
@@ -301,8 +337,8 @@ final class SelectionList implements IteratorAggregate, Countable
 	}
 
 	private function expressionsMatch(
-		ValueExpressionInterface|AliasedExpression|StarExpression $left,
-		ValueExpressionInterface|AliasedExpression|StarExpression $right,
+		ValueExpressionInterface|AliasedExpression|StarExpression|ComputedNode|DeferredRef|ObjectSelection $left,
+		ValueExpressionInterface|AliasedExpression|StarExpression|ComputedNode|DeferredRef|ObjectSelection $right,
 	): bool {
 		if ($left instanceof AliasedExpression || $right instanceof AliasedExpression) {
 			return $left instanceof AliasedExpression
@@ -324,7 +360,7 @@ final class SelectionList implements IteratorAggregate, Countable
 		}
 	}
 
-	private function findMatchingEntry(ValueExpressionInterface|AliasedExpression|StarExpression $expression): ?SelectionItem
+	private function findMatchingEntry(ValueExpressionInterface|AliasedExpression|StarExpression|ComputedNode|DeferredRef|ObjectSelection $expression): ?SelectionItem
 	{
 		foreach ($this->entries as $entry) {
 			if ($this->expressionsMatch($entry->getExpression(), $expression)) {
@@ -352,7 +388,7 @@ final class SelectionList implements IteratorAggregate, Countable
 	 */
 	private function mergeEntry(
 		SelectionItem $entry,
-		ValueExpressionInterface|AliasedExpression|StarExpression $expression,
+		ValueExpressionInterface|AliasedExpression|StarExpression|ComputedNode|DeferredRef|ObjectSelection $expression,
 		TagSet $incomingTags,
 		array $meta,
 	): SelectionItem {

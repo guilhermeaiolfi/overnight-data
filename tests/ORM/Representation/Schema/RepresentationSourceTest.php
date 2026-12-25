@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Tests\ON\Data\ORM\Representation\Schema;
 
 use ON\Data\Definition\Definitions;
-use ON\Data\Schema\RepresentationFieldSchema;
+use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Schema\RepresentationSource;
 use PHPUnit\Framework\TestCase;
@@ -15,7 +15,7 @@ final class RepresentationSourceTest extends TestCase
 	public function testRootSourcePathKeyMatchesCanonicalRepresentationSourceKey(): void
 	{
 		self::assertSame(
-			RepresentationFieldSchema::sourcePathKey([]),
+			FieldNode::sourcePathKey([]),
 			$this->source([])->getPathKey()
 		);
 	}
@@ -23,7 +23,7 @@ final class RepresentationSourceTest extends TestCase
 	public function testSingleLevelSourcePathKeyMatchesCanonicalRepresentationSourceKey(): void
 	{
 		self::assertSame(
-			RepresentationFieldSchema::sourcePathKey(['company']),
+			FieldNode::sourcePathKey(['company']),
 			$this->source(['company'])->getPathKey()
 		);
 	}
@@ -31,7 +31,7 @@ final class RepresentationSourceTest extends TestCase
 	public function testNestedSourcePathKeyMatchesCanonicalRepresentationSourceKey(): void
 	{
 		self::assertSame(
-			RepresentationFieldSchema::sourcePathKey(['posts', 'comments']),
+			FieldNode::sourcePathKey(['posts', 'comments']),
 			$this->source(['posts', 'comments'])->getPathKey()
 		);
 	}
@@ -52,9 +52,9 @@ final class RepresentationSourceTest extends TestCase
 		$companies = $registry->getCollection('companies');
 
 		$schema = new RepresentationSchema($users);
-		$schema->addField(new RepresentationFieldSchema('name', $users, 'name'));
-		$schema->addField(new RepresentationFieldSchema('companyName', $companies, 'name', sourcePath: ['company']));
-		$schema->addField(new RepresentationFieldSchema('companyId', $companies, 'id', sourcePath: ['company']));
+		$schema->addField(new FieldNode('name', $users, 'name'));
+		$schema->addField(new FieldNode('companyName', $companies, 'name', sourcePath: ['company']));
+		$schema->addField(new FieldNode('companyId', $companies, 'id', sourcePath: ['company']));
 
 		$sources = RepresentationSource::fromRepresentationSchema($schema);
 
@@ -81,8 +81,8 @@ final class RepresentationSourceTest extends TestCase
 		$users = $registry->getCollection('users');
 
 		$schema = new RepresentationSchema($users);
-		$first = new RepresentationFieldSchema('name', $users, 'name');
-		$second = new RepresentationFieldSchema('displayName', $users, 'name');
+		$first = new FieldNode('name', $users, 'name');
+		$second = new FieldNode('displayName', $users, 'name');
 		$schema->addField($first);
 		$schema->addField($second);
 
@@ -104,9 +104,9 @@ final class RepresentationSourceTest extends TestCase
 		$users = $registry->getCollection('users');
 
 		$schema = new RepresentationSchema($users);
-		$schema->addField(new RepresentationFieldSchema('userId', $users, 'id'));
-		$schema->addField(new RepresentationFieldSchema('id', $users, 'id'));
-		$schema->addField(new RepresentationFieldSchema('name', $users, 'name'));
+		$schema->addField(new FieldNode('userId', $users, 'id'));
+		$schema->addField(new FieldNode('id', $users, 'id'));
+		$schema->addField(new FieldNode('name', $users, 'name'));
 
 		$source = $schema->getSources()[0];
 		self::assertSame(['userId'], $source->getPrimaryKeyPaths());
@@ -123,7 +123,7 @@ final class RepresentationSourceTest extends TestCase
 		$users = $registry->getCollection('users');
 
 		$schema = new RepresentationSchema($users);
-		$schema->addField(new RepresentationFieldSchema('name', $users, 'name'));
+		$schema->addField(new FieldNode('name', $users, 'name'));
 
 		$source = $schema->getSources()[0];
 		self::assertSame([null], $source->getPrimaryKeyPaths());

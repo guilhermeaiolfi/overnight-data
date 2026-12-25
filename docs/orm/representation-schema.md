@@ -5,7 +5,7 @@ Canonical spec for `RepresentationSchema`: durable **path + provenance** for a r
 Related history (do not treat as competing specs):
 
 - [`../architecture/decisions/0002-fetch-loadbranch-vs-place-schema.md`](../architecture/decisions/0002-fetch-loadbranch-vs-place-schema.md) — accepted: fetch (`LoadBranch`) vs schema paths
-- [`../architecture/proposals/0001-representation-schema-as-reusable-model.md`](../architecture/proposals/0001-representation-schema-as-reusable-model.md) — reusable shape / `query($schema)` reopen (schema landed; reopen still open)
+- [`../architecture/proposals/0001-representation-schema-as-reusable-model.md`](../architecture/proposals/0001-representation-schema-as-reusable-model.md) — reusable shape / `query($schema)` reopen (implemented)
 - [`../architecture/proposals/archive/0002-recursive-projection-levels.md`](../architecture/proposals/archive/0002-recursive-projection-levels.md) — archived: root/nested selection parity
 - [`../architecture/proposals/archive/0003-load-graph-and-schema-as-place.md`](../architecture/proposals/archive/0003-load-graph-and-schema-as-place.md) — archived implementation history for the fetch/path split
 
@@ -25,7 +25,7 @@ It is separate from:
 | Concern | Owner |
 |---|---|
 | Table/column/relation metadata | Definition `Collection` |
-| Authoring + fetch (SQL, JOIN/SEPARATE, INTERNAL/SQL_ONLY) | `SelectQuery` / `SelectionList` / `LoadBranch` |
+| Selections and loading (SQL, JOIN/SEPARATE, INTERNAL/SQL_ONLY) | `SelectQuery` / `SelectionList` / `LoadBranch` |
 | Instance tracking | `TrackedRepresentation` |
 | Hydration naming only | Mapper |
 
@@ -37,16 +37,77 @@ The necessary path vs fetch split (read steps R2–R3, write step W2) is in [`..
 
 ## Path as index (spine)
 
-Every entry is keyed by a **path** local to this schema level (not a dotted root→leaf string). Nested levels use nested schemas.
+Every entry has a local name. Objects keep the current occurrence. Relations start another schema level. The schema indexes grouped fields by their full path within the level, such as `line.quantity`.
 
 ```text
 RepresentationSchema
   collection
-  fields[path]       → RepresentationFieldSchema
-  relations[path]    → RepresentationRelationSchema → nested RepresentationSchema
-  expressions[path]  → RepresentationExpressionSchema
-  paths[]            → ordered union of all paths (collision domain)
+  nodes[path] → FieldNode
+              → RelationNode → nested RepresentationSchema
+              → DeferredRelationNode → deferred logical paths (row-dependent / MorphTo)
+              → ExpressionNode
+              → ObjectNode → named children
+              → ComputedNode
 ```
+
+### Iteration and represented records
+
+A schema level describes the object being presented. Its sources start at the record that identifies one item. In a direct relation these are the same record. For `orders.products`, the first link reaches `order_items` and the next reaches the product. The output still contains only `products[]`. See [order item fields](../query/relation-loading.md#order-item-fields).
+
+### Computed nodes
+
+`getNodes()` exposes the ordered children. Queries and DTOs compile and seal each level, including relations that use default fields. When a newly added child supplies extra declared fields, tracking extends a separate copy and preserves its groups and computations. Reopening the schema preserves the nodes. Passing children to the constructor seals the entire tree. The one-argument constructor stays mutable for incremental assembly until sealed.
+
+Pass an immutable implementation of `ON\Data\Schema\ComputedNode` to `select()` at the root or on a relation. Its `getPath()` names the output, `inputs()` lists logical fields on the current record and `evaluate(array $values)` receives only those inputs in canonical PHP. The read operation checks permissions for every input. Inputs stay private unless selected separately. Computed values are read-only and evaluated during assembly, so SQL ordering, filtering and streaming cannot refer to them.
+
+### Named nodes
+
+Suppose `orders.products` exposes `order_items.quantity` and uses a link named `product` from each order item. This reusable shape and fluent selection request the same fields.
+
+```php
+$schema = new RepresentationSchema($orders, [
+    'id',
+    'products' => [
+        'name',
+        'units' => 'quantity',
+        'manufacturerName' => 'manufacturer.name',
+        'manufacturer' => ['name'],
+    ],
+]);
+
+$query = $runtime->query($orders);
+$query->select('id');
+$products = $query->products;
+$products->select('name', $products->quantity->as('units'),
+    $products->manufacturer->name->as('manufacturerName'));
+$products->manufacturer->select('name');
+```
+
+A field definition can also be passed directly in a child map. The compiler checks that it belongs to the expected source. Named arrays select a relation of either cardinality. For a row-dependent destination use a list of logical paths such as `'subject' => ['author.name']`. Those selections are read-only and resolve for each encountered destination.
+
+Use `new ObjectSelection('line', 'name', units: 'quantity')` to group fields from both records. The group's `children['units']` is the same node as `getField('line.units')`. A dotted alias such as `as('line.units')` stays a single key, read as `$item->{'line.units'}`. Grouped fields use local names without dots, read as `$item->line->units`.
+
+### How an item refers to two records
+
+```php
+$relation = $schema->getRelation('products');
+$item = $relation->getRelatedSchema();
+$item->getRepresentedPath();                          // ['product']
+$item->getField('units')->getSourcePath();            // []
+$item->getField('name')->getSourcePath();             // ['product']
+$item->getRelation('manufacturer')->getSourcePath();  // ['product', 'manufacturer']
+$item->getField('manufacturerName')->getSourcePath(); // ['product', 'manufacturer']
+```
+
+`getSourceLinks()` returns the corresponding relation definitions, including private links. Follow the first link of `$relation` once per order, then follow each field's links from each returned item. `RecordStore::followPath()` across the whole chain yields distinct destinations and cannot reconstruct repeated items. Path names are local to a schema level. A private target edge can be named `products` or a declared edge can be named `sku`. Neither becomes a public property.
+
+`getSelectionPath()` gives the logical references from the represented product. It returns `[]` for `name`, `['manufacturer']` for the flat manufacturer name and `null` for an intermediate field. Query reopening and flat write intents use these logical references. Tracking keys records by structural path. The represented source is available at `$item->getSource($item->getRepresentedPath())`.
+
+Two rows with different slots for product 10 yield two objects even if the query selects only `name`. Their `rootRecord()` is the same product. Their `occurrence` records differ. `recordForField($item->getField('units'))` returns the order item. Exposed fields require selection on their own relation and explicit permission for writes.
+
+### Inside the schema
+
+Use logical names or field definitions for fields. `RelationSelection` and `ObjectSelection` describe explicit relation and group requests. `getNodes()` returns selected children in presentation order. Selecting only `products.name` leaves just `name` in the child tree. `getBindings()` also indexes grouped descendants and implicit identity fields used for tracking. Query assembly, synchronization and reconciliation share the segments in `getGroupedPaths()`. `ComputedNode` can serve in both places because its implementation already supplies the calculation and its inputs.
 
 ### Rules
 
@@ -72,12 +133,11 @@ Prefer **filter helpers** (SelectionList-style), not overloading `getPaths()`:
 | `getPaths()` | All paths (fields + relations + expressions), ordered |
 | `getPublicScalarPaths()` | Public fields + expressions (assemble), path order |
 | `getImplicitScalarPaths()` | Implicit field paths (PK backfill), field order |
-| `getFields()` / `getRelations()` / `getExpressions()` | By kind |
+| `getFields()` / `getRelations()` / `getDeferredRelations()` / `getExpressions()` | By kind |
 | `getPublicFields()` / `getImplicitFields()` / `getFieldsByRole()` | Fields by `RepresentationFieldRole` |
 | `getFieldPathsByRole()` | Field paths by role (no expressions / relations) |
 | `filterFields($predicate)` | Custom field subset |
-| `getWritableFieldSchemas()` / `getReadOnlyFieldSchemas()` | By writability |
-| `getFlatFieldPaths()` | Public fields with non-empty `sourcePath` |
+| `getWritableFieldSchemas()` | By writability |
 
 Do **not** make `getPaths()` mean “public only”; that loses the Implicit/collision universe. Call sites should use the helpers above instead of looping `getFields()` / `getPaths()` and checking `isPublic()` / `isImplicit()`.
 
@@ -98,7 +158,7 @@ Converges durable selection **meaning**, not Query fetch tags.
 
 Expressions have no role enum: they are always non-writable paths (public scalars when present). Sync ignores expression paths.
 
-`skipWhenMissing` is sync/adoption **source-record** presence, not a substitute for Public vs Implicit, and not Session PATCH. Own-level fields (`sourcePath []`) require the source record when attaching state. Fields with a related `sourcePath` skip when that related record is absent (LEFT JOIN / null belongs-to). Override with `withSkipWhenMissing()`. Omitted properties on a DTO are a separate `update` PATCH rule — see [`session-save-api.md`](./session-save-api.md).
+`skipWhenMissing` is sync/adoption **source-record** presence, not a substitute for Public vs Implicit, and not Session PATCH. Fields of the represented source require its record. Other sources may be absent during adoption, for example after a left join. Override with `withSkipWhenMissing()`. Omitted properties on a DTO are a separate `update` PATCH rule — see [`session-save-api.md`](./session-save-api.md).
 
 ---
 
@@ -115,7 +175,7 @@ companyName → companies.name, sourcePath [company], Public
 
 ### Relation
 
-Maps a path → owner collection, relation name, nested `RepresentationSchema`, load knowledge.
+A fixed-destination `RelationNode` identifies its owner collection, relation name and nested `RepresentationSchema`. A row-dependent relation (such as `MorphTo`) compiles into a `DeferredRelationNode` carrying its deferred logical paths (`getDeferredPaths()`). A reusable schema describes the shape. Each read determines coverage using the executing relation and active scopes. Each tracked object keeps the coverage it saw in its relation baseline. External adoption cannot inherit evidence from a previous query.
 
 ```text
 posts → users.posts MANY → related schema (post item shape)
@@ -135,9 +195,13 @@ lineTotal → expression AST, path lineTotal
 
 `RepresentationAdoptionEngine::attach()` binds declared sources for inbound Create and Patch and walks the related objects using their schemas. Nested objects get their own representation state. Flat related fields bind additional records on the same representation.
 
-For a writable query, `QueryResultHydrator` binds sources using the assembled row and its identity overlay, including hidden source IDs such as `company.id`. It tracks the returned objects and registers loaded relation membership and completeness. Tracking requires a fetched root identity.
+For a writable query, each returned object has a corresponding `FetchedRow`. Its `object` points to the mapped instance. Its `sources` use the same structural keys as `RepresentationSource::getPathKey()`. Each entry contains logical field names and canonical PHP values, including implicit primary keys. Its `relations` hold a child row or null for a singular relation and an ordered list of rows for a collection. When several items use the same target in one branch, the renderer shares its logical fields and flat related values. Each placement keeps its own link values and mapped object. Aliases on separate branches have separate selections. Publication merges their confirmed fields by record identity.
 
-Writable prepare captures the schema for the fetch. Hydration reads each source's primary key from its bound paths, including implicit paths such as `company.id`.
+`WritableProjectionHydrator` binds each source using only those fetched values. A missing root key fails tracking even when the mapped object has an ID. An optional join with no related row contributes no record. A matched row with a null field confirms that null. The mapped object supplies the baseline for each public field using the same reader as sync.
+
+External `adopt()` binds an explicit key or a key read from the object. It captures a baseline without confirming external attributes as fetched values.
+
+In `orders.products`, the product source answers `isRepresented()`. A manufacturer selected as `manufacturerName` answers `isFlat()`. The item source at `[]` can have no selected fields. Its primary key travels with the fetched item, outside the product's property bindings. An extra `slot` property cannot identify an order item during adoption. If products also declare a field called `slot`, a new child can supply it even when earlier products selected only `name`.
 
 ---
 
@@ -147,37 +211,35 @@ Writable prepare captures the schema for the fetch. Hydration reads each source'
 
 - FieldRefs → Public field schemas (aliases as paths; flats get `sourcePath`)  
 - Aliased non-field selections → expression schemas  
-- Relation selections → relation schemas (recursive)  
+- Relation selections → relation schemas with recursive children or a deferred destination selection
 - Missing PKs for each source → Implicit field schemas  
 - Star/default → expand to Public fields  
+
+DTO inference turns public properties and mapper attributes into the same named selections accepted by the schema constructor. Each nested DTO uses the incoming relation to resolve its properties, including exposed fields. Fluent queries supply query references and aliases to the same field binder. The resolver fills in source identities as it finishes each level. A manually assembled schema still needs validation when reopened, even if sealed.
 
 ### Reopen a projection
 
 `query($schema)` and `DataRuntime::query($schema)` build a fresh query from the projection shape. The new query starts with default load strategies and empty filters, ordering, and pagination. Nested expressions can reference their original query level and its ancestors. Hidden relation paths retain their promoted output.
 
-Partial relations require a query template with their original constraints. Reopening rejects partial relations, relation path aliases, and custom write or missing-value rules that a query projection cannot express.
+The sealed projection supplies the initial selection. Each query owns its editable lists and relation references. This example opens a schema for users and their posts twice.
 
-### Assemble (path-first)
+```php
+$first = $runtime->query($schema);
+$second = $runtime->query($schema);
+$first->posts->select('title', 'published');
+```
 
-**Schema is the path base.** When `SelectQuery::needsRowAssemble()` is true
-(selected relations, or writable flat related projections needing hidden source
-identities), `beginFetch()` compiles a `RepresentationSchema` via
-`projection()` and `RelationOutputProcessor` writes public scalars via
-`getPublicScalarPaths()` and, when writable (`$includeIdentity`), identity
-overlay keys via `getImplicitScalarPaths()` plus each source's
-`getPrimaryKeyPaths()`.
-Writable `prepare()` compiles the schema from the execution query and passes it
-to assembly. `FetchMapping` binds schema scalar paths and loader-required fields
-to SQL column aliases. Loaders declare join keys through `requireFields()`.
-Hidden source primary keys are Implicit fields with source-qualified paths
-(`company.id`) when they would collide with root `id`; read-only relation loads
-skip planning implicit identity fields, while writable fetches place them on the
-identity overlay rather than the public row.
+Only `$first` changes. Repeated `projection()` calls can return the same sealed instance. Each level compares its immutable selection items and the currently selected child nodes, including visibility and constraint requirements. Direct `getSelections()` edits count too. A changed child can reuse the parent's scalar bindings. Query copies rebind expressions to their new sources, including ancestor references. Plain scalar reads still skip schema assembly.
 
-Read-only queries without selected relations (including plain own-field,
-aliased, and flat reads) and writable queries without selected relations or flat
-related projections skip assemble; read-only non-relation queries also skip schema
-compile.
+Every execution checks the current read permissions and scopes. Explicit relation `where`, `limit` and `offset` require the original query template because the shape omits those constraints. Compiled relation aliases reopen under the same output names. Custom write or missing-value rules that a query cannot express still prevent reopening. Calling `projection()` describes both read-only and writable shapes. Check `$schema->assertWritable()` when you need write eligibility. Query aliases of relations, row-dependent destinations, duplicate mappings of the same relation definition on one level, and children promoted through `hidden()` remain read-only (a single manually renamed relation on a schema remains writable). Promotion removes the owner from the output, so a write cannot identify the parent whose relation would change.
+
+### Assemble
+
+`FetchMapping` binds scalar paths and loader-required fields to SQL aliases. Each selected origin supplies the owner's correlation and resolution fields and the fixed destination's identity and incoming keys. Loaders add strategy-specific requirements through `requireFields()`.
+
+`RelationOutputProcessor` walks `getBindings()` once per item. It uses each resolved field value for public output and, on writable reads, for the corresponding logical source. Only declared groups create nested output paths. Expressions and computed nodes supply public results only. Implicit keys such as `company.id` stay private.
+
+Direct writable scalar reads bind executor aliases to the same logical sources before object mapping. Plain read-only queries skip assembly and schema compilation.
 
 ### `forPrimaryKey()`
 

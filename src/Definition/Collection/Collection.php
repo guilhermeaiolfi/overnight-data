@@ -25,6 +25,7 @@ use ON\Data\Definition\Relation\HasOneRelation;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Definition\Relation\RelationMap;
+use ON\Data\Definition\Relation\ResolvedMember;
 use ON\Data\Key;
 use ON\Data\Policy\CollectionPolicyInterface;
 use ON\Data\Support\DefinitionNode;
@@ -44,6 +45,21 @@ class Collection extends DefinitionNode implements CollectionInterface
 
 	/** @var array<string, string>|null Derived column->field index memoized for sealed collections only. */
 	private ?array $columnToField = null;
+
+	/** @var array<string, list<string>>|null */
+	private ?array $fieldAliases = null;
+
+	/** @var non-empty-list<string>|null */
+	private ?array $primaryKeyNames = null;
+
+	/** @var non-empty-list<string>|null */
+	private ?array $primaryKeyColumns = null;
+
+	/** @var list<list<string>>|null */
+	private ?array $uniqueKeys = null;
+
+	/** @var list<list<string>>|null */
+	private ?array $uniqueKeyColumns = null;
 
 	/**
 	 * @param array<string, mixed> $values
@@ -134,6 +150,13 @@ class Collection extends DefinitionNode implements CollectionInterface
 
 		/** @var T $field */
 		return $field;
+	}
+
+	public function resolveMember(string $name): ?ResolvedMember
+	{
+		$member = $this->getField($name) ?? $this->getRelation($name);
+
+		return $member === null ? null : ResolvedMember::direct($member);
 	}
 
 	public function getField(string $name): ?FieldInterface
@@ -267,6 +290,17 @@ class Collection extends DefinitionNode implements CollectionInterface
 	public function getSource(): ?string
 	{
 		return $this->getNullableString('source');
+	}
+
+	/** @internal Generated collections belong to the working graph only. */
+	public function markGenerated(): static
+	{
+		return $this->set('generated', true);
+	}
+
+	public function isGenerated(): bool
+	{
+		return $this->getBool('generated');
 	}
 
 	public function hidden(bool $hidden): static
@@ -476,6 +510,9 @@ class Collection extends DefinitionNode implements CollectionInterface
 
 	public function hasPrimaryKey(): bool
 	{
+		if ($this->primaryKeyNames !== null) {
+			return true;
+		}
 		$primaryKey = $this->get('primaryKey');
 
 		return is_array($primaryKey) && $primaryKey !== [];
@@ -483,6 +520,9 @@ class Collection extends DefinitionNode implements CollectionInterface
 
 	public function getPrimaryKey(): array
 	{
+		if ($this->primaryKeyNames !== null) {
+			return $this->primaryKeyNames;
+		}
 		$primaryKey = $this->get('primaryKey');
 		if (! is_array($primaryKey) || $primaryKey === []) {
 			throw new PrimaryKeyNotDefinedException(
@@ -502,6 +542,10 @@ class Collection extends DefinitionNode implements CollectionInterface
 		}
 
 		/** @var non-empty-list<string> $normalized */
+		if ($this->isBuilt()) {
+			$this->primaryKeyNames = $normalized;
+		}
+
 		return $normalized;
 	}
 
@@ -518,13 +562,62 @@ class Collection extends DefinitionNode implements CollectionInterface
 
 	public function getPrimaryKeyColumns(): array
 	{
+		if ($this->primaryKeyColumns !== null) {
+			return $this->primaryKeyColumns;
+		}
+
 		$columns = [];
 		foreach ($this->getPrimaryKeyFields() as $field) {
 			$columns[] = $field->getColumn();
 		}
 
 		/** @var non-empty-list<string> $columns */
+		if ($this->isBuilt()) {
+			$this->primaryKeyColumns = $columns;
+		}
+
 		return $columns;
+	}
+
+	public function getUniqueKeys(): array
+	{
+		if ($this->uniqueKeys !== null) {
+			return $this->uniqueKeys;
+		}
+
+		$keys = $this->hasPrimaryKey() ? [$this->getPrimaryKey()] : [];
+		foreach ($this->getIndexes() as $index) {
+			if ($index['unique'] && ! in_array($index['fields'], $keys, true)) {
+				$keys[] = $index['fields'];
+			}
+		}
+
+		if ($this->isBuilt()) {
+			$this->uniqueKeys = $keys;
+		}
+
+		return $keys;
+	}
+
+	public function getUniqueKeyColumns(): array
+	{
+		if ($this->uniqueKeyColumns !== null) {
+			return $this->uniqueKeyColumns;
+		}
+
+		$keys = [];
+		foreach ($this->getUniqueKeys() as $fields) {
+			$columns = array_map(fn (string $name): string => $this->fields->get($name)->getColumn(), $fields);
+			if (! in_array($columns, $keys, true)) {
+				$keys[] = $columns;
+			}
+		}
+
+		if ($this->isBuilt()) {
+			$this->uniqueKeyColumns = $keys;
+		}
+
+		return $keys;
 	}
 
 	public function isCompositePrimaryKey(): bool
@@ -571,7 +664,7 @@ class Collection extends DefinitionNode implements CollectionInterface
 				return new Key($this, array_combine($primaryKey, $value));
 			}
 
-			return $this->keyFromFields($value);
+			return new Key($this, $value);
 		}
 
 		if (count($primaryKey) !== 1) {
@@ -583,11 +676,11 @@ class Collection extends DefinitionNode implements CollectionInterface
 		return new Key($this, [$primaryKey[0] => $value]);
 	}
 
-	public function getKeyFromRecord(array $record, bool $allowColumnNames = true): Key
+	public function getKeyFromRecord(array $record): Key
 	{
 		$this->assertBuilt('Collection::getKeyFromRecord()');
 
-		return $this->keyFromFields($record, $allowColumnNames, true);
+		return new Key($this, array_intersect_key($record, array_flip($this->getPrimaryKey())));
 	}
 
 	public function getVisibleFields(): array
@@ -612,30 +705,59 @@ class Collection extends DefinitionNode implements CollectionInterface
 		return $columns;
 	}
 
-	public function getFieldNameByColumn(string $columnName): string
+	public function getFieldAliases(): array
 	{
-		if (! $this->isBuilt()) {
-			return $this->fields->hasColumn($columnName)
-				? $this->fields->getKeyByColumnName($columnName)
-				: $columnName;
+		$this->indexColumns();
+
+		return $this->fieldAliases;
+	}
+
+	public function getFieldNameByColumn(string $columnName): ?string
+	{
+		$this->indexColumns();
+
+		return $this->columnToField[$columnName] ?? null;
+	}
+
+	private function indexColumns(): void
+	{
+		if ($this->columnToField !== null && $this->isBuilt()) {
+			return;
 		}
 
-		if ($this->columnToField === null) {
-			$index = [];
-			foreach ($this->fields as $name => $field) {
-				$index[$field->getColumn()] ??= (string) $name;
+		$index = [];
+		$groups = [];
+		foreach ($this->fields as $name => $field) {
+			$column = $field->getColumn();
+			if (isset($index[$column])) {
+				$groups[$column] ??= [$index[$column]];
+				$groups[$column][] = (string) $name;
+			} else {
+				$index[$column] = (string) $name;
 			}
-			$this->columnToField = $index;
 		}
-
-		return $this->columnToField[$columnName] ?? $columnName;
+		$aliases = [];
+		foreach ($groups as $names) {
+			foreach ($names as $name) {
+				$aliases[$name] = $names;
+			}
+		}
+		$this->columnToField = $index;
+		$this->fieldAliases = $aliases;
 	}
 
 	public function mapRowFromColumns(array $row): array
 	{
 		$mapped = [];
 		foreach ($row as $column => $value) {
-			$mapped[$this->getFieldNameByColumn((string) $column)] = $value;
+			$name = $this->getFieldNameByColumn((string) $column);
+			if ($name === null) {
+				continue;
+			}
+			$mapped[$name] = $value;
+			foreach ($this->fieldAliases[$name] ?? [] as $alias) {
+				$mapped[$alias] = $value;
+			}
 		}
 
 		return $mapped;
@@ -758,87 +880,5 @@ class Collection extends DefinitionNode implements CollectionInterface
 		}
 
 		return $normalized;
-	}
-
-	/**
-	 * @param array<string, mixed> $input
-	 */
-	private function keyFromFields(
-		array $input,
-		bool $allowColumnNames = true,
-		bool $ignoreExtraFields = false,
-	): Key {
-		$values = [];
-		$remaining = $input;
-		$primaryKeyNames = $this->getPrimaryKey();
-
-		foreach ($this->getPrimaryKeyFields() as $field) {
-			$fieldName = $field->getName();
-			$columnName = $field->getColumn();
-			$hasFieldName = array_key_exists($fieldName, $input);
-			$hasColumnName = $allowColumnNames && array_key_exists($columnName, $input);
-
-			if ($hasFieldName && $hasColumnName && $fieldName !== $columnName) {
-				if (! $ignoreExtraFields) {
-					throw new InvalidPrimaryKeyException(
-						sprintf(
-							"Primary key for collection '%s' cannot define both field '%s' and column '%s'.",
-							$this->getName(),
-							$fieldName,
-							$columnName,
-						)
-					);
-				}
-
-				if ($input[$fieldName] !== $input[$columnName]) {
-					throw new InvalidPrimaryKeyException(
-						sprintf(
-							"Primary key record for collection '%s' contains conflicting values for field '%s' and column '%s'.",
-							$this->getName(),
-							$fieldName,
-							$columnName,
-						)
-					);
-				}
-			}
-
-			if ($hasFieldName) {
-				unset($remaining[$fieldName]);
-				$values[$fieldName] = $input[$fieldName];
-
-				continue;
-			}
-
-			if ($hasColumnName) {
-				if ($fieldName !== $columnName && $this->fields->has($columnName) && ! in_array($columnName, $primaryKeyNames, true)) {
-					throw new InvalidPrimaryKeyException(
-						sprintf(
-							"Column '%s' is ambiguous for collection '%s' primary key extraction.",
-							$columnName,
-							$this->getName(),
-						)
-					);
-				}
-
-				unset($remaining[$columnName]);
-				$values[$fieldName] = $input[$columnName];
-
-				continue;
-			}
-
-			throw new InvalidPrimaryKeyException(
-				sprintf("Missing primary key field '%s' for collection '%s'.", $fieldName, $this->getName())
-			);
-		}
-
-		if (! $ignoreExtraFields && $remaining !== []) {
-			throw new InvalidPrimaryKeyException(sprintf(
-				"Unexpected primary key field '%s' for collection '%s'.",
-				(string) array_key_first($remaining),
-				$this->getName(),
-			));
-		}
-
-		return new Key($this, $values);
 	}
 }

@@ -94,6 +94,35 @@ final readonly class QueryScopePlanner
 	}
 
 	/**
+	 * Loaders can introduce new sources after the caller's query has been inspected.
+	 * Keep these nested scopes local to the current read, including its user and behavior handlers.
+	 * @param array<int, CollectionInterface> $collections
+	 */
+	public function planRead(ScopeContext $base, array $collections, OperationContext $context, bool $includePolicies): ScopeContext
+	{
+		$planned = $this->plan($base, $collections, $context->user, $context, $includePolicies);
+		$excluded = $planned->getExcludedPatterns();
+		$nested = $planned->getScopes();
+		$scopes = ScopeSet::lazy(function (CollectionInterface $target) use ($collections, $nested, $excluded, $context, $includePolicies): array {
+			if (isset($collections[spl_object_id($target)])) {
+				return $nested->forCollection($target);
+			}
+
+			return $this->applyCollectionScopes(
+				$nested,
+				$excluded,
+				$target,
+				$context->user,
+				$context,
+				$includePolicies,
+				forRoot: false,
+			)->forCollection($target);
+		});
+
+		return new ScopeContext($scopes, $excluded, $context->collection, $planned->getRootScopes());
+	}
+
+	/**
 	 * @param list<string> $excluded
 	 */
 	private function applyCollectionScopes(

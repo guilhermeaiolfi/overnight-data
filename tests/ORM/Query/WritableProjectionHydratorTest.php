@@ -9,12 +9,13 @@ use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use ON\Data\ORM\Persistence\Session;
-use ON\Data\ORM\Record\Record;
 use ON\Data\ORM\Representation\TrackedRepresentation;
+use ON\Data\Query\Result\FetchedRow;
 use ON\Data\Query\SelectQuery;
+use ON\Data\Record\Record;
+use ON\Data\Schema\FieldNode;
+use ON\Data\Schema\RelationNode;
 use ON\Data\Schema\RepresentationFieldRole;
-use ON\Data\Schema\RepresentationFieldSchema;
-use ON\Data\Schema\RepresentationRelationSchema;
 use ON\Data\Schema\RepresentationSchema;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
@@ -34,13 +35,13 @@ final class WritableProjectionHydratorTest extends TestCase
 		$items = $registry->getCollection('items');
 		$key = $items->getKey(['id' => 2, 'tenant' => 1]);
 		$partial = new RepresentationSchema($items);
-		$partial->addField(new RepresentationFieldSchema('owner', $items, 'tenant'));
-		$partial->addField(new RepresentationFieldSchema('title', $items, 'title'));
+		$partial->addField(new FieldNode('owner', $items, 'tenant'));
+		$partial->addField(new FieldNode('title', $items, 'title'));
 		$complete = new RepresentationSchema($items);
-		$complete->addField(new RepresentationFieldSchema('itemId', $items, 'id'));
-		$complete->addField(new RepresentationFieldSchema('owner', $items, 'tenant'));
-		$complete->addField(new RepresentationFieldSchema('tenantAlias', $items, 'tenant'));
-		$complete->addField(new RepresentationFieldSchema('title', $items, 'title'));
+		$complete->addField(new FieldNode('itemId', $items, 'id'));
+		$complete->addField(new FieldNode('owner', $items, 'tenant'));
+		$complete->addField(new FieldNode('tenantAlias', $items, 'tenant'));
+		$complete->addField(new FieldNode('title', $items, 'title'));
 
 		$db = SqliteMemoryHarness::create();
 		$db->exec('CREATE TABLE items (tenant_id INTEGER, id INTEGER, title TEXT, PRIMARY KEY (tenant_id, id))');
@@ -95,7 +96,7 @@ final class WritableProjectionHydratorTest extends TestCase
 		$session = SqliteMemoryHarness::create()->database->session();
 		$intent = $session->create($object, $schema);
 
-		$state = $this->adoptFlatProjection($object, $schema, [
+		$state = $this->trackFlatProjection($object, $schema, [
 			'id' => 1,
 			'name' => 'Acme',
 			'company.id' => 5,
@@ -116,7 +117,7 @@ final class WritableProjectionHydratorTest extends TestCase
 		$object = $this->flatUser(1, 'Acme');
 		$session = SqliteMemoryHarness::create()->database->session();
 
-		$state = $this->adoptFlatProjection($object, $schema, [
+		$state = $this->trackFlatProjection($object, $schema, [
 			'id' => 1,
 			'name' => 'Acme',
 			'company.id' => 5,
@@ -136,7 +137,7 @@ final class WritableProjectionHydratorTest extends TestCase
 		$schema = $this->projectionSchema($users, $companies);
 		$session = SqliteMemoryHarness::create()->database->session();
 
-		$this->adoptFlatProjection($this->flatUser(1, 'Acme'), $schema, [
+		$this->trackFlatProjection($this->flatUser(1, 'Acme'), $schema, [
 			'id' => 1,
 			'name' => 'Acme',
 			'company.id' => 5,
@@ -158,7 +159,7 @@ final class WritableProjectionHydratorTest extends TestCase
 		$schema = $this->projectionSchema($users, $companies);
 		$session = SqliteMemoryHarness::create()->database->session();
 
-		$state = $this->adoptFlatProjection($this->flatUser(1, 'Acme'), $schema, [
+		$state = $this->trackFlatProjection($this->flatUser(1, 'Acme'), $schema, [
 			'id' => 1,
 			'name' => 'Acme',
 			'company.id' => 5,
@@ -180,7 +181,7 @@ final class WritableProjectionHydratorTest extends TestCase
 		$schema = $this->projectionSchema($users, $companies);
 		$session = SqliteMemoryHarness::create()->database->session();
 
-		$state = $this->adoptFlatProjection($this->flatUser(1, 'Acme'), $schema, [
+		$state = $this->trackFlatProjection($this->flatUser(1, 'Acme'), $schema, [
 			'id' => 1,
 			'name' => 'Acme',
 			'company.id' => 5,
@@ -210,7 +211,8 @@ final class WritableProjectionHydratorTest extends TestCase
 		$object->name = 'Acme';
 		$session = SqliteMemoryHarness::create()->database->session();
 
-		$this->adoptFlatProjection($object, $schema, [
+		$this->trackFlatProjection($object, $schema, [
+			'id' => 1,
 			'company.id' => 5,
 		], $session);
 
@@ -218,7 +220,7 @@ final class WritableProjectionHydratorTest extends TestCase
 		self::assertInstanceOf(Record::class, $companyRecord);
 	}
 
-	public function testVisibleIdentityValuesCanComeFromObjectProperties(): void
+	public function testMissingFetchedIdentityCannotComeFromObjectProperties(): void
 	{
 		$registry = $this->makeRegistry();
 		$users = $registry->getCollection('users');
@@ -229,13 +231,14 @@ final class WritableProjectionHydratorTest extends TestCase
 		$object->name = 'Acme';
 		$session = SqliteMemoryHarness::create()->database->session();
 
-		$this->adoptFlatProjection($object, $schema, [
-			'name' => 'Acme',
-			'company.id' => 5,
-		], $session);
-
-		$userRecord = $session->records()->find($users->getKey(1));
-		self::assertInstanceOf(Record::class, $userRecord);
+		try {
+			$this->trackFlatProjection($object, $schema, ['name' => 'Acme', 'company.id' => 5], $session);
+			self::fail('The DTO must not supply a missing fetched identity.');
+		} catch (RuntimeException $error) {
+			self::assertStringContainsString('missing primary key identity', $error->getMessage());
+		}
+		self::assertNull($session->records()->find($users->getKey(1)));
+		self::assertNull($session->representations->trackedOf($object));
 	}
 
 	public function testSourceRowValuesTakePrecedenceOverVisibleObjectProperties(): void
@@ -246,7 +249,7 @@ final class WritableProjectionHydratorTest extends TestCase
 		$schema = $this->projectionSchema($users, $companies);
 		$session = SqliteMemoryHarness::create()->database->session();
 
-		$this->adoptFlatProjection($this->flatUser(99, 'Object value'), $schema, [
+		$this->trackFlatProjection($this->flatUser(99, 'Object value'), $schema, [
 			'id' => 1,
 			'name' => 'Source row value',
 			'company.id' => 5,
@@ -263,10 +266,12 @@ final class WritableProjectionHydratorTest extends TestCase
 		$users = $registry->getCollection('users');
 		$companies = $registry->getCollection('companies');
 		$schema = $this->projectionSchema($users, $companies);
-		$schema->addField(new RepresentationFieldSchema('company_id', $users, 'company_id'));
+		$schema->addField(new FieldNode('company_id', $users, 'company_id'));
 		$session = SqliteMemoryHarness::create()->database->session();
 
-		$this->adoptFlatProjection($this->flatUser(1, 'ignored'), $schema, [
+		$object = $this->flatUser(1, 'ignored');
+		$object->company_id = 999;
+		$this->trackFlatProjection($object, $schema, [
 			'id' => 1,
 			'name' => null,
 			'company.id' => 5,
@@ -291,7 +296,7 @@ final class WritableProjectionHydratorTest extends TestCase
 		$this->expectException(RuntimeException::class);
 		$this->expectExceptionMessage('missing primary key identity');
 
-		$this->adoptFlatProjection($this->flatUser(99, 'Acme'), $schema, [
+		$this->trackFlatProjection($this->flatUser(99, 'Acme'), $schema, [
 			'id' => null,
 			'name' => 'Acme',
 			'company.id' => 5,
@@ -309,7 +314,7 @@ final class WritableProjectionHydratorTest extends TestCase
 		$this->expectException(RuntimeException::class);
 		$this->expectExceptionMessage('missing primary key identity');
 
-		$this->adoptFlatProjection((object) ['name' => 'Acme'], $schema, [
+		$this->trackFlatProjection((object) ['name' => 'Acme'], $schema, [
 			'name' => 'Acme',
 		], $session);
 	}
@@ -319,7 +324,7 @@ final class WritableProjectionHydratorTest extends TestCase
 		$registry = $this->makeRegistry();
 		$users = $registry->getCollection('users');
 		$schema = $this->projectionSchema($users, $registry->getCollection('companies'));
-		$schema->addRelation(new RepresentationRelationSchema(
+		$schema->addRelation(new RelationNode(
 			'company',
 			$users,
 			'company',
@@ -329,7 +334,7 @@ final class WritableProjectionHydratorTest extends TestCase
 		$object = $this->flatUser(1, 'Acme');
 		$object->company = null;
 
-		$state = $this->adoptFlatProjection($object, $schema, [
+		$state = $this->trackFlatProjection($object, $schema, [
 			'id' => 1,
 			'name' => 'Acme',
 			'company.id' => 5,
@@ -345,10 +350,10 @@ final class WritableProjectionHydratorTest extends TestCase
 		$registry = $this->makeSelfRelationRegistry();
 		$users = $registry->getCollection('users');
 		$schema = new RepresentationSchema($users);
-		$schema->addField(new RepresentationFieldSchema('id', $users, 'id', writable: false));
-		$schema->addField(new RepresentationFieldSchema('name', $users, 'name', writable: true));
-		$schema->addField(new RepresentationFieldSchema('managerName', $users, 'name', writable: true, sourcePath: ['manager']));
-		$schema->addField(new RepresentationFieldSchema(
+		$schema->addField(new FieldNode('id', $users, 'id', writable: false));
+		$schema->addField(new FieldNode('name', $users, 'name', writable: true));
+		$schema->addField(new FieldNode('managerName', $users, 'name', writable: true, sourcePath: ['manager']));
+		$schema->addField(new FieldNode(
 			'manager.id',
 			$users,
 			'id',
@@ -364,7 +369,7 @@ final class WritableProjectionHydratorTest extends TestCase
 
 		$session = SqliteMemoryHarness::create()->database->session();
 
-		$state = $this->adoptFlatProjection($object, $schema, [
+		$state = $this->trackFlatProjection($object, $schema, [
 			'id' => 1,
 			'name' => 'Root',
 			'managerName' => 'Boss',
@@ -392,9 +397,9 @@ final class WritableProjectionHydratorTest extends TestCase
 		$registry = $this->makeSelfRelationRegistry();
 		$users = $registry->getCollection('users');
 		$schema = new RepresentationSchema($users);
-		$schema->addField(new RepresentationFieldSchema('id', $users, 'id', writable: false));
-		$schema->addField(new RepresentationFieldSchema('managerName', $users, 'name', writable: true, sourcePath: ['manager']));
-		$schema->addField(new RepresentationFieldSchema(
+		$schema->addField(new FieldNode('id', $users, 'id', writable: false));
+		$schema->addField(new FieldNode('managerName', $users, 'name', writable: true, sourcePath: ['manager']));
+		$schema->addField(new FieldNode(
 			'manager.id',
 			$users,
 			'id',
@@ -409,7 +414,7 @@ final class WritableProjectionHydratorTest extends TestCase
 
 		$session = SqliteMemoryHarness::create()->database->session();
 
-		$state = $this->adoptFlatProjection($object, $schema, [
+		$state = $this->trackFlatProjection($object, $schema, [
 			'id' => 1,
 			'managerName' => 'Boss',
 			'manager.id' => 9,
@@ -427,13 +432,13 @@ final class WritableProjectionHydratorTest extends TestCase
 	{
 		$users = $this->makeSelfRelationRegistry()->getCollection('users');
 		$schema = new RepresentationSchema($users);
-		$schema->addField(new RepresentationFieldSchema('id', $users, 'id'));
-		$schema->addField(new RepresentationFieldSchema('managerId', $users, 'id', sourcePath: ['manager']));
-		$schema->addField(new RepresentationFieldSchema('managerName', $users, 'name', sourcePath: ['manager']));
+		$schema->addField(new FieldNode('id', $users, 'id'));
+		$schema->addField(new FieldNode('managerId', $users, 'id', sourcePath: ['manager']));
+		$schema->addField(new FieldNode('managerName', $users, 'name', sourcePath: ['manager']));
 		$row = ['id' => 2, 'managerId' => 2, 'managerName' => 'Ada'];
 		$session = SqliteMemoryHarness::create()->database->session();
 
-		$state = $this->adoptFlatProjection((object) $row, $schema, $row, $session);
+		$state = $this->trackFlatProjection((object) $row, $schema, $row, $session);
 		$root = $state->rootRecord();
 		self::assertSame($root, $state->recordForSourceKey('manager'));
 		self::assertSame($root, $session->records()->find($users->getKey(2)));
@@ -467,8 +472,8 @@ final class WritableProjectionHydratorTest extends TestCase
 		$users = $this->makeSelfRelationRegistry()->getCollection('users');
 		$childSchema = $this->selfJoinSchema($users);
 		$parentSchema = new RepresentationSchema($users);
-		$parentSchema->addField(new RepresentationFieldSchema('id', $users, 'id'));
-		$parentSchema->addRelation(new RepresentationRelationSchema('manager', $users, 'manager', $childSchema));
+		$parentSchema->addField(new FieldNode('id', $users, 'id'));
+		$parentSchema->addRelation(new RelationNode('manager', $users, 'manager', $childSchema));
 		$child = (object) ['id' => 1, 'name' => 'Ada', 'managerId' => 1, 'managerName' => 'Bob'];
 		$parent = (object) ['id' => 2, 'manager' => $child];
 		$session = SqliteMemoryHarness::create()->database->session();
@@ -499,8 +504,8 @@ final class WritableProjectionHydratorTest extends TestCase
 		$users = $this->makeSelfRelationRegistry()->getCollection('users');
 		$schema = $this->selfJoinSchema($users);
 		$managerSchema = new RepresentationSchema($users);
-		$managerSchema->addField(new RepresentationFieldSchema('id', $users, 'id'));
-		$schema->addRelation(new RepresentationRelationSchema('manager', $users, 'manager', $managerSchema));
+		$managerSchema->addField(new FieldNode('id', $users, 'id'));
+		$schema->addRelation(new RelationNode('manager', $users, 'manager', $managerSchema));
 		$query = new SelectQuery($users);
 		$rows = [
 			['id' => 1, 'name' => 'Ada', 'managerId' => 1, 'managerName' => 'Ada', 'manager' => null],
@@ -508,10 +513,11 @@ final class WritableProjectionHydratorTest extends TestCase
 		];
 		$first = (object) $rows[0];
 		$second = (object) $rows[1];
+		$fetch = static fn (array $row, object $dto) => FetchedRow::fromFlat($schema, $row, $dto);
 		$session = SqliteMemoryHarness::create()->database->session();
 
 		try {
-			$session->track($query, $schema, $rows, [$first, $second]);
+			$session->track($query, $schema, array_map($fetch, $rows, [$first, $second]));
 			self::fail('Conflicting aliases must be rejected.');
 		} catch (RuntimeException $exception) {
 			self::assertStringContainsString("disagree on field 'name'", $exception->getMessage());
@@ -522,7 +528,7 @@ final class WritableProjectionHydratorTest extends TestCase
 		self::assertSame([], $session->records()->recordsOf($users));
 
 		$rows[1]['managerName'] = $second->managerName = 'Grace';
-		$session->track($query, $schema, $rows, [$first, $second]);
+		$session->track($query, $schema, array_map($fetch, $rows, [$first, $second]));
 
 		self::assertNotNull($session->representations->trackedOf($first));
 		self::assertNotNull($session->representations->trackedOf($second));
@@ -535,8 +541,8 @@ final class WritableProjectionHydratorTest extends TestCase
 		$users = $this->makeSelfRelationRegistry()->getCollection('users');
 		$schema = $this->selfJoinSchema($users);
 		$managerSchema = new RepresentationSchema($users);
-		$managerSchema->addField(new RepresentationFieldSchema('id', $users, 'id'));
-		$schema->addRelation(new RepresentationRelationSchema('manager', $users, 'manager', $managerSchema));
+		$managerSchema->addField(new FieldNode('id', $users, 'id'));
+		$schema->addRelation(new RelationNode('manager', $users, 'manager', $managerSchema));
 		$query = new SelectQuery($users);
 		$rows = [
 			['id' => 1, 'name' => 'Ada', 'managerId' => 1, 'managerName' => 'Ada', 'manager' => null],
@@ -544,10 +550,11 @@ final class WritableProjectionHydratorTest extends TestCase
 		];
 		$first = (object) $rows[0];
 		$second = (object) $rows[1];
+		$fetch = static fn (array $row, object $dto) => FetchedRow::fromFlat($schema, $row, $dto);
 		$session = SqliteMemoryHarness::create()->database->session();
 
 		try {
-			$session->track($query, $schema, $rows, [$first, $second]);
+			$session->track($query, $schema, array_map($fetch, $rows, [$first, $second]));
 			self::fail('Expected the second row without an identity to be rejected.');
 		} catch (RuntimeException $exception) {
 			self::assertStringContainsString('missing primary key identity', $exception->getMessage());
@@ -558,7 +565,7 @@ final class WritableProjectionHydratorTest extends TestCase
 		self::assertSame([], $session->records()->recordsOf($users));
 
 		$rows[1]['id'] = $second->id = 2;
-		$session->track($query, $schema, $rows, [$first, $second]);
+		$session->track($query, $schema, array_map($fetch, $rows, [$first, $second]));
 
 		self::assertNotNull($session->representations->trackedOf($first));
 		self::assertNotNull($session->representations->trackedOf($second));
@@ -577,8 +584,8 @@ final class WritableProjectionHydratorTest extends TestCase
 		self::assertFalse($shared->has('name'));
 
 		$schema = new RepresentationSchema($users);
-		$schema->addField(new RepresentationFieldSchema('id', $users, 'id', writable: false));
-		$schema->addField(new RepresentationFieldSchema('name', $users, 'name', writable: true));
+		$schema->addField(new FieldNode('id', $users, 'id', writable: false));
+		$schema->addField(new FieldNode('name', $users, 'name', writable: true));
 		$dto = $this->flatUser(1, 'Ada');
 
 		$session->adopt($dto, $schema, 1);
@@ -598,7 +605,7 @@ final class WritableProjectionHydratorTest extends TestCase
 		$session = SqliteMemoryHarness::create()->database->session();
 		$existing = $session->load($companies, ['id' => 5, 'name' => 'Existing']);
 
-		$this->adoptFlatProjection($this->flatUser(1, 'Acme'), $schema, [
+		$this->trackFlatProjection($this->flatUser(1, 'Acme'), $schema, [
 			'id' => 1,
 			'name' => 'Acme',
 			'company.id' => 5,
@@ -608,13 +615,13 @@ final class WritableProjectionHydratorTest extends TestCase
 	}
 
 	/** @param array<string, mixed> $sourceRow */
-	private function adoptFlatProjection(
+	private function trackFlatProjection(
 		object $object,
 		RepresentationSchema $schema,
 		array $sourceRow,
 		Session $session,
 	): TrackedRepresentation {
-		$session->track(new SelectQuery($schema->getCollection()), $schema, [$sourceRow], [$object]);
+		$session->track(new SelectQuery($schema->getCollection()), $schema, [FetchedRow::fromFlat($schema, $sourceRow, $object)]);
 		$tracked = $session->representations->trackedOf($object);
 		self::assertInstanceOf(TrackedRepresentation::class, $tracked);
 
@@ -635,9 +642,9 @@ final class WritableProjectionHydratorTest extends TestCase
 		CollectionInterface $companies,
 	): RepresentationSchema {
 		$schema = new RepresentationSchema($users);
-		$schema->addField(new RepresentationFieldSchema('id', $users, 'id', writable: false));
-		$schema->addField(new RepresentationFieldSchema('name', $companies, 'name', writable: true, sourcePath: ['company']));
-		$schema->addField(new RepresentationFieldSchema(
+		$schema->addField(new FieldNode('id', $users, 'id', writable: false));
+		$schema->addField(new FieldNode('name', $companies, 'name', writable: true, sourcePath: ['company']));
+		$schema->addField(new FieldNode(
 			'company.id',
 			$companies,
 			'id',
@@ -671,10 +678,10 @@ final class WritableProjectionHydratorTest extends TestCase
 	private function selfJoinSchema(CollectionInterface $users): RepresentationSchema
 	{
 		$schema = new RepresentationSchema($users);
-		$schema->addField(new RepresentationFieldSchema('id', $users, 'id'));
-		$schema->addField(new RepresentationFieldSchema('name', $users, 'name'));
-		$schema->addField(new RepresentationFieldSchema('managerId', $users, 'id', sourcePath: ['manager']));
-		$schema->addField(new RepresentationFieldSchema('managerName', $users, 'name', sourcePath: ['manager']));
+		$schema->addField(new FieldNode('id', $users, 'id'));
+		$schema->addField(new FieldNode('name', $users, 'name'));
+		$schema->addField(new FieldNode('managerId', $users, 'id', sourcePath: ['manager']));
+		$schema->addField(new FieldNode('managerName', $users, 'name', sourcePath: ['manager']));
 
 		return $schema;
 	}

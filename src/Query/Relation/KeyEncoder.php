@@ -55,6 +55,7 @@ final class KeyEncoder
 	public static function extractTuple(array $fields, array $source): ?array
 	{
 		$values = [];
+		$hasNull = false;
 
 		foreach ($fields as $field) {
 			if (! array_key_exists($field, $source)) {
@@ -64,7 +65,9 @@ final class KeyEncoder
 			$value = $source[$field];
 
 			if ($value === null) {
-				return null;
+				$hasNull = true;
+
+				continue;
 			}
 
 			if (! is_scalar($value)) {
@@ -74,7 +77,7 @@ final class KeyEncoder
 			$values[] = $value;
 		}
 
-		return $values;
+		return $hasNull ? null : $values;
 	}
 
 	private static function encodeString(string $value): string

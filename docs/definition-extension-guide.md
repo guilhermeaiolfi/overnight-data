@@ -54,7 +54,7 @@ You can extend:
 - `ON\Data\Definition\Registry` (override `fromArray()`/`toArray()` only if custom envelope validation is needed; keep `final protected __construct()`)
 - `ON\Data\Definition\Collection\Collection` (override `defaultFieldClass()` to use a custom `Field` subclass by default)
 - `ON\Data\Definition\Field\Field`
-- `ON\Data\Definition\Relation\AbstractRelation` (or direct `DefinitionNode` implementing `RelationInterface` and optionally `BuildableRelationInterface`)
+- `ON\Data\Definition\Relation\AbstractRelation` (or direct `DefinitionNode` implementing `FixedTargetRelationInterface` and optionally `BuildableRelationInterface`)
 - `ON\Data\Definition\Display\RawDisplay`
 - `ON\Data\Definition\Widget\AbstractWidget`
 - Custom nested child nodes extending `DefinitionNode` (accessed via `child()`, `getChild()`, `hasChild()`)
@@ -105,3 +105,47 @@ Only class names and plain values enter the cache. Each consumer checks its inte
 - Keep exported state as plain data only: scalars (`string`, `int`, `float`, `bool`), `null`, and non-cyclic arrays of plain data. Objects, closures, and resources are rejected on assignment and export.
 - Implementing only `FieldInterface` or `RelationInterface` without extending `DefinitionNode` is unsupported for registry export/restoration.
 - Do not create orphan stored nodes or clone `DefinitionNode` instances (`__clone()` throws `LogicException`).
+
+## Generated collections
+
+A relation implementing `CollectionContributorInterface` can call `$context->ensureCollection($name)` after behavior declarations and before field generation. The build works on a detached graph. It returns an existing explicit collection unchanged or creates an internal collection with `isGenerated()` set to true. Generated collections are excluded from the public registry catalog and global behavior defaults. Internal consumers use `resolveCollection()` or `allCollections()`, including schema generation. This distinction controls discovery and does not grant permissions.
+
+M2M uses the union of both through key lists for a generated primary key, retaining shared components once. It binds each endpoint by collection and ordered field pairs, reusing matching unfiltered BelongsTo declarations. If a name collides with a field or another endpoint, a numeric suffix disambiguates it. The binding survives cache restoration. Explicit pivots retain their primary key, extra fields and column mappings. No inverse is added to the owner or target.
+
+## Relation result origins
+
+Call `resolveMember($name)` on a collection or relation definition. Both return a `ResolvedMember` for a known name or `null` for an unknown name. A relation can also return a `DeferredMember` when a row must identify the destination. The resolved result holds the field or relation definition in `member` and the ordered links from the item to its declaring record in `via`. Direct members have an empty `via`. Only Query creates `FieldRef`, `RelationRef` and `DeferredRef`.
+
+`RelationDefinition` uses `ResolvesRelationMembers`. Each built definition shares one validated `getRelationPath()` across queries, schemas and loaders. Member lookup delegates to the next relation or the destination collection. A missing member on a known destination stays unknown. Each deferred path is resolved against the selected destination with its own read policy.
+
+A direct relation presents its structural target. A relation implementing `RelationResultSourceInterface` supplies the next declaration via `getResultRelation()`. Use `hasResultFilter()` to flag intermediate restrictions that indexes cannot reproduce. `RelationPath` follows those declarations until it reaches a direct result. It preserves each step even when the same collection appears several times and rejects cycles of declarations. Call `resolveStep($index, $sourceValues)` with the step's own source row for a dynamic target.
+
+`membershipCollections()` lists each intermediate collection and the fixed destination once. Scopes, read policies and replacement checks use this list. The read operation checks a dynamic destination when its source row identifies it.
+
+For `orders.products`, the first link reaches `order_items`. The product link can be a declared relation or a private endpoint. `resolveMember('quantity')` on the products relation returns an exposed item field with an empty `via`. `resolveMember('manufacturer')` returns the product's manufacturer relation with the product link in `via`. The compiler appends that manufacturer relation when entering the next item. A flat `manufacturer.name` reaches the same record. The specialized loader uses this path for its SQL joins, while in-memory navigation follows the same links through the record index. Each structural step runs its own loader. The loader that owns the statement can map several steps before execution. The relation planner decides how to add or remove links.
+
+## Structural links
+
+For a relation exposing an intermediate field, override `resolveMember($name)` and delegate ordinary names to the parent. Reject ambiguous names. Return `ResolvedMember::expose($this, $field)` for a declared intermediate field. Supply `writable: true` only for editable fields.
+
+A selected relation has one `Load` per resolved link. The public `$load->selection` stays the same across the chain. Only the first loader receives `selectionOptions()`. It applies the requested strategy, filtering and ordering once. Subsequent loaders receive `null`. `$load->getRelation()`, `getCollection()` and `keys()` describe the current step. `$load->next` leads to the next step and `$load->result` leads to the represented destination. Each step has a distinct parent, input and set of matching records.
+
+For `orders.products`, map the private item level to the join that reads `order_items` and the result level to the product query. The two levels read the same SQL rows. The product loader can see its existing mapping, and a separate prices loader receives distinct products. A queryless item loader may instead supply logical item fields and let the product loader prepare a separate statement.
+
+```php
+// Inside the order item loader, $query selects products and joins order_items.
+$load->bindSource($itemsJoin);      // quantity and slot from order_items
+$load->result->bindSource($query); // name and identity from products
+```
+
+Use `AbstractLoader::load()` for ordinary mapped rows. A custom loop can call `$load->store->putRow($row)` to retain the planned expressions, or `$load->store->put($fields)` for logical data. Supply `owner: $item` to bind a specific parent. The store checks the oriented keys and the level that produced the handle. It rejects a second target for a singular link. Repeated copies of a keyed item collapse while different slots remain distinct. Unkeyed links retain one appearance per destination. See [custom ordered items](../tests/ORM/Query/OccurrenceLoaderTest.php) and the [loader lifecycle](query/relation-loading.md#custom-loaders).
+
+Implement `RelationSchemaResolverInterface` on a relation that describes a directed link. On a `DefinitionNode` using `ResolvesRelationSchema`, implement `createSchema(array $sourceValues)` and return a `RelationSchema` with the source and target collections, logical field pairing, structural cardinality and `ReferenceSide`. The reference side carries the referencing fields even when DDL is disabled.
+
+Declare every logical field that determines the link in `getResolverFields()`. The default `[]` means `resolveSchema()` needs no row. Only built definitions cache a fixed schema. `RelationPath::fixedStep($index)` returns the validated link when available, or null for a row-dependent or nonstructural step.
+
+For a row-dependent destination, extend `RelationDefinition`. It checks that the resolver fields and inner keys exist on the source without looking up a target. Correlation always requests the inner keys. Include a key in `getResolverFields()` as well if its value determines the link. For example, a resolver returning `['kind', 'lookup']` can use `kind` to choose a collection and `lookup` to choose its primary or alternate key. The trait passes only those declared values to `createSchema()` and rejects absent or null inputs on direct calls. During a fetch, [MorphToLoader](query/relation-loading.md#morphto) handles null references before resolution.
+
+`AbstractRelation` adds the `FixedTargetRelationInterface` contract with a collection, outer fields and a fixed key pairing. Use `RelationTarget::requireFixed($relation)` only in operations that inherently require these endpoint declarations. Schema tools and tenant validation have no source row.
+
+For `FirstOfMany`, the schema reports MANY and `getCardinality()` reports SINGLE. This derived relation contributes no foreign key. For M2M, `$relation->resolveSchema()` links the owner to the pivot and `$relation->getThrough()->resolveSchema()` links the pivot to the final target. Each link describes one pair of collections. Filters, ordering, loaders and planners stay on the declaration or its metadata.

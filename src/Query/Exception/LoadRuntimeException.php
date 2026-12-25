@@ -17,22 +17,6 @@ final class LoadRuntimeException extends LogicException
 		));
 	}
 
-	public static function queryNotConfigured(RelationRef $relation): self
-	{
-		return new self(sprintf(
-			'Loader did not configure a result query for relation "%s".',
-			implode('.', $relation->getPath()),
-		));
-	}
-
-	public static function collectorNotConfigured(RelationRef $relation): self
-	{
-		return new self(sprintf(
-			'Loader did not configure a row collector for relation "%s".',
-			implode('.', $relation->getPath()),
-		));
-	}
-
 	public static function missingRecordField(string $field): self
 	{
 		return new self(sprintf(

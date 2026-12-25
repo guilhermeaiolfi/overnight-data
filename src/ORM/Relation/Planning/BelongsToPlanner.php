@@ -12,12 +12,12 @@ use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Planning\ExpectedAffectedRows;
-use ON\Data\ORM\Record\RecordStore;
-use function ON\Data\ORM\Relation\foreignKeyColumnMap;
+use function ON\Data\ORM\Relation\foreignKeyFieldMap;
 use function ON\Data\ORM\Relation\planForeignKey;
 use function ON\Data\ORM\Relation\relationOwnerCollection;
 use function ON\Data\ORM\Support\collectionFieldRef;
 use ON\Data\ORM\Write\ChangeSet;
+use ON\Data\Record\RecordStore;
 use RuntimeException;
 use function sprintf;
 
@@ -29,7 +29,7 @@ final readonly class BelongsToPlanner implements RelationPlannerInterface
 			throw new RuntimeException('BelongsToPlanner requires BelongsToRelation.');
 		}
 
-		$fk = foreignKeyColumnMap($relation, onOwner: true);
+		$fk = foreignKeyFieldMap($relation, onOwner: true);
 		$realized = $mutation->contribution($relation);
 
 		if ($mutation->action === 'replace') {
@@ -48,8 +48,9 @@ final readonly class BelongsToPlanner implements RelationPlannerInterface
 					->set(array_fill_keys(array_keys($fk), null))
 					->expect(ExpectedAffectedRows::zeroOrOne());
 				foreach (array_keys($fk) as $fkCol) {
-					if ($child->has($fkCol) && $child->get($fkCol) !== null) {
-						$cs->where(collectionFieldRef($child->collection, $fkCol)->eq($child->get($fkCol)), 'relation.guard');
+					$field = $fkCol;
+					if ($child->has($field) && $child->get($field) !== null) {
+						$cs->where(collectionFieldRef($child->collection, $field)->eq($child->get($field)), 'relation.guard');
 					}
 				}
 				$cmd = Command::fromChangeSet($cs)->realizes($realized);

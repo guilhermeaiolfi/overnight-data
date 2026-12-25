@@ -34,11 +34,13 @@ use ON\Data\Query\SelectQuery;
 use ON\Data\Query\SourceMap;
 use function ON\Data\Query\x;
 use ON\Data\Schema\Exception\InvalidSchemaException;
+use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Database\Database;
 use PDO;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
+use stdClass;
 use Tests\ON\Data\Support\StubQueryRowProjector;
 
 #[RequiresPhpExtension('pdo_sqlite')]
@@ -794,6 +796,21 @@ final class SqlJoinExecutionTest extends TestCase
 		self::assertSame(['title', 'author'], array_keys($rows[0]['posts'][0]));
 	}
 
+	#[TestWith([false])]
+	#[TestWith([true])]
+	public function testHasManyPaginationCountsPostsOnceWhenCommentsMultiplyRows(bool $sortByComment): void
+	{
+		$this->pdo->exec("INSERT INTO comments VALUES (4, 1, 1, 'Another')");
+		$users = $this->database->query($this->registry->getCollection('users'));
+		$posts = $users->posts;
+		$posts->select('title')->where($posts->comments->id->gt(0))
+			->orderBy($sortByComment ? $posts->comments->body->asc() : $posts->id->asc())
+			->offset(1)->limit(1);
+
+		$rows = $users->select('name')->orderBy($users->id->asc())->fetchAll();
+		self::assertSame([[['title' => 'World']], [], []], array_column($rows, 'posts'));
+	}
+
 	public function testHasManyLimitedLoadingUsesWindowedDerivedQuery(): void
 	{
 		$executor = new SelectExecutor(Database::fromPdo($this->pdo));
@@ -815,7 +832,7 @@ final class SqlJoinExecutionTest extends TestCase
 
 		$sql = $recording->derivedSql()[0] ?? '';
 
-		self::assertStringContainsString('ROW_NUMBER() OVER', $sql);
+		self::assertStringContainsString('DENSE_RANK() OVER', $sql);
 		self::assertStringContainsString('PARTITION BY', $sql);
 		self::assertStringContainsString('"q1"."user_id"', $sql);
 		self::assertStringContainsString('WHERE "__ondata_limited_has_many"."__ondata_rank" > ?', $sql);
@@ -1047,9 +1064,11 @@ final class SqlJoinExecutionTest extends TestCase
 		$users = $this->database->query($this->registry->getCollection('users'));
 		$users->relation('posts', as: 'recentPosts')->select('title');
 
-		$this->expectException(RelationSelectionException::class);
-		$this->expectExceptionMessage('only supported for read-only queries');
-		$users->projection();
+		$schema = $users->projection();
+		self::assertTrue($schema->hasRelation('recentPosts'));
+		self::assertSame($users->fetchAll(), $this->database->query($schema)->fetchAll());
+		$this->expectException(InvalidSchemaException::class);
+		$users->to(stdClass::class)->writable($this->database->session())->fetchAll();
 	}
 
 	#[TestWith(['update'])]
@@ -1107,8 +1126,9 @@ final class SqlJoinExecutionTest extends TestCase
 		$writer = $posts->relation('author', as: 'writer');
 		$posts->select($posts->all(), $writer->name->as('writerName'));
 
-		$this->expectException(RelationSelectionException::class);
-		$users->projection();
+		$schema = $users->projection();
+		$this->expectException(InvalidSchemaException::class);
+		$schema->assertWritable();
 	}
 
 	public function testItProjectsFlatFieldsThroughAliasedRelationsInSeparateQueries(): void
@@ -1153,10 +1173,59 @@ final class SqlJoinExecutionTest extends TestCase
 		$users->relation('posts', as: 'name');
 	}
 
+	public function testNullableM2MWithAMissingTargetKeepsTheOwnerWithoutCreatingAnItem(): void
+	{
+		$definitions = $this->makeDefinitions();
+		$definitions->getCollection('users')->getRelation('roles')->nullable(true);
+		$users = $definitions->build()->getCollection('users');
+		$this->pdo->exec('INSERT INTO user_roles (user_id, role_id) VALUES (3, 99)');
+
+		$flat = $this->database->query($users);
+		$flat->select('name', $flat->roles->name->as('role'));
+		self::assertSame(['name' => 'Linus', 'role' => null], $flat->fetchOne(3));
+
+		$query = $this->database->query($users);
+		$query->select('name')->where(x()->notExists($query->relatedQuery($query->roles)));
+		$query->roles->select('name')->limit(1);
+		self::assertSame([['name' => 'Linus', 'roles' => []]], $query->copy()->fetchAll());
+	}
+
+	public function testKeyedMembershipPagesMatchOrdinaryLinksAcrossBatches(): void
+	{
+		$definitions = $this->makeDefinitions();
+		$links = $definitions->getCollection('user_roles');
+		$links->field('slot', 'int');
+		$links->primaryKey('user_id', 'role_id', 'slot');
+		$links->belongsTo('role', 'roles')->innerKey('role_id')->outerKey('id')->nullable(false);
+		$definitions->getCollection('users')->hasMany('links', 'user_roles')->innerKey('id')->outerKey('user_id');
+		$users = $definitions->build()->getCollection('users');
+		$this->pdo->exec('ALTER TABLE user_roles ADD COLUMN slot INTEGER NOT NULL DEFAULT 1');
+		$this->pdo->exec("WITH RECURSIVE ids(id) AS (VALUES(4) UNION ALL SELECT id+1 FROM ids WHERE id < 101)
+			INSERT INTO users (id, name) SELECT id, 'User' || id FROM ids");
+		$this->pdo->exec('INSERT INTO user_roles VALUES (1, 10, 2), (101, 10, 1), (101, 11, 1)');
+
+		$query = $this->database->query($users);
+		$query->select('id')->orderBy($query->id->asc());
+		$roles = $query->roles;
+		$roles->select('name')->where($roles->permissions->id->gt(0))->offset(1)->limit(1);
+		$ordinary = $query->links;
+		$ordinary->select($ordinary->role->name->as('name'))->where($ordinary->role->permissions->id->gt(0))
+			->orderBy($ordinary->role_id->asc())->offset(1)->limit(1);
+
+		$rows = $query->fetchAll();
+		self::assertSame(RelationLoadKnowledge::Partial, $roles->getLoadKnowledge());
+		self::assertSame($ordinary->getLoadKnowledge(), $roles->getLoadKnowledge());
+		self::assertSame([['name' => 'Admin']], $rows[0]['roles']);
+		self::assertSame([], $rows[1]['roles']);
+		self::assertSame([['name' => 'Editor']], $rows[100]['roles']);
+		self::assertSame(array_column($rows, 'links'), array_column($rows, 'roles'));
+	}
+
 	public function testM2MStructuredPaginationRanksDistinctTargetsPerParent(): void
 	{
 		$this->pdo->exec('INSERT INTO user_roles (user_id, role_id) VALUES (1, 11), (2, 11)');
-		$users = $this->database->query($this->registry->getCollection('users'));
+		$recording = new RecordingQueryExecutor(new SelectExecutor(Database::fromPdo($this->pdo)), $this->compileSql(...));
+		$users = new SelectQuery($this->registry->getCollection('users'), $recording);
 		$roles = $users->roles;
 		$roles->select('name')->orderBy($roles->name->desc())->offset(1)->limit(1);
 
@@ -1167,6 +1236,9 @@ final class SqlJoinExecutionTest extends TestCase
 			['name' => 'Grace', 'roles' => [['name' => 'Admin']]],
 			['name' => 'Linus', 'roles' => []],
 		], $rows);
+		$sql = $recording->derivedSql()[0];
+		self::assertSame(1, substr_count($sql, ' OVER '));
+		self::assertStringContainsString('DENSE_RANK()', $sql);
 	}
 
 	public function testM2MStructuredPaginationUsesPrimaryKeyOrderByDefault(): void

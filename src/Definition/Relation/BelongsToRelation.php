@@ -13,8 +13,10 @@ use ON\Data\Support\DefinitionNode;
 /**
  * Belongs-to relation definition. Generates missing local foreign-key fields during {@see Definitions::build()}.
  */
-class BelongsToRelation extends AbstractRelation
+class BelongsToRelation extends AbstractRelation implements RelationSchemaResolverInterface
 {
+	use ResolvesRelationSchema;
+
 	/**
 	 * @param array<string, mixed> $values
 	 * @param array<string, array<string, mixed>> $rawChildren
@@ -40,9 +42,16 @@ class BelongsToRelation extends AbstractRelation
 
 	public function generate(DefinitionBuildContext $context): void
 	{
+		if (count($this->rawInnerKeys()) === 1) {
+			$this->generateKeyFields($context);
+		}
+	}
+
+	protected function generateKeyFields(DefinitionBuildContext $context): void
+	{
 		$innerKeys = $this->rawInnerKeys();
 		$outerKeys = $this->rawOuterKeys();
-		if (count($innerKeys) !== 1 || count($outerKeys) !== 1) {
+		if (count($innerKeys) !== count($outerKeys)) {
 			return;
 		}
 
@@ -52,30 +61,31 @@ class BelongsToRelation extends AbstractRelation
 			return;
 		}
 
-		$outerField = $targetCollection->getField($outerKeys[0]);
-		if ($outerField === null) {
-			return;
-		}
+		foreach ($innerKeys as $index => $innerName) {
+			$outerField = $targetCollection->getField($outerKeys[$index]);
+			if ($outerField === null) {
+				continue;
+			}
 
-		$innerName = $innerKeys[0];
-		if ($parentCollection->hasField($innerName)) {
-			return;
-		}
+			if ($parentCollection->hasField($innerName)) {
+				continue;
+			}
 
-		$generated = $parentCollection->field($innerName, $outerField->getType())
-			->nullable($this->isNullable())
-			->setGeneratedFromRelation($this->getName());
+			$generated = $parentCollection->field($innerName, $outerField->getType())
+				->nullable($this->isNullable())
+				->setGeneratedFromRelation($this->getName());
 
-		if ($outerField->isUnsigned()) {
-			$generated->unsigned(true);
-		}
+			if ($outerField->isUnsigned()) {
+				$generated->unsigned(true);
+			}
 
-		if ($outerField->getMaxLength() !== 255) {
-			$generated->maxLength($outerField->getMaxLength());
-		}
+			if ($outerField->getMaxLength() !== 255) {
+				$generated->maxLength($outerField->getMaxLength());
+			}
 
-		if ($outerField->getDataType() !== null) {
-			$generated->dataType($outerField->getDataType());
+			if ($outerField->getDataType() !== null) {
+				$generated->dataType($outerField->getDataType());
+			}
 		}
 	}
 
@@ -109,22 +119,20 @@ class BelongsToRelation extends AbstractRelation
 		}
 	}
 
+	protected function createSchema(array $sourceValues): RelationSchema
+	{
+		return new RelationSchema(
+			$this->requireCollectionParent(static::class),
+			$this->getCollection(),
+			$this->getKeyPairing(),
+			RelationCardinality::SINGLE,
+			ReferenceSide::SOURCE,
+		);
+	}
+
 	public function getForeignKeySpecs(): array
 	{
-		$parent = $this->requireCollectionParent(static::class)->getName();
-
-		return [
-			new ForeignKeySpec(
-				owningCollection: $parent,
-				owningFields: $this->getInnerKeys(),
-				referencedCollection: $this->getCollectionName(),
-				referencedFields: $this->getOuterKeys(),
-				sourceLabel: $parent . '.' . $this->getName(),
-				enabled: $this->hasForeignKey(),
-				onDelete: $this->getExplicitOnDelete(),
-				onUpdate: $this->getExplicitOnUpdate(),
-			),
-		];
+		return [ForeignKeySpec::fromSchema($this->resolveSchema(), $this)];
 	}
 
 	public function foreignKeyOnOwner(): bool

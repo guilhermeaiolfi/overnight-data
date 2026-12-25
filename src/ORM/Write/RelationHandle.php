@@ -7,7 +7,7 @@ namespace ON\Data\ORM\Write;
 use function array_values;
 use ON\Data\Key;
 use ON\Data\ORM\Persistence\Session;
-use ON\Data\ORM\Record\Record;
+use ON\Data\Record\Record;
 
 /**
  * Handle fluente de relação devolvido por $session->relation($owner, 'posts').

@@ -177,7 +177,7 @@ final class SessionSaveApiSmokeTest extends TestCase
 		$harness = SqliteMemoryHarness::create();
 		$harness->exec('CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)');
 		$harness->exec('CREATE TABLE posts (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT)');
-		$harness->exec('CREATE TABLE user_post (user_id INTEGER, post_id INTEGER)');
+		$harness->exec('CREATE TABLE user_post (user_id INTEGER, post_id INTEGER, UNIQUE(user_id, post_id))');
 		$harness->exec("INSERT INTO users (id, name) VALUES (1, 'Ada')");
 		[$users] = $this->m2mRegistry();
 		$session = $harness->database->session();
@@ -199,7 +199,7 @@ final class SessionSaveApiSmokeTest extends TestCase
 		$harness = SqliteMemoryHarness::create();
 		$harness->exec('CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)');
 		$harness->exec('CREATE TABLE posts (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT)');
-		$harness->exec('CREATE TABLE user_post (user_id INTEGER, post_id INTEGER)');
+		$harness->exec('CREATE TABLE user_post (user_id INTEGER, post_id INTEGER, UNIQUE(user_id, post_id))');
 		$harness->exec("INSERT INTO users (id, name) VALUES (1, 'Ada')");
 		[$users] = $this->m2mRegistry();
 		$session = $harness->database->session();
@@ -416,7 +416,7 @@ final class SessionSaveApiSmokeTest extends TestCase
 		$harness = SqliteMemoryHarness::create();
 		$harness->exec('CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)');
 		$harness->exec('CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT)');
-		$harness->exec('CREATE TABLE user_post (user_id INTEGER, post_id INTEGER)');
+		$harness->exec('CREATE TABLE user_post (user_id INTEGER, post_id INTEGER, UNIQUE(user_id, post_id))');
 		$harness->exec("INSERT INTO users (id, name) VALUES (1, 'Ada')");
 		$harness->exec("INSERT INTO posts (id, title) VALUES (2, 'Keep'), (3, 'Drop')");
 		$harness->exec('INSERT INTO user_post (user_id, post_id) VALUES (1, 2), (1, 3)');
@@ -443,7 +443,7 @@ final class SessionSaveApiSmokeTest extends TestCase
 		$harness->exec('CREATE TABLE profiles (id INTEGER PRIMARY KEY, label TEXT, user_id INTEGER)');
 		$harness->exec('CREATE TABLE posts (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT, user_id INTEGER)');
 		$harness->exec('CREATE TABLE tags (id INTEGER PRIMARY KEY, label TEXT)');
-		$harness->exec('CREATE TABLE user_tag (user_id INTEGER, tag_id INTEGER)');
+		$harness->exec('CREATE TABLE user_tag (user_id INTEGER, tag_id INTEGER, UNIQUE(user_id, tag_id))');
 		$harness->exec("INSERT INTO users (id, name) VALUES (1, 'Alice'), (2, 'Bob')");
 		$harness->exec("INSERT INTO profiles (id, label, user_id) VALUES (10, 'Primary', 1), (11, 'Backup', NULL)");
 		$harness->exec("INSERT INTO posts (id, title, user_id) VALUES (1, 'Keep', 1), (2, 'Drop', 1)");
@@ -532,7 +532,7 @@ final class SessionSaveApiSmokeTest extends TestCase
 		$harness = SqliteMemoryHarness::create();
 		$harness->exec('CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)');
 		$harness->exec('CREATE TABLE tags (id INTEGER PRIMARY KEY, label TEXT)');
-		$harness->exec('CREATE TABLE user_tag (user_id INTEGER, tag_id INTEGER)');
+		$harness->exec('CREATE TABLE user_tag (user_id INTEGER, tag_id INTEGER, UNIQUE(user_id, tag_id))');
 		$harness->exec("INSERT INTO users (id, name) VALUES (1, 'Alice')");
 		$harness->exec("INSERT INTO tags (id, label) VALUES (100, 'PHP'), (200, 'ORM'), (300, 'SQL')");
 		$harness->exec('INSERT INTO user_tag (user_id, tag_id) VALUES (1, 100)');
@@ -717,6 +717,7 @@ final class SessionSaveApiSmokeTest extends TestCase
 			->field('label', 'string')->end();
 		$definitions->collection('user_tag')
 			->table('user_tag')
+			->unique(['user_id', 'tag_id'])
 			->field('user_id', 'int')->end()
 			->field('tag_id', 'int')->end()
 			->end();
@@ -801,6 +802,7 @@ final class SessionSaveApiSmokeTest extends TestCase
 			->field('title', 'string')->end();
 		$definitions->collection('user_post')
 			->table('user_post')
+			->unique(['user_id', 'post_id'])
 			->field('user_id', 'int')->end()
 			->field('post_id', 'int')->end();
 		$users = $definitions->collection('users')

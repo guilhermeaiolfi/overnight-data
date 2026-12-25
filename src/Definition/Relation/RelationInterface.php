@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace ON\Data\Definition\Relation;
 
-use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\DefinitionInterface;
 use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Definition\Plugin\DefinitionPlugin;
@@ -14,13 +13,13 @@ use ON\Data\Definition\Plugin\DefinitionPlugin;
  */
 interface RelationInterface
 {
+	public function getRelationPath(): RelationPath;
+
+	public function resolveMember(string $name): ResolvedMember|DeferredMember|null;
+
 	public function getParent(): DefinitionInterface;
 
 	public function getName(): string;
-
-	public function getCollectionName(): string;
-
-	public function getCollection(): CollectionInterface;
 
 	public function isNullable(): bool;
 
@@ -56,20 +55,6 @@ interface RelationInterface
 	public function getInnerKeys(): array;
 
 	public function getInnerField(): FieldInterface;
-
-	/**
-	 * @return string|list<string>
-	 */
-	public function getOuterKey(): string|array;
-
-	/**
-	 * @return list<string>
-	 */
-	public function getOuterKeys(): array;
-
-	public function getOuterField(): FieldInterface;
-
-	public function getKeyPairing(): RelationKeyPairing;
 
 	/**
 	 * @return array<array-key, mixed>

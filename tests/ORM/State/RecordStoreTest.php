@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Tests\ON\Data\ORM\State;
 
 use ON\Data\Definition\Definitions;
-use ON\Data\ORM\Record\RecordStore;
+use ON\Data\Record\RecordStore;
 use OutOfBoundsException;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;

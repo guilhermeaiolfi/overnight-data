@@ -45,8 +45,8 @@ use ON\Data\Query\Schema\ClassRepresentationSchemaCompiler;
 use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeSet;
 use ON\Data\Query\SelectQuery;
-use ON\Data\Schema\RepresentationFieldSchema;
-use ON\Data\Schema\RepresentationRelationSchema;
+use ON\Data\Schema\FieldNode;
+use ON\Data\Schema\RelationNode;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Schema\RepresentationSource;
 use ON\Data\Schema\SchemaFields;
@@ -293,8 +293,8 @@ final class SealedRuntimeGraphTest extends TestCase
 			'ScopeSet::forCollection' => fn () => (new ScopeSet())->forCollection($unbuiltUsers),
 			'RepresentationSchema::__construct' => fn () => new RepresentationSchema($unbuiltUsers),
 			'RepresentationSource::__construct' => fn () => new RepresentationSource([], $unbuiltUsers, []),
-			'RepresentationFieldSchema::__construct' => fn () => new RepresentationFieldSchema('name', $unbuiltUsers, 'name'),
-			'RepresentationRelationSchema::__construct' => fn () => new RepresentationRelationSchema('posts', $unbuiltUsers, 'posts', $builtPostsSchema),
+			'FieldNode::__construct' => fn () => new FieldNode('name', $unbuiltUsers, 'name'),
+			'RelationNode::__construct' => fn () => new RelationNode('posts', $unbuiltUsers, 'posts', $builtPostsSchema),
 			'SchemaFields::defaultFields' => fn () => SchemaFields::defaultFields($unbuiltUsers),
 			'ClassRepresentationSchemaCompiler::compile' => fn () => $schemaCompiler->compile($unbuiltUsers, UserInputDto::class),
 			'Session::identify' => fn () => $session->identify($unbuiltUsers, 1),

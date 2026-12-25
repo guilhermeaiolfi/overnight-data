@@ -16,7 +16,7 @@ use ON\Data\Query\FieldSourceInterface;
 use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\Scope\ScopeSet;
-use ON\Data\Schema\RepresentationFieldSchema;
+use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Database\Database;
 use PHPUnit\Framework\TestCase;
@@ -174,8 +174,8 @@ final class WriteScopeDiscoveryTest extends TestCase
 		$rootObj = (object) ['title' => 'RootUpdated'];
 		$childObj = (object) ['title' => 'ChildUpdated'];
 		$schema = new RepresentationSchema($items);
-		$schema->addField(new RepresentationFieldSchema('id', $items, 'id'));
-		$schema->addField(new RepresentationFieldSchema('title', $items, 'title'));
+		$schema->addField(new FieldNode('id', $items, 'id'));
+		$schema->addField(new FieldNode('title', $items, 'title'));
 		$session->update($rootObj, $schema)->identity($items->getKey(1));
 		$session->update($childObj, $schema)->identity($items->getKey(2));
 		$session->on(ReportHook::Committed, static function (array $outcomes): void {

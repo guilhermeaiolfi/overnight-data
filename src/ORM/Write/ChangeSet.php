@@ -9,13 +9,13 @@ use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\ORM\Execution\Outcome;
 use ON\Data\ORM\Planning\ExpectedAffectedRows;
-use ON\Data\ORM\Record\Record;
 use function ON\Data\ORM\Support\assertConditionBelongsToCollection;
 use function ON\Data\ORM\Support\collectionFieldRef;
 use ON\Data\ORM\Support\FieldValues;
 use ON\Data\ORM\Support\ReturningFields;
 use ON\Data\ORM\Support\WhereArguments;
 use ON\Data\Query\Condition\ConditionTag;
+use ON\Data\Record\Record;
 use ON\Database\Query\Condition\ConditionInterface;
 use ON\Database\Query\Condition\ConditionList;
 use ON\Database\Query\Expression\ColumnExpr;
@@ -61,7 +61,7 @@ final class ChangeSet
 			throw new InvalidArgumentException('ChangeOperation::Create requires a Record target, not a CollectionInterface.');
 		}
 
-		$this->values = new FieldValues($origin);
+		$this->values = new FieldValues($origin, $this->collection());
 		$this->returning = new ReturningFields();
 		$this->conditions = new ConditionList();
 		$this->expectedRows = $target instanceof Record
@@ -236,10 +236,10 @@ final class ChangeSet
 		return $item;
 	}
 
-	public function unlink(string $relation, Record $target, ?Origin $origin = null): RelationLink
+	public function unlink(string $relation, Record $target, ?Origin $origin = null, ?Record $occurrence = null): RelationLink
 	{
 		$this->assertMutable();
-		$item = new RelationLink($relation, 'unlink', $target, $origin ?? $this->origin);
+		$item = new RelationLink($relation, 'unlink', $target, $origin ?? $this->origin, $occurrence);
 		$this->relations[] = $item;
 
 		return $item;

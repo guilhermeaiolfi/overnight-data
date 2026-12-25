@@ -270,11 +270,6 @@ final class DefinitionBuildLifecycleTest extends TestCase
 				static fn (Definitions $d) => $d->collection('posts')->manyToMany('tags', 'tags')->innerKey('id')->outerKey('id'),
 				'must define through()',
 			],
-			'unknown through collection' => [
-				static fn (Definitions $d) => $d->collection('posts')->manyToMany('tags', 'tags')->innerKey('id')->outerKey('id')
-					->through('missing_pivot')->innerKey('post_id')->outerKey('tag_id'),
-				"unknown through collection 'missing_pivot'",
-			],
 			'missing through innerKey()' => [
 				static fn (Definitions $d) => $d->collection('posts')->manyToMany('tags', 'tags')->innerKey('id')->outerKey('id')
 					->through('post_tags')->outerKey('tag_id'),

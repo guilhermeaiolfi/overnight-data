@@ -252,6 +252,7 @@ final class MapperManager
 		mixed $source,
 		mixed $target,
 		MappingOptions $options,
+		?Closure $onMapped = null,
 	): mixed {
 		$mapper = null;
 		if (
@@ -279,6 +280,7 @@ final class MapperManager
 
 		$runtime = new MappingRuntime(
 			mapperManager: $this,
+			onMapped: $onMapped,
 		);
 
 		return $runtime->mapNode(

@@ -10,7 +10,6 @@ use function array_values;
 use Closure;
 use function count;
 use DateTimeImmutable;
-use function in_array;
 use InvalidArgumentException;
 use function is_array;
 use function is_object;
@@ -20,8 +19,10 @@ use ON\Data\Database\QueryExecutorInterface;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Registry;
+use ON\Data\Definition\Relation\FixedTargetRelationInterface;
 use ON\Data\Definition\Relation\RelationCardinality;
 use ON\Data\Definition\Relation\RelationInterface;
+use ON\Data\Definition\Relation\RelationTarget;
 use ON\Data\Key;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Operation\Execution;
@@ -41,8 +42,6 @@ use ON\Data\ORM\Planning\NestedCreations;
 use ON\Data\ORM\Reconciliation\PublishedRecordChanges;
 use ON\Data\ORM\Reconciliation\Reconciler;
 use ON\Data\ORM\Reconciliation\ReconciliationReport;
-use ON\Data\ORM\Record\Record;
-use ON\Data\ORM\Record\RecordStore;
 use ON\Data\ORM\Relation\RelationDispatcher;
 use ON\Data\ORM\Relation\RelationMetadataResolver;
 use function ON\Data\ORM\Relation\relationOwnerCollection;
@@ -50,8 +49,8 @@ use ON\Data\ORM\Representation\ProjectionTracker;
 use ON\Data\ORM\Representation\Sync\RepresentationReader;
 use ON\Data\ORM\Representation\TrackedRepresentation;
 use ON\Data\ORM\Representation\WritableProjectionHydrator;
-use function ON\Data\ORM\Support\collectionFieldColumn;
 use function ON\Data\ORM\Support\collectionPrimaryKey;
+use ON\Data\ORM\Sync\PendingReplacement;
 use ON\Data\ORM\Sync\Synchronizer;
 use ON\Data\ORM\Sync\SyncObservationSnapshot;
 use ON\Data\ORM\Write\BulkBuilder;
@@ -62,11 +61,14 @@ use ON\Data\ORM\Write\Origin;
 use ON\Data\ORM\Write\PendingBulkWrite;
 use ON\Data\ORM\Write\RelationHandle;
 use ON\Data\ORM\Write\RelationLink;
-use ON\Data\ORM\Write\RelationReplace;
 use ON\Data\ORM\Write\WriteIntent;
-use ON\Data\Query\Result\ObservedWritableResultHandler;
+use ON\Data\Query\Result\WritableResultHandler;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\SelectQuery;
+use function ON\Data\Record\expandFieldAliases;
+use ON\Data\Record\ReadBatch;
+use ON\Data\Record\Record;
+use ON\Data\Record\RecordStore;
 use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Schema\SchemaFields;
@@ -87,7 +89,7 @@ use WeakMap;
  * - Em rollback/falha, libera intenções e preserva pendências/baselines para retry limpo;
  * - Em sucesso, um flush imediato não repete as operações confirmadas.
  */
-final class Session implements Hooks, ObservedWritableResultHandler
+final class Session implements Hooks, WritableResultHandler
 {
 	private readonly RecordStore $records;
 	public readonly ProjectionTracker $representations;
@@ -114,9 +116,9 @@ final class Session implements Hooks, ObservedWritableResultHandler
 	 * - WriteIntent (create/update)
 	 * - PendingBulkWrite (bulk update/delete)
 	 * - Record (remoção individual)
-	 * - array{owner: Record, change: RelationLink|RelationReplace} (relação explícita)
+	 * - PendingReplacement|array{owner: Record, change: RelationLink} (relação explícita)
 	 *
-	 * @var list<WriteIntent|PendingBulkWrite|ChangeSet|Record|array{owner: Record, change: RelationLink|RelationReplace}>
+	 * @var list<WriteIntent|PendingBulkWrite|ChangeSet|Record|PendingReplacement|array{owner: Record, change: RelationLink}>
 	 */
 	private array $pending = [];
 
@@ -127,6 +129,9 @@ final class Session implements Hooks, ObservedWritableResultHandler
 
 	private readonly Database $database;
 	private readonly ConversionGateway $gateway;
+
+	/** @var WeakMap<Record, WeakMap<WriteIntent, true>>|null */
+	private ?WeakMap $pendingObjects = null;
 	private readonly QueryExecutorInterface $queryExecutor;
 	private readonly SessionAccess $access;
 
@@ -157,7 +162,7 @@ final class Session implements Hooks, ObservedWritableResultHandler
 			$this->gateway,
 			$this->execution->behaviors,
 		);
-		$this->reconciler = new Reconciler($this->gateway);
+		$this->reconciler = new Reconciler($this->gateway, $this->services);
 		$this->lastReconciliation = ReconciliationReport::empty();
 		$this->hydrator = new WritableProjectionHydrator($this, $this->gateway);
 		$this->defaultSchemas = new WeakMap();
@@ -240,44 +245,30 @@ final class Session implements Hooks, ObservedWritableResultHandler
 			$this->bindCollection($from);
 		}
 
-		return $this->hydrator->prepare($query);
+		return $query->projection();
 	}
 
-	/**
-	 * Implementação real de WritableResultHandler::track() chamada por SelectQuery::to()->writable($session).
-	 *
-	 * @param list<array<string, mixed>> $rawRows
-	 * @param list<object> $objects
-	 */
 	public function track(
 		SelectQuery $query,
 		RepresentationSchema $schema,
-		array $rawRows,
-		array $objects,
+		array $rows,
+		array $observations = [],
 	): void {
-		$this->trackObserved($query, $schema, $rawRows, $objects, []);
-	}
-
-	public function trackObserved(
-		SelectQuery $query,
-		RepresentationSchema $schema,
-		array $rawRows,
-		array $objects,
-		array $observations,
-	): void {
+		$schema->assertWritable();
 		$this->bindCollection($schema->getCollection());
-		foreach ($observations as $entry) {
-			$this->bindCollection($entry['collection']);
-		}
-		$this->records->atomicRead(fn () => $this->representations->atomicRead(function () use (
-			$query,
-			$schema,
-			$rawRows,
-			$objects,
-			$observations
-		): void {
-			$this->hydrator->track($query, $schema, $rawRows, $objects);
-			$this->records->observe($observations);
+		$this->records->atomic(fn () => $this->representations->atomicRead(function () use ($rows, $schema, $observations): void {
+			$batch = new ReadBatch($this->records, $this->registry);
+			foreach ($rows as $row) {
+				$row->stage($batch, $schema);
+			}
+			foreach ($observations as $observation) {
+				$batch->observe($observation);
+			}
+			$records = $batch->publish();
+			unset($batch);
+			foreach ($rows as $row) {
+				$this->hydrator->attach($schema, $row, $records);
+			}
 		}));
 	}
 
@@ -293,6 +284,7 @@ final class Session implements Hooks, ObservedWritableResultHandler
 		RepresentationSchema $schema,
 		Key|array|int|string|null $identity = null,
 	): static {
+		$schema->assertWritable();
 		$colDef = $this->bindCollection($schema->getCollection());
 		$normalizedKey = $identity !== null ? self::normalizeKey($colDef, $identity) : null;
 		$this->hydrator->adopt($representation, $schema, $normalizedKey);
@@ -330,7 +322,7 @@ final class Session implements Hooks, ObservedWritableResultHandler
 
 	/**
 	 * Identifica um registro por chave simples (10), composta (['tenant_id' => 1, 'id' => 10]) ou Key.
-	 * Mapeia sempre chaves lógicas para colunas físicas do Record. Retorna EntityRef opaco (sem expor Record).
+	 * Returns an opaque EntityRef.
 	 * Durante flush, uma chave reservada por escrita ainda não publicada pertence à intenção original.
 	 *
 	 * @param Key|array<string, mixed>|int|string $identity
@@ -394,6 +386,7 @@ final class Session implements Hooks, ObservedWritableResultHandler
 		$record = new Record($col);
 
 		$intent = new WriteIntent($this, $col, ChangeOperation::Create, $data, $record, $this->gateway, $schema, $initialKey);
+		$this->indexPendingObject($intent);
 		$this->pending[] = $intent;
 
 		return $intent;
@@ -466,7 +459,7 @@ final class Session implements Hooks, ObservedWritableResultHandler
 	{
 		$this->pending = array_values(array_filter(
 			$this->pending,
-			static function (WriteIntent|PendingBulkWrite|ChangeSet|Record|array $item) use ($intent, $canceledCreatedRecord): bool {
+			static function (WriteIntent|PendingBulkWrite|ChangeSet|Record|PendingReplacement|array $item) use ($intent, $canceledCreatedRecord): bool {
 				if ($item === $intent) {
 					return false;
 				}
@@ -476,22 +469,25 @@ final class Session implements Hooks, ObservedWritableResultHandler
 				if ($item instanceof Record) {
 					return $item !== $canceledCreatedRecord;
 				}
-				if (is_array($item)) {
-					if ($item['owner'] === $canceledCreatedRecord) {
-						return false;
-					}
-					$change = $item['change'];
-					if ($change instanceof RelationLink) {
-						return $change->target !== $canceledCreatedRecord;
-					}
-					if ($change instanceof RelationReplace) {
-						return ! in_array($canceledCreatedRecord, $change->targets, true);
-					}
+				if ($item instanceof PendingReplacement) {
+					return ! $item->references($canceledCreatedRecord);
 				}
 
-				return true;
+				return ! is_array($item) || ($item['owner'] !== $canceledCreatedRecord && $item['change']->target !== $canceledCreatedRecord);
 			},
 		));
+	}
+
+	/** @internal Index object writes without retaining completed or cancelled intents. */
+	public function indexPendingObject(WriteIntent $intent): void
+	{
+		if ($intent->targetObject() === null || $intent->isTrackedDtoUpdate()) {
+			return;
+		}
+		$record = $intent->internalRecord();
+		$this->pendingObjects ??= new WeakMap();
+		$this->pendingObjects[$record] ??= new WeakMap();
+		$this->pendingObjects[$record][$intent] = true;
 	}
 
 	/** @internal */
@@ -531,11 +527,20 @@ final class Session implements Hooks, ObservedWritableResultHandler
 	 */
 	public function load(CollectionInterface $collection, array $row, ?object $dto = null, ?RepresentationSchema $schema = null): Record
 	{
+		if ($dto !== null) {
+			$schema?->assertWritable();
+		}
 		$this->bindCollection($collection);
-		$record = $this->records->ingest($collection, $row);
+		foreach ($row as $name => $_) {
+			if (! $collection->hasField($name)) {
+				throw new InvalidArgumentException("Unknown field '{$collection->getName()}.{$name}'.");
+			}
+		}
+		$fields = expandFieldAliases($collection, $row);
+		$record = $this->records->ingest($collection, $fields);
 		if ($dto !== null) {
 			$resolvedSchema = $schema ?? $this->defaultSchemaFor($collection);
-			$this->trackConfirmedProjection($dto, $record, $row, $resolvedSchema);
+			$this->trackConfirmedProjection($dto, $record, $fields, $resolvedSchema);
 		}
 
 		return $record;
@@ -558,7 +563,7 @@ final class Session implements Hooks, ObservedWritableResultHandler
 	): array {
 		$this->records->assertCanPublishRead();
 		$this->bindCollection(relationOwnerCollection($relation));
-		$this->bindCollection($relation->getCollection());
+		$this->bindCollection(RelationTarget::requireFixed($relation)->getCollection());
 
 		$ownerRecord = $ownerDto === null ? null : $this->representations->recordOf($ownerDto);
 		if ($ownerDto !== null && $ownerRecord === null) {
@@ -601,7 +606,10 @@ final class Session implements Hooks, ObservedWritableResultHandler
 	public function navigate(RelationInterface $relation, Record $owner): array
 	{
 		$this->bindCollection(relationOwnerCollection($relation));
-		$this->bindCollection($relation->getCollection());
+		$this->bindCollection($owner->collection);
+		if ($relation instanceof FixedTargetRelationInterface) {
+			$this->bindCollection($relation->getCollection());
+		}
 
 		return RelationDispatcher::navigate($relation, $owner, $this->records, $this->services);
 	}
@@ -655,10 +663,12 @@ final class Session implements Hooks, ObservedWritableResultHandler
 
 		$resolved = [];
 		foreach ($targets as $target) {
-			$resolved[] = $this->resolveRelationTarget($relDef, $target);
+			$record = $this->resolveRelationTarget($relDef, $target);
+			$occurrence = is_object($target) ? $this->representations->trackedOf($target)?->occurrence : null;
+			$resolved[] = new RelationLink($relation, 'unlink', $record, Origin::User, $occurrence);
 		}
-		foreach ($resolved as $targetRec) {
-			$this->pending[] = ['owner' => $ownerRec, 'change' => new RelationLink($relation, 'unlink', $targetRec, Origin::User)];
+		foreach ($resolved as $change) {
+			$this->pending[] = ['owner' => $ownerRec, 'change' => $change];
 		}
 
 		return $this;
@@ -677,7 +687,14 @@ final class Session implements Hooks, ObservedWritableResultHandler
 		foreach ($targets as $t) {
 			$resolved[] = $this->resolveRelationTarget($relDef, $t);
 		}
-		$this->pending[] = ['owner' => $ownerRec, 'change' => new RelationReplace($relation, $resolved, Origin::User)];
+		$this->pending[] = new PendingReplacement(
+			$ownerRec,
+			$relDef,
+			$resolved,
+			$this->representations,
+			new RepresentationReader($this->gateway),
+			$this->pendingObjects[$ownerRec] ?? [],
+		);
 
 		return $this;
 	}
@@ -706,17 +723,19 @@ final class Session implements Hooks, ObservedWritableResultHandler
 			// A corrected assignment must supersede its old dependency on retry.
 			$this->pending = array_values(array_filter(
 				$this->pending,
-				static fn ($item): bool => ! is_array($item)
-					|| $item['owner'] !== $ownerRec
-					|| $item['change']->relation !== $relation
-					|| ($item['change'] instanceof RelationLink && $item['change']->action === 'unlink'),
+				static fn ($item): bool => $item instanceof PendingReplacement
+					? $item->owner !== $ownerRec || $item->relation !== $definition
+					: ! is_array($item)
+						|| $item['owner'] !== $ownerRec
+						|| $item['change']->relation !== $relation
+						|| $item['change']->action === 'unlink',
 			));
 			if (! $ownerRec->hasKey()) {
 				return;
 			}
 		}
 
-		$this->pending[] = ['owner' => $ownerRec, 'change' => new RelationReplace($relation, [], Origin::User)];
+		$this->replace($owner, $relation, []);
 	}
 
 	/**
@@ -737,6 +756,7 @@ final class Session implements Hooks, ObservedWritableResultHandler
 			throw new LogicException('A flush is already in progress on this Session.');
 		}
 
+		$this->records->assertCanFlush();
 		$this->flushInProgress = true;
 
 		try {
@@ -760,13 +780,13 @@ final class Session implements Hooks, ObservedWritableResultHandler
 			$this->execution->user,
 		);
 		$hooks = $this->hooks->forAttempt(function (string $name, HookRegistry $hooks) use ($install): array {
-			$collection = $this->registry?->getCollection($name);
+			$collection = $this->registry?->resolveCollection($name);
 
 			return $collection === null ? [] : $install($collection, $hooks);
 		});
 
 		$stage = 'execution';
-		/** @var list<WriteIntent|PendingBulkWrite|ChangeSet|Record|array{owner: Record, change: RelationLink|RelationReplace}> $batch */
+		/** @var list<WriteIntent|PendingBulkWrite|ChangeSet|Record|PendingReplacement|array{owner: Record, change: RelationLink}> $batch */
 		$batch = [];
 		$batchCaptured = false;
 		$evidence = new SyncObservationSnapshot();
@@ -850,7 +870,6 @@ final class Session implements Hooks, ObservedWritableResultHandler
 				$this->lastReconciliation = $this->reconciler->reconcile(
 					$this->representations,
 					$this->records,
-					$this->services,
 					$publication,
 					$evidence,
 				);
@@ -870,7 +889,7 @@ final class Session implements Hooks, ObservedWritableResultHandler
 	}
 
 	/**
-	 * @param list<WriteIntent|PendingBulkWrite|ChangeSet|Record|array{owner: Record, change: RelationLink|RelationReplace}> $batch
+	 * @param list<WriteIntent|PendingBulkWrite|ChangeSet|Record|PendingReplacement|array{owner: Record, change: RelationLink}> $batch
 	 */
 	private function releasePendingBatch(array $batch): void
 	{
@@ -904,56 +923,26 @@ final class Session implements Hooks, ObservedWritableResultHandler
 		return $record;
 	}
 
-	/**
-	 * @internal Mapeia array de campos lógicos para colunas físicas usando a CollectionInterface.
-	 * @param array<string, mixed> $values
-	 * @return array<string, mixed>
-	 */
-	public static function mapFieldsToColumns(CollectionInterface $definition, array $values): array
-	{
-		$mapped = [];
-		foreach ($values as $field => $val) {
-			$col = collectionFieldColumn($definition, $field);
-			$mapped[$col] = $val;
-		}
-
-		return $mapped;
-	}
-
-	/**
-	 * Ingere colunas confirmadas no RecordStore e anexa a projeção no ProjectionTracker (sem misturar os dois stores).
-	 *
-	 * @param array<string, mixed> $fieldBaseline
-	 */
+	/** @param array<string, mixed> $fields Confirmed logical fields from this load only. */
 	private function trackConfirmedProjection(
 		object $dto,
 		Record $record,
-		array $fieldBaseline,
+		array $fields,
 		RepresentationSchema $schema,
-	): TrackedRepresentation {
-		$confirmedCols = [];
+	): void {
+		$baseline = [];
 		foreach ($schema->getSources() as $source) {
-			if (! $source->isRoot()) {
+			if (! $source->isRepresented()) {
 				continue;
 			}
-			$colDef = $source->getCollection();
 			foreach ($source->getFields() as $field) {
-				$path = $field->getPath();
-				if (array_key_exists($path, $fieldBaseline)) {
-					$colName = collectionFieldColumn($colDef, $field->getFieldName());
-					$confirmedCols[$colName] = $fieldBaseline[$path];
+				$name = $field->getFieldName();
+				if (array_key_exists($name, $fields)) {
+					$baseline[$field->getPath()] = $fields[$name];
 				}
 			}
 		}
-		if ($confirmedCols === [] && $fieldBaseline !== []) {
-			$confirmedCols = $fieldBaseline;
-		}
-
-		$canonical = $this->records->ingest($record->collection, $confirmedCols, $record);
-		$tracked = new TrackedRepresentation($schema, ['' => $canonical], $fieldBaseline);
-		$this->representations->attach($dto, $tracked);
-
-		return $tracked;
+		$this->representations->attach($dto, new TrackedRepresentation($schema, [$schema->getRepresentedSourceKey() => $record], $baseline));
 	}
 
 	/**
@@ -993,7 +982,6 @@ final class Session implements Hooks, ObservedWritableResultHandler
 		}
 
 		$rel = $owner->collection->getRelation($relationName);
-		$this->bindCollection($rel->getCollection());
 
 		if (! RelationMetadataResolver::hasPlanner($rel)) {
 			throw new RuntimeException(sprintf(
@@ -1004,13 +992,15 @@ final class Session implements Hooks, ObservedWritableResultHandler
 			));
 		}
 
+		$this->bindCollection(RelationTarget::requireFixed($rel)->getCollection());
+
 		return $rel;
 	}
 
 	/** @param object|int|string|array<string, mixed> $target */
 	private function resolveRelationTarget(RelationInterface $relDef, object|int|string|array $target): Record
 	{
-		$targetCol = $relDef->getCollection();
+		$targetCol = RelationTarget::requireFixed($relDef)->getCollection();
 		if (is_object($target) && ! $target instanceof Key) {
 			$rec = $this->resolveRecord($target);
 			if ($rec->collection->getName() !== $targetCol->getName()) {
@@ -1036,9 +1026,9 @@ final class Session implements Hooks, ObservedWritableResultHandler
 	 */
 	private function extractRootDataValues(array|object $data, ?RepresentationSchema $schema, CollectionInterface $definition): array
 	{
-		$raw = is_array($data) ? $data : (new RepresentationReader($this->gateway))->propertiesOf($data);
+		$raw = (new RepresentationReader($this->gateway))->projectionValues($data, $schema);
 		if ($schema === null) {
-			return self::mapFieldsToColumns($definition, $raw);
+			return $raw;
 		}
 
 		return RepresentationReader::rootValues($schema, $raw);
@@ -1060,7 +1050,7 @@ final class Session implements Hooks, ObservedWritableResultHandler
 			if (! array_key_exists($pkCol, $values) || $values[$pkCol] === null) {
 				return null;
 			}
-			$pkValues[$pkCol] = $values[$pkCol];
+			$pkValues[] = $values[$pkCol];
 		}
 
 		return self::normalizeKey($collection, $pkValues);

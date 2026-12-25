@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace ON\Data\ORM\Reconciliation;
 
-use ON\Data\ORM\Record\Record;
+use ON\Data\Record\Record;
 
 /**
  * Motivo explícito pelo qual um caminho de um DTO não pôde ser reconciliado integralmente

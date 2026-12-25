@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ON\Data\Query\Expression;
 
 use InvalidArgumentException;
+use function ON\Data\Query\scalarInputs;
 use ON\Data\Query\SourceMap;
 
 final class AggregateExpression extends AbstractValueExpression
@@ -13,7 +14,7 @@ final class AggregateExpression extends AbstractValueExpression
 		private readonly AggregateFunction $function,
 		private readonly ValueExpressionInterface|StarExpression $expression,
 	) {
-		if ($this->containsAggregateAtCurrentLevel($this->expression)) {
+		if (self::containsAggregateAtCurrentLevel($this->expression)) {
 			throw new InvalidArgumentException('Aggregate expressions cannot be aggregated directly.');
 		}
 
@@ -47,7 +48,7 @@ final class AggregateExpression extends AbstractValueExpression
 		return new self($this->function, $expression);
 	}
 
-	private function containsAggregateAtCurrentLevel(ValueExpressionInterface|StarExpression $expression): bool
+	public static function containsAggregateAtCurrentLevel(ValueExpressionInterface|StarExpression $expression): bool
 	{
 		if ($expression instanceof StarExpression) {
 			return false;
@@ -57,12 +58,8 @@ final class AggregateExpression extends AbstractValueExpression
 			return true;
 		}
 
-		if (! $expression instanceof ValueOperationExpression) {
-			return false;
-		}
-
-		foreach ($expression->getArguments() as $argument) {
-			if ($this->containsAggregateAtCurrentLevel($argument)) {
+		foreach (scalarInputs($expression) as $argument) {
+			if (self::containsAggregateAtCurrentLevel($argument)) {
 				return true;
 			}
 		}

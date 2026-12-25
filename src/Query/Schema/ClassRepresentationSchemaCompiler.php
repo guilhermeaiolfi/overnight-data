@@ -7,7 +7,10 @@ namespace ON\Data\Query\Schema;
 use BackedEnum;
 use DateTimeInterface;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Definition\Relation\RelationInterface;
+use ON\Data\Definition\Relation\RelationTarget;
+use ON\Data\Definition\Relation\ResolvedMember;
 use ON\Data\Mapper\Attribute\Hidden;
 use ON\Data\Mapper\Attribute\MapCollection;
 use ON\Data\Mapper\Attribute\MapFrom;
@@ -16,11 +19,7 @@ use ON\Data\Mapper\Metadata\ListItemTypeExtractorChain;
 use ON\Data\Mapper\Metadata\ListItemTypeExtractorInterface;
 use ON\Data\Mapper\Representation\RepresentationInterface;
 use ON\Data\Schema\Exception\InvalidSchemaException;
-use ON\Data\Schema\RelationLoadKnowledge;
-use ON\Data\Schema\RepresentationFieldSchema;
-use ON\Data\Schema\RepresentationRelationSchema;
 use ON\Data\Schema\RepresentationSchema;
-use ON\Data\Schema\SchemaFields;
 use ReflectionClass;
 use ReflectionNamedType;
 use ReflectionProperty;
@@ -55,33 +54,45 @@ final class ClassRepresentationSchemaCompiler
 			return null;
 		}
 
-		return $this->compileClass($collection, $reflection, [
+		$children = $this->children($collection, $reflection, [
 			$this->stackKey($collection, $reflection->getName()) => true,
 		]);
+
+		return $children === null ? null : new RepresentationSchema($collection, $children);
 	}
 
 	/**
 	 * @param ReflectionClass<object> $reflection
 	 * @param array<string, true> $visited
+	 * @return array<string, string|array>|null
 	 */
-	private function compileClass(
+	private function children(
 		CollectionInterface $collection,
 		ReflectionClass $reflection,
 		array $visited,
-	): ?RepresentationSchema {
+		?RelationInterface $origin = null,
+	): ?array {
 		$properties = $this->visibleProperties($reflection);
 
 		if ($properties === []) {
 			return null;
 		}
 
-		$schema = new RepresentationSchema($collection);
+		$children = [];
 
 		foreach ($properties as $property) {
-			$this->compileProperty($schema, $collection, $reflection, $property, $visited);
+			$selection = $this->propertySelection($collection, $origin, $reflection, $property, $visited);
+			if ($selection === null) {
+				continue;
+			}
+			[$path, $child] = $selection;
+			if (isset($children[$path])) {
+				throw new InvalidSchemaException("Representation schema already contains path '{$path}'.");
+			}
+			$children[$path] = $child;
 		}
 
-		if ($schema->getPaths() === []) {
+		if ($children === []) {
 			throw new InvalidSchemaException(sprintf(
 				"DTO class '%s' has no properties matching any field or relation on collection '%s'.",
 				$reflection->getName(),
@@ -89,23 +100,21 @@ final class ClassRepresentationSchemaCompiler
 			));
 		}
 
-		SchemaFields::assembleFlatSourcePrimaryKeys($schema);
-		SchemaFields::assemblePrimaryKeyFields($schema, $collection);
-
-		return $schema;
+		return $children;
 	}
 
 	/**
 	 * @param ReflectionClass<object> $reflection
 	 * @param array<string, true> $visited
+	 * @return array{string, string|array}|null
 	 */
-	private function compileProperty(
-		RepresentationSchema $schema,
+	private function propertySelection(
 		CollectionInterface $collection,
+		?RelationInterface $origin,
 		ReflectionClass $reflection,
 		ReflectionProperty $property,
 		array $visited,
-	): void {
+	): ?array {
 		$propertyName = $property->getName();
 		$mapFrom = $this->attributeName($property, MapFrom::class);
 		$mapTo = $this->attributeName($property, MapTo::class);
@@ -127,26 +136,17 @@ final class ClassRepresentationSchemaCompiler
 			: $propertyName;
 
 		if (str_contains($sourceSpec, '.')) {
-			$this->compileDottedField($schema, $collection, $reflection->getName(), $propertyName, $path, $sourceSpec);
-
-			return;
+			return [$path, $sourceSpec];
 		}
 
-		if ($collection->hasField($sourceSpec)) {
-			$schema->addField(new RepresentationFieldSchema(
-				$path,
-				$collection,
-				$sourceSpec,
-				writable: true,
-			));
-
-			return;
+		$result = ($origin ?? $collection)->resolveMember($sourceSpec);
+		$member = $result instanceof ResolvedMember ? $result->member : null;
+		if ($member instanceof FieldInterface) {
+			return [$path, $sourceSpec];
 		}
 
-		if ($collection->hasRelation($sourceSpec)) {
-			$this->compileRelation($schema, $collection, $reflection->getName(), $property, $path, $sourceSpec, $visited);
-
-			return;
+		if ($member instanceof RelationInterface) {
+			return [$path, $this->relationChildren($reflection->getName(), $property, $path, $member, $visited)];
 		}
 
 		if ($hasExplicitMapFrom || ! $this->hasDefaultValue($reflection, $property)) {
@@ -158,78 +158,21 @@ final class ClassRepresentationSchemaCompiler
 				$collection->getName(),
 			));
 		}
-	}
 
-	private function compileDottedField(
-		RepresentationSchema $schema,
-		CollectionInterface $collection,
-		string $class,
-		string $propertyName,
-		string $path,
-		string $sourceSpec,
-	): void {
-		$segments = explode('.', $sourceSpec);
-		foreach ($segments as $segment) {
-			if ($segment === '') {
-				throw new InvalidSchemaException(sprintf(
-					"DTO property '%s::\$%s' has malformed dotted path '%s'.",
-					$class,
-					$propertyName,
-					$sourceSpec,
-				));
-			}
-		}
-
-		$relationSegments = array_slice($segments, 0, -1);
-		$fieldName = $segments[array_key_last($segments)];
-		$current = $collection;
-
-		foreach ($relationSegments as $segment) {
-			$relation = $current->getRelation($segment);
-			if (! $relation instanceof RelationInterface) {
-				throw new InvalidSchemaException(sprintf(
-					"DTO property '%s::\$%s' references unknown relation '%s' on collection '%s'.",
-					$class,
-					$propertyName,
-					$segment,
-					$current->getName(),
-				));
-			}
-
-			$current = $relation->getCollection();
-		}
-
-		if (! $current->hasField($fieldName)) {
-			throw new InvalidSchemaException(sprintf(
-				"DTO property '%s::\$%s' references unknown field '%s' on collection '%s'.",
-				$class,
-				$propertyName,
-				$fieldName,
-				$current->getName(),
-			));
-		}
-
-		$schema->addField(new RepresentationFieldSchema(
-			$path,
-			$current,
-			$fieldName,
-			writable: true,
-			sourcePath: $relationSegments,
-		));
+		return null;
 	}
 
 	/**
 	 * @param array<string, true> $visited
 	 */
-	private function compileRelation(
-		RepresentationSchema $schema,
-		CollectionInterface $collection,
+	private function relationChildren(
 		string $class,
 		ReflectionProperty $property,
 		string $path,
-		string $relationName,
+		RelationInterface $relation,
 		array $visited,
-	): void {
+	): array {
+		$relationName = $relation->getName();
 		if ($path !== $relationName) {
 			throw new InvalidSchemaException(sprintf(
 				"DTO property '%s::\$%s' cannot alias relation '%s' as '%s'; relation properties must match the relation name.",
@@ -240,16 +183,7 @@ final class ClassRepresentationSchemaCompiler
 			));
 		}
 
-		$relation = $collection->getRelation($relationName);
-		if (! $relation instanceof RelationInterface) {
-			throw new InvalidSchemaException(sprintf(
-				"Relation '%s' does not exist on collection '%s'.",
-				$relationName,
-				$collection->getName(),
-			));
-		}
-
-		$targetCollection = $relation->getCollection();
+		$targetCollection = RelationTarget::requireFixed($relation)->getCollection();
 		$nestedClass = $this->resolveNestedDtoClass($property);
 
 		if ($nestedClass !== null) {
@@ -264,19 +198,11 @@ final class ClassRepresentationSchemaCompiler
 				));
 			}
 
-			$relatedSchema = $this->compileClass($targetCollection, new ReflectionClass($nestedClass), $visited + [$key => true])
-				?? SchemaFields::defaultSchema($targetCollection);
-		} else {
-			$relatedSchema = SchemaFields::defaultSchema($targetCollection);
+			return $this->children($targetCollection, new ReflectionClass($nestedClass), $visited + [$key => true], $relation)
+				?? $targetCollection->getVisibleFields();
 		}
 
-		$schema->addRelation(new RepresentationRelationSchema(
-			$path,
-			$collection,
-			$relationName,
-			$relatedSchema,
-			loadKnowledge: RelationLoadKnowledge::Full,
-		));
+		return $targetCollection->getVisibleFields();
 	}
 
 	/**

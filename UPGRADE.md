@@ -1,8 +1,124 @@
 # Upgrade Notes
 
+## Custom relation loaders
+
+Implement `fetch(Load $load): ?Closure` and `load(Load $load): void`. Replace row collectors with iteration over `$load->getRows()`. See the [custom loader examples](docs/query/relation-loading.md#custom-loaders).
+
+- Remove `reserveRows()`. Return a closure from `fetch()` to read once after all parents. Return an iterable from the last callback, or call `setRows()` or `setBatches()` without returning rows. Use `return [];` or `setRows([])` for an empty result. To process each inherited batch, return `null` and move per-batch transformations into `load()`.
+- Each store belongs to its level. Drop the load argument from `references()`, `put()` and `putTarget()`. Submit logical fields with `$load->store->put($fields)`. Use `owner: $owner` to bind a specific parent record. Conflicting fields, mismatched owners or targets and multiple singular matches fail the read. Saved values remain local to each level.
+- `LoadSql` was removed. A plain `LoaderInterface` can run `$query = $load->selection->getQuery()->related($load->getCollection())` and return `$query->fetchAll()` from the callback. Submit the resulting logical fields with `$load->store->put($fields)`.
+- Extra collections introduced by loaders now receive the active read’s nested behavior and policy scopes, including joins created during translation.
+- For a custom collection query in `AbstractLoader`, create `$query = $this->newQuery($load)`, add conditions and `return $this->fetchMany($load, $query);`. This keeps caller selections, filters, ordering, parent batches and per-owner limits. Pass the query explicitly. Move projections, ordering and paging to the relation. Replace `relationFilter()` with `query()` and call `return $this->fetchMany($load, $this->query($load->selection));` to share the same rule with joins and `EXISTS`. For custom scheduling, `configureSeparateQuery($load, $query)` binds the source and returns void. Return the callback directly from `fetch()`.
+- For shared statements, bind the query or join with `$load->bindSource($source)` during preparation. Use `$load->store->putRow($row)` for planned columns and expressions. `$load->store->extract($row)` returns only logical fields. Use `$load->selectionOptions()` instead of checking `step === 0`. `AbstractLoader` provides `strategy($load, LoadStrategy::JOIN)` to default to joined loading. Implement `SqlLoaderInterface` for SQL predicates and joins.
+- Replace `FOLLOWS_KEYS = true` with `implements MatchesByKey` only if the links alone determine membership. Remove false declarations. Subclasses of `AbstractSingularLoader` now opt in explicitly too. Other loaders can share an optional `protected function query(RelationRef $relation): SelectQuery` for SQL, report coverage with `setCoverage()` and implement `RecordNavigator` for in-memory reads. Call `observeSlices()` only for known underlying key slices.
+
+## Query projections
+
+Exposed fields can participate in predicates, ordering and scalar expressions. Map each link with `$load->bindSource($source)` and submit logical fields to its own level. The runtime builds occurrences from the resolved links. When joining a relation, register each intermediate source with `$relation->bindJoinedStep($role, $source)`.
+
+`projection()` now describes read-only selections too. Use `$schema->assertWritable()` to check eligibility explicitly. Writable fetches and session writes enforce it automatically. Replace calls to `QueryRepresentationSchemaCompiler::compile($query, forWrite: false)` with `$query->projection()`.
+
+Policies must grant access to every logical alias of a shared column. A restricted alias excludes that value from wildcard reads and prevents explicit reads or writes through another alias.
+
+`HasMany` pagination now counts each child once per owner when filters or sorting join several matching rows. Sorting by a joined field uses the first matching row in the requested order. For example, a post with two matching comments can no longer occupy two pages. Custom SQL executors handling paged collections must support `DENSE_RANK()` for direct field sorts.
+
+Move `setQueryContext()` to `$load->bindSource($source)`. Use `$load->getQuery()` and `$load->getSource()` for existing bindings. For custom SQL loaders, `executeSeparateByReferences($load, $statement)` gets the correlation source and key pairing from the mapped level. Omit the second argument for the ordinary query. Pass the result of `prepareCollectionQuery($load, $alias)` directly for a collection page. The `rightSource` and `finalize` callbacks are gone.
+
+Writable queries capture canonical values and identities before DTO mapping and confirm them only after mapping succeeds. A DTO can no longer supply a missing fetched key. External `adopt()` still binds identity and captures a baseline without confirming external attributes.
+
+Implement `WritableResultHandler::track($query, $schema, $rows, $observations)` for custom writable exports. This single callback replaces `ObservedWritableResultHandler::trackObserved()`. The third argument contains `list<ON\Data\Query\Result\FetchedRow>`. Each row now carries its mapped instance in `$row->object`. Drop the parallel objects argument. When constructing `FetchedRow` directly, supply `coverage: ['posts' => RelationLoadKnowledge::Full]` for a fully loaded posts relation. Provide coverage for each supplied relation, including null and empty results. The fourth argument contains the loader's logical rows and coverage slices. Replace identity overlay lookups with `$row->sources[$source->getPathKey()][$logicalField]` and `$row->relations[$path]`. See [writable export](docs/query/bound-execution.md#writable-export).
+
+Promoting a child through `hidden()` produces a read-only projection. Writable tracking needs the parent path to identify the owner. Invalid to-many properties now fail during tracking, including on empty pages.
+
+Writable DTO constructors may sort or reindex related objects. Keep each mapped child exactly once. Replacing, duplicating or dropping objects in a mapped relation fails the read before it can leave tracked state. Change the collection after fetching to express a write.
+
+For custom loaders, initialize `$fetched = []` and consume `$runtime->fetchRows(false, $fetched)` to collect each fetched source before its public row is mapped. This replaces the separate `takeFetchedRows()` and `getIdentityRows()` calls. `LoadBranch::extractRow()` and `FetchMapping::extractRow()` preserve missing columns and no longer accept `includeMissingAsNull`. Return explicit nulls for fetched nulls. `FetchMapping::readValue()` now resolves the planned binding directly in place of `resolvePath()`.
+
+Root `select()` and `selectTagged()` now accept logical field names as strings. Query object hydration preserves dotted aliases as literal properties. Read `as('details.rank')` as `$item->{'details.rank'}` or select an explicit `ObjectSelection` for nested output. Standalone mapper defaults are unchanged.
+
+Structured `orders.products` reads now return one item per keyed `order_items` record, even for `select('name')` and default fields. Previously those reads collapsed repeated products unless an exposed field was selected. Offset and limit count the same items per owner. `detach($item)` uses the exact loaded row. `replace([10])` preserves repeated items for retained products. Unkeyed through collections still return distinct destinations and cannot identify an exact row.
+
+For repeated links, pass the loaded item to `detach()`. A target ID or reference alone now requires a declared primary or unique key covered by the two endpoints. For a set of unkeyed links, declare `$links->unique(['orderId', 'productId'])` and enforce it in storage. Without that guarantee, removing an unkeyed item fails before SQL. [Replacement and page edits](docs/orm/v2.md#editing-a-to-many-projection-around-replace) also preserve the identity of each visible item.
+
+Relation coverage now belongs to each execution. Use `RelationRef::getLoadKnowledge()` for the current query or the tracked object's relation baseline for an earlier read. The `loadKnowledge:` constructor argument and `RepresentationRelationSchema::getLoadKnowledge()` are removed. Reopened projections use the destination runtime's scopes. Keep the original query for explicit relation filters and pagination.
+
+## Compiled representation nodes
+
+Row-dependent relations (`MorphTo`) now compile into `ON\Data\Schema\DeferredRelationNode` (access via `RepresentationSchema::getDeferredRelation()` / `getDeferredRelations()` / `hasDeferredRelation()`), while `RelationNode` represents fixed-destination relations only (`getRelatedSchema()` is non-null and never throws). `RelationNode::hasFixedSchema()` and `RelationNode::getDeferredPaths()` are removed.
+
+`RepresentationSchema::getNodes()` now omits implicit keys. Use `getBindings()` for all bindings, including grouped children and implicit identities. Explicitly selected keys remain in `getNodes()`.
+
+Use `RepresentationSource::isRepresented()` in place of `isRoot()`. An intermediate item's key no longer creates implicit properties on the destination. Inspect its collection's primary key and the corresponding `FetchedRow::sources` entry. A standalone object with the same selected fields can be reused on attachment when the link needs no separate item identity.
+
+Unchanged selections can return the same sealed schema from `projection()`, even across queries opened from that schema. Edit the query to change the selection. Direct edits to `getSelections()` still apply. A resolved `ObjectNode` now takes its named `ObjectSelection` as the first constructor argument. Use `ObjectSelection` to author groups.
+
+DTO compilation now seals every level of a projection, including default relation fields. Create a fresh query from the projection to change its selection. Tracking a newly added child with extra fields keeps the original grouping and computed nodes intact.
+
+Logical names, relation arrays and fluent field references are unchanged. For example, use `'tags' => ['name', 'rank' => 'position']`. Field definitions can now be passed directly in schema and group children.
+
+| Previous explicit type | Current type |
+| --- | --- |
+| `FieldNode` or `FieldSelection` used to request a field | Logical name or field definition in schemas, logical name or `FieldRef` in queries |
+| `RelationNode` used to request a relation | `RelationSelection` |
+| `ObjectNode` used to group selections | `ObjectSelection` |
+| `RepresentationFieldSchema` | `FieldNode` |
+| `RepresentationRelationSchema` | `RelationNode` |
+| `RepresentationExpressionSchema` | `ExpressionNode` |
+
+The schema's `ObjectNode` contains the same resolved children as the path index. For incremental construction replace `addObject($group)` with `addSelection($group)`.
+
+Replace `mapIntermediate()` and `attachChild()` with [per-link mapping](docs/definition-extension-guide.md#structural-links) and `put()`. The runtime assembles occurrences and registers matched records for descendants. Use `$load->getFetchMapping()->allocateColumn($query, $expression)` for auxiliary SQL expressions.
+
+Select a logical order item field with `$products->select($products->quantity->as('units'))`. The `FieldRef` must be selected on its own relation. It cannot be used in predicates, sorts, SQL expressions or parent-level flattening. Use `getSourceRelation()` to inspect its exposure. DTO properties and groups follow the same permission rules. A row-dependent path such as `$subject->author->name` returns a `DeferredRef` for `$subject->select(...)`.
+
+Use `ON\Data\Definition\Relation\RelationPath` in place of `Schema\RelationOrigin`. Use `getRelationPath()` on `RelationRef` and `RelationNode`. The schema level carries its incoming relation definition. When assembling a related level manually, supply `origin:` to `RepresentationSchema` instead of passing `relation:` to each `addSelection()`. Named arrays and fluent queries supply this automatically. The path's `destination` is null when a row determines the target. Structural path errors raise `RelationException`.
+
+- `resolveStep($index, $sourceValues)` replaces `link()`. Provide the step's source row for dynamic targets. The eager `fixedLinks()` method is removed. Use `navigationPath()` for key-based traversal and `ownerKeyPairing()` for the owner's correlation keys.
+- `RelationSchemaResolverInterface::getResolverFields()` replaces `RelationResolverInputs` and `isDynamic()`. The default `[]` means the link can resolve without a row. Declare all logical fields that determine the link, including any inner key used for that decision. `ResolvesRelationSchema` passes only these values to `createSchema()`. Use `$path->fixedStep()` to request a structural link without a source row.
+- Collections and relations now both return a `ResolvedMember` for a known member. Use `$collection->resolveMember($name)?->member` to get the definition and `via` for the ordered links. Unknown names return `null`. A relation can also return `DeferredMember` when it needs a row. Use `ResolvesRelationMembers` for default resolution and `ResolvedMember::expose($this, $field)` in place of `new ExposedField(...)`. Writes require explicit opt-in.
+- `FieldNode::getSourcePath()`, `RelationNode::getSourcePath()` and `RepresentationSource::getPath()` return lists of names relative to the iterated record. `[]` means the order item. Use `getSourceLinks()` for the actual definitions and `getRepresentedPath()` on its schema for the product path. Use the resolved `$load->link` for the current step. See [source examples](docs/orm/representation-schema.md#how-an-item-refers-to-two-records).
+- `MembershipCollectionsInterface` is removed. Declare intermediate steps through `getResultRelation()`. Scopes, read policies and replacement checks derive the affected collections from that path.
+
+Dynamic relation reads now accept [explicit destination paths](docs/query/relation-loading.md#morphto). Custom dynamic loaders using `$ref->getQuery()->forRelationTarget($ref, $target, $paths)` receive a scoped query. Use `$query->fetchTargetRows($rightFields)` to iterate pairs of logical record values and public results. Pass the right fields to request hidden alternate keys. The primary key is always available. Submit the destination with `$load->store->putTarget($owner, $target, $fields, $projection)`.
+
+`LoadBranch::extractRow()` and `FetchMapping::extractRow()` preserve absent columns as absent. Remove the `includeMissingAsNull` argument. Custom executors must return every requested resolver and correlation field, including nulls. A null input skips the reference. A missing input raises `LoadRuntimeException`.
+
+[Object nodes](docs/orm/representation-schema.md#named-nodes) now group real fields. Existing grouped fields on writable DTOs participate in sync according to their source permissions. Keep read-only calculations in `ComputedNode`. The schema is now the root. Replace `new RepresentationSchema(new RootNode($posts, $children))` with `new RepresentationSchema($posts, $children)`. Replace `CollectionNode` with `RelationSelection` for either cardinality. Logical names and named child arrays allow `new RepresentationSchema($posts, ['title', 'tags' => ['name', 'rank' => 'position']])`.
+
+`RepresentationSchema::getBindings()` replaces `getLeaves()` and includes object containers. Grouped values use the same paths during projection and reconciliation, including array-valued DTO properties. Reopened field aliases retain their logical source names.
+
+M2M definitions can now [expose order item fields](docs/query/relation-loading.md#order-item-fields). Use logical names and opt into writes with `expose('position', writable: true)`. Default field visibility is unchanged.
+
+Query projections are sealed after compilation. Edit the selection and call `projection()` again to derive another shape. Manually constructed schemas remain editable. The [node guide](docs/orm/representation-schema.md#computed-nodes) explains how to select computed values and group fields.
+
+## Logical ORM payloads
+
+`RecordStore::findBy()` now preserves collection insertion order across updates and rollback. Use explicit query ordering for presentation.
+
+Use definition field names in create, update, bulk payloads, command hooks and outcome rows. For a field named publishedAt stored as published_at, use publishedAt throughout the ORM. Explicit SQL expressions still use storage columns.
+
+Conflicting assignments to logical aliases of one column now fail before a write. Supply one value or matching values for all supplied aliases.
+
+## Internal collections
+
+Rebuild registry caches from Definitions. Registry format 3 stores the exact pivot endpoint. An undeclared M2M through collection is now generated. Declare it explicitly to expose it in the public registry or to supply a custom primary key, columns or additional fields. Collection implementations expose isGenerated(). Internal collection lookups include generated collections through resolveCollection().
+
+
 `guilhermeaiolfi/overnight-data` is still evolving. This file is **not** a compatibility guarantee.
 
 ## V2 development branch
+
+- Direct implementations with a fixed destination should implement `FixedTargetRelationInterface`. It extends `RelationInterface` with `getCollection()`, `getCollectionName()`, the outer key accessors and `getKeyPairing()`. Existing subclasses of `AbstractRelation` inherit this contract. `RelationDefinition` supports extensions with no fixed destination.
+
+- Loaders and `WritableResultHandler` now exchange logical field names. Use `fields` instead of `columns` in observed slices. Submit logical keys to the store, including pivot keys.
+
+- Use `Session::navigate()` for in-memory membership. The loader hook `RelationNavigatorInterface` is removed. Custom SQL loaders yield unknown coverage because their rules can change membership. Record index implementations must replace `followOrigin($owner, $origin)` with `followPath($owner, $links)`. Pass the ordered schemas from `$path->navigationPath()`. An empty path means unknown coverage. Built-in loaders expose only `LoaderInterface` methods. Their deferred `loadData()` callbacks are internal.
+
+- Replace `RecordStore::atomicRead()` with `RecordStore::atomic()`. Nested store operations now have independent rollback scopes. Do not flush inside a store operation.
+
+- Import `Record`, `RecordStore` and `ValueRef` from `ON\Data\Record`. Regenerate the Composer autoloader. Collections now expose `getUniqueKeys()` for logical fields and `getUniqueKeyColumns()` for physical columns, with the primary key first when present. Record values and indexes now use logical field names. Update `Record::get()`, `has()`, `fields()`, `primaryKeyMap()`, `ref()` and direct `RecordStore` calls. Replace `indexedColumnsOf()` with `indexedFieldsOf()` and use `fields` for store observation slices. `Session::load()` and ORM outcome rows use logical fields.
+
+- Built-in relations expose structural links via `RelationSchemaResolverInterface`. Existing direct implementations of `RelationInterface` can opt in. See the [extension guide](docs/definition-extension-guide.md#structural-links).
 
 Use `$session->records()` and `$session->relation($owner, $name)->attach($target)` or `detach($target)`. The public records property and the single-target shortcuts on Session were removed. Use `Plan` to add commands and `Enrich` to modify the current command in the transaction. Replace `Planning::write()` with a lookup via `primaryCommandFor()` and explicit command registration when needed. See the [hook boundaries](docs/orm/v2.md#hook-boundaries) for registry checks, rollback and nested creation.
 
@@ -10,7 +126,7 @@ Use `$definition->assertBuilt($context)` directly and obtain fields from the log
 
 `DataRuntime::session()` now returns `ON\Data\ORM\Persistence\Session`. Its optional argument is a registry. Use `DataRuntime::fromDatabase($database)` with an `ON\Database\Database`, or `(new SqlRuntimeFactory())->create($pdo)`. The constructor is private. `SqlRuntimeFactory::fromDatabase()` no longer accepts a separate write executor. Move custom connections into ON\Database. See the [runtime example and limits](docs/orm/v2.md#public-runtime).
 
-The prototype's `ORM\Record\Key` was removed. Use `ON\Data\Key` through the collection's `getKey()` method. Replace `scalar()` with `getValue()`, use `getValues()` for logical fields and `getColumnValues()` for physical writes. `RecordStore::identify()` and `find()` take a single key. See [record identity](docs/orm/v2.md#record-identity).
+The prototype's `ORM\Record\Key` was removed. Use `ON\Data\Key` through the collection's `getKey()` method. Replace `scalar()` with `getValue()`, use `getValues()` for the logical identity. Key::getColumnValues() and the column fallback in getKeyFromRecord() were removed. Session::load() expects logical fields with canonical PHP values. For rows already converted to PHP, map storage names explicitly with Collection::mapRowFromColumns(). Unknown columns are omitted and getFieldNameByColumn() returns null for them. `RecordStore::identify()` and `find()` take a single key. See [record identity](docs/orm/v2.md#record-identity).
 
 The legacy read executor and result mapper were removed. Use [SelectExecutor](src/Database/Query/SelectExecutor.php) with `ON\Database` for custom runtimes. The old session, `fromExecutors()`, `legacySession()`, `withValidator()` and `SqlRuntimeFactory::legacy()` have been removed. Pass an `ON\Database\ConnectionConfig` to `connect()`. Import the connection, PDO adapter, platform and dialect types from `ON\Database`. The standalone prototype `TimestampsBehavior` and `WriteSuppressed` exception were removed. Use the native Timestamps behavior for server-owned stamps. It overrides submitted creation stamps on insert, which differs from filling only absent values.
 
@@ -91,13 +207,13 @@ Check the [order of explicit writes](docs/orm/v2.md#ordering-explicit-writes-in-
 - **SQL adapters.** Custom dialects implement `DialectInterface::compileDate()` for calendar-date conversion and `compileExtract()` for numeric `DatePart` extraction. For insert readback, implement `supportsLastInsertId()`, `normalizeLastInsertId()`, and `compileInsertAffectedRowsFallback()`. `compileInsert()` rejects unsupported requests for returned columns. `CommandExecutor` wraps a `TransactionalCommandExecutorInterface`.
 - **Flush observers.** Pass `observer: $history` to the session or flush executor, or call `FlushExecutor::withObserver($history)`. Use `getObserver()` to retrieve the configured observer. `FlushHistory` implements `FlushObserverInterface` directly (`beginFlush()`, `recordExecutedWrite()`, `afterCommit()`, `endFlush()`); `FlushScopeInterface` and `FlushCapture` were removed.
 - The consolidated representation synchronizer replaces `ScalarRepresentationSynchronizer`, `SyncConflict`, and `SyncConflictDetector`.
-- **Relation selections.** Use `RelationRef::isSelected()`, `SelectQuery::hasSelectedRelations()`, and `SelectQuery::getSelectedRelations()` to inspect selected refs. Pass field names, expressions, or `RelationRef` objects as variadic arguments to `RelationRef::select()`. Custom loaders implement `LoaderInterface::correlate(RelationRef): SelectQuery`. `SelectionTag` and `SelectQuery::require()` were removed. Loaders declare required fields through `LoadBranch::requireFields()`.
+- **Relation selections.** Use `RelationRef::isSelected()`, `SelectQuery::hasSelectedRelations()`, and `SelectQuery::getSelectedRelations()` to inspect selected refs. Pass field names, expressions, or `RelationRef` objects as variadic arguments to `RelationRef::select()`. Custom loaders implement `SqlLoaderInterface::correlate(RelationRef): SelectQuery`. `SelectionTag` and `SelectQuery::require()` were removed. Loaders declare required fields through `LoadBranch::requireFields()`.
 - **Query conditions.** `ConditionTag` is a backed enum with `USER`, `CORRELATION`, and `IDENTITY` cases. Conditional row commands resolve their field sources by collection. The per-condition field source API was removed.
 - **Direct unique-target flushing.** `FlushCompiler` no longer cross-binds `RowTarget::unique()` effects onto tracked `RecordSnapshot` handles or uses `ValueRefEquivalence` union-find (`ValueRefEquivalence` was removed). `RowTarget::unique()` writes execute directly by unique tuple (still coalescing identical concrete or exact-`ValueRef` tuples); manage first-class pivot records directly through `RecordState`.
 - **Flush staging.** `RepresentationSyncer` stages field and baseline updates for `FlushExecutor` to publish after the transaction commits. `SessionContext::checkpoint()` was removed.
 - **Atomic intent admission.** If any staged intent fails admission during `sync()` without an object or during `flush()`, the whole batch stays pending. If persistence fails after admission, the admitted writes stay tracked for retry. Failed relation editor construction also preserves the staged owner's intent.
 - **Definition map encapsulation.** `Collection::$fields`, `Collection::$relations`, and `M2MRelation::$through` are now `protected`. Replace direct property access with `getFields()` / `getRelations()` (or `getField()` / `hasField()` / `getRelation()` / `hasRelation()`) and `M2MRelation::getThrough()` / `hasThrough()`.
-- **Collection query scopes.** Added `ON\Data\Query\Scope` (`Scope`, `ScopeSet`, `ScopeContext`), `DataRuntime::$scopes` / `withScopes()`, `SelectQuery::withoutScope()` / `getScopeContext()` / `getScopeConditions()`, `Join::getScopeConditions()` / `preserveParentWhenScoped()` / `effectiveType()`, `MembershipCollectionsInterface`, `RecursiveScopeException`, compilation-wide SQL join aliases, and implicit `SEPARATE_QUERY` fallback in `HasOneLoader` for unpinned `RelationRef::where()`.
+- **Collection query scopes.** Added `ON\Data\Query\Scope` (`Scope`, `ScopeSet`, `ScopeContext`), `DataRuntime::$scopes` / `withScopes()`, `SelectQuery::withoutScope()` / `getScopeContext()` / `getScopeConditions()`, `Join::getScopeConditions()` / `preserveParentWhenScoped()` / `effectiveType()`, `RecursiveScopeException`, compilation-wide SQL join aliases, and implicit `SEPARATE_QUERY` fallback in `HasOneLoader` for unpinned `RelationRef::where()`.
 - **Flush plan transforms, write receipts, lifecycle hooks, and persistence cleanup.** Added `FlushDraft` and `FlushPlanTransformerInterface` invoked inside `FlushCompiler::compile()` after bucket merging and no-op elimination and before agreement resolution, ordering, and validation; unified `PlannedWrite`, `CollectedEffect`, and `RecordPersistencePlanner` into `RowEffect` (`$removesRecord`, `valueAgreements`, immutable builders `withValue`, `withValues`, `where`, `toUpdate`, `field`, `withRemovesRecord`, `withValueAgreements`, `RowTarget::collection()`); moved `@internal` engine classes (`RowCommand`, `ConditionalRowCommand`, `FlushWriteOrderer`, `FlushAttempt`) into `ON\Data\ORM\Persistence\Internal` and collapsed `AffectedRowsValidator` onto `RowCommand::assertAffectedRows()` (`FlushChange::fromCommand()` / `FlushChange::fromExecutedWrite()` replace `FlushCapture`, `FlushObserverInterface` absorbs `FlushScopeInterface`); added immutable `ExecutedWrite` receipts on `FlushResult`; added optional `beforeCommit` callbacks inside flush transactions alongside synchronous `SessionContext::isFlushPending()` re-entrancy guards and SQL savepoint support inside `PdoConnection::transaction()` (while keeping `Session::flush()` / `FlushExecutor::flush()` outermost-only).
 
 ## What documentation means
@@ -159,7 +275,7 @@ If your application still uses Cycle for its own database access, retain its Com
 
 ### Other recent breaks
 
-- Custom relation loaders no longer implement `register()` / `initNode()` or construct `ON\Data\Query\Result\Parser\*` nodes (the `Result\Parser` subsystem was removed). In `load()`, register a row collector via `$runtime->collectWith($branch, ...)` (using `KeyPairCollector` or any `RowCollectorInterface` / closure) and deferred work via `$runtime->continueWith($branch, $this->loadData(...))`. In `loadData()`, call `$runtime->execute($branch, $query, $collector)` (or `$runtime->ingest($branch, $rows, $collector)` for non-SQL sources).
+- For custom relation loaders, migrate parser nodes, collectors and `continueWith()` callbacks to the [two-method loader contract](#custom-relation-loaders).
 - `ON\Data\ORM\Persistence\RecordFlusher` was removed; use `Session::flush()` or `FlushExecutor::flush()`.
 - `Session::flush()` now applies staged `update()` / `create()` intents, including schema overlays, without requiring an explicit `sync()` first. Calls that previously staged writes and then flushed without writing now persist them. `sync()` without an object also consumes staged intents. Unresolved intents fail instead of being ignored.
 - `Session::flush()` / `FlushExecutor` require `TransactionalCommandExecutorInterface`. Plain `CommandExecutorInterface` implementations are rejected with `NonTransactionalFlushException`.

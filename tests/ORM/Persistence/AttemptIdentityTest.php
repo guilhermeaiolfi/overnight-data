@@ -10,10 +10,10 @@ use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use ON\Data\ORM\Hook\PlanHook;
 use ON\Data\ORM\Persistence\Session;
-use ON\Data\ORM\Record\Record;
 use ON\Data\ORM\Sync\Synchronizer;
 use ON\Data\ORM\Write\ChangeSet;
-use ON\Data\Schema\RepresentationFieldSchema;
+use ON\Data\Record\Record;
+use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Database\Database;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
@@ -92,7 +92,7 @@ final class AttemptIdentityTest extends TestCase
 		$companies = $registry->getCollection('companies');
 		$next = $session->load($companies, ['id' => 6, 'name' => 'New company']);
 		foreach ([1, 3] as $id) {
-			$user = $session->load($users, ['id' => $id, 'company_id' => 5]);
+			$user = $session->load($users, ['id' => $id, 'companyId' => 5]);
 			$session->relation($user, 'company')->set($next);
 		}
 		$previousOwners = [];
@@ -135,8 +135,8 @@ final class AttemptIdentityTest extends TestCase
 		$key = $companies->getKey(5);
 		$known = $alreadyLoaded ? $session->load($companies, ['id' => 5, 'name' => 'Old company']) : null;
 		$schema = new RepresentationSchema($users);
-		$schema->addField(new RepresentationFieldSchema('id', $users, 'id'));
-		$schema->addField(new RepresentationFieldSchema('companyName', $companies, 'name', sourcePath: ['company']));
+		$schema->addField(new FieldNode('id', $users, 'id'));
+		$schema->addField(new FieldNode('companyName', $companies, 'name', sourcePath: ['company']));
 		$session->update(['id' => 1, 'companyName' => 'First edit'], $schema)->update('company', 5);
 		$session->update(['id' => 3, 'companyName' => 'Final edit'], $schema)->update('company', 5);
 		$targets = [];
@@ -169,12 +169,12 @@ final class AttemptIdentityTest extends TestCase
 		$session = new Session($database, $registry);
 		$users = $registry->getCollection('users');
 		$companies = $registry->getCollection('companies');
-		$user = $session->load($users, ['id' => 1, 'company_id' => 5]);
+		$user = $session->load($users, ['id' => 1, 'companyId' => 5]);
 		$next = $session->load($companies, ['id' => 6, 'name' => 'New company']);
 		$session->relation($user, 'company')->set($next);
 		$schema = new RepresentationSchema($users);
-		$schema->addField(new RepresentationFieldSchema('id', $users, 'id'));
-		$schema->addField(new RepresentationFieldSchema('companyName', $companies, 'name', sourcePath: ['company']));
+		$schema->addField(new FieldNode('id', $users, 'id'));
+		$schema->addField(new FieldNode('companyName', $companies, 'name', sourcePath: ['company']));
 		$session->update(['id' => 3, 'companyName' => 'Renamed'], $schema)->update('company', 5);
 		$targets = [];
 		$session->forCollection($companies)->on(PlanHook::Plan, static function (ChangeSet $change) use (&$targets): void {
@@ -204,8 +204,8 @@ final class AttemptIdentityTest extends TestCase
 		$users = $registry->getCollection('users');
 		$companies = $registry->getCollection('companies');
 		$schema = new RepresentationSchema($users);
-		$schema->addField(new RepresentationFieldSchema('id', $users, 'id'));
-		$schema->addField(new RepresentationFieldSchema('companyName', $companies, 'name', sourcePath: ['company']));
+		$schema->addField(new FieldNode('id', $users, 'id'));
+		$schema->addField(new FieldNode('companyName', $companies, 'name', sourcePath: ['company']));
 		$updates = [
 			$session->update(['id' => 1, 'companyName' => 'First edit'], $schema)->update('company', 5),
 			$session->update(['id' => 3, 'companyName' => 'Final edit'], $schema)->update('company', 5),

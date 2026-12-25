@@ -28,8 +28,8 @@ use ON\Data\ORM\Hook\ReportHook;
 use ON\Data\ORM\Persistence\SessionAccess;
 use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Planning\Command;
-use ON\Data\ORM\Planning\ValueRef;
 use ON\Data\ORM\Reconciliation\PublishedRecordChanges;
+use ON\Data\Record\ValueRef;
 use ON\Data\Support\ServiceResolverInterface;
 use ON\Database\Database;
 use ON\Database\Exception\TransactionException;
@@ -310,7 +310,7 @@ final class FlushExecutor
 				static fn (): string => self::commandFingerprint($cmd),
 			);
 			$cmd->freeze();
-			if ($fields->hasDeferredWork() || $fields->databaseColumns() !== []) {
+			if ($fields->hasDeferredWork() || $fields->databaseFields() !== []) {
 				$generators[$cmd] = $fields;
 			}
 		});

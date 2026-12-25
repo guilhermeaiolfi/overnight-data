@@ -21,4 +21,21 @@ final readonly class ForeignKeySpec
 		public ?ForeignKeyAction $onUpdate = null,
 	) {
 	}
+
+	public static function fromSchema(RelationSchema $schema, RelationInterface $relation): self
+	{
+		$onSource = $schema->referenceSide === ReferenceSide::SOURCE;
+		$keys = $onSource ? $schema->keys : $schema->keys->reverse();
+
+		return new self(
+			owningCollection: ($onSource ? $schema->source : $schema->target)->getName(),
+			owningFields: $keys->getLeftFields(),
+			referencedCollection: ($onSource ? $schema->target : $schema->source)->getName(),
+			referencedFields: $keys->getRightFields(),
+			sourceLabel: $relation->getParent()->getName() . '.' . $relation->getName(),
+			enabled: $relation->hasForeignKey(),
+			onDelete: $relation->getExplicitOnDelete(),
+			onUpdate: $relation->getExplicitOnUpdate(),
+		);
+	}
 }

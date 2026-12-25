@@ -1,0 +1,11 @@
+<?php
+
+declare(strict_types=1);
+
+namespace ON\Data\Schema;
+
+/** Paths are local to their parent. The root has the empty path. */
+interface RepresentationNode
+{
+	public function getPath(): string;
+}

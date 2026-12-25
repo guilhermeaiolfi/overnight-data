@@ -9,6 +9,7 @@ use ON\Data\Definition\Exception\InvalidPrimaryKeyException;
 use ON\Data\Definition\Exception\PrimaryKeyNotDefinedException;
 use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Definition\Registry;
+use ON\Data\Definition\Relation\ResolvedMember;
 use ON\Data\Key;
 
 /**
@@ -16,11 +17,15 @@ use ON\Data\Key;
  */
 interface CollectionInterface extends DefinitionInterface
 {
+	public function resolveMember(string $name): ?ResolvedMember;
+
 	public function getTable(): string;
 
 	public function getSource(): ?string;
 
 	public function getDatabase(): string;
+
+	public function isGenerated(): bool;
 
 	public function isHidden(): bool;
 
@@ -47,6 +52,12 @@ interface CollectionInterface extends DefinitionInterface
 	 */
 	public function getPrimaryKeyColumns(): array;
 
+	/** @return list<list<string>> Logical keys, primary key first when present. */
+	public function getUniqueKeys(): array;
+
+	/** @return list<list<string>> Corresponding physical column tuples. */
+	public function getUniqueKeyColumns(): array;
+
 	public function isCompositePrimaryKey(): bool;
 
 	/**
@@ -63,7 +74,7 @@ interface CollectionInterface extends DefinitionInterface
 	 * @throws InvalidPrimaryKeyException
 	 * @throws PrimaryKeyNotDefinedException
 	 */
-	public function getKeyFromRecord(array $record, bool $allowColumnNames = true): Key;
+	public function getKeyFromRecord(array $record): Key;
 
 	/**
 	 * @return list<string>
@@ -75,7 +86,10 @@ interface CollectionInterface extends DefinitionInterface
 	 */
 	public function getVisibleColumns(): array;
 
-	public function getFieldNameByColumn(string $columnName): string;
+	/** @return array<string, list<string>> Fields sharing a column, keyed by each name in the group. */
+	public function getFieldAliases(): array;
+
+	public function getFieldNameByColumn(string $columnName): ?string;
 
 	/**
 	 * @param array<string, mixed> $row

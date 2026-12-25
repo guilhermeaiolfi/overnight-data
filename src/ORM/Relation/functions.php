@@ -8,19 +8,13 @@ use function array_fill_keys;
 use function array_keys;
 use function array_map;
 use function array_values;
-use function count;
-use function is_int;
-use function is_string;
 use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\Definition\Relation\RelationCardinality;
 use ON\Data\Definition\Relation\RelationInterface;
+use ON\Data\Definition\Relation\RelationSchema;
+use ON\Data\Definition\Relation\RelationTarget;
 use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Planning\ExpectedAffectedRows;
-use ON\Data\ORM\Planning\ValueRef;
-use ON\Data\ORM\Record\Record;
-use ON\Data\ORM\Relation\Loading\RowIndexInterface;
-use function ON\Data\ORM\Support\collectionFieldColumn;
 use function ON\Data\ORM\Support\collectionFieldRef;
 use function ON\Data\ORM\Support\collectionPrimaryKey;
 use ON\Data\ORM\Write\ChangeOperation;
@@ -29,7 +23,8 @@ use ON\Data\ORM\Write\Origin;
 use ON\Data\ORM\Write\RelationLink;
 use ON\Data\ORM\Write\RelationReplace;
 use ON\Data\Query\Condition\ConditionTag;
-use ON\Data\Schema\RelationLoadKnowledge;
+use ON\Data\Record\Record;
+use ON\Data\Record\ValueRef;
 use ON\Database\Query\Expr;
 use ON\Database\Query\Expression\SubqueryExpr;
 use RuntimeException;
@@ -47,30 +42,6 @@ function relationOwnerCollection(RelationInterface $relation): CollectionInterfa
 }
 
 /**
- * Emparelha nomes lógicos de campos em colunas físicas dirigidas (leftCol => rightCol).
- *
- * @param list<string> $leftFields
- * @param list<string> $rightFields
- * @return array<string, string>
- */
-function zipRelationColumns(
-	CollectionInterface $leftDef,
-	array $leftFields,
-	CollectionInterface $rightDef,
-	array $rightFields,
-): array {
-	$map = [];
-	foreach ($leftFields as $i => $lField) {
-		$rField = $rightFields[$i] ?? $lField;
-		$lCol = collectionFieldColumn($leftDef, $lField);
-		$rCol = collectionFieldColumn($rightDef, $rField);
-		$map[$lCol] = $rCol;
-	}
-
-	return $map;
-}
-
-/**
  * Pure ORM-side helper: maps a directed field map (dstCol => srcCol) to confirmed values or ValueRefs.
  *
  * @param array<string, string> $dstToSrc
@@ -79,7 +50,11 @@ function zipRelationColumns(
 function mapRefs(Record $source, array $dstToSrc): array
 {
 	return array_map(
-		static fn (string $srcCol): mixed => $source->has($srcCol) ? $source->get($srcCol) : $source->ref($srcCol),
+		static function (string $srcCol) use ($source): mixed {
+			$field = $srcCol;
+
+			return $source->has($field) ? $source->get($field) : $source->ref($field);
+		},
 		$dstToSrc,
 	);
 }
@@ -96,11 +71,8 @@ function pendingJoinInputs(?Command $command, array $dstToSrc): array
 
 	$inputs = [];
 	foreach ($dstToSrc as $destination => $source) {
-		$field = $command->collection()->getFieldNameByColumn($source);
 		if ($command->values->has($source)) {
 			$inputs[$destination] = $source;
-		} elseif ($command->values->has($field)) {
-			$inputs[$destination] = $field;
 		}
 	}
 
@@ -108,71 +80,19 @@ function pendingJoinInputs(?Command $command, array $dstToSrc): array
 }
 
 /**
- * Pure scalar tuple helper for Loaders (Query layer — zero ORM dependency).
- *
- * @template TRow
- * @param TRow $row
- * @param list<string> $columns
- * @param RowIndexInterface<TRow> $index
- * @return list<int|string>|null
- */
-function readScalarTuple(mixed $row, array $columns, RowIndexInterface $index): ?array
-{
-	$vals = $index->read($row, $columns);
-	if ($vals === null) {
-		return null;
-	}
-
-	$tuple = [];
-	foreach ($vals as $v) {
-		if (! is_int($v) && ! is_string($v)) {
-			return null;
-		}
-		$tuple[] = $v;
-	}
-
-	return $tuple;
-}
-
-/**
- * Mapa dirigido de colunas físicas de FK (childFkCol => parentReferencedCol) a partir da RelationInterface real do master.
+ * Child foreign key fields mapped to referenced parent fields.
  *
  * @return array<string, string>
  */
-function foreignKeyColumnMap(RelationInterface $relation, bool $onOwner): array
+function foreignKeyFieldMap(RelationInterface $relation, bool $onOwner): array
 {
-	$owner = relationOwnerCollection($relation);
-	$target = $relation->getCollection();
+	$relation = RelationTarget::requireFixed($relation);
 
 	if ($onOwner) {
-		return zipRelationColumns($owner, $relation->getInnerKeys(), $target, $relation->getOuterKeys());
+		return array_combine($relation->getInnerKeys(), $relation->getOuterKeys());
 	}
 
-	return zipRelationColumns($target, $relation->getOuterKeys(), $owner, $relation->getInnerKeys());
-}
-
-/**
- * @template TRow
- * @param TRow $owner
- * @param RowIndexInterface<TRow> $index
- * @return array{members: list<TRow>, coverage: RelationLoadKnowledge}
- */
-function navigateInverseForeignKey(RelationInterface $relation, mixed $owner, RowIndexInterface $index): array
-{
-	$fk = foreignKeyColumnMap($relation, onOwner: false);
-	$tuple = readScalarTuple($owner, array_values($fk), $index);
-	if ($tuple === null) {
-		return ['members' => [], 'coverage' => RelationLoadKnowledge::Unknown];
-	}
-
-	$columns = array_keys($fk);
-	$target = $relation->getCollection();
-	$members = $index->findBy($target, $columns, $tuple);
-	if ($relation->getCardinality() === RelationCardinality::SINGLE && count($members) > 1) {
-		throw new RuntimeException("Singular relation '{$relation->getName()}' has more than one target.");
-	}
-
-	return ['members' => $members, 'coverage' => $index->coverage($target, $columns, $tuple)];
+	return array_combine($relation->getOuterKeys(), $relation->getInnerKeys());
 }
 
 /**
@@ -290,13 +210,11 @@ function planForeignKey(
 
 		if ($merge) {
 			foreach ($values as $col => $val) {
-				$field = $child->collection->getFieldNameByColumn($col);
-				foreach (array_unique([$field, $col]) as $input) {
-					// A new DTO may hold a null placeholder until the parent key is generated.
-					if ($existing->values->originOf($input) === Origin::User
-						&& ($existing->kind !== ChangeOperation::Create || $existing->values->get($input) !== null)) {
-						$existing->requireSame($col, $existing->values->get($input));
-					}
+				$input = $col;
+				// A new DTO may hold a null placeholder until the parent key is generated.
+				if ($existing->values->originOf($input) === Origin::User
+					&& ($existing->kind !== ChangeOperation::Create || $existing->values->get($input) !== null)) {
+					$existing->requireSame($col, $existing->values->get($input));
 				}
 				$existing->values->set($col, $val, Origin::Inferred);
 			}
@@ -362,17 +280,17 @@ function planForeignKey(
  *
  * @return array{through: CollectionInterface, ownerKey: array<string, string>, targetKey: array<string, string>}
  */
-function m2mColumnMaps(RelationInterface $relation): array
+function m2mFieldMaps(RelationSchema $toPivot, RelationSchema $toTarget): array
 {
-	$owner = relationOwnerCollection($relation);
-	$target = $relation->getCollection();
-	$foreignKeys = $relation->getForeignKeySpecs();
-	[$ownerKey, $targetKey] = $foreignKeys;
-	$throughCol = $owner->getRegistry()->getCollection($ownerKey->owningCollection);
-
 	return [
-		'through' => $throughCol,
-		'ownerKey' => zipRelationColumns($throughCol, $ownerKey->owningFields, $owner, $ownerKey->referencedFields),
-		'targetKey' => zipRelationColumns($throughCol, $targetKey->owningFields, $target, $targetKey->referencedFields),
+		'through' => $toPivot->target,
+		'ownerKey' => array_combine(
+			$toPivot->keys->getRightFields(),
+			$toPivot->keys->getLeftFields(),
+		),
+		'targetKey' => array_combine(
+			$toTarget->keys->getLeftFields(),
+			$toTarget->keys->getRightFields(),
+		),
 	];
 }

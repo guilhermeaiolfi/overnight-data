@@ -10,7 +10,8 @@ use ON\Data\ORM\Exception\SyncException;
 use ON\Data\ORM\Hook\SyncHook;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\ORM\Reconciliation\ReadonlyConflict;
-use ON\Data\Schema\RepresentationFieldSchema;
+use ON\Data\Schema\FieldNode;
+use ON\Data\Schema\ObjectSelection;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Database\Database;
 use PDO;
@@ -73,6 +74,29 @@ final class TypedReconciliationTest extends TestCase
 		self::assertSame(['manager_id' => 4], $database->fetchOne('SELECT manager_id FROM people'));
 	}
 
+	public function testReadonlyArrayGroupChecksItsMappedPropertyBeforeCommit(): void
+	{
+		$dto = new class () {
+			#[MapTo('details')]
+			public readonly array $data;
+
+			public function __construct()
+			{
+				$this->data = ['manager_id' => 2];
+			}
+		};
+		[$db, $session, $schema] = $this->fixture($dto, group: new ObjectSelection('details', 'manager_id'));
+		$session->update(['id' => 1, 'manager_id' => 3], $schema->getCollection());
+
+		try {
+			$session->flush();
+			self::fail('Expected a readonly group conflict.');
+		} catch (ReadonlyConflict $error) {
+			self::assertSame('details.manager_id', $error->path);
+		}
+		self::assertSame(['manager_id' => 2], $db->fetchOne('SELECT manager_id FROM people'));
+	}
+
 	public function testAcceptsAnEquivalentReadonlyValueAfterConversion(): void
 	{
 		$dto = new class ('3') {
@@ -130,7 +154,7 @@ final class TypedReconciliationTest extends TestCase
 	}
 
 	/** @return array{Database, Session, RepresentationSchema} */
-	private function fixture(object $dto, string $fieldType = 'int'): array
+	private function fixture(object $dto, string $fieldType = 'int', ?ObjectSelection $group = null): array
 	{
 		$definitions = new Definitions();
 		$people = $definitions->collection('people')->primaryKey('id');
@@ -143,7 +167,11 @@ final class TypedReconciliationTest extends TestCase
 		$database->sql('INSERT INTO people VALUES (1, 2)');
 		$session = new Session($database, $registry);
 		$schema = new RepresentationSchema($people);
-		$schema->addField(new RepresentationFieldSchema('manager', $people, 'manager_id'));
+		if ($group !== null) {
+			$schema->addSelection($group);
+		} else {
+			$schema->addField(new FieldNode('manager', $people, 'manager_id'));
+		}
 		$session->load($people, ['id' => 1, 'manager_id' => 2]);
 		$session->adopt($dto, $schema, 1);
 

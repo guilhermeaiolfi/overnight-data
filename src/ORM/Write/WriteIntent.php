@@ -17,15 +17,16 @@ use function json_encode;
 use const JSON_THROW_ON_ERROR;
 use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Relation\RelationTarget;
 use ON\Data\Key;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\ORM\Persistence\Session;
-use ON\Data\ORM\Record\Record;
 use ON\Data\ORM\Relation\RelationMetadataResolver;
 use ON\Data\ORM\Representation\Sync\RepresentationReader;
 use ON\Data\ORM\Representation\TrackedRepresentation;
 use ON\Data\ORM\Sync\CreatedDto;
 use ON\Data\ORM\Sync\Synchronizer;
+use ON\Data\Record\Record;
 use ON\Data\Schema\RepresentationSchema;
 use function sprintf;
 use stdClass;
@@ -99,8 +100,8 @@ final class WriteIntent
 			throw new InvalidArgumentException(sprintf(
 				"Conflicting identity on '%s': existing key %s disagrees with identity(%s).",
 				$this->collection->getName(),
-				json_encode($currentKey->getColumnValues(), JSON_THROW_ON_ERROR),
-				json_encode($key->getColumnValues(), JSON_THROW_ON_ERROR),
+				json_encode($currentKey->getValues(), JSON_THROW_ON_ERROR),
+				json_encode($key->getValues(), JSON_THROW_ON_ERROR),
 			));
 		}
 
@@ -108,6 +109,7 @@ final class WriteIntent
 
 		if ($this->operation === ChangeOperation::Update) {
 			$this->record = $this->session->records()->identify($key);
+			$this->session->indexPendingObject($this);
 		}
 
 		return $this;
@@ -222,6 +224,12 @@ final class WriteIntent
 	}
 
 	/** @internal */
+	public function isPending(): bool
+	{
+		return ! $this->inFlight && ! $this->invalidated && ! $this->committed;
+	}
+
+	/** @internal */
 	public function hasRecord(): bool
 	{
 		return ! $this->invalidated && $this->record !== null;
@@ -296,7 +304,7 @@ final class WriteIntent
 			$record = $this->record ?? throw new LogicException("Create intent on '{$this->collection->getName()}' lacks a Record.");
 			$rootValues ??= $this->extractRootValues($reader);
 			if ($this->resolvedKey !== null) {
-				foreach ($this->resolvedKey->getColumnValues() as $pkCol => $pkVal) {
+				foreach ($this->resolvedKey->getValues() as $pkCol => $pkVal) {
 					if (array_key_exists($pkCol, $rootValues) && $rootValues[$pkCol] !== null && $rootValues[$pkCol] !== $pkVal) {
 						throw new InvalidArgumentException(sprintf(
 							"Conflicting identity on '%s.%s': data has %s but identity() set %s.",
@@ -325,7 +333,7 @@ final class WriteIntent
 			if ($this->tracked === null) {
 				$isOrderedPatch = is_array($this->data);
 				$rootValues ??= $this->extractRootValues($reader);
-				foreach ($this->resolvedKey->getColumnValues() as $pkCol => $pkVal) {
+				foreach ($this->resolvedKey->getValues() as $pkCol => $pkVal) {
 					if (array_key_exists($pkCol, $rootValues)) {
 						if ($rootValues[$pkCol] !== $pkVal) {
 							throw new LogicException(sprintf(
@@ -383,7 +391,7 @@ final class WriteIntent
 					);
 				}
 				$relKey = Session::normalizeKey($relColDef, $relKeyRaw);
-				foreach ($relKey->getColumnValues() as $pkCol => $pkVal) {
+				foreach ($relKey->getValues() as $pkCol => $pkVal) {
 					if (array_key_exists($pkCol, $relValues)) {
 						if ($relValues[$pkCol] !== $pkVal) {
 							throw new LogicException(sprintf(
@@ -467,7 +475,7 @@ final class WriteIntent
 	/** @return array<string, mixed> */
 	private function extractRootValues(RepresentationReader $reader): array
 	{
-		$raw = is_array($this->data) ? $this->data : $reader->propertiesOf($this->data);
+		$raw = $reader->projectionValues($this->data, $this->schema);
 		if ($this->arrayRelations !== null) {
 			foreach (get_object_vars($this->arrayRelations) as $path => $_) {
 				unset($raw[$path]);
@@ -481,7 +489,6 @@ final class WriteIntent
 					if (
 						$this->collection->hasRelation($propName)
 						&& ! $this->collection->hasField($propName)
-						&& ! $this->collection->getFields()->hasColumn($propName)
 					) {
 						continue;
 					}
@@ -490,7 +497,7 @@ final class WriteIntent
 				$raw = $scalarRaw;
 			}
 
-			return Session::mapFieldsToColumns($this->collection, $raw);
+			return $raw;
 		}
 
 		return RepresentationReader::rootValues($this->schema, $raw);
@@ -514,7 +521,7 @@ final class WriteIntent
 			}
 
 			$mapping = $schema?->hasRelation($path) ? $schema->getRelation($path) : null;
-			if ($mapping === null && ($collection->hasField($path) || $collection->getFields()->hasColumn($path))) {
+			if ($mapping === null && $collection->hasField($path)) {
 				continue;
 			}
 			$relation = $mapping?->getDefinition() ?? ($collection->hasRelation($path) ? $collection->getRelation($path) : null);
@@ -541,7 +548,7 @@ final class WriteIntent
 			}
 
 			$childSchema = $mapping?->getRelatedSchema();
-			$target = $relation->getCollection();
+			$target = RelationTarget::requireFixed($relation)->getCollection();
 			if ($value === null) {
 				$relations[$path] = null;
 			} elseif ($relation->getCardinality()->isSingle()) {
@@ -571,20 +578,6 @@ final class WriteIntent
 		}
 
 		$nested = $this->adaptArrayRelations($value, $collection, $schema);
-		foreach ($value as $column => $fieldValue) {
-			$column = (string) $column;
-			if (! $collection->hasRelation($column) || ! $collection->getFields()->hasColumn($column) || $schema?->hasPath($column)) {
-				continue;
-			}
-
-			// DTO relation discovery uses property names, so pass this physical column under its field name.
-			$name = $collection->getFieldNameByColumn($column);
-			if (array_key_exists($name, $value) || $schema?->hasPath($name)) {
-				throw new InvalidArgumentException("Ambiguous child column '{$column}' in relation '{$relation}'.");
-			}
-			$value[$name] = $fieldValue;
-			unset($value[$column]);
-		}
 
 		return (object) array_replace($value, $nested === null ? [] : get_object_vars($nested));
 	}
@@ -595,9 +588,9 @@ final class WriteIntent
 	 */
 	private function extractValuesForSourcePath(array $segments, RepresentationReader $reader): array
 	{
-		$raw = is_array($this->data) ? $this->data : $reader->propertiesOf($this->data);
+		$raw = $reader->projectionValues($this->data, $this->schema);
 		foreach ($this->schema?->getSources() ?? [] as $source) {
-			if ($source->getPath() === $segments) {
+			if ($source->getSelectionPath() === $segments) {
 				return ['collection' => $source->getCollection(), 'values' => RepresentationReader::sourceValues($source, $raw)];
 			}
 		}
@@ -607,7 +600,7 @@ final class WriteIntent
 
 	/**
 	 * @param array<string, mixed> $values
-	 * @return array<string, mixed>|null
+	 * @return list<mixed>|null
 	 */
 	private function extractPrimaryKeyFromValues(CollectionInterface $def, array $values): ?array
 	{
@@ -615,11 +608,11 @@ final class WriteIntent
 			return null;
 		}
 		$pk = [];
-		foreach ($def->getPrimaryKeyColumns() as $col) {
+		foreach ($def->getPrimaryKey() as $col) {
 			if (! array_key_exists($col, $values) || $values[$col] === null) {
 				return null;
 			}
-			$pk[$col] = $values[$col];
+			$pk[] = $values[$col];
 		}
 
 		return $pk;

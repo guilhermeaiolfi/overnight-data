@@ -5,11 +5,13 @@ declare(strict_types=1);
 namespace ON\Data\Behavior;
 
 use InvalidArgumentException;
+use LogicException;
 use ON\Data\Database\Query\SelectExecutor;
 use ON\Data\Database\WriteReadback;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Exception\RelationException;
 use ON\Data\Definition\Relation\ForeignKeySpec;
 use ON\Data\Mapper\Representation\PhpRepresentation;
 use ON\Data\Mapper\Representation\StorageRepresentation;
@@ -20,8 +22,6 @@ use ON\Data\ORM\Hook\CommandHook;
 use ON\Data\ORM\Hook\Hooks;
 use ON\Data\ORM\Hook\ReportHook;
 use ON\Data\ORM\Planning\Command;
-use ON\Data\ORM\Planning\ValueRef;
-use function ON\Data\ORM\Support\collectionFieldColumn;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\Policy\Exception\AccessDeniedException;
 use ON\Data\Query\Condition\ConditionInterface;
@@ -30,6 +30,7 @@ use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\SelectQuery;
 use function ON\Data\Query\x;
+use ON\Data\Record\ValueRef;
 use WeakMap;
 
 /**
@@ -71,7 +72,15 @@ final class TenantScoped extends Behavior implements WriteBehavior
 		$references = [];
 		foreach ($definitions->getCollections() as $source) {
 			foreach ($source->getRelations() as $relation) {
-				foreach ($relation->getForeignKeySpecs() as $spec) {
+				// Behavior validation runs before the final relation validation pass.
+				try {
+					$specs = $relation->getForeignKeySpecs();
+				} catch (InvalidArgumentException $error) {
+					throw new InvalidArgumentException("Invalid foreign key specification for {$source->getName()}.{$relation->getName()}.", 0, $error);
+				} catch (LogicException $error) {
+					throw new RelationException("Relation '{$source->getName()}.{$relation->getName()}': {$error->getMessage()}", 0, $error);
+				}
+				foreach ($specs as $spec) {
 					if ($spec->owningFields === [] || count($spec->owningFields) !== count($spec->referencedFields)) {
 						throw new InvalidArgumentException("Invalid foreign key specification for {$spec->sourceLabel}.");
 					}
@@ -101,7 +110,7 @@ final class TenantScoped extends Behavior implements WriteBehavior
 
 	public function register(Hooks $hooks, CollectionInterface $collection, array $options, mixed $user, DataRuntime $runtime): void
 	{
-		$tenantColumn = collectionFieldColumn($collection, 'tenant_id');
+		$tenantColumn = 'tenant_id';
 		$key = $collection->hasPrimaryKey() ? $collection->getPrimaryKey() : [];
 		$references = $this->references($collection);
 		$prepared = new WeakMap();
@@ -143,14 +152,14 @@ final class TenantScoped extends Behavior implements WriteBehavior
 			// Execution order can differ from enrichment order. An individual DELETE
 			// already targets one exact key, including keys generated in this flush.
 			if ($command->kind === ChangeOperation::Delete && ($record = $command->record()) !== null) {
-				$prepared[$command] = $before->provisionalKey($record)?->getColumnValues() ?? [];
+				$prepared[$command] = $before->provisionalKey($record)?->getValues() ?? [];
 			}
 
 			$tenant = $this->tenant($user);
 			$submitted = array_intersect_key($command->authorizedValues(), [$tenantColumn => true]);
 			foreach ([...$submitted, ...$this->tenantValues($command, $tenantColumn)] as $incoming) {
 				if ($incoming instanceof ValueRef) {
-					$field = collectionFieldColumn($incoming->record->collection, $incoming->fieldName());
+					$field = $incoming->fieldName();
 					$found = false;
 					$value = $before->provisionalField($incoming->record, $field, $found);
 					$incoming = $found ? $value : ($incoming->record->has($field) ? $incoming->record->get($field) : null);
@@ -192,7 +201,7 @@ final class TenantScoped extends Behavior implements WriteBehavior
 					throw AccessDeniedException::forUser($user);
 				}
 				foreach ($rows as $row) {
-					$identity = array_intersect_key($collection->mapRowFromColumns($row), $keyFields);
+					$identity = array_intersect_key($row, $keyFields);
 					if (count($identity) !== count($key) || in_array(null, $identity, true)) {
 						throw AccessDeniedException::forUser($user);
 					}
@@ -258,14 +267,7 @@ final class TenantScoped extends Behavior implements WriteBehavior
 	/** @return list<mixed> */
 	private function tenantValues(Command $command, string $tenantColumn): array
 	{
-		$values = [];
-		foreach ($command->values->all() as $field => $value) {
-			if (collectionFieldColumn($command->collection(), $field) === $tenantColumn) {
-				$values[] = $value;
-			}
-		}
-
-		return $values;
+		return $command->values->has($tenantColumn) ? [$command->values->get($tenantColumn)] : [];
 	}
 
 	/** @return list<array{target: CollectionInterface, fields: array<string, string>}> */
@@ -274,7 +276,7 @@ final class TenantScoped extends Behavior implements WriteBehavior
 		$registry = $collection->getRegistry();
 		$references = [];
 		foreach ($registry->getMetadata(self::REFERENCES, [])[$collection->getName()] ?? [] as $reference) {
-			$target = $registry->getCollection($reference['collection']);
+			$target = $registry->resolveCollection($reference['collection']);
 			if ($target !== null && BehaviorResolver::has($target, self::class)) {
 				$references[] = ['target' => $target, 'fields' => $reference['fields']];
 			}

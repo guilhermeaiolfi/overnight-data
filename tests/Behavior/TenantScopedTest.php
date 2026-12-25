@@ -18,14 +18,16 @@ use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\DefinitionInterface;
 use ON\Data\Definition\Definitions;
+use ON\Data\Definition\Exception\RelationException;
 use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Definition\MetadataTrait;
 use ON\Data\Definition\Registry;
+use ON\Data\Definition\Relation\FixedTargetRelationInterface;
 use ON\Data\Definition\Relation\ForeignKeyAction;
 use ON\Data\Definition\Relation\ForeignKeySpec;
 use ON\Data\Definition\Relation\RelationCardinality;
-use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Definition\Relation\RelationKeyPairing;
+use ON\Data\Definition\Relation\ResolvesRelationMembers;
 use ON\Data\Key;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Operation\Action;
@@ -38,8 +40,6 @@ use ON\Data\ORM\Hook\Hooks;
 use ON\Data\ORM\Hook\ReportHook;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\ORM\Planning\Command;
-use ON\Data\ORM\Planning\ValueRef;
-use ON\Data\ORM\Record\Record;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\Policy\AllowAllPolicy;
@@ -47,6 +47,8 @@ use ON\Data\Policy\Exception\AccessDeniedException;
 use ON\Data\Query\Relation\Loader\BelongsToLoader;
 use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;
+use ON\Data\Record\Record;
+use ON\Data\Record\ValueRef;
 use ON\Data\Support\DefinitionNode;
 use PDO;
 use PDOStatement;
@@ -74,6 +76,25 @@ final class TenantScopedTest extends TestCase
 
 		$this->t1 = (object) ['id' => 1, 'tenant' => 1];
 		$this->t2 = (object) ['id' => 2, 'tenant' => 2];
+	}
+
+	#[TestWith([false])]
+	#[TestWith([true])]
+	public function testInvalidReferenceReportsRelationDuringTenantValidation(bool $pivot): void
+	{
+		$defs = new Definitions();
+		$defs->use(TenantScoped::class);
+		$posts = $defs->collection('posts')->primaryKey('id')->field('id', 'int')->end();
+		if ($pivot) {
+			$posts->manyToMany('related', 'missing_target')->innerKey('id')->outerKey('id')
+				->through('missing')->innerKey('post_id')->outerKey('tag_id');
+		} else {
+			$posts->hasMany('related', 'missing')->innerKey('id')->outerKey('post_id');
+		}
+
+		$this->expectException(RelationException::class);
+		$this->expectExceptionMessage('posts.related');
+		$this->buildRuntime($this->createPdo([]), $defs);
 	}
 
 	public function testInverseOnlyHasManyAndHasOnePreventCrossTenantReferencesWithoutBelongsTo(): void
@@ -1018,8 +1039,9 @@ final class TenantLookupStatement extends PDOStatement
 	}
 }
 
-final class CustomSpecRelation extends DefinitionNode implements RelationInterface
+final class CustomSpecRelation extends DefinitionNode implements FixedTargetRelationInterface
 {
+	use ResolvesRelationMembers;
 	use MetadataTrait;
 
 	public function getParent(): DefinitionInterface

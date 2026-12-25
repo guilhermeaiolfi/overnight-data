@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace ON\Data\Mapper\Resolver;
 
+use ON\Data\Definition\Relation\RelationTarget;
 use ON\Data\Mapper\MappingNode;
 use ON\Data\Mapper\MappingRuntime;
 use ON\Data\Mapper\Resolution\BranchNodeResolution;
@@ -59,7 +60,7 @@ final class DefinitionNodeResolver implements CacheableNodeResolverInterface
 			arguments: $inferrer->replaceDefinitionArguments(
 				$node->getArguments(),
 				$definition,
-				$relation->getCollection(),
+				RelationTarget::requireFixed($relation)->getCollection(),
 			),
 			collection: $relation->getCardinality()->isMany(),
 		);

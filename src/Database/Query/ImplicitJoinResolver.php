@@ -61,6 +61,7 @@ final class ImplicitJoinResolver
 		};
 		$inspect = SourceMap::inspecting($observe, $nested);
 		foreach ($working->getSelections()->getAll() as $item) {
+			$item->assertSource($working);
 			$expression = $item->getExpression();
 			if ($expression instanceof StarExpression) {
 				$observe($expression->getSource());
@@ -128,7 +129,7 @@ final class ImplicitJoinResolver
 			$map = $map->with($join, $copy);
 		}
 		foreach ($resolved as $ref) {
-			$map = $map->with($ref, $map->remap($ref->getJoinedSource()));
+			$map = $ref->bindJoins($map);
 		}
 		foreach ($working->getJoins() as $join) {
 			$join->rebind($map);

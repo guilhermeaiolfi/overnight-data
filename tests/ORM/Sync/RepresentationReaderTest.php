@@ -18,8 +18,8 @@ use ON\Data\Mapper\MappingBranch;
 use ON\Data\Mapper\MappingOptions;
 use ON\Data\ORM\Exception\SyncException;
 use ON\Data\ORM\Representation\Sync\RepresentationReader;
-use ON\Data\Schema\RepresentationFieldSchema;
-use ON\Data\Schema\RepresentationRelationSchema;
+use ON\Data\Schema\FieldNode;
+use ON\Data\Schema\RelationNode;
 use ON\Data\Schema\RepresentationSchema;
 use PHPUnit\Framework\TestCase;
 use stdClass;
@@ -327,7 +327,7 @@ final class RepresentationReaderTest extends TestCase
 			}
 		};
 		$representation = $this->representation(['relations' => $container]);
-		$schema = new RepresentationRelationSchema('relations.profile', $this->users(), 'profile', $this->profileSchema());
+		$schema = new RelationNode('relations.profile', $this->users(), 'profile', $this->profileSchema());
 
 		self::assertSame($container->details, $this->reader()->readTarget($representation, $schema, $this->syncError(...)));
 	}
@@ -440,7 +440,7 @@ final class RepresentationReaderTest extends TestCase
 	{
 		$posts = $this->registry()->getCollection('posts');
 		$schema = new RepresentationSchema($posts);
-		$schema->addField(new RepresentationFieldSchema('title', $posts, 'title'));
+		$schema->addField(new FieldNode('title', $posts, 'title'));
 
 		return $schema;
 	}
@@ -449,7 +449,7 @@ final class RepresentationReaderTest extends TestCase
 	{
 		$profiles = $this->registry()->getCollection('profiles');
 		$schema = new RepresentationSchema($profiles);
-		$schema->addField(new RepresentationFieldSchema('label', $profiles, 'label'));
+		$schema->addField(new FieldNode('label', $profiles, 'label'));
 
 		return $schema;
 	}
@@ -475,9 +475,9 @@ final class RepresentationReaderTest extends TestCase
 		return new UnexpectedValueException(rtrim($message, '.') . ' during graph adoption.');
 	}
 
-	private function postsRelationSchema(): RepresentationRelationSchema
+	private function postsRelationSchema(): RelationNode
 	{
-		return new RepresentationRelationSchema(
+		return new RelationNode(
 			'posts',
 			$this->users(),
 			'posts',
@@ -485,9 +485,9 @@ final class RepresentationReaderTest extends TestCase
 		);
 	}
 
-	private function profileRelationSchema(): RepresentationRelationSchema
+	private function profileRelationSchema(): RelationNode
 	{
-		return new RepresentationRelationSchema(
+		return new RelationNode(
 			'profile',
 			$this->users(),
 			'profile',

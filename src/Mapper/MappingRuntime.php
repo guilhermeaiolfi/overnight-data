@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace ON\Data\Mapper;
 
+use Closure;
 use ON\Data\Mapper\Exception\MappingException;
 use ON\Data\Mapper\Mapper\MapperInterface;
 use ON\Data\Mapper\Representation\PhpRepresentation;
@@ -26,6 +27,7 @@ final class MappingRuntime
 
 	public function __construct(
 		private readonly MapperManager $mapperManager,
+		private readonly ?Closure $onMapped = null,
 	) {
 	}
 
@@ -189,7 +191,12 @@ final class MappingRuntime
 			resolutionCache: $resolutionCache,
 		);
 
-		return $mapper->map($context);
+		$result = $mapper->map($context);
+		if ($this->onMapped !== null && is_object($result)) {
+			($this->onMapped)($node, $result);
+		}
+
+		return $result;
 	}
 
 	/**

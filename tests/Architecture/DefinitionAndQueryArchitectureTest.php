@@ -110,11 +110,11 @@ final class DefinitionAndQueryArchitectureTest extends TestCase
 		self::assertFalse($reflection->hasMethod('getRelation'));
 	}
 
-	public function testQueryLoaderSupportsJoinsAndBatchLoading(): void
+	public function testBatchLoadingDoesNotRequireSql(): void
 	{
 		$reflection = new ReflectionClass(LoaderInterface::class);
 
-		self::assertTrue($reflection->hasMethod('join'));
+		self::assertFalse($reflection->hasMethod('join'));
 		self::assertTrue($reflection->hasMethod('load'));
 	}
 }

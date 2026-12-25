@@ -9,7 +9,7 @@ use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use ON\Data\Query\Relation\Loader\BelongsToLoader;
 use ON\Data\Query\Relation\Loader\HasManyLoader;
-use ON\Data\Schema\RepresentationFieldSchema;
+use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RepresentationSchema;
 use PHPUnit\Framework\TestCase;
 use stdClass;
@@ -30,9 +30,9 @@ final class WritableNestedFlatRelatedFieldExportTest extends TestCase
 		$db->exec("INSERT INTO users VALUES (1, 'Ada')");
 		$db->exec("INSERT INTO posts VALUES (10, 1, NULL, 'Hello')");
 		$nested = new RepresentationSchema($users);
-		$nested->addField(new RepresentationFieldSchema('id', $users, 'id'));
-		$nested->addField(new RepresentationFieldSchema('name', $users, 'name'));
-		$nested->addField(new RepresentationFieldSchema('authorName', $authors, 'name', sourcePath: ['posts', 'author']));
+		$nested->addField(new FieldNode('id', $users, 'id'));
+		$nested->addField(new FieldNode('name', $users, 'name'));
+		$nested->addField(new FieldNode('authorName', $authors, 'name', sourcePath: ['posts', 'author']));
 		$session = $db->database->session($registry);
 		$session->update(['id' => 1, 'name' => 'Changed', 'authorName' => 'Orphan'], $nested)->create('posts.author');
 
@@ -47,8 +47,8 @@ final class WritableNestedFlatRelatedFieldExportTest extends TestCase
 		self::assertSame(['authorId' => null], $db->fetchRow('SELECT authorId FROM posts WHERE id = 10'));
 
 		$direct = new RepresentationSchema($posts);
-		$direct->addField(new RepresentationFieldSchema('id', $posts, 'id'));
-		$direct->addField(new RepresentationFieldSchema('authorName', $authors, 'name', sourcePath: ['author']));
+		$direct->addField(new FieldNode('id', $posts, 'id'));
+		$direct->addField(new FieldNode('authorName', $authors, 'name', sourcePath: ['author']));
 		$session = $db->database->session($registry);
 		$session->update(['id' => 10, 'authorName' => 'Ana'], $direct)->create('author');
 		self::assertTrue($session->flush());

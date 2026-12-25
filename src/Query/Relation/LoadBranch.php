@@ -6,21 +6,124 @@ namespace ON\Data\Query\Relation;
 
 use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Query\Exception\LoadRuntimeException;
-use ON\Data\Query\QuerySourceInterface;
 use ON\Data\Query\SelectQuery;
+use ON\Data\Record\ReadBatch;
+use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RepresentationSchema;
 
 abstract class LoadBranch
 {
-	private ?SelectQuery $query = null;
+	/** @var array<string, mixed> */
+	private array $saved = [];
 
-	private ?QuerySourceInterface $source = null;
+	private ?array $rows = null;
+	protected bool $expectsRows = false;
+	protected ?iterable $batches = null;
 
-	private ?RelationRef $queryLocalRelation = null;
+	public function save(string $key, mixed $value): void
+	{
+		$this->saved[$key] = $value;
+	}
+
+	public function has(string $key): bool
+	{
+		return array_key_exists($key, $this->saved);
+	}
+
+	public function get(string $key): mixed
+	{
+		return $this->has($key) ? $this->saved[$key] : throw new LoadRuntimeException("Missing '{$key}' on {$this->label()}.");
+	}
+
+	public function setRows(iterable $rows): void
+	{
+		$this->rows = is_array($rows) ? $rows : iterator_to_array($rows, false);
+		$this->batches = null;
+	}
+
+	public function getRows(): iterable
+	{
+		for ($level = $this; $level !== null; $level = $level->parent) {
+			if ($level->rows !== null) {
+				return $level->rows;
+			}
+			if ($level->hasOwnInput()) {
+				throw new LoadRuntimeException("Unfinished input for {$level->label()}.");
+			}
+		}
+
+		throw new LoadRuntimeException("No input for {$this->label()}.");
+	}
+
+	public function label(): string
+	{
+		return $this instanceof Load ? $this->selection->getPathKey() : $this->getCollection()->getName();
+	}
+
+	/** @param iterable<iterable> $batches */
+	public function setBatches(iterable $batches): void
+	{
+		$this->rows = null;
+		$this->batches = $batches;
+	}
+
+	/** @internal */
+	public function hasOwnInput(): bool
+	{
+		return $this->expectsRows || $this->hasSuppliedRows();
+	}
+
+	/** @internal */
+	public function hasSuppliedRows(): bool
+	{
+		return $this->rows !== null || $this->batches !== null;
+	}
+
+	/** @internal */
+	public function batches(): iterable
+	{
+		if ($this->batches === null) {
+			if ($this->expectsRows && $this->rows === null) {
+				throw new LoadRuntimeException("Unfinished input for {$this->label()}.");
+			}
+			yield;
+
+			return;
+		}
+
+		$empty = true;
+		$batches = $this->batches;
+		foreach ($batches as $rows) {
+			$empty = false;
+			$this->setRows($rows);
+			yield;
+			$this->rows = null;
+			unset($rows);
+		}
+		if ($empty) {
+			$this->setRows([]);
+			yield;
+		}
+	}
+
+	/** @internal */
+	public function releaseRows(): void
+	{
+		$this->rows = $this->batches = null;
+		$this->expectsRows = false;
+	}
+
+	/** @internal */
+	public function clearInput(): void
+	{
+		$this->releaseRows();
+		$this->saved = [];
+	}
 
 	/**
-	 * @var list<RelationLoadBranch>
+	 * @var list<Load>
 	 */
 	private array $children = [];
 
@@ -40,19 +143,23 @@ abstract class LoadBranch
 	 */
 	private array $records = [];
 
-	/**
-	 * Deduplication map: encoded primary key => ResultRecord.
-	 *
-	 * @var array<string, ResultRecord>
-	 */
-	private array $recordsById = [];
+	/** @var array<int, ResultRecord> Batch slot to this level's placement. */
+	private array $placements = [];
 
-	/**
-	 * Object IDs of records already registered in {@see $records}.
-	 *
-	 * @var array<int, true>
-	 */
+	/** @var array<int, true> */
 	private array $storedRecordIds = [];
+
+	private ?ReadBatch $batch = null;
+
+	private function batch(): ReadBatch
+	{
+		return $this->batch ??= $this->parent?->batch() ?? new ReadBatch();
+	}
+
+	protected function __construct(
+		public readonly ?LoadBranch $parent = null,
+	) {
+	}
 
 	/**
 	 * Lazily built parent lookup indexes: encoded field-list key => [encodedTuple => list<ResultRecord>].
@@ -69,14 +176,7 @@ abstract class LoadBranch
 	private array $recordIndexCounts = [];
 
 	/**
-	 * O(1) dedup set for to-many child attachments: [parentObjId][relationName][childObjId] => true.
-	 *
-	 * @var array<int, array<string, array<int, true>>>
-	 */
-	private array $attachedChildIds = [];
-
-	/**
-	 * Bind this branch's schema node for the current fetch.
+	 * @internal Bind this branch's schema node for the current fetch.
 	 */
 	public function setRepresentationSchema(RepresentationSchema $schema): void
 	{
@@ -88,6 +188,7 @@ abstract class LoadBranch
 		return $this->representationSchema ?? throw LoadRuntimeException::schemaMissing();
 	}
 
+	/** @internal */
 	public function setFetchMapping(FetchMapping $fetchMapping): void
 	{
 		$this->fetchMapping = $fetchMapping;
@@ -114,9 +215,14 @@ abstract class LoadBranch
 	 * @param array<string, mixed> $sqlRow
 	 * @return array<string, mixed>
 	 */
-	public function extractRow(array $sqlRow, bool $includeMissingAsNull = true): array
+	public function extractRow(array $sqlRow): array
 	{
-		return $this->getFetchMapping()->extractRow($this, $sqlRow, $includeMissingAsNull);
+		return $this->getFetchMapping()->extractRow($this, $sqlRow);
+	}
+
+	public function getRelation(): ?RelationInterface
+	{
+		return null;
 	}
 
 	abstract public function getCollection(): CollectionInterface;
@@ -168,100 +274,70 @@ abstract class LoadBranch
 	}
 
 	/**
-	 * Store the query/source chosen during the initial load-planning stage.
-	 */
-	public function setQueryContext(
-		SelectQuery $query,
-		QuerySourceInterface $source,
-		?RelationRef $queryLocalRelation,
-	): void {
-		$this->query = $query;
-		$this->source = $source;
-		$this->queryLocalRelation = $queryLocalRelation;
-	}
-
-	public function hasQuery(): bool
-	{
-		return $this->query !== null;
-	}
-
-	public function getQuery(): SelectQuery
-	{
-		return $this->query ?? throw new LogicException('Load branch query context is not configured.');
-	}
-
-	public function getSource(): QuerySourceInterface
-	{
-		return $this->source ?? throw new LogicException('Load branch source context is not configured.');
-	}
-
-	public function getQueryLocalRelation(): ?RelationRef
-	{
-		return $this->queryLocalRelation;
-	}
-
-	/**
-	 * @return list<RelationLoadBranch>
+	 * @return list<Load>
 	 */
 	public function getChildren(): array
 	{
 		return $this->children;
 	}
 
-	/**
-	 * Store a record on this branch, optionally deduplicating by $identityKey.
-	 * Initializes child relation slots on newly stored records.
-	 */
-	public function storeRecord(ResultRecord $record, ?string $identityKey = null): ResultRecord
+	/** @return array<string, RelationLoadKnowledge> Includes selected relations with no matching children. */
+	public function relationCoverage(ResultRecord $owner): array
 	{
-		$objectId = spl_object_id($record);
+		$coverage = [];
+		foreach ($this->children as $child) {
+			$coverage[$child->selection->getName()] = $child->coverage($owner);
+		}
 
-		if (isset($this->storedRecordIds[$objectId])) {
-			if ($identityKey !== null && ! isset($this->recordsById[$identityKey])) {
-				$this->recordsById[$identityKey] = $record;
-			}
+		return $coverage;
+	}
 
+	protected function register(ResultRecord $record): ResultRecord
+	{
+		if ($this->contains($record)) {
 			return $record;
 		}
-
-		if ($identityKey !== null && isset($this->recordsById[$identityKey])) {
-			return $this->recordsById[$identityKey];
-		}
-
-		foreach ($this->children as $child) {
-			$name = $child->getRelationRef()->getName();
-
-			if (! array_key_exists($name, $record->children)) {
-				$record->children[$name] = $child->returnsMany() ? [] : null;
-			}
-		}
-
-		if ($identityKey !== null) {
-			$this->recordsById[$identityKey] = $record;
-		}
-
-		$this->storedRecordIds[$objectId] = true;
+		$this->storedRecordIds[spl_object_id($record)] = true;
 		$this->records[] = $record;
 
 		return $record;
 	}
 
-	/**
-	 * Ingest one extracted value bag into this branch, deduplicating by collection
-	 * primary key. Returns null when any primary-key field is null (e.g. LEFT JOIN miss).
-	 *
-	 * @param array<string, mixed> $values
-	 */
-	public function ingestRecord(array $values): ?ResultRecord
+	public function contains(ResultRecord $record): bool
 	{
-		$primaryKey = $this->getCollection()->getPrimaryKey();
-		$pkTuple = KeyEncoder::extractTuple($primaryKey, $values);
+		return isset($this->storedRecordIds[spl_object_id($record)]);
+	}
 
-		if ($pkTuple === null) {
+	private ?ResultRecord $lastRecord = null;
+
+	/** @internal */
+	public function ingestRecord(array $fields, ?CollectionInterface $destination = null, ?array $projection = null, array $extras = []): ?ResultRecord
+	{
+		$collection = $destination ?? $this->getCollection();
+		// A join often repeats a complete keyed destination for consecutive items.
+		if ($destination === null && $extras === [] && $this->lastRecord !== null && $this->lastRecord->fields() === $fields) {
+			return $this->lastRecord;
+		}
+		$batch = $this->batch();
+		$slot = $batch->add($collection, $fields);
+		$keyed = $collection->hasPrimaryKey();
+		if ($keyed && KeyEncoder::extractTuple($collection->getPrimaryKey(), $batch->fields($slot)) === null) {
 			return null;
 		}
+		$record = $this->placements[$slot] ??= new ResultRecord([], $projection, $batch, $slot);
+		if ($keyed && $destination === null) {
+			$this->lastRecord = $record;
+		}
+		if ($extras !== []) {
+			$record->mergeProjection($extras);
+		}
 
-		return $this->storeRecord(new ResultRecord($values), KeyEncoder::encodeTuple($pkTuple));
+		return $this->parent === null ? $this->register($record) : $record;
+	}
+
+	protected function owns(ResultRecord $record, CollectionInterface $collection): bool
+	{
+		return ($this->placements[$record->slot] ?? null) === $record && $this->batch()->collection($record->slot) === $collection;
 	}
 
 	/**
@@ -287,19 +363,13 @@ abstract class LoadBranch
 		$distinct = [];
 
 		foreach ($this->records as $record) {
-			$tuple = KeyEncoder::extractTuple($fields, $record->values);
+			$tuple = KeyEncoder::extractTuple($fields, $record->fields());
 
 			if ($tuple === null) {
 				continue;
 			}
 
-			$named = [];
-
-			foreach ($fields as $index => $field) {
-				$named[$field] = $tuple[$index];
-			}
-
-			$distinct[KeyEncoder::encodeTuple($tuple)] = $named;
+			$distinct[KeyEncoder::encodeTuple($tuple)] = array_combine($fields, $tuple);
 		}
 
 		return array_values($distinct);
@@ -321,7 +391,7 @@ abstract class LoadBranch
 		if ($indexedCount < $total) {
 			for ($i = $indexedCount; $i < $total; ++$i) {
 				$record = $this->records[$i];
-				$tuple = KeyEncoder::extractTuple($fields, $record->values);
+				$tuple = KeyEncoder::extractTuple($fields, $record->fields());
 
 				if ($tuple === null) {
 					continue;
@@ -336,68 +406,18 @@ abstract class LoadBranch
 		return $this->recordIndexes[$indexKey][KeyEncoder::encodeTuple($values)] ?? [];
 	}
 
-	public function attachChild(ResultRecord $parentRecord, RelationLoadBranch $child, ResultRecord $childRecord): void
+	public function child(string $name): Load
 	{
-		$name = $child->getRelationRef()->getName();
-
-		if (! $child->returnsMany()) {
-			if (($parentRecord->children[$name] ?? null) !== null) {
-				return;
+		foreach ($this->children as $child) {
+			if ($child->selection->getName() === $name) {
+				return $child->result;
 			}
-
-			$parentRecord->children[$name] = $child->ensureRecordStored($childRecord);
-
-			return;
 		}
 
-		$childRecord = $child->ensureRecordStored($childRecord);
-		$parentId = spl_object_id($parentRecord);
-		$childId = spl_object_id($childRecord);
-
-		if (isset($this->attachedChildIds[$parentId][$name][$childId])) {
-			return;
-		}
-
-		$this->attachedChildIds[$parentId][$name][$childId] = true;
-		$existing = is_array($parentRecord->children[$name] ?? null) ? $parentRecord->children[$name] : [];
-		$existing[] = $childRecord;
-		$parentRecord->children[$name] = $existing;
+		throw new LogicException("Unknown child '{$name}'.");
 	}
 
-	private function ensureRecordStored(ResultRecord $record): ResultRecord
-	{
-		if (isset($this->storedRecordIds[spl_object_id($record)])) {
-			return $record;
-		}
-
-		return $this->storeRecord($record, $this->optionalPrimaryKeyIdentity($record->values));
-	}
-
-	/**
-	 * @param array<string, mixed> $values
-	 */
-	private function optionalPrimaryKeyIdentity(array $values): ?string
-	{
-		$tuple = [];
-
-		foreach ($this->getCollection()->getPrimaryKey() as $field) {
-			if (! array_key_exists($field, $values)) {
-				return null;
-			}
-
-			$value = $values[$field];
-
-			if (! is_scalar($value)) {
-				return null;
-			}
-
-			$tuple[] = $value;
-		}
-
-		return $tuple === [] ? null : KeyEncoder::encodeTuple($tuple);
-	}
-
-	protected function addChild(RelationLoadBranch $child): void
+	protected function addChild(Load $child): void
 	{
 		$this->children[] = $child;
 	}

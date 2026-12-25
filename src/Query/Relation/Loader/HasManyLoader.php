@@ -4,111 +4,35 @@ declare(strict_types=1);
 
 namespace ON\Data\Query\Relation\Loader;
 
+use Closure;
 use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\QuerySourceInterface;
-use ON\Data\Query\Relation\LoadRuntime;
+use ON\Data\Query\Relation\Load;
 use ON\Data\Query\Relation\LoadStrategy;
-use ON\Data\Query\Relation\RelationLoadBranch;
 use ON\Data\Query\Relation\RelationRef;
-use ON\Data\Query\SelectQuery;
-use ON\Data\Query\Sort\Sort;
-use ON\Data\Query\SourceMap;
 
-final class HasManyLoader extends AbstractLoader
+final class HasManyLoader extends AbstractLoader implements MatchesByKey
 {
-	private const DERIVED_ALIAS = '__ondata_limited_has_many';
-
-	public function load(RelationLoadBranch $branch, LoadRuntime $runtime): void
+	public function fetch(Load $load): ?Closure
 	{
-		$relationRef = $branch->getRelationRef();
+		$relationRef = $load->selection;
 
-		if ($runtime->getLoadStrategy($branch) === LoadStrategy::JOIN) {
-			if ($this->usesLimitOffset($branch)) {
+		if ($this->strategy($load) === LoadStrategy::JOIN) {
+			if ($relationRef->hasPagination()) {
 				throw RelationLoaderException::hasManyLimitOffsetJoinNotSupported($relationRef);
 			}
 
 			throw RelationLoaderException::joinedLoadingNotImplemented($relationRef);
 		}
 
-		$this->configureSeparateQuery($branch, $runtime, $this->loadData(...));
-	}
+		$load->observeSlices($this->resolveSliceCoverage($load));
 
-	public function loadData(RelationLoadBranch $branch, LoadRuntime $runtime): void
-	{
-		$pairing = $branch->getRelationRef()->getDefinition()->getKeyPairing();
-
-		if (! $this->usesLimitOffset($branch)) {
-			$this->applySeparateQueryOptions($branch);
-			$this->executeSeparateByReferences(
-				$branch,
-				$runtime,
-				$pairing,
-				observeSliceCollection: $branch->getCollection(),
-			);
-
-			return;
-		}
-
-		$this->applySeparateQueryConditions($branch);
-		$orderBy = $this->deterministicOrder($branch);
-		$this->executeSeparateByReferences(
-			$branch,
-			$runtime,
-			$pairing,
-			finalize: fn (SelectQuery $query): SelectQuery => $this->rankedQuery($branch, $query, $orderBy),
-			observeSliceCollection: $branch->getCollection(),
-		);
-	}
-
-	private function usesLimitOffset(RelationLoadBranch $branch): bool
-	{
-		$relationRef = $branch->getRelationRef();
-
-		return $relationRef->getLimit() !== null || $relationRef->hasOffset();
-	}
-
-	/**
-	 * @param list<Sort> $orderBy
-	 */
-	private function rankedQuery(RelationLoadBranch $branch, SelectQuery $childQuery, array $orderBy): SelectQuery
-	{
-		$relationRef = $branch->getRelationRef();
-		$relationKeyFields = $relationRef->getDefinition()->getKeyPairing()->getRightFields();
-		$partitioned = PartitionedRelationQuery::wrap(
-			$childQuery,
-			$relationKeyFields,
-			$orderBy,
-			self::DERIVED_ALIAS,
-		);
-
-		return $partitioned->page($relationRef->getOffset(), $relationRef->getLimit());
-	}
-
-	/**
-	 * @return list<Sort>
-	 */
-	private function deterministicOrder(RelationLoadBranch $branch): array
-	{
-		$relationRef = $branch->getRelationRef();
-		$orderBy = $relationRef->getSorts();
-		$query = $branch->getQuery();
-
-		if ($orderBy === []) {
-			throw RelationLoaderException::hasManyLimitOffsetOrderRequired($relationRef);
-		}
-
-		$sources = SourceMap::of($relationRef, $query);
-		$sorts = array_map(
-			static fn (Sort $sort): Sort => $sort->rebind($sources),
-			$orderBy,
-		);
-
-		return $this->withPrimaryKeyOrder($query, $sorts);
+		return $this->fetchMany($load, $this->newQuery($load));
 	}
 
 	public function join(RelationRef $relation): QuerySourceInterface
 	{
-		if ($relation->getLimit() !== null || $relation->hasOffset()) {
+		if ($relation->hasPagination()) {
 			throw RelationLoaderException::hasManyLimitOffsetJoinNotSupported($relation);
 		}
 

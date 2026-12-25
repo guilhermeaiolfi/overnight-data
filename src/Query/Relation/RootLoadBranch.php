@@ -12,7 +12,13 @@ final class RootLoadBranch extends LoadBranch
 	public function __construct(
 		private readonly SelectQuery $query,
 	) {
-		$this->setQueryContext($query, $query, null);
+		parent::__construct();
+	}
+
+	/** @internal Register a correlation-only owner without confirming it. */
+	public function seed(array $fields): ResultRecord
+	{
+		return $this->register(new ResultRecord($fields));
 	}
 
 	public function getCollection(): CollectionInterface

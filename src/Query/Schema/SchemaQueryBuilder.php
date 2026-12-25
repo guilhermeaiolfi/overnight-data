@@ -17,8 +17,12 @@ use ON\Data\Query\Relation\RelationRef;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Query\SourceMap;
-use ON\Data\Schema\RelationLoadKnowledge;
-use ON\Data\Schema\RepresentationFieldSchema;
+use ON\Data\Schema\AbstractRelationNode;
+use ON\Data\Schema\ComputedNode;
+use ON\Data\Schema\DeferredRelationNode;
+use ON\Data\Schema\FieldNode;
+use ON\Data\Schema\ObjectNode;
+use ON\Data\Schema\RelationNode;
 use ON\Data\Schema\RepresentationSchema;
 use ReflectionClass;
 use stdClass;
@@ -55,7 +59,7 @@ final class SchemaQueryBuilder
 			return;
 		}
 
-		if (! $query->getSelections()->hasDefault() || $query->hasSelectedRelations()) {
+		if (! $query->getSelections()->hasDefault() || count($query->getSelections()) !== 1 || $query->hasSelectedRelations()) {
 			return;
 		}
 
@@ -84,17 +88,24 @@ final class SchemaQueryBuilder
 		bool $selectScalars = true,
 	): void {
 		$selections = [];
+		$origin = $level instanceof RelationRef ? $level->getDefinition() : null;
+		$resolved = $schema->isResolved() && $schema->getOrigin() === $origin && $schema->getCollection() === $level->getCollection();
 
-		foreach ($schema->getPaths() as $path) {
-			if ($selectScalars && $schema->hasField($path)) {
-				$field = $schema->getField($path);
+		if (! $resolved && $selectScalars) {
+			self::validateFields($level, $schema);
+		}
 
-				if ($field->isImplicit()) {
-					continue;
-				}
+		foreach ($schema->getNodes() as $node) {
+			$path = $node->getPath();
+			if ($selectScalars && ($node instanceof ComputedNode || $node instanceof ObjectNode)) {
+				$selections[] = $node instanceof ObjectNode ? $node->selection : $node;
 
-				$fieldRef = self::schemaFieldRef($level, $field);
-				$selections[] = ($field->getSourcePath() === [] && $path === $field->getFieldName() && $level instanceof SelectQuery)
+				continue;
+			}
+
+			if ($selectScalars && $node instanceof FieldNode) {
+				$fieldRef = self::schemaFieldRef($level, $node);
+				$selections[] = ($node->isRootSource() && $path === $node->getFieldName() && $level instanceof SelectQuery)
 					? $fieldRef
 					: $fieldRef->as($path);
 
@@ -128,22 +139,37 @@ final class SchemaQueryBuilder
 				continue;
 			}
 
-			if ($schema->hasRelation($path)) {
-				$relationSchema = $schema->getRelation($path);
-				if ($path !== $relationSchema->getRelationName()) {
+			if ($node instanceof AbstractRelationNode) {
+				if (! $resolved && $path !== $node->getRelationName()) {
 					throw new InvalidArgumentException(sprintf("Cannot reopen aliased relation '%s'.", $path));
 				}
-				if ($relationSchema->getLoadKnowledge() === RelationLoadKnowledge::Partial) {
+				if ($node->requiresQueryConstraints()) {
 					throw new InvalidArgumentException(sprintf("Cannot reopen partial relation '%s' without its original constraints.", $path));
 				}
-				$childRef = $level->relation($path);
-				$childSchema = $relationSchema->getRelatedSchema();
+				$childRef = $level->relation($node->getRelationName(), $path);
+				if ($node instanceof DeferredRelationNode) {
+					if ($node->shouldSkipWhenMissing()) {
+						throw new InvalidArgumentException("Cannot reopen custom dynamic relation '{$path}'.");
+					}
+					$paths = $node->getDeferredPaths();
+					if ($paths === []) {
+						$childRef->load();
+					} else {
+						$childRef->select(...$paths);
+					}
 
-				if ($relationSchema->shouldSkipWhenMissing() || $childRef->getCollection()->getName() !== $childSchema->getCollection()->getName()) {
+					continue;
+				}
+				if (! $node instanceof RelationNode) {
+					continue;
+				}
+				$childSchema = $node->getRelatedSchema();
+
+				if ($node->shouldSkipWhenMissing() || $childRef->getCollection() !== $childSchema->getCollection()) {
 					throw new InvalidArgumentException(sprintf("Cannot reopen relation '%s' with custom source or missing-value rules.", $path));
 				}
-				$childRef->visible($relationSchema->isVisible());
-				self::applyLevel($childRef, $childSchema, $relationSchema->hasScalarSelection());
+				$childRef->visible($node->isVisible());
+				self::applyLevel($childRef, $childSchema, $node->hasScalarSelection());
 			}
 		}
 
@@ -153,38 +179,48 @@ final class SchemaQueryBuilder
 			$level->getSelections()->clear();
 			$level->load();
 		} elseif ($level instanceof SelectQuery) {
-			if ($schema->getRelations() === []) {
+			if ($schema->getRelationNodes() === []) {
 				throw new InvalidArgumentException('Cannot reopen a schema without a public projection.');
 			}
 			$level->getSelections()->clear();
 		}
+
+		if ($resolved && $selectScalars && $schema->getExpressions() === []
+			&& ! ($level instanceof RelationRef && $level->hasAliasedPath())) {
+			$level->getSelections()->bindProjection($schema);
+		}
 	}
 
-	private static function schemaFieldRef(SelectQuery|RelationRef $level, RepresentationFieldSchema $schema): FieldRef
+	private static function schemaFieldRef(SelectQuery|RelationRef $level, FieldNode $field): FieldRef
 	{
-		$sourcePath = $schema->getSourcePath();
-		if ($schema->isReadOnly() || $schema->shouldSkipWhenMissing() !== ($sourcePath !== [])) {
-			throw new InvalidArgumentException(sprintf("Cannot reopen field '%s' with custom write or missing-value rules.", $schema->getPath()));
-		}
-
 		$target = $level;
-
-		foreach ($sourcePath as $segment) {
-			$target = $target->relation($segment);
+		$links = $field->getSourceLinks();
+		$offset = $level instanceof RelationRef ? count($level->getRelationPath()->resultLinks()) : 0;
+		foreach ($field->getSelectionPath() ?? [] as $segment) {
+			$link = $links[$offset] ?? null;
+			$target = $target->relation($link?->getName() ?? $segment, $segment);
+			$offset += $link === null ? 1 : count($link->getRelationPath()->steps);
+		}
+		$ref = $target->field($field->getFieldName());
+		if (! $ref instanceof FieldRef) {
+			throw new InvalidArgumentException("Cannot reopen field '{$field->getPath()}'.");
 		}
 
-		$field = $target->field($schema->getFieldName());
+		return $ref;
+	}
 
-		if (! $field instanceof FieldRef) {
-			throw new InvalidArgumentException(sprintf(
-				"Schema field '%s' could not be resolved to a collection field.",
-				$schema->getFieldName(),
-			));
+	private static function validateFields(SelectQuery|RelationRef $level, RepresentationSchema $schema): void
+	{
+		foreach ($schema->getPublicFields() as $field) {
+			$ref = self::schemaFieldRef($level, $field);
+			$mapped = QueryRepresentationSchemaCompiler::bindReference($level, $ref, $field->getPath());
+			if ($mapped->getCollection() !== $field->getCollection()
+				|| $mapped->getSourcePath() !== $field->getSourcePath()
+				|| $mapped->getFieldName() !== $field->getFieldName()
+				|| $mapped->isWritable() !== $field->isWritable()
+				|| $mapped->shouldSkipWhenMissing() !== $field->shouldSkipWhenMissing()) {
+				throw new InvalidArgumentException("Cannot reopen modified relation field '{$field->getPath()}'.");
+			}
 		}
-		if ($target->getCollection()->getName() !== $schema->getCollectionName()) {
-			throw new InvalidArgumentException(sprintf("Cannot reopen field '%s' from a different source collection.", $schema->getPath()));
-		}
-
-		return $field;
 	}
 }

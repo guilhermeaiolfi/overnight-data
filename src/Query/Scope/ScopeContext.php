@@ -7,7 +7,6 @@ namespace ON\Data\Query\Scope;
 use BackedEnum;
 use InvalidArgumentException;
 use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\Definition\Relation\MembershipCollectionsInterface;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Query\Condition\ConditionList;
 use ON\Data\Query\Join;
@@ -211,11 +210,7 @@ final readonly class ScopeContext
 
 	public function restrictsRelation(RelationInterface $relation): bool
 	{
-		$collections = $relation instanceof MembershipCollectionsInterface
-			? $relation->getMembershipCollections()
-			: [$relation->getCollection()];
-
-		foreach ($collections as $collection) {
+		foreach ($relation->getRelationPath()->membershipCollections() as $collection) {
 			if ($this->restrictsMembership($collection)) {
 				return true;
 			}

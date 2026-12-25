@@ -15,62 +15,40 @@ use ON\Data\Definition\Relation\HasManyRelation;
 use ON\Data\Definition\Relation\HasOneRelation;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\Definition\Relation\RelationInterface;
-use ON\Data\ORM\Relation\Loading\BelongsToLoader;
-use ON\Data\ORM\Relation\Loading\HasManyLoader;
-use ON\Data\ORM\Relation\Loading\HasOneLoader;
-use ON\Data\ORM\Relation\Loading\ManyToManyLoader;
-use ON\Data\ORM\Relation\Loading\RelationLoaderInterface;
 use ON\Data\ORM\Relation\Planning\BelongsToPlanner;
 use ON\Data\ORM\Relation\Planning\HasManyPlanner;
 use ON\Data\ORM\Relation\Planning\HasOnePlanner;
 use ON\Data\ORM\Relation\Planning\ManyToManyPlanner;
 use ON\Data\ORM\Relation\Planning\RelationPlannerInterface;
-use ON\Data\Query\Relation\Loader\LoaderResolver;
 use ON\Data\Support\ServiceResolverInterface;
 use ON\Data\Support\SimpleServiceResolver;
 use RuntimeException;
 use function sprintf;
 
-/** Resolves in-memory navigation and write planning for the session. */
+/** Resolves relation write planners for the session. */
 final class RelationMetadataResolver
 {
-	public static function navigatorFor(
-		RelationInterface $relation,
-		?ServiceResolverInterface $services = null,
-	): ?RelationLoaderInterface {
-		$class = self::nativeNavigatorClass($relation) ?? LoaderResolver::loaderClass($relation);
-
-		return $class !== null && is_a($class, RelationLoaderInterface::class, true)
-			? self::instantiate($class, RelationLoaderInterface::class, $relation, $services)
-			: null;
-	}
-
-	public static function hasNativeNavigator(RelationInterface $relation): bool
-	{
-		return self::nativeNavigatorClass($relation) !== null;
-	}
-
-	/** @return class-string<RelationLoaderInterface>|null */
-	private static function nativeNavigatorClass(RelationInterface $relation): ?string
-	{
-		$class = match ($relation::class) {
-			BelongsToRelation::class => BelongsToLoader::class,
-			HasManyRelation::class => HasManyLoader::class,
-			HasOneRelation::class => HasOneLoader::class,
-			M2MRelation::class => ManyToManyLoader::class,
-			default => null,
-		};
-
-		return $class !== null && LoaderResolver::isNative($relation) ? $class : null;
-	}
-
 	public static function plannerFor(
 		RelationInterface $relation,
 		?ServiceResolverInterface $services = null,
 	): ?RelationPlannerInterface {
 		$class = self::plannerClass($relation, relationOwnerCollection($relation));
 
-		return $class === null ? null : self::instantiate($class, RelationPlannerInterface::class, $relation, $services);
+		if ($class === null) {
+			return null;
+		}
+		$planner = ($services ?? new SimpleServiceResolver())->resolve($class);
+		if (! $planner instanceof RelationPlannerInterface) {
+			throw new RuntimeException(sprintf(
+				"Resolved service '%s' for relation '%s.%s' must implement %s.",
+				$class,
+				relationOwnerCollection($relation)->getName(),
+				$relation->getName(),
+				RelationPlannerInterface::class,
+			));
+		}
+
+		return $planner;
 	}
 
 	public static function hasPlanner(RelationInterface $relation): bool
@@ -107,32 +85,5 @@ final class RelationMetadataResolver
 		}
 
 		return $spec;
-	}
-
-	/**
-	 * @template T of object
-	 * @param class-string<T> $expectedInterface
-	 * @return T
-	 */
-	private static function instantiate(
-		string $class,
-		string $expectedInterface,
-		RelationInterface $relation,
-		?ServiceResolverInterface $services,
-	): object {
-		$resolver = $services ?? new SimpleServiceResolver();
-		$instance = $resolver->resolve($class);
-
-		if (! $instance instanceof $expectedInterface) {
-			throw new RuntimeException(sprintf(
-				"Resolved service '%s' for relation '%s.%s' must implement %s.",
-				$class,
-				relationOwnerCollection($relation)->getName(),
-				$relation->getName(),
-				$expectedInterface,
-			));
-		}
-
-		return $instance;
 	}
 }

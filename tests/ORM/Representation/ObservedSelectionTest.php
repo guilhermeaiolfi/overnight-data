@@ -1,0 +1,383 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tests\ON\Data\ORM\Representation;
+
+use InvalidArgumentException;
+use ON\Data\Definition\Definitions;
+use ON\Data\Definition\Relation\FirstOfManyRelation;
+use ON\Data\ORM\Hook\ReportHook;
+use ON\Data\ORM\Persistence\Session;
+use ON\Data\ORM\Reconciliation\ReconciliationIssueKind;
+use ON\Data\Query\Result\FetchedRow;
+use ON\Data\Schema\RelationLoadKnowledge as Coverage;
+use ON\Database\Database;
+use PHPUnit\Framework\Attributes\TestWith;
+use PHPUnit\Framework\TestCase;
+use RuntimeException;
+use stdClass;
+
+final class ObservedSelectionTest extends TestCase
+{
+	public function testSelectionsRetainOrderEmptyAndWinnerAcrossSharedIdentities(): void
+	{
+		[$session, $posts, $images] = $this->fixture();
+		$query = $session->query($posts);
+		$query->select($query->id);
+		$query->images->select('id', 'caption')->orderBy($query->images->id->desc());
+		$query->latestImage->select('id', 'caption');
+		$plain = $query->to(stdClass::class)->fetchOne(1);
+		self::assertNull($session->representations->trackedOf($plain));
+		self::assertSame([], $session->records()->recordsOf($images));
+		$all = $query->writable($session)->fetchOne(1);
+		$empty = $query->fetchOne(2);
+		$pageQuery = $session->query($posts);
+		$pageQuery->select($pageQuery->id);
+		$pageQuery->images->select('id', 'caption')->orderBy($pageQuery->images->id->asc())->limit(1);
+		$page = $pageQuery->to(stdClass::class)->writable($session)->fetchOne(1);
+		$tracker = $session->representations;
+		$baseline = $tracker->trackedOf($all)->relationBaselines;
+		self::assertSame($tracker->recordOf($all), $tracker->recordOf($page));
+		self::assertSame([16, 15, 14], array_column($all->images, 'id'));
+		self::assertSame(16, $all->latestImage->id);
+		self::assertSame([$tracker->recordOf($all->images[0])], $baseline['latestImage']['members']);
+		self::assertSame($tracker->recordOf($all->latestImage), $baseline['images']['members'][0]);
+		self::assertSame(Coverage::Full, $baseline['images']['coverage']);
+		self::assertSame(Coverage::Partial, $tracker->trackedOf($page)->relationBaselines['images']['coverage']);
+		self::assertSame([$baseline['images']['members'][2]], $tracker->trackedOf($page)->relationBaselines['images']['members']);
+		self::assertSame([], $tracker->trackedOf($empty)->relationBaselines['latestImage']['members']);
+		self::assertSame([], $empty->images);
+		self::assertNull($empty->latestImage);
+		self::assertCount(3, $session->records()->recordsOf($images));
+		$session->update(['id' => 16, 'caption' => 'updated'], $images);
+		self::assertTrue($session->flush());
+		self::assertSame('updated', $all->latestImage->caption);
+		self::assertSame('updated', $all->images[0]->caption);
+		self::assertSame([16, 15, 14], array_column($all->images, 'id'));
+		self::assertSame([14], array_column($page->images, 'id'));
+		self::assertSame($baseline['latestImage']['members'], $tracker->trackedOf($all)->relationBaselines['latestImage']['members']);
+		self::assertNull($empty->latestImage);
+	}
+
+	public function testFilteredEmptySingularDoesNotAcquireTargetFromSharedIndexOnFlush(): void
+	{
+		[$session, $posts, $images] = $this->fixture();
+		$postQuery = $session->query($posts);
+		$post = $postQuery->select($postQuery->id)->to(stdClass::class)->writable($session)->fetchOne(1);
+		self::assertSame(1, $post->id);
+		$query = $session->query($images);
+		$query->select($query->id, $query->caption);
+		$query->post->select('id')->where($query->post->id->eq(2));
+		$image = $query->to(stdClass::class)->writable($session)->fetchOne(14);
+		self::assertNull($image->post);
+		$record = $session->representations->recordOf($image);
+		self::assertSame(1, $record->get('postId'));
+		self::assertCount(1, $session->navigate($images->getRelation('post'), $record)['members']);
+		$image->caption = 'updated';
+		self::assertTrue($session->flush());
+		self::assertNull($image->post);
+		self::assertTrue($session->lastReconciliation()->isComplete());
+		$baseline = $session->representations->trackedOf($image)->relationBaselines['post'];
+		self::assertSame([], $baseline['members']);
+		self::assertSame(Coverage::Partial, $baseline['coverage']);
+	}
+
+	public function testFilteredSingularLosesConfirmedOldLinkWithoutSubstitutingAnotherPost(): void
+	{
+		[$session, $posts, $images] = $this->fixture();
+		$query = $session->query($images);
+		$query->select($query->id);
+		$query->post->select('id')->where($query->post->id->eq(1));
+		$image = $query->to(stdClass::class)->writable($session)->fetchOne(14);
+		self::assertSame(1, $image->post->id);
+		$postQuery = $session->query($posts);
+		$other = $postQuery->select($postQuery->id)->to(stdClass::class)->writable($session)->fetchOne(2);
+		$session->update(['id' => 14, 'postId' => $other->id], $images);
+		self::assertTrue($session->flush());
+		self::assertNull($image->post);
+		$baseline = $session->representations->trackedOf($image)->relationBaselines['post'];
+		self::assertSame([], $baseline['members']);
+		self::assertSame(Coverage::Partial, $baseline['coverage']);
+	}
+
+	#[TestWith([true])]
+	#[TestWith([false])]
+	public function testLateEditIsComparedWithConfirmedTargetBeforeFiltering(bool $clear): void
+	{
+		[$session, $posts, $images] = $this->fixture();
+		$query = $session->query($images);
+		$query->select($query->id);
+		$query->post->select('id')->where($query->post->id->eq($clear ? 1 : 2));
+		$image = $query->to(stdClass::class)->writable($session)->fetchOne(14);
+		$postQuery = $session->query($posts);
+		$other = $postQuery->select($postQuery->id)->to(stdClass::class)->writable($session)->fetchOne(2);
+		$session->update(['id' => 14, 'postId' => 2], $images);
+		$session->on(ReportHook::BeforeCommit, static function () use ($image, $other, $clear): void {
+			$image->post = $clear ? null : $other;
+		});
+		self::assertTrue($session->flush());
+		self::assertSame($clear ? null : $other, $image->post);
+		self::assertSame($clear, $session->lastReconciliation()->hasIssueFor($image, 'post', ReconciliationIssueKind::LateLocalEdit));
+		$baseline = $session->representations->trackedOf($image)->relationBaselines['post'];
+		self::assertSame([$session->representations->recordOf($other)], $baseline['members']);
+		self::assertSame(Coverage::Partial, $baseline['coverage']);
+		if ($clear) {
+			self::assertTrue($session->flush());
+			self::assertNull($session->representations->recordOf($image)->get('postId'));
+		}
+	}
+
+	public function testPartialHasOneIndexCanDisproveTheOldMember(): void
+	{
+		[$session, $posts, $images] = $this->fixture();
+		$session->database()->sql('UPDATE images SET post_id = 2 WHERE id = 14');
+		$query = $session->query($posts);
+		$query->select($query->id);
+		$query->cover->separate()->select('id')->where($query->cover->id->eq(14));
+		$post = $query->to(stdClass::class)->writable($session)->fetchOne(2);
+		self::assertSame(14, $post->cover->id);
+		$session->update(['id' => 14, 'postId' => 1], $images);
+		$session->update(['id' => 15, 'postId' => 2], $images);
+		self::assertTrue($session->flush());
+		self::assertSame(Coverage::Partial, $session->records()->coverage($images, ['postId'], [2]));
+		self::assertNull($post->cover);
+		self::assertSame([], $session->representations->trackedOf($post)->relationBaselines['cover']['members']);
+	}
+
+	public function testFailedSecondBranchRestoresTrackedProjectionsAndAllowsRetry(): void
+	{
+		[$session, $posts, $images, $tags] = $this->fixture();
+		$store = $session->records();
+		$tracker = $session->representations;
+		$query = $session->query($posts);
+		$query->select($query->id);
+		$query->images->select('id', 'caption')->orderBy($query->images->id->asc());
+		$original = $query->to(stdClass::class)->writable($session)->fetchOne(1);
+		$owner = $tracker->recordOf($original);
+		$first = $tracker->recordOf($original->images[0]);
+		$baseline = $tracker->trackedOf($original)->relationBaselines;
+		self::assertSame(1, iterator_count($tracker->projectionsOf($owner)));
+		self::assertSame(1, iterator_count($tracker->projectionsOf($first)));
+		$tag = $store->ingest($tags, ['id' => 21, 'code' => 'old']);
+		$other = $store->ingest($tags, ['id' => 22, 'code' => 'new']);
+		$db = $session->database();
+		$db->sql("UPDATE images SET caption = 'changed' WHERE id = 14");
+		$db->sql("INSERT INTO images VALUES (17, 1, 'extra')");
+		$db->sql("INSERT INTO tags VALUES (21, 1, 'new')");
+		$query->tags->select('id', 'code');
+
+		try {
+			$query->fetchOne(1);
+			self::fail('The second branch must reject conflicting identities.');
+		} catch (RuntimeException $error) {
+			self::assertStringContainsString("Ambiguous unique key match on 'tags'", $error->getMessage());
+		}
+
+		self::assertSame($owner, $tracker->recordOf($original));
+		self::assertSame($baseline, $tracker->trackedOf($original)->relationBaselines);
+		self::assertSame(1, iterator_count($tracker->projectionsOf($owner)));
+		self::assertSame(1, iterator_count($tracker->projectionsOf($first)));
+		self::assertSame($first, $store->find($images->getKey(14)));
+		self::assertSame('a', $first->get('caption'));
+		self::assertNull($store->find($images->getKey(17)));
+		self::assertSame($baseline['images']['members'], $store->findBy($images, ['postId'], [1]));
+		self::assertSame(Coverage::Full, $store->coverage($images, ['postId'], [1]));
+		self::assertSame(Coverage::Unknown, $store->coverage($tags, ['postId'], [1]));
+		self::assertSame($other, $store->findUnique($tags, ['code'], ['new']));
+
+		$db->sql("UPDATE tags SET code = 'old' WHERE id = 21");
+		$retry = $query->fetchOne(1);
+		self::assertSame($owner, $tracker->recordOf($retry));
+		self::assertSame($tag, $tracker->recordOf($retry->tags[0]));
+		self::assertSame($first, $tracker->recordOf($retry->images[0]));
+		self::assertSame('changed', $first->get('caption'));
+		self::assertSame([14, 15, 16, 17], array_column($retry->images, 'id'));
+		self::assertSame(Coverage::Full, $store->coverage($tags, ['postId'], [1]));
+	}
+
+	public function testFailedObservationRestoresPartialIndexAndDetachesLiveObjects(): void
+	{
+		[$session, $posts, $images, $tags] = $this->fixture();
+		$store = $session->records();
+		$tracker = $session->representations;
+		$query = $session->query($posts);
+		$query->select($query->id);
+		$query->images->select('id', 'caption');
+		$schema = $query->projection();
+		$owner = $store->ingest($posts, ['id' => 1]);
+		$previous = $store->ingest($images, ['id' => 15, 'postId' => 1]);
+		$store->markCoverage($images, ['postId'], [1], Coverage::Partial);
+		$store->ingest($tags, ['id' => 21, 'code' => 'old']);
+		$store->ingest($tags, ['id' => 22, 'code' => 'new']);
+		self::assertSame([$previous], $store->findBy($images, ['postId'], [1]));
+		self::assertSame(0, iterator_count($tracker->projectionsOf($owner)));
+
+		// Hold both objects alive so garbage collection cannot hide leaked attachments.
+		$child = (object) ['id' => 14, 'caption' => 'a'];
+		$dto = (object) ['id' => 1, 'images' => [$child]];
+		$rows = [new FetchedRow(['' => ['id' => 1]], [
+			'images' => [new FetchedRow(['' => ['id' => 14, 'caption' => 'a']], object: $child)],
+		], $dto, ['images' => Coverage::Full])];
+		$slice = ['fields' => ['postId'], 'values' => [1], 'coverage' => Coverage::Full];
+		$observations = [
+			['collection' => $images, 'rows' => [['id' => 14, 'postId' => 1]], 'slices' => [$slice]],
+			['collection' => $tags, 'rows' => [['id' => 21, 'code' => 'new', 'postId' => 1]], 'slices' => [$slice]],
+		];
+
+		try {
+			$session->track($query, $schema, $rows, $observations);
+			self::fail('Only the second observation contains the conflicting tag.');
+		} catch (RuntimeException $error) {
+			self::assertStringContainsString("Ambiguous unique key match on 'tags'", $error->getMessage());
+		}
+
+		self::assertNull($tracker->trackedOf($dto));
+		self::assertNull($tracker->trackedOf($child));
+		self::assertSame(0, iterator_count($tracker->projectionsOf($owner)));
+		self::assertSame(1, $previous->get('postId'));
+		self::assertSame([$previous], $store->findBy($images, ['postId'], [1]));
+		self::assertSame(Coverage::Partial, $store->coverage($images, ['postId'], [1]));
+		self::assertNull($store->find($images->getKey(14)));
+
+		$observations[1]['rows'][0]['code'] = 'old';
+		$session->track($query, $schema, $rows, $observations);
+		self::assertSame($owner, $tracker->recordOf($dto));
+		self::assertSame([$tracker->recordOf($child)], $store->findBy($images, ['postId'], [1]));
+		self::assertFalse($previous->has('postId'));
+		self::assertSame(Coverage::Full, $store->coverage($images, ['postId'], [1]));
+	}
+
+	public function testAttachmentFailureRollsBackPublishedValuesAndCompleteSlice(): void
+	{
+		[$session, $posts, $images] = $this->fixture();
+		$store = $session->records();
+		$old = $store->ingest($images, ['id' => 15, 'postId' => 1, 'caption' => 'old']);
+		$store->markCoverage($images, ['postId'], [1], Coverage::Partial);
+		$query = $session->query($posts)->select('id');
+		$query->images->select('id', 'caption');
+		$schema = $query->projection();
+		$child = (object) ['id' => 14, 'caption' => 'first'];
+		$owner = (object) ['id' => 1, 'images' => [$child, $child]];
+		$rows = [new FetchedRow(['' => ['id' => 1]], [
+			'images' => [
+				new FetchedRow(['' => ['id' => 14, 'caption' => 'first']], object: $child),
+				new FetchedRow(['' => ['id' => 16, 'caption' => 'second']], object: $child),
+			],
+		], $owner, ['images' => Coverage::Full])];
+		$observations = [[
+			'collection' => $images,
+			'rows' => [['id' => 14, 'postId' => 1], ['id' => 16, 'postId' => 1]],
+			'slices' => [['fields' => ['postId'], 'values' => [1], 'coverage' => Coverage::Full]],
+		]];
+
+		try {
+			$session->track($query, $schema, $rows, $observations);
+			self::fail('One mapped child cannot represent two different sources.');
+		} catch (RuntimeException $error) {
+			self::assertStringContainsString('different fetched sources', $error->getMessage());
+		}
+
+		self::assertNull($session->representations->trackedOf($owner));
+		self::assertNull($session->representations->trackedOf($child));
+		self::assertSame([], $store->recordsOf($posts));
+		self::assertSame([$old], $store->recordsOf($images));
+		self::assertSame([$old], $store->findBy($images, ['postId'], [1]));
+		self::assertSame(Coverage::Partial, $store->coverage($images, ['postId'], [1]));
+
+		$second = $rows[0]->relations['images'][1];
+		$second->object = $owner->images[1] = (object) ['id' => 16, 'caption' => 'second'];
+		$session->track($query, $schema, $rows, $observations);
+		self::assertFalse($old->has('postId'));
+		self::assertSame(Coverage::Full, $store->coverage($images, ['postId'], [1]));
+		self::assertSame('first', $session->representations->recordOf($child)->get('caption'));
+	}
+
+	public function testAnEmptySliceFromAnotherRegistryCannotAffectTheSession(): void
+	{
+		[$session, $posts] = $this->fixture();
+		[, , $foreignImages] = $this->fixture();
+		$query = $session->query($posts)->select('id');
+		$object = (object) ['id' => 1];
+		$row = new FetchedRow(['' => ['id' => 1]], object: $object);
+
+		try {
+			$session->track($query, $query->projection(), [$row], [[
+				'collection' => $foreignImages,
+				'rows' => [],
+				'slices' => [['fields' => ['postId'], 'values' => [1], 'coverage' => Coverage::Full]],
+			]]);
+			self::fail('An empty slice still belongs to a registry.');
+		} catch (InvalidArgumentException $error) {
+			self::assertStringContainsString('different Registry', $error->getMessage());
+		}
+		self::assertSame([], $session->records()->recordsOf($posts));
+		self::assertNull($session->representations->trackedOf($object));
+	}
+
+	public function testProjectionAndLoaderMustAgreeBeforeReplacingSharedLogicalFields(): void
+	{
+		$definitions = new Definitions();
+		$items = $definitions->collection('items')->primaryKey('id');
+		$items->field('id', 'int')->column('item_id');
+		$items->field('label', 'string')->column('id')->nullable(true);
+		$items->field('alias', 'string')->column('id')->nullable(true);
+		$items->field('extra', 'string');
+		$registry = $definitions->build();
+		$session = new Session(Database::sqliteMemory(), $registry);
+		$items = $registry->getCollection('items');
+		$record = $session->records()->ingest($items, ['id' => 7, 'label' => 'old', 'extra' => 'untouched']);
+		$query = $session->query($items)->select('label');
+		$schema = $query->projection();
+		$object = (object) ['label' => 'mapped'];
+		$rows = [new FetchedRow(['' => ['id' => 7, 'label' => null]], object: $object)];
+		$observations = [['collection' => $items, 'rows' => [['id' => 7, 'alias' => 'conflict']], 'slices' => []]];
+
+		try {
+			$session->track($query, $schema, $rows, $observations);
+			self::fail('An explicit null must conflict with a different shared value.');
+		} catch (RuntimeException $error) {
+			self::assertStringContainsString('disagree on field', $error->getMessage());
+		}
+		self::assertSame('old', $record->get('alias'));
+		self::assertNull($session->representations->trackedOf($object));
+
+		unset($observations[0]['rows'][0]['alias']);
+		$session->track($query, $schema, $rows, $observations);
+		self::assertSame($record, $session->representations->recordOf($object));
+		self::assertNull($record->get('label'));
+		self::assertNull($record->get('alias'));
+		self::assertSame('untouched', $record->get('extra'));
+		self::assertSame(['label' => 'mapped'], $session->representations->trackedOf($object)->fieldBaseline);
+	}
+
+	private function fixture(): array
+	{
+		$definitions = new Definitions();
+		$posts = $definitions->collection('posts')->primaryKey('id');
+		$posts->field('id', 'int');
+		$posts->hasOne('cover', 'images')->innerKey('id')->outerKey('postId');
+		$posts->hasMany('images', 'images')->innerKey('id')->outerKey('postId');
+		$posts->relation('latestImage', FirstOfManyRelation::class)
+			->collection('images')->innerKey('id')->outerKey('postId')->orderBy(['id' => 'desc']);
+		$images = $definitions->collection('images')->primaryKey('id');
+		$images->field('id', 'int');
+		$images->field('postId', 'int')->column('post_id')->nullable(true);
+		$images->field('caption', 'string');
+		$images->belongsTo('post', 'posts')->innerKey('postId')->outerKey('id')->nullable(true);
+		$posts->hasMany('tags', 'tags')->innerKey('id')->outerKey('postId');
+		$tags = $definitions->collection('tags')->primaryKey('id')->unique('code');
+		$tags->field('id', 'int');
+		$tags->field('postId', 'int')->column('post_id');
+		$tags->field('code', 'string');
+		$registry = $definitions->build();
+		$database = Database::sqliteMemory();
+		$database->sql('CREATE TABLE tags (id INTEGER PRIMARY KEY, post_id INTEGER, code TEXT UNIQUE)');
+		$database->sql('CREATE TABLE posts (id INTEGER PRIMARY KEY)');
+		$database->sql('CREATE TABLE images (id INTEGER PRIMARY KEY, post_id INTEGER, caption TEXT)');
+		$database->sql('INSERT INTO posts VALUES (1), (2)');
+		$database->sql("INSERT INTO images VALUES (14, 1, 'a'), (15, 1, 'b'), (16, 1, 'c')");
+
+		return [new Session($database, $registry), $registry->getCollection('posts'), $registry->getCollection('images'), $registry->getCollection('tags')];
+	}
+}

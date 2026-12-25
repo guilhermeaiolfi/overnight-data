@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace ON\Data\ORM\Hook;
 
 use ON\Data\Key;
-use ON\Data\ORM\Record\Record;
+use ON\Data\Record\Record;
 
 trait ProvisionalValues
 {

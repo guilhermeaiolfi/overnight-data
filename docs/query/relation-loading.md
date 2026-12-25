@@ -67,7 +67,40 @@ $u->select($u->id, $u->name);
 
 Relation-only `select($u->posts)` keeps default root fields.
 
+### Order item fields
+
+An explicit through collection with a primary key can expose logical fields. Suppose `order_items` has key `(orderId, productId, slot)` and two rows for order 1 and product 10. The quantities are 2 and 5.
+
+```php
+$orders->manyToMany('products', 'products')->innerKey('id')->outerKey('id')
+    ->through('order_items')->innerKey('orderId')->outerKey('productId')
+    ->expose('quantity');
+
+$products = $query->products;
+$products->select('name', $products->quantity->as('units'),
+    $products->manufacturer->name->as('manufacturerName'));
+```
+
+```json
+{"products":[
+    {"name":"Keyboard","units":2,"manufacturerName":"Acme"},
+    {"name":"Keyboard","units":5,"manufacturerName":"Acme"}
+]}
+```
+
+`select('name')` returns both items too. `offset(1)->limit(1)` selects slot 2. SQL joins can multiply a single keyed item, so the loader collapses those duplicate rows before counting page positions. A through collection without a primary key provides only distinct products per owner. It cannot expose fields or identify an exact row for detach.
+
+The default selection includes only visible product fields. `quantity` and `field('quantity')` resolve to the same `FieldRef` on this branch. Use the reference in selections, predicates, sorting and scalar SQL expressions. For example, `$products->where($products->quantity->gt(2))->orderBy($products->quantity->desc())` filters and orders each owner's list. A predicate on the order query filters owners through a join. An order item can only match when its product is visible under the active scopes. An item expression such as `x()->add($products->quantity, 1)->as('next')` is evaluated separately for each link. Keep the exposed field inside the product selection. A grouped aggregate cannot describe an individual item. Exposed names must be unambiguous. The order item read policy applies to selected fields. Identity and join keys and their column aliases cannot be exposed for writing.
+
+On a writable read, editing `name` changes the shared product. Use `expose('quantity', writable: true)` to allow changes to the selected order item under its normal write policies. Removing a loaded item or calling `$session->relation($order, 'products')->detach($item)` uses its exact key, including on a filtered page. The item must belong to that order. [Replacing the product set](../orm/v2.md#editing-a-to-many-projection-around-replace) with `replace([10])` retains existing items for product 10.
+
+A product ID alone cannot distinguish two slots. `detach(10)` requires the endpoint fields to cover a declared primary or unique key of the through collection. This also supports unkeyed collections with a unique endpoint pair. Without a unique pair or a loaded item key, exact removal fails before SQL. The projection does not supply attributes for new links. If a new link has no matching object, reconciliation reports `UnrepresentableMember`.
+
+See [the compiled paths](../orm/representation-schema.md#how-an-item-refers-to-two-records) for nested selections, flat aliases and optional groups.
+
 ### Independent aliases
+
+A relation alias cannot hide another member of its parent, including fields exposed on that relation. For example, if `products` exposes `quantity`, choose a different alias for `products.manufacturer`.
 
 Use the second argument to `relation()` to load a definition under a separate
 result name. Each alias can select its own fields, filters, and pagination.
@@ -83,11 +116,15 @@ $rows = $users->select($users->id)->fetchAll();
 ```
 
 Aliases are available at every level of a read query. Choose a unique name
-starting with a letter or underscore. Aliased relations cannot be used in a
-writable projection because multiple result branches can represent different
-subsets of the same relationship. Fetch schemas containing aliased relations or
-flat fields sourced through an alias are read-only and cannot be passed to a
-write session.
+starting with a letter or underscore. Query-originated aliased relations cannot
+be used in a writable projection because multiple result branches can represent
+different subsets of the same relationship. Fetch schemas containing aliased
+relations or flat fields sourced through an alias are read-only and cannot be
+passed to a write session. A manually constructed `RepresentationSchema` may
+still rename a single relation output key (for example `'details' => new
+RelationSelection('profile', ['bio'])`) for writes, while mapping the same
+relation definition more than once on the same level is rejected by
+`assertWritable()`.
 
 ## Load Options
 
@@ -117,7 +154,7 @@ The public configuration API on `RelationRef` is:
 
 Built-in `HasMany` limit/offset also requires deterministic selection-level `orderBy(...)`. If no selection order is configured, the loader rejects the relation because per-parent ranking would be ambiguous. The loader appends any missing target primary-key fields as stable tie breakers.
 
-Built-in many-to-many separate loads also page per parent. Each target takes one page position. If the sort joins multiple rows for a target, its first row in the requested order determines that position. Missing target primary-key fields break ties and provide the default order when no sort is supplied.
+Built-in many-to-many separate loads also page per parent. Each keyed through row takes one position. For an unkeyed through collection each distinct target takes one position. The first sorted SQL row determines that position. Missing target primary-key fields followed by through key fields break ties.
 
 `strategy(null)` clears an explicit strategy override and falls back to the loader default. `join()` and `separate()` are convenience wrappers for `strategy(LoadStrategy::JOIN)` and `strategy(LoadStrategy::SEPARATE_QUERY)`. Repeated strategy calls on the same cached ref use the latest call.
 
@@ -171,7 +208,7 @@ Built-in `FirstOfMany` loading is separate-query-only. JOIN loading is intention
 
 `FirstOfMany` has a built-in query loader and no built-in write planner. This derived view declares no physical foreign key. Mutate the underlying has-many or child collection. See [relation overrides](../definition-extension-guide.md#relation-loaders-and-planners) for custom loaders and planners.
 
-Built-in `HasMany` limit/offset is also separate-query-only. JOIN loading with relation-level `limit(...)` or `offset(...)` is intentionally unsupported. Supported SQL backends load limited `HasMany` branches by wrapping the relation query in a derived source, adding `ROW_NUMBER() OVER (PARTITION BY child relation keys ORDER BY selection order, primary key tie breakers)`, and filtering that rank in the outer query.
+Built-in `HasMany` and many-to-many loads share per-owner pagination in separate-query mode. A child that matches several joined rows takes one position. For example, sorting posts by comment date puts each post at its first matching date in the requested order. Two keyed links to the same post still take two positions.
 
 Example:
 
@@ -182,9 +219,13 @@ $users->posts
     ->limit(3);
 ```
 
-That means "top 3 posts per user", not "top 3 posts total".
+Each user gets up to three distinct posts.
 
-Built-in `M2M` loading joins the through table inside the separate target query, selects only the through inner key as an auxiliary SQL column via `$runtime->selectAuxiliaryColumn()`, and registers a collector via `$runtime->collectWith()` that attaches each target record directly to matching parent records. Internal through fields are never exposed in the final array result.
+For direct field sorts, `DENSE_RANK()` gives all SQL copies of an item the same position. The loader folds those copies during attachment. For a joined sort or expression, values can vary across copies. An inner `ROW_NUMBER()` picks the first row of each item before the outer window numbers the page. Both plans keep the owner filter inside the windowed query and reuse the plan across owner batches. `RelationRef::hasPagination()` includes an explicit `offset(0)`, which still marks the selection as partial.
+
+Built-in `M2M` loading and correlated subqueries both start from the target and require a matching through row. A missing or scoped-out target leaves the owner with an empty list in a separate load. Flat joins start from the owner and preserve it with left joins when the relation is nullable or either collection is scoped. The first `Load` represents the order item. Its `next` level represents the product. Each uses the oriented definition returned by `getRelation()`. Both retain the public `selection` for filters, aliases and ordering. The product loader participates even when the item loader mapped the same statement for both levels.
+
+The output processor follows the ordered items to their shared destinations. Each keyed item keeps its own fields and expression values. Only requested fields appear in the output.
 
 ## Execution Model
 
@@ -202,7 +243,133 @@ The acquisition strategy is loader-owned. A relation selection may override the 
 
 For `fetchOne()` with a custom joined to-many branch in the root SQL query, the runtime first selects one SQL row to identify the root, then fetches all matching joined rows for that root before assembly. The follow-up query uses the complete root primary key and removes limit/offset so all children are available. Other query conditions remain in effect.
 
-In a custom loader, use `load()` to configure query context (`$runtime->setQueryContext()`), row collection (`$runtime->collectWith($branch, ...)` accepting any `RowCollectorInterface` or closure — e.g. `KeyPairCollector` for standard FK matching), and required fields (`requireFields()`). Joined attachment is derived automatically whenever a branch shares its parent's query. Register deferred work with `$runtime->continueWith($branch, $this->loadData(...))`. The callback runs once after the parent rows are ingested and before the runtime visits the branch's descendants. It can call `$runtime->execute($branch, $query, $collector)` (for one or many queries, with an optional per-query collector override) or `$runtime->ingest($branch, $rows, $collector)` for non-SQL sources. Registration of `continueWith()` is optional for joined branches. Dynamic loaders may omit `setQueryContext()` when they register `continueWith()`, populating any descendant-requested fields (`$branch->getRequiredFieldNames()`) on stored or attached `ResultRecord`s; descendants whose default strategy is `JOIN` automatically fall back to `SEPARATE_QUERY` under a query-less parent, while an explicit `->join()` override is rejected with `RelationLoaderException`.
+### Custom loaders
+
+`fetch(Load $load): ?Closure` prepares the read before any SQL runs. Return a closure for work that needs the parent records. Each closure receives the same level and can return the next closure. The engine calls `load(Load $load): void` once per ready batch, even when empty.
+
+#### Customizing a collection query
+
+Extend `AbstractLoader` to customize a separate query and keep the caller's selection. For example, this loader reads only published posts.
+
+```php
+final class PublishedPosts extends AbstractLoader
+{
+    public function fetch(Load $load): ?Closure
+    {
+        $posts = $this->newQuery($load);
+        $posts->where($posts->published->eq(true));
+
+        return $this->fetchMany($load, $posts);
+    }
+}
+```
+
+`newQuery()` returns a real `SelectQuery` with the current executor, conversions, services and nested scopes. When a loader introduces another collection during a read, its nested behavior and policy scopes are resolved on first use and shared for that read. This includes joins built during SQL translation. `fetchMany()` registers the query for projection planning and returns the callback. The caller can still ask for just the latest post per user and include its author.
+
+```php
+$posts = $users->posts;
+$posts->select($posts->title->as('headline'))->author->select('name');
+$posts->where($posts->id->lt(30))->orderBy($posts->id->desc())->limit(1);
+```
+
+The framework selects the requested fields and hidden keys, applies both filters, batches parent keys and pages per owner. The inherited `load()` submits the mapped rows. Set the public projection, ordering and per-owner limits on the relation. The select list of the loader's query belongs to the projection planner. See the [published posts test](../../tests/Query/LoadRuntimeLifecycleTest.php). For an unchanged query, pass `$this->newQuery($load)` as the second argument. A `limit(1)` on a batched query would select one post across all users. The helper rejects query-level paging, ordering, projections, grouping and `having()`. To choose your own query shape and execute it yourself, use the row API below.
+
+#### Sharing a rule with joins and EXISTS
+
+A condition in `fetch()` affects that read alone. To make the same rule available when someone filters users by a post field or asks whether a published post exists, put it in `query()` and use it explicitly in `fetch()`.
+
+```php
+final class PublishedPosts extends AbstractLoader
+{
+    protected function query(RelationRef $relation): SelectQuery
+    {
+        $posts = $this->newQuery($relation);
+
+        return $posts->where($posts->published->eq(true));
+    }
+
+    public function fetch(Load $load): ?Closure
+    {
+        return $this->fetchMany($load, $this->query($load->selection));
+    }
+}
+```
+
+`query()` is optional. Return a fresh query for each use. `fetchMany()` works on a copy and never calls `query()` for you. `AbstractSingularLoader::fetch()` uses the shared rule for separate reads and delegates joined reads to `join()`.
+
+For a single link, `correlate()` adds the owner keys to a copy of the query. `join()` rebinds direct predicates into `ON`, preserving unmatched owners on a nullable relation. A required relation normally uses an inner join. Set `nullable(true)` when an absent match should leave the parent in the result. For additional joins, traversal or different scope exclusions, implement `join()` yourself. The default rejects these cases because they cannot be copied into a single `ON` clause.
+
+#### Supplying your own rows
+
+Implement `LoaderInterface` directly when you want to choose every field or read a file or service. For example, a catalog can return the logical fields required by the caller.
+
+```php
+public function fetch(Load $load): ?Closure
+{
+    return function (Load $load): iterable {
+        $ids = $load->store->references();
+
+        return $ids === [] ? [] : $this->catalog->items($ids, $load->getRequiredFieldNames());
+    };
+}
+
+public function load(Load $load): void
+{
+    foreach ($load->getRows() as $fields) {
+        $load->store->put($fields);
+    }
+}
+```
+
+A file loader can read once for 201 owners, even if they arrive in batches of 100, 100 and 1. Returning a closure from `fetch()` waits for all three batches. Return rows directly from the last callback, including `[]` for no matches. Alternatively, call `$load->setRows($rows)` or `$load->setBatches($batches)` and return nothing. Combining the two forms in one read is an error. Supply batches during `fetch()` or its callbacks. During `load()`, use `setRows()` to transform the current batch for descendants.
+
+A plain `LoaderInterface` can also run a `SelectQuery` directly. For example, replace `fetch()` above with this method for a posts table keyed by `userId`. Keep the same `load()` loop. The query inherits the current executor, services, conversions and nested scopes.
+
+```php
+public function fetch(Load $load): ?Closure
+{
+    return static function (Load $load): array {
+        $ids = $load->store->references();
+        if ($ids === []) {
+            return [];
+        }
+        $posts = $load->selection->getQuery()->related($load->getCollection());
+
+        return $posts->where(x()->in($posts->userId, $ids))->fetchAll();
+    };
+}
+```
+
+`related()` creates a fresh query. It carries the execution context. The relation's selected columns, filters and ordering are applied separately. This loader chooses the fields, filters and order of its own read. Include the identity, matching keys and any fields required by the selection and descendants. Submit logical field names to `put()`. A child can issue another query using the resulting records. See the [direct query and nested author test](../../tests/Query/LoadRuntimeLifecycleTest.php).
+
+#### Sharing a statement
+
+When the framework should add required columns, expressions or joined descendants to a statement, call `bindSource()` during `fetch()`. After all loaders have prepared their sources, `FetchMapping` fills in the select list, including hidden keys. Filters and sorting are a separate step. `applySeparateQueryOptions()` rebinds those expressions to the new source. The built-in loaders also restrict the query to the current parent keys and handle pagination per owner. For a joined loader extending `AbstractLoader` with a supported `join()`, bind the relation on the parent query and return `null`. The inherited `load()` reads the mapped columns from each batch.
+
+```php
+public function fetch(Load $load): ?Closure
+{
+    $load->bindSource($this->queryRelation($load));
+
+    return null;
+}
+```
+
+Returning `null` also works when `fetch()` already supplied rows. Only rows inherit. The nearest supplied input wins, including an empty iterable. A loader can transform a batch in `load()` and call `setRows()` to pass the transformed rows to its children. Siblings keep the original input. Each one-shot batch is buffered once in iteration order, even when keys repeat.
+
+Use `save()`, `has()` and `get()` for execution-local information. Access another level explicitly with `$load->parent->get('catalog')`. Submit declared logical fields in canonical PHP. A fragment needs an identity. Supply `owner: $owner` from `$load->parent->getRecords()` when there is no structural pairing. Declared links are checked on attachment.
+
+The loader resolves row-dependent links with `$load->resolve($owner)`. A destination group runs with its own fields, scopes and policies. Returning several rows for a singular owner fails. Only matched records supply references to descendants and enter writable observations.
+
+Report coverage for an owner even when the list is empty. Omit the owner to set a branch default. An undeclared custom result has `Unknown` coverage. A later structural step can narrow coverage for an owner whose items pass through that step. `Full` means all matches for the relation. Filters, paging and restricted scopes cap that claim at `Partial`. Only report a collection slice through `$load->observeSlices($coverage)` when the corresponding underlying records are known. A complete list of featured products can still be a partial list of products.
+
+`SqlLoaderInterface` adds `join()` for SQL expressions and `correlate()` for related queries. `AbstractLoader` supplies single-link helpers for key-based membership and the optional shared `query()` above. A fetch-only rule without either guarantee rejects SQL predicates. A custom loader can override them independently.
+
+For example, `posts` can include every post matching `userId`, while `featuredPosts` includes only an editor's picks. Implement `MatchesByKey` only for the first case. This enables key-based navigation, inverse inference on a single unrestricted link and the ordinary completeness default. A loader that truncates results must report reduced coverage. See [custom loaders and navigation](../../tests/ORM/Relation/SessionRelationMetadataTest.php) and [SQL descendants of custom rows](../../tests/Query/LoadRuntimeLifecycleTest.php).
+
+To share a separate query, call `$load->bindSource($query)` during preparation. The callback can capture `$query` or retrieve it with `$load->getQuery()` and return `$query->fetchAll()` after applying the owner filter. To read two levels from one statement, [bind each source](../definition-extension-guide.md#structural-links) to its own level. Use `hasSource()` to check for an existing binding and `getSource()` to retrieve the query or join.
+
+`AbstractLoader::load()` calls `$load->store->putRow($row)` for each planned row. This preserves expressions, flat columns and writable key observations, and skips absent optional joins. A separate result must supply a complete identity when the collection has a primary key. `$load->store->extract($row)` returns only declared logical fields for custom transformations. Use `$load->getFetchMapping()->allocateColumn($query, $expression)` for a loader-only expression. Without a bound parent source, SQL descendants default to separate loading. An explicit unsupported join fails.
 
 ## Batch size and separate-query correlation
 
@@ -222,9 +389,9 @@ Practical guidance:
 
 ## Path vs fetch (assemble)
 
-Structured loads separate **fetch destinations** (`LoadBranch` tree — one per attached relation) from **path** (where values land on the result). Flat related fields (for example `authorName` from `posts.author`) stay on the parent path; they do not invent an `author` attach unless that relation is also loaded.
+A public selection may span several [structural links](../definition-extension-guide.md#structural-links). Each link gets a `Load` in the existing branch tree. The schema determines the public path. For instance, `orders.products` contains products even though a private level first matches order items. Flat related fields such as `authorName` from `posts.author` stay on the parent path without adding a nested `author`.
 
-Assembly uses `RepresentationSchema::getPublicScalarPaths()` to name public scalar fields. Writable assembly also builds an identity overlay for `track()`. `FetchMapping` maps schema paths and fields requested through `LoadBranch::requireFields()` to SQL column aliases (`c0`, `c1`, ...). Read-only queries without selected relations use the executor's public rows directly. See [`orm/representation-schema.md`](../orm/representation-schema.md).
+`FetchMapping` maps schema bindings and fields requested through `LoadBranch::requireFields()` to SQL aliases (`c0`, `c1`, ...). During assembly, each resolved field can supply both its public output and the canonical value in a writable `FetchedRow`. Private identities stay off the public result. See [attachment and assembly](../orm/representation-schema.md#attachment).
 
 ## Architecture Guardrails
 
@@ -246,8 +413,53 @@ Each cached relation branch is its own query source. When a query is copied, rel
 - Structured loading for built-in `HasMany` supports relation-level `limit(...)` and `offset(...)` only in separate-query mode, applies them per parent, and requires deterministic selection-level `orderBy(...)`.
 - Built-in `HasMany` and `M2M` use separate queries for structured loads. Flat related-field selections can still use SQL joins.
 - Relation-level `where` and `orderBy` are supported for separate-query loading first (`HasOne` and `BelongsTo` auto-fall back to `SEPARATE_QUERY` when `where()` is used without pinning `->join()`), while explicit `->join()` continues to reject relation-level conditions and ordering.
-- Collection scopes (`ON\Data\Query\Scope`) are applied on `SelectQuery` and `Join` sources during compilation; loader-generated relation joins widen to `LEFT JOIN` when an active scope can hide members of that relation (including nested `LEFT` propagation and M2M `MembershipCollectionsInterface` collections).
+- Collection scopes (`ON\Data\Query\Scope`) are applied on `SelectQuery` and `Join` sources during compilation. Loader-generated joins widen to `LEFT JOIN` when an active scope can hide members of that relation. This propagates to nested joins. `RelationPath::membershipCollections()` includes intermediate collections such as the M2M pivot.
 - Flat related FieldRefs and aliased non-field expressions in nested `select()` work with JOIN or SEPARATE. JOIN allows same-level field selections (including aliases) and default own-field projection.
 - Separate-query correlation uses `IN` (simple keys) or per-parent `OR`/`AND` (composite keys), chunked by parent-key batch (default 100); see [Batch size and separate-query correlation](#batch-size-and-separate-query-correlation).
 - Writable query export records relation membership completeness as Full (unqualified load) or Partial (relation `where` / `limit` / `offset`, or an active restricting collection `Scope` on the relation's target or membership collections). Only Full collections may remove absent members on Session sync.
 - Future relation branch configuration should stay loader-owned and branch-local rather than moving relation-specific rules into the registry or generic runtime.
+
+## Many-to-many links
+
+The loader follows the owner-to-pivot and pivot-to-target schemas for batched reads, joins and correlated subqueries. The pivot keeps its own identity when observed by a session. ORM navigation and writes use the same logical field pairs, independently of the presence or order of DDL foreign key specifications.
+
+For set-valued writes with a separate pivot ID, declare a unique key over the pair of endpoint keys and enforce it in the database. This lets replacement keep an existing link and its extra fields when inserting the requested set.
+
+## Observations for writable results
+
+The runtime takes identities and correlation keys from matched records. A loader that also knows the coverage of the underlying key slices calls `$load->observeSlices($coverage)`. The runtime enumerates distinct owner tuples after all batches, including owners without matches. M2M reports pivot identities and both references separately from target identities. A full empty slice records an observed absence for that owner. A partial slice cannot erase a previously known complete membership. Every writable handler receives these observations through `track()` after all branches and object mapping succeed. The session combines them with the fetched values and applies coverage using each branch's own members. The selected order and paths belong to the projection, outside the shared records.
+
+## MorphTo
+
+A comment can refer to a post or a video. Define each possible collection normally. The source stores the type and the target primary key.
+
+```php
+use ON\Data\Definition\Relation\MorphToRelation;
+
+$comments->relation('subject', MorphToRelation::class)
+	->discriminator('kind')
+	->innerKey('subjectId')
+	->targets(['post' => 'posts', 'video' => 'videos']);
+
+$query->select($query->id, $query->subject);
+$rows = $query->fetchAll();
+```
+
+Within one branch the loader groups references by destination and ordered key pairing, deduplicates keys and reads batches of up to 100 distinct keys using the nested scope context. Each destination contributes its own visible fields. With an active read operation, the runtime checks the resolved destination with the parent context, applies nested behavior and policy scopes, and limits public output to readable fields. Hidden keys used for matching stay private. Composite keys follow the target primary key order. A null discriminator or null reference component produces a null subject. A missing or scoped-out target also produces null. An omitted input column, unmapped type or unregistered or unkeyed destination fails the fetch.
+
+For a runtime mapping, subclass `MorphToRelation`, override `protected function targetName(int|string $type): ?string` and register `MorphToLoader::class` through `query.loader` on the extension. Only return collection names authorized by the mapping. The method runs once per distinct referenced type within a branch fetch. Build and restore do not look up target types. See the [SQLite tests](../../tests/Query/MorphToTest.php).
+
+Other [row-dependent definitions](../definition-extension-guide.md#structural-links) can register the same loader. Return one singular link from the declared inner keys in order to a keyed collection. Each distinct tuple of non-null scalar resolver values selects a link once per branch fetch. The destination fields can be a unique alternate key. Two types pointing to the same collection by `id` and by `code` use separate batches. Multiple records matching one reference raise `RelationLoaderException`.
+
+To narrow the result, select logical paths relative to the destination.
+
+```php
+$subject = $query->subject;
+$subject->select($subject->author->company->country->name);
+// Equivalent shorthand
+$subject->select('author.company.country.name');
+```
+
+The fluent chain produces a `DeferredRef` until a row identifies the destination. The destination then resolves each segment using ordinary member lookup. Each encountered destination must support the requested paths. Missing members raise a `RelationLoaderException` identifying the failing path and collection. Each intermediate object contains only the selected fields and branches. The compiler defers the suffix at a dynamic step and binds it again under the resolved destination's own permissions and scopes. Reopening the read schema retains the paths. A new fetch resolves its own destinations.
+
+The dynamic step uses separate, read-only batches. Descendants use their ordinary loading strategies. Per-type overrides, joins on the dynamic step, correlation, filters, sorting, pagination and writable projections through that step are unsupported.

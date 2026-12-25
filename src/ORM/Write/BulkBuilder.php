@@ -176,12 +176,14 @@ final class BulkBuilder
 			throw new InvalidArgumentException('BulkBuilder::update() requires at least one field value.');
 		}
 
-		$mapped = Session::mapFieldsToColumns($this->collection, $values);
+		foreach (array_keys($values) as $name) {
+			$this->assertKnownField($name);
+		}
 		$captured = $this->captureCriteria(ChangeOperation::Update);
 		$this->session->addPendingBulk(new PendingBulkWrite(
 			ChangeOperation::Update,
 			$this->collection,
-			$mapped,
+			$values,
 			$captured['conditions'],
 			$captured['allowAll'],
 		));
@@ -273,7 +275,7 @@ final class BulkBuilder
 		$translated = $translator->translateBulk(
 			$snapshot,
 			static fn (CollectionInterface $collection, FieldInterface $field, string $qualifier): FieldRef =>
-				new FieldRef($collection->getName(), $field->getName(), $field->getColumn(), $qualifier),
+				collectionFieldRef($collection, $field->getName(), $qualifier),
 		);
 
 		if (! $this->allowAll && ! ConditionList::hasEffectiveFilter($translated['userConditions'])) {
@@ -334,14 +336,8 @@ final class BulkBuilder
 
 	private function assertKnownField(string $name): void
 	{
-		$fields = $this->collection->getFields();
-		if ($fields->count() === 0 || $this->collection->hasField($name)) {
+		if ($this->collection->hasField($name)) {
 			return;
-		}
-		foreach ($fields as $field) {
-			if ($field->getColumn() === $name) {
-				return;
-			}
 		}
 
 		throw new InvalidArgumentException(\sprintf(

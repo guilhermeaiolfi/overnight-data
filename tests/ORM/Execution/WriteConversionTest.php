@@ -15,6 +15,7 @@ use ON\Data\ORM\Hook\CommandHook;
 use ON\Data\ORM\Hook\ReportHook;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\ORM\Planning\Command;
+use ON\Data\Policy\Exception\AccessDeniedException;
 use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\Scope\ScopeSet;
@@ -22,6 +23,7 @@ use ON\Data\Query\SelectQuery;
 use ON\Database\Database;
 use PDO;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use stdClass;
 use Tests\ON\Data\Fixture\ContractDto;
@@ -67,26 +69,25 @@ final class WriteConversionTest extends TestCase
 		);
 		$record = $session->records()->find($articles->getKey(['id' => 1]));
 		self::assertNotNull($record);
-		self::assertSame($firstDate, $record->get('published_at'));
-		self::assertSame($firstMeta, $record->get('metadata'));
-		self::assertEquals(new DateTimeImmutable('2026-08-17 12:30:00'), $record->get('created_at'));
+		self::assertSame($firstDate, $record->get('publishedAt'));
+		self::assertSame($firstMeta, $record->get('meta'));
+		self::assertEquals(new DateTimeImmutable('2026-08-17 12:30:00'), $record->get('createdAt'));
 		self::assertInstanceOf(Outcome::class, $outcomes[0]);
-		self::assertSame($firstDate, $outcomes[0]->rows[0]['published_at']);
-		self::assertSame($firstMeta, $outcomes[0]->rows[0]['metadata']);
-		self::assertSame($record->get('created_at'), $outcomes[0]->rows[0]['created_at']);
+		self::assertSame($firstDate, $outcomes[0]->rows[0]['publishedAt']);
+		self::assertSame($firstMeta, $outcomes[0]->rows[0]['meta']);
+		self::assertSame($record->get('createdAt'), $outcomes[0]->rows[0]['createdAt']);
 
 		$projection = $session->query($articles)->to(ArticleProjection::class)->writable($session)->fetchOne(1);
 		self::assertInstanceOf(ArticleProjection::class, $projection);
 		self::assertEquals($firstDate, $projection->publishedAt);
 		self::assertSame($firstMeta, $projection->meta);
-		self::assertEquals($record->get('created_at'), $projection->createdAt);
+		self::assertEquals($record->get('createdAt'), $projection->createdAt);
 
 		$nextDate = new DateTimeImmutable('2026-07-15 09:30:00');
 		$nextMeta = ['tags' => ['sqlite']];
 		$session->on(CommandHook::BeforeExecute, static function (Command $command) use ($nextDate, $nextMeta): void {
-			self::assertSame($nextDate, $command->values->all()['published_at']);
-			self::assertSame($nextMeta, $command->values->all()['metadata']);
-
+			self::assertSame($nextDate, $command->values->all()['publishedAt']);
+			self::assertSame($nextMeta, $command->values->all()['meta']);
 		});
 		$projection->publishedAt = $nextDate;
 		$projection->meta = $nextMeta;
@@ -95,10 +96,10 @@ final class WriteConversionTest extends TestCase
 			['published_at' => '2026-07-15 09:30:00', 'metadata' => '{"tags":["sqlite"]}'],
 			$database->fetchOne('SELECT published_at, metadata FROM articles WHERE id = 1')
 		);
-		self::assertSame($nextDate, $record->get('published_at'));
-		self::assertSame($nextMeta, $record->get('metadata'));
+		self::assertSame($nextDate, $record->get('publishedAt'));
+		self::assertSame($nextMeta, $record->get('meta'));
 		self::assertInstanceOf(Outcome::class, $outcomes[1]);
-		self::assertInstanceOf(DateTimeImmutable::class, $outcomes[1]->rows[0]['created_at']);
+		self::assertInstanceOf(DateTimeImmutable::class, $outcomes[1]->rows[0]['createdAt']);
 
 		$writes = $database->fetchOne('SELECT total_changes() AS writes');
 		self::assertTrue($session->flush());
@@ -122,11 +123,11 @@ final class WriteConversionTest extends TestCase
 			$command->returning->add('publishedAt');
 		});
 		$original = $session->create(['id' => 1], $articles)->internalRecord();
-		$copy = $session->create(['id' => 2, 'publishedAt' => $original->ref('published_at')], $articles)->internalRecord();
+		$copy = $session->create(['id' => 2, 'publishedAt' => $original->ref('publishedAt')], $articles)->internalRecord();
 
 		self::assertTrue($session->flush());
-		self::assertEquals(new DateTimeImmutable('2026-08-17 12:30:00'), $original->get('published_at'));
-		self::assertEquals($original->get('published_at'), $copy->get('published_at'));
+		self::assertEquals(new DateTimeImmutable('2026-08-17 12:30:00'), $original->get('publishedAt'));
+		self::assertEquals($original->get('publishedAt'), $copy->get('publishedAt'));
 		self::assertSame(
 			['published_at' => '2026-08-17 12:30:00'],
 			$database->fetchOne('SELECT published_at FROM articles WHERE id = 2')
@@ -153,7 +154,7 @@ final class WriteConversionTest extends TestCase
 		self::assertTrue($session->flush());
 		self::assertEquals(
 			new DateTimeImmutable('2026-07-15 00:00:00'),
-			$session->records()->find($articles->getKey(['id' => 1]))?->get('published_at'),
+			$session->records()->find($articles->getKey(['id' => 1]))?->get('publishedAt'),
 		);
 	}
 
@@ -254,6 +255,27 @@ final class WriteConversionTest extends TestCase
 		$gateway->getMapperManager()->register(ArticleCodeFieldType::class);
 
 		return [$database, $registry, $gateway];
+	}
+
+	#[TestWith(['article_tags', 'tag'])]
+	#[TestWith(['tags', 'id'])]
+	public function testReplacementRequiresVisibilityOfBothMembershipCollections(string $collection, string $field): void
+	{
+		[$database, $registry, $gateway] = $this->pivotDatabase();
+		$database->sql("INSERT INTO articles VALUES ('db:a1')");
+		$database->sql("INSERT INTO tags VALUES ('db:t1')");
+		$database->sql("INSERT INTO article_tags VALUES ('db:a1', 'db:t1', 'hidden')");
+		$scope = new Scope('visible', static fn ($source) => $source->field($field)->eq('t2'));
+		$context = ScopeContext::fromSet((new ScopeSet())->with($registry->getCollection($collection), $scope));
+		$session = new Session($database, $registry, gateway: $gateway, scopeContext: $context);
+		$session->relation($session->identify($registry->getCollection('articles'), 'a1'), 'tags')->replace([]);
+
+		try {
+			$session->flush();
+			self::fail('A restricted target or pivot must prevent a whole-set replacement.');
+		} catch (AccessDeniedException) {
+			self::assertSame([['note' => 'hidden']], $database->fetchAll('SELECT note FROM article_tags'));
+		}
 	}
 
 	public function testManyToManyReplacementKeepsTheExistingPivotWithAConvertedTargetKey(): void

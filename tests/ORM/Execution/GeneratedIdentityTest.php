@@ -49,10 +49,10 @@ final class GeneratedIdentityTest extends TestCase
 		$intent = $session->create(['title' => 'draft'], $notes);
 
 		self::assertTrue($session->flush());
-		self::assertSame(42, $intent->internalRecord()->get('note_key'));
+		self::assertSame(42, $intent->internalRecord()->get('noteId'));
 		self::assertInstanceOf(Outcome::class, $outcome);
 		self::assertEquals($notes->getKey(42), $outcome->generatedKey);
-		self::assertSame(['title' => 'draft', 'note_key' => 42], $outcome->rows[0]);
+		self::assertSame(['title' => 'draft', 'noteId' => 42], $outcome->rows[0]);
 	}
 
 	public function testSequenceNameReachesTheFallbackForThePhysicalIdentity(): void
@@ -79,7 +79,7 @@ final class GeneratedIdentityTest extends TestCase
 
 		self::assertTrue($session->flush());
 		self::assertSame(0, $intent->key()->getValue());
-		self::assertSame(17, $intent->internalRecord()->get('db_stamp'));
+		self::assertSame(17, $intent->internalRecord()->get('stamp'));
 		self::assertSame($intent->internalRecord(), $session->records()->find($notes->getKey(0)));
 	}
 
@@ -104,8 +104,8 @@ final class GeneratedIdentityTest extends TestCase
 		$intent = $session->create(['title' => 'draft'], $notes);
 
 		self::assertTrue($session->flush());
-		self::assertSame(42, $intent->internalRecord()->get('note_key'));
-		self::assertSame(17, $intent->internalRecord()->get('db_stamp'));
+		self::assertSame(42, $intent->internalRecord()->get('noteId'));
+		self::assertSame(17, $intent->internalRecord()->get('stamp'));
 	}
 
 	public function testMySqlWithAnExplicitKeyAndNoReturnNeedsOnlyTheInsert(): void
@@ -121,7 +121,7 @@ final class GeneratedIdentityTest extends TestCase
 		$intent = $session->create(['noteId' => 42, 'title' => 'draft'], $notes);
 
 		self::assertTrue($session->flush());
-		self::assertSame(42, $intent->internalRecord()->get('note_key'));
+		self::assertSame(42, $intent->internalRecord()->get('noteId'));
 	}
 
 	public function testMySqlReturnsExplicitFieldsByTheSuppliedPrimaryKey(): void
@@ -186,8 +186,8 @@ final class GeneratedIdentityTest extends TestCase
 		$intent = $session->create(['title' => 'DRAFT'], $notes);
 		self::assertTrue($session->flush());
 		self::assertSame('draft', $intent->internalRecord()->get('title'));
-		self::assertSame(1, $intent->internalRecord()->get('note_key'));
-		self::assertSame(['title' => 'draft', 'note_key' => 1], $outcome?->firstRow());
+		self::assertSame(1, $intent->internalRecord()->get('noteId'));
+		self::assertSame(['title' => 'draft', 'noteId' => 1], $outcome?->firstRow());
 	}
 
 	#[RequiresPhpExtension('pdo_sqlite')]
@@ -207,8 +207,8 @@ final class GeneratedIdentityTest extends TestCase
 
 		$intent = $session->create(['title' => 'draft'], $notes);
 		self::assertTrue($session->flush());
-		self::assertSame(42, $intent->internalRecord()->get('note_key'));
-		self::assertSame(17, $intent->internalRecord()->get('db_stamp'));
+		self::assertSame(42, $intent->internalRecord()->get('noteId'));
+		self::assertSame(17, $intent->internalRecord()->get('stamp'));
 		self::assertSame(0, $outcome?->affectedRows);
 		self::assertSame(1, $outcome?->matchedRows);
 		self::assertNull($outcome?->generatedKey);
@@ -232,8 +232,8 @@ final class GeneratedIdentityTest extends TestCase
 		$intent = $session->create(['title' => 'draft'], $notes);
 
 		self::assertTrue($session->flush());
-		self::assertSame(1, $intent->internalRecord()->get('note_key'));
-		self::assertSame(17, $intent->internalRecord()->get('db_stamp'));
+		self::assertSame(1, $intent->internalRecord()->get('noteId'));
+		self::assertSame(17, $intent->internalRecord()->get('stamp'));
 	}
 
 	#[RequiresPhpExtension('pdo_sqlite')]
@@ -254,8 +254,8 @@ final class GeneratedIdentityTest extends TestCase
 		$intent = $session->create(['title' => 'draft'], $notes);
 
 		self::assertTrue($session->flush());
-		self::assertSame('0042', $intent->internalRecord()->get('note_key'));
-		self::assertSame(17, $intent->internalRecord()->get('db_stamp'));
+		self::assertSame('0042', $intent->internalRecord()->get('noteId'));
+		self::assertSame(17, $intent->internalRecord()->get('stamp'));
 	}
 
 	#[RequiresPhpExtension('pdo_sqlite')]

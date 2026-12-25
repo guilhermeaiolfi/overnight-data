@@ -8,13 +8,13 @@ use function array_diff;
 use function array_values;
 use function count;
 use LogicException;
-use ON\Data\ORM\Record\Record;
-use function ON\Data\ORM\Relation\zipRelationColumns;
+use ON\Data\Definition\Relation\FixedTargetRelationInterface;
 use ON\Data\ORM\Sync\CreatedDto;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\ORM\Write\Origin;
 use ON\Data\ORM\Write\RelationLink;
+use ON\Data\Record\Record;
 use WeakMap;
 
 /** @internal Binds synchronized provenance to the initial plan and its replacements for one flush. */
@@ -132,7 +132,7 @@ final class NestedCreations
 		$ownerCollection = $owner->collection();
 		$child = $link->target->collection;
 		$relation = $ownerCollection->getRelation($link->relation);
-		if ($relation === null || $relation->getCollection() !== $child || ! $child->hasPrimaryKey() || $relation->getWhere() !== []) {
+		if (! $relation instanceof FixedTargetRelationInterface || $relation->getCollection() !== $child || ! $child->hasPrimaryKey() || $relation->getWhere() !== []) {
 			return [];
 		}
 		$specs = array_values($relation->getForeignKeySpecs());
@@ -145,8 +145,8 @@ final class NestedCreations
 		) {
 			return [];
 		}
-		$keys = zipRelationColumns($child, $spec->owningFields, $ownerCollection, $spec->referencedFields);
-		$primaryKey = $ownerCollection->getPrimaryKeyColumns();
+		$keys = array_combine($spec->owningFields, $spec->referencedFields);
+		$primaryKey = $ownerCollection->getPrimaryKey();
 
 		return count($keys) === count($primaryKey) && array_diff($primaryKey, $keys) === [] ? $keys : [];
 	}

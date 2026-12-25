@@ -11,6 +11,7 @@ use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Field\Field;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\M2MRelation;
+use ON\Data\Definition\Relation\RelationPath;
 use ON\Data\Query\Condition\ConditionTag;
 use ON\Data\Query\FieldSourceInterface;
 use ON\Data\Query\JoinType;
@@ -185,7 +186,7 @@ final class ScopeTest extends TestCase
 		$authorRelation = $posts->getRelation('author');
 		$tagsRelation = $posts->getRelation('tags');
 		self::assertInstanceOf(M2MRelation::class, $tagsRelation);
-		self::assertSame([$tags, $postTags], $tagsRelation->getMembershipCollections());
+		self::assertSame([$tags, $postTags], (new RelationPath($tagsRelation))->membershipCollections());
 
 		$pivotScoped = ScopeSet::empty()->with(
 			$postTags,
@@ -238,7 +239,7 @@ final class ScopeTest extends TestCase
 		$m2mTarget = $incompleteRegistry->getCollection('labels');
 		$bareM2M = $incompleteM2M?->getRelation('labels');
 		self::assertInstanceOf(M2MRelation::class, $bareM2M);
-		self::assertSame([$m2mTarget], $bareM2M->getMembershipCollections());
+		self::assertSame([$m2mTarget], (new RelationPath($bareM2M))->membershipCollections());
 	}
 
 	private function makeRegistry(): Registry

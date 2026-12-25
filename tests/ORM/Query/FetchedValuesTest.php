@@ -1,0 +1,199 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tests\ON\Data\ORM\Query;
+
+use ON\Data\Definition\Definitions;
+use ON\Data\Mapper\Exception\MappingException;
+use ON\Data\ORM\Persistence\Session;
+use ON\Data\Query\SelectQuery;
+use ON\Data\Schema\ObjectSelection;
+use PHPUnit\Framework\Attributes\RequiresPhpExtension;
+use PHPUnit\Framework\Attributes\TestWith;
+use PHPUnit\Framework\TestCase;
+use RuntimeException;
+use Tests\ON\Data\Smoke\Support\SqliteMemoryHarness;
+
+#[RequiresPhpExtension('pdo_sqlite')]
+final class FetchedValuesTest extends TestCase
+{
+	#[TestWith([false, OrderLabel::class, 'REF-007', 'changed'])]
+	#[TestWith([true, OrderLabel::class, 'REF-007', 'changed'])]
+	#[TestWith([false, NumericOrder::class, 7, 8])]
+	#[TestWith([true, NumericOrder::class, 7, 8])]
+	public function testCanonicalCodeAndMappedBaselineSurviveNoOpAndRealEdit(bool $explicit, string $class, string|int $mapped, string|int $edit): void
+	{
+		[$query, $session, $db] = $this->fixture();
+		$query->select(...($explicit ? ['id', 'code'] : ['code']));
+		$order = $query->to($class)->writable($session)->fetchOne(1);
+		$tracked = $session->representations->trackedOf($order);
+		self::assertSame('007', $tracked->rootRecord()->get('code'));
+		self::assertSame(['id' => 1], $tracked->rootRecord()->primaryKeyMap());
+		self::assertSame($mapped, $order->code);
+		self::assertSame($mapped, $tracked->fieldBaseline['code']);
+		if (! $explicit) {
+			self::assertArrayNotHasKey('id', $tracked->fieldBaseline);
+		}
+
+		self::assertTrue($session->flush());
+		self::assertSame([], $db->sql->fetchAll('SELECT * FROM updates'));
+		self::assertSame('007', $tracked->rootRecord()->get('code'));
+		$order->code = $edit;
+		self::assertTrue($session->flush());
+		self::assertTrue($session->flush());
+		self::assertSame([['id' => 1, 'code' => (string) $edit]], $db->sql->fetchAll('SELECT * FROM updates'));
+	}
+
+	public function testDirectAliasesKeepFetchedIdentityWhenConstructorChangesBothFields(): void
+	{
+		[$query, $session, $db] = $this->fixture();
+		$query->select($query->id->as('number'), $query->code->as('label'));
+		[$order] = $query->orderBy($query->id->asc())->to(OrderSummary::class)->writable($session)->fetchAll();
+		$tracked = $session->representations->trackedOf($order);
+		self::assertSame(['number' => 101, 'label' => 'REF-007'], $tracked->fieldBaseline);
+		self::assertSame(['id' => 1, 'code' => '007'], $tracked->rootRecord()->fields());
+		self::assertNull($session->records()->find($query->getCollection()->getKey(101)));
+
+		$order->label = 'replacement';
+		self::assertTrue($session->flush());
+		self::assertSame([['id' => 1, 'code' => 'replacement']], $db->sql->fetchAll('SELECT * FROM updates'));
+	}
+
+	public function testGroupedFlatSourceDistinguishesNullableFieldFromMissingOwner(): void
+	{
+		[$query, $session, $db] = $this->fixture();
+		$query->select(new ObjectSelection('info', number: 'id', label: 'customer.code'));
+		[$one, $two, $three] = $query->orderBy($query->id->asc())->to(GroupedOrder::class)->writable($session)->fetchAll();
+
+		$first = $session->representations->trackedOf($one);
+		self::assertSame(['id' => 1], $first->rootRecord()->primaryKeyMap());
+		self::assertSame(['info.number' => 101, 'info.label' => 'REF-009'], $first->fieldBaseline);
+		self::assertSame('009', $first->recordForSourceKey('customer')->get('code'));
+		$second = $session->representations->trackedOf($two);
+		self::assertSame('missing', $second->fieldBaseline['info.label']);
+		self::assertArrayHasKey('code', $second->recordForSourceKey('customer')->fields());
+		self::assertNull($second->recordForSourceKey('customer')->get('code'));
+		self::assertSame('missing', $three->info->label);
+		self::assertNull($session->representations->trackedOf($three)->recordForSourceKey('customer'));
+
+		self::assertTrue($session->flush());
+		$two->info->label = 'new';
+		self::assertTrue($session->flush());
+		self::assertSame([['code' => '009'], ['code' => 'new']], $db->sql->fetchAll('SELECT code FROM customers ORDER BY id'));
+		self::assertSame([], $db->sql->fetchAll('SELECT * FROM updates'));
+	}
+
+	#[TestWith([false])]
+	#[TestWith([true])]
+	public function testNestedAndFlatBindingsShareTheUnmodifiedCustomer(bool $separate): void
+	{
+		[$query, $session, $db] = $this->fixture();
+		$customer = $query->customer;
+		$query->select($customer->code->as('customerCode'));
+		$customer->select($customer->id->as('number'), $customer->code->as('label'));
+		$separate ? $customer->separate() : $customer->join();
+
+		$order = $query->to(OrderWithCustomer::class)->writable($session)->fetchOne(1);
+		$parent = $session->representations->trackedOf($order);
+		$child = $session->representations->trackedOf($order->customer);
+		self::assertSame($parent->recordForSourceKey('customer'), $child->rootRecord());
+		self::assertSame(['id' => 10], $child->rootRecord()->primaryKeyMap());
+		self::assertSame('009', $child->rootRecord()->get('code'));
+		self::assertSame(9, $parent->fieldBaseline['customerCode']);
+		self::assertSame(['number' => 110, 'label' => 'REF-009'], $child->fieldBaseline);
+		$order->customer->label = '010';
+		self::assertTrue($session->flush());
+		self::assertSame(['code' => '010'], $db->fetchRow('SELECT code FROM customers WHERE id = 10'));
+		self::assertSame(10, $order->customerCode);
+	}
+
+	public function testFailedMappingDoesNotPublishAnySourceOrChangeAnEarlierBaseline(): void
+	{
+		[$query, $session, $db] = $this->fixture();
+		$query->select('code')->to(OrderLabel::class)->writable($session);
+		$order = $query->fetchOne(1);
+		$tracked = $session->representations->trackedOf($order);
+		$order->code = 'pending';
+		$db->exec("UPDATE orders SET external_code = 'fresh' WHERE id = 1");
+		$db->exec("UPDATE orders SET external_code = 'reject' WHERE id = 3");
+
+		try {
+			$query->orderBy($query->id->asc())->fetchAll();
+			self::fail('The last DTO should reject its code.');
+		} catch (MappingException $error) {
+			self::assertSame('Rejected code', $error->getPrevious()?->getMessage());
+		}
+		self::assertSame([$tracked->rootRecord()], $session->records()->recordsOf($query->getCollection()));
+		self::assertSame('007', $tracked->rootRecord()->get('code'));
+		self::assertSame(['code' => 'REF-007'], $tracked->fieldBaseline);
+		self::assertSame('pending', $order->code);
+	}
+
+	/** @return array{SelectQuery, Session, SqliteMemoryHarness} */
+	private function fixture(): array
+	{
+		$definitions = new Definitions();
+		$orders = $definitions->collection('orders')->primaryKey('id');
+		$orders->field('id', 'int');
+		$orders->field('code', 'string')->column('external_code');
+		$orders->field('customerId', 'int')->column('customer_id');
+		$orders->belongsTo('customer', 'customers')->innerKey('customerId')->outerKey('id');
+		$customers = $definitions->collection('customers')->primaryKey('id');
+		$customers->field('id', 'int');
+		$customers->field('code', 'string');
+		$registry = $definitions->build();
+
+		$db = SqliteMemoryHarness::create();
+		$db->exec('CREATE TABLE orders (id INTEGER PRIMARY KEY, external_code TEXT, customer_id INTEGER)');
+		$db->exec('CREATE TABLE customers (id INTEGER PRIMARY KEY, code TEXT)');
+		$db->exec('CREATE TABLE updates (id INTEGER, code TEXT)');
+		$db->exec('CREATE TRIGGER audit AFTER UPDATE ON orders BEGIN INSERT INTO updates VALUES (NEW.id, NEW.external_code); END');
+		$db->exec("INSERT INTO orders VALUES (1, '007', 10), (2, '008', 11), (3, '009', NULL)");
+		$db->exec("INSERT INTO customers VALUES (10, '009'), (11, NULL)");
+		$session = $db->database->session($registry);
+
+		return [$session->query($registry->getCollection('orders')), $session, $db];
+	}
+}
+
+final class OrderLabel
+{
+	public string $code;
+
+	public function __construct(string $code)
+	{
+		if ($code === 'reject') {
+			throw new RuntimeException('Rejected code');
+		}
+		$this->code = 'REF-' . $code;
+	}
+}
+
+final class NumericOrder
+{
+	public int $code;
+}
+
+final class OrderSummary
+{
+	public string $label;
+	public int $number;
+
+	public function __construct(int $number, ?string $label)
+	{
+		$this->number = 100 + $number;
+		$this->label = $label === null ? 'missing' : 'REF-' . $label;
+	}
+}
+
+final class GroupedOrder
+{
+	public OrderSummary $info;
+}
+
+final class OrderWithCustomer
+{
+	public int $customerCode;
+	public OrderSummary $customer;
+}

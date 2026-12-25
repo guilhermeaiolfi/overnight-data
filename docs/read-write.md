@@ -13,6 +13,8 @@ representation    →  sync            →  record state  →  flush  →  datab
 
 Reads produce a representation over record meaning. Writes push that representation back into record state, then project record state to the database. If those two collapse into “the object is the row,” identity, partial updates, nested graphs, and conflict detection all break.
 
+Writable mapping binds each child object to its input before the parent constructor runs. A constructor can reorder items even when two order items reference the same product. Tracking verifies that each mapped relation still contains the original objects exactly once, then uses the final order for its baseline. A replaced or missing child fails the read. This check applies only to fetched objects. External adoption continues to use supplied identities.
+
 ## Shared — both directions
 
 These exist before any fetch or flush. Every later step consults them.
@@ -38,6 +40,20 @@ Database → record meaning → user-facing object. Tracking is optional until t
 | R8 | Fold rows into the intended shape; hide identity-only columns | Joins multiply rows; separate queries arrive later. Hidden primary keys must exist for tracking but must not leak onto the user's object unless selected. |
 | R9 | Materialize the user-facing representation | Callers want arrays, `stdClass`, or DTOs — not a raw bag of columns. |
 | R10 | If writable: snapshot identity, values, and relation completeness on that same object | Without a baseline and load-knowledge (including restricted scope visibility), later sync cannot tell user-changed from never-loaded, or this object from a newer write of the same record. The object is not the source of truth — the snapshot is. |
+
+### Shared rows during assembly
+
+Each structured fetch uses a local `ReadBatch` to merge canonical logical fields by collection and declared key. Loaders can supply an ID and enrich it in a later pass. Missing and null are distinct. Conflicting aliases or repeated values fail before mapping. SQL expressions and the order of appearances belong to the projection. The two order items for one product can share its name while each keeps its own quantity and writer identity.
+
+Each level correlates its completed input against the actual parent records. Only matches feed child references and writable observations. A supplied owner key for `loadRelation()` is correlation input and cannot confirm that owner. Independent descendants run after the shared input has been released.
+
+Publication uses a separate session batch because the session must match already managed identities and exclude unselected or unreachable data. `FetchedRow` carries the selected sources before mapping. If a constructor turns `'007'` into `'REF-007'`, the record confirms `'007'` and the object's baseline keeps `'REF-007'`. An unchanged flush has no update to send.
+
+### Where a read ends
+
+- A plain `select('id', 'name')->fetchAll()` returns arrays directly. A nested selection first uses `RelationOutputProcessor` to group fields, render child lists, and keep private keys out of the result.
+- `to(Order::class)` maps the public values to DTOs. These objects need no session.
+- `to(Order::class)->writable($session)` also retains the logical values, exact mapped object and load coverage for each selected item. Two items can share the same product values and still have different quantities. The query builds `FetchedRow` entries for the object placements. `Session::track()` stages their logical values and the loader's private observations in one `ReadBatch`. Each placement retains its source slots so the hydrator can attach it directly to the published records. The batch never creates the object tree. It publishes each record once and attaches `TrackedRepresentation` to each mapped object in one atomic operation. If attachment fails, neither the new values nor the attachments survive.
 
 ## Writes
 

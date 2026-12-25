@@ -10,8 +10,7 @@ use ON\Data\Mapper\Exception\MappingException;
 use function ON\Data\Mapper\map;
 use ON\Data\Mapper\Mapping;
 use ON\Data\ORM\Exception\SyncException;
-use function ON\Data\ORM\Support\collectionFieldColumn;
-use ON\Data\Schema\RepresentationRelationSchema;
+use ON\Data\Schema\RelationNode;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Schema\RepresentationSource;
 use Throwable;
@@ -70,7 +69,7 @@ final class RepresentationReader
 	 */
 	public function readItems(
 		object $source,
-		RepresentationRelationSchema $schema,
+		RelationNode $schema,
 		callable $error,
 	): array {
 		$value = $this->readPath($source, $schema->getPath());
@@ -105,7 +104,7 @@ final class RepresentationReader
 	 */
 	public function readTarget(
 		object $source,
-		RepresentationRelationSchema $schema,
+		RelationNode $schema,
 		callable $error,
 	): ?object {
 		$value = $this->readPath($source, $schema->getPath());
@@ -125,7 +124,7 @@ final class RepresentationReader
 	 */
 	public function readRelatedObjects(
 		object $source,
-		RepresentationRelationSchema $schema,
+		RelationNode $schema,
 		callable $error,
 	): array {
 		if ($schema->shouldSkipWhenMissing() && $this->resolvePath($source, $schema->getPath())[0] === 'missing') {
@@ -215,7 +214,7 @@ final class RepresentationReader
 	public static function rootValues(RepresentationSchema $schema, array $properties): array
 	{
 		foreach ($schema->getSources() as $source) {
-			if ($source->isRoot()) {
+			if ($source->isRepresented()) {
 				return self::sourceValues($source, $properties);
 			}
 		}
@@ -241,13 +240,38 @@ final class RepresentationReader
 				continue;
 			}
 
-			$column = collectionFieldColumn($collection, $name);
+			$column = $name;
 			$value = $properties[$path];
 			if (array_key_exists($column, $values) && $values[$column] !== $value
 				&& ! (is_object($value) && is_object($values[$column]) && $values[$column] == $value)) {
 				throw new InvalidArgumentException("Projection aliases disagree on field '{$name}' of '{$collection->getName()}'.");
 			}
 			$values[$column] = $value;
+		}
+
+		return $values;
+	}
+
+	/** Index only declared groups. Literal dotted properties remain literal elsewhere. */
+	public function projectionValues(object|array $source, ?RepresentationSchema $schema): array
+	{
+		$values = is_array($source) ? $source : $this->propertiesOf($source);
+		foreach ($schema?->getGroupedPaths() ?? [] as $path => $segments) {
+			if (! $schema->hasField($path)) {
+				continue;
+			}
+			unset($values[$path]);
+			$value = $values;
+			foreach ($segments as $segment) {
+				if (is_object($value)) {
+					$value = $this->propertiesOf($value);
+				}
+				if (! is_array($value) || ! array_key_exists($segment, $value)) {
+					continue 2;
+				}
+				$value = $value[$segment];
+			}
+			$values[$path] = $value;
 		}
 
 		return $values;

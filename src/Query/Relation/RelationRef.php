@@ -5,21 +5,29 @@ declare(strict_types=1);
 namespace ON\Data\Query\Relation;
 
 use BackedEnum;
+use Closure;
 use InvalidArgumentException;
 use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Relation\FixedTargetRelationInterface;
 use ON\Data\Definition\Relation\RelationInterface;
+use ON\Data\Definition\Relation\RelationPath;
+use ON\Data\Definition\Relation\RelationTarget;
 use ON\Data\Query\CollectionMembersTrait;
 use ON\Data\Query\Condition\ConditionInterface;
 use ON\Data\Query\Condition\ConditionList;
 use ON\Data\Query\Condition\ConditionTag;
+use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Exception\RelationSelectionException;
+use ON\Data\Query\Exception\UnknownQueryMemberException;
 use ON\Data\Query\Expression\AliasedExpression;
+use ON\Data\Query\Expression\DeferredRef;
 use ON\Data\Query\Expression\FieldRef;
 use ON\Data\Query\Expression\StarExpression;
 use ON\Data\Query\Expression\ValueExpressionInterface;
 use ON\Data\Query\QuerySourceInterface;
 use ON\Data\Query\Relation\Loader\LoaderInterface;
+use ON\Data\Query\Relation\Loader\SqlLoaderInterface;
 use ON\Data\Query\Selection\SelectionList;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Query\Sort\Sort;
@@ -27,6 +35,10 @@ use ON\Data\Query\SourceMap;
 use ON\Data\Query\Tag\ConditionTaggableTrait;
 use ON\Data\Query\Tag\SelectionTaggableTrait;
 use ON\Data\Query\Tag\TagSet;
+use ON\Data\Schema\ComputedNode;
+use ON\Data\Schema\ObjectSelection;
+use ON\Data\Schema\ProjectionSelection;
+use ON\Data\Schema\RelationLoadKnowledge;
 
 final class RelationRef implements QuerySourceInterface
 {
@@ -34,9 +46,34 @@ final class RelationRef implements QuerySourceInterface
 	use ConditionTaggableTrait;
 	use SelectionTaggableTrait;
 
+	/** @var (Closure(SelectQuery): SelectQuery)|null */
+	private ?Closure $targetAccess = null;
+
+	/** @var array<string, DeferredRef> */
+	private array $deferred = [];
+
 	private ?LoaderInterface $loader = null;
 
 	private ?QuerySourceInterface $joinedSource = null;
+
+	/** @var list<array{RelationInterface, QuerySourceInterface}> */
+	private array $joinedSteps = [];
+
+	/** @internal */
+	public function bindJoinedStep(RelationInterface $role, QuerySourceInterface $source): void
+	{
+		$this->joinedSteps[] = [$role, $source];
+	}
+
+	/** @internal */
+	public function bindJoins(SourceMap $map): SourceMap
+	{
+		foreach ($this->joinedSteps as [$role, $source]) {
+			$map = $map->withIntermediate($this, $role, $map->remap($source));
+		}
+
+		return $map->with($this, $map->remap($this->getJoinedSource()));
+	}
 
 	private bool $selected = false;
 
@@ -66,8 +103,8 @@ final class RelationRef implements QuerySourceInterface
 	) {
 		$this->alias = $alias === $relation->getName() ? null : $alias;
 		if ($this->alias !== null) {
-			$owner = $parentRelation?->getCollection() ?? $query->getCollection();
-			if (! preg_match('/^[a-z_][a-z0-9_-]*$/iD', $this->alias) || $owner->hasField($this->alias) || $owner->hasRelation($this->alias)) {
+			$owner = $parentRelation?->getDefinition() ?? $query->getCollection();
+			if (! preg_match('/^[a-z_][a-z0-9_-]*$/iD', $this->alias) || $owner->resolveMember($this->alias) !== null) {
 				throw RelationSelectionException::invalidRelationAlias($this->alias);
 			}
 		}
@@ -81,9 +118,31 @@ final class RelationRef implements QuerySourceInterface
 		return $this->query;
 	}
 
+	public function getRelationPath(): RelationPath
+	{
+		return $this->relation->getRelationPath();
+	}
+
 	public function getDefinition(): RelationInterface
 	{
 		return $this->relation;
+	}
+
+	/** @internal Only on the inspected execution copy. */
+	public function deferTargetAccess(Closure $access): void
+	{
+		$this->targetAccess = $access;
+	}
+
+	/** @internal */
+	public function targetAccess(SelectQuery $target): SelectQuery
+	{
+		return $this->targetAccess === null ? $target : ($this->targetAccess)($target);
+	}
+
+	public function getFixedDefinition(): FixedTargetRelationInterface
+	{
+		return RelationTarget::requireFixed($this->relation);
 	}
 
 	public function getParentRelation(): ?self
@@ -175,6 +234,24 @@ final class RelationRef implements QuerySourceInterface
 		return $this->offset !== null;
 	}
 
+	public function hasPagination(): bool
+	{
+		return $this->getLimit() !== null || $this->hasOffset();
+	}
+
+	public function hasMembershipConstraints(): bool
+	{
+		return $this->getConditions() !== [] || $this->hasPagination();
+	}
+
+	/** Completeness relative to this relation's definition for the current execution. */
+	public function getLoadKnowledge(): RelationLoadKnowledge
+	{
+		return $this->hasMembershipConstraints() || $this->query->getScopeContext()->restrictsRelation($this->relation)
+			? RelationLoadKnowledge::Partial
+			: RelationLoadKnowledge::Full;
+	}
+
 	public function getParentSource(): QuerySourceInterface
 	{
 		return $this->parentRelation?->getJoinedSource()
@@ -183,7 +260,15 @@ final class RelationRef implements QuerySourceInterface
 
 	public function getJoinedSource(): QuerySourceInterface
 	{
-		return $this->joinedSource ??= $this->getLoader()->join($this);
+		if ($this->joinedSource !== null) {
+			return $this->joinedSource;
+		}
+		$loader = $this->getLoader();
+		if (! $loader instanceof SqlLoaderInterface) {
+			throw new RelationLoaderException("Loader for '{$this->getName()}' does not support joins.");
+		}
+
+		return $this->joinedSource = $loader->join($this);
 	}
 
 	public function hasJoinedSource(): bool
@@ -220,12 +305,15 @@ final class RelationRef implements QuerySourceInterface
 		if ($this->hasJoinedSource()) {
 			$joinedSource = $sources->remap($this->getJoinedSource());
 			$target->setJoinedSource($joinedSource);
+			foreach ($this->joinedSteps as [$role, $step]) {
+				$target->bindJoinedStep($role, $sources->remap($step));
+			}
 		}
 
+		$target->targetAccess = $this->targetAccess;
 		$target->visible($this->visible);
 
-		$target->selections->clear();
-		$target->selections->merge($this->selections->projectTo($sources));
+		$target->selections->rebindFrom($this->selections, $sources);
 		$target->selected = $this->selected;
 
 		$target->conditions->clear();
@@ -258,7 +346,7 @@ final class RelationRef implements QuerySourceInterface
 
 	public function getCollection(): CollectionInterface
 	{
-		return $this->getDefinition()->getCollection();
+		return $this->getRelationPath()->destination ?? throw new LogicException("Relation '{$this->getName()}' requires a source row to resolve its target.");
 	}
 
 	public function getName(): string
@@ -324,12 +412,12 @@ final class RelationRef implements QuerySourceInterface
 
 	public function field(string $name): FieldRef
 	{
-		return $this->resolveCollectionField($this->getCollection(), $name);
+		return $this->referenceField($this->relation, $name);
 	}
 
 	public function relation(string $name, ?string $as = null): self
 	{
-		return $this->resolveCollectionRelation($this->getCollection(), $name, $as);
+		return $this->referenceNamedRelation($this->relation, $name, $as);
 	}
 
 	public function all(): StarExpression
@@ -355,7 +443,7 @@ final class RelationRef implements QuerySourceInterface
 	 * matching {@see SelectQuery::select()}'s handling of bare RelationRefs.
 	 * Any scalar/value argument replaces this level's scalar projection.
 	 */
-	public function select(string|ValueExpressionInterface|AliasedExpression|StarExpression|self ...$expressions): self
+	public function select(string|ValueExpressionInterface|AliasedExpression|StarExpression|self|ComputedNode|DeferredRef|ObjectSelection ...$expressions): self
 	{
 		$this->assertSelectable();
 
@@ -381,7 +469,7 @@ final class RelationRef implements QuerySourceInterface
 	 */
 	public function selectTagged(
 		BackedEnum|string|array|TagSet $tags,
-		string|ValueExpressionInterface|AliasedExpression|StarExpression|self ...$expressions,
+		string|ValueExpressionInterface|AliasedExpression|StarExpression|self|ComputedNode|DeferredRef|ObjectSelection ...$expressions,
 	): self {
 		$this->assertSelectable();
 
@@ -405,8 +493,8 @@ final class RelationRef implements QuerySourceInterface
 	}
 
 	/**
-	 * @param list<string|ValueExpressionInterface|AliasedExpression|StarExpression|self> $expressions
-	 * @return list<ValueExpressionInterface|AliasedExpression|StarExpression>
+	 * @param list<string|ValueExpressionInterface|AliasedExpression|StarExpression|self|ComputedNode|DeferredRef|ObjectSelection> $expressions
+	 * @return list<ValueExpressionInterface|AliasedExpression|StarExpression|ComputedNode|DeferredRef|ObjectSelection>
 	 */
 	private function normalizeSelectExpressions(array $expressions): array
 	{
@@ -414,6 +502,21 @@ final class RelationRef implements QuerySourceInterface
 		$seenOwnFields = [];
 
 		foreach ($expressions as $expression) {
+			if (is_string($expression)) {
+				if (trim($expression) === '' || in_array('', explode('.', $expression), true)) {
+					throw RelationSelectionException::invalidRelationFieldName($this->getPath(), $expression);
+				}
+				$name = $expression;
+
+				try {
+					$expression = $this->resolvePath($name);
+				} catch (UnknownQueryMemberException) {
+					throw RelationSelectionException::unknownRelationField($this->getPath(), $name);
+				}
+				if ($expression instanceof FieldRef && $expression->getSource() !== $this) {
+					$expression = $expression->as($name);
+				}
+			}
 			if ($expression instanceof self) {
 				if ($expression->getQuery() !== $this->query) {
 					throw RelationSelectionException::foreignQueryRelation($expression, $this->query);
@@ -426,15 +529,11 @@ final class RelationRef implements QuerySourceInterface
 				continue;
 			}
 
-			if (is_string($expression)) {
-				$fieldName = $this->normalizeOwnFieldName($expression);
-
-				if (isset($seenOwnFields[$fieldName])) {
-					continue;
-				}
-
-				$seenOwnFields[$fieldName] = true;
-				$normalized[] = $this->field($fieldName)->as($fieldName);
+			if ($expression instanceof DeferredRef && $expression->getSource() !== $this) {
+				throw RelationSelectionException::invalidRelationFieldReference($this->getPath(), $expression->getSelectionKey());
+			}
+			if ($expression instanceof ProjectionSelection || $expression instanceof DeferredRef) {
+				$normalized[] = $expression;
 
 				continue;
 			}
@@ -595,9 +694,9 @@ final class RelationRef implements QuerySourceInterface
 		return $this;
 	}
 
-	public function __get(string $name): FieldRef|self
+	public function __get(string $name): FieldRef|DeferredRef|self
 	{
-		return $this->resolveCollectionMember($this->getCollection(), $name);
+		return $this->referenceMember($this->relation, $name);
 	}
 
 	/**
@@ -645,19 +744,6 @@ final class RelationRef implements QuerySourceInterface
 		}
 
 		return $expression;
-	}
-
-	private function normalizeOwnFieldName(string $fieldName): string
-	{
-		if (trim($fieldName) === '') {
-			throw RelationSelectionException::invalidRelationFieldName($this->getPath(), $fieldName);
-		}
-
-		if (! $this->getCollection()->hasField($fieldName)) {
-			throw RelationSelectionException::unknownRelationField($this->getPath(), $fieldName);
-		}
-
-		return $this->getCollection()->getField($fieldName)->getName();
 	}
 
 	public function getLoader(): LoaderInterface

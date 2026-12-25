@@ -116,7 +116,7 @@ final class PrimaryKeyAndKeyTest extends TestCase
 			$collection = $registry->getCollection('items');
 			self::assertNotNull($collection);
 			self::assertSame('first_id', $collection->getFields()->get('alias')->getColumn());
-			self::assertSame(['first_id' => 1, 'second_id' => 2], $collection->getKey(['a' => 1, 'b' => 2])->getColumnValues());
+			self::assertSame(['a' => 1, 'b' => 2], $collection->getKey(['a' => 1, 'b' => 2])->getValues());
 		}
 	}
 
@@ -142,8 +142,9 @@ final class PrimaryKeyAndKeyTest extends TestCase
 
 		self::assertSame(['id' => 10], $users->getKey(10)->getValues());
 		self::assertSame(['id' => 11], $users->getKey(['id' => 11])->getValues());
-		self::assertSame(['id' => 12], $users->getKey(['user_id' => 12])->getValues());
 		self::assertSame(['id' => 13], $users->getKey([13])->getValues());
+		$this->expectException(InvalidPrimaryKeyException::class);
+		$users->getKey(['user_id' => 12]);
 	}
 
 	public function testCompositeKeyCanonicalizesInputAndAccessors(): void
@@ -157,7 +158,7 @@ final class PrimaryKeyAndKeyTest extends TestCase
 		$postUser = $definitions->build()->getCollection('post_user');
 		self::assertNotNull($postUser);
 
-		$key = $postUser->getKey(['user_ref' => 4, 'post_id' => 10]);
+		$key = $postUser->getKey(['user_id' => 4, 'post_id' => 10]);
 
 		self::assertInstanceOf(Key::class, $key);
 		self::assertSame(['post_id' => 10, 'user_id' => 4], $key->getValues());
@@ -247,13 +248,8 @@ final class PrimaryKeyAndKeyTest extends TestCase
 			['id' => 10],
 			$collection->getKeyFromRecord(['id' => 10, 'user_id' => 10, 'name' => 'Alice'])->getValues()
 		);
-		self::assertSame(
-			['id' => 10],
-			$collection->getKeyFromRecord(['user_id' => 10, 'name' => 'Alice'])->getValues()
-		);
-
 		$this->expectException(InvalidPrimaryKeyException::class);
-		$collection->getKeyFromRecord(['name' => 'Alice'], false);
+		$collection->getKeyFromRecord(['user_id' => 10, 'name' => 'Alice']);
 	}
 
 	public function testEquivalentKeysCompareEqualAcrossRegistryRoundTripAndRebind(): void

@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace ON\Data\ORM\Reconciliation;
 
-use ON\Data\ORM\Record\Record;
+use ON\Data\Record\Record;
 use WeakReference;
 
 /**

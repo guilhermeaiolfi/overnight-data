@@ -5,9 +5,9 @@ declare(strict_types=1);
 namespace ON\Data\Query\Schema;
 
 use InvalidArgumentException;
-use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\Query\Exception\RelationSelectionException;
+use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Expression\AliasedExpression;
+use ON\Data\Query\Expression\DeferredRef;
 use ON\Data\Query\Expression\FieldRef;
 use ON\Data\Query\Expression\StarExpression;
 use ON\Data\Query\Expression\ValueExpressionInterface;
@@ -15,13 +15,15 @@ use ON\Data\Query\Join;
 use ON\Data\Query\QuerySourceInterface;
 use ON\Data\Query\Relation\LoadBranch;
 use ON\Data\Query\Relation\RelationRef;
-use ON\Data\Query\Selection\SelectionItem;
 use ON\Data\Query\SelectQuery;
+use ON\Data\Schema\AbstractRelationNode;
+use ON\Data\Schema\DeferredRelationNode;
 use ON\Data\Schema\Exception\InvalidSchemaException;
-use ON\Data\Schema\RelationLoadKnowledge;
-use ON\Data\Schema\RepresentationExpressionSchema;
-use ON\Data\Schema\RepresentationFieldSchema;
-use ON\Data\Schema\RepresentationRelationSchema;
+use ON\Data\Schema\ExpressionNode;
+use ON\Data\Schema\FieldNode;
+use ON\Data\Schema\ProjectionSelection;
+use ON\Data\Schema\RelationNode;
+use ON\Data\Schema\RepresentationNode;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Schema\SchemaFields;
 
@@ -29,114 +31,171 @@ use ON\Data\Schema\SchemaFields;
  * Compiles a SelectQuery selection graph into a structural RepresentationSchema
  * (result shape: public paths plus implicit source identities).
  *
- * Does not mutate the query. Join/correlation keys stay on loaders
- * ({@see LoadBranch::requireFields()}). Hidden source primary keys are Implicit
+ * Keeps the selection lists editable. Origins supply structural keys before loaders
+ * add strategy-specific requirements via {@see LoadBranch::requireFields()}.
+ * Hidden source primary keys are Implicit
  * fields; non-root identities use a source-qualified path (`company.id`).
  */
 final class QueryRepresentationSchemaCompiler
 {
-	public function compile(SelectQuery $query, bool $forWrite = true): RepresentationSchema
+	public function compile(SelectQuery $query): RepresentationSchema
 	{
-		return $this->compileLevel($query, $forWrite);
+		return $this->compileLevel($query);
 	}
 
-	private function compileLevel(SelectQuery|RelationRef $level, bool $forWrite): RepresentationSchema
+	private function compileLevel(SelectQuery|RelationRef $level): RepresentationSchema
+	{
+		$selections = $level->getSelections();
+		$resolved = $selections->resolvedProjection();
+		$children = [];
+		foreach ($level->getRelationRefs() as $child) {
+			if ($child->hasSelectedSubtree()) {
+				$children[] = $this->compileRelation($level, $child, $resolved);
+			}
+		}
+
+		if ($resolved !== null && $resolved->getRelationNodes() === $children) {
+			return $resolved;
+		}
+
+		$schema = $resolved?->copyScalarSelections() ?? $this->compileScalars($level);
+		foreach ($children as $node) {
+			$schema->addRelation($node);
+		}
+		$schema->finishProjection();
+		$selections->bindProjection($schema);
+
+		return $schema;
+	}
+
+	private function compileRelation(
+		SelectQuery|RelationRef $level,
+		RelationRef $child,
+		?RepresentationSchema $resolved,
+	): AbstractRelationNode {
+		$name = $child->getName();
+		$origin = $level instanceof RelationRef ? $level->getDefinition() : null;
+		if ($child->getRelationPath()->destination === null) {
+			$deferred = $this->deferredPaths($child);
+			$node = $resolved?->hasDeferredRelation($name) ? $resolved->getDeferredRelation($name) : null;
+			if ($node !== null
+				&& $node->getDefinition() === $child->getDefinition()
+				&& $node->isVisible() === $child->isVisible()
+				&& $node->requiresQueryConstraints() === $child->hasMembershipConstraints()
+				&& $node->getDeferredPaths() === $deferred) {
+				return $node;
+			}
+
+			return new DeferredRelationNode(
+				$name,
+				$level->getCollection(),
+				$child->getDefinition()->getName(),
+				$deferred,
+				requiresQueryConstraints: $child->hasMembershipConstraints(),
+				visible: $child->isVisible(),
+				origin: $origin,
+			);
+		}
+
+		$relatedSchema = $this->compileLevel($child);
+		$node = $resolved?->hasRelation($name) ? $resolved->getRelation($name) : null;
+		if ($node !== null
+			&& $node->getDefinition() === $child->getDefinition()
+			&& $node->isVisible() === $child->isVisible()
+			&& $node->hasScalarSelection() === $child->isSelected()
+			&& $node->requiresQueryConstraints() === $child->hasMembershipConstraints()
+			&& $node->getRelatedSchema() === $relatedSchema) {
+			return $node;
+		}
+
+		return new RelationNode(
+			$name,
+			$level->getCollection(),
+			$child->getDefinition()->getName(),
+			$relatedSchema,
+			requiresQueryConstraints: $child->hasMembershipConstraints(),
+			visible: $child->isVisible(),
+			hasScalarSelection: $child->isSelected(),
+			origin: $origin,
+		);
+	}
+
+	private function compileScalars(SelectQuery|RelationRef $level): RepresentationSchema
 	{
 		$collection = $level->getCollection();
-		$schema = new RepresentationSchema($collection);
+		$relation = $level instanceof RelationRef ? $level->getDefinition() : null;
+		$schema = new RepresentationSchema($collection, origin: $relation);
 
 		if ($level instanceof RelationRef && $level->hasAliasedPath()) {
 			$schema->markReadOnly();
 		}
 
 		foreach ($level->getSelections()->getAll() as $selection) {
+			$selection->assertSource($level);
 			$expression = $selection->getExpression();
+
+			if ($expression instanceof ProjectionSelection) {
+				$schema->addSelection($expression);
+
+				continue;
+			}
 
 			if ($expression instanceof StarExpression) {
 				if ($expression->getSource() === $level) {
-					$this->addFields($schema, SchemaFields::defaultFields($collection));
+					$this->addFields($schema, SchemaFields::defaultFields($collection, $relation));
 				}
 
 				continue;
 			}
 
-			$publicPath = $selection->getSelectionKey();
-			$inner = $expression instanceof AliasedExpression
-				? $expression->getExpression()
-				: $expression;
-
-			if ($expression instanceof AliasedExpression) {
-				$publicPath = $expression->getAlias();
-			}
-
-			if ($inner instanceof FieldRef) {
-				$field = $this->fieldFromFieldRef($schema, $level, $inner, $publicPath, $forWrite);
-				if ($field instanceof RepresentationFieldSchema) {
+			$path = $selection->getSelectionKey();
+			$ref = $selection->getFieldRef();
+			if ($ref !== null) {
+				$field = $this->fieldFromFieldRef($schema, $level, $ref, $path);
+				if ($field !== null) {
 					$this->addFields($schema, [$field]);
 				}
 
 				continue;
 			}
 
-			$compiledExpression = $this->expressionFromSelection($level, $selection);
-			if ($compiledExpression instanceof RepresentationExpressionSchema) {
-				$this->addExpressions($schema, [$compiledExpression]);
+			$value = $expression instanceof AliasedExpression ? $expression->getExpression() : $expression;
+			$existing = $this->directBinding($schema, $path);
+			if ($value instanceof ValueExpressionInterface && $path !== '' && ! $existing instanceof ExpressionNode && ! $existing instanceof FieldNode) {
+				$schema->addExpression(new ExpressionNode($path, $value, $level));
 			}
-		}
-
-		SchemaFields::assemblePrimaryKeyFields($schema, $collection);
-		SchemaFields::assembleFlatSourcePrimaryKeys($schema);
-
-		foreach ($level->getRelationRefs() as $child) {
-			if (! $child->hasSelectedSubtree()) {
-				continue;
-			}
-
-			if ($forWrite && $child->getAlias() !== null) {
-				throw RelationSelectionException::aliasRequiresReadOnlyQuery($child);
-			}
-
-			$relatedSchema = $this->compileLevel($child, $forWrite);
-			$schema->addRelation(new RepresentationRelationSchema(
-				$child->getName(),
-				$collection,
-				$child->getDefinition()->getName(),
-				$relatedSchema,
-				loadKnowledge: $this->loadKnowledgeFor($child),
-				visible: $child->isVisible(),
-				hasScalarSelection: $child->isSelected(),
-			));
 		}
 
 		return $schema;
 	}
 
-	/**
-	 * Query relation selections are Full when they load the association as defined.
-	 * Any relation-level where / limit / offset means a subset -> Partial.
-	 * Order and field lists do not affect membership completeness.
-	 */
-	private function loadKnowledgeFor(RelationRef $relation): RelationLoadKnowledge
+	/** @return list<string> */
+	private function deferredPaths(RelationRef $relation): array
 	{
-		if (
-			$relation->getConditions() !== []
-			|| $relation->getLimit() !== null
-			|| $relation->hasOffset()
-			|| $relation->getQuery()->getScopeContext()->restrictsRelation($relation->getDefinition())
-		) {
-			return RelationLoadKnowledge::Partial;
+		$items = $relation->getSelections()->getAll();
+		$only = count($items) === 1 ? $items[0]->getExpression() : null;
+		if ($only instanceof StarExpression && $only->getSource() === $relation) {
+			return [];
+		}
+		$paths = [];
+		foreach ($items as $item) {
+			$selection = $item->getExpression();
+			if (! $selection instanceof DeferredRef || $selection->getSource() !== $relation) {
+				throw new RelationLoaderException("Dynamic relation '{$relation->getName()}' requires field paths or its default selection.");
+			}
+			$paths[] = $selection->getSelectionKey();
 		}
 
-		return RelationLoadKnowledge::Full;
+		return $paths;
 	}
 
 	/**
-	 * @param list<RepresentationFieldSchema> $fields
+	 * @param list<FieldNode> $fields
 	 */
 	private function addFields(RepresentationSchema $schema, array $fields): void
 	{
 		foreach ($fields as $field) {
-			if ($schema->hasField($field->getPath())) {
+			if ($this->directBinding($schema, $field->getPath()) instanceof FieldNode) {
 				continue;
 			}
 
@@ -144,18 +203,10 @@ final class QueryRepresentationSchemaCompiler
 		}
 	}
 
-	/**
-	 * @param list<RepresentationExpressionSchema> $expressions
-	 */
-	private function addExpressions(RepresentationSchema $schema, array $expressions): void
+	/** A literal alias that collides with a grouped child must reach duplicate-path validation. */
+	private function directBinding(RepresentationSchema $schema, string $path): ?RepresentationNode
 	{
-		foreach ($expressions as $expression) {
-			if ($schema->hasExpression($expression->getPath()) || $schema->hasPath($expression->getPath())) {
-				continue;
-			}
-
-			$schema->addExpression($expression);
-		}
+		return isset($schema->getGroupedPaths()[$path]) ? null : ($schema->getBindings()[$path] ?? null);
 	}
 
 	private function fieldFromFieldRef(
@@ -163,67 +214,35 @@ final class QueryRepresentationSchemaCompiler
 		SelectQuery|RelationRef $level,
 		FieldRef $fieldRef,
 		string $publicPath,
-		bool $forWrite,
-	): ?RepresentationFieldSchema {
+	): ?FieldNode {
 		$source = $fieldRef->getSource();
 		if ($source instanceof Join) {
 			return null;
 		}
-
-		[$collection, $sourcePath] = $this->resolveFieldSource($level, $source);
-
-		if ($source instanceof RelationRef && $source->hasAliasedPath()) {
-			if ($forWrite) {
-				throw RelationSelectionException::aliasRequiresReadOnlyQuery($source);
-			}
-			$schema->markReadOnly();
-		}
-
-		return new RepresentationFieldSchema(
-			$publicPath,
-			$collection,
-			$fieldRef->getName(),
-			writable: true,
-			sourcePath: $sourcePath,
-		);
-	}
-
-	private function expressionFromSelection(
-		SelectQuery|RelationRef $level,
-		SelectionItem $selection,
-	): ?RepresentationExpressionSchema {
-		$expression = $selection->getExpression();
-		$publicPath = $selection->getSelectionKey();
-
-		if ($expression instanceof AliasedExpression) {
-			$publicPath = $expression->getAlias();
-			$expression = $expression->getExpression();
-		}
-
-		if (! $expression instanceof ValueExpressionInterface || $publicPath === '') {
-			return null;
-		}
-
-		return new RepresentationExpressionSchema($publicPath, $expression, $level);
-	}
-
-	/**
-	 * @return array{0: CollectionInterface, 1: list<string>}
-	 */
-	private function resolveFieldSource(SelectQuery|RelationRef $level, object $source): array
-	{
 		if (! $source instanceof QuerySourceInterface) {
 			throw new InvalidArgumentException('Projection field sources must be query sources.');
 		}
-
-		if ($source === $level) {
-			return [$level->getCollection(), []];
+		if ($source !== $level && (! $source instanceof RelationRef || ! $source->isUnder($level))) {
+			throw new InvalidSchemaException('Cannot resolve projection source because it does not belong to this query level.');
 		}
 
-		if ($source instanceof RelationRef && $source->isUnder($level)) {
-			return [$source->getCollection(), $source->relativeTo($level)];
+		if ($source instanceof RelationRef && $source->hasAliasedPath()) {
+			$schema->markReadOnly();
 		}
 
-		throw new InvalidSchemaException('Cannot resolve projection source because it does not belong to this query level.');
+		return self::bindReference($level, $fieldRef, $publicPath);
+	}
+
+	/** @internal Bind a field on its own query level, including when verifying a reopened selection. */
+	public static function bindReference(SelectQuery|RelationRef $level, FieldRef $fieldRef, string $publicPath): FieldNode
+	{
+		$references = [];
+		for ($cursor = $fieldRef->getSource(); $cursor instanceof RelationRef && $cursor !== $level; $cursor = $cursor->getParentRelation()) {
+			array_unshift($references, [$cursor->getDefinition(), $cursor->getName()]);
+		}
+
+		$origin = $level instanceof RelationRef ? $level->getDefinition() : null;
+
+		return SchemaFields::bindField($level->getCollection(), $origin, $fieldRef->getField(), $publicPath, $references);
 	}
 }

@@ -8,8 +8,10 @@ use InvalidArgumentException;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use ON\Data\ORM\Persistence\Session;
-use ON\Data\Schema\RepresentationFieldSchema;
-use ON\Data\Schema\RepresentationRelationSchema;
+use ON\Data\Schema\Exception\InvalidSchemaException;
+use ON\Data\Schema\FieldNode;
+use ON\Data\Schema\RelationNode;
+use ON\Data\Schema\RelationSelection;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Database\Database;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
@@ -51,7 +53,7 @@ final class NestedArrayWriteTest extends TestCase
 				['text' => 'First', 'replies' => [['text' => 'Nested']]],
 				['text' => 'Second'],
 			],
-			'settings' => ['theme' => 'dark'],
+			'preferences' => ['theme' => 'dark'],
 		], $registry->getCollection('users'))->identity(2);
 
 		self::assertTrue($session->flush());
@@ -67,8 +69,8 @@ final class NestedArrayWriteTest extends TestCase
 		[$db, $registry] = $this->fixture();
 		$users = $registry->getCollection('users');
 		$schema = new RepresentationSchema($users);
-		$schema->addField(new RepresentationFieldSchema('name', $users, 'displayName'));
-		$schema->addField(new RepresentationFieldSchema('label', $users, 'displayName', writable: false));
+		$schema->addField(new FieldNode('name', $users, 'displayName'));
+		$schema->addField(new FieldNode('label', $users, 'displayName', writable: false));
 		$session = new Session($db, $registry);
 		$session->update(['name' => 'Alice', 'label' => 'ALICE'], $schema)->identity(1);
 
@@ -85,13 +87,13 @@ final class NestedArrayWriteTest extends TestCase
 		$target = $nested ? $registry->getCollection('profiles') : $users;
 		$field = $nested ? 'bio' : 'displayName';
 		$schema = new RepresentationSchema($target);
-		$schema->addField(new RepresentationFieldSchema('first', $target, $field));
-		$schema->addField(new RepresentationFieldSchema('second', $target, $field));
+		$schema->addField(new FieldNode('first', $target, $field));
+		$schema->addField(new FieldNode('second', $target, $field));
 		$values = ['first' => null, 'second' => 'conflict'];
 		if ($nested) {
 			$child = $schema;
 			$schema = new RepresentationSchema($users);
-			$schema->addRelation(new RepresentationRelationSchema('profile', $users, 'profile', $child));
+			$schema->addRelation(new RelationNode('profile', $users, 'profile', $child));
 			$values = ['profile' => $values];
 		}
 		$session = new Session($db, $registry);
@@ -114,13 +116,55 @@ final class NestedArrayWriteTest extends TestCase
 		$profiles = $registry->getCollection('profiles');
 		$root = new RepresentationSchema($users);
 		$child = new RepresentationSchema($profiles);
-		$child->addField(new RepresentationFieldSchema('description', $profiles, 'bio'));
-		$root->addRelation(new RepresentationRelationSchema('details', $users, 'profile', $child));
+		$child->addField(new FieldNode('description', $profiles, 'bio'));
+		$root->addRelation(new RelationNode('details', $users, 'profile', $child));
 		$session = new Session($db, $registry);
 		$session->create(['details' => ['description' => 'New']], $root)->identity(2);
 
 		self::assertTrue($session->flush());
 		self::assertSame(['bio' => 'New'], $db->fetchOne('SELECT bio FROM profiles WHERE user_id = 2'));
+	}
+
+	public function testCreateAllowsSingleManualRenameViaRelationSelection(): void
+	{
+		[$db, $registry] = $this->fixture();
+		$users = $registry->getCollection('users');
+		$schema = new RepresentationSchema($users, [
+			'details' => new RelationSelection('profile', ['description' => 'bio']),
+		]);
+		$session = new Session($db, $registry);
+		$session->create(['details' => ['description' => 'ViaSelection']], $schema)->identity(2);
+
+		self::assertTrue($session->flush());
+		self::assertSame(['bio' => 'ViaSelection'], $db->fetchOne('SELECT bio FROM profiles WHERE user_id = 2'));
+	}
+
+	public function testWritableAdmissionRejectsDuplicateMappingsOfSameRelation(): void
+	{
+		[$db, $registry] = $this->fixture();
+		$users = $registry->getCollection('users');
+		$session = new Session($db, $registry);
+
+		foreach ([
+			new RepresentationSchema($users, [
+				'profile' => ['bio'],
+				'details' => new RelationSelection('profile', ['bio']),
+			]),
+			new RepresentationSchema($users, [
+				'first' => new RelationSelection('profile', ['bio']),
+				'second' => new RelationSelection('profile', ['bio']),
+			]),
+		] as $schema) {
+			try {
+				$session->create(['first' => ['bio' => 'A'], 'second' => ['bio' => 'B']], $schema)->identity(2);
+				self::fail('Duplicate relation mappings must be rejected for writes.');
+			} catch (InvalidSchemaException $error) {
+				self::assertStringContainsString("cannot map relation 'profile' more than once", $error->getMessage());
+			}
+		}
+
+		self::assertNull($db->fetchOne('SELECT id FROM users WHERE id = 2'));
+		self::assertNull($db->fetchOne('SELECT id FROM profiles WHERE user_id = 2'));
 	}
 
 	public function testCreateDoesNotInferAChildWriteFromAnAssignedPrimaryKey(): void
@@ -140,13 +184,13 @@ final class NestedArrayWriteTest extends TestCase
 		self::assertSame(['bio' => 'Old'], $db->fetchOne('SELECT bio FROM profiles WHERE user_id = 1'));
 	}
 
-	public function testScalarAndJsonColumnsTakePrecedenceOverNamedRelations(): void
+	public function testLogicalFieldsRemainDistinctFromRelationsNamedAfterColumns(): void
 	{
 		[$db, $registry] = $this->fixture();
 		$session = new Session($db, $registry);
 		$users = $registry->getCollection('users');
-		$session->update(['id' => 1, 'nickname' => 'Ada', 'settings' => ['theme' => 'dark']], $users);
-		$session->update(['nickname' => 'Grace'], $users)->identity(1);
+		$session->update(['userId' => 1, 'displayName' => 'Ada', 'preferences' => ['theme' => 'dark']], $users);
+		$session->update(['displayName' => 'Grace'], $users)->identity(1);
 
 		self::assertTrue($session->flush());
 		self::assertSame(['id' => 1, 'nickname' => 'Grace', 'settings' => '{"theme":"dark"}'], $db->fetchOne('SELECT * FROM users WHERE id = 1'));

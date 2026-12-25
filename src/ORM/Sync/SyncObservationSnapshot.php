@@ -8,6 +8,7 @@ use function array_key_exists;
 use function array_values;
 use function is_array;
 use LogicException;
+use ON\Data\Record\Record;
 use WeakMap;
 
 /**
@@ -77,6 +78,22 @@ final class SyncObservationSnapshot implements SyncObservation
 		$this->assertOpen();
 		$this->relations[$dto] ??= [];
 		$this->relations[$dto][$relationPath] = is_array($value) ? array_values($value) : $value;
+	}
+
+	/** @var array<int, array<string, list<Record>>> */
+	private array $replacements = [];
+
+	/** @param list<Record> $targets */
+	public function recordReplacement(Record $owner, string $relation, array $targets): void
+	{
+		$this->assertOpen();
+		$this->replacements[spl_object_id($owner)][$relation] = $targets;
+	}
+
+	/** @return list<Record>|null */
+	public function replacementOrder(Record $owner, string $relation): ?array
+	{
+		return $this->replacements[spl_object_id($owner)][$relation] ?? null;
 	}
 
 	public function hasScalar(object $dto, string $path): bool

@@ -60,12 +60,26 @@ final class DtoDrivenQueryProjectionTest extends TestCase
 
 		self::assertTrue($schema->hasRelation('posts'));
 		$postsRelation = $schema->getRelation('posts');
-		self::assertSame(RelationLoadKnowledge::Full, $postsRelation->getLoadKnowledge());
+		self::assertFalse($postsRelation->requiresQueryConstraints());
 		self::assertSame(['id', 'title', 'authorName'], $postsRelation->getRelatedSchema()->getPublicScalarPaths());
 		self::assertSame(['author.id'], $postsRelation->getRelatedSchema()->getImplicitScalarPaths());
 
 		self::assertFalse($schema->hasPath('internalTag'));
 		self::assertFalse($schema->hasPath('selected'));
+	}
+
+	public function testDtoCompilerSealsEveryLevelIncludingUntypedRelations(): void
+	{
+		$users = $this->makeRegistry()->getCollection('users');
+		$schema = (new ClassRepresentationSchemaCompiler())->compile($users, DtoUserWithRawPosts::class);
+		foreach ([$schema, $schema->getRelation('posts')->getRelatedSchema()] as $level) {
+			try {
+				$level->markReadOnly();
+				self::fail('A compiled projection should be immutable.');
+			} catch (InvalidSchemaException $e) {
+				self::assertStringContainsString('immutable', $e->getMessage());
+			}
+		}
 	}
 
 	public function testCompilerSupportsUntypedRelationDefaultVisibleFields(): void
@@ -366,10 +380,16 @@ final class DtoDrivenQueryProjectionTest extends TestCase
 		self::assertInstanceOf(DtoUserCard::class, $card);
 		self::assertCount(1, $card->posts);
 		self::assertSame('Engine', $card->posts[0]->title);
-		self::assertSame(
-			RelationLoadKnowledge::Partial,
-			$query->getFetchSchema()?->getRelation('posts')->getLoadKnowledge(),
-		);
+		self::assertSame(RelationLoadKnowledge::Partial, $query->posts->getLoadKnowledge());
+	}
+
+	public function testDirectSelectionsAlongsideTheDefaultPreventDtoInference(): void
+	{
+		$query = query($this->makeRegistry()->getCollection('users'));
+		$query->getSelections()->add($query->name->as('display'));
+		$query->to(DtoUserSummary::class);
+		self::assertTrue($query->projection()->hasField('display'));
+		self::assertTrue($query->projection()->hasField('email'));
 	}
 
 	#[RequiresPhpExtension('pdo_sqlite')]

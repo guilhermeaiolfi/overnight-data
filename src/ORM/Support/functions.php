@@ -4,12 +4,11 @@ declare(strict_types=1);
 
 namespace ON\Data\ORM\Support;
 
-use function array_values;
-use function implode;
 use function in_array;
 use InvalidArgumentException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\ORM\Write\FieldRef;
+use ON\Data\Record\ValueRef;
 use ON\Database\Query\Condition\ConditionInterface;
 use ON\Database\Query\Expression\ColumnExpr;
 use ON\Database\Query\Expression\ValueExpressionInterface;
@@ -19,67 +18,29 @@ use function sprintf;
 /** Mapeia nome de campo lógico da CollectionInterface para nome de coluna física. */
 function collectionFieldColumn(CollectionInterface $collection, string $fieldName): string
 {
-	return $collection->hasField($fieldName)
-		? $collection->getFields()->get($fieldName)->getColumn()
-		: $fieldName;
+	return $collection->getField($fieldName)?->getColumn()
+			?? throw new InvalidArgumentException("Unknown field '{$collection->getName()}.{$fieldName}'.");
 }
 
 /** @return list<string> Colunas físicas da PK (vazio se a coleção não definir PK). */
 function collectionPrimaryKey(CollectionInterface $collection): array
 {
-	return $collection->hasPrimaryKey() ? $collection->getPrimaryKeyColumns() : [];
+	return $collection->hasPrimaryKey() ? $collection->getPrimaryKey() : [];
 }
 
-/**
- * @param list<string> $columns
- * @param array<string, mixed> $fields
- * @return list<int|string>|null
- */
-function extractKeyTuple(array $columns, array $fields): ?array
+/** @param array<string, mixed> $workingFields */
+function readWorkingValue(ValueRef $reference, array $workingFields, bool &$found): mixed
 {
-	$tuple = [];
-	foreach ($columns as $column) {
-		$value = $fields[$column] ?? null;
-		if (! is_int($value) && ! is_string($value)) {
-			return null;
-		}
-		$tuple[] = $value;
-	}
+	$field = $reference->fieldName();
 
-	return $tuple;
-}
+	if (array_key_exists($field, $workingFields)) {
+		$found = true;
 
-/**
- * @return list<list<string>> Todas as chaves únicas em colunas físicas (PK primeiro + índices unique).
- */
-function collectionUniqueKeys(CollectionInterface $collection): array
-{
-	$specs = [];
-	if ($collection->hasPrimaryKey()) {
-		$specs[] = $collection->getPrimaryKeyColumns();
+		return $workingFields[$field];
 	}
-	foreach ($collection->getIndexes() as $idx) {
-		if (! $idx['unique']) {
-			continue;
-		}
-		$cols = [];
-		foreach ($idx['fields'] as $fieldName) {
-			$cols[] = collectionFieldColumn($collection, $fieldName);
-		}
-		$specs[] = $cols;
-	}
+	$found = $reference->record->has($field);
 
-	$seen = [];
-	$out = [];
-	foreach ($specs as $spec) {
-		$k = specKey($spec);
-		if (! isset($seen[$k])) {
-			$seen[$k] = true;
-			$out[] = array_values($spec);
-		}
-	}
-
-	return $out;
+	return $found ? $reference->record->get($field) : null;
 }
 
 /**
@@ -88,14 +49,14 @@ function collectionUniqueKeys(CollectionInterface $collection): array
  */
 function collectionFieldRef(
 	CollectionInterface $collection,
-	string $fieldOrColumn,
+	string $fieldName,
 	?string $qualifier = null,
 ): FieldRef {
-	$physicalCol = collectionFieldColumn($collection, $fieldOrColumn);
+	$physicalCol = collectionFieldColumn($collection, $fieldName);
 
 	return new FieldRef(
 		$collection->getName(),
-		$fieldOrColumn,
+		$fieldName,
 		$physicalCol,
 		$qualifier ?? $collection->getTable(),
 	);
@@ -162,10 +123,4 @@ function assertConditionBelongsToCollection(
 	?string $qualifiedTable = null,
 ): void {
 	collectionExpressionCheck($collection, $qualifiedTable)->condition($condition);
-}
-
-/** @param list<string> $columns */
-function specKey(array $columns): string
-{
-	return implode("\0", $columns);
 }

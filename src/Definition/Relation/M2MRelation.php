@@ -7,13 +7,36 @@ namespace ON\Data\Definition\Relation;
 use InvalidArgumentException;
 use LogicException;
 use ON\Data\Definition\Build\DefinitionBuildContext;
+use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Exception\RelationException;
 
 /**
  * Many-to-many relation definition owning a lazy {@see M2MThrough} child configuration.
  */
-class M2MRelation extends AbstractRelation implements MembershipCollectionsInterface
+class M2MRelation extends AbstractRelation implements CollectionContributorInterface, RelationResultSourceInterface, RelationSchemaResolverInterface
 {
+	use ResolvesRelationSchema;
+
+	public function resolveMember(string $name): ResolvedMember|DeferredMember|null
+	{
+		$member = parent::resolveMember($name);
+		if (! $this->hasThrough()) {
+			return $member;
+		}
+		$through = $this->getThrough();
+		$writable = $through->getExposedFields()[$name] ?? null;
+		if ($writable === null) {
+			return $member;
+		}
+		if ($member !== null && ! $member instanceof DeferredMember) {
+			throw new RelationException("Ambiguous exposed field '{$name}'.");
+		}
+
+		$field = $through->getCollection()->getField($name) ?? throw new RelationException("Unknown membership field '{$name}'.");
+
+		return ResolvedMember::expose($this, $field, $writable);
+	}
+
 	private ?RelationKeyPairing $keyPairing = null;
 
 	public function hasThrough(): bool
@@ -32,6 +55,16 @@ class M2MRelation extends AbstractRelation implements MembershipCollectionsInter
 		}
 
 		return $through;
+	}
+
+	public function hasResultFilter(): bool
+	{
+		return ! $this->hasThrough() || $this->getThrough()->getWhere() !== [];
+	}
+
+	public function getResultRelation(): ?RelationInterface
+	{
+		return $this->hasThrough() ? $this->getThrough()->getTargetRelation() : null;
 	}
 
 	public function getCardinality(): RelationCardinality
@@ -59,13 +92,6 @@ class M2MRelation extends AbstractRelation implements MembershipCollectionsInter
 		return true;
 	}
 
-	public function getMembershipCollections(): array
-	{
-		return $this->hasThrough()
-			? [$this->getCollection(), $this->getThrough()->getCollection()]
-			: [$this->getCollection()];
-	}
-
 	public function through(string $collection): M2MThrough
 	{
 		$this->assertMutable();
@@ -83,6 +109,75 @@ class M2MRelation extends AbstractRelation implements MembershipCollectionsInter
 	public function getCollectionFactory(): string
 	{
 		return $this->getString('collection_factory');
+	}
+
+	public function contributeCollections(DefinitionBuildContext $context): void
+	{
+		if (! $this->hasThrough()) {
+			return;
+		}
+		$through = $this->getThrough();
+		$name = $through->getCollectionName();
+		$inner = $through->rawInnerKeys();
+		$outer = $through->rawOuterKeys();
+		$target = $context->getCollection($this->getCollectionName());
+		if ($name === '' || $target === null || ! $inner || ! $outer
+			|| count($inner) !== count($this->rawInnerKeys()) || count($outer) !== count($this->rawOuterKeys())) {
+			return;
+		}
+
+		$source = $this->requireCollectionParent(static::class);
+		$pivot = $context->getCollection($name);
+		$keys = array_values(array_unique([...$inner, ...$outer]));
+		if ($pivot === null) {
+			$pivot = $context->ensureCollection($name)->database($source->getDatabase())->primaryKey(...$keys);
+		}
+		if ($pivot->isGenerated()) {
+			if ($pivot->getDatabase() !== $source->getDatabase() || $pivot->getDatabase() !== $target->getDatabase()) {
+				throw new RelationException("Declare pivot '{$name}' explicitly for endpoints on different databases.");
+			}
+			$primary = $pivot->getPrimaryKey();
+			if (array_diff($keys, $primary) || array_diff($primary, $keys)) {
+				throw new RelationException("Conflicting keys for generated pivot '{$name}'.");
+			}
+			$this->endpoint($pivot, $source, $inner, $this->getInnerKeys(), $keys);
+		}
+		$link = $this->endpoint($pivot, $target, $outer, $this->getOuterKeys(), $keys);
+		if ($link !== null) {
+			$through->bindTargetRelation($link);
+		}
+	}
+
+	private function endpoint(Collection $pivot, Collection $target, array $local, array $remote, array $reserved): ?BelongsToRelation
+	{
+		foreach ($pivot->getRelations() as $candidate) {
+			if (! $candidate instanceof BelongsToRelation || $candidate->rawInnerKeys() !== $local || $candidate->getWhere() !== []) {
+				continue;
+			}
+			if ($candidate->getCollectionName() === $target->getName() && $candidate->rawOuterKeys() === $remote) {
+				return $candidate;
+			}
+			if ($pivot->isGenerated()) {
+				throw new RelationException("Conflicting endpoint on generated pivot '{$pivot->getName()}'.");
+			}
+		}
+
+		// Explicit collections expose only the relations declared by their author.
+		if (! $pivot->isGenerated()) {
+			return null;
+		}
+
+		$base = preg_replace('/(?<!s)s$/', '', $target->getName()) ?: $target->getName();
+		$name = $base;
+		for ($i = 2; in_array($name, $reserved, true) || $pivot->hasField($name) || $pivot->hasRelation($name); $i++) {
+			$name = $base . $i;
+		}
+
+		// The M2M declaration owns DDL options for both constraints.
+		/** @var PivotEndpoint $link */
+		$link = $pivot->relation($name, PivotEndpoint::class);
+
+		return $link->collection($target->getName())->innerKey($local)->outerKey($remote)->nullable(false)->foreignKey(false);
 	}
 
 	public function validate(DefinitionBuildContext $context): void
@@ -206,36 +301,43 @@ class M2MRelation extends AbstractRelation implements MembershipCollectionsInter
 				));
 			}
 		}
+		if ($through->getExposedFields() !== []) {
+			if ($throughCollection->isGenerated() || ! $throughCollection->hasPrimaryKey()) {
+				throw new RelationException("Exposing fields requires a declared pivot with a primary key on '{$this->getName()}'.");
+			}
+			$keys = [...$throughInnerKeys, ...$throughOuterKeys, ...$throughCollection->getPrimaryKey()];
+			foreach ($through->getExposedFields() as $name => $writable) {
+				if (! is_string($name) || ! $throughCollection->hasField($name) || $target->hasField($name) || $target->hasRelation($name)) {
+					throw new RelationException("Unknown or ambiguous exposed field '{$name}' on '{$this->getName()}'.");
+				}
+				if ($writable) {
+					foreach ($keys as $key) {
+						if ($throughCollection->getField($name)->getColumn() === $throughCollection->getField($key)->getColumn()) {
+							throw new RelationException("Cannot expose membership key '{$name}' for writes.");
+						}
+					}
+				}
+			}
+		}
+		$through->getTargetRelation()->validate($context);
+	}
+
+	protected function createSchema(array $sourceValues): RelationSchema
+	{
+		return new RelationSchema(
+			$this->requireCollectionParent(static::class),
+			$this->getThrough()->getCollection(),
+			$this->getKeyPairing(),
+			RelationCardinality::MANY,
+			ReferenceSide::TARGET,
+		);
 	}
 
 	public function getForeignKeySpecs(): array
 	{
-		$parent = $this->requireCollectionParent(static::class)->getName();
-		$through = $this->getThrough();
-		$throughCollection = $through->getCollectionName();
-		$label = $parent . '.' . $this->getName();
-
 		return [
-			new ForeignKeySpec(
-				owningCollection: $throughCollection,
-				owningFields: $through->getInnerKeys(),
-				referencedCollection: $parent,
-				referencedFields: $this->getInnerKeys(),
-				sourceLabel: $label,
-				enabled: $this->hasForeignKey(),
-				onDelete: $this->getExplicitOnDelete(),
-				onUpdate: $this->getExplicitOnUpdate(),
-			),
-			new ForeignKeySpec(
-				owningCollection: $throughCollection,
-				owningFields: $through->getOuterKeys(),
-				referencedCollection: $this->getCollectionName(),
-				referencedFields: $this->getOuterKeys(),
-				sourceLabel: $label,
-				enabled: $this->hasForeignKey(),
-				onDelete: $this->getExplicitOnDelete(),
-				onUpdate: $this->getExplicitOnUpdate(),
-			),
+			ForeignKeySpec::fromSchema($this->resolveSchema(), $this),
+			ForeignKeySpec::fromSchema($this->getThrough()->resolveSchema(), $this),
 		];
 	}
 }

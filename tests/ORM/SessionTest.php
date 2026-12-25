@@ -119,7 +119,7 @@ final class SessionTest extends TestCase
 		$users = $registry->getCollection('users');
 		$first = $session->identify($users, ['tenant' => 7, 'id' => 10]);
 		$second = $session->identify($users, ['id' => 10, 'tenant' => 7]);
-		self::assertSame(['tenant' => 7, 'id' => 10], $first->key()->getColumnValues());
+		self::assertSame(['tenant' => 7, 'id' => 10], $first->key()->getValues());
 		self::assertSame($first->internalRecord(), $second->internalRecord());
 		$session->on(CommandHook::BeforeExecute, static function (): void {
 			self::fail('Identifying a row must not write it.');

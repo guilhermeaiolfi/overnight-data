@@ -19,14 +19,14 @@ final class CompositeIdentityStateTest extends TestCase
 			->field('user_id', 'int')->column('user_ref')->end()
 			->end()->build()->getCollection('memberships');
 
-		$key = $memberships->getKey(['user_ref' => 20, 'tenant_id' => 10]);
+		$key = $memberships->getKey(['user_id' => 20, 'tenant_id' => 10]);
 
 		self::assertInstanceOf(Key::class, $key);
 		self::assertSame(['tenant_id' => 10, 'user_id' => 20], $key->getValues());
 		self::assertSame('memberships#tenant_id=10,user_id=20', $key->getDebugString());
 		self::assertSame(
 			$key->getHash(),
-			$memberships->getKey(['tenant_ref' => 10, 'user_id' => 20])->getHash(),
+			$memberships->getKey(['tenant_id' => 10, 'user_id' => 20])->getHash(),
 		);
 	}
 }

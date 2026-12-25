@@ -74,7 +74,7 @@ final class SoftDeletes extends Behavior implements WriteBehavior
 		$strategy = new SoftDeletesBehavior(clock: $this->clock->now(...), hardDeletePermission: SoftDeletePermission::ForceDelete);
 		$strategy->register($hooks);
 
-		$column = $collection->getField('deleted_at')->getColumn();
+		$column = 'deleted_at';
 		$hooks->on(PlanHook::Plan, static function (ChangeSet $change, Planning $planning) use ($column, $user): void {
 			if ($change->permission instanceof SoftDeletePermission && ! $change->values->isEmpty()) {
 				throw AccessDeniedException::forUser($user);
@@ -83,7 +83,7 @@ final class SoftDeletes extends Behavior implements WriteBehavior
 				$restore = Command::fromChangeSet($change);
 				$restore->values->set($column, null, Origin::Behavior);
 				$planning->replacePrimaryCommand($change, $restore);
-			} elseif ($change->values->has($column) || $change->values->has('deleted_at')) {
+			} elseif ($change->values->has($column)) {
 				throw AccessDeniedException::forUser($user);
 			}
 		});
@@ -108,7 +108,7 @@ final class SoftDeletes extends Behavior implements WriteBehavior
 			if ($strategy->isSoftDelete($command, $column)) {
 				return;
 			}
-			if ($command->values->has($column) || $command->values->has('deleted_at') || ($command->logicalOperation === ChangeOperation::Delete && $command->kind === ChangeOperation::Update)) {
+			if ($command->values->has($column) || ($command->logicalOperation === ChangeOperation::Delete && $command->kind === ChangeOperation::Update)) {
 				throw AccessDeniedException::forUser($user);
 			}
 		};
