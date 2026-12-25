@@ -4,9 +4,11 @@ declare(strict_types=1);
 
 namespace ON\Data\Query\Relation;
 
+use ON\Data\Database\Exception\UnsupportedQueryException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Query\Exception\RelationLoaderException;
+use ON\Data\Query\Expression\AggregateExpression;
 use ON\Data\Query\Expression\AliasedExpression;
 use ON\Data\Query\Expression\ValueExpressionInterface;
 use ON\Data\Query\QuerySourceInterface;
@@ -45,6 +47,52 @@ final class FetchMapping
 
 	/** @var array<int, array<string, QuerySourceInterface>> SQL sources by branch and intermediate role. */
 	private array $sources = [];
+
+	/** @var array<int, array<string, string>> Per-item expression path => SQL alias. */
+	private array $itemExpressions = [];
+
+	/** @return array<string, mixed> */
+	public function itemExpressions(RelationLoadBranch $branch, array $row): array
+	{
+		$values = [];
+		foreach ($this->itemExpressions[spl_object_id($branch)] ?? [] as $path => $alias) {
+			if (array_key_exists($alias, $row)) {
+				$values[$path] = $row[$alias];
+			}
+		}
+
+		return $values;
+	}
+
+	public function sourceMap(LoadBranch $branch, ?QuerySourceInterface $origin = null): SourceMap
+	{
+		$level = $branch->getProjectionLevel();
+		$target = $branch->getQueryLocalRelation() ?? $branch->getSource();
+		$map = SourceMap::of($level, $target);
+		if ($origin !== null && $origin !== $level) {
+			$map = $map->with($origin, $target);
+		}
+		if (! $level instanceof RelationRef) {
+			return $map;
+		}
+		$path = $level->getRelationPath();
+		foreach ($path->steps as $role) {
+			if (! $path->isIntermediate($role)) {
+				break;
+			}
+			$key = FieldNode::sourcePathKey($path->sourcePath($role));
+			$source = $this->sources[spl_object_id($branch)][$key] ?? null;
+			if ($source === null) {
+				continue;
+			}
+			$map = $map->withIntermediate($level, $role, $source);
+			if ($origin !== null && $origin !== $level) {
+				$map = $map->withIntermediate($origin, $role, $source);
+			}
+		}
+
+		return $map;
+	}
 
 	/** @var array<int, array<string, array<string, string>>> Branch, source path, logical key → SQL alias. */
 	private array $columnsByBranch = [];
@@ -320,15 +368,21 @@ final class FetchMapping
 			return;
 		}
 
-		$targetSource = $branch->getQueryLocalRelation() ?? $branch->getSource();
-		$map = SourceMap::of($branch->getProjectionLevel(), $targetSource);
-		$originSource = $expressionSchema->getOriginSource();
+		$origin = $expressionSchema->getOriginSource();
+		$map = $this->sourceMap($branch, $origin instanceof QuerySourceInterface ? $origin : null);
 
-		if ($originSource instanceof QuerySourceInterface && $originSource !== $branch->getProjectionLevel()) {
-			$map = $map->with($originSource, $targetSource);
+		$alias = $this->allocateColumn($branch->getQuery(), $expression->rebind($map));
+		// An expression can vary between two items that share a destination.
+		$schema = $branch->getRepresentationSchema();
+		if ($schema->getRepresentedPath() !== [] && $schema->getSource([]) !== null) {
+			if ($expression instanceof AggregateExpression) {
+				throw UnsupportedQueryException::forReason('A grouped aggregate cannot supply a per-item value.');
+			}
+			$this->itemExpressions[spl_object_id($branch)][$path] = $alias;
+
+			return;
 		}
-
-		$this->bindProjectedColumn($branch, $path, $this->allocateColumn($branch->getQuery(), $expression->rebind($map)));
+		$this->bindProjectedColumn($branch, $path, $alias);
 	}
 
 	/** Flat joins and expressions share the row with logical fields. No prefix is reserved. */

@@ -12,7 +12,6 @@ use ON\Data\Query\Relation\Loader\AbstractLoader;
 use ON\Data\Query\Relation\LoadRuntime;
 use ON\Data\Query\Relation\RelationKeyQuery;
 use ON\Data\Query\Relation\RelationLoadBranch;
-use ON\Data\Query\Relation\ResultOccurrence;
 use ON\Data\Query\Relation\ResultRecord;
 use ON\Database\Database;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
@@ -158,7 +157,7 @@ final class OrderedTagLoader extends AbstractLoader
 			$record = new ResultRecord($branch->extractRow($row));
 			$parent = $branch->getParent();
 			foreach ($parent->findRecordsByKey(['id'], [$link['postId']]) as $post) {
-				$parent->attachChild($post, $branch, ResultOccurrence::fromSource($record, $source, $link));
+				$parent->attachChild($post, $branch, $branch->occurrence($record, $source, $link, $row));
 			}
 
 			return $record;

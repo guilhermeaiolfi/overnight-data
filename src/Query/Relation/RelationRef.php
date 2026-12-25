@@ -55,6 +55,25 @@ final class RelationRef implements QuerySourceInterface
 
 	private ?QuerySourceInterface $joinedSource = null;
 
+	/** @var list<array{RelationInterface, QuerySourceInterface}> */
+	private array $joinedSteps = [];
+
+	/** @internal */
+	public function bindJoinedStep(RelationInterface $role, QuerySourceInterface $source): void
+	{
+		$this->joinedSteps[] = [$role, $source];
+	}
+
+	/** @internal */
+	public function bindJoins(SourceMap $map): SourceMap
+	{
+		foreach ($this->joinedSteps as [$role, $source]) {
+			$map = $map->withIntermediate($this, $role, $map->remap($source));
+		}
+
+		return $map->with($this, $map->remap($this->getJoinedSource()));
+	}
+
 	private bool $selected = false;
 
 	private bool $visible = true;
@@ -279,6 +298,9 @@ final class RelationRef implements QuerySourceInterface
 		if ($this->hasJoinedSource()) {
 			$joinedSource = $sources->remap($this->getJoinedSource());
 			$target->setJoinedSource($joinedSource);
+			foreach ($this->joinedSteps as [$role, $step]) {
+				$target->bindJoinedStep($role, $sources->remap($step));
+			}
 		}
 
 		$target->targetAccess = $this->targetAccess;

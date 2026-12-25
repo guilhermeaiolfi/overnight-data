@@ -130,7 +130,7 @@ For a relation exposing an intermediate field, override `resolveMember($name)` a
 
 After setting the query context, call `$read = $runtime->mapIntermediate($branch, $link, $source)`. Pass the exact relation definition that leads to the intermediate collection and the query root or join that reads it. Call `$read($row)` in the collector to obtain the logical values for that step.
 
-For a keyed link, attach `ResultOccurrence::fromSource($target, $branch->sourceAt($link), $read($row))` even when only target fields are selected. `attachChild()` registers a fresh target for separate descendant loads and shares it by primary key. A singular branch keeps the first attachment. A collection keeps one item per link identity per parent. Both retain the link fields and identity for writable reads. See the [custom loader example](../tests/ORM/Query/OccurrenceLoaderTest.php).
+For a keyed link, attach `$branch->occurrence($target, $branch->sourceAt($link), $read($row), $row)` even when only target fields are selected. `attachChild()` registers a fresh target for separate descendant loads and shares it by primary key. A singular branch keeps the first attachment. A collection keeps one item per link identity per parent. Both retain the link fields and identity for writable reads. See the [custom loader example](../tests/ORM/Query/OccurrenceLoaderTest.php).
 
 Implement `RelationSchemaResolverInterface` on a relation that describes a directed link. On a `DefinitionNode` using `ResolvesRelationSchema`, implement `createSchema(array $sourceValues)` and return a `RelationSchema` with the source and target collections, logical field pairing, structural cardinality and `ReferenceSide`. The reference side carries the referencing fields even when DDL is disabled.
 

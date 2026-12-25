@@ -619,6 +619,7 @@ final class LoadRuntime
 	private function configureBranches(array $branches): void
 	{
 		foreach ($branches as $branch) {
+			$branch->setFetchMapping($this->mapping);
 			$branch->getLoader()->load($branch, $this);
 
 			if (! $branch->hasQuery() && ! isset($this->continuations[spl_object_id($branch)])) {
@@ -643,8 +644,6 @@ final class LoadRuntime
 		foreach ($relationBranches as $branch) {
 			if ($branch->hasQuery()) {
 				$this->mapping->planBranch($branch, $branch->getRepresentationSchema(), $this->includeIdentity);
-			} else {
-				$branch->setFetchMapping($this->mapping);
 			}
 		}
 

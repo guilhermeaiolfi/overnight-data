@@ -11,6 +11,7 @@ use ON\Data\Mapper\Attribute\MapFrom;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\ORM\Reconciliation\ReconciliationIssueKind;
 use ON\Data\Query\Exception\RelationSelectionException;
+use function ON\Data\Query\x;
 use ON\Data\Schema\ObjectSelection;
 use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RepresentationSchema;
@@ -31,6 +32,36 @@ final class OrderProductsTest extends TestCase
 		[$orders] = $this->fixture();
 		$this->expectException(RelationSelectionException::class);
 		$orders->products->relation('manufacturer', as: 'quantity');
+	}
+
+	#[TestWith(['product'])]
+	#[TestWith(['sku'])]
+	#[TestWith([null])]
+	public function testExposedFieldsInConditionsSortsAndExpressions(?string $link): void
+	{
+		[$orders, $session] = $this->fixture($link);
+		$products = $orders->products;
+		$products->select('name', x()->add($products->quantity, 1)->as('next.qty'));
+		$products->orderBy($products->quantity->desc());
+		$order = $orders->to(stdClass::class)->writable($session)->fetchOne(1);
+		self::assertSame([6, 3], array_column($order->products, 'next.qty'));
+		self::assertSame(['name', 'next.qty'], array_keys(get_object_vars($order->products[0])));
+		self::assertTrue($session->flush());
+		$products->limit(1);
+		self::assertSame([6], array_column($orders->fetchOne(1)->products, 'next.qty'));
+		$products->where($products->quantity->lt(5));
+		self::assertSame([3], array_column($orders->fetchOne(1)->products, 'next.qty'));
+	}
+
+	public function testExposedFieldsUseIndependentSourcesOnRootAndRelationAliases(): void
+	{
+		[$orders] = $this->fixture();
+		$a = $orders->relation('products', 'few');
+		$b = $orders->relation('products', 'many');
+		$a->select('quantity')->where($a->quantity->lt(4));
+		$b->select('quantity')->where($b->quantity->gt(4));
+		$orders->where($orders->products->quantity->eq(5));
+		self::assertSame([['id' => 1, 'few' => [['quantity' => 2]], 'many' => [['quantity' => 5]]]], $orders->fetchAll());
 	}
 
 	public function testNameOnlyCountsItemsAndPagesPerOrder(): void

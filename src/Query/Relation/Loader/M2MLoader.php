@@ -16,7 +16,6 @@ use ON\Data\Query\Relation\LoadStrategy;
 use ON\Data\Query\Relation\RelationKeyQuery;
 use ON\Data\Query\Relation\RelationLoadBranch;
 use ON\Data\Query\Relation\RelationRef;
-use ON\Data\Query\Relation\ResultOccurrence;
 use ON\Data\Query\Relation\ResultRecord;
 use ON\Data\Query\SelectQuery;
 
@@ -62,7 +61,7 @@ final class M2MLoader extends AbstractLoader
 					return $record;
 				}
 
-				$item = $itemSource === null ? $record : ResultOccurrence::fromSource($record, $itemSource, $pivot);
+				$item = $itemSource === null ? $record : $branch->occurrence($record, $itemSource, $pivot, $row);
 				foreach ($branch->getParent()->findRecordsByKey($parentFields, $tuple) as $owner) {
 					$branch->getParent()->attachChild($owner, $branch, $item);
 				}
@@ -101,6 +100,7 @@ final class M2MLoader extends AbstractLoader
 			$this->throughJoinName($relation, $query),
 			$source,
 		);
+		$relation->bindJoinedStep($relation->getDefinition(), $throughSource);
 		$throughSource->preserveParentWhenScoped($toPivot->target, $toTarget->target);
 
 		RelationKeyQuery::addJoinConditions($toPivot->keys, $throughSource, $source);

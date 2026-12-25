@@ -23,7 +23,6 @@ use ON\Data\Query\Relation\RelationLoadBranch;
 use ON\Data\Query\Relation\RelationRef;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Query\Sort\Sort;
-use ON\Data\Query\SourceMap;
 use ON\Data\Schema\RelationLoadKnowledge;
 
 abstract class AbstractLoader implements LoaderInterface
@@ -184,7 +183,7 @@ abstract class AbstractLoader implements LoaderInterface
 		}
 
 		$query = $branch->getQuery();
-		$rebound = $conditions->rebind(SourceMap::of($branch->getRelationRef(), $query));
+		$rebound = $conditions->rebind($branch->getFetchMapping()->sourceMap($branch));
 		foreach ($rebound->getItems() as $item) {
 			$query->getConditionList()->addItem($item);
 		}
@@ -199,7 +198,7 @@ abstract class AbstractLoader implements LoaderInterface
 			return [];
 		}
 
-		$sources = SourceMap::of($relation, $branch->getQuery());
+		$sources = $branch->getFetchMapping()->sourceMap($branch);
 
 		return array_map(static fn (Sort $sort): Sort => $sort->rebind($sources), $sorts);
 	}

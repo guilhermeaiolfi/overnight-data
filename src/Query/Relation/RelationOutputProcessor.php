@@ -121,7 +121,7 @@ final readonly class RelationOutputProcessor
 			$record,
 			projectScalars: $branch->getRelationRef()->isSelected(),
 			promotionParent: $this->promotionPath($branch),
-			sources: $item instanceof ResultOccurrence ? $item->sources : [],
+			occurrence: $item instanceof ResultOccurrence ? $item : null,
 		);
 	}
 
@@ -133,13 +133,13 @@ final readonly class RelationOutputProcessor
 		ResultRecord $record,
 		bool $projectScalars,
 		string $promotionParent,
-		array $sources = [],
+		?ResultOccurrence $occurrence = null,
 	): array {
 		$public = [];
 		$relations = [];
 		$values = [];
 		if ($projectScalars || $this->includeSources) {
-			[$public, $values] = $this->projectScalars($branch, $record, $projectScalars, $sources);
+			[$public, $values] = $this->projectScalars($branch, $record, $projectScalars, $occurrence);
 		}
 
 		foreach ($branch->getChildren() as $child) {
@@ -174,8 +174,9 @@ final readonly class RelationOutputProcessor
 		LoadBranch $branch,
 		ResultRecord $record,
 		bool $projectScalars,
-		array $sources,
+		?ResultOccurrence $occurrence,
 	): array {
+		$sources = $occurrence?->sources ?? [];
 		$public = [];
 		$values = $this->includeSources ? $sources : [];
 		$schema = $branch->getRepresentationSchema();
@@ -190,7 +191,9 @@ final readonly class RelationOutputProcessor
 				continue;
 			}
 
-			if ($node instanceof ObjectNode) {
+			if ($occurrence !== null && array_key_exists($path, $occurrence->expressions)) {
+				$value = $occurrence->expressions[$path];
+			} elseif ($node instanceof ObjectNode) {
 				$value = [];
 			} elseif ($node instanceof ComputedNode) {
 				$inputs = [];

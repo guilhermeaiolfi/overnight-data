@@ -77,6 +77,14 @@ final class FieldRef extends AbstractAggregateableExpression
 
 		$source = $sources->remap($this->source);
 		$exposed = $this->exposedBy;
+		if ($exposed !== null && ($item = $sources->intermediate($this->source, $exposed)) !== null) {
+			$field = $item->field($this->getName());
+			if (! $field instanceof self || $field->getField() !== $this->field) {
+				throw UnsupportedQueryException::forReason('The mapped source does not own the exposed field.');
+			}
+
+			return $field;
+		}
 		if ($exposed !== null && (! $source instanceof RelationRef || $source->field($this->getName())->getSourceRelation() !== $exposed)) {
 			throw UnsupportedQueryException::forReason('An exposed field needs its own relation source.');
 		}

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace ON\Data\Query\Relation;
 
+use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Query\Relation\Loader\LoaderInterface;
@@ -30,6 +31,22 @@ final class RelationLoadBranch extends LoadBranch
 		$path = $this->relationRef->getRelationPath();
 
 		return $this->getRepresentationSchema()->getSource($path->sourcePath($role));
+	}
+
+	/** Keep the expression results of this SQL row with its identified item. */
+	public function occurrence(ResultRecord $target, RepresentationSource $source, array $values, array $row): ResultOccurrence
+	{
+		$key = KeyEncoder::extractTuple($source->getCollection()->getPrimaryKey(), $values);
+		if ($key === null) {
+			throw new LogicException('An occurrence requires its complete source identity.');
+		}
+
+		return new ResultOccurrence(
+			$target,
+			KeyEncoder::encodeTuple($key),
+			[$source->getPathKey() => $values],
+			$this->getFetchMapping()->itemExpressions($this, $row),
+		);
 	}
 
 	public function getProjectionLevel(): RelationRef

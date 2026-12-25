@@ -2,6 +2,8 @@
 
 ## Query projections
 
+Exposed fields can participate in predicates, ordering and scalar expressions. Custom loaders should use `$branch->occurrence($target, $source, $values, $row)` in place of `ResultOccurrence::fromSource()` to retain expression results for each item. When joining a relation, register each intermediate source with `$relation->bindJoinedStep($role, $source)`.
+
 `projection()` now describes read-only selections too. Use `$schema->assertWritable()` to check eligibility explicitly. Writable fetches and session writes enforce it automatically. Replace calls to `QueryRepresentationSchemaCompiler::compile($query, forWrite: false)` with `$query->projection()`.
 
 Policies must grant access to every logical alias of a shared column. A restricted alias excludes that value from wildcard reads and prevents explicit reads or writes through another alias.

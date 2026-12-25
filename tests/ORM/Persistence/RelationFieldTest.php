@@ -689,9 +689,6 @@ final class RelationFieldTest extends TestCase
 		self::assertSame([['rank' => 4]], $row['second']);
 	}
 
-	#[TestWith(['rootFilter'])]
-	#[TestWith(['filter'])]
-	#[TestWith(['sort'])]
 	#[TestWith(['expression'])]
 	#[TestWith(['flatten'])]
 	public function testMembershipFieldCannotBeMisqualifiedAsATargetColumn(string $use): void
@@ -701,9 +698,6 @@ final class RelationFieldTest extends TestCase
 		$tags->select('name');
 		$this->expectException(UnsupportedQueryException::class);
 		match ($use) {
-			'rootFilter' => $query->where($tags->position->eq(1)),
-			'filter' => $tags->where($tags->position->eq(1)),
-			'sort' => $tags->orderBy($tags->position->asc()),
 			'expression' => $tags->select($tags->position->sum()->as('total')),
 			'flatten' => $query->select($tags->position),
 		};
