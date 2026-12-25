@@ -29,6 +29,7 @@ Implementation notes and open design questions. Older proposals live under [`arc
 
 - [Reusable representation schema](./architecture/proposals/0001-representation-schema-as-reusable-model.md) describes reopening and reuse of unchanged projections.
 - [Representation nodes and their sources](./architecture/proposals/0004-representation-nodes-and-sources.md) covers item identity, structural sources, computed nodes and deferred destination paths.
+- [Fetching and loading shared rows](./architecture/proposals/0005-fetching-and-loading-shared-rows.md) plans the loader lifecycle, automatic row inheritance and validation of shared results.
 
 ## Definitions
 
