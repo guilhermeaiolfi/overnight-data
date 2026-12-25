@@ -1366,9 +1366,12 @@ final class JoinedProfileLoader extends AbstractLoader
 
 	public function load(Load $branch): void
 	{
-		parent::load($branch);
-		foreach ($branch->getRecords() as $profile) {
-			LifecycleEvents::$referenceSnapshots[] = $profile->values()['id'];
+		foreach ($branch->getRows() as $row) {
+			$fields = $branch->sql->extract($branch, $row);
+			if ($fields !== null) {
+				$profile = $branch->store->put($branch, $fields);
+				LifecycleEvents::$referenceSnapshots[] = $profile->fields()['id'];
+			}
 		}
 	}
 }

@@ -372,7 +372,7 @@ final class LoadRuntime
 		}
 		$records = $batch->rootBranch->getRecords();
 		foreach ($rows as $index => $row) {
-			yield [$records[$index]->values(), $row];
+			yield [$records[$index]->fields(), $row];
 		}
 	}
 

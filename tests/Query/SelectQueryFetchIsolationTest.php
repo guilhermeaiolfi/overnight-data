@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\Query;
 
+use Closure;
 use DateTimeImmutable;
 use ON\Data\Database\Exception\UnsupportedQueryException;
 use ON\Data\Database\Query\SelectExecutor;
@@ -12,6 +13,8 @@ use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Definitions;
 use ON\Data\Query\Condition\ConditionTag;
 use ON\Data\Query\Exception\RelationLoaderException;
+use ON\Data\Query\Relation\Load;
+use ON\Data\Query\Relation\Loader\AbstractLoader;
 use ON\Data\Query\Result\WritableResultHandler;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Schema\RepresentationSchema;
@@ -262,6 +265,18 @@ final class SelectQueryFetchIsolationTest extends TestCase
 		self::assertSame([], $query->getJoins());
 	}
 
+	#[RequiresPhpExtension('pdo_sqlite')]
+	public function testFetchOneReplaysEveryJoinedMemberWithoutRetainingTheJoin(): void
+	{
+		$harness = $this->database();
+		$query = $harness->database->query($this->users())->select('id');
+		$query->joinedPosts->select('title')->join();
+		$query->orderBy($query->id->asc())->limit(1);
+		self::assertSame(['A', 'B'], array_column($query->fetchOne()['joinedPosts'], 'title'));
+		self::assertSame([], $query->getJoins());
+		self::assertSame([['title' => 'C']], $query->fetchOne(2)['joinedPosts']);
+	}
+
 	private function users(): CollectionInterface
 	{
 		$definitions = new Definitions();
@@ -270,6 +285,7 @@ final class SelectQueryFetchIsolationTest extends TestCase
 		$users = $definitions->collection('users')->primaryKey('id')
 			->field('id', 'int')->end()->field('name', 'string')->end()->field('createdAt', 'datetime')->end();
 		$users->hasMany('posts', 'posts')->innerKey('id')->outerKey('user_id');
+		$users->hasMany('joinedPosts', 'posts')->innerKey('id')->outerKey('user_id')->metadata('query.loader', JoinedPosts::class);
 		$users->hasOne('featuredPost', 'posts')->innerKey('id')->outerKey('user_id');
 		$registry = $definitions->build();
 		$users = $registry->getCollection('users');
@@ -286,5 +302,17 @@ final class SelectQueryFetchIsolationTest extends TestCase
 		$harness->exec("INSERT INTO posts VALUES (10, 1, 'A'), (11, 1, 'B'), (12, 2, 'C')");
 
 		return $harness;
+	}
+}
+
+final class JoinedPosts extends AbstractLoader
+{
+	public const bool FOLLOWS_KEYS = true;
+
+	public function fetch(Load $load): ?Closure
+	{
+		$load->sql->join($load);
+
+		return null;
 	}
 }

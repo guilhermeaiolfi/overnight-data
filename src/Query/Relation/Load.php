@@ -8,6 +8,7 @@ use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Definition\Relation\RelationKeyPairing;
 use ON\Data\Definition\Relation\RelationSchema;
+use ON\Data\Definition\Relation\RelationSchemaResolverInterface;
 use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Relation\Loader\LoaderInterface;
 use ON\Data\Schema\FieldNode;
@@ -108,19 +109,38 @@ final class Load extends LoadBranch
 		}
 	}
 
+	/** @var array<string, RelationSchema> */
+	private array $resolved = [];
+
+	/** Resolve once per distinct discriminator tuple, retaining canonical PHP types. */
+	public function resolve(ResultRecord $owner): ?RelationSchema
+	{
+		if (! $this->parent->contains($owner)) {
+			throw new RelationLoaderException("Foreign owner for '{$this->label()}'.");
+		}
+		$role = $this->getRelation();
+		if ($this->link !== null || ! $role instanceof RelationSchemaResolverInterface) {
+			return $this->link;
+		}
+		$fields = $role->getResolverFields();
+		$tuple = KeyEncoder::extractTuple($fields, $owner->fields());
+		if ($tuple === null) {
+			return null;
+		}
+
+		return $this->resolved[serialize($tuple)] ??= $this->selection->getRelationPath()->resolveStep($this->step, array_combine($fields, $tuple));
+	}
+
 	/** @internal Validate each oriented link before recording it. */
-	public function attach(ResultRecord $owner, ResultRecord $target, ?RelationSchema $resolved = null): void
+	public function attach(ResultRecord $owner, ResultRecord $target): void
 	{
 		$name = $this->selection->getName();
-		if (! $this->parent->contains($owner)) {
-			throw new RelationLoaderException("Foreign owner for '{$name}'.");
-		}
-		if ($resolved === null && ! $this->contains($target)) {
+		$link = $this->resolve($owner);
+		if (! $this->owns($target, $link?->target ?? $this->getCollection())) {
 			throw new RelationLoaderException("Foreign target for '{$name}'.");
 		}
-		$link = $this->link ?? $resolved;
 		if ($link !== null) {
-			$this->assertMatch($link->keys, $owner->values(), $target->values());
+			$this->assertMatch($link->keys, $owner->fields(), $target->fields());
 		}
 		$id = spl_object_id($target);
 		$ownerId = spl_object_id($owner);
@@ -131,7 +151,7 @@ final class Load extends LoadBranch
 		if (! $many && isset($this->matches[$ownerId])) {
 			throw new RelationLoaderException("Multiple records match singular relation '{$name}'.");
 		}
-		$this->matches[$ownerId][$id] = $target;
+		$this->matches[$ownerId][$id] = $this->register($target);
 	}
 
 	private function assertMatch(RelationKeyPairing $keys, array $left, array $right): void
@@ -149,6 +169,9 @@ final class Load extends LoadBranch
 		if ($owner === null) {
 			$this->coverage = $coverage;
 		} else {
+			if (! $this->parent->contains($owner)) {
+				throw new RelationLoaderException("Foreign owner for '{$this->label()}'.");
+			}
 			$this->ownerCoverage[spl_object_id($owner)] = $coverage;
 		}
 	}

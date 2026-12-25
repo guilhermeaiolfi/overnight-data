@@ -22,7 +22,7 @@ final class ResultRecord
 		private array $values,
 		public readonly ?array $projection = null,
 		private ?ReadBatch $batch = null,
-		private int $slot = 0,
+		public readonly int $slot = 0,
 	) {
 	}
 
@@ -38,6 +38,11 @@ final class ResultRecord
 	}
 
 	/** @return array<string, mixed> */
+	public function fields(): array
+	{
+		return $this->batch?->fields($this->slot) ?? $this->values;
+	}
+
 	public function values(): array
 	{
 		if ($this->batch === null) {

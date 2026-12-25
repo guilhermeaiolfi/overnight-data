@@ -63,7 +63,7 @@ final readonly class LoadSql
 	public function map(SelectQuery $query, Load $load, ?QuerySourceInterface $source = null, ?RelationRef $relation = null): void
 	{
 		$source ??= $query;
-		if ($source->getQuery() !== $query || $source->getCollection() !== $load->getCollection() || $load->hasQuery()) {
+		if ($load->sql !== $this || $source->getQuery() !== $query || $source->getCollection() !== $load->getCollection() || $load->hasQuery()) {
 			throw new RelationLoaderException("Invalid or duplicate SQL source for {$load->label()}.");
 		}
 		if ($source !== $query && $relation === null) {

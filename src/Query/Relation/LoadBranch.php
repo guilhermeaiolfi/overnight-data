@@ -325,6 +325,9 @@ abstract class LoadBranch
 
 	protected function register(ResultRecord $record): ResultRecord
 	{
+		if ($this->contains($record)) {
+			return $record;
+		}
 		$this->storedRecordIds[spl_object_id($record)] = true;
 		$this->records[] = $record;
 
@@ -337,9 +340,9 @@ abstract class LoadBranch
 	}
 
 	/** @param array<string, mixed> $values */
-	public function ingestRecord(array $values): ?ResultRecord
+	public function ingestRecord(array $values, ?CollectionInterface $destination = null, ?array $projection = null): ?ResultRecord
 	{
-		$collection = $this->getCollection();
+		$collection = $destination ?? $this->getCollection();
 		$extras = array_intersect_key($values, $this->getFetchMapping()->projectionKeys($this));
 		$fields = $extras === [] ? $values : array_diff_key($values, $extras);
 		if ($collection->getFieldAliases() !== []) {
@@ -357,7 +360,14 @@ abstract class LoadBranch
 			return $this->placements[$slot];
 		}
 
-		return $this->placements[$slot] = $this->register(new ResultRecord($extras, batch: $this->store->batch, slot: $slot));
+		$record = $this->placements[$slot] = new ResultRecord($extras, $projection, $this->store->batch, $slot);
+
+		return $this->parent === null ? $this->register($record) : $record;
+	}
+
+	protected function owns(ResultRecord $record, CollectionInterface $collection): bool
+	{
+		return ($this->placements[$record->slot] ?? null) === $record && $this->store->batch->collection($record->slot) === $collection;
 	}
 
 	/**

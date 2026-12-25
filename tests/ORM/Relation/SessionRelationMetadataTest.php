@@ -194,6 +194,28 @@ final class SessionRelationMetadataTest extends TestCase
 		);
 	}
 
+	public function testOnlyReachableCustomRowsAreObservedAndEmptyOwnersKeepTheirOwnCoverage(): void
+	{
+		[$db, $registry] = $this->fixture(localMetadata: ['query.loader' => CatalogChildren::class]);
+		$session = new Session($db, $registry);
+		$owners = $registry->getCollection('owners');
+		$children = $registry->getCollection('children');
+		$relation = $owners->getRelation('children');
+		$members = $session->loadRelation($relation, [10]);
+		self::assertSame([1], array_map(static fn ($record) => $record->get('id'), $members));
+		self::assertSame([], $session->records()->recordsOf($owners));
+		self::assertCount(1, $session->records()->recordsOf($children));
+
+		$query = $session->query($owners)->select('id');
+		$query->children->select('label');
+		[$one, $empty] = $query->to(stdClass::class)->writable($session)->fetchAll();
+		self::assertSame('Present', $one->children[0]->label);
+		self::assertSame([], $empty->children);
+		self::assertCount(1, $session->records()->recordsOf($children));
+		self::assertSame(RelationLoadKnowledge::Partial, $session->representations->trackedOf($one)->relationBaselines['children']['coverage']);
+		self::assertSame(RelationLoadKnowledge::Full, $session->representations->trackedOf($empty)->relationBaselines['children']['coverage']);
+	}
+
 	public function testCustomLoaderCannotInferMembershipFromMatchingKeys(): void
 	{
 		[$database, $registry] = $this->fixture(localMetadata: ['query.loader' => MetadataQueryLoader::class]);
@@ -594,4 +616,27 @@ readonly class MetadataRelationPlanner implements RelationPlannerInterface
 
 final readonly class MetadataLocalRelationPlanner extends MetadataRelationPlanner
 {
+}
+
+final class CatalogChildren implements LoaderInterface
+{
+	public function fetch(Load $load): ?Closure
+	{
+		$load->setRows([
+			['id' => 1, 'ownerId' => 10, 'label' => 'Present'],
+			['id' => 99, 'ownerId' => 50, 'label' => 'Unrelated'],
+		]);
+
+		return null;
+	}
+
+	public function load(Load $load): void
+	{
+		foreach ($load->parent->getRecords() as $owner) {
+			$load->setCoverage($owner->fields()['id'] === 10 ? RelationLoadKnowledge::Partial : RelationLoadKnowledge::Full, $owner);
+		}
+		foreach ($load->getRows() as $fields) {
+			$load->store->put($load, $fields);
+		}
+	}
 }

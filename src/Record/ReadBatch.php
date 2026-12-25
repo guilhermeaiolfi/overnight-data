@@ -141,6 +141,11 @@ final class ReadBatch
 		return $this->rows[$slot][1];
 	}
 
+	public function collection(int $slot): CollectionInterface
+	{
+		return $this->rows[$slot][0];
+	}
+
 	/** @return list<Record> */
 	public function publish(): array
 	{

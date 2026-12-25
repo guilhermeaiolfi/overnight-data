@@ -192,6 +192,15 @@ final class MorphToTest extends TestCase
 		}
 	}
 
+	public function testRepeatedReadRegroupsEqualIdsWhenTheDiscriminatorChanges(): void
+	{
+		[$query, $executor, $db] = $this->fixture(1);
+		self::assertSame('Post 10', $query->fetchAll()[0]['subject']['title']);
+		$db->sql("UPDATE comments SET kind = 'video'");
+		self::assertSame(60, $query->fetchAll()[0]['subject']['duration']);
+		self::assertSame(['comments', 'posts', 'comments', 'videos'], $executor->queries);
+	}
+
 	public function testNullReferencesSkipResolutionAndKeepTheComment(): void
 	{
 		[$query, $executor, $db] = $this->fixture(2);
