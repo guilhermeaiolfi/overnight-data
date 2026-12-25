@@ -31,7 +31,12 @@ final readonly class RelationPath
 			$relation = $next;
 		}
 		$this->steps = array_values($steps);
-		$this->destination = $relation instanceof FixedTargetRelationInterface ? $relation->getCollection() : null;
+		$this->destination = match (true) {
+			$relation instanceof RelationSchemaResolverInterface && $relation->getResolverFields() !== [] => null,
+			$relation instanceof FixedTargetRelationInterface => $relation->getCollection(),
+			$relation instanceof RelationSchemaResolverInterface => $relation->resolveSchema()->target,
+			default => null,
+		};
 		$root = $this->steps[0];
 		if ($this->destination !== null && $root !== $relation && $root instanceof FixedTargetRelationInterface && $root->getCollection() !== $this->destination) {
 			throw new RelationException("Inconsistent result collection for '{$root->getName()}'.");
@@ -50,7 +55,7 @@ final readonly class RelationPath
 		if ($this->destination !== null) {
 			$collections[spl_object_id($this->destination)] = $this->destination;
 		}
-		foreach (array_slice($this->steps, 1) as $step) {
+		foreach ($this->resultLinks() as $step) {
 			$source = $step->getParent();
 			if (! $source instanceof CollectionInterface) {
 				throw new RelationException("Expected a source collection for '{$step->getName()}'.");
@@ -114,27 +119,33 @@ final readonly class RelationPath
 		if (! $step instanceof RelationSchemaResolverInterface) {
 			return [];
 		}
-		$keys = $step->isDynamic() ? $step->getInnerKeys() : $this->resolveStep($index)->keys->getLeftFields();
+		$fields = $step->getResolverFields();
 
-		return array_values(array_unique([...$step->getResolverFields(), ...$keys]));
+		return $fields === [] ? $this->resolveStep($index)->keys->getLeftFields()
+			: array_values(array_unique([...$fields, ...$step->getInnerKeys()]));
 	}
 
 	/** @return list<string> Required fields on the final record of a fixed structural path. */
 	public function resultFields(): array
 	{
 		$last = array_key_last($this->steps);
-		$step = $this->steps[$last];
 
-		return $step instanceof RelationSchemaResolverInterface && ! $step->isDynamic()
-			? $this->observationFields($last) : [];
+		return $this->destination === null || ! $this->steps[$last] instanceof RelationSchemaResolverInterface
+			? [] : $this->observationFields($last);
 	}
 
 	public function ownerKeyPairing(): RelationKeyPairing
 	{
-		$first = $this->steps[0];
+		return $this->fixedStep()?->keys ?? RelationTarget::requireFixed($this->steps[0])->getKeyPairing();
+	}
 
-		return $first instanceof RelationSchemaResolverInterface && ! $first->isDynamic()
-			? $this->resolveStep(0)->keys : RelationTarget::requireFixed($first)->getKeyPairing();
+	/** A structural link available without reading a source row. */
+	public function fixedStep(int $index = 0): ?RelationSchema
+	{
+		$step = $this->steps[$index] ?? throw new RelationException("Unknown relation step '{$index}'.");
+
+		return $step instanceof RelationSchemaResolverInterface && $step->getResolverFields() === []
+			? $this->resolveStep($index) : null;
 	}
 
 	/** Resolve a step using values of its own source row. */
@@ -144,7 +155,7 @@ final readonly class RelationPath
 		if (! $step instanceof RelationSchemaResolverInterface) {
 			throw new RelationException("Relation '{$step->getName()}' does not provide a relation schema.");
 		}
-		if ($sourceValues === null && $step->isDynamic()) {
+		if ($sourceValues === null && $step->getResolverFields() !== []) {
 			throw new RelationException("Relation '{$step->getName()}' requires its source row to resolve the target.");
 		}
 		$link = $step->resolveSchema($sourceValues ?? []);
@@ -174,12 +185,14 @@ final readonly class RelationPath
 		$path = [];
 		$many = false;
 		foreach ($this->steps as $index => $step) {
-			if (! $step instanceof RelationSchemaResolverInterface || $step->isDynamic()
-				|| ($step instanceof RelationResultSourceInterface && $step->hasResultFilter())
+			if (($step instanceof RelationResultSourceInterface && $step->hasResultFilter())
 				|| $step->getWhere() !== [] || $step->getOrderBy() !== []) {
 				return [];
 			}
-			$schema = $this->resolveStep($index);
+			$schema = $this->fixedStep($index);
+			if ($schema === null) {
+				return [];
+			}
 			$path[] = $schema;
 			$many = $many || $schema->cardinality->isMany();
 		}

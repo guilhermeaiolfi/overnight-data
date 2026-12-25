@@ -60,6 +60,7 @@ final class LinkNavigationTest extends TestCase
 		self::assertSame(['members' => [$result], 'coverage' => Coverage::Full], $store->followPath($owner, $path->navigationPath()));
 
 		$query = new SelectQuery($people);
+		self::assertSame($query->manager->manager->id, $query->resolvePath('manager.manager.id'));
 		foreach (['join', 'correlate'] as $operation) {
 			try {
 				$loader->$operation($query->threeUp);
@@ -71,6 +72,22 @@ final class LinkNavigationTest extends TestCase
 
 		$this->expectException(RelationException::class);
 		$people->getRelation('cycle')->resolveMember('id');
+	}
+
+	public function testAResultLinkMustStartOnThePreviousTarget(): void
+	{
+		$definitions = new Definitions();
+		$people = $definitions->collection('people')->primaryKey('id');
+		$people->field('id', 'int');
+		$people->belongsTo('manager', 'people')->innerKey('managerId')->outerKey('id');
+		$people->relation('broken', DisconnectedChain::class)->collection('people')->innerKey('managerId')->outerKey('id');
+		$teams = $definitions->collection('teams')->primaryKey('id');
+		$teams->field('id', 'int');
+		$teams->belongsTo('manager', 'people')->innerKey('managerId')->outerKey('id');
+		$path = $definitions->build()->getCollection('people')->getRelation('broken')->getRelationPath();
+		$this->expectException(RelationException::class);
+		$this->expectExceptionMessage("Disconnected relation path at 'broken'");
+		$path->fixedStep();
 	}
 
 	public function testDynamicLastStepResolvesOnlyWithItsOwnRow(): void
@@ -232,7 +249,7 @@ final class LinkNavigationTest extends TestCase
 	}
 }
 
-final class ManagerChain extends BelongsToRelation implements RelationResultSourceInterface
+class ManagerChain extends BelongsToRelation implements RelationResultSourceInterface
 {
 	public function hasResultFilter(): bool
 	{
@@ -242,5 +259,13 @@ final class ManagerChain extends BelongsToRelation implements RelationResultSour
 	public function getResultRelation(): RelationInterface
 	{
 		return $this->getCollection()->getRelation($this->getMetadata('via'));
+	}
+}
+
+final class DisconnectedChain extends ManagerChain
+{
+	public function getResultRelation(): RelationInterface
+	{
+		return $this->collectionLookup()->getCollection('teams')->getRelation('manager');
 	}
 }

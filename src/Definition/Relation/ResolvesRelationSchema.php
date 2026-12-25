@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace ON\Data\Definition\Relation;
 
+use ON\Data\Definition\Exception\RelationException;
+
 trait ResolvesRelationSchema
 {
 	private ?RelationSchema $schema = null;
@@ -13,16 +15,17 @@ trait ResolvesRelationSchema
 		return [];
 	}
 
-	public function isDynamic(): bool
-	{
-		return false;
-	}
-
 	/** @param array<string, mixed> $sourceValues */
 	final public function resolveSchema(array $sourceValues = []): RelationSchema
 	{
-		if ($this->isDynamic()) {
-			return $this->createSchema($sourceValues);
+		$fields = $this->getResolverFields();
+		if ($fields !== []) {
+			$inputs = [];
+			foreach ($fields as $field) {
+				$inputs[$field] = $sourceValues[$field] ?? throw new RelationException("Relation '{$this->getName()}' requires non-null resolver field '{$field}'.");
+			}
+
+			return $this->createSchema($inputs);
 		}
 
 		return $this->isBuilt()

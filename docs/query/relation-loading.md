@@ -309,9 +309,11 @@ $query->select($query->id, $query->subject);
 $rows = $query->fetchAll();
 ```
 
-The loader groups references by destination, deduplicates keys and reads batches of up to 100 distinct keys using the nested scope context. Each destination contributes its own visible fields. With an active read operation, the runtime checks the resolved destination with the parent context, applies nested behavior and policy scopes, and limits public output to readable fields. Hidden primary keys used for matching stay private. Composite keys follow the target primary key order. A null discriminator or incomplete reference produces a null subject. A missing or scoped-out target also produces null. An unmapped type or an unregistered or unkeyed destination fails the fetch.
+Within one branch the loader groups references by destination and ordered key pairing, deduplicates keys and reads batches of up to 100 distinct keys using the nested scope context. Each destination contributes its own visible fields. With an active read operation, the runtime checks the resolved destination with the parent context, applies nested behavior and policy scopes, and limits public output to readable fields. Hidden keys used for matching stay private. Composite keys follow the target primary key order. A null discriminator or null reference component produces a null subject. A missing or scoped-out target also produces null. An omitted input column, unmapped type or unregistered or unkeyed destination fails the fetch.
 
 For a runtime mapping, subclass `MorphToRelation`, override `protected function targetName(int|string $type): ?string` and register `MorphToLoader::class` through `query.loader` on the extension. Only return collection names authorized by the mapping. The method runs once per distinct referenced type within a branch fetch. Build and restore do not look up target types. See the [SQLite tests](../../tests/Query/MorphToTest.php).
+
+Other [row-dependent definitions](../definition-extension-guide.md#structural-links) can register the same loader. Return one singular link from the declared inner keys in order to a keyed collection. Each distinct tuple of non-null scalar resolver values selects a link once per branch fetch. The destination fields can be a unique alternate key. Two types pointing to the same collection by `id` and by `code` use separate batches. Multiple records matching one reference raise `RelationLoaderException`.
 
 To narrow the result, select logical paths relative to the destination.
 

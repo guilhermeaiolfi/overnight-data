@@ -114,9 +114,9 @@ abstract class LoadBranch
 	 * @param array<string, mixed> $sqlRow
 	 * @return array<string, mixed>
 	 */
-	public function extractRow(array $sqlRow, bool $includeMissingAsNull = true): array
+	public function extractRow(array $sqlRow): array
 	{
-		return $this->getFetchMapping()->extractRow($this, $sqlRow, $includeMissingAsNull);
+		return $this->getFetchMapping()->extractRow($this, $sqlRow);
 	}
 
 	abstract public function getCollection(): CollectionInterface;

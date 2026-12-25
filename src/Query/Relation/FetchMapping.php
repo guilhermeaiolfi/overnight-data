@@ -148,16 +148,14 @@ final class FetchMapping
 	 * @param array<string, mixed> $sqlRow
 	 * @return array<string, mixed>
 	 */
-	public function extractRow(LoadBranch $branch, array $sqlRow, bool $includeMissingAsNull = true, ?string $sourceKey = null): array
+	public function extractRow(LoadBranch $branch, array $sqlRow, ?string $sourceKey = null): array
 	{
 		$values = [];
 
 		foreach ($this->columnsFor($branch, $sourceKey) as $valueKey => $sqlAlias) {
-			if (! $includeMissingAsNull && ! array_key_exists($sqlAlias, $sqlRow)) {
-				continue;
+			if (array_key_exists($sqlAlias, $sqlRow)) {
+				$values[$valueKey] = $sqlRow[$sqlAlias];
 			}
-
-			$values[$valueKey] = $sqlRow[$sqlAlias] ?? null;
 		}
 
 		return $values;

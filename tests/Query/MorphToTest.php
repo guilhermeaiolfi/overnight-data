@@ -13,11 +13,19 @@ use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Exception\RelationException;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\MorphToRelation;
+use ON\Data\Definition\Relation\ReferenceSide;
+use ON\Data\Definition\Relation\RelationCardinality;
+use ON\Data\Definition\Relation\RelationDefinition;
+use ON\Data\Definition\Relation\RelationKeyPairing;
+use ON\Data\Definition\Relation\RelationSchema;
+use ON\Data\Definition\Relation\RelationSchemaResolverInterface;
+use ON\Data\Definition\Relation\ResolvesRelationSchema;
 use ON\Data\Operation\OperationContext;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\Policy\AbstractPolicy;
 use ON\Data\Policy\AllowAllPolicy;
 use ON\Data\Policy\Exception\AccessDeniedException;
+use ON\Data\Query\Exception\LoadRuntimeException;
 use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Exception\RelationSelectionException;
 use ON\Data\Query\Expression\DeferredRef;
@@ -37,6 +45,86 @@ use stdClass;
 
 final class MorphToTest extends TestCase
 {
+	public function testCustomLinksGroupByDestinationAndPairingAndResumeAtAnotherDeferredMember(): void
+	{
+		$defs = new Definitions();
+		$comments = $defs->collection('comments')->primaryKey('id')->policy(AllowAllPolicy::class);
+		$comments->field('id', 'int');
+		$comments->field('kind', 'string');
+		$comments->field('lookup', 'string')->column('key_type');
+		$comments->field('subjectId', 'int')->column('subject_id');
+		$comments->relation('subject', RoutedSubject::class)->innerKey('subjectId')
+			->metadata('query.loader', MorphToLoader::class);
+		foreach (['posts' => SubjectReadPolicy::class, 'videos' => AllowAllPolicy::class] as $name => $policy) {
+			$target = $defs->collection($name)->primaryKey('id')->policy($policy);
+			$target->field('id', 'int')->hidden(true);
+			$target->field('code', 'int')->column('legacy_id')->hidden(true);
+			$target->unique(['code']);
+			$target->field('title', 'string');
+			$target->field('role', 'string');
+			$target->field('authorId', 'int');
+			$target->relation('author', MorphToRelation::class)->discriminator('role')->innerKey('authorId')->targets(['user' => 'users']);
+		}
+		$users = $defs->collection('users')->primaryKey('id')->policy(AllowAllPolicy::class);
+		$users->field('id', 'int');
+		$users->field('name', 'string');
+		$comments = Registry::fromArray($defs->build()->toArray())->getCollection('comments');
+		$path = $comments->getRelation('subject')->getRelationPath();
+		self::assertNull($path->fixedStep());
+		self::assertSame(['kind', 'lookup', 'subjectId'], $path->inputFields());
+		self::assertSame([], $path->navigationPath());
+		$db = Database::sqliteMemory();
+		$db->sql('CREATE TABLE comments (id INTEGER PRIMARY KEY, kind TEXT, key_type TEXT, subject_id INTEGER)');
+		$db->sql("INSERT INTO comments VALUES (1,'post','id',10),(2,'post','code',10),(3,'video','id',10),
+			(4,'article','id',10),(5,'post',NULL,10),(6,'post','id',NULL)");
+		$db->sql('CREATE TABLE posts (id INTEGER PRIMARY KEY, legacy_id INTEGER UNIQUE, title TEXT, role TEXT, authorId INTEGER)');
+		$db->sql('CREATE TABLE videos (id INTEGER PRIMARY KEY, legacy_id INTEGER UNIQUE, title TEXT, role TEXT, authorId INTEGER)');
+		$db->sql("INSERT INTO posts VALUES (10,11,'Post','user',1),(11,10,'Legacy','user',2)");
+		$db->sql("INSERT INTO videos VALUES (10,11,'Video','user',2)");
+		$db->sql('CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)');
+		$db->sql("INSERT INTO users VALUES (1,'Ana'),(2,'Tom')");
+
+		$executor = $this->recordingExecutor($db);
+		$query = new SelectQuery($comments, $executor);
+		$query->select('id')->orderBy($query->id->asc());
+		$query->subject->select('title', $query->subject->author->name);
+		$post = ['title' => 'Post', 'author' => ['name' => 'Ana']];
+		$legacy = ['title' => 'Legacy', 'author' => ['name' => 'Tom']];
+		$video = ['title' => 'Video', 'author' => ['name' => 'Tom']];
+		self::assertSame([$post, $legacy, $video, $post, null, null], array_column($query->fetchAll(), 'subject'));
+		self::assertSame(['comments', 'posts', 'users', 'posts', 'users', 'videos', 'users'], $executor->queries);
+
+		$scoped = DataRuntime::fromDatabase($db)->forUser('reader')->query($query->getFetchSchema());
+		$scoped->orderBy($scoped->id->asc());
+		self::assertSame([$post, null, $video, $post, null, null], array_column($scoped->fetchAll(), 'subject'));
+		$scoped->subject->select('code');
+		$this->expectException(AccessDeniedException::class);
+		$scoped->fetchAll();
+	}
+
+	#[TestWith(['kind'])]
+	#[TestWith(['subjectId'])]
+	public function testMissingSourceInputIsNotANullReference(string $missing): void
+	{
+		[$source, , $db] = $this->fixture(1);
+		$executor = $this->createMock(QueryExecutorInterface::class);
+		$executor->expects(self::once())->method('fetchAll')->willReturnCallback(static function (SelectQuery $query) use ($db, $missing): array {
+			$rows = (new SelectExecutor($db))->fetchAll($query);
+			foreach ($query->getSelections() as $item) {
+				if ($item->getFieldRef()?->getName() === $missing) {
+					unset($rows[0][$item->getSelectionKey()]);
+				}
+			}
+
+			return $rows;
+		});
+		$query = new SelectQuery($source->getCollection(), $executor);
+		$query->select('id', $query->subject);
+		$this->expectException(LoadRuntimeException::class);
+		$this->expectExceptionMessage($missing);
+		$query->fetchAll();
+	}
+
 	#[TestWith([0, 1])]
 	#[TestWith([1, 2])]
 	#[TestWith([3, 3])]
@@ -364,7 +452,18 @@ final class MorphToTest extends TestCase
 			$key = $i % 3 === 2 ? 11 : 10;
 			$db->sql("INSERT INTO comments VALUES ($i, '$type', $key)");
 		}
-		$executor = new class (new SelectExecutor($db)) implements QueryExecutorInterface {
+		$executor = $this->recordingExecutor($db);
+		$scope = new Scope('visible', static fn ($source) => $source->field('id')->eq(10));
+		$set = (new ScopeSet())->with($registry->getCollection('posts'), $scope);
+		$query = new SelectQuery($registry->getCollection('comments'), $executor, scopeContext: $scoped ? ScopeContext::fromSet($set) : null);
+		$query->select($query->id, $query->subject)->orderBy($query->id->desc());
+
+		return [$query, $executor, $db];
+	}
+
+	private function recordingExecutor(Database $db): QueryExecutorInterface
+	{
+		return new class (new SelectExecutor($db)) implements QueryExecutorInterface {
 			public array $queries = [];
 
 			public function __construct(private QueryExecutorInterface $inner)
@@ -388,12 +487,35 @@ final class MorphToTest extends TestCase
 				return $this->inner->iterate($query);
 			}
 		};
-		$scope = new Scope('visible', static fn ($source) => $source->field('id')->eq(10));
-		$set = (new ScopeSet())->with($registry->getCollection('posts'), $scope);
-		$query = new SelectQuery($registry->getCollection('comments'), $executor, scopeContext: $scoped ? ScopeContext::fromSet($set) : null);
-		$query->select($query->id, $query->subject)->orderBy($query->id->desc());
+	}
+}
 
-		return [$query, $executor, $db];
+final class RoutedSubject extends RelationDefinition implements RelationSchemaResolverInterface
+{
+	use ResolvesRelationSchema;
+
+	public function getResolverFields(): array
+	{
+		return ['kind', 'lookup'];
+	}
+
+	protected function createSchema(array $sourceValues): RelationSchema
+	{
+		$collection = match ($sourceValues['kind']) {
+			'post', 'article' => 'posts',
+			'video' => 'videos',
+		};
+
+		return new RelationSchema(
+			$this->requireCollectionParent(static::class),
+			$this->collectionLookup()->getCollection($collection),
+			RelationKeyPairing::from($this->getInnerKeys(), [match ($sourceValues['lookup']) {
+				'id' => 'id',
+				'code' => 'code',
+			}]),
+			RelationCardinality::SINGLE,
+			ReferenceSide::SOURCE,
+		);
 	}
 }
 

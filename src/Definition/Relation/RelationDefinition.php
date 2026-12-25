@@ -264,7 +264,17 @@ abstract class RelationDefinition extends DefinitionNode implements RelationInte
 	public function validate(DefinitionBuildContext $context): void
 	{
 		$parent = $this->requireCollectionParent(static::class);
-		foreach ($this->rawInnerKeys() as $innerKey) {
+		$keys = $this->rawInnerKeys();
+		$inputs = $this instanceof RelationSchemaResolverInterface ? $this->getResolverFields() : [];
+		if ($inputs !== [] && $keys === []) {
+			throw new RelationException("Row-dependent relation '{$this->getName()}' requires an inner key.");
+		}
+		foreach ($inputs as $field) {
+			if (! $parent->hasField($field)) {
+				throw new RelationException("Relation '{$this->getName()}' references missing resolver field '{$parent->getName()}.{$field}'.");
+			}
+		}
+		foreach ($keys as $innerKey) {
 			if (! $parent->hasField($innerKey)) {
 				throw new RelationException(sprintf(
 					"Relation '%s.%s' references missing inner field '%s.%s'.",

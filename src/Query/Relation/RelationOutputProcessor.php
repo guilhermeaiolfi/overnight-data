@@ -58,7 +58,7 @@ final class RelationOutputProcessor
 		foreach ($rows as $row) {
 			$projected[] = $this->projectLevelRecord(
 				$root,
-				new ResultRecord($root->extractRow($row, includeMissingAsNull: false)),
+				new ResultRecord($root->extractRow($row)),
 				$publicPaths,
 				projectScalars: true,
 				promotionParent: 'root',

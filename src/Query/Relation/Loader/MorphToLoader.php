@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace ON\Data\Query\Relation\Loader;
 
-use ON\Data\Definition\Relation\MorphToRelation;
+use ON\Data\Definition\Relation\RelationSchemaResolverInterface;
 use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Relation\KeyEncoder;
 use ON\Data\Query\Relation\LoadRuntime;
@@ -21,32 +21,43 @@ final class MorphToLoader extends AbstractLoader
 		$this->assertPathLength($ref, 1);
 		$relation = $ref->getDefinition();
 		$this->assertSupportedRelationConstraints($ref);
-		if (! $relation instanceof MorphToRelation || $runtime->getLoadStrategy($branch) !== LoadStrategy::SEPARATE_QUERY
+		if (! $relation instanceof RelationSchemaResolverInterface || $ref->getRelationPath()->destination !== null || $branch->returnsMany()
+			|| $runtime->getLoadStrategy($branch) !== LoadStrategy::SEPARATE_QUERY
 			|| $ref->getConditions() !== [] || $ref->getSorts() !== [] || $ref->getLimit() !== null || $ref->hasOffset()) {
-			throw new RelationLoaderException('MorphTo requires a separate query without filters, sorting or pagination.');
+			throw new RelationLoaderException('MorphTo requires a row-dependent singular relation and a separate query without filters, sorting or pagination.');
 		}
 		$runtime->continueWith($branch, function (RelationLoadBranch $branch, LoadRuntime $runtime) use ($relation): void {
-			$this->loadTargets($relation, $branch, $runtime);
+			$this->loadTargets($branch, $runtime, $relation->getResolverFields());
 		});
 	}
 
-	private function loadTargets(MorphToRelation $relation, RelationLoadBranch $branch, LoadRuntime $runtime): void
+	/** @param list<string> $resolverFields */
+	private function loadTargets(RelationLoadBranch $branch, LoadRuntime $runtime, array $resolverFields): void
 	{
 		$relationPath = $branch->getRelationRef()->getRelationPath();
-		$links = [];
+		$groupByInput = [];
 		$groups = [];
-		$fields = $relation->getInnerKeys();
+		$fields = $branch->getRelationRef()->getDefinition()->getInnerKeys();
 		foreach ($branch->getParent()->getRecords() as $owner) {
-			$type = $owner->values[$relation->getDiscriminator()] ?? null;
-			$tuple = KeyEncoder::extractTuple($fields, $owner->values);
-			if ($type === null || $tuple === null) {
+			$inputs = KeyEncoder::extractTuple($resolverFields, $owner->values);
+			$reference = KeyEncoder::extractTuple($fields, $owner->values);
+			if ($inputs === null || $reference === null) {
 				continue;
 			}
-			$link = $links[KeyEncoder::encodeValue($type)] ??= $relationPath->resolveStep(0, $owner->values);
-			$id = spl_object_id($link->target);
-			$key = KeyEncoder::encodeTuple($tuple);
-			$groups[$id]['link'] = $link;
-			$groups[$id]['references'][$key] = array_combine($fields, $tuple);
+			// Resolver inputs keep their exact PHP types, unlike SQL key comparisons.
+			$input = serialize($inputs);
+			if (! isset($groupByInput[$input])) {
+				$link = $relationPath->resolveStep(0, array_combine($resolverFields, $inputs));
+				if ($link->cardinality->isMany() || ! $link->target->hasPrimaryKey() || $link->keys->getLeftFields() !== $fields) {
+					throw new RelationLoaderException('MorphTo requires a singular link from the declared inner keys to a keyed destination.');
+				}
+				$id = serialize([spl_object_id($link->target), $link->keys->getPairs()]);
+				$groupByInput[$input] = $id;
+				$groups[$id]['link'] = $link;
+			}
+			$id = $groupByInput[$input];
+			$key = KeyEncoder::encodeTuple($reference);
+			$groups[$id]['references'][$key] = array_combine($fields, $reference);
 			$groups[$id]['owners'][$key][] = $owner;
 		}
 
@@ -56,13 +67,16 @@ final class MorphToLoader extends AbstractLoader
 			$right = $link->keys->getRightFields();
 			foreach (array_chunk($references, $this->separateQueryBatchSize()) as $chunk) {
 				RelationKeyQuery::filterRightByLeftReferences($link->keys, $query, $query, $chunk);
-				foreach ($runtime->targetRows($query) as [$identity, $row]) {
-					$tuple = KeyEncoder::extractTuple($right, $identity);
+				foreach ($runtime->targetRows($query, $right) as [$values, $row]) {
+					$tuple = KeyEncoder::extractTuple($right, $values);
 					if ($tuple === null) {
 						throw new RelationLoaderException('Missing dynamic destination identity.');
 					}
-					$record = new ResultRecord($identity, projection: $row);
+					$record = new ResultRecord($values, projection: $row);
 					foreach ($owners[KeyEncoder::encodeTuple($tuple)] ?? [] as $owner) {
+						if (isset($owner->children[$name])) {
+							throw new RelationLoaderException("Multiple records match singular relation '{$name}'.");
+						}
 						$owner->children[$name] = $record;
 					}
 				}

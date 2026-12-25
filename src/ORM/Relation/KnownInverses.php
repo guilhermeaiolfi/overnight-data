@@ -14,7 +14,6 @@ use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\AbstractRelation;
 use ON\Data\Definition\Relation\FixedTargetRelationInterface;
 use ON\Data\Definition\Relation\RelationInterface;
-use ON\Data\Definition\Relation\RelationSchemaResolverInterface;
 use ON\Data\Definition\Relation\RelationTarget;
 use ON\Data\ORM\Hook\HookRegistry;
 use ON\Data\ORM\Hook\PlanHook;
@@ -231,8 +230,7 @@ final class KnownInverses
 		}
 
 		try {
-			if (! $relation instanceof RelationSchemaResolverInterface || $relation->isDynamic()
-				|| ! LoaderResolver::isNative($relation) || $relation->resolveSchema()->cardinality !== $relation->getCardinality()) {
+			if (! LoaderResolver::isNative($relation) || $relation->getRelationPath()->fixedStep()?->cardinality !== $relation->getCardinality()) {
 				return null;
 			}
 

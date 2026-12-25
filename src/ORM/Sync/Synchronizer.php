@@ -29,7 +29,6 @@ use ON\Data\Definition\Relation\AbstractRelation;
 use ON\Data\Definition\Relation\ReferenceSide;
 use ON\Data\Definition\Relation\RelationCardinality;
 use ON\Data\Definition\Relation\RelationInterface;
-use ON\Data\Definition\Relation\RelationSchemaResolverInterface;
 use ON\Data\Definition\Relation\RelationTarget;
 use ON\Data\Key;
 use ON\Data\Mapper\ConversionGateway;
@@ -278,8 +277,8 @@ final class Synchronizer
 					$this->replacements[spl_object_id($item->owner)][$relation->getName()] = $edits;
 				}
 				$collections = [];
-				if ($relation instanceof RelationSchemaResolverInterface && ! $relation->isDynamic()) {
-					$link = $relation->resolveSchema();
+				$link = $relation->getRelationPath()->fixedStep();
+				if ($link !== null) {
 					$affected = $link->referenceSide === ReferenceSide::SOURCE ? $link->source : $link->target;
 					$collections[$affected->getName()] = true;
 				} else {

@@ -7,6 +7,7 @@ namespace Tests\ON\Data\Definition;
 use LogicException;
 use ON\Data\Definition\Build\DefinitionBuildContext;
 use ON\Data\Definition\Definitions;
+use ON\Data\Definition\Exception\RelationException;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\CollectionContributorInterface;
 use ON\Data\Definition\Relation\FirstOfManyRelation;
@@ -24,6 +25,7 @@ use ON\Data\Definition\Relation\ResolvesRelationSchema;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Database\Database;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 
@@ -84,7 +86,7 @@ final class RelationSchemaTest extends TestCase
 			$writer = $post->getRelation('writer');
 			self::assertInstanceOf(RelationSchemaResolverInterface::class, $writer);
 			$link = $writer->resolveSchema();
-			self::assertFalse($writer->isDynamic());
+			self::assertSame([], $writer->getResolverFields());
 			self::assertSame($link, $writer->resolveSchema());
 			self::assertSame($post, $link->source);
 			self::assertSame($user, $link->target);
@@ -124,6 +126,33 @@ final class RelationSchemaTest extends TestCase
 		}
 	}
 
+	public function testResolverInputsMustBeDeclaredLogicalFields(): void
+	{
+		$definitions = new Definitions();
+		$comments = $definitions->collection('comments')->primaryKey('id');
+		$comments->field('id', 'int');
+		$comments->field('type', 'string')->column('kind');
+		$comments->relation('subject', DynamicSubject::class)->innerKey('id');
+		$this->expectException(RelationException::class);
+		$this->expectExceptionMessage('comments.kind');
+		$definitions->build();
+	}
+
+	#[TestWith([[]])]
+	#[TestWith([['kind' => null]])]
+	public function testDirectResolutionRequiresEveryNonNullInput(array $row): void
+	{
+		$definitions = new Definitions();
+		$comments = $definitions->collection('comments')->primaryKey('id');
+		$comments->field('id', 'int');
+		$comments->field('kind', 'string');
+		$comments->relation('subject', DynamicSubject::class)->innerKey('id');
+		$path = $definitions->build()->getCollection('comments')->getRelation('subject')->getRelationPath();
+		$this->expectException(RelationException::class);
+		$this->expectExceptionMessage('kind');
+		$path->resolveStep(0, $row);
+	}
+
 	public function testDynamicExtensionResolvesEachSourceIndependently(): void
 	{
 		$definitions = new Definitions();
@@ -135,7 +164,7 @@ final class RelationSchemaTest extends TestCase
 		$registry = Registry::fromArray($definitions->build()->toArray());
 		$subject = $registry->getCollection('comments')?->getRelation('subject');
 		self::assertInstanceOf(DynamicSubject::class, $subject);
-		self::assertTrue($subject->isDynamic());
+		self::assertSame(['kind'], $subject->getResolverFields());
 		self::assertNotInstanceOf(FixedTargetRelationInterface::class, $subject);
 		self::assertFalse(method_exists($subject, 'getCollection'));
 		self::assertSame([], $subject->getForeignKeySpecs());
@@ -163,9 +192,9 @@ final class DynamicSubject extends RelationDefinition implements RelationSchemaR
 {
 	use ResolvesRelationSchema;
 
-	public function isDynamic(): bool
+	public function getResolverFields(): array
 	{
-		return true;
+		return ['kind'];
 	}
 
 	protected function createSchema(array $sourceValues): RelationSchema

@@ -128,11 +128,6 @@ final class LoadRuntime
 			return $this->executor->fetchAll($this->rootQuery);
 		}
 
-		return $this->fetchAssembledRows();
-	}
-
-	private function fetchAssembledRows(): array
-	{
 		$this->prepare();
 		$rows = $this->executor->fetchAll($this->rootQuery);
 
@@ -148,6 +143,12 @@ final class LoadRuntime
 			);
 		}
 
+		return $this->assembleRecords($rows);
+	}
+
+	/** @param list<array<string, mixed>> $rows */
+	private function assembleRecords(array $rows): array
+	{
 		foreach ($rows as $row) {
 			$this->ingestSqlRow($this->rootBranch, $row);
 		}
@@ -185,16 +186,7 @@ final class LoadRuntime
 			return $public[0] ?? null;
 		}
 
-		foreach ($this->rowsForFirstRoot($row) as $sqlRow) {
-			$this->ingestSqlRow($this->rootBranch, $sqlRow);
-		}
-
-		$this->loadChildBranches($this->rootBranch);
-		$this->finalizeObservations();
-
-		$public = $this->storeAssembledRows(
-			$this->outputProcessor->processRoot($this->rootBranch, $this->includeIdentity),
-		);
+		$public = $this->assembleRecords($this->rowsForFirstRoot($row));
 
 		return $public[0] ?? null;
 	}
@@ -368,19 +360,22 @@ final class LoadRuntime
 	}
 
 	/**
-	 * Run a destination batch with this runtime's executor. The private identity
-	 * overlay correlates even an empty public selection to its owners.
+	 * Correlate using the destination record, even when the reference uses
+	 * a hidden alternate key or the entire public selection is nested.
+	 * @param list<string> $fields
 	 * @return iterable<array{array<string, mixed>, array<string, mixed>}>
 	 */
-	public function targetRows(SelectQuery $query): iterable
+	public function targetRows(SelectQuery $query, array $fields = []): iterable
 	{
 		$copy = $query->copy();
 		$schema = (new QueryRepresentationSchemaCompiler())->compile($copy, forWrite: false);
-		$batch = new self($copy, $this->executor, $schema);
-		$rows = $batch->fetchAssembledRows();
-		$identities = $batch->getIdentityRows();
+		$batch = new self($copy, $this->executor, $schema, includeIdentity: false);
+		$batch->rootBranch->requireFields($fields);
+		$batch->prepare();
+		$rows = $batch->assembleRecords($this->executor->fetchAll($copy));
+		$records = $batch->rootBranch->getRecords();
 		foreach ($rows as $index => $row) {
-			yield [$identities[$index], $row];
+			yield [$records[$index]->values, $row];
 		}
 	}
 
@@ -411,7 +406,7 @@ final class LoadRuntime
 		$key = $this->mapping->bindIntermediate($branch, $role, $source, $required);
 
 		return function (array $row) use ($branch, $link, $key, $identity): array {
-			$values = $this->mapping->extractRow($branch, $row, includeMissingAsNull: false, sourceKey: $key);
+			$values = $this->mapping->extractRow($branch, $row, $key);
 			if ($this->observe && $identity !== [] && KeyEncoder::extractTuple($identity, $values) !== null) {
 				$this->observeRow($branch, $link->target, $values);
 			}

@@ -4,12 +4,13 @@ declare(strict_types=1);
 
 namespace ON\Data\Definition\Relation;
 
-use ON\Data\Definition\Build\DefinitionBuildContext;
 use ON\Data\Definition\Exception\RelationException;
 
 /** A discriminator selects the collection whose primary key the owner references. */
 class MorphToRelation extends RelationDefinition implements RelationSchemaResolverInterface
 {
+	use ResolvesRelationSchema;
+
 	public function getResolverFields(): array
 	{
 		return [$this->getDiscriminator()];
@@ -42,28 +43,14 @@ class MorphToRelation extends RelationDefinition implements RelationSchemaResolv
 		return $this->getArray('targets')[$type] ?? null;
 	}
 
-	public function validate(DefinitionBuildContext $context): void
-	{
-		parent::validate($context);
-		$owner = $this->requireCollectionParent(static::class);
-		if (! $owner->hasField($this->getDiscriminator()) || $this->rawInnerKeys() === []) {
-			throw new RelationException("Relation '{$this->getName()}' requires a discriminator field and inner key.");
-		}
-	}
-
 	public function hasForeignKey(): bool
 	{
 		return false;
 	}
 
-	public function isDynamic(): bool
+	final protected function createSchema(array $sourceValues): RelationSchema
 	{
-		return true;
-	}
-
-	final public function resolveSchema(array $sourceValues = []): RelationSchema
-	{
-		$type = $sourceValues[$this->getDiscriminator()] ?? null;
+		$type = $sourceValues[$this->getDiscriminator()];
 		$name = is_int($type) || is_string($type) ? $this->targetName($type) : null;
 		$target = $name === null ? null : $this->collectionLookup()->getCollection($name);
 		if ($target === null || ! $target->hasPrimaryKey()) {

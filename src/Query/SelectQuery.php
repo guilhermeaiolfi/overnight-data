@@ -48,6 +48,7 @@ use ON\Data\Query\Schema\QueryRepresentationSchemaCompiler;
 use ON\Data\Query\Schema\SchemaQueryBuilder;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\Selection\SelectionList;
+use ON\Data\Query\Selection\SelectionTag;
 use ON\Data\Query\Sort\Sort;
 use ON\Data\Query\Tag\ConditionTaggableTrait;
 use ON\Data\Query\Tag\SelectionTaggableTrait;
@@ -1160,7 +1161,6 @@ final class SelectQuery implements QuerySourceInterface
 	/** @param list<string> $paths */
 	private function selectNestedPaths(array $paths): void
 	{
-		$levels = [];
 		$this->getSelections()->clearDefault();
 		foreach ($paths as $path) {
 			try {
@@ -1172,16 +1172,11 @@ final class SelectQuery implements QuerySourceInterface
 				throw new RelationLoaderException("Cannot select '{$path}' on destination '{$this->getCollection()->getName()}'.");
 			}
 			$source = $ref->getSource();
-			$id = spl_object_id($source);
-			$levels[$id] ??= [$source, []];
-			$levels[$id][1][] = $ref;
-			for ($parent = $source; $parent instanceof RelationRef; $parent = $parent->getParentRelation()) {
+			for ($parent = $source; $parent instanceof RelationRef && ! $parent->isSelected(); $parent = $parent->getParentRelation()) {
 				$parent->getSelections()->clearDefault();
 				$parent->load();
 			}
-		}
-		foreach ($levels as [$source, $fields]) {
-			$source->select(...$fields);
+			$source->selectTagged(SelectionTag::USER, $ref);
 		}
 	}
 
