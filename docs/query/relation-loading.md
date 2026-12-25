@@ -98,6 +98,8 @@ See [the compiled paths](../orm/representation-schema.md#how-an-item-refers-to-t
 
 ### Independent aliases
 
+A relation alias cannot hide another member of its parent, including fields exposed on that relation. For example, if `products` exposes `quantity`, choose a different alias for `products.manufacturer`.
+
 Use the second argument to `relation()` to load a definition under a separate
 result name. Each alias can select its own fields, filters, and pagination.
 

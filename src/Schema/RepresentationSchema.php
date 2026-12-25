@@ -124,7 +124,6 @@ final class RepresentationSchema implements RepresentationNode
 		if ($origin->destination !== null) {
 			$related = new self($origin->destination, $selection->children, $relation);
 		} else {
-			$this->markReadOnly();
 			foreach ($selection->children as $key => $field) {
 				if (! is_int($key) || ! is_string($field) || $field === '') {
 					throw new InvalidSchemaException("Row-dependent relation '{$path}' requires a list of logical field paths.");
@@ -372,6 +371,9 @@ final class RepresentationSchema implements RepresentationNode
 	public function addRelation(RelationNode $relationSchema): void
 	{
 		$this->append($relationSchema);
+		if (! $relationSchema->hasFixedSchema()) {
+			$this->markReadOnly();
+		}
 	}
 
 	public function hasRelation(string $path): bool

@@ -83,8 +83,8 @@ final class RelationRef implements QuerySourceInterface
 	) {
 		$this->alias = $alias === $relation->getName() ? null : $alias;
 		if ($this->alias !== null) {
-			$owner = $parentRelation?->getCollection() ?? $query->getCollection();
-			if (! preg_match('/^[a-z_][a-z0-9_-]*$/iD', $this->alias) || $owner->hasField($this->alias) || $owner->hasRelation($this->alias)) {
+			$owner = $parentRelation?->getDefinition() ?? $query->getCollection();
+			if (! preg_match('/^[a-z_][a-z0-9_-]*$/iD', $this->alias) || $owner->resolveMember($this->alias) !== null) {
 				throw RelationSelectionException::invalidRelationAlias($this->alias);
 			}
 		}

@@ -59,9 +59,6 @@ final class QueryRepresentationSchemaCompiler
 
 		$schema = $resolved?->copyScalarSelections() ?? $this->compileScalars($level, $forWrite);
 		foreach ($children as $node) {
-			if (! $node->hasFixedSchema()) {
-				$schema->markReadOnly();
-			}
 			$schema->addRelation($node);
 		}
 		$schema->finishProjection();

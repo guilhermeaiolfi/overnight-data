@@ -9,6 +9,7 @@ use ON\Data\Definition\Definitions;
 use ON\Data\Mapper\Attribute\MapCollection;
 use ON\Data\Mapper\Attribute\MapFrom;
 use ON\Data\ORM\Persistence\Session;
+use ON\Data\Query\Exception\RelationSelectionException;
 use ON\Data\Schema\ObjectSelection;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Database\Database;
@@ -20,6 +21,13 @@ use stdClass;
 #[RequiresPhpExtension('pdo_sqlite')]
 final class OrderProductsTest extends TestCase
 {
+	public function testRelationAliasCannotHideAnExposedField(): void
+	{
+		[$orders] = $this->fixture();
+		$this->expectException(RelationSelectionException::class);
+		$orders->products->relation('manufacturer', as: 'quantity');
+	}
+
 	public function testNameOnlyCountsItemsAndPagesPerOrder(): void
 	{
 		[$orders] = $this->fixture();
