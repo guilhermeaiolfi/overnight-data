@@ -44,7 +44,7 @@ abstract class AbstractLoader implements SqlLoaderInterface
 
 	public function join(RelationRef $relation): QuerySourceInterface
 	{
-		if (! static::FOLLOWS_KEYS && $this->relationFilter() === null) {
+		if (! $this instanceof MatchesByKey && $this->relationFilter() === null) {
 			throw new RelationLoaderException("Loader for '{$relation->getName()}' does not support joins.");
 		}
 
@@ -101,7 +101,7 @@ abstract class AbstractLoader implements SqlLoaderInterface
 	public function correlate(RelationRef $relation): SelectQuery
 	{
 		$filter = $this->relationFilter();
-		if (! static::FOLLOWS_KEYS && $filter === null) {
+		if (! $this instanceof MatchesByKey && $filter === null) {
 			throw new RelationLoaderException("Loader for '{$relation->getName()}' does not support correlated queries.");
 		}
 

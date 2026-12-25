@@ -9,9 +9,6 @@ use ON\Data\Query\Relation\Load;
 
 interface LoaderInterface
 {
-	/** Every match is determined by the declared links. */
-	public const bool FOLLOWS_KEYS = false;
-
 	/**
 	 * Prepare the level before execution. Reserve independent input to run deferred work
 	 * once for all owners. Otherwise the work runs with each inherited batch.

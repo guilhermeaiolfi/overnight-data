@@ -8,10 +8,8 @@ use Closure;
 use ON\Data\Query\Relation\Load;
 use ON\Data\Query\Relation\LoadStrategy;
 
-abstract class AbstractSingularLoader extends AbstractLoader
+abstract class AbstractSingularLoader extends AbstractLoader implements MatchesByKey
 {
-	public const bool FOLLOWS_KEYS = true;
-
 	public function fetch(Load $branch): ?Closure
 	{
 		if ($branch->sql->isMapped($branch)) {

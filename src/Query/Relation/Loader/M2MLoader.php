@@ -18,10 +18,8 @@ use ON\Data\Query\Relation\RelationRef;
 use ON\Data\Query\SelectQuery;
 use function ON\Data\Query\x;
 
-final class M2MLoader extends AbstractLoader
+final class M2MLoader extends AbstractLoader implements MatchesByKey
 {
-	public const bool FOLLOWS_KEYS = true;
-
 	private const DERIVED_ALIAS = '__ondata_limited_many_to_many';
 
 	public function fetch(Load $branch): ?Closure

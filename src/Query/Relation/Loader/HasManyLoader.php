@@ -11,10 +11,8 @@ use ON\Data\Query\Relation\Load;
 use ON\Data\Query\Relation\LoadStrategy;
 use ON\Data\Query\Relation\RelationRef;
 
-final class HasManyLoader extends AbstractLoader
+final class HasManyLoader extends AbstractLoader implements MatchesByKey
 {
-	public const bool FOLLOWS_KEYS = true;
-
 	private const DERIVED_ALIAS = '__ondata_limited_has_many';
 
 	public function fetch(Load $branch): ?Closure

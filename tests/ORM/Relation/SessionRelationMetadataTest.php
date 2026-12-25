@@ -31,6 +31,7 @@ use ON\Data\Query\Relation\Load;
 use ON\Data\Query\Relation\Loader\AbstractLoader;
 use ON\Data\Query\Relation\Loader\HasManyLoader;
 use ON\Data\Query\Relation\Loader\LoaderInterface;
+use ON\Data\Query\Relation\Loader\MatchesByKey;
 use function ON\Data\Query\x;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordIndexInterface;
@@ -216,9 +217,11 @@ final class SessionRelationMetadataTest extends TestCase
 		self::assertSame(RelationLoadKnowledge::Full, $session->representations->trackedOf($empty)->relationBaselines['children']['coverage']);
 	}
 
-	public function testCustomLoaderCannotInferMembershipFromMatchingKeys(): void
+	#[TestWith([MetadataQueryLoader::class])]
+	#[TestWith([CatalogChildren::class])]
+	public function testCustomLoaderCannotInferMembershipFromMatchingKeys(string $loader): void
 	{
-		[$database, $registry] = $this->fixture(localMetadata: ['query.loader' => MetadataQueryLoader::class]);
+		[$database, $registry] = $this->fixture(localMetadata: ['query.loader' => $loader]);
 		$session = new Session($database, $registry);
 		$owners = $registry->getCollection('owners');
 		$relation = $owners->getRelation('children');
@@ -527,10 +530,8 @@ class MetadataQueryLoader extends AbstractLoader
 	}
 }
 
-final class KeyedChildrenLoader extends AbstractLoader
+final class KeyedChildrenLoader extends AbstractLoader implements MatchesByKey
 {
-	public const bool FOLLOWS_KEYS = true;
-
 	public function fetch(Load $branch): ?Closure
 	{
 

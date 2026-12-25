@@ -15,6 +15,7 @@ use ON\Data\Query\Condition\ConditionTag;
 use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Relation\Load;
 use ON\Data\Query\Relation\Loader\AbstractLoader;
+use ON\Data\Query\Relation\Loader\MatchesByKey;
 use ON\Data\Query\Result\WritableResultHandler;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Schema\RepresentationSchema;
@@ -305,10 +306,8 @@ final class SelectQueryFetchIsolationTest extends TestCase
 	}
 }
 
-final class JoinedPosts extends AbstractLoader
+final class JoinedPosts extends AbstractLoader implements MatchesByKey
 {
-	public const bool FOLLOWS_KEYS = true;
-
 	public function fetch(Load $load): ?Closure
 	{
 		$load->sql->join($load);

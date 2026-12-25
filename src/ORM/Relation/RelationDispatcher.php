@@ -8,6 +8,7 @@ use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Relation\Planning\RelationMutation;
 use ON\Data\Query\Relation\Loader\LoaderResolver;
+use ON\Data\Query\Relation\Loader\MatchesByKey;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Record\ReadBatch;
 use ON\Data\Record\Record;
@@ -64,7 +65,7 @@ final class RelationDispatcher
 			return $navigator->navigate($relation, $owner, $memory);
 		}
 
-		$links = $loader !== null && $loader::FOLLOWS_KEYS ? $relation->getRelationPath()->navigationPath() : [];
+		$links = $loader !== null && is_a($loader, MatchesByKey::class, true) ? $relation->getRelationPath()->navigationPath() : [];
 
 		return $memory->followPath($owner, $links);
 	}

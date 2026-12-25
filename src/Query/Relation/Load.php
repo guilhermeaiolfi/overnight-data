@@ -13,6 +13,7 @@ use ON\Data\Definition\Relation\RelationSchema;
 use ON\Data\Definition\Relation\RelationSchemaResolverInterface;
 use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Relation\Loader\LoaderInterface;
+use ON\Data\Query\Relation\Loader\MatchesByKey;
 use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RelationLoadKnowledge;
 
@@ -252,7 +253,7 @@ final class Load extends LoadBranch
 	{
 		$id = spl_object_id($owner);
 		$reported = $this->ownerCoverage[$id] ?? $this->coverage
-			?? ($this->loader::FOLLOWS_KEYS ? RelationLoadKnowledge::Full : RelationLoadKnowledge::Unknown);
+			?? ($this->loader instanceof MatchesByKey ? RelationLoadKnowledge::Full : RelationLoadKnowledge::Unknown);
 		if ($reported !== RelationLoadKnowledge::Full) {
 			return $reported;
 		}
