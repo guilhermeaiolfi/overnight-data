@@ -16,6 +16,8 @@ use ON\Data\Query\QuerySourceInterface;
 use ON\Data\Query\Relation\LoadBranch;
 use ON\Data\Query\Relation\RelationRef;
 use ON\Data\Query\SelectQuery;
+use ON\Data\Schema\AbstractRelationNode;
+use ON\Data\Schema\DeferredRelationNode;
 use ON\Data\Schema\Exception\InvalidSchemaException;
 use ON\Data\Schema\ExpressionNode;
 use ON\Data\Schema\FieldNode;
@@ -52,7 +54,7 @@ final class QueryRepresentationSchemaCompiler
 			}
 		}
 
-		if ($resolved !== null && $resolved->getRelations() === $children) {
+		if ($resolved !== null && $resolved->getRelationNodes() === $children) {
 			return $resolved;
 		}
 
@@ -70,24 +72,39 @@ final class QueryRepresentationSchemaCompiler
 		SelectQuery|RelationRef $level,
 		RelationRef $child,
 		?RepresentationSchema $resolved,
-	): RelationNode {
-		$relatedSchema = null;
-		$deferred = [];
-		if ($child->getRelationPath()->destination !== null) {
-			$relatedSchema = $this->compileLevel($child);
-		} else {
+	): AbstractRelationNode {
+		$name = $child->getName();
+		$origin = $level instanceof RelationRef ? $level->getDefinition() : null;
+		if ($child->getRelationPath()->destination === null) {
 			$deferred = $this->deferredPaths($child);
+			$node = $resolved?->hasDeferredRelation($name) ? $resolved->getDeferredRelation($name) : null;
+			if ($node !== null
+				&& $node->getDefinition() === $child->getDefinition()
+				&& $node->isVisible() === $child->isVisible()
+				&& $node->requiresQueryConstraints() === $child->hasMembershipConstraints()
+				&& $node->getDeferredPaths() === $deferred) {
+				return $node;
+			}
+
+			return new DeferredRelationNode(
+				$name,
+				$level->getCollection(),
+				$child->getDefinition()->getName(),
+				$deferred,
+				requiresQueryConstraints: $child->hasMembershipConstraints(),
+				visible: $child->isVisible(),
+				origin: $origin,
+			);
 		}
 
-		$name = $child->getName();
+		$relatedSchema = $this->compileLevel($child);
 		$node = $resolved?->hasRelation($name) ? $resolved->getRelation($name) : null;
 		if ($node !== null
 			&& $node->getDefinition() === $child->getDefinition()
 			&& $node->isVisible() === $child->isVisible()
 			&& $node->hasScalarSelection() === $child->isSelected()
 			&& $node->requiresQueryConstraints() === $child->hasMembershipConstraints()
-			&& $node->getDeferredPaths() === $deferred
-			&& ($node->hasFixedSchema() ? $node->getRelatedSchema() : null) === $relatedSchema) {
+			&& $node->getRelatedSchema() === $relatedSchema) {
 			return $node;
 		}
 
@@ -99,8 +116,7 @@ final class QueryRepresentationSchemaCompiler
 			requiresQueryConstraints: $child->hasMembershipConstraints(),
 			visible: $child->isVisible(),
 			hasScalarSelection: $child->isSelected(),
-			deferredPaths: $deferred,
-			origin: $level instanceof RelationRef ? $level->getDefinition() : null,
+			origin: $origin,
 		);
 	}
 

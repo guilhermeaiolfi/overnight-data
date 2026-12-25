@@ -14,7 +14,9 @@ Custom loaders extending `AbstractLoader` that used `PartitionedRelationQuery::w
 
 Writable queries capture canonical values and identities before DTO mapping and confirm them only after mapping succeeds. A DTO can no longer supply a missing fetched key. External `adopt()` still binds identity and captures a baseline without confirming external attributes.
 
-Implement `WritableResultHandler::track($query, $schema, $rows, $observations)` for custom writable exports. This single callback replaces `ObservedWritableResultHandler::trackObserved()`. The third argument contains `list<ON\Data\Query\Result\FetchedRow>`. Each row now carries its mapped instance in `$row->object`. Drop the parallel objects argument. The fourth argument contains the loader's logical rows and coverage slices. Replace identity overlay lookups with `$row->sources[$source->getPathKey()][$logicalField]` and `$row->relations[$path]`. See [writable export](docs/query/bound-execution.md#writable-export).
+Implement `WritableResultHandler::track($query, $schema, $rows, $observations)` for custom writable exports. This single callback replaces `ObservedWritableResultHandler::trackObserved()`. The third argument contains `list<ON\Data\Query\Result\FetchedRow>`. Each row now carries its mapped instance in `$row->object`. Drop the parallel objects argument. When constructing `FetchedRow` directly, supply `coverage: ['posts' => RelationLoadKnowledge::Full]` for a fully loaded posts relation. Provide coverage for each supplied relation, including null and empty results. The fourth argument contains the loader's logical rows and coverage slices. Replace identity overlay lookups with `$row->sources[$source->getPathKey()][$logicalField]` and `$row->relations[$path]`. See [writable export](docs/query/bound-execution.md#writable-export).
+
+Promoting a child through `hidden()` produces a read-only projection. Writable tracking needs the parent path to identify the owner. Invalid to-many properties now fail during tracking, including on empty pages.
 
 Writable DTO constructors may sort or reindex related objects. Keep each mapped child exactly once. Replacing, duplicating or dropping objects in a mapped relation fails the read before it can leave tracked state. Change the collection after fetching to express a write.
 
@@ -29,6 +31,8 @@ For repeated links, pass the loaded item to `detach()`. A target ID or reference
 Relation coverage now belongs to each execution. Use `RelationRef::getLoadKnowledge()` for the current query or the tracked object's relation baseline for an earlier read. The `loadKnowledge:` constructor argument and `RepresentationRelationSchema::getLoadKnowledge()` are removed. Reopened projections use the destination runtime's scopes. Keep the original query for explicit relation filters and pagination.
 
 ## Compiled representation nodes
+
+Row-dependent relations (`MorphTo`) now compile into `ON\Data\Schema\DeferredRelationNode` (access via `RepresentationSchema::getDeferredRelation()` / `getDeferredRelations()` / `hasDeferredRelation()`), while `RelationNode` represents fixed-destination relations only (`getRelatedSchema()` is non-null and never throws). `RelationNode::hasFixedSchema()` and `RelationNode::getDeferredPaths()` are removed.
 
 `RepresentationSchema::getNodes()` now omits implicit keys. Use `getBindings()` for all bindings, including grouped children and implicit identities. Explicitly selected keys remain in `getNodes()`.
 

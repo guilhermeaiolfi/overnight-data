@@ -6,10 +6,10 @@ namespace ON\Data\Query\Relation;
 
 use ON\Data\Query\Exception\RelationSelectionException;
 use ON\Data\Query\Result\FetchedRow;
+use ON\Data\Schema\AbstractRelationNode;
 use ON\Data\Schema\ComputedNode;
 use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\ObjectNode;
-use ON\Data\Schema\RelationNode;
 
 /**
  * @phpstan-type ProjectedRow array{public: array<string, mixed>, fetched: ?FetchedRow}
@@ -192,7 +192,7 @@ final class RelationOutputProcessor
 		$schema = $branch->getRepresentationSchema();
 		$groups = $schema->getGroupedPaths();
 		foreach ($schema->getBindings() as $path => $node) {
-			if ($node instanceof RelationNode) {
+			if ($node instanceof AbstractRelationNode) {
 				continue;
 			}
 			$visible = $projectScalars && ! ($node instanceof FieldNode && $node->isImplicit());

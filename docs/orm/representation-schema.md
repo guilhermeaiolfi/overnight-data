@@ -44,6 +44,7 @@ RepresentationSchema
   collection
   nodes[path] → FieldNode
               → RelationNode → nested RepresentationSchema
+              → DeferredRelationNode → deferred logical paths (row-dependent / MorphTo)
               → ExpressionNode
               → ObjectNode → named children
               → ComputedNode
@@ -132,7 +133,7 @@ Prefer **filter helpers** (SelectionList-style), not overloading `getPaths()`:
 | `getPaths()` | All paths (fields + relations + expressions), ordered |
 | `getPublicScalarPaths()` | Public fields + expressions (assemble), path order |
 | `getImplicitScalarPaths()` | Implicit field paths (PK backfill), field order |
-| `getFields()` / `getRelations()` / `getExpressions()` | By kind |
+| `getFields()` / `getRelations()` / `getDeferredRelations()` / `getExpressions()` | By kind |
 | `getPublicFields()` / `getImplicitFields()` / `getFieldsByRole()` | Fields by `RepresentationFieldRole` |
 | `getFieldPathsByRole()` | Field paths by role (no expressions / relations) |
 | `filterFields($predicate)` | Custom field subset |
@@ -174,7 +175,7 @@ companyName → companies.name, sourcePath [company], Public
 
 ### Relation
 
-A path identifies its owner collection, relation name and nested `RepresentationSchema` or deferred destination fields. A reusable schema describes the shape. Each read determines coverage using the executing relation and active scopes. Each tracked object keeps the coverage it saw in its relation baseline. External adoption cannot inherit evidence from a previous query.
+A fixed-destination `RelationNode` identifies its owner collection, relation name and nested `RepresentationSchema`. A row-dependent relation (such as `MorphTo`) compiles into a `DeferredRelationNode` carrying its deferred logical paths (`getDeferredPaths()`). A reusable schema describes the shape. Each read determines coverage using the executing relation and active scopes. Each tracked object keeps the coverage it saw in its relation baseline. External adoption cannot inherit evidence from a previous query.
 
 ```text
 posts → users.posts MANY → related schema (post item shape)
@@ -230,7 +231,7 @@ $first->posts->select('title', 'published');
 
 Only `$first` changes. Repeated `projection()` calls can return the same sealed instance. Each level compares its immutable selection items and the currently selected child nodes, including visibility and constraint requirements. Direct `getSelections()` edits count too. A changed child can reuse the parent's scalar bindings. Query copies rebind expressions to their new sources, including ancestor references. Plain scalar reads still skip schema assembly.
 
-Every execution checks the current read permissions and scopes. Explicit relation `where`, `limit` and `offset` require the original query template because the shape omits those constraints. Compiled relation aliases reopen under the same output names. Custom write or missing-value rules that a query cannot express still prevent reopening. Calling `projection()` describes both read-only and writable shapes. Check `$schema->assertWritable()` when you need write eligibility. Query aliases of relations and row-dependent destinations remain read-only.
+Every execution checks the current read permissions and scopes. Explicit relation `where`, `limit` and `offset` require the original query template because the shape omits those constraints. Compiled relation aliases reopen under the same output names. Custom write or missing-value rules that a query cannot express still prevent reopening. Calling `projection()` describes both read-only and writable shapes. Check `$schema->assertWritable()` when you need write eligibility. Query aliases of relations, row-dependent destinations and children promoted through `hidden()` remain read-only. Promotion removes the owner from the output, so a write cannot identify the parent whose relation would change.
 
 ### Assemble
 

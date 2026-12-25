@@ -22,7 +22,9 @@ use ON\Data\Query\QuerySourceInterface;
 use ON\Data\Query\Result\FetchedRow;
 use ON\Data\Query\Result\WritableResultHandler;
 use ON\Data\Query\SelectQuery;
+use ON\Data\Schema\AbstractRelationNode;
 use ON\Data\Schema\RelationLoadKnowledge;
+use ON\Data\Schema\RelationNode;
 use ON\Data\Schema\RepresentationSchema;
 
 /**
@@ -363,7 +365,7 @@ final class LoadRuntime
 	public function targetQuery(RelationLoadBranch $branch, CollectionInterface $target): SelectQuery
 	{
 		$ref = $branch->getRelationRef();
-		$node = $branch->getParent()->getRepresentationSchema()->getRelation($ref->getName());
+		$node = $branch->getParent()->getRepresentationSchema()->getDeferredRelation($ref->getName());
 
 		return $this->rootQuery->forRelationTarget($ref, $target, $node->getDeferredPaths());
 	}
@@ -586,13 +588,13 @@ final class LoadRuntime
 			$parent = $branch->getParent();
 			$ref = $branch->getRelationRef();
 			$parentSchema = $parent->getRepresentationSchema();
-			if (! $parentSchema->hasRelation($ref->getName())) {
+			$node = $parentSchema->getNodes()[$ref->getName()] ?? null;
+			if (! $node instanceof AbstractRelationNode) {
 				throw LoadRuntimeException::schemaNodeMissing($ref->getPath());
 			}
-			$node = $parentSchema->getRelation($ref->getName());
 			$relationPath = $node->getRelationPath();
 			$parent->requireFields($relationPath->inputFields());
-			if ($node->hasFixedSchema()) {
+			if ($node instanceof RelationNode) {
 				$branch->setRepresentationSchema($node->getRelatedSchema());
 				$branch->requireFields($relationPath->resultFields());
 				$bound[] = $branch;

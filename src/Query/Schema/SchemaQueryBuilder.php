@@ -17,9 +17,12 @@ use ON\Data\Query\Relation\RelationRef;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Query\SourceMap;
+use ON\Data\Schema\AbstractRelationNode;
 use ON\Data\Schema\ComputedNode;
+use ON\Data\Schema\DeferredRelationNode;
 use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\ObjectNode;
+use ON\Data\Schema\RelationNode;
 use ON\Data\Schema\RepresentationSchema;
 use ReflectionClass;
 use stdClass;
@@ -136,20 +139,19 @@ final class SchemaQueryBuilder
 				continue;
 			}
 
-			if ($schema->hasRelation($path)) {
-				$relationSchema = $schema->getRelation($path);
-				if (! $resolved && $path !== $relationSchema->getRelationName()) {
+			if ($node instanceof AbstractRelationNode) {
+				if (! $resolved && $path !== $node->getRelationName()) {
 					throw new InvalidArgumentException(sprintf("Cannot reopen aliased relation '%s'.", $path));
 				}
-				if ($relationSchema->requiresQueryConstraints()) {
+				if ($node->requiresQueryConstraints()) {
 					throw new InvalidArgumentException(sprintf("Cannot reopen partial relation '%s' without its original constraints.", $path));
 				}
-				$childRef = $level->relation($relationSchema->getRelationName(), $path);
-				if (! $relationSchema->hasFixedSchema()) {
-					if ($relationSchema->shouldSkipWhenMissing()) {
+				$childRef = $level->relation($node->getRelationName(), $path);
+				if ($node instanceof DeferredRelationNode) {
+					if ($node->shouldSkipWhenMissing()) {
 						throw new InvalidArgumentException("Cannot reopen custom dynamic relation '{$path}'.");
 					}
-					$paths = $relationSchema->getDeferredPaths();
+					$paths = $node->getDeferredPaths();
 					if ($paths === []) {
 						$childRef->load();
 					} else {
@@ -158,13 +160,16 @@ final class SchemaQueryBuilder
 
 					continue;
 				}
-				$childSchema = $relationSchema->getRelatedSchema();
+				if (! $node instanceof RelationNode) {
+					continue;
+				}
+				$childSchema = $node->getRelatedSchema();
 
-				if ($relationSchema->shouldSkipWhenMissing() || $childRef->getCollection() !== $childSchema->getCollection()) {
+				if ($node->shouldSkipWhenMissing() || $childRef->getCollection() !== $childSchema->getCollection()) {
 					throw new InvalidArgumentException(sprintf("Cannot reopen relation '%s' with custom source or missing-value rules.", $path));
 				}
-				$childRef->visible($relationSchema->isVisible());
-				self::applyLevel($childRef, $childSchema, $relationSchema->hasScalarSelection());
+				$childRef->visible($node->isVisible());
+				self::applyLevel($childRef, $childSchema, $node->hasScalarSelection());
 			}
 		}
 
@@ -174,7 +179,7 @@ final class SchemaQueryBuilder
 			$level->getSelections()->clear();
 			$level->load();
 		} elseif ($level instanceof SelectQuery) {
-			if ($schema->getRelations() === []) {
+			if ($schema->getRelationNodes() === []) {
 				throw new InvalidArgumentException('Cannot reopen a schema without a public projection.');
 			}
 			$level->getSelections()->clear();

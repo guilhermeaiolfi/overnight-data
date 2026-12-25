@@ -35,6 +35,7 @@ use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\Scope\ScopeSet;
 use ON\Data\Query\SelectQuery;
+use ON\Data\Schema\DeferredRelationNode;
 use ON\Data\Schema\Exception\InvalidSchemaException;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Database\Database;
@@ -332,7 +333,9 @@ final class MorphToTest extends TestCase
 		[$query, $executor, $db] = $this->fixture(4, deep: true);
 		$query->subject->select('author.company.country.name');
 		$schema = $query->projection();
-		$subject = $schema->getRelation('subject');
+		$subject = $schema->getDeferredRelation('subject');
+		self::assertInstanceOf(DeferredRelationNode::class, $subject);
+		self::assertFalse($schema->hasRelation('subject'));
 		self::assertSame(['author.company.country.name'], $subject->getDeferredPaths());
 		self::assertSame(['kind', 'subjectId'], $subject->getRelationPath()->inputFields());
 		$br = ['author' => ['company' => ['country' => ['name' => 'BR']]]];

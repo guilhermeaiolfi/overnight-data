@@ -119,24 +119,23 @@ final class RepresentationSchema implements RepresentationNode
 	{
 		$relation = $selection->resolve($this->collection, $this->origin);
 		$origin = $relation->getRelationPath();
-		$related = null;
-		$deferred = [];
 		if ($origin->destination !== null) {
-			$related = new self($origin->destination, $selection->children, $relation);
-		} else {
-			foreach ($selection->children as $key => $field) {
-				if (! is_int($key) || ! is_string($field) || $field === '') {
-					throw new InvalidSchemaException("Row-dependent relation '{$path}' requires a list of logical field paths.");
-				}
-				$deferred[] = $field;
-			}
+			$this->addRelation(new RelationNode(
+				$path,
+				$this->collection,
+				$relation->getName(),
+				new self($origin->destination, $selection->children, $relation),
+				origin: $this->origin,
+			));
+
+			return;
 		}
-		$this->addRelation(new RelationNode(
+
+		$this->addRelation(new DeferredRelationNode(
 			$path,
 			$this->collection,
 			$relation->getName(),
-			$related,
-			deferredPaths: $deferred,
+			$selection->children,
 			origin: $this->origin,
 		));
 	}
@@ -182,8 +181,11 @@ final class RepresentationSchema implements RepresentationNode
 				continue;
 			}
 			$visited[$id] = true;
+			if ($schema->getDeferredRelations() !== []) {
+				throw new InvalidSchemaException('Read-only representation schemas cannot be used for writes.');
+			}
 			foreach ($schema->getRelations() as $relation) {
-				if (! $relation->hasFixedSchema()) {
+				if (! $relation->isVisible()) {
 					throw new InvalidSchemaException('Read-only representation schemas cannot be used for writes.');
 				}
 				$pending[] = $relation->getRelatedSchema();
@@ -197,7 +199,7 @@ final class RepresentationSchema implements RepresentationNode
 		$copy = new self($this->collection, origin: $this->origin);
 		$copy->nodes = array_filter(
 			$this->nodes,
-			static fn (RepresentationNode $node): bool => ! $node instanceof RelationNode && ! ($node instanceof FieldNode && $node->isImplicit()),
+			static fn (RepresentationNode $node): bool => ! $node instanceof AbstractRelationNode && ! ($node instanceof FieldNode && $node->isImplicit()),
 		);
 		$copy->groupedPaths = $this->groupedPaths;
 		$copy->readOnly = $this->readOnly;
@@ -315,7 +317,7 @@ final class RepresentationSchema implements RepresentationNode
 	{
 		$paths = [];
 		foreach ($this->getNodes() as $node) {
-			if ($node instanceof RelationNode) {
+			if ($node instanceof AbstractRelationNode) {
 				continue;
 			}
 			$paths[] = $node->getPath();
@@ -372,7 +374,7 @@ final class RepresentationSchema implements RepresentationNode
 		return $this->getFieldForSource($sourcePath, $fieldName) instanceof FieldNode;
 	}
 
-	public function addRelation(RelationNode $relationSchema): void
+	public function addRelation(AbstractRelationNode $relationSchema): void
 	{
 		$this->append($relationSchema);
 	}
@@ -397,6 +399,38 @@ final class RepresentationSchema implements RepresentationNode
 	public function getRelations(): array
 	{
 		return array_values(array_filter($this->nodes, static fn (RepresentationNode $node): bool => $node instanceof RelationNode));
+	}
+
+	public function hasDeferredRelation(string $path): bool
+	{
+		return ($this->nodes[$path] ?? null) instanceof DeferredRelationNode;
+	}
+
+	public function getDeferredRelation(string $path): DeferredRelationNode
+	{
+		if (! $this->hasDeferredRelation($path)) {
+			throw new InvalidSchemaException(sprintf("Representation schema does not contain deferred relation path '%s'.", $path));
+		}
+
+		return $this->nodes[$path];
+	}
+
+	/**
+	 * @return list<DeferredRelationNode>
+	 */
+	public function getDeferredRelations(): array
+	{
+		return array_values(array_filter($this->nodes, static fn (RepresentationNode $node): bool => $node instanceof DeferredRelationNode));
+	}
+
+	/**
+	 * @internal
+	 *
+	 * @return list<AbstractRelationNode>
+	 */
+	public function getRelationNodes(): array
+	{
+		return array_values(array_filter($this->nodes, static fn (RepresentationNode $node): bool => $node instanceof AbstractRelationNode));
 	}
 
 	public function addExpression(ExpressionNode $expressionSchema): void
@@ -447,7 +481,7 @@ final class RepresentationSchema implements RepresentationNode
 		$current = $this;
 
 		foreach ($path as $segment) {
-			if (! $current->hasRelation($segment) || ! $current->getRelation($segment)->hasFixedSchema()) {
+			if (! $current->hasRelation($segment)) {
 				return null;
 			}
 
