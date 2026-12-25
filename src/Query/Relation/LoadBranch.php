@@ -9,6 +9,8 @@ use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Query\Exception\LoadRuntimeException;
 use ON\Data\Query\QuerySourceInterface;
 use ON\Data\Query\SelectQuery;
+use function ON\Data\Record\expandFieldAliases;
+use ON\Data\Record\ReadBatch;
 use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RepresentationSchema;
 
@@ -41,19 +43,15 @@ abstract class LoadBranch
 	 */
 	private array $records = [];
 
-	/**
-	 * Deduplication map: encoded primary key => ResultRecord.
-	 *
-	 * @var array<string, ResultRecord>
-	 */
-	private array $recordsById = [];
+	/** @var array<int, ResultRecord> Batch slot to this level's placement. */
+	private array $placements = [];
 
-	/**
-	 * Object IDs of records already registered in {@see $records}.
-	 *
-	 * @var array<int, true>
-	 */
+	/** @var array<int, true> */
 	private array $storedRecordIds = [];
+
+	protected function __construct(protected readonly ReadBatch $batch)
+	{
+	}
 
 	/**
 	 * Lazily built parent lookup indexes: encoded field-list key => [encodedTuple => list<ResultRecord>].
@@ -68,13 +66,6 @@ abstract class LoadBranch
 	 * @var array<string, int>
 	 */
 	private array $recordIndexCounts = [];
-
-	/**
-	 * Deduplicate by the selected occurrence when a loader supplies one.
-	 *
-	 * @var array<int, array<string, array<int|string, true>>>
-	 */
-	private array $attachedChildIds = [];
 
 	/**
 	 * Bind this branch's schema node for the current fetch.
@@ -220,62 +211,39 @@ abstract class LoadBranch
 		return $coverage;
 	}
 
-	/**
-	 * Store a record on this branch, optionally deduplicating by $identityKey.
-	 * Initializes child relation slots on newly stored records.
-	 */
-	public function storeRecord(ResultRecord $record, ?string $identityKey = null): ResultRecord
+	protected function register(ResultRecord $record): ResultRecord
 	{
-		$objectId = spl_object_id($record);
-
-		if (isset($this->storedRecordIds[$objectId])) {
-			if ($identityKey !== null && ! isset($this->recordsById[$identityKey])) {
-				$this->recordsById[$identityKey] = $record;
-			}
-
-			return $record;
-		}
-
-		if ($identityKey !== null && isset($this->recordsById[$identityKey])) {
-			return $this->recordsById[$identityKey];
-		}
-
-		foreach ($this->children as $child) {
-			$name = $child->getRelationRef()->getName();
-
-			if (! array_key_exists($name, $record->children)) {
-				$record->children[$name] = $child->returnsMany() ? [] : null;
-			}
-		}
-
-		if ($identityKey !== null) {
-			$this->recordsById[$identityKey] = $record;
-		}
-
-		$this->storedRecordIds[$objectId] = true;
+		$this->storedRecordIds[spl_object_id($record)] = true;
 		$this->records[] = $record;
 
 		return $record;
 	}
 
-	/**
-	 * Ingest one extracted value bag into this branch, deduplicating by collection
-	 * primary key. Returns null when any primary-key field is null (e.g. LEFT JOIN miss).
-	 *
-	 * @param array<string, mixed> $values
-	 */
+	public function contains(ResultRecord $record): bool
+	{
+		return isset($this->storedRecordIds[spl_object_id($record)]);
+	}
+
+	/** @param array<string, mixed> $values */
 	public function ingestRecord(array $values): ?ResultRecord
 	{
-		$primaryKey = $this->getCollection()->getPrimaryKey();
-		$pkTuple = KeyEncoder::extractTuple($primaryKey, $values);
-
-		if ($pkTuple === null) {
+		$collection = $this->getCollection();
+		$extras = array_intersect_key($values, $this->getFetchMapping()->projectionKeys($this));
+		$fields = $extras === [] ? $values : array_diff_key($values, $extras);
+		if ($collection->getFieldAliases() !== []) {
+			$fields = expandFieldAliases($collection, $fields);
+		}
+		if (KeyEncoder::extractTuple($collection->getPrimaryKey(), $fields) === null) {
 			return null;
 		}
+		$slot = $this->batch->add($collection, $fields);
+		if (isset($this->placements[$slot])) {
+			$this->recordIndexCounts = $this->recordIndexes = [];
 
-		$key = KeyEncoder::encodeTuple($pkTuple);
+			return $this->placements[$slot];
+		}
 
-		return $this->recordsById[$key] ?? $this->storeRecord(new ResultRecord($values), $key);
+		return $this->placements[$slot] = $this->register(new ResultRecord($extras, batch: $this->batch, slot: $slot));
 	}
 
 	/**
@@ -301,7 +269,7 @@ abstract class LoadBranch
 		$distinct = [];
 
 		foreach ($this->records as $record) {
-			$tuple = KeyEncoder::extractTuple($fields, $record->values);
+			$tuple = KeyEncoder::extractTuple($fields, $record->values());
 
 			if ($tuple === null) {
 				continue;
@@ -335,7 +303,7 @@ abstract class LoadBranch
 		if ($indexedCount < $total) {
 			for ($i = $indexedCount; $i < $total; ++$i) {
 				$record = $this->records[$i];
-				$tuple = KeyEncoder::extractTuple($fields, $record->values);
+				$tuple = KeyEncoder::extractTuple($fields, $record->values());
 
 				if ($tuple === null) {
 					continue;
@@ -350,68 +318,15 @@ abstract class LoadBranch
 		return $this->recordIndexes[$indexKey][KeyEncoder::encodeTuple($values)] ?? [];
 	}
 
-	public function attachChild(ResultRecord $parentRecord, RelationLoadBranch $child, ResultRecord|ResultOccurrence $childRecord): void
+	public function child(string $name): RelationLoadBranch
 	{
-		$name = $child->getRelationRef()->getName();
-
-		$many = $child->returnsMany();
-		if (! $many && isset($parentRecord->children[$name])) {
-			return;
-		}
-
-		// Descendants load against the branch's canonical target, even for a fresh occurrence.
-		$childRecord = $childRecord instanceof ResultOccurrence
-			? $childRecord->withTarget($child->ensureRecordStored($childRecord->target))
-			: $child->ensureRecordStored($childRecord);
-
-		if (! $many) {
-			$parentRecord->children[$name] = $childRecord;
-
-			return;
-		}
-
-		$parentId = spl_object_id($parentRecord);
-		$childId = $childRecord instanceof ResultOccurrence ? $childRecord->identity : spl_object_id($childRecord);
-
-		if (isset($this->attachedChildIds[$parentId][$name][$childId])) {
-			return;
-		}
-
-		$this->attachedChildIds[$parentId][$name][$childId] = true;
-		$parentRecord->children[$name][] = $childRecord;
-	}
-
-	private function ensureRecordStored(ResultRecord $record): ResultRecord
-	{
-		if (isset($this->storedRecordIds[spl_object_id($record)])) {
-			return $record;
-		}
-
-		return $this->storeRecord($record, $this->optionalPrimaryKeyIdentity($record->values));
-	}
-
-	/**
-	 * @param array<string, mixed> $values
-	 */
-	private function optionalPrimaryKeyIdentity(array $values): ?string
-	{
-		$tuple = [];
-
-		foreach ($this->getCollection()->getPrimaryKey() as $field) {
-			if (! array_key_exists($field, $values)) {
-				return null;
+		foreach ($this->children as $child) {
+			if ($child->getRelationRef()->getName() === $name) {
+				return $child;
 			}
-
-			$value = $values[$field];
-
-			if (! is_scalar($value)) {
-				return null;
-			}
-
-			$tuple[] = $value;
 		}
 
-		return $tuple === [] ? null : KeyEncoder::encodeTuple($tuple);
+		throw new LogicException("Unknown child '{$name}'.");
 	}
 
 	protected function addChild(RelationLoadBranch $child): void

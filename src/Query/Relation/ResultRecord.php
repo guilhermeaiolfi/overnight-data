@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace ON\Data\Query\Relation;
 
-use ON\Data\Schema\RelationLoadKnowledge;
+use ON\Data\Record\ReadBatch;
 
 /**
  * In-memory record holder for one loaded row during fetch assembly.
@@ -15,23 +15,19 @@ use ON\Data\Schema\RelationLoadKnowledge;
  *
  * @phpstan-type ChildValue ResultRecord|ResultOccurrence|list<ResultRecord|ResultOccurrence>|null
  */
-final class ResultRecord
+final readonly class ResultRecord
 {
-	/**
-	 * @var array<string, ChildValue>
-	 */
-	public array $children = [];
-
-	/** @var array<string, RelationLoadKnowledge> Per-owner overrides reported by child loaders. */
-	public array $coverage = [];
-
-	/**
-	 * @param array<string, mixed> $values
-	 * @param array<string, mixed>|null $projection Already assembled by the destination's own schema.
-	 */
 	public function __construct(
-		public array $values,
-		public readonly ?array $projection = null,
+		private array $values,
+		public ?array $projection = null,
+		private ?ReadBatch $batch = null,
+		private int $slot = 0,
 	) {
+	}
+
+	/** @return array<string, mixed> */
+	public function values(): array
+	{
+		return $this->batch === null ? $this->values : $this->batch->fields($this->slot) + $this->values;
 	}
 }

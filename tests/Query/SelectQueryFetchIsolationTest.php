@@ -11,6 +11,7 @@ use ON\Data\Database\QueryExecutorInterface;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Definitions;
 use ON\Data\Query\Condition\ConditionTag;
+use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Result\WritableResultHandler;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Schema\RepresentationSchema;
@@ -38,9 +39,21 @@ final class SelectQueryFetchIsolationTest extends TestCase
 	}
 
 	#[RequiresPhpExtension('pdo_sqlite')]
+	public function testConflictingSingularMatchesFail(): void
+	{
+		$harness = $this->database();
+		$query = $harness->database->query($this->users())->select('id');
+		$query->featuredPost->select('id')->join();
+		$this->expectException(RelationLoaderException::class);
+		$this->expectExceptionMessage('Multiple records');
+		$query->fetchAll();
+	}
+
+	#[RequiresPhpExtension('pdo_sqlite')]
 	public function testChangingJoinToSeparateDoesNotReuseGeneratedJoin(): void
 	{
 		$harness = $this->database();
+		$harness->exec('DELETE FROM posts WHERE id = 11');
 		$query = $harness->database->query($this->users());
 		$query->select($query->id, $query->name)->orderBy($query->id->asc());
 		$query->featuredPost->select('id', 'title')->join();

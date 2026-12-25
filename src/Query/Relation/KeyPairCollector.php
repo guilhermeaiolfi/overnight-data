@@ -32,7 +32,7 @@ final class KeyPairCollector implements RowCollectorInterface
 			return null;
 		}
 
-		$childTuple = KeyEncoder::extractTuple($this->childFields, $record->values);
+		$childTuple = KeyEncoder::extractTuple($this->childFields, $record->values());
 
 		if ($childTuple === null) {
 			return $record;
@@ -41,20 +41,20 @@ final class KeyPairCollector implements RowCollectorInterface
 		$parent = $branch->getParent();
 
 		if ($joinedParent !== null) {
-			$parentTuple = KeyEncoder::extractTuple($this->parentFields, $joinedParent->values);
+			$parentTuple = KeyEncoder::extractTuple($this->parentFields, $joinedParent->values());
 
 			if (
 				$parentTuple !== null
 				&& KeyEncoder::encodeTuple($parentTuple) === KeyEncoder::encodeTuple($childTuple)
 			) {
-				$parent->attachChild($joinedParent, $branch, $record);
+				$branch->attach($joinedParent, $record);
 			}
 
 			return $record;
 		}
 
 		foreach ($parent->findRecordsByKey($this->parentFields, $childTuple) as $parentRecord) {
-			$parent->attachChild($parentRecord, $branch, $record);
+			$branch->attach($parentRecord, $record);
 		}
 
 		return $record;

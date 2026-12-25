@@ -531,7 +531,7 @@ final class SelectedChildLoader extends AbstractLoader implements RecordNavigato
 		$branch->setCoverage(RelationLoadKnowledge::Full);
 		$this->configureSeparateQuery($branch, $runtime, function (RelationLoadBranch $branch, LoadRuntime $runtime): void {
 			foreach ($branch->getParent()->getRecords() as $owner) {
-				if ($owner->values['id'] === 20) {
+				if ($owner->values()['id'] === 20) {
 					$branch->setCoverage(RelationLoadKnowledge::Partial, $owner);
 				}
 			}

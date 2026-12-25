@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\ORM\Query;
 
+use InvalidArgumentException;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\Definition\Relation\RelationCardinality;
@@ -15,7 +16,9 @@ use ON\Data\Query\Relation\RelationLoadBranch;
 use ON\Data\Query\Relation\ResultRecord;
 use ON\Database\Database;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
+use RuntimeException;
 use stdClass;
 
 #[RequiresPhpExtension('pdo_sqlite')]
@@ -86,7 +89,28 @@ final class OccurrenceLoaderTest extends TestCase
 		self::assertSame([1, 2, 3], array_column($row['tags'], 'position'));
 	}
 
-	private function fixture(): array
+	#[TestWith(['owner', 'Mismatched link'])]
+	#[TestWith(['target', 'Mismatched link'])]
+	#[TestWith(['name', 'disagree'])]
+	#[TestWith(['alias', 'disagree'])]
+	#[TestWith(['unknown', 'Unknown logical field'])]
+	public function testInvalidFragmentsCannotReachTheSession(string $fault, string $message): void
+	{
+		[$posts, $session] = $this->fixture($fault);
+		$posts->tags->select('name', 'position');
+
+		try {
+			$posts->to(stdClass::class)->writable($session)->fetchAll();
+			self::fail('Expected invalid attachment to fail.');
+		} catch (InvalidArgumentException|RuntimeException $error) {
+			self::assertStringContainsString($message, $error->getMessage());
+		}
+		foreach (['posts', 'tags', 'links'] as $name) {
+			self::assertSame([], $session->records()->recordsOf($posts->getCollection()->getRegistry()->getCollection($name)));
+		}
+	}
+
+	private function fixture(string $fault = ''): array
 	{
 		$defs = new Definitions();
 		$authors = $defs->collection('authors')->primaryKey('id');
@@ -99,6 +123,7 @@ final class OccurrenceLoaderTest extends TestCase
 		$tags = $defs->collection('tags')->primaryKey('id');
 		$tags->field('id', 'int');
 		$tags->field('name', 'string');
+		$tags->field('label', 'string')->column('name');
 		$tags->field('creatorId', 'int')->column('creator_id');
 		$tags->belongsTo('creator', 'authors')->innerKey('creatorId')->outerKey('id');
 		$links = $defs->collection('links')->primaryKey('id');
@@ -108,7 +133,7 @@ final class OccurrenceLoaderTest extends TestCase
 		$links->field('position', 'int')->column('rank');
 		$links->belongsTo('tag', 'tags')->innerKey('tagId')->outerKey('id');
 		foreach (['tags' => M2MRelation::class, 'firstTag' => FirstTagRelation::class] as $name => $type) {
-			$posts->relation($name, $type)->metadata('query.loader', OrderedTagLoader::class)
+			$posts->relation($name, $type)->metadata('query.loader', OrderedTagLoader::class)->metadata('fault', $fault)
 				->collection('tags')->innerKey('id')->outerKey('id')
 				->through('links')->innerKey('postId')->outerKey('tagId')->expose('position', writable: true);
 		}
@@ -152,12 +177,24 @@ final class OrderedTagLoader extends AbstractLoader
 		$runtime->setQueryContext($branch, $query, $target);
 		$read = $runtime->mapIntermediate($branch, $role, $query);
 		$source = $branch->sourceAt($role);
-		$runtime->collectWith($branch, static function (RelationLoadBranch $branch, array $row) use ($read, $source): ResultRecord {
+		$fault = $role->getMetadata('fault');
+		$runtime->collectWith($branch, static function (RelationLoadBranch $branch, array $row) use ($read, $source, $fault): ResultRecord {
 			$link = $read($row);
-			$record = new ResultRecord($branch->extractRow($row));
+			$values = $branch->extractRow($row);
+			$branch->ingestRecord(['id' => $values['id']]);
+			$record = $branch->ingestRecord($values);
+			if ($fault === 'target') {
+				$record = $branch->ingestRecord(['id' => 20]);
+			} elseif (in_array($fault, ['name', 'alias', 'unknown'], true)) {
+				$field = $fault === 'alias' ? 'label' : $fault;
+				$branch->ingestRecord(['id' => 10, $field => null]);
+			}
 			$parent = $branch->getParent();
 			foreach ($parent->findRecordsByKey(['id'], [$link['postId']]) as $post) {
-				$parent->attachChild($post, $branch, $branch->occurrence($record, $source, $link, $row));
+				if (! $branch->returnsMany() && $branch->members($post) !== null) {
+					continue;
+				}
+				$branch->attach($fault === 'owner' ? $parent->getRecords()[1] : $post, $branch->occurrence($record, $source, $link, $row));
 			}
 
 			return $record;

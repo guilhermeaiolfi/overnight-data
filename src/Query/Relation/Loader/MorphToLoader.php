@@ -41,8 +41,8 @@ final class MorphToLoader extends AbstractLoader
 		$groups = [];
 		$fields = $branch->getRelationRef()->getDefinition()->getInnerKeys();
 		foreach ($branch->getParent()->getRecords() as $owner) {
-			$inputs = KeyEncoder::extractTuple($resolverFields, $owner->values);
-			$reference = KeyEncoder::extractTuple($fields, $owner->values);
+			$inputs = KeyEncoder::extractTuple($resolverFields, $owner->values());
+			$reference = KeyEncoder::extractTuple($fields, $owner->values());
 			if ($inputs === null || $reference === null) {
 				continue;
 			}
@@ -63,7 +63,6 @@ final class MorphToLoader extends AbstractLoader
 			$groups[$id]['owners'][$key][] = $owner;
 		}
 
-		$name = $branch->getRelationRef()->getName();
 		foreach ($groups as ['link' => $link, 'references' => $references, 'owners' => $owners]) {
 			$query = $runtime->targetQuery($branch, $link->target);
 			$right = $link->keys->getRightFields();
@@ -76,10 +75,7 @@ final class MorphToLoader extends AbstractLoader
 					}
 					$record = new ResultRecord($values, projection: $row);
 					foreach ($owners[KeyEncoder::encodeTuple($tuple)] ?? [] as $owner) {
-						if (isset($owner->children[$name])) {
-							throw new RelationLoaderException("Multiple records match singular relation '{$name}'.");
-						}
-						$owner->children[$name] = $record;
+						$branch->attach($owner, $record, resolved: $link);
 					}
 				}
 			}

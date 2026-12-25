@@ -148,7 +148,7 @@ final class RelationOutputProcessor
 
 		foreach ($branch->getChildren() as $child) {
 			$name = $child->getRelationRef()->getName();
-			$value = $record->children[$name] ?? ($child->returnsMany() ? [] : null);
+			$value = $child->members($record);
 
 			if ($child->getRelationRef()->isVisible()) {
 				[$public[$name], $childRow] = $this->buildVisibleOutput($child, $value);
@@ -207,7 +207,7 @@ final class RelationOutputProcessor
 			} elseif ($node instanceof ComputedNode) {
 				$inputs = [];
 				foreach ($node->inputs() as $name) {
-					$inputs[$name] = $record->values[$name];
+					$inputs[$name] = $record->values()[$name];
 				}
 				$value = $node->evaluate($inputs);
 			} elseif (! $branch->getFetchMapping()->readValue($branch, $record, $sources, $node, $value)) {
@@ -255,7 +255,7 @@ final class RelationOutputProcessor
 
 		foreach ($branch->getChildren() as $child) {
 			$name = $child->getRelationRef()->getName();
-			$value = $record->children[$name] ?? ($child->returnsMany() ? [] : null);
+			$value = $child->members($record);
 
 			if ($child->getRelationRef()->isVisible()) {
 				$items = [];

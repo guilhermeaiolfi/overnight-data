@@ -66,7 +66,7 @@ final class M2MLoader extends AbstractLoader
 
 				$item = $itemSource === null ? $record : $branch->occurrence($record, $itemSource, $pivot, $row);
 				foreach ($branch->getParent()->findRecordsByKey($parentFields, $tuple) as $owner) {
-					$branch->getParent()->attachChild($owner, $branch, $item);
+					$branch->attach($owner, $item, $pivot);
 				}
 
 				return $record;

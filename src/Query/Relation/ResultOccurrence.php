@@ -15,9 +15,4 @@ final readonly class ResultOccurrence
 		public array $expressions = [],
 	) {
 	}
-
-	public function withTarget(ResultRecord $target): self
-	{
-		return $target === $this->target ? $this : new self($target, $this->identity, $this->sources, $this->expressions);
-	}
 }

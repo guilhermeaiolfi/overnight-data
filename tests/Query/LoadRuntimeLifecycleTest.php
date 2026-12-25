@@ -7,10 +7,11 @@ namespace Tests\ON\Data\Query;
 use ON\Data\Database\QueryExecutorInterface;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
+use ON\Data\Definition\Relation\AbstractRelation;
+use ON\Data\Definition\Relation\RelationCardinality;
 use ON\Data\Query\Exception\LoadRuntimeException;
 use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Relation\FetchMapping;
-use ON\Data\Query\Relation\KeyEncoder;
 use ON\Data\Query\Relation\KeyPairCollector;
 use ON\Data\Query\Relation\Loader\AbstractLoader;
 use ON\Data\Query\Relation\Loader\BelongsToLoader;
@@ -861,7 +862,11 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		$users->field('id', 'int');
 		$users->field('name', 'string');
 		$users->primaryKey('id');
-		$users->hasMany('posts', 'posts')->innerKey('id')->outerKey('userId')->metadata('query.loader', $postsLoader)->end();
+		if ($postsLoader === DirectAttachDynamicPostsLoader::class) {
+			$users->relation('posts', SharedPostsRelation::class)->collection('posts')->metadata('query.loader', $postsLoader);
+		} else {
+			$users->hasMany('posts', 'posts')->innerKey('id')->outerKey('userId')->metadata('query.loader', $postsLoader)->end();
+		}
 		$registry = $definitions->build();
 
 		return $registry;
@@ -1267,9 +1272,9 @@ final class JoinedProfileLoader extends AbstractLoader
 		$branch->requireFields(['id', 'userId']);
 		$branch->getParent()->requireFields(['id']);
 		$runtime->continueWith($branch, static function (RelationLoadBranch $branch): void {
-			$profile = $branch->getParent()->getRecords()[0]->children['profile'] ?? null;
+			$profile = $branch->members($branch->getParent()->getRecords()[0]);
 			if ($profile instanceof ResultRecord) {
-				LifecycleEvents::$referenceSnapshots[] = $profile->values['id'];
+				LifecycleEvents::$referenceSnapshots[] = $profile->values()['id'];
 			}
 		});
 	}
@@ -1388,16 +1393,24 @@ final class DynamicDeferredPostsLoader extends AbstractLoader
 				}
 			}
 
-			$record = $branch->storeRecord(new ResultRecord($values), KeyEncoder::encodeTuple([$id]));
+			$record = $branch->ingestRecord($values);
 
 			foreach ($branch->getParent()->getRecords() as $parentRecord) {
-				if (($row['userId'] ?? null) === ($parentRecord->values['id'] ?? null)) {
-					$branch->getParent()->attachChild($parentRecord, $branch, $record);
+				if (($row['userId'] ?? null) === ($parentRecord->values()['id'] ?? null)) {
+					$branch->attach($parentRecord, $record);
 				}
 			}
 
 			return $record;
 		});
+	}
+}
+
+final class SharedPostsRelation extends AbstractRelation
+{
+	public function getCardinality(): RelationCardinality
+	{
+		return RelationCardinality::MANY;
 	}
 }
 
@@ -1413,10 +1426,9 @@ final class DirectAttachDynamicPostsLoader implements LoaderInterface
 	public function loadData(RelationLoadBranch $branch, LoadRuntime $runtime): void
 	{
 		foreach ($branch->getParent()->getRecords() as $parentRecord) {
-			$branch->getParent()->attachChild(
+			$branch->attach(
 				$parentRecord,
-				$branch,
-				new ResultRecord([
+				$branch->ingestRecord([
 					'id' => 10,
 					'authorId' => 7,
 					'title' => 'Dynamic Hello',

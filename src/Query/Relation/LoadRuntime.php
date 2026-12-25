@@ -103,13 +103,13 @@ final class LoadRuntime
 		if ($branch->isJoinedAttachment()) {
 			throw UnsupportedQueryException::forReason('A known owner key requires a separate relation load.');
 		}
-		$owner = $runtime->rootBranch->storeRecord(new ResultRecord(array_combine($fields, $values)));
+		$owner = $runtime->rootBranch->seed(array_combine($fields, $values));
 		$runtime->loadChildBranches($runtime->rootBranch);
 		$target = $branch->getCollection();
 		$logicalFields = array_flip($target->getFields()->getNames());
 		$rows = [];
 		foreach ($branch->getRecords() as $record) {
-			$rows[] = array_intersect_key($record->values, $logicalFields);
+			$rows[] = array_intersect_key($record->values(), $logicalFields);
 		}
 
 		// This single branch already supplies all target fields in member order.
@@ -378,7 +378,7 @@ final class LoadRuntime
 		$rows = $batch->assembleRecords($this->executor->fetchAll($copy));
 		$records = $batch->rootBranch->getRecords();
 		foreach ($rows as $index => $row) {
-			yield [$records[$index]->values, $row];
+			yield [$records[$index]->values(), $row];
 		}
 	}
 
@@ -724,8 +724,8 @@ final class LoadRuntime
 			foreach ($branch->getRecords() as $record) {
 				$row = [];
 				foreach ($fields as $field => $_) {
-					if (array_key_exists($field, $record->values)) {
-						$row[$field] = $record->values[$field];
+					if (array_key_exists($field, $record->values())) {
+						$row[$field] = $record->values()[$field];
 					}
 				}
 				$this->observeRow($branch, $branch->getCollection(), $row);

@@ -26,7 +26,7 @@ final class ReadBatch
 	/** @var list<array{CollectionInterface, list<int>, array}> */
 	private array $coverage = [];
 
-	public function __construct(private readonly RecordStore $store, private readonly ?Registry $registry = null)
+	public function __construct(private readonly RecordStore $store = new RecordStore(), private readonly ?Registry $registry = null)
 	{
 	}
 
@@ -133,6 +133,12 @@ final class ReadBatch
 		if (! $collection->hasField($field)) {
 			throw new InvalidArgumentException("Unknown logical field '{$field}' on '{$collection->getName()}'.");
 		}
+	}
+
+	/** @return array<string, mixed> */
+	public function fields(int $slot): array
+	{
+		return $this->rows[$slot][1];
 	}
 
 	/** @return list<Record> */

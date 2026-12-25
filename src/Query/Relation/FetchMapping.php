@@ -31,6 +31,14 @@ use ON\Data\Schema\RepresentationSchema;
  */
 final class FetchMapping
 {
+	/** @var array<int, array<string, true>> */
+	private array $projectionKeys = [];
+
+	public function projectionKeys(LoadBranch $branch): array
+	{
+		return $this->projectionKeys[spl_object_id($branch)] ?? [];
+	}
+
 	private int $nextAlias = 0;
 
 	/**
@@ -231,7 +239,8 @@ final class FetchMapping
 			}
 			// Only to-one paths are delegated to loaded children during planning.
 			foreach ($binding['childPath'] ?? [] as $segment) {
-				$record = $record->children[$segment] ?? null;
+				$branch = $branch->child($segment);
+				$record = $branch->members($record);
 				if ($record === null) {
 					$value = null;
 
@@ -243,7 +252,7 @@ final class FetchMapping
 					return false;
 				}
 			}
-			$fields = $record->values;
+			$fields = $record->values();
 			$key = $binding['valueKey'];
 		}
 
@@ -405,6 +414,7 @@ final class FetchMapping
 		while ($branch->getCollection()->hasField($valueKey)) {
 			$valueKey = $this->nextSqlAlias();
 		}
+		$this->projectionKeys[spl_object_id($branch)][$valueKey] = true;
 		$this->columnsByBranch[spl_object_id($branch)][$branch->getRepresentationSchema()->getRepresentedSourceKey()][$valueKey] = $alias;
 		$this->pathBindings[spl_object_id($branch)][$path] = [
 			'valueKey' => $valueKey,

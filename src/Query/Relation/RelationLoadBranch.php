@@ -7,7 +7,11 @@ namespace ON\Data\Query\Relation;
 use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\RelationInterface;
+use ON\Data\Definition\Relation\RelationKeyPairing;
+use ON\Data\Definition\Relation\RelationSchema;
+use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Relation\Loader\LoaderInterface;
+use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RepresentationSource;
 
@@ -20,7 +24,75 @@ final class RelationLoadBranch extends LoadBranch
 		private readonly LoadBranch $parent,
 		private readonly LoaderInterface $loader,
 	) {
+		parent::__construct($parent->batch);
 		$this->parent->addChild($this);
+	}
+
+	/** @var array<int, RelationLoadKnowledge> */
+	private array $ownerCoverage = [];
+
+	/** @var array<int, array<int|string, ResultRecord|ResultOccurrence>> */
+	private array $matches = [];
+
+	public function members(ResultRecord $owner): ResultRecord|ResultOccurrence|array|null
+	{
+		$matches = $this->matches[spl_object_id($owner)] ?? [];
+
+		return $this->returnsMany() ? array_values($matches) : (reset($matches) ?: null);
+	}
+
+	/** Validate the entire oriented path before publishing a placement. */
+	public function attach(ResultRecord $owner, ResultRecord|ResultOccurrence $item, array $unkeyed = [], ?RelationSchema $resolved = null): void
+	{
+		$name = $this->relationRef->getName();
+		if (! $this->parent->contains($owner)) {
+			throw new RelationLoaderException("Foreign owner for '{$name}'.");
+		}
+		$target = $item instanceof ResultOccurrence ? $item->target : $item;
+		$path = $this->relationRef->getRelationPath();
+		if ($path->destination !== null && ! $this->contains($target)) {
+			throw new RelationLoaderException("Foreign target for '{$name}'.");
+		}
+		$left = $owner->values();
+		foreach ($path->steps as $i => $role) {
+			$link = $path->destination === null ? $resolved ?? throw new RelationLoaderException('Missing resolved link.') : $path->fixedStep($i);
+			if ($link === null) {
+				continue;
+			}
+			$right = $target->values();
+			if ($path->isIntermediate($role)) {
+				$key = FieldNode::sourcePathKey($path->sourcePath($role));
+				$right = $item instanceof ResultOccurrence ? $item->sources[$key] : $unkeyed;
+				if ($link->target->hasPrimaryKey()) {
+					$id = KeyEncoder::extractTuple($link->target->getPrimaryKey(), $right);
+					if (! $item instanceof ResultOccurrence || $id === null || $item->identity !== KeyEncoder::encodeTuple($id)) {
+						throw new RelationLoaderException("Invalid item identity for '{$name}'.");
+					}
+					$this->batch->add($link->target, $right);
+				}
+			}
+			$this->assertMatch($link->keys, $left, $right);
+			$left = $right;
+		}
+
+		$id = $item instanceof ResultOccurrence ? $item->identity : spl_object_id($item);
+		$ownerId = spl_object_id($owner);
+		if (isset($this->matches[$ownerId][$id])) {
+			return;
+		}
+		if (! $this->returnsMany() && isset($this->matches[$ownerId])) {
+			throw new RelationLoaderException("Multiple records match singular relation '{$name}'.");
+		}
+		$this->matches[$ownerId][$id] = $item;
+	}
+
+	private function assertMatch(RelationKeyPairing $keys, array $left, array $right): void
+	{
+		$a = KeyEncoder::extractTuple($keys->getLeftFields(), $left);
+		$b = KeyEncoder::extractTuple($keys->getRightFields(), $right);
+		if ($a === null || $b === null || KeyEncoder::encodeTuple($a) !== KeyEncoder::encodeTuple($b)) {
+			throw new RelationLoaderException("Mismatched link for '{$this->relationRef->getName()}'.");
+		}
 	}
 
 	/** A loader may report a different result for each owner, including empty lists. */
@@ -29,13 +101,13 @@ final class RelationLoadBranch extends LoadBranch
 		if ($owner === null) {
 			$this->coverage = $coverage;
 		} else {
-			$owner->coverage[$this->relationRef->getName()] = $coverage;
+			$this->ownerCoverage[spl_object_id($owner)] = $coverage;
 		}
 	}
 
 	public function coverage(ResultRecord $owner): RelationLoadKnowledge
 	{
-		$reported = $owner->coverage[$this->relationRef->getName()] ?? $this->coverage
+		$reported = $this->ownerCoverage[spl_object_id($owner)] ?? $this->coverage
 			?? ($this->loader::FOLLOWS_KEYS ? RelationLoadKnowledge::Full : RelationLoadKnowledge::Unknown);
 
 		return $reported === RelationLoadKnowledge::Full ? $this->relationRef->getLoadKnowledge() : $reported;
