@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ON\Data\Query\Relation;
 
 use ON\Data\Query\Exception\RelationSelectionException;
+use ON\Data\Schema\ComputedNode;
 
 /**
  * @phpstan-type ProjectedRow array{public: array<string, mixed>, identity: array<string, mixed>}
@@ -283,6 +284,17 @@ final class RelationOutputProcessor
 	 */
 	private function assignPathValue(array &$item, LoadBranch $branch, ResultRecord $record, string $path): bool
 	{
+		$node = $branch->getRepresentationSchema()->getNodes()[$path] ?? null;
+		if ($node instanceof ComputedNode) {
+			$inputs = [];
+			foreach ($node->inputs() as $name) {
+				$inputs[$name] = $record->values[$name];
+			}
+			$item[$path] = $node->evaluate($inputs);
+
+			return true;
+		}
+
 		$binding = $branch->getFetchMapping()->resolvePath($branch, $path);
 
 		if ($binding === null) {

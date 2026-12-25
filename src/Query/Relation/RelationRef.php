@@ -31,6 +31,7 @@ use ON\Data\Query\SourceMap;
 use ON\Data\Query\Tag\ConditionTaggableTrait;
 use ON\Data\Query\Tag\SelectionTaggableTrait;
 use ON\Data\Query\Tag\TagSet;
+use ON\Data\Schema\ComputedNode;
 use ON\Data\Schema\RelationOrigin;
 
 final class RelationRef implements QuerySourceInterface
@@ -397,7 +398,7 @@ final class RelationRef implements QuerySourceInterface
 	 * matching {@see SelectQuery::select()}'s handling of bare RelationRefs.
 	 * Any scalar/value argument replaces this level's scalar projection.
 	 */
-	public function select(string|ValueExpressionInterface|AliasedExpression|StarExpression|self ...$expressions): self
+	public function select(string|ValueExpressionInterface|AliasedExpression|StarExpression|self|ComputedNode ...$expressions): self
 	{
 		$this->assertSelectable();
 
@@ -423,7 +424,7 @@ final class RelationRef implements QuerySourceInterface
 	 */
 	public function selectTagged(
 		BackedEnum|string|array|TagSet $tags,
-		string|ValueExpressionInterface|AliasedExpression|StarExpression|self ...$expressions,
+		string|ValueExpressionInterface|AliasedExpression|StarExpression|self|ComputedNode ...$expressions,
 	): self {
 		$this->assertSelectable();
 
@@ -447,8 +448,8 @@ final class RelationRef implements QuerySourceInterface
 	}
 
 	/**
-	 * @param list<string|ValueExpressionInterface|AliasedExpression|StarExpression|self> $expressions
-	 * @return list<ValueExpressionInterface|AliasedExpression|StarExpression>
+	 * @param list<string|ValueExpressionInterface|AliasedExpression|StarExpression|self|ComputedNode> $expressions
+	 * @return list<ValueExpressionInterface|AliasedExpression|StarExpression|ComputedNode>
 	 */
 	private function normalizeSelectExpressions(array $expressions): array
 	{
@@ -464,6 +465,12 @@ final class RelationRef implements QuerySourceInterface
 				if (! $expression->isSelected()) {
 					$expression->load();
 				}
+
+				continue;
+			}
+
+			if ($expression instanceof ComputedNode) {
+				$normalized[] = $expression;
 
 				continue;
 			}

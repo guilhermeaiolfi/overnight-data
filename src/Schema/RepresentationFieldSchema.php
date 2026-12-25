@@ -20,7 +20,7 @@ use ON\Data\Schema\Exception\InvalidSchemaException;
  * (non-empty sourcePath) skip adoption/sync if that record is absent;
  * own-level fields require the source. Pass the flag to override.
  */
-final class RepresentationFieldSchema
+final class RepresentationFieldSchema implements RepresentationNode
 {
 	/** @var list<string> */
 	private array $sourcePath;

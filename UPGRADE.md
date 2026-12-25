@@ -1,5 +1,9 @@
 # Upgrade Notes
 
+## Compiled representation nodes
+
+Query projections are sealed after compilation. Edit the selection and call `projection()` again to derive another shape. Manually constructed schemas remain editable. The [node guide](docs/orm/representation-schema.md#computed-nodes) explains how to select computed values and group fields.
+
 ## Logical ORM payloads
 
 Use definition field names in create, update, bulk payloads, command hooks and outcome rows. For a field named publishedAt stored as published_at, use publishedAt throughout the ORM. Explicit SQL expressions still use storage columns.

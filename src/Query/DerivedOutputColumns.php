@@ -12,6 +12,7 @@ use ON\Data\Query\Expression\SourceFieldExpression;
 use ON\Data\Query\Expression\StarExpression;
 use ON\Data\Query\Expression\ValueExpressionInterface;
 use ON\Data\Query\Selection\SelectionItem;
+use ON\Data\Schema\ComputedNode;
 
 /**
  * Canonical output-column names for a query used as a derived FROM product.
@@ -53,6 +54,10 @@ final class DerivedOutputColumns
 	public static function namesForSelection(SelectionItem $selection): array
 	{
 		$expression = $selection->getExpression();
+
+		if ($expression instanceof ComputedNode) {
+			return [$expression->getPath()];
+		}
 
 		if ($expression instanceof AliasedExpression) {
 			return [$expression->getAlias()];

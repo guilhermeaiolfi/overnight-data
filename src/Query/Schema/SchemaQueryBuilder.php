@@ -17,6 +17,7 @@ use ON\Data\Query\Relation\RelationRef;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Query\SourceMap;
+use ON\Data\Schema\ComputedNode;
 use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RepresentationFieldSchema;
 use ON\Data\Schema\RepresentationSchema;
@@ -85,7 +86,14 @@ final class SchemaQueryBuilder
 	): void {
 		$selections = [];
 
-		foreach ($schema->getPaths() as $path) {
+		foreach ($schema->getNodes() as $node) {
+			$path = $node->getPath();
+			if ($selectScalars && $node instanceof ComputedNode) {
+				$selections[] = $node;
+
+				continue;
+			}
+
 			if ($selectScalars && $schema->hasField($path)) {
 				$field = $schema->getField($path);
 

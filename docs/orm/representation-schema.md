@@ -42,11 +42,19 @@ Every entry is keyed by a **path** local to this schema level (not a dotted root
 ```text
 RepresentationSchema
   collection
-  fields[path]       → RepresentationFieldSchema
-  relations[path]    → RepresentationRelationSchema → nested RepresentationSchema
-  expressions[path]  → RepresentationExpressionSchema
-  paths[]            → ordered union of all paths (collision domain)
+  nodes[path] → RepresentationFieldSchema
+              → RepresentationRelationSchema → nested RepresentationSchema
+              → RepresentationExpressionSchema
+              → ComputedNode
 ```
+
+### Computed nodes
+
+`getNodes()` exposes the ordered children. A query compiles and seals each level. Reopening the schema preserves the nodes. A manually constructed schema stays mutable until sealed.
+
+Pass an immutable implementation of `ON\Data\Schema\ComputedNode` to `select()` at the root or on a relation. Its `getPath()` names the output, `inputs()` lists logical fields on the current record and `evaluate(array $values)` receives only those inputs in canonical PHP. The read operation checks permissions for every input. Inputs stay private unless selected separately. Computed values are read-only and evaluated during assembly, so SQL ordering, filtering and streaming cannot refer to them.
+
+Use `new ObjectNode('metadata', 'createdAt', 'updatedAt')` to group fields in a read-only object without loading another collection. An object can also contain computations or other objects. See the [external node and reopening tests](../../tests/Query/Schema/RepresentationSchemaReopenTest.php).
 
 ### Rules
 

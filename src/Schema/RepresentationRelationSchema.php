@@ -9,7 +9,7 @@ use ON\Data\Definition\Relation\RelationCardinality;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Schema\Exception\InvalidSchemaException;
 
-final class RepresentationRelationSchema
+final class RepresentationRelationSchema implements RepresentationNode
 {
 	public function __construct(
 		private string $path,

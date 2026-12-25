@@ -47,6 +47,7 @@ use ON\Data\Query\Sort\Sort;
 use ON\Data\Query\Tag\ConditionTaggableTrait;
 use ON\Data\Query\Tag\SelectionTaggableTrait;
 use ON\Data\Query\Tag\TagSet;
+use ON\Data\Schema\ComputedNode;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Support\ServiceResolverInterface;
 use UnitEnum;
@@ -463,7 +464,7 @@ final class SelectQuery implements QuerySourceInterface
 		return $copy;
 	}
 
-	public function select(ValueExpressionInterface|AliasedExpression|StarExpression|SelectQuery|RelationRef ...$expressions): self
+	public function select(ValueExpressionInterface|AliasedExpression|StarExpression|SelectQuery|RelationRef|ComputedNode ...$expressions): self
 	{
 		if ($expressions === []) {
 			throw new InvalidArgumentException('SelectQuery::select() requires at least one expression.');
@@ -506,7 +507,7 @@ final class SelectQuery implements QuerySourceInterface
 	 */
 	public function selectTagged(
 		BackedEnum|string|array|TagSet $tags,
-		ValueExpressionInterface|AliasedExpression|StarExpression|SelectQuery|RelationRef ...$expressions,
+		ValueExpressionInterface|AliasedExpression|StarExpression|SelectQuery|RelationRef|ComputedNode ...$expressions,
 	): self {
 		if ($expressions === []) {
 			throw new InvalidArgumentException('SelectQuery::selectTagged() requires at least one expression.');
@@ -992,6 +993,12 @@ final class SelectQuery implements QuerySourceInterface
 			return true;
 		}
 
+		foreach ($this->selections as $selection) {
+			if ($selection->getExpression() instanceof ComputedNode) {
+				return true;
+			}
+		}
+
 		if ($this->writableHandler === null) {
 			return false;
 		}
@@ -1049,7 +1056,7 @@ final class SelectQuery implements QuerySourceInterface
 			throw ObjectExportException::writableIterationUnsupported();
 		}
 
-		if ($this->hasSelectedRelations()) {
+		if ($this->needsRowAssemble()) {
 			throw RelationSelectionException::iterateNotSupported();
 		}
 

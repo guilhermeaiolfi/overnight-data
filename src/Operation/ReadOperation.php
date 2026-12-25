@@ -16,6 +16,7 @@ use ON\Data\Query\Relation\RelationRef;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\Selection\SelectionItem;
 use ON\Data\Query\SelectQuery;
+use ON\Data\Schema\ComputedNode;
 use UnitEnum;
 
 /** @internal Gather references from the execution copy before ORM identity fields are added. */
@@ -84,6 +85,16 @@ final class ReadOperation
 		$collection = $source->getCollection();
 		$this->collections[spl_object_id($collection)] = $collection;
 		$names = $this->fields[spl_object_id($source)] ?? [];
+		if (! $source instanceof Join) {
+			foreach ($source->getSelections() as $selection) {
+				$node = $selection->getExpression();
+				if ($node instanceof ComputedNode) {
+					foreach ($node->inputs() as $field) {
+						$names[$field] = true;
+					}
+				}
+			}
+		}
 		$children = $source instanceof Join ? [] : $source->getRelationRefs();
 		foreach ($children as $child) {
 			$names[$child->getDefinition()->getName()] = true;

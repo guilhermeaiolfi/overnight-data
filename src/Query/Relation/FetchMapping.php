@@ -9,6 +9,7 @@ use ON\Data\Query\Expression\ValueExpressionInterface;
 use ON\Data\Query\QuerySourceInterface;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Query\SourceMap;
+use ON\Data\Schema\ComputedNode;
 use ON\Data\Schema\RepresentationExpressionSchema;
 use ON\Data\Schema\RepresentationFieldSchema;
 use ON\Data\Schema\RepresentationSchema;
@@ -67,7 +68,14 @@ final class FetchMapping
 		$branch->setRepresentationSchema($schema);
 		$branch->setFetchMapping($this);
 
-		foreach ($schema->getPaths() as $path) {
+		foreach ($schema->getNodes() as $node) {
+			$path = $node->getPath();
+			if ($node instanceof ComputedNode) {
+				$branch->requireFields($node->inputs());
+
+				continue;
+			}
+
 			if ($schema->hasRelation($path)) {
 				continue;
 			}

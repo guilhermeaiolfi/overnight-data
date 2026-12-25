@@ -9,7 +9,7 @@ use ON\Data\Schema\Exception\InvalidSchemaException;
 
 /**
  * Path + persistence provenance graph for one representation shape: a root
- * collection plus field, relation, and expression path maps.
+ * collection and an ordered tree of named nodes.
  *
  * Nested relations and flat `sourcePath` fields live on the same graph.
  * Attach binds {@see getSources()} then walks {@see getRelations()}.
@@ -25,14 +25,9 @@ use ON\Data\Schema\Exception\InvalidSchemaException;
  */
 final class RepresentationSchema
 {
-	/** @var array<string, RepresentationFieldSchema> */
-	private array $fields = [];
-	/** @var array<string, RepresentationRelationSchema> */
-	private array $relations = [];
-	/** @var array<string, RepresentationExpressionSchema> */
-	private array $expressions = [];
-	/** @var list<string> */
-	private array $paths = [];
+	/** @var array<string, RepresentationNode> */
+	private array $nodes = [];
+	private bool $sealed = false;
 	/** @var list<RepresentationSource>|null */
 	private ?array $sourcesCache = null;
 	private bool $readOnly = false;
@@ -66,6 +61,7 @@ final class RepresentationSchema
 	/** @internal Record that this schema came from a read-only projection. */
 	public function markReadOnly(): void
 	{
+		$this->assertMutable();
 		$this->readOnly = true;
 	}
 
@@ -83,7 +79,7 @@ final class RepresentationSchema
 				continue;
 			}
 			$visited[$id] = true;
-			foreach ($schema->relations as $relation) {
+			foreach ($schema->getRelations() as $relation) {
 				$pending[] = $relation->getRelatedSchema();
 			}
 		}
@@ -91,26 +87,21 @@ final class RepresentationSchema
 
 	public function addField(RepresentationFieldSchema $fieldSchema): void
 	{
-		$path = $fieldSchema->getPath();
-		$this->assertPathIsAvailable($path);
-
-		$this->fields[$path] = $fieldSchema;
-		$this->paths[] = $path;
-		$this->invalidateSources();
+		$this->append($fieldSchema);
 	}
 
 	public function hasField(string $path): bool
 	{
-		return array_key_exists($path, $this->fields);
+		return ($this->nodes[$path] ?? null) instanceof RepresentationFieldSchema;
 	}
 
 	public function getField(string $path): RepresentationFieldSchema
 	{
-		if (! array_key_exists($path, $this->fields)) {
+		if (! $this->hasField($path)) {
 			throw new InvalidSchemaException(sprintf("Representation schema does not contain field path '%s'.", $path));
 		}
 
-		return $this->fields[$path];
+		return $this->nodes[$path];
 	}
 
 	/**
@@ -118,7 +109,7 @@ final class RepresentationSchema
 	 */
 	public function getFields(): array
 	{
-		return array_values($this->fields);
+		return array_values(array_filter($this->nodes, static fn (RepresentationNode $node): bool => $node instanceof RepresentationFieldSchema));
 	}
 
 	/**
@@ -131,7 +122,7 @@ final class RepresentationSchema
 	{
 		$fields = [];
 
-		foreach ($this->fields as $field) {
+		foreach ($this->getFields() as $field) {
 			if (! $predicate($field)) {
 				continue;
 			}
@@ -186,19 +177,15 @@ final class RepresentationSchema
 	 */
 	public function getPublicScalarPaths(): array
 	{
-		$publicFieldPaths = [];
-		foreach ($this->getPublicFields() as $field) {
-			$publicFieldPaths[$field->getPath()] = true;
-		}
-
-		$keys = [];
-		foreach ($this->paths as $path) {
-			if ($this->hasExpression($path) || isset($publicFieldPaths[$path])) {
-				$keys[] = $path;
+		$paths = [];
+		foreach ($this->nodes as $node) {
+			if ($node instanceof RepresentationRelationSchema || ($node instanceof RepresentationFieldSchema && $node->isImplicit())) {
+				continue;
 			}
+			$paths[] = $node->getPath();
 		}
 
-		return $keys;
+		return $paths;
 	}
 
 	/**
@@ -247,26 +234,21 @@ final class RepresentationSchema
 
 	public function addRelation(RepresentationRelationSchema $relationSchema): void
 	{
-		$path = $relationSchema->getPath();
-		$this->assertPathIsAvailable($path);
-
-		$this->relations[$path] = $relationSchema;
-		$this->paths[] = $path;
-		$this->invalidateSources();
+		$this->append($relationSchema);
 	}
 
 	public function hasRelation(string $path): bool
 	{
-		return array_key_exists($path, $this->relations);
+		return ($this->nodes[$path] ?? null) instanceof RepresentationRelationSchema;
 	}
 
 	public function getRelation(string $path): RepresentationRelationSchema
 	{
-		if (! array_key_exists($path, $this->relations)) {
+		if (! $this->hasRelation($path)) {
 			throw new InvalidSchemaException(sprintf("Representation schema does not contain relation path '%s'.", $path));
 		}
 
-		return $this->relations[$path];
+		return $this->nodes[$path];
 	}
 
 	/**
@@ -274,30 +256,26 @@ final class RepresentationSchema
 	 */
 	public function getRelations(): array
 	{
-		return array_values($this->relations);
+		return array_values(array_filter($this->nodes, static fn (RepresentationNode $node): bool => $node instanceof RepresentationRelationSchema));
 	}
 
 	public function addExpression(RepresentationExpressionSchema $expressionSchema): void
 	{
-		$path = $expressionSchema->getPath();
-		$this->assertPathIsAvailable($path);
-
-		$this->expressions[$path] = $expressionSchema;
-		$this->paths[] = $path;
+		$this->append($expressionSchema);
 	}
 
 	public function hasExpression(string $path): bool
 	{
-		return array_key_exists($path, $this->expressions);
+		return ($this->nodes[$path] ?? null) instanceof RepresentationExpressionSchema;
 	}
 
 	public function getExpression(string $path): RepresentationExpressionSchema
 	{
-		if (! array_key_exists($path, $this->expressions)) {
+		if (! $this->hasExpression($path)) {
 			throw new InvalidSchemaException(sprintf("Representation schema does not contain expression path '%s'.", $path));
 		}
 
-		return $this->expressions[$path];
+		return $this->nodes[$path];
 	}
 
 	/**
@@ -305,7 +283,7 @@ final class RepresentationSchema
 	 */
 	public function getExpressions(): array
 	{
-		return array_values($this->expressions);
+		return array_values(array_filter($this->nodes, static fn (RepresentationNode $node): bool => $node instanceof RepresentationExpressionSchema));
 	}
 
 	/**
@@ -341,7 +319,7 @@ final class RepresentationSchema
 
 	public function hasPath(string $path): bool
 	{
-		return $this->hasField($path) || $this->hasRelation($path) || $this->hasExpression($path);
+		return isset($this->nodes[$path]);
 	}
 
 	/**
@@ -349,18 +327,54 @@ final class RepresentationSchema
 	 */
 	public function getPaths(): array
 	{
-		return $this->paths;
+		$paths = [];
+		foreach ($this->nodes as $node) {
+			$paths[] = $node->getPath();
+		}
+
+		return $paths;
 	}
 
-	private function assertPathIsAvailable(string $path): void
+	/** @return array<string, RepresentationNode> */
+	public function getNodes(): array
 	{
-		if ($this->hasPath($path)) {
-			throw new InvalidSchemaException(sprintf("Representation schema already contains path '%s'.", $path));
+		return $this->nodes;
+	}
+
+	public function addComputed(ComputedNode $node): void
+	{
+		foreach ($node->inputs() as $name) {
+			if (! $this->collection->hasField($name)) {
+				throw new InvalidSchemaException("Unknown input '{$name}' for '{$node->getPath()}'.");
+			}
+		}
+		$this->append($node);
+	}
+
+	/** @internal The compiler finishes children before sealing their parent. */
+	public function seal(): void
+	{
+		$this->sealed = true;
+	}
+
+	private function assertMutable(): void
+	{
+		if ($this->sealed) {
+			throw new InvalidSchemaException('Compiled representation schemas are immutable.');
 		}
 	}
 
-	private function invalidateSources(): void
+	private function append(RepresentationNode $node): void
 	{
+		$this->assertMutable();
+		$path = $node->getPath();
+		if ($path === '') {
+			throw new InvalidSchemaException('A representation node needs a non-empty path.');
+		}
+		if ($this->hasPath($path)) {
+			throw new InvalidSchemaException(sprintf("Representation schema already contains path '%s'.", $path));
+		}
+		$this->nodes[$path] = $node;
 		$this->sourcesCache = null;
 	}
 

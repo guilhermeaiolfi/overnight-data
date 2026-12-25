@@ -17,6 +17,7 @@ use ON\Data\Query\Relation\LoadBranch;
 use ON\Data\Query\Relation\RelationRef;
 use ON\Data\Query\Selection\SelectionItem;
 use ON\Data\Query\SelectQuery;
+use ON\Data\Schema\ComputedNode;
 use ON\Data\Schema\Exception\InvalidSchemaException;
 use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RepresentationExpressionSchema;
@@ -51,6 +52,12 @@ final class QueryRepresentationSchemaCompiler
 
 		foreach ($level->getSelections()->getAll() as $selection) {
 			$expression = $selection->getExpression();
+
+			if ($expression instanceof ComputedNode) {
+				$schema->addComputed($expression);
+
+				continue;
+			}
 
 			if ($expression instanceof StarExpression) {
 				if ($expression->getSource() === $level) {
@@ -115,6 +122,8 @@ final class QueryRepresentationSchemaCompiler
 			));
 		}
 
+		$schema->seal();
+
 		return $schema;
 	}
 
@@ -157,7 +166,7 @@ final class QueryRepresentationSchemaCompiler
 	private function addExpressions(RepresentationSchema $schema, array $expressions): void
 	{
 		foreach ($expressions as $expression) {
-			if ($schema->hasExpression($expression->getPath()) || $schema->hasPath($expression->getPath())) {
+			if ($schema->hasExpression($expression->getPath()) || $schema->hasField($expression->getPath())) {
 				continue;
 			}
 

@@ -416,7 +416,7 @@ final class QueryArchitectureTest extends TestCase
 		self::assertStringNotContainsString('getExpression()->getField()->getName()', $loadRuntime);
 
 		$fetchMapping = (string) file_get_contents(dirname(__DIR__, 2) . '/src/Query/Relation/FetchMapping.php');
-		self::assertStringContainsString('getPaths()', $fetchMapping);
+		self::assertStringContainsString('getNodes()', $fetchMapping);
 		self::assertStringContainsString('planBranch(', $fetchMapping);
 		self::assertStringContainsString('setRepresentationSchema', $fetchMapping);
 		self::assertStringNotContainsString('getByTag', $fetchMapping);
