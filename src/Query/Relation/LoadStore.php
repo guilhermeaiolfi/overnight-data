@@ -18,8 +18,10 @@ final class LoadStore
 	private array $pending = [];
 
 	/** @internal */
-	public function __construct(private readonly Load $load)
-	{
+	public function __construct(
+		private readonly Load $load,
+		private readonly LoadRuntime $runtime,
+	) {
 	}
 
 	/** @return list<int|string|array<string, scalar>> */
@@ -45,6 +47,63 @@ final class LoadStore
 		if ($owner !== null) {
 			$this->owners[$key][spl_object_id($owner)] = $owner;
 		}
+
+		return $record;
+	}
+
+	/** Extract declared logical fields. Keep expressions local to the projection. */
+	public function extract(array $row): ?array
+	{
+		return $this->mappedRow($row)[0] ?? null;
+	}
+
+	/** @return array{array, array}|null */
+	private function mappedRow(array $row): ?array
+	{
+		$load = $this->load;
+		[$values, $extras] = $load->getFetchMapping()->splitRow($load, $row);
+		$collection = $load->getCollection();
+		if ($collection->hasPrimaryKey()) {
+			$nulls = 0;
+			$key = $collection->getPrimaryKey();
+			foreach ($key as $field) {
+				if (! array_key_exists($field, $values)) {
+					throw LoadRuntimeException::missingRecordField($field);
+				}
+				if ($values[$field] === null) {
+					++$nulls;
+				}
+			}
+			if ($nulls === count($key)) {
+				return null;
+			}
+			if ($nulls > 0) {
+				throw new RelationLoaderException("Incomplete identity for {$load->label()}.");
+			}
+		} elseif ($load->isJoinedAttachment() && array_filter($values, static fn ($value) => $value !== null) === []) {
+			return null;
+		}
+
+		return [$values, $extras];
+	}
+
+	/** Receive one mapped SQL row, including expressions and writable flat keys. */
+	public function putRow(array $row, ?ResultRecord $owner = null): ?ResultRecord
+	{
+		$mapped = $this->mappedRow($row);
+		if ($mapped === null) {
+			return null;
+		}
+		[$fields, $extras] = $mapped;
+		$load = $this->load;
+		$record = $this->put($fields, $owner);
+		if ($extras !== []) {
+			$record->mergeProjection($extras);
+		}
+		if ($load->next !== null) {
+			$load->captureExpressions($record, $row);
+		}
+		$this->runtime->observeFlatKeys($load, $row, $record);
 
 		return $record;
 	}

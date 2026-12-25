@@ -42,8 +42,6 @@ final class LoadRuntime
 
 	private FetchMapping $mapping;
 
-	private ?LoadSql $sql = null;
-
 	/**
 	 * Buffered observations keyed by branch + collection object IDs so each
 	 * branch produces one entry per collection while multiple branches on the
@@ -56,21 +54,18 @@ final class LoadRuntime
 	/** @var array<int, array<string, array{CollectionInterface, array<string, string>}>> */
 	private array $flatKeys = [];
 
+	private readonly SelectQuery $rootQuery;
+
 	public function __construct(
-		private readonly SelectQuery $rootQuery,
+		SelectQuery $rootQuery,
 		private readonly QueryExecutorInterface $executor,
 		private readonly ?RepresentationSchema $schema = null,
 		private readonly bool $includeIdentity = true,
 		private readonly bool $observe = false,
 	) {
-		$this->rootBranch = new RootLoadBranch($rootQuery);
+		$this->rootQuery = $rootQuery->forExecution($executor);
+		$this->rootBranch = new RootLoadBranch($this->rootQuery);
 		$this->mapping = new FetchMapping();
-	}
-
-	/** @internal Plain and streaming reads need no loader services. */
-	public function getSql(): LoadSql
-	{
-		return $this->sql ??= new LoadSql($this->rootQuery, $this->executor, $this->mapping, $this);
 	}
 
 	/**
@@ -96,7 +91,7 @@ final class LoadRuntime
 		}
 		$query = $ref->getQuery();
 		$runtime = new self($query, $executor, $query->projection(), observe: true);
-		$branch = new Load($ref, $runtime->rootBranch, $loader, $runtime->getSql());
+		$branch = new Load($ref, $runtime->rootBranch, $loader, $runtime);
 
 		try {
 			$runtime->prepare($branch);
@@ -226,7 +221,7 @@ final class LoadRuntime
 	private function rowsForFirstRoot(array $firstRow): array
 	{
 		foreach ($this->branches as $branch) {
-			if (! $branch->isJoinedAttachment() || ! $branch->returnsMany() || $branch->sql->queryFor($branch) !== $this->rootQuery) {
+			if (! $branch->isJoinedAttachment() || ! $branch->returnsMany() || $branch->getQuery() !== $this->rootQuery) {
 				continue;
 			}
 
@@ -346,21 +341,18 @@ final class LoadRuntime
 	 * @param list<string> $fields
 	 * @return iterable<array{array<string, mixed>, array<string, mixed>}>
 	 */
-	public function targetRows(SelectQuery $query, array $fields = []): iterable
+	public function targetRows(array $fields): iterable
 	{
-		$copy = $query->copy();
-		$schema = $copy->projection();
-		$batch = new self($copy, $this->executor, $schema, includeIdentity: false);
-		$batch->rootBranch->requireFields($fields);
+		$this->rootBranch->requireFields($fields);
 
 		try {
-			$batch->prepare();
-			$batch->rootBranch->setRows($this->executor->fetchAll($copy));
-			$rows = $batch->assembleRecords();
+			$this->prepare();
+			$this->rootBranch->setRows($this->executor->fetchAll($this->rootQuery));
+			$rows = $this->assembleRecords();
 		} finally {
-			$batch->clearInputs();
+			$this->clearInputs();
 		}
-		$records = $batch->rootBranch->getRecords();
+		$records = $this->rootBranch->getRecords();
 		foreach ($rows as $index => $row) {
 			yield [$records[$index]->fields(), $row];
 		}
@@ -406,7 +398,7 @@ final class LoadRuntime
 				? $this->rootBranch
 				: $this->branches[$parentRef->getPathKey()]->result ?? throw LoadRuntimeException::parentBranchMissing($relation);
 
-			$this->branches[$key] = new Load($relation, $parent, $relation->getLoader(), $this->getSql());
+			$this->branches[$key] = new Load($relation, $parent, $relation->getLoader(), $this);
 		}
 	}
 
@@ -453,7 +445,6 @@ final class LoadRuntime
 	{
 		foreach ($branches as $first) {
 			for ($branch = $first; $branch !== null; $branch = $branch->next) {
-				$branch->setFetchMapping($this->mapping);
 				$work = $branch->prepare();
 				if ($work !== null) {
 					$this->continuations[spl_object_id($branch)] = $work;

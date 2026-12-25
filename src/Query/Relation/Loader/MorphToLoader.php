@@ -17,14 +17,13 @@ final class MorphToLoader extends AbstractLoader
 {
 	public function fetch(Load $load): ?Closure
 	{
-		$sql = $load->sql;
 		$load->setCoverage(RelationLoadKnowledge::Full);
 		$ref = $load->selection;
 		$this->assertPathLength($ref, 1);
 		$relation = $ref->getDefinition();
 		$this->assertSupportedRelationConstraints($ref);
 		if (! $relation instanceof RelationSchemaResolverInterface || $ref->getRelationPath()->destination !== null || $load->returnsMany()
-			|| $sql->strategy($load) !== LoadStrategy::SEPARATE_QUERY
+			|| $this->strategy($load) !== LoadStrategy::SEPARATE_QUERY
 			|| $ref->getConditions() !== [] || $ref->getSorts() !== [] || $ref->getLimit() !== null || $ref->hasOffset()) {
 			throw new RelationLoaderException('MorphTo requires a row-dependent singular relation and a separate query without filters, sorting or pagination.');
 		}
@@ -45,7 +44,6 @@ final class MorphToLoader extends AbstractLoader
 
 	private function groups(Load $branch): iterable
 	{
-		$runtime = $branch->sql;
 		$groups = [];
 		$fields = $branch->selection->getDefinition()->getInnerKeys();
 		foreach ($branch->parent->getRecords() as $owner) {
@@ -64,12 +62,14 @@ final class MorphToLoader extends AbstractLoader
 		}
 
 		foreach ($groups as ['link' => $link, 'references' => $references, 'owners' => $owners]) {
-			$query = $runtime->targetQuery($branch, $link->target);
+			$ref = $branch->selection;
+			$node = $branch->parent->getRepresentationSchema()->getDeferredRelation($ref->getName());
+			$query = $ref->getQuery()->forRelationTarget($ref, $link->target, $node->getDeferredPaths());
 			$right = $link->keys->getRightFields();
 			foreach (array_chunk($references, $this->separateQueryBatchSize()) as $chunk) {
 				RelationKeyQuery::filterRightByLeftReferences($link->keys, $query, $query, $chunk);
 				$rows = [];
-				foreach ($runtime->targetRows($query, $right) as [$values, $row]) {
+				foreach ($query->fetchTargetRows($right) as [$values, $row]) {
 					$tuple = KeyEncoder::extractTuple($right, $values);
 					if ($tuple === null) {
 						throw new RelationLoaderException('Missing dynamic destination identity.');

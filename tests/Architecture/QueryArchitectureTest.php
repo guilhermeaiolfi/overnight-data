@@ -13,12 +13,12 @@ use ON\Data\Definition\Relation\HasOneRelation;
 use ON\Data\Query\Condition\ConditionInterface;
 use ON\Data\Query\Expression\FieldRef;
 use ON\Data\Query\Expression\ValueExpressionInterface;
+use ON\Data\Query\QuerySourceInterface;
 use ON\Data\Query\Relation\Load;
 use ON\Data\Query\Relation\LoadBranch;
 use ON\Data\Query\Relation\Loader\AbstractLoader;
 use ON\Data\Query\Relation\Loader\LoaderInterface;
 use ON\Data\Query\Relation\LoadRuntime;
-use ON\Data\Query\Relation\LoadSql;
 use ON\Data\Query\Relation\RelationOutputProcessor;
 use ON\Data\Query\Relation\RootLoadBranch;
 use ON\Data\Query\SelectQuery;
@@ -221,12 +221,11 @@ final class QueryArchitectureTest extends TestCase
 		self::assertStringNotContainsString('multipleNextPasses', $exceptionContents);
 	}
 
-	public function testRuntimeBranchScopedServicesReceiveLoadExplicitly(): void
+	public function testLoaderCanUseASelectQueryWithoutASqlFacade(): void
 	{
-		self::assertSame(Load::class, (new ReflectionMethod(LoadSql::class, 'map'))->getParameters()[1]->getType()?->getName());
-		self::assertSame(Load::class, (new ReflectionMethod(LoadSql::class, 'getQueryRelation'))->getParameters()[0]->getType()?->getName());
-		self::assertSame(LoadBranch::class, (new ReflectionMethod(LoadSql::class, 'extract'))->getParameters()[0]->getType()?->getName());
-		self::assertSame(Load::class, (new ReflectionMethod(LoadSql::class, 'selectAuxiliaryColumn'))->getParameters()[0]->getType()?->getName());
+		self::assertFalse(property_exists(Load::class, 'sql'));
+		self::assertSame(SelectQuery::class, (new ReflectionMethod(Load::class, 'getQuery'))->getReturnType()?->getName());
+		self::assertSame(QuerySourceInterface::class, (new ReflectionMethod(Load::class, 'bindSource'))->getParameters()[0]->getType()?->getName());
 	}
 
 	public function testRuntimeDoesNotStoreActiveBranchIdentityInternally(): void

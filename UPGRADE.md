@@ -6,12 +6,13 @@ Implement `fetch(Load $load): ?Closure` and `load(Load $load): void`. Replace ro
 
 - Remove `reserveRows()`. Return a closure from `fetch()` to read once after all parents. Return an iterable from the last callback, or call `setRows()` or `setBatches()` without returning rows. Use `return [];` or `setRows([])` for an empty result. To process each inherited batch, return `null` and move per-batch transformations into `load()`.
 - Each store belongs to its level. Drop the load argument from `references()`, `put()` and `putTarget()`. Submit logical fields with `$load->store->put($fields)`. Use `owner: $owner` to bind a specific parent record. Conflicting fields, mismatched owners or targets and multiple singular matches fail the read. Saved values remain local to each level.
-- Move SQL operations to `SqlLoaderInterface` or extend `AbstractLoader`. Use `$load->sql->put($load, $row)` to retain expressions and flat projections. `extract()` returns only logical fields. Use `$load->selectionOptions()` instead of checking `step === 0`. The first loader applies the public options once. Pass `LoadStrategy::JOIN` as the second argument to `$load->sql->strategy()` to default to joined loading.
+- `LoadSql` was removed. A plain `LoaderInterface` can run `$query = $load->selection->getQuery()->related($load->getCollection())` and return `$query->fetchAll()` from the callback. Submit the resulting logical fields with `$load->store->put($fields)`.
+- For shared statements, bind the query or join with `$load->bindSource($source)` during preparation. Use `$load->store->putRow($row)` for planned columns and expressions. `$load->store->extract($row)` returns only logical fields. Use `$load->selectionOptions()` instead of checking `step === 0`. `AbstractLoader` provides `strategy($load, LoadStrategy::JOIN)` to default to joined loading. Implement `SqlLoaderInterface` for SQL predicates and joins.
 - Replace `FOLLOWS_KEYS = true` with `implements MatchesByKey` only if the links alone determine membership. Remove false declarations. Other loaders can supply a `relationFilter()` for SQL, report coverage with `setCoverage()` and implement `RecordNavigator` for in-memory reads. Call `observeSlices()` only for known underlying key slices.
 
 ## Query projections
 
-Exposed fields can participate in predicates, ordering and scalar expressions. Map each link with `$load->sql->map($query, $load, $source)` and submit logical fields to its own level. The runtime builds occurrences from the resolved links. When joining a relation, register each intermediate source with `$relation->bindJoinedStep($role, $source)`.
+Exposed fields can participate in predicates, ordering and scalar expressions. Map each link with `$load->bindSource($source)` and submit logical fields to its own level. The runtime builds occurrences from the resolved links. When joining a relation, register each intermediate source with `$relation->bindJoinedStep($role, $source)`.
 
 `projection()` now describes read-only selections too. Use `$schema->assertWritable()` to check eligibility explicitly. Writable fetches and session writes enforce it automatically. Replace calls to `QueryRepresentationSchemaCompiler::compile($query, forWrite: false)` with `$query->projection()`.
 
@@ -19,7 +20,7 @@ Policies must grant access to every logical alias of a shared column. A restrict
 
 `HasMany` pagination now counts each child once per owner when filters or sorting join several matching rows. Sorting by a joined field uses the first matching row in the requested order. For example, a post with two matching comments can no longer occupy two pages. Custom SQL executors handling paged collections must support `DENSE_RANK()` for direct field sorts.
 
-Move `setQueryContext()` to `$load->sql->map($query, $load, $source)`. Use `$load->sql->queryFor($load)` and `sourceFor($load)` for existing bindings. For custom SQL loaders, `executeSeparateByReferences($load, $statement)` gets the correlation source and key pairing from the mapped level. Omit the second argument for the ordinary query. Pass the result of `prepareCollectionQuery($load, $alias)` directly for a collection page. The `rightSource` and `finalize` callbacks are gone.
+Move `setQueryContext()` to `$load->bindSource($source)`. Use `$load->getQuery()` and `$load->getSource()` for existing bindings. For custom SQL loaders, `executeSeparateByReferences($load, $statement)` gets the correlation source and key pairing from the mapped level. Omit the second argument for the ordinary query. Pass the result of `prepareCollectionQuery($load, $alias)` directly for a collection page. The `rightSource` and `finalize` callbacks are gone.
 
 Writable queries capture canonical values and identities before DTO mapping and confirm them only after mapping succeeds. A DTO can no longer supply a missing fetched key. External `adopt()` still binds identity and captures a baseline without confirming external attributes.
 
@@ -64,7 +65,7 @@ Logical names, relation arrays and fluent field references are unchanged. For ex
 
 The schema's `ObjectNode` contains the same resolved children as the path index. For incremental construction replace `addObject($group)` with `addSelection($group)`.
 
-Replace `mapIntermediate()` and `attachChild()` with [per-link mapping](docs/definition-extension-guide.md#structural-links) and `put()`. The runtime assembles occurrences and registers matched records for descendants. Use `$load->sql->selectAuxiliaryColumn()` for auxiliary SQL expressions.
+Replace `mapIntermediate()` and `attachChild()` with [per-link mapping](docs/definition-extension-guide.md#structural-links) and `put()`. The runtime assembles occurrences and registers matched records for descendants. Use `$load->getFetchMapping()->allocateColumn($query, $expression)` for auxiliary SQL expressions.
 
 Select a logical order item field with `$products->select($products->quantity->as('units'))`. The `FieldRef` must be selected on its own relation. It cannot be used in predicates, sorts, SQL expressions or parent-level flattening. Use `getSourceRelation()` to inspect its exposure. DTO properties and groups follow the same permission rules. A row-dependent path such as `$subject->author->name` returns a `DeferredRef` for `$subject->select(...)`.
 
@@ -76,7 +77,7 @@ Use `ON\Data\Definition\Relation\RelationPath` in place of `Schema\RelationOrigi
 - `FieldNode::getSourcePath()`, `RelationNode::getSourcePath()` and `RepresentationSource::getPath()` return lists of names relative to the iterated record. `[]` means the order item. Use `getSourceLinks()` for the actual definitions and `getRepresentedPath()` on its schema for the product path. Use the resolved `$load->link` for the current step. See [source examples](docs/orm/representation-schema.md#how-an-item-refers-to-two-records).
 - `MembershipCollectionsInterface` is removed. Declare intermediate steps through `getResultRelation()`. Scopes, read policies and replacement checks derive the affected collections from that path.
 
-Dynamic relation reads now accept [explicit destination paths](docs/query/relation-loading.md#morphto). Custom dynamic loaders using `$load->sql->targetQuery()` receive a scoped query. Use `targetRows($query, $rightFields)` to iterate pairs of logical record values and public results. Pass the right fields to request hidden alternate keys. The primary key is always available. Submit the destination with `$load->store->putTarget($owner, $target, $fields, $projection)`.
+Dynamic relation reads now accept [explicit destination paths](docs/query/relation-loading.md#morphto). Custom dynamic loaders using `$ref->getQuery()->forRelationTarget($ref, $target, $paths)` receive a scoped query. Use `$query->fetchTargetRows($rightFields)` to iterate pairs of logical record values and public results. Pass the right fields to request hidden alternate keys. The primary key is always available. Submit the destination with `$load->store->putTarget($owner, $target, $fields, $projection)`.
 
 `LoadBranch::extractRow()` and `FetchMapping::extractRow()` preserve absent columns as absent. Remove the `includeMissingAsNull` argument. Custom executors must return every requested resolver and correlation field, including nulls. A null input skips the reference. A missing input raises `LoadRuntimeException`.
 

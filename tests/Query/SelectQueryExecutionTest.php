@@ -45,6 +45,19 @@ final class SelectQueryExecutionTest extends TestCase
 		self::assertSame(['fetchAll'], $executor->calls);
 	}
 
+	public function testBoundOuterQueryUsesTheSameExecutorAsItsInnerQuery(): void
+	{
+		$executor = new RecordingExecutor();
+		$inner = new SelectQuery($this->makeRegistry()->getCollection('users'), $executor);
+		$source = $inner->select('id')->as('ranked');
+		$outer = $inner->related($source);
+
+		self::assertTrue($outer->isExecutable());
+		self::assertSame([['id' => 1]], $outer->fetchAll());
+		self::assertSame($outer, $executor->lastQuery);
+		self::assertFalse(query($source)->isExecutable());
+	}
+
 	public function testExecutionMethodsDelegateTheSameQueryObjectAndReturnExecutorResults(): void
 	{
 		$definition = $this->makeRegistry()->getCollection('users');

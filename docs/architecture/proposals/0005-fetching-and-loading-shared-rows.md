@@ -73,13 +73,13 @@ Only rows inherit. A level's saved values stay local. For example, a file loader
 
 ### A joined loader and a separate loader
 
-The following sketches use an SQL helper supplied for this read. `map()` registers a query's results for a level so descendants can extend it. `join()` contributes a join to the parent's statement and registers that join's columns for this level. `extract()` reads the mapped fields, including hidden keys, from the shared row. The names of these helpers remain open.
+These sketches extend `AbstractLoader`. Bind a source when a statement needs the planned columns for a level. A loader selecting its own logical fields can call `SelectQuery::fetchAll()` directly and submit them with `store->put()`.
 
 ```php
 // Joined manufacturer, then country, each running its own fetch().
 public function fetch(Load $load): ?Closure
 {
-    $load->sql->join($load);
+    $load->bindSource($this->queryRelation($load));
     return null;
 }
 ```
@@ -88,8 +88,8 @@ public function fetch(Load $load): ?Closure
 // Separate prices. This example has a single productId key.
 public function fetch(Load $load): ?Closure
 {
-    $query = $load->sql->query($load->getCollection());
-    $load->sql->map($query, $load);
+    $query = $load->selection->getQuery()->related($load->getCollection());
+    $load->bindSource($query);
 
     return function (Load $load) use ($query): void {
         $ids = $load->store->references();
@@ -99,7 +99,7 @@ public function fetch(Load $load): ?Closure
         }
 
         $query->where(x()->in($query->productId, $ids));
-        $load->setRows($load->sql->rows($query));
+        $load->setRows($query->fetchAll());
     };
 }
 ```
@@ -110,12 +110,12 @@ Both can inherit the same implementation of `load()`.
 public function load(Load $load): void
 {
     foreach ($load->getRows() as $row) {
-        $load->sql->put($load, $row);
+        $load->store->putRow($row);
     }
 }
 ```
 
-A missing optional join yields no child. An omitted required input is an error. The SQL helper must distinguish these cases and keep hidden dependencies out of public output. A custom loader may instead extract its own portion of a service response or combine `getRows()` with explicitly shared information. The store only accepts declared logical fields in canonical PHP values.
+A missing optional join yields no child. An omitted required input is an error. The store must distinguish these cases and keep hidden dependencies out of public output. A custom loader may instead extract its own portion of a service response or combine `getRows()` with explicitly shared information. The store only accepts declared logical fields in canonical PHP values.
 
 The runtime or an injected collaborator creates queries with the current executor, conversion, services, policies and nested scope context. Keep query creation off `Load`. A parent can have no query. A child can use separate retrieval in that case. An explicit unsupported join must fail clearly. Retain loader control over strategy, SQL joins, correlated queries and record navigation. Keep SQL capabilities optional.
 

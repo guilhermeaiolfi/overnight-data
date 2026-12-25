@@ -310,7 +310,7 @@ final class JoinedPosts extends AbstractLoader implements MatchesByKey
 {
 	public function fetch(Load $load): ?Closure
 	{
-		$load->sql->join($load);
+		$load->bindSource($this->queryRelation($load));
 
 		return null;
 	}

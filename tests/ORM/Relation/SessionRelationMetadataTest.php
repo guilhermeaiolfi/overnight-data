@@ -519,11 +519,8 @@ class MetadataQueryLoader extends AbstractLoader
 
 	public function fetch(Load $branch): ?Closure
 	{
-		$runtime = $branch->sql;
-
 		return $this->configureSeparateQuery($branch, function (Load $branch): void {
-
-			$query = $branch->sql->queryFor($branch);
+			$query = $branch->getQuery();
 			$query->where($query->field('id')->eq($this->id));
 			$this->executeSeparateByReferences($branch);
 		});
@@ -554,7 +551,6 @@ final class SelectedChildLoader extends AbstractLoader implements RecordNavigato
 
 	public function fetch(Load $branch): ?Closure
 	{
-		$runtime = $branch->sql;
 		$branch->setCoverage(RelationLoadKnowledge::Full);
 
 		return $this->configureSeparateQuery($branch, function (Load $branch): void {

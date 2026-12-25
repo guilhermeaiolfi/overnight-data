@@ -267,12 +267,33 @@ public function load(Load $load): void
 
 A file loader can read once for 201 owners, even if they arrive in batches of 100, 100 and 1. Returning a closure from `fetch()` waits for all three batches. Return rows directly from the last callback, including `[]` for no matches. Alternatively, call `$load->setRows($rows)` or `$load->setBatches($batches)` and return nothing. Combining the two forms in one read is an error.
 
-A joined loader needs each batch as it arrives. Prepare the join and return `null`. The inherited `AbstractLoader::load()` reads the mapped columns for all three batches.
+A plain `LoaderInterface` can also run a `SelectQuery` directly. For example, replace `fetch()` above with this method for a posts table keyed by `userId`. Keep the same `load()` loop. The query inherits the current executor, services, conversions and nested scopes.
 
 ```php
 public function fetch(Load $load): ?Closure
 {
-    $load->sql->join($load);
+    return static function (Load $load): array {
+        $ids = $load->store->references();
+        if ($ids === []) {
+            return [];
+        }
+        $posts = $load->selection->getQuery()->related($load->getCollection());
+
+        return $posts->where(x()->in($posts->userId, $ids))->fetchAll();
+    };
+}
+```
+
+`related()` creates a fresh query. It carries the execution context. The relation's selected columns, filters and ordering are applied separately. This loader chooses the fields, filters and order of its own read. Include the identity, matching keys and any fields required by the selection and descendants. Submit logical field names to `put()`. A child can issue another query using the resulting records. See the [direct query and nested author test](../../tests/Query/LoadRuntimeLifecycleTest.php).
+
+#### Sharing a statement
+
+When the framework should add required columns, expressions or joined descendants to a statement, call `bindSource()` during `fetch()`. After all loaders have prepared their sources, `FetchMapping` fills in the select list, including hidden keys. Filters and sorting are a separate step. `applySeparateQueryOptions()` rebinds those expressions to the new source. The built-in loaders also restrict the query to the current parent keys and handle pagination per owner. For a joined loader extending `AbstractLoader` with a supported `join()`, bind the relation on the parent query and return `null`. The inherited `load()` reads the mapped columns from each batch.
+
+```php
+public function fetch(Load $load): ?Closure
+{
+    $load->bindSource($this->queryRelation($load));
 
     return null;
 }
@@ -302,7 +323,9 @@ public function fetch(Load $load): ?Closure
 }
 ```
 
-Use `$load->sql->join($load)` for an inherited SQL join. For a separate statement, create `$query = $load->sql->query($load->getCollection())` and call `$load->sql->map($query, $load)` during preparation. This reserves local input and lets descendants extend the query. Use `$load->sql->isMapped($load)` to check for an existing mapping, `queryFor($load)` for the statement and `sourceFor($load)` for its root or join. After correlation, call `$load->setRows($load->sql->rows($query))`. `AbstractLoader::load()` calls `$load->sql->put($load, $row)` for each row. This preserves mapped expressions, flat columns and writable key observations, and skips absent optional joins. `extract()` returns only declared logical fields for custom transformations. Use `selectAuxiliaryColumn()` for a loader-only SQL expression. SQL descendants of queryless parents default to separate loading. An explicit unsupported join fails.
+To share a separate query, call `$load->bindSource($query)` during preparation. The callback can capture `$query` or retrieve it with `$load->getQuery()` and return `$query->fetchAll()` after applying the owner filter. To read two levels from one statement, [bind each source](../definition-extension-guide.md#structural-links) to its own level. Use `hasSource()` to check for an existing binding and `getSource()` to retrieve the query or join.
+
+`AbstractLoader::load()` calls `$load->store->putRow($row)` for each planned row. This preserves expressions, flat columns and writable key observations, and skips absent optional joins. `$load->store->extract($row)` returns only declared logical fields for custom transformations. Use `$load->getFetchMapping()->allocateColumn($query, $expression)` for a loader-only expression. Without a bound parent source, SQL descendants default to separate loading. An explicit unsupported join fails.
 
 ## Batch size and separate-query correlation
 

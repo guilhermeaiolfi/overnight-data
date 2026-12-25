@@ -22,10 +22,9 @@ final class FirstOfManyLoader extends AbstractLoader
 
 	public function fetch(Load $load): ?Closure
 	{
-		$sql = $load->sql;
 		$load->setCoverage(RelationLoadKnowledge::Full);
 		$relationRef = $load->selection;
-		$strategy = $sql->strategy($load);
+		$strategy = $this->strategy($load);
 
 		if ($strategy === LoadStrategy::JOIN) {
 			throw RelationLoaderException::firstOfManyJoinNotSupported($relationRef);
@@ -42,7 +41,7 @@ final class FirstOfManyLoader extends AbstractLoader
 	{
 		$this->applySeparateQueryConditions($branch);
 		$pairing = $branch->keys();
-		$partitioned = new PartitionedRelationQuery($branch->sql->queryFor($branch), $pairing->getRightFields(), self::DERIVED_ALIAS);
+		$partitioned = new PartitionedRelationQuery($branch->getQuery(), $pairing->getRightFields(), self::DERIVED_ALIAS);
 		$this->executeSeparateByReferences($branch, $partitioned->first($this->deterministicOrder($branch)));
 	}
 
@@ -67,7 +66,7 @@ final class FirstOfManyLoader extends AbstractLoader
 			throw RelationLoaderException::firstOfManyOrderRequired($relationRef);
 		}
 
-		$query = $branch->sql->queryFor($branch);
+		$query = $branch->getQuery();
 		$sorts = [];
 
 		foreach ($orderBy as $fieldName => $direction) {

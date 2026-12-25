@@ -330,7 +330,19 @@ final class SelectQuery implements QuerySourceInterface
 
 	public function isExecutable(): bool
 	{
-		return $this->source instanceof CollectionInterface && $this->executor instanceof QueryExecutorInterface;
+		return $this->executor !== null;
+	}
+
+	/** @internal Related queries inherit the executor of this read, including for detached input. */
+	public function forExecution(QueryExecutorInterface $executor): self
+	{
+		if ($this->executor === $executor) {
+			return $this;
+		}
+		$query = $this->copy();
+		$query->executor = $executor;
+
+		return $query;
 	}
 
 	public function detach(): self
@@ -1072,9 +1084,28 @@ final class SelectQuery implements QuerySourceInterface
 		);
 	}
 
-	public function related(CollectionInterface $collection): self
+	/** A derived wrapper continues this statement. A related collection starts a nested read. */
+	public function related(CollectionInterface|DerivedSelectQuery $collection): self
 	{
-		return new self($collection, $this->executor, $this->gateway, $this->scopeContext->forNested(), $this->execution, services: $this->services);
+		$scope = $collection instanceof DerivedSelectQuery ? $this->scopeContext : $this->scopeContext->forNested();
+
+		return new self($collection, $this->executor, $this->gateway, $scope, $this->execution, services: $this->services);
+	}
+
+	/**
+	 * @internal Keep correlation keys separate from a dynamic target's public projection.
+	 * @param list<string> $fields
+	 * @return iterable<array{array<string, mixed>, array<string, mixed>}>
+	 */
+	public function fetchTargetRows(array $fields): iterable
+	{
+		if ($this->requiresOperation()) {
+			return $this->execute(Action::List, null, static fn (self $query) => $query->fetchTargetRows($fields));
+		}
+		$query = $this->copy();
+		$query->fetchSchema = $query->projection();
+
+		return $query->createLoadRuntime()->targetRows($fields);
 	}
 
 	/**

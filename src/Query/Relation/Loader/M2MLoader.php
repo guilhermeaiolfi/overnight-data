@@ -24,20 +24,19 @@ final class M2MLoader extends AbstractLoader implements MatchesByKey
 
 	public function fetch(Load $load): ?Closure
 	{
-		$sql = $load->sql;
 		$relation = $load->selection;
 		$this->assertSupportedRelationConstraints($relation);
 
-		if ($sql->strategy($load) === LoadStrategy::JOIN) {
+		if ($this->strategy($load) === LoadStrategy::JOIN) {
 			throw RelationLoaderException::joinedLoadingNotImplemented($relation);
 		}
 
 		[$toPivot, $toTarget] = $this->pivotPath($relation);
-		$query = $sql->query($toTarget->target);
+		$query = $relation->getQuery()->related($toTarget->target);
 		$itemJoin = $this->joinThrough($relation, $query, $toTarget);
 		// The item comes from the join, the destination from the query itself.
-		$sql->map($query, $load, $itemJoin);
-		$sql->map($query, $load->result);
+		$load->bindSource($itemJoin);
+		$load->result->bindSource($query);
 
 		if ($toPivot->target->hasPrimaryKey()) {
 			$load->observeSlices($this->resolveSliceCoverage($load));

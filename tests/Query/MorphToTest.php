@@ -293,6 +293,7 @@ final class MorphToTest extends TestCase
 		$query->detach();
 		$schema = $query->projection();
 		$rows = (new LoadRuntime($query, $executor, $schema))->fetchAll();
+		self::assertFalse($query->isExecutable());
 		self::assertSame(['comments', 'posts', 'posts'], $executor->queries);
 		self::assertSame(['title' => 'Post 201'], $rows[0]['subject']);
 		self::assertSame(['title' => 'Post 101'], $rows[100]['subject']);
@@ -360,6 +361,7 @@ final class MorphToTest extends TestCase
 		}
 		$query->detach();
 		$rows = (new LoadRuntime($query, $executor, $schema))->fetchAll();
+		self::assertFalse($query->isExecutable());
 		self::assertCount(103, $rows);
 		self::assertSame($br, $rows[0]['subject']);
 		self::assertSame(['comments', 'posts', 'posts', 'videos'], $executor->queries);

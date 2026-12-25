@@ -10,7 +10,6 @@ use ON\Data\Query\Expression\FieldRef;
 use ON\Data\Query\Expression\SourceFieldExpression;
 use ON\Data\Query\Expression\ValueExpressionInterface;
 use ON\Data\Query\Join;
-use function ON\Data\Query\query;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Query\Sort\Sort;
 use function ON\Data\Query\x;
@@ -136,7 +135,7 @@ final class PartitionedRelationQuery
 			$aliases[] = $this->project($sort->getExpression(), '__ondata_sort_' . $index);
 		}
 		$memberships = $inner->as('__ondata_memberships');
-		$distinct = query($memberships)->where($memberships->field(self::MEMBERSHIP_RANK_ALIAS)->eq(1));
+		$distinct = $inner->related($memberships)->where($memberships->field(self::MEMBERSHIP_RANK_ALIAS)->eq(1));
 		$partition = array_map($memberships->field(...), $this->ownerAliases);
 		$sorts = [];
 		foreach ($orderBy as $index => $sort) {
@@ -164,7 +163,7 @@ final class PartitionedRelationQuery
 
 	private function outerQuery(DerivedSelectQuery $ranked): SelectQuery
 	{
-		$outer = query($ranked);
+		$outer = $ranked->getInnerQuery()->related($ranked);
 		$outer->getSelections()->clear();
 		foreach ($this->columns as $alias => $field) {
 			$outer->getSelections()->add((new SourceFieldExpression($ranked, $alias, $field))->as($alias));

@@ -17,10 +17,9 @@ final class HasManyLoader extends AbstractLoader implements MatchesByKey
 
 	public function fetch(Load $load): ?Closure
 	{
-		$sql = $load->sql;
 		$relationRef = $load->selection;
 
-		if ($sql->strategy($load) === LoadStrategy::JOIN) {
+		if ($this->strategy($load) === LoadStrategy::JOIN) {
 			if ($relationRef->hasPagination()) {
 				throw RelationLoaderException::hasManyLimitOffsetJoinNotSupported($relationRef);
 			}

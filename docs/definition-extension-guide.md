@@ -134,12 +134,11 @@ For `orders.products`, map the private item level to the join that reads `order_
 
 ```php
 // Inside the order item loader, $query selects products and joins order_items.
-$sql = $load->sql;
-$sql->map($query, $load, $itemsJoin); // quantity and slot from order_items
-$sql->map($query, $load->result);     // name and identity from products
+$load->bindSource($itemsJoin);      // quantity and slot from order_items
+$load->result->bindSource($query); // name and identity from products
 ```
 
-Use `AbstractLoader::load()` for ordinary mapped rows. A custom loop can call `$load->sql->put($load, $row)` to retain the planned expressions, or `$load->store->put($fields)` for logical data. Supply `owner: $item` to bind a specific parent. The store checks the oriented keys and the level that produced the handle. It rejects a second target for a singular link. Repeated copies of a keyed item collapse while different slots remain distinct. Unkeyed links retain one appearance per destination. See [custom ordered items](../tests/ORM/Query/OccurrenceLoaderTest.php) and the [loader lifecycle](query/relation-loading.md#custom-loaders).
+Use `AbstractLoader::load()` for ordinary mapped rows. A custom loop can call `$load->store->putRow($row)` to retain the planned expressions, or `$load->store->put($fields)` for logical data. Supply `owner: $item` to bind a specific parent. The store checks the oriented keys and the level that produced the handle. It rejects a second target for a singular link. Repeated copies of a keyed item collapse while different slots remain distinct. Unkeyed links retain one appearance per destination. See [custom ordered items](../tests/ORM/Query/OccurrenceLoaderTest.php) and the [loader lifecycle](query/relation-loading.md#custom-loaders).
 
 Implement `RelationSchemaResolverInterface` on a relation that describes a directed link. On a `DefinitionNode` using `ResolvesRelationSchema`, implement `createSchema(array $sourceValues)` and return a `RelationSchema` with the source and target collections, logical field pairing, structural cardinality and `ReferenceSide`. The reference side carries the referencing fields even when DDL is disabled.
 

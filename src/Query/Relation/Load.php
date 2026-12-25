@@ -13,8 +13,10 @@ use ON\Data\Definition\Relation\RelationKeyPairing;
 use ON\Data\Definition\Relation\RelationSchema;
 use ON\Data\Definition\Relation\RelationSchemaResolverInterface;
 use ON\Data\Query\Exception\RelationLoaderException;
+use ON\Data\Query\QuerySourceInterface;
 use ON\Data\Query\Relation\Loader\LoaderInterface;
 use ON\Data\Query\Relation\Loader\MatchesByKey;
+use ON\Data\Query\SelectQuery;
 use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RelationLoadKnowledge;
 
@@ -49,11 +51,12 @@ final class Load extends LoadBranch
 		public readonly RelationRef $selection,
 		LoadBranch $parent,
 		private readonly LoaderInterface $loader,
-		public readonly LoadSql $sql,
+		LoadRuntime $runtime,
 		private readonly int $step = 0,
 	) {
 		parent::__construct($parent);
-		$this->store = new LoadStore($this);
+		$this->setFetchMapping($runtime->getFetchMapping());
+		$this->store = new LoadStore($this, $runtime);
 		$parent->addChild($this);
 		$path = $selection->getRelationPath();
 		$this->first = $step === 0 ? $this : $parent->first;
@@ -65,7 +68,7 @@ final class Load extends LoadBranch
 			$selection,
 			$this,
 			$selection->getQuery()->resolveLoader($selection, $next),
-			$sql,
+			$runtime,
 			$step + 1,
 		);
 		$this->result = $this->next?->result ?? $this;
@@ -75,7 +78,7 @@ final class Load extends LoadBranch
 	public function prepare(): ?Closure
 	{
 		$work = $this->loader->fetch($this);
-		$this->expectsRows = $work !== null || ($this->sql->isMapped($this) && ! $this->isJoinedAttachment());
+		$this->expectsRows = $work !== null || ($this->hasSource() && ! $this->isJoinedAttachment());
 
 		return $work;
 	}
@@ -307,11 +310,33 @@ final class Load extends LoadBranch
 		return $this->link?->target ?? $this->selection->getCollection();
 	}
 
+	/** Let descendants share this query or join and include their required columns. */
+	public function bindSource(QuerySourceInterface $source): void
+	{
+		$this->getFetchMapping()->bind($this, $source);
+	}
+
+	public function hasSource(): bool
+	{
+		return $this->getFetchMapping()->isMapped($this);
+	}
+
+	public function getSource(): QuerySourceInterface
+	{
+		return $this->getFetchMapping()->source($this);
+	}
+
+	public function getQuery(): SelectQuery
+	{
+		return $this->getSource()->getQuery();
+	}
+
 	public function isJoinedAttachment(): bool
 	{
-		return $this->sql->isMapped($this)
-			&& $this->sql->isMapped($this->parent)
-			&& $this->sql->queryFor($this) === $this->sql->queryFor($this->parent);
+		$mapping = $this->getFetchMapping();
+
+		return $this->hasSource() && $mapping->isMapped($this->parent)
+			&& $this->getQuery() === $mapping->anchor($this->parent)->getQuery();
 	}
 
 	public function returnsMany(): bool

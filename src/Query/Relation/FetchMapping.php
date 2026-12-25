@@ -34,9 +34,20 @@ final class FetchMapping
 	/** @var array<int, SelectQuery|RelationRef> Statement root or joined relation for each mapped level. */
 	private array $bindings = [];
 
-	/** @internal Bound by LoadSql after validating the source. */
-	public function bind(Load $load, SelectQuery|RelationRef $source): void
+	/** @internal */
+	public function bind(Load $load, QuerySourceInterface $source): void
 	{
+		$query = $source->getQuery();
+		$actual = $source instanceof RelationRef ? $source->getJoinedSource() : $source;
+		if ($load->getFetchMapping() !== $this || $this->isMapped($load)
+			|| $actual->getQuery() !== $query || $actual->getCollection() !== $load->getCollection()) {
+			throw new RelationLoaderException("Invalid or duplicate query source for {$load->label()}.");
+		}
+
+		if (! $source instanceof SelectQuery && ! $source instanceof RelationRef) {
+			$source = new RelationRef($query, $load->getRelation());
+			$source->setJoinedSource($actual);
+		}
 		$this->bindings[spl_object_id($load)] = $source;
 	}
 
