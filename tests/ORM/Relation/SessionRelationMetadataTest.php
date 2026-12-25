@@ -6,6 +6,7 @@ namespace Tests\ON\Data\ORM\Relation;
 
 use function array_column;
 use function array_map;
+use Closure;
 use ON\Data\Database\Schema\RegistrySchemaBuilder;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Definitions;
@@ -25,12 +26,16 @@ use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\ORM\Write\Origin;
 use ON\Data\Policy\AllowAllPolicy;
 use ON\Data\Query\Exception\RelationLoaderException;
+use ON\Data\Query\QuerySourceInterface;
 use ON\Data\Query\Relation\Loader\AbstractLoader;
 use ON\Data\Query\Relation\Loader\HasManyLoader;
 use ON\Data\Query\Relation\Loader\LoaderInterface;
 use ON\Data\Query\Relation\LoadRuntime;
 use ON\Data\Query\Relation\RelationLoadBranch;
+use function ON\Data\Query\x;
 use ON\Data\Record\Record;
+use ON\Data\Record\RecordIndexInterface;
+use ON\Data\Record\RecordNavigator;
 use ON\Data\Record\RecordStore;
 use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Support\SimpleServiceResolver;
@@ -171,11 +176,13 @@ final class SessionRelationMetadataTest extends TestCase
 		self::assertSame($expected, $runtime->query($query->projection())->fetchOne(10));
 	}
 
-	public function testNavigationFollowsRecordKeysWithoutConstructingTheSqlLoader(): void
+	#[TestWith([HasManyLoader::class])]
+	#[TestWith([KeyedChildrenLoader::class])]
+	public function testNavigationFollowsRecordKeysWithoutConstructingTheSqlLoader(string $loader): void
 	{
-		[$database, $registry] = $this->fixture();
+		[$database, $registry] = $this->fixture(localMetadata: ['query.loader' => $loader]);
 		$services = (new SimpleServiceResolver())->factory(
-			HasManyLoader::class,
+			$loader,
 			static fn () => throw new RuntimeException('Navigation must not instantiate the SQL loader.'),
 		);
 		$session = new Session($database, $registry, services: $services);
@@ -203,6 +210,74 @@ final class SessionRelationMetadataTest extends TestCase
 		);
 	}
 
+	#[TestWith([true])]
+	#[TestWith([false])]
+	public function testLoadOnlyRuleCannotBecomeAnUnfilteredSqlPredicate(bool $exists): void
+	{
+		[$database, $registry] = $this->fixture(localMetadata: ['query.loader' => MetadataQueryLoader::class]);
+		$query = (new Session($database, $registry))->query($registry->getCollection('owners'));
+		$this->expectException(RelationLoaderException::class);
+		$this->expectExceptionMessage('does not support');
+		if ($exists) {
+			$query->relatedQuery($query->children);
+		} else {
+			$query->children->getJoinedSource();
+		}
+	}
+
+	#[TestWith([true])]
+	#[TestWith([false])]
+	public function testCustomRuleMatchesThroughBothSqlPredicates(bool $exists): void
+	{
+		[$database, $registry] = $this->fixture(localMetadata: ['query.loader' => SelectedChildLoader::class]);
+		$session = new Session($database, $registry);
+		foreach ([1, 2] as $id) {
+			$query = $session->query($registry->getCollection('owners'))->select('id');
+			$query->children->select('id');
+			$query->where($exists
+				? x()->exists($query->relatedQuery($query->children, static fn ($sub) => $sub->where($sub->id->eq($id))))
+				: $query->children->id->eq($id));
+			self::assertSame($id === 1 ? [['id' => 10, 'children' => [['id' => 1]]]] : [], $query->fetchAll());
+		}
+	}
+
+	public function testFullLoaderReportCannotOverrideQueryFilter(): void
+	{
+		[$database, $registry] = $this->fixture(localMetadata: ['query.loader' => SelectedChildLoader::class]);
+		$session = new Session($database, $registry);
+		$query = $session->query($registry->getCollection('owners'))->select('id');
+		$query->children->select('id')->where($query->children->id->eq(2));
+		$owner = $query->to(stdClass::class)->writable($session)->fetchOne(10);
+		self::assertSame([], $owner->children);
+		self::assertSame(RelationLoadKnowledge::Partial, $session->representations->trackedOf($owner)->relationBaselines['children']['coverage']);
+	}
+
+	public function testNavigatorUsesServicesAndOwnerCoverageIsIndependentOfStoredSlice(): void
+	{
+		[$database, $registry] = $this->fixture(localMetadata: ['query.loader' => SelectedChildLoader::class]);
+		$loader = new SelectedChildLoader(2);
+		$services = (new SimpleServiceResolver())->factory(SelectedChildLoader::class, static fn () => $loader);
+		$session = new Session($database, $registry, services: $services);
+		$owners = $registry->getCollection('owners');
+		$query = $session->query($owners)->select('id');
+		$query->children->select('id', 'label');
+		$query->orderBy($query->id->asc());
+		[$first, $second] = $query->to(stdClass::class)->writable($session)->fetchAll();
+		self::assertSame(2, $first->children[0]->id);
+		self::assertSame([], $second->children);
+		self::assertSame(RelationLoadKnowledge::Full, $session->representations->trackedOf($first)->relationBaselines['children']['coverage']);
+		self::assertSame(RelationLoadKnowledge::Partial, $session->representations->trackedOf($second)->relationBaselines['children']['coverage']);
+		self::assertSame(RelationLoadKnowledge::Partial, $session->query($owners)->fetchRelationByKey('children', [20])['coverage']);
+		$session->load($registry->getCollection('children'), ['id' => 1, 'ownerId' => 10]);
+		$nav = $session->navigate($owners->getRelation('children'), $session->representations->recordOf($first));
+		self::assertSame([2], array_map(static fn ($row) => $row->get('id'), $nav['members']));
+		self::assertSame(RelationLoadKnowledge::Partial, $nav['coverage']);
+		$session->update(['id' => 2, 'label' => 'Updated'], $registry->getCollection('children'));
+		self::assertTrue($session->flush());
+		self::assertGreaterThan(1, $loader->navigations);
+		self::assertSame('Updated', $first->children[0]->label);
+	}
+
 	public function testWritableProjectionKeepsSqlLoadedMembersWithoutANavigator(): void
 	{
 		[$database, $registry] = $this->fixture(localMetadata: ['query.loader' => MetadataQueryLoader::class]);
@@ -212,6 +287,8 @@ final class SessionRelationMetadataTest extends TestCase
 		$query->relation('children')->select('id', 'label');
 		$owner = $query->to(stdClass::class)->writable($session)->fetchOne(10);
 		self::assertInstanceOf(stdClass::class, $owner);
+		self::assertSame(RelationLoadKnowledge::Unknown, $session->representations->trackedOf($owner)->relationBaselines['children']['coverage']);
+		self::assertSame(RelationLoadKnowledge::Unknown, $session->query($registry->getCollection('owners'))->fetchRelationByKey('children', [10])['coverage']);
 		[$member] = $owner->children;
 		self::assertSame(1, $member->id);
 
@@ -329,7 +406,9 @@ final class SessionRelationMetadataTest extends TestCase
 	#[TestWith([[self::TYPE_LOADER => MetadataQueryLoader::class], false, []])]
 	#[TestWith([[self::TYPE_LOADER => null], false, []])]
 	#[TestWith([[self::TYPE_LOADER => MetadataRelationPlanner::class], false, []])]
-	public function testOnlyNativeLoadersInferInverseLinks(array $metadata, bool $writeFromChild, array $expected): void
+	#[TestWith([[self::TYPE_LOADER => KeyedChildrenLoader::class], true, ['children']])]
+	#[TestWith([[self::TYPE_LOADER => SelectedChildLoader::class], true, []])]
+	public function testOnlyKeyBasedLoadersInferInverseLinks(array $metadata, bool $writeFromChild, array $expected): void
 	{
 		[$database, $registry] = $this->fixture($metadata);
 		$session = new Session($database, $registry);
@@ -421,6 +500,53 @@ class MetadataQueryLoader extends AbstractLoader
 			$query->where($query->field('id')->eq($this->id));
 			$this->executeSeparateByReferences($branch, $runtime, $branch->getRelationRef()->getFixedDefinition()->getKeyPairing());
 		});
+	}
+}
+
+final class KeyedChildrenLoader extends AbstractLoader
+{
+	public const bool FOLLOWS_KEYS = true;
+
+	public function load(RelationLoadBranch $branch, LoadRuntime $runtime): void
+	{
+		(new HasManyLoader())->load($branch, $runtime);
+	}
+}
+
+final class SelectedChildLoader extends AbstractLoader implements RecordNavigator
+{
+	public int $navigations = 0;
+
+	public function __construct(private readonly int $id = 1)
+	{
+	}
+
+	protected function relationFilter(): Closure
+	{
+		return fn (QuerySourceInterface $child) => $child->field('id')->eq($this->id);
+	}
+
+	public function load(RelationLoadBranch $branch, LoadRuntime $runtime): void
+	{
+		$branch->setCoverage(RelationLoadKnowledge::Full);
+		$this->configureSeparateQuery($branch, $runtime, function (RelationLoadBranch $branch, LoadRuntime $runtime): void {
+			foreach ($branch->getParent()->getRecords() as $owner) {
+				if ($owner->values['id'] === 20) {
+					$branch->setCoverage(RelationLoadKnowledge::Partial, $owner);
+				}
+			}
+			$this->applySeparateQueryOptions($branch);
+			$this->executeSeparateByReferences($branch, $runtime, $branch->getRelationRef()->getRelationPath()->ownerKeyPairing());
+		});
+	}
+
+	public function navigate(RelationInterface $relation, Record $owner, RecordIndexInterface $records): array
+	{
+		++$this->navigations;
+		$result = $records->followPath($owner, $relation->getRelationPath()->navigationPath());
+		$result['members'] = array_values(array_filter($result['members'], fn (Record $child) => $child->get('id') === $this->id));
+
+		return $result;
 	}
 }
 

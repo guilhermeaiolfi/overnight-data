@@ -25,9 +25,6 @@ abstract class LoadBranch
 	 */
 	private array $children = [];
 
-	/** @var array<string, RelationLoadKnowledge>|null */
-	private ?array $coverage = null;
-
 	/**
 	 * @var array<string, true>
 	 */
@@ -213,17 +210,14 @@ abstract class LoadBranch
 	}
 
 	/** @return array<string, RelationLoadKnowledge> Includes selected relations with no matching children. */
-	public function relationCoverage(): array
+	public function relationCoverage(ResultRecord $owner): array
 	{
-		if ($this->coverage === null) {
-			$this->coverage = [];
-			foreach ($this->children as $child) {
-				$ref = $child->getRelationRef();
-				$this->coverage[$ref->getName()] = $ref->getLoadKnowledge();
-			}
+		$coverage = [];
+		foreach ($this->children as $child) {
+			$coverage[$child->getRelationRef()->getName()] = $child->coverage($owner);
 		}
 
-		return $this->coverage;
+		return $coverage;
 	}
 
 	/**
@@ -423,6 +417,5 @@ abstract class LoadBranch
 	protected function addChild(RelationLoadBranch $child): void
 	{
 		$this->children[] = $child;
-		$this->coverage = null;
 	}
 }

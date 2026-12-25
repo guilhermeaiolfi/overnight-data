@@ -8,16 +8,37 @@ use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Query\Relation\Loader\LoaderInterface;
+use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RepresentationSource;
 
 final class RelationLoadBranch extends LoadBranch
 {
+	private ?RelationLoadKnowledge $coverage = null;
+
 	public function __construct(
 		private readonly RelationRef $relationRef,
 		private readonly LoadBranch $parent,
 		private readonly LoaderInterface $loader,
 	) {
 		$this->parent->addChild($this);
+	}
+
+	/** A loader may report a different result for each owner, including empty lists. */
+	public function setCoverage(RelationLoadKnowledge $coverage, ?ResultRecord $owner = null): void
+	{
+		if ($owner === null) {
+			$this->coverage = $coverage;
+		} else {
+			$owner->coverage[$this->relationRef->getName()] = $coverage;
+		}
+	}
+
+	public function coverage(ResultRecord $owner): RelationLoadKnowledge
+	{
+		$reported = $owner->coverage[$this->relationRef->getName()] ?? $this->coverage
+			?? ($this->loader::FOLLOWS_KEYS ? RelationLoadKnowledge::Full : RelationLoadKnowledge::Unknown);
+
+		return $reported === RelationLoadKnowledge::Full ? $this->relationRef->getLoadKnowledge() : $reported;
 	}
 
 	public function getRelationRef(): RelationRef

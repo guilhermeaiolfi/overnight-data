@@ -17,6 +17,7 @@ use ON\Data\Query\CollectionMembersTrait;
 use ON\Data\Query\Condition\ConditionInterface;
 use ON\Data\Query\Condition\ConditionList;
 use ON\Data\Query\Condition\ConditionTag;
+use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Exception\RelationSelectionException;
 use ON\Data\Query\Exception\UnknownQueryMemberException;
 use ON\Data\Query\Expression\AliasedExpression;
@@ -26,6 +27,7 @@ use ON\Data\Query\Expression\StarExpression;
 use ON\Data\Query\Expression\ValueExpressionInterface;
 use ON\Data\Query\QuerySourceInterface;
 use ON\Data\Query\Relation\Loader\LoaderInterface;
+use ON\Data\Query\Relation\Loader\SqlLoaderInterface;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\Selection\SelectionList;
 use ON\Data\Query\SelectQuery;
@@ -261,7 +263,15 @@ final class RelationRef implements QuerySourceInterface
 
 	public function getJoinedSource(): QuerySourceInterface
 	{
-		return $this->joinedSource ??= $this->getLoader()->join($this);
+		if ($this->joinedSource !== null) {
+			return $this->joinedSource;
+		}
+		$loader = $this->getLoader();
+		if (! $loader instanceof SqlLoaderInterface) {
+			throw new RelationLoaderException("Loader for '{$this->getName()}' does not support joins.");
+		}
+
+		return $this->joinedSource = $loader->join($this);
 	}
 
 	public function hasJoinedSource(): bool

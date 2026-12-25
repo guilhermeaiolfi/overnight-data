@@ -243,6 +243,34 @@ The acquisition strategy is loader-owned. A relation selection may override the 
 
 For `fetchOne()` with a custom joined to-many branch in the root SQL query, the runtime first selects one SQL row to identify the root, then fetches all matching joined rows for that root before assembly. The follow-up query uses the complete root primary key and removes limit/offset so all children are available. Other query conditions remain in effect.
 
+### Custom loaders
+
+`LoaderInterface` requires just `load()`. A loader can attach logical values from another service and still use ordinary SQL descendants. During setup request any extra owner fields. In the continuation, `getRequiredFieldNames()` includes selected logical fields, computed inputs and keys required by descendants.
+
+```php
+public function load(RelationLoadBranch $branch, LoadRuntime $runtime): void
+{
+    $parent = $branch->getParent();
+    $parent->requireFields(['id']);
+    $runtime->continueWith($branch, function () use ($parent, $branch) {
+        $fields = $branch->getRequiredFieldNames();
+        foreach ($parent->getRecords() as $owner) {
+            $items = $this->catalog->items($owner->values['id'], $fields);
+            foreach ($items as $values) {
+                $parent->attachChild($owner, $branch, new ResultRecord($values));
+            }
+            $branch->setCoverage(RelationLoadKnowledge::Partial, $owner);
+        }
+    });
+}
+```
+
+Report coverage for an owner even when the list is empty. Omit the owner to set a branch default. An undeclared custom result has `Unknown` coverage. `Full` means all matches for the relation. Filters, paging and restricted scopes cap that claim at `Partial`. Only report a collection slice through `observeSlice()` when the corresponding underlying records are known. A complete list of featured products can still be a partial list of products.
+
+`SqlLoaderInterface` adds `join()` for SQL expressions and `correlate()` for related queries. `AbstractLoader` supplies single-link helpers. Override `relationFilter()` to return a closure such as `fn ($child) => $child->field('published')->eq(true)`. The same rule runs in `configureSeparateQuery()`, `JOIN ON` and correlated queries. Adding a private condition only to a loading query cannot define a SQL predicate for other queries. In that case the default SQL methods reject the operation. A custom loader can override them independently.
+
+Declare `public const bool FOLLOWS_KEYS = true` only when the declared links fully describe the relation. This enables key-based navigation, inverse inference on a single unrestricted link and the ordinary completeness default. A loader that truncates results must report reduced coverage. See [custom loaders and navigation](../../tests/ORM/Relation/SessionRelationMetadataTest.php) and [SQL descendants of custom rows](../../tests/Query/LoadRuntimeLifecycleTest.php).
+
 In a custom loader, use `load()` to configure query context (`$runtime->setQueryContext()`), row collection (`$runtime->collectWith($branch, ...)` accepting any `RowCollectorInterface` or closure — e.g. `KeyPairCollector` for standard FK matching), and required fields (`requireFields()`). Joined attachment is derived automatically whenever a branch shares its parent's query. Register deferred work with `$runtime->continueWith($branch, $this->loadData(...))`. The callback runs once after the parent rows are ingested and before the runtime visits the branch's descendants. It can call `$runtime->execute($branch, $query, $collector)` (for one or many queries, with an optional per-query collector override) or `$runtime->ingest($branch, $rows, $collector)` for non-SQL sources. Registration of `continueWith()` is optional for joined branches. Dynamic loaders may omit `setQueryContext()` when they register `continueWith()`, populating any descendant-requested fields (`$branch->getRequiredFieldNames()`) on stored or attached `ResultRecord`s; descendants whose default strategy is `JOIN` automatically fall back to `SEPARATE_QUERY` under a query-less parent, while an explicit `->join()` override is rejected with `RelationLoaderException`.
 
 ## Batch size and separate-query correlation

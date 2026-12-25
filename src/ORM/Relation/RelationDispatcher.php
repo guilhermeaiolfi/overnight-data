@@ -12,6 +12,7 @@ use ON\Data\Query\SelectQuery;
 use ON\Data\Record\ReadBatch;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordIndexInterface;
+use ON\Data\Record\RecordNavigator;
 use ON\Data\Record\RecordStore;
 use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
 use ON\Data\Support\ServiceResolverInterface;
@@ -42,7 +43,7 @@ final class RelationDispatcher
 
 		return [
 			'members' => array_map(static fn (int $slot) => $records[$slot], $members),
-			'coverage' => $batch->coverage(),
+			'coverage' => $result['coverage'],
 		];
 	}
 
@@ -51,9 +52,19 @@ final class RelationDispatcher
 		RelationInterface $relation,
 		Record $owner,
 		RecordIndexInterface $memory,
+		ServiceResolverInterface $services,
 	): array {
-		// A custom SQL loader can impose membership rules absent from the structural links.
-		$links = LoaderResolver::isNative($relation) ? $relation->getRelationPath()->navigationPath() : [];
+		$loader = LoaderResolver::loaderClass($relation);
+		if ($loader !== null && is_a($loader, RecordNavigator::class, true)) {
+			$navigator = $services->resolve($loader);
+			if (! $navigator instanceof RecordNavigator) {
+				throw new RuntimeException("Loader for '{$relation->getName()}' must resolve to a record navigator.");
+			}
+
+			return $navigator->navigate($relation, $owner, $memory);
+		}
+
+		$links = $loader !== null && $loader::FOLLOWS_KEYS ? $relation->getRelationPath()->navigationPath() : [];
 
 		return $memory->followPath($owner, $links);
 	}

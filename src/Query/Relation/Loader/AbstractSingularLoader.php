@@ -10,17 +10,14 @@ use ON\Data\Query\Relation\RelationLoadBranch;
 
 abstract class AbstractSingularLoader extends AbstractLoader
 {
-	public function getDefaultLoadStrategy(): LoadStrategy
-	{
-		return LoadStrategy::JOIN;
-	}
+	public const bool FOLLOWS_KEYS = true;
 
 	public function load(RelationLoadBranch $branch, LoadRuntime $runtime): void
 	{
 		$relation = $branch->getRelationRef();
 
 		if (
-			$runtime->getLoadStrategy($branch) === LoadStrategy::SEPARATE_QUERY
+			$runtime->getLoadStrategy($branch, LoadStrategy::JOIN) === LoadStrategy::SEPARATE_QUERY
 			|| ($relation->getStrategy() === null && $relation->getConditions() !== [])
 		) {
 			$this->configureSeparateQuery($branch, $runtime, $this->loadData(...));

@@ -22,6 +22,8 @@ use function ON\Data\Query\x;
 
 final class M2MLoader extends AbstractLoader
 {
+	public const bool FOLLOWS_KEYS = true;
+
 	private const DERIVED_ALIAS = '__ondata_limited_many_to_many';
 
 	public function load(RelationLoadBranch $branch, LoadRuntime $runtime): void

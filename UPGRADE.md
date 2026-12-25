@@ -1,5 +1,9 @@
 # Upgrade Notes
 
+## Custom relation loaders
+
+Implement only `LoaderInterface::load()` for external data. Move SQL operations to `SqlLoaderInterface` or extend `AbstractLoader`. Pass the default strategy to `$runtime->getLoadStrategy($branch, LoadStrategy::JOIN)` if needed. The default is separate loading. Replace inherited unfiltered joins with an explicit [relation rule](docs/query/relation-loading.md#custom-loaders). Declare structural equivalence only for key-based loaders. Other loaders should report coverage through `$branch->setCoverage()` and can implement `RecordNavigator` for in-memory reads.
+
 ## Query projections
 
 Exposed fields can participate in predicates, ordering and scalar expressions. Custom loaders should use `$branch->occurrence($target, $source, $values, $row)` in place of `ResultOccurrence::fromSource()` to retain expression results for each item. When joining a relation, register each intermediate source with `$relation->bindJoinedStep($role, $source)`.

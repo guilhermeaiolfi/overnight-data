@@ -130,6 +130,9 @@ final class FetchMapping
 			}
 
 			if ($node instanceof ExpressionNode) {
+				if (! $branch->hasQuery()) {
+					throw new RelationLoaderException("Expression '{$node->getPath()}' requires a query source.");
+				}
 				$this->planExpression($branch, $node);
 			}
 		}
@@ -223,7 +226,7 @@ final class FetchMapping
 		} else {
 			$path = $node->getPath();
 			$binding = $this->pathBindings[spl_object_id($branch)][$path] ?? null;
-			if ($binding === null && $branch->hasQuery()) {
+			if ($binding === null) {
 				return false;
 			}
 			// Only to-one paths are delegated to loaded children during planning.
@@ -241,7 +244,7 @@ final class FetchMapping
 				}
 			}
 			$fields = $record->values;
-			$key = $binding['valueKey'] ?? $path;
+			$key = $binding['valueKey'];
 		}
 
 		if (! array_key_exists($key, $fields)) {
@@ -268,7 +271,9 @@ final class FetchMapping
 		$fieldName = $field->getFieldName();
 		$sourcePath = $field->getSelectionPath();
 		if ($sourcePath === null) {
-			$this->ensureField($branch, $fieldName, $field->getSourcePathKey());
+			if ($branch->hasQuery()) {
+				$this->ensureField($branch, $fieldName, $field->getSourcePathKey());
+			}
 
 			return;
 		}
@@ -286,6 +291,9 @@ final class FetchMapping
 				return;
 			}
 
+			if (! $branch->hasQuery()) {
+				throw new RelationLoaderException("Flat field '{$path}' requires a loaded to-one relation or a query source.");
+			}
 			$key = $field->getSourcePathKey();
 			$this->sources[spl_object_id($branch)][$key] ??= $this->resolveFlatSource($branch, $sourcePath);
 			$this->bindProjectedColumn($branch, $path, $this->ensureField($branch, $fieldName, $key));
@@ -293,7 +301,11 @@ final class FetchMapping
 			return;
 		}
 
-		$this->ensureField($branch, $fieldName);
+		if ($branch->hasQuery()) {
+			$this->ensureField($branch, $fieldName);
+		} else {
+			$branch->requireFields([$fieldName]);
+		}
 		$this->pathBindings[spl_object_id($branch)][$path] = [
 			'valueKey' => $fieldName,
 			'childPath' => null,

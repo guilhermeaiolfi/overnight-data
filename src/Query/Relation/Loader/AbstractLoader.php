@@ -9,6 +9,7 @@ use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\RelationKeyPairing;
 use ON\Data\Definition\Relation\RelationSchemaResolverInterface;
+use ON\Data\Query\Condition\ConditionInterface;
 use ON\Data\Query\Condition\ConditionTag;
 use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Expression\FieldRef;
@@ -17,7 +18,6 @@ use ON\Data\Query\JoinType;
 use ON\Data\Query\QuerySourceInterface;
 use ON\Data\Query\Relation\KeyPairCollector;
 use ON\Data\Query\Relation\LoadRuntime;
-use ON\Data\Query\Relation\LoadStrategy;
 use ON\Data\Query\Relation\RelationKeyQuery;
 use ON\Data\Query\Relation\RelationLoadBranch;
 use ON\Data\Query\Relation\RelationRef;
@@ -25,7 +25,7 @@ use ON\Data\Query\SelectQuery;
 use ON\Data\Query\Sort\Sort;
 use ON\Data\Schema\RelationLoadKnowledge;
 
-abstract class AbstractLoader implements LoaderInterface
+abstract class AbstractLoader implements SqlLoaderInterface
 {
 	/**
 	 * Max parent-key references per separate-query continuation (Doctrine-style IN batching).
@@ -40,7 +40,24 @@ abstract class AbstractLoader implements LoaderInterface
 		}
 	}
 
+	/** Additional rule shared by a single-link load, JOIN ON and correlated queries.
+	 * @return (Closure(QuerySourceInterface): ConditionInterface)|null
+	 */
+	protected function relationFilter(): ?Closure
+	{
+		return null;
+	}
+
 	public function join(RelationRef $relation): QuerySourceInterface
+	{
+		if (! static::FOLLOWS_KEYS && $this->relationFilter() === null) {
+			throw new RelationLoaderException("Loader for '{$relation->getName()}' does not support joins.");
+		}
+
+		return $this->joinByKeys($relation);
+	}
+
+	protected function joinByKeys(RelationRef $relation): QuerySourceInterface
 	{
 		$this->assertPathLength($relation, 1);
 		if ($relation->hasJoinedSource()) {
@@ -67,6 +84,9 @@ abstract class AbstractLoader implements LoaderInterface
 		$join->preserveParentWhenScoped($definition->getCollection());
 
 		RelationKeyQuery::addJoinConditions($keyPairing, $join, $source);
+		if (($filter = $this->relationFilter()) !== null) {
+			$join->on($filter($join));
+		}
 		$relation->setJoinedSource($join);
 
 		return $join;
@@ -79,6 +99,12 @@ abstract class AbstractLoader implements LoaderInterface
 
 	public function correlate(RelationRef $relation): SelectQuery
 	{
+		$filter = $this->relationFilter();
+		if (! static::FOLLOWS_KEYS && $filter === null) {
+			throw new RelationLoaderException("Loader for '{$relation->getName()}' does not support correlated queries.");
+		}
+
+		$this->assertSupportedRelationConstraints($relation);
 		$this->assertPathLength($relation, 1);
 		$parentQuery = $relation->getQuery();
 		$target = $parentQuery->related($relation->getCollection());
@@ -90,6 +116,10 @@ abstract class AbstractLoader implements LoaderInterface
 			$relation->getParentRelation() ?? $parentQuery,
 		);
 
+		if ($filter !== null) {
+			$target->where($filter($target));
+		}
+
 		return $target;
 	}
 
@@ -99,6 +129,9 @@ abstract class AbstractLoader implements LoaderInterface
 		$this->assertPathLength($branch->getRelationRef(), 1);
 		$collection = $branch->getRelationRef()->getCollection();
 		$query = $runtime->createQuery($collection);
+		if (($filter = $this->relationFilter()) !== null) {
+			$query->where($filter($query));
+		}
 		$runtime->setQueryContext($branch, $query, $query);
 		$this->collectByKeyPairing($branch, $runtime);
 		$runtime->continueWith($branch, $load);
@@ -141,11 +174,6 @@ abstract class AbstractLoader implements LoaderInterface
 		}
 
 		return $sorts;
-	}
-
-	public function getDefaultLoadStrategy(): LoadStrategy
-	{
-		return LoadStrategy::SEPARATE_QUERY;
 	}
 
 	protected function assertSupportedRelationConstraints(RelationRef $relation): void
@@ -302,7 +330,7 @@ abstract class AbstractLoader implements LoaderInterface
 		$relation = $branch->getRelationRef();
 
 		// A definition filter also narrows the underlying record slice.
-		return $relation->getDefinition()->getWhere() !== [] ? RelationLoadKnowledge::Partial : $relation->getLoadKnowledge();
+		return $this->relationFilter() !== null || $relation->getDefinition()->getWhere() !== [] ? RelationLoadKnowledge::Partial : $relation->getLoadKnowledge();
 	}
 
 	protected function separateQueryBatchSize(): int

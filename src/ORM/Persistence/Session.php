@@ -161,7 +161,7 @@ final class Session implements Hooks, WritableResultHandler
 			$this->gateway,
 			$this->execution->behaviors,
 		);
-		$this->reconciler = new Reconciler($this->gateway);
+		$this->reconciler = new Reconciler($this->gateway, $this->services);
 		$this->lastReconciliation = ReconciliationReport::empty();
 		$this->hydrator = new WritableProjectionHydrator($this, $this->gateway);
 		$this->defaultSchemas = new WeakMap();
@@ -599,7 +599,7 @@ final class Session implements Hooks, WritableResultHandler
 			$this->bindCollection($relation->getCollection());
 		}
 
-		return RelationDispatcher::navigate($relation, $owner, $this->records);
+		return RelationDispatcher::navigate($relation, $owner, $this->records, $this->services);
 	}
 
 	public function ignore(object $dto): void

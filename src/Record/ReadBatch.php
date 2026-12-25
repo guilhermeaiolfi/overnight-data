@@ -6,7 +6,6 @@ namespace ON\Data\Record;
 
 use InvalidArgumentException;
 use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\Schema\RelationLoadKnowledge;
 use RuntimeException;
 
 /**
@@ -48,22 +47,6 @@ final class ReadBatch
 		}
 
 		return $members;
-	}
-
-	/** The weakest slice observed in this read, independent of earlier reads. */
-	public function coverage(): RelationLoadKnowledge
-	{
-		$coverage = RelationLoadKnowledge::Unknown;
-		foreach ($this->coverage as [, , $slices]) {
-			foreach ($slices as $slice) {
-				$coverage = $slice['coverage'];
-				if ($coverage !== RelationLoadKnowledge::Full) {
-					return $coverage;
-				}
-			}
-		}
-
-		return $coverage;
 	}
 
 	/** @param array<string, mixed> $fields */

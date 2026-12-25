@@ -15,8 +15,8 @@ use ON\Data\Query\Relation\KeyPairCollector;
 use ON\Data\Query\Relation\Loader\AbstractLoader;
 use ON\Data\Query\Relation\Loader\BelongsToLoader;
 use ON\Data\Query\Relation\Loader\HasManyLoader;
+use ON\Data\Query\Relation\Loader\LoaderInterface;
 use ON\Data\Query\Relation\LoadRuntime;
-use ON\Data\Query\Relation\LoadStrategy;
 use ON\Data\Query\Relation\RelationLoadBranch;
 use ON\Data\Query\Relation\ResultRecord;
 use ON\Data\Query\Relation\RootLoadBranch;
@@ -434,6 +434,41 @@ final class LoadRuntimeLifecycleTest extends TestCase
 			'name' => 'Ada',
 			'posts' => [['title' => 'Dynamic Hello']],
 		]], $users->fetchAll());
+	}
+
+	public function testCustomRowsUseLogicalInputsForAliasesAndLoadedSqlChildren(): void
+	{
+		$users = new SelectQuery(
+			$this->makeDynamicDescendantRegistry(DirectAttachDynamicPostsLoader::class)->getCollection('users'),
+			new DynamicDescendantExecutor(),
+		);
+		$posts = $users->posts;
+		$posts->select($posts->title->as('post.title'), $posts->author->name->as('by'));
+		$posts->author->select('name');
+		$posts->comments->select('body');
+
+		$rows = $users->fetchAll();
+		$branch = LifecycleEvents::$branches['posts'];
+		self::assertContains('title', $branch->getRequiredFieldNames());
+		self::assertContains('authorId', $branch->getRequiredFieldNames());
+		self::assertSame([
+			'post.title' => 'Dynamic Hello',
+			'by' => 'Ana',
+			'author' => ['name' => 'Ana'],
+			'comments' => [['body' => 'Hi']],
+		], $rows[0]['posts'][0]);
+		self::assertSame($rows[0]['posts'], $rows[1]['posts']);
+	}
+
+	public function testQuerylessLoaderCannotSilentlyIgnoreExplicitJoin(): void
+	{
+		$users = new SelectQuery(
+			$this->makeDynamicDescendantRegistry(DirectAttachDynamicPostsLoader::class)->getCollection('users'),
+			new DynamicDescendantExecutor(),
+		);
+		$users->posts->select('title')->join();
+		$this->expectException(RelationLoaderException::class);
+		$users->fetchAll();
 	}
 
 	public function testDynamicLoaderAttachChildRegistersAndDeduplicatesRecordsForSeparateDescendants(): void
@@ -1174,18 +1209,13 @@ class NestedPostsLoader extends AbstractLoader
 
 final class NestedAuthorLoader extends AbstractLoader
 {
-	public function getDefaultLoadStrategy(): LoadStrategy
-	{
-		return LoadStrategy::JOIN;
-	}
-
 	public function load(RelationLoadBranch $branch, LoadRuntime $runtime): void
 	{
 		$relation = $branch->getRelationRef();
 		LifecycleEvents::$branches[$relation->getName()] = $branch;
 		$queryRelation = $runtime->getQueryRelation($branch);
 		$runtime->collectWith($branch, new KeyPairCollector(['authorId'], ['id']));
-		$runtime->setQueryContext($branch, $queryRelation->getQuery(), $this->join($queryRelation), $queryRelation);
+		$runtime->setQueryContext($branch, $queryRelation->getQuery(), $this->joinByKeys($queryRelation), $queryRelation);
 		$branch->requireFields(['id']);
 		$branch->getParent()->requireFields(['authorId']);
 	}
@@ -1227,17 +1257,12 @@ final class HiddenRootFieldRequirementLoader extends LifecycleTestLoader
 
 final class JoinedProfileLoader extends AbstractLoader
 {
-	public function getDefaultLoadStrategy(): LoadStrategy
-	{
-		return LoadStrategy::JOIN;
-	}
-
 	public function load(RelationLoadBranch $branch, LoadRuntime $runtime): void
 	{
 		$relation = $branch->getRelationRef();
 		$queryRelation = $runtime->getQueryRelation($branch);
 		$runtime->collectWith($branch, new KeyPairCollector(['id'], ['userId']));
-		$runtime->setQueryContext($branch, $queryRelation->getQuery(), $this->join($queryRelation), $queryRelation);
+		$runtime->setQueryContext($branch, $queryRelation->getQuery(), $this->joinByKeys($queryRelation), $queryRelation);
 		LifecycleEvents::$attachmentModes[$relation->getName()] = $branch->isJoinedAttachment();
 		$branch->requireFields(['id', 'userId']);
 		$branch->getParent()->requireFields(['id']);
@@ -1376,7 +1401,7 @@ final class DynamicDeferredPostsLoader extends AbstractLoader
 	}
 }
 
-final class DirectAttachDynamicPostsLoader extends AbstractLoader
+final class DirectAttachDynamicPostsLoader implements LoaderInterface
 {
 	public function load(RelationLoadBranch $branch, LoadRuntime $runtime): void
 	{

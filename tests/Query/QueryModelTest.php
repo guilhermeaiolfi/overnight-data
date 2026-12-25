@@ -49,7 +49,6 @@ use ON\Data\Query\Relation\Loader\HasOneLoader;
 use ON\Data\Query\Relation\Loader\LoaderResolver;
 use ON\Data\Query\Relation\Loader\M2MLoader;
 use ON\Data\Query\Relation\LoadRuntime;
-use ON\Data\Query\Relation\LoadStrategy;
 use ON\Data\Query\Selection\SelectionItem;
 use ON\Data\Query\Selection\SelectionList;
 use ON\Data\Query\SelectQuery;
@@ -1192,14 +1191,10 @@ final class QueryModelTest extends TestCase
 		$usersQuery = query($registry->getCollection('users'));
 
 		self::assertSame(HasOneLoader::class, $usersQuery->fromRegistry->getLoader()::class);
-		self::assertFalse(LoaderResolver::isNative($usersQuery->fromRegistry->getDefinition()));
 		self::assertInstanceOf(HasManyLoader::class, $usersQuery->fromRelation->getLoader());
-		self::assertTrue(LoaderResolver::isNative($usersQuery->fromRelation->getDefinition()));
 		self::assertSame($usersQuery->fromRelation->getLoader(), $usersQuery->fromRelation->getLoader());
 		self::assertInstanceOf(FirstOfManyLoader::class, $usersQuery->latest->getLoader());
-		self::assertTrue(LoaderResolver::isNative($usersQuery->latest->getDefinition()));
 		self::assertNull(LoaderResolver::loaderClass($usersQuery->disabled->getDefinition()));
-		self::assertFalse(LoaderResolver::isNative($usersQuery->disabled->getDefinition()));
 
 		$this->expectException(RelationLoaderException::class);
 		$this->expectExceptionMessage('Relation "disabled" has no configured loader.');
@@ -1214,7 +1209,6 @@ final class QueryModelTest extends TestCase
 		$usersQuery = query($definitions->build()->getCollection('users'));
 
 		self::assertNull(LoaderResolver::loaderClass($usersQuery->disabled->getDefinition()));
-		self::assertFalse(LoaderResolver::isNative($usersQuery->disabled->getDefinition()));
 	}
 
 	public function testIterateRejectsStructuredRelationSelections(): void
@@ -1261,8 +1255,6 @@ final class QueryModelTest extends TestCase
 		self::assertInstanceOf(FirstOfManyLoader::class, $userQuery->latestPost->getLoader());
 		self::assertInstanceOf(M2MLoader::class, $userQuery->tags->getLoader());
 		self::assertInstanceOf(BelongsToLoader::class, $postQuery->author->getLoader());
-		self::assertSame(LoadStrategy::SEPARATE_QUERY, $userQuery->posts->getLoader()->getDefaultLoadStrategy());
-		self::assertSame(LoadStrategy::JOIN, $postQuery->author->getLoader()->getDefaultLoadStrategy());
 	}
 
 	public function testCorrelatedReferencesRetainTheirOwningQueries(): void

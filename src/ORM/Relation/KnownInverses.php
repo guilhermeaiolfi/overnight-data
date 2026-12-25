@@ -230,7 +230,8 @@ final class KnownInverses
 		}
 
 		try {
-			if (! LoaderResolver::isNative($relation) || $relation->getRelationPath()->fixedStep()?->cardinality !== $relation->getCardinality()) {
+			$loader = LoaderResolver::loaderClass($relation);
+			if ($loader === null || ! $loader::FOLLOWS_KEYS || count($relation->getRelationPath()->navigationPath()) !== 1) {
 				return null;
 			}
 

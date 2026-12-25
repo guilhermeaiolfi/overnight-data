@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace ON\Data\Query\Relation;
 
+use ON\Data\Schema\RelationLoadKnowledge;
+
 /**
  * In-memory record holder for one loaded row during fetch assembly.
  *
@@ -19,6 +21,9 @@ final class ResultRecord
 	 * @var array<string, ChildValue>
 	 */
 	public array $children = [];
+
+	/** @var array<string, RelationLoadKnowledge> Per-owner overrides reported by child loaders. */
+	public array $coverage = [];
 
 	/**
 	 * @param array<string, mixed> $values

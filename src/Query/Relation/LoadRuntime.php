@@ -79,7 +79,7 @@ final class LoadRuntime
 	 * Run the separate branch from the known left tuple. The owner here is
 	 * only a correlation source, never a confirmed row.
 	 * @param list<int|string> $values
-	 * @return array{targets: CollectionObservation, observations: list<CollectionObservation>}
+	 * @return array{targets: CollectionObservation, observations: list<CollectionObservation>, coverage: RelationLoadKnowledge}
 	 */
 	public static function loadByKey(
 		RelationRef $ref,
@@ -103,7 +103,7 @@ final class LoadRuntime
 		if ($branch->isJoinedAttachment()) {
 			throw UnsupportedQueryException::forReason('A known owner key requires a separate relation load.');
 		}
-		$runtime->rootBranch->storeRecord(new ResultRecord(array_combine($fields, $values)));
+		$owner = $runtime->rootBranch->storeRecord(new ResultRecord(array_combine($fields, $values)));
 		$runtime->loadChildBranches($runtime->rootBranch);
 		$target = $branch->getCollection();
 		$logicalFields = array_flip($target->getFields()->getNames());
@@ -124,6 +124,7 @@ final class LoadRuntime
 
 		return [
 			'targets' => $targets,
+			'coverage' => $branch->coverage($owner),
 			'observations' => $runtime->getObservations(),
 		];
 	}
@@ -495,15 +496,13 @@ final class LoadRuntime
 		}
 	}
 
-	public function getLoadStrategy(RelationLoadBranch $branch): LoadStrategy
+	public function getLoadStrategy(RelationLoadBranch $branch, LoadStrategy $default = LoadStrategy::SEPARATE_QUERY): LoadStrategy
 	{
 		$explicit = $branch->getRelationRef()->getStrategy();
 
 		if ($explicit !== null) {
 			return $explicit;
 		}
-
-		$default = $branch->getLoader()->getDefaultLoadStrategy();
 
 		if ($default === LoadStrategy::JOIN && ! $branch->getParent()->hasQuery()) {
 			return LoadStrategy::SEPARATE_QUERY;
@@ -590,6 +589,9 @@ final class LoadRuntime
 		foreach ($branches as $branch) {
 			$branch->setFetchMapping($this->mapping);
 			$branch->getLoader()->load($branch, $this);
+			if ($branch->getRelationRef()->getStrategy() === LoadStrategy::JOIN && ! $branch->isJoinedAttachment()) {
+				throw RelationLoaderException::joinedLoadingNotImplemented($branch->getRelationRef());
+			}
 
 			if (! $branch->hasQuery() && ! isset($this->continuations[spl_object_id($branch)])) {
 				throw LoadRuntimeException::queryNotConfigured($branch->getRelationRef());
@@ -611,9 +613,7 @@ final class LoadRuntime
 		$this->mapping->planBranch($this->rootBranch, $rootSchema, $this->includeIdentity);
 
 		foreach ($relationBranches as $branch) {
-			if ($branch->hasQuery()) {
-				$this->mapping->planBranch($branch, $branch->getRepresentationSchema(), $this->includeIdentity);
-			}
+			$this->mapping->planBranch($branch, $branch->getRepresentationSchema(), $this->includeIdentity);
 		}
 
 		$this->mapping->planRequiredFields($this->rootBranch);

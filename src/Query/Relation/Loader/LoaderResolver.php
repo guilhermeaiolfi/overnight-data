@@ -22,7 +22,7 @@ use ReflectionException;
 
 final class LoaderResolver
 {
-	private const array NATIVE_LOADERS = [
+	private const array DEFAULT_LOADERS = [
 		BelongsToRelation::class => BelongsToLoader::class,
 		FirstOfManyRelation::class => FirstOfManyLoader::class,
 		HasManyRelation::class => HasManyLoader::class,
@@ -78,7 +78,7 @@ final class LoaderResolver
 			$relation,
 			'query.loader',
 			'query.loaders.',
-			self::NATIVE_LOADERS[$relation::class] ?? null,
+			self::DEFAULT_LOADERS[$relation::class] ?? null,
 		);
 		if ($loader === null) {
 			return null;
@@ -89,12 +89,5 @@ final class LoaderResolver
 		}
 
 		return $loader;
-	}
-
-	public static function isNative(RelationInterface $relation): bool
-	{
-		$resolved = self::loaderClass($relation);
-
-		return $resolved !== null && $resolved === (self::NATIVE_LOADERS[$relation::class] ?? null);
 	}
 }

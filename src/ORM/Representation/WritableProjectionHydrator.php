@@ -236,7 +236,7 @@ final readonly class WritableProjectionHydrator
 					$child = $this->hydrateObject($item, $childSchema, $childRow, $resolve, occurrenceSource: $childOccurrenceSource);
 					$childRecords[] = $child->rootRecord();
 				}
-				if ($coverage === RelationCoverage::Unknown && $childRecords !== []) {
+				if ($row === null && $childRecords !== []) {
 					$coverage = RelationCoverage::Partial;
 				}
 				$tracked->setRelationBaseline(
@@ -262,7 +262,7 @@ final readonly class WritableProjectionHydrator
 			$targetRec = (is_object($targetObj) && ! $deferredSingular)
 				? $this->hydrateObject($targetObj, $childSchema, $children, $resolve, occurrenceSource: $childOccurrenceSource)->rootRecord()
 				: null;
-			if ($targetRec !== null && $coverage === RelationCoverage::Unknown) {
+			if ($row === null && $targetRec !== null) {
 				$coverage = RelationCoverage::Full;
 			}
 			$tracked->setRelationBaseline(

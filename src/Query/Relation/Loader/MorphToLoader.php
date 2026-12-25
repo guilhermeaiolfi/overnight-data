@@ -12,11 +12,13 @@ use ON\Data\Query\Relation\LoadStrategy;
 use ON\Data\Query\Relation\RelationKeyQuery;
 use ON\Data\Query\Relation\RelationLoadBranch;
 use ON\Data\Query\Relation\ResultRecord;
+use ON\Data\Schema\RelationLoadKnowledge;
 
 final class MorphToLoader extends AbstractLoader
 {
 	public function load(RelationLoadBranch $branch, LoadRuntime $runtime): void
 	{
+		$branch->setCoverage(RelationLoadKnowledge::Full);
 		$ref = $branch->getRelationRef();
 		$this->assertPathLength($ref, 1);
 		$relation = $ref->getDefinition();

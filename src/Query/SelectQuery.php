@@ -40,6 +40,7 @@ use ON\Data\Query\Expression\SubqueryExpression;
 use ON\Data\Query\Expression\ValueExpressionInterface;
 use ON\Data\Query\Relation\Loader\LoaderInterface;
 use ON\Data\Query\Relation\Loader\LoaderResolver;
+use ON\Data\Query\Relation\Loader\SqlLoaderInterface;
 use ON\Data\Query\Relation\LoadRuntime;
 use ON\Data\Query\Relation\RelationRef;
 use ON\Data\Query\Result\FetchedRow;
@@ -57,6 +58,7 @@ use ON\Data\Query\Tag\TagSet;
 use ON\Data\Schema\ComputedNode;
 use ON\Data\Schema\ObjectSelection;
 use ON\Data\Schema\ProjectionSelection;
+use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Support\ServiceResolverInterface;
 use UnitEnum;
@@ -208,7 +210,7 @@ final class SelectQuery implements QuerySourceInterface
 	 *
 	 * @internal
 	 * @param list<int|string> $tuple
-	 * @return array{targets: CollectionObservation, observations: list<CollectionObservation>}
+	 * @return array{targets: CollectionObservation, observations: list<CollectionObservation>, coverage: RelationLoadKnowledge}
 	 */
 	public function fetchRelationByKey(
 		string $name,
@@ -1127,7 +1129,11 @@ final class SelectQuery implements QuerySourceInterface
 			throw RelationQueryException::foreignRelation($relation, $this);
 		}
 
-		$target = $relation->getLoader()->correlate($relation);
+		$loader = $relation->getLoader();
+		if (! $loader instanceof SqlLoaderInterface) {
+			throw new RelationLoaderException("Loader for '{$relation->getName()}' does not support correlated queries.");
+		}
+		$target = $loader->correlate($relation);
 		$target->correlation = $relation;
 		foreach ($target->conditions->getItems() as $item) {
 			$target->correlationConditions[] = $item->getCondition();

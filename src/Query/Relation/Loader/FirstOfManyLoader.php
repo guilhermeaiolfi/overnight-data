@@ -14,6 +14,7 @@ use ON\Data\Query\Relation\RelationRef;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Query\Sort\Sort;
 use ON\Data\Query\Sort\SortDirection;
+use ON\Data\Schema\RelationLoadKnowledge;
 
 final class FirstOfManyLoader extends AbstractLoader
 {
@@ -21,6 +22,7 @@ final class FirstOfManyLoader extends AbstractLoader
 
 	public function load(RelationLoadBranch $branch, LoadRuntime $runtime): void
 	{
+		$branch->setCoverage(RelationLoadKnowledge::Full);
 		$relationRef = $branch->getRelationRef();
 		$strategy = $runtime->getLoadStrategy($branch);
 

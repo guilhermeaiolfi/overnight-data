@@ -32,6 +32,7 @@ use ON\Data\Record\RecordStore;
 use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
 use ON\Data\Schema\RelationNode;
 use ON\Data\Schema\RepresentationSchema;
+use ON\Data\Support\ServiceResolverInterface;
 use ReflectionClass;
 use ReflectionProperty;
 use function sort;
@@ -56,7 +57,7 @@ final class Reconciler
 	 */
 	private array $propertyMetaCache = [];
 
-	public function __construct(private readonly ConversionGateway $gateway)
+	public function __construct(private readonly ConversionGateway $gateway, private readonly ServiceResolverInterface $services)
 	{
 	}
 
@@ -347,7 +348,7 @@ final class Reconciler
 				continue;
 			}
 
-			$nav = RelationDispatcher::navigate($relDef, $rec, $records);
+			$nav = RelationDispatcher::navigate($relDef, $rec, $records, $this->services);
 			$hasObserved = $evidence->hasRelation($dto, $relProp);
 			$observed = $hasObserved ? $evidence->relation($dto, $relProp) : null;
 			$lateEdit = $hasObserved && $current !== $observed;

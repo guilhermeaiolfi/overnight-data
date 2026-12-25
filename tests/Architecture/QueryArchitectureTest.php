@@ -99,7 +99,7 @@ final class QueryArchitectureTest extends TestCase
 		self::assertFileDoesNotExist(dirname(__DIR__, 2) . '/src/Definition/Relation/BuiltInRelationTypes.php');
 	}
 
-	public function testLoaderInterfaceExposesOnlyJoinCorrelateLoadAndDefaultStrategy(): void
+	public function testLoaderInterfaceOnlyRequiresLoad(): void
 	{
 		$methods = array_map(
 			static fn (ReflectionMethod $method): string => $method->getName(),
@@ -107,7 +107,7 @@ final class QueryArchitectureTest extends TestCase
 		);
 		sort($methods);
 
-		self::assertSame(['correlate', 'getDefaultLoadStrategy', 'join', 'load'], $methods);
+		self::assertSame(['load'], $methods);
 		self::assertFalse(method_exists(AbstractLoader::class, 'register'));
 		self::assertFalse(method_exists(AbstractLoader::class, 'initNode'));
 	}

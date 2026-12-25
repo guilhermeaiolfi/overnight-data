@@ -167,7 +167,7 @@ final class RelationOutputProcessor
 			);
 		}
 
-		return ['public' => $public, 'fetched' => $this->includeSources ? new FetchedRow($values, $relations, coverage: $branch->relationCoverage()) : null];
+		return ['public' => $public, 'fetched' => $this->includeSources ? new FetchedRow($values, $relations, coverage: $branch->relationCoverage($record)) : null];
 	}
 
 	/**
