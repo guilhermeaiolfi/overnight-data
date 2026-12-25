@@ -6,7 +6,6 @@ namespace ON\Data\Operation;
 
 use Closure;
 use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Key;
 use ON\Data\Policy\Exception\AccessDeniedException;
 use ON\Data\Query\Expression\StarExpression;
@@ -40,16 +39,15 @@ final class ReadOperation
 	{
 	}
 
-	public function field(QuerySourceInterface $source, string $name, ?RelationInterface $exposed = null): void
+	public function field(QuerySourceInterface $source, string $name, ?CollectionInterface $owner = null): void
 	{
 		$id = spl_object_id($source);
-		if ($exposed === null) {
+		if ($owner === null) {
 			$this->fields[$id][$name] = true;
 
 			return;
 		}
 
-		$owner = $exposed->getRelationPath()->resolveStep(0)->target;
 		$key = spl_object_id($owner);
 		$this->exposures[$id][$key] ??= [$owner, []];
 		$this->exposures[$id][$key][1] += array_fill_keys($owner->getFieldAliases()[$name] ?? [$name], true);

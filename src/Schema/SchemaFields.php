@@ -50,9 +50,18 @@ final class SchemaFields
 			throw new InvalidSchemaException("Exposed field '{$name}' must be selected on its own relation.");
 		}
 
+		$owner = $collection;
+		if ($result->exposedBy !== null) {
+			$parent = $definition->getParent();
+			if (! $parent instanceof CollectionInterface) {
+				throw new InvalidSchemaException("Exposed field '{$name}' must belong to a collection.");
+			}
+			$owner = $parent;
+		}
+
 		return new FieldNode(
 			$path,
-			$result->exposedBy?->getRelationPath()->resolveStep(0)->target ?? $collection,
+			$owner,
 			$name,
 			writable: $result->writable,
 			sourcePath: [...$names, ...RelationPath::names($result->via)],

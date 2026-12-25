@@ -6,6 +6,7 @@ namespace ON\Data\Query\Expression;
 
 use LogicException;
 use ON\Data\Database\Exception\UnsupportedQueryException;
+use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Query\FieldSourceInterface;
@@ -88,7 +89,12 @@ final class FieldRef extends AbstractAggregateableExpression
 		if ($exposed !== null && (! $source instanceof RelationRef || $source->field($this->getName())->getSourceRelation() !== $exposed)) {
 			throw UnsupportedQueryException::forReason('An exposed field needs its own relation source.');
 		}
-		$sources->field($source, $this->getName(), $exposed);
+		$owner = null;
+		if ($exposed !== null) {
+			$parent = $this->field->getParent();
+			$owner = $parent instanceof CollectionInterface ? $parent : null;
+		}
+		$sources->field($source, $this->getName(), $owner);
 
 		return $source === $this->source ? $this : $source->field($this->getName());
 	}

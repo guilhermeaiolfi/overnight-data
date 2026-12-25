@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\ON\Data\ORM\State;
 
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Definitions;
 use function ON\Data\Query\x;
 use ON\Data\Schema\Exception\InvalidSchemaException;
 use ON\Data\Schema\ExpressionNode;
@@ -102,13 +103,14 @@ final class RepresentationSchemaTest extends TestCase
 
 	public function testSourcesAreMemoizedUntilFieldsChange(): void
 	{
-		$schema = new RepresentationSchema($this->users());
-		$schema->addField($this->fieldSchema('name'));
+		$users = $this->users();
+		$schema = new RepresentationSchema($users);
+		$schema->addField(new FieldNode('name', $users, 'name'));
 		$first = $schema->getSources();
 		$second = $schema->getSources();
 		self::assertSame($first, $second);
 
-		$schema->addField($this->fieldSchema('email'));
+		$schema->addField(new FieldNode('email', $users, 'email'));
 		$third = $schema->getSources();
 		self::assertNotSame($first, $third);
 		self::assertCount(1, $third);
@@ -258,6 +260,42 @@ final class RepresentationSchemaTest extends TestCase
 	{
 		self::assertSame('', FieldNode::sourcePathKey([]));
 		self::assertSame('manager.profile', FieldNode::sourcePathKey(['manager', 'profile']));
+	}
+
+	public function testRejectsConflictingSourceCollectionsAtSamePath(): void
+	{
+		$users = $this->users();
+		$posts = $this->posts();
+		$schema = new RepresentationSchema($users);
+		$schema->addField(new FieldNode('first', $users, 'name', sourcePath: ['ref']));
+		$schema->addField(new FieldNode('second', $posts, 'title', sourcePath: ['ref']));
+
+		$this->expectException(InvalidSchemaException::class);
+		$this->expectExceptionMessage("Conflicting source collections at path 'ref'.");
+
+		$schema->getSources();
+	}
+
+	public function testRejectsConflictingStructuralLinksAtSamePath(): void
+	{
+		$definitions = new Definitions();
+		$users = $definitions->collection('users')->primaryKey('id');
+		$users->field('id', 'int');
+		$users->field('name', 'string');
+		$users->field('firstId', 'int');
+		$users->field('secondId', 'int');
+		$users->belongsTo('first', 'users')->innerKey('firstId')->outerKey('id');
+		$users->belongsTo('second', 'users')->innerKey('secondId')->outerKey('id');
+		$built = $definitions->build()->getCollection('users');
+
+		$schema = new RepresentationSchema($built);
+		$schema->addField(new FieldNode('a', $built, 'name', sourcePath: ['alias'], sourceLinks: [$built->getRelation('first')]));
+		$schema->addField(new FieldNode('b', $built, 'id', sourcePath: ['alias'], sourceLinks: [$built->getRelation('second')]));
+
+		$this->expectException(InvalidSchemaException::class);
+		$this->expectExceptionMessage("Conflicting structural links at path 'alias'.");
+
+		$schema->getSources();
 	}
 
 	private function fieldSchema(

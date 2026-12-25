@@ -6,6 +6,7 @@ namespace ON\Data\Schema;
 
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\RelationInterface;
+use ON\Data\Schema\Exception\InvalidSchemaException;
 
 /**
  * Schema fields grouped by originating record (one collection + source path).
@@ -68,7 +69,14 @@ final class RepresentationSource
 	/** @return list<RelationInterface> */
 	public function getSourceLinks(): array
 	{
-		return $this->fields === [] ? [] : $this->fields[0]->getSourceLinks();
+		foreach ($this->fields as $field) {
+			$links = $field->getSourceLinks();
+			if ($links !== []) {
+				return $links;
+			}
+		}
+
+		return [];
 	}
 
 	public function getPathKey(): string
@@ -143,8 +151,25 @@ final class RepresentationSource
 	public static function fromRepresentationSchema(RepresentationSchema $schema): array
 	{
 		$fieldsByPath = [];
+		$linksByPath = [];
 		foreach ($schema->getFields() as $field) {
-			$fieldsByPath[$field->getSourcePathKey()][] = $field;
+			$key = $field->getSourcePathKey();
+			if (isset($fieldsByPath[$key])) {
+				$first = $fieldsByPath[$key][0];
+				if ($first->getCollection() !== $field->getCollection()) {
+					throw new InvalidSchemaException("Conflicting source collections at path '{$key}'.");
+				}
+				$links = $field->getSourceLinks();
+				if ($links !== []) {
+					if (isset($linksByPath[$key]) && $linksByPath[$key] !== $links) {
+						throw new InvalidSchemaException("Conflicting structural links at path '{$key}'.");
+					}
+					$linksByPath[$key] = $links;
+				}
+			} elseif ($field->getSourceLinks() !== []) {
+				$linksByPath[$key] = $field->getSourceLinks();
+			}
+			$fieldsByPath[$key][] = $field;
 		}
 
 		$sources = [];
@@ -154,9 +179,13 @@ final class RepresentationSource
 
 		// A keyed item is a source even when none of its fields were selected.
 		// Its identity comes from the loader and has no property on the destination.
-		if ($schema->getRepresentedPath() !== [] && ! isset($fieldsByPath[''])) {
+		if ($schema->getRepresentedPath() !== []) {
 			$item = $schema->getOrigin()->getRelationPath()->resolveStep(0)->target;
-			if ($item->hasPrimaryKey()) {
+			if (isset($fieldsByPath[''])) {
+				if ($fieldsByPath[''][0]->getCollection() !== $item) {
+					throw new InvalidSchemaException("Conflicting item source collection at path ''.");
+				}
+			} elseif ($item->hasPrimaryKey()) {
 				$sources[] = new self([], $item, []);
 			}
 		}

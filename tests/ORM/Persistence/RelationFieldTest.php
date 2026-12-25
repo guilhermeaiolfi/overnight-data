@@ -6,13 +6,23 @@ namespace Tests\ON\Data\ORM\Persistence;
 
 use ON\Data\Database\Exception\UnsupportedQueryException;
 use ON\Data\DataRuntime;
+use ON\Data\Definition\Build\DefinitionBuildContext;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Exception\RelationException;
 use ON\Data\Definition\Registry;
+use ON\Data\Definition\Relation\AbstractRelation;
 use ON\Data\Definition\Relation\M2MRelation;
+use ON\Data\Definition\Relation\ReferenceSide;
 use ON\Data\Definition\Relation\RelationCardinality;
+use ON\Data\Definition\Relation\RelationInterface;
+use ON\Data\Definition\Relation\RelationResultSourceInterface;
+use ON\Data\Definition\Relation\RelationSchema;
+use ON\Data\Definition\Relation\RelationSchemaResolverInterface;
+use ON\Data\Definition\Relation\ResolvesRelationSchema;
+use ON\Data\Operation\OperationContext;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\ORM\Reconciliation\ReconciliationIssueKind;
+use ON\Data\Policy\AbstractPolicy;
 use ON\Data\Policy\AllowAllPolicy;
 use ON\Data\Policy\Exception\AccessDeniedException;
 use ON\Data\Query\Exception\RelationSelectionException;
@@ -740,6 +750,60 @@ final class RelationFieldTest extends TestCase
 		$this->fixture(true, $field);
 	}
 
+	public function testThreeStepCustomRelationPreservesExposedFieldOwnerAndSharedAliasPermissions(): void
+	{
+		$defs = new Definitions();
+		$orders = $defs->collection('orders')->primaryKey('id')->policy(AllowAllPolicy::class);
+		$orders->field('id', 'int');
+		$shipments = $defs->collection('shipments')->primaryKey('id')->policy(AllowAllPolicy::class);
+		$shipments->field('id', 'int');
+		$shipments->field('orderId', 'int')->column('order_id');
+		$products = $defs->collection('products')->primaryKey('id')->policy(AllowAllPolicy::class);
+		$products->field('id', 'int');
+		$products->field('name', 'string');
+		$items = $defs->collection('shipment_items')->primaryKey('shipmentId', 'productId')->policy(NoteOnlyPolicy::class);
+		$items->field('shipmentId', 'int')->column('shipment_id');
+		$items->field('productId', 'int')->column('product_id');
+		$items->field('note', 'string')->column('item_note');
+		$items->field('secretNote', 'string')->column('item_note');
+		$items->belongsTo('product', 'products')->innerKey('productId')->outerKey('id');
+		$shipments->manyToMany('items', 'products')->innerKey('id')->outerKey('id')
+			->through('shipment_items')->innerKey('shipmentId')->outerKey('productId')
+			->expose('note');
+		$orders->relation('deliveredProducts', DeliveredProductsRelation::class)
+			->collection('products')->innerKey('id')->outerKey('orderId');
+
+		$registry = $defs->build();
+		$ordersCol = $registry->getCollection('orders');
+		$shipmentsCol = $registry->getCollection('shipments');
+		$itemsCol = $registry->getCollection('shipment_items');
+		$delivered = $ordersCol->getRelation('deliveredProducts');
+		$step1 = $shipmentsCol->getRelation('items');
+
+		$resolved = $delivered->resolveMember('note');
+		self::assertSame($itemsCol->getField('note'), $resolved->member);
+		self::assertSame([$step1], $resolved->via);
+		self::assertSame($step1, $resolved->exposedBy);
+
+		$schema = new RepresentationSchema($ordersCol, ['id', 'deliveredProducts' => ['name', 'note']]);
+		$itemSchema = $schema->getRelation('deliveredProducts')->getRelatedSchema();
+		$noteField = $itemSchema->getField('note');
+		self::assertSame($itemsCol, $noteField->getCollection());
+		self::assertSame(['items'], $noteField->getSourcePath());
+		self::assertSame([$step1], $noteField->getSourceLinks());
+		self::assertNull($noteField->getSelectionPath());
+
+		$db = Database::sqliteMemory();
+		$db->sql('CREATE TABLE orders (id INTEGER PRIMARY KEY)');
+		$db->sql('INSERT INTO orders VALUES (1)');
+		$query = DataRuntime::fromDatabase($db)->forUser('reader')->query($ordersCol);
+		$query->select('id');
+		$query->deliveredProducts->select('name', 'note');
+
+		$this->expectException(AccessDeniedException::class);
+		$query->fetchOne(1);
+	}
+
 	private function fixture(bool $writable = false, string $field = 'position', bool $repeated = false, ?Database $db = null): array
 	{
 		$defs = new Definitions();
@@ -813,5 +877,54 @@ final class FeaturedTag extends M2MRelation
 	public function getCardinality(): RelationCardinality
 	{
 		return RelationCardinality::SINGLE;
+	}
+}
+
+final class DeliveredProductsRelation extends AbstractRelation implements RelationResultSourceInterface, RelationSchemaResolverInterface
+{
+	use ResolvesRelationSchema;
+
+	public function getCardinality(): RelationCardinality
+	{
+		return RelationCardinality::MANY;
+	}
+
+	public function getResultRelation(): RelationInterface
+	{
+		return $this->collectionLookup()->getCollection('shipments')->getRelation('items');
+	}
+
+	public function hasResultFilter(): bool
+	{
+		return false;
+	}
+
+	public function validate(DefinitionBuildContext $context): void
+	{
+		$this->requireCollectionParent(static::class);
+	}
+
+	protected function createSchema(array $sourceValues): RelationSchema
+	{
+		return new RelationSchema(
+			$this->requireCollectionParent(static::class),
+			$this->collectionLookup()->getCollection('shipments'),
+			$this->getKeyPairing(),
+			RelationCardinality::MANY,
+			ReferenceSide::TARGET,
+		);
+	}
+}
+
+final class NoteOnlyPolicy extends AbstractPolicy
+{
+	public function list(OperationContext $context): bool
+	{
+		return true;
+	}
+
+	public function readableFields(OperationContext $context): array
+	{
+		return ['shipmentId', 'productId', 'note'];
 	}
 }
