@@ -272,9 +272,32 @@ $posts->select($posts->title->as('headline'))->author->select('name');
 $posts->where($posts->id->lt(30))->orderBy($posts->id->desc())->limit(1);
 ```
 
-The framework selects the requested fields and hidden keys, applies both filters, batches parent keys and pages per owner. The inherited `load()` submits the mapped rows. Set the public projection, ordering and per-owner limits on the relation. The select list of the loader's query belongs to the projection planner. See the [published posts test](../../tests/Query/LoadRuntimeLifecycleTest.php). Use `return $this->fetchMany($load);` for an unchanged collection query.
+The framework selects the requested fields and hidden keys, applies both filters, batches parent keys and pages per owner. The inherited `load()` submits the mapped rows. Set the public projection, ordering and per-owner limits on the relation. The select list of the loader's query belongs to the projection planner. See the [published posts test](../../tests/Query/LoadRuntimeLifecycleTest.php). For an unchanged query, pass `$this->newQuery($load)` as the second argument. A `limit(1)` on a batched query would select one post across all users. The helper rejects query-level paging, ordering, projections, grouping and `having()`. To choose your own query shape and execute it yourself, use the row API below.
 
-A condition added directly to `$posts` affects this read only. If the same rule must also apply to joins and `EXISTS`, define it once in `relationFilter()` and call `fetchMany($load)` without an extra condition.
+#### Sharing a rule with joins and EXISTS
+
+A condition in `fetch()` affects that read alone. To make the same rule available when someone filters users by a post field or asks whether a published post exists, put it in `query()` and use it explicitly in `fetch()`.
+
+```php
+final class PublishedPosts extends AbstractLoader
+{
+    protected function query(RelationRef $relation): SelectQuery
+    {
+        $posts = $this->newQuery($relation);
+
+        return $posts->where($posts->published->eq(true));
+    }
+
+    public function fetch(Load $load): ?Closure
+    {
+        return $this->fetchMany($load, $this->query($load->selection));
+    }
+}
+```
+
+`query()` is optional. Return a fresh query for each use. `fetchMany()` works on a copy and never calls `query()` for you. `AbstractSingularLoader::fetch()` uses the shared rule for separate reads and delegates joined reads to `join()`.
+
+For a single link, `correlate()` adds the owner keys to a copy of the query. `join()` rebinds direct predicates into `ON`, preserving unmatched owners on a nullable relation. A required relation normally uses an inner join. Set `nullable(true)` when an absent match should leave the parent in the result. For additional joins, traversal or different scope exclusions, implement `join()` yourself. The default rejects these cases because they cannot be copied into a single `ON` clause.
 
 #### Supplying your own rows
 
@@ -340,7 +363,7 @@ The loader resolves row-dependent links with `$load->resolve($owner)`. A destina
 
 Report coverage for an owner even when the list is empty. Omit the owner to set a branch default. An undeclared custom result has `Unknown` coverage. A later structural step can narrow coverage for an owner whose items pass through that step. `Full` means all matches for the relation. Filters, paging and restricted scopes cap that claim at `Partial`. Only report a collection slice through `$load->observeSlices($coverage)` when the corresponding underlying records are known. A complete list of featured products can still be a partial list of products.
 
-`SqlLoaderInterface` adds `join()` for SQL expressions and `correlate()` for related queries. `AbstractLoader` supplies single-link helpers. Override `relationFilter()` to return a closure such as `fn ($child) => $child->field('published')->eq(true)`. The same rule runs in `configureSeparateQuery()`, `JOIN ON` and correlated queries. Adding a private condition only to a loading query cannot define a SQL predicate for other queries. In that case the default SQL methods reject the operation. A custom loader can override them independently.
+`SqlLoaderInterface` adds `join()` for SQL expressions and `correlate()` for related queries. `AbstractLoader` supplies single-link helpers for key-based membership and the optional shared `query()` above. A fetch-only rule without either guarantee rejects SQL predicates. A custom loader can override them independently.
 
 For example, `posts` can include every post matching `userId`, while `featuredPosts` includes only an editor's picks. Implement `MatchesByKey` only for the first case. This enables key-based navigation, inverse inference on a single unrestricted link and the ordinary completeness default. A loader that truncates results must report reduced coverage. See [custom loaders and navigation](../../tests/ORM/Relation/SessionRelationMetadataTest.php) and [SQL descendants of custom rows](../../tests/Query/LoadRuntimeLifecycleTest.php).
 

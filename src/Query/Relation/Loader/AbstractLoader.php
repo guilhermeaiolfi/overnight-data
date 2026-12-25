@@ -6,7 +6,6 @@ namespace ON\Data\Query\Relation\Loader;
 
 use Closure;
 use LogicException;
-use ON\Data\Query\Condition\ConditionInterface;
 use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Expression\FieldRef;
 use ON\Data\Query\Join;
@@ -18,6 +17,7 @@ use ON\Data\Query\Relation\RelationKeyQuery;
 use ON\Data\Query\Relation\RelationRef;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Query\Sort\Sort;
+use ON\Data\Query\SourceMap;
 use ON\Data\Schema\RelationLoadKnowledge;
 
 abstract class AbstractLoader implements SqlLoaderInterface
@@ -35,24 +35,24 @@ abstract class AbstractLoader implements SqlLoaderInterface
 		}
 	}
 
-	/** Additional rule shared by a single-link load, JOIN ON and correlated queries.
-	 * @return (Closure(QuerySourceInterface): ConditionInterface)|null
-	 */
-	protected function relationFilter(): ?Closure
+	/** Optional single-link SQL rule. A loader chooses explicitly whether to use it in fetch(). */
+	protected function query(RelationRef $relation): ?SelectQuery
 	{
 		return null;
 	}
 
 	public function join(RelationRef $relation): QuerySourceInterface
 	{
-		if (! $this instanceof MatchesByKey && $this->relationFilter() === null) {
-			throw new RelationLoaderException("Loader for '{$relation->getName()}' does not support joins.");
+		$query = $this->membershipQuery($relation, 'joins');
+		if ($query !== null && ($query->getJoins() !== [] || $query->getRelationRefs() !== []
+			|| $query->getScopeContext()->getExcludedPatterns() !== $relation->getQuery()->getScopeContext()->getExcludedPatterns())) {
+			throw new RelationLoaderException("Override join() for '{$relation->getName()}' to handle additional sources or scope exclusions.");
 		}
 
-		return $this->joinByKeys($relation);
+		return $this->joinByKeys($relation, $query);
 	}
 
-	protected function joinByKeys(RelationRef $relation): QuerySourceInterface
+	protected function joinByKeys(RelationRef $relation, ?SelectQuery $query = null): QuerySourceInterface
 	{
 		$this->assertPathLength($relation, 1);
 		if ($relation->hasJoinedSource()) {
@@ -79,8 +79,10 @@ abstract class AbstractLoader implements SqlLoaderInterface
 		$join->preserveParentWhenScoped($definition->getCollection());
 
 		RelationKeyQuery::addJoinConditions($keyPairing, $join, $source);
-		if (($filter = $this->relationFilter()) !== null) {
-			$join->on($filter($join));
+		if ($query !== null) {
+			foreach ($query->getConditionList()->rebind(SourceMap::of($query, $join)) as $item) {
+				$join->getConditionList()->addItem($item);
+			}
 		}
 		$relation->setJoinedSource($join);
 
@@ -101,15 +103,11 @@ abstract class AbstractLoader implements SqlLoaderInterface
 
 	public function correlate(RelationRef $relation): SelectQuery
 	{
-		$filter = $this->relationFilter();
-		if (! $this instanceof MatchesByKey && $filter === null) {
-			throw new RelationLoaderException("Loader for '{$relation->getName()}' does not support correlated queries.");
-		}
-
+		$query = $this->membershipQuery($relation, 'correlated queries');
 		$this->assertSupportedRelationConstraints($relation);
 		$this->assertPathLength($relation, 1);
 		$parentQuery = $relation->getQuery();
-		$target = $parentQuery->related($relation->getCollection());
+		$target = $query?->copy() ?? $this->newQuery($relation);
 
 		RelationKeyQuery::correlateRightToLeft(
 			$relation->getRelationPath()->ownerKeyPairing(),
@@ -118,11 +116,42 @@ abstract class AbstractLoader implements SqlLoaderInterface
 			$relation->getParentRelation() ?? $parentQuery,
 		);
 
-		if ($filter !== null) {
-			$target->where($filter($target));
+		return $target;
+	}
+
+	private function membershipQuery(RelationRef $relation, string $operation): ?SelectQuery
+	{
+		$query = $this->query($relation);
+		if ($query !== null) {
+			$this->assertMembershipQuery($relation, $query);
+		} elseif (! $this instanceof MatchesByKey) {
+			throw new RelationLoaderException("Loader for '{$relation->getName()}' does not support {$operation}.");
 		}
 
-		return $target;
+		return $query;
+	}
+
+	private function assertMembershipQuery(Load|RelationRef $target, SelectQuery $query): void
+	{
+		$relation = $target instanceof Load ? $target->selection : $target;
+		$name = $relation->getName();
+		if ($query->getFrom() !== $target->getCollection() || $query === $relation->getQuery()
+			|| $query->getScopeContext()->getScopes() !== $relation->getQuery()->getScopeContext()->getScopes()) {
+			throw new RelationLoaderException("Use newQuery() for the related collection of '{$name}'.");
+		}
+		if ($query->getLimit() !== null || $query->getOffset() !== null || $query->getSorts() !== []) {
+			throw new RelationLoaderException("Set orderBy(), limit() and offset() on relation '{$name}' for per-owner ordering and pagination.");
+		}
+		if ($query->getGroups() !== [] || $query->getHavingConditions() !== []) {
+			throw new RelationLoaderException("Execute a grouped query for '{$name}' directly in a custom loader.");
+		}
+		$selections = $query->getSelections();
+		if (count($selections) !== 1 || ! $selections->hasDefault() || $query->hasSelectedRelations()) {
+			throw new RelationLoaderException("Set select() on relation '{$name}' so the loader can plan its projection.");
+		}
+		if ($this instanceof MatchesByKey && ($query->getConditions() !== [] || $query->getJoins() !== [])) {
+			throw new RelationLoaderException("Remove MatchesByKey from the filtered loader for '{$name}'.");
+		}
 	}
 
 	protected function queryRelation(Load $branch): RelationRef
@@ -157,13 +186,15 @@ abstract class AbstractLoader implements SqlLoaderInterface
 	}
 
 	/** Start with the current read's executor, services and nested scopes. */
-	protected function newQuery(Load $load): SelectQuery
+	protected function newQuery(Load|RelationRef $target): SelectQuery
 	{
-		return $load->selection->getQuery()->related($load->getCollection());
+		$relation = $target instanceof Load ? $target->selection : $target;
+
+		return $relation->getQuery()->related($target->getCollection());
 	}
 
 	/** Load a collection using the caller's projection, filters, ordering and per-owner page. */
-	protected function fetchMany(Load $load, ?SelectQuery $query = null): Closure
+	protected function fetchMany(Load $load, SelectQuery $query): Closure
 	{
 		$relation = $load->selection;
 		if ($relation->hasPagination() && $relation->getSorts() === []) {
@@ -180,11 +211,10 @@ abstract class AbstractLoader implements SqlLoaderInterface
 
 	protected function configureSeparateQuery(Load $load, ?SelectQuery $query = null): void
 	{
-		$query ??= $this->newQuery($load);
-		if (($filter = $this->relationFilter()) !== null) {
-			$query->where($filter($query));
+		if ($query !== null) {
+			$this->assertMembershipQuery($load, $query);
 		}
-		$load->bindSource($query);
+		$load->bindSource($query?->copy() ?? $this->newQuery($load));
 	}
 
 	/**
@@ -324,7 +354,7 @@ abstract class AbstractLoader implements SqlLoaderInterface
 		$relation = $branch->selection;
 
 		// A definition filter also narrows the underlying record slice.
-		return $this->relationFilter() !== null || $relation->getDefinition()->getWhere() !== [] ? RelationLoadKnowledge::Partial : $relation->getLoadKnowledge();
+		return ! $this instanceof MatchesByKey || $relation->getDefinition()->getWhere() !== [] ? RelationLoadKnowledge::Partial : $relation->getLoadKnowledge();
 	}
 
 	protected function separateQueryBatchSize(): int

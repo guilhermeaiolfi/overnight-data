@@ -27,7 +27,7 @@ final class HasManyLoader extends AbstractLoader implements MatchesByKey
 
 		$load->observeSlices($this->resolveSliceCoverage($load));
 
-		return $this->fetchMany($load);
+		return $this->fetchMany($load, $this->newQuery($load));
 	}
 
 	public function join(RelationRef $relation): QuerySourceInterface

@@ -27,13 +27,14 @@ use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\ORM\Write\Origin;
 use ON\Data\Policy\AllowAllPolicy;
 use ON\Data\Query\Exception\RelationLoaderException;
-use ON\Data\Query\QuerySourceInterface;
 use ON\Data\Query\Relation\Load;
 use ON\Data\Query\Relation\Loader\AbstractLoader;
 use ON\Data\Query\Relation\Loader\AbstractSingularLoader;
 use ON\Data\Query\Relation\Loader\HasManyLoader;
 use ON\Data\Query\Relation\Loader\LoaderInterface;
 use ON\Data\Query\Relation\Loader\MatchesByKey;
+use ON\Data\Query\Relation\RelationRef;
+use ON\Data\Query\SelectQuery;
 use function ON\Data\Query\x;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordIndexInterface;
@@ -267,6 +268,67 @@ final class SessionRelationMetadataTest extends TestCase
 		}
 	}
 
+	public function testSharedQueryPreservesLeftJoinParentsAndKeepsAliasesIndependent(): void
+	{
+		[$database, $registry] = $this->fixture(localMetadata: ['query.loader' => SharedChildrenLoader::class]);
+		$query = (new Session($database, $registry))->query($registry->getCollection('owners'));
+		$a = $query->relation('children', 'first');
+		$b = $query->relation('children', 'second');
+		$query->select('id', $a->id->as('a'), $b->id->as('b'))->orderBy($query->id->asc());
+		$expected = [
+			['id' => 10, 'a' => 1, 'b' => 2],
+			['id' => 20, 'a' => null, 'b' => null],
+		];
+		self::assertSame($expected, $query->fetchAll());
+		$a->select('id');
+		$b->select('id');
+		$query->where(x()->exists($query->relatedQuery($b)));
+		$rows = [$expected[0] + ['first' => [['id' => 1]], 'second' => [['id' => 2]]]];
+		self::assertSame($rows, $query->fetchAll());
+		self::assertSame($rows, $query->copy()->fetchAll());
+	}
+
+	#[TestWith(['limit', 'per-owner'])]
+	#[TestWith(['offset', 'per-owner'])]
+	#[TestWith(['sorted', 'per-owner'])]
+	#[TestWith(['projected', 'select()'])]
+	#[TestWith(['nested', 'select()'])]
+	#[TestWith(['grouped', 'grouped'])]
+	#[TestWith(['having', 'grouped'])]
+	#[TestWith(['wrongSource', 'newQuery()'])]
+	public function testFetchManyRejectsIncompatibleQueryOptions(string $alias, string $reason): void
+	{
+		[$database, $registry] = $this->fixture(localMetadata: ['query.loader' => SharedChildrenLoader::class]);
+		$query = (new Session($database, $registry))->query($registry->getCollection('owners'));
+		$query->relation('children', $alias)->select('id');
+		$this->expectException(RelationLoaderException::class);
+		$this->expectExceptionMessage($reason);
+		$query->fetchAll();
+	}
+
+	#[TestWith(['traversal'])]
+	#[TestWith(['joined'])]
+	#[TestWith(['excluded'])]
+	public function testJoinRejectsRulesThatCannotBeAppliedToOn(string $alias): void
+	{
+		[$database, $registry] = $this->fixture(localMetadata: ['query.loader' => SharedChildrenLoader::class]);
+		$query = (new Session($database, $registry))->query($registry->getCollection('owners'));
+		$relation = $query->relation('children', $alias);
+		$this->expectException(RelationLoaderException::class);
+		$this->expectExceptionMessage('Override join()');
+		$relation->getJoinedSource();
+	}
+
+	public function testFilteredQueryContradictsKeyOnlyMembership(): void
+	{
+		[$database, $registry] = $this->fixture(localMetadata: ['query.loader' => IncorrectKeyLoader::class]);
+		$query = (new Session($database, $registry))->query($registry->getCollection('owners'));
+		$query->children->select('id');
+		$this->expectException(RelationLoaderException::class);
+		$this->expectExceptionMessage('Remove MatchesByKey');
+		$query->fetchAll();
+	}
+
 	public function testFilteredSingularLoaderCannotInferMembershipFromKeys(): void
 	{
 		[$database, $registry] = $this->fixture(localMetadata: ['query.loader' => SelectedOneLoader::class], relationType: HasOneRelation::class);
@@ -274,6 +336,8 @@ final class SessionRelationMetadataTest extends TestCase
 		$owners = $registry->getCollection('owners');
 		$query = $session->query($owners)->select('id');
 		$query->children->select('id');
+		self::assertSame(['id' => 20, 'children' => null], $query->fetchOne(20));
+		$query->children->separate();
 		self::assertSame(['id' => 20, 'children' => null], $query->fetchOne(20));
 
 		$owner = $session->load($owners, ['id' => 20]);
@@ -554,11 +618,60 @@ final class KeyedChildrenLoader extends AbstractLoader implements MatchesByKey
 	}
 }
 
+class SharedChildrenLoader extends AbstractLoader
+{
+	protected function query(RelationRef $relation): SelectQuery
+	{
+		$children = $this->newQuery($relation);
+		switch ($relation->getName()) {
+			case 'limit':
+				return $children->limit(1);
+			case 'offset':
+				return $children->offset(1);
+			case 'sorted':
+				return $children->orderBy($children->id->desc());
+			case 'projected':
+				return $children->select('id');
+			case 'nested':
+				$children->owner->select('id');
+
+				return $children;
+			case 'grouped':
+				return $children->groupBy($children->id);
+			case 'having':
+				return $children->having($children->id->gt(0));
+			case 'wrongSource':
+				return $relation->getQuery();
+			case 'traversal':
+				return $children->where($children->owner->id->gt(0));
+			case 'joined':
+				$children->join($relation->getQuery()->getCollection());
+
+				return $children;
+			case 'excluded':
+				return $children->withoutScope('scope.hidden');
+		}
+
+		return $children->where($children->id->eq($relation->getName() === 'second' ? 2 : 1));
+	}
+
+	public function fetch(Load $load): ?Closure
+	{
+		return $this->fetchMany($load, $this->query($load->selection));
+	}
+}
+
+final class IncorrectKeyLoader extends SharedChildrenLoader implements MatchesByKey
+{
+}
+
 final class SelectedOneLoader extends AbstractSingularLoader
 {
-	protected function relationFilter(): Closure
+	protected function query(RelationRef $relation): SelectQuery
 	{
-		return static fn (QuerySourceInterface $child) => $child->field('id')->eq(1);
+		$children = $this->newQuery($relation);
+
+		return $children->where($children->id->eq(1));
 	}
 }
 
@@ -570,16 +683,18 @@ final class SelectedChildLoader extends AbstractLoader implements RecordNavigato
 	{
 	}
 
-	protected function relationFilter(): Closure
+	protected function query(RelationRef $relation): SelectQuery
 	{
-		return fn (QuerySourceInterface $child) => $child->field('id')->eq($this->id);
+		$children = $this->newQuery($relation);
+
+		return $children->where($children->id->eq($this->id));
 	}
 
 	public function fetch(Load $branch): ?Closure
 	{
 		$branch->setCoverage(RelationLoadKnowledge::Full);
 
-		$this->configureSeparateQuery($branch);
+		$this->configureSeparateQuery($branch, $this->query($branch->selection));
 
 		return function (Load $branch): void {
 			foreach ($branch->parent->getRecords() as $owner) {
