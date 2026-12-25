@@ -10,7 +10,6 @@ use ON\Data\Mapper\Exception\MappingException;
 use function ON\Data\Mapper\map;
 use ON\Data\Mapper\Mapping;
 use ON\Data\ORM\Exception\SyncException;
-use ON\Data\Schema\ObjectNode;
 use ON\Data\Schema\RepresentationRelationSchema;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Schema\RepresentationSource;
@@ -257,31 +256,25 @@ final class RepresentationReader
 	public function projectionValues(object|array $source, ?RepresentationSchema $schema): array
 	{
 		$values = is_array($source) ? $source : $this->propertiesOf($source);
-		if ($schema === null || ! $schema->hasObjects()) {
-			return $values;
-		}
-		foreach ($schema->getNodes() as $name => $node) {
-			if ($node instanceof ObjectNode) {
-				$this->indexGroup($values, $values[$name] ?? null, $node, $name);
+		foreach ($schema?->getGroupedPaths() ?? [] as $path => $segments) {
+			if (! $schema->hasField($path)) {
+				continue;
 			}
+			unset($values[$path]);
+			$value = $values;
+			foreach ($segments as $segment) {
+				if (is_object($value)) {
+					$value = $this->propertiesOf($value);
+				}
+				if (! is_array($value) || ! array_key_exists($segment, $value)) {
+					continue 2;
+				}
+				$value = $value[$segment];
+			}
+			$values[$path] = $value;
 		}
 
 		return $values;
-	}
-
-	private function indexGroup(array &$values, mixed $group, ObjectNode $node, string $prefix): void
-	{
-		$properties = is_object($group) ? $this->propertiesOf($group) : (is_array($group) ? $group : []);
-		foreach ($node->children as $name => $child) {
-			$path = $prefix . '.' . $name;
-			if ($child instanceof ObjectNode) {
-				$this->indexGroup($values, $properties[$name] ?? null, $child, $path);
-			} elseif (array_key_exists($name, $properties)) {
-				$values[$path] = $properties[$name];
-			} else {
-				unset($values[$path]);
-			}
-		}
 	}
 
 	/** @return array<array-key, mixed> */

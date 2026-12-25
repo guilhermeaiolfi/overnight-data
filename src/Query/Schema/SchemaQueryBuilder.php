@@ -18,6 +18,7 @@ use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Query\SourceMap;
 use ON\Data\Schema\ComputedNode;
+use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\ObjectNode;
 use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RepresentationFieldSchema;
@@ -95,15 +96,15 @@ final class SchemaQueryBuilder
 				continue;
 			}
 
-			if ($selectScalars && $schema->hasField($path)) {
-				$field = $schema->getField($path);
+			if ($selectScalars && $node instanceof RepresentationFieldSchema) {
+				$field = $node;
 
 				if ($field->isImplicit()) {
 					continue;
 				}
 
 				if ($level instanceof RelationRef && $level->getOrigin()->isIntermediateSource($field->getSourcePath())) {
-					$mapped = $level->getOrigin()->exposedField($path);
+					$mapped = $level->getOrigin()->exposedField($field->getFieldName(), $path);
 					if ($mapped === null || $mapped->getCollection() !== $field->getCollection()
 						|| $mapped->getSourcePath() !== $field->getSourcePath()
 						|| $mapped->getFieldName() !== $field->getFieldName()
@@ -111,7 +112,7 @@ final class SchemaQueryBuilder
 						|| $mapped->shouldSkipWhenMissing() !== $field->shouldSkipWhenMissing()) {
 						throw new InvalidArgumentException("Cannot reopen modified relation field '{$path}'.");
 					}
-					$selections[] = $path;
+					$selections[] = new FieldNode($field->getFieldName(), as: $path);
 
 					continue;
 				}

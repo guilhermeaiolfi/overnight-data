@@ -117,6 +117,50 @@ final class RelationFieldTest extends TestCase
 		$query->fetchOne(1);
 	}
 
+	#[TestWith([true])]
+	#[TestWith([false])]
+	public function testReopenedAliasRetainsTheMembershipBinding(bool $writable): void
+	{
+		[, $session, $db, $registry] = $this->fixture($writable);
+		$posts = $registry->getCollection('posts');
+		$model = new RepresentationSchema(new RootNode($posts, [
+			'id' => new FieldNode('id'),
+			'tags' => new CollectionNode($posts->getRelation('tags'), [
+				'rank' => new FieldNode('position'),
+			]),
+		]));
+		$runtime = DataRuntime::fromDatabase($db);
+		$query = $runtime->query($model);
+		self::assertSame([['rank' => 1]], $query->fetchOne(1)['tags']);
+		$reopened = $runtime->query($query->projection());
+		$post = $reopened->to(stdClass::class)->writable($session)->fetchOne(1);
+		$post->tags[0]->rank = 6;
+		self::assertTrue($session->flush());
+		self::assertSame([['rank' => $writable ? 6 : 1]], $query->fetchOne(1)['tags']);
+
+		$this->expectException(AccessDeniedException::class);
+		$runtime->forUser('reader')->query($model)->fetchOne(1);
+	}
+
+	public function testNestedArrayGroupsPublishConfirmedValuesAndAdvanceBothBaselines(): void
+	{
+		[$query, $session, $db] = $this->fixture(true);
+		$query->tags->select(new ObjectNode('details', new ObjectNode('values', 'name', 'position')));
+		[$one, $two] = $query->to(stdClass::class)->writable($session)->fetchAll();
+		$tag = $two->tags[0];
+		$tag->details = ['values' => (array) $tag->details->values];
+		$one->tags[0]->details->values->name = 'Shared';
+		$tag->details['values']['position'] = 8;
+		self::assertTrue($session->flush());
+		self::assertSame(['name' => 'Shared', 'position' => 8], $tag->details['values']);
+		$baseline = $session->representations->trackedOf($tag)->fieldBaseline;
+		self::assertSame('Shared', $baseline['details.values.name']);
+		self::assertSame(8, $baseline['details.values.position']);
+		self::assertTrue($session->flush());
+		self::assertSame(['name' => 'Shared'], $db->fetchOne('SELECT name FROM tags'));
+		self::assertSame([1, 8], array_column($db->fetchAll('SELECT sort_position FROM post_tags ORDER BY post_id'), 'sort_position'));
+	}
+
 	public function testGroupingRootIdentityAndToOneFieldKeepsIndependentRecords(): void
 	{
 		[, $session, $db, $registry] = $this->fixture();

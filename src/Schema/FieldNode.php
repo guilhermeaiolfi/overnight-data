@@ -11,18 +11,23 @@ use ON\Data\Schema\Exception\InvalidSchemaException;
 /** A logical field, resolved relative to the current occurrence. */
 final readonly class FieldNode implements RepresentationNode
 {
-	public function __construct(private string|FieldInterface $field)
+	public function __construct(private string|FieldInterface $field, private ?string $as = null)
 	{
 	}
 
 	public function getPath(): string
+	{
+		return $this->as ?? $this->getFieldPath();
+	}
+
+	public function getFieldPath(): string
 	{
 		return is_string($this->field) ? $this->field : $this->field->getName();
 	}
 
 	public function bind(CollectionInterface $collection, ?RelationOrigin $origin, string $path): RepresentationFieldSchema
 	{
-		$segments = explode('.', $this->getPath());
+		$segments = explode('.', $this->getFieldPath());
 		$name = array_pop($segments);
 		foreach ($segments as $segment) {
 			$relation = $collection->getRelation($segment);

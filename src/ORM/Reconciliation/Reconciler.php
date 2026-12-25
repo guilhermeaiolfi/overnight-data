@@ -82,7 +82,7 @@ final class Reconciler
 	 */
 	private function validateScalarFields(object $dto, RepresentationSchema $schema, array $records, array $changes, bool $created): void
 	{
-		if ($dto::class === stdClass::class && ! $schema->hasObjects()) {
+		if ($dto::class === stdClass::class && $schema->getGroupedPaths() === []) {
 			return;
 		}
 		foreach ($schema->getSources() as $source) {
@@ -93,7 +93,7 @@ final class Reconciler
 			$values = $changes[spl_object_id($record)];
 			foreach ($source->getFields() as $field) {
 				$path = $field->getPath();
-				[$target, $name] = $this->scalarTarget($dto, $schema, $path);
+				[$target, $name, $offsets] = $this->scalarTarget($dto, $schema, $path);
 				$prop = $target === null ? null : $this->mappedScalarProperty($target, $name);
 				if ($prop === null || (! $created && ! $field->isWritable())) {
 					continue;
@@ -106,8 +106,18 @@ final class Reconciler
 				if (! array_key_exists($column, $values)) {
 					continue;
 				}
-				$confirmed = PropertyAssignment::convert($prop, $values[$column]);
-				if ($prop->isReadOnly() && (! $initialized || $prop->getValue($target) !== $confirmed)) {
+				$confirmed = $offsets === [] ? PropertyAssignment::convert($prop, $values[$column]) : $values[$column];
+				if (! $prop->isReadOnly()) {
+					continue;
+				}
+				$current = $initialized ? $prop->getValue($target) : null;
+				foreach ($offsets as $offset) {
+					if (! is_array($current) || ! array_key_exists($offset, $current)) {
+						continue 2;
+					}
+					$current = $current[$offset];
+				}
+				if (! $initialized || $current !== $confirmed) {
 					throw new ReadonlyConflict($path);
 				}
 			}
@@ -246,7 +256,7 @@ final class Reconciler
 					continue;
 				}
 				$path = $field->getPath();
-				[$target, $name] = $this->scalarTarget($dto, $tracked->schema, $path);
+				[$target, $name, $offsets] = $this->scalarTarget($dto, $tracked->schema, $path);
 				if ($target === null) {
 					continue;
 				}
@@ -268,7 +278,7 @@ final class Reconciler
 				}
 
 				$confirmed = $record->get($field->getFieldName());
-				if ($property !== null) {
+				if ($offsets === [] && $property !== null) {
 					$confirmed = PropertyAssignment::convert($property, $confirmed);
 				}
 				$current = $props[$path] ?? null;
@@ -286,7 +296,7 @@ final class Reconciler
 							$record,
 						);
 					} else {
-						$issue = $this->assignProperty($target, $path, $confirmed, $record, $property?->getName() ?? $name);
+						$issue = $this->assignProperty($target, $path, $confirmed, $record, $property?->getName() ?? $name, $offsets);
 						if ($issue !== null) {
 							// Um valor que não entrou no DTO não deve produzir escrita no próximo flush.
 							$confirmed = $current;
@@ -805,23 +815,33 @@ final class Reconciler
 		return array_column($pairs, 1);
 	}
 
-	/** @return array{?object, string} */
+	/** @return array{?object, string, list<string>} The innermost object, its property and any offsets inside it. */
 	private function scalarTarget(object $dto, RepresentationSchema $schema, string $path): array
 	{
-		if (! $schema->hasObjects() || isset($schema->getNodes()[$path])) {
-			return [$dto, $path];
+		$segments = $schema->getGroupedPaths()[$path] ?? null;
+		if ($segments === null) {
+			return [$dto, $path, []];
 		}
-		$segments = explode('.', $path);
-		$name = array_pop($segments);
+
+		$current = $dto;
+		$offsets = [];
+		$name = $path;
 		foreach ($segments as $segment) {
-			$property = $this->mappedScalarProperty($dto, $segment)?->getName() ?? $segment;
-			$dto = $dto->{$property} ?? null;
-			if (! is_object($dto)) {
-				return [null, $name];
+			if (is_object($current)) {
+				$dto = $current;
+				$name = $segment;
+				$offsets = [];
+				$property = $this->mappedScalarProperty($dto, $name)?->getName() ?? $name;
+				$current = $dto->{$property} ?? null;
+			} elseif (is_array($current)) {
+				$offsets[] = $segment;
+				$current = $current[$segment] ?? null;
+			} else {
+				return [null, $path, []];
 			}
 		}
 
-		return [$dto, $name];
+		return [$dto, $name, $offsets];
 	}
 
 	private function mappedScalarProperty(object $dto, string $path): ?ReflectionProperty
@@ -829,7 +849,8 @@ final class Reconciler
 		return $this->propertyMetadata($dto)['mapped'][$path] ?? null;
 	}
 
-	private function assignProperty(object $dto, string $path, mixed $value, ?Record $record, ?string $propertyName = null): ?ReconciliationIssue
+	/** @param list<string> $offsets */
+	private function assignProperty(object $dto, string $path, mixed $value, ?Record $record, ?string $propertyName = null, array $offsets = []): ?ReconciliationIssue
 	{
 		$propertyName ??= $path;
 		$property = $this->propertyMetadata($dto)['declared'][$propertyName] ?? null;
@@ -843,7 +864,7 @@ final class Reconciler
 					$record,
 				);
 			}
-			if (! $property->isPublic() || ($value === null && $property->getType()?->allowsNull() === false)) {
+			if (! $property->isPublic() || ($offsets === [] && $value === null && $property->getType()?->allowsNull() === false)) {
 				return new ReconciliationIssue(
 					$dto,
 					$path,
@@ -854,7 +875,15 @@ final class Reconciler
 			}
 		}
 
-		$dto->{$propertyName} = $value;
+		if ($offsets === []) {
+			$dto->{$propertyName} = $value;
+		} else {
+			$entry = &$dto->{$propertyName};
+			foreach ($offsets as $offset) {
+				$entry = &$entry[$offset];
+			}
+			$entry = $value;
+		}
 
 		return null;
 	}

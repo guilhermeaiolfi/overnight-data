@@ -49,15 +49,14 @@ final class ObjectNode implements RepresentationNode
 		return $node;
 	}
 
-	/** @return iterable<string, FieldNode|ComputedNode> */
-	public function leaves(?string $prefix = null): iterable
+	/** @return iterable<string, FieldNode|self|ComputedNode> */
+	public function descendants(?string $prefix = null): iterable
 	{
 		foreach ($this->children as $name => $child) {
 			$path = ($prefix ?? $this->path) . '.' . $name;
+			yield $path => $child;
 			if ($child instanceof self) {
-				yield from $child->leaves($path);
-			} else {
-				yield $path => $child;
+				yield from $child->descendants($path);
 			}
 		}
 	}

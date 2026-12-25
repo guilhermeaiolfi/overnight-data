@@ -92,7 +92,7 @@ final class ReadOperation
 		if (! $source instanceof Join) {
 			foreach ($source->getSelections() as $selection) {
 				$node = $selection->getExpression();
-				$leaves = $node instanceof ObjectNode ? $node->leaves() : [$node];
+				$leaves = $node instanceof ObjectNode ? $node->descendants() : [$node];
 				foreach ($leaves as $leaf) {
 					if ($leaf instanceof ComputedNode) {
 						foreach ($leaf->inputs() as $field) {

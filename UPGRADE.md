@@ -8,6 +8,8 @@ Dynamic relation reads now accept [explicit destination paths](docs/query/relati
 
 [Object nodes](docs/orm/representation-schema.md#named-nodes) now group real fields. Existing grouped fields on writable DTOs participate in sync according to their source permissions. Keep read-only calculations in `ComputedNode`. `ObjectNode` no longer implements that interface. Use `FieldNode`, `CollectionNode` and `RootNode` to declare a reusable schema.
 
+`RepresentationSchema::getBindings()` replaces `getLeaves()` and includes object containers. Grouped values use the same paths during projection and reconciliation, including array-valued DTO properties. Reopened field aliases retain their logical source names.
+
 M2M definitions can now [expose membership fields](docs/query/relation-loading.md#membership-fields). Use logical names and opt into writes with `expose('position', writable: true)`. Existing selections and default field visibility are unchanged.
 
 Query projections are sealed after compilation. Edit the selection and call `projection()` again to derive another shape. Manually constructed schemas remain editable. The [node guide](docs/orm/representation-schema.md#computed-nodes) explains how to select computed values and group fields.

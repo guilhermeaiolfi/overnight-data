@@ -156,7 +156,7 @@ final class QueryRepresentationSchemaCompiler
 		$paths = [];
 		foreach ($items as $item) {
 			$selection = $item->getExpression();
-			if (! $selection instanceof FieldNode) {
+			if (! $selection instanceof FieldNode || $selection->getFieldPath() !== $selection->getPath()) {
 				throw new RelationLoaderException("Dynamic relation '{$relation->getName()}' requires field paths or its default selection.");
 			}
 			$paths[] = $selection->getPath();

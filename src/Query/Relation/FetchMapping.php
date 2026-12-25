@@ -68,7 +68,7 @@ final class FetchMapping
 		$branch->setRepresentationSchema($schema);
 		$branch->setFetchMapping($this);
 
-		foreach ($schema->getLeaves() as $node) {
+		foreach ($schema->getBindings() as $node) {
 			if ($node instanceof ComputedNode) {
 				$branch->requireFields($node->inputs());
 

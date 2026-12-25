@@ -262,12 +262,16 @@ final class RelationOutputProcessor
 
 		$schema = $branch->getRepresentationSchema();
 		foreach ($publicPaths as $path) {
-			$node = $schema->getNodes()[$path];
-			if ($node instanceof ObjectNode) {
-				$public[$path] = $this->projectObject($node, $path, $branch, $record, $sources);
-			} else {
-				$this->assignPathValue($public, $branch, $record, $path, $sources);
+			$this->assignPathValue($public, $branch, $record, $path, $sources);
+		}
+		foreach ($schema->getGroupedPaths() as $path => $segments) {
+			$name = array_pop($segments);
+			$group = &$public;
+			foreach ($segments as $segment) {
+				$group = &$group[$segment];
 			}
+			$this->assignPathValue($group, $branch, $record, $path, $sources, $name);
+			unset($group);
 		}
 
 		if (! $includeIdentity) {
@@ -295,26 +299,16 @@ final class RelationOutputProcessor
 		return [$public, $identity];
 	}
 
-	private function projectObject(ObjectNode $node, string $prefix, LoadBranch $branch, ResultRecord $record, array $sources): array
-	{
-		$item = [];
-		foreach ($node->children as $name => $child) {
-			$path = $prefix . '.' . $name;
-			if ($child instanceof ObjectNode) {
-				$item[$name] = $this->projectObject($child, $path, $branch, $record, $sources);
-			} else {
-				$this->assignPathValue($item, $branch, $record, $path, $sources, $name);
-			}
-		}
-
-		return $item;
-	}
-
 	/** @param array<string, mixed> $item */
 	private function assignPathValue(array &$item, LoadBranch $branch, ResultRecord $record, string $path, array $sources, ?string $key = null): void
 	{
 		$key ??= $path;
-		$node = $branch->getRepresentationSchema()->getLeaves()[$path] ?? null;
+		$node = $branch->getRepresentationSchema()->getBindings()[$path] ?? null;
+		if ($node instanceof ObjectNode) {
+			$item[$key] = [];
+
+			return;
+		}
 		if ($sources !== [] && $node instanceof RepresentationFieldSchema && isset($sources[$node->getSourcePathKey()])) {
 			$item[$key] = $sources[$node->getSourcePathKey()][$node->getFieldName()];
 

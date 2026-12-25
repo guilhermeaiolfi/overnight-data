@@ -27,8 +27,8 @@ final class RepresentationSchema
 {
 	/** @var array<string, RepresentationNode> */
 	private array $nodes = [];
-	/** @var array<string, RepresentationNode> Bound leaves indexed by full public path, only for grouped schemas. */
-	private ?array $leaves = null;
+	/** @var array<string, non-empty-list<string>> Only explicit object children have nested output paths. */
+	private array $groupedPaths = [];
 	private CollectionInterface $collection;
 	private bool $sealed = false;
 	/** @var list<RepresentationSource>|null */
@@ -131,7 +131,7 @@ final class RepresentationSchema
 
 	public function hasField(string $path): bool
 	{
-		return ($this->getLeaves()[$path] ?? null) instanceof RepresentationFieldSchema;
+		return ($this->nodes[$path] ?? null) instanceof RepresentationFieldSchema;
 	}
 
 	public function getField(string $path): RepresentationFieldSchema
@@ -140,7 +140,7 @@ final class RepresentationSchema
 			throw new InvalidSchemaException(sprintf("Representation schema does not contain field path '%s'.", $path));
 		}
 
-		return $this->getLeaves()[$path];
+		return $this->nodes[$path];
 	}
 
 	/**
@@ -148,7 +148,7 @@ final class RepresentationSchema
 	 */
 	public function getFields(): array
 	{
-		return array_values(array_filter($this->getLeaves(), static fn (RepresentationNode $node): bool => $node instanceof RepresentationFieldSchema));
+		return array_values(array_filter($this->nodes, static fn (RepresentationNode $node): bool => $node instanceof RepresentationFieldSchema));
 	}
 
 	/**
@@ -217,7 +217,7 @@ final class RepresentationSchema
 	public function getPublicScalarPaths(): array
 	{
 		$paths = [];
-		foreach ($this->nodes as $node) {
+		foreach ($this->getNodes() as $node) {
 			if ($node instanceof RepresentationRelationSchema || ($node instanceof RepresentationFieldSchema && $node->isImplicit())) {
 				continue;
 			}
@@ -358,7 +358,7 @@ final class RepresentationSchema
 
 	public function hasPath(string $path): bool
 	{
-		return isset($this->nodes[$path]) || isset($this->leaves[$path]);
+		return isset($this->nodes[$path]);
 	}
 
 	/**
@@ -366,29 +366,25 @@ final class RepresentationSchema
 	 */
 	public function getPaths(): array
 	{
-		$paths = [];
-		foreach ($this->nodes as $node) {
-			$paths[] = $node->getPath();
-		}
-
-		return $paths;
+		return array_keys($this->getNodes());
 	}
 
-	/** @return array<string, RepresentationNode> */
+	/** @return array<string, RepresentationNode> Direct children in presentation order. */
 	public function getNodes(): array
+	{
+		return $this->groupedPaths === [] ? $this->nodes : array_diff_key($this->nodes, $this->groupedPaths);
+	}
+
+	/** @return array<string, RepresentationNode> All bound nodes at this level, including grouped children. */
+	public function getBindings(): array
 	{
 		return $this->nodes;
 	}
 
-	/** @return array<string, RepresentationNode> */
-	public function getLeaves(): array
+	/** @return array<string, non-empty-list<string>> */
+	public function getGroupedPaths(): array
 	{
-		return $this->leaves ?? $this->nodes;
-	}
-
-	public function hasObjects(): bool
-	{
-		return $this->leaves !== null;
+		return $this->groupedPaths;
 	}
 
 	public function addObject(ObjectNode $object, ?RelationOrigin $origin = null): void
@@ -396,20 +392,21 @@ final class RepresentationSchema
 		if (str_contains($object->getPath(), '.')) {
 			throw new InvalidSchemaException('Object names cannot contain dots.');
 		}
-		$leaves = $this->getLeaves();
-		foreach ($object->leaves() as $path => $node) {
+		$bindings = [];
+		foreach ($object->descendants() as $path => $node) {
 			if ($this->hasPath($path)) {
 				throw new InvalidSchemaException("Representation schema already contains path '{$path}'.");
 			}
-			if ($node instanceof FieldNode) {
-				$leaves[$path] = $node->bind($this->collection, $origin, $path);
-			} else {
+			if ($node instanceof ComputedNode) {
 				$this->validateInputs($node);
-				$leaves[$path] = $node;
 			}
+			$bindings[$path] = $node instanceof FieldNode ? $node->bind($this->collection, $origin, $path) : $node;
 		}
 		$this->append($object);
-		$this->leaves = $leaves;
+		foreach ($bindings as $path => $binding) {
+			$this->nodes[$path] = $binding;
+			$this->groupedPaths[$path] = explode('.', $path);
+		}
 	}
 
 	public function addComputed(ComputedNode $node): void
@@ -451,9 +448,6 @@ final class RepresentationSchema
 			throw new InvalidSchemaException(sprintf("Representation schema already contains path '%s'.", $path));
 		}
 		$this->nodes[$path] = $node;
-		if ($this->leaves !== null && ! $node instanceof ObjectNode) {
-			$this->leaves[$path] = $node;
-		}
 		$this->sourcesCache = null;
 	}
 
