@@ -22,7 +22,6 @@ use ON\Data\Schema\ComputedNode;
 use ON\Data\Schema\Exception\InvalidSchemaException;
 use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\ObjectNode;
-use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RepresentationExpressionSchema;
 use ON\Data\Schema\RepresentationFieldSchema;
 use ON\Data\Schema\RepresentationRelationSchema;
@@ -132,7 +131,7 @@ final class QueryRepresentationSchemaCompiler
 				$collection,
 				$child->getDefinition()->getName(),
 				$relatedSchema,
-				loadKnowledge: $relatedSchema === null ? RelationLoadKnowledge::Unknown : $this->loadKnowledgeFor($child),
+				requiresQueryConstraints: $child->hasMembershipConstraints(),
 				visible: $child->isVisible(),
 				hasScalarSelection: $child->isSelected(),
 				relationPath: $child->getRelationPath(),
@@ -163,25 +162,6 @@ final class QueryRepresentationSchemaCompiler
 		}
 
 		return $paths;
-	}
-
-	/**
-	 * Query relation selections are Full when they load the association as defined.
-	 * Any relation-level where / limit / offset means a subset -> Partial.
-	 * Order and field lists do not affect membership completeness.
-	 */
-	private function loadKnowledgeFor(RelationRef $relation): RelationLoadKnowledge
-	{
-		if (
-			$relation->getConditions() !== []
-			|| $relation->getLimit() !== null
-			|| $relation->hasOffset()
-			|| $relation->getQuery()->getScopeContext()->restrictsRelation($relation->getDefinition())
-		) {
-			return RelationLoadKnowledge::Partial;
-		}
-
-		return RelationLoadKnowledge::Full;
 	}
 
 	/**

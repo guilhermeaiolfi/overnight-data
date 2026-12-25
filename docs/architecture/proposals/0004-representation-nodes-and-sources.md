@@ -138,7 +138,7 @@ For `comments.commentable.author.company.country.name`, the destination of `comm
 
 For comments referencing posts 10 and 11 and video 10, the first level can use one comment query and one batch per destination. Equal IDs in different collections remain distinct. Deeper selections can require more batches. No exhaustive list of possible destinations or database lookup at definition build time is required.
 
-The existing Morph loader provides a starting point for grouped reads. Arbitrary nested selections through Morph are a design case here. Decide how to report a requested field missing on one destination, and how to handle destination-specific defaults, before promising a public API.
+Both fluent queries and reusable schemas support deferred logical paths. A missing field on an encountered destination raises `RelationLoaderException`. The default selection uses each destination's visible fields. Deferred selections remain read-only.
 
 ## What the record index cannot tell us
 
@@ -160,16 +160,17 @@ Cycle's [loader tree](https://github.com/cycle/orm/blob/2.x/src/Select/AbstractL
 
 Borrow composition and deferred resolution. In ON Data, definitions already describe links and records already preserve identities. Let the public shape refer to those sources directly. This keeps the intermediate pivot available for identity and writes without introducing a reserved output key or a parallel parser data store.
 
-## Where to resume
+## Implemented decisions
 
-Review the extension contracts against further use cases before expanding the API. The [membership tests](../../../tests/ORM/Persistence/RelationFieldTest.php) cover explicit per-field write permission, repeated destinations, paging and retry. The [computed-node tests](../../../tests/Query/Schema/RepresentationSchemaReopenTest.php) cover hidden inputs and reopening. The [Morph tests](../../../tests/Query/MorphToTest.php) measure the query count and exercise scoped four-level reads. The original examples follow.
+- `RepresentationSchema` is the root. Named arrays and `RelationNode` select either cardinality. Logical names and field aliases use the same source resolution. Dotted aliases stay literal.
+- [Opening a reusable schema](./0001-representation-schema-as-reusable-model.md) gives a query its initial projection. Later selections leave the original tree unchanged. Plain field queries retain the direct execution path.
+- [Coverage](../../../tests/Query/Schema/RepresentationSchemaReopenTest.php) belongs to the execution and the tracked object. Reopening evaluates the current scopes. Explicit relation filters and pagination require the original query since the projection omits their constraints.
+- [Memberships](../../../tests/ORM/Persistence/RelationFieldTest.php) retain their individual identities through edits, detachment, replacement and reconciliation. Pivot fields require explicit write permission.
+- [Deferred selections](../../../tests/Query/MorphToTest.php) support scoped paths through several levels, grouped by destination.
 
-Start with a small vertical slice of the existing compiler and assembler. Keep existing paths, visibility, aliases and source identities working. The most informative example is **two posts sharing one tag with different pivot positions**, together with a flattened author name.
+## Open design questions
 
-1. Compile a name-only selection. Verify that hidden keys are available, that the pivot stays internal and that no creator is loaded.
-2. Add the position mapping. Verify one shared tag record, two memberships and two independently correct positions. Prove that each field resolves to its intended owner.
-3. Exercise an empty list, a filtered page and two aliases of the same relation. Verify independent observations and rollback when a later branch fails.
-4. Add a computed leaf outside the core. Use it to test the minimum node contract and hidden dependency discovery.
-5. Exercise a four-level path with a dynamic step, repeated IDs and distinct authorization scopes. Measure queries by destination and batch.
-
-The first design question is how a collection node binds its current occurrence to the default field source and any additional sources. Solve that before freezing class names or a public builder. Keep [schema reuse and reopening](./0001-representation-schema-as-reusable-model.md) compatible with this direction.
+1. Can consumers follow the existing relation definitions directly and retire `RelationPath`? Check field resolution, key dependencies, restricted navigation and repeated memberships before changing the contract.
+2. Can resolver inputs determine when a destination is available? Preserve authorization per destination and test custom relations before removing the fixed-target checks.
+3. Can the field API share one type while guaranteeing that every resolved field has a source and write policy? A reusable field request can resolve differently in two relations.
+4. Can DTOs, reusable schemas and fluent selections share one compilation path? Keep the original projection reusable and measure plain selects before replacing the current reopening workflow.

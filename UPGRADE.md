@@ -6,6 +6,8 @@ Root `select()` and `selectTagged()` now accept logical field names as strings. 
 
 When a writable list selects membership fields, removing a loaded item or calling `detach($item)` now removes its specific membership. A target-based `replace()` preserves repeated loaded items for each retained target. Reconciliation no longer borrows another owner's membership values when attaching a shared target.
 
+Relation coverage now belongs to each execution. Use `RelationRef::getLoadKnowledge()` for the current query or the tracked object's relation baseline for an earlier read. The `loadKnowledge:` constructor argument and `RepresentationRelationSchema::getLoadKnowledge()` are removed. Reopened projections use the destination runtime's scopes. Keep the original query for explicit relation filters and pagination.
+
 ## Compiled representation nodes
 
 Custom loaders with selected fields on an intermediate join must register it through [`LoadRuntime::mapIntermediate()`](docs/definition-extension-guide.md#structural-links). `FetchMapping` now plans these fields and rejects missing source bindings. Auxiliary SQL expressions can still use `selectAuxiliaryColumn()`.

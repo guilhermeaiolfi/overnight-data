@@ -19,6 +19,7 @@ use ON\Data\ORM\Persistence\Session;
 use ON\Data\ORM\Representation\Sync\RepresentationReader;
 use ON\Data\ORM\Write\EntityRef;
 use ON\Data\ORM\Write\WriteIntent;
+use ON\Data\Query\Relation\RelationRef;
 use ON\Data\Query\Result\WritableResultHandler;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Record\Record;
@@ -61,10 +62,25 @@ final readonly class WritableProjectionHydrator implements WritableResultHandler
 		array $rawRows,
 		array $objects,
 	): void {
+		$coverage = [];
+		$this->collectCoverage($query, $schema, $coverage);
 		foreach ($objects as $index => $object) {
 			$row = $rawRows[$index] ?? [];
 			$visited = [];
-			$this->hydrateObject($object, $schema, $row, $visited, null, confirmedFromStorage: true);
+			$this->hydrateObject($object, $schema, $row, $visited, null, $coverage);
+		}
+	}
+
+	/** @param array<int, RelationCoverage> $coverage Per-execution evidence for each projected relation. */
+	private function collectCoverage(SelectQuery|RelationRef $level, RepresentationSchema $schema, array &$coverage): void
+	{
+		foreach ($schema->getRelations() as $relation) {
+			$ref = $level->findRelationRef($relation->getPath());
+			if ($ref === null || ! $relation->hasFixedSchema()) {
+				continue;
+			}
+			$coverage[spl_object_id($relation)] = $ref->getLoadKnowledge();
+			$this->collectCoverage($ref, $relation->getRelatedSchema(), $coverage);
 		}
 	}
 
@@ -82,7 +98,7 @@ final readonly class WritableProjectionHydrator implements WritableResultHandler
 		$this->session->records()->atomic(fn () => $this->session->representations->atomicRead(
 			function () use ($representation, $schema, $rootKey): void {
 				$visited = [];
-				$this->hydrateObject($representation, $schema, [], $visited, $rootKey, confirmedFromStorage: false);
+				$this->hydrateObject($representation, $schema, [], $visited, $rootKey, null);
 			},
 		));
 	}
@@ -90,6 +106,7 @@ final readonly class WritableProjectionHydrator implements WritableResultHandler
 	/**
 	 * @param array<string, mixed> $sourceRow
 	 * @param array<int, true> $visited
+	 * @param array<int, RelationCoverage>|null $loads Absent for external adoption.
 	 */
 	private function hydrateObject(
 		object $representation,
@@ -97,9 +114,10 @@ final readonly class WritableProjectionHydrator implements WritableResultHandler
 		array $sourceRow,
 		array &$visited,
 		?Key $explicitRootKey,
-		bool $confirmedFromStorage,
+		?array $loads,
 		?string $occurrenceKey = null,
 	): TrackedRepresentation {
+		$confirmedFromStorage = $loads !== null;
 		$oid = spl_object_id($representation);
 		$existing = $this->session->representations->trackedOf($representation);
 		$visible = get_object_vars($representation);
@@ -244,7 +262,7 @@ final readonly class WritableProjectionHydrator implements WritableResultHandler
 
 			$rawChildren = $sourceRow[$relPath] ?? null;
 			$childSchema = $relSchema->getRelatedSchema();
-			$coverage = $relSchema->getLoadKnowledge();
+			$coverage = $loads[spl_object_id($relSchema)] ?? RelationCoverage::Unknown;
 
 			if ($relSchema->isMany()) {
 				$items = is_array($visible[$relPath]) ? $visible[$relPath] : [];
@@ -262,7 +280,7 @@ final readonly class WritableProjectionHydrator implements WritableResultHandler
 						continue;
 					}
 					$memberClass ??= $item::class;
-					$child = $this->hydrateObject($item, $childSchema, $childRow, $visited, null, $confirmedFromStorage, $sourceKey);
+					$child = $this->hydrateObject($item, $childSchema, $childRow, $visited, null, $loads, $sourceKey);
 					$childRecords[] = $child->rootRecord();
 				}
 				if ($coverage === RelationCoverage::Unknown && $childRecords !== []) {
@@ -286,7 +304,7 @@ final readonly class WritableProjectionHydrator implements WritableResultHandler
 			$deferredSingular = ! $confirmedFromStorage && is_object($targetObj)
 				&& $this->shouldDeferUnidentifiedChild($targetObj, $childSchema);
 			$targetRec = (is_object($targetObj) && ! $deferredSingular)
-				? $this->hydrateObject($targetObj, $childSchema, is_array($rawChildren) ? $rawChildren : [], $visited, null, $confirmedFromStorage)->rootRecord()
+				? $this->hydrateObject($targetObj, $childSchema, is_array($rawChildren) ? $rawChildren : [], $visited, null, $loads)->rootRecord()
 				: null;
 			if ($targetRec !== null && $coverage === RelationCoverage::Unknown) {
 				$coverage = RelationCoverage::Full;

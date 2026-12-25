@@ -60,7 +60,7 @@ final class DtoDrivenQueryProjectionTest extends TestCase
 
 		self::assertTrue($schema->hasRelation('posts'));
 		$postsRelation = $schema->getRelation('posts');
-		self::assertSame(RelationLoadKnowledge::Full, $postsRelation->getLoadKnowledge());
+		self::assertFalse($postsRelation->requiresQueryConstraints());
 		self::assertSame(['id', 'title', 'authorName'], $postsRelation->getRelatedSchema()->getPublicScalarPaths());
 		self::assertSame(['author.id'], $postsRelation->getRelatedSchema()->getImplicitScalarPaths());
 
@@ -366,10 +366,7 @@ final class DtoDrivenQueryProjectionTest extends TestCase
 		self::assertInstanceOf(DtoUserCard::class, $card);
 		self::assertCount(1, $card->posts);
 		self::assertSame('Engine', $card->posts[0]->title);
-		self::assertSame(
-			RelationLoadKnowledge::Partial,
-			$query->getFetchSchema()?->getRelation('posts')->getLoadKnowledge(),
-		);
+		self::assertSame(RelationLoadKnowledge::Partial, $query->posts->getLoadKnowledge());
 	}
 
 	#[RequiresPhpExtension('pdo_sqlite')]

@@ -17,7 +17,6 @@ use ON\Data\Mapper\Metadata\ListItemTypeExtractorChain;
 use ON\Data\Mapper\Metadata\ListItemTypeExtractorInterface;
 use ON\Data\Mapper\Representation\RepresentationInterface;
 use ON\Data\Schema\Exception\InvalidSchemaException;
-use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RepresentationFieldSchema;
 use ON\Data\Schema\RepresentationRelationSchema;
 use ON\Data\Schema\RepresentationSchema;
@@ -276,7 +275,6 @@ final class ClassRepresentationSchemaCompiler
 			$collection,
 			$relationName,
 			$relatedSchema,
-			loadKnowledge: RelationLoadKnowledge::Full,
 		));
 	}
 

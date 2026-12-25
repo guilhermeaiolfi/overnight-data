@@ -20,7 +20,6 @@ use ON\Data\Query\SourceMap;
 use ON\Data\Schema\ComputedNode;
 use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\ObjectNode;
-use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RepresentationFieldSchema;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Schema\RepresentationSource;
@@ -159,7 +158,7 @@ final class SchemaQueryBuilder
 				if ($path !== $relationSchema->getRelationName()) {
 					throw new InvalidArgumentException(sprintf("Cannot reopen aliased relation '%s'.", $path));
 				}
-				if ($relationSchema->getLoadKnowledge() === RelationLoadKnowledge::Partial) {
+				if ($relationSchema->requiresQueryConstraints()) {
 					throw new InvalidArgumentException(sprintf("Cannot reopen partial relation '%s' without its original constraints.", $path));
 				}
 				$childRef = $level->relation($path);

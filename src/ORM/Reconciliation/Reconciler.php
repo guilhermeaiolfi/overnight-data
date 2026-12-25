@@ -749,7 +749,7 @@ final class Reconciler
 			$other = $candidate->getRelation($path);
 			if (! $other->isVisible()
 				|| $other->getDefinition() !== $relation->getDefinition()
-				|| $other->getLoadKnowledge() !== $relation->getLoadKnowledge()
+				|| $other->requiresQueryConstraints() !== $relation->requiresQueryConstraints()
 				|| ! $this->matchesSchema($other->getRelatedSchema(), $relation->getRelatedSchema(), $visited)) {
 				return false;
 			}

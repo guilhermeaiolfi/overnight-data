@@ -35,6 +35,7 @@ use ON\Data\Query\Tag\TagSet;
 use ON\Data\Schema\ComputedNode;
 use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\ObjectNode;
+use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RepresentationNode;
 
 final class RelationRef implements QuerySourceInterface
@@ -216,6 +217,19 @@ final class RelationRef implements QuerySourceInterface
 	public function hasOffset(): bool
 	{
 		return $this->offset !== null;
+	}
+
+	public function hasMembershipConstraints(): bool
+	{
+		return $this->getConditions() !== [] || $this->getLimit() !== null || $this->hasOffset();
+	}
+
+	/** Completeness relative to this relation's definition for the current execution. */
+	public function getLoadKnowledge(): RelationLoadKnowledge
+	{
+		return $this->hasMembershipConstraints() || $this->query->getScopeContext()->restrictsRelation($this->relation)
+			? RelationLoadKnowledge::Partial
+			: RelationLoadKnowledge::Full;
 	}
 
 	public function getParentSource(): QuerySourceInterface

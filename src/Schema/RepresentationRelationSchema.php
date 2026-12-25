@@ -19,7 +19,7 @@ final class RepresentationRelationSchema implements RepresentationNode
 		private string $relationName,
 		private ?RepresentationSchema $relatedSchema,
 		private bool $skipWhenMissing = false,
-		private RelationLoadKnowledge $loadKnowledge = RelationLoadKnowledge::Unknown,
+		private bool $requiresQueryConstraints = false,
 		private bool $visible = true,
 		private bool $hasScalarSelection = true,
 		private ?RelationPath $relationPath = null,
@@ -113,9 +113,10 @@ final class RepresentationRelationSchema implements RepresentationNode
 		return $this->skipWhenMissing;
 	}
 
-	public function getLoadKnowledge(): RelationLoadKnowledge
+	/** Reopening this shape alone would lose a filter or pagination. */
+	public function requiresQueryConstraints(): bool
 	{
-		return $this->loadKnowledge;
+		return $this->requiresQueryConstraints;
 	}
 
 	public function isVisible(): bool

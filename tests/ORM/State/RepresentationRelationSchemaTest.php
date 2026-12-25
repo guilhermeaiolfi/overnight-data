@@ -7,7 +7,6 @@ namespace Tests\ON\Data\ORM\State;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Definitions;
 use ON\Data\Schema\Exception\InvalidSchemaException;
-use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RepresentationRelationSchema;
 use ON\Data\Schema\RepresentationSchema;
 use PHPUnit\Framework\TestCase;
@@ -26,7 +25,7 @@ final class RepresentationRelationSchemaTest extends TestCase
 		self::assertSame('posts', $schema->getRelationName());
 		self::assertSame($relatedSchema, $schema->getRelatedSchema());
 		self::assertTrue($schema->shouldSkipWhenMissing());
-		self::assertSame(RelationLoadKnowledge::Unknown, $schema->getLoadKnowledge());
+		self::assertFalse($schema->requiresQueryConstraints());
 	}
 
 	public function testRejectsEmptyPath(): void

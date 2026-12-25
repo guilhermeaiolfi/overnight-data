@@ -268,19 +268,9 @@ abstract class AbstractLoader implements LoaderInterface
 	protected function resolveSliceCoverage(RelationLoadBranch $branch): RelationLoadKnowledge
 	{
 		$relation = $branch->getRelationRef();
-		$definition = $relation->getDefinition();
 
-		if (
-			$relation->getConditions() !== []
-			|| $relation->getLimit() !== null
-			|| $relation->hasOffset()
-			|| $definition->getWhere() !== []
-			|| $relation->getQuery()->getScopeContext()->restrictsRelation($definition)
-		) {
-			return RelationLoadKnowledge::Partial;
-		}
-
-		return RelationLoadKnowledge::Full;
+		// A definition filter also narrows the underlying record slice.
+		return $relation->getDefinition()->getWhere() !== [] ? RelationLoadKnowledge::Partial : $relation->getLoadKnowledge();
 	}
 
 	protected function separateQueryBatchSize(): int

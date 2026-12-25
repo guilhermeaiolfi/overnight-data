@@ -154,7 +154,7 @@ companyName → companies.name, sourcePath [company], Public
 
 ### Relation
 
-Maps a path → owner collection, relation name, nested `RepresentationSchema`, load knowledge.
+A path identifies its owner collection, relation name and nested `RepresentationSchema` or deferred destination fields. A reusable schema describes the shape. Each read determines coverage using the executing relation and active scopes. Each tracked object keeps the coverage it saw in its relation baseline. External adoption cannot inherit evidence from a previous query.
 
 ```text
 posts → users.posts MANY → related schema (post item shape)
@@ -174,7 +174,7 @@ lineTotal → expression AST, path lineTotal
 
 `RepresentationAdoptionEngine::attach()` binds declared sources for inbound Create and Patch and walks the related objects using their schemas. Nested objects get their own representation state. Flat related fields bind additional records on the same representation.
 
-For a writable query, `QueryResultHydrator` binds sources using the assembled row and its identity overlay, including hidden source IDs such as `company.id`. It tracks the returned objects and registers loaded relation membership and completeness. Tracking requires a fetched root identity.
+For a writable query, `WritableProjectionHydrator` binds sources using the assembled row and its identity overlay, including hidden source IDs such as `company.id`. It tracks the returned objects and registers loaded relation membership and completeness. Tracking requires a fetched root identity.
 
 Writable prepare captures the schema for the fetch. Hydration reads each source's primary key from its bound paths, including implicit paths such as `company.id`.
 
@@ -194,7 +194,7 @@ Writable prepare captures the schema for the fetch. Hydration reads each source'
 
 `query($schema)` and `DataRuntime::query($schema)` build a fresh query from the projection shape. The new query starts with default load strategies and empty filters, ordering, and pagination. Nested expressions can reference their original query level and its ancestors. Hidden relation paths retain their promoted output.
 
-Partial relations require a query template with their original constraints. Reopening rejects partial relations, relation path aliases, and custom write or missing-value rules that a query projection cannot express.
+Reopening applies the new execution's scopes. Explicit relation `where`, `limit` and `offset` require the original query template because the shape omits those constraints. Reopening also rejects relation path aliases and custom write or missing-value rules that a query projection cannot express.
 
 ### Assemble (path-first)
 
