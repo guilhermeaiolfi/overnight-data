@@ -454,7 +454,7 @@ final class LoadRuntime
 		foreach ($branches as $first) {
 			for ($branch = $first; $branch !== null; $branch = $branch->next) {
 				$branch->setFetchMapping($this->mapping);
-				$work = $branch->getLoader()->fetch($branch);
+				$work = $branch->prepare();
 				if ($work !== null) {
 					$this->continuations[spl_object_id($branch)] = $work;
 				}
@@ -521,24 +521,22 @@ final class LoadRuntime
 			$branch->store->finish();
 		}
 		foreach ($branch->getChildren() as $child) {
-			if ($child->hasInput()) {
+			if ($child->hasOwnInput()) {
 				$separate[spl_object_id($child)] = $child;
 
 				continue;
 			}
 
-			// Unreserved callbacks transform one inherited batch at a time.
-			$this->resume($child);
-			foreach ($child->batches() as $_) {
-				$this->consume($child, $separate);
-			}
+			$this->consume($child, $separate);
 			$child->releaseRows();
 		}
 	}
 
 	private function resume(Load $load): void
 	{
-		$work = $this->continuations[spl_object_id($load)] ?? null;
+		$id = spl_object_id($load);
+		$work = $this->continuations[$id] ?? null;
+		unset($this->continuations[$id]);
 		for ($pass = 0; $work instanceof Closure; ++$pass) {
 			if ($pass === 1024) {
 				throw new LoadRuntimeException("Stalled fetch for {$load->label()}.");

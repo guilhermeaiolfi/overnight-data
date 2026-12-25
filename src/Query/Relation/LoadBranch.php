@@ -19,7 +19,7 @@ abstract class LoadBranch
 	private array $saved = [];
 
 	private ?array $rows = null;
-	private bool $reserved = false;
+	protected bool $expectsRows = false;
 	private ?iterable $batches = null;
 
 	public function save(string $key, mixed $value): void
@@ -49,7 +49,7 @@ abstract class LoadBranch
 			if ($level->rows !== null) {
 				return $level->rows;
 			}
-			if ($level->reserved) {
+			if ($level->hasOwnInput()) {
 				throw new LoadRuntimeException("Unfinished input for {$level->label()}.");
 			}
 		}
@@ -62,31 +62,24 @@ abstract class LoadBranch
 		return $this instanceof Load ? $this->selection->getPathKey() : $this->getCollection()->getName();
 	}
 
-	/** Declare an independent input before returning deferred work from fetch(). */
-	public function reserveRows(): void
-	{
-		$this->reserved = true;
-	}
-
 	/** @param iterable<iterable> $batches */
 	public function setBatches(iterable $batches): void
 	{
-		$this->reserved = true;
 		$this->rows = null;
 		$this->batches = $batches;
 	}
 
 	/** @internal */
-	public function hasInput(): bool
+	public function hasOwnInput(): bool
 	{
-		return $this->reserved || $this->rows !== null;
+		return $this->expectsRows || $this->rows !== null || $this->batches !== null;
 	}
 
 	/** @internal */
 	public function batches(): iterable
 	{
 		if ($this->batches === null) {
-			if ($this->reserved && $this->rows === null) {
+			if ($this->expectsRows && $this->rows === null) {
 				throw new LoadRuntimeException("Unfinished input for {$this->label()}.");
 			}
 			yield;
@@ -113,7 +106,7 @@ abstract class LoadBranch
 	public function releaseRows(): void
 	{
 		$this->rows = $this->batches = null;
-		$this->reserved = false;
+		$this->expectsRows = false;
 	}
 
 	/** @internal */

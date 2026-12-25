@@ -64,8 +64,8 @@ interface LoaderInterface
 | Navigate the structure | `$load->parent`, `getCollection()`, `getRelation()` |
 | Supply local input or read effective input | `setRows(iterable $rows)`, `getRows(): iterable` |
 | Exchange arbitrary information | `save($key, $value)`, `has($key)`, `get($key)` on an explicit level |
-| Contribute logical fields | `$load->store->put($load, $fields)` |
-| Get distinct owner references in declared key order | `$load->store->references($load)` |
+| Contribute logical fields | `$load->store->put($fields)` |
+| Get distinct owner references in declared key order | `$load->store->references()` |
 
 Use the actual oriented definition link for `getRelation()`, with `null` at the root. Keep the originating selection, aliases, constraints and requested strategy available separately. A private link can have no corresponding public `RelationRef`. Confirm the accessor types with a private link and a dynamic destination before freezing them.
 
@@ -79,7 +79,7 @@ The following sketches use an SQL helper supplied for this read. `map()` registe
 // Joined manufacturer, then country, each running its own fetch().
 public function fetch(Load $load): ?Closure
 {
-    $this->sql->join($load);
+    $load->sql->join($load);
     return null;
 }
 ```
@@ -88,18 +88,18 @@ public function fetch(Load $load): ?Closure
 // Separate prices. This example has a single productId key.
 public function fetch(Load $load): ?Closure
 {
-    $query = $this->data->query($load->getCollection());
-    $this->sql->map($query, $load);
+    $query = $load->sql->query($load->getCollection());
+    $load->sql->map($query, $load);
 
     return function (Load $load) use ($query): void {
-        $ids = $load->store->references($load);
+        $ids = $load->store->references();
         if ($ids === []) {
             $load->setRows([]);
             return;
         }
 
         $query->where(x()->in($query->productId, $ids));
-        $load->setRows($this->sql->rows($query));
+        $load->setRows($load->sql->rows($query));
     };
 }
 ```
@@ -110,10 +110,7 @@ Both can inherit the same implementation of `load()`.
 public function load(Load $load): void
 {
     foreach ($load->getRows() as $row) {
-        $fields = $this->sql->extract($load, $row);
-        if ($fields !== null) {
-            $load->store->put($load, $fields);
-        }
+        $load->sql->put($load, $row);
     }
 }
 ```
@@ -140,7 +137,7 @@ The runtime or an injected collaborator creates queries with the current executo
 | A separate query has no owner references | Supply `[]` for that batch and issue no query |
 | A separate query was planned but its producer failed to finish | Reject the unfinished read before an ancestor's data can be interpreted as local rows |
 
-**Guard against accidental inheritance.** A prices loader returning early without supplying rows could mistakenly read product rows. Have the SQL helper reserve a local input when binding an independent query. It must resolve that input before loading, even for zero matches. An inherited join requires no extra declaration. A custom file or service loader that intends to supply an empty local result must call `setRows([])`. Without any signal of intent, omission means inheritance. Test both cases. Never reuse the previous batch's rows.
+**Guard against accidental inheritance.** A prices loader returning early without supplying rows could mistakenly read product rows. A returned callback or a separately mapped statement requires local input. It must resolve that input before loading, even for zero matches. An inherited join requires no extra declaration. A custom file or service loader that intends to supply an empty local result must call `setRows([])`. Without any signal of intent, omission means inheritance. Test both cases. Never reuse the previous batch's rows.
 
 Sharing input does not authorize one loader to skip another. Always let the child participate. It can avoid redundant I/O when it knows its requirements are satisfied. An ID alone cannot establish that all selected fields arrived, and a few cached children cannot establish that an owner's list is complete.
 

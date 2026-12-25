@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace ON\Data\Query\Relation;
 
+use Closure;
 use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\FixedTargetRelationInterface;
@@ -68,6 +69,15 @@ final class Load extends LoadBranch
 			$step + 1,
 		);
 		$this->result = $this->next?->result ?? $this;
+	}
+
+	/** @internal A deferred read or an independent statement must supply its own rows. */
+	public function prepare(): ?Closure
+	{
+		$work = $this->loader->fetch($this);
+		$this->expectsRows = $work !== null || ($this->sql->isMapped($this) && ! $this->isJoinedAttachment());
+
+		return $work;
 	}
 
 	public function keys(): RelationKeyPairing

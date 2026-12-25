@@ -10,8 +10,8 @@ use ON\Data\Query\Relation\Load;
 interface LoaderInterface
 {
 	/**
-	 * Prepare the level before execution. Reserve independent input to run deferred work
-	 * once for all owners. Otherwise the work runs with each inherited batch.
+	 * Return a callback to supply rows once all parent records are ready.
+	 * Return null to inherit each parent batch unless input was already supplied.
 	 */
 	public function fetch(Load $load): ?Closure;
 

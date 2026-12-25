@@ -77,9 +77,6 @@ final readonly class LoadSql
 			throw new RelationLoaderException("Mismatched SQL relation for {$load->label()}.");
 		}
 		$this->mapping->bind($load, $relation ?? $query);
-		if (! $load->isJoinedAttachment()) {
-			$load->reserveRows();
-		}
 	}
 
 	public function isMapped(LoadBranch $level): bool

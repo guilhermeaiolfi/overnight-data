@@ -28,7 +28,6 @@ final class MorphToLoader extends AbstractLoader
 			|| $ref->getConditions() !== [] || $ref->getSorts() !== [] || $ref->getLimit() !== null || $ref->hasOffset()) {
 			throw new RelationLoaderException('MorphTo requires a row-dependent singular relation and a separate query without filters, sorting or pagination.');
 		}
-		$branch->reserveRows();
 
 		return function (Load $load): void {
 			$load->setBatches($this->groups($load));

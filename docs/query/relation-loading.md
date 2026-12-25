@@ -250,8 +250,6 @@ For `fetchOne()` with a custom joined to-many branch in the root SQL query, the 
 ```php
 public function fetch(Load $load): ?Closure
 {
-    $load->reserveRows();
-
     return function (Load $load): void {
         $ids = $load->store->references();
         $load->setRows($ids === [] ? [] : $this->catalog->items($ids, $load->getRequiredFieldNames()));
@@ -266,9 +264,22 @@ public function load(Load $load): void
 }
 ```
 
-Reserve an independent input during `fetch()`. Its continuation runs once after all parent batches have finished. Without a reservation or supplied input, a continuation runs for each inherited batch and may transform it with `setRows()`. Use `setBatches()` for a sequence of inputs. Each one-shot input is buffered once in iteration order, even when keys repeat. Siblings and joined descendants can replay it until the last consumer finishes. A reserved producer must supply rows, including `[]` when there are no references.
+A file loader can read once for 201 owners, even if they arrive in batches of 100, 100 and 1. Returning a closure from `fetch()` waits for all three batches. The callback must supply rows, including `[]` when nothing matched. Use `setBatches()` for a sequence of inputs.
 
-Only rows inherit. The nearest supplied input wins, including an empty iterable. A reserved input must be filled before loading. Use `save()`, `has()` and `get()` for execution-local information. Access another level explicitly with `$load->parent->get('catalog')`. Submit declared logical fields in canonical PHP. A fragment needs an identity. Supply `owner: $owner` from `$load->parent->getRecords()` when there is no structural pairing. Declared links are checked on attachment.
+A joined loader needs each batch as it arrives. Prepare the join and return `null`. The inherited `AbstractLoader::load()` reads the mapped columns for all three batches.
+
+```php
+public function fetch(Load $load): ?Closure
+{
+    $load->sql->join($load);
+
+    return null;
+}
+```
+
+Returning `null` also works when `fetch()` already supplied rows. Only rows inherit. The nearest supplied input wins, including an empty iterable. A loader can transform a batch in `load()` and call `setRows()` to pass the transformed rows to its children. Siblings keep the original input. Each one-shot batch is buffered once in iteration order, even when keys repeat.
+
+Use `save()`, `has()` and `get()` for execution-local information. Access another level explicitly with `$load->parent->get('catalog')`. Submit declared logical fields in canonical PHP. A fragment needs an identity. Supply `owner: $owner` from `$load->parent->getRecords()` when there is no structural pairing. Declared links are checked on attachment.
 
 The loader resolves row-dependent links with `$load->resolve($owner)`. A destination group runs with its own fields, scopes and policies. Returning several rows for a singular owner fails. Only matched records supply references to descendants and enter writable observations.
 

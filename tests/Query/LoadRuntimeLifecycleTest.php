@@ -750,7 +750,7 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		self::assertNull(SharedInput::$token->get());
 	}
 
-	public function testInheritedContinuationsReplayEachOneShotBatchAndReleaseItBeforeTheNext(): void
+	public function testInheritedRowsTransformPerBatchAndIndependentReadsRunOnceForAllBatches(): void
 	{
 		$defs = new Definitions();
 		$users = $defs->collection('users')->primaryKey('id');
@@ -770,7 +770,8 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		self::assertNull(SharedInput::$token->get());
 	}
 
-	#[TestWith(['unfinished', 'Unfinished input'])]
+	#[TestWith(['unfinished', 'Unfinished input for unfinished'])]
+	#[TestWith(['forgotten', 'Unfinished input for forgotten'])]
 	#[TestWith(['stalled', 'Stalled fetch'])]
 	#[TestWith(['throwing', 'generator'])]
 	#[TestWith(['partial', 'title'])]
@@ -1568,8 +1569,6 @@ final class DynamicDeferredPostsLoader extends AbstractLoader
 {
 	public function fetch(Load $load): ?Closure
 	{
-		$load->reserveRows();
-
 		return static function (Load $load): void {
 			$query = $load->sql->query($load->getCollection());
 			$load->setRows($load->sql->rows($query));
@@ -1653,7 +1652,6 @@ final class FilePosts implements LoaderInterface
 	public function fetch(Load $load): ?Closure
 	{
 		LifecycleEvents::$branches['posts'] = $load;
-		$load->reserveRows();
 
 		return static function (Load $load): Closure {
 			$owners = $load->store->references();
@@ -1709,18 +1707,16 @@ final class SharedInput implements LoaderInterface
 
 				break;
 			case 'once':
-				$load->reserveRows();
-
 				return static function (Load $load): void {
 					$load->setRows([[count(LifecycleEvents::$referenceSnapshots['chunks'])]]);
 				};
 			case 'transform':
-				return static function (Load $load): void {
-					$load->setRows(array_map(static fn ($row) => [$row[0] + 1], $load->getRows()));
-				};
+				return null;
 			case 'unfinished':
 				$load->sql->map($load->sql->query($load->getCollection()), $load);
 
+				return null;
+			case 'forgotten':
 				return static fn () => null;
 			case 'stalled':
 				return $this->again(...);
@@ -1748,8 +1744,6 @@ final class SharedInput implements LoaderInterface
 
 				break;
 			case 'closer':
-				$load->reserveRows();
-
 				return static function (Load $load): void {
 					if (self::$token->get() !== null) {
 						throw new RuntimeException('Unrelated branch retained a row.');
@@ -1770,6 +1764,9 @@ final class SharedInput implements LoaderInterface
 
 	public function load(Load $load): void
 	{
+		if ($load->selection->getName() === 'transform') {
+			$load->setRows(array_map(static fn ($row) => [$row[0] + 1], $load->getRows()));
+		}
 		if ($load->selection->getName() === 'partial') {
 			foreach ($load->getRows() as $fields) {
 				$load->store->put($fields);
