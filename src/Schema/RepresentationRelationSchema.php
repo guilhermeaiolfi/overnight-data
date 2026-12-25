@@ -7,6 +7,7 @@ namespace ON\Data\Schema;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\RelationCardinality;
 use ON\Data\Definition\Relation\RelationInterface;
+use ON\Data\Definition\Relation\RelationPath;
 use ON\Data\Schema\Exception\InvalidSchemaException;
 
 final class RepresentationRelationSchema implements RepresentationNode
@@ -21,12 +22,12 @@ final class RepresentationRelationSchema implements RepresentationNode
 		private RelationLoadKnowledge $loadKnowledge = RelationLoadKnowledge::Unknown,
 		private bool $visible = true,
 		private bool $hasScalarSelection = true,
-		private ?RelationOrigin $origin = null,
+		private ?RelationPath $relationPath = null,
 		private array $deferredPaths = [],
 	) {
 		$ownerCollection->assertBuilt('RepresentationRelationSchema');
-		if ($origin !== null && $origin->steps[0] !== $ownerCollection->getRelation($relationName)) {
-			throw new InvalidSchemaException("Origin does not belong to relation '{$relationName}'.");
+		if ($relationPath !== null && $relationPath->steps[0] !== $ownerCollection->getRelation($relationName)) {
+			throw new InvalidSchemaException("Path does not belong to relation '{$relationName}'.");
 		}
 
 		if ($path === '') {
@@ -63,9 +64,9 @@ final class RepresentationRelationSchema implements RepresentationNode
 		return $this->ownerCollection->getRelations()->get($this->relationName);
 	}
 
-	public function getOrigin(): RelationOrigin
+	public function getRelationPath(): RelationPath
 	{
-		return $this->origin ??= new RelationOrigin($this->getDefinition());
+		return $this->relationPath ??= new RelationPath($this->getDefinition());
 	}
 
 	public function hasFixedSchema(): bool

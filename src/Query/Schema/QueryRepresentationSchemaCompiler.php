@@ -49,7 +49,7 @@ final class QueryRepresentationSchemaCompiler
 	{
 		$collection = $level->getCollection();
 		$schema = new RepresentationSchema($collection);
-		$origin = $level instanceof RelationRef ? $level->getOrigin() : null;
+		$relationPath = $level instanceof RelationRef ? $level->getRelationPath() : null;
 
 		if ($level instanceof RelationRef && $level->hasAliasedPath()) {
 			$schema->markReadOnly();
@@ -59,13 +59,13 @@ final class QueryRepresentationSchemaCompiler
 			$expression = $selection->getExpression();
 
 			if ($expression instanceof FieldNode) {
-				$schema->addField($expression->bind($collection, $origin, $expression->getPath()));
+				$schema->addField($expression->bind($collection, $relationPath, $expression->getPath()));
 
 				continue;
 			}
 
 			if ($expression instanceof ObjectNode) {
-				$schema->addObject($expression, $origin);
+				$schema->addObject($expression, $relationPath);
 
 				continue;
 			}
@@ -135,7 +135,7 @@ final class QueryRepresentationSchemaCompiler
 				loadKnowledge: $relatedSchema === null ? RelationLoadKnowledge::Unknown : $this->loadKnowledgeFor($child),
 				visible: $child->isVisible(),
 				hasScalarSelection: $child->isSelected(),
-				origin: $child->getOrigin(),
+				relationPath: $child->getRelationPath(),
 				deferredPaths: $relatedSchema === null ? $this->deferredPaths($child) : [],
 			));
 		}

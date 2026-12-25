@@ -23,6 +23,7 @@ use ON\Data\Schema\ObjectNode;
 use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RepresentationFieldSchema;
 use ON\Data\Schema\RepresentationSchema;
+use ON\Data\Schema\RepresentationSource;
 use ReflectionClass;
 use stdClass;
 use UnitEnum;
@@ -103,16 +104,17 @@ final class SchemaQueryBuilder
 					continue;
 				}
 
-				if ($level instanceof RelationRef && $level->getOrigin()->isIntermediateSource($field->getSourcePath())) {
-					$mapped = $level->getOrigin()->exposedField($field->getFieldName(), $path);
-					if ($mapped === null || $mapped->getCollection() !== $field->getCollection()
+				if ($level instanceof RelationRef && RepresentationSource::isIntermediate($level->getRelationPath(), $field->getSourcePath())) {
+					$selection = new FieldNode($field->getFieldName(), as: $path);
+					$mapped = $selection->bind($level->getCollection(), $level->getRelationPath(), $path);
+					if ($mapped->getCollection() !== $field->getCollection()
 						|| $mapped->getSourcePath() !== $field->getSourcePath()
 						|| $mapped->getFieldName() !== $field->getFieldName()
 						|| $mapped->isWritable() !== $field->isWritable()
 						|| $mapped->shouldSkipWhenMissing() !== $field->shouldSkipWhenMissing()) {
 						throw new InvalidArgumentException("Cannot reopen modified relation field '{$path}'.");
 					}
-					$selections[] = new FieldNode($field->getFieldName(), as: $path);
+					$selections[] = $selection;
 
 					continue;
 				}

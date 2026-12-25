@@ -6,10 +6,12 @@ namespace Tests\ON\Data\Record;
 
 use LogicException;
 use ON\Data\Definition\Definitions;
+use ON\Data\Definition\Exception\RelationException;
 use ON\Data\Definition\Relation\BelongsToRelation;
 use ON\Data\Definition\Relation\FirstOfManyRelation;
 use ON\Data\Definition\Relation\MorphToRelation;
 use ON\Data\Definition\Relation\RelationInterface;
+use ON\Data\Definition\Relation\RelationPath;
 use ON\Data\Definition\Relation\RelationResultSourceInterface;
 use ON\Data\Definition\Relation\RelationSchemaResolverInterface;
 use ON\Data\ORM\Persistence\Session;
@@ -18,16 +20,14 @@ use ON\Data\Query\Relation\Loader\BelongsToLoader;
 use ON\Data\Query\Relation\Loader\M2MLoader;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Record\RecordStore;
-use ON\Data\Schema\Exception\InvalidSchemaException;
 use ON\Data\Schema\RelationLoadKnowledge as Coverage;
-use ON\Data\Schema\RelationOrigin;
 use ON\Database\Database;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 
 final class LinkNavigationTest extends TestCase
 {
-	public function testNestedOriginsResolveByRoleEvenWhenEveryStepUsesTheSameCollection(): void
+	public function testNestedPathsResolveByRoleEvenWhenEveryStepUsesTheSameCollection(): void
 	{
 		$defs = new Definitions();
 		$people = $defs->collection('people')->primaryKey('id');
@@ -39,21 +39,22 @@ final class LinkNavigationTest extends TestCase
 		}
 		$people = $defs->build()->getCollection('people');
 		$relation = $people->getRelation('threeUp');
-		$origin = new RelationOrigin($relation);
+		$path = new RelationPath($relation);
 		self::assertSame([
 			$relation->resolveSchema(),
 			$people->getRelation('twoUp')->resolveSchema(),
 			$people->getRelation('manager')->resolveSchema(),
-		], $origin->navigationPath());
-		self::assertSame(['id', 'managerId'], $origin->observationFields(1));
+		], $path->navigationPath());
+		self::assertSame([$people], $path->membershipCollections());
+		self::assertSame(['id', 'managerId'], $path->observationFields(1));
 		$store = new RecordStore();
 		$owner = $store->ingest($people, ['id' => 1, 'managerId' => 2]);
 		$store->ingest($people, ['id' => 2, 'managerId' => 3]);
 		$store->ingest($people, ['id' => 3, 'managerId' => 4]);
 		$loader = new BelongsToLoader();
-		self::assertSame(Coverage::Partial, $store->followOrigin($owner, $origin)['coverage']);
+		self::assertSame(Coverage::Partial, $store->followPath($owner, $path->navigationPath())['coverage']);
 		$result = $store->ingest($people, ['id' => 4]);
-		self::assertSame(['members' => [$result], 'coverage' => Coverage::Full], $store->followOrigin($owner, $origin));
+		self::assertSame(['members' => [$result], 'coverage' => Coverage::Full], $store->followPath($owner, $path->navigationPath()));
 
 		$query = new SelectQuery($people);
 		foreach (['join', 'correlate'] as $operation) {
@@ -65,8 +66,8 @@ final class LinkNavigationTest extends TestCase
 			}
 		}
 
-		$this->expectException(InvalidSchemaException::class);
-		new RelationOrigin($people->getRelation('cycle'));
+		$this->expectException(RelationException::class);
+		new RelationPath($people->getRelation('cycle'));
 	}
 
 	public function testDynamicLastStepResolvesOnlyWithItsOwnRow(): void
@@ -83,13 +84,15 @@ final class LinkNavigationTest extends TestCase
 		$query = new SelectQuery($people);
 		$ref = $query->viaManager;
 		self::assertFalse($ref->hasFixedTarget());
-		$origin = $ref->getOrigin();
-		self::assertSame(['id', 'kind', 'subjectId'], $origin->observationFields(0));
-		self::assertSame($people, $origin->resolveStep(1, ['kind' => 'person'])->target);
-		self::assertSame([], $origin->navigationPath());
-		$this->expectException(InvalidSchemaException::class);
+		$path = $ref->getRelationPath();
+		self::assertSame([$people], $path->membershipCollections());
+		self::assertSame([], (new RelationPath($people->getRelation('subject')))->membershipCollections());
+		self::assertSame(['id', 'kind', 'subjectId'], $path->observationFields(0));
+		self::assertSame($people, $path->resolveStep(1, ['kind' => 'person'])->target);
+		self::assertSame([], $path->navigationPath());
+		$this->expectException(RelationException::class);
 		$this->expectExceptionMessage("Relation 'subject' requires its source row");
-		$origin->resolveStep(1);
+		$path->resolveStep(1);
 	}
 
 	public function testPivotLoaderRejectsThirdStepAndNavigationRespectsIntermediateFilters(): void
@@ -113,7 +116,9 @@ final class LinkNavigationTest extends TestCase
 		$people = $defs->build()->getCollection('people');
 		$store = new RecordStore();
 		$owner = $store->ingest($people, ['id' => 1, 'managerId' => null]);
-		self::assertSame(Coverage::Unknown, $store->followOrigin($owner, new RelationOrigin($people->getRelation('viaManager')))['coverage']);
+		$path = new RelationPath($people->getRelation('viaManager'));
+		self::assertSame([$people, $people->getRegistry()->getCollection('links')], $path->membershipCollections());
+		self::assertSame(Coverage::Unknown, $store->followPath($owner, $path->navigationPath())['coverage']);
 		$query = new SelectQuery($people);
 		$this->expectException(RelationLoaderException::class);
 		$this->expectExceptionMessage('got 3');
@@ -226,6 +231,11 @@ final class LinkNavigationTest extends TestCase
 
 final class ManagerChain extends BelongsToRelation implements RelationResultSourceInterface
 {
+	public function getExposedFields(): array
+	{
+		return [];
+	}
+
 	public function hasResultFilter(): bool
 	{
 		return false;

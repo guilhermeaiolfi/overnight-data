@@ -11,6 +11,7 @@ use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\FixedTargetRelationInterface;
 use ON\Data\Definition\Relation\RelationInterface;
+use ON\Data\Definition\Relation\RelationPath;
 use ON\Data\Definition\Relation\RelationTarget;
 use ON\Data\Query\CollectionMembersTrait;
 use ON\Data\Query\Condition\ConditionInterface;
@@ -34,7 +35,6 @@ use ON\Data\Query\Tag\TagSet;
 use ON\Data\Schema\ComputedNode;
 use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\ObjectNode;
-use ON\Data\Schema\RelationOrigin;
 use ON\Data\Schema\RepresentationNode;
 
 final class RelationRef implements QuerySourceInterface
@@ -46,7 +46,7 @@ final class RelationRef implements QuerySourceInterface
 	/** @var (Closure(SelectQuery): array{SelectQuery, ScopeContext})|null */
 	private ?Closure $targetAccess = null;
 
-	private ?RelationOrigin $origin = null;
+	private ?RelationPath $relationPath = null;
 
 	private ?LoaderInterface $loader = null;
 
@@ -95,9 +95,9 @@ final class RelationRef implements QuerySourceInterface
 		return $this->query;
 	}
 
-	public function getOrigin(): RelationOrigin
+	public function getRelationPath(): RelationPath
 	{
-		return $this->origin ??= new RelationOrigin($this->relation);
+		return $this->relationPath ??= new RelationPath($this->relation);
 	}
 
 	public function getDefinition(): RelationInterface
@@ -121,7 +121,7 @@ final class RelationRef implements QuerySourceInterface
 
 	public function hasFixedTarget(): bool
 	{
-		return $this->getOrigin()->hasFixedTarget();
+		return $this->getRelationPath()->hasFixedTarget();
 	}
 
 	public function getFixedDefinition(): FixedTargetRelationInterface
@@ -302,7 +302,7 @@ final class RelationRef implements QuerySourceInterface
 
 	public function getCollection(): CollectionInterface
 	{
-		return $this->getOrigin()->resultCollection();
+		return $this->getRelationPath()->resultCollection();
 	}
 
 	public function getName(): string
@@ -716,7 +716,7 @@ final class RelationRef implements QuerySourceInterface
 			throw RelationSelectionException::invalidRelationFieldName($this->getPath(), $fieldName);
 		}
 
-		if ($this->getOrigin()->exposedField($fieldName) !== null) {
+		if ($this->getRelationPath()->exposedField($fieldName) !== null) {
 			return $fieldName;
 		}
 

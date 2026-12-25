@@ -35,7 +35,7 @@ final class HasManyLoader extends AbstractLoader
 
 	private function loadData(RelationLoadBranch $branch, LoadRuntime $runtime): void
 	{
-		$pairing = $branch->getRelationRef()->getOrigin()->ownerKeyPairing();
+		$pairing = $branch->getRelationRef()->getRelationPath()->ownerKeyPairing();
 
 		if (! $this->usesLimitOffset($branch)) {
 			$this->applySeparateQueryOptions($branch);
@@ -73,7 +73,7 @@ final class HasManyLoader extends AbstractLoader
 	private function rankedQuery(RelationLoadBranch $branch, SelectQuery $childQuery, array $orderBy): SelectQuery
 	{
 		$relationRef = $branch->getRelationRef();
-		$relationKeyFields = $relationRef->getOrigin()->ownerKeyPairing()->getRightFields();
+		$relationKeyFields = $relationRef->getRelationPath()->ownerKeyPairing()->getRightFields();
 		$partitioned = PartitionedRelationQuery::wrap(
 			$childQuery,
 			$relationKeyFields,

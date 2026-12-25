@@ -2,22 +2,13 @@
 
 declare(strict_types=1);
 
-namespace ON\Data\Schema;
+namespace ON\Data\Definition\Relation;
 
 use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\Definition\Relation\ExposesRelationFields;
-use ON\Data\Definition\Relation\FixedTargetRelationInterface;
-use ON\Data\Definition\Relation\RelationInterface;
-use ON\Data\Definition\Relation\RelationKeyPairing;
-use ON\Data\Definition\Relation\RelationResolverInputs;
-use ON\Data\Definition\Relation\RelationResultSourceInterface;
-use ON\Data\Definition\Relation\RelationSchema;
-use ON\Data\Definition\Relation\RelationSchemaResolverInterface;
-use ON\Data\Definition\Relation\RelationTarget;
-use ON\Data\Schema\Exception\InvalidSchemaException;
+use ON\Data\Definition\Exception\RelationException;
 
 /** Structural path behind one presented relation. Independent of query selection and execution. */
-final readonly class RelationOrigin
+final readonly class RelationPath
 {
 	/** @var non-empty-list<RelationInterface> */
 	public array $steps;
@@ -28,7 +19,7 @@ final readonly class RelationOrigin
 		while (true) {
 			$id = spl_object_id($relation);
 			if (isset($steps[$id])) {
-				throw new InvalidSchemaException("Cyclic result origin at '{$relation->getName()}'.");
+				throw new RelationException("Cyclic relation path at '{$relation->getName()}'.");
 			}
 			$steps[$id] = $relation;
 			if (! $relation instanceof RelationResultSourceInterface || ($next = $relation->getResultRelation()) === null) {
@@ -44,45 +35,46 @@ final readonly class RelationOrigin
 		return $this->steps[array_key_last($this->steps)] instanceof FixedTargetRelationInterface;
 	}
 
-	/** @return list<string> Local source identity within the presented item. */
-	public function sourcePath(int $index): array
+	/**
+	 * A scope on the destination or any intermediate collection can restrict membership.
+	 * Dynamic destinations join the read operation once a source row resolves them.
+	 *
+	 * @return list<CollectionInterface>
+	 */
+	public function membershipCollections(): array
 	{
-		if (! isset($this->steps[$index])) {
-			throw new InvalidSchemaException("Unknown origin step '{$index}'.");
+		$collections = [];
+		if ($this->hasFixedTarget()) {
+			$result = $this->resultCollection();
+			$collections[spl_object_id($result)] = $result;
 		}
-
-		return $index === array_key_last($this->steps) ? [] : ['@' . $index];
-	}
-
-	/** @param list<string> $path */
-	public function isIntermediateSource(array $path): bool
-	{
-		for ($i = 0; $i < count($this->steps) - 1; ++$i) {
-			if ($this->sourcePath($i) === $path) {
-				return true;
+		foreach (array_slice($this->steps, 1) as $step) {
+			$source = $step->getParent();
+			if (! $source instanceof CollectionInterface) {
+				throw new RelationException("Expected a source collection for '{$step->getName()}'.");
 			}
+			$collections[spl_object_id($source)] = $source;
 		}
 
-		return false;
+		return array_values($collections);
 	}
 
-	public function exposedField(string $name, ?string $path = null): ?RepresentationFieldSchema
+	/** @return array{step: int, writable: bool}|null */
+	public function exposedField(string $name): ?array
 	{
 		$field = null;
 		foreach ($this->steps as $index => $step) {
-			if (! $step instanceof ExposesRelationFields || ! array_key_exists($name, $step->getExposedFields())) {
+			if (! $step instanceof RelationResultSourceInterface) {
+				continue;
+			}
+			$fields = $step->getExposedFields();
+			if (! isset($fields[$name])) {
 				continue;
 			}
 			if ($field !== null || $this->resultCollection()->hasField($name)) {
-				throw new InvalidSchemaException("Ambiguous exposed field '{$name}'.");
+				throw new RelationException("Ambiguous exposed field '{$name}'.");
 			}
-			$field = new RepresentationFieldSchema(
-				$path ?? $name,
-				$this->resolveStep($index)->target,
-				$name,
-				writable: $step->getExposedFields()[$name],
-				sourcePath: $this->sourcePath($index),
-			);
+			$field = ['step' => $index, 'writable' => $fields[$name]];
 		}
 
 		return $field;
@@ -96,7 +88,7 @@ final readonly class RelationOrigin
 		$result = RelationTarget::requireFixed($last)->getCollection();
 		$root = $this->steps[0];
 		if ($root !== $last && $root instanceof FixedTargetRelationInterface && $root->getCollection() !== $result) {
-			throw new InvalidSchemaException("Inconsistent result collection for '{$root->getName()}'.");
+			throw new RelationException("Inconsistent result collection for '{$root->getName()}'.");
 		}
 
 		return $result;
@@ -119,14 +111,13 @@ final readonly class RelationOrigin
 	/** @return list<string> Correlation and resolution inputs, including dynamic discriminators. */
 	public function inputFields(int $index = 0): array
 	{
-		$step = $this->steps[$index] ?? throw new InvalidSchemaException("Unknown origin step '{$index}'.");
-		$keys = [];
-		if ($step instanceof RelationSchemaResolverInterface) {
-			$keys = $step->isDynamic() ? $step->getInnerKeys() : $this->resolveStep($index)->keys->getLeftFields();
+		$step = $this->steps[$index] ?? throw new RelationException("Unknown relation step '{$index}'.");
+		if (! $step instanceof RelationSchemaResolverInterface) {
+			return [];
 		}
-		$inputs = $step instanceof RelationResolverInputs ? $step->getResolverFields() : [];
+		$keys = $step->isDynamic() ? $step->getInnerKeys() : $this->resolveStep($index)->keys->getLeftFields();
 
-		return array_values(array_unique([...$inputs, ...$keys]));
+		return array_values(array_unique([...$step->getResolverFields(), ...$keys]));
 	}
 
 	/** @return list<string> Required fields on the final record of a fixed structural path. */
@@ -150,21 +141,21 @@ final readonly class RelationOrigin
 	/** Resolve a step using values of its own source row. */
 	public function resolveStep(int $index, ?array $sourceValues = null): RelationSchema
 	{
-		$step = $this->steps[$index] ?? throw new InvalidSchemaException("Unknown origin step '{$index}'.");
+		$step = $this->steps[$index] ?? throw new RelationException("Unknown relation step '{$index}'.");
 		if (! $step instanceof RelationSchemaResolverInterface) {
-			throw new InvalidSchemaException("Relation '{$step->getName()}' does not provide a relation schema.");
+			throw new RelationException("Relation '{$step->getName()}' does not provide a relation schema.");
 		}
 		if ($sourceValues === null && $step->isDynamic()) {
-			throw new InvalidSchemaException("Relation '{$step->getName()}' requires its source row to resolve the target.");
+			throw new RelationException("Relation '{$step->getName()}' requires its source row to resolve the target.");
 		}
 		$link = $step->resolveSchema($sourceValues ?? []);
 		$next = $this->steps[$index + 1] ?? null;
 		if ($link->source !== $step->getParent() || ($next !== null && $link->target !== $next->getParent())) {
-			throw new InvalidSchemaException("Disconnected result origin at '{$step->getName()}'.");
+			throw new RelationException("Disconnected relation path at '{$step->getName()}'.");
 		}
 		$root = $this->steps[0];
 		if ($next === null && $this->hasFixedTarget() && $link->target !== $this->resultCollection()) {
-			throw new InvalidSchemaException("Result origin does not reach the target of '{$root->getName()}'.");
+			throw new RelationException("Relation path does not reach the target of '{$root->getName()}'.");
 		}
 
 		return $link;

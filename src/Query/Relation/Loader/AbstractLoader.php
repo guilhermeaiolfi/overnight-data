@@ -32,9 +32,9 @@ abstract class AbstractLoader implements LoaderInterface
 	 */
 	protected const SEPARATE_QUERY_BATCH_SIZE = 100;
 
-	protected function assertOriginLength(RelationRef $relation, int $expected): void
+	protected function assertPathLength(RelationRef $relation, int $expected): void
 	{
-		$count = count($relation->getOrigin()->steps);
+		$count = count($relation->getRelationPath()->steps);
 		if ($count !== $expected) {
 			throw new RelationLoaderException("Loader for '{$relation->getName()}' expects {$expected} link(s), got {$count}.");
 		}
@@ -42,7 +42,7 @@ abstract class AbstractLoader implements LoaderInterface
 
 	public function join(RelationRef $relation): QuerySourceInterface
 	{
-		$this->assertOriginLength($relation, 1);
+		$this->assertPathLength($relation, 1);
 		if ($relation->hasJoinedSource()) {
 			return $relation->getJoinedSource();
 		}
@@ -53,7 +53,7 @@ abstract class AbstractLoader implements LoaderInterface
 		$source = $relation->getParentSource();
 
 		try {
-			$keyPairing = $relation->getOrigin()->ownerKeyPairing();
+			$keyPairing = $relation->getRelationPath()->ownerKeyPairing();
 		} catch (LogicException) {
 			throw RelationLoaderException::relationKeysIncomplete($relation);
 		}
@@ -79,12 +79,12 @@ abstract class AbstractLoader implements LoaderInterface
 
 	public function correlate(RelationRef $relation): SelectQuery
 	{
-		$this->assertOriginLength($relation, 1);
+		$this->assertPathLength($relation, 1);
 		$parentQuery = $relation->getQuery();
 		$target = $parentQuery->related($relation->getCollection());
 
 		RelationKeyQuery::correlateRightToLeft(
-			$relation->getOrigin()->ownerKeyPairing(),
+			$relation->getRelationPath()->ownerKeyPairing(),
 			$target,
 			$target,
 			$relation->getParentRelation() ?? $parentQuery,
@@ -96,7 +96,7 @@ abstract class AbstractLoader implements LoaderInterface
 	/** @param Closure(RelationLoadBranch, LoadRuntime): void $load */
 	protected function configureSeparateQuery(RelationLoadBranch $branch, LoadRuntime $runtime, Closure $load): void
 	{
-		$this->assertOriginLength($branch->getRelationRef(), 1);
+		$this->assertPathLength($branch->getRelationRef(), 1);
 		$collection = $branch->getRelationRef()->getCollection();
 		$query = $runtime->createQuery($collection);
 		$runtime->setQueryContext($branch, $query, $query);
@@ -107,7 +107,7 @@ abstract class AbstractLoader implements LoaderInterface
 	protected function collectByKeyPairing(RelationLoadBranch $branch, LoadRuntime $runtime): void
 	{
 		$relation = $branch->getRelationRef();
-		$pairing = $relation->getOrigin()->ownerKeyPairing();
+		$pairing = $relation->getRelationPath()->ownerKeyPairing();
 		$leftFields = $pairing->getLeftFields();
 		$rightFields = $pairing->getRightFields();
 		$runtime->collectWith($branch, new KeyPairCollector($leftFields, $rightFields));

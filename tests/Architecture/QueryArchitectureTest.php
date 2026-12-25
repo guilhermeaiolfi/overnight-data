@@ -517,7 +517,7 @@ final class QueryArchitectureTest extends TestCase
 	public function testBuiltInLoadersUseRelationKeyPairingsForPairedOperations(): void
 	{
 		$abstractLoaderContents = (string) file_get_contents(dirname(__DIR__, 2) . '/src/Query/Relation/Loader/AbstractLoader.php');
-		self::assertStringContainsString('getOrigin()->ownerKeyPairing()', $abstractLoaderContents);
+		self::assertStringContainsString('getRelationPath()->ownerKeyPairing()', $abstractLoaderContents);
 		self::assertStringContainsString('getLeftFields()', $abstractLoaderContents);
 		self::assertStringContainsString('getRightFields()', $abstractLoaderContents);
 		self::assertStringContainsString('RelationKeyQuery::addJoinConditions(', $abstractLoaderContents);

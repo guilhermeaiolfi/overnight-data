@@ -27,6 +27,7 @@ use ON\Data\Definition\Relation\AbstractRelation;
 use ON\Data\Definition\Relation\ReferenceSide;
 use ON\Data\Definition\Relation\RelationCardinality;
 use ON\Data\Definition\Relation\RelationInterface;
+use ON\Data\Definition\Relation\RelationPath;
 use ON\Data\Definition\Relation\RelationSchemaResolverInterface;
 use ON\Data\Definition\Relation\RelationTarget;
 use ON\Data\Key;
@@ -51,7 +52,6 @@ use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
 use function ON\Data\Record\specKey;
 use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
-use ON\Data\Schema\RelationOrigin;
 use ON\Data\Schema\RepresentationFieldSchema;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Schema\SchemaFields;
@@ -831,8 +831,8 @@ final class Synchronizer
 			$items = $value;
 		}
 
-		$origin = $relDef === null ? null : new RelationOrigin($relDef);
-		$targetCol = $origin?->hasFixedTarget() ? $origin->resultCollection() : null;
+		$relationPath = $relDef === null ? null : new RelationPath($relDef);
+		$targetCol = $relationPath?->hasFixedTarget() ? $relationPath->resultCollection() : null;
 		if ($relDef !== null && $childSchema !== null && $targetCol !== $childSchema->getCollection()) {
 			throw new RuntimeException('Relation member schema belongs to another collection.');
 		}

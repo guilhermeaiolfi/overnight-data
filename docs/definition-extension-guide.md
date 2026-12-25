@@ -114,13 +114,15 @@ M2M uses the union of both through key lists for a generated primary key, retain
 
 ## Relation result origins
 
-A direct relation presents its structural target. A relation implementing `RelationResultSourceInterface` supplies the next declaration via `getResultRelation()`. Use `hasResultFilter()` to flag intermediate restrictions that indexes cannot reproduce. The schema follows those declarations until it reaches a direct result. The resulting `RelationOrigin` keeps the exact roles even when a collection occurs more than once. Cycles of declarations are rejected. A dynamic step resolves against its own source row.
+A direct relation presents its structural target. A relation implementing `RelationResultSourceInterface` supplies the next declaration via `getResultRelation()`. Use `hasResultFilter()` to flag intermediate restrictions that indexes cannot reproduce. `RelationPath` follows those declarations until it reaches a direct result. It preserves each step even when the same collection appears several times and rejects cycles of declarations. Call `resolveStep($index, $sourceValues)` with the step's own source row for a dynamic target.
+
+`membershipCollections()` lists each intermediate collection and the fixed destination once. Scopes, read policies and replacement checks use this list. The read operation checks a dynamic destination when its source row identifies it.
 
 For `posts.tags.name`, M2M contributes the pivot's tag relation. The nested representation belongs to tags. Its visible fields come from the selection. The pivot identity and both link keys are internal observations. No selection of a second pivot relation is implied. The specialized loader uses this path for its SQL joins, while in-memory navigation follows the same links through the record index. A custom multi-step SQL plan needs a loader that handles its entire path. Built-in loaders reject unsupported path lengths. Membership changes remain the planner's responsibility.
 
 ## Structural links
 
-Implement `RelationResolverInputs` to declare logical fields a dynamic resolver needs in addition to the inner keys. The runtime obtains those fields from the owner before loading children. An intermediate link can implement `ExposesRelationFields` to name explicitly selectable fields on its structural target. The loader can inspect `RelationLoadBranch::sourceAt()` and attach a `ResultOccurrence` with the selected source and shared target. See [membership fields](query/relation-loading.md#membership-fields).
+Override `getResolverFields()` from `ResolvesRelationSchema` to declare logical fields a dynamic resolver needs in addition to the inner keys. An intermediate step declares explicitly selectable fields through `RelationResultSourceInterface::getExposedFields()`. Return `[]` to expose none or map each logical field name to its write permission. The loader can inspect `RelationLoadBranch::sourceAt()` and attach a `ResultOccurrence` with the selected source and shared target. See [membership fields](query/relation-loading.md#membership-fields).
 
 Implement `RelationSchemaResolverInterface` on a relation that describes a directed link. On a `DefinitionNode` using `ResolvesRelationSchema`, implement `createSchema(array $sourceValues)` and return a `RelationSchema` with the source and target collections, logical field pairing, structural cardinality and `ReferenceSide`. The reference side carries the referencing fields even when DDL is disabled.
 

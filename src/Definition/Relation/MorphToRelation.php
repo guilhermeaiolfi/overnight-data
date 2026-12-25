@@ -8,7 +8,7 @@ use ON\Data\Definition\Build\DefinitionBuildContext;
 use ON\Data\Definition\Exception\RelationException;
 
 /** A discriminator selects the collection whose primary key the owner references. */
-class MorphToRelation extends RelationDefinition implements RelationResolverInputs, RelationSchemaResolverInterface
+class MorphToRelation extends RelationDefinition implements RelationSchemaResolverInterface
 {
 	public function getResolverFields(): array
 	{

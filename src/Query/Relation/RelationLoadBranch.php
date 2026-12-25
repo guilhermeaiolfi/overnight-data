@@ -26,7 +26,7 @@ final class RelationLoadBranch extends LoadBranch
 	/** Selected bindings on a structural step, including implicit identity fields. */
 	public function sourceAt(int $index): ?RepresentationSource
 	{
-		$path = $this->relationRef->getOrigin()->sourcePath($index);
+		$path = RepresentationSource::pathForStep($this->relationRef->getRelationPath(), $index);
 		foreach ($this->getRepresentationSchema()->getSources() as $source) {
 			if ($source->getPath() === $path) {
 				return $source;

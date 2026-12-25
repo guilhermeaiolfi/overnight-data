@@ -8,6 +8,11 @@ trait ResolvesRelationSchema
 {
 	private ?RelationSchema $schema = null;
 
+	public function getResolverFields(): array
+	{
+		return [];
+	}
+
 	public function isDynamic(): bool
 	{
 		return false;

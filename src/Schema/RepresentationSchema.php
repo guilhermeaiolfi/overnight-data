@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ON\Data\Schema;
 
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Relation\RelationPath;
 use ON\Data\Schema\Exception\InvalidSchemaException;
 
 /**
@@ -46,25 +47,25 @@ final class RepresentationSchema
 	}
 
 	/** @param array<string, FieldNode|ObjectNode|CollectionNode|ComputedNode> $children */
-	private function bindChildren(array $children, ?RelationOrigin $origin = null): void
+	private function bindChildren(array $children, ?RelationPath $relationPath = null): void
 	{
 		foreach ($children as $path => $node) {
 			if ($node instanceof CollectionNode) {
 				$relation = $node->relation;
-				$childOrigin = new RelationOrigin($relation);
-				$items = new self($childOrigin->resultCollection());
-				$items->bindChildren($node->children, $childOrigin);
+				$childPath = new RelationPath($relation);
+				$items = new self($childPath->resultCollection());
+				$items->bindChildren($node->children, $childPath);
 				$this->addRelation(new RepresentationRelationSchema(
 					$path,
 					$this->collection,
 					$relation->getName(),
 					$items,
-					origin: $childOrigin,
+					relationPath: $childPath,
 				));
 			} elseif ($node instanceof ObjectNode) {
-				$this->addObject($node->named($path), $origin);
+				$this->addObject($node->named($path), $relationPath);
 			} elseif ($node instanceof FieldNode) {
-				$this->addField($node->bind($this->collection, $origin, $path));
+				$this->addField($node->bind($this->collection, $relationPath, $path));
 			} else {
 				if ($node->getPath() !== $path) {
 					throw new InvalidSchemaException("Computed node must declare path '{$path}'.");
@@ -387,7 +388,7 @@ final class RepresentationSchema
 		return $this->groupedPaths;
 	}
 
-	public function addObject(ObjectNode $object, ?RelationOrigin $origin = null): void
+	public function addObject(ObjectNode $object, ?RelationPath $relationPath = null): void
 	{
 		if (str_contains($object->getPath(), '.')) {
 			throw new InvalidSchemaException('Object names cannot contain dots.');
@@ -400,7 +401,7 @@ final class RepresentationSchema
 			if ($node instanceof ComputedNode) {
 				$this->validateInputs($node);
 			}
-			$bindings[$path] = $node instanceof FieldNode ? $node->bind($this->collection, $origin, $path) : $node;
+			$bindings[$path] = $node instanceof FieldNode ? $node->bind($this->collection, $relationPath, $path) : $node;
 		}
 		$this->append($object);
 		foreach ($bindings as $path => $binding) {

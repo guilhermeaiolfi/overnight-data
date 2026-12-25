@@ -13,6 +13,7 @@ use ON\Data\Schema\ComputedNode;
 use ON\Data\Schema\RepresentationExpressionSchema;
 use ON\Data\Schema\RepresentationFieldSchema;
 use ON\Data\Schema\RepresentationSchema;
+use ON\Data\Schema\RepresentationSource;
 
 /**
  * Bidirectional mapping between the schema/branch abstraction and flat SQL
@@ -195,7 +196,7 @@ final class FetchMapping
 		$sourcePath = $field->getSourcePath();
 
 		if ($sourcePath !== []) {
-			if ($branch instanceof RelationLoadBranch && $branch->getRelationRef()->getOrigin()->isIntermediateSource($sourcePath)) {
+			if ($branch instanceof RelationLoadBranch && RepresentationSource::isIntermediate($branch->getRelationRef()->getRelationPath(), $sourcePath)) {
 				// The loader supplies this record per occurrence, outside the shared target row.
 				return;
 			}

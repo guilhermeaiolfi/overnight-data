@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace ON\Data\Schema;
 
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Relation\RelationPath;
+use ON\Data\Schema\Exception\InvalidSchemaException;
 
 /**
  * Schema fields grouped by originating record (one collection + source path).
@@ -20,6 +22,28 @@ use ON\Data\Definition\Collection\CollectionInterface;
  */
 final class RepresentationSource
 {
+	/** @return list<string> The destination is local. Earlier records are identified by their role. */
+	public static function pathForStep(RelationPath $relation, int $index): array
+	{
+		if (! isset($relation->steps[$index])) {
+			throw new InvalidSchemaException("Unknown relation step '{$index}'.");
+		}
+
+		return $index === array_key_last($relation->steps) ? [] : ['@' . $index];
+	}
+
+	/** @param list<string> $path */
+	public static function isIntermediate(RelationPath $relation, array $path): bool
+	{
+		for ($i = 0; $i < count($relation->steps) - 1; ++$i) {
+			if (self::pathForStep($relation, $i) === $path) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
 	/** @var list<string> */
 	private array $path;
 	/** @var list<RepresentationFieldSchema> */

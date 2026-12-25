@@ -20,7 +20,6 @@ use ON\Data\Definition\Relation\ReferenceSide;
 use ON\Data\Definition\Relation\RelationSchema;
 use ON\Data\Key;
 use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
-use ON\Data\Schema\RelationOrigin;
 use RuntimeException;
 use function spl_object_id;
 use function strlen;
@@ -332,9 +331,8 @@ final class RecordStore implements RecordIndexInterface
 		return $this->findByAnyUniqueKey($collection, expandFieldAliases($collection, $fieldMap));
 	}
 
-	public function followOrigin(Record $owner, RelationOrigin $origin): array
+	public function followPath(Record $owner, array $links): array
 	{
-		$links = $origin->navigationPath();
 		if ($links === []) {
 			return ['members' => [], 'coverage' => RelationCoverage::Unknown];
 		}

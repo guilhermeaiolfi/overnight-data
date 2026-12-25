@@ -18,7 +18,7 @@ final class MorphToLoader extends AbstractLoader
 	public function load(RelationLoadBranch $branch, LoadRuntime $runtime): void
 	{
 		$ref = $branch->getRelationRef();
-		$this->assertOriginLength($ref, 1);
+		$this->assertPathLength($ref, 1);
 		$relation = $ref->getDefinition();
 		$this->assertSupportedRelationConstraints($ref);
 		if (! $relation instanceof MorphToRelation || $runtime->getLoadStrategy($branch) !== LoadStrategy::SEPARATE_QUERY
@@ -32,7 +32,7 @@ final class MorphToLoader extends AbstractLoader
 
 	private function loadTargets(MorphToRelation $relation, RelationLoadBranch $branch, LoadRuntime $runtime): void
 	{
-		$origin = $branch->getRelationRef()->getOrigin();
+		$relationPath = $branch->getRelationRef()->getRelationPath();
 		$links = [];
 		$groups = [];
 		$fields = $relation->getInnerKeys();
@@ -42,7 +42,7 @@ final class MorphToLoader extends AbstractLoader
 			if ($type === null || $tuple === null) {
 				continue;
 			}
-			$link = $links[KeyEncoder::encodeValue($type)] ??= $origin->resolveStep(0, $owner->values);
+			$link = $links[KeyEncoder::encodeValue($type)] ??= $relationPath->resolveStep(0, $owner->values);
 			$id = spl_object_id($link->target);
 			$key = KeyEncoder::encodeTuple($tuple);
 			$groups[$id]['link'] = $link;

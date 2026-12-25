@@ -90,7 +90,7 @@ final class LoadRuntime
 		QueryExecutorInterface $executor,
 	): array {
 		$loader = $ref->getLoader();
-		$fields = $ref->getOrigin()->ownerKeyPairing()->getLeftFields();
+		$fields = $ref->getRelationPath()->ownerKeyPairing()->getLeftFields();
 		if ($fields === [] || count($fields) !== count($values) || ! array_is_list($values)) {
 			throw new InvalidArgumentException('Expected the complete, ordered relation key.');
 		}
@@ -536,11 +536,11 @@ final class LoadRuntime
 				throw LoadRuntimeException::schemaNodeMissing($ref->getPath());
 			}
 			$node = $parentSchema->getRelation($ref->getName());
-			$origin = $node->getOrigin();
-			$parent->requireFields($origin->inputFields());
+			$relationPath = $node->getRelationPath();
+			$parent->requireFields($relationPath->inputFields());
 			if ($node->hasFixedSchema()) {
 				$branch->setRepresentationSchema($node->getRelatedSchema());
-				$branch->requireFields($origin->resultFields());
+				$branch->requireFields($relationPath->resultFields());
 			}
 		}
 	}

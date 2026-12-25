@@ -6,7 +6,6 @@ namespace ON\Data\Operation;
 
 use Closure;
 use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\Definition\Relation\MembershipCollectionsInterface;
 use ON\Data\Key;
 use ON\Data\Policy\Exception\AccessDeniedException;
 use ON\Data\Query\Expression\StarExpression;
@@ -19,6 +18,7 @@ use ON\Data\Query\SourceMap;
 use ON\Data\Schema\ComputedNode;
 use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\ObjectNode;
+use ON\Data\Schema\RepresentationSource;
 use UnitEnum;
 
 /** @internal Gather references from the execution copy before ORM identity fields are added. */
@@ -106,14 +106,14 @@ final class ReadOperation
 					if (! $leaf instanceof FieldNode) {
 						continue;
 					}
-					$origin = $source instanceof RelationRef ? $source->getOrigin() : null;
-					$field = $leaf->bind($collection, $origin, $leaf->getPath());
+					$relationPath = $source instanceof RelationRef ? $source->getRelationPath() : null;
+					$field = $leaf->bind($collection, $relationPath, $leaf->getPath());
 					$owner = $field->getCollection();
 					$name = $field->getFieldName();
 					$aliases = $owner->getFieldAliases()[$name] ?? [$name];
 					if ($field->isRootSource()) {
 						$names += array_fill_keys($aliases, true);
-					} elseif ($origin?->isIntermediateSource($field->getSourcePath())) {
+					} elseif ($relationPath !== null && RepresentationSource::isIntermediate($relationPath, $field->getSourcePath())) {
 						$path = $field->getSourcePathKey();
 						$origins[$path] ??= [$owner, []];
 						$origins[$path][1] += array_fill_keys($aliases, true);
@@ -166,10 +166,8 @@ final class ReadOperation
 		}
 		foreach ($children as $child) {
 			$relation = $child->getDefinition();
-			if ($relation instanceof MembershipCollectionsInterface) {
-				foreach ($relation->getMembershipCollections() as $member) {
-					$this->collections[spl_object_id($member)] = $member;
-				}
+			foreach ($child->getRelationPath()->membershipCollections() as $member) {
+				$this->collections[spl_object_id($member)] = $member;
 			}
 			$childAction = $relation->getCardinality()->isMany() ? Action::List : Action::Get;
 			if ($child->hasFixedTarget()) {

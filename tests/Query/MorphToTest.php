@@ -206,7 +206,7 @@ final class MorphToTest extends TestCase
 		$schema = (new QueryRepresentationSchemaCompiler())->compile($query, forWrite: false);
 		$subject = $schema->getRelation('subject');
 		self::assertSame(['author.company.country.name'], $subject->getDeferredPaths());
-		self::assertSame(['kind', 'subjectId'], $subject->getOrigin()->inputFields());
+		self::assertSame(['kind', 'subjectId'], $subject->getRelationPath()->inputFields());
 		$br = ['author' => ['company' => ['country' => ['name' => 'BR']]]];
 		$pt = ['author' => ['company' => ['country' => ['name' => 'PT']]]];
 		self::assertSame([$br, $pt, $br, $br], array_column($query->fetchAll(), 'subject'));

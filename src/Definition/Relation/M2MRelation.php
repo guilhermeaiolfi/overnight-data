@@ -13,13 +13,13 @@ use ON\Data\Definition\Exception\RelationException;
 /**
  * Many-to-many relation definition owning a lazy {@see M2MThrough} child configuration.
  */
-class M2MRelation extends AbstractRelation implements CollectionContributorInterface, ExposesRelationFields, MembershipCollectionsInterface, RelationResultSourceInterface, RelationSchemaResolverInterface
+class M2MRelation extends AbstractRelation implements CollectionContributorInterface, RelationResultSourceInterface, RelationSchemaResolverInterface
 {
 	use ResolvesRelationSchema;
 
 	public function getExposedFields(): array
 	{
-		return $this->getThrough()->getExposedFields();
+		return $this->hasThrough() ? $this->getThrough()->getExposedFields() : [];
 	}
 
 	private ?RelationKeyPairing $keyPairing = null;
@@ -75,13 +75,6 @@ class M2MRelation extends AbstractRelation implements CollectionContributorInter
 	public function isJunction(): bool
 	{
 		return true;
-	}
-
-	public function getMembershipCollections(): array
-	{
-		return $this->hasThrough()
-			? [$this->getCollection(), $this->getThrough()->getCollection()]
-			: [$this->getCollection()];
 	}
 
 	public function through(string $collection): M2MThrough

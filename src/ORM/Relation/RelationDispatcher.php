@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ON\Data\ORM\Relation;
 
 use ON\Data\Definition\Relation\RelationInterface;
+use ON\Data\Definition\Relation\RelationPath;
 use ON\Data\Definition\Relation\RelationTarget;
 use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Relation\Planning\RelationMutation;
@@ -14,7 +15,6 @@ use ON\Data\Record\Record;
 use ON\Data\Record\RecordIndexInterface;
 use ON\Data\Record\RecordStore;
 use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
-use ON\Data\Schema\RelationOrigin;
 use ON\Data\Support\ServiceResolverInterface;
 use RuntimeException;
 use function sprintf;
@@ -65,9 +65,9 @@ final class RelationDispatcher
 		RecordIndexInterface $memory,
 	): array {
 		// A custom SQL loader can impose membership rules absent from the structural links.
-		return LoaderResolver::isNative($relation)
-			? $memory->followOrigin($owner, new RelationOrigin($relation))
-			: ['members' => [], 'coverage' => RelationCoverage::Unknown];
+		$links = LoaderResolver::isNative($relation) ? (new RelationPath($relation))->navigationPath() : [];
+
+		return $memory->followPath($owner, $links);
 	}
 
 	public static function plan(

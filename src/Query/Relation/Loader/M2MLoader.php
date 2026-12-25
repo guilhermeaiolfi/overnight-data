@@ -64,7 +64,7 @@ final class M2MLoader extends AbstractLoader
 		if ($runtime->isObserving() || $membership !== null) {
 			$throughPkFields = $throughCollection->hasPrimaryKey() ? $throughCollection->getPrimaryKey() : [];
 			$throughRequiredFields = $throughPkFields !== [] ? $throughPkFields : $parentToThrough->getRightFields();
-			$throughObservedFields = $relation->getOrigin()->observationFields(0);
+			$throughObservedFields = $relation->getRelationPath()->observationFields(0);
 			foreach ($membership?->getFields() ?? [] as $field) {
 				$throughObservedFields[] = $field->getFieldName();
 			}
@@ -263,13 +263,13 @@ final class M2MLoader extends AbstractLoader
 		if (! $definition->hasThrough()) {
 			throw RelationLoaderException::missingThrough($relation);
 		}
-		$this->assertOriginLength($relation, 2);
+		$this->assertPathLength($relation, 2);
 		if ($definition->hasResultFilter()) {
 			throw RelationLoaderException::throughWhereNotSupported($relation);
 		}
-		$origin = $relation->getOrigin();
+		$relationPath = $relation->getRelationPath();
 
-		return [$origin->resolveStep(0), $origin->resolveStep(1)];
+		return [$relationPath->resolveStep(0), $relationPath->resolveStep(1)];
 	}
 
 	private function throughJoinName(RelationRef $relation, SelectQuery $query): string
