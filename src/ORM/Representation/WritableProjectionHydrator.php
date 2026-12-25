@@ -19,9 +19,7 @@ use ON\Data\ORM\Persistence\Session;
 use ON\Data\ORM\Representation\Sync\RepresentationReader;
 use ON\Data\ORM\Write\EntityRef;
 use ON\Data\ORM\Write\WriteIntent;
-use ON\Data\Query\Relation\RelationRef;
 use ON\Data\Query\Result\FetchedRow;
-use ON\Data\Query\SelectQuery;
 use function ON\Data\Record\extractKeyTuple;
 use ON\Data\Record\ReadBatch;
 use ON\Data\Record\Record;
@@ -44,7 +42,6 @@ final readonly class WritableProjectionHydrator
 	 * @param list<FetchedRow> $rows
 	 */
 	public function track(
-		SelectQuery $query,
 		RepresentationSchema $schema,
 		array $rows,
 		array $observations,
@@ -61,8 +58,6 @@ final readonly class WritableProjectionHydrator
 		$records = $batch->publish();
 		unset($batch);
 
-		$coverage = [];
-		$this->collectCoverage($query, $schema, $coverage);
 		$resolve = static function (FetchedRow $row, int|string $key) use ($slots, $records): ?Record {
 			$slot = $slots[spl_object_id($row)][$key] ?? null;
 
@@ -70,7 +65,7 @@ final readonly class WritableProjectionHydrator
 		};
 		foreach ($rows as $row) {
 			$object = $row->object ?? throw new RuntimeException('Writable result requires a mapped object.');
-			$this->hydrateObject($object, $schema, $row, $coverage, $resolve);
+			$this->hydrateObject($object, $schema, $row, $resolve);
 		}
 	}
 
@@ -113,19 +108,6 @@ final readonly class WritableProjectionHydrator
 		}
 	}
 
-	/** @param array<int, RelationCoverage> $coverage Per-execution evidence for each projected relation. */
-	private function collectCoverage(SelectQuery|RelationRef $level, RepresentationSchema $schema, array &$coverage): void
-	{
-		foreach ($schema->getRelations() as $relation) {
-			$ref = $level->findRelationRef($relation->getPath());
-			if ($ref === null || ! $relation->hasFixedSchema()) {
-				continue;
-			}
-			$coverage[spl_object_id($relation)] = $ref->getLoadKnowledge();
-			$this->collectCoverage($ref, $relation->getRelatedSchema(), $coverage);
-		}
-	}
-
 	/**
 	 * Adoção externa (spec v0.3 §2.2):
 	 * - Vincula apenas por identidade (RecordStore::identify), SEM importar atributos externos como confirmados;
@@ -146,18 +128,16 @@ final readonly class WritableProjectionHydrator
 
 	/**
 	 * @param null|Closure(FetchedRow, int|string): ?Record $resolve
-	 * @param array<int, RelationCoverage>|null $loads Absent for external adoption.
 	 */
 	private function hydrateObject(
 		object $representation,
 		RepresentationSchema $schema,
 		?FetchedRow $row = null,
-		?array $loads = null,
 		?Closure $resolve = null,
 		?Key $explicitRootKey = null,
 		?RepresentationSource $occurrenceSource = null,
 	): TrackedRepresentation {
-		if ($loads !== null && $row === null) {
+		if ($resolve !== null && $row === null) {
 			throw new RuntimeException("Missing fetched row for '{$schema->getCollectionName()}'.");
 		}
 		$existing = $this->session->representations->trackedOf($representation);
@@ -234,41 +214,23 @@ final readonly class WritableProjectionHydrator
 			$children = $row?->relations[$relPath] ?? null;
 			$childSchema = $relSchema->getRelatedSchema();
 			$childOccurrenceSource = $row !== null ? $relSchema->getOccurrenceSource() : null;
-			$coverage = $loads[spl_object_id($relSchema)] ?? RelationCoverage::Unknown;
+			$coverage = $row?->coverage[$relPath] ?? RelationCoverage::Unknown;
 
 			if ($relSchema->isMany()) {
 				$items = is_array($properties[$relPath]) ? $properties[$relPath] : [];
 				$childRecords = [];
 				$memberClass = null;
-				$byObject = [];
-				foreach ($children ?? [] as $child) {
-					if ($child->object === null || isset($byObject[spl_object_id($child->object)])) {
-						throw new RuntimeException("Writable relation '{$relPath}' needs distinct objects for different fetched sources.");
-					}
-					$byObject[spl_object_id($child->object)] = $child;
-				}
-				if ($row !== null && count($items) !== count($byObject)) {
-					throw new RuntimeException("Writable relation '{$relPath}' must retain all mapped items.");
-				}
-				foreach ($items as $item) {
+				$ordered = $row?->childrenFor($relPath, $items);
+				foreach ($items as $key => $item) {
 					if (! is_object($item)) {
-						if ($row !== null) {
-							throw new RuntimeException("Writable relation '{$relPath}' requires mapped objects.");
-						}
-
 						continue;
 					}
-					$id = spl_object_id($item);
-					$childRow = $byObject[$id] ?? null;
-					unset($byObject[$id]);
-					if ($row !== null && $childRow === null) {
-						throw new RuntimeException("Writable relation '{$relPath}' must retain each mapped object exactly once.");
-					}
+					$childRow = $ordered[$key] ?? null;
 					if ($row === null && $this->shouldDeferUnidentifiedChild($item, $childSchema)) {
 						continue;
 					}
 					$memberClass ??= $item::class;
-					$child = $this->hydrateObject($item, $childSchema, $childRow, $loads, $resolve, occurrenceSource: $childOccurrenceSource);
+					$child = $this->hydrateObject($item, $childSchema, $childRow, $resolve, occurrenceSource: $childOccurrenceSource);
 					$childRecords[] = $child->rootRecord();
 				}
 				if ($coverage === RelationCoverage::Unknown && $childRecords !== []) {
@@ -295,7 +257,7 @@ final readonly class WritableProjectionHydrator
 			$deferredSingular = $row === null && is_object($targetObj)
 				&& $this->shouldDeferUnidentifiedChild($targetObj, $childSchema);
 			$targetRec = (is_object($targetObj) && ! $deferredSingular)
-				? $this->hydrateObject($targetObj, $childSchema, $children, $loads, $resolve, occurrenceSource: $childOccurrenceSource)->rootRecord()
+				? $this->hydrateObject($targetObj, $childSchema, $children, $resolve, occurrenceSource: $childOccurrenceSource)->rootRecord()
 				: null;
 			if ($targetRec !== null && $coverage === RelationCoverage::Unknown) {
 				$coverage = RelationCoverage::Full;

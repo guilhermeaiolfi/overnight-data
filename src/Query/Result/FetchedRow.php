@@ -7,6 +7,7 @@ namespace ON\Data\Query\Result;
 use Closure;
 use ON\Data\Mapper\MappingNode;
 use ON\Data\Schema\FieldNode;
+use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RepresentationSchema;
 use RuntimeException;
 
@@ -19,11 +20,13 @@ final class FetchedRow
 	/**
 	 * @param array<int|string, array<string, mixed>> $sources Logical fields by structural source key.
 	 * @param array<string, self|list<self>|null> $relations
+	 * @param array<string, RelationLoadKnowledge> $coverage
 	 */
 	public function __construct(
 		public readonly array $sources,
 		public readonly array $relations = [],
 		public ?object $object = null,
+		public readonly array $coverage = [],
 	) {
 	}
 
@@ -52,6 +55,37 @@ final class FetchedRow
 				$item->object = $object;
 			}
 		};
+	}
+
+	/**
+	 * Match by instance within this parent and relation. A constructor can change
+	 * keys or order, but cannot invent a source or move one from another owner.
+	 *
+	 * @return array<array-key, self>
+	 */
+	public function childrenFor(string $path, array $items): array
+	{
+		$byObject = [];
+		foreach ($this->relations[$path] ?? [] as $child) {
+			if ($child->object === null || isset($byObject[spl_object_id($child->object)])) {
+				throw new RuntimeException("Writable relation '{$path}' needs distinct objects for different fetched sources.");
+			}
+			$byObject[spl_object_id($child->object)] = $child;
+		}
+		if (count($items) !== count($byObject)) {
+			throw new RuntimeException("Writable relation '{$path}' must retain all mapped items.");
+		}
+		$ordered = [];
+		foreach ($items as $key => $object) {
+			if (! is_object($object) || ! isset($byObject[spl_object_id($object)])) {
+				throw new RuntimeException("Writable relation '{$path}' must retain each mapped object exactly once.");
+			}
+			$id = spl_object_id($object);
+			$ordered[$key] = $byObject[$id];
+			unset($byObject[$id]);
+		}
+
+		return $ordered;
 	}
 
 	/**

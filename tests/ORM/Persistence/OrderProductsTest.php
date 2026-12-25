@@ -45,14 +45,17 @@ final class OrderProductsTest extends TestCase
 		self::assertSame([2, 99], array_column($db->fetchAll('SELECT qty FROM order_items WHERE order_id=1 ORDER BY slot'), 'qty'));
 	}
 
-	public function testConstructorCannotReplaceAnItemWithAnUnmappedCopy(): void
+	#[TestWith([CopyingOrder::class])]
+	#[TestWith([FilteringOrder::class])]
+	#[TestWith([DuplicatingOrder::class])]
+	public function testConstructorMustKeepEveryMappedItemExactlyOnce(string $class): void
 	{
 		[$orders, $session] = $this->fixture(writable: true);
 		$orders->products->select('name', 'quantity');
 
 		try {
-			$orders->to(CopyingOrder::class)->writable($session)->fetchOne(1);
-			self::fail('A clone has no fetched source.');
+			$orders->to($class)->writable($session)->fetchOne(1);
+			self::fail('Changing the mapped set must fail tracking.');
 		} catch (RuntimeException $error) {
 			self::assertStringContainsString('products', $error->getMessage());
 		}
@@ -766,5 +769,21 @@ final class CopyingOrder
 	public function __construct(#[MapCollection(ProductDto::class)] public array $products)
 	{
 		$this->products[0] = clone $products[0];
+	}
+}
+
+final class FilteringOrder
+{
+	public function __construct(#[MapCollection(ProductDto::class)] public array $products)
+	{
+		array_pop($this->products);
+	}
+}
+
+final class DuplicatingOrder
+{
+	public function __construct(#[MapCollection(ProductDto::class)] public array $products)
+	{
+		$this->products[1] = $products[0];
 	}
 }

@@ -101,6 +101,7 @@ final class RelationObservationTest extends TestCase
 			['' => ['title' => 'B', 'id' => 20]],
 		], array_column($fetched[0]->relations['posts'], 'sources'));
 		self::assertSame([], $objects[2]->posts);
+		self::assertSame(RelationLoadKnowledge::Full, $fetched[2]->coverage['posts']);
 		self::assertCount(1, $observations);
 		self::assertSame([
 			['id' => 10, 'authorId' => 1],
@@ -123,7 +124,8 @@ final class RelationObservationTest extends TestCase
 		$query->select($query->name)->orderBy($query->id->asc());
 		$query->posts->select('title')->where($query->posts->id->eq(20));
 
-		[$objects, , $observations] = $this->observe($query);
+		[$objects, $fetched, $observations] = $this->observe($query);
+		self::assertSame(RelationLoadKnowledge::Partial, $fetched[2]->coverage['posts']);
 
 		self::assertSame([['B'], [], []], array_map(static fn (stdClass $owner) => array_column($owner->posts, 'title'), $objects));
 		self::assertSame([['id' => 20, 'authorId' => 1]], $observations['posts']['rows']);

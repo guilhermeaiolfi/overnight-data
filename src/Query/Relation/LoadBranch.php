@@ -9,6 +9,7 @@ use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Query\Exception\LoadRuntimeException;
 use ON\Data\Query\QuerySourceInterface;
 use ON\Data\Query\SelectQuery;
+use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RepresentationSchema;
 
 abstract class LoadBranch
@@ -23,6 +24,9 @@ abstract class LoadBranch
 	 * @var list<RelationLoadBranch>
 	 */
 	private array $children = [];
+
+	/** @var array<string, RelationLoadKnowledge>|null */
+	private ?array $coverage = null;
 
 	/**
 	 * @var array<string, true>
@@ -206,6 +210,20 @@ abstract class LoadBranch
 	public function getChildren(): array
 	{
 		return $this->children;
+	}
+
+	/** @return array<string, RelationLoadKnowledge> Includes selected relations with no matching children. */
+	public function relationCoverage(): array
+	{
+		if ($this->coverage === null) {
+			$this->coverage = [];
+			foreach ($this->children as $child) {
+				$ref = $child->getRelationRef();
+				$this->coverage[$ref->getName()] = $ref->getLoadKnowledge();
+			}
+		}
+
+		return $this->coverage;
 	}
 
 	/**
@@ -405,5 +423,6 @@ abstract class LoadBranch
 	protected function addChild(RelationLoadBranch $child): void
 	{
 		$this->children[] = $child;
+		$this->coverage = null;
 	}
 }

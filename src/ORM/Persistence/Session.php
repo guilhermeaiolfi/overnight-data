@@ -256,7 +256,7 @@ final class Session implements Hooks, WritableResultHandler
 		$schema->assertWritable();
 		$this->bindCollection($schema->getCollection());
 		$this->records->atomic(fn () => $this->representations->atomicRead(
-			fn () => $this->hydrator->track($query, $schema, $rows, $observations),
+			fn () => $this->hydrator->track($schema, $rows, $observations),
 		));
 	}
 

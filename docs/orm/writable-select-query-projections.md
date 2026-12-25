@@ -32,7 +32,7 @@ $user->profileName
   -> profiles#5.name
 ```
 
-The public object does not need to expose `profile_id`. When writable assembly runs, it writes the hidden source id (`profile.id`) into the logical source values that `track()` receives without exposing it on public array or object results.
+The public object does not need to expose `profile_id`. When writable assembly runs, it writes the hidden source id (`profile.id`) onto the identity overlay that `track()` receives without exposing it on public array or object results.
 
 When a writable projection is created by `SelectQuery`, the query is the field-target declaration.
 
@@ -41,7 +41,7 @@ Writable export requirements:
 - `to(stdClass::class)` or `to(MutableDto::class)` (concrete, non-readonly, mutable public properties)
 - an explicit `Session` is required (`Session` implements `WritableResultHandler`; that is the Query↔ORM bridge)
 - the returned object is what Session tracks (same identity)
-- **identity comes from the executed read**. Writable queries fetch required primary keys privately. A missing required identity fails the read even when the DTO supplies a default id.
+- **identity must be in the identity overlay** — select the collection primary key (copied onto the overlay), or use a shape that already loads it (for example a flattened related field whose assemble backfills a hidden source id). `writable()` does not add identity columns. Results without identity are never tracked
 - hydration and sync use the session's Mapper gateway to read scalar fields and relations. Hydration captures visible scalar baselines, and sync reads current values
 - selection aliases and schema paths must match the names exposed by the Mapper. `MapFrom` can match the alias during export, and `MapTo` or a custom mapper can expose the alias during reads
 - `map($object, gateway: $gateway)->shallow()->to([])` reads one object level and preserves nested values as written. The session tracks the exact object instances exposed as `ONE` targets and `MANY` items
@@ -92,7 +92,7 @@ $user->profileName
 
 `flush()` updates `profiles.name`, not `users.name`.
 
-The query/projection adopter needs source identity to resolve `profiles#5`. Flattened related fields get implicit source primary-key paths such as `profile.id`. Writable assembly fetches those columns into the corresponding fetched source. Tracking throws if the executed result lacks a required identity.
+The query/projection adopter needs source identity to resolve `profiles#5`. Flattened related fields get implicit source primary-key paths such as `profile.id`. Writable assembly fetches those columns into the identity overlay. Tracking throws if the executed result lacks a required identity.
 
 ## Nested flattened related field
 

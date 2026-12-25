@@ -41,6 +41,12 @@ Database → record meaning → user-facing object. Tracking is optional until t
 | R9 | Materialize the user-facing representation | Callers want arrays, `stdClass`, or DTOs — not a raw bag of columns. |
 | R10 | If writable: snapshot identity, values, and relation completeness on that same object | Without a baseline and load-knowledge (including restricted scope visibility), later sync cannot tell user-changed from never-loaded, or this object from a newer write of the same record. The object is not the source of truth — the snapshot is. |
 
+### Where a read ends
+
+- A plain `select('id', 'name')->fetchAll()` returns arrays directly. A nested selection first uses `RelationOutputProcessor` to group fields, render child lists, and keep private keys out of the result.
+- `to(Order::class)` maps the public values to DTOs. These objects need no session.
+- `to(Order::class)->writable($session)` also retains the logical values, exact mapped object and load coverage for each selected item. Two items can share the same product values and still have different quantities. The session merges these values with loader evidence in `ReadBatch`. It publishes each record once and attaches `TrackedRepresentation` to each mapped object in one atomic operation. If attachment fails, neither the new values nor the attachments survive.
+
 ## Writes
 
 Intent → tracked records → relation effects → commands → storage. `update` / `create` declare lifecycle. `flush()` admits explicitly staged work, synchronizes tracked objects, then writes; `sync()` can perform admission and synchronization earlier without writing.
