@@ -14,6 +14,39 @@ use RuntimeException;
 
 final class AtomicRecordStoreTest extends TestCase
 {
+	public function testFindByKeepsCollectionOrderAcrossUpdatesAndRollback(): void
+	{
+		$definitions = new Definitions();
+		$items = $definitions->collection('items')->primaryKey('id');
+		$items->field('id', 'int');
+		$items->field('owner', 'int');
+		$items->field('name', 'string');
+		$items = $definitions->build()->getCollection('items');
+		$store = new RecordStore();
+		$first = $store->ingest($items, ['id' => 2, 'owner' => 7]);
+		$second = $store->ingest($items, ['id' => 1, 'owner' => 7]);
+		$members = fn () => $store->findBy($items, ['owner'], [7]);
+		self::assertSame([$first, $second], $members());
+
+		$store->ingest($items, ['id' => 2, 'name' => 'updated']);
+		self::assertSame([$first, $second], $members());
+		$store->ingest($items, ['id' => 2, 'owner' => 8]);
+		self::assertSame([$second], $members());
+		$store->ingest($items, ['id' => 2, 'owner' => 7]);
+		self::assertSame([$first, $second], $members());
+
+		try {
+			$store->atomic(static fn () => throw new RuntimeException('rollback'));
+		} catch (RuntimeException $error) {
+			self::assertSame('rollback', $error->getMessage());
+		}
+		self::assertSame([$first, $second], $members());
+
+		$store->evict($first);
+		$store->ingest($items, ['id' => 2], $first);
+		self::assertSame([$second, $first], $members());
+	}
+
 	public function testFullEmptySliceEvictsByAliasOfCompositePrimaryKey(): void
 	{
 		$definitions = new Definitions();

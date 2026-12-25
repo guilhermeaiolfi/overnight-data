@@ -8,6 +8,8 @@ Query projections are sealed after compilation. Edit the selection and call `pro
 
 ## Logical ORM payloads
 
+`RecordStore::findBy()` now preserves collection insertion order across updates and rollback. Use explicit query ordering for presentation.
+
 Use definition field names in create, update, bulk payloads, command hooks and outcome rows. For a field named publishedAt stored as published_at, use publishedAt throughout the ORM. Explicit SQL expressions still use storage columns.
 
 Conflicting assignments to logical aliases of one column now fail before a write. Supply one value or matching values for all supplied aliases.
