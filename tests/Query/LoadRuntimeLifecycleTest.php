@@ -78,6 +78,46 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		self::assertCount(3, $mapping->getExpressionsForQuery($branch->getQuery()));
 	}
 
+	public function testIntermediateSourceUsesItsOwnColumnsEvenWhenLogicalFieldsOverlap(): void
+	{
+		$definitions = new Definitions();
+		$posts = $definitions->collection('posts')->primaryKey('id');
+		$posts->field('id', 'int');
+		$posts->manyToMany('tags', 'tags')->innerKey('id')->outerKey('id')
+			->through('links')->innerKey('post')->outerKey('tag')->expose('position');
+		$definitions->collection('tags')->primaryKey('id')->field('id', 'int');
+		$links = $definitions->collection('links')->primaryKey('id');
+		$links->field('id', 'int');
+		$links->field('post', 'int');
+		$links->field('tag', 'int');
+		$links->field('position', 'int');
+		$registry = $definitions->build();
+		$query = new SelectQuery($registry->getCollection('posts'));
+		$tags = $query->tags;
+		$tags->select('id', $tags->position->as('rank'));
+		$schema = $query->projection()->getRelation('tags')->getRelatedSchema();
+		$branch = new RelationLoadBranch($tags, new RootLoadBranch($query), $tags->getLoader());
+		$branch->setRepresentationSchema($schema);
+		$target = new SelectQuery($tags->getCollection());
+		$runtime = new LoadRuntime($query, new LifecycleExecutor());
+		$runtime->setQueryContext($branch, $target, $target);
+		$read = $runtime->mapIntermediate($branch, 0, $target->join($registry->getCollection('links')));
+		$mapping = $runtime->getFetchMapping();
+		$mapping->planBranch($branch, $schema);
+		$columns = $mapping->columnsFor($branch, $schema->getField('rank')->getSourcePathKey());
+		$values = ['id' => 55, 'post' => 9, 'tag' => 4, 'position' => 3];
+		$row = [$branch->getColumns()['id'] => 4];
+		foreach ($values as $name => $value) {
+			$row[$columns[$name]] = $value;
+		}
+		self::assertCount(5, $mapping->getExpressionsForQuery($target));
+		self::assertSame(['id' => 4], $branch->extractRow($row));
+		self::assertEquals($values, $read($row));
+
+		$this->expectException(RelationLoaderException::class);
+		$runtime->mapIntermediate($branch, 0, $target->join($registry->getCollection('posts')));
+	}
+
 	public function testRelationLoadBranchNoLongerKeepsLegacySelectionOrParserProperties(): void
 	{
 		$reflection = new ReflectionClass(RelationLoadBranch::class);

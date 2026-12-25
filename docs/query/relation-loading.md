@@ -218,7 +218,9 @@ $users->posts
 
 That means "top 3 posts per user", not "top 3 posts total".
 
-Built-in `M2M` loading joins the through table inside the separate target query, selects only the through inner key as an auxiliary SQL column via `$runtime->selectAuxiliaryColumn()`, and registers a collector via `$runtime->collectWith()` that attaches each target record directly to matching parent records. Internal through fields are never exposed in the final array result.
+Built-in `M2M` loading joins the through table inside the separate target query. The loader binds the join to step zero with `$readMembership = $runtime->mapIntermediate($branch, 0, $throughSource)`. `FetchMapping` assigns SQL aliases to the fields of each source independently. It selects the owner correlation fields and adds identity and link fields when the session observes the record or the projection uses the membership. Selecting a field several times reuses its SQL column.
+
+The collector calls `$readMembership($row)` to read logical pivot values and record observations when enabled. The loader correlates the owner and attaches the shared tag, preserving a separate occurrence when the caller selects membership fields. Only the requested fields appear in the output.
 
 ## Execution Model
 

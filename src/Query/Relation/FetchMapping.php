@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace ON\Data\Query\Relation;
 
+use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Expression\AliasedExpression;
 use ON\Data\Query\Expression\ValueExpressionInterface;
 use ON\Data\Query\QuerySourceInterface;
@@ -40,18 +41,10 @@ final class FetchMapping
 	 */
 	private array $expressionsByQuery = [];
 
-	/**
-	 * Own-field dedup: [branchId][fieldName] => sqlAlias.
-	 *
-	 * @var array<int, array<string, string>>
-	 */
-	private array $ownFieldAliases = [];
+	/** @var array<int, array<string, QuerySourceInterface>> SQL sources by branch and intermediate role. */
+	private array $sources = [];
 
-	/**
-	 * Branch extraction map: [branchId][valueKey] => sqlAlias.
-	 *
-	 * @var array<int, array<string, string>>
-	 */
+	/** @var array<int, array<string, array<string, string>>> Branch, source path, logical key → SQL alias. */
 	private array $columnsByBranch = [];
 
 	/**
@@ -97,13 +90,12 @@ final class FetchMapping
 		$branch->setFetchMapping($this);
 
 		foreach ($branch->getRequiredFieldNames() as $fieldName) {
-			$this->ensureOwnField($branch, $fieldName);
+			$this->ensureField($branch, $fieldName);
 		}
 	}
 
 	/**
-	 * Allocate an auxiliary SQL column on a query (for example M2M through-table
-	 * keys) without adding it to the branch's value extraction map.
+	 * Allocate a loader expression without adding it to any record.
 	 */
 	public function allocateColumn(SelectQuery $query, ValueExpressionInterface $expression): string
 	{
@@ -142,9 +134,9 @@ final class FetchMapping
 	 *
 	 * @return array<string, string>
 	 */
-	public function columnsFor(LoadBranch $branch): array
+	public function columnsFor(LoadBranch $branch, string $sourceKey = ''): array
 	{
-		return $this->columnsByBranch[spl_object_id($branch)] ?? [];
+		return $this->columnsByBranch[spl_object_id($branch)][$sourceKey] ?? [];
 	}
 
 	/**
@@ -153,11 +145,11 @@ final class FetchMapping
 	 * @param array<string, mixed> $sqlRow
 	 * @return array<string, mixed>
 	 */
-	public function extractRow(LoadBranch $branch, array $sqlRow, bool $includeMissingAsNull = true): array
+	public function extractRow(LoadBranch $branch, array $sqlRow, bool $includeMissingAsNull = true, string $sourceKey = ''): array
 	{
 		$values = [];
 
-		foreach ($this->columnsFor($branch) as $valueKey => $sqlAlias) {
+		foreach ($this->columnsFor($branch, $sourceKey) as $valueKey => $sqlAlias) {
 			if (! $includeMissingAsNull && ! array_key_exists($sqlAlias, $sqlRow)) {
 				continue;
 			}
@@ -197,7 +189,8 @@ final class FetchMapping
 
 		if ($sourcePath !== []) {
 			if ($branch instanceof RelationLoadBranch && RepresentationSource::isIntermediate($branch->getRelationRef()->getRelationPath(), $sourcePath)) {
-				// The loader supplies this record per occurrence, outside the shared target row.
+				$this->ensureField($branch, $fieldName, $field->getSourcePathKey());
+
 				return;
 			}
 			$child = $this->loadedToOneChild($branch, $sourcePath);
@@ -216,7 +209,7 @@ final class FetchMapping
 			$alias = $this->nextSqlAlias();
 			$valueKey = '@' . $alias;
 			$this->recordExpression($branch->getQuery(), $alias, $source->field($fieldName));
-			$this->columnsByBranch[spl_object_id($branch)][$valueKey] = $alias;
+			$this->columnsByBranch[spl_object_id($branch)][''][$valueKey] = $alias;
 			$this->pathBindings[spl_object_id($branch)][$path] = [
 				'valueKey' => $valueKey,
 				'childPath' => null,
@@ -225,7 +218,7 @@ final class FetchMapping
 			return;
 		}
 
-		$this->ensureOwnField($branch, $fieldName);
+		$this->ensureField($branch, $fieldName);
 		$this->pathBindings[spl_object_id($branch)][$path] = [
 			'valueKey' => $fieldName,
 			'childPath' => null,
@@ -257,27 +250,39 @@ final class FetchMapping
 		$alias = $this->nextSqlAlias();
 		$valueKey = '@' . $alias;
 		$this->recordExpression($branch->getQuery(), $alias, $rebound);
-		$this->columnsByBranch[spl_object_id($branch)][$valueKey] = $alias;
+		$this->columnsByBranch[spl_object_id($branch)][''][$valueKey] = $alias;
 		$this->pathBindings[spl_object_id($branch)][$path] = [
 			'valueKey' => $valueKey,
 			'childPath' => null,
 		];
 	}
 
-	private function ensureOwnField(LoadBranch $branch, string $fieldName): string
+	/** @param list<string> $required Logical correlation and observation inputs. */
+	public function bindIntermediate(RelationLoadBranch $branch, int $step, QuerySourceInterface $source, array $required): string
 	{
-		$branchId = spl_object_id($branch);
-
-		if (isset($this->ownFieldAliases[$branchId][$fieldName])) {
-			return $this->ownFieldAliases[$branchId][$fieldName];
+		$path = RepresentationSource::pathForStep($branch->getRelationRef()->getRelationPath(), $step);
+		$sourceKey = RepresentationFieldSchema::sourcePathKey($path);
+		$id = spl_object_id($branch);
+		if ($sourceKey === '' || $source->getQuery() !== $branch->getQuery() || isset($this->sources[$id][$sourceKey])) {
+			throw new RelationLoaderException("Invalid or duplicate intermediate source at step '{$step}'.");
+		}
+		$this->sources[$id][$sourceKey] = $source;
+		foreach ($required as $field) {
+			$this->ensureField($branch, $field, $sourceKey);
 		}
 
-		$alias = $this->nextSqlAlias();
-		$this->recordExpression($branch->getQuery(), $alias, $branch->getSource()->field($fieldName));
-		$this->ownFieldAliases[$branchId][$fieldName] = $alias;
-		$this->columnsByBranch[$branchId][$fieldName] = $alias;
+		return $sourceKey;
+	}
 
-		return $alias;
+	private function ensureField(LoadBranch $branch, string $fieldName, string $sourceKey = ''): void
+	{
+		$id = spl_object_id($branch);
+		if (isset($this->columnsByBranch[$id][$sourceKey][$fieldName])) {
+			return;
+		}
+		$source = $sourceKey === '' ? $branch->getSource()
+			: $this->sources[$id][$sourceKey] ?? throw new RelationLoaderException("Missing intermediate source '{$sourceKey}'.");
+		$this->columnsByBranch[$id][$sourceKey][$fieldName] = $this->allocateColumn($branch->getQuery(), $source->field($fieldName));
 	}
 
 	/**

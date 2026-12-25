@@ -49,7 +49,16 @@ final class RelationFieldTest extends TestCase
 		$pdo->statements = [];
 		self::assertSame([['name' => 'PHP', 'position' => 1]], $query->fetchOne(1)['tags']);
 		$flat = $pdo->statements;
-		self::assertStringContainsString('sort_position', implode(' ', $flat));
+		self::assertSame(1, substr_count(implode(' ', $flat), 'sort_position'));
+		$pdo->statements = [];
+		$tags = $query->tags;
+		$tags->select('name', $tags->position->as('rank'), new ObjectNode('details', 'position'));
+		self::assertSame([['name' => 'PHP', 'rank' => 1, 'details' => ['position' => 1]]], $query->fetchOne(1)['tags']);
+		self::assertSame($flat, $pdo->statements);
+		$pdo->statements = [];
+		$tags->select('name');
+		$query->fetchOne(1);
+		self::assertStringNotContainsString('sort_position', implode(' ', $pdo->statements));
 		foreach (['@', 'membership'] as $key) {
 			$pdo->statements = [];
 			$query->tags->select('name', new ObjectNode($key, 'position'));

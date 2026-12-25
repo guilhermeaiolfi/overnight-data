@@ -16,6 +16,7 @@ use ON\Data\Query\Exception\RelationSelectionException;
 use ON\Data\Query\Expression\FieldRef;
 use ON\Data\Query\Expression\StarExpression;
 use ON\Data\Query\Expression\ValueExpressionInterface;
+use ON\Data\Query\Join;
 use ON\Data\Query\QuerySourceInterface;
 use ON\Data\Query\Result\ObservedWritableResultHandler;
 use ON\Data\Query\Schema\QueryRepresentationSchemaCompiler;
@@ -379,6 +380,35 @@ final class LoadRuntime
 		?RelationRef $queryLocalRelation = null,
 	): void {
 		$branch->setQueryContext($query, $source, $queryLocalRelation);
+	}
+
+	/**
+	 * Bind a join to its structural role. The reader returns logical fields for this occurrence.
+	 *
+	 * @return Closure(array<string, mixed>): array<string, mixed>
+	 */
+	public function mapIntermediate(RelationLoadBranch $branch, int $step, Join $source): Closure
+	{
+		$path = $branch->getRelationRef()->getRelationPath();
+		$link = $path->resolveStep($step);
+		if ($source->getCollection() !== $link->target) {
+			throw new RelationLoaderException("Join does not match the collection at relation step '{$step}'.");
+		}
+		$required = $link->keys->getRightFields();
+		$identity = $link->target->hasPrimaryKey() ? $link->target->getPrimaryKey() : $required;
+		if ($this->observe || $branch->sourceAt($step) !== null) {
+			$required = $path->observationFields($step);
+		}
+		$key = $this->mapping->bindIntermediate($branch, $step, $source, $required);
+
+		return function (array $row) use ($branch, $link, $key, $identity): array {
+			$values = $this->mapping->extractRow($branch, $row, includeMissingAsNull: false, sourceKey: $key);
+			if ($this->observe && KeyEncoder::extractTuple($identity, $values) !== null) {
+				$this->observeRow($branch, $link->target, $values);
+			}
+
+			return $values;
+		};
 	}
 
 	public function selectAuxiliaryColumn(

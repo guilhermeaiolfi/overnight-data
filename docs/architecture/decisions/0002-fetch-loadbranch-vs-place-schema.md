@@ -51,7 +51,18 @@ select()
 - When `SelectQuery::needsRowAssemble()` is true, `beginFetch()` compiles (or reuses) a path schema; assemble writes public scalars via `getPublicScalarPaths()` and identity overlay keys via Implicit/PK paths. `LoadRuntime` keeps those overlays beside public rows for writable `track()`; the fast path uses public rows as the overlay.
 - Plain own-field reads skip assemble and schema compile (executor keys already match paths).
 - Do not add a third path/fetch plan type. Fetch stays on `LoadBranch`; path stays on `RepresentationSchema`. Identity stays overlay arrays, not a per-row carrier type.
-- Deferred separately: `query($schema)` reopen ([`../proposals/0001-representation-schema-as-reusable-model.md`](../proposals/0001-representation-schema-as-reusable-model.md)).
+- `query($schema)` now reopens a reusable projection. It reconstructs the selections for a fresh query.
+
+## Reassessment after proposal 0004
+
+Keep presentation and fetch separate. The current implementation gives two concrete reasons.
+
+- [Membership projection tests](../../../tests/ORM/Persistence/RelationFieldTest.php) show that a flat name, an alias and an object group can all use the same SQL. One M2M branch maps both the destination and a membership. Multiple representation paths can share one selected column.
+- [Fetch isolation tests](../../../tests/Query/SelectQueryFetchIsolationTest.php) change a relation from join to separate loading while keeping the selection. The generated joins and the presence of owners without a match can change. A reusable shape alone cannot recover those execution choices.
+
+The diagram above predates `RelationPath` and `FetchMapping`. Today `LoadRuntime` builds branches from selected relation references. A loader binds SQL sources to those branches. `FetchMapping` reads the representation's field bindings and plans columns separately for each source. `ResultOccurrence` preserves membership identity alongside a shared destination record.
+
+The separation leaves room to reuse a bound projection directly. Reconstructing a selection list from a schema is an implementation choice. A replacement must still support later selection edits, expression rebinding, per-execution access checks and partial membership.
 
 ## References
 
