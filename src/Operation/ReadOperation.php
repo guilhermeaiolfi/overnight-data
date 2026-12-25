@@ -13,11 +13,12 @@ use ON\Data\Query\Expression\StarExpression;
 use ON\Data\Query\Join;
 use ON\Data\Query\QuerySourceInterface;
 use ON\Data\Query\Relation\RelationRef;
-use ON\Data\Query\Selection\RelationFieldSelection;
 use ON\Data\Query\Selection\SelectionItem;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Query\SourceMap;
 use ON\Data\Schema\ComputedNode;
+use ON\Data\Schema\FieldNode;
+use ON\Data\Schema\ObjectNode;
 use UnitEnum;
 
 /** @internal Gather references from the execution copy before ORM identity fields are added. */
@@ -91,23 +92,38 @@ final class ReadOperation
 		if (! $source instanceof Join) {
 			foreach ($source->getSelections() as $selection) {
 				$node = $selection->getExpression();
-				if ($source instanceof RelationRef && $node instanceof RelationFieldSelection) {
-					$field = $source->getOrigin()->exposedField($node->getPath());
-					if ($field === null) {
-						throw AccessDeniedException::forUser($this->execution->user);
+				$leaves = $node instanceof ObjectNode ? $node->leaves() : [$node];
+				foreach ($leaves as $leaf) {
+					if ($leaf instanceof ComputedNode) {
+						foreach ($leaf->inputs() as $field) {
+							foreach ($collection->getFieldAliases()[$field] ?? [$field] as $alias) {
+								$names[$alias] = true;
+							}
+						}
+
+						continue;
 					}
+					if (! $leaf instanceof FieldNode) {
+						continue;
+					}
+					$origin = $source instanceof RelationRef ? $source->getOrigin() : null;
+					$field = $leaf->bind($collection, $origin, $leaf->getPath());
 					$owner = $field->getCollection();
 					$name = $field->getFieldName();
-					$path = $field->getSourcePathKey();
-					$origins[$path] ??= [$owner, []];
-					foreach ($owner->getFieldAliases()[$name] ?? [$name] as $alias) {
-						$origins[$path][1][$alias] = true;
-					}
-				}
-				if ($node instanceof ComputedNode) {
-					foreach ($node->inputs() as $field) {
-						foreach ($collection->getFieldAliases()[$field] ?? [$field] as $alias) {
-							$names[$alias] = true;
+					$aliases = $owner->getFieldAliases()[$name] ?? [$name];
+					if ($field->isRootSource()) {
+						$names += array_fill_keys($aliases, true);
+					} elseif ($origin?->isIntermediateSource($field->getSourcePath())) {
+						$path = $field->getSourcePathKey();
+						$origins[$path] ??= [$owner, []];
+						$origins[$path][1] += array_fill_keys($aliases, true);
+					} else {
+						$related = $source;
+						foreach ($field->getSourcePath() as $segment) {
+							$related = $related->relation($segment);
+						}
+						foreach ($aliases as $alias) {
+							$this->field($related, $alias);
 						}
 					}
 				}

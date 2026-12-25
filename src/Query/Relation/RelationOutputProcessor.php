@@ -6,6 +6,7 @@ namespace ON\Data\Query\Relation;
 
 use ON\Data\Query\Exception\RelationSelectionException;
 use ON\Data\Schema\ComputedNode;
+use ON\Data\Schema\ObjectNode;
 use ON\Data\Schema\RepresentationFieldSchema;
 
 /**
@@ -259,8 +260,14 @@ final class RelationOutputProcessor
 		$public = [];
 		$identity = [];
 
+		$schema = $branch->getRepresentationSchema();
 		foreach ($publicPaths as $path) {
-			$this->assignPathValue($public, $branch, $record, $path, $sources);
+			$node = $schema->getNodes()[$path];
+			if ($node instanceof ObjectNode) {
+				$public[$path] = $this->projectObject($node, $path, $branch, $record, $sources);
+			} else {
+				$this->assignPathValue($public, $branch, $record, $path, $sources);
+			}
 		}
 
 		if (! $includeIdentity) {
@@ -273,48 +280,64 @@ final class RelationOutputProcessor
 
 		foreach ($branch->getRepresentationSchema()->getSources() as $source) {
 			foreach ($source->getPrimaryKeyPaths() as $path) {
-				if ($path === null || array_key_exists($path, $identity) || ! array_key_exists($path, $public)) {
+				if ($path === null || array_key_exists($path, $identity)) {
 					continue;
 				}
 
-				$identity[$path] = $public[$path];
+				if (array_key_exists($path, $public)) {
+					$identity[$path] = $public[$path];
+				} elseif ($schema->hasField($path)) {
+					$this->assignPathValue($identity, $branch, $record, $path, $sources);
+				}
 			}
 		}
 
 		return [$public, $identity];
 	}
 
-	/**
-	 * @param array<string, mixed> $item
-	 */
-	private function assignPathValue(array &$item, LoadBranch $branch, ResultRecord $record, string $path, array $sources): bool
+	private function projectObject(ObjectNode $node, string $prefix, LoadBranch $branch, ResultRecord $record, array $sources): array
 	{
-		$node = $branch->getRepresentationSchema()->getNodes()[$path] ?? null;
-		if ($sources !== [] && $node instanceof RepresentationFieldSchema && isset($sources[$node->getSourcePathKey()])) {
-			$item[$path] = $sources[$node->getSourcePathKey()][$node->getFieldName()];
+		$item = [];
+		foreach ($node->children as $name => $child) {
+			$path = $prefix . '.' . $name;
+			if ($child instanceof ObjectNode) {
+				$item[$name] = $this->projectObject($child, $path, $branch, $record, $sources);
+			} else {
+				$this->assignPathValue($item, $branch, $record, $path, $sources, $name);
+			}
+		}
 
-			return true;
+		return $item;
+	}
+
+	/** @param array<string, mixed> $item */
+	private function assignPathValue(array &$item, LoadBranch $branch, ResultRecord $record, string $path, array $sources, ?string $key = null): void
+	{
+		$key ??= $path;
+		$node = $branch->getRepresentationSchema()->getLeaves()[$path] ?? null;
+		if ($sources !== [] && $node instanceof RepresentationFieldSchema && isset($sources[$node->getSourcePathKey()])) {
+			$item[$key] = $sources[$node->getSourcePathKey()][$node->getFieldName()];
+
+			return;
 		}
 		if ($node instanceof ComputedNode) {
 			$inputs = [];
 			foreach ($node->inputs() as $name) {
 				$inputs[$name] = $record->values[$name];
 			}
-			$item[$path] = $node->evaluate($inputs);
+			$item[$key] = $node->evaluate($inputs);
 
-			return true;
+			return;
 		}
 
 		$binding = $branch->getFetchMapping()->resolvePath($branch, $path);
 
 		if ($binding === null) {
 			if (! $branch->hasQuery() && array_key_exists($path, $record->values)) {
-				$item[$path] = $record->values[$path];
-
-				return true;
+				$item[$key] = $record->values[$path];
 			}
 
-			return false;
+			return;
 		}
 
 		$valueKey = $binding['valueKey'];
@@ -324,21 +347,15 @@ final class RelationOutputProcessor
 			$fromChild = $this->scalarFromChildPath($branch, $record, $childPath, $valueKey);
 
 			if ($fromChild['found']) {
-				$item[$path] = $fromChild['value'];
-
-				return true;
+				$item[$key] = $fromChild['value'];
 			}
 
-			return false;
+			return;
 		}
 
 		if (array_key_exists($valueKey, $record->values)) {
-			$item[$path] = $record->values[$valueKey];
-
-			return true;
+			$item[$key] = $record->values[$valueKey];
 		}
-
-		return false;
 	}
 
 	/**

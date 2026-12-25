@@ -475,7 +475,7 @@ final class WriteIntent
 	/** @return array<string, mixed> */
 	private function extractRootValues(RepresentationReader $reader): array
 	{
-		$raw = is_array($this->data) ? $this->data : $reader->propertiesOf($this->data);
+		$raw = $reader->projectionValues($this->data, $this->schema);
 		if ($this->arrayRelations !== null) {
 			foreach (get_object_vars($this->arrayRelations) as $path => $_) {
 				unset($raw[$path]);
@@ -588,7 +588,7 @@ final class WriteIntent
 	 */
 	private function extractValuesForSourcePath(array $segments, RepresentationReader $reader): array
 	{
-		$raw = is_array($this->data) ? $this->data : $reader->propertiesOf($this->data);
+		$raw = $reader->projectionValues($this->data, $this->schema);
 		foreach ($this->schema?->getSources() ?? [] as $source) {
 			if ($source->getPath() === $segments) {
 				return ['collection' => $source->getCollection(), 'values' => RepresentationReader::sourceValues($source, $raw)];

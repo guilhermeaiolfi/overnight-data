@@ -83,7 +83,7 @@ final class Reconciler
 	 */
 	private function validateScalarFields(object $dto, RepresentationSchema $schema, array $records, array $changes, bool $created): void
 	{
-		if ($dto::class === stdClass::class) {
+		if ($dto::class === stdClass::class && ! $schema->hasObjects()) {
 			return;
 		}
 		foreach ($schema->getSources() as $source) {
@@ -94,11 +94,12 @@ final class Reconciler
 			$values = $changes[spl_object_id($record)];
 			foreach ($source->getFields() as $field) {
 				$path = $field->getPath();
-				$prop = $this->mappedScalarProperty($dto, $path);
+				[$target, $name] = $this->scalarTarget($dto, $schema, $path);
+				$prop = $target === null ? null : $this->mappedScalarProperty($target, $name);
 				if ($prop === null || (! $created && ! $field->isWritable())) {
 					continue;
 				}
-				$initialized = $prop->isInitialized($dto);
+				$initialized = $prop->isInitialized($target);
 				if (! $initialized && ! $field->isPublic()) {
 					continue;
 				}
@@ -107,7 +108,7 @@ final class Reconciler
 					continue;
 				}
 				$confirmed = PropertyAssignment::convert($prop, $values[$column]);
-				if ($prop->isReadOnly() && (! $initialized || $prop->getValue($dto) !== $confirmed)) {
+				if ($prop->isReadOnly() && (! $initialized || $prop->getValue($target) !== $confirmed)) {
 					throw new ReadonlyConflict($path);
 				}
 			}
@@ -138,7 +139,7 @@ final class Reconciler
 			}
 			$schema = $created->schema;
 			$tracked = new TrackedRepresentation($schema, ['' => $rec]);
-			$this->reconcileScalars($dto, $tracked, $reader->propertiesOf($dto), null, $evidence, $issues);
+			$this->reconcileScalars($dto, $tracked, $reader->projectionValues($dto, $schema), null, $evidence, $issues);
 			$representations->attach($dto, $tracked);
 			$createdDtoIds[spl_object_id($dto)] = true;
 		}
@@ -170,7 +171,7 @@ final class Reconciler
 			}
 
 			if ($reconcileScalars) {
-				$this->reconcileScalars($dto, $tracked, $reader->propertiesOf($dto), $publication->fields, $evidence, $issues);
+				$this->reconcileScalars($dto, $tracked, $reader->projectionValues($dto, $tracked->schema), $publication->fields, $evidence, $issues);
 			}
 
 			if (! $reconcileRelations) {
@@ -248,9 +249,13 @@ final class Reconciler
 					continue;
 				}
 				$path = $field->getPath();
-				$property = $this->mappedScalarProperty($dto, $path);
+				[$target, $name] = $this->scalarTarget($dto, $tracked->schema, $path);
+				if ($target === null) {
+					continue;
+				}
+				$property = $this->mappedScalarProperty($target, $name);
 				$present = array_key_exists($path, $props);
-				if (! $present && ! ($field->isPublic() && $property !== null && ! $property->isInitialized($dto))) {
+				if (! $present && ! ($field->isPublic() && $property !== null && ! $property->isInitialized($target))) {
 					continue;
 				}
 				$column = $field->getFieldName();
@@ -284,7 +289,7 @@ final class Reconciler
 							$record,
 						);
 					} else {
-						$issue = $this->assignProperty($dto, $path, $confirmed, $record, $property?->getName());
+						$issue = $this->assignProperty($target, $path, $confirmed, $record, $property?->getName() ?? $name);
 						if ($issue !== null) {
 							// Um valor que não entrou no DTO não deve produzir escrita no próximo flush.
 							$confirmed = $current;
@@ -737,29 +742,14 @@ final class Reconciler
 	{
 		// Adoção manual ou propriedades adicionadas pela aplicação podem divergir do schema.
 		$properties = get_object_vars($candidate);
-		$visibleCount = count($expected->getPublicScalarPaths());
+		$paths = array_fill_keys($expected->getPublicScalarPaths(), true);
 		foreach ($expected->getRelations() as $relation) {
 			if ($relation->isVisible()) {
-				++$visibleCount;
+				$paths[$relation->getPath()] = true;
 			}
 		}
-		if (count($properties) !== $visibleCount) {
-			return false;
-		}
 
-		foreach ($properties as $path => $_) {
-			if ($expected->hasField($path) && $expected->getField($path)->isPublic()) {
-				continue;
-			}
-			if ($expected->hasExpression($path)
-				|| ($expected->hasRelation($path) && $expected->getRelation($path)->isVisible())) {
-				continue;
-			}
-
-			return false;
-		}
-
-		return true;
+		return count($properties) === count($paths) && array_diff_key($properties, $paths) === [];
 	}
 
 	/** @return list<string> */
@@ -817,6 +807,25 @@ final class Reconciler
 		$pairs = $this->extractProjectedPairs($singular ? [$value] : $value, $representations);
 
 		return array_column($pairs, 1);
+	}
+
+	/** @return array{?object, string} */
+	private function scalarTarget(object $dto, RepresentationSchema $schema, string $path): array
+	{
+		if (! $schema->hasObjects() || isset($schema->getNodes()[$path])) {
+			return [$dto, $path];
+		}
+		$segments = explode('.', $path);
+		$name = array_pop($segments);
+		foreach ($segments as $segment) {
+			$property = $this->mappedScalarProperty($dto, $segment)?->getName() ?? $segment;
+			$dto = $dto->{$property} ?? null;
+			if (! is_object($dto)) {
+				return [null, $name];
+			}
+		}
+
+		return [$dto, $name];
 	}
 
 	private function mappedScalarProperty(object $dto, string $path): ?ReflectionProperty

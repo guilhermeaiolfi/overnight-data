@@ -158,7 +158,7 @@ final class Synchronizer
 			foreach ($representations->participating($observations) as $dto => ['tracked' => $tracked, 'includeRelations' => $includeRelations]) {
 				$rootRecord = $tracked->rootRecord();
 				$this->submissionPhase = $dtoPhases[spl_object_id($dto)] ?? 0;
-				$captured = $this->captureProjectionScalars($tracked, $rootRecord, $this->reader->propertiesOf($dto), $includeRelations);
+				$captured = $this->captureProjectionScalars($tracked, $rootRecord, $this->reader->projectionValues($dto, $tracked->schema), $includeRelations);
 				$this->submissionPhase = 0;
 				$observations->recordScalars($dto, $captured);
 
@@ -468,7 +468,7 @@ final class Synchronizer
 		$attachment = $item->createdDtoAttachment();
 		if ($attachment !== null) {
 			$dto = $attachment->dto;
-			$this->observeRootScalars($dto, $attachment->schema, $this->reader->propertiesOf($dto));
+			$this->observeRootScalars($dto, $attachment->schema, $this->reader->projectionValues($dto, $attachment->schema));
 		}
 		$obj = $item->targetObject();
 		if ($obj !== null && ! $item->isTrackedDtoUpdate()) {
@@ -935,7 +935,7 @@ final class Synchronizer
 	): Record {
 		$this->activeSession?->bindCollection($targetCol);
 
-		$props = $this->reader->propertiesOf($item);
+		$props = $this->reader->projectionValues($item, $childSchema);
 
 		[$scalars, $extraFieldBindings] = $this->extractDiscoveredScalars($targetCol, $childSchema, $props);
 

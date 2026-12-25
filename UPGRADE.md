@@ -4,6 +4,8 @@
 
 Dynamic relation reads now accept [explicit destination paths](docs/query/relation-loading.md#morphto). Custom dynamic loaders using `LoadRuntime::targetQuery()` receive a scoped query. Use `targetRows()` to iterate pairs of private identities and public results. A `ResultRecord` can carry the assembled destination projection in its second argument. Dynamic definitions can declare extra resolver inputs through `RelationResolverInputs`.
 
+[Object nodes](docs/orm/representation-schema.md#named-nodes) now group real fields. Existing grouped fields on writable DTOs participate in sync according to their source permissions. Keep read-only calculations in `ComputedNode`. `ObjectNode` no longer implements that interface. Use `FieldNode`, `CollectionNode` and `RootNode` to declare a reusable schema.
+
 M2M definitions can now [expose membership fields](docs/query/relation-loading.md#membership-fields). Use logical names and opt into writes with `expose('position', writable: true)`. Existing selections and default field visibility are unchanged.
 
 Query projections are sealed after compilation. Edit the selection and call `projection()` again to derive another shape. Manually constructed schemas remain editable. The [node guide](docs/orm/representation-schema.md#computed-nodes) explains how to select computed values and group fields.

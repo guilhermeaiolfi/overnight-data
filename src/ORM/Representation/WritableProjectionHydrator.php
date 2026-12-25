@@ -102,7 +102,7 @@ final readonly class WritableProjectionHydrator implements WritableResultHandler
 		$oid = spl_object_id($representation);
 		$existing = $this->session->representations->trackedOf($representation);
 		$visible = get_object_vars($representation);
-		$scalars = (new RepresentationReader($this->gateway))->propertiesOf($representation);
+		$scalars = (new RepresentationReader($this->gateway))->projectionValues($representation, $schema);
 
 		// Re-adoção / re-visita no mesmo objeto já rastreado: nunca apaga edições nem troca identidade silenciosamente!
 		if ($existing !== null) {
@@ -446,22 +446,14 @@ final readonly class WritableProjectionHydrator implements WritableResultHandler
 			return false;
 		}
 
-		$visible = get_object_vars($child);
+		$visible = (new RepresentationReader($this->gateway))->projectionValues($child, $childSchema);
 		$pkFields = $colDef->getPrimaryKey();
 		$pkPaths = $rootSource->getPrimaryKeyPaths();
 
 		$presentNonNull = 0;
 		foreach ($pkFields as $idx => $fieldName) {
 			$path = $pkPaths[$idx] ?? $fieldName;
-			$colName = $fieldName;
-			$val = null;
-			if (array_key_exists($path, $visible)) {
-				$val = $visible[$path];
-			} elseif (array_key_exists($fieldName, $visible)) {
-				$val = $visible[$fieldName];
-			} elseif (! $colDef->hasField($colName) && array_key_exists($colName, $visible)) {
-				$val = $visible[$colName];
-			}
+			$val = array_key_exists($path, $visible) ? $visible[$path] : ($visible[$fieldName] ?? null);
 			if ($val !== null) {
 				++$presentNonNull;
 			}

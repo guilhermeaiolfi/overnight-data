@@ -27,15 +27,54 @@ final class RepresentationSchema
 {
 	/** @var array<string, RepresentationNode> */
 	private array $nodes = [];
+	/** @var array<string, RepresentationNode> Bound leaves indexed by full public path, only for grouped schemas. */
+	private ?array $leaves = null;
+	private CollectionInterface $collection;
 	private bool $sealed = false;
 	/** @var list<RepresentationSource>|null */
 	private ?array $sourcesCache = null;
 	private bool $readOnly = false;
 
 	public function __construct(
-		private CollectionInterface $collection,
+		CollectionInterface|RootNode $collection,
 	) {
-		$collection->assertBuilt('RepresentationSchema');
+		$this->collection = $collection instanceof RootNode ? $collection->collection : $collection;
+		$this->collection->assertBuilt('RepresentationSchema');
+		if ($collection instanceof RootNode) {
+			$this->bindChildren($collection->children);
+		}
+	}
+
+	/** @param array<string, FieldNode|ObjectNode|CollectionNode|ComputedNode> $children */
+	private function bindChildren(array $children, ?RelationOrigin $origin = null): void
+	{
+		foreach ($children as $path => $node) {
+			if ($node instanceof CollectionNode) {
+				$relation = $node->relation;
+				$childOrigin = new RelationOrigin($relation);
+				$items = new self($childOrigin->resultCollection());
+				$items->bindChildren($node->children, $childOrigin);
+				$this->addRelation(new RepresentationRelationSchema(
+					$path,
+					$this->collection,
+					$relation->getName(),
+					$items,
+					origin: $childOrigin,
+				));
+			} elseif ($node instanceof ObjectNode) {
+				$this->addObject($node->named($path), $origin);
+			} elseif ($node instanceof FieldNode) {
+				$this->addField($node->bind($this->collection, $origin, $path));
+			} else {
+				if ($node->getPath() !== $path) {
+					throw new InvalidSchemaException("Computed node must declare path '{$path}'.");
+				}
+				$this->addComputed($node);
+			}
+		}
+		SchemaFields::assemblePrimaryKeyFields($this, $this->collection);
+		SchemaFields::assembleFlatSourcePrimaryKeys($this);
+		$this->seal();
 	}
 
 	public static function forPrimaryKey(CollectionInterface $collection): self
@@ -92,7 +131,7 @@ final class RepresentationSchema
 
 	public function hasField(string $path): bool
 	{
-		return ($this->nodes[$path] ?? null) instanceof RepresentationFieldSchema;
+		return ($this->getLeaves()[$path] ?? null) instanceof RepresentationFieldSchema;
 	}
 
 	public function getField(string $path): RepresentationFieldSchema
@@ -101,7 +140,7 @@ final class RepresentationSchema
 			throw new InvalidSchemaException(sprintf("Representation schema does not contain field path '%s'.", $path));
 		}
 
-		return $this->nodes[$path];
+		return $this->getLeaves()[$path];
 	}
 
 	/**
@@ -109,7 +148,7 @@ final class RepresentationSchema
 	 */
 	public function getFields(): array
 	{
-		return array_values(array_filter($this->nodes, static fn (RepresentationNode $node): bool => $node instanceof RepresentationFieldSchema));
+		return array_values(array_filter($this->getLeaves(), static fn (RepresentationNode $node): bool => $node instanceof RepresentationFieldSchema));
 	}
 
 	/**
@@ -319,7 +358,7 @@ final class RepresentationSchema
 
 	public function hasPath(string $path): bool
 	{
-		return isset($this->nodes[$path]);
+		return isset($this->nodes[$path]) || isset($this->leaves[$path]);
 	}
 
 	/**
@@ -341,14 +380,51 @@ final class RepresentationSchema
 		return $this->nodes;
 	}
 
+	/** @return array<string, RepresentationNode> */
+	public function getLeaves(): array
+	{
+		return $this->leaves ?? $this->nodes;
+	}
+
+	public function hasObjects(): bool
+	{
+		return $this->leaves !== null;
+	}
+
+	public function addObject(ObjectNode $object, ?RelationOrigin $origin = null): void
+	{
+		if (str_contains($object->getPath(), '.')) {
+			throw new InvalidSchemaException('Object names cannot contain dots.');
+		}
+		$leaves = $this->getLeaves();
+		foreach ($object->leaves() as $path => $node) {
+			if ($this->hasPath($path)) {
+				throw new InvalidSchemaException("Representation schema already contains path '{$path}'.");
+			}
+			if ($node instanceof FieldNode) {
+				$leaves[$path] = $node->bind($this->collection, $origin, $path);
+			} else {
+				$this->validateInputs($node);
+				$leaves[$path] = $node;
+			}
+		}
+		$this->append($object);
+		$this->leaves = $leaves;
+	}
+
 	public function addComputed(ComputedNode $node): void
+	{
+		$this->validateInputs($node);
+		$this->append($node);
+	}
+
+	private function validateInputs(ComputedNode $node): void
 	{
 		foreach ($node->inputs() as $name) {
 			if (! $this->collection->hasField($name)) {
 				throw new InvalidSchemaException("Unknown input '{$name}' for '{$node->getPath()}'.");
 			}
 		}
-		$this->append($node);
 	}
 
 	/** @internal The compiler finishes children before sealing their parent. */
@@ -375,6 +451,9 @@ final class RepresentationSchema
 			throw new InvalidSchemaException(sprintf("Representation schema already contains path '%s'.", $path));
 		}
 		$this->nodes[$path] = $node;
+		if ($this->leaves !== null && ! $node instanceof ObjectNode) {
+			$this->leaves[$path] = $node;
+		}
 		$this->sourcesCache = null;
 	}
 

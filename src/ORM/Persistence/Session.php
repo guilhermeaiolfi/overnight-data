@@ -1034,7 +1034,7 @@ final class Session implements Hooks, ObservedWritableResultHandler
 	 */
 	private function extractRootDataValues(array|object $data, ?RepresentationSchema $schema, CollectionInterface $definition): array
 	{
-		$raw = is_array($data) ? $data : (new RepresentationReader($this->gateway))->propertiesOf($data);
+		$raw = (new RepresentationReader($this->gateway))->projectionValues($data, $schema);
 		if ($schema === null) {
 			return $raw;
 		}

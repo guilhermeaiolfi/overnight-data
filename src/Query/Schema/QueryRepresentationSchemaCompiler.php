@@ -16,11 +16,12 @@ use ON\Data\Query\Join;
 use ON\Data\Query\QuerySourceInterface;
 use ON\Data\Query\Relation\LoadBranch;
 use ON\Data\Query\Relation\RelationRef;
-use ON\Data\Query\Selection\RelationFieldSelection;
 use ON\Data\Query\Selection\SelectionItem;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Schema\ComputedNode;
 use ON\Data\Schema\Exception\InvalidSchemaException;
+use ON\Data\Schema\FieldNode;
+use ON\Data\Schema\ObjectNode;
 use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RepresentationExpressionSchema;
 use ON\Data\Schema\RepresentationFieldSchema;
@@ -48,6 +49,7 @@ final class QueryRepresentationSchemaCompiler
 	{
 		$collection = $level->getCollection();
 		$schema = new RepresentationSchema($collection);
+		$origin = $level instanceof RelationRef ? $level->getOrigin() : null;
 
 		if ($level instanceof RelationRef && $level->hasAliasedPath()) {
 			$schema->markReadOnly();
@@ -56,12 +58,14 @@ final class QueryRepresentationSchemaCompiler
 		foreach ($level->getSelections()->getAll() as $selection) {
 			$expression = $selection->getExpression();
 
-			if ($expression instanceof RelationFieldSelection) {
-				$field = $level instanceof RelationRef ? $level->getOrigin()->exposedField($expression->getPath()) : null;
-				if ($field === null) {
-					throw new InvalidSchemaException("Unknown relation field '{$expression->getPath()}'.");
-				}
-				$schema->addField($field);
+			if ($expression instanceof FieldNode) {
+				$schema->addField($expression->bind($collection, $origin, $expression->getPath()));
+
+				continue;
+			}
+
+			if ($expression instanceof ObjectNode) {
+				$schema->addObject($expression, $origin);
 
 				continue;
 			}
@@ -152,7 +156,7 @@ final class QueryRepresentationSchemaCompiler
 		$paths = [];
 		foreach ($items as $item) {
 			$selection = $item->getExpression();
-			if (! $selection instanceof RelationFieldSelection) {
+			if (! $selection instanceof FieldNode) {
 				throw new RelationLoaderException("Dynamic relation '{$relation->getName()}' requires field paths or its default selection.");
 			}
 			$paths[] = $selection->getPath();
@@ -186,7 +190,7 @@ final class QueryRepresentationSchemaCompiler
 	private function addFields(RepresentationSchema $schema, array $fields): void
 	{
 		foreach ($fields as $field) {
-			if ($schema->hasField($field->getPath())) {
+			if (($schema->getNodes()[$field->getPath()] ?? null) instanceof RepresentationFieldSchema) {
 				continue;
 			}
 
@@ -200,7 +204,8 @@ final class QueryRepresentationSchemaCompiler
 	private function addExpressions(RepresentationSchema $schema, array $expressions): void
 	{
 		foreach ($expressions as $expression) {
-			if ($schema->hasExpression($expression->getPath()) || $schema->hasField($expression->getPath())) {
+			$existing = $schema->getNodes()[$expression->getPath()] ?? null;
+			if ($existing instanceof RepresentationExpressionSchema || $existing instanceof RepresentationFieldSchema) {
 				continue;
 			}
 

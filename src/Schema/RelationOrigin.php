@@ -66,7 +66,7 @@ final readonly class RelationOrigin
 		return false;
 	}
 
-	public function exposedField(string $name): ?RepresentationFieldSchema
+	public function exposedField(string $name, ?string $path = null): ?RepresentationFieldSchema
 	{
 		$field = null;
 		foreach ($this->steps as $index => $step) {
@@ -77,7 +77,7 @@ final readonly class RelationOrigin
 				throw new InvalidSchemaException("Ambiguous exposed field '{$name}'.");
 			}
 			$field = new RepresentationFieldSchema(
-				$name,
+				$path ?? $name,
 				$this->link($index)->target,
 				$name,
 				writable: $step->getExposedFields()[$name],

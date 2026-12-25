@@ -37,7 +37,7 @@ The necessary path vs fetch split (read steps R2–R3, write step W2) is in [`..
 
 ## Path as index (spine)
 
-Every entry is keyed by a **path** local to this schema level (not a dotted root→leaf string). Nested levels use nested schemas.
+Every entry has a local name. Objects keep the current occurrence. Relations start another schema level. The schema indexes grouped fields by their full path within the level, such as `@.position`.
 
 ```text
 RepresentationSchema
@@ -45,6 +45,7 @@ RepresentationSchema
   nodes[path] → RepresentationFieldSchema
               → RepresentationRelationSchema → nested RepresentationSchema
               → RepresentationExpressionSchema
+              → ObjectNode → named children
               → ComputedNode
 ```
 
@@ -54,11 +55,34 @@ An intermediate record exposed by a relation contributes ordinary field nodes an
 
 ### Computed nodes
 
-`getNodes()` exposes the ordered children. A query compiles and seals each level. Reopening the schema preserves the nodes. A manually constructed schema stays mutable until sealed.
+`getNodes()` exposes the ordered children. A query compiles and seals each level. Reopening the schema preserves the nodes. A schema built from a root node is also sealed. The incremental collection constructor stays mutable until sealed.
 
 Pass an immutable implementation of `ON\Data\Schema\ComputedNode` to `select()` at the root or on a relation. Its `getPath()` names the output, `inputs()` lists logical fields on the current record and `evaluate(array $values)` receives only those inputs in canonical PHP. The read operation checks permissions for every input. Inputs stay private unless selected separately. Computed values are read-only and evaluated during assembly, so SQL ordering, filtering and streaming cannot refer to them.
 
-Use `new ObjectNode('metadata', 'createdAt', 'updatedAt')` to group fields in a read-only object without loading another collection. An object can also contain computations or other objects. See the [external node and reopening tests](../../tests/Query/Schema/RepresentationSchemaReopenTest.php).
+### Named nodes
+
+Use a root node for a reusable shape. Here `$posts`, `$tags` and `$membership` are the built collections for posts, tags and post_tags. The relation must expose `position`.
+
+```php
+use ON\Data\Schema\{CollectionNode, FieldNode, ObjectNode, RepresentationSchema, RootNode};
+
+$schema = new RepresentationSchema(new RootNode($posts, [
+    'id' => new FieldNode($posts->getField('id')),
+    'authorName' => new FieldNode('author.name'),
+    'tags' => new CollectionNode($posts->getRelation('tags'), [
+        'name' => new FieldNode($tags->getField('name')),
+        '@' => new ObjectNode([
+            'position' => new FieldNode($membership->getField('position')),
+        ]),
+    ]),
+]));
+
+$rows = $runtime->query($schema)->fetchAll();
+```
+
+`CollectionNode` takes a fixed to-many relation. Its origin describes iteration and the default record. `FieldNode` accepts a logical name, a to-one path or a field definition checked against its owner. `ObjectNode` can nest fields, computations and other objects. Use a local name without dots for a grouped child. A group preserves each field's write policy.
+
+`getNodes()` returns the ordered shape. `getLeaves()` expands groups for fetching and sync within this level. The bound field at `$schema->getRelation('tags')->getRelatedSchema()->getField('@.position')` belongs to post_tags. Changing the group name leaves the source path unchanged. See the [round-trip tests](../../tests/ORM/Persistence/RelationFieldTest.php).
 
 ### Rules
 

@@ -68,32 +68,25 @@ final class FetchMapping
 		$branch->setRepresentationSchema($schema);
 		$branch->setFetchMapping($this);
 
-		foreach ($schema->getNodes() as $node) {
-			$path = $node->getPath();
+		foreach ($schema->getLeaves() as $node) {
 			if ($node instanceof ComputedNode) {
 				$branch->requireFields($node->inputs());
 
 				continue;
 			}
 
-			if ($schema->hasRelation($path)) {
-				continue;
-			}
-
-			if ($schema->hasField($path)) {
-				$field = $schema->getField($path);
-
-				if (! $includeIdentity && $field->isImplicit()) {
+			if ($node instanceof RepresentationFieldSchema) {
+				if (! $includeIdentity && $node->isImplicit()) {
 					continue;
 				}
 
-				$this->planField($branch, $field);
+				$this->planField($branch, $node);
 
 				continue;
 			}
 
-			if ($schema->hasExpression($path)) {
-				$this->planExpression($branch, $schema->getExpression($path));
+			if ($node instanceof RepresentationExpressionSchema) {
+				$this->planExpression($branch, $node);
 			}
 		}
 	}

@@ -6,22 +6,33 @@ namespace ON\Data\Schema;
 
 use ON\Data\Schema\Exception\InvalidSchemaException;
 
-/** Group fields or computations from the current record without traversing a relation. */
-final readonly class ObjectNode implements ComputedNode
+/** Group named children without changing their occurrence or source. */
+final class ObjectNode implements RepresentationNode
 {
-	/** @var array<string, string|ComputedNode> */
-	private array $children;
+	private string $path;
+	/** @var array<string, FieldNode|self|ComputedNode> */
+	public readonly array $children;
 
-	public function __construct(private string $path, string|ComputedNode ...$children)
+	/** @param string|array<string, FieldNode|self|ComputedNode> $path */
+	public function __construct(string|array $path, string|FieldNode|self|ComputedNode ...$children)
 	{
+		if (is_array($path)) {
+			if ($children !== []) {
+				throw new InvalidSchemaException('Pass either a child map or a name and children.');
+			}
+			$children = $path;
+			$path = '';
+		}
 		$items = [];
-		foreach ($children as $child) {
-			$name = is_string($child) ? $child : $child->getPath();
-			if ($name === '' || isset($items[$name])) {
+		foreach ($children as $key => $child) {
+			$child = is_string($child) ? new FieldNode($child) : $child;
+			$name = is_string($key) ? $key : $child->getPath();
+			if ($name === '' || str_contains($name, '.') || isset($items[$name])) {
 				throw new InvalidSchemaException("Invalid or duplicate child '{$name}' on '{$path}'.");
 			}
 			$items[$name] = $child;
 		}
+		$this->path = $path;
 		$this->children = $items;
 	}
 
@@ -30,27 +41,24 @@ final readonly class ObjectNode implements ComputedNode
 		return $this->path;
 	}
 
-	public function inputs(): array
+	public function named(string $path): self
 	{
-		$fields = [];
-		foreach ($this->children as $child) {
-			foreach (is_string($child) ? [$child] : $child->inputs() as $field) {
-				$fields[$field] = true;
-			}
-		}
+		$node = clone $this;
+		$node->path = $path;
 
-		return array_keys($fields);
+		return $node;
 	}
 
-	public function evaluate(array $values): array
+	/** @return iterable<string, FieldNode|ComputedNode> */
+	public function leaves(?string $prefix = null): iterable
 	{
-		$result = [];
-		foreach ($this->children as $path => $child) {
-			$result[$path] = is_string($child)
-				? $values[$child]
-				: $child->evaluate(array_intersect_key($values, array_flip($child->inputs())));
+		foreach ($this->children as $name => $child) {
+			$path = ($prefix ?? $this->path) . '.' . $name;
+			if ($child instanceof self) {
+				yield from $child->leaves($path);
+			} else {
+				yield $path => $child;
+			}
 		}
-
-		return $result;
 	}
 }

@@ -14,6 +14,8 @@ use ON\Data\Query\SourceMap;
 use ON\Data\Query\Tag\TaggableItemTrait;
 use ON\Data\Query\Tag\TagSet;
 use ON\Data\Schema\ComputedNode;
+use ON\Data\Schema\FieldNode;
+use ON\Data\Schema\ObjectNode;
 use ON\Data\Schema\RepresentationNode;
 
 final readonly class SelectionItem
@@ -29,7 +31,7 @@ final readonly class SelectionItem
 	 * @param array<string, mixed> $meta
 	 */
 	public function __construct(
-		private ValueExpressionInterface|AliasedExpression|StarExpression|ComputedNode|RelationFieldSelection $expression,
+		private ValueExpressionInterface|AliasedExpression|StarExpression|ComputedNode|FieldNode|ObjectNode $expression,
 		bool $default = false,
 		BackedEnum|string|array|TagSet|null $tags = null,
 		private array $meta = [],
@@ -45,7 +47,7 @@ final readonly class SelectionItem
 		}
 	}
 
-	public function getExpression(): ValueExpressionInterface|AliasedExpression|StarExpression|ComputedNode|RelationFieldSelection
+	public function getExpression(): ValueExpressionInterface|AliasedExpression|StarExpression|ComputedNode|FieldNode|ObjectNode
 	{
 		return $this->expression;
 	}
@@ -67,7 +69,7 @@ final readonly class SelectionItem
 		return $this->selectionKey ?? ($this->expression instanceof RepresentationNode ? $this->expression->getPath() : $this->expression->getSelectionKey());
 	}
 
-	public function getProjectedExpression(?SourceMap $sources = null): ValueExpressionInterface|AliasedExpression|StarExpression|ComputedNode|RelationFieldSelection
+	public function getProjectedExpression(?SourceMap $sources = null): ValueExpressionInterface|AliasedExpression|StarExpression|ComputedNode|FieldNode|ObjectNode
 	{
 		$expression = $this->expression instanceof AliasedExpression
 			? $this->expression->getExpression()
@@ -155,7 +157,7 @@ final readonly class SelectionItem
 		return new self($this->expression, tags: $this->tags, meta: array_merge($this->meta, $meta));
 	}
 
-	public function withExpression(ValueExpressionInterface|AliasedExpression|StarExpression|ComputedNode|RelationFieldSelection $expression): self
+	public function withExpression(ValueExpressionInterface|AliasedExpression|StarExpression|ComputedNode|FieldNode|ObjectNode $expression): self
 	{
 		return new self($expression, tags: $this->tags, meta: $this->meta);
 	}

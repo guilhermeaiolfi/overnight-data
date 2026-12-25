@@ -12,7 +12,13 @@ use ON\Data\ORM\Persistence\Session;
 use ON\Data\Policy\AllowAllPolicy;
 use ON\Data\Policy\Exception\AccessDeniedException;
 use ON\Data\Query\Exception\RelationSelectionException;
+use ON\Data\Schema\CollectionNode;
 use ON\Data\Schema\ComputedNode;
+use ON\Data\Schema\Exception\InvalidSchemaException;
+use ON\Data\Schema\FieldNode;
+use ON\Data\Schema\ObjectNode;
+use ON\Data\Schema\RepresentationSchema;
+use ON\Data\Schema\RootNode;
 use ON\Database\Database;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\Attributes\TestWith;
@@ -23,6 +29,106 @@ use stdClass;
 #[RequiresPhpExtension('pdo_sqlite')]
 final class RelationFieldTest extends TestCase
 {
+	#[TestWith([false])]
+	#[TestWith([true])]
+	public function testGroupedFieldsKeepTheirSourceAndWritePolicy(bool $writable): void
+	{
+		[$query, $session, $db] = $this->fixture($writable);
+		$query->tags->select('name', new ObjectNode('@', 'position'));
+		$schema = $query->projection();
+		$items = $schema->getRelation('tags')->getRelatedSchema();
+		self::assertSame('post_tags', $items->getField('@.position')->getCollectionName());
+		self::assertSame($writable, $items->getField('@.position')->isWritable());
+		$reopened = DataRuntime::fromDatabase($db)->query($schema);
+		self::assertSame([['name' => 'PHP', '@' => ['position' => 4]]], $reopened->fetchOne(2)['tags']);
+		[$one, $two, $empty] = $query->to(stdClass::class)->writable($session)->fetchAll();
+		self::assertSame([], $empty->tags);
+		self::assertSame(1, $one->tags[0]->{'@'}->position);
+		$two->tags[0]->{'@'}->position = 8;
+		self::assertSame(! $writable, $session->flush(forceRollback: true));
+		self::assertSame([1, 4], array_column($db->fetchAll('SELECT sort_position FROM post_tags ORDER BY post_id'), 'sort_position'));
+		self::assertTrue($session->flush());
+		self::assertSame([1, $writable ? 8 : 4], array_column($db->fetchAll('SELECT sort_position FROM post_tags ORDER BY post_id'), 'sort_position'));
+		self::assertTrue($session->flush());
+	}
+
+	public function testNamedNodesGroupFieldsAcrossSourcesAndReconcileSharedTargets(): void
+	{
+		[, $session, $db, $registry] = $this->fixture(true);
+		$posts = $registry->getCollection('posts');
+		$tags = $registry->getCollection('tags');
+		$membership = $registry->getCollection('post_tags');
+		$schema = new RepresentationSchema(new RootNode($posts, [
+			'id' => new FieldNode($posts->getField('id')),
+			'authorName' => new FieldNode('author.name'),
+			'tags' => new CollectionNode($posts->getRelation('tags'), [
+				'@' => new ObjectNode([
+					'label' => new FieldNode($tags->getField('name')),
+					'meta' => new ObjectNode(['rank' => new FieldNode($membership->getField('position'))]),
+				]),
+			]),
+		]));
+		$query = DataRuntime::fromDatabase($db)->query($schema);
+		self::assertSame(['id' => 1, 'authorName' => 'Ada', 'tags' => [['@' => ['label' => 'PHP', 'meta' => ['rank' => 1]]]]], $query->fetchOne(1));
+		[$first, $second] = $query->to(stdClass::class)->writable($session)->fetchAll();
+		$first->tags[0]->{'@'}->label = 'Shared';
+		$second->tags[0]->{'@'}->meta->rank = 7;
+		self::assertTrue($session->flush());
+		self::assertSame('Shared', $second->tags[0]->{'@'}->label);
+		self::assertSame(['name' => 'Shared'], $db->fetchOne('SELECT name FROM tags'));
+		self::assertSame([1, 7], array_column($db->fetchAll('SELECT sort_position FROM post_tags ORDER BY post_id'), 'sort_position'));
+		self::assertTrue($session->flush());
+	}
+
+	public function testGroupingCannotBypassMembershipReadPolicy(): void
+	{
+		[, , $db, $registry] = $this->fixture();
+		$query = DataRuntime::fromDatabase($db)->forUser('reader')->query($registry->getCollection('posts'));
+		$query->tags->select(new ObjectNode('@', 'name', new ObjectNode('details', 'position')));
+		$this->expectException(AccessDeniedException::class);
+		$query->fetchOne(1);
+	}
+
+	public function testGroupingRootIdentityAndToOneFieldKeepsIndependentRecords(): void
+	{
+		[, $session, $db, $registry] = $this->fixture();
+		$query = DataRuntime::fromDatabase($db)->query($registry->getCollection('posts'));
+		$query->select(new ObjectNode('info', 'id', writer: new FieldNode('author.name')));
+		$copy = $query->copy();
+		self::assertSame(['info' => ['id' => 1, 'writer' => 'Ada']], $copy->fetchOne(1));
+		$post = $query->to(stdClass::class)->writable($session)->fetchOne(1);
+		$post->info->writer = 'Changed';
+		self::assertTrue($session->flush());
+		self::assertSame(['info' => ['id' => 1, 'writer' => 'Changed']], $copy->fetchOne(1));
+	}
+
+	public function testFieldDefinitionFromAnotherSourceCannotBindByCoincidentalName(): void
+	{
+		[$query, , , $registry] = $this->fixture();
+		$author = $registry->getCollection('authors');
+		$query->tags->select(new ObjectNode('@', new FieldNode($author->getField('name'))));
+		$this->expectException(InvalidSchemaException::class);
+		$query->projection();
+	}
+
+	public function testLiteralAliasCannotShadowGroupedFields(): void
+	{
+		[$query] = $this->fixture();
+		$query->select(new ObjectNode('info', 'id'), $query->id->as('info.id'));
+		$this->expectException(InvalidSchemaException::class);
+		$query->projection();
+	}
+
+	#[TestWith(['postId'])]
+	#[TestWith(['sort_position'])]
+	public function testGroupsRespectExposedLogicalNames(string $field): void
+	{
+		[$query] = $this->fixture();
+		$query->tags->select(new ObjectNode('@', $field));
+		$this->expectException(InvalidSchemaException::class);
+		$query->projection();
+	}
+
 	#[TestWith([false])]
 	#[TestWith([true])]
 	public function testSharedTargetAndIndependentMemberships(bool $writable): void
