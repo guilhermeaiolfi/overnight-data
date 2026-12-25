@@ -80,7 +80,7 @@ final class LinkNavigationTest extends TestCase
 		$ref = $query->viaManager;
 		self::assertFalse($ref->hasFixedTarget());
 		$origin = $ref->getOrigin();
-		self::assertSame(['id', 'subjectId'], $origin->observationFields(0));
+		self::assertSame(['id', 'kind', 'subjectId'], $origin->observationFields(0));
 		self::assertSame($people, $origin->link(1, ['kind' => 'person'])->target);
 		$this->expectException(InvalidSchemaException::class);
 		$origin->fixedLinks();

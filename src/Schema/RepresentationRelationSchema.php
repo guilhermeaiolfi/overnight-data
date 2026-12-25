@@ -11,6 +11,7 @@ use ON\Data\Schema\Exception\InvalidSchemaException;
 
 final class RepresentationRelationSchema implements RepresentationNode
 {
+	/** @param list<string> $deferredPaths */
 	public function __construct(
 		private string $path,
 		private CollectionInterface $ownerCollection,
@@ -21,6 +22,7 @@ final class RepresentationRelationSchema implements RepresentationNode
 		private bool $visible = true,
 		private bool $hasScalarSelection = true,
 		private ?RelationOrigin $origin = null,
+		private array $deferredPaths = [],
 	) {
 		$ownerCollection->assertBuilt('RepresentationRelationSchema');
 		if ($origin !== null && $origin->steps[0] !== $ownerCollection->getRelation($relationName)) {
@@ -69,6 +71,12 @@ final class RepresentationRelationSchema implements RepresentationNode
 	public function hasFixedSchema(): bool
 	{
 		return $this->relatedSchema !== null;
+	}
+
+	/** @return list<string> Paths relative to the resolved destination. Empty selects its defaults. */
+	public function getDeferredPaths(): array
+	{
+		return $this->deferredPaths;
 	}
 
 	public function getRelatedSchema(): RepresentationSchema

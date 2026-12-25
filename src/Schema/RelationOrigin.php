@@ -9,6 +9,7 @@ use ON\Data\Definition\Relation\ExposesRelationFields;
 use ON\Data\Definition\Relation\FixedTargetRelationInterface;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Definition\Relation\RelationKeyPairing;
+use ON\Data\Definition\Relation\RelationResolverInputs;
 use ON\Data\Definition\Relation\RelationResultSourceInterface;
 use ON\Data\Definition\Relation\RelationSchema;
 use ON\Data\Definition\Relation\RelationSchemaResolverInterface;
@@ -87,7 +88,7 @@ final readonly class RelationOrigin
 		return $field;
 	}
 
-	/** The result schema binds its fields to the final collection, skipping intermediate records. */
+	/** Default field source. A selected field may explicitly bind an earlier step. */
 	public function resultCollection(): CollectionInterface
 	{
 		$last = $this->steps[array_key_last($this->steps)];
@@ -106,15 +107,36 @@ final readonly class RelationOrigin
 	{
 		$link = $this->link($index);
 		$target = $link->target;
-		$next = $this->steps[$index + 1] ?? null;
-		$outgoing = $next instanceof RelationSchemaResolverInterface && ! $next->isDynamic()
-			? $this->link($index + 1)->keys->getLeftFields() : ($next?->getInnerKeys() ?? []);
+		$outgoing = isset($this->steps[$index + 1]) ? $this->inputFields($index + 1) : [];
 
 		return array_values(array_unique([
 			...($target->hasPrimaryKey() ? $target->getPrimaryKey() : []),
 			...$link->keys->getRightFields(),
 			...$outgoing,
 		]));
+	}
+
+	/** @return list<string> Correlation and resolution inputs, including dynamic discriminators. */
+	public function inputFields(int $index = 0): array
+	{
+		$step = $this->steps[$index] ?? throw new InvalidSchemaException("Unknown origin step '{$index}'.");
+		$keys = [];
+		if ($step instanceof RelationSchemaResolverInterface) {
+			$keys = $step->isDynamic() ? $step->getInnerKeys() : $this->link($index)->keys->getLeftFields();
+		}
+		$inputs = $step instanceof RelationResolverInputs ? $step->getResolverFields() : [];
+
+		return array_values(array_unique([...$inputs, ...$keys]));
+	}
+
+	/** @return list<string> Required fields on the final record of a fixed structural path. */
+	public function resultFields(): array
+	{
+		$last = array_key_last($this->steps);
+		$step = $this->steps[$last];
+
+		return $step instanceof RelationSchemaResolverInterface && ! $step->isDynamic()
+			? $this->observationFields($last) : [];
 	}
 
 	public function firstKeys(): RelationKeyPairing

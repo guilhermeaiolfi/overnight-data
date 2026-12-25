@@ -39,6 +39,7 @@ use ON\Data\Query\Relation\RelationRef;
 use ON\Data\Query\Result\ObjectExportClassValidator;
 use ON\Data\Query\Result\ObservedWritableResultHandler;
 use ON\Data\Query\Result\WritableResultHandler;
+use ON\Data\Query\Schema\DeferredSelection;
 use ON\Data\Query\Schema\QueryRepresentationSchemaCompiler;
 use ON\Data\Query\Schema\SchemaQueryBuilder;
 use ON\Data\Query\Scope\ScopeContext;
@@ -1128,6 +1129,20 @@ final class SelectQuery implements QuerySourceInterface
 	public function related(CollectionInterface $collection): self
 	{
 		return new self($collection, $this->executor, $this->gateway, $this->scopeContext->forNested(), $this->execution, services: $this->services);
+	}
+
+	/**
+	 * @internal Specialize only this execution's destination before adding correlation keys.
+	 * @param list<string> $paths
+	 */
+	public function forRelationTarget(RelationRef $relation, CollectionInterface $target, array $paths): self
+	{
+		$query = $this->related($target);
+		DeferredSelection::bind($query, $paths);
+		[$query, $scopes] = $relation->targetAccess($query);
+		$query->scopeContext = $scopes;
+
+		return $query;
 	}
 
 	/**

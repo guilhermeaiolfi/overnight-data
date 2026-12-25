@@ -159,6 +159,19 @@ final class SchemaQueryBuilder
 					throw new InvalidArgumentException(sprintf("Cannot reopen partial relation '%s' without its original constraints.", $path));
 				}
 				$childRef = $level->relation($path);
+				if (! $relationSchema->hasFixedSchema()) {
+					if ($childRef->hasFixedTarget() || $relationSchema->shouldSkipWhenMissing()) {
+						throw new InvalidArgumentException("Cannot reopen custom dynamic relation '{$path}'.");
+					}
+					$paths = $relationSchema->getDeferredPaths();
+					if ($paths === []) {
+						$childRef->load();
+					} else {
+						$childRef->select(...$paths);
+					}
+
+					continue;
+				}
 				$childSchema = $relationSchema->getRelatedSchema();
 
 				if ($relationSchema->shouldSkipWhenMissing() || $childRef->getCollection()->getName() !== $childSchema->getCollection()->getName()) {

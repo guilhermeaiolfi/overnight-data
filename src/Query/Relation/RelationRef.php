@@ -41,7 +41,7 @@ final class RelationRef implements QuerySourceInterface
 	use ConditionTaggableTrait;
 	use SelectionTaggableTrait;
 
-	/** @var (Closure(CollectionInterface, ScopeContext): array{ScopeContext, list<string>})|null */
+	/** @var (Closure(SelectQuery): array{SelectQuery, ScopeContext})|null */
 	private ?Closure $targetAccess = null;
 
 	private ?RelationOrigin $origin = null;
@@ -109,14 +109,12 @@ final class RelationRef implements QuerySourceInterface
 		$this->targetAccess = $access;
 	}
 
-	/** @return array{ScopeContext, list<string>} */
-	public function targetAccess(CollectionInterface $target): array
+	/** @return array{SelectQuery, ScopeContext} */
+	public function targetAccess(SelectQuery $target): array
 	{
-		$base = $this->query->getScopeContext()->forNested();
-
 		return $this->targetAccess === null
-			? [$base, $target->getVisibleFields()]
-			: ($this->targetAccess)($target, $base);
+			? [$target, $target->getScopeContext()]
+			: ($this->targetAccess)($target);
 	}
 
 	public function hasFixedTarget(): bool
@@ -477,6 +475,17 @@ final class RelationRef implements QuerySourceInterface
 			}
 
 			if (is_string($expression)) {
+				if (! $this->hasFixedTarget()) {
+					if (in_array('', explode('.', $expression), true)) {
+						throw RelationSelectionException::invalidRelationFieldName($this->getPath(), $expression);
+					}
+					if (! isset($seenOwnFields[$expression])) {
+						$normalized[] = new RelationFieldSelection($expression);
+						$seenOwnFields[$expression] = true;
+					}
+
+					continue;
+				}
 				$fieldName = $this->normalizeSelectedFieldName($expression);
 
 				if (isset($seenOwnFields[$fieldName])) {

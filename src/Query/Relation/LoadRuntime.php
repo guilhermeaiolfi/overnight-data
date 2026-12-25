@@ -18,6 +18,7 @@ use ON\Data\Query\Expression\StarExpression;
 use ON\Data\Query\Expression\ValueExpressionInterface;
 use ON\Data\Query\QuerySourceInterface;
 use ON\Data\Query\Result\ObservedWritableResultHandler;
+use ON\Data\Query\Schema\QueryRepresentationSchemaCompiler;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RepresentationSchema;
@@ -122,6 +123,11 @@ final class LoadRuntime
 			return $this->executor->fetchAll($this->rootQuery);
 		}
 
+		return $this->fetchAssembledRows();
+	}
+
+	private function fetchAssembledRows(): array
+	{
 		$this->prepare();
 		$rows = $this->executor->fetchAll($this->rootQuery);
 
@@ -341,12 +347,29 @@ final class LoadRuntime
 		return $this->rootQuery->related($collection);
 	}
 
-	/** @return array{SelectQuery, list<string>} Nested query and permitted public fields. */
-	public function targetQuery(RelationLoadBranch $branch, CollectionInterface $target): array
+	public function targetQuery(RelationLoadBranch $branch, CollectionInterface $target): SelectQuery
 	{
-		[$scopes, $fields] = $branch->getRelationRef()->targetAccess($target);
+		$ref = $branch->getRelationRef();
+		$node = $branch->getParent()->getRepresentationSchema()->getRelation($ref->getName());
 
-		return [new SelectQuery($target, $this->executor, scopeContext: $scopes), $fields];
+		return $this->rootQuery->forRelationTarget($ref, $target, $node->getDeferredPaths());
+	}
+
+	/**
+	 * Run a destination batch with this runtime's executor. The private identity
+	 * overlay correlates even an empty public selection to its owners.
+	 * @return iterable<array{array<string, mixed>, array<string, mixed>}>
+	 */
+	public function targetRows(SelectQuery $query): iterable
+	{
+		$copy = $query->copy();
+		$schema = (new QueryRepresentationSchemaCompiler())->compile($copy, forWrite: false);
+		$batch = new self($copy, $this->executor, $schema);
+		$rows = $batch->fetchAssembledRows();
+		$identities = $batch->getIdentityRows();
+		foreach ($rows as $index => $row) {
+			yield [$identities[$index], $row];
+		}
 	}
 
 	public function setQueryContext(
@@ -480,8 +503,10 @@ final class LoadRuntime
 		} else {
 			$this->createBranches();
 		}
-		$this->configureBranches($schema);
-		$this->planColumns($schema);
+		$branches = $this->relationBranchesByDepth();
+		$this->bindBranches($schema, $branches);
+		$this->configureBranches($branches);
+		$this->planColumns($schema, $branches);
 		$this->mapping->applyToQueries();
 		$this->prepared = true;
 	}
@@ -499,13 +524,31 @@ final class LoadRuntime
 		}
 	}
 
-	private function configureBranches(RepresentationSchema $schema): void
+	/** @param list<RelationLoadBranch> $branches */
+	private function bindBranches(RepresentationSchema $schema, array $branches): void
 	{
-		foreach ($this->relationBranchesByDepth() as $branch) {
-			if ($branch->getRelationRef()->hasFixedTarget()) {
-				$path = $branch->getRelationRef()->getPath();
-				$branch->setRepresentationSchema($schema->findRelatedSchemaAt($path) ?? throw LoadRuntimeException::schemaNodeMissing($path));
+		$this->rootBranch->setRepresentationSchema($schema);
+		foreach ($branches as $branch) {
+			$parent = $branch->getParent();
+			$ref = $branch->getRelationRef();
+			$parentSchema = $parent->getRepresentationSchema();
+			if (! $parentSchema->hasRelation($ref->getName())) {
+				throw LoadRuntimeException::schemaNodeMissing($ref->getPath());
 			}
+			$node = $parentSchema->getRelation($ref->getName());
+			$origin = $node->getOrigin();
+			$parent->requireFields($origin->inputFields());
+			if ($node->hasFixedSchema()) {
+				$branch->setRepresentationSchema($node->getRelatedSchema());
+				$branch->requireFields($origin->resultFields());
+			}
+		}
+	}
+
+	/** @param list<RelationLoadBranch> $branches */
+	private function configureBranches(array $branches): void
+	{
+		foreach ($branches as $branch) {
 			$branch->getLoader()->load($branch, $this);
 
 			if (! $branch->hasQuery() && ! isset($this->continuations[spl_object_id($branch)])) {
@@ -522,11 +565,10 @@ final class LoadRuntime
 		}
 	}
 
-	private function planColumns(RepresentationSchema $rootSchema): void
+	/** @param list<RelationLoadBranch> $relationBranches */
+	private function planColumns(RepresentationSchema $rootSchema, array $relationBranches): void
 	{
 		$this->mapping->planBranch($this->rootBranch, $rootSchema, $this->includeIdentity);
-
-		$relationBranches = $this->relationBranchesByDepth();
 
 		foreach ($relationBranches as $branch) {
 			if (! $branch->getRelationRef()->hasFixedTarget()) {

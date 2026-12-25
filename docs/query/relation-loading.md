@@ -299,4 +299,12 @@ The loader groups references by destination, deduplicates keys and reads batches
 
 For a runtime mapping, subclass `MorphToRelation`, override `protected function targetName(int|string $type): ?string` and register `MorphToLoader::class` through `query.loader` on the extension. Only return collection names authorized by the mapping. The method runs once per distinct referenced type within a branch fetch. Build and restore do not look up target types. See the [SQLite tests](../../tests/Query/MorphToTest.php).
 
-This selection is read-only. It supports separate queries with the default public projection. Per-type selections, joins, correlation, filtering and writable projections through the dynamic path are unsupported.
+To narrow the result, select logical paths relative to the destination.
+
+```php
+$query->subject->select('author.company.country.name');
+```
+
+Each encountered destination must support the requested paths. Missing members raise a `RelationLoaderException` identifying the failing path and collection. Each intermediate object contains only the selected fields and branches. The compiler defers the suffix at a dynamic step and binds it again under the resolved destination's own permissions and scopes. Reopening the read schema retains the paths. A new fetch resolves its own destinations.
+
+The dynamic step uses separate, read-only batches. Descendants use their ordinary loading strategies. Per-type overrides, joins on the dynamic step, correlation, filters, sorting, pagination and writable projections through that step are unsupported.

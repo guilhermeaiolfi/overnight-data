@@ -159,7 +159,7 @@ Writable prepare captures the schema for the fetch. Hydration reads each source'
 
 - FieldRefs → Public field schemas (aliases as paths; flats get `sourcePath`)  
 - Aliased non-field selections → expression schemas  
-- Relation selections → relation schemas (recursive)  
+- Relation selections → relation schemas with recursive children or a deferred destination selection
 - Missing PKs for each source → Implicit field schemas  
 - Star/default → expand to Public fields  
 
@@ -172,7 +172,7 @@ Partial relations require a query template with their original constraints. Reop
 ### Assemble (path-first)
 
 **Schema is the path base.** When `SelectQuery::needsRowAssemble()` is true
-(selected relations, or writable flat related projections needing hidden source
+(selected relations, computed nodes, or writable flat related projections needing hidden source
 identities), `beginFetch()` compiles a `RepresentationSchema` via
 `projection()` and `RelationOutputProcessor` writes public scalars via
 `getPublicScalarPaths()` and, when writable (`$includeIdentity`), identity
@@ -180,16 +180,15 @@ overlay keys via `getImplicitScalarPaths()` plus each source's
 `getPrimaryKeyPaths()`.
 Writable `prepare()` compiles the schema from the execution query and passes it
 to assembly. `FetchMapping` binds schema scalar paths and loader-required fields
-to SQL column aliases. Loaders declare join keys through `requireFields()`.
+to SQL column aliases. Before loaders run, each selected origin supplies the owner's correlation and resolution fields and the fixed destination's identity and incoming keys. Loaders add strategy-specific requirements through `requireFields()`.
 Hidden source primary keys are Implicit fields with source-qualified paths
 (`company.id`) when they would collide with root `id`; read-only relation loads
 skip planning implicit identity fields, while writable fetches place them on the
 identity overlay rather than the public row.
 
-Read-only queries without selected relations (including plain own-field,
+Read-only queries without selected relations or computed nodes (including plain own-field,
 aliased, and flat reads) and writable queries without selected relations or flat
-related projections skip assemble; read-only non-relation queries also skip schema
-compile.
+related projections or computations skip assembly. Plain read-only queries also skip schema compilation.
 
 ### `forPrimaryKey()`
 

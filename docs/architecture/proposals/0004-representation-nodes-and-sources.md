@@ -1,6 +1,6 @@
 # Proposal 0004 — Representation nodes and their sources
 
-**Status** — Agreed design direction. The PHP examples illustrate responsibilities. Class names, signatures and extension contracts remain open. For current behavior see the [representation schema](../../orm/representation-schema.md) and [read/write pipeline](../../read-write.md).
+**Status** — The five implementation examples below have regression coverage. The sketches illustrate responsibilities. See the [representation schema](../../orm/representation-schema.md), [membership fields](../../query/relation-loading.md#membership-fields) and [deferred selections](../../query/relation-loading.md#morphto) for the implemented API.
 
 ## The decision
 
@@ -171,6 +171,8 @@ Cycle's [loader tree](https://github.com/cycle/orm/blob/2.x/src/Select/AbstractL
 Borrow composition and deferred resolution. In ON Data, definitions already describe links and records already preserve identities. Let the public shape refer to those sources directly. This keeps the intermediate pivot available for identity and writes without introducing a reserved output key or a parallel parser data store.
 
 ## Where to resume
+
+Review the extension contracts against further use cases before expanding the API. The [membership tests](../../../tests/ORM/Persistence/RelationFieldTest.php) cover explicit per-field write permission, repeated destinations, paging and retry. The [computed-node tests](../../../tests/Query/Schema/RepresentationSchemaReopenTest.php) cover hidden inputs and reopening. The [Morph tests](../../../tests/Query/MorphToTest.php) measure the query count and exercise scoped four-level reads. The original examples follow.
 
 Start with a small vertical slice of the existing compiler and assembler. Keep existing paths, visibility, aliases and source identities working. The most informative example is **two posts sharing one tag with different pivot positions**, together with a flattened author name.
 

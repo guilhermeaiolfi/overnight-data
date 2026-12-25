@@ -13,10 +13,10 @@ use ON\Data\Query\Expression\StarExpression;
 use ON\Data\Query\Join;
 use ON\Data\Query\QuerySourceInterface;
 use ON\Data\Query\Relation\RelationRef;
-use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\Selection\RelationFieldSelection;
 use ON\Data\Query\Selection\SelectionItem;
 use ON\Data\Query\SelectQuery;
+use ON\Data\Query\SourceMap;
 use ON\Data\Schema\ComputedNode;
 use UnitEnum;
 
@@ -82,6 +82,7 @@ final class ReadOperation
 		?Key $key = null,
 		?UnitEnum $permission = null,
 		?OperationContext $parent = null,
+		?string $relationName = null,
 	): OperationContext {
 		$collection = $source->getCollection();
 		$this->collections[spl_object_id($collection)] = $collection;
@@ -116,6 +117,11 @@ final class ReadOperation
 		foreach ($children as $child) {
 			$names[$child->getDefinition()->getName()] = true;
 		}
+		if ($source instanceof RelationRef) {
+			$relationName = $source->getDefinition()->getName();
+		} elseif ($source instanceof SelectQuery) {
+			$relationName ??= $source->getCorrelation()?->getDefinition()->getName();
+		}
 		$context = new OperationContext(
 			$collection,
 			$action,
@@ -123,7 +129,7 @@ final class ReadOperation
 			$key,
 			fields: array_keys($names),
 			parent: $parent,
-			relation: $source instanceof RelationRef ? $source->getDefinition()->getName() : ($source instanceof SelectQuery ? $source->getCorrelation()?->getDefinition()->getName() : null),
+			relation: $relationName,
 			permission: $permission,
 		);
 		$this->execution->authorize($context);
@@ -157,16 +163,16 @@ final class ReadOperation
 			}
 
 			$execution = $this->execution;
-			$child->deferTargetAccess(static function (CollectionInterface $target, ScopeContext $base) use ($execution, $context, $relation, $childAction): array {
-				$read = new OperationContext($target, $childAction, $execution->user, parent: $context, relation: $relation->getName());
-				$execution->authorize($read);
-				$visible = $target->getVisibleFields();
-				if ($execution->authorize) {
-					$visible = array_values(array_intersect($visible, $execution->policies->readableFields($read)));
+			$child->deferTargetAccess(static function (SelectQuery $target) use ($execution, $context, $relation, $childAction): array {
+				$access = new self($execution);
+				$query = $target->rebind(SourceMap::inspecting($access->field(...), $access->query(...)));
+				$access->inspect($query, $childAction, parent: $context, relationName: $relation->getName());
+				$scopes = $query->getScopeContext();
+				foreach ($access->collections as $collection) {
+					$scopes = $execution->planner->planNested($scopes, $collection, $context, $execution->authorize);
 				}
-				$scopes = $execution->planner->planNested($base, $target, $context, $execution->authorize);
 
-				return [$scopes, $visible];
+				return [$query, $scopes];
 			});
 		}
 

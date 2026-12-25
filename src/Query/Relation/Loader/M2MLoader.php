@@ -41,7 +41,6 @@ final class M2MLoader extends AbstractLoader implements RelationNavigatorInterfa
 		[$toPivot, $toTarget] = $relation->getOrigin()->fixedLinks();
 		$parentToThrough = $toPivot->keys;
 		$throughToTarget = $toTarget->keys;
-		$parent = $branch->getParent();
 
 		$query = $runtime->createQuery($toTarget->target);
 		$throughSource = $query->join(
@@ -61,7 +60,6 @@ final class M2MLoader extends AbstractLoader implements RelationNavigatorInterfa
 		}
 
 		$throughCollection = $toPivot->target;
-		$targetCollection = $toTarget->target;
 		$membership = $branch->sourceAt(0);
 		$throughInnerAliases = array_values($ownerAliases);
 		$throughAliasesByField = [];
@@ -78,8 +76,6 @@ final class M2MLoader extends AbstractLoader implements RelationNavigatorInterfa
 			foreach (array_unique($throughObservedFields) as $fieldName) {
 				$throughAliasesByField[$fieldName] = $ownerAliases[$fieldName] ?? $runtime->selectAuxiliaryColumn($branch, $throughSource->field($fieldName));
 			}
-
-			$branch->requireFields($throughToTarget->getRightFields());
 		}
 
 		$parentFields = $parentToThrough->getLeftFields();
@@ -127,8 +123,6 @@ final class M2MLoader extends AbstractLoader implements RelationNavigatorInterfa
 				return $record;
 			},
 		);
-		$branch->requireFields($targetCollection->getPrimaryKey());
-		$parent->requireFields($parentFields);
 
 		$runtime->observeKeys($branch, $parentFields, $throughToTarget->getRightFields());
 

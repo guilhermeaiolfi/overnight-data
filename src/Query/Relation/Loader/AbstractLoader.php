@@ -8,6 +8,7 @@ use Closure;
 use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\RelationKeyPairing;
+use ON\Data\Definition\Relation\RelationSchemaResolverInterface;
 use ON\Data\Query\Condition\ConditionTag;
 use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Expression\FieldRef;
@@ -110,9 +111,12 @@ abstract class AbstractLoader implements LoaderInterface
 		$leftFields = $pairing->getLeftFields();
 		$rightFields = $pairing->getRightFields();
 		$runtime->collectWith($branch, new KeyPairCollector($leftFields, $rightFields));
-		$branch->requirePrimaryKey();
-		$branch->requireFields($rightFields);
-		$branch->getParent()->requireFields($leftFields);
+		// Non-structural extensions can still supply a key pairing directly.
+		if (! $relation->getDefinition() instanceof RelationSchemaResolverInterface) {
+			$branch->requirePrimaryKey();
+			$branch->requireFields($rightFields);
+			$branch->getParent()->requireFields($leftFields);
+		}
 		$runtime->observeKeys($branch, $leftFields, $rightFields);
 	}
 

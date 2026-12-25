@@ -180,8 +180,8 @@ final class RelationOutputProcessor
 		bool $includeIdentity,
 	): array {
 		$record = $item instanceof ResultOccurrence ? $item->target : $item;
-		if ($record->publicFields !== null) {
-			return ['public' => array_intersect_key($record->values, $record->publicFields), 'identity' => []];
+		if ($record->projection !== null) {
+			return ['public' => $record->projection, 'identity' => []];
 		}
 
 		return $this->projectLevelRecord(

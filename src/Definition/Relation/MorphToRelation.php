@@ -8,8 +8,13 @@ use ON\Data\Definition\Build\DefinitionBuildContext;
 use ON\Data\Definition\Exception\RelationException;
 
 /** A discriminator selects the collection whose primary key the owner references. */
-class MorphToRelation extends RelationDefinition implements RelationSchemaResolverInterface
+class MorphToRelation extends RelationDefinition implements RelationResolverInputs, RelationSchemaResolverInterface
 {
+	public function getResolverFields(): array
+	{
+		return [$this->getDiscriminator()];
+	}
+
 	public function discriminator(string $field): static
 	{
 		return $this->set('discriminator', $field);

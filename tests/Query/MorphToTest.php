@@ -199,7 +199,68 @@ final class MorphToTest extends TestCase
 		}
 	}
 
-	private function fixture(int $count, bool $scoped = false, bool $dynamic = false, bool $policies = false): array
+	public function testDeferredPathReusesTheDestinationBatchAndHidesIntermediateKeys(): void
+	{
+		[$query, $executor, $db] = $this->fixture(4, deep: true);
+		$query->subject->select('author.company.country.name');
+		$schema = (new QueryRepresentationSchemaCompiler())->compile($query, forWrite: false);
+		$subject = $schema->getRelation('subject');
+		self::assertSame(['author.company.country.name'], $subject->getDeferredPaths());
+		self::assertSame(['kind', 'subjectId'], $subject->getOrigin()->inputFields());
+		$br = ['author' => ['company' => ['country' => ['name' => 'BR']]]];
+		$pt = ['author' => ['company' => ['country' => ['name' => 'PT']]]];
+		self::assertSame([$br, $pt, $br, $br], array_column($query->fetchAll(), 'subject'));
+		self::assertSame(['comments', 'posts', 'videos'], $executor->queries);
+		$reopened = DataRuntime::fromDatabase($db)->query($query->getFetchSchema());
+		self::assertSame($pt, $reopened->fetchOne(3)['subject']);
+		$executor->queries = [];
+		for ($id = 12; $id <= 110; ++$id) {
+			$db->sql("INSERT INTO posts VALUES ($id, 'Post', 1)");
+			$db->sql("INSERT INTO comments VALUES ($id, 'post', $id)");
+		}
+		$query->detach();
+		$rows = (new LoadRuntime($query, $executor, $schema))->fetchAll();
+		self::assertCount(103, $rows);
+		self::assertSame($br, $rows[0]['subject']);
+		self::assertSame(['comments', 'posts', 'posts', 'videos'], $executor->queries);
+	}
+
+	public function testEachDestinationAndDescendantChecksItsOwnPolicy(): void
+	{
+		[$source, , $db] = $this->fixture(3, policies: true, deep: true);
+		$query = DataRuntime::fromDatabase($db)->forUser('reader')->query($source->getCollection());
+		$query->select($query->id)->orderBy($query->id->asc());
+		$query->subject->select('author.company.country.name');
+		self::assertSame([
+			['author' => ['company' => ['country' => ['name' => 'BR']]]],
+			null,
+			['author' => ['company' => ['country' => ['name' => 'PT']]]],
+		], array_column($query->fetchAll(), 'subject'));
+		$query->subject->select('author.company.country.id');
+		$this->expectException(AccessDeniedException::class);
+		$query->fetchAll();
+	}
+
+	public function testAnExplicitFieldMustExistOnEveryEncounteredDestination(): void
+	{
+		[$query] = $this->fixture(3);
+		$query->subject->select('title');
+		self::assertSame(['title' => 'Post 10'], $query->fetchOne(1)['subject']);
+		$this->expectException(RelationLoaderException::class);
+		$this->expectExceptionMessage("Cannot select 'title' on destination 'videos'");
+		$query->fetchAll();
+	}
+
+	public function testExplicitDestinationFieldsCannotBypassThePolicy(): void
+	{
+		[$source, , $db] = $this->fixture(1, policies: true);
+		$query = DataRuntime::fromDatabase($db)->forUser('reader')->query($source->getCollection());
+		$query->subject->select('secret');
+		$this->expectException(AccessDeniedException::class);
+		$query->fetchOne(1);
+	}
+
+	private function fixture(int $count, bool $scoped = false, bool $dynamic = false, bool $policies = false, bool $deep = false): array
 	{
 		$defs = new Definitions();
 		$comments = $defs->collection('comments')->primaryKey('id');
@@ -219,6 +280,22 @@ final class MorphToTest extends TestCase
 		$videos = $defs->collection('videos')->primaryKey('videoId');
 		$videos->field('videoId', 'int')->column('video_key')->hidden(true);
 		$videos->field('duration', 'int');
+		if ($deep) {
+			$videos->policy(AllowAllPolicy::class);
+			foreach ([$posts, $videos] as $target) {
+				$target->field('authorId', 'int')->column('author_id');
+				$target->belongsTo('author', 'authors')->innerKey('authorId')->outerKey('id');
+			}
+			$authors = $defs->collection('authors')->primaryKey('id')->policy(AllowAllPolicy::class);
+			$authors->field('id', 'int');
+			$authors->belongsTo('company', 'companies')->innerKey('id')->outerKey('id');
+			$companies = $defs->collection('companies')->primaryKey('id')->policy(AllowAllPolicy::class);
+			$companies->field('id', 'int');
+			$companies->belongsTo('country', 'countries')->innerKey('id')->outerKey('id');
+			$countries = $defs->collection('countries')->primaryKey('id')->policy(CountryReadPolicy::class);
+			$countries->field('id', 'int');
+			$countries->field('name', 'string');
+		}
 		if ($policies) {
 			$comments->policy(AllowAllPolicy::class);
 			$posts->policy(SubjectReadPolicy::class);
@@ -234,6 +311,16 @@ final class MorphToTest extends TestCase
 			$db->sql("ALTER TABLE posts ADD COLUMN secret TEXT DEFAULT 'private'");
 		}
 		$db->sql('INSERT INTO videos VALUES (10, 60)');
+		if ($deep) {
+			$db->sql('ALTER TABLE posts ADD COLUMN author_id INTEGER DEFAULT 1');
+			$db->sql('ALTER TABLE videos ADD COLUMN author_id INTEGER DEFAULT 2');
+			$db->sql('CREATE TABLE authors (id INTEGER PRIMARY KEY)');
+			$db->sql('CREATE TABLE companies (id INTEGER PRIMARY KEY)');
+			$db->sql('CREATE TABLE countries (id INTEGER PRIMARY KEY, name TEXT)');
+			$db->sql('INSERT INTO authors VALUES (1), (2)');
+			$db->sql('INSERT INTO companies VALUES (1), (2)');
+			$db->sql("INSERT INTO countries VALUES (1, 'BR'), (2, 'PT')");
+		}
 		for ($i = 1; $i <= $count; ++$i) {
 			$type = $i % 3 === 0 ? 'video' : 'post';
 			$key = $i % 3 === 2 ? 11 : 10;
@@ -297,11 +384,24 @@ final class SubjectReadPolicy extends AbstractPolicy
 
 	public function readableFields(OperationContext $context): array
 	{
-		return ['title'];
+		return ['title', 'author'];
 	}
 
 	public function scope(mixed $user, ScopeContext $scope): ?Scope
 	{
 		return new Scope('permitted', static fn ($source) => $source->field('id')->eq(10));
+	}
+}
+
+final class CountryReadPolicy extends AbstractPolicy
+{
+	public function get(OperationContext $context): bool
+	{
+		return $context->parent?->collection->getName() === 'companies';
+	}
+
+	public function readableFields(OperationContext $context): array
+	{
+		return ['name'];
 	}
 }

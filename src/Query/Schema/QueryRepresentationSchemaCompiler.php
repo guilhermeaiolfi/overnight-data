@@ -6,6 +6,7 @@ namespace ON\Data\Query\Schema;
 
 use InvalidArgumentException;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Exception\RelationSelectionException;
 use ON\Data\Query\Expression\AliasedExpression;
 use ON\Data\Query\Expression\FieldRef;
@@ -31,8 +32,9 @@ use ON\Data\Schema\SchemaFields;
  * Compiles a SelectQuery selection graph into a structural RepresentationSchema
  * (result shape: public paths plus implicit source identities).
  *
- * Does not mutate the query. Join/correlation keys stay on loaders
- * ({@see LoadBranch::requireFields()}). Hidden source primary keys are Implicit
+ * Does not mutate the query. Origins supply structural keys before loaders
+ * add strategy-specific requirements via {@see LoadBranch::requireFields()}.
+ * Hidden source primary keys are Implicit
  * fields; non-root identities use a source-qualified path (`company.id`).
  */
 final class QueryRepresentationSchemaCompiler
@@ -130,12 +132,33 @@ final class QueryRepresentationSchemaCompiler
 				visible: $child->isVisible(),
 				hasScalarSelection: $child->isSelected(),
 				origin: $child->getOrigin(),
+				deferredPaths: $relatedSchema === null ? $this->deferredPaths($child) : [],
 			));
 		}
 
 		$schema->seal();
 
 		return $schema;
+	}
+
+	/** @return list<string> */
+	private function deferredPaths(RelationRef $relation): array
+	{
+		$items = $relation->getSelections()->getAll();
+		$only = count($items) === 1 ? $items[0]->getExpression() : null;
+		if ($only instanceof StarExpression && $only->getSource() === $relation) {
+			return [];
+		}
+		$paths = [];
+		foreach ($items as $item) {
+			$selection = $item->getExpression();
+			if (! $selection instanceof RelationFieldSelection) {
+				throw new RelationLoaderException("Dynamic relation '{$relation->getName()}' requires field paths or its default selection.");
+			}
+			$paths[] = $selection->getPath();
+		}
+
+		return $paths;
 	}
 
 	/**
