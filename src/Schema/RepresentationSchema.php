@@ -171,6 +171,7 @@ final class RepresentationSchema implements RepresentationNode
 	{
 		$pending = [$this];
 		$visited = [];
+		$duplicate = null;
 		while ($pending !== []) {
 			$schema = array_pop($pending);
 			if ($schema->readOnly) {
@@ -184,12 +185,25 @@ final class RepresentationSchema implements RepresentationNode
 			if ($schema->getDeferredRelations() !== []) {
 				throw new InvalidSchemaException('Read-only representation schemas cannot be used for writes.');
 			}
+			$relations = [];
 			foreach ($schema->getRelations() as $relation) {
 				if (! $relation->isVisible()) {
 					throw new InvalidSchemaException('Read-only representation schemas cannot be used for writes.');
 				}
+				$definitionId = spl_object_id($relation->getDefinition());
+				if (isset($relations[$definitionId])) {
+					$duplicate ??= $relation->getRelationName();
+				}
+				$relations[$definitionId] = true;
 				$pending[] = $relation->getRelatedSchema();
 			}
+		}
+
+		if ($duplicate !== null) {
+			throw new InvalidSchemaException(sprintf(
+				"Writable representation schema cannot map relation '%s' more than once.",
+				$duplicate,
+			));
 		}
 	}
 

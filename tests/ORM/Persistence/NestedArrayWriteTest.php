@@ -8,8 +8,10 @@ use InvalidArgumentException;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use ON\Data\ORM\Persistence\Session;
+use ON\Data\Schema\Exception\InvalidSchemaException;
 use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RelationNode;
+use ON\Data\Schema\RelationSelection;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Database\Database;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
@@ -121,6 +123,48 @@ final class NestedArrayWriteTest extends TestCase
 
 		self::assertTrue($session->flush());
 		self::assertSame(['bio' => 'New'], $db->fetchOne('SELECT bio FROM profiles WHERE user_id = 2'));
+	}
+
+	public function testCreateAllowsSingleManualRenameViaRelationSelection(): void
+	{
+		[$db, $registry] = $this->fixture();
+		$users = $registry->getCollection('users');
+		$schema = new RepresentationSchema($users, [
+			'details' => new RelationSelection('profile', ['description' => 'bio']),
+		]);
+		$session = new Session($db, $registry);
+		$session->create(['details' => ['description' => 'ViaSelection']], $schema)->identity(2);
+
+		self::assertTrue($session->flush());
+		self::assertSame(['bio' => 'ViaSelection'], $db->fetchOne('SELECT bio FROM profiles WHERE user_id = 2'));
+	}
+
+	public function testWritableAdmissionRejectsDuplicateMappingsOfSameRelation(): void
+	{
+		[$db, $registry] = $this->fixture();
+		$users = $registry->getCollection('users');
+		$session = new Session($db, $registry);
+
+		foreach ([
+			new RepresentationSchema($users, [
+				'profile' => ['bio'],
+				'details' => new RelationSelection('profile', ['bio']),
+			]),
+			new RepresentationSchema($users, [
+				'first' => new RelationSelection('profile', ['bio']),
+				'second' => new RelationSelection('profile', ['bio']),
+			]),
+		] as $schema) {
+			try {
+				$session->create(['first' => ['bio' => 'A'], 'second' => ['bio' => 'B']], $schema)->identity(2);
+				self::fail('Duplicate relation mappings must be rejected for writes.');
+			} catch (InvalidSchemaException $error) {
+				self::assertStringContainsString("cannot map relation 'profile' more than once", $error->getMessage());
+			}
+		}
+
+		self::assertNull($db->fetchOne('SELECT id FROM users WHERE id = 2'));
+		self::assertNull($db->fetchOne('SELECT id FROM profiles WHERE user_id = 2'));
 	}
 
 	public function testCreateDoesNotInferAChildWriteFromAnAssignedPrimaryKey(): void

@@ -116,11 +116,15 @@ $rows = $users->select($users->id)->fetchAll();
 ```
 
 Aliases are available at every level of a read query. Choose a unique name
-starting with a letter or underscore. Aliased relations cannot be used in a
-writable projection because multiple result branches can represent different
-subsets of the same relationship. Fetch schemas containing aliased relations or
-flat fields sourced through an alias are read-only and cannot be passed to a
-write session.
+starting with a letter or underscore. Query-originated aliased relations cannot
+be used in a writable projection because multiple result branches can represent
+different subsets of the same relationship. Fetch schemas containing aliased
+relations or flat fields sourced through an alias are read-only and cannot be
+passed to a write session. A manually constructed `RepresentationSchema` may
+still rename a single relation output key (for example `'details' => new
+RelationSelection('profile', ['bio'])`) for writes, while mapping the same
+relation definition more than once on the same level is rejected by
+`assertWritable()`.
 
 ## Load Options
 
