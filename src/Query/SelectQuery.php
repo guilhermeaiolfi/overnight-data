@@ -13,6 +13,8 @@ use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Key;
 use ON\Data\Mapper\ConversionGateway;
 use function ON\Data\Mapper\map;
+use ON\Data\Mapper\MapBuilder;
+use ON\Data\Mapper\Mapper\ArrayMapperOptions;
 use ON\Data\Mapper\MapperManager;
 use ON\Data\Mapper\Mapping;
 use ON\Data\Operation\Action;
@@ -468,7 +470,7 @@ final class SelectQuery implements QuerySourceInterface
 		return $copy;
 	}
 
-	public function select(ValueExpressionInterface|AliasedExpression|StarExpression|SelectQuery|RelationRef|ComputedNode|FieldNode|ObjectNode ...$expressions): self
+	public function select(string|ValueExpressionInterface|AliasedExpression|StarExpression|SelectQuery|RelationRef|ComputedNode|FieldNode|ObjectNode ...$expressions): self
 	{
 		if ($expressions === []) {
 			throw new InvalidArgumentException('SelectQuery::select() requires at least one expression.');
@@ -490,9 +492,11 @@ final class SelectQuery implements QuerySourceInterface
 				continue;
 			}
 
-			$normalized[] = $expression instanceof SelectQuery
-				? new SubqueryExpression($expression)
-				: $expression;
+			$normalized[] = match (true) {
+				is_string($expression) => $this->field($expression),
+				$expression instanceof SelectQuery => new SubqueryExpression($expression),
+				default => $expression,
+			};
 		}
 
 		if ($normalized !== []) {
@@ -511,7 +515,7 @@ final class SelectQuery implements QuerySourceInterface
 	 */
 	public function selectTagged(
 		BackedEnum|string|array|TagSet $tags,
-		ValueExpressionInterface|AliasedExpression|StarExpression|SelectQuery|RelationRef|ComputedNode|FieldNode|ObjectNode ...$expressions,
+		string|ValueExpressionInterface|AliasedExpression|StarExpression|SelectQuery|RelationRef|ComputedNode|FieldNode|ObjectNode ...$expressions,
 	): self {
 		if ($expressions === []) {
 			throw new InvalidArgumentException('SelectQuery::selectTagged() requires at least one expression.');
@@ -943,11 +947,11 @@ final class SelectQuery implements QuerySourceInterface
 			$materialized = $publicRows;
 		} elseif ($single) {
 			/** @var object $mapped */
-			$mapped = map($publicRows[0], gateway: $this->gateway)->to($executionQuery->resultClass);
+			$mapped = $this->mapProjection($publicRows[0])->to($executionQuery->resultClass);
 			$materialized = [$mapped];
 		} else {
 			/** @var list<object> $materialized */
-			$materialized = map($publicRows, gateway: $this->gateway)->collection()->to($executionQuery->resultClass);
+			$materialized = $this->mapProjection($publicRows)->collection()->to($executionQuery->resultClass);
 		}
 
 		if ($handler !== null && $schema !== null) {
@@ -1217,10 +1221,16 @@ final class SelectQuery implements QuerySourceInterface
 	{
 		foreach ($rows as $row) {
 			/** @var object $mapped */
-			$mapped = map($row, gateway: $this->gateway)->to($resultClass);
+			$mapped = $this->mapProjection($row)->to($resultClass);
 
 			yield $mapped;
 		}
+	}
+
+	/** Query rows already contain explicit groups. Dots in aliases are literal. */
+	private function mapProjection(array $rows): MapBuilder
+	{
+		return map($rows, gateway: $this->gateway)->args(new ArrayMapperOptions(expandDottedKeys: false));
 	}
 
 	private function getMapperManager(): MapperManager

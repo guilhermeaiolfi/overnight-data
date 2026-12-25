@@ -267,6 +267,15 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		self::assertNull($users->getFetchSchema());
 	}
 
+	public function testRootStringFieldsUseThePlainQueryPath(): void
+	{
+		$users = new SelectQuery($this->makeBasicRegistry(ExecutingLifecycleLoader::class)->getCollection('users'), new LifecycleExecutor());
+		$users->select('id', 'name');
+		self::assertFalse($users->needsRowAssemble());
+		self::assertSame([['id' => 1, 'name' => 'Ada']], $users->fetchAll());
+		self::assertNull($users->getFetchSchema());
+	}
+
 	public function testPlainOwnFieldFetchSkipsPlaceSchemaCompile(): void
 	{
 		$users = new SelectQuery(

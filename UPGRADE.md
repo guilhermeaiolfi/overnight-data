@@ -1,5 +1,9 @@
 # Upgrade Notes
 
+## Query projections
+
+Root `select()` and `selectTagged()` now accept logical field names as strings. Query object hydration preserves dotted aliases as literal properties. Read `as('details.rank')` as `$item->{'details.rank'}` or select an explicit `ObjectNode` for nested output. Standalone mapper defaults are unchanged.
+
 ## Compiled representation nodes
 
 Custom loaders with selected fields on an intermediate join must register it through [`LoadRuntime::mapIntermediate()`](docs/definition-extension-guide.md#structural-links). `FetchMapping` now plans these fields and rejects missing source bindings. Auxiliary SQL expressions can still use `selectAuxiliaryColumn()`.

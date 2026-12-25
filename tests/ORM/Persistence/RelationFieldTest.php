@@ -350,6 +350,26 @@ final class RelationFieldTest extends TestCase
 		$query->tags->select($query->tags->$field->as('rank'));
 	}
 
+	public function testDottedAliasesStayLiteralDuringHydrationSyncAndPublication(): void
+	{
+		[$query, $session, $db] = $this->fixture(true);
+		$tags = $query->tags;
+		$tags->select($tags->name->as('label.name'), $tags->position->as('membership.rank'));
+		$expected = ['label.name' => 'PHP', 'membership.rank' => 4];
+		self::assertSame([$expected], $query->fetchOne(2)['tags']);
+		$query->to(stdClass::class)->writable($session);
+		$second = $query->fetchOne(2)->tags[0];
+		[$one, $two] = $query->fetchAll();
+		self::assertSame($expected, (array) $second);
+		$second->{'membership.rank'} = 8;
+		$second->{'label.name'} = 'Shared';
+		self::assertTrue($session->flush());
+		self::assertSame('Shared', $one->tags[0]->{'label.name'});
+		self::assertSame(8, $two->tags[0]->{'membership.rank'});
+		self::assertSame([1, 8], array_column($db->fetchAll('SELECT sort_position FROM post_tags ORDER BY post_id'), 'sort_position'));
+		self::assertSame(['name' => 'Shared'], $db->fetchOne('SELECT name FROM tags'));
+	}
+
 	public function testUnexposedFieldIsUnavailable(): void
 	{
 		[$query] = $this->fixture();

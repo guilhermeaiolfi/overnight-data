@@ -38,7 +38,9 @@ References are cached per query and per path. Two different queries over the sam
 
 ## Selecting values
 
-`select()` accepts:
+Use `$query->select('id', 'title')` for logical fields on the current source. Each name resolves through `field()`, so plain reads keep their direct execution path. `selectTagged()` accepts the same shorthand.
+
+Other supported selections include
 
 - `ValueExpressionInterface`
 - `AliasedExpression`
