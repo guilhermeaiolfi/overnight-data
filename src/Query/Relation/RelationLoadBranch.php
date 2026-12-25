@@ -29,7 +29,7 @@ final class RelationLoadBranch extends LoadBranch
 	{
 		$path = $this->relationRef->getRelationPath();
 
-		return $this->getRepresentationSchema()->getSource($path->isIntermediate($role) ? $role : []);
+		return $this->getRepresentationSchema()->getSource($path->sourcePath($role));
 	}
 
 	public function getProjectionLevel(): RelationRef

@@ -18,18 +18,21 @@ use ON\Data\Schema\Exception\InvalidSchemaException;
  * not authored paths (e.g. PK backfill for adoption).
  *
  * Presence: when skip-when-missing is omitted, related sources
- * (non-empty sourcePath) skip adoption/sync if that record is absent;
- * own-level fields require the source. Pass the flag to override.
+ * can be absent during adoption. The represented record is required.
  */
 final class FieldNode implements RepresentationNode
 {
-	/** @var list<string>|RelationInterface */
-	private array|RelationInterface $sourcePath;
+	/** @var list<string> */
+	private array $sourcePath;
 
 	private bool $skipWhenMissing;
 
+	/** @var list<string>|null */
+	private ?array $selectionPath;
+
 	/**
-	 * @param list<string>|RelationInterface $sourcePath to-one path ([] for root) or the link to an intermediate record
+	 * @param list<string> $sourcePath structural names relative to the iterated record
+	 * @param list<RelationInterface> $sourceLinks exact steps including private definitions
 	 */
 	public function __construct(
 		private string $path,
@@ -37,8 +40,10 @@ final class FieldNode implements RepresentationNode
 		private string $fieldName,
 		private bool $writable = true,
 		?bool $skipWhenMissing = null,
-		array|RelationInterface $sourcePath = [],
+		array $sourcePath = [],
 		private RepresentationFieldRole $role = RepresentationFieldRole::Public,
+		private array $sourceLinks = [],
+		?RelationInterface $origin = null,
 	) {
 		$collection->assertBuilt('FieldNode');
 
@@ -50,8 +55,9 @@ final class FieldNode implements RepresentationNode
 			throw new InvalidSchemaException('Representation schema field name cannot be empty.');
 		}
 
-		$this->sourcePath = is_array($sourcePath) ? array_values($sourcePath) : $sourcePath;
-		$this->skipWhenMissing = $skipWhenMissing ?? $this->sourcePath !== [];
+		$this->sourcePath = array_values($sourcePath);
+		$this->selectionPath = $this->relativeToDestination($origin);
+		$this->skipWhenMissing = $skipWhenMissing ?? ! $this->isRootSource();
 	}
 
 	public function getPath(): string
@@ -75,30 +81,59 @@ final class FieldNode implements RepresentationNode
 	}
 
 	/**
-	 * @return list<string>|RelationInterface
+	 * @return list<string>
 	 */
-	public function getSourcePath(): array|RelationInterface
+	public function getSourcePath(): array
 	{
 		return $this->sourcePath;
 	}
 
-	public function getSourcePathKey(): string|int
+	/** @return list<RelationInterface> */
+	public function getSourceLinks(): array
+	{
+		return $this->sourceLinks;
+	}
+
+	/** @return list<string>|null Logical references from the destination, or null for an intermediate source. */
+	public function getSelectionPath(): ?array
+	{
+		return $this->selectionPath;
+	}
+
+	/** @return list<string>|null */
+	private function relativeToDestination(?RelationInterface $origin): ?array
+	{
+		$offset = $origin === null ? 0 : count($origin->getRelationPath()->steps) - 1;
+		if (count($this->sourcePath) < $offset) {
+			return null;
+		}
+		$path = [];
+		while (isset($this->sourcePath[$offset])) {
+			$path[] = $this->sourcePath[$offset];
+			$link = $this->sourceLinks[$offset] ?? null;
+			$offset += $link === null ? 1 : count($link->getRelationPath()->steps);
+		}
+
+		return $path;
+	}
+
+	public function getSourcePathKey(): string
 	{
 		return self::sourcePathKey($this->sourcePath);
 	}
 
 	/**
 	 * In-memory index only. Record identity comes from the collection and primary key.
-	 * @param list<string>|RelationInterface $sourcePath
+	 * @param list<string> $sourcePath
 	 */
-	public static function sourcePathKey(array|RelationInterface $sourcePath): string|int
+	public static function sourcePathKey(array $sourcePath): string
 	{
-		return $sourcePath instanceof RelationInterface ? spl_object_id($sourcePath) : implode('.', $sourcePath);
+		return implode('.', $sourcePath);
 	}
 
 	public function isRootSource(): bool
 	{
-		return $this->sourcePath === [];
+		return $this->selectionPath === [];
 	}
 
 	public function getRole(): RepresentationFieldRole
@@ -118,15 +153,10 @@ final class FieldNode implements RepresentationNode
 
 	public function withSkipWhenMissing(bool $skipWhenMissing): self
 	{
-		return new self(
-			$this->path,
-			$this->collection,
-			$this->fieldName,
-			$this->writable,
-			$skipWhenMissing,
-			$this->sourcePath,
-			$this->role,
-		);
+		$field = clone $this;
+		$field->skipWhenMissing = $skipWhenMissing;
+
+		return $field;
 	}
 
 	public function isWritable(): bool

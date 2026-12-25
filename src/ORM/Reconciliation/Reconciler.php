@@ -67,7 +67,7 @@ final class Reconciler
 			return;
 		}
 		foreach ($evidence->createdDtos() as $created) {
-			$this->validateScalarFields($created->dto, $created->schema, ['' => $created->record], $changes, true);
+			$this->validateScalarFields($created->dto, $created->schema, [$created->schema->getRepresentedSourceKey() => $created->record], $changes, true);
 		}
 		foreach ($representations->participating($evidence) as $dto => ['tracked' => $tracked]) {
 			if ($tracked->hasPublishedSource($changes)) {
@@ -146,7 +146,7 @@ final class Reconciler
 				continue;
 			}
 			$schema = $created->schema;
-			$tracked = new TrackedRepresentation($schema, ['' => $rec]);
+			$tracked = new TrackedRepresentation($schema, [$schema->getRepresentedSourceKey() => $rec]);
 			$this->reconcileScalars($dto, $tracked, $reader->projectionValues($dto, $schema), null, $evidence, $issues);
 			$representations->attach($dto, $tracked);
 			$createdDtoIds[spl_object_id($dto)] = true;

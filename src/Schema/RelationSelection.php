@@ -7,6 +7,7 @@ namespace ON\Data\Schema;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Definition\Relation\RelationInterface;
+use ON\Data\Definition\Relation\ResolvedMember;
 use ON\Data\Schema\Exception\InvalidSchemaException;
 
 /** The definition supplies the cardinality and the context for selecting children. */
@@ -22,10 +23,11 @@ final readonly class RelationSelection implements ProjectionSelection
 		return is_string($this->relation) ? $this->relation : $this->relation->getName();
 	}
 
-	public function resolve(CollectionInterface $owner): RelationInterface
+	public function resolve(CollectionInterface $owner, ?RelationInterface $origin = null): RelationInterface
 	{
 		$name = $this->getPath();
-		$relation = $owner->resolveMember($name);
+		$result = ResolvedMember::resolve($origin ?? $owner, $name);
+		$relation = $result instanceof ResolvedMember ? $result->member : null;
 		if (! $relation instanceof RelationInterface || ($this->relation instanceof RelationInterface && $this->relation !== $relation)) {
 			throw new InvalidSchemaException("Unknown relation '{$name}' on '{$owner->getName()}'.");
 		}

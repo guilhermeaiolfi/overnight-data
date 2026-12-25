@@ -6,134 +6,134 @@ namespace ON\Data\Schema;
 
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Field\FieldInterface;
-use ON\Data\Definition\Relation\ExposedField;
 use ON\Data\Definition\Relation\RelationInterface;
+use ON\Data\Definition\Relation\RelationPath;
+use ON\Data\Definition\Relation\ResolvedMember;
 use ON\Data\Schema\Exception\InvalidSchemaException;
 
 /** @internal Shared field assembly for representation schema compilers. */
 final class SchemaFields
 {
-	public static function bindField(CollectionInterface $collection, ?RelationInterface $origin, string|FieldInterface $field, string $path): FieldNode
-	{
+	/** @param list<array{RelationInterface, string}> $references Explicit references with their query-local names. */
+	public static function bindField(
+		CollectionInterface $collection,
+		?RelationInterface $origin,
+		string|FieldInterface $field,
+		string $path,
+		array $references = [],
+	): FieldNode {
 		$segments = is_string($field) ? explode('.', $field) : [$field->getName()];
 		$name = array_pop($segments);
-		foreach ($segments as $segment) {
-			$relation = ($origin ?? $collection)->resolveMember($segment);
-			if (! $relation instanceof RelationInterface || $relation->getCardinality()->isMany()) {
-				throw new InvalidSchemaException("Expected a to-one source at '{$segment}' for '{$path}'.");
+		$scope = $origin ?? $collection;
+		$links = $names = [];
+		foreach ($references ?: $segments as $segment) {
+			$input = is_string($segment) ? $segment : $segment[0]->getName();
+			$result = ResolvedMember::resolve($scope, $input);
+			if (! $result instanceof ResolvedMember || ! $result->member instanceof RelationInterface) {
+				throw new InvalidSchemaException("Expected a relation at '{$input}' for '{$path}'.");
 			}
-			$origin = $relation;
-			$collection = $relation->getRelationPath()->destination ?? throw new InvalidSchemaException("Cannot flatten a row-dependent source at '{$segment}'.");
-		}
-
-		$member = ($origin ?? $collection)->resolveMember($name);
-		$definition = $member instanceof ExposedField ? $member->field : $member;
-		if (! $definition instanceof FieldInterface || ($field instanceof FieldInterface && $definition !== $field)) {
-			throw new InvalidSchemaException("Unknown input '{$name}' for '{$path}'.");
-		}
-
-		if ($member instanceof ExposedField) {
-			if ($segments !== []) {
-				throw new InvalidSchemaException("Exposed field '{$name}' must be selected on its own relation.");
+			$scope = $result->member;
+			if (is_string($segment) ? $scope->getCardinality()->isMany() : $scope !== $segment[0]) {
+				throw new InvalidSchemaException("Invalid flat source '{$input}' for '{$path}'.");
 			}
-
-			return self::exposedField($member, $path);
+			$collection = $scope->getRelationPath()->destination ?? throw new InvalidSchemaException("Cannot flatten a row-dependent source at '{$input}'.");
+			$links = [...$links, ...$result->via, $scope];
+			$names = [...$names, ...RelationPath::names($result->via), is_string($segment) ? $segment : $segment[1]];
 		}
 
-		return new FieldNode($path, $collection, $name, sourcePath: $segments);
+		$result = ResolvedMember::resolve($scope, $name);
+		$definition = $result instanceof ResolvedMember ? $result->member : null;
+		if (! $result instanceof ResolvedMember || ! $definition instanceof FieldInterface || ($field instanceof FieldInterface && $definition !== $field)) {
+			throw new InvalidSchemaException("Projection '{$path}' references unknown field '{$name}' on collection '{$collection->getName()}'.");
+		}
+		if ($result->exposedBy !== null && $links !== []) {
+			throw new InvalidSchemaException("Exposed field '{$name}' must be selected on its own relation.");
+		}
+
+		return new FieldNode(
+			$path,
+			$result->exposedBy?->getRelationPath()->resolveStep(0)->target ?? $collection,
+			$name,
+			writable: $result->writable,
+			sourcePath: [...$names, ...RelationPath::names($result->via)],
+			sourceLinks: [...$links, ...$result->via],
+			origin: $origin,
+		);
 	}
 
-	public static function exposedField(ExposedField $member, string $path): FieldNode
-	{
-		return new FieldNode($path, $member->collection, $member->field->getName(), writable: $member->writable, sourcePath: $member->source);
-	}
-
-	/**
-	 * @return list<FieldNode>
-	 */
-	public static function defaultFields(CollectionInterface $collection): array
+	/** @return list<FieldNode> */
+	public static function defaultFields(CollectionInterface $collection, ?RelationInterface $origin = null): array
 	{
 		$collection->assertBuilt('SchemaFields::defaultFields()');
 		$fields = [];
-
 		foreach ($collection->getFields() as $field) {
-			if ($field->isHidden()) {
-				continue;
+			if (! $field->isHidden()) {
+				$fields[] = self::bindField($collection, $origin, $field, $field->getName());
 			}
-
-			$fields[] = new FieldNode(
-				$field->getName(),
-				$collection,
-				$field->getName(),
-				writable: true,
-			);
 		}
 
 		return $fields;
 	}
 
-	public static function defaultSchema(CollectionInterface $collection): RepresentationSchema
+	public static function defaultSchema(CollectionInterface $collection, ?RelationInterface $origin = null): RepresentationSchema
 	{
-		$schema = new RepresentationSchema($collection);
-
-		foreach (self::defaultFields($collection) as $field) {
+		$schema = new RepresentationSchema($collection, origin: $origin);
+		foreach (self::defaultFields($collection, $origin) as $field) {
 			$schema->addField($field);
 		}
-
-		self::assemblePrimaryKeyFields($schema, $collection);
+		self::assembleIdentities($schema);
 
 		return $schema;
 	}
 
-	public static function assembleFlatSourcePrimaryKeys(RepresentationSchema $schema): void
+	public static function assembleIdentities(RepresentationSchema $schema): void
 	{
-		$seen = [];
-
-		foreach ($schema->getFields() as $field) {
-			if ($field->getSourcePath() === []) {
-				continue;
+		$path = $schema->getOrigin()?->getRelationPath();
+		$represented = $schema->getRepresentedPath();
+		self::addIdentity($schema, $schema->getCollection(), $represented, $path?->resultLinks() ?? []);
+		if ($represented !== []) {
+			$item = $path->resolveStep(0)->target;
+			if ($item->hasPrimaryKey()) {
+				self::addIdentity($schema, $item, [], []);
 			}
-
-			$key = $field->getSourcePathKey();
-			if (isset($seen[$key])) {
-				continue;
+		}
+		foreach ($schema->getSources() as $source) {
+			if (! $source->isRoot() && $source->getPath() !== []) {
+				self::addIdentity($schema, $source->getCollection(), $source->getPath(), $source->getSourceLinks());
 			}
-
-			$seen[$key] = true;
-			self::assemblePrimaryKeyFields($schema, $field->getCollection(), $field->getSourcePath());
 		}
 	}
 
 	/**
-	 * @param list<string>|RelationInterface $sourcePath
+	 * @param list<string> $sourcePath
+	 * @param list<RelationInterface> $links
 	 */
-	public static function assemblePrimaryKeyFields(
-		RepresentationSchema $schema,
-		CollectionInterface $collection,
-		array|RelationInterface $sourcePath = [],
-	): void {
+	private static function addIdentity(RepresentationSchema $schema, CollectionInterface $collection, array $sourcePath, array $links): void
+	{
 		foreach ($collection->getPrimaryKey() as $fieldName) {
 			if ($schema->hasFieldForSource($sourcePath, $fieldName)) {
 				continue;
 			}
-
+			$represented = $schema->getRepresentedPath() === $sourcePath;
 			$schema->addField(new FieldNode(
-				self::identityPath($schema, $sourcePath, $fieldName),
+				self::identityPath($schema, $represented ? [] : $sourcePath, $fieldName),
 				$collection,
 				$fieldName,
 				writable: false,
 				sourcePath: $sourcePath,
 				role: RepresentationFieldRole::Implicit,
+				sourceLinks: $links,
+				origin: $schema->getOrigin(),
 			));
 		}
 	}
 
 	/**
-	 * @param list<string>|RelationInterface $sourcePath
+	 * @param list<string> $sourcePath
 	 */
-	private static function identityPath(RepresentationSchema $schema, array|RelationInterface $sourcePath, string $fieldName): string
+	private static function identityPath(RepresentationSchema $schema, array $sourcePath, string $fieldName): string
 	{
-		$path = $sourcePath === [] || $sourcePath instanceof RelationInterface
+		$path = $sourcePath === []
 			? $fieldName
 			: implode('.', [...$sourcePath, $fieldName]);
 

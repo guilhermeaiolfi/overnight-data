@@ -590,7 +590,7 @@ final class WriteIntent
 	{
 		$raw = $reader->projectionValues($this->data, $this->schema);
 		foreach ($this->schema?->getSources() ?? [] as $source) {
-			if ($source->getPath() === $segments) {
+			if ($source->getSelectionPath() === $segments) {
 				return ['collection' => $source->getCollection(), 'values' => RepresentationReader::sourceValues($source, $raw)];
 			}
 		}

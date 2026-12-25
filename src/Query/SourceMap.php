@@ -7,7 +7,7 @@ namespace ON\Data\Query;
 use Closure;
 use LogicException;
 use ON\Data\Database\Exception\UnsupportedQueryException;
-use ON\Data\Definition\Relation\ExposedField;
+use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Query\Relation\RelationRef;
 use SplObjectStorage;
 
@@ -42,7 +42,7 @@ final class SourceMap
 		return new self(new SplObjectStorage(), $onField, $onQuery);
 	}
 
-	public function field(QuerySourceInterface $source, string $name, ?ExposedField $exposed = null): void
+	public function field(QuerySourceInterface $source, string $name, ?RelationInterface $exposed = null): void
 	{
 		$this->onField?->__invoke($source, $name, $exposed);
 	}

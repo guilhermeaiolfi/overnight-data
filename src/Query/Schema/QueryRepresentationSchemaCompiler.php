@@ -6,7 +6,6 @@ namespace ON\Data\Query\Schema;
 
 use InvalidArgumentException;
 use ON\Data\Database\Exception\UnsupportedQueryException;
-use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Exception\RelationSelectionException;
 use ON\Data\Query\Expression\AliasedExpression;
@@ -47,8 +46,8 @@ final class QueryRepresentationSchemaCompiler
 	private function compileLevel(SelectQuery|RelationRef $level, bool $forWrite): RepresentationSchema
 	{
 		$collection = $level->getCollection();
-		$schema = new RepresentationSchema($collection);
 		$relation = $level instanceof RelationRef ? $level->getDefinition() : null;
+		$schema = new RepresentationSchema($collection, origin: $relation);
 
 		if ($level instanceof RelationRef && $level->hasAliasedPath()) {
 			$schema->markReadOnly();
@@ -58,14 +57,14 @@ final class QueryRepresentationSchemaCompiler
 			$expression = $selection->getExpression();
 
 			if ($expression instanceof ProjectionSelection) {
-				$schema->addSelection($expression, $relation);
+				$schema->addSelection($expression);
 
 				continue;
 			}
 
 			if ($expression instanceof StarExpression) {
 				if ($expression->getSource() === $level) {
-					$this->addFields($schema, SchemaFields::defaultFields($collection));
+					$this->addFields($schema, SchemaFields::defaultFields($collection, $relation));
 				}
 
 				continue;
@@ -95,9 +94,6 @@ final class QueryRepresentationSchemaCompiler
 			}
 		}
 
-		SchemaFields::assemblePrimaryKeyFields($schema, $collection);
-		SchemaFields::assembleFlatSourcePrimaryKeys($schema);
-
 		foreach ($level->getRelationRefs() as $child) {
 			if (! $child->hasSelectedSubtree()) {
 				continue;
@@ -125,9 +121,11 @@ final class QueryRepresentationSchemaCompiler
 				visible: $child->isVisible(),
 				hasScalarSelection: $child->isSelected(),
 				deferredPaths: $relatedSchema === null ? $this->deferredPaths($child) : [],
+				origin: $relation,
 			));
 		}
 
+		SchemaFields::assembleIdentities($schema);
 		$schema->seal();
 
 		return $schema;
@@ -190,18 +188,18 @@ final class QueryRepresentationSchemaCompiler
 		bool $forWrite,
 	): ?FieldNode {
 		$source = $fieldRef->getSource();
-		if (($exposed = $fieldRef->getExposure()) !== null) {
-			if (! $level instanceof RelationRef || $source !== $level) {
-				throw UnsupportedQueryException::forReason('An exposed field must be selected on its own relation.');
-			}
-
-			return SchemaFields::exposedField($exposed, $publicPath);
+		if ($fieldRef->getSourceRelation() !== null && (! $level instanceof RelationRef || $source !== $level)) {
+			throw UnsupportedQueryException::forReason('An exposed field must be selected on its own relation.');
 		}
 		if ($source instanceof Join) {
 			return null;
 		}
-
-		[$collection, $sourcePath] = $this->resolveFieldSource($level, $source);
+		if (! $source instanceof QuerySourceInterface) {
+			throw new InvalidArgumentException('Projection field sources must be query sources.');
+		}
+		if ($source !== $level && (! $source instanceof RelationRef || ! $source->isUnder($level))) {
+			throw new InvalidSchemaException('Cannot resolve projection source because it does not belong to this query level.');
+		}
 
 		if ($source instanceof RelationRef && $source->hasAliasedPath()) {
 			if ($forWrite) {
@@ -210,13 +208,20 @@ final class QueryRepresentationSchemaCompiler
 			$schema->markReadOnly();
 		}
 
-		return new FieldNode(
-			$publicPath,
-			$collection,
-			$fieldRef->getName(),
-			writable: true,
-			sourcePath: $sourcePath,
-		);
+		return self::bindReference($level, $fieldRef, $publicPath);
+	}
+
+	/** @internal Bind a field on its own query level, including when verifying a reopened selection. */
+	public static function bindReference(SelectQuery|RelationRef $level, FieldRef $fieldRef, string $publicPath): FieldNode
+	{
+		$references = [];
+		for ($cursor = $fieldRef->getSource(); $cursor instanceof RelationRef && $cursor !== $level; $cursor = $cursor->getParentRelation()) {
+			array_unshift($references, [$cursor->getDefinition(), $cursor->getName()]);
+		}
+
+		$origin = $level instanceof RelationRef ? $level->getDefinition() : null;
+
+		return SchemaFields::bindField($level->getCollection(), $origin, $fieldRef->getField(), $publicPath, $references);
 	}
 
 	private function expressionFromSelection(
@@ -236,25 +241,5 @@ final class QueryRepresentationSchemaCompiler
 		}
 
 		return new ExpressionNode($publicPath, $expression, $level);
-	}
-
-	/**
-	 * @return array{0: CollectionInterface, 1: list<string>}
-	 */
-	private function resolveFieldSource(SelectQuery|RelationRef $level, object $source): array
-	{
-		if (! $source instanceof QuerySourceInterface) {
-			throw new InvalidArgumentException('Projection field sources must be query sources.');
-		}
-
-		if ($source === $level) {
-			return [$level->getCollection(), []];
-		}
-
-		if ($source instanceof RelationRef && $source->isUnder($level)) {
-			return [$source->getCollection(), $source->relativeTo($level)];
-		}
-
-		throw new InvalidSchemaException('Cannot resolve projection source because it does not belong to this query level.');
 	}
 }

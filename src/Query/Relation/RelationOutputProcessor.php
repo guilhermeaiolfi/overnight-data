@@ -212,8 +212,8 @@ final class RelationOutputProcessor
 		$public = [];
 		$identity = [];
 
-		if ($projectScalars) {
-			[$public, $identity] = $this->projectScalars($branch, $record, $publicPaths, $includeIdentity, $sources);
+		if ($projectScalars || $includeIdentity) {
+			[$public, $identity] = $this->projectScalars($branch, $record, $projectScalars ? $publicPaths : [], $includeIdentity, $sources);
 		}
 
 		foreach ($branch->getChildren() as $child) {
@@ -264,7 +264,7 @@ final class RelationOutputProcessor
 		foreach ($publicPaths as $path) {
 			$this->assignPathValue($public, $branch, $record, $path, $sources);
 		}
-		foreach ($schema->getGroupedPaths() as $path => $segments) {
+		foreach ($publicPaths === [] ? [] : $schema->getGroupedPaths() as $path => $segments) {
 			$name = array_pop($segments);
 			$group = &$public;
 			foreach ($segments as $segment) {

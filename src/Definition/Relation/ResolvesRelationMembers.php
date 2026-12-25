@@ -4,8 +4,6 @@ declare(strict_types=1);
 
 namespace ON\Data\Definition\Relation;
 
-use ON\Data\Definition\Field\FieldInterface;
-
 /** @phpstan-require-implements RelationInterface */
 trait ResolvesRelationMembers
 {
@@ -21,11 +19,18 @@ trait ResolvesRelationMembers
 		return $this->relationPath;
 	}
 
-	public function resolveMember(string $name): FieldInterface|RelationInterface|ExposedField|DeferredMember|null
+	public function resolveMember(string $name): ResolvedMember|DeferredMember|null
 	{
 		$path = $this->getRelationPath();
-		$next = $path->steps[1] ?? $path->destination;
+		$next = $path->steps[1] ?? null;
+		if ($next === null) {
+			return $path->destination === null ? new DeferredMember($name) : ResolvedMember::resolve($path->destination, $name);
+		}
 
-		return $next === null ? new DeferredMember($name) : $next->resolveMember($name);
+		$result = $next->resolveMember($name);
+
+		return $result instanceof ResolvedMember
+			? $result->through($next)
+			: $result;
 	}
 }

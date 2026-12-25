@@ -15,7 +15,7 @@ interface RelationInterface
 {
 	public function getRelationPath(): RelationPath;
 
-	public function resolveMember(string $name): FieldInterface|RelationInterface|ExposedField|DeferredMember|null;
+	public function resolveMember(string $name): ResolvedMember|DeferredMember|null;
 
 	public function getParent(): DefinitionInterface;
 

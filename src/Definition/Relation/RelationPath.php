@@ -61,6 +61,26 @@ final readonly class RelationPath
 		return array_values($collections);
 	}
 
+	/** @return list<RelationInterface> Links from the first record to the represented destination. */
+	public function resultLinks(): array
+	{
+		return array_slice($this->steps, 1);
+	}
+
+	/** @param list<RelationInterface> $links
+	 * @return list<string>
+	 */
+	public static function names(array $links): array
+	{
+		return array_map(static fn (RelationInterface $step) => $step->getName(), $links);
+	}
+
+	/** @return list<string> Item-relative path to a specific step. */
+	public function sourcePath(RelationInterface $role): array
+	{
+		return self::names(array_slice($this->steps, 1, $this->indexOf($role)));
+	}
+
 	public function isIntermediate(RelationInterface $role): bool
 	{
 		return $this->indexOf($role) !== array_key_last($this->steps);

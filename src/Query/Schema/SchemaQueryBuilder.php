@@ -6,7 +6,6 @@ namespace ON\Data\Query\Schema;
 
 use InvalidArgumentException;
 use ON\Data\Database\QueryExecutorInterface;
-use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Mapper\Mapping;
 use ON\Data\Operation\Execution;
@@ -23,7 +22,6 @@ use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\ObjectNode;
 use ON\Data\Schema\ObjectSelection;
 use ON\Data\Schema\RepresentationSchema;
-use ON\Data\Schema\SchemaFields;
 use ReflectionClass;
 use stdClass;
 use UnitEnum;
@@ -105,7 +103,7 @@ final class SchemaQueryBuilder
 				}
 
 				$fieldRef = self::schemaFieldRef($level, $field);
-				$selections[] = ($field->getSourcePath() === [] && $path === $field->getFieldName() && $level instanceof SelectQuery)
+				$selections[] = ($field->isRootSource() && $path === $field->getFieldName() && $level instanceof SelectQuery)
 					? $fieldRef
 					: $fieldRef->as($path);
 
@@ -200,13 +198,22 @@ final class SchemaQueryBuilder
 
 	private static function logicalField(SelectQuery|RelationRef $level, FieldNode $field): string
 	{
-		$relation = $level instanceof RelationRef ? $level->getDefinition() : null;
-		$source = $field->getSourcePath();
-		if ($source instanceof RelationInterface) {
-			$source = [];
+		self::schemaFieldRef($level, $field);
+
+		return implode('.', [...($field->getSelectionPath() ?? []), $field->getFieldName()]);
+	}
+
+	private static function schemaFieldRef(SelectQuery|RelationRef $level, FieldNode $field): FieldRef
+	{
+		$target = $level;
+		foreach ($field->getSelectionPath() ?? [] as $segment) {
+			$target = $target->relation($segment);
 		}
-		$selection = implode('.', [...$source, $field->getFieldName()]);
-		$mapped = SchemaFields::bindField($level->getCollection(), $relation, $selection, $field->getPath());
+		$ref = $target->field($field->getFieldName());
+		if (! $ref instanceof FieldRef) {
+			throw new InvalidArgumentException("Cannot reopen field '{$field->getPath()}'.");
+		}
+		$mapped = QueryRepresentationSchemaCompiler::bindReference($level, $ref, $field->getPath());
 		if ($mapped->getCollection() !== $field->getCollection()
 			|| $mapped->getSourcePath() !== $field->getSourcePath()
 			|| $mapped->getFieldName() !== $field->getFieldName()
@@ -215,44 +222,6 @@ final class SchemaQueryBuilder
 			throw new InvalidArgumentException("Cannot reopen modified relation field '{$field->getPath()}'.");
 		}
 
-		return $selection;
-	}
-
-	private static function schemaFieldRef(SelectQuery|RelationRef $level, FieldNode $schema): FieldRef
-	{
-		$sourcePath = $schema->getSourcePath();
-		if ($sourcePath instanceof RelationInterface) {
-			$ref = $level->field($schema->getFieldName());
-			$exposed = $ref instanceof FieldRef ? $ref->getExposure() : null;
-			if ($exposed === null || $exposed->source !== $sourcePath || $exposed->collection !== $schema->getCollection()
-				|| $exposed->writable !== $schema->isWritable() || ! $schema->shouldSkipWhenMissing()) {
-				throw new InvalidArgumentException("Cannot reopen modified relation field '{$schema->getPath()}'.");
-			}
-
-			return $ref;
-		}
-		if ($schema->isReadOnly() || $schema->shouldSkipWhenMissing() !== ($sourcePath !== [])) {
-			throw new InvalidArgumentException(sprintf("Cannot reopen field '%s' with custom write or missing-value rules.", $schema->getPath()));
-		}
-
-		$target = $level;
-
-		foreach ($sourcePath as $segment) {
-			$target = $target->relation($segment);
-		}
-
-		$field = $target->field($schema->getFieldName());
-
-		if (! $field instanceof FieldRef) {
-			throw new InvalidArgumentException(sprintf(
-				"Schema field '%s' could not be resolved to a collection field.",
-				$schema->getFieldName(),
-			));
-		}
-		if ($target->getCollection()->getName() !== $schema->getCollectionName()) {
-			throw new InvalidArgumentException(sprintf("Cannot reopen field '%s' from a different source collection.", $schema->getPath()));
-		}
-
-		return $field;
+		return $ref;
 	}
 }

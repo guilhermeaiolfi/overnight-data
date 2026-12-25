@@ -7,6 +7,7 @@ namespace ON\Data\Schema;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Definition\Relation\RelationInterface;
+use ON\Data\Definition\Relation\RelationPath;
 use ON\Data\Schema\Exception\InvalidSchemaException;
 
 /**
@@ -35,11 +36,19 @@ final class RepresentationSchema implements RepresentationNode
 	/** @var list<RepresentationSource>|null */
 	private ?array $sourcesCache = null;
 	private bool $readOnly = false;
+	/** @var list<string> */
+	private readonly array $representedPath;
+	private readonly string $representedKey;
 
 	/** @param array<array-key, string|FieldInterface|ObjectSelection|RelationSelection|ComputedNode|array>|null $children */
-	public function __construct(private readonly CollectionInterface $collection, ?array $children = null)
-	{
+	public function __construct(
+		private readonly CollectionInterface $collection,
+		?array $children = null,
+		private readonly ?RelationInterface $origin = null,
+	) {
 		$collection->assertBuilt('RepresentationSchema');
+		$this->representedPath = RelationPath::names($origin?->getRelationPath()->resultLinks() ?? []);
+		$this->representedKey = FieldNode::sourcePathKey($this->representedPath);
 		if ($children !== null) {
 			$this->bindChildren($children);
 		}
@@ -50,8 +59,25 @@ final class RepresentationSchema implements RepresentationNode
 		return '';
 	}
 
-	private function bindChildren(array $children, ?RelationInterface $relation = null): void
+	public function getOrigin(): ?RelationInterface
 	{
+		return $this->origin;
+	}
+
+	/** @return list<string> Path from the iterated record to the record represented by this object. */
+	public function getRepresentedPath(): array
+	{
+		return $this->representedPath;
+	}
+
+	public function getRepresentedSourceKey(): string
+	{
+		return $this->representedKey;
+	}
+
+	private function bindChildren(array $children): void
+	{
+		$relation = $this->origin;
 		foreach ($children as $key => $selection) {
 			if (is_string($selection) || $selection instanceof FieldInterface) {
 				$path = is_string($key) ? $key : (is_string($selection) ? $selection : $selection->getName());
@@ -64,20 +90,19 @@ final class RepresentationSchema implements RepresentationNode
 			if (! $selection instanceof ProjectionSelection) {
 				throw new InvalidSchemaException("Expected a logical field, relation or selection at '{$key}'.");
 			}
-			$this->addSelection($selection, $relation, is_string($key) ? $key : null);
+			$this->addSelection($selection, is_string($key) ? $key : null);
 		}
-		SchemaFields::assemblePrimaryKeyFields($this, $this->collection);
-		SchemaFields::assembleFlatSourcePrimaryKeys($this);
+		SchemaFields::assembleIdentities($this);
 		$this->seal();
 	}
 
 	/** Resolve a request in the same context for fluent queries and reusable schemas. */
-	public function addSelection(ProjectionSelection $selection, ?RelationInterface $relation = null, ?string $path = null): void
+	public function addSelection(ProjectionSelection $selection, ?string $path = null): void
 	{
 		$this->assertMutable();
 		$path ??= $selection->getPath();
 		if ($selection instanceof ObjectSelection) {
-			$this->addObject($selection->bind($this->collection, $relation, $path));
+			$this->addObject($selection->bind($this->collection, $this->origin, $path));
 		} elseif ($selection instanceof RelationSelection) {
 			$this->bindRelation($path, $selection);
 		} elseif ($selection instanceof ComputedNode && $selection->getPath() === $path) {
@@ -89,13 +114,12 @@ final class RepresentationSchema implements RepresentationNode
 
 	private function bindRelation(string $path, RelationSelection $selection): void
 	{
-		$relation = $selection->resolve($this->collection);
+		$relation = $selection->resolve($this->collection, $this->origin);
 		$origin = $relation->getRelationPath();
 		$related = null;
 		$deferred = [];
 		if ($origin->destination !== null) {
-			$related = new self($origin->destination);
-			$related->bindChildren($selection->children, $relation);
+			$related = new self($origin->destination, $selection->children, $relation);
 		} else {
 			$this->markReadOnly();
 			foreach ($selection->children as $key => $field) {
@@ -111,6 +135,7 @@ final class RepresentationSchema implements RepresentationNode
 			$relation->getName(),
 			$related,
 			deferredPaths: $deferred,
+			origin: $this->origin,
 		));
 	}
 
@@ -301,15 +326,15 @@ final class RepresentationSchema implements RepresentationNode
 	}
 
 	/**
-	 * @param list<string>|RelationInterface $sourcePath
+	 * @param list<string> $sourcePath
 	 */
-	public function getFieldForSource(array|RelationInterface $sourcePath, string $fieldName): ?FieldNode
+	public function getFieldForSource(array $sourcePath, string $fieldName): ?FieldNode
 	{
 		return $this->getSource($sourcePath)?->getBinding($fieldName);
 	}
 
-	/** @param list<string>|RelationInterface $sourcePath */
-	public function getSource(array|RelationInterface $sourcePath): ?RepresentationSource
+	/** @param list<string> $sourcePath */
+	public function getSource(array $sourcePath): ?RepresentationSource
 	{
 		foreach ($this->getSources() as $source) {
 			if ($source->getPath() === $sourcePath) {
@@ -321,9 +346,9 @@ final class RepresentationSchema implements RepresentationNode
 	}
 
 	/**
-	 * @param list<string>|RelationInterface $sourcePath
+	 * @param list<string> $sourcePath
 	 */
-	public function hasFieldForSource(array|RelationInterface $sourcePath, string $fieldName): bool
+	public function hasFieldForSource(array $sourcePath, string $fieldName): bool
 	{
 		return $this->getFieldForSource($sourcePath, $fieldName) instanceof FieldNode;
 	}

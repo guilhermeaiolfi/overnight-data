@@ -6,7 +6,6 @@ namespace ON\Data\Operation;
 
 use Closure;
 use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\Definition\Relation\ExposedField;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Key;
 use ON\Data\Policy\Exception\AccessDeniedException;
@@ -41,7 +40,7 @@ final class ReadOperation
 	{
 	}
 
-	public function field(QuerySourceInterface $source, string $name, ?ExposedField $exposed = null): void
+	public function field(QuerySourceInterface $source, string $name, ?RelationInterface $exposed = null): void
 	{
 		$id = spl_object_id($source);
 		if ($exposed === null) {
@@ -50,8 +49,8 @@ final class ReadOperation
 			return;
 		}
 
-		$key = spl_object_id($exposed->source);
-		$owner = $exposed->collection;
+		$owner = $exposed->getRelationPath()->resolveStep(0)->target;
+		$key = spl_object_id($owner);
 		$this->exposures[$id][$key] ??= [$owner, []];
 		$this->exposures[$id][$key][1] += array_fill_keys($owner->getFieldAliases()[$name] ?? [$name], true);
 	}
@@ -127,15 +126,16 @@ final class ReadOperation
 					$owner = $field->getCollection();
 					$name = $field->getFieldName();
 					$aliases = $owner->getFieldAliases()[$name] ?? [$name];
-					if ($field->isRootSource()) {
+					$selection = $field->getSelectionPath();
+					if ($selection === []) {
 						$names += array_fill_keys($aliases, true);
-					} elseif ($field->getSourcePath() instanceof RelationInterface) {
-						$path = $field->getSourcePathKey();
+					} elseif ($selection === null) {
+						$path = spl_object_id($owner);
 						$origins[$path] ??= [$owner, []];
 						$origins[$path][1] += array_fill_keys($aliases, true);
 					} else {
 						$related = $source;
-						foreach ($field->getSourcePath() as $segment) {
+						foreach ($selection as $segment) {
 							$related = $related->findRelationRef($segment) ?? $related->relation($segment);
 						}
 						foreach ($aliases as $alias) {

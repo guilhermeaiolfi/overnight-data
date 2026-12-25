@@ -7,8 +7,10 @@ namespace ON\Data\Query\Schema;
 use BackedEnum;
 use DateTimeInterface;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Definition\Relation\RelationTarget;
+use ON\Data\Definition\Relation\ResolvedMember;
 use ON\Data\Mapper\Attribute\Hidden;
 use ON\Data\Mapper\Attribute\MapCollection;
 use ON\Data\Mapper\Attribute\MapFrom;
@@ -17,7 +19,6 @@ use ON\Data\Mapper\Metadata\ListItemTypeExtractorChain;
 use ON\Data\Mapper\Metadata\ListItemTypeExtractorInterface;
 use ON\Data\Mapper\Representation\RepresentationInterface;
 use ON\Data\Schema\Exception\InvalidSchemaException;
-use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RelationNode;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Schema\SchemaFields;
@@ -68,6 +69,7 @@ final class ClassRepresentationSchemaCompiler
 		CollectionInterface $collection,
 		ReflectionClass $reflection,
 		array $visited,
+		?RelationInterface $origin = null,
 	): ?RepresentationSchema {
 		$properties = $this->visibleProperties($reflection);
 
@@ -75,7 +77,7 @@ final class ClassRepresentationSchemaCompiler
 			return null;
 		}
 
-		$schema = new RepresentationSchema($collection);
+		$schema = new RepresentationSchema($collection, origin: $origin);
 
 		foreach ($properties as $property) {
 			$this->compileProperty($schema, $collection, $reflection, $property, $visited);
@@ -89,8 +91,7 @@ final class ClassRepresentationSchemaCompiler
 			));
 		}
 
-		SchemaFields::assembleFlatSourcePrimaryKeys($schema);
-		SchemaFields::assemblePrimaryKeyFields($schema, $collection);
+		SchemaFields::assembleIdentities($schema);
 		$schema->seal();
 
 		return $schema;
@@ -127,25 +128,17 @@ final class ClassRepresentationSchemaCompiler
 			? $mapTo
 			: $propertyName;
 
-		if (str_contains($sourceSpec, '.')) {
-			$this->compileDottedField($schema, $collection, $reflection->getName(), $propertyName, $path, $sourceSpec);
+		$origin = $schema->getOrigin();
+		$result = ResolvedMember::resolve($origin ?? $collection, $sourceSpec);
+		$member = $result instanceof ResolvedMember ? $result->member : null;
+		if (str_contains($sourceSpec, '.') || $member instanceof FieldInterface) {
+			$schema->addField(SchemaFields::bindField($collection, $origin, $sourceSpec, $path));
 
 			return;
 		}
 
-		if ($collection->hasField($sourceSpec)) {
-			$schema->addField(new FieldNode(
-				$path,
-				$collection,
-				$sourceSpec,
-				writable: true,
-			));
-
-			return;
-		}
-
-		if ($collection->hasRelation($sourceSpec)) {
-			$this->compileRelation($schema, $collection, $reflection->getName(), $property, $path, $sourceSpec, $visited);
+		if ($member instanceof RelationInterface) {
+			$this->compileRelation($schema, $collection, $reflection->getName(), $property, $path, $member, $visited);
 
 			return;
 		}
@@ -161,64 +154,6 @@ final class ClassRepresentationSchemaCompiler
 		}
 	}
 
-	private function compileDottedField(
-		RepresentationSchema $schema,
-		CollectionInterface $collection,
-		string $class,
-		string $propertyName,
-		string $path,
-		string $sourceSpec,
-	): void {
-		$segments = explode('.', $sourceSpec);
-		foreach ($segments as $segment) {
-			if ($segment === '') {
-				throw new InvalidSchemaException(sprintf(
-					"DTO property '%s::\$%s' has malformed dotted path '%s'.",
-					$class,
-					$propertyName,
-					$sourceSpec,
-				));
-			}
-		}
-
-		$relationSegments = array_slice($segments, 0, -1);
-		$fieldName = $segments[array_key_last($segments)];
-		$current = $collection;
-
-		foreach ($relationSegments as $segment) {
-			$relation = $current->getRelation($segment);
-			if (! $relation instanceof RelationInterface) {
-				throw new InvalidSchemaException(sprintf(
-					"DTO property '%s::\$%s' references unknown relation '%s' on collection '%s'.",
-					$class,
-					$propertyName,
-					$segment,
-					$current->getName(),
-				));
-			}
-
-			$current = RelationTarget::requireFixed($relation)->getCollection();
-		}
-
-		if (! $current->hasField($fieldName)) {
-			throw new InvalidSchemaException(sprintf(
-				"DTO property '%s::\$%s' references unknown field '%s' on collection '%s'.",
-				$class,
-				$propertyName,
-				$fieldName,
-				$current->getName(),
-			));
-		}
-
-		$schema->addField(new FieldNode(
-			$path,
-			$current,
-			$fieldName,
-			writable: true,
-			sourcePath: $relationSegments,
-		));
-	}
-
 	/**
 	 * @param array<string, true> $visited
 	 */
@@ -228,9 +163,10 @@ final class ClassRepresentationSchemaCompiler
 		string $class,
 		ReflectionProperty $property,
 		string $path,
-		string $relationName,
+		RelationInterface $relation,
 		array $visited,
 	): void {
+		$relationName = $relation->getName();
 		if ($path !== $relationName) {
 			throw new InvalidSchemaException(sprintf(
 				"DTO property '%s::\$%s' cannot alias relation '%s' as '%s'; relation properties must match the relation name.",
@@ -238,15 +174,6 @@ final class ClassRepresentationSchemaCompiler
 				$property->getName(),
 				$relationName,
 				$path,
-			));
-		}
-
-		$relation = $collection->getRelation($relationName);
-		if (! $relation instanceof RelationInterface) {
-			throw new InvalidSchemaException(sprintf(
-				"Relation '%s' does not exist on collection '%s'.",
-				$relationName,
-				$collection->getName(),
 			));
 		}
 
@@ -265,10 +192,10 @@ final class ClassRepresentationSchemaCompiler
 				));
 			}
 
-			$relatedSchema = $this->compileClass($targetCollection, new ReflectionClass($nestedClass), $visited + [$key => true])
-				?? SchemaFields::defaultSchema($targetCollection);
+			$relatedSchema = $this->compileClass($targetCollection, new ReflectionClass($nestedClass), $visited + [$key => true], $relation)
+				?? SchemaFields::defaultSchema($targetCollection, $relation);
 		} else {
-			$relatedSchema = SchemaFields::defaultSchema($targetCollection);
+			$relatedSchema = SchemaFields::defaultSchema($targetCollection, $relation);
 		}
 
 		$relatedSchema->seal();
@@ -277,6 +204,7 @@ final class ClassRepresentationSchemaCompiler
 			$collection,
 			$relationName,
 			$relatedSchema,
+			origin: $schema->getOrigin(),
 		));
 	}
 

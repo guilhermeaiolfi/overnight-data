@@ -9,7 +9,6 @@ use ON\Data\DataRuntime;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Exception\RelationException;
 use ON\Data\Definition\Registry;
-use ON\Data\Definition\Relation\ExposedField;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\Definition\Relation\RelationCardinality;
 use ON\Data\ORM\Persistence\Session;
@@ -593,7 +592,8 @@ final class RelationFieldTest extends TestCase
 		self::assertNotSame($first->occurrence, $second->occurrence);
 		foreach ([$first, $second] as $item) {
 			$rank = $item->schema->getField('rank');
-			self::assertSame($tags->getDefinition(), $rank->getSourcePath());
+			self::assertSame([], $rank->getSourcePath());
+			self::assertSame(['tag'], $item->schema->getField('name')->getSourcePath());
 			self::assertSame($tags->getDefinition()->getRelationPath(), $tags->getRelationPath());
 			self::assertSame($item->rootRecord(), $item->recordForField($item->schema->getField('name')));
 			self::assertSame('post_tags', $item->occurrence->collection->getName());
@@ -616,7 +616,7 @@ final class RelationFieldTest extends TestCase
 			->through('featured')->innerKey('postId')->outerKey('tagId')->expose('position');
 		$owner = $defs->build()->getCollection('posts');
 		$nested = new RepresentationSchema($owner, ['featuredTag' => ['position']]);
-		self::assertSame($owner->getRelation('featuredTag'), $nested->getRelation('featuredTag')->getOccurrenceSource()->getPath());
+		self::assertSame([], $nested->getRelation('featuredTag')->getOccurrenceSource()->getPath());
 
 		$this->expectException(InvalidSchemaException::class);
 		$this->expectExceptionMessage('own relation');
@@ -646,12 +646,16 @@ final class RelationFieldTest extends TestCase
 		$tags = $registry->getCollection('tags');
 		$relation = $posts->resolveMember('tags');
 		self::assertSame($posts->getRelation('tags'), $relation);
-		self::assertSame($tags->getField('name'), $relation->resolveMember('name'));
-		self::assertSame($tags->getRelation('creator'), $relation->resolveMember('creator'));
+		$name = $relation->resolveMember('name');
+		$creator = $relation->resolveMember('creator');
+		self::assertSame($tags->getField('name'), $name->member);
+		self::assertSame($tags->getRelation('creator'), $creator->member);
+		self::assertSame([$relation->getResultRelation()], $name->via);
+		self::assertSame($name->via, $creator->via);
 		$position = $relation->resolveMember('position');
-		self::assertInstanceOf(ExposedField::class, $position);
-		self::assertSame($registry->getCollection('post_tags')->getField('position'), $position->field);
-		self::assertSame($relation, $position->source);
+		self::assertSame([], $position->via);
+		self::assertSame($registry->getCollection('post_tags')->getField('position'), $position->member);
+		self::assertSame($relation, $position->exposedBy);
 		self::assertFalse($position->writable);
 		self::assertNull($relation->resolveMember('postId'));
 	}

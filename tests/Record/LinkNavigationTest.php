@@ -41,7 +41,8 @@ final class LinkNavigationTest extends TestCase
 		$people = $defs->build()->getCollection('people');
 		$relation = $people->getRelation('threeUp');
 		$path = $relation->getRelationPath();
-		self::assertSame($people->getField('id'), $relation->resolveMember('id'));
+		self::assertSame($people->getField('id'), $relation->resolveMember('id')->member);
+		self::assertSame([$people->getRelation('twoUp'), $people->getRelation('manager')], $relation->resolveMember('id')->via);
 		self::assertSame([
 			$relation->resolveSchema(),
 			$people->getRelation('twoUp')->resolveSchema(),

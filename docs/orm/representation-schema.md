@@ -37,7 +37,7 @@ The necessary path vs fetch split (read steps R2–R3, write step W2) is in [`..
 
 ## Path as index (spine)
 
-Every entry has a local name. Objects keep the current occurrence. Relations start another schema level. The schema indexes grouped fields by their full path within the level, such as `membership.position`.
+Every entry has a local name. Objects keep the current occurrence. Relations start another schema level. The schema indexes grouped fields by their full path within the level, such as `line.quantity`.
 
 ```text
 RepresentationSchema
@@ -49,9 +49,9 @@ RepresentationSchema
               → ComputedNode
 ```
 
-### Membership occurrences
+### Iteration and represented records
 
-An intermediate record exposed by a relation contributes ordinary field nodes and implicit identity fields. Its source path is local to the item. Use the field's source binding to find the record. The loader attaches a `ResultOccurrence` to the owner when the item needs additional records. The occurrence points to the shared destination, so nested reads and target identity are reused. See [membership fields](../query/relation-loading.md#membership-fields).
+A schema level describes the object being presented. Its sources start at the record that identifies one item. In a direct relation these are the same record. For `orders.products`, the first link reaches `order_items` and the next reaches the product. The output still contains only `products[]`. See [order item fields](../query/relation-loading.md#order-item-fields).
 
 ### Computed nodes
 
@@ -61,76 +61,48 @@ Pass an immutable implementation of `ON\Data\Schema\ComputedNode` to `select()` 
 
 ### Named nodes
 
-Select the fields you want to display. In this example the relation exposes `position` from the membership.
+Suppose `orders.products` exposes `order_items.quantity` and uses a link named `product` from each order item. This reusable shape and fluent selection request the same fields.
 
 ```php
-$schema = new RepresentationSchema($posts, [
+$schema = new RepresentationSchema($orders, [
     'id',
-    'author' => ['name'],
-    'tags' => ['name', 'rank' => 'position'],
+    'products' => [
+        'name',
+        'units' => 'quantity',
+        'manufacturerName' => 'manufacturer.name',
+        'manufacturer' => ['name'],
+    ],
 ]);
 
-$rows = $runtime->query($schema)->fetchAll();
-```
-
-The equivalent fluent selection uses the same logical fields.
-
-```php
-$query = $runtime->query($posts);
+$query = $runtime->query($orders);
 $query->select('id');
-$query->author->select('name');
-$query->tags->select('name', $query->tags->position->as('rank'));
+$products = $query->products;
+$products->select('name', $products->quantity->as('units'),
+    $products->manufacturer->name->as('manufacturerName'));
+$products->manufacturer->select('name');
 ```
 
-The library resolves each name where it appears. The two `name` fields belong to different collections. Inspect the resulting nodes when you need to know where a value comes from.
+A field definition can also be passed directly in a child map. The compiler checks that it belongs to the expected source. Named arrays select a relation of either cardinality. For a row-dependent destination use a list of logical paths such as `'subject' => ['author.name']`. Those selections are read-only and resolve for each encountered destination.
 
-```php
-$tags = $schema->getRelation('tags')->getRelatedSchema();
-$rank = $tags->getField('rank');
-
-$rank->getFieldName();      // position
-$rank->getCollectionName(); // post_tags
-$rank->isWritable();        // false unless the definition opted in
-```
-
-A field definition can be passed directly in a child map. The schema checks that it belongs to the expected collection. A named child array selects a relation, whose definition determines whether the result is one object or a list. For a row-dependent destination use a list of logical paths such as `'subject' => ['author.name']`. Those selections are read-only and resolve for each encountered destination.
-
-Use `ObjectSelection` to group values on the same item. The object can mix fields from the target and its membership.
-
-```php
-$query->tags->select(new ObjectSelection('membership', 'name', rank: 'position'));
-$tags = $query->projection()->getRelation('tags')->getRelatedSchema();
-$group = $tags->getNodes()['membership'];
-assert($group->children['rank'] === $tags->getField('membership.rank'));
-```
-
-A dotted alias such as `as('membership.rank')` stays a single key. Read it as `$item->{'membership.rank'}`. A grouped child uses a local name without dots and appears as `$item->membership->rank`.
-
-Opening the same schema twice yields independent queries. Later `select()` calls leave the original schema unchanged.
+Use `new ObjectSelection('line', 'name', units: 'quantity')` to group fields from both records. The group's `children['units']` is the same node as `getField('line.units')`. A dotted alias such as `as('line.units')` stays a single key, read as `$item->{'line.units'}`. Grouped fields use local names without dots, read as `$item->line->units`.
 
 ### How an item refers to two records
 
-Suppose posts 1 and 2 both use tag 10. Its name is PHP. The `post_tags` rows have positions 1 and 4. With `expose('position')` on the through definition, the same selection returns a different rank on each post.
-
 ```php
-$tags = $query->tags;
-$tags->select('name', $tags->position->as('rank'));
-[$one, $two] = $query->to(stdClass::class)->writable($session)->fetchAll();
-$first = $session->representations->trackedOf($one->tags[0]);
-$second = $session->representations->trackedOf($two->tags[0]);
-$rank = $first->schema->getField('rank');
-
-assert($rank->getSourcePath() === $tags->getDefinition());
-assert($first->rootRecord() === $second->rootRecord());
-assert($first->recordForField($rank) === $first->occurrence);
-assert($first->occurrence !== $second->occurrence);
+$relation = $schema->getRelation('products');
+$item = $relation->getRelatedSchema();
+$item->getRepresentedPath();                          // ['product']
+$item->getField('units')->getSourcePath();            // []
+$item->getField('name')->getSourcePath();             // ['product']
+$item->getRelation('manufacturer')->getSourcePath();  // ['product', 'manufacturer']
+$item->getField('manufacturerName')->getSourcePath(); // ['product', 'manufacturer']
 ```
 
-The definition identifies the link that supplies `position`. The membership key identifies the row for each item. The record store uses `tags(id)` and `post_tags(postId, tagId)` in this example. An alias changes only the output property. Membership fields remain read-only unless explicitly exposed for writing.
+`getSourceLinks()` returns the corresponding relation definitions, including private links. Follow the first link of `$relation` once per order, then follow each field's links from each returned item. `RecordStore::followPath()` across the whole chain yields distinct destinations and cannot reconstruct repeated items. Path names are local to a schema level. A private target edge can be named `products` or a declared edge can be named `sku`. Neither becomes a public property.
 
-A string source path starts at the current schema level and follows outgoing to-one relation names or aliases. For a tag item, `[]` means the tag and `['creator']` means its creator. The `post_tags` membership is already part of this occurrence. Its source is the incoming relation definition. Walking back through every post associated with a tag would lose the selected membership, including its slot if one post links the same tag multiple times.
+`getSelectionPath()` gives the logical references from the represented product. It returns `[]` for `name`, `['manufacturer']` for the flat manufacturer name and `null` for an intermediate field. Query reopening and flat write intents use these logical references. Tracking keys records by structural path. The represented source is available at `$item->getSource($item->getRepresentedPath())`.
 
-Exposed fields must be selected at their own relation level. Even for a custom to-one relation, a flat selection of its exposed field would need both an outgoing path and an incoming link. The source model cannot represent that combination. Both schema and fluent selection reject it.
+Two rows with different slots for product 10 yield two objects even if the query selects only `name`. Their `rootRecord()` is the same product. Their `occurrence` records differ. `recordForField($item->getField('units'))` returns the order item. Exposed fields require selection on their own relation and explicit permission for writes.
 
 ### Inside the schema
 
@@ -165,7 +137,6 @@ Prefer **filter helpers** (SelectionList-style), not overloading `getPaths()`:
 | `getFieldPathsByRole()` | Field paths by role (no expressions / relations) |
 | `filterFields($predicate)` | Custom field subset |
 | `getWritableFieldSchemas()` | By writability |
-| `getFlatFieldPaths()` | Public fields with non-empty `sourcePath` |
 
 Do **not** make `getPaths()` mean “public only”; that loses the Implicit/collision universe. Call sites should use the helpers above instead of looping `getFields()` / `getPaths()` and checking `isPublic()` / `isImplicit()`.
 
@@ -186,7 +157,7 @@ Converges durable selection **meaning**, not Query fetch tags.
 
 Expressions have no role enum: they are always non-writable paths (public scalars when present). Sync ignores expression paths.
 
-`skipWhenMissing` is sync/adoption **source-record** presence, not a substitute for Public vs Implicit, and not Session PATCH. Own-level fields (`sourcePath []`) require the source record when attaching state. Fields with a related `sourcePath` skip when that related record is absent (LEFT JOIN / null belongs-to). Override with `withSkipWhenMissing()`. Omitted properties on a DTO are a separate `update` PATCH rule — see [`session-save-api.md`](./session-save-api.md).
+`skipWhenMissing` is sync/adoption **source-record** presence, not a substitute for Public vs Implicit, and not Session PATCH. Fields of the represented source require its record. Other sources may be absent during adoption, for example after a left join. Override with `withSkipWhenMissing()`. Omitted properties on a DTO are a separate `update` PATCH rule — see [`session-save-api.md`](./session-save-api.md).
 
 ---
 

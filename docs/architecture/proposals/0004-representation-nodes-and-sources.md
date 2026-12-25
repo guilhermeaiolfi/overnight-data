@@ -1,6 +1,6 @@
 # Proposal 0004 — Representation nodes and their sources
 
-**Status** — The five implementation examples below have regression coverage. The sketches illustrate responsibilities. See the [representation schema](../../orm/representation-schema.md), [membership fields](../../query/relation-loading.md#membership-fields) and [deferred selections](../../query/relation-loading.md#morphto) for the implemented API.
+**Status** — The sketches illustrate responsibilities. Earlier repeated-target coverage required selecting an exposed field. [OrderProductsTest](../../../tests/ORM/Persistence/OrderProductsTest.php) also covers keyed items with only destination fields and the distinct-target behavior of unkeyed links. See the [representation schema](../../orm/representation-schema.md), [order item fields](../../query/relation-loading.md#order-item-fields) and [deferred selections](../../query/relation-loading.md#morphto) for the implemented API.
 
 ## The decision
 
@@ -168,6 +168,12 @@ Borrow composition and deferred resolution. In ON Data, definitions already desc
 - [Memberships](../../../tests/ORM/Persistence/RelationFieldTest.php) retain their individual identities through edits, detachment, replacement and reconciliation. Pivot fields require explicit write permission.
 - [Deferred selections](../../../tests/Query/MorphToTest.php) support scoped paths through several levels, grouped by destination.
 - A field request can be reused in different collections. The schema resolves it to a `FieldNode` with a known source and write policy. Traversing an `ObjectNode` and looking up a grouped field by path return the same node. Relation and expression lookups return `RelationNode` and `ExpressionNode`.
+
+## Structural selection update
+
+The compiler uses `ResolvedMember::via` for both field and relation selection. A schema level retains the incoming definition and the relative path to its represented record. `RelationPath` remains responsible for structural validation, key dependencies and restricted navigation. It also preserves private links and repeated roles in self-relations. `LoadBranch` keeps execution state. The reusable nodes contain no observed rows, coverage or SQL aliases.
+
+Fluent selections, DTOs and named schemas share field binding and implicit identity assembly. They still have separate input handling for reflection, query references and named arrays. Reopening resolves the original logical requests under the new execution. A general row-dependent destination rewrite and projection memoization remain open.
 
 ## Open design questions
 

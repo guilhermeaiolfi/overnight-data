@@ -17,7 +17,7 @@ use function spl_object_id;
 /**
  * Estado por representação (DTO) rastreada:
  * - RepresentationSchema obrigatório e compartilhado pela projeção (memoriza getSources());
- * - Mapa leve de Record canônico por origem ($recordsBySourceKey: '' raiz, 'company', 'manager', ...);
+ * - Mapa leve de Record canônico por origem ($recordsBySourceKey, relativo ao item iterado);
  * - Baselines próprios por caminho, cobertura relacional própria e flag ignored.
  * Zero fieldBindings duplicados por DTO, zero $record raiz redundante.
  */
@@ -25,7 +25,7 @@ final class TrackedRepresentation
 {
 	/**
 	 * @param RepresentationSchema $schema Schema obrigatório compartilhado por todos os DTOs da mesma projeção
-	 * @param array<string|int, Record> $recordsBySourceKey sourcePathKey ('' raiz, 'company', 'manager', ...) => Record canônico no RecordStore
+	 * @param array<string|int, Record> $recordsBySourceKey sourcePathKey => Record canônico no RecordStore
 	 * @param array<string, mixed> $fieldBaseline Caminho/propriedade => valor baseline observado nesta projeção
 	 * @param array<string, array{coverage: RelationCoverage, members: list<Record>, singular: bool, filtered: bool, orderSpec: ?string, relationName?: string, storesRecords?: bool, memberClass?: class-string, occurrences?: array<int, array{Record, Record}>}> $relationBaselines
 	 */
@@ -37,16 +37,16 @@ final class TrackedRepresentation
 		public bool $ignored = false,
 		public readonly ?Record $occurrence = null,
 	) {
-		if (! isset($recordsBySourceKey[''])) {
+		if (! isset($recordsBySourceKey[$schema->getRepresentedSourceKey()])) {
 			throw new InvalidArgumentException(
-				"TrackedRepresentation for '{$schema->getCollectionName()}' requires root source key '' in recordsBySourceKey.",
+				"TrackedRepresentation for '{$schema->getCollectionName()}' requires the represented source key in recordsBySourceKey.",
 			);
 		}
 	}
 
 	public function rootRecord(): Record
 	{
-		return $this->recordsBySourceKey['']
+		return $this->recordsBySourceKey[$this->schema->getRepresentedSourceKey()]
 			?? throw new LogicException("TrackedRepresentation for '{$this->schema->getCollectionName()}' has no root record.");
 	}
 

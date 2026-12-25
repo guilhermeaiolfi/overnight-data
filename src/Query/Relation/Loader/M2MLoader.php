@@ -49,15 +49,17 @@ final class M2MLoader extends AbstractLoader
 
 		$runtime->setQueryContext($branch, $query, $query);
 
-		$readMembership = $runtime->mapIntermediate($branch, $relation->getDefinition(), $throughSource);
-		$membership = $branch->sourceAt($relation->getDefinition());
+		$readItem = $runtime->mapIntermediate($branch, $relation->getDefinition(), $throughSource);
 		$throughCollection = $toPivot->target;
+		$itemSource = $throughCollection->hasPrimaryKey()
+			? $branch->sourceAt($relation->getDefinition()) ?? throw new RelationLoaderException("Missing item identity for '{$relation->getName()}'.")
+			: null;
 		$parentFields = $parentToThrough->getLeftFields();
 		$ownerFields = $parentToThrough->getRightFields();
 		$runtime->collectWith(
 			$branch,
-			static function (RelationLoadBranch $branch, array $row) use ($readMembership, $membership, $parentFields, $ownerFields): ?ResultRecord {
-				$pivot = $readMembership($row);
+			static function (RelationLoadBranch $branch, array $row) use ($readItem, $itemSource, $parentFields, $ownerFields): ?ResultRecord {
+				$pivot = $readItem($row);
 				$record = $branch->ingestRecord($branch->extractRow($row));
 				if ($record === null) {
 					return null;
@@ -68,7 +70,7 @@ final class M2MLoader extends AbstractLoader
 					return $record;
 				}
 
-				$item = $membership === null ? $record : ResultOccurrence::fromSource($record, $membership, $pivot);
+				$item = $itemSource === null ? $record : ResultOccurrence::fromSource($record, $itemSource, $pivot);
 				foreach ($branch->getParent()->findRecordsByKey($parentFields, $tuple) as $owner) {
 					$branch->getParent()->attachChild($owner, $branch, $item);
 				}
@@ -79,7 +81,7 @@ final class M2MLoader extends AbstractLoader
 
 		$runtime->observeKeys($branch, $parentFields, $throughToTarget->getRightFields());
 
-		$runtime->continueWith($branch, function (RelationLoadBranch $branch, LoadRuntime $runtime) use ($throughSource, $throughCollection, $parentToThrough, $membership): void {
+		$runtime->continueWith($branch, function (RelationLoadBranch $branch, LoadRuntime $runtime) use ($throughSource, $throughCollection, $parentToThrough): void {
 			$relationRef = $branch->getRelationRef();
 			$rightSource = static fn () => $throughSource;
 			if ($relationRef->getLimit() === null && ! $relationRef->hasOffset()) {
@@ -89,7 +91,7 @@ final class M2MLoader extends AbstractLoader
 					$runtime,
 					$parentToThrough,
 					rightSource: $rightSource,
-					observeSliceCollection: $throughCollection,
+					observeSliceCollection: $throughCollection->hasPrimaryKey() ? $throughCollection : null,
 				);
 
 				return;
@@ -100,7 +102,7 @@ final class M2MLoader extends AbstractLoader
 			$sorts = array_map(static fn (Sort $sort): Sort => $sort->rebind($sources), $relationRef->getSorts());
 			$orderBy = $this->withPrimaryKeyOrder($branch->getQuery(), $sorts);
 			$occurrenceKeys = [];
-			if ($membership !== null) {
+			if ($throughCollection->hasPrimaryKey()) {
 				foreach (array_diff($throughCollection->getPrimaryKey(), $parentToThrough->getRightFields()) as $key) {
 					$occurrenceKeys[] = $throughSource->field($key);
 					$orderBy[] = $throughSource->field($key)->asc();
@@ -119,7 +121,7 @@ final class M2MLoader extends AbstractLoader
 					through: $throughSource,
 					occurrenceKeys: $occurrenceKeys,
 				)->page($relationRef->getOffset(), $relationRef->getLimit()),
-				observeSliceCollection: $throughCollection,
+				observeSliceCollection: $throughCollection->hasPrimaryKey() ? $throughCollection : null,
 			);
 		});
 	}

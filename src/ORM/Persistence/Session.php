@@ -951,7 +951,7 @@ final class Session implements Hooks, ObservedWritableResultHandler
 				}
 			}
 		}
-		$this->representations->attach($dto, new TrackedRepresentation($schema, ['' => $record], $baseline));
+		$this->representations->attach($dto, new TrackedRepresentation($schema, [$schema->getRepresentedSourceKey() => $record], $baseline));
 	}
 
 	/**

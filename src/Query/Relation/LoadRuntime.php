@@ -68,6 +68,9 @@ final class LoadRuntime
 	/** @var array<int, array{LoadBranch, array<string, true>}> */
 	private array $observedFields = [];
 
+	/** @var array<int, array<string, array{CollectionInterface, array<string, string>}>> */
+	private array $flatKeys = [];
+
 	public function __construct(
 		private readonly SelectQuery $rootQuery,
 		private readonly QueryExecutorInterface $executor,
@@ -134,6 +137,12 @@ final class LoadRuntime
 		$rows = $this->executor->fetchAll($this->rootQuery);
 
 		if ($this->rootBranch->getChildren() === []) {
+			if ($this->flatKeys !== []) {
+				foreach ($rows as $row) {
+					$this->observeFlatKeys($this->rootBranch, $row);
+				}
+			}
+
 			return $this->storeAssembledRows(
 				$this->outputProcessor->processRawRows($this->rootBranch, $rows, $this->includeIdentity),
 			);
@@ -168,6 +177,7 @@ final class LoadRuntime
 		}
 
 		if ($this->rootBranch->getChildren() === []) {
+			$this->observeFlatKeys($this->rootBranch, $row);
 			$public = $this->storeAssembledRows(
 				$this->outputProcessor->processRawRows($this->rootBranch, [$row], $this->includeIdentity),
 			);
@@ -396,16 +406,13 @@ final class LoadRuntime
 		if ($source->getCollection() !== $link->target) {
 			throw new RelationLoaderException("Join does not match the collection at relation step '{$step}'.");
 		}
-		$required = $link->keys->getRightFields();
-		$identity = $link->target->hasPrimaryKey() ? $link->target->getPrimaryKey() : $required;
-		if ($this->observe || $branch->sourceAt($role) !== null) {
-			$required = $path->observationFields($step);
-		}
+		$identity = $link->target->hasPrimaryKey() ? $link->target->getPrimaryKey() : [];
+		$required = $path->observationFields($step);
 		$key = $this->mapping->bindIntermediate($branch, $role, $source, $required);
 
 		return function (array $row) use ($branch, $link, $key, $identity): array {
 			$values = $this->mapping->extractRow($branch, $row, includeMissingAsNull: false, sourceKey: $key);
-			if ($this->observe && KeyEncoder::extractTuple($identity, $values) !== null) {
+			if ($this->observe && $identity !== [] && KeyEncoder::extractTuple($identity, $values) !== null) {
 				$this->observeRow($branch, $link->target, $values);
 			}
 
@@ -539,6 +546,14 @@ final class LoadRuntime
 		$bound = $this->bindBranches($schema, $branches);
 		$this->configureBranches($branches);
 		$this->planColumns($schema, $bound);
+		if ($this->observe) {
+			foreach ([$this->rootBranch, ...$bound] as $branch) {
+				$keys = $this->mapping->planFlatKeys($branch);
+				if ($keys !== []) {
+					$this->flatKeys[spl_object_id($branch)] = $keys;
+				}
+			}
+		}
 		$this->mapping->applyToQueries();
 		$this->prepared = true;
 	}
@@ -666,6 +681,9 @@ final class LoadRuntime
 			return null;
 		}
 
+		if ($this->flatKeys !== []) {
+			$this->observeFlatKeys($branch, $sqlRow);
+		}
 		foreach ($branch->getChildren() as $child) {
 			if (! $child->isJoinedAttachment()) {
 				continue;
@@ -697,6 +715,22 @@ final class LoadRuntime
 			}
 
 			$this->loadChildBranches($child);
+		}
+	}
+
+	private function observeFlatKeys(LoadBranch $branch, array $sqlRow): void
+	{
+		foreach ($this->flatKeys[spl_object_id($branch)] ?? [] as [$collection, $columns]) {
+			$row = [];
+			foreach ($columns as $name => $alias) {
+				if (! array_key_exists($alias, $sqlRow)) {
+					continue 2;
+				}
+				$row[$name] = $sqlRow[$alias];
+			}
+			if (KeyEncoder::extractTuple($collection->getPrimaryKey(), $row) !== null) {
+				$this->observeRow($branch, $collection, $row);
+			}
 		}
 	}
 

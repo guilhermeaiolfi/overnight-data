@@ -67,41 +67,34 @@ $u->select($u->id, $u->name);
 
 Relation-only `select($u->posts)` keeps default root fields.
 
-### Membership fields
+### Order item fields
 
-An explicit pivot collection with a primary key can expose a logical field for selection. The default is read-only. Grant write access separately for each field that may be edited on a tracked result.
-
-```php
-$posts->manyToMany('tags', 'tags')->innerKey('id')->outerKey('id')
-    ->through('post_tags')->innerKey('postId')->outerKey('tagId')
-    ->expose('position', writable: true)
-    ->expose('addedAt');
-
-$query->tags->select('name', 'position', 'addedAt');
-```
-
-Use the same property syntax to alias an exposed field in a selection.
+An explicit through collection with a primary key can expose logical fields. Suppose `order_items` has key `(orderId, productId, slot)` and two rows for order 1 and product 10. The quantities are 2 and 5.
 
 ```php
-$tags = $query->tags;
-$tags->select($tags->name, $tags->position->as('rank'));
+$orders->manyToMany('products', 'products')->innerKey('id')->outerKey('id')
+    ->through('order_items')->innerKey('orderId')->outerKey('productId')
+    ->expose('quantity');
+
+$products = $query->products;
+$products->select('name', $products->quantity->as('units'),
+    $products->manufacturer->name->as('manufacturerName'));
 ```
 
-Both `$tags->position` and `$tags->field('position')` return the same `FieldRef`. Its `getSourceRelation()` identifies the definition that exposes the field. The alias changes the output name only. The exposed reference selects a logical field on the membership. It does not provide a SQL expression for filtering or ordering the target.
-
-The default selection still returns only visible target fields. An exposed name must be unambiguous on the target. Membership keys, primary keys and their column aliases cannot be exposed for writing. Read policies on the pivot govern its selected fields. Normal write policies and behaviors still apply.
-
-Selecting a membership field makes each pivot identity a separate list item, even for repeated targets under one owner. Pagination uses that identity before counting items. Each item shares the target record and retains its own membership values. Editing a writable position updates that pivot, editing the name updates the shared tag, and adding or removing links remains the relation planner's responsibility. This mapping does not supply attributes for newly attached links.
-
-Removing a loaded item from the list or passing it to `$session->relation($post, 'tags')->detach($item)` identifies its exact membership. Passing the tag ID alone cannot distinguish repeated memberships. A target replacement such as `replace([10])` retains the loaded memberships for tag 10, including separate positions. If a new link has no matching item to display, reconciliation reports `UnrepresentableMember`. Reload the projection to read the new membership values.
-
-Grouping is optional. Give the object any output name. The following selection yields an item like `{"name":"PHP","membership":{"position":1}}`. The same object can include fields from the shared target.
-
-```php
-$query->tags->select('name', new ON\Data\Schema\ObjectSelection('membership', 'position'));
+```json
+{"products":[
+    {"name":"Keyboard","units":2,"manufacturerName":"Acme"},
+    {"name":"Keyboard","units":5,"manufacturerName":"Acme"}
+]}
 ```
 
-On a writable object projection, `$post->tags[0]->membership->position` edits the membership only when the definition allows writes. See [named nodes](../orm/representation-schema.md#named-nodes) for the equivalent schema.
+`select('name')` returns both items too. `offset(1)->limit(1)` selects slot 2. SQL joins can multiply a single keyed item, so the loader collapses those duplicate rows before counting page positions. A through collection without a primary key provides only distinct products per owner. It cannot expose fields or identify an exact row for detach.
+
+The default selection includes only visible product fields. `quantity` and `field('quantity')` resolve to the same `FieldRef` on this branch. Use the reference for selection and aliasing on its own relation. Predicates, sorting, SQL expressions and flattening it onto the order are unsupported. Exposed names must be unambiguous. The order item read policy applies to selected fields. Identity and join keys and their column aliases cannot be exposed for writing.
+
+On a writable read, editing `name` changes the shared product. Use `expose('quantity', writable: true)` to allow changes to the selected order item under its normal write policies. Removing an item from a complete list or calling `$session->relation($order, 'products')->detach($item)` uses its exact key. A product ID alone cannot distinguish two slots. `replace([10])` retains existing items for product 10. The projection does not supply attributes for new links. If a new link has no matching object, reconciliation reports `UnrepresentableMember`.
+
+See [the compiled paths](../orm/representation-schema.md#how-an-item-refers-to-two-records) for nested selections, flat aliases and optional groups.
 
 ### Independent aliases
 
@@ -153,7 +146,7 @@ The public configuration API on `RelationRef` is:
 
 Built-in `HasMany` limit/offset also requires deterministic selection-level `orderBy(...)`. If no selection order is configured, the loader rejects the relation because per-parent ranking would be ambiguous. The loader appends any missing target primary-key fields as stable tie breakers.
 
-Built-in many-to-many separate loads also page per parent. Each target takes one page position. If the sort joins multiple rows for a target, its first row in the requested order determines that position. Missing target primary-key fields break ties and provide the default order when no sort is supplied.
+Built-in many-to-many separate loads also page per parent. Each keyed through row takes one position. For an unkeyed through collection each distinct target takes one position. The first sorted SQL row determines that position. Missing target primary-key fields followed by through key fields break ties.
 
 `strategy(null)` clears an explicit strategy override and falls back to the loader default. `join()` and `separate()` are convenience wrappers for `strategy(LoadStrategy::JOIN)` and `strategy(LoadStrategy::SEPARATE_QUERY)`. Repeated strategy calls on the same cached ref use the latest call.
 
@@ -220,9 +213,9 @@ $users->posts
 
 That means "top 3 posts per user", not "top 3 posts total".
 
-Built-in `M2M` loading joins the through table inside the separate target query. The loader binds the join to the relation definition with `$readMembership = $runtime->mapIntermediate($branch, $relation->getDefinition(), $throughSource)`. `FetchMapping` assigns SQL aliases to the fields of each source independently. It selects the owner correlation fields and adds identity and link fields when the session observes the record or the projection uses the membership. Selecting a field several times reuses its SQL column.
+Built-in `M2M` loading joins the through table inside the separate target query. `LoadRuntime::mapIntermediate()` binds the join to its exact structural step. `FetchMapping` allocates SQL aliases for the identity and paired logical keys of each source independently. Selecting a field several times reuses its SQL column.
 
-The collector calls `$readMembership($row)` to read logical pivot values and record observations when enabled. The loader correlates the owner and attaches the shared tag, preserving a separate occurrence when the caller selects membership fields. Only the requested fields appear in the output.
+The collector reads each order item's logical values, correlates its owner and attaches a `ResultOccurrence` pointing to the shared product whenever the order item has identity. Only requested fields appear in the output.
 
 ## Execution Model
 

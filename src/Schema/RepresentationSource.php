@@ -21,8 +21,8 @@ use ON\Data\Definition\Relation\RelationInterface;
  */
 final class RepresentationSource
 {
-	/** @var list<string>|RelationInterface */
-	private array|RelationInterface $path;
+	/** @var list<string> */
+	private array $path;
 	/** @var list<FieldNode> */
 	private array $fields;
 
@@ -35,16 +35,16 @@ final class RepresentationSource
 	private array $primaryKeyPaths = [];
 
 	/**
-	 * @param list<string>|RelationInterface $path
+	 * @param list<string> $path
 	 * @param list<FieldNode> $fields
 	 */
 	public function __construct(
-		array|RelationInterface $path,
+		array $path,
 		private CollectionInterface $collection,
 		array $fields,
 	) {
 		$collection->assertBuilt('RepresentationSource');
-		$this->path = is_array($path) ? array_values($path) : $path;
+		$this->path = array_values($path);
 		$this->fields = array_values($fields);
 
 		foreach ($this->collection->getPrimaryKey() as $fieldName) {
@@ -53,14 +53,26 @@ final class RepresentationSource
 	}
 
 	/**
-	 * @return list<string>|RelationInterface
+	 * @return list<string>
 	 */
-	public function getPath(): array|RelationInterface
+	public function getPath(): array
 	{
 		return $this->path;
 	}
 
-	public function getPathKey(): string|int
+	/** @return list<string>|null */
+	public function getSelectionPath(): ?array
+	{
+		return $this->fields === [] ? $this->path : $this->fields[0]->getSelectionPath();
+	}
+
+	/** @return list<RelationInterface> */
+	public function getSourceLinks(): array
+	{
+		return $this->fields === [] ? [] : $this->fields[0]->getSourceLinks();
+	}
+
+	public function getPathKey(): string
 	{
 		return FieldNode::sourcePathKey($this->path);
 	}
@@ -80,7 +92,7 @@ final class RepresentationSource
 
 	public function isRoot(): bool
 	{
-		return $this->path === [];
+		return $this->getSelectionPath() === [];
 	}
 
 	public function hasField(string $fieldName): bool

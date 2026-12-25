@@ -28,7 +28,7 @@ Accepted lasting choices (rationale + consequences):
 Open designs (not done until accepted and built). Closed proposals live under [`architecture/proposals/archive/`](./architecture/proposals/archive/).
 
 - [Reusable representation schema](./architecture/proposals/0001-representation-schema-as-reusable-model.md) covers reopening and the remaining question of projection memoization.
-- [Representation nodes and their sources](./architecture/proposals/0004-representation-nodes-and-sources.md) covers membership occurrences, computed nodes and deferred destination paths.
+- [Representation nodes and their sources](./architecture/proposals/0004-representation-nodes-and-sources.md) covers item identity, structural sources, computed nodes and deferred destination paths.
 
 ## Definitions
 

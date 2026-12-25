@@ -7,7 +7,6 @@ namespace ON\Data\Query\Expression;
 use LogicException;
 use ON\Data\Database\Exception\UnsupportedQueryException;
 use ON\Data\Definition\Field\FieldInterface;
-use ON\Data\Definition\Relation\ExposedField;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Query\FieldSourceInterface;
 use ON\Data\Query\QuerySourceInterface;
@@ -19,7 +18,8 @@ final class FieldRef extends AbstractAggregateableExpression
 {
 	public function __construct(
 		private readonly FieldSourceInterface $source,
-		private readonly FieldInterface|ExposedField $field,
+		private readonly FieldInterface $field,
+		private readonly ?RelationInterface $exposedBy = null,
 	) {
 	}
 
@@ -31,12 +31,7 @@ final class FieldRef extends AbstractAggregateableExpression
 	/** The link supplying an exposed field within this occurrence. */
 	public function getSourceRelation(): ?RelationInterface
 	{
-		return $this->getExposure()?->source;
-	}
-
-	public function getExposure(): ?ExposedField
-	{
-		return $this->field instanceof ExposedField ? $this->field : null;
+		return $this->exposedBy;
 	}
 
 	public function getQuery(): SelectQuery
@@ -50,7 +45,7 @@ final class FieldRef extends AbstractAggregateableExpression
 
 	public function getField(): FieldInterface
 	{
-		return $this->getExposure()?->field ?? $this->field;
+		return $this->field;
 	}
 
 	public function getName(): string
@@ -81,8 +76,8 @@ final class FieldRef extends AbstractAggregateableExpression
 		}
 
 		$source = $sources->remap($this->source);
-		$exposed = $this->getExposure();
-		if ($exposed !== null && (! $source instanceof RelationRef || $source->field($this->getName())->getSourceRelation() !== $exposed->source)) {
+		$exposed = $this->exposedBy;
+		if ($exposed !== null && (! $source instanceof RelationRef || $source->field($this->getName())->getSourceRelation() !== $exposed)) {
 			throw UnsupportedQueryException::forReason('An exposed field needs its own relation source.');
 		}
 		$sources->field($source, $this->getName(), $exposed);

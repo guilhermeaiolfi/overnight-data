@@ -237,7 +237,7 @@ final readonly class WritableProjectionHydrator implements WritableResultHandler
 			}
 		}
 
-		$rootRecord = $recordsBySourceKey[''] ?? throw new RuntimeException(sprintf(
+		$rootRecord = $recordsBySourceKey[$schema->getRepresentedSourceKey()] ?? throw new RuntimeException(sprintf(
 			"Writable result for '%s' has no root source identity.",
 			$schema->getCollectionName(),
 		));

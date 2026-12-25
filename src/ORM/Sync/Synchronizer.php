@@ -52,7 +52,6 @@ use function ON\Data\Record\extractKeyTuple;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
 use function ON\Data\Record\specKey;
-use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Schema\SchemaFields;
@@ -1074,7 +1073,7 @@ final class Synchronizer
 			}
 			$scalars[$col] = $val;
 			if (! $baseSchema->hasPath($propName)) {
-				$extraFields[] = new FieldNode($propName, $collection, $propName);
+				$extraFields[] = SchemaFields::bindField($collection, $baseSchema->getOrigin(), $propName, $propName);
 			}
 		}
 

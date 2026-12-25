@@ -7,8 +7,8 @@ namespace ON\Data\Query;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Definition\Relation\DeferredMember;
-use ON\Data\Definition\Relation\ExposedField;
 use ON\Data\Definition\Relation\RelationInterface;
+use ON\Data\Definition\Relation\ResolvedMember;
 use ON\Data\Query\Exception\RelationSelectionException;
 use ON\Data\Query\Exception\UnknownQueryFieldException;
 use ON\Data\Query\Exception\UnknownQueryMemberException;
@@ -71,12 +71,12 @@ trait CollectionMembersTrait
 		if (isset($this->fieldRefs[$name])) {
 			return $this->fieldRefs[$name];
 		}
-		$member = $parent->resolveMember($name);
-		if (! $member instanceof FieldInterface && ! $member instanceof ExposedField) {
+		$result = ResolvedMember::resolve($parent, $name);
+		if (! $result instanceof ResolvedMember || ! $result->member instanceof FieldInterface) {
 			throw UnknownQueryFieldException::forDefinition($name, $parent->getName());
 		}
 
-		return $this->fieldRefs[$name] = new FieldRef($this, $member);
+		return $this->fieldRefs[$name] = new FieldRef($this, $result->member, $result->exposedBy);
 	}
 
 	protected function referenceNamedRelation(
@@ -84,12 +84,12 @@ trait CollectionMembersTrait
 		string $name,
 		?string $as = null,
 	): RelationRef {
-		$relation = $parent->resolveMember($name);
-		if (! $relation instanceof RelationInterface) {
+		$result = ResolvedMember::resolve($parent, $name);
+		if (! $result instanceof ResolvedMember || ! $result->member instanceof RelationInterface) {
 			throw UnknownQueryRelationException::forDefinition($name, $parent->getName());
 		}
 
-		return $this->referenceRelation($relation, $as);
+		return $this->referenceRelation($result->member, $as);
 	}
 
 	private function referenceRelation(RelationInterface $relation, ?string $as = null): RelationRef
@@ -121,13 +121,13 @@ trait CollectionMembersTrait
 			return $this->fieldRefs[$name];
 		}
 
-		$member = $parent->resolveMember($name);
+		$result = ResolvedMember::resolve($parent, $name);
 
 		return match (true) {
-			$member instanceof FieldInterface, $member instanceof ExposedField => $this->fieldRefs[$name] = new FieldRef($this, $member),
-			$member instanceof RelationInterface => $this->referenceRelation($member),
-			$member instanceof DeferredMember && $this instanceof RelationRef && $name !== '' && ! str_contains($name, '.') =>
-				$this->deferred[$name] ??= new DeferredRef($this, $member->name),
+			$result instanceof ResolvedMember && $result->member instanceof FieldInterface => $this->fieldRefs[$name] = new FieldRef($this, $result->member, $result->exposedBy),
+			$result instanceof ResolvedMember && $result->member instanceof RelationInterface => $this->referenceRelation($result->member),
+			$result instanceof DeferredMember && $this instanceof RelationRef && $name !== '' && ! str_contains($name, '.') =>
+				$this->deferred[$name] ??= new DeferredRef($this, $result->name),
 			default => throw UnknownQueryMemberException::forDefinition($name, $parent->getName()),
 		};
 	}
