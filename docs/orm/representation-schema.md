@@ -55,34 +55,37 @@ An intermediate record exposed by a relation contributes ordinary field nodes an
 
 ### Computed nodes
 
-`getNodes()` exposes the ordered children. A query compiles and seals each level. Reopening the schema preserves the nodes. A schema built from a root node is also sealed. The incremental collection constructor stays mutable until sealed.
+`getNodes()` exposes the ordered children. A query compiles and seals each level. Reopening the schema preserves the nodes. Passing children to the constructor seals the entire tree. The one-argument constructor stays mutable for incremental assembly until sealed.
 
 Pass an immutable implementation of `ON\Data\Schema\ComputedNode` to `select()` at the root or on a relation. Its `getPath()` names the output, `inputs()` lists logical fields on the current record and `evaluate(array $values)` receives only those inputs in canonical PHP. The read operation checks permissions for every input. Inputs stay private unless selected separately. Computed values are read-only and evaluated during assembly, so SQL ordering, filtering and streaming cannot refer to them.
 
 ### Named nodes
 
-Use a root node for a reusable shape. Here `$posts`, `$tags` and `$membership` are the built collections for posts, tags and post_tags. The relation must expose `position`.
+The schema itself is the root. Give it a built collection and its children. In this example the relation exposes `position` on the membership.
 
 ```php
-use ON\Data\Schema\{CollectionNode, FieldNode, ObjectNode, RepresentationSchema, RootNode};
+use ON\Data\Schema\{ObjectNode, RelationNode, RepresentationSchema};
 
-$schema = new RepresentationSchema(new RootNode($posts, [
-    'id' => new FieldNode($posts->getField('id')),
-    'authorName' => new FieldNode('author.name'),
-    'tags' => new CollectionNode($posts->getRelation('tags'), [
-        'name' => new FieldNode($tags->getField('name')),
-        'membership' => new ObjectNode([
-            'position' => new FieldNode($membership->getField('position')),
-        ]),
-    ]),
-]));
+$schema = new RepresentationSchema($posts, [
+    'id',
+    'authorName' => 'author.name',
+    'author' => ['name'],
+    'tags' => [
+        'name',
+        'membership' => new ObjectNode(['rank' => 'position']),
+    ],
+]);
 
 $rows = $runtime->query($schema)->fetchAll();
 ```
 
-`CollectionNode` takes a fixed to-many relation. Its origin describes iteration and the default record. `FieldNode` accepts a logical name, a to-one path or a field definition checked against its owner. `ObjectNode` can nest fields, computations and other objects. Use a local name without dots for a grouped child. A group preserves each field's write policy.
+A string selects a logical field. A string key gives it an output name. A named child array selects a relation. `'author' => ['name']` is shorthand for `new RelationNode('author', ['name'])`. A relation definition from the same collection also works. Its cardinality determines whether each parent gets one object or a list. For row-dependent destinations, use a list of logical field paths such as `'subject' => ['author.name']`. Those selections are read-only and resolve for each encountered destination.
 
-`getNodes()` returns the ordered shape. `getBindings()` indexes every bound node in this level. Query assembly, sync and reconciliation use the same `getGroupedPaths()` segments for object and array groups. A flat alias containing a dot stays a single key in arrays and objects. Access `as('membership.rank')` as `$item->{'membership.rank'}` on a `stdClass`. Use an explicit object node for `$item->membership->rank`. Use `$tags->select($tags->position->as('rank'))` to alias an exposed field in a query, or `'rank' => new FieldNode('position')` in a named child map. The bound field at `$schema->getRelation('tags')->getRelatedSchema()->getField('membership.position')` belongs to post_tags. Changing the group name leaves the source path unchanged. See the [round-trip tests](../../tests/ORM/Persistence/RelationFieldTest.php).
+Use `FieldNode` to pass a field definition checked against its owner or to reuse a selection. `ObjectNode` can group fields, computations and other objects on the same item. Use a local name without dots for a grouped child. A group preserves each field's write policy.
+
+Opening the same schema twice yields independent queries. Subsequent `select()` calls obey the usual query rules and leave the original schema unchanged.
+
+`getNodes()` returns the ordered shape. `getBindings()` indexes every bound node in this level. Query assembly, sync and reconciliation use the same `getGroupedPaths()` segments for object and array groups. A flat alias containing a dot stays a single key in arrays and objects. Access `as('membership.rank')` as `$item->{'membership.rank'}` on a `stdClass`. Use an explicit object node for `$item->membership->rank`. Use `$tags->select($tags->position->as('rank'))` to alias an exposed field in a query, or `'rank' => new FieldNode('position')` in a named child map. The bound field at `$schema->getRelation('tags')->getRelatedSchema()->getField('membership.rank')` belongs to post_tags. Changing the group name leaves the source path unchanged. See the [round-trip tests](../../tests/ORM/Persistence/RelationFieldTest.php).
 
 ### Rules
 

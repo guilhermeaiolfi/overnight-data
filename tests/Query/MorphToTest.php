@@ -27,6 +27,7 @@ use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\Scope\ScopeSet;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Schema\Exception\InvalidSchemaException;
+use ON\Data\Schema\RepresentationSchema;
 use ON\Database\Database;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
@@ -239,6 +240,17 @@ final class MorphToTest extends TestCase
 		$query->subject->select('author.company.country.id');
 		$this->expectException(AccessDeniedException::class);
 		$query->fetchAll();
+	}
+
+	public function testReusableSchemaResolvesSelectedFieldsAtTheDestination(): void
+	{
+		[$source, , $db] = $this->fixture(3);
+		$schema = new RepresentationSchema($source->getCollection(), ['id', 'subject' => ['title']]);
+		$query = DataRuntime::fromDatabase($db)->query($schema);
+		self::assertSame(['id' => 1, 'subject' => ['title' => 'Post 10']], $query->fetchOne(1));
+		$this->expectException(RelationLoaderException::class);
+		$this->expectExceptionMessage("Cannot select 'title' on destination 'videos'");
+		$query->fetchOne(3);
 	}
 
 	public function testAnExplicitFieldMustExistOnEveryEncounteredDestination(): void

@@ -37,10 +37,10 @@ posts ── MANY ──► post_tags ── SINGLE ──► tags
 
 Representation tree
 
-RootNode                         anchored at posts
+RepresentationSchema             anchored at posts
 ├── id      FieldNode            posts.id
 ├── title   FieldNode            posts.title
-└── tags    CollectionNode       one item per selected membership
+└── tags    RelationNode         one item per selected membership
     └── name  FieldNode          tags.name
 ```
 
@@ -62,25 +62,15 @@ This illustrates provenance. It does not introduce a public pivot-editing API or
 
 A source needs more than a collection name. For example, `createdBy` and `approvedBy` may both point to users. They remain distinct occurrences even when they resolve to the same record. Likewise, a repeated target must retain the correct membership context. A global lookup by tag ID loses that distinction.
 
-The following sketch shows the mapping the compiler could produce. It deliberately includes a flattened author and an explicitly mapped pivot position to illustrate composition. Callers still use the selection API.
+This reusable schema selects a flattened author name and an exposed pivot field. Each relation supplies its own sources.
 
 ```php
-$posts = $sources->root($postsCollection);
-$author = $posts->relation('author');
-$pivot = $posts->follow($tagsRelation->resolveSchema());
-$tag = $pivot->relation($tagsRelation->getThrough()->getTargetRelation());
-
-$schema = new RepresentationSchema(
-    new RootNode($posts, [
-        'id' => new FieldNode($posts->field('id')),
-        'title' => new FieldNode($posts->field('title')),
-        'authorName' => new FieldNode($author->field('name')),
-        'tags' => new CollectionNode($pivot, [
-            'name' => new FieldNode($tag->field('name')),
-            'position' => new FieldNode($pivot->field('position')),
-        ]),
-    ]),
-);
+$schema = new RepresentationSchema($posts, [
+    'id',
+    'title',
+    'authorName' => 'author.name',
+    'tags' => ['name', 'position'],
+]);
 ```
 
 The collection's iteration source and the default source for fields inside each item can differ. This matters even when the only requested field is `name`. The compiler must retain the association between each membership and its target. Filtering, distinctness, ordering and pagination determine which occurrences actually appear.

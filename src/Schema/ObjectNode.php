@@ -13,7 +13,7 @@ final class ObjectNode implements RepresentationNode
 	/** @var array<string, FieldNode|self|ComputedNode> */
 	public readonly array $children;
 
-	/** @param string|array<string, FieldNode|self|ComputedNode> $path */
+	/** @param string|array<array-key, string|FieldNode|self|ComputedNode> $path */
 	public function __construct(string|array $path, string|FieldNode|self|ComputedNode ...$children)
 	{
 		if (is_array($path)) {

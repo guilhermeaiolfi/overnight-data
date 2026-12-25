@@ -14,13 +14,12 @@ use ON\Data\Policy\AllowAllPolicy;
 use ON\Data\Policy\Exception\AccessDeniedException;
 use ON\Data\Query\Exception\RelationSelectionException;
 use ON\Data\Query\Exception\UnknownQueryMemberException;
-use ON\Data\Schema\CollectionNode;
 use ON\Data\Schema\ComputedNode;
 use ON\Data\Schema\Exception\InvalidSchemaException;
 use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\ObjectNode;
+use ON\Data\Schema\RelationNode;
 use ON\Data\Schema\RepresentationSchema;
-use ON\Data\Schema\RootNode;
 use ON\Database\Database;
 use PDO;
 use PDOStatement;
@@ -91,22 +90,69 @@ final class RelationFieldTest extends TestCase
 		self::assertTrue($session->flush());
 	}
 
+	public function testRootBindsBothCardinalitiesAndReopensWithoutChangingTheOriginal(): void
+	{
+		[, , $db, $registry] = $this->fixture();
+		$posts = $registry->getCollection('posts');
+		$schema = new RepresentationSchema($posts, [
+			'id',
+			new RelationNode('author', ['name']),
+			'tags' => [
+				'name',
+				'rank' => 'position',
+				'creator' => ['label' => 'name'],
+			],
+		]);
+		self::assertSame('', $schema->getPath());
+		self::assertSame(['id', 'author', 'tags'], $schema->getPaths());
+		self::assertTrue($schema->getRelation('author')->isSingle());
+		self::assertTrue($schema->getRelation('tags')->isMany());
+		$rank = $schema->getRelation('tags')->getRelatedSchema()->getField('rank');
+		self::assertSame('post_tags', $rank->getCollectionName());
+		self::assertTrue($rank->isReadOnly());
+
+		$runtime = DataRuntime::fromDatabase($db);
+		$query = $runtime->query($schema);
+		$query->select('authorId');
+		$query->tags->select('position');
+		$edited = $query->fetchOne(1);
+		self::assertSame(20, $edited['authorId']);
+		self::assertSame([['position' => 1, 'creator' => ['label' => 'Creator']]], $edited['tags']);
+		self::assertSame([
+			'id' => 1,
+			'author' => ['name' => 'Ada'],
+			'tags' => [['name' => 'PHP', 'rank' => 1, 'creator' => ['label' => 'Creator']]],
+		], $runtime->query($schema)->fetchOne(1));
+
+		$this->expectException(InvalidSchemaException::class);
+		$schema->getRelation('author')->getRelatedSchema()->addField($rank);
+	}
+
+	public function testRelationDefinitionMustBelongToThisOwner(): void
+	{
+		[, , , $first] = $this->fixture();
+		[, , , $second] = $this->fixture();
+		$foreign = $second->getCollection('posts')->getRelation('tags');
+		$this->expectException(InvalidSchemaException::class);
+		new RepresentationSchema($first->getCollection('posts'), [new RelationNode($foreign, ['name'])]);
+	}
+
 	public function testNamedNodesGroupFieldsAcrossSourcesAndReconcileSharedTargets(): void
 	{
 		[, $session, $db, $registry] = $this->fixture(true);
 		$posts = $registry->getCollection('posts');
 		$tags = $registry->getCollection('tags');
 		$membership = $registry->getCollection('post_tags');
-		$schema = new RepresentationSchema(new RootNode($posts, [
+		$schema = new RepresentationSchema($posts, [
 			'id' => new FieldNode($posts->getField('id')),
 			'authorName' => new FieldNode('author.name'),
-			'tags' => new CollectionNode($posts->getRelation('tags'), [
+			'tags' => new RelationNode($posts->getRelation('tags'), [
 				'membership' => new ObjectNode([
 					'label' => new FieldNode($tags->getField('name')),
 					'meta' => new ObjectNode(['rank' => new FieldNode($membership->getField('position'))]),
 				]),
 			]),
-		]));
+		]);
 		$query = DataRuntime::fromDatabase($db)->query($schema);
 		self::assertSame(['id' => 1, 'authorName' => 'Ada', 'tags' => [['membership' => ['label' => 'PHP', 'meta' => ['rank' => 1]]]]], $query->fetchOne(1));
 		[$first, $second] = $query->to(stdClass::class)->writable($session)->fetchAll();
@@ -134,12 +180,10 @@ final class RelationFieldTest extends TestCase
 	{
 		[, $session, $db, $registry] = $this->fixture($writable);
 		$posts = $registry->getCollection('posts');
-		$model = new RepresentationSchema(new RootNode($posts, [
-			'id' => new FieldNode('id'),
-			'tags' => new CollectionNode($posts->getRelation('tags'), [
-				'rank' => new FieldNode('position'),
-			]),
-		]));
+		$model = new RepresentationSchema($posts, [
+			'id',
+			'tags' => ['rank' => 'position'],
+		]);
 		$runtime = DataRuntime::fromDatabase($db);
 		$query = $runtime->query($model);
 		self::assertSame([['rank' => 1]], $query->fetchOne(1)['tags']);

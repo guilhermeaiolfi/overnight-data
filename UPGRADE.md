@@ -21,7 +21,7 @@ Use `ON\Data\Definition\Relation\RelationPath` in place of `Schema\RelationOrigi
 
 Dynamic relation reads now accept [explicit destination paths](docs/query/relation-loading.md#morphto). Custom dynamic loaders using `LoadRuntime::targetQuery()` receive a scoped query. Use `targetRows()` to iterate pairs of private identities and public results. A `ResultRecord` can carry the assembled destination projection in its second argument.
 
-[Object nodes](docs/orm/representation-schema.md#named-nodes) now group real fields. Existing grouped fields on writable DTOs participate in sync according to their source permissions. Keep read-only calculations in `ComputedNode`. `ObjectNode` no longer implements that interface. Use `FieldNode`, `CollectionNode` and `RootNode` to declare a reusable schema.
+[Object nodes](docs/orm/representation-schema.md#named-nodes) now group real fields. Existing grouped fields on writable DTOs participate in sync according to their source permissions. Keep read-only calculations in `ComputedNode`. `ObjectNode` no longer implements that interface. The schema is now the root. Replace `new RepresentationSchema(new RootNode($posts, $children))` with `new RepresentationSchema($posts, $children)`. Replace `CollectionNode` with `RelationNode` for either cardinality. Logical names and named child arrays allow `new RepresentationSchema($posts, ['title', 'tags' => ['name', 'rank' => 'position']])`.
 
 `RepresentationSchema::getBindings()` replaces `getLeaves()` and includes object containers. Grouped values use the same paths during projection and reconciliation, including array-valued DTO properties. Reopened field aliases retain their logical source names.
 

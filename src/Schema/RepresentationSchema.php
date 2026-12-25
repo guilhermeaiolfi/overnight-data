@@ -24,58 +24,86 @@ use ON\Data\Schema\Exception\InvalidSchemaException;
  * depend on it without importing ORM (fetch still uses LoadBranch; selections
  * stay on SelectionList).
  */
-final class RepresentationSchema
+final class RepresentationSchema implements RepresentationNode
 {
 	/** @var array<string, RepresentationNode> */
 	private array $nodes = [];
 	/** @var array<string, non-empty-list<string>> Only explicit object children have nested output paths. */
 	private array $groupedPaths = [];
-	private CollectionInterface $collection;
 	private bool $sealed = false;
 	/** @var list<RepresentationSource>|null */
 	private ?array $sourcesCache = null;
 	private bool $readOnly = false;
 
-	public function __construct(
-		CollectionInterface|RootNode $collection,
-	) {
-		$this->collection = $collection instanceof RootNode ? $collection->collection : $collection;
-		$this->collection->assertBuilt('RepresentationSchema');
-		if ($collection instanceof RootNode) {
-			$this->bindChildren($collection->children);
+	/** @param array<array-key, string|FieldNode|ObjectNode|RelationNode|ComputedNode|array>|null $children */
+	public function __construct(private readonly CollectionInterface $collection, ?array $children = null)
+	{
+		$collection->assertBuilt('RepresentationSchema');
+		if ($children !== null) {
+			$this->bindChildren($children);
 		}
 	}
 
-	/** @param array<string, FieldNode|ObjectNode|CollectionNode|ComputedNode> $children */
+	public function getPath(): string
+	{
+		return '';
+	}
+
 	private function bindChildren(array $children, ?RelationPath $relationPath = null): void
 	{
-		foreach ($children as $path => $node) {
-			if ($node instanceof CollectionNode) {
-				$relation = $node->relation;
-				$childPath = new RelationPath($relation);
-				$items = new self($childPath->resultCollection());
-				$items->bindChildren($node->children, $childPath);
-				$this->addRelation(new RepresentationRelationSchema(
-					$path,
-					$this->collection,
-					$relation->getName(),
-					$items,
-					relationPath: $childPath,
-				));
+		foreach ($children as $key => $node) {
+			if (is_string($node)) {
+				$node = new FieldNode($node);
+			} elseif (is_array($node) && is_string($key)) {
+				$node = new RelationNode($key, $node);
+			}
+			if (! $node instanceof RepresentationNode) {
+				throw new InvalidSchemaException("Expected a field or a named node at '{$key}'.");
+			}
+			$path = is_string($key) ? $key : $node->getPath();
+			if ($node instanceof RelationNode) {
+				$this->bindRelation($path, $node);
 			} elseif ($node instanceof ObjectNode) {
 				$this->addObject($node->named($path), $relationPath);
 			} elseif ($node instanceof FieldNode) {
 				$this->addField($node->bind($this->collection, $relationPath, $path));
-			} else {
-				if ($node->getPath() !== $path) {
-					throw new InvalidSchemaException("Computed node must declare path '{$path}'.");
-				}
+			} elseif ($node instanceof ComputedNode && $node->getPath() === $path) {
 				$this->addComputed($node);
+			} else {
+				throw new InvalidSchemaException("Invalid representation node at '{$path}'.");
 			}
 		}
 		SchemaFields::assemblePrimaryKeyFields($this, $this->collection);
 		SchemaFields::assembleFlatSourcePrimaryKeys($this);
 		$this->seal();
+	}
+
+	private function bindRelation(string $path, RelationNode $node): void
+	{
+		$relation = $node->resolve($this->collection);
+		$origin = new RelationPath($relation);
+		$related = null;
+		$deferred = [];
+		if ($origin->hasFixedTarget()) {
+			$related = new self($origin->resultCollection());
+			$related->bindChildren($node->children, $origin);
+		} else {
+			$this->markReadOnly();
+			foreach ($node->children as $key => $field) {
+				if (! is_int($key) || ! is_string($field) || $field === '') {
+					throw new InvalidSchemaException("Row-dependent relation '{$path}' requires a list of logical field paths.");
+				}
+				$deferred[] = $field;
+			}
+		}
+		$this->addRelation(new RepresentationRelationSchema(
+			$path,
+			$this->collection,
+			$relation->getName(),
+			$related,
+			relationPath: $origin,
+			deferredPaths: $deferred,
+		));
 	}
 
 	public static function forPrimaryKey(CollectionInterface $collection): self
