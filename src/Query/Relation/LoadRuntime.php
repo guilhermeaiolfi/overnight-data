@@ -20,14 +20,14 @@ use ON\Data\Query\Expression\ValueExpressionInterface;
 use ON\Data\Query\Join;
 use ON\Data\Query\QuerySourceInterface;
 use ON\Data\Query\Result\FetchedRow;
-use ON\Data\Query\Result\ObservedWritableResultHandler;
+use ON\Data\Query\Result\WritableResultHandler;
 use ON\Data\Query\Schema\QueryRepresentationSchemaCompiler;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RepresentationSchema;
 
 /**
- * @phpstan-import-type CollectionObservation from ObservedWritableResultHandler
+ * @phpstan-import-type CollectionObservation from WritableResultHandler
  */
 final class LoadRuntime
 {
@@ -86,7 +86,7 @@ final class LoadRuntime
 	 * Run the separate branch from the known left tuple. The owner here is
 	 * only a correlation source, never a confirmed row.
 	 * @param list<int|string> $values
-	 * @return array{rows: list<array<string, mixed>>, observations: list<CollectionObservation>}
+	 * @return array{targets: CollectionObservation, observations: list<CollectionObservation>}
 	 */
 	public static function loadByKey(
 		RelationRef $ref,
@@ -112,10 +112,27 @@ final class LoadRuntime
 		}
 		$runtime->rootBranch->storeRecord(new ResultRecord(array_combine($fields, $values)));
 		$runtime->loadChildBranches($runtime->rootBranch);
-		$runtime->finalizeObservations(includeRoot: false);
-		$rows = array_map(static fn (ResultRecord $record) => $record->values, $branch->getRecords());
+		$target = $branch->getCollection();
+		$logicalFields = array_flip($target->getFields()->getNames());
+		$rows = [];
+		foreach ($branch->getRecords() as $record) {
+			$rows[] = array_intersect_key($record->values, $logicalFields);
+		}
 
-		return ['rows' => $rows, 'observations' => $runtime->getObservations()];
+		// This single branch already supplies all target fields in member order.
+		// Keep additional loader evidence separate from the requested members.
+		$key = $runtime->observationKey($branch, $target);
+		$targets = $runtime->observationBuffers[$key];
+		unset($runtime->observationBuffers[$key]);
+		if ($targets['rows'] !== []) {
+			$runtime->observationBuffers[$key] = ['collection' => $target, 'rows' => $targets['rows'], 'slices' => []];
+		}
+		$targets['rows'] = $rows;
+
+		return [
+			'targets' => $targets,
+			'observations' => $runtime->getObservations(),
+		];
 	}
 
 	public function fetchAll(): array
@@ -237,6 +254,18 @@ final class LoadRuntime
 		return $this->observe;
 	}
 
+	private function observationKey(LoadBranch $branch, CollectionInterface $collection): string
+	{
+		$key = spl_object_id($branch) . ':' . spl_object_id($collection);
+		$this->observationBuffers[$key] ??= [
+			'collection' => $collection,
+			'rows' => [],
+			'slices' => [],
+		];
+
+		return $key;
+	}
+
 	/**
 	 * @param array<string, mixed> $row logical field => value
 	 */
@@ -249,12 +278,7 @@ final class LoadRuntime
 			return;
 		}
 
-		$key = spl_object_id($branch) . ':' . spl_object_id($collection);
-		$this->observationBuffers[$key] ??= [
-			'collection' => $collection,
-			'rows' => [],
-			'slices' => [],
-		];
+		$key = $this->observationKey($branch, $collection);
 		$this->observationBuffers[$key]['rows'][] = $row;
 	}
 
@@ -273,12 +297,7 @@ final class LoadRuntime
 			return;
 		}
 
-		$key = spl_object_id($branch) . ':' . spl_object_id($collection);
-		$this->observationBuffers[$key] ??= [
-			'collection' => $collection,
-			'rows' => [],
-			'slices' => [],
-		];
+		$key = $this->observationKey($branch, $collection);
 		$this->observationBuffers[$key]['slices'][] = [
 			'fields' => array_values($fields),
 			'values' => array_values($values),
@@ -732,12 +751,9 @@ final class LoadRuntime
 		}
 	}
 
-	private function finalizeObservations(bool $includeRoot = true): void
+	private function finalizeObservations(): void
 	{
 		foreach ($this->observedFields as [$branch, $fields]) {
-			if (! $includeRoot && $branch === $this->rootBranch) {
-				continue;
-			}
 			foreach ($branch->getRecords() as $record) {
 				$row = [];
 				foreach ($fields as $field => $_) {

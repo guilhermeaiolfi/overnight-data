@@ -20,9 +20,9 @@ use ON\Data\ORM\Write\EntityRef;
 use ON\Data\ORM\Write\WriteIntent;
 use ON\Data\Query\Relation\RelationRef;
 use ON\Data\Query\Result\FetchedRow;
-use ON\Data\Query\Result\WritableResultHandler;
 use ON\Data\Query\SelectQuery;
 use function ON\Data\Record\extractKeyTuple;
+use ON\Data\Record\ReadBatch;
 use ON\Data\Record\Record;
 use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
@@ -32,25 +32,11 @@ use RuntimeException;
 use function spl_object_id;
 use function sprintf;
 
-/**
- * Ponte enxuta entre SelectQuery::to()->writable($session) (WritableResultHandler)
- * e RecordStore + ProjectionTracker da Session.
- *
- * Responsabilidades:
- * - prepare(): compila o RepresentationSchema real via $query->projection();
- * - track(): hidrata 1..N objetos vindos do banco (ingere valores confirmados no RecordStore);
- * - adopt(): vincula objeto externo por identidade (NUNCA ingere atributos externos como confirmados
- *   no RecordStore; baseline vive no próprio DTO; idempotente em re-adoção; rejeita divergência de PK).
- */
-final readonly class WritableProjectionHydrator implements WritableResultHandler
+/** Bind fetched records or externally supplied identities to mapped baselines. */
+final readonly class WritableProjectionHydrator
 {
 	public function __construct(private Session $session, private readonly ConversionGateway $gateway)
 	{
-	}
-
-	public function prepare(SelectQuery $query): RepresentationSchema
-	{
-		return $query->projection();
 	}
 
 	/**
@@ -62,12 +48,60 @@ final readonly class WritableProjectionHydrator implements WritableResultHandler
 		RepresentationSchema $schema,
 		array $rows,
 		array $objects,
+		array $observations,
 	): void {
+		if (count($rows) !== count($objects)) {
+			throw new RuntimeException('Expected one fetched row per object.');
+		}
+		$batch = new ReadBatch($this->session->records());
+		foreach ($rows as $row) {
+			$this->collectSources($batch, $schema, $row);
+		}
+		foreach ($observations as $observation) {
+			$this->session->bindCollection($observation['collection']);
+			$batch->observe($observation);
+		}
+		$batch->publish();
+		unset($batch);
+
 		$coverage = [];
 		$this->collectCoverage($query, $schema, $coverage);
 		foreach ($objects as $index => $object) {
 			$row = $rows[$index] ?? throw new RuntimeException("Missing fetched row for object at index {$index}.");
 			$this->hydrateObject($object, $schema, $row, $coverage);
+		}
+	}
+
+	/** Collect from the executed selection, even when mapping omits a child property. */
+	private function collectSources(ReadBatch $batch, RepresentationSchema $schema, FetchedRow $row): void
+	{
+		foreach ($schema->getSources() as $source) {
+			$fields = $row->sources[$source->getPathKey()] ?? [];
+			$collection = $source->getCollection();
+			if ($collection->hasPrimaryKey() && extractKeyTuple($collection->getPrimaryKey(), $fields) !== null) {
+				$batch->add($this->session->bindCollection($collection), $fields);
+
+				continue;
+			}
+
+			foreach ($source->getFields() as $field) {
+				if ($source->isRoot() || ! $field->shouldSkipWhenMissing() || isset($fields[$field->getFieldName()])) {
+					throw new RuntimeException("Writable result for '{$collection->getName()}' is missing primary key identity.");
+				}
+			}
+		}
+		foreach ($row->relations as $path => $children) {
+			if ($children === null || $children === []) {
+				continue;
+			}
+			$childSchema = $schema->getRelation($path)->getRelatedSchema();
+			if ($children instanceof FetchedRow) {
+				$this->collectSources($batch, $childSchema, $children);
+			} else {
+				foreach ($children as $child) {
+					$this->collectSources($batch, $childSchema, $child);
+				}
+			}
 		}
 	}
 
@@ -160,8 +194,6 @@ final readonly class WritableProjectionHydrator implements WritableResultHandler
 				}
 				if ($row === null && array_key_exists($path, $properties)) {
 					$this->checkAlias($valuesByRecord, $record, $field, $properties[$path]);
-				} elseif ($row !== null && count($sources) > 1 && array_key_exists($field->getFieldName(), $fields)) {
-					$this->checkAlias($valuesByRecord, $record, $field, $fields[$field->getFieldName()]);
 				}
 			}
 		}
@@ -275,17 +307,10 @@ final readonly class WritableProjectionHydrator implements WritableResultHandler
 	private function bindFetched(RepresentationSource $source, array $fields): ?Record
 	{
 		$collection = $source->getCollection();
-		if ($collection->hasPrimaryKey() && extractKeyTuple($collection->getPrimaryKey(), $fields) !== null) {
-			return $this->session->records()->ingest($this->session->bindCollection($collection), $fields);
-		}
+		$key = $collection->hasPrimaryKey() ? $collection->getPrimaryKey() : [];
+		$tuple = $key === [] ? null : extractKeyTuple($key, $fields);
 
-		foreach ($source->getFields() as $field) {
-			if ($source->isRoot() || ! $field->shouldSkipWhenMissing() || isset($fields[$field->getFieldName()])) {
-				throw new RuntimeException("Writable result for '{$collection->getName()}' is missing primary key identity.");
-			}
-		}
-
-		return null;
+		return $tuple === null ? null : $this->session->records()->findUnique($collection, $key, $tuple);
 	}
 
 	/** @param array<string, mixed> $properties */

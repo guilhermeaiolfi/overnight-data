@@ -218,7 +218,7 @@ final class SelectQueryFetchIsolationTest extends TestCase
 				return $this->preparation = $query->projection();
 			}
 
-			public function track(SelectQuery $query, RepresentationSchema $schema, array $rawRows, array $objects): void
+			public function track(SelectQuery $query, RepresentationSchema $schema, array $rows, array $objects, array $observations): void
 			{
 				$this->tracked = $query;
 				$this->trackedPreparation = $schema;

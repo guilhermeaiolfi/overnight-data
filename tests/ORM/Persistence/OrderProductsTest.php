@@ -363,6 +363,29 @@ final class OrderProductsTest extends TestCase
 		self::assertSame(array_map('get_object_vars', $order->products), $rows);
 	}
 
+	#[TestWith([true])]
+	#[TestWith([false])]
+	public function testKnownKeyPublishesOnlyConfirmedTargetsAndIdentifiableLinks(bool $keyed): void
+	{
+		[$query, $session] = $this->fixture(keyed: $keyed);
+		$orders = $query->getCollection();
+		$items = $orders->getRegistry()->getCollection('order_items');
+		$members = $session->loadRelation($orders->getRelation('products'), [1]);
+		self::assertCount(1, $members);
+		self::assertSame('Keyboard', $members[0]->get('name'));
+		self::assertSame([], $session->records()->recordsOf($orders));
+		self::assertCount($keyed ? 2 : 0, $session->records()->recordsOf($items));
+		self::assertSame(
+			$keyed ? RelationLoadKnowledge::Full : RelationLoadKnowledge::Unknown,
+			$session->records()->coverage($items, ['orderId'], [1]),
+		);
+
+		$query->products->select('name');
+		$order = $query->to(stdClass::class)->writable($session)->fetchOne(1);
+		self::assertSame($members[0], $session->representations->recordOf($order->products[0]));
+		self::assertCount($keyed ? 2 : 1, $order->products);
+	}
+
 	public function testUnkeyedItemsHaveOnlyDistinctDestinationIdentity(): void
 	{
 		[$orders, $session] = $this->fixture(keyed: false);

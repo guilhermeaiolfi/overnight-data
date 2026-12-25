@@ -151,17 +151,33 @@ final class RecordStore implements RecordIndexInterface
 		return $id;
 	}
 
-	/** Publica somente recortes concluídos. Cada observação reúne todos os lotes de um ramo. */
-	public function observe(array $observations): void
+	/**
+	 * Confirm each row once, then reconcile each branch against its own membership.
+	 * Writable fetches extend the atomic scope through object attachment.
+	 *
+	 * @internal Called by {@see ReadBatch::publish()} with validated logical values.
+	 * @param list<array{CollectionInterface, array<string, mixed>}> $rows
+	 * @param list<array{CollectionInterface, list<int>, array}> $branches
+	 * @return list<Record> Resolved records indexed by batch slot.
+	 */
+	public function publishRead(array $rows, array $branches): array
 	{
 		$this->assertCanPublishRead();
-		foreach ($observations as $observation) {
-			$collection = $observation['collection'];
+		if ($this->journal === null) {
+			return $this->atomic(fn () => $this->publishRead($rows, $branches));
+		}
+
+		$records = [];
+		foreach ($rows as [$collection, $fields]) {
+			$records[] = $this->ingestRow($collection, $fields, null);
+		}
+
+		foreach ($branches as [$collection, $members, $slices]) {
 			$seen = [];
-			foreach ($observation['rows'] as $row) {
-				$seen[spl_object_id($this->ingest($collection, $row))] = true;
+			foreach ($members as $slot) {
+				$seen[spl_object_id($records[$slot])] = true;
 			}
-			foreach ($observation['slices'] as $slice) {
+			foreach ($slices as $slice) {
 				['fields' => $fields, 'values' => $values, 'coverage' => $coverage] = $slice;
 				if ($coverage === RelationCoverage::Full) {
 					foreach ($this->findBy($collection, $fields, $values) as $record) {
@@ -187,6 +203,8 @@ final class RecordStore implements RecordIndexInterface
 				$this->markCoverage($collection, $fields, $values, $coverage);
 			}
 		}
+
+		return $records;
 	}
 
 	/** Obtém ou cria o Record canônico para uma Key confirmada (em campos físicas). */

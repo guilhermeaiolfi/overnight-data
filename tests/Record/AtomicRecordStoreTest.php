@@ -6,6 +6,7 @@ namespace Tests\ON\Data\Record;
 
 use LogicException;
 use ON\Data\Definition\Definitions;
+use ON\Data\Record\ReadBatch;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
 use ON\Data\Schema\RelationLoadKnowledge as Coverage;
@@ -47,6 +48,42 @@ final class AtomicRecordStoreTest extends TestCase
 		self::assertSame([$second, $first], $members());
 	}
 
+	public function testReadMergesDifferentKeysForOneManagedRecordWithoutReconfirmingOldValues(): void
+	{
+		$definitions = new Definitions();
+		$items = $definitions->collection('items')->primaryKey('id')->unique('code');
+		$items->field('id', 'int');
+		$items->field('code', 'string');
+		$items->field('label', 'string');
+		$items = $definitions->build()->getCollection('items');
+		$store = new RecordStore();
+		$original = $store->ingest($items, ['id' => 1, 'code' => 'a', 'label' => 'old']);
+		$batch = new ReadBatch($store);
+		$slot = $batch->add($items, ['id' => 1]);
+		self::assertSame($slot, $batch->add($items, ['code' => 'a', 'label' => 'new']));
+		self::assertSame([$original], $batch->publish());
+		self::assertSame('new', $original->get('label'));
+	}
+
+	public function testPartialFieldsCompleteAnAlternateKeyForTheNextObservation(): void
+	{
+		$definitions = new Definitions();
+		$items = $definitions->collection('items')->primaryKey('id')->unique(['tenant', 'code']);
+		$items->field('id', 'int');
+		$items->field('tenant', 'int');
+		$items->field('code', 'string');
+		$items->field('label', 'string');
+		$items = $definitions->build()->getCollection('items');
+		$store = new RecordStore();
+		$batch = new ReadBatch($store);
+		$slot = $batch->add($items, ['id' => 1, 'tenant' => 7]);
+		self::assertSame($slot, $batch->add($items, ['id' => 1, 'code' => 'a']));
+		self::assertSame($slot, $batch->add($items, ['tenant' => 7, 'code' => 'a', 'label' => 'merged']));
+		$records = $batch->publish();
+		self::assertCount(1, $records);
+		self::assertSame('merged', $records[0]->get('label'));
+	}
+
 	public function testFullEmptySliceEvictsByAliasOfCompositePrimaryKey(): void
 	{
 		$definitions = new Definitions();
@@ -58,11 +95,13 @@ final class AtomicRecordStoreTest extends TestCase
 		$store = new RecordStore();
 		$stale = $store->ingest($links, ['postId' => 1, 'tagId' => 11]);
 		$other = $store->ingest($links, ['postId' => 2, 'tagId' => 11]);
-		$store->observe([[
+		$batch = new ReadBatch($store);
+		$batch->observe([
 			'collection' => $links,
 			'rows' => [],
 			'slices' => [['fields' => ['legacyPostId'], 'values' => [1], 'coverage' => Coverage::Full]],
-		]]);
+		]);
+		$batch->publish();
 
 		self::assertSame([], $store->findBy($links, ['postId'], [1]));
 		self::assertSame(Coverage::Full, $store->coverage($links, ['postId'], [1]));
@@ -152,9 +191,10 @@ final class AtomicRecordStoreTest extends TestCase
 		$store = new RecordStore();
 		$row = $store->ingest($items, ['id' => 1, 'owner' => 7]);
 		$store->markCoverage($items, ['owner'], [7], Coverage::Full);
-		$empty = [['collection' => $items, 'rows' => [], 'slices' => [
+		$empty = new ReadBatch($store);
+		$empty->observe(['collection' => $items, 'rows' => [], 'slices' => [
 			['fields' => ['owner'], 'values' => [7], 'coverage' => Coverage::Full],
-		]]];
+		]]);
 
 		try {
 			$store->atomic(function () use ($row, $store, $items, $empty): void {
@@ -171,7 +211,7 @@ final class AtomicRecordStoreTest extends TestCase
 					self::assertSame('inner', $error->getMessage());
 				}
 				self::assertSame(Coverage::Full, $store->coverage($items, ['owner'], [7]));
-				$store->observe($empty);
+				$empty->publish();
 				self::assertFalse($row->has('owner'));
 				$store->markCoverage($items, ['owner'], [7], Coverage::Partial);
 				$store->invalidateCollection($items);
@@ -186,7 +226,7 @@ final class AtomicRecordStoreTest extends TestCase
 		self::assertSame([$row], $store->findBy($items, ['owner'], [7]));
 		self::assertSame(Coverage::Full, $store->coverage($items, ['owner'], [7]));
 		self::assertSame(Coverage::Unknown, $store->coverage($items, ['owner'], [9]));
-		$store->atomic(fn () => $store->observe($empty));
+		$store->atomic(fn () => $empty->publish());
 		self::assertFalse($row->has('owner'));
 	}
 

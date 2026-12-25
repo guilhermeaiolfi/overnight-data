@@ -297,7 +297,7 @@ For set-valued writes with a separate pivot ID, declare a unique key over the pa
 
 ## Observations for writable results
 
-Loaders report logical fields to `LoadRuntime::observeRow()` and the ordered logical key fields to `observeSlice()`. M2M reports pivot identities and both references separately from target identities. A full empty slice records an observed absence for that owner. A partial slice cannot erase a previously known complete membership. The session receives observations after all branches succeed. The selected order and paths belong to the projection, outside the shared records.
+Loaders report logical fields to `LoadRuntime::observeRow()` and the ordered logical key fields to `observeSlice()`. M2M reports pivot identities and both references separately from target identities. A full empty slice records an observed absence for that owner. A partial slice cannot erase a previously known complete membership. Every writable handler receives these observations through `track()` after all branches and object mapping succeed. The session combines them with the fetched values and applies coverage using each branch's own members. The selected order and paths belong to the projection, outside the shared records.
 
 ## MorphTo
 

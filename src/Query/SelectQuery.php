@@ -44,7 +44,6 @@ use ON\Data\Query\Relation\LoadRuntime;
 use ON\Data\Query\Relation\RelationRef;
 use ON\Data\Query\Result\FetchedRow;
 use ON\Data\Query\Result\ObjectExportClassValidator;
-use ON\Data\Query\Result\ObservedWritableResultHandler;
 use ON\Data\Query\Result\WritableResultHandler;
 use ON\Data\Query\Schema\QueryRepresentationSchemaCompiler;
 use ON\Data\Query\Schema\SchemaQueryBuilder;
@@ -63,7 +62,7 @@ use ON\Data\Support\ServiceResolverInterface;
 use UnitEnum;
 
 /**
- * @phpstan-import-type CollectionObservation from ObservedWritableResultHandler
+ * @phpstan-import-type CollectionObservation from WritableResultHandler
  */
 final class SelectQuery implements QuerySourceInterface
 {
@@ -209,7 +208,7 @@ final class SelectQuery implements QuerySourceInterface
 	 *
 	 * @internal
 	 * @param list<int|string> $tuple
-	 * @return array{rows: list<array<string, mixed>>, observations: list<CollectionObservation>}
+	 * @return array{targets: CollectionObservation, observations: list<CollectionObservation>}
 	 */
 	public function fetchRelationByKey(
 		string $name,
@@ -961,11 +960,7 @@ final class SelectQuery implements QuerySourceInterface
 			if ($fetchedRows === null) {
 				throw new LogicException('Writable execution requires fetched source rows.');
 			}
-			if ($handler instanceof ObservedWritableResultHandler) {
-				$handler->trackObserved($executionQuery, $schema, $fetchedRows, $materialized, $observations);
-			} else {
-				$handler->track($executionQuery, $schema, $fetchedRows, $materialized);
-			}
+			$handler->track($executionQuery, $schema, $fetchedRows, $materialized, $observations);
 		}
 
 		return $materialized;
@@ -1133,7 +1128,7 @@ final class SelectQuery implements QuerySourceInterface
 			$executor,
 			$this->fetchSchema,
 			includeIdentity: $this->writableHandler !== null,
-			observe: $this->writableHandler instanceof ObservedWritableResultHandler,
+			observe: $this->writableHandler !== null,
 		);
 	}
 

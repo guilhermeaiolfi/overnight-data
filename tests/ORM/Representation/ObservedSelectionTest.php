@@ -225,7 +225,7 @@ final class ObservedSelectionTest extends TestCase
 		];
 
 		try {
-			$session->trackObserved($query, $schema, $rows, [$dto], $observations);
+			$session->track($query, $schema, $rows, [$dto], $observations);
 			self::fail('Only the second observation contains the conflicting tag.');
 		} catch (RuntimeException $error) {
 			self::assertStringContainsString("Ambiguous unique key match on 'tags'", $error->getMessage());
@@ -240,11 +240,91 @@ final class ObservedSelectionTest extends TestCase
 		self::assertNull($store->find($images->getKey(14)));
 
 		$observations[1]['rows'][0]['code'] = 'old';
-		$session->trackObserved($query, $schema, $rows, [$dto], $observations);
+		$session->track($query, $schema, $rows, [$dto], $observations);
 		self::assertSame($owner, $tracker->recordOf($dto));
 		self::assertSame([$tracker->recordOf($child)], $store->findBy($images, ['postId'], [1]));
 		self::assertFalse($previous->has('postId'));
 		self::assertSame(Coverage::Full, $store->coverage($images, ['postId'], [1]));
+	}
+
+	public function testAttachmentFailureRollsBackPublishedValuesAndCompleteSlice(): void
+	{
+		[$session, $posts, $images] = $this->fixture();
+		$store = $session->records();
+		$old = $store->ingest($images, ['id' => 15, 'postId' => 1, 'caption' => 'old']);
+		$store->markCoverage($images, ['postId'], [1], Coverage::Partial);
+		$query = $session->query($posts)->select('id');
+		$query->images->select('id', 'caption');
+		$schema = $query->projection();
+		$child = (object) ['id' => 14, 'caption' => 'first'];
+		$owner = (object) ['id' => 1, 'images' => [$child, $child]];
+		$rows = [new FetchedRow(['' => ['id' => 1]], [
+			'images' => [
+				new FetchedRow(['' => ['id' => 14, 'caption' => 'first']]),
+				new FetchedRow(['' => ['id' => 16, 'caption' => 'second']]),
+			],
+		])];
+		$observations = [[
+			'collection' => $images,
+			'rows' => [['id' => 14, 'postId' => 1], ['id' => 16, 'postId' => 1]],
+			'slices' => [['fields' => ['postId'], 'values' => [1], 'coverage' => Coverage::Full]],
+		]];
+
+		try {
+			$session->track($query, $schema, $rows, [$owner], $observations);
+			self::fail('One mapped child cannot represent two different sources.');
+		} catch (RuntimeException $error) {
+			self::assertStringContainsString('different fetched sources', $error->getMessage());
+		}
+
+		self::assertNull($session->representations->trackedOf($owner));
+		self::assertNull($session->representations->trackedOf($child));
+		self::assertSame([], $store->recordsOf($posts));
+		self::assertSame([$old], $store->recordsOf($images));
+		self::assertSame([$old], $store->findBy($images, ['postId'], [1]));
+		self::assertSame(Coverage::Partial, $store->coverage($images, ['postId'], [1]));
+
+		$owner->images[1] = (object) ['id' => 16, 'caption' => 'second'];
+		$session->track($query, $schema, $rows, [$owner], $observations);
+		self::assertFalse($old->has('postId'));
+		self::assertSame(Coverage::Full, $store->coverage($images, ['postId'], [1]));
+		self::assertSame('first', $session->representations->recordOf($child)->get('caption'));
+	}
+
+	public function testProjectionAndLoaderMustAgreeBeforeReplacingSharedLogicalFields(): void
+	{
+		$definitions = new Definitions();
+		$items = $definitions->collection('items')->primaryKey('id');
+		$items->field('id', 'int')->column('item_id');
+		$items->field('label', 'string')->column('id')->nullable(true);
+		$items->field('alias', 'string')->column('id')->nullable(true);
+		$items->field('extra', 'string');
+		$registry = $definitions->build();
+		$session = new Session(Database::sqliteMemory(), $registry);
+		$items = $registry->getCollection('items');
+		$record = $session->records()->ingest($items, ['id' => 7, 'label' => 'old', 'extra' => 'untouched']);
+		$query = $session->query($items)->select('label');
+		$schema = $query->projection();
+		$object = (object) ['label' => 'mapped'];
+		$rows = [new FetchedRow(['' => ['id' => 7, 'label' => null]])];
+		$observations = [['collection' => $items, 'rows' => [['id' => 7, 'alias' => 'conflict']], 'slices' => []]];
+
+		try {
+			$session->track($query, $schema, $rows, [$object], $observations);
+			self::fail('An explicit null must conflict with a different shared value.');
+		} catch (RuntimeException $error) {
+			self::assertStringContainsString('disagree on field', $error->getMessage());
+		}
+		self::assertSame('old', $record->get('alias'));
+		self::assertNull($session->representations->trackedOf($object));
+
+		unset($observations[0]['rows'][0]['alias']);
+		$session->track($query, $schema, $rows, [$object], $observations);
+		self::assertSame($record, $session->representations->recordOf($object));
+		self::assertNull($record->get('label'));
+		self::assertNull($record->get('alias'));
+		self::assertSame('untouched', $record->get('extra'));
+		self::assertSame(['label' => 'mapped'], $session->representations->trackedOf($object)->fieldBaseline);
 	}
 
 	private function fixture(): array

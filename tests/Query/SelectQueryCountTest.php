@@ -200,8 +200,9 @@ final class CountingWritableHandler implements WritableResultHandler
 	public function track(
 		SelectQuery $query,
 		RepresentationSchema $schema,
-		array $rawRows,
+		array $rows,
 		array $objects,
+		array $observations,
 	): void {
 		++$this->trackCalls;
 	}

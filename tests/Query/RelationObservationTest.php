@@ -11,7 +11,7 @@ use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use ON\Data\Policy\Exception\AccessDeniedException;
 use ON\Data\Query\Result\FetchedRow;
-use ON\Data\Query\Result\ObservedWritableResultHandler;
+use ON\Data\Query\Result\WritableResultHandler;
 use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\Scope\ScopeSet;
@@ -225,10 +225,10 @@ final class RelationObservationTest extends TestCase
 
 		$result = $query->fetchRelationByKey('posts', [1]);
 
-		self::assertSame([10, 20], array_column($result['rows'], 'id'));
-		self::assertCount(1, $result['observations']);
-		self::assertSame($this->registry->getCollection('posts'), $result['observations'][0]['collection']);
-		self::assertSame($this->slices('authorId', RelationLoadKnowledge::Full, 1), $result['observations'][0]['slices']);
+		self::assertSame([10, 20], array_column($result['targets']['rows'], 'id'));
+		self::assertSame([], $result['observations']);
+		self::assertSame($this->registry->getCollection('posts'), $result['targets']['collection']);
+		self::assertSame($this->slices('authorId', RelationLoadKnowledge::Full, 1), $result['targets']['slices']);
 		self::assertFalse($query->hasSelectedRelations());
 
 		$this->expectException(AccessDeniedException::class);
@@ -252,10 +252,9 @@ final class RelationObservationTest extends TestCase
 		$query->select($query->name);
 		$query->posts->select('title');
 		$query->posts->tags->select('name');
-		$handler = $this->createMock(ObservedWritableResultHandler::class);
+		$handler = $this->createMock(WritableResultHandler::class);
 		$handler->method('prepare')->willReturnCallback(static fn (SelectQuery $query) => $query->projection());
 		$handler->expects(self::never())->method('track');
-		$handler->expects(self::never())->method('trackObserved');
 
 		$this->pdo->exec('DROP TABLE post_tags');
 		$this->expectException(QueryExecutionException::class);
@@ -272,11 +271,10 @@ final class RelationObservationTest extends TestCase
 	 */
 	private function observe(SelectQuery $query, ?int $id = null): array
 	{
-		$handler = $this->createMock(ObservedWritableResultHandler::class);
+		$handler = $this->createMock(WritableResultHandler::class);
 		$handler->method('prepare')->willReturnCallback(static fn (SelectQuery $query) => $query->projection());
-		$handler->expects(self::never())->method('track');
 		$tracked = [];
-		$handler->expects(self::once())->method('trackObserved')->willReturnCallback(
+		$handler->expects(self::once())->method('track')->willReturnCallback(
 			static function ($query, $schema, array $fetched, array $objects, array $observations) use (&$tracked): void {
 				$byCollection = [];
 				foreach ($observations as $observation) {

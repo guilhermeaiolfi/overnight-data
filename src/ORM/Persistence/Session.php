@@ -62,8 +62,7 @@ use ON\Data\ORM\Write\PendingBulkWrite;
 use ON\Data\ORM\Write\RelationHandle;
 use ON\Data\ORM\Write\RelationLink;
 use ON\Data\ORM\Write\WriteIntent;
-use ON\Data\Query\Result\FetchedRow;
-use ON\Data\Query\Result\ObservedWritableResultHandler;
+use ON\Data\Query\Result\WritableResultHandler;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\SelectQuery;
 use function ON\Data\Record\expandFieldAliases;
@@ -89,7 +88,7 @@ use WeakMap;
  * - Em rollback/falha, libera intenções e preserva pendências/baselines para retry limpo;
  * - Em sucesso, um flush imediato não repete as operações confirmadas.
  */
-final class Session implements Hooks, ObservedWritableResultHandler
+final class Session implements Hooks, WritableResultHandler
 {
 	private readonly RecordStore $records;
 	public readonly ProjectionTracker $representations;
@@ -245,45 +244,20 @@ final class Session implements Hooks, ObservedWritableResultHandler
 			$this->bindCollection($from);
 		}
 
-		return $this->hydrator->prepare($query);
+		return $query->projection();
 	}
 
-	/**
-	 * Implementação real de WritableResultHandler::track() chamada por SelectQuery::to()->writable($session).
-	 *
-	 * @param list<FetchedRow> $rows
-	 * @param list<object> $objects
-	 */
 	public function track(
 		SelectQuery $query,
 		RepresentationSchema $schema,
 		array $rows,
 		array $objects,
-	): void {
-		$this->trackObserved($query, $schema, $rows, $objects, []);
-	}
-
-	public function trackObserved(
-		SelectQuery $query,
-		RepresentationSchema $schema,
-		array $rows,
-		array $objects,
-		array $observations,
+		array $observations = [],
 	): void {
 		$this->bindCollection($schema->getCollection());
-		foreach ($observations as $entry) {
-			$this->bindCollection($entry['collection']);
-		}
-		$this->records->atomic(fn () => $this->representations->atomicRead(function () use (
-			$query,
-			$schema,
-			$rows,
-			$objects,
-			$observations
-		): void {
-			$this->hydrator->track($query, $schema, $rows, $objects);
-			$this->records->observe($observations);
-		}));
+		$this->records->atomic(fn () => $this->representations->atomicRead(
+			fn () => $this->hydrator->track($query, $schema, $rows, $objects, $observations),
+		));
 	}
 
 	/**

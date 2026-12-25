@@ -10,7 +10,7 @@ Custom loaders extending `AbstractLoader` that used `PartitionedRelationQuery::w
 
 Writable queries capture canonical values and identities before DTO mapping and confirm them only after mapping succeeds. A DTO can no longer supply a missing fetched key. External `adopt()` still binds identity and captures a baseline without confirming external attributes.
 
-Custom writable handlers receive `list<ON\Data\Query\Result\FetchedRow>` as the third argument to `track()` and `trackObserved()`. Replace identity overlay lookups with `$row->sources[$source->getPathKey()][$logicalField]` and `$row->relations[$path]`. See [writable export](docs/query/bound-execution.md#writable-export).
+Implement `WritableResultHandler::track($query, $schema, $rows, $objects, $observations)` for custom writable exports. This single callback replaces `ObservedWritableResultHandler::trackObserved()`. The third argument contains `list<ON\Data\Query\Result\FetchedRow>`. The fifth contains the loader's logical rows and coverage slices. Replace identity overlay lookups with `$row->sources[$source->getPathKey()][$logicalField]` and `$row->relations[$path]`. See [writable export](docs/query/bound-execution.md#writable-export).
 
 For custom loaders, `LoadRuntime::getFetchedRows()` replaces `getIdentityRows()`. `LoadBranch::extractRow()` and `FetchMapping::extractRow()` preserve missing columns and no longer accept `includeMissingAsNull`. Return explicit nulls for fetched nulls. `FetchMapping::readValue()` now resolves the planned binding directly in place of `resolvePath()`.
 
@@ -86,7 +86,7 @@ Rebuild registry caches from Definitions. Registry format 3 stores the exact piv
 
 - Direct implementations with a fixed destination should implement `FixedTargetRelationInterface`. It extends `RelationInterface` with `getCollection()`, `getCollectionName()`, the outer key accessors and `getKeyPairing()`. Existing subclasses of `AbstractRelation` inherit this contract. `RelationDefinition` supports extensions with no fixed destination.
 
-- Loaders and `ObservedWritableResultHandler` now exchange logical field names. Use `fields` instead of `columns` in observed slices. Pass logical keys to `LoadRuntime::observeRow()` and `observeSlice()`, including pivot keys.
+- Loaders and `WritableResultHandler` now exchange logical field names. Use `fields` instead of `columns` in observed slices. Pass logical keys to `LoadRuntime::observeRow()` and `observeSlice()`, including pivot keys.
 
 - Use `Session::navigate()` for in-memory membership. The loader hook `RelationNavigatorInterface` is removed. Custom SQL loaders yield unknown coverage because their rules can change membership. Record index implementations must replace `followOrigin($owner, $origin)` with `followPath($owner, $links)`. Pass the ordered schemas from `$path->navigationPath()`. An empty path means unknown coverage. Built-in loaders expose only `LoaderInterface` methods. Their deferred `loadData()` callbacks are internal.
 

@@ -5,11 +5,11 @@ declare(strict_types=1);
 namespace ON\Data\ORM\Relation;
 
 use ON\Data\Definition\Relation\RelationInterface;
-use ON\Data\Definition\Relation\RelationTarget;
 use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Relation\Planning\RelationMutation;
 use ON\Data\Query\Relation\Loader\LoaderResolver;
 use ON\Data\Query\SelectQuery;
+use ON\Data\Record\ReadBatch;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordIndexInterface;
 use ON\Data\Record\RecordStore;
@@ -33,28 +33,17 @@ final class RelationDispatcher
 	): array {
 		$result = $query->fetchRelationByKey($relation->getName(), $ownerKeyValues, $owner?->key());
 
-		$target = RelationTarget::requireFixed($relation)->getCollection();
+		$batch = new ReadBatch($memory);
+		$members = $batch->observe($result['targets']);
+		foreach ($result['observations'] as $observation) {
+			$batch->observe($observation);
+		}
+		$records = $batch->publish();
 
-		return $memory->atomic(static function () use ($result, $target, $memory): array {
-			$records = [];
-			foreach ($result['rows'] as $row) {
-				$records[] = $memory->ingest($target, $row);
-			}
-			$memory->observe($result['observations']);
-
-			// Use this read's observations, even when a complete older index survives.
-			$coverage = RelationCoverage::Unknown;
-			foreach ($result['observations'] as $observation) {
-				foreach ($observation['slices'] as $slice) {
-					$coverage = $slice['coverage'];
-					if ($coverage !== RelationCoverage::Full) {
-						break 2;
-					}
-				}
-			}
-
-			return ['members' => $records, 'coverage' => $coverage];
-		});
+		return [
+			'members' => array_map(static fn (int $slot) => $records[$slot], $members),
+			'coverage' => $batch->coverage(),
+		];
 	}
 
 	/** @return array{members: list<Record>, coverage: RelationCoverage} */
