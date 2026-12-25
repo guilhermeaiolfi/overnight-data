@@ -19,6 +19,7 @@ use ON\Data\Query\Expression\StarExpression;
 use ON\Data\Query\Expression\ValueExpressionInterface;
 use ON\Data\Query\Join;
 use ON\Data\Query\QuerySourceInterface;
+use ON\Data\Query\Result\FetchedRow;
 use ON\Data\Query\Result\ObservedWritableResultHandler;
 use ON\Data\Query\Schema\QueryRepresentationSchemaCompiler;
 use ON\Data\Query\SelectQuery;
@@ -50,11 +51,9 @@ final class LoadRuntime
 	private FetchMapping $mapping;
 
 	/**
-	 * Same-level identity overlays from the last assemble, or null on the fast path.
-	 *
-	 * @var list<array<string, mixed>>|null
+	 * @var list<FetchedRow>|null
 	 */
-	private ?array $identityRows = null;
+	private ?array $fetchedRows = null;
 
 	/**
 	 * Buffered observations keyed by branch + collection object IDs so each
@@ -79,7 +78,7 @@ final class LoadRuntime
 		private readonly bool $observe = false,
 	) {
 		$this->rootBranch = new RootLoadBranch($rootQuery);
-		$this->outputProcessor = new RelationOutputProcessor();
+		$this->outputProcessor = new RelationOutputProcessor($includeIdentity);
 		$this->mapping = new FetchMapping();
 	}
 
@@ -121,11 +120,16 @@ final class LoadRuntime
 
 	public function fetchAll(): array
 	{
-		$this->identityRows = null;
+		$this->fetchedRows = null;
 		$this->observationBuffers = [];
 
 		if (! $this->rootQuery->needsRowAssemble()) {
-			return $this->executor->fetchAll($this->rootQuery);
+			$rows = $this->executor->fetchAll($this->rootQuery);
+			if ($this->includeIdentity && $this->schema !== null) {
+				$this->fetchedRows = array_map(fn (array $row) => FetchedRow::fromFlat($this->schema, $row), $rows);
+			}
+
+			return $rows;
 		}
 
 		$this->prepare();
@@ -139,7 +143,7 @@ final class LoadRuntime
 			}
 
 			return $this->storeAssembledRows(
-				$this->outputProcessor->processRawRows($this->rootBranch, $rows, $this->includeIdentity),
+				$this->outputProcessor->processRoot($this->rootBranch, $rows),
 			);
 		}
 
@@ -157,17 +161,22 @@ final class LoadRuntime
 		$this->finalizeObservations();
 
 		return $this->storeAssembledRows(
-			$this->outputProcessor->processRoot($this->rootBranch, $this->includeIdentity),
+			$this->outputProcessor->processRoot($this->rootBranch),
 		);
 	}
 
 	public function fetchOne(): ?array
 	{
-		$this->identityRows = null;
+		$this->fetchedRows = null;
 		$this->observationBuffers = [];
 
 		if (! $this->rootQuery->needsRowAssemble()) {
-			return $this->executor->fetchOne($this->rootQuery);
+			$row = $this->executor->fetchOne($this->rootQuery);
+			if ($this->includeIdentity && $this->schema !== null && $row !== null) {
+				$this->fetchedRows = [FetchedRow::fromFlat($this->schema, $row)];
+			}
+
+			return $row;
 		}
 
 		$this->prepare();
@@ -180,7 +189,7 @@ final class LoadRuntime
 		if ($this->rootBranch->getChildren() === []) {
 			$this->observeFlatKeys($this->rootBranch, $row);
 			$public = $this->storeAssembledRows(
-				$this->outputProcessor->processRawRows($this->rootBranch, [$row], $this->includeIdentity),
+				$this->outputProcessor->processRoot($this->rootBranch, [$row]),
 			);
 
 			return $public[0] ?? null;
@@ -217,15 +226,10 @@ final class LoadRuntime
 		return [$firstRow];
 	}
 
-	/**
-	 * Identity overlays from the last {@see fetchAll()} / {@see fetchOne()} assemble.
-	 * Null when the fast path skipped assemble (caller may use public rows).
-	 *
-	 * @return list<array<string, mixed>>|null
-	 */
-	public function getIdentityRows(): ?array
+	/** @return list<FetchedRow>|null Canonical source values for writable results. */
+	public function getFetchedRows(): ?array
 	{
-		return $this->identityRows;
+		return $this->fetchedRows;
 	}
 
 	public function isObserving(): bool
@@ -511,13 +515,12 @@ final class LoadRuntime
 	}
 
 	/**
-	 * @param array{0: list<array<string, mixed>>, 1: list<array<string, mixed>>|null} $assembled
+	 * @param array{0: list<array<string, mixed>>, 1: list<FetchedRow>|null} $assembled
 	 * @return list<array<string, mixed>>
 	 */
 	private function storeAssembledRows(array $assembled): array
 	{
-		[$public, $identity] = $assembled;
-		$this->identityRows = $identity;
+		[$public, $this->fetchedRows] = $assembled;
 
 		return $public;
 	}

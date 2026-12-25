@@ -92,20 +92,14 @@ $row = $runtime->query($postUser)->fetchOne(['post_id' => 1, 'user_id' => 2]);
 $row = $runtime->query($users)->fetchOne($users->getKey(2));
 ```
 
-When writable assembly runs for selected relations or writable flat related projections, implicit source primary keys go to the identity overlay passed to `track()`. Explicitly selected paths such as `$users->company->id` remain public as `company.id`. Writable queries that skip assembly must select the root primary key. Tracking throws if the executed result lacks the root identity.
+Writable queries fetch omitted primary keys privately. An explicitly selected path such as `$users->company->id` remains public as `company.id`. Tracking requires a complete fetched root identity.
 
-Writable export requirements:
+### Writable export
 
-- Requires `to(...)`. The default object writer requires a mutable target for writable export. A custom writer can hydrate its own targets when the session's mapper can read their schema paths.
-- requires an explicit `Session`;
-- tracks the same object instance returned to the caller (no shadow copy);
-- requires the root primary key to be present on the fetched row (`writable()` does not add it; results without identity are never tracked);
-- Hydration and sync read scalar and relation paths through the session's Mapper gateway.
-- Selection aliases and schema paths must match the names exposed by the Mapper. DTOs can use `MapFrom` for export and `MapTo` or a custom mapper for reads.
-- `map($object, gateway: $gateway)->shallow()->to([])` reads one object level and preserves nested values as written, so relation targets and items keep their original object identity.
-- compiles binding/provenance only for writable export, not for normal array queries or read-only object export;
-- compiles one binding per fetch operation and reuses it across rows;
-- still creates a distinct `RepresentationState` per object.
+- Call `to(...)->writable($session)` to track the exact objects returned by `fetchOne()` or `fetchAll()`. The default writer requires a mutable target.
+- The execution prepares one schema per fetch. A custom `WritableResultHandler::track()` receives a list of `ON\Data\Query\Result\FetchedRow` instances in object order. Access `$row->sources[$source->getPathKey()]` for logical fields, including hidden identities. Use `$row->relations[$path]` for the corresponding child row, null or ordered list of rows. `ObservedWritableResultHandler::trackObserved()` also receives loader observations.
+- The session reads the mapped properties through the same Mapper gateway used for sync. DTOs can use `MapFrom` for export and `MapTo` or a custom mapper for reads. The mapped values become [selection baselines](../orm/v2.md#selection-baselines).
+- A custom mapper that reuses a tracked instance for a different fetched source causes tracking to fail. If mapping or tracking fails, the session keeps its earlier records and attachments.
 
 ## Execution methods
 

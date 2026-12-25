@@ -34,14 +34,14 @@ interface ObservedWritableResultHandler extends WritableResultHandler
 	 * observations captured during fetch. Called in place of {@see track()}
 	 * once the full fetch succeeds.
 	 *
-	 * @param list<array<string, mixed>> $rawRows
+	 * @param list<FetchedRow> $rows
 	 * @param list<object> $objects
 	 * @param list<CollectionObservation> $observations
 	 */
 	public function trackObserved(
 		SelectQuery $query,
 		RepresentationSchema $schema,
-		array $rawRows,
+		array $rows,
 		array $objects,
 		array $observations,
 	): void;

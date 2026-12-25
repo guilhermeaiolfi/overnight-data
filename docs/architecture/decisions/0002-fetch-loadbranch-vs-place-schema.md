@@ -35,7 +35,7 @@ select()
 
 1. **Destination = RelationSelection attaches (+ root)**, not every schema `sourcePath`. Flat `$posts->author->name` does not create an author attach.
 2. **Flats:** the path stays on the parent (`authorName`, `sourcePath=['author']`). Fetch home is the parent unless a loaded to-one child destination already covers that path — then require the field on the child and assemble from the child bag.
-3. **Parser keys are load-local.** Public naming is the schema path (`getPublicScalarPaths()` when assemble runs).
+3. **Parser keys are load-local.** Public names and grouping come from the schema bindings.
 4. **`EXPLICIT` is authoring/fetch**, not assemble path. Path roles on schema are `Public` | `Implicit`.
 5. **Query may import `RepresentationSchema`** as the intentional path boundary; fetch tags stay on Query.
 
@@ -44,18 +44,18 @@ select()
 - `LoadGraph` / `FetchPlan` / `ProjectionLayout` as parallel path or fetch inventories  
 - Inventing destinations only because a flat `sourcePath` exists  
 - Hybrid assemble that falls back to `EXPLICIT` tags for public paths when a schema is compiled  
-- `MaterializedRow` (or any per-row public/identity/child object) wrapping the identity overlay. Assemble already writes a same-level overlay beside public rows. `SelectQuery::publicRow()` is only the fast-path / `iterate()` `INTERNAL` / `SQL_ONLY` mask. Do not break `WritableResultHandler::track()` to pass a carrier; adoption already reads nested overlay arrays.
+- Using the mapped DTO to complete an identity-only overlay. A constructor can change a key or turn a stored string into a display label.
 
 ## Consequences
 
-- When `SelectQuery::needsRowAssemble()` is true, `beginFetch()` compiles (or reuses) a path schema; assemble writes public scalars via `getPublicScalarPaths()` and identity overlay keys via Implicit/PK paths. `LoadRuntime` keeps those overlays beside public rows for writable `track()`; the fast path uses public rows as the overlay.
-- Plain own-field reads skip assemble and schema compile (executor keys already match paths).
-- Do not add a third path/fetch plan type. Fetch stays on `LoadBranch`; path stays on `RepresentationSchema`. Identity stays overlay arrays, not a per-row carrier type.
+- Writable reads capture logical values and keys in a `FetchedRow` for each item before mapping. The row uses the existing structural source keys and carries ordered relation rows. It contains execution data only. Public output stays separate.
+- Plain read-only scalar queries skip assembly and schema compilation.
+- `LoadBranch` still owns fetch destinations and `RepresentationSchema` owns paths. No separate plan is needed.
 - `query($schema)` now reopens a reusable projection. It reconstructs the selections for a fresh query.
 
 ## Reassessment after proposal 0004
 
-Keep presentation and fetch separate. The current implementation gives two concrete reasons.
+Keep presentation and fetch separate. The original decision to pass an identity-only overlay to `track()` was superseded when [constructor and typed-property tests](../../../tests/ORM/Query/FetchedValuesTest.php) showed that selecting the ID could change the confirmed code. The mapped object supplies only its own baseline. Two other examples explain the split.
 
 - [Membership projection tests](../../../tests/ORM/Persistence/RelationFieldTest.php) show that a flat name, an alias and an object group can all use the same SQL. One M2M branch maps both the destination and a membership. Multiple representation paths can share one selected column.
 - [Fetch isolation tests](../../../tests/Query/SelectQueryFetchIsolationTest.php) change a relation from join to separate loading while keeping the selection. The generated joins and the presence of owners without a match can change. A reusable shape alone cannot recover those execution choices.

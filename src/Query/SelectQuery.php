@@ -7,6 +7,7 @@ namespace ON\Data\Query;
 use BackedEnum;
 use Closure;
 use InvalidArgumentException;
+use LogicException;
 use ON\Data\Database\Exception\QueryNotExecutableException;
 use ON\Data\Database\QueryExecutorInterface;
 use ON\Data\Definition\Collection\CollectionInterface;
@@ -41,6 +42,7 @@ use ON\Data\Query\Relation\Loader\LoaderInterface;
 use ON\Data\Query\Relation\Loader\LoaderResolver;
 use ON\Data\Query\Relation\LoadRuntime;
 use ON\Data\Query\Relation\RelationRef;
+use ON\Data\Query\Result\FetchedRow;
 use ON\Data\Query\Result\ObjectExportClassValidator;
 use ON\Data\Query\Result\ObservedWritableResultHandler;
 use ON\Data\Query\Result\WritableResultHandler;
@@ -809,7 +811,7 @@ final class SelectQuery implements QuerySourceInterface
 			$handler,
 			$schema,
 			$publicRows,
-			$loadRuntime->getIdentityRows(),
+			$loadRuntime->getFetchedRows(),
 			observations: $loadRuntime->getObservations(),
 		);
 	}
@@ -908,7 +910,7 @@ final class SelectQuery implements QuerySourceInterface
 			$handler,
 			$schema,
 			[$publicRow],
-			$loadRuntime->getIdentityRows(),
+			$loadRuntime->getFetchedRows(),
 			single: true,
 			observations: $loadRuntime->getObservations(),
 		);
@@ -931,7 +933,7 @@ final class SelectQuery implements QuerySourceInterface
 
 	/**
 	 * @param list<array<string, mixed>> $publicRows
-	 * @param list<array<string, mixed>>|null $identityRows
+	 * @param list<FetchedRow>|null $fetchedRows
 	 * @param list<CollectionObservation> $observations
 	 * @return list<array<string, mixed>>|list<object>
 	 */
@@ -940,12 +942,10 @@ final class SelectQuery implements QuerySourceInterface
 		?WritableResultHandler $handler,
 		?RepresentationSchema $schema,
 		array $publicRows,
-		?array $identityRows,
+		?array $fetchedRows,
 		bool $single = false,
 		array $observations = [],
 	): array {
-		$identityRows ??= $publicRows;
-
 		if ($executionQuery->resultClass === null) {
 			$materialized = $publicRows;
 		} elseif ($single) {
@@ -958,10 +958,13 @@ final class SelectQuery implements QuerySourceInterface
 		}
 
 		if ($handler !== null && $schema !== null) {
+			if ($fetchedRows === null) {
+				throw new LogicException('Writable execution requires fetched source rows.');
+			}
 			if ($handler instanceof ObservedWritableResultHandler) {
-				$handler->trackObserved($executionQuery, $schema, $identityRows, $materialized, $observations);
+				$handler->trackObserved($executionQuery, $schema, $fetchedRows, $materialized, $observations);
 			} else {
-				$handler->track($executionQuery, $schema, $identityRows, $materialized);
+				$handler->track($executionQuery, $schema, $fetchedRows, $materialized);
 			}
 		}
 
@@ -996,7 +999,7 @@ final class SelectQuery implements QuerySourceInterface
 
 	/**
 	 * Whether selected relations or hidden identities require remapping fetched rows.
-	 * Observation-aware handlers also receive implicit identities on flat root reads.
+	 * Every writable handler receives implicit identities on flat root reads.
 	 */
 	public function needsRowAssemble(): bool
 	{
@@ -1014,11 +1017,9 @@ final class SelectQuery implements QuerySourceInterface
 			return false;
 		}
 
-		if ($this->writableHandler instanceof ObservedWritableResultHandler) {
-			foreach ($this->fetchSchema?->getFields() ?? [] as $field) {
-				if ($field->isImplicit()) {
-					return true;
-				}
+		foreach ($this->fetchSchema?->getFields() ?? [] as $field) {
+			if ($field->isImplicit()) {
+				return true;
 			}
 		}
 

@@ -30,13 +30,13 @@ interface WritableResultHandler
 	/**
 	 * Track materialized writable objects after fetch.
 	 *
-	 * @param list<array<string, mixed>> $rawRows identity overlay (implicit + PK paths, nested overlays)
-	 * @param list<object>               $objects public objects in the same order as $rawRows
+	 * @param list<FetchedRow> $rows Canonical fields and nested rows captured before mapping.
+	 * @param list<object> $objects Public objects in the same order as $rows.
 	 */
 	public function track(
 		SelectQuery $query,
 		RepresentationSchema $schema,
-		array $rawRows,
+		array $rows,
 		array $objects,
 	): void;
 }

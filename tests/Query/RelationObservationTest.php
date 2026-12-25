@@ -10,6 +10,7 @@ use ON\Data\Database\QueryExecutorInterface;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use ON\Data\Policy\Exception\AccessDeniedException;
+use ON\Data\Query\Result\FetchedRow;
 use ON\Data\Query\Result\ObservedWritableResultHandler;
 use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;
@@ -74,10 +75,10 @@ final class RelationObservationTest extends TestCase
 		$query->select($query->title->as('headline'))->where($query->id->eq(10));
 
 		foreach ([10, null] as $id) {
-			[$objects, $identity, $observations] = $this->observe($query, $id);
+			[$objects, $fetched, $observations] = $this->observe($query, $id);
 
 			self::assertSame(['headline' => 'A'], get_object_vars($objects[0]));
-			self::assertSame([['id' => 10]], $identity);
+			self::assertSame(['' => ['title' => 'A', 'id' => 10]], $fetched[0]->sources);
 			self::assertSame([], $observations);
 		}
 	}
@@ -89,12 +90,16 @@ final class RelationObservationTest extends TestCase
 		$query->select($query->name)->orderBy($query->id->asc());
 		$query->posts->select('title')->orderBy($query->posts->id->asc());
 
-		[$objects, $identity, $observations] = $this->observe($query);
+		[$objects, $fetched, $observations] = $this->observe($query);
 
 		self::assertSame(['name', 'posts'], array_keys(get_object_vars($objects[0])));
 		self::assertSame('Ada', $objects[0]->name);
 		self::assertSame([['title' => 'A'], ['title' => 'B']], array_map(get_object_vars(...), $objects[0]->posts));
-		self::assertSame(['id' => 1, 'posts' => [['id' => 10], ['id' => 20]]], $identity[0]);
+		self::assertSame(['' => ['name' => 'Ada', 'id' => 1]], $fetched[0]->sources);
+		self::assertSame([
+			['' => ['title' => 'A', 'id' => 10]],
+			['' => ['title' => 'B', 'id' => 20]],
+		], array_column($fetched[0]->relations['posts'], 'sources'));
 		self::assertSame([], $objects[2]->posts);
 		self::assertCount(1, $observations);
 		self::assertSame([
@@ -263,7 +268,7 @@ final class RelationObservationTest extends TestCase
 	}
 
 	/**
-	 * @return array{list<stdClass>, list<array<string, mixed>>, array<string, array>}
+	 * @return array{list<stdClass>, list<FetchedRow>, array<string, array>}
 	 */
 	private function observe(SelectQuery $query, ?int $id = null): array
 	{
@@ -272,12 +277,12 @@ final class RelationObservationTest extends TestCase
 		$handler->expects(self::never())->method('track');
 		$tracked = [];
 		$handler->expects(self::once())->method('trackObserved')->willReturnCallback(
-			static function ($query, $schema, array $identity, array $objects, array $observations) use (&$tracked): void {
+			static function ($query, $schema, array $fetched, array $objects, array $observations) use (&$tracked): void {
 				$byCollection = [];
 				foreach ($observations as $observation) {
 					$byCollection[$observation['collection']->getName()] = $observation;
 				}
-				$tracked = [$objects, $identity, $byCollection];
+				$tracked = [$objects, $fetched, $byCollection];
 			},
 		);
 		$query->to(stdClass::class)->writable($handler);

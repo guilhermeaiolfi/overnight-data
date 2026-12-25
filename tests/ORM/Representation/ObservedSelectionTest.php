@@ -9,6 +9,7 @@ use ON\Data\Definition\Relation\FirstOfManyRelation;
 use ON\Data\ORM\Hook\ReportHook;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\ORM\Reconciliation\ReconciliationIssueKind;
+use ON\Data\Query\Result\FetchedRow;
 use ON\Data\Schema\RelationLoadKnowledge as Coverage;
 use ON\Database\Database;
 use PHPUnit\Framework\Attributes\TestWith;
@@ -214,7 +215,9 @@ final class ObservedSelectionTest extends TestCase
 		// Hold both objects alive so garbage collection cannot hide leaked attachments.
 		$child = (object) ['id' => 14, 'caption' => 'a'];
 		$dto = (object) ['id' => 1, 'images' => [$child]];
-		$rows = [['id' => 1, 'images' => [(array) $child]]];
+		$rows = [new FetchedRow(['' => ['id' => 1]], [
+			'images' => [new FetchedRow(['' => ['id' => 14, 'caption' => 'a']])],
+		])];
 		$slice = ['fields' => ['postId'], 'values' => [1], 'coverage' => Coverage::Full];
 		$observations = [
 			['collection' => $images, 'rows' => [['id' => 14, 'postId' => 1]], 'slices' => [$slice]],

@@ -156,7 +156,7 @@ $rows = $u
     ->fetchAll();
 ```
 
-Assemble may still fetch hidden required fields for identity. Implicit source primary keys land on the identity overlay for writable `track()`, not on public results.
+Writable queries fetch omitted primary keys privately. The [writable handler](./bound-execution.md#writable-export) receives them alongside the canonical logical fields for each source.
 
 When a low-level SQL query selects both public values and a hidden `*`, the compiler gives each declared source column its own private SQL alias. For a collection, this includes hidden field definitions. Physical columns absent from the definition are outside that expansion. A derived source uses its named output columns.
 

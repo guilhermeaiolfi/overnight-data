@@ -8,6 +8,12 @@ Policies must grant access to every logical alias of a shared column. A restrict
 
 Custom loaders extending `AbstractLoader` that used `PartitionedRelationQuery::wrap()` for standard collection pages can now pass `$this->prepareCollectionQuery($branch, $pairing, $alias)` as the `finalize` argument to `executeSeparateByReferences()`. It applies the selection filters and sorting once and reuses the window across batches. The loader lifecycle and collector interfaces are unchanged.
 
+Writable queries capture canonical values and identities before DTO mapping and confirm them only after mapping succeeds. A DTO can no longer supply a missing fetched key. External `adopt()` still binds identity and captures a baseline without confirming external attributes.
+
+Custom writable handlers receive `list<ON\Data\Query\Result\FetchedRow>` as the third argument to `track()` and `trackObserved()`. Replace identity overlay lookups with `$row->sources[$source->getPathKey()][$logicalField]` and `$row->relations[$path]`. See [writable export](docs/query/bound-execution.md#writable-export).
+
+For custom loaders, `LoadRuntime::getFetchedRows()` replaces `getIdentityRows()`. `LoadBranch::extractRow()` and `FetchMapping::extractRow()` preserve missing columns and no longer accept `includeMissingAsNull`. Return explicit nulls for fetched nulls. `FetchMapping::readValue()` now resolves the planned binding directly in place of `resolvePath()`.
+
 Root `select()` and `selectTagged()` now accept logical field names as strings. Query object hydration preserves dotted aliases as literal properties. Read `as('details.rank')` as `$item->{'details.rank'}` or select an explicit `ObjectSelection` for nested output. Standalone mapper defaults are unchanged.
 
 Structured `orders.products` reads now return one item per keyed `order_items` record, even for `select('name')` and default fields. Previously those reads collapsed repeated products unless an exposed field was selected. Offset and limit count the same items per owner. `detach($item)` uses the exact loaded row. `replace([10])` preserves repeated items for retained products. Unkeyed through collections still return distinct destinations and cannot identify an exact row.

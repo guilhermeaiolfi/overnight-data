@@ -62,6 +62,7 @@ use ON\Data\ORM\Write\PendingBulkWrite;
 use ON\Data\ORM\Write\RelationHandle;
 use ON\Data\ORM\Write\RelationLink;
 use ON\Data\ORM\Write\WriteIntent;
+use ON\Data\Query\Result\FetchedRow;
 use ON\Data\Query\Result\ObservedWritableResultHandler;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\SelectQuery;
@@ -250,22 +251,22 @@ final class Session implements Hooks, ObservedWritableResultHandler
 	/**
 	 * Implementação real de WritableResultHandler::track() chamada por SelectQuery::to()->writable($session).
 	 *
-	 * @param list<array<string, mixed>> $rawRows
+	 * @param list<FetchedRow> $rows
 	 * @param list<object> $objects
 	 */
 	public function track(
 		SelectQuery $query,
 		RepresentationSchema $schema,
-		array $rawRows,
+		array $rows,
 		array $objects,
 	): void {
-		$this->trackObserved($query, $schema, $rawRows, $objects, []);
+		$this->trackObserved($query, $schema, $rows, $objects, []);
 	}
 
 	public function trackObserved(
 		SelectQuery $query,
 		RepresentationSchema $schema,
-		array $rawRows,
+		array $rows,
 		array $objects,
 		array $observations,
 	): void {
@@ -276,11 +277,11 @@ final class Session implements Hooks, ObservedWritableResultHandler
 		$this->records->atomic(fn () => $this->representations->atomicRead(function () use (
 			$query,
 			$schema,
-			$rawRows,
+			$rows,
 			$objects,
 			$observations
 		): void {
-			$this->hydrator->track($query, $schema, $rawRows, $objects);
+			$this->hydrator->track($query, $schema, $rows, $objects);
 			$this->records->observe($observations);
 		}));
 	}

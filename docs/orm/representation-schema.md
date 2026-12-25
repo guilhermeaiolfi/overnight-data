@@ -194,9 +194,11 @@ lineTotal → expression AST, path lineTotal
 
 `RepresentationAdoptionEngine::attach()` binds declared sources for inbound Create and Patch and walks the related objects using their schemas. Nested objects get their own representation state. Flat related fields bind additional records on the same representation.
 
-For a writable query, `WritableProjectionHydrator` binds sources using the assembled row and its identity overlay, including hidden source IDs such as `company.id`. It tracks the returned objects and registers loaded relation membership and completeness. Tracking requires a fetched root identity.
+For a writable query, each returned object has a corresponding `FetchedRow`. Its `sources` use the same structural keys as `RepresentationSource::getPathKey()`. Each entry contains logical field names and canonical PHP values, including implicit primary keys. Its `relations` hold a child row or null for a singular relation and an ordered list of rows for a collection.
 
-Writable prepare captures the schema for the fetch. Hydration reads each source's primary key from its bound paths, including implicit paths such as `company.id`.
+`WritableProjectionHydrator` binds each source using only those fetched values. A missing root key fails tracking even when the mapped object has an ID. An optional join with no related row contributes no record. A matched row with a null field confirms that null. The mapped object supplies the baseline for each public field using the same reader as sync.
+
+External `adopt()` binds an explicit key or a key read from the object. It captures a baseline without confirming external attributes as fetched values.
 
 ---
 
@@ -228,26 +230,13 @@ Only `$first` changes. Repeated `projection()` calls can return the same sealed 
 
 Every execution checks the current read permissions and scopes. Explicit relation `where`, `limit` and `offset` require the original query template because the shape omits those constraints. Reopening also rejects relation path aliases and custom write or missing-value rules that a query projection cannot express.
 
-### Assemble (path-first)
+### Assemble
 
-**Schema is the path base.** When `SelectQuery::needsRowAssemble()` is true
-(selected relations, computed nodes, or writable flat related projections needing hidden source
-identities), `beginFetch()` compiles a `RepresentationSchema` via
-`projection()` and `RelationOutputProcessor` writes public scalars via
-`getPublicScalarPaths()` and, when writable (`$includeIdentity`), identity
-overlay keys via `getImplicitScalarPaths()` plus each source's
-`getPrimaryKeyPaths()`.
-Writable `prepare()` compiles the schema from the execution query and passes it
-to assembly. `FetchMapping` binds schema scalar paths and loader-required fields
-to SQL column aliases. Before loaders run, each selected origin supplies the owner's correlation and resolution fields and the fixed destination's identity and incoming keys. Loaders add strategy-specific requirements through `requireFields()`.
-Hidden source primary keys are Implicit fields with source-qualified paths
-(`company.id`) when they would collide with root `id`; read-only relation loads
-skip planning implicit identity fields, while writable fetches place them on the
-identity overlay rather than the public row.
+`FetchMapping` binds scalar paths and loader-required fields to SQL aliases. Each selected origin supplies the owner's correlation and resolution fields and the fixed destination's identity and incoming keys. Loaders add strategy-specific requirements through `requireFields()`.
 
-Read-only queries without selected relations or computed nodes (including plain own-field,
-aliased, and flat reads) and writable queries without selected relations or flat
-related projections or computations skip assembly. Plain read-only queries also skip schema compilation.
+`RelationOutputProcessor` walks `getBindings()` once per item. It uses each resolved field value for public output and, on writable reads, for the corresponding logical source. Only declared groups create nested output paths. Expressions and computed nodes supply public results only. Implicit keys such as `company.id` stay private.
+
+Direct writable scalar reads bind executor aliases to the same logical sources before object mapping. Plain read-only queries skip assembly and schema compilation.
 
 ### `forPrimaryKey()`
 

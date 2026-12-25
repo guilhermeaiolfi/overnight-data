@@ -6,7 +6,6 @@ namespace ON\Data\ORM\Representation;
 
 use function array_key_exists;
 use function count;
-use function get_object_vars;
 use function implode;
 use InvalidArgumentException;
 use function is_array;
@@ -20,10 +19,12 @@ use ON\Data\ORM\Representation\Sync\RepresentationReader;
 use ON\Data\ORM\Write\EntityRef;
 use ON\Data\ORM\Write\WriteIntent;
 use ON\Data\Query\Relation\RelationRef;
+use ON\Data\Query\Result\FetchedRow;
 use ON\Data\Query\Result\WritableResultHandler;
 use ON\Data\Query\SelectQuery;
+use function ON\Data\Record\extractKeyTuple;
 use ON\Data\Record\Record;
-use ON\Data\Record\RecordStore;
+use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Schema\RepresentationSource;
@@ -53,21 +54,20 @@ final readonly class WritableProjectionHydrator implements WritableResultHandler
 	}
 
 	/**
-	 * @param list<array<string, mixed>> $rawRows
+	 * @param list<FetchedRow> $rows
 	 * @param list<object> $objects
 	 */
 	public function track(
 		SelectQuery $query,
 		RepresentationSchema $schema,
-		array $rawRows,
+		array $rows,
 		array $objects,
 	): void {
 		$coverage = [];
 		$this->collectCoverage($query, $schema, $coverage);
 		foreach ($objects as $index => $object) {
-			$row = $rawRows[$index] ?? [];
-			$visited = [];
-			$this->hydrateObject($object, $schema, $row, $visited, null, $coverage);
+			$row = $rows[$index] ?? throw new RuntimeException("Missing fetched row for object at index {$index}.");
+			$this->hydrateObject($object, $schema, $row, $coverage);
 		}
 	}
 
@@ -97,152 +97,83 @@ final readonly class WritableProjectionHydrator implements WritableResultHandler
 	): void {
 		$this->session->records()->atomic(fn () => $this->session->representations->atomicRead(
 			function () use ($representation, $schema, $rootKey): void {
-				$visited = [];
-				$this->hydrateObject($representation, $schema, [], $visited, $rootKey, null);
+				$this->hydrateObject($representation, $schema, explicitRootKey: $rootKey);
 			},
 		));
 	}
 
 	/**
-	 * @param array<string, mixed> $sourceRow
-	 * @param array<int, true> $visited
 	 * @param array<int, RelationCoverage>|null $loads Absent for external adoption.
 	 */
 	private function hydrateObject(
 		object $representation,
 		RepresentationSchema $schema,
-		array $sourceRow,
-		array &$visited,
-		?Key $explicitRootKey,
-		?array $loads,
+		?FetchedRow $row = null,
+		?array $loads = null,
+		?Key $explicitRootKey = null,
 		?RepresentationSource $occurrenceSource = null,
 	): TrackedRepresentation {
-		$confirmedFromStorage = $loads !== null;
-		$oid = spl_object_id($representation);
+		if ($loads !== null && $row === null) {
+			throw new RuntimeException("Missing fetched row for '{$schema->getCollectionName()}'.");
+		}
 		$existing = $this->session->representations->trackedOf($representation);
-		$visible = get_object_vars($representation);
-		$scalars = (new RepresentationReader($this->gateway))->projectionValues($representation, $schema);
+		$properties = (new RepresentationReader($this->gateway))->projectionValues($representation, $schema);
 
-		// Re-adoção / re-visita no mesmo objeto já rastreado: nunca apaga edições nem troca identidade silenciosamente!
-		if ($existing !== null) {
-			if (! $confirmedFromStorage) {
-				$rootSource = $this->findRootSource($schema);
-				if ($rootSource !== null) {
-					$resolvedRootPk = $this->resolveRootPrimaryKey($rootSource, $sourceRow, $scalars, $explicitRootKey, $schema->getCollectionName());
-					if ($existing->rootRecord()->hasKey() && $existing->rootRecord()->key()->getValues() !== $resolvedRootPk) {
-						throw new InvalidArgumentException(sprintf(
-							"Cannot re-adopt '%s' with conflicting identity %s (already tracked as %s).",
-							$schema->getCollectionName(),
-							json_encode($resolvedRootPk, JSON_THROW_ON_ERROR),
-							json_encode($existing->rootRecord()->key()->getValues(), JSON_THROW_ON_ERROR),
-						));
-					}
+		if ($existing !== null && $row === null) {
+			$root = $schema->getSource($schema->getRepresentedPath());
+			if ($root !== null) {
+				$identity = $this->adoptedRootKey($root, $properties, $explicitRootKey);
+				if ($existing->rootRecord()->hasKey() && $existing->rootRecord()->key()->getValues() !== $identity) {
+					throw new InvalidArgumentException(sprintf(
+						"Cannot re-adopt '%s' with conflicting identity %s (already tracked as %s).",
+						$schema->getCollectionName(),
+						json_encode($identity, JSON_THROW_ON_ERROR),
+						json_encode($existing->rootRecord()->key()->getValues(), JSON_THROW_ON_ERROR),
+					));
 				}
 			}
-			$visited[$oid] = true;
 
 			return $existing;
 		}
 
-		if (isset($visited[$oid])) {
-			throw new RuntimeException('Cyclic hydration detected before attachment.');
-		}
-		$visited[$oid] = true;
-
-		// Valida TODAS as identidades (em especial rootKey explícita vs PK no DTO) ANTES de mutar o RecordStore!
-		/** @var list<array{source: RepresentationSource, pkMap: array<string, mixed>}> $resolvedSources */
-		$resolvedSources = [];
-		$hasRoot = false;
-
-		foreach ($schema->getSources() as $source) {
-			if ($source->isRoot()) {
-				$pkMap = $this->resolveRootPrimaryKey($source, $sourceRow, $scalars, $explicitRootKey, $schema->getCollectionName());
-				$resolvedSources[] = ['source' => $source, 'pkMap' => $pkMap];
-				$hasRoot = true;
-
+		$recordsBySourceKey = $baselines = $valuesByRecord = [];
+		$sources = $schema->getSources();
+		foreach ($sources as $source) {
+			$key = $source->getPathKey();
+			$fields = $row?->sources[$key] ?? [];
+			$record = $row !== null
+				? $this->bindFetched($source, $fields)
+				: $this->bindAdopted($source, $properties, $explicitRootKey);
+			// Reusing a mapped object must never substitute its old identity for a fetched one.
+			if ($existing !== null && $existing->recordForSourceKey($key) !== $record) {
+				throw new RuntimeException("A tracked object cannot represent different fetched sources for '{$schema->getCollectionName()}'.");
+			}
+			if ($record === null) {
 				continue;
 			}
+			$recordsBySourceKey[$key] = $record;
 
-			$pkMap = $this->extractSourcePrimaryKey($source, $sourceRow, $scalars);
-			if ($pkMap === null) {
-				if (! $this->canSkipUnidentifiedSource($source, $sourceRow, $scalars)) {
-					throw new RuntimeException(sprintf(
-						"Writable related source '%s' on '%s' is missing primary key identity.",
-						$source->getCollection()->getName(),
-						$schema->getCollectionName(),
-					));
-				}
-
-				continue;
-			}
-			$resolvedSources[] = ['source' => $source, 'pkMap' => $pkMap];
-		}
-
-		if (! $hasRoot) {
-			throw new RuntimeException(sprintf(
-				"Writable result for '%s' has no root source identity.",
-				$schema->getCollectionName(),
-			));
-		}
-
-		/** @var array<string|int, Record> $recordsBySourceKey */
-		$recordsBySourceKey = [];
-		/** @var array<string, mixed> $baselines */
-		$baselines = [];
-
-		// Compare only values supplied by aliases in this representation, after resolving their canonical Record.
-		/** @var array<int, array<string, array{path: string, value: mixed}>> $valuesByRecord */
-		$valuesByRecord = [];
-		foreach ($resolvedSources as ['source' => $source, 'pkMap' => $pkMap]) {
-			$colDef = $this->session->bindCollection($source->getCollection());
-			$loadedFields = $pkMap;
-			$fieldValues = [];
 			foreach ($source->getFields() as $field) {
 				$path = $field->getPath();
-				$inRow = array_key_exists($path, $sourceRow);
-				$inObject = array_key_exists($path, $scalars);
-				if (! $inRow && ! $inObject) {
-					continue;
+				if ($field->isPublic() && array_key_exists($path, $properties)) {
+					$baselines[$path] = $properties[$path];
 				}
-
-				$baselines[$path] = $inObject ? $scalars[$path] : $sourceRow[$path];
-				$value = $inRow ? $sourceRow[$path] : $scalars[$path];
-				$column = $field->getFieldName();
-				if ($confirmedFromStorage) {
-					$loadedFields[$field->getFieldName()] = $value;
+				if ($row === null && array_key_exists($path, $properties)) {
+					$this->checkAlias($valuesByRecord, $record, $field, $properties[$path]);
+				} elseif ($row !== null && count($sources) > 1 && array_key_exists($field->getFieldName(), $fields)) {
+					$this->checkAlias($valuesByRecord, $record, $field, $fields[$field->getFieldName()]);
 				}
-				$fieldValues[] = [$column, $field->getFieldName(), $path, $value];
-			}
-
-			// Adoption binds identity without importing any values from the external DTO.
-			$record = $confirmedFromStorage
-				? $this->session->records()->ingest($colDef, $loadedFields)
-				: $this->session->records()->identify($colDef->getKeyFromRecord($pkMap));
-			$recordsBySourceKey[$source->getPathKey()] = $record;
-
-			$recordId = spl_object_id($record);
-			foreach ($fieldValues as [$column, $fieldName, $path, $value]) {
-				$previous = $valuesByRecord[$recordId][$column] ?? null;
-				if ($previous !== null && $previous['value'] !== $value
-					&& ! (is_object($previous['value']) && is_object($value) && $previous['value'] == $value)) {
-					throw new RuntimeException(sprintf(
-						"Projection aliases '%s' and '%s' disagree on field '%s' of '%s'.",
-						$previous['path'],
-						$path,
-						$fieldName,
-						$colDef->getName(),
-					));
-				}
-				$valuesByRecord[$recordId][$column] = ['path' => $path, 'value' => $value];
 			}
 		}
 
-		$rootRecord = $recordsBySourceKey[$schema->getRepresentedSourceKey()] ?? throw new RuntimeException(sprintf(
-			"Writable result for '%s' has no root source identity.",
-			$schema->getCollectionName(),
-		));
+		if (! isset($recordsBySourceKey[$schema->getRepresentedSourceKey()])) {
+			throw new RuntimeException("Writable result for '{$schema->getCollectionName()}' has no root source identity.");
+		}
 
-		// Expressões calculadas não entram em $schema->getSources(), logo são automaticamente somente leitura (0 alocação extra!).
+		if ($existing !== null) {
+			return $existing;
+		}
+
 		$tracked = new TrackedRepresentation(
 			schema: $schema,
 			recordsBySourceKey: $recordsBySourceKey,
@@ -251,36 +182,33 @@ final readonly class WritableProjectionHydrator implements WritableResultHandler
 		);
 		$this->session->representations->attach($representation, $tracked);
 
-		// Relações aninhadas carregadas pela projeção (HasMany, BelongsTo, M2M).
 		foreach ($schema->getRelations() as $relSchema) {
 			$relPath = $relSchema->getPath();
 			$relName = $relSchema->getRelationName();
 
-			if (! $relSchema->isVisible() || ! array_key_exists($relPath, $visible)) {
+			if (! $relSchema->isVisible() || ! array_key_exists($relPath, $properties)) {
 				continue;
 			}
 
-			$rawChildren = $sourceRow[$relPath] ?? null;
+			$children = $row?->relations[$relPath] ?? null;
 			$childSchema = $relSchema->getRelatedSchema();
 			$coverage = $loads[spl_object_id($relSchema)] ?? RelationCoverage::Unknown;
 
 			if ($relSchema->isMany()) {
-				$items = is_array($visible[$relPath]) ? $visible[$relPath] : [];
+				$items = is_array($properties[$relPath]) ? $properties[$relPath] : [];
 				$childRecords = [];
-				$childOccurrenceSource = $confirmedFromStorage ? $relSchema->getOccurrenceSource() : null;
+				$childOccurrenceSource = $row !== null ? $relSchema->getOccurrenceSource() : null;
 				$memberClass = null;
 				foreach ($items as $idx => $item) {
 					if (! is_object($item)) {
 						continue;
 					}
-					$childRow = (is_array($rawChildren) && is_array($rawChildren[$idx] ?? null))
-						? $rawChildren[$idx]
-						: [];
-					if (! $confirmedFromStorage && $this->shouldDeferUnidentifiedChild($item, $childSchema)) {
+					$childRow = $children[$idx] ?? null;
+					if ($row === null && $this->shouldDeferUnidentifiedChild($item, $childSchema)) {
 						continue;
 					}
 					$memberClass ??= $item::class;
-					$child = $this->hydrateObject($item, $childSchema, $childRow, $visited, null, $loads, $childOccurrenceSource);
+					$child = $this->hydrateObject($item, $childSchema, $childRow, $loads, occurrenceSource: $childOccurrenceSource);
 					$childRecords[] = $child->rootRecord();
 				}
 				if ($coverage === RelationCoverage::Unknown && $childRecords !== []) {
@@ -300,11 +228,11 @@ final readonly class WritableProjectionHydrator implements WritableResultHandler
 				continue;
 			}
 
-			$targetObj = $visible[$relPath];
-			$deferredSingular = ! $confirmedFromStorage && is_object($targetObj)
+			$targetObj = $properties[$relPath];
+			$deferredSingular = $row === null && is_object($targetObj)
 				&& $this->shouldDeferUnidentifiedChild($targetObj, $childSchema);
 			$targetRec = (is_object($targetObj) && ! $deferredSingular)
-				? $this->hydrateObject($targetObj, $childSchema, is_array($rawChildren) ? $rawChildren : [], $visited, null, $loads)->rootRecord()
+				? $this->hydrateObject($targetObj, $childSchema, $children, $loads)->rootRecord()
 				: null;
 			if ($targetRec !== null && $coverage === RelationCoverage::Unknown) {
 				$coverage = RelationCoverage::Full;
@@ -323,31 +251,68 @@ final readonly class WritableProjectionHydrator implements WritableResultHandler
 		return $tracked;
 	}
 
-	private function findRootSource(RepresentationSchema $schema): ?RepresentationSource
+	/** Different structural sources can identify the same record, including through shared fields. */
+	private function checkAlias(array &$seen, Record $record, FieldNode $field, mixed $value): void
 	{
-		foreach ($schema->getSources() as $source) {
-			if ($source->isRoot()) {
-				return $source;
+		$id = spl_object_id($record);
+		$name = $field->getFieldName();
+		$key = $record->collection->getFieldAliases()[$name][0] ?? $name;
+		$previous = $seen[$id][$key] ?? null;
+		if ($previous !== null && $previous['value'] !== $value
+			&& ! (is_object($previous['value']) && is_object($value) && $previous['value'] == $value)) {
+			throw new RuntimeException(sprintf(
+				"Projection aliases '%s' and '%s' disagree on field '%s' of '%s'.",
+				$previous['path'],
+				$field->getPath(),
+				$name,
+				$record->collection->getName(),
+			));
+		}
+		$seen[$id][$key] = ['path' => $field->getPath(), 'value' => $value];
+	}
+
+	/** @param array<string, mixed> $fields */
+	private function bindFetched(RepresentationSource $source, array $fields): ?Record
+	{
+		$collection = $source->getCollection();
+		if ($collection->hasPrimaryKey() && extractKeyTuple($collection->getPrimaryKey(), $fields) !== null) {
+			return $this->session->records()->ingest($this->session->bindCollection($collection), $fields);
+		}
+
+		foreach ($source->getFields() as $field) {
+			if ($source->isRoot() || ! $field->shouldSkipWhenMissing() || isset($fields[$field->getFieldName()])) {
+				throw new RuntimeException("Writable result for '{$collection->getName()}' is missing primary key identity.");
 			}
 		}
 
 		return null;
 	}
 
-	/**
-	 * Resolve a PK da fonte raiz rejeitando qualquer divergência entre $explicitRootKey e PK presente no DTO.
-	 *
-	 * @param array<string, mixed> $sourceRow
-	 * @param array<string, mixed> $visible
-	 * @return array<string, mixed>
-	 */
-	private function resolveRootPrimaryKey(
-		RepresentationSource $source,
-		array $sourceRow,
-		array $visible,
-		?Key $explicitRootKey,
-		string $collectionName,
-	): array {
+	/** @param array<string, mixed> $properties */
+	private function bindAdopted(RepresentationSource $source, array $properties, ?Key $explicitRootKey): ?Record
+	{
+		$key = $source->isRoot()
+			? $this->adoptedRootKey($source, $properties, $explicitRootKey)
+			: $this->adoptedKey($source, $properties);
+		if ($key === null) {
+			foreach ($source->getFields() as $field) {
+				if (! $field->shouldSkipWhenMissing() || isset($properties[$field->getPath()])) {
+					throw new RuntimeException("Writable related source '{$source->getCollection()->getName()}' is missing primary key identity.");
+				}
+			}
+
+			return null;
+		}
+
+		$collection = $this->session->bindCollection($source->getCollection());
+
+		return $this->session->records()->identify($collection->getKeyFromRecord($key));
+	}
+
+	/** @param array<string, mixed> $visible */
+	private function adoptedRootKey(RepresentationSource $source, array $visible, ?Key $explicitRootKey): array
+	{
+		$collectionName = $source->getCollection()->getName();
 		if ($explicitRootKey !== null) {
 			// Check each alias independently so a missing or matching alias cannot hide a conflict.
 			foreach ($source->getFields() as $field) {
@@ -370,7 +335,7 @@ final readonly class WritableProjectionHydrator implements WritableResultHandler
 			return $explicitRootKey->getValues();
 		}
 
-		$extracted = $this->extractSourcePrimaryKey($source, $sourceRow, $visible);
+		$extracted = $this->adoptedKey($source, $visible);
 		if ($extracted === null) {
 			throw new RuntimeException(sprintf(
 				"Writable result for '%s' is missing primary key identity (%s).",
@@ -382,68 +347,24 @@ final readonly class WritableProjectionHydrator implements WritableResultHandler
 		return $extracted;
 	}
 
-	/**
-	 * Extrai a PK completa da fonte (em nomes de campos lógicos) a partir de $sourceRow (incluindo PK oculta)
-	 * com fallback para propriedades visíveis do DTO.
-	 *
-	 * @param array<string, mixed> $sourceRow
-	 * @param array<string, mixed> $visible
-	 * @return array<string, mixed>|null
-	 */
-	private function extractSourcePrimaryKey(
-		RepresentationSource $source,
-		array $sourceRow,
-		array $visible,
-	): ?array {
-		$colDef = $source->getCollection();
-		if (! $colDef->hasPrimaryKey()) {
+	/** @param array<string, mixed> $visible */
+	private function adoptedKey(RepresentationSource $source, array $visible): ?array
+	{
+		$collection = $source->getCollection();
+		if (! $collection->hasPrimaryKey()) {
 			return null;
 		}
-
-		$pkFields = $colDef->getPrimaryKey();
-		$pkPaths = $source->getPrimaryKeyPaths();
-		$pkMap = [];
-
-		foreach ($pkFields as $idx => $fieldName) {
-			$path = $pkPaths[$idx] ?? null;
-			if ($path === null) {
+		$paths = $source->getPrimaryKeyPaths();
+		$key = [];
+		foreach ($collection->getPrimaryKey() as $index => $name) {
+			$path = $paths[$index];
+			if ($path === null || ! isset($visible[$path])) {
 				return null;
 			}
-
-			$value = null;
-			if (array_key_exists($path, $sourceRow)) {
-				$value = $sourceRow[$path];
-			} elseif (array_key_exists($path, $visible)) {
-				$value = $visible[$path];
-			} else {
-				return null;
-			}
-
-			if ($value === null) {
-				return null;
-			}
-
-			$pkMap[$fieldName] = $value;
+			$key[$name] = $visible[$path];
 		}
 
-		return $pkMap;
-	}
-
-	/**
-	 * @param array<string, mixed> $sourceRow
-	 * @param array<string, mixed> $scalars
-	 */
-	private function canSkipUnidentifiedSource(RepresentationSource $source, array $sourceRow, array $scalars): bool
-	{
-		foreach ($source->getFields() as $field) {
-			$path = $field->getPath();
-			$value = array_key_exists($path, $sourceRow) ? $sourceRow[$path] : ($scalars[$path] ?? null);
-			if (! $field->shouldSkipWhenMissing() || $value !== null) {
-				return false;
-			}
-		}
-
-		return true;
+		return $key;
 	}
 
 	/**
@@ -459,7 +380,7 @@ final readonly class WritableProjectionHydrator implements WritableResultHandler
 			return true;
 		}
 
-		$rootSource = $this->findRootSource($childSchema);
+		$rootSource = $childSchema->getSource($childSchema->getRepresentedPath());
 		if ($rootSource === null) {
 			return false;
 		}

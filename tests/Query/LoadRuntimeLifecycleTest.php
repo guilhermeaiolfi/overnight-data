@@ -75,6 +75,10 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		$mapping = $runtime->getFetchMapping();
 		self::assertInstanceOf(FetchMapping::class, $mapping);
 		self::assertSame(['title', 'id', 'userId'], array_keys($branch->getColumns()));
+		$id = $branch->getColumns()['id'];
+		$title = $branch->getColumns()['title'];
+		self::assertSame(['id' => 10], $branch->extractRow([$id => 10]));
+		self::assertSame(['title' => null, 'id' => 10], $branch->extractRow([$id => 10, $title => null]));
 		self::assertCount(3, $mapping->getExpressionsForQuery($branch->getQuery()));
 	}
 
@@ -138,7 +142,7 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		self::assertFalse(method_exists(RelationLoadBranch::class, 'getRemapColumns'));
 	}
 
-	public function testLoadRuntimeSeparatesPublicOutputFromIdentityRows(): void
+	public function testLoadRuntimeSeparatesPublicOutputFromFetchedRows(): void
 	{
 		$executor = new LifecycleExecutor();
 		$users = new SelectQuery($this->makeBasicRegistry(ExecutingLifecycleLoader::class)->getCollection('users'), $executor);
@@ -150,10 +154,9 @@ final class LoadRuntimeLifecycleTest extends TestCase
 			'name' => 'Ada',
 			'posts' => [['title' => 'Hello']],
 		]], $runtime->fetchAll());
-		self::assertSame([[
-			'id' => 1,
-			'posts' => [['id' => 10]],
-		]], $runtime->getIdentityRows());
+		$row = $runtime->getFetchedRows()[0];
+		self::assertSame(['' => ['name' => 'Ada', 'id' => 1]], $row->sources);
+		self::assertSame(['' => ['title' => 'Hello', 'id' => 10]], $row->relations['posts'][0]->sources);
 	}
 
 	public function testTopLevelRelationBranchesUseTheRootBranchAsParent(): void
@@ -555,7 +558,7 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		self::assertArrayHasKey($idAlias, $expressions);
 	}
 
-	public function testReadOnlyLoadRuntimeSkipsImplicitFlatIdentityColumnsAndIdentityOverlay(): void
+	public function testReadOnlyLoadRuntimeSkipsImplicitFlatIdentityColumnsAndFetchedRows(): void
 	{
 		$executor = new NestedLifecycleExecutor();
 		$users = new SelectQuery($this->makeNestedRegistry()->getCollection('users'), $executor);
@@ -573,7 +576,7 @@ final class LoadRuntimeLifecycleTest extends TestCase
 				'authorName' => 'Ana',
 			]],
 		]], $rows);
-		self::assertNull($runtime->getIdentityRows());
+		self::assertNull($runtime->getFetchedRows());
 
 		$postsBranch = LifecycleEvents::$branches['posts'];
 		$postExpressions = $runtime->getFetchMapping()->getExpressionsForQuery($postsBranch->getQuery());

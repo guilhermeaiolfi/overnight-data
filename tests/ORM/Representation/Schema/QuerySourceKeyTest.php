@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\ON\Data\ORM\Representation\Schema;
 
 use ON\Data\Definition\Definitions;
+use ON\Data\Query\Result\FetchedRow;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RepresentationFieldRole;
@@ -48,7 +49,7 @@ final class QuerySourceKeyTest extends TestCase
 
 		$session = SqliteMemoryHarness::create()->database->session($registry);
 		$dto = (object) ['id' => 1, 'name' => $row['name']];
-		$session->track(new SelectQuery($users), $schema, [$row], [$dto]);
+		$session->track(new SelectQuery($users), $schema, [FetchedRow::fromFlat($schema, $row)], [$dto]);
 		$tracked = $session->representations->trackedOf($dto);
 		self::assertNotNull($tracked);
 		self::assertSame(

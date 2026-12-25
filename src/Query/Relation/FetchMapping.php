@@ -15,6 +15,7 @@ use ON\Data\Query\SourceMap;
 use ON\Data\Schema\ComputedNode;
 use ON\Data\Schema\ExpressionNode;
 use ON\Data\Schema\FieldNode;
+use ON\Data\Schema\RepresentationNode;
 use ON\Data\Schema\RepresentationSchema;
 
 /**
@@ -162,14 +163,43 @@ final class FetchMapping
 	}
 
 	/**
-	 * Resolve how a schema path is read from a branch's values (or a loaded
-	 * to-one child destination's values).
-	 *
-	 * @return array{valueKey: string, childPath: ?list<string>}|null
+	 * Read a planned scalar. An absent optional child projects null, while an
+	 * omitted executor column supplies no value, even for a nullable field.
+	 * @param array<int|string, array<string, mixed>> $sources Occurrence-specific fields.
 	 */
-	public function resolvePath(LoadBranch $branch, string $path): ?array
+	public function readValue(LoadBranch $branch, ResultRecord $record, array $sources, RepresentationNode $node, mixed &$value): bool
 	{
-		return $this->pathBindings[spl_object_id($branch)][$path] ?? null;
+		if ($node instanceof FieldNode && isset($sources[$node->getSourcePathKey()])) {
+			$fields = $sources[$node->getSourcePathKey()];
+			$key = $node->getFieldName();
+		} else {
+			$path = $node->getPath();
+			$binding = $this->pathBindings[spl_object_id($branch)][$path] ?? null;
+			if ($binding === null && $branch->hasQuery()) {
+				return false;
+			}
+			// Only to-one paths are delegated to loaded children during planning.
+			foreach ($binding['childPath'] ?? [] as $segment) {
+				$record = $record->children[$segment] ?? null;
+				if ($record === null) {
+					$value = null;
+
+					return true;
+				}
+				if (! $record instanceof ResultRecord) {
+					return false;
+				}
+			}
+			$fields = $record->values;
+			$key = $binding['valueKey'] ?? $path;
+		}
+
+		if (! array_key_exists($key, $fields)) {
+			return false;
+		}
+		$value = $fields[$key];
+
+		return true;
 	}
 
 	/**
@@ -264,7 +294,7 @@ final class FetchMapping
 			return;
 		}
 		$pk = $collection->getPrimaryKey();
-		// Materialized sources already publish their identities through the overlay.
+		// Materialized sources already publish their identities through their fetched rows.
 		if (array_diff($fields, $pk) === [] && $branch->getRepresentationSchema()->getSource($path) !== null) {
 			return;
 		}

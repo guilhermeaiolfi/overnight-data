@@ -261,7 +261,7 @@ Practical guidance:
 
 Structured loads separate **fetch destinations** (`LoadBranch` tree — one per attached relation) from **path** (where values land on the result). Flat related fields (for example `authorName` from `posts.author`) stay on the parent path; they do not invent an `author` attach unless that relation is also loaded.
 
-Assembly uses `RepresentationSchema::getPublicScalarPaths()` to name public scalar fields. Writable assembly also builds an identity overlay for `track()`. `FetchMapping` maps schema paths and fields requested through `LoadBranch::requireFields()` to SQL column aliases (`c0`, `c1`, ...). Read-only queries without selected relations use the executor's public rows directly. See [`orm/representation-schema.md`](../orm/representation-schema.md).
+`FetchMapping` maps schema bindings and fields requested through `LoadBranch::requireFields()` to SQL aliases (`c0`, `c1`, ...). During assembly, each resolved field can supply both its public output and the canonical value in a writable `FetchedRow`. Private identities stay off the public result. See [attachment and assembly](../orm/representation-schema.md#attachment).
 
 ## Architecture Guardrails
 
