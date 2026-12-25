@@ -38,12 +38,14 @@ final class FirstOfManyLoader extends AbstractLoader
 	private function loadData(RelationLoadBranch $branch, LoadRuntime $runtime): void
 	{
 		$this->applySeparateQueryConditions($branch);
-		$orderBy = $this->deterministicOrder($branch);
+		$pairing = $branch->getRelationRef()->getRelationPath()->ownerKeyPairing();
+		$partitioned = new PartitionedRelationQuery($branch->getQuery(), $pairing->getRightFields(), self::DERIVED_ALIAS);
+		$first = $partitioned->first($this->deterministicOrder($branch));
 		$this->executeSeparateByReferences(
 			$branch,
 			$runtime,
-			$branch->getRelationRef()->getRelationPath()->ownerKeyPairing(),
-			finalize: fn (SelectQuery $query): SelectQuery => $this->rankedQuery($branch, $query, $orderBy),
+			$pairing,
+			finalize: static fn (): SelectQuery => $first,
 		);
 	}
 
@@ -57,21 +59,7 @@ final class FirstOfManyLoader extends AbstractLoader
 		throw RelationQueryException::firstOfManyUnsupported($relation);
 	}
 
-	/**
-	 * @param list<Sort> $orderBy
-	 */
-	private function rankedQuery(RelationLoadBranch $branch, SelectQuery $childQuery, array $orderBy): SelectQuery
-	{
-		$partitioned = PartitionedRelationQuery::wrap(
-			$childQuery,
-			$branch->getRelationRef()->getRelationPath()->ownerKeyPairing()->getRightFields(),
-			$orderBy,
-			self::DERIVED_ALIAS,
-		);
-
-		return $partitioned->getQuery()->where($partitioned->rank()->eq(1));
-	}
-
+	/** @return list<Sort> */
 	private function deterministicOrder(RelationLoadBranch $branch): array
 	{
 		$relationRef = $branch->getRelationRef();

@@ -216,9 +216,14 @@ final class RelationRef implements QuerySourceInterface
 		return $this->offset !== null;
 	}
 
+	public function hasPagination(): bool
+	{
+		return $this->getLimit() !== null || $this->hasOffset();
+	}
+
 	public function hasMembershipConstraints(): bool
 	{
-		return $this->getConditions() !== [] || $this->getLimit() !== null || $this->hasOffset();
+		return $this->getConditions() !== [] || $this->hasPagination();
 	}
 
 	/** Completeness relative to this relation's definition for the current execution. */

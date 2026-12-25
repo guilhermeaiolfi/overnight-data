@@ -7,6 +7,7 @@ namespace ON\Data\Query\Relation\Loader;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\Definition\Relation\RelationSchema;
 use ON\Data\Query\Exception\RelationLoaderException;
+use ON\Data\Query\Join;
 use ON\Data\Query\JoinType;
 use ON\Data\Query\QuerySourceInterface;
 use ON\Data\Query\Relation\KeyEncoder;
@@ -18,8 +19,6 @@ use ON\Data\Query\Relation\RelationRef;
 use ON\Data\Query\Relation\ResultOccurrence;
 use ON\Data\Query\Relation\ResultRecord;
 use ON\Data\Query\SelectQuery;
-use ON\Data\Query\Sort\Sort;
-use ON\Data\Query\SourceMap;
 
 final class M2MLoader extends AbstractLoader
 {
@@ -39,14 +38,7 @@ final class M2MLoader extends AbstractLoader
 		$throughToTarget = $toTarget->keys;
 
 		$query = $runtime->createQuery($toTarget->target);
-		$throughSource = $query->join(
-			$toPivot->target,
-			$relation->getDefinition()->isNullable() ? JoinType::LEFT : JoinType::INNER,
-			$this->throughJoinName($relation, $query),
-		);
-
-		RelationKeyQuery::addJoinConditions($throughToTarget->reverse(), $throughSource, $query);
-
+		$throughSource = $this->joinThrough($relation, $query, $toTarget);
 		$runtime->setQueryContext($branch, $query, $query);
 
 		$readItem = $runtime->mapIntermediate($branch, $relation->getDefinition(), $throughSource);
@@ -81,47 +73,14 @@ final class M2MLoader extends AbstractLoader
 
 		$runtime->observeKeys($branch, $parentFields, $throughToTarget->getRightFields());
 
-		$runtime->continueWith($branch, function (RelationLoadBranch $branch, LoadRuntime $runtime) use ($throughSource, $throughCollection, $parentToThrough): void {
-			$relationRef = $branch->getRelationRef();
-			$rightSource = static fn () => $throughSource;
-			if ($relationRef->getLimit() === null && ! $relationRef->hasOffset()) {
-				$this->applySeparateQueryOptions($branch);
-				$this->executeSeparateByReferences(
-					$branch,
-					$runtime,
-					$parentToThrough,
-					rightSource: $rightSource,
-					observeSliceCollection: $throughCollection->hasPrimaryKey() ? $throughCollection : null,
-				);
-
-				return;
-			}
-
-			$this->applySeparateQueryConditions($branch);
-			$sources = SourceMap::of($relationRef, $branch->getQuery());
-			$sorts = array_map(static fn (Sort $sort): Sort => $sort->rebind($sources), $relationRef->getSorts());
-			$orderBy = $this->withPrimaryKeyOrder($branch->getQuery(), $sorts);
-			$occurrenceKeys = [];
-			if ($throughCollection->hasPrimaryKey()) {
-				foreach (array_diff($throughCollection->getPrimaryKey(), $parentToThrough->getRightFields()) as $key) {
-					$occurrenceKeys[] = $throughSource->field($key);
-					$orderBy[] = $throughSource->field($key)->asc();
-				}
-			}
+		$runtime->continueWith($branch, function (RelationLoadBranch $branch, LoadRuntime $runtime) use ($throughSource, $parentToThrough, $itemSource): void {
 			$this->executeSeparateByReferences(
 				$branch,
 				$runtime,
 				$parentToThrough,
-				rightSource: $rightSource,
-				finalize: static fn (SelectQuery $query): SelectQuery => PartitionedRelationQuery::wrap(
-					$query,
-					$parentToThrough->getRightFields(),
-					$orderBy,
-					self::DERIVED_ALIAS,
-					through: $throughSource,
-					occurrenceKeys: $occurrenceKeys,
-				)->page($relationRef->getOffset(), $relationRef->getLimit()),
-				observeSliceCollection: $throughCollection->hasPrimaryKey() ? $throughCollection : null,
+				rightSource: static fn () => $throughSource,
+				finalize: $this->prepareCollectionQuery($branch, $parentToThrough, self::DERIVED_ALIAS, $throughSource),
+				observeSliceCollection: $itemSource?->getCollection(),
 			);
 		});
 	}
@@ -166,17 +125,7 @@ final class M2MLoader extends AbstractLoader
 		$target = $parentQuery->related($toTarget->target);
 		$leftSource = $relation->getParentRelation() ?? $parentQuery;
 
-		$throughSource = $target->join(
-			$toPivot->target,
-			JoinType::INNER,
-			implode('.', $relation->getPath()) . '@through',
-		);
-
-		RelationKeyQuery::addJoinConditions(
-			$toTarget->keys->reverse(),
-			$throughSource,
-			$target,
-		);
+		$throughSource = $this->joinThrough($relation, $target, $toTarget);
 
 		RelationKeyQuery::correlateRightToLeft(
 			$toPivot->keys,
@@ -186,6 +135,15 @@ final class M2MLoader extends AbstractLoader
 		);
 
 		return $target;
+	}
+
+	/** Target-rooted queries require a matching link to the owner, even for a nullable relation. */
+	private function joinThrough(RelationRef $relation, SelectQuery $target, RelationSchema $toTarget): Join
+	{
+		$through = $target->join($toTarget->source, JoinType::INNER, $this->throughJoinName($relation, $target));
+		RelationKeyQuery::addJoinConditions($toTarget->keys->reverse(), $through, $target);
+
+		return $through;
 	}
 
 	/** @return array{RelationSchema, RelationSchema} Owner to pivot, then pivot to target. */

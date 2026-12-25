@@ -200,7 +200,7 @@ Built-in `FirstOfMany` loading is separate-query-only. JOIN loading is intention
 
 `FirstOfMany` has a built-in query loader and no built-in write planner. This derived view declares no physical foreign key. Mutate the underlying has-many or child collection. See [relation overrides](../definition-extension-guide.md#relation-loaders-and-planners) for custom loaders and planners.
 
-Built-in `HasMany` limit/offset is also separate-query-only. JOIN loading with relation-level `limit(...)` or `offset(...)` is intentionally unsupported. Supported SQL backends load limited `HasMany` branches by wrapping the relation query in a derived source, adding `ROW_NUMBER() OVER (PARTITION BY child relation keys ORDER BY selection order, primary key tie breakers)`, and filtering that rank in the outer query.
+Built-in `HasMany` and many-to-many loads share per-owner pagination in separate-query mode. A child that matches several joined rows takes one position. For example, sorting posts by comment date puts each post at its first matching date in the requested order. Two keyed links to the same post still take two positions.
 
 Example:
 
@@ -211,9 +211,11 @@ $users->posts
     ->limit(3);
 ```
 
-That means "top 3 posts per user", not "top 3 posts total".
+Each user gets up to three distinct posts.
 
-Built-in `M2M` loading joins the through table inside the separate target query. `LoadRuntime::mapIntermediate()` binds the join to its exact structural step. `FetchMapping` allocates SQL aliases for the identity and paired logical keys of each source independently. Selecting a field several times reuses its SQL column.
+For direct field sorts, `DENSE_RANK()` gives all SQL copies of an item the same position. The loader folds those copies during attachment. For a joined sort or expression, values can vary across copies. An inner `ROW_NUMBER()` picks the first row of each item before the outer window numbers the page. Both plans keep the owner filter inside the windowed query and reuse the plan across owner batches. `RelationRef::hasPagination()` includes an explicit `offset(0)`, which still marks the selection as partial.
+
+Built-in `M2M` loading and correlated subqueries both start from the target and require a matching through row. A missing or scoped-out target leaves the owner with an empty list in a separate load. Flat joins start from the owner and preserve it with left joins when the relation is nullable or either collection is scoped. `LoadRuntime::mapIntermediate()` binds the through join to its exact structural step. `FetchMapping` allocates SQL aliases for the identity and paired logical keys of each source independently. Selecting a field several times reuses its SQL column.
 
 The collector reads each order item's logical values, correlates its owner and attaches a `ResultOccurrence` pointing to the shared product whenever the order item has identity. Only requested fields appear in the output.
 

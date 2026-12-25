@@ -12,6 +12,7 @@ use ON\Data\Definition\Relation\RelationSchemaResolverInterface;
 use ON\Data\Query\Condition\ConditionTag;
 use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Expression\FieldRef;
+use ON\Data\Query\Join;
 use ON\Data\Query\JoinType;
 use ON\Data\Query\QuerySourceInterface;
 use ON\Data\Query\Relation\KeyPairCollector;
@@ -189,23 +190,55 @@ abstract class AbstractLoader implements LoaderInterface
 		}
 	}
 
+	/** @return list<Sort> */
+	private function rebindSorts(RelationLoadBranch $branch): array
+	{
+		$relation = $branch->getRelationRef();
+		$sorts = $relation->getSorts();
+		if ($sorts === []) {
+			return [];
+		}
+
+		$sources = SourceMap::of($relation, $branch->getQuery());
+
+		return array_map(static fn (Sort $sort): Sort => $sort->rebind($sources), $sorts);
+	}
+
 	protected function applySeparateQueryOptions(RelationLoadBranch $branch): void
 	{
-		$query = $branch->getQuery();
-		$from = $branch->getRelationRef();
+		$this->applySeparateQueryConditions($branch);
+		$sorts = $this->rebindSorts($branch);
+		if ($sorts !== []) {
+			$branch->getQuery()->orderBy(...$sorts);
+		}
+	}
+
+	/**
+	 * Apply filters and ordering once. For a page, order inside the window instead
+	 * and reuse the same window for every batch.
+	 *
+	 * @return (Closure(SelectQuery): SelectQuery)|null
+	 */
+	protected function prepareCollectionQuery(
+		RelationLoadBranch $branch,
+		RelationKeyPairing $pairing,
+		string $alias,
+		?Join $correlationSource = null,
+	): ?Closure {
+		$relation = $branch->getRelationRef();
+		if (! $relation->hasPagination()) {
+			$this->applySeparateQueryOptions($branch);
+
+			return null;
+		}
 
 		$this->applySeparateQueryConditions($branch);
+		$orderBy = $this->withPrimaryKeyOrder($branch->getQuery(), $this->rebindSorts($branch));
 
-		$sorts = $from->getSorts();
+		$partitioned = new PartitionedRelationQuery($correlationSource ?? $branch->getQuery(), $pairing->getRightFields(), $alias);
+		$page = $partitioned->page($orderBy, $relation->getOffset(), $relation->getLimit());
 
-		if ($sorts !== []) {
-			$query->orderBy(...array_map(
-				static fn (Sort $sort): Sort => $sort->rebind(
-					SourceMap::of($from, $query),
-				),
-				$sorts,
-			));
-		}
+		return static fn (): SelectQuery => $page;
 	}
 
 	/**
