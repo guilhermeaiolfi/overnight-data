@@ -14,7 +14,7 @@ use ON\Data\Schema\ObjectNode;
 /**
  * @phpstan-type ProjectedRow array{public: array<string, mixed>, fetched: ?FetchedRow}
  * @phpstan-import-type ChildValue from ResultRecord
- * @phpstan-type HiddenPromotion array{branch: RelationLoadBranch, collection: bool, items: array<int|string, ResultRecord|ResultOccurrence>}
+ * @phpstan-type HiddenPromotion array{branch: Load, collection: bool, items: array<int|string, ResultRecord|ResultOccurrence>}
  * @phpstan-type HiddenPromotions array<string, HiddenPromotion>
  */
 final class RelationOutputProcessor
@@ -55,7 +55,7 @@ final class RelationOutputProcessor
 	 * @return array{mixed, FetchedRow|list<FetchedRow>|null}
 	 */
 	private function buildVisibleOutput(
-		RelationLoadBranch $branch,
+		Load $branch,
 		ResultRecord|ResultOccurrence|array|null $value,
 	): array {
 		if (is_array($value)) {
@@ -85,7 +85,7 @@ final class RelationOutputProcessor
 	 * @return HiddenPromotions
 	 */
 	private function collectHiddenOutput(
-		RelationLoadBranch $branch,
+		Load $branch,
 		ResultRecord|ResultOccurrence|array|null $value,
 	): array {
 		if (is_array($value)) {
@@ -112,7 +112,7 @@ final class RelationOutputProcessor
 	 * @return ProjectedRow
 	 */
 	private function buildVisibleRecord(
-		RelationLoadBranch $branch,
+		Load $branch,
 		ResultRecord|ResultOccurrence $item,
 	): array {
 		$record = $item instanceof ResultOccurrence ? $item->target : $item;
@@ -123,7 +123,7 @@ final class RelationOutputProcessor
 		return $this->projectLevelRecord(
 			$branch,
 			$record,
-			projectScalars: $branch->getRelationRef()->isSelected(),
+			projectScalars: $branch->selection->isSelected(),
 			promotionParent: $this->promotionPath($branch),
 			occurrence: $item instanceof ResultOccurrence ? $item : null,
 		);
@@ -147,10 +147,10 @@ final class RelationOutputProcessor
 		}
 
 		foreach ($branch->getChildren() as $child) {
-			$name = $child->getRelationRef()->getName();
+			$name = $child->selection->getName();
 			$value = $child->members($record);
 
-			if ($child->getRelationRef()->isVisible()) {
+			if ($child->selection->isVisible()) {
 				[$public[$name], $childRow] = $this->buildVisibleOutput($child, $value);
 				if ($this->includeSources) {
 					$relations[$name] = $childRow;
@@ -183,7 +183,7 @@ final class RelationOutputProcessor
 		// Every placement of this target shares its selected logical fields and flat
 		// to-one sources. Only link fields and expression results vary per item.
 		$links = $occurrence?->sources ?? [];
-		$share = $this->includeSources && $branch instanceof RelationLoadBranch;
+		$share = $this->includeSources && $branch instanceof Load;
 		$shared = $share ? ($this->sharedSources[spl_object_id($branch)][spl_object_id($record)] ?? null) : null;
 		$sources = $shared === null ? $links : $links + $shared;
 		$public = [];
@@ -247,17 +247,17 @@ final class RelationOutputProcessor
 	 * @return HiddenPromotions
 	 */
 	private function collectHiddenRecordOutput(
-		RelationLoadBranch $branch,
+		Load $branch,
 		ResultRecord|ResultOccurrence $item,
 	): array {
 		$record = $item instanceof ResultOccurrence ? $item->target : $item;
 		$promoted = [];
 
 		foreach ($branch->getChildren() as $child) {
-			$name = $child->getRelationRef()->getName();
+			$name = $child->selection->getName();
 			$value = $child->members($record);
 
-			if ($child->getRelationRef()->isVisible()) {
+			if ($child->selection->isVisible()) {
 				$items = [];
 				foreach (is_array($value) ? $value : ($value === null ? [] : [$value]) as $target) {
 					$identity = $target instanceof ResultOccurrence ? $target->identity : spl_object_id($target);
@@ -285,14 +285,14 @@ final class RelationOutputProcessor
 	/**
 	 * @return HiddenPromotions
 	 */
-	private function defaultHiddenPromotions(RelationLoadBranch $branch, bool $forceCollection = false): array
+	private function defaultHiddenPromotions(Load $branch, bool $forceCollection = false): array
 	{
 		$promoted = [];
 
 		foreach ($branch->getChildren() as $child) {
-			$name = $child->getRelationRef()->getName();
+			$name = $child->selection->getName();
 
-			if ($child->getRelationRef()->isVisible()) {
+			if ($child->selection->isVisible()) {
 				$collection = $forceCollection || $child->returnsMany();
 				$promoted[$name] = [
 					'branch' => $child,
@@ -380,8 +380,8 @@ final class RelationOutputProcessor
 		}
 	}
 
-	private function promotionPath(RelationLoadBranch $branch): string
+	private function promotionPath(Load $branch): string
 	{
-		return implode('.', $branch->getRelationRef()->getPath());
+		return implode('.', $branch->selection->getPath());
 	}
 }

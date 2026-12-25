@@ -27,11 +27,10 @@ use ON\Data\ORM\Write\Origin;
 use ON\Data\Policy\AllowAllPolicy;
 use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\QuerySourceInterface;
+use ON\Data\Query\Relation\Load;
 use ON\Data\Query\Relation\Loader\AbstractLoader;
 use ON\Data\Query\Relation\Loader\HasManyLoader;
 use ON\Data\Query\Relation\Loader\LoaderInterface;
-use ON\Data\Query\Relation\LoadRuntime;
-use ON\Data\Query\Relation\RelationLoadBranch;
 use function ON\Data\Query\x;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordIndexInterface;
@@ -493,12 +492,15 @@ class MetadataQueryLoader extends AbstractLoader
 	{
 	}
 
-	public function load(RelationLoadBranch $branch, LoadRuntime $runtime): void
+	public function fetch(Load $branch): ?Closure
 	{
-		$this->configureSeparateQuery($branch, $runtime, function (RelationLoadBranch $branch, LoadRuntime $runtime): void {
+		$runtime = $branch->sql;
+
+		return $this->configureSeparateQuery($branch, function (Load $branch): void {
+
 			$query = $branch->getQuery();
 			$query->where($query->field('id')->eq($this->id));
-			$this->executeSeparateByReferences($branch, $runtime, $branch->getRelationRef()->getFixedDefinition()->getKeyPairing());
+			$this->executeSeparateByReferences($branch, $branch->selection->getFixedDefinition()->getKeyPairing());
 		});
 	}
 }
@@ -507,9 +509,10 @@ final class KeyedChildrenLoader extends AbstractLoader
 {
 	public const bool FOLLOWS_KEYS = true;
 
-	public function load(RelationLoadBranch $branch, LoadRuntime $runtime): void
+	public function fetch(Load $branch): ?Closure
 	{
-		(new HasManyLoader())->load($branch, $runtime);
+
+		return (new HasManyLoader())->fetch($branch);
 	}
 }
 
@@ -526,17 +529,20 @@ final class SelectedChildLoader extends AbstractLoader implements RecordNavigato
 		return fn (QuerySourceInterface $child) => $child->field('id')->eq($this->id);
 	}
 
-	public function load(RelationLoadBranch $branch, LoadRuntime $runtime): void
+	public function fetch(Load $branch): ?Closure
 	{
+		$runtime = $branch->sql;
 		$branch->setCoverage(RelationLoadKnowledge::Full);
-		$this->configureSeparateQuery($branch, $runtime, function (RelationLoadBranch $branch, LoadRuntime $runtime): void {
-			foreach ($branch->getParent()->getRecords() as $owner) {
+
+		return $this->configureSeparateQuery($branch, function (Load $branch): void {
+
+			foreach ($branch->parent->getRecords() as $owner) {
 				if ($owner->values()['id'] === 20) {
 					$branch->setCoverage(RelationLoadKnowledge::Partial, $owner);
 				}
 			}
 			$this->applySeparateQueryOptions($branch);
-			$this->executeSeparateByReferences($branch, $runtime, $branch->getRelationRef()->getRelationPath()->ownerKeyPairing());
+			$this->executeSeparateByReferences($branch, $branch->selection->getRelationPath()->ownerKeyPairing());
 		});
 	}
 

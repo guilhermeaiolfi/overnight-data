@@ -4,11 +4,11 @@ declare(strict_types=1);
 
 namespace ON\Data\Query\Relation\Loader;
 
+use Closure;
 use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\QuerySourceInterface;
-use ON\Data\Query\Relation\LoadRuntime;
+use ON\Data\Query\Relation\Load;
 use ON\Data\Query\Relation\LoadStrategy;
-use ON\Data\Query\Relation\RelationLoadBranch;
 use ON\Data\Query\Relation\RelationRef;
 
 final class HasManyLoader extends AbstractLoader
@@ -17,11 +17,12 @@ final class HasManyLoader extends AbstractLoader
 
 	private const DERIVED_ALIAS = '__ondata_limited_has_many';
 
-	public function load(RelationLoadBranch $branch, LoadRuntime $runtime): void
+	public function fetch(Load $branch): ?Closure
 	{
-		$relationRef = $branch->getRelationRef();
+		$runtime = $branch->sql;
+		$relationRef = $branch->selection;
 
-		if ($runtime->getLoadStrategy($branch) === LoadStrategy::JOIN) {
+		if ($runtime->strategy($branch) === LoadStrategy::JOIN) {
 			if ($relationRef->hasPagination()) {
 				throw RelationLoaderException::hasManyLimitOffsetJoinNotSupported($relationRef);
 			}
@@ -29,12 +30,13 @@ final class HasManyLoader extends AbstractLoader
 			throw RelationLoaderException::joinedLoadingNotImplemented($relationRef);
 		}
 
-		$this->configureSeparateQuery($branch, $runtime, $this->loadData(...));
+		return $this->configureSeparateQuery($branch, $this->loadData(...));
 	}
 
-	private function loadData(RelationLoadBranch $branch, LoadRuntime $runtime): void
+	private function loadData(Load $branch): void
 	{
-		$relation = $branch->getRelationRef();
+
+		$relation = $branch->selection;
 		if ($relation->hasPagination() && $relation->getSorts() === []) {
 			throw RelationLoaderException::hasManyLimitOffsetOrderRequired($relation);
 		}
@@ -42,7 +44,6 @@ final class HasManyLoader extends AbstractLoader
 		$pairing = $relation->getRelationPath()->ownerKeyPairing();
 		$this->executeSeparateByReferences(
 			$branch,
-			$runtime,
 			$pairing,
 			finalize: $this->prepareCollectionQuery($branch, $pairing, self::DERIVED_ALIAS),
 			observeSliceCollection: $branch->getCollection(),

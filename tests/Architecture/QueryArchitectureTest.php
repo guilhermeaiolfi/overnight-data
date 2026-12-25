@@ -13,11 +13,12 @@ use ON\Data\Definition\Relation\HasOneRelation;
 use ON\Data\Query\Condition\ConditionInterface;
 use ON\Data\Query\Expression\FieldRef;
 use ON\Data\Query\Expression\ValueExpressionInterface;
+use ON\Data\Query\Relation\Load;
 use ON\Data\Query\Relation\LoadBranch;
 use ON\Data\Query\Relation\Loader\AbstractLoader;
 use ON\Data\Query\Relation\Loader\LoaderInterface;
 use ON\Data\Query\Relation\LoadRuntime;
-use ON\Data\Query\Relation\RelationLoadBranch;
+use ON\Data\Query\Relation\LoadSql;
 use ON\Data\Query\Relation\RelationOutputProcessor;
 use ON\Data\Query\Relation\RootLoadBranch;
 use ON\Data\Query\SelectQuery;
@@ -99,7 +100,7 @@ final class QueryArchitectureTest extends TestCase
 		self::assertFileDoesNotExist(dirname(__DIR__, 2) . '/src/Definition/Relation/BuiltInRelationTypes.php');
 	}
 
-	public function testLoaderInterfaceOnlyRequiresLoad(): void
+	public function testLoaderInterfaceOnlyRequiresFetchAndLoad(): void
 	{
 		$methods = array_map(
 			static fn (ReflectionMethod $method): string => $method->getName(),
@@ -107,19 +108,19 @@ final class QueryArchitectureTest extends TestCase
 		);
 		sort($methods);
 
-		self::assertSame(['load'], $methods);
+		self::assertSame(['fetch', 'load'], $methods);
 		self::assertFalse(method_exists(AbstractLoader::class, 'register'));
 		self::assertFalse(method_exists(AbstractLoader::class, 'initNode'));
 	}
 
-	public function testLoaderLoadReceivesRelationLoadBranch(): void
+	public function testLoaderLoadReceivesLoad(): void
 	{
 		$reflection = new ReflectionMethod(LoaderInterface::class, 'load');
 		$parameters = $reflection->getParameters();
 
-		self::assertCount(2, $parameters);
-		self::assertSame(RelationLoadBranch::class, $parameters[0]->getType()?->getName());
-		self::assertSame(LoadRuntime::class, $parameters[1]->getType()?->getName());
+		self::assertCount(1, $parameters);
+		self::assertSame(Load::class, $parameters[0]->getType()?->getName());
+		self::assertSame(Closure::class, $this->methodReturnType(LoaderInterface::class, 'fetch'));
 	}
 
 	public function testLoaderInterfaceDoesNotExposeCollectFieldsHook(): void
@@ -143,25 +144,25 @@ final class QueryArchitectureTest extends TestCase
 		self::assertFalse($reflection->isPublic());
 	}
 
-	public function testRelationLoadBranchRequiresNonNullableParentRelationRefAndLoader(): void
+	public function testLoadRequiresNonNullableParentRelationRefAndLoader(): void
 	{
-		self::assertSame(LoadBranch::class, $this->methodReturnType(RelationLoadBranch::class, 'getParent'));
+		self::assertTrue(property_exists(Load::class, 'parent'));
 		self::assertFalse(class_exists('ON\Data\Query\Relation\RelationSelection'));
 		self::assertFalse(class_exists('ON\Data\Query\Relation\RelationSelectionTree'));
 		self::assertFalse(class_exists('ON\Data\Query\Relation\RelationQueryPlanner'));
-		self::assertSame(LoaderInterface::class, $this->methodReturnType(RelationLoadBranch::class, 'getLoader'));
-		self::assertSame('ON\Data\Query\Relation\RelationRef', $this->methodReturnType(RelationLoadBranch::class, 'getRelationRef'));
-		self::assertSame('bool', $this->methodReturnType(RelationLoadBranch::class, 'returnsMany'));
-		self::assertFalse(method_exists(RelationLoadBranch::class, 'getSelection'));
-		self::assertFalse(method_exists(RelationLoadBranch::class, 'setContinuation'));
-		self::assertFalse(method_exists(RelationLoadBranch::class, 'clearContinuation'));
-		self::assertFalse(method_exists(RelationLoadBranch::class, 'getSelections'));
-		self::assertFalse(method_exists(RelationLoadBranch::class, 'schedule'));
-		self::assertFalse(method_exists(RelationLoadBranch::class, 'clearSchedule'));
-		self::assertFalse(method_exists(RelationLoadBranch::class, 'getRelation'));
-		self::assertFalse(method_exists(RelationLoadBranch::class, 'nodeIsCollectionLike'));
-		self::assertFalse(method_exists(RelationLoadBranch::class, 'getParserFields'));
-		self::assertFalse(method_exists(RelationLoadBranch::class, 'getPublicFields'));
+		self::assertSame(LoaderInterface::class, $this->methodReturnType(Load::class, 'getLoader'));
+		self::assertTrue(property_exists(Load::class, 'selection'));
+		self::assertSame('bool', $this->methodReturnType(Load::class, 'returnsMany'));
+		self::assertFalse(method_exists(Load::class, 'getSelection'));
+		self::assertFalse(method_exists(Load::class, 'setContinuation'));
+		self::assertFalse(method_exists(Load::class, 'clearContinuation'));
+		self::assertFalse(method_exists(Load::class, 'getSelections'));
+		self::assertFalse(method_exists(Load::class, 'schedule'));
+		self::assertFalse(method_exists(Load::class, 'clearSchedule'));
+		self::assertTrue(method_exists(Load::class, 'getRelation'));
+		self::assertFalse(method_exists(Load::class, 'nodeIsCollectionLike'));
+		self::assertFalse(method_exists(Load::class, 'getParserFields'));
+		self::assertFalse(method_exists(Load::class, 'getPublicFields'));
 	}
 
 	public function testRootAndRelationBranchesKeepSeparateResponsibilities(): void
@@ -169,8 +170,8 @@ final class QueryArchitectureTest extends TestCase
 		self::assertFalse(method_exists(RootLoadBranch::class, 'getSelection'));
 		self::assertFalse(method_exists(RootLoadBranch::class, 'getLoader'));
 		self::assertFalse(method_exists(RootLoadBranch::class, 'returnsMany'));
-		self::assertFalse(method_exists(RelationLoadBranch::class, 'addPublicColumn'));
-		self::assertFalse(method_exists(RelationLoadBranch::class, 'getRootNode'));
+		self::assertFalse(method_exists(Load::class, 'addPublicColumn'));
+		self::assertFalse(method_exists(Load::class, 'getRootNode'));
 		self::assertFalse(method_exists(LoadBranch::class, 'setRootFieldResolver'));
 	}
 
@@ -192,13 +193,13 @@ final class QueryArchitectureTest extends TestCase
 		self::assertFalse(method_exists(LoadRuntime::class, 'getChildBranches'));
 		self::assertFalse(method_exists(LoadRuntime::class, 'registerChildBranches'));
 		self::assertFalse(method_exists(LoaderInterface::class, 'loadData'));
-		self::assertSame(Closure::class, (new ReflectionMethod(LoadRuntime::class, 'continueWith'))->getParameters()[1]->getType()?->getName());
+		self::assertFalse(method_exists(LoadRuntime::class, 'continueWith'));
 	}
 
 	public function testLoadRuntimeUsesSynchronousTypedExecutionWithoutReflection(): void
 	{
 		$runtimeContents = (string) file_get_contents(dirname(__DIR__, 2) . '/src/Query/Relation/LoadRuntime.php');
-		$branchContents = (string) file_get_contents(dirname(__DIR__, 2) . '/src/Query/Relation/RelationLoadBranch.php');
+		$branchContents = (string) file_get_contents(dirname(__DIR__, 2) . '/src/Query/Relation/Load.php');
 		$exceptionContents = (string) file_get_contents(dirname(__DIR__, 2) . '/src/Query/Exception/LoadRuntimeException.php');
 
 		self::assertStringNotContainsString('ReflectionMethod', $runtimeContents);
@@ -220,12 +221,12 @@ final class QueryArchitectureTest extends TestCase
 		self::assertStringNotContainsString('multipleNextPasses', $exceptionContents);
 	}
 
-	public function testRuntimeBranchScopedServicesReceiveRelationLoadBranchExplicitly(): void
+	public function testRuntimeBranchScopedServicesReceiveLoadExplicitly(): void
 	{
-		self::assertSame(RelationLoadBranch::class, (new ReflectionMethod(LoadRuntime::class, 'setQueryContext'))->getParameters()[0]->getType()?->getName());
-		self::assertSame(RelationLoadBranch::class, (new ReflectionMethod(LoadRuntime::class, 'getQueryRelation'))->getParameters()[0]->getType()?->getName());
-		self::assertSame(RelationLoadBranch::class, (new ReflectionMethod(LoadRuntime::class, 'execute'))->getParameters()[0]->getType()?->getName());
-		self::assertSame(RelationLoadBranch::class, (new ReflectionMethod(LoadRuntime::class, 'selectAuxiliaryColumn'))->getParameters()[0]->getType()?->getName());
+		self::assertSame(Load::class, (new ReflectionMethod(LoadSql::class, 'map'))->getParameters()[1]->getType()?->getName());
+		self::assertSame(Load::class, (new ReflectionMethod(LoadSql::class, 'getQueryRelation'))->getParameters()[0]->getType()?->getName());
+		self::assertSame(LoadBranch::class, (new ReflectionMethod(LoadSql::class, 'extract'))->getParameters()[0]->getType()?->getName());
+		self::assertSame(Load::class, (new ReflectionMethod(LoadSql::class, 'selectAuxiliaryColumn'))->getParameters()[0]->getType()?->getName());
 	}
 
 	public function testRuntimeDoesNotStoreActiveBranchIdentityInternally(): void
@@ -260,7 +261,7 @@ final class QueryArchitectureTest extends TestCase
 			'recordIdentity',
 			'promotionPath',
 		] as $method) {
-			self::assertFalse(method_exists(RelationLoadBranch::class, $method), $method);
+			self::assertFalse(method_exists(Load::class, $method), $method);
 		}
 
 		self::assertFalse(method_exists(RootLoadBranch::class, 'buildOutputRecords'));
@@ -287,8 +288,8 @@ final class QueryArchitectureTest extends TestCase
 		self::assertFileExists($relationDir . '/FetchMapping.php');
 		self::assertFileExists($relationDir . '/ResultRecord.php');
 		self::assertFileExists($relationDir . '/KeyEncoder.php');
-		self::assertFileExists($relationDir . '/RowCollectorInterface.php');
-		self::assertFileExists($relationDir . '/KeyPairCollector.php');
+		self::assertFileDoesNotExist($relationDir . '/RowCollectorInterface.php');
+		self::assertFileDoesNotExist($relationDir . '/KeyPairCollector.php');
 		self::assertFileDoesNotExist($relationDir . '/ColumnIndex.php');
 		self::assertFileDoesNotExist($relationDir . '/ColumnEntry.php');
 		self::assertFileDoesNotExist($relationDir . '/ColumnRole.php');
@@ -299,7 +300,7 @@ final class QueryArchitectureTest extends TestCase
 		self::assertDirectoryDoesNotExist(dirname(__DIR__, 2) . '/src/Query/Result/Parser');
 
 		foreach (['correlateBy', 'correlateBySqlColumns', 'attachRecord', 'getReferenceValues', 'setJoinedAttachment'] as $caseSpecificMethod) {
-			self::assertFalse(method_exists(RelationLoadBranch::class, $caseSpecificMethod), $caseSpecificMethod);
+			self::assertFalse(method_exists(Load::class, $caseSpecificMethod), $caseSpecificMethod);
 		}
 	}
 
@@ -434,7 +435,7 @@ final class QueryArchitectureTest extends TestCase
 		] as $path) {
 			$contents = (string) file_get_contents($path);
 
-			self::assertStringContainsString('collectWith(', $contents, $path);
+			self::assertStringContainsString('->getRows()', $contents, $path);
 			self::assertStringNotContainsString('sqlAliases(', $contents, $path);
 			self::assertStringNotContainsString('getExpression()->getField()->getName()', $contents, $path);
 		}
@@ -563,7 +564,7 @@ final class QueryArchitectureTest extends TestCase
 
 	public function testBranchOutputShapingUsesRelationCardinalityInsteadOfParserCollectionChecks(): void
 	{
-		$relationBranchContents = (string) file_get_contents(dirname(__DIR__, 2) . '/src/Query/Relation/RelationLoadBranch.php');
+		$relationBranchContents = (string) file_get_contents(dirname(__DIR__, 2) . '/src/Query/Relation/Load.php');
 		$rootBranchContents = (string) file_get_contents(dirname(__DIR__, 2) . '/src/Query/Relation/RootLoadBranch.php');
 
 		self::assertStringContainsString('returnsMany(', $relationBranchContents);
@@ -592,7 +593,7 @@ final class QueryArchitectureTest extends TestCase
 			],
 			[
 				'/src/Query/Relation/Loader/',
-				'/src/Query/Relation/RelationLoadBranch.php',
+				'/src/Query/Relation/Load.php',
 			],
 			[
 				'HasOneRelation',

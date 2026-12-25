@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace ON\Data\Query\Relation\Loader;
 
+use Closure;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\Definition\Relation\RelationSchema;
 use ON\Data\Query\Exception\RelationLoaderException;
@@ -11,12 +12,10 @@ use ON\Data\Query\Join;
 use ON\Data\Query\JoinType;
 use ON\Data\Query\QuerySourceInterface;
 use ON\Data\Query\Relation\KeyEncoder;
-use ON\Data\Query\Relation\LoadRuntime;
+use ON\Data\Query\Relation\Load;
 use ON\Data\Query\Relation\LoadStrategy;
 use ON\Data\Query\Relation\RelationKeyQuery;
-use ON\Data\Query\Relation\RelationLoadBranch;
 use ON\Data\Query\Relation\RelationRef;
-use ON\Data\Query\Relation\ResultRecord;
 use ON\Data\Query\SelectQuery;
 use function ON\Data\Query\x;
 
@@ -26,12 +25,13 @@ final class M2MLoader extends AbstractLoader
 
 	private const DERIVED_ALIAS = '__ondata_limited_many_to_many';
 
-	public function load(RelationLoadBranch $branch, LoadRuntime $runtime): void
+	public function fetch(Load $branch): ?Closure
 	{
-		$relation = $branch->getRelationRef();
+		$runtime = $branch->sql;
+		$relation = $branch->selection;
 		$this->assertSupportedRelationConstraints($relation);
 
-		if ($runtime->getLoadStrategy($branch) === LoadStrategy::JOIN) {
+		if ($runtime->strategy($branch) === LoadStrategy::JOIN) {
 			throw RelationLoaderException::joinedLoadingNotImplemented($relation);
 		}
 
@@ -39,9 +39,9 @@ final class M2MLoader extends AbstractLoader
 		$parentToThrough = $toPivot->keys;
 		$throughToTarget = $toTarget->keys;
 
-		$query = $runtime->createQuery($toTarget->target);
+		$query = $runtime->query($toTarget->target);
 		$throughSource = $this->joinThrough($relation, $query, $toTarget);
-		$runtime->setQueryContext($branch, $query, $query);
+		$runtime->map($query, $branch);
 
 		$readItem = $runtime->mapIntermediate($branch, $relation->getDefinition(), $throughSource);
 		$throughCollection = $toPivot->target;
@@ -50,41 +50,41 @@ final class M2MLoader extends AbstractLoader
 			: null;
 		$parentFields = $parentToThrough->getLeftFields();
 		$ownerFields = $parentToThrough->getRightFields();
-		$runtime->collectWith(
-			$branch,
-			static function (RelationLoadBranch $branch, array $row) use ($readItem, $itemSource, $parentFields, $ownerFields): ?ResultRecord {
-				$pivot = $readItem($row);
-				$record = $branch->ingestRecord($branch->extractRow($row));
-				if ($record === null) {
-					return null;
-				}
+		$branch->save(self::class, [$readItem, $itemSource, $parentFields, $ownerFields]);
+		$branch->store->observations->observeKeys($branch, $parentFields, $throughToTarget->getRightFields());
 
-				$tuple = KeyEncoder::extractTuple($ownerFields, $pivot);
-				if ($tuple === null) {
-					return $record;
-				}
-
-				$item = $itemSource === null ? $record : $branch->occurrence($record, $itemSource, $pivot, $row);
-				foreach ($branch->getParent()->findRecordsByKey($parentFields, $tuple) as $owner) {
-					$branch->attach($owner, $item, $pivot);
-				}
-
-				return $record;
-			},
-		);
-
-		$runtime->observeKeys($branch, $parentFields, $throughToTarget->getRightFields());
-
-		$runtime->continueWith($branch, function (RelationLoadBranch $branch, LoadRuntime $runtime) use ($throughSource, $parentToThrough, $itemSource): void {
+		return function (Load $branch) use ($throughSource, $parentToThrough, $itemSource): void {
 			$this->executeSeparateByReferences(
 				$branch,
-				$runtime,
 				$parentToThrough,
 				rightSource: static fn () => $throughSource,
 				finalize: $this->prepareCollectionQuery($branch, $parentToThrough, self::DERIVED_ALIAS, $throughSource),
 				observeSliceCollection: $itemSource?->getCollection(),
 			);
-		});
+		};
+	}
+
+	public function load(Load $branch): void
+	{
+		[$readItem, $itemSource, $parentFields, $ownerFields] = $branch->get(self::class);
+		foreach ($branch->getRows() as $row) {
+			$pivot = $readItem($row);
+			$record = $branch->ingestRecord($branch->sql->extract($branch, $row));
+			if ($record === null) {
+				continue;
+			}
+
+			$tuple = KeyEncoder::extractTuple($ownerFields, $pivot);
+			if ($tuple === null) {
+				continue;
+			}
+
+			$item = $itemSource === null ? $record : $branch->occurrence($record, $itemSource, $pivot, $row);
+			foreach ($branch->parent->findRecordsByKey($parentFields, $tuple) as $owner) {
+				$branch->attach($owner, $item, $pivot);
+			}
+
+		}
 	}
 
 	public function join(RelationRef $relation): QuerySourceInterface

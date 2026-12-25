@@ -2,7 +2,7 @@
 
 ## Custom relation loaders
 
-Implement only `LoaderInterface::load()` for external data. Move SQL operations to `SqlLoaderInterface` or extend `AbstractLoader`. Pass the default strategy to `$runtime->getLoadStrategy($branch, LoadStrategy::JOIN)` if needed. The default is separate loading. Replace inherited unfiltered joins with an explicit [relation rule](docs/query/relation-loading.md#custom-loaders). Declare structural equivalence only for key-based loaders. Other loaders should report coverage through `$branch->setCoverage()` and can implement `RecordNavigator` for in-memory reads.
+Implement both `fetch(Load $load): ?Closure` and `load(Load $load): void`. Return deferred work from `fetch()` and replace row collectors with iteration over `$load->getRows()`. Submit logical fields with `$load->store->put($load, $fields)`. Conflicting values, mismatched owners or targets and multiple singular matches now fail the read. Move SQL operations to `SqlLoaderInterface` or extend `AbstractLoader`. Pass the default strategy to `$load->sql->strategy($load, LoadStrategy::JOIN)` if needed. The default is separate loading. Replace inherited unfiltered joins with an explicit [relation rule](docs/query/relation-loading.md#custom-loaders). Declare structural equivalence only for key-based loaders. Other loaders should report coverage through `$load->setCoverage()` and can implement `RecordNavigator` for in-memory reads.
 
 ## Query projections
 

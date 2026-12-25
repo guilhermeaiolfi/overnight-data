@@ -223,7 +223,7 @@ Each user gets up to three distinct posts.
 
 For direct field sorts, `DENSE_RANK()` gives all SQL copies of an item the same position. The loader folds those copies during attachment. For a joined sort or expression, values can vary across copies. An inner `ROW_NUMBER()` picks the first row of each item before the outer window numbers the page. Both plans keep the owner filter inside the windowed query and reuse the plan across owner batches. `RelationRef::hasPagination()` includes an explicit `offset(0)`, which still marks the selection as partial.
 
-Built-in `M2M` loading and correlated subqueries both start from the target and require a matching through row. A missing or scoped-out target leaves the owner with an empty list in a separate load. Flat joins start from the owner and preserve it with left joins when the relation is nullable or either collection is scoped. `LoadRuntime::mapIntermediate()` binds the through join to its exact structural step. `FetchMapping` allocates SQL aliases for the identity and paired logical keys of each source independently. Selecting a field several times reuses its SQL column.
+Built-in `M2M` loading and correlated subqueries both start from the target and require a matching through row. A missing or scoped-out target leaves the owner with an empty list in a separate load. Flat joins start from the owner and preserve it with left joins when the relation is nullable or either collection is scoped. `LoadSql::mapIntermediate()` binds the through join to its exact structural step. `FetchMapping` allocates SQL aliases for the identity and paired logical keys of each source independently. Selecting a field several times reuses its SQL column.
 
 The collector reads each order item's logical values, correlates its owner and attaches a `ResultOccurrence` pointing to the shared product whenever the order item has identity. Only requested fields appear in the output.
 
@@ -245,25 +245,28 @@ For `fetchOne()` with a custom joined to-many branch in the root SQL query, the 
 
 ### Custom loaders
 
-`LoaderInterface` requires just `load()`. A loader can attach logical values from another service and still use ordinary SQL descendants. During setup request any extra owner fields. In the continuation, `getRequiredFieldNames()` includes selected logical fields, computed inputs and keys required by descendants.
+`fetch(Load $load): ?Closure` prepares the read before any SQL runs. Return a closure for work that needs the parent records. Each closure receives the same level and can return the next closure. The engine calls `load(Load $load): void` once per ready batch, even when empty.
 
 ```php
-public function load(RelationLoadBranch $branch, LoadRuntime $runtime): void
+public function fetch(Load $load): ?Closure
 {
-    $parent = $branch->getParent();
-    $parent->requireFields(['id']);
-    $runtime->continueWith($branch, function () use ($parent, $branch) {
-        $fields = $branch->getRequiredFieldNames();
-        foreach ($parent->getRecords() as $owner) {
-            $items = $this->catalog->items($owner->values['id'], $fields);
-            foreach ($items as $values) {
-                $parent->attachChild($owner, $branch, new ResultRecord($values));
-            }
-            $branch->setCoverage(RelationLoadKnowledge::Partial, $owner);
-        }
-    });
+    $load->reserveRows();
+
+    return function (Load $load): void {
+        $ids = $load->store->references($load);
+        $load->setRows($ids === [] ? [] : $this->catalog->items($ids, $load->getRequiredFieldNames()));
+    };
+}
+
+public function load(Load $load): void
+{
+    foreach ($load->getRows() as $fields) {
+        $load->store->put($load, $fields);
+    }
 }
 ```
+
+Only rows inherit. The nearest supplied input wins, including an empty iterable. A reserved input must be filled before loading. Use `save()`, `has()` and `get()` for execution-local information. Access another level explicitly with `$load->parent->get('catalog')`. Submit declared logical fields in canonical PHP. A fragment needs an identity. Supply `owner: $owner` from `$load->parent->getRecords()` when there is no structural pairing. Declared links are checked on attachment.
 
 Report coverage for an owner even when the list is empty. Omit the owner to set a branch default. An undeclared custom result has `Unknown` coverage. `Full` means all matches for the relation. Filters, paging and restricted scopes cap that claim at `Partial`. Only report a collection slice through `observeSlice()` when the corresponding underlying records are known. A complete list of featured products can still be a partial list of products.
 
@@ -271,7 +274,8 @@ Report coverage for an owner even when the list is empty. Omit the owner to set 
 
 Declare `public const bool FOLLOWS_KEYS = true` only when the declared links fully describe the relation. This enables key-based navigation, inverse inference on a single unrestricted link and the ordinary completeness default. A loader that truncates results must report reduced coverage. See [custom loaders and navigation](../../tests/ORM/Relation/SessionRelationMetadataTest.php) and [SQL descendants of custom rows](../../tests/Query/LoadRuntimeLifecycleTest.php).
 
-In a custom loader, use `load()` to configure query context (`$runtime->setQueryContext()`), row collection (`$runtime->collectWith($branch, ...)` accepting any `RowCollectorInterface` or closure — e.g. `KeyPairCollector` for standard FK matching), and required fields (`requireFields()`). Joined attachment is derived automatically whenever a branch shares its parent's query. Register deferred work with `$runtime->continueWith($branch, $this->loadData(...))`. The callback runs once after the parent rows are ingested and before the runtime visits the branch's descendants. It can call `$runtime->execute($branch, $query, $collector)` (for one or many queries, with an optional per-query collector override) or `$runtime->ingest($branch, $rows, $collector)` for non-SQL sources. Registration of `continueWith()` is optional for joined branches. Dynamic loaders may omit `setQueryContext()` when they register `continueWith()`, populating any descendant-requested fields (`$branch->getRequiredFieldNames()`) on stored or attached `ResultRecord`s; descendants whose default strategy is `JOIN` automatically fall back to `SEPARATE_QUERY` under a query-less parent, while an explicit `->join()` override is rejected with `RelationLoaderException`.
+Use `$load->sql->join($load)` for an inherited SQL join. For a separate statement, create `$query = $load->sql->query($load->getCollection())` and call `$load->sql->map($query, $load)` during preparation. This reserves local input and lets descendants extend the query. After correlation, call `$load->setRows($load->sql->rows($query))`. `AbstractLoader::load()` extracts each level's fields and ignores missing optional joins. SQL descendants of queryless parents default to separate loading. An explicit unsupported join fails.
+
 
 ## Batch size and separate-query correlation
 

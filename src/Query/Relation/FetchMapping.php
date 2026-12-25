@@ -60,7 +60,7 @@ final class FetchMapping
 	private array $itemExpressions = [];
 
 	/** @return array<string, mixed> */
-	public function itemExpressions(RelationLoadBranch $branch, array $row): array
+	public function itemExpressions(Load $branch, array $row): array
 	{
 		$values = [];
 		foreach ($this->itemExpressions[spl_object_id($branch)] ?? [] as $path => $alias) {
@@ -290,7 +290,7 @@ final class FetchMapping
 		if ($sourcePath !== []) {
 			$child = $this->loadedToOneChild($branch, $sourcePath);
 
-			if ($child instanceof RelationLoadBranch) {
+			if ($child instanceof Load) {
 				$child->requireFields([$fieldName]);
 				$this->pathBindings[spl_object_id($branch)][$path] = [
 					'valueKey' => $fieldName,
@@ -389,7 +389,7 @@ final class FetchMapping
 			return;
 		}
 
-		if ($branch instanceof RelationLoadBranch && AggregateExpression::containsAggregateAtCurrentLevel($expression)) {
+		if ($branch instanceof Load && AggregateExpression::containsAggregateAtCurrentLevel($expression)) {
 			throw UnsupportedQueryException::forReason('A grouped aggregate cannot supply a per-item value.');
 		}
 
@@ -423,9 +423,9 @@ final class FetchMapping
 	}
 
 	/** @param list<string> $required Logical correlation and observation inputs. */
-	public function bindIntermediate(RelationLoadBranch $branch, RelationInterface $role, QuerySourceInterface $source, array $required): string
+	public function bindIntermediate(Load $branch, RelationInterface $role, QuerySourceInterface $source, array $required): string
 	{
-		$path = $branch->getRelationRef()->getRelationPath();
+		$path = $branch->selection->getRelationPath();
 		$sourceKey = FieldNode::sourcePathKey($path->sourcePath($role));
 		$id = spl_object_id($branch);
 		if (! $path->isIntermediate($role) || $source->getQuery() !== $branch->getQuery() || isset($this->sources[$id][$sourceKey])) {
@@ -467,7 +467,7 @@ final class FetchMapping
 
 		$target = $branch->getQueryLocalRelation() ?? $branch->getQuery();
 		$source = SourceMap::of($projection, $target)->remap($source);
-		if ($source instanceof RelationRef && $source->hasJoinedSource()) {
+		if ($source instanceof RelationRef && ($source->hasJoinedSource() || $target instanceof RelationRef)) {
 			return $source->getJoinedSource();
 		}
 
@@ -479,7 +479,7 @@ final class FetchMapping
 	 *
 	 * @param list<string> $relativePath
 	 */
-	private function loadedToOneChild(LoadBranch $parent, array $relativePath): ?RelationLoadBranch
+	private function loadedToOneChild(LoadBranch $parent, array $relativePath): ?Load
 	{
 		if ($relativePath === []) {
 			return null;
@@ -492,8 +492,8 @@ final class FetchMapping
 
 			foreach ($current->getChildren() as $child) {
 				if (
-					$child->getRelationRef()->getName() === $segment
-					&& $child->getRelationRef()->isSelected()
+					$child->selection->getName() === $segment
+					&& $child->selection->isSelected()
 				) {
 					$next = $child;
 
@@ -501,14 +501,14 @@ final class FetchMapping
 				}
 			}
 
-			if (! $next instanceof RelationLoadBranch || $next->returnsMany()) {
+			if (! $next instanceof Load || $next->returnsMany()) {
 				return null;
 			}
 
 			$current = $next;
 		}
 
-		return $current instanceof RelationLoadBranch ? $current : null;
+		return $current instanceof Load ? $current : null;
 	}
 
 	private function recordExpression(SelectQuery $query, string $sqlAlias, ValueExpressionInterface $expression): void

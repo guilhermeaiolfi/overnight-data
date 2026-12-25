@@ -4,51 +4,50 @@ declare(strict_types=1);
 
 namespace ON\Data\Query\Relation\Loader;
 
-use ON\Data\Query\Relation\LoadRuntime;
+use Closure;
+use ON\Data\Query\Relation\Load;
 use ON\Data\Query\Relation\LoadStrategy;
-use ON\Data\Query\Relation\RelationLoadBranch;
 
 abstract class AbstractSingularLoader extends AbstractLoader
 {
 	public const bool FOLLOWS_KEYS = true;
 
-	public function load(RelationLoadBranch $branch, LoadRuntime $runtime): void
+	public function fetch(Load $branch): ?Closure
 	{
-		$relation = $branch->getRelationRef();
+		$runtime = $branch->sql;
+		$relation = $branch->selection;
 
 		if (
-			$runtime->getLoadStrategy($branch, LoadStrategy::JOIN) === LoadStrategy::SEPARATE_QUERY
+			$runtime->strategy($branch, LoadStrategy::JOIN) === LoadStrategy::SEPARATE_QUERY
 			|| ($relation->getStrategy() === null && $relation->getConditions() !== [])
 		) {
-			$this->configureSeparateQuery($branch, $runtime, $this->loadData(...));
-
-			return;
+			return $this->configureSeparateQuery($branch, $this->loadData(...));
 		}
 
 		$this->assertNoJoinedSelectionOptions($branch);
-		$queryRelation = $runtime->getQueryRelation($branch);
-		$source = $this->join($queryRelation);
-		$runtime->setQueryContext($branch, $queryRelation->getQuery(), $source, $queryRelation);
-		$this->collectByKeyPairing($branch, $runtime);
-		if ($runtime->isObserving() && $this->observesTargetSlice()) {
-			$runtime->continueWith($branch, $this->observeJoinedSlices(...));
+		$runtime->join($branch);
+		$this->requireKeys($branch);
+		if ($branch->store->observations->isObserving() && $this->observesTargetSlice()) {
+			return $this->observeJoinedSlices(...);
 		}
+
+		return null;
 	}
 
-	private function observeJoinedSlices(RelationLoadBranch $branch, LoadRuntime $runtime): void
+	private function observeJoinedSlices(Load $branch): void
 	{
-		$pairing = $branch->getRelationRef()->getRelationPath()->ownerKeyPairing();
-		$references = $branch->getParent()->getDistinctKeyValues($pairing->getLeftFields());
-		$this->observeSlicesByReferences($branch, $runtime, $pairing, $branch->getCollection(), $references);
+		$pairing = $branch->selection->getRelationPath()->ownerKeyPairing();
+		$references = $branch->parent->getDistinctKeyValues($pairing->getLeftFields());
+		$this->observeSlicesByReferences($branch, $pairing, $branch->getCollection(), $references);
 	}
 
-	protected function loadData(RelationLoadBranch $branch, LoadRuntime $runtime): void
+	protected function loadData(Load $branch): void
 	{
+
 		$this->applySeparateQueryOptions($branch);
 		$this->executeSeparateByReferences(
 			$branch,
-			$runtime,
-			$branch->getRelationRef()->getRelationPath()->ownerKeyPairing(),
+			$branch->selection->getRelationPath()->ownerKeyPairing(),
 			observeSliceCollection: $this->observesTargetSlice() ? $branch->getCollection() : null,
 		);
 	}

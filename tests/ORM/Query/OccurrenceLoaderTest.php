@@ -4,16 +4,15 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\ORM\Query;
 
+use Closure;
 use InvalidArgumentException;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\Definition\Relation\RelationCardinality;
 use ON\Data\ORM\Persistence\Session;
+use ON\Data\Query\Relation\Load;
 use ON\Data\Query\Relation\Loader\AbstractLoader;
-use ON\Data\Query\Relation\LoadRuntime;
 use ON\Data\Query\Relation\RelationKeyQuery;
-use ON\Data\Query\Relation\RelationLoadBranch;
-use ON\Data\Query\Relation\ResultRecord;
 use ON\Database\Database;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\Attributes\TestWith;
@@ -24,6 +23,14 @@ use stdClass;
 #[RequiresPhpExtension('pdo_sqlite')]
 final class OccurrenceLoaderTest extends TestCase
 {
+	public function testEnrichmentKeepsProjectionColumnsOffTheCanonicalRecord(): void
+	{
+		[$posts] = $this->fixture();
+		$tags = $posts->tags;
+		$tags->select($tags->creator->name->as('created.by'));
+		self::assertSame(['Ada', 'Ada'], array_column($posts->fetchAll()[0]['tags'], 'created.by'));
+	}
+
 	public function testFreshTargetsShareSeparateDescendantsAndKeepDistinctLinks(): void
 	{
 		[$posts] = $this->fixture();
@@ -165,22 +172,31 @@ final class FirstTagRelation extends M2MRelation
 /** Read in link order, building a fresh destination for every row. */
 final class OrderedTagLoader extends AbstractLoader
 {
-	public function load(RelationLoadBranch $branch, LoadRuntime $runtime): void
+	public function fetch(Load $branch): ?Closure
 	{
-		$role = $branch->getRelationRef()->getDefinition();
+		$runtime = $branch->sql;
+		$role = $branch->selection->getDefinition();
 		$links = $role->getRelationPath()->resolveStep(0);
 		$tags = $role->getRelationPath()->resolveStep(1);
-		$query = $runtime->createQuery($links->target);
+		$query = $runtime->query($links->target);
 		$query->orderBy($query->position->asc());
 		$target = $query->join($tags->target);
 		RelationKeyQuery::addJoinConditions($tags->keys, $target, $query);
-		$runtime->setQueryContext($branch, $query, $target);
+		$runtime->map($query, $branch, $target);
 		$read = $runtime->mapIntermediate($branch, $role, $query);
 		$source = $branch->sourceAt($role);
 		$fault = $role->getMetadata('fault');
-		$runtime->collectWith($branch, static function (RelationLoadBranch $branch, array $row) use ($read, $source, $fault): ResultRecord {
+		$branch->save(self::class, [$read, $source, $fault]);
+
+		return fn () => $this->executeSeparateByReferences($branch, $links->keys);
+	}
+
+	public function load(Load $branch): void
+	{
+		[$read, $source, $fault] = $branch->get(self::class);
+		foreach ($branch->getRows() as $row) {
 			$link = $read($row);
-			$values = $branch->extractRow($row);
+			$values = $branch->sql->extract($branch, $row);
 			$branch->ingestRecord(['id' => $values['id']]);
 			$record = $branch->ingestRecord($values);
 			if ($fault === 'target') {
@@ -189,16 +205,13 @@ final class OrderedTagLoader extends AbstractLoader
 				$field = $fault === 'alias' ? 'label' : $fault;
 				$branch->ingestRecord(['id' => 10, $field => null]);
 			}
-			$parent = $branch->getParent();
+			$parent = $branch->parent;
 			foreach ($parent->findRecordsByKey(['id'], [$link['postId']]) as $post) {
 				if (! $branch->returnsMany() && $branch->members($post) !== null) {
 					continue;
 				}
 				$branch->attach($fault === 'owner' ? $parent->getRecords()[1] : $post, $branch->occurrence($record, $source, $link, $row));
 			}
-
-			return $record;
-		});
-		$runtime->continueWith($branch, fn () => $this->executeSeparateByReferences($branch, $runtime, $links->keys));
+		}
 	}
 }

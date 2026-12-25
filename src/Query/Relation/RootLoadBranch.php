@@ -6,14 +6,14 @@ namespace ON\Data\Query\Relation;
 
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Query\SelectQuery;
-use ON\Data\Record\ReadBatch;
 
 final class RootLoadBranch extends LoadBranch
 {
 	public function __construct(
 		private readonly SelectQuery $query,
+		?LoadRuntime $runtime = null,
 	) {
-		parent::__construct(new ReadBatch());
+		parent::__construct(new LoadStore($runtime));
 		$this->setQueryContext($query, $query, null);
 	}
 

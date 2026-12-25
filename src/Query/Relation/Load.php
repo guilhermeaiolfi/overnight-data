@@ -15,16 +15,17 @@ use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RepresentationSource;
 
-final class RelationLoadBranch extends LoadBranch
+final class Load extends LoadBranch
 {
 	private ?RelationLoadKnowledge $coverage = null;
 
 	public function __construct(
-		private readonly RelationRef $relationRef,
-		private readonly LoadBranch $parent,
+		public readonly RelationRef $selection,
+		LoadBranch $parent,
 		private readonly LoaderInterface $loader,
+		public readonly LoadSql $sql,
 	) {
-		parent::__construct($parent->batch);
+		parent::__construct($parent->store, $parent);
 		$this->parent->addChild($this);
 	}
 
@@ -44,12 +45,12 @@ final class RelationLoadBranch extends LoadBranch
 	/** Validate the entire oriented path before publishing a placement. */
 	public function attach(ResultRecord $owner, ResultRecord|ResultOccurrence $item, array $unkeyed = [], ?RelationSchema $resolved = null): void
 	{
-		$name = $this->relationRef->getName();
+		$name = $this->selection->getName();
 		if (! $this->parent->contains($owner)) {
 			throw new RelationLoaderException("Foreign owner for '{$name}'.");
 		}
 		$target = $item instanceof ResultOccurrence ? $item->target : $item;
-		$path = $this->relationRef->getRelationPath();
+		$path = $this->selection->getRelationPath();
 		if ($path->destination !== null && ! $this->contains($target)) {
 			throw new RelationLoaderException("Foreign target for '{$name}'.");
 		}
@@ -68,7 +69,7 @@ final class RelationLoadBranch extends LoadBranch
 					if (! $item instanceof ResultOccurrence || $id === null || $item->identity !== KeyEncoder::encodeTuple($id)) {
 						throw new RelationLoaderException("Invalid item identity for '{$name}'.");
 					}
-					$this->batch->add($link->target, $right);
+					$this->store->batch->add($link->target, $right);
 				}
 			}
 			$this->assertMatch($link->keys, $left, $right);
@@ -91,7 +92,7 @@ final class RelationLoadBranch extends LoadBranch
 		$a = KeyEncoder::extractTuple($keys->getLeftFields(), $left);
 		$b = KeyEncoder::extractTuple($keys->getRightFields(), $right);
 		if ($a === null || $b === null || KeyEncoder::encodeTuple($a) !== KeyEncoder::encodeTuple($b)) {
-			throw new RelationLoaderException("Mismatched link for '{$this->relationRef->getName()}'.");
+			throw new RelationLoaderException("Mismatched link for '{$this->selection->getName()}'.");
 		}
 	}
 
@@ -110,18 +111,18 @@ final class RelationLoadBranch extends LoadBranch
 		$reported = $this->ownerCoverage[spl_object_id($owner)] ?? $this->coverage
 			?? ($this->loader::FOLLOWS_KEYS ? RelationLoadKnowledge::Full : RelationLoadKnowledge::Unknown);
 
-		return $reported === RelationLoadKnowledge::Full ? $this->relationRef->getLoadKnowledge() : $reported;
+		return $reported === RelationLoadKnowledge::Full ? $this->selection->getLoadKnowledge() : $reported;
 	}
 
-	public function getRelationRef(): RelationRef
+	public function getRelation(): RelationInterface
 	{
-		return $this->relationRef;
+		return $this->selection->getDefinition();
 	}
 
 	/** The structural source can identify an item even without selected fields. */
 	public function sourceAt(RelationInterface $role): ?RepresentationSource
 	{
-		$path = $this->relationRef->getRelationPath();
+		$path = $this->selection->getRelationPath();
 
 		return $this->getRepresentationSchema()->getSource($path->sourcePath($role));
 	}
@@ -144,12 +145,7 @@ final class RelationLoadBranch extends LoadBranch
 
 	public function getProjectionLevel(): RelationRef
 	{
-		return $this->relationRef;
-	}
-
-	public function getParent(): LoadBranch
-	{
-		return $this->parent;
+		return $this->selection;
 	}
 
 	public function getLoader(): LoaderInterface
@@ -159,7 +155,7 @@ final class RelationLoadBranch extends LoadBranch
 
 	public function getCollection(): CollectionInterface
 	{
-		return $this->relationRef->getCollection();
+		return $this->selection->getCollection();
 	}
 
 	public function isJoinedAttachment(): bool
@@ -171,6 +167,6 @@ final class RelationLoadBranch extends LoadBranch
 
 	public function returnsMany(): bool
 	{
-		return $this->relationRef->getDefinition()->getCardinality()->isMany();
+		return $this->selection->getDefinition()->getCardinality()->isMany();
 	}
 }

@@ -4,12 +4,12 @@ declare(strict_types=1);
 
 namespace ON\Data\Query\Relation\Loader;
 
+use Closure;
 use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Exception\RelationQueryException;
 use ON\Data\Query\QuerySourceInterface;
-use ON\Data\Query\Relation\LoadRuntime;
+use ON\Data\Query\Relation\Load;
 use ON\Data\Query\Relation\LoadStrategy;
-use ON\Data\Query\Relation\RelationLoadBranch;
 use ON\Data\Query\Relation\RelationRef;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Query\Sort\Sort;
@@ -20,11 +20,12 @@ final class FirstOfManyLoader extends AbstractLoader
 {
 	private const DERIVED_ALIAS = '__ondata_first_of_many';
 
-	public function load(RelationLoadBranch $branch, LoadRuntime $runtime): void
+	public function fetch(Load $branch): ?Closure
 	{
+		$runtime = $branch->sql;
 		$branch->setCoverage(RelationLoadKnowledge::Full);
-		$relationRef = $branch->getRelationRef();
-		$strategy = $runtime->getLoadStrategy($branch);
+		$relationRef = $branch->selection;
+		$strategy = $runtime->strategy($branch);
 
 		if ($strategy === LoadStrategy::JOIN) {
 			throw RelationLoaderException::firstOfManyJoinNotSupported($relationRef);
@@ -34,18 +35,18 @@ final class FirstOfManyLoader extends AbstractLoader
 			throw RelationLoaderException::firstOfManySelectionOrderByNotSupported($relationRef);
 		}
 
-		$this->configureSeparateQuery($branch, $runtime, $this->loadData(...));
+		return $this->configureSeparateQuery($branch, $this->loadData(...));
 	}
 
-	private function loadData(RelationLoadBranch $branch, LoadRuntime $runtime): void
+	private function loadData(Load $branch): void
 	{
+
 		$this->applySeparateQueryConditions($branch);
-		$pairing = $branch->getRelationRef()->getRelationPath()->ownerKeyPairing();
+		$pairing = $branch->selection->getRelationPath()->ownerKeyPairing();
 		$partitioned = new PartitionedRelationQuery($branch->getQuery(), $pairing->getRightFields(), self::DERIVED_ALIAS);
 		$first = $partitioned->first($this->deterministicOrder($branch));
 		$this->executeSeparateByReferences(
 			$branch,
-			$runtime,
 			$pairing,
 			finalize: static fn (): SelectQuery => $first,
 		);
@@ -62,9 +63,9 @@ final class FirstOfManyLoader extends AbstractLoader
 	}
 
 	/** @return list<Sort> */
-	private function deterministicOrder(RelationLoadBranch $branch): array
+	private function deterministicOrder(Load $branch): array
 	{
-		$relationRef = $branch->getRelationRef();
+		$relationRef = $branch->selection;
 		$definition = $relationRef->getDefinition();
 		$orderBy = $definition->getOrderBy();
 

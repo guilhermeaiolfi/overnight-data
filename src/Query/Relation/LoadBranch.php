@@ -6,16 +6,121 @@ namespace ON\Data\Query\Relation;
 
 use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Query\Exception\LoadRuntimeException;
 use ON\Data\Query\QuerySourceInterface;
 use ON\Data\Query\SelectQuery;
 use function ON\Data\Record\expandFieldAliases;
-use ON\Data\Record\ReadBatch;
 use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RepresentationSchema;
 
 abstract class LoadBranch
 {
+	/** @var array<string, mixed> */
+	private array $saved = [];
+
+	private ?array $rows = null;
+	private bool $reserved = false;
+	private ?iterable $batches = null;
+
+	public function save(string $key, mixed $value): void
+	{
+		$this->saved[$key] = $value;
+	}
+
+	public function has(string $key): bool
+	{
+		return array_key_exists($key, $this->saved);
+	}
+
+	public function get(string $key): mixed
+	{
+		return $this->has($key) ? $this->saved[$key] : throw new LoadRuntimeException("Missing '{$key}' on {$this->label()}.");
+	}
+
+	public function setRows(iterable $rows): void
+	{
+		$this->rows = is_array($rows) ? $rows : iterator_to_array($rows, false);
+		$this->batches = null;
+	}
+
+	public function getRows(): iterable
+	{
+		for ($level = $this; $level !== null; $level = $level->parent) {
+			if ($level->rows !== null) {
+				return $level->rows;
+			}
+			if ($level->reserved) {
+				throw new LoadRuntimeException("Unfinished input for {$level->label()}.");
+			}
+		}
+
+		throw new LoadRuntimeException("No input for {$this->label()}.");
+	}
+
+	public function label(): string
+	{
+		return $this instanceof Load ? $this->selection->getPathKey() : $this->getCollection()->getName();
+	}
+
+	public function reserveRows(): void
+	{
+		$this->reserved = true;
+	}
+
+	/** @param iterable<iterable> $batches */
+	public function setBatches(iterable $batches): void
+	{
+		$this->reserved = true;
+		$this->batches = $batches;
+	}
+
+	/** @internal */
+	public function hasInput(): bool
+	{
+		return $this->reserved || $this->rows !== null;
+	}
+
+	/** @internal */
+	public function batches(): iterable
+	{
+		if ($this->batches === null) {
+			if ($this->reserved && $this->rows === null) {
+				throw new LoadRuntimeException("Unfinished input for {$this->label()}.");
+			}
+			yield;
+
+			return;
+		}
+
+		$empty = true;
+		$batches = $this->batches;
+		foreach ($batches as $rows) {
+			$empty = false;
+			$this->setRows($rows);
+			yield;
+			$this->rows = null;
+			unset($rows);
+		}
+		if ($empty) {
+			$this->setRows([]);
+			yield;
+		}
+	}
+
+	/** @internal */
+	public function releaseRows(): void
+	{
+		$this->rows = $this->batches = null;
+	}
+
+	/** @internal */
+	public function clearInput(): void
+	{
+		$this->releaseRows();
+		$this->saved = [];
+	}
+
 	private ?SelectQuery $query = null;
 
 	private ?QuerySourceInterface $source = null;
@@ -23,7 +128,7 @@ abstract class LoadBranch
 	private ?RelationRef $queryLocalRelation = null;
 
 	/**
-	 * @var list<RelationLoadBranch>
+	 * @var list<Load>
 	 */
 	private array $children = [];
 
@@ -49,8 +154,10 @@ abstract class LoadBranch
 	/** @var array<int, true> */
 	private array $storedRecordIds = [];
 
-	protected function __construct(protected readonly ReadBatch $batch)
-	{
+	protected function __construct(
+		public readonly LoadStore $store,
+		public readonly ?LoadBranch $parent = null,
+	) {
 	}
 
 	/**
@@ -109,6 +216,11 @@ abstract class LoadBranch
 	public function extractRow(array $sqlRow): array
 	{
 		return $this->getFetchMapping()->extractRow($this, $sqlRow);
+	}
+
+	public function getRelation(): ?RelationInterface
+	{
+		return null;
 	}
 
 	abstract public function getCollection(): CollectionInterface;
@@ -193,7 +305,7 @@ abstract class LoadBranch
 	}
 
 	/**
-	 * @return list<RelationLoadBranch>
+	 * @return list<Load>
 	 */
 	public function getChildren(): array
 	{
@@ -205,7 +317,7 @@ abstract class LoadBranch
 	{
 		$coverage = [];
 		foreach ($this->children as $child) {
-			$coverage[$child->getRelationRef()->getName()] = $child->coverage($owner);
+			$coverage[$child->selection->getName()] = $child->coverage($owner);
 		}
 
 		return $coverage;
@@ -236,14 +348,16 @@ abstract class LoadBranch
 		if (KeyEncoder::extractTuple($collection->getPrimaryKey(), $fields) === null) {
 			return null;
 		}
-		$slot = $this->batch->add($collection, $fields);
+		$slot = $this->store->batch->add($collection, $fields);
 		if (isset($this->placements[$slot])) {
-			$this->recordIndexCounts = $this->recordIndexes = [];
+			if ($extras !== []) {
+				$this->placements[$slot]->mergeProjection($extras);
+			}
 
 			return $this->placements[$slot];
 		}
 
-		return $this->placements[$slot] = $this->register(new ResultRecord($extras, batch: $this->batch, slot: $slot));
+		return $this->placements[$slot] = $this->register(new ResultRecord($extras, batch: $this->store->batch, slot: $slot));
 	}
 
 	/**
@@ -318,10 +432,10 @@ abstract class LoadBranch
 		return $this->recordIndexes[$indexKey][KeyEncoder::encodeTuple($values)] ?? [];
 	}
 
-	public function child(string $name): RelationLoadBranch
+	public function child(string $name): Load
 	{
 		foreach ($this->children as $child) {
-			if ($child->getRelationRef()->getName() === $name) {
+			if ($child->selection->getName() === $name) {
 				return $child;
 			}
 		}
@@ -329,7 +443,7 @@ abstract class LoadBranch
 		throw new LogicException("Unknown child '{$name}'.");
 	}
 
-	protected function addChild(RelationLoadBranch $child): void
+	protected function addChild(Load $child): void
 	{
 		$this->children[] = $child;
 	}

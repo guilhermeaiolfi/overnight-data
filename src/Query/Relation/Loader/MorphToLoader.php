@@ -4,43 +4,50 @@ declare(strict_types=1);
 
 namespace ON\Data\Query\Relation\Loader;
 
+use Closure;
 use ON\Data\Definition\Relation\RelationSchemaResolverInterface;
 use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Relation\KeyEncoder;
-use ON\Data\Query\Relation\LoadRuntime;
+use ON\Data\Query\Relation\Load;
+use ON\Data\Query\Relation\LoadSql;
 use ON\Data\Query\Relation\LoadStrategy;
 use ON\Data\Query\Relation\RelationKeyQuery;
-use ON\Data\Query\Relation\RelationLoadBranch;
 use ON\Data\Query\Relation\ResultRecord;
 use ON\Data\Schema\RelationLoadKnowledge;
 
 final class MorphToLoader extends AbstractLoader
 {
-	public function load(RelationLoadBranch $branch, LoadRuntime $runtime): void
+	public function fetch(Load $branch): ?Closure
 	{
+		$runtime = $branch->sql;
 		$branch->setCoverage(RelationLoadKnowledge::Full);
-		$ref = $branch->getRelationRef();
+		$ref = $branch->selection;
 		$this->assertPathLength($ref, 1);
 		$relation = $ref->getDefinition();
 		$this->assertSupportedRelationConstraints($ref);
 		if (! $relation instanceof RelationSchemaResolverInterface || $ref->getRelationPath()->destination !== null || $branch->returnsMany()
-			|| $runtime->getLoadStrategy($branch) !== LoadStrategy::SEPARATE_QUERY
+			|| $runtime->strategy($branch) !== LoadStrategy::SEPARATE_QUERY
 			|| $ref->getConditions() !== [] || $ref->getSorts() !== [] || $ref->getLimit() !== null || $ref->hasOffset()) {
 			throw new RelationLoaderException('MorphTo requires a row-dependent singular relation and a separate query without filters, sorting or pagination.');
 		}
-		$runtime->continueWith($branch, function (RelationLoadBranch $branch, LoadRuntime $runtime) use ($relation): void {
-			$this->loadTargets($branch, $runtime, $relation->getResolverFields());
-		});
+		$branch->setRows([]);
+
+		return null;
+	}
+
+	public function load(Load $branch): void
+	{
+		$this->loadTargets($branch, $branch->sql, $branch->getRelation()->getResolverFields());
 	}
 
 	/** @param list<string> $resolverFields */
-	private function loadTargets(RelationLoadBranch $branch, LoadRuntime $runtime, array $resolverFields): void
+	private function loadTargets(Load $branch, LoadSql $runtime, array $resolverFields): void
 	{
-		$relationPath = $branch->getRelationRef()->getRelationPath();
+		$relationPath = $branch->selection->getRelationPath();
 		$groupByInput = [];
 		$groups = [];
-		$fields = $branch->getRelationRef()->getDefinition()->getInnerKeys();
-		foreach ($branch->getParent()->getRecords() as $owner) {
+		$fields = $branch->selection->getDefinition()->getInnerKeys();
+		foreach ($branch->parent->getRecords() as $owner) {
 			$inputs = KeyEncoder::extractTuple($resolverFields, $owner->values());
 			$reference = KeyEncoder::extractTuple($fields, $owner->values());
 			if ($inputs === null || $reference === null) {
