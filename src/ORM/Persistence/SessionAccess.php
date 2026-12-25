@@ -20,7 +20,9 @@ use ON\Data\ORM\Planning\NestedCreation;
 use ON\Data\ORM\Relation\Planning\RelationMutation;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\ChangeSet;
+use ON\Data\ORM\Write\FieldRef;
 use ON\Data\ORM\Write\RelationLink;
+use ON\Data\ORM\Write\RelationReplace;
 use ON\Data\Policy\Exception\AccessDeniedException;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\SelectQuery;
@@ -396,10 +398,48 @@ final readonly class SessionAccess
 		$visible = $this->visible($col, $scope);
 		$guards = $this->localGuards($visible) ?? [$this->membershipGuard($col, $visible)];
 		foreach ($guards as $guard) {
+			if (! $where->isEmpty()) {
+				$guard = $this->mergeCapturedFilter($col, $where, $guard);
+			}
 			$where->addItem($guard);
 		}
 
 		return true;
+	}
+
+	/** Read and write scopes may share a name but differ by operation. Keep the write guard. */
+	private function mergeCapturedFilter(CollectionInterface $col, ConditionList $where, ConditionItem $guard): ConditionItem
+	{
+		$required = $guard->getCondition();
+		if (! $required instanceof ComparisonCondition
+			|| ! $required->left instanceof ColumnExpr
+			|| ! $required->right instanceof LiteralExpr
+		) {
+			return $guard;
+		}
+
+		foreach ($where->getItems() as $item) {
+			$filter = $item->getCondition();
+			if (! $filter instanceof ComparisonCondition
+				|| ! $filter->left instanceof FieldRef
+				|| ! $filter->right instanceof LiteralExpr
+				|| $filter->operator !== $required->operator
+				|| $filter->left->name !== $required->left->name
+				|| $filter->right->value !== $required->right->value
+				|| $filter->left->qualifier !== SchemaNaming::tableName($this->database->table($col->getTable())->qualifiedName())
+			) {
+				continue;
+			}
+
+			$where->removeWhere(static fn (ConditionItem $entry): bool => $entry === $item);
+			$guard = new ConditionItem(
+				$required,
+				[...$item->getTagSet()->all(), ...$guard->getTagSet()->all()],
+				$guard->getMeta() + $item->getMeta(),
+			);
+		}
+
+		return $guard;
 	}
 
 	/** @return ?list<ConditionItem> */
@@ -466,14 +506,58 @@ final readonly class SessionAccess
 		};
 	}
 
-	/** @param list<string> $fields */
-	public function authorizeInspection(CollectionInterface $collection, array $fields): ScopeContext
+	public function requiresDeleteKeys(Command $command): bool
 	{
-		if (! $this->execution) {
-			return $this->base;
-		}
+		return $command->record() === null && $this->execution?->authorize === true;
+	}
 
-		return $this->authorizeAndPlan(new OperationContext($collection, Action::List, $this->execution->user, fields: $fields));
+	/** @param list<string> $fields */
+	public function authorizeDeleteFields(CollectionInterface $collection, array $fields, ConditionList $where): void
+	{
+		$scope = $this->execution === null ? $this->base : $this->authorizeAndPlan(
+			new OperationContext($collection, Action::List, $this->execution->user, fields: $fields),
+		);
+		// Never narrow a write to satisfy a reader. Require each visibility predicate
+		// to already be enforced by the DELETE itself, including its bound values.
+		$required = new ConditionList();
+		if (! $this->guard($collection, $scope, $required)) {
+			return;
+		}
+		$table = $this->database->table($collection->getTable());
+		foreach ($required as $item) {
+			$read = $table->select()->where($item->getCondition())->toSql();
+			foreach ($where as $candidate) {
+				$write = $table->select()->where($candidate->getCondition())->toSql();
+				if ($read->sql() === $write->sql() && $read->parameters() === $write->parameters()) {
+					continue 2;
+				}
+			}
+			$this->deny();
+		}
+	}
+
+	/** Validate the actual deleted keys before dispatch or publication.
+	 * @param list<array<string, mixed>> $rows
+	 */
+	public function authorizeDeletedKeys(Command $command, array $rows): void
+	{
+		if (! $this->requiresDeleteKeys($command)) {
+			return;
+		}
+		$owner = $command->source->record();
+		$parent = null;
+		$relation = null;
+		foreach ($command->realizedItems() as $item) {
+			if ($owner !== null && $item instanceof RelationReplace) {
+				$parent = $this->operation($owner->collection, Action::Update, $owner->primaryKeyMap(), []);
+				$relation = $item->relation;
+
+				break;
+			}
+		}
+		foreach ($rows as $row) {
+			$this->execution->authorize($this->commandOperation($command, [], $row, $parent, $relation));
+		}
 	}
 
 	private function visible(CollectionInterface $col, ScopeContext $scope): SelectBuilder

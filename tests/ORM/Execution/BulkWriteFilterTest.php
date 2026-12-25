@@ -10,6 +10,7 @@ use ON\Data\Definition\Definitions;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\ORM\Persistence\SessionAccess;
+use ON\Data\ORM\Write\FieldRef;
 use ON\Data\Query\FieldSourceInterface;
 use ON\Data\Query\JoinType;
 use ON\Data\Query\Scope\Scope;
@@ -69,6 +70,36 @@ final class BulkWriteFilterTest extends TestCase
 		$scope = $policy->getCondition();
 		self::assertInstanceOf(ComparisonCondition::class, $scope);
 		self::assertEquals(new ColumnExpr('id'), $scope->left);
+	}
+
+	public function testSameReadAndWritePredicateRetainsBothSetsOfTags(): void
+	{
+		$access = new SessionAccess($this->database, $this->scope, null, ConversionGateway::createDefault());
+		$conditions = new ConditionList();
+		$field = new FieldRef('posts', 'id', 'id', 'posts');
+		$conditions->add($field->eq(1), ['policy.visible', 'scope.read'], ['source' => 'query']);
+
+		self::assertTrue($access->guard($this->posts, $this->scope, $conditions));
+		self::assertCount(1, $conditions);
+		$item = $conditions->getItems()[0];
+		self::assertTrue($item->hasAllTags('policy.visible', 'scope.read', 'policy.session'));
+		self::assertSame(['source' => 'query'], $item->getMeta());
+	}
+
+	public function testScopeNameAloneCannotReplaceTheWriteGuard(): void
+	{
+		$access = new SessionAccess($this->database, $this->scope, null, ConversionGateway::createDefault());
+		$conditions = new ConditionList();
+		$id = new FieldRef('posts', 'id', 'id', 'posts');
+		$conditions->add($id->eq(2), 'policy.visible');
+		$conditions->add($id->eq('1'), 'policy.visible');
+		$conditions->add($id->neq(1), 'policy.visible');
+		$conditions->add((new FieldRef('posts', 'id', 'id', 'other'))->eq(1), 'policy.visible');
+		$conditions->add(Expr::or($id->eq(1), $id->eq(2)), 'policy.visible');
+
+		self::assertTrue($access->guard($this->posts, $this->scope, $conditions));
+		self::assertCount(6, $conditions);
+		self::assertEquals([Expr::column('id')->eq(1)], $conditions->getByTag('policy.session'));
 	}
 
 	#[TestWith([false])]

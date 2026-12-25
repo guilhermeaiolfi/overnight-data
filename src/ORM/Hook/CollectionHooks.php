@@ -6,6 +6,7 @@ namespace ON\Data\ORM\Hook;
 
 use Closure;
 use ON\Data\ORM\Behavior\Behavior;
+use ON\Data\ORM\Execution\Outcome;
 
 /**
  * Registro de hooks por coleção (delega para o HookRegistry da sessão/escopo).
@@ -16,6 +17,12 @@ final class CollectionHooks implements Hooks
 		private readonly HookRegistry $registry,
 		private readonly string $collectionName,
 	) {
+	}
+
+	/** @param Closure(Outcome, AfterExecution): mixed $handler */
+	public function afterDelete(Closure $handler): DeleteHook
+	{
+		return $this->registry->addDeleteHook($this->collectionName, $handler);
 	}
 
 	public function on(HookPoint $point, Closure $handler): static

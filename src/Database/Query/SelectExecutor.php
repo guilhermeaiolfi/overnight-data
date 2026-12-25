@@ -8,6 +8,7 @@ use function array_map;
 use ON\Data\Database\Exception\QueryExecutionException;
 use ON\Data\Database\Exception\UnsupportedQueryException;
 use ON\Data\Database\QueryExecutorInterface;
+use ON\Data\Database\WriteReadback;
 use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Mapper\Representation\PhpRepresentation;
@@ -44,6 +45,26 @@ final class SelectExecutor implements QueryExecutorInterface
 		} catch (Throwable $e) {
 			throw QueryExecutionException::forQuery($query, $e);
 		}
+	}
+
+	/**
+	 * @internal Read a base table during write validation, preserving exact storage keys.
+	 * @param list<string> $storageAliases
+	 * @return list<array<string, mixed>>
+	 */
+	public function fetchForVerification(SelectQuery $query, WriteReadback $readback, array $storageAliases = []): array
+	{
+		[$builder, $columnMap] = (new SelectTranslator($this->database, $this->gateway))->translate($query);
+		foreach ($columnMap as $index => $column) {
+			if (in_array($column['logical'], $storageAliases, true)) {
+				$columnMap[$index]['field'] = null;
+			}
+		}
+
+		return array_map(
+			fn (array $row): array => $this->mapRow($row, $columnMap),
+			$readback->fetch($builder),
+		);
 	}
 
 	public function fetchOne(SelectQuery $query): ?array
