@@ -478,6 +478,38 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		self::assertFalse($query->isExecutable());
 	}
 
+	#[RequiresPhpExtension('pdo_sqlite')]
+	public function testCustomPostsQueryKeepsTheCallersFieldsFiltersOrderAndPagePerOwner(): void
+	{
+		$registry = $this->makeDynamicDescendantRegistry(PublishedPosts::class);
+		$db = Database::sqliteMemory();
+		$db->sql('CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)');
+		$db->sql("INSERT INTO users VALUES (1, 'Ada'), (2, 'Grace'), (3, 'Lin')");
+		$db->sql('CREATE TABLE posts (id INTEGER PRIMARY KEY, userId INTEGER, authorId INTEGER, title TEXT, published INTEGER)');
+		$db->sql(<<<'SQL'
+			INSERT INTO posts VALUES
+				(10, 1, 7, 'Older', 1), (11, 1, 7, 'First', 1), (12, 1, 7, 'Draft', 0),
+				(20, 2, 8, 'Earlier', 1), (21, 2, 8, 'Second', 1), (22, 3, 8, 'Hidden', 0),
+				(30, 1, 7, 'Outside filter', 1)
+			SQL);
+		$db->sql('CREATE TABLE authors (id INTEGER PRIMARY KEY, name TEXT)');
+		$db->sql("INSERT INTO authors VALUES (7, 'Ana'), (8, 'Bea')");
+
+		$users = new SelectQuery($registry->getCollection('users'), new SelectExecutor($db));
+		$users->select('id')->orderBy($users->id->asc());
+		$posts = $users->posts;
+		$posts->select($posts->title->as('headline'))->author->select('name');
+		$posts->where($posts->id->lt(30))->orderBy($posts->id->desc())->limit(1);
+
+		self::assertSame([
+			['id' => 1, 'posts' => [['headline' => 'First', 'author' => ['name' => 'Ana']]]],
+			['id' => 2, 'posts' => [['headline' => 'Second', 'author' => ['name' => 'Bea']]]],
+			['id' => 3, 'posts' => []],
+		], $users->fetchAll());
+		$posts->offset(1);
+		self::assertSame([['headline' => 'Older', 'author' => ['name' => 'Ana']]], $users->fetchOne(1)['posts']);
+	}
+
 	public function testCustomRowsUseLogicalInputsForAliasesAndLoadedSqlChildren(): void
 	{
 		$users = new SelectQuery(
@@ -1061,6 +1093,9 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		$posts->field('userId', 'int');
 		$posts->field('authorId', 'int');
 		$posts->field('title', 'string');
+		if ($postsLoader === PublishedPosts::class) {
+			$posts->field('published', 'bool');
+		}
 		$posts->primaryKey('id');
 		$posts->belongsTo('author', 'authors')->innerKey('authorId')->outerKey('id')->metadata('query.loader', $authorLoader)->end();
 		$posts->hasMany('comments', 'comments')->innerKey('id')->outerKey('postId')->metadata('query.loader', HasManyLoader::class)->end();
@@ -1584,6 +1619,17 @@ final class BoundaryChildLoader extends LifecycleTestLoader
 		$relation = $branch->selection;
 		LifecycleEvents::$events[] = 'loadData:' . $relation->getName();
 		$branch->setRows($branch->getQuery()->fetchAll());
+	}
+}
+
+final class PublishedPosts extends AbstractLoader
+{
+	public function fetch(Load $load): ?Closure
+	{
+		$posts = $this->newQuery($load);
+		$posts->where($posts->published->eq(true));
+
+		return $this->fetchMany($load, $posts);
 	}
 }
 

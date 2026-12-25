@@ -156,16 +156,35 @@ abstract class AbstractLoader implements SqlLoaderInterface
 		return $default;
 	}
 
-	/** @param Closure(Load): void $load */
-	protected function configureSeparateQuery(Load $branch, Closure $load): Closure
+	/** Start with the current read's executor, services and nested scopes. */
+	protected function newQuery(Load $load): SelectQuery
 	{
-		$query = $branch->selection->getQuery()->related($branch->getCollection());
+		return $load->selection->getQuery()->related($load->getCollection());
+	}
+
+	/** Load a collection using the caller's projection, filters, ordering and per-owner page. */
+	protected function fetchMany(Load $load, ?SelectQuery $query = null): Closure
+	{
+		$relation = $load->selection;
+		if ($relation->hasPagination() && $relation->getSorts() === []) {
+			throw RelationLoaderException::hasManyLimitOffsetOrderRequired($relation);
+		}
+
+		$this->configureSeparateQuery($load, $query);
+
+		return function (Load $load): void {
+			$page = $this->prepareCollectionQuery($load, '__ondata_limited_has_many');
+			$this->executeSeparateByReferences($load, $page);
+		};
+	}
+
+	protected function configureSeparateQuery(Load $load, ?SelectQuery $query = null): void
+	{
+		$query ??= $this->newQuery($load);
 		if (($filter = $this->relationFilter()) !== null) {
 			$query->where($filter($query));
 		}
-		$branch->bindSource($query);
-
-		return $load;
+		$load->bindSource($query);
 	}
 
 	/**

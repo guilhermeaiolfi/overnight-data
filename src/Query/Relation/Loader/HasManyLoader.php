@@ -13,8 +13,6 @@ use ON\Data\Query\Relation\RelationRef;
 
 final class HasManyLoader extends AbstractLoader implements MatchesByKey
 {
-	private const DERIVED_ALIAS = '__ondata_limited_has_many';
-
 	public function fetch(Load $load): ?Closure
 	{
 		$relationRef = $load->selection;
@@ -27,18 +25,9 @@ final class HasManyLoader extends AbstractLoader implements MatchesByKey
 			throw RelationLoaderException::joinedLoadingNotImplemented($relationRef);
 		}
 
-		return $this->configureSeparateQuery($load, $this->loadData(...));
-	}
+		$load->observeSlices($this->resolveSliceCoverage($load));
 
-	private function loadData(Load $branch): void
-	{
-		$relation = $branch->selection;
-		if ($relation->hasPagination() && $relation->getSorts() === []) {
-			throw RelationLoaderException::hasManyLimitOffsetOrderRequired($relation);
-		}
-
-		$branch->observeSlices($this->resolveSliceCoverage($branch));
-		$this->executeSeparateByReferences($branch, $this->prepareCollectionQuery($branch, self::DERIVED_ALIAS));
+		return $this->fetchMany($load);
 	}
 
 	public function join(RelationRef $relation): QuerySourceInterface

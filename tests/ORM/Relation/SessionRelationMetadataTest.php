@@ -519,11 +519,10 @@ class MetadataQueryLoader extends AbstractLoader
 
 	public function fetch(Load $branch): ?Closure
 	{
-		return $this->configureSeparateQuery($branch, function (Load $branch): void {
-			$query = $branch->getQuery();
-			$query->where($query->field('id')->eq($this->id));
-			$this->executeSeparateByReferences($branch);
-		});
+		$query = $this->newQuery($branch);
+		$query->where($query->id->eq($this->id));
+
+		return $this->fetchMany($branch, $query);
 	}
 }
 
@@ -553,8 +552,9 @@ final class SelectedChildLoader extends AbstractLoader implements RecordNavigato
 	{
 		$branch->setCoverage(RelationLoadKnowledge::Full);
 
-		return $this->configureSeparateQuery($branch, function (Load $branch): void {
+		$this->configureSeparateQuery($branch);
 
+		return function (Load $branch): void {
 			foreach ($branch->parent->getRecords() as $owner) {
 				if ($owner->values()['id'] === 20) {
 					$branch->setCoverage(RelationLoadKnowledge::Partial, $owner);
@@ -562,7 +562,7 @@ final class SelectedChildLoader extends AbstractLoader implements RecordNavigato
 			}
 			$this->applySeparateQueryOptions($branch);
 			$this->executeSeparateByReferences($branch);
-		});
+		};
 	}
 
 	public function navigate(RelationInterface $relation, Record $owner, RecordIndexInterface $records): array

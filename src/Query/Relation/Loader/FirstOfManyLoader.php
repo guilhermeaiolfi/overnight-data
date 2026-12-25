@@ -34,7 +34,9 @@ final class FirstOfManyLoader extends AbstractLoader
 			throw RelationLoaderException::firstOfManySelectionOrderByNotSupported($relationRef);
 		}
 
-		return $this->configureSeparateQuery($load, $this->loadData(...));
+		$this->configureSeparateQuery($load);
+
+		return $this->loadData(...);
 	}
 
 	private function loadData(Load $branch): void

@@ -21,7 +21,9 @@ abstract class AbstractSingularLoader extends AbstractLoader implements MatchesB
 		$options = $load->selectionOptions();
 		$default = $options !== null && $options->getConditions() !== [] ? LoadStrategy::SEPARATE_QUERY : LoadStrategy::JOIN;
 		if ($this->strategy($load, $default) === LoadStrategy::SEPARATE_QUERY) {
-			return $this->configureSeparateQuery($load, $this->loadData(...));
+			$this->configureSeparateQuery($load);
+
+			return $this->loadData(...);
 		}
 
 		if ($options !== null) {

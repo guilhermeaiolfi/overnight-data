@@ -247,6 +247,39 @@ For `fetchOne()` with a custom joined to-many branch in the root SQL query, the 
 
 `fetch(Load $load): ?Closure` prepares the read before any SQL runs. Return a closure for work that needs the parent records. Each closure receives the same level and can return the next closure. The engine calls `load(Load $load): void` once per ready batch, even when empty.
 
+#### Customizing a collection query
+
+Extend `AbstractLoader` to customize a separate query and keep the caller's selection. For example, this loader reads only published posts.
+
+```php
+final class PublishedPosts extends AbstractLoader
+{
+    public function fetch(Load $load): ?Closure
+    {
+        $posts = $this->newQuery($load);
+        $posts->where($posts->published->eq(true));
+
+        return $this->fetchMany($load, $posts);
+    }
+}
+```
+
+`newQuery()` returns a real `SelectQuery` with the current executor, conversions, services and nested scopes. `fetchMany()` registers it for projection planning and returns the callback. The caller can still ask for just the latest post per user and include its author.
+
+```php
+$posts = $users->posts;
+$posts->select($posts->title->as('headline'))->author->select('name');
+$posts->where($posts->id->lt(30))->orderBy($posts->id->desc())->limit(1);
+```
+
+The framework selects the requested fields and hidden keys, applies both filters, batches parent keys and pages per owner. The inherited `load()` submits the mapped rows. Set the public projection, ordering and per-owner limits on the relation. The select list of the loader's query belongs to the projection planner. See the [published posts test](../../tests/Query/LoadRuntimeLifecycleTest.php). Use `return $this->fetchMany($load);` for an unchanged collection query.
+
+A condition added directly to `$posts` affects this read only. If the same rule must also apply to joins and `EXISTS`, define it once in `relationFilter()` and call `fetchMany($load)` without an extra condition.
+
+#### Supplying your own rows
+
+Implement `LoaderInterface` directly when you want to choose every field or read a file or service. For example, a catalog can return the logical fields required by the caller.
+
 ```php
 public function fetch(Load $load): ?Closure
 {
@@ -310,18 +343,6 @@ Report coverage for an owner even when the list is empty. Omit the owner to set 
 `SqlLoaderInterface` adds `join()` for SQL expressions and `correlate()` for related queries. `AbstractLoader` supplies single-link helpers. Override `relationFilter()` to return a closure such as `fn ($child) => $child->field('published')->eq(true)`. The same rule runs in `configureSeparateQuery()`, `JOIN ON` and correlated queries. Adding a private condition only to a loading query cannot define a SQL predicate for other queries. In that case the default SQL methods reject the operation. A custom loader can override them independently.
 
 For example, `posts` can include every post matching `userId`, while `featuredPosts` includes only an editor's picks. Implement `MatchesByKey` only for the first case. This enables key-based navigation, inverse inference on a single unrestricted link and the ordinary completeness default. A loader that truncates results must report reduced coverage. See [custom loaders and navigation](../../tests/ORM/Relation/SessionRelationMetadataTest.php) and [SQL descendants of custom rows](../../tests/Query/LoadRuntimeLifecycleTest.php).
-
-For a basic separate SQL loader extending `AbstractLoader`, the inherited `load()` already handles mapped rows. This example accepts separate loading only. The runtime rejects an explicit join if the loader does not bind one.
-
-```php
-public function fetch(Load $load): ?Closure
-{
-    return $this->configureSeparateQuery($load, function (Load $load): void {
-        $this->applySeparateQueryOptions($load);
-        $this->executeSeparateByReferences($load);
-    });
-}
-```
 
 To share a separate query, call `$load->bindSource($query)` during preparation. The callback can capture `$query` or retrieve it with `$load->getQuery()` and return `$query->fetchAll()` after applying the owner filter. To read two levels from one statement, [bind each source](../definition-extension-guide.md#structural-links) to its own level. Use `hasSource()` to check for an existing binding and `getSource()` to retrieve the query or join.
 
