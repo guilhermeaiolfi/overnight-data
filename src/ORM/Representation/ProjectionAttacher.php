@@ -76,8 +76,9 @@ final readonly class ProjectionAttacher
 		?PropertySnapshot $reader = null,
 	): TrackedRepresentation {
 		$key = $schema->getRepresentedSourceKey();
-		$properties = ($reader ?? new PropertySnapshot($this->gateway))->read($dto, $schema->getGroupedFieldPaths());
+		$properties = ($reader ?? new PropertySnapshot($this->gateway))->read($dto, $schema->getGroupedValuePaths());
 		$fieldBindings = [];
+		$computedValues = [];
 		if ($confirmedRow !== []) {
 			// A manually supplied DTO can already contain edits relative to this confirmed row.
 			foreach ($schema->fieldBindings() as $path => [$source, $field]) {
@@ -86,9 +87,35 @@ final readonly class ProjectionAttacher
 					$fieldBindings[$path] = [$source, $field];
 				}
 			}
+			foreach ($schema->getComputedNodes() as $computed) {
+				$inputs = [];
+				$complete = true;
+				foreach ($computed->getInputs() as $inputName => $inputField) {
+					if ($inputField->getSourcePathKey() !== $key) {
+						$complete = false;
+
+						break;
+					}
+					$fieldName = $inputField->getFieldName();
+					if (array_key_exists($fieldName, $confirmedRow)) {
+						$inputs[$inputName] = $confirmedRow[$fieldName];
+					} elseif ($record->has($fieldName)) {
+						$inputs[$inputName] = $record->get($fieldName);
+					} else {
+						$complete = false;
+
+						break;
+					}
+				}
+				if ($complete) {
+					$value = $computed->evaluate($inputs);
+					$properties[$computed->getPath()] = $value;
+					$computedValues[$computed->getPath()] = $value;
+				}
+			}
 		}
 
-		return $this->tracker->attach($dto, $schema, [$key => $record], $properties, $fieldBindings);
+		return $this->tracker->attach($dto, $schema, [$key => $record], $properties, $fieldBindings, $computedValues);
 	}
 
 	/** @param WeakMap<object, array{Record, object}>|null $bindings */
@@ -100,7 +127,7 @@ final readonly class ProjectionAttacher
 		?Key $explicitRootKey = null,
 	): TrackedRepresentation {
 		$existing = $this->tracker->trackedOf($dto);
-		$properties = $reader->read($dto, $schema->getGroupedFieldPaths());
+		$properties = $reader->read($dto, $schema->getGroupedValuePaths());
 		$entry = $bindings !== null ? $this->consumeBinding($dto, $schema, $bindings, $existing) : [];
 		$sources = $bindings !== null
 			? $entry['sources']

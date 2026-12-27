@@ -23,6 +23,7 @@ use ON\Data\Mapper\PropertySnapshot;
 use ON\Data\ORM\Relation\RelationDispatcher;
 use ON\Data\ORM\Representation\ProjectionAttacher;
 use ON\Data\ORM\Representation\ProjectionTracker;
+use ON\Data\ORM\Representation\StructuralValue;
 use ON\Data\ORM\Representation\TrackedRepresentation;
 use ON\Data\ORM\Sync\DiscoveredRelation;
 use ON\Data\ORM\Sync\SyncObservation;
@@ -74,8 +75,8 @@ final class Reconciler
 				continue;
 			}
 			$tracked = $this->attacher->attachRecord($dto, $created->schema, $rec, reader: $reader);
-			$boundFields = $this->reconcileScalars($dto, $tracked, $reader, null, $evidence, $issues);
-			$representations->syncContext($dto, $tracked, $boundFields);
+			[$boundFields, $boundValues] = $this->reconcileScalars($dto, $tracked, $reader, null, $evidence, $issues);
+			$representations->syncContext($dto, $tracked, $boundFields, $boundValues);
 			$createdDtoIds[spl_object_id($dto)] = true;
 		}
 
@@ -91,6 +92,7 @@ final class Reconciler
 			}
 
 			$boundFields = [];
+			$boundValues = [];
 			if ($reconcileScalars) {
 				$publishedExtensions = [];
 				foreach ($evidence->extendedFields($dto) as $field) {
@@ -100,7 +102,7 @@ final class Reconciler
 					}
 				}
 				$tracked->extendSchema(...$publishedExtensions);
-				$boundFields = $this->reconcileScalars($dto, $tracked, $reader, $publication->fields, $evidence, $issues);
+				[$boundFields, $boundValues] = $this->reconcileScalars($dto, $tracked, $reader, $publication->fields, $evidence, $issues);
 			}
 
 			if ($reconcileRelations) {
@@ -117,7 +119,7 @@ final class Reconciler
 				);
 			}
 
-			$representations->syncContext($dto, $tracked, $boundFields);
+			$representations->syncContext($dto, $tracked, $boundFields, $boundValues);
 		}
 
 		return new ReconciliationReport($issues);
@@ -153,7 +155,7 @@ final class Reconciler
 	/**
 	 * @param array<int, array<string, true>>|null $publishedFields Nulo indica uma criação.
 	 * @param list<ReconciliationIssue> $issues
-	 * @return array<string, array{int|string, string}> Confirmed public field bindings for contextual reads.
+	 * @return array{0: array<string, array{int|string, string}>, 1: array<string, mixed>} Confirmed public field bindings and computed values.
 	 */
 	private function reconcileScalars(
 		object $dto,
@@ -163,9 +165,10 @@ final class Reconciler
 		SyncObservation $evidence,
 		array &$issues,
 	): array {
-		$props = $reader->read($dto, $tracked->schema->getGroupedFieldPaths());
+		$props = $reader->read($dto, $tracked->schema->getGroupedValuePaths());
 		$created = $publishedFields === null;
 		$boundFields = [];
+		$boundValues = [];
 		$updates = [];
 		foreach ($tracked->schema->getSources() as $source) {
 			$sourceKey = $source->getPathKey();
@@ -230,8 +233,121 @@ final class Reconciler
 			}
 		}
 
+		foreach ($tracked->schema->getComputedNodes() as $computed) {
+			$anyPublished = $created;
+			$inputs = [];
+			$complete = true;
+			foreach ($computed->getInputs() as $inputName => $inputField) {
+				$inputRecord = $tracked->recordForSourceKey($inputField->getSourcePathKey());
+				$fieldName = $inputField->getFieldName();
+				if ($inputRecord === null) {
+					if ($inputField->shouldSkipWhenMissing()) {
+						$inputs[$inputName] = null;
+
+						continue;
+					}
+					$complete = false;
+
+					break;
+				}
+				if (! $anyPublished && isset($publishedFields[spl_object_id($inputRecord)][$fieldName])) {
+					$anyPublished = true;
+				}
+				if (! $inputRecord->has($fieldName)) {
+					$complete = false;
+
+					break;
+				}
+				$inputs[$inputName] = $inputRecord->get($fieldName);
+			}
+			if (! $anyPublished && $computed->isWritable()) {
+				foreach ($computed->getOutputs() as $outputField) {
+					$outputRecord = $tracked->recordForSourceKey($outputField->getSourcePathKey());
+					if ($outputRecord !== null && isset($publishedFields[spl_object_id($outputRecord)][$outputField->getFieldName()])) {
+						$anyPublished = true;
+
+						break;
+					}
+				}
+			}
+			if (! $anyPublished) {
+				continue;
+			}
+
+			$path = $computed->getPath();
+			if (! $complete) {
+				if ($computed->isWritable() && $evidence->hasScalar($dto, $path)) {
+					$observed = $evidence->scalar($dto, $path);
+					$present = array_key_exists($path, $props);
+					$current = $props[$path] ?? null;
+					if ($present && ! StructuralValue::equals($current, $observed)) {
+						$issues[] = new ReconciliationIssue(
+							$dto,
+							$path,
+							ReconciliationIssueKind::LateLocalEdit,
+							"Preserved late edit on '{$path}' after sync capture; confirmed value recorded in baseline.",
+							$tracked->rootRecord(),
+						);
+					}
+					$previous = $tracked->computedBaseline[$path] ?? [];
+					$nextDecomposed = $previous['decomposed'] ?? [];
+					if ($nextDecomposed === [] && array_key_exists('raw', $previous)) {
+						$nextDecomposed = $computed->decompose($previous['raw']);
+					}
+					foreach ($computed->getOutputs() as $outputKey => $outputField) {
+						$outputRecord = $tracked->recordForSourceKey($outputField->getSourcePathKey());
+						if ($outputRecord !== null && $outputRecord->has($outputField->getFieldName())) {
+							$nextDecomposed[$outputKey] = $outputRecord->get($outputField->getFieldName());
+						}
+					}
+					$tracked->computedBaseline[$path] = [
+						'snapshot' => $observed,
+						'decomposed' => $nextDecomposed,
+					];
+				}
+
+				continue;
+			}
+
+			$confirmed = $computed->evaluate($inputs);
+			$confirmedSnapshot = StructuralValue::snapshot($confirmed);
+			$boundValues[$path] = $confirmed;
+
+			$segments = $tracked->schema->getGroupedPaths()[$path] ?? [];
+			$present = array_key_exists($path, $props);
+			if (! $present && ! $reader->isUninitialized($dto, $path, $segments)) {
+				$tracked->computedBaseline[$path] = ['snapshot' => $confirmedSnapshot];
+
+				continue;
+			}
+
+			$current = $props[$path] ?? null;
+			if (! $present || ! StructuralValue::equals($current, $confirmedSnapshot)) {
+				if ($evidence->hasScalar($dto, $path)) {
+					$lateEdit = $present && ! StructuralValue::equals($current, $evidence->scalar($dto, $path));
+				} elseif ($evidence->observedScalars($dto)) {
+					$lateEdit = $present;
+				} else {
+					$baselineSnapshot = $tracked->computedBaseline[$path]['snapshot'] ?? null;
+					$lateEdit = $present && $baselineSnapshot !== null && ! StructuralValue::equals($current, $baselineSnapshot);
+				}
+				if ($lateEdit) {
+					$issues[] = new ReconciliationIssue(
+						$dto,
+						$path,
+						ReconciliationIssueKind::LateLocalEdit,
+						"Preserved late edit on '{$path}' after sync capture; confirmed value recorded in baseline.",
+						$tracked->rootRecord(),
+					);
+				} else {
+					$updates[$path] = $confirmed;
+				}
+			}
+			$tracked->computedBaseline[$path] = ['snapshot' => $confirmedSnapshot];
+		}
+
 		if ($updates !== []) {
-			$groups = $tracked->schema->getGroupedFieldPaths();
+			$groups = $tracked->schema->getGroupedValuePaths();
 			$this->refresh($dto, $updates, array_keys($groups));
 
 			// Baselines must reflect the values PHP actually stored, including writer conversions.
@@ -240,11 +356,15 @@ final class Reconciler
 				if (! array_key_exists($path, $values)) {
 					throw new MappingException("Mapped output '{$path}' is missing after updating " . $dto::class . '.');
 				}
-				$tracked->fieldBaseline[$path] = $values[$path];
+				if ($tracked->schema->hasComputed($path)) {
+					$tracked->computedBaseline[$path] = ['snapshot' => StructuralValue::snapshot($values[$path])];
+				} else {
+					$tracked->fieldBaseline[$path] = $values[$path];
+				}
 			}
 		}
 
-		return $boundFields;
+		return [$boundFields, $boundValues];
 	}
 
 	/**
@@ -678,6 +798,17 @@ final class Reconciler
 				|| $other->isWritable() !== $field->isWritable()
 				|| $other->getSelectionPath() !== $field->getSelectionPath()
 				|| ($field->getSelectionPath() === null && $candidate->getOrigin() !== $expected->getOrigin())) {
+				return false;
+			}
+		}
+
+		$computedNodes = $expected->getComputedNodes();
+		if (count($candidate->getComputedNodes()) !== count($computedNodes)) {
+			return false;
+		}
+		foreach ($computedNodes as $computed) {
+			$path = $computed->getPath();
+			if (! $candidate->hasComputed($path) || $candidate->getComputed($path) != $computed) {
 				return false;
 			}
 		}

@@ -25,6 +25,8 @@ final class TrackedRepresentation
 {
 	/** @var array<string, mixed> */
 	public array $fieldBaseline = [];
+	/** @var array<string, array{snapshot: mixed, raw?: mixed, decomposed?: array<string, mixed>}> */
+	public array $computedBaseline = [];
 	/** @var array<string, mixed> */
 	public array $unselectedBaseline = [];
 	/** @var array<string, array{coverage: RelationCoverage, members: list<Record>, singular: bool, filtered: bool, orderSpec: ?string, relationName?: string, storesRecords?: bool, memberClass?: class-string, occurrences?: array<int, array{Record, Record}>}> */
@@ -50,6 +52,28 @@ final class TrackedRepresentation
 			if (isset($recordsBySourceKey[$source]) && array_key_exists($path, $properties)) {
 				$this->fieldBaseline[$path] = $properties[$path];
 			}
+		}
+		foreach ($schema->getComputedNodes() as $computed) {
+			$path = $computed->getPath();
+			if (! array_key_exists($path, $properties)) {
+				continue;
+			}
+			$entry = ['snapshot' => StructuralValue::snapshot($properties[$path])];
+			if ($computed->isWritable()) {
+				$allConfirmed = true;
+				foreach ($computed->getOutputs() as $outputField) {
+					$rec = $recordsBySourceKey[$outputField->getSourcePathKey()] ?? null;
+					if ($rec === null || ! $rec->has($outputField->getFieldName())) {
+						$allConfirmed = false;
+
+						break;
+					}
+				}
+				if (! $allConfirmed) {
+					$entry['raw'] = StructuralValue::copyBaseline($properties[$path]);
+				}
+			}
+			$this->computedBaseline[$path] = $entry;
 		}
 		// Only keep defaults that can become writes. Other properties could retain entire object graphs.
 		foreach ($properties as $path => $value) {

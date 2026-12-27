@@ -26,6 +26,7 @@ use ON\Data\ORM\Relation\RelationMetadataResolver;
 use ON\Data\ORM\Representation\TrackedRepresentation;
 use ON\Data\ORM\Sync\CreatedDto;
 use ON\Data\ORM\Sync\Synchronizer;
+use function ON\Data\Record\fieldValuesEqual;
 use ON\Data\Record\Record;
 use ON\Data\Schema\RepresentationSchema;
 use function sprintf;
@@ -475,7 +476,7 @@ final class WriteIntent
 	/** @return array<string, mixed> */
 	private function extractRootValues(PropertySnapshot $reader): array
 	{
-		$raw = $reader->read($this->data, $this->schema?->getGroupedFieldPaths() ?? []);
+		$raw = $reader->read($this->data, $this->schema?->getGroupedValuePaths() ?? []);
 		if ($this->arrayRelations !== null) {
 			foreach (get_object_vars($this->arrayRelations) as $path => $_) {
 				unset($raw[$path]);
@@ -516,7 +517,7 @@ final class WriteIntent
 		$relations = [];
 		foreach ($data as $key => $value) {
 			$path = (string) $key;
-			if ($schema?->hasField($path) || $schema?->hasExpression($path)) {
+			if ($schema?->hasField($path) || $schema?->hasExpression($path) || $schema?->hasComputed($path)) {
 				continue;
 			}
 
@@ -588,10 +589,32 @@ final class WriteIntent
 	 */
 	private function extractValuesForSourcePath(array $segments, PropertySnapshot $reader): array
 	{
-		$raw = $reader->read($this->data, $this->schema?->getGroupedFieldPaths() ?? []);
+		$raw = $reader->read($this->data, $this->schema?->getGroupedValuePaths() ?? []);
 		foreach ($this->schema?->getSources() ?? [] as $source) {
 			if ($source->getSelectionPath() === $segments) {
-				return ['collection' => $source->getCollection(), 'values' => $source->writeValues($raw)];
+				$values = $source->writeValues($raw);
+				foreach ($this->schema->getComputedNodes() as $computed) {
+					if (! $computed->isWritable() || ! array_key_exists($computed->getPath(), $raw)) {
+						continue;
+					}
+					$assignments = $computed->decompose($raw[$computed->getPath()]);
+					foreach ($assignments as $outputKey => $val) {
+						$outputField = $computed->getOutputs()[$outputKey];
+						if ($outputField->getSelectionPath() !== $segments) {
+							continue;
+						}
+						if (! $outputField->isWritable()) {
+							throw new InvalidArgumentException("Computed '{$computed->getPath()}' cannot write read-only field '{$outputField->getCollectionName()}.{$outputField->getFieldName()}'.");
+						}
+						$name = $outputField->getFieldName();
+						if (array_key_exists($name, $values) && ! fieldValuesEqual($values[$name], $val)) {
+							throw new InvalidArgumentException("Projection aliases disagree on field '{$name}' of '{$outputField->getCollectionName()}'.");
+						}
+						$values[$name] = $val;
+					}
+				}
+
+				return ['collection' => $source->getCollection(), 'values' => $values];
 			}
 		}
 

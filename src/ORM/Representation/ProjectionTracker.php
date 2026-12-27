@@ -68,10 +68,11 @@ final class ProjectionTracker
 	}
 
 	/**
-	 * @internal Keep contextual scalar bindings and relation membership aligned with this baseline.
+	 * @internal Keep contextual scalar bindings, computed values, and relation membership aligned with this baseline.
 	 * @param array<string, array{int|string, string}> $fields
+	 * @param array<string, mixed> $values
 	 */
-	public function syncContext(object $dto, TrackedRepresentation $tracked, array $fields = []): void
+	public function syncContext(object $dto, TrackedRepresentation $tracked, array $fields = [], array $values = []): void
 	{
 		$record = $tracked->rootRecord();
 		$entry = $record->context($dto);
@@ -79,8 +80,11 @@ final class ProjectionTracker
 			return;
 		}
 		$nextFields = $fields === [] ? $entry['fields'] : ($entry['fields'] + $fields);
-		if ($nextFields !== $entry['fields'] || $entry['relations'] !== $tracked->relationBaselines) {
+		$currentValues = $entry['values'] ?? [];
+		$nextValues = $values === [] ? $currentValues : array_replace($currentValues, $values);
+		if ($nextFields !== $entry['fields'] || $nextValues !== $currentValues || $entry['relations'] !== $tracked->relationBaselines) {
 			$entry['fields'] = $nextFields;
+			$entry['values'] = $nextValues;
 			$entry['relations'] = $tracked->relationBaselines;
 			$this->store?->bind($record, $dto, $entry);
 		}

@@ -4,11 +4,13 @@ declare(strict_types=1);
 
 namespace ON\Data\Schema;
 
+use InvalidArgumentException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Definition\Relation\RelationPath;
 use ON\Data\Definition\Relation\ResolvedMember;
+use function ON\Data\Record\fieldValuesEqual;
 use ON\Data\Schema\Exception\InvalidSchemaException;
 
 /**
@@ -637,10 +639,46 @@ final class RepresentationSchema implements RepresentationNodeInterface
 		return array_filter($this->getGroupedPaths(), $this->hasField(...), ARRAY_FILTER_USE_KEY);
 	}
 
+	/** @return array<string, non-empty-list<string>> */
+	public function getGroupedValuePaths(): array
+	{
+		return array_filter(
+			$this->getGroupedPaths(),
+			fn (string $path): bool => $this->hasField($path) || $this->hasComputed($path),
+			ARRAY_FILTER_USE_KEY,
+		);
+	}
+
 	/** @return array<string, mixed> */
 	public function rootValues(array $properties): array
 	{
-		return $this->getSource($this->representedPath)?->writeValues($properties) ?? [];
+		$values = $this->getSource($this->representedPath)?->writeValues($properties) ?? [];
+		foreach ($this->getComputedNodes() as $computed) {
+			if (! $computed->isWritable()) {
+				continue;
+			}
+			$path = $computed->getPath();
+			if (! array_key_exists($path, $properties)) {
+				continue;
+			}
+			$assignments = $computed->decompose($properties[$path]);
+			foreach ($assignments as $outputKey => $value) {
+				$outputField = $computed->getOutputs()[$outputKey];
+				if ($outputField->getSourcePath() !== $this->representedPath) {
+					continue;
+				}
+				if (! $outputField->isWritable()) {
+					throw new InvalidArgumentException("Computed '{$path}' cannot write read-only field '{$outputField->getCollectionName()}.{$outputField->getFieldName()}'.");
+				}
+				$fieldName = $outputField->getFieldName();
+				if (array_key_exists($fieldName, $values) && ! fieldValuesEqual($values[$fieldName], $value)) {
+					throw new InvalidArgumentException("Projection aliases disagree on field '{$fieldName}' of '{$outputField->getCollectionName()}'.");
+				}
+				$values[$fieldName] = $value;
+			}
+		}
+
+		return $values;
 	}
 
 	/**
