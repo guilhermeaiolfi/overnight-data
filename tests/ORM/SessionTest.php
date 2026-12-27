@@ -13,7 +13,6 @@ use ON\Data\Mapper\MappingOptions;
 use ON\Data\ORM\Hook\CommandHook;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\ORM\Planning\Command;
-use ON\Data\ORM\Reconciliation\ReconciliationIssueKind;
 use ON\Data\ORM\Write\ChangeOperation;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
@@ -90,8 +89,7 @@ final class SessionTest extends TestCase
 		$post->rename('Post at flush');
 
 		self::assertTrue($session->flush());
-		self::assertTrue($session->lastReconciliation()->hasIssueFor($post, 'id', ReconciliationIssueKind::UnwritableProperty));
-		self::assertNull($post->getId());
+		self::assertSame(1, $post->getId());
 		self::assertSame(['id' => 11, 'name' => 'Owner'], $harness->fetchRow('SELECT * FROM users'));
 		self::assertSame(['id' => 21, 'name' => 'Profile', 'user_id' => 11], $harness->fetchRow('SELECT * FROM profiles'));
 		self::assertSame(['name' => 'Post at flush', 'user_id' => 11], $harness->fetchRow('SELECT name, user_id FROM posts'));
@@ -164,7 +162,7 @@ final class SessionMappedUser
 {
 	/** @param list<object> $posts */
 	public function __construct(
-		private ?int $id,
+		public ?int $id,
 		private string $displayName,
 		private ?object $profile = null,
 		private array $posts = [],

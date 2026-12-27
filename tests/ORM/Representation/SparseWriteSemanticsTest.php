@@ -302,7 +302,7 @@ final class SparseWriteSemanticsTest extends TestCase
 		self::assertSame($before, $db->fetchOne('SELECT total_changes() AS n')['n']);
 		self::assertSame('Stored', $db->fetchOne('SELECT name FROM users WHERE id = 1')['name']);
 
-		// 3. DTO #[Hidden] and read-only #[MapFrom] (without #[MapTo]) do not write; #[MapTo] writes and reconciles.
+		// 3. DTO #[Hidden] and read-only #[MapFrom] (without #[MapTo]) do not write. Paired aliases write and reconcile.
 		$mapped = $session->query($users)->select('id')->to(MappedRestrictionsUserDto::class)->writable($session)->fetchOne(1);
 		$mapped->name = 'HiddenProperty';
 		$mapped->readOnlyTitle = 'MapFromOnly';
@@ -542,7 +542,7 @@ final class MappedRestrictionsUserDto
 	#[MapFrom('name')]
 	public string $readOnlyTitle = 'initial-map-from';
 
-	#[MapTo('nickname')]
+	#[MapFrom('nickname'), MapTo('nickname')]
 	public ?string $mappedNickname = null;
 }
 

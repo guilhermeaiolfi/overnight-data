@@ -13,7 +13,6 @@ use ON\Data\ORM\Hook\FinishHook;
 use ON\Data\ORM\Hook\OutcomeHook;
 use ON\Data\ORM\Hook\ReportHook;
 use ON\Data\ORM\Persistence\Session;
-use ON\Data\ORM\Reconciliation\ReadonlyConflict;
 use ON\Database\Database;
 use ON\Database\Exception\TransactionException;
 use PDO;
@@ -212,7 +211,7 @@ final class FlushIsolationTest extends TestCase
 		self::assertSame(['title' => 'New'], $database->fetchOne('SELECT title FROM posts WHERE id = 1'));
 	}
 
-	public function testBeforeCommitCanAttachConfirmedDataForReadonlyRevalidation(): void
+	public function testBeforeCommitCanAttachConfirmedDataWithoutWritingTheObjectOnRollback(): void
 	{
 		[$database, $registry, $session] = $this->fixture();
 		$posts = $registry->getCollection('posts');
@@ -246,13 +245,8 @@ final class FlushIsolationTest extends TestCase
 			}
 		});
 
-		try {
-			$session->flush(forceRollback: true);
-			self::fail('Expected a readonly conflict.');
-		} catch (ReadonlyConflict $error) {
-			self::assertSame('title', $error->path);
-		}
-
+		self::assertFalse($session->flush(forceRollback: true));
+		self::assertSame('Original', $dto->title);
 		self::assertInstanceOf(LogicException::class, $rejection);
 		self::assertSame($confirmed, $session->representations->recordOf($dto));
 		self::assertSame('Original', $confirmed->get('title'));

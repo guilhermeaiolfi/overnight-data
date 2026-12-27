@@ -5,26 +5,26 @@ declare(strict_types=1);
 namespace Tests\ON\Data\ORM\Persistence;
 
 use DomainException;
+use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Definitions;
 use ON\Data\Mapper\Attribute\MapFrom;
 use ON\Data\Mapper\Attribute\MapTo;
 use ON\Data\Mapper\ConversionGateway;
+use ON\Data\Mapper\Exception\MappingException;
+use ON\Data\Mapper\Exception\UnknownMappingKeyException;
 use ON\Data\Mapper\Mapper\MapperInterface;
 use ON\Data\Mapper\MappingBranch;
 use ON\Data\Mapper\MappingNode;
 use ON\Data\Mapper\MappingOptions;
 use ON\Data\Mapper\Writer\WriterInterface;
 use ON\Data\Mapper\Writer\WriterStateInterface;
-use ON\Data\ORM\Exception\SyncException;
 use ON\Data\ORM\Execution\PostCommitException;
 use ON\Data\ORM\Hook\SyncHook;
 use ON\Data\ORM\Persistence\Session;
-use ON\Data\ORM\Reconciliation\ReadonlyConflict;
 use ON\Data\ORM\Reconciliation\ReconciliationIssueKind;
 use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\ObjectSelection;
-use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Database\Database;
 use PDO;
@@ -39,7 +39,7 @@ final class TypedReconciliationTest extends TestCase
 	public function testUsesDestinationTypeAndRecognizesLaterTypedEdit(): void
 	{
 		$dto = new class () {
-			#[MapTo('manager')]
+			#[MapFrom('manager'), MapTo('manager')]
 			public string $label = '2';
 
 			private int $manager = 99;
@@ -71,7 +71,7 @@ final class TypedReconciliationTest extends TestCase
 	public function testRefreshUsesDeclaredAliasesOnStdClassSubclasses(): void
 	{
 		$dto = new class () extends stdClass {
-			#[MapTo('manager')]
+			#[MapFrom('manager'), MapTo('manager')]
 			public string $label = '2';
 		};
 		[$database, $session, $schema] = $this->fixture($dto);
@@ -82,7 +82,7 @@ final class TypedReconciliationTest extends TestCase
 		self::assertSame(['manager_id' => 3], $database->fetchOne('SELECT manager_id FROM people'));
 	}
 
-	public function testRejectsAnUnreachableOutputBeforeUpdatingTheWrongProperty(): void
+	public function testOutputOnlyAliasFailsRatherThanRedirectingTheConfirmedValue(): void
 	{
 		$dto = new class () {
 			#[MapTo('manager')]
@@ -97,12 +97,15 @@ final class TypedReconciliationTest extends TestCase
 		try {
 			$session->flush();
 			self::fail('Expected an unreachable property error.');
-		} catch (SyncException $error) {
-			self::assertStringContainsString("MapFrom('manager')", $error->getMessage());
+		} catch (PostCommitException $error) {
+			self::assertFalse($error->reconciled);
+			self::assertInstanceOf(UnknownMappingKeyException::class, $error->getPrevious());
+			self::assertSame('manager', $error->getPrevious()->getPath());
+			self::assertStringContainsString("Unknown input key at path 'manager'", $error->getMessage());
 		}
 		self::assertSame('2', $dto->label);
 		self::assertSame('unchanged', $dto->other);
-		self::assertSame(['manager_id' => 2], $database->fetchOne('SELECT manager_id FROM people'));
+		self::assertSame(['manager_id' => 3], $database->fetchOne('SELECT manager_id FROM people'));
 	}
 
 	public function testPairedAliasesUpdateTheCorrectPropertyEvenWhenAnotherInputShadowsIt(): void
@@ -124,7 +127,7 @@ final class TypedReconciliationTest extends TestCase
 	public function testRefreshPreservesSiblingsInsideAnAliasedArrayGroup(): void
 	{
 		$dto = new class () {
-			#[MapFrom('input'), MapTo('details')]
+			#[MapFrom('details'), MapTo('details')]
 			public array $data = ['manager_id' => 2, 'other' => 'unchanged'];
 		};
 		[, $session, $schema] = $this->fixture($dto, group: new ObjectSelection('details', 'manager_id'));
@@ -133,7 +136,23 @@ final class TypedReconciliationTest extends TestCase
 		self::assertSame(['manager_id' => 3, 'other' => 'unchanged'], $dto->data);
 	}
 
-	public function testPreservesAnEditAfterSyncWithAConvertedBaseline(): void
+	public function testRefreshUpdatesTheExistingNestedDtoWithItsDeclaredAliases(): void
+	{
+		$details = new class () {
+			#[MapFrom('manager_id'), MapTo('manager_id')]
+			public string $manager = '2';
+			public string $other = 'unchanged';
+		};
+		$dto = (object) ['details' => $details];
+		[, $session, $schema] = $this->fixture($dto, group: new ObjectSelection('details', 'manager_id'));
+		$session->update(['id' => 1, 'manager_id' => 3], $schema->getCollection());
+		$session->flush();
+		self::assertSame($details, $dto->details);
+		self::assertSame('3', $details->manager);
+		self::assertSame('unchanged', $details->other);
+	}
+
+	public function testPreservesAnEditAfterSyncWithoutWritingToTheDto(): void
 	{
 		$dto = new class () {
 			public string $manager = '2';
@@ -146,7 +165,7 @@ final class TypedReconciliationTest extends TestCase
 
 		self::assertTrue($session->flush());
 		self::assertSame('4', $dto->manager);
-		self::assertSame(['manager' => '3'], $session->representations->trackedOf($dto)?->fieldBaseline);
+		self::assertTrue($session->lastReconciliation()->hasIssueFor($dto, 'manager', ReconciliationIssueKind::LateLocalEdit));
 		self::assertSame(['manager_id' => 3], $database->fetchOne('SELECT manager_id FROM people'));
 
 		self::assertTrue($session->flush());
@@ -201,10 +220,10 @@ final class TypedReconciliationTest extends TestCase
 		self::assertSame(['manager_id' => 9], $database->fetchOne('SELECT manager_id FROM people'));
 	}
 
-	public function testReadonlyArrayGroupChecksItsValueBeforeCommit(): void
+	public function testReadonlyArrayGroupRejectsAnUpdateAfterCommit(): void
 	{
 		$dto = new class () {
-			#[MapTo('details')]
+			#[MapFrom('details'), MapTo('details')]
 			public readonly array $data;
 
 			public function __construct()
@@ -218,30 +237,16 @@ final class TypedReconciliationTest extends TestCase
 		try {
 			$session->flush();
 			self::fail('Expected a readonly group conflict.');
-		} catch (ReadonlyConflict $error) {
-			self::assertSame('details.manager_id', $error->path);
+		} catch (PostCommitException $error) {
+			self::assertFalse($error->reconciled);
+			self::assertStringContainsString('readonly', $error->getPrevious()->getMessage());
 		}
-		self::assertSame(['manager_id' => 2], $db->fetchOne('SELECT manager_id FROM people'));
-	}
-
-	public function testAcceptsAnEquivalentReadonlyValueAfterConversion(): void
-	{
-		$dto = new class ('3') {
-			public function __construct(public readonly string $manager)
-			{
-			}
-		};
-		[$database, $session, $schema] = $this->fixture($dto);
-		$session->update(['id' => 1, 'manager_id' => 3], $schema->getCollection());
-
-		self::assertTrue($session->flush());
-		self::assertSame('3', $dto->manager);
-		self::assertSame(['manager_id' => 3], $database->fetchOne('SELECT manager_id FROM people'));
-		self::assertTrue($session->lastReconciliation()->isComplete());
+		self::assertSame(['manager_id' => 3], $db->fetchOne('SELECT manager_id FROM people'));
+		self::assertSame(['manager_id' => 2], $dto->data);
 	}
 
 	#[DataProvider('impossibleAssignments')]
-	public function testRejectsImpossibleAssignmentInsideTransaction(object $dto, mixed $replacement, string $exception, string $message): void
+	public function testImpossibleAssignmentReportsCommittedWrite(object $dto, mixed $replacement, string $message): void
 	{
 		[$database, $session, $schema] = $this->fixture($dto, is_string($replacement) ? 'string' : 'int');
 		$session->update(['id' => 1, 'manager_id' => $replacement], $schema->getCollection());
@@ -249,35 +254,34 @@ final class TypedReconciliationTest extends TestCase
 		try {
 			$session->flush();
 			self::fail('Expected destination assignment to fail.');
-		} catch (ReadonlyConflict|SyncException $failure) {
-			self::assertInstanceOf($exception, $failure);
-			self::assertStringContainsString($message, $failure->getMessage());
+		} catch (PostCommitException $failure) {
+			self::assertFalse($failure->reconciled);
+			self::assertInstanceOf(MappingException::class, $failure->getPrevious());
+			self::assertStringContainsString($message, $failure->getPrevious()->getMessage());
 		}
 
 		self::assertFalse($database->connection()->isInTransaction());
-		self::assertSame(['manager_id' => 2], $database->fetchOne('SELECT manager_id FROM people'));
-		self::assertSame(['manager' => 2], $session->representations->trackedOf($dto)?->fieldBaseline);
-		self::assertSame(2, $session->representations->recordOf($dto)?->get('manager_id'));
-
-		$session->ignore($dto);
-		self::assertTrue($session->flush());
 		self::assertSame(['manager_id' => $replacement], $database->fetchOne('SELECT manager_id FROM people'));
+		self::assertSame($replacement, $session->representations->recordOf($dto)?->get('manager_id'));
+		self::assertSame(2, $dto->manager);
+		$this->expectException(LogicException::class);
+		$session->flush();
 	}
 
-	/** @return iterable<string, array{object, mixed, class-string, string}> */
+	/** @return iterable<string, array{object, mixed, string}> */
 	public static function impossibleAssignments(): iterable
 	{
 		yield 'readonly' => [new class (2) {
 			public function __construct(public readonly int $manager)
 			{
 			}
-		}, 3, ReadonlyConflict::class, 'readonly'];
+		}, 3, 'readonly'];
 		yield 'incompatible type' => [new class () {
 			public int $manager = 2;
-		}, 'incompatible', SyncException::class, 'type int'];
+		}, 'incompatible', 'type int'];
 		yield 'non-nullable' => [new class () {
 			public int $manager = 2;
-		}, null, SyncException::class, 'type int'];
+		}, null, 'type int'];
 	}
 
 	public function testReconcilesMapToToManyRelationWhenForeignKeyMoves(): void
@@ -288,13 +292,13 @@ final class TypedReconciliationTest extends TestCase
 		$first = new class () {
 			public int $id = 1;
 
-			#[MapTo('posts')]
+			#[MapFrom('posts'), MapTo('posts')]
 			public array $articles = [];
 		};
 		$second = new class () {
 			public int $id = 2;
 
-			#[MapTo('posts')]
+			#[MapFrom('posts'), MapTo('posts')]
 			public array $articles = [];
 		};
 		$firstRec = $session->load($users, ['id' => 1], $first);
@@ -327,7 +331,7 @@ final class TypedReconciliationTest extends TestCase
 		self::assertSame($writes, $database->fetchOne('SELECT total_changes() AS writes'));
 	}
 
-	public function testReportsIssueForReadonlyMapToToManyRelation(): void
+	public function testReadonlyRelationFailsAfterCommit(): void
 	{
 		[, $session, $users, $posts] = $this->relationFixture();
 		$postsRel = $users->getRelation('posts');
@@ -337,7 +341,7 @@ final class TypedReconciliationTest extends TestCase
 			public int $id = 1;
 
 			public function __construct(
-				#[MapTo('posts')]
+				#[MapFrom('posts'), MapTo('posts')]
 				public readonly array $articles,
 			) {
 			}
@@ -346,12 +350,15 @@ final class TypedReconciliationTest extends TestCase
 		$session->loadRelation($postsRel, [1], $owner);
 
 		$session->update(['id' => 10, 'user_id' => 2], $posts);
-		self::assertTrue($session->flush());
-		self::assertFalse($session->lastReconciliation()->isComplete());
-		self::assertTrue($session->lastReconciliation()->hasIssueFor($owner, 'posts', ReconciliationIssueKind::ReadOnlyProperty));
+
+		try {
+			$session->flush();
+			self::fail('Expected a readonly assignment error.');
+		} catch (PostCommitException $failure) {
+			self::assertStringContainsString('readonly', $failure->getPrevious()->getMessage());
+		}
 		self::assertSame($loaded, $owner->articles);
 		self::assertFalse(property_exists($owner, 'posts'));
-		self::assertSame(RelationLoadKnowledge::Partial, $session->representations->trackedOf($owner)?->relationBaselines['posts']['coverage']);
 	}
 
 	public function testReconcilesSingularMapToRelationAndReportsNonNullableFailure(): void
@@ -362,13 +369,13 @@ final class TypedReconciliationTest extends TestCase
 		$nullableOwner = new class () {
 			public int $id = 1;
 
-			#[MapTo('profile')]
+			#[MapFrom('profile'), MapTo('profile')]
 			public mixed $details = null;
 		};
 		$nonNullableOwner = new class () {
 			public int $id = 1;
 
-			#[MapTo('profile')]
+			#[MapFrom('profile'), MapTo('profile')]
 			public object $details;
 		};
 
@@ -380,15 +387,19 @@ final class TypedReconciliationTest extends TestCase
 		$nonNullableOwner->details = $profile;
 
 		$session->update(['id' => 20, 'user_id' => 2], $profiles);
-		self::assertTrue($session->flush());
 
+		try {
+			$session->flush();
+			self::fail('Expected a non-nullable assignment error.');
+		} catch (PostCommitException $failure) {
+			self::assertStringContainsString('got null', $failure->getPrevious()->getMessage());
+		}
 		self::assertNull($nullableOwner->details);
 		self::assertFalse(property_exists($nullableOwner, 'profile'));
 		self::assertSame([], $session->representations->trackedOf($nullableOwner)?->relationBaselines['profile']['members']);
 
 		self::assertSame($profile, $nonNullableOwner->details);
 		self::assertFalse(property_exists($nonNullableOwner, 'profile'));
-		self::assertTrue($session->lastReconciliation()->hasIssueFor($nonNullableOwner, 'profile', ReconciliationIssueKind::NonNullableProperty));
 	}
 
 	public function testReconcilerReusesNonIgnoredMapToChildDtoThroughProjectionsOf(): void
@@ -400,7 +411,7 @@ final class TypedReconciliationTest extends TestCase
 		$user = new class () {
 			public int $id = 2;
 
-			#[MapTo('posts')]
+			#[MapFrom('posts'), MapTo('posts')]
 			public array $articles = [];
 		};
 		$session->load($users, ['id' => 2], $user, $userSchema);
@@ -409,13 +420,13 @@ final class TypedReconciliationTest extends TestCase
 		$ignoredChild = new class () {
 			public int $id = 10;
 
-			#[MapTo('title')]
+			#[MapFrom('title'), MapTo('title')]
 			public string $headline = 'Hello';
 		};
 		$eligibleChild = new class () {
 			public int $id = 10;
 
-			#[MapTo('title')]
+			#[MapFrom('title'), MapTo('title')]
 			public string $headline = 'Hello';
 		};
 		$session->adopt($ignoredChild, $postSchema);

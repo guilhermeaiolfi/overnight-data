@@ -16,9 +16,11 @@ use function is_array;
 use function is_object;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Mapper\Exception\MappingException;
-use ON\Data\Mapper\Exception\UnknownMappingKeyException;
+use function ON\Data\Mapper\map;
+use ON\Data\Mapper\Mapper\ArrayMapperOptions;
+use ON\Data\Mapper\Policy\RejectUnknownKeysPolicy;
 use ON\Data\Mapper\PropertySnapshot;
-use ON\Data\ORM\Exception\SyncException;
+use ON\Data\Mapper\Support\ArrayPathExpander;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\ORM\Relation\RelationDispatcher;
 use ON\Data\ORM\Representation\ProjectionTracker;
@@ -33,13 +35,11 @@ use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Support\ServiceResolverInterface;
 use function sort;
 use function spl_object_id;
-use stdClass;
 
 /**
  * Reconciliação isolada da Session:
  * - Lê a evidência por DTO fechada pelo sincronizador antes dos hooks pós-sync.
  * - Preserva edições tardias feitas após a captura para gravação no próximo flush();
- * - Respeita propriedades readonly (pula atribuição redundante e sinaliza quando o valor diverge);
  * - Nunca vaza Record interno em projeções de DTO (mesmo quando vazias ou nulas), sinalizando incompleto.
  *
  * @phpstan-type RelationBaseline array{coverage: RelationCoverage, members: list<Record>, singular: bool, filtered: bool, orderSpec: ?string, relationName?: string, storesRecords?: bool, memberClass?: class-string, occurrences?: array<int, array{Record, Record}>}
@@ -48,68 +48,6 @@ final class Reconciler
 {
 	public function __construct(private readonly ConversionGateway $gateway, private readonly ServiceResolverInterface $services)
 	{
-	}
-
-	/** @param array<int, array<string, mixed>> $changes Valores finais das escritas aplicadas. */
-	public function validateScalarWrites(ProjectionTracker $representations, SyncObservation $evidence, array $changes): void
-	{
-		if (! $changes) {
-			return;
-		}
-		foreach ($evidence->createdDtos() as $created) {
-			$this->validateScalarFields($created->dto, $created->schema, [$created->schema->getRepresentedSourceKey() => $created->record], $changes, true);
-		}
-		foreach ($representations->participating($evidence) as $dto => ['tracked' => $tracked]) {
-			if ($tracked->hasPublishedSource($changes)) {
-				$extended = $evidence->extendedFields($dto);
-				$schema = $extended === [] ? $tracked->schema : $tracked->schema->withAdditionalFields(...array_values($extended));
-				$this->validateScalarFields($dto, $schema, $tracked->recordsBySourceKey, $changes, false);
-			}
-		}
-	}
-
-	/**
-	 * @param array<string|int, Record> $records
-	 * @param array<int, array<string, mixed>> $changes
-	 */
-	private function validateScalarFields(object $dto, RepresentationSchema $schema, array $records, array $changes, bool $created): void
-	{
-		if ($dto::class === stdClass::class && $schema->getGroupedPaths() === []) {
-			return;
-		}
-		$reader = new PropertySnapshot($this->gateway);
-		$properties = $reader->read($dto, $schema->getGroupedFieldPaths());
-		foreach ($schema->getSources() as $source) {
-			$record = $records[$source->getPathKey()] ?? null;
-			if ($record === null || ! isset($changes[spl_object_id($record)])) {
-				continue;
-			}
-			$values = $changes[spl_object_id($record)];
-			foreach ($source->getFields() as $field) {
-				$path = $field->getPath();
-				$column = $field->getFieldName();
-				if ((! $created && ! $field->isWritable()) || ! array_key_exists($column, $values)) {
-					continue;
-				}
-				$segments = $schema->getGroupedPaths()[$path] ?? [];
-				$present = array_key_exists($path, $properties);
-				if (! $present && ! ($field->isPublic() && $reader->isUninitialized($dto, $path, $segments))) {
-					continue;
-				}
-				if ($present && $properties[$path] === $values[$column]) {
-					continue;
-				}
-
-				try {
-					$confirmed = $reader->checkedValue($dto, $path, $values[$column], $segments);
-				} catch (MappingException $failure) {
-					throw new SyncException($failure->getMessage(), 0, $failure);
-				}
-				if ($reader->isReadonly($dto, $path, $segments) && (! $present || $properties[$path] !== $confirmed)) {
-					throw new ReadonlyConflict($path);
-				}
-			}
-		}
 	}
 
 	/**
@@ -231,6 +169,7 @@ final class Reconciler
 		$props = $reader->read($dto, $tracked->schema->getGroupedFieldPaths());
 		$created = $publishedFields === null;
 		$boundFields = [];
+		$updates = [];
 		foreach ($tracked->schema->getSources() as $source) {
 			$sourceKey = $source->getPathKey();
 			$record = $tracked->recordForSourceKey($sourceKey);
@@ -265,7 +204,6 @@ final class Reconciler
 
 				$confirmed = $record->get($column);
 				$current = $props[$path] ?? null;
-				$issue = null;
 				if (! $present || $current !== $confirmed) {
 					if ($evidence->hasScalar($dto, $path)) {
 						$lateEdit = $present && $current !== $evidence->scalar($dto, $path);
@@ -276,36 +214,47 @@ final class Reconciler
 						$observed = array_key_exists($path, $tracked->fieldBaseline) ? $tracked->fieldBaseline[$path] : $current;
 						$lateEdit = $present && $current !== $observed;
 					}
-					if ($lateEdit || $reader->isReadonly($dto, $path, $segments)) {
-						$confirmed = $reader->checkedValue($dto, $path, $confirmed, $segments);
-					}
-					if ($lateEdit && $current !== $confirmed) {
-						$issue = new ReconciliationIssue(
+					if ($lateEdit) {
+						$issues[] = new ReconciliationIssue(
 							$dto,
 							$path,
 							ReconciliationIssueKind::LateLocalEdit,
 							"Preserved late edit on '{$path}' after sync capture; confirmed value recorded in baseline.",
 							$record,
 						);
-					} elseif (! $present || $current !== $confirmed) {
-						try {
-							$reader->write($dto, $path, $confirmed, $segments);
-							$confirmed = $reader->read($dto, $segments === [] ? [] : [$path => $segments])[$path] ?? null;
-						} catch (UnknownMappingKeyException $failure) {
-							$issue = new ReconciliationIssue($dto, $path, ReconciliationIssueKind::UnwritableProperty, $failure->getMessage(), $record);
-							$confirmed = $current;
-						}
+					} else {
+						$updates[$path] = $confirmed;
 					}
 				}
-				if ($present || $issue === null) {
-					$tracked->fieldBaseline[$path] = $confirmed;
-					if ($field->isPublic()) {
-						$boundFields[$path] = [$sourceKey, $column];
-					}
+				$tracked->fieldBaseline[$path] = $confirmed;
+				if ($field->isPublic()) {
+					$boundFields[$path] = [$sourceKey, $column];
 				}
-				if ($issue !== null) {
-					$issues[] = $issue;
+			}
+		}
+
+		if ($updates !== []) {
+			$groups = $tracked->schema->getGroupedFieldPaths();
+			// Only declared groups are partial updates. Literal aliases and field values stay intact.
+			$nested = [];
+			foreach (array_intersect_key($groups, $updates) as $path => $segments) {
+				ArrayPathExpander::assignPath($nested, $segments, $updates[$path]);
+			}
+			$direct = array_diff_key($updates, $groups);
+			if ($direct !== []) {
+				$this->refresh($dto, $direct);
+			}
+			if ($nested !== []) {
+				$this->refresh($dto, $nested, shallow: false);
+			}
+
+			// Baselines must reflect the values PHP actually stored, including writer conversions.
+			$values = (new PropertySnapshot($this->gateway))->read($dto, $groups);
+			foreach ($updates as $path => $_) {
+				if (! array_key_exists($path, $values)) {
+					throw new MappingException("Mapped output '{$path}' is missing after updating " . $dto::class . '.');
 				}
+				$tracked->fieldBaseline[$path] = $values[$path];
 			}
 		}
 
@@ -456,7 +405,8 @@ final class Reconciler
 			$sample = $schema === null ? $this->sampleDto($current, true) : null;
 			$represented = $this->representMember($target, $schema, $meta, $sample, $reader, $representations);
 			if ($represented === null) {
-				if ($current !== null && $this->refreshRelation($reader, $dto, $relProp, null, $target) === null) {
+				if ($current !== null) {
+					$this->refresh($dto, [$relProp => null]);
 					$baseline['members'] = [];
 				}
 				$baseline['coverage'] = RelationCoverage::Partial;
@@ -476,15 +426,12 @@ final class Reconciler
 			$represented = null;
 		}
 
-		$issue = $current === $represented ? null : $this->refreshRelation($reader, $dto, $relProp, $represented, $target ?? $currentRecord);
-		if ($issue === null) {
-			$baseline['members'] = $target !== null ? [$target] : [];
+		if ($current !== $represented) {
+			$this->refresh($dto, [$relProp => $represented]);
 		}
+		$baseline['members'] = $target !== null ? [$target] : [];
 		if ($authoritative) {
-			$baseline['coverage'] = $issue === null ? $selectionCoverage : RelationCoverage::Partial;
-		}
-		if ($issue !== null) {
-			$issues[] = $issue;
+			$baseline['coverage'] = $selectionCoverage;
 		}
 	}
 
@@ -635,16 +582,12 @@ final class Reconciler
 			$reconciledObjects = array_column($pairs, 1);
 		}
 
-		if ($current === $reconciledObjects || ($issue = $this->refreshRelation($reader, $dto, $relProp, $reconciledObjects, $rec)) === null) {
-			$baseline['members'] = $reconciledRecords;
-			if (isset($baseline['occurrences'])) {
-				$baseline['occurrences'] = $representations->occurrencesOf($reconciledObjects);
-			}
-		} else {
-			$baseline['members'] = array_column($currentPairs, 1);
-			$baseline['coverage'] = RelationCoverage::Partial;
-
-			$issues[] = $issue;
+		if ($current !== $reconciledObjects) {
+			$this->refresh($dto, [$relProp => $reconciledObjects]);
+		}
+		$baseline['members'] = $reconciledRecords;
+		if (isset($baseline['occurrences'])) {
+			$baseline['occurrences'] = $representations->occurrencesOf($reconciledObjects);
 		}
 
 		if ($unrepresentable !== []) {
@@ -846,39 +789,16 @@ final class Reconciler
 		return array_column($pairs, 1);
 	}
 
-	private function refreshRelation(PropertySnapshot $reader, object $dto, string $path, mixed $value, ?Record $record): ?ReconciliationIssue
+	private function refresh(object $dto, array $values, bool $shallow = true): void
 	{
-		if ($reader->isReadonly($dto, $path)) {
-			return new ReconciliationIssue(
-				$dto,
-				$path,
-				ReconciliationIssueKind::ReadOnlyProperty,
-				"Cannot assign confirmed value to initialized readonly property '{$path}'.",
-				$record,
-			);
-		}
-		if ($value === null && ! $reader->allowsNull($dto, $path)) {
-			return new ReconciliationIssue(
-				$dto,
-				$path,
-				ReconciliationIssueKind::NonNullableProperty,
-				"Cannot clear non-nullable property '{$path}' on DTO.",
-				$record,
-			);
-		}
+		$result = map($values, gateway: $this->gateway)
+			->args(new ArrayMapperOptions(expandDottedKeys: false))
+			->unknownKeyPolicy(RejectUnknownKeysPolicy::class)
+			->shallow($shallow)
+			->to($dto);
 
-		try {
-			$reader->write($dto, $path, $value);
-		} catch (MappingException $failure) {
-			return new ReconciliationIssue(
-				$dto,
-				$path,
-				ReconciliationIssueKind::UnwritableProperty,
-				$failure->getMessage(),
-				$record,
-			);
+		if ($result !== $dto) {
+			throw new MappingException('Writer did not update the existing instance of ' . $dto::class . '.');
 		}
-
-		return null;
 	}
 }

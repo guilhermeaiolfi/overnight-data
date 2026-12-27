@@ -12,17 +12,8 @@ use ON\Data\Record\Record;
  */
 enum ReconciliationIssueKind: string
 {
-	/** The configured mapper could read the property but could not write its confirmed value. */
-	case UnwritableProperty = 'unwritable_property';
-
 	/** Propriedade do DTO foi editada após a captura de sincronização e preservada para o próximo flush(). */
 	case LateLocalEdit = 'late_local_edit';
-
-	/** Valor confirmado diverge do DTO, mas a propriedade já inicializada é readonly. */
-	case ReadOnlyProperty = 'readonly_property';
-
-	/** Relação singular confirmada vazia/irrepresentável, mas a propriedade tipada não aceita null. */
-	case NonNullableProperty = 'non_nullable_property';
 
 	/** Novo membro confirmado da relação não possui DTO compatível com a projeção (nunca vaza Record). */
 	case UnrepresentableMember = 'unrepresentable_member';

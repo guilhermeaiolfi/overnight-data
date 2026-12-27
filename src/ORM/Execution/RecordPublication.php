@@ -374,22 +374,6 @@ final class RecordPublication
 		$this->effects[] = ['type' => $type, 'record' => $record];
 	}
 
-	/** @return array<int, array<string, mixed>> */
-	public function valuesForValidation(): array
-	{
-		$changes = [];
-		foreach ($this->effects as $effect) {
-			if ($effect['type'] === 'ingest') {
-				$id = spl_object_id($effect['record']);
-				if (isset($this->workingValues[$id])) {
-					$changes[$id] = $effect['values'] + ($changes[$id] ?? []);
-				}
-			}
-		}
-
-		return $changes;
-	}
-
 	/** @return array<int, array<string, true>> Published fields by local record identity. */
 	public function publish(): array
 	{

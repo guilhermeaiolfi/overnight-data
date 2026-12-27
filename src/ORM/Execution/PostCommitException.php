@@ -15,7 +15,7 @@ final class PostCommitException extends RuntimeException
 		parent::__construct(
 			$reconciled
 				? 'Database commit confirmed. Reconciliation completed but a post-commit hook failed.'
-				: 'Database commit confirmed. Reconciliation failed. Open a new session.',
+				: 'Database commit confirmed. Reconciliation failed. Open a new session. ' . $cause->getMessage(),
 			previous: $cause,
 		);
 	}

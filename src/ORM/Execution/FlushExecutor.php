@@ -73,7 +73,6 @@ final class FlushExecutor
 	/**
 	 * @param ?Closure(): void $onCommitted Consumes the confirmed batch before publication.
 	 * @param ?Closure(): void $onDiscarded Releases a batch that did not commit, before failure hooks.
-	 * @param ?Closure(array<int, array<string, mixed>>): void $validateWrites Validates final values while the write is reversible.
 	 * @param ?Closure(PublishedRecordChanges): void $onReconcile Reconciles representations after record publication.
 	 * @param ?Closure(Throwable): void $onReconciliationFailed Handles publication or reconciliation failure after commit.
 	 */
@@ -85,7 +84,6 @@ final class FlushExecutor
 		?Closure $onReconcile = null,
 		?Closure $onCommitted = null,
 		?Closure $onReconciliationFailed = null,
-		?Closure $validateWrites = null,
 		?Closure $onDiscarded = null,
 	): bool {
 		if ($this->indeterminate) {
@@ -107,7 +105,7 @@ final class FlushExecutor
 			$attempt->setObservedFieldReader($publication->readObservedField(...));
 			$releaseIsolation = $attempt->records()?->isolateUnpublishedWrites($publication->assertIdentityAvailable(...));
 
-			$this->database->transaction(function () use ($attempt, $hooks, $services, $validateWrites, $publication, $executor, $generators, $rollback, &$callbackStarted, &$stage): void {
+			$this->database->transaction(function () use ($attempt, $hooks, $services, $publication, $executor, $generators, $rollback, &$callbackStarted, &$stage): void {
 				$callbackStarted = true;
 				/** @var WeakMap<Command, true> $executed */
 				$executed = new WeakMap();
@@ -149,7 +147,10 @@ final class FlushExecutor
 				}
 
 				$stage = 'before_commit';
-				$this->dispatchBeforeCommit($attempt, $hooks, $validateWrites, $publication);
+				$handlers = $hooks?->handlersForAttempt(ReportHook::BeforeCommit, $attempt->participatingCollections()) ?? [];
+				if ($handlers !== []) {
+					HookDispatcher::dispatch($handlers, [$attempt->outcomes()], $attempt);
+				}
 
 				if ($rollback !== null) {
 					$stage = 'rollback';
@@ -265,24 +266,6 @@ final class FlushExecutor
 		}
 
 		return true;
-	}
-
-	/** @param ?Closure(array<int, array<string, mixed>>): void $validateWrites */
-	private function dispatchBeforeCommit(
-		Attempt $attempt,
-		?HookRegistry $hooks,
-		?Closure $validateWrites,
-		RecordPublication $publication,
-	): void {
-		$changes = $validateWrites === null ? [] : $publication->valuesForValidation();
-		$validateWrites?->__invoke($changes);
-
-		$handlers = $hooks?->handlersForAttempt(ReportHook::BeforeCommit, $attempt->participatingCollections()) ?? [];
-		if ($handlers !== []) {
-			HookDispatcher::dispatch($handlers, [$attempt->outcomes()], $attempt);
-			// BeforeCommit can attach more writable projections.
-			$validateWrites?->__invoke($changes);
-		}
 	}
 
 	/**

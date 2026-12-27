@@ -92,27 +92,6 @@ final class ObjectProperties
 		return $this->outputs[$name] ?? null;
 	}
 
-	/** Resolve the input for an exported property without redirecting a write to another property. */
-	public function inputForOutput(string $output): string
-	{
-		$property = $this->output($output);
-		$name = $property?->getName() ?? $output;
-		$input = $this->mapFrom[$name] ?? $name;
-		if (($this->inputs[$input] ?? null) !== $property) {
-			throw new MappingException(sprintf(
-				"Cannot update %s::\$%s from '%s'. Input '%s' belongs to another property. Use #[MapFrom('%s')] on \$%s or choose a unique input.",
-				$this->reflection->getName(),
-				$name,
-				$output,
-				$input,
-				$output,
-				$name,
-			));
-		}
-
-		return $input;
-	}
-
 	/** @return array{class-string, bool}|null Declared DTO class and whether it describes collection items. */
 	public static function nestedTarget(ReflectionProperty $property, ListItemTypeExtractorInterface $items): ?array
 	{

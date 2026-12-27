@@ -859,7 +859,6 @@ final class Session implements Hooks, WritableQuerySession
 			$forceRollback,
 			$hooks,
 			$this->services,
-			validateWrites: fn (array $changes) => $this->reconciler->validateScalarWrites($this->representations, $evidence, $changes),
 			onReconcile: function (PublishedRecordChanges $publication) use ($evidence): void {
 				$this->lastReconciliation = $this->reconciler->reconcile(
 					$this->representations,

@@ -15,7 +15,6 @@ use ON\Data\Mapper\Representation\RepresentationInterface;
 use ReflectionClass;
 use ReflectionMethod;
 use ReflectionParameter;
-use ReflectionProperty;
 use stdClass;
 use Throwable;
 
@@ -283,42 +282,17 @@ final class ObjectWriter implements WriterInterface
 			return;
 		}
 
-		self::assign($target, $property, $value, $node->getPath());
-	}
-
-	/**
-	 * @internal Check an ordinary typed property while a transaction can still roll back.
-	 * Use the same PHP assignment as the live write, without invoking application code.
-	 */
-	public function checkedValue(ObjectProperties $properties, ReflectionProperty $property, mixed $value): mixed
-	{
-		if ($property->getType() === null) {
-			return $value;
-		}
-		$class = $properties->reflection;
-		if ($class->hasMethod('__destruct') || $class->isInternal()
-			|| (method_exists($property, 'getHooks') && $property->getHooks() !== [])) {
-			return $value;
-		}
-
-		$instance = $class->newInstanceWithoutConstructor();
-		self::assign($instance, $property, $value, $property->getName());
-
-		return $property->getValue($instance);
-	}
-
-	private static function assign(object $target, ReflectionProperty $property, mixed $value, string $path): void
-	{
 		try {
 			$property->setValue($target, $value);
 		} catch (Throwable $exception) {
 			throw new MappingException(sprintf(
-				"Failed mapping '%s::$%s' at path '%s'. Expected type %s, got %s.",
+				"Failed mapping '%s::$%s' at path '%s'. Expected type %s, got %s. %s",
 				$target::class,
 				$property->getName(),
-				$path,
+				$node->getPath(),
 				$property->getType() ?? 'mixed',
 				get_debug_type($value),
+				$exception->getMessage(),
 			), 0, $exception);
 		}
 	}
