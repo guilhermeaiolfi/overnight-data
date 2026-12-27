@@ -30,7 +30,7 @@ Implementation notes and open design questions. Older proposals live under [`arc
 - [Reusable representation schema](./architecture/proposals/0001-representation-schema-as-reusable-model.md) describes reopening and reuse of unchanged projections.
 - [Representation nodes and their sources](./architecture/proposals/0004-representation-nodes-and-sources.md) covers item identity, structural sources, computed nodes and deferred destination paths.
 - [Fetching and loading shared rows](./architecture/proposals/0005-fetching-and-loading-shared-rows.md) records the implemented design for [custom loaders](./query/relation-loading.md#custom-loaders), automatic row inheritance and validation of shared results.
-- [RecordStore transactions and version history](./architecture/proposals/0006-record-store-transactions.md) compares rollback and replay strategies for direct loading, with PHP measurements and open design questions.
+- [Direct loading and RecordStore transactions](./architecture/proposals/0006-record-store-transactions.md) proposes shared and contextual values, lazy snapshots and an implementation sequence beginning with nested tracking rollback.
 
 ## Definitions
 
