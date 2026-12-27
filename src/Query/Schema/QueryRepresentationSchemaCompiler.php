@@ -49,8 +49,13 @@ final class QueryRepresentationSchemaCompiler
 	{
 		$selections = $level->getSelections();
 		$resolved = $selections->resolvedProjection();
+		$schema = $resolved ?? $this->compileScalars($level);
 		$children = [];
 		foreach ($level->getRelationRefs() as $child) {
+			$name = $child->getName();
+			if (($schema->getBindings()[$name] ?? null) instanceof ObjectNode) {
+				throw new InvalidSchemaException("Presentation group '{$name}' conflicts with relation '{$name}'.");
+			}
 			if ($child->hasSelectedSubtree()) {
 				$children[] = $this->compileRelation($level, $child, $resolved);
 			}
@@ -60,7 +65,9 @@ final class QueryRepresentationSchemaCompiler
 			return $resolved;
 		}
 
-		$schema = $resolved?->copyScalarSelections() ?? $this->compileScalars($level);
+		if ($resolved !== null) {
+			$schema = $resolved->copyScalarSelections();
+		}
 		$hidden = [];
 		foreach ($children as $node) {
 			$schema->addRelation($node);
@@ -191,12 +198,6 @@ final class QueryRepresentationSchemaCompiler
 			$value = $expression instanceof AliasedExpression ? $expression->getExpression() : $expression;
 			if ($value instanceof ValueExpressionInterface && $path !== '') {
 				$schema->insert(new ExpressionNode($path, $value, $level), $segments);
-			}
-		}
-
-		foreach ($schema->getNodes() as $name => $node) {
-			if ($node instanceof ObjectNode && $level->findRelationRef($name) !== null) {
-				throw new InvalidSchemaException("Presentation group '{$name}' conflicts with relation '{$name}'.");
 			}
 		}
 

@@ -912,7 +912,7 @@ final class RelationFieldTest extends TestCase
 		[, $session, , $registry] = $this->fixture();
 		$posts = $registry->getCollection('posts');
 
-		foreach (['schema', 'query', 'alias-first', 'group-first'] as $case) {
+		foreach (['schema', 'query', 'alias-first', 'group-first', 'projection-first'] as $case) {
 			try {
 				match ($case) {
 					'schema' => new RepresentationSchema($posts, [new ObjectSelection('author', name: 'authorId')]),
@@ -922,9 +922,12 @@ final class RelationFieldTest extends TestCase
 						$query->relation('author', 'writer');
 						$query->select(new ObjectSelection('writer', 'id'))->projection();
 					})(),
-					'group-first' => (static function () use ($session, $posts): void {
+					'group-first', 'projection-first' => (static function () use ($session, $posts, $case): void {
 						$query = $session->query($posts);
 						$query->select(new ObjectSelection('writer', 'id'));
+						if ($case === 'projection-first') {
+							$query->projection();
+						}
 						$query->relation('author', 'writer');
 						$query->projection();
 					})(),
