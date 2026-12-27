@@ -8,8 +8,8 @@ use Closure;
 use ON\Data\ORM\Execution\Outcome;
 use Throwable;
 
-/** @implements HookPoint<Closure(Throwable, list<Outcome>): (Closure|null|void)> */
-enum OutcomeHook implements HookPoint
+/** @implements HookPointInterface<Closure(Throwable, list<Outcome>): (Closure|null|void)> */
+enum OutcomeHook implements HookPointInterface
 {
 	/** Após rollback confirmado. */
 	case RolledBack;

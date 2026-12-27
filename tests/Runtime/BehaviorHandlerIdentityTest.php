@@ -6,12 +6,12 @@ namespace Tests\ON\Data\Runtime;
 
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Definitions;
-use ON\Data\ORM\Behavior\Behavior;
+use ON\Data\ORM\Behavior\BehaviorInterface;
 use ON\Data\ORM\Execution\Outcome;
 use ON\Data\ORM\Hook\ExecutionHook;
 use ON\Data\ORM\Hook\FinishHook;
 use ON\Data\ORM\Hook\FlushHook;
-use ON\Data\ORM\Hook\Hooks;
+use ON\Data\ORM\Hook\HooksInterface;
 use ON\Data\ORM\Hook\ReportHook;
 use ON\Database\Database;
 use PHPUnit\Framework\TestCase;
@@ -50,14 +50,14 @@ final class BehaviorHandlerIdentityTest extends TestCase
 	}
 }
 
-final class AttemptTraceBehavior implements Behavior
+final class AttemptTraceBehavior implements BehaviorInterface
 {
 	/** @var list<stdClass> */
 	public array $attempts = [];
 	/** @var list<bool> */
 	public array $commits = [];
 
-	public function register(Hooks $hooks): void
+	public function register(HooksInterface $hooks): void
 	{
 		$token = null;
 		$seen = [];

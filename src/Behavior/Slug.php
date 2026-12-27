@@ -14,7 +14,7 @@ use ON\Data\Key;
 use ON\Data\ORM\Execution\StorageValues;
 use ON\Data\ORM\Hook\CommandHook;
 use ON\Data\ORM\Hook\Enrichment;
-use ON\Data\ORM\Hook\Hooks;
+use ON\Data\ORM\Hook\HooksInterface;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\Origin;
@@ -32,7 +32,7 @@ use RuntimeException;
  * `mb_strtolower()` / `mb_substr()` (`ext-mbstring` or `symfony/polyfill-mbstring`)
  * when enabled on a collection.
  */
-final class Slug extends Behavior implements WriteBehavior
+final class Slug extends Behavior implements WriteBehaviorInterface
 {
 	private const int LENGTH = 191;
 
@@ -60,7 +60,7 @@ final class Slug extends Behavior implements WriteBehavior
 		}
 	}
 
-	public function register(Hooks $hooks, CollectionInterface $collection, array $options, mixed $user, DataRuntime $runtime): void
+	public function register(HooksInterface $hooks, CollectionInterface $collection, array $options, mixed $user, DataRuntime $runtime): void
 	{
 		[$field, $from, $group] = self::parseOptions($options);
 		$sources = array_unique($group === null ? $from : [...$from, $group]);

@@ -279,7 +279,7 @@ final class BehaviorResolver
 			$registered = [];
 			$name = $collection->getName();
 			foreach ($this->registryRegistrations($collection->getRegistry()) + $this->collectionRegistrations($collection) as $class => $options) {
-				if (! is_a($class, WriteBehavior::class, true)) {
+				if (! is_a($class, WriteBehaviorInterface::class, true)) {
 					continue;
 				}
 				$handler = $handlers->get($class);

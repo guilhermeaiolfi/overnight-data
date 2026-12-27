@@ -13,7 +13,7 @@ use ON\Data\Definition\Relation\MorphToRelation;
 use ON\Data\Mapper\Attribute\MapCollection;
 use ON\Data\Query\Exception\RelationSelectionException;
 use ON\Data\Query\Relation\LoadRuntime;
-use ON\Data\Query\Result\WritableQuerySession;
+use ON\Data\Query\Result\WritableQuerySessionInterface;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Record\RecordStore;
 use ON\Data\Schema\Computed;
@@ -123,7 +123,7 @@ final class RelationOutputProcessorTest extends TestCase
 		self::assertSame($expected, $detached);
 
 		$store = new RecordStore();
-		$managedHandler = new class ($store) implements WritableQuerySession {
+		$managedHandler = new class ($store) implements WritableQuerySessionInterface {
 			public int $attachCalls = 0;
 
 			/** @var list<array{displayName: mixed, upperName: mixed, companyName: mixed, coverage: RelationLoadKnowledge}> */
@@ -365,7 +365,7 @@ final class RelationOutputProcessorTest extends TestCase
 			->orderBy($join2->field('id')->asc());
 
 		$assembledStore = new RecordStore();
-		$assembledHandler = new class ($assembledStore) implements WritableQuerySession {
+		$assembledHandler = new class ($assembledStore) implements WritableQuerySessionInterface {
 			/** @var list<string> */
 			public array $titles = [];
 
@@ -501,7 +501,7 @@ final class RelationOutputProcessorTest extends TestCase
 		// Managed store-backed: constructor reverses posts, bindings still match each post DTO to its own Record.
 		$store = new RecordStore();
 		$managedTitles = [];
-		$managedHandler = new class ($store, $managedTitles) implements WritableQuerySession {
+		$managedHandler = new class ($store, $managedTitles) implements WritableQuerySessionInterface {
 			/** @param list<string> $titles */
 			public function __construct(private readonly RecordStore $store, public array &$titles)
 			{

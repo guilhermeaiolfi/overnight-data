@@ -8,11 +8,11 @@ use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Relation\Planning\RelationMutation;
 use ON\Data\Query\Relation\Loader\LoaderResolver;
-use ON\Data\Query\Relation\Loader\MatchesByKey;
+use ON\Data\Query\Relation\Loader\MatchesByKeyInterface;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordIndexInterface;
-use ON\Data\Record\RecordNavigator;
+use ON\Data\Record\RecordNavigatorInterface;
 use ON\Data\Record\RecordStore;
 use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
 use ON\Data\Support\ServiceResolverInterface;
@@ -48,16 +48,16 @@ final class RelationDispatcher
 		ServiceResolverInterface $services,
 	): array {
 		$loader = LoaderResolver::loaderClass($relation);
-		if ($loader !== null && is_a($loader, RecordNavigator::class, true)) {
+		if ($loader !== null && is_a($loader, RecordNavigatorInterface::class, true)) {
 			$navigator = $services->resolve($loader);
-			if (! $navigator instanceof RecordNavigator) {
+			if (! $navigator instanceof RecordNavigatorInterface) {
 				throw new RuntimeException("Loader for '{$relation->getName()}' must resolve to a record navigator.");
 			}
 
 			return $navigator->navigate($relation, $owner, $memory);
 		}
 
-		$links = $loader !== null && is_a($loader, MatchesByKey::class, true) ? $relation->getRelationPath()->navigationPath() : [];
+		$links = $loader !== null && is_a($loader, MatchesByKeyInterface::class, true) ? $relation->getRelationPath()->navigationPath() : [];
 
 		return $memory->followPath($owner, $links);
 	}

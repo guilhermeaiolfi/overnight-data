@@ -7,8 +7,8 @@ namespace ON\Data\ORM\Hook;
 use Closure;
 use ON\Data\ORM\Execution\Outcome;
 
-/** @implements HookPoint<Closure(list<Outcome>): (Closure|null|void)> */
-enum ReportHook implements HookPoint
+/** @implements HookPointInterface<Closure(list<Outcome>): (Closure|null|void)> */
+enum ReportHook implements HookPointInterface
 {
 	/** Após esgotar todo trabalho (inclusive agendado em After), antes do COMMIT. */
 	case BeforeCommit;

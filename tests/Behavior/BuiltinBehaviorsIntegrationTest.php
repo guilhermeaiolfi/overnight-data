@@ -20,7 +20,7 @@ use ON\Data\Behavior\SoftDeletes;
 use ON\Data\Behavior\TenantResolverInterface;
 use ON\Data\Behavior\TenantScoped;
 use ON\Data\Behavior\Timestamps;
-use ON\Data\Behavior\WriteBehavior;
+use ON\Data\Behavior\WriteBehaviorInterface;
 use ON\Data\Database\SqlRuntimeFactory;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\Collection;
@@ -33,7 +33,7 @@ use ON\Data\Operation\OperationContext;
 use ON\Data\Operation\QueryScopePlanner;
 use ON\Data\ORM\Execution\Outcome;
 use ON\Data\ORM\Hook\CommandHook;
-use ON\Data\ORM\Hook\Hooks;
+use ON\Data\ORM\Hook\HooksInterface;
 use ON\Data\ORM\Hook\ReportHook;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\Policy\AbstractPolicy;
@@ -1156,12 +1156,12 @@ final class BuiltinTitleRequiredValidator
 	}
 }
 
-final class BuiltinCommandSpyRegistryBehavior extends RegistryBehavior implements WriteBehavior
+final class BuiltinCommandSpyRegistryBehavior extends RegistryBehavior implements WriteBehaviorInterface
 {
 	/** @var list<string> */
 	public array $commandCollections = [];
 
-	public function register(Hooks $hooks, CollectionInterface $collection, array $options, mixed $user, DataRuntime $runtime): void
+	public function register(HooksInterface $hooks, CollectionInterface $collection, array $options, mixed $user, DataRuntime $runtime): void
 	{
 		$hooks->on(CommandHook::BeforeExecute, function (Command $command): void {
 			$this->commandCollections[] = $command->collection()->getName();

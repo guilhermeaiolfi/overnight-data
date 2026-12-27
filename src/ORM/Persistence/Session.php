@@ -27,16 +27,16 @@ use ON\Data\Key;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Mapper\PropertySnapshot;
 use ON\Data\Operation\Execution;
-use ON\Data\ORM\Behavior\Behavior;
+use ON\Data\ORM\Behavior\BehaviorInterface;
 use ON\Data\ORM\Execution\FlushExecutor;
 use ON\Data\ORM\Hook\CollectionHooks;
 use ON\Data\ORM\Hook\FailureHook;
 use ON\Data\ORM\Hook\FinishHook;
 use ON\Data\ORM\Hook\FlushHook;
 use ON\Data\ORM\Hook\HookDispatcher;
-use ON\Data\ORM\Hook\HookPoint;
+use ON\Data\ORM\Hook\HookPointInterface;
 use ON\Data\ORM\Hook\HookRegistry;
-use ON\Data\ORM\Hook\Hooks;
+use ON\Data\ORM\Hook\HooksInterface;
 use ON\Data\ORM\Hook\SyncHook;
 use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Planning\NestedCreations;
@@ -61,7 +61,7 @@ use ON\Data\ORM\Write\PendingBulkWrite;
 use ON\Data\ORM\Write\RelationHandle;
 use ON\Data\ORM\Write\RelationLink;
 use ON\Data\ORM\Write\WriteIntent;
-use ON\Data\Query\Result\WritableQuerySession;
+use ON\Data\Query\Result\WritableQuerySessionInterface;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Record\Record;
@@ -86,7 +86,7 @@ use WeakMap;
  * - Em rollback/falha, libera intenções e preserva pendências/baselines para retry limpo;
  * - Em sucesso, um flush imediato não repete as operações confirmadas.
  */
-final class Session implements Hooks, WritableQuerySession
+final class Session implements HooksInterface, WritableQuerySessionInterface
 {
 	private readonly RecordStore $records;
 	public readonly ProjectionTracker $representations;
@@ -280,14 +280,14 @@ final class Session implements Hooks, WritableQuerySession
 		return $this->records;
 	}
 
-	public function on(HookPoint $point, Closure $handler): static
+	public function on(HookPointInterface $point, Closure $handler): static
 	{
 		$this->hooks->on($point, $handler);
 
 		return $this;
 	}
 
-	public function use(Behavior $behavior): static
+	public function use(BehaviorInterface $behavior): static
 	{
 		$this->hooks->use($behavior);
 

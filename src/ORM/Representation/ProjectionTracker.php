@@ -6,7 +6,7 @@ namespace ON\Data\ORM\Representation;
 
 use function array_values;
 use function is_object;
-use ON\Data\ORM\Sync\SyncObservation;
+use ON\Data\ORM\Sync\SyncObservationInterface;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
 use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
@@ -272,7 +272,7 @@ final class ProjectionTracker
 	 *
 	 * @return iterable<object, array{tracked: TrackedRepresentation, includeRelations: bool}>
 	 */
-	public function participating(?SyncObservation $evidence = null): iterable
+	public function participating(?SyncObservationInterface $evidence = null): iterable
 	{
 		foreach ($this->representations as $dto => $tracked) {
 			if (! $tracked->ignored) {

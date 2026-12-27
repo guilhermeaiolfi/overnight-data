@@ -26,7 +26,7 @@ use ON\Data\ORM\Representation\ProjectionTracker;
 use ON\Data\ORM\Representation\StructuralValue;
 use ON\Data\ORM\Representation\TrackedRepresentation;
 use ON\Data\ORM\Sync\DiscoveredRelation;
-use ON\Data\ORM\Sync\SyncObservation;
+use ON\Data\ORM\Sync\SyncObservationInterface;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
 use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
@@ -60,7 +60,7 @@ final class Reconciler
 		ProjectionTracker $representations,
 		RecordStore $records,
 		PublishedRecordChanges $publication,
-		SyncObservation $evidence,
+		SyncObservationInterface $evidence,
 	): ReconciliationReport {
 		/** @var list<ReconciliationIssue> $issues */
 		$issues = [];
@@ -162,7 +162,7 @@ final class Reconciler
 		TrackedRepresentation $tracked,
 		PropertySnapshot $reader,
 		?array $publishedFields,
-		SyncObservation $evidence,
+		SyncObservationInterface $evidence,
 		array &$issues,
 	): array {
 		$props = $reader->read($dto, $tracked->schema->getGroupedValuePaths());
@@ -380,7 +380,7 @@ final class Reconciler
 		ProjectionTracker $representations,
 		RecordStore $records,
 		array $unlinks,
-		SyncObservation $evidence,
+		SyncObservationInterface $evidence,
 		array &$issues,
 	): void {
 		$rec = $tracked->rootRecord();

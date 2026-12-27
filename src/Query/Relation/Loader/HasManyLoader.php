@@ -11,7 +11,7 @@ use ON\Data\Query\Relation\Load;
 use ON\Data\Query\Relation\LoadStrategy;
 use ON\Data\Query\Relation\RelationRef;
 
-final class HasManyLoader extends AbstractLoader implements MatchesByKey
+final class HasManyLoader extends AbstractLoader implements MatchesByKeyInterface
 {
 	public function fetch(Load $load): ?Closure
 	{

@@ -9,7 +9,7 @@ use ON\Data\Definition\Relation\FirstOfManyRelation;
 use ON\Data\ORM\Hook\ReportHook;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\ORM\Reconciliation\ReconciliationIssueKind;
-use ON\Data\Query\Result\WritableQuerySession;
+use ON\Data\Query\Result\WritableQuerySessionInterface;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
@@ -443,7 +443,7 @@ final class ObservedSelectionTest extends TestCase
 	public function testStoreBackedReadsAttachDirectlyWithoutLeakingExecutionContexts(): void
 	{
 		[$session, $posts] = $this->fixture();
-		$handler = new class ($session) implements WritableQuerySession {
+		$handler = new class ($session) implements WritableQuerySessionInterface {
 			public int $attachCalls = 0;
 
 			/** @var list<WeakReference<object>> */

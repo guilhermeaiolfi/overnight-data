@@ -12,7 +12,7 @@ use ON\Data\Query\Expression\AggregateExpression;
 use ON\Data\Query\Expression\AggregateFunction;
 use ON\Data\Query\Expression\AliasedExpression;
 use function ON\Data\Query\query;
-use ON\Data\Query\Result\WritableQuerySession;
+use ON\Data\Query\Result\WritableQuerySessionInterface;
 use ON\Data\Query\SelectQuery;
 use function ON\Data\Query\x;
 use ON\Data\Record\RecordStore;
@@ -186,7 +186,7 @@ final class CountRecordingExecutor implements QueryExecutorInterface
 	}
 }
 
-final class CountingWritableHandler implements WritableQuerySession
+final class CountingWritableHandler implements WritableQuerySessionInterface
 {
 	public int $prepareCalls = 0;
 

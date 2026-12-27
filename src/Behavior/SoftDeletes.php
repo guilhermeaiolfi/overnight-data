@@ -12,7 +12,7 @@ use ON\Data\Operation\Action;
 use ON\Data\Operation\OperationContext;
 use ON\Data\ORM\Behavior\SoftDeletesBehavior;
 use ON\Data\ORM\Hook\CommandHook;
-use ON\Data\ORM\Hook\Hooks;
+use ON\Data\ORM\Hook\HooksInterface;
 use ON\Data\ORM\Hook\PlanHook;
 use ON\Data\ORM\Hook\Planning;
 use ON\Data\ORM\Planning\Command;
@@ -32,7 +32,7 @@ use UnitEnum;
  * and exposes explicit {@see SoftDeletePermission} operations for trash inspection,
  * restoration, and permanent deletion.
  */
-final class SoftDeletes extends Behavior implements WriteBehavior
+final class SoftDeletes extends Behavior implements WriteBehaviorInterface
 {
 	public function __construct(private readonly Clock $clock)
 	{
@@ -69,7 +69,7 @@ final class SoftDeletes extends Behavior implements WriteBehavior
 		return $session->flush();
 	}
 
-	public function register(Hooks $hooks, CollectionInterface $collection, array $options, mixed $user, DataRuntime $runtime): void
+	public function register(HooksInterface $hooks, CollectionInterface $collection, array $options, mixed $user, DataRuntime $runtime): void
 	{
 		$strategy = new SoftDeletesBehavior(clock: $this->clock->now(...), hardDeletePermission: SoftDeletePermission::ForceDelete);
 		$strategy->register($hooks);

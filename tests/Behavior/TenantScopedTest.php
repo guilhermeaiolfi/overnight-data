@@ -12,7 +12,7 @@ use ON\Data\Behavior\RegistryBehavior;
 use ON\Data\Behavior\Slug;
 use ON\Data\Behavior\TenantResolverInterface;
 use ON\Data\Behavior\TenantScoped;
-use ON\Data\Behavior\WriteBehavior;
+use ON\Data\Behavior\WriteBehaviorInterface;
 use ON\Data\Database\SqlRuntimeFactory;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\CollectionInterface;
@@ -36,7 +36,7 @@ use ON\Data\ORM\Execution\Outcome;
 use ON\Data\ORM\Hook\AfterExecution;
 use ON\Data\ORM\Hook\CommandHook;
 use ON\Data\ORM\Hook\ExecutionHook;
-use ON\Data\ORM\Hook\Hooks;
+use ON\Data\ORM\Hook\HooksInterface;
 use ON\Data\ORM\Hook\ReportHook;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\ORM\Planning\Command;
@@ -1203,11 +1203,11 @@ final class CustomSpecRelation extends DefinitionNode implements FixedTargetRela
 }
 
 /** Injects a reference to an existing record during command enrichment. */
-final class ForgedValueRefBehavior extends Behavior implements WriteBehavior
+final class ForgedValueRefBehavior extends Behavior implements WriteBehaviorInterface
 {
 	public ?int $forgedPostId = null;
 
-	public function register(Hooks $hooks, CollectionInterface $collection, array $options, mixed $user, DataRuntime $runtime): void
+	public function register(HooksInterface $hooks, CollectionInterface $collection, array $options, mixed $user, DataRuntime $runtime): void
 	{
 		$posts = $collection->getRegistry()->getCollection('posts');
 		$hooks->on(CommandHook::Enrich, function (Command $command) use ($posts): void {

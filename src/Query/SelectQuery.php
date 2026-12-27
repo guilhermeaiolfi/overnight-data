@@ -45,7 +45,7 @@ use ON\Data\Query\Relation\Loader\SqlLoaderInterface;
 use ON\Data\Query\Relation\LoadRuntime;
 use ON\Data\Query\Relation\RelationRef;
 use ON\Data\Query\Result\ObjectExportClassValidator;
-use ON\Data\Query\Result\WritableQuerySession;
+use ON\Data\Query\Result\WritableQuerySessionInterface;
 use ON\Data\Query\Schema\ProjectionAliases;
 use ON\Data\Query\Schema\QueryRepresentationSchemaCompiler;
 use ON\Data\Query\Schema\SchemaQueryBuilder;
@@ -115,7 +115,7 @@ final class SelectQuery implements QuerySourceInterface
 
 	private ?string $resultClass = null;
 
-	private ?WritableQuerySession $writableSession = null;
+	private ?WritableQuerySessionInterface $writableSession = null;
 
 	private ?RepresentationSchema $fetchSchema = null;
 
@@ -796,7 +796,7 @@ final class SelectQuery implements QuerySourceInterface
 		return $this->resultClass;
 	}
 
-	public function writable(WritableQuerySession $session): self
+	public function writable(WritableQuerySessionInterface $session): self
 	{
 		if ($this->resultClass === null) {
 			throw ObjectExportException::requiresObjectExport();
@@ -814,7 +814,7 @@ final class SelectQuery implements QuerySourceInterface
 		return $this->writableSession !== null;
 	}
 
-	public function getWritableSession(): ?WritableQuerySession
+	public function getWritableSession(): ?WritableQuerySessionInterface
 	{
 		return $this->writableSession;
 	}
