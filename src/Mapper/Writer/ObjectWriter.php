@@ -268,7 +268,10 @@ final class ObjectWriter implements WriterInterface
 			return;
 		}
 
-		$property = $node->getTargetProperty($name);
+		$property = $node->getTargetProperty();
+		if ($property?->getName() !== $name) {
+			$property = $node->getTargetProperty($name);
+		}
 		if ($property === null) {
 			if (array_key_exists($name, get_object_vars($target)) && ! isset($node->getOptions()->getGateway()->getMapperManager()->properties($target)->declared[$name])) {
 				$target->{$name} = $value;
@@ -280,15 +283,43 @@ final class ObjectWriter implements WriterInterface
 			return;
 		}
 
+		self::assign($target, $property, $value, $node->getPath());
+	}
+
+	/**
+	 * @internal Check an ordinary typed property while a transaction can still roll back.
+	 * Use the same PHP assignment as the live write, without invoking application code.
+	 */
+	public function checkedValue(ObjectProperties $properties, ReflectionProperty $property, mixed $value): mixed
+	{
+		if ($property->getType() === null) {
+			return $value;
+		}
+		$class = $properties->reflection;
+		if ($class->hasMethod('__destruct') || $class->isInternal()
+			|| (method_exists($property, 'getHooks') && $property->getHooks() !== [])) {
+			return $value;
+		}
+
+		$instance = $class->newInstanceWithoutConstructor();
+		self::assign($instance, $property, $value, $property->getName());
+
+		return $property->getValue($instance);
+	}
+
+	private static function assign(object $target, ReflectionProperty $property, mixed $value, string $path): void
+	{
 		try {
 			$property->setValue($target, $value);
 		} catch (Throwable $exception) {
-			throw $this->wrapPropertyFailure(
-				$node->getOptions()->getGateway()->getMapperManager()->properties($target)->reflection,
-				$property,
-				$node->getPath(),
-				$exception,
-			);
+			throw new MappingException(sprintf(
+				"Failed mapping '%s::$%s' at path '%s'. Expected type %s, got %s.",
+				$target::class,
+				$property->getName(),
+				$path,
+				$property->getType() ?? 'mixed',
+				get_debug_type($value),
+			), 0, $exception);
 		}
 	}
 
@@ -305,24 +336,6 @@ final class ObjectWriter implements WriterInterface
 				$reflection->getName(),
 				$parameter->getName(),
 			),
-		);
-	}
-
-	private function wrapPropertyFailure(
-		ReflectionClass $reflection,
-		ReflectionProperty $property,
-		string $path,
-		Throwable $exception,
-	): MappingException {
-		return new MappingException(
-			sprintf(
-				"Failed mapping '%s::$%s' at path '%s'.",
-				$reflection->getName(),
-				$property->getName(),
-				$path,
-			),
-			0,
-			$exception,
 		);
 	}
 }

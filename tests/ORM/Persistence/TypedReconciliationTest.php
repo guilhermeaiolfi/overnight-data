@@ -4,11 +4,20 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\ORM\Persistence;
 
+use DomainException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Definitions;
 use ON\Data\Mapper\Attribute\MapFrom;
 use ON\Data\Mapper\Attribute\MapTo;
+use ON\Data\Mapper\ConversionGateway;
+use ON\Data\Mapper\Mapper\MapperInterface;
+use ON\Data\Mapper\MappingBranch;
+use ON\Data\Mapper\MappingNode;
+use ON\Data\Mapper\MappingOptions;
+use ON\Data\Mapper\Writer\WriterInterface;
+use ON\Data\Mapper\Writer\WriterStateInterface;
 use ON\Data\ORM\Exception\SyncException;
+use ON\Data\ORM\Execution\PostCommitException;
 use ON\Data\ORM\Hook\SyncHook;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\ORM\Reconciliation\ReadonlyConflict;
@@ -73,10 +82,33 @@ final class TypedReconciliationTest extends TestCase
 		self::assertSame(['manager_id' => 3], $database->fetchOne('SELECT manager_id FROM people'));
 	}
 
-	public function testRefreshUsesThePropertyThatSuppliedTheOutputEvenWhenAnotherInputShadowsIt(): void
+	public function testRejectsAnUnreachableOutputBeforeUpdatingTheWrongProperty(): void
 	{
 		$dto = new class () {
 			#[MapTo('manager')]
+			public string $label = '2';
+
+			#[MapFrom('label')]
+			public string $other = 'unchanged';
+		};
+		[$database, $session, $schema] = $this->fixture($dto);
+		$session->update(['id' => 1, 'manager_id' => 3], $schema->getCollection());
+
+		try {
+			$session->flush();
+			self::fail('Expected an unreachable property error.');
+		} catch (SyncException $error) {
+			self::assertStringContainsString("MapFrom('manager')", $error->getMessage());
+		}
+		self::assertSame('2', $dto->label);
+		self::assertSame('unchanged', $dto->other);
+		self::assertSame(['manager_id' => 2], $database->fetchOne('SELECT manager_id FROM people'));
+	}
+
+	public function testPairedAliasesUpdateTheCorrectPropertyEvenWhenAnotherInputShadowsIt(): void
+	{
+		$dto = new class () {
+			#[MapFrom('manager'), MapTo('manager')]
 			public string $label = '2';
 
 			#[MapFrom('label')]
@@ -121,7 +153,55 @@ final class TypedReconciliationTest extends TestCase
 		self::assertSame(['manager_id' => 4], $database->fetchOne('SELECT manager_id FROM people'));
 	}
 
-	public function testReadonlyArrayGroupChecksItsMappedPropertyBeforeCommit(): void
+	public function testAbsentReadonlyGroupKeyDoesNotPreventAnIndependentUpdate(): void
+	{
+		$dto = new class ([]) {
+			public function __construct(public readonly array $details)
+			{
+			}
+		};
+		[$database, $session, $schema] = $this->fixture($dto, group: new ObjectSelection('details', 'manager_id'));
+		$session->update(['id' => 1, 'manager_id' => 3], $schema->getCollection());
+		$session->flush();
+		self::assertSame([], $dto->details);
+		self::assertSame(['manager_id' => 3], $database->fetchOne('SELECT manager_id FROM people'));
+	}
+
+	public function testCustomWriterRefreshesPrivateGroupsOnceAndPreservesSiblings(): void
+	{
+		$gateway = ConversionGateway::createDefault();
+		$gateway->getMapperManager()->prepend(DetailsMapper::class)->prepend(DetailsWriter::class);
+		$dto = new PersonWithDetails();
+		[$database, $session, $schema] = $this->fixture($dto, group: new ObjectSelection('details', 'manager_id'), gateway: $gateway);
+		$session->update(['id' => 1, 'manager_id' => 3], $schema->getCollection());
+		$session->flush();
+		$session->flush();
+		self::assertSame(['manager_id' => 3, 'other' => 'keep'], $dto->details());
+		self::assertSame(1, $dto->writes);
+		self::assertSame(['manager_id' => 3], $database->fetchOne('SELECT manager_id FROM people'));
+	}
+
+	public function testCustomWriterFailureReportsThatTheDatabaseAlreadyCommitted(): void
+	{
+		$gateway = ConversionGateway::createDefault();
+		$gateway->getMapperManager()->prepend(DetailsMapper::class)->prepend(DetailsWriter::class);
+		$dto = new PersonWithDetails();
+		[$database, $session, $schema] = $this->fixture($dto, group: new ObjectSelection('details', 'manager_id'), gateway: $gateway);
+		$session->update(['id' => 1, 'manager_id' => 9], $schema->getCollection());
+
+		try {
+			$session->flush();
+			self::fail('Expected the custom writer to reject the confirmed value.');
+		} catch (PostCommitException $error) {
+			self::assertFalse($error->reconciled);
+			self::assertStringContainsString('Database commit confirmed', $error->getMessage());
+			self::assertSame('Unsupported manager', $error->getPrevious()?->getMessage());
+		}
+		self::assertSame(2, $dto->details()['manager_id']);
+		self::assertSame(['manager_id' => 9], $database->fetchOne('SELECT manager_id FROM people'));
+	}
+
+	public function testReadonlyArrayGroupChecksItsValueBeforeCommit(): void
 	{
 		$dto = new class () {
 			#[MapTo('details')]
@@ -384,7 +464,7 @@ final class TypedReconciliationTest extends TestCase
 	}
 
 	/** @return array{Database, Session, RepresentationSchema} */
-	private function fixture(object $dto, string $fieldType = 'int', ?ObjectSelection $group = null): array
+	private function fixture(object $dto, string $fieldType = 'int', ?ObjectSelection $group = null, ?ConversionGateway $gateway = null): array
 	{
 		$definitions = new Definitions();
 		$people = $definitions->collection('people')->primaryKey('id');
@@ -395,7 +475,7 @@ final class TypedReconciliationTest extends TestCase
 		$database = Database::fromPdo(new PDO('sqlite::memory:'));
 		$database->sql('CREATE TABLE people (id INTEGER PRIMARY KEY, manager_id INTEGER)');
 		$database->sql('INSERT INTO people VALUES (1, 2)');
-		$session = new Session($database, $registry);
+		$session = new Session($database, $registry, gateway: $gateway);
 		$schema = new RepresentationSchema($people);
 		if ($group !== null) {
 			$schema->addSelection($group);
@@ -406,5 +486,65 @@ final class TypedReconciliationTest extends TestCase
 		$session->adopt($dto, $schema, 1);
 
 		return [$database, $session, $schema];
+	}
+}
+
+final class PersonWithDetails implements WriterStateInterface
+{
+	public int $writes = 0;
+	private array $data = ['manager_id' => 2, 'other' => 'keep'];
+
+	public function details(): array
+	{
+		return $this->data;
+	}
+
+	public function updateDetails(array $data): void
+	{
+		if ($data['manager_id'] === 9) {
+			throw new DomainException('Unsupported manager');
+		}
+		$this->writes++;
+		$this->data = $data;
+	}
+}
+
+final class DetailsMapper implements MapperInterface
+{
+	public static function canMap(mixed $source, MappingOptions $options): bool
+	{
+		return $source instanceof PersonWithDetails;
+	}
+
+	public function map(MappingBranch $context): mixed
+	{
+		$context->write('details', $context->getSource()->details());
+
+		return $context->getResult();
+	}
+}
+
+final class DetailsWriter implements WriterInterface
+{
+	public static function canWrite(mixed $target, MappingOptions $options): bool
+	{
+		return $target instanceof PersonWithDetails;
+	}
+
+	public function createState(MappingNode $node): WriterStateInterface
+	{
+		return $node->getTarget();
+	}
+
+	public function write(WriterStateInterface $state, string|int $name, mixed $value, MappingNode $node): void
+	{
+		if ($state instanceof PersonWithDetails && $name === 'details') {
+			$state->updateDetails($value);
+		}
+	}
+
+	public function getResult(WriterStateInterface $state, MappingNode $node): mixed
+	{
+		return $state;
 	}
 }

@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace ON\Data\Mapper;
 
 use ON\Data\Mapper\Exception\MappingException;
-use ON\Data\Mapper\Writer\MappedProperty;
 use ReflectionProperty;
 use stdClass;
 
@@ -129,15 +128,6 @@ final readonly class MappingNode
 		}
 		if (! is_object($target) && (! is_string($target) || ! class_exists($target))) {
 			return [];
-		}
-
-		// Refresh a resolved output property without redirecting it through a competing MapFrom.
-		foreach ($this->getArguments() as $binding) {
-			if ($binding instanceof MappedProperty && $binding->target === $target) {
-				$property = $binding->property;
-
-				return $property === null ? [] : [$binding->name => $property, $property->getName() => $property];
-			}
 		}
 
 		return $this->options->getGateway()->getMapperManager()->properties($target)->inputs;

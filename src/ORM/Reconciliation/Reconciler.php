@@ -16,8 +16,8 @@ use function is_array;
 use function is_object;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Mapper\Exception\MappingException;
+use ON\Data\Mapper\Exception\UnknownMappingKeyException;
 use ON\Data\Mapper\PropertySnapshot;
-use ON\Data\Mapper\Writer\MappedProperty;
 use ON\Data\ORM\Exception\SyncException;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\ORM\Relation\RelationDispatcher;
@@ -77,6 +77,8 @@ final class Reconciler
 		if ($dto::class === stdClass::class && $schema->getGroupedPaths() === []) {
 			return;
 		}
+		$reader = new PropertySnapshot($this->gateway);
+		$properties = $reader->read($dto, $schema->getGroupedFieldPaths());
 		foreach ($schema->getSources() as $source) {
 			$record = $records[$source->getPathKey()] ?? null;
 			if ($record === null || ! isset($changes[spl_object_id($record)])) {
@@ -89,17 +91,21 @@ final class Reconciler
 				if ((! $created && ! $field->isWritable()) || ! array_key_exists($column, $values)) {
 					continue;
 				}
-				$target = MappedProperty::resolve($dto, $path, $schema->getGroupedPaths()[$path] ?? []);
-				if ($target === null || (! $field->isPublic() && $target->isUninitialized())) {
+				$segments = $schema->getGroupedPaths()[$path] ?? [];
+				$present = array_key_exists($path, $properties);
+				if (! $present && ! ($field->isPublic() && $reader->isUninitialized($dto, $path, $segments))) {
+					continue;
+				}
+				if ($present && $properties[$path] === $values[$column]) {
 					continue;
 				}
 
 				try {
-					$confirmed = $target->preview($values[$column]);
+					$confirmed = $reader->checkedValue($dto, $path, $values[$column], $segments);
 				} catch (MappingException $failure) {
 					throw new SyncException($failure->getMessage(), 0, $failure);
 				}
-				if ($target->isReadOnly() && ! $target->matches($confirmed)) {
+				if ($reader->isReadonly($dto, $path, $segments) && (! $present || $properties[$path] !== $confirmed)) {
 					throw new ReadonlyConflict($path);
 				}
 			}
@@ -130,7 +136,7 @@ final class Reconciler
 			$schema = $created->schema;
 			$props = $reader->read($dto, $schema->getGroupedFieldPaths());
 			$tracked = $representations->attach($dto, $schema, [$schema->getRepresentedSourceKey() => $rec], $props, []);
-			$boundFields = $this->reconcileScalars($dto, $tracked, $props, null, $evidence, $issues);
+			$boundFields = $this->reconcileScalars($dto, $tracked, $reader, null, $evidence, $issues);
 			$representations->refreshFields($dto, $tracked, $boundFields);
 			$createdDtoIds[spl_object_id($dto)] = true;
 		}
@@ -157,7 +163,7 @@ final class Reconciler
 				if ($publishedExtensions !== []) {
 					$representations->extendSchema($tracked, $publishedExtensions);
 				}
-				$boundFields = $this->reconcileScalars($dto, $tracked, $reader->read($dto, $tracked->schema->getGroupedFieldPaths()), $publication->fields, $evidence, $issues);
+				$boundFields = $this->reconcileScalars($dto, $tracked, $reader, $publication->fields, $evidence, $issues);
 				$representations->refreshFields($dto, $tracked, $boundFields);
 			}
 
@@ -210,7 +216,6 @@ final class Reconciler
 	}
 
 	/**
-	 * @param array<string, mixed> $props
 	 * @param array<int, array<string, true>>|null $publishedFields Nulo indica uma criação.
 	 * @param list<ReconciliationIssue> $issues
 	 * @return array<string, array{int|string, string}> Confirmed public field bindings for contextual reads.
@@ -218,11 +223,12 @@ final class Reconciler
 	private function reconcileScalars(
 		object $dto,
 		TrackedRepresentation $tracked,
-		array $props,
+		PropertySnapshot $reader,
 		?array $publishedFields,
 		SyncObservation $evidence,
 		array &$issues,
 	): array {
+		$props = $reader->read($dto, $tracked->schema->getGroupedFieldPaths());
 		$created = $publishedFields === null;
 		$boundFields = [];
 		foreach ($tracked->schema->getSources() as $source) {
@@ -240,12 +246,9 @@ final class Reconciler
 					continue;
 				}
 				$path = $field->getPath();
-				$target = MappedProperty::resolve($dto, $path, $tracked->schema->getGroupedPaths()[$path] ?? []);
-				if ($target === null) {
-					continue;
-				}
+				$segments = $tracked->schema->getGroupedPaths()[$path] ?? [];
 				$present = array_key_exists($path, $props);
-				if (! $present && ! ($field->isPublic() && $target->isUninitialized())) {
+				if (! $present && ! ($field->isPublic() && $reader->isUninitialized($dto, $path, $segments))) {
 					continue;
 				}
 				$column = $field->getFieldName();
@@ -260,7 +263,7 @@ final class Reconciler
 					continue;
 				}
 
-				$confirmed = $target->preview($record->get($column));
+				$confirmed = $record->get($column);
 				$current = $props[$path] ?? null;
 				$issue = null;
 				if (! $present || $current !== $confirmed) {
@@ -273,7 +276,10 @@ final class Reconciler
 						$observed = array_key_exists($path, $tracked->fieldBaseline) ? $tracked->fieldBaseline[$path] : $current;
 						$lateEdit = $present && $current !== $observed;
 					}
-					if ($lateEdit) {
+					if ($lateEdit || $reader->isReadonly($dto, $path, $segments)) {
+						$confirmed = $reader->checkedValue($dto, $path, $confirmed, $segments);
+					}
+					if ($lateEdit && $current !== $confirmed) {
 						$issue = new ReconciliationIssue(
 							$dto,
 							$path,
@@ -281,10 +287,12 @@ final class Reconciler
 							"Preserved late edit on '{$path}' after sync capture; confirmed value recorded in baseline.",
 							$record,
 						);
-					} else {
-						$issue = $this->refresh($target, $path, $confirmed, $record);
-						if ($issue !== null) {
-							// Um valor que não entrou no DTO não deve produzir escrita no próximo flush.
+					} elseif (! $present || $current !== $confirmed) {
+						try {
+							$reader->write($dto, $path, $confirmed, $segments);
+							$confirmed = $reader->read($dto, $segments === [] ? [] : [$path => $segments])[$path] ?? null;
+						} catch (UnknownMappingKeyException $failure) {
+							$issue = new ReconciliationIssue($dto, $path, ReconciliationIssueKind::UnwritableProperty, $failure->getMessage(), $record);
 							$confirmed = $current;
 						}
 					}
@@ -405,7 +413,6 @@ final class Reconciler
 		$baseline = &$tracked->relationBaselines[$relProp];
 		$authoritative = $target !== null || $navCoverage === RelationCoverage::Full;
 		$selectionCoverage = $meta['filtered'] ? $meta['coverage'] : $navCoverage;
-		$property = new MappedProperty($dto, $relProp);
 
 		if ($lateEdit) {
 			if ($authoritative) {
@@ -449,7 +456,7 @@ final class Reconciler
 			$sample = $schema === null ? $this->sampleDto($current, true) : null;
 			$represented = $this->representMember($target, $schema, $meta, $sample, $reader, $representations);
 			if ($represented === null) {
-				if ($current !== null && $this->refresh($property, $relProp, null, $target) === null) {
+				if ($current !== null && $this->refreshRelation($reader, $dto, $relProp, null, $target) === null) {
 					$baseline['members'] = [];
 				}
 				$baseline['coverage'] = RelationCoverage::Partial;
@@ -469,7 +476,7 @@ final class Reconciler
 			$represented = null;
 		}
 
-		$issue = $current === $represented ? null : $this->refresh($property, $relProp, $represented, $target ?? $currentRecord);
+		$issue = $current === $represented ? null : $this->refreshRelation($reader, $dto, $relProp, $represented, $target ?? $currentRecord);
 		if ($issue === null) {
 			$baseline['members'] = $target !== null ? [$target] : [];
 		}
@@ -628,8 +635,7 @@ final class Reconciler
 			$reconciledObjects = array_column($pairs, 1);
 		}
 
-		$property = new MappedProperty($dto, $relProp);
-		if ($current === $reconciledObjects || ($issue = $this->refresh($property, $relProp, $reconciledObjects, $rec)) === null) {
+		if ($current === $reconciledObjects || ($issue = $this->refreshRelation($reader, $dto, $relProp, $reconciledObjects, $rec)) === null) {
 			$baseline['members'] = $reconciledRecords;
 			if (isset($baseline['occurrences'])) {
 				$baseline['occurrences'] = $representations->occurrencesOf($reconciledObjects);
@@ -840,20 +846,20 @@ final class Reconciler
 		return array_column($pairs, 1);
 	}
 
-	private function refresh(MappedProperty $target, string $path, mixed $value, ?Record $record): ?ReconciliationIssue
+	private function refreshRelation(PropertySnapshot $reader, object $dto, string $path, mixed $value, ?Record $record): ?ReconciliationIssue
 	{
-		if ($target->isReadOnly()) {
+		if ($reader->isReadonly($dto, $path)) {
 			return new ReconciliationIssue(
-				$target->target,
+				$dto,
 				$path,
 				ReconciliationIssueKind::ReadOnlyProperty,
 				"Cannot assign confirmed value to initialized readonly property '{$path}'.",
 				$record,
 			);
 		}
-		if ($value === null && ! $target->allowsNull()) {
+		if ($value === null && ! $reader->allowsNull($dto, $path)) {
 			return new ReconciliationIssue(
-				$target->target,
+				$dto,
 				$path,
 				ReconciliationIssueKind::NonNullableProperty,
 				"Cannot clear non-nullable property '{$path}' on DTO.",
@@ -862,10 +868,10 @@ final class Reconciler
 		}
 
 		try {
-			$target->write($value, $this->gateway);
+			$reader->write($dto, $path, $value);
 		} catch (MappingException $failure) {
 			return new ReconciliationIssue(
-				$target->target,
+				$dto,
 				$path,
 				ReconciliationIssueKind::UnwritableProperty,
 				$failure->getMessage(),
