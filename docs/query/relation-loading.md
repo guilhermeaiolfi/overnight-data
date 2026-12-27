@@ -131,6 +131,8 @@ relation definition more than once on the same level is rejected by
 The public configuration API on `RelationRef` is:
 
 - `select(...)`
+- `reselect(...)`
+- `selection(...)`
 - `load()`
 - `visible(bool $visible = true)`
 - `hidden()`
@@ -142,11 +144,11 @@ The public configuration API on `RelationRef` is:
 - `join()`
 - `separate()`
 
-`select(...)`, `load()`, `where(...)`, `orderBy(...)`, `limit(...)`, `offset(...)`, and strategy helpers select/load the relation. `visible(...)` and `hidden()` control result shape for configured paths and intermediate traversal.
+`select(...)`, `reselect(...)`, `load()`, `where(...)`, `orderBy(...)`, `limit(...)`, `offset(...)`, and strategy helpers select/load the relation. `visible(...)` and `hidden()` control result shape for configured paths and intermediate traversal.
 
 `load()` selects the relation with default public fields and the loader's default strategy. It does not change fields, conditions, sorts, strategy, or visibility.
 
-`select('id', 'title')` (and other variadic string / same-path `FieldRef` inputs) restricts public relation fields to the listed field names (identity aliases).
+`select('id', 'title')` (and other variadic string, same-path `FieldRef`, `SelectionInterface`, or `selection(...)` wrapper inputs) clears the default star on the first explicit call and appends on subsequent calls, matching root `SelectQuery::select()`. Use `reselect(...)` to replace the relation's selections while keeping its filters, ordering, pagination, and load strategy.
 
 `where(...)` and `orderBy(...)` configure the relation query. Built-in loaders apply these options to separate-query relation loading. Joined relation loading rejects explicit relation-level conditions and ordering (`->join()->where(...)`) because those options can change root row filtering or row order in surprising ways; for `HasOne` and `BelongsTo`, adding `where(...)` without pinning `->join()` automatically falls back to `SEPARATE_QUERY`. Collection-level `Scope`s, by contrast, apply inside the generated `LEFT JOIN ... ON` clause so parent rows remain visible (`null` when the target is filtered out) without losing single-query loading.
 

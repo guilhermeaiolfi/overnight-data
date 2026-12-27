@@ -38,29 +38,31 @@ References are cached per query and per path. Two different queries over the sam
 
 ## Selecting values
 
-Use `$query->select('id', 'title')` for logical fields on the current source. Each name resolves through `field()`, so plain reads keep their direct execution path. `selectTagged()` accepts the same shorthand.
+Use `$query->select('id', 'title')` for logical fields on the current source. Each name resolves through `field()`, so plain reads keep their direct execution path. `select()` appends consistently on both root queries and `RelationRef`s, clearing the default star on the first explicit non-bare-relation request. Use `reselect(...)` when you want to replace that level's selections while preserving filters, joins, ordering, pagination, and relation constraints.
 
-Other supported selections include
+Other supported selections include:
 
 - `ValueExpressionInterface`
 - `AliasedExpression`
 - `SelectQuery`
 - `StarExpression`
+- `SelectionInterface` (including `Computed`, `ObjectSelection`, `RelationSelection`, and custom selections returning 0..N nodes)
+- `Selection` wrappers created via `$query->selection(...)` / `$relation->selection(...)` for per-item `->as(...)`, `->tag(...)`, and `->meta(...)`
 - `RelationRef` — marks that relation branch for nested loading (not a flat SQL column)
-
-A bare `$u->posts` is equivalent to `$u->posts->load()` (all visible related fields). A configured ref keeps its options:
 
 ```php
 $u->select(
-    $u->id,
-    $u->email->as('contact_email'),
+    'id',
+    new FullName(),
+    $u->selection(new FullName(' - '))->as('display')->tag('profile'),
+    $u->selection('email', 'phone')->tag('contact'),
     $u->posts,
     $u->profile->select('avatar'),
     $postCountQuery,
 );
 ```
 
-Relation-only `select($u->posts)` keeps the default root field selection. Passing any scalar/value expression clears defaults and uses the explicit scalar list, as before.
+A bare `$u->posts` is equivalent to `$u->posts->load()` (all visible related fields) and retains the default root field selection. Passing an explicit solo relation `SelectionInterface` (such as `$posts->select(new AuthorSummary())`) clears default root fields and selects only that relation. An explicit selection producing zero outputs (or removing the last tagged selection) preserves matching rows as empty shapes (`[]`) without widening to `*`.
 
 Scalar expressions become flat selections. A direct `SelectQuery` is normalized to a `SubqueryExpression`.
 
