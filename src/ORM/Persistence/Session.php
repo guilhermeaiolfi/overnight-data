@@ -102,7 +102,7 @@ final class Session implements Hooks, WritableQuerySession
 
 	/**
 	 * Cache por sessão de SchemaFields::defaultSchema($definition) (1 schema padrão por definição).
-	 * Não é global/estático pois RepresentationSchema é mutável (addField/markReadOnly).
+	 * Não é global/estático pois RepresentationSchema é mutável.
 	 *
 	 * @var WeakMap<CollectionInterface, RepresentationSchema>
 	 */

@@ -141,7 +141,7 @@ final class RelationFieldTest extends TestCase
 		], $runtime->query($schema)->fetchOne(1));
 
 		$this->expectException(InvalidSchemaException::class);
-		$schema->getRelation('author')->getRelatedSchema()->addField($rank);
+		$schema->getRelation('author')->getRelatedSchema()->insert($rank);
 	}
 
 	public function testRelationDefinitionMustBelongToThisOwner(): void

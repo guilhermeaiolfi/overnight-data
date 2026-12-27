@@ -70,8 +70,8 @@ final class NestedArrayWriteTest extends TestCase
 		[$db, $registry] = $this->fixture();
 		$users = $registry->getCollection('users');
 		$schema = new RepresentationSchema($users);
-		$schema->addField(new FieldNode('name', $users, 'displayName'));
-		$schema->addField(new FieldNode('label', $users, 'displayName', writable: false));
+		$schema->insert(new FieldNode('name', $users, 'displayName'));
+		$schema->insert(new FieldNode('label', $users, 'displayName', writable: false));
 		$session = new Session($db, $registry);
 		$session->update(['name' => 'Alice', 'label' => 'ALICE'], $schema)->identity(1);
 
@@ -88,13 +88,13 @@ final class NestedArrayWriteTest extends TestCase
 		$target = $nested ? $registry->getCollection('profiles') : $users;
 		$field = $nested ? 'bio' : 'displayName';
 		$schema = new RepresentationSchema($target);
-		$schema->addField(new FieldNode('first', $target, $field));
-		$schema->addField(new FieldNode('second', $target, $field));
+		$schema->insert(new FieldNode('first', $target, $field));
+		$schema->insert(new FieldNode('second', $target, $field));
 		$values = ['first' => null, 'second' => 'conflict'];
 		if ($nested) {
 			$child = $schema;
 			$schema = new RepresentationSchema($users);
-			$schema->addRelation(new RelationNode('profile', $users, 'profile', $child));
+			$schema->insert(new RelationNode('profile', $users, 'profile', $child));
 			$values = ['profile' => $values];
 		}
 		$session = new Session($db, $registry);
@@ -117,8 +117,8 @@ final class NestedArrayWriteTest extends TestCase
 		$profiles = $registry->getCollection('profiles');
 		$root = new RepresentationSchema($users);
 		$child = new RepresentationSchema($profiles);
-		$child->addField(new FieldNode('description', $profiles, 'bio'));
-		$root->addRelation(new RelationNode('details', $users, 'profile', $child));
+		$child->insert(new FieldNode('description', $profiles, 'bio'));
+		$root->insert(new RelationNode('details', $users, 'profile', $child));
 		$session = new Session($db, $registry);
 		$session->create(['details' => ['description' => 'New']], $root)->identity(2);
 

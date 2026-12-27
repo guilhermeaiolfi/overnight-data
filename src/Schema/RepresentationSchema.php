@@ -318,11 +318,6 @@ final class RepresentationSchema implements RepresentationNode
 		$this->bindings = $this->groupedPaths = $this->sourcesCache = $this->fieldBindings = null;
 	}
 
-	public function addField(FieldNode $fieldSchema): void
-	{
-		$this->insert($fieldSchema);
-	}
-
 	/** @internal Match a wildcard against a top-level field without indexing an unfinished projection. */
 	public function findDirectField(string $path): ?FieldNode
 	{
@@ -478,11 +473,6 @@ final class RepresentationSchema implements RepresentationNode
 		return $this->getFieldForSource($sourcePath, $fieldName) instanceof FieldNode;
 	}
 
-	public function addRelation(AbstractRelationNode $relationSchema): void
-	{
-		$this->insert($relationSchema);
-	}
-
 	public function hasRelation(string $path): bool
 	{
 		return ($this->nodes[$path] ?? null) instanceof RelationNode;
@@ -537,11 +527,6 @@ final class RepresentationSchema implements RepresentationNode
 	public function getRelationNodes(): array
 	{
 		return array_values(array_filter($this->nodes, static fn (RepresentationNode|array $node): bool => $node instanceof AbstractRelationNode));
-	}
-
-	public function addExpression(ExpressionNode $expressionSchema): void
-	{
-		$this->insert($expressionSchema);
 	}
 
 	public function hasExpression(string $path): bool
@@ -648,11 +633,6 @@ final class RepresentationSchema implements RepresentationNode
 	public function rootValues(array $properties): array
 	{
 		return $this->getSource($this->representedPath)?->writeValues($properties) ?? [];
-	}
-
-	public function addComputed(ComputedNode $node): void
-	{
-		$this->insert($node);
 	}
 
 	/**

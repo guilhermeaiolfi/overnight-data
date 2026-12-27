@@ -165,11 +165,11 @@ final class RepresentationSchemaCompilationArchitectureTest extends TestCase
 	private function ownerSchemaWithTags(CollectionInterface $users, CollectionInterface $tags): RepresentationSchema
 	{
 		$schema = new RepresentationSchema($users);
-		$schema->addField(new FieldNode('id', $users, 'id'));
-		$schema->addField(new FieldNode('name', $users, 'name'));
+		$schema->insert(new FieldNode('id', $users, 'id'));
+		$schema->insert(new FieldNode('name', $users, 'name'));
 		$tagSchema = new RepresentationSchema($tags);
-		$tagSchema->addField(new FieldNode('id', $tags, 'id'));
-		$schema->addRelation(new RelationNode(
+		$tagSchema->insert(new FieldNode('id', $tags, 'id'));
+		$schema->insert(new RelationNode(
 			'tags',
 			$users,
 			'tags',

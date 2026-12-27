@@ -31,65 +31,34 @@ final class RepresentationSchemaTest extends TestCase
 		self::assertSame('users', $schema->getCollectionName());
 	}
 
-	public function testAddFieldAndGetFieldByPath(): void
+	public function testInsertedNodesKeepTheirPathsAndTypes(): void
 	{
 		$schema = new RepresentationSchema($this->users());
 		$fieldSchema = $this->fieldSchema('name');
-
-		$schema->addField($fieldSchema);
-
-		self::assertTrue($schema->hasField('name'));
-		self::assertSame($fieldSchema, $schema->getField('name'));
-		self::assertSame([$fieldSchema], $schema->getFields());
-	}
-
-	public function testAddRelationAndGetRelationByPath(): void
-	{
-		$schema = new RepresentationSchema($this->users());
+		$email = $this->fieldSchema('email');
 		$relation = $this->relationSchema('posts');
+		$schema->insert($fieldSchema);
+		$schema->insert($relation);
+		$schema->insert($email);
 
-		$schema->addRelation($relation);
-
-		self::assertTrue($schema->hasRelation('posts'));
-		self::assertSame($relation, $schema->getRelation('posts'));
-		self::assertSame([$relation], $schema->getRelations());
-	}
-
-	public function testRelatedSchemaIsRootedAtRelatedCollection(): void
-	{
-		$schema = new RepresentationSchema($this->users());
-		$relation = $this->relationSchema('posts');
-		$schema->addRelation($relation);
-
-		self::assertSame('posts', $relation->getRelatedSchema()->getCollectionName());
-	}
-
-	public function testHasPathWorksAcrossFieldsAndRelations(): void
-	{
-		$schema = new RepresentationSchema($this->users());
-		$schema->addField($this->fieldSchema('name'));
-		$schema->addRelation($this->relationSchema('posts'));
-
+		self::assertSame(['name', 'posts', 'email'], $schema->getPaths());
 		self::assertTrue($schema->hasPath('name'));
 		self::assertTrue($schema->hasPath('posts'));
 		self::assertFalse($schema->hasPath('missing'));
+		self::assertTrue($schema->hasField('name'));
+		self::assertSame($fieldSchema, $schema->getField('name'));
+		self::assertSame([$fieldSchema, $email], $schema->getFields());
+		self::assertTrue($schema->hasRelation('posts'));
+		self::assertSame($relation, $schema->getRelation('posts'));
+		self::assertSame([$relation], $schema->getRelations());
+		self::assertSame('posts', $relation->getRelatedSchema()->getCollectionName());
 	}
 
-	public function testGetPathsPreservesInsertionOrderForFieldsAndRelations(): void
+	public function testExpressionPathCannotBeReusedByARelation(): void
 	{
 		$schema = new RepresentationSchema($this->users());
-		$schema->addField($this->fieldSchema('name'));
-		$schema->addRelation($this->relationSchema('posts'));
-		$schema->addField($this->fieldSchema('email'));
-
-		self::assertSame(['name', 'posts', 'email'], $schema->getPaths());
-	}
-
-	public function testAddExpressionAndPathCollisionAcrossKinds(): void
-	{
-		$schema = new RepresentationSchema($this->users());
-		$schema->addField($this->fieldSchema('name'));
-		$schema->addExpression(new ExpressionNode(
+		$schema->insert($this->fieldSchema('name'));
+		$schema->insert(new ExpressionNode(
 			'lineTotal',
 			x()->literal(1),
 		));
@@ -100,19 +69,19 @@ final class RepresentationSchemaTest extends TestCase
 		self::assertFalse($schema->getExpression('lineTotal')->isWritable());
 
 		$this->expectException(InvalidSchemaException::class);
-		$schema->addRelation($this->relationSchema('lineTotal'));
+		$schema->insert($this->relationSchema('lineTotal'));
 	}
 
 	public function testSourcesAreMemoizedUntilFieldsChange(): void
 	{
 		$users = $this->users();
 		$schema = new RepresentationSchema($users);
-		$schema->addField(new FieldNode('name', $users, 'name'));
+		$schema->insert(new FieldNode('name', $users, 'name'));
 		$first = $schema->getSources();
 		$second = $schema->getSources();
 		self::assertSame($first, $second);
 
-		$schema->addField(new FieldNode('email', $users, 'email'));
+		$schema->insert(new FieldNode('email', $users, 'email'));
 		$third = $schema->getSources();
 		self::assertNotSame($first, $third);
 		self::assertCount(1, $third);
@@ -122,39 +91,39 @@ final class RepresentationSchemaTest extends TestCase
 	public function testDuplicateFieldPathThrows(): void
 	{
 		$schema = new RepresentationSchema($this->users());
-		$schema->addField($this->fieldSchema('name'));
+		$schema->insert($this->fieldSchema('name'));
 
 		$this->expectException(InvalidSchemaException::class);
 		$this->expectExceptionMessage('name');
-		$schema->addField($this->fieldSchema('name'));
+		$schema->insert($this->fieldSchema('name'));
 	}
 
 	public function testDuplicateRelationPathThrows(): void
 	{
 		$schema = new RepresentationSchema($this->users());
-		$schema->addRelation($this->relationSchema('posts'));
+		$schema->insert($this->relationSchema('posts'));
 
 		$this->expectException(InvalidSchemaException::class);
 		$this->expectExceptionMessage('posts');
-		$schema->addRelation($this->relationSchema('posts'));
+		$schema->insert($this->relationSchema('posts'));
 	}
 
 	public function testDuplicatePathAcrossFieldAndRelationThrows(): void
 	{
 		$schema = new RepresentationSchema($this->users());
-		$schema->addField($this->fieldSchema('posts'));
+		$schema->insert($this->fieldSchema('posts'));
 
 		$this->expectException(InvalidSchemaException::class);
 		$this->expectExceptionMessage('posts');
-		$schema->addRelation($this->relationSchema('posts'));
+		$schema->insert($this->relationSchema('posts'));
 	}
 
 	public function testWritableFilterWorks(): void
 	{
 		$schema = new RepresentationSchema($this->users());
 		$writable = $this->fieldSchema('name');
-		$schema->addField($writable);
-		$schema->addField($this->fieldSchema('upperName', false));
+		$schema->insert($writable);
+		$schema->insert($this->fieldSchema('upperName', false));
 
 		self::assertSame([$writable], $schema->getWritableFieldSchemas());
 	}
@@ -164,9 +133,9 @@ final class RepresentationSchemaTest extends TestCase
 		$schema = new RepresentationSchema($this->users());
 		$writable = $this->fieldSchema('name');
 		$readOnly = $this->fieldSchema('upperName', false);
-		$schema->addField($writable);
-		$schema->addField($readOnly);
-		$schema->addRelation($this->relationSchema('posts'));
+		$schema->insert($writable);
+		$schema->insert($readOnly);
+		$schema->insert($this->relationSchema('posts'));
 
 		self::assertSame([$writable], $schema->getWritableFieldSchemas());
 	}
@@ -177,8 +146,8 @@ final class RepresentationSchemaTest extends TestCase
 		$name = $this->fieldSchema('name');
 		$email = $this->fieldSchema('email');
 
-		$schema->addField($name);
-		$schema->addField($email);
+		$schema->insert($name);
+		$schema->insert($email);
 
 		self::assertSame([$name, $email], $schema->getFields());
 	}
@@ -189,11 +158,11 @@ final class RepresentationSchemaTest extends TestCase
 		$name = $this->fieldSchema('name');
 		$id = $this->fieldSchema('id', role: RepresentationFieldRole::Implicit);
 		$email = $this->fieldSchema('email');
-		$schema->addField($name);
-		$schema->addField($id);
-		$schema->addField($email);
-		$schema->addRelation($this->relationSchema('posts'));
-		$schema->addExpression(new ExpressionNode(
+		$schema->insert($name);
+		$schema->insert($id);
+		$schema->insert($email);
+		$schema->insert($this->relationSchema('posts'));
+		$schema->insert(new ExpressionNode(
 			'lineTotal',
 			x()->literal(1),
 		));
@@ -221,8 +190,8 @@ final class RepresentationSchemaTest extends TestCase
 		$schema = new RepresentationSchema($users);
 		$root = new FieldNode('name', $users, 'name');
 		$foreign = new FieldNode('companyName', $companies, 'title', sourcePath: ['company']);
-		$schema->addField($root);
-		$schema->addField($foreign);
+		$schema->insert($root);
+		$schema->insert($foreign);
 
 		self::assertSame('users', $schema->getCollectionName());
 		self::assertSame($root, $schema->getFieldForSource([], 'name'));
@@ -234,7 +203,7 @@ final class RepresentationSchemaTest extends TestCase
 		$users = $this->users();
 		$field = new FieldNode('displayName', $users, 'name');
 		$schema = new RepresentationSchema($users);
-		$schema->addField($field);
+		$schema->insert($field);
 
 		self::assertSame($field, $schema->getFieldForSource([], 'name'));
 		self::assertTrue($schema->hasFieldForSource([], 'name'));
@@ -247,8 +216,8 @@ final class RepresentationSchemaTest extends TestCase
 		$schema = new RepresentationSchema($users);
 		$rootName = new FieldNode('name', $users, 'name');
 		$managerName = new FieldNode('managerName', $users, 'name', sourcePath: ['manager']);
-		$schema->addField($rootName);
-		$schema->addField($managerName);
+		$schema->insert($rootName);
+		$schema->insert($managerName);
 
 		self::assertSame($rootName, $schema->getFieldForSource([], 'name'));
 		self::assertSame($managerName, $schema->getFieldForSource(['manager'], 'name'));
@@ -326,8 +295,8 @@ final class RepresentationSchemaTest extends TestCase
 		$users = $this->users();
 		$posts = $this->posts();
 		$schema = new RepresentationSchema($users);
-		$schema->addField(new FieldNode('first', $users, 'name', sourcePath: ['ref']));
-		$schema->addField(new FieldNode('second', $posts, 'title', sourcePath: ['ref']));
+		$schema->insert(new FieldNode('first', $users, 'name', sourcePath: ['ref']));
+		$schema->insert(new FieldNode('second', $posts, 'title', sourcePath: ['ref']));
 
 		$this->expectException(InvalidSchemaException::class);
 		$this->expectExceptionMessage("Conflicting source collections at path 'ref'.");
@@ -348,8 +317,8 @@ final class RepresentationSchemaTest extends TestCase
 		$built = $definitions->build()->getCollection('users');
 
 		$schema = new RepresentationSchema($built);
-		$schema->addField(new FieldNode('a', $built, 'name', sourcePath: ['alias'], sourceLinks: [$built->getRelation('first')]));
-		$schema->addField(new FieldNode('b', $built, 'id', sourcePath: ['alias'], sourceLinks: [$built->getRelation('second')]));
+		$schema->insert(new FieldNode('a', $built, 'name', sourcePath: ['alias'], sourceLinks: [$built->getRelation('first')]));
+		$schema->insert(new FieldNode('b', $built, 'id', sourcePath: ['alias'], sourceLinks: [$built->getRelation('second')]));
 
 		$this->expectException(InvalidSchemaException::class);
 		$this->expectExceptionMessage("Conflicting structural links at path 'alias'.");

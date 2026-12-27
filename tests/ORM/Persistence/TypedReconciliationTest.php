@@ -491,7 +491,7 @@ final class TypedReconciliationTest extends TestCase
 		if ($group !== null) {
 			$schema->addSelection($group);
 		} else {
-			$schema->addField(new FieldNode('manager', $people, 'manager_id'));
+			$schema->insert(new FieldNode('manager', $people, 'manager_id'));
 		}
 		$session->load($people, ['id' => 1, 'manager_id' => 2]);
 		$session->adopt($dto, $schema, 1);

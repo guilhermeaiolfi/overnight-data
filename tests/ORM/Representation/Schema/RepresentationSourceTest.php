@@ -52,9 +52,9 @@ final class RepresentationSourceTest extends TestCase
 		$companies = $registry->getCollection('companies');
 
 		$schema = new RepresentationSchema($users);
-		$schema->addField(new FieldNode('name', $users, 'name'));
-		$schema->addField(new FieldNode('companyName', $companies, 'name', sourcePath: ['company']));
-		$schema->addField(new FieldNode('companyId', $companies, 'id', sourcePath: ['company']));
+		$schema->insert(new FieldNode('name', $users, 'name'));
+		$schema->insert(new FieldNode('companyName', $companies, 'name', sourcePath: ['company']));
+		$schema->insert(new FieldNode('companyId', $companies, 'id', sourcePath: ['company']));
 
 		$sources = RepresentationSource::fromRepresentationSchema($schema);
 
@@ -83,8 +83,8 @@ final class RepresentationSourceTest extends TestCase
 		$schema = new RepresentationSchema($users);
 		$first = new FieldNode('name', $users, 'name');
 		$second = new FieldNode('displayName', $users, 'name');
-		$schema->addField($first);
-		$schema->addField($second);
+		$schema->insert($first);
+		$schema->insert($second);
 
 		$source = $schema->getSources()[0];
 		self::assertSame([$first, $second], $source->getFields());
@@ -104,9 +104,9 @@ final class RepresentationSourceTest extends TestCase
 		$users = $registry->getCollection('users');
 
 		$schema = new RepresentationSchema($users);
-		$schema->addField(new FieldNode('userId', $users, 'id'));
-		$schema->addField(new FieldNode('id', $users, 'id'));
-		$schema->addField(new FieldNode('name', $users, 'name'));
+		$schema->insert(new FieldNode('userId', $users, 'id'));
+		$schema->insert(new FieldNode('id', $users, 'id'));
+		$schema->insert(new FieldNode('name', $users, 'name'));
 
 		$source = $schema->getSources()[0];
 		self::assertSame(['userId'], $source->getPrimaryKeyPaths());
@@ -123,7 +123,7 @@ final class RepresentationSourceTest extends TestCase
 		$users = $registry->getCollection('users');
 
 		$schema = new RepresentationSchema($users);
-		$schema->addField(new FieldNode('name', $users, 'name'));
+		$schema->insert(new FieldNode('name', $users, 'name'));
 
 		$source = $schema->getSources()[0];
 		self::assertSame([null], $source->getPrimaryKeyPaths());

@@ -114,7 +114,7 @@ final class RelationBaselinePreparationTest extends TestCase
 		self::assertIsObject($owner);
 		$replacement = (object) ['bio' => 'New'];
 		$schema = new RepresentationSchema($profiles);
-		$schema->addField(new FieldNode('bio', $profiles, 'bio'));
+		$schema->insert(new FieldNode('bio', $profiles, 'bio'));
 		$creation = $session->create($replacement, $schema);
 		$session->relation($owner, 'profile')->set($creation);
 		$session->flush();

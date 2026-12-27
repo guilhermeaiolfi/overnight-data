@@ -135,8 +135,8 @@ final class AttemptIdentityTest extends TestCase
 		$key = $companies->getKey(5);
 		$known = $alreadyLoaded ? $session->load($companies, ['id' => 5, 'name' => 'Old company']) : null;
 		$schema = new RepresentationSchema($users);
-		$schema->addField(new FieldNode('id', $users, 'id'));
-		$schema->addField(new FieldNode('companyName', $companies, 'name', sourcePath: ['company']));
+		$schema->insert(new FieldNode('id', $users, 'id'));
+		$schema->insert(new FieldNode('companyName', $companies, 'name', sourcePath: ['company']));
 		$session->update(['id' => 1, 'companyName' => 'First edit'], $schema)->update('company', 5);
 		$session->update(['id' => 3, 'companyName' => 'Final edit'], $schema)->update('company', 5);
 		$targets = [];
@@ -173,8 +173,8 @@ final class AttemptIdentityTest extends TestCase
 		$next = $session->load($companies, ['id' => 6, 'name' => 'New company']);
 		$session->relation($user, 'company')->set($next);
 		$schema = new RepresentationSchema($users);
-		$schema->addField(new FieldNode('id', $users, 'id'));
-		$schema->addField(new FieldNode('companyName', $companies, 'name', sourcePath: ['company']));
+		$schema->insert(new FieldNode('id', $users, 'id'));
+		$schema->insert(new FieldNode('companyName', $companies, 'name', sourcePath: ['company']));
 		$session->update(['id' => 3, 'companyName' => 'Renamed'], $schema)->update('company', 5);
 		$targets = [];
 		$session->forCollection($companies)->on(PlanHook::Plan, static function (ChangeSet $change) use (&$targets): void {
@@ -204,8 +204,8 @@ final class AttemptIdentityTest extends TestCase
 		$users = $registry->getCollection('users');
 		$companies = $registry->getCollection('companies');
 		$schema = new RepresentationSchema($users);
-		$schema->addField(new FieldNode('id', $users, 'id'));
-		$schema->addField(new FieldNode('companyName', $companies, 'name', sourcePath: ['company']));
+		$schema->insert(new FieldNode('id', $users, 'id'));
+		$schema->insert(new FieldNode('companyName', $companies, 'name', sourcePath: ['company']));
 		$updates = [
 			$session->update(['id' => 1, 'companyName' => 'First edit'], $schema)->update('company', 5),
 			$session->update(['id' => 3, 'companyName' => 'Final edit'], $schema)->update('company', 5),

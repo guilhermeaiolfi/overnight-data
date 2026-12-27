@@ -292,8 +292,8 @@ final class SparseWriteSemanticsTest extends TestCase
 
 		// 2. Explicitly non-writable field on schema stays read-only (cannot be bypassed by extension).
 		$readOnlySchema = new RepresentationSchema($users);
-		$readOnlySchema->addField(new FieldNode('id', $users, 'id', writable: false));
-		$readOnlySchema->addField(new FieldNode('displayName', $users, 'name', writable: false));
+		$readOnlySchema->insert(new FieldNode('id', $users, 'id', writable: false));
+		$readOnlySchema->insert(new FieldNode('displayName', $users, 'name', writable: false));
 		$readOnlyDto = (object) ['id' => 1, 'displayName' => 'Stored'];
 		$session->adopt($readOnlyDto, $readOnlySchema);
 		$readOnlyDto->displayName = 'Blocked';

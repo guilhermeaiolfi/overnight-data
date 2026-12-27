@@ -174,8 +174,8 @@ final class WriteScopeDiscoveryTest extends TestCase
 		$rootObj = (object) ['title' => 'RootUpdated'];
 		$childObj = (object) ['title' => 'ChildUpdated'];
 		$schema = new RepresentationSchema($items);
-		$schema->addField(new FieldNode('id', $items, 'id'));
-		$schema->addField(new FieldNode('title', $items, 'title'));
+		$schema->insert(new FieldNode('id', $items, 'id'));
+		$schema->insert(new FieldNode('title', $items, 'title'));
 		$session->update($rootObj, $schema)->identity($items->getKey(1));
 		$session->update($childObj, $schema)->identity($items->getKey(2));
 		$session->on(ReportHook::Committed, static function (array $outcomes): void {
