@@ -522,11 +522,10 @@ final class Session implements Hooks, WritableQuerySession
 				throw new InvalidArgumentException("Unknown field '{$collection->getName()}.{$name}'.");
 			}
 		}
-		$fields = $collection->fieldAliases()->expandValues($row);
-		$record = $this->records->ingest($collection, $fields);
+		$record = $this->records->ingest($collection, $row);
 		if ($dto !== null) {
 			$resolvedSchema = $schema ?? $this->defaultSchemaFor($collection);
-			$this->trackConfirmedProjection($dto, $record, $fields, $resolvedSchema);
+			$this->trackConfirmedProjection($dto, $record, $row, $resolvedSchema);
 		}
 
 		return $record;

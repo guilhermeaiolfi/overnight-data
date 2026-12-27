@@ -6,8 +6,10 @@ namespace ON\Data\Definition;
 
 use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Exception\DefinitionNameConflictException;
 use ON\Data\Definition\Exception\InvalidDefinitionClassException;
 use ON\Data\Definition\Exception\InvalidPrimaryKeyException;
+use ON\Data\Definition\Field\Field;
 use ON\Data\Definition\Internal\DefinitionEnvelope;
 use ON\Data\Definition\Internal\DefinitionFactory;
 use ON\Data\Definition\Internal\MetadataPath;
@@ -64,10 +66,7 @@ class Registry implements CollectionLookupInterface
 	}
 
 	/**
-	 * Warm-restore a sealed runtime registry from a canonical {@see toArray()} cache payload.
-	 *
-	 * Collections with composite keys and custom collection classes are checked on restore.
-	 * Other collections restore on first access. Object identity is stable per registry instance.
+	 * Restore a sealed registry, validating column ownership before use.
 	 *
 	 * @param array<array-key, mixed> $data
 	 */
@@ -87,29 +86,27 @@ class Registry implements CollectionLookupInterface
 
 		$registry = new static($parsed['collections'], $metadata, $parsed['passthrough']);
 		foreach ($parsed['collections'] as $name => $payload) {
-			$values = $payload['values'] ?? null;
-			$primaryKey = is_array($values) ? ($values['primaryKey'] ?? null) : null;
-			// The built-in collection cannot have colliding key columns with fewer than two parts.
-			if (($payload['class'] ?? null) === Collection::class && (! is_array($primaryKey) || count($primaryKey) < 2)) {
+			$fields = $payload['fields'] ?? [];
+			if (! is_array($fields) || count($fields) < 2) {
 				continue;
 			}
+			$seen = [];
+			foreach ($fields as $fieldName => $field) {
+				// Read standard definitions without materializing cached wrappers.
+				$column = ($payload['class'] ?? null) === Collection::class && ($field['class'] ?? null) === Field::class
+					? ($field['values']['column'] ?? $fieldName)
+					: $registry->resolveCollection($name)?->getField((string) $fieldName)?->getColumn();
+				if (isset($seen[$column])) {
+					$other = $seen[$column];
+					$collection = $registry->resolveCollection($name);
+					$primary = $collection?->hasPrimaryKey() ? $collection->getPrimaryKey() : [];
+					if (in_array($other, $primary, true) && in_array($fieldName, $primary, true)) {
+						throw new InvalidPrimaryKeyException("Collection '{$name}' primary key maps more than one field to column '{$column}'.");
+					}
 
-			$collection = $registry->resolveCollection($name);
-			if ($collection === null || ! $collection->hasPrimaryKey() || ! $collection->isCompositePrimaryKey()) {
-				continue;
-			}
-
-			$seenColumns = [];
-			foreach ($collection->getPrimaryKeyColumns() as $column) {
-				if (isset($seenColumns[$column])) {
-					throw new InvalidPrimaryKeyException(sprintf(
-						"Collection '%s' primary key maps more than one field to column '%s'.",
-						$name,
-						$column,
-					));
+					throw new DefinitionNameConflictException("Fields '{$name}.{$other}' and '{$name}.{$fieldName}' both map to column '{$column}'.");
 				}
-
-				$seenColumns[$column] = true;
+				$seen[$column] = $fieldName;
 			}
 		}
 

@@ -5,6 +5,13 @@ declare(strict_types=1);
 namespace ON\Data\Record;
 
 use function implode;
+use function is_object;
+
+/** Compare canonical field values before storage conversion. */
+function fieldValuesEqual(mixed $left, mixed $right): bool
+{
+	return $left === $right || (is_object($left) && is_object($right) && $left == $right);
+}
 
 /**
  * @param list<string> $columns

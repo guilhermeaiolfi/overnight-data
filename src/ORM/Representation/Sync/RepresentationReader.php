@@ -9,6 +9,7 @@ use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Mapper\Exception\MappingException;
 use function ON\Data\Mapper\map;
 use ON\Data\Mapper\Mapping;
+use function ON\Data\Record\fieldValuesEqual;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Schema\RepresentationSource;
 use WeakMap;
@@ -60,13 +61,11 @@ final class RepresentationReader
 				continue;
 			}
 
-			$column = $name;
 			$value = $properties[$path];
-			if (array_key_exists($column, $values) && $values[$column] !== $value
-				&& ! (is_object($value) && is_object($values[$column]) && $values[$column] == $value)) {
+			if (array_key_exists($name, $values) && ! fieldValuesEqual($values[$name], $value)) {
 				throw new InvalidArgumentException("Projection aliases disagree on field '{$name}' of '{$collection->getName()}'.");
 			}
-			$values[$column] = $value;
+			$values[$name] = $value;
 		}
 
 		return $values;

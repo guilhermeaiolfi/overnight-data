@@ -151,7 +151,7 @@ final class FieldGenerators
 		Enrichment $scope,
 		array $workingValues,
 	): bool {
-		$changes = $this->collection->fieldAliases()->expandValues($payload->all());
+		$changes = $payload->all();
 		if ($this->when === When::INSERT && (isset($changes[$name]) || isset($cmd->authorizedValues()[$name]))) {
 			unset($this->pending[$name]);
 

@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Tests\ON\Data\ORM\Planning;
 
 use DateTimeImmutable;
-use InvalidArgumentException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Relation\M2MRelation;
@@ -115,75 +114,43 @@ final class AttemptUpsertInsertTest extends TestCase
 		self::assertFalse($cmd->values->has('extra'));
 	}
 
-	public function testSharedColumnAliasMatchesManagedPendingAndProvisionalWithoutAddingAliasesToWrites(): void
+	public function testMatchesManagedPendingAndProvisionalWithoutAddingKeysToUpdates(): void
 	{
-		$pivot = $this->aliasedPivotCollection();
+		$pivot = $this->pivotCollection();
 		$store = new RecordStore();
 		$managed = $store->ingest($pivot, ['owner' => 1, 'target' => 4]);
 		$attempt = new Attempt(new DateTimeImmutable(), $store);
 
-		// Matches managed record via alias without scheduling duplicate INSERT or spurious UPDATE
-		self::assertSame($managed, $attempt->upsertInsert($pivot, ['ownerId' => 1, 'target' => 4]));
-		self::assertNull($attempt->upsertInsertCommand($pivot, ['ownerId' => 1, 'target' => 4]));
+		self::assertSame($managed, $attempt->upsertInsert($pivot, ['owner' => 1, 'target' => 4]));
+		self::assertNull($attempt->upsertInsertCommand($pivot, ['owner' => 1, 'target' => 4]));
 		self::assertCount(0, $attempt->commands());
 
-		// Matches managed record via alias with extra payload: only writes extra, never alias key
-		$update = $attempt->upsertInsertCommand($pivot, ['ownerId' => 1, 'target' => 4, 'note' => 'updated']);
+		$update = $attempt->upsertInsertCommand($pivot, ['owner' => 1, 'target' => 4, 'note' => 'updated']);
 		self::assertInstanceOf(Command::class, $update);
 		self::assertSame(ChangeOperation::Update, $update->kind);
 		self::assertSame($managed, $update->record());
 		self::assertSame(['note' => 'updated'], $update->values->all());
 
-		// Pending create supplied as owner is matched by ownerId without adding ownerId to writes
 		$pending = $attempt->upsertInsertCommand($pivot, ['owner' => 2, 'target' => 5]);
 		self::assertInstanceOf(Command::class, $pending);
-		$coalesced = $attempt->upsertInsertCommand($pivot, ['ownerId' => 2, 'target' => 5, 'note' => 'merged']);
+		$coalesced = $attempt->upsertInsertCommand($pivot, ['owner' => 2, 'target' => 5, 'note' => 'merged']);
 		self::assertSame($pending, $coalesced);
 		self::assertSame(['owner' => 2, 'target' => 5, 'note' => 'merged'], $pending->values->all());
-		self::assertArrayNotHasKey('ownerId', $pending->values->all());
-
-		// Reverse direction: pending create supplied as ownerId is matched by owner without adding owner to writes
-		$pendingByAlias = $attempt->upsertInsertCommand($pivot, ['ownerId' => 3, 'target' => 6]);
-		self::assertInstanceOf(Command::class, $pendingByAlias);
-		$coalescedReverse = $attempt->upsertInsertCommand($pivot, ['owner' => 3, 'target' => 6, 'note' => 'rev']);
-		self::assertSame($pendingByAlias, $coalescedReverse);
-		self::assertSame(['ownerId' => 3, 'target' => 6, 'note' => 'rev'], $pendingByAlias->values->all());
-		self::assertArrayNotHasKey('owner', $pendingByAlias->values->all());
-
-		// Provisional insert recorded under owner is matched by ownerId without duplicate INSERT
 		$pending->freeze();
 		$attempt->recordOutcome(new Outcome($pending, 1));
-		self::assertNull($attempt->upsertInsertCommand($pivot, ['ownerId' => 2, 'target' => 5]));
-		self::assertSame($pending->record(), $attempt->upsertInsert($pivot, ['ownerId' => 2, 'target' => 5]));
+		self::assertNull($attempt->upsertInsertCommand($pivot, ['owner' => 2, 'target' => 5]));
+		self::assertSame($pending->record(), $attempt->upsertInsert($pivot, ['owner' => 2, 'target' => 5]));
 	}
 
-	public function testReferencesToAliasesOfOneUnresolvedKeyIdentifyTheSamePendingLink(): void
-	{
-		$definitions = new Definitions();
-		$owners = $definitions->collection('owners')->primaryKey('id');
-		$owners->field('id', 'int')->column('owner_id');
-		$owners->field('legacyId', 'int')->column('owner_id');
-		$registry = $definitions->build();
-		$owner = new Record($registry->getCollection('owners'));
-		$pivot = $this->pivotCollection();
-		$attempt = new Attempt(new DateTimeImmutable());
-		$first = $attempt->upsertInsertCommand($pivot, ['owner' => $owner->ref('id'), 'target' => 10]);
-
-		self::assertSame($first, $attempt->upsertInsertCommand($pivot, ['owner' => $owner->ref('legacyId'), 'target' => 10]));
-		self::assertCount(1, $attempt->commands());
-	}
-
-	public function testSharedColumnAliasHandlesValueRefsOriginUpgradeAndConflicts(): void
+	public function testCoalescingResolvesReferencesAndPreservesOriginAndConflictChecks(): void
 	{
 		$definitions = new Definitions();
 		$owners = $definitions->collection('owners')->primaryKey('id');
 		$owners->field('id', 'int');
 		$pivot = $definitions->collection('pivot')->primaryKey('owner', 'target');
 		$pivot->field('owner', 'int')->column('owner_id');
-		$pivot->field('ownerId', 'int')->column('owner_id');
 		$pivot->field('target', 'int');
 		$pivot->field('note', 'string')->nullable(true)->column('note_col');
-		$pivot->field('memo', 'string')->nullable(true)->column('note_col');
 		$registry = $definitions->build();
 
 		$ownersCol = $registry->getCollection('owners');
@@ -193,29 +160,17 @@ final class AttemptUpsertInsertTest extends TestCase
 		$ownerRecord = new Record($ownersCol);
 		$attempt->addCommand(Command::fromChangeSet(ChangeSet::create($ownerRecord)->set(['id' => 7])));
 
-		// Pending create holds ValueRef under owner; concrete ownerId coalesces without adding ownerId
 		$pending = $attempt->upsertInsertCommand($pivotCol, ['owner' => $ownerRecord->ref('id'), 'target' => 9]);
 		self::assertInstanceOf(Command::class, $pending);
 		$pending->values->set('note', 'same', Origin::Behavior);
 
-		$coalesced = $attempt->upsertInsertCommand($pivotCol, ['ownerId' => 7, 'target' => 9, 'memo' => 'same']);
+		$coalesced = $attempt->upsertInsertCommand($pivotCol, ['owner' => 7, 'target' => 9, 'note' => 'same']);
 		self::assertSame($pending, $coalesced);
-		self::assertArrayNotHasKey('ownerId', $pending->values->all());
-		self::assertArrayNotHasKey('memo', $pending->values->all());
 		self::assertSame(Origin::User, $pending->values->originOf('note'));
 
-		// Conflicting value across shared aliases fails
-		try {
-			$attempt->upsertInsertCommand($pivotCol, ['ownerId' => 7, 'target' => 9, 'memo' => 'different']);
-			self::fail('Expected conflicting alias value on coalesced insert to fail.');
-		} catch (RuntimeException $exception) {
-			self::assertStringContainsString("Conflicting value for 'pivot.memo'", $exception->getMessage());
-		}
-
-		// Conflicting aliases in the same input array fail
-		$this->expectException(InvalidArgumentException::class);
-		$this->expectExceptionMessage("Conflicting aliases 'owner' and 'ownerId'");
-		$attempt->upsertInsertCommand($pivotCol, ['owner' => 7, 'ownerId' => 8, 'target' => 9]);
+		$this->expectException(RuntimeException::class);
+		$this->expectExceptionMessage("Conflicting value for 'pivot.note'");
+		$attempt->upsertInsertCommand($pivotCol, ['owner' => 7, 'target' => 9, 'note' => 'different']);
 	}
 
 	public function testNullPartialAndGeneratedIdentityKeysNeverFalselyCoalesce(): void
@@ -639,18 +594,6 @@ final class AttemptUpsertInsertTest extends TestCase
 		$pivot->field('target', 'int');
 		$pivot->field('note', 'string')->nullable(true);
 		$pivot->field('extra', 'string')->nullable(true);
-
-		return $definitions->build()->getCollection('pivot');
-	}
-
-	private function aliasedPivotCollection(): CollectionInterface
-	{
-		$definitions = new Definitions();
-		$pivot = $definitions->collection('pivot')->primaryKey('owner', 'target');
-		$pivot->field('owner', 'int')->column('owner_id');
-		$pivot->field('ownerId', 'int')->column('owner_id');
-		$pivot->field('target', 'int');
-		$pivot->field('note', 'string')->nullable(true);
 
 		return $definitions->build()->getCollection('pivot');
 	}

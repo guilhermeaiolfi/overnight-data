@@ -116,11 +116,9 @@ Pass the same `OperationContext` to `forCollection($collection, $context)` and `
 
 ## Naming model
 
-When two logical fields share a column, `CollectionInterface::fieldAliases()` provides the definition-owned `FieldAliases` view of their logical equivalence groups, canonical representatives (preferring a primary key field when present, otherwise declaration order), alias-closed field lists, and canonical PHP value expansion with conflict checks. Logical-to-physical column translation remains separate (`FieldInterface::getColumn()`, `getFieldNameByColumn()`, `mapRowFromColumns()`).
+Each physical column belongs to one field per collection. Both `Definitions::build()` and `Registry::fromArray()` reject duplicate mappings. Use the declared field name for records, keys, indexes, policies and direct collection writes. For example, `field('firstName', 'string')->column('first_name')` defines a single field named `firstName`.
 
-`getKeyFromRecord()` accepts any declared logical alias of a primary key field. If `id` and `legacyId` share the column `item_id`, a record containing only `legacyId` yields a key named `id`. Supplying different values for the two aliases raises `InvalidPrimaryKeyException`. The physical column name alone cannot supply the key. For an explicit associative key passed to `getKey()`, use the declared primary key names.
-
-Field permissions apply to every logical alias of a shared value. For example, if `title` and `internalTitle` share a value, a policy granting only `title` cannot expose it. Wildcard reads omit both names, and an explicit selection is denied. Writes also require permission for both names.
+To expose another name, [alias the field in the projection](orm/session.md#writing-through-a-field-alias). Reading and writing `givenName` through that projection uses the permissions and conversion of `firstName`.
 
 Field names and relation names share one member namespace within each collection (`DefinitionNameConflictException` on collision).
 
@@ -146,7 +144,7 @@ Each node exports sparse plain-data arrays (`class`, plus non-empty `values`, `c
 - `Definitions::toArray()` / `Definitions::fromArray(array $data)` use envelope `'kind' => 'definitions'`, `'version' => 2`.
 - `Registry::toArray()` / `Registry::fromArray(array $data)` use envelope `'kind' => 'registry'`, `'version' => 3`.
 - Plain-data validation (`PlainData::sanitize()`) runs at assignment (`set()`, `metadata()`, `extend($class, $value)`) and on export, rejecting closures, objects, resources, and cyclic array references while detaching any PHP references.
-- `Registry::fromArray()` keeps collection, member, child, and plugin slots as raw arrays until first accessed (O(1) warm startup), restoring each wrapper lazily once with stable object identity (`===`) per registry instance.
+- `Registry::fromArray()` checks column mappings on restore. Standard definitions stay lazy. Custom definitions can be loaded during validation. Each restored object has stable identity within its registry.
 - Unknown top-level keys pass through round-trips untouched.
 
 ## Plugins and UI widgets

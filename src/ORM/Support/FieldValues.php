@@ -9,7 +9,6 @@ use InvalidArgumentException;
 use function is_array;
 use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\Definition\Collection\FieldAliases;
 use ON\Data\ORM\Write\Origin;
 
 /**
@@ -59,22 +58,7 @@ final class FieldValues
 
 	public function has(string $field): bool
 	{
-		return array_key_exists($this->assignedName($field), $this->values);
-	}
-
-	/** @internal Preserve an existing assignment's logical name when merging a shared value. */
-	public function assignedName(string $field): string
-	{
-		if (array_key_exists($field, $this->values)) {
-			return $field;
-		}
-		foreach ($this->collection?->fieldAliases()->group($field) ?? [] as $alias) {
-			if (array_key_exists($alias, $this->values)) {
-				return $alias;
-			}
-		}
-
-		return $field;
+		return array_key_exists($field, $this->values);
 	}
 
 	public function get(string $field): mixed
@@ -83,12 +67,12 @@ final class FieldValues
 			throw new InvalidArgumentException("Field '{$field}' is not present.");
 		}
 
-		return $this->values[$this->assignedName($field)];
+		return $this->values[$field];
 	}
 
 	public function originOf(string $field): ?Origin
 	{
-		return $this->origins[$this->assignedName($field)] ?? null;
+		return $this->origins[$field] ?? null;
 	}
 
 	/** @return array<string, mixed> */
@@ -120,10 +104,6 @@ final class FieldValues
 
 		if ($this->collection !== null && ! $this->collection->hasField($field)) {
 			throw new InvalidArgumentException("Unknown field '{$this->collection->getName()}.{$field}'.");
-		}
-		$assigned = $this->assignedName($field);
-		if ($assigned !== $field && ! FieldAliases::valuesEqual($this->values[$assigned], $value)) {
-			throw new InvalidArgumentException("Conflicting aliases '{$assigned}' and '{$field}'.");
 		}
 		$this->values[$field] = $value;
 		$this->origins[$field] = $origin;

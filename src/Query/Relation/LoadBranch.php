@@ -9,6 +9,7 @@ use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Query\Exception\LoadRuntimeException;
 use ON\Data\Query\SelectQuery;
+use function ON\Data\Record\fieldValuesEqual;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordRead;
 use ON\Data\Schema\RepresentationSchema;
@@ -415,7 +416,7 @@ abstract class LoadBranch
 		$entry = $record->context($this->context()) ?? [];
 		$known = $entry[$key] ?? [];
 		foreach ($extras as $field => $value) {
-			if (array_key_exists($field, $known) && $known[$field] !== $value && ! (is_object($value) && is_object($known[$field]) && $known[$field] == $value)) {
+			if (array_key_exists($field, $known) && ! fieldValuesEqual($known[$field], $value)) {
 				throw new RuntimeException("Fetched projections disagree on '{$field}'.");
 			}
 			$known[$field] = $value;

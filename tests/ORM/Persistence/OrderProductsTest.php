@@ -887,8 +887,7 @@ final class OrderProductsTest extends TestCase
 			$through->expose('quantity', writable: $writable);
 		}
 		if ($unique) {
-			$items->field('ownerAlias', 'int')->column('order_id');
-			$items->unique(['ownerAlias', 'productId']);
+			$items->unique(['orderId', 'productId']);
 		}
 		$registry = $defs->build();
 		$pdo = new class ('sqlite::memory:') extends PDO {

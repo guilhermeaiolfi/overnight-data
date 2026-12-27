@@ -376,7 +376,7 @@ final class Command
 	 */
 	public function authorizedValues(): array
 	{
-		return $this->collection()->fieldAliases()->expandValues($this->authorizedValues);
+		return $this->authorizedValues;
 	}
 
 	public function isFrozen(): bool

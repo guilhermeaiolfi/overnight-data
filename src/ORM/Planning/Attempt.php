@@ -255,10 +255,9 @@ final class Attempt
 		bool $ignoreIfExists,
 	): array {
 		$this->bindCollection?->__invoke($collection);
-		$comparableValues = $collection->fieldAliases()->expandValues($values);
 		$uniqueKeys = $collection->getUniqueKeys();
 		foreach ($uniqueKeys as $uk) {
-			$tuple = $this->extractConcreteTuple($uk, $comparableValues);
+			$tuple = $this->extractConcreteTuple($uk, $values);
 			if ($tuple === null) {
 				continue;
 			}
@@ -267,7 +266,7 @@ final class Attempt
 			if ($existing === null) {
 				continue;
 			}
-			$extra = array_diff_key($values, array_flip($collection->fieldAliases()->expandNames($uk)));
+			$extra = array_diff_key($values, array_flip($uk));
 			if ($extra !== []) {
 				$cmd = Command::fromChangeSet(ChangeSet::update($existing)->set($extra));
 				foreach ($agreements as [$field, $value]) {
@@ -281,7 +280,7 @@ final class Attempt
 			return [$existing, null];
 		}
 
-		$pending = $this->findMatchingPendingCreate($collection, $uniqueKeys, $comparableValues);
+		$pending = $this->findMatchingPendingCreate($collection, $uniqueKeys, $values);
 		if ($pending !== null) {
 			$this->coalescePendingCreate($collection, $pending, $values, $agreements);
 
@@ -307,24 +306,22 @@ final class Attempt
 
 	/**
 	 * @param list<list<string>> $uniqueKeys
-	 * @param array<string, mixed> $comparableValues
+	 * @param array<string, mixed> $values
 	 */
 	private function findMatchingPendingCreate(
 		CollectionInterface $collection,
 		array $uniqueKeys,
-		array $comparableValues,
+		array $values,
 	): ?Command {
 		if ($uniqueKeys === []) {
 			return null;
 		}
 
-		$aliases = $collection->fieldAliases();
 		foreach ($this->commands as $pending) {
 			if ($pending->isFrozen() || $pending->kind !== ChangeOperation::Create || $pending->record() === null || $pending->collection() !== $collection) {
 				continue;
 			}
-			$pendingValues = $aliases->expandValues($pending->values->all());
-			if ($this->matchesAnyUniqueKey($uniqueKeys, $pendingValues, $comparableValues)) {
+			if ($this->matchesAnyUniqueKey($uniqueKeys, $pending->values->all(), $values)) {
 				return $pending;
 			}
 		}
@@ -348,16 +345,15 @@ final class Attempt
 			}
 		}
 
-		// Preserve the original spelling and concrete values, even for self-references.
+		// Preserve concrete values, even for self-references.
 		foreach ($values as $field => $val) {
-			$assigned = $pending->values->assignedName($field);
-			if ($pending->values->has($assigned)) {
-				if ($pending->values->originOf($assigned) === Origin::User) {
+			if ($pending->values->has($field)) {
+				if ($pending->values->originOf($field) === Origin::User) {
 					continue;
 				}
-				$val = $pending->values->get($assigned);
+				$val = $pending->values->get($field);
 			}
-			$pending->values->set($assigned, $val, Origin::User);
+			$pending->values->set($field, $val, Origin::User);
 		}
 		foreach ($agreements as [$f, $v]) {
 			$pending->requireSame($f, $v);
@@ -804,14 +800,10 @@ final class Attempt
 			}
 
 			$row = $outcome->firstRow();
-			if ($row !== null) {
-				foreach ($record->collection->fieldAliases()->group($field) as $alias) {
-					if (array_key_exists($alias, $row)) {
-						$found = true;
+			if ($row !== null && array_key_exists($field, $row)) {
+				$found = true;
 
-						return $row[$alias];
-					}
-				}
+				return $row[$field];
 			}
 
 			$values = $outcome->command->values;

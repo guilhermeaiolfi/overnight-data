@@ -27,7 +27,6 @@ final class SharedStateRollbackTest extends TestCase
 		$definitions = new Definitions();
 		$items = $definitions->collection('items')->primaryKey('id')->unique('code');
 		$items->field('id', 'int')->column('item_id');
-		$items->field('legacyId', 'int')->column('item_id');
 		$items->field('code', 'string');
 		$items->field('price', 'int');
 		$items = $definitions->build()->getCollection('items');
@@ -48,15 +47,13 @@ final class SharedStateRollbackTest extends TestCase
 
 		try {
 			$store->atomic(static function () use ($store, $items, $existing, $initialState, &$newlyCreated): void {
-				// Identify via primary-key alias, then mutate multiple times and delete.
-				$store->ingest($items, ['code' => 'a', 'legacyId' => 1, 'price' => 200]);
+				$store->ingest($items, ['code' => 'a', 'id' => 1, 'price' => 200]);
 				self::assertTrue($existing->hasKey());
 				self::assertSame(1, $existing->get('id'));
-				self::assertSame(1, $existing->get('legacyId'));
 				self::assertNotSame($initialState, $existing->sharedState());
 
 				$store->ingest($items, ['id' => 1, 'price' => 300]);
-				$newlyCreated = $store->ingest($items, ['legacyId' => 2, 'code' => 'b', 'price' => 50]);
+				$newlyCreated = $store->ingest($items, ['id' => 2, 'code' => 'b', 'price' => 50]);
 				self::assertTrue($newlyCreated->hasKey());
 				self::assertSame(2, $newlyCreated->get('id'));
 
@@ -77,7 +74,6 @@ final class SharedStateRollbackTest extends TestCase
 		self::assertNull($existing->key());
 		self::assertNull($existing->primaryKeyMap());
 		self::assertFalse($existing->has('id'));
-		self::assertFalse($existing->has('legacyId'));
 		self::assertSame(100, $refPrice->record->get($refPrice->fieldName()));
 		self::assertSame($existing, $store->findUnique($items, ['code'], ['a']));
 		self::assertNull($store->find($items->getKey(1)));
@@ -91,7 +87,7 @@ final class SharedStateRollbackTest extends TestCase
 		self::assertSame([$existing], $store->recordsOf($items));
 	}
 
-	public function testCompositeKeyCompletionAndRollbackThroughAliasRestoresPartialState(): void
+	public function testCompositeKeyCompletionAndRollbackRestoresPartialState(): void
 	{
 		$definitions = new Definitions();
 		$links = $definitions->collection('links')
@@ -99,7 +95,6 @@ final class SharedStateRollbackTest extends TestCase
 			->unique('token');
 		$links->field('tenantId', 'int')->column('tenant_id');
 		$links->field('itemId', 'int')->column('item_id');
-		$links->field('itemAlias', 'int')->column('item_id');
 		$links->field('token', 'string');
 		$links = $definitions->build()->getCollection('links');
 
@@ -110,12 +105,11 @@ final class SharedStateRollbackTest extends TestCase
 
 		try {
 			$store->atomic(static function () use ($store, $links, $partial): void {
-				$identified = $store->ingest($links, ['token' => 't1', 'itemAlias' => 42]);
+				$identified = $store->ingest($links, ['token' => 't1', 'itemId' => 42]);
 				self::assertSame($partial, $identified);
 				self::assertTrue($partial->hasKey());
 				self::assertSame(['tenantId' => 5, 'itemId' => 42], $partial->primaryKeyMap());
 				self::assertSame(42, $partial->get('itemId'));
-				self::assertSame(42, $partial->get('itemAlias'));
 
 				throw new RuntimeException('abort composite');
 			});
@@ -127,7 +121,6 @@ final class SharedStateRollbackTest extends TestCase
 		self::assertSame($before, $partial->sharedState());
 		self::assertFalse($partial->hasKey());
 		self::assertFalse($partial->has('itemId'));
-		self::assertFalse($partial->has('itemAlias'));
 		self::assertSame(5, $partial->get('tenantId'));
 		self::assertNull($store->find($links->getKey([5, 42])));
 	}
@@ -138,7 +131,6 @@ final class SharedStateRollbackTest extends TestCase
 		$items = $definitions->collection('items')->primaryKey('id');
 		$items->field('id', 'int');
 		$items->field('label', 'string')->column('title');
-		$items->field('alias', 'string')->column('title');
 		$items = $definitions->build()->getCollection('items');
 
 		$store = new RecordStore();
@@ -150,8 +142,7 @@ final class SharedStateRollbackTest extends TestCase
 		$read->add($items, ['id' => 1, 'label' => 'A']);
 
 		try {
-			// Second observation supplies a conflicting value via a shared alias.
-			$read->add($items, ['id' => 1, 'alias' => 'B']);
+			$read->add($items, ['id' => 1, 'label' => 'B']);
 			self::fail('Conflicting second observation must fail even when the first matched managed state.');
 		} catch (RuntimeException $error) {
 			self::assertStringContainsString('disagree on field', $error->getMessage());
@@ -159,7 +150,6 @@ final class SharedStateRollbackTest extends TestCase
 
 		self::assertSame($stateBefore, $record->sharedState());
 		self::assertSame('A', $record->get('label'));
-		self::assertSame('A', $record->get('alias'));
 	}
 
 	public function testBuiltInFieldTypesPreserveCanonicalValueSemanticsAcrossRollback(): void

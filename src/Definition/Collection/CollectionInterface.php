@@ -86,8 +86,6 @@ interface CollectionInterface extends DefinitionInterface
 	 */
 	public function getVisibleColumns(): array;
 
-	public function fieldAliases(): FieldAliases;
-
 	public function getFieldNameByColumn(string $columnName): ?string;
 
 	/**

@@ -462,11 +462,8 @@ final class Synchronizer
 			if ($targetRec === null) {
 				continue;
 			}
-			$fieldOwner = $fieldNode->getCollection();
-			foreach ($fieldOwner->fieldAliases()->group($fieldNode->getFieldName()) as $alias) {
-				if ($tracked->schema->hasFieldForSource($sourcePath, $alias)) {
-					continue 2;
-				}
+			if ($tracked->schema->hasFieldForSource($sourcePath, $fieldNode->getFieldName())) {
+				continue;
 			}
 			if ($observedRoot !== null && $sourcePath === $representedPath) {
 				$column = $fieldNode->getFieldName();
@@ -1086,8 +1083,7 @@ final class Synchronizer
 		array $props,
 	): array {
 		$baseSchema = $schema ?? $this->defaultSchemaFor($collection);
-		$aliases = $collection->fieldAliases();
-		$pkColSet = array_flip($aliases->expandNames(collectionPrimaryKey($collection)));
+		$pkColSet = array_flip(collectionPrimaryKey($collection));
 		$scalars = [];
 		$present = [];
 		$extraFields = [];
@@ -1097,18 +1093,15 @@ final class Synchronizer
 				if (! isset($pkColSet[$column])) {
 					$scalars[$column] = $value;
 				} elseif ($value !== null) {
-					$present[$aliases->canonical($column)] = $value;
+					$present[$column] = $value;
 				}
 			}
 		}
 
 		// An assigned identity requires explicit lifecycle intent.
-		$pkNames = $pkColSet === [] ? [] : $collection->getPrimaryKey();
-		foreach ($pkNames as $fieldName) {
-			foreach ($aliases->group($fieldName) as $alias) {
-				if (isset($props[$alias])) {
-					$present[$fieldName] = $props[$alias];
-				}
+		foreach ($pkColSet as $fieldName => $_) {
+			if (isset($props[$fieldName])) {
+				$present[$fieldName] = $props[$fieldName];
 			}
 		}
 

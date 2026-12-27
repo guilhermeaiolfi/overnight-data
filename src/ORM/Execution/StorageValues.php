@@ -25,7 +25,6 @@ final readonly class StorageValues
 	 */
 	public function encode(CollectionInterface $collection, array $values): array
 	{
-		$collection->fieldAliases()->expandValues($values);
 		$columns = [];
 		foreach ($values as $name => $value) {
 			$columns[collectionFieldColumn($collection, $name)] = $value;

@@ -124,7 +124,6 @@ final class OccurrenceLoaderTest extends TestCase
 	#[TestWith(['owner', 'Mismatched link'])]
 	#[TestWith(['target', 'Mismatched link'])]
 	#[TestWith(['name', 'disagree'])]
-	#[TestWith(['alias', 'disagree'])]
 	#[TestWith(['unknown', 'Unknown logical field'])]
 	public function testInvalidFragmentsCannotReachTheSession(string $fault, string $message): void
 	{
@@ -155,7 +154,6 @@ final class OccurrenceLoaderTest extends TestCase
 		$tags = $defs->collection('tags')->primaryKey('id');
 		$tags->field('id', 'int');
 		$tags->field('name', 'string');
-		$tags->field('label', 'string')->column('name');
 		$tags->field('creatorId', 'int')->column('creator_id');
 		$tags->belongsTo('creator', 'authors')->innerKey('creatorId')->outerKey('id');
 		$links = $defs->collection('links')->primaryKey('id');
@@ -260,9 +258,8 @@ final class OrderedTagLoader extends AbstractLoader
 			$item = $branch->putRow($row, owner: $owner);
 			$tags = $branch->result;
 			$tags->put(['id' => $fault === 'target' ? 20 : 10], owner: $item);
-			if (in_array($fault, ['name', 'alias', 'unknown'], true)) {
-				$field = $fault === 'alias' ? 'label' : $fault;
-				$tags->put(['id' => 10, $field => null]);
+			if ($fault === 'name' || $fault === 'unknown') {
+				$tags->put(['id' => 10, $fault => null]);
 			}
 		}
 	}

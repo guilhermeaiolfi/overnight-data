@@ -210,11 +210,7 @@ final class RecordStore implements RecordIndexInterface
 					}
 					$this->journal?->remember($record);
 					// A tupla antiga deixou de fazer parte do recorte. Não inferir DELETE.
-					$aliases = $collection->fieldAliases();
-					if ($collection->hasPrimaryKey() && array_diff(
-						$aliases->canonicalTuple($fields),
-						$aliases->canonicalTuple($collection->getPrimaryKey()),
-					) === []) {
+					if ($collection->hasPrimaryKey() && array_diff($fields, $collection->getPrimaryKey()) === []) {
 						$this->evict($record);
 					} else {
 						$record->forgetFields($fields);
@@ -286,9 +282,8 @@ final class RecordStore implements RecordIndexInterface
 		if ($targetRecord !== null && $targetRecord->collection !== $collection) {
 			throw new LogicException('Target record belongs to another collection.');
 		}
-		$expanded = $collection->fieldAliases()->expandValues($confirmedFields);
 		$this->seedDeclaredIndexes($collection);
-		$keys = self::uniqueEntries($collection, $expanded);
+		$keys = self::uniqueEntries($collection, $confirmedFields);
 		$matched = $this->findByAnyUniqueKey($collection, $keys);
 
 		if ($targetRecord !== null && $matched !== null && $matched !== $targetRecord) {
@@ -297,7 +292,7 @@ final class RecordStore implements RecordIndexInterface
 
 		$record = $matched ?? $targetRecord ?? new Record($collection);
 		$previousState = $record->sharedState();
-		$candidate = $record->prepareExpandedValues($expanded);
+		$candidate = $record->prepareValues($confirmedFields);
 		$stateChanged = $candidate !== $previousState;
 		$needsIndex = $stateChanged || ! $this->contains($record);
 
@@ -307,7 +302,7 @@ final class RecordStore implements RecordIndexInterface
 			$this->validateUniqueEntries($record, $keys);
 		}
 
-		$read?->check($record, $expanded);
+		$read?->check($record, $confirmedFields);
 		if ($stateChanged) {
 			$this->journal?->remember($record);
 			$record->installState($candidate);
@@ -368,7 +363,7 @@ final class RecordStore implements RecordIndexInterface
 	 */
 	public function findMatchingUnique(CollectionInterface $collection, array $fieldMap): ?Record
 	{
-		return $this->findByAnyUniqueKey($collection, self::uniqueEntries($collection, $collection->fieldAliases()->expandValues($fieldMap)));
+		return $this->findByAnyUniqueKey($collection, self::uniqueEntries($collection, $fieldMap));
 	}
 
 	public function followPath(Record $owner, array $links): array
@@ -426,7 +421,7 @@ final class RecordStore implements RecordIndexInterface
 				}
 				$ordered = $tuple;
 				if ($right !== $key) {
-					$values ??= $link->target->fieldAliases()->expandValues(array_combine($right, $tuple));
+					$values ??= array_combine($right, $tuple);
 					$ordered = extractKeyTuple($key, $values);
 					if ($ordered === null) {
 						continue;
@@ -454,7 +449,7 @@ final class RecordStore implements RecordIndexInterface
 	 */
 	public function findUnique(CollectionInterface $collection, array $fields, array $values): ?Record
 	{
-		$spec = self::fieldSpec($collection, $fields);
+		$spec = specKey($fields);
 		$encoded = self::encodeTuple($values);
 
 		return $this->uniqueIndexes[$this->collectionId($collection)][$spec][$encoded] ?? null;
@@ -586,7 +581,7 @@ final class RecordStore implements RecordIndexInterface
 	private function ensureIndex(CollectionInterface $collection, array $fields): string
 	{
 		$collectionId = $this->collectionId($collection);
-		$spec = self::fieldSpec($collection, $fields);
+		$spec = specKey($fields);
 		if (isset($this->declaredIndexes[$collectionId][$spec])) {
 			return $spec;
 		}
@@ -608,12 +603,6 @@ final class RecordStore implements RecordIndexInterface
 		return $spec;
 	}
 
-	/** @param list<string> $fields */
-	private static function fieldSpec(CollectionInterface $collection, array $fields): string
-	{
-		return specKey($collection->fieldAliases()->canonicalTuple($fields));
-	}
-
 	private function seedDeclaredIndexes(CollectionInterface $collection): void
 	{
 		$collectionId = $this->collectionId($collection);
@@ -623,7 +612,7 @@ final class RecordStore implements RecordIndexInterface
 		$this->declaredIndexes[$collectionId] = [];
 		foreach ($collection->getIndexes() as $idx) {
 			$fields = $idx['fields'];
-			$this->declaredIndexes[$collectionId][self::fieldSpec($collection, $fields)] = $fields;
+			$this->declaredIndexes[$collectionId][specKey($fields)] = $fields;
 		}
 	}
 
@@ -634,7 +623,7 @@ final class RecordStore implements RecordIndexInterface
 		foreach ($collection->getUniqueKeys() as $key) {
 			$tuple = extractKeyTuple($key, $fields);
 			if ($tuple !== null) {
-				$entries[self::fieldSpec($collection, $key)] = self::encodeTuple($tuple);
+				$entries[specKey($key)] = self::encodeTuple($tuple);
 			}
 		}
 

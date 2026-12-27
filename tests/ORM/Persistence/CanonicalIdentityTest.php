@@ -9,12 +9,12 @@ use LogicException;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use ON\Data\ORM\Persistence\Session;
-use ON\Data\ORM\Planning\Command;
-use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
+use ON\Data\Schema\RepresentationSchema;
 use ON\Database\Database;
 use PHPUnit\Framework\TestCase;
+use stdClass;
 
 final class CanonicalIdentityTest extends TestCase
 {
@@ -91,69 +91,56 @@ final class CanonicalIdentityTest extends TestCase
 		self::assertSame('B', $created->internalRecord()->get('id'));
 	}
 
-	public function testAliasWritesReachGuardsAndPublishOneLogicalIdentity(): void
+	public function testProjectionNamesWriteOnlyTheUnderlyingField(): void
 	{
 		$definitions = new Definitions();
-		$items = $definitions->collection('items')->primaryKey('itemId');
-		$items->field('itemId', 'int')->column('id');
-		$items->field('legacyId', 'int')->column('id');
-		$items->field('owner', 'int')->column('owner_id');
-		$items->field('legacyOwner', 'int')->column('owner_id');
-		$items = $definitions->build()->getCollection('items');
-		$command = Command::fromChangeSet(ChangeSet::create(new Record($items))->set('legacyOwner', 3));
-		self::assertSame(3, $command->values->get('owner'));
-		self::assertSame(3, $command->authorizedValues()['owner']);
-
+		$users = $definitions->collection('users')->primaryKey('id');
+		$users->field('id', 'int');
+		$users->field('firstName', 'string')->column('first_name');
+		$registry = $definitions->build();
+		$users = $registry->getCollection('users');
 		$db = Database::sqliteMemory();
-		$db->sql('CREATE TABLE items (id INTEGER PRIMARY KEY, owner_id INTEGER)');
-		$session = new Session($db, $items->getRegistry());
-		$created = $session->create(['legacyId' => 7, 'owner' => 3, 'legacyOwner' => 3], $items);
+		$db->sql('CREATE TABLE users (id INTEGER PRIMARY KEY, first_name TEXT)');
+		$session = new Session($db, $registry);
+		$query = $session->query($users);
+		$query->select($query->id, $query->firstName->as('givenName'));
+		$schema = $query->projection();
+		$created = $session->create(['id' => 7, 'givenName' => 'Ada'], $schema);
 		$session->flush();
-		$row = $created->internalRecord();
-		self::assertSame(7, $row->key()->getValue());
-		$session->update(['legacyOwner' => 4], $items)->identity(7);
+
+		$user = $query->to(stdClass::class)->writable($session)->fetchOne(7);
+		self::assertSame('Ada', $user->givenName);
+		$user->givenName = 'Grace';
 		$session->flush();
-		self::assertSame(4, $row->get('owner'));
-		self::assertSame(4, $row->get('legacyOwner'));
-		self::assertSame(['id' => 7, 'owner_id' => 4], $db->fetchOne('SELECT * FROM items'));
+		self::assertSame(['first_name' => 'Grace'], $db->fetchOne('SELECT first_name FROM users'));
+		$record = $created->internalRecord();
+		self::assertSame('Grace', $record->get('firstName'));
+		self::assertFalse($record->has('givenName'));
+
+		$session->update(['givenName' => 'Mary'], $schema)->identity(7);
+		$session->flush();
+		self::assertSame('Mary', $user->givenName);
+		self::assertSame(['first_name' => 'Mary'], $db->fetchOne('SELECT first_name FROM users'));
+
+		$this->expectException(InvalidArgumentException::class);
+		$this->expectExceptionMessage("Unknown field or relation 'users.givenName'");
+		$session->update(['givenName' => 'Eve'], $users)->identity(7);
+		$session->flush();
 	}
 
-	public function testConflictingAliasesCannotOverwriteEachOtherDuringCreate(): void
+	public function testConflictingProjectionNamesCannotOverwriteEachOtherDuringCreate(): void
 	{
 		$definitions = new Definitions();
 		$items = $definitions->collection('items')->primaryKey('id');
 		$items->field('id', 'int');
 		$items->field('owner', 'int');
-		$items->field('legacyOwner', 'int')->column('owner');
 		$items = $definitions->build()->getCollection('items');
+		$schema = new RepresentationSchema($items, ['id', 'owner', 'legacyOwner' => 'owner']);
 		$session = new Session(Database::sqliteMemory(), $items->getRegistry());
 		$this->expectException(InvalidArgumentException::class);
-		$this->expectExceptionMessage('Conflicting aliases');
-		$session->create(['id' => 8, 'owner' => 1, 'legacyOwner' => 2], $items);
+		$this->expectExceptionMessage("disagree on field 'owner'");
+		$session->create(['id' => 8, 'owner' => 1, 'legacyOwner' => 2], $schema);
 		$session->flush();
-	}
-
-	public function testSharedColumnAliasesStayConsistentAcrossPrimaryAndUniqueIndexes(): void
-	{
-		$definitions = new Definitions();
-		$items = $definitions->collection('items')->primaryKey('itemId')->unique('sku');
-		$items->field('legacyId', 'int')->column('id');
-		$items->field('itemId', 'int')->column('id');
-		$items->field('legacyCode', 'string')->column('code');
-		$items->field('sku', 'string')->column('code');
-		$items = $definitions->build()->getCollection('items');
-		$session = new Session(Database::sqliteMemory());
-		$row = $session->load($items, ['itemId' => 7, 'sku' => 'A']);
-		$store = $session->records();
-		self::assertSame(7, $row->key()->getValue());
-		self::assertSame($row, $store->findUnique($items, ['legacyCode'], ['A']));
-		self::assertSame($row, $store->ingest($items, ['legacyCode' => 'A']));
-		$store->ingest($items, ['itemId' => 7, 'sku' => 'B']);
-		self::assertSame('B', $row->get('legacyCode'));
-		self::assertNull($store->findUnique($items, ['sku'], ['A']));
-		self::assertSame($row, $store->findUnique($items, ['sku'], ['B']));
-		$this->expectException(InvalidArgumentException::class);
-		$store->ingest($items, ['sku' => 'C', 'legacyCode' => 'B']);
 	}
 
 	public function testHomonymousRegistriesDoNotShareRecords(): void

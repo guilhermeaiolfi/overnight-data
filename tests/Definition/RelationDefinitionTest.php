@@ -7,6 +7,7 @@ namespace Tests\ON\Data\Definition;
 use InvalidArgumentException;
 use LogicException;
 use ON\Data\Definition\Definitions;
+use ON\Data\Definition\Exception\RelationException;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\AbstractRelation;
 use ON\Data\Definition\Relation\BelongsToRelation;
@@ -221,6 +222,20 @@ final class RelationDefinitionTest extends TestCase
 		self::assertSame($builtPairing, $builtRelation->getKeyPairing());
 		self::assertSame(['tenantId'], $builtPairing->getLeftFields());
 		self::assertSame(['accountId'], $builtPairing->getRightFields());
+	}
+
+	public function testExposedMembershipKeyCannotBeWritable(): void
+	{
+		$definitions = $this->makeM2MDefinitions();
+		$items = $definitions->collection('article_tag')->primaryKey('article_tenant_id', 'article_slug', 'tag_tenant_id', 'tag_slug');
+		$items->field('tag_slug')->column('tag_code');
+		$relation = $definitions->collection('article')->getRelation('tags');
+		self::assertInstanceOf(M2MRelation::class, $relation);
+		$relation->getThrough()->expose('tag_slug', writable: true);
+
+		$this->expectException(RelationException::class);
+		$this->expectExceptionMessage("Cannot expose membership key 'tag_slug' for writes.");
+		$definitions->build();
 	}
 
 	public function testM2MThroughKeyPairingTracksMutationsWhenAuthoringAndMemoizesWhenBuilt(): void

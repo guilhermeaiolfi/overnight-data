@@ -6,7 +6,6 @@ namespace ON\Data\Record;
 
 use InvalidArgumentException;
 use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\Definition\Collection\FieldAliases;
 use ON\Data\Definition\Registry;
 use RuntimeException;
 use WeakMap;
@@ -47,7 +46,7 @@ final class RecordRead
 		return $this->store->observe($this, $collection, $fields);
 	}
 
-	/** @internal Called before installation, after alias expansion and identity resolution. */
+	/** @internal Called before installation, after identity resolution. */
 	public function check(Record $record, array $fields): void
 	{
 		if (! isset($this->observed[$record])) {
@@ -63,7 +62,7 @@ final class RecordRead
 		$seen = $this->observed[$record];
 		foreach ($fields as $field => $value) {
 			if (isset($seen[$field])) {
-				if (! FieldAliases::valuesEqual($record->get($field), $value)) {
+				if (! fieldValuesEqual($record->get($field), $value)) {
 					throw new RuntimeException("Fetched values disagree on field '{$field}' of '{$record->collection->getName()}'.");
 				}
 			} else {

@@ -11,8 +11,8 @@ use ON\Data\Mapper\Resolution\LeafNodeResolutionInterface;
  *
  * Canonical value semantics contract:
  * Canonical PHP values returned by {@see self::toPhp()} are stored by reference inside
- * immutable Record state snapshots, shared across projections, compared across shared-column
- * aliases and restored by reference on atomic RecordStore rollback.
+ * immutable Record state snapshots, shared across projections and restored by reference
+ * on atomic RecordStore rollback.
  *
  * Because PHP `readonly` properties are shallow, implementations MUST return values with
  * deep value semantics: scalars, `null`, enums, deeply immutable value objects (such as

@@ -41,12 +41,6 @@ final readonly class ValueRef
 
 	public function equals(self $other): bool
 	{
-		if ($this->record !== $other->record) {
-			return false;
-		}
-
-		$aliases = $this->record->collection->fieldAliases();
-
-		return $aliases->canonical($this->fieldName()) === $aliases->canonical($other->fieldName());
+		return $this->record === $other->record && $this->fieldName() === $other->fieldName();
 	}
 }

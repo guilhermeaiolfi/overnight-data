@@ -40,11 +40,36 @@ $reference = $session->identify($images, $key);
 $record = $session->records()->find($key);
 ~~~
 
-Records use definition fields, including renamed keys. With `field('itemId', 'int')->column('id')`, `$session->load($items, ['itemId' => 7])` produces a record whose `get('itemId')` returns 7. Direct store calls such as `ingest()`, `findBy()` and `markCoverage()` use `itemId`. ORM commands, hooks, authorization and outcome rows all use logical fields. SQL expressions and database commands use physical columns. When multiple fields share a column, the record exposes the same value through each name. Conflicting values for those aliases in one ingestion are rejected. Conflicting alias assignments fail before SQL execution. Wildcard results expose only declared fields.
+Records use definition fields, including renamed keys. With `field('itemId', 'int')->column('id')`, `$session->load($items, ['itemId' => 7])` produces a record whose `get('itemId')` returns 7. Direct store calls such as `ingest()`, `findBy()` and `markCoverage()` use `itemId`. ORM commands, hooks, authorization and outcome rows all use logical fields. SQL expressions and database commands use physical columns. Wildcard results expose only declared fields.
 
 Use `getValue()` for a single field. The stored identity is the ordered field map. The physical column map is derived from the definition. Serialization, equality and hashing still use the collection name and typed field values. Sessions reject keys from another registry. The record store partitions all indexes and slice coverage by collection instance, even for collections with equal names. ORM identities require integers or strings and distinguish 16 from '16'. SQL result correlation has its own normalization rules.
 
-When adopting a DTO with an explicit key, every supplied non-null key component must agree with that key, including aliases. Missing components can come from the explicit key. A conflict leaves the DTO untracked and does not populate the record store. Composite primary keys must use distinct physical columns. Registry restoration validates composite keys and custom collection classes eagerly.
+When adopting a DTO with an explicit key, every supplied non-null key component must agree with that key, including values supplied through projection aliases. Missing components can come from the explicit key. A conflict leaves the DTO untracked and does not populate the record store.
+
+### Writing through a field alias
+
+Given a collection with `field('firstName', 'string')->column('first_name')`, use `as()` to expose `givenName` on the result.
+
+~~~php
+$users = $session->query($collection);
+$users->select($users->id, $users->firstName->as('givenName'));
+$schema = $users->projection();
+
+$user = $users->to(stdClass::class)->writable($session)->fetchOne(7);
+$user->givenName = 'Grace';
+$session->flush();
+~~~
+
+For array writes, pass the same projection to `create()` or `update()`. A direct collection write takes the logical field name.
+
+~~~php
+$session->create(['id' => 8, 'givenName' => 'Ada'], $schema);
+$session->update(['givenName' => 'Mary'], $schema)->identity(7);
+$session->update(['firstName' => 'Katherine'], $collection)->identity(9);
+$session->flush();
+~~~
+
+The record stores only `firstName`. A field alias preserves the field's write permissions. Aliased expressions such as `x()->concat(...)->as('fullName')` remain read-only.
 
 ### Choosing a write operation
 
@@ -203,7 +228,7 @@ Use the [relation metadata keys](../definition-extension-guide.md#relation-loade
 - `Session::query()` and `Session::loadRelation()` use the same `ON\Data\Query\Relation\Loader\LoaderInterface` and session service resolver. A standalone query without a resolver constructs loaders without arguments. The [session tests](../../tests/ORM/Relation/SessionRelationMetadataTest.php) cover custom factories, explicit loads, copies and related queries.
 - `Session::navigate()` and reconciliation use the same read-only record index. A loader implementing `MatchesByKey` permits navigation through `RelationPath::navigationPath()` without constructing a service. A single unrestricted link also permits inverse inference. For a custom rule, implement `ON\Data\Record\RecordNavigator` on the loader. The session resolves it through the same services and passes a `RecordIndexInterface`. Navigation must use confirmed records only and must issue no SQL. A custom navigator alone grants no inverse inference. Without either guarantee navigation returns unknown coverage.
 - Register custom planners with `ON\Data\ORM\Relation\Planning\RelationPlannerInterface`. The existing metadata keys select this planner for all sessions.
-- Call `Attempt::upsertInsert()` when you need the record. Use `Attempt::upsertInsertCommand()` when you need to attach dependencies or contributions to the write. It returns the new or reused command, or `null` when the link already exists and needs no changes. Both methods match complete declared unique keys across logical aliases. Two references to the same pending record and aliased field match before the key is generated. A missing or null key component alone cannot establish identity.
+- Call `Attempt::upsertInsert()` when you need the record. Use `Attempt::upsertInsertCommand()` when you need to attach dependencies or contributions to the write. It returns the new or reused command, or `null` when the link already exists and needs no changes. Both methods match complete declared unique keys. Two references to the same pending record and field match before the key is generated. A missing or null key component alone cannot establish identity.
 
 ## Atomic record operations
 
@@ -217,7 +242,7 @@ This scope covers store operations only. It does not undo direct object edits, p
 
 A writable session fetch loads logical values and keys into the store before mapping, inside a savepoint. If the stored code is `'007'`, a constructor may display `'REF-007'` or a typed property may hold `7`. The record keeps `'007'` in both cases, even if the query omits the primary key. Sync compares each object with its own mapped baseline, so an unchanged object produces no update.
 
-The store combines fields from selected sources and relation loaders by declared identity as rows arrive. An omitted field preserves earlier knowledge, while a fetched null replaces it. Conflicting values for one logical field or shared aliases fail the read. A failed fetch, mapping or attachment restores the previous values, indexes, slices and attachments.
+The store combines fields from selected sources and relation loaders by declared identity as rows arrive. An omitted field preserves earlier knowledge, while a fetched null replaces it. Conflicting values for one logical field fail the read. A failed fetch, mapping or attachment restores the previous values, indexes, slices and attachments.
 
 A known-key relation load uses the same publication process. The owner tuple is only a correlation input. Unkeyed through rows supply neither persistent identities nor complete through-row coverage.
 

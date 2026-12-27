@@ -110,14 +110,6 @@ final class RegistrySchemaBuilder
 		$columns = [];
 		foreach ($collection->getFields() as $field) {
 			$columnName = $field->getColumn();
-			if (isset($columns[$columnName])) {
-				throw new SchemaException(sprintf(
-					'Collection "%s" maps multiple fields to column "%s".',
-					$collection->getName(),
-					$columnName,
-				));
-			}
-
 			[$storageType, $rawType] = $this->resolveColumnType($collection, $field);
 			$nullable = $field->isNullable() && ! $field->isPrimaryKey();
 			$hasDefault = $field->hasDefault();

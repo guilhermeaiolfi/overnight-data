@@ -197,19 +197,18 @@ final class AtomicRecordStoreTest extends TestCase
 		self::assertSame('merged', $records[0]->get('label'));
 	}
 
-	public function testFullEmptySliceEvictsByAliasOfCompositePrimaryKey(): void
+	public function testFullEmptySliceEvictsByPartOfCompositePrimaryKey(): void
 	{
 		$definitions = new Definitions();
 		$links = $definitions->collection('links')->primaryKey('postId', 'tagId');
 		$links->field('postId', 'int')->column('post_id');
-		$links->field('legacyPostId', 'int')->column('post_id');
 		$links->field('tagId', 'int');
 		$links = $definitions->build()->getCollection('links');
 		$store = new RecordStore();
 		$stale = $store->ingest($links, ['postId' => 1, 'tagId' => 11]);
 		$other = $store->ingest($links, ['postId' => 2, 'tagId' => 11]);
 		$store->reconcileRead($links, [], [
-			['fields' => ['legacyPostId'], 'values' => [1], 'coverage' => Coverage::Full],
+			['fields' => ['postId'], 'values' => [1], 'coverage' => Coverage::Full],
 		]);
 
 		self::assertSame([], $store->findBy($links, ['postId'], [1]));

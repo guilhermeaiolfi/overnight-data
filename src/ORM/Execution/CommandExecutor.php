@@ -151,7 +151,6 @@ final class CommandExecutor
 		}
 		$resolved = $this->resolveValues($cmd->values->all());
 		$resolved = $generators?->finish($cmd, $this->attempt, $resolved, $this->publication->workingValues()) ?? $resolved;
-		$resolved = $col->fieldAliases()->expandValues($resolved);
 		$this->assertAgreements($col, $resolved, $cmd->agreements());
 		$access = $this->access;
 		$nested = null;
@@ -180,9 +179,7 @@ final class CommandExecutor
 		$expected = [];
 		foreach ($generators?->databaseFields() ?? [] as $column) {
 			if (! isset($resolved[$column])) {
-				foreach ($col->fieldAliases()->group($column) as $alias) {
-					unset($resolved[$alias]);
-				}
+				unset($resolved[$column]);
 				$expected[] = $column;
 			}
 		}
@@ -296,7 +293,6 @@ final class CommandExecutor
 		$col = $cmd->collection();
 		$resolvedValues = $this->resolveValues($cmd->values->all());
 		$resolvedValues = $generators?->finish($cmd, $this->attempt, $resolvedValues, $this->publication->workingValues()) ?? $resolvedValues;
-		$resolvedValues = $col->fieldAliases()->expandValues($resolvedValues);
 		$this->assertAgreements($col, $resolvedValues, $cmd->agreements());
 
 		$record = $cmd->record();
@@ -312,10 +308,7 @@ final class CommandExecutor
 		}
 		$generated = $generators?->databaseFields() ?? [];
 		if ($generated !== []) {
-			$resolvedValues = array_diff_key(
-				$resolvedValues,
-				array_flip($col->fieldAliases()->expandNames([...$generated, ...array_keys($identity)])),
-			);
+			$resolvedValues = array_diff_key($resolvedValues, array_flip($generated), $identity);
 			if ($resolvedValues === []) {
 				throw new LogicException("UPDATE on '{$col->getName()}' has no values outside database-generated fields.");
 			}
@@ -473,10 +466,7 @@ final class CommandExecutor
 			: array_values(array_unique([...$outcomeColumns, ...$keyColumns, ...array_keys($values), ...$generated]));
 		$dbCmd = PersistenceCommand::update(
 			table: $col->getTable(),
-			values: $this->storage->encode(
-				$col,
-				array_diff_key($values, array_flip($col->fieldAliases()->expandNames(array_keys($identity)))),
-			),
+			values: $this->storage->encode($col, array_diff_key($values, $identity)),
 			conditions: $conditions,
 			all: $cmd->allowsAll(),
 			returning: $this->storage->columns($col, $columns),
@@ -540,13 +530,12 @@ final class CommandExecutor
 		}
 		foreach ($hooks as $hook) {
 			$fields = array_values(array_unique([...$col->getPrimaryKey(), ...$hook->fields()]));
-			$permissions = $col->fieldAliases()->expandNames($fields);
-			foreach ($permissions as $field) {
+			foreach ($fields as $field) {
 				if ($col->getField($field)?->isHidden() !== false) {
 					throw new InvalidArgumentException("Cannot return field '{$field}'.");
 				}
 			}
-			$this->access?->authorizeDeleteFields($col, $permissions, $dbConditions);
+			$this->access?->authorizeDeleteFields($col, $fields, $dbConditions);
 			$views[] = [$hook->handler, $fields];
 			$columns = [...$columns, ...$fields];
 		}

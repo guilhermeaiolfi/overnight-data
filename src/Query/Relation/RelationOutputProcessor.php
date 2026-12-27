@@ -4,10 +4,10 @@ declare(strict_types=1);
 
 namespace ON\Data\Query\Relation;
 
-use ON\Data\Definition\Collection\FieldAliases;
 use ON\Data\Query\Exception\LoadRuntimeException;
 use ON\Data\Query\Exception\RelationSelectionException;
 use function ON\Data\Record\extractKeyTuple;
+use function ON\Data\Record\fieldValuesEqual;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordRead;
 use ON\Data\Schema\AbstractRelationNode;
@@ -678,7 +678,7 @@ final class RelationOutputProcessor
 		$name = $field->getFieldName();
 		if (isset($sources[$key]) && array_key_exists($name, $sources[$key])) {
 			$previous = $sources[$key][$name];
-			if (! FieldAliases::valuesEqual($previous, $value)) {
+			if (! fieldValuesEqual($previous, $value)) {
 				throw new RuntimeException("Projection aliases disagree on field '{$name}' of '{$field->getCollectionName()}'.");
 			}
 		}

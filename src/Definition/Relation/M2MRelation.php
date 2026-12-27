@@ -310,12 +310,8 @@ class M2MRelation extends AbstractRelation implements CollectionContributorInter
 				if (! is_string($name) || ! $throughCollection->hasField($name) || $target->hasField($name) || $target->hasRelation($name)) {
 					throw new RelationException("Unknown or ambiguous exposed field '{$name}' on '{$this->getName()}'.");
 				}
-				if ($writable) {
-					foreach ($keys as $key) {
-						if ($throughCollection->getField($name)->getColumn() === $throughCollection->getField($key)->getColumn()) {
-							throw new RelationException("Cannot expose membership key '{$name}' for writes.");
-						}
-					}
+				if ($writable && in_array($name, $keys, true)) {
+					throw new RelationException("Cannot expose membership key '{$name}' for writes.");
 				}
 			}
 		}

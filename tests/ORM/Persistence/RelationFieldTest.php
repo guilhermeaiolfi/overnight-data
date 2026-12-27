@@ -750,7 +750,7 @@ final class RelationFieldTest extends TestCase
 		$this->fixture(true, $field);
 	}
 
-	public function testThreeStepCustomRelationPreservesExposedFieldOwnerAndSharedAliasPermissions(): void
+	public function testThreeStepCustomRelationPreservesExposedFieldOwnerAndPermissions(): void
 	{
 		$defs = new Definitions();
 		$orders = $defs->collection('orders')->primaryKey('id')->policy(AllowAllPolicy::class);
@@ -761,11 +761,10 @@ final class RelationFieldTest extends TestCase
 		$products = $defs->collection('products')->primaryKey('id')->policy(AllowAllPolicy::class);
 		$products->field('id', 'int');
 		$products->field('name', 'string');
-		$items = $defs->collection('shipment_items')->primaryKey('shipmentId', 'productId')->policy(NoteOnlyPolicy::class);
+		$items = $defs->collection('shipment_items')->primaryKey('shipmentId', 'productId')->policy(ShipmentKeysPolicy::class);
 		$items->field('shipmentId', 'int')->column('shipment_id');
 		$items->field('productId', 'int')->column('product_id');
 		$items->field('note', 'string')->column('item_note');
-		$items->field('secretNote', 'string')->column('item_note');
 		$items->belongsTo('product', 'products')->innerKey('productId')->outerKey('id');
 		$shipments->manyToMany('items', 'products')->innerKey('id')->outerKey('id')
 			->through('shipment_items')->innerKey('shipmentId')->outerKey('productId')
@@ -916,7 +915,7 @@ final class DeliveredProductsRelation extends AbstractRelation implements Relati
 	}
 }
 
-final class NoteOnlyPolicy extends AbstractPolicy
+final class ShipmentKeysPolicy extends AbstractPolicy
 {
 	public function list(OperationContext $context): bool
 	{
@@ -925,6 +924,6 @@ final class NoteOnlyPolicy extends AbstractPolicy
 
 	public function readableFields(OperationContext $context): array
 	{
-		return ['shipmentId', 'productId', 'note'];
+		return ['shipmentId', 'productId'];
 	}
 }

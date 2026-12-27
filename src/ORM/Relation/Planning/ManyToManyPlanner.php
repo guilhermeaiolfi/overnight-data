@@ -220,7 +220,7 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 	/** A single observed match cannot establish uniqueness, especially on a page. */
 	private function identifiesMembership(CollectionInterface $through, array $join): bool
 	{
-		$fields = $through->fieldAliases()->expandNames(array_keys($join));
+		$fields = array_keys($join);
 		foreach ($through->getUniqueKeys() as $key) {
 			if (array_diff($key, $fields) === []) {
 				return true;

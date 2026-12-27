@@ -46,8 +46,6 @@ class Collection extends DefinitionNode implements CollectionInterface
 	/** @var array<string, string>|null Derived column->field index memoized for sealed collections only. */
 	private ?array $columnToField = null;
 
-	private ?FieldAliases $fieldAliases = null;
-
 	/** @var non-empty-list<string>|null */
 	private ?array $primaryKeyNames = null;
 
@@ -606,10 +604,7 @@ class Collection extends DefinitionNode implements CollectionInterface
 
 		$keys = [];
 		foreach ($this->getUniqueKeys() as $fields) {
-			$columns = array_map(fn (string $name): string => $this->fields->get($name)->getColumn(), $fields);
-			if (! in_array($columns, $keys, true)) {
-				$keys[] = $columns;
-			}
+			$keys[] = array_map(fn (string $name): string => $this->fields->get($name)->getColumn(), $fields);
 		}
 
 		if ($this->isBuilt()) {
@@ -679,19 +674,7 @@ class Collection extends DefinitionNode implements CollectionInterface
 	{
 		$this->assertBuilt('Collection::getKeyFromRecord()');
 
-		$primary = $this->getPrimaryKey();
-		$aliases = $this->fieldAliases();
-		if (! $aliases->isEmpty()) {
-			$identity = array_intersect_key($record, array_flip($aliases->expandNames($primary)));
-
-			try {
-				$record = $aliases->expandValues($identity);
-			} catch (InvalidArgumentException $error) {
-				throw new InvalidPrimaryKeyException($error->getMessage(), previous: $error);
-			}
-		}
-
-		return new Key($this, array_intersect_key($record, array_flip($primary)));
+		return new Key($this, array_intersect_key($record, array_flip($this->getPrimaryKey())));
 	}
 
 	public function getVisibleFields(): array
@@ -716,68 +699,22 @@ class Collection extends DefinitionNode implements CollectionInterface
 		return $columns;
 	}
 
-	public function fieldAliases(): FieldAliases
-	{
-		$this->indexColumns();
-
-		return $this->fieldAliases;
-	}
-
 	public function getFieldNameByColumn(string $columnName): ?string
 	{
-		$this->indexColumns();
+		if ($this->columnToField === null || ! $this->isBuilt()) {
+			$this->columnToField = array_flip($this->fields->getFieldNameColumnNameMap());
+		}
 
 		return $this->columnToField[$columnName] ?? null;
-	}
-
-	private function indexColumns(): void
-	{
-		if ($this->columnToField !== null && $this->isBuilt()) {
-			return;
-		}
-
-		$index = [];
-		$groups = [];
-		foreach ($this->fields as $name => $field) {
-			$column = $field->getColumn();
-			if (isset($index[$column])) {
-				$groups[$column] ??= [$index[$column]];
-				$groups[$column][] = (string) $name;
-			} else {
-				$index[$column] = (string) $name;
-			}
-		}
-		$primary = $this->hasPrimaryKey() ? array_flip($this->getPrimaryKey()) : [];
-		$aliases = [];
-		foreach ($groups as $names) {
-			foreach ($names as $i => $name) {
-				if (isset($primary[$name]) && $i > 0) {
-					unset($names[$i]);
-					array_unshift($names, $name);
-
-					break;
-				}
-			}
-			$names = array_values($names);
-			foreach ($names as $name) {
-				$aliases[$name] = $names;
-			}
-		}
-		$this->columnToField = $index;
-		$this->fieldAliases = new FieldAliases($this->getName(), $aliases);
 	}
 
 	public function mapRowFromColumns(array $row): array
 	{
 		$mapped = [];
-		$aliases = $this->fieldAliases();
 		foreach ($row as $column => $value) {
 			$name = $this->getFieldNameByColumn((string) $column);
-			if ($name === null) {
-				continue;
-			}
-			foreach ($aliases->group($name) as $alias) {
-				$mapped[$alias] = $value;
+			if ($name !== null) {
+				$mapped[$name] = $value;
 			}
 		}
 

@@ -12,13 +12,13 @@ use function is_array;
 use function is_object;
 use function json_encode;
 use const JSON_THROW_ON_ERROR;
-use ON\Data\Definition\Collection\FieldAliases;
 use ON\Data\Key;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\ORM\Representation\Sync\RepresentationReader;
 use ON\Data\ORM\Write\EntityRef;
 use ON\Data\ORM\Write\WriteIntent;
+use function ON\Data\Record\fieldValuesEqual;
 use ON\Data\Record\Record;
 use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
@@ -370,14 +370,13 @@ final readonly class WritableProjectionHydrator
 		return $tracked;
 	}
 
-	/** Different structural sources can identify the same record, including through shared fields. */
+	/** Different projection paths can identify the same record and field. */
 	private function checkAlias(array &$seen, Record $record, FieldNode $field, mixed $value): void
 	{
 		$id = spl_object_id($record);
 		$name = $field->getFieldName();
-		$key = $record->collection->fieldAliases()->canonical($name);
-		$previous = $seen[$id][$key] ?? null;
-		if ($previous !== null && ! FieldAliases::valuesEqual($previous['value'], $value)) {
+		$previous = $seen[$id][$name] ?? null;
+		if ($previous !== null && ! fieldValuesEqual($previous['value'], $value)) {
 			throw new RuntimeException(sprintf(
 				"Projection aliases '%s' and '%s' disagree on field '%s' of '%s'.",
 				$previous['path'],
@@ -386,7 +385,7 @@ final readonly class WritableProjectionHydrator
 				$record->collection->getName(),
 			));
 		}
-		$seen[$id][$key] = ['path' => $field->getPath(), 'value' => $value];
+		$seen[$id][$name] = ['path' => $field->getPath(), 'value' => $value];
 	}
 
 	/** @param array<string, mixed> $properties */

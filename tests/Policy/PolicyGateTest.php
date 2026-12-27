@@ -28,12 +28,11 @@ use stdClass;
 final class PolicyGateTest extends TestCase
 {
 	#[RequiresPhpExtension('pdo_sqlite')]
-	public function testAllAliasesMustBeAllowedForTheSameValue(): void
+	public function testProjectionAliasCannotBypassFieldPermissions(): void
 	{
 		$definitions = new Definitions();
 		$articles = $definitions->collection('articles')->policy(RolePolicy::class)->primaryKey('id');
 		$articles->field('id', 'int');
-		$articles->field('title', 'string')->column('caption');
 		$articles->field('internalTitle', 'string')->column('caption');
 		$collection = $definitions->build()->getCollection('articles');
 		$db = Database::sqliteMemory();
@@ -43,11 +42,11 @@ final class PolicyGateTest extends TestCase
 		$runtime = DataRuntime::fromDatabase($db);
 		$query = $runtime->forUser($editor)->query($collection);
 		self::assertSame([['id' => 1]], $query->fetchAll());
-		self::assertSame([['title' => 'Hidden']], $runtime->forUser(['role' => 'admin'])->query($collection)->select('title')->fetchAll());
-		self::assertFalse((new PolicyGate())->can(new OperationContext($collection, Action::Update, $editor, data: ['title' => 'Changed'])));
+		self::assertSame([['internalTitle' => 'Hidden']], $runtime->forUser(['role' => 'admin'])->query($collection)->select('internalTitle')->fetchAll());
+		self::assertFalse((new PolicyGate())->can(new OperationContext($collection, Action::Update, $editor, data: ['internalTitle' => 'Changed'])));
 
 		$this->expectException(AccessDeniedException::class);
-		$query->select($query->title->as('label'))->fetchAll();
+		$query->select($query->internalTitle->as('title'))->fetchAll();
 	}
 
 	public function testDeniesByDefaultWhenNoPolicyIsRegisteredOrPolicyInheritsDefaults(): void

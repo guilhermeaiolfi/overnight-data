@@ -7,6 +7,7 @@ namespace Tests\ON\Data\Definition;
 use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Exception\CompositeKeyException;
+use ON\Data\Definition\Exception\DefinitionNameConflictException;
 use ON\Data\Definition\Exception\InvalidPrimaryKeyException;
 use ON\Data\Definition\Exception\PrimaryKeyNotDefinedException;
 use ON\Data\Definition\Field\Field;
@@ -103,21 +104,42 @@ final class PrimaryKeyAndKeyTest extends TestCase
 		Registry::fromArray($payload);
 	}
 
-	public function testNonPrimaryKeyAliasCanShareAPrimaryKeyColumn(): void
+	public function testPrimaryKeyColumnCannotBeReusedByAnotherField(): void
 	{
 		$definitions = new Definitions();
-		$items = $definitions->collection('items')->primaryKey('a', 'b');
-		$items->field('a', 'int')->column('first_id');
-		$items->field('b', 'int')->column('second_id');
-		$items->field('alias', 'int')->column('first_id');
-		$built = $definitions->build();
+		$items = $definitions->collection('items')->primaryKey('id');
+		$items->field('id', 'int')->column('item_id');
+		$items->field('item_id', 'int');
 
-		foreach ([$built, Registry::fromArray($built->toArray())] as $registry) {
-			$collection = $registry->getCollection('items');
-			self::assertNotNull($collection);
-			self::assertSame('first_id', $collection->getFields()->get('alias')->getColumn());
-			self::assertSame(['a' => 1, 'b' => 2], $collection->getKey(['a' => 1, 'b' => 2])->getValues());
-		}
+		$this->expectException(DefinitionNameConflictException::class);
+		$this->expectExceptionMessage("Fields 'items.id' and 'items.item_id' both map to column 'item_id'.");
+		$definitions->build();
+	}
+
+	public function testRegistryRejectsDuplicateColumnsEvenWithoutAPrimaryKey(): void
+	{
+		$definitions = new Definitions();
+		$items = $definitions->collection('items');
+		$items->field('title', 'string')->column('caption');
+		$items->field('subtitle', 'string');
+		$payload = $definitions->build()->toArray();
+		$payload['collections']['items']['fields']['subtitle']['values']['column'] = 'caption';
+
+		$this->expectException(DefinitionNameConflictException::class);
+		$this->expectExceptionMessage("Fields 'items.title' and 'items.subtitle' both map to column 'caption'.");
+		Registry::fromArray($payload);
+	}
+
+	public function testCustomFieldColumnIsCheckedAgainstBuiltInFields(): void
+	{
+		$definitions = new Definitions();
+		$items = $definitions->collection('items');
+		$items->field('title', 'string', CaptionField::class);
+		$items->field('caption', 'string');
+
+		$this->expectException(DefinitionNameConflictException::class);
+		$this->expectExceptionMessage("Fields 'items.title' and 'items.caption' both map to column 'caption'.");
+		$definitions->build();
 	}
 
 	public function testMissingPrimaryKeyOperationsThrowFocusedException(): void
@@ -300,5 +322,13 @@ final class PrimaryKeyAndKeyTest extends TestCase
 		$exported = $registry->toArray();
 		self::assertArrayNotHasKey('primaryKey', $exported['collections']['users']['values'] ?? []);
 		self::assertTrue($exported['collections']['users']['fields']['id']['values']['pk']);
+	}
+}
+
+final class CaptionField extends Field
+{
+	public function getColumn(): string
+	{
+		return 'caption';
 	}
 }

@@ -50,7 +50,7 @@ final class ReadOperation
 
 		$key = spl_object_id($owner);
 		$this->exposures[$id][$key] ??= [$owner, []];
-		$this->exposures[$id][$key][1] += array_fill_keys($owner->fieldAliases()->group($name), true);
+		$this->exposures[$id][$key][1][$name] = true;
 	}
 
 	public function query(SelectQuery $query): void
@@ -111,7 +111,7 @@ final class ReadOperation
 				$leaves = $node instanceof ObjectNode ? $node->descendants() : [$node];
 				foreach ($leaves as $leaf) {
 					if ($leaf instanceof ComputedNode) {
-						$names += array_fill_keys($collection->fieldAliases()->expandNames($leaf->inputs()), true);
+						$names += array_fill_keys($leaf->inputs(), true);
 
 						continue;
 					}
@@ -121,22 +121,19 @@ final class ReadOperation
 					$field = $leaf;
 					$owner = $field->getCollection();
 					$name = $field->getFieldName();
-					$aliases = $owner->fieldAliases()->group($name);
 					$selection = $field->getSelectionPath();
 					if ($selection === []) {
-						$names += array_fill_keys($aliases, true);
+						$names[$name] = true;
 					} elseif ($selection === null) {
 						$path = spl_object_id($owner);
 						$origins[$path] ??= [$owner, []];
-						$origins[$path][1] += array_fill_keys($aliases, true);
+						$origins[$path][1][$name] = true;
 					} else {
 						$related = $source;
 						foreach ($selection as $segment) {
 							$related = $related->findRelationRef($segment) ?? $related->relation($segment);
 						}
-						foreach ($aliases as $alias) {
-							$this->field($related, $alias);
-						}
+						$this->field($related, $name);
 					}
 				}
 			}

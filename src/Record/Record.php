@@ -169,18 +169,12 @@ final class Record
 	public function forgetFields(array $fields): void
 	{
 		$primary = $this->collection->hasPrimaryKey() ? $this->collection->getPrimaryKey() : [];
-		$aliases = $this->collection->fieldAliases();
 		$next = $this->state->fields;
 		$changed = false;
 		foreach ($fields as $field) {
-			$names = $aliases->group($field);
-			if (array_intersect($names, $primary) === []) {
-				foreach ($names as $name) {
-					if (array_key_exists($name, $next)) {
-						unset($next[$name]);
-						$changed = true;
-					}
-				}
+			if (! in_array($field, $primary, true) && array_key_exists($field, $next)) {
+				unset($next[$field]);
+				$changed = true;
 			}
 		}
 		if ($changed) {
@@ -229,35 +223,31 @@ final class Record
 			throw new LogicException("Record already has a different confirmed Key on '{$this->collection->getName()}'.");
 		}
 
-		$expanded = $this->collection->fieldAliases()->expandValues($key->getValues());
-		$merged = $current->fields === []
-			? $expanded
-			: array_replace($current->fields, $expanded);
+		$merged = array_replace($current->fields, $key->getValues());
 		$this->state = new SharedState($merged, $key, $current->deleted);
 	}
 
 	/** @param array<string, mixed> $values */
 	public function confirmValues(array $values): void
 	{
-		$expanded = $this->collection->fieldAliases()->expandValues($values);
-		$this->installState($this->prepareExpandedValues($expanded));
+		$this->installState($this->prepareValues($values));
 	}
 
 	/**
-	 * Validate primary identity and prepare the next immutable SharedState from already-expanded logical values.
+	 * Validate primary identity and prepare the next immutable SharedState from logical values.
 	 *
 	 * @internal
-	 * @param array<string, mixed> $expandedValues
+	 * @param array<string, mixed> $values
 	 */
-	public function prepareExpandedValues(array $expandedValues): SharedState
+	public function prepareValues(array $values): SharedState
 	{
 		$current = $this->state;
-		if ($expandedValues === []) {
+		if ($values === []) {
 			return $current;
 		}
 		if ($current->key !== null) {
 			foreach ($current->key->getValues() as $field => $expected) {
-				if (array_key_exists($field, $expandedValues) && $expandedValues[$field] !== $expected) {
+				if (array_key_exists($field, $values) && $values[$field] !== $expected) {
 					throw new LogicException("Record already has a different confirmed Key on '{$this->collection->getName()}'.");
 				}
 			}
@@ -265,10 +255,10 @@ final class Record
 
 		$currentFields = $current->fields;
 		if ($currentFields === []) {
-			$merged = $expandedValues;
+			$merged = $values;
 		} else {
 			$changed = false;
-			foreach ($expandedValues as $field => $value) {
+			foreach ($values as $field => $value) {
 				if (! array_key_exists($field, $currentFields) || $currentFields[$field] !== $value) {
 					$changed = true;
 
@@ -278,7 +268,7 @@ final class Record
 			if (! $changed) {
 				return $current;
 			}
-			$merged = array_replace($currentFields, $expandedValues);
+			$merged = array_replace($currentFields, $values);
 		}
 
 		$key = $current->key;
