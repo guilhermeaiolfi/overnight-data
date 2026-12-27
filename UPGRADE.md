@@ -6,6 +6,8 @@
 
 ## Definition-owned logical field aliases
 
+`getKeyFromRecord()` now accepts logical aliases of primary key fields and rejects conflicting aliases with `InvalidPrimaryKeyException`. Named keys supplied directly to `getKey()` still require the declared primary key names.
+
 `CollectionInterface::getFieldAliases()` and the internal `ON\Data\Record\expandFieldAliases()` helper were replaced by `CollectionInterface::fieldAliases(): ON\Data\Definition\Collection\FieldAliases`. Use `canonical()`, `canonicalTuple()`, `group()`, `expandNames()`, and `expandValues()` for logical alias identity, grouping, and canonical PHP conflict validation without touching physical column names.
 
 ## Consolidated `TagSet` and `QueryTags`

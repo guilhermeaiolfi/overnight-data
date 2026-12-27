@@ -8,6 +8,7 @@ use DateTimeImmutable;
 use InvalidArgumentException;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Definitions;
+use ON\Data\Definition\Exception\InvalidPrimaryKeyException;
 use ON\Data\Definition\Registry;
 use ON\Data\Operation\Action;
 use ON\Data\Operation\OperationContext;
@@ -142,6 +143,26 @@ final class FieldAliasesTest extends TestCase
 
 		$this->expectException(InvalidArgumentException::class);
 		$aliases->expandValues(['occurredAt' => $t1, 'happenedAt' => $t3]);
+	}
+
+	public function testRecordKeyExtractionResolvesOnlyLogicalAliasesOfPrimaryFields(): void
+	{
+		$definitions = new Definitions();
+		$items = $definitions->collection('items')->primaryKey('tenant', 'id');
+		$items->field('tenant', 'int');
+		$items->field('legacyId', 'int')->column('item_id');
+		$items->field('id', 'int')->column('item_id');
+		$collection = $definitions->build()->getCollection('items');
+		self::assertNotNull($collection);
+
+		$row = ['legacyId' => 12, 'tenant' => 2, 'item_id' => 99];
+		$expected = ['tenant' => 2, 'id' => 12];
+		self::assertSame($expected, $collection->getKeyFromRecord($row)->getValues());
+		self::assertSame($expected, $collection->getKeyFromRecord($row + ['id' => 12])->getValues());
+
+		$this->expectException(InvalidPrimaryKeyException::class);
+		$this->expectExceptionMessage('Conflicting aliases');
+		$collection->getKeyFromRecord($row + ['id' => 10]);
 	}
 
 	public function testIndexesPrimaryKeysAndKeyConflictsRespectConsolidatedAliases(): void

@@ -679,7 +679,19 @@ class Collection extends DefinitionNode implements CollectionInterface
 	{
 		$this->assertBuilt('Collection::getKeyFromRecord()');
 
-		return new Key($this, array_intersect_key($record, array_flip($this->getPrimaryKey())));
+		$primary = $this->getPrimaryKey();
+		$aliases = $this->fieldAliases();
+		if (! $aliases->isEmpty()) {
+			$identity = array_intersect_key($record, array_flip($aliases->expandNames($primary)));
+
+			try {
+				$record = $aliases->expandValues($identity);
+			} catch (InvalidArgumentException $error) {
+				throw new InvalidPrimaryKeyException($error->getMessage(), previous: $error);
+			}
+		}
+
+		return new Key($this, array_intersect_key($record, array_flip($primary)));
 	}
 
 	public function getVisibleFields(): array

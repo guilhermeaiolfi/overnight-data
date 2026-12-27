@@ -118,6 +118,8 @@ Pass the same `OperationContext` to `forCollection($collection, $context)` and `
 
 When two logical fields share a column, `CollectionInterface::fieldAliases()` provides the definition-owned `FieldAliases` view of their logical equivalence groups, canonical representatives (preferring a primary key field when present, otherwise declaration order), alias-closed field lists, and canonical PHP value expansion with conflict checks. Logical-to-physical column translation remains separate (`FieldInterface::getColumn()`, `getFieldNameByColumn()`, `mapRowFromColumns()`).
 
+`getKeyFromRecord()` accepts any declared logical alias of a primary key field. If `id` and `legacyId` share the column `item_id`, a record containing only `legacyId` yields a key named `id`. Supplying different values for the two aliases raises `InvalidPrimaryKeyException`. The physical column name alone cannot supply the key. For an explicit associative key passed to `getKey()`, use the declared primary key names.
+
 Field permissions apply to every logical alias of a shared value. For example, if `title` and `internalTitle` share a value, a policy granting only `title` cannot expose it. Wildcard reads omit both names, and an explicit selection is denied. Writes also require permission for both names.
 
 Field names and relation names share one member namespace within each collection (`DefinitionNameConflictException` on collision).
