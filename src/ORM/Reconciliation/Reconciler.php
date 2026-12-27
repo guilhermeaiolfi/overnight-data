@@ -10,9 +10,7 @@ use function array_filter;
 use function array_key_exists;
 use function array_keys;
 use function array_values;
-use Closure;
 use function count;
-use function get_object_vars;
 use function in_array;
 use function is_array;
 use function is_object;
@@ -95,7 +93,7 @@ final class Reconciler
 			foreach ($source->getFields() as $field) {
 				$path = $field->getPath();
 				[$target, $name, $offsets] = $this->scalarTarget($dto, $schema, $path);
-				$prop = $target === null ? null : $this->mappedScalarProperty($target, $name);
+				$prop = $target === null ? null : $this->mappedProperty($target, $name);
 				if ($prop === null || (! $created && ! $field->isWritable())) {
 					continue;
 				}
@@ -155,21 +153,6 @@ final class Reconciler
 
 		$this->seedCommittedRelationBaselines($representations, $evidence->newRelations());
 
-		/** @var array<int, list<array{dto: object, tracked: TrackedRepresentation}>>|null $dtosByRecordOid */
-		$dtosByRecordOid = null;
-		$eligibleDtoMap = static function () use (&$dtosByRecordOid, $representations): array {
-			if ($dtosByRecordOid !== null) {
-				return $dtosByRecordOid;
-			}
-			$dtosByRecordOid = [];
-			foreach ($representations->participating(null) as $d => ['tracked' => $t]) {
-				$oid = spl_object_id($t->rootRecord());
-				$dtosByRecordOid[$oid][] = ['dto' => $d, 'tracked' => $t];
-			}
-
-			return $dtosByRecordOid;
-		};
-
 		foreach ($representations->participating($evidence) as $dto => ['tracked' => $tracked, 'includeRelations' => $includeRelations]) {
 			$dtoOid = spl_object_id($dto);
 			$reconcileRelations = $includeRelations && $tracked->relationBaselines !== [];
@@ -190,12 +173,12 @@ final class Reconciler
 			$this->reconcileRelations(
 				$dto,
 				$tracked,
-				get_object_vars($dto),
+				$reader->propertiesOf($dto),
+				$reader,
 				$representations,
 				$records,
 				$publication->unlinks,
 				$evidence,
-				$eligibleDtoMap,
 				$issues,
 			);
 			$representations->refreshRelations($dto, $tracked);
@@ -263,7 +246,7 @@ final class Reconciler
 				if ($target === null) {
 					continue;
 				}
-				$property = $this->mappedScalarProperty($target, $name);
+				$property = $this->mappedProperty($target, $name);
 				$present = array_key_exists($path, $props);
 				if (! $present && ! ($field->isPublic() && $property !== null && ! $property->isInitialized($target))) {
 					continue;
@@ -319,18 +302,17 @@ final class Reconciler
 	/**
 	 * @param array<string, mixed> $props
 	 * @param array<int, array<string, array<int, true>>> $unlinks
-	 * @param Closure(): array<int, list<array{dto: object, tracked: TrackedRepresentation}>> $eligibleDtoMap
 	 * @param list<ReconciliationIssue> $issues
 	 */
 	private function reconcileRelations(
 		object $dto,
 		TrackedRepresentation $tracked,
 		array $props,
+		RepresentationReader $reader,
 		ProjectionTracker $representations,
 		RecordStore $records,
 		array $unlinks,
 		SyncObservation $evidence,
-		Closure $eligibleDtoMap,
 		array &$issues,
 	): void {
 		$rec = $tracked->rootRecord();
@@ -366,8 +348,8 @@ final class Reconciler
 					$nav,
 					$lateEdit,
 					$removed,
+					$reader,
 					$representations,
-					$eligibleDtoMap,
 					$issues,
 				);
 
@@ -385,8 +367,8 @@ final class Reconciler
 				$nav,
 				$lateEdit,
 				$removed,
+				$reader,
 				$representations,
-				$eligibleDtoMap,
 				$issues,
 			);
 		}
@@ -396,7 +378,6 @@ final class Reconciler
 	 * @param RelationBaseline $meta Snapshot da baseline antes da reconciliação.
 	 * @param array{members: list<Record>, coverage: RelationCoverage} $nav
 	 * @param array<int, true> $removed
-	 * @param Closure(): array<int, list<array{dto: object, tracked: TrackedRepresentation}>> $eligibleDtoMap
 	 * @param list<ReconciliationIssue> $issues
 	 */
 	private function reconcileSingularRelation(
@@ -408,8 +389,8 @@ final class Reconciler
 		array $nav,
 		bool $lateEdit,
 		array $removed,
+		RepresentationReader $reader,
 		ProjectionTracker $representations,
-		Closure $eligibleDtoMap,
 		array &$issues,
 	): void {
 		$currentRecord = $this->extractProjectedRecords($current, true, $representations)[0] ?? null;
@@ -419,6 +400,7 @@ final class Reconciler
 		$baseline = &$tracked->relationBaselines[$relProp];
 		$authoritative = $target !== null || $navCoverage === RelationCoverage::Full;
 		$selectionCoverage = $meta['filtered'] ? $meta['coverage'] : $navCoverage;
+		$propertyName = $this->mappedProperty($dto, $relProp)?->getName() ?? $relProp;
 
 		if ($lateEdit) {
 			if ($authoritative) {
@@ -460,9 +442,9 @@ final class Reconciler
 		if ($target !== null && $represented === null) {
 			$schema = $this->relatedSchema($tracked, $relProp);
 			$sample = $schema === null ? $this->sampleDto($current, true) : null;
-			$represented = $this->representMember($target, $schema, $meta, $sample, $eligibleDtoMap);
+			$represented = $this->representMember($target, $schema, $meta, $sample, $reader, $representations);
 			if ($represented === null) {
-				if ($current !== null && $this->assignProperty($dto, $relProp, null, $target) === null) {
+				if ($current !== null && $this->assignProperty($dto, $relProp, null, $target, $propertyName) === null) {
 					$baseline['members'] = [];
 				}
 				$baseline['coverage'] = RelationCoverage::Partial;
@@ -482,7 +464,7 @@ final class Reconciler
 			$represented = null;
 		}
 
-		$issue = $current === $represented ? null : $this->assignProperty($dto, $relProp, $represented, $target ?? $currentRecord);
+		$issue = $current === $represented ? null : $this->assignProperty($dto, $relProp, $represented, $target ?? $currentRecord, $propertyName);
 		if ($issue === null) {
 			$baseline['members'] = $target !== null ? [$target] : [];
 		}
@@ -498,7 +480,6 @@ final class Reconciler
 	 * @param RelationBaseline $meta Snapshot da baseline antes da reconciliação.
 	 * @param array{members: list<Record>, coverage: RelationCoverage} $nav
 	 * @param array<int, true> $removed
-	 * @param Closure(): array<int, list<array{dto: object, tracked: TrackedRepresentation}>> $eligibleDtoMap
 	 * @param list<ReconciliationIssue> $issues
 	 */
 	private function reconcileManyRelation(
@@ -512,8 +493,8 @@ final class Reconciler
 		array $nav,
 		bool $lateEdit,
 		array $removed,
+		RepresentationReader $reader,
 		ProjectionTracker $representations,
-		Closure $eligibleDtoMap,
 		array &$issues,
 	): void {
 		$rec = $tracked->rootRecord();
@@ -586,7 +567,7 @@ final class Reconciler
 				if (isset($pairs[$id])) {
 					continue;
 				}
-				$object = $this->representMember($member, $this->relatedSchema($tracked, $relProp), $meta, null, $eligibleDtoMap, $occurrence);
+				$object = $this->representMember($member, $this->relatedSchema($tracked, $relProp), $meta, null, $reader, $representations, $occurrence);
 				if ($object === null) {
 					$unrepresentable[] = $member;
 					unset($pairs[$id]);
@@ -614,7 +595,7 @@ final class Reconciler
 				if (in_array($member, $reconciledRecords, true) || in_array($member, $unrepresentable, true)) {
 					continue;
 				}
-				$represented = $this->representMember($member, $schema, $meta, $sample, $eligibleDtoMap);
+				$represented = $this->representMember($member, $schema, $meta, $sample, $reader, $representations);
 				if ($represented === null) {
 					$unrepresentable[] = $member;
 				} else {
@@ -642,7 +623,8 @@ final class Reconciler
 			$reconciledObjects = array_column($pairs, 1);
 		}
 
-		if ($current === $reconciledObjects || ($issue = $this->assignProperty($dto, $relProp, $reconciledObjects, $rec)) === null) {
+		$propertyName = $this->mappedProperty($dto, $relProp)?->getName() ?? $relProp;
+		if ($current === $reconciledObjects || ($issue = $this->assignProperty($dto, $relProp, $reconciledObjects, $rec, $propertyName)) === null) {
 			$baseline['members'] = $reconciledRecords;
 			if (isset($baseline['occurrences'])) {
 				$baseline['occurrences'] = $representations->occurrencesOf($reconciledObjects);
@@ -678,29 +660,24 @@ final class Reconciler
 
 	/**
 	 * @param RelationBaseline $meta
-	 * @param Closure(): array<int, list<array{dto: object, tracked: TrackedRepresentation}>> $eligibleDtoMap
 	 */
 	private function representMember(
 		Record $record,
 		?RepresentationSchema $expectedSchema,
 		array $meta,
 		?object $sample,
-		Closure $eligibleDtoMap,
+		RepresentationReader $reader,
+		ProjectionTracker $representations,
 		?Record $occurrence = null,
 	): ?object {
 		if ($expectedSchema === null && ($meta['storesRecords'] ?? false) && $sample === null) {
 			return $record;
 		}
 
-		$candidates = $eligibleDtoMap()[spl_object_id($record)] ?? [];
-		if ($candidates === []) {
-			return null;
-		}
-
 		$memberClass = $meta['memberClass'] ?? ($sample !== null ? $sample::class : null);
-		$manualKeys = $sample !== null ? $this->sortedPropertyKeys($sample) : null;
+		$manualKeys = $sample !== null ? $this->sortedPropertyKeys($sample, $reader) : null;
 
-		foreach ($candidates as ['dto' => $candidate, 'tracked' => $tracked]) {
+		foreach ($representations->projectionsOf($record) as $candidate => $tracked) {
 			// A shared target alone cannot establish which item's fields belong to this owner.
 			if ($tracked->occurrence !== $occurrence) {
 				continue;
@@ -712,11 +689,11 @@ final class Reconciler
 			if ($expectedSchema !== null) {
 				$visited = [];
 				if ($this->matchesSchema($tracked->schema, $expectedSchema, $visited)
-					&& $this->hasProjectedProperties($candidate, $expectedSchema)) {
+					&& $this->hasProjectedProperties($candidate, $expectedSchema, $reader)) {
 					return $candidate;
 				}
 			} elseif ($manualKeys !== null) {
-				if ($this->sortedPropertyKeys($candidate) === $manualKeys) {
+				if ($this->sortedPropertyKeys($candidate, $reader) === $manualKeys) {
 					return $candidate;
 				}
 			} elseif ($tracked->schema->getCollection() === $record->collection) {
@@ -787,10 +764,10 @@ final class Reconciler
 		return true;
 	}
 
-	private function hasProjectedProperties(object $candidate, RepresentationSchema $expected): bool
+	private function hasProjectedProperties(object $candidate, RepresentationSchema $expected, RepresentationReader $reader): bool
 	{
 		// Adoção manual ou propriedades adicionadas pela aplicação podem divergir do schema.
-		$properties = get_object_vars($candidate);
+		$properties = $reader->propertiesOf($candidate);
 		$paths = array_fill_keys($expected->getPublicScalarPaths(), true);
 		foreach ($expected->getRelations() as $relation) {
 			if ($relation->isVisible()) {
@@ -802,9 +779,9 @@ final class Reconciler
 	}
 
 	/** @return list<string> */
-	private function sortedPropertyKeys(object $dto): array
+	private function sortedPropertyKeys(object $dto, RepresentationReader $reader): array
 	{
-		$keys = array_keys(get_object_vars($dto));
+		$keys = array_keys($reader->propertiesOf($dto));
 		sort($keys);
 
 		return $keys;
@@ -874,7 +851,7 @@ final class Reconciler
 				$dto = $current;
 				$name = $segment;
 				$offsets = [];
-				$property = $this->mappedScalarProperty($dto, $name)?->getName() ?? $name;
+				$property = $this->mappedProperty($dto, $name)?->getName() ?? $name;
 				$current = $dto->{$property} ?? null;
 			} elseif (is_array($current)) {
 				$offsets[] = $segment;
@@ -887,7 +864,7 @@ final class Reconciler
 		return [$dto, $name, $offsets];
 	}
 
-	private function mappedScalarProperty(object $dto, string $path): ?ReflectionProperty
+	private function mappedProperty(object $dto, string $path): ?ReflectionProperty
 	{
 		return $this->propertyMetadata($dto)['mapped'][$path] ?? null;
 	}

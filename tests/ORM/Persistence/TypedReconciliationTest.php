@@ -4,14 +4,17 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\ORM\Persistence;
 
+use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Definitions;
 use ON\Data\Mapper\Attribute\MapTo;
 use ON\Data\ORM\Exception\SyncException;
 use ON\Data\ORM\Hook\SyncHook;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\ORM\Reconciliation\ReadonlyConflict;
+use ON\Data\ORM\Reconciliation\ReconciliationIssueKind;
 use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\ObjectSelection;
+use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Database\Database;
 use PDO;
@@ -151,6 +154,187 @@ final class TypedReconciliationTest extends TestCase
 		yield 'non-nullable' => [new class () {
 			public int $manager = 2;
 		}, null, SyncException::class, 'type int'];
+	}
+
+	public function testReconcilesMapToToManyRelationWhenForeignKeyMoves(): void
+	{
+		[$database, $session, $users, $posts] = $this->relationFixture();
+		$postsRel = $users->getRelation('posts');
+
+		$first = new class () {
+			public int $id = 1;
+
+			#[MapTo('posts')]
+			public array $articles = [];
+		};
+		$second = new class () {
+			public int $id = 2;
+
+			#[MapTo('posts')]
+			public array $articles = [];
+		};
+		$firstRec = $session->load($users, ['id' => 1], $first);
+		$secondRec = $session->load($users, ['id' => 2], $second);
+		$first->articles = $session->loadRelation($postsRel, [1], $first);
+		$second->articles = $session->loadRelation($postsRel, [2], $second);
+		self::assertCount(1, $first->articles);
+		self::assertCount(0, $second->articles);
+		$movedPost = $first->articles[0];
+
+		$session->update(['id' => 10, 'user_id' => 2], $posts);
+		self::assertTrue($session->flush());
+		self::assertTrue($session->lastReconciliation()->isComplete());
+
+		self::assertSame([], $first->articles);
+		self::assertFalse(property_exists($first, 'posts'));
+		self::assertSame([], $session->representations->trackedOf($first)?->relationBaselines['posts']['members']);
+		self::assertSame([], $firstRec->read('posts', $first));
+
+		self::assertSame([$movedPost], $second->articles);
+		self::assertFalse(property_exists($second, 'posts'));
+		self::assertSame([$movedPost], $session->representations->trackedOf($second)?->relationBaselines['posts']['members']);
+		self::assertSame([$movedPost], $secondRec->read('posts', $second));
+
+		// A follow-up flush must not emit phantom unlinks or updates.
+		$writes = $database->fetchOne('SELECT total_changes() AS writes');
+		self::assertTrue($session->flush());
+		self::assertSame($writes, $database->fetchOne('SELECT total_changes() AS writes'));
+	}
+
+	public function testReportsIssueForReadonlyMapToToManyRelation(): void
+	{
+		[, $session, $users, $posts] = $this->relationFixture();
+		$postsRel = $users->getRelation('posts');
+
+		$loaded = $session->loadRelation($postsRel, [1]);
+		$owner = new class ($loaded) {
+			public int $id = 1;
+
+			public function __construct(
+				#[MapTo('posts')]
+				public readonly array $articles,
+			) {
+			}
+		};
+		$session->load($users, ['id' => 1], $owner);
+		$session->loadRelation($postsRel, [1], $owner);
+
+		$session->update(['id' => 10, 'user_id' => 2], $posts);
+		self::assertTrue($session->flush());
+		self::assertFalse($session->lastReconciliation()->isComplete());
+		self::assertTrue($session->lastReconciliation()->hasIssueFor($owner, 'posts', ReconciliationIssueKind::ReadOnlyProperty));
+		self::assertSame($loaded, $owner->articles);
+		self::assertFalse(property_exists($owner, 'posts'));
+		self::assertSame(RelationLoadKnowledge::Partial, $session->representations->trackedOf($owner)?->relationBaselines['posts']['coverage']);
+	}
+
+	public function testReconcilesSingularMapToRelationAndReportsNonNullableFailure(): void
+	{
+		[, $session, $users, , $profiles] = $this->relationFixture();
+		$profileRel = $users->getRelation('profile');
+
+		$nullableOwner = new class () {
+			public int $id = 1;
+
+			#[MapTo('profile')]
+			public mixed $details = null;
+		};
+		$nonNullableOwner = new class () {
+			public int $id = 1;
+
+			#[MapTo('profile')]
+			public object $details;
+		};
+
+		$session->load($users, ['id' => 1], $nullableOwner);
+		$session->load($users, ['id' => 1], $nonNullableOwner);
+		$profile = $session->loadRelation($profileRel, [1], $nullableOwner)[0];
+		$session->loadRelation($profileRel, [1], $nonNullableOwner);
+		$nullableOwner->details = $profile;
+		$nonNullableOwner->details = $profile;
+
+		$session->update(['id' => 20, 'user_id' => 2], $profiles);
+		self::assertTrue($session->flush());
+
+		self::assertNull($nullableOwner->details);
+		self::assertFalse(property_exists($nullableOwner, 'profile'));
+		self::assertSame([], $session->representations->trackedOf($nullableOwner)?->relationBaselines['profile']['members']);
+
+		self::assertSame($profile, $nonNullableOwner->details);
+		self::assertFalse(property_exists($nonNullableOwner, 'profile'));
+		self::assertTrue($session->lastReconciliation()->hasIssueFor($nonNullableOwner, 'profile', ReconciliationIssueKind::NonNullableProperty));
+	}
+
+	public function testReconcilerReusesNonIgnoredMapToChildDtoThroughProjectionsOf(): void
+	{
+		[, $session, $users, $posts] = $this->relationFixture();
+		$postSchema = new RepresentationSchema($posts, ['id', 'title']);
+		$userSchema = new RepresentationSchema($users, ['id', 'posts' => ['id', 'title']]);
+
+		$user = new class () {
+			public int $id = 2;
+
+			#[MapTo('posts')]
+			public array $articles = [];
+		};
+		$session->load($users, ['id' => 2], $user, $userSchema);
+		$session->loadRelation($users->getRelation('posts'), [2], $user);
+
+		$ignoredChild = new class () {
+			public int $id = 10;
+
+			#[MapTo('title')]
+			public string $headline = 'Hello';
+		};
+		$eligibleChild = new class () {
+			public int $id = 10;
+
+			#[MapTo('title')]
+			public string $headline = 'Hello';
+		};
+		$session->adopt($ignoredChild, $postSchema);
+		$session->ignore($ignoredChild);
+		$session->adopt($eligibleChild, $postSchema);
+
+		$session->update(['id' => 10, 'user_id' => 2], $posts);
+		self::assertTrue($session->flush());
+		self::assertTrue($session->lastReconciliation()->isComplete());
+		self::assertSame([$eligibleChild], $user->articles);
+		self::assertSame([$session->representations->recordOf($eligibleChild)], $session->representations->trackedOf($user)?->relationBaselines['posts']['members']);
+	}
+
+	/** @return array{Database, Session, CollectionInterface, CollectionInterface, CollectionInterface} */
+	private function relationFixture(): array
+	{
+		$definitions = new Definitions();
+		$users = $definitions->collection('users')->primaryKey('id');
+		$users->field('id', 'int');
+		$users->hasMany('posts', 'posts')->innerKey('id')->outerKey('user_id');
+		$users->hasOne('profile', 'profiles')->innerKey('id')->outerKey('user_id');
+		$posts = $definitions->collection('posts')->primaryKey('id');
+		$posts->field('id', 'int');
+		$posts->field('user_id', 'int')->nullable(true);
+		$posts->field('title', 'string');
+		$profiles = $definitions->collection('profiles')->primaryKey('id');
+		$profiles->field('id', 'int');
+		$profiles->field('user_id', 'int')->nullable(true);
+		$registry = $definitions->build();
+
+		$database = Database::fromPdo(new PDO('sqlite::memory:'));
+		$database->sql('CREATE TABLE users (id INTEGER PRIMARY KEY)');
+		$database->sql('CREATE TABLE posts (id INTEGER PRIMARY KEY, user_id INTEGER, title TEXT)');
+		$database->sql('CREATE TABLE profiles (id INTEGER PRIMARY KEY, user_id INTEGER)');
+		$database->sql('INSERT INTO users VALUES (1), (2)');
+		$database->sql("INSERT INTO posts VALUES (10, 1, 'Hello')");
+		$database->sql('INSERT INTO profiles VALUES (20, 1)');
+
+		return [
+			$database,
+			new Session($database, $registry),
+			$registry->getCollection('users'),
+			$registry->getCollection('posts'),
+			$registry->getCollection('profiles'),
+		];
 	}
 
 	/** @return array{Database, Session, RepresentationSchema} */
