@@ -208,11 +208,8 @@ final class AtomicRecordStoreTest extends TestCase
 		$store = new RecordStore();
 		$stale = $store->ingest($links, ['postId' => 1, 'tagId' => 11]);
 		$other = $store->ingest($links, ['postId' => 2, 'tagId' => 11]);
-		$read = new RecordRead($store);
-		$read->observe([
-			'collection' => $links,
-			'rows' => [],
-			'slices' => [['fields' => ['legacyPostId'], 'values' => [1], 'coverage' => Coverage::Full]],
+		$store->reconcileRead($links, [], [
+			['fields' => ['legacyPostId'], 'values' => [1], 'coverage' => Coverage::Full],
 		]);
 
 		self::assertSame([], $store->findBy($links, ['postId'], [1]));
@@ -303,9 +300,9 @@ final class AtomicRecordStoreTest extends TestCase
 		$store = new RecordStore();
 		$row = $store->ingest($items, ['id' => 1, 'owner' => 7]);
 		$store->markCoverage($items, ['owner'], [7], Coverage::Full);
-		$empty = static fn () => (new RecordRead($store))->observe(['collection' => $items, 'rows' => [], 'slices' => [
+		$empty = static fn () => $store->reconcileRead($items, [], [
 			['fields' => ['owner'], 'values' => [7], 'coverage' => Coverage::Full],
-		]]);
+		]);
 
 		try {
 			$store->atomic(function () use ($row, $store, $items, $empty): void {

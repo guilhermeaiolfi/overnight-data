@@ -74,7 +74,7 @@ final class SelectQueryCountTest extends TestCase
 		self::assertNull($executor->lastQuery?->getWritableSession());
 		self::assertFalse($executor->lastQuery?->hasSelectedRelations());
 		self::assertSame(0, $handler->prepareCalls);
-		self::assertSame(0, $handler->trackCalls);
+		self::assertSame(0, $handler->attachCalls);
 	}
 
 	public function testCountReturnsZeroWhenFetchOneIsEmpty(): void
@@ -190,11 +190,11 @@ final class CountingWritableHandler implements WritableQuerySession
 {
 	public int $prepareCalls = 0;
 
-	public int $trackCalls = 0;
+	public int $attachCalls = 0;
 
-	public function records(): ?RecordStore
+	public function records(): RecordStore
 	{
-		return null;
+		return new RecordStore();
 	}
 
 	public function prepare(SelectQuery $query): RepresentationSchema
@@ -204,20 +204,11 @@ final class CountingWritableHandler implements WritableQuerySession
 		return $query->projection();
 	}
 
-	public function track(
-		SelectQuery $query,
-		RepresentationSchema $schema,
-		array $rows,
-		array $observations,
-	): void {
-		++$this->trackCalls;
-	}
-
 	public function attach(
 		RepresentationSchema $schema,
 		array $objects,
 		WeakMap $bindings,
 	): void {
-		++$this->trackCalls;
+		++$this->attachCalls;
 	}
 }

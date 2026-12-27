@@ -4,25 +4,25 @@ declare(strict_types=1);
 
 namespace ON\Data\Query\Relation;
 
+use ON\Data\Definition\Collection\FieldAliases;
 use ON\Data\Query\Exception\LoadRuntimeException;
 use ON\Data\Query\Exception\RelationSelectionException;
-use ON\Data\Query\Result\FetchedRow;
+use function ON\Data\Record\extractKeyTuple;
 use ON\Data\Record\Record;
+use ON\Data\Record\RecordRead;
 use ON\Data\Schema\AbstractRelationNode;
 use ON\Data\Schema\ComputedNode;
 use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\ObjectNode;
 use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RepresentationSchema;
+use RuntimeException;
 use stdClass;
 use Throwable;
 
 /**
  * Binds unified contextual selections onto loaded Records and materializes
  * public arrays exclusively through {@see Record::has()} and {@see Record::get()}.
- *
- * External non-store producers can still request {@see FetchedRow} trees through
- * {@see processRoot()}, exported directly from the bound selections.
  *
  * @phpstan-type Placement array{target: Record, identity: string, sources: array<string, Record>, expressions: array}
  * @phpstan-type ChildValue Record|Placement|list<Record|Placement>|null
@@ -48,7 +48,7 @@ final class RelationOutputProcessor
 
 	/**
 	 * Bind contextual selections for flat managed rows that skipped relation assembly
-	 * and stream materialized public arrays without constructing FetchedRow trees.
+	 * and stream materialized public arrays.
 	 *
 	 * @param list<array<string, mixed>> $rows
 	 * @param list<array{Record, object}> $roots Populated before each row is yielded.
@@ -62,8 +62,8 @@ final class RelationOutputProcessor
 
 		try {
 			foreach ($rows as $row) {
-				[$sources, $computed, $bindings] = FetchedRow::extractFlat($schema, $row);
-				$records = FetchedRow::resolveSources($read, $schema, $sources);
+				[$sources, $computed, $bindings] = self::extractFlat($schema, $row);
+				$records = self::resolveSources($read, $schema, $sources);
 				$record = $records[$representedKey];
 				$entry = [
 					'fields' => $bindings,
@@ -95,20 +95,17 @@ final class RelationOutputProcessor
 	 *
 	 * - Managed reads pass `$roots` and keep selections alive until the caller releases them after attach().
 	 * - Detached reads omit `$roots` and release temporary selections as rows stream and on exit.
-	 * - External non-store writable handlers pass `$fetched` to export FetchedRow trees from the bound selections.
 	 *
 	 * Flat joins retain every raw row. With relation attachments the loaders
 	 * have already folded the rows into ordered root records.
 	 *
 	 * @param list<array<string, mixed>>|null $rawRows
-	 * @param list<FetchedRow>|null $fetched Populated before each row is yielded when requested.
 	 * @param list<array{Record, object}>|null $roots Populated before each row is yielded when requested.
 	 * @return iterable<int, array<string, mixed>>
 	 */
 	public function processRoot(
 		RootLoadBranch $root,
 		?array $rawRows,
-		?array &$fetched = null,
 		?array &$roots = null,
 	): iterable {
 		$schema = $root->getRepresentationSchema();
@@ -132,9 +129,6 @@ final class RelationOutputProcessor
 				[$start, $ctx] = $this->bindLevelRecord($root, $record, projectScalars: true, promotionParent: 'root', rowFields: $fields);
 				if ($roots !== null) {
 					$roots[] = [$start, $ctx];
-				}
-				if ($fetched !== null) {
-					$fetched[] = $this->exportFetchedRow($root, $start, $ctx);
 				}
 
 				$public = $this->materialize($schema, $start, $ctx);
@@ -534,7 +528,7 @@ final class RelationOutputProcessor
 					continue;
 				}
 				if ($capture) {
-					FetchedRow::capture($rawValues, $node, $value);
+					self::capture($rawValues, $node, $value);
 				}
 				if (! $managed && $visible) {
 					unset($fieldBindings[$path]);
@@ -552,15 +546,17 @@ final class RelationOutputProcessor
 
 		if ($managed) {
 			if ($shared === null) {
-				$resolved = array_diff_key(FetchedRow::resolveSources($branch->read, $schema, $links + $rawValues), $links);
+				$resolved = array_diff_key(self::resolveSources($branch->read, $schema, $links + $rawValues), $links);
 				if ($share) {
 					$this->sharedSources[spl_object_id($branch)][spl_object_id($record)] = [$resolved, $omitted];
 				}
 				$sources = $links === [] ? $resolved : $links + $resolved;
 			}
-			$fieldBindings = $projectScalars ? FetchedRow::observedBindings($branch->read, $schema, $sources) : [];
-			if ($omitted !== []) {
-				$fieldBindings = array_diff_key($fieldBindings, $omitted);
+			$fieldBindings = $projectScalars ? $schema->fieldBindings() : [];
+			foreach ($fieldBindings as $path => [$key, $field]) {
+				if (isset($omitted[$path]) || (isset($sources[$key]) && ! $branch->read->has($sources[$key], $field))) {
+					unset($fieldBindings[$path]);
+				}
 			}
 		}
 
@@ -609,110 +605,84 @@ final class RelationOutputProcessor
 		}
 	}
 
-	// ---- External (non-store) FetchedRow export adapter ----
-
-	/**
-	 * Export a logical (or record-backed when managed) FetchedRow tree from
-	 * contextual selections already bound by {@see bindLevelRecord()}.
-	 */
-	private function exportFetchedRow(LoadBranch $branch, Record $start, object $ctx): FetchedRow
+	/** @return array<int|string, Record> */
+	private static function resolveSources(RecordRead $read, RepresentationSchema $schema, array $sources): array
 	{
-		$entry = $start->context($ctx) ?? [];
-		$schema = $branch->getRepresentationSchema();
-		$representedKey = $schema->getRepresentedSourceKey();
-		$entrySources = $entry['sources'] ?? [];
-
-		if ($branch->managed) {
-			$sources = $entrySources;
-			$fieldBindings = $entry['fields'];
-			$computed = array_diff_key($entry['values'] ?? [], $entry['relations'] ?? []);
-		} else {
-			$record = $entrySources[$representedKey];
-			$links = [];
-			foreach ($entrySources as $key => $sourceRecord) {
-				if ($key !== $representedKey) {
-					$links[$key] = $branch->fields($sourceRecord);
-				}
-			}
-
-			$values = [];
-			foreach ($schema->getBindings() as $node) {
-				if (! $node instanceof FieldNode || isset($links[$node->getSourcePathKey()])) {
-					continue;
-				}
-				if ($node->isPublic() && $node->getSourcePathKey() === $representedKey && ! isset($entry['fields'][$node->getPath()])) {
-					continue;
-				}
-				if ($branch->getFetchMapping()->readValue($branch, $record, $entrySources, $node, $value)) {
-					FetchedRow::capture($values, $node, $value);
-				}
-			}
-			$sources = $links === [] ? $values : $links + $values;
-			$fieldBindings = null;
-
-			$computed = [];
-			if (($entry['values'] ?? []) !== []) {
-				$bindings = $schema->getBindings();
-				foreach ($entry['values'] as $path => $value) {
-					$node = $bindings[$path] ?? null;
-					if ($node !== null && ! $node instanceof FieldNode && ! $node instanceof ObjectNode && ! $node instanceof AbstractRelationNode) {
-						$computed[$path] = $value;
-					}
-				}
-			}
-		}
-
-		$relations = [];
-		$coverage = [];
-		foreach ($entry['relations'] ?? [] as $name => $rel) {
-			$coverage[$name] = $rel['coverage'] ?? RelationLoadKnowledge::Unknown;
-			if ($rel['deferred'] ?? false) {
-				$relations[$name] = $rel['singular']
-					? null
-					: array_fill(0, count($entry['values'][$name] ?? []), null);
+		$records = [];
+		foreach ($schema->getSources() as $source) {
+			$key = $source->getPathKey();
+			$fields = $sources[$key] ?? [];
+			if ($fields instanceof Record) {
+				$records[$key] = $fields;
 
 				continue;
 			}
-			$childBranch = $this->findRelationBranch($branch, $name) ?? $branch->child($name);
-			$defaultCtx = $rel['context'];
-			$contexts = $rel['contexts'] ?? null;
-			if ($rel['singular']) {
-				$child = $rel['members'][0] ?? null;
-				$relations[$name] = $child === null
-					? null
-					: $this->exportFetchedRow($childBranch, $child, $contexts[0] ?? $defaultCtx);
-			} else {
-				$children = [];
-				foreach ($rel['members'] as $index => $child) {
-					$children[] = $this->exportFetchedRow($childBranch, $child, $contexts[$index] ?? $defaultCtx);
+			$collection = $source->getCollection();
+			if ($collection->hasPrimaryKey() && extractKeyTuple($collection->getPrimaryKey(), $fields) !== null) {
+				$records[$key] = $read->add($collection, $fields);
+
+				continue;
+			}
+			$required = ! $source->isFlat();
+			foreach ($source->getFields() as $field) {
+				if (! $field->shouldSkipWhenMissing() || isset($fields[$field->getFieldName()])) {
+					$required = true;
+
+					break;
 				}
-				$relations[$name] = $children;
+			}
+			if ($required) {
+				throw new RuntimeException("Writable result for '{$collection->getName()}' is missing primary key identity.");
 			}
 		}
 
-		return new FetchedRow(
-			$sources,
-			$relations,
-			coverage: $coverage,
-			computed: $computed,
-			fieldBindings: $fieldBindings,
-		);
+		return $records;
 	}
 
-	private function findRelationBranch(LoadBranch $branch, string $name): ?Load
+	/**
+	 * Extract logical source fields and expressions from a flat executor row.
+	 *
+	 * @param array<string, mixed> $row
+	 * @return array{array<int|string, array<string, mixed>>, array<string, mixed>, array<string, array{int|string, string}>}
+	 */
+	private static function extractFlat(RepresentationSchema $schema, array $row): array
 	{
-		foreach ($branch->getChildren() as $level) {
-			$child = $level->result;
-			if ($child->selection->isVisible()) {
-				if ($child->selection->getName() === $name) {
-					return $child;
+		$sources = [];
+		$bindings = $schema->fieldBindings();
+		foreach ($schema->getSources() as $source) {
+			foreach ($source->getFields() as $field) {
+				$path = $field->getPath();
+				if (array_key_exists($path, $row)) {
+					self::capture($sources, $field, $row[$path]);
+				} else {
+					unset($bindings[$path]);
 				}
-			} elseif (($promoted = $this->findRelationBranch($child, $name)) !== null) {
-				return $promoted;
 			}
 		}
 
-		return null;
+		$computed = [];
+		foreach ($schema->getExpressions() as $expression) {
+			$path = $expression->getPath();
+			if (array_key_exists($path, $row)) {
+				$computed[$path] = $row[$path];
+			}
+		}
+
+		return [$sources, $computed, $bindings];
+	}
+
+	/** @internal Keep a single value even when several output paths select the same field. */
+	private static function capture(array &$sources, FieldNode $field, mixed $value): void
+	{
+		$key = $field->getSourcePathKey();
+		$name = $field->getFieldName();
+		if (isset($sources[$key]) && array_key_exists($name, $sources[$key])) {
+			$previous = $sources[$key][$name];
+			if (! FieldAliases::valuesEqual($previous, $value)) {
+				throw new RuntimeException("Projection aliases disagree on field '{$name}' of '{$field->getCollectionName()}'.");
+			}
+		}
+		$sources[$key][$name] = $value;
 	}
 
 	// ---- Shared hidden promotion helpers ----

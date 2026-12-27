@@ -15,21 +15,16 @@ use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Exception\RelationSelectionException;
 use ON\Data\Query\Expression\FieldRef;
 use ON\Data\Query\Expression\StarExpression;
-use ON\Data\Query\Result\FetchedRow;
-use ON\Data\Query\Result\WritableQuerySession;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Query\SourceMap;
 use ON\Data\Record\Record;
-use ON\Data\Record\RecordRead;
+use ON\Data\Record\RecordStore;
 use ON\Data\Schema\AbstractRelationNode;
 use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RelationNode;
 use ON\Data\Schema\RepresentationSchema;
 use Throwable;
 
-/**
- * @phpstan-import-type CollectionObservation from WritableQuerySession
- */
 final class LoadRuntime
 {
 	/**
@@ -46,15 +41,6 @@ final class LoadRuntime
 
 	private FetchMapping $mapping;
 
-	/**
-	 * Buffered observations keyed by branch + collection object IDs so each
-	 * branch produces one entry per collection while multiple branches on the
-	 * same collection produce separate entries.
-	 *
-	 * @var array<string, CollectionObservation>
-	 */
-	private array $observationBuffers = [];
-
 	/** @var array<int, array<string, array{CollectionInterface, array<string, string>}>> */
 	private array $flatKeys = [];
 
@@ -64,12 +50,10 @@ final class LoadRuntime
 		SelectQuery $rootQuery,
 		private readonly QueryExecutorInterface $executor,
 		private readonly ?RepresentationSchema $schema = null,
-		private readonly bool $includeIdentity = true,
-		private readonly bool $observe = false,
-		private readonly ?RecordRead $read = null,
+		?RecordStore $store = null,
 	) {
 		$this->rootQuery = $rootQuery->forExecution($executor);
-		$this->rootBranch = new RootLoadBranch($this->rootQuery, $read);
+		$this->rootBranch = new RootLoadBranch($this->rootQuery, $store);
 		$this->mapping = new FetchMapping();
 	}
 
@@ -77,13 +61,13 @@ final class LoadRuntime
 	 * Run the separate branch from the known left tuple. The owner here is
 	 * only a correlation source, never a confirmed row.
 	 * @param list<int|string> $values
-	 * @return array{members: list<Record>, coverage: RelationLoadKnowledge}|array{targets: CollectionObservation, observations: list<CollectionObservation>, coverage: RelationLoadKnowledge}
+	 * @return array{members: list<Record>, coverage: RelationLoadKnowledge}
 	 */
 	public static function loadByKey(
 		RelationRef $ref,
 		array $values,
 		QueryExecutorInterface $executor,
-		?RecordRead $read = null,
+		RecordStore $store = new RecordStore(),
 	): array {
 		$fields = $ref->getRelationPath()->ownerKeyPairing()->getLeftFields();
 		if ($fields === [] || count($fields) !== count($values) || ! array_is_list($values)) {
@@ -95,7 +79,7 @@ final class LoadRuntime
 			}
 		}
 		$query = $ref->getQuery();
-		$runtime = new self($query, $executor, $query->projection(), observe: true, read: $read);
+		$runtime = new self($query, $executor, $query->projection(), $store);
 		if ($query !== $runtime->rootQuery) {
 			$ref = SourceMap::of($query, $runtime->rootQuery)->remap($ref);
 			assert($ref instanceof RelationRef);
@@ -109,37 +93,14 @@ final class LoadRuntime
 			}
 			$owner = $runtime->rootBranch->seed(array_combine($fields, $values));
 			$runtime->run($runtime->rootBranch);
-			$runtime->finalizeObservations($branch->result);
+			$runtime->reconcileCoverage();
 			$coverage = $branch->coverage($owner);
 		} finally {
 			$runtime->clearInputs();
 			$runtime->rootBranch->releaseSelections();
 		}
-		if ($read !== null) {
-			return ['members' => $branch->result->getRecords(), 'coverage' => $coverage];
-		}
 
-		$target = $branch->result->getCollection();
-		$rows = [];
-		foreach ($branch->result->getRecords() as $record) {
-			$rows[] = $record->fields();
-		}
-
-		// This single branch already supplies all target fields in member order.
-		// Keep additional loader evidence separate from the requested members.
-		$key = $runtime->observationKey($branch->result, $target);
-		$targets = $runtime->observationBuffers[$key];
-		unset($runtime->observationBuffers[$key]);
-		if ($targets['rows'] !== []) {
-			$runtime->observationBuffers[$key] = ['collection' => $target, 'rows' => $targets['rows'], 'slices' => []];
-		}
-		$targets['rows'] = $rows;
-
-		return [
-			'targets' => $targets,
-			'coverage' => $coverage,
-			'observations' => $runtime->getObservations(),
-		];
+		return ['members' => $branch->result->getRecords(), 'coverage' => $coverage];
 	}
 
 	public function fetchAll(): array
@@ -158,20 +119,6 @@ final class LoadRuntime
 		return null;
 	}
 
-	/**
-	 * Execute a managed store-backed read, binding contextual selections directly
-	 * onto canonical records without building FetchedRow wrappers.
-	 *
-	 * @param list<array{Record, object}> $roots Populated before each row is yielded.
-	 * @return iterable<int, array<string, mixed>>
-	 */
-	public function fetchBound(bool $single, array &$roots): iterable
-	{
-		$fetched = null;
-
-		return $this->executeRead($single, $fetched, $roots);
-	}
-
 	/** @internal Release temporary execution contexts after attachment completes. */
 	public function releaseSelections(): void
 	{
@@ -179,25 +126,13 @@ final class LoadRuntime
 	}
 
 	/**
-	 * @param list<FetchedRow>|null $fetched Writable callers collect sources before each row is mapped.
-	 * @return iterable<int, array<string, mixed>>
-	 */
-	public function fetchRows(bool $single, ?array &$fetched = null): iterable
-	{
-		$roots = null;
-
-		return $this->executeRead($single, $fetched, $roots);
-	}
-
-	/**
-	 * @param list<FetchedRow>|null $fetched
 	 * @param list<array{Record, object}>|null $roots
 	 * @return iterable<int, array<string, mixed>>
 	 */
-	private function executeRead(bool $single, ?array &$fetched, ?array &$roots): iterable
+	public function fetchRows(bool $single, ?array &$roots = null): iterable
 	{
 		try {
-			return $this->read($single, $fetched, $roots);
+			return $this->read($single, $roots);
 		} catch (Throwable $failure) {
 			$this->rootBranch->releaseSelections();
 
@@ -208,13 +143,11 @@ final class LoadRuntime
 	}
 
 	/**
-	 * @param list<FetchedRow>|null $fetched
 	 * @param list<array{Record, object}>|null $roots
 	 * @return iterable<int, array<string, mixed>>
 	 */
-	private function read(bool $single, ?array &$fetched, ?array &$roots): iterable
+	private function read(bool $single, ?array &$roots): iterable
 	{
-		$this->observationBuffers = [];
 		$assemble = $this->rootQuery->needsRowAssemble();
 		if ($assemble) {
 			$this->prepare();
@@ -233,11 +166,6 @@ final class LoadRuntime
 
 				return (new RelationOutputProcessor())->bindFlat($this->rootBranch, $schema, $rows, $roots);
 			}
-			if ($fetched !== null && $this->schema !== null) {
-				foreach ($rows as $row) {
-					$fetched[] = FetchedRow::fromFlat($this->schema, $row, read: $this->read);
-				}
-			}
 
 			return $rows;
 		}
@@ -247,16 +175,16 @@ final class LoadRuntime
 			unset($rows, $row);
 			$this->loadChildren();
 
-			return (new RelationOutputProcessor())->processRoot($this->rootBranch, null, $fetched, $roots);
+			return (new RelationOutputProcessor())->processRoot($this->rootBranch, null, $roots);
 		}
 
 		if ($this->flatKeys !== []) {
 			foreach ($rows as $row) {
-				$this->observeFlatKeys($this->rootBranch, $row);
+				$this->ingestFlatKeys($this->rootBranch, $row);
 			}
 		}
 
-		return (new RelationOutputProcessor())->processRoot($this->rootBranch, $rows, $fetched, $roots);
+		return (new RelationOutputProcessor())->processRoot($this->rootBranch, $rows, $roots);
 	}
 
 	private function loadChildren(): void
@@ -265,11 +193,11 @@ final class LoadRuntime
 		foreach ($this->rootBranch->getRows() as $row) {
 			[$fields, $extras] = $columns->extractRequired($row);
 			$this->rootBranch->ingestRecord($fields, extras: $extras);
-			$this->observeFlatKeys($this->rootBranch, $row);
+			$this->ingestFlatKeys($this->rootBranch, $row);
 		}
 		unset($row);
 		$this->run($this->rootBranch);
-		$this->finalizeObservations();
+		$this->reconcileCoverage();
 	}
 
 	/**
@@ -298,35 +226,7 @@ final class LoadRuntime
 		return [$firstRow];
 	}
 
-	private function observationKey(LoadBranch $branch, CollectionInterface $collection): string
-	{
-		$key = spl_object_id($branch) . ':' . spl_object_id($collection);
-		$this->observationBuffers[$key] ??= [
-			'collection' => $collection,
-			'rows' => [],
-			'slices' => [],
-		];
-
-		return $key;
-	}
-
-	/**
-	 * @param array<string, mixed> $row logical field => value
-	 */
-	private function observeRow(
-		LoadBranch $branch,
-		CollectionInterface $collection,
-		array $row,
-	): void {
-		if (! $this->observe || $row === []) {
-			return;
-		}
-
-		$key = $this->observationKey($branch, $collection);
-		$this->observationBuffers[$key]['rows'][] = $row;
-	}
-
-	private function observeSlices(Load $branch, RelationLoadKnowledge $coverage): void
+	private function reconcileSlices(Load $branch, RelationLoadKnowledge $coverage): void
 	{
 		$pair = $branch->keys();
 		$references = $branch->parent->getDistinctKeyValues($pair->getLeftFields());
@@ -341,49 +241,7 @@ final class LoadRuntime
 				'coverage' => $coverage,
 			];
 		}
-		if ($this->read !== null) {
-			$this->read->store->reconcileRead($branch->getCollection(), $branch->getRecords(), $slices);
-
-			return;
-		}
-		$key = $this->observationKey($branch, $branch->getCollection());
-		$this->observationBuffers[$key]['slices'] = $slices;
-	}
-
-	/** Observe the private keys needed to navigate the links touching this level. */
-	private function observeKeys(LoadBranch $branch): void
-	{
-		$collection = $branch->getCollection();
-		if (! $collection->hasPrimaryKey()) {
-			return;
-		}
-		$pk = $collection->getPrimaryKey();
-		$fields = $branch instanceof Load ? $branch->pairing?->getRightFields() ?? [] : [];
-		foreach ($branch->getChildren() as $child) {
-			if ($child->pairing !== null) {
-				array_push($fields, ...array_diff($child->pairing->getLeftFields(), $pk));
-			}
-		}
-		if ($fields === []) {
-			return;
-		}
-		$fields = array_unique([...$pk, ...$fields]);
-		foreach ($branch->getRecords() as $record) {
-			$values = $record->fields();
-			$row = [];
-			foreach ($fields as $field) {
-				$row[$field] = $values[$field];
-			}
-			$this->observeRow($branch, $collection, $row);
-		}
-	}
-
-	/**
-	 * @return list<CollectionObservation>
-	 */
-	public function getObservations(): array
-	{
-		return array_values($this->observationBuffers);
+		$branch->read->store->reconcileRead($branch->getCollection(), $branch->getRecords(), $slices);
 	}
 
 	public function getFetchMapping(): FetchMapping
@@ -450,7 +308,7 @@ final class LoadRuntime
 		$bound = $this->bindBranches($schema, $branches);
 		$this->configureBranches($branches);
 		$this->planColumns($schema, $bound);
-		if ($this->observe) {
+		if ($this->rootBranch->managed) {
 			foreach ([$this->rootBranch, ...$bound] as $branch) {
 				$keys = $this->mapping->planFlatKeys($branch);
 				if ($keys !== []) {
@@ -532,10 +390,10 @@ final class LoadRuntime
 	/** @param list<Load> $relationBranches */
 	private function planColumns(RepresentationSchema $rootSchema, array $relationBranches): void
 	{
-		$this->mapping->planBranch($this->rootBranch, $rootSchema, $this->includeIdentity);
+		$this->mapping->planBranch($this->rootBranch, $rootSchema);
 
 		foreach ($relationBranches as $branch) {
-			$this->mapping->planBranch($branch, $branch->getRepresentationSchema(), $this->includeIdentity);
+			$this->mapping->planBranch($branch, $branch->getRepresentationSchema());
 		}
 
 		$this->mapping->planRequiredFields($this->rootBranch);
@@ -629,11 +487,8 @@ final class LoadRuntime
 		}
 	}
 
-	/** @var list<array{LoadBranch, Record, CollectionInterface, array}> */
-	private array $flatRows = [];
-
 	/** @internal */
-	public function observeFlatKeys(LoadBranch $branch, array $sqlRow, ?Record $record = null): void
+	public function ingestFlatKeys(LoadBranch $branch, array $sqlRow): void
 	{
 		foreach ($this->flatKeys[spl_object_id($branch)] ?? [] as [$collection, $columns]) {
 			$row = [];
@@ -644,38 +499,20 @@ final class LoadRuntime
 				$row[$name] = $sqlRow[$alias];
 			}
 			if (KeyEncoder::extractTuple($collection->getPrimaryKey(), $row) !== null) {
-				if ($this->read !== null) {
-					$this->read->add($collection, $row);
-				} elseif ($record === null) {
-					$this->observeRow($branch, $collection, $row);
-				} else {
-					$this->flatRows[] = [$branch, $record, $collection, $row];
-				}
+				$branch->read->add($collection, $row);
 			}
 		}
 	}
 
-	private function finalizeObservations(?Load $knownTarget = null): void
+	private function reconcileCoverage(): void
 	{
-		if (! $this->observe) {
+		if (! $this->rootBranch->managed) {
 			return;
-		}
-		foreach ($this->flatRows as [$branch, $record, $collection, $row]) {
-			if ($branch->contains($record)) {
-				$this->observeRow($branch, $collection, $row);
-			}
-		}
-		$this->flatRows = [];
-		if ($this->read === null && $knownTarget === null) {
-			$this->observeKeys($this->rootBranch);
 		}
 		foreach ($this->branches as $first) {
 			for ($branch = $first; $branch !== null; $branch = $branch->next) {
 				if (($coverage = $branch->sliceCoverage()) !== null) {
-					$this->observeSlices($branch, $coverage);
-				}
-				if ($this->read === null && $branch !== $knownTarget && $branch->selection->getRelationPath()->destination !== null) {
-					$this->observeKeys($branch);
+					$this->reconcileSlices($branch, $coverage);
 				}
 			}
 		}

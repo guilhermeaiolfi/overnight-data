@@ -8,14 +8,15 @@ use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordRead;
+use ON\Data\Record\RecordStore;
 
 final class RootLoadBranch extends LoadBranch
 {
 	public function __construct(
 		private readonly SelectQuery $query,
-		?RecordRead $read = null,
+		?RecordStore $store = null,
 	) {
-		parent::__construct(read: $read);
+		parent::__construct(read: $store === null ? null : new RecordRead($store, $query->getCollection()->getRegistry()));
 	}
 
 	/** @internal Register a correlation-only owner without confirming it. */

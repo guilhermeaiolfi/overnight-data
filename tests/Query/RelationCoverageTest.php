@@ -7,15 +7,16 @@ namespace Tests\ON\Data\Query;
 use ON\Data\Database\Exception\QueryExecutionException;
 use ON\Data\Database\Query\SelectExecutor;
 use ON\Data\Database\QueryExecutorInterface;
+use ON\Data\DataRuntime;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
+use ON\Data\ORM\Persistence\Session;
 use ON\Data\Policy\Exception\AccessDeniedException;
-use ON\Data\Query\Result\FetchedRow;
-use ON\Data\Query\Result\WritableQuerySession;
 use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\Scope\ScopeSet;
 use ON\Data\Query\SelectQuery;
+use ON\Data\Record\Record;
 use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Database\Database;
 use PDO;
@@ -24,11 +25,12 @@ use PHPUnit\Framework\TestCase;
 use stdClass;
 
 #[RequiresPhpExtension('pdo_sqlite')]
-final class RelationObservationTest extends TestCase
+final class RelationCoverageTest extends TestCase
 {
 	private PDO $pdo;
 	private Registry $registry;
 	private QueryExecutorInterface $executor;
+	private Session $session;
 
 	protected function setUp(): void
 	{
@@ -44,7 +46,9 @@ final class RelationObservationTest extends TestCase
 			INSERT INTO post_tags VALUES (101, 10, 11, 'a'), (102, 10, 12, 'b'),
 				(103, 10, 13, 'c'), (104, 20, 11, 'd'), (105, 20, 13, 'e');
 			SQL);
-		$this->executor = new SelectExecutor(Database::fromPdo($this->pdo));
+		$db = Database::fromPdo($this->pdo);
+		$this->executor = new SelectExecutor($db);
+		$this->session = DataRuntime::fromDatabase($db)->session();
 
 		$defs = new Definitions();
 		$users = $defs->collection('users')->table('users')->primaryKey('id');
@@ -79,47 +83,36 @@ final class RelationObservationTest extends TestCase
 		$query->select($query->title->as('headline'))->where($query->id->eq(10));
 
 		foreach ([10, null] as $id) {
-			[$objects, $fetched, $observations] = $this->observe($query, $id);
+			$objects = $this->fetch($query, $id);
 
 			self::assertSame(['headline' => 'A'], get_object_vars($objects[0]));
-			self::assertSame(['' => ['title' => 'A', 'id' => 10]], $fetched[0]->sources);
-			self::assertSame([], $observations);
+			$post = $this->session->representations->recordOf($objects[0]);
+			self::assertSame(10, $post->get('id'));
+			self::assertSame('A', $post->get('title'));
 		}
 	}
 
 	/** REL-001, REL-005 */
-	public function testHasManyObservesForeignKeysAndFullEmptyOwner(): void
+	public function testHasManyLoadsForeignKeysAndFullEmptyOwner(): void
 	{
 		$query = $this->query('users');
 		$query->select($query->name)->orderBy($query->id->asc());
 		$query->posts->select('title')->orderBy($query->posts->id->asc());
 
-		[$objects, $fetched, $observations] = $this->observe($query);
+		$objects = $this->fetch($query);
 
 		self::assertSame(['name', 'posts'], array_keys(get_object_vars($objects[0])));
 		self::assertSame('Ada', $objects[0]->name);
 		self::assertSame([['title' => 'A'], ['title' => 'B']], array_map(get_object_vars(...), $objects[0]->posts));
-		self::assertSame(['' => ['name' => 'Ada', 'id' => 1]], $fetched[0]->sources);
-		self::assertSame([
-			['' => ['title' => 'A', 'id' => 10]],
-			['' => ['title' => 'B', 'id' => 20]],
-		], array_column($fetched[0]->relations['posts'], 'sources'));
+		self::assertSame(1, $this->session->representations->recordOf($objects[0])->get('id'));
 		self::assertSame([], $objects[2]->posts);
-		self::assertSame(RelationLoadKnowledge::Full, $fetched[2]->coverage['posts']);
-		self::assertCount(1, $observations);
-		self::assertSame([
-			['id' => 10, 'authorId' => 1],
-			['id' => 20, 'authorId' => 1],
-			['id' => 30, 'authorId' => 2],
-			['id' => 40, 'authorId' => 2],
-			['id' => 50, 'authorId' => 2],
-		], $observations['posts']['rows']);
-		self::assertSame($this->slices('authorId', RelationLoadKnowledge::Full, 1, 2, 3), $observations['posts']['slices']);
+		self::assertSame(RelationLoadKnowledge::Full, $this->session->representations->trackedOf($objects[2])->relationBaselines['posts']['coverage']);
+		self::assertSame([10 => 1, 20 => 1, 30 => 2, 40 => 2, 50 => 2], array_column($this->rows('posts'), 'authorId', 'id'));
+		$this->assertCoverage('posts', 'authorId', RelationLoadKnowledge::Full, 1, 2, 3);
 
-		[$empty, , $emptyObservations] = $this->observe($query, 3);
+		$empty = $this->fetch($query, 3);
 		self::assertSame([], $empty[0]->posts);
-		self::assertSame([], $emptyObservations['posts']['rows']);
-		self::assertSame($this->slices('authorId', RelationLoadKnowledge::Full, 3), $emptyObservations['posts']['slices']);
+		$this->assertCoverage('posts', 'authorId', RelationLoadKnowledge::Full, 3);
 	}
 
 	public function testJoinedSlicesIncludeOwnersFromEverySeparateBatch(): void
@@ -135,24 +128,24 @@ final class RelationObservationTest extends TestCase
 		$query->select('id')->orderBy($query->id->asc());
 		$query->posts->select('id')->orderBy($query->posts->id->asc())->badge->select('id');
 
-		[$objects, , $observations] = $this->observe($query);
+		$objects = $this->fetch($query);
 
 		self::assertSame(7, $objects[100]->posts[0]->badge->id);
-		self::assertSame($this->slices('postId', RelationLoadKnowledge::Full, 10, 20, 30, 40, 50, 60), $observations['badges']['slices']);
+		$this->assertCoverage('badges', 'postId', RelationLoadKnowledge::Full, 10, 20, 30, 40, 50, 60);
 	}
 
-	public function testConditionProducesPartialEvidenceEvenWhenNoChildMatches(): void
+	public function testConditionProducesPartialCoverageEvenWhenNoChildMatches(): void
 	{
 		$query = $this->query('users');
 		$query->select($query->name)->orderBy($query->id->asc());
 		$query->posts->select('title')->where($query->posts->id->eq(20));
 
-		[$objects, $fetched, $observations] = $this->observe($query);
-		self::assertSame(RelationLoadKnowledge::Partial, $fetched[2]->coverage['posts']);
+		$objects = $this->fetch($query);
+		self::assertSame(RelationLoadKnowledge::Partial, $this->session->representations->trackedOf($objects[2])->relationBaselines['posts']['coverage']);
 
 		self::assertSame([['B'], [], []], array_map(static fn (stdClass $owner) => array_column($owner->posts, 'title'), $objects));
-		self::assertSame([['id' => 20, 'authorId' => 1]], $observations['posts']['rows']);
-		self::assertSame($this->slices('authorId', RelationLoadKnowledge::Partial, 1, 2, 3), $observations['posts']['slices']);
+		self::assertSame([20 => 1], array_column($this->rows('posts'), 'authorId', 'id'));
+		$this->assertCoverage('posts', 'authorId', RelationLoadKnowledge::Partial, 1, 2, 3);
 	}
 
 	public function testHasManyPaginationReportsOnlyThePageForEachOwner(): void
@@ -161,25 +154,24 @@ final class RelationObservationTest extends TestCase
 		$query->select($query->name)->orderBy($query->id->asc());
 		$query->posts->select('title')->orderBy($query->posts->authorId->asc())->offset(1)->limit(1);
 
-		[$objects, , $observations] = $this->observe($query);
+		$objects = $this->fetch($query);
 
 		self::assertSame([['B'], ['D'], []], array_map(static fn (stdClass $owner) => array_column($owner->posts, 'title'), $objects));
-		self::assertSame([['id' => 20, 'authorId' => 1], ['id' => 40, 'authorId' => 2]], $observations['posts']['rows']);
-		self::assertSame($this->slices('authorId', RelationLoadKnowledge::Partial, 1, 2, 3), $observations['posts']['slices']);
+		self::assertSame([20 => 1, 40 => 2], array_column($this->rows('posts'), 'authorId', 'id'));
+		$this->assertCoverage('posts', 'authorId', RelationLoadKnowledge::Partial, 1, 2, 3);
 	}
 
-	public function testSeparateBelongsToObservesTheOwnersForeignKey(): void
+	public function testSeparateBelongsToLoadsTheOwnersForeignKey(): void
 	{
 		$query = $this->query('posts');
 		$query->select($query->title);
 		$query->author->select('name')->separate();
 
-		[$objects, , $observations] = $this->observe($query, 10);
+		$objects = $this->fetch($query, 10);
 
 		self::assertSame(['name' => 'Ada'], get_object_vars($objects[0]->author));
-		self::assertSame([['id' => 10, 'authorId' => 1]], $observations['posts']['rows']);
-		self::assertSame([['id' => 1]], $observations['users']['rows']);
-		self::assertSame([], $observations['users']['slices']);
+		self::assertSame([10 => 1], array_column($this->rows('posts'), 'authorId', 'id'));
+		self::assertSame([1], array_column($this->rows('users'), 'id'));
 	}
 
 	/** REL-002 */
@@ -189,15 +181,15 @@ final class RelationObservationTest extends TestCase
 		$query->select($query->title)->where($query->id->lte(30))->orderBy($query->id->asc());
 		$query->tags->select('name')->orderBy($query->tags->id->asc());
 
-		[$objects, , $observations] = $this->observe($query);
+		$objects = $this->fetch($query);
 
 		self::assertSame([
 			['php', 'orm', 'storage'],
 			['php', 'storage'],
 			[],
 		], array_map(static fn (stdClass $owner) => array_column($owner->tags, 'name'), $objects));
-		self::assertSame([['id' => 11], ['id' => 12], ['id' => 13]], $observations['tags']['rows']);
-		$pivots = array_column($observations['post_tags']['rows'], null, 'id');
+		self::assertSame([11, 12, 13], array_column($this->rows('tags'), 'id'));
+		$pivots = array_column($this->rows('post_tags'), null, 'id');
 		ksort($pivots);
 		self::assertSame([
 			101 => ['id' => 101, 'postId' => 10, 'tagId' => 11],
@@ -206,7 +198,7 @@ final class RelationObservationTest extends TestCase
 			104 => ['id' => 104, 'postId' => 20, 'tagId' => 11],
 			105 => ['id' => 105, 'postId' => 20, 'tagId' => 13],
 		], $pivots);
-		self::assertSame($this->slices('postId', RelationLoadKnowledge::Full, 10, 20, 30), $observations['post_tags']['slices']);
+		$this->assertCoverage('post_tags', 'postId', RelationLoadKnowledge::Full, 10, 20, 30);
 	}
 
 	public function testManyToManyPaginationPreservesEachOwnersPivotKeys(): void
@@ -215,18 +207,18 @@ final class RelationObservationTest extends TestCase
 		$query->select($query->title)->where($query->id->lte(30))->orderBy($query->id->asc());
 		$query->tags->select('name')->offset(1)->limit(1);
 
-		[$objects, , $observations] = $this->observe($query);
+		$objects = $this->fetch($query);
 
 		self::assertSame([['orm'], ['storage'], []], array_map(static fn (stdClass $owner) => array_column($owner->tags, 'name'), $objects));
 		self::assertSame([
 			['id' => 102, 'postId' => 10, 'tagId' => 12],
 			['id' => 105, 'postId' => 20, 'tagId' => 13],
-		], $observations['post_tags']['rows']);
-		self::assertSame($this->slices('postId', RelationLoadKnowledge::Partial, 10, 20, 30), $observations['post_tags']['slices']);
+		], $this->rows('post_tags'));
+		$this->assertCoverage('post_tags', 'postId', RelationLoadKnowledge::Partial, 10, 20, 30);
 	}
 
 	/** ACL-008 */
-	public function testPivotScopeProducesPartialEvidence(): void
+	public function testPivotScopeProducesPartialCoverage(): void
 	{
 		$scope = new Scope('visible_links', static fn ($source) => $source->field('id')->lt(103));
 		$scopeSet = (new ScopeSet())->with($this->registry->getCollection('post_tags'), $scope);
@@ -234,11 +226,11 @@ final class RelationObservationTest extends TestCase
 		$query->select($query->title);
 		$query->tags->select('name')->orderBy($query->tags->id->asc());
 
-		[$objects, , $observations] = $this->observe($query, 10);
+		$objects = $this->fetch($query, 10);
 
 		self::assertSame(['php', 'orm'], array_column($objects[0]->tags, 'name'));
-		self::assertSame([101, 102], array_column($observations['post_tags']['rows'], 'id'));
-		self::assertSame($this->slices('postId', RelationLoadKnowledge::Partial, 10), $observations['post_tags']['slices']);
+		self::assertSame([101, 102], array_column($this->rows('post_tags'), 'id'));
+		$this->assertCoverage('post_tags', 'postId', RelationLoadKnowledge::Partial, 10);
 	}
 
 	/** REL-004 */
@@ -250,10 +242,9 @@ final class RelationObservationTest extends TestCase
 
 		$result = $query->fetchRelationByKey('posts', [1]);
 
-		self::assertSame([10, 20], array_column($result['targets']['rows'], 'id'));
-		self::assertSame([], $result['observations']);
-		self::assertSame($this->registry->getCollection('posts'), $result['targets']['collection']);
-		self::assertSame($this->slices('authorId', RelationLoadKnowledge::Full, 1), $result['targets']['slices']);
+		self::assertSame([10, 20], array_map(static fn (Record $post) => $post->get('id'), $result['members']));
+		self::assertSame($this->registry->getCollection('posts'), $result['members'][0]->collection);
+		self::assertSame(RelationLoadKnowledge::Full, $result['coverage']);
 		self::assertFalse($query->hasSelectedRelations());
 
 		$this->expectException(AccessDeniedException::class);
@@ -271,19 +262,21 @@ final class RelationObservationTest extends TestCase
 		self::assertSame(['postId' => 30, 'id' => 2, 'name' => 'Bia'], $query->fetchOne(30));
 	}
 
-	public function testFailedChildQueryDoesNotPublishObservations(): void
+	public function testFailedChildQueryRollsBackLoadedRecords(): void
 	{
 		$query = $this->query('users');
 		$query->select($query->name);
 		$query->posts->select('title');
 		$query->posts->tags->select('name');
-		$handler = $this->createMock(WritableQuerySession::class);
-		$handler->method('prepare')->willReturnCallback(static fn (SelectQuery $query) => $query->projection());
-		$handler->expects(self::never())->method('track');
-
 		$this->pdo->exec('DROP TABLE post_tags');
-		$this->expectException(QueryExecutionException::class);
-		$query->to(stdClass::class)->writable($handler)->fetchAll();
+
+		try {
+			$this->fetch($query);
+			self::fail('Expected the child query to fail.');
+		} catch (QueryExecutionException) {
+			self::assertSame([], $this->rows('users'));
+			self::assertSame([], $this->rows('posts'));
+		}
 	}
 
 	private function query(string $collection, ?ScopeContext $scope = null): SelectQuery
@@ -291,37 +284,25 @@ final class RelationObservationTest extends TestCase
 		return new SelectQuery($this->registry->getCollection($collection), $this->executor, scopeContext: $scope);
 	}
 
-	/**
-	 * @return array{list<stdClass>, list<FetchedRow>, array<string, array>}
-	 */
-	private function observe(SelectQuery $query, ?int $id = null): array
+	/** @return list<stdClass> */
+	private function fetch(SelectQuery $query, ?int $id = null): array
 	{
-		$handler = $this->createMock(WritableQuerySession::class);
-		$handler->method('prepare')->willReturnCallback(static fn (SelectQuery $query) => $query->projection());
-		$tracked = [];
-		$handler->expects(self::once())->method('track')->willReturnCallback(
-			static function ($query, $schema, array $fetched, array $observations) use (&$tracked): void {
-				$byCollection = [];
-				foreach ($observations as $observation) {
-					$byCollection[$observation['collection']->getName()] = $observation;
-				}
-				$tracked = [array_column($fetched, 'object'), $fetched, $byCollection];
-			},
-		);
-		$query->to(stdClass::class)->writable($handler);
-		$objects = $id === null ? $query->fetchAll() : [$query->fetchOne($id)];
+		$query->to(stdClass::class)->writable($this->session);
 
-		self::assertSame($objects, $tracked[0]);
-
-		return $tracked;
+		return $id === null ? $query->fetchAll() : [$query->fetchOne($id)];
 	}
 
-	/** @return list<array{fields: list<string>, values: list<int>, coverage: RelationLoadKnowledge}> */
-	private function slices(string $field, RelationLoadKnowledge $coverage, int ...$ids): array
+	private function rows(string $collection): array
 	{
-		return array_map(
-			static fn (int $id): array => ['fields' => [$field], 'values' => [$id], 'coverage' => $coverage],
-			$ids,
-		);
+		$records = $this->session->records()->recordsOf($this->registry->getCollection($collection));
+
+		return array_map(static fn (Record $record) => $record->fields(), $records);
+	}
+
+	private function assertCoverage(string $collection, string $field, RelationLoadKnowledge $coverage, int ...$ids): void
+	{
+		foreach ($ids as $id) {
+			self::assertSame($coverage, $this->session->records()->coverage($this->registry->getCollection($collection), [$field], [$id]));
+		}
 	}
 }

@@ -13,7 +13,6 @@ use ON\Data\Query\SelectQuery;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordIndexInterface;
 use ON\Data\Record\RecordNavigator;
-use ON\Data\Record\RecordRead;
 use ON\Data\Record\RecordStore;
 use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
 use ON\Data\Support\ServiceResolverInterface;
@@ -37,7 +36,7 @@ final class RelationDispatcher
 			$relation->getName(),
 			$ownerKeyValues,
 			$owner?->key(),
-			new RecordRead($memory, $query->getCollection()->getRegistry()),
+			$memory,
 		));
 	}
 

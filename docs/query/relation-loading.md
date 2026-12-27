@@ -359,7 +359,7 @@ Returning `null` also works when `fetch()` already supplied rows. Only rows inhe
 
 Use `save()`, `has()` and `get()` for execution-local information. Access another level explicitly with `$load->parent->get('catalog')`. Submit declared logical fields in canonical PHP. A fragment needs an identity. Supply `owner: $owner` from `$load->parent->getRecords()` when there is no structural pairing. Declared links are checked on attachment.
 
-The loader resolves row-dependent links with `$load->resolve($owner)`. A destination group runs with its own fields, scopes and policies. Returning several rows for a singular owner fails. Only matched records supply references to descendants and enter writable observations.
+The loader resolves row-dependent links with `$load->resolve($owner)`. A destination group runs with its own fields, scopes and policies. Returning several rows for a singular owner fails. Only matched records supply references to descendants.
 
 Report coverage for an owner even when the list is empty. Omit the owner to set a branch default. An undeclared custom result has `Unknown` coverage. A later structural step can narrow coverage for an owner whose items pass through that step. `Full` means all matches for the relation. Filters, paging and restricted scopes cap that claim at `Partial`. Only report a collection slice through `$load->observeSlices($coverage)` when the corresponding underlying records are known. A complete list of featured products can still be a partial list of products.
 
@@ -369,7 +369,7 @@ For example, `posts` can include every post matching `userId`, while `featuredPo
 
 To share a separate query, call `$load->bindSource($query)` during preparation. The callback can capture `$query` or retrieve it with `$load->getQuery()` and return `$query->fetchAll()` after applying the owner filter. To read two levels from one statement, [bind each source](../definition-extension-guide.md#structural-links) to its own level. Use `hasSource()` to check for an existing binding and `getSource()` to retrieve the query or join.
 
-`AbstractLoader::load()` calls `$load->putRow($row)` for each planned row. This preserves expressions, flat columns and writable key observations, and skips absent optional joins. A separate result must supply a complete identity when the collection has a primary key. `$load->extract($row)` returns only declared logical fields for custom transformations. Use `$load->getFetchMapping()->allocateColumn($query, $expression)` for a loader-only expression. Without a bound parent source, SQL descendants default to separate loading. An explicit unsupported join fails.
+`AbstractLoader::load()` calls `$load->putRow($row)` for each planned row. This preserves expressions, flat columns and private keys for writable results, and skips absent optional joins. A separate result must supply a complete identity when the collection has a primary key. `$load->extract($row)` returns only declared logical fields for custom transformations. Use `$load->getFetchMapping()->allocateColumn($query, $expression)` for a loader-only expression. Without a bound parent source, SQL descendants default to separate loading. An explicit unsupported join fails.
 
 ## Batch size and separate-query correlation
 

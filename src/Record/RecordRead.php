@@ -6,6 +6,7 @@ namespace ON\Data\Record;
 
 use InvalidArgumentException;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Collection\FieldAliases;
 use ON\Data\Definition\Registry;
 use RuntimeException;
 use WeakMap;
@@ -62,8 +63,7 @@ final class RecordRead
 		$seen = $this->observed[$record];
 		foreach ($fields as $field => $value) {
 			if (isset($seen[$field])) {
-				$previous = $record->get($field);
-				if ($previous !== $value && ! (is_object($value) && is_object($previous) && $previous == $value)) {
+				if (! FieldAliases::valuesEqual($record->get($field), $value)) {
 					throw new RuntimeException("Fetched values disagree on field '{$field}' of '{$record->collection->getName()}'.");
 				}
 			} else {
@@ -94,22 +94,6 @@ final class RecordRead
 		$observed = $this->observed[$record] ?? [];
 
 		return array_intersect_key($fields, $observed);
-	}
-
-	public function observe(array $observation): void
-	{
-		$collection = $observation['collection'];
-		$this->checkRegistry($collection);
-		foreach ($observation['slices'] as $slice) {
-			foreach ($slice['fields'] as $field) {
-				self::requireField($collection, $field);
-			}
-		}
-		$members = [];
-		foreach ($observation['rows'] as $row) {
-			$members[] = $this->add($collection, $row);
-		}
-		$this->store->reconcileRead($collection, $members, $observation['slices']);
 	}
 
 	private function checkRegistry(CollectionInterface $collection): void

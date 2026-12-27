@@ -134,7 +134,6 @@ final class FetchMapping
 	public function planBranch(
 		LoadBranch $branch,
 		RepresentationSchema $schema,
-		bool $includeIdentity = true,
 	): void {
 		$branch->setRepresentationSchema($schema);
 		$branch->setFetchMapping($this);
@@ -148,7 +147,7 @@ final class FetchMapping
 			}
 
 			if ($node instanceof FieldNode) {
-				if (! $includeIdentity && $node->isImplicit()) {
+				if (! $branch->managed && $node->isImplicit()) {
 					continue;
 				}
 
@@ -326,7 +325,7 @@ final class FetchMapping
 	}
 
 	/**
-	 * Preserve the paired keys of flat to-one joins that have no loader observing them.
+	 * Preserve the paired keys of flat to-one joins that have no separate loader.
 	 * @return array<string, array{CollectionInterface, array<string, string>}> Source to logical field aliases.
 	 */
 	public function planFlatKeys(LoadBranch $branch): array
@@ -347,11 +346,11 @@ final class FetchMapping
 					break;
 				}
 				$link = $linksAtStep[0];
-				$this->bindObservedKeys($branch, $keys, $prefix, $link->source, $link->keys->getLeftFields());
+				$this->bindFlatKeys($branch, $keys, $prefix, $link->source, $link->keys->getLeftFields());
 				$prefix[] = $path[$i];
 				$key = FieldNode::sourcePathKey($prefix);
 				$this->sources[$id][$key] ??= $this->resolveFlatSource($branch, array_slice($path, 0, $i + 1));
-				$this->bindObservedKeys($branch, $keys, $prefix, $link->target, $link->keys->getRightFields());
+				$this->bindFlatKeys($branch, $keys, $prefix, $link->target, $link->keys->getRightFields());
 			}
 		}
 
@@ -363,13 +362,13 @@ final class FetchMapping
 	 * @param list<string> $path
 	 * @param list<string> $fields
 	 */
-	private function bindObservedKeys(LoadBranch $branch, array &$keys, array $path, CollectionInterface $collection, array $fields): void
+	private function bindFlatKeys(LoadBranch $branch, array &$keys, array $path, CollectionInterface $collection, array $fields): void
 	{
 		if (! $collection->hasPrimaryKey()) {
 			return;
 		}
 		$pk = $collection->getPrimaryKey();
-		// Materialized sources already publish their identities through their fetched rows.
+		// Selected sources already supply their primary keys.
 		if (array_diff($fields, $pk) === [] && $branch->getRepresentationSchema()->getSource($path) !== null) {
 			return;
 		}

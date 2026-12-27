@@ -153,7 +153,7 @@ final class Load extends LoadBranch
 		if ($this->next !== null) {
 			$this->captureExpressions($record, $row);
 		}
-		$this->runtime->observeFlatKeys($this, $row, $record);
+		$this->runtime->ingestFlatKeys($this, $row);
 
 		return $record;
 	}

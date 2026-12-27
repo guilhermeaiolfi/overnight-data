@@ -10,13 +10,10 @@ use ON\Data\Definition\Registry;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\ORM\Representation\TrackedRepresentation;
 use ON\Data\Query\Exception\ObjectExportException;
-use ON\Data\Query\Result\FetchedRow;
 use ON\Data\Query\SelectQuery;
-use ON\Data\Schema\RelationLoadKnowledge;
 use OutOfBoundsException;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
-use RuntimeException;
 use stdClass;
 use Tests\ON\Data\Smoke\Support\SqliteMemoryHarness;
 
@@ -139,33 +136,6 @@ final class WritableQueryExportTest extends TestCase
 		self::assertNotSame($first, $second);
 	}
 
-	public function testNestedRelationObjectsAreTracked(): void
-	{
-		$registry = $this->makeRegistry();
-		$users = $registry->getCollection('users');
-		$query = new SelectQuery($users);
-		$query->select($query->name);
-		$query->posts->select('title');
-
-		$user = new stdClass();
-		$user->id = 1;
-		$user->name = 'Ada';
-		$post = new stdClass();
-		$post->id = 10;
-		$post->title = 'Hello';
-		$user->posts = [$post];
-
-		$session = SqliteMemoryHarness::create()->database->session();
-		$compilation = $session->prepare($query);
-		$row = new FetchedRow(['' => ['id' => 1, 'name' => 'Ada']], [
-			'posts' => [new FetchedRow(['' => ['id' => 10, 'title' => 'Hello']], object: $post)],
-		], $user, ['posts' => RelationLoadKnowledge::Full]);
-		$session->track($query, $compilation, [$row]);
-
-		self::assertNotNull($session->representations->trackedOf($user));
-		self::assertNotNull($session->representations->trackedOf($post));
-	}
-
 	public function testProvidedSessionIsUsedWhenPassed(): void
 	{
 		$session = $this->session();
@@ -235,65 +205,6 @@ final class WritableQueryExportTest extends TestCase
 		$query->to('App\\User')->writable($this->session());
 	}
 
-	public function testDirectTrackingRequiresExplicitCoverageEvenForEmptyCollections(): void
-	{
-		$this->expectException(RuntimeException::class);
-		$this->expectExceptionMessage('coverage');
-		new FetchedRow(['' => ['id' => 1]], ['posts' => []], (object) ['id' => 1, 'posts' => []]);
-	}
-
-	public function testTrackAllReusesCompiledTemplateForRelatedSchemas(): void
-	{
-		$registry = $this->makeRegistry();
-		$users = $registry->getCollection('users');
-		$query = new SelectQuery($users);
-		$query->select($query->name);
-		$query->posts->select('title');
-
-		$session = SqliteMemoryHarness::create()->database->session();
-		$compilation = $session->prepare($query);
-
-		$first = $this->userWithPosts(1, 'Ada', 10, 'Hello');
-		$second = $this->userWithPosts(2, 'Grace', 11, 'World');
-
-		$session->track($query, $compilation, [
-			new FetchedRow(['' => ['id' => 1, 'name' => 'Ada']], [
-				'posts' => [new FetchedRow(['' => ['id' => 10, 'title' => 'Hello']], object: $first->posts[0])],
-			], $first, ['posts' => RelationLoadKnowledge::Full]),
-			new FetchedRow(['' => ['id' => 2, 'name' => 'Grace']], [
-				'posts' => [new FetchedRow(['' => ['id' => 11, 'title' => 'World']], object: $second->posts[0])],
-			], $second, ['posts' => RelationLoadKnowledge::Full]),
-		]);
-
-		$firstState = $session->representations->trackedOf($first);
-		$secondState = $session->representations->trackedOf($second);
-		self::assertInstanceOf(TrackedRepresentation::class, $firstState);
-		self::assertInstanceOf(TrackedRepresentation::class, $secondState);
-		self::assertSame(RelationLoadKnowledge::Full, $secondState->relationBaselines['posts']['coverage']);
-
-		self::assertSame(
-			$firstState->schema->getRelation('posts')->getRelatedSchema(),
-			$secondState->schema->getRelation('posts')->getRelatedSchema(),
-		);
-	}
-
-	public function testTrackOneTracksObjectWithPrecompiledSchema(): void
-	{
-		$registry = $this->makeRegistry();
-		$users = $registry->getCollection('users');
-		$query = new SelectQuery($users);
-		$query->select($query->name);
-
-		$session = SqliteMemoryHarness::create()->database->session();
-		$user = $this->userObject(1, 'Ada');
-		$compilation = $session->prepare($query);
-
-		$session->track($query, $compilation, [new FetchedRow(['' => ['id' => 1, 'name' => 'Ada']], object: $user)]);
-
-		self::assertNotNull($session->representations->trackedOf($user));
-		self::assertTrue($session->representations->trackedOf($user)?->schema->hasField('name'));
-	}
-
 	#[TestWith([true])]
 	#[TestWith([false])]
 	public function testPartialInputCannotExposeAnOlderSessionValueThroughTheNewDto(bool $manual): void
@@ -305,8 +216,8 @@ final class WritableQueryExportTest extends TestCase
 		if ($manual) {
 			$session->load($users, ['id' => 1], $dto);
 		} else {
-			$query = (new SelectQuery($users))->select('id', 'name');
-			$session->track($query, $session->prepare($query), [new FetchedRow(['' => ['id' => 1]], object: $dto)]);
+			$query = new SelectQuery($users, new WritableExportRecordingExecutor(fetchOneRow: ['id' => 1]));
+			$dto = $query->select('id', 'name')->to(stdClass::class)->writable($session)->fetchOne(1);
 		}
 		self::assertSame('old', $record->get('name'));
 		self::assertTrue($record->has('id', $dto));
@@ -314,65 +225,6 @@ final class WritableQueryExportTest extends TestCase
 		self::assertFalse($record->has('name', $dto));
 		$this->expectException(OutOfBoundsException::class);
 		$record->get('name', $dto);
-	}
-
-	public function testReusingAnObjectForAnotherFetchedIdentityRollsBackTheRead(): void
-	{
-		$users = $this->makeRegistry()->getCollection('users');
-		$query = new SelectQuery($users);
-		$query->select('id', 'name');
-		$session = $this->session();
-		$schema = $session->prepare($query);
-		$user = $this->userObject(1, 'Ada');
-		$session->track($query, $schema, [new FetchedRow(['' => ['id' => 1, 'name' => 'Ada']], object: $user)]);
-		$user->name = 'pending';
-
-		try {
-			$session->track($query, $schema, [new FetchedRow(['' => ['id' => 2, 'name' => 'Grace']], object: $user)]);
-			self::fail('The existing object cannot supply its old identity for a new row.');
-		} catch (RuntimeException $error) {
-			self::assertStringContainsString('different fetched sources', $error->getMessage());
-		}
-		self::assertNull($session->records()->find($users->getKey(2)));
-		self::assertSame($session->records()->find($users->getKey(1)), $session->representations->recordOf($user));
-		self::assertSame('Ada', $session->representations->trackedOf($user)->fieldBaseline['name']);
-		self::assertSame('pending', $user->name);
-	}
-
-	public function testTrackWithoutFetchedIdentityThrows(): void
-	{
-		$registry = $this->makeRegistry();
-		$users = $registry->getCollection('users');
-		$query = new SelectQuery($users);
-		$query->select($query->name);
-
-		$session = SqliteMemoryHarness::create()->database->session();
-		$compilation = $session->prepare($query);
-
-		$this->expectException(RuntimeException::class);
-		$this->expectExceptionMessage("missing primary key identity");
-
-		$session->track($query, $compilation, [new FetchedRow(['' => ['name' => 'Ada']], object: (object) ['id' => 1, 'name' => 'Ada'])]);
-	}
-
-	private function userWithPosts(int $userId, string $name, int $postId, string $title): stdClass
-	{
-		$user = $this->userObject($userId, $name);
-		$post = new stdClass();
-		$post->id = $postId;
-		$post->title = $title;
-		$user->posts = [$post];
-
-		return $user;
-	}
-
-	private function userObject(int $id, string $name): stdClass
-	{
-		$user = new stdClass();
-		$user->id = $id;
-		$user->name = $name;
-
-		return $user;
 	}
 
 	private function session(): Session

@@ -13,10 +13,8 @@ use ON\Data\Definition\Relation\MorphToRelation;
 use ON\Data\Mapper\Attribute\MapCollection;
 use ON\Data\Query\Exception\RelationSelectionException;
 use ON\Data\Query\Relation\LoadRuntime;
-use ON\Data\Query\Result\FetchedRow;
 use ON\Data\Query\Result\WritableQuerySession;
 use ON\Data\Query\SelectQuery;
-use ON\Data\Record\RecordRead;
 use ON\Data\Record\RecordStore;
 use ON\Data\Schema\ComputedNode;
 use ON\Data\Schema\ObjectSelection;
@@ -85,7 +83,7 @@ final class RelationOutputProcessorTest extends TestCase
 		$this->registry = $defs->build();
 	}
 
-	public function testDetachedManagedAndExternalModesShareOutputSourcesAndCoverageSemantics(): void
+	public function testDetachedAndManagedModesShareOutputSourcesAndCoverageSemantics(): void
 	{
 		$build = function (): SelectQuery {
 			$query = $this->query('users');
@@ -124,11 +122,9 @@ final class RelationOutputProcessorTest extends TestCase
 		];
 		self::assertSame($expected, $detached);
 
-		// 2. Managed store-backed (attach() without FetchedRow)
 		$store = new RecordStore();
 		$managedHandler = new class ($store) implements WritableQuerySession {
 			public int $attachCalls = 0;
-			public int $trackCalls = 0;
 
 			/** @var list<array{displayName: mixed, upperName: mixed, companyName: mixed, coverage: RelationLoadKnowledge}> */
 			public array $inspected = [];
@@ -140,7 +136,7 @@ final class RelationOutputProcessorTest extends TestCase
 			{
 			}
 
-			public function records(): ?RecordStore
+			public function records(): RecordStore
 			{
 				return $this->store;
 			}
@@ -148,11 +144,6 @@ final class RelationOutputProcessorTest extends TestCase
 			public function prepare(SelectQuery $query): RepresentationSchema
 			{
 				return $query->projection();
-			}
-
-			public function track(SelectQuery $query, RepresentationSchema $schema, array $rows, array $observations): void
-			{
-				++$this->trackCalls;
 			}
 
 			public function attach(RepresentationSchema $schema, array $objects, WeakMap $bindings): void
@@ -173,7 +164,6 @@ final class RelationOutputProcessorTest extends TestCase
 		};
 		$managedObjects = $build()->to(stdClass::class)->writable($managedHandler)->fetchAll();
 		self::assertSame(1, $managedHandler->attachCalls);
-		self::assertSame(0, $managedHandler->trackCalls);
 		self::assertSame($expected, $this->normalizeObjects($managedObjects));
 		self::assertSame([
 			['displayName' => 'Ada', 'upperName' => 'ADA', 'companyName' => 'Acme', 'coverage' => RelationLoadKnowledge::Partial],
@@ -183,62 +173,6 @@ final class RelationOutputProcessorTest extends TestCase
 		foreach ($managedHandler->contexts as $contextRef) {
 			self::assertNull($contextRef->get());
 		}
-
-		// 3. External non-store (track() with logical FetchedRow export)
-		$externalHandler = new class () implements WritableQuerySession {
-			/** @var list<FetchedRow> */
-			public array $rows = [];
-
-			public function records(): ?RecordStore
-			{
-				return null;
-			}
-
-			public function prepare(SelectQuery $query): RepresentationSchema
-			{
-				return $query->projection();
-			}
-
-			public function track(SelectQuery $query, RepresentationSchema $schema, array $rows, array $observations): void
-			{
-				$this->rows = $rows;
-			}
-
-			public function attach(RepresentationSchema $schema, array $objects, WeakMap $bindings): void
-			{
-				TestCase::fail('External handler must not receive attach().');
-			}
-		};
-		$externalObjects = $build()->to(stdClass::class)->writable($externalHandler)->fetchAll();
-		self::assertSame($expected, $this->normalizeObjects($externalObjects));
-		self::assertCount(2, $externalHandler->rows);
-
-		// Logical source fields and schema binding order are preserved.
-		self::assertSame([
-			'' => ['name' => 'Ada', 'id' => 1],
-			'company' => ['name' => 'Acme', 'id' => 100],
-		], $externalHandler->rows[0]->sources);
-		self::assertSame(['upperName' => 'ADA'], $externalHandler->rows[0]->computed);
-		self::assertSame(RelationLoadKnowledge::Partial, $externalHandler->rows[0]->coverage['posts']);
-		self::assertSame($externalObjects[0], $externalHandler->rows[0]->object);
-
-		// Optional null flat source projects null fields cleanly and preserves Partial coverage on empty owner.
-		self::assertSame([
-			'' => ['name' => 'Bia', 'id' => 2],
-			'company' => ['name' => null, 'id' => null],
-		], $externalHandler->rows[1]->sources);
-		self::assertSame(RelationLoadKnowledge::Partial, $externalHandler->rows[1]->coverage['posts']);
-		self::assertSame([], $externalHandler->rows[1]->relations['posts']);
-
-		// Shared child record (reviewer Bia) receives distinct FetchedRow instances bound to each mapped DTO.
-		$post0 = $externalHandler->rows[0]->relations['posts'][0];
-		$post1 = $externalHandler->rows[0]->relations['posts'][1];
-		self::assertSame(['' => ['title' => 'First', 'id' => 10]], $post0->sources);
-		self::assertSame(['' => ['title' => 'Second', 'id' => 20]], $post1->sources);
-		self::assertNotSame($post0->relations['reviewer'], $post1->relations['reviewer']);
-		self::assertSame(['' => ['name' => 'Bia', 'id' => 2]], $post0->relations['reviewer']->sources);
-		self::assertSame($externalObjects[0]->posts[0]->reviewer, $post0->relations['reviewer']->object);
-		self::assertSame($externalObjects[0]->posts[1]->reviewer, $post1->relations['reviewer']->object);
 	}
 
 	public function testSparseOmittedColumnsStayDistinctFromExplicitNullAcrossModes(): void
@@ -287,26 +221,17 @@ final class RelationOutputProcessorTest extends TestCase
 		// Managed
 		$store = new RecordStore();
 		$managedQuery = $build();
-		$managedRuntime = new LoadRuntime($managedQuery, $executor, $managedQuery->projection(), includeIdentity: true, read: new RecordRead($store, $this->registry));
+		$managedRuntime = new LoadRuntime($managedQuery, $executor, $managedQuery->projection(), $store);
 		$roots = [];
-		$managedRows = iterator_to_array($managedRuntime->fetchBound(false, $roots), false);
+		$managedRows = iterator_to_array($managedRuntime->fetchRows(false, $roots), false);
 		self::assertSame($detached, $managedRows);
 		self::assertFalse($roots[0][0]->has('companyName', $roots[0][1]));
 		self::assertTrue($roots[1][0]->has('companyName', $roots[1][1]));
 		self::assertNull($roots[1][0]->get('companyName', $roots[1][1]));
 		$managedRuntime->releaseSelections();
-
-		// External FetchedRow
-		$query = $build();
-		$runtime = new LoadRuntime($query, $executor, $query->projection(), includeIdentity: true);
-		$fetched = [];
-		$rows = iterator_to_array($runtime->fetchRows(false, $fetched), false);
-		self::assertSame($detached, $rows);
-		self::assertSame(['' => ['name' => 'Ada', 'id' => 1]], $fetched[0]->sources);
-		self::assertSame(['' => ['name' => 'Bia', 'id' => 2], 'company' => ['name' => null, 'id' => null]], $fetched[1]->sources);
 	}
 
-	public function testComputedNodeEvaluatesPerAppearanceAcrossDetachedManagedAndExternalModes(): void
+	public function testComputedNodeEvaluatesPerAppearanceAcrossDetachedAndManagedModes(): void
 	{
 		$makeCounter = static fn (): ComputedNode => new class () implements ComputedNode {
 			private int $calls = 0;
@@ -343,20 +268,11 @@ final class RelationOutputProcessorTest extends TestCase
 		// Managed
 		$store = new RecordStore();
 		$managedQuery = $build();
-		$runtime = new LoadRuntime($managedQuery, $this->executor, $managedQuery->projection(), includeIdentity: true, read: new RecordRead($store, $this->registry));
+		$runtime = new LoadRuntime($managedQuery, $this->executor, $managedQuery->projection(), $store);
 		$roots = [];
-		$managedRows = iterator_to_array($runtime->fetchBound(true, $roots), false);
+		$managedRows = iterator_to_array($runtime->fetchRows(true, $roots), false);
 		self::assertSame(['Bia#1', 'Bia#2'], array_column(array_column($managedRows[0]['posts'], 'reviewer'), 'tag'));
 		$runtime->releaseSelections();
-
-		// External FetchedRow
-		$externalQuery = $build();
-		$externalRuntime = new LoadRuntime($externalQuery, $this->executor, $externalQuery->projection(), includeIdentity: true);
-		$fetched = [];
-		$externalRows = iterator_to_array($externalRuntime->fetchRows(true, $fetched), false);
-		self::assertSame(['Bia#1', 'Bia#2'], array_column(array_column($externalRows[0]['posts'], 'reviewer'), 'tag'));
-		self::assertSame(['tag' => 'Bia#1'], $fetched[0]->relations['posts'][0]->relations['reviewer']->computed);
-		self::assertSame(['tag' => 'Bia#2'], $fetched[0]->relations['posts'][1]->relations['reviewer']->computed);
 	}
 
 	#[TestWith([false])]
@@ -391,26 +307,15 @@ final class RelationOutputProcessorTest extends TestCase
 			$query->select(new ObjectSelection('meta'));
 		}
 		$schema = $query->projection();
-		$runtime = new LoadRuntime($query->copy(), $executor, $schema, includeIdentity: true, read: new RecordRead());
+		$runtime = new LoadRuntime($query->copy(), $executor, $schema, new RecordStore());
 		$roots = [];
-		$rows = iterator_to_array($runtime->fetchBound(false, $roots), false);
+		$rows = iterator_to_array($runtime->fetchRows(false, $roots), false);
 		$extra = $assemble ? ['meta' => []] : [];
 		self::assertSame([['id' => 1, 'name' => null] + $extra, ['id' => 1] + $extra], $rows);
 		self::assertSame($roots[0][0], $roots[1][0]);
 		self::assertTrue($roots[0][0]->has('name', $roots[0][1]));
 		self::assertFalse($roots[1][0]->has('name', $roots[1][1]));
 		$runtime->releaseSelections();
-
-		$external = new LoadRuntime($query, $executor, $schema, includeIdentity: true);
-		$fetched = [];
-		$output = $external->fetchRows(false, $fetched);
-		self::assertSame($rows, is_array($output) ? $output : iterator_to_array($output, false));
-		self::assertSame(['' => ['id' => 1]], $fetched[1]->sources);
-		$read = new RecordRead();
-		$first = $fetched[0]->resolve($read, $schema);
-		$second = $fetched[1]->resolve($read, $schema);
-		self::assertArrayHasKey('name', $first->fieldBindings);
-		self::assertArrayNotHasKey('name', $second->fieldBindings);
 	}
 
 	public function testRepeatedFlatJoinRawRowsKeepIndependentBoundContexts(): void
@@ -424,9 +329,9 @@ final class RelationOutputProcessorTest extends TestCase
 			->orderBy($join->field('id')->asc());
 
 		$store = new RecordStore();
-		$runtime = new LoadRuntime($flatQuery, $this->executor, $flatQuery->projection(), includeIdentity: true, read: new RecordRead($store, $this->registry));
+		$runtime = new LoadRuntime($flatQuery, $this->executor, $flatQuery->projection(), $store);
 		$roots = [];
-		$rows = iterator_to_array($runtime->fetchBound(false, $roots), false);
+		$rows = iterator_to_array($runtime->fetchRows(false, $roots), false);
 
 		self::assertSame([
 			['id' => 1, 'postTitle' => 'FIRST'],
@@ -456,7 +361,7 @@ final class RelationOutputProcessorTest extends TestCase
 			{
 			}
 
-			public function records(): ?RecordStore
+			public function records(): RecordStore
 			{
 				return $this->store;
 			}
@@ -464,10 +369,6 @@ final class RelationOutputProcessorTest extends TestCase
 			public function prepare(SelectQuery $query): RepresentationSchema
 			{
 				return $query->projection();
-			}
-
-			public function track(SelectQuery $query, RepresentationSchema $schema, array $rows, array $observations): void
-			{
 			}
 
 			public function attach(RepresentationSchema $schema, array $objects, WeakMap $bindings): void
@@ -537,12 +438,12 @@ final class RelationOutputProcessorTest extends TestCase
 			}
 		})->orderBy($query->id->asc());
 
-		$runtime = new LoadRuntime($query, $this->executor, $query->projection(), includeIdentity: true, read: new RecordRead($store, $this->registry));
+		$runtime = new LoadRuntime($query, $this->executor, $query->projection(), $store);
 		$roots = [];
 		$ctxRef = null;
 
 		try {
-			foreach ($runtime->fetchBound(false, $roots) as $index => $row) {
+			foreach ($runtime->fetchRows(false, $roots) as $index => $row) {
 				if ($index === 0) {
 					$ctxRef = WeakReference::create($roots[0][1]);
 				}
@@ -572,7 +473,7 @@ final class RelationOutputProcessorTest extends TestCase
 		self::assertNull($query->getFetchSchema());
 	}
 
-	public function testConstructorReorderingPreservesPerItemBindingsInManagedAndExternalModes(): void
+	public function testConstructorReorderingPreservesPerItemBindingsInManagedResults(): void
 	{
 		$build = function (): SelectQuery {
 			$query = $this->query('users');
@@ -591,7 +492,7 @@ final class RelationOutputProcessorTest extends TestCase
 			{
 			}
 
-			public function records(): ?RecordStore
+			public function records(): RecordStore
 			{
 				return $this->store;
 			}
@@ -599,11 +500,6 @@ final class RelationOutputProcessorTest extends TestCase
 			public function prepare(SelectQuery $query): RepresentationSchema
 			{
 				return $query->projection();
-			}
-
-			public function track(SelectQuery $query, RepresentationSchema $schema, array $rows, array $observations): void
-			{
-				TestCase::fail('Managed handler must not call track().');
 			}
 
 			public function attach(RepresentationSchema $schema, array $objects, WeakMap $bindings): void
@@ -618,42 +514,6 @@ final class RelationOutputProcessorTest extends TestCase
 		self::assertInstanceOf(ReorderingAuthorDto::class, $managed);
 		self::assertSame(['Second', 'First'], array_column($managed->posts, 'title'));
 		self::assertSame(['Second', 'First'], $managedTitles);
-
-		// External FetchedRow: childrenFor() matches the reversed DTO order back to exact FetchedRows.
-		$externalTitles = [];
-		$externalHandler = new class ($externalTitles) implements WritableQuerySession {
-			/** @param list<string> $titles */
-			public function __construct(public array &$titles)
-			{
-			}
-
-			public function records(): ?RecordStore
-			{
-				return null;
-			}
-
-			public function prepare(SelectQuery $query): RepresentationSchema
-			{
-				return $query->projection();
-			}
-
-			public function track(SelectQuery $query, RepresentationSchema $schema, array $rows, array $observations): void
-			{
-				$ordered = $rows[0]->childrenFor('posts', $rows[0]->object->posts);
-				foreach ($ordered as $childRow) {
-					$this->titles[] = $childRow->sources['']['title'];
-				}
-			}
-
-			public function attach(RepresentationSchema $schema, array $objects, WeakMap $bindings): void
-			{
-				TestCase::fail('External handler must not call attach().');
-			}
-		};
-		$external = $build()->to(ReorderingAuthorDto::class)->writable($externalHandler)->fetchOne();
-		self::assertInstanceOf(ReorderingAuthorDto::class, $external);
-		self::assertSame(['Second', 'First'], array_column($external->posts, 'title'));
-		self::assertSame(['Second', 'First'], $externalTitles);
 	}
 
 	private function collection(string $name): CollectionInterface

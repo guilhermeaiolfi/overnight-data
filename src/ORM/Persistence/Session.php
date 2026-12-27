@@ -66,7 +66,6 @@ use ON\Data\Query\Result\WritableQuerySession;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Record\Record;
-use ON\Data\Record\RecordRead;
 use ON\Data\Record\RecordStore;
 use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
 use ON\Data\Schema\RepresentationSchema;
@@ -247,32 +246,6 @@ final class Session implements Hooks, WritableQuerySession
 		return $query->projection();
 	}
 
-	public function track(
-		SelectQuery $query,
-		RepresentationSchema $schema,
-		array $rows,
-		array $observations = [],
-	): void {
-		$schema->assertWritable();
-		$this->bindCollection($schema->getCollection());
-		$this->records->atomic(function () use ($rows, $schema, $observations): void {
-			$read = null;
-			foreach ($rows as $index => $row) {
-				if (! (($row->sources[$schema->getRepresentedSourceKey()] ?? null) instanceof Record)) {
-					$read ??= new RecordRead($this->records, $this->registry);
-					$rows[$index] = $row->resolve($read, $schema);
-				}
-			}
-			foreach ($observations as $observation) {
-				$read ??= new RecordRead($this->records, $this->registry);
-				$read->observe($observation);
-			}
-			foreach ($rows as $row) {
-				$this->hydrator->attach($schema, $row);
-			}
-		});
-	}
-
 	public function attach(
 		RepresentationSchema $schema,
 		array $objects,
@@ -281,7 +254,7 @@ final class Session implements Hooks, WritableQuerySession
 		$schema->assertWritable();
 		$this->bindCollection($schema->getCollection());
 		$this->records->atomic(function () use ($schema, $objects, $bindings): void {
-			$this->hydrator->attachBound($schema, $objects, $bindings);
+			$this->hydrator->attach($schema, $objects, $bindings);
 		});
 	}
 

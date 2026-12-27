@@ -24,6 +24,7 @@ use ON\Data\Query\Relation\LoadRuntime;
 use ON\Data\Query\Relation\RootLoadBranch;
 use ON\Data\Query\SelectQuery;
 use function ON\Data\Query\x;
+use ON\Data\Record\RecordStore;
 use ON\Database\Database;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\Attributes\TestWith;
@@ -117,7 +118,7 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		$query->select($query->company->name->as('company.name'), $query->company->name->as('employer'), 'c0', 'id');
 		$branch = new RootLoadBranch($query);
 		$mapping = new FetchMapping();
-		$mapping->planBranch($branch, $query->projection(), includeIdentity: false);
+		$mapping->planBranch($branch, $query->projection());
 		$columns = $mapping->columnsFor($branch);
 		$alias = $columns->projectionAlias('company.name');
 		self::assertSame('c0', $alias);
@@ -181,23 +182,24 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		$branch->bindSource($target->join($registry->getCollection('posts')));
 	}
 
-	public function testLoadRuntimeSeparatesPublicOutputFromFetchedRows(): void
+	public function testLoadRuntimeKeepsImplicitIdentitiesOffPublicRows(): void
 	{
 		$executor = new LifecycleExecutor();
 		$users = new SelectQuery($this->makeBasicRegistry(ExecutingLifecycleLoader::class)->getCollection('users'), $executor);
 		$users->select($users->name);
 		$users->posts->select('title')->separate();
-		$runtime = new LoadRuntime($users, $executor, $users->projection());
-		$fetched = [];
-		$rows = $runtime->fetchRows(false, $fetched);
-		self::assertSame([], $fetched);
+		$runtime = new LoadRuntime($users, $executor, $users->projection(), new RecordStore());
+		$roots = [];
+		$rows = $runtime->fetchRows(false, $roots);
+		self::assertSame([], $roots);
 		foreach ($rows as $index => $public) {
 			self::assertSame(['name' => 'Ada', 'posts' => [['title' => 'Hello']]], $public);
-			self::assertCount($index + 1, $fetched);
+			self::assertCount($index + 1, $roots);
 		}
-		$row = $fetched[0];
-		self::assertSame(['' => ['name' => 'Ada', 'id' => 1]], $row->sources);
-		self::assertSame(['' => ['title' => 'Hello', 'id' => 10]], $row->relations['posts'][0]->sources);
+		[$record, $context] = $roots[0];
+		self::assertSame(1, $record->get('id'));
+		self::assertSame(10, $record->get('posts', $context)[0]->get('id'));
+		$runtime->releaseSelections();
 	}
 
 	public function testTopLevelRelationBranchesUseTheRootBranchAsParent(): void
@@ -607,13 +609,11 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		$executor = new DynamicDescendantExecutor();
 		$query = new SelectQuery($registry->getCollection('users'), $executor);
 		$query->posts->select('title')->author->select('name');
-		$runtime = new LoadRuntime($query, $executor, $query->projection(), observe: true);
+		$store = new RecordStore();
+		$runtime = new LoadRuntime($query, $executor, $query->projection(), $store);
 		self::assertSame('Ana', $runtime->fetchAll()[0]['posts'][0]['author']['name']);
-		$evidence = [];
-		foreach ($runtime->getObservations() as $observation) {
-			$evidence[$observation['collection']->getName()] = $observation['rows'];
-		}
-		self::assertSame([['id' => 10, 'authorId' => 7]], $evidence['posts']);
+		$post = $store->find($registry->getCollection('posts')->getKey(10));
+		self::assertSame(7, $post?->get('authorId'));
 	}
 
 	public function testFixedCustomSqlRelationReceivesHiddenIdentityAndDeclaredKeys(): void
@@ -750,16 +750,15 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		self::assertArrayHasKey($idAlias, $expressions);
 	}
 
-	public function testReadOnlyLoadRuntimeSkipsImplicitFlatIdentityColumnsAndFetchedRows(): void
+	public function testReadOnlyLoadRuntimeSkipsImplicitFlatIdentityColumns(): void
 	{
 		$executor = new NestedLifecycleExecutor();
 		$users = new SelectQuery($this->makeNestedRegistry()->getCollection('users'), $executor);
 		$users->select($users->id, $users->name);
 		$users->posts->select($users->posts->title, $users->posts->author->name->as('authorName'))->separate();
 
-		$runtime = new LoadRuntime($users, $executor, $users->projection(), includeIdentity: false);
-		$fetched = null;
-		$rows = iterator_to_array($runtime->fetchRows(false, $fetched));
+		$runtime = new LoadRuntime($users, $executor, $users->projection());
+		$rows = iterator_to_array($runtime->fetchRows(false));
 
 		self::assertSame([[
 			'id' => 1,
@@ -769,7 +768,6 @@ final class LoadRuntimeLifecycleTest extends TestCase
 				'authorName' => 'Ana',
 			]],
 		]], $rows);
-		self::assertNull($fetched);
 
 		$postsBranch = LifecycleEvents::$branches['posts'];
 		$postExpressions = $runtime->getFetchMapping()->getExpressionsForQuery($postsBranch->getQuery());
@@ -873,7 +871,8 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		$db->sql('CREATE TABLE posts (id INTEGER PRIMARY KEY, userId INTEGER, title TEXT)');
 		$db->sql("INSERT INTO posts VALUES (10, 1, 'old'), (11, 1, 'recent'), (12, 2, 'other')");
 		$result = LoadRuntime::loadByKey($posts, [1], new SelectExecutor($db));
-		self::assertSame([11], array_column($result['targets']['rows'], 'id'));
+		self::assertCount(1, $result['members']);
+		self::assertSame(11, $result['members'][0]->get('id'));
 		self::assertSame($bound, $query->isExecutable());
 	}
 

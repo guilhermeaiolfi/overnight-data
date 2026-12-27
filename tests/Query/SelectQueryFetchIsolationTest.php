@@ -222,17 +222,16 @@ final class SelectQueryFetchIsolationTest extends TestCase
 	}
 
 	#[RequiresPhpExtension('pdo_sqlite')]
-	public function testWritablePreparationAndTrackingShareTheExecutedQuery(): void
+	public function testWritablePreparationUsesTheExecutedQueryAndSharesSchemaWithAttachment(): void
 	{
 		$handler = new class () implements WritableQuerySession {
 			public ?SelectQuery $prepared = null;
-			public ?SelectQuery $tracked = null;
 			public ?RepresentationSchema $preparation = null;
-			public ?RepresentationSchema $trackedPreparation = null;
+			public ?RepresentationSchema $attachedSchema = null;
 
-			public function records(): ?RecordStore
+			public function records(): RecordStore
 			{
-				return null;
+				return new RecordStore();
 			}
 
 			public function prepare(SelectQuery $query): RepresentationSchema
@@ -242,15 +241,9 @@ final class SelectQueryFetchIsolationTest extends TestCase
 				return $this->preparation = $query->projection();
 			}
 
-			public function track(SelectQuery $query, RepresentationSchema $schema, array $rows, array $observations): void
-			{
-				$this->tracked = $query;
-				$this->trackedPreparation = $schema;
-			}
-
 			public function attach(RepresentationSchema $schema, array $objects, WeakMap $bindings): void
 			{
-				$this->trackedPreparation = $schema;
+				$this->attachedSchema = $schema;
 			}
 		};
 		$harness = $this->database();
@@ -272,8 +265,7 @@ final class SelectQueryFetchIsolationTest extends TestCase
 		self::assertSame('ONE', $objects[0]->displayName);
 		self::assertNotSame($query, $executedQuery);
 		self::assertSame($handler->prepared, $executedQuery);
-		self::assertSame($handler->prepared, $handler->tracked);
-		self::assertSame($handler->preparation, $handler->trackedPreparation);
+		self::assertSame($handler->preparation, $handler->attachedSchema);
 		self::assertSame($handler->preparation, $query->getFetchSchema());
 		self::assertSame([], $query->getJoins());
 	}

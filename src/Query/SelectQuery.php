@@ -7,7 +7,6 @@ namespace ON\Data\Query;
 use BackedEnum;
 use Closure;
 use InvalidArgumentException;
-use LogicException;
 use ON\Data\Database\Exception\QueryNotExecutableException;
 use ON\Data\Database\QueryExecutorInterface;
 use ON\Data\Definition\Collection\CollectionInterface;
@@ -45,7 +44,6 @@ use ON\Data\Query\Relation\Loader\LoaderResolver;
 use ON\Data\Query\Relation\Loader\SqlLoaderInterface;
 use ON\Data\Query\Relation\LoadRuntime;
 use ON\Data\Query\Relation\RelationRef;
-use ON\Data\Query\Result\FetchedRow;
 use ON\Data\Query\Result\ObjectExportClassValidator;
 use ON\Data\Query\Result\WritableQuerySession;
 use ON\Data\Query\Schema\QueryRepresentationSchemaCompiler;
@@ -57,7 +55,7 @@ use ON\Data\Query\Sort\Sort;
 use ON\Data\Query\Tag\ConditionTaggableTrait;
 use ON\Data\Query\Tag\SelectionTaggableTrait;
 use ON\Data\Record\Record;
-use ON\Data\Record\RecordRead;
+use ON\Data\Record\RecordStore;
 use ON\Data\Schema\ComputedNode;
 use ON\Data\Schema\ObjectSelection;
 use ON\Data\Schema\ProjectionSelection;
@@ -68,9 +66,6 @@ use ON\Database\Query\Tag\TagSet;
 use UnitEnum;
 use WeakMap;
 
-/**
- * @phpstan-import-type CollectionObservation from WritableQuerySession
- */
 final class SelectQuery implements QuerySourceInterface
 {
 	use CollectionMembersTrait;
@@ -215,13 +210,13 @@ final class SelectQuery implements QuerySourceInterface
 	 *
 	 * @internal
 	 * @param list<int|string> $tuple
-	 * @return array{members: list<Record>, coverage: RelationLoadKnowledge}|array{targets: CollectionObservation, observations: list<CollectionObservation>, coverage: RelationLoadKnowledge}
+	 * @return array{members: list<Record>, coverage: RelationLoadKnowledge}
 	 */
 	public function fetchRelationByKey(
 		string $name,
 		array $tuple,
 		?Key $ownerKey = null,
-		?RecordRead $read = null,
+		RecordStore $store = new RecordStore(),
 	): array {
 		$query = $this->copyForCount();
 		$relation = $query->relation($name)->separate();
@@ -247,7 +242,7 @@ final class SelectQuery implements QuerySourceInterface
 		}
 
 		$user = $query->execution?->user;
-		$fetch = static function (self $query) use ($name, $tuple, $ownerKey, $fields, $primaryKey, $user, $read): array {
+		$fetch = static function (self $query) use ($name, $tuple, $ownerKey, $fields, $primaryKey, $user, $store): array {
 			$ref = $query->relation($name);
 			$executor = $query->executor ?? throw QueryNotExecutableException::forQuery($query);
 			if (
@@ -273,7 +268,7 @@ final class SelectQuery implements QuerySourceInterface
 				}
 			}
 
-			return LoadRuntime::loadByKey($ref, $tuple, $executor, $read);
+			return LoadRuntime::loadByKey($ref, $tuple, $executor, $store);
 		};
 
 		return $query->requiresOperation() ? $query->execute(Action::Get, $ownerKey, $fetch) : $fetch($query);
@@ -918,10 +913,10 @@ final class SelectQuery implements QuerySourceInterface
 			return $this->materialize($query, $single);
 		}
 
-		return $store->atomic(fn () => $this->materialize($query, $single, new RecordRead($store, $query->getCollection()->getRegistry())));
+		return $store->atomic(fn () => $this->materialize($query, $single, $store));
 	}
 
-	private function materialize(self $query, bool $single, ?RecordRead $read = null): array
+	private function materialize(self $query, bool $single, ?RecordStore $store = null): array
 	{
 		$session = $query->writableSession;
 		$schema = $session?->prepare($query);
@@ -930,64 +925,40 @@ final class SelectQuery implements QuerySourceInterface
 			$schema = $query->projection();
 		}
 		$this->fetchSchema = $query->fetchSchema = $schema;
-		$runtime = $query->createLoadRuntime($read);
+		$runtime = $query->createLoadRuntime($store);
 
-		if ($session !== null && $read !== null) {
-			if ($schema === null) {
-				throw new LogicException('Writable execution requires a compiled schema.');
+		$roots = $session === null ? null : [];
+
+		try {
+			$rows = $runtime->fetchRows($single, $roots);
+			if ($single || $query->resultClass === null) {
+				$rows = is_array($rows) ? $rows : iterator_to_array($rows, false);
+				if ($query->resultClass === null || $rows === []) {
+					return $rows;
+				}
 			}
 
-			try {
-				$roots = [];
-				$rows = $runtime->fetchBound($single, $roots);
-				if ($single) {
-					$rows = is_array($rows) ? $rows : iterator_to_array($rows, false);
-					if ($rows === []) {
-						return [];
-					}
-				}
+			$bind = null;
+			if ($session !== null) {
 				/** @var WeakMap<object, array{Record, object}> $bindings */
 				$bindings = new WeakMap();
 				$bind = self::bindContextualMapping($roots, $bindings, $single);
-				/** @var list<object> $objects */
-				$objects = $single
-					? [$this->mapProjection($rows[0])->to($query->resultClass, $bind)]
-					: $this->mapProjection($rows)->collection()->to($query->resultClass, $bind);
+			}
+			/** @var list<object> $objects */
+			$objects = $single
+				? [$this->mapProjection($rows[0])->to($query->resultClass, $bind)]
+				: $this->mapProjection($rows)->collection()->to($query->resultClass, $bind);
+			if ($session !== null) {
 				unset($rows, $bind, $roots);
 				$session->attach($schema, $objects, $bindings);
+			}
 
-				return $objects;
-			} finally {
+			return $objects;
+		} finally {
+			if ($session !== null) {
 				$runtime->releaseSelections();
 			}
 		}
-
-		$fetched = $session === null ? null : [];
-		$rows = $runtime->fetchRows($single, $fetched);
-		if ($single || $query->resultClass === null) {
-			$rows = is_array($rows) ? $rows : iterator_to_array($rows, false);
-			if ($query->resultClass === null || ($single && $rows === [])) {
-				return $rows;
-			}
-		}
-
-		$bind = $fetched === null ? null : FetchedRow::bindMapping($fetched, $single);
-		/** @var list<object> $objects */
-		$objects = $single
-			? [$this->mapProjection($rows[0])->to($query->resultClass, $bind)]
-			: $this->mapProjection($rows)->collection()->to($query->resultClass, $bind);
-		unset($rows, $bind);
-
-		if ($session !== null) {
-			if ($schema === null || $fetched === null) {
-				throw new LogicException('Writable execution requires fetched source rows.');
-			}
-			$observations = $runtime->getObservations();
-			unset($runtime);
-			$session->track($query, $schema, $fetched, $observations);
-		}
-
-		return $objects;
 	}
 
 	/**
@@ -1149,7 +1120,7 @@ final class SelectQuery implements QuerySourceInterface
 		return $this;
 	}
 
-	private function createLoadRuntime(?RecordRead $read = null): LoadRuntime
+	private function createLoadRuntime(?RecordStore $store = null): LoadRuntime
 	{
 		// Related stars need the same joined source as scalar fields. Resolve on
 		// the execution copy only, after access checks and schema compilation.
@@ -1180,9 +1151,7 @@ final class SelectQuery implements QuerySourceInterface
 			$this,
 			$executor,
 			$this->fetchSchema,
-			includeIdentity: $this->writableSession !== null,
-			observe: $this->writableSession !== null,
-			read: $read,
+			$store,
 		);
 	}
 
