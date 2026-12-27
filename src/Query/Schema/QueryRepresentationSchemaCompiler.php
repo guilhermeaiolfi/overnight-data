@@ -70,7 +70,7 @@ final class QueryRepresentationSchemaCompiler
 		}
 		$hidden = [];
 		foreach ($children as $node) {
-			$schema->addRelation($node);
+			$schema->insert($node);
 			if (! $node->isVisible() && $node instanceof RelationNode) {
 				$hidden[] = $node;
 			}

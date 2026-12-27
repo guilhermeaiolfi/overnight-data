@@ -27,7 +27,6 @@ use ON\Data\Schema\ObjectNode;
 use ON\Data\Schema\ObjectSelection;
 use ON\Data\Schema\RelationNode;
 use ON\Data\Schema\RepresentationSchema;
-use ON\Data\Schema\ValueNode;
 use stdClass;
 use UnitEnum;
 
@@ -99,17 +98,9 @@ final class SchemaQueryBuilder
 			self::validateFields($level, $schema);
 		}
 
-		foreach ($schema->getNodes() as $name => $node) {
-			if ($node instanceof ValueNode) {
-				if ($selectScalars) {
-					self::collectValueSelections($level, $node, [], $selections);
-				}
-
-				continue;
-			}
-
+		$groups = $schema->getGroupedPaths();
+		foreach ($schema->getBindings() as $path => $node) {
 			if ($node instanceof AbstractRelationNode) {
-				$path = $node->getPath();
 				if (! $resolved && $path !== $node->getRelationName()) {
 					throw new InvalidArgumentException(sprintf("Cannot reopen aliased relation '%s'.", $path));
 				}
@@ -140,6 +131,59 @@ final class SchemaQueryBuilder
 				}
 				$childRef->visible($node->isVisible());
 				self::applyLevel($childRef, $childSchema, $node->hasScalarSelection());
+
+				continue;
+			}
+
+			if (! $selectScalars || ($node instanceof FieldNode && $node->isImplicit())) {
+				continue;
+			}
+			if ($node instanceof ObjectNode) {
+				if ($node->children === []) {
+					$selections[] = self::objectAt($groups[$path] ?? [$path], new ObjectSelection([]));
+				}
+
+				continue;
+			}
+			if ($node instanceof ComputedNode) {
+				$selections[] = isset($groups[$path]) ? self::objectAt($groups[$path], $node) : $node;
+
+				continue;
+			}
+			if ($node instanceof FieldNode) {
+				$fieldRef = self::schemaFieldRef($level, $node);
+				$selections[] = match (true) {
+					isset($groups[$path]) => $fieldRef->as($path),
+					$path === $fieldRef->getSelectionKey() => $fieldRef,
+					default => AliasedExpression::label($fieldRef, $path),
+				};
+
+				continue;
+			}
+			if ($node instanceof ExpressionNode) {
+				$expression = $node->getExpression();
+				if ($expression instanceof AliasedExpression) {
+					$expression = $expression->getExpression();
+				}
+				if ($expression instanceof FieldRef && $expression->getSource() instanceof Join) {
+					throw new InvalidArgumentException("Cannot reopen '{$path}' without its original manual join.");
+				}
+				if (! $expression instanceof ValueExpressionInterface) {
+					throw new InvalidArgumentException(sprintf("Cannot reopen '%s' as a query expression.", $path));
+				}
+
+				$origin = $node->getOriginSource();
+				if ($origin instanceof QuerySourceInterface) {
+					$sources = SourceMap::of($origin, $level);
+					if ($origin instanceof RelationRef && $level instanceof RelationRef && $origin->getPath() === $level->getPath()) {
+						$sources = $sources->with($origin->getQuery(), $level->getQuery());
+					}
+					$expression = $expression->rebind($sources);
+				}
+
+				$selections[] = ! isset($groups[$path]) && str_contains($path, '.')
+					? AliasedExpression::label($expression, $path)
+					: $expression->as($path);
 			}
 		}
 
@@ -161,89 +205,18 @@ final class SchemaQueryBuilder
 		}
 	}
 
-	/**
-	 * @param list<string> $prefix
-	 * @param list<ValueExpressionInterface|AliasedExpression|ComputedNode|ObjectSelection> $selections
-	 */
-	private static function collectValueSelections(
-		SelectQuery|RelationRef $level,
-		ValueNode $node,
-		array $prefix,
-		array &$selections,
-	): void {
-		if ($node instanceof ObjectNode) {
-			$segments = $prefix === [] ? [$node->getPath()] : $prefix;
-			if ($node->children === []) {
-				$selections[] = self::wrapObjectSelection($segments, new ObjectSelection([]));
-
-				return;
-			}
-			foreach ($node->children as $name => $child) {
-				self::collectValueSelections($level, $child, [...$segments, $name], $selections);
-			}
-
-			return;
-		}
-
-		if ($node instanceof ComputedNode) {
-			$selections[] = $prefix === [] ? $node : self::wrapObjectSelection($prefix, $node);
-
-			return;
-		}
-
-		if ($node instanceof FieldNode) {
-			$path = $node->getPath();
-			$fieldRef = self::schemaFieldRef($level, $node);
-			$selections[] = match (true) {
-				$prefix !== [] => $fieldRef->as($path),
-				$path === $fieldRef->getSelectionKey() => $fieldRef,
-				default => AliasedExpression::label($fieldRef, $path),
-			};
-
-			return;
-		}
-
-		if ($node instanceof ExpressionNode) {
-			$path = $node->getPath();
-			$expression = $node->getExpression();
-			if ($expression instanceof AliasedExpression) {
-				$expression = $expression->getExpression();
-			}
-			if ($expression instanceof FieldRef && $expression->getSource() instanceof Join) {
-				throw new InvalidArgumentException("Cannot reopen '{$path}' without its original manual join.");
-			}
-			if (! $expression instanceof ValueExpressionInterface) {
-				throw new InvalidArgumentException(sprintf("Cannot reopen '%s' as a query expression.", $path));
-			}
-
-			$origin = $node->getOriginSource();
-			if ($origin instanceof QuerySourceInterface) {
-				$sources = SourceMap::of($origin, $level);
-				if ($origin instanceof RelationRef && $level instanceof RelationRef && $origin->getPath() === $level->getPath()) {
-					$sources = $sources->with($origin->getQuery(), $level->getQuery());
-				}
-				$expression = $expression->rebind($sources);
-			}
-
-			$selections[] = $prefix === [] && str_contains($path, '.')
-				? AliasedExpression::label($expression, $path)
-				: $expression->as($path);
-		}
-	}
-
 	/** @param non-empty-list<string> $segments */
-	private static function wrapObjectSelection(array $segments, ObjectSelection|ComputedNode $leaf): ObjectSelection
+	private static function objectAt(array $segments, ObjectSelection|ComputedNode $leaf): ObjectSelection
 	{
-		$current = $leaf;
 		for ($i = count($segments) - 1; $i >= 1; --$i) {
-			$current = new ObjectSelection([$segments[$i] => $current]);
+			$leaf = new ObjectSelection([$segments[$i] => $leaf]);
 		}
-		assert($current instanceof ObjectSelection);
 
-		return $current->named($segments[0]);
+		return $leaf instanceof ObjectSelection ? $leaf->named($segments[0]) : new ObjectSelection($segments[0], $leaf);
 	}
 
-	private static function schemaFieldRef(SelectQuery|RelationRef $level, FieldNode $field): FieldRef
+	/** @internal */
+	public static function schemaFieldRef(SelectQuery|RelationRef $level, FieldNode $field): FieldRef
 	{
 		$target = $level;
 		$links = $field->getSourceLinks();

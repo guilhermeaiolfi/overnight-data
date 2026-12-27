@@ -88,7 +88,7 @@ final class SchemaFields
 	{
 		$schema = new RepresentationSchema($collection, origin: $origin);
 		foreach (self::defaultFields($collection, $origin) as $field) {
-			$schema->addField($field);
+			$schema->insert($field);
 		}
 		self::assembleIdentities($schema);
 
@@ -118,7 +118,7 @@ final class SchemaFields
 				continue;
 			}
 			$represented = $schema->getRepresentedPath() === $sourcePath;
-			$schema->addField(new FieldNode(
+			$schema->insert(new FieldNode(
 				self::identityPath($schema, $represented ? [] : $sourcePath, $fieldName),
 				$collection,
 				$fieldName,

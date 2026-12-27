@@ -262,6 +262,44 @@ final class RepresentationSchemaTest extends TestCase
 		self::assertSame('manager.profile', FieldNode::sourcePathKey(['manager', 'profile']));
 	}
 
+	public function testCopyScalarSelectionsReusesGroupsWithoutSharingMutations(): void
+	{
+		$users = $this->users();
+		$original = new RepresentationSchema($users);
+		$original->insert(new FieldNode('details.name', $users, 'name'), ['details', 'name']);
+		$original->seal();
+
+		$copy = $original->copyScalarSelections();
+		self::assertSame($original->getNodes()['details'], $copy->getNodes()['details']);
+
+		$copy->insert(new FieldNode('details.email', $users, 'email'), ['details', 'email']);
+		self::assertSame(['name'], array_keys($original->getNodes()['details']->children));
+		self::assertSame(['name', 'email'], array_keys($copy->getNodes()['details']->children));
+		self::assertFalse($original->hasField('details.email'));
+		self::assertTrue($copy->hasField('details.email'));
+	}
+
+	public function testFlatLiteralDottedKeyConflictsWithGroupedLeafInEitherOrder(): void
+	{
+		$users = $this->users();
+
+		$flatFirst = new RepresentationSchema($users);
+		$flatFirst->insert(new FieldNode('details.name', $users, 'name'));
+
+		try {
+			$flatFirst->insert(new FieldNode('details.name', $users, 'email'), ['details', 'name']);
+			self::fail('Grouped leaf must not shadow an existing flat literal dotted path.');
+		} catch (InvalidSchemaException $error) {
+			self::assertStringContainsString('details.name', $error->getMessage());
+		}
+
+		$groupFirst = new RepresentationSchema($users);
+		$groupFirst->insert(new FieldNode('details.name', $users, 'name'), ['details', 'name']);
+		$this->expectException(InvalidSchemaException::class);
+		$this->expectExceptionMessage('details.name');
+		$groupFirst->insert(new FieldNode('details.name', $users, 'email'));
+	}
+
 	public function testRejectsConflictingSourceCollectionsAtSamePath(): void
 	{
 		$users = $this->users();
