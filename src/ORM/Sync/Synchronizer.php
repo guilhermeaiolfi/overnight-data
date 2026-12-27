@@ -12,23 +12,28 @@ use function array_key_first;
 use function array_keys;
 use function array_replace;
 use function array_values;
+use BackedEnum;
 use Closure;
 use function count;
+use DateTimeInterface;
 use function implode;
 use function in_array;
 use function intdiv;
 use InvalidArgumentException;
 use function is_array;
 use function is_object;
+use function is_string;
 use function json_encode;
 use const JSON_THROW_ON_ERROR;
 use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Definition\Relation\AbstractRelation;
 use ON\Data\Definition\Relation\ReferenceSide;
 use ON\Data\Definition\Relation\RelationCardinality;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Definition\Relation\RelationTarget;
+use ON\Data\Definition\Relation\ResolvedMember;
 use ON\Data\Key;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\ORM\Persistence\Session;
@@ -156,7 +161,7 @@ final class Synchronizer
 			foreach ($representations->participating($observations) as $dto => ['tracked' => $tracked, 'includeRelations' => $includeRelations]) {
 				$rootRecord = $tracked->rootRecord();
 				$this->submissionPhase = $dtoPhases[spl_object_id($dto)] ?? 0;
-				$captured = $this->captureProjectionScalars($tracked, $rootRecord, $this->reader->projectionValues($dto, $tracked->schema), $includeRelations);
+				$captured = $this->captureProjectionScalars($dto, $tracked, $rootRecord, $this->reader->projectionValues($dto, $tracked->schema), $includeRelations);
 				$this->submissionPhase = 0;
 				$observations->recordScalars($dto, $captured);
 
@@ -381,6 +386,7 @@ final class Synchronizer
 	 * @return array<string, mixed>
 	 */
 	private function captureProjectionScalars(
+		object $dto,
 		TrackedRepresentation $tracked,
 		Record $rootRecord,
 		array $props,
@@ -400,7 +406,6 @@ final class Synchronizer
 			if ($targetRec === null) {
 				continue;
 			}
-			$colDef = $source->getCollection();
 			$indexRoot = $observedRoot !== null && $source->isRepresented();
 			foreach ($source->getFields() as $field) {
 				$path = $field->getPath();
@@ -414,7 +419,7 @@ final class Synchronizer
 						$observedRoot[$column] = $currentValue;
 					}
 				}
-				if (! $field->isWritable()) {
+				if (! $field->isWritable() || $field->isImplicit()) {
 					continue;
 				}
 				$hasBaseline = array_key_exists($path, $tracked->fieldBaseline);
@@ -423,13 +428,67 @@ final class Synchronizer
 				if (! $unchanged) {
 					$captured[$path] = $currentValue;
 				}
-				if (! $hasBaseline || $unchanged) {
+				if ($unchanged) {
 					continue;
 				}
 
 				$column = $field->getFieldName();
 				$this->applyScalar($targetRec, ChangeOperation::Update, $column, $currentValue, allowOrderedPatchOverwrite: false);
 			}
+		}
+
+		// Detect intentional edits to otherwise writable, unambiguously mapped unselected fields.
+		$extended = [];
+		$representedPath = $tracked->schema->getRepresentedPath();
+		$origin = $tracked->schema->getOrigin();
+		$scope = $origin ?? $rootCollection;
+		foreach ($props as $path => $currentValue) {
+			if (! is_string($path) || str_contains($path, '.') || $tracked->schema->hasPath($path)) {
+				continue;
+			}
+			if (array_key_exists($path, $tracked->unselectedBaseline)
+				&& $currentValue === $tracked->unselectedBaseline[$path]) {
+				continue;
+			}
+			$resolved = $scope->resolveMember($path);
+			if (! $resolved instanceof ResolvedMember || ! $resolved->member instanceof FieldInterface) {
+				continue;
+			}
+			$fieldDef = $resolved->member;
+			if (! $resolved->writable || $fieldDef->isHidden()) {
+				continue;
+			}
+			if ($rootCollection->hasRelation($path)
+				&& ((is_object($currentValue) && ! $currentValue instanceof DateTimeInterface && ! $currentValue instanceof BackedEnum)
+					|| (is_array($currentValue) && $fieldDef->getType() !== 'json'))) {
+				continue;
+			}
+			$fieldNode = SchemaFields::bindField($rootCollection, $origin, $path, $path);
+			$sourcePath = $fieldNode->getSourcePath();
+			$targetRec = $tracked->recordForSourceKey($fieldNode->getSourcePathKey());
+			if ($targetRec === null) {
+				continue;
+			}
+			$fieldOwner = $fieldNode->getCollection();
+			foreach ($fieldOwner->fieldAliases()->group($fieldNode->getFieldName()) as $alias) {
+				if ($tracked->schema->hasFieldForSource($sourcePath, $alias)) {
+					continue 2;
+				}
+			}
+			if ($observedRoot !== null && $sourcePath === $representedPath) {
+				$column = $fieldNode->getFieldName();
+				if (! array_key_exists($column, $observedRoot) || $observedRoot[$column] !== $currentValue) {
+					$observedRoot[$column] = $currentValue;
+				}
+			}
+			++$observedCount;
+			$captured[$path] = $currentValue;
+			$extended[$path] = $fieldNode;
+			$this->applyScalar($targetRec, ChangeOperation::Update, $fieldNode->getFieldName(), $currentValue, allowOrderedPatchOverwrite: false);
+		}
+
+		if ($extended !== []) {
+			$this->activeObservations?->recordExtendedFields($dto, $extended);
 		}
 
 		if ($confirmedRoot !== null) {
@@ -440,6 +499,9 @@ final class Synchronizer
 		}
 		if ($observedCount !== count($captured)) {
 			foreach ($captured as $path => $_) {
+				if (isset($extended[$path])) {
+					continue;
+				}
 				$field = $tracked->schema->hasField((string) $path)
 					? $tracked->schema->getField((string) $path)
 					: null;

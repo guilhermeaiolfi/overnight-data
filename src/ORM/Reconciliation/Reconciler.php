@@ -70,7 +70,9 @@ final class Reconciler
 		}
 		foreach ($representations->participating($evidence) as $dto => ['tracked' => $tracked]) {
 			if ($tracked->hasPublishedSource($changes)) {
-				$this->validateScalarFields($dto, $tracked->schema, $tracked->recordsBySourceKey, $changes, false);
+				$extended = $evidence->extendedFields($dto);
+				$schema = $extended === [] ? $tracked->schema : $tracked->schema->withAdditionalFields(...array_values($extended));
+				$this->validateScalarFields($dto, $schema, $tracked->recordsBySourceKey, $changes, false);
 			}
 		}
 	}
@@ -145,9 +147,14 @@ final class Reconciler
 				continue;
 			}
 			$schema = $created->schema;
-			$tracked = new TrackedRepresentation($schema, [$schema->getRepresentedSourceKey() => $rec]);
-			$this->reconcileScalars($dto, $tracked, $reader->projectionValues($dto, $schema), null, $evidence, $issues);
-			$representations->attach($dto, $tracked);
+			$props = $reader->projectionValues($dto, $schema);
+			$tracked = new TrackedRepresentation(
+				$schema,
+				[$schema->getRepresentedSourceKey() => $rec],
+				unselectedBaseline: TrackedRepresentation::captureUnselectedBaseline($schema, $props),
+			);
+			$boundFields = $this->reconcileScalars($dto, $tracked, $props, null, $evidence, $issues);
+			$representations->attach($dto, $tracked, $boundFields);
 			$createdDtoIds[spl_object_id($dto)] = true;
 		}
 
@@ -163,7 +170,18 @@ final class Reconciler
 			}
 
 			if ($reconcileScalars) {
-				$this->reconcileScalars($dto, $tracked, $reader->projectionValues($dto, $tracked->schema), $publication->fields, $evidence, $issues);
+				$publishedExtensions = [];
+				foreach ($evidence->extendedFields($dto) as $field) {
+					$targetRec = $tracked->recordForSourceKey($field->getSourcePathKey());
+					if ($targetRec !== null && isset($publication->fields[spl_object_id($targetRec)][$field->getFieldName()])) {
+						$publishedExtensions[] = $field;
+					}
+				}
+				if ($publishedExtensions !== []) {
+					$representations->extendSchema($tracked, $publishedExtensions);
+				}
+				$boundFields = $this->reconcileScalars($dto, $tracked, $reader->projectionValues($dto, $tracked->schema), $publication->fields, $evidence, $issues);
+				$representations->refreshFields($dto, $tracked, $boundFields);
 			}
 
 			if (! $reconcileRelations) {
@@ -218,6 +236,7 @@ final class Reconciler
 	 * @param array<string, mixed> $props
 	 * @param array<int, array<string, true>>|null $publishedFields Nulo indica uma criação.
 	 * @param list<ReconciliationIssue> $issues
+	 * @return array<string, array{int|string, string}> Confirmed public field bindings for contextual reads.
 	 */
 	private function reconcileScalars(
 		object $dto,
@@ -226,10 +245,12 @@ final class Reconciler
 		?array $publishedFields,
 		SyncObservation $evidence,
 		array &$issues,
-	): void {
+	): array {
 		$created = $publishedFields === null;
+		$boundFields = [];
 		foreach ($tracked->schema->getSources() as $source) {
-			$record = $tracked->recordForSourceKey($source->getPathKey());
+			$sourceKey = $source->getPathKey();
+			$record = $tracked->recordForSourceKey($sourceKey);
 			if ($record === null) {
 				continue;
 			}
@@ -255,7 +276,7 @@ final class Reconciler
 				if (! $created && ! isset($published[$column])) {
 					continue;
 				}
-				if (! $record->has($field->getFieldName())) {
+				if (! $record->has($column)) {
 					if ($created && $present) {
 						$tracked->fieldBaseline[$path] = $props[$path];
 					}
@@ -263,17 +284,23 @@ final class Reconciler
 					continue;
 				}
 
-				$confirmed = $record->get($field->getFieldName());
+				$confirmed = $record->get($column);
 				if ($offsets === [] && $property !== null) {
 					$confirmed = PropertyAssignment::convert($property, $confirmed);
 				}
 				$current = $props[$path] ?? null;
 				$issue = null;
 				if (! $present || $current !== $confirmed) {
-					$observed = $evidence->hasScalar($dto, $path)
-						? $evidence->scalar($dto, $path)
-						: (array_key_exists($path, $tracked->fieldBaseline) ? $tracked->fieldBaseline[$path] : $current);
-					if ($present && $current !== $observed) {
+					if ($evidence->hasScalar($dto, $path)) {
+						$lateEdit = $present && $current !== $evidence->scalar($dto, $path);
+					} elseif ($evidence->observedScalars($dto)) {
+						// Field was absent during sync capture and assigned afterwards.
+						$lateEdit = $present;
+					} else {
+						$observed = array_key_exists($path, $tracked->fieldBaseline) ? $tracked->fieldBaseline[$path] : $current;
+						$lateEdit = $present && $current !== $observed;
+					}
+					if ($lateEdit) {
 						$issue = new ReconciliationIssue(
 							$dto,
 							$path,
@@ -291,12 +318,17 @@ final class Reconciler
 				}
 				if ($present || $issue === null) {
 					$tracked->fieldBaseline[$path] = $confirmed;
+					if ($field->isPublic()) {
+						$boundFields[$path] = [$sourceKey, $column];
+					}
 				}
 				if ($issue !== null) {
 					$issues[] = $issue;
 				}
 			}
 		}
+
+		return $boundFields;
 	}
 
 	/**

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ON\Data\ORM\Sync;
 
 use ON\Data\Record\Record;
+use ON\Data\Schema\FieldNode;
 
 /** Evidências de sincronização consumidas após a confirmação. */
 interface SyncObservation
@@ -14,6 +15,8 @@ interface SyncObservation
 	/** @return list<Record>|null */
 	public function replacementOrder(Record $owner, string $relation): ?array;
 
+	public function observedScalars(object $dto): bool;
+
 	public function hasScalar(object $dto, string $path): bool;
 
 	public function scalar(object $dto, string $path): mixed;
@@ -21,6 +24,9 @@ interface SyncObservation
 	public function hasRelation(object $dto, string $relationPath): bool;
 
 	public function relation(object $dto, string $relationPath): mixed;
+
+	/** @return array<string, FieldNode> */
+	public function extendedFields(object $dto): array;
 
 	/** @return list<DiscoveredRelation> */
 	public function newRelations(): array;

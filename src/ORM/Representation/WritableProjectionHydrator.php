@@ -130,6 +130,7 @@ final readonly class WritableProjectionHydrator
 			recordsBySourceKey: $recordsBySourceKey,
 			fieldBaseline: $baselines,
 			occurrence: $occurrenceSource !== null ? ($recordsBySourceKey[$occurrenceSource->getPathKey()] ?? null) : null,
+			unselectedBaseline: TrackedRepresentation::captureUnselectedBaseline($schema, $properties),
 		);
 		$this->session->representations->attach($representation, $tracked, $row?->fieldBindings, $row?->computed ?? []);
 

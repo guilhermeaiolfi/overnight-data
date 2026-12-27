@@ -9,6 +9,7 @@ use function array_values;
 use function is_array;
 use LogicException;
 use ON\Data\Record\Record;
+use ON\Data\Schema\FieldNode;
 use WeakMap;
 
 /**
@@ -28,6 +29,9 @@ final class SyncObservationSnapshot implements SyncObservation
 	/** @var WeakMap<object, array<string, mixed>> */
 	private WeakMap $relations;
 
+	/** @var WeakMap<object, array<string, FieldNode>> */
+	private WeakMap $extendedFields;
+
 	/** @var list<DiscoveredRelation> */
 	private array $newRelations = [];
 
@@ -44,6 +48,7 @@ final class SyncObservationSnapshot implements SyncObservation
 		$this->explicitUpdates = new WeakMap();
 		$this->scalars = new WeakMap();
 		$this->relations = new WeakMap();
+		$this->extendedFields = new WeakMap();
 	}
 
 	public function recordExplicitUpdate(object $dto): void
@@ -68,9 +73,7 @@ final class SyncObservationSnapshot implements SyncObservation
 	public function recordScalars(object $dto, array $values): void
 	{
 		$this->assertOpen();
-		if ($values !== []) {
-			$this->scalars[$dto] = $values;
-		}
+		$this->scalars[$dto] = $values;
 	}
 
 	public function recordRelation(object $dto, string $relationPath, mixed $value): void
@@ -96,6 +99,11 @@ final class SyncObservationSnapshot implements SyncObservation
 		return $this->replacements[spl_object_id($owner)][$relation] ?? null;
 	}
 
+	public function observedScalars(object $dto): bool
+	{
+		return isset($this->scalars[$dto]);
+	}
+
 	public function hasScalar(object $dto, string $path): bool
 	{
 		return isset($this->scalars[$dto]) && array_key_exists($path, $this->scalars[$dto]);
@@ -114,6 +122,21 @@ final class SyncObservationSnapshot implements SyncObservation
 	public function relation(object $dto, string $relationPath): mixed
 	{
 		return $this->relations[$dto][$relationPath] ?? null;
+	}
+
+	/** @param array<string, FieldNode> $fields */
+	public function recordExtendedFields(object $dto, array $fields): void
+	{
+		$this->assertOpen();
+		if ($fields !== []) {
+			$this->extendedFields[$dto] = $fields;
+		}
+	}
+
+	/** @return array<string, FieldNode> */
+	public function extendedFields(object $dto): array
+	{
+		return $this->extendedFields[$dto] ?? [];
 	}
 
 	public function recordNewRelation(DiscoveredRelation $relation): void

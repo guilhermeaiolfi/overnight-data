@@ -931,22 +931,35 @@ final class Session implements Hooks, WritableResultHandler
 		array $fields,
 		RepresentationSchema $schema,
 	): void {
+		$properties = (new RepresentationReader($this->gateway))->projectionValues($dto, $schema);
 		$baseline = [];
+		$observed = [];
 		foreach ($schema->getSources() as $source) {
 			if (! $source->isRepresented()) {
 				continue;
 			}
 			foreach ($source->getFields() as $field) {
+				$path = $field->getPath();
 				$name = $field->getFieldName();
 				if (array_key_exists($name, $fields)) {
-					$baseline[$field->getPath()] = $fields[$name];
+					$baseline[$path] = $fields[$name];
+					if ($field->isPublic()) {
+						$observed[$path] = [$source->getPathKey(), $name];
+					}
+				} elseif ($field->isPublic() && array_key_exists($path, $properties)) {
+					$baseline[$path] = $properties[$path];
 				}
 			}
 		}
 		$this->representations->attach(
 			$dto,
-			new TrackedRepresentation($schema, [$schema->getRepresentedSourceKey() => $record], $baseline),
-			array_intersect_key($schema->fieldBindings(), $baseline),
+			new TrackedRepresentation(
+				$schema,
+				[$schema->getRepresentedSourceKey() => $record],
+				$baseline,
+				unselectedBaseline: TrackedRepresentation::captureUnselectedBaseline($schema, $properties),
+			),
+			$observed,
 		);
 	}
 

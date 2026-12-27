@@ -28,20 +28,41 @@ final class TrackedRepresentation
 	 * @param array<string|int, Record> $recordsBySourceKey sourcePathKey => Record canônico no RecordStore
 	 * @param array<string, mixed> $fieldBaseline Caminho/propriedade => valor baseline observado nesta projeção
 	 * @param array<string, array{coverage: RelationCoverage, members: list<Record>, singular: bool, filtered: bool, orderSpec: ?string, relationName?: string, storesRecords?: bool, memberClass?: class-string, occurrences?: array<int, array{Record, Record}>}> $relationBaselines
+	 * @param array<string, mixed> $unselectedBaseline Valores iniciais de propriedades fora do schema (evita escrita cega de defaults)
 	 */
 	public function __construct(
-		public readonly RepresentationSchema $schema,
+		public RepresentationSchema $schema,
 		public readonly array $recordsBySourceKey,
 		public array $fieldBaseline = [],
 		public array $relationBaselines = [],
 		public bool $ignored = false,
 		public readonly ?Record $occurrence = null,
+		public array $unselectedBaseline = [],
 	) {
 		if (! isset($recordsBySourceKey[$schema->getRepresentedSourceKey()])) {
 			throw new InvalidArgumentException(
 				"TrackedRepresentation for '{$schema->getCollectionName()}' requires the represented source key in recordsBySourceKey.",
 			);
 		}
+	}
+
+	/**
+	 * Capture initial values of initialized properties outside $schema so untouched
+	 * defaults never trigger blind writes while later edits can extend this DTO's schema.
+	 *
+	 * @param array<array-key, mixed> $properties
+	 * @return array<string, mixed>
+	 */
+	public static function captureUnselectedBaseline(RepresentationSchema $schema, array $properties): array
+	{
+		$unselected = [];
+		foreach ($properties as $path => $value) {
+			if (is_string($path) && ! str_contains($path, '.') && ! $schema->hasPath($path)) {
+				$unselected[$path] = $value;
+			}
+		}
+
+		return $unselected;
 	}
 
 	public function rootRecord(): Record

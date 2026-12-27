@@ -12,6 +12,7 @@ use ON\Data\ORM\Write\EntityRef;
 use ON\Data\ORM\Write\WriteIntent;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
+use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
 use function spl_object_id;
 use WeakMap;
@@ -68,6 +69,42 @@ final class ProjectionTracker
 		$entry = $record->context($dto);
 		if ($entry !== null && $entry['relations'] !== $tracked->relationBaselines) {
 			$entry['relations'] = $tracked->relationBaselines;
+			$this->store?->bind($record, $dto, $entry);
+		}
+	}
+
+	/**
+	 * @internal Extend one DTO's schema on commit without mutating the shared schema used by other DTOs.
+	 * @param list<FieldNode> $fields
+	 */
+	public function extendSchema(TrackedRepresentation $tracked, array $fields): void
+	{
+		if ($fields === []) {
+			return;
+		}
+		$tracked->schema = $tracked->schema->withAdditionalFields(...$fields);
+		foreach ($fields as $field) {
+			unset($tracked->unselectedBaseline[$field->getPath()]);
+		}
+	}
+
+	/**
+	 * @internal Expose newly confirmed scalar paths through this DTO's contextual read.
+	 * @param array<string, array{int|string, string}> $fields
+	 */
+	public function refreshFields(object $dto, TrackedRepresentation $tracked, array $fields): void
+	{
+		if ($fields === []) {
+			return;
+		}
+		$record = $tracked->rootRecord();
+		$entry = $record->context($dto);
+		if ($entry === null) {
+			return;
+		}
+		$updated = $entry['fields'] + $fields;
+		if ($updated !== $entry['fields']) {
+			$entry['fields'] = $updated;
 			$this->store?->bind($record, $dto, $entry);
 		}
 	}
