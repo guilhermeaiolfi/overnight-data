@@ -21,11 +21,6 @@ use Throwable;
 
 final class ObjectWriter implements WriterInterface
 {
-	/**
-	 * @var array<class-string, true>
-	 */
-	private array $validatedTargets = [];
-
 	public static function canWrite(
 		mixed $target,
 		MappingOptions $options,
@@ -46,9 +41,9 @@ final class ObjectWriter implements WriterInterface
 			return false;
 		}
 
-		$reflection = ObjectProperties::of($target)->reflection;
+		$reflection = $options->getGateway()->getMapperManager()->properties($target)->reflection;
 
-		return self::supportsReflectionTarget($reflection);
+		return self::unsupportedKind($reflection) === null;
 	}
 
 	public function createState(
@@ -72,10 +67,14 @@ final class ObjectWriter implements WriterInterface
 			return $state;
 		}
 
-		$reflection = ObjectProperties::of($target)->reflection;
-		$this->assertSupportedTargetOnce($reflection);
+		$properties = $node->getOptions()->getGateway()->getMapperManager()->properties($target);
+		$reflection = $properties->reflection;
 
-		if ($this->shouldDelayTargetCreation($reflection)) {
+		$kind = self::unsupportedKind($reflection);
+		if ($kind !== null) {
+			throw new MappingException("Cannot map to {$kind} target '{$target}'.");
+		}
+		if ($this->shouldDelayTargetCreation($properties)) {
 			return $state;
 		}
 
@@ -127,10 +126,11 @@ final class ObjectWriter implements WriterInterface
 			throw new MappingException('Unable to resolve object result for the requested target.');
 		}
 
-		$reflection = ObjectProperties::of($target)->reflection;
+		$properties = $node->getOptions()->getGateway()->getMapperManager()->properties($target);
+		$reflection = $properties->reflection;
 		$unknownKeyPolicy = $node->getOptions()->getUnknownKeyPolicy();
 		if ($unknownKeyPolicy !== null) {
-			$this->handleUnknownBufferedKeys($objectState, $reflection, $unknownKeyPolicy);
+			$this->handleUnknownBufferedKeys($objectState, $properties, $unknownKeyPolicy);
 		}
 		[$object, $consumed] = $this->instantiateUsingResolvedValues($reflection, $objectState->values);
 
@@ -153,44 +153,6 @@ final class ObjectWriter implements WriterInterface
 		return $object;
 	}
 
-	/**
-	 * @param ReflectionClass<object> $reflection
-	 */
-	private function assertSupportedTargetOnce(ReflectionClass $reflection): void
-	{
-		$class = $reflection->getName();
-		if (isset($this->validatedTargets[$class])) {
-			return;
-		}
-
-		$this->assertSupportedTarget($reflection);
-		$this->validatedTargets[$class] = true;
-	}
-
-	/**
-	 * @param ReflectionClass<object> $reflection
-	 */
-	private function assertSupportedTarget(ReflectionClass $reflection): void
-	{
-		$class = $reflection->getName();
-
-		if ($reflection->isInterface()) {
-			throw new MappingException(sprintf("Cannot map to interface target '%s'.", $class));
-		}
-
-		if ($reflection->isAbstract()) {
-			throw new MappingException(sprintf("Cannot map to abstract target '%s'.", $class));
-		}
-
-		if ($reflection->isEnum()) {
-			throw new MappingException(sprintf("Cannot map to enum target '%s'.", $class));
-		}
-
-		if (is_a($class, RepresentationInterface::class, true)) {
-			throw new MappingException(sprintf("Cannot map to representation target '%s'.", $class));
-		}
-	}
-
 	private function requireState(WriterStateInterface $state): ObjectWriterState
 	{
 		if ($state instanceof ObjectWriterState) {
@@ -200,69 +162,40 @@ final class ObjectWriter implements WriterInterface
 		throw new LogicException('ObjectWriter requires ObjectWriterState.');
 	}
 
-	private static function supportsReflectionTarget(ReflectionClass $reflection): bool
-	{
-		$class = $reflection->getName();
-
-		if ($reflection->isInterface() || $reflection->isAbstract() || $reflection->isEnum()) {
-			return false;
-		}
-
-		if (is_a($class, RepresentationInterface::class, true)) {
-			return false;
-		}
-
-		return true;
-	}
-
-	/**
-	 * @param ReflectionClass<object> $reflection
-	 */
-	private function shouldDelayTargetCreation(ReflectionClass $reflection): bool
-	{
-		$constructor = $reflection->getConstructor();
-		if (! $constructor instanceof ReflectionMethod) {
-			return false;
-		}
-
-		return $constructor->getNumberOfParameters() > 0
-			|| self::isReadonlyTarget($reflection);
-	}
-
-	/**
-	 * @param ReflectionClass<object> $reflection
-	 */
-	public static function isReadonlyTarget(ReflectionClass $reflection): bool
-	{
-		if (method_exists($reflection, 'isReadOnly') && $reflection->isReadOnly()) {
-			return true;
-		}
-
-		foreach (ObjectProperties::of($reflection->getName())->declared as $property) {
-			if ($property->isPublic() && $property->isReadOnly()) {
-				return true;
-			}
-		}
-
-		return false;
-	}
-
 	/** @param ReflectionClass<object> $reflection */
+	private static function unsupportedKind(ReflectionClass $reflection): ?string
+	{
+		return match (true) {
+			$reflection->isInterface() => 'interface',
+			$reflection->isAbstract() => 'abstract',
+			$reflection->isEnum() => 'enum',
+			$reflection->implementsInterface(RepresentationInterface::class) => 'representation',
+			default => null,
+		};
+	}
+
+	private function shouldDelayTargetCreation(ObjectProperties $properties): bool
+	{
+		$constructor = $properties->reflection->getConstructor();
+
+		return $constructor !== null && ($constructor->getNumberOfParameters() > 0 || $properties->isReadonlyTarget());
+	}
+
 	private function handleUnknownBufferedKeys(
 		ObjectWriterState $state,
-		ReflectionClass $reflection,
+		ObjectProperties $properties,
 		UnknownKeyPolicyInterface $policy,
 	): void {
+		$reflection = $properties->reflection;
 		$parameterNames = [];
 		foreach ($reflection->getConstructor()?->getParameters() ?? [] as $parameter) {
 			$parameterNames[$parameter->getName()] = true;
 		}
 
 		$class = $reflection->getName();
-		$matcher = ObjectProperties::of($class);
 		foreach ($state->writes as $write) {
 			$name = $write['name'];
-			if (! isset($parameterNames[$name]) && ! isset($matcher->inputs[$name])) {
+			if (! isset($parameterNames[$name]) && ! isset($properties->inputs[$name])) {
 				$policy->handle($write['node']->getPath(), $class);
 			}
 		}
@@ -329,7 +262,7 @@ final class ObjectWriter implements WriterInterface
 		MappingNode $node,
 		?UnknownKeyPolicyInterface $unknownKeyPolicy = null,
 	): void {
-		if ($target instanceof stdClass) {
+		if ($target::class === stdClass::class) {
 			$target->{(string) $name} = $value;
 
 			return;
@@ -337,7 +270,7 @@ final class ObjectWriter implements WriterInterface
 
 		$property = $node->getTargetProperty($name);
 		if ($property === null) {
-			if (array_key_exists($name, get_object_vars($target)) && ! isset(ObjectProperties::of($target)->declared[$name])) {
+			if (array_key_exists($name, get_object_vars($target)) && ! isset($node->getOptions()->getGateway()->getMapperManager()->properties($target)->declared[$name])) {
 				$target->{$name} = $value;
 
 				return;
@@ -351,7 +284,7 @@ final class ObjectWriter implements WriterInterface
 			$property->setValue($target, $value);
 		} catch (Throwable $exception) {
 			throw $this->wrapPropertyFailure(
-				ObjectProperties::of($target)->reflection,
+				$node->getOptions()->getGateway()->getMapperManager()->properties($target)->reflection,
 				$property,
 				$node->getPath(),
 				$exception,

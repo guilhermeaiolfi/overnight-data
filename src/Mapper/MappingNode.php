@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace ON\Data\Mapper;
 
 use ON\Data\Mapper\Exception\MappingException;
-use ON\Data\Mapper\Metadata\ObjectProperties;
 use ON\Data\Mapper\Writer\MappedProperty;
 use ReflectionProperty;
 use stdClass;
@@ -103,7 +102,7 @@ final readonly class MappingNode
 	{
 		$source = $this->getParentSource();
 
-		return is_object($source) ? ObjectProperties::of($source)->declared[$this->name] ?? null : null;
+		return is_object($source) ? $this->options->getGateway()->getMapperManager()->properties($source)->declared[$this->name] ?? null : null;
 	}
 
 	/** @internal */
@@ -112,7 +111,7 @@ final readonly class MappingNode
 		$source = $this->getParentSource();
 		$name = (string) $this->name;
 
-		return is_object($source) ? ObjectProperties::of($source)->mapTo[$name] ?? $name : $name;
+		return is_object($source) ? $this->options->getGateway()->getMapperManager()->properties($source)->mapTo[$name] ?? $name : $name;
 	}
 
 	/** @internal */
@@ -125,7 +124,7 @@ final readonly class MappingNode
 	private function resolveTargetProperties(): array
 	{
 		$target = $this->target;
-		if ($target instanceof stdClass || $target === stdClass::class) {
+		if ((is_object($target) ? $target::class : $target) === stdClass::class) {
 			return [];
 		}
 		if (! is_object($target) && (! is_string($target) || ! class_exists($target))) {
@@ -141,7 +140,7 @@ final readonly class MappingNode
 			}
 		}
 
-		return ObjectProperties::of($target)->inputs;
+		return $this->options->getGateway()->getMapperManager()->properties($target)->inputs;
 	}
 
 	public function createChildNode(

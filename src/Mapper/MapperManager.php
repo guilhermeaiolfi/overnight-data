@@ -30,6 +30,7 @@ use ON\Data\Mapper\Field\UrlFieldType;
 use ON\Data\Mapper\Mapper\ArrayMapper;
 use ON\Data\Mapper\Mapper\MapperInterface;
 use ON\Data\Mapper\Mapper\ObjectMapper;
+use ON\Data\Mapper\Metadata\ObjectProperties;
 use ON\Data\Mapper\Policy\UnknownKeyPolicyInterface;
 use ON\Data\Mapper\Representation\RepresentationInterface;
 use ON\Data\Mapper\Resolution\LeafNodeResolution;
@@ -293,8 +294,23 @@ final class MapperManager
 		);
 	}
 
+	/** @var array<class-string, ObjectProperties> */
+	private array $properties = [];
+
+	/**
+	 * @internal
+	 * @param object|class-string $target
+	 */
+	public function properties(object|string $target): ObjectProperties
+	{
+		$class = is_object($target) ? $target::class : $target;
+
+		return $this->properties[$class] ??= ObjectProperties::of($class);
+	}
+
 	public function clear(): void
 	{
+		$this->properties = [];
 		$this->mapperInstances = [];
 		$this->writerInstances = [];
 		$this->fieldTypes->clearCache();

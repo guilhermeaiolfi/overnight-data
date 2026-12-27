@@ -12,6 +12,8 @@ use ON\Data\Definition\Relation\ResolvedMember;
 use ON\Data\Mapper\Attribute\Hidden;
 use ON\Data\Mapper\Attribute\MapCollection;
 use ON\Data\Mapper\Attribute\MapFrom;
+use ON\Data\Mapper\MapperManager;
+use ON\Data\Mapper\Mapping;
 use ON\Data\Mapper\Metadata\ListItemTypeExtractorChain;
 use ON\Data\Mapper\Metadata\ListItemTypeExtractorInterface;
 use ON\Data\Mapper\Metadata\ObjectProperties;
@@ -33,8 +35,11 @@ final class ClassRepresentationSchemaCompiler
 {
 	private readonly ListItemTypeExtractorInterface $listItemTypes;
 
-	public function __construct(?ListItemTypeExtractorInterface $listItemTypes = null)
+	private readonly MapperManager $manager;
+
+	public function __construct(?ListItemTypeExtractorInterface $listItemTypes = null, ?MapperManager $manager = null)
 	{
+		$this->manager = $manager ?? Mapping::getDefaultGateway()->getMapperManager();
 		$this->listItemTypes = $listItemTypes ?? ListItemTypeExtractorChain::forOperation();
 	}
 
@@ -44,7 +49,7 @@ final class ClassRepresentationSchemaCompiler
 	public function compile(CollectionInterface $collection, string|ReflectionClass $class): ?RepresentationSchema
 	{
 		$collection->assertBuilt('ClassRepresentationSchemaCompiler::compile()');
-		$properties = ObjectProperties::of(is_string($class) ? $class : $class->getName());
+		$properties = $this->manager->properties(is_string($class) ? $class : $class->getName());
 		if ($properties->reflection->getName() === stdClass::class) {
 			return null;
 		}
@@ -120,9 +125,9 @@ final class ClassRepresentationSchemaCompiler
 			));
 		}
 
-		// Use MapTo when it mirrors a non-dotted MapFrom on an eager property so
+		// Use MapTo when it mirrors a non-dotted MapFrom so
 		// both mapping directions use the same projection path.
-		$path = ($mapTo !== null && $hasExplicitMapFrom && $mapTo === $sourceSpec && ! str_contains($sourceSpec, '.') && ! $property->isPromoted())
+		$path = ($mapTo !== null && $hasExplicitMapFrom && $mapTo === $sourceSpec && ! str_contains($sourceSpec, '.'))
 			? $mapTo
 			: $propertyName;
 
@@ -175,9 +180,9 @@ final class ClassRepresentationSchemaCompiler
 		}
 
 		$targetCollection = RelationTarget::requireFixed($relation)->getCollection();
-		$nestedClass = ObjectProperties::nestedClass($property, $this->listItemTypes);
+		$nestedClass = ObjectProperties::nestedTarget($property, $this->listItemTypes)[0] ?? null;
 
-		if ($nestedClass !== null) {
+		if ($nestedClass !== null && $nestedClass !== stdClass::class) {
 			$key = $this->stackKey($targetCollection, $nestedClass);
 			if (isset($visited[$key])) {
 				throw new InvalidSchemaException(sprintf(
@@ -189,7 +194,7 @@ final class ClassRepresentationSchemaCompiler
 				));
 			}
 
-			return $this->children($targetCollection, ObjectProperties::of($nestedClass), $visited + [$key => true], $relation)
+			return $this->children($targetCollection, $this->manager->properties($nestedClass), $visited + [$key => true], $relation)
 				?? $targetCollection->getVisibleFields();
 		}
 

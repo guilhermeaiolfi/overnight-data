@@ -8,6 +8,7 @@ use ON\Data\Definition\Definitions;
 use ON\Data\Mapper\Attribute\Hidden;
 use ON\Data\Mapper\Attribute\MapTo;
 use ON\Data\Mapper\ConversionGateway;
+use ON\Data\Mapper\Exception\MappingException;
 use ON\Data\Mapper\Mapper\MapperInterface;
 use ON\Data\Mapper\Mapping;
 use ON\Data\Mapper\MappingBranch;
@@ -20,6 +21,20 @@ use stdClass;
 
 final class PropertySnapshotTest extends TestCase
 {
+	public function testRejectsDuplicateOutputsEvenWhenTheFirstPropertyIsUninitialized(): void
+	{
+		$dto = new class () {
+			public string $manager;
+
+			#[MapTo('manager')]
+			public string $label = '2';
+		};
+
+		$this->expectException(MappingException::class);
+		$this->expectExceptionMessage("Ambiguous output 'manager'");
+		(new PropertySnapshot())->read($dto);
+	}
+
 	public function testOnlyDeclaredGroupsTraverseNestedProperties(): void
 	{
 		$definitions = new Definitions();

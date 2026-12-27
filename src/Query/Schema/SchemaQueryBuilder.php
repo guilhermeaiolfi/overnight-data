@@ -8,7 +8,6 @@ use InvalidArgumentException;
 use ON\Data\Database\QueryExecutorInterface;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Mapper\Mapping;
-use ON\Data\Mapper\Metadata\ObjectProperties;
 use ON\Data\Operation\Execution;
 use ON\Data\Query\Expression\AliasedExpression;
 use ON\Data\Query\Expression\FieldRef;
@@ -67,13 +66,14 @@ final class SchemaQueryBuilder
 			return;
 		}
 
-		$reflection = ObjectProperties::of($class)->reflection;
+		$resolvedGateway = $gateway ?? Mapping::getDefaultGateway();
+		$manager = $resolvedGateway->getMapperManager();
+		$reflection = $manager->properties($class)->reflection;
 		if ($reflection->isAbstract() || $reflection->isEnum()) {
 			return;
 		}
 
-		$resolvedGateway = $gateway ?? Mapping::getDefaultGateway();
-		$compiler = new ClassRepresentationSchemaCompiler($resolvedGateway->createListItemTypeExtractor());
+		$compiler = new ClassRepresentationSchemaCompiler($resolvedGateway->createListItemTypeExtractor(), $manager);
 		$schema = $compiler->compile($query->getCollection(), $reflection);
 		if (! $schema instanceof RepresentationSchema) {
 			return;

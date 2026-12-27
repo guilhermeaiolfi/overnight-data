@@ -114,7 +114,7 @@ final class ReflectionPropertyNodeResolver implements CacheableNodeResolverInter
 
 		$target = $node->getParentTarget();
 
-		return (is_object($target) && ! $target instanceof stdClass)
+		return (is_object($target) && $target::class !== stdClass::class)
 			|| (is_string($target) && $target !== stdClass::class && class_exists($target));
 	}
 }

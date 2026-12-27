@@ -4,18 +4,19 @@ declare(strict_types=1);
 
 namespace ON\Data\Mapper\Support;
 
-use BackedEnum;
 use DateTimeInterface;
 use ON\Data\Definition\DefinitionInterface;
 use ON\Data\Mapper\Mapper\ObjectMapperOptions;
 use ON\Data\Mapper\MappingNode;
 use ON\Data\Mapper\Metadata\ListItemTypeExtractorChain;
 use ON\Data\Mapper\Metadata\ListItemTypeExtractorInterface;
+use ON\Data\Mapper\Metadata\ObjectProperties;
 use ON\Data\Mapper\Representation\RepresentationInterface;
 use ReflectionNamedType;
 use ReflectionProperty;
 use ReflectionUnionType;
 use stdClass;
+use UnitEnum;
 
 final class BranchTargetInferrer
 {
@@ -55,7 +56,7 @@ final class BranchTargetInferrer
 			return [];
 		}
 
-		if ($target instanceof stdClass || $target === stdClass::class) {
+		if (self::isStdClassTarget($target)) {
 			return stdClass::class;
 		}
 
@@ -74,7 +75,7 @@ final class BranchTargetInferrer
 
 		return is_object($value)
 			&& ! $value instanceof DateTimeInterface
-			&& ! $value instanceof BackedEnum
+			&& ! $value instanceof UnitEnum
 			&& ! $value instanceof RepresentationInterface;
 	}
 
@@ -84,7 +85,7 @@ final class BranchTargetInferrer
 	 */
 	public static function isStdClassBagValue(mixed $value): bool
 	{
-		return is_array($value) || $value instanceof stdClass;
+		return is_array($value) || (is_object($value) && $value::class === stdClass::class);
 	}
 
 	/**
@@ -107,7 +108,7 @@ final class BranchTargetInferrer
 
 	public static function isStdClassTarget(mixed $target): bool
 	{
-		return $target instanceof stdClass || $target === stdClass::class;
+		return (is_object($target) ? $target::class : $target) === stdClass::class;
 	}
 
 	/**
@@ -151,54 +152,28 @@ final class BranchTargetInferrer
 		ReflectionProperty $property,
 	): ?array {
 		$type = $property->getType();
-		if ($type instanceof ReflectionUnionType && is_array($node->getValue()) && $this->isArrayOrStdClass($type)) {
-			$listTarget = $this->listItemTypes->extract($property);
+		$nested = ObjectProperties::nestedTarget($property, $this->listItemTypes);
+		$arguments = $this->withoutDirectDefinitions($node->getArguments());
+		if ($nested !== null) {
+			[$class, $collection] = $nested;
+			if ($collection && $type instanceof ReflectionUnionType && ! is_array($node->getValue())) {
+				return null;
+			}
 
-			return $listTarget === null
-				? null
-				: $this->nestedTarget($listTarget, true, $this->withoutDirectDefinitions($node->getArguments()));
+			return $node->getValue() instanceof $class ? null : $this->nestedTarget($class, $collection, $arguments);
 		}
 
 		if (! $type instanceof ReflectionNamedType) {
 			return null;
 		}
-
-		if (! $type->isBuiltin()) {
-			$class = $type->getName();
-
-			if (is_object($node->getValue()) && $node->getValue() instanceof $class) {
-				return null;
-			}
-
-			return $this->nestedTarget($class, false, $this->withoutDirectDefinitions($node->getArguments()));
-		}
-
 		$name = $type->getName();
-		if ($name === 'array' || $name === 'iterable') {
-			$listTarget = $this->listItemTypes->extract($property);
-			if ($listTarget !== null) {
-				return $this->nestedTarget($listTarget, true, $this->withoutDirectDefinitions($node->getArguments()));
-			}
 
-			return $name === 'array'
-				? $this->nestedTarget([], false, $this->withoutDirectDefinitions($node->getArguments()))
-				: null;
-		}
-
-		if ($name === 'object') {
-			return $this->nestedTarget(stdClass::class, false, $this->withoutDirectDefinitions($node->getArguments()));
-		}
-
-		return null;
-	}
-
-	private function isArrayOrStdClass(ReflectionUnionType $type): bool
-	{
-		$members = array_map(strval(...), $type->getTypes());
-
-		return in_array('array', $members, true)
-			&& in_array(stdClass::class, $members, true)
-			&& array_diff($members, ['array', stdClass::class, 'null']) === [];
+		return match (true) {
+			$name === 'array' => $this->nestedTarget([], false, $arguments),
+			$name === 'object' => $this->nestedTarget(stdClass::class, false, $arguments),
+			! $type->isBuiltin() && ! $node->getValue() instanceof $name => $this->nestedTarget($name, false, $arguments),
+			default => null,
+		};
 	}
 
 	/**

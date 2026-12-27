@@ -31,7 +31,7 @@ final class GenericNodeResolver implements NodeResolverInterface
 			BranchTargetInferrer::isStdClassTarget($parentTarget)
 			&& ! $convertNestedObjects
 			&& is_object($value)
-			&& ! $value instanceof stdClass
+			&& $value::class !== stdClass::class
 		) {
 			return null;
 		}

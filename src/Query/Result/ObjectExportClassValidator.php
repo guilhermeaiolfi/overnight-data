@@ -34,7 +34,7 @@ final class ObjectExportClassValidator
 			throw self::unsupportedTarget($class);
 		}
 
-		if ($writer instanceof ObjectWriter && ObjectWriter::isReadonlyTarget(new ReflectionClass($class))) {
+		if ($writer instanceof ObjectWriter && $manager->properties($class)->isReadonlyTarget()) {
 			throw ObjectExportException::writableReadonlyNotSupported($class);
 		}
 	}

@@ -682,9 +682,11 @@ final class DtoSymmetricRenamedUser
 {
 	public int $id;
 
-	#[MapFrom('name')]
-	#[MapTo('name')]
-	public string $displayName;
+	public function __construct(
+		#[MapFrom('name'), MapTo('name')]
+		public string $displayName,
+	) {
+	}
 
 	#[MapFrom('companyId')]
 	#[MapTo('companyId')]

@@ -4,24 +4,22 @@ declare(strict_types=1);
 
 namespace ON\Data\Mapper\Metadata;
 
-use BackedEnum;
 use DateTimeInterface;
 use ON\Data\Mapper\Attribute\Hidden;
 use ON\Data\Mapper\Attribute\MapFrom;
 use ON\Data\Mapper\Attribute\MapTo;
+use ON\Data\Mapper\Exception\MappingException;
 use ON\Data\Mapper\Representation\RepresentationInterface;
 use ReflectionClass;
 use ReflectionNamedType;
 use ReflectionProperty;
 use ReflectionUnionType;
 use stdClass;
+use UnitEnum;
 
 /** @internal Immutable class metadata. Dynamic properties belong to individual instances. */
 final class ObjectProperties
 {
-	/** @var array<class-string, self> */
-	private static array $classes = [];
-
 	/** @var array<string, ReflectionProperty> */
 	public readonly array $declared;
 	/** @var array<string, ReflectionProperty> */
@@ -40,7 +38,7 @@ final class ObjectProperties
 	{
 		$class = is_object($target) ? $target::class : $target;
 
-		return self::$classes[$class] ??= new self(new ReflectionClass($class));
+		return new self(new ReflectionClass($class));
 	}
 
 	/** @param ReflectionClass<object> $reflection */
@@ -70,7 +68,17 @@ final class ObjectProperties
 			if ($output !== null) {
 				$to[$name] = $output->newInstance()->getName();
 			}
-			$this->outputs[$to[$name] ?? $name] ??= $property;
+			$key = $to[$name] ?? $name;
+			if (isset($this->outputs[$key])) {
+				throw new MappingException(sprintf(
+					"Ambiguous output '%s' on %s: both \$%s and \$%s expose it.",
+					$key,
+					$reflection->getName(),
+					$this->outputs[$key]->getName(),
+					$name,
+				));
+			}
+			$this->outputs[$key] = $property;
 		}
 		$this->inputs = $inputs + $public;
 		$this->declared = $declared;
@@ -84,8 +92,8 @@ final class ObjectProperties
 		return $this->outputs[$name] ?? null;
 	}
 
-	/** @return class-string|null The single declared DTO class or collection item type, if unambiguous. */
-	public static function nestedClass(ReflectionProperty $property, ListItemTypeExtractorInterface $items): ?string
+	/** @return array{class-string, bool}|null Declared DTO class and whether it describes collection items. */
+	public static function nestedTarget(ReflectionProperty $property, ListItemTypeExtractorInterface $items): ?array
 	{
 		$type = $property->getType();
 		$classes = [];
@@ -102,12 +110,12 @@ final class ObjectProperties
 			}
 		}
 		if ($classes !== []) {
-			return count($classes) === 1 ? array_key_first($classes) : null;
+			return count($classes) === 1 ? [array_key_first($classes), false] : null;
 		}
 
 		$item = $list ? $items->extract($property) : null;
 
-		return $item !== null && self::isDto($item) ? $item : null;
+		return $item !== null && ($item === stdClass::class || self::isDto($item)) ? [$item, true] : null;
 	}
 
 	/** @phpstan-assert-if-true class-string $class */
@@ -115,8 +123,19 @@ final class ObjectProperties
 	{
 		return $class !== stdClass::class && class_exists($class)
 			&& ! is_a($class, DateTimeInterface::class, true)
-			&& ! is_a($class, BackedEnum::class, true)
+			&& ! is_a($class, UnitEnum::class, true)
 			&& ! is_a($class, RepresentationInterface::class, true);
+	}
+
+	public function isReadonlyTarget(): bool
+	{
+		foreach ($this->declared as $property) {
+			if ($property->isPublic() && $property->isReadOnly()) {
+				return true;
+			}
+		}
+
+		return $this->reflection->isReadOnly();
 	}
 
 	public function hasDefault(ReflectionProperty $property): bool

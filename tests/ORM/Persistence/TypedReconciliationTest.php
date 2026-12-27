@@ -22,6 +22,7 @@ use PDO;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
+use stdClass;
 
 #[RequiresPhpExtension('pdo_sqlite')]
 final class TypedReconciliationTest extends TestCase
@@ -56,6 +57,20 @@ final class TypedReconciliationTest extends TestCase
 		$dto->label = '2';
 		self::assertTrue($session->flush());
 		self::assertSame(['manager_id' => 2], $database->fetchOne('SELECT manager_id FROM people'));
+	}
+
+	public function testRefreshUsesDeclaredAliasesOnStdClassSubclasses(): void
+	{
+		$dto = new class () extends stdClass {
+			#[MapTo('manager')]
+			public string $label = '2';
+		};
+		[$database, $session, $schema] = $this->fixture($dto);
+		$session->update(['id' => 1, 'manager_id' => 3], $schema->getCollection());
+		$session->flush();
+		self::assertSame(['label' => '3'], get_object_vars($dto));
+		$session->flush();
+		self::assertSame(['manager_id' => 3], $database->fetchOne('SELECT manager_id FROM people'));
 	}
 
 	public function testRefreshUsesThePropertyThatSuppliedTheOutputEvenWhenAnotherInputShadowsIt(): void
