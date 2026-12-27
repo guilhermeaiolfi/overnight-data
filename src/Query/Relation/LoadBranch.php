@@ -155,7 +155,22 @@ abstract class LoadBranch
 	public readonly RecordRead $read;
 
 	/** A distinct key for this branch, independent of the reusable query. */
-	public readonly object $context;
+	private ?object $context = null;
+
+	/** @internal */
+	public function context(): object
+	{
+		return $this->context ??= new stdClass();
+	}
+
+	/** @internal Release weak keys even if a loader keeps the branch graph alive. */
+	public function releaseSelections(): void
+	{
+		$this->context = null;
+		foreach ($this->children as $child) {
+			$child->releaseSelections();
+		}
+	}
 
 	public readonly bool $managed;
 
@@ -165,7 +180,6 @@ abstract class LoadBranch
 	) {
 		$this->managed = $parent?->managed ?? ($read !== null);
 		$this->read = $read ?? $parent?->read ?? new RecordRead();
-		$this->context = new stdClass();
 	}
 
 	private array $recordIndexes = [];
@@ -327,7 +341,7 @@ abstract class LoadBranch
 		}
 		$this->placements[spl_object_id($record)] = true;
 		if ($projection !== null) {
-			$record->setContext($this->context, ['projection' => $projection]);
+			$record->setContext($this->context(), ['projection' => $projection]);
 		}
 		if ($keyed && $destination === null) {
 			$this->lastRecord = $record;
@@ -351,14 +365,14 @@ abstract class LoadBranch
 
 	public function values(Record $record): array
 	{
-		$extras = $record->context($this->context)['extras'] ?? [];
+		$extras = $record->context($this->context())['extras'] ?? [];
 
 		return $extras === [] ? $this->fields($record) : $this->fields($record) + $extras;
 	}
 
 	public function mergeProjection(Record $record, array $extras, string $key = 'extras'): void
 	{
-		$entry = $record->context($this->context) ?? [];
+		$entry = $record->context($this->context()) ?? [];
 		$known = $entry[$key] ?? [];
 		foreach ($extras as $field => $value) {
 			if (array_key_exists($field, $known) && $known[$field] !== $value && ! (is_object($value) && is_object($known[$field]) && $known[$field] == $value)) {
@@ -367,7 +381,7 @@ abstract class LoadBranch
 			$known[$field] = $value;
 		}
 		$entry[$key] = $known;
-		$record->setContext($this->context, $entry);
+		$record->setContext($this->context(), $entry);
 	}
 
 	/**

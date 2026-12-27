@@ -25,6 +25,7 @@ use ON\Data\Schema\AbstractRelationNode;
 use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RelationNode;
 use ON\Data\Schema\RepresentationSchema;
+use Throwable;
 
 /**
  * @phpstan-import-type CollectionObservation from WritableResultHandler
@@ -109,11 +110,13 @@ final class LoadRuntime
 			$owner = $runtime->rootBranch->seed(array_combine($fields, $values));
 			$runtime->run($runtime->rootBranch);
 			$runtime->finalizeObservations($branch->result);
+			$coverage = $branch->coverage($owner);
 		} finally {
 			$runtime->clearInputs();
+			$runtime->rootBranch->releaseSelections();
 		}
 		if ($read !== null) {
-			return ['members' => $branch->result->getRecords(), 'coverage' => $branch->coverage($owner)];
+			return ['members' => $branch->result->getRecords(), 'coverage' => $coverage];
 		}
 
 		$target = $branch->result->getCollection();
@@ -134,7 +137,7 @@ final class LoadRuntime
 
 		return [
 			'targets' => $targets,
-			'coverage' => $branch->coverage($owner),
+			'coverage' => $coverage,
 			'observations' => $runtime->getObservations(),
 		];
 	}
@@ -163,6 +166,10 @@ final class LoadRuntime
 	{
 		try {
 			return $this->read($single, $fetched);
+		} catch (Throwable $failure) {
+			$this->rootBranch->releaseSelections();
+
+			throw $failure;
 		} finally {
 			$this->clearInputs();
 		}

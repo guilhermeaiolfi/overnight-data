@@ -54,8 +54,14 @@ final class RecordStore implements RecordIndexInterface
 	/** @var array<int, array<string, array<string, RelationCoverage>>> collectionId => indexSpec => encodedTuple => coverage */
 	private array $sliceCoverage = [];
 
-	/** @var array<int, array{position: int, unique: array<string, string>, secondary: array<string, string>}> */
-	private array $indexedKeysByOid = [];
+	/** @var array<int, int> Positions survive changes to indexed tuples. */
+	private array $positions = [];
+
+	/** @var array<int, array<string, string>> Reverse indexes for removing a record's previous tuples. */
+	private array $uniqueKeysByOid = [];
+
+	/** @var array<int, array<string, string>> */
+	private array $secondaryKeysByOid = [];
 
 	private ?RecordStoreJournal $journal = null;
 
@@ -142,7 +148,7 @@ final class RecordStore implements RecordIndexInterface
 
 			return $result;
 		} catch (Throwable $error) {
-			$scope->rollback();
+			$scope->rollback($this->records);
 			$this->collections = $collections;
 			$this->declaredIndexes = $indexes;
 			$this->rebuildIndexes();
@@ -159,7 +165,7 @@ final class RecordStore implements RecordIndexInterface
 		$this->uniqueIndexes = [];
 		$this->secondaryIndexes = [];
 		$this->unorderedSlices = [];
-		$this->indexedKeysByOid = [];
+		$this->positions = $this->uniqueKeysByOid = $this->secondaryKeysByOid = [];
 		$this->nextPosition = 0;
 		foreach ($this->records as $rows) {
 			foreach ($rows as $record) {
@@ -281,7 +287,8 @@ final class RecordStore implements RecordIndexInterface
 		}
 		$expanded = expandFieldAliases($collection, $confirmedFields);
 		$this->seedDeclaredIndexes($collection);
-		$matched = $this->findByAnyUniqueKey($collection, $expanded);
+		$keys = self::uniqueEntries($collection, $expanded);
+		$matched = $this->findByAnyUniqueKey($collection, $keys);
 
 		if ($targetRecord !== null && $matched !== null && $matched !== $targetRecord) {
 			throw new RuntimeException("Identity collision on '{$collection->getName()}': confirmed row matches a different managed Record.");
@@ -295,16 +302,8 @@ final class RecordStore implements RecordIndexInterface
 
 		// The initial lookup checked every supplied tuple. Only a merge can complete another one.
 		if ($needsIndex && $previousState->fields !== []) {
-			foreach ($collection->getUniqueKeys() as $uk) {
-				$tuple = extractKeyTuple($uk, $candidate->fields);
-				if ($tuple === null) {
-					continue;
-				}
-				$existing = $this->findUnique($collection, $uk, $tuple);
-				if ($existing !== null && $existing !== $record) {
-					throw new RuntimeException("Unique key violation in RecordStore on '{$collection->getName()}' (" . implode(', ', $uk) . ').');
-				}
-			}
+			$keys = self::uniqueEntries($collection, $candidate->fields);
+			$this->validateUniqueEntries($record, $keys);
 		}
 
 		$read?->check($record, $expanded);
@@ -313,7 +312,7 @@ final class RecordStore implements RecordIndexInterface
 			$record->installState($candidate);
 		}
 		if ($needsIndex) {
-			$this->index($record);
+			$this->index($record, $keys);
 		}
 
 		return $record;
@@ -346,12 +345,9 @@ final class RecordStore implements RecordIndexInterface
 		$oid = spl_object_id($record);
 		$collectionId = $this->collectionId($record->collection);
 		if ($downgradeFullSlices) {
-			$entry = $this->indexedKeysByOid[$oid] ?? null;
-			if ($entry !== null) {
-				foreach ($entry['secondary'] as $spec => $encoded) {
-					if (($this->sliceCoverage[$collectionId][$spec][$encoded] ?? null) === RelationCoverage::Full) {
-						$this->setCoverage($collectionId, $spec, $encoded, RelationCoverage::Unknown);
-					}
+			foreach ($this->secondaryKeysByOid[$oid] ?? [] as $spec => $encoded) {
+				if (($this->sliceCoverage[$collectionId][$spec][$encoded] ?? null) === RelationCoverage::Full) {
+					$this->setCoverage($collectionId, $spec, $encoded, RelationCoverage::Unknown);
 				}
 			}
 		}
@@ -371,7 +367,7 @@ final class RecordStore implements RecordIndexInterface
 	 */
 	public function findMatchingUnique(CollectionInterface $collection, array $fieldMap): ?Record
 	{
-		return $this->findByAnyUniqueKey($collection, expandFieldAliases($collection, $fieldMap));
+		return $this->findByAnyUniqueKey($collection, self::uniqueEntries($collection, expandFieldAliases($collection, $fieldMap)));
 	}
 
 	public function followPath(Record $owner, array $links): array
@@ -603,9 +599,9 @@ final class RecordStore implements RecordIndexInterface
 				continue;
 			}
 			$encoded = self::encodeTuple($tuple);
-			$position = $this->indexedKeysByOid[$oid]['position'];
+			$position = $this->positions[$oid];
 			$this->secondaryIndexes[$collectionId][$spec][$encoded][$position] = $record;
-			$this->indexedKeysByOid[$oid]['secondary'][$spec] = $encoded;
+			$this->secondaryKeysByOid[$oid][$spec] = $encoded;
 		}
 
 		return $spec;
@@ -646,17 +642,39 @@ final class RecordStore implements RecordIndexInterface
 		}
 	}
 
-	/** @param array<string, mixed> $fields */
-	private function findByAnyUniqueKey(CollectionInterface $collection, array $fields): ?Record
+	/** @return array<string, string> Canonical key specification to encoded tuple. */
+	private static function uniqueEntries(CollectionInterface $collection, array $fields): array
+	{
+		$entries = [];
+		foreach ($collection->getUniqueKeys() as $key) {
+			$tuple = extractKeyTuple($key, $fields);
+			if ($tuple !== null) {
+				$entries[self::fieldSpec($collection, $key)] = self::encodeTuple($tuple);
+			}
+		}
+
+		return $entries;
+	}
+
+	private function validateUniqueEntries(Record $record, array $entries): void
+	{
+		$id = spl_object_id($record->collection);
+		foreach ($entries as $spec => $encoded) {
+			$existing = $this->uniqueIndexes[$id][$spec][$encoded] ?? null;
+			if ($existing !== null && $existing !== $record) {
+				$fields = str_replace("\0", ', ', $spec);
+
+				throw new RuntimeException("Unique key violation in RecordStore on '{$record->collection->getName()}' ({$fields}).");
+			}
+		}
+	}
+
+	private function findByAnyUniqueKey(CollectionInterface $collection, array $entries): ?Record
 	{
 		$found = null;
-
-		foreach ($collection->getUniqueKeys() as $uk) {
-			$tuple = extractKeyTuple($uk, $fields);
-			if ($tuple === null) {
-				continue;
-			}
-			$candidate = $this->findUnique($collection, $uk, $tuple);
+		$id = spl_object_id($collection);
+		foreach ($entries as $spec => $encoded) {
+			$candidate = $this->uniqueIndexes[$id][$spec][$encoded] ?? null;
 			if ($candidate !== null) {
 				if ($found !== null && $found !== $candidate) {
 					throw new RuntimeException("Ambiguous unique key match on '{$collection->getName()}'.");
@@ -668,36 +686,26 @@ final class RecordStore implements RecordIndexInterface
 		return $found;
 	}
 
-	private function index(Record $record): void
+	private function index(Record $record, ?array $uniqueEntries = null): void
 	{
 		$col = $record->collection;
 		$collectionId = $this->collectionId($col);
 		$oid = spl_object_id($record);
+		if ($uniqueEntries === null) {
+			$uniqueEntries = self::uniqueEntries($col, $record->fields());
+			$this->validateUniqueEntries($record, $uniqueEntries);
+		}
 		// A changed tuple keeps its place in the collection. Rebuilds visit records in that same order.
-		$position = $this->indexedKeysByOid[$oid]['position'] ?? $this->nextPosition++;
+		$position = $this->positions[$oid] ?? $this->nextPosition++;
 		$this->deindex($record);
 		if (! isset($this->records[$collectionId][$oid])) {
-			$this->journal?->beforeAppend($oid, function () use ($collectionId, $oid): void {
-				unset($this->records[$collectionId][$oid]);
-			});
+			$this->journal?->beforeAppend($oid, $collectionId);
 			$this->records[$collectionId][$oid] = $record;
 		}
 		$this->seedDeclaredIndexes($col);
 
-		$uniqueEntries = [];
-		foreach ($col->getUniqueKeys() as $uk) {
-			$tuple = $record->scalarTuple($uk);
-			if ($tuple === null) {
-				continue;
-			}
-			$spec = self::fieldSpec($col, $uk);
-			$encoded = self::encodeTuple($tuple);
-			$existing = $this->uniqueIndexes[$collectionId][$spec][$encoded] ?? null;
-			if ($existing !== null && $existing !== $record) {
-				throw new RuntimeException("Unique key violation in RecordStore on '{$col->getName()}' (" . implode(', ', $uk) . ').');
-			}
+		foreach ($uniqueEntries as $spec => $encoded) {
 			$this->uniqueIndexes[$collectionId][$spec][$encoded] = $record;
-			$uniqueEntries[$spec] = $encoded;
 		}
 
 		$secondaryEntries = [];
@@ -715,37 +723,36 @@ final class RecordStore implements RecordIndexInterface
 			$secondaryEntries[$spec] = $encoded;
 		}
 
-		$this->indexedKeysByOid[$oid] = [
-			'position' => $position,
-			'unique' => $uniqueEntries,
-			'secondary' => $secondaryEntries,
-		];
+		$this->positions[$oid] = $position;
+		$this->uniqueKeysByOid[$oid] = $uniqueEntries;
+		if ($secondaryEntries !== []) {
+			$this->secondaryKeysByOid[$oid] = $secondaryEntries;
+		}
 	}
 
 	private function deindex(Record $record): void
 	{
 		$oid = spl_object_id($record);
-		$entry = $this->indexedKeysByOid[$oid] ?? null;
-		if ($entry === null) {
+		if (! isset($this->positions[$oid])) {
 			return;
 		}
 
 		$collectionId = $this->collectionId($record->collection);
-		foreach ($entry['unique'] as $spec => $encoded) {
+		foreach ($this->uniqueKeysByOid[$oid] as $spec => $encoded) {
 			if (($this->uniqueIndexes[$collectionId][$spec][$encoded] ?? null) === $record) {
 				unset($this->uniqueIndexes[$collectionId][$spec][$encoded]);
 			}
 		}
 
-		foreach ($entry['secondary'] as $spec => $encoded) {
-			unset($this->secondaryIndexes[$collectionId][$spec][$encoded][$entry['position']]);
+		foreach ($this->secondaryKeysByOid[$oid] ?? [] as $spec => $encoded) {
+			unset($this->secondaryIndexes[$collectionId][$spec][$encoded][$this->positions[$oid]]);
 			if (($this->secondaryIndexes[$collectionId][$spec][$encoded] ?? []) === []) {
 				unset($this->secondaryIndexes[$collectionId][$spec][$encoded]);
 				unset($this->unorderedSlices[$collectionId][$spec][$encoded]);
 			}
 		}
 
-		unset($this->indexedKeysByOid[$oid]);
+		unset($this->positions[$oid], $this->uniqueKeysByOid[$oid], $this->secondaryKeysByOid[$oid]);
 	}
 
 	/** @param list<int|string> $values */

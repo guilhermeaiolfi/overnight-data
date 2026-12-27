@@ -46,7 +46,9 @@ final class RelationOutputProcessor
 				if (is_array($item)) {
 					[$fields, $extras] = $root->getFetchMapping()->splitValues($root, $root->extractRow($item));
 					$record = $root->read->add($root->getCollection(), $fields);
-					$record->setContext($root->context, ['extras' => $extras]);
+					if ($extras !== []) {
+						$record->setContext($root->context(), ['extras' => $extras]);
+					}
 				}
 				$row = $this->projectLevelRecord($root, $record, projectScalars: true, promotionParent: 'root');
 				if ($fetched !== null) {
@@ -57,6 +59,7 @@ final class RelationOutputProcessor
 			}
 		} finally {
 			$this->sharedSources = $this->lastLeaf = [];
+			$root->releaseSelections();
 		}
 	}
 
@@ -126,7 +129,7 @@ final class RelationOutputProcessor
 		Record|array $item,
 	): array {
 		$record = is_array($item) ? $item['target'] : $item;
-		if (($projection = $record->context($branch->context)['projection'] ?? null) !== null) {
+		if (($projection = $record->context($branch->context())['projection'] ?? null) !== null) {
 			return ['public' => $projection, 'fetched' => null];
 		}
 

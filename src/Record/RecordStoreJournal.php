@@ -13,14 +13,18 @@ use WeakMap;
 /** @internal First changes in one atomic scope, in mutation order. */
 final class RecordStoreJournal
 {
-	/** @var WeakMap<object, array<int, array{Record, ?array}>>|null */
-	private ?WeakMap $contexts = null;
+	/** @var array<int, WeakMap<object, array|false>> One undo map per record, even with many DTOs. */
+	private array $contexts = [];
+
+	/** @var array<int, Record> */
+	private array $contextRecords = [];
 
 	public function rememberContext(Record $record, object $owner): void
 	{
-		$this->contexts ??= new WeakMap();
-		$this->contexts[$owner] ??= [];
-		$this->contexts[$owner][spl_object_id($record)] ??= [$record, $record->context($owner)];
+		$id = spl_object_id($record);
+		$this->contextRecords[$id] = $record;
+		$this->contexts[$id] ??= new WeakMap();
+		$this->contexts[$id][$owner] ??= $record->context($owner) ?? false;
 	}
 
 	/** @var array<int, Record> First touched records in this scope, keyed by spl_object_id. */
@@ -29,7 +33,7 @@ final class RecordStoreJournal
 	/** @var array<int, SharedState> Original SharedState for each touched record. */
 	private array $recordStates = [];
 
-	/** @var array<string, Closure(): void> */
+	/** @var array<int|string, int|Closure(): void> Integer entries map an appended record ID to its collection ID. */
 	private array $undo = [];
 
 	/** @var array<string, array{state: object, absorb: Closure, rollback: Closure}> */
@@ -65,10 +69,9 @@ final class RecordStoreJournal
 		}
 	}
 
-	/** @param Closure(): void $undo */
-	public function beforeAppend(int $recordId, Closure $undo): void
+	public function beforeAppend(int $recordId, int $collectionId): void
 	{
-		$this->undo["add:$recordId"] ??= $undo;
+		$this->undo[$recordId] ??= $collectionId;
 	}
 
 	/**
@@ -97,10 +100,15 @@ final class RecordStoreJournal
 
 	public function absorb(self $child): void
 	{
-		if ($child->contexts !== null) {
-			$this->contexts ??= new WeakMap();
-			foreach ($child->contexts as $owner => $entries) {
-				$this->contexts[$owner] = ($this->contexts[$owner] ?? []) + $entries;
+		$this->contextRecords += $child->contextRecords;
+		foreach ($child->contexts as $id => $owners) {
+			if (! isset($this->contexts[$id])) {
+				$this->contexts[$id] = $owners;
+
+				continue;
+			}
+			foreach ($owners as $owner => $previous) {
+				$this->contexts[$id][$owner] ??= $previous;
 			}
 		}
 		// Union keeps the parent's earlier snapshots and appends new ones in child order.
@@ -116,11 +124,11 @@ final class RecordStoreJournal
 		}
 	}
 
-	public function rollback(): void
+	public function rollback(array &$collections): void
 	{
-		foreach ($this->contexts ?? [] as $owner => $entries) {
-			foreach ($entries as [$record, $previous]) {
-				$record->setContext($owner, $previous);
+		foreach ($this->contexts as $id => $owners) {
+			foreach ($owners as $owner => $previous) {
+				$this->contextRecords[$id]->setContext($owner, $previous === false ? null : $previous);
 			}
 		}
 		foreach (array_reverse($this->participants) as $entry) {
@@ -129,8 +137,12 @@ final class RecordStoreJournal
 		foreach ($this->records as $id => $record) {
 			$record->installState($this->recordStates[$id]);
 		}
-		foreach (array_reverse($this->undo) as $restore) {
-			$restore();
+		foreach (array_reverse($this->undo, true) as $id => $restore) {
+			if (is_int($restore)) {
+				unset($collections[$restore][$id]);
+			} else {
+				$restore();
+			}
 		}
 	}
 }

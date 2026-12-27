@@ -116,7 +116,7 @@ final class Load extends LoadBranch
 	{
 		$items = [];
 		if ($this->first->next === null) {
-			$items = $owner->context($this->context)['members'] ?? [];
+			$items = $owner->context($this->context())['members'] ?? [];
 		} else {
 			$this->first->collect($owner, $items);
 		}
@@ -126,7 +126,7 @@ final class Load extends LoadBranch
 
 	private function collect(Record $owner, array &$items, array $sources = [], ?string $identity = null, array $expressions = []): void
 	{
-		foreach ($owner->context($this->context)['members'] ?? [] as $id => $record) {
+		foreach ($owner->context($this->context())['members'] ?? [] as $id => $record) {
 			if ($this->next === null) {
 				$key = $identity === null ? $id : $identity . '/' . $id;
 				$items[$key] = $identity === null ? $record : ['target' => $record, 'identity' => $key, 'sources' => $sources, 'expressions' => $expressions];
@@ -144,7 +144,7 @@ final class Load extends LoadBranch
 				$items,
 				$sources + [$this->sourceKey => $record],
 				($identity ?? '') . '/' . $id,
-				$expressions + ($record->context($this->context)['expressions'] ?? []),
+				$expressions + ($record->context($this->context())['expressions'] ?? []),
 			);
 		}
 	}
@@ -231,7 +231,7 @@ final class Load extends LoadBranch
 	private function attach(Record $owner, Record $target): void
 	{
 		$id = spl_object_id($target);
-		$members = $owner->context($this->context)['members'] ?? [];
+		$members = $owner->context($this->context())['members'] ?? [];
 		if (isset($members[$id])) {
 			return;
 		}
@@ -240,7 +240,7 @@ final class Load extends LoadBranch
 			throw new RelationLoaderException("Multiple records match singular relation '{$this->label()}'.");
 		}
 		unset($members);
-		$owner->appendMember($this->context, $this->register($target));
+		$owner->appendMember($this->context(), $this->register($target));
 	}
 
 	private function assertMatch(RelationKeyPairing $keys, array $left, array $right): void
@@ -274,7 +274,7 @@ final class Load extends LoadBranch
 			return $reported;
 		}
 		if ($this->next !== null) {
-			foreach ($owner->context($this->context)['members'] ?? [] as $item) {
+			foreach ($owner->context($this->context())['members'] ?? [] as $item) {
 				$next = $this->next->coverage($item);
 				if ($next !== RelationLoadKnowledge::Full) {
 					return $next;

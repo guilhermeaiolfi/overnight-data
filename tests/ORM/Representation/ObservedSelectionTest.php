@@ -18,6 +18,7 @@ use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 use stdClass;
+use WeakReference;
 
 final class ObservedSelectionTest extends TestCase
 {
@@ -67,6 +68,42 @@ final class ObservedSelectionTest extends TestCase
 		self::assertSame([14], array_column($page->images, 'id'));
 		self::assertSame($baseline['latestImage']['members'], $tracker->trackedOf($all)->relationBaselines['latestImage']['members']);
 		self::assertNull($empty->latestImage);
+	}
+
+	public function testRepeatedReadsReleaseTheirDtoContextsWhileTheSessionStaysAlive(): void
+	{
+		[$session, $posts, $images] = $this->fixture();
+		$query = $session->query($posts)->select('id');
+		$query->images->select('id', 'caption');
+		$query->to(stdClass::class)->writable($session);
+		$store = $session->records();
+		$held = $query->fetchOne(1);
+		$record = $session->representations->recordOf($held);
+		$members = $record->read('images', $held);
+		for ($pass = 0; $pass < 10; ++$pass) {
+			$dto = null;
+
+			try {
+				$store->atomic(function () use (&$dto, $query, $pass): void {
+					$dto = $query->fetchOne(1);
+					if ($pass % 2) {
+						throw new RuntimeException('abort');
+					}
+				});
+			} catch (RuntimeException $error) {
+				self::assertSame('abort', $error->getMessage());
+				self::assertNull($record->context($dto));
+				unset($error);
+			}
+			$weak = WeakReference::create($dto);
+			$child = WeakReference::create($dto->images[0]);
+			unset($dto);
+			gc_collect_cycles();
+			self::assertNull($weak->get());
+			self::assertNull($child->get());
+		}
+		self::assertSame($members, $record->read('images', $held));
+		self::assertCount(3, $store->recordsOf($images));
 	}
 
 	public function testUnselectedPathCannotReadAnotherContextOrAnImplicitField(): void
