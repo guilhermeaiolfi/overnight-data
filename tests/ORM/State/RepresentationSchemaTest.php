@@ -10,9 +10,11 @@ use function ON\Data\Query\x;
 use ON\Data\Schema\Exception\InvalidSchemaException;
 use ON\Data\Schema\ExpressionNode;
 use ON\Data\Schema\FieldNode;
+use ON\Data\Schema\ObjectSelection;
 use ON\Data\Schema\RelationNode;
 use ON\Data\Schema\RepresentationFieldRole;
 use ON\Data\Schema\RepresentationSchema;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Tests\ON\Data\ORM\Support\OrmFixture;
 
@@ -279,25 +281,44 @@ final class RepresentationSchemaTest extends TestCase
 		self::assertTrue($copy->hasField('details.email'));
 	}
 
-	public function testFlatLiteralDottedKeyConflictsWithGroupedLeafInEitherOrder(): void
+	public function testRejectedGroupEditLeavesTheSchemaReadable(): void
+	{
+		$schema = new RepresentationSchema($this->users());
+		$group = new ObjectSelection('details', 'name');
+		$schema->addSelection($group);
+		$field = $schema->getField('details.name');
+
+		try {
+			$schema->addSelection($group);
+			self::fail('A duplicate child must be rejected.');
+		} catch (InvalidSchemaException) {
+			self::assertSame(['name' => $field], $schema->getNodes()['details']->children);
+		}
+	}
+
+	#[TestWith([['details', 'name']])]
+	#[TestWith([['details', 'name', 'display']])]
+	public function testFlatLiteralDottedKeyConflictsWithGroupedPathInEitherOrder(array $segments): void
 	{
 		$users = $this->users();
+		$grouped = new FieldNode(implode('.', $segments), $users, 'email');
 
 		$flatFirst = new RepresentationSchema($users);
 		$flatFirst->insert(new FieldNode('details.name', $users, 'name'));
 
 		try {
-			$flatFirst->insert(new FieldNode('details.name', $users, 'email'), ['details', 'name']);
-			self::fail('Grouped leaf must not shadow an existing flat literal dotted path.');
+			$flatFirst->insert($grouped, $segments);
+			self::fail('A group or leaf must not shadow an existing flat literal dotted path.');
 		} catch (InvalidSchemaException $error) {
 			self::assertStringContainsString('details.name', $error->getMessage());
+			self::assertSame(['details.name'], $flatFirst->getPaths());
 		}
 
 		$groupFirst = new RepresentationSchema($users);
-		$groupFirst->insert(new FieldNode('details.name', $users, 'name'), ['details', 'name']);
+		$groupFirst->insert($grouped, $segments);
 		$this->expectException(InvalidSchemaException::class);
 		$this->expectExceptionMessage('details.name');
-		$groupFirst->insert(new FieldNode('details.name', $users, 'email'));
+		$groupFirst->insert(new FieldNode('details.name', $users, 'name'));
 	}
 
 	public function testRejectsConflictingSourceCollectionsAtSamePath(): void

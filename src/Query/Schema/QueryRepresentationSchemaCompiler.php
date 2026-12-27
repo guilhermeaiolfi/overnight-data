@@ -227,8 +227,8 @@ final class QueryRepresentationSchemaCompiler
 	/** @param non-empty-list<string>|null $segments */
 	private function insertField(RepresentationSchema $schema, FieldNode $field, ?array $segments = null): void
 	{
-		if ($segments === null && ! isset($schema->getGroupedPaths()[$field->getPath()])) {
-			$existing = $schema->getBindings()[$field->getPath()] ?? null;
+		if ($segments === null) {
+			$existing = $schema->findDirectField($field->getPath());
 			if ($existing instanceof FieldNode
 				&& $existing->getCollection() === $field->getCollection()
 				&& $existing->getSourcePath() === $field->getSourcePath()

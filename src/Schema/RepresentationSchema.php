@@ -271,11 +271,12 @@ final class RepresentationSchema implements RepresentationNode
 		}
 		if ($node instanceof ObjectNode) {
 			$prefix = $segments ?? [$node->getPath()];
-			$this->descend($prefix);
+			if ($node->children === []) {
+				$this->descend($prefix);
+			}
 			foreach ($node->children as $name => $child) {
 				$this->insert($child, [...$prefix, $name]);
 			}
-			$this->bindings = $this->groupedPaths = $this->sourcesCache = $this->fieldBindings = null;
 
 			return;
 		}
@@ -320,6 +321,14 @@ final class RepresentationSchema implements RepresentationNode
 	public function addField(FieldNode $fieldSchema): void
 	{
 		$this->insert($fieldSchema);
+	}
+
+	/** @internal Match a wildcard against a top-level field without indexing an unfinished projection. */
+	public function findDirectField(string $path): ?FieldNode
+	{
+		$node = $this->nodes[$path] ?? null;
+
+		return $node instanceof FieldNode ? $node : null;
 	}
 
 	public function hasField(string $path): bool
@@ -652,13 +661,21 @@ final class RepresentationSchema implements RepresentationNode
 	 */
 	private function &descend(array $segments): array
 	{
-		$cursor = &$this->nodes;
 		$prefix = '';
 		foreach ($segments as $i => $segment) {
 			if ($segment === '' || str_contains($segment, '.')) {
 				throw new InvalidSchemaException("Invalid presentation segment '{$segment}'.");
 			}
 			$prefix = $i === 0 ? $segment : $prefix . '.' . $segment;
+			if ($i > 0 && isset($this->nodes[$prefix])) {
+				throw new InvalidSchemaException("Representation schema already contains path '{$prefix}'.");
+			}
+		}
+
+		// Opening a group changes the tree even if a later child is rejected.
+		$this->bindings = $this->groupedPaths = $this->sourcesCache = $this->fieldBindings = null;
+		$cursor = &$this->nodes;
+		foreach ($segments as $i => $segment) {
 			if (! array_key_exists($segment, $cursor)) {
 				if ($i === 0) {
 					$member = ($this->origin ?? $this->collection)->resolveMember($segment);
@@ -668,25 +685,16 @@ final class RepresentationSchema implements RepresentationNode
 				}
 				$cursor[$segment] = [];
 			} elseif ($cursor[$segment] instanceof ObjectNode) {
-				$cursor[$segment] = self::unpackObject($cursor[$segment]);
+				$cursor[$segment] = $cursor[$segment]->children;
 			} elseif (! is_array($cursor[$segment])) {
+				$prefix = implode('.', array_slice($segments, 0, $i + 1));
+
 				throw new InvalidSchemaException("Conflicting dotted-key path '{$prefix}'.");
 			}
 			$cursor = &$cursor[$segment];
 		}
 
 		return $cursor;
-	}
-
-	/** @return array<string, mixed> */
-	private static function unpackObject(ObjectNode $object): array
-	{
-		$items = [];
-		foreach ($object->children as $name => $child) {
-			$items[$name] = $child instanceof ObjectNode ? self::unpackObject($child) : $child;
-		}
-
-		return $items;
 	}
 
 	private function index(): void
