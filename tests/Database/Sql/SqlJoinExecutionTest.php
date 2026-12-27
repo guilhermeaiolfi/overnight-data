@@ -1466,14 +1466,14 @@ final class SqlJoinExecutionTest extends TestCase
 			[
 				'name' => 'Ada',
 				'posts' => [
-					['title' => 'Hello'],
-					['title' => 'World'],
+					['id' => 1, 'title' => 'Hello'],
+					['id' => 2, 'title' => 'World'],
 				],
 			],
 			[
 				'name' => 'Grace',
 				'posts' => [
-					['title' => 'Graph'],
+					['id' => 3, 'title' => 'Graph'],
 				],
 			],
 			[

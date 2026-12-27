@@ -72,6 +72,11 @@ trait SelectionTaggableTrait
 		return $this->selections->hasPrefix($prefix);
 	}
 
+	private function hasActiveSelectionTags(): bool
+	{
+		return $this->selectionTagStack !== [];
+	}
+
 	/**
 	 * @return array{0: TagSet, 1: array<string, mixed>}
 	 */

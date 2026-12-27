@@ -17,6 +17,8 @@ use function ON\Data\Query\scalarInputs;
 use ON\Data\Query\SourceMap;
 use ON\Data\Query\Tag\QueryTags;
 use ON\Data\Query\Tag\TaggableItemTrait;
+use ON\Data\Schema\AbstractRelationNode;
+use ON\Data\Schema\RepresentationNodeInterface;
 use ON\Data\Schema\ValueNodeInterface;
 use ON\Database\Query\Tag\TagSet;
 
@@ -33,7 +35,7 @@ final readonly class SelectionItem
 	 * @param array<string, mixed> $meta
 	 */
 	public function __construct(
-		private ValueExpressionInterface|AliasedExpression|StarExpression|DeferredRef|ValueNodeInterface $expression,
+		private ValueExpressionInterface|AliasedExpression|StarExpression|DeferredRef|ValueNodeInterface|AbstractRelationNode $expression,
 		bool $default = false,
 		BackedEnum|string|array|TagSet|null $tags = null,
 		private array $meta = [],
@@ -43,13 +45,13 @@ final readonly class SelectionItem
 			: TagSet::of($default ? SelectionTag::DEFAULT : SelectionTag::USER);
 
 		try {
-			$this->selectionKey = $expression instanceof ValueNodeInterface ? $expression->getPath() : $expression->getSelectionKey();
+			$this->selectionKey = $expression instanceof RepresentationNodeInterface ? $expression->getPath() : $expression->getSelectionKey();
 		} catch (LogicException) {
 			$this->selectionKey = null;
 		}
 	}
 
-	public function getExpression(): ValueExpressionInterface|AliasedExpression|StarExpression|DeferredRef|ValueNodeInterface
+	public function getExpression(): ValueExpressionInterface|AliasedExpression|StarExpression|DeferredRef|ValueNodeInterface|AbstractRelationNode
 	{
 		return $this->expression;
 	}
@@ -87,17 +89,17 @@ final readonly class SelectionItem
 
 	public function getSelectionKey(): string
 	{
-		return $this->selectionKey ?? ($this->expression instanceof ValueNodeInterface ? $this->expression->getPath() : $this->expression->getSelectionKey());
+		return $this->selectionKey ?? ($this->expression instanceof RepresentationNodeInterface ? $this->expression->getPath() : $this->expression->getSelectionKey());
 	}
 
-	public function getProjectedExpression(?SourceMap $sources = null): ValueExpressionInterface|AliasedExpression|StarExpression|DeferredRef|ValueNodeInterface
+	public function getProjectedExpression(?SourceMap $sources = null): ValueExpressionInterface|AliasedExpression|StarExpression|DeferredRef|ValueNodeInterface|AbstractRelationNode
 	{
 		$expression = $this->expression;
 		if ($expression instanceof AliasedExpression) {
 			return $sources === null ? $expression : $expression->rebind($sources);
 		}
 
-		if ($expression instanceof ValueNodeInterface) {
+		if ($expression instanceof RepresentationNodeInterface) {
 			return $expression;
 		}
 
@@ -173,7 +175,7 @@ final readonly class SelectionItem
 		return new self($this->expression, tags: $this->tags, meta: array_merge($this->meta, $meta));
 	}
 
-	public function withExpression(ValueExpressionInterface|AliasedExpression|StarExpression|DeferredRef|ValueNodeInterface $expression): self
+	public function withExpression(ValueExpressionInterface|AliasedExpression|StarExpression|DeferredRef|ValueNodeInterface|AbstractRelationNode $expression): self
 	{
 		return new self($expression, tags: $this->tags, meta: $this->meta);
 	}

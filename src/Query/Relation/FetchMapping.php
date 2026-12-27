@@ -194,6 +194,12 @@ final class FetchMapping
 	): void {
 		$branch->setRepresentationSchema($schema);
 		$branch->setFetchMapping($this);
+		if ($this->isMapped($branch)) {
+			$query = $this->anchor($branch)->getQuery();
+			$queryId = spl_object_id($query);
+			$this->queries[$queryId] ??= $query;
+			$this->expressionsByQuery[$queryId] ??= [];
+		}
 
 		$itemPaths = [];
 		$fields = [];
@@ -278,11 +284,11 @@ final class FetchMapping
 		foreach ($this->queries as $queryId => $query) {
 			$expressions = $this->expressionsByQuery[$queryId] ?? [];
 
+			$query->getSelections()->clear();
 			if ($expressions === []) {
 				continue;
 			}
 
-			$query->getSelections()->clear();
 			$selects = [];
 
 			foreach ($expressions as $alias => $expression) {

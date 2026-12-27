@@ -1,0 +1,491 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tests\ON\Data\Query;
+
+use InvalidArgumentException;
+use ON\Data\Database\Exception\UnsupportedQueryException;
+use ON\Data\DataRuntime;
+use ON\Data\Definition\Definitions;
+use ON\Data\Definition\Registry;
+use ON\Data\Operation\OperationContext;
+use ON\Data\Policy\AbstractPolicy;
+use ON\Data\Policy\AllowAllPolicy;
+use ON\Data\Policy\Exception\AccessDeniedException;
+use ON\Data\Query\Exception\RelationSelectionException;
+use ON\Data\Schema\Computed;
+use ON\Data\Schema\Exception\InvalidSchemaException;
+use ON\Data\Schema\ObjectSelection;
+use ON\Data\Schema\SelectionContext;
+use ON\Data\Schema\SelectionInterface;
+use ON\Database\Database;
+use PDO;
+use PDOStatement;
+use PHPUnit\Framework\Attributes\RequiresPhpExtension;
+use PHPUnit\Framework\TestCase;
+use stdClass;
+use Throwable;
+
+#[RequiresPhpExtension('pdo_sqlite')]
+final class FluentSelectionTest extends TestCase
+{
+	public function testFluentSelectionWrapperSupportsAliasesTagsMetaAndCopyRemovalOnRootAndRelation(): void
+	{
+		[$db, $registry] = $this->makeBlogDatabase();
+		$runtime = DataRuntime::fromDatabase($db);
+		$users = $runtime->query($registry->getCollection('users'));
+
+		$users->select(
+			'id',
+			new FluentFullName(),
+			$users->selection(new FluentFullName(' - '))->as('display')->tag('profile')->meta(['slot' => 'header']),
+			$users->selection('email', 'phone')->tag('contact'),
+			$users->selection(new FluentAuditFields())->tag('audit'),
+		)->orderBy($users->id->asc());
+
+		$users->posts
+			->select('id')
+			->select($users->posts->selection('title')->tag('summary'))
+			->orderBy($users->posts->id->asc());
+
+		self::assertSame([
+			'id' => 1,
+			'fullName' => 'Ada Lovelace',
+			'display' => 'Ada - Lovelace',
+			'email' => 'ada@example.com',
+			'phone' => null,
+			'createdAt' => '2026-01-10',
+			'updatedAt' => '2026-02-15',
+			'posts' => [
+				['id' => 10, 'title' => 'Hello'],
+				['id' => 11, 'title' => 'World'],
+			],
+		], $users->fetchOne(1));
+
+		self::assertTrue($users->hasSelectionTag('profile'));
+		self::assertTrue($users->hasSelectionTag('audit'));
+		self::assertSame(['slot' => 'header'], $users->getSelections()->getByTag('profile')[0]->getMeta());
+
+		$compact = $users->copy()->withoutSelectionTag('audit', 'contact');
+		$compact->posts->withoutSelectionTag('summary');
+
+		self::assertSame([
+			'id' => 1,
+			'fullName' => 'Ada Lovelace',
+			'display' => 'Ada - Lovelace',
+			'posts' => [
+				['id' => 10],
+				['id' => 11],
+			],
+		], $compact->fetchOne(1));
+
+		// Original query remains untouched
+		self::assertTrue($users->hasSelectionTag('audit'));
+		self::assertTrue($users->posts->hasSelectionTag('summary'));
+	}
+
+	public function testSelectionWrapperValidationAndNoNamedVariadicOverrides(): void
+	{
+		[$db, $registry] = $this->makeBlogDatabase();
+		$runtime = DataRuntime::fromDatabase($db);
+		$users = $runtime->query($registry->getCollection('users'));
+		$other = $runtime->query($registry->getCollection('users'));
+
+		// Named variadic overrides rejected on both select() and selection()
+		$this->assertThrows(InvalidArgumentException::class, static fn () => $users->select(display: new FluentFullName()));
+		$this->assertThrows(InvalidArgumentException::class, static fn () => $users->selection(display: 'firstName'));
+		$this->assertThrows(InvalidArgumentException::class, static fn () => $users->posts->select(headline: 'title'));
+		$this->assertThrows(InvalidArgumentException::class, static fn () => $users->posts->selection(headline: 'title'));
+
+		// Aliasing a multi-item wrapper rejected
+		$this->assertThrows(InvalidArgumentException::class, static fn () => $users->selection('email', 'phone')->as('contact'));
+
+		// Foreign query wrapper rejected
+		$this->assertThrows(InvalidArgumentException::class, static fn () => $users->select($other->selection('id')));
+
+		// Atomic failure: invalid aliased multi-output leaves existing selections unchanged
+		$users->select('id');
+		$this->assertThrows(
+			InvalidSchemaException::class,
+			static fn () => $users->select('email', $users->selection(new FluentAuditFields())->as('audit')),
+		);
+		self::assertSame(['id'], $users->projection()->getPublicScalarPaths());
+
+		// Aliasing zero-output selection rejected atomically
+		$this->assertThrows(
+			InvalidSchemaException::class,
+			static fn () => $users->select('email', $users->selection(new FluentOptionalPhone(false))->as('phone')),
+		);
+		self::assertSame(['id'], $users->projection()->getPublicScalarPaths());
+	}
+
+	public function testReselectReplacesSelectionsWhilePreservingConstraintsOnRootAndRelation(): void
+	{
+		[$db, $registry] = $this->makeBlogDatabase();
+		$runtime = DataRuntime::fromDatabase($db);
+		$users = $runtime->query($registry->getCollection('users'));
+
+		$users->where($users->id->eq(1))->select('id', 'firstName');
+		$users->posts
+			->where($users->posts->published->eq(true))
+			->orderBy($users->posts->id->desc())
+			->limit(1)
+			->select('id')
+			->select('title');
+
+		self::assertSame([
+			[
+				'id' => 1,
+				'firstName' => 'Ada',
+				'posts' => [['id' => 10, 'title' => 'Hello']],
+			],
+		], $users->fetchAll());
+
+		$users->reselect('email');
+		$users->posts->reselect('title');
+
+		self::assertSame([
+			[
+				'email' => 'ada@example.com',
+				'posts' => [['title' => 'Hello']],
+			],
+		], $users->fetchAll());
+		self::assertCount(1, $users->getConditions());
+		self::assertCount(1, $users->posts->getConditions());
+		self::assertSame(1, $users->posts->getLimit());
+	}
+
+	public function testBareRelationRefRetainsDefaultStarWhileSoloRelationSelectionSelectsOnlyThatRelation(): void
+	{
+		[$db, $registry] = $this->makeBlogDatabase();
+		$runtime = DataRuntime::fromDatabase($db);
+		$postsCol = $registry->getCollection('posts');
+
+		$bare = $runtime->query($postsCol);
+		$bare->select($bare->author);
+		$bareRow = $bare->fetchOne(10);
+		self::assertArrayHasKey('id', $bareRow);
+		self::assertArrayHasKey('title', $bareRow);
+		self::assertArrayHasKey('author', $bareRow);
+		self::assertSame('Ada', $bareRow['author']['firstName']);
+
+		$solo = $runtime->query($postsCol);
+		$solo->select(new FluentAuthorSummary());
+		self::assertSame([
+			'author' => ['id' => 1, 'display' => 'Ada Lovelace'],
+		], $solo->fetchOne(10));
+	}
+
+	public function testZeroOutputProjectionsPreserveRowCardinalityWithoutWideningStar(): void
+	{
+		$pdo = new class ('sqlite::memory:') extends PDO {
+			/** @var list<string> */
+			public array $statements = [];
+
+			public function prepare(string $query, array $options = []): PDOStatement|false
+			{
+				$this->statements[] = $query;
+
+				return parent::prepare($query, $options);
+			}
+		};
+		[$db, $registry] = $this->makeBlogDatabase($pdo);
+		$runtime = DataRuntime::fromDatabase($db);
+		$usersCol = $registry->getCollection('users');
+
+		// Detached zero-output root query
+		$query = $runtime->query($usersCol)->select(new FluentOptionalPhone(false));
+		$pdo->statements = [];
+		self::assertSame([[], []], $query->fetchAll());
+		self::assertSame([], $query->fetchOne(1));
+		self::assertSame([[], []], iterator_to_array($query->iterate(), false));
+		foreach ($pdo->statements as $sql) {
+			self::assertStringNotContainsString('*', $sql);
+			self::assertStringContainsString('__empty', $sql);
+		}
+
+		// Reopening resolved empty projection
+		$emptySchema = $query->projection();
+		self::assertSame([], array_keys($emptySchema->getNodes()));
+		self::assertSame([[], []], $runtime->query($emptySchema)->fetchAll());
+
+		// Removing the last tagged selection never widens to *
+		$tagged = $runtime->query($usersCol);
+		$tagged->select($tagged->selection('email')->tag('only'));
+		$tagged->withoutSelectionTag('only');
+		$pdo->statements = [];
+		self::assertSame([[], []], $tagged->fetchAll());
+		foreach ($pdo->statements as $sql) {
+			self::assertStringNotContainsString('*', $sql);
+		}
+
+		// Writable zero-output read fetches private PK identity and attaches empty objects
+		$session = $runtime->session();
+		$pdo->statements = [];
+		$writable = $runtime->query($usersCol);
+		$writable->select(new FluentOptionalPhone(false))->orderBy($writable->id->asc());
+		$list = $writable->to(stdClass::class)->writable($session)->fetchAll();
+		self::assertCount(2, $list);
+		self::assertSame([], get_object_vars($list[0]));
+		self::assertSame(1, $session->representations->recordOf($list[0])->get('id'));
+		self::assertSame(2, $session->representations->recordOf($list[1])->get('id'));
+		foreach ($pdo->statements as $sql) {
+			self::assertStringNotContainsString('*', $sql);
+		}
+
+		// Zero-output on relation preserves matching child rows as empty arrays
+		$withEmptyPosts = $runtime->query($usersCol)->select('id');
+		$withEmptyPosts->posts->select(new FluentOptionalPhone(false));
+		self::assertSame(['id' => 1, 'posts' => [[], []]], $withEmptyPosts->fetchOne(1));
+
+		// Keyless collection with empty ObjectSelection preserves rows without PK
+		$defs = new Definitions();
+		$logs = $defs->collection('logs');
+		$logs->field('message', 'string');
+		$logRegistry = $defs->build();
+		$db->sql('CREATE TABLE logs (message TEXT)');
+		$db->sql("INSERT INTO logs VALUES ('a'), ('b')");
+		$logRows = $runtime->query($logRegistry->getCollection('logs'))
+			->select(new ObjectSelection('meta'))
+			->fetchAll();
+		self::assertSame([['meta' => []], ['meta' => []]], $logRows);
+	}
+
+	public function testRelationContributionsPreserveConstraintsCombineCompatiblyAndSupportTagRemovalAndPolicies(): void
+	{
+		[$db, $registry] = $this->makeBlogDatabase(withPolicies: true);
+		$postsCol = $registry->getCollection('posts');
+
+		$posts = DataRuntime::fromDatabase($db)->forUser((object) ['denyLastName' => false])->query($postsCol);
+		$posts->author->select('email')->where($posts->author->id->eq(1));
+		$posts->select(
+			'title',
+			$posts->selection(new FluentAuthorSummary())->tag('card'),
+			$posts->selection(new FluentAuthorEmail())->tag('contact'),
+		);
+
+		// Authored query's author ref was NOT mutated with AuthorSummary's id/display
+		self::assertSame(['email'], array_map(
+			static fn ($item) => $item->getSelectionKey(),
+			$posts->author->getSelections()->getAll(),
+		));
+
+		// Combined result includes existing email + contributed id, display (and preserves author->where!)
+		self::assertSame([
+			'title' => 'Hello',
+			'author' => [
+				'email' => 'ada@example.com',
+				'id' => 1,
+				'display' => 'Ada Lovelace',
+			],
+		], $posts->fetchOne(10));
+
+		// Post 12 has author 2, filtered out by preserved author->where(id = 1)
+		self::assertSame([
+			'title' => 'Graph',
+			'author' => null,
+		], $posts->fetchOne(12));
+
+		// Removing 'card' on a copy drops AuthorSummary while keeping independent author->select('email')
+		$copy = $posts->copy()->withoutSelectionTag('card');
+		self::assertSame([
+			'title' => 'Hello',
+			'author' => ['email' => 'ada@example.com'],
+		], $copy->fetchOne(10));
+
+		// Authorization inspects contributed relation's private computed inputs BEFORE execution
+		$denied = DataRuntime::fromDatabase($db)->forUser((object) ['denyLastName' => true])->query($postsCol);
+		$denied->select('title', new FluentAuthorSummary());
+		$this->expectException(AccessDeniedException::class);
+		$denied->fetchOne(10);
+	}
+
+	public function testIncompatibleRelationContributionsAndAliasesAreRejectedAndDerivedSqlLabelsWork(): void
+	{
+		[$db, $registry] = $this->makeBlogDatabase();
+		$runtime = DataRuntime::fromDatabase($db);
+		$postsCol = $registry->getCollection('posts');
+
+		// Incompatible collision inside combined relation contributions
+		$colliding = $runtime->query($postsCol);
+		$colliding->author->select($colliding->author->email->as('display'));
+		$colliding->select('title', new FluentAuthorSummary());
+		$this->assertThrows(InvalidSchemaException::class, static fn () => $colliding->projection());
+
+		// Distinct alias rules preserved: literal author.name, details.code, authorId as author.code, forbidden title as author.description
+		$routed = $runtime->query($postsCol);
+		$routed->select(
+			$routed->author->firstName,
+			$routed->id->as('details.code'),
+			$routed->userId->as('author.code'),
+		);
+		self::assertSame([
+			'author.firstName' => 'Ada',
+			'details' => ['code' => 10],
+			'author' => ['code' => 1],
+		], $routed->fetchOne(10));
+
+		$forbidden = $runtime->query($postsCol);
+		$forbidden->select($forbidden->title->as('author.description'));
+		$this->assertThrows(RelationSelectionException::class, static fn () => $forbidden->projection());
+
+		// Derived SQL outputs: field-only ObjectSelection expands to SQL labels; ComputedNode & relations rejected
+		$inner = $runtime->query($postsCol)->select(new ObjectSelection('details', 'id', 'title'));
+		$outer = $runtime->query($inner->as('sub'));
+		$outer->orderBy($outer->field('details.id')->asc());
+		self::assertSame([
+			['details.id' => 10, 'details.title' => 'Hello'],
+			['details.id' => 11, 'details.title' => 'World'],
+			['details.id' => 12, 'details.title' => 'Graph'],
+		], $outer->fetchAll());
+
+		$withComputed = $runtime->query($registry->getCollection('users'))->select('id', new FluentFullName());
+		$this->assertThrows(UnsupportedQueryException::class, static fn () => $withComputed->as('u'));
+
+		$withRelation = $runtime->query($postsCol)->select('id', new FluentAuthorSummary());
+		$this->assertThrows(UnsupportedQueryException::class, static fn () => $withRelation->as('p'));
+
+		$emptyDerived = $runtime->query($postsCol)->select(new FluentOptionalPhone(false));
+		$this->assertThrows(UnsupportedQueryException::class, static fn () => $runtime->query($emptyDerived->as('e'))->fetchAll());
+	}
+
+	/** @param class-string<Throwable> $class */
+	private function assertThrows(string $class, callable $fn): void
+	{
+		try {
+			$fn();
+			self::fail("Expected {$class}.");
+		} catch (Throwable $error) {
+			self::assertInstanceOf($class, $error);
+		}
+	}
+
+	/** @return array{Database, Registry} */
+	private function makeBlogDatabase(?PDO $pdo = null, bool $withPolicies = false): array
+	{
+		$defs = new Definitions();
+		$users = $defs->collection('users')->primaryKey('id');
+		$users->field('id', 'int');
+		$users->field('firstName', 'string')->column('first_name');
+		$users->field('lastName', 'string')->column('last_name');
+		$users->field('email', 'string');
+		$users->field('phone', 'string')->nullable(true);
+		$users->field('createdAt', 'string')->column('created_at');
+		$users->field('updatedAt', 'string')->column('updated_at');
+
+		$posts = $defs->collection('posts')->primaryKey('id');
+		$posts->field('id', 'int');
+		$posts->field('userId', 'int')->column('user_id');
+		$posts->field('title', 'string');
+		$posts->field('published', 'bool');
+
+		if ($withPolicies) {
+			$users->policy(FluentUserPolicy::class);
+			$posts->policy(AllowAllPolicy::class);
+		}
+
+		$users->hasMany('posts', 'posts')->innerKey('id')->outerKey('userId');
+		$posts->belongsTo('author', 'users')->innerKey('userId')->outerKey('id');
+
+		$registry = $defs->build();
+		$db = $pdo !== null ? Database::fromPdo($pdo) : Database::sqliteMemory();
+		$db->sql('CREATE TABLE users (id INTEGER PRIMARY KEY, first_name TEXT, last_name TEXT, email TEXT, phone TEXT, created_at TEXT, updated_at TEXT)');
+		$db->sql('CREATE TABLE posts (id INTEGER PRIMARY KEY, user_id INTEGER, title TEXT, published INTEGER)');
+		$db->sql("INSERT INTO users VALUES (1, 'Ada', 'Lovelace', 'ada@example.com', NULL, '2026-01-10', '2026-02-15')");
+		$db->sql("INSERT INTO users VALUES (2, 'Grace', 'Hopper', 'grace@example.com', '555', '2026-01-11', '2026-02-16')");
+		$db->sql("INSERT INTO posts VALUES (10, 1, 'Hello', 1), (11, 1, 'World', 0), (12, 2, 'Graph', 1)");
+
+		return [$db, $registry];
+	}
+}
+
+final readonly class FluentFullName extends Computed
+{
+	public function __construct(private string $separator = ' ')
+	{
+	}
+
+	public function name(): string
+	{
+		return 'fullName';
+	}
+
+	public function inputs(): array
+	{
+		return ['firstName', 'lastName'];
+	}
+
+	public function get(array $values): string
+	{
+		return trim($values['firstName'] . $this->separator . $values['lastName']);
+	}
+}
+
+final readonly class FluentAuditFields implements SelectionInterface
+{
+	public function compile(SelectionContext $context): array
+	{
+		return [
+			$context->field('createdAt'),
+			$context->field('updatedAt'),
+		];
+	}
+}
+
+final readonly class FluentOptionalPhone implements SelectionInterface
+{
+	public function __construct(private bool $include)
+	{
+	}
+
+	public function compile(SelectionContext $context): array
+	{
+		return $this->include ? [$context->field('phone')] : [];
+	}
+}
+
+final readonly class FluentAuthorSummary implements SelectionInterface
+{
+	public function compile(SelectionContext $context): array
+	{
+		return [
+			$context->relation('author', [
+				'id',
+				'display' => new FluentFullName(),
+			]),
+		];
+	}
+}
+
+final readonly class FluentAuthorEmail implements SelectionInterface
+{
+	public function compile(SelectionContext $context): array
+	{
+		return [
+			$context->relation('author', ['email']),
+		];
+	}
+}
+
+final class FluentUserPolicy extends AbstractPolicy
+{
+	public function get(OperationContext $context): bool
+	{
+		return true;
+	}
+
+	public function list(OperationContext $context): bool
+	{
+		return true;
+	}
+
+	public function readableFields(OperationContext $context): array
+	{
+		$deny = is_object($context->user) && ($context->user->denyLastName ?? false);
+
+		return $deny
+			? ['id', 'firstName', 'email', 'phone', 'createdAt', 'updatedAt']
+			: ['id', 'firstName', 'lastName', 'email', 'phone', 'createdAt', 'updatedAt'];
+	}
+}

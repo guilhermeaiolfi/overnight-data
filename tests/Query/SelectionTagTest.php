@@ -54,7 +54,7 @@ final class SelectionTagTest extends TestCase
 	{
 		$query = $this->makeUsersQuery();
 
-		$query->selectTagged('on.internal.relation_key', $query->id);
+		$query->select($query->selection($query->id)->tag('on.internal.relation_key'));
 		$query->withSelectionTags('restapi.request', function (SelectQuery $q): void {
 			$q->withSelectionTags('restapi.request.public', function (SelectQuery $q): void {
 				$q->select($q->id, $q->name->as('display_name'));
@@ -108,10 +108,10 @@ final class SelectionTagTest extends TestCase
 		$rel = $query->relation('posts');
 		self::assertTrue($rel->hasDefaultSelection());
 
-		$rel->selectTagged('restapi.request.field', 'title');
+		$rel->select($rel->selection('title')->tag('restapi.request.field'));
 		self::assertFalse($rel->hasDefaultSelection());
 
-		$rel->selectTagged('on.internal.fk', 'user_id');
+		$rel->select($rel->selection('user_id')->tag('on.internal.fk'));
 		$items = $rel->getSelections()->getAll();
 		self::assertCount(2, $items);
 		self::assertSame(['restapi.request.field'], $items[0]->getTags());
@@ -129,7 +129,7 @@ final class SelectionTagTest extends TestCase
 	{
 		$query = $this->makeUsersQuery();
 		$shared = TagSet::of(['policy:visible', 'on.internal.fk']);
-		$query->selectTagged($shared, $query->id);
+		$query->select($query->selection($query->id)->tag($shared));
 
 		$item = $query->getSelections()->getAll()[0];
 		self::assertSame($shared, $item->getTagSet());
@@ -143,7 +143,7 @@ final class SelectionTagTest extends TestCase
 		self::assertSame(['policy:visible'], $query->getSelections()->getAll()[0]->getTags());
 
 		$this->expectException(InvalidArgumentException::class);
-		$query->selectTagged(TagSet::of('.invalid'), $query->name);
+		$query->select($query->selection($query->name)->tag(TagSet::of('.invalid')));
 	}
 
 	private function makeUsersQuery(): SelectQuery

@@ -312,7 +312,9 @@ final class LoadRuntime
 		$schema = $this->schema ?? throw LoadRuntimeException::schemaMissing();
 
 		$this->assertUniqueRootSelectionNames();
-		$this->rootBranch->requirePrimaryKey();
+		if ($this->rootBranch->getCollection()->hasPrimaryKey()) {
+			$this->rootBranch->requirePrimaryKey();
+		}
 		if ($knownBranch !== null) {
 			$this->branches[$knownBranch->selection->getPathKey()] = $knownBranch;
 		} else {

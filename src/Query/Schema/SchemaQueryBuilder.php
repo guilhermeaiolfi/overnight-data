@@ -151,7 +151,7 @@ final class SchemaQueryBuilder
 			$level->getSelections()->clear();
 			$level->load();
 		} elseif ($level instanceof SelectQuery) {
-			if ($schema->getRelationNodes() === []) {
+			if ($schema->getRelationNodes() === [] && ! $schema->isResolved()) {
 				throw new InvalidArgumentException('Cannot reopen a schema without a public projection.');
 			}
 			$level->getSelections()->clear();
@@ -166,9 +166,10 @@ final class SchemaQueryBuilder
 	/**
 	 * Convert one resolved value node into query selection items without rebuilding wrappers.
 	 *
-	 * @param list<ValueExpressionInterface|AliasedExpression|ValueNodeInterface> $selections
+	 * @internal
+	 * @param list<ValueExpressionInterface|AliasedExpression|ValueNodeInterface|AbstractRelationNode> $selections
 	 */
-	private static function appendNodeSelections(
+	public static function appendNodeSelections(
 		SelectQuery|RelationRef $level,
 		ValueNodeInterface $node,
 		array &$selections,
@@ -231,7 +232,7 @@ final class SchemaQueryBuilder
 
 	/**
 	 * @param non-empty-list<string> $segments
-	 * @param list<ValueExpressionInterface|AliasedExpression|ValueNodeInterface> $selections
+	 * @param list<ValueExpressionInterface|AliasedExpression|ValueNodeInterface|AbstractRelationNode> $selections
 	 */
 	private static function appendMixedObjectChild(
 		SelectQuery|RelationRef $level,

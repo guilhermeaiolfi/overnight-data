@@ -68,16 +68,16 @@ final class RelationFieldTest extends TestCase
 		self::assertSame(1, substr_count(implode(' ', $flat), 'sort_position'));
 		$pdo->statements = [];
 		$tags = $query->tags;
-		$tags->select('name', $tags->position->as('rank'), new ObjectSelection('details', 'position'));
+		$tags->reselect('name', $tags->position->as('rank'), new ObjectSelection('details', 'position'));
 		self::assertSame([['name' => 'PHP', 'rank' => 1, 'details' => ['position' => 1]]], $query->fetchOne(1)['tags']);
 		self::assertSame($flat, $pdo->statements);
 		$pdo->statements = [];
-		$tags->select('name');
+		$tags->reselect('name');
 		$query->fetchOne(1);
 		self::assertStringNotContainsString('sort_position', implode(' ', $pdo->statements));
 		foreach (['@', 'membership'] as $key) {
 			$pdo->statements = [];
-			$query->tags->select('name', new ObjectSelection($key, 'position'));
+			$query->tags->reselect('name', new ObjectSelection($key, 'position'));
 			self::assertSame([['name' => 'PHP', $key => ['position' => 1]]], $query->fetchOne(1)['tags']);
 			self::assertSame($flat, $pdo->statements);
 		}
@@ -130,7 +130,7 @@ final class RelationFieldTest extends TestCase
 		$runtime = DataRuntime::fromDatabase($db);
 		$query = $runtime->query($schema);
 		$query->select('authorId');
-		$query->tags->select('position');
+		$query->tags->reselect('position');
 		$edited = $query->fetchOne(1);
 		self::assertSame(20, $edited['authorId']);
 		self::assertSame([['position' => 1, 'creator' => ['label' => 'Creator']]], $edited['tags']);
@@ -410,7 +410,7 @@ final class RelationFieldTest extends TestCase
 		self::assertSame($tracked, $session->representations->trackedOf($post->tags[0]));
 		self::assertSame($baseline, $tracked->fieldBaseline);
 		self::assertSame(1, $link->get('position'));
-		$query->tags->creator->select('name');
+		$query->tags->creator->reselect('name');
 		$retry = $query->fetchOne(1);
 		self::assertSame(6, $retry->tags[0]->position);
 		self::assertSame('Creator', $retry->tags[0]->creator->name);
@@ -572,7 +572,7 @@ final class RelationFieldTest extends TestCase
 		$post = $runtime->query($schema)->to(stdClass::class)->writable($session)->fetchOne(2);
 		$post->tags[0]->rank = 7;
 		self::assertTrue($session->flush());
-		$tags->select($position);
+		$tags->reselect($position);
 		self::assertSame([['position' => $writable ? 7 : 4]], $query->fetchOne(2)['tags']);
 		self::assertSame([['position' => 1]], $query->fetchOne(1)['tags']);
 
@@ -981,8 +981,7 @@ final class RelationFieldTest extends TestCase
 	{
 		[, $session, , $registry] = $this->fixture();
 		$query = $session->query($registry->getCollection('posts'));
-		$query->select('id');
-		$query->selectTagged('ui.code', $query->authorId->as('writer.code'));
+		$query->select('id', $query->selection($query->authorId->as('writer.code'))->tag('ui.code'));
 
 		$copy = $query->copy();
 		$copy->relation('author', 'writer')->select('name');

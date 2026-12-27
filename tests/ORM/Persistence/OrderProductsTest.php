@@ -788,9 +788,9 @@ final class OrderProductsTest extends TestCase
 		$products = $orders->products;
 		$products->select('name')->orderBy($products->prices->amount->asc());
 		self::assertCount(2, $orders->fetchOne(1)['products']);
-		$products->select('quantity')->offset(1)->limit(1);
+		$products->reselect('quantity')->offset(1)->limit(1);
 		self::assertSame([['quantity' => 5]], $orders->fetchOne(1)['products']);
-		$products->select('name')->offset(2);
+		$products->reselect('name')->offset(2);
 		self::assertSame([], $orders->fetchOne(1)['products']);
 	}
 

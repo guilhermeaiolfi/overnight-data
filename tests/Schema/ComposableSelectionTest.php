@@ -210,6 +210,14 @@ final class ComposableSelectionTest extends TestCase
 			['id' => 11, 'byline' => 'Orphan by Anonymous'],
 		], $query->fetchAll());
 
+		// Allow author.name -> succeeds
+		$allowed = DataRuntime::fromDatabase($db)->forUser((object) ['allowAuthorName' => true])->query($posts);
+		$allowed->select('id', new Byline())->orderBy($allowed->id->asc());
+		self::assertSame([
+			['id' => 10, 'byline' => 'Hello by Ada'],
+			['id' => 11, 'byline' => 'Orphan by Anonymous'],
+		], $allowed->fetchAll());
+
 		// Deny author.name before evaluation ever runs
 		$calls = (object) ['count' => 0];
 		$restricted = DataRuntime::fromDatabase($db)->forUser((object) ['allowAuthorName' => false])->query($posts);
@@ -227,6 +235,15 @@ final class ComposableSelectionTest extends TestCase
 	{
 		[$db, $registry] = $this->makeOrderProductsDatabase(withPolicies: true);
 		$ordersCol = $registry->getCollection('orders');
+
+		// Allowing both quantity and price succeeds
+		$allowed = DataRuntime::fromDatabase($db)->forUser((object) ['deny' => null])->query($ordersCol);
+		$allowed->select('id');
+		$allowed->products->select('name', new LineTotal());
+		self::assertSame([
+			['name' => 'Keyboard', 'lineTotal' => 3000],
+			['name' => 'Keyboard', 'lineTotal' => 7500],
+		], $allowed->fetchOne(1)['products']);
 
 		foreach (['quantity', 'price'] as $denied) {
 			$calls = (object) ['count' => 0];
@@ -833,7 +850,17 @@ final readonly class AuthorSummary implements SelectionInterface
 
 final class AuthorNamePolicy extends AbstractPolicy
 {
-	public function readFields(OperationContext $context): array
+	public function get(OperationContext $context): bool
+	{
+		return true;
+	}
+
+	public function list(OperationContext $context): bool
+	{
+		return true;
+	}
+
+	public function readableFields(OperationContext $context): array
 	{
 		$allow = is_object($context->user) && ($context->user->allowAuthorName ?? true);
 
@@ -843,7 +870,17 @@ final class AuthorNamePolicy extends AbstractPolicy
 
 final class DenyFieldPolicy extends AbstractPolicy
 {
-	public function readFields(OperationContext $context): array
+	public function get(OperationContext $context): bool
+	{
+		return true;
+	}
+
+	public function list(OperationContext $context): bool
+	{
+		return true;
+	}
+
+	public function readableFields(OperationContext $context): array
 	{
 		$denied = is_object($context->user) ? ($context->user->deny ?? null) : null;
 

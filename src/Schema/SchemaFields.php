@@ -115,6 +115,9 @@ final class SchemaFields
 	 */
 	private static function addIdentity(RepresentationSchema $schema, CollectionInterface $collection, array $sourcePath, array $links): void
 	{
+		if (! $collection->hasPrimaryKey()) {
+			return;
+		}
 		foreach ($collection->getPrimaryKey() as $fieldName) {
 			if ($schema->hasFieldForSource($sourcePath, $fieldName)) {
 				continue;

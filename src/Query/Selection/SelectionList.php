@@ -15,10 +15,13 @@ use ON\Data\Query\Expression\StarExpression;
 use ON\Data\Query\Expression\ValueExpressionInterface;
 use ON\Data\Query\SourceMap;
 use ON\Data\Query\Tag\QueryTags;
+use ON\Data\Schema\AbstractRelationNode;
+use ON\Data\Schema\ComputedNode;
 use ON\Data\Schema\ObjectNode;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Schema\ValueNodeInterface;
 use ON\Database\Query\Tag\TagSet;
+use Throwable;
 use Traversable;
 
 /**
@@ -54,7 +57,7 @@ final class SelectionList implements IteratorAggregate, Countable
 		return $this->entries === $this->resolvedEntries ? $this->projection : null;
 	}
 
-	public function setDefault(ValueExpressionInterface|AliasedExpression|StarExpression|DeferredRef|ValueNodeInterface $expression): SelectionItem
+	public function setDefault(ValueExpressionInterface|AliasedExpression|StarExpression|DeferredRef|ValueNodeInterface|AbstractRelationNode $expression): SelectionItem
 	{
 		$this->clearDefault();
 
@@ -79,7 +82,7 @@ final class SelectionList implements IteratorAggregate, Countable
 	 * @param array<string, mixed> $meta
 	 */
 	public function add(
-		ValueExpressionInterface|AliasedExpression|StarExpression|DeferredRef|ValueNodeInterface $expression,
+		ValueExpressionInterface|AliasedExpression|StarExpression|DeferredRef|ValueNodeInterface|AbstractRelationNode $expression,
 		bool $default = false,
 		BackedEnum|string|array|TagSet|null $tags = null,
 		array $meta = [],
@@ -116,7 +119,7 @@ final class SelectionList implements IteratorAggregate, Countable
 	}
 
 	/**
-	 * @param list<ValueExpressionInterface|AliasedExpression|StarExpression|DeferredRef|ValueNodeInterface> $expressions
+	 * @param list<ValueExpressionInterface|AliasedExpression|StarExpression|DeferredRef|ValueNodeInterface|AbstractRelationNode> $expressions
 	 * @param BackedEnum|string|list<BackedEnum|string>|TagSet $tags
 	 * @param array<string, mixed> $meta
 	 */
@@ -170,6 +173,41 @@ final class SelectionList implements IteratorAggregate, Countable
 		$this->rebuildNamedExpressions();
 	}
 
+	/**
+	 * Atomically apply multiple tagged expression batches (optionally replacing or clearing defaults).
+	 *
+	 * @internal
+	 * @param list<array{0: list<ValueExpressionInterface|AliasedExpression|StarExpression|DeferredRef|ValueNodeInterface|AbstractRelationNode>, 1: TagSet, 2: array<string, mixed>}> $batches
+	 */
+	public function applyBatches(array $batches, bool $replace = false, bool $clearDefault = false): void
+	{
+		$snapshot = $this->entries;
+		$snapshotNamed = $this->namedExpressions;
+		$snapshotProjection = $this->projection;
+		$snapshotResolved = $this->resolvedEntries;
+
+		try {
+			if ($replace) {
+				$this->clear();
+			} elseif ($clearDefault) {
+				$this->clearDefault();
+			}
+
+			foreach ($batches as [$expressions, $tags, $meta]) {
+				if ($expressions !== []) {
+					$this->addAll($expressions, $tags, $meta);
+				}
+			}
+		} catch (Throwable $error) {
+			$this->entries = $snapshot;
+			$this->namedExpressions = $snapshotNamed;
+			$this->projection = $snapshotProjection;
+			$this->resolvedEntries = $snapshotResolved;
+
+			throw $error;
+		}
+	}
+
 	public function removeByTag(BackedEnum|string ...$patterns): void
 	{
 		if ($patterns === []) {
@@ -212,6 +250,18 @@ final class SelectionList implements IteratorAggregate, Countable
 	{
 		foreach ($this->entries as $entry) {
 			if ($entry->getExpression() instanceof ObjectNode) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/** @internal */
+	public function hasRelationContributions(): bool
+	{
+		foreach ($this->entries as $entry) {
+			if ($entry->getExpression() instanceof AbstractRelationNode) {
 				return true;
 			}
 		}
@@ -279,7 +329,7 @@ final class SelectionList implements IteratorAggregate, Countable
 		));
 	}
 
-	public function replace(ValueExpressionInterface|AliasedExpression|StarExpression|DeferredRef|ValueNodeInterface ...$expressions): void
+	public function replace(ValueExpressionInterface|AliasedExpression|StarExpression|DeferredRef|ValueNodeInterface|AbstractRelationNode ...$expressions): void
 	{
 		$this->clear();
 		if ($expressions !== []) {
@@ -361,14 +411,31 @@ final class SelectionList implements IteratorAggregate, Countable
 	}
 
 	private function expressionsMatch(
-		ValueExpressionInterface|AliasedExpression|StarExpression|DeferredRef|ValueNodeInterface $left,
-		ValueExpressionInterface|AliasedExpression|StarExpression|DeferredRef|ValueNodeInterface $right,
+		ValueExpressionInterface|AliasedExpression|StarExpression|DeferredRef|ValueNodeInterface|AbstractRelationNode $left,
+		ValueExpressionInterface|AliasedExpression|StarExpression|DeferredRef|ValueNodeInterface|AbstractRelationNode $right,
 	): bool {
 		if ($left instanceof AliasedExpression || $right instanceof AliasedExpression) {
 			return $left instanceof AliasedExpression
 				&& $right instanceof AliasedExpression
 				&& $left->getAlias() === $right->getAlias()
 				&& $left->getExpression() === $right->getExpression();
+		}
+
+		if ($left instanceof ComputedNode && $right instanceof ComputedNode) {
+			return $left->getPath() === $right->getPath()
+				&& $left->getComputed()::class === $right->getComputed()::class
+				&& $left->getComputed() == $right->getComputed()
+				&& $left->isWritable() === $right->isWritable()
+				&& $left->getInputs() == $right->getInputs()
+				&& $left->getOutputs() == $right->getOutputs();
+		}
+
+		if ($left instanceof ObjectNode && $right instanceof ObjectNode) {
+			return $left->getPath() === $right->getPath() && $left == $right;
+		}
+
+		if ($left instanceof AbstractRelationNode && $right instanceof AbstractRelationNode) {
+			return $left == $right;
 		}
 
 		return $left === $right;
@@ -384,7 +451,7 @@ final class SelectionList implements IteratorAggregate, Countable
 		}
 	}
 
-	private function findMatchingEntry(ValueExpressionInterface|AliasedExpression|StarExpression|DeferredRef|ValueNodeInterface $expression): ?SelectionItem
+	private function findMatchingEntry(ValueExpressionInterface|AliasedExpression|StarExpression|DeferredRef|ValueNodeInterface|AbstractRelationNode $expression): ?SelectionItem
 	{
 		foreach ($this->entries as $entry) {
 			if ($this->expressionsMatch($entry->getExpression(), $expression)) {
@@ -412,7 +479,7 @@ final class SelectionList implements IteratorAggregate, Countable
 	 */
 	private function mergeEntry(
 		SelectionItem $entry,
-		ValueExpressionInterface|AliasedExpression|StarExpression|DeferredRef|ValueNodeInterface $expression,
+		ValueExpressionInterface|AliasedExpression|StarExpression|DeferredRef|ValueNodeInterface|AbstractRelationNode $expression,
 		TagSet $incomingTags,
 		array $meta,
 	): SelectionItem {
