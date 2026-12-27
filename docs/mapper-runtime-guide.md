@@ -382,6 +382,8 @@ For `collection()`, use a class name to create a separate object for each item. 
 - Missing required constructor parameters throw `MappingException`.
 - Readonly targets force constructor-style creation when delayed instantiation is required.
 
+When updating an existing target, a nested associative array updates only the supplied keys. For example, `map(['details' => ['city' => 'Lima']])->to($user)` preserves other entries in `details` and reuses an existing child object. Lists and empty arrays replace the previous contents. Use `shallow()` to replace an entire nested value.
+
 Use `#[MapFrom('name')]` to accept `name` as input and `#[MapTo('name')]` to export a property as `name`. Use both on the same property for a two-way alias. Each visible output name must be unique, including aliases of uninitialized properties. Mapper rejects ambiguous outputs with `MappingException`.
 
 Use `#[MapCollection(ItemDto::class)]` to declare the item type of a public array or iterable property, including a readonly promoted constructor property:

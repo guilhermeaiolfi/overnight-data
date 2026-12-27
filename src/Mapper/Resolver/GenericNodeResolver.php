@@ -42,7 +42,7 @@ final class GenericNodeResolver implements NodeResolverInterface
 
 		$inferrer = $runtime->getSharedInstance(BranchTargetInferrer::class);
 
-		$target = $inferrer->inferGenericTarget($parentTarget);
+		$target = $inferrer->existingTarget($node) ?? $inferrer->inferGenericTarget($parentTarget);
 		if ($target === null) {
 			return null;
 		}

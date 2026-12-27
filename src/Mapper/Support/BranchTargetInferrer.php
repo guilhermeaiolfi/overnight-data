@@ -11,6 +11,7 @@ use ON\Data\Mapper\MappingNode;
 use ON\Data\Mapper\Metadata\ListItemTypeExtractorChain;
 use ON\Data\Mapper\Metadata\ListItemTypeExtractorInterface;
 use ON\Data\Mapper\Metadata\ObjectProperties;
+use ON\Data\Mapper\PropertySnapshot;
 use ON\Data\Mapper\Representation\RepresentationInterface;
 use ReflectionNamedType;
 use ReflectionProperty;
@@ -48,6 +49,33 @@ final class BranchTargetInferrer
 		}
 
 		return null;
+	}
+
+	/** Reuse an existing nested target for a partial update. Lists supply a replacement. */
+	public function existingTarget(MappingNode $node): object|array|null
+	{
+		$value = $node->getValue();
+		if (! is_array($value) || array_is_list($value)) {
+			return null;
+		}
+
+		$parent = $node->getParentTarget();
+		$key = $node->getMappedSourceName();
+		if (is_array($parent)) {
+			$current = $parent[$key] ?? null;
+		} elseif (is_object($parent)) {
+			$property = $node->getTargetProperty();
+			if ($property !== null) {
+				$current = $property->isInitialized($parent) ? $property->getValue($parent) : null;
+			} else {
+				$gateway = $node->getOptions()->getGateway();
+				$current = (new PropertySnapshot($gateway))->read($parent)[$key] ?? null;
+			}
+		} else {
+			return null;
+		}
+
+		return self::isStructuralValue($current) ? $current : null;
 	}
 
 	public function inferGenericTarget(mixed $target): mixed

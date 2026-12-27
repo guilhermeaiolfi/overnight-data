@@ -69,7 +69,7 @@ final class ReflectionPropertyNodeResolver implements CacheableNodeResolverInter
 
 		return BranchNodeResolution::named(
 			name: $name,
-			target: $target['target'],
+			target: $target['collection'] ? $target['target'] : ($inferrer->existingTarget($node) ?? $target['target']),
 			arguments: $target['arguments'],
 			collection: $target['collection'],
 		);

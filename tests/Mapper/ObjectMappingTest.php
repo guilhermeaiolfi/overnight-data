@@ -85,6 +85,28 @@ final class ObjectMappingTest extends TestCase
 		self::assertNotSame($user, map(['id' => 11])->to($user::class));
 	}
 
+	public function testRecursiveInstanceUpdatesKeepNestedObjectsAndArraySiblingsButReplaceLists(): void
+	{
+		$child = new UserInputDto();
+		$child->id = 7;
+		$user = new class ($child) {
+			#[MapFrom('details'), MapTo('details')]
+			public array $data = ['address' => ['city' => 'Rome', 'unit' => 2], 'tags' => ['a', 'b']];
+
+			public function __construct(public UserInputDto $child)
+			{
+			}
+		};
+		map(['details' => ['address' => ['city' => 'Lima'], 'tags' => ['c']], 'child' => ['name' => 'Ada']])->to($user);
+
+		self::assertSame($child, $user->child);
+		self::assertSame('Ada', $child->name);
+		self::assertSame(7, $child->id);
+		self::assertSame(['address' => ['city' => 'Lima', 'unit' => 2], 'tags' => ['c']], $user->data);
+		map(['details' => ['tags' => []]])->shallow()->to($user);
+		self::assertSame(['tags' => []], $user->data);
+	}
+
 	public function testStdClassInstanceIsUpdatedInPlace(): void
 	{
 		$user = (object) ['id' => 10, 'name' => 'Ada'];
