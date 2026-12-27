@@ -25,6 +25,7 @@ use ON\Data\Schema\RepresentationSchema;
 use ON\Database\Database;
 use PDO;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 use stdClass;
@@ -356,6 +357,60 @@ final class RelationOutputProcessorTest extends TestCase
 		self::assertSame(['Bia#1', 'Bia#2'], array_column(array_column($externalRows[0]['posts'], 'reviewer'), 'tag'));
 		self::assertSame(['tag' => 'Bia#1'], $fetched[0]->relations['posts'][0]->relations['reviewer']->computed);
 		self::assertSame(['tag' => 'Bia#2'], $fetched[0]->relations['posts'][1]->relations['reviewer']->computed);
+	}
+
+	#[TestWith([false])]
+	#[TestWith([true])]
+	public function testRepeatedIdentityKeepsEachRowsSparseSelection(bool $assemble): void
+	{
+		$executor = new class ($assemble) implements QueryExecutorInterface {
+			public function __construct(private readonly bool $assemble)
+			{
+			}
+
+			public function fetchAll(SelectQuery $query): array
+			{
+				return $this->assemble
+					? [['c0' => 1, 'c1' => null], ['c0' => 1]]
+					: [['id' => 1, 'name' => null], ['id' => 1]];
+			}
+
+			public function fetchOne(SelectQuery $query): ?array
+			{
+				return null;
+			}
+
+			public function iterate(SelectQuery $query): iterable
+			{
+				return $this->fetchAll($query);
+			}
+		};
+		$query = new SelectQuery($this->collection('users'), $executor);
+		$query->select('id', 'name');
+		if ($assemble) {
+			$query->select(new ObjectSelection('meta'));
+		}
+		$schema = $query->projection();
+		$runtime = new LoadRuntime($query->copy(), $executor, $schema, includeIdentity: true, read: new RecordRead());
+		$roots = [];
+		$rows = iterator_to_array($runtime->fetchBound(false, $roots), false);
+		$extra = $assemble ? ['meta' => []] : [];
+		self::assertSame([['id' => 1, 'name' => null] + $extra, ['id' => 1] + $extra], $rows);
+		self::assertSame($roots[0][0], $roots[1][0]);
+		self::assertTrue($roots[0][0]->has('name', $roots[0][1]));
+		self::assertFalse($roots[1][0]->has('name', $roots[1][1]));
+		$runtime->releaseSelections();
+
+		$external = new LoadRuntime($query, $executor, $schema, includeIdentity: true);
+		$fetched = [];
+		$output = $external->fetchRows(false, $fetched);
+		self::assertSame($rows, is_array($output) ? $output : iterator_to_array($output, false));
+		self::assertSame(['' => ['id' => 1]], $fetched[1]->sources);
+		$read = new RecordRead();
+		$first = $fetched[0]->resolve($read, $schema);
+		$second = $fetched[1]->resolve($read, $schema);
+		self::assertArrayHasKey('name', $first->fieldBindings);
+		self::assertArrayNotHasKey('name', $second->fieldBindings);
 	}
 
 	public function testRepeatedFlatJoinRawRowsKeepIndependentBoundContexts(): void

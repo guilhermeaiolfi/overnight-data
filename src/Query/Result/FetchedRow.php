@@ -53,15 +53,25 @@ final class FetchedRow
 				: $children?->resolve($read, $related);
 		}
 
-		return new self($records, $relations, $this->object, $this->coverage, $this->computed, self::observedBindings($read, $schema, $records));
+		$bindings = self::observedBindings($read, $schema, $this->sources);
+		if ($this->fieldBindings !== null) {
+			$bindings = array_intersect_key($bindings, $this->fieldBindings);
+		}
+
+		return new self($records, $relations, $this->object, $this->coverage, $this->computed, $bindings);
 	}
 
-	/** @internal Restrict the shared schema only for sparse rows. Missing optional sources still project null. */
-	public static function observedBindings(RecordRead $read, RepresentationSchema $schema, array $records): array
+	/** @internal Use row-local fields when available. Assembled records can span several input rows. */
+	public static function observedBindings(RecordRead $read, RepresentationSchema $schema, array $sources): array
 	{
 		$bindings = $schema->fieldBindings();
 		foreach ($bindings as $path => [$key, $field]) {
-			if (isset($records[$key]) && ! $read->has($records[$key], $field)) {
+			$source = $sources[$key] ?? null;
+			if ($source === null) {
+				// An absent optional join projects null.
+				continue;
+			}
+			if ($source instanceof Record ? ! $read->has($source, $field) : ! array_key_exists($field, $source)) {
 				unset($bindings[$path]);
 			}
 		}
@@ -167,14 +177,14 @@ final class FetchedRow
 	 */
 	public static function fromFlat(RepresentationSchema $schema, array $row, ?object $object = null, ?RecordRead $read = null): self
 	{
-		[$sources, $computed] = self::extractFlat($schema, $row);
+		[$sources, $computed, $bindings] = self::extractFlat($schema, $row);
 
 		if ($read === null) {
-			return new self($sources, object: $object, computed: $computed);
+			return new self($sources, object: $object, computed: $computed, fieldBindings: $bindings);
 		}
 		$records = self::resolveSources($read, $schema, $sources);
 
-		return new self($records, object: $object, computed: $computed, fieldBindings: self::observedBindings($read, $schema, $records));
+		return new self($records, object: $object, computed: $computed, fieldBindings: $bindings);
 	}
 
 	/**
@@ -182,16 +192,19 @@ final class FetchedRow
 	 *
 	 * @internal
 	 * @param array<string, mixed> $row
-	 * @return array{array<int|string, array<string, mixed>>, array<string, mixed>}
+	 * @return array{array<int|string, array<string, mixed>>, array<string, mixed>, array<string, array{int|string, string}>}
 	 */
 	public static function extractFlat(RepresentationSchema $schema, array $row): array
 	{
 		$sources = [];
+		$bindings = $schema->fieldBindings();
 		foreach ($schema->getSources() as $source) {
 			foreach ($source->getFields() as $field) {
 				$path = $field->getPath();
 				if (array_key_exists($path, $row)) {
 					self::capture($sources, $field, $row[$path]);
+				} else {
+					unset($bindings[$path]);
 				}
 			}
 		}
@@ -204,7 +217,7 @@ final class FetchedRow
 			}
 		}
 
-		return [$sources, $computed];
+		return [$sources, $computed, $bindings];
 	}
 
 	/** @internal Keep a single value even when several output paths select the same field. */

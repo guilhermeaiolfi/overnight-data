@@ -62,11 +62,11 @@ final class RelationOutputProcessor
 
 		try {
 			foreach ($rows as $row) {
-				[$sources, $computed] = FetchedRow::extractFlat($schema, $row);
+				[$sources, $computed, $bindings] = FetchedRow::extractFlat($schema, $row);
 				$records = FetchedRow::resolveSources($read, $schema, $sources);
 				$record = $records[$representedKey];
 				$entry = [
-					'fields' => FetchedRow::observedBindings($read, $schema, $records),
+					'fields' => $bindings,
 					'sources' => $records,
 				];
 				if ($computed !== []) {
@@ -116,9 +116,9 @@ final class RelationOutputProcessor
 
 		try {
 			foreach ($rawRows ?? $root->getRecords() as $item) {
-				$isRaw = is_array($item);
+				$fields = null;
 				$record = $item;
-				if ($isRaw) {
+				if (is_array($item)) {
 					[$fields, $extras] = $root->getFetchMapping()->splitValues($root, $root->extractRow($item));
 					$record = $root->read->add($root->getCollection(), $fields);
 					if ($extras !== []) {
@@ -128,7 +128,7 @@ final class RelationOutputProcessor
 					}
 				}
 
-				[$start, $ctx] = $this->bindLevelRecord($root, $record, projectScalars: true, promotionParent: 'root', forceOwnContext: $isRaw);
+				[$start, $ctx] = $this->bindLevelRecord($root, $record, projectScalars: true, promotionParent: 'root', rowFields: $fields);
 				if ($roots !== null) {
 					$roots[] = [$start, $ctx];
 				}
@@ -270,7 +270,7 @@ final class RelationOutputProcessor
 		bool $projectScalars,
 		string $promotionParent,
 		?array $occurrence = null,
-		bool $forceOwnContext = false,
+		?array $rowFields = null,
 	): array {
 		$startingRecord = ($occurrence !== null && isset($occurrence['sources']['']))
 			? $occurrence['sources']['']
@@ -280,11 +280,20 @@ final class RelationOutputProcessor
 		$startId = spl_object_id($startingRecord);
 		$computes = $this->branchHasComputed($branch);
 
-		if (! $forceOwnContext && ! $computes && $occurrence === null && isset($this->bound[$branchId][$startId])) {
+		if ($rowFields === null && ! $computes && $occurrence === null && isset($this->bound[$branchId][$startId])) {
 			return [$startingRecord, $branchContext];
 		}
 
 		[$fieldBindings, $sources, $computed] = $this->bindScalars($branch, $record, $projectScalars, $occurrence);
+		if ($rowFields !== null) {
+			// A repeated root shares its record, but each flat result owns its selection.
+			$rootKey = $branch->getRepresentationSchema()->getRepresentedSourceKey();
+			foreach ($fieldBindings as $path => [$key, $field]) {
+				if ($key === $rootKey && ! array_key_exists($field, $rowFields)) {
+					unset($fieldBindings[$path]);
+				}
+			}
+		}
 		$relations = [];
 
 		foreach ($branch->getChildren() as $level) {
@@ -330,11 +339,11 @@ final class RelationOutputProcessor
 
 		$ctx = $branchContext;
 		$existing = $startingRecord->context($ctx);
-		if ($existing !== null && ($forceOwnContext || $computes || $existing !== $entry)) {
+		if ($existing !== null && ($rowFields !== null || $computes || $existing !== $entry)) {
 			$ctx = new stdClass();
 		}
 		$startingRecord->setContext($ctx, $entry);
-		if ($ctx === $branchContext && ! $forceOwnContext && ! $computes && $occurrence === null && $branch instanceof Load) {
+		if ($ctx === $branchContext && $rowFields === null && ! $computes && $occurrence === null && $branch instanceof Load) {
 			$this->bound[$branchId][$startId] = true;
 			$this->cacheableContexts[spl_object_id($ctx)] = true;
 		}
@@ -614,7 +623,7 @@ final class RelationOutputProcessor
 
 		if ($branch->managed) {
 			$sources = $entrySources;
-			$fieldBindings = FetchedRow::observedBindings($branch->read, $schema, $sources);
+			$fieldBindings = $entry['fields'];
 			$computed = array_diff_key($entry['values'] ?? [], $entry['relations'] ?? []);
 		} else {
 			$record = $entrySources[$representedKey];
@@ -628,6 +637,9 @@ final class RelationOutputProcessor
 			$values = [];
 			foreach ($schema->getBindings() as $node) {
 				if (! $node instanceof FieldNode || isset($links[$node->getSourcePathKey()])) {
+					continue;
+				}
+				if ($node->isPublic() && $node->getSourcePathKey() === $representedKey && ! isset($entry['fields'][$node->getPath()])) {
 					continue;
 				}
 				if ($branch->getFetchMapping()->readValue($branch, $record, $entrySources, $node, $value)) {
