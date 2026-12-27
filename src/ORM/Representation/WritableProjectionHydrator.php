@@ -52,17 +52,16 @@ final readonly class WritableProjectionHydrator
 	 */
 	public function attachBound(RepresentationSchema $schema, array $objects, WeakMap $bindings): void
 	{
-		$claimed = [];
+		// Consume each binding once. A duplicate DTO cannot claim a second source.
 		foreach ($objects as $object) {
 			$binding = $bindings[$object] ?? throw new RuntimeException('Writable result requires a mapped object binding.');
 			unset($bindings[$object]);
-			$this->hydrateFromContext($object, $schema, $binding[0], $binding[1], $bindings, $claimed);
+			$this->hydrateFromContext($object, $schema, $binding[0], $binding[1], $bindings);
 		}
 	}
 
 	/**
 	 * @param WeakMap<object, array{Record, object}> $bindings
-	 * @param array<int, true> $claimed
 	 */
 	private function hydrateFromContext(
 		object $representation,
@@ -70,15 +69,8 @@ final readonly class WritableProjectionHydrator
 		Record $startingRecord,
 		object $context,
 		WeakMap $bindings,
-		array &$claimed,
 		?RepresentationSource $occurrenceSource = null,
 	): TrackedRepresentation {
-		$objectId = spl_object_id($representation);
-		if (isset($claimed[$objectId])) {
-			throw new RuntimeException("A mapped object cannot represent different fetched sources for '{$schema->getCollectionName()}'.");
-		}
-		$claimed[$objectId] = true;
-
 		$entry = $startingRecord->context($context);
 		if ($entry === null) {
 			throw new RuntimeException("Writable result for '{$schema->getCollectionName()}' has no bound execution context.");
@@ -160,14 +152,14 @@ final readonly class WritableProjectionHydrator
 				if (count($items) !== count($expectedMembers)) {
 					throw new RuntimeException("Writable relation '{$relPath}' must retain all mapped items.");
 				}
-				$expectedPool = [];
+				$remaining = [];
 				foreach ($expectedMembers as $index => $memberRecord) {
 					$memberContext = $expectedContexts[$index] ?? $expectedContext;
 					if (! $memberRecord instanceof Record || ! is_object($memberContext)) {
 						throw new RuntimeException("Writable relation '{$relPath}' is missing bound child context.");
 					}
 					$slotKey = spl_object_id($memberRecord) . ':' . spl_object_id($memberContext);
-					$expectedPool[$slotKey][] = [$memberRecord, $memberContext];
+					$remaining[$slotKey] = ($remaining[$slotKey] ?? 0) + 1;
 				}
 				$childRecords = [];
 				$memberClass = null;
@@ -178,10 +170,10 @@ final readonly class WritableProjectionHydrator
 					[$childRecord, $childContext] = $bindings[$item];
 					unset($bindings[$item]);
 					$slotKey = spl_object_id($childRecord) . ':' . spl_object_id($childContext);
-					if (empty($expectedPool[$slotKey])) {
+					if (empty($remaining[$slotKey])) {
 						throw new RuntimeException("Writable relation '{$relPath}' must retain each mapped object exactly once.");
 					}
-					array_pop($expectedPool[$slotKey]);
+					--$remaining[$slotKey];
 					$memberClass ??= $item::class;
 					$child = $this->hydrateFromContext(
 						$item,
@@ -189,7 +181,6 @@ final readonly class WritableProjectionHydrator
 						$childRecord,
 						$childContext,
 						$bindings,
-						$claimed,
 						$childOccurrenceSource,
 					);
 					$childRecords[] = $child->rootRecord();
@@ -231,7 +222,6 @@ final readonly class WritableProjectionHydrator
 					$childRecord,
 					$childContext,
 					$bindings,
-					$claimed,
 					$childOccurrenceSource,
 				)->rootRecord();
 			}
