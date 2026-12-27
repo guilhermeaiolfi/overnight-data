@@ -14,7 +14,7 @@ use ON\Data\Mapper\Attribute\MapCollection;
 use ON\Data\Query\Exception\RelationSelectionException;
 use ON\Data\Query\Relation\LoadRuntime;
 use ON\Data\Query\Result\FetchedRow;
-use ON\Data\Query\Result\WritableResultHandler;
+use ON\Data\Query\Result\WritableQuerySession;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Record\RecordRead;
 use ON\Data\Record\RecordStore;
@@ -126,7 +126,7 @@ final class RelationOutputProcessorTest extends TestCase
 
 		// 2. Managed store-backed (attach() without FetchedRow)
 		$store = new RecordStore();
-		$managedHandler = new class ($store) implements WritableResultHandler {
+		$managedHandler = new class ($store) implements WritableQuerySession {
 			public int $attachCalls = 0;
 			public int $trackCalls = 0;
 
@@ -185,7 +185,7 @@ final class RelationOutputProcessorTest extends TestCase
 		}
 
 		// 3. External non-store (track() with logical FetchedRow export)
-		$externalHandler = new class () implements WritableResultHandler {
+		$externalHandler = new class () implements WritableQuerySession {
 			/** @var list<FetchedRow> */
 			public array $rows = [];
 
@@ -448,7 +448,7 @@ final class RelationOutputProcessorTest extends TestCase
 			->orderBy($join2->field('id')->asc());
 
 		$assembledStore = new RecordStore();
-		$assembledHandler = new class ($assembledStore) implements WritableResultHandler {
+		$assembledHandler = new class ($assembledStore) implements WritableQuerySession {
 			/** @var list<string> */
 			public array $titles = [];
 
@@ -585,7 +585,7 @@ final class RelationOutputProcessorTest extends TestCase
 		// Managed store-backed: constructor reverses posts, bindings still match each post DTO to its own Record.
 		$store = new RecordStore();
 		$managedTitles = [];
-		$managedHandler = new class ($store, $managedTitles) implements WritableResultHandler {
+		$managedHandler = new class ($store, $managedTitles) implements WritableQuerySession {
 			/** @param list<string> $titles */
 			public function __construct(private readonly RecordStore $store, public array &$titles)
 			{
@@ -621,7 +621,7 @@ final class RelationOutputProcessorTest extends TestCase
 
 		// External FetchedRow: childrenFor() matches the reversed DTO order back to exact FetchedRows.
 		$externalTitles = [];
-		$externalHandler = new class ($externalTitles) implements WritableResultHandler {
+		$externalHandler = new class ($externalTitles) implements WritableQuerySession {
 			/** @param list<string> $titles */
 			public function __construct(public array &$titles)
 			{

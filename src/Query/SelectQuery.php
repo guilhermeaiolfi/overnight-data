@@ -47,7 +47,7 @@ use ON\Data\Query\Relation\LoadRuntime;
 use ON\Data\Query\Relation\RelationRef;
 use ON\Data\Query\Result\FetchedRow;
 use ON\Data\Query\Result\ObjectExportClassValidator;
-use ON\Data\Query\Result\WritableResultHandler;
+use ON\Data\Query\Result\WritableQuerySession;
 use ON\Data\Query\Schema\QueryRepresentationSchemaCompiler;
 use ON\Data\Query\Schema\SchemaQueryBuilder;
 use ON\Data\Query\Scope\ScopeContext;
@@ -69,7 +69,7 @@ use UnitEnum;
 use WeakMap;
 
 /**
- * @phpstan-import-type CollectionObservation from WritableResultHandler
+ * @phpstan-import-type CollectionObservation from WritableQuerySession
  */
 final class SelectQuery implements QuerySourceInterface
 {
@@ -114,7 +114,7 @@ final class SelectQuery implements QuerySourceInterface
 
 	private ?string $resultClass = null;
 
-	private ?WritableResultHandler $writableHandler = null;
+	private ?WritableQuerySession $writableSession = null;
 
 	private ?RepresentationSchema $fetchSchema = null;
 
@@ -486,7 +486,7 @@ final class SelectQuery implements QuerySourceInterface
 		$copy->limit = $this->limit;
 		$copy->offset = $this->offset;
 		$copy->resultClass = $this->resultClass;
-		$copy->writableHandler = $this->writableHandler;
+		$copy->writableSession = $this->writableSession;
 		$copy->fetchSchema = null;
 
 		return $copy;
@@ -655,7 +655,7 @@ final class SelectQuery implements QuerySourceInterface
 		return $this->resultClass;
 	}
 
-	public function writable(WritableResultHandler $handler): self
+	public function writable(WritableQuerySession $session): self
 	{
 		if ($this->resultClass === null) {
 			throw ObjectExportException::requiresObjectExport();
@@ -663,19 +663,19 @@ final class SelectQuery implements QuerySourceInterface
 
 		ObjectExportClassValidator::assertWritable($this->resultClass, $this->getMapperManager());
 
-		$this->writableHandler = $handler;
+		$this->writableSession = $session;
 
 		return $this;
 	}
 
 	public function isWritable(): bool
 	{
-		return $this->writableHandler !== null;
+		return $this->writableSession !== null;
 	}
 
-	public function getWritableResultHandler(): ?WritableResultHandler
+	public function getWritableSession(): ?WritableQuerySession
 	{
-		return $this->writableHandler;
+		return $this->writableSession;
 	}
 
 	/**
@@ -853,7 +853,7 @@ final class SelectQuery implements QuerySourceInterface
 	 * Count matching root rows (or groups) for the current live query without mutating it.
 	 *
 	 * Copies the query, applies scalar count normalization (no result class, writable
-	 * handler, order/limit/offset, or relation hydration), keeps joins already on the
+	 * session, order/limit/offset, or relation hydration), keeps joins already on the
 	 * query, reshapes to an aggregate select, then runs ordinary {@see fetchOne()}.
 	 * Grouped and composite-key shapes wrap via {@see as()} + outer `COUNT(*)`.
 	 * Joins needed by predicates/grouping rematerialize during normal translation.
@@ -876,7 +876,7 @@ final class SelectQuery implements QuerySourceInterface
 		$copy->limit = null;
 		$copy->offset = null;
 		$copy->resultClass = null;
-		$copy->writableHandler = null;
+		$copy->writableSession = null;
 
 		foreach ($copy->relationRefs as $relation) {
 			$relation->clearSelection();
@@ -913,7 +913,7 @@ final class SelectQuery implements QuerySourceInterface
 	/** @return list<array<string, mixed>>|list<object> */
 	private function fetchRows(self $query, bool $single): array
 	{
-		$store = $query->writableHandler?->records();
+		$store = $query->writableSession?->records();
 		if ($store === null) {
 			return $this->materialize($query, $single);
 		}
@@ -923,8 +923,8 @@ final class SelectQuery implements QuerySourceInterface
 
 	private function materialize(self $query, bool $single, ?RecordRead $read = null): array
 	{
-		$handler = $query->writableHandler;
-		$schema = $handler?->prepare($query);
+		$session = $query->writableSession;
+		$schema = $session?->prepare($query);
 		$schema?->assertWritable();
 		if ($schema === null && ! $query->isDerivedSource() && $query->needsRowAssemble()) {
 			$schema = $query->projection();
@@ -932,7 +932,7 @@ final class SelectQuery implements QuerySourceInterface
 		$this->fetchSchema = $query->fetchSchema = $schema;
 		$runtime = $query->createLoadRuntime($read);
 
-		if ($handler !== null && $read !== null) {
+		if ($session !== null && $read !== null) {
 			if ($schema === null) {
 				throw new LogicException('Writable execution requires a compiled schema.');
 			}
@@ -954,7 +954,7 @@ final class SelectQuery implements QuerySourceInterface
 					? [$this->mapProjection($rows[0])->to($query->resultClass, $bind)]
 					: $this->mapProjection($rows)->collection()->to($query->resultClass, $bind);
 				unset($rows, $bind, $roots);
-				$handler->attach($schema, $objects, $bindings);
+				$session->attach($schema, $objects, $bindings);
 
 				return $objects;
 			} finally {
@@ -962,7 +962,7 @@ final class SelectQuery implements QuerySourceInterface
 			}
 		}
 
-		$fetched = $handler === null ? null : [];
+		$fetched = $session === null ? null : [];
 		$rows = $runtime->fetchRows($single, $fetched);
 		if ($single || $query->resultClass === null) {
 			$rows = is_array($rows) ? $rows : iterator_to_array($rows, false);
@@ -978,13 +978,13 @@ final class SelectQuery implements QuerySourceInterface
 			: $this->mapProjection($rows)->collection()->to($query->resultClass, $bind);
 		unset($rows, $bind);
 
-		if ($handler !== null) {
+		if ($session !== null) {
 			if ($schema === null || $fetched === null) {
 				throw new LogicException('Writable execution requires fetched source rows.');
 			}
 			$observations = $runtime->getObservations();
 			unset($runtime);
-			$handler->track($query, $schema, $fetched, $observations);
+			$session->track($query, $schema, $fetched, $observations);
 		}
 
 		return $objects;
@@ -1047,7 +1047,7 @@ final class SelectQuery implements QuerySourceInterface
 
 	/**
 	 * Whether selected relations or hidden identities require remapping fetched rows.
-	 * Every writable handler receives implicit identities on flat root reads.
+	 * Every writable session receives implicit identities on flat root reads.
 	 */
 	public function needsRowAssemble(): bool
 	{
@@ -1061,7 +1061,7 @@ final class SelectQuery implements QuerySourceInterface
 			}
 		}
 
-		if ($this->writableHandler === null) {
+		if ($this->writableSession === null) {
 			return false;
 		}
 
@@ -1112,7 +1112,7 @@ final class SelectQuery implements QuerySourceInterface
 		if ($this->requiresOperation()) {
 			return $this->execute(Action::List, null, static fn (self $query) => $query->iterate());
 		}
-		if ($this->writableHandler !== null) {
+		if ($this->writableSession !== null) {
 			throw ObjectExportException::writableIterationUnsupported();
 		}
 
@@ -1137,7 +1137,7 @@ final class SelectQuery implements QuerySourceInterface
 	private function fetchQuery(): self
 	{
 		if (
-			$this->writableHandler !== null
+			$this->writableSession !== null
 			|| $this->relationRefs !== []
 			|| $this->joins !== []
 			|| $this->needsRowAssemble()
@@ -1180,8 +1180,8 @@ final class SelectQuery implements QuerySourceInterface
 			$this,
 			$executor,
 			$this->fetchSchema,
-			includeIdentity: $this->writableHandler !== null,
-			observe: $this->writableHandler !== null,
+			includeIdentity: $this->writableSession !== null,
+			observe: $this->writableSession !== null,
 			read: $read,
 		);
 	}

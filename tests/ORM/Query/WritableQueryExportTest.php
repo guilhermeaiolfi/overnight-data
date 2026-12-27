@@ -33,7 +33,7 @@ final class WritableQueryExportTest extends TestCase
 
 		self::assertInstanceOf(stdClass::class, $rows[0]);
 		self::assertFalse($query->isWritable());
-		self::assertNull($query->getWritableResultHandler());
+		self::assertNull($query->getWritableSession());
 	}
 
 	public function testWritableWithoutToThrows(): void
@@ -176,7 +176,7 @@ final class WritableQueryExportTest extends TestCase
 
 		$rows = $query->to(stdClass::class)->writable($session)->fetchAll();
 
-		self::assertSame($session, $query->getWritableResultHandler());
+		self::assertSame($session, $query->getWritableSession());
 		self::assertNotNull($session->representations->trackedOf($rows[0]));
 		self::assertNotNull($session->representations->trackedOf($rows[1]));
 	}
@@ -192,7 +192,7 @@ final class WritableQueryExportTest extends TestCase
 		$row = $query->to(stdClass::class)->writable($session)->fetchOne();
 
 		self::assertInstanceOf(stdClass::class, $row);
-		self::assertSame($session, $query->getWritableResultHandler());
+		self::assertSame($session, $query->getWritableSession());
 		self::assertNotNull($session->representations->trackedOf($row));
 	}
 
@@ -205,7 +205,7 @@ final class WritableQueryExportTest extends TestCase
 		);
 
 		self::assertNull($query->to(stdClass::class)->writable($session)->fetchOne());
-		self::assertSame($session, $query->getWritableResultHandler());
+		self::assertSame($session, $query->getWritableSession());
 		self::assertSame([], $session->records()->recordsOf($query->getCollection()));
 	}
 
@@ -219,7 +219,7 @@ final class WritableQueryExportTest extends TestCase
 
 		self::assertTrue($copy->isWritable());
 		self::assertSame(stdClass::class, $copy->getResultClass());
-		self::assertSame($session, $copy->getWritableResultHandler());
+		self::assertSame($session, $copy->getWritableSession());
 	}
 
 	public function testUnsupportedClassCannotReachMutable(): void

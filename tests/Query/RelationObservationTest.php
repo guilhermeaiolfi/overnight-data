@@ -11,7 +11,7 @@ use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use ON\Data\Policy\Exception\AccessDeniedException;
 use ON\Data\Query\Result\FetchedRow;
-use ON\Data\Query\Result\WritableResultHandler;
+use ON\Data\Query\Result\WritableQuerySession;
 use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\Scope\ScopeSet;
@@ -277,7 +277,7 @@ final class RelationObservationTest extends TestCase
 		$query->select($query->name);
 		$query->posts->select('title');
 		$query->posts->tags->select('name');
-		$handler = $this->createMock(WritableResultHandler::class);
+		$handler = $this->createMock(WritableQuerySession::class);
 		$handler->method('prepare')->willReturnCallback(static fn (SelectQuery $query) => $query->projection());
 		$handler->expects(self::never())->method('track');
 
@@ -296,7 +296,7 @@ final class RelationObservationTest extends TestCase
 	 */
 	private function observe(SelectQuery $query, ?int $id = null): array
 	{
-		$handler = $this->createMock(WritableResultHandler::class);
+		$handler = $this->createMock(WritableQuerySession::class);
 		$handler->method('prepare')->willReturnCallback(static fn (SelectQuery $query) => $query->projection());
 		$tracked = [];
 		$handler->expects(self::once())->method('track')->willReturnCallback(

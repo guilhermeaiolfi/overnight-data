@@ -62,7 +62,7 @@ use ON\Data\ORM\Write\PendingBulkWrite;
 use ON\Data\ORM\Write\RelationHandle;
 use ON\Data\ORM\Write\RelationLink;
 use ON\Data\ORM\Write\WriteIntent;
-use ON\Data\Query\Result\WritableResultHandler;
+use ON\Data\Query\Result\WritableQuerySession;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Record\Record;
@@ -88,7 +88,7 @@ use WeakMap;
  * - Em rollback/falha, libera intenções e preserva pendências/baselines para retry limpo;
  * - Em sucesso, um flush imediato não repete as operações confirmadas.
  */
-final class Session implements Hooks, WritableResultHandler
+final class Session implements Hooks, WritableQuerySession
 {
 	private readonly RecordStore $records;
 	public readonly ProjectionTracker $representations;

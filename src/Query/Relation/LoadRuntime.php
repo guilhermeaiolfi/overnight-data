@@ -16,7 +16,7 @@ use ON\Data\Query\Exception\RelationSelectionException;
 use ON\Data\Query\Expression\FieldRef;
 use ON\Data\Query\Expression\StarExpression;
 use ON\Data\Query\Result\FetchedRow;
-use ON\Data\Query\Result\WritableResultHandler;
+use ON\Data\Query\Result\WritableQuerySession;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Query\SourceMap;
 use ON\Data\Record\Record;
@@ -28,7 +28,7 @@ use ON\Data\Schema\RepresentationSchema;
 use Throwable;
 
 /**
- * @phpstan-import-type CollectionObservation from WritableResultHandler
+ * @phpstan-import-type CollectionObservation from WritableQuerySession
  */
 final class LoadRuntime
 {

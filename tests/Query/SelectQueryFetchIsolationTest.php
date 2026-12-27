@@ -16,7 +16,7 @@ use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Relation\Load;
 use ON\Data\Query\Relation\Loader\AbstractLoader;
 use ON\Data\Query\Relation\Loader\MatchesByKey;
-use ON\Data\Query\Result\WritableResultHandler;
+use ON\Data\Query\Result\WritableQuerySession;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Record\RecordStore;
 use ON\Data\Schema\RepresentationSchema;
@@ -224,7 +224,7 @@ final class SelectQueryFetchIsolationTest extends TestCase
 	#[RequiresPhpExtension('pdo_sqlite')]
 	public function testWritablePreparationAndTrackingShareTheExecutedQuery(): void
 	{
-		$handler = new class () implements WritableResultHandler {
+		$handler = new class () implements WritableQuerySession {
 			public ?SelectQuery $prepared = null;
 			public ?SelectQuery $tracked = null;
 			public ?RepresentationSchema $preparation = null;

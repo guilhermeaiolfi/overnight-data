@@ -11,7 +11,7 @@ use ON\Data\ORM\Hook\ReportHook;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\ORM\Reconciliation\ReconciliationIssueKind;
 use ON\Data\Query\Result\FetchedRow;
-use ON\Data\Query\Result\WritableResultHandler;
+use ON\Data\Query\Result\WritableQuerySession;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
@@ -600,7 +600,7 @@ final class ObservedSelectionTest extends TestCase
 	public function testStoreBackedReadsAttachDirectlyWithoutCallingTrackOrLeakingExecutionContexts(): void
 	{
 		[$session, $posts] = $this->fixture();
-		$handler = new class ($session) implements WritableResultHandler {
+		$handler = new class ($session) implements WritableQuerySession {
 			public int $attachCalls = 0;
 			public int $trackCalls = 0;
 

@@ -13,11 +13,7 @@ use ON\Data\Schema\RepresentationSchema;
 use WeakMap;
 
 /**
- * Bridge for writable object export: prepare the query, then track
- * materialized objects into persistence state.
- *
- * Defined in Query so {@see SelectQuery} does not depend on ORM types.
- * Session is the usual implementation callers pass to {@see SelectQuery::writable()}.
+ * The part of a session that SelectQuery needs to load and register writable objects.
  *
  * @phpstan-type ObservedSlice array{
  *     fields: list<string>,
@@ -30,17 +26,15 @@ use WeakMap;
  *     slices: list<ObservedSlice>,
  * }
  */
-interface WritableResultHandler
+interface WritableQuerySession
 {
 	/** Return the destination for direct reads, or null to export logical rows. */
 	public function records(): ?RecordStore;
 
 	/**
 	 * Prepare a query for writable export before rows are fetched.
-	 * The query is the per-fetch execution copy, also supplied to track().
-	 *
-	 * Return the schema used to capture logical source fields and identities.
-	 * The caller supplies the same schema to {@see track()} after mapping succeeds.
+	 * The query is the per-fetch execution copy. The same schema is passed to
+	 * {@see attach()} or {@see track()} after mapping succeeds.
 	 */
 	public function prepare(SelectQuery $query): RepresentationSchema;
 

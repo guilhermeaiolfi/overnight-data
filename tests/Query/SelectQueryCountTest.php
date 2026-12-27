@@ -12,7 +12,7 @@ use ON\Data\Query\Expression\AggregateExpression;
 use ON\Data\Query\Expression\AggregateFunction;
 use ON\Data\Query\Expression\AliasedExpression;
 use function ON\Data\Query\query;
-use ON\Data\Query\Result\WritableResultHandler;
+use ON\Data\Query\Result\WritableQuerySession;
 use ON\Data\Query\SelectQuery;
 use function ON\Data\Query\x;
 use ON\Data\Record\RecordStore;
@@ -68,10 +68,10 @@ final class SelectQueryCountTest extends TestCase
 
 		self::assertSame(3, $users->count());
 		self::assertSame(stdClass::class, $users->getResultClass());
-		self::assertSame($handler, $users->getWritableResultHandler());
+		self::assertSame($handler, $users->getWritableSession());
 		self::assertTrue($users->posts->isSelected());
 		self::assertNull($executor->lastQuery?->getResultClass());
-		self::assertNull($executor->lastQuery?->getWritableResultHandler());
+		self::assertNull($executor->lastQuery?->getWritableSession());
 		self::assertFalse($executor->lastQuery?->hasSelectedRelations());
 		self::assertSame(0, $handler->prepareCalls);
 		self::assertSame(0, $handler->trackCalls);
@@ -186,7 +186,7 @@ final class CountRecordingExecutor implements QueryExecutorInterface
 	}
 }
 
-final class CountingWritableHandler implements WritableResultHandler
+final class CountingWritableHandler implements WritableQuerySession
 {
 	public int $prepareCalls = 0;
 
