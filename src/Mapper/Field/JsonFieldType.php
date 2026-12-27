@@ -25,11 +25,16 @@ final class JsonFieldType implements FieldTypeInterface, StorageTypeProviderInte
 
 	public static function toPhp(mixed $value, LeafNodeResolutionInterface $field): mixed
 	{
-		if ($value === null || ! is_string($value)) {
+		if (is_string($value)) {
+			return self::decodeJson($value);
+		}
+		if ($value === null || is_scalar($value)) {
 			return $value;
 		}
 
-		return self::decodeJson($value);
+		// Drivers may return decoded data. Normalize nested objects and PHP references
+		// to the same detached arrays as a JSON document, preserving integral floats.
+		return self::decodeJson(json_encode($value, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION));
 	}
 
 	public static function fromPhp(mixed $value, LeafNodeResolutionInterface $field): mixed

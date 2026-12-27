@@ -19,6 +19,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use ReflectionProperty;
 use stdClass;
+use Stringable;
 use Tests\ON\Data\Fixture\ApiRepresentation;
 use Tests\ON\Data\Fixture\CacheRepresentation;
 use Tests\ON\Data\Fixture\CustomFieldType;
@@ -161,6 +162,36 @@ final class ConversionGatewayTest extends TestCase
 				LeafNodeResolution::named('profile', 'json'),
 			),
 		);
+	}
+
+	public function testDecodedJsonDetachesNestedObjectsAndArrayReferences(): void
+	{
+		$gateway = ConversionGateway::createDefault();
+		$tag = (object) ['name' => 'before'];
+		$count = 1.0;
+		$input = ['tags' => [$tag], 'count' => &$count];
+		$result = $gateway->to(StorageRepresentation::class, $input, PhpRepresentation::class, LeafNodeResolution::named('meta', 'json'));
+		$tag->name = 'after';
+		$count = 2.0;
+
+		self::assertSame(['tags' => [['name' => 'before']], 'count' => 1.0], $result);
+	}
+
+	public function testTextCapturesTheCurrentStringValue(): void
+	{
+		$input = new class () implements Stringable {
+			public string $text = 'before';
+
+			public function __toString(): string
+			{
+				return $this->text;
+			}
+		};
+		$gateway = ConversionGateway::createDefault();
+		$result = $gateway->to(StorageRepresentation::class, $input, PhpRepresentation::class, LeafNodeResolution::named('label', 'text'));
+		$input->text = 'after';
+
+		self::assertSame('before', $result);
 	}
 
 	public function testWireJsonStringConvertsToPhpArray(): void

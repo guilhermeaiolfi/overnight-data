@@ -2,7 +2,7 @@
 
 ## Contextual record reads and value semantics
 
-Use `$record->read('images', $dto)` for a tracked selection and `$record->get('id')` for a canonical field on its owning record. Review [contextual reads](docs/read-write.md#reading-through-a-representation) before using selected values across projections. Custom field types must convert mutable input into immutable canonical values, including nested elements. Store rollback now restores attachments created inside nested reads.
+Use `$record->read('images', $dto)` for a tracked selection and `$record->get('id')` for a canonical field on its owning record. Review [contextual reads](docs/read-write.md#reading-through-a-representation) before using selected values across projections. Custom field types must convert mutable input into immutable canonical values, including nested elements. The built-in `json` field normalizes decoded objects and arrays into detached JSON values. The `text` field accepts scalars, null and stringable objects, converting the latter to strings. Use a dedicated field type for other structured values. Store rollback now restores attachments created inside nested reads.
 
 ## Direct loading
 
