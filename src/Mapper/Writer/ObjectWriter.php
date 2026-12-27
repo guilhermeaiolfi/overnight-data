@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ON\Data\Mapper\Writer;
 
 use LogicException;
+use ON\Data\Mapper\Exception\InvalidMapTargetException;
 use ON\Data\Mapper\Exception\MappingException;
 use ON\Data\Mapper\MappingNode;
 use ON\Data\Mapper\MappingOptions;
@@ -39,8 +40,8 @@ final class ObjectWriter implements WriterInterface
 		mixed $target,
 		MappingOptions $options,
 	): bool {
-		if ($target instanceof stdClass) {
-			return true;
+		if (is_object($target)) {
+			$target = $target::class;
 		}
 
 		if (! is_string($target)) {
@@ -66,8 +67,11 @@ final class ObjectWriter implements WriterInterface
 		$state = new ObjectWriterState();
 		$target = $node->getTarget();
 
-		if ($target instanceof stdClass) {
-			$state->target = clone $target;
+		if (is_object($target)) {
+			if ($node->getParent()?->isCollection()) {
+				throw new InvalidMapTargetException('Use a class name to create a separate object for each collection item.');
+			}
+			$state->target = $target;
 
 			return $state;
 		}

@@ -357,7 +357,21 @@ Recursive traversal throws `MappingException` with the current path when it revi
 
 ## Object writer behavior
 
-`ObjectWriter` supports eager and delayed object creation.
+Pass a class name to create an object. Pass an existing DTO or `stdClass` to update it and return the same instance.
+
+```php
+$user = map(['id' => 42, 'name' => 'Ada'])->to(User::class);
+$result = map(['name' => 'Grace'])->to($user);
+// $result === $user, $user->id === 42
+
+$another = map(['id' => 43, 'name' => 'Lin'])->to($user::class);
+```
+
+An update skips the constructor and writes only supplied public properties, including explicit nulls. Omitted properties keep their values. Supplied nested data follows the usual mapping rules and can replace a child object. Writes happen in order. If a later assignment fails, earlier assignments remain in place.
+
+For `collection()`, use a class name to create a separate object for each item. The built-in object writer rejects a single target instance for a collection.
+
+### Creating objects
 
 - `stdClass` targets and writable DTO targets without constructor requirements are created eagerly.
 - Targets with constructor parameters, readonly public properties, or readonly classes are created lazily.

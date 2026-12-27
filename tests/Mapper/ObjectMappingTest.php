@@ -9,6 +9,7 @@ use InvalidArgumentException;
 use ON\Data\Mapper\Attribute\MapFrom;
 use ON\Data\Mapper\Attribute\MapTo;
 use ON\Data\Mapper\ConversionGateway;
+use ON\Data\Mapper\Exception\InvalidMapTargetException;
 use ON\Data\Mapper\Exception\MappingException;
 use ON\Data\Mapper\Exception\NoMapperFoundException;
 use ON\Data\Mapper\Exception\NoWriterFoundException;
@@ -63,6 +64,47 @@ final class ObjectMappingTest extends TestCase
 		self::assertTrue($result->active);
 		self::assertSame(3.5, $result->score);
 		self::assertNull($result->nickname);
+	}
+
+	public function testInstanceUpdatesOnlySuppliedPropertiesWithoutCallingTheConstructor(): void
+	{
+		$user = new class (10) extends UserInputDto {
+			public function __construct(int $id)
+			{
+				$this->id = $id;
+			}
+		};
+		$user->nickname = 'Ada';
+
+		$result = map(['nickname' => null, 'user_score' => 4.5])->to($user);
+
+		self::assertSame($user, $result);
+		self::assertSame(10, $user->id);
+		self::assertNull($user->nickname);
+		self::assertSame(4.5, $user->score);
+		self::assertNotSame($user, map(['id' => 11])->to($user::class));
+	}
+
+	public function testStdClassInstanceIsUpdatedInPlace(): void
+	{
+		$user = (object) ['id' => 10, 'name' => 'Ada'];
+
+		self::assertSame($user, map(['name' => 'Grace'])->to($user));
+		self::assertSame(['id' => 10, 'name' => 'Grace'], (array) $user);
+	}
+
+	public function testExistingReadonlyPropertyCannotBeOverwritten(): void
+	{
+		$user = new ReadonlyPromotedUserDto(10);
+		$this->expectException(MappingException::class);
+		$this->expectExceptionMessage('::$id');
+		map(['id' => 11])->to($user);
+	}
+
+	public function testCollectionCannotReuseOneInstanceForEveryItem(): void
+	{
+		$this->expectException(InvalidMapTargetException::class);
+		map([['id' => 1], ['id' => 2]])->collection()->to(new UserInputDto());
 	}
 
 	public function testObjectMapsToArray(): void
