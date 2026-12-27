@@ -57,7 +57,7 @@ final class DerivedOutputColumns
 		$expression = $selection->getExpression();
 
 		if ($expression instanceof ObjectSelection) {
-			return self::objectSelectionNames($expression, $expression->getPath());
+			return $expression->leafPaths();
 		}
 
 		if ($expression instanceof ProjectionSelection) {
@@ -153,26 +153,6 @@ final class DerivedOutputColumns
 		foreach ($query->getSelections()->getAll() as $selection) {
 			foreach (self::namesForSelection($selection) as $name) {
 				$names[] = $name;
-			}
-		}
-
-		return $names;
-	}
-
-	/** @return list<string> */
-	private static function objectSelectionNames(ObjectSelection $selection, string $prefix): array
-	{
-		if ($selection->children === []) {
-			return [$prefix];
-		}
-
-		$names = [];
-		foreach ($selection->children as $name => $child) {
-			$path = $prefix . '.' . $name;
-			if ($child instanceof ObjectSelection) {
-				array_push($names, ...self::objectSelectionNames($child, $path));
-			} else {
-				$names[] = $path;
 			}
 		}
 

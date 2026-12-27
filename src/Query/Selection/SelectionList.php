@@ -208,7 +208,19 @@ final class SelectionList implements IteratorAggregate, Countable
 	}
 
 	/** @internal */
-	public function hasDottedAliases(): bool
+	public function hasObjectSelections(): bool
+	{
+		foreach ($this->entries as $entry) {
+			if ($entry->getExpression() instanceof ObjectSelection) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/** @internal */
+	public function hasGroupedSelections(): bool
 	{
 		foreach ($this->namedExpressions as $expression) {
 			if ($expression->isPath()) {
@@ -216,7 +228,7 @@ final class SelectionList implements IteratorAggregate, Countable
 			}
 		}
 
-		return false;
+		return $this->hasObjectSelections();
 	}
 
 	public function hasTag(BackedEnum|string $pattern): bool

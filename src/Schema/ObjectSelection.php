@@ -69,4 +69,43 @@ final class ObjectSelection implements ProjectionSelection
 
 		return new ObjectNode($path, $children);
 	}
+
+	/** @internal True when this group contains an empty object or a PHP ComputedNode. */
+	public function requiresAssembly(): bool
+	{
+		if ($this->children === []) {
+			return true;
+		}
+		foreach ($this->children as $child) {
+			if ($child instanceof ComputedNode || ($child instanceof self && $child->requiresAssembly())) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * @internal
+	 * @return list<string>
+	 */
+	public function leafPaths(?string $prefix = null): array
+	{
+		$prefix ??= $this->path;
+		if ($this->children === []) {
+			return [$prefix];
+		}
+
+		$paths = [];
+		foreach ($this->children as $name => $child) {
+			$path = $prefix . '.' . $name;
+			if ($child instanceof self) {
+				array_push($paths, ...$child->leafPaths($path));
+			} else {
+				$paths[] = $path;
+			}
+		}
+
+		return $paths;
+	}
 }

@@ -67,7 +67,7 @@ $posts->select($posts->id, $posts->authorId->as('author.code'));
 $posts->author->select('name');
 ```
 
-This selects the same fields as `$posts->author->select($posts->author->id->as('code'), 'name')`. The author's access rules apply. An absent or filtered author gives `null`. Use `fetchOne()` or `fetchAll()` for relation loads. Presentation groups alone also work with `iterate()`.
+This selects the same fields as `$posts->author->select($posts->author->id->as('code'), 'name')`. The author's access rules apply. An absent or filtered author gives `null`. Use `fetchOne()` or `fetchAll()` for relation loads. Field-only presentation groups — whether written with dotted aliases or `ObjectSelection` — also stream with `iterate()` (empty groups and groups containing a `ComputedNode` require row assembly via `fetchOne()` / `fetchAll()`).
 
 A field under a relation must come from that relation or be a local foreign key paired with its target on a direct, fixed, to-one link. An unrelated field such as `$posts->title->as('author.description')` raises an exception. Use a separate group such as `details.description` for post fields.
 
