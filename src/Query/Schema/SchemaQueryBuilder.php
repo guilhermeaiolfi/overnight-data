@@ -9,6 +9,7 @@ use ON\Data\Database\QueryExecutorInterface;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Mapper\Mapping;
 use ON\Data\Operation\Execution;
+use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Expression\AliasedExpression;
 use ON\Data\Query\Expression\FieldRef;
 use ON\Data\Query\Expression\ValueExpressionInterface;
@@ -26,6 +27,8 @@ use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\ObjectNode;
 use ON\Data\Schema\RelationNode;
 use ON\Data\Schema\RepresentationSchema;
+use ON\Data\Schema\SelectionContext;
+use ON\Data\Schema\SelectionInterface;
 use ON\Data\Schema\ValueNodeInterface;
 use stdClass;
 use UnitEnum;
@@ -297,6 +300,35 @@ final class SchemaQueryBuilder
 		return ! $grouped && str_contains($path, '.')
 			? AliasedExpression::label($expression, $path)
 			: $expression->as($path);
+	}
+
+	/**
+	 * Bind application requests on their own level. Keep objects intact until
+	 * routing so a later relation alias cannot silently take over a group.
+	 *
+	 * @return list<ValueExpressionInterface|AliasedExpression|ValueNodeInterface|AbstractRelationNode>
+	 */
+	public static function compileSelection(SelectQuery|RelationRef $level, SelectionInterface $request, ?string $alias): array
+	{
+		if ($level instanceof SelectQuery && $level->isDerivedSource()) {
+			throw new InvalidArgumentException('Derived query sources do not support composable selections.');
+		}
+		$origin = $level instanceof RelationRef ? $level->getDefinition() : null;
+		if ($origin !== null && $origin->getRelationPath()->destination === null) {
+			throw new RelationLoaderException("Dynamic relation '{$origin->getName()}' requires field paths or its default selection.");
+		}
+
+		$context = new SelectionContext($level->getCollection(), $origin, as: $alias);
+		$items = [];
+		foreach ($context->compileSelection($request) as $node) {
+			if ($node instanceof FieldNode) {
+				$items[] = self::fieldNodeToSelection($level, $node);
+			} elseif ($node instanceof ValueNodeInterface || $node instanceof AbstractRelationNode) {
+				$items[] = $node;
+			}
+		}
+
+		return $items;
 	}
 
 	/** @internal Convert a bound FieldNode to the matching query-level FieldRef or alias. */

@@ -48,12 +48,9 @@ use ON\Data\Query\QueryFunction\QueryFunctionInterface;
 use ON\Data\Query\QueryFunction\Standard\Temporal\AbstractDatePartFunction;
 use ON\Data\Query\QueryFunction\Standard\Temporal\DateValue;
 use ON\Data\Query\QuerySourceInterface;
-use ON\Data\Query\Schema\SchemaQueryBuilder;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Query\Sort\Sort;
-use ON\Data\Schema\FieldNode;
-use ON\Data\Schema\ObjectNode;
 use ON\Database\Database;
 use ON\Database\Query\Condition\ComparisonCondition as DbComparisonCondition;
 use ON\Database\Query\Condition\ComparisonOperator as DbComparisonOperator;
@@ -224,7 +221,8 @@ final class SelectTranslator
 	private function build(SelectQuery $original, ?int $maxRows, array $outerTables, bool $derived): array
 	{
 		if ($original->getSelections()->hasObjectSelections()) {
-			$original = $this->expandStreamableObjects($original);
+			$original = $original->copy();
+			$original->expandStreamableSelections();
 		}
 		$scopeContext = $this->context->scopeContext();
 		$resolver = new ImplicitJoinResolver();
@@ -241,37 +239,6 @@ final class SelectTranslator
 		);
 
 		return [$builder, $columnMap, $resolved];
-	}
-
-	private function expandStreamableObjects(SelectQuery $original): SelectQuery
-	{
-		$copy = $original->copy();
-		$items = [];
-		$changed = false;
-		foreach ($copy->getSelections()->getAll() as $item) {
-			$expression = $item->getExpression();
-			if ($expression instanceof ObjectNode && ! $expression->requiresAssembly()) {
-				foreach ($expression->descendants() as $leaf) {
-					if ($leaf instanceof FieldNode) {
-						$items[] = $item->withExpression(
-							SchemaQueryBuilder::schemaFieldRef($copy, $leaf)->as($leaf->getPath()),
-						);
-					}
-				}
-				$changed = true;
-			} else {
-				$items[] = $item;
-			}
-		}
-		if (! $changed) {
-			return $original;
-		}
-		$copy->getSelections()->clear();
-		foreach ($items as $item) {
-			$copy->getSelections()->addItem($item);
-		}
-
-		return $copy;
 	}
 
 	/**

@@ -54,7 +54,6 @@ use ON\Data\Query\Selection\Selection;
 use ON\Data\Query\Selection\SelectionList;
 use ON\Data\Query\Sort\Sort;
 use ON\Data\Query\Tag\ConditionTaggableTrait;
-use ON\Data\Query\Tag\QueryTags;
 use ON\Data\Query\Tag\SelectionTaggableTrait;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
@@ -63,7 +62,6 @@ use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\ObjectNode;
 use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RepresentationSchema;
-use ON\Data\Schema\SelectionContext;
 use ON\Data\Schema\SelectionInterface;
 use ON\Data\Schema\ValueNodeInterface;
 use ON\Data\Support\ServiceResolverInterface;
@@ -538,54 +536,7 @@ final class SelectQuery implements QuerySourceInterface
 			throw new InvalidArgumentException('Named selection overrides are not supported; use $query->selection(...)->as(...).');
 		}
 
-		[$activeTags, $activeMeta] = $this->resolveActiveSelectionContext();
-		$hasActiveScope = $this->hasActiveSelectionTags();
-		$batches = [];
-		$bareRelations = [];
-		$hasExplicitRequest = false;
-
-		foreach ($expressions as $entry) {
-			if ($entry instanceof Selection) {
-				if ($entry->getSource() !== $this) {
-					throw new InvalidArgumentException('Selection wrapper belongs to a different query level.');
-				}
-				$tags = $entry->getTagSet() !== null
-					? ($hasActiveScope ? QueryTags::withAdded($activeTags, $entry->getTagSet()) : $entry->getTagSet())
-					: $activeTags;
-				$meta = $entry->getMeta() === [] ? $activeMeta : array_merge($activeMeta, $entry->getMeta());
-				$alias = $entry->getAlias();
-				$items = [];
-				foreach ($entry->getItems() as $child) {
-					$this->expandRootSelectionItem(
-						$child,
-						$alias,
-						allowBareRelation: $alias === null && $entry->getTagSet() === null,
-						items: $items,
-						bareRelations: $bareRelations,
-						hasExplicitRequest: $hasExplicitRequest,
-					);
-				}
-				if ($items !== []) {
-					$batches[] = [$items, $tags, $meta];
-				}
-
-				continue;
-			}
-
-			$items = [];
-			$this->expandRootSelectionItem(
-				$entry,
-				alias: null,
-				allowBareRelation: true,
-				items: $items,
-				bareRelations: $bareRelations,
-				hasExplicitRequest: $hasExplicitRequest,
-			);
-			if ($items !== []) {
-				$batches[] = [$items, $activeTags, $activeMeta];
-			}
-		}
-
+		[$batches, $bareRelations, $hasExplicitRequest] = $this->selectionBatches($expressions);
 		$previous = $this->selections->getAll();
 		$this->selections->applyBatches(
 			$batches,
@@ -617,7 +568,7 @@ final class SelectQuery implements QuerySourceInterface
 	 * @param list<ValueExpressionInterface|AliasedExpression|StarExpression|DeferredRef|ValueNodeInterface|AbstractRelationNode> $items
 	 * @param list<RelationRef> $bareRelations
 	 */
-	private function expandRootSelectionItem(
+	private function expandSelectionItem(
 		string|ValueExpressionInterface|AliasedExpression|StarExpression|SelectQuery|RelationRef|DeferredRef|SelectionInterface $expression,
 		?string $alias,
 		bool $allowBareRelation,
@@ -646,16 +597,7 @@ final class SelectQuery implements QuerySourceInterface
 		$hasExplicitRequest = true;
 
 		if ($expression instanceof SelectionInterface) {
-			if (! $this->source instanceof CollectionInterface) {
-				throw new InvalidArgumentException('Derived query sources do not support composable selections.');
-			}
-			foreach ((new SelectionContext($this->source, as: $alias))->compileSelection($expression) as $node) {
-				if ($node instanceof FieldNode) {
-					$items[] = SchemaQueryBuilder::fieldNodeToSelection($this, $node);
-				} elseif ($node instanceof ValueNodeInterface || $node instanceof AbstractRelationNode) {
-					$items[] = $node;
-				}
-			}
+			array_push($items, ...SchemaQueryBuilder::compileSelection($this, $expression, $alias));
 
 			return;
 		}
@@ -1291,6 +1233,21 @@ final class SelectQuery implements QuerySourceInterface
 	private function createLoadRuntime(?RecordStore $store = null, ?RepresentationSchema $schema = null): LoadRuntime
 	{
 		$resolvedSchema = $schema ?? $this->fetchSchema;
+		$this->expandStreamableSelections();
+
+		$executor = $this->executor ?? throw QueryNotExecutableException::forQuery($this);
+
+		return new LoadRuntime(
+			$this,
+			$executor,
+			$resolvedSchema,
+			$store,
+		);
+	}
+
+	/** @internal Expand flat SQL selections only on a prepared execution or translation copy. */
+	public function expandStreamableSelections(): void
+	{
 		// Related stars and streamable ObjectSelections expand onto the execution copy
 		// only, after access checks and schema compilation.
 		$items = [];
@@ -1322,15 +1279,6 @@ final class SelectQuery implements QuerySourceInterface
 				$this->selections->addItem($item);
 			}
 		}
-
-		$executor = $this->executor ?? throw QueryNotExecutableException::forQuery($this);
-
-		return new LoadRuntime(
-			$this,
-			$executor,
-			$resolvedSchema,
-			$store,
-		);
 	}
 
 	/** A derived wrapper continues this statement. A related collection starts a nested read. */

@@ -35,12 +35,9 @@ use ON\Data\Query\SelectQuery;
 use ON\Data\Query\Sort\Sort;
 use ON\Data\Query\SourceMap;
 use ON\Data\Query\Tag\ConditionTaggableTrait;
-use ON\Data\Query\Tag\QueryTags;
 use ON\Data\Query\Tag\SelectionTaggableTrait;
 use ON\Data\Schema\AbstractRelationNode;
-use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RelationLoadKnowledge;
-use ON\Data\Schema\SelectionContext;
 use ON\Data\Schema\SelectionInterface;
 use ON\Data\Schema\ValueNodeInterface;
 use ON\Database\Query\Tag\TagSet;
@@ -473,57 +470,7 @@ final class RelationRef implements QuerySourceInterface
 			throw new InvalidArgumentException('Named selection overrides are not supported; use $relation->selection(...)->as(...).');
 		}
 
-		[$activeTags, $activeMeta] = $this->resolveActiveSelectionContext();
-		$hasActiveScope = $this->hasActiveSelectionTags();
-		$batches = [];
-		$bareRelations = [];
-		$hasExplicitRequest = false;
-
-		foreach ($expressions as $entry) {
-			if ($entry instanceof Selection) {
-				if ($entry->getSource() !== $this) {
-					throw new InvalidArgumentException('Selection wrapper belongs to a different query level.');
-				}
-				$tags = $entry->getTagSet() !== null
-					? ($hasActiveScope ? QueryTags::withAdded($activeTags, $entry->getTagSet()) : $entry->getTagSet())
-					: $activeTags;
-				$meta = $entry->getMeta() === [] ? $activeMeta : array_merge($activeMeta, $entry->getMeta());
-				$alias = $entry->getAlias();
-				$items = [];
-				foreach ($entry->getItems() as $child) {
-					if ($child instanceof SelectQuery) {
-						throw new InvalidArgumentException('Subqueries cannot be selected directly on a relation wrapper.');
-					}
-					$this->expandRelationSelectionItem(
-						$child,
-						$alias,
-						allowBareRelation: $alias === null && $entry->getTagSet() === null,
-						items: $items,
-						bareRelations: $bareRelations,
-						hasExplicitRequest: $hasExplicitRequest,
-					);
-				}
-				if ($items !== []) {
-					$batches[] = [$items, $tags, $meta];
-				}
-
-				continue;
-			}
-
-			$items = [];
-			$this->expandRelationSelectionItem(
-				$entry,
-				alias: null,
-				allowBareRelation: true,
-				items: $items,
-				bareRelations: $bareRelations,
-				hasExplicitRequest: $hasExplicitRequest,
-			);
-			if ($items !== []) {
-				$batches[] = [$items, $activeTags, $activeMeta];
-			}
-		}
-
+		[$batches, $bareRelations, $hasExplicitRequest] = $this->selectionBatches($expressions);
 		$this->selections->applyBatches(
 			$batches,
 			replace: $replace,
@@ -545,14 +492,17 @@ final class RelationRef implements QuerySourceInterface
 	 * @param list<ValueExpressionInterface|AliasedExpression|StarExpression|DeferredRef|ValueNodeInterface|AbstractRelationNode> $items
 	 * @param list<self> $bareRelations
 	 */
-	private function expandRelationSelectionItem(
-		string|ValueExpressionInterface|AliasedExpression|StarExpression|self|DeferredRef|SelectionInterface $expression,
+	private function expandSelectionItem(
+		string|ValueExpressionInterface|AliasedExpression|StarExpression|self|SelectQuery|DeferredRef|SelectionInterface $expression,
 		?string $alias,
 		bool $allowBareRelation,
 		array &$items,
 		array &$bareRelations,
 		bool &$hasExplicitRequest,
 	): void {
+		if ($expression instanceof SelectQuery) {
+			throw new InvalidArgumentException('Subqueries cannot be selected directly on a relation wrapper.');
+		}
 		if (is_string($expression)) {
 			if (trim($expression) === '' || in_array('', explode('.', $expression), true)) {
 				throw RelationSelectionException::invalidRelationFieldName($this->getPath(), $expression);
@@ -584,16 +534,7 @@ final class RelationRef implements QuerySourceInterface
 		$hasExplicitRequest = true;
 
 		if ($expression instanceof SelectionInterface) {
-			if ($this->getRelationPath()->destination === null) {
-				throw new RelationLoaderException("Dynamic relation '{$this->getName()}' requires field paths or its default selection.");
-			}
-			foreach ((new SelectionContext($this->getCollection(), $this->relation, as: $alias))->compileSelection($expression) as $node) {
-				if ($node instanceof FieldNode) {
-					$items[] = SchemaQueryBuilder::fieldNodeToSelection($this, $node);
-				} elseif ($node instanceof ValueNodeInterface || $node instanceof AbstractRelationNode) {
-					$items[] = $node;
-				}
-			}
+			array_push($items, ...SchemaQueryBuilder::compileSelection($this, $expression, $alias));
 
 			return;
 		}
