@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 namespace ON\Data\ORM\Sync;
 
+use ON\Data\Mapper\PropertySnapshot;
 use ON\Data\ORM\Representation\ProjectionTracker;
-use ON\Data\ORM\Representation\Sync\RepresentationReader;
 use ON\Data\Record\Record;
 use ON\Data\Schema\RepresentationSchema;
 use RuntimeException;
@@ -21,7 +21,7 @@ final class ReplacementSnapshot
 		ProjectionTracker $tracker,
 		Record $owner,
 		string $relation,
-		RepresentationReader $reader,
+		PropertySnapshot $reader,
 		iterable $pending,
 	) {
 		$this->members = new WeakMap();
@@ -36,7 +36,7 @@ final class ReplacementSnapshot
 		}
 	}
 
-	private function capture(RepresentationReader $reader, object $dto, string $relation, ?RepresentationSchema $schema, array $baselines): void
+	private function capture(PropertySnapshot $reader, object $dto, string $relation, ?RepresentationSchema $schema, array $baselines): void
 	{
 		$paths = [];
 		foreach ($baselines as $path => $baseline) {
@@ -54,7 +54,7 @@ final class ReplacementSnapshot
 		if ($paths === [] && ($schema?->hasField($relation) || $schema?->hasExpression($relation))) {
 			return;
 		}
-		$props = $reader->propertiesOf($dto);
+		$props = $reader->read($dto);
 		foreach ($paths ?: [$relation] as $path) {
 			$items = $props[$path] ?? [];
 			if (is_array($items)) {

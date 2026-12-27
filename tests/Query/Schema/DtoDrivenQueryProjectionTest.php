@@ -413,7 +413,7 @@ final class DtoDrivenQueryProjectionTest extends TestCase
 	}
 
 	#[RequiresPhpExtension('pdo_sqlite')]
-	public function testSymmetricMapFromAndMapToWorksWithMapperBackedRepresentationReader(): void
+	public function testSymmetricMapFromAndMapToRoundTrip(): void
 	{
 		$database = $this->makeSqliteDatabase();
 		$connection = $database->connection();

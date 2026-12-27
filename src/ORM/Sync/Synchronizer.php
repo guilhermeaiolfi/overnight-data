@@ -34,11 +34,11 @@ use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Definition\Relation\RelationTarget;
 use ON\Data\Key;
 use ON\Data\Mapper\ConversionGateway;
+use ON\Data\Mapper\PropertySnapshot;
 use ON\Data\ORM\Persistence\Session;
 use function ON\Data\ORM\Relation\foreignKeyFieldMap;
 use ON\Data\ORM\Relation\RelationMetadataResolver;
 use ON\Data\ORM\Representation\ProjectionTracker;
-use ON\Data\ORM\Representation\Sync\RepresentationReader;
 use ON\Data\ORM\Representation\TrackedRepresentation;
 use function ON\Data\ORM\Support\collectionPrimaryKey;
 use ON\Data\ORM\Write\ChangeOperation;
@@ -116,7 +116,7 @@ final class Synchronizer
 	private ?Session $activeSession = null;
 	private ?RecordStore $activeRecords = null;
 	private ?SyncObservationSnapshot $activeObservations = null;
-	private RepresentationReader $reader;
+	private PropertySnapshot $reader;
 
 	/** @param (Closure(Key): Record)|null $resolveReference */
 	public function __construct(
@@ -153,13 +153,13 @@ final class Synchronizer
 			$pending = $this->withoutSupersededReplacements($pending);
 			$phases = $this->submissionPhases($pending);
 			$dtoPhases = $this->indexWriteIntents($pending, $observations, $phases);
-			$this->reader = new RepresentationReader($this->gateway);
+			$this->reader = new PropertySnapshot($this->gateway);
 
 			// Diff das projeções rastreadas + descoberta tardia e recursiva em relações elegíveis
 			foreach ($representations->participating($observations) as $dto => ['tracked' => $tracked, 'includeRelations' => $includeRelations]) {
 				$rootRecord = $tracked->rootRecord();
 				$this->submissionPhase = $dtoPhases[spl_object_id($dto)] ?? 0;
-				$captured = $this->captureProjectionScalars($dto, $tracked, $rootRecord, $this->reader->projectionValues($dto, $tracked->schema), $includeRelations);
+				$captured = $this->captureProjectionScalars($dto, $tracked, $rootRecord, $this->reader->read($dto, $tracked->schema->getGroupedFieldPaths()), $includeRelations);
 				$this->submissionPhase = 0;
 				$observations->recordScalars($dto, $captured);
 
@@ -518,7 +518,7 @@ final class Synchronizer
 		$attachment = $item->createdDtoAttachment();
 		if ($attachment !== null) {
 			$dto = $attachment->dto;
-			$this->observeRootScalars($dto, $attachment->schema, $this->reader->projectionValues($dto, $attachment->schema));
+			$this->observeRootScalars($dto, $attachment->schema, $this->reader->read($dto, $attachment->schema->getGroupedFieldPaths()));
 		}
 		$obj = $item->targetObject();
 		if ($obj !== null && ! $item->isTrackedDtoUpdate()) {
@@ -670,7 +670,7 @@ final class Synchronizer
 		}
 		$this->traversedOids[$ownerOid] = true;
 
-		$props ??= $this->reader->propertiesOf($ownerDto);
+		$props ??= $this->reader->read($ownerDto);
 		$ownerCol = $ownerRecord->collection;
 		/** @var array<string, true> $handledProps */
 		$handledProps = [];
@@ -1047,7 +1047,7 @@ final class Synchronizer
 	): Record {
 		$this->activeSession?->bindCollection($targetCol);
 
-		$props = $this->reader->projectionValues($item, $childSchema);
+		$props = $this->reader->read($item, $childSchema?->getGroupedFieldPaths() ?? []);
 
 		[$scalars, $effectiveSchema] = $this->extractDiscoveredScalars($targetCol, $childSchema, $props);
 
@@ -1089,7 +1089,7 @@ final class Synchronizer
 		$extraFields = [];
 
 		if ($schema !== null) {
-			foreach (RepresentationReader::rootValues($schema, $props) as $column => $value) {
+			foreach ($schema->rootValues($props) as $column => $value) {
 				if (! isset($pkColSet[$column])) {
 					$scalars[$column] = $value;
 				} elseif ($value !== null) {

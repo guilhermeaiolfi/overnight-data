@@ -5,8 +5,8 @@ declare(strict_types=1);
 namespace ON\Data\ORM\Sync;
 
 use ON\Data\Definition\Relation\RelationInterface;
+use ON\Data\Mapper\PropertySnapshot;
 use ON\Data\ORM\Representation\ProjectionTracker;
-use ON\Data\ORM\Representation\Sync\RepresentationReader;
 use ON\Data\Record\Record;
 
 /** @internal A replacement as submitted, retained unchanged across flush attempts. */
@@ -20,7 +20,7 @@ final readonly class PendingReplacement
 		public RelationInterface $relation,
 		public array $targets,
 		ProjectionTracker $tracker,
-		RepresentationReader $reader,
+		PropertySnapshot $reader,
 		iterable $pending,
 	) {
 		$this->snapshot = $relation->getCardinality()->isMany()

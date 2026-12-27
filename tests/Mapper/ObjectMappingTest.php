@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\Mapper;
 
+use AllowDynamicProperties;
 use DateTimeImmutable;
 use InvalidArgumentException;
 use ON\Data\Mapper\Attribute\MapFrom;
@@ -25,7 +26,6 @@ use ON\Data\Mapper\Representation\WireRepresentation;
 use ON\Data\Mapper\Writer\ArrayWriter;
 use ON\Data\Mapper\Writer\ObjectWriter;
 use PHPUnit\Framework\TestCase;
-use ReflectionProperty;
 use stdClass;
 use Tests\ON\Data\Fixture\AbstractUserDto;
 use Tests\ON\Data\Fixture\AliasSourcePost;
@@ -294,7 +294,21 @@ final class ObjectMappingTest extends TestCase
 		self::assertArrayNotHasKey('age', $result);
 	}
 
-	public function testObjectMapperCachesSourceMetadataPerConcreteClass(): void
+	public function testDynamicPropertiesBelongOnlyToTheInstanceThatExposesThem(): void
+	{
+		$first = new #[AllowDynamicProperties] class () {
+			public string $name = 'Ada';
+		};
+		$second = clone $first;
+		$first->extra = null;
+		map(['extra' => 42])->to($first);
+		map(['extra' => 99])->to($second);
+
+		self::assertSame(['name' => 'Ada', 'extra' => 42], map($first)->to([]));
+		self::assertSame(['name' => 'Ada'], map($second)->to([]));
+	}
+
+	public function testRepeatedMappingUsesEachObjectsValuesAndOmitsHiddenFields(): void
 	{
 		$gateway = ConversionGateway::createDefault();
 		$mapper = new ObjectMapper();
@@ -313,17 +327,11 @@ final class ObjectMappingTest extends TestCase
 		$second->score = 4.5;
 		$second->profile = new MixedValueObject('editor');
 
-		$mapper->map($this->contextFor($gateway, $first));
-		$mapper->map($this->contextFor($gateway, $second));
-
-		$properties = $this->privatePropertyValue($mapper, 'sourcePropertiesByClass');
-		$hidden = $this->privatePropertyValue($mapper, 'hiddenSourcePropertiesByClass');
-
-		self::assertCount(1, $properties);
-		self::assertArrayHasKey(UserOutputDto::class, $properties);
-		self::assertCount(count($properties[UserOutputDto::class]), $hidden[UserOutputDto::class]);
-		self::assertTrue($hidden[UserOutputDto::class]['password']);
-		self::assertFalse($hidden[UserOutputDto::class]['id']);
+		foreach ([$first, $second] as $dto) {
+			$result = $mapper->map($this->contextFor($gateway, $dto));
+			self::assertSame($dto->id, $result['id']);
+			self::assertArrayNotHasKey('password', $result);
+		}
 	}
 
 	public function testPrimitiveConversionFromWireRepresentation(): void
@@ -604,12 +612,5 @@ final class ObjectMappingTest extends TestCase
 			resolvers: [],
 			conversionEnabled: false,
 		);
-	}
-
-	private function privatePropertyValue(object $object, string $property): mixed
-	{
-		$reflection = new ReflectionProperty($object, $property);
-
-		return $reflection->getValue($object);
 	}
 }

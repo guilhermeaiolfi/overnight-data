@@ -8,6 +8,7 @@ use InvalidArgumentException;
 use ON\Data\Database\QueryExecutorInterface;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Mapper\Mapping;
+use ON\Data\Mapper\Metadata\ObjectProperties;
 use ON\Data\Operation\Execution;
 use ON\Data\Query\Expression\AliasedExpression;
 use ON\Data\Query\Expression\FieldRef;
@@ -24,7 +25,6 @@ use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\ObjectNode;
 use ON\Data\Schema\RelationNode;
 use ON\Data\Schema\RepresentationSchema;
-use ReflectionClass;
 use stdClass;
 use UnitEnum;
 
@@ -67,7 +67,7 @@ final class SchemaQueryBuilder
 			return;
 		}
 
-		$reflection = new ReflectionClass($class);
+		$reflection = ObjectProperties::of($class)->reflection;
 		if ($reflection->isAbstract() || $reflection->isEnum()) {
 			return;
 		}

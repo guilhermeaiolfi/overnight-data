@@ -12,6 +12,9 @@ use ON\Data\Record\Record;
  */
 enum ReconciliationIssueKind: string
 {
+	/** The configured mapper could read the property but could not write its confirmed value. */
+	case UnwritableProperty = 'unwritable_property';
+
 	/** Propriedade do DTO foi editada após a captura de sincronização e preservada para o próximo flush(). */
 	case LateLocalEdit = 'late_local_edit';
 

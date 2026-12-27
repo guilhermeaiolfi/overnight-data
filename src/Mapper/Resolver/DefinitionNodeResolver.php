@@ -14,7 +14,6 @@ use ON\Data\Mapper\Resolution\LeafNodeResolutionInterface;
 use ON\Data\Mapper\Resolution\ResolutionNodeInterface;
 use ON\Data\Mapper\Support\BranchTargetInferrer;
 use ON\Data\Mapper\Support\MappingArguments;
-use ON\Data\Mapper\Support\MappingNodePropertyFinder;
 
 final class DefinitionNodeResolver implements CacheableNodeResolverInterface
 {
@@ -43,11 +42,7 @@ final class DefinitionNodeResolver implements CacheableNodeResolverInterface
 
 		$inferrer = $runtime->getSharedInstance(BranchTargetInferrer::class);
 
-		$finder = $runtime->getSharedInstance(MappingNodePropertyFinder::class);
-		$reflectionTarget = $inferrer->inferFromReflection(
-			$node,
-			$finder,
-		);
+		$reflectionTarget = $inferrer->inferFromReflection($node);
 		$genericTarget = $inferrer->inferGenericTarget($node->getParentTarget());
 		$target = $reflectionTarget['target'] ?? $genericTarget;
 		if ($target === null) {

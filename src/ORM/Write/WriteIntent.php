@@ -20,9 +20,9 @@ use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\RelationTarget;
 use ON\Data\Key;
 use ON\Data\Mapper\ConversionGateway;
+use ON\Data\Mapper\PropertySnapshot;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\ORM\Relation\RelationMetadataResolver;
-use ON\Data\ORM\Representation\Sync\RepresentationReader;
 use ON\Data\ORM\Representation\TrackedRepresentation;
 use ON\Data\ORM\Sync\CreatedDto;
 use ON\Data\ORM\Sync\Synchronizer;
@@ -91,7 +91,7 @@ final class WriteIntent
 
 		$currentKey = $this->resolvedKey;
 		if ($currentKey === null && $this->operation === ChangeOperation::Create) {
-			$values = $this->extractPrimaryKeyFromValues($this->collection, $this->extractRootValues(new RepresentationReader($this->gateway)));
+			$values = $this->extractPrimaryKeyFromValues($this->collection, $this->extractRootValues(new PropertySnapshot($this->gateway)));
 			$currentKey = $values === null ? null : Session::normalizeKey($this->collection, $values);
 		}
 		if ($currentKey !== null && ! $currentKey->equals($key)) {
@@ -239,7 +239,7 @@ final class WriteIntent
 	 * @internal Extrai colunas escalares físicas da coleção raiz para inspeção pré-SQL (ex.: validação de chaves únicas).
 	 * @return array<string, mixed>
 	 */
-	public function rootScalarValues(RepresentationReader $reader): array
+	public function rootScalarValues(PropertySnapshot $reader): array
 	{
 		if ($this->invalidated) {
 			return [];
@@ -294,7 +294,7 @@ final class WriteIntent
 	 * @internal Aplica os dados/DTO atuais diretamente nos ChangeSets em construção do Synchronizer
 	 * (sem arrays intermediários).
 	 */
-	public function applyToSync(Synchronizer $sync, RepresentationReader $reader, ?array $rootValues = null): void
+	public function applyToSync(Synchronizer $sync, PropertySnapshot $reader, ?array $rootValues = null): void
 	{
 		if ($this->invalidated) {
 			return;
@@ -473,9 +473,9 @@ final class WriteIntent
 	}
 
 	/** @return array<string, mixed> */
-	private function extractRootValues(RepresentationReader $reader): array
+	private function extractRootValues(PropertySnapshot $reader): array
 	{
-		$raw = $reader->projectionValues($this->data, $this->schema);
+		$raw = $reader->read($this->data, $this->schema?->getGroupedFieldPaths() ?? []);
 		if ($this->arrayRelations !== null) {
 			foreach (get_object_vars($this->arrayRelations) as $path => $_) {
 				unset($raw[$path]);
@@ -500,7 +500,7 @@ final class WriteIntent
 			return $raw;
 		}
 
-		return RepresentationReader::rootValues($this->schema, $raw);
+		return $this->schema->rootValues($raw);
 	}
 
 	/**
@@ -586,12 +586,12 @@ final class WriteIntent
 	 * @param list<string> $segments
 	 * @return array{collection: ?CollectionInterface, values: array<string, mixed>}
 	 */
-	private function extractValuesForSourcePath(array $segments, RepresentationReader $reader): array
+	private function extractValuesForSourcePath(array $segments, PropertySnapshot $reader): array
 	{
-		$raw = $reader->projectionValues($this->data, $this->schema);
+		$raw = $reader->read($this->data, $this->schema?->getGroupedFieldPaths() ?? []);
 		foreach ($this->schema?->getSources() ?? [] as $source) {
 			if ($source->getSelectionPath() === $segments) {
-				return ['collection' => $source->getCollection(), 'values' => RepresentationReader::sourceValues($source, $raw)];
+				return ['collection' => $source->getCollection(), 'values' => $source->writeValues($raw)];
 			}
 		}
 

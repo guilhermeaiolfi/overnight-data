@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Tests\ON\Data\ORM\Sync;
+namespace Tests\ON\Data\Mapper;
 
 use ON\Data\Definition\Definitions;
 use ON\Data\Mapper\Attribute\Hidden;
@@ -12,13 +12,13 @@ use ON\Data\Mapper\Mapper\MapperInterface;
 use ON\Data\Mapper\Mapping;
 use ON\Data\Mapper\MappingBranch;
 use ON\Data\Mapper\MappingOptions;
-use ON\Data\ORM\Representation\Sync\RepresentationReader;
+use ON\Data\Mapper\PropertySnapshot;
 use ON\Data\Schema\ObjectSelection;
 use ON\Data\Schema\RepresentationSchema;
 use PHPUnit\Framework\TestCase;
 use stdClass;
 
-final class RepresentationReaderTest extends TestCase
+final class PropertySnapshotTest extends TestCase
 {
 	public function testOnlyDeclaredGroupsTraverseNestedProperties(): void
 	{
@@ -35,10 +35,10 @@ final class RepresentationReaderTest extends TestCase
 			public string $email = 'private@example.test';
 		};
 		$dto = (object) ['info' => $info, 'info.name' => 'literal', 'info.email' => 'other'];
-		$reader = new RepresentationReader();
+		$reader = new PropertySnapshot();
 
-		self::assertSame('literal', $reader->projectionValues($dto, null)['info.name']);
-		$values = $reader->projectionValues($dto, $schema);
+		self::assertSame('literal', $reader->read($dto)['info.name']);
+		$values = $reader->read($dto, $schema->getGroupedFieldPaths());
 		self::assertArrayHasKey('info.name', $values);
 		self::assertNull($values['info.name']);
 		self::assertArrayNotHasKey('info.email', $values);
@@ -50,21 +50,21 @@ final class RepresentationReaderTest extends TestCase
 	{
 		$gateway = ConversionGateway::createDefault();
 		$gateway->getMapperManager()->prepend(ReaderBagMapper::class);
-		$reader = new RepresentationReader($gateway);
+		$reader = new PropertySnapshot($gateway);
 		$author = (object) ['displayName' => 'Ada'];
 		$author->self = $author;
 		$post = (object) ['author' => $author, 'reviewers' => [$author]];
-		$values = $reader->propertiesOf($post);
+		$values = $reader->read($post);
 
 		self::assertSame($author, $values['author']);
 		self::assertSame([$author], $values['reviewers']);
-		self::assertSame(['name' => 'Ada', 'self' => $author], $reader->propertiesOf($values['author']));
+		self::assertSame(['name' => 'Ada', 'self' => $author], $reader->read($values['author']));
 		$author->displayName = 'Grace';
-		self::assertSame('Ada', $reader->propertiesOf($values['reviewers'][0])['name']);
+		self::assertSame('Ada', $reader->read($values['reviewers'][0])['name']);
 		$mapper = $gateway->getMapperManager()->getMapper(ReaderBagMapper::class);
 		self::assertInstanceOf(ReaderBagMapper::class, $mapper);
 		self::assertSame(1, $mapper->reads);
-		self::assertSame('Grace', (new RepresentationReader($gateway))->propertiesOf($author)['name']);
+		self::assertSame('Grace', (new PropertySnapshot($gateway))->read($author)['name']);
 	}
 
 	public function testReaderWithoutGatewayUsesTheCurrentDefault(): void
@@ -77,14 +77,14 @@ final class RepresentationReaderTest extends TestCase
 		Mapping::setDefaultGateway($gateway);
 
 		try {
-			$reader = new RepresentationReader();
-			self::assertSame('Ada', $reader->propertiesOf($source)['name']);
+			$reader = new PropertySnapshot();
+			self::assertSame('Ada', $reader->read($source)['name']);
 		} finally {
 			Mapping::setDefaultGateway($default);
 		}
 
-		self::assertSame('Ada', $reader->propertiesOf(clone $source)['name']);
-		self::assertArrayNotHasKey('name', (new RepresentationReader())->propertiesOf($source));
+		self::assertSame('Ada', $reader->read(clone $source)['name']);
+		self::assertArrayNotHasKey('name', (new PropertySnapshot())->read($source));
 	}
 }
 

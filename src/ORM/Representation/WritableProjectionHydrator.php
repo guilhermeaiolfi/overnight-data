@@ -14,8 +14,8 @@ use function json_encode;
 use const JSON_THROW_ON_ERROR;
 use ON\Data\Key;
 use ON\Data\Mapper\ConversionGateway;
+use ON\Data\Mapper\PropertySnapshot;
 use ON\Data\ORM\Persistence\Session;
-use ON\Data\ORM\Representation\Sync\RepresentationReader;
 use ON\Data\ORM\Write\EntityRef;
 use ON\Data\ORM\Write\WriteIntent;
 use function ON\Data\Record\fieldValuesEqual;
@@ -67,7 +67,7 @@ final readonly class WritableProjectionHydrator
 		}
 
 		$existing = $this->session->representations->trackedOf($representation);
-		$properties = (new RepresentationReader($this->gateway))->projectionValues($representation, $schema);
+		$properties = (new PropertySnapshot($this->gateway))->read($representation, $schema->getGroupedFieldPaths());
 		$recordsBySourceKey = $baselines = [];
 		$entrySources = $entry['sources'] ?? [];
 
@@ -255,7 +255,7 @@ final readonly class WritableProjectionHydrator
 		?Key $explicitRootKey = null,
 	): TrackedRepresentation {
 		$existing = $this->session->representations->trackedOf($representation);
-		$properties = (new RepresentationReader($this->gateway))->projectionValues($representation, $schema);
+		$properties = (new PropertySnapshot($this->gateway))->read($representation, $schema->getGroupedFieldPaths());
 
 		if ($existing !== null) {
 			$root = $schema->getSource($schema->getRepresentedPath());
@@ -490,7 +490,7 @@ final readonly class WritableProjectionHydrator
 			return false;
 		}
 
-		$visible = (new RepresentationReader($this->gateway))->projectionValues($child, $childSchema);
+		$visible = (new PropertySnapshot($this->gateway))->read($child, $childSchema->getGroupedFieldPaths());
 		$pkFields = $colDef->getPrimaryKey();
 		$pkPaths = $rootSource->getPrimaryKeyPaths();
 

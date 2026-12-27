@@ -15,7 +15,6 @@ use ON\Data\Mapper\Writer\ObjectWriter;
 use ON\Data\Mapper\Writer\ObjectWriterState;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
-use ReflectionProperty;
 use stdClass;
 use Tests\ON\Data\Fixture\AbstractUserDto;
 use Tests\ON\Data\Fixture\StatusEnum;
@@ -125,7 +124,7 @@ final class ObjectWriterCachingTest extends TestCase
 		self::assertSame(['Grace', 'Alan'], array_map(static fn (SecondNamedTarget $target): string => $target->name, $secondBatch));
 	}
 
-	public function testStdClassMappingBypassesObjectWriterCaches(): void
+	public function testStdClassMappingAcceptsDynamicProperties(): void
 	{
 		$writer = new ObjectWriter();
 		$node = MappingNode::root(['id' => 10], stdClass::class, new MappingOptions(ConversionGateway::createDefault()));
@@ -136,9 +135,6 @@ final class ObjectWriterCachingTest extends TestCase
 
 		self::assertInstanceOf(stdClass::class, $written);
 		self::assertSame(10, $written->id);
-		self::assertSame([], $this->privatePropertyValue($writer, 'reflections'));
-		self::assertSame([], $this->privatePropertyValue($writer, 'propertyMatchers'));
-		self::assertSame([], $this->privatePropertyValue($writer, 'validatedTargets'));
 	}
 
 	public function testDelayedObjectCreationBuffersValuesUntilConstructorHydrationRuns(): void
@@ -189,29 +185,6 @@ final class ObjectWriterCachingTest extends TestCase
 		self::assertSame(10, $written->id);
 	}
 
-	public function testRepeatedWritesRetainOneMatcherPerConcreteClass(): void
-	{
-		$writer = new ObjectWriter();
-		$parentNode = $this->rootNode(ParentCacheTarget::class);
-		$childNode = $this->rootNode(ChildCacheTarget::class);
-		$parent = $writer->createState($parentNode);
-		$child = $writer->createState($childNode);
-		$writer->write($parent, 'parent_name', 'Ada', $parentNode->createChildNode('parent_name', 'Ada'));
-		$writer->write($parent, 'parent_name', 'Grace', $parentNode->createChildNode('parent_name', 'Grace'));
-		$writer->write($child, 'parent_name', 'Linus', $childNode->createChildNode('parent_name', 'Linus'));
-		$writer->write($child, 'child_name', 'Editor', $childNode->createChildNode('child_name', 'Editor'));
-		$writer->getResult($parent, $parentNode);
-		$writer->getResult($child, $childNode);
-
-		$matchers = $this->privatePropertyValue($writer, 'propertyMatchers');
-		$reflections = $this->privatePropertyValue($writer, 'reflections');
-
-		self::assertCount(2, $matchers);
-		self::assertArrayHasKey(ParentCacheTarget::class, $matchers);
-		self::assertArrayHasKey(ChildCacheTarget::class, $matchers);
-		self::assertCount(2, $reflections);
-	}
-
 	#[DataProvider('unsupportedTargetProvider')]
 	public function testUnsupportedTargetsStillFailWithExistingMessages(
 		string $target,
@@ -251,13 +224,6 @@ final class ObjectWriterCachingTest extends TestCase
 	private function rootNode(object|string $target): MappingNode
 	{
 		return MappingNode::root([], $target, new MappingOptions(ConversionGateway::createDefault()));
-	}
-
-	private function privatePropertyValue(object $object, string $property): mixed
-	{
-		$reflection = new ReflectionProperty($object, $property);
-
-		return $reflection->getValue($object);
 	}
 }
 

@@ -262,7 +262,7 @@ Ownership follows these lifetimes:
 | `MappingBranch` | One branch's output state, created by its writer |
 | `ConversionGateway` | Scalar conversion routes through field types and codecs |
 
-`MappingRuntime::getSharedInstance()` is the sole cache for operation-scoped helpers such as `BranchTargetInferrer`, `MappingNodePropertyFinder`, and `DefinitionArgumentLocator`. Built-in resolvers request those helpers from their current runtime without retaining extra copies of the references. Constructor-injected helper instances still take precedence. Keeping a resolver alive therefore does not retain helpers from a finished operation.
+`MappingRuntime::getSharedInstance()` shares helpers within a single mapping operation. Use it in a custom resolver when several nodes need the same service.
 
 `MappingRuntime::convert()` owns mapping-specific conversion: it skips untyped values and mappings without representations, supplies the PHP representation for an unspecified side, and adds the failing node path to conversion errors. It delegates scalar conversion to the manager's gateway (`MapperManager::getGateway()`).
 
@@ -367,7 +367,7 @@ $result = map(['name' => 'Grace'])->to($user);
 $another = map(['id' => 43, 'name' => 'Lin'])->to($user::class);
 ```
 
-An update skips the constructor and writes only supplied public properties, including explicit nulls. Omitted properties keep their values. Supplied nested data follows the usual mapping rules and can replace a child object. Writes happen in order. If a later assignment fails, earlier assignments remain in place.
+An update skips the constructor and writes only supplied public properties, including explicit nulls. Omitted properties keep their values. For DTOs with dynamic properties, an update can change a dynamic property that already exists on that instance. Unknown keys still follow the configured policy. Supplied nested data follows the usual mapping rules and can replace a child object. Writes happen in order. If a later assignment fails, earlier assignments remain in place.
 
 For `collection()`, use a class name to create a separate object for each item. The built-in object writer rejects a single target instance for a collection.
 

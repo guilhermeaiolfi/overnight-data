@@ -18,7 +18,6 @@ use ON\Data\Mapper\Resolver\GenericNodeResolver;
 use ON\Data\Mapper\Resolver\NodeResolverInterface;
 use ON\Data\Mapper\Resolver\ReflectionPropertyNodeResolver;
 use ON\Data\Mapper\Support\BranchTargetInferrer;
-use ON\Data\Mapper\Support\MappingNodePropertyFinder;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use WeakReference;
@@ -144,17 +143,12 @@ final class MappingRuntimeSharedInstanceTest extends TestCase
 		$node = MappingNode::root(['child' => []], $target, $options)->createChildNode('child', []);
 		$resolver = new $resolverClass();
 		self::assertInstanceOf(BranchNodeResolutionInterface::class, $resolver->resolve($node, $runtime));
-		$helpers = [];
-		foreach ([BranchTargetInferrer::class, MappingNodePropertyFinder::class] as $helperClass) {
-			$helpers[$helperClass] = WeakReference::create($runtime->getSharedInstance($helperClass));
-		}
+		$helper = WeakReference::create($runtime->getSharedInstance(BranchTargetInferrer::class));
 
 		unset($runtime);
 		gc_collect_cycles();
 
-		foreach ($helpers as $helperClass => $helper) {
-			self::assertNull($helper->get(), $helperClass);
-		}
+		self::assertNull($helper->get());
 	}
 
 	/** @return iterable<string, array{class-string<NodeResolverInterface>, mixed}> */

@@ -9,9 +9,9 @@ use ON\Data\Mapper\Exception\InvalidMapTargetException;
 use ON\Data\Mapper\Exception\MappingException;
 use ON\Data\Mapper\MappingNode;
 use ON\Data\Mapper\MappingOptions;
+use ON\Data\Mapper\Metadata\ObjectProperties;
 use ON\Data\Mapper\Policy\UnknownKeyPolicyInterface;
 use ON\Data\Mapper\Representation\RepresentationInterface;
-use ON\Data\Mapper\Support\ObjectPropertyMatcher;
 use ReflectionClass;
 use ReflectionMethod;
 use ReflectionParameter;
@@ -21,16 +21,6 @@ use Throwable;
 
 final class ObjectWriter implements WriterInterface
 {
-	/**
-	 * @var array<class-string, ReflectionClass<object>>
-	 */
-	private array $reflections = [];
-
-	/**
-	 * @var array<class-string, ObjectPropertyMatcher>
-	 */
-	private array $propertyMatchers = [];
-
 	/**
 	 * @var array<class-string, true>
 	 */
@@ -56,7 +46,7 @@ final class ObjectWriter implements WriterInterface
 			return false;
 		}
 
-		$reflection = new ReflectionClass($target);
+		$reflection = ObjectProperties::of($target)->reflection;
 
 		return self::supportsReflectionTarget($reflection);
 	}
@@ -82,7 +72,7 @@ final class ObjectWriter implements WriterInterface
 			return $state;
 		}
 
-		$reflection = $this->getReflection($target);
+		$reflection = ObjectProperties::of($target)->reflection;
 		$this->assertSupportedTargetOnce($reflection);
 
 		if ($this->shouldDelayTargetCreation($reflection)) {
@@ -137,7 +127,7 @@ final class ObjectWriter implements WriterInterface
 			throw new MappingException('Unable to resolve object result for the requested target.');
 		}
 
-		$reflection = $this->getReflection($target);
+		$reflection = ObjectProperties::of($target)->reflection;
 		$unknownKeyPolicy = $node->getOptions()->getUnknownKeyPolicy();
 		if ($unknownKeyPolicy !== null) {
 			$this->handleUnknownBufferedKeys($objectState, $reflection, $unknownKeyPolicy);
@@ -164,24 +154,6 @@ final class ObjectWriter implements WriterInterface
 	}
 
 	/**
-	 * @return class-string
-	 */
-	private function getTargetClass(object|string $target): string
-	{
-		return is_object($target) ? $target::class : $target;
-	}
-
-	/**
-	 * @return ReflectionClass<object>
-	 */
-	private function getReflection(object|string $target): ReflectionClass
-	{
-		$class = $this->getTargetClass($target);
-
-		return $this->reflections[$class] ??= new ReflectionClass($class);
-	}
-
-	/**
 	 * @param ReflectionClass<object> $reflection
 	 */
 	private function assertSupportedTargetOnce(ReflectionClass $reflection): void
@@ -193,14 +165,6 @@ final class ObjectWriter implements WriterInterface
 
 		$this->assertSupportedTarget($reflection);
 		$this->validatedTargets[$class] = true;
-	}
-
-	private function getPropertyMatcher(object|string $target): ObjectPropertyMatcher
-	{
-		$class = $this->getTargetClass($target);
-
-		return $this->propertyMatchers[$class]
-			??= new ObjectPropertyMatcher($this->getReflection($target));
 	}
 
 	/**
@@ -274,8 +238,8 @@ final class ObjectWriter implements WriterInterface
 			return true;
 		}
 
-		foreach ($reflection->getProperties(ReflectionProperty::IS_PUBLIC) as $property) {
-			if (! $property->isStatic() && $property->isReadOnly()) {
+		foreach (ObjectProperties::of($reflection->getName())->declared as $property) {
+			if ($property->isPublic() && $property->isReadOnly()) {
 				return true;
 			}
 		}
@@ -295,10 +259,10 @@ final class ObjectWriter implements WriterInterface
 		}
 
 		$class = $reflection->getName();
-		$matcher = $this->getPropertyMatcher($class);
+		$matcher = ObjectProperties::of($class);
 		foreach ($state->writes as $write) {
 			$name = $write['name'];
-			if (! isset($parameterNames[$name]) && $matcher->match($name) === null) {
+			if (! isset($parameterNames[$name]) && ! isset($matcher->inputs[$name])) {
 				$policy->handle($write['node']->getPath(), $class);
 			}
 		}
@@ -371,9 +335,13 @@ final class ObjectWriter implements WriterInterface
 			return;
 		}
 
-		$reflection = $this->getReflection($target);
-		$property = $this->getPropertyMatcher($target)->match($name);
+		$property = $node->getTargetProperty($name);
 		if ($property === null) {
+			if (array_key_exists($name, get_object_vars($target)) && ! isset(ObjectProperties::of($target)->declared[$name])) {
+				$target->{$name} = $value;
+
+				return;
+			}
 			$unknownKeyPolicy?->handle($node->getPath(), $target::class);
 
 			return;
@@ -383,7 +351,7 @@ final class ObjectWriter implements WriterInterface
 			$property->setValue($target, $value);
 		} catch (Throwable $exception) {
 			throw $this->wrapPropertyFailure(
-				$reflection,
+				ObjectProperties::of($target)->reflection,
 				$property,
 				$node->getPath(),
 				$exception,

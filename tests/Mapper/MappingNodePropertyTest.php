@@ -9,7 +9,6 @@ use ON\Data\Mapper\Attribute\MapTo;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Mapper\MappingNode;
 use ON\Data\Mapper\MappingOptions;
-use ON\Data\Mapper\Support\MappingNodePropertyFinder;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use ReflectionClass;
@@ -18,7 +17,7 @@ use stdClass;
 use Tests\ON\Data\Fixture\PropertyContextFixture;
 use Tests\ON\Data\Fixture\UserInputDto;
 
-final class MappingNodePropertyFinderTest extends TestCase
+final class MappingNodePropertyTest extends TestCase
 {
 	public function testFindSourcePropertyDelegatesToNodeEvidence(): void
 	{
@@ -29,7 +28,7 @@ final class MappingNodePropertyFinderTest extends TestCase
 			$this->context(),
 		)->createChildNode('name', 'Ada');
 
-		$found = $this->finder()->findSourceProperty($node);
+		$found = $node->getSourceProperty();
 
 		self::assertSame($property->getDeclaringClass()->getName(), $found?->getDeclaringClass()->getName());
 		self::assertSame($property->getName(), $found?->getName());
@@ -45,7 +44,7 @@ final class MappingNodePropertyFinderTest extends TestCase
 		)
 			->createChildNode('user_score', '3.5');
 
-		$property = $this->finder()->findTargetProperty($node);
+		$property = $node->getTargetProperty();
 
 		self::assertInstanceOf(ReflectionProperty::class, $property);
 		self::assertSame('score', $property->getName());
@@ -57,15 +56,14 @@ final class MappingNodePropertyFinderTest extends TestCase
 		$node = MappingNode::root([], $target, $this->context())
 			->createChildNode('external_name', 'Ada');
 
-		$property = $this->finder()->findTargetProperty($node);
+		$property = $node->getTargetProperty();
 
 		self::assertInstanceOf(ReflectionProperty::class, $property);
 		self::assertSame('aliasedName', $property->getName());
 	}
 
-	public function testFinderCachesAreKeyedByConcreteSourceAndTargetClass(): void
+	public function testPropertyNamesFollowTheConcreteSourceAndTargetClasses(): void
 	{
-		$finder = $this->finder();
 		$context = $this->context();
 
 		$firstSource = new FinderFirstSource();
@@ -78,10 +76,10 @@ final class MappingNodePropertyFinderTest extends TestCase
 		$secondNode = MappingNode::root($secondSource, $secondTarget, $context)
 			->createChildNode('name', 'Grace');
 
-		self::assertSame('first_alias', $finder->getMappedSourceName($firstNode));
-		self::assertSame('firstValue', $finder->findTargetProperty($firstNode)?->getName());
-		self::assertSame('second_alias', $finder->getMappedSourceName($secondNode));
-		self::assertSame('secondValue', $finder->findTargetProperty($secondNode)?->getName());
+		self::assertSame('first_alias', $firstNode->getMappedSourceName());
+		self::assertSame('firstValue', $firstNode->getTargetProperty()?->getName());
+		self::assertSame('second_alias', $secondNode->getMappedSourceName());
+		self::assertSame('secondValue', $secondNode->getTargetProperty()?->getName());
 	}
 
 	#[DataProvider('nonReflectableTargetProvider')]
@@ -90,7 +88,7 @@ final class MappingNodePropertyFinderTest extends TestCase
 		$node = MappingNode::root([], $preparedTarget, $this->context())
 			->createChildNode('name', 'Ada');
 
-		self::assertNull($this->finder()->findTargetProperty($node));
+		self::assertNull($node->getTargetProperty());
 	}
 
 	public static function nonReflectableTargetProvider(): array
@@ -103,11 +101,6 @@ final class MappingNodePropertyFinderTest extends TestCase
 			'bool' => [true],
 			'null' => [null],
 		];
-	}
-
-	private function finder(): MappingNodePropertyFinder
-	{
-		return new MappingNodePropertyFinder();
 	}
 
 	private function context(): MappingOptions

@@ -246,6 +246,8 @@ The store combines fields from selected sources and relation loaders by declared
 
 A known-key relation load uses the same publication process. The owner tuple is only a correlation input. Unkeyed through rows supply neither persistent identities nor complete through-row coverage.
 
+After a flush, the session updates each mapped property in place. A property exposed through `MapTo` receives the confirmed value even if another property uses its PHP name as a `MapFrom` alias. If a custom mapper exposes a private value such as a generated ID, provide a writer that can update the instance. When the writer rejects the property, `$session->lastReconciliation()` reports `ReconciliationIssueKind::UnwritableProperty`. The record keeps the confirmed value and the unchanged DTO value does not become an edit on the next flush.
+
 Each writable object retains an ordered list of canonical records and coverage for each selected relation path. Loading all images, a one-image page and the latest image can share a record while preserving three different results. A filtered singular result stays empty after an unrelated flush even if another projection contains a matching foreign key. Reconciliation can remove a confirmed missing link. It does not run a query to choose a new winner for a derived relation. Plain query results need no projection tracker.
 
 ## Editing a to-many projection around replace()

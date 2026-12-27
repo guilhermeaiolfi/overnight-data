@@ -4,8 +4,6 @@ declare(strict_types=1);
 
 namespace ON\Data\Query\Schema;
 
-use BackedEnum;
-use DateTimeInterface;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Definition\Relation\RelationInterface;
@@ -14,16 +12,13 @@ use ON\Data\Definition\Relation\ResolvedMember;
 use ON\Data\Mapper\Attribute\Hidden;
 use ON\Data\Mapper\Attribute\MapCollection;
 use ON\Data\Mapper\Attribute\MapFrom;
-use ON\Data\Mapper\Attribute\MapTo;
 use ON\Data\Mapper\Metadata\ListItemTypeExtractorChain;
 use ON\Data\Mapper\Metadata\ListItemTypeExtractorInterface;
-use ON\Data\Mapper\Representation\RepresentationInterface;
+use ON\Data\Mapper\Metadata\ObjectProperties;
 use ON\Data\Schema\Exception\InvalidSchemaException;
 use ON\Data\Schema\RepresentationSchema;
 use ReflectionClass;
-use ReflectionNamedType;
 use ReflectionProperty;
-use ReflectionUnionType;
 use stdClass;
 
 /**
@@ -49,39 +44,36 @@ final class ClassRepresentationSchemaCompiler
 	public function compile(CollectionInterface $collection, string|ReflectionClass $class): ?RepresentationSchema
 	{
 		$collection->assertBuilt('ClassRepresentationSchemaCompiler::compile()');
-		$reflection = is_string($class) ? new ReflectionClass($class) : $class;
-		if ($reflection->getName() === stdClass::class) {
+		$properties = ObjectProperties::of(is_string($class) ? $class : $class->getName());
+		if ($properties->reflection->getName() === stdClass::class) {
 			return null;
 		}
 
-		$children = $this->children($collection, $reflection, [
-			$this->stackKey($collection, $reflection->getName()) => true,
+		$children = $this->children($collection, $properties, [
+			$this->stackKey($collection, $properties->reflection->getName()) => true,
 		]);
 
 		return $children === null ? null : new RepresentationSchema($collection, $children);
 	}
 
 	/**
-	 * @param ReflectionClass<object> $reflection
 	 * @param array<string, true> $visited
 	 * @return array<string, string|array>|null
 	 */
 	private function children(
 		CollectionInterface $collection,
-		ReflectionClass $reflection,
+		ObjectProperties $properties,
 		array $visited,
 		?RelationInterface $origin = null,
 	): ?array {
-		$properties = $this->visibleProperties($reflection);
-
-		if ($properties === []) {
+		if ($properties->visible === []) {
 			return null;
 		}
 
 		$children = [];
 
-		foreach ($properties as $property) {
-			$selection = $this->propertySelection($collection, $origin, $reflection, $property, $visited);
+		foreach ($properties->visible as $property) {
+			$selection = $this->propertySelection($collection, $origin, $properties, $property, $visited);
 			if ($selection === null) {
 				continue;
 			}
@@ -95,7 +87,7 @@ final class ClassRepresentationSchemaCompiler
 		if ($children === []) {
 			throw new InvalidSchemaException(sprintf(
 				"DTO class '%s' has no properties matching any field or relation on collection '%s'.",
-				$reflection->getName(),
+				$properties->reflection->getName(),
 				$collection->getName(),
 			));
 		}
@@ -104,33 +96,32 @@ final class ClassRepresentationSchemaCompiler
 	}
 
 	/**
-	 * @param ReflectionClass<object> $reflection
 	 * @param array<string, true> $visited
 	 * @return array{string, string|array}|null
 	 */
 	private function propertySelection(
 		CollectionInterface $collection,
 		?RelationInterface $origin,
-		ReflectionClass $reflection,
+		ObjectProperties $properties,
 		ReflectionProperty $property,
 		array $visited,
 	): ?array {
 		$propertyName = $property->getName();
-		$mapFrom = $this->attributeName($property, MapFrom::class);
-		$mapTo = $this->attributeName($property, MapTo::class);
+		$mapFrom = $properties->mapFrom[$propertyName] ?? null;
+		$mapTo = $properties->mapTo[$propertyName] ?? null;
 		$hasExplicitMapFrom = $mapFrom !== null;
 		$sourceSpec = $hasExplicitMapFrom ? trim($mapFrom) : $propertyName;
 
 		if ($sourceSpec === '') {
 			throw new InvalidSchemaException(sprintf(
 				"Property '%s::\$%s' has an empty MapFrom path.",
-				$reflection->getName(),
+				$properties->reflection->getName(),
 				$propertyName,
 			));
 		}
 
 		// Use MapTo when it mirrors a non-dotted MapFrom on an eager property so
-		// both ObjectWriter (hydration) and Mapper-backed RepresentationReader align.
+		// both mapping directions use the same projection path.
 		$path = ($mapTo !== null && $hasExplicitMapFrom && $mapTo === $sourceSpec && ! str_contains($sourceSpec, '.') && ! $property->isPromoted())
 			? $mapTo
 			: $propertyName;
@@ -146,13 +137,13 @@ final class ClassRepresentationSchemaCompiler
 		}
 
 		if ($member instanceof RelationInterface) {
-			return [$path, $this->relationChildren($reflection->getName(), $property, $path, $member, $visited)];
+			return [$path, $this->relationChildren($properties->reflection->getName(), $property, $path, $member, $visited)];
 		}
 
-		if ($hasExplicitMapFrom || ! $this->hasDefaultValue($reflection, $property)) {
+		if ($hasExplicitMapFrom || ! $properties->hasDefault($property)) {
 			throw new InvalidSchemaException(sprintf(
 				"DTO property '%s::\$%s' mapped from '%s' does not match any field or relation on collection '%s'.",
-				$reflection->getName(),
+				$properties->reflection->getName(),
 				$propertyName,
 				$sourceSpec,
 				$collection->getName(),
@@ -184,7 +175,7 @@ final class ClassRepresentationSchemaCompiler
 		}
 
 		$targetCollection = RelationTarget::requireFixed($relation)->getCollection();
-		$nestedClass = $this->resolveNestedDtoClass($property);
+		$nestedClass = ObjectProperties::nestedClass($property, $this->listItemTypes);
 
 		if ($nestedClass !== null) {
 			$key = $this->stackKey($targetCollection, $nestedClass);
@@ -198,168 +189,11 @@ final class ClassRepresentationSchemaCompiler
 				));
 			}
 
-			return $this->children($targetCollection, new ReflectionClass($nestedClass), $visited + [$key => true], $relation)
+			return $this->children($targetCollection, ObjectProperties::of($nestedClass), $visited + [$key => true], $relation)
 				?? $targetCollection->getVisibleFields();
 		}
 
 		return $targetCollection->getVisibleFields();
-	}
-
-	/**
-	 * @return class-string|null
-	 */
-	private function resolveNestedDtoClass(ReflectionProperty $property): ?string
-	{
-		$type = $property->getType();
-
-		if ($type instanceof ReflectionNamedType) {
-			return $this->resolveNamedNestedClass($property, $type);
-		}
-
-		if ($type instanceof ReflectionUnionType) {
-			$candidate = null;
-			$hasListType = false;
-
-			foreach ($type->getTypes() as $member) {
-				if (! $member instanceof ReflectionNamedType) {
-					continue;
-				}
-
-				$name = $member->getName();
-				if ($name === 'null') {
-					continue;
-				}
-
-				if ($member->isBuiltin()) {
-					if ($name === 'array' || $name === 'iterable') {
-						$hasListType = true;
-					}
-
-					continue;
-				}
-
-				$resolved = $this->normalizeDtoClass($name);
-				if ($resolved !== null) {
-					if ($candidate !== null && $candidate !== $resolved) {
-						return null;
-					}
-
-					$candidate = $resolved;
-				}
-			}
-
-			if ($candidate !== null) {
-				return $candidate;
-			}
-
-			if ($hasListType) {
-				return $this->normalizeDtoClass($this->listItemTypes->extract($property));
-			}
-
-			return null;
-		}
-
-		if ($type === null) {
-			return $this->normalizeDtoClass($this->listItemTypes->extract($property));
-		}
-
-		return null;
-	}
-
-	/**
-	 * @return class-string|null
-	 */
-	private function resolveNamedNestedClass(ReflectionProperty $property, ReflectionNamedType $type): ?string
-	{
-		if (! $type->isBuiltin()) {
-			return $this->normalizeDtoClass($type->getName());
-		}
-
-		$name = $type->getName();
-		if ($name === 'array' || $name === 'iterable') {
-			return $this->normalizeDtoClass($this->listItemTypes->extract($property));
-		}
-
-		return null;
-	}
-
-	/**
-	 * @return class-string|null
-	 */
-	private function normalizeDtoClass(?string $class): ?string
-	{
-		if ($class === null || $class === '' || $class === stdClass::class || ! class_exists($class)) {
-			return null;
-		}
-
-		if (
-			is_a($class, DateTimeInterface::class, true)
-			|| is_a($class, BackedEnum::class, true)
-			|| is_a($class, RepresentationInterface::class, true)
-		) {
-			return null;
-		}
-
-		return $class;
-	}
-
-	/**
-	 * @param ReflectionClass<object> $reflection
-	 * @return list<ReflectionProperty>
-	 */
-	private function visibleProperties(ReflectionClass $reflection): array
-	{
-		$properties = [];
-
-		foreach ($reflection->getProperties(ReflectionProperty::IS_PUBLIC) as $property) {
-			if ($property->isStatic() || $property->getAttributes(Hidden::class) !== []) {
-				continue;
-			}
-
-			$properties[] = $property;
-		}
-
-		return $properties;
-	}
-
-	/**
-	 * @param class-string<MapFrom|MapTo> $attributeClass
-	 */
-	private function attributeName(ReflectionProperty $property, string $attributeClass): ?string
-	{
-		$attributes = $property->getAttributes($attributeClass);
-		if ($attributes === []) {
-			return null;
-		}
-
-		return $attributes[0]->newInstance()->getName();
-	}
-
-	/**
-	 * @param ReflectionClass<object> $reflection
-	 */
-	private function hasDefaultValue(ReflectionClass $reflection, ReflectionProperty $property): bool
-	{
-		if ($property->hasDefaultValue()) {
-			return true;
-		}
-
-		if (! $property->isPromoted()) {
-			return false;
-		}
-
-		$constructor = $reflection->getConstructor();
-		if ($constructor === null) {
-			return false;
-		}
-
-		foreach ($constructor->getParameters() as $parameter) {
-			if ($parameter->getName() === $property->getName()) {
-				return $parameter->isDefaultValueAvailable();
-			}
-		}
-
-		return false;
 	}
 
 	private function stackKey(CollectionInterface $collection, string $class): string

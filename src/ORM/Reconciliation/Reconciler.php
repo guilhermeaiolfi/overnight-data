@@ -14,14 +14,14 @@ use function count;
 use function in_array;
 use function is_array;
 use function is_object;
-use ON\Data\Mapper\Attribute\Hidden;
-use ON\Data\Mapper\Attribute\MapTo;
 use ON\Data\Mapper\ConversionGateway;
+use ON\Data\Mapper\Exception\MappingException;
+use ON\Data\Mapper\PropertySnapshot;
+use ON\Data\Mapper\Writer\MappedProperty;
+use ON\Data\ORM\Exception\SyncException;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\ORM\Relation\RelationDispatcher;
 use ON\Data\ORM\Representation\ProjectionTracker;
-use ON\Data\ORM\Representation\Sync\PropertyAssignment;
-use ON\Data\ORM\Representation\Sync\RepresentationReader;
 use ON\Data\ORM\Representation\TrackedRepresentation;
 use ON\Data\ORM\Sync\DiscoveredRelation;
 use ON\Data\ORM\Sync\SyncObservation;
@@ -31,8 +31,6 @@ use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
 use ON\Data\Schema\RelationNode;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Support\ServiceResolverInterface;
-use ReflectionClass;
-use ReflectionProperty;
 use function sort;
 use function spl_object_id;
 use stdClass;
@@ -48,13 +46,6 @@ use stdClass;
  */
 final class Reconciler
 {
-	/**
-	 * Cache por classe dos metadados das propriedades declaradas.
-	 *
-	 * @var array<class-string, array{declared: array<string, ReflectionProperty>, mapped: array<string, ReflectionProperty>}>
-	 */
-	private array $propertyMetaCache = [];
-
 	public function __construct(private readonly ConversionGateway $gateway, private readonly ServiceResolverInterface $services)
 	{
 	}
@@ -94,31 +85,21 @@ final class Reconciler
 			$values = $changes[spl_object_id($record)];
 			foreach ($source->getFields() as $field) {
 				$path = $field->getPath();
-				[$target, $name, $offsets] = $this->scalarTarget($dto, $schema, $path);
-				$prop = $target === null ? null : $this->mappedProperty($target, $name);
-				if ($prop === null || (! $created && ! $field->isWritable())) {
-					continue;
-				}
-				$initialized = $prop->isInitialized($target);
-				if (! $initialized && ! $field->isPublic()) {
-					continue;
-				}
 				$column = $field->getFieldName();
-				if (! array_key_exists($column, $values)) {
+				if ((! $created && ! $field->isWritable()) || ! array_key_exists($column, $values)) {
 					continue;
 				}
-				$confirmed = $offsets === [] ? PropertyAssignment::convert($prop, $values[$column]) : $values[$column];
-				if (! $prop->isReadOnly()) {
+				$target = MappedProperty::resolve($dto, $path, $schema->getGroupedPaths()[$path] ?? []);
+				if ($target === null || (! $field->isPublic() && $target->isUninitialized())) {
 					continue;
 				}
-				$current = $initialized ? $prop->getValue($target) : null;
-				foreach ($offsets as $offset) {
-					if (! is_array($current) || ! array_key_exists($offset, $current)) {
-						continue 2;
-					}
-					$current = $current[$offset];
+
+				try {
+					$confirmed = $target->preview($values[$column]);
+				} catch (MappingException $failure) {
+					throw new SyncException($failure->getMessage(), 0, $failure);
 				}
-				if (! $initialized || $current !== $confirmed) {
+				if ($target->isReadOnly() && ! $target->matches($confirmed)) {
 					throw new ReadonlyConflict($path);
 				}
 			}
@@ -138,7 +119,7 @@ final class Reconciler
 		$issues = [];
 		/** @var array<int, true> $createdDtoIds */
 		$createdDtoIds = [];
-		$reader = new RepresentationReader($this->gateway);
+		$reader = new PropertySnapshot($this->gateway);
 
 		foreach ($evidence->createdDtos() as $created) {
 			$dto = $created->dto;
@@ -147,7 +128,7 @@ final class Reconciler
 				continue;
 			}
 			$schema = $created->schema;
-			$props = $reader->projectionValues($dto, $schema);
+			$props = $reader->read($dto, $schema->getGroupedFieldPaths());
 			$tracked = new TrackedRepresentation(
 				$schema,
 				[$schema->getRepresentedSourceKey() => $rec],
@@ -180,7 +161,7 @@ final class Reconciler
 				if ($publishedExtensions !== []) {
 					$representations->extendSchema($tracked, $publishedExtensions);
 				}
-				$boundFields = $this->reconcileScalars($dto, $tracked, $reader->projectionValues($dto, $tracked->schema), $publication->fields, $evidence, $issues);
+				$boundFields = $this->reconcileScalars($dto, $tracked, $reader->read($dto, $tracked->schema->getGroupedFieldPaths()), $publication->fields, $evidence, $issues);
 				$representations->refreshFields($dto, $tracked, $boundFields);
 			}
 
@@ -191,7 +172,7 @@ final class Reconciler
 			$this->reconcileRelations(
 				$dto,
 				$tracked,
-				$reader->propertiesOf($dto),
+				$reader->read($dto),
 				$reader,
 				$representations,
 				$records,
@@ -263,13 +244,12 @@ final class Reconciler
 					continue;
 				}
 				$path = $field->getPath();
-				[$target, $name, $offsets] = $this->scalarTarget($dto, $tracked->schema, $path);
+				$target = MappedProperty::resolve($dto, $path, $tracked->schema->getGroupedPaths()[$path] ?? []);
 				if ($target === null) {
 					continue;
 				}
-				$property = $this->mappedProperty($target, $name);
 				$present = array_key_exists($path, $props);
-				if (! $present && ! ($field->isPublic() && $property !== null && ! $property->isInitialized($target))) {
+				if (! $present && ! ($field->isPublic() && $target->isUninitialized())) {
 					continue;
 				}
 				$column = $field->getFieldName();
@@ -284,10 +264,7 @@ final class Reconciler
 					continue;
 				}
 
-				$confirmed = $record->get($column);
-				if ($offsets === [] && $property !== null) {
-					$confirmed = PropertyAssignment::convert($property, $confirmed);
-				}
+				$confirmed = $target->preview($record->get($column));
 				$current = $props[$path] ?? null;
 				$issue = null;
 				if (! $present || $current !== $confirmed) {
@@ -309,7 +286,7 @@ final class Reconciler
 							$record,
 						);
 					} else {
-						$issue = $this->assignProperty($target, $path, $confirmed, $record, $property?->getName() ?? $name, $offsets);
+						$issue = $this->refresh($target, $path, $confirmed, $record);
 						if ($issue !== null) {
 							// Um valor que não entrou no DTO não deve produzir escrita no próximo flush.
 							$confirmed = $current;
@@ -340,7 +317,7 @@ final class Reconciler
 		object $dto,
 		TrackedRepresentation $tracked,
 		array $props,
-		RepresentationReader $reader,
+		PropertySnapshot $reader,
 		ProjectionTracker $representations,
 		RecordStore $records,
 		array $unlinks,
@@ -421,7 +398,7 @@ final class Reconciler
 		array $nav,
 		bool $lateEdit,
 		array $removed,
-		RepresentationReader $reader,
+		PropertySnapshot $reader,
 		ProjectionTracker $representations,
 		array &$issues,
 	): void {
@@ -432,7 +409,7 @@ final class Reconciler
 		$baseline = &$tracked->relationBaselines[$relProp];
 		$authoritative = $target !== null || $navCoverage === RelationCoverage::Full;
 		$selectionCoverage = $meta['filtered'] ? $meta['coverage'] : $navCoverage;
-		$propertyName = $this->mappedProperty($dto, $relProp)?->getName() ?? $relProp;
+		$property = new MappedProperty($dto, $relProp);
 
 		if ($lateEdit) {
 			if ($authoritative) {
@@ -476,7 +453,7 @@ final class Reconciler
 			$sample = $schema === null ? $this->sampleDto($current, true) : null;
 			$represented = $this->representMember($target, $schema, $meta, $sample, $reader, $representations);
 			if ($represented === null) {
-				if ($current !== null && $this->assignProperty($dto, $relProp, null, $target, $propertyName) === null) {
+				if ($current !== null && $this->refresh($property, $relProp, null, $target) === null) {
 					$baseline['members'] = [];
 				}
 				$baseline['coverage'] = RelationCoverage::Partial;
@@ -496,7 +473,7 @@ final class Reconciler
 			$represented = null;
 		}
 
-		$issue = $current === $represented ? null : $this->assignProperty($dto, $relProp, $represented, $target ?? $currentRecord, $propertyName);
+		$issue = $current === $represented ? null : $this->refresh($property, $relProp, $represented, $target ?? $currentRecord);
 		if ($issue === null) {
 			$baseline['members'] = $target !== null ? [$target] : [];
 		}
@@ -525,7 +502,7 @@ final class Reconciler
 		array $nav,
 		bool $lateEdit,
 		array $removed,
-		RepresentationReader $reader,
+		PropertySnapshot $reader,
 		ProjectionTracker $representations,
 		array &$issues,
 	): void {
@@ -655,8 +632,8 @@ final class Reconciler
 			$reconciledObjects = array_column($pairs, 1);
 		}
 
-		$propertyName = $this->mappedProperty($dto, $relProp)?->getName() ?? $relProp;
-		if ($current === $reconciledObjects || ($issue = $this->assignProperty($dto, $relProp, $reconciledObjects, $rec, $propertyName)) === null) {
+		$property = new MappedProperty($dto, $relProp);
+		if ($current === $reconciledObjects || ($issue = $this->refresh($property, $relProp, $reconciledObjects, $rec)) === null) {
 			$baseline['members'] = $reconciledRecords;
 			if (isset($baseline['occurrences'])) {
 				$baseline['occurrences'] = $representations->occurrencesOf($reconciledObjects);
@@ -698,7 +675,7 @@ final class Reconciler
 		?RepresentationSchema $expectedSchema,
 		array $meta,
 		?object $sample,
-		RepresentationReader $reader,
+		PropertySnapshot $reader,
 		ProjectionTracker $representations,
 		?Record $occurrence = null,
 	): ?object {
@@ -796,10 +773,10 @@ final class Reconciler
 		return true;
 	}
 
-	private function hasProjectedProperties(object $candidate, RepresentationSchema $expected, RepresentationReader $reader): bool
+	private function hasProjectedProperties(object $candidate, RepresentationSchema $expected, PropertySnapshot $reader): bool
 	{
 		// Adoção manual ou propriedades adicionadas pela aplicação podem divergir do schema.
-		$properties = $reader->propertiesOf($candidate);
+		$properties = $reader->read($candidate);
 		$paths = array_fill_keys($expected->getPublicScalarPaths(), true);
 		foreach ($expected->getRelations() as $relation) {
 			if ($relation->isVisible()) {
@@ -811,9 +788,9 @@ final class Reconciler
 	}
 
 	/** @return list<string> */
-	private function sortedPropertyKeys(object $dto, RepresentationReader $reader): array
+	private function sortedPropertyKeys(object $dto, PropertySnapshot $reader): array
 	{
-		$keys = array_keys($reader->propertiesOf($dto));
+		$keys = array_keys($reader->read($dto));
 		sort($keys);
 
 		return $keys;
@@ -867,102 +844,39 @@ final class Reconciler
 		return array_column($pairs, 1);
 	}
 
-	/** @return array{?object, string, list<string>} The innermost object, its property and any offsets inside it. */
-	private function scalarTarget(object $dto, RepresentationSchema $schema, string $path): array
+	private function refresh(MappedProperty $target, string $path, mixed $value, ?Record $record): ?ReconciliationIssue
 	{
-		$segments = $schema->getGroupedPaths()[$path] ?? null;
-		if ($segments === null) {
-			return [$dto, $path, []];
+		if ($target->isReadOnly()) {
+			return new ReconciliationIssue(
+				$target->target,
+				$path,
+				ReconciliationIssueKind::ReadOnlyProperty,
+				"Cannot assign confirmed value to initialized readonly property '{$path}'.",
+				$record,
+			);
+		}
+		if ($value === null && ! $target->allowsNull()) {
+			return new ReconciliationIssue(
+				$target->target,
+				$path,
+				ReconciliationIssueKind::NonNullableProperty,
+				"Cannot clear non-nullable property '{$path}' on DTO.",
+				$record,
+			);
 		}
 
-		$current = $dto;
-		$offsets = [];
-		$name = $path;
-		foreach ($segments as $segment) {
-			if (is_object($current)) {
-				$dto = $current;
-				$name = $segment;
-				$offsets = [];
-				$property = $this->mappedProperty($dto, $name)?->getName() ?? $name;
-				$current = $dto->{$property} ?? null;
-			} elseif (is_array($current)) {
-				$offsets[] = $segment;
-				$current = $current[$segment] ?? null;
-			} else {
-				return [null, $path, []];
-			}
-		}
-
-		return [$dto, $name, $offsets];
-	}
-
-	private function mappedProperty(object $dto, string $path): ?ReflectionProperty
-	{
-		return $this->propertyMetadata($dto)['mapped'][$path] ?? null;
-	}
-
-	/** @param list<string> $offsets */
-	private function assignProperty(object $dto, string $path, mixed $value, ?Record $record, ?string $propertyName = null, array $offsets = []): ?ReconciliationIssue
-	{
-		$propertyName ??= $path;
-		$property = $this->propertyMetadata($dto)['declared'][$propertyName] ?? null;
-		if ($property !== null) {
-			if ($property->isPublic() && $property->isReadOnly()) {
-				return new ReconciliationIssue(
-					$dto,
-					$path,
-					ReconciliationIssueKind::ReadOnlyProperty,
-					"Cannot assign confirmed value to initialized readonly property '{$path}'.",
-					$record,
-				);
-			}
-			if (! $property->isPublic() || ($offsets === [] && $value === null && $property->getType()?->allowsNull() === false)) {
-				return new ReconciliationIssue(
-					$dto,
-					$path,
-					ReconciliationIssueKind::NonNullableProperty,
-					"Cannot clear non-nullable property '{$path}' on DTO.",
-					$record,
-				);
-			}
-		}
-
-		if ($offsets === []) {
-			$dto->{$propertyName} = $value;
-		} else {
-			$entry = &$dto->{$propertyName};
-			foreach ($offsets as $offset) {
-				$entry = &$entry[$offset];
-			}
-			$entry = $value;
+		try {
+			$target->write($value, $this->gateway);
+		} catch (MappingException $failure) {
+			return new ReconciliationIssue(
+				$target->target,
+				$path,
+				ReconciliationIssueKind::UnwritableProperty,
+				$failure->getMessage(),
+				$record,
+			);
 		}
 
 		return null;
-	}
-
-	/**
-	 * @return array{declared: array<string, ReflectionProperty>, mapped: array<string, ReflectionProperty>}
-	 */
-	private function propertyMetadata(object $dto): array
-	{
-		$class = $dto::class;
-		if (! isset($this->propertyMetaCache[$class])) {
-			$map = [];
-			$mapped = [];
-			$rc = new ReflectionClass($class);
-			foreach ($rc->getProperties() as $prop) {
-				if ($prop->isStatic()) {
-					continue;
-				}
-				if ($prop->isPublic() && $prop->getAttributes(Hidden::class) === []) {
-					$alias = $prop->getAttributes(MapTo::class)[0] ?? null;
-					$mapped[$alias?->newInstance()->getName() ?? $prop->getName()] ??= $prop;
-				}
-				$map[$prop->getName()] = $prop;
-			}
-			$this->propertyMetaCache[$class] = ['declared' => $map, 'mapped' => $mapped];
-		}
-
-		return $this->propertyMetaCache[$class];
 	}
 }

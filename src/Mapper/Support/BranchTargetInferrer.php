@@ -22,7 +22,6 @@ final class BranchTargetInferrer
 	private readonly ListItemTypeExtractorInterface $listItemTypes;
 
 	public function __construct(
-		private readonly ?MappingNodePropertyFinder $propertyFinder = null,
 		?ListItemTypeExtractorInterface $listItemTypes = null,
 	) {
 		$this->listItemTypes = $listItemTypes ?? ListItemTypeExtractorChain::forOperation();
@@ -33,10 +32,8 @@ final class BranchTargetInferrer
 	 */
 	public function inferFromReflection(
 		MappingNode $node,
-		MappingNodePropertyFinder $propertyFinder,
 	): ?array {
-		$finder = $this->propertyFinder ?? $propertyFinder;
-		$targetProperty = $finder->findTargetProperty($node);
+		$targetProperty = $node->getTargetProperty();
 		if ($targetProperty !== null) {
 			$target = $this->getTargetPropertyNestedTarget($node, $targetProperty);
 			if ($target !== null) {
@@ -44,7 +41,7 @@ final class BranchTargetInferrer
 			}
 		}
 
-		$sourceProperty = $finder->findSourceProperty($node);
+		$sourceProperty = $node->getSourceProperty();
 		if ($sourceProperty !== null) {
 			return $this->getSourcePropertyNestedTarget($node, $sourceProperty);
 		}

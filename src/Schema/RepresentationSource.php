@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace ON\Data\Schema;
 
+use InvalidArgumentException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\RelationInterface;
+use function ON\Data\Record\fieldValuesEqual;
 use ON\Data\Schema\Exception\InvalidSchemaException;
 
 /**
@@ -109,6 +111,34 @@ final class RepresentationSource
 		$path = $this->getSelectionPath();
 
 		return $path !== null && $path !== [];
+	}
+
+	/**
+	 * Read-only paths can identify the record, but cannot supply a write.
+	 *
+	 * @param array<array-key, mixed> $properties
+	 * @return array<string, mixed>
+	 */
+	public function writeValues(array $properties): array
+	{
+		$collection = $this->getCollection();
+		$values = [];
+		foreach ($this->getFields() as $field) {
+			$path = $field->getPath();
+			$name = $field->getFieldName();
+			if (! array_key_exists($path, $properties)
+				|| (! $field->isWritable() && ! in_array($name, $collection->getPrimaryKey(), true))) {
+				continue;
+			}
+
+			$value = $properties[$path];
+			if (array_key_exists($name, $values) && ! fieldValuesEqual($values[$name], $value)) {
+				throw new InvalidArgumentException("Projection aliases disagree on field '{$name}' of '{$collection->getName()}'.");
+			}
+			$values[$name] = $value;
+		}
+
+		return $values;
 	}
 
 	public function hasField(string $fieldName): bool

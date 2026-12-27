@@ -25,6 +25,7 @@ use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Definition\Relation\RelationTarget;
 use ON\Data\Key;
 use ON\Data\Mapper\ConversionGateway;
+use ON\Data\Mapper\PropertySnapshot;
 use ON\Data\Operation\Execution;
 use ON\Data\ORM\Behavior\Behavior;
 use ON\Data\ORM\Execution\FlushExecutor;
@@ -46,7 +47,6 @@ use ON\Data\ORM\Relation\RelationDispatcher;
 use ON\Data\ORM\Relation\RelationMetadataResolver;
 use function ON\Data\ORM\Relation\relationOwnerCollection;
 use ON\Data\ORM\Representation\ProjectionTracker;
-use ON\Data\ORM\Representation\Sync\RepresentationReader;
 use ON\Data\ORM\Representation\TrackedRepresentation;
 use ON\Data\ORM\Representation\WritableProjectionHydrator;
 use function ON\Data\ORM\Support\collectionPrimaryKey;
@@ -677,7 +677,7 @@ final class Session implements Hooks, WritableQuerySession
 			$relDef,
 			$resolved,
 			$this->representations,
-			new RepresentationReader($this->gateway),
+			new PropertySnapshot($this->gateway),
 			$this->pendingObjects[$ownerRec] ?? [],
 		);
 
@@ -915,7 +915,7 @@ final class Session implements Hooks, WritableQuerySession
 		array $fields,
 		RepresentationSchema $schema,
 	): void {
-		$properties = (new RepresentationReader($this->gateway))->projectionValues($dto, $schema);
+		$properties = (new PropertySnapshot($this->gateway))->read($dto, $schema->getGroupedFieldPaths());
 		$baseline = [];
 		$observed = [];
 		foreach ($schema->getSources() as $source) {
@@ -1028,12 +1028,12 @@ final class Session implements Hooks, WritableQuerySession
 	 */
 	private function extractRootDataValues(array|object $data, ?RepresentationSchema $schema, CollectionInterface $definition): array
 	{
-		$raw = (new RepresentationReader($this->gateway))->projectionValues($data, $schema);
+		$raw = (new PropertySnapshot($this->gateway))->read($data, $schema?->getGroupedFieldPaths() ?? []);
 		if ($schema === null) {
 			return $raw;
 		}
 
-		return RepresentationReader::rootValues($schema, $raw);
+		return $schema->rootValues($raw);
 	}
 
 	/**

@@ -5,12 +5,19 @@ declare(strict_types=1);
 namespace ON\Data\Mapper;
 
 use ON\Data\Mapper\Exception\MappingException;
+use ON\Data\Mapper\Metadata\ObjectProperties;
+use ON\Data\Mapper\Writer\MappedProperty;
+use ReflectionProperty;
+use stdClass;
 
 final readonly class MappingNode
 {
 	public const MAX_DEPTH = 128;
 
 	private int $depth;
+
+	/** @var array<string, ReflectionProperty> Input names shared by every child of this branch. */
+	private array $targetProperties;
 
 	private function __construct(
 		private string|int|null $name,
@@ -20,6 +27,7 @@ final readonly class MappingNode
 		private ?self $parent,
 	) {
 		$this->depth = $parent === null ? 0 : $parent->depth + 1;
+		$this->targetProperties = $target === null ? [] : $this->resolveTargetProperties();
 	}
 
 	public static function root(
@@ -88,6 +96,52 @@ final readonly class MappingNode
 	public function getParentTarget(): mixed
 	{
 		return $this->parent?->getTarget();
+	}
+
+	/** @internal */
+	public function getSourceProperty(): ?ReflectionProperty
+	{
+		$source = $this->getParentSource();
+
+		return is_object($source) ? ObjectProperties::of($source)->declared[$this->name] ?? null : null;
+	}
+
+	/** @internal */
+	public function getMappedSourceName(): string
+	{
+		$source = $this->getParentSource();
+		$name = (string) $this->name;
+
+		return is_object($source) ? ObjectProperties::of($source)->mapTo[$name] ?? $name : $name;
+	}
+
+	/** @internal */
+	public function getTargetProperty(string|int|null $name = null): ?ReflectionProperty
+	{
+		return $this->parent->targetProperties[$name ?? $this->getMappedSourceName()] ?? null;
+	}
+
+	/** @return array<string, ReflectionProperty> */
+	private function resolveTargetProperties(): array
+	{
+		$target = $this->target;
+		if ($target instanceof stdClass || $target === stdClass::class) {
+			return [];
+		}
+		if (! is_object($target) && (! is_string($target) || ! class_exists($target))) {
+			return [];
+		}
+
+		// Refresh a resolved output property without redirecting it through a competing MapFrom.
+		foreach ($this->getArguments() as $binding) {
+			if ($binding instanceof MappedProperty && $binding->target === $target) {
+				$property = $binding->property;
+
+				return $property === null ? [] : [$binding->name => $property, $property->getName() => $property];
+			}
+		}
+
+		return ObjectProperties::of($target)->inputs;
 	}
 
 	public function createChildNode(

@@ -15,7 +15,6 @@ use ON\Data\Mapper\Resolution\LeafNodeResolution;
 use ON\Data\Mapper\Resolution\LeafNodeResolutionInterface;
 use ON\Data\Mapper\Resolution\ResolutionNodeInterface;
 use ON\Data\Mapper\Support\BranchTargetInferrer;
-use ON\Data\Mapper\Support\MappingNodePropertyFinder;
 use ReflectionNamedType;
 use ReflectionProperty;
 use stdClass;
@@ -30,10 +29,9 @@ final class ReflectionPropertyNodeResolver implements CacheableNodeResolverInter
 			return null;
 		}
 
-		$propertyFinder = $runtime->getSharedInstance(MappingNodePropertyFinder::class);
-		$sourceProperty = $propertyFinder->findSourceProperty($node);
-		$mappedSourceName = $propertyFinder->getMappedSourceName($node, $sourceProperty);
-		$targetProperty = $propertyFinder->findTargetProperty($node, $mappedSourceName);
+		$sourceProperty = $node->getSourceProperty();
+		$mappedSourceName = $node->getMappedSourceName();
+		$targetProperty = $node->getTargetProperty($mappedSourceName);
 		$property = $targetProperty ?? $sourceProperty;
 		if (! $property instanceof ReflectionProperty) {
 			return null;
@@ -64,7 +62,7 @@ final class ReflectionPropertyNodeResolver implements CacheableNodeResolverInter
 
 		$inferrer = $runtime->getSharedInstance(BranchTargetInferrer::class);
 
-		$target = $inferrer->inferFromReflection($node, $propertyFinder);
+		$target = $inferrer->inferFromReflection($node);
 		if ($target === null) {
 			return null;
 		}

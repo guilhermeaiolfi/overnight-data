@@ -560,6 +560,18 @@ final class RepresentationSchema implements RepresentationNode
 		return $this->groupedPaths;
 	}
 
+	/** @return array<string, non-empty-list<string>> */
+	public function getGroupedFieldPaths(): array
+	{
+		return array_filter($this->groupedPaths, $this->hasField(...), ARRAY_FILTER_USE_KEY);
+	}
+
+	/** @return array<string, mixed> */
+	public function rootValues(array $properties): array
+	{
+		return $this->getSource($this->representedPath)?->writeValues($properties) ?? [];
+	}
+
 	private function addObject(ObjectNode $object): void
 	{
 		if (str_contains($object->getPath(), '.')) {

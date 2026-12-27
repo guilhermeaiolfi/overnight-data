@@ -6,6 +6,7 @@ namespace Tests\ON\Data\ORM\Persistence;
 
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Definitions;
+use ON\Data\Mapper\Attribute\MapFrom;
 use ON\Data\Mapper\Attribute\MapTo;
 use ON\Data\ORM\Exception\SyncException;
 use ON\Data\ORM\Hook\SyncHook;
@@ -55,6 +56,34 @@ final class TypedReconciliationTest extends TestCase
 		$dto->label = '2';
 		self::assertTrue($session->flush());
 		self::assertSame(['manager_id' => 2], $database->fetchOne('SELECT manager_id FROM people'));
+	}
+
+	public function testRefreshUsesThePropertyThatSuppliedTheOutputEvenWhenAnotherInputShadowsIt(): void
+	{
+		$dto = new class () {
+			#[MapTo('manager')]
+			public string $label = '2';
+
+			#[MapFrom('label')]
+			public string $other = 'unchanged';
+		};
+		[, $session, $schema] = $this->fixture($dto);
+		$session->update(['id' => 1, 'manager_id' => 3], $schema->getCollection());
+		self::assertTrue($session->flush());
+		self::assertSame('3', $dto->label);
+		self::assertSame('unchanged', $dto->other);
+	}
+
+	public function testRefreshPreservesSiblingsInsideAnAliasedArrayGroup(): void
+	{
+		$dto = new class () {
+			#[MapFrom('input'), MapTo('details')]
+			public array $data = ['manager_id' => 2, 'other' => 'unchanged'];
+		};
+		[, $session, $schema] = $this->fixture($dto, group: new ObjectSelection('details', 'manager_id'));
+		$session->update(['id' => 1, 'manager_id' => 3], $schema->getCollection());
+		self::assertTrue($session->flush());
+		self::assertSame(['manager_id' => 3, 'other' => 'unchanged'], $dto->data);
 	}
 
 	public function testPreservesAnEditAfterSyncWithAConvertedBaseline(): void
