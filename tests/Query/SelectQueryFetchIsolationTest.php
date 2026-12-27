@@ -27,6 +27,7 @@ use RuntimeException;
 use stdClass;
 use Tests\ON\Data\Smoke\Support\SqliteMemoryHarness;
 use Tests\ON\Data\Support\StubQueryRowProjector;
+use WeakMap;
 use WeakReference;
 
 final class SelectQueryFetchIsolationTest extends TestCase
@@ -244,6 +245,11 @@ final class SelectQueryFetchIsolationTest extends TestCase
 			public function track(SelectQuery $query, RepresentationSchema $schema, array $rows, array $observations): void
 			{
 				$this->tracked = $query;
+				$this->trackedPreparation = $schema;
+			}
+
+			public function attach(RepresentationSchema $schema, array $objects, WeakMap $bindings): void
+			{
 				$this->trackedPreparation = $schema;
 			}
 		};

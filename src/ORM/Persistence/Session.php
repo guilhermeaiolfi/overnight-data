@@ -273,6 +273,18 @@ final class Session implements Hooks, WritableResultHandler
 		});
 	}
 
+	public function attach(
+		RepresentationSchema $schema,
+		array $objects,
+		WeakMap $bindings,
+	): void {
+		$schema->assertWritable();
+		$this->bindCollection($schema->getCollection());
+		$this->records->atomic(function () use ($schema, $objects, $bindings): void {
+			$this->hydrator->attachBound($schema, $objects, $bindings);
+		});
+	}
+
 	/**
 	 * Adoção pública (spec v0.3 §2.2): vincula objeto externo por identidade no RecordStore
 	 * sem importar atributos externos como confirmados e sem inferir UPDATE por PK.

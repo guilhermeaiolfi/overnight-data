@@ -26,7 +26,7 @@ Use `$record->get('images', $dto)` and `$record->has('images', $dto)` for a trac
 
 ## Direct loading
 
-Implement `WritableResultHandler::records(): ?RecordStore`. Return the destination store for direct binding or null to receive logical rows and observations as described below. In direct mode `FetchedRow::sources` contains record references. Custom loaders now receive canonical `Record` objects. Use `$load->fields($record)` for the current fetch. Only supply authorized data. Even an unmatched row can update a previously managed record.
+Implement `WritableResultHandler::records(): ?RecordStore` and `WritableResultHandler::attach(RepresentationSchema $schema, array $objects, WeakMap $bindings): void`. Return the destination store for direct contextual binding without `FetchedRow` allocation, or return `null` from `records()` to continue receiving `FetchedRow` trees and observations through `track()`. Structured queries now materialize through contextual `Record::has()` / `Record::get()` directly from the loaded records. Intentional edits to otherwise writable, authorized, unambiguously mapped unselected fields on a tracked DTO extend that DTO's `RepresentationSchema` on commit via `withAdditionalFields()` while keeping untouched defaults write-free and sibling DTO schemas isolated. Custom loaders now receive canonical `Record` objects. Use `$load->fields($record)` for the current fetch. Only supply authorized data. Even an unmatched row can update a previously managed record.
 
 ## Custom relation loaders
 

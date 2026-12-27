@@ -19,6 +19,7 @@ use ON\Data\Record\RecordStore;
 use ON\Data\Schema\RepresentationSchema;
 use PHPUnit\Framework\TestCase;
 use stdClass;
+use WeakMap;
 
 final class SelectQueryCountTest extends TestCase
 {
@@ -208,6 +209,14 @@ final class CountingWritableHandler implements WritableResultHandler
 		RepresentationSchema $schema,
 		array $rows,
 		array $observations,
+	): void {
+		++$this->trackCalls;
+	}
+
+	public function attach(
+		RepresentationSchema $schema,
+		array $objects,
+		WeakMap $bindings,
 	): void {
 		++$this->trackCalls;
 	}

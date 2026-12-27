@@ -59,9 +59,18 @@ Mapping binds each object to the actual source records before a parent construct
 
 ### Where a read ends
 
-- A plain `select('id', 'name')->fetchAll()` returns arrays directly. A nested selection first uses `RelationOutputProcessor` to group fields, render child lists, and keep private keys out of the result.
+- A plain `select('id', 'name')->fetchAll()` returns arrays directly. A nested selection uses `RelationOutputProcessor` to bind contextual selections onto loaded records and materialize public arrays through `Record::has()` and `Record::get()`, keeping private keys out of the result.
 - `to(Order::class)` maps the public values to DTOs. These objects need no session.
-- `to(Order::class)->writable($session)` attaches a `TrackedRepresentation` to the exact mapped object. `FetchedRow` carries its source references, mapping positions and coverage. A failure in loading, mapping or attachment rolls back the whole operation.
+- `to(Order::class)->writable($session)` loads directly into the session `RecordStore`, binds contextual selections on the starting records, records each mapped instance's `(Record, context)` binding before its parent constructor runs, and attaches through `WritableResultHandler::attach()` without creating `FetchedRow` wrappers. External non-store `WritableResultHandler` producers (`records() === null`) continue to receive `FetchedRow` trees through `track()`. A failure in loading, mapping or attachment rolls back the whole operation.
+
+### Sparse writes and on-demand schema extension
+
+A tracked DTO may omit fields either because the executor returned a sparse row for a selected field or because the original query did not select that field at all.
+
+- **Untouched defaults never write:** Initial values of constructor or property defaults (whether selected-but-omitted or outside the initial schema) are captured at hydration time so an unchanged `flush()` emits no blind write.
+- **Explicit edits extend selection on commit:** Assigning a new value to an otherwise writable, authorized, unambiguously mapped logical field on a tracked DTO stages a normal scalar update during `flush()` without requiring a separate `Session::update()`. On commit, reconciliation extends only that DTO's `RepresentationSchema` via `withAdditionalFields()`, updates its baseline, and exposes the confirmed value through `$record->get($field, $dto)` / `$record->has($field, $dto)`. Other DTOs and the original query keep their shared schema and still answer `has($field, $otherDto) === false`.
+- **Rollback, policy and mapping boundaries stay intact:** Schema extension and contextual bindings apply only after commit; a policy denial, validation error or rollback leaves the original schema and contextual reads untouched while preserving the DTO edit for retry. Collection-hidden fields, schema read-only fields, DTO `#[Hidden]` properties, read-only `#[MapFrom]` properties without `#[MapTo]`, unknown properties and aliased/already-mapped fields never auto-extend.
+- **Same-as-default limit:** PHP does not notify on assigning a property to the exact same value it already held at hydration time, so assigning an unselected property to its own initial default is indistinguishable from an untouched default. Select the field or use an explicit `Session::update()` patch when forcing a write equal to the DTO's default. Uninitialized properties detect any assignment, including `null`.
 
 ## Writes
 

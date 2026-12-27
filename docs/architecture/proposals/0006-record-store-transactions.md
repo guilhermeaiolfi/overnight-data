@@ -79,7 +79,7 @@ Database or loader input → RecordStore → schema-guided mapping → represent
 4. Correlate each level before loading descendants. A supplied owner key is correlation input. Trusted loaders may preload authorized canonical rows. Only matched rows contribute to membership, coverage and descendants.
 5. Bind each child to its sources before the parent constructor can reorder it. Validate that each required child survives exactly once. Keep the actual mapped values and final order as the ORM baseline. On any failure unwind the entire scope.
 
-Session reads now pass record references through `FetchedRow` for object binding. External producers can still export logical input. `RecordRead` tracks observed field names. The session has no separate row batch, result-record wrapper or observation buffer. Flush attempts continue to isolate uncommitted database writes.
+Session reads now bind contextual selections directly on canonical records using the same layout as tracked DTOs, materialize public arrays through `Record::has()` / `Record::get()`, and attach mapped DTOs through `WritableResultHandler::attach()` without constructing `FetchedRow` trees. External non-store producers can still export logical input through `FetchedRow` and `track()`. `RecordRead` tracks observed field names. The session has no separate row batch, result-record wrapper or observation buffer. Flush attempts continue to isolate uncommitted database writes.
 
 ## Implementation checkpoints
 

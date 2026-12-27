@@ -195,7 +195,7 @@ lineTotal → expression AST, path lineTotal
 
 `RepresentationAdoptionEngine::attach()` binds declared sources for inbound Create and Patch and walks the related objects using their schemas. Nested objects get their own representation state. Flat related fields bind additional records on the same representation.
 
-For a writable query, each returned object has a corresponding `FetchedRow`. Its `object` points to the mapped instance. Its `sources` use the same structural keys as `RepresentationSource::getPathKey()`. A session entry is the canonical record for that source. Its `relations` hold a child binding or null for a singular relation and an ordered list for a collection. Each placement retains its own link record and mapped object. Aliases on separate branches have their own selections. See [reading through a representation](../read-write.md#reading-through-a-representation).
+For a managed writable query (`WritableResultHandler::records() !== null`), loaded records in the session `RecordStore` carry temporary contextual selections using the same `(fields, sources, values, relations)` layout as tracked DTOs. Mapping records each DTO's `(starting Record, execution context)` pair in a `WeakMap` before its parent constructor runs, and `WritableProjectionHydrator::attachBound()` attaches directly from those contextual entries without building `FetchedRow` trees. External non-store producers (`records() === null`) and direct `Session::track()` callers continue to use `FetchedRow`. Each placement retains its own link record and mapped object. Aliases on separate branches have their own selections. See [reading through a representation](../read-write.md#reading-through-a-representation).
 
 `WritableProjectionHydrator` attaches these source records directly. A missing root key fails tracking even when the mapped object has an ID. An optional join with no related row contributes no record. A matched row with a null field confirms that null. The mapped object supplies the baseline for each public field using the same reader as sync.
 
@@ -237,9 +237,9 @@ Every execution checks the current read permissions and scopes. Explicit relatio
 
 `FetchMapping` binds scalar paths and loader-required fields to SQL aliases. Each selected origin supplies the owner's correlation and resolution fields and the fixed destination's identity and incoming keys. Loaders add strategy-specific requirements through `requireFields()`.
 
-`RelationOutputProcessor` walks `getBindings()` once per item. It uses each resolved field value for public output and, on writable reads, for the corresponding logical source. Only declared groups create nested output paths. Expressions and computed nodes supply public results only. Implicit keys such as `company.id` stay private.
+`RelationOutputProcessor` binds unified contextual selections (`fields`, `sources`, `values`, `relations`) onto loaded starting records and materializes public arrays exclusively through `Record::has()` and `Record::get()`. Only declared groups create nested output paths. Expressions and computed nodes supply public results only. Implicit keys such as `company.id` stay private.
 
-Direct writable scalar reads bind executor aliases to the same logical sources before object mapping. Plain read-only queries skip assembly and schema compilation.
+Direct writable scalar reads bind executor aliases to canonical records and contextual entries before object mapping, skipping `FetchedRow` allocation. Plain read-only queries skip assembly and schema compilation.
 
 ### `forPrimaryKey()`
 
@@ -271,7 +271,7 @@ Binds a schema to one object instance through concrete records keyed by source p
 
 ### Sync
 
-- Scalar sync: writable **field** schemas with bound records
+- Scalar sync: writable **field** schemas with bound records, plus intentional edits to otherwise writable, authorized, unambiguously mapped logical fields outside the initial schema (which extend only that edited DTO's schema via `withAdditionalFields()` on commit; see [sparse writes](../read-write.md#sparse-writes-and-on-demand-schema-extension))
 - Relation sync: relation schemas only  
 - Expression paths: ignored  
 

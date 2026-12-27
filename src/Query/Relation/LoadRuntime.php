@@ -25,6 +25,7 @@ use ON\Data\Schema\AbstractRelationNode;
 use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RelationNode;
 use ON\Data\Schema\RepresentationSchema;
+use stdClass;
 use Throwable;
 
 /**
@@ -156,6 +157,131 @@ final class LoadRuntime
 		}
 
 		return null;
+	}
+
+	/**
+	 * Execute a managed store-backed read, binding contextual selections directly
+	 * onto canonical records without building FetchedRow wrappers.
+	 *
+	 * @param list<array{Record, object}> $roots Populated before each row is yielded.
+	 * @return iterable<int, array<string, mixed>>
+	 */
+	public function fetchBound(bool $single, array &$roots): iterable
+	{
+		try {
+			return $this->readBound($single, $roots);
+		} catch (Throwable $failure) {
+			$this->rootBranch->releaseSelections();
+
+			throw $failure;
+		} finally {
+			$this->clearInputs();
+		}
+	}
+
+	/** @internal Release temporary execution contexts after attachment completes. */
+	public function releaseSelections(): void
+	{
+		$this->rootBranch->releaseSelections();
+	}
+
+	/**
+	 * @param list<array{Record, object}> $roots
+	 * @return iterable<int, array<string, mixed>>
+	 */
+	private function readBound(bool $single, array &$roots): iterable
+	{
+		$this->observationBuffers = [];
+		$assemble = $this->rootQuery->needsRowAssemble();
+		if ($assemble) {
+			$this->prepare();
+		}
+
+		if ($single) {
+			$row = $this->executor->fetchOne($this->rootQuery);
+			$rows = $row === null ? [] : ($assemble ? $this->rowsForFirstRoot($row) : [$row]);
+		} else {
+			$rows = $this->executor->fetchAll($this->rootQuery);
+		}
+
+		if (! $assemble) {
+			return $this->bindFlatRows($rows, $roots);
+		}
+
+		if ($this->rootBranch->getChildren() !== []) {
+			$this->rootBranch->setRows($rows);
+			unset($rows, $row);
+			foreach ($this->rootBranch->getRows() as $rawRow) {
+				[$fields, $extras] = $this->mapping->splitRow($this->rootBranch, $rawRow);
+				$this->rootBranch->ingestRecord($fields, extras: $extras);
+				$this->observeFlatKeys($this->rootBranch, $rawRow);
+			}
+			unset($rawRow);
+			$this->run($this->rootBranch);
+			$this->finalizeObservations();
+
+			return (new RelationOutputProcessor())->bindRoot($this->rootBranch, null, $roots);
+		}
+
+		if ($this->flatKeys !== []) {
+			foreach ($rows as $flatRow) {
+				$this->observeFlatKeys($this->rootBranch, $flatRow);
+			}
+		}
+
+		return (new RelationOutputProcessor())->bindRoot($this->rootBranch, $rows, $roots);
+	}
+
+	/**
+	 * @param list<array<string, mixed>> $rows
+	 * @param list<array{Record, object}> $roots
+	 * @return iterable<int, array<string, mixed>>
+	 */
+	private function bindFlatRows(array $rows, array &$roots): iterable
+	{
+		$schema = $this->schema ?? throw LoadRuntimeException::schemaMissing();
+		$read = $this->read ?? throw LoadRuntimeException::schemaMissing();
+		$representedKey = $schema->getRepresentedSourceKey();
+		$defaultCtx = $this->rootBranch->readContext();
+		$processor = new RelationOutputProcessor();
+
+		foreach ($rows as $row) {
+			$sources = [];
+			foreach ($schema->getSources() as $source) {
+				foreach ($source->getFields() as $field) {
+					$path = $field->getPath();
+					if (array_key_exists($path, $row)) {
+						FetchedRow::capture($sources, $field, $row[$path]);
+					}
+				}
+			}
+			$computed = [];
+			foreach ($schema->getExpressions() as $expression) {
+				$path = $expression->getPath();
+				if (array_key_exists($path, $row)) {
+					$computed[$path] = $row[$path];
+				}
+			}
+
+			$records = FetchedRow::resolveSources($read, $schema, $sources);
+			$record = $records[$representedKey];
+			$entry = [
+				'fields' => FetchedRow::observedBindings($read, $schema, $records),
+				'sources' => $records,
+			];
+			if ($computed !== []) {
+				$entry['values'] = $computed;
+			}
+			$ctx = $defaultCtx;
+			$existing = $record->context($ctx);
+			if ($existing !== null && $existing !== $entry) {
+				$ctx = new stdClass();
+			}
+			$record->setContext($ctx, $entry);
+			$roots[] = [$record, $ctx];
+
+			yield $processor->materialize($schema, $record, $ctx);
+		}
 	}
 
 	/**

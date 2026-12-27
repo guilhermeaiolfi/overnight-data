@@ -156,8 +156,11 @@ abstract class LoadBranch
 
 	public readonly RecordRead $read;
 
-	/** A distinct key for this branch, independent of the reusable query. */
+	/** A distinct key for this branch's loader scratch state, independent of the reusable query. */
 	private ?object $context = null;
+
+	/** A distinct key for this branch's unified contextual Record::get() selection entries. */
+	private ?object $readContext = null;
 
 	/** @internal */
 	public function context(): object
@@ -165,10 +168,16 @@ abstract class LoadBranch
 		return $this->context ??= new stdClass();
 	}
 
+	/** @internal */
+	public function readContext(): object
+	{
+		return $this->readContext ??= new stdClass();
+	}
+
 	/** @internal Release weak keys even if a loader keeps the branch graph alive. */
 	public function releaseSelections(): void
 	{
-		$this->context = null;
+		$this->context = $this->readContext = null;
 		foreach ($this->children as $child) {
 			$child->releaseSelections();
 		}

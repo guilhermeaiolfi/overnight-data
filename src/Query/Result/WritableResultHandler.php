@@ -6,9 +6,11 @@ namespace ON\Data\Query\Result;
 
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Query\SelectQuery;
+use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
 use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RepresentationSchema;
+use WeakMap;
 
 /**
  * Bridge for writable object export: prepare the query, then track
@@ -43,7 +45,7 @@ interface WritableResultHandler
 	public function prepare(SelectQuery $query): RepresentationSchema;
 
 	/**
-	 * Track materialized writable objects after fetch.
+	 * Track materialized writable objects after fetch (external / logical-row producers).
 	 *
 	 * @param list<FetchedRow> $rows Canonical fields, mapped instances and coverage for every nested relation.
 	 * @param list<CollectionObservation> $observations Logical correlation fields and branch-local coverage.
@@ -53,5 +55,18 @@ interface WritableResultHandler
 		RepresentationSchema $schema,
 		array $rows,
 		array $observations,
+	): void;
+
+	/**
+	 * Attach mapped objects directly from contextual selections already bound on
+	 * canonical records in {@see records()} during a managed session read.
+	 *
+	 * @param list<object> $objects
+	 * @param WeakMap<object, array{Record, object}> $bindings Mapped object => [starting Record, execution context].
+	 */
+	public function attach(
+		RepresentationSchema $schema,
+		array $objects,
+		WeakMap $bindings,
 	): void;
 }

@@ -19,6 +19,7 @@ use ON\Data\Mapper\MapBuilder;
 use ON\Data\Mapper\Mapper\ArrayMapperOptions;
 use ON\Data\Mapper\MapperManager;
 use ON\Data\Mapper\Mapping;
+use ON\Data\Mapper\MappingNode;
 use ON\Data\Operation\Action;
 use ON\Data\Operation\Execution;
 use ON\Data\Operation\ReadOperation;
@@ -65,6 +66,7 @@ use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Support\ServiceResolverInterface;
 use ON\Database\Query\Tag\TagSet;
 use UnitEnum;
+use WeakMap;
 
 /**
  * @phpstan-import-type CollectionObservation from WritableResultHandler
@@ -929,6 +931,37 @@ final class SelectQuery implements QuerySourceInterface
 		}
 		$this->fetchSchema = $query->fetchSchema = $schema;
 		$runtime = $query->createLoadRuntime($read);
+
+		if ($handler !== null && $read !== null) {
+			if ($schema === null) {
+				throw new LogicException('Writable execution requires a compiled schema.');
+			}
+
+			try {
+				$roots = [];
+				$rows = $runtime->fetchBound($single, $roots);
+				if ($single) {
+					$rows = is_array($rows) ? $rows : iterator_to_array($rows, false);
+					if ($rows === []) {
+						return [];
+					}
+				}
+				/** @var WeakMap<object, array{Record, object}> $bindings */
+				$bindings = new WeakMap();
+				$bind = self::bindContextualMapping($roots, $bindings, $single);
+				/** @var list<object> $objects */
+				$objects = $single
+					? [$this->mapProjection($rows[0])->to($query->resultClass, $bind)]
+					: $this->mapProjection($rows)->collection()->to($query->resultClass, $bind);
+				unset($rows, $bind, $roots);
+				$handler->attach($schema, $objects, $bindings);
+
+				return $objects;
+			} finally {
+				$runtime->releaseSelections();
+			}
+		}
+
 		$fetched = $handler === null ? null : [];
 		$rows = $runtime->fetchRows($single, $fetched);
 		if ($single || $query->resultClass === null) {
@@ -955,6 +988,61 @@ final class SelectQuery implements QuerySourceInterface
 		}
 
 		return $objects;
+	}
+
+	/**
+	 * Capture each mapped object's [starting Record, execution context] before its
+	 * parent constructor can reorder repeated children.
+	 *
+	 * @param list<array{Record, object}> $roots
+	 * @param WeakMap<object, array{Record, object}> $bindings
+	 */
+	private static function bindContextualMapping(array &$roots, WeakMap $bindings, bool $single): Closure
+	{
+		return static function (MappingNode $node, object $object) use (&$roots, $bindings, $single): void {
+			$segments = [];
+			while (($parent = $node->getParent()) !== null) {
+				$segments[] = $node->getName();
+				$node = $parent;
+			}
+			$segments = array_reverse($segments);
+			if ($single) {
+				if (! isset($roots[0])) {
+					return;
+				}
+				[$record, $context] = $roots[0];
+			} else {
+				$index = array_shift($segments);
+				if ($index === null || ! isset($roots[$index])) {
+					return;
+				}
+				[$record, $context] = $roots[$index];
+			}
+
+			while ($segments !== []) {
+				$key = array_shift($segments);
+				$relation = $record->context($context)['relations'][$key] ?? null;
+				if ($relation === null) {
+					return;
+				}
+				if ($relation['singular']) {
+					$record = $relation['members'][0] ?? null;
+					$context = $relation['contexts'][0] ?? $relation['context'];
+				} else {
+					$index = array_shift($segments);
+					if ($index === null || ! isset($relation['members'][$index])) {
+						return;
+					}
+					$record = $relation['members'][$index];
+					$context = $relation['contexts'][$index] ?? $relation['context'];
+				}
+				if (! $record instanceof Record) {
+					return;
+				}
+			}
+
+			$bindings[$object] = [$record, $context];
+		};
 	}
 
 	/**

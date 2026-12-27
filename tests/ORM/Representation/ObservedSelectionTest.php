@@ -11,13 +11,19 @@ use ON\Data\ORM\Hook\ReportHook;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\ORM\Reconciliation\ReconciliationIssueKind;
 use ON\Data\Query\Result\FetchedRow;
+use ON\Data\Query\Result\WritableResultHandler;
+use ON\Data\Query\SelectQuery;
+use ON\Data\Record\Record;
+use ON\Data\Record\RecordStore;
 use ON\Data\Schema\RelationLoadKnowledge as Coverage;
+use ON\Data\Schema\RepresentationSchema;
 use ON\Database\Database;
 use OutOfBoundsException;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 use stdClass;
+use WeakMap;
 use WeakReference;
 
 final class ObservedSelectionTest extends TestCase
@@ -589,6 +595,73 @@ final class ObservedSelectionTest extends TestCase
 		self::assertNotNull($tracker->trackedOf($newChild));
 		self::assertSame($tracker->recordOf($outerDto), $tracker->recordOf($adopted));
 		self::assertSame([$outerDto, $adopted], self::projectedObjects($tracker->projectionsOf($tracker->recordOf($outerDto))));
+	}
+
+	public function testStoreBackedReadsAttachDirectlyWithoutCallingTrackOrLeakingExecutionContexts(): void
+	{
+		[$session, $posts] = $this->fixture();
+		$handler = new class ($session) implements WritableResultHandler {
+			public int $attachCalls = 0;
+			public int $trackCalls = 0;
+
+			/** @var list<WeakReference<object>> */
+			public array $executionContexts = [];
+
+			public function __construct(private readonly Session $session)
+			{
+			}
+
+			public function records(): ?RecordStore
+			{
+				return $this->session->records();
+			}
+
+			public function prepare(SelectQuery $query): RepresentationSchema
+			{
+				return $this->session->prepare($query);
+			}
+
+			public function track(SelectQuery $query, RepresentationSchema $schema, array $rows, array $observations): void
+			{
+				++$this->trackCalls;
+				$this->session->track($query, $schema, $rows, $observations);
+			}
+
+			public function attach(RepresentationSchema $schema, array $objects, WeakMap $bindings): void
+			{
+				++$this->attachCalls;
+				foreach ($bindings as $dto => [$record, $context]) {
+					$this->executionContexts[] = WeakReference::create($context);
+					TestCase::assertInstanceOf(Record::class, $record);
+				}
+				$this->session->attach($schema, $objects, $bindings);
+			}
+		};
+
+		// Flat writable read skips FetchedRow / track().
+		$flat = $session->query($posts)->select('id')->to(stdClass::class)->writable($handler)->fetchOne(1);
+		self::assertNotNull($flat);
+		self::assertSame(1, $handler->attachCalls);
+		self::assertSame(0, $handler->trackCalls);
+
+		// Structured nested writable read skips FetchedRow / track() and releases temporary execution contexts.
+		$nestedQuery = $session->query($posts)->select('id');
+		$nestedQuery->images->select('id', 'caption');
+		$nested = $nestedQuery->to(stdClass::class)->writable($handler)->fetchOne(1);
+		self::assertNotNull($nested);
+		self::assertSame(2, $handler->attachCalls);
+		self::assertSame(0, $handler->trackCalls);
+		self::assertNotEmpty($handler->executionContexts);
+
+		gc_collect_cycles();
+		foreach ($handler->executionContexts as $contextRef) {
+			self::assertNull($contextRef->get());
+		}
+
+		$post = $session->representations->recordOf($nested);
+		self::assertNotNull($post);
+		self::assertTrue($post->has('images', $nested));
+		self::assertCount(3, $post->get('images', $nested));
 	}
 
 	/**
