@@ -39,6 +39,24 @@ final class RepresentationSchema implements RepresentationNode
 	private int $state = self::OPEN;
 	/** @var list<RepresentationSource>|null */
 	private ?array $sourcesCache = null;
+
+	/** @var array<string, array{int|string, string}>|null */
+	private ?array $fieldBindings = null;
+
+	/** @return array<string, array{int|string, string}> Public path to structural source and logical field. */
+	public function fieldBindings(): array
+	{
+		if ($this->fieldBindings === null) {
+			$this->fieldBindings = [];
+			foreach ($this->nodes as $path => $node) {
+				if ($node instanceof FieldNode && $node->isPublic()) {
+					$this->fieldBindings[$path] = [$node->getSourcePathKey(), $node->getFieldName()];
+				}
+			}
+		}
+
+		return $this->fieldBindings;
+	}
 	private bool $readOnly = false;
 	/** @var list<string> */
 	private readonly array $representedPath;
@@ -619,7 +637,7 @@ final class RepresentationSchema implements RepresentationNode
 			throw new InvalidSchemaException(sprintf("Representation schema already contains path '%s'.", $path));
 		}
 		$this->nodes[$path] = $node;
-		$this->sourcesCache = null;
+		$this->sourcesCache = $this->fieldBindings = null;
 	}
 
 	/**

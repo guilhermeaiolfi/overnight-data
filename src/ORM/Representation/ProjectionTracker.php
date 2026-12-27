@@ -48,7 +48,24 @@ final class ProjectionTracker
 	public function attach(object $dto, TrackedRepresentation $tracked): void
 	{
 		$this->rememberAttachment($dto);
+		$previous = $this->representations[$dto] ?? null;
+		if ($previous !== null && $previous->rootRecord() !== $tracked->rootRecord()) {
+			$this->store?->bind($previous->rootRecord(), $dto, null);
+		}
 		$this->installAttachment($dto, $tracked);
+		$this->bindContext($dto, $tracked, []);
+	}
+
+	/** @internal Keep selected identities separate from the DTO's mapped scalar baseline. */
+	public function bindContext(object $dto, TrackedRepresentation $tracked, ?array $computed = null): void
+	{
+		$record = $tracked->rootRecord();
+		$this->store?->bind($record, $dto, [
+			'fields' => $tracked->schema->fieldBindings(),
+			'sources' => $tracked->recordsBySourceKey,
+			'values' => $computed ?? $record->context($dto)['values'] ?? [],
+			'relations' => $tracked->relationBaselines,
+		]);
 	}
 
 	/** @return iterable<object, TrackedRepresentation> */
@@ -71,7 +88,7 @@ final class ProjectionTracker
 	}
 
 	/**
-	 * Registra baseline/cobertura relacional apenas na representação (nunca em Record).
+	 * Record the mapped baseline and the corresponding contextual selection.
 	 *
 	 * @param list<Record> $members
 	 */
@@ -89,6 +106,7 @@ final class ProjectionTracker
 		$tracked = $this->representations[$dto];
 		$this->rememberRelationBaseline($tracked, $relation);
 		$tracked->setRelationBaseline($relation, $coverage, $members, $singular, $filtered, $orderSpec, $relationName, $storesRecords);
+		$this->bindContext($dto, $tracked);
 	}
 
 	/** Exclui a representação de sync/reconciliação automática, preservando a identidade conhecida do Record. */

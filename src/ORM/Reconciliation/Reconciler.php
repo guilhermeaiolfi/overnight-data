@@ -198,6 +198,7 @@ final class Reconciler
 				$eligibleDtoMap,
 				$issues,
 			);
+			$representations->bindContext($dto, $tracked);
 		}
 
 		return new ReconciliationReport($issues);
@@ -226,6 +227,7 @@ final class Reconciler
 				filtered: ! $singular,
 				relationName: $relation->relationName,
 			);
+			$representations->bindContext($relation->dto, $tracked);
 		}
 	}
 

@@ -13,6 +13,7 @@ use ON\Data\ORM\Reconciliation\ReconciliationIssueKind;
 use ON\Data\Query\Result\FetchedRow;
 use ON\Data\Schema\RelationLoadKnowledge as Coverage;
 use ON\Database\Database;
+use OutOfBoundsException;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
@@ -40,6 +41,13 @@ final class ObservedSelectionTest extends TestCase
 		$baseline = $tracker->trackedOf($all)->relationBaselines;
 		self::assertSame($tracker->recordOf($all), $tracker->recordOf($page));
 		self::assertSame([16, 15, 14], array_column($all->images, 'id'));
+		$post = $tracker->recordOf($all);
+		self::assertSame(1, $post->read('id', $page));
+		self::assertSame($baseline['images']['members'], $post->read('images', $all));
+		self::assertSame([$tracker->recordOf($page->images[0])], $post->read('images', $page));
+		self::assertSame($tracker->recordOf($all->images[0]), $post->read('latestImage', $all));
+		self::assertNull($tracker->recordOf($empty)->read('latestImage', $empty));
+		self::assertSame([], $tracker->recordOf($empty)->read('images', $empty));
 		self::assertSame(16, $all->latestImage->id);
 		self::assertSame([$tracker->recordOf($all->images[0])], $baseline['latestImage']['members']);
 		self::assertSame($tracker->recordOf($all->latestImage), $baseline['images']['members'][0]);
@@ -53,11 +61,31 @@ final class ObservedSelectionTest extends TestCase
 		$session->update(['id' => 16, 'caption' => 'updated'], $images);
 		self::assertTrue($session->flush());
 		self::assertSame('updated', $all->latestImage->caption);
+		self::assertSame('updated', $post->read('latestImage', $all)->read('caption', $all->latestImage));
 		self::assertSame('updated', $all->images[0]->caption);
 		self::assertSame([16, 15, 14], array_column($all->images, 'id'));
 		self::assertSame([14], array_column($page->images, 'id'));
 		self::assertSame($baseline['latestImage']['members'], $tracker->trackedOf($all)->relationBaselines['latestImage']['members']);
 		self::assertNull($empty->latestImage);
+	}
+
+	public function testUnselectedPathCannotReadAnotherContextOrAnImplicitField(): void
+	{
+		[$session, $posts] = $this->fixture();
+		$query = $session->query($posts)->select('id');
+		$query->latestImage->select('caption');
+		$dto = $query->to(stdClass::class)->writable($session)->fetchOne(1);
+		$record = $session->representations->recordOf($dto);
+		$image = $record->read('latestImage', $dto);
+		self::assertTrue($image->has('id'));
+		foreach ([[$record, 'id', $dto->latestImage], [$image, 'id', $dto->latestImage]] as [$source, $path, $context]) {
+			try {
+				$source->read($path, $context);
+				self::fail('Unselected path was readable.');
+			} catch (OutOfBoundsException $error) {
+				self::assertStringContainsString('not loaded', $error->getMessage());
+			}
+		}
 	}
 
 	public function testFilteredEmptySingularDoesNotAcquireTargetFromSharedIndexOnFlush(): void

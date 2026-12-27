@@ -12,9 +12,60 @@ use ON\Data\Record\RecordStore;
 use ON\Data\Schema\RelationLoadKnowledge as Coverage;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
+use stdClass;
+use WeakReference;
 
 final class AtomicRecordStoreTest extends TestCase
 {
+	public function testContextSavepointsKeepFirstChangeAndNeverRetainTheOwner(): void
+	{
+		$definitions = new Definitions();
+		$definitions->collection('items')->primaryKey('id')->field('id', 'int');
+		$store = new RecordStore();
+		$record = $store->ingest($definitions->build()->getCollection('items'), ['id' => 1]);
+		$owner = new stdClass();
+		$other = new stdClass();
+		$store->bind($record, $owner, ['values' => ['price' => 10]]);
+
+		try {
+			$store->atomic(function () use ($record, $owner, $other, $store): void {
+				$store->bind($record, $owner, ['values' => ['price' => 20]]);
+
+				try {
+					$store->atomic(function () use ($record, $owner, $store): void {
+						$store->bind($record, $owner, ['values' => ['price' => 30]]);
+						$store->bind($record, $owner, null);
+
+						throw new RuntimeException('inner');
+					});
+				} catch (RuntimeException $error) {
+					self::assertSame('inner', $error->getMessage());
+				}
+				self::assertSame(20, $record->read('price', $owner));
+				$store->atomic(function () use ($record, $owner, $other, $store): void {
+					$store->bind($record, $owner, ['values' => ['price' => 40]]);
+					$store->bind($record, $other, ['values' => ['price' => null]]);
+				});
+				self::assertSame(40, $record->read('price', $owner));
+				self::assertNull($record->read('price', $other));
+				$temporary = new stdClass();
+				$weak = WeakReference::create($temporary);
+				$store->bind($record, $temporary, ['values' => ['price' => 0]]);
+				unset($temporary);
+				self::assertNull($weak->get());
+
+				throw new RuntimeException('outer');
+			});
+		} catch (RuntimeException $error) {
+			self::assertSame('outer', $error->getMessage());
+		}
+		self::assertSame(10, $record->read('price', $owner));
+		self::assertNull($record->context($other));
+		$weak = WeakReference::create($owner);
+		unset($owner, $error);
+		self::assertNull($weak->get());
+	}
+
 	public function testFindByKeepsCollectionOrderAcrossUpdatesAndRollback(): void
 	{
 		$definitions = new Definitions();

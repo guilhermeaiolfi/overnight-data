@@ -41,6 +41,14 @@ Database → record meaning → user-facing object. Tracking is optional until t
 | R9 | Materialize the user-facing representation | Callers want arrays, `stdClass`, or DTOs — not a raw bag of columns. |
 | R10 | If writable: snapshot identity, values, and relation completeness on that same object | Without a baseline and load-knowledge (including restricted scope visibility), later sync cannot tell user-changed from never-loaded, or this object from a newer write of the same record. The object is not the source of truth — the snapshot is. |
 
+### Reading through a representation
+
+Use `$record->read($path, $dto)` for every selected path. The schema resolves a public field to its source and logical name. For example, `$product->read('quantity', $productDto)` follows the order item selected for that DTO. Two DTOs for the same product can resolve to different order items. Internal identity and indexing code uses `$record->get($logicalField)` on the owning record.
+
+A selected collection returns an ordered list of records. A singular selection returns a record or null. An unselected path throws `OutOfBoundsException`. The record keeps each selection under a weak reference to the DTO. A store savepoint retains the first prior entry weakly and the first prior immutable shared state by reference. Rollback restores both on the same record. An outer abort also undoes attachments made by successful nested reads. Neither arbitrary DTO property edits nor external effects of user callbacks are reversible.
+
+Field types must return canonical values with deep value semantics. Normalize mutable input, including objects nested inside arrays, before returning it from `toPhp()`. PHP's shallow `readonly` protection cannot undo mutation inside an object.
+
 ### Shared rows during assembly
 
 Each structured fetch uses a local `ReadBatch` to merge canonical logical fields by collection and declared key. Loaders can supply an ID and enrich it in a later pass. Missing and null are distinct. Conflicting aliases or repeated values fail before mapping. SQL expressions and the order of appearances belong to the projection. The two order items for one product can share its name while each keeps its own quantity and writer identity.

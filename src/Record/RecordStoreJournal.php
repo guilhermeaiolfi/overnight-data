@@ -8,10 +8,21 @@ use function array_reverse;
 use Closure;
 use function spl_object_id;
 use function strlen;
+use WeakMap;
 
 /** @internal First changes in one atomic scope, in mutation order. */
 final class RecordStoreJournal
 {
+	/** @var WeakMap<object, array<int, array{Record, ?array}>>|null */
+	private ?WeakMap $contexts = null;
+
+	public function rememberContext(Record $record, object $owner): void
+	{
+		$this->contexts ??= new WeakMap();
+		$this->contexts[$owner] ??= [];
+		$this->contexts[$owner][spl_object_id($record)] ??= [$record, $record->context($owner)];
+	}
+
 	/** @var array<int, Record> First touched records in this scope, keyed by spl_object_id. */
 	private array $records = [];
 
@@ -86,6 +97,12 @@ final class RecordStoreJournal
 
 	public function absorb(self $child): void
 	{
+		if ($child->contexts !== null) {
+			$this->contexts ??= new WeakMap();
+			foreach ($child->contexts as $owner => $entries) {
+				$this->contexts[$owner] = ($this->contexts[$owner] ?? []) + $entries;
+			}
+		}
 		// Union keeps the parent's earlier snapshots and appends new ones in child order.
 		$this->records += $child->records;
 		$this->recordStates += $child->recordStates;
@@ -101,6 +118,11 @@ final class RecordStoreJournal
 
 	public function rollback(): void
 	{
+		foreach ($this->contexts ?? [] as $owner => $entries) {
+			foreach ($entries as [$record, $previous]) {
+				$record->setContext($owner, $previous);
+			}
+		}
 		foreach (array_reverse($this->participants) as $entry) {
 			($entry['rollback'])($entry['state']);
 		}

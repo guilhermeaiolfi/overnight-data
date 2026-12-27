@@ -1,5 +1,9 @@
 # Upgrade Notes
 
+## Contextual record reads and value semantics
+
+Use `$record->read('images', $dto)` for a tracked selection and `$record->get('id')` for a canonical field on its owning record. Review [contextual reads](docs/read-write.md#reading-through-a-representation) before using selected values across projections. Custom field types must convert mutable input into immutable canonical values, including nested elements. Store rollback now restores attachments created inside nested reads.
+
 ## Custom relation loaders
 
 Implement `fetch(Load $load): ?Closure` and `load(Load $load): void`. Replace row collectors with iteration over `$load->getRows()`. See the [custom loader examples](docs/query/relation-loading.md#custom-loaders).

@@ -14,20 +14,60 @@ use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Key;
 use OutOfBoundsException;
+use WeakMap;
 
 /**
- * 1/5 — Record
- *
- * Identidade canônica estável de uma linha no modelo do banco durante toda a sessão (inclusive pivôs).
- * Guarda apenas campos confirmados parciais (ausente !== null) e flag deleted:
- * - Zero listas autoritativas de relações no Record;
- * - Zero referências a DTOs.
+ * Stable identity with replaceable shared values and weakly owned selections.
+ * Canonical fields alone participate in keys, indexes and persistence.
  *
  * Limite: nenhuma tentativa (Attempt) pode mutar Record antes do COMMIT confirmado;
  * resultados provisórios vivem na tentativa até a publicação pós-commit.
  */
 final class Record
 {
+	/** @var WeakMap<object, array>|null */
+	private ?WeakMap $contexts = null;
+
+	/** Read a selected path using the exact execution or projection which selected it. */
+	public function read(string $path, object $context): mixed
+	{
+		$entry = $this->contexts[$context] ?? [];
+		if (isset($entry['fields'][$path])) {
+			[$key, $field] = $entry['fields'][$path];
+			if (isset($entry['sources'][$key])) {
+				return $entry['sources'][$key]->get($field);
+			}
+		}
+		if (array_key_exists($path, $entry['values'] ?? [])) {
+			return $entry['values'][$path];
+		}
+		if (isset($entry['relations'][$path])) {
+			$relation = $entry['relations'][$path];
+
+			return $relation['singular'] ? ($relation['members'][0] ?? null) : $relation['members'];
+		}
+
+		throw new OutOfBoundsException("Path '{$path}' is not loaded in this context.");
+	}
+
+	/** @internal */
+	public function context(object $owner): ?array
+	{
+		return $this->contexts[$owner] ?? null;
+	}
+
+	/** @internal Use RecordStore::bind() for durable contexts. */
+	public function setContext(object $owner, ?array $entry): void
+	{
+		if ($entry === null) {
+			unset($this->contexts[$owner]);
+
+			return;
+		}
+		$this->contexts ??= new WeakMap();
+		$this->contexts[$owner] = $entry;
+	}
+
 	private SharedState $state;
 
 	/**

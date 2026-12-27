@@ -208,6 +208,10 @@ final readonly class WritableProjectionHydrator
 			);
 		}
 
+		if ($tracked->relationBaselines !== []) {
+			$this->session->representations->bindContext($representation, $tracked);
+		}
+
 		return $tracked;
 	}
 
