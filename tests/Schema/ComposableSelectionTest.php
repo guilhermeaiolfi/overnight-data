@@ -197,6 +197,26 @@ final class ComposableSelectionTest extends TestCase
 		self::assertFalse($productRecord->has('price', $first));
 	}
 
+	public function testWritableComputationTracksItsPrivateFlatSourceAcrossReopening(): void
+	{
+		[$db, $registry] = $this->makePostsDatabase();
+		$runtime = DataRuntime::fromDatabase($db);
+		$session = $runtime->session();
+		$schema = $runtime->query($registry->getCollection('posts'))->select(new AuthorLabel())->projection();
+		$post = $runtime->query($schema)->to(stdClass::class)->writable($session)->fetchOne(10);
+		self::assertSame(['label' => 'Ada'], (array) $post);
+		$post->label = 'Grace';
+		self::assertTrue($session->flush());
+		self::assertSame(['name' => 'Grace'], $db->fetchOne('SELECT name FROM users WHERE id = 1'));
+		self::assertSame(['label' => 'Grace'], (array) $post);
+
+		$author = $runtime->query($registry->getCollection('users'))->select('name')
+			->to(stdClass::class)->writable($session)->fetchOne(1);
+		$author->name = 'Jane';
+		self::assertTrue($session->flush());
+		self::assertSame(['label' => 'Jane'], (array) $post);
+	}
+
 	public function testComputedFlatToOneDependencyDistinguishesNullAndRequiresReadPermission(): void
 	{
 		[$db, $registry] = $this->makePostsDatabase();
@@ -742,6 +762,30 @@ final readonly class CountingLineTotal extends Computed
 		++$this->counter->count;
 
 		return $values['units'] * $values['price'];
+	}
+}
+
+final readonly class AuthorLabel extends Computed
+{
+	public function name(): string
+	{
+		return 'label';
+	}
+
+	public function inputs(): array
+	{
+		return ['name' => 'author.name'];
+	}
+
+	public function get(array $values): ?string
+	{
+		return $values['name'];
+	}
+
+	/** @return array<string, mixed> */
+	public function set(?string $value): array
+	{
+		return ['author.name' => $value];
 	}
 }
 

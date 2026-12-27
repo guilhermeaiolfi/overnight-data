@@ -71,6 +71,10 @@ final readonly class Total extends Computed
 }
 ```
 
+Keep `get()` and `set()` pure. When attaching an object without confirmed output values, such as during adoption, the session calls `set()` once to snapshot the original logical assignments. That snapshot lets the session detect edits inside nested mutable objects without treating adopted values as database facts.
+
+A managed query retains the identity of flat sources used by a computation even when it selects no public field on that source. For example, a setter for `['author.name']` can update the matched author through that path. A missing author provides no identity for a write.
+
 Read-only `Computed` classes (without `set()`) remain read-only presentation values. Because PHP computations run during row assembly, SQL ordering, filtering, derived queries, and lazy streaming (`iterate()`) cannot refer to them.
 
 ### Named nodes

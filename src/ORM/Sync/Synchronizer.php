@@ -464,21 +464,6 @@ final class Synchronizer
 
 			$assignments = $computed->decompose($currentValue);
 			$baselineDecomposed = $baselineEntry['decomposed'] ?? null;
-			if ($baselineDecomposed === null && $baselineEntry !== null && array_key_exists('raw', $baselineEntry)) {
-				$needsDecomposed = false;
-				foreach ($assignments as $outputKey => $_) {
-					$outputField = $computed->getOutputs()[$outputKey];
-					$targetRec = $tracked->recordForSourceKey($outputField->getSourcePathKey());
-					if ($targetRec === null || ! $targetRec->has($outputField->getFieldName())) {
-						$needsDecomposed = true;
-
-						break;
-					}
-				}
-				if ($needsDecomposed) {
-					$baselineDecomposed = $computed->decompose($baselineEntry['raw']);
-				}
-			}
 			foreach ($assignments as $outputKey => $assignedValue) {
 				$outputField = $computed->getOutputs()[$outputKey];
 				$targetRec = $tracked->recordForSourceKey($outputField->getSourcePathKey());
@@ -493,17 +478,13 @@ final class Synchronizer
 
 				$column = $outputField->getFieldName();
 				if ($targetRec->has($column)) {
-					$hasKnownBaseline = true;
-					$baselineValue = $targetRec->get($column);
-				} elseif ($baselineDecomposed !== null && array_key_exists($outputKey, $baselineDecomposed)) {
-					$hasKnownBaseline = true;
-					$baselineValue = $baselineDecomposed[$outputKey];
+					$unchanged = fieldValuesEqual($assignedValue, $targetRec->get($column));
 				} else {
-					$hasKnownBaseline = false;
-					$baselineValue = null;
+					$unchanged = $baselineDecomposed !== null && array_key_exists($outputKey, $baselineDecomposed)
+						&& StructuralValue::equals($assignedValue, $baselineDecomposed[$outputKey]);
 				}
 
-				if ($hasKnownBaseline && fieldValuesEqual($assignedValue, $baselineValue)) {
+				if ($unchanged) {
 					$this->computedAssertions[spl_object_id($targetRec)][$column][] = [
 						'value' => $assignedValue,
 						'collection' => $targetRec->collection->getName(),

@@ -28,6 +28,22 @@ use stdClass;
 #[RequiresPhpExtension('pdo_sqlite')]
 final class WritableComputedTest extends TestCase
 {
+	public function testAdoptionKeepsIndependentBaselineForNestedMutableValues(): void
+	{
+		[$db, $registry, $pdo] = $this->makeInvoicesDatabase();
+		$session = new Session($db, $registry);
+		$schema = new RepresentationSchema($registry->getCollection('invoices'), ['id', new BoxedTotal()]);
+		$dto = (object) ['id' => 1, 'total' => new MoneyBox(new MutableMoney(1500, 'USD'))];
+		$session->adopt($dto, $schema);
+		$dto->total->money->amount = 3100;
+		$pdo->statements = [];
+		self::assertTrue($session->flush());
+		$updates = array_values(array_filter($pdo->statements, static fn (string $sql): bool => str_contains($sql, 'UPDATE')));
+		self::assertCount(1, $updates);
+		self::assertStringNotContainsString('currency', $updates[0]);
+		self::assertSame(['amount' => 3100], $db->fetchOne('SELECT amount FROM invoices WHERE id = 1'));
+	}
+
 	public function testWritableQuerySupportsEqualReplacementInPlaceMutationAndChangedOnlyAssignments(): void
 	{
 		[$db, $registry, $pdo] = $this->makeInvoicesDatabase();
@@ -265,7 +281,18 @@ final class WritableComputedTest extends TestCase
 		$session = new Session($db, $registry);
 		$dto = (object) ['id' => 1, 'total' => new Money(1500, 'USD')];
 		$badSchema = new RepresentationSchema($invoicesCol, ['id', new UndeclaredOutputTotal()]);
-		$session->adopt($dto, $badSchema);
+		$pdo->statements = [];
+
+		try {
+			$session->adopt($dto, $badSchema);
+			self::fail('Adoption must validate the unconfirmed setter baseline.');
+		} catch (InvalidSchemaException $error) {
+			self::assertStringContainsString('undeclared output', $error->getMessage());
+			self::assertSame([], $pdo->statements);
+		}
+
+		// A confirmed row supplies its own baseline. The edited setter is checked at sync.
+		$session->load($invoicesCol, ['id' => 1, 'amount' => 1500, 'currency' => 'USD'], $dto, $badSchema);
 		$dto->total = new Money(2000, 'USD');
 		$pdo->statements = [];
 
@@ -449,6 +476,37 @@ final class MutableMoney
 		public int $amount,
 		public string $currency,
 	) {
+	}
+}
+
+final readonly class MoneyBox
+{
+	public function __construct(public MutableMoney $money)
+	{
+	}
+}
+
+final readonly class BoxedTotal extends Computed
+{
+	public function name(): string
+	{
+		return 'total';
+	}
+
+	public function inputs(): array
+	{
+		return ['amount', 'currency'];
+	}
+
+	public function get(array $values): MoneyBox
+	{
+		return new MoneyBox(new MutableMoney($values['amount'], $values['currency']));
+	}
+
+	/** @return array<string, mixed> */
+	public function set(MoneyBox $box): array
+	{
+		return ['amount' => $box->money->amount, 'currency' => $box->money->currency];
 	}
 }
 

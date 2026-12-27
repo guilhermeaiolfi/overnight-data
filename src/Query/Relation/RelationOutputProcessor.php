@@ -473,22 +473,6 @@ final class RelationOutputProcessor
 			}
 		}
 
-		if ($managed) {
-			if ($shared === null) {
-				$resolved = array_diff_key(self::resolveSources($branch, $schema, $links + $rawValues), $links);
-				if ($share) {
-					$this->sharedSources[spl_object_id($branch)][spl_object_id($record)] = [$resolved, $omitted];
-				}
-				$sources = $links === [] ? $resolved : $links + $resolved;
-			}
-			$fieldBindings = $projectScalars ? $schema->fieldBindings() : [];
-			foreach ($fieldBindings as $path => [$key, $field]) {
-				if (isset($omitted[$path]) || (isset($sources[$key]) && ! $sources[$key]->has($field))) {
-					unset($fieldBindings[$path]);
-				}
-			}
-		}
-
 		if ($projectScalars) {
 			foreach ($plan['expressions'] as $node) {
 				$path = $node->getPath();
@@ -502,6 +486,9 @@ final class RelationOutputProcessor
 				}
 			}
 
+			if ($managed && $shared === null && $plan['computed'] !== []) {
+				$sources[$representedKey] = $record;
+			}
 			foreach ($plan['computed'] as $node) {
 				$inputs = [];
 				foreach ($node->getInputs() as $inputName => $inputField) {
@@ -509,8 +496,27 @@ final class RelationOutputProcessor
 						throw LoadRuntimeException::missingRecordField($inputName);
 					}
 					$inputs[$inputName] = $inputValue;
+					if ($managed && $shared === null && $inputField->getSelectionPath()) {
+						self::capture($rawValues, $inputField, $inputValue);
+					}
 				}
 				$computed[$node->getPath()] = $node->evaluate($inputs);
+			}
+		}
+
+		if ($managed) {
+			if ($shared === null) {
+				$resolved = array_diff_key(self::resolveSources($branch, $schema, $links + $rawValues), $links);
+				if ($share) {
+					$this->sharedSources[spl_object_id($branch)][spl_object_id($record)] = [$resolved, $omitted];
+				}
+				$sources = $links === [] ? $resolved : $links + $resolved;
+			}
+			$fieldBindings = $projectScalars ? $schema->fieldBindings() : [];
+			foreach ($fieldBindings as $path => [$key, $field]) {
+				if (isset($omitted[$path]) || (isset($sources[$key]) && ! $sources[$key]->has($field))) {
+					unset($fieldBindings[$path]);
+				}
 			}
 		}
 

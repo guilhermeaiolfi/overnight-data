@@ -25,7 +25,7 @@ final class TrackedRepresentation
 {
 	/** @var array<string, mixed> */
 	public array $fieldBaseline = [];
-	/** @var array<string, array{snapshot: mixed, raw?: mixed, decomposed?: array<string, mixed>}> */
+	/** @var array<string, array{snapshot: mixed, decomposed?: array<string, mixed>}> */
 	public array $computedBaseline = [];
 	/** @var array<string, mixed> */
 	public array $unselectedBaseline = [];
@@ -63,14 +63,16 @@ final class TrackedRepresentation
 				$allConfirmed = true;
 				foreach ($computed->getOutputs() as $outputField) {
 					$rec = $recordsBySourceKey[$outputField->getSourcePathKey()] ?? null;
-					if ($rec === null || ! $rec->has($outputField->getFieldName())) {
+					if ($rec !== null && ! $rec->has($outputField->getFieldName())) {
 						$allConfirmed = false;
 
 						break;
 					}
 				}
 				if (! $allConfirmed) {
-					$entry['raw'] = StructuralValue::copyBaseline($properties[$path]);
+					// An adopted value may contain mutable descendants even inside a readonly object.
+					// Capture each unconfirmed logical assignment before application code can edit it.
+					$entry['decomposed'] = array_map(StructuralValue::snapshot(...), $computed->decompose($properties[$path]));
 				}
 			}
 			$this->computedBaseline[$path] = $entry;

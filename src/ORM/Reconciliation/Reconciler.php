@@ -291,13 +291,10 @@ final class Reconciler
 					}
 					$previous = $tracked->computedBaseline[$path] ?? [];
 					$nextDecomposed = $previous['decomposed'] ?? [];
-					if ($nextDecomposed === [] && array_key_exists('raw', $previous)) {
-						$nextDecomposed = $computed->decompose($previous['raw']);
-					}
 					foreach ($computed->getOutputs() as $outputKey => $outputField) {
 						$outputRecord = $tracked->recordForSourceKey($outputField->getSourcePathKey());
 						if ($outputRecord !== null && $outputRecord->has($outputField->getFieldName())) {
-							$nextDecomposed[$outputKey] = $outputRecord->get($outputField->getFieldName());
+							$nextDecomposed[$outputKey] = StructuralValue::snapshot($outputRecord->get($outputField->getFieldName()));
 						}
 					}
 					$tracked->computedBaseline[$path] = [

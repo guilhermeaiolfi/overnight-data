@@ -6,8 +6,6 @@ namespace ON\Data\ORM\Representation;
 
 use DateTime;
 use DateTimeInterface;
-use ReflectionClass;
-use Throwable;
 use UnitEnum;
 
 /**
@@ -29,36 +27,6 @@ final class StructuralValue
 		$seen = [];
 
 		return self::capture($value, $seen);
-	}
-
-	/**
-	 * Preserve an independent copy of a baseline value for lazy decomposition
-	 * on unconfirmed adopted records without invoking user setters at attach time.
-	 */
-	public static function copyBaseline(mixed $value): mixed
-	{
-		if ($value === null || is_scalar($value) || $value instanceof UnitEnum) {
-			return $value;
-		}
-		if ($value instanceof DateTimeInterface) {
-			return $value instanceof DateTime ? clone $value : $value;
-		}
-		if (is_array($value)) {
-			return array_map(self::copyBaseline(...), $value);
-		}
-		if (is_object($value)) {
-			if ((new ReflectionClass($value))->isReadOnly()) {
-				return $value;
-			}
-
-			try {
-				return clone $value;
-			} catch (Throwable) {
-				return $value;
-			}
-		}
-
-		return $value;
 	}
 
 	public static function equals(mixed $current, mixed $snapshot): bool
