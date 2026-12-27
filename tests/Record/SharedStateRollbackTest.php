@@ -14,7 +14,6 @@ use ON\Data\Mapper\Representation\StorageRepresentation;
 use ON\Data\Mapper\Resolution\LeafNodeResolution;
 use ON\Data\Mapper\Resolution\LeafNodeResolutionInterface;
 use ON\Data\Record\Record;
-use ON\Data\Record\RecordRead;
 use ON\Data\Record\RecordStore;
 use ON\Data\Record\SharedState;
 use PHPUnit\Framework\TestCase;
@@ -123,33 +122,6 @@ final class SharedStateRollbackTest extends TestCase
 		self::assertFalse($partial->has('itemId'));
 		self::assertSame(5, $partial->get('tenantId'));
 		self::assertNull($store->find($links->getKey([5, 42])));
-	}
-
-	public function testUnchangedObservationStillCountsForConflictDetection(): void
-	{
-		$definitions = new Definitions();
-		$items = $definitions->collection('items')->primaryKey('id');
-		$items->field('id', 'int');
-		$items->field('label', 'string')->column('title');
-		$items = $definitions->build()->getCollection('items');
-
-		$store = new RecordStore();
-		$record = $store->ingest($items, ['id' => 1, 'label' => 'A']);
-		$stateBefore = $record->sharedState();
-
-		$read = new RecordRead($store);
-		// First observation matches the already-managed value ('A'), causing no mutation.
-		$read->add($items, ['id' => 1, 'label' => 'A']);
-
-		try {
-			$read->add($items, ['id' => 1, 'label' => 'B']);
-			self::fail('Conflicting second observation must fail even when the first matched managed state.');
-		} catch (RuntimeException $error) {
-			self::assertStringContainsString('disagree on field', $error->getMessage());
-		}
-
-		self::assertSame($stateBefore, $record->sharedState());
-		self::assertSame('A', $record->get('label'));
 	}
 
 	public function testBuiltInFieldTypesPreserveCanonicalValueSemanticsAcrossRollback(): void

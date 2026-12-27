@@ -287,8 +287,8 @@ final class RelationOutputProcessorTest extends TestCase
 			public function fetchAll(SelectQuery $query): array
 			{
 				return $this->assemble
-					? [['c0' => 1, 'c1' => null], ['c0' => 1]]
-					: [['id' => 1, 'name' => null], ['id' => 1]];
+					? [['c0' => 1, 'c1' => 'Ada'], ['c0' => 1], ['c0' => 1, 'c1' => null]]
+					: [['id' => 1, 'name' => 'Ada'], ['id' => 1], ['id' => 1, 'name' => null]];
 			}
 
 			public function fetchOne(SelectQuery $query): ?array
@@ -311,7 +311,13 @@ final class RelationOutputProcessorTest extends TestCase
 		$roots = [];
 		$rows = iterator_to_array($runtime->fetchRows(false, $roots), false);
 		$extra = $assemble ? ['meta' => []] : [];
-		self::assertSame([['id' => 1, 'name' => null] + $extra, ['id' => 1] + $extra], $rows);
+		self::assertSame([
+			['id' => 1, 'name' => 'Ada'] + $extra,
+			['id' => 1] + $extra,
+			['id' => 1, 'name' => null] + $extra,
+		], $rows);
+		self::assertSame($roots[0][0], $roots[2][0]);
+		self::assertNull($roots[0][0]->get('name'));
 		self::assertSame($roots[0][0], $roots[1][0]);
 		self::assertTrue($roots[0][0]->has('name', $roots[0][1]));
 		self::assertFalse($roots[1][0]->has('name', $roots[1][1]));

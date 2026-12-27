@@ -121,9 +121,18 @@ final class OccurrenceLoaderTest extends TestCase
 		self::assertSame([1, 2, 3], array_column($row['tags'], 'position'));
 	}
 
+	public function testLaterLoadReplacesAnEarlierValueOnTheSharedTag(): void
+	{
+		[$posts, $session] = $this->fixture('name');
+		$posts->tags->select('name', 'position');
+		[$first, $second] = $posts->to(stdClass::class)->writable($session)->fetchAll();
+
+		self::assertSame('PHP', $first->tags[0]->name);
+		self::assertSame('PHP', $second->tags[0]->name);
+	}
+
 	#[TestWith(['owner', 'Mismatched link'])]
 	#[TestWith(['target', 'Mismatched link'])]
-	#[TestWith(['name', 'disagree'])]
 	#[TestWith(['unknown', 'Unknown logical field'])]
 	public function testInvalidFragmentsCannotReachTheSession(string $fault, string $message): void
 	{

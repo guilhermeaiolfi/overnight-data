@@ -7,7 +7,6 @@ namespace Tests\ON\Data\Record;
 use LogicException;
 use ON\Data\Definition\Definitions;
 use ON\Data\Record\Record;
-use ON\Data\Record\RecordRead;
 use ON\Data\Record\RecordStore;
 use ON\Data\Schema\RelationLoadKnowledge as Coverage;
 use OutOfBoundsException;
@@ -161,7 +160,7 @@ final class AtomicRecordStoreTest extends TestCase
 		self::assertSame([$second, $first], $members());
 	}
 
-	public function testReadMergesDifferentKeysForOneManagedRecordWithoutReconfirmingOldValues(): void
+	public function testIngestionMergesDifferentKeysForOneManagedRecord(): void
 	{
 		$definitions = new Definitions();
 		$items = $definitions->collection('items')->primaryKey('id')->unique('code');
@@ -171,14 +170,13 @@ final class AtomicRecordStoreTest extends TestCase
 		$items = $definitions->build()->getCollection('items');
 		$store = new RecordStore();
 		$original = $store->ingest($items, ['id' => 1, 'code' => 'a', 'label' => 'old']);
-		$read = new RecordRead($store);
-		$observed = $read->add($items, ['id' => 1]);
-		self::assertSame($observed, $read->add($items, ['code' => 'a', 'label' => 'new']));
-		self::assertSame($original, $observed);
+		$record = $store->ingest($items, ['id' => 1]);
+		self::assertSame($record, $store->ingest($items, ['code' => 'a', 'label' => 'new']));
+		self::assertSame($original, $record);
 		self::assertSame('new', $original->get('label'));
 	}
 
-	public function testPartialFieldsCompleteAnAlternateKeyForTheNextObservation(): void
+	public function testPartialFieldsCompleteAnAlternateKeyForTheNextIngestion(): void
 	{
 		$definitions = new Definitions();
 		$items = $definitions->collection('items')->primaryKey('id')->unique(['tenant', 'code']);
@@ -188,10 +186,9 @@ final class AtomicRecordStoreTest extends TestCase
 		$items->field('label', 'string');
 		$items = $definitions->build()->getCollection('items');
 		$store = new RecordStore();
-		$read = new RecordRead($store);
-		$observed = $read->add($items, ['id' => 1, 'tenant' => 7]);
-		self::assertSame($observed, $read->add($items, ['id' => 1, 'code' => 'a']));
-		self::assertSame($observed, $read->add($items, ['tenant' => 7, 'code' => 'a', 'label' => 'merged']));
+		$record = $store->ingest($items, ['id' => 1, 'tenant' => 7]);
+		self::assertSame($record, $store->ingest($items, ['id' => 1, 'code' => 'a']));
+		self::assertSame($record, $store->ingest($items, ['tenant' => 7, 'code' => 'a', 'label' => 'merged']));
 		$records = $store->recordsOf($items);
 		self::assertCount(1, $records);
 		self::assertSame('merged', $records[0]->get('label'));

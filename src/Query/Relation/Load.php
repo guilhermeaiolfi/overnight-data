@@ -122,7 +122,7 @@ final class Load extends LoadBranch
 		if ($this->link === null && $this->selection->getRelationPath()->destination === null) {
 			throw new RelationLoaderException("Use putTarget() with a resolved destination for {$this->label()}.");
 		}
-		$record = $this->ingestRecord($fields) ?? throw new RelationLoaderException("Missing identity on {$this->label()}.");
+		$record = $this->place($fields) ?? throw new RelationLoaderException("Missing identity on {$this->label()}.");
 		$key = spl_object_id($record);
 		$this->pending[$key] = $record;
 		if ($owner !== null) {
@@ -164,7 +164,7 @@ final class Load extends LoadBranch
 		if ($this->selection->getRelationPath()->destination !== null || $this->resolve($owner)?->target !== $target) {
 			throw new RelationLoaderException("Invalid destination for {$this->label()}.");
 		}
-		$record = $this->ingestRecord($fields, $target, $projection) ?? throw new RelationLoaderException('Missing dynamic destination identity.');
+		$record = $this->place($fields, $target, $projection) ?? throw new RelationLoaderException('Missing dynamic destination identity.');
 		$this->correlate($record, [$owner]);
 	}
 
@@ -176,9 +176,8 @@ final class Load extends LoadBranch
 		}
 		$required = $this->getRequiredFieldNames();
 		foreach ($this->pending as $key => $record) {
-			$fields = $this->fields($record);
 			foreach ($required as $field) {
-				if (! array_key_exists($field, $fields)) {
+				if (! $record->has($field)) {
 					throw LoadRuntimeException::missingRecordField($field);
 				}
 			}

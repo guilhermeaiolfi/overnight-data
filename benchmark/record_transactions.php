@@ -2,10 +2,8 @@
 
 declare(strict_types=1);
 
-// Research for proposal 0006. Run with php benchmark/record_transactions.php.
 use ON\Data\Definition\Definitions;
 use ON\Data\Record\Record;
-use ON\Data\Record\RecordRead;
 use ON\Data\Record\RecordStore;
 
 require dirname(__DIR__) . '/vendor/autoload.php';
@@ -50,9 +48,8 @@ foreach (['id', 'owner', 'price'] as $name) {
 $items = $definitions->build()->getCollection('items');
 printf("PHP %s, %s, median time / max incremental peak\n", PHP_VERSION, PHP_OS_FAMILY);
 
-// Production store. Direct ingestion has fewer checks than batch publication.
 foreach ([[0, 1000], [1000, 1000], [1000, 10], [10000, 10]] as [$size, $writes]) {
-	$variants = $writes === 10 ? ['atomic', 'abort'] : ['direct', 'atomic', 'batch', 'abort'];
+	$variants = $writes === 10 ? ['atomic', 'abort'] : ['direct', 'atomic', 'abort'];
 	measure("store $size + $writes", $variants, static function (string $mode) use ($items, $size, $writes): array {
 		$store = new RecordStore();
 		$store->findBy($items, ['owner'], [1]);
@@ -65,14 +62,6 @@ foreach ([[0, 1000], [1000, 1000], [1000, 10], [10000, 10]] as [$size, $writes])
 			$input[] = ['id' => $id, 'owner' => 2, 'price' => 1];
 		}
 		$write = static function () use ($store, $items, $input, $mode): void {
-			if ($mode === 'batch') {
-				$read = new RecordRead($store);
-				foreach ($input as $row) {
-					$read->add($items, $row);
-				}
-
-				return;
-			}
 			foreach ($input as $row) {
 				$store->ingest($items, $row);
 			}

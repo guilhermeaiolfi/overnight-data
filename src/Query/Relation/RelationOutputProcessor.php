@@ -9,7 +9,6 @@ use ON\Data\Query\Exception\RelationSelectionException;
 use function ON\Data\Record\extractKeyTuple;
 use function ON\Data\Record\fieldValuesEqual;
 use ON\Data\Record\Record;
-use ON\Data\Record\RecordRead;
 use ON\Data\Schema\AbstractRelationNode;
 use ON\Data\Schema\ComputedNode;
 use ON\Data\Schema\FieldNode;
@@ -56,14 +55,13 @@ final class RelationOutputProcessor
 	 */
 	public function bindFlat(RootLoadBranch $root, RepresentationSchema $schema, array $rows, array &$roots): iterable
 	{
-		$read = $root->read;
 		$representedKey = $schema->getRepresentedSourceKey();
 		$defaultCtx = $root->readContext();
 
 		try {
 			foreach ($rows as $row) {
 				[$sources, $computed, $bindings] = self::extractFlat($schema, $row);
-				$records = self::resolveSources($read, $schema, $sources);
+				$records = self::resolveSources($root, $schema, $sources);
 				$record = $records[$representedKey];
 				$entry = [
 					'fields' => $bindings,
@@ -118,7 +116,7 @@ final class RelationOutputProcessor
 				$record = $item;
 				if (is_array($item)) {
 					[$fields, $extras] = $columns->extract($item);
-					$record = $root->read->add($root->getCollection(), $fields);
+					$record = $root->ingest($root->getCollection(), $fields);
 					if ($extras !== []) {
 						$record->setContext($root->context(), ['extras' => $extras]);
 					} elseif ($record->context($root->context()) !== null) {
@@ -460,7 +458,7 @@ final class RelationOutputProcessor
 		$schema = $branch->getRepresentationSchema();
 		$links = $occurrence['sources'] ?? [];
 		$representedKey = $schema->getRepresentedSourceKey();
-		$managed = $branch->managed;
+		$managed = $branch->isManaged();
 		$share = $managed && $branch instanceof Load;
 		$cached = $share ? ($this->sharedSources[spl_object_id($branch)][spl_object_id($record)] ?? null) : null;
 		$shared = $cached[0] ?? null;
@@ -494,10 +492,10 @@ final class RelationOutputProcessor
 			if ($node instanceof ComputedNode) {
 				$inputs = [];
 				foreach ($node->inputs() as $name) {
-					if (! $branch->readField($record, $name, $input)) {
+					if (! $record->has($name)) {
 						throw LoadRuntimeException::missingRecordField($name);
 					}
-					$inputs[$name] = $input;
+					$inputs[$name] = $record->get($name);
 				}
 				$computed[$path] = $node->evaluate($inputs);
 
@@ -512,7 +510,7 @@ final class RelationOutputProcessor
 				$fieldName = $node->getFieldName();
 				$sourceRecord = $sources[$sourceKey] ?? ($rawValues[$sourceKey] ?? null);
 				if ($sourceRecord instanceof Record) {
-					if (! $managed && $visible && (! $branch->read->has($sourceRecord, $fieldName) || ! $sourceRecord->has($fieldName))) {
+					if (! $managed && $visible && ! $sourceRecord->has($fieldName)) {
 						unset($fieldBindings[$path]);
 					}
 
@@ -546,7 +544,7 @@ final class RelationOutputProcessor
 
 		if ($managed) {
 			if ($shared === null) {
-				$resolved = array_diff_key(self::resolveSources($branch->read, $schema, $links + $rawValues), $links);
+				$resolved = array_diff_key(self::resolveSources($branch, $schema, $links + $rawValues), $links);
 				if ($share) {
 					$this->sharedSources[spl_object_id($branch)][spl_object_id($record)] = [$resolved, $omitted];
 				}
@@ -554,7 +552,7 @@ final class RelationOutputProcessor
 			}
 			$fieldBindings = $projectScalars ? $schema->fieldBindings() : [];
 			foreach ($fieldBindings as $path => [$key, $field]) {
-				if (isset($omitted[$path]) || (isset($sources[$key]) && ! $branch->read->has($sources[$key], $field))) {
+				if (isset($omitted[$path]) || (isset($sources[$key]) && ! $sources[$key]->has($field))) {
 					unset($fieldBindings[$path]);
 				}
 			}
@@ -606,7 +604,7 @@ final class RelationOutputProcessor
 	}
 
 	/** @return array<int|string, Record> */
-	private static function resolveSources(RecordRead $read, RepresentationSchema $schema, array $sources): array
+	private static function resolveSources(LoadBranch $branch, RepresentationSchema $schema, array $sources): array
 	{
 		$records = [];
 		foreach ($schema->getSources() as $source) {
@@ -619,7 +617,7 @@ final class RelationOutputProcessor
 			}
 			$collection = $source->getCollection();
 			if ($collection->hasPrimaryKey() && extractKeyTuple($collection->getPrimaryKey(), $fields) !== null) {
-				$records[$key] = $read->add($collection, $fields);
+				$records[$key] = $branch->ingest($collection, $fields);
 
 				continue;
 			}

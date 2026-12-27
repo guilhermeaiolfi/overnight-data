@@ -192,7 +192,7 @@ final class LoadRuntime
 		$columns = $this->mapping->columnsFor($this->rootBranch);
 		foreach ($this->rootBranch->getRows() as $row) {
 			[$fields, $extras] = $columns->extractRequired($row);
-			$this->rootBranch->ingestRecord($fields, extras: $extras);
+			$this->rootBranch->place($fields, extras: $extras);
 			$this->ingestFlatKeys($this->rootBranch, $row);
 		}
 		unset($row);
@@ -241,7 +241,7 @@ final class LoadRuntime
 				'coverage' => $coverage,
 			];
 		}
-		$branch->read->store->reconcileRead($branch->getCollection(), $branch->getRecords(), $slices);
+		$branch->store->reconcileRead($branch->getCollection(), $branch->getRecords(), $slices);
 	}
 
 	public function getFetchMapping(): FetchMapping
@@ -308,7 +308,7 @@ final class LoadRuntime
 		$bound = $this->bindBranches($schema, $branches);
 		$this->configureBranches($branches);
 		$this->planColumns($schema, $bound);
-		if ($this->rootBranch->managed) {
+		if ($this->rootBranch->isManaged()) {
 			foreach ([$this->rootBranch, ...$bound] as $branch) {
 				$keys = $this->mapping->planFlatKeys($branch);
 				if ($keys !== []) {
@@ -499,14 +499,14 @@ final class LoadRuntime
 				$row[$name] = $sqlRow[$alias];
 			}
 			if (KeyEncoder::extractTuple($collection->getPrimaryKey(), $row) !== null) {
-				$branch->read->add($collection, $row);
+				$branch->ingest($collection, $row);
 			}
 		}
 	}
 
 	private function reconcileCoverage(): void
 	{
-		if (! $this->rootBranch->managed) {
+		if (! $this->rootBranch->isManaged()) {
 			return;
 		}
 		foreach ($this->branches as $first) {

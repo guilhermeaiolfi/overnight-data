@@ -4,14 +4,16 @@ declare(strict_types=1);
 
 namespace ON\Data\Query\Relation;
 
+use InvalidArgumentException;
 use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Query\Exception\LoadRuntimeException;
 use ON\Data\Query\SelectQuery;
 use function ON\Data\Record\fieldValuesEqual;
 use ON\Data\Record\Record;
-use ON\Data\Record\RecordRead;
+use ON\Data\Record\RecordStore;
 use ON\Data\Schema\RepresentationSchema;
 use RuntimeException;
 use stdClass;
@@ -123,8 +125,6 @@ abstract class LoadBranch
 	{
 		$this->releaseRows();
 		$this->saved = [];
-		$this->lastRecord = null;
-		$this->lastFields = null;
 	}
 
 	/**
@@ -154,7 +154,8 @@ abstract class LoadBranch
 	/** @var array<int, true> */
 	private array $storedRecordIds = [];
 
-	public readonly RecordRead $read;
+	public readonly RecordStore $store;
+	private readonly ?Registry $managedRegistry;
 
 	/** A distinct key for this branch's loader scratch state, independent of the reusable query. */
 	private ?object $context = null;
@@ -183,14 +184,17 @@ abstract class LoadBranch
 		}
 	}
 
-	public readonly bool $managed;
+	public function isManaged(): bool
+	{
+		return $this->managedRegistry !== null;
+	}
 
 	protected function __construct(
 		public readonly ?LoadBranch $parent = null,
-		?RecordRead $read = null,
+		?RecordStore $store = null,
 	) {
-		$this->managed = $parent?->managed ?? ($read !== null);
-		$this->read = $read ?? $parent?->read ?? new RecordRead();
+		$this->store = $store ?? $parent?->store ?? new RecordStore();
+		$this->managedRegistry = $store !== null ? $this->getCollection()->getRegistry() : $parent?->managedRegistry;
 	}
 
 	private array $recordIndexes = [];
@@ -324,31 +328,35 @@ abstract class LoadBranch
 		return isset($this->storedRecordIds[spl_object_id($record)]);
 	}
 
-	private ?Record $lastRecord = null;
+	/** @internal */
+	public function ingest(CollectionInterface $collection, array $fields): Record
+	{
+		if ($this->managedRegistry !== null && $collection->getRegistry() !== $this->managedRegistry) {
+			throw new InvalidArgumentException("Collection '{$collection->getName()}' belongs to a different Registry than this read.");
+		}
+		foreach ($fields as $field => $_) {
+			if (! $collection->hasField($field)) {
+				throw new InvalidArgumentException("Unknown logical field '{$field}' on '{$collection->getName()}'.");
+			}
+		}
 
-	/** @var array<string, mixed>|null */
-	private ?array $lastFields = null;
+		// Keyless positions expire with the load and have no session identity.
+		return ! $collection->hasPrimaryKey() && $collection->getUniqueKeys() === []
+			? new Record($collection, initialFields: $fields)
+			: $this->store->ingest($collection, $fields);
+	}
 
 	/** @internal */
-	public function ingestRecord(array $fields, ?CollectionInterface $destination = null, ?array $projection = null, array $extras = []): ?Record
+	public function place(array $fields, ?CollectionInterface $destination = null, ?array $projection = null, array $extras = []): ?Record
 	{
 		$collection = $destination ?? $this->getCollection();
-		// A join often repeats a complete keyed destination for consecutive items.
-		if ($destination === null && $extras === [] && $this->lastRecord !== null && $this->lastFields === $fields) {
-			return $this->lastRecord;
-		}
-		$record = $this->read->add($collection, $fields);
-		$keyed = $collection->hasPrimaryKey();
-		if ($keyed && $this->extractTuple($record, $collection->getPrimaryKey()) === null) {
+		$record = $this->ingest($collection, $fields);
+		if ($collection->hasPrimaryKey() && $this->extractTuple($record, $collection->getPrimaryKey()) === null) {
 			return null;
 		}
 		$this->placements[spl_object_id($record)] = true;
 		if ($projection !== null) {
 			$record->setContext($this->context(), ['projection' => $projection]);
-		}
-		if ($keyed && $destination === null && $extras === []) {
-			$this->lastRecord = $record;
-			$this->lastFields = $fields;
 		}
 		if ($extras !== []) {
 			$this->mergeProjection($record, $extras);
@@ -360,16 +368,6 @@ abstract class LoadBranch
 	protected function owns(Record $record, CollectionInterface $collection): bool
 	{
 		return isset($this->placements[spl_object_id($record)]) && $record->collection === $collection;
-	}
-
-	public function fields(Record $record): array
-	{
-		return $this->read->fields($record);
-	}
-
-	public function readField(Record $record, string $field, mixed &$value): bool
-	{
-		return $this->read->read($record, $field, $value);
 	}
 
 	/** @internal Read projection values only from this branch's context. */
@@ -394,9 +392,10 @@ abstract class LoadBranch
 		$hasNull = false;
 
 		foreach ($fields as $field) {
-			if (! $this->readField($record, $field, $value)) {
+			if (! $record->has($field)) {
 				throw LoadRuntimeException::missingRecordField($field);
 			}
+			$value = $record->get($field);
 			if ($value === null) {
 				$hasNull = true;
 

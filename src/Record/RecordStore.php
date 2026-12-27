@@ -183,12 +183,6 @@ final class RecordStore implements RecordIndexInterface
 	}
 
 	/** @internal */
-	public function observe(RecordRead $read, CollectionInterface $collection, array $fields): Record
-	{
-		return $this->ingestRow($collection, $fields, null, $read);
-	}
-
-	/** @internal */
 	public function contains(Record $record): bool
 	{
 		return isset($this->records[spl_object_id($record->collection)][spl_object_id($record)]);
@@ -277,7 +271,7 @@ final class RecordStore implements RecordIndexInterface
 	}
 
 	/** @param array<string, mixed> $confirmedFields */
-	private function ingestRow(CollectionInterface $collection, array $confirmedFields, ?Record $targetRecord, ?RecordRead $read = null): Record
+	private function ingestRow(CollectionInterface $collection, array $confirmedFields, ?Record $targetRecord): Record
 	{
 		if ($targetRecord !== null && $targetRecord->collection !== $collection) {
 			throw new LogicException('Target record belongs to another collection.');
@@ -302,7 +296,6 @@ final class RecordStore implements RecordIndexInterface
 			$this->validateUniqueEntries($record, $keys);
 		}
 
-		$read?->check($record, $confirmedFields);
 		if ($stateChanged) {
 			$this->journal?->remember($record);
 			$record->installState($candidate);

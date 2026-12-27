@@ -147,7 +147,7 @@ final class FetchMapping
 			}
 
 			if ($node instanceof FieldNode) {
-				if (! $branch->managed && $node->isImplicit()) {
+				if (! $branch->isManaged() && $node->isImplicit()) {
 					continue;
 				}
 
@@ -233,7 +233,7 @@ final class FetchMapping
 			$source = $sources[$node->getSourcePathKey()];
 			$key = $node->getFieldName();
 			if ($source instanceof Record) {
-				return $branch->read->read($source, $key, $value);
+				$source = $source->fields();
 			}
 			if (! array_key_exists($key, $source)) {
 				return false;
@@ -266,7 +266,13 @@ final class FetchMapping
 			}
 		}
 
-		return $branch->readField($record, $node->getFieldName(), $value);
+		$field = $node->getFieldName();
+		if (! $record->has($field)) {
+			return false;
+		}
+		$value = $record->get($field);
+
+		return true;
 	}
 
 	/**

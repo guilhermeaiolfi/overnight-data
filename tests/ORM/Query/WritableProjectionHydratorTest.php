@@ -503,16 +503,14 @@ final class WritableProjectionHydratorTest extends TestCase
 		self::assertTrue($session->flush());
 	}
 
-	#[TestWith([['c3' => 'Bob'], "disagree on field 'name'"])]
-	#[TestWith([['c0' => null], 'must identify a managed record'])]
-	public function testWritableFetchCanRetryAfterInvalidSecondRow(array $invalid, string $message): void
+	public function testWritableFetchCanRetryAfterInvalidSecondRow(): void
 	{
 		$users = $this->makeSelfRelationRegistry()->getCollection('users');
 		$session = SqliteMemoryHarness::create()->database->session();
 		$executor = $this->createStub(QueryExecutorInterface::class);
 		$first = ['c0' => 1, 'c1' => 'Ada', 'c2' => 1, 'c3' => 'Ada'];
 		$second = ['c0' => 2, 'c1' => 'Grace', 'c2' => 2, 'c3' => 'Grace'];
-		$executor->method('fetchAll')->willReturn([$first, $invalid + $second], [$first, $second]);
+		$executor->method('fetchAll')->willReturn([$first, ['c0' => null] + $second], [$first, $second]);
 		$query = new SelectQuery($users, $executor);
 		$query->select($query->id, $query->name, $query->manager->id->as('managerId'), $query->manager->name->as('managerName'))
 			->to(stdClass::class)->writable($session);
@@ -521,7 +519,7 @@ final class WritableProjectionHydratorTest extends TestCase
 			$query->fetchAll();
 			self::fail('The second row must abort the read.');
 		} catch (RuntimeException $exception) {
-			self::assertStringContainsString($message, $exception->getMessage());
+			self::assertStringContainsString('must identify a managed record', $exception->getMessage());
 		}
 		self::assertSame([], $session->records()->recordsOf($users));
 

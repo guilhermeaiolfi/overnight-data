@@ -242,7 +242,7 @@ This scope covers store operations only. It does not undo direct object edits, p
 
 A writable session fetch loads logical values and keys into the store before mapping, inside a savepoint. If the stored code is `'007'`, a constructor may display `'REF-007'` or a typed property may hold `7`. The record keeps `'007'` in both cases, even if the query omits the primary key. Sync compares each object with its own mapped baseline, so an unchanged object produces no update.
 
-The store combines fields from selected sources and relation loaders by declared identity as rows arrive. An omitted field preserves earlier knowledge, while a fetched null replaces it. Conflicting values for one logical field fail the read. A failed fetch, mapping or attachment restores the previous values, indexes, slices and attachments.
+The store combines fields from selected sources and relation loaders by declared identity as rows arrive. Each supplied field replaces its previous value, including when the new value is null. Omitted fields keep their values. Aliases for the same field within one source row must agree. A failed fetch, mapping or attachment restores the previous values, indexes, slices and attachments.
 
 A known-key relation load uses the same publication process. The owner tuple is only a correlation input. Unkeyed through rows supply neither persistent identities nor complete through-row coverage.
 
