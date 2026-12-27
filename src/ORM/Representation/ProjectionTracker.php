@@ -17,7 +17,7 @@ use WeakMap;
 /**
  * Tracks writable projections for one session by DTO identity without keeping DTOs alive.
  *
- * Hydration registers projections atomically through the active RecordStore savepoint.
+ * Attachment registers projections atomically through the active RecordStore savepoint.
  * Sync and reconciliation use the same participation rules over the tracked DTOs.
  */
 final class ProjectionTracker
@@ -35,6 +35,7 @@ final class ProjectionTracker
 	}
 
 	/**
+	 * @internal Entry point for ProjectionAttacher.
 	 * @param array<int|string, Record> $sources
 	 * @param array<array-key, mixed> $properties Mapped values to compare with subsequent edits.
 	 * @param array<string, array{int|string, string}>|null $fieldBindings Paths available through this context.

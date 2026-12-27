@@ -46,8 +46,8 @@ use ON\Data\ORM\Reconciliation\ReconciliationReport;
 use ON\Data\ORM\Relation\RelationDispatcher;
 use ON\Data\ORM\Relation\RelationMetadataResolver;
 use function ON\Data\ORM\Relation\relationOwnerCollection;
+use ON\Data\ORM\Representation\ProjectionAttacher;
 use ON\Data\ORM\Representation\ProjectionTracker;
-use ON\Data\ORM\Representation\WritableProjectionHydrator;
 use function ON\Data\ORM\Support\collectionPrimaryKey;
 use ON\Data\ORM\Sync\PendingReplacement;
 use ON\Data\ORM\Sync\Synchronizer;
@@ -97,7 +97,7 @@ final class Session implements Hooks, WritableQuerySession
 
 	private ?Registry $registry;
 	private readonly Reconciler $reconciler;
-	private readonly WritableProjectionHydrator $hydrator;
+	private readonly ProjectionAttacher $attacher;
 	private ReconciliationReport $lastReconciliation;
 
 	/**
@@ -159,9 +159,9 @@ final class Session implements Hooks, WritableQuerySession
 			$this->gateway,
 			$this->execution->behaviors,
 		);
-		$this->reconciler = new Reconciler($this->gateway, $this->services);
+		$this->attacher = new ProjectionAttacher($this->records, $this->representations, $this->gateway, $this->bindCollection(...));
+		$this->reconciler = new Reconciler($this->gateway, $this->services, $this->attacher);
 		$this->lastReconciliation = ReconciliationReport::empty();
-		$this->hydrator = new WritableProjectionHydrator($this, $this->gateway);
 		$this->defaultSchemas = new WeakMap();
 		$this->queryExecutor = $queryExecutor ?? new SelectExecutor($this->database, $this->gateway);
 	}
@@ -250,11 +250,7 @@ final class Session implements Hooks, WritableQuerySession
 		array $objects,
 		WeakMap $bindings,
 	): void {
-		$schema->assertWritable();
-		$this->bindCollection($schema->getCollection());
-		$this->records->atomic(function () use ($schema, $objects, $bindings): void {
-			$this->hydrator->attach($schema, $objects, $bindings);
-		});
+		$this->attacher->attachQuery($schema, $objects, $bindings);
 	}
 
 	/**
@@ -272,7 +268,7 @@ final class Session implements Hooks, WritableQuerySession
 		$schema->assertWritable();
 		$colDef = $this->bindCollection($schema->getCollection());
 		$normalizedKey = $identity !== null ? self::normalizeKey($colDef, $identity) : null;
-		$this->hydrator->adopt($representation, $schema, $normalizedKey);
+		$this->attacher->adopt($representation, $schema, $normalizedKey);
 
 		return $this;
 	}
@@ -512,32 +508,16 @@ final class Session implements Hooks, WritableQuerySession
 	 */
 	public function load(CollectionInterface $collection, array $row, ?object $dto = null, ?RepresentationSchema $schema = null): Record
 	{
-		if ($dto !== null) {
-			$schema?->assertWritable();
-		}
 		$this->bindCollection($collection);
 		foreach ($row as $name => $_) {
 			if (! $collection->hasField($name)) {
 				throw new InvalidArgumentException("Unknown field '{$collection->getName()}.{$name}'.");
 			}
 		}
-		$record = $this->records->ingest($collection, $row);
-		if ($dto !== null) {
-			$schema ??= $this->defaultSchemaFor($collection);
-			$key = $schema->getRepresentedSourceKey();
-			$properties = (new PropertySnapshot($this->gateway))->read($dto, $schema->getGroupedFieldPaths());
-			$bindings = [];
-			// A manually supplied DTO can already contain edits relative to this confirmed row.
-			foreach ($schema->fieldBindings() as $path => [$source, $field]) {
-				if ($source === $key && array_key_exists($field, $row)) {
-					$properties[$path] = $row[$field];
-					$bindings[$path] = [$source, $field];
-				}
-			}
-			$this->representations->attach($dto, $schema, [$key => $record], $properties, $bindings);
-		}
 
-		return $record;
+		return $dto === null
+			? $this->records->ingest($collection, $row)
+			: $this->attacher->load($collection, $row, $dto, $schema ?? $this->defaultSchemaFor($collection));
 	}
 
 	/**

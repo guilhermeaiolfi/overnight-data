@@ -20,8 +20,8 @@ use function ON\Data\Mapper\map;
 use ON\Data\Mapper\Mapper\ArrayMapperOptions;
 use ON\Data\Mapper\Policy\RejectUnknownKeysPolicy;
 use ON\Data\Mapper\PropertySnapshot;
-use ON\Data\ORM\Persistence\Session;
 use ON\Data\ORM\Relation\RelationDispatcher;
+use ON\Data\ORM\Representation\ProjectionAttacher;
 use ON\Data\ORM\Representation\ProjectionTracker;
 use ON\Data\ORM\Representation\TrackedRepresentation;
 use ON\Data\ORM\Sync\DiscoveredRelation;
@@ -45,8 +45,11 @@ use function spl_object_id;
  */
 final class Reconciler
 {
-	public function __construct(private readonly ConversionGateway $gateway, private readonly ServiceResolverInterface $services)
-	{
+	public function __construct(
+		private readonly ConversionGateway $gateway,
+		private readonly ServiceResolverInterface $services,
+		private readonly ProjectionAttacher $attacher,
+	) {
 	}
 
 	/**
@@ -70,9 +73,7 @@ final class Reconciler
 			if ($rec->isDeleted()) {
 				continue;
 			}
-			$schema = $created->schema;
-			$props = $reader->read($dto, $schema->getGroupedFieldPaths());
-			$tracked = $representations->attach($dto, $schema, [$schema->getRepresentedSourceKey() => $rec], $props, []);
+			$tracked = $this->attacher->attachRecord($dto, $created->schema, $rec, reader: $reader);
 			$boundFields = $this->reconcileScalars($dto, $tracked, $reader, null, $evidence, $issues);
 			$representations->syncContext($dto, $tracked, $boundFields);
 			$createdDtoIds[spl_object_id($dto)] = true;
