@@ -16,7 +16,7 @@ use ON\Data\Schema\Exception\InvalidSchemaException;
  * does not depend on Query. Query compile stores a value expression and its
  * originating query level so reopening (`query($schema)`) can rebind references.
  */
-final class ExpressionNode implements RepresentationNode
+final class ExpressionNode implements ValueNode
 {
 	public function __construct(
 		private string $path,

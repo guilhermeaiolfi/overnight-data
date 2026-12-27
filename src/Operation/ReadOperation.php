@@ -16,6 +16,7 @@ use ON\Data\Query\Selection\SelectionItem;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Query\SourceMap;
 use ON\Data\Schema\ComputedNode;
+use ON\Data\Schema\Exception\InvalidSchemaException;
 use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\ObjectNode;
 use ON\Data\Schema\ObjectSelection;
@@ -213,6 +214,9 @@ final class ReadOperation
 			$readable = $this->execution->policies->readableFields($context);
 			foreach (array_intersect($context->collection->getVisibleFields(), $readable) as $name) {
 				$field = $source->field($name);
+				if ($source instanceof RelationRef && $selections->hasNamedExpression($name) && $selections->getNamedExpression($name) !== $field) {
+					throw new InvalidSchemaException("Representation schema already contains path '{$name}'.");
+				}
 				$selections->add($source instanceof RelationRef ? $field->as($name) : $field);
 			}
 		}

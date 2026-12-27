@@ -782,7 +782,7 @@ final class Synchronizer
 			if (! array_key_exists($relName, $props)) {
 				continue;
 			}
-			if ($schema !== null && ($schema->hasField($relName) || $schema->hasExpression($relName))) {
+			if ($schema !== null && $schema->hasPath($relName)) {
 				continue;
 			}
 			if (! RelationMetadataResolver::hasPlanner($relDef)) {

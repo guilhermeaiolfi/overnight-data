@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ON\Data\Query\Schema;
 
 use InvalidArgumentException;
+use ON\Data\Mapper\Support\ArrayPathExpander;
 use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Exception\RelationSelectionException;
 use ON\Data\Query\Expression\AliasedExpression;
@@ -22,9 +23,9 @@ use ON\Data\Schema\DeferredRelationNode;
 use ON\Data\Schema\Exception\InvalidSchemaException;
 use ON\Data\Schema\ExpressionNode;
 use ON\Data\Schema\FieldNode;
+use ON\Data\Schema\ObjectNode;
 use ON\Data\Schema\ProjectionSelection;
 use ON\Data\Schema\RelationNode;
-use ON\Data\Schema\RepresentationNode;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Schema\SchemaFields;
 
@@ -167,29 +168,39 @@ final class QueryRepresentationSchemaCompiler
 
 			if ($expression instanceof StarExpression) {
 				if ($expression->getSource() === $level) {
-					$this->addFields($schema, SchemaFields::defaultFields($collection, $relation));
+					$this->addStarFields($schema, SchemaFields::defaultFields($collection, $relation));
 				}
 
 				continue;
 			}
 
 			$path = $selection->getSelectionKey();
+			$segments = $expression instanceof AliasedExpression && $expression->isPath()
+				? ArrayPathExpander::parseSegments($path)
+				: null;
 			$ref = $selection->getFieldRef();
 			// Manual joins have no record path. Their values are read-only expressions.
 			if ($ref !== null && ! $ref->getSource() instanceof Join) {
-				$this->addFields($schema, [$this->fieldFromFieldRef($schema, $level, $ref, $path)]);
+				$field = $this->fieldFromFieldRef($schema, $level, $ref, $path);
+				if ($segments === null && $this->matchesExistingFlatField($schema, $field)) {
+					continue;
+				}
+				$schema->insert($field, $segments);
 
 				continue;
 			}
 
 			$value = $expression instanceof AliasedExpression ? $expression->getExpression() : $expression;
-			$existing = $this->directBinding($schema, $path);
-			if ($value instanceof ValueExpressionInterface && $path !== '' && ! $existing instanceof ExpressionNode && ! $existing instanceof FieldNode) {
-				$schema->addExpression(new ExpressionNode($path, $value, $level));
+			if ($value instanceof ValueExpressionInterface && $path !== '') {
+				$schema->insert(new ExpressionNode($path, $value, $level), $segments);
 			}
 		}
 
-		$schema->groupAliases($level->getSelections()->dottedAliases());
+		foreach ($schema->getNodes() as $name => $node) {
+			if ($node instanceof ObjectNode && $level->findRelationRef($name) !== null) {
+				throw new InvalidSchemaException("Presentation group '{$name}' conflicts with relation '{$name}'.");
+			}
+		}
 
 		return $schema;
 	}
@@ -217,21 +228,29 @@ final class QueryRepresentationSchemaCompiler
 	/**
 	 * @param list<FieldNode> $fields
 	 */
-	private function addFields(RepresentationSchema $schema, array $fields): void
+	private function addStarFields(RepresentationSchema $schema, array $fields): void
 	{
 		foreach ($fields as $field) {
-			if ($this->directBinding($schema, $field->getPath()) instanceof FieldNode) {
+			if ($this->matchesExistingFlatField($schema, $field)) {
 				continue;
 			}
 
-			$schema->addField($field);
+			$schema->insert($field);
 		}
 	}
 
-	/** A second selection at a nested destination must reach duplicate-path validation. */
-	private function directBinding(RepresentationSchema $schema, string $path): ?RepresentationNode
+	private function matchesExistingFlatField(RepresentationSchema $schema, FieldNode $field): bool
 	{
-		return isset($schema->getGroupedPaths()[$path]) ? null : ($schema->getBindings()[$path] ?? null);
+		$path = $field->getPath();
+		if (isset($schema->getGroupedPaths()[$path])) {
+			return false;
+		}
+		$existing = $schema->getBindings()[$path] ?? null;
+
+		return $existing instanceof FieldNode
+			&& $existing->getCollection() === $field->getCollection()
+			&& $existing->getSourcePath() === $field->getSourcePath()
+			&& $existing->getFieldName() === $field->getFieldName();
 	}
 
 	private function fieldFromFieldRef(

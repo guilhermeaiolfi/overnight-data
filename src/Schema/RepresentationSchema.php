@@ -8,6 +8,7 @@ use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Definition\Relation\RelationPath;
+use ON\Data\Definition\Relation\ResolvedMember;
 use ON\Data\Schema\Exception\InvalidSchemaException;
 
 /**
@@ -123,11 +124,11 @@ final class RepresentationSchema implements RepresentationNode
 		$this->assertMutable();
 		$path ??= $selection->getPath();
 		if ($selection instanceof ObjectSelection) {
-			$this->addObject($selection->bind($this->collection, $this->origin, $path));
+			$this->insert($selection->bind($this->collection, $this->origin, $path));
 		} elseif ($selection instanceof RelationSelection) {
 			$this->bindRelation($path, $selection);
 		} elseif ($selection instanceof ComputedNode && $selection->getPath() === $path) {
-			$this->addComputed($selection);
+			$this->insert($selection);
 		} else {
 			throw new InvalidSchemaException("Invalid selection at '{$path}'.");
 		}
@@ -231,7 +232,7 @@ final class RepresentationSchema implements RepresentationNode
 		$copy = new self($this->collection, origin: $this->origin);
 		$copy->nodes = array_filter(
 			$this->nodes,
-			static fn (RepresentationNode $node): bool => ! $node instanceof AbstractRelationNode && ! ($node instanceof FieldNode && $node->isImplicit()),
+			static fn (RepresentationNode $node): bool => $node instanceof ValueNode && ! ($node instanceof FieldNode && $node->isImplicit()),
 		);
 		$copy->groupedPaths = $this->groupedPaths;
 		$copy->readOnly = $this->readOnly;
@@ -255,9 +256,56 @@ final class RepresentationSchema implements RepresentationNode
 		return $extended;
 	}
 
+	/**
+	 * Insert a value node at its flat path or inside nested presentation groups.
+	 *
+	 * @param non-empty-list<string>|null $segments Explicit presentation path segments; null keeps the node flat.
+	 */
+	public function insert(ValueNode $node, ?array $segments = null): void
+	{
+		$this->assertMutable();
+		if ($node instanceof ObjectNode) {
+			$this->insertObject($node, $segments ?? [$node->getPath()]);
+
+			return;
+		}
+		if ($node instanceof ComputedNode) {
+			$this->validateInputs($node);
+		}
+		if ($segments === null) {
+			$this->append($node);
+
+			return;
+		}
+
+		$fullPath = implode('.', $segments);
+		if ((! $node instanceof ComputedNode || count($segments) === 1) && $node->getPath() !== $fullPath) {
+			throw new InvalidSchemaException("Node path '{$node->getPath()}' does not match insertion path '{$fullPath}'.");
+		}
+		if (count($segments) === 1) {
+			if ($segments[0] === '' || str_contains($segments[0], '.')) {
+				throw new InvalidSchemaException("Invalid presentation segment '{$segments[0]}'.");
+			}
+			$this->append($node);
+
+			return;
+		}
+
+		$leafSegment = $segments[array_key_last($segments)];
+		if ($leafSegment === '' || str_contains($leafSegment, '.')) {
+			throw new InvalidSchemaException("Invalid presentation segment '{$leafSegment}'.");
+		}
+		$this->assertAvailableLeaf($fullPath);
+		$this->ensureObject(array_slice($segments, 0, -1));
+		$this->nodes[$fullPath] = $node;
+		$this->groupedPaths[$fullPath] = $segments;
+		$this->sourcesCache = $this->fieldBindings = null;
+		$this->linkInParents($segments, $node);
+	}
+
 	public function addField(FieldNode $fieldSchema): void
 	{
-		$this->append($fieldSchema);
+		$this->insert($fieldSchema);
 	}
 
 	public function hasField(string $path): bool
@@ -349,7 +397,7 @@ final class RepresentationSchema implements RepresentationNode
 	{
 		$paths = [];
 		foreach ($this->getNodes() as $node) {
-			if ($node instanceof AbstractRelationNode) {
+			if (! $node instanceof ValueNode) {
 				continue;
 			}
 			$paths[] = $node->getPath();
@@ -467,7 +515,7 @@ final class RepresentationSchema implements RepresentationNode
 
 	public function addExpression(ExpressionNode $expressionSchema): void
 	{
-		$this->append($expressionSchema);
+		$this->insert($expressionSchema);
 	}
 
 	public function hasExpression(string $path): bool
@@ -572,79 +620,85 @@ final class RepresentationSchema implements RepresentationNode
 		return $this->getSource($this->representedPath)?->writeValues($properties) ?? [];
 	}
 
-	/**
-	 * @internal Attach explicit output aliases to the same objects as declared selections.
-	 * @param array<string, non-empty-list<string>> $aliases
-	 */
-	public function groupAliases(array $aliases): void
-	{
-		if ($aliases === []) {
-			return;
-		}
-		$this->assertMutable();
-		$roots = [];
-		foreach ($aliases as $path => $segments) {
-			$child = $this->nodes[$path] ?? null;
-			if (! $child instanceof FieldNode && ! $child instanceof ExpressionNode) {
-				continue;
-			}
-			$roots[$path] = $segments[0];
-			while (count($segments) > 1) {
-				$name = array_pop($segments);
-				$prefix = implode('.', $segments);
-				$parent = $this->nodes[$prefix] ?? null;
-				if ($parent !== null && ! $parent instanceof ObjectNode) {
-					throw new InvalidSchemaException("Conflicting dotted-key path '{$prefix}'.");
-				}
-				$children = $parent->children ?? [];
-				$children[$name] = $child;
-				$child = $this->nodes[$prefix] = new ObjectNode($parent->selection ?? $prefix, $children);
-			}
-		}
-
-		// Index each object once at its first selection, before its descendants.
-		$bindings = $this->nodes;
-		$this->nodes = [];
-		foreach ($bindings as $path => $node) {
-			$root = $roots[$path] ?? $path;
-			if (isset($this->nodes[$root])) {
-				continue;
-			}
-			$node = $bindings[$root];
-			if ($node instanceof ObjectNode) {
-				$this->addObject($node);
-			} else {
-				$this->nodes[$root] = $node;
-			}
-		}
-	}
-
-	private function addObject(ObjectNode $object): void
-	{
-		if (str_contains($object->getPath(), '.')) {
-			throw new InvalidSchemaException('Object names cannot contain dots.');
-		}
-		$bindings = [];
-		foreach ($object->descendants() as $path => $node) {
-			if ($this->hasPath($path)) {
-				throw new InvalidSchemaException("Representation schema already contains path '{$path}'.");
-			}
-			if ($node instanceof ComputedNode) {
-				$this->validateInputs($node);
-			}
-			$bindings[$path] = $node;
-		}
-		$this->append($object);
-		foreach ($bindings as $path => $binding) {
-			$this->nodes[$path] = $binding;
-			$this->groupedPaths[$path] = explode('.', $path);
-		}
-	}
-
 	public function addComputed(ComputedNode $node): void
 	{
-		$this->validateInputs($node);
-		$this->append($node);
+		$this->insert($node);
+	}
+
+	/** @param non-empty-list<string> $segments */
+	private function insertObject(ObjectNode $object, array $segments): void
+	{
+		if (count($segments) === 1 && str_contains($segments[0], '.')) {
+			throw new InvalidSchemaException('Object names cannot contain dots.');
+		}
+		$this->ensureObject($segments);
+		foreach ($object->children as $name => $child) {
+			$this->insert($child, [...$segments, $name]);
+		}
+	}
+
+	/** @param non-empty-list<string> $segments */
+	private function ensureObject(array $segments): void
+	{
+		$prefix = '';
+		foreach ($segments as $i => $segment) {
+			if ($segment === '' || str_contains($segment, '.')) {
+				throw new InvalidSchemaException("Invalid presentation segment '{$segment}'.");
+			}
+			$prefix = $i === 0 ? $segment : $prefix . '.' . $segment;
+			$existing = $this->nodes[$prefix] ?? null;
+			if ($existing !== null) {
+				if (! $existing instanceof ObjectNode) {
+					throw new InvalidSchemaException("Conflicting dotted-key path '{$prefix}'.");
+				}
+
+				continue;
+			}
+			if ($i === 0) {
+				$this->assertGroupNameAvailable($segment);
+			}
+			$group = new ObjectNode($prefix, []);
+			$this->nodes[$prefix] = $group;
+			$path = array_slice($segments, 0, $i + 1);
+			if ($i > 0) {
+				$this->groupedPaths[$prefix] = $path;
+				$this->linkInParents($path, $group);
+			}
+			$this->sourcesCache = $this->fieldBindings = null;
+		}
+	}
+
+	/** @param non-empty-list<string> $segments */
+	private function linkInParents(array $segments, ValueNode $child): void
+	{
+		for ($i = count($segments) - 2; $i >= 0; --$i) {
+			$prefix = implode('.', array_slice($segments, 0, $i + 1));
+			$parent = $this->nodes[$prefix];
+			assert($parent instanceof ObjectNode);
+			$children = $parent->children;
+			$children[$segments[$i + 1]] = $child;
+			$child = $this->nodes[$prefix] = new ObjectNode($prefix, $children);
+		}
+	}
+
+	private function assertGroupNameAvailable(string $name): void
+	{
+		$member = ($this->origin ?? $this->collection)->resolveMember($name);
+		if ($member instanceof ResolvedMember && $member->member instanceof RelationInterface) {
+			throw new InvalidSchemaException("Presentation group '{$name}' conflicts with relation '{$name}'.");
+		}
+	}
+
+	private function assertAvailableLeaf(string $path): void
+	{
+		if (! $this->hasPath($path)) {
+			return;
+		}
+		if ($this->nodes[$path] instanceof ObjectNode) {
+			throw new InvalidSchemaException("Conflicting dotted-key path '{$path}'.");
+		}
+
+		throw new InvalidSchemaException(sprintf("Representation schema already contains path '%s'.", $path));
 	}
 
 	private function validateInputs(ComputedNode $node): void
@@ -692,9 +746,7 @@ final class RepresentationSchema implements RepresentationNode
 		if ($path === '') {
 			throw new InvalidSchemaException('A representation node needs a non-empty path.');
 		}
-		if ($this->hasPath($path)) {
-			throw new InvalidSchemaException(sprintf("Representation schema already contains path '%s'.", $path));
-		}
+		$this->assertAvailableLeaf($path);
 		$this->nodes[$path] = $node;
 		$this->sourcesCache = $this->fieldBindings = null;
 	}

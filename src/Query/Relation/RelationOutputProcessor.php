@@ -9,12 +9,12 @@ use ON\Data\Query\Exception\LoadRuntimeException;
 use function ON\Data\Record\extractKeyTuple;
 use function ON\Data\Record\fieldValuesEqual;
 use ON\Data\Record\Record;
-use ON\Data\Schema\AbstractRelationNode;
 use ON\Data\Schema\ComputedNode;
 use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\ObjectNode;
 use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RepresentationSchema;
+use ON\Data\Schema\ValueNode;
 use RuntimeException;
 use stdClass;
 use Throwable;
@@ -171,7 +171,7 @@ final class RelationOutputProcessor
 		$groups = $schema->getGroupedPaths();
 
 		foreach ($schema->getBindings() as $path => $node) {
-			if ($node instanceof AbstractRelationNode) {
+			if (! $node instanceof ValueNode) {
 				continue;
 			}
 			if ($node instanceof FieldNode && $node->isImplicit()) {
@@ -465,7 +465,7 @@ final class RelationOutputProcessor
 		}
 
 		foreach ($schema->getBindings() as $path => $node) {
-			if ($node instanceof AbstractRelationNode || $node instanceof ObjectNode) {
+			if (! $node instanceof ValueNode || $node instanceof ObjectNode) {
 				continue;
 			}
 			$visible = $projectScalars && ! ($node instanceof FieldNode && $node->isImplicit());

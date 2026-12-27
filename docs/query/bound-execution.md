@@ -58,7 +58,7 @@ On a collection query, `as('details.code')` creates a nested output. Access it a
 
 Fields from manual joins are read-only. Reuse the original query for those fields because a projection alone cannot recreate the join conditions.
 
-A scalar and a group cannot share a name. The query rejects conflicting selections even when no rows match.
+A scalar and a group cannot share a name, and a top-level presentation group cannot use the name of a declared relation or registered relation alias. Explicit `ObjectSelection` groups and dotted presentation aliases compile to the same schema structure. The query rejects conflicting selections even when no rows match.
 
 When the first segment names a relation, the query loads that relation. For a post whose `authorId` references `authors.id`, these selections produce an author with `code` and `name` in either call order.
 

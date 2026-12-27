@@ -20,7 +20,7 @@ use ON\Data\Schema\Exception\InvalidSchemaException;
  * Presence: when skip-when-missing is omitted, related sources
  * can be absent during adoption. The represented record is required.
  */
-final class FieldNode implements RepresentationNode
+final class FieldNode implements ValueNode
 {
 	/** @var list<string> */
 	private array $sourcePath;

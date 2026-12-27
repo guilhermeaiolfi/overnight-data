@@ -29,6 +29,7 @@ use ON\Data\Policy\Exception\AccessDeniedException;
 use ON\Data\Query\Exception\RelationSelectionException;
 use ON\Data\Query\Exception\UnknownQueryMemberException;
 use ON\Data\Query\Expression\FieldRef;
+use function ON\Data\Query\x;
 use ON\Data\Schema\ComputedNode;
 use ON\Data\Schema\Exception\InvalidSchemaException;
 use ON\Data\Schema\FieldNode;
@@ -904,6 +905,75 @@ final class RelationFieldTest extends TestCase
 		self::assertSame(8, $two->tags[0]->membership->rank);
 		self::assertSame([1, 8], array_column($db->fetchAll('SELECT sort_position FROM post_tags ORDER BY post_id'), 'sort_position'));
 		self::assertSame(['name' => 'Shared'], $db->fetchOne('SELECT name FROM tags'));
+	}
+
+	public function testPresentationGroupCannotShadowDeclaredRelationOrAlias(): void
+	{
+		[, $session, , $registry] = $this->fixture();
+		$posts = $registry->getCollection('posts');
+
+		foreach (['schema', 'query', 'alias-first', 'group-first'] as $case) {
+			try {
+				match ($case) {
+					'schema' => new RepresentationSchema($posts, [new ObjectSelection('author', name: 'authorId')]),
+					'query' => $session->query($posts)->select(new ObjectSelection('author', name: 'authorId'))->projection(),
+					'alias-first' => (static function () use ($session, $posts): void {
+						$query = $session->query($posts);
+						$query->relation('author', 'writer');
+						$query->select(new ObjectSelection('writer', 'id'))->projection();
+					})(),
+					'group-first' => (static function () use ($session, $posts): void {
+						$query = $session->query($posts);
+						$query->select(new ObjectSelection('writer', 'id'));
+						$query->relation('author', 'writer');
+						$query->projection();
+					})(),
+				};
+				self::fail("Expected InvalidSchemaException for case '{$case}'.");
+			} catch (InvalidSchemaException $error) {
+				self::assertStringContainsString('conflicts with relation', $error->getMessage());
+			}
+		}
+	}
+
+	#[TestWith([false])]
+	#[TestWith([true])]
+	public function testWildcardRejectsConflictingAliasesAndAllowsIdenticalFieldMatches(bool $withPolicy): void
+	{
+		[, , $db, $registry] = $this->fixture();
+		$posts = $registry->getCollection('posts');
+		$defs = new Definitions();
+		$p = $defs->collection('posts')->primaryKey('id')->policy(AllowAllPolicy::class);
+		$p->field('id', 'int');
+		$p->field('authorId', 'int')->column('author_id');
+		$a = $defs->collection('authors')->primaryKey('id')->policy(AllowAllPolicy::class);
+		$a->field('id', 'int');
+		$a->field('name', 'string');
+		$p->belongsTo('author', 'authors')->innerKey('authorId')->outerKey('id');
+		$allowedRegistry = $defs->build();
+		$runtime = $withPolicy ? DataRuntime::fromDatabase($db)->forUser('editor') : DataRuntime::fromDatabase($db);
+		$collection = $withPolicy ? $allowedRegistry->getCollection('posts') : $posts;
+
+		$same = $runtime->query($collection);
+		$same->author->select($same->author->all());
+		$same->select('id', $same->authorId->as('author.id'));
+		self::assertSame(['id' => 1, 'author' => ['id' => 20, 'name' => 'Ada']], $same->fetchOne(1));
+
+		$conflict = $runtime->query($collection);
+		$conflict->author->select($conflict->author->all());
+		$conflict->select('id', $conflict->authorId->as('author.name'));
+
+		try {
+			$conflict->fetchOne(1);
+			self::fail('Conflicting routed alias must not be shadowed by wildcard.');
+		} catch (InvalidSchemaException $error) {
+			self::assertStringContainsString("'name'", $error->getMessage());
+		}
+
+		$exprConflict = $runtime->query($collection);
+		$exprConflict->select($exprConflict->all(), x()->literal(1)->as('authorId'));
+		$this->expectException(InvalidSchemaException::class);
+		$exprConflict->projection();
 	}
 
 	public function testUnexposedFieldIsUnavailable(): void
