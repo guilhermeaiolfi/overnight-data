@@ -78,6 +78,16 @@ final class RecordRead
 		return isset($this->observed[$record][$field]);
 	}
 
+	public function read(Record $record, string $field, mixed &$value): bool
+	{
+		if (! isset($this->observed[$record][$field]) || ! $record->has($field)) {
+			return false;
+		}
+		$value = $record->get($field);
+
+		return true;
+	}
+
 	public function fields(Record $record): array
 	{
 		$fields = $record->fields();

@@ -163,7 +163,7 @@ final class Load extends LoadBranch
 			return $this->link;
 		}
 		$fields = $role->getResolverFields();
-		$tuple = KeyEncoder::extractTuple($fields, $this->parent->fields($owner));
+		$tuple = $this->parent->extractTuple($owner, $fields);
 		if ($tuple === null) {
 			return null;
 		}
@@ -185,7 +185,7 @@ final class Load extends LoadBranch
 				}
 				$pairing = $link?->keys ?? $this->pairing;
 				if ($pairing !== null) {
-					$this->assertMatch($pairing, $this->parent->fields($owner), $this->fields($target));
+					$this->assertMatch($pairing, $owner, $target);
 				}
 				$this->attach($owner, $target);
 			}
@@ -197,7 +197,7 @@ final class Load extends LoadBranch
 		}
 
 		$keys = $this->keys();
-		$tuple = KeyEncoder::extractTuple($keys->getRightFields(), $this->fields($target));
+		$tuple = $this->extractTuple($target, $keys->getRightFields());
 		if ($tuple === null) {
 			return;
 		}
@@ -243,10 +243,10 @@ final class Load extends LoadBranch
 		$owner->appendMember($this->context(), $this->register($target));
 	}
 
-	private function assertMatch(RelationKeyPairing $keys, array $left, array $right): void
+	private function assertMatch(RelationKeyPairing $keys, Record $owner, Record $target): void
 	{
-		$a = KeyEncoder::extractTuple($keys->getLeftFields(), $left);
-		$b = KeyEncoder::extractTuple($keys->getRightFields(), $right);
+		$a = $this->parent->extractTuple($owner, $keys->getLeftFields());
+		$b = $this->extractTuple($target, $keys->getRightFields());
 		if ($a === null || $b === null || KeyEncoder::encodeTuple($a) !== KeyEncoder::encodeTuple($b)) {
 			throw new RelationLoaderException("Mismatched link for '{$this->selection->getName()}'.");
 		}

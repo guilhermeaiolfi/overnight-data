@@ -123,6 +123,8 @@ abstract class LoadBranch
 	{
 		$this->releaseRows();
 		$this->saved = [];
+		$this->lastRecord = null;
+		$this->lastFields = null;
 	}
 
 	/**
@@ -326,25 +328,29 @@ abstract class LoadBranch
 
 	private ?Record $lastRecord = null;
 
+	/** @var array<string, mixed>|null */
+	private ?array $lastFields = null;
+
 	/** @internal */
 	public function ingestRecord(array $fields, ?CollectionInterface $destination = null, ?array $projection = null, array $extras = []): ?Record
 	{
 		$collection = $destination ?? $this->getCollection();
 		// A join often repeats a complete keyed destination for consecutive items.
-		if ($destination === null && $extras === [] && $this->lastRecord !== null && $this->fields($this->lastRecord) === $fields) {
+		if ($destination === null && $extras === [] && $this->lastRecord !== null && $this->lastFields === $fields) {
 			return $this->lastRecord;
 		}
 		$record = $this->read->add($collection, $fields);
 		$keyed = $collection->hasPrimaryKey();
-		if ($keyed && KeyEncoder::extractTuple($collection->getPrimaryKey(), $this->fields($record)) === null) {
+		if ($keyed && $this->extractTuple($record, $collection->getPrimaryKey()) === null) {
 			return null;
 		}
 		$this->placements[spl_object_id($record)] = true;
 		if ($projection !== null) {
 			$record->setContext($this->context(), ['projection' => $projection]);
 		}
-		if ($keyed && $destination === null) {
+		if ($keyed && $destination === null && $extras === []) {
 			$this->lastRecord = $record;
+			$this->lastFields = $fields;
 		}
 		if ($extras !== []) {
 			$this->mergeProjection($record, $extras);
@@ -361,6 +367,53 @@ abstract class LoadBranch
 	public function fields(Record $record): array
 	{
 		return $this->read->fields($record);
+	}
+
+	public function readField(Record $record, string $field, mixed &$value): bool
+	{
+		return $this->read->read($record, $field, $value);
+	}
+
+	public function readValue(Record $record, string $key, mixed &$value): bool
+	{
+		if ($this->readField($record, $key, $value)) {
+			return true;
+		}
+		$extras = $record->context($this->context())['extras'] ?? null;
+		if ($extras !== null && array_key_exists($key, $extras)) {
+			$value = $extras[$key];
+
+			return true;
+		}
+
+		return false;
+	}
+
+	/**
+	 * @param list<string> $fields
+	 * @return list<scalar>|null
+	 */
+	public function extractTuple(Record $record, array $fields): ?array
+	{
+		$values = [];
+		$hasNull = false;
+
+		foreach ($fields as $field) {
+			if (! $this->readField($record, $field, $value)) {
+				throw LoadRuntimeException::missingRecordField($field);
+			}
+			if ($value === null) {
+				$hasNull = true;
+
+				continue;
+			}
+			if (! is_scalar($value)) {
+				throw LoadRuntimeException::nonScalarKeyValue($field, $value);
+			}
+			$values[] = $value;
+		}
+
+		return $hasNull ? null : $values;
 	}
 
 	public function values(Record $record): array
@@ -407,7 +460,7 @@ abstract class LoadBranch
 		$distinct = [];
 
 		foreach ($this->records as $record) {
-			$tuple = KeyEncoder::extractTuple($fields, $this->fields($record));
+			$tuple = $this->extractTuple($record, $fields);
 
 			if ($tuple === null) {
 				continue;
@@ -435,7 +488,7 @@ abstract class LoadBranch
 		if ($indexedCount < $total) {
 			for ($i = $indexedCount; $i < $total; ++$i) {
 				$record = $this->records[$i];
-				$tuple = KeyEncoder::extractTuple($fields, $this->fields($record));
+				$tuple = $this->extractTuple($record, $fields);
 
 				if ($tuple === null) {
 					continue;

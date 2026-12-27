@@ -285,39 +285,40 @@ final class FetchMapping
 	{
 		if ($node instanceof FieldNode && isset($sources[$node->getSourcePathKey()])) {
 			$source = $sources[$node->getSourcePathKey()];
-			$fields = $source instanceof Record ? $branch->read->fields($source) : $source;
 			$key = $node->getFieldName();
-		} else {
-			$path = $node->getPath();
-			$binding = $this->pathBindings[spl_object_id($branch)][$path] ?? null;
-			if ($binding === null) {
+			if ($source instanceof Record) {
+				return $branch->read->read($source, $key, $value);
+			}
+			if (! array_key_exists($key, $source)) {
 				return false;
 			}
-			// Only to-one paths are delegated to loaded children during planning.
-			foreach ($binding['childPath'] ?? [] as $segment) {
-				$branch = $branch->child($segment);
-				$record = $branch->members($record);
-				if ($record === null) {
-					$value = null;
+			$value = $source[$key];
 
-					return true;
-				}
-				if (is_array($record) && isset($record['target'])) {
-					$record = $record['target'];
-				} elseif (is_array($record)) {
-					return false;
-				}
-			}
-			$fields = $branch->values($record);
-			$key = $binding['valueKey'];
+			return true;
 		}
 
-		if (! array_key_exists($key, $fields)) {
+		$path = $node->getPath();
+		$binding = $this->pathBindings[spl_object_id($branch)][$path] ?? null;
+		if ($binding === null) {
 			return false;
 		}
-		$value = $fields[$key];
+		// Only to-one paths are delegated to loaded children during planning.
+		foreach ($binding['childPath'] ?? [] as $segment) {
+			$branch = $branch->child($segment);
+			$record = $branch->members($record);
+			if ($record === null) {
+				$value = null;
 
-		return true;
+				return true;
+			}
+			if (is_array($record) && isset($record['target'])) {
+				$record = $record['target'];
+			} elseif (is_array($record)) {
+				return false;
+			}
+		}
+
+		return $branch->readValue($record, $binding['valueKey'], $value);
 	}
 
 	/**

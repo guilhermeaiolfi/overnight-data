@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace ON\Data\Query\Relation;
 
+use ON\Data\Query\Exception\LoadRuntimeException;
 use ON\Data\Query\Exception\RelationSelectionException;
 use ON\Data\Query\Result\FetchedRow;
 use ON\Data\Record\Record;
@@ -263,7 +264,10 @@ final class RelationOutputProcessor
 			} elseif ($node instanceof ComputedNode) {
 				$inputs = [];
 				foreach ($node->inputs() as $name) {
-					$inputs[$name] = $branch->values($record)[$name];
+					if (! $branch->readValue($record, $name, $input)) {
+						throw LoadRuntimeException::missingRecordField($name);
+					}
+					$inputs[$name] = $input;
 				}
 				$value = $node->evaluate($inputs);
 			} elseif (! $branch->getFetchMapping()->readValue($branch, $record, $sources, $node, $value)) {

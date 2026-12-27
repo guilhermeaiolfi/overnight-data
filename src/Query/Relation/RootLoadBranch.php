@@ -31,6 +31,20 @@ final class RootLoadBranch extends LoadBranch
 		return $record === $this->seed ? $record->fields() : parent::fields($record);
 	}
 
+	public function readField(Record $record, string $field, mixed &$value): bool
+	{
+		if ($record === $this->seed) {
+			if (! $record->has($field)) {
+				return false;
+			}
+			$value = $record->get($field);
+
+			return true;
+		}
+
+		return parent::readField($record, $field, $value);
+	}
+
 	public function getCollection(): CollectionInterface
 	{
 		return $this->query->getCollection();
