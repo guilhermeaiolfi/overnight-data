@@ -123,6 +123,10 @@ final class QueryTagsTest extends TestCase
 			$added->all(),
 		);
 		self::assertSame($added, QueryTags::withAdded($added, 'audit.required'));
+		self::assertSame(
+			[...$set->all(), 'audit.read', 'audit.write'],
+			QueryTags::withAdded($set, ['audit.read', 'policy:tenant', 'audit.write', 'audit.read'])->all(),
+		);
 
 		$afterWildcard = QueryTags::without($added, 'restapi.*');
 		self::assertNotNull($afterWildcard);

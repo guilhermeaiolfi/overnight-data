@@ -25,22 +25,12 @@ final class QueryTags
 	 */
 	public static function of(BackedEnum|string|array|TagSet $tags): TagSet
 	{
-		if ($tags instanceof TagSet) {
-			foreach ($tags->all() as $tag) {
-				self::assertValidSegments($tag);
-			}
-
-			return $tags;
+		$set = TagSet::of($tags);
+		foreach ($set->all() as $tag) {
+			self::assertValidSegments($tag);
 		}
 
-		$input = is_array($tags) ? $tags : [$tags];
-		$normalized = [];
-
-		foreach ($input as $tag) {
-			$normalized[] = self::normalizeTag($tag);
-		}
-
-		return TagSet::of($normalized);
+		return $set;
 	}
 
 	public static function normalizeTag(BackedEnum|string $tag): string
@@ -53,22 +43,17 @@ final class QueryTags
 
 	public static function matchesPrefix(string $tag, BackedEnum|string $prefix): bool
 	{
-		$normalizedPrefix = self::normalizeTag($prefix);
+		return self::underPrefix($tag, self::normalizeTag($prefix));
+	}
 
-		return $tag === $normalizedPrefix || str_starts_with($tag, $normalizedPrefix . '.');
+	private static function underPrefix(string $tag, string $prefix): bool
+	{
+		return $tag === $prefix || str_starts_with($tag, $prefix . '.');
 	}
 
 	public static function hasPrefix(TagSet $set, BackedEnum|string $prefix): bool
 	{
-		$normalizedPrefix = self::normalizeTag($prefix);
-
-		foreach ($set->all() as $tag) {
-			if ($tag === $normalizedPrefix || str_starts_with($tag, $normalizedPrefix . '.')) {
-				return true;
-			}
-		}
-
-		return false;
+		return self::hasAnyPrefix($set, $prefix);
 	}
 
 	public static function hasAnyPrefix(TagSet $set, BackedEnum|string ...$prefixes): bool
@@ -81,7 +66,7 @@ final class QueryTags
 
 		foreach ($set->all() as $tag) {
 			foreach ($normalizedPrefixes as $prefix) {
-				if ($tag === $prefix || str_starts_with($tag, $prefix . '.')) {
+				if (self::underPrefix($tag, $prefix)) {
 					return true;
 				}
 			}
@@ -95,75 +80,41 @@ final class QueryTags
 	 */
 	public static function withAdded(TagSet $set, BackedEnum|string|array|TagSet $tags): TagSet
 	{
-		$base = self::of($set);
-		$addition = self::of($tags);
-		$existing = $base->all();
-		$merged = $existing;
+		$existing = self::of($set)->all();
+		$added = array_diff(self::of($tags)->all(), $existing);
 
-		foreach ($addition->all() as $tag) {
-			if (! in_array($tag, $existing, true)) {
-				$merged[] = $tag;
-			}
-		}
-
-		return count($merged) === count($existing) ? $base : TagSet::of($merged);
+		return $added === [] ? $set : TagSet::of([...$existing, ...$added]);
 	}
 
 	public static function without(TagSet $set, BackedEnum|string ...$patterns): ?TagSet
+	{
+		return self::excluding($set, array_map(TagSet::normalizePattern(...), $patterns), TagSet::matchesPattern(...));
+	}
+
+	public static function withoutPrefix(TagSet $set, BackedEnum|string ...$prefixes): ?TagSet
+	{
+		return self::excluding($set, array_map(self::normalizeTag(...), $prefixes), self::underPrefix(...));
+	}
+
+	/**
+	 * @param list<string> $patterns
+	 * @param callable(string, string): bool $matches
+	 */
+	private static function excluding(TagSet $set, array $patterns, callable $matches): ?TagSet
 	{
 		if ($patterns === []) {
 			return $set;
 		}
 
-		$normalized = array_map(TagSet::normalizePattern(...), $patterns);
 		$existing = $set->all();
 		$remaining = [];
-
 		foreach ($existing as $tag) {
-			$matched = false;
-			foreach ($normalized as $pattern) {
-				if (TagSet::matchesPattern($tag, $pattern)) {
-					$matched = true;
-
-					break;
+			foreach ($patterns as $pattern) {
+				if ($matches($tag, $pattern)) {
+					continue 2;
 				}
 			}
-
-			if (! $matched) {
-				$remaining[] = $tag;
-			}
-		}
-
-		if ($remaining === []) {
-			return null;
-		}
-
-		return count($remaining) === count($existing) ? $set : TagSet::of($remaining);
-	}
-
-	public static function withoutPrefix(TagSet $set, BackedEnum|string ...$prefixes): ?TagSet
-	{
-		if ($prefixes === []) {
-			return $set;
-		}
-
-		$normalizedPrefixes = array_map(self::normalizeTag(...), $prefixes);
-		$existing = $set->all();
-		$remaining = [];
-
-		foreach ($existing as $tag) {
-			$matched = false;
-			foreach ($normalizedPrefixes as $prefix) {
-				if ($tag === $prefix || str_starts_with($tag, $prefix . '.')) {
-					$matched = true;
-
-					break;
-				}
-			}
-
-			if (! $matched) {
-				$remaining[] = $tag;
-			}
+			$remaining[] = $tag;
 		}
 
 		if ($remaining === []) {
