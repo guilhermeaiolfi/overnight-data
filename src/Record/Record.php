@@ -27,28 +27,6 @@ final class Record
 	/** @var WeakMap<object, array>|null */
 	private ?WeakMap $contexts = null;
 
-	/** Read a selected path using the exact execution or projection which selected it. */
-	public function read(string $path, object $context): mixed
-	{
-		$entry = $this->contexts[$context] ?? [];
-		if (isset($entry['fields'][$path])) {
-			[$key, $field] = $entry['fields'][$path];
-
-			// A selected optional join can have no source record.
-			return ($entry['sources'][$key] ?? null)?->get($field);
-		}
-		if (array_key_exists($path, $entry['values'] ?? [])) {
-			return $entry['values'][$path];
-		}
-		if (isset($entry['relations'][$path])) {
-			$relation = $entry['relations'][$path];
-
-			return $relation['singular'] ? ($relation['members'][0] ?? null) : $relation['members'];
-		}
-
-		throw new OutOfBoundsException("Path '{$path}' is not loaded in this context.");
-	}
-
 	/** @internal */
 	public function context(object $owner): ?array
 	{
@@ -120,18 +98,59 @@ final class Record
 		return ValueRef::fieldOf($this, $field);
 	}
 
-	public function has(string $field): bool
+	public function has(string $field, ?object $context = null): bool
 	{
-		return array_key_exists($field, $this->state->fields);
-	}
-
-	public function get(string $field): mixed
-	{
-		if (! array_key_exists($field, $this->state->fields)) {
-			throw new OutOfBoundsException("Field '{$this->collection->getName()}.{$field}' is not loaded on Record.");
+		if ($context === null) {
+			return array_key_exists($field, $this->state->fields);
 		}
 
-		return $this->state->fields[$field];
+		$entry = $this->contexts[$context] ?? null;
+		if ($entry === null) {
+			return false;
+		}
+		if (isset($entry['fields'][$field])) {
+			[$key, $name] = $entry['fields'][$field];
+			$source = $entry['sources'][$key] ?? null;
+
+			// A selected optional join can have no source record and projects null.
+			return $source === null || $source->has($name);
+		}
+		if (array_key_exists($field, $entry['values'] ?? [])) {
+			return true;
+		}
+
+		return isset($entry['relations'][$field]);
+	}
+
+	public function get(string $field, ?object $context = null): mixed
+	{
+		if ($context === null) {
+			if (! array_key_exists($field, $this->state->fields)) {
+				throw new OutOfBoundsException("Field '{$this->collection->getName()}.{$field}' is not loaded on Record.");
+			}
+
+			return $this->state->fields[$field];
+		}
+
+		$entry = $this->contexts[$context] ?? null;
+		if ($entry !== null) {
+			if (isset($entry['fields'][$field])) {
+				[$key, $name] = $entry['fields'][$field];
+
+				// A selected optional join can have no source record.
+				return ($entry['sources'][$key] ?? null)?->get($name);
+			}
+			if (array_key_exists($field, $entry['values'] ?? [])) {
+				return $entry['values'][$field];
+			}
+			if (isset($entry['relations'][$field])) {
+				$relation = $entry['relations'][$field];
+
+				return $relation['singular'] ? ($relation['members'][0] ?? null) : $relation['members'];
+			}
+		}
+
+		throw new OutOfBoundsException("Path '{$field}' is not loaded in this context.");
 	}
 
 	/** @return array<string, mixed> */

@@ -52,8 +52,10 @@ final class FetchedValuesTest extends TestCase
 		$query->select($query->id->as('number'), $query->code->as('label'));
 		[$order] = $query->orderBy($query->id->asc())->to(OrderSummary::class)->writable($session)->fetchAll();
 		$tracked = $session->representations->trackedOf($order);
-		self::assertSame(1, $tracked->rootRecord()->read('number', $order));
-		self::assertSame('007', $tracked->rootRecord()->read('label', $order));
+		self::assertTrue($tracked->rootRecord()->has('number', $order));
+		self::assertSame(1, $tracked->rootRecord()->get('number', $order));
+		self::assertTrue($tracked->rootRecord()->has('label', $order));
+		self::assertSame('007', $tracked->rootRecord()->get('label', $order));
 		self::assertSame(['number' => 101, 'label' => 'REF-007'], $tracked->fieldBaseline);
 		self::assertSame(['id' => 1, 'code' => '007'], $tracked->rootRecord()->fields());
 		self::assertNull($session->records()->find($query->getCollection()->getKey(101)));
@@ -78,9 +80,12 @@ final class FetchedValuesTest extends TestCase
 		self::assertArrayHasKey('code', $second->recordForSourceKey('customer')->fields());
 		self::assertNull($second->recordForSourceKey('customer')->get('code'));
 		self::assertSame('missing', $three->info->label);
-		self::assertSame('009', $first->rootRecord()->read('info.label', $one));
-		self::assertNull($second->rootRecord()->read('info.label', $two));
-		self::assertNull($session->representations->recordOf($three)->read('info.label', $three));
+		self::assertTrue($first->rootRecord()->has('info.label', $one));
+		self::assertSame('009', $first->rootRecord()->get('info.label', $one));
+		self::assertTrue($second->rootRecord()->has('info.label', $two));
+		self::assertNull($second->rootRecord()->get('info.label', $two));
+		self::assertTrue($session->representations->recordOf($three)->has('info.label', $three));
+		self::assertNull($session->representations->recordOf($three)->get('info.label', $three));
 		self::assertNull($session->representations->trackedOf($three)->recordForSourceKey('customer'));
 
 		self::assertTrue($session->flush());

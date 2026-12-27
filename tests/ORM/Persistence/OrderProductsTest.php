@@ -45,12 +45,14 @@ final class OrderProductsTest extends TestCase
 		$product = $session->representations->recordOf($first);
 		self::assertSame($product, $session->representations->recordOf($second));
 		self::assertFalse($product->has('quantity'));
-		self::assertSame(5, $product->read('quantity', $first));
-		self::assertSame(2, $product->read('quantity', $second));
+		self::assertTrue($product->has('quantity', $first));
+		self::assertTrue($product->has('quantity', $second));
+		self::assertSame(5, $product->get('quantity', $first));
+		self::assertSame(2, $product->get('quantity', $second));
 		$order->products[0]->quantity = 99;
 		self::assertTrue($session->flush());
-		self::assertSame(99, $product->read('quantity', $first));
-		self::assertSame(2, $product->read('quantity', $second));
+		self::assertSame(99, $product->get('quantity', $first));
+		self::assertSame(2, $product->get('quantity', $second));
 		self::assertSame([2, 99], array_column($db->fetchAll('SELECT qty FROM order_items WHERE order_id=1 ORDER BY slot'), 'qty'));
 	}
 

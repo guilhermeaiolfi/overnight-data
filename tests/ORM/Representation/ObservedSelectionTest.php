@@ -43,12 +43,17 @@ final class ObservedSelectionTest extends TestCase
 		self::assertSame($tracker->recordOf($all), $tracker->recordOf($page));
 		self::assertSame([16, 15, 14], array_column($all->images, 'id'));
 		$post = $tracker->recordOf($all);
-		self::assertSame(1, $post->read('id', $page));
-		self::assertSame($baseline['images']['members'], $post->read('images', $all));
-		self::assertSame([$tracker->recordOf($page->images[0])], $post->read('images', $page));
-		self::assertSame($tracker->recordOf($all->images[0]), $post->read('latestImage', $all));
-		self::assertNull($tracker->recordOf($empty)->read('latestImage', $empty));
-		self::assertSame([], $tracker->recordOf($empty)->read('images', $empty));
+		self::assertTrue($post->has('id', $page));
+		self::assertSame(1, $post->get('id', $page));
+		self::assertTrue($post->has('images', $all));
+		self::assertSame($baseline['images']['members'], $post->get('images', $all));
+		self::assertSame([$tracker->recordOf($page->images[0])], $post->get('images', $page));
+		self::assertTrue($post->has('latestImage', $all));
+		self::assertSame($tracker->recordOf($all->images[0]), $post->get('latestImage', $all));
+		self::assertTrue($tracker->recordOf($empty)->has('latestImage', $empty));
+		self::assertNull($tracker->recordOf($empty)->get('latestImage', $empty));
+		self::assertTrue($tracker->recordOf($empty)->has('images', $empty));
+		self::assertSame([], $tracker->recordOf($empty)->get('images', $empty));
 		self::assertSame(16, $all->latestImage->id);
 		self::assertSame([$tracker->recordOf($all->images[0])], $baseline['latestImage']['members']);
 		self::assertSame($tracker->recordOf($all->latestImage), $baseline['images']['members'][0]);
@@ -62,7 +67,7 @@ final class ObservedSelectionTest extends TestCase
 		$session->update(['id' => 16, 'caption' => 'updated'], $images);
 		self::assertTrue($session->flush());
 		self::assertSame('updated', $all->latestImage->caption);
-		self::assertSame('updated', $post->read('latestImage', $all)->read('caption', $all->latestImage));
+		self::assertSame('updated', $post->get('latestImage', $all)->get('caption', $all->latestImage));
 		self::assertSame('updated', $all->images[0]->caption);
 		self::assertSame([16, 15, 14], array_column($all->images, 'id'));
 		self::assertSame([14], array_column($page->images, 'id'));
@@ -79,7 +84,7 @@ final class ObservedSelectionTest extends TestCase
 		$store = $session->records();
 		$held = $query->fetchOne(1);
 		$record = $session->representations->recordOf($held);
-		$members = $record->read('images', $held);
+		$members = $record->get('images', $held);
 		for ($pass = 0; $pass < 10; ++$pass) {
 			$dto = null;
 
@@ -102,7 +107,7 @@ final class ObservedSelectionTest extends TestCase
 			self::assertNull($weak->get());
 			self::assertNull($child->get());
 		}
-		self::assertSame($members, $record->read('images', $held));
+		self::assertSame($members, $record->get('images', $held));
 		self::assertCount(3, $store->recordsOf($images));
 	}
 
@@ -113,11 +118,13 @@ final class ObservedSelectionTest extends TestCase
 		$query->latestImage->select('caption');
 		$dto = $query->to(stdClass::class)->writable($session)->fetchOne(1);
 		$record = $session->representations->recordOf($dto);
-		$image = $record->read('latestImage', $dto);
+		$image = $record->get('latestImage', $dto);
 		self::assertTrue($image->has('id'));
 		foreach ([[$record, 'id', $dto->latestImage], [$image, 'id', $dto->latestImage]] as [$source, $path, $context]) {
+			self::assertFalse($source->has($path, $context));
+
 			try {
-				$source->read($path, $context);
+				$source->get($path, $context);
 				self::fail('Unselected path was readable.');
 			} catch (OutOfBoundsException $error) {
 				self::assertStringContainsString('not loaded', $error->getMessage());

@@ -7,10 +7,11 @@
 `RecordStore` owns the data for a structured fetch. A `Record` is the stable identity through which a consumer reads a value. The consumer supplies the selection and its context every time. The same call works for a shared price, a filtered relation or a computed result.
 
 ```php
-// Proposed representation reads, with names resolved against this context's schema.
-$record->read('price', $context);
-$record->read('images', $context);
-$record->read('firstImage', $context);
+// Contextual representation reads, with names resolved against this context's schema.
+$record->get('price', $context);
+$record->get('images', $context);
+$record->get('firstImage', $context);
+$record->has('firstImage', $context);
 ```
 
 The required context applies to **representation reads**. Internal key extraction, indexing and persistence still operate on canonical logical fields without a DTO. The schema caches the public path to logical source binding. The caller must never choose a storage strategy or try a second lookup.
@@ -84,7 +85,7 @@ Session reads now pass record references through `FetchedRow` for object binding
 
 1. ORM attachments, reverse indexes and relation baselines participate in nested store savepoints.
 2. Ingestion validates one expanded candidate before installing immutable shared state. Field types own value semantics.
-3. `Record::read()` resolves selected paths through weak contexts. Rollback keeps the earliest entry for each owner and record.
+3. `Record::get()` and `Record::has()` resolve selected paths through weak contexts. Rollback keeps the earliest entry for each owner and record.
 4. Structured reads load directly into the destination store. Known-key loads use the supplied tuple only for correlation. See [loader responsibilities](../../query/relation-loading.md#observations-for-writable-results).
 
 ### Verification across steps

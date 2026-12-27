@@ -97,7 +97,8 @@ final class WritableQueryExportTest extends TestCase
 		self::assertTrue($schema->hasFieldForSource([], 'name'));
 		self::assertFalse($schema->hasField('postCount'));
 		self::assertFalse($state->rootRecord()->has('postCount'));
-		self::assertSame(2, $state->rootRecord()->read('postCount', $row));
+		self::assertTrue($state->rootRecord()->has('postCount', $row));
+		self::assertSame(2, $state->rootRecord()->get('postCount', $row));
 
 		self::assertTrue($state->rootRecord()->has('id'));
 		self::assertTrue($state->rootRecord()->has('name'));
@@ -308,9 +309,11 @@ final class WritableQueryExportTest extends TestCase
 			$session->track($query, $session->prepare($query), [new FetchedRow(['' => ['id' => 1]], object: $dto)]);
 		}
 		self::assertSame('old', $record->get('name'));
-		self::assertSame(1, $record->read('id', $dto));
+		self::assertTrue($record->has('id', $dto));
+		self::assertSame(1, $record->get('id', $dto));
+		self::assertFalse($record->has('name', $dto));
 		$this->expectException(OutOfBoundsException::class);
-		$record->read('name', $dto);
+		$record->get('name', $dto);
 	}
 
 	public function testReusingAnObjectForAnotherFetchedIdentityRollsBackTheRead(): void

@@ -10,6 +10,7 @@ use ON\Data\Record\Record;
 use ON\Data\Record\RecordRead;
 use ON\Data\Record\RecordStore;
 use ON\Data\Schema\RelationLoadKnowledge as Coverage;
+use OutOfBoundsException;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 use stdClass;
@@ -41,13 +42,15 @@ final class AtomicRecordStoreTest extends TestCase
 				} catch (RuntimeException $error) {
 					self::assertSame('inner', $error->getMessage());
 				}
-				self::assertSame(20, $record->read('price', $owner));
+				self::assertTrue($record->has('price', $owner));
+				self::assertSame(20, $record->get('price', $owner));
 				$store->atomic(function () use ($record, $owner, $other, $store): void {
 					$store->bind($record, $owner, ['values' => ['price' => 40]]);
 					$store->bind($record, $other, ['values' => ['price' => null]]);
 				});
-				self::assertSame(40, $record->read('price', $owner));
-				self::assertNull($record->read('price', $other));
+				self::assertSame(40, $record->get('price', $owner));
+				self::assertTrue($record->has('price', $other));
+				self::assertNull($record->get('price', $other));
 				$temporary = new stdClass();
 				$weak = WeakReference::create($temporary);
 				$store->bind($record, $temporary, ['values' => ['price' => 0]]);
@@ -59,11 +62,70 @@ final class AtomicRecordStoreTest extends TestCase
 		} catch (RuntimeException $error) {
 			self::assertSame('outer', $error->getMessage());
 		}
-		self::assertSame(10, $record->read('price', $owner));
+		self::assertSame(10, $record->get('price', $owner));
+		self::assertFalse($record->has('price', $other));
 		self::assertNull($record->context($other));
 		$weak = WeakReference::create($owner);
 		unset($owner, $error);
 		self::assertNull($weak->get());
+	}
+
+	public function testContextualGetAndHasNeverFallBackToUnselectedCanonicalFields(): void
+	{
+		$definitions = new Definitions();
+		$items = $definitions->collection('items')->primaryKey('id');
+		$items->field('id', 'int');
+		$items->field('name', 'string')->nullable(true);
+		$items->field('secret', 'string');
+		$collection = $definitions->build()->getCollection('items');
+
+		$store = new RecordStore();
+		$record = $store->ingest($collection, ['id' => 1, 'name' => null, 'secret' => 'hidden']);
+		$context = new stdClass();
+		$store->bind($record, $context, [
+			'fields' => [
+				'title' => ['', 'name'],
+				'optionalFlat' => ['missing', 'label'],
+			],
+			'sources' => ['' => $record],
+			'values' => ['computedNull' => null],
+			'relations' => [
+				'cover' => ['members' => [], 'singular' => true],
+				'tags' => ['members' => [], 'singular' => false],
+			],
+		]);
+
+		// Context-free path reads canonical shared fields only.
+		self::assertTrue($record->has('secret'));
+		self::assertSame('hidden', $record->get('secret'));
+		self::assertFalse($record->has('title'));
+		self::assertFalse($record->has('computedNull'));
+		self::assertFalse($record->has('cover'));
+
+		// Contextual path resolves selected aliases, optional nulls, computed values and relations.
+		self::assertTrue($record->has('title', $context));
+		self::assertNull($record->get('title', $context));
+		self::assertTrue($record->has('optionalFlat', $context));
+		self::assertNull($record->get('optionalFlat', $context));
+		self::assertTrue($record->has('computedNull', $context));
+		self::assertNull($record->get('computedNull', $context));
+		self::assertTrue($record->has('cover', $context));
+		self::assertNull($record->get('cover', $context));
+		self::assertTrue($record->has('tags', $context));
+		self::assertSame([], $record->get('tags', $context));
+
+		// Unselected canonical fields and unknown contexts stay unavailable.
+		self::assertFalse($record->has('secret', $context));
+		self::assertFalse($record->has('id', $context));
+		self::assertFalse($record->has('title', new stdClass()));
+		foreach ([['secret', $context], ['id', $context], ['title', new stdClass()]] as [$path, $ctx]) {
+			try {
+				$record->get($path, $ctx);
+				self::fail("Expected '{$path}' to throw OutOfBoundsException.");
+			} catch (OutOfBoundsException) {
+				$this->addToAssertionCount(1);
+			}
+		}
 	}
 
 	public function testFindByKeepsCollectionOrderAcrossUpdatesAndRollback(): void
