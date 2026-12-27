@@ -33,6 +33,44 @@ use WeakReference;
 #[RequiresPhpExtension('pdo_sqlite')]
 final class SparseWriteSemanticsTest extends TestCase
 {
+	#[TestWith(['query'])]
+	#[TestWith(['adopt'])]
+	#[TestWith(['load'])]
+	#[TestWith(['create'])]
+	public function testMappedValuesAndDefaultsSurviveAttachmentAndRefresh(string $entry): void
+	{
+		[$db, $users, $session] = $this->fixture();
+		$query = $session->query($users)->select('id', 'name');
+		$schema = $query->projection();
+		$id = $entry === 'create' ? 2 : 1;
+		$dto = new AttachedUserDto();
+		$dto->id = $id;
+		$dto->label = 'Stored';
+		match ($entry) {
+			'query' => $dto = $query->to(AttachedUserDto::class)->writable($session)->fetchOne($id),
+			'adopt' => $session->adopt($dto, $schema),
+			'load' => $session->load($users, ['id' => $id, 'name' => 'Stored'], $dto, $schema),
+			'create' => $session->create($dto, $schema),
+		};
+
+		self::assertTrue($session->flush());
+		$record = $session->representations->recordOf($dto);
+		self::assertSame($session->records()->find($users->getKey($id)), $record);
+		self::assertSame('Stored', $dto->label);
+		self::assertFalse($record->has('nickname', $dto));
+
+		$session->update(['id' => $id, 'name' => 'Updated'], $users);
+		self::assertTrue($session->flush());
+		self::assertSame('Updated', $dto->label);
+		self::assertSame('Updated', $record->get('name', $dto));
+		$dto->label = 'Edited';
+		self::assertTrue($session->flush());
+		self::assertSame(['name' => 'Edited', 'nickname' => $id === 1 ? 'StoredNick' : null], $db->fetchOne("SELECT name, nickname FROM users WHERE id = {$id}"));
+		$before = $db->fetchOne('SELECT total_changes() AS n');
+		self::assertTrue($session->flush());
+		self::assertSame($before, $db->fetchOne('SELECT total_changes() AS n'));
+	}
+
 	#[TestWith([SparseDefaultUserDto::class])]
 	#[TestWith([SparseConstructorDefaultUserDto::class])]
 	public function testOmittedSelectedWritableFieldWithMappedDefaultDoesNotBlindWriteAndEnablesContextualReadAfterEdit(string $class): void
@@ -443,6 +481,14 @@ final class SparseWriteSemanticsTest extends TestCase
 			$registry,
 		];
 	}
+}
+
+final class AttachedUserDto
+{
+	public int $id;
+	#[MapFrom('name'), MapTo('name')]
+	public string $label;
+	public string $nickname = 'default';
 }
 
 final class SparseUserWithCache

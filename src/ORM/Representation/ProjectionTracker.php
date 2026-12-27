@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ON\Data\ORM\Representation;
 
 use function array_key_exists;
+use function array_values;
 use Closure;
 use function is_object;
 use ON\Data\ORM\Sync\SyncObservation;
@@ -14,6 +15,7 @@ use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
 use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
+use ON\Data\Schema\RepresentationSchema;
 use function spl_object_id;
 use WeakMap;
 
@@ -45,9 +47,20 @@ final class ProjectionTracker
 		$this->representations = new WeakMap();
 	}
 
-	/** Vincula uma TrackedRepresentation (com RepresentationSchema obrigatório) ao DTO. */
-	public function attach(object $dto, TrackedRepresentation $tracked, ?array $fieldBindings = null, array $computed = []): void
-	{
+	/**
+	 * @param array<int|string, Record> $sources
+	 * @param array<array-key, mixed> $properties Mapped values to compare with subsequent edits.
+	 * @param array<string, array{int|string, string}>|null $fieldBindings Paths available through this context.
+	 */
+	public function attach(
+		object $dto,
+		RepresentationSchema $schema,
+		array $sources,
+		array $properties,
+		?array $fieldBindings = null,
+		array $computed = [],
+	): TrackedRepresentation {
+		$tracked = new TrackedRepresentation($schema, $sources, $properties);
 		$this->rememberAttachment($dto);
 		$previous = $this->representations[$dto] ?? null;
 		if ($previous !== null && $previous->rootRecord() !== $tracked->rootRecord()) {
@@ -60,6 +73,8 @@ final class ProjectionTracker
 			'values' => $computed,
 			'relations' => $tracked->relationBaselines,
 		]);
+
+		return $tracked;
 	}
 
 	/** @internal Preserve the original field selection when membership changes. */
@@ -132,6 +147,8 @@ final class ProjectionTracker
 	 * Record the mapped baseline and the corresponding contextual selection.
 	 *
 	 * @param list<Record> $members
+	 * @param class-string|null $memberClass
+	 * @param array<array-key, mixed> $mappedItems Original mapped objects for keyed collection entries.
 	 */
 	public function trackRelation(
 		object $dto,
@@ -143,10 +160,32 @@ final class ProjectionTracker
 		?string $orderSpec = null,
 		?string $relationName = null,
 		bool $storesRecords = false,
+		?string $memberClass = null,
+		array $mappedItems = [],
 	): void {
 		$tracked = $this->representations[$dto];
 		$this->rememberRelationBaseline($tracked, $relation);
-		$tracked->setRelationBaseline($relation, $coverage, $members, $singular, $filtered, $orderSpec, $relationName, $storesRecords);
+		$entry = [
+			'coverage' => $coverage,
+			'members' => array_values($members),
+			'singular' => $singular,
+			'filtered' => $filtered,
+			'orderSpec' => $orderSpec,
+		];
+		if ($relationName !== null && $relationName !== $relation) {
+			$entry['relationName'] = $relationName;
+		}
+		if ($storesRecords) {
+			$entry['storesRecords'] = true;
+		}
+		if ($memberClass !== null) {
+			$entry['memberClass'] = $memberClass;
+		}
+		if (! $singular && $tracked->schema->hasRelation($relation)
+			&& $tracked->schema->getRelation($relation)->getOccurrenceSource() !== null) {
+			$entry['occurrences'] = $this->occurrencesOf($mappedItems);
+		}
+		$tracked->relationBaselines[$relation] = $entry;
 		$this->refreshRelations($dto, $tracked);
 	}
 

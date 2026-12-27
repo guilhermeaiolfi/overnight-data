@@ -4,16 +4,14 @@ declare(strict_types=1);
 
 namespace ON\Data\ORM\Representation;
 
-use function array_values;
-use InvalidArgumentException;
 use LogicException;
 use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Definition\Relation\ResolvedMember;
 use ON\Data\Record\Record;
-use ON\Data\Record\RecordStore;
 use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
 use ON\Data\Schema\RepresentationSchema;
+use RuntimeException;
 use function spl_object_id;
 
 /**
@@ -25,46 +23,40 @@ use function spl_object_id;
  */
 final class TrackedRepresentation
 {
+	/** @var array<string, mixed> */
+	public array $fieldBaseline = [];
+	/** @var array<string, mixed> */
+	public array $unselectedBaseline = [];
+	/** @var array<string, array{coverage: RelationCoverage, members: list<Record>, singular: bool, filtered: bool, orderSpec: ?string, relationName?: string, storesRecords?: bool, memberClass?: class-string, occurrences?: array<int, array{Record, Record}>}> */
+	public array $relationBaselines = [];
+	public bool $ignored = false;
+	public readonly ?Record $occurrence;
+
 	/**
-	 * @param RepresentationSchema $schema Schema obrigatório compartilhado por todos os DTOs da mesma projeção
-	 * @param array<string|int, Record> $recordsBySourceKey sourcePathKey => Record canônico no RecordStore
-	 * @param array<string, mixed> $fieldBaseline Caminho/propriedade => valor baseline observado nesta projeção
-	 * @param array<string, array{coverage: RelationCoverage, members: list<Record>, singular: bool, filtered: bool, orderSpec: ?string, relationName?: string, storesRecords?: bool, memberClass?: class-string, occurrences?: array<int, array{Record, Record}>}> $relationBaselines
-	 * @param array<string, mixed> $unselectedBaseline Valores iniciais de propriedades fora do schema (evita escrita cega de defaults)
+	 * @param array<string|int, Record> $recordsBySourceKey
+	 * @param array<array-key, mixed> $properties
 	 */
 	public function __construct(
 		public RepresentationSchema $schema,
 		public readonly array $recordsBySourceKey,
-		public array $fieldBaseline = [],
-		public array $relationBaselines = [],
-		public bool $ignored = false,
-		public readonly ?Record $occurrence = null,
-		public array $unselectedBaseline = [],
+		array $properties,
 	) {
 		if (! isset($recordsBySourceKey[$schema->getRepresentedSourceKey()])) {
-			throw new InvalidArgumentException(
-				"TrackedRepresentation for '{$schema->getCollectionName()}' requires the represented source key in recordsBySourceKey.",
-			);
+			throw new RuntimeException("Writable result for '{$schema->getCollectionName()}' has no root source identity.");
 		}
-	}
+		$this->occurrence = $schema->getRepresentedPath() === [] ? null : ($recordsBySourceKey[''] ?? null);
 
-	/**
-	 * Only keep defaults that can become writes. Holding unrelated DTO properties
-	 * here would retain their object graphs for the lifetime of this attachment.
-	 *
-	 * @param array<array-key, mixed> $properties
-	 * @return array<string, mixed>
-	 */
-	public static function captureUnselectedBaseline(RepresentationSchema $schema, array $properties): array
-	{
-		$unselected = [];
-		foreach ($properties as $path => $value) {
-			if (is_string($path) && self::unselectedWritableField($schema, $path) !== null) {
-				$unselected[$path] = $value;
+		foreach ($schema->fieldBindings() as $path => [$source]) {
+			if (isset($recordsBySourceKey[$source]) && array_key_exists($path, $properties)) {
+				$this->fieldBaseline[$path] = $properties[$path];
 			}
 		}
-
-		return $unselected;
+		// Only keep defaults that can become writes. Other properties could retain entire object graphs.
+		foreach ($properties as $path => $value) {
+			if (is_string($path) && self::unselectedWritableField($schema, $path) !== null) {
+				$this->unselectedBaseline[$path] = $value;
+			}
+		}
 	}
 
 	/** @internal Resolve a candidate in the same scope at attachment and sync. */
@@ -108,45 +100,5 @@ final class TrackedRepresentation
 		}
 
 		return false;
-	}
-
-	/**
-	 * @param list<Record> $members
-	 * @param class-string|null $memberClass
-	 * @param array<int, array{Record, Record}> $occurrences Occurrence and target keyed by occurrence identity.
-	 */
-	public function setRelationBaseline(
-		string $relation,
-		RelationCoverage $coverage,
-		array $members,
-		bool $singular = false,
-		bool $filtered = false,
-		?string $orderSpec = null,
-		?string $relationName = null,
-		bool $storesRecords = false,
-		?string $memberClass = null,
-		array $occurrences = [],
-	): void {
-		$entry = [
-			'coverage' => $coverage,
-			'members' => array_values($members),
-			'singular' => $singular,
-			'filtered' => $filtered,
-			'orderSpec' => $orderSpec,
-		];
-		if ($relationName !== null && $relationName !== $relation) {
-			$entry['relationName'] = $relationName;
-		}
-		if ($storesRecords) {
-			$entry['storesRecords'] = true;
-		}
-		if ($memberClass !== null) {
-			$entry['memberClass'] = $memberClass;
-		}
-		if ($occurrences !== [] || (! $singular && $this->schema->hasRelation($relation)
-			&& $this->schema->getRelation($relation)->getOccurrenceSource() !== null)) {
-			$entry['occurrences'] = $occurrences;
-		}
-		$this->relationBaselines[$relation] = $entry;
 	}
 }

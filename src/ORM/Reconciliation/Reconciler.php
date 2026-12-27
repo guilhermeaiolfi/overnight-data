@@ -129,13 +129,9 @@ final class Reconciler
 			}
 			$schema = $created->schema;
 			$props = $reader->read($dto, $schema->getGroupedFieldPaths());
-			$tracked = new TrackedRepresentation(
-				$schema,
-				[$schema->getRepresentedSourceKey() => $rec],
-				unselectedBaseline: TrackedRepresentation::captureUnselectedBaseline($schema, $props),
-			);
+			$tracked = $representations->attach($dto, $schema, [$schema->getRepresentedSourceKey() => $rec], $props, []);
 			$boundFields = $this->reconcileScalars($dto, $tracked, $props, null, $evidence, $issues);
-			$representations->attach($dto, $tracked, $boundFields);
+			$representations->refreshFields($dto, $tracked, $boundFields);
 			$createdDtoIds[spl_object_id($dto)] = true;
 		}
 
@@ -201,7 +197,8 @@ final class Reconciler
 			}
 
 			$singular = $relation->singular;
-			$tracked->setRelationBaseline(
+			$representations->trackRelation(
+				$relation->dto,
 				$property,
 				$singular ? RelationCoverage::Full : RelationCoverage::Partial,
 				$members,
@@ -209,7 +206,6 @@ final class Reconciler
 				filtered: ! $singular,
 				relationName: $relation->relationName,
 			);
-			$representations->refreshRelations($relation->dto, $tracked);
 		}
 	}
 

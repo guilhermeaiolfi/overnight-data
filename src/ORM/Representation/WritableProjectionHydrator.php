@@ -32,7 +32,7 @@ use WeakMap;
 /** Bind fetched records or externally supplied identities to mapped baselines. */
 final readonly class WritableProjectionHydrator
 {
-	public function __construct(private Session $session, private readonly ConversionGateway $gateway)
+	public function __construct(private Session $session, private ConversionGateway $gateway)
 	{
 	}
 
@@ -42,38 +42,108 @@ final readonly class WritableProjectionHydrator
 	 */
 	public function attach(RepresentationSchema $schema, array $objects, WeakMap $bindings): void
 	{
-		// Consume each binding once. A duplicate DTO cannot claim a second source.
+		$reader = new PropertySnapshot($this->gateway);
 		foreach ($objects as $object) {
-			$binding = $bindings[$object] ?? throw new RuntimeException('Writable result requires a mapped object binding.');
-			unset($bindings[$object]);
-			$this->hydrateFromContext($object, $schema, $binding[0], $binding[1], $bindings);
+			$this->attachObject($object, $schema, $reader, $bindings);
 		}
 	}
 
-	/**
-	 * @param WeakMap<object, array{Record, object}> $bindings
-	 */
-	private function hydrateFromContext(
-		object $representation,
+	/** Adopt by identity without confirming the object's values in the store. */
+	public function adopt(object $dto, RepresentationSchema $schema, ?Key $rootKey = null): void
+	{
+		$this->session->records()->atomic(fn () => $this->attachObject(
+			$dto,
+			$schema,
+			new PropertySnapshot($this->gateway),
+			explicitRootKey: $rootKey,
+		));
+	}
+
+	/** @param WeakMap<object, array{Record, object}>|null $bindings */
+	private function attachObject(
+		object $dto,
 		RepresentationSchema $schema,
-		Record $startingRecord,
-		object $context,
-		WeakMap $bindings,
-		?RepresentationSource $occurrenceSource = null,
+		PropertySnapshot $reader,
+		?WeakMap $bindings = null,
+		?Key $explicitRootKey = null,
 	): TrackedRepresentation {
-		$entry = $startingRecord->context($context);
-		if ($entry === null) {
-			throw new RuntimeException("Writable result for '{$schema->getCollectionName()}' has no bound execution context.");
+		$tracker = $this->session->representations;
+		$existing = $tracker->trackedOf($dto);
+		$properties = $reader->read($dto, $schema->getGroupedFieldPaths());
+		$entry = [];
+		if ($bindings !== null) {
+			$entry = $this->consumeBinding($dto, $schema, $bindings, $existing);
+			$sources = $entry['sources'];
+		} else {
+			$sources = $this->adoptedSources($schema, $properties, $explicitRootKey, $existing);
+		}
+		if ($existing !== null) {
+			return $existing;
 		}
 
-		$existing = $this->session->representations->trackedOf($representation);
-		$properties = (new PropertySnapshot($this->gateway))->read($representation, $schema->getGroupedFieldPaths());
-		$recordsBySourceKey = $baselines = [];
-		$entrySources = $entry['sources'] ?? [];
+		// Register before descending so a shared or cyclic object has one baseline.
+		$tracked = $tracker->attach($dto, $schema, $sources, $properties, $entry['fields'] ?? null, $entry['values'] ?? []);
+		foreach ($schema->getRelations() as $relation) {
+			$path = $relation->getPath();
+			if (! $relation->isVisible() || ! array_key_exists($path, $properties)) {
+				continue;
+			}
 
+			$value = $properties[$path];
+			$many = $relation->isMany();
+			$items = $value === null ? [] : ($many ? $value : [$value]);
+			if (! is_array($items)) {
+				throw new RuntimeException("To-many relation '{$path}' must be an array or null.");
+			}
+
+			$selection = $entry['relations'][$path] ?? [];
+			if ($bindings !== null) {
+				$this->validateMembers($path, $items, $selection, $bindings);
+			}
+
+			$childSchema = $relation->getRelatedSchema();
+			$members = [];
+			$memberClass = null;
+			foreach ($items as $item) {
+				if (! is_object($item) || ($bindings === null && $this->shouldDeferUnidentifiedChild($item, $childSchema, $reader))) {
+					continue;
+				}
+				$memberClass ??= $item::class;
+				$members[] = $this->attachObject($item, $childSchema, $reader, $bindings)->rootRecord();
+			}
+
+			$coverage = $selection['coverage'] ?? RelationCoverage::Unknown;
+			if ($bindings === null && $members !== []) {
+				$coverage = $many ? RelationCoverage::Partial : RelationCoverage::Full;
+			}
+			$tracker->trackRelation(
+				$dto,
+				$path,
+				$coverage,
+				$members,
+				singular: ! $many,
+				filtered: $coverage === RelationCoverage::Partial,
+				relationName: $relation->getRelationName(),
+				memberClass: $memberClass,
+				mappedItems: $items,
+			);
+		}
+
+		return $tracked;
+	}
+
+	/** @param WeakMap<object, array{Record, object}> $bindings */
+	private function consumeBinding(object $dto, RepresentationSchema $schema, WeakMap $bindings, ?TrackedRepresentation $existing): array
+	{
+		[$start, $context] = $bindings[$dto] ?? throw new RuntimeException('Writable result requires a mapped object binding.');
+		unset($bindings[$dto]);
+		$entry = $start->context($context)
+			?? throw new RuntimeException("Writable result for '{$schema->getCollectionName()}' has no bound execution context.");
+
+		$sources = [];
 		foreach ($schema->getSources() as $source) {
 			$key = $source->getPathKey();
-			$record = $entrySources[$key] ?? null;
+			$record = $entry['sources'][$key] ?? null;
 			if ($record !== null && (! $record instanceof Record
 				|| $record->collection !== $source->getCollection() || ! $record->hasKey()
 				|| ! $this->session->records()->contains($record))) {
@@ -82,181 +152,50 @@ final readonly class WritableProjectionHydrator
 			if ($existing !== null && $existing->recordForSourceKey($key) !== $record) {
 				throw new RuntimeException("A tracked object cannot represent different fetched sources for '{$schema->getCollectionName()}'.");
 			}
-			if ($record === null) {
-				continue;
-			}
-			$recordsBySourceKey[$key] = $record;
-
-			foreach ($source->getFields() as $field) {
-				$path = $field->getPath();
-				if ($field->isPublic() && array_key_exists($path, $properties)) {
-					$baselines[$path] = $properties[$path];
-				}
+			if ($record !== null) {
+				$sources[$key] = $record;
 			}
 		}
+		$entry['sources'] = $sources;
 
-		if (! isset($recordsBySourceKey[$schema->getRepresentedSourceKey()])) {
-			throw new RuntimeException("Writable result for '{$schema->getCollectionName()}' has no root source identity.");
-		}
-
-		if ($existing !== null) {
-			return $existing;
-		}
-
-		$tracked = new TrackedRepresentation(
-			schema: $schema,
-			recordsBySourceKey: $recordsBySourceKey,
-			fieldBaseline: $baselines,
-			occurrence: $occurrenceSource !== null ? ($recordsBySourceKey[$occurrenceSource->getPathKey()] ?? null) : null,
-			unselectedBaseline: TrackedRepresentation::captureUnselectedBaseline($schema, $properties),
-		);
-		$this->session->representations->attach(
-			$representation,
-			$tracked,
-			$entry['fields'] ?? null,
-			$entry['values'] ?? [],
-		);
-
-		$entryRelations = $entry['relations'] ?? [];
-		foreach ($schema->getRelations() as $relSchema) {
-			$relPath = $relSchema->getPath();
-			$relName = $relSchema->getRelationName();
-
-			if (! $relSchema->isVisible() || ! array_key_exists($relPath, $properties)) {
-				continue;
-			}
-
-			$relEntry = $entryRelations[$relPath] ?? null;
-			$expectedMembers = $relEntry['members'] ?? [];
-			$expectedContext = $relEntry['context'] ?? null;
-			$expectedContexts = $relEntry['contexts'] ?? null;
-			$childSchema = $relSchema->getRelatedSchema();
-			$childOccurrenceSource = $relSchema->getOccurrenceSource();
-			$coverage = $relEntry['coverage'] ?? RelationCoverage::Unknown;
-
-			if ($relSchema->isMany()) {
-				$items = $properties[$relPath] ?? [];
-				if (! is_array($items)) {
-					throw new RuntimeException("To-many relation '{$relPath}' must be an array or null.");
-				}
-				if (count($items) !== count($expectedMembers)) {
-					throw new RuntimeException("Writable relation '{$relPath}' must retain all mapped items.");
-				}
-				$remaining = [];
-				foreach ($expectedMembers as $index => $memberRecord) {
-					$memberContext = $expectedContexts[$index] ?? $expectedContext;
-					if (! $memberRecord instanceof Record || ! is_object($memberContext)) {
-						throw new RuntimeException("Writable relation '{$relPath}' is missing bound child context.");
-					}
-					$slotKey = spl_object_id($memberRecord) . ':' . spl_object_id($memberContext);
-					$remaining[$slotKey] = ($remaining[$slotKey] ?? 0) + 1;
-				}
-				$childRecords = [];
-				$memberClass = null;
-				foreach ($items as $item) {
-					if (! is_object($item) || ! isset($bindings[$item])) {
-						throw new RuntimeException("Writable relation '{$relPath}' must retain each mapped object exactly once.");
-					}
-					[$childRecord, $childContext] = $bindings[$item];
-					unset($bindings[$item]);
-					$slotKey = spl_object_id($childRecord) . ':' . spl_object_id($childContext);
-					if (empty($remaining[$slotKey])) {
-						throw new RuntimeException("Writable relation '{$relPath}' must retain each mapped object exactly once.");
-					}
-					--$remaining[$slotKey];
-					$memberClass ??= $item::class;
-					$child = $this->hydrateFromContext(
-						$item,
-						$childSchema,
-						$childRecord,
-						$childContext,
-						$bindings,
-						$childOccurrenceSource,
-					);
-					$childRecords[] = $child->rootRecord();
-				}
-				$tracked->setRelationBaseline(
-					$relPath,
-					$coverage,
-					$childRecords,
-					singular: false,
-					filtered: $coverage === RelationCoverage::Partial,
-					relationName: $relName,
-					memberClass: $memberClass,
-					occurrences: $childOccurrenceSource === null ? [] : $this->session->representations->occurrencesOf($items),
-				);
-
-				continue;
-			}
-
-			$targetObj = $properties[$relPath];
-			$expectedTarget = $expectedMembers[0] ?? null;
-			$expectedTargetContext = $expectedContexts[0] ?? $expectedContext;
-			if ($expectedTarget === null) {
-				if ($targetObj !== null) {
-					throw new RuntimeException("Writable relation '{$relPath}' must retain its mapped object.");
-				}
-				$targetRec = null;
-			} else {
-				if (! is_object($targetObj) || ! isset($bindings[$targetObj])) {
-					throw new RuntimeException("Writable relation '{$relPath}' must retain its mapped object.");
-				}
-				[$childRecord, $childContext] = $bindings[$targetObj];
-				unset($bindings[$targetObj]);
-				if ($childRecord !== $expectedTarget || $childContext !== $expectedTargetContext) {
-					throw new RuntimeException("Writable relation '{$relPath}' must retain its mapped object.");
-				}
-				$targetRec = $this->hydrateFromContext(
-					$targetObj,
-					$childSchema,
-					$childRecord,
-					$childContext,
-					$bindings,
-					$childOccurrenceSource,
-				)->rootRecord();
-			}
-			$tracked->setRelationBaseline(
-				$relPath,
-				$coverage,
-				$targetRec !== null ? [$targetRec] : [],
-				singular: true,
-				filtered: $coverage === RelationCoverage::Partial,
-				relationName: $relName,
-				memberClass: $targetRec !== null ? $targetObj::class : null,
-			);
-		}
-
-		if ($tracked->relationBaselines !== []) {
-			$this->session->representations->refreshRelations($representation, $tracked);
-		}
-
-		return $tracked;
+		return $entry;
 	}
 
 	/**
-	 * Adoção externa (spec v0.3 §2.2):
-	 * - Vincula apenas por identidade (RecordStore::identify), SEM importar atributos externos como confirmados;
-	 * - Rejeita divergência entre $rootKey explícita e PK presente no DTO antes de qualquer mutação;
-	 * - Repetir adopt() no mesmo objeto já rastreado preserva edições pendentes e flag ignored (rejeitando troca de PK).
+	 * Constructors may reorder objects. Match each occurrence by record and context before consuming it.
+	 * @param WeakMap<object, array{Record, object}> $bindings
 	 */
-	public function adopt(
-		object $representation,
-		RepresentationSchema $schema,
-		?Key $rootKey = null,
-	): void {
-		$this->session->records()->atomic(function () use ($representation, $schema, $rootKey): void {
-			$this->adoptObject($representation, $schema, $rootKey);
-		});
+	private function validateMembers(string $path, array $items, array $selection, WeakMap $bindings): void
+	{
+		$expected = $selection['members'] ?? [];
+		if (count($items) !== count($expected)) {
+			throw new RuntimeException("Writable relation '{$path}' must retain all mapped items.");
+		}
+		$remaining = [];
+		foreach ($expected as $index => $record) {
+			$context = $selection['contexts'][$index] ?? $selection['context'] ?? null;
+			if (! $record instanceof Record || ! is_object($context)) {
+				throw new RuntimeException("Writable relation '{$path}' is missing bound child context.");
+			}
+			$key = spl_object_id($record) . ':' . spl_object_id($context);
+			$remaining[$key] = ($remaining[$key] ?? 0) + 1;
+		}
+		foreach ($items as $item) {
+			if (! is_object($item) || ! isset($bindings[$item])) {
+				throw new RuntimeException("Writable relation '{$path}' must retain each mapped object exactly once.");
+			}
+			[$record, $context] = $bindings[$item];
+			$key = spl_object_id($record) . ':' . spl_object_id($context);
+			if (empty($remaining[$key])) {
+				throw new RuntimeException("Writable relation '{$path}' must retain each mapped object exactly once.");
+			}
+			--$remaining[$key];
+		}
 	}
 
-	private function adoptObject(
-		object $representation,
-		RepresentationSchema $schema,
-		?Key $explicitRootKey = null,
-	): TrackedRepresentation {
-		$existing = $this->session->representations->trackedOf($representation);
-		$properties = (new PropertySnapshot($this->gateway))->read($representation, $schema->getGroupedFieldPaths());
-
+	/** @return array<int|string, Record> */
+	private function adoptedSources(RepresentationSchema $schema, array $properties, ?Key $explicitRootKey, ?TrackedRepresentation $existing): array
+	{
 		if ($existing !== null) {
 			$root = $schema->getSource($schema->getRepresentedPath());
 			if ($root !== null) {
@@ -271,103 +210,25 @@ final readonly class WritableProjectionHydrator
 				}
 			}
 
-			return $existing;
+			return $existing->recordsBySourceKey;
 		}
 
-		$recordsBySourceKey = $baselines = $valuesByRecord = [];
-		$sources = $schema->getSources();
-		foreach ($sources as $source) {
-			$key = $source->getPathKey();
+		$records = $valuesByRecord = [];
+		foreach ($schema->getSources() as $source) {
 			$record = $this->bindAdopted($source, $properties, $explicitRootKey);
 			if ($record === null) {
 				continue;
 			}
-			$recordsBySourceKey[$key] = $record;
-
+			$records[$source->getPathKey()] = $record;
 			foreach ($source->getFields() as $field) {
 				$path = $field->getPath();
 				if (array_key_exists($path, $properties)) {
-					if ($field->isPublic()) {
-						$baselines[$path] = $properties[$path];
-					}
 					$this->checkAlias($valuesByRecord, $record, $field, $properties[$path]);
 				}
 			}
 		}
 
-		if (! isset($recordsBySourceKey[$schema->getRepresentedSourceKey()])) {
-			throw new RuntimeException("Writable result for '{$schema->getCollectionName()}' has no root source identity.");
-		}
-
-		$tracked = new TrackedRepresentation(
-			schema: $schema,
-			recordsBySourceKey: $recordsBySourceKey,
-			fieldBaseline: $baselines,
-			unselectedBaseline: TrackedRepresentation::captureUnselectedBaseline($schema, $properties),
-		);
-		$this->session->representations->attach($representation, $tracked);
-
-		foreach ($schema->getRelations() as $relSchema) {
-			$relPath = $relSchema->getPath();
-			$relName = $relSchema->getRelationName();
-
-			if (! $relSchema->isVisible() || ! array_key_exists($relPath, $properties)) {
-				continue;
-			}
-
-			$childSchema = $relSchema->getRelatedSchema();
-
-			if ($relSchema->isMany()) {
-				$items = $properties[$relPath] ?? [];
-				if (! is_array($items)) {
-					throw new RuntimeException("To-many relation '{$relPath}' must be an array or null.");
-				}
-				$childRecords = [];
-				$memberClass = null;
-				foreach ($items as $item) {
-					if (! is_object($item)) {
-						continue;
-					}
-					if ($this->shouldDeferUnidentifiedChild($item, $childSchema)) {
-						continue;
-					}
-					$memberClass ??= $item::class;
-					$childRecords[] = $this->adoptObject($item, $childSchema)->rootRecord();
-				}
-				$coverage = $childRecords === [] ? RelationCoverage::Unknown : RelationCoverage::Partial;
-				$tracked->setRelationBaseline(
-					$relPath,
-					$coverage,
-					$childRecords,
-					singular: false,
-					filtered: $coverage === RelationCoverage::Partial,
-					relationName: $relName,
-					memberClass: $memberClass,
-				);
-
-				continue;
-			}
-
-			$targetObj = $properties[$relPath];
-			$targetRec = is_object($targetObj) && ! $this->shouldDeferUnidentifiedChild($targetObj, $childSchema)
-				? $this->adoptObject($targetObj, $childSchema)->rootRecord()
-				: null;
-			$tracked->setRelationBaseline(
-				$relPath,
-				$targetRec === null ? RelationCoverage::Unknown : RelationCoverage::Full,
-				$targetRec !== null ? [$targetRec] : [],
-				singular: true,
-				filtered: false,
-				relationName: $relName,
-				memberClass: $targetRec !== null ? $targetObj::class : null,
-			);
-		}
-
-		if ($tracked->relationBaselines !== []) {
-			$this->session->representations->refreshRelations($representation, $tracked);
-		}
-
-		return $tracked;
+		return $records;
 	}
 
 	/** Different projection paths can identify the same record and field. */
@@ -471,7 +332,7 @@ final readonly class WritableProjectionHydrator
 	 * Em adopt(), filhos novos sem nenhuma coluna de PK preenchida ficam para descoberta tardia no flush().
 	 * PK composta parcialmente preenchida é rejeitada imediatamente como chave ambígua/incompleta.
 	 */
-	private function shouldDeferUnidentifiedChild(object $child, RepresentationSchema $childSchema): bool
+	private function shouldDeferUnidentifiedChild(object $child, RepresentationSchema $childSchema, PropertySnapshot $reader): bool
 	{
 		if ($this->session->representations->trackedOf($child) !== null) {
 			return false;
@@ -490,7 +351,7 @@ final readonly class WritableProjectionHydrator
 			return false;
 		}
 
-		$visible = (new PropertySnapshot($this->gateway))->read($child, $childSchema->getGroupedFieldPaths());
+		$visible = $reader->read($child, $childSchema->getGroupedFieldPaths());
 		$pkFields = $colDef->getPrimaryKey();
 		$pkPaths = $rootSource->getPrimaryKeyPaths();
 

@@ -47,7 +47,6 @@ use ON\Data\ORM\Relation\RelationDispatcher;
 use ON\Data\ORM\Relation\RelationMetadataResolver;
 use function ON\Data\ORM\Relation\relationOwnerCollection;
 use ON\Data\ORM\Representation\ProjectionTracker;
-use ON\Data\ORM\Representation\TrackedRepresentation;
 use ON\Data\ORM\Representation\WritableProjectionHydrator;
 use function ON\Data\ORM\Support\collectionPrimaryKey;
 use ON\Data\ORM\Sync\PendingReplacement;
@@ -524,8 +523,18 @@ final class Session implements Hooks, WritableQuerySession
 		}
 		$record = $this->records->ingest($collection, $row);
 		if ($dto !== null) {
-			$resolvedSchema = $schema ?? $this->defaultSchemaFor($collection);
-			$this->trackConfirmedProjection($dto, $record, $row, $resolvedSchema);
+			$schema ??= $this->defaultSchemaFor($collection);
+			$key = $schema->getRepresentedSourceKey();
+			$properties = (new PropertySnapshot($this->gateway))->read($dto, $schema->getGroupedFieldPaths());
+			$bindings = [];
+			// A manually supplied DTO can already contain edits relative to this confirmed row.
+			foreach ($schema->fieldBindings() as $path => [$source, $field]) {
+				if ($source === $key && array_key_exists($field, $row)) {
+					$properties[$path] = $row[$field];
+					$bindings[$path] = [$source, $field];
+				}
+			}
+			$this->representations->attach($dto, $schema, [$key => $record], $properties, $bindings);
 		}
 
 		return $record;
@@ -906,45 +915,6 @@ final class Session implements Hooks, WritableQuerySession
 		}
 
 		return $record;
-	}
-
-	/** @param array<string, mixed> $fields Confirmed logical fields from this load only. */
-	private function trackConfirmedProjection(
-		object $dto,
-		Record $record,
-		array $fields,
-		RepresentationSchema $schema,
-	): void {
-		$properties = (new PropertySnapshot($this->gateway))->read($dto, $schema->getGroupedFieldPaths());
-		$baseline = [];
-		$observed = [];
-		foreach ($schema->getSources() as $source) {
-			if (! $source->isRepresented()) {
-				continue;
-			}
-			foreach ($source->getFields() as $field) {
-				$path = $field->getPath();
-				$name = $field->getFieldName();
-				if (array_key_exists($name, $fields)) {
-					$baseline[$path] = $fields[$name];
-					if ($field->isPublic()) {
-						$observed[$path] = [$source->getPathKey(), $name];
-					}
-				} elseif ($field->isPublic() && array_key_exists($path, $properties)) {
-					$baseline[$path] = $properties[$path];
-				}
-			}
-		}
-		$this->representations->attach(
-			$dto,
-			new TrackedRepresentation(
-				$schema,
-				[$schema->getRepresentedSourceKey() => $record],
-				$baseline,
-				unselectedBaseline: TrackedRepresentation::captureUnselectedBaseline($schema, $properties),
-			),
-			$observed,
-		);
 	}
 
 	/**
