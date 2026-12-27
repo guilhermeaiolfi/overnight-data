@@ -116,7 +116,9 @@ Pass the same `OperationContext` to `forCollection($collection, $context)` and `
 
 ## Naming model
 
-When two logical fields share a column, field permissions apply to both names. For example, if `title` and `internalTitle` share a value, a policy granting only `title` cannot expose it. Wildcard reads omit both names, and an explicit selection is denied. Writes also require permission for both names.
+When two logical fields share a column, `CollectionInterface::fieldAliases()` provides the definition-owned `FieldAliases` view of their logical equivalence groups, canonical representatives (preferring a primary key field when present, otherwise declaration order), alias-closed field lists, and canonical PHP value expansion with conflict checks. Logical-to-physical column translation remains separate (`FieldInterface::getColumn()`, `getFieldNameByColumn()`, `mapRowFromColumns()`).
+
+Field permissions apply to every logical alias of a shared value. For example, if `title` and `internalTitle` share a value, a policy granting only `title` cannot expose it. Wildcard reads omit both names, and an explicit selection is denied. Writes also require permission for both names.
 
 Field names and relation names share one member namespace within each collection (`DefinitionNameConflictException` on collision).
 

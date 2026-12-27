@@ -65,7 +65,6 @@ use ON\Data\ORM\Write\WriteIntent;
 use ON\Data\Query\Result\WritableResultHandler;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\SelectQuery;
-use function ON\Data\Record\expandFieldAliases;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordRead;
 use ON\Data\Record\RecordStore;
@@ -538,7 +537,7 @@ final class Session implements Hooks, WritableResultHandler
 				throw new InvalidArgumentException("Unknown field '{$collection->getName()}.{$name}'.");
 			}
 		}
-		$fields = expandFieldAliases($collection, $row);
+		$fields = $collection->fieldAliases()->expandValues($row);
 		$record = $this->records->ingest($collection, $fields);
 		if ($dto !== null) {
 			$resolvedSchema = $schema ?? $this->defaultSchemaFor($collection);

@@ -50,7 +50,7 @@ final class ReadOperation
 
 		$key = spl_object_id($owner);
 		$this->exposures[$id][$key] ??= [$owner, []];
-		$this->exposures[$id][$key][1] += array_fill_keys($owner->getFieldAliases()[$name] ?? [$name], true);
+		$this->exposures[$id][$key][1] += array_fill_keys($owner->fieldAliases()->group($name), true);
 	}
 
 	public function query(SelectQuery $query): void
@@ -111,11 +111,7 @@ final class ReadOperation
 				$leaves = $node instanceof ObjectNode ? $node->descendants() : [$node];
 				foreach ($leaves as $leaf) {
 					if ($leaf instanceof ComputedNode) {
-						foreach ($leaf->inputs() as $field) {
-							foreach ($collection->getFieldAliases()[$field] ?? [$field] as $alias) {
-								$names[$alias] = true;
-							}
-						}
+						$names += array_fill_keys($collection->fieldAliases()->expandNames($leaf->inputs()), true);
 
 						continue;
 					}
@@ -125,7 +121,7 @@ final class ReadOperation
 					$field = $leaf;
 					$owner = $field->getCollection();
 					$name = $field->getFieldName();
-					$aliases = $owner->getFieldAliases()[$name] ?? [$name];
+					$aliases = $owner->fieldAliases()->group($name);
 					$selection = $field->getSelectionPath();
 					if ($selection === []) {
 						$names += array_fill_keys($aliases, true);

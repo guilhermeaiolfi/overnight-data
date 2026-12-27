@@ -150,11 +150,11 @@ final class Record
 	public function forgetFields(array $fields): void
 	{
 		$primary = $this->collection->hasPrimaryKey() ? $this->collection->getPrimaryKey() : [];
-		$aliases = $this->collection->getFieldAliases();
+		$aliases = $this->collection->fieldAliases();
 		$next = $this->state->fields;
 		$changed = false;
 		foreach ($fields as $field) {
-			$names = $aliases[$field] ?? [$field];
+			$names = $aliases->group($field);
 			if (array_intersect($names, $primary) === []) {
 				foreach ($names as $name) {
 					if (array_key_exists($name, $next)) {
@@ -210,7 +210,7 @@ final class Record
 			throw new LogicException("Record already has a different confirmed Key on '{$this->collection->getName()}'.");
 		}
 
-		$expanded = expandFieldAliases($this->collection, $key->getValues());
+		$expanded = $this->collection->fieldAliases()->expandValues($key->getValues());
 		$merged = $current->fields === []
 			? $expanded
 			: array_replace($current->fields, $expanded);
@@ -220,7 +220,7 @@ final class Record
 	/** @param array<string, mixed> $values */
 	public function confirmValues(array $values): void
 	{
-		$expanded = expandFieldAliases($this->collection, $values);
+		$expanded = $this->collection->fieldAliases()->expandValues($values);
 		$this->installState($this->prepareExpandedValues($expanded));
 	}
 

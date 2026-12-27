@@ -7,6 +7,7 @@ namespace ON\Data;
 use JsonException;
 use JsonSerializable;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Collection\FieldAliases;
 use ON\Data\Definition\Exception\CompositeKeyException;
 use ON\Data\Definition\Exception\InvalidPrimaryKeyException;
 use Stringable;
@@ -116,14 +117,17 @@ final readonly class Key implements Stringable, JsonSerializable
 	 */
 	public function conflictingIdentityField(array $readableValues): ?string
 	{
+		$aliases = $this->collection->fieldAliases();
 		foreach ($this->values as $fieldName => $identityValue) {
-			if (! array_key_exists($fieldName, $readableValues)) {
-				continue;
-			}
+			foreach ($aliases->group($fieldName) as $alias) {
+				if (! array_key_exists($alias, $readableValues)) {
+					continue;
+				}
 
-			$value = $readableValues[$fieldName];
-			if ($value !== null && $value !== $identityValue) {
-				return $fieldName;
+				$value = $readableValues[$alias];
+				if ($value !== null && ! FieldAliases::valuesEqual($value, $identityValue)) {
+					return $fieldName;
+				}
 			}
 		}
 

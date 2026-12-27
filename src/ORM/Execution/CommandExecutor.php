@@ -41,7 +41,6 @@ use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\FieldRef;
 use ON\Data\Query\Condition\ConditionTag;
 use ON\Data\Query\Scope\ScopeContext;
-use function ON\Data\Record\expandFieldAliases;
 use ON\Data\Record\Record;
 use ON\Data\Record\ValueRef;
 use ON\Database\Database;
@@ -152,7 +151,7 @@ final class CommandExecutor
 		}
 		$resolved = $this->resolveValues($cmd->values->all());
 		$resolved = $generators?->finish($cmd, $this->attempt, $resolved, $this->publication->workingValues()) ?? $resolved;
-		$resolved = expandFieldAliases($col, $resolved);
+		$resolved = $col->fieldAliases()->expandValues($resolved);
 		$this->assertAgreements($col, $resolved, $cmd->agreements());
 		$access = $this->access;
 		$nested = null;
@@ -181,7 +180,7 @@ final class CommandExecutor
 		$expected = [];
 		foreach ($generators?->databaseFields() ?? [] as $column) {
 			if (! isset($resolved[$column])) {
-				foreach ($col->getFieldAliases()[$column] ?? [$column] as $alias) {
+				foreach ($col->fieldAliases()->group($column) as $alias) {
 					unset($resolved[$alias]);
 				}
 				$expected[] = $column;
@@ -297,7 +296,7 @@ final class CommandExecutor
 		$col = $cmd->collection();
 		$resolvedValues = $this->resolveValues($cmd->values->all());
 		$resolvedValues = $generators?->finish($cmd, $this->attempt, $resolvedValues, $this->publication->workingValues()) ?? $resolvedValues;
-		$resolvedValues = expandFieldAliases($col, $resolvedValues);
+		$resolvedValues = $col->fieldAliases()->expandValues($resolvedValues);
 		$this->assertAgreements($col, $resolvedValues, $cmd->agreements());
 
 		$record = $cmd->record();
@@ -313,7 +312,10 @@ final class CommandExecutor
 		}
 		$generated = $generators?->databaseFields() ?? [];
 		if ($generated !== []) {
-			$resolvedValues = array_diff_key($resolvedValues, expandFieldAliases($col, array_fill_keys($generated, true)), expandFieldAliases($col, $identity));
+			$resolvedValues = array_diff_key(
+				$resolvedValues,
+				array_flip($col->fieldAliases()->expandNames([...$generated, ...array_keys($identity)])),
+			);
 			if ($resolvedValues === []) {
 				throw new LogicException("UPDATE on '{$col->getName()}' has no values outside database-generated fields.");
 			}
@@ -471,7 +473,10 @@ final class CommandExecutor
 			: array_values(array_unique([...$outcomeColumns, ...$keyColumns, ...array_keys($values), ...$generated]));
 		$dbCmd = PersistenceCommand::update(
 			table: $col->getTable(),
-			values: $this->storage->encode($col, array_diff_key($values, expandFieldAliases($col, $identity))),
+			values: $this->storage->encode(
+				$col,
+				array_diff_key($values, array_flip($col->fieldAliases()->expandNames(array_keys($identity)))),
+			),
 			conditions: $conditions,
 			all: $cmd->allowsAll(),
 			returning: $this->storage->columns($col, $columns),
@@ -535,7 +540,7 @@ final class CommandExecutor
 		}
 		foreach ($hooks as $hook) {
 			$fields = array_values(array_unique([...$col->getPrimaryKey(), ...$hook->fields()]));
-			$permissions = array_keys(expandFieldAliases($col, array_fill_keys($fields, true)));
+			$permissions = $col->fieldAliases()->expandNames($fields);
 			foreach ($permissions as $field) {
 				if ($col->getField($field)?->isHidden() !== false) {
 					throw new InvalidArgumentException("Cannot return field '{$field}'.");

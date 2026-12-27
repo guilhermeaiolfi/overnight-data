@@ -1,5 +1,9 @@
 # Upgrade Notes
 
+## Definition-owned logical field aliases
+
+`CollectionInterface::getFieldAliases()` and the internal `ON\Data\Record\expandFieldAliases()` helper were replaced by `CollectionInterface::fieldAliases(): ON\Data\Definition\Collection\FieldAliases`. Use `canonical()`, `canonicalTuple()`, `group()`, `expandNames()`, and `expandValues()` for logical alias identity, grouping, and canonical PHP conflict validation without touching physical column names.
+
 ## Consolidated `TagSet` and `QueryTags`
 
 `ON\Data\Query\Tag\TagSet` has been removed. Both `ON\Data\Query` and `ON\Data\ORM` now use `ON\Database\Query\Tag\TagSet` as the single immutable tag value object, and `WhereArguments` no longer converts between two `TagSet` types. `ON\Data\Query\Condition\ConditionTag` and `ON\Data\Query\Selection\SelectionTag` remain unchanged in their logical namespaces.

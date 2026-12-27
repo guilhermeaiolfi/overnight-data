@@ -4,12 +4,19 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\Architecture;
 
+use ON\Data\Definition\Collection\CollectionInterface;
 use PHPUnit\Framework\TestCase;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
 
 final class LogicalFieldBoundaryTest extends TestCase
 {
+	public function testCollectionExposesDefinitionOwnedFieldAliasesWithoutRawMap(): void
+	{
+		self::assertTrue(method_exists(CollectionInterface::class, 'fieldAliases'));
+		self::assertFalse(method_exists(CollectionInterface::class, 'getFieldAliases'));
+	}
+
 	public function testDomainCodeDoesNotTranslateStorageNames(): void
 	{
 		$root = dirname(__DIR__, 2) . '/src/';

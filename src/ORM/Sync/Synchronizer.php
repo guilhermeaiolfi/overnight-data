@@ -1031,7 +1031,8 @@ final class Synchronizer
 		array $props,
 	): array {
 		$baseSchema = $schema ?? $this->defaultSchemaFor($collection);
-		$pkColSet = array_flip(collectionPrimaryKey($collection));
+		$aliases = $collection->fieldAliases();
+		$pkColSet = array_flip($aliases->expandNames(collectionPrimaryKey($collection)));
 		$scalars = [];
 		$present = [];
 		$extraFields = [];
@@ -1041,7 +1042,7 @@ final class Synchronizer
 				if (! isset($pkColSet[$column])) {
 					$scalars[$column] = $value;
 				} elseif ($value !== null) {
-					$present[$column] = $value;
+					$present[$aliases->canonical($column)] = $value;
 				}
 			}
 		}
@@ -1049,7 +1050,7 @@ final class Synchronizer
 		// An assigned identity requires explicit lifecycle intent.
 		$pkNames = $pkColSet === [] ? [] : $collection->getPrimaryKey();
 		foreach ($pkNames as $fieldName) {
-			foreach ($collection->getFieldAliases()[$fieldName] ?? [$fieldName] as $alias) {
+			foreach ($aliases->group($fieldName) as $alias) {
 				if (isset($props[$alias])) {
 					$present[$fieldName] = $props[$alias];
 				}

@@ -9,6 +9,7 @@ use InvalidArgumentException;
 use function is_array;
 use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Collection\FieldAliases;
 use ON\Data\ORM\Write\Origin;
 
 /**
@@ -66,7 +67,7 @@ final class FieldValues
 		if (array_key_exists($field, $this->values)) {
 			return $field;
 		}
-		foreach ($this->collection?->getFieldAliases()[$field] ?? [] as $alias) {
+		foreach ($this->collection?->fieldAliases()->group($field) ?? [] as $alias) {
 			if (array_key_exists($alias, $this->values)) {
 				return $alias;
 			}
@@ -120,8 +121,7 @@ final class FieldValues
 			throw new InvalidArgumentException("Unknown field '{$this->collection->getName()}.{$field}'.");
 		}
 		$assigned = $this->assignedName($field);
-		if ($assigned !== $field && $this->values[$assigned] !== $value
-			&& ! (is_object($value) && is_object($this->values[$assigned]) && $this->values[$assigned] == $value)) {
+		if ($assigned !== $field && ! FieldAliases::valuesEqual($this->values[$assigned], $value)) {
 			throw new InvalidArgumentException("Conflicting aliases '{$assigned}' and '{$field}'.");
 		}
 		$this->values[$field] = $value;

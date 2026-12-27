@@ -11,7 +11,6 @@ use ON\Data\Mapper\Representation\RepresentationInterface;
 use ON\Data\Mapper\Representation\StorageRepresentation;
 use ON\Data\Mapper\Resolution\LeafNodeResolution;
 use function ON\Data\ORM\Support\collectionFieldColumn;
-use function ON\Data\Record\expandFieldAliases;
 
 /** @internal Converts values at the database boundary between logical PHP fields and physical storage rows. */
 final readonly class StorageValues
@@ -26,7 +25,7 @@ final readonly class StorageValues
 	 */
 	public function encode(CollectionInterface $collection, array $values): array
 	{
-		expandFieldAliases($collection, $values);
+		$collection->fieldAliases()->expandValues($values);
 		$columns = [];
 		foreach ($values as $name => $value) {
 			$columns[collectionFieldColumn($collection, $name)] = $value;

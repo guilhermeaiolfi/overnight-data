@@ -210,9 +210,10 @@ final class RecordStore implements RecordIndexInterface
 					}
 					$this->journal?->remember($record);
 					// A tupla antiga deixou de fazer parte do recorte. Não inferir DELETE.
+					$aliases = $collection->fieldAliases();
 					if ($collection->hasPrimaryKey() && array_diff(
-						self::canonicalFields($collection, $fields),
-						self::canonicalFields($collection, $collection->getPrimaryKey()),
+						$aliases->canonicalTuple($fields),
+						$aliases->canonicalTuple($collection->getPrimaryKey()),
 					) === []) {
 						$this->evict($record);
 					} else {
@@ -285,7 +286,7 @@ final class RecordStore implements RecordIndexInterface
 		if ($targetRecord !== null && $targetRecord->collection !== $collection) {
 			throw new LogicException('Target record belongs to another collection.');
 		}
-		$expanded = expandFieldAliases($collection, $confirmedFields);
+		$expanded = $collection->fieldAliases()->expandValues($confirmedFields);
 		$this->seedDeclaredIndexes($collection);
 		$keys = self::uniqueEntries($collection, $expanded);
 		$matched = $this->findByAnyUniqueKey($collection, $keys);
@@ -367,7 +368,7 @@ final class RecordStore implements RecordIndexInterface
 	 */
 	public function findMatchingUnique(CollectionInterface $collection, array $fieldMap): ?Record
 	{
-		return $this->findByAnyUniqueKey($collection, self::uniqueEntries($collection, expandFieldAliases($collection, $fieldMap)));
+		return $this->findByAnyUniqueKey($collection, self::uniqueEntries($collection, $collection->fieldAliases()->expandValues($fieldMap)));
 	}
 
 	public function followPath(Record $owner, array $links): array
@@ -425,7 +426,7 @@ final class RecordStore implements RecordIndexInterface
 				}
 				$ordered = $tuple;
 				if ($right !== $key) {
-					$values ??= expandFieldAliases($link->target, array_combine($right, $tuple));
+					$values ??= $link->target->fieldAliases()->expandValues(array_combine($right, $tuple));
 					$ordered = extractKeyTuple($key, $values);
 					if ($ordered === null) {
 						continue;
@@ -610,23 +611,7 @@ final class RecordStore implements RecordIndexInterface
 	/** @param list<string> $fields */
 	private static function fieldSpec(CollectionInterface $collection, array $fields): string
 	{
-		return specKey(self::canonicalFields($collection, $fields));
-	}
-
-	/**
-	 * @param list<string> $fields
-	 * @return list<string>
-	 */
-	private static function canonicalFields(CollectionInterface $collection, array $fields): array
-	{
-		$aliases = $collection->getFieldAliases();
-		if ($aliases !== []) {
-			foreach ($fields as $i => $name) {
-				$fields[$i] = $aliases[$name][0] ?? $name;
-			}
-		}
-
-		return $fields;
+		return specKey($collection->fieldAliases()->canonicalTuple($fields));
 	}
 
 	private function seedDeclaredIndexes(CollectionInterface $collection): void

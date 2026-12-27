@@ -28,7 +28,6 @@ use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\ORM\Write\RelationLink;
 use ON\Data\ORM\Write\RelationReplace;
-use function ON\Data\Record\expandFieldAliases;
 use function ON\Data\Record\extractKeyTuple;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
@@ -230,7 +229,7 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 	/** A single observed match cannot establish uniqueness, especially on a page. */
 	private function identifiesMembership(CollectionInterface $through, array $join): bool
 	{
-		$fields = array_keys(expandFieldAliases($through, $join));
+		$fields = $through->fieldAliases()->expandNames(array_keys($join));
 		foreach ($through->getUniqueKeys() as $key) {
 			if (array_diff($key, $fields) === []) {
 				return true;

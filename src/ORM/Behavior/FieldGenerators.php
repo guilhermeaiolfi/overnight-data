@@ -19,7 +19,6 @@ use ON\Data\ORM\Support\FieldValues;
 use function ON\Data\ORM\Support\readWorkingValue;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\Origin;
-use function ON\Data\Record\expandFieldAliases;
 use ON\Data\Record\ValueRef;
 use RuntimeException;
 
@@ -152,7 +151,7 @@ final class FieldGenerators
 		Enrichment $scope,
 		array $workingValues,
 	): bool {
-		$changes = expandFieldAliases($this->collection, $payload->all());
+		$changes = $this->collection->fieldAliases()->expandValues($payload->all());
 		if ($this->when === When::INSERT && (isset($changes[$name]) || isset($cmd->authorizedValues()[$name]))) {
 			unset($this->pending[$name]);
 

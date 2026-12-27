@@ -12,6 +12,7 @@ use function is_array;
 use function is_object;
 use function json_encode;
 use const JSON_THROW_ON_ERROR;
+use ON\Data\Definition\Collection\FieldAliases;
 use ON\Data\Key;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\ORM\Persistence\Session;
@@ -217,10 +218,9 @@ final readonly class WritableProjectionHydrator
 	{
 		$id = spl_object_id($record);
 		$name = $field->getFieldName();
-		$key = $record->collection->getFieldAliases()[$name][0] ?? $name;
+		$key = $record->collection->fieldAliases()->canonical($name);
 		$previous = $seen[$id][$key] ?? null;
-		if ($previous !== null && $previous['value'] !== $value
-			&& ! (is_object($previous['value']) && is_object($value) && $previous['value'] == $value)) {
+		if ($previous !== null && ! FieldAliases::valuesEqual($previous['value'], $value)) {
 			throw new RuntimeException(sprintf(
 				"Projection aliases '%s' and '%s' disagree on field '%s' of '%s'.",
 				$previous['path'],

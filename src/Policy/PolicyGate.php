@@ -47,9 +47,9 @@ final readonly class PolicyGate
 		if ($context->data !== []) {
 			$writable = $policy->writableFields($context);
 			if (! in_array('*', $writable, true)) {
-				$aliases = $context->collection->getFieldAliases();
+				$aliases = $context->collection->fieldAliases();
 				foreach ($context->data as $name => $_) {
-					if (array_diff($aliases[$name] ?? [$name], $writable) !== []) {
+					if (array_diff($aliases->group($name), $writable) !== []) {
 						return false;
 					}
 				}

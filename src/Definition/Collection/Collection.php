@@ -46,8 +46,7 @@ class Collection extends DefinitionNode implements CollectionInterface
 	/** @var array<string, string>|null Derived column->field index memoized for sealed collections only. */
 	private ?array $columnToField = null;
 
-	/** @var array<string, list<string>>|null */
-	private ?array $fieldAliases = null;
+	private ?FieldAliases $fieldAliases = null;
 
 	/** @var non-empty-list<string>|null */
 	private ?array $primaryKeyNames = null;
@@ -705,7 +704,7 @@ class Collection extends DefinitionNode implements CollectionInterface
 		return $columns;
 	}
 
-	public function getFieldAliases(): array
+	public function fieldAliases(): FieldAliases
 	{
 		$this->indexColumns();
 
@@ -736,26 +735,36 @@ class Collection extends DefinitionNode implements CollectionInterface
 				$index[$column] = (string) $name;
 			}
 		}
+		$primary = $this->hasPrimaryKey() ? array_flip($this->getPrimaryKey()) : [];
 		$aliases = [];
 		foreach ($groups as $names) {
+			foreach ($names as $i => $name) {
+				if (isset($primary[$name]) && $i > 0) {
+					unset($names[$i]);
+					array_unshift($names, $name);
+
+					break;
+				}
+			}
+			$names = array_values($names);
 			foreach ($names as $name) {
 				$aliases[$name] = $names;
 			}
 		}
 		$this->columnToField = $index;
-		$this->fieldAliases = $aliases;
+		$this->fieldAliases = new FieldAliases($this->getName(), $aliases);
 	}
 
 	public function mapRowFromColumns(array $row): array
 	{
 		$mapped = [];
+		$aliases = $this->fieldAliases();
 		foreach ($row as $column => $value) {
 			$name = $this->getFieldNameByColumn((string) $column);
 			if ($name === null) {
 				continue;
 			}
-			$mapped[$name] = $value;
-			foreach ($this->fieldAliases[$name] ?? [] as $alias) {
+			foreach ($aliases->group($name) as $alias) {
 				$mapped[$alias] = $value;
 			}
 		}

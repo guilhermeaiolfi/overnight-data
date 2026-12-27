@@ -22,7 +22,6 @@ use ON\Data\ORM\Write\Origin;
 use ON\Data\ORM\Write\RelationLink;
 use ON\Data\ORM\Write\RelationReplace;
 use ON\Data\Query\Condition\ConditionTag;
-use function ON\Data\Record\expandFieldAliases;
 use ON\Data\Record\Record;
 use ON\Data\Record\ValueRef;
 use ON\Database\Query\Condition\ConditionInterface;
@@ -377,7 +376,7 @@ final class Command
 	 */
 	public function authorizedValues(): array
 	{
-		return expandFieldAliases($this->collection(), $this->authorizedValues);
+		return $this->collection()->fieldAliases()->expandValues($this->authorizedValues);
 	}
 
 	public function isFrozen(): bool
