@@ -9,14 +9,10 @@ use BackedEnum;
 use Countable;
 use InvalidArgumentException;
 use IteratorAggregate;
-use ON\Data\Mapper\Support\ArrayPathExpander;
 use ON\Data\Query\Expression\AliasedExpression;
 use ON\Data\Query\Expression\DeferredRef;
 use ON\Data\Query\Expression\StarExpression;
 use ON\Data\Query\Expression\ValueExpressionInterface;
-use ON\Data\Query\Relation\RelationRef;
-use ON\Data\Query\Schema\ProjectionAliases;
-use ON\Data\Query\SelectQuery;
 use ON\Data\Query\SourceMap;
 use ON\Data\Query\Tag\QueryTags;
 use ON\Data\Schema\ComputedNode;
@@ -211,21 +207,16 @@ final class SelectionList implements IteratorAggregate, Countable
 		$this->rebuildNamedExpressions();
 	}
 
-	/**
-	 * @internal
-	 * @return array<string, non-empty-list<string>>
-	 */
-	public function dottedAliases(): array
+	/** @internal */
+	public function hasDottedAliases(): bool
 	{
-		$paths = [];
 		foreach ($this->namedExpressions as $expression) {
 			if ($expression->isPath()) {
-				$name = $expression->getAlias();
-				$paths[$name] = ArrayPathExpander::parseSegments($name);
+				return true;
 			}
 		}
 
-		return $paths;
+		return false;
 	}
 
 	public function hasTag(BackedEnum|string $pattern): bool
@@ -299,21 +290,12 @@ final class SelectionList implements IteratorAggregate, Countable
 		return $projected;
 	}
 
-	/**
-	 * @internal Rebind every reference for inspection, even when the shape is shared.
-	 * @return list<SelectionItem> Relation aliases to apply after copying child selections.
-	 */
-	public function rebindFrom(self $original, SourceMap $sources, SelectQuery|RelationRef|null $level = null): array
+	/** @internal Rebind every reference for inspection, even when the shape is shared. */
+	public function rebindFrom(self $original, SourceMap $sources): void
 	{
 		$this->clear();
-		$aliases = [];
 
 		foreach ($original->entries as $entry) {
-			if ($level !== null && ProjectionAliases::targetsRelation($level, $entry)) {
-				$aliases[] = $entry;
-
-				continue;
-			}
 			$this->add(
 				$entry->getProjectedExpression($sources),
 				tags: $entry->getTagSet(),
@@ -322,11 +304,9 @@ final class SelectionList implements IteratorAggregate, Countable
 		}
 
 		$projection = $original->resolvedProjection();
-		if ($aliases === [] && $projection !== null && $projection->getExpressions() === []) {
+		if ($projection !== null && $projection->getExpressions() === []) {
 			$this->bindProjection($projection);
 		}
-
-		return $aliases;
 	}
 
 	/**

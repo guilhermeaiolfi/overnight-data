@@ -168,7 +168,9 @@ final class QueryRepresentationSchemaCompiler
 
 			if ($expression instanceof StarExpression) {
 				if ($expression->getSource() === $level) {
-					$this->addStarFields($schema, SchemaFields::defaultFields($collection, $relation));
+					foreach (SchemaFields::defaultFields($collection, $relation) as $field) {
+						$this->insertField($schema, $field);
+					}
 				}
 
 				continue;
@@ -181,11 +183,7 @@ final class QueryRepresentationSchemaCompiler
 			$ref = $selection->getFieldRef();
 			// Manual joins have no record path. Their values are read-only expressions.
 			if ($ref !== null && ! $ref->getSource() instanceof Join) {
-				$field = $this->fieldFromFieldRef($schema, $level, $ref, $path);
-				if ($segments === null && $this->matchesExistingFlatField($schema, $field)) {
-					continue;
-				}
-				$schema->insert($field, $segments);
+				$this->insertField($schema, $this->fieldFromFieldRef($schema, $level, $ref, $path), $segments);
 
 				continue;
 			}
@@ -225,32 +223,20 @@ final class QueryRepresentationSchemaCompiler
 		return $paths;
 	}
 
-	/**
-	 * @param list<FieldNode> $fields
-	 */
-	private function addStarFields(RepresentationSchema $schema, array $fields): void
+	/** @param non-empty-list<string>|null $segments */
+	private function insertField(RepresentationSchema $schema, FieldNode $field, ?array $segments = null): void
 	{
-		foreach ($fields as $field) {
-			if ($this->matchesExistingFlatField($schema, $field)) {
-				continue;
+		if ($segments === null && ! isset($schema->getGroupedPaths()[$field->getPath()])) {
+			$existing = $schema->getBindings()[$field->getPath()] ?? null;
+			if ($existing instanceof FieldNode
+				&& $existing->getCollection() === $field->getCollection()
+				&& $existing->getSourcePath() === $field->getSourcePath()
+				&& $existing->getFieldName() === $field->getFieldName()) {
+				return;
 			}
-
-			$schema->insert($field);
 		}
-	}
 
-	private function matchesExistingFlatField(RepresentationSchema $schema, FieldNode $field): bool
-	{
-		$path = $field->getPath();
-		if (isset($schema->getGroupedPaths()[$path])) {
-			return false;
-		}
-		$existing = $schema->getBindings()[$path] ?? null;
-
-		return $existing instanceof FieldNode
-			&& $existing->getCollection() === $field->getCollection()
-			&& $existing->getSourcePath() === $field->getSourcePath()
-			&& $existing->getFieldName() === $field->getFieldName();
+		$schema->insert($field, $segments);
 	}
 
 	private function fieldFromFieldRef(

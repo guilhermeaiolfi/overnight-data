@@ -976,6 +976,107 @@ final class RelationFieldTest extends TestCase
 		$exprConflict->projection();
 	}
 
+	public function testCopyKeepsAliasesEditableAndAllowsLateRelationAliasingIndependently(): void
+	{
+		[, $session, , $registry] = $this->fixture();
+		$query = $session->query($registry->getCollection('posts'));
+		$query->select('id');
+		$query->selectTagged('ui.code', $query->authorId->as('writer.code'));
+
+		$copy = $query->copy();
+		$copy->relation('author', 'writer')->select('name');
+
+		self::assertFalse($query->projection()->hasRelation('writer'));
+		self::assertTrue($copy->projection()->hasRelation('writer'));
+		self::assertSame(['id' => 1, 'writer' => ['code' => 20]], $query->fetchOne(1));
+		self::assertSame(['id' => 1, 'writer' => ['name' => 'Ada', 'code' => 20]], $copy->fetchOne(1));
+		self::assertCount(1, $query->getSelections()->getByTag('ui.code'));
+
+		$copy->getSelections()->removeByTag('ui.code');
+		self::assertSame(['id' => 1, 'writer' => ['name' => 'Ada']], $copy->fetchOne(1));
+		self::assertSame(['id' => 1, 'writer' => ['code' => 20]], $query->fetchOne(1));
+	}
+
+	public function testAuthorizedFetchWithCountsIsolatesJoinedLoaderAndRoutedAliases(): void
+	{
+		$pdo = new class ('sqlite::memory:') extends PDO {
+			/** @var list<string> */
+			public array $statements = [];
+
+			public function prepare(string $query, array $options = []): PDOStatement|false
+			{
+				$this->statements[] = $query;
+
+				return parent::prepare($query, $options);
+			}
+		};
+		$db = Database::fromPdo($pdo);
+		$this->fixture(db: $db);
+		$defs = new Definitions();
+		$posts = $defs->collection('posts')->primaryKey('id')->policy(AllowAllPolicy::class);
+		$posts->field('id', 'int');
+		$posts->field('authorId', 'int')->column('author_id');
+		$authors = $defs->collection('authors')->primaryKey('id')->policy(AllowAllPolicy::class);
+		$authors->field('id', 'int');
+		$authors->field('name', 'string');
+		$posts->belongsTo('author', 'authors')->innerKey('authorId')->outerKey('id');
+		$registry = $defs->build();
+
+		$query = DataRuntime::fromDatabase($db)->forUser('editor')->query($registry->getCollection('posts'));
+		$query->select('id', $query->authorId->as('author.code'))->orderBy($query->id->asc())->limit(1);
+		$query->author->join()->select('name');
+
+		$pdo->statements = [];
+		$result = $query->fetchWithCounts();
+		self::assertSame(3, $result['counts']['total']);
+		self::assertSame([
+			['id' => 1, 'author' => ['name' => 'Ada', 'code' => 20]],
+		], $result['rows']);
+		self::assertCount(2, $pdo->statements);
+		self::assertStringContainsString('JOIN', $pdo->statements[0]);
+		self::assertStringNotContainsString('JOIN', $pdo->statements[1]);
+		self::assertSame([], $query->getJoins());
+		self::assertSame(3, $query->count());
+	}
+
+	public function testRoutedForeignKeyAuthorizesAgainstTargetKeyWhenSourceForeignKeyIsDenied(): void
+	{
+		[, , $db] = $this->fixture();
+		$defs = new Definitions();
+		$posts = $defs->collection('posts')->primaryKey('id')->policy(PostIdOnlyPolicy::class);
+		$posts->field('id', 'int');
+		$posts->field('authorId', 'int')->column('author_id');
+		$authors = $defs->collection('authors')->primaryKey('id')->policy(AuthorIdOnlyPolicy::class);
+		$authors->field('id', 'int');
+		$authors->field('name', 'string');
+		$posts->belongsTo('author', 'authors')->innerKey('authorId')->outerKey('id');
+		$registry = $defs->build();
+
+		$runtime = DataRuntime::fromDatabase($db)->forUser('reader');
+		$routed = $runtime->query($registry->getCollection('posts'));
+		$routed->select('id', $routed->authorId->as('author.code'));
+		self::assertSame(['id' => 1, 'author' => ['code' => 20]], $routed->fetchOne(1));
+		self::assertSame(3, $routed->count());
+
+		$direct = $runtime->query($registry->getCollection('posts'));
+		$direct->select('id', 'authorId');
+		$this->expectException(AccessDeniedException::class);
+		$direct->fetchOne(1);
+	}
+
+	public function testDerivedQueryKeepsDottedAliasesFlat(): void
+	{
+		[, , $db, $registry] = $this->fixture();
+		$runtime = DataRuntime::fromDatabase($db);
+		$posts = $registry->getCollection('posts');
+
+		$inner = $runtime->query($posts);
+		$inner->select($inner->id, $inner->authorId->as('author.code'))->orderBy($inner->id->asc());
+		$outer = $runtime->query($inner->as('sub'));
+
+		self::assertSame(['id' => 1, 'author.code' => 20], $outer->fetchOne());
+	}
+
 	public function testUnexposedFieldIsUnavailable(): void
 	{
 		[$query] = $this->fixture();
@@ -1154,6 +1255,42 @@ final class DeliveredProductsRelation extends AbstractRelation implements Relati
 			RelationCardinality::MANY,
 			ReferenceSide::TARGET,
 		);
+	}
+}
+
+final class PostIdOnlyPolicy extends AbstractPolicy
+{
+	public function get(OperationContext $context): bool
+	{
+		return true;
+	}
+
+	public function list(OperationContext $context): bool
+	{
+		return true;
+	}
+
+	public function readableFields(OperationContext $context): array
+	{
+		return ['id', 'author'];
+	}
+}
+
+final class AuthorIdOnlyPolicy extends AbstractPolicy
+{
+	public function get(OperationContext $context): bool
+	{
+		return true;
+	}
+
+	public function list(OperationContext $context): bool
+	{
+		return true;
+	}
+
+	public function readableFields(OperationContext $context): array
+	{
+		return ['id'];
 	}
 }
 

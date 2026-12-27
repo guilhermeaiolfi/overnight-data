@@ -113,7 +113,6 @@ final class SelectQuery implements QuerySourceInterface
 	private ?WritableQuerySession $writableSession = null;
 
 	private ?RepresentationSchema $fetchSchema = null;
-	private bool $projectionSnapshot = false;
 
 	private ScopeContext $scopeContext;
 
@@ -176,7 +175,7 @@ final class SelectQuery implements QuerySourceInterface
 	{
 		assert($this->execution !== null);
 		$access = new ReadOperation($this->execution);
-		$query = $this->copyQuery(SourceMap::inspecting($access->field(...), $access->query(...)), true);
+		$query = $this->projectionSource()->rebind(SourceMap::inspecting($access->field(...), $access->query(...)));
 
 		return $access->run($query, $action, $key, $this->permission, function (ScopeContext $scopes, array $parts) use ($query, $fetch) {
 			foreach ($parts as $part) {
@@ -420,11 +419,6 @@ final class SelectQuery implements QuerySourceInterface
 	 */
 	public function rebind(SourceMap $sources): self
 	{
-		return $this->copyQuery($sources, false);
-	}
-
-	private function copyQuery(SourceMap $sources, bool $project): self
-	{
 		$sources = $sources->enterQuery($this);
 		$ancestor = $sources->remap($this);
 		if ($sources->isInspecting() && $ancestor instanceof self && $ancestor !== $this) {
@@ -451,7 +445,7 @@ final class SelectQuery implements QuerySourceInterface
 			$map = $map->with($join, $copiedJoin);
 		}
 
-		$aliases = $copy->selections->rebindFrom($this->selections, $map, $project && ! $this->isDerivedSource() ? $this : null);
+		$copy->selections->rebindFrom($this->selections, $map);
 		$copy->conditions->clear();
 		$correlation = $this->correlation === null ? null : $map->remap($this->correlation);
 		foreach ($this->conditions->getItems() as $item) {
@@ -481,12 +475,9 @@ final class SelectQuery implements QuerySourceInterface
 		);
 		$copy->sorts = array_map(static fn (Sort $sort): Sort => $sort->rebind($map), $this->sorts);
 
-		// Route aliases only after user selections and late relation aliases are in place.
-		$copy->projectionSnapshot = $project;
 		foreach ($this->relationRefs as $relation) {
-			$relation->rebind($map, $project);
+			$relation->rebind($map);
 		}
-		ProjectionAliases::apply($copy, $aliases, $map);
 
 		$copy->limit = $this->limit;
 		$copy->offset = $this->offset;
@@ -649,9 +640,14 @@ final class SelectQuery implements QuerySourceInterface
 	/** @internal Preserve editable selections when compiling outside a fetch. */
 	public function projectionSource(): self
 	{
-		return $this->projectionSnapshot || $this->isDerivedSource() || ! ProjectionAliases::needsRouting($this)
-			? $this
-			: $this->copyQuery(SourceMap::empty(), true);
+		if ($this->isDerivedSource() || ! ProjectionAliases::needsRouting($this)) {
+			return $this;
+		}
+
+		$copy = $this->copy();
+		ProjectionAliases::resolve($copy);
+
+		return $copy;
 	}
 
 	/**
@@ -832,7 +828,7 @@ final class SelectQuery implements QuerySourceInterface
 	public function fetchAll(): array
 	{
 		if ($this->requiresOperation()) {
-			return $this->execute(Action::List, null, static fn (self $query) => $query->fetchAll());
+			return $this->execute(Action::List, null, fn (self $query) => $this->fetchRows($query, single: false));
 		}
 
 		return $this->fetchRows($this->fetchQuery(), single: false);
@@ -944,11 +940,11 @@ final class SelectQuery implements QuerySourceInterface
 		$session = $query->writableSession;
 		$schema = $session?->prepare($query);
 		$schema?->assertWritable();
-		if ($schema === null && ! $query->isDerivedSource() && $query->needsRowAssemble()) {
+		if ($schema === null && ! $query->isDerivedSource() && ($query->needsRowAssemble() || $query->selections->hasDottedAliases())) {
 			$schema = $query->projection();
 		}
 		$this->fetchSchema = $query->fetchSchema = $schema;
-		$runtime = $query->createLoadRuntime($store);
+		$runtime = $query->createLoadRuntime($store, $schema);
 
 		$roots = $session === null ? null : [];
 
@@ -1104,17 +1100,30 @@ final class SelectQuery implements QuerySourceInterface
 	public function iterate(): iterable
 	{
 		if ($this->requiresOperation()) {
-			return $this->execute(Action::List, null, static fn (self $query) => $query->iterate());
+			return $this->execute(Action::List, null, fn (self $query) => $this->iteratePrepared($query));
 		}
 		if ($this->writableSession !== null) {
 			throw ObjectExportException::writableIterationUnsupported();
 		}
 
-		$executionQuery = $this->fetchQuery();
+		return $this->iteratePrepared($this->fetchQuery());
+	}
+
+	/**
+	 * @return iterable<array<string, mixed>|object>
+	 */
+	private function iteratePrepared(self $executionQuery): iterable
+	{
+		if ($executionQuery->writableSession !== null) {
+			throw ObjectExportException::writableIterationUnsupported();
+		}
 		if ($executionQuery->needsRowAssemble()) {
 			throw RelationSelectionException::iterateNotSupported();
 		}
-		$rows = $executionQuery->createLoadRuntime()->iterate();
+		$schema = ! $executionQuery->isDerivedSource() && $executionQuery->selections->hasDottedAliases()
+			? $executionQuery->projection()
+			: null;
+		$rows = $executionQuery->createLoadRuntime(schema: $schema)->iterate();
 
 		if ($executionQuery->resultClass === null) {
 			return $rows;
@@ -1129,30 +1138,30 @@ final class SelectQuery implements QuerySourceInterface
 	 */
 	private function fetchQuery(bool $forceCopy = false): self
 	{
-		if ($this->projectionSnapshot && ! $forceCopy) {
-			return $this;
-		}
+		$needsRouting = ! $this->isDerivedSource() && ProjectionAliases::needsRouting($this);
 
 		if (
 			$forceCopy
+			|| $needsRouting
 			|| $this->writableSession !== null
 			|| $this->relationRefs !== []
 			|| $this->joins !== []
 			|| $this->needsRowAssemble()
 			|| ! $this->scopeContext->isEmpty()
-			|| (! $this->isDerivedSource() && $this->selections->dottedAliases() !== [])
 		) {
-			return $this->copyQuery(SourceMap::empty(), true);
+			$copy = $this->copy();
+			if ($needsRouting) {
+				ProjectionAliases::resolve($copy);
+			}
+
+			return $copy;
 		}
 
 		return $this;
 	}
 
-	private function createLoadRuntime(?RecordStore $store = null): LoadRuntime
+	private function createLoadRuntime(?RecordStore $store = null, ?RepresentationSchema $schema = null): LoadRuntime
 	{
-		if (! $this->isDerivedSource() && $this->fetchSchema === null && $this->selections->dottedAliases() !== []) {
-			$this->fetchSchema = $this->projection();
-		}
 		// Related stars need the same joined source as scalar fields. Resolve on
 		// the execution copy only, after access checks and schema compilation.
 		$items = [];
@@ -1181,7 +1190,7 @@ final class SelectQuery implements QuerySourceInterface
 		return new LoadRuntime(
 			$this,
 			$executor,
-			$this->fetchSchema,
+			$schema ?? $this->fetchSchema,
 			$store,
 		);
 	}

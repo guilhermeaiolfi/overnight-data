@@ -28,7 +28,6 @@ use ON\Data\Query\Expression\ValueExpressionInterface;
 use ON\Data\Query\QuerySourceInterface;
 use ON\Data\Query\Relation\Loader\LoaderInterface;
 use ON\Data\Query\Relation\Loader\SqlLoaderInterface;
-use ON\Data\Query\Schema\ProjectionAliases;
 use ON\Data\Query\Selection\SelectionList;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Query\Sort\Sort;
@@ -292,7 +291,7 @@ final class RelationRef implements QuerySourceInterface
 		$this->joinedSource = $source;
 	}
 
-	public function rebind(SourceMap $sources, bool $project = false): self
+	public function rebind(SourceMap $sources): self
 	{
 		$target = $sources->remap($this);
 
@@ -312,36 +311,26 @@ final class RelationRef implements QuerySourceInterface
 		}
 
 		$target->targetAccess = $this->targetAccess;
-		$target->visible($this->visible);
+		$target->visible = $this->visible;
 
-		$aliases = $target->selections->rebindFrom($this->selections, $sources, $project ? $this : null);
+		$target->selections->rebindFrom($this->selections, $sources);
 		$target->selected = $this->selected;
 
 		$target->conditions->clear();
 		foreach ($this->conditions->rebind($sources)->getItems() as $item) {
 			$target->conditions->addItem($item);
 		}
-		$target->setSorts(array_map(
+		$target->sorts = array_map(
 			static fn (Sort $sort): Sort => $sort->rebind($sources),
 			$this->sorts
-		));
-
-		if ($this->strategy !== null) {
-			$target->strategy($this->strategy);
-		}
-
-		if ($this->limit !== null) {
-			$target->limit($this->limit);
-		}
-
-		if ($this->offset !== null) {
-			$target->offset($this->offset);
-		}
+		);
+		$target->strategy = $this->strategy;
+		$target->limit = $this->limit;
+		$target->offset = $this->offset;
 
 		foreach ($this->relationRefs as $relation) {
-			$relation->rebind($sources, $project);
+			$relation->rebind($sources);
 		}
-		ProjectionAliases::apply($target, $aliases, $sources);
 
 		return $target;
 	}
@@ -712,6 +701,9 @@ final class RelationRef implements QuerySourceInterface
 	public function clearSelection(): void
 	{
 		$this->selected = false;
+		$this->strategy = null;
+		$this->limit = null;
+		$this->offset = null;
 		$this->selections->setDefault($this->all());
 
 		foreach ($this->relationRefs as $relation) {

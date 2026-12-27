@@ -13,15 +13,14 @@ use ON\Data\Query\Expression\FieldRef;
 use ON\Data\Query\Relation\RelationRef;
 use ON\Data\Query\Selection\SelectionItem;
 use ON\Data\Query\SelectQuery;
-use ON\Data\Query\SourceMap;
 
-/** @internal Resolve public aliases on a snapshot before authorization and load planning. */
+/** @internal Resolve relation-targeted public aliases on a prepared copy before authorization and compilation. */
 final class ProjectionAliases
 {
 	public static function needsRouting(SelectQuery|RelationRef $level): bool
 	{
-		foreach ($level->getSelections()->dottedAliases() as [$name]) {
-			if (self::hasRelation($level, $name)) {
+		foreach ($level->getSelections()->getAll() as $item) {
+			if (self::targetsRelation($level, $item)) {
 				return true;
 			}
 		}
@@ -34,7 +33,36 @@ final class ProjectionAliases
 		return false;
 	}
 
-	public static function targetsRelation(SelectQuery|RelationRef $level, SelectionItem $item): bool
+	public static function resolve(SelectQuery|RelationRef $level): void
+	{
+		$selections = $level->getSelections();
+		$routed = [];
+		$kept = [];
+
+		foreach ($selections->getAll() as $item) {
+			if (self::targetsRelation($level, $item)) {
+				$routed[] = $item;
+			} else {
+				$kept[] = $item;
+			}
+		}
+
+		if ($routed !== []) {
+			$selections->clear();
+			foreach ($kept as $item) {
+				$selections->addItem($item);
+			}
+			foreach ($routed as $item) {
+				self::routeItem($level, $item);
+			}
+		}
+
+		foreach ($level->getRelationRefs() as $child) {
+			self::resolve($child);
+		}
+	}
+
+	private static function targetsRelation(SelectQuery|RelationRef $level, SelectionItem $item): bool
 	{
 		$expression = $item->getExpression();
 		if (! $expression instanceof AliasedExpression || ! $expression->isPath()) {
@@ -55,31 +83,28 @@ final class ProjectionAliases
 		return $member instanceof ResolvedMember && $member->member instanceof RelationInterface;
 	}
 
-	/** @param list<SelectionItem> $items */
-	public static function apply(SelectQuery|RelationRef $target, array $items, SourceMap $sources): void
+	private static function routeItem(SelectQuery|RelationRef $target, SelectionItem $item): void
 	{
-		foreach ($items as $item) {
-			$level = $target;
-			$alias = $tail = $item->getSelectionKey();
-			$field = $item->getFieldRef()?->rebind($sources->withoutFieldInspection());
-			do {
-				[$name, $tail] = explode('.', $tail, 2);
-				$child = $level->findRelationRef($name) ?? $level->relation($name);
-				if ($field instanceof FieldRef && $field->getSource() === $level) {
-					$field = self::relatedKey($child, $field);
-				}
-				$source = $field instanceof FieldRef ? $field->getSource() : null;
-				if (! $source instanceof RelationRef || ($source !== $child && ! $source->isUnder($child))) {
-					throw new RelationSelectionException("Selection '{$alias}' conflicts with relation '{$name}'. Select a field of that relation or its foreign key.");
-				}
-				$child->getSelections()->clearDefault();
-				$child->load();
-				$level = $child;
-			} while (str_contains($tail, '.') && self::hasRelation($level, explode('.', $tail, 2)[0]));
+		$level = $target;
+		$alias = $tail = $item->getSelectionKey();
+		$field = $item->getFieldRef();
+		do {
+			[$name, $tail] = explode('.', $tail, 2);
+			$child = $level->findRelationRef($name) ?? $level->relation($name);
+			if ($field instanceof FieldRef && $field->getSource() === $level) {
+				$field = self::relatedKey($child, $field);
+			}
+			$source = $field instanceof FieldRef ? $field->getSource() : null;
+			if (! $source instanceof RelationRef || ($source !== $child && ! $source->isUnder($child))) {
+				throw new RelationSelectionException("Selection '{$alias}' conflicts with relation '{$name}'. Select a field of that relation or its foreign key.");
+			}
+			$child->getSelections()->clearDefault();
+			$child->load();
+			$level = $child;
+		} while (str_contains($tail, '.') && self::hasRelation($level, explode('.', $tail, 2)[0]));
 
-			assert($field instanceof FieldRef);
-			$level->getSelections()->addItem($item->withExpression($field->rebind($sources)->as($tail)));
-		}
+		assert($field instanceof FieldRef);
+		$level->getSelections()->addItem($item->withExpression($field->as($tail)));
 	}
 
 	private static function relatedKey(RelationRef $child, FieldRef $field): ?FieldRef
