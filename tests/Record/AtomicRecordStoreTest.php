@@ -299,4 +299,131 @@ final class AtomicRecordStoreTest extends TestCase
 		$this->expectExceptionMessage('Cannot flush');
 		$store->atomic(fn () => $store->isolateUnpublishedWrites(static fn () => null));
 	}
+
+	public function testChildSuccessFollowedByParentFailureRewindsBothScopes(): void
+	{
+		$definitions = new Definitions();
+		$items = $definitions->collection('items')->primaryKey('id')->unique('code');
+		$items->field('id', 'int');
+		$items->field('owner', 'int');
+		$items->field('code', 'string');
+		$items = $definitions->build()->getCollection('items');
+
+		$store = new RecordStore();
+		$existing = $store->ingest($items, ['id' => 1, 'owner' => 7, 'code' => 'a']);
+		$store->markCoverage($items, ['owner'], [7], Coverage::Partial);
+		$childCreated = null;
+
+		try {
+			$store->atomic(static function () use ($store, $items, &$childCreated): void {
+				// Child succeeds with both a brand-new record and an edit to an existing record.
+				$store->atomic(static function () use ($store, $items, &$childCreated): void {
+					$store->ingest($items, ['id' => 1, 'owner' => 8, 'code' => 'b']);
+					$childCreated = $store->ingest($items, ['id' => 2, 'owner' => 8, 'code' => 'c']);
+					$store->markCoverage($items, ['owner'], [8], Coverage::Full);
+				});
+
+				self::assertSame(8, $store->find($items->getKey(1))?->get('owner'));
+				self::assertSame($childCreated, $store->find($items->getKey(2)));
+				self::assertSame(Coverage::Full, $store->coverage($items, ['owner'], [8]));
+
+				throw new RuntimeException('Parent failed after child committed');
+			});
+			self::fail('Parent scope must roll back.');
+		} catch (RuntimeException $error) {
+			self::assertSame('Parent failed after child committed', $error->getMessage());
+		}
+
+		self::assertNotNull($childCreated);
+		self::assertSame([$existing], $store->recordsOf($items));
+		self::assertSame(7, $existing->get('owner'));
+		self::assertSame('a', $existing->get('code'));
+		self::assertSame($existing, $store->findUnique($items, ['code'], ['a']));
+		self::assertNull($store->findUnique($items, ['code'], ['b']));
+		self::assertNull($store->findUnique($items, ['code'], ['c']));
+		self::assertNull($store->find($items->getKey(2)));
+		self::assertSame([], $childCreated->fields());
+		self::assertFalse($childCreated->hasKey());
+		self::assertSame(Coverage::Partial, $store->coverage($items, ['owner'], [7]));
+		self::assertSame(Coverage::Unknown, $store->coverage($items, ['owner'], [8]));
+	}
+
+	public function testRepeatedSiblingScopesTakeIndependentSnapshots(): void
+	{
+		$definitions = new Definitions();
+		$items = $definitions->collection('items')->primaryKey('id');
+		$items->field('id', 'int');
+		$items->field('owner', 'int');
+		$items = $definitions->build()->getCollection('items');
+
+		$store = new RecordStore();
+		$row = $store->ingest($items, ['id' => 1, 'owner' => 10]);
+
+		$store->atomic(static function () use ($store, $items, $row): void {
+			// Sibling 1 succeeds: 10 -> 20
+			$store->atomic(static function () use ($store, $items): void {
+				$store->ingest($items, ['id' => 1, 'owner' => 20]);
+				$store->markCoverage($items, ['owner'], [20], Coverage::Full);
+			});
+			self::assertSame(20, $row->get('owner'));
+
+			// Sibling 2 aborts: 20 -> 30 must rewind to 20 (not 10)
+			try {
+				$store->atomic(static function () use ($store, $items): void {
+					$store->ingest($items, ['id' => 1, 'owner' => 30]);
+					$store->ingest($items, ['id' => 2, 'owner' => 30]);
+					$store->markCoverage($items, ['owner'], [20], Coverage::Partial);
+
+					throw new RuntimeException('sibling-2');
+				});
+			} catch (RuntimeException $error) {
+				self::assertSame('sibling-2', $error->getMessage());
+			}
+			self::assertSame(20, $row->get('owner'));
+			self::assertNull($store->find($items->getKey(2)));
+			self::assertSame(Coverage::Full, $store->coverage($items, ['owner'], [20]));
+
+			// Sibling 3 succeeds: 20 -> 40
+			$store->atomic(static function () use ($store, $items): void {
+				$store->ingest($items, ['id' => 1, 'owner' => 40]);
+				$store->ingest($items, ['id' => 3, 'owner' => 40]);
+			});
+			self::assertSame(40, $row->get('owner'));
+
+			// Sibling 4 aborts: 40 -> 50 must rewind to 40
+			try {
+				$store->atomic(static function () use ($store, $row): void {
+					$store->remove($row);
+
+					throw new RuntimeException('sibling-4');
+				});
+			} catch (RuntimeException $error) {
+				self::assertSame('sibling-4', $error->getMessage());
+			}
+			self::assertFalse($row->isDeleted());
+			self::assertSame(40, $row->get('owner'));
+			self::assertSame([$row], $store->findBy($items, ['id'], [1]));
+		});
+
+		self::assertSame(40, $row->get('owner'));
+		self::assertNotNull($store->find($items->getKey(3)));
+
+		// Sibling scopes inside a later aborted outer scope must rewind all the way to 40.
+		try {
+			$store->atomic(static function () use ($store, $items): void {
+				$store->atomic(static function () use ($store, $items): void {
+					$store->ingest($items, ['id' => 1, 'owner' => 60]);
+				});
+				$store->atomic(static function () use ($store, $items): void {
+					$store->ingest($items, ['id' => 1, 'owner' => 70]);
+				});
+
+				throw new RuntimeException('outer-abort');
+			});
+		} catch (RuntimeException $error) {
+			self::assertSame('outer-abort', $error->getMessage());
+		}
+
+		self::assertSame(40, $row->get('owner'));
+	}
 }

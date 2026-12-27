@@ -96,6 +96,26 @@ final class RecordStore implements RecordIndexInterface
 		}
 	}
 
+	/** @internal */
+	public function inAtomic(): bool
+	{
+		return $this->journal !== null;
+	}
+
+	/**
+	 * @internal Access the active atomic savepoint participant, or null outside atomic().
+	 *
+	 * @template T of object
+	 * @param Closure(): T $create
+	 * @param Closure(T, T): void $absorb
+	 * @param Closure(T): void $rollback
+	 * @return T|null
+	 */
+	public function savepoint(string $key, Closure $create, Closure $absorb, Closure $rollback): ?object
+	{
+		return $this->journal?->participant($key, $create, $absorb, $rollback);
+	}
+
 	/**
 	 * Roll back store mutations in place, including changes made by successful nested scopes.
 	 *

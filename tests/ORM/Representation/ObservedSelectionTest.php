@@ -351,6 +351,188 @@ final class ObservedSelectionTest extends TestCase
 		self::assertSame(['label' => 'mapped'], $session->representations->trackedOf($object)->fieldBaseline);
 	}
 
+	public function testOuterAtomicAbortDetachesTrackedQueryProjectionsAndAllowsRetry(): void
+	{
+		[$session, $posts, $images] = $this->fixture();
+		$query = $session->query($posts)->select('id');
+		$query->images->select('id', 'caption')->orderBy($query->images->id->asc());
+		$query->to(stdClass::class)->writable($session);
+
+		$dto = null;
+		$child = null;
+
+		try {
+			$session->records()->atomic(static function () use ($query, &$dto, &$child): void {
+				$dto = $query->fetchOne(1);
+				$child = $dto->images[0];
+
+				throw new RuntimeException('Abort outer load');
+			});
+			self::fail('Outer atomic scope must abort.');
+		} catch (RuntimeException $error) {
+			self::assertSame('Abort outer load', $error->getMessage());
+		}
+
+		self::assertNotNull($dto);
+		self::assertNotNull($child);
+		self::assertNull($session->representations->trackedOf($dto));
+		self::assertNull($session->representations->recordOf($dto));
+		self::assertNull($session->representations->trackedOf($child));
+		self::assertNull($session->representations->recordOf($child));
+		self::assertSame([], $session->records()->recordsOf($posts));
+		self::assertSame([], $session->records()->recordsOf($images));
+
+		// Editing surviving objects from the aborted read must not produce any write.
+		$child->caption = 'edited-after-abort';
+		$dto->images = [];
+		self::assertTrue($session->flush());
+		self::assertSame(['caption' => 'a'], $session->database()->fetchOne('SELECT caption FROM images WHERE id = 14'));
+
+		// Retry succeeds cleanly and does not leak aborted DTOs into reverse lookups.
+		$retry = $query->fetchOne(1);
+		$owner = $session->representations->recordOf($retry);
+		$firstImage = $session->representations->recordOf($retry->images[0]);
+		self::assertNotNull($owner);
+		self::assertNotNull($firstImage);
+		self::assertSame([$retry], self::projectedObjects($session->representations->projectionsOf($owner)));
+		self::assertSame([$retry->images[0]], self::projectedObjects($session->representations->projectionsOf($firstImage)));
+		self::assertSame('a', $retry->images[0]->caption);
+	}
+
+	public function testOuterAtomicAbortPreservesEarlierAttachmentAndBaselinesAcrossTrackLoadAndIgnore(): void
+	{
+		[$session, $posts, $images] = $this->fixture();
+		$tracker = $session->representations;
+		$query = $session->query($posts)->select('id');
+		$query->images->select('id', 'caption')->orderBy($query->images->id->asc());
+		$query->to(stdClass::class)->writable($session);
+
+		$earlier = $query->fetchOne(1);
+		$owner = $tracker->recordOf($earlier);
+		$firstImage = $tracker->recordOf($earlier->images[0]);
+		$earlierTracked = $tracker->trackedOf($earlier);
+		$earlierBaselines = $earlierTracked->relationBaselines;
+		// Materialize reverse lookup before the aborted scope to verify $byOwner restoration too.
+		self::assertSame([$earlier], self::projectedObjects($tracker->projectionsOf($owner)));
+		self::assertSame([$earlier->images[0]], self::projectedObjects($tracker->projectionsOf($firstImage)));
+
+		$second = null;
+
+		try {
+			$session->records()->atomic(static function () use ($session, $query, $posts, $earlier, &$second): void {
+				$second = $query->fetchOne(1);
+				$session->loadRelation($posts->getRelation('tags'), [1], $earlier);
+				$session->loadRelation($posts->getRelation('images'), [1], $earlier, Coverage::Partial, filtered: true);
+				$session->load($posts, ['id' => 1], $earlier);
+				$session->ignore($earlier);
+
+				throw new RuntimeException('Abort outer mutations');
+			});
+			self::fail('Outer atomic scope must abort.');
+		} catch (RuntimeException $error) {
+			self::assertSame('Abort outer mutations', $error->getMessage());
+		}
+
+		self::assertNotNull($second);
+		self::assertNull($tracker->trackedOf($second));
+		self::assertNull($tracker->trackedOf($second->images[0]));
+		self::assertSame($earlierTracked, $tracker->trackedOf($earlier));
+		self::assertFalse($earlierTracked->ignored);
+		self::assertSame($earlierBaselines, $earlierTracked->relationBaselines);
+		self::assertSame([$earlier], self::projectedObjects($tracker->projectionsOf($owner)));
+		self::assertSame([$earlier->images[0]], self::projectedObjects($tracker->projectionsOf($firstImage)));
+
+		// Editing the surviving earlier projection still flushes; editing the aborted projection does not.
+		$second->images[0]->caption = 'aborted-edit';
+		$earlier->images[0]->caption = 'kept-edit';
+		self::assertTrue($session->flush());
+		self::assertSame(['caption' => 'kept-edit'], $session->database()->fetchOne('SELECT caption FROM images WHERE id = 14'));
+	}
+
+	public function testNestedAdoptParticipatesInOuterAtomicRollbackAndCaughtInnerFailure(): void
+	{
+		[$session, $posts, $images] = $this->fixture();
+		$tracker = $session->representations;
+		$query = $session->query($posts)->select('id');
+		$query->images->select('id', 'caption');
+		$schema = $query->projection();
+
+		$existingChild = (object) ['id' => 14, 'caption' => 'a'];
+		$session->adopt($existingChild, $schema->getRelation('images')->getRelatedSchema());
+		$existingChildRecord = $tracker->recordOf($existingChild);
+		$existingChildTracked = $tracker->trackedOf($existingChild);
+		self::assertSame([$existingChild], self::projectedObjects($tracker->projectionsOf($existingChildRecord)));
+
+		$adopted = (object) ['id' => 1, 'images' => [$existingChild, (object) ['id' => 15, 'caption' => 'b']]];
+		$newChild = $adopted->images[1];
+
+		try {
+			$session->records()->atomic(static function () use ($session, $adopted, $schema): void {
+				$session->adopt($adopted, $schema);
+
+				throw new RuntimeException('Abort adopted outer');
+			});
+			self::fail('Outer atomic scope must abort.');
+		} catch (RuntimeException $error) {
+			self::assertSame('Abort adopted outer', $error->getMessage());
+		}
+
+		self::assertNull($tracker->trackedOf($adopted));
+		self::assertNull($tracker->trackedOf($newChild));
+		self::assertSame($existingChildTracked, $tracker->trackedOf($existingChild));
+		self::assertSame([$existingChild], self::projectedObjects($tracker->projectionsOf($existingChildRecord)));
+		self::assertSame([], $session->records()->recordsOf($posts));
+		self::assertNull($session->records()->find($images->getKey(15)));
+
+		// Editing the aborted adopted objects produces no writes.
+		$newChild->caption = 'should-not-write';
+		self::assertTrue($session->flush());
+		self::assertSame(['caption' => 'b'], $session->database()->fetchOne('SELECT caption FROM images WHERE id = 15'));
+
+		// Caught inner failure leaves outer query + adopt intact, and outer retry succeeds.
+		$outerDto = null;
+		$innerAborted = (object) ['id' => 2, 'images' => [(object) ['id' => 16, 'caption' => 'c']]];
+		$session->records()->atomic(static function () use ($session, $query, $adopted, $innerAborted, $schema, &$outerDto): void {
+			$outerDto = $query->to(stdClass::class)->writable($session)->fetchOne(1);
+
+			try {
+				$session->records()->atomic(static function () use ($session, $innerAborted, $schema): void {
+					$session->adopt($innerAborted, $schema);
+
+					throw new RuntimeException('Inner adopt abort');
+				});
+			} catch (RuntimeException $error) {
+				self::assertSame('Inner adopt abort', $error->getMessage());
+			}
+
+			$session->adopt($adopted, $schema);
+		});
+
+		self::assertNotNull($outerDto);
+		self::assertNull($tracker->trackedOf($innerAborted));
+		self::assertNull($tracker->trackedOf($innerAborted->images[0]));
+		self::assertNull($session->records()->find($posts->getKey(2)));
+		self::assertNotNull($tracker->trackedOf($outerDto));
+		self::assertNotNull($tracker->trackedOf($adopted));
+		self::assertNotNull($tracker->trackedOf($newChild));
+		self::assertSame($tracker->recordOf($outerDto), $tracker->recordOf($adopted));
+		self::assertSame([$outerDto, $adopted], self::projectedObjects($tracker->projectionsOf($tracker->recordOf($outerDto))));
+	}
+
+	/**
+	 * @param iterable<object, mixed> $projections
+	 * @return list<object>
+	 */
+	private static function projectedObjects(iterable $projections): array
+	{
+		$objects = [];
+		foreach ($projections as $object => $_) {
+			$objects[] = $object;
+		}
+
+		return $objects;
+	}
+
 	private function fixture(): array
 	{
 		$definitions = new Definitions();

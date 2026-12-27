@@ -53,11 +53,9 @@ final readonly class WritableProjectionHydrator
 		RepresentationSchema $schema,
 		?Key $rootKey = null,
 	): void {
-		$this->session->records()->atomic(fn () => $this->session->representations->atomicRead(
-			function () use ($representation, $schema, $rootKey): void {
-				$this->hydrateObject($representation, $schema, explicitRootKey: $rootKey);
-			},
-		));
+		$this->session->records()->atomic(function () use ($representation, $schema, $rootKey): void {
+			$this->hydrateObject($representation, $schema, explicitRootKey: $rootKey);
+		});
 	}
 
 	/**

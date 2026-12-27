@@ -151,7 +151,7 @@ final class Session implements Hooks, WritableResultHandler
 
 		$this->registry = $registry;
 		$this->records = $records ?? new RecordStore();
-		$this->representations = new ProjectionTracker();
+		$this->representations = new ProjectionTracker($this->records);
 		$this->services = $services ?? $execution?->services ?? new SimpleServiceResolver();
 		$this->hooks = $hooks ?? new HookRegistry();
 		$this->execution = $execution ?? new Execution($this->services);
@@ -256,7 +256,7 @@ final class Session implements Hooks, WritableResultHandler
 	): void {
 		$schema->assertWritable();
 		$this->bindCollection($schema->getCollection());
-		$this->records->atomic(fn () => $this->representations->atomicRead(function () use ($rows, $schema, $observations): void {
+		$this->records->atomic(function () use ($rows, $schema, $observations): void {
 			$batch = new ReadBatch($this->records, $this->registry);
 			foreach ($rows as $row) {
 				$row->stage($batch, $schema);
@@ -269,7 +269,7 @@ final class Session implements Hooks, WritableResultHandler
 			foreach ($rows as $row) {
 				$this->hydrator->attach($schema, $row, $records);
 			}
-		}));
+		});
 	}
 
 	/**

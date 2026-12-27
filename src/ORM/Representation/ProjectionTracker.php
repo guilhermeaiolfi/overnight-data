@@ -4,23 +4,23 @@ declare(strict_types=1);
 
 namespace ON\Data\ORM\Representation;
 
+use function array_key_exists;
 use Closure;
 use function is_object;
-use LogicException;
 use ON\Data\ORM\Sync\SyncObservation;
 use ON\Data\ORM\Write\EntityRef;
 use ON\Data\ORM\Write\WriteIntent;
 use ON\Data\Record\Record;
+use ON\Data\Record\RecordStore;
 use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
 use function spl_object_id;
-use Throwable;
 use WeakMap;
 
 /**
  * Tracks writable projections for one session by DTO identity without keeping DTOs alive.
  *
- * Hydration registers projections atomically. Sync and reconciliation use the same
- * participation rules over the tracked DTOs.
+ * Hydration registers projections atomically through the active RecordStore savepoint.
+ * Sync and reconciliation use the same participation rules over the tracked DTOs.
  */
 final class ProjectionTracker
 {
@@ -30,51 +30,25 @@ final class ProjectionTracker
 	/** @var WeakMap<Record, WeakMap<object, true>>|null Built on the first replacement. */
 	private ?WeakMap $byOwner = null;
 
-	/** @var list<object>|null */
-	private ?array $attachedDuringRead = null;
+	private ?string $savepointKey = null;
 
-	public function __construct()
-	{
+	private ?Closure $createSavepoint = null;
+
+	private ?Closure $absorbSavepoint = null;
+
+	private ?Closure $rollbackSavepoint = null;
+
+	public function __construct(
+		private readonly ?RecordStore $store = null,
+	) {
 		$this->representations = new WeakMap();
-	}
-
-	public function atomicRead(Closure $read): void
-	{
-		if ($this->attachedDuringRead !== null) {
-			throw new LogicException('Nested hydration is not supported.');
-		}
-		$this->attachedDuringRead = [];
-
-		try {
-			$read();
-		} catch (Throwable $error) {
-			foreach ($this->attachedDuringRead as $dto) {
-				if ($this->byOwner !== null) {
-					unset($this->byOwner[$this->representations[$dto]->rootRecord()][$dto]);
-				}
-				unset($this->representations[$dto]);
-			}
-
-			throw $error;
-		} finally {
-			$this->attachedDuringRead = null;
-		}
 	}
 
 	/** Vincula uma TrackedRepresentation (com RepresentationSchema obrigatório) ao DTO. */
 	public function attach(object $dto, TrackedRepresentation $tracked): void
 	{
-		if ($this->attachedDuringRead !== null && ! isset($this->representations[$dto])) {
-			$this->attachedDuringRead[] = $dto;
-		}
-		if ($this->byOwner !== null) {
-			if (isset($this->representations[$dto])) {
-				unset($this->byOwner[$this->representations[$dto]->rootRecord()][$dto]);
-			}
-			$this->byOwner[$tracked->rootRecord()] ??= new WeakMap();
-			$this->byOwner[$tracked->rootRecord()][$dto] = true;
-		}
-		$this->representations[$dto] = $tracked;
+		$this->rememberAttachment($dto);
+		$this->installAttachment($dto, $tracked);
 	}
 
 	/** @return iterable<object, TrackedRepresentation> */
@@ -112,15 +86,151 @@ final class ProjectionTracker
 		?string $relationName = null,
 		bool $storesRecords = false,
 	): void {
-		$this->representations[$dto]->setRelationBaseline($relation, $coverage, $members, $singular, $filtered, $orderSpec, $relationName, $storesRecords);
+		$tracked = $this->representations[$dto];
+		$this->rememberRelationBaseline($tracked, $relation);
+		$tracked->setRelationBaseline($relation, $coverage, $members, $singular, $filtered, $orderSpec, $relationName, $storesRecords);
 	}
 
 	/** Exclui a representação de sync/reconciliação automática, preservando a identidade conhecida do Record. */
 	public function ignore(object $dto): void
 	{
 		if (isset($this->representations[$dto])) {
-			$this->representations[$dto]->ignored = true;
+			$tracked = $this->representations[$dto];
+			if (! $tracked->ignored) {
+				$this->rememberIgnored($tracked);
+				$tracked->ignored = true;
+			}
 		}
+	}
+
+	private function installAttachment(object $dto, ?TrackedRepresentation $tracked): void
+	{
+		if ($this->byOwner !== null) {
+			if (isset($this->representations[$dto])) {
+				unset($this->byOwner[$this->representations[$dto]->rootRecord()][$dto]);
+			}
+			if ($tracked !== null) {
+				$this->byOwner[$tracked->rootRecord()] ??= new WeakMap();
+				$this->byOwner[$tracked->rootRecord()][$dto] = true;
+			}
+		}
+		if ($tracked === null) {
+			unset($this->representations[$dto]);
+		} else {
+			$this->representations[$dto] = $tracked;
+		}
+	}
+
+	private function rememberAttachment(object $dto): void
+	{
+		$state = $this->activeSavepoint();
+		if ($state === null || isset($state->attachments[$dto])) {
+			return;
+		}
+		$state->attachments[$dto] = $this->representations[$dto] ?? false;
+	}
+
+	private function rememberRelationBaseline(TrackedRepresentation $tracked, string $relation): void
+	{
+		$state = $this->activeSavepoint();
+		if ($state === null) {
+			return;
+		}
+		$state->relationBaselines ??= new WeakMap();
+		$recorded = $state->relationBaselines[$tracked] ?? [];
+		if (array_key_exists($relation, $recorded)) {
+			return;
+		}
+		$recorded[$relation] = array_key_exists($relation, $tracked->relationBaselines)
+			? $tracked->relationBaselines[$relation]
+			: false;
+		$state->relationBaselines[$tracked] = $recorded;
+	}
+
+	private function rememberIgnored(TrackedRepresentation $tracked): void
+	{
+		$state = $this->activeSavepoint();
+		if ($state === null) {
+			return;
+		}
+		$state->ignored ??= new WeakMap();
+		if (isset($state->ignored[$tracked])) {
+			return;
+		}
+		$state->ignored[$tracked] = $tracked->ignored;
+	}
+
+	private function activeSavepoint(): ?object
+	{
+		if ($this->store === null || ! $this->store->inAtomic()) {
+			return null;
+		}
+		$this->savepointKey ??= 'projection:' . spl_object_id($this);
+		$this->createSavepoint ??= static fn (): object => new class () {
+			/** @var WeakMap<object, TrackedRepresentation|false> */
+			public WeakMap $attachments;
+
+			/** @var WeakMap<TrackedRepresentation, array<string, mixed>>|null */
+			public ?WeakMap $relationBaselines = null;
+
+			/** @var WeakMap<TrackedRepresentation, bool>|null */
+			public ?WeakMap $ignored = null;
+
+			public function __construct()
+			{
+				$this->attachments = new WeakMap();
+			}
+		};
+		$this->absorbSavepoint ??= static function (object $parent, object $child): void {
+			foreach ($child->attachments as $dto => $previous) {
+				if (! isset($parent->attachments[$dto])) {
+					$parent->attachments[$dto] = $previous;
+				}
+			}
+			if ($child->relationBaselines !== null) {
+				$parent->relationBaselines ??= new WeakMap();
+				foreach ($child->relationBaselines as $tracked => $baselines) {
+					$existing = $parent->relationBaselines[$tracked] ?? [];
+					$parent->relationBaselines[$tracked] = $existing + $baselines;
+				}
+			}
+			if ($child->ignored !== null) {
+				$parent->ignored ??= new WeakMap();
+				foreach ($child->ignored as $tracked => $previous) {
+					if (! isset($parent->ignored[$tracked])) {
+						$parent->ignored[$tracked] = $previous;
+					}
+				}
+			}
+		};
+		$this->rollbackSavepoint ??= function (object $state): void {
+			if ($state->relationBaselines !== null) {
+				foreach ($state->relationBaselines as $tracked => $baselines) {
+					foreach ($baselines as $relation => $previous) {
+						if ($previous === false) {
+							unset($tracked->relationBaselines[$relation]);
+						} else {
+							$tracked->relationBaselines[$relation] = $previous;
+						}
+					}
+				}
+			}
+			if ($state->ignored !== null) {
+				foreach ($state->ignored as $tracked => $previous) {
+					$tracked->ignored = $previous;
+				}
+			}
+			foreach ($state->attachments as $dto => $previous) {
+				$this->installAttachment($dto, $previous === false ? null : $previous);
+			}
+		};
+
+		return $this->store->savepoint(
+			$this->savepointKey,
+			$this->createSavepoint,
+			$this->absorbSavepoint,
+			$this->rollbackSavepoint,
+		);
 	}
 
 	/** @return array<int, array{Record, Record}> Occurrence and destination by occurrence identity. */
