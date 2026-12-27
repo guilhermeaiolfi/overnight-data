@@ -44,7 +44,9 @@ final class Record
 		if ($key !== null) {
 			$this->confirmKey($key);
 		}
-		$this->confirmValues($initialFields);
+		if ($initialFields !== []) {
+			$this->confirmValues($initialFields);
+		}
 	}
 
 	public function key(): ?Key
@@ -162,32 +164,63 @@ final class Record
 			throw new LogicException("Record already has a different confirmed Key on '{$this->collection->getName()}'.");
 		}
 
+		$expanded = expandFieldAliases($this->collection, $key->getValues());
+		$merged = $this->confirmedValues === []
+			? $expanded
+			: array_replace($this->confirmedValues, $expanded);
 		$this->key = $key;
-		foreach (expandFieldAliases($this->collection, $key->getValues()) as $field => $value) {
-			$this->confirmedValues[$field] = $value;
-		}
+		$this->confirmedValues = $merged;
 	}
 
 	/** @param array<string, mixed> $values */
 	public function confirmValues(array $values): void
 	{
-		$values = expandFieldAliases($this->collection, $values);
+		$expanded = expandFieldAliases($this->collection, $values);
+		['fields' => $fields, 'key' => $key] = $this->prepareExpandedValues($expanded);
+		$this->installPrepared($fields, $key);
+	}
+
+	/**
+	 * Validate primary identity and prepare merged fields and key from already-expanded logical values.
+	 *
+	 * @internal
+	 * @param array<string, mixed> $expandedValues
+	 * @return array{fields: array<string, mixed>, key: ?Key}
+	 */
+	public function prepareExpandedValues(array $expandedValues): array
+	{
 		if ($this->key !== null) {
 			foreach ($this->key->getValues() as $field => $expected) {
-				if (array_key_exists($field, $values) && $values[$field] !== $expected) {
+				if (array_key_exists($field, $expandedValues) && $expandedValues[$field] !== $expected) {
 					throw new LogicException("Record already has a different confirmed Key on '{$this->collection->getName()}'.");
 				}
 			}
 		}
 
-		$merged = array_replace($this->confirmedValues, $values);
-		if ($this->key === null && $this->collection->hasPrimaryKey()) {
+		$merged = $this->confirmedValues === []
+			? $expandedValues
+			: ($expandedValues === [] ? $this->confirmedValues : array_replace($this->confirmedValues, $expandedValues));
+		$key = $this->key;
+		if ($key === null && $this->collection->hasPrimaryKey()) {
 			$tuple = extractKeyTuple($this->collection->getPrimaryKey(), $merged);
 			if ($tuple !== null) {
-				$this->key = $this->collection->getKey($tuple);
+				$key = $this->collection->getKey($tuple);
 			}
 		}
-		$this->confirmedValues = $merged;
+
+		return ['fields' => $merged, 'key' => $key];
+	}
+
+	/**
+	 * Install a validated candidate prepared by {@see self::prepareExpandedValues()}.
+	 *
+	 * @internal
+	 * @param array<string, mixed> $fields
+	 */
+	public function installPrepared(array $fields, ?Key $key): void
+	{
+		$this->key = $key;
+		$this->confirmedValues = $fields;
 	}
 
 	/** @internal */

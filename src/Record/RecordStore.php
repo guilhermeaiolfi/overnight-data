@@ -7,7 +7,6 @@ namespace ON\Data\Record;
 use function array_combine;
 use function array_diff;
 use function array_key_last;
-use function array_replace;
 use function array_values;
 use Closure;
 use function count;
@@ -284,9 +283,9 @@ final class RecordStore implements RecordIndexInterface
 		if ($targetRecord !== null && $targetRecord->collection !== $collection) {
 			throw new LogicException('Target record belongs to another collection.');
 		}
-		$confirmedFields = expandFieldAliases($collection, $confirmedFields);
+		$expanded = expandFieldAliases($collection, $confirmedFields);
 		$this->seedDeclaredIndexes($collection);
-		$matched = $this->findByAnyUniqueKey($collection, $confirmedFields);
+		$matched = $this->findByAnyUniqueKey($collection, $expanded);
 
 		if ($targetRecord !== null && $matched !== null && $matched !== $targetRecord) {
 			throw new RuntimeException("Identity collision on '{$collection->getName()}': confirmed row matches a different managed Record.");
@@ -294,8 +293,8 @@ final class RecordStore implements RecordIndexInterface
 
 		$record = $matched ?? $targetRecord ?? new Record($collection);
 
-		// Check all declared unique keys against the merged row before publication.
-		$mergedFields = array_replace($record->fields(), $confirmedFields);
+		// Prepare the candidate once and validate primary identity and every unique key before mutating.
+		['fields' => $mergedFields, 'key' => $candidateKey] = $record->prepareExpandedValues($expanded);
 		foreach ($collection->getUniqueKeys() as $uk) {
 			$tuple = extractKeyTuple($uk, $mergedFields);
 			if ($tuple === null) {
@@ -308,7 +307,7 @@ final class RecordStore implements RecordIndexInterface
 		}
 
 		$this->journal?->remember($record);
-		$record->confirmValues($confirmedFields);
+		$record->installPrepared($mergedFields, $candidateKey);
 		$this->index($record);
 
 		return $record;
