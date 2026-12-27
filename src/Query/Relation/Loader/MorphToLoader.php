@@ -37,7 +37,7 @@ final class MorphToLoader extends AbstractLoader
 	{
 		foreach ($load->getRows() as [$target, $owners, $fields, $projection]) {
 			foreach ($owners as $owner) {
-				$load->store->putTarget($owner, $target, $fields, $projection);
+				$load->putTarget($owner, $target, $fields, $projection);
 			}
 		}
 	}

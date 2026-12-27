@@ -623,8 +623,8 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		$this->expectException(RelationLoaderException::class);
 		$this->expectExceptionMessage($reason);
 		if ($handle === 'store') {
-			$current->store->put($current->getRecords()[0]->fields(), owner: $previous->parent->getRecords()[0]);
-			$current->store->finish();
+			$current->put($current->getRecords()[0]->fields(), owner: $previous->parent->getRecords()[0]);
+			$current->finish();
 
 			return;
 		}
@@ -896,6 +896,57 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		$this->expectException(LoadRuntimeException::class);
 		$this->expectExceptionMessage('users');
 		$root->getRows();
+	}
+
+	#[RequiresPhpExtension('pdo_sqlite')]
+	public function testKeylessThroughLevelPreservesDirectPutAndJoinedPutRow(): void
+	{
+		$defs = new Definitions();
+		$posts = $defs->collection('posts')->primaryKey('id');
+		$posts->field('id', 'int');
+		$posts->field('title', 'string');
+		$posts->manyToMany('tags', 'tags')->innerKey('id')->outerKey('id')
+			->through('post_tags')->innerKey('postId')->outerKey('tagId');
+		$posts->manyToMany('customTags', 'tags')->innerKey('id')->outerKey('id')
+			->through('post_tags')->innerKey('postId')->outerKey('tagId')->end()
+			->metadata('query.loader', KeylessThroughLoader::class);
+
+		$postTags = $defs->collection('post_tags');
+		$postTags->field('postId', 'int');
+		$postTags->field('tagId', 'int');
+
+		$tags = $defs->collection('tags')->primaryKey('id');
+		$tags->field('id', 'int');
+		$tags->field('name', 'string');
+
+		$registry = $defs->build();
+		$db = Database::sqliteMemory();
+		$db->sql('CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT)');
+		$db->sql('CREATE TABLE tags (id INTEGER PRIMARY KEY, name TEXT)');
+		$db->sql('CREATE TABLE post_tags (postId INTEGER, tagId INTEGER)');
+		$db->sql("INSERT INTO posts VALUES (1, 'First'), (2, 'Empty')");
+		$db->sql("INSERT INTO tags VALUES (10, 'PHP'), (20, 'SQL')");
+		$db->sql('INSERT INTO post_tags VALUES (1, 10), (1, 10), (1, 20)');
+
+		$query = new SelectQuery($registry->getCollection('posts'), new SelectExecutor($db));
+		$query->select('id', 'title');
+		$query->tags->select('name');
+		$query->customTags->select('name');
+
+		self::assertSame([
+			[
+				'id' => 1,
+				'title' => 'First',
+				'tags' => [['name' => 'PHP'], ['name' => 'SQL']],
+				'customTags' => [['name' => 'PHP'], ['name' => 'SQL']],
+			],
+			[
+				'id' => 2,
+				'title' => 'Empty',
+				'tags' => [],
+				'customTags' => [],
+			],
+		], $query->fetchAll());
 	}
 
 	private function makeBasicRegistry(string $loader): Registry
@@ -1563,7 +1614,7 @@ final class JoinedProfileLoader extends AbstractLoader
 	public function load(Load $branch): void
 	{
 		foreach ($branch->getRows() as $row) {
-			$profile = $branch->store->putRow($row);
+			$profile = $branch->putRow($row);
 			if ($profile !== null) {
 				LifecycleEvents::$referenceSnapshots[] = $profile->fields()['id'];
 			}
@@ -1670,7 +1721,7 @@ final class DynamicDeferredPostsLoader implements LoaderInterface
 	public function fetch(Load $load): ?Closure
 	{
 		return static function (Load $load): array {
-			$owners = $load->store->references();
+			$owners = $load->references();
 			if ($owners === []) {
 				return [];
 			}
@@ -1684,7 +1735,7 @@ final class DynamicDeferredPostsLoader implements LoaderInterface
 	{
 		foreach ($load->getRows() as $row) {
 			$row['title'] = 'Dynamic ' . $row['title'];
-			$load->store->put($row);
+			$load->put($row);
 		}
 	}
 }
@@ -1711,7 +1762,7 @@ final class DirectAttachDynamicPostsLoader implements LoaderInterface
 	{
 		foreach ($load->getRows() as $fields) {
 			foreach ($load->parent->getRecords() as $owner) {
-				$load->store->put($fields, owner: $owner);
+				$load->put($fields, owner: $owner);
 			}
 		}
 	}
@@ -1759,12 +1810,12 @@ final class FilePosts implements LoaderInterface
 		LifecycleEvents::$branches['posts'] = $load;
 
 		return static function (Load $load): Closure {
-			$owners = $load->store->references();
+			$owners = $load->references();
 			$catalog = $owners === [] ? [] : json_decode(file_get_contents(__DIR__ . '/posts.json'), true, flags: JSON_THROW_ON_ERROR);
 			$matches = array_filter($catalog, static fn ($row) => in_array($row['userId'], $owners, true));
 			$load->save('catalog', $matches);
 			foreach ($matches as $row) {
-				$load->store->put(['id' => $row['id'], 'userId' => $row['userId']]);
+				$load->put(['id' => $row['id'], 'userId' => $row['userId']]);
 			}
 
 			return static fn (Load $load): array => $load->get('catalog');
@@ -1774,7 +1825,7 @@ final class FilePosts implements LoaderInterface
 	public function load(Load $load): void
 	{
 		foreach ($load->getRows() as $row) {
-			$load->store->put(['id' => $row['id'], 'title' => $row['title'], 'authorId' => $row['authorId']]);
+			$load->put(['id' => $row['id'], 'title' => $row['title'], 'authorId' => $row['authorId']]);
 		}
 	}
 }
@@ -1892,7 +1943,7 @@ final class SharedInput implements LoaderInterface
 		}
 		if ($load->selection->getName() === 'partial') {
 			foreach ($load->getRows() as $fields) {
-				$load->store->put($fields);
+				$load->put($fields);
 			}
 
 			return;
@@ -1902,5 +1953,30 @@ final class SharedInput implements LoaderInterface
 		}
 		LifecycleEvents::$referenceSnapshots[$load->label()] ??= [];
 		array_push(LifecycleEvents::$referenceSnapshots[$load->label()], ...array_column($load->getRows(), 0));
+	}
+}
+
+final class KeylessThroughLoader implements LoaderInterface
+{
+	public function fetch(Load $load): ?Closure
+	{
+		return static function (Load $load): array {
+			$owners = $load->references();
+
+			return in_array(1, $owners, true)
+				? [
+					['postId' => 1, 'tagId' => 10],
+					['postId' => 1, 'tagId' => 10],
+					['postId' => 1, 'tagId' => 20],
+				]
+				: [];
+		};
+	}
+
+	public function load(Load $load): void
+	{
+		foreach ($load->getRows() as $fields) {
+			$load->put($fields);
+		}
 	}
 }

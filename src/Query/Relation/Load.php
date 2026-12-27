@@ -12,6 +12,7 @@ use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Definition\Relation\RelationKeyPairing;
 use ON\Data\Definition\Relation\RelationSchema;
 use ON\Data\Definition\Relation\RelationSchemaResolverInterface;
+use ON\Data\Query\Exception\LoadRuntimeException;
 use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\QuerySourceInterface;
 use ON\Data\Query\Relation\Loader\LoaderInterface;
@@ -39,7 +40,6 @@ final class Load extends LoadBranch
 		return $this->sliceCoverage;
 	}
 
-	public readonly LoadStore $store;
 	public readonly ?self $next;
 	public readonly self $first;
 	public readonly self $result;
@@ -47,17 +47,22 @@ final class Load extends LoadBranch
 	public readonly ?RelationKeyPairing $pairing;
 	public readonly string $sourceKey;
 
+	/** @var array<int, array<int, Record>> */
+	private array $owners = [];
+
+	/** @var array<int, Record> */
+	private array $pending = [];
+
 	/** @internal Build the resolved links of a single selected path. */
 	public function __construct(
 		public readonly RelationRef $selection,
 		LoadBranch $parent,
 		private readonly LoaderInterface $loader,
-		LoadRuntime $runtime,
+		private readonly LoadRuntime $runtime,
 		private readonly int $step = 0,
 	) {
 		parent::__construct($parent);
 		$this->setFetchMapping($runtime->getFetchMapping());
-		$this->store = new LoadStore($this, $runtime);
 		$parent->addChild($this);
 		$path = $selection->getRelationPath();
 		$this->first = $step === 0 ? $this : $parent->first;
@@ -102,8 +107,123 @@ final class Load extends LoadBranch
 	/** @var array<int, int> Number of parents already matched to each shared target. */
 	private array $matchedCounts = [];
 
+	/** @return list<int|string|array<string, scalar>> */
+	public function references(): array
+	{
+		$fields = $this->keys()->getLeftFields();
+		$tuples = $this->parent->getDistinctKeyValues($fields);
+
+		return count($fields) === 1 ? array_column($tuples, $fields[0]) : $tuples;
+	}
+
+	/** @param array<string, mixed> $fields */
+	public function put(array $fields, ?Record $owner = null): Record
+	{
+		if ($this->link === null && $this->selection->getRelationPath()->destination === null) {
+			throw new RelationLoaderException("Use putTarget() with a resolved destination for {$this->label()}.");
+		}
+		$record = $this->ingestRecord($fields) ?? throw new RelationLoaderException("Missing identity on {$this->label()}.");
+		$key = spl_object_id($record);
+		$this->pending[$key] = $record;
+		if ($owner !== null) {
+			$this->owners[$key][spl_object_id($owner)] = $owner;
+		}
+
+		return $record;
+	}
+
+	/** Extract declared logical fields. Keep expressions local to the projection. */
+	public function extract(array $row): ?array
+	{
+		return $this->mappedRow($row)[0] ?? null;
+	}
+
+	/** Receive one mapped SQL row, including expressions and writable flat keys. */
+	public function putRow(array $row, ?Record $owner = null): ?Record
+	{
+		$mapped = $this->mappedRow($row);
+		if ($mapped === null) {
+			return null;
+		}
+		[$fields, $extras] = $mapped;
+		$record = $this->put($fields, $owner);
+		if ($extras !== []) {
+			$this->mergeProjection($record, $extras);
+		}
+		if ($this->next !== null) {
+			$this->captureExpressions($record, $row);
+		}
+		$this->runtime->observeFlatKeys($this, $row, $record);
+
+		return $record;
+	}
+
+	/** A deferred target has already assembled its own read-only projection. */
+	public function putTarget(Record $owner, CollectionInterface $target, array $fields, array $projection): void
+	{
+		if ($this->selection->getRelationPath()->destination !== null || $this->resolve($owner)?->target !== $target) {
+			throw new RelationLoaderException("Invalid destination for {$this->label()}.");
+		}
+		$record = $this->ingestRecord($fields, $target, $projection) ?? throw new RelationLoaderException('Missing dynamic destination identity.');
+		$this->correlate($record, [$owner]);
+	}
+
+	/** @internal Correlate only after all enrichment passes have finished. */
+	public function finish(): void
+	{
+		if ($this->pending === []) {
+			return;
+		}
+		$required = $this->getRequiredFieldNames();
+		foreach ($this->pending as $key => $record) {
+			$fields = $this->fields($record);
+			foreach ($required as $field) {
+				if (! array_key_exists($field, $fields)) {
+					throw LoadRuntimeException::missingRecordField($field);
+				}
+			}
+			$this->correlate($record, $this->owners[$key] ?? []);
+		}
+		$this->pending = $this->owners = [];
+	}
+
 	/** @internal */
-	public function captureExpressions(Record $record, array $row): void
+	public function clearInput(): void
+	{
+		parent::clearInput();
+		$this->pending = $this->owners = [];
+	}
+
+	/** @return array{array, array}|null */
+	private function mappedRow(array $row): ?array
+	{
+		[$values, $extras] = $this->getFetchMapping()->splitRow($this, $row);
+		$collection = $this->getCollection();
+		if ($collection->hasPrimaryKey()) {
+			$nulls = 0;
+			$key = $collection->getPrimaryKey();
+			foreach ($key as $field) {
+				if (! array_key_exists($field, $values)) {
+					throw LoadRuntimeException::missingRecordField($field);
+				}
+				if ($values[$field] === null) {
+					++$nulls;
+				}
+			}
+			if ($nulls === count($key) && $this->isJoinedAttachment()) {
+				return null;
+			}
+			if ($nulls > 0) {
+				throw new RelationLoaderException("Incomplete identity for {$this->label()}.");
+			}
+		} elseif ($this->isJoinedAttachment() && array_filter($values, static fn ($value) => $value !== null) === []) {
+			return null;
+		}
+
+		return [$values, $extras];
+	}
+
+	private function captureExpressions(Record $record, array $row): void
 	{
 		$values = $this->getFetchMapping()->itemExpressions($this->result, $row);
 		if ($values !== []) {
@@ -312,7 +432,7 @@ final class Load extends LoadBranch
 		if ($this->batches !== null) {
 			throw new RelationLoaderException("Supply batches during fetch(), before load() runs for {$this->label()}.");
 		}
-		$this->store->finish();
+		$this->finish();
 	}
 
 	/** Let descendants share this query or join and include their required columns. */

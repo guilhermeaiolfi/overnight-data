@@ -97,7 +97,7 @@ abstract class AbstractLoader implements SqlLoaderInterface
 	public function load(Load $load): void
 	{
 		foreach ($load->getRows() as $row) {
-			$load->store->putRow($row);
+			$load->putRow($row);
 		}
 	}
 

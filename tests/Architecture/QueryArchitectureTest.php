@@ -224,6 +224,11 @@ final class QueryArchitectureTest extends TestCase
 	public function testLoaderCanUseASelectQueryWithoutASqlFacade(): void
 	{
 		self::assertFalse(property_exists(Load::class, 'sql'));
+		self::assertFalse(property_exists(Load::class, 'store'));
+		self::assertFileDoesNotExist(dirname(__DIR__, 2) . '/src/Query/Relation/LoadStore.php');
+		foreach (['references', 'put', 'extract', 'putRow', 'putTarget'] as $method) {
+			self::assertTrue(method_exists(Load::class, $method), $method);
+		}
 		self::assertSame(SelectQuery::class, (new ReflectionMethod(Load::class, 'getQuery'))->getReturnType()?->getName());
 		self::assertSame(QuerySourceInterface::class, (new ReflectionMethod(Load::class, 'bindSource'))->getParameters()[0]->getType()?->getName());
 	}

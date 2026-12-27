@@ -307,7 +307,7 @@ Implement `LoaderInterface` directly when you want to choose every field or read
 public function fetch(Load $load): ?Closure
 {
     return function (Load $load): iterable {
-        $ids = $load->store->references();
+        $ids = $load->references();
 
         return $ids === [] ? [] : $this->catalog->items($ids, $load->getRequiredFieldNames());
     };
@@ -316,7 +316,7 @@ public function fetch(Load $load): ?Closure
 public function load(Load $load): void
 {
     foreach ($load->getRows() as $fields) {
-        $load->store->put($fields);
+        $load->put($fields);
     }
 }
 ```
@@ -329,7 +329,7 @@ A plain `LoaderInterface` can also run a `SelectQuery` directly. For example, re
 public function fetch(Load $load): ?Closure
 {
     return static function (Load $load): array {
-        $ids = $load->store->references();
+        $ids = $load->references();
         if ($ids === []) {
             return [];
         }
@@ -369,7 +369,7 @@ For example, `posts` can include every post matching `userId`, while `featuredPo
 
 To share a separate query, call `$load->bindSource($query)` during preparation. The callback can capture `$query` or retrieve it with `$load->getQuery()` and return `$query->fetchAll()` after applying the owner filter. To read two levels from one statement, [bind each source](../definition-extension-guide.md#structural-links) to its own level. Use `hasSource()` to check for an existing binding and `getSource()` to retrieve the query or join.
 
-`AbstractLoader::load()` calls `$load->store->putRow($row)` for each planned row. This preserves expressions, flat columns and writable key observations, and skips absent optional joins. A separate result must supply a complete identity when the collection has a primary key. `$load->store->extract($row)` returns only declared logical fields for custom transformations. Use `$load->getFetchMapping()->allocateColumn($query, $expression)` for a loader-only expression. Without a bound parent source, SQL descendants default to separate loading. An explicit unsupported join fails.
+`AbstractLoader::load()` calls `$load->putRow($row)` for each planned row. This preserves expressions, flat columns and writable key observations, and skips absent optional joins. A separate result must supply a complete identity when the collection has a primary key. `$load->extract($row)` returns only declared logical fields for custom transformations. Use `$load->getFetchMapping()->allocateColumn($query, $expression)` for a loader-only expression. Without a bound parent source, SQL descendants default to separate loading. An explicit unsupported join fails.
 
 ## Batch size and separate-query correlation
 
