@@ -391,7 +391,9 @@ Practical guidance:
 
 A public selection may span several [structural links](../definition-extension-guide.md#structural-links). Each link gets a `Load` in the existing branch tree. The schema determines the public path. For instance, `orders.products` contains products even though a private level first matches order items. Flat related fields such as `authorName` from `posts.author` stay on the parent path without adding a nested `author`.
 
-`FetchMapping` maps schema bindings and fields requested through `LoadBranch::requireFields()` to SQL aliases (`c0`, `c1`, ...). During assembly, each resolved field can supply both its public output and the canonical value on the owning `Record`. Private identities stay off the public result. See [attachment and assembly](../orm/representation-schema.md#attachment).
+`FetchMapping` maps schema bindings and fields requested through `LoadBranch::requireFields()` to compact SQL aliases (`c0`, `c1`, ...). Each branch reads its columns from a shared row using [compiled array paths](../mapper-runtime-guide.md#compiling-repeated-array-paths). The plan uses literal destination segments so a logical field named `c0` can coexist with a projection stored under the SQL alias `c0`. Expressions that vary by item have a separate plan. Public aliases such as `line.units` remain literal.
+
+`$load->getColumns()` lists logical fields and their SQL aliases. `$load->extractRow($row)` returns only the logical fields supplied by that row. `$load->extract($row)` and `$load->putRow($row)` require every planned branch column and check joined identity. A missing column differs from an explicit null. The loader still correlates records and folds repeated links. Private identities stay off the public result. See [attachment and assembly](../orm/representation-schema.md#attachment).
 
 ## Architecture Guardrails
 

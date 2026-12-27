@@ -105,7 +105,7 @@ function splitBranches(array $row, array $branches): array
 {
 	$result = [];
 	foreach ($branches as $key => $branch) {
-		[$result[$key], $extras] = $branch->getFetchMapping()->splitRow($branch, $row);
+		[$result[$key], $extras] = $branch->getFetchMapping()->columnsFor($branch)->extractRequired($row);
 		if ($extras !== []) {
 			throw new LogicException('This fixture only compares logical fields.');
 		}

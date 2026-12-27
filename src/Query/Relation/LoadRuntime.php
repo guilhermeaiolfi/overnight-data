@@ -261,8 +261,9 @@ final class LoadRuntime
 
 	private function loadChildren(): void
 	{
+		$columns = $this->mapping->columnsFor($this->rootBranch);
 		foreach ($this->rootBranch->getRows() as $row) {
-			[$fields, $extras] = $this->mapping->splitRow($this->rootBranch, $row);
+			[$fields, $extras] = $columns->extractRequired($row);
 			$this->rootBranch->ingestRecord($fields, extras: $extras);
 			$this->observeFlatKeys($this->rootBranch, $row);
 		}

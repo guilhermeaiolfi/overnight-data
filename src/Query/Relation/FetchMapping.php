@@ -6,7 +6,7 @@ namespace ON\Data\Query\Relation;
 
 use ON\Data\Database\Exception\UnsupportedQueryException;
 use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\Query\Exception\LoadRuntimeException;
+use ON\Data\Mapper\Support\CompiledArrayPaths;
 use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Expression\AggregateExpression;
 use ON\Data\Query\Expression\AliasedExpression;
@@ -22,18 +22,22 @@ use ON\Data\Schema\RepresentationNode;
 use ON\Data\Schema\RepresentationSchema;
 
 /**
- * Bidirectional mapping between the schema/branch abstraction and flat SQL
- * result columns (`c0`, `c1`, `c2`, ...) for one fetch execution.
- *
- * Forward: plans schema scalar paths and loader-required fields onto execution
- * queries with collision-free aliases.
- * Reverse: extracts branch-local record values from SQL rows and resolves
- * schema paths (including flat fields delegated to a loaded to-one child).
+ * Plan statement sources and selections for one fetch. Compile each branch's
+ * destinations within a shared SQL row through {@see FetchColumns}.
  */
 final class FetchMapping
 {
 	/** @var array<int, SelectQuery|RelationRef> Statement root or joined relation for each mapped level. */
 	private array $bindings = [];
+
+	/** @var array<int, FetchColumns> */
+	private array $columns = [];
+
+	/** @internal */
+	public function columnsFor(LoadBranch $branch): FetchColumns
+	{
+		return $this->columns[spl_object_id($branch)] ??= new FetchColumns();
+	}
 
 	/** @internal */
 	public function bind(Load $load, QuerySourceInterface $source): void
@@ -70,34 +74,6 @@ final class FetchMapping
 		return $anchor instanceof RelationRef ? $anchor->getJoinedSource() : $anchor;
 	}
 
-	/** @var array<int, array<string, true>> */
-	private array $projectionKeys = [];
-
-	/** @return array{array, array} Logical fields and projection-only values. */
-	public function splitRow(LoadBranch $branch, array $sqlRow): array
-	{
-		$values = [];
-		foreach ($this->columnsFor($branch) as $field => $alias) {
-			if (! array_key_exists($alias, $sqlRow)) {
-				throw LoadRuntimeException::missingRecordField($field);
-			}
-			$values[$field] = $sqlRow[$alias];
-		}
-
-		return $this->splitValues($branch, $values);
-	}
-
-	/** Separate only the columns actually supplied by a flat result. */
-	public function splitValues(LoadBranch $branch, array $values): array
-	{
-		$extras = $this->projectionKeys[spl_object_id($branch)] ?? null;
-		if ($extras === null) {
-			return [$values, []];
-		}
-
-		return [array_diff_key($values, $extras), array_intersect_key($values, $extras)];
-	}
-
 	private int $nextAlias = 0;
 
 	/**
@@ -115,20 +91,15 @@ final class FetchMapping
 	/** @var array<int, array<string, QuerySourceInterface>> SQL sources by branch and intermediate role. */
 	private array $sources = [];
 
-	/** @var array<int, array<string, string>> Per-item expression path => SQL alias. */
+	/** @var array<int, CompiledArrayPaths> Per-item values can vary across links to the same target. */
 	private array $itemExpressions = [];
 
 	/** @return array<string, mixed> */
 	public function itemExpressions(Load $branch, array $row): array
 	{
-		$values = [];
-		foreach ($this->itemExpressions[spl_object_id($branch)] ?? [] as $path => $alias) {
-			if (array_key_exists($alias, $row)) {
-				$values[$path] = $row[$alias];
-			}
-		}
+		$plan = $this->itemExpressions[spl_object_id($branch)] ?? null;
 
-		return $values;
+		return $plan?->expand($row) ?? [];
 	}
 
 	public function sourceMap(LoadBranch $branch, ?QuerySourceInterface $origin = null): SourceMap
@@ -157,15 +128,8 @@ final class FetchMapping
 		return $map;
 	}
 
-	/** @var array<int, array<string, array<string, string>>> Branch, source path, logical key → SQL alias. */
-	private array $columnsByBranch = [];
-
-	/**
-	 * Schema path lookup: [branchId][schemaPath] => {valueKey, childPath}.
-	 *
-	 * @var array<int, array<string, array{valueKey: string, childPath: ?list<string>}>>
-	 */
-	private array $pathBindings = [];
+	/** @var array<int, array<string, array<string, string>>> Flat join columns by branch, source and field. */
+	private array $flatColumns = [];
 
 	public function planBranch(
 		LoadBranch $branch,
@@ -175,6 +139,7 @@ final class FetchMapping
 		$branch->setRepresentationSchema($schema);
 		$branch->setFetchMapping($this);
 
+		$itemPaths = [];
 		foreach ($schema->getBindings() as $node) {
 			if ($node instanceof ComputedNode) {
 				$branch->requireFields($node->inputs());
@@ -196,8 +161,19 @@ final class FetchMapping
 				if (! $this->isMapped($branch)) {
 					throw new RelationLoaderException("Expression '{$node->getPath()}' requires a query source.");
 				}
-				$this->planExpression($branch, $node);
+				$alias = $this->planExpression($branch, $node);
+				if ($alias === null) {
+					continue;
+				}
+				if ($schema->getRepresentedPath() !== [] && $schema->getSource([]) !== null) {
+					$itemPaths[$alias] = [$node->getPath()];
+				} else {
+					$this->columnsFor($branch)->project($node->getPath(), $alias);
+				}
 			}
+		}
+		if ($itemPaths !== []) {
+			$this->itemExpressions[spl_object_id($branch)] = new CompiledArrayPaths($itemPaths);
 		}
 	}
 
@@ -215,8 +191,10 @@ final class FetchMapping
 	 */
 	public function allocateColumn(SelectQuery $query, ValueExpressionInterface $expression): string
 	{
-		$alias = $this->nextSqlAlias();
-		$this->recordExpression($query, $alias, $expression);
+		$alias = 'c' . $this->nextAlias++;
+		$queryId = spl_object_id($query);
+		$this->queries[$queryId] = $query;
+		$this->expressionsByQuery[$queryId][$alias] = $expression;
 
 		return $alias;
 	}
@@ -246,37 +224,6 @@ final class FetchMapping
 	}
 
 	/**
-	 * Branch column map: valueKey => sqlAlias (`c0`, `c1`, ...).
-	 *
-	 * @return array<string, string>
-	 */
-	public function columnsFor(LoadBranch $branch): array
-	{
-		$sourceKey = $branch instanceof Load ? $branch->sourceKey : $branch->getRepresentationSchema()->getRepresentedSourceKey();
-
-		return $this->columnsByBranch[spl_object_id($branch)][$sourceKey] ?? [];
-	}
-
-	/**
-	 * Extract branch-local values from one SQL result row.
-	 *
-	 * @param array<string, mixed> $sqlRow
-	 * @return array<string, mixed>
-	 */
-	public function extractRow(LoadBranch $branch, array $sqlRow): array
-	{
-		$values = [];
-
-		foreach ($this->columnsFor($branch) as $valueKey => $sqlAlias) {
-			if (array_key_exists($sqlAlias, $sqlRow)) {
-				$values[$valueKey] = $sqlRow[$sqlAlias];
-			}
-		}
-
-		return $values;
-	}
-
-	/**
 	 * Read a planned scalar. An absent optional child projects null, while an
 	 * omitted executor column supplies no value, even for a nullable field.
 	 * @param array<int|string, Record|array<string, mixed>> $sources Occurrence-specific fields.
@@ -297,13 +244,15 @@ final class FetchMapping
 			return true;
 		}
 
-		$path = $node->getPath();
-		$binding = $this->pathBindings[spl_object_id($branch)][$path] ?? null;
-		if ($binding === null) {
+		$alias = $this->columnsFor($branch)->projectionAlias($node->getPath());
+		if ($alias !== null) {
+			return $branch->readProjection($record, $alias, $value);
+		}
+		if (! $node instanceof FieldNode || $node->getSelectionPath() === null) {
 			return false;
 		}
 		// Only to-one paths are delegated to loaded children during planning.
-		foreach ($binding['childPath'] ?? [] as $segment) {
+		foreach ($node->getSelectionPath() as $segment) {
 			$branch = $branch->child($segment);
 			$record = $branch->members($record);
 			if ($record === null) {
@@ -318,7 +267,7 @@ final class FetchMapping
 			}
 		}
 
-		return $branch->readValue($record, $binding['valueKey'], $value);
+		return $branch->readField($record, $node->getFieldName(), $value);
 	}
 
 	/**
@@ -355,10 +304,6 @@ final class FetchMapping
 
 			if ($child instanceof Load) {
 				$child->requireFields([$fieldName]);
-				$this->pathBindings[spl_object_id($branch)][$path] = [
-					'valueKey' => $fieldName,
-					'childPath' => array_values($sourcePath),
-				];
 
 				return;
 			}
@@ -368,7 +313,7 @@ final class FetchMapping
 			}
 			$key = $field->getSourcePathKey();
 			$this->sources[spl_object_id($branch)][$key] ??= $this->resolveFlatSource($branch, $sourcePath);
-			$this->bindProjectedColumn($branch, $path, $this->ensureField($branch, $fieldName, $key));
+			$this->columnsFor($branch)->project($path, $this->ensureField($branch, $fieldName, $key));
 
 			return;
 		}
@@ -378,10 +323,6 @@ final class FetchMapping
 		} else {
 			$branch->requireFields([$fieldName]);
 		}
-		$this->pathBindings[spl_object_id($branch)][$path] = [
-			'valueKey' => $fieldName,
-			'childPath' => null,
-		];
 	}
 
 	/**
@@ -439,9 +380,8 @@ final class FetchMapping
 		}
 	}
 
-	private function planExpression(LoadBranch $branch, ExpressionNode $expressionSchema): void
+	private function planExpression(LoadBranch $branch, ExpressionNode $expressionSchema): ?string
 	{
-		$path = $expressionSchema->getPath();
 		$expression = $expressionSchema->getExpression();
 
 		if ($expression instanceof AliasedExpression) {
@@ -449,7 +389,7 @@ final class FetchMapping
 		}
 
 		if (! $expression instanceof ValueExpressionInterface) {
-			return;
+			return null;
 		}
 
 		if ($branch instanceof Load && AggregateExpression::containsAggregateAtCurrentLevel($expression)) {
@@ -459,44 +399,25 @@ final class FetchMapping
 		$origin = $expressionSchema->getOriginSource();
 		$map = $this->sourceMap($branch, $origin instanceof QuerySourceInterface ? $origin : null);
 
-		$alias = $this->allocateColumn($this->anchor($branch)->getQuery(), $expression->rebind($map));
-		// An expression can vary between two items that share a destination.
-		$schema = $branch->getRepresentationSchema();
-		if ($schema->getRepresentedPath() !== [] && $schema->getSource([]) !== null) {
-			$this->itemExpressions[spl_object_id($branch)][$path] = $alias;
-
-			return;
-		}
-		$this->bindProjectedColumn($branch, $path, $alias);
-	}
-
-	/** Flat joins and expressions share the row with logical fields. No prefix is reserved. */
-	private function bindProjectedColumn(LoadBranch $branch, string $path, string $alias): void
-	{
-		$valueKey = $alias;
-		while ($branch->getCollection()->hasField($valueKey)) {
-			$valueKey = $this->nextSqlAlias();
-		}
-		$this->projectionKeys[spl_object_id($branch)][$valueKey] = true;
-		$this->columnsByBranch[spl_object_id($branch)][$branch->getRepresentationSchema()->getRepresentedSourceKey()][$valueKey] = $alias;
-		$this->pathBindings[spl_object_id($branch)][$path] = [
-			'valueKey' => $valueKey,
-			'childPath' => null,
-		];
+		return $this->allocateColumn($this->anchor($branch)->getQuery(), $expression->rebind($map));
 	}
 
 	private function ensureField(LoadBranch $branch, string $fieldName, ?string $sourceKey = null): string
 	{
-		$id = spl_object_id($branch);
+		$query = $this->anchor($branch)->getQuery();
 		$represented = $branch instanceof Load ? $branch->sourceKey : $branch->getRepresentationSchema()->getRepresentedSourceKey();
-		$sourceKey ??= $represented;
-		if (isset($this->columnsByBranch[$id][$sourceKey][$fieldName])) {
-			return $this->columnsByBranch[$id][$sourceKey][$fieldName];
-		}
-		$source = $sourceKey === $represented ? $this->source($branch)
-			: $this->sources[$id][$sourceKey] ?? throw new RelationLoaderException("Missing intermediate source '{$sourceKey}'.");
+		if ($sourceKey === null || $sourceKey === $represented) {
+			$columns = $this->columnsFor($branch);
 
-		return $this->columnsByBranch[$id][$sourceKey][$fieldName] = $this->allocateColumn($this->anchor($branch)->getQuery(), $source->field($fieldName));
+			return $columns->fields()[$fieldName] ?? $columns->bindField(
+				$fieldName,
+				$this->allocateColumn($query, $this->source($branch)->field($fieldName)),
+			);
+		}
+		$id = spl_object_id($branch);
+		$source = $this->sources[$id][$sourceKey] ?? throw new RelationLoaderException("Missing intermediate source '{$sourceKey}'.");
+
+		return $this->flatColumns[$id][$sourceKey][$fieldName] ??= $this->allocateColumn($query, $source->field($fieldName));
 	}
 
 	/**
@@ -555,17 +476,5 @@ final class FetchMapping
 		}
 
 		return $current instanceof Load ? $current : null;
-	}
-
-	private function recordExpression(SelectQuery $query, string $sqlAlias, ValueExpressionInterface $expression): void
-	{
-		$queryId = spl_object_id($query);
-		$this->queries[$queryId] = $query;
-		$this->expressionsByQuery[$queryId][$sqlAlias] = $expression;
-	}
-
-	private function nextSqlAlias(): string
-	{
-		return 'c' . $this->nextAlias++;
 	}
 }

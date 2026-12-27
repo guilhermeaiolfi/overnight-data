@@ -1,0 +1,86 @@
+<?php
+
+declare(strict_types=1);
+
+namespace ON\Data\Query\Relation;
+
+use ON\Data\Mapper\Support\CompiledArrayPaths;
+use ON\Data\Query\Exception\LoadRuntimeException;
+
+/** @internal One branch's destinations within a potentially shared SQL row. */
+final class FetchColumns
+{
+	/** @var array<string, string> Logical field to SQL alias. */
+	private array $fields = [];
+
+	/** @var array<string, string> Schema path to SQL alias. Several paths can share a column. */
+	private array $projections = [];
+
+	private ?CompiledArrayPaths $plan = null;
+	private int $width = 0;
+
+	/** @return array<string, string> */
+	public function fields(): array
+	{
+		return $this->fields;
+	}
+
+	public function bindField(string $name, string $alias): string
+	{
+		$this->plan = null;
+
+		return $this->fields[$name] = $alias;
+	}
+
+	public function project(string $path, string $alias): void
+	{
+		$this->projections[$path] = $alias;
+		$this->plan = null;
+	}
+
+	public function projectionAlias(string $path): ?string
+	{
+		return $this->projections[$path] ?? null;
+	}
+
+	/** @return array{array, array} Logical fields and projection values present on a sparse row. */
+	public function extract(array $row): array
+	{
+		$values = ($this->plan ??= $this->compile())->expand($row);
+
+		return $this->projections === [] ? [$values, []] : [$values[0] ?? [], $values[1] ?? []];
+	}
+
+	/** @return array{array, array} Loaders require every planned column, even when nullable. */
+	public function extractRequired(array $row): array
+	{
+		$result = $this->extract($row);
+		if (count($result[0]) + count($result[1]) === $this->width) {
+			return $result;
+		}
+
+		foreach ([$this->fields, $this->projections] as $columns) {
+			foreach ($columns as $name => $alias) {
+				if (! array_key_exists($alias, $row)) {
+					throw LoadRuntimeException::missingRecordField((string) $name);
+				}
+			}
+		}
+
+		return $result;
+	}
+
+	private function compile(): CompiledArrayPaths
+	{
+		$paths = [];
+		foreach ($this->fields as $name => $alias) {
+			$paths[$alias] = $this->projections === [] ? [$name] : [0, $name];
+		}
+		foreach ($this->projections as $alias) {
+			$paths[$alias] = [1, $alias];
+		}
+		$this->width = count($paths);
+
+		return new CompiledArrayPaths($paths);
+	}
+}

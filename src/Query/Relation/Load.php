@@ -197,7 +197,7 @@ final class Load extends LoadBranch
 	/** @return array{array, array}|null */
 	private function mappedRow(array $row): ?array
 	{
-		[$values, $extras] = $this->getFetchMapping()->splitRow($this, $row);
+		[$values, $extras] = $this->getFetchMapping()->columnsFor($this)->extractRequired($row);
 		$collection = $this->getCollection();
 		if ($collection->hasPrimaryKey()) {
 			$nulls = 0;

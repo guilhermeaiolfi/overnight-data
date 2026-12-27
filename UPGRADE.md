@@ -4,6 +4,8 @@
 
 Use [compiled array paths](docs/mapper-runtime-guide.md#compiling-repeated-array-paths) to reuse a dotted key list or explicit destination segments across rows. Existing array mapping behavior is unchanged.
 
+Custom loaders should use `$load->getColumns()` and `$load->extractRow($row)` for logical fields only. To submit a full row including expressions, call `$load->putRow($row)`. The former `FetchMapping::extractRow()`, `splitRow()`, `splitValues()` and array-returning `columnsFor()` were replaced by internal branch plans. Use `$load->readField()` for record fields in place of `LoadBranch::readValue()`. See [relation loading](docs/query/relation-loading.md).
+
 ## Direct `Load` submission API (removed `LoadStore`)
 
 `ON\Data\Query\Relation\LoadStore` and `Load::$store` were folded directly into `ON\Data\Query\Relation\Load`. Replace `$load->store->references()`, `$load->store->put(...)`, `$load->store->putRow(...)`, `$load->store->putTarget(...)`, and `$load->store->extract(...)` with direct calls on `$load`.
@@ -64,7 +66,7 @@ Promoting a child through `hidden()` produces a read-only projection. Writable t
 
 Writable DTO constructors may sort or reindex related objects. Keep each mapped child exactly once. Replacing, duplicating or dropping objects in a mapped relation fails the read before it can leave tracked state. Change the collection after fetching to express a write.
 
-For custom loaders, initialize `$fetched = []` and consume `$runtime->fetchRows(false, $fetched)` to collect each fetched source before its public row is mapped. This replaces the separate `takeFetchedRows()` and `getIdentityRows()` calls. `LoadBranch::extractRow()` and `FetchMapping::extractRow()` preserve missing columns and no longer accept `includeMissingAsNull`. Return explicit nulls for fetched nulls. `FetchMapping::readValue()` now resolves the planned binding directly in place of `resolvePath()`.
+For custom loaders, initialize `$fetched = []` and consume `$runtime->fetchRows(false, $fetched)` to collect each fetched source before its public row is mapped. This replaces the separate `takeFetchedRows()` and `getIdentityRows()` calls. `LoadBranch::extractRow()` preserves missing columns and no longer accepts `includeMissingAsNull`. Return explicit nulls for fetched nulls. `FetchMapping::readValue()` now resolves the planned binding directly in place of `resolvePath()`.
 
 Root `select()` and `selectTagged()` now accept logical field names as strings. Query object hydration preserves dotted aliases as literal properties. Read `as('details.rank')` as `$item->{'details.rank'}` or select an explicit `ObjectSelection` for nested output. Standalone mapper defaults are unchanged.
 
@@ -113,7 +115,7 @@ Use `ON\Data\Definition\Relation\RelationPath` in place of `Schema\RelationOrigi
 
 Dynamic relation reads now accept [explicit destination paths](docs/query/relation-loading.md#morphto). Custom dynamic loaders using `$ref->getQuery()->forRelationTarget($ref, $target, $paths)` receive a scoped query. Use `$query->fetchTargetRows($rightFields)` to iterate pairs of logical record values and public results. Pass the right fields to request hidden alternate keys. The primary key is always available. Submit the destination with `$load->putTarget($owner, $target, $fields, $projection)`.
 
-`LoadBranch::extractRow()` and `FetchMapping::extractRow()` preserve absent columns as absent. Remove the `includeMissingAsNull` argument. Custom executors must return every requested resolver and correlation field, including nulls. A null input skips the reference. A missing input raises `LoadRuntimeException`.
+`LoadBranch::extractRow()` preserves absent columns as absent. Remove the `includeMissingAsNull` argument. Custom executors must return every requested resolver and correlation field, including nulls. A null input skips the reference. A missing input raises `LoadRuntimeException`.
 
 [Object nodes](docs/orm/representation-schema.md#named-nodes) now group real fields. Existing grouped fields on writable DTOs participate in sync according to their source permissions. Keep read-only calculations in `ComputedNode`. The schema is now the root. Replace `new RepresentationSchema(new RootNode($posts, $children))` with `new RepresentationSchema($posts, $children)`. Replace `CollectionNode` with `RelationSelection` for either cardinality. Logical names and named child arrays allow `new RepresentationSchema($posts, ['title', 'tags' => ['name', 'rank' => 'position']])`.
 

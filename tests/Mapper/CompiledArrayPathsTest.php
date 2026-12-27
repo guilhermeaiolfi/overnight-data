@@ -13,6 +13,21 @@ use PHPUnit\Framework\TestCase;
 
 final class CompiledArrayPathsTest extends TestCase
 {
+	public function testFlatProjectionKeepsNullAndLiteralDotsAcrossSparseRows(): void
+	{
+		$plan = new CompiledArrayPaths(['c0' => ['line.units'], 'c1' => ['00'], 'c2' => [0]]);
+		self::assertSame(['line.units' => null, '00' => 4, 0 => 7], $plan->expand(['c2' => 7, 'c0' => null, 'c1' => 4]));
+		self::assertSame(['00' => 1], $plan->expand(['c1' => 1, 'c3' => 8]));
+	}
+
+	public function testRepeatedFlatDestinationUsesMergeRules(): void
+	{
+		$plan = new CompiledArrayPaths(['a' => ['item'], 'b' => ['item']]);
+		self::assertSame(['item' => ['id' => 7, 'name' => 'Tea']], $plan->expand(['a' => ['id' => 7], 'b' => ['name' => 'Tea']]));
+		$this->expectException(MappingException::class);
+		$plan->expand(['a' => 2, 'b' => 3]);
+	}
+
 	public function testReusesDeclaredOrderWithoutLeakingOtherColumnsOrPriorValues(): void
 	{
 		$plan = ArrayPathExpander::compile(['post.id', 'user.name', 'post.title']);

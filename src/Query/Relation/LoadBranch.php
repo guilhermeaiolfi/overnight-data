@@ -226,24 +226,24 @@ abstract class LoadBranch
 	}
 
 	/**
-	 * Branch column map: valueKey => SQL alias (`c0`, `c1`, ...).
+	 * Logical fields and their SQL aliases, excluding projection-only values.
 	 *
 	 * @return array<string, string>
 	 */
 	public function getColumns(): array
 	{
-		return $this->getFetchMapping()->columnsFor($this);
+		return $this->getFetchMapping()->columnsFor($this)->fields();
 	}
 
 	/**
-	 * Extract this branch's planned column values from a raw SQL row.
+	 * Extract this branch's present logical fields from a raw SQL row.
 	 *
 	 * @param array<string, mixed> $sqlRow
 	 * @return array<string, mixed>
 	 */
 	public function extractRow(array $sqlRow): array
 	{
-		return $this->getFetchMapping()->extractRow($this, $sqlRow);
+		return $this->getFetchMapping()->columnsFor($this)->extract($sqlRow)[0];
 	}
 
 	public function getRelation(): ?RelationInterface
@@ -371,19 +371,16 @@ abstract class LoadBranch
 		return $this->read->read($record, $field, $value);
 	}
 
-	public function readValue(Record $record, string $key, mixed &$value): bool
+	/** @internal Read projection values only from this branch's context. */
+	public function readProjection(Record $record, string $alias, mixed &$value): bool
 	{
-		if ($this->readField($record, $key, $value)) {
-			return true;
+		$extras = $record->context($this->context())['extras'] ?? [];
+		if (! array_key_exists($alias, $extras)) {
+			return false;
 		}
-		$extras = $record->context($this->context())['extras'] ?? null;
-		if ($extras !== null && array_key_exists($key, $extras)) {
-			$value = $extras[$key];
+		$value = $extras[$alias];
 
-			return true;
-		}
-
-		return false;
+		return true;
 	}
 
 	/**

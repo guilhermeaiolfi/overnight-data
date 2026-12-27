@@ -113,13 +113,14 @@ final class RelationOutputProcessor
 	): iterable {
 		$schema = $root->getRepresentationSchema();
 		$release = $roots === null;
+		$columns = $root->getFetchMapping()->columnsFor($root);
 
 		try {
 			foreach ($rawRows ?? $root->getRecords() as $item) {
 				$fields = null;
 				$record = $item;
 				if (is_array($item)) {
-					[$fields, $extras] = $root->getFetchMapping()->splitValues($root, $root->extractRow($item));
+					[$fields, $extras] = $columns->extract($item);
 					$record = $root->read->add($root->getCollection(), $fields);
 					if ($extras !== []) {
 						$record->setContext($root->context(), ['extras' => $extras]);
@@ -499,7 +500,7 @@ final class RelationOutputProcessor
 			if ($node instanceof ComputedNode) {
 				$inputs = [];
 				foreach ($node->inputs() as $name) {
-					if (! $branch->readValue($record, $name, $input)) {
+					if (! $branch->readField($record, $name, $input)) {
 						throw LoadRuntimeException::missingRecordField($name);
 					}
 					$inputs[$name] = $input;
