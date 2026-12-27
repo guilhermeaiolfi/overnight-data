@@ -62,7 +62,8 @@ final class FieldValues
 		return array_key_exists($this->assignedName($field), $this->values);
 	}
 
-	private function assignedName(string $field): string
+	/** @internal Preserve an existing assignment's logical name when merging a shared value. */
+	public function assignedName(string $field): string
 	{
 		if (array_key_exists($field, $this->values)) {
 			return $field;

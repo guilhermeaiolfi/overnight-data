@@ -83,17 +83,8 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 			$values[$col] = $val;
 		}
 
-		$beforeCount = count($attempt->commands());
-		$pivot = $attempt->upsertInsert($through, $values, agreements: $agreements, ignoreIfExists: $ignoreIfExists);
-		$commands = $attempt->commands();
-		$cmd = count($commands) > $beforeCount
-			? $commands[count($commands) - 1]
-			: $attempt->primaryCommandFor($pivot);
-		if (
-			$cmd !== null
-			&& ! $cmd->isFrozen()
-			&& (count($commands) > $beforeCount || $cmd->kind === ChangeOperation::Create)
-		) {
+		$cmd = $attempt->upsertInsertCommand($through, $values, agreements: $agreements, ignoreIfExists: $ignoreIfExists);
+		if ($cmd !== null) {
 			$cmd->realizes($realized);
 			if ($ownerUpdate !== null && $ownerPending !== []) {
 				$cmd->after($ownerUpdate);

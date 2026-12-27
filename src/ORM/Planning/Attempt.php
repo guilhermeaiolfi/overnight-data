@@ -224,10 +224,41 @@ final class Attempt
 		array $agreements = [],
 		bool $ignoreIfExists = false,
 	): Record {
+		return $this->planUpsertInsert($collection, $values, $agreements, $ignoreIfExists)[0];
+	}
+
+	/**
+	 * Same resolution as upsertInsert(), returning the mutable Command created or coalesced by this call,
+	 * or null when an existing record requires no write.
+	 *
+	 * @param array<string, mixed> $values
+	 * @param list<array{0: string, 1: mixed}> $agreements
+	 */
+	public function upsertInsertCommand(
+		CollectionInterface $collection,
+		array $values,
+		array $agreements = [],
+		bool $ignoreIfExists = false,
+	): ?Command {
+		return $this->planUpsertInsert($collection, $values, $agreements, $ignoreIfExists)[1];
+	}
+
+	/**
+	 * @param array<string, mixed> $values
+	 * @param list<array{0: string, 1: mixed}> $agreements
+	 * @return array{0: Record, 1: ?Command}
+	 */
+	private function planUpsertInsert(
+		CollectionInterface $collection,
+		array $values,
+		array $agreements,
+		bool $ignoreIfExists,
+	): array {
 		$this->bindCollection?->__invoke($collection);
+		$comparableValues = $collection->fieldAliases()->expandValues($values);
 		$uniqueKeys = $collection->getUniqueKeys();
 		foreach ($uniqueKeys as $uk) {
-			$tuple = $this->extractConcreteTuple($uk, $values);
+			$tuple = $this->extractConcreteTuple($uk, $comparableValues);
 			if ($tuple === null) {
 				continue;
 			}
@@ -236,35 +267,28 @@ final class Attempt
 			if ($existing === null) {
 				continue;
 			}
-			$extra = array_diff_key($values, array_flip($uk));
+			$extra = array_diff_key($values, array_flip($collection->fieldAliases()->expandNames($uk)));
 			if ($extra !== []) {
 				$cmd = Command::fromChangeSet(ChangeSet::update($existing)->set($extra));
 				foreach ($agreements as [$field, $value]) {
 					$cmd->requireSame($field, $value);
 				}
 				$this->addCommand($cmd);
+
+				return [$existing, $cmd];
 			}
 
-			return $existing;
+			return [$existing, null];
 		}
 
-		foreach ($this->commands as $pending) {
-			if ($pending->isFrozen() || $pending->kind !== ChangeOperation::Create || $pending->record() === null || $pending->collection()->getName() !== $collection->getName()) {
-				continue;
-			}
-			if ($this->matchesAnyUniqueKey($uniqueKeys, $pending->values->all(), $values)) {
-				foreach ($values as $field => $val) {
-					if ($pending->values->has($field) && ! $this->valuesMatch($pending->values->get($field), $val)) {
-						throw new RuntimeException("Conflicting value for '{$collection->getName()}.{$field}' on coalesced pending insert.");
-					}
-					$pending->values->set($field, $val, Origin::User);
-				}
-				foreach ($agreements as [$f, $v]) {
-					$pending->requireSame($f, $v);
-				}
+		$pending = $this->findMatchingPendingCreate($collection, $uniqueKeys, $comparableValues);
+		if ($pending !== null) {
+			$this->coalescePendingCreate($collection, $pending, $values, $agreements);
 
-				return $pending->record();
-			}
+			/** @var Record $pendingRecord */
+			$pendingRecord = $pending->record();
+
+			return [$pendingRecord, $pending];
 		}
 
 		$record = new Record($collection);
@@ -278,7 +302,66 @@ final class Attempt
 		}
 		$this->addCommand($cmd);
 
-		return $record;
+		return [$record, $cmd];
+	}
+
+	/**
+	 * @param list<list<string>> $uniqueKeys
+	 * @param array<string, mixed> $comparableValues
+	 */
+	private function findMatchingPendingCreate(
+		CollectionInterface $collection,
+		array $uniqueKeys,
+		array $comparableValues,
+	): ?Command {
+		if ($uniqueKeys === []) {
+			return null;
+		}
+
+		$aliases = $collection->fieldAliases();
+		foreach ($this->commands as $pending) {
+			if ($pending->isFrozen() || $pending->kind !== ChangeOperation::Create || $pending->record() === null || $pending->collection() !== $collection) {
+				continue;
+			}
+			$pendingValues = $aliases->expandValues($pending->values->all());
+			if ($this->matchesAnyUniqueKey($uniqueKeys, $pendingValues, $comparableValues)) {
+				return $pending;
+			}
+		}
+
+		return null;
+	}
+
+	/**
+	 * @param array<string, mixed> $values
+	 * @param list<array{0: string, 1: mixed}> $agreements
+	 */
+	private function coalescePendingCreate(
+		CollectionInterface $collection,
+		Command $pending,
+		array $values,
+		array $agreements,
+	): void {
+		foreach ($values as $field => $val) {
+			if ($pending->values->has($field) && ! $this->valuesMatch($pending->values->get($field), $val)) {
+				throw new RuntimeException("Conflicting value for '{$collection->getName()}.{$field}' on coalesced pending insert.");
+			}
+		}
+
+		// Preserve the original spelling and concrete values, even for self-references.
+		foreach ($values as $field => $val) {
+			$assigned = $pending->values->assignedName($field);
+			if ($pending->values->has($assigned)) {
+				if ($pending->values->originOf($assigned) === Origin::User) {
+					continue;
+				}
+				$val = $pending->values->get($assigned);
+			}
+			$pending->values->set($assigned, $val, Origin::User);
+		}
+		foreach ($agreements as [$f, $v]) {
+			$pending->requireSame($f, $v);
+		}
 	}
 
 	/** @param list<string> $columns @param list<int|string> $tuple */
@@ -721,10 +804,14 @@ final class Attempt
 			}
 
 			$row = $outcome->firstRow();
-			if ($row !== null && array_key_exists($field, $row)) {
-				$found = true;
+			if ($row !== null) {
+				foreach ($record->collection->fieldAliases()->group($field) as $alias) {
+					if (array_key_exists($alias, $row)) {
+						$found = true;
 
-				return $row[$field];
+						return $row[$alias];
+					}
+				}
 			}
 
 			$values = $outcome->command->values;
@@ -793,23 +880,19 @@ final class Attempt
 	private function matchesAnyUniqueKey(array $uniqueKeys, array $a, array $b): bool
 	{
 		foreach ($uniqueKeys as $uk) {
-			$allMatch = true;
 			foreach ($uk as $c) {
-				if (! array_key_exists($c, $a) || ! array_key_exists($c, $b) || ! $this->valuesMatch($a[$c], $b[$c])) {
-					$allMatch = false;
-
-					break;
+				if (! isset($a[$c], $b[$c]) || ! $this->valuesMatch($a[$c], $b[$c], unique: true)) {
+					continue 2;
 				}
 			}
-			if ($allMatch) {
-				return true;
-			}
+
+			return true;
 		}
 
 		return false;
 	}
 
-	private function valuesMatch(mixed $a, mixed $b): bool
+	private function valuesMatch(mixed $a, mixed $b, bool $unique = false): bool
 	{
 		$a = $this->resolveKnownPendingValue($a);
 		$b = $this->resolveKnownPendingValue($b);
@@ -818,10 +901,11 @@ final class Attempt
 			return $a->equals($b);
 		}
 
-		return $a === $b;
+		return $a === $b && (! $unique || $a !== null);
 	}
 
-	private function resolveKnownPendingValue(mixed $value): mixed
+	/** @param array<string, true> $visiting */
+	private function resolveKnownPendingValue(mixed $value, array $visiting = []): mixed
 	{
 		if (! $value instanceof ValueRef) {
 			return $value;
@@ -830,6 +914,11 @@ final class Attempt
 		if ($value->record->has($field)) {
 			return $value->record->get($field);
 		}
+		$key = spl_object_id($value->record) . ':' . $field;
+		if (isset($visiting[$key])) {
+			return $value;
+		}
+		$visiting[$key] = true;
 		foreach ($this->commands as $cmd) {
 			if ($cmd->kind !== ChangeOperation::Create || $cmd->record() !== $value->record) {
 				continue;
@@ -842,7 +931,7 @@ final class Attempt
 					return $value;
 				}
 
-				return $candidate instanceof ValueRef ? $this->resolveKnownPendingValue($candidate) : $candidate;
+				return $candidate instanceof ValueRef ? $this->resolveKnownPendingValue($candidate, $visiting) : $candidate;
 			}
 		}
 
