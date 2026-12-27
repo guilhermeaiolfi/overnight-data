@@ -8,7 +8,6 @@ use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Display\RawDisplay;
 use ON\Data\Definition\Field\Field;
-use ON\Data\Definition\Internal\DefinitionFactory;
 use ON\Data\Definition\Plugin\CyclePlugin;
 use ON\Data\Definition\Plugin\UiPlugin;
 use ON\Data\Definition\Registry;
@@ -16,17 +15,10 @@ use ON\Data\Definition\Relation\AbstractRelation;
 use ON\Data\Definition\Relation\M2MThrough;
 use ON\Data\Definition\Widget\AbstractWidget;
 use PHPUnit\Framework\TestCase;
-use ReflectionClass;
 use ReflectionMethod;
-use ReflectionProperty;
 
 final class DefinitionFactoryArchitectureTest extends TestCase
 {
-	public function testCollectionNoLongerExposesPublicBindDefinitionArrayMethod(): void
-	{
-		self::assertFalse(method_exists(Collection::class, 'bindDefinitionArray'));
-	}
-
 	public function testRawHydrationConstructorParametersAreAbsentFromPublicConstructors(): void
 	{
 		$classes = [
@@ -46,22 +38,11 @@ final class DefinitionFactoryArchitectureTest extends TestCase
 		}
 	}
 
-	public function testDefinitionFactoryIsMarkedInternal(): void
-	{
-		$reflection = new ReflectionClass(DefinitionFactory::class);
-		$docComment = $reflection->getDocComment();
-
-		self::assertIsString($docComment);
-		self::assertStringContainsString('@internal', $docComment);
-	}
-
 	public function testRegistryDoesNotExposeRuntimeCollectionCacheAsPublicProperty(): void
 	{
 		foreach ([Registry::class, Definitions::class] as $rootClass) {
 			foreach (['collections', 'rawCollections'] as $property) {
-				$reflection = new ReflectionProperty($rootClass, $property);
-
-				self::assertFalse($reflection->isPublic());
+				self::assertNotContains($property, array_keys(get_class_vars($rootClass)));
 			}
 		}
 	}

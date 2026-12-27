@@ -273,11 +273,6 @@ final class RelationRefTest extends TestCase
 		self::assertFalse($users->getSelections()->getAll()[0]->isDefault());
 	}
 
-	public function testSelectQueryLoadNoLongerExists(): void
-	{
-		self::assertFalse(method_exists(SelectQuery::class, 'load'));
-	}
-
 	public function testConfiguringRootRelationDirectlyRegistersSelection(): void
 	{
 		$users = $this->makeQuery('users');

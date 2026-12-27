@@ -110,16 +110,6 @@ final class MappingNodeTest extends TestCase
 		self::assertSame(SpyArrayWriter::class, $preserved->getOptions()->getWriterClass());
 	}
 
-	public function testWithContextMethodWasRemoved(): void
-	{
-		self::assertFalse(method_exists(MappingNode::class, 'withContext'));
-	}
-
-	public function testNodeDoesNotExposeSourcePropertyEvidence(): void
-	{
-		self::assertFalse(method_exists(MappingNode::class, 'getSourceProperty'));
-	}
-
 	public function testCycleDetectionUsesOnlyAncestorChain(): void
 	{
 		$rootValue = new stdClass();

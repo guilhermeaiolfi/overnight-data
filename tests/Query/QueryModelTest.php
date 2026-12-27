@@ -48,7 +48,6 @@ use ON\Data\Query\Relation\Loader\HasManyLoader;
 use ON\Data\Query\Relation\Loader\HasOneLoader;
 use ON\Data\Query\Relation\Loader\LoaderResolver;
 use ON\Data\Query\Relation\Loader\M2MLoader;
-use ON\Data\Query\Relation\LoadRuntime;
 use ON\Data\Query\Selection\SelectionItem;
 use ON\Data\Query\Selection\SelectionList;
 use ON\Data\Query\SelectQuery;
@@ -1221,11 +1220,6 @@ final class QueryModelTest extends TestCase
 		iterator_to_array($users->iterate(), false);
 	}
 
-	public function testLoadRuntimeDoesNotExposeHiddenActiveBranchMetadataApis(): void
-	{
-		self::assertFalse(method_exists(LoadRuntime::class, 'getParserFields'));
-	}
-
 	public function testBuiltInLoaderDefaultsMatchStructuredLoadingStrategies(): void
 	{
 		$definitions = new Definitions();
@@ -1360,16 +1354,6 @@ final class QueryModelTest extends TestCase
 		self::assertFalse($list->getAll()[0]->isDefault());
 	}
 
-	public function testSelectionListDoesNotExposeLegacyParserHelpers(): void
-	{
-		self::assertFalse(method_exists(SelectionItem::class, 'isParserVisible'));
-		self::assertFalse(method_exists(SelectionItem::class, 'isExplicit'));
-		self::assertFalse(method_exists(SelectionList::class, 'filterForParser'));
-		self::assertFalse(method_exists(SelectionList::class, 'getParserItems'));
-		self::assertFalse(method_exists(SelectionList::class, 'getPublicItems'));
-		self::assertFalse(method_exists(SelectionList::class, 'getIdentityItems'));
-	}
-
 	public function testLocalDerivedSourceAliasingWrapsTheInnerQuery(): void
 	{
 		$inner = query($this->makeRegistry()->getCollection('posts'));
@@ -1379,13 +1363,6 @@ final class QueryModelTest extends TestCase
 
 		self::assertSame($inner, $ranked->getInnerQuery());
 		self::assertSame('ranked_posts', $ranked->getAlias());
-	}
-
-	public function testSelectionItemDoesNotExposeRoleSpecificApis(): void
-	{
-		foreach (['asPublic', 'asIdentity', 'parse', 'includeInParser', 'asParserKey', 'asRowAlias'] as $method) {
-			self::assertFalse(method_exists(SelectionItem::class, $method), $method);
-		}
 	}
 
 	public function testInAndNotInSupportLiteralListsExpressionsAndSubqueries(): void

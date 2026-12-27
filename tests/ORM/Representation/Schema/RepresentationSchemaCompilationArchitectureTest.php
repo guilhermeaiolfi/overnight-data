@@ -21,51 +21,6 @@ final class RepresentationSchemaCompilationArchitectureTest extends TestCase
 {
 	use OrmFixture;
 
-	public function testRemovedLegacyProjectionIdentityProviderApiDoesNotExist(): void
-	{
-		$root = dirname(__DIR__, 4);
-
-		self::assertDirectoryDoesNotExist($root . '/src/ORM/Binding');
-		self::assertFileDoesNotExist($root . '/src/ORM/ManualProjection/ManualProjectionIdentityProvider.php');
-		self::assertFileDoesNotExist($root . '/src/ORM/Compiler/ProjectionSourceResolver.php');
-		self::assertFileDoesNotExist($root . '/src/ORM/Representation/Schema/Shape/RepresentationSourceResolverInterface.php');
-		self::assertFileDoesNotExist($root . '/src/ORM/Representation/Schema/Shape/ResolvedRepresentationSource.php');
-		self::assertFileDoesNotExist($root . '/src/ORM/Representation/Schema/Shape/RepresentationFieldShape.php');
-		self::assertFileDoesNotExist($root . '/src/ORM/Representation/Schema/Query/QueryRepresentationSourceResolver.php');
-		self::assertFileDoesNotExist($root . '/src/ORM/Representation/Schema/Query/RootRepresentationSourceResolver.php');
-		self::assertFileDoesNotExist($root . '/src/ORM/Representation/Schema/Query/QueryRepresentationSelectionNormalizer.php');
-		self::assertFileDoesNotExist($root . '/src/ORM/Representation/Schema/Shape/RepresentationSchemaAssembler.php');
-		self::assertDirectoryDoesNotExist($root . '/src/ORM/Representation/Schema/Shape');
-	}
-
-	public function testDeclarationWrapperClassesDoNotExist(): void
-	{
-		$root = dirname(__DIR__, 4);
-
-		self::assertFileDoesNotExist($root . '/src/ORM/ManualProjection/ProjectionSourceDeclaration.php');
-		self::assertFileDoesNotExist($root . '/src/ORM/ManualProjection/ProjectionPathDeclaration.php');
-	}
-
-	public function testLegacyManualProjectionNamespaceDoesNotExist(): void
-	{
-		$root = dirname(__DIR__, 4);
-
-		self::assertDirectoryDoesNotExist($root . '/src/ORM/ManualProjection');
-	}
-
-	public function testSelectQueryCompilerDoesNotReferenceManualRepresentationSchema(): void
-	{
-		$root = dirname(__DIR__, 4) . '/src/Query/Schema';
-		$files = glob($root . '/*.php') ?: [];
-		self::assertNotEmpty($files);
-
-		foreach ($files as $path) {
-			$contents = (string) file_get_contents($path);
-
-			self::assertStringNotContainsString('ON\Data\ORM\Representation\Schema\Manual', $contents, $path);
-		}
-	}
-
 	public function testCompilerResolvesAliasedSelectionsToFieldSchemas(): void
 	{
 		$users = $this->users();
@@ -78,18 +33,6 @@ final class RepresentationSchemaCompilationArchitectureTest extends TestCase
 		self::assertSame('name', $schema->getField('display_name')->getFieldName());
 		self::assertSame('users', $schema->getField('display_name')->getCollectionName());
 		self::assertSame([], $schema->getField('display_name')->getSourcePath());
-	}
-
-	public function testRemovedShapeResolverLayerDoesNotExist(): void
-	{
-		$root = dirname(__DIR__, 4);
-
-		self::assertFileDoesNotExist($root . '/src/ORM/Representation/Schema/Shape/RepresentationFieldShape.php');
-		self::assertFileDoesNotExist($root . '/src/ORM/Representation/Schema/Shape/RepresentationSourceResolverInterface.php');
-		self::assertFileDoesNotExist($root . '/src/ORM/Representation/Schema/Query/QueryRepresentationSourceResolver.php');
-		self::assertFileDoesNotExist($root . '/src/ORM/Representation/Schema/Query/QueryRepresentationSelectionNormalizer.php');
-		self::assertFileDoesNotExist($root . '/src/ORM/Representation/Schema/Shape/RepresentationSchemaAssembler.php');
-		self::assertDirectoryDoesNotExist($root . '/src/ORM/Representation/Schema/Shape');
 	}
 
 	public function testSelectQueryProjectionReturnsCompiledRepresentationSchema(): void

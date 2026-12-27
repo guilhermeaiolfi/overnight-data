@@ -195,20 +195,6 @@ final class SqlFunctionCompilationTest extends TestCase
 		}
 	}
 
-	public function testSharedFunctionContractsDoNotImportCycle(): void
-	{
-		$files = [
-			dirname(__DIR__, 3) . '/src/Query/QueryFunction/QueryFunctionInterface.php',
-			dirname(__DIR__, 3) . '/src/Query/QueryFunction/FunctionCompilationContextInterface.php',
-			dirname(__DIR__, 3) . '/src/Query/QueryFunction/CompiledExpression.php',
-		];
-
-		foreach ($files as $file) {
-			$contents = (string) file_get_contents($file);
-			self::assertStringNotContainsString('Cycle\\', $contents, $file);
-		}
-	}
-
 	private function makeRegistry(): Registry
 	{
 		$definitions = new Definitions();

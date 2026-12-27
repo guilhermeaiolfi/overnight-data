@@ -14,11 +14,33 @@ use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
+use stdClass;
 use Tests\ON\Data\Smoke\Support\SqliteMemoryHarness;
 
 #[RequiresPhpExtension('pdo_sqlite')]
 final class FetchedValuesTest extends TestCase
 {
+	public function testSharedCustomerKeepsDistinctMappedObjectsAndOneConfirmedIdentity(): void
+	{
+		[$query, $session, $db] = $this->fixture();
+		$db->exec('UPDATE orders SET customer_id = 10 WHERE id = 2');
+		$query->select('id')->orderBy($query->id->asc());
+		$query->customer->select('code');
+		[$first, $second, $third] = $query->to(stdClass::class)->writable($session)->fetchAll();
+
+		self::assertNull($third->customer);
+		self::assertNotSame($first->customer, $second->customer);
+		$record = $session->representations->recordOf($first->customer);
+		self::assertSame($record, $session->representations->recordOf($second->customer));
+		self::assertSame('009', $record->get('code', $first->customer));
+		self::assertSame('009', $record->get('code', $second->customer));
+
+		$first->customer->code = '010';
+		self::assertTrue($session->flush());
+		self::assertSame('010', $second->customer->code);
+		self::assertSame(['code' => '010'], $db->fetchRow('SELECT code FROM customers WHERE id = 10'));
+	}
+
 	#[TestWith([false, OrderLabel::class, 'REF-007', 'changed'])]
 	#[TestWith([true, OrderLabel::class, 'REF-007', 'changed'])]
 	#[TestWith([false, NumericOrder::class, 7, 8])]

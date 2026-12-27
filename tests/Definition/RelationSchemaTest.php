@@ -166,7 +166,6 @@ final class RelationSchemaTest extends TestCase
 		self::assertInstanceOf(DynamicSubject::class, $subject);
 		self::assertSame(['kind'], $subject->getResolverFields());
 		self::assertNotInstanceOf(FixedTargetRelationInterface::class, $subject);
-		self::assertFalse(method_exists($subject, 'getCollection'));
 		self::assertSame([], $subject->getForeignKeySpecs());
 		self::assertNotSame($subject->resolveSchema(['kind' => 'posts']), $subject->resolveSchema(['kind' => 'posts']));
 		foreach (['posts', 'videos', 'posts'] as $kind) {

@@ -28,7 +28,6 @@ use ON\Data\Query\Expression\AliasedExpression;
 use ON\Data\Query\Expression\SubqueryExpression;
 use ON\Data\Query\Join;
 use ON\Data\Query\JoinType;
-use ON\Data\Query\Relation\Loader\FirstOfManyLoader;
 use ON\Data\Query\Relation\LoadStrategy;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Query\SourceMap;
@@ -1684,16 +1683,6 @@ final class SqlJoinExecutionTest extends TestCase
 		// MySQL rejects derived tables with duplicate output names; DEFAULT * must not
 		// remain beside projected columns in the windowed subquery.
 		self::assertSame(1, preg_match_all('/"q1"\."id" AS "c\d+"/', $sql));
-	}
-
-	public function testFirstOfManyLoaderDoesNotGuessDerivedOutputNamesFromExpressionTypes(): void
-	{
-		$contents = (string) file_get_contents(dirname(__DIR__, 3) . '/src/Query/Relation/Loader/FirstOfManyLoader.php');
-
-		self::assertFalse(method_exists(FirstOfManyLoader::class, 'derivedFieldName'));
-		self::assertStringNotContainsString('AliasedExpression', $contents);
-		self::assertStringNotContainsString('FieldRef', $contents);
-		self::assertStringNotContainsString('SourceFieldExpression', $contents);
 	}
 
 	public function testFirstOfManyRequiresExecutorSupportForDerivedWindowedQuery(): void

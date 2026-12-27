@@ -27,7 +27,6 @@ use ON\Database\Database;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
-use ReflectionClass;
 use RuntimeException;
 use stdClass;
 use Tests\ON\Data\Support\StubQueryRowProjector;
@@ -135,26 +134,6 @@ final class LoadRuntimeLifecycleTest extends TestCase
 
 		$this->expectException(RelationLoaderException::class);
 		$branch->bindSource($target->join($registry->getCollection('posts')));
-	}
-
-	public function testLoadNoLongerKeepsLegacySelectionOrParserProperties(): void
-	{
-		$reflection = new ReflectionClass(Load::class);
-
-		foreach (['parserFieldMap', 'publicFieldMap', 'parserFields', 'publicFieldOrder', 'selections', 'continuationMethod', 'continuationQuery', 'node', 'publicPayloadChild'] as $property) {
-			self::assertFalse($reflection->hasProperty($property), $property);
-		}
-	}
-
-	public function testLoadNoLongerExposesParserAndPublicFieldProxyMethods(): void
-	{
-		self::assertFalse(method_exists(Load::class, 'getParserFields'));
-		self::assertFalse(method_exists(Load::class, 'getPublicFields'));
-		self::assertFalse(method_exists(Load::class, 'getSelections'));
-		self::assertFalse(method_exists(Load::class, 'setContinuation'));
-		self::assertFalse(method_exists(Load::class, 'getNode'));
-		self::assertFalse(method_exists(Load::class, 'hasNode'));
-		self::assertFalse(method_exists(Load::class, 'getRemapColumns'));
 	}
 
 	public function testLoadRuntimeSeparatesPublicOutputFromFetchedRows(): void

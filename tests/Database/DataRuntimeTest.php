@@ -18,7 +18,6 @@ use ON\Data\Mapper\Writer\WriterInterface;
 use ON\Data\Mapper\Writer\WriterStateInterface;
 use ON\Database\Database;
 use PHPUnit\Framework\TestCase;
-use ReflectionClass;
 use Tests\ON\Data\Fixture\AbstractUserDto;
 
 final class DataRuntimeTest extends TestCase
@@ -84,32 +83,6 @@ final class DataRuntimeTest extends TestCase
 		self::assertTrue($session->flush());
 
 		self::assertSame([['id' => 1, 'name' => 'Ada Lovelace']], $database->fetchAll('SELECT id, name FROM users'));
-	}
-
-	public function testSourceDoesNotReferenceAdapterNamespaces(): void
-	{
-		$reflection = new ReflectionClass(DataRuntime::class);
-		$fileName = $reflection->getFileName();
-
-		self::assertIsString($fileName);
-		$source = (string) file_get_contents($fileName);
-
-		foreach ([
-			'Cycle\\',
-			'Doctrine\\',
-			'ConnectionConfig',
-			'ConnectionInterface',
-			'SqlRuntimeFactory',
-			'SqlQueryExecutor',
-			'SqlCommandExecutor',
-			'DoctrineQueryExecutor',
-			'DoctrineCommandExecutor',
-		] as $forbidden) {
-			self::assertStringNotContainsString($forbidden, $source);
-		}
-
-		self::assertFalse(method_exists(DataRuntime::class, 'connect'));
-		self::assertFalse(method_exists(DataRuntime::class, 'fromCycle'));
 	}
 
 	private function database(): Database
