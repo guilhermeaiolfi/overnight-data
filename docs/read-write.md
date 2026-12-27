@@ -15,6 +15,21 @@ Reads produce a representation over record meaning. Writes push that representat
 
 Writable mapping binds each child object to its input before the parent constructor runs. A constructor can reorder items even when two order items reference the same product. Tracking verifies that each mapped relation still contains the original objects exactly once, then uses the final order for its baseline. A replaced or missing child fails the read. This check applies only to fetched objects. External adoption continues to use supplied identities.
 
+## The core in 16 classes
+
+Follow one writable query from the top down. A session owns the store across reads and flushes.
+
+| Responsibility | Classes | Example |
+|---|---|---|
+| Define the data | `Registry`, `Collection`, `FieldAliases` | Two logical names for one column share a value. |
+| Describe the request | `SelectQuery`, `RepresentationSchema` | An order shows each item's quantity beside its product name. The schema identifies the owner of each field. |
+| Fetch the rows | `SelectTranslator`, `Load` | The translator produces the database query. Each relation loader submits its rows to its load. |
+| Hold confirmed data | `RecordStore`, `Record` | Two items can point to one product record and retain distinct quantities on their own records. |
+| Build and track the result | `MapperManager`, `Session`, `TrackedRepresentation` | The mapper builds the DTO. The session tracks its schema, sources, and initial property values. |
+| Flush edits | `Synchronizer`, `Attempt`, `CommandExecutor`, `Reconciler` | Changing one quantity updates its order item. After commit, reconciliation updates the participating representations. |
+
+Two internal details explain why a record can know more than one query returned. `RecordRead` remembers which fields the current execution observed. It keeps no second copy of their values. `RelationOutputProcessor` uses the schema and starting record to build the public result, including ordered relation selections. A previously loaded value cannot fill in a missing selection.
+
 ## Shared — both directions
 
 These exist before any fetch or flush. Every later step consults them.
@@ -65,16 +80,31 @@ Mapping binds each object to the actual source records before a parent construct
 
 ### Sparse writes and on-demand schema extension
 
-A tracked DTO may omit fields either because the executor returned a sparse row for a selected field or because the original query did not select that field at all.
+An edit can supply a field that the query omitted. For example, assume `UserDto` has a public `id` and a writable `name` with an initial value other than `'John'`.
 
-- **Untouched defaults never write:** Initial values of constructor or property defaults (whether selected-but-omitted or outside the initial schema) are captured at hydration time so an unchanged `flush()` emits no blind write.
-- **Explicit edits extend selection on commit:** Assigning a new value to an otherwise writable, authorized, unambiguously mapped logical field on a tracked DTO stages a normal scalar update during `flush()` without requiring a separate `Session::update()`. On commit, reconciliation extends only that DTO's `RepresentationSchema` via `withAdditionalFields()`, updates its baseline, and exposes the confirmed value through `$record->get($field, $dto)` / `$record->has($field, $dto)`. Other DTOs and the original query keep their shared schema and still answer `has($field, $otherDto) === false`.
-- **Rollback, policy and mapping boundaries stay intact:** Schema extension and contextual bindings apply only after commit; a policy denial, validation error or rollback leaves the original schema and contextual reads untouched while preserving the DTO edit for retry. Collection-hidden fields, schema read-only fields, DTO `#[Hidden]` properties, read-only `#[MapFrom]` properties without `#[MapTo]`, unknown properties and aliased/already-mapped fields never auto-extend.
-- **Same-as-default limit:** PHP does not notify on assigning a property to the exact same value it already held at hydration time, so assigning an unselected property to its own initial default is indistinguishable from an untouched default. Select the field or use an explicit `Session::update()` patch when forcing a write equal to the DTO's default. Uninitialized properties detect any assignment, including `null`.
+```php
+$query = $session->query($users)->select('id')->to(UserDto::class)->writable($session);
+$user = $query->fetchOne(1);
+$other = $query->fetchOne(1);
+$record = $session->representations->recordOf($user);
+
+$user->name = 'John';
+assert(! $record->has('name', $user));
+
+$session->flush();
+assert($record->get('name', $user) === 'John');
+assert(! $record->has('name', $other));
+```
+
+The PHP assignment is visible on `$user` immediately. During flush, synchronization compares mapped properties with their values at attachment. A detected edit to an authorized, unambiguously mapped writable field stages an update. On commit, only `$user` receives an extended `RepresentationSchema`. The original query and `$other` keep their original shape. If the query selected `name` but the executor omitted it, the same edit confirms the missing value using the existing schema.
+
+A policy denial, validation failure or rollback preserves the edit for retry and leaves the confirmed selection unchanged. Hidden fields and properties, read-only mappings, unknown properties, and additional names for an already mapped field cannot extend the selection.
+
+Untouched defaults produce no write. PHP cannot distinguish assigning the same default from leaving it untouched. Use an explicit `Session::update()` patch to force that write. Assigning any value to an uninitialized property, including `null`, is detectable.
 
 ## Writes
 
-Intent → tracked records → relation effects → commands → storage. `update` / `create` declare lifecycle. `flush()` admits explicitly staged work, synchronizes tracked objects, then writes; `sync()` can perform admission and synchronization earlier without writing.
+Intent → tracked records → relation effects → commands → storage. `update()` and `create()` declare lifecycle. `flush()` admits explicitly staged work, synchronizes tracked objects, then writes.
 
 | Id | What must happen | Why |
 |---|---|---|
