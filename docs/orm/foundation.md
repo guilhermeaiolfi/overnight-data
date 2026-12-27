@@ -385,9 +385,7 @@ Relation state records intent. `RelationEditor` applies each edit atomically and
 
 ## Synchronization responsibilities
 
-`RepresentationReader` uses `map($object, gateway: $gateway)->shallow()->to([])` for scalar and relation paths in adoption, identification, query hydration, and sync. It maps the root and any object traversed by a dotted path once per read pass. Shallow mapping preserves arrays, iterables, and nested objects as written. To-one targets and to-many items therefore retain the original instances tracked by the session, even in cyclic graphs.
-
-A literal dotted name on the mapped root takes precedence over traversal. Array paths accept numeric offsets. The reader distinguishes omitted mapped properties, invalid traversal, and present `null` values. Both scalar and relation paths use the names exposed by the mapper. The default object mapper omits properties marked `#[Hidden]`.
+See the current [representation schema](representation-schema.md) for how declared groups and literal dotted names are read.
 
 `RepresentationSyncer` reads current values, detects conflicts, and stages `StagedSync` / `SyncPlan` batches containing field updates after conflict validation. `StagedSync::apply()` writes planned values into records and acknowledges field baselines.
 

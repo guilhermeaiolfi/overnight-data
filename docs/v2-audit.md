@@ -15,7 +15,7 @@ Reviewed production callers through `821777c1` on 2026-12-27, starting from V2 a
 
 ## Proposed deletion order
 
-1. **Retire the unused reader path.** Five public methods and their private parser have only dedicated test consumers here. Production reads already use the mapper. Preserve useful behavior through the production calls described [below](#who-understands-a-php-object). No new path utility is needed.
+1. **Complete.** Removed the five unused reader methods and their private path parser. [Reader tests](../tests/ORM/Sync/RepresentationReaderTest.php) now exercise shallow mapping and schema-declared groups.
 2. **Choose one writable result contract.** Keep direct loading. Remove the optional tree export, tree import and second mapping callback together. This would retire the ability to exchange a complete logical result, including observations, with a caller outside the store. The [branch table](#read-branches-to-verify-before-removing-the-tree) identifies the remaining users.
 3. **Remove the second attachment traversal.** Keep different ways to establish source identity. Once the source is known, use one set of rules for attaching objects and capturing baselines. Include manual loads and post-commit creation in the review. Replacing only the two hydrator methods leaves two more sites.
 4. **Finish moving PHP representation knowledge into Mapper.** Share the description of a property between inferred selection, input mapping, shallow reading and in-place refresh. Delete the duplicate reflection cache and coercion logic only when the existing object can be updated without reconstructing it.
@@ -50,7 +50,9 @@ There are four production sites constructing [TrackedRepresentation](../src/ORM/
 
 ## What the external handler does
 
-[WritableResultHandler](../src/Query/Result/WritableResultHandler.php) lets Query hand writable objects to a caller without importing ORM. The only implementation under `src/` is `Session`. With a session, Query loads into its store and calls `attach()`. A custom implementation returning null from `records()` asks Query to send a second tree to `track()`. Each [FetchedRow](../src/Query/Result/FetchedRow.php) pairs an object with logical field maps, hidden keys, computed values, child rows and completeness information. Extra observations carry correlation fields and coverage slices. For example, a DTO may show `REF-007` while its source says `007`.
+The handler is the object you pass to `writable($session)`. Query calls it to prepare the fetch and register the mapped objects. [WritableResultHandler](../src/Query/Result/WritableResultHandler.php) defines those calls so Query can work without importing ORM. `Session` is the only implementation under `src/`. Query loads into its record store and calls `attach()`.
+
+An application with its own change tracker could implement this interface itself. For example, its order DTO might display `REF-007` and omit the order ID. Returning `null` from `records()` asks Query to call `track()` with a [FetchedRow](../src/Query/Result/FetchedRow.php) tree containing the DTO, the original `007`, the hidden ID and information about which related rows were loaded.
 
 This custom consumer is separate from a custom relation loader, a mapper, an ordinary detached result and adoption of a caller's object. None of those capabilities requires exporting that tree. Tests implement both handler modes. Manual callers can also construct trees themselves.
 
@@ -81,8 +83,6 @@ The missing mapper capability is updating a particular property of an existing o
 | Decide what to persist | `rootValues()` and `sourceValues()` select represented sources, writable fields and read-only identity fields. [TrackedRepresentation](../src/ORM/Representation/TrackedRepresentation.php) also resolves unselected writable fields. | Keep persistence policy outside Mapper. Resolve field eligibility with schema and definition metadata. Store what the DTO showed at synchronization separately from confirmed values. |
 
 **Why property names alone are insufficient.** For mirrored attributes the compiler chooses `name` for a regular property and `displayName` for a promoted one. The constructor needs `displayName`. The shallow read returns `name` in both cases. The promoted DTO's baseline contained only `id`. This is a missing distinction between constructor input and the logical field used to read back the object. Changing the query alias alone risks breaking construction.
-
-**Removal candidate with no production callers.** All calls to `readPath()`, `readFields()`, `readItems()`, `readTarget()` and `readRelatedObjects()` outside the reader itself were in [RepresentationReaderTest](../tests/ORM/Sync/RepresentationReaderTest.php). The private `resolvePath()` and `traversePath()` serve only that group. This is a second, general dotted-path interpreter. Production uses declared groups instead. Retire the interpreter with its dedicated cases after carrying forward useful coverage for null, missing values, cycles and custom mappers at their actual consumers. Avoid moving an unused interpreter into Mapper.
 
 Verify [inferred DTO selections](../tests/Query/Schema/DtoDrivenQueryProjectionTest.php), [custom writers and readers](../tests/Database/DataRuntimeTest.php), [typed reconciliation](../tests/ORM/Persistence/TypedReconciliationTest.php) and [sparse edits](../tests/ORM/Representation/SparseWriteSemanticsTest.php). Pair each regular property with a promoted equivalent. Include grouped arrays, readonly and non-nullable targets, hidden fields, renamed relations and two views of one identity. Verify the database and the untouched view after commit.
 

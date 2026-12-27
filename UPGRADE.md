@@ -1,5 +1,9 @@
 # Upgrade Notes
 
+## Reading mapped properties
+
+Removed `RepresentationReader::readPath()`, `readFields()`, `readItems()`, `readTarget()` and `readRelatedObjects()`. For a shallow snapshot use `$reader->propertiesOf($dto)`. For [declared groups](docs/orm/representation-schema.md) use `$reader->projectionValues($dto, $schema)`. A dot in a property name alone never triggers traversal.
+
 ## Compiled array paths
 
 Use [compiled array paths](docs/mapper-runtime-guide.md#compiling-repeated-array-paths) to reuse a dotted key list or explicit destination segments across rows. Existing array mapping behavior is unchanged.
@@ -229,7 +233,6 @@ Check the [order of explicit writes](docs/orm/v2.md#ordering-explicit-writes-in-
 - A property typed `array|stdClass` or `array|stdClass|null` now uses its declared collection item class when the input is an array. Update code that indexes the old raw rows to read properties on the item DTOs.
 - Relation-state methods accept DTOs and `RecordState` instances directly.
 - Rename imports and instantiations of `ConvertingCommandExecutor` to `CommandExecutor`. Commands now accept concrete values only (after `ValueRef` resolution during flush execution). Direct callers of `SqlCommandExecutor` must supply storage values and can pass a custom dialect as the second argument.
-- Create one `RepresentationReader` per operation and pass objects directly to `readPath()` / `readFields()`. Missing or invalid paths in `readPath()` throw `SyncException` directly (`PathReadResult` / `PathReadStatus` and `ObjectRepresentationReader` were removed).
 - To customize mapping in low-level ORM helpers, pass the gateway to synchronizer and adoption constructors, a fresh reader to `RepresentationIdentifier::attach()`, or a reader factory to `QueryResultHydrator`. `Session` handles this wiring.
 - Build relation selections from refs on a single query. Visible intermediate relations participate in output alias collision checks.
 - Use `Session::prepare()` and `Session::track()` for direct writable-query tracking. `Session::prepare()` returns `RepresentationSchema` directly (`WritablePreparation` and `QueryRepresentationPlan` were removed).
@@ -323,6 +326,4 @@ If a release breaks something that the docs still describe as current behavior, 
 
 ### ORM tracking internals
 
-`RecordHistory`, `RecordState::getRevision()`, `RecordState::getHistory()`, `RepresentationFieldStateItem`, and `RepresentationRelationStateItem` have been removed. Code that builds state for `Session::adopt()` should call `RepresentationState::fromRecords($schema, $recordsBySourceKey)`. Use the empty source key for the root record and schema source keys for flat related records. Use `hasBaseline()` and `getBaseline()` to inspect a field baseline by its representation path.
-
-`RepresentationAdoptionEngine` handles staged creates and updates. `QueryResultHydrator` handles writable query results. It shares record binding with `Session::identify()` so both paths recognize an existing record by the same key.
+`RecordHistory`, `RecordState::getRevision()`, `RecordState::getHistory()`, `RepresentationFieldStateItem`, and `RepresentationRelationStateItem` have been removed. See [selection baselines](docs/orm/v2.md#selection-baselines) for current tracking semantics.
