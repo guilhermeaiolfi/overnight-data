@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 // Research for proposal 0006. Run with php benchmark/record_transactions.php.
 use ON\Data\Definition\Definitions;
-use ON\Data\Record\ReadBatch;
 use ON\Data\Record\Record;
+use ON\Data\Record\RecordRead;
 use ON\Data\Record\RecordStore;
 
 require dirname(__DIR__) . '/vendor/autoload.php';
@@ -66,11 +66,10 @@ foreach ([[0, 1000], [1000, 1000], [1000, 10], [10000, 10]] as [$size, $writes])
 		}
 		$write = static function () use ($store, $items, $input, $mode): void {
 			if ($mode === 'batch') {
-				$batch = new ReadBatch($store);
+				$read = new RecordRead($store);
 				foreach ($input as $row) {
-					$batch->add($items, $row);
+					$read->add($items, $row);
 				}
-				$batch->publish();
 
 				return;
 			}
@@ -121,7 +120,7 @@ foreach ([[10000, 1], [100, 100]] as [$count, $passes]) {
 			foreach ($records as $id => $record) {
 				switch ($mode) {
 					case 'checkpoint':
-						$before[$id] ??= $record->checkpoint();
+						$before[$id] ??= $record->sharedState();
 
 						break;
 					case 'first-row':
@@ -160,7 +159,7 @@ foreach ([[10000, 1], [100, 100]] as [$count, $passes]) {
 		}
 		foreach ($before as $id => $state) {
 			if ($mode === 'checkpoint') {
-				$state();
+				$records[$id]->installState($state);
 			} else {
 				$records[$id]->confirmValues($mode === 'first-field' ? ['price' => $state] : $state);
 			}

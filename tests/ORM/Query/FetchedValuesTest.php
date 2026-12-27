@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\ORM\Query;
 
+use Closure;
 use ON\Data\Definition\Definitions;
 use ON\Data\Mapper\Exception\MappingException;
 use ON\Data\ORM\Persistence\Session;
@@ -51,6 +52,8 @@ final class FetchedValuesTest extends TestCase
 		$query->select($query->id->as('number'), $query->code->as('label'));
 		[$order] = $query->orderBy($query->id->asc())->to(OrderSummary::class)->writable($session)->fetchAll();
 		$tracked = $session->representations->trackedOf($order);
+		self::assertSame(1, $tracked->rootRecord()->read('number', $order));
+		self::assertSame('007', $tracked->rootRecord()->read('label', $order));
 		self::assertSame(['number' => 101, 'label' => 'REF-007'], $tracked->fieldBaseline);
 		self::assertSame(['id' => 1, 'code' => '007'], $tracked->rootRecord()->fields());
 		self::assertNull($session->records()->find($query->getCollection()->getKey(101)));
@@ -75,6 +78,9 @@ final class FetchedValuesTest extends TestCase
 		self::assertArrayHasKey('code', $second->recordForSourceKey('customer')->fields());
 		self::assertNull($second->recordForSourceKey('customer')->get('code'));
 		self::assertSame('missing', $three->info->label);
+		self::assertSame('009', $first->rootRecord()->read('info.label', $one));
+		self::assertNull($second->rootRecord()->read('info.label', $two));
+		self::assertNull($session->representations->recordOf($three)->read('info.label', $three));
 		self::assertNull($session->representations->trackedOf($three)->recordForSourceKey('customer'));
 
 		self::assertTrue($session->flush());
@@ -118,12 +124,20 @@ final class FetchedValuesTest extends TestCase
 		$db->exec("UPDATE orders SET external_code = 'fresh' WHERE id = 1");
 		$db->exec("UPDATE orders SET external_code = 'reject' WHERE id = 3");
 
+		$duringMapping = [];
+		OrderLabel::$observe = static function () use (&$duringMapping, $tracked): void {
+			$duringMapping[] = $tracked->rootRecord()->get('code');
+		};
+
 		try {
 			$query->orderBy($query->id->asc())->fetchAll();
 			self::fail('The last DTO should reject its code.');
 		} catch (MappingException $error) {
 			self::assertSame('Rejected code', $error->getPrevious()?->getMessage());
+		} finally {
+			OrderLabel::$observe = null;
 		}
+		self::assertSame(['fresh', 'fresh', 'fresh'], $duringMapping);
 		self::assertSame([$tracked->rootRecord()], $session->records()->recordsOf($query->getCollection()));
 		self::assertSame('007', $tracked->rootRecord()->get('code'));
 		self::assertSame(['code' => 'REF-007'], $tracked->fieldBaseline);
@@ -159,10 +173,14 @@ final class FetchedValuesTest extends TestCase
 
 final class OrderLabel
 {
+	public static ?Closure $observe = null;
 	public string $code;
 
 	public function __construct(string $code)
 	{
+		if (self::$observe !== null) {
+			(self::$observe)();
+		}
 		if ($code === 'reject') {
 			throw new RuntimeException('Rejected code');
 		}

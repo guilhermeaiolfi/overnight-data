@@ -13,8 +13,8 @@ use ON\Data\Mapper\Representation\PhpRepresentation;
 use ON\Data\Mapper\Representation\StorageRepresentation;
 use ON\Data\Mapper\Resolution\LeafNodeResolution;
 use ON\Data\Mapper\Resolution\LeafNodeResolutionInterface;
-use ON\Data\Record\ReadBatch;
 use ON\Data\Record\Record;
+use ON\Data\Record\RecordRead;
 use ON\Data\Record\RecordStore;
 use ON\Data\Record\SharedState;
 use PHPUnit\Framework\TestCase;
@@ -145,13 +145,13 @@ final class SharedStateRollbackTest extends TestCase
 		$record = $store->ingest($items, ['id' => 1, 'label' => 'A']);
 		$stateBefore = $record->sharedState();
 
-		$batch = new ReadBatch($store);
+		$read = new RecordRead($store);
 		// First observation matches the already-managed value ('A'), causing no mutation.
-		$batch->add($items, ['id' => 1, 'label' => 'A']);
+		$read->add($items, ['id' => 1, 'label' => 'A']);
 
 		try {
 			// Second observation supplies a conflicting value via a shared alias.
-			$batch->add($items, ['id' => 1, 'alias' => 'B']);
+			$read->add($items, ['id' => 1, 'alias' => 'B']);
 			self::fail('Conflicting second observation must fail even when the first matched managed state.');
 		} catch (RuntimeException $error) {
 			self::assertStringContainsString('disagree on field', $error->getMessage());

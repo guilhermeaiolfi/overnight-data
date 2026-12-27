@@ -10,10 +10,10 @@ use ON\Data\ORM\Relation\Planning\RelationMutation;
 use ON\Data\Query\Relation\Loader\LoaderResolver;
 use ON\Data\Query\Relation\Loader\MatchesByKey;
 use ON\Data\Query\SelectQuery;
-use ON\Data\Record\ReadBatch;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordIndexInterface;
 use ON\Data\Record\RecordNavigator;
+use ON\Data\Record\RecordRead;
 use ON\Data\Record\RecordStore;
 use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
 use ON\Data\Support\ServiceResolverInterface;
@@ -33,19 +33,12 @@ final class RelationDispatcher
 		?Record $owner,
 		RecordStore $memory,
 	): array {
-		$result = $query->fetchRelationByKey($relation->getName(), $ownerKeyValues, $owner?->key());
-
-		$batch = new ReadBatch($memory);
-		$members = $batch->observe($result['targets']);
-		foreach ($result['observations'] as $observation) {
-			$batch->observe($observation);
-		}
-		$records = $batch->publish();
-
-		return [
-			'members' => array_map(static fn (int $slot) => $records[$slot], $members),
-			'coverage' => $result['coverage'],
-		];
+		return $memory->atomic(static fn () => $query->fetchRelationByKey(
+			$relation->getName(),
+			$ownerKeyValues,
+			$owner?->key(),
+			new RecordRead($memory, $query->getCollection()->getRegistry()),
+		));
 	}
 
 	/** @return array{members: list<Record>, coverage: RelationCoverage} */

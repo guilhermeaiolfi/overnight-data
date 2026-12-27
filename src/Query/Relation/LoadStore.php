@@ -7,14 +7,15 @@ namespace ON\Data\Query\Relation;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Query\Exception\LoadRuntimeException;
 use ON\Data\Query\Exception\RelationLoaderException;
+use ON\Data\Record\Record;
 
 /** Logical fragments and associations for one level. */
 final class LoadStore
 {
-	/** @var array<int, array<int, ResultRecord>> */
+	/** @var array<int, array<int, Record>> */
 	private array $owners = [];
 
-	/** @var array<int, ResultRecord> */
+	/** @var array<int, Record> */
 	private array $pending = [];
 
 	/** @internal */
@@ -35,7 +36,7 @@ final class LoadStore
 	}
 
 	/** @param array<string, mixed> $fields */
-	public function put(array $fields, ?ResultRecord $owner = null): ResultRecord
+	public function put(array $fields, ?Record $owner = null): Record
 	{
 		$load = $this->load;
 		if ($load->link === null && $load->selection->getRelationPath()->destination === null) {
@@ -88,7 +89,7 @@ final class LoadStore
 	}
 
 	/** Receive one mapped SQL row, including expressions and writable flat keys. */
-	public function putRow(array $row, ?ResultRecord $owner = null): ?ResultRecord
+	public function putRow(array $row, ?Record $owner = null): ?Record
 	{
 		$mapped = $this->mappedRow($row);
 		if ($mapped === null) {
@@ -98,7 +99,7 @@ final class LoadStore
 		$load = $this->load;
 		$record = $this->put($fields, $owner);
 		if ($extras !== []) {
-			$record->mergeProjection($extras);
+			$load->mergeProjection($record, $extras);
 		}
 		if ($load->next !== null) {
 			$load->captureExpressions($record, $row);
@@ -109,7 +110,7 @@ final class LoadStore
 	}
 
 	/** A deferred target has already assembled its own read-only projection. */
-	public function putTarget(ResultRecord $owner, CollectionInterface $target, array $fields, array $projection): void
+	public function putTarget(Record $owner, CollectionInterface $target, array $fields, array $projection): void
 	{
 		$load = $this->load;
 		if ($load->selection->getRelationPath()->destination !== null || $load->resolve($owner)?->target !== $target) {
@@ -128,7 +129,7 @@ final class LoadStore
 		$load = $this->load;
 		$required = $load->getRequiredFieldNames();
 		foreach ($this->pending as $key => $record) {
-			$fields = $record->fields();
+			$fields = $load->fields($record);
 			foreach ($required as $field) {
 				if (! array_key_exists($field, $fields)) {
 					throw LoadRuntimeException::missingRecordField($field);

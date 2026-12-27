@@ -198,24 +198,26 @@ final class SessionRelationMetadataTest extends TestCase
 		);
 	}
 
-	public function testOnlyReachableCustomRowsAreObservedAndEmptyOwnersKeepTheirOwnCoverage(): void
+	public function testAuthorizedPreloadsDoNotBecomeMembersOrChangeEmptyOwnerCoverage(): void
 	{
 		[$db, $registry] = $this->fixture(localMetadata: ['query.loader' => CatalogChildren::class]);
 		$session = new Session($db, $registry);
 		$owners = $registry->getCollection('owners');
 		$children = $registry->getCollection('children');
 		$relation = $owners->getRelation('children');
+		$preloaded = $session->load($children, ['id' => 99, 'label' => 'old']);
 		$members = $session->loadRelation($relation, [10]);
 		self::assertSame([1], array_map(static fn ($record) => $record->get('id'), $members));
 		self::assertSame([], $session->records()->recordsOf($owners));
-		self::assertCount(1, $session->records()->recordsOf($children));
+		self::assertSame('Unrelated', $preloaded->get('label'));
+		self::assertCount(2, $session->records()->recordsOf($children));
 
 		$query = $session->query($owners)->select('id');
 		$query->children->select('label');
 		[$one, $empty] = $query->to(stdClass::class)->writable($session)->fetchAll();
 		self::assertSame('Present', $one->children[0]->label);
 		self::assertSame([], $empty->children);
-		self::assertCount(1, $session->records()->recordsOf($children));
+		self::assertCount(2, $session->records()->recordsOf($children));
 		self::assertSame(RelationLoadKnowledge::Partial, $session->representations->trackedOf($one)->relationBaselines['children']['coverage']);
 		self::assertSame(RelationLoadKnowledge::Full, $session->representations->trackedOf($empty)->relationBaselines['children']['coverage']);
 	}
@@ -698,7 +700,7 @@ final class SelectedChildLoader extends AbstractLoader implements RecordNavigato
 
 		return function (Load $branch): void {
 			foreach ($branch->parent->getRecords() as $owner) {
-				if ($owner->values()['id'] === 20) {
+				if ($owner->get('id') === 20) {
 					$branch->setCoverage(RelationLoadKnowledge::Partial, $owner);
 				}
 			}

@@ -18,6 +18,7 @@ use ON\Data\Query\Relation\Loader\AbstractLoader;
 use ON\Data\Query\Relation\Loader\MatchesByKey;
 use ON\Data\Query\Result\WritableResultHandler;
 use ON\Data\Query\SelectQuery;
+use ON\Data\Record\RecordStore;
 use ON\Data\Schema\RepresentationSchema;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
@@ -227,6 +228,11 @@ final class SelectQueryFetchIsolationTest extends TestCase
 			public ?SelectQuery $tracked = null;
 			public ?RepresentationSchema $preparation = null;
 			public ?RepresentationSchema $trackedPreparation = null;
+
+			public function records(): ?RecordStore
+			{
+				return null;
+			}
 
 			public function prepare(SelectQuery $query): RepresentationSchema
 			{

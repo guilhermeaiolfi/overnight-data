@@ -391,7 +391,7 @@ Practical guidance:
 
 A public selection may span several [structural links](../definition-extension-guide.md#structural-links). Each link gets a `Load` in the existing branch tree. The schema determines the public path. For instance, `orders.products` contains products even though a private level first matches order items. Flat related fields such as `authorName` from `posts.author` stay on the parent path without adding a nested `author`.
 
-`FetchMapping` maps schema bindings and fields requested through `LoadBranch::requireFields()` to SQL aliases (`c0`, `c1`, ...). During assembly, each resolved field can supply both its public output and the canonical value in a writable `FetchedRow`. Private identities stay off the public result. See [attachment and assembly](../orm/representation-schema.md#attachment).
+`FetchMapping` maps schema bindings and fields requested through `LoadBranch::requireFields()` to SQL aliases (`c0`, `c1`, ...). During assembly, each resolved field can supply both its public output and the canonical value on the owning `Record`. Private identities stay off the public result. See [attachment and assembly](../orm/representation-schema.md#attachment).
 
 ## Architecture Guardrails
 
@@ -427,7 +427,9 @@ For set-valued writes with a separate pivot ID, declare a unique key over the pa
 
 ## Observations for writable results
 
-The runtime takes identities and correlation keys from matched records. A loader that also knows the coverage of the underlying key slices calls `$load->observeSlices($coverage)`. The runtime enumerates distinct owner tuples after all batches, including owners without matches. M2M reports pivot identities and both references separately from target identities. A full empty slice records an observed absence for that owner. A partial slice cannot erase a previously known complete membership. Every writable handler receives these observations through `track()` after all branches and object mapping succeed. The session combines them with the fetched values and applies coverage using each branch's own members. The selected order and paths belong to the projection, outside the shared records.
+The session store ingests each authorized row supplied to `put()` or `putRow()` immediately. A loader is responsible for access checks and for choosing the data to confirm. An unrelated row can warm the store without joining the selection. Read `$load->fields($record)` for fields observed by this execution. A managed record can also know fields from an earlier fetch.
+
+Call `$load->observeSlices($coverage)` when the loader knows the coverage of the underlying key slices. After all batches, the runtime reconciles each owner tuple with the matched members of that branch. A full empty slice records an observed absence. A partial slice preserves earlier complete knowledge. M2M links have their own records, with both references separate from target identity. Custom handlers exporting rows receive the evidence through `track()`.
 
 ## MorphTo
 

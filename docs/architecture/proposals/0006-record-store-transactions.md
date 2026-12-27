@@ -1,6 +1,6 @@
 # Proposal 0006 — Direct loading and RecordStore transactions
 
-**Proposed design, ready for the [first implementation step](#implementation-order).** The [current pipeline](../../read-write.md) still assembles shared rows and publishes a separate read batch. The [measurements](#measurements) below include experimental results. No runtime change has shipped with this proposal.
+**Implemented on the direct-loading branch.** See the [living read pipeline](../../read-write.md) for current behavior. The original investigation and baseline measurements follow.
 
 ## One place to read a value
 
@@ -8,12 +8,12 @@
 
 ```php
 // Proposed representation reads, with names resolved against this context's schema.
-$record->get('price', $context);
-$record->get('images', $context);
-$record->get('firstImage', $context);
+$record->read('price', $context);
+$record->read('images', $context);
+$record->read('firstImage', $context);
 ```
 
-The required context applies to **representation reads**. Internal key extraction, indexing and persistence still operate on canonical logical fields without a DTO. The exact PHP signature and how a resolved binding reaches the record are open. The caller must never choose a storage strategy or try a second lookup.
+The required context applies to **representation reads**. Internal key extraction, indexing and persistence still operate on canonical logical fields without a DTO. The schema caches the public path to logical source binding. The caller must never choose a storage strategy or try a second lookup.
 
 | Kind of information | Owner | Example |
 |---|---|---|
@@ -75,50 +75,17 @@ Database or loader input → RecordStore → schema-guided mapping → represent
 1. A writable structured fetch uses the session store. A detached structured fetch uses a temporary store and can discard it on failure. Keep plain scalar reads and streaming inexpensive.
 2. Loaders contribute canonical logical fields and contextual associations directly. Keep relation-specific behavior in definitions and loaders. Continue to separate [fetch strategy from representation paths](../decisions/0002-fetch-loadbranch-vs-place-schema.md). The store remains independent of concrete relations, SQL and DTO classes.
 3. Record which fields each execution observed, including unchanged values. If a managed label is A and two loaders supply A and B, the second observation conflicts even though the first caused no mutation. Compare aliases in canonical PHP, preserve null versus missing and match alternate or composite keys without importing older unselected fields.
-4. Correlate each level before loading descendants. A supplied owner key is correlation input. Unmatched rows and ineligible fields must leave no confirmed changes, even on success. A shared target can be reachable through one link but excluded through another. Track eligibility by source, owner and field. A whole-record flag is insufficient.
+4. Correlate each level before loading descendants. A supplied owner key is correlation input. Trusted loaders may preload authorized canonical rows. Only matched rows contribute to membership, coverage and descendants.
 5. Bind each child to its sources before the parent constructor can reorder it. Validate that each required child survives exactly once. Keep the actual mapped values and final order as the ORM baseline. On any failure unwind the entire scope.
 
-Retire the duplicate ingestion in [Session::track()](../../../src/ORM/Persistence/Session.php#L251) and the independent value storage in `ReadBatch`, `ResultRecord`, `ResultOccurrence`, `FetchedRow` and observation buffers as these responsibilities move. Include [known-key relation loading](../../../src/ORM/Relation/RelationDispatcher.php). Scheduling, mapping callbacks and optional caches can remain where useful. They must not own a second authoritative copy of the data. Flush attempts still keep uncommitted database writes separate until the outcome is known.
+Session reads now pass record references through `FetchedRow` for object binding. External producers can still export logical input. `RecordRead` tracks observed field names. The session has no separate row batch, result-record wrapper or observation buffer. Flush attempts continue to isolate uncommitted database writes.
 
-## Implementation order
+## Implementation checkpoints
 
-### 1. Make tracking participate in the store savepoint
-
-**Ready now.** Start with a regression test in [ObservedSelectionTest](../../../tests/ORM/Representation/ObservedSelectionTest.php). Against an empty session and a writable query for an existing post, keep the DTO alive across the exception.
-
-```php
-$dto = null;
-try {
-    $session->records()->atomic(function () use ($query, &$dto) {
-        $dto = $query->fetchOne(1);
-        throw new RuntimeException('Abort outer load');
-    });
-} catch (RuntimeException $error) {
-    self::assertSame('Abort outer load', $error->getMessage());
-}
-self::assertNotNull($dto);
-self::assertNull($session->representations->trackedOf($dto));
-```
-
-Today the collection is empty after the abort but `trackedOf($dto)` still returns tracking data. [ProjectionTracker::atomicRead()](../../../src/ORM/Representation/ProjectionTracker.php#L41) clears its local undo list as soon as the inner read succeeds. The [outer journal](../../../src/Record/RecordStoreJournal.php) can still undo the records.
-
-Let ORM tracking register its undo with the active store savepoint. The store owns nesting and rollback order. The tracker owns how to restore an attachment. Cover both `Session::track()` and [adoption](../../../src/ORM/Representation/WritableProjectionHydrator.php#L51). This step needs no new public API, state object or loader rewrite.
-
-**Pass when** the surviving DTO is untracked in both lookup directions, editing it causes no write, an earlier attachment and its baseline survive, a caught inner failure leaves the outer work intact, and a retry succeeds. Extend [nested rollback tests](../../../tests/Record/AtomicRecordStoreTest.php) to cover child success followed by parent failure and repeated sibling scopes.
-
-### 2. Prepare a candidate once, then introduce SharedState
-
-- First isolate the duplicate work in [ingestRow()](../../../src/Record/RecordStore.php#L262) and [confirmValues()](../../../src/Record/Record.php#L172). Expand logical aliases once, merge once, validate primary identity and every unique tuple against the candidate, then install that same result. Keep validation for direct callers. A rejected candidate must leave the record and indexes unchanged.
-- In a separate checkpoint move fields, key and deletion status into internal immutable `SharedState`. Retain the old reference lazily. Test restoration through held references, newly identified records, primary-key aliases, composite keys and deletion. An unchanged observation still counts for conflict detection.
-- Resolve canonical value semantics here. PHP `readonly` is shallow. An experiment restored the original state reference and price while a nested object's mutated name survived. Define and test how built-in and custom field types prevent in-place mutation of historical values before promising complete rollback of those values.
-
-### 3. Add contextual reads and undo
-
-Choose how the mapper passes a resolved binding and context to the record. Prove the same lookup handles shared values, two aliases of one relation, repeated paths, missing values and explicit null. Test [two projections of one record](../../../tests/ORM/Representation/ObservedSelectionTest.php), nested rollback of the same entry, first insertion, context collection during a transaction, and release after commit. Keep the snapshot weakly keyed even when the context outlives a failed read.
-
-### 4. Move structured fetches into the store
-
-Migrate a writable root first, then joined and separate relations, custom loaders and known-key reads. Specify when to admit or restore fields contributed by unmatched sources before removing staging. Test successful overfetch against an already managed record, conflicting unchanged aliases, [constructor reordering](../../../tests/ORM/Persistence/OrderProductsTest.php), [canonical values](../../../tests/ORM/Query/FetchedValuesTest.php), [unmatched input](../../../tests/Query/LoadRuntimeLifecycleTest.php) and failed attachment. Remove superseded structures as each path passes. Update the living pipeline, extension guide and upgrade notes with the implementation.
+1. ORM attachments, reverse indexes and relation baselines participate in nested store savepoints.
+2. Ingestion validates one expanded candidate before installing immutable shared state. Field types own value semantics.
+3. `Record::read()` resolves selected paths through weak contexts. Rollback keeps the earliest entry for each owner and record.
+4. Structured reads load directly into the destination store. Known-key loads use the supplied tuple only for correlation. See [loader responsibilities](../../query/relation-loading.md#observations-for-writable-results).
 
 ### Verification across steps
 

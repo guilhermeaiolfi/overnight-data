@@ -15,6 +15,7 @@ use function ON\Data\Query\query;
 use ON\Data\Query\Result\WritableResultHandler;
 use ON\Data\Query\SelectQuery;
 use function ON\Data\Query\x;
+use ON\Data\Record\RecordStore;
 use ON\Data\Schema\RepresentationSchema;
 use PHPUnit\Framework\TestCase;
 use stdClass;
@@ -189,6 +190,11 @@ final class CountingWritableHandler implements WritableResultHandler
 	public int $prepareCalls = 0;
 
 	public int $trackCalls = 0;
+
+	public function records(): ?RecordStore
+	{
+		return null;
+	}
 
 	public function prepare(SelectQuery $query): RepresentationSchema
 	{

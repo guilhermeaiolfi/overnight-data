@@ -47,7 +47,7 @@ final class MorphToLoader extends AbstractLoader
 		$groups = [];
 		$fields = $branch->selection->getDefinition()->getInnerKeys();
 		foreach ($branch->parent->getRecords() as $owner) {
-			$reference = KeyEncoder::extractTuple($fields, $owner->fields());
+			$reference = KeyEncoder::extractTuple($fields, $branch->parent->fields($owner));
 			if ($reference === null || ($link = $branch->resolve($owner)) === null) {
 				continue;
 			}

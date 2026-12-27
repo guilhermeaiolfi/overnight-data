@@ -285,7 +285,8 @@ final class QueryArchitectureTest extends TestCase
 
 		$relationDir = dirname(__DIR__, 2) . '/src/Query/Relation';
 		self::assertFileExists($relationDir . '/FetchMapping.php');
-		self::assertFileExists($relationDir . '/ResultRecord.php');
+		self::assertFileDoesNotExist($relationDir . '/ResultRecord.php');
+		self::assertFileDoesNotExist($relationDir . '/ResultOccurrence.php');
 		self::assertFileExists($relationDir . '/KeyEncoder.php');
 		self::assertFileDoesNotExist($relationDir . '/RowCollectorInterface.php');
 		self::assertFileDoesNotExist($relationDir . '/KeyPairCollector.php');

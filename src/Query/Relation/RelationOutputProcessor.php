@@ -6,6 +6,7 @@ namespace ON\Data\Query\Relation;
 
 use ON\Data\Query\Exception\RelationSelectionException;
 use ON\Data\Query\Result\FetchedRow;
+use ON\Data\Record\Record;
 use ON\Data\Schema\AbstractRelationNode;
 use ON\Data\Schema\ComputedNode;
 use ON\Data\Schema\FieldNode;
@@ -13,16 +14,17 @@ use ON\Data\Schema\ObjectNode;
 
 /**
  * @phpstan-type ProjectedRow array{public: array<string, mixed>, fetched: ?FetchedRow}
- * @phpstan-import-type ChildValue from ResultRecord
- * @phpstan-type HiddenPromotion array{branch: Load, collection: bool, items: array<int|string, ResultRecord|ResultOccurrence>}
+ * @phpstan-type Placement array{target: Record, identity: string, sources: array<string, Record>, expressions: array}
+ * @phpstan-type ChildValue Record|Placement|list<Record|Placement>|null
+ * @phpstan-type HiddenPromotion array{branch: Load, collection: bool, items: array<int|string, Record|array>}
  * @phpstan-type HiddenPromotions array<string, HiddenPromotion>
  */
 final class RelationOutputProcessor
 {
-	/** @var array<int, array<int, array>> Branch and target => selected logical source values. */
+	/** @var array<int, array<int, array>> Branch and target to resolved source bindings. */
 	private array $sharedSources = [];
 
-	/** @var array<int, array{ResultRecord, mixed}|false> Last read-only leaf per selection. */
+	/** @var array<int, array{Record, mixed}|false> Last read-only leaf per selection. */
 	private array $lastLeaf = [];
 
 	private bool $includeSources;
@@ -40,7 +42,12 @@ final class RelationOutputProcessor
 
 		try {
 			foreach ($rawRows ?? $root->getRecords() as $item) {
-				$record = is_array($item) ? new ResultRecord($root->extractRow($item)) : $item;
+				$record = $item;
+				if (is_array($item)) {
+					[$fields, $extras] = $root->getFetchMapping()->splitValues($root, $root->extractRow($item));
+					$record = $root->read->add($root->getCollection(), $fields);
+					$record->setContext($root->context, ['extras' => $extras]);
+				}
 				$row = $this->projectLevelRecord($root, $record, projectScalars: true, promotionParent: 'root');
 				if ($fetched !== null) {
 					$fetched[] = $row['fetched'];
@@ -59,9 +66,9 @@ final class RelationOutputProcessor
 	 */
 	private function buildVisibleOutput(
 		Load $branch,
-		ResultRecord|ResultOccurrence|array|null $value,
+		Record|array|null $value,
 	): array {
-		if (is_array($value)) {
+		if (is_array($value) && array_is_list($value)) {
 			$public = $fetched = [];
 			foreach ($value as $record) {
 				$row = $this->buildVisibleRecord($branch, $record);
@@ -89,9 +96,9 @@ final class RelationOutputProcessor
 	 */
 	private function collectHiddenOutput(
 		Load $branch,
-		ResultRecord|ResultOccurrence|array|null $value,
+		Record|array|null $value,
 	): array {
-		if (is_array($value)) {
+		if (is_array($value) && array_is_list($value)) {
 			$promoted = $this->defaultHiddenPromotions($branch, true);
 
 			foreach ($value as $record) {
@@ -116,11 +123,11 @@ final class RelationOutputProcessor
 	 */
 	private function buildVisibleRecord(
 		Load $branch,
-		ResultRecord|ResultOccurrence $item,
+		Record|array $item,
 	): array {
-		$record = $item instanceof ResultOccurrence ? $item->target : $item;
-		if ($record->projection !== null) {
-			return ['public' => $record->projection, 'fetched' => null];
+		$record = is_array($item) ? $item['target'] : $item;
+		if (($projection = $record->context($branch->context)['projection'] ?? null) !== null) {
+			return ['public' => $projection, 'fetched' => null];
 		}
 
 		return $this->projectLevelRecord(
@@ -128,7 +135,7 @@ final class RelationOutputProcessor
 			$record,
 			projectScalars: $branch->selection->isSelected(),
 			promotionParent: $this->promotionPath($branch),
-			occurrence: $item instanceof ResultOccurrence ? $item : null,
+			occurrence: is_array($item) ? $item : null,
 		);
 	}
 
@@ -137,16 +144,16 @@ final class RelationOutputProcessor
 	 */
 	private function projectLevelRecord(
 		LoadBranch $branch,
-		ResultRecord $record,
+		Record $record,
 		bool $projectScalars,
 		string $promotionParent,
-		?ResultOccurrence $occurrence = null,
+		?array $occurrence = null,
 	): array {
 		$public = [];
 		$relations = [];
 		$values = [];
 		if ($projectScalars || $this->includeSources) {
-			[$public, $values] = $this->projectScalars($branch, $record, $projectScalars, $occurrence);
+			[$public, $values, $computed] = $this->projectScalars($branch, $record, $projectScalars, $occurrence);
 		}
 
 		foreach ($branch->getChildren() as $level) {
@@ -175,11 +182,11 @@ final class RelationOutputProcessor
 			);
 		}
 
-		return ['public' => $public, 'fetched' => $this->includeSources ? new FetchedRow($values, $relations, coverage: $branch->relationCoverage($record)) : null];
+		return ['public' => $public, 'fetched' => $this->includeSources ? new FetchedRow($values, $relations, coverage: $branch->relationCoverage($record), computed: $computed ?? []) : null];
 	}
 
 	/** Repeated slots share the destination's children. Computations still run per appearance. */
-	private function projectLeaf(Load $child, ResultRecord $owner): mixed
+	private function projectLeaf(Load $child, Record $owner): mixed
 	{
 		$id = spl_object_id($child);
 		if (! isset($this->lastLeaf[$id])) {
@@ -204,24 +211,32 @@ final class RelationOutputProcessor
 
 	/**
 	 * Resolve each binding once, before grouping, aliasing or mapping its public value.
-	 * @return array{array<string, mixed>, array<int|string, array<string, mixed>>}
+	 * @return array{array<string, mixed>, array<int|string, Record|array<string, mixed>>, array<string, mixed>}
 	 */
 	private function projectScalars(
 		LoadBranch $branch,
-		ResultRecord $record,
+		Record $record,
 		bool $projectScalars,
-		?ResultOccurrence $occurrence,
+		?array $occurrence,
 	): array {
 		// Every placement of this target shares its selected logical fields and flat
 		// to-one sources. Only link fields and expression results vary per item.
-		$links = $occurrence?->sources ?? [];
+		$links = $occurrence['sources'] ?? [];
+		if ($this->includeSources && ! $branch->managed) {
+			foreach ($links as $key => $link) {
+				$links[$key] = $branch->fields($link);
+			}
+		}
 		$share = $this->includeSources && $branch instanceof Load;
 		$shared = $share ? ($this->sharedSources[spl_object_id($branch)][spl_object_id($record)] ?? null) : null;
 		$sources = $shared === null ? $links : $links + $shared;
 		$public = [];
-		$values = [];
+		$values = $computed = [];
 		$schema = $branch->getRepresentationSchema();
 		$groups = $schema->getGroupedPaths();
+		if ($branch->managed && $shared === null) {
+			$values[$schema->getRepresentedSourceKey()] = $record;
+		}
 		foreach ($schema->getBindings() as $path => $node) {
 			if ($node instanceof AbstractRelationNode) {
 				continue;
@@ -232,21 +247,24 @@ final class RelationOutputProcessor
 				continue;
 			}
 
-			if ($occurrence !== null && array_key_exists($path, $occurrence->expressions)) {
-				$value = $occurrence->expressions[$path];
+			if ($occurrence !== null && array_key_exists($path, $occurrence['expressions'])) {
+				$value = $occurrence['expressions'][$path];
 			} elseif ($node instanceof ObjectNode) {
 				$value = [];
 			} elseif ($node instanceof ComputedNode) {
 				$inputs = [];
 				foreach ($node->inputs() as $name) {
-					$inputs[$name] = $record->values()[$name];
+					$inputs[$name] = $branch->values($record)[$name];
 				}
 				$value = $node->evaluate($inputs);
 			} elseif (! $branch->getFetchMapping()->readValue($branch, $record, $sources, $node, $value)) {
 				continue;
 			}
 
-			if ($capture) {
+			if ($branch->managed && ! $node instanceof FieldNode && ! $node instanceof ObjectNode) {
+				$computed[$path] = $value;
+			}
+			if ($capture && ! (($values[$node->getSourcePathKey()] ?? null) instanceof Record)) {
 				FetchedRow::capture($values, $node, $value);
 			}
 			if (! $visible) {
@@ -266,13 +284,16 @@ final class RelationOutputProcessor
 		}
 
 		if ($this->includeSources && $shared === null) {
+			if ($branch->managed) {
+				$values = array_diff_key(FetchedRow::resolveSources($branch->read, $schema, $links + $values), $links);
+			}
 			if ($share) {
 				$this->sharedSources[spl_object_id($branch)][spl_object_id($record)] = $values;
 			}
 			$sources = $links === [] ? $values : $links + $values;
 		}
 
-		return [$public, $sources];
+		return [$public, $sources, $computed];
 	}
 
 	/**
@@ -280,9 +301,9 @@ final class RelationOutputProcessor
 	 */
 	private function collectHiddenRecordOutput(
 		Load $branch,
-		ResultRecord|ResultOccurrence $item,
+		Record|array $item,
 	): array {
-		$record = $item instanceof ResultOccurrence ? $item->target : $item;
+		$record = is_array($item) ? $item['target'] : $item;
 		$promoted = [];
 
 		foreach ($branch->getChildren() as $level) {
@@ -292,8 +313,8 @@ final class RelationOutputProcessor
 
 			if ($child->selection->isVisible()) {
 				$items = [];
-				foreach (is_array($value) ? $value : ($value === null ? [] : [$value]) as $target) {
-					$identity = $target instanceof ResultOccurrence ? $target->identity : spl_object_id($target);
+				foreach (is_array($value) && array_is_list($value) ? $value : ($value === null ? [] : [$value]) as $target) {
+					$identity = is_array($target) ? $target['identity'] : spl_object_id($target);
 					$items[$identity] ??= $target;
 				}
 				$promoted[$name] = [

@@ -35,11 +35,10 @@ final readonly class WritableProjectionHydrator
 	{
 	}
 
-	/** @param list<Record> $records Published records indexed by the slots of this fetch. */
-	public function attach(RepresentationSchema $schema, FetchedRow $row, array $records): void
+	public function attach(RepresentationSchema $schema, FetchedRow $row): void
 	{
 		$object = $row->object ?? throw new RuntimeException('Writable result requires a mapped object.');
-		$this->hydrateObject($object, $schema, $row, $records);
+		$this->hydrateObject($object, $schema, $row);
 	}
 
 	/**
@@ -58,20 +57,13 @@ final readonly class WritableProjectionHydrator
 		});
 	}
 
-	/**
-	 * @param list<Record>|null $records
-	 */
 	private function hydrateObject(
 		object $representation,
 		RepresentationSchema $schema,
 		?FetchedRow $row = null,
-		?array $records = null,
 		?Key $explicitRootKey = null,
 		?RepresentationSource $occurrenceSource = null,
 	): TrackedRepresentation {
-		if ($records !== null && $row === null) {
-			throw new RuntimeException("Missing fetched row for '{$schema->getCollectionName()}'.");
-		}
 		$existing = $this->session->representations->trackedOf($representation);
 		$properties = (new RepresentationReader($this->gateway))->projectionValues($representation, $schema);
 
@@ -97,8 +89,13 @@ final readonly class WritableProjectionHydrator
 		foreach ($sources as $source) {
 			$key = $source->getPathKey();
 			$record = $row !== null
-				? $row->record($key, $records)
+				? ($row->sources[$key] ?? null)
 				: $this->bindAdopted($source, $properties, $explicitRootKey);
+			if ($row !== null && $record !== null && (! $record instanceof Record
+				|| $record->collection !== $source->getCollection() || ! $record->hasKey()
+				|| ! $this->session->records()->contains($record))) {
+				throw new RuntimeException("Writable source '{$key}' must identify a managed record of the selected collection.");
+			}
 			// Reusing a mapped object must never substitute its old identity for a fetched one.
 			if ($existing !== null && $existing->recordForSourceKey($key) !== $record) {
 				throw new RuntimeException("A tracked object cannot represent different fetched sources for '{$schema->getCollectionName()}'.");
@@ -165,7 +162,7 @@ final readonly class WritableProjectionHydrator
 						continue;
 					}
 					$memberClass ??= $item::class;
-					$child = $this->hydrateObject($item, $childSchema, $childRow, $records, occurrenceSource: $childOccurrenceSource);
+					$child = $this->hydrateObject($item, $childSchema, $childRow, occurrenceSource: $childOccurrenceSource);
 					$childRecords[] = $child->rootRecord();
 				}
 				if ($row === null && $childRecords !== []) {
@@ -192,7 +189,7 @@ final readonly class WritableProjectionHydrator
 			$deferredSingular = $row === null && is_object($targetObj)
 				&& $this->shouldDeferUnidentifiedChild($targetObj, $childSchema);
 			$targetRec = (is_object($targetObj) && ! $deferredSingular)
-				? $this->hydrateObject($targetObj, $childSchema, $children, $records, occurrenceSource: $childOccurrenceSource)->rootRecord()
+				? $this->hydrateObject($targetObj, $childSchema, $children, occurrenceSource: $childOccurrenceSource)->rootRecord()
 				: null;
 			if ($row === null && $targetRec !== null) {
 				$coverage = RelationCoverage::Full;
@@ -208,8 +205,8 @@ final readonly class WritableProjectionHydrator
 			);
 		}
 
-		if ($tracked->relationBaselines !== []) {
-			$this->session->representations->bindContext($representation, $tracked);
+		if ($tracked->relationBaselines !== [] || $row?->computed) {
+			$this->session->representations->bindContext($representation, $tracked, $row?->computed);
 		}
 
 		return $tracked;

@@ -7,24 +7,22 @@ namespace ON\Data\Query\Result;
 use Closure;
 use ON\Data\Mapper\MappingNode;
 use function ON\Data\Record\extractKeyTuple;
-use ON\Data\Record\ReadBatch;
 use ON\Data\Record\Record;
+use ON\Data\Record\RecordRead;
 use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RepresentationSchema;
 use RuntimeException;
 
 /**
- * Canonical values for one result item, captured before object mapping.
+ * Mapping metadata for one item. Managed reads bind directly to the source records.
+ * External producers can supply logical field maps instead.
  * Source keys match the item's schema. Children follow the public relation order.
  */
 final class FetchedRow
 {
-	/** @var array<int|string, int> Structural source key to this read's record slot. */
-	private array $slots = [];
-
 	/**
-	 * @param array<int|string, array<string, mixed>> $sources Logical fields by structural source key.
+	 * @param array<int|string, Record|array<string, mixed>> $sources Logical fields by structural source key.
 	 * @param array<string, self|list<self>|null> $relations
 	 * @param array<string, RelationLoadKnowledge> $coverage
 	 */
@@ -33,6 +31,7 @@ final class FetchedRow
 		public readonly array $relations = [],
 		public ?object $object = null,
 		public readonly array $coverage = [],
+		public readonly array $computed = [],
 	) {
 		foreach ($relations as $path => $_) {
 			if (! ($coverage[$path] ?? null) instanceof RelationLoadKnowledge) {
@@ -41,16 +40,36 @@ final class FetchedRow
 		}
 	}
 
-	/** Include selected sources even when the destination omits a child property. */
-	public function stage(ReadBatch $batch, RepresentationSchema $schema): void
+	/** @internal Resolve logical input from an external producer. */
+	public function resolve(RecordRead $read, RepresentationSchema $schema): self
 	{
-		$this->slots = [];
+		$records = self::resolveSources($read, $schema, $this->sources);
+		$relations = [];
+		foreach ($this->relations as $path => $children) {
+			$related = $schema->getRelation($path)->getRelatedSchema();
+			$relations[$path] = is_array($children)
+				? array_map(static fn (self $child) => $child->resolve($read, $related), $children)
+				: $children?->resolve($read, $related);
+		}
+
+		return new self($records, $relations, $this->object, $this->coverage, $this->computed);
+	}
+
+	/** @return array<int|string, Record> */
+	public static function resolveSources(RecordRead $read, RepresentationSchema $schema, array $sources): array
+	{
+		$records = [];
 		foreach ($schema->getSources() as $source) {
 			$key = $source->getPathKey();
-			$fields = $this->sources[$key] ?? [];
+			$fields = $sources[$key] ?? [];
+			if ($fields instanceof Record) {
+				$records[$key] = $fields;
+
+				continue;
+			}
 			$collection = $source->getCollection();
 			if ($collection->hasPrimaryKey() && extractKeyTuple($collection->getPrimaryKey(), $fields) !== null) {
-				$this->slots[$key] = $batch->add($collection, $fields);
+				$records[$key] = $read->add($collection, $fields);
 
 				continue;
 			}
@@ -66,21 +85,8 @@ final class FetchedRow
 				throw new RuntimeException("Writable result for '{$collection->getName()}' is missing primary key identity.");
 			}
 		}
-		foreach ($this->relations as $path => $children) {
-			if ($children === null || $children === []) {
-				continue;
-			}
-			$childSchema = $schema->getRelation($path)->getRelatedSchema();
-			foreach ($children instanceof self ? [$children] : $children as $child) {
-				$child->stage($batch, $childSchema);
-			}
-		}
-	}
 
-	/** @param list<Record> $records */
-	public function record(int|string $key, array $records): ?Record
-	{
-		return isset($this->slots[$key]) ? $records[$this->slots[$key]] : null;
+		return $records;
 	}
 
 	/**
@@ -145,7 +151,7 @@ final class FetchedRow
 	 * Direct executor results use selection aliases and need no relation assembly.
 	 * @param array<string, mixed> $row
 	 */
-	public static function fromFlat(RepresentationSchema $schema, array $row, ?object $object = null): self
+	public static function fromFlat(RepresentationSchema $schema, array $row, ?object $object = null, ?RecordRead $read = null): self
 	{
 		$sources = [];
 		foreach ($schema->getSources() as $source) {
@@ -157,7 +163,15 @@ final class FetchedRow
 			}
 		}
 
-		return new self($sources, object: $object);
+		$computed = [];
+		foreach ($schema->getExpressions() as $expression) {
+			$path = $expression->getPath();
+			if (array_key_exists($path, $row)) {
+				$computed[$path] = $row[$path];
+			}
+		}
+
+		return new self($read === null ? $sources : self::resolveSources($read, $schema, $sources), object: $object, computed: $computed);
 	}
 
 	/** @internal Keep a single value even when several output paths select the same field. */

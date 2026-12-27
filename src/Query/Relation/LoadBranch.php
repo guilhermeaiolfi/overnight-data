@@ -9,9 +9,12 @@ use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Query\Exception\LoadRuntimeException;
 use ON\Data\Query\SelectQuery;
-use ON\Data\Record\ReadBatch;
+use ON\Data\Record\Record;
+use ON\Data\Record\RecordRead;
 use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RepresentationSchema;
+use RuntimeException;
+use stdClass;
 
 abstract class LoadBranch
 {
@@ -139,33 +142,32 @@ abstract class LoadBranch
 	/**
 	 * Distinct records loaded for this branch, in first-seen order.
 	 *
-	 * @var list<ResultRecord>
+	 * @var list<Record>
 	 */
 	private array $records = [];
 
-	/** @var array<int, ResultRecord> Batch slot to this level's placement. */
+	/** @var array<int, true> Records ingested by this branch. */
 	private array $placements = [];
 
 	/** @var array<int, true> */
 	private array $storedRecordIds = [];
 
-	private ?ReadBatch $batch = null;
+	public readonly RecordRead $read;
 
-	private function batch(): ReadBatch
-	{
-		return $this->batch ??= $this->parent?->batch() ?? new ReadBatch();
-	}
+	/** A distinct key for this branch, independent of the reusable query. */
+	public readonly object $context;
+
+	public readonly bool $managed;
 
 	protected function __construct(
 		public readonly ?LoadBranch $parent = null,
+		?RecordRead $read = null,
 	) {
+		$this->managed = $parent?->managed ?? ($read !== null);
+		$this->read = $read ?? $parent?->read ?? new RecordRead();
+		$this->context = new stdClass();
 	}
 
-	/**
-	 * Lazily built parent lookup indexes: encoded field-list key => [encodedTuple => list<ResultRecord>].
-	 *
-	 * @var array<string, array<string, list<ResultRecord>>>
-	 */
 	private array $recordIndexes = [];
 
 	/**
@@ -282,7 +284,7 @@ abstract class LoadBranch
 	}
 
 	/** @return array<string, RelationLoadKnowledge> Includes selected relations with no matching children. */
-	public function relationCoverage(ResultRecord $owner): array
+	public function relationCoverage(Record $owner): array
 	{
 		$coverage = [];
 		foreach ($this->children as $child) {
@@ -292,7 +294,7 @@ abstract class LoadBranch
 		return $coverage;
 	}
 
-	protected function register(ResultRecord $record): ResultRecord
+	protected function register(Record $record): Record
 	{
 		if ($this->contains($record)) {
 			return $record;
@@ -303,45 +305,73 @@ abstract class LoadBranch
 		return $record;
 	}
 
-	public function contains(ResultRecord $record): bool
+	public function contains(Record $record): bool
 	{
 		return isset($this->storedRecordIds[spl_object_id($record)]);
 	}
 
-	private ?ResultRecord $lastRecord = null;
+	private ?Record $lastRecord = null;
 
 	/** @internal */
-	public function ingestRecord(array $fields, ?CollectionInterface $destination = null, ?array $projection = null, array $extras = []): ?ResultRecord
+	public function ingestRecord(array $fields, ?CollectionInterface $destination = null, ?array $projection = null, array $extras = []): ?Record
 	{
 		$collection = $destination ?? $this->getCollection();
 		// A join often repeats a complete keyed destination for consecutive items.
-		if ($destination === null && $extras === [] && $this->lastRecord !== null && $this->lastRecord->fields() === $fields) {
+		if ($destination === null && $extras === [] && $this->lastRecord !== null && $this->fields($this->lastRecord) === $fields) {
 			return $this->lastRecord;
 		}
-		$batch = $this->batch();
-		$slot = $batch->add($collection, $fields);
+		$record = $this->read->add($collection, $fields);
 		$keyed = $collection->hasPrimaryKey();
-		if ($keyed && KeyEncoder::extractTuple($collection->getPrimaryKey(), $batch->fields($slot)) === null) {
+		if ($keyed && KeyEncoder::extractTuple($collection->getPrimaryKey(), $this->fields($record)) === null) {
 			return null;
 		}
-		$record = $this->placements[$slot] ??= new ResultRecord([], $projection, $batch, $slot);
+		$this->placements[spl_object_id($record)] = true;
+		if ($projection !== null) {
+			$record->setContext($this->context, ['projection' => $projection]);
+		}
 		if ($keyed && $destination === null) {
 			$this->lastRecord = $record;
 		}
 		if ($extras !== []) {
-			$record->mergeProjection($extras);
+			$this->mergeProjection($record, $extras);
 		}
 
 		return $this->parent === null ? $this->register($record) : $record;
 	}
 
-	protected function owns(ResultRecord $record, CollectionInterface $collection): bool
+	protected function owns(Record $record, CollectionInterface $collection): bool
 	{
-		return ($this->placements[$record->slot] ?? null) === $record && $this->batch()->collection($record->slot) === $collection;
+		return isset($this->placements[spl_object_id($record)]) && $record->collection === $collection;
+	}
+
+	public function fields(Record $record): array
+	{
+		return $this->read->fields($record);
+	}
+
+	public function values(Record $record): array
+	{
+		$extras = $record->context($this->context)['extras'] ?? [];
+
+		return $extras === [] ? $this->fields($record) : $this->fields($record) + $extras;
+	}
+
+	public function mergeProjection(Record $record, array $extras, string $key = 'extras'): void
+	{
+		$entry = $record->context($this->context) ?? [];
+		$known = $entry[$key] ?? [];
+		foreach ($extras as $field => $value) {
+			if (array_key_exists($field, $known) && $known[$field] !== $value && ! (is_object($value) && is_object($known[$field]) && $known[$field] == $value)) {
+				throw new RuntimeException("Fetched projections disagree on '{$field}'.");
+			}
+			$known[$field] = $value;
+		}
+		$entry[$key] = $known;
+		$record->setContext($this->context, $entry);
 	}
 
 	/**
-	 * @return list<ResultRecord>
+	 * @return list<Record>
 	 */
 	public function getRecords(): array
 	{
@@ -363,7 +393,7 @@ abstract class LoadBranch
 		$distinct = [];
 
 		foreach ($this->records as $record) {
-			$tuple = KeyEncoder::extractTuple($fields, $record->fields());
+			$tuple = KeyEncoder::extractTuple($fields, $this->fields($record));
 
 			if ($tuple === null) {
 				continue;
@@ -380,7 +410,7 @@ abstract class LoadBranch
 	 *
 	 * @param list<string> $fields
 	 * @param list<scalar> $values
-	 * @return list<ResultRecord>
+	 * @return list<Record>
 	 */
 	public function findRecordsByKey(array $fields, array $values): array
 	{
@@ -391,7 +421,7 @@ abstract class LoadBranch
 		if ($indexedCount < $total) {
 			for ($i = $indexedCount; $i < $total; ++$i) {
 				$record = $this->records[$i];
-				$tuple = KeyEncoder::extractTuple($fields, $record->fields());
+				$tuple = KeyEncoder::extractTuple($fields, $this->fields($record));
 
 				if ($tuple === null) {
 					continue;

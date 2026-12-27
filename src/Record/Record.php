@@ -6,7 +6,6 @@ namespace ON\Data\Record;
 
 use function array_key_exists;
 use function array_replace;
-use Closure;
 use InvalidArgumentException;
 use function is_int;
 use function is_string;
@@ -34,9 +33,9 @@ final class Record
 		$entry = $this->contexts[$context] ?? [];
 		if (isset($entry['fields'][$path])) {
 			[$key, $field] = $entry['fields'][$path];
-			if (isset($entry['sources'][$key])) {
-				return $entry['sources'][$key]->get($field);
-			}
+
+			// A selected optional join can have no source record.
+			return ($entry['sources'][$key] ?? null)?->get($field);
 		}
 		if (array_key_exists($path, $entry['values'] ?? [])) {
 			return $entry['values'][$path];
@@ -85,6 +84,14 @@ final class Record
 		if ($initialFields !== []) {
 			$this->confirmValues($initialFields);
 		}
+	}
+
+	/** @internal Append to a fresh execution's selection without copying its list. */
+	public function appendMember(object $context, self $target): void
+	{
+		$this->contexts ??= new WeakMap();
+		$this->contexts[$context] ??= [];
+		$this->contexts[$context]['members'][spl_object_id($target)] = $target;
 	}
 
 	public function key(): ?Key
@@ -137,16 +144,6 @@ final class Record
 	public function sharedState(): SharedState
 	{
 		return $this->state;
-	}
-
-	/** @internal Retained for benchmark/record_transactions.php comparison variant. */
-	public function checkpoint(): Closure
-	{
-		$state = $this->state;
-
-		return function () use ($state): void {
-			$this->state = $state;
-		};
 	}
 
 	/** @internal A ausência na recarga invalida a FK anterior sem afirmar que ela virou null. */

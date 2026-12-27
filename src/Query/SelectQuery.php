@@ -56,6 +56,8 @@ use ON\Data\Query\Sort\Sort;
 use ON\Data\Query\Tag\ConditionTaggableTrait;
 use ON\Data\Query\Tag\SelectionTaggableTrait;
 use ON\Data\Query\Tag\TagSet;
+use ON\Data\Record\Record;
+use ON\Data\Record\RecordRead;
 use ON\Data\Schema\ComputedNode;
 use ON\Data\Schema\ObjectSelection;
 use ON\Data\Schema\ProjectionSelection;
@@ -211,12 +213,13 @@ final class SelectQuery implements QuerySourceInterface
 	 *
 	 * @internal
 	 * @param list<int|string> $tuple
-	 * @return array{targets: CollectionObservation, observations: list<CollectionObservation>, coverage: RelationLoadKnowledge}
+	 * @return array{members: list<Record>, coverage: RelationLoadKnowledge}|array{targets: CollectionObservation, observations: list<CollectionObservation>, coverage: RelationLoadKnowledge}
 	 */
 	public function fetchRelationByKey(
 		string $name,
 		array $tuple,
 		?Key $ownerKey = null,
+		?RecordRead $read = null,
 	): array {
 		$query = $this->copyForCount();
 		$relation = $query->relation($name)->separate();
@@ -242,7 +245,7 @@ final class SelectQuery implements QuerySourceInterface
 		}
 
 		$user = $query->execution?->user;
-		$fetch = static function (self $query) use ($name, $tuple, $ownerKey, $fields, $primaryKey, $user): array {
+		$fetch = static function (self $query) use ($name, $tuple, $ownerKey, $fields, $primaryKey, $user, $read): array {
 			$ref = $query->relation($name);
 			$executor = $query->executor ?? throw QueryNotExecutableException::forQuery($query);
 			if (
@@ -268,7 +271,7 @@ final class SelectQuery implements QuerySourceInterface
 				}
 			}
 
-			return LoadRuntime::loadByKey($ref, $tuple, $executor);
+			return LoadRuntime::loadByKey($ref, $tuple, $executor, $read);
 		};
 
 		return $query->requiresOperation() ? $query->execute(Action::Get, $ownerKey, $fetch) : $fetch($query);
@@ -908,6 +911,16 @@ final class SelectQuery implements QuerySourceInterface
 	/** @return list<array<string, mixed>>|list<object> */
 	private function fetchRows(self $query, bool $single): array
 	{
+		$store = $query->writableHandler?->records();
+		if ($store === null) {
+			return $this->materialize($query, $single);
+		}
+
+		return $store->atomic(fn () => $this->materialize($query, $single, new RecordRead($store, $query->getCollection()->getRegistry())));
+	}
+
+	private function materialize(self $query, bool $single, ?RecordRead $read = null): array
+	{
 		$handler = $query->writableHandler;
 		$schema = $handler?->prepare($query);
 		$schema?->assertWritable();
@@ -915,7 +928,7 @@ final class SelectQuery implements QuerySourceInterface
 			$schema = $query->projection();
 		}
 		$this->fetchSchema = $query->fetchSchema = $schema;
-		$runtime = $query->createLoadRuntime();
+		$runtime = $query->createLoadRuntime($read);
 		$fetched = $handler === null ? null : [];
 		$rows = $runtime->fetchRows($single, $fetched);
 		if ($single || $query->resultClass === null) {
@@ -1048,7 +1061,7 @@ final class SelectQuery implements QuerySourceInterface
 		return $this;
 	}
 
-	private function createLoadRuntime(): LoadRuntime
+	private function createLoadRuntime(?RecordRead $read = null): LoadRuntime
 	{
 		// Related stars need the same joined source as scalar fields. Resolve on
 		// the execution copy only, after access checks and schema compilation.
@@ -1081,6 +1094,7 @@ final class SelectQuery implements QuerySourceInterface
 			$this->fetchSchema,
 			includeIdentity: $this->writableHandler !== null,
 			observe: $this->writableHandler !== null,
+			read: $read,
 		);
 	}
 

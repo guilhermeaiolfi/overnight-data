@@ -17,6 +17,7 @@ use ON\Data\Query\QuerySourceInterface;
 use ON\Data\Query\Relation\Loader\LoaderInterface;
 use ON\Data\Query\Relation\Loader\MatchesByKey;
 use ON\Data\Query\SelectQuery;
+use ON\Data\Record\Record;
 use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RelationLoadKnowledge;
 
@@ -97,32 +98,25 @@ final class Load extends LoadBranch
 	/** @var array<int, RelationLoadKnowledge> */
 	private array $ownerCoverage = [];
 
-	/** @var array<int, array<int, ResultRecord>> */
-	private array $matches = [];
 
 	/** @var array<int, int> Number of parents already matched to each shared target. */
 	private array $matchedCounts = [];
 
-	/** @var array<int, array<string, mixed>> */
-	private array $expressions = [];
-
 	/** @internal */
-	public function captureExpressions(ResultRecord $record, array $row): void
+	public function captureExpressions(Record $record, array $row): void
 	{
 		$values = $this->getFetchMapping()->itemExpressions($this->result, $row);
 		if ($values !== []) {
-			$id = spl_object_id($record);
-			$this->expressions[$id] ??= [];
-			ResultRecord::mergeValues($this->expressions[$id], $values);
+			$this->mergeProjection($record, $values, 'expressions');
 		}
 	}
 
 	/** Fold the ordered links only when the public projection needs them. */
-	public function members(ResultRecord $owner): ResultRecord|ResultOccurrence|array|null
+	public function members(Record $owner): Record|array|null
 	{
 		$items = [];
 		if ($this->first->next === null) {
-			$items = $this->matches[spl_object_id($owner)] ?? [];
+			$items = $owner->context($this->context)['members'] ?? [];
 		} else {
 			$this->first->collect($owner, $items);
 		}
@@ -130,12 +124,12 @@ final class Load extends LoadBranch
 		return $this->returnsMany() ? array_values($items) : (reset($items) ?: null);
 	}
 
-	private function collect(ResultRecord $owner, array &$items, array $sources = [], ?string $identity = null, array $expressions = []): void
+	private function collect(Record $owner, array &$items, array $sources = [], ?string $identity = null, array $expressions = []): void
 	{
-		foreach ($this->matches[spl_object_id($owner)] ?? [] as $id => $record) {
+		foreach ($owner->context($this->context)['members'] ?? [] as $id => $record) {
 			if ($this->next === null) {
 				$key = $identity === null ? $id : $identity . '/' . $id;
-				$items[$key] = $identity === null ? $record : new ResultOccurrence($record, (string) $key, $sources, $expressions);
+				$items[$key] = $identity === null ? $record : ['target' => $record, 'identity' => $key, 'sources' => $sources, 'expressions' => $expressions];
 
 				continue;
 			}
@@ -148,9 +142,9 @@ final class Load extends LoadBranch
 			$this->next->collect(
 				$record,
 				$items,
-				$sources + [$this->sourceKey => $record->values()],
+				$sources + [$this->sourceKey => $record],
 				($identity ?? '') . '/' . $id,
-				$expressions + ($this->expressions[$id] ?? []),
+				$expressions + ($record->context($this->context)['expressions'] ?? []),
 			);
 		}
 	}
@@ -159,7 +153,7 @@ final class Load extends LoadBranch
 	private array $resolved = [];
 
 	/** Resolve once per distinct discriminator tuple, retaining canonical PHP types. */
-	public function resolve(ResultRecord $owner): ?RelationSchema
+	public function resolve(Record $owner): ?RelationSchema
 	{
 		if (! $this->parent->contains($owner)) {
 			throw new RelationLoaderException("Foreign owner for '{$this->label()}'.");
@@ -169,7 +163,7 @@ final class Load extends LoadBranch
 			return $this->link;
 		}
 		$fields = $role->getResolverFields();
-		$tuple = KeyEncoder::extractTuple($fields, $owner->fields());
+		$tuple = KeyEncoder::extractTuple($fields, $this->parent->fields($owner));
 		if ($tuple === null) {
 			return null;
 		}
@@ -178,7 +172,7 @@ final class Load extends LoadBranch
 	}
 
 	/** @internal An indexed lookup proves the pairing. Explicit bindings must prove it separately. */
-	public function correlate(ResultRecord $target, array $owners): void
+	public function correlate(Record $target, array $owners): void
 	{
 		if ($owners !== []) {
 			foreach ($owners as $owner) {
@@ -191,7 +185,7 @@ final class Load extends LoadBranch
 				}
 				$pairing = $link?->keys ?? $this->pairing;
 				if ($pairing !== null) {
-					$this->assertMatch($pairing, $owner->fields(), $target->fields());
+					$this->assertMatch($pairing, $this->parent->fields($owner), $this->fields($target));
 				}
 				$this->attach($owner, $target);
 			}
@@ -203,7 +197,7 @@ final class Load extends LoadBranch
 		}
 
 		$keys = $this->keys();
-		$tuple = KeyEncoder::extractTuple($keys->getRightFields(), $target->fields());
+		$tuple = KeyEncoder::extractTuple($keys->getRightFields(), $this->fields($target));
 		if ($tuple === null) {
 			return;
 		}
@@ -211,11 +205,11 @@ final class Load extends LoadBranch
 		// The parent index only appends. A shared target can recur in every SQL chunk.
 		$matches = $this->parent->findRecordsByKey($keys->getLeftFields(), $tuple);
 		$count = count($matches);
-		for ($i = $this->matchedCounts[$target->slot] ?? 0; $i < $count; ++$i) {
+		for ($i = $this->matchedCounts[spl_object_id($target)] ?? 0; $i < $count; ++$i) {
 			$this->attach($matches[$i], $target);
 		}
 		if ($count > 1) {
-			$this->matchedCounts[$target->slot] = $count;
+			$this->matchedCounts[spl_object_id($target)] = $count;
 		}
 	}
 
@@ -234,18 +228,19 @@ final class Load extends LoadBranch
 		}
 	}
 
-	private function attach(ResultRecord $owner, ResultRecord $target): void
+	private function attach(Record $owner, Record $target): void
 	{
 		$id = spl_object_id($target);
-		$ownerId = spl_object_id($owner);
-		if (isset($this->matches[$ownerId][$id])) {
+		$members = $owner->context($this->context)['members'] ?? [];
+		if (isset($members[$id])) {
 			return;
 		}
 		$many = $this->getRelation()->getCardinality()->isMany();
-		if (! $many && isset($this->matches[$ownerId])) {
+		if (! $many && $members !== []) {
 			throw new RelationLoaderException("Multiple records match singular relation '{$this->label()}'.");
 		}
-		$this->matches[$ownerId][$id] = $this->register($target);
+		unset($members);
+		$owner->appendMember($this->context, $this->register($target));
 	}
 
 	private function assertMatch(RelationKeyPairing $keys, array $left, array $right): void
@@ -258,7 +253,7 @@ final class Load extends LoadBranch
 	}
 
 	/** A loader may report a different result for each owner, including empty lists. */
-	public function setCoverage(RelationLoadKnowledge $coverage, ?ResultRecord $owner = null): void
+	public function setCoverage(RelationLoadKnowledge $coverage, ?Record $owner = null): void
 	{
 		if ($owner === null) {
 			$this->coverage = $coverage;
@@ -270,7 +265,7 @@ final class Load extends LoadBranch
 		}
 	}
 
-	public function coverage(ResultRecord $owner): RelationLoadKnowledge
+	public function coverage(Record $owner): RelationLoadKnowledge
 	{
 		$id = spl_object_id($owner);
 		$reported = $this->ownerCoverage[$id] ?? $this->coverage
@@ -279,7 +274,7 @@ final class Load extends LoadBranch
 			return $reported;
 		}
 		if ($this->next !== null) {
-			foreach ($this->matches[$id] ?? [] as $item) {
+			foreach ($owner->context($this->context)['members'] ?? [] as $item) {
 				$next = $this->next->coverage($item);
 				if ($next !== RelationLoadKnowledge::Full) {
 					return $next;

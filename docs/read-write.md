@@ -51,17 +51,17 @@ Field types must return canonical values with deep value semantics. Normalize mu
 
 ### Shared rows during assembly
 
-Each structured fetch uses a local `ReadBatch` to merge canonical logical fields by collection and declared key. Loaders can supply an ID and enrich it in a later pass. Missing and null are distinct. Conflicting aliases or repeated values fail before mapping. SQL expressions and the order of appearances belong to the projection. The two order items for one product can share its name while each keeps its own quantity and writer identity.
+A writable fetch enters one session store transaction before execution. Detached structured reads use a temporary store. A loader can supply an ID and enrich it later. `RecordRead` tracks which logical fields this fetch supplied, including unchanged values. It holds no second copy of the values. Missing fields remain distinct from explicit nulls. Conflicting aliases or repeated values abort the read.
 
-Each level correlates its completed input against the actual parent records. Only matches feed child references and writable observations. A supplied owner key for `loadRelation()` is correlation input and cannot confirm that owner. Independent descendants run after the shared input has been released.
+A trusted loader can intentionally preload an authorized row. Only matches feed child references, selected order and coverage. A supplied owner key for `loadRelation()` is correlation input. It cannot confirm that owner. Independent descendants run after the shared input has been released.
 
-Publication uses a separate session batch because the session must match already managed identities and exclude unselected or unreachable data. `FetchedRow` carries the selected sources before mapping. If a constructor turns `'007'` into `'REF-007'`, the record confirms `'007'` and the object's baseline keeps `'REF-007'`. An unchanged flush has no update to send.
+Mapping binds each object to the actual source records before a parent constructor can reorder its children. If a constructor turns `'007'` into `'REF-007'`, the record confirms `'007'` and the object's baseline keeps `'REF-007'`. An unchanged flush has no update to send.
 
 ### Where a read ends
 
 - A plain `select('id', 'name')->fetchAll()` returns arrays directly. A nested selection first uses `RelationOutputProcessor` to group fields, render child lists, and keep private keys out of the result.
 - `to(Order::class)` maps the public values to DTOs. These objects need no session.
-- `to(Order::class)->writable($session)` also retains the logical values, exact mapped object and load coverage for each selected item. Two items can share the same product values and still have different quantities. The query builds `FetchedRow` entries for the object placements. `Session::track()` stages their logical values and the loader's private observations in one `ReadBatch`. Each placement retains its source slots so the hydrator can attach it directly to the published records. The batch never creates the object tree. It publishes each record once and attaches `TrackedRepresentation` to each mapped object in one atomic operation. If attachment fails, neither the new values nor the attachments survive.
+- `to(Order::class)->writable($session)` attaches a `TrackedRepresentation` to the exact mapped object. `FetchedRow` carries its source references, mapping positions and coverage. A failure in loading, mapping or attachment rolls back the whole operation.
 
 ## Writes
 

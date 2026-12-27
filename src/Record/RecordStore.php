@@ -176,60 +176,50 @@ final class RecordStore implements RecordIndexInterface
 		return $id;
 	}
 
-	/**
-	 * Confirm each row once, then reconcile each branch against its own membership.
-	 * Writable fetches extend the atomic scope through object attachment.
-	 *
-	 * @internal Called by {@see ReadBatch::publish()} with validated logical values.
-	 * @param list<array{CollectionInterface, array<string, mixed>}> $rows
-	 * @param list<array{CollectionInterface, list<int>, array}> $branches
-	 * @return list<Record> Resolved records indexed by batch slot.
-	 */
-	public function publishRead(array $rows, array $branches): array
+	/** @internal */
+	public function observe(RecordRead $read, CollectionInterface $collection, array $fields): Record
 	{
-		$this->assertCanPublishRead();
-		if ($this->journal === null) {
-			return $this->atomic(fn () => $this->publishRead($rows, $branches));
-		}
+		return $this->ingestRow($collection, $fields, null, $read);
+	}
 
-		$records = [];
-		foreach ($rows as [$collection, $fields]) {
-			$records[] = $this->ingestRow($collection, $fields, null);
-		}
+	/** @internal */
+	public function contains(Record $record): bool
+	{
+		return isset($this->records[spl_object_id($record->collection)][spl_object_id($record)]);
+	}
 
-		foreach ($branches as [$collection, $members, $slices]) {
-			$seen = [];
-			foreach ($members as $slot) {
-				$seen[spl_object_id($records[$slot])] = true;
-			}
-			foreach ($slices as $slice) {
-				['fields' => $fields, 'values' => $values, 'coverage' => $coverage] = $slice;
-				if ($coverage === RelationCoverage::Full) {
-					foreach ($this->findBy($collection, $fields, $values) as $record) {
-						if (isset($seen[spl_object_id($record)])) {
-							continue;
-						}
-						$this->journal?->remember($record);
-						// A tupla antiga deixou de fazer parte do recorte. Não inferir DELETE.
-						if ($collection->hasPrimaryKey() && array_diff(
-							self::canonicalFields($collection, $fields),
-							self::canonicalFields($collection, $collection->getPrimaryKey()),
-						) === []) {
-							$this->evict($record);
-						} else {
-							$record->forgetFields($fields);
-							$this->index($record);
-						}
+	/** @internal Reconcile the exact members of one branch after correlation. */
+	public function reconcileRead(CollectionInterface $collection, array $members, array $slices): void
+	{
+		$seen = [];
+		foreach ($members as $member) {
+			$seen[spl_object_id($member)] = true;
+		}
+		foreach ($slices as $slice) {
+			['fields' => $fields, 'values' => $values, 'coverage' => $coverage] = $slice;
+			if ($coverage === RelationCoverage::Full) {
+				foreach ($this->findBy($collection, $fields, $values) as $record) {
+					if (isset($seen[spl_object_id($record)])) {
+						continue;
 					}
-				} elseif ($this->coverage($collection, $fields, $values) === RelationCoverage::Full) {
-					// Uma projeção parcial não substitui o conhecimento completo anterior.
-					continue;
+					$this->journal?->remember($record);
+					// A tupla antiga deixou de fazer parte do recorte. Não inferir DELETE.
+					if ($collection->hasPrimaryKey() && array_diff(
+						self::canonicalFields($collection, $fields),
+						self::canonicalFields($collection, $collection->getPrimaryKey()),
+					) === []) {
+						$this->evict($record);
+					} else {
+						$record->forgetFields($fields);
+						$this->index($record);
+					}
 				}
-				$this->markCoverage($collection, $fields, $values, $coverage);
+			} elseif ($this->coverage($collection, $fields, $values) === RelationCoverage::Full) {
+				// Uma projeção parcial não substitui o conhecimento completo anterior.
+				continue;
 			}
+			$this->markCoverage($collection, $fields, $values, $coverage);
 		}
-
-		return $records;
 	}
 
 	/** Obtém ou cria o Record canônico para uma Key confirmada (em campos físicas). */
@@ -284,7 +274,7 @@ final class RecordStore implements RecordIndexInterface
 	}
 
 	/** @param array<string, mixed> $confirmedFields */
-	private function ingestRow(CollectionInterface $collection, array $confirmedFields, ?Record $targetRecord): Record
+	private function ingestRow(CollectionInterface $collection, array $confirmedFields, ?Record $targetRecord, ?RecordRead $read = null): Record
 	{
 		if ($targetRecord !== null && $targetRecord->collection !== $collection) {
 			throw new LogicException('Target record belongs to another collection.');
@@ -301,10 +291,10 @@ final class RecordStore implements RecordIndexInterface
 		$previousState = $record->sharedState();
 		$candidate = $record->prepareExpandedValues($expanded);
 		$stateChanged = $candidate !== $previousState;
-		$alreadyManaged = isset($this->records[$this->collectionId($collection)][spl_object_id($record)]);
+		$needsIndex = $stateChanged || ! $this->contains($record);
 
-		if ($stateChanged || ! $alreadyManaged) {
-			// Validate every declared unique key against the candidate before mutating the record or indexes.
+		// The initial lookup checked every supplied tuple. Only a merge can complete another one.
+		if ($needsIndex && $previousState->fields !== []) {
 			foreach ($collection->getUniqueKeys() as $uk) {
 				$tuple = extractKeyTuple($uk, $candidate->fields);
 				if ($tuple === null) {
@@ -315,11 +305,14 @@ final class RecordStore implements RecordIndexInterface
 					throw new RuntimeException("Unique key violation in RecordStore on '{$collection->getName()}' (" . implode(', ', $uk) . ').');
 				}
 			}
+		}
 
-			if ($stateChanged) {
-				$this->journal?->remember($record);
-				$record->installState($candidate);
-			}
+		$read?->check($record, $expanded);
+		if ($stateChanged) {
+			$this->journal?->remember($record);
+			$record->installState($candidate);
+		}
+		if ($needsIndex) {
 			$this->index($record);
 		}
 

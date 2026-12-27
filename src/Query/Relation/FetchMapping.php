@@ -14,6 +14,7 @@ use ON\Data\Query\Expression\ValueExpressionInterface;
 use ON\Data\Query\QuerySourceInterface;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Query\SourceMap;
+use ON\Data\Record\Record;
 use ON\Data\Schema\ComputedNode;
 use ON\Data\Schema\ExpressionNode;
 use ON\Data\Schema\FieldNode;
@@ -82,6 +83,13 @@ final class FetchMapping
 			}
 			$values[$field] = $sqlRow[$alias];
 		}
+
+		return $this->splitValues($branch, $values);
+	}
+
+	/** Separate only the columns actually supplied by a flat result. */
+	public function splitValues(LoadBranch $branch, array $values): array
+	{
 		$extras = $this->projectionKeys[spl_object_id($branch)] ?? null;
 		if ($extras === null) {
 			return [$values, []];
@@ -271,12 +279,13 @@ final class FetchMapping
 	/**
 	 * Read a planned scalar. An absent optional child projects null, while an
 	 * omitted executor column supplies no value, even for a nullable field.
-	 * @param array<int|string, array<string, mixed>> $sources Occurrence-specific fields.
+	 * @param array<int|string, Record|array<string, mixed>> $sources Occurrence-specific fields.
 	 */
-	public function readValue(LoadBranch $branch, ResultRecord $record, array $sources, RepresentationNode $node, mixed &$value): bool
+	public function readValue(LoadBranch $branch, Record $record, array $sources, RepresentationNode $node, mixed &$value): bool
 	{
 		if ($node instanceof FieldNode && isset($sources[$node->getSourcePathKey()])) {
-			$fields = $sources[$node->getSourcePathKey()];
+			$source = $sources[$node->getSourcePathKey()];
+			$fields = $source instanceof Record ? $branch->read->fields($source) : $source;
 			$key = $node->getFieldName();
 		} else {
 			$path = $node->getPath();
@@ -293,13 +302,13 @@ final class FetchMapping
 
 					return true;
 				}
-				if ($record instanceof ResultOccurrence) {
-					$record = $record->target;
+				if (is_array($record) && isset($record['target'])) {
+					$record = $record['target'];
 				} elseif (is_array($record)) {
 					return false;
 				}
 			}
-			$fields = $record->values();
+			$fields = $branch->values($record);
 			$key = $binding['valueKey'];
 		}
 

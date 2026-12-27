@@ -6,6 +6,7 @@ namespace ON\Data\Query\Result;
 
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Query\SelectQuery;
+use ON\Data\Record\RecordStore;
 use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RepresentationSchema;
 
@@ -29,6 +30,9 @@ use ON\Data\Schema\RepresentationSchema;
  */
 interface WritableResultHandler
 {
+	/** Return the destination for direct reads, or null to export logical rows. */
+	public function records(): ?RecordStore;
+
 	/**
 	 * Prepare a query for writable export before rows are fetched.
 	 * The query is the per-fetch execution copy, also supplied to track().

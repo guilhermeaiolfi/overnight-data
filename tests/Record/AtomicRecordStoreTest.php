@@ -6,8 +6,8 @@ namespace Tests\ON\Data\Record;
 
 use LogicException;
 use ON\Data\Definition\Definitions;
-use ON\Data\Record\ReadBatch;
 use ON\Data\Record\Record;
+use ON\Data\Record\RecordRead;
 use ON\Data\Record\RecordStore;
 use ON\Data\Schema\RelationLoadKnowledge as Coverage;
 use PHPUnit\Framework\TestCase;
@@ -109,10 +109,10 @@ final class AtomicRecordStoreTest extends TestCase
 		$items = $definitions->build()->getCollection('items');
 		$store = new RecordStore();
 		$original = $store->ingest($items, ['id' => 1, 'code' => 'a', 'label' => 'old']);
-		$batch = new ReadBatch($store);
-		$slot = $batch->add($items, ['id' => 1]);
-		self::assertSame($slot, $batch->add($items, ['code' => 'a', 'label' => 'new']));
-		self::assertSame([$original], $batch->publish());
+		$read = new RecordRead($store);
+		$observed = $read->add($items, ['id' => 1]);
+		self::assertSame($observed, $read->add($items, ['code' => 'a', 'label' => 'new']));
+		self::assertSame($original, $observed);
 		self::assertSame('new', $original->get('label'));
 	}
 
@@ -126,11 +126,11 @@ final class AtomicRecordStoreTest extends TestCase
 		$items->field('label', 'string');
 		$items = $definitions->build()->getCollection('items');
 		$store = new RecordStore();
-		$batch = new ReadBatch($store);
-		$slot = $batch->add($items, ['id' => 1, 'tenant' => 7]);
-		self::assertSame($slot, $batch->add($items, ['id' => 1, 'code' => 'a']));
-		self::assertSame($slot, $batch->add($items, ['tenant' => 7, 'code' => 'a', 'label' => 'merged']));
-		$records = $batch->publish();
+		$read = new RecordRead($store);
+		$observed = $read->add($items, ['id' => 1, 'tenant' => 7]);
+		self::assertSame($observed, $read->add($items, ['id' => 1, 'code' => 'a']));
+		self::assertSame($observed, $read->add($items, ['tenant' => 7, 'code' => 'a', 'label' => 'merged']));
+		$records = $store->recordsOf($items);
 		self::assertCount(1, $records);
 		self::assertSame('merged', $records[0]->get('label'));
 	}
@@ -146,13 +146,12 @@ final class AtomicRecordStoreTest extends TestCase
 		$store = new RecordStore();
 		$stale = $store->ingest($links, ['postId' => 1, 'tagId' => 11]);
 		$other = $store->ingest($links, ['postId' => 2, 'tagId' => 11]);
-		$batch = new ReadBatch($store);
-		$batch->observe([
+		$read = new RecordRead($store);
+		$read->observe([
 			'collection' => $links,
 			'rows' => [],
 			'slices' => [['fields' => ['legacyPostId'], 'values' => [1], 'coverage' => Coverage::Full]],
 		]);
-		$batch->publish();
 
 		self::assertSame([], $store->findBy($links, ['postId'], [1]));
 		self::assertSame(Coverage::Full, $store->coverage($links, ['postId'], [1]));
@@ -242,8 +241,7 @@ final class AtomicRecordStoreTest extends TestCase
 		$store = new RecordStore();
 		$row = $store->ingest($items, ['id' => 1, 'owner' => 7]);
 		$store->markCoverage($items, ['owner'], [7], Coverage::Full);
-		$empty = new ReadBatch($store);
-		$empty->observe(['collection' => $items, 'rows' => [], 'slices' => [
+		$empty = static fn () => (new RecordRead($store))->observe(['collection' => $items, 'rows' => [], 'slices' => [
 			['fields' => ['owner'], 'values' => [7], 'coverage' => Coverage::Full],
 		]]);
 
@@ -262,7 +260,7 @@ final class AtomicRecordStoreTest extends TestCase
 					self::assertSame('inner', $error->getMessage());
 				}
 				self::assertSame(Coverage::Full, $store->coverage($items, ['owner'], [7]));
-				$empty->publish();
+				$empty();
 				self::assertFalse($row->has('owner'));
 				$store->markCoverage($items, ['owner'], [7], Coverage::Partial);
 				$store->invalidateCollection($items);
@@ -277,7 +275,7 @@ final class AtomicRecordStoreTest extends TestCase
 		self::assertSame([$row], $store->findBy($items, ['owner'], [7]));
 		self::assertSame(Coverage::Full, $store->coverage($items, ['owner'], [7]));
 		self::assertSame(Coverage::Unknown, $store->coverage($items, ['owner'], [9]));
-		$store->atomic(fn () => $empty->publish());
+		$store->atomic(fn () => $empty());
 		self::assertFalse($row->has('owner'));
 	}
 

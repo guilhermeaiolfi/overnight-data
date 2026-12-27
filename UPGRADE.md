@@ -4,6 +4,10 @@
 
 Use `$record->read('images', $dto)` for a tracked selection and `$record->get('id')` for a canonical field on its owning record. Review [contextual reads](docs/read-write.md#reading-through-a-representation) before using selected values across projections. Custom field types must convert mutable input into immutable canonical values, including nested elements. Store rollback now restores attachments created inside nested reads.
 
+## Direct loading
+
+Implement `WritableResultHandler::records(): ?RecordStore`. Return the destination store for direct binding or null to receive logical rows and observations as described below. In direct mode `FetchedRow::sources` contains record references. Custom loaders now receive canonical `Record` objects. Use `$load->fields($record)` for the current fetch. Only supply authorized data. Even an unmatched row can update a previously managed record.
+
 ## Custom relation loaders
 
 Implement `fetch(Load $load): ?Closure` and `load(Load $load): void`. Replace row collectors with iteration over `$load->getRows()`. See the [custom loader examples](docs/query/relation-loading.md#custom-loaders).

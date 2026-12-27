@@ -66,8 +66,8 @@ use ON\Data\Query\Result\WritableResultHandler;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\SelectQuery;
 use function ON\Data\Record\expandFieldAliases;
-use ON\Data\Record\ReadBatch;
 use ON\Data\Record\Record;
+use ON\Data\Record\RecordRead;
 use ON\Data\Record\RecordStore;
 use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
 use ON\Data\Schema\RepresentationSchema;
@@ -257,17 +257,19 @@ final class Session implements Hooks, WritableResultHandler
 		$schema->assertWritable();
 		$this->bindCollection($schema->getCollection());
 		$this->records->atomic(function () use ($rows, $schema, $observations): void {
-			$batch = new ReadBatch($this->records, $this->registry);
-			foreach ($rows as $row) {
-				$row->stage($batch, $schema);
+			$read = null;
+			foreach ($rows as $index => $row) {
+				if (! (($row->sources[$schema->getRepresentedSourceKey()] ?? null) instanceof Record)) {
+					$read ??= new RecordRead($this->records, $this->registry);
+					$rows[$index] = $row->resolve($read, $schema);
+				}
 			}
 			foreach ($observations as $observation) {
-				$batch->observe($observation);
+				$read ??= new RecordRead($this->records, $this->registry);
+				$read->observe($observation);
 			}
-			$records = $batch->publish();
-			unset($batch);
 			foreach ($rows as $row) {
-				$this->hydrator->attach($schema, $row, $records);
+				$this->hydrator->attach($schema, $row);
 			}
 		});
 	}
