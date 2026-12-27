@@ -25,48 +25,68 @@ final class ArrayPathExpander
 	}
 
 	/**
+	 * @internal Split only the next step. A directly supplied value replaces the
+	 * target, even if other keys contribute to that value.
+	 * @param list<string>|null $expand
+	 * @return array{array, array<array-key, true>}
+	 */
+	public static function partition(array $source, ?array $expand = null): array
+	{
+		$paths = [];
+		foreach ($expand ?? array_keys($source) as $key) {
+			if (is_string($key) && str_contains($key, '.') && array_key_exists($key, $source)) {
+				$paths[$key] = self::parseSegments($key);
+			}
+		}
+		if ($paths === []) {
+			return [$source, []];
+		}
+
+		$values = $traverse = [];
+		foreach ($source as $key => $value) {
+			if (! isset($paths[$key])) {
+				self::assignPath($values, [$key], $value);
+
+				continue;
+			}
+			$segments = $paths[$key];
+			$name = $segments[0];
+			if (array_key_exists($name, $source)) {
+				self::assignPath($values, $segments, $value);
+			} else {
+				$traverse[$name] = true;
+				$values[$name][substr($key, strlen($name) + 1)] = $value;
+			}
+		}
+
+		return [$values, $traverse];
+	}
+
+	/**
+	 * @internal Expand only selected output aliases, preserving other SQL labels.
+	 * @param iterable<int, array<string, mixed>> $rows
+	 * @param array<string, non-empty-list<string>> $paths
+	 * @return iterable<int, array<string, mixed>>
+	 */
+	public static function expandRows(iterable $rows, array $paths): iterable
+	{
+		foreach ($rows as $index => $row) {
+			$result = [];
+			foreach ($row as $key => $value) {
+				self::assignPath($result, $paths[$key] ?? [$key], $value);
+			}
+			yield $index => $result;
+		}
+	}
+
+	/**
 	 * @param array<mixed> $source
 	 *
 	 * @return array<mixed>
 	 */
 	public static function expand(array $source): array
 	{
-		$result = [];
-
-		foreach ($source as $key => $value) {
-			if (is_int($key) || ! is_string($key) || ! str_contains($key, '.')) {
-				self::assignLiteral($result, $key, $value);
-
-				continue;
-			}
-
-			$segments = self::parseSegments($key);
-			self::assignPath($result, $segments, $value);
-		}
-
-		return $result;
-	}
-
-	/**
-	 * @param array<mixed> $target
-	 * @param string|int $key
-	 */
-	private static function assignLiteral(array &$target, string|int $key, mixed $value): void
-	{
-		if (! array_key_exists($key, $target)) {
-			$target[$key] = $value;
-
-			return;
-		}
-
-		$current = $target[$key];
-		if (is_array($current) && is_array($value)) {
-			$target[$key] = self::mergeBranches($current, $value, (string) $key);
-
-			return;
-		}
-
-		throw new MappingException(sprintf("Conflicting dotted-key path '%s'.", (string) $key));
+		return self::compile(array_keys($source))->expand($source);
 	}
 
 	/**
@@ -167,7 +187,7 @@ final class ArrayPathExpander
 	/**
 	 * @return non-empty-list<string>
 	 */
-	private static function parseSegments(string $key): array
+	public static function parseSegments(string $key): array
 	{
 		if ($key === '' || str_starts_with($key, '.') || str_ends_with($key, '.') || str_contains($key, '..')) {
 			throw new MappingException(sprintf("Malformed dotted key '%s'.", $key));

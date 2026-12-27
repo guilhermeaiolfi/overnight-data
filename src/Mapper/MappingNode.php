@@ -23,6 +23,8 @@ final readonly class MappingNode
 		private mixed $target,
 		private MappingOptions $options,
 		private ?self $parent,
+		/** @internal This node is an intermediate segment of a dotted key. */
+		public bool $traverse = false,
 	) {
 		$this->depth = $parent === null ? 0 : $parent->depth + 1;
 		$this->targetProperties = $target === null ? [] : $this->resolveTargetProperties();
@@ -133,9 +135,16 @@ final readonly class MappingNode
 		return $this->options->getGateway()->getMapperManager()->properties($target)->inputs;
 	}
 
+	/** A shallow mapping still traverses paths to reach the supplied values. */
+	public function isShallow(): bool
+	{
+		return ! $this->traverse && $this->options->isShallow();
+	}
+
 	public function createChildNode(
 		string|int $name,
 		mixed $value,
+		bool $traverse = false,
 	): self {
 		return new self(
 			$name,
@@ -143,6 +152,7 @@ final readonly class MappingNode
 			null,
 			$this->options,
 			$this,
+			$traverse,
 		);
 	}
 
@@ -171,6 +181,7 @@ final readonly class MappingNode
 			$target,
 			$options,
 			$this->parent,
+			$this->traverse,
 		);
 	}
 

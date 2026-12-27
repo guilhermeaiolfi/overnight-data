@@ -89,6 +89,31 @@ final class ShallowMappingTest extends TestCase
 		self::assertSame([$values, $values], $result);
 	}
 
+	public function testShallowUpdatesFollowPathsButLeaveSuppliedValuesAlone(): void
+	{
+		$child = new stdClass();
+		$dto = (object) ['details' => (object) ['other' => 1, 'json' => ['old' => true]]];
+		$details = $dto->details;
+		$value = ['literal.key' => $child];
+		map(['details.json' => $value])->shallow()->to($dto);
+		self::assertSame($details, $dto->details);
+		self::assertSame(1, $details->other);
+		self::assertSame($value, $details->json);
+
+		$keys = ['literal.key' => 2, 'other' => 3];
+		self::assertSame(['literal.key' => 4, 'other' => 3], map(['literal.key' => 4])->args(new ArrayMapperOptions(false))->to($keys));
+	}
+
+	public function testExplicitDottedKeysCanCoexistWithLiteralLabels(): void
+	{
+		$input = ['author.name' => 'Ada', 'details.author.code' => 20];
+		$target = ['author.name' => 'Old', 'details' => ['other' => 1]];
+		$options = new ArrayMapperOptions(expandDottedKeys: ['details.author.code']);
+		$result = map($input)->args($options)->shallow()->to($target);
+		self::assertSame(['author.name' => 'Ada', 'details' => ['other' => 1, 'author' => ['code' => 20]]], $result);
+		self::assertSame($input, map($input)->args(new ArrayMapperOptions([]))->to([]));
+	}
+
 	public function testShallowRespectsExistingArrayTargets(): void
 	{
 		$child = new stdClass();

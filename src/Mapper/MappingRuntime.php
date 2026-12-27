@@ -10,6 +10,7 @@ use ON\Data\Mapper\Mapper\MapperInterface;
 use ON\Data\Mapper\Representation\PhpRepresentation;
 use ON\Data\Mapper\Resolution\LeafNodeResolutionInterface;
 use ON\Data\Mapper\Resolver\NodeResolverInterface;
+use ON\Data\Mapper\Support\ArrayPathExpander;
 use ON\Data\Mapper\Support\BranchTargetInferrer;
 use ON\Data\Mapper\Writer\WriterInterface;
 
@@ -122,16 +123,30 @@ final class MappingRuntime
 		$writer = null;
 		$conversionEnabled = null;
 		$resolutionCache = null;
-		$results = [];
+		$traverse = $results = [];
+		if ($node->traverse && is_array($source)) {
+			[$source, $traverse] = ArrayPathExpander::partition($source);
+			$current = $this->getSharedInstance(BranchTargetInferrer::class)->existingTarget($node);
+			$results = is_array($current) ? $current : [];
+		}
 
 		foreach ($source as $key => $item) {
+			$index = $node->traverse ? $key : count($results);
+			$partial = isset($traverse[$key]);
+			if ($node->traverse && ! $partial && ($item === null || $node->getOptions()->isShallow())) {
+				$results[$index] = $item;
+
+				continue;
+			}
+			$existing = $partial ? ($results[$key] ?? null) : null;
 			$itemNode = $node
 				->createChildNode(
 					name: (string) $key,
 					value: $item,
+					traverse: $partial,
 				)
 				->forMapping(
-					target: $node->getTarget(),
+					target: BranchTargetInferrer::isStructuralValue($existing) ? $existing : $node->getTarget(),
 					arguments: $node->getArguments(),
 					collection: false,
 					preserveComponentOverrides: true,
@@ -139,6 +154,9 @@ final class MappingRuntime
 
 			$options = $itemNode->getOptions();
 
+			if ($node->traverse) {
+				$writer = null;
+			}
 			$writer ??= $this->mapperManager->resolveWriter(
 				target: $itemNode->getTarget(),
 				options: $options,
@@ -149,7 +167,7 @@ final class MappingRuntime
 			$conversionEnabled ??= $this->isConversionEnabled($options);
 			$resolutionCache ??= new NodeResolutionCache();
 
-			$results[] = $this->mapSingle(
+			$results[$index] = $this->mapSingle(
 				node: $itemNode,
 				writer: $writer,
 				resolvers: $resolvers,

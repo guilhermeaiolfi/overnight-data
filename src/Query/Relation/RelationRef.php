@@ -28,6 +28,7 @@ use ON\Data\Query\Expression\ValueExpressionInterface;
 use ON\Data\Query\QuerySourceInterface;
 use ON\Data\Query\Relation\Loader\LoaderInterface;
 use ON\Data\Query\Relation\Loader\SqlLoaderInterface;
+use ON\Data\Query\Schema\ProjectionAliases;
 use ON\Data\Query\Selection\SelectionList;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Query\Sort\Sort;
@@ -291,7 +292,7 @@ final class RelationRef implements QuerySourceInterface
 		$this->joinedSource = $source;
 	}
 
-	public function rebind(SourceMap $sources): self
+	public function rebind(SourceMap $sources, bool $project = false): self
 	{
 		$target = $sources->remap($this);
 
@@ -313,7 +314,7 @@ final class RelationRef implements QuerySourceInterface
 		$target->targetAccess = $this->targetAccess;
 		$target->visible($this->visible);
 
-		$target->selections->rebindFrom($this->selections, $sources);
+		$aliases = $target->selections->rebindFrom($this->selections, $sources, $project ? $this : null);
 		$target->selected = $this->selected;
 
 		$target->conditions->clear();
@@ -338,8 +339,9 @@ final class RelationRef implements QuerySourceInterface
 		}
 
 		foreach ($this->relationRefs as $relation) {
-			$relation->rebind($sources);
+			$relation->rebind($sources, $project);
 		}
+		ProjectionAliases::apply($target, $aliases, $sources);
 
 		return $target;
 	}
@@ -514,7 +516,7 @@ final class RelationRef implements QuerySourceInterface
 					throw RelationSelectionException::unknownRelationField($this->getPath(), $name);
 				}
 				if ($expression instanceof FieldRef && $expression->getSource() !== $this) {
-					$expression = $expression->as($name);
+					$expression = AliasedExpression::label($expression, $name);
 				}
 			}
 			if ($expression instanceof self) {

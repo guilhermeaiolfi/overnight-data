@@ -572,6 +572,53 @@ final class RepresentationSchema implements RepresentationNode
 		return $this->getSource($this->representedPath)?->writeValues($properties) ?? [];
 	}
 
+	/**
+	 * @internal Attach explicit output aliases to the same objects as declared selections.
+	 * @param array<string, non-empty-list<string>> $aliases
+	 */
+	public function groupAliases(array $aliases): void
+	{
+		if ($aliases === []) {
+			return;
+		}
+		$this->assertMutable();
+		$roots = [];
+		foreach ($aliases as $path => $segments) {
+			$child = $this->nodes[$path] ?? null;
+			if (! $child instanceof FieldNode && ! $child instanceof ExpressionNode) {
+				continue;
+			}
+			$roots[$path] = $segments[0];
+			while (count($segments) > 1) {
+				$name = array_pop($segments);
+				$prefix = implode('.', $segments);
+				$parent = $this->nodes[$prefix] ?? null;
+				if ($parent !== null && ! $parent instanceof ObjectNode) {
+					throw new InvalidSchemaException("Conflicting dotted-key path '{$prefix}'.");
+				}
+				$children = $parent->children ?? [];
+				$children[$name] = $child;
+				$child = $this->nodes[$prefix] = new ObjectNode($parent->selection ?? $prefix, $children);
+			}
+		}
+
+		// Index each object once at its first selection, before its descendants.
+		$bindings = $this->nodes;
+		$this->nodes = [];
+		foreach ($bindings as $path => $node) {
+			$root = $roots[$path] ?? $path;
+			if (isset($this->nodes[$root])) {
+				continue;
+			}
+			$node = $bindings[$root];
+			if ($node instanceof ObjectNode) {
+				$this->addObject($node);
+			} else {
+				$this->nodes[$root] = $node;
+			}
+		}
+	}
+
 	private function addObject(ObjectNode $object): void
 	{
 		if (str_contains($object->getPath(), '.')) {

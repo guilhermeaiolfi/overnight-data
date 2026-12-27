@@ -44,7 +44,8 @@ final class DefinitionNodeResolver implements CacheableNodeResolverInterface
 
 		$reflectionTarget = $inferrer->inferFromReflection($node);
 		$genericTarget = $inferrer->inferGenericTarget($node->getParentTarget());
-		$target = $reflectionTarget['target'] ?? $genericTarget;
+		$collection = $relation->getCardinality()->isMany();
+		$target = ($collection ? null : $inferrer->existingTarget($node)) ?? $reflectionTarget['target'] ?? $genericTarget;
 		if ($target === null) {
 			return null;
 		}
@@ -57,7 +58,7 @@ final class DefinitionNodeResolver implements CacheableNodeResolverInterface
 				$definition,
 				RelationTarget::requireFixed($relation)->getCollection(),
 			),
-			collection: $relation->getCardinality()->isMany(),
+			collection: $collection,
 		);
 	}
 

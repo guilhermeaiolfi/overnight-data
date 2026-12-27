@@ -9,6 +9,7 @@ use ON\Data\Mapper\MappingNode;
 use ON\Data\Mapper\MappingRuntime;
 use ON\Data\Mapper\Resolution\BranchNodeResolution;
 use ON\Data\Mapper\Resolution\BranchNodeResolutionInterface;
+use ON\Data\Mapper\Support\ArrayPathExpander;
 use ON\Data\Mapper\Support\BranchTargetInferrer;
 use stdClass;
 
@@ -18,7 +19,7 @@ final class GenericNodeResolver implements NodeResolverInterface
 		MappingNode $node,
 		MappingRuntime $runtime,
 	): ?BranchNodeResolutionInterface {
-		if ($node->getOptions()->isShallow()) {
+		if ($node->isShallow()) {
 			return null;
 		}
 
@@ -45,6 +46,11 @@ final class GenericNodeResolver implements NodeResolverInterface
 		$target = $inferrer->existingTarget($node) ?? $inferrer->inferGenericTarget($parentTarget);
 		if ($target === null) {
 			return null;
+		}
+
+		// Before mapping, a list index can still be part of a key such as "0.name".
+		if ($node->traverse && $target === stdClass::class && is_array($value)) {
+			[$value] = ArrayPathExpander::partition($value);
 		}
 
 		// Keep PHP list arrays as arrays under stdClass. Scalar lists pass through as

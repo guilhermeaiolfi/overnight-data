@@ -115,12 +115,12 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		$company->field('id', 'int');
 		$company->field('name', 'string');
 		$query = new SelectQuery($definitions->build()->getCollection('users'));
-		$query->select($query->company->name->as('company.name'), $query->company->name->as('employer'), 'c0', 'id');
+		$query->select($query->company->name->as('details.name'), $query->company->name->as('employer'), 'c0', 'id');
 		$branch = new RootLoadBranch($query);
 		$mapping = new FetchMapping();
 		$mapping->planBranch($branch, $query->projection());
 		$columns = $mapping->columnsFor($branch);
-		$alias = $columns->projectionAlias('company.name');
+		$alias = $columns->projectionAlias('details.name');
 		self::assertSame('c0', $alias);
 		self::assertSame($alias, $columns->projectionAlias('employer'));
 		self::assertSame(['c0', 'id'], array_keys($branch->getColumns()));
@@ -131,7 +131,7 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		self::assertSame([$fields, ['c0' => null]], $columns->extractRequired($row + [$alias => null]));
 		self::assertSame([$fields, ['c0' => 'Acme']], $columns->extractRequired($row + [$alias => 'Acme']));
 		$this->expectException(LoadRuntimeException::class);
-		$this->expectExceptionMessage('"company.name"');
+		$this->expectExceptionMessage('"details.name"');
 		$columns->extractRequired($row);
 	}
 
@@ -552,7 +552,7 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		self::assertContains('title', $branch->getRequiredFieldNames());
 		self::assertContains('authorId', $branch->getRequiredFieldNames());
 		self::assertSame([
-			'post.title' => 'Dynamic Hello',
+			'post' => ['title' => 'Dynamic Hello'],
 			'by' => 'Ana',
 			'author' => ['name' => 'Ana'],
 			'comments' => [['body' => 'Hi']],

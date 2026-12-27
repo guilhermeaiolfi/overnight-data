@@ -27,32 +27,25 @@ final class ArrayMapper implements MapperInterface
 			throw new MappingException('ArrayMapper can only map array sources.');
 		}
 
-		$source = $this->shouldExpandDottedKeys($context->getNode())
-			? ArrayPathExpander::expand($source)
-			: $source;
+		$node = $context->getNode();
+		[$source, $traverse] = ArrayPathExpander::partition($source, $node->traverse ? null : $this->getDottedKeysToExpand($node));
 
 		foreach ($source as $name => $value) {
-			$context->write(
-				name: $name,
-				value: $value,
-			);
+			$context->write($name, $value, isset($traverse[$name]));
 		}
 
 		return $context->getResult();
 	}
 
-	private function shouldExpandDottedKeys(MappingNode $node): bool
+	/** @return list<string>|null */
+	private function getDottedKeysToExpand(MappingNode $node): ?array
 	{
 		$options = MappingArguments::ofType($node->getArguments(), ArrayMapperOptions::class);
-
-		if ($options === []) {
-			return true;
-		}
 
 		if (count($options) > 1) {
 			throw new MappingException('ArrayMapperOptions is ambiguous: mapping arguments contain multiple direct options.');
 		}
 
-		return $options[0]->getExpandDottedKeys();
+		return isset($options[0]) ? $options[0]->getExpandDottedKeys() : null;
 	}
 }

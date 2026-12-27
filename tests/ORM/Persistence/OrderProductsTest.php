@@ -197,13 +197,13 @@ final class OrderProductsTest extends TestCase
 		$products->select('name', x()->add($products->quantity, 1)->as('next.qty'));
 		$products->orderBy($products->quantity->desc());
 		$order = $orders->to(stdClass::class)->writable($session)->fetchOne(1);
-		self::assertSame([6, 3], array_column($order->products, 'next.qty'));
-		self::assertSame(['name', 'next.qty'], array_keys(get_object_vars($order->products[0])));
+		self::assertSame([6, 3], array_column(array_column($order->products, 'next'), 'qty'));
+		self::assertSame(['name', 'next'], array_keys(get_object_vars($order->products[0])));
 		self::assertTrue($session->flush());
 		$products->limit(1);
-		self::assertSame([6], array_column($orders->fetchOne(1)->products, 'next.qty'));
+		self::assertSame([6], array_column(array_column($orders->fetchOne(1)->products, 'next'), 'qty'));
 		$products->where($products->quantity->lt(5));
-		self::assertSame([3], array_column($orders->fetchOne(1)->products, 'next.qty'));
+		self::assertSame([3], array_column(array_column($orders->fetchOne(1)->products, 'next'), 'qty'));
 	}
 
 	public function testExposedFieldsUseIndependentSourcesOnRootAndRelationAliases(): void
@@ -538,11 +538,11 @@ final class OrderProductsTest extends TestCase
 		self::assertFalse($item->getField('line.qty')->isWritable());
 		self::assertSame([$step, 'manufacturer'], $item->getField('manufacturerName')->getSourcePath());
 		self::assertSame([$step, 'manufacturer'], $item->getRelation('manufacturer')->getSourcePath());
-		$expected = array_map(static fn ($n) => ['name' => 'Keyboard', 'line.qty' => $n, 'manufacturerName' => 'Acme', 'manufacturer' => ['name' => 'Acme']], [2, 5]);
+		$expected = array_map(static fn ($n) => ['name' => 'Keyboard', 'line' => ['qty' => $n], 'manufacturerName' => 'Acme', 'manufacturer' => ['name' => 'Acme']], [2, 5]);
 		$query = DataRuntime::fromDatabase($db)->query($schema);
 		self::assertSame($expected, $query->fetchOne(1)['products']);
 		$order = $query->to(stdClass::class)->writable($session)->fetchOne(1);
-		$order->products[0]->{'line.qty'} = 99;
+		$order->products[0]->line->qty = 99;
 		$order->products[0]->manufacturerName = 'New';
 		self::assertTrue($session->flush());
 		self::assertSame('New', $order->products[1]->manufacturer->name);
@@ -688,7 +688,7 @@ final class OrderProductsTest extends TestCase
 		$lists = array_column($orders->fetchAll(), 'products');
 		self::assertSame([[2, 5], [8], []], array_map(static fn ($items) => array_column($items, 'quantity'), $lists));
 		foreach ([...$lists[0], ...$lists[1]] as $row) {
-			self::assertSame('Acme', $row['made.by']);
+			self::assertSame('Acme', $row['made']['by']);
 			self::assertSame(['name' => 'Acme', 'country' => ['name' => 'Brazil']], $row['manufacturer']);
 			self::assertSame([100, 140], array_column($row['prices'], 'amount'));
 		}
@@ -817,7 +817,7 @@ final class OrderProductsTest extends TestCase
 		$last->select('name', $last->quantity->as('line.qty'))->offset(1)->limit(1);
 		$row = $query->copy()->fetchOne(10);
 		self::assertSame([['name' => 'Key', 'quantity' => 2]], $row['first']);
-		self::assertSame([['name' => 'Key', 'line.qty' => 5]], $row['last']);
+		self::assertSame([['name' => 'Key', 'line' => ['qty' => 5]]], $row['last']);
 	}
 
 	public function testDefaultsAndReopeningLeaveOriginalItemPolicyIntact(): void

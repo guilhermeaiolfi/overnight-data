@@ -325,7 +325,7 @@ $dto = map($row)->shallow()->to(UserDto::class);
 
 `shallow()` maps immediate properties or entries to the requested target. Nested arrays and objects pass through as supplied, including cyclic values. The same mode works for array, `stdClass`, and DTO targets. For DTOs, nested values must already fit the target property or constructor parameter types. Top-level field names, resolver rules, and leaf conversions still apply. With `collection()`, each item is mapped shallowly.
 
-Object property names containing dots stay literal. For array sources, `ArrayMapper` still expands dotted keys at the level it maps, including merging overlapping paths. Pass `ArrayMapperOptions(expandDottedKeys: false)` through `args()` to keep those keys literal. Dotted keys inside untouched nested arrays stay literal.
+Object property names containing dots stay literal. For array sources, `shallow()` follows dotted paths to the supplied values and leaves those values intact. Pass `ArrayMapperOptions(expandDottedKeys: false)` through `args()` to keep those keys literal. Pass a list such as `expandDottedKeys: ['details.code']` to expand only those keys. An empty list keeps all keys literal. Dotted keys inside untouched nested arrays stay literal.
 
 Use `shallow(false)` to restore recursive mapping on a new builder. Direct callers of `MapperManager::map()` can set the same option with `MappingOptions::withShallow()`.
 
@@ -382,7 +382,18 @@ For `collection()`, use a class name to create a separate object for each item. 
 - Missing required constructor parameters throw `MappingException`.
 - Readonly targets force constructor-style creation when delayed instantiation is required.
 
-When updating an existing target, a nested associative array updates only the supplied keys. For example, `map(['details' => ['city' => 'Lima']])->to($user)` preserves other entries in `details` and reuses an existing child object. Lists and empty arrays replace the previous contents. Use `shallow()` to replace an entire nested value.
+When updating an existing target, each key replaces the value it names. Use a dotted key to update one part of an existing array or child object.
+
+```php
+$user->details = ['city' => 'Rome', 'phone' => '123'];
+map(['details.city' => 'Lima'])->to($user);
+// ['city' => 'Lima', 'phone' => '123']
+
+map(['details' => ['city' => 'Paris']])->to($user);
+// ['city' => 'Paris']
+```
+
+The same rule applies at every depth. `authors.1.name` updates the second author in place. Supplying `authors` replaces the collection. An omitted key leaves the value alone. An explicit `null` or `[]` replaces it if the target type allows it.
 
 Use `#[MapFrom('name')]` to accept `name` as input and `#[MapTo('name')]` to export a property as `name`. Use both on the same property for a two-way alias. Each visible output name must be unique, including aliases of uninitialized properties. Mapper rejects ambiguous outputs with `MappingException`.
 

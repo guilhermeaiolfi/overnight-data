@@ -6,13 +6,19 @@ namespace ON\Data\Mapper\Mapper;
 
 final readonly class ArrayMapperOptions
 {
+	/** @param bool|list<string> $expandDottedKeys Expand all, none, or only the listed keys. */
 	public function __construct(
-		private bool $expandDottedKeys = true,
+		private bool|array $expandDottedKeys = true,
 	) {
 	}
 
-	public function getExpandDottedKeys(): bool
+	/** @return list<string>|null Null expands every dotted key. An empty list keeps all keys literal. */
+	public function getExpandDottedKeys(): ?array
 	{
-		return $this->expandDottedKeys;
+		return match ($this->expandDottedKeys) {
+			true => null,
+			false => [],
+			default => $this->expandDottedKeys,
+		};
 	}
 }

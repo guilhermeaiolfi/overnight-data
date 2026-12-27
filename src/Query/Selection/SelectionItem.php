@@ -94,9 +94,10 @@ final readonly class SelectionItem
 
 	public function getProjectedExpression(?SourceMap $sources = null): ValueExpressionInterface|AliasedExpression|StarExpression|ComputedNode|DeferredRef|ObjectSelection
 	{
-		$expression = $this->expression instanceof AliasedExpression
-			? $this->expression->getExpression()
-			: $this->expression;
+		$expression = $this->expression;
+		if ($expression instanceof AliasedExpression) {
+			return $sources === null ? $expression : $expression->rebind($sources);
+		}
 
 		if ($expression instanceof ProjectionSelection) {
 			return $expression;
@@ -110,17 +111,11 @@ final readonly class SelectionItem
 			return $expression;
 		}
 
-		if ($this->expression instanceof AliasedExpression) {
-			return $expression === $this->expression->getExpression()
-				? $this->expression
-				: $expression->as($this->getSelectionKey());
-		}
-
 		if ($this->selectionKey === null || $expression->getSelectionKey() === $this->selectionKey) {
 			return $expression;
 		}
 
-		return $expression->as($this->selectionKey);
+		return AliasedExpression::label($expression, $this->selectionKey);
 	}
 
 	public function isDefault(): bool

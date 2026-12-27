@@ -9,10 +9,14 @@ use BackedEnum;
 use Countable;
 use InvalidArgumentException;
 use IteratorAggregate;
+use ON\Data\Mapper\Support\ArrayPathExpander;
 use ON\Data\Query\Expression\AliasedExpression;
 use ON\Data\Query\Expression\DeferredRef;
 use ON\Data\Query\Expression\StarExpression;
 use ON\Data\Query\Expression\ValueExpressionInterface;
+use ON\Data\Query\Relation\RelationRef;
+use ON\Data\Query\Schema\ProjectionAliases;
+use ON\Data\Query\SelectQuery;
 use ON\Data\Query\SourceMap;
 use ON\Data\Query\Tag\QueryTags;
 use ON\Data\Schema\ComputedNode;
@@ -32,7 +36,7 @@ final class SelectionList implements IteratorAggregate, Countable
 	private array $entries = [];
 
 	/**
-	 * @var array<string, ValueExpressionInterface>
+	 * @var array<string, AliasedExpression>
 	 */
 	private array $namedExpressions = [];
 
@@ -127,7 +131,6 @@ final class SelectionList implements IteratorAggregate, Countable
 	): void {
 		$resolvedTags = QueryTags::of($tags);
 		$incomingAliases = [];
-		$incomingExpressions = [];
 		$pendingEntries = $this->entries;
 
 		foreach ($expressions as $expression) {
@@ -146,7 +149,6 @@ final class SelectionList implements IteratorAggregate, Countable
 			}
 
 			$incomingAliases[$alias] = true;
-			$incomingExpressions[$alias] = $expression->getExpression();
 		}
 
 		foreach ($expressions as $expression) {
@@ -170,10 +172,6 @@ final class SelectionList implements IteratorAggregate, Countable
 
 		$this->entries = $pendingEntries;
 		$this->rebuildNamedExpressions();
-
-		foreach ($incomingExpressions as $alias => $expression) {
-			$this->namedExpressions[$alias] = $expression;
-		}
 	}
 
 	public function removeByTag(BackedEnum|string ...$patterns): void
@@ -211,6 +209,23 @@ final class SelectionList implements IteratorAggregate, Countable
 
 		$this->entries = $remaining;
 		$this->rebuildNamedExpressions();
+	}
+
+	/**
+	 * @internal
+	 * @return array<string, non-empty-list<string>>
+	 */
+	public function dottedAliases(): array
+	{
+		$paths = [];
+		foreach ($this->namedExpressions as $expression) {
+			if ($expression->isPath()) {
+				$name = $expression->getAlias();
+				$paths[$name] = ArrayPathExpander::parseSegments($name);
+			}
+		}
+
+		return $paths;
 	}
 
 	public function hasTag(BackedEnum|string $pattern): bool
@@ -284,12 +299,21 @@ final class SelectionList implements IteratorAggregate, Countable
 		return $projected;
 	}
 
-	/** @internal Rebind every reference for inspection, even when the shape is shared. */
-	public function rebindFrom(self $original, SourceMap $sources): void
+	/**
+	 * @internal Rebind every reference for inspection, even when the shape is shared.
+	 * @return list<SelectionItem> Relation aliases to apply after copying child selections.
+	 */
+	public function rebindFrom(self $original, SourceMap $sources, SelectQuery|RelationRef|null $level = null): array
 	{
 		$this->clear();
+		$aliases = [];
 
 		foreach ($original->entries as $entry) {
+			if ($level !== null && ProjectionAliases::targetsRelation($level, $entry)) {
+				$aliases[] = $entry;
+
+				continue;
+			}
 			$this->add(
 				$entry->getProjectedExpression($sources),
 				tags: $entry->getTagSet(),
@@ -298,9 +322,11 @@ final class SelectionList implements IteratorAggregate, Countable
 		}
 
 		$projection = $original->resolvedProjection();
-		if ($projection !== null && $projection->getExpressions() === []) {
+		if ($aliases === [] && $projection !== null && $projection->getExpressions() === []) {
 			$this->bindProjection($projection);
 		}
+
+		return $aliases;
 	}
 
 	/**
@@ -321,7 +347,7 @@ final class SelectionList implements IteratorAggregate, Countable
 
 	public function getNamedExpression(string $name): ValueExpressionInterface
 	{
-		return $this->namedExpressions[$name];
+		return $this->namedExpressions[$name]->getExpression();
 	}
 
 	public function hasNamedExpression(string $name): bool
@@ -362,7 +388,7 @@ final class SelectionList implements IteratorAggregate, Countable
 		$expression = $item->getExpression();
 
 		if ($expression instanceof AliasedExpression) {
-			$this->namedExpressions[$expression->getAlias()] = $expression->getExpression();
+			$this->namedExpressions[$expression->getAlias()] = $expression;
 		}
 	}
 
@@ -384,7 +410,7 @@ final class SelectionList implements IteratorAggregate, Countable
 		foreach ($this->entries as $entry) {
 			$expression = $entry->getExpression();
 			if ($expression instanceof AliasedExpression) {
-				$this->namedExpressions[$expression->getAlias()] = $expression->getExpression();
+				$this->namedExpressions[$expression->getAlias()] = $expression;
 			}
 		}
 	}

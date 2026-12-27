@@ -57,7 +57,7 @@ $products->manufacturer->select('name');
 
 A field definition can also be passed directly in a child map. The compiler checks that it belongs to the expected source. Named arrays select a relation of either cardinality. For a row-dependent destination use a list of logical paths such as `'subject' => ['author.name']`. Those selections are read-only and resolve for each encountered destination.
 
-Use `new ObjectSelection('line', 'name', units: 'quantity')` to group fields from both records. The group's `children['units']` is the same node as `getField('line.units')`. A dotted alias such as `as('line.units')` stays a single key, read as `$item->{'line.units'}`. Grouped fields use local names without dots, read as `$item->line->units`.
+Use `new ObjectSelection('line', 'name', units: 'quantity')` to group fields from both records. The group's `children['units']` is the same node as `getField('line.units')`. A dotted output alias such as `as('line.units')` also gives you `$item->line->units`. The field remains addressable by its full path in the schema.
 
 ### How an item refers to two records
 

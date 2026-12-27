@@ -18,6 +18,7 @@ use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
+use stdClass;
 
 #[RequiresPhpExtension('pdo_sqlite')]
 final class NestedArrayWriteTest extends TestCase
@@ -182,6 +183,25 @@ final class NestedArrayWriteTest extends TestCase
 
 		self::assertSame([['id' => 1]], $db->fetchAll('SELECT id FROM users'));
 		self::assertSame(['bio' => 'Old'], $db->fetchOne('SELECT bio FROM profiles WHERE user_id = 1'));
+	}
+
+	public function testConfirmedJsonReplacesAGroupedValueWithoutLosingItsSiblings(): void
+	{
+		[$db, $registry] = $this->fixture();
+		$db->sql("UPDATE users SET nickname = 'Ada', settings = '{\"old\":true}' WHERE id=1");
+		$session = new Session($db, $registry);
+		$users = $registry->getCollection('users');
+		$query = $session->query($users);
+		$query->select('userId', $query->displayName->as('details.name'), $query->preferences->as('details.json'));
+		$user = $query->to(stdClass::class)->writable($session)->fetchOne(1);
+		$details = $user->details;
+		$session->update(['userId' => 1, 'preferences' => ['new.key' => 2]], $users);
+		$session->flush();
+		self::assertSame($details, $user->details);
+		self::assertSame('Ada', $user->details->name);
+		self::assertSame(['new.key' => 2], $user->details->json);
+		$session->flush();
+		self::assertSame(['settings' => '{"new.key":2}'], $db->fetchOne('SELECT settings FROM users'));
 	}
 
 	public function testLogicalFieldsRemainDistinctFromRelationsNamedAfterColumns(): void

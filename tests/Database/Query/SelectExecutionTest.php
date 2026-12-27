@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\ON\Data\Database\Query;
 
 use DateTimeImmutable;
+use InvalidArgumentException;
 use ON\Data\Database\Exception\QueryExecutionException;
 use ON\Data\Database\Exception\UnsupportedQueryException;
 use ON\Data\Database\Query\SelectTranslator;
@@ -76,6 +77,34 @@ final class SelectExecutionTest extends TestCase
 		$this->registry = $definitions->build();
 	}
 
+	public function testDottedAliasesRespectRelationAliasesAndNestedFields(): void
+	{
+		$query = $this->runtime()->query($this->registry->getCollection('posts'));
+		$query->select($query->authorId->as('writer.code'));
+		self::assertFalse($query->projection()->hasRelation('writer'));
+		$writer = $query->relation('author', 'writer');
+		self::assertTrue($query->projection()->hasRelation('writer'));
+		$query->select($writer->manager->name->as('writer.manager.display'));
+		self::assertSame(['writer' => ['code' => 1, 'manager' => ['display' => 'GRACE']]], $query->fetchOne(10));
+	}
+
+	public function testAnAliasDoesNotChangeOtherFlatJoinColumns(): void
+	{
+		$query = $this->runtime()->query($this->registry->getCollection('posts'));
+		$query->select($query->author->name, $query->id->as('post.id'));
+		self::assertSame(['author.name' => 'ADA', 'post' => ['id' => 10]], $query->fetchOne(10));
+	}
+
+	public function testPresentationPathsHaveTheSameShapeWhenStreamedOrFetched(): void
+	{
+		$query = $this->runtime()->query($this->registry->getCollection('posts'));
+		$query->select($query->id->as('info.post.id'), $query->published->as('info.active'))->where($query->id->eq(10));
+		$expected = ['info' => ['post' => ['id' => 10], 'active' => true]];
+		self::assertSame([$expected], iterator_to_array($query->iterate(), false));
+		self::assertSame($expected, $query->fetchOne());
+		self::assertSame($expected, $this->runtime()->query($query->projection())->fetchOne(10));
+	}
+
 	// SQL-005: a scope can introduce a join and must run once per translation.
 	public function testTranslatesOnlyUsedRelationPathsAndPreservesTagsAndQueryState(): void
 	{
@@ -112,8 +141,8 @@ final class SelectExecutionTest extends TestCase
 		self::assertSame(['origin' => 'test'], $filter->getMeta());
 		self::assertSame(['policy.writer'], $scope->getTagSet()->all());
 		self::assertSame(1, $scopeCalls);
-		self::assertSame([['id' => 10, 'supervisor.name' => 'GRACE']], $query->fetchAll());
-		self::assertSame([['id' => 10, 'supervisor.name' => 'GRACE']], $query->fetchAll());
+		self::assertSame([['id' => 10, 'supervisor' => ['name' => 'GRACE']]], $query->fetchAll());
+		self::assertSame([['id' => 10, 'supervisor' => ['name' => 'GRACE']]], $query->fetchAll());
 		self::assertSame(3, $scopeCalls);
 		self::assertSame([$manual], $query->getJoins());
 		self::assertSame($originalConditions, $query->getConditionList()->getItems());
@@ -209,6 +238,21 @@ final class SelectExecutionTest extends TestCase
 	}
 
 	// SQL-002 and SQL-009: a related star projects visible fields while a manual JOIN star keeps the root shape.
+	public function testDottedJoinAliasSurvivesRelationLoading(): void
+	{
+		$query = $this->runtime()->query($this->registry->getCollection('posts'));
+		$writer = $query->join($this->registry->getCollection('users'), JoinType::LEFT, 'writer');
+		$writer->on($query->authorId->eq($writer->field('id')));
+		$query->select('id', $writer->field('name')->as('info.by'));
+		self::assertSame(['id' => 10, 'info' => ['by' => 'ADA']], $query->fetchOne(10));
+		$query->author->select('id');
+		self::assertSame(['id' => 10, 'info' => ['by' => 'ADA'], 'author' => ['id' => 1]], $query->fetchOne(10));
+
+		$this->expectException(InvalidArgumentException::class);
+		$this->expectExceptionMessage('original manual join');
+		$this->runtime()->query($query->projection());
+	}
+
 	public function testRelatedAndManualJoinedStarsFollowThePublicProjection(): void
 	{
 		$runtime = $this->runtime();

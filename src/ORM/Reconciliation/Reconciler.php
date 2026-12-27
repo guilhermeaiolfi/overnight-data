@@ -20,7 +20,6 @@ use function ON\Data\Mapper\map;
 use ON\Data\Mapper\Mapper\ArrayMapperOptions;
 use ON\Data\Mapper\Policy\RejectUnknownKeysPolicy;
 use ON\Data\Mapper\PropertySnapshot;
-use ON\Data\Mapper\Support\ArrayPathExpander;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\ORM\Relation\RelationDispatcher;
 use ON\Data\ORM\Representation\ProjectionTracker;
@@ -235,18 +234,7 @@ final class Reconciler
 
 		if ($updates !== []) {
 			$groups = $tracked->schema->getGroupedFieldPaths();
-			// Only declared groups are partial updates. Literal aliases and field values stay intact.
-			$nested = [];
-			foreach (array_intersect_key($groups, $updates) as $path => $segments) {
-				ArrayPathExpander::assignPath($nested, $segments, $updates[$path]);
-			}
-			$direct = array_diff_key($updates, $groups);
-			if ($direct !== []) {
-				$this->refresh($dto, $direct);
-			}
-			if ($nested !== []) {
-				$this->refresh($dto, $nested, shallow: false);
-			}
+			$this->refresh($dto, $updates, array_keys($groups));
 
 			// Baselines must reflect the values PHP actually stored, including writer conversions.
 			$values = (new PropertySnapshot($this->gateway))->read($dto, $groups);
@@ -789,12 +777,13 @@ final class Reconciler
 		return array_column($pairs, 1);
 	}
 
-	private function refresh(object $dto, array $values, bool $shallow = true): void
+	/** @param list<string> $paths */
+	private function refresh(object $dto, array $values, array $paths = []): void
 	{
 		$result = map($values, gateway: $this->gateway)
-			->args(new ArrayMapperOptions(expandDottedKeys: false))
+			->args(new ArrayMapperOptions(expandDottedKeys: $paths))
 			->unknownKeyPolicy(RejectUnknownKeysPolicy::class)
-			->shallow($shallow)
+			->shallow()
 			->to($dto);
 
 		if ($result !== $dto) {

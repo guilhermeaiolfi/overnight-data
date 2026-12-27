@@ -6,6 +6,7 @@ namespace ON\Data\Query\Schema;
 
 use InvalidArgumentException;
 use ON\Data\Query\Exception\RelationLoaderException;
+use ON\Data\Query\Exception\RelationSelectionException;
 use ON\Data\Query\Expression\AliasedExpression;
 use ON\Data\Query\Expression\DeferredRef;
 use ON\Data\Query\Expression\FieldRef;
@@ -40,7 +41,7 @@ final class QueryRepresentationSchemaCompiler
 {
 	public function compile(SelectQuery $query): RepresentationSchema
 	{
-		return $this->compileLevel($query);
+		return $this->compileLevel($query->projectionSource());
 	}
 
 	private function compileLevel(SelectQuery|RelationRef $level): RepresentationSchema
@@ -59,8 +60,32 @@ final class QueryRepresentationSchemaCompiler
 		}
 
 		$schema = $resolved?->copyScalarSelections() ?? $this->compileScalars($level);
+		$hidden = [];
 		foreach ($children as $node) {
 			$schema->addRelation($node);
+			if (! $node->isVisible() && $node instanceof RelationNode) {
+				$hidden[] = $node;
+			}
+		}
+
+		// A hidden level promotes its visible children into the parent's output.
+		// Reserve those names once, even when there are no matching records.
+		$promoted = [];
+		while ($hidden !== []) {
+			foreach (array_pop($hidden)->getRelatedSchema()->getRelationNodes() as $child) {
+				if (! $child->isVisible() && $child instanceof RelationNode) {
+					$hidden[] = $child;
+
+					continue;
+				}
+				$name = $child->getPath();
+				$existing = $schema->getBindings()[$name] ?? null;
+				$visible = $existing instanceof AbstractRelationNode ? $existing->isVisible() : $existing !== null;
+				if (isset($promoted[$name]) || $visible) {
+					throw RelationSelectionException::ambiguousPromotion(implode('.', $level->getPath()) ?: 'root', $name);
+				}
+				$promoted[$name] = true;
+			}
 		}
 		$schema->finishProjection();
 		$selections->bindProjection($schema);
@@ -150,11 +175,9 @@ final class QueryRepresentationSchemaCompiler
 
 			$path = $selection->getSelectionKey();
 			$ref = $selection->getFieldRef();
-			if ($ref !== null) {
-				$field = $this->fieldFromFieldRef($schema, $level, $ref, $path);
-				if ($field !== null) {
-					$this->addFields($schema, [$field]);
-				}
+			// Manual joins have no record path. Their values are read-only expressions.
+			if ($ref !== null && ! $ref->getSource() instanceof Join) {
+				$this->addFields($schema, [$this->fieldFromFieldRef($schema, $level, $ref, $path)]);
 
 				continue;
 			}
@@ -165,6 +188,8 @@ final class QueryRepresentationSchemaCompiler
 				$schema->addExpression(new ExpressionNode($path, $value, $level));
 			}
 		}
+
+		$schema->groupAliases($level->getSelections()->dottedAliases());
 
 		return $schema;
 	}
@@ -203,7 +228,7 @@ final class QueryRepresentationSchemaCompiler
 		}
 	}
 
-	/** A literal alias that collides with a grouped child must reach duplicate-path validation. */
+	/** A second selection at a nested destination must reach duplicate-path validation. */
 	private function directBinding(RepresentationSchema $schema, string $path): ?RepresentationNode
 	{
 		return isset($schema->getGroupedPaths()[$path]) ? null : ($schema->getBindings()[$path] ?? null);
@@ -214,11 +239,8 @@ final class QueryRepresentationSchemaCompiler
 		SelectQuery|RelationRef $level,
 		FieldRef $fieldRef,
 		string $publicPath,
-	): ?FieldNode {
+	): FieldNode {
 		$source = $fieldRef->getSource();
-		if ($source instanceof Join) {
-			return null;
-		}
 		if (! $source instanceof QuerySourceInterface) {
 			throw new InvalidArgumentException('Projection field sources must be query sources.');
 		}

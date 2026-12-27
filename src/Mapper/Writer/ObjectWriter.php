@@ -52,7 +52,7 @@ final class ObjectWriter implements WriterInterface
 		$target = $node->getTarget();
 
 		if (is_object($target)) {
-			if ($node->getParent()?->isCollection()) {
+			if ($node->getParent()?->isCollection() && $node->getParentTarget() === $target) {
 				throw new InvalidMapTargetException('Use a class name to create a separate object for each collection item.');
 			}
 			$state->target = $target;
@@ -283,6 +283,10 @@ final class ObjectWriter implements WriterInterface
 		}
 
 		try {
+			// Traversing a child object changes its contents without assigning the parent property.
+			if ($node->traverse && is_object($value) && $property->isInitialized($target) && $property->getValue($target) === $value) {
+				return;
+			}
 			$property->setValue($target, $value);
 		} catch (Throwable $exception) {
 			throw new MappingException(sprintf(

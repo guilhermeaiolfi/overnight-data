@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\ORM\Persistence;
 
+use LogicException;
 use ON\Data\Database\Exception\UnsupportedQueryException;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Build\DefinitionBuildContext;
@@ -311,7 +312,7 @@ final class RelationFieldTest extends TestCase
 
 	#[TestWith([true])]
 	#[TestWith([false])]
-	public function testLiteralAliasCannotShadowGroupedFields(bool $groupFirst): void
+	public function testDottedAliasCannotShadowGroupedFields(bool $groupFirst): void
 	{
 		[$query] = $this->fixture();
 		$group = new ObjectSelection('info', 'id');
@@ -714,22 +715,193 @@ final class RelationFieldTest extends TestCase
 		$query->fetchAll();
 	}
 
-	public function testDottedAliasesStayLiteralDuringHydrationSyncAndPublication(): void
+	#[TestWith([true])]
+	#[TestWith([false])]
+	public function testForeignKeyAliasSelectsTheRelatedIdentifierInEitherOrder(bool $relationFirst): void
+	{
+		[, $session, $db, $registry] = $this->fixture();
+		$query = $session->query($registry->getCollection('posts'));
+		if ($relationFirst) {
+			$query->author->select('name');
+		}
+		$query->select('id', $query->authorId->as('author.code'));
+		if (! $relationFirst) {
+			$query->author->select('name')->separate();
+		}
+		$schema = $query->projection();
+		$code = $schema->getRelation('author')->getRelatedSchema()->getField('code');
+		self::assertSame('authors', $code->getCollectionName());
+		self::assertSame('id', $code->getFieldName());
+		$expected = ['id' => 1, 'author' => ['name' => 'Ada', 'code' => 20]];
+		self::assertSame($expected, $query->fetchOne(1));
+		self::assertSame($expected, DataRuntime::fromDatabase($db)->query($schema)->fetchOne(1));
+
+		$post = $query->to(stdClass::class)->writable($session)->fetchOne(1);
+		$post->author->name = 'Jane';
+		$session->flush();
+		self::assertSame(['name' => 'Jane'], $db->fetchOne('SELECT name FROM authors WHERE id=20'));
+		$post->author->code = 21;
+		$this->expectException(LogicException::class);
+		$this->expectExceptionMessage('authors.id');
+		$session->flush();
+	}
+
+	#[TestWith([false, false])]
+	#[TestWith([false, true])]
+	#[TestWith([true, false])]
+	#[TestWith([true, true])]
+	public function testScalarAndNestedAliasesConflictInEitherOrder(bool $groupFirst, bool $withRelation): void
+	{
+		[, $session, , $registry] = $this->fixture();
+		$query = $session->query($registry->getCollection('posts'));
+		$group = $query->id->as('details.code');
+		$scalar = $query->authorId->as('details');
+		$query->select(...($groupFirst ? [$group, $scalar] : [$scalar, $group]));
+		if ($withRelation) {
+			$query->author->select('name');
+		}
+		$this->expectException(InvalidSchemaException::class);
+		$this->expectExceptionMessage("Conflicting dotted-key path 'details'");
+		if ($withRelation) {
+			$query->projection();
+		} else {
+			$query->where($query->id->eq(999))->fetchAll();
+		}
+	}
+
+	#[TestWith([false])]
+	#[TestWith([true])]
+	public function testQualifiedFieldStaysFlatAcrossReadsAndFlush(bool $withTags): void
+	{
+		[, $session, $db, $registry] = $this->fixture();
+		$query = $session->query($registry->getCollection('posts'));
+		$query->select('id', $query->author->name, $query->authorId->as('details.reference'));
+		$expected = ['id' => 1, 'author.name' => 'Ada', 'details' => ['reference' => 20]];
+		if ($withTags) {
+			$query->tags->select('name');
+			$expected['tags'] = [['name' => 'PHP']];
+		}
+		self::assertSame($expected, $query->fetchOne(1));
+		$reopened = DataRuntime::fromDatabase($db)->query($query->projection());
+		self::assertFalse($reopened->projection()->hasRelation('author'));
+		self::assertSame($expected, $reopened->fetchOne(1));
+		$post = $query->to(stdClass::class)->writable($session)->fetchOne(1);
+		self::assertSame('Ada', $post->{'author.name'});
+		self::assertObjectNotHasProperty('author', $post);
+		$session->flush();
+		self::assertSame(['author_id' => 20], $db->fetchOne('SELECT author_id FROM posts WHERE id=1'));
+		self::assertCount(3, $db->fetchAll('SELECT id FROM authors'));
+
+		$session->update(['id' => 20, 'name' => 'Jane'], $registry->getCollection('authors'));
+		$session->flush();
+		self::assertSame('Jane', $post->{'author.name'});
+		self::assertObjectNotHasProperty('author', $post);
+	}
+
+	#[TestWith([false])]
+	#[TestWith([true])]
+	public function testQualifiedFieldCanCoexistWithASelectedRelation(bool $alias): void
+	{
+		[, $session, $db, $registry] = $this->fixture();
+		$query = $session->query($registry->getCollection('posts'));
+		$query->select('id', $query->author->name);
+		if ($alias) {
+			$query->select($query->authorId->as('author.code'));
+		} else {
+			$query->author->select($query->author->id->as('code'));
+		}
+		$expected = ['id' => 1, 'author.name' => 'Ada', 'author' => ['code' => 20]];
+		self::assertSame($expected, $query->fetchOne(1));
+		self::assertSame($expected, DataRuntime::fromDatabase($db)->query($query->projection())->fetchOne(1));
+	}
+
+	public function testConfiguredRelationsOnlyReturnSelectedFields(): void
+	{
+		[, $session, , $registry] = $this->fixture();
+		$query = $session->query($registry->getCollection('posts'));
+		$query->author->separate();
+		$query->select('id', $query->authorId->as('author.code'));
+		$query->author->where($query->author->name->eq('Ada'));
+		self::assertSame(['id' => 1, 'author' => ['code' => 20]], $query->fetchOne(1));
+		$query->tags->select('name', 'creator.name');
+		self::assertSame([['name' => 'PHP', 'creator.name' => 'Creator']], $query->fetchOne(1)['tags']);
+	}
+
+	public function testExplicitAndAliasedChildrenShareOneObjectWhenReopened(): void
+	{
+		[, $session, $db, $registry] = $this->fixture();
+		$query = $session->query($registry->getCollection('posts'));
+		$query->select(new ObjectSelection('details', 'id'), $query->authorId->as('details.code'));
+		$schema = $query->projection();
+		self::assertSame(['details'], $schema->getPaths());
+		self::assertSame(['id', 'code'], array_keys($schema->getNodes()['details']->children));
+		$expected = ['details' => ['id' => 1, 'code' => 20]];
+		self::assertSame($expected, $query->fetchOne(1));
+		self::assertSame($expected, DataRuntime::fromDatabase($db)->query($schema)->fetchOne(1));
+	}
+
+	public function testHiddenPromotionCannotOverwriteAnAliasGroup(): void
+	{
+		[, $session, , $registry] = $this->fixture();
+		$query = $session->query($registry->getCollection('posts'));
+		$query->select('id', $query->id->as('creator.code'));
+		$query->tags->hidden();
+		$query->tags->creator->select('name');
+		$this->expectException(RelationSelectionException::class);
+		$query->projection();
+	}
+
+	public function testAliasAloneLoadsOnlyTheRequestedFieldAndHonorsMissingTargets(): void
+	{
+		[, $session, $db, $registry] = $this->fixture();
+		$db->sql('UPDATE posts SET author_id = 999 WHERE id=2');
+		$db->sql('UPDATE posts SET author_id = NULL WHERE id=3');
+		$query = $session->query($registry->getCollection('posts'));
+		$query->select($query->authorId->as('author.code'))->orderBy($query->id->asc());
+		self::assertSame([['author' => ['code' => 20]], ['author' => null], ['author' => null]], $query->fetchAll());
+		$query->author->where($query->author->name->eq('Nobody'));
+		self::assertSame(['author' => null], $query->fetchOne(1));
+	}
+
+	public function testForeignKeyAliasRequiresAccessToTheRelatedCollection(): void
+	{
+		[, , $db, $registry] = $this->fixture();
+		$query = DataRuntime::fromDatabase($db)->forUser('reader')->query($registry->getCollection('posts'));
+		self::assertSame(['authorId' => 20], $query->select('authorId')->fetchOne(1));
+		$query->select($query->authorId->as('author.code'));
+		$this->expectException(AccessDeniedException::class);
+		$query->fetchOne(1);
+	}
+
+	#[TestWith(['author.description'])]
+	#[TestWith(['tags.owner'])]
+	public function testUnrelatedFieldCannotBeProjectedIntoARelation(string $path): void
+	{
+		[, $session, , $registry] = $this->fixture();
+		$query = $session->query($registry->getCollection('posts'));
+		$query->select($query->id->as($path));
+		$this->expectException(RelationSelectionException::class);
+		$this->expectExceptionMessage($path);
+		$query->projection();
+	}
+
+	public function testDottedAliasesAreNestedDuringHydrationSyncAndPublication(): void
 	{
 		[$query, $session, $db] = $this->fixture(true);
 		$tags = $query->tags;
 		$tags->select($tags->name->as('label.name'), $tags->position->as('membership.rank'));
-		$expected = ['label.name' => 'PHP', 'membership.rank' => 4];
+		$expected = ['label' => ['name' => 'PHP'], 'membership' => ['rank' => 4]];
 		self::assertSame([$expected], $query->fetchOne(2)['tags']);
 		$query->to(stdClass::class)->writable($session);
 		$second = $query->fetchOne(2)->tags[0];
 		[$one, $two] = $query->fetchAll();
-		self::assertSame($expected, (array) $second);
-		$second->{'membership.rank'} = 8;
-		$second->{'label.name'} = 'Shared';
+		self::assertSame('PHP', $second->label->name);
+		self::assertSame(4, $second->membership->rank);
+		$second->membership->rank = 8;
+		$second->label->name = 'Shared';
 		self::assertTrue($session->flush());
-		self::assertSame('Shared', $one->tags[0]->{'label.name'});
-		self::assertSame(8, $two->tags[0]->{'membership.rank'});
+		self::assertSame('Shared', $one->tags[0]->label->name);
+		self::assertSame(8, $two->tags[0]->membership->rank);
 		self::assertSame([1, 8], array_column($db->fetchAll('SELECT sort_position FROM post_tags ORDER BY post_id'), 'sort_position'));
 		self::assertSame(['name' => 'Shared'], $db->fetchOne('SELECT name FROM tags'));
 	}

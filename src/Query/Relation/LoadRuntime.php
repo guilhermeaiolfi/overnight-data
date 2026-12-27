@@ -9,6 +9,7 @@ use InvalidArgumentException;
 use ON\Data\Database\Exception\UnsupportedQueryException;
 use ON\Data\Database\QueryExecutorInterface;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Mapper\Support\ArrayPathExpander;
 use ON\Data\Query\DerivedOutputColumns;
 use ON\Data\Query\Exception\LoadRuntimeException;
 use ON\Data\Query\Exception\RelationLoaderException;
@@ -167,7 +168,7 @@ final class LoadRuntime
 				return (new RelationOutputProcessor())->bindFlat($this->rootBranch, $schema, $rows, $roots);
 			}
 
-			return $rows;
+			return $this->publicRows($rows);
 		}
 
 		if ($this->rootBranch->getChildren() !== []) {
@@ -258,7 +259,20 @@ final class LoadRuntime
 			throw RelationSelectionException::iterateNotSupported();
 		}
 
-		return $this->executor->iterate($this->rootQuery);
+		$rows = $this->executor->iterate($this->rootQuery);
+
+		return $this->publicRows($rows);
+	}
+
+	/**
+	 * @param iterable<int, array<string, mixed>> $rows
+	 * @return iterable<int, array<string, mixed>>
+	 */
+	private function publicRows(iterable $rows): iterable
+	{
+		$aliases = $this->schema?->getGroupedPaths() ?? [];
+
+		return $aliases === [] ? $rows : ArrayPathExpander::expandRows($rows, $aliases);
 	}
 
 	/**

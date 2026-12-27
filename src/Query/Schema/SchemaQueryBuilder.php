@@ -12,6 +12,7 @@ use ON\Data\Operation\Execution;
 use ON\Data\Query\Expression\AliasedExpression;
 use ON\Data\Query\Expression\FieldRef;
 use ON\Data\Query\Expression\ValueExpressionInterface;
+use ON\Data\Query\Join;
 use ON\Data\Query\QuerySourceInterface;
 use ON\Data\Query\Relation\RelationRef;
 use ON\Data\Query\Scope\ScopeContext;
@@ -23,6 +24,7 @@ use ON\Data\Schema\DeferredRelationNode;
 use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\ObjectNode;
 use ON\Data\Schema\RelationNode;
+use ON\Data\Schema\RepresentationNode;
 use ON\Data\Schema\RepresentationSchema;
 use stdClass;
 use UnitEnum;
@@ -82,6 +84,19 @@ final class SchemaQueryBuilder
 		self::applyLevel($query, $schema);
 	}
 
+	/** @return iterable<RepresentationNode> */
+	private static function selections(RepresentationSchema $schema): iterable
+	{
+		foreach ($schema->getNodes() as $node) {
+			if (! $node instanceof ObjectNode || $node->selection !== null) {
+				yield $node;
+			}
+			if ($node instanceof ObjectNode) {
+				yield from $node->aliases();
+			}
+		}
+	}
+
 	private static function applyLevel(
 		SelectQuery|RelationRef $level,
 		RepresentationSchema $schema,
@@ -95,7 +110,8 @@ final class SchemaQueryBuilder
 			self::validateFields($level, $schema);
 		}
 
-		foreach ($schema->getNodes() as $node) {
+		$groups = $schema->getGroupedPaths();
+		foreach (self::selections($schema) as $node) {
 			$path = $node->getPath();
 			if ($selectScalars && ($node instanceof ComputedNode || $node instanceof ObjectNode)) {
 				$selections[] = $node instanceof ObjectNode ? $node->selection : $node;
@@ -105,9 +121,11 @@ final class SchemaQueryBuilder
 
 			if ($selectScalars && $node instanceof FieldNode) {
 				$fieldRef = self::schemaFieldRef($level, $node);
-				$selections[] = ($node->isRootSource() && $path === $node->getFieldName() && $level instanceof SelectQuery)
-					? $fieldRef
-					: $fieldRef->as($path);
+				$selections[] = match (true) {
+					isset($groups[$path]) => $fieldRef->as($path),
+					$path === $fieldRef->getSelectionKey() => $fieldRef,
+					default => AliasedExpression::label($fieldRef, $path),
+				};
 
 				continue;
 			}
@@ -120,6 +138,9 @@ final class SchemaQueryBuilder
 					$expression = $expression->getExpression();
 				}
 
+				if ($expression instanceof FieldRef && $expression->getSource() instanceof Join) {
+					throw new InvalidArgumentException("Cannot reopen '{$path}' without its original manual join.");
+				}
 				if (! $expression instanceof ValueExpressionInterface) {
 					throw new InvalidArgumentException(sprintf("Cannot reopen '%s' as a query expression.", $path));
 				}

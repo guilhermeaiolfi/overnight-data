@@ -52,7 +52,7 @@ final class ReflectionPropertyNodeResolver implements CacheableNodeResolverInter
 			}
 		}
 
-		if ($node->getOptions()->isShallow()) {
+		if ($node->isShallow()) {
 			return $name === (string) $node->getName() ? null : LeafNodeResolution::passthrough($name);
 		}
 

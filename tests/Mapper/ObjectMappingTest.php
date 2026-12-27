@@ -85,7 +85,7 @@ final class ObjectMappingTest extends TestCase
 		self::assertNotSame($user, map(['id' => 11])->to($user::class));
 	}
 
-	public function testRecursiveInstanceUpdatesKeepNestedObjectsAndArraySiblingsButReplaceLists(): void
+	public function testDottedPathsReuseChildrenAndExplicitValuesReplaceThem(): void
 	{
 		$child = new UserInputDto();
 		$child->id = 7;
@@ -97,14 +97,20 @@ final class ObjectMappingTest extends TestCase
 			{
 			}
 		};
-		map(['details' => ['address' => ['city' => 'Lima'], 'tags' => ['c']], 'child' => ['name' => 'Ada']])->to($user);
+		map(['details.address.city' => 'Lima', 'details.tags' => ['c'], 'child.name' => 'Ada'])->to($user);
 
 		self::assertSame($child, $user->child);
 		self::assertSame('Ada', $child->name);
 		self::assertSame(7, $child->id);
 		self::assertSame(['address' => ['city' => 'Lima', 'unit' => 2], 'tags' => ['c']], $user->data);
-		map(['details' => ['tags' => []]])->shallow()->to($user);
+		map(['details.address' => ['city' => 'Paris']])->to($user);
+		self::assertSame(['address' => ['city' => 'Paris'], 'tags' => ['c']], $user->data);
+
+		map(['details' => ['tags' => []], 'child' => ['name' => 'Grace']])->to($user);
 		self::assertSame(['tags' => []], $user->data);
+		self::assertNotSame($child, $user->child);
+		self::assertSame('Grace', $user->child->name);
+		self::assertSame('Ada', $child->name);
 	}
 
 	public function testStdClassInstanceIsUpdatedInPlace(): void
@@ -113,6 +119,21 @@ final class ObjectMappingTest extends TestCase
 
 		self::assertSame($user, map(['name' => 'Grace'])->to($user));
 		self::assertSame(['id' => 10, 'name' => 'Grace'], (array) $user);
+	}
+
+	public function testDottedUpdateCanTraverseAReadonlyReferenceToAMutableChild(): void
+	{
+		$user = new class () {
+			public readonly UserInputDto $child;
+
+			public function __construct()
+			{
+				$this->child = new UserInputDto();
+			}
+		};
+
+		map(['child.name' => 'Ada'])->to($user);
+		self::assertSame('Ada', $user->child->name);
 	}
 
 	public function testExistingReadonlyPropertyCannotBeOverwritten(): void

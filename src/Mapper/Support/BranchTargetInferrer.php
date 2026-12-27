@@ -51,11 +51,10 @@ final class BranchTargetInferrer
 		return null;
 	}
 
-	/** Reuse an existing nested target for a partial update. Lists supply a replacement. */
+	/** Only intermediate segments of a dotted path reuse a nested target. */
 	public function existingTarget(MappingNode $node): object|array|null
 	{
-		$value = $node->getValue();
-		if (! is_array($value) || array_is_list($value)) {
+		if (! $node->traverse) {
 			return null;
 		}
 

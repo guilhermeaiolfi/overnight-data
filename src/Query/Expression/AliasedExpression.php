@@ -10,6 +10,21 @@ use ON\Data\Query\SourceMap;
 final class AliasedExpression
 {
 	private string $alias;
+	private bool $label = false;
+
+	/** @internal A qualified column label has no presentation semantics. */
+	public static function label(ValueExpressionInterface $expression, string $name): self
+	{
+		$item = new self($expression, $name);
+		$item->label = true;
+
+		return $item;
+	}
+
+	public function isPath(): bool
+	{
+		return ! $this->label && str_contains($this->alias, '.');
+	}
 
 	public function __construct(
 		private readonly ValueExpressionInterface $expression,
@@ -45,6 +60,6 @@ final class AliasedExpression
 			return $this;
 		}
 
-		return new self($expression, $this->alias);
+		return $this->label ? self::label($expression, $this->alias) : new self($expression, $this->alias);
 	}
 }

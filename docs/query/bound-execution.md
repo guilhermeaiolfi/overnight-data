@@ -52,6 +52,27 @@ Use `new SqlRuntimeFactory(insertReturning: false)` if a custom SQLite, MariaDB,
 
 The compiler supplies dialects for SQLite, PostgreSQL, MySQL, MariaDB, and SQL Server. PDO execution requires the corresponding PHP extension (`pdo_sqlite`, `pdo_pgsql`, `pdo_mysql`, or `pdo_sqlsrv`). PDO yields rows lazily to ON\Data, and the driver may buffer its result set.
 
+## Dotted aliases
+
+On a collection query, `as('details.code')` creates a nested output. Access it as `$row['details']['code']` or `$dto->details->code`. Without an explicit alias, a joined field such as `$posts->author->name` keeps its flat label `$row['author.name']`, including on writable results and reopened projections. Dots inside JSON values and column identifiers in derived SQL queries stay literal.
+
+Fields from manual joins are read-only. Reuse the original query for those fields because a projection alone cannot recreate the join conditions.
+
+A scalar and a group cannot share a name. The query rejects conflicting selections even when no rows match.
+
+When the first segment names a relation, the query loads that relation. For a post whose `authorId` references `authors.id`, these selections produce an author with `code` and `name` in either call order.
+
+```php
+$posts->select($posts->id, $posts->authorId->as('author.code'));
+$posts->author->select('name');
+```
+
+This selects the same fields as `$posts->author->select($posts->author->id->as('code'), 'name')`. The author's access rules apply. An absent or filtered author gives `null`. Use `fetchOne()` or `fetchAll()` for relation loads. Presentation groups alone also work with `iterate()`.
+
+A field under a relation must come from that relation or be a local foreign key paired with its target on a direct, fixed, to-one link. An unrelated field such as `$posts->title->as('author.description')` raises an exception. Use a separate group such as `details.description` for post fields.
+
+On writable objects, `$post->author->code` belongs to the author. Primary keys cannot be edited. If the reference targets a writable business key, editing it changes that field on the author. Select and edit `$post->authorId` directly to change which author the post references.
+
 ## Result modes
 
 Bound queries return arrays by default. Object export is opt-in through `to(...)`.

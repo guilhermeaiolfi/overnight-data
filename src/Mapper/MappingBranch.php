@@ -57,20 +57,20 @@ final class MappingBranch
 		return $this->node->getValue();
 	}
 
-	public function write(string|int $name, mixed $value): void
+	public function write(string|int $name, mixed $value, bool $traverse = false): void
 	{
-		$cached = $this->resolutionShape !== null
+		$cached = ! $traverse && $this->resolutionShape !== null
 			? $this->resolutionCache?->find($this->resolutionShape, $name)
 			: null;
 
-		$child = $this->node->createChildNode(name: $name, value: $value);
+		$child = $this->node->createChildNode(name: $name, value: $value, traverse: $traverse);
 		if ($cached instanceof LeafNodeResolutionInterface) {
 			$this->writeResolved($child, $value, $cached);
 
 			return;
 		}
 
-		$inspectCacheability = $cached !== false && $this->resolutionShape !== null;
+		$inspectCacheability = ! $traverse && $cached !== false && $this->resolutionShape !== null;
 		[$resolution, $cacheable] = $this->resolveNode($child, $inspectCacheability);
 		if ($inspectCacheability) {
 			if ($cacheable && $resolution instanceof LeafNodeResolutionInterface) {
@@ -135,7 +135,7 @@ final class MappingBranch
 		ResolutionNodeInterface $resolution,
 	): mixed {
 		if ($resolution instanceof BranchNodeResolutionInterface) {
-			return $value === null || $child->getOptions()->isShallow()
+			return $value === null || $child->isShallow()
 				? $value
 				: $this->runtime->mapNode(
 					$child->forMapping(

@@ -28,7 +28,7 @@ final class OccurrenceLoaderTest extends TestCase
 		[$posts] = $this->fixture();
 		$tags = $posts->tags;
 		$tags->select($tags->creator->name->as('created.by'));
-		self::assertSame(['Ada', 'Ada'], array_column($posts->fetchAll()[0]['tags'], 'created.by'));
+		self::assertSame(['Ada', 'Ada'], array_column(array_column($posts->fetchAll()[0]['tags'], 'created'), 'by'));
 	}
 
 	public function testFreshTargetsShareSeparateDescendantsAndKeepDistinctLinks(): void

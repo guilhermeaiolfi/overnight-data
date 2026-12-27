@@ -118,6 +118,62 @@ final class RecursiveMappingTest extends TestCase
 		self::assertSame('Ada', $post->authors[0]->name);
 	}
 
+	public function testOnlyIntermediatePathsReuseExistingArrayEntries(): void
+	{
+		$old = ['details' => ['phone' => '123', 'address' => ['city' => 'Rome', 'unit' => 2]]];
+		foreach ([null, [], ['city' => 'Lima'], [1, 2]] as $value) {
+			$result = map(['details.address' => $value])->to($old);
+			self::assertSame(['details' => ['phone' => '123', 'address' => $value]], $result);
+		}
+		self::assertSame($old, map([])->to($old));
+		foreach ([['details' => ['id' => 1], 'details.name' => 'Ada'], ['details.name' => 'Ada', 'details' => ['id' => 1]]] as $input) {
+			$result = map($input)->to($old);
+			self::assertEquals(['details' => ['name' => 'Ada', 'id' => 1]], $result);
+		}
+		$result = map(['details' => ['address.city' => 'Lima']])->to($old);
+		self::assertSame(['details' => ['address' => ['city' => 'Lima']]], $result);
+	}
+
+	public function testDottedUpdatesReuseDefinitionAndCollectionTargets(): void
+	{
+		$post = map(['author' => ['id' => 1], 'authors' => [['id' => 2], ['id' => 3]]])->to(PostDto::class);
+		$author = $post->author;
+		$authors = $post->authors;
+		map(['author.name' => 'Ada'])->args($this->postsDefinition())->to($post);
+		map(['authors.1.name' => 'Grace'])->to($post);
+		self::assertSame($author, $post->author);
+		self::assertSame('Ada', $author->name);
+		self::assertSame($authors, $post->authors);
+		self::assertSame('Grace', $authors[1]->name);
+		self::assertSame(3, $authors[1]->id);
+
+		map(['authors' => [['id' => 4]]])->to($post);
+		self::assertCount(1, $post->authors);
+		self::assertSame(4, $post->authors[0]->id);
+		self::assertNotSame($authors[0], $post->authors[0]);
+	}
+
+	public function testDottedCollectionUpdatesResolveEachItemIndependently(): void
+	{
+		$object = map(['authors.0.name' => 'Ada', 'authors.1.name' => 'Grace'])->to(stdClass::class);
+		self::assertIsArray($object->authors);
+		self::assertSame('Grace', $object->authors[1]->name);
+
+		$post = new PostDto();
+		$post->authors = [['id' => 1], 42];
+		map(['authors.0.name' => 'Ada', 'authors.1.name' => 'Grace'])->to($post);
+		self::assertSame(['id' => 1, 'name' => 'Ada'], $post->authors[0]);
+		self::assertInstanceOf(AuthorDto::class, $post->authors[1]);
+		self::assertSame('Grace', $post->authors[1]->name);
+
+		$grace = $post->authors[1];
+		$ada = new AuthorDto();
+		map(['authors.0' => $ada])->shallow()->to($post);
+		self::assertSame([$ada, $grace], $post->authors);
+		map(['authors.0' => null])->to($post);
+		self::assertSame([null, $grace], $post->authors);
+	}
+
 	public function testDottedKeysExpandByDefaultForArrayDtoAndStdClassTargets(): void
 	{
 		$row = [

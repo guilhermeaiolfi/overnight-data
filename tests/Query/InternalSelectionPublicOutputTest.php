@@ -81,7 +81,7 @@ final class InternalSelectionPublicOutputTest extends TestCase
 
 		$row = $query->fetchOne();
 
-		self::assertSame(['id' => 1, '__od.foo' => 'Ada'], $row);
+		self::assertSame(['id' => 1, '__od' => ['foo' => 'Ada']], $row);
 	}
 
 	public function testPublicAliasLookingLikeLoadKeyIsPreserved(): void

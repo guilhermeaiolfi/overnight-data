@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 namespace ON\Data\Query\Relation;
 
+use ON\Data\Mapper\Support\ArrayPathExpander;
 use ON\Data\Query\Exception\LoadRuntimeException;
-use ON\Data\Query\Exception\RelationSelectionException;
 use function ON\Data\Record\extractKeyTuple;
 use function ON\Data\Record\fieldValuesEqual;
 use ON\Data\Record\Record;
@@ -124,7 +124,7 @@ final class RelationOutputProcessor
 					}
 				}
 
-				[$start, $ctx] = $this->bindLevelRecord($root, $record, projectScalars: true, promotionParent: 'root', rowFields: $fields);
+				[$start, $ctx] = $this->bindLevelRecord($root, $record, projectScalars: true, rowFields: $fields);
 				if ($roots !== null) {
 					$roots[] = [$start, $ctx];
 				}
@@ -190,12 +190,7 @@ final class RelationOutputProcessor
 
 				continue;
 			}
-			$group = &$public;
-			foreach ($groups[$path] as $segment) {
-				$group = &$group[$segment];
-			}
-			$group = $value;
-			unset($group);
+			ArrayPathExpander::assignPath($public, $groups[$path], $value);
 		}
 
 		foreach ($entry['relations'] ?? [] as $name => $rel) {
@@ -261,7 +256,6 @@ final class RelationOutputProcessor
 		LoadBranch $branch,
 		Record $record,
 		bool $projectScalars,
-		string $promotionParent,
 		?array $occurrence = null,
 		?array $rowFields = null,
 	): array {
@@ -310,12 +304,9 @@ final class RelationOutputProcessor
 			}
 
 			$this->mergeBoundPromotions(
-				$branch->getRepresentationSchema(),
-				$fieldBindings,
 				$computed,
 				$relations,
 				$this->collectHiddenOutput($child, $child->members($record)),
-				$promotionParent,
 			);
 		}
 
@@ -417,7 +408,6 @@ final class RelationOutputProcessor
 			$branch,
 			$record,
 			projectScalars: $branch->selection->isSelected(),
-			promotionParent: $this->promotionPath($branch),
 			occurrence: is_array($item) ? $item : null,
 		);
 	}
@@ -563,29 +553,16 @@ final class RelationOutputProcessor
 	}
 
 	/**
-	 * @param array<string, array{int|string, string}> $fieldBindings
 	 * @param array<string, mixed> $computed
 	 * @param array<string, array<string, mixed>> $relations
 	 * @param HiddenPromotions $promotions
 	 */
 	private function mergeBoundPromotions(
-		RepresentationSchema $schema,
-		array $fieldBindings,
 		array &$computed,
 		array &$relations,
 		array $promotions,
-		string $parentPath,
 	): void {
 		foreach ($promotions as $name => $entry) {
-			if (
-				isset($fieldBindings[$name])
-				|| array_key_exists($name, $computed)
-				|| isset($relations[$name])
-				|| ($schema->getBindings()[$name] ?? null) instanceof ObjectNode
-			) {
-				throw RelationSelectionException::ambiguousPromotion($parentPath, $name);
-			}
-
 			$items = $entry['items'];
 			$value = $entry['collection'] ? array_values($items) : ($items === [] ? null : reset($items));
 			$targetBranch = $entry['branch'];
@@ -697,10 +674,9 @@ final class RelationOutputProcessor
 			$promoted = $this->defaultHiddenPromotions($branch, true);
 
 			foreach ($value as $record) {
-				$this->mergeHiddenCollectionPromotions(
-					$promoted,
-					$this->collectHiddenRecordOutput($branch, $record),
-				);
+				foreach ($this->collectHiddenRecordOutput($branch, $record) as $name => $entry) {
+					$promoted[$name]['items'] += $entry['items'];
+				}
 			}
 
 			return $promoted;
@@ -743,11 +719,7 @@ final class RelationOutputProcessor
 				continue;
 			}
 
-			$this->mergeHiddenNameMaps(
-				$promoted,
-				$this->collectHiddenOutput($child, $value),
-				$this->promotionPath($branch),
-			);
+			$promoted += $this->collectHiddenOutput($child, $value);
 		}
 
 		return $promoted;
@@ -775,60 +747,9 @@ final class RelationOutputProcessor
 				continue;
 			}
 
-			foreach ($this->defaultHiddenPromotions($child, $forceCollection || $child->returnsMany()) as $childName => $entry) {
-				if (isset($promoted[$childName]) && $promoted[$childName]['branch'] !== $entry['branch']) {
-					throw RelationSelectionException::ambiguousPromotion($this->promotionPath($branch), $childName);
-				}
-
-				$promoted[$childName] = $entry;
-			}
+			$promoted += $this->defaultHiddenPromotions($child, $forceCollection || $child->returnsMany());
 		}
 
 		return $promoted;
-	}
-
-	/**
-	 * @param HiddenPromotions $target
-	 * @param HiddenPromotions $incoming
-	 */
-	private function mergeHiddenNameMaps(array &$target, array $incoming, string $parentPath): void
-	{
-		foreach ($incoming as $name => $entry) {
-			if (isset($target[$name]) && $target[$name]['branch'] !== $entry['branch']) {
-				throw RelationSelectionException::ambiguousPromotion($parentPath, $name);
-			}
-
-			$target[$name] = $entry;
-		}
-	}
-
-	/**
-	 * @param HiddenPromotions $target
-	 * @param HiddenPromotions $incoming
-	 */
-	private function mergeHiddenCollectionPromotions(
-		array &$target,
-		array $incoming,
-	): void {
-		foreach ($incoming as $name => $entry) {
-			$branch = $entry['branch'];
-
-			if (! isset($target[$name])) {
-				$target[$name] = [
-					'branch' => $branch,
-					'collection' => true,
-					'items' => [],
-				];
-			} elseif ($target[$name]['branch'] !== $branch) {
-				throw RelationSelectionException::ambiguousPromotion($this->promotionPath($branch), $name);
-			}
-
-			$target[$name]['items'] += $entry['items'];
-		}
-	}
-
-	private function promotionPath(Load $branch): string
-	{
-		return implode('.', $branch->selection->getPath());
 	}
 }
