@@ -329,6 +329,24 @@ Object property names containing dots stay literal. For array sources, `ArrayMap
 
 Use `shallow(false)` to restore recursive mapping on a new builder. Direct callers of `MapperManager::map()` can set the same option with `MappingOptions::withShallow()`.
 
+### Compiling repeated array paths
+
+For many rows with the same keys, parse the paths once. The plan projects declared keys in declaration order. Missing keys are omitted, explicit nulls are preserved, and unrelated keys are ignored. Each call creates a fresh array. Overlapping paths follow the same merge, conflict and depth rules as ordinary expansion.
+
+```php
+use ON\Data\Mapper\Support\ArrayPathExpander;
+use ON\Data\Mapper\Support\CompiledArrayPaths;
+
+$plan = ArrayPathExpander::compile(['author.id', 'author.name']);
+$plan->expand(['author.id' => 1, 'author.name' => 'Ada']);
+// ['author' => ['id' => 1, 'name' => 'Ada']]
+
+$plan = new CompiledArrayPaths(['c0' => ['item', 'line.units']]);
+$plan->expand(['c0' => 2]); // ['item' => ['line.units' => 2]]
+```
+
+Use explicit segments when source keys and destinations differ or a segment contains a literal dot. Both forms only reshape keys. They preserve the supplied values without conversion or recursive mapping.
+
 ## Mapping execution model
 
 A mapper processes one source branch level at a time. Concrete mappers decide whether they can map a source value, enumerate its immediate children, and pass each child to `MappingBranch::write()`. The branch owns writer state, node resolution, writing, and finalization; the runtime supplies conversion and recursive dispatch.

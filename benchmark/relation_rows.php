@@ -59,7 +59,7 @@ final class RelationRowProbe implements QueryExecutorInterface
 		}
 		$dotted = $this->executor->fetchAll($copy);
 		checkSame(count($original), count($dotted), 'SQL row count');
-		$compiled = compilePaths($dotted);
+		$compiled = ArrayPathExpander::compile(array_keys($dotted[0] ?? []));
 		$this->batches[] = [$original, $dotted, $branches, $compiled];
 		$batch = map($dotted)->collection()->shallow()->to([]);
 		checkSame(count($original), count($batch), 'collection size');
@@ -71,7 +71,7 @@ final class RelationRowProbe implements QueryExecutorInterface
 			checkSame($expanded, $batch[$index], 'collection mapping');
 			checkSame(splitBranches($original[$index], $branches), $expanded, 'branch fields');
 			checkSame($expanded, ArrayPathExpander::expand($row), 'direct expansion');
-			checkSame($expanded, plannedBranches($row, $compiled), 'planned extraction');
+			checkSame($expanded, $compiled->expand($row), 'compiled extraction');
 			$flat = [];
 			foreach ($paths as $alias => [$branch, $field]) {
 				$flat[$alias] = $expanded[$branch][$field];
@@ -114,30 +114,6 @@ function splitBranches(array $row, array $branches): array
 	return $result;
 }
 
-// Lower bound for the fixture's two-segment, unique, trusted aliases.
-function compilePaths(array $rows): array
-{
-	$paths = [];
-	foreach (array_keys($rows[0] ?? []) as $alias) {
-		$paths[$alias] = explode('.', $alias, 2);
-	}
-
-	return $paths;
-}
-
-function plannedBranches(array $row, array $paths): array
-{
-	$result = [];
-	foreach ($paths as $alias => [$branch, $field]) {
-		if (! array_key_exists($alias, $row)) {
-			throw new RuntimeException("Missing $alias");
-		}
-		$result[$branch][$field] = $row[$alias];
-	}
-
-	return $result;
-}
-
 function measureRows(string $case, array $batches): void
 {
 	$counts = array_map(static fn ($batch) => count($batch[1]), $batches);
@@ -147,7 +123,7 @@ function measureRows(string $case, array $batches): void
 	}
 	$methods = [
 		'split' => static fn ($row, $branches, $paths) => splitBranches($row, $branches),
-		'planned' => static fn ($row, $branches, $paths) => plannedBranches($row, $paths),
+		'planned' => static fn ($row, $branches, $paths) => $paths->expand($row),
 		'expand' => static fn ($row, $branches, $paths) => ArrayPathExpander::expand($row),
 		'map' => static fn ($row, $branches, $paths) => map($row)->shallow()->to([]),
 		'batch' => static fn ($rows) => map($rows)->collection()->shallow()->to([]),
@@ -214,13 +190,13 @@ function wideJoin(Database $db, bool $filtered, array $expected): void
 		LEFT JOIN products p ON p.id=i.product_id
 		ORDER BY o.id, n.score, i.qty
 		SQL);
-	$paths = compilePaths($rows);
+	$paths = ArrayPathExpander::compile(array_keys($rows[0]));
 	$orders = [];
 	$batch = map($rows)->collection()->shallow()->to([]);
 	foreach ($rows as $index => $row) {
 		$data = map($row)->shallow()->to([]);
 		checkSame($batch[$index], $data, 'wide collection mapping');
-		checkSame(plannedBranches($row, $paths), $data, 'wide row');
+		checkSame($paths->expand($row), $data, 'wide row');
 		checkSame(ArrayPathExpander::expand($row), $data, 'wide expansion');
 		$id = $data['orders']['id'];
 		$orders[$id] ??= [

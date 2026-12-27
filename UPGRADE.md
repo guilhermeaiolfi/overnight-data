@@ -1,5 +1,9 @@
 # Upgrade Notes
 
+## Compiled array paths
+
+Use [compiled array paths](docs/mapper-runtime-guide.md#compiling-repeated-array-paths) to reuse a dotted key list or explicit destination segments across rows. Existing array mapping behavior is unchanged.
+
 ## Direct `Load` submission API (removed `LoadStore`)
 
 `ON\Data\Query\Relation\LoadStore` and `Load::$store` were folded directly into `ON\Data\Query\Relation\Load`. Replace `$load->store->references()`, `$load->store->put(...)`, `$load->store->putRow(...)`, `$load->store->putTarget(...)`, and `$load->store->extract(...)` with direct calls on `$load`.

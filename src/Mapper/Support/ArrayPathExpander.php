@@ -10,6 +10,20 @@ use ReflectionReference;
 
 final class ArrayPathExpander
 {
+	/** @param list<array-key> $keys Source keys in the desired output order. */
+	public static function compile(array $keys): CompiledArrayPaths
+	{
+		$paths = [];
+		foreach ($keys as $key) {
+			if (! is_int($key) && ! is_string($key)) {
+				throw new MappingException('Expected a string or integer array key.');
+			}
+			$paths[$key] = is_string($key) && str_contains($key, '.') ? self::parseSegments($key) : [$key];
+		}
+
+		return new CompiledArrayPaths($paths);
+	}
+
 	/**
 	 * @param array<mixed> $source
 	 *
@@ -27,7 +41,7 @@ final class ArrayPathExpander
 			}
 
 			$segments = self::parseSegments($key);
-			self::assignPath($result, $segments, $value, $key);
+			self::assignPath($result, $segments, $value);
 		}
 
 		return $result;
@@ -57,16 +71,17 @@ final class ArrayPathExpander
 
 	/**
 	 * @param array<mixed> $target
-	 * @param list<string> $segments
+	 * @internal Shared merge and reference handling for pre-parsed paths.
+	 * @param non-empty-list<array-key> $segments
 	 */
-	private static function assignPath(array &$target, array $segments, mixed $value, string $originalKey): void
+	public static function assignPath(array &$target, array $segments, mixed $value): void
 	{
 		$current = &$target;
 		$currentPath = '';
 		$lastIndex = count($segments) - 1;
 
 		foreach ($segments as $index => $segment) {
-			$currentPath = $currentPath === '' ? $segment : $currentPath . '.' . $segment;
+			$currentPath = $currentPath === '' ? (string) $segment : $currentPath . '.' . $segment;
 			$isLeaf = $index === $lastIndex;
 
 			if ($isLeaf) {
@@ -98,12 +113,10 @@ final class ArrayPathExpander
 			self::detachReference($current, $segment);
 			$current = &$current[$segment];
 		}
-
-		throw new MappingException(sprintf("Malformed dotted key '%s'.", $originalKey));
 	}
 
 	/** @param array<mixed> $branch */
-	private static function detachReference(array &$branch, string $key): void
+	private static function detachReference(array &$branch, string|int $key): void
 	{
 		// Reflection requires the actual array key type, including integer list indexes.
 		$index = (string) (int) $key === $key ? (int) $key : $key;
@@ -152,7 +165,7 @@ final class ArrayPathExpander
 	}
 
 	/**
-	 * @return list<string>
+	 * @return non-empty-list<string>
 	 */
 	private static function parseSegments(string $key): array
 	{
