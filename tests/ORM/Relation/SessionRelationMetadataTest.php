@@ -327,7 +327,7 @@ final class SessionRelationMetadataTest extends TestCase
 		$query = (new Session($database, $registry))->query($registry->getCollection('owners'));
 		$query->children->select('id');
 		$this->expectException(RelationLoaderException::class);
-		$this->expectExceptionMessage('Remove MatchesByKey');
+		$this->expectExceptionMessage('Remove MatchesByKeyInterface');
 		$query->fetchAll();
 	}
 

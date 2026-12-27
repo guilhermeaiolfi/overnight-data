@@ -150,7 +150,7 @@ abstract class AbstractLoader implements SqlLoaderInterface
 			throw new RelationLoaderException("Set select() on relation '{$name}' so the loader can plan its projection.");
 		}
 		if ($this instanceof MatchesByKeyInterface && ($query->getConditions() !== [] || $query->getJoins() !== [])) {
-			throw new RelationLoaderException("Remove MatchesByKey from the filtered loader for '{$name}'.");
+			throw new RelationLoaderException("Remove MatchesByKeyInterface from the filtered loader for '{$name}'.");
 		}
 	}
 
