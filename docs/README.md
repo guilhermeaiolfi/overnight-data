@@ -13,6 +13,7 @@ Begin with the [V2 runtime](./orm/v2.md#public-runtime) for new writes. Pages ma
 ## Overview
 
 - [V2 migration](./orm/v2.md) covers package setup, namespace boundaries, relationship inspection and remaining compatibility work.
+- [V2 implementation audit](./v2-audit.md) tracks conflicting behavior, remaining duplicate implementations and the cases each replacement must preserve.
 
 - [`read-write.md`](./read-write.md): What must happen on reads and writes, then where it currently lives (class and file pointers). The steps are the design; class layout can change.
 

@@ -2,6 +2,8 @@
 
 See the [session and phase contracts](orm/v2.md#boundaries), [representation schemas](orm/representation-schema.md) and [bound reads](query/bound-execution.md).
 
+The [V2 audit](v2-audit.md) lists known deviations from these contracts. In particular, avoid passing an already tracked DTO to `Session::load()` for a different identity. A subsequent flush can overwrite the second row.
+
 ## Invariant
 
 Persistence truth is the **record**, not the PHP object.
