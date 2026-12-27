@@ -12,7 +12,13 @@ use function strlen;
 /** @internal First changes in one atomic scope, in mutation order. */
 final class RecordStoreJournal
 {
-	/** @var array<int|string, Closure(): void> */
+	/** @var array<int, Record> First touched records in this scope, keyed by spl_object_id. */
+	private array $records = [];
+
+	/** @var array<int, SharedState> Original SharedState for each touched record. */
+	private array $recordStates = [];
+
+	/** @var array<string, Closure(): void> */
 	private array $undo = [];
 
 	/** @var array<string, array{state: object, absorb: Closure, rollback: Closure}> */
@@ -41,7 +47,11 @@ final class RecordStoreJournal
 
 	public function remember(Record $record): void
 	{
-		$this->undo[spl_object_id($record)] ??= $record->checkpoint();
+		$id = spl_object_id($record);
+		if (! isset($this->recordStates[$id])) {
+			$this->records[$id] = $record;
+			$this->recordStates[$id] = $record->sharedState();
+		}
 	}
 
 	/** @param Closure(): void $undo */
@@ -76,7 +86,9 @@ final class RecordStoreJournal
 
 	public function absorb(self $child): void
 	{
-		// Union keeps the parent's earlier checkpoints and appends new ones in child order.
+		// Union keeps the parent's earlier snapshots and appends new ones in child order.
+		$this->records += $child->records;
+		$this->recordStates += $child->recordStates;
 		$this->undo += $child->undo;
 		foreach ($child->participants as $key => $entry) {
 			if (isset($this->participants[$key])) {
@@ -91,6 +103,9 @@ final class RecordStoreJournal
 	{
 		foreach (array_reverse($this->participants) as $entry) {
 			($entry['rollback'])($entry['state']);
+		}
+		foreach ($this->records as $id => $record) {
+			$record->installState($this->recordStates[$id]);
 		}
 		foreach (array_reverse($this->undo) as $restore) {
 			$restore();

@@ -292,23 +292,30 @@ final class RecordStore implements RecordIndexInterface
 		}
 
 		$record = $matched ?? $targetRecord ?? new Record($collection);
+		$previousState = $record->sharedState();
+		$candidate = $record->prepareExpandedValues($expanded);
+		$stateChanged = $candidate !== $previousState;
+		$alreadyManaged = isset($this->records[$this->collectionId($collection)][spl_object_id($record)]);
 
-		// Prepare the candidate once and validate primary identity and every unique key before mutating.
-		['fields' => $mergedFields, 'key' => $candidateKey] = $record->prepareExpandedValues($expanded);
-		foreach ($collection->getUniqueKeys() as $uk) {
-			$tuple = extractKeyTuple($uk, $mergedFields);
-			if ($tuple === null) {
-				continue;
+		if ($stateChanged || ! $alreadyManaged) {
+			// Validate every declared unique key against the candidate before mutating the record or indexes.
+			foreach ($collection->getUniqueKeys() as $uk) {
+				$tuple = extractKeyTuple($uk, $candidate->fields);
+				if ($tuple === null) {
+					continue;
+				}
+				$existing = $this->findUnique($collection, $uk, $tuple);
+				if ($existing !== null && $existing !== $record) {
+					throw new RuntimeException("Unique key violation in RecordStore on '{$collection->getName()}' (" . implode(', ', $uk) . ').');
+				}
 			}
-			$existing = $this->findUnique($collection, $uk, $tuple);
-			if ($existing !== null && $existing !== $record) {
-				throw new RuntimeException("Unique key violation in RecordStore on '{$collection->getName()}' (" . implode(', ', $uk) . ').');
+
+			if ($stateChanged) {
+				$this->journal?->remember($record);
+				$record->installState($candidate);
 			}
+			$this->index($record);
 		}
-
-		$this->journal?->remember($record);
-		$record->installPrepared($mergedFields, $candidateKey);
-		$this->index($record);
 
 		return $record;
 	}

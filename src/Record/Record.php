@@ -28,19 +28,17 @@ use OutOfBoundsException;
  */
 final class Record
 {
-	/** @var array<string, mixed> */
-	private array $confirmedValues = [];
-
-	private bool $deleted = false;
+	private SharedState $state;
 
 	/**
 	 * @param array<string, mixed> $initialFields
 	 */
 	public function __construct(
 		public readonly CollectionInterface $collection,
-		private ?Key $key = null,
+		?Key $key = null,
 		array $initialFields = [],
 	) {
+		$this->state = SharedState::empty();
 		if ($key !== null) {
 			$this->confirmKey($key);
 		}
@@ -51,18 +49,18 @@ final class Record
 
 	public function key(): ?Key
 	{
-		return $this->key;
+		return $this->state->key;
 	}
 
 	public function hasKey(): bool
 	{
-		return $this->key !== null;
+		return $this->state->key !== null;
 	}
 
 	/** @return array<string, int|string>|null */
 	public function primaryKeyMap(): ?array
 	{
-		return $this->key?->getValues();
+		return $this->state->key?->getValues();
 	}
 
 	/** Produz ValueRef para um campo deste registro (PK simples gera ValueRef::keyOf). */
@@ -77,35 +75,37 @@ final class Record
 
 	public function has(string $field): bool
 	{
-		return array_key_exists($field, $this->confirmedValues);
+		return array_key_exists($field, $this->state->fields);
 	}
 
 	public function get(string $field): mixed
 	{
-		if (! array_key_exists($field, $this->confirmedValues)) {
+		if (! array_key_exists($field, $this->state->fields)) {
 			throw new OutOfBoundsException("Field '{$this->collection->getName()}.{$field}' is not loaded on Record.");
 		}
 
-		return $this->confirmedValues[$field];
+		return $this->state->fields[$field];
 	}
 
 	/** @return array<string, mixed> */
 	public function fields(): array
 	{
-		return $this->confirmedValues;
+		return $this->state->fields;
 	}
 
-	/** @internal Uma leitura abortada precisa restaurar a mesma instância canônica. */
+	/** @internal */
+	public function sharedState(): SharedState
+	{
+		return $this->state;
+	}
+
+	/** @internal Retained for benchmark/record_transactions.php comparison variant. */
 	public function checkpoint(): Closure
 	{
-		$values = $this->confirmedValues;
-		$key = $this->key;
-		$deleted = $this->deleted;
+		$state = $this->state;
 
-		return function () use ($values, $key, $deleted): void {
-			$this->deleted = $deleted;
-			$this->confirmedValues = $values;
-			$this->key = $key;
+		return function () use ($state): void {
+			$this->state = $state;
 		};
 	}
 
@@ -114,13 +114,21 @@ final class Record
 	{
 		$primary = $this->collection->hasPrimaryKey() ? $this->collection->getPrimaryKey() : [];
 		$aliases = $this->collection->getFieldAliases();
+		$next = $this->state->fields;
+		$changed = false;
 		foreach ($fields as $field) {
 			$names = $aliases[$field] ?? [$field];
 			if (array_intersect($names, $primary) === []) {
 				foreach ($names as $name) {
-					unset($this->confirmedValues[$name]);
+					if (array_key_exists($name, $next)) {
+						unset($next[$name]);
+						$changed = true;
+					}
 				}
 			}
+		}
+		if ($changed) {
+			$this->state = new SharedState($next, $this->state->key, $this->state->deleted);
 		}
 	}
 
@@ -132,12 +140,12 @@ final class Record
 	 */
 	public function scalarTuple(array $fields): ?array
 	{
-		return extractKeyTuple($fields, $this->confirmedValues);
+		return extractKeyTuple($fields, $this->state->fields);
 	}
 
 	public function isDeleted(): bool
 	{
-		return $this->deleted;
+		return $this->state->deleted;
 	}
 
 	/** @internal Session identities use the same scalar domain as the unique indexes. */
@@ -160,47 +168,64 @@ final class Record
 			throw new InvalidArgumentException('Record key belongs to another collection.');
 		}
 		self::assertSupportedKey($key);
-		if ($this->key !== null && ! $this->key->equals($key)) {
+		$current = $this->state;
+		if ($current->key !== null && ! $current->key->equals($key)) {
 			throw new LogicException("Record already has a different confirmed Key on '{$this->collection->getName()}'.");
 		}
 
 		$expanded = expandFieldAliases($this->collection, $key->getValues());
-		$merged = $this->confirmedValues === []
+		$merged = $current->fields === []
 			? $expanded
-			: array_replace($this->confirmedValues, $expanded);
-		$this->key = $key;
-		$this->confirmedValues = $merged;
+			: array_replace($current->fields, $expanded);
+		$this->state = new SharedState($merged, $key, $current->deleted);
 	}
 
 	/** @param array<string, mixed> $values */
 	public function confirmValues(array $values): void
 	{
 		$expanded = expandFieldAliases($this->collection, $values);
-		['fields' => $fields, 'key' => $key] = $this->prepareExpandedValues($expanded);
-		$this->installPrepared($fields, $key);
+		$this->installState($this->prepareExpandedValues($expanded));
 	}
 
 	/**
-	 * Validate primary identity and prepare merged fields and key from already-expanded logical values.
+	 * Validate primary identity and prepare the next immutable SharedState from already-expanded logical values.
 	 *
 	 * @internal
 	 * @param array<string, mixed> $expandedValues
-	 * @return array{fields: array<string, mixed>, key: ?Key}
 	 */
-	public function prepareExpandedValues(array $expandedValues): array
+	public function prepareExpandedValues(array $expandedValues): SharedState
 	{
-		if ($this->key !== null) {
-			foreach ($this->key->getValues() as $field => $expected) {
+		$current = $this->state;
+		if ($expandedValues === []) {
+			return $current;
+		}
+		if ($current->key !== null) {
+			foreach ($current->key->getValues() as $field => $expected) {
 				if (array_key_exists($field, $expandedValues) && $expandedValues[$field] !== $expected) {
 					throw new LogicException("Record already has a different confirmed Key on '{$this->collection->getName()}'.");
 				}
 			}
 		}
 
-		$merged = $this->confirmedValues === []
-			? $expandedValues
-			: ($expandedValues === [] ? $this->confirmedValues : array_replace($this->confirmedValues, $expandedValues));
-		$key = $this->key;
+		$currentFields = $current->fields;
+		if ($currentFields === []) {
+			$merged = $expandedValues;
+		} else {
+			$changed = false;
+			foreach ($expandedValues as $field => $value) {
+				if (! array_key_exists($field, $currentFields) || $currentFields[$field] !== $value) {
+					$changed = true;
+
+					break;
+				}
+			}
+			if (! $changed) {
+				return $current;
+			}
+			$merged = array_replace($currentFields, $expandedValues);
+		}
+
+		$key = $current->key;
 		if ($key === null && $this->collection->hasPrimaryKey()) {
 			$tuple = extractKeyTuple($this->collection->getPrimaryKey(), $merged);
 			if ($tuple !== null) {
@@ -208,24 +233,24 @@ final class Record
 			}
 		}
 
-		return ['fields' => $merged, 'key' => $key];
+		return new SharedState($merged, $key, $current->deleted);
 	}
 
 	/**
-	 * Install a validated candidate prepared by {@see self::prepareExpandedValues()}.
+	 * Install a validated or previously captured immutable SharedState on this canonical Record.
 	 *
 	 * @internal
-	 * @param array<string, mixed> $fields
 	 */
-	public function installPrepared(array $fields, ?Key $key): void
+	public function installState(SharedState $state): void
 	{
-		$this->key = $key;
-		$this->confirmedValues = $fields;
+		$this->state = $state;
 	}
 
 	/** @internal */
 	public function markDeleted(): void
 	{
-		$this->deleted = true;
+		if (! $this->state->deleted) {
+			$this->state = new SharedState($this->state->fields, $this->state->key, deleted: true);
+		}
 	}
 }
