@@ -1,17 +1,4 @@
-# ORM Representation Schema
-
-Canonical spec for `RepresentationSchema`: durable **path + provenance** for a representation shape.
-
-Related history (do not treat as competing specs):
-
-- [`../architecture/decisions/0002-fetch-loadbranch-vs-place-schema.md`](../architecture/decisions/0002-fetch-loadbranch-vs-place-schema.md) — accepted: fetch (`LoadBranch`) vs schema paths
-- [`../architecture/proposals/0001-representation-schema-as-reusable-model.md`](../architecture/proposals/0001-representation-schema-as-reusable-model.md) — reusable shape / `query($schema)` reopen (implemented)
-- [`../architecture/proposals/archive/0002-recursive-projection-levels.md`](../architecture/proposals/archive/0002-recursive-projection-levels.md) — archived: root/nested selection parity
-- [`../architecture/proposals/archive/0003-load-graph-and-schema-as-place.md`](../architecture/proposals/archive/0003-load-graph-and-schema-as-place.md) — archived implementation history for the fetch/path split
-
-This document is the living model. Decisions and open proposals above are background.
-
----
+# Representation schemas
 
 ## What it is
 
@@ -20,22 +7,7 @@ This document is the living model. Decisions and open proposals above are backgr
 1. **Path** — which keys appear on the object/array, in order  
 2. **Provenance** — how those paths map to collections/fields (and nested related schemas) for Session sync/adoption  
 
-It is separate from:
-
-| Concern | Owner |
-|---|---|
-| Table/column/relation metadata | Definition `Collection` |
-| Selections and loading (SQL, JOIN/SEPARATE, INTERNAL/SQL_ONLY) | `SelectQuery` / `SelectionList` / `LoadBranch` |
-| Instance tracking | `TrackedRepresentation` |
-| Hydration naming only | Mapper |
-
-Query may import `RepresentationSchema` as the intentional path boundary (no separate `ProjectionLayout`). Fetch tags stay on Query.
-
-The necessary path vs fetch split (read steps R2–R3, write step W2) is in [`../read-write.md`](../read-write.md).
-
----
-
-## Path as index (spine)
+## Result paths
 
 Every entry has a local name. Objects keep the current occurrence. Relations start another schema level. The schema indexes grouped fields by their full path within the level, such as `line.quantity`.
 
@@ -122,11 +94,7 @@ Use logical names or field definitions for fields. `RelationSelection` and `Obje
 | Expressions | Path **requires** `->as('…')`. No library default alias for now; unaliased expressions are not schema paths |
 | Aggregates like `count(*)` | Same: public path is the alias we assign in the library API, not a DB-invented label |
 
-### Path filters (direction)
-
-Keep `getPaths()` as the **full ordered universe** (collision + inspection of everything on the schema, including Implicit).
-
-Prefer **filter helpers** (SelectionList-style), not overloading `getPaths()`:
+### Inspecting paths
 
 | Helper | Meaning |
 |---|---|
@@ -139,13 +107,9 @@ Prefer **filter helpers** (SelectionList-style), not overloading `getPaths()`:
 | `filterFields($predicate)` | Custom field subset |
 | `getWritableFieldSchemas()` | By writability |
 
-Do **not** make `getPaths()` mean “public only”; that loses the Implicit/collision universe. Call sites should use the helpers above instead of looping `getFields()` / `getPaths()` and checking `isPublic()` / `isImplicit()`.
-
 ---
 
 ## Field roles (`RepresentationFieldRole`)
-
-Converges durable selection **meaning**, not Query fetch tags.
 
 | Role | Meaning | Public path? |
 |---|---|---|
@@ -158,7 +122,7 @@ Converges durable selection **meaning**, not Query fetch tags.
 
 Expressions have no role enum: they are always non-writable paths (public scalars when present). Sync ignores expression paths.
 
-`skipWhenMissing` is sync/adoption **source-record** presence, not a substitute for Public vs Implicit, and not Session PATCH. Fields of the represented source require its record. Other sources may be absent during adoption, for example after a left join. Override with `withSkipWhenMissing()`. Omitted properties on a DTO are a separate `update` PATCH rule — see [`session-save-api.md`](./session-save-api.md).
+`skipWhenMissing` is sync/adoption **source-record** presence, not a substitute for Public vs Implicit, and not Session PATCH. Fields of the represented source require its record. Other sources may be absent during adoption, for example after a left join. Override with `withSkipWhenMissing()`. See [session writes](session.md#choosing-a-write-operation) for partial updates.
 
 ---
 
@@ -193,21 +157,17 @@ lineTotal → expression AST, path lineTotal
 
 ## Attachment
 
-`RepresentationAdoptionEngine::attach()` binds declared sources for inbound Create and Patch and walks the related objects using their schemas. Nested objects get their own representation state. Flat related fields bind additional records on the same representation.
+A missing root key fails tracking even when the mapped object has an ID. An optional join with no related row contributes no record. A matched row with a null field confirms that null. The mapped object supplies the baseline for each public field using the same reader as sync.
 
-For a managed writable query (`WritableResultHandler::records() !== null`), loaded records in the session `RecordStore` carry temporary contextual selections using the same `(fields, sources, values, relations)` layout as tracked DTOs. Mapping records each DTO's `(starting Record, execution context)` pair in a `WeakMap` before its parent constructor runs, and `WritableProjectionHydrator::attachBound()` attaches directly from those contextual entries without building `FetchedRow` trees. External non-store producers (`records() === null`) and direct `Session::track()` callers continue to use `FetchedRow`. Each placement retains its own link record and mapped object. Aliases on separate branches have their own selections. See [reading through a representation](../read-write.md#reading-through-a-representation).
-
-`WritableProjectionHydrator` attaches these source records directly. A missing root key fails tracking even when the mapped object has an ID. An optional join with no related row contributes no record. A matched row with a null field confirms that null. The mapped object supplies the baseline for each public field using the same reader as sync.
-
-External `adopt()` binds an explicit key or a key read from the object. It captures a baseline without confirming external attributes as fetched values.
+`Session::adopt()` binds an explicit key or a key read from the object. It captures a baseline without confirming external attributes as fetched values.
 
 In `orders.products`, the product source answers `isRepresented()`. A manufacturer selected as `manufacturerName` answers `isFlat()`. The item source at `[]` can have no selected fields. Its primary key travels with the fetched item, outside the product's property bindings. An extra `slot` property cannot identify an order item during adoption. If products also declare a field called `slot`, a new child can supply it even when earlier products selected only `name`.
 
 ---
 
-## Query compile and assemble
+## Query projections
 
-### Compile (`SelectQuery::projection()` / fetch schema)
+### Create a schema with `SelectQuery::projection()`
 
 - FieldRefs → Public field schemas (aliases as paths; flats get `sourcePath`)  
 - Aliased non-field selections → expression schemas  
@@ -229,68 +189,10 @@ $second = $runtime->query($schema);
 $first->posts->select('title', 'published');
 ```
 
-Only `$first` changes. Repeated `projection()` calls can return the same sealed instance. Each level compares its immutable selection items and the currently selected child nodes, including visibility and constraint requirements. Direct `getSelections()` edits count too. A changed child can reuse the parent's scalar bindings. Query copies rebind expressions to their new sources, including ancestor references. Plain scalar reads still skip schema assembly.
+Only `$first` changes. Repeated `projection()` calls can return the same sealed instance.
 
 Every execution checks the current read permissions and scopes. Explicit relation `where`, `limit` and `offset` require the original query template because the shape omits those constraints. Compiled relation aliases reopen under the same output names. Custom write or missing-value rules that a query cannot express still prevent reopening. Calling `projection()` describes both read-only and writable shapes. Check `$schema->assertWritable()` when you need write eligibility. Query aliases of relations, row-dependent destinations, duplicate mappings of the same relation definition on one level, and children promoted through `hidden()` remain read-only (a single manually renamed relation on a schema remains writable). Promotion removes the owner from the output, so a write cannot identify the parent whose relation would change.
-
-### Assemble
-
-`FetchMapping` binds scalar paths and loader-required fields to SQL aliases. Each selected origin supplies the owner's correlation and resolution fields and the fixed destination's identity and incoming keys. Loaders add strategy-specific requirements through `requireFields()`.
-
-`RelationOutputProcessor` binds unified contextual selections (`fields`, `sources`, `values`, `relations`) onto loaded starting records and materializes public arrays exclusively through `Record::has()` and `Record::get()`. Only declared groups create nested output paths. Expressions and computed nodes supply public results only. Implicit keys such as `company.id` stay private.
-
-Direct writable scalar reads bind executor aliases to canonical records and contextual entries before object mapping, skipping `FetchedRow` allocation. Plain read-only queries skip assembly and schema compilation.
 
 ### `forPrimaryKey()`
 
 Builds a schema whose Public paths are the primary-key fields. That schema **is** the representation (key-only object). Those paths are Public, not Implicit — Implicit is for backfill onto a larger shape.
-
----
-
-## Model boundaries (unchanged intent)
-
-### Definition tree
-
-What can exist: collections, fields, relations, keys, storage names.
-
-### Query graph
-
-What was requested to read/fetch: selections, tags, load options, strategies. Compiles **into** representation schemas; is not itself the durable path model.
-
-### Mapper
-
-Shape conversion only; not persistence provenance.
-
----
-
-## Runtime: state, sync, adoption
-
-### TrackedRepresentation
-
-Binds a schema to one object instance through concrete records keyed by source path and baseline values keyed by field path. Multiple instances may share one schema.
-
-### Sync
-
-- Scalar sync: writable **field** schemas with bound records, plus intentional edits to otherwise writable, authorized, unambiguously mapped logical fields outside the initial schema (which extend only that edited DTO's schema via `withAdditionalFields()` on commit; see [sparse writes](../read-write.md#sparse-writes-and-on-demand-schema-extension))
-- Relation sync: relation schemas only  
-- Expression paths: ignored  
-
-The session captures edits during `flush()`. Use `adopt()` to attach an existing representation by identity. The session checks scalar aliases and source identities before accepting the graph.
-
-### Writable results
-
-`WritableProjectionHydrator` binds sources using the prepared schema and observed row identities. An absent optional join can produce null fields. A related value with no row identity cannot establish a writable binding. A failed adoption releases its provisional attachments so that the caller can correct and retry.
-
-See the [session guide](v2.md#public-runtime) and [projection tests](../../tests/ORM/Query/WritableProjectionHydratorTest.php).
-
-## Non-goals
-
-- Automatic relation inference from objects/mapper  
-- Array root sync  
-- Cascade / orphan policies in the schema type  
-- SQL generation or transactions on the schema  
-- A parallel `BindingTree` / `QueryPlan` type beside `RepresentationSchema`  
-- Storing `"*"` or DB-default expression labels as paths  
-- Sharing `SelectionList` as the schema store
-
-Keep `RepresentationSchema` as the graph/branch class; path is the index.

@@ -1,6 +1,6 @@
 # Built-in behaviors
 
-The six behaviors in `ON\Data\Behavior` work with [V2 sessions](orm/v2.md#public-runtime). Declare them on the collection or via `Definitions::use()` before building the registry. Use the same service resolver at build time and when creating the runtime. The build can run offline. Supply a tenant resolver when running tenant-scoped operations. V2 uses the session connection directly and needs no `DataRuntimeProvider`.
+The six behaviors in `ON\Data\Behavior` work with [sessions](orm/session.md#public-runtime). Declare them on the collection or via `Definitions::use()` before building the registry. Use the same service resolver at build time and when creating the runtime. The build can run offline. Supply a tenant resolver when running tenant-scoped operations.
 
 ## What happens during a flush
 

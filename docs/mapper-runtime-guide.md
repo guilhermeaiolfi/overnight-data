@@ -2,7 +2,7 @@
 
 `ON\Data` includes scalar conversion and recursive structural mapping under `ON\Data\Mapper`.
 
-The mapper runtime supports arrays, `stdClass`, and public-property DTOs. It also supports definition-aware scalar conversion through `->args($definition)`, ad-hoc scalar metadata through `->fieldMap(...)`, dotted-key expansion, and representation-aware conversion routed through canonical PHP values. That conversion authority is shared step S2 in [`read-write.md`](./read-write.md).
+The mapper runtime supports arrays, `stdClass`, and public-property DTOs. It also supports definition-aware scalar conversion through `->args($definition)`, ad-hoc scalar metadata through `->fieldMap(...)`, dotted-key expansion, and representation-aware conversion routed through canonical PHP values.
 
 ## Core concepts
 
@@ -264,7 +264,7 @@ Ownership follows these lifetimes:
 
 `MappingRuntime::getSharedInstance()` is the sole cache for operation-scoped helpers such as `BranchTargetInferrer`, `MappingNodePropertyFinder`, and `DefinitionArgumentLocator`. Built-in resolvers request those helpers from their current runtime without retaining extra copies of the references. Constructor-injected helper instances still take precedence. Keeping a resolver alive therefore does not retain helpers from a finished operation.
 
-`MappingRuntime::convert()` owns mapping-specific conversion: it skips untyped values and mappings without representations, supplies the PHP representation for an unspecified side, and adds the failing node path to conversion errors. It delegates scalar conversion to the manager's gateway (`MapperManager::getGateway()`). `FieldConversionCoordinator` and `MapperManager::createFieldConversionCoordinator()` have been removed.
+`MappingRuntime::convert()` owns mapping-specific conversion: it skips untyped values and mappings without representations, supplies the PHP representation for an unspecified side, and adds the failing node path to conversion errors. It delegates scalar conversion to the manager's gateway (`MapperManager::getGateway()`).
 
 The component constructor hook still receives the requested component class and the same gateway. Registration and prepend order are unchanged. The shared-helper cache constructs its own helper instances and does not use that hook.
 
@@ -442,7 +442,7 @@ When one direct `DefinitionInterface` is supplied through `->args($definition)`,
 
 ## FieldMap support
 
-`FieldMap` provides mapping-local scalar metadata without reintroducing the old blueprint subsystem:
+`FieldMap` provides mapping-local scalar metadata.
 
 ```php
 use ON\Data\Mapper\FieldMap;

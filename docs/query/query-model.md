@@ -2,7 +2,7 @@
 
 `ON\Data\Query` provides a database-independent read-query model centered on `SelectQuery`.
 
-It models intent only. SQL translation, backend-specific semantics, and execution strategy stay outside the core query model. The necessary read steps this model serves are in [`../read-write.md`](../read-write.md).
+It models intent only. SQL translation, backend-specific semantics, and execution strategy stay outside the core query model.
 
 ## Constructing a query
 
@@ -156,7 +156,7 @@ $rows = $u
     ->fetchAll();
 ```
 
-Writable queries fetch omitted primary keys privately. The [writable handler](./bound-execution.md#writable-export) receives them alongside the canonical logical fields for each source.
+Writable queries fetch omitted primary keys privately. The session uses those keys to identify the records behind the result.
 
 When a low-level SQL query selects both public values and a hidden `*`, the compiler gives each declared source column its own private SQL alias. For a collection, this includes hidden field definitions. Physical columns absent from the definition are outside that expansion. A derived source uses its named output columns.
 

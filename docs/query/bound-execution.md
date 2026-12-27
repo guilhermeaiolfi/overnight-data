@@ -99,10 +99,7 @@ For structured DTO collections, the loader assembles and maps one public root at
 ### Writable export
 
 - Call `to(...)->writable($session)` to track the exact objects returned by `fetchOne()` or `fetchAll()`. The default writer requires a mutable target.
-- The execution prepares one schema per fetch. Custom `WritableResultHandler` implementations choose between two binding modes via `WritableResultHandler::records()`:
-  - **Store-backed mode (`records()` returns a `RecordStore`):** The fetch runs inside a `RecordStore::atomic()` transaction, loads directly into that store (including slice coverage), binds temporary contextual selections onto canonical records, captures each mapped object's `(Record, context)` binding in a `WeakMap` before its parent constructor runs, and calls `WritableResultHandler::attach($schema, $objects, $bindings)` without allocating `FetchedRow` trees or calling `track()`. Temporary execution contexts are released after `attach()` completes or fails.
-  - **External logical export mode (`records()` returns `null`):** `WritableResultHandler::track($query, $schema, $rows, $observations)` receives a list of `ON\Data\Query\Result\FetchedRow` trees derived from the bound selections. Access `$row->sources[$source->getPathKey()]` for logical fields, including hidden identities. Use `$row->relations[$path]` for the corresponding child row, null or ordered list of rows. The rows follow fetch order. Direct `FetchedRow` construction requires a `RelationLoadKnowledge` entry in `coverage` for each relation, even when the result is empty or null. Use `$row->childrenFor($path, $items)` to match a collection in DTO order, and `$row->coverage[$path]` to distinguish a complete empty collection from a filtered or paged one. Each mapped row carries its exact object in `$row->object`, even when a parent constructor sorts its children. The fourth argument, `$observations`, contains logical rows and coverage slices grouped by branch and collection. It can include private correlation keys. Keep those keys out of the public result.
-- The session reads the mapped properties through the same Mapper gateway used for sync. DTOs can use `MapFrom` for export and `MapTo` or a custom mapper for reads. The mapped values become [selection baselines](../orm/v2.md#selection-baselines).
+- The session reads the mapped properties through the same Mapper gateway used for sync. DTOs can use `MapFrom` for export and `MapTo` or a custom mapper for reads. The mapped values become [selection baselines](../orm/session.md#selection-baselines).
 - A custom mapper that reuses a tracked instance for a different fetched source causes tracking to fail. If mapping or tracking fails, the session keeps its earlier records and attachments.
 
 ## Execution methods
@@ -120,11 +117,11 @@ Bound queries expose:
 
 Fetch preparation uses the existing `SelectQuery::copy()` for writable queries, relation references, joins, and identity fetches. Loader-generated joins and selections belong to that execution copy. Changing a relation from `join()` to `separate()` after a fetch therefore starts from the authored query rather than a previously prepared SQL shape. Failed preparation or execution also leaves the authored shape intact.
 
-Plain root reads without those features still pass the original query instance to the executor. Custom executors should inspect the query they receive: a prepared fetch receives its execution copy. Writable handlers receive that same per-fetch query in `prepare()` (and in `track()` for external logical-row handlers), along with the prepared `RepresentationSchema` (also passed to `attach()` for store-backed handlers). They still track the exact object instances returned to the caller.
+Plain root reads without those features still pass the original query instance to the executor. Custom executors should inspect the query they receive: a prepared fetch receives its execution copy.
 
 `getFetchSchema()` remains available on the reusable query. It exposes the schema from the last successfully prepared `fetchAll()` or `fetchOne()`, even when execution returns no rows or fails. Plain reads that skip schema compilation leave it null. It is diagnostic metadata, not a retained load runtime. Iteration keeps the existing raw-row semantics and does not compile a fetch schema.
 
-`count()` keeps caller-authored joins and filters while ignoring relation load selections. A prior fetch no longer changes the count by leaving loader-generated joins on the reusable query. An inner joined load can therefore return fewer roots than `count()`; express required relation membership with a filter or explicit join when the count should include that restriction.
+`count()` keeps caller-authored joins and filters while ignoring relation load selections. An inner joined load can therefore return fewer roots than `count()`; express required relation membership with a filter or explicit join when the count should include that restriction.
 
 `count()` copies and reshapes the live query, then runs ordinary `fetchOne()` on an aggregate select. Bound executors must translate ordinary aggregate expressions. Grouped and composite-key counts also emit a derived `FROM` (`SelectQuery::as(...)`) that the executor must support. There is no executor-specific count API.
 
@@ -135,11 +132,3 @@ Built-in relation loaders keep ownership of join versus separate-query execution
 `detach()` removes the executor binding in place and returns the same query object.
 
 Selections, conditions, grouping, ordering, pagination, and cached references are preserved.
-
-## Architecture boundary
-
-- `SelectQuery` depends only on `QueryExecutorInterface`.
-- Backend translation, semantic checks, SQL generation, and result fetching stay backend-owned.
-- The data layer should remain useful even when an optional ORM is absent.
-
-The necessary read steps (declare, path vs fetch, convert, assemble, materialize, optional tracking) are in [`../read-write.md`](../read-write.md).

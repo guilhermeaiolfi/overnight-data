@@ -1,6 +1,6 @@
 # Definition API
 
-`ON\Data` separates **mutable schema authoring** (`Definitions`) from **sealed runtime consumption** (`Registry`). Every definition node (`Collection`, `Field`, relations, plugins, displays, and widgets) is a single class extending `ON\Data\Support\DefinitionNode` that owns its own sparse plain-data state (no shared `Dot` array or live PHP references). This is shared step S1 in [`read-write.md`](./read-write.md).
+`ON\Data` separates **mutable schema authoring** (`Definitions`) from **sealed runtime consumption** (`Registry`). Every definition node (`Collection`, `Field`, relations, plugins, displays, and widgets) is a single class extending `ON\Data\Support\DefinitionNode` that owns its own sparse plain-data state (no shared `Dot` array or live PHP references).
 
 ## Authoring vs. runtime lifecycle
 
@@ -145,10 +145,9 @@ Each node exports sparse plain-data arrays (`class`, plus non-empty `values`, `c
 
 - `Definitions::toArray()` / `Definitions::fromArray(array $data)` use envelope `'kind' => 'definitions'`, `'version' => 2`.
 - `Registry::toArray()` / `Registry::fromArray(array $data)` use envelope `'kind' => 'registry'`, `'version' => 3`.
-- Rebuild version 1 caches from source after migrating [relation overrides](definition-extension-guide.md#relation-loaders-and-planners). Both readers reject the old format to prevent silently losing custom behavior.
 - Plain-data validation (`PlainData::sanitize()`) runs at assignment (`set()`, `metadata()`, `extend($class, $value)`) and on export, rejecting closures, objects, resources, and cyclic array references while detaching any PHP references.
 - `Registry::fromArray()` keeps collection, member, child, and plugin slots as raw arrays until first accessed (O(1) warm startup), restoring each wrapper lazily once with stable object identity (`===`) per registry instance.
-- Unknown top-level keys (such as legacy `views`) pass through round-trips untouched. Legacy unversioned caches must be regenerated from `Definitions::build()`.
+- Unknown top-level keys pass through round-trips untouched.
 
 ## Plugins and UI widgets
 
@@ -163,4 +162,3 @@ Typed extras live on `DefinitionPlugin` subclasses via `extend()` / `getPlugin()
 
 - Cycle collection class names (`entity`, `repository`, `mapper`, `scope`) live on `CyclePlugin`. `ON\Data` Session persistence, query loading, and `CommandExecutor` do not interpret them.
 - Relation `cascade()` and `load()` remain on relation definitions for external schema tools; prefer `exclusive()` for owned-child delete-on-unlink behavior inside `ON\Data`.
-- Field `comment()` was removed; use `description()`.

@@ -1,17 +1,13 @@
-# V2 migration
-
-V2 starts at master `251502cc` and includes the six commits up to `refactor/persistence` at `1feaf464`. Use the existing tests as the reference during the port. An interface change needs a consumer example and a test for the behavior it replaces.
+# Sessions and persistence
 
 ## Installation
 
-The new path uses `guilhermeaiolfi/overnight-database`. Until the package has a tagged release, the root application must register its Git repository and allow its development branch. Composer does not inherit repository declarations from dependencies. The V2 checkout already declares the repository.
+This package depends on `guilhermeaiolfi/overnight-database:dev-main`. In a consuming application, register the Git repository and allow the development dependency. Composer reads repository declarations from the root project.
 
 ```sh
 composer config repositories.overnight-database git https://github.com/guilhermeaiolfi/overnight-database.git
 composer require guilhermeaiolfi/overnight-database:dev-main --no-update
 ```
-
-Use a revision containing `69c92a1` or later. The V2 path relies on transaction outcome reporting (`c2886ca`), named generated keys (`07984fa`), shared write filter checks (`a601ac5`), MariaDB version detection (`17c82a9`), updates by key (`2a75873`), individual insert and delete results (`6172976`), named sequences and SQLite row ID zero (`67d5129`), bulk UPDATE readback (`b6a1bfc`) and readback postconditions (`69c92a1`). Keep the resolved revision in the application lock file and run the integration tests before upgrading it.
 
 ## Public runtime
 
@@ -31,9 +27,7 @@ if ($article !== null) {
 
 A `SqlRuntimeFactory` instance accepts `create($pdo)` or `connect($config)`. The static `SqlRuntimeFactory::fromDatabase($database)` delegates to `DataRuntime::fromDatabase()`. Reads and writes share the same ON\Database instance, conversion gateway, scopes, service resolver and request authorization. Calling `session()` creates a fresh `ORM\Persistence\Session` each time. Pass a registry to pin it immediately or let the first collection bind it. Reuse that session for all editable projections in one unit of work. Choose the actor first. `forUser(null)` enforces guest permissions, while the base runtime is trusted.
 
-The session uses the same ON\Database instance for reads and writes. Use `ON\Database\ConnectionConfig` with `SqlRuntimeFactory::connect()`. The previous session, command executors, local SQL dialects and their configuration have been removed. All six [built-in behaviors](../behaviors.md) register V2 hooks. For each collection the session installs these hooks once per attempt. Before executing a round it rejects a legacy write handler, including an override of `handle()`, unless the behavior registers V2 hooks through `WriteBehavior`. Scope-only handlers continue to work. Disabling behaviors can remove tenant and ownership checks.
-
-See the [runtime tests](../../tests/Runtime/DatabaseRuntimeTest.php) and [write compatibility tests](../../tests/ORM/Execution/LegacyWriteBehaviorTest.php).
+The [built-in behaviors](../behaviors.md) register session hooks. Use `WriteBehavior` for custom write hooks. Disabling behaviors can remove tenant and ownership checks.
 
 ### Record identity
 
@@ -46,41 +40,28 @@ $reference = $session->identify($images, $key);
 $record = $session->records()->find($key);
 ~~~
 
-Records use definition fields, including renamed keys. With `field('itemId', 'int')->column('id')`, `$session->load($items, ['itemId' => 7])` produces a record whose `get('itemId')` returns 7. Direct store calls such as `ingest()`, `findBy()` and `markCoverage()` use `itemId`. Query observations also use logical field names. ORM commands, hooks, authorization and outcome rows all use logical fields. SQL expressions and database commands use physical columns. When multiple fields share a column, the record exposes the same value through each name. Conflicting values for those aliases in one ingestion are rejected. Conflicting alias assignments fail before SQL execution. Wildcard results expose only declared fields.
+Records use definition fields, including renamed keys. With `field('itemId', 'int')->column('id')`, `$session->load($items, ['itemId' => 7])` produces a record whose `get('itemId')` returns 7. Direct store calls such as `ingest()`, `findBy()` and `markCoverage()` use `itemId`. ORM commands, hooks, authorization and outcome rows all use logical fields. SQL expressions and database commands use physical columns. When multiple fields share a column, the record exposes the same value through each name. Conflicting values for those aliases in one ingestion are rejected. Conflicting alias assignments fail before SQL execution. Wildcard results expose only declared fields.
 
-Use `getValue()` for a single field. The stored identity is the ordered field map. The physical column map is derived from the definition. Serialization, equality and hashing still use the collection name and typed field values. Sessions reject keys from another registry. The record store partitions all indexes and slice coverage by collection instance, even for collections with equal names. ORM identities require integers or strings and distinguish 16 from '16'. SQL result correlation has its own normalization rules. See the [identity regressions](../../tests/ORM/Persistence/CanonicalIdentityTest.php).
+Use `getValue()` for a single field. The stored identity is the ordered field map. The physical column map is derived from the definition. Serialization, equality and hashing still use the collection name and typed field values. Sessions reject keys from another registry. The record store partitions all indexes and slice coverage by collection instance, even for collections with equal names. ORM identities require integers or strings and distinguish 16 from '16'. SQL result correlation has its own normalization rules.
 
 When adopting a DTO with an explicit key, every supplied non-null key component must agree with that key, including aliases. Missing components can come from the explicit key. A conflict leaves the DTO untracked and does not populate the record store. Composite primary keys must use distinct physical columns. Registry restoration validates composite keys and custom collection classes eagerly.
 
-### Porting existing writes
+### Choosing a write operation
 
-| Original usage | Current V2 behavior |
+| Task | How to do it |
 |---|---|
 | Edit a DTO returned by a writable query | Call `flush()` directly. Symmetric `MapFrom` and `MapTo` aliases use the runtime mapper. [DTO example](../../tests/Query/Schema/DtoDrivenQueryProjectionTest.php) |
 | Insert a parent and new nested children in an array | The session passes relation entries through DTO discovery. Scalar and JSON fields retain their field conversion. [Array examples](../../tests/ORM/Persistence/NestedArrayWriteTest.php) |
-| Patch an existing parent with a nested relation array | Use a separate child write or an explicit relation operation. The V2 session rejects the nested patch. For an existing HasOne, verify the complete current membership before replacing it. [HasOne examples](../../tests/ORM/Relation/TransactionalHasOneTest.php) |
+| Patch an existing parent with a nested relation array | Use a separate child write or an explicit relation operation. The session rejects the nested patch. For an existing HasOne, verify the complete current membership before replacing it. [HasOne examples](../../tests/ORM/Relation/TransactionalHasOneTest.php) |
 | Publish a database default into a projected DTO | Request the column during command enrichment. [Reconciliation examples](../../tests/Smoke/ScalarReconciliationTest.php) |
 | Veto a write or react to a commit | Register `ReportHook::BeforeCommit` or `ReportHook::Committed`. Check the [outcome contract](#what-a-successful-flush-means) before moving external effects. |
 | Restore or permanently delete a soft-deleted record, or persist audit events through `Auditable` | Use `SoftDeletes::restore()` and `forceDelete()` for a separate flush, or stage a keyed `perform()` in the current session. Mandatory audit entries run before commit. Best-effort entries run after commit. See the [working example](../behaviors.md#runnable-standalone-example). |
 
-## Boundaries
-
-| Namespace under `ON\Data` | Responsibility | Handoff |
-|---|---|---|
-| `Query` | Resolve the logical selection, scopes, relationship loading and coverage. | Selected values and observations of the slices read. |
-| `Database\Query` | Translate the logical selection and convert result columns. | An ON\Database builder for the physical query. |
-| `ON\Data\Record` and `ORM\Representation` | Keep identity and confirmed values separate from DTO baselines. | One record may back several projections. |
-| `ORM\Write` and `ORM\Sync` | Combine explicit intents with edits captured from participating DTOs. | Frozen change sets and observations for this flush. |
-| `ORM\Planning` and `ORM\Relation\Planning` | Plan operations, resolve dependencies and enrich commands. | Commands with references, conditions, return fields and row expectations. |
-| `ORM\Execution` | Run the rounds within a transaction, apply authorization and check outcomes. | Reversible outcomes until commit. |
-| `ORM\Reconciliation` | Match the confirmed publication with the earlier observations. | Reconciled projections and a report of remaining issues. |
-| `ORM\Hook` | Expose the capabilities of the active stage to extensions. | Temporary access expires after dispatch. |
-
-The database layer owns SQL compilation, parameter binding, physical transaction handling and dialect behavior. The ORM owns command dependencies and what to do with the result. For example, a child can use the provisional primary key of a new parent. A rollback must leave the public projections unchanged. Releasing a savepoint is insufficient to publish changes.
+A child can use the provisional primary key of a new parent. A rollback must leave the public projections unchanged. Releasing a savepoint is insufficient to publish changes.
 
 Collections can declare a schema-qualified table such as `crm.posts`. With the `app_` prefix, ON\Database addresses the table as `crm.app_posts`. Column expressions use the query alias or `app_posts` for an unaliased target. [SQLite coverage](../../tests/Database/Query/SchemaQualifiedTableTest.php) exercises reads, scoped writes and bulk operations with a homonymous table in another schema.
 
-### Hook boundaries
+## When hooks run
 
 A session checks that the connection is idle before invoking the first flush hook. The initial plan runs outside the transaction. All command enrichment runs inside the transaction, including the first round. An enrichment failure therefore triggers rollback. A later round scheduled by an `After` hook plans and enriches inside that same transaction and can see earlier writes.
 
@@ -90,14 +71,7 @@ A session checks that the connection is idle before invoking the first flush hoo
 
 For flat projections, `$intent->create('company')` can link a direct relation. A deeper creation such as `create('company.city')` is rejected before execution. Create the city through its immediate owner. Updating a mapped nested source with an explicit key remains supported.
 
-## Following one flush
-
-Consider a new post and a comment referencing it.
-
-1. The [session](../../src/ORM/Persistence/Session.php) captures the pending batch and DTO changes. The [attempt](../../src/ORM/Planning/Attempt.php) plans both inserts with a reference to the post key.
-2. The [flush executor](../../src/ORM/Execution/FlushExecutor.php) opens a top-level transaction through ON\Database. The [orderer](../../src/ORM/Execution/CommandOrderer.php) places the post before the comment.
-3. The [command executor](../../src/ORM/Execution/CommandExecutor.php) checks access, converts PHP values to storage, and sends a physical write command to ON\Database. It converts returned values to PHP before exposing them to outcome hooks or staging publication. [RecordPublication](../../src/ORM/Execution/RecordPublication.php) holds the post key for the comment insert. Some database-generated values require a second read by stable key to see the final state after triggers.
-4. After commit the session consumes the batch. Publication applies confirmed changes to the record store. The [reconciler](../../src/ORM/Reconciliation/Reconciler.php) uses the published fields and the earlier observations to update participating projections.
+## Flush outcomes
 
 | Outcome | Session behavior |
 |---|---|
@@ -108,7 +82,7 @@ Consider a new post and a comment referencing it.
 
 ### What a successful flush means
 
-The current V2 session returns `true` on success, including when synchronization produced no changes. In that empty case the session skips the transaction, calls `Finished(false, null, [])` and skips both `BeforeCommit` and `Committed`. The legacy session could open a transaction just for a `beforeCommit` callback. Code that must run on every attempt belongs in `FinishHook::Finished`. A forced rollback after execution returns `false` when the rollback is confirmed. A veto or a database error raises an exception.
+The session returns `true` on success, including when synchronization produced no changes. In that empty case the session skips the transaction, calls `Finished(false, null, [])` and skips both `BeforeCommit` and `Committed`. Code that must run on every attempt belongs in `FinishHook::Finished`. A forced rollback after execution returns `false` when the rollback is confirmed. A veto or a database error raises an exception.
 
 Use `ReportHook::BeforeCommit` for a check that can still veto the writes. After commit and successful reconciliation, independent `AfterReconciliation` and `Committed` observers all get a chance to run, even if an earlier observer throws. A failed cache invalidation, for example, must not prevent a second observer from receiving confirmation. The caller receives a `PostCommitException` with the first hook error as its cause. If publication or reconciliation itself fails, the session skips both points and reports `reconciled === false`. Discard that session. In either case the database has already committed.
 
@@ -121,8 +95,6 @@ For a creation, correcting the key on the input DTO after a failed insert change
 From the start of the transaction through `BeforeReconciliation`, hooks can inspect transaction-visible data through ordinary queries. Writable query hydration, `adopt()` and `loadRelation()` raise `LogicException` in this interval. `load()` can attach a DTO using values already present on its confirmed record. A DTO attached during `BeforeCommit` participates in readonly validation before commit. `identify()` can reference other rows and rejects keys already claimed by unpublished writes. Use the original creation intent to refer to a new row when queuing dependent work. See the [isolation tests](../../tests/ORM/Persistence/FlushIsolationTest.php).
 
 After a confirmed rollback the captured intents are editable again by `RolledBack`, `Failed` and `Finished` handlers. After commit, `AfterReconciliation` and `Committed` can attach projections from the published state. Mutating internal records or projection baselines directly bypasses session guarantees.
-
-See the [transaction scenarios](../../tests/ORM/Execution/FlushTransactionTest.php), [reentry tests](../../tests/ORM/Persistence/FlushReentryTest.php) and [session examples](../../tests/ORM/Persistence/TransactionalSessionTest.php).
 
 ## Relationship coverage and field conversion
 
@@ -166,8 +138,6 @@ MySQL and MariaDB normally use a locking read, the guarded UPDATE and a final re
 
 No table engine is required or inspected. On a nontransactional table such as MyISAM, a failed final check or rollback can leave writes in the database. Other sessions can modify the row between statements. After a failed flush involving such tables, inspect the stored rows before retrying and reload the session.
 
-For example, 128 successful individual updates by identity in SQLite currently issue 128 updates and 128 reads, excluding transaction control. The read supplies the effect at that point in the transaction, including changes from AFTER triggers. A final bulk read can instead see changes from subsequent commands. Native RETURNING alone can miss trigger changes. If an AFTER trigger on a later command changes a previously written row, its earlier outcome still describes that command correctly, but the corresponding record can be stale after commit. The session does not discover arbitrary side effects on other rows. Reload affected data in a fresh session before relying on it.
-
 ## Ordering explicit writes in a flush
 
 Suppose image 10 belongs to article 1. Moving it to article 2 and then calling `replace([])` on article 2 removes the image from that article. Reversing the calls leaves it attached to article 2. Removal deletes an exclusive child or clears a nullable foreign key. The database and the tracked record must agree after commit.
@@ -178,7 +148,7 @@ This rule applies to submitted operations. Synchronization observes each attache
 
 ## Authorizing a nested creation
 
-In the Legis example, the news policy can cover the `images` relation when a user updates an article. A new image discovered under that article carries the parent operation and relation into the child policy. An explicit image creation still requires its own permission, even when the same DTO appears under the article. Supplying `news_id` alone never grants access. A child veto, a denied parent or an out-of-scope article blocks the write. A shared child must pass every submitted path.
+A news policy can cover the `images` relation when a user updates an article. A new image discovered under that article carries the parent operation and relation into the child policy. An explicit image creation still requires its own permission, even when the same DTO appears under the article. Supplying `news_id` alone never grants access. A child veto, a denied parent or an out-of-scope article blocks the write. A shared child must pass every submitted path.
 
 Coverage is limited to a new DTO under a root operation through an unfiltered relation whose child INSERT writes a foreign key to the full parent primary key. Existing children, many-to-many links, replacements, keys on the owner and deeper inferred chains receive no grant from this mechanism. A generated root identity is resolved before checking the link. Each attempt checks the parent and the final payload again. This costs additional reads to check the parent and verify the stored child under the expected key and scopes, including after a trigger. A mismatch aborts the transaction. See the [policy tests](../../tests/ORM/Execution/NestedWriteAuthorizationTest.php).
 
@@ -188,7 +158,7 @@ When a flush updates a join key and attaches a child through that key, the link 
 
 Suppose the complete set of image keys was `[10, 11]` and the request changes it to `[10, 12]`.
 
-- The original `RelationEditor::diff()` reads the staged relation state. For this edit, `getAdded()` contains record 12 and `getRemoved()` contains record 11. Calling `diff()` does not fetch a row. The editor also exposes clearing of a single-valued relation. Previous field values need a separate read.
+- `RelationEditor::diff()` reads the staged relation state. For this edit, `getAdded()` contains record 12 and `getRemoved()` contains record 11. Calling `diff()` does not fetch a row. The editor also exposes clearing of a single-valued relation. Previous field values need a separate read.
 - A collective replacement can delete exclusive children or clear nullable foreign keys. A full replacement also covers children linked since the original selection. Use `detach()` to remove only selected children.
 
 ### Affected records
@@ -213,11 +183,7 @@ Each subscription receives the full primary key and its own requested logical fi
 
 The optional second argument is `AfterExecution`. Use it to schedule transactional changes. Results remain provisional until commit. Defer external effects to confirmed publication or a transactional outbox. Regular execution and report hooks can use `records()` on their own outcome projection. UPDATE rows describe the resulting values, not an old-value history.
 
-See [affected-record tests](../../tests/ORM/Execution/AffectedRecordsTest.php).
-
 ### Choosing the evidence for a relation change
-
-An adapter such as Overnight's Directus mutation binder knows which input path requested a removal. Its earlier comparison of removed keys before and after editing identifies newly requested removals, but fetching each removed row separately costs one read per child. Keep input paths in the adapter. Use the session's policies for the resulting writes and inspect matching rows together when a decision requires previous values.
 
 | Question | Available evidence | Limit |
 | --- | --- | --- |
@@ -230,8 +196,6 @@ When checking affected keys, request the required returning fields during enrich
 
 A transfer requires permission to update the child. Removing an exclusive child requires deletion, clearing a nullable foreign key requires an update, and unlinking a many-to-many member concerns the pivot. The [SQLite regression tests](../../tests/ORM/Execution/AffectedRecordsTest.php) replace 50,000 links with one retained child. Without per-key authorization or delete hooks, deletion uses four prepared statements and clearing nullable keys uses five. Neither path registers unseen children in the store. With authorization enabled, the exclusive removal uses three statements and checks all 49,999 returned keys inside the transaction.
 
-The public shape of a change preview, history and receipts remains open. A preview cannot authorize a later flush on its own.
-
 ## Relation handlers
 
 Use the [relation metadata keys](../definition-extension-guide.md#relation-loaders-and-planners) to override a handler. Query and ORM share the registry owned by the relation's collection.
@@ -240,21 +204,6 @@ Use the [relation metadata keys](../definition-extension-guide.md#relation-loade
 - `Session::navigate()` and reconciliation use the same read-only record index. A loader implementing `MatchesByKey` permits navigation through `RelationPath::navigationPath()` without constructing a service. A single unrestricted link also permits inverse inference. For a custom rule, implement `ON\Data\Record\RecordNavigator` on the loader. The session resolves it through the same services and passes a `RecordIndexInterface`. Navigation must use confirmed records only and must issue no SQL. A custom navigator alone grants no inverse inference. Without either guarantee navigation returns unknown coverage.
 - Register custom planners with `ON\Data\ORM\Relation\Planning\RelationPlannerInterface`. The existing metadata keys select this planner for all sessions.
 - Call `Attempt::upsertInsert()` when you need the record. Use `Attempt::upsertInsertCommand()` when you need to attach dependencies or contributions to the write. It returns the new or reused command, or `null` when the link already exists and needs no changes. Both methods match complete declared unique keys across logical aliases. Two references to the same pending record and aliased field match before the key is generated. A missing or null key component alone cannot establish identity.
-
-## Consumer work before switching applications
-
-- Overnight’s `DataIntegration/Container/DataRuntimeFactory` passes a dynamic `DatabaseManagerConnection` to `create()`. Resolve the active physical connection for the unit of work and supply ON\Database with its table prefix and readback options. Retain connection selection when a request changes databases. Verify PDO and Cycle configurations. A single cached PDO can point at the wrong database after a switch.
-
-- In Overnight, have GraphQL's `NestedCreateRelations` check planner availability with the active ORM. Keep visibility, key pairing and authorization checks separate. Have `CycleRegistryGenerator` decide which physical relations Cycle can represent independently of write permissions. Exclude derived views such as FirstOfMany.
-- Verify that the Legis and Overnight request binders preserve the nested DTO path used by [nested authorization](#authorizing-a-nested-creation). Test the same request as a direct image creation and under a child veto.
-- Overnight uses removed record identities in `DirectusMutationBinder` to deduplicate edits and associate authorization, previous values and errors with request paths. Keep that mapping in the binder. SQL row order cannot supply request indices.
-- Migrate the upload strategies, `FileUpload`, `ExecutedWriteValidator`, GraphQL resolver and REST mutation coordinator together. Replace legacy session type hints and check validator and observer semantics against the V2 hooks. See the [upgrade notes](../../UPGRADE.md).
-- The REST `MutationCoordinator` currently declares a `FlushResult` return type on its helper, but its three callers ignore the result. Test error mapping and the authorized reload independently of that type. Other consumers use the contents. `ExecutedWriteValidator` needs a veto before commit, `FileUpload` checks which records and fields actually changed before deleting files, and `RevisionAddon` associates applied writes with their parent operations. History must also account for untracked rows changed by bulk writes. `PublishedRecordChanges` only identifies changes published to tracked records. Keep the public change inspection and history contracts open until these cases are covered.
-- Confirm generated key and trigger behavior on live PostgreSQL and SQL Server instances. Compiling a statement with a test connection only verifies the SQL and result handling.
-- Verify collective write counts and readback separately. MariaDB 13.0.2 can omit unchanged matches from native UPDATE RETURNING, even with FOUND_ROWS. The single-record path uses a regular UPDATE with independent match accounting.
-- Test many-to-many replacement on drivers without native conflict suppression. An existing pivot and its metadata must survive a repeated link. Other constraint violations must still fail.
-- Verify self-referencing UPDATE and DELETE filters on MySQL and composite-key predicates on SQL Server. Keep engine-specific SQL in ON\Database.
-- For schema migrations, keep the registry projection in ON\Data. Physical introspection, schema comparison and DDL belong in ON\Database. Overnight selects snapshots or a live connection, approves destructive steps and maintains migration history. Verify snapshot compatibility before switching. Recheck Legis after the base packages and Overnight.
 
 ## Atomic record operations
 
@@ -266,9 +215,9 @@ This scope covers store operations only. It does not undo direct object edits, p
 
 ## Selection baselines
 
-A writable session fetch loads logical values and keys into the store before mapping, inside a savepoint. If the stored code is `'007'`, a constructor may display `'REF-007'` or a typed property may hold `7`. The record keeps `'007'` in both cases, even if the query omits the primary key. Sync compares each object with its own mapped baseline, so an unchanged object produces no update. See [fetched value tests](../../tests/ORM/Query/FetchedValuesTest.php) and the [known attachment and mapping discrepancies](../v2-audit.md).
+A writable session fetch loads logical values and keys into the store before mapping, inside a savepoint. If the stored code is `'007'`, a constructor may display `'REF-007'` or a typed property may hold `7`. The record keeps `'007'` in both cases, even if the query omits the primary key. Sync compares each object with its own mapped baseline, so an unchanged object produces no update.
 
-The store combines fields from selected sources and loader observations by declared identity as rows arrive. An omitted field preserves earlier knowledge, while a fetched null replaces it. Conflicting values for one logical field or shared aliases fail the read. A failed fetch, mapping or attachment restores the previous values, indexes, slices and attachments.
+The store combines fields from selected sources and relation loaders by declared identity as rows arrive. An omitted field preserves earlier knowledge, while a fetched null replaces it. Conflicting values for one logical field or shared aliases fail the read. A failed fetch, mapping or attachment restores the previous values, indexes, slices and attachments.
 
 A known-key relation load uses the same publication process. The owner tuple is only a correlation input. Unkeyed through rows supply neither persistent identities nor complete through-row coverage.
 
@@ -293,4 +242,4 @@ $session->flush(); // Slot 1 survives. The page stays empty.
 
 An earlier local removal is superseded by the replacement. Reconciliation uses the surviving item identities in each projection. If no matching object remains, it reports `UnrepresentableMember` and leaves the projection partial. A rollback preserves the replacement snapshot for retry.
 
-When the endpoints allow repeats, load at least one existing item for each product you want to retain. Otherwise the planner cannot tell whether inserting a link would duplicate one. A partial read can establish that a product belongs to the order while leaving the number of items unknown. Use `clear()` for an intentional whole-set removal. See [the order tests](../../tests/ORM/Persistence/OrderProductsTest.php) for page, retry and ownership cases.
+When the endpoints allow repeats, load at least one existing item for each product you want to retain. Otherwise the planner cannot tell whether inserting a link would duplicate one. A partial read can establish that a product belongs to the order while leaving the number of items unknown. Use `clear()` for an intentional whole-set removal.

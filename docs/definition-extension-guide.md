@@ -97,7 +97,7 @@ $definitions->collection('posts')->relation('pinnedComments', MorphRelation::cla
 
 Query and ORM resolve each key independently. Local metadata wins, followed by registry metadata for the **exact** relation class, then the consumer's built-in handler. Subclasses have to opt in. A missing handler leaves that operation unavailable. An explicit `null` at either level stops the search. Here, `pinnedComments` can be loaded but cannot be edited through a relation planner. Its physical foreign keys stay unchanged.
 
-Only class names and plain values enter the cache. Each consumer checks its interface when resolving the handler. See the [session contracts](orm/v2.md#relation-handlers) for the differences between SQL loading, in-memory navigation and write planning.
+Only class names and plain values enter the cache. Each consumer checks its interface when resolving the handler. See the [session contracts](orm/session.md#relation-handlers) for the differences between SQL loading, in-memory navigation and write planning.
 
 ## Required invariants
 

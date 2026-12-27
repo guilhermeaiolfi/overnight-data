@@ -6,7 +6,7 @@ It assumes PHP 8.3+, Composer, and SQLite with PDO available for the database se
 
 ## 1. Install
 
-Use this V2 checkout and run `composer install`. Load `vendor/autoload.php` before running the examples together. See [Composer setup](orm/v2.md#installation) for dependencies in a consuming application.
+In a checkout, run `composer install`. Load `vendor/autoload.php` before running the examples together. See [Composer setup](orm/session.md#installation) for dependencies in a consuming application.
 
 ## 2. Define collections
 
@@ -146,12 +146,12 @@ $stored = $runtime->query($users)->fetchOne(1);
 // $stored['name'] === 'Ada Lovelace'
 ```
 
-This example uses a trusted runtime. For requests, choose the actor with `$runtime->forUser($actor)` before creating the session and queries. See the [V2 runtime guide](orm/v2.md#public-runtime).
+This example uses a trusted runtime. For requests, choose the actor with `$runtime->forUser($actor)` before creating the session and queries. See the [session guide](orm/session.md#public-runtime).
 
 ## Next steps
 
 - [`definition-api.md`](./definition-api.md) — registry storage and naming rules.
 - [`mapper-runtime-guide.md`](./mapper-runtime-guide.md) — conversion gateway and recursive mapping.
 - [`query/query-model.md`](./query/query-model.md) — query construction and result export.
-- [`orm/foundation.md`](./orm/foundation.md) — ORM state model and current limits.
-- [`../UPGRADE.md`](../UPGRADE.md) — upgrade expectations (no broad compatibility promise).
+
+- [Sessions and persistence](orm/session.md) covers writes, hooks and transaction outcomes.

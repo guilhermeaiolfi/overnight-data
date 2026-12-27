@@ -1,6 +1,6 @@
 # Relation Loading
 
-Relation loading is configured through cached `RelationRef` branches. Pass a `RelationRef` to `SelectQuery::select()` to include nested relation results, or configure the ref before fetching. Root scalar expressions and relation refs can share one `select()` call. Fetch destinations vs result paths are read steps R2 and R8 in [`../read-write.md`](../read-write.md).
+Relation loading is configured through cached `RelationRef` branches. Pass a `RelationRef` to `SelectQuery::select()` to include nested relation results, or configure the ref before fetching. Root scalar expressions and relation refs can share one `select()` call.
 
 ## Selecting Relations
 
@@ -38,7 +38,7 @@ $u->profile
     ->join();
 ```
 
-`RelationRef::select(...)` mirrors root `SelectQuery::select()` for that relation level (own fields, aliases, star/`all()`, and child relation refs). String names such as `select('id', 'title')` are the short form for identity-aliased direct fields and replace that level's scalar projection. The former `fields()` helper was removed.
+`RelationRef::select(...)` mirrors root `SelectQuery::select()` for that relation level (own fields, aliases, star/`all()`, and child relation refs). String names such as `select('id', 'title')` are the short form for identity-aliased direct fields and replace that level's scalar projection.
 
 Scalar/`all()` selections at a level clear that level's default visible fields (same rule as root). Selecting only child relations keeps the level's default scalars. Traversing `$u->posts->author->select(...)` without selecting on `posts` leaves `posts` as a visible unloaded intermediate container.
 
@@ -92,7 +92,7 @@ $products->select('name', $products->quantity->as('units'),
 
 The default selection includes only visible product fields. `quantity` and `field('quantity')` resolve to the same `FieldRef` on this branch. Use the reference in selections, predicates, sorting and scalar SQL expressions. For example, `$products->where($products->quantity->gt(2))->orderBy($products->quantity->desc())` filters and orders each owner's list. A predicate on the order query filters owners through a join. An order item can only match when its product is visible under the active scopes. An item expression such as `x()->add($products->quantity, 1)->as('next')` is evaluated separately for each link. Keep the exposed field inside the product selection. A grouped aggregate cannot describe an individual item. Exposed names must be unambiguous. The order item read policy applies to selected fields. Identity and join keys and their column aliases cannot be exposed for writing.
 
-On a writable read, editing `name` changes the shared product. Use `expose('quantity', writable: true)` to allow changes to the selected order item under its normal write policies. Removing a loaded item or calling `$session->relation($order, 'products')->detach($item)` uses its exact key, including on a filtered page. The item must belong to that order. [Replacing the product set](../orm/v2.md#editing-a-to-many-projection-around-replace) with `replace([10])` retains existing items for product 10.
+On a writable read, editing `name` changes the shared product. Use `expose('quantity', writable: true)` to allow changes to the selected order item under its normal write policies. Removing a loaded item or calling `$session->relation($order, 'products')->detach($item)` uses its exact key, including on a filtered page. The item must belong to that order. [Replacing the product set](../orm/session.md#editing-a-to-many-projection-around-replace) with `replace([10])` retains existing items for product 10.
 
 A product ID alone cannot distinguish two slots. `detach(10)` requires the endpoint fields to cover a declared primary or unique key of the through collection. This also supports unkeyed collections with a unique endpoint pair. Without a unique pair or a loaded item key, exact removal fails before SQL. The projection does not supply attributes for new links. If a new link has no matching object, reconciliation reports `UnrepresentableMember`.
 
@@ -427,11 +427,11 @@ The loader follows the owner-to-pivot and pivot-to-target schemas for batched re
 
 For set-valued writes with a separate pivot ID, declare a unique key over the pair of endpoint keys and enforce it in the database. This lets replacement keep an existing link and its extra fields when inserting the requested set.
 
-## Observations for writable results
+## Reporting which related rows were loaded
 
 The session store ingests each authorized row supplied to `put()` or `putRow()` immediately. A loader is responsible for access checks and for choosing the data to confirm. An unrelated row can warm the store without joining the selection. Read `$load->fields($record)` for fields observed by this execution. A managed record can also know fields from an earlier fetch.
 
-Call `$load->observeSlices($coverage)` when the loader knows the coverage of the underlying key slices. After all batches, the runtime reconciles each owner tuple with the matched members of that branch. A full empty slice records an observed absence. A partial slice preserves earlier complete knowledge. M2M links have their own records, with both references separate from target identity. Custom handlers exporting rows receive the evidence through `track()`.
+Call `$load->observeSlices($coverage)` when the loader knows the coverage of the underlying key slices. After all batches, the runtime reconciles each owner tuple with the matched members of that branch. A full empty slice records an observed absence. A partial slice preserves earlier complete knowledge. M2M links have their own records, with both references separate from target identity.
 
 ## MorphTo
 

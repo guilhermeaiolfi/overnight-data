@@ -8,10 +8,10 @@ This library aims for a beautiful developer experience: expressive APIs backed b
 
 - **API & DX first:** Keep public surfaces intuitive, consistent, and free of leaky internals or bolted-on flags.
 - **Core over patches:** Solve problems by extending or composing core abstractions rather than adding edge-case workarounds.
-- **Architectural limitations are bugs.** Report the limitation, a concrete example and the affected contract as soon as you find it. Fix the underlying design within scope. A workaround requires explicit user approval before implementation. Record each approved workaround in the living architecture documentation with the rationale, affected code, and conditions for removing it. Report any unfinished architectural goals even when the public API works and tests pass.
+- **Architectural limitations are bugs.** Report the limitation, a concrete example and the affected contract as soon as you find it. Fix the underlying design within scope. A workaround requires explicit user approval before implementation. Record each approved workaround in the relevant developer guide with the rationale, affected code, and conditions for removing it. Report any unfinished architectural goals even when the public API works and tests pass.
 - **Right code, right place:** Put every class, method, and helper where its responsibility truly belongs, with crisp separation of concerns across layers.
 - **Intentional naming & structure:** Use clear, domain-accurate, consistent names and refactor awkward seams instead of working around them.
-- **Clean design over legacy shims:** This package does not offer a SemVer compatibility promise (`UPGRADE.md`). Prefer fixing flawed abstractions or names directly over preserving backward-compatibility hacks.
+- **Clean design over legacy shims:** This package does not offer a SemVer compatibility promise. Prefer fixing flawed abstractions or names directly over preserving backward-compatibility hacks.
 
 Before wrapping up, audit your changes for API ergonomics, naming, structure, and module boundaries—not just correctness.
 
@@ -33,7 +33,7 @@ Before wrapping up, audit your changes for API ergonomics, naming, structure, an
   - `Database/` — logical query translation, schema integration and `SqlRuntimeFactory`. ON\Database owns connections, dialects and physical query execution.
   - `Support/` — small shared internal helpers (`DefinitionNode`, `Dot`).
   - Root: `DataRuntime.php`, `Key.php`.
-- **Docs:** Start with [`docs/read-write.md`](docs/read-write.md) (read/write pipeline invariants) and [`docs/README.md`](docs/README.md) (living docs index). Living docs + current code win over archived proposals or ADRs under `docs/architecture/`.
+- **Docs:** Start with [the documentation index](docs/README.md). Keep guides focused on current developer usage.
 
 ## V2 migration checkpoints
 
@@ -68,4 +68,4 @@ composer bench:mapping
 - PHP 8.3+, `declare(strict_types=1);` in all PHP files, keep ON\Database as the sole runtime package dependency.
 - Enforced by `.php-cs-fixer.php`: tabs for indentation, LF line endings, alphabetically ordered imports, no unused imports, and imported short names (including in PHPDoc `@see`/type tags — avoid `\ON\Data\...` FQCNs).
 - Never finish with failing `composer check` (`test`, `analyse`, `check-style`).
-- Keep living docs under `docs/` and `UPGRADE.md` in sync when changing behavior or notable APIs.
+- Keep living docs under `docs/` in sync when changing behavior or notable APIs.
