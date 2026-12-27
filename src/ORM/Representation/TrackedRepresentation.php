@@ -7,6 +7,8 @@ namespace ON\Data\ORM\Representation;
 use function array_values;
 use InvalidArgumentException;
 use LogicException;
+use ON\Data\Definition\Field\FieldInterface;
+use ON\Data\Definition\Relation\ResolvedMember;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
 use ON\Data\Schema\FieldNode;
@@ -47,8 +49,8 @@ final class TrackedRepresentation
 	}
 
 	/**
-	 * Capture initial values of initialized properties outside $schema so untouched
-	 * defaults never trigger blind writes while later edits can extend this DTO's schema.
+	 * Only keep defaults that can become writes. Holding unrelated DTO properties
+	 * here would retain their object graphs for the lifetime of this attachment.
 	 *
 	 * @param array<array-key, mixed> $properties
 	 * @return array<string, mixed>
@@ -57,12 +59,27 @@ final class TrackedRepresentation
 	{
 		$unselected = [];
 		foreach ($properties as $path => $value) {
-			if (is_string($path) && ! str_contains($path, '.') && ! $schema->hasPath($path)) {
+			if (is_string($path) && self::unselectedWritableField($schema, $path) !== null) {
 				$unselected[$path] = $value;
 			}
 		}
 
 		return $unselected;
+	}
+
+	/** @internal Resolve a candidate in the same scope at attachment and sync. */
+	public static function unselectedWritableField(RepresentationSchema $schema, string $path): ?FieldInterface
+	{
+		if ($schema->hasPath($path) || str_contains($path, '.')) {
+			return null;
+		}
+
+		$resolved = ($schema->getOrigin() ?? $schema->getCollection())->resolveMember($path);
+		if (! $resolved instanceof ResolvedMember || ! $resolved->writable || ! $resolved->member instanceof FieldInterface) {
+			return null;
+		}
+
+		return $resolved->member->isHidden() ? null : $resolved->member;
 	}
 
 	public function rootRecord(): Record

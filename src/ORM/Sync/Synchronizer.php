@@ -27,13 +27,11 @@ use function json_encode;
 use const JSON_THROW_ON_ERROR;
 use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Definition\Relation\AbstractRelation;
 use ON\Data\Definition\Relation\ReferenceSide;
 use ON\Data\Definition\Relation\RelationCardinality;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Definition\Relation\RelationTarget;
-use ON\Data\Definition\Relation\ResolvedMember;
 use ON\Data\Key;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\ORM\Persistence\Session;
@@ -441,21 +439,16 @@ final class Synchronizer
 		$extended = [];
 		$representedPath = $tracked->schema->getRepresentedPath();
 		$origin = $tracked->schema->getOrigin();
-		$scope = $origin ?? $rootCollection;
 		foreach ($props as $path => $currentValue) {
-			if (! is_string($path) || str_contains($path, '.') || $tracked->schema->hasPath($path)) {
+			if (! is_string($path)) {
 				continue;
 			}
 			if (array_key_exists($path, $tracked->unselectedBaseline)
 				&& $currentValue === $tracked->unselectedBaseline[$path]) {
 				continue;
 			}
-			$resolved = $scope->resolveMember($path);
-			if (! $resolved instanceof ResolvedMember || ! $resolved->member instanceof FieldInterface) {
-				continue;
-			}
-			$fieldDef = $resolved->member;
-			if (! $resolved->writable || $fieldDef->isHidden()) {
+			$fieldDef = TrackedRepresentation::unselectedWritableField($tracked->schema, $path);
+			if ($fieldDef === null) {
 				continue;
 			}
 			if ($rootCollection->hasRelation($path)

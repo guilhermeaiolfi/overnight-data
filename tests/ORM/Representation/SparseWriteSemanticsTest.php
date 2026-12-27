@@ -28,6 +28,7 @@ use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use stdClass;
+use WeakReference;
 
 #[RequiresPhpExtension('pdo_sqlite')]
 final class SparseWriteSemanticsTest extends TestCase
@@ -343,6 +344,18 @@ final class SparseWriteSemanticsTest extends TestCase
 		$this->assertNotReadable($record, 'name', $dto);
 	}
 
+	public function testUnselectedDefaultsDoNotKeepUnmappedApplicationObjectsAlive(): void
+	{
+		[, $users, $session] = $this->fixture();
+		$dto = $session->query($users)->select('id')->to(SparseUserWithCache::class)->writable($session)->fetchOne(1);
+		$cache = WeakReference::create($dto->cache);
+		unset($dto->cache);
+		gc_collect_cycles();
+
+		self::assertNull($cache->get());
+		self::assertSame(['name' => 'untouched'], $session->representations->trackedOf($dto)?->unselectedBaseline);
+	}
+
 	public function testLateLocalEditOnPreviouslyUninitializedFieldIsPreserved(): void
 	{
 		[$db, $users, $session] = $this->fixture(sparseExecutor: true);
@@ -429,6 +442,18 @@ final class SparseWriteSemanticsTest extends TestCase
 			new Session($db, $registry, queryExecutor: $executor),
 			$registry,
 		];
+	}
+}
+
+final class SparseUserWithCache
+{
+	public object $cache;
+	public string $name = 'untouched';
+	public string $secret = 'hidden';
+
+	public function __construct(public int $id)
+	{
+		$this->cache = new stdClass();
 	}
 }
 
