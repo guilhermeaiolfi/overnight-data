@@ -21,6 +21,7 @@ final class SchemaFields
 		string|FieldInterface $field,
 		string $path,
 		array $references = [],
+		bool $private = false,
 	): FieldNode {
 		$segments = is_string($field) ? explode('.', $field) : [$field->getName()];
 		$name = array_pop($segments);
@@ -63,8 +64,9 @@ final class SchemaFields
 			$path,
 			$owner,
 			$name,
-			writable: $result->writable,
+			writable: $private ? false : $result->writable,
 			sourcePath: [...$names, ...RelationPath::names($result->via)],
+			role: $private ? RepresentationFieldRole::Implicit : RepresentationFieldRole::Public,
 			sourceLinks: [...$links, ...$result->via],
 			origin: $origin,
 		);

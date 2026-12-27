@@ -15,11 +15,9 @@ use ON\Data\Query\Relation\RelationRef;
 use ON\Data\Query\Selection\SelectionItem;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Query\SourceMap;
-use ON\Data\Schema\ComputedNode;
 use ON\Data\Schema\Exception\InvalidSchemaException;
-use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\ObjectNode;
-use ON\Data\Schema\ObjectSelection;
+use ON\Data\Schema\ValueNodeInterface;
 use UnitEnum;
 
 /** @internal Gather references from the execution copy before ORM identity fields are added. */
@@ -102,39 +100,30 @@ final class ReadOperation
 		$names = $this->fields[spl_object_id($source)] ?? [];
 		$origins = $this->exposures[spl_object_id($source)] ?? [];
 		if (! $source instanceof Join) {
-			$resolved = $source->getSelections()->resolvedProjection();
 			foreach ($source->getSelections() as $selection) {
 				$node = $selection->getExpression();
-				if ($node instanceof ObjectSelection) {
-					$node = $resolved?->getBindings()[$node->getPath()]
-						?? $node->bind($collection, $source instanceof RelationRef ? $source->getDefinition() : null, $node->getPath());
+				if (! $node instanceof ValueNodeInterface) {
+					continue;
 				}
 				$leaves = $node instanceof ObjectNode ? $node->descendants() : [$node];
 				foreach ($leaves as $leaf) {
-					if ($leaf instanceof ComputedNode) {
-						$names += array_fill_keys($leaf->inputs(), true);
-
-						continue;
-					}
-					if (! $leaf instanceof FieldNode) {
-						continue;
-					}
-					$field = $leaf;
-					$owner = $field->getCollection();
-					$name = $field->getFieldName();
-					$selection = $field->getSelectionPath();
-					if ($selection === []) {
-						$names[$name] = true;
-					} elseif ($selection === null) {
-						$path = spl_object_id($owner);
-						$origins[$path] ??= [$owner, []];
-						$origins[$path][1][$name] = true;
-					} else {
-						$related = $source;
-						foreach ($selection as $segment) {
-							$related = $related->findRelationRef($segment) ?? $related->relation($segment);
+					foreach ($leaf->inputFields() as $field) {
+						$owner = $field->getCollection();
+						$name = $field->getFieldName();
+						$selectionPath = $field->getSelectionPath();
+						if ($selectionPath === []) {
+							$names[$name] = true;
+						} elseif ($selectionPath === null) {
+							$path = spl_object_id($owner);
+							$origins[$path] ??= [$owner, []];
+							$origins[$path][1][$name] = true;
+						} else {
+							$related = $source;
+							foreach ($selectionPath as $segment) {
+								$related = $related->findRelationRef($segment) ?? $related->relation($segment);
+							}
+							$this->field($related, $name);
 						}
-						$this->field($related, $name);
 					}
 				}
 			}

@@ -30,7 +30,7 @@ use ON\Data\Query\Exception\RelationSelectionException;
 use ON\Data\Query\Exception\UnknownQueryMemberException;
 use ON\Data\Query\Expression\FieldRef;
 use function ON\Data\Query\x;
-use ON\Data\Schema\ComputedNode;
+use ON\Data\Schema\Computed;
 use ON\Data\Schema\Exception\InvalidSchemaException;
 use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\ObjectSelection;
@@ -306,9 +306,8 @@ final class RelationFieldTest extends TestCase
 	{
 		[$query, , , $registry] = $this->fixture();
 		$author = $registry->getCollection('authors');
-		$query->tags->select(new ObjectSelection('membership', $author->getField('name')));
 		$this->expectException(InvalidSchemaException::class);
-		$query->projection();
+		$query->tags->select(new ObjectSelection('membership', $author->getField('name')));
 	}
 
 	#[TestWith([true])]
@@ -328,9 +327,8 @@ final class RelationFieldTest extends TestCase
 	public function testGroupsRespectExposedLogicalNames(string $field): void
 	{
 		[$query] = $this->fixture();
-		$query->tags->select(new ObjectSelection('membership', $field));
 		$this->expectException(InvalidSchemaException::class);
-		$query->projection();
+		$query->tags->select(new ObjectSelection('membership', $field));
 	}
 
 	#[TestWith([false])]
@@ -1199,9 +1197,9 @@ final class RelationFieldTest extends TestCase
 	}
 }
 
-final readonly class FailingLabel implements ComputedNode
+final readonly class FailingLabel extends Computed
 {
-	public function getPath(): string
+	public function name(): string
 	{
 		return 'label';
 	}
@@ -1211,7 +1209,7 @@ final readonly class FailingLabel implements ComputedNode
 		return ['name'];
 	}
 
-	public function evaluate(array $values): never
+	public function get(array $values): never
 	{
 		throw new RuntimeException('Invalid creator');
 	}

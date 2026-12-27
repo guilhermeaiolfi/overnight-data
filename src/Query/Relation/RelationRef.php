@@ -28,16 +28,18 @@ use ON\Data\Query\Expression\ValueExpressionInterface;
 use ON\Data\Query\QuerySourceInterface;
 use ON\Data\Query\Relation\Loader\LoaderInterface;
 use ON\Data\Query\Relation\Loader\SqlLoaderInterface;
+use ON\Data\Query\Schema\SchemaQueryBuilder;
 use ON\Data\Query\Selection\SelectionList;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Query\Sort\Sort;
 use ON\Data\Query\SourceMap;
 use ON\Data\Query\Tag\ConditionTaggableTrait;
 use ON\Data\Query\Tag\SelectionTaggableTrait;
-use ON\Data\Schema\ComputedNode;
-use ON\Data\Schema\ObjectSelection;
-use ON\Data\Schema\ProjectionSelection;
+use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RelationLoadKnowledge;
+use ON\Data\Schema\SelectionContext;
+use ON\Data\Schema\SelectionInterface;
+use ON\Data\Schema\ValueNodeInterface;
 use ON\Database\Query\Tag\TagSet;
 
 final class RelationRef implements QuerySourceInterface
@@ -434,7 +436,7 @@ final class RelationRef implements QuerySourceInterface
 	 * matching {@see SelectQuery::select()}'s handling of bare RelationRefs.
 	 * Any scalar/value argument replaces this level's scalar projection.
 	 */
-	public function select(string|ValueExpressionInterface|AliasedExpression|StarExpression|self|ComputedNode|DeferredRef|ObjectSelection ...$expressions): self
+	public function select(string|ValueExpressionInterface|AliasedExpression|StarExpression|self|DeferredRef|SelectionInterface ...$expressions): self
 	{
 		$this->assertSelectable();
 
@@ -460,7 +462,7 @@ final class RelationRef implements QuerySourceInterface
 	 */
 	public function selectTagged(
 		BackedEnum|string|array|TagSet $tags,
-		string|ValueExpressionInterface|AliasedExpression|StarExpression|self|ComputedNode|DeferredRef|ObjectSelection ...$expressions,
+		string|ValueExpressionInterface|AliasedExpression|StarExpression|self|DeferredRef|SelectionInterface ...$expressions,
 	): self {
 		$this->assertSelectable();
 
@@ -484,8 +486,8 @@ final class RelationRef implements QuerySourceInterface
 	}
 
 	/**
-	 * @param list<string|ValueExpressionInterface|AliasedExpression|StarExpression|self|ComputedNode|DeferredRef|ObjectSelection> $expressions
-	 * @return list<ValueExpressionInterface|AliasedExpression|StarExpression|ComputedNode|DeferredRef|ObjectSelection>
+	 * @param list<string|ValueExpressionInterface|AliasedExpression|StarExpression|self|DeferredRef|SelectionInterface> $expressions
+	 * @return list<ValueExpressionInterface|AliasedExpression|StarExpression|DeferredRef|ValueNodeInterface>
 	 */
 	private function normalizeSelectExpressions(array $expressions): array
 	{
@@ -508,6 +510,22 @@ final class RelationRef implements QuerySourceInterface
 					$expression = AliasedExpression::label($expression, $name);
 				}
 			}
+			if ($expression instanceof SelectionInterface) {
+				if ($this->getRelationPath()->destination === null) {
+					throw new RelationLoaderException("Dynamic relation '{$this->getName()}' requires field paths or its default selection.");
+				}
+				foreach ((new SelectionContext($this->getCollection(), $this->relation))->compileSelection($expression) as $node) {
+					if ($node instanceof FieldNode) {
+						$normalized[] = SchemaQueryBuilder::fieldNodeToSelection($this, $node);
+					} elseif ($node instanceof ValueNodeInterface) {
+						$normalized[] = $node;
+					} else {
+						throw new InvalidArgumentException("Relation selection '{$node->getPath()}' is not supported here.");
+					}
+				}
+
+				continue;
+			}
 			if ($expression instanceof self) {
 				if ($expression->getQuery() !== $this->query) {
 					throw RelationSelectionException::foreignQueryRelation($expression, $this->query);
@@ -523,7 +541,7 @@ final class RelationRef implements QuerySourceInterface
 			if ($expression instanceof DeferredRef && $expression->getSource() !== $this) {
 				throw RelationSelectionException::invalidRelationFieldReference($this->getPath(), $expression->getSelectionKey());
 			}
-			if ($expression instanceof ProjectionSelection || $expression instanceof DeferredRef) {
+			if ($expression instanceof DeferredRef) {
 				$normalized[] = $expression;
 
 				continue;

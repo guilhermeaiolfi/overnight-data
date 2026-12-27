@@ -18,7 +18,7 @@ use ON\Data\Record\Record;
 use ON\Data\Schema\ComputedNode;
 use ON\Data\Schema\ExpressionNode;
 use ON\Data\Schema\FieldNode;
-use ON\Data\Schema\RepresentationNode;
+use ON\Data\Schema\RepresentationNodeInterface;
 use ON\Data\Schema\RepresentationSchema;
 
 /**
@@ -131,6 +131,63 @@ final class FetchMapping
 	/** @var array<int, array<string, array<string, string>>> Flat join columns by branch, source and field. */
 	private array $flatColumns = [];
 
+	/**
+	 * Planned per-branch scalar work, avoiding per-row node classification.
+	 *
+	 * @var array<int, array{fields: list<FieldNode>, expressions: list<ExpressionNode>, computed: list<ComputedNode>, hasComputed: bool}>
+	 */
+	private array $branchPlans = [];
+
+	/**
+	 * @internal
+	 * @return array{fields: list<FieldNode>, expressions: list<ExpressionNode>, computed: list<ComputedNode>, hasComputed: bool}
+	 */
+	public function branchPlan(LoadBranch $branch): array
+	{
+		return $this->branchPlans[spl_object_id($branch)] ?? [
+			'fields' => [],
+			'expressions' => [],
+			'computed' => [],
+			'hasComputed' => false,
+		];
+	}
+
+	/** @internal Whether this branch or any fixed descendant branch evaluates a ComputedNode. */
+	public function branchHasComputed(LoadBranch $branch): bool
+	{
+		return $this->branchPlans[spl_object_id($branch)]['hasComputed'] ?? false;
+	}
+
+	/**
+	 * Propagate computed-node presence from child branches to ancestors once after planning.
+	 *
+	 * @internal
+	 * @param list<Load> $relationBranches Ordered shallowest-first.
+	 */
+	public function finalizeComputedFlags(array $relationBranches): void
+	{
+		for ($i = count($relationBranches) - 1; $i >= 0; --$i) {
+			$branch = $relationBranches[$i];
+			if (! $this->branchHasComputed($branch)) {
+				continue;
+			}
+			$parent = $branch->first->parent;
+			if ($parent !== null) {
+				$parentId = spl_object_id($parent);
+				if (isset($this->branchPlans[$parentId])) {
+					$this->branchPlans[$parentId]['hasComputed'] = true;
+				} else {
+					$this->branchPlans[$parentId] = [
+						'fields' => [],
+						'expressions' => [],
+						'computed' => [],
+						'hasComputed' => true,
+					];
+				}
+			}
+		}
+	}
+
 	public function planBranch(
 		LoadBranch $branch,
 		RepresentationSchema $schema,
@@ -139,9 +196,15 @@ final class FetchMapping
 		$branch->setFetchMapping($this);
 
 		$itemPaths = [];
+		$fields = [];
+		$expressions = [];
+		$computed = [];
 		foreach ($schema->getBindings() as $node) {
 			if ($node instanceof ComputedNode) {
-				$branch->requireFields($node->inputs());
+				foreach ($node->inputFields() as $inputField) {
+					$this->planField($branch, $inputField, private: true);
+				}
+				$computed[] = $node;
 
 				continue;
 			}
@@ -151,7 +214,8 @@ final class FetchMapping
 					continue;
 				}
 
-				$this->planField($branch, $node);
+				$this->planField($branch, $node, private: false);
+				$fields[] = $node;
 
 				continue;
 			}
@@ -164,6 +228,7 @@ final class FetchMapping
 				if ($alias === null) {
 					continue;
 				}
+				$expressions[] = $node;
 				if ($schema->getRepresentedPath() !== [] && $schema->getSource([]) !== null) {
 					$itemPaths[$alias] = [$node->getPath()];
 				} else {
@@ -174,6 +239,12 @@ final class FetchMapping
 		if ($itemPaths !== []) {
 			$this->itemExpressions[spl_object_id($branch)] = new CompiledArrayPaths($itemPaths);
 		}
+		$this->branchPlans[spl_object_id($branch)] = [
+			'fields' => $fields,
+			'expressions' => $expressions,
+			'computed' => $computed,
+			'hasComputed' => $computed !== [],
+		];
 	}
 
 	public function planRequiredFields(LoadBranch $branch): void
@@ -227,7 +298,7 @@ final class FetchMapping
 	 * omitted executor column supplies no value, even for a nullable field.
 	 * @param array<int|string, Record|array<string, mixed>> $sources Occurrence-specific fields.
 	 */
-	public function readValue(LoadBranch $branch, Record $record, array $sources, RepresentationNode $node, mixed &$value): bool
+	public function readValue(LoadBranch $branch, Record $record, array $sources, RepresentationNodeInterface $node, mixed &$value): bool
 	{
 		if ($node instanceof FieldNode && isset($sources[$node->getSourcePathKey()])) {
 			$source = $sources[$node->getSourcePathKey()];
@@ -276,6 +347,82 @@ final class FetchMapping
 	}
 
 	/**
+	 * Read a private bound logical input for a {@see ComputedNode}, distinguishing
+	 * absent columns from explicit nulls and preventing record-reuse leakage on sparse rows.
+	 *
+	 * @param array<int|string, Record|array<string, mixed>> $sources
+	 * @param array<string, mixed>|null $rowFields
+	 */
+	public function readInput(
+		LoadBranch $branch,
+		Record $record,
+		array $sources,
+		?array $rowFields,
+		string $representedKey,
+		FieldNode $input,
+		mixed &$value,
+	): bool {
+		$sourceKey = $input->getSourcePathKey();
+		$fieldName = $input->getFieldName();
+
+		if ($rowFields !== null && $sourceKey === $representedKey) {
+			if (! array_key_exists($fieldName, $rowFields)) {
+				return false;
+			}
+			$value = $rowFields[$fieldName];
+
+			return true;
+		}
+
+		$alias = $this->columnsFor($branch)->privateAlias($sourceKey, $fieldName);
+		if ($alias !== null) {
+			return $branch->readProjection($record, $alias, $value);
+		}
+
+		if (isset($sources[$sourceKey])) {
+			$source = $sources[$sourceKey];
+			if ($source instanceof Record) {
+				$source = $source->fields();
+			}
+			if (! array_key_exists($fieldName, $source)) {
+				return false;
+			}
+			$value = $source[$fieldName];
+
+			return true;
+		}
+
+		$selectionPath = $input->getSelectionPath();
+		if ($selectionPath === null || $selectionPath === []) {
+			return false;
+		}
+
+		$cursorBranch = $branch;
+		$cursorRecord = $record;
+		foreach ($selectionPath as $segment) {
+			$cursorBranch = $cursorBranch->child($segment);
+			$cursorRecord = $cursorBranch->members($cursorRecord);
+			if ($cursorRecord === null) {
+				$value = null;
+
+				return true;
+			}
+			if (is_array($cursorRecord) && isset($cursorRecord['target'])) {
+				$cursorRecord = $cursorRecord['target'];
+			} elseif (is_array($cursorRecord)) {
+				return false;
+			}
+		}
+
+		if (! $cursorRecord->has($fieldName)) {
+			return false;
+		}
+		$value = $cursorRecord->get($fieldName);
+
+		return true;
+	}
+
+	/**
 	 * Allocated SQL aliases and expressions for a query.
 	 *
 	 * @return array<string, ValueExpressionInterface>
@@ -285,7 +432,7 @@ final class FetchMapping
 		return $this->expressionsByQuery[spl_object_id($query)] ?? [];
 	}
 
-	private function planField(LoadBranch $branch, FieldNode $field): void
+	private function planField(LoadBranch $branch, FieldNode $field, bool $private = false): void
 	{
 		$path = $field->getPath();
 		$fieldName = $field->getFieldName();
@@ -318,7 +465,12 @@ final class FetchMapping
 			}
 			$key = $field->getSourcePathKey();
 			$this->sources[spl_object_id($branch)][$key] ??= $this->resolveFlatSource($branch, $sourcePath);
-			$this->columnsFor($branch)->project($path, $this->ensureField($branch, $fieldName, $key));
+			$alias = $this->ensureField($branch, $fieldName, $key);
+			if ($private) {
+				$this->columnsFor($branch)->projectPrivate($key, $fieldName, $alias);
+			} else {
+				$this->columnsFor($branch)->project($path, $alias);
+			}
 
 			return;
 		}

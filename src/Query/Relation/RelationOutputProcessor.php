@@ -9,12 +9,9 @@ use ON\Data\Query\Exception\LoadRuntimeException;
 use function ON\Data\Record\extractKeyTuple;
 use function ON\Data\Record\fieldValuesEqual;
 use ON\Data\Record\Record;
-use ON\Data\Schema\ComputedNode;
 use ON\Data\Schema\FieldNode;
-use ON\Data\Schema\ObjectNode;
 use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RepresentationSchema;
-use ON\Data\Schema\ValueNode;
 use RuntimeException;
 use stdClass;
 use Throwable;
@@ -41,9 +38,6 @@ final class RelationOutputProcessor
 
 	/** @var array<int, true> Contexts eligible for repeat materialization caching (shared non-occurrence child branches). */
 	private array $cacheableContexts = [];
-
-	/** @var array<int, bool> Whether a branch or its descendants contain a ComputedNode. */
-	private array $hasComputed = [];
 
 	/**
 	 * Bind contextual selections for flat managed rows that skipped relation assembly
@@ -141,7 +135,7 @@ final class RelationOutputProcessor
 
 			throw $failure;
 		} finally {
-			$this->sharedSources = $this->bound = $this->materialized = $this->cacheableContexts = $this->hasComputed = [];
+			$this->sharedSources = $this->bound = $this->materialized = $this->cacheableContexts = [];
 			if ($release) {
 				$root->releaseSelections();
 			}
@@ -168,16 +162,8 @@ final class RelationOutputProcessor
 		}
 
 		$public = [];
-		$groups = $schema->getGroupedPaths();
-
-		foreach ($schema->getBindings() as $path => $node) {
-			if (! $node instanceof ValueNode) {
-				continue;
-			}
-			if ($node instanceof FieldNode && $node->isImplicit()) {
-				continue;
-			}
-			if ($node instanceof ObjectNode) {
+		foreach ($schema->publicPlacements() as [$path, $segments, $isObject]) {
+			if ($isObject) {
 				$value = [];
 			} elseif (! $record->has($path, $context)) {
 				continue;
@@ -185,12 +171,12 @@ final class RelationOutputProcessor
 				$value = $record->get($path, $context);
 			}
 
-			if (! isset($groups[$path])) {
+			if ($segments === null) {
 				$public[$path] = $value;
 
 				continue;
 			}
-			ArrayPathExpander::assignPath($public, $groups[$path], $value);
+			ArrayPathExpander::assignPath($public, $segments, $value);
 		}
 
 		foreach ($entry['relations'] ?? [] as $name => $rel) {
@@ -265,13 +251,13 @@ final class RelationOutputProcessor
 		$branchContext = $branch->readContext();
 		$branchId = spl_object_id($branch);
 		$startId = spl_object_id($startingRecord);
-		$computes = $this->branchHasComputed($branch);
+		$computes = $branch->getFetchMapping()->branchHasComputed($branch);
 
 		if ($rowFields === null && ! $computes && $occurrence === null && isset($this->bound[$branchId][$startId])) {
 			return [$startingRecord, $branchContext];
 		}
 
-		[$fieldBindings, $sources, $computed] = $this->bindScalars($branch, $record, $projectScalars, $occurrence);
+		[$fieldBindings, $sources, $computed] = $this->bindScalars($branch, $record, $projectScalars, $occurrence, $rowFields);
 		if ($rowFields !== null) {
 			// A repeated root shares its record, but each flat result owns its selection.
 			$rootKey = $branch->getRepresentationSchema()->getRepresentedSourceKey();
@@ -333,26 +319,6 @@ final class RelationOutputProcessor
 		}
 
 		return [$startingRecord, $ctx];
-	}
-
-	private function branchHasComputed(LoadBranch $branch): bool
-	{
-		$id = spl_object_id($branch);
-		if (isset($this->hasComputed[$id])) {
-			return $this->hasComputed[$id];
-		}
-		foreach ($branch->getRepresentationSchema()->getBindings() as $node) {
-			if ($node instanceof ComputedNode) {
-				return $this->hasComputed[$id] = true;
-			}
-		}
-		foreach ($branch->getChildren() as $level) {
-			if ($level->result->selection->getRelationPath()->destination !== null && $this->branchHasComputed($level->result)) {
-				return $this->hasComputed[$id] = true;
-			}
-		}
-
-		return $this->hasComputed[$id] = false;
 	}
 
 	/**
@@ -437,6 +403,7 @@ final class RelationOutputProcessor
 	/**
 	 * Resolve scalar bindings into the unified Record context format (fields, sources, values).
 	 *
+	 * @param array<string, mixed>|null $rowFields
 	 * @return array{array<string, array{int|string, string}>, array<int|string, Record>, array<string, mixed>}
 	 */
 	private function bindScalars(
@@ -444,8 +411,11 @@ final class RelationOutputProcessor
 		Record $record,
 		bool $projectScalars,
 		?array $occurrence,
+		?array $rowFields,
 	): array {
 		$schema = $branch->getRepresentationSchema();
+		$mapping = $branch->getFetchMapping();
+		$plan = $mapping->branchPlan($branch);
 		$links = $occurrence['sources'] ?? [];
 		$representedKey = $schema->getRepresentedSourceKey();
 		$managed = $branch->isManaged();
@@ -464,70 +434,41 @@ final class RelationOutputProcessor
 			$sources[$representedKey] = $record;
 		}
 
-		foreach ($schema->getBindings() as $path => $node) {
-			if (! $node instanceof ValueNode || $node instanceof ObjectNode) {
-				continue;
-			}
-			$visible = $projectScalars && ! ($node instanceof FieldNode && $node->isImplicit());
-			$capture = $managed && $shared === null && $node instanceof FieldNode && ! isset($links[$node->getSourcePathKey()]);
+		foreach ($plan['fields'] as $node) {
+			$path = $node->getPath();
+			$visible = $projectScalars && $node->isPublic();
+			$capture = $managed && $shared === null && ! isset($links[$node->getSourcePathKey()]);
 			if (! $visible && ! $capture) {
 				continue;
 			}
-
-			if ($occurrence !== null && array_key_exists($path, $occurrence['expressions'])) {
-				$computed[$path] = $occurrence['expressions'][$path];
-
-				continue;
-			}
-			if ($node instanceof ComputedNode) {
-				$inputs = [];
-				foreach ($node->inputs() as $name) {
-					if (! $record->has($name)) {
-						throw LoadRuntimeException::missingRecordField($name);
-					}
-					$inputs[$name] = $record->get($name);
-				}
-				$computed[$path] = $node->evaluate($inputs);
-
+			if ($managed && $shared !== null) {
 				continue;
 			}
 
-			if ($node instanceof FieldNode) {
-				if ($managed && $shared !== null) {
-					continue;
-				}
-				$sourceKey = $node->getSourcePathKey();
-				$fieldName = $node->getFieldName();
-				$sourceRecord = $sources[$sourceKey] ?? ($rawValues[$sourceKey] ?? null);
-				if ($sourceRecord instanceof Record) {
-					if (! $managed && $visible && ! $sourceRecord->has($fieldName)) {
-						unset($fieldBindings[$path]);
-					}
-
-					continue;
-				}
-				if (! $branch->getFetchMapping()->readValue($branch, $record, $sources, $node, $value)) {
-					if ($managed) {
-						$omitted[$path] = true;
-					} elseif ($visible) {
-						unset($fieldBindings[$path]);
-					}
-
-					continue;
-				}
-				if ($capture) {
-					self::capture($rawValues, $node, $value);
-				}
-				if (! $managed && $visible) {
+			$sourceKey = $node->getSourcePathKey();
+			$fieldName = $node->getFieldName();
+			$sourceRecord = $sources[$sourceKey] ?? ($rawValues[$sourceKey] ?? null);
+			if ($sourceRecord instanceof Record) {
+				if (! $managed && $visible && ! $sourceRecord->has($fieldName)) {
 					unset($fieldBindings[$path]);
-					$computed[$path] = $value;
 				}
 
 				continue;
 			}
+			if (! $mapping->readValue($branch, $record, $sources, $node, $value)) {
+				if ($managed) {
+					$omitted[$path] = true;
+				} elseif ($visible) {
+					unset($fieldBindings[$path]);
+				}
 
-			// ExpressionNode
-			if ($branch->getFetchMapping()->readValue($branch, $record, $sources, $node, $value)) {
+				continue;
+			}
+			if ($capture) {
+				self::capture($rawValues, $node, $value);
+			}
+			if (! $managed && $visible) {
+				unset($fieldBindings[$path]);
 				$computed[$path] = $value;
 			}
 		}
@@ -545,6 +486,31 @@ final class RelationOutputProcessor
 				if (isset($omitted[$path]) || (isset($sources[$key]) && ! $sources[$key]->has($field))) {
 					unset($fieldBindings[$path]);
 				}
+			}
+		}
+
+		if ($projectScalars) {
+			foreach ($plan['expressions'] as $node) {
+				$path = $node->getPath();
+				if ($occurrence !== null && array_key_exists($path, $occurrence['expressions'])) {
+					$computed[$path] = $occurrence['expressions'][$path];
+
+					continue;
+				}
+				if ($mapping->readValue($branch, $record, $sources, $node, $value)) {
+					$computed[$path] = $value;
+				}
+			}
+
+			foreach ($plan['computed'] as $node) {
+				$inputs = [];
+				foreach ($node->getInputs() as $inputName => $inputField) {
+					if (! $mapping->readInput($branch, $record, $sources, $rowFields, $representedKey, $inputField, $inputValue)) {
+						throw LoadRuntimeException::missingRecordField($inputName);
+					}
+					$inputs[$inputName] = $inputValue;
+				}
+				$computed[$node->getPath()] = $node->evaluate($inputs);
 			}
 		}
 

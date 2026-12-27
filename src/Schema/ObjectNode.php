@@ -4,15 +4,32 @@ declare(strict_types=1);
 
 namespace ON\Data\Schema;
 
+use ON\Data\Schema\Exception\InvalidSchemaException;
+
 /** A group on the current record. Its children are the same nodes indexed by the schema. */
-final readonly class ObjectNode implements ValueNode
+final readonly class ObjectNode implements ValueNodeInterface
 {
-	/** @param array<string, ValueNode> $children */
+	private bool $requiresAssembly;
+
+	/** @param array<string, ValueNodeInterface> $children */
 	public function __construct(private string $path, public array $children)
 	{
+		if ($path === '') {
+			throw new InvalidSchemaException('Representation object schema path cannot be empty.');
+		}
+
+		$requiresAssembly = $children === [];
+		foreach ($children as $child) {
+			if ($child->requiresAssembly()) {
+				$requiresAssembly = true;
+
+				break;
+			}
+		}
+		$this->requiresAssembly = $requiresAssembly;
 	}
 
-	/** @return iterable<string, ValueNode> */
+	/** @return iterable<string, ValueNodeInterface> */
 	public function descendants(): iterable
 	{
 		foreach ($this->children as $name => $child) {
@@ -26,5 +43,21 @@ final readonly class ObjectNode implements ValueNode
 	public function getPath(): string
 	{
 		return $this->path;
+	}
+
+	public function isPublic(): bool
+	{
+		return true;
+	}
+
+	public function requiresAssembly(): bool
+	{
+		return $this->requiresAssembly;
+	}
+
+	/** @return iterable<FieldNode> */
+	public function inputFields(): iterable
+	{
+		return [];
 	}
 }

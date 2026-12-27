@@ -15,7 +15,7 @@ use ON\Data\Query\Exception\RelationSelectionException;
 use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeSet;
 use function ON\Data\Query\x;
-use ON\Data\Schema\ComputedNode;
+use ON\Data\Schema\Computed;
 use ON\Data\Schema\Exception\InvalidSchemaException;
 use ON\Data\Schema\ObjectSelection;
 use ON\Data\Schema\RelationLoadKnowledge;
@@ -713,22 +713,25 @@ final class OrderProductsTest extends TestCase
 	{
 		[$orders] = $this->fixture();
 		$orders->products->select('quantity')->prices->select('amount');
-		$orders->products->manufacturer->select(new class () implements ComputedNode {
-			private int $calls = 0;
+		$counter = (object) ['calls' => 0];
+		$orders->products->manufacturer->select(new readonly class ($counter) extends Computed {
+			public function __construct(private stdClass $counter)
+			{
+			}
+
+			public function name(): string
+			{
+				return 'appearance';
+			}
 
 			public function inputs(): array
 			{
 				return [];
 			}
 
-			public function getPath(): string
+			public function get(array $values): int
 			{
-				return 'appearance';
-			}
-
-			public function evaluate(array $values): int
-			{
-				return ++$this->calls;
+				return ++$this->counter->calls;
 			}
 		});
 

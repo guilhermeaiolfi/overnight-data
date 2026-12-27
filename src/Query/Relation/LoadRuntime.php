@@ -410,6 +410,7 @@ final class LoadRuntime
 			$this->mapping->planBranch($branch, $branch->getRepresentationSchema());
 		}
 
+		$this->mapping->finalizeComputedFlags($relationBranches);
 		$this->mapping->planRequiredFields($this->rootBranch);
 
 		foreach ($relationBranches as $branch) {

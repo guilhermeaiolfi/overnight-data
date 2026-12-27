@@ -15,9 +15,9 @@ use ON\Data\Query\Expression\StarExpression;
 use ON\Data\Query\Expression\ValueExpressionInterface;
 use ON\Data\Query\SourceMap;
 use ON\Data\Query\Tag\QueryTags;
-use ON\Data\Schema\ComputedNode;
-use ON\Data\Schema\ObjectSelection;
+use ON\Data\Schema\ObjectNode;
 use ON\Data\Schema\RepresentationSchema;
+use ON\Data\Schema\ValueNodeInterface;
 use ON\Database\Query\Tag\TagSet;
 use Traversable;
 
@@ -54,7 +54,7 @@ final class SelectionList implements IteratorAggregate, Countable
 		return $this->entries === $this->resolvedEntries ? $this->projection : null;
 	}
 
-	public function setDefault(ValueExpressionInterface|AliasedExpression|StarExpression|ComputedNode|DeferredRef|ObjectSelection $expression): SelectionItem
+	public function setDefault(ValueExpressionInterface|AliasedExpression|StarExpression|DeferredRef|ValueNodeInterface $expression): SelectionItem
 	{
 		$this->clearDefault();
 
@@ -79,7 +79,7 @@ final class SelectionList implements IteratorAggregate, Countable
 	 * @param array<string, mixed> $meta
 	 */
 	public function add(
-		ValueExpressionInterface|AliasedExpression|StarExpression|ComputedNode|DeferredRef|ObjectSelection $expression,
+		ValueExpressionInterface|AliasedExpression|StarExpression|DeferredRef|ValueNodeInterface $expression,
 		bool $default = false,
 		BackedEnum|string|array|TagSet|null $tags = null,
 		array $meta = [],
@@ -116,7 +116,7 @@ final class SelectionList implements IteratorAggregate, Countable
 	}
 
 	/**
-	 * @param list<ValueExpressionInterface|AliasedExpression|StarExpression|ComputedNode|DeferredRef|ObjectSelection> $expressions
+	 * @param list<ValueExpressionInterface|AliasedExpression|StarExpression|DeferredRef|ValueNodeInterface> $expressions
 	 * @param BackedEnum|string|list<BackedEnum|string>|TagSet $tags
 	 * @param array<string, mixed> $meta
 	 */
@@ -211,7 +211,7 @@ final class SelectionList implements IteratorAggregate, Countable
 	public function hasObjectSelections(): bool
 	{
 		foreach ($this->entries as $entry) {
-			if ($entry->getExpression() instanceof ObjectSelection) {
+			if ($entry->getExpression() instanceof ObjectNode) {
 				return true;
 			}
 		}
@@ -279,7 +279,7 @@ final class SelectionList implements IteratorAggregate, Countable
 		));
 	}
 
-	public function replace(ValueExpressionInterface|AliasedExpression|StarExpression|ComputedNode|DeferredRef|ObjectSelection ...$expressions): void
+	public function replace(ValueExpressionInterface|AliasedExpression|StarExpression|DeferredRef|ValueNodeInterface ...$expressions): void
 	{
 		$this->clear();
 		if ($expressions !== []) {
@@ -361,8 +361,8 @@ final class SelectionList implements IteratorAggregate, Countable
 	}
 
 	private function expressionsMatch(
-		ValueExpressionInterface|AliasedExpression|StarExpression|ComputedNode|DeferredRef|ObjectSelection $left,
-		ValueExpressionInterface|AliasedExpression|StarExpression|ComputedNode|DeferredRef|ObjectSelection $right,
+		ValueExpressionInterface|AliasedExpression|StarExpression|DeferredRef|ValueNodeInterface $left,
+		ValueExpressionInterface|AliasedExpression|StarExpression|DeferredRef|ValueNodeInterface $right,
 	): bool {
 		if ($left instanceof AliasedExpression || $right instanceof AliasedExpression) {
 			return $left instanceof AliasedExpression
@@ -384,7 +384,7 @@ final class SelectionList implements IteratorAggregate, Countable
 		}
 	}
 
-	private function findMatchingEntry(ValueExpressionInterface|AliasedExpression|StarExpression|ComputedNode|DeferredRef|ObjectSelection $expression): ?SelectionItem
+	private function findMatchingEntry(ValueExpressionInterface|AliasedExpression|StarExpression|DeferredRef|ValueNodeInterface $expression): ?SelectionItem
 	{
 		foreach ($this->entries as $entry) {
 			if ($this->expressionsMatch($entry->getExpression(), $expression)) {
@@ -412,7 +412,7 @@ final class SelectionList implements IteratorAggregate, Countable
 	 */
 	private function mergeEntry(
 		SelectionItem $entry,
-		ValueExpressionInterface|AliasedExpression|StarExpression|ComputedNode|DeferredRef|ObjectSelection $expression,
+		ValueExpressionInterface|AliasedExpression|StarExpression|DeferredRef|ValueNodeInterface $expression,
 		TagSet $incomingTags,
 		array $meta,
 	): SelectionItem {

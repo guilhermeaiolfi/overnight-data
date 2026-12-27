@@ -20,7 +20,7 @@ use ON\Data\Schema\Exception\InvalidSchemaException;
  * Presence: when skip-when-missing is omitted, related sources
  * can be absent during adoption. The represented record is required.
  */
-final class FieldNode implements ValueNode
+final class FieldNode implements ValueNodeInterface
 {
 	/** @var list<string> */
 	private array $sourcePath;
@@ -147,6 +147,17 @@ final class FieldNode implements ValueNode
 	public function isPublic(): bool
 	{
 		return $this->role === RepresentationFieldRole::Public;
+	}
+
+	public function requiresAssembly(): bool
+	{
+		return false;
+	}
+
+	/** @return iterable<FieldNode> */
+	public function inputFields(): iterable
+	{
+		return [$this];
 	}
 
 	public function isImplicit(): bool

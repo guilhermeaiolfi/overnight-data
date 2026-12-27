@@ -57,10 +57,13 @@ use ON\Data\Query\Tag\ConditionTaggableTrait;
 use ON\Data\Query\Tag\SelectionTaggableTrait;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
-use ON\Data\Schema\ComputedNode;
-use ON\Data\Schema\ObjectSelection;
+use ON\Data\Schema\FieldNode;
+use ON\Data\Schema\ObjectNode;
 use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RepresentationSchema;
+use ON\Data\Schema\SelectionContext;
+use ON\Data\Schema\SelectionInterface;
+use ON\Data\Schema\ValueNodeInterface;
 use ON\Data\Support\ServiceResolverInterface;
 use ON\Database\Query\Tag\TagSet;
 use UnitEnum;
@@ -487,7 +490,7 @@ final class SelectQuery implements QuerySourceInterface
 		return $copy;
 	}
 
-	public function select(string|ValueExpressionInterface|AliasedExpression|StarExpression|SelectQuery|RelationRef|ComputedNode|ObjectSelection ...$expressions): self
+	public function select(string|ValueExpressionInterface|AliasedExpression|StarExpression|SelectQuery|RelationRef|SelectionInterface ...$expressions): self
 	{
 		if ($expressions === []) {
 			throw new InvalidArgumentException('SelectQuery::select() requires at least one expression.');
@@ -498,6 +501,22 @@ final class SelectQuery implements QuerySourceInterface
 		foreach ($expressions as $expression) {
 			if (is_string($expression)) {
 				$expression = $this->source instanceof DerivedSelectQuery ? $this->field($expression) : $this->resolvePath($expression);
+			}
+			if ($expression instanceof SelectionInterface) {
+				if (! $this->source instanceof CollectionInterface) {
+					throw new InvalidArgumentException('Derived query sources do not support composable selections.');
+				}
+				foreach ((new SelectionContext($this->source))->compileSelection($expression) as $node) {
+					if ($node instanceof FieldNode) {
+						$normalized[] = SchemaQueryBuilder::fieldNodeToSelection($this, $node);
+					} elseif ($node instanceof ValueNodeInterface) {
+						$normalized[] = $node;
+					} else {
+						throw new InvalidArgumentException("Relation selection '{$node->getPath()}' is not supported here.");
+					}
+				}
+
+				continue;
 			}
 			if ($expression instanceof DeferredRef) {
 				throw RelationSelectionException::invalidRelationFieldReference([], $expression->getSelectionKey());
@@ -534,7 +553,7 @@ final class SelectQuery implements QuerySourceInterface
 	 */
 	public function selectTagged(
 		BackedEnum|string|array|TagSet $tags,
-		string|ValueExpressionInterface|AliasedExpression|StarExpression|SelectQuery|RelationRef|ComputedNode|ObjectSelection ...$expressions,
+		string|ValueExpressionInterface|AliasedExpression|StarExpression|SelectQuery|RelationRef|SelectionInterface ...$expressions,
 	): self {
 		if ($expressions === []) {
 			throw new InvalidArgumentException('SelectQuery::selectTagged() requires at least one expression.');
@@ -650,8 +669,9 @@ final class SelectQuery implements QuerySourceInterface
 	}
 
 	/**
-	 * Describe the readable projection. Tracking and persistence check write eligibility separately.
-	 * Does not execute the query.
+	 * Resolve and return the query's {@see RepresentationSchema} describing its
+	 * projected output shape and field provenance without executing any SQL.
+	 * Tracking and persistence verify write eligibility separately.
 	 */
 	public function projection(): RepresentationSchema
 	{
@@ -1046,7 +1066,7 @@ final class SelectQuery implements QuerySourceInterface
 
 		foreach ($this->selections as $selection) {
 			$expression = $selection->getExpression();
-			if ($expression instanceof ComputedNode || ($expression instanceof ObjectSelection && $expression->requiresAssembly())) {
+			if ($expression instanceof ValueNodeInterface && $expression->requiresAssembly()) {
 				return true;
 			}
 		}
@@ -1170,11 +1190,13 @@ final class SelectQuery implements QuerySourceInterface
 					$items[] = $item->withExpression($joined->field($name)->as($name));
 				}
 				$changed = true;
-			} elseif ($expression instanceof ObjectSelection && ! $expression->requiresAssembly() && $resolvedSchema !== null) {
-				foreach ($expression->leafPaths() as $path) {
-					$items[] = $item->withExpression(
-						SchemaQueryBuilder::schemaFieldRef($this, $resolvedSchema->getField($path))->as($path),
-					);
+			} elseif ($expression instanceof ObjectNode && ! $expression->requiresAssembly()) {
+				foreach ($expression->descendants() as $leaf) {
+					if ($leaf instanceof FieldNode) {
+						$items[] = $item->withExpression(
+							SchemaQueryBuilder::schemaFieldRef($this, $leaf)->as($leaf->getPath()),
+						);
+					}
 				}
 				$changed = true;
 			} else {

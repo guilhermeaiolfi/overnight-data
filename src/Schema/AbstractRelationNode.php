@@ -11,7 +11,7 @@ use ON\Data\Definition\Relation\RelationPath;
 use ON\Data\Definition\Relation\ResolvedMember;
 use ON\Data\Schema\Exception\InvalidSchemaException;
 
-abstract class AbstractRelationNode implements RepresentationNode
+abstract class AbstractRelationNode implements RepresentationNodeInterface
 {
 	/** @var non-empty-list<RelationInterface> */
 	private readonly array $sourceLinks;

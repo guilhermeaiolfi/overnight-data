@@ -16,7 +16,7 @@ use ON\Data\Query\Relation\LoadRuntime;
 use ON\Data\Query\Result\WritableQuerySession;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Record\RecordStore;
-use ON\Data\Schema\ComputedNode;
+use ON\Data\Schema\Computed;
 use ON\Data\Schema\ObjectSelection;
 use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RepresentationSchema;
@@ -233,23 +233,29 @@ final class RelationOutputProcessorTest extends TestCase
 
 	public function testComputedNodeEvaluatesPerAppearanceAcrossDetachedAndManagedModes(): void
 	{
-		$makeCounter = static fn (): ComputedNode => new class () implements ComputedNode {
-			private int $calls = 0;
+		$makeCounter = static function (): Computed {
+			$counter = (object) ['calls' => 0];
 
-			public function inputs(): array
-			{
-				return ['name'];
-			}
+			return new readonly class ($counter) extends Computed {
+				public function __construct(private stdClass $counter)
+				{
+				}
 
-			public function getPath(): string
-			{
-				return 'tag';
-			}
+				public function name(): string
+				{
+					return 'tag';
+				}
 
-			public function evaluate(array $values): string
-			{
-				return $values['name'] . '#' . (++$this->calls);
-			}
+				public function inputs(): array
+				{
+					return ['name'];
+				}
+
+				public function get(array $values): string
+				{
+					return $values['name'] . '#' . (++$this->counter->calls);
+				}
+			};
 		};
 
 		$build = function () use ($makeCounter): SelectQuery {
@@ -421,22 +427,25 @@ final class RelationOutputProcessorTest extends TestCase
 	{
 		$store = new RecordStore();
 		$query = $this->query('users');
-		$query->select('id', new class () implements ComputedNode {
-			private int $calls = 0;
+		$counter = (object) ['calls' => 0];
+		$query->select('id', new readonly class ($counter) extends Computed {
+			public function __construct(private stdClass $counter)
+			{
+			}
+
+			public function name(): string
+			{
+				return 'boom';
+			}
 
 			public function inputs(): array
 			{
 				return ['name'];
 			}
 
-			public function getPath(): string
+			public function get(array $values): string
 			{
-				return 'boom';
-			}
-
-			public function evaluate(array $values): string
-			{
-				if (++$this->calls === 2) {
+				if (++$this->counter->calls === 2) {
 					throw new RuntimeException('boom on row 2');
 				}
 
