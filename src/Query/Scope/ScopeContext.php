@@ -11,7 +11,7 @@ use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Query\Condition\ConditionList;
 use ON\Data\Query\Join;
 use ON\Data\Query\SelectQuery;
-use ON\Data\Query\Tag\TagSet;
+use ON\Database\Query\Tag\TagSet;
 
 final readonly class ScopeContext
 {

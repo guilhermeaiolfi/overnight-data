@@ -233,6 +233,16 @@ The expression model intentionally does not perform whole-query validation for:
 
 Those checks belong to the execution or translation boundary, not the query AST itself.
 
+## Condition and selection tags
+
+Logical queries and ORM write commands share `ON\Database\Query\Tag\TagSet` as their immutable tag value object, while logical domain enums stay on `ON\Data\Query\Condition\ConditionTag` (`on.user`, `scope`, `policy`, `on.correlation`, `on.identity`) and `ON\Data\Query\Selection\SelectionTag` (`on.default`, `on.user`, `on.internal`).
+
+Logical query operations use `ON\Data\Query\Tag\QueryTags` on top of `TagSet`:
+
+- **Non-empty dot segments:** Stored tags and scope names reject leading `.`, trailing `.`, and `..` segments, including pre-built `TagSet` instances passed into logical query APIs.
+- **Wildcard matching:** Exact and `*` wildcard matching (`hasTag`, `hasAnyTag`, `hasAllTags`, `QueryTags::without`) comes directly from `TagSet`. `hasAllTags()` with zero patterns returns `false`.
+- **Dot-only logical prefixes vs ORM policy prefixes:** Logical query prefix helpers (`QueryTags::hasPrefix`, `withoutPrefix`, `SelectQuery::hasConditionPrefix`, `withoutConditionPrefix`, `hasSelectionPrefix`, `withoutSelectionPrefix`, and the corresponding `ConditionList`, `SelectionList`, `RelationRef`, and `Join` methods) match exact tags and `.`-delimited descendants only (`policy` matches `policy` and `policy.tenant`, not `policy:tenant` or `facet:name` for `facet`). ORM commands, `ChangeSet`, and `SelectTranslator` policy enforcement use `ON\Database\Query\Tag\TagSet::hasPrefix()`, which matches both `.` and `:` boundaries so tags such as `policy:tenant` remain enforced as mandatory policies.
+
 ## Rebinding expressions
 
 When a query is copied, its expressions and conditions are rebound through an internal, immutable `SourceMap`. Explicit pairs are anchors: a mapped field is recreated for its paired source. Under an anchored query or parent, unmapped nested `RelationRef` sources resolve to the same-named cached child on that counterpart. Only fields whose source has no anchored ancestor remain unchanged (for example correlated or otherwise external sources). Leaves ask the map for a source counterpart; they do not walk relation paths themselves.

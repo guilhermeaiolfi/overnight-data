@@ -8,7 +8,7 @@ use BackedEnum;
 use Closure;
 use ON\Data\Query\Condition\ConditionInterface;
 use ON\Data\Query\FieldSourceInterface;
-use ON\Data\Query\Tag\TagSet;
+use ON\Data\Query\Tag\QueryTags;
 
 final readonly class Scope
 {
@@ -23,7 +23,7 @@ final readonly class Scope
 		public bool $required = false,
 		public bool $restrictsMembership = true,
 	) {
-		$this->name = TagSet::normalizeTag($name);
+		$this->name = QueryTags::normalizeTag($name);
 	}
 
 	public function condition(FieldSourceInterface $source): ConditionInterface

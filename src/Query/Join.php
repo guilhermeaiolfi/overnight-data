@@ -17,7 +17,7 @@ use ON\Data\Query\Expression\FieldRef;
 use ON\Data\Query\Expression\StarExpression;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\Tag\ConditionTaggableTrait;
-use ON\Data\Query\Tag\TagSet;
+use ON\Database\Query\Tag\TagSet;
 
 final class Join implements QuerySourceInterface
 {

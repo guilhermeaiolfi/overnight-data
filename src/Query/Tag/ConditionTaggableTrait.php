@@ -8,6 +8,7 @@ use BackedEnum;
 use ON\Data\Query\Condition\ConditionInterface;
 use ON\Data\Query\Condition\ConditionList;
 use ON\Data\Query\Condition\ConditionTag;
+use ON\Database\Query\Tag\TagSet;
 
 trait ConditionTaggableTrait
 {
@@ -39,12 +40,12 @@ trait ConditionTaggableTrait
 		callable $callback,
 		array $meta = [],
 	): static {
-		$resolvedTags = TagSet::of($tags);
+		$resolvedTags = QueryTags::of($tags);
 		$resolvedMeta = $meta;
 
 		if ($this->conditionTagStack !== []) {
 			$parent = $this->conditionTagStack[array_key_last($this->conditionTagStack)];
-			$resolvedTags = $parent['tags']->withAdded($resolvedTags);
+			$resolvedTags = QueryTags::withAdded($parent['tags'], $resolvedTags);
 			$resolvedMeta = array_merge($parent['meta'], $meta);
 		}
 

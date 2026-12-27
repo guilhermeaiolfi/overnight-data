@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\Query;
 
+use InvalidArgumentException;
 use ON\Data\Database\Query\SelectExecutor;
 use ON\Data\Database\QueryExecutorInterface;
 use ON\Data\Definition\Definitions;
@@ -15,6 +16,7 @@ use ON\Data\Query\Condition\ConditionTag;
 use ON\Data\Query\JoinType;
 use ON\Data\Query\SelectQuery;
 use function ON\Data\Query\x;
+use ON\Database\Query\Tag\TagSet;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 use Tests\ON\Data\Smoke\Support\SqliteMemoryHarness;
@@ -254,6 +256,49 @@ final class ConditionListTest extends TestCase
 		self::assertTrue($conditions->hasTag('policy.*'));
 		$conditions->removeByTag('policy.*');
 		self::assertSame([], $conditions->getAll());
+	}
+
+	public function testLogicalQueryKeepsDotOnlyPrefixSemanticsAndValidatesSharedTagSet(): void
+	{
+		$query = $this->query();
+		$sharedTagSet = TagSet::of(['policy:tenant', 'facet:name']);
+		$query->whereTagged($sharedTagSet, x()->eq($query->id, 1));
+		$query->whereTagged('policy.app.tenant', x()->eq($query->name, 'Ada'));
+
+		$items = $query->getConditionList()->getItems();
+		self::assertSame($sharedTagSet, $items[0]->getTagSet());
+		self::assertFalse($items[0]->hasAllTags());
+
+		// Wildcards match colon tags; logical prefix checks match dot boundaries only.
+		self::assertTrue($query->hasConditionTag('policy:tenant'));
+		self::assertTrue($query->hasConditionTag('policy:*'));
+		self::assertFalse($query->hasConditionPrefix('facet'));
+		self::assertTrue($query->hasConditionPrefix(ConditionTag::POLICY));
+		self::assertCount(1, $query->getConditionList()->getItemsByPrefix(ConditionTag::POLICY));
+		self::assertSame(['policy.app.tenant'], $query->getConditionList()->getItemsByPrefix(ConditionTag::POLICY)[0]->getTags());
+
+		// Removing prefix 'policy' removes only policy.app.tenant, leaving policy:tenant intact.
+		$query->withoutConditionPrefix(ConditionTag::POLICY);
+		self::assertCount(1, $query->getConditions());
+		self::assertTrue($query->hasConditionTag('policy:tenant'));
+		self::assertFalse($query->hasConditionPrefix(ConditionTag::POLICY));
+
+		// replaceByPrefix replaces dot-delimited policy entries while keeping colon-delimited policy:tenant.
+		$replacement = x()->eq($query->id, 99);
+		$query->getConditionList()->replaceByPrefix(ConditionTag::POLICY, $replacement);
+		self::assertCount(2, $query->getConditions());
+		self::assertTrue($query->hasConditionTag('policy:tenant'));
+		self::assertSame([$replacement], $query->getConditionList()->getByPrefix(ConditionTag::POLICY));
+
+		// Removing tag prefix on a ConditionItem also uses dot-only boundaries.
+		$mixed = new ConditionItem(x()->eq($query->id, 2), ['policy:tenant', 'policy.app']);
+		$kept = $mixed->withoutTagPrefix(ConditionTag::POLICY);
+		self::assertNotNull($kept);
+		self::assertSame(['policy:tenant'], $kept->getTags());
+
+		// Empty dot segments inside a prebuilt ON\Database TagSet are rejected at the logical query boundary.
+		$this->expectException(InvalidArgumentException::class);
+		$query->whereTagged(TagSet::of('scope..broken'), x()->eq($query->id, 3));
 	}
 
 	private function query(): SelectQuery

@@ -55,7 +55,6 @@ use ON\Data\Query\Selection\SelectionTag;
 use ON\Data\Query\Sort\Sort;
 use ON\Data\Query\Tag\ConditionTaggableTrait;
 use ON\Data\Query\Tag\SelectionTaggableTrait;
-use ON\Data\Query\Tag\TagSet;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordRead;
 use ON\Data\Schema\ComputedNode;
@@ -64,6 +63,7 @@ use ON\Data\Schema\ProjectionSelection;
 use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Support\ServiceResolverInterface;
+use ON\Database\Query\Tag\TagSet;
 use UnitEnum;
 
 /**

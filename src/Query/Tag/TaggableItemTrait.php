@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ON\Data\Query\Tag;
 
 use BackedEnum;
+use ON\Database\Query\Tag\TagSet;
 
 trait TaggableItemTrait
 {
@@ -14,7 +15,7 @@ trait TaggableItemTrait
 	}
 
 	/**
-	 * @return non-empty-list<string>
+	 * @return list<string>
 	 */
 	public function getTags(): array
 	{
@@ -23,22 +24,22 @@ trait TaggableItemTrait
 
 	public function hasTag(BackedEnum|string $pattern): bool
 	{
-		return $this->tags->has($pattern);
+		return $this->tags->hasTag($pattern);
 	}
 
 	public function hasAnyTag(BackedEnum|string ...$patterns): bool
 	{
-		return $this->tags->hasAny(...$patterns);
+		return $this->tags->hasAnyTag(...$patterns);
 	}
 
 	public function hasAllTags(BackedEnum|string ...$patterns): bool
 	{
-		return $this->tags->hasAll(...$patterns);
+		return $this->tags->hasAllTags(...$patterns);
 	}
 
 	public function hasTagPrefix(BackedEnum|string $prefix): bool
 	{
-		return $this->tags->hasPrefix($prefix);
+		return QueryTags::hasPrefix($this->tags, $prefix);
 	}
 
 	/**

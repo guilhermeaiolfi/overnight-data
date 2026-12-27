@@ -152,7 +152,7 @@ final class BulkBuilder
 				$conditions,
 			);
 		}
-		$this->logicalQuery->getConditionList()->addAll($conditions, $tags->all());
+		$this->logicalQuery->getConditionList()->addAll($conditions, $tags);
 
 		return $this;
 	}
@@ -287,7 +287,7 @@ final class BulkBuilder
 			foreach ($translated['conditions'] as $entry) {
 				$captured[] = [
 					'condition' => $entry['condition'],
-					'tags' => TagSet::of($entry['tags']),
+					'tags' => $entry['tags'],
 					'explicit' => $entry['explicit'],
 					'meta' => $entry['meta'],
 				];

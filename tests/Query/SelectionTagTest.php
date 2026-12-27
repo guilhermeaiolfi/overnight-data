@@ -4,12 +4,14 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\Query;
 
+use InvalidArgumentException;
 use ON\Data\Definition\Definitions;
 use function ON\Data\Query\query;
 use ON\Data\Query\Selection\SelectionList;
 use ON\Data\Query\Selection\SelectionTag;
 use ON\Data\Query\SelectQuery;
 use function ON\Data\Query\x;
+use ON\Database\Query\Tag\TagSet;
 use PHPUnit\Framework\TestCase;
 
 final class SelectionTagTest extends TestCase
@@ -121,6 +123,27 @@ final class SelectionTagTest extends TestCase
 		$copiedRel->withoutSelectionPrefix(SelectionTag::INTERNAL);
 		self::assertCount(1, $copiedRel->getSelections()->getAll());
 		self::assertSame('title', $copiedRel->getSelections()->getAll()[0]->getSelectionKey());
+	}
+
+	public function testSelectionTagsKeepDotOnlyPrefixesAndValidateSharedTagSet(): void
+	{
+		$query = $this->makeUsersQuery();
+		$shared = TagSet::of(['policy:visible', 'on.internal.fk']);
+		$query->selectTagged($shared, $query->id);
+
+		$item = $query->getSelections()->getAll()[0];
+		self::assertSame($shared, $item->getTagSet());
+		self::assertTrue($query->hasSelectionTag('policy:*'));
+		self::assertFalse($query->hasSelectionPrefix('policy'));
+
+		$query->withoutSelectionPrefix('policy');
+		self::assertSame(['policy:visible', 'on.internal.fk'], $query->getSelections()->getAll()[0]->getTags());
+
+		$query->withoutSelectionPrefix(SelectionTag::INTERNAL);
+		self::assertSame(['policy:visible'], $query->getSelections()->getAll()[0]->getTags());
+
+		$this->expectException(InvalidArgumentException::class);
+		$query->selectTagged(TagSet::of('.invalid'), $query->name);
 	}
 
 	private function makeUsersQuery(): SelectQuery

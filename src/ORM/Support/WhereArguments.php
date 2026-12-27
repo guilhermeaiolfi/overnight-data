@@ -12,7 +12,7 @@ use InvalidArgumentException;
 use function is_array;
 use function is_string;
 use ON\Data\Query\Condition\ConditionInterface as LogicalConditionInterface;
-use ON\Data\Query\Tag\TagSet as LogicalTagSet;
+use ON\Data\Query\Tag\QueryTags;
 use ON\Database\Query\Condition\ConditionInterface;
 use ON\Database\Query\Tag\TagSet;
 use function sprintf;
@@ -51,6 +51,9 @@ final class WhereArguments
 	{
 		/** @var array{conditions: non-empty-list<LogicalConditionInterface>, tags: ?TagSet} $parsed */
 		$parsed = self::parseWithClass($args, $caller, LogicalConditionInterface::class);
+		if ($parsed['tags'] !== null) {
+			$parsed['tags'] = QueryTags::of($parsed['tags']);
+		}
 
 		return $parsed;
 	}
@@ -139,9 +142,6 @@ final class WhereArguments
 	{
 		if ($raw instanceof TagSet) {
 			return $raw;
-		}
-		if ($raw instanceof LogicalTagSet) {
-			return TagSet::of($raw->all());
 		}
 		if ($raw instanceof BackedEnum || is_string($raw)) {
 			return TagSet::of($raw);

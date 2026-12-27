@@ -9,7 +9,8 @@ use BackedEnum;
 use Countable;
 use IteratorAggregate;
 use ON\Data\Query\SourceMap;
-use ON\Data\Query\Tag\TagSet;
+use ON\Data\Query\Tag\QueryTags;
+use ON\Database\Query\Tag\TagSet;
 use Traversable;
 
 /**
@@ -49,7 +50,7 @@ final class ConditionList implements IteratorAggregate, Countable
 		BackedEnum|string|array|TagSet $tags = ConditionTag::USER,
 		array $meta = [],
 	): void {
-		$tagSet = TagSet::of($tags);
+		$tagSet = QueryTags::of($tags);
 
 		foreach ($conditions as $condition) {
 			$this->entries[] = new ConditionItem($condition, $tagSet, $meta);
@@ -61,7 +62,7 @@ final class ConditionList implements IteratorAggregate, Countable
 	 */
 	public function replaceByTag(BackedEnum|string $tag, ConditionInterface ...$conditions): void
 	{
-		$normalized = TagSet::normalizeTag($tag);
+		$normalized = QueryTags::normalizeTag($tag);
 		$this->removeByTag($normalized);
 
 		foreach ($conditions as $condition) {
@@ -74,7 +75,7 @@ final class ConditionList implements IteratorAggregate, Countable
 	 */
 	public function replaceByPrefix(BackedEnum|string $prefix, ConditionInterface ...$conditions): void
 	{
-		$normalized = TagSet::normalizeTag($prefix);
+		$normalized = QueryTags::normalizeTag($prefix);
 		$this->removeByPrefix($normalized);
 
 		foreach ($conditions as $condition) {
@@ -112,9 +113,10 @@ final class ConditionList implements IteratorAggregate, Countable
 			return;
 		}
 
+		$normalized = array_map(QueryTags::normalizeTag(...), $prefixes);
 		$this->entries = array_values(array_filter(
 			$this->entries,
-			static fn (ConditionItem $entry): bool => ! $entry->getTagSet()->hasAnyPrefix(...$prefixes),
+			static fn (ConditionItem $entry): bool => ! QueryTags::hasAnyPrefix($entry->getTagSet(), ...$normalized),
 		));
 	}
 
@@ -142,8 +144,10 @@ final class ConditionList implements IteratorAggregate, Countable
 
 	public function hasPrefix(BackedEnum|string $prefix): bool
 	{
+		$normalized = QueryTags::normalizeTag($prefix);
+
 		foreach ($this->entries as $entry) {
-			if ($entry->hasTagPrefix($prefix)) {
+			if (QueryTags::hasPrefix($entry->getTagSet(), $normalized)) {
 				return true;
 			}
 		}
@@ -202,10 +206,11 @@ final class ConditionList implements IteratorAggregate, Countable
 	 */
 	public function getByPrefix(BackedEnum|string $prefix): array
 	{
+		$normalized = QueryTags::normalizeTag($prefix);
 		$matched = [];
 
 		foreach ($this->entries as $entry) {
-			if ($entry->hasTagPrefix($prefix)) {
+			if (QueryTags::hasPrefix($entry->getTagSet(), $normalized)) {
 				$matched[] = $entry->getCondition();
 			}
 		}
@@ -218,9 +223,11 @@ final class ConditionList implements IteratorAggregate, Countable
 	 */
 	public function getItemsByPrefix(BackedEnum|string $prefix): array
 	{
+		$normalized = QueryTags::normalizeTag($prefix);
+
 		return array_values(array_filter(
 			$this->entries,
-			static fn (ConditionItem $entry): bool => $entry->hasTagPrefix($prefix),
+			static fn (ConditionItem $entry): bool => QueryTags::hasPrefix($entry->getTagSet(), $normalized),
 		));
 	}
 

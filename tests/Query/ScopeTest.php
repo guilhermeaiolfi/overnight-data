@@ -68,8 +68,14 @@ final class ScopeTest extends TestCase
 
 	public function testScopeRejectsInvalidNames(): void
 	{
-		$this->expectException(InvalidArgumentException::class);
-		new Scope('scope.*', static fn (FieldSourceInterface $source) => x()->isNull($source->field('deletedAt')));
+		foreach (['', '   ', 'scope.*', '.scope', 'scope.', 'scope..soft_delete'] as $invalid) {
+			try {
+				new Scope($invalid, static fn (FieldSourceInterface $source) => x()->isNull($source->field('deletedAt')));
+				self::fail(sprintf('Expected InvalidArgumentException for scope name "%s".', $invalid));
+			} catch (InvalidArgumentException) {
+				$this->addToAssertionCount(1);
+			}
+		}
 	}
 
 	public function testExactAndWildcardExclusionsPreserveRequiredScopes(): void

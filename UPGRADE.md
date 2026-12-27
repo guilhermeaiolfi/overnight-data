@@ -1,5 +1,15 @@
 # Upgrade Notes
 
+## Consolidated `TagSet` and `QueryTags`
+
+`ON\Data\Query\Tag\TagSet` has been removed. Both `ON\Data\Query` and `ON\Data\ORM` now use `ON\Database\Query\Tag\TagSet` as the single immutable tag value object, and `WhereArguments` no longer converts between two `TagSet` types. `ON\Data\Query\Condition\ConditionTag` and `ON\Data\Query\Selection\SelectionTag` remain unchanged in their logical namespaces.
+
+- Replace imports of `ON\Data\Query\Tag\TagSet` with `ON\Database\Query\Tag\TagSet` for values and type hints.
+- Use `ON\Data\Query\Tag\QueryTags` for logical-query validation and immutable set operations not defined on `ON\Database\Query\Tag\TagSet`: `QueryTags::of()`, `normalizeTag()`, `matchesPrefix()`, `hasPrefix()`, `hasAnyPrefix()`, `withAdded()`, `without()`, `withoutPrefix()`, and `equals()`.
+- On `TagSet`, inspection methods are `hasTag()`, `hasAnyTag()`, and `hasAllTags()` (replacing `has()`, `hasAny()`, and `hasAll()`). Calling `hasAllTags()` with zero arguments returns `false` across both `TagSet` and logical `ConditionItem` / `SelectionItem`.
+- Logical query prefix operations (`QueryTags::hasPrefix()`, `withoutPrefix()`, and `SelectQuery` / `RelationRef` / `Join` / `ConditionList` / `SelectionList` prefix methods) continue to match `.` boundaries only and reject empty dot segments (even on pre-built `TagSet` instances). ORM commands, `ChangeSet`, and `SelectTranslator` policy enforcement continue to use `ON\Database\Query\Tag\TagSet::hasPrefix()`, which matches both `.` and `:` boundaries (keeping `policy:xyz` mandatory).
+- `SelectTranslator::translateBulk()` now returns `'tags' => TagSet` directly on direct-mode condition entries instead of `list<string>`.
+
 ## Contextual record reads and value semantics
 
 Use `$record->read('images', $dto)` for a tracked selection and `$record->get('id')` for a canonical field on its owning record. Review [contextual reads](docs/read-write.md#reading-through-a-representation) before using selected values across projections. Custom field types must convert mutable input into immutable canonical values, including nested elements. The built-in `json` field normalizes decoded objects and arrays into detached JSON values. The `text` field accepts scalars, null and stringable objects, converting the latter to strings. Use a dedicated field type for other structured values. Store rollback now restores attachments created inside nested reads.

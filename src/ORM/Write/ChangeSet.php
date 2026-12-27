@@ -26,7 +26,7 @@ use UnitEnum;
  * 2/5 — ChangeSet
  *
  * Pacote de intenção sobre um Record (individual) ou CollectionInterface (conjunto).
- * Usa diretamente ON\Data\Query\Condition\ConditionList com tags e metadados nativos.
+ * Usa diretamente ON\Database\Query\Condition\ConditionList com tags e metadados nativos.
  *
  * - Fluente durante construção; congelado via freeze() ao entrar no Planning/schedule().
  * - Congelamento isola a lista interna mesmo se o chamador reteve referência anterior a conditions().

@@ -4,13 +4,18 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\ORM\Execution;
 
+use InvalidArgumentException;
 use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Definitions;
 use ON\Data\Mapper\ConversionGateway;
+use ON\Data\ORM\Hook\CommandHook;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\ORM\Persistence\SessionAccess;
+use ON\Data\ORM\Planning\Command;
+use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\ORM\Write\FieldRef;
+use ON\Data\Query\Condition\ConditionTag;
 use ON\Data\Query\FieldSourceInterface;
 use ON\Data\Query\JoinType;
 use ON\Data\Query\Scope\Scope;
@@ -23,6 +28,7 @@ use ON\Database\Query\Condition\ComparisonCondition;
 use ON\Database\Query\Condition\ConditionList;
 use ON\Database\Query\Expr;
 use ON\Database\Query\Expression\ColumnExpr;
+use ON\Database\Query\Tag\TagSet;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
@@ -151,6 +157,84 @@ final class BulkWriteFilterTest extends TestCase
 
 		self::assertTrue($this->session->flush());
 		self::assertSame([['id' => 2]], $this->database->fetchAll('SELECT id FROM posts'));
+	}
+
+	public function testOrmPreservesColonPolicyEnforcementAndSharedTagSetAcrossCommandAndChangeSet(): void
+	{
+		$policyTagSet = TagSet::of('policy:tenant');
+
+		$changeSet = ChangeSet::update($this->posts)->set('title', 'Updated');
+		$changeSet->where($changeSet->field('id')->eq(1), tag: $policyTagSet);
+		$fromChangeSet = Command::fromChangeSet($changeSet);
+		self::assertSame($policyTagSet, $fromChangeSet->conditions()->getItems()[0]->getTagSet());
+		self::assertTrue($fromChangeSet->conditions()->hasPrefix(ConditionTag::POLICY));
+
+		$fromChangeSet->conditions()->removeByPrefix(ConditionTag::POLICY);
+
+		try {
+			$fromChangeSet->freeze();
+			self::fail('Expected freeze() to reject removal of policy:tenant from ChangeSet.');
+		} catch (LogicException $e) {
+			self::assertStringContainsString('Mandatory policy or structural condition was removed', $e->getMessage());
+		}
+
+		$direct = ChangeSet::update($this->posts)->set('title', 'Updated');
+		$direct->where($direct->field('title')->eq('Draft'), 'filter.explicit');
+		$command = Command::fromChangeSet($direct);
+		$command->where($command->field('id')->eq(1), tag: 'policy:tenant');
+		self::assertTrue($command->conditions()->hasPrefix(ConditionTag::POLICY));
+		$command->conditions()->removeByTag('policy:*');
+
+		$this->expectException(LogicException::class);
+		$this->expectExceptionMessage('Mandatory policy or structural condition was removed');
+		$command->freeze();
+	}
+
+	#[TestWith([false])]
+	#[TestWith([true])]
+	public function testLogicalQueryColonPolicyTagRemainsMandatoryInBulkCommands(bool $joined): void
+	{
+		$session = new Session($this->database);
+		$query = $session->query($this->posts);
+		if ($joined) {
+			$other = $query->join($this->posts, JoinType::INNER, 'other');
+			$other->on($other->field('id')->eq($query->field('id')));
+		}
+
+		$policyTagSet = TagSet::of('policy:tenant');
+		$query->whereTagged($policyTagSet, $query->field('id')->eq(1));
+
+		// On logical SelectQuery, ':' is not a prefix boundary (dot-only semantics).
+		self::assertFalse($query->hasConditionPrefix(ConditionTag::POLICY));
+		self::assertTrue($query->hasConditionTag('policy:*'));
+
+		// Once translated into ORM bulk commands, ON\Database TagSet::hasPrefix() enforces policy:tenant.
+		$session->on(CommandHook::Enrich, static function (Command $command): void {
+			self::assertTrue($command->conditions()->hasPrefix(ConditionTag::POLICY));
+			$command->conditions()->removeByPrefix(ConditionTag::POLICY);
+		});
+
+		$session->bulk($query)->update(['title' => 'Bypassed']);
+
+		$this->expectException(LogicException::class);
+		$this->expectExceptionMessage('Mandatory policy or structural condition was removed');
+		$session->flush();
+	}
+
+	public function testBulkBuilderOverLogicalQueryAcceptsSharedTagSetAndRejectsEmptyDotSegments(): void
+	{
+		$session = new Session($this->database);
+		$query = $session->query($this->posts);
+		$sharedTagSet = TagSet::of('filter.draft');
+		$bulk = $session->bulk($query);
+		$bulk->where($query->field('title')->eq('Draft'), $sharedTagSet)->update(['title' => 'Published']);
+
+		self::assertTrue($session->flush());
+		self::assertSame([['title' => 'Published'], ['title' => 'Published']], $this->database->fetchAll('SELECT title FROM posts ORDER BY id'));
+
+		$invalidQuery = $session->query($this->posts);
+		$this->expectException(InvalidArgumentException::class);
+		$session->bulk($invalidQuery)->where($invalidQuery->field('id')->eq(1), TagSet::of('.invalid'));
 	}
 
 	private function query(bool $joined): SelectQuery

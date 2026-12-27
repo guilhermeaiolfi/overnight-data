@@ -15,11 +15,12 @@ use ON\Data\Query\Expression\ValueExpressionInterface;
 use ON\Data\Query\QuerySourceInterface;
 use function ON\Data\Query\scalarInputs;
 use ON\Data\Query\SourceMap;
+use ON\Data\Query\Tag\QueryTags;
 use ON\Data\Query\Tag\TaggableItemTrait;
-use ON\Data\Query\Tag\TagSet;
 use ON\Data\Schema\ComputedNode;
 use ON\Data\Schema\ObjectSelection;
 use ON\Data\Schema\ProjectionSelection;
+use ON\Database\Query\Tag\TagSet;
 
 final readonly class SelectionItem
 {
@@ -40,7 +41,7 @@ final readonly class SelectionItem
 		private array $meta = [],
 	) {
 		$this->tags = $tags !== null
-			? TagSet::of($tags)
+			? QueryTags::of($tags)
 			: TagSet::of($default ? SelectionTag::DEFAULT : SelectionTag::USER);
 
 		try {
@@ -140,27 +141,27 @@ final readonly class SelectionItem
 	 */
 	public function withAddedTags(BackedEnum|string|array|TagSet $tags): self
 	{
-		return new self($this->expression, tags: $this->tags->withAdded($tags), meta: $this->meta);
+		return new self($this->expression, tags: QueryTags::withAdded($this->tags, $tags), meta: $this->meta);
 	}
 
 	public function withoutTags(BackedEnum|string ...$patterns): ?self
 	{
-		$remaining = $this->tags->without(...$patterns);
+		$remaining = QueryTags::without($this->tags, ...$patterns);
 		if ($remaining === null) {
 			return null;
 		}
 
-		return $remaining->equals($this->tags) ? $this : new self($this->expression, tags: $remaining, meta: $this->meta);
+		return QueryTags::equals($remaining, $this->tags) ? $this : new self($this->expression, tags: $remaining, meta: $this->meta);
 	}
 
 	public function withoutTagPrefix(BackedEnum|string ...$prefixes): ?self
 	{
-		$remaining = $this->tags->withoutPrefix(...$prefixes);
+		$remaining = QueryTags::withoutPrefix($this->tags, ...$prefixes);
 		if ($remaining === null) {
 			return null;
 		}
 
-		return $remaining->equals($this->tags) ? $this : new self($this->expression, tags: $remaining, meta: $this->meta);
+		return QueryTags::equals($remaining, $this->tags) ? $this : new self($this->expression, tags: $remaining, meta: $this->meta);
 	}
 
 	/**

@@ -36,7 +36,7 @@ use UnitEnum;
  * 3/5 — Command
  *
  * Ação física no armazenamento (INSERT, UPDATE ou DELETE) sobre um Record ou CollectionInterface.
- * Usa diretamente ON\Data\Query\Condition\ConditionList com tags, metadados e operações nativas.
+ * Usa diretamente ON\Database\Query\Condition\ConditionList com tags, metadados e operações nativas.
  *
  * Garantias no freeze():
  * - Rejeita condições de coleção estrangeira (inclusive se injetadas na ConditionList).

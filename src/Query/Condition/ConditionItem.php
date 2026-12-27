@@ -5,8 +5,9 @@ declare(strict_types=1);
 namespace ON\Data\Query\Condition;
 
 use BackedEnum;
+use ON\Data\Query\Tag\QueryTags;
 use ON\Data\Query\Tag\TaggableItemTrait;
-use ON\Data\Query\Tag\TagSet;
+use ON\Database\Query\Tag\TagSet;
 
 final readonly class ConditionItem
 {
@@ -23,7 +24,7 @@ final readonly class ConditionItem
 		BackedEnum|string|array|TagSet $tags = ConditionTag::USER,
 		private array $meta = [],
 	) {
-		$this->tags = TagSet::of($tags);
+		$this->tags = QueryTags::of($tags);
 	}
 
 	public function getCondition(): ConditionInterface
@@ -44,27 +45,27 @@ final readonly class ConditionItem
 	 */
 	public function withAddedTags(BackedEnum|string|array|TagSet $tags): self
 	{
-		return new self($this->condition, $this->tags->withAdded($tags), $this->meta);
+		return new self($this->condition, QueryTags::withAdded($this->tags, $tags), $this->meta);
 	}
 
 	public function withoutTags(BackedEnum|string ...$patterns): ?self
 	{
-		$remaining = $this->tags->without(...$patterns);
+		$remaining = QueryTags::without($this->tags, ...$patterns);
 		if ($remaining === null) {
 			return null;
 		}
 
-		return $remaining->equals($this->tags) ? $this : new self($this->condition, $remaining, $this->meta);
+		return QueryTags::equals($remaining, $this->tags) ? $this : new self($this->condition, $remaining, $this->meta);
 	}
 
 	public function withoutTagPrefix(BackedEnum|string ...$prefixes): ?self
 	{
-		$remaining = $this->tags->withoutPrefix(...$prefixes);
+		$remaining = QueryTags::withoutPrefix($this->tags, ...$prefixes);
 		if ($remaining === null) {
 			return null;
 		}
 
-		return $remaining->equals($this->tags) ? $this : new self($this->condition, $remaining, $this->meta);
+		return QueryTags::equals($remaining, $this->tags) ? $this : new self($this->condition, $remaining, $this->meta);
 	}
 
 	/**

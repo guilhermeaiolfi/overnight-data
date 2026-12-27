@@ -72,7 +72,7 @@ use ON\Database\Query\Expression\WindowExpr;
 use ON\Database\Query\SelectBuilder;
 use ON\Database\Query\Sort\Sort as DbSort;
 use ON\Database\Query\Sort\SortDirection as DbSortDirection;
-use ON\Database\Query\Tag\TagSet as DbTagSet;
+use ON\Database\Query\Tag\TagSet;
 use ON\Database\Schema\SchemaNaming;
 
 /** One instance per translation, including the nested statements and their scopes. */
@@ -113,7 +113,7 @@ final class SelectTranslator
 	 * @param Closure(CollectionInterface, FieldInterface, string): DbColumnExpr $rootField Maps a direct bulk target column.
 	 * @return array{
 	 *     mode: 'direct',
-	 *     conditions: list<array{condition: DbConditionInterface, tags: list<string>, explicit: bool, meta: array<string, mixed>}>,
+	 *     conditions: list<array{condition: DbConditionInterface, tags: TagSet, explicit: bool, meta: array<string, mixed>}>,
 	 *     userConditions: list<DbConditionInterface>,
 	 * }|array{
 	 *     mode: 'subquery',
@@ -167,7 +167,7 @@ final class SelectTranslator
 						}
 						$conditions[] = [
 							'condition' => $condition,
-							'tags' => $item->getTagSet()->all(),
+							'tags' => $item->getTagSet(),
 							'explicit' => $explicit,
 							'meta' => $item->getMeta(),
 						];
@@ -312,7 +312,7 @@ final class SelectTranslator
 				$onConds[] = $this->translateCondition($cond, $sourceTables);
 			}
 			foreach ($scopeContext->activeForSource($join) as $scope) {
-				self::collectPolicyTags([$scope->name], $policyTags);
+				self::collectPolicyTags(TagSet::of($scope->name), $policyTags);
 				$onConds[] = $this->context->withinScope(
 					$join->getCollection(),
 					$scope,
@@ -417,7 +417,7 @@ final class SelectTranslator
 				$translate,
 				$scopeContext->usesRootScopesFor($original),
 			);
-			$tags = $item->getTagSet()->all();
+			$tags = $item->getTagSet();
 			self::collectPolicyTags($tags, $policyTags);
 			if ($scope === null) {
 				$userConditions[] = $condition;
@@ -674,20 +674,15 @@ final class SelectTranslator
 	}
 
 	/**
-	 * @param list<string> $tags
 	 * @param list<string> $policyTags
 	 */
-	private static function collectPolicyTags(array $tags, array &$policyTags): void
+	private static function collectPolicyTags(TagSet $tagSet, array &$policyTags): void
 	{
-		if ($tags === []) {
-			return;
-		}
-		$tagSet = DbTagSet::of($tags);
 		if (! $tagSet->hasTag(ConditionTag::POLICY) && ! $tagSet->hasPrefix(ConditionTag::POLICY)) {
 			return;
 		}
 		foreach ($tagSet->all() as $tag) {
-			$single = DbTagSet::of($tag);
+			$single = TagSet::of($tag);
 			if ($single->hasTag(ConditionTag::POLICY) || $single->hasPrefix(ConditionTag::POLICY)) {
 				$policyTags[] = $tag;
 			}

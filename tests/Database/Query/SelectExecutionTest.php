@@ -33,6 +33,7 @@ use ON\Database\Database;
 use ON\Database\Exception\QueryExecutionException as DatabaseQueryExecutionException;
 use ON\Database\Query\Expr;
 use ON\Database\Query\Expression\ColumnExpr;
+use ON\Database\Query\Tag\TagSet;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
@@ -248,7 +249,8 @@ final class SelectExecutionTest extends TestCase
 		$translated = $translator->translateBulk($direct, $field);
 		self::assertSame('direct', $translated['mode']);
 		self::assertSame([['posts', 'authorId', 'author_id', 'app_posts']], $columns);
-		self::assertSame(['user.filter'], $translated['conditions'][0]['tags']);
+		self::assertInstanceOf(TagSet::class, $translated['conditions'][0]['tags']);
+		self::assertSame(['user.filter'], $translated['conditions'][0]['tags']->all());
 		self::assertSame(['origin' => 'bulk'], $translated['conditions'][0]['meta']);
 		self::assertSame([['id' => 10], ['id' => 11]], $this->database->table('posts')->select()
 			->select(Expr::column('id'))->where(...$translated['userConditions'])->orderBy(Expr::column('id')->asc())->fetchAll());

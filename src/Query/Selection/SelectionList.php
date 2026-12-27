@@ -14,10 +14,11 @@ use ON\Data\Query\Expression\DeferredRef;
 use ON\Data\Query\Expression\StarExpression;
 use ON\Data\Query\Expression\ValueExpressionInterface;
 use ON\Data\Query\SourceMap;
-use ON\Data\Query\Tag\TagSet;
+use ON\Data\Query\Tag\QueryTags;
 use ON\Data\Schema\ComputedNode;
 use ON\Data\Schema\ObjectSelection;
 use ON\Data\Schema\RepresentationSchema;
+use ON\Database\Query\Tag\TagSet;
 use Traversable;
 
 /**
@@ -84,7 +85,7 @@ final class SelectionList implements IteratorAggregate, Countable
 		array $meta = [],
 	): SelectionItem {
 		$resolvedTags = $tags !== null
-			? TagSet::of($tags)
+			? QueryTags::of($tags)
 			: TagSet::of($default ? SelectionTag::DEFAULT : SelectionTag::USER);
 
 		foreach ($this->entries as $index => $entry) {
@@ -124,7 +125,7 @@ final class SelectionList implements IteratorAggregate, Countable
 		BackedEnum|string|array|TagSet $tags = SelectionTag::USER,
 		array $meta = [],
 	): void {
-		$resolvedTags = TagSet::of($tags);
+		$resolvedTags = QueryTags::of($tags);
 		$incomingAliases = [];
 		$incomingExpressions = [];
 		$pendingEntries = $this->entries;
@@ -190,7 +191,8 @@ final class SelectionList implements IteratorAggregate, Countable
 			return;
 		}
 
-		$this->detachTags(static fn (SelectionItem $entry): ?SelectionItem => $entry->withoutTagPrefix(...$prefixes));
+		$normalized = array_map(QueryTags::normalizeTag(...), $prefixes);
+		$this->detachTags(static fn (SelectionItem $entry): ?SelectionItem => $entry->withoutTagPrefix(...$normalized));
 	}
 
 	/**
@@ -224,8 +226,10 @@ final class SelectionList implements IteratorAggregate, Countable
 
 	public function hasPrefix(BackedEnum|string $prefix): bool
 	{
+		$normalized = QueryTags::normalizeTag($prefix);
+
 		foreach ($this->entries as $entry) {
-			if ($entry->hasTagPrefix($prefix)) {
+			if (QueryTags::hasPrefix($entry->getTagSet(), $normalized)) {
 				return true;
 			}
 		}
@@ -249,9 +253,11 @@ final class SelectionList implements IteratorAggregate, Countable
 	 */
 	public function getByPrefix(BackedEnum|string $prefix): array
 	{
+		$normalized = QueryTags::normalizeTag($prefix);
+
 		return array_values(array_filter(
 			$this->entries,
-			static fn (SelectionItem $entry): bool => $entry->hasTagPrefix($prefix),
+			static fn (SelectionItem $entry): bool => QueryTags::hasPrefix($entry->getTagSet(), $normalized),
 		));
 	}
 
@@ -393,17 +399,17 @@ final class SelectionList implements IteratorAggregate, Countable
 		array $meta,
 	): SelectionItem {
 		$currentTags = $entry->getTagSet();
-		if ($entry->isDefault() && ! $incomingTags->has(SelectionTag::DEFAULT)) {
-			$withoutDefault = $currentTags->without(SelectionTag::DEFAULT);
-			$mergedTags = $withoutDefault !== null ? $withoutDefault->withAdded($incomingTags) : $incomingTags;
+		if ($entry->isDefault() && ! $incomingTags->hasTag(SelectionTag::DEFAULT)) {
+			$withoutDefault = QueryTags::without($currentTags, SelectionTag::DEFAULT);
+			$mergedTags = $withoutDefault !== null ? QueryTags::withAdded($withoutDefault, $incomingTags) : $incomingTags;
 			$targetExpression = $expression;
 		} else {
-			$mergedTags = $currentTags->withAdded($incomingTags);
+			$mergedTags = QueryTags::withAdded($currentTags, $incomingTags);
 			$targetExpression = $entry->getExpression();
 		}
 
 		$mergedMeta = array_merge($entry->getMeta(), $meta);
-		if ($mergedTags->equals($currentTags) && $mergedMeta === $entry->getMeta() && $targetExpression === $entry->getExpression()) {
+		if (QueryTags::equals($mergedTags, $currentTags) && $mergedMeta === $entry->getMeta() && $targetExpression === $entry->getExpression()) {
 			return $entry;
 		}
 

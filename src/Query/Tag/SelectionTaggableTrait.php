@@ -6,6 +6,7 @@ namespace ON\Data\Query\Tag;
 
 use BackedEnum;
 use ON\Data\Query\Selection\SelectionTag;
+use ON\Database\Query\Tag\TagSet;
 
 trait SelectionTaggableTrait
 {
@@ -24,12 +25,12 @@ trait SelectionTaggableTrait
 		callable $callback,
 		array $meta = [],
 	): static {
-		$resolvedTags = TagSet::of($tags);
+		$resolvedTags = QueryTags::of($tags);
 		$resolvedMeta = $meta;
 
 		if ($this->selectionTagStack !== []) {
 			$parent = $this->selectionTagStack[array_key_last($this->selectionTagStack)];
-			$resolvedTags = $parent['tags']->withAdded($resolvedTags);
+			$resolvedTags = QueryTags::withAdded($parent['tags'], $resolvedTags);
 			$resolvedMeta = array_merge($parent['meta'], $meta);
 		}
 

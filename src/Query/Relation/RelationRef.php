@@ -34,11 +34,11 @@ use ON\Data\Query\Sort\Sort;
 use ON\Data\Query\SourceMap;
 use ON\Data\Query\Tag\ConditionTaggableTrait;
 use ON\Data\Query\Tag\SelectionTaggableTrait;
-use ON\Data\Query\Tag\TagSet;
 use ON\Data\Schema\ComputedNode;
 use ON\Data\Schema\ObjectSelection;
 use ON\Data\Schema\ProjectionSelection;
 use ON\Data\Schema\RelationLoadKnowledge;
+use ON\Database\Query\Tag\TagSet;
 
 final class RelationRef implements QuerySourceInterface
 {
