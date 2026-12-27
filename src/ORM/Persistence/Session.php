@@ -944,7 +944,11 @@ final class Session implements Hooks, WritableResultHandler
 				}
 			}
 		}
-		$this->representations->attach($dto, new TrackedRepresentation($schema, [$schema->getRepresentedSourceKey() => $record], $baseline));
+		$this->representations->attach(
+			$dto,
+			new TrackedRepresentation($schema, [$schema->getRepresentedSourceKey() => $record], $baseline),
+			array_intersect_key($schema->fieldBindings(), $baseline),
+		);
 	}
 
 	/**

@@ -185,7 +185,13 @@ final class RelationOutputProcessor
 			);
 		}
 
-		return ['public' => $public, 'fetched' => $this->includeSources ? new FetchedRow($values, $relations, coverage: $branch->relationCoverage($record), computed: $computed ?? []) : null];
+		return ['public' => $public, 'fetched' => $this->includeSources ? new FetchedRow(
+			$values,
+			$relations,
+			coverage: $branch->relationCoverage($record),
+			computed: $computed ?? [],
+			fieldBindings: $branch->managed ? FetchedRow::observedBindings($branch->read, $branch->getRepresentationSchema(), $values) : null,
+		) : null];
 	}
 
 	/** Repeated slots share the destination's children. Computations still run per appearance. */

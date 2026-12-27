@@ -73,6 +73,11 @@ final class RecordRead
 		$this->observed[$record] = $seen;
 	}
 
+	public function has(Record $record, string $field): bool
+	{
+		return isset($this->observed[$record][$field]);
+	}
+
 	public function fields(Record $record): array
 	{
 		$fields = $record->fields();

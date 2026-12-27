@@ -45,7 +45,7 @@ final class ProjectionTracker
 	}
 
 	/** Vincula uma TrackedRepresentation (com RepresentationSchema obrigatório) ao DTO. */
-	public function attach(object $dto, TrackedRepresentation $tracked): void
+	public function attach(object $dto, TrackedRepresentation $tracked, ?array $fieldBindings = null, array $computed = []): void
 	{
 		$this->rememberAttachment($dto);
 		$previous = $this->representations[$dto] ?? null;
@@ -53,19 +53,23 @@ final class ProjectionTracker
 			$this->store?->bind($previous->rootRecord(), $dto, null);
 		}
 		$this->installAttachment($dto, $tracked);
-		$this->bindContext($dto, $tracked, []);
-	}
-
-	/** @internal Keep selected identities separate from the DTO's mapped scalar baseline. */
-	public function bindContext(object $dto, TrackedRepresentation $tracked, ?array $computed = null): void
-	{
-		$record = $tracked->rootRecord();
-		$this->store?->bind($record, $dto, [
-			'fields' => $tracked->schema->fieldBindings(),
+		$this->store?->bind($tracked->rootRecord(), $dto, [
+			'fields' => $fieldBindings ?? $tracked->schema->fieldBindings(),
 			'sources' => $tracked->recordsBySourceKey,
-			'values' => $computed ?? $record->context($dto)['values'] ?? [],
+			'values' => $computed,
 			'relations' => $tracked->relationBaselines,
 		]);
+	}
+
+	/** @internal Preserve the original field selection when membership changes. */
+	public function refreshRelations(object $dto, TrackedRepresentation $tracked): void
+	{
+		$record = $tracked->rootRecord();
+		$entry = $record->context($dto);
+		if ($entry !== null && $entry['relations'] !== $tracked->relationBaselines) {
+			$entry['relations'] = $tracked->relationBaselines;
+			$this->store?->bind($record, $dto, $entry);
+		}
 	}
 
 	/** @return iterable<object, TrackedRepresentation> */
@@ -106,7 +110,7 @@ final class ProjectionTracker
 		$tracked = $this->representations[$dto];
 		$this->rememberRelationBaseline($tracked, $relation);
 		$tracked->setRelationBaseline($relation, $coverage, $members, $singular, $filtered, $orderSpec, $relationName, $storesRecords);
-		$this->bindContext($dto, $tracked);
+		$this->refreshRelations($dto, $tracked);
 	}
 
 	/** Exclui a representação de sync/reconciliação automática, preservando a identidade conhecida do Record. */

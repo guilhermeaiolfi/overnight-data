@@ -32,6 +32,7 @@ final class FetchedRow
 		public ?object $object = null,
 		public readonly array $coverage = [],
 		public readonly array $computed = [],
+		public readonly ?array $fieldBindings = null,
 	) {
 		foreach ($relations as $path => $_) {
 			if (! ($coverage[$path] ?? null) instanceof RelationLoadKnowledge) {
@@ -52,7 +53,20 @@ final class FetchedRow
 				: $children?->resolve($read, $related);
 		}
 
-		return new self($records, $relations, $this->object, $this->coverage, $this->computed);
+		return new self($records, $relations, $this->object, $this->coverage, $this->computed, self::observedBindings($read, $schema, $records));
+	}
+
+	/** @internal Restrict the shared schema only for sparse rows. Missing optional sources still project null. */
+	public static function observedBindings(RecordRead $read, RepresentationSchema $schema, array $records): array
+	{
+		$bindings = $schema->fieldBindings();
+		foreach ($bindings as $path => [$key, $field]) {
+			if (isset($records[$key]) && ! $read->has($records[$key], $field)) {
+				unset($bindings[$path]);
+			}
+		}
+
+		return $bindings;
 	}
 
 	/** @return array<int|string, Record> */
@@ -171,7 +185,12 @@ final class FetchedRow
 			}
 		}
 
-		return new self($read === null ? $sources : self::resolveSources($read, $schema, $sources), object: $object, computed: $computed);
+		if ($read === null) {
+			return new self($sources, object: $object, computed: $computed);
+		}
+		$records = self::resolveSources($read, $schema, $sources);
+
+		return new self($records, object: $object, computed: $computed, fieldBindings: self::observedBindings($read, $schema, $records));
 	}
 
 	/** @internal Keep a single value even when several output paths select the same field. */

@@ -13,6 +13,8 @@ use ON\Data\Query\Exception\ObjectExportException;
 use ON\Data\Query\Result\FetchedRow;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Schema\RelationLoadKnowledge;
+use OutOfBoundsException;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 use stdClass;
@@ -94,6 +96,8 @@ final class WritableQueryExportTest extends TestCase
 		self::assertTrue($schema->hasFieldForSource([], 'id'));
 		self::assertTrue($schema->hasFieldForSource([], 'name'));
 		self::assertFalse($schema->hasField('postCount'));
+		self::assertFalse($state->rootRecord()->has('postCount'));
+		self::assertSame(2, $state->rootRecord()->read('postCount', $row));
 
 		self::assertTrue($state->rootRecord()->has('id'));
 		self::assertTrue($state->rootRecord()->has('name'));
@@ -287,6 +291,26 @@ final class WritableQueryExportTest extends TestCase
 
 		self::assertNotNull($session->representations->trackedOf($user));
 		self::assertTrue($session->representations->trackedOf($user)?->schema->hasField('name'));
+	}
+
+	#[TestWith([true])]
+	#[TestWith([false])]
+	public function testPartialInputCannotExposeAnOlderSessionValueThroughTheNewDto(bool $manual): void
+	{
+		$users = $this->makeRegistry()->getCollection('users');
+		$session = SqliteMemoryHarness::create()->database->session();
+		$record = $session->load($users, ['id' => 1, 'name' => 'old']);
+		$dto = (object) ['id' => 1];
+		if ($manual) {
+			$session->load($users, ['id' => 1], $dto);
+		} else {
+			$query = (new SelectQuery($users))->select('id', 'name');
+			$session->track($query, $session->prepare($query), [new FetchedRow(['' => ['id' => 1]], object: $dto)]);
+		}
+		self::assertSame('old', $record->get('name'));
+		self::assertSame(1, $record->read('id', $dto));
+		$this->expectException(OutOfBoundsException::class);
+		$record->read('name', $dto);
 	}
 
 	public function testReusingAnObjectForAnotherFetchedIdentityRollsBackTheRead(): void

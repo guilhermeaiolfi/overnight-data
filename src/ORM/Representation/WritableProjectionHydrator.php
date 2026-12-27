@@ -130,7 +130,7 @@ final readonly class WritableProjectionHydrator
 			fieldBaseline: $baselines,
 			occurrence: $occurrenceSource !== null ? ($recordsBySourceKey[$occurrenceSource->getPathKey()] ?? null) : null,
 		);
-		$this->session->representations->attach($representation, $tracked);
+		$this->session->representations->attach($representation, $tracked, $row?->fieldBindings, $row?->computed ?? []);
 
 		foreach ($schema->getRelations() as $relSchema) {
 			$relPath = $relSchema->getPath();
@@ -205,8 +205,8 @@ final readonly class WritableProjectionHydrator
 			);
 		}
 
-		if ($tracked->relationBaselines !== [] || $row?->computed) {
-			$this->session->representations->bindContext($representation, $tracked, $row?->computed);
+		if ($tracked->relationBaselines !== []) {
+			$this->session->representations->refreshRelations($representation, $tracked);
 		}
 
 		return $tracked;

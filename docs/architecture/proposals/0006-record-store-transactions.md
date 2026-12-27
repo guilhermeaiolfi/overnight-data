@@ -114,6 +114,23 @@ The former `RecordHistory` removed in `b11e3197` stored field snapshots per reco
 
 ## Measurements
 
+### Direct loading on PHP 8.3.13
+
+One local comparison against the archived source at `0dc5f1d5` used the same [shared-row workload](../../../benchmark/shared_rows.php), vendor tree and PHP CLI. Both versions fetched 201 orders and 402 items in five statements. Each time is the median of 21 measured fetches. Each peak is the maximum additional PHP heap during a fetch.
+
+| Result | Previous ms | Direct ms | Previous peak bytes | Direct peak bytes |
+|---|---:|---:|---:|---:|
+| Arrays | 18.84 | 22.08 | 1,362,712 | 2,441,760 |
+| Generic objects | 49.80 | 52.45 | 1,984,312 | 3,062,800 |
+| Detached DTOs | 54.26 | 59.61 | 1,370,104 | 2,448,592 |
+| Writable DTOs | 139.55 | 140.62 | 9,173,072 | 8,989,504 |
+
+Writable latency was close in this run. Detached assembly pays for temporary record identities, indexes and weak selections. This remains a performance cost. [Repeated reads](../../../tests/ORM/Representation/ObservedSelectionTest.php) check that successful and failed loads release DTOs while a session and an earlier selection stay alive.
+
+The current transaction benchmark's `batch` label measures direct ingestion with observation checks. Its `checkpoint` case retains shared-state references. With ten writes against 10,000 existing rows, the local atomic measurement was 0.092 ms and 7.5 KiB. Aborting took 37.75 ms because rollback still rebuilds the indexes.
+
+### Original experiments
+
 The original measurements used revision `e89de733`. Run `php benchmark/record_transactions.php` from the repository root. [The benchmark](../../../benchmark/record_transactions.php) interleaves variants with two warmups and eleven timed samples per variant. Results below use the median of three process medians and largest incremental PHP memory peak on Windows, PHP 8.3.13 CLI. Input setup and verification are excluded. PHP heap peaks are relative to the start of each operation, not process RSS or lifetime allocations. Timings varied between runs. Use these results to choose experiments. They are not regression thresholds.
 
 ### Real store
