@@ -6,12 +6,12 @@ namespace ON\Data\Mapper\Support;
 
 use DateTimeInterface;
 use ON\Data\Definition\DefinitionInterface;
+use function ON\Data\Mapper\map;
 use ON\Data\Mapper\Mapper\ObjectMapperOptions;
 use ON\Data\Mapper\MappingNode;
 use ON\Data\Mapper\Metadata\ListItemTypeExtractorChain;
 use ON\Data\Mapper\Metadata\ListItemTypeExtractorInterface;
 use ON\Data\Mapper\Metadata\ObjectProperties;
-use ON\Data\Mapper\PropertySnapshot;
 use ON\Data\Mapper\Representation\RepresentationInterface;
 use ReflectionNamedType;
 use ReflectionProperty;
@@ -68,7 +68,8 @@ final class BranchTargetInferrer
 				$current = $property->isInitialized($parent) ? $property->getValue($parent) : null;
 			} else {
 				$gateway = $node->getOptions()->getGateway();
-				$current = (new PropertySnapshot($gateway))->read($parent)[$key] ?? null;
+				$mapped = map($parent, gateway: $gateway)->shallow()->to([]);
+				$current = is_array($mapped) ? ($mapped[$key] ?? null) : null;
 			}
 		} else {
 			return null;

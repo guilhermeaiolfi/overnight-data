@@ -6,6 +6,8 @@ namespace ON\Data\ORM\Sync;
 
 use ON\Data\Mapper\PropertySnapshot;
 use ON\Data\ORM\Representation\ProjectionTracker;
+use ON\Data\ORM\Write\EntityRef;
+use ON\Data\ORM\Write\WriteIntent;
 use ON\Data\Record\Record;
 use ON\Data\Schema\RepresentationSchema;
 use RuntimeException;
@@ -51,7 +53,7 @@ final class ReplacementSnapshot
 				}
 			}
 		}
-		if ($paths === [] && ($schema?->hasField($relation) || $schema?->hasExpression($relation))) {
+		if ($paths === [] && $schema?->hasPath($relation)) {
 			return;
 		}
 		$props = $reader->read($dto);
@@ -77,13 +79,24 @@ final class ReplacementSnapshot
 		$after = self::index($items, $tracker, $intents);
 		$removed = [];
 		foreach (array_diff_key($before, $after) as $id => $item) {
-			$record = $tracker->memberIdentity($item, $intents);
+			$record = self::memberIdentity($item, $tracker, $intents);
 			if ($record instanceof Record) {
 				$removed[$id] = $record;
 			}
 		}
 
 		return [array_values(array_diff_key($after, $before)), $removed];
+	}
+
+	/** @internal Resolve a relation member without discovering or admitting a draft. */
+	public static function memberIdentity(object $item, ProjectionTracker $tracker, array $intents): object
+	{
+		if ($item instanceof EntityRef) {
+			return $item->internalRecord();
+		}
+		$intent = $item instanceof WriteIntent ? $item : ($intents[spl_object_id($item)] ?? null);
+
+		return $intent?->hasRecord() ? $intent->internalRecord() : ($tracker->recordOf($item) ?? $item);
 	}
 
 	/** @return array<int, object> */
@@ -94,7 +107,7 @@ final class ReplacementSnapshot
 			if (! is_object($item)) {
 				throw new RuntimeException('Relation members must be objects.');
 			}
-			$members[spl_object_id($tracker->memberIdentity($item, $intents))] = $item;
+			$members[spl_object_id(self::memberIdentity($item, $tracker, $intents))] = $item;
 		}
 
 		return $members;

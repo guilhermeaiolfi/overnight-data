@@ -828,7 +828,7 @@ final class Synchronizer
 			}
 			$tracked = $tracker->trackedOf($item);
 			if ($tracked?->occurrence === null) {
-				$targetOnly[spl_object_id($tracker->memberIdentity($item, $this->pendingObjectIntents))] = true;
+				$targetOnly[spl_object_id(ReplacementSnapshot::memberIdentity($item, $tracker, $this->pendingObjectIntents))] = true;
 
 				continue;
 			}

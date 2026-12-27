@@ -4,16 +4,11 @@ declare(strict_types=1);
 
 namespace ON\Data\ORM\Representation;
 
-use function array_key_exists;
 use function array_values;
-use Closure;
 use function is_object;
 use ON\Data\ORM\Sync\SyncObservation;
-use ON\Data\ORM\Write\EntityRef;
-use ON\Data\ORM\Write\WriteIntent;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
-use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
 use ON\Data\Schema\RepresentationSchema;
 use function spl_object_id;
@@ -30,16 +25,8 @@ final class ProjectionTracker
 	/** @var WeakMap<object, TrackedRepresentation> */
 	private WeakMap $representations;
 
-	/** @var WeakMap<Record, WeakMap<object, true>>|null Built on the first replacement. */
+	/** @var WeakMap<Record, WeakMap<object, true>>|null Built on the first owner lookup. */
 	private ?WeakMap $byOwner = null;
-
-	private ?string $savepointKey = null;
-
-	private ?Closure $createSavepoint = null;
-
-	private ?Closure $absorbSavepoint = null;
-
-	private ?Closure $rollbackSavepoint = null;
 
 	public function __construct(
 		private readonly ?RecordStore $store = null,
@@ -61,7 +48,9 @@ final class ProjectionTracker
 		array $computed = [],
 	): TrackedRepresentation {
 		$tracked = new TrackedRepresentation($schema, $sources, $properties);
-		$this->rememberAttachment($dto);
+		if (($state = $this->activeSavepoint()) !== null && ! isset($state[$dto])) {
+			$state[$dto] = ['prev' => $this->representations[$dto] ?? false];
+		}
 		$previous = $this->representations[$dto] ?? null;
 		if ($previous !== null && $previous->rootRecord() !== $tracked->rootRecord()) {
 			$this->store?->bind($previous->rootRecord(), $dto, null);
@@ -77,49 +66,21 @@ final class ProjectionTracker
 		return $tracked;
 	}
 
-	/** @internal Preserve the original field selection when membership changes. */
-	public function refreshRelations(object $dto, TrackedRepresentation $tracked): void
-	{
-		$record = $tracked->rootRecord();
-		$entry = $record->context($dto);
-		if ($entry !== null && $entry['relations'] !== $tracked->relationBaselines) {
-			$entry['relations'] = $tracked->relationBaselines;
-			$this->store?->bind($record, $dto, $entry);
-		}
-	}
-
 	/**
-	 * @internal Extend one DTO's schema on commit without mutating the shared schema used by other DTOs.
-	 * @param list<FieldNode> $fields
-	 */
-	public function extendSchema(TrackedRepresentation $tracked, array $fields): void
-	{
-		if ($fields === []) {
-			return;
-		}
-		$tracked->schema = $tracked->schema->withAdditionalFields(...$fields);
-		foreach ($fields as $field) {
-			unset($tracked->unselectedBaseline[$field->getPath()]);
-		}
-	}
-
-	/**
-	 * @internal Expose newly confirmed scalar paths through this DTO's contextual read.
+	 * @internal Keep contextual scalar bindings and relation membership aligned with this baseline.
 	 * @param array<string, array{int|string, string}> $fields
 	 */
-	public function refreshFields(object $dto, TrackedRepresentation $tracked, array $fields): void
+	public function syncContext(object $dto, TrackedRepresentation $tracked, array $fields = []): void
 	{
-		if ($fields === []) {
-			return;
-		}
 		$record = $tracked->rootRecord();
 		$entry = $record->context($dto);
 		if ($entry === null) {
 			return;
 		}
-		$updated = $entry['fields'] + $fields;
-		if ($updated !== $entry['fields']) {
-			$entry['fields'] = $updated;
+		$nextFields = $fields === [] ? $entry['fields'] : ($entry['fields'] + $fields);
+		if ($nextFields !== $entry['fields'] || $entry['relations'] !== $tracked->relationBaselines) {
+			$entry['fields'] = $nextFields;
+			$entry['relations'] = $tracked->relationBaselines;
 			$this->store?->bind($record, $dto, $entry);
 		}
 	}
@@ -164,7 +125,11 @@ final class ProjectionTracker
 		array $mappedItems = [],
 	): void {
 		$tracked = $this->representations[$dto];
-		$this->rememberRelationBaseline($tracked, $relation);
+		if (($state = $this->activeSavepoint()) !== null) {
+			$saved = $state[$tracked] ?? [];
+			$saved['relations'][$relation] ??= $tracked->relationBaselines[$relation] ?? false;
+			$state[$tracked] = $saved;
+		}
 		$entry = [
 			'coverage' => $coverage,
 			'members' => array_values($members),
@@ -186,19 +151,22 @@ final class ProjectionTracker
 			$entry['occurrences'] = $this->occurrencesOf($mappedItems);
 		}
 		$tracked->relationBaselines[$relation] = $entry;
-		$this->refreshRelations($dto, $tracked);
+		$this->syncContext($dto, $tracked);
 	}
 
 	/** Exclui a representação de sync/reconciliação automática, preservando a identidade conhecida do Record. */
 	public function ignore(object $dto): void
 	{
-		if (isset($this->representations[$dto])) {
-			$tracked = $this->representations[$dto];
-			if (! $tracked->ignored) {
-				$this->rememberIgnored($tracked);
-				$tracked->ignored = true;
-			}
+		$tracked = $this->representations[$dto] ?? null;
+		if ($tracked === null || $tracked->ignored) {
+			return;
 		}
+		if (($state = $this->activeSavepoint()) !== null) {
+			$saved = $state[$tracked] ?? [];
+			$saved['ignored'] ??= $tracked->ignored;
+			$state[$tracked] = $saved;
+		}
+		$tracked->ignored = true;
 	}
 
 	private function installAttachment(object $dto, ?TrackedRepresentation $tracked): void
@@ -219,115 +187,52 @@ final class ProjectionTracker
 		}
 	}
 
-	private function rememberAttachment(object $dto): void
-	{
-		$state = $this->activeSavepoint();
-		if ($state === null || isset($state->attachments[$dto])) {
-			return;
-		}
-		$state->attachments[$dto] = $this->representations[$dto] ?? false;
-	}
-
-	private function rememberRelationBaseline(TrackedRepresentation $tracked, string $relation): void
-	{
-		$state = $this->activeSavepoint();
-		if ($state === null) {
-			return;
-		}
-		$state->relationBaselines ??= new WeakMap();
-		$recorded = $state->relationBaselines[$tracked] ?? [];
-		if (array_key_exists($relation, $recorded)) {
-			return;
-		}
-		$recorded[$relation] = array_key_exists($relation, $tracked->relationBaselines)
-			? $tracked->relationBaselines[$relation]
-			: false;
-		$state->relationBaselines[$tracked] = $recorded;
-	}
-
-	private function rememberIgnored(TrackedRepresentation $tracked): void
-	{
-		$state = $this->activeSavepoint();
-		if ($state === null) {
-			return;
-		}
-		$state->ignored ??= new WeakMap();
-		if (isset($state->ignored[$tracked])) {
-			return;
-		}
-		$state->ignored[$tracked] = $tracked->ignored;
-	}
-
-	private function activeSavepoint(): ?object
+	/** @return WeakMap<object, array<string, mixed>>|null */
+	private function activeSavepoint(): ?WeakMap
 	{
 		if ($this->store === null || ! $this->store->inAtomic()) {
 			return null;
 		}
-		$this->savepointKey ??= 'projection:' . spl_object_id($this);
-		$this->createSavepoint ??= static fn (): object => new class () {
-			/** @var WeakMap<object, TrackedRepresentation|false> */
-			public WeakMap $attachments;
-
-			/** @var WeakMap<TrackedRepresentation, array<string, mixed>>|null */
-			public ?WeakMap $relationBaselines = null;
-
-			/** @var WeakMap<TrackedRepresentation, bool>|null */
-			public ?WeakMap $ignored = null;
-
-			public function __construct()
-			{
-				$this->attachments = new WeakMap();
-			}
-		};
-		$this->absorbSavepoint ??= static function (object $parent, object $child): void {
-			foreach ($child->attachments as $dto => $previous) {
-				if (! isset($parent->attachments[$dto])) {
-					$parent->attachments[$dto] = $previous;
-				}
-			}
-			if ($child->relationBaselines !== null) {
-				$parent->relationBaselines ??= new WeakMap();
-				foreach ($child->relationBaselines as $tracked => $baselines) {
-					$existing = $parent->relationBaselines[$tracked] ?? [];
-					$parent->relationBaselines[$tracked] = $existing + $baselines;
-				}
-			}
-			if ($child->ignored !== null) {
-				$parent->ignored ??= new WeakMap();
-				foreach ($child->ignored as $tracked => $previous) {
-					if (! isset($parent->ignored[$tracked])) {
-						$parent->ignored[$tracked] = $previous;
-					}
-				}
-			}
-		};
-		$this->rollbackSavepoint ??= function (object $state): void {
-			if ($state->relationBaselines !== null) {
-				foreach ($state->relationBaselines as $tracked => $baselines) {
-					foreach ($baselines as $relation => $previous) {
-						if ($previous === false) {
-							unset($tracked->relationBaselines[$relation]);
-						} else {
-							$tracked->relationBaselines[$relation] = $previous;
-						}
-					}
-				}
-			}
-			if ($state->ignored !== null) {
-				foreach ($state->ignored as $tracked => $previous) {
-					$tracked->ignored = $previous;
-				}
-			}
-			foreach ($state->attachments as $dto => $previous) {
-				$this->installAttachment($dto, $previous === false ? null : $previous);
-			}
-		};
 
 		return $this->store->savepoint(
-			$this->savepointKey,
-			$this->createSavepoint,
-			$this->absorbSavepoint,
-			$this->rollbackSavepoint,
+			'projection:' . spl_object_id($this),
+			static fn (): WeakMap => new WeakMap(),
+			static function (WeakMap $parent, WeakMap $child): void {
+				foreach ($child as $key => $entry) {
+					$existing = $parent[$key] ?? [];
+					if (isset($entry['prev']) && ! isset($existing['prev'])) {
+						$existing['prev'] = $entry['prev'];
+					}
+					if (isset($entry['ignored']) && ! isset($existing['ignored'])) {
+						$existing['ignored'] = $entry['ignored'];
+					}
+					if (isset($entry['relations'])) {
+						$existing['relations'] = ($existing['relations'] ?? []) + $entry['relations'];
+					}
+					$parent[$key] = $existing;
+				}
+			},
+			function (WeakMap $state): void {
+				foreach ($state as $key => $entry) {
+					if (isset($entry['relations'])) {
+						assert($key instanceof TrackedRepresentation);
+						foreach ($entry['relations'] as $relation => $previous) {
+							if ($previous === false) {
+								unset($key->relationBaselines[$relation]);
+							} else {
+								$key->relationBaselines[$relation] = $previous;
+							}
+						}
+					}
+					if (isset($entry['ignored'])) {
+						assert($key instanceof TrackedRepresentation);
+						$key->ignored = $entry['ignored'];
+					}
+					if (isset($entry['prev'])) {
+						$this->installAttachment($key, $entry['prev'] === false ? null : $entry['prev']);
+					}
+				}
+			},
 		);
 	}
 
@@ -348,17 +253,6 @@ final class ProjectionTracker
 	public function recordOf(object $dto): ?Record
 	{
 		return isset($this->representations[$dto]) ? $this->representations[$dto]->rootRecord() : null;
-	}
-
-	/** @internal Resolve a relation member without discovering or admitting a draft. */
-	public function memberIdentity(object $item, array $intents): object
-	{
-		if ($item instanceof EntityRef) {
-			return $item->internalRecord();
-		}
-		$intent = $item instanceof WriteIntent ? $item : ($intents[spl_object_id($item)] ?? null);
-
-		return $intent?->hasRecord() ? $intent->internalRecord() : ($this->recordOf($item) ?? $item);
 	}
 
 	public function trackedOf(object $dto): ?TrackedRepresentation

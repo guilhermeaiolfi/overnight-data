@@ -74,7 +74,7 @@ final class Reconciler
 			$props = $reader->read($dto, $schema->getGroupedFieldPaths());
 			$tracked = $representations->attach($dto, $schema, [$schema->getRepresentedSourceKey() => $rec], $props, []);
 			$boundFields = $this->reconcileScalars($dto, $tracked, $reader, null, $evidence, $issues);
-			$representations->refreshFields($dto, $tracked, $boundFields);
+			$representations->syncContext($dto, $tracked, $boundFields);
 			$createdDtoIds[spl_object_id($dto)] = true;
 		}
 
@@ -89,6 +89,7 @@ final class Reconciler
 				continue;
 			}
 
+			$boundFields = [];
 			if ($reconcileScalars) {
 				$publishedExtensions = [];
 				foreach ($evidence->extendedFields($dto) as $field) {
@@ -97,29 +98,25 @@ final class Reconciler
 						$publishedExtensions[] = $field;
 					}
 				}
-				if ($publishedExtensions !== []) {
-					$representations->extendSchema($tracked, $publishedExtensions);
-				}
+				$tracked->extendSchema(...$publishedExtensions);
 				$boundFields = $this->reconcileScalars($dto, $tracked, $reader, $publication->fields, $evidence, $issues);
-				$representations->refreshFields($dto, $tracked, $boundFields);
 			}
 
-			if (! $reconcileRelations) {
-				continue;
+			if ($reconcileRelations) {
+				$this->reconcileRelations(
+					$dto,
+					$tracked,
+					$reader->read($dto),
+					$reader,
+					$representations,
+					$records,
+					$publication->unlinks,
+					$evidence,
+					$issues,
+				);
 			}
 
-			$this->reconcileRelations(
-				$dto,
-				$tracked,
-				$reader->read($dto),
-				$reader,
-				$representations,
-				$records,
-				$publication->unlinks,
-				$evidence,
-				$issues,
-			);
-			$representations->refreshRelations($dto, $tracked);
+			$representations->syncContext($dto, $tracked, $boundFields);
 		}
 
 		return new ReconciliationReport($issues);

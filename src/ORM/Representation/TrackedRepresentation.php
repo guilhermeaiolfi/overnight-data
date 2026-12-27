@@ -90,6 +90,18 @@ final class TrackedRepresentation
 		return $this->recordsBySourceKey[$sourceKey] ?? null;
 	}
 
+	/** @internal Extend this DTO's schema on commit without mutating the shared schema used by other DTOs. */
+	public function extendSchema(FieldNode ...$fields): void
+	{
+		if ($fields === []) {
+			return;
+		}
+		$this->schema = $this->schema->withAdditionalFields(...$fields);
+		foreach ($fields as $field) {
+			unset($this->unselectedBaseline[$field->getPath()]);
+		}
+	}
+
 	/** @param array<int, array<string, mixed>> $fields */
 	public function hasPublishedSource(array $fields): bool
 	{
