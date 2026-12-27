@@ -11,7 +11,6 @@ use ON\Data\Query\Exception\LoadRuntimeException;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordRead;
-use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RepresentationSchema;
 use RuntimeException;
 use stdClass;
@@ -308,17 +307,6 @@ abstract class LoadBranch
 		return $this->children;
 	}
 
-	/** @return array<string, RelationLoadKnowledge> Includes selected relations with no matching children. */
-	public function relationCoverage(Record $owner): array
-	{
-		$coverage = [];
-		foreach ($this->children as $child) {
-			$coverage[$child->selection->getName()] = $child->coverage($owner);
-		}
-
-		return $coverage;
-	}
-
 	protected function register(Record $record): Record
 	{
 		if ($this->contains($record)) {
@@ -423,13 +411,6 @@ abstract class LoadBranch
 		}
 
 		return $hasNull ? null : $values;
-	}
-
-	public function values(Record $record): array
-	{
-		$extras = $record->context($this->context())['extras'] ?? [];
-
-		return $extras === [] ? $this->fields($record) : $this->fields($record) + $extras;
 	}
 
 	public function mergeProjection(Record $record, array $extras, string $key = 'extras'): void

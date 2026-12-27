@@ -15,13 +15,14 @@ use ON\Data\Schema\ObjectNode;
 use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RepresentationSchema;
 use stdClass;
+use Throwable;
 
 /**
  * Binds unified contextual selections onto loaded Records and materializes
  * public arrays exclusively through {@see Record::has()} and {@see Record::get()}.
  *
  * External non-store producers can still request {@see FetchedRow} trees through
- * {@see processRoot()}.
+ * {@see processRoot()}, exported directly from the bound selections.
  *
  * @phpstan-type Placement array{target: Record, identity: string, sources: array<string, Record>, expressions: array}
  * @phpstan-type ChildValue Record|Placement|list<Record|Placement>|null
@@ -30,7 +31,7 @@ use stdClass;
  */
 final class RelationOutputProcessor
 {
-	/** @var array<int, array<int, array<int|string, Record|array<string, mixed>>>> Branch and target to resolved shared sources. */
+	/** @var array<int, array<int, array{array<int|string, Record>, array<string, true>}>> Branch and target to resolved shared sources and omitted field paths. */
 	private array $sharedSources = [];
 
 	/** @var array<int, array<int, true>> Branch and starting record already bound under branch readContext. */
@@ -45,54 +46,73 @@ final class RelationOutputProcessor
 	/** @var array<int, bool> Whether a branch or its descendants contain a ComputedNode. */
 	private array $hasComputed = [];
 
-	private bool $includeSources = false;
-
 	/**
-	 * Bind contextual selections on managed records and stream materialized public rows
-	 * without constructing FetchedRow trees. Caller releases selections after attachment.
+	 * Bind contextual selections for flat managed rows that skipped relation assembly
+	 * and stream materialized public arrays without constructing FetchedRow trees.
 	 *
-	 * @param list<array<string, mixed>>|null $rawRows
+	 * @param list<array<string, mixed>> $rows
 	 * @param list<array{Record, object}> $roots Populated before each row is yielded.
 	 * @return iterable<int, array<string, mixed>>
 	 */
-	public function bindRoot(RootLoadBranch $root, ?array $rawRows, array &$roots): iterable
+	public function bindFlat(RootLoadBranch $root, RepresentationSchema $schema, array $rows, array &$roots): iterable
 	{
-		$this->includeSources = true;
-		$schema = $root->getRepresentationSchema();
+		$read = $root->read;
+		$representedKey = $schema->getRepresentedSourceKey();
+		$defaultCtx = $root->readContext();
 
 		try {
-			foreach ($rawRows ?? $root->getRecords() as $item) {
-				$isRaw = is_array($item);
-				$record = $item;
-				if ($isRaw) {
-					[$fields, $extras] = $root->getFetchMapping()->splitValues($root, $root->extractRow($item));
-					$record = $root->read->add($root->getCollection(), $fields);
-					if ($extras !== []) {
-						$record->setContext($root->context(), ['extras' => $extras]);
-					}
+			foreach ($rows as $row) {
+				[$sources, $computed] = FetchedRow::extractFlat($schema, $row);
+				$records = FetchedRow::resolveSources($read, $schema, $sources);
+				$record = $records[$representedKey];
+				$entry = [
+					'fields' => FetchedRow::observedBindings($read, $schema, $records),
+					'sources' => $records,
+				];
+				if ($computed !== []) {
+					$entry['values'] = $computed;
 				}
-				[$start, $ctx] = $this->bindLevelRecord($root, $record, projectScalars: true, promotionParent: 'root', forceOwnContext: $isRaw);
-				$roots[] = [$start, $ctx];
 
-				yield $this->materialize($schema, $start, $ctx);
+				$ctx = $defaultCtx;
+				$existing = $record->context($ctx);
+				if ($existing !== null && $existing !== $entry) {
+					$ctx = new stdClass();
+				}
+				$record->setContext($ctx, $entry);
+				$roots[] = [$record, $ctx];
+
+				yield $this->materialize($schema, $record, $ctx);
 			}
-		} finally {
-			$this->sharedSources = $this->bound = $this->materialized = $this->cacheableContexts = $this->hasComputed = [];
+		} catch (Throwable $failure) {
+			$root->releaseSelections();
+
+			throw $failure;
 		}
 	}
 
 	/**
+	 * Bind contextual selections on loaded records and stream materialized public rows.
+	 *
+	 * - Managed reads pass `$roots` and keep selections alive until the caller releases them after attach().
+	 * - Detached reads omit `$roots` and release temporary selections as rows stream and on exit.
+	 * - External non-store writable handlers pass `$fetched` to export FetchedRow trees from the bound selections.
+	 *
 	 * Flat joins retain every raw row. With relation attachments the loaders
 	 * have already folded the rows into ordered root records.
 	 *
 	 * @param list<array<string, mixed>>|null $rawRows
-	 * @param list<FetchedRow>|null $fetched
+	 * @param list<FetchedRow>|null $fetched Populated before each row is yielded when requested.
+	 * @param list<array{Record, object}>|null $roots Populated before each row is yielded when requested.
 	 * @return iterable<int, array<string, mixed>>
 	 */
-	public function processRoot(RootLoadBranch $root, ?array $rawRows, ?array &$fetched): iterable
-	{
-		$this->includeSources = $fetched !== null;
+	public function processRoot(
+		RootLoadBranch $root,
+		?array $rawRows,
+		?array &$fetched = null,
+		?array &$roots = null,
+	): iterable {
 		$schema = $root->getRepresentationSchema();
+		$release = $roots === null;
 
 		try {
 			foreach ($rawRows ?? $root->getRecords() as $item) {
@@ -103,24 +123,35 @@ final class RelationOutputProcessor
 					$record = $root->read->add($root->getCollection(), $fields);
 					if ($extras !== []) {
 						$record->setContext($root->context(), ['extras' => $extras]);
+					} elseif ($record->context($root->context()) !== null) {
+						$record->setContext($root->context(), null);
 					}
 				}
-				if ($fetched !== null) {
-					$row = $this->projectExternalLevelRecord($root, $record, projectScalars: true, promotionParent: 'root');
-					$fetched[] = $row['fetched'];
 
-					yield $row['public'];
-				} else {
-					[$start, $ctx] = $this->bindLevelRecord($root, $record, projectScalars: true, promotionParent: 'root', forceOwnContext: $isRaw);
-					$public = $this->materialize($schema, $start, $ctx);
-					$this->releaseDetachedContexts($start, $ctx);
-
-					yield $public;
+				[$start, $ctx] = $this->bindLevelRecord($root, $record, projectScalars: true, promotionParent: 'root', forceOwnContext: $isRaw);
+				if ($roots !== null) {
+					$roots[] = [$start, $ctx];
 				}
+				if ($fetched !== null) {
+					$fetched[] = $this->exportFetchedRow($root, $start, $ctx);
+				}
+
+				$public = $this->materialize($schema, $start, $ctx);
+				if ($release) {
+					$this->releaseDetachedContexts($start, $ctx);
+				}
+
+				yield $public;
 			}
+		} catch (Throwable $failure) {
+			$release = true;
+
+			throw $failure;
 		} finally {
 			$this->sharedSources = $this->bound = $this->materialized = $this->cacheableContexts = $this->hasComputed = [];
-			$root->releaseSelections();
+			if ($release) {
+				$root->releaseSelections();
+			}
 		}
 	}
 
@@ -175,16 +206,9 @@ final class RelationOutputProcessor
 		}
 
 		foreach ($entry['relations'] ?? [] as $name => $rel) {
-			if ($rel['deferred'] ?? false) {
-				$public[$name] = $record->get($name, $context);
-
-				continue;
-			}
-			$public[$name] = $this->materializeRelation($record, $context, $name, $rel);
-		}
-
-		foreach ($entry['deferred'] ?? [] as $name => $_) {
-			$public[$name] = $record->get($name, $context);
+			$public[$name] = ($rel['deferred'] ?? false)
+				? $record->get($name, $context)
+				: $this->materializeRelation($record, $context, $name, $rel);
 		}
 
 		if ($cacheable) {
@@ -202,6 +226,9 @@ final class RelationOutputProcessor
 		$entry = $record->context($context);
 		$record->setContext($context, null);
 		foreach ($entry['relations'] ?? [] as $rel) {
+			if ($rel['deferred'] ?? false) {
+				continue;
+			}
 			$defaultCtx = $rel['context'];
 			$contexts = $rel['contexts'] ?? null;
 			foreach ($rel['members'] as $index => $child) {
@@ -259,7 +286,6 @@ final class RelationOutputProcessor
 
 		[$fieldBindings, $sources, $computed] = $this->bindScalars($branch, $record, $projectScalars, $occurrence);
 		$relations = [];
-		$deferred = [];
 
 		foreach ($branch->getChildren() as $level) {
 			$child = $level->result;
@@ -268,20 +294,24 @@ final class RelationOutputProcessor
 				$value = $child->members($record);
 				if ($child->selection->getRelationPath()->destination === null) {
 					$computed[$name] = $this->extractDeferredProjection($child, $value);
-					$deferred[$name] = true;
+					$relations[$name] = [
+						'deferred' => true,
+						'singular' => ! $child->returnsMany(),
+						'coverage' => $child->coverage($record),
+					];
 
 					continue;
 				}
-				$relations[$name] = $this->bindVisibleRelation($child, $record, $value);
+				$relations[$name] = $this->bindVisibleRelation($child, $value, $child->returnsMany(), $child->coverage($record));
 
 				continue;
 			}
 
 			$this->mergeBoundPromotions(
+				$branch->getRepresentationSchema(),
 				$fieldBindings,
 				$computed,
 				$relations,
-				$deferred,
 				$this->collectHiddenOutput($child, $child->members($record)),
 				$promotionParent,
 			);
@@ -296,9 +326,6 @@ final class RelationOutputProcessor
 		}
 		if ($relations !== []) {
 			$entry['relations'] = $relations;
-		}
-		if ($deferred !== []) {
-			$entry['deferred'] = $deferred;
 		}
 
 		$ctx = $branchContext;
@@ -337,27 +364,22 @@ final class RelationOutputProcessor
 
 	/**
 	 * @param ChildValue $value
-	 * @return array{members: list<Record>, singular: bool, coverage: RelationLoadKnowledge, context: object, contexts?: list<object>, schema: RepresentationSchema}
+	 * @return array{members: list<Record>, singular: bool, context: object, schema: RepresentationSchema, coverage?: RelationLoadKnowledge, contexts?: list<object>}
 	 */
-	private function bindVisibleRelation(Load $branch, Record $owner, Record|array|null $value, ?bool $forceMany = null): array
-	{
-		$isMany = $forceMany ?? $branch->returnsMany();
+	private function bindVisibleRelation(
+		Load $branch,
+		Record|array|null $value,
+		bool $many,
+		?RelationLoadKnowledge $coverage = null,
+	): array {
 		$defaultCtx = $branch->readContext();
 		$members = [];
 		$contexts = [];
 		$hasCustomContext = false;
 
-		if (is_array($value) && array_is_list($value)) {
-			foreach ($value as $item) {
-				[$childStart, $childCtx] = $this->bindVisibleItem($branch, $item);
-				$members[] = $childStart;
-				$contexts[] = $childCtx;
-				if ($childCtx !== $defaultCtx) {
-					$hasCustomContext = true;
-				}
-			}
-		} elseif ($value !== null) {
-			[$childStart, $childCtx] = $this->bindVisibleItem($branch, $value);
+		$items = is_array($value) && array_is_list($value) ? $value : ($value === null ? [] : [$value]);
+		foreach ($items as $item) {
+			[$childStart, $childCtx] = $this->bindVisibleItem($branch, $item);
 			$members[] = $childStart;
 			$contexts[] = $childCtx;
 			if ($childCtx !== $defaultCtx) {
@@ -367,11 +389,13 @@ final class RelationOutputProcessor
 
 		$entry = [
 			'members' => $members,
-			'singular' => ! $isMany,
-			'coverage' => $branch->coverage($owner),
+			'singular' => ! $many,
 			'context' => $defaultCtx,
 			'schema' => $branch->getRepresentationSchema(),
 		];
+		if ($coverage !== null) {
+			$entry['coverage'] = $coverage;
+		}
 		if ($hasCustomContext) {
 			$entry['contexts'] = $contexts;
 		}
@@ -434,7 +458,9 @@ final class RelationOutputProcessor
 		$representedKey = $schema->getRepresentedSourceKey();
 		$managed = $branch->managed;
 		$share = $managed && $branch instanceof Load;
-		$shared = $share ? ($this->sharedSources[spl_object_id($branch)][spl_object_id($record)] ?? null) : null;
+		$cached = $share ? ($this->sharedSources[spl_object_id($branch)][spl_object_id($record)] ?? null) : null;
+		$shared = $cached[0] ?? null;
+		$omitted = $cached[1] ?? [];
 		$sources = $shared === null ? $links : $links + $shared;
 
 		$fieldBindings = $managed ? [] : ($projectScalars ? $schema->fieldBindings() : []);
@@ -475,6 +501,9 @@ final class RelationOutputProcessor
 			}
 
 			if ($node instanceof FieldNode) {
+				if ($managed && $shared !== null) {
+					continue;
+				}
 				$sourceKey = $node->getSourcePathKey();
 				$fieldName = $node->getFieldName();
 				$sourceRecord = $sources[$sourceKey] ?? ($rawValues[$sourceKey] ?? null);
@@ -486,7 +515,9 @@ final class RelationOutputProcessor
 					continue;
 				}
 				if (! $branch->getFetchMapping()->readValue($branch, $record, $sources, $node, $value)) {
-					if (! $managed && $visible) {
+					if ($managed) {
+						$omitted[$path] = true;
+					} elseif ($visible) {
 						unset($fieldBindings[$path]);
 					}
 
@@ -513,11 +544,14 @@ final class RelationOutputProcessor
 			if ($shared === null) {
 				$resolved = array_diff_key(FetchedRow::resolveSources($branch->read, $schema, $links + $rawValues), $links);
 				if ($share) {
-					$this->sharedSources[spl_object_id($branch)][spl_object_id($record)] = $resolved;
+					$this->sharedSources[spl_object_id($branch)][spl_object_id($record)] = [$resolved, $omitted];
 				}
 				$sources = $links === [] ? $resolved : $links + $resolved;
 			}
 			$fieldBindings = $projectScalars ? FetchedRow::observedBindings($branch->read, $schema, $sources) : [];
+			if ($omitted !== []) {
+				$fieldBindings = array_diff_key($fieldBindings, $omitted);
+			}
 		}
 
 		/** @var array<int|string, Record> $sources */
@@ -528,19 +562,23 @@ final class RelationOutputProcessor
 	 * @param array<string, array{int|string, string}> $fieldBindings
 	 * @param array<string, mixed> $computed
 	 * @param array<string, array<string, mixed>> $relations
-	 * @param array<string, true> $deferred
 	 * @param HiddenPromotions $promotions
 	 */
 	private function mergeBoundPromotions(
+		RepresentationSchema $schema,
 		array $fieldBindings,
 		array &$computed,
 		array &$relations,
-		array &$deferred,
 		array $promotions,
 		string $parentPath,
 	): void {
 		foreach ($promotions as $name => $entry) {
-			if (isset($fieldBindings[$name]) || array_key_exists($name, $computed) || isset($relations[$name])) {
+			if (
+				isset($fieldBindings[$name])
+				|| array_key_exists($name, $computed)
+				|| isset($relations[$name])
+				|| ($schema->getBindings()[$name] ?? null) instanceof ObjectNode
+			) {
 				throw RelationSelectionException::ambiguousPromotion($parentPath, $name);
 			}
 
@@ -549,245 +587,119 @@ final class RelationOutputProcessor
 			$targetBranch = $entry['branch'];
 			if ($targetBranch->selection->getRelationPath()->destination === null) {
 				$computed[$name] = $this->extractDeferredProjection($targetBranch, $value);
-				$deferred[$name] = true;
+				$relations[$name] = [
+					'deferred' => true,
+					'singular' => ! $entry['collection'],
+				];
 
 				continue;
 			}
 
-			$defaultCtx = $targetBranch->readContext();
-			$members = [];
-			$contexts = [];
-			$hasCustomContext = false;
-			if (is_array($value) && array_is_list($value)) {
-				foreach ($value as $item) {
-					[$childStart, $childCtx] = $this->bindVisibleItem($targetBranch, $item);
-					$members[] = $childStart;
-					$contexts[] = $childCtx;
-					if ($childCtx !== $defaultCtx) {
-						$hasCustomContext = true;
+			$relations[$name] = $this->bindVisibleRelation($targetBranch, $value, $entry['collection']);
+		}
+	}
+
+	// ---- External (non-store) FetchedRow export adapter ----
+
+	/**
+	 * Export a logical (or record-backed when managed) FetchedRow tree from
+	 * contextual selections already bound by {@see bindLevelRecord()}.
+	 */
+	private function exportFetchedRow(LoadBranch $branch, Record $start, object $ctx): FetchedRow
+	{
+		$entry = $start->context($ctx) ?? [];
+		$schema = $branch->getRepresentationSchema();
+		$representedKey = $schema->getRepresentedSourceKey();
+		$entrySources = $entry['sources'] ?? [];
+
+		if ($branch->managed) {
+			$sources = $entrySources;
+			$fieldBindings = FetchedRow::observedBindings($branch->read, $schema, $sources);
+			$computed = array_diff_key($entry['values'] ?? [], $entry['relations'] ?? []);
+		} else {
+			$record = $entrySources[$representedKey];
+			$links = [];
+			foreach ($entrySources as $key => $sourceRecord) {
+				if ($key !== $representedKey) {
+					$links[$key] = $branch->fields($sourceRecord);
+				}
+			}
+
+			$values = [];
+			foreach ($schema->getBindings() as $node) {
+				if (! $node instanceof FieldNode || isset($links[$node->getSourcePathKey()])) {
+					continue;
+				}
+				if ($branch->getFetchMapping()->readValue($branch, $record, $entrySources, $node, $value)) {
+					FetchedRow::capture($values, $node, $value);
+				}
+			}
+			$sources = $links === [] ? $values : $links + $values;
+			$fieldBindings = null;
+
+			$computed = [];
+			if (($entry['values'] ?? []) !== []) {
+				$bindings = $schema->getBindings();
+				foreach ($entry['values'] as $path => $value) {
+					$node = $bindings[$path] ?? null;
+					if ($node !== null && ! $node instanceof FieldNode && ! $node instanceof ObjectNode && ! $node instanceof AbstractRelationNode) {
+						$computed[$path] = $value;
 					}
 				}
-			} elseif ($value !== null) {
-				[$childStart, $childCtx] = $this->bindVisibleItem($targetBranch, $value);
-				$members[] = $childStart;
-				$contexts[] = $childCtx;
-				if ($childCtx !== $defaultCtx) {
-					$hasCustomContext = true;
+			}
+		}
+
+		$relations = [];
+		$coverage = [];
+		foreach ($entry['relations'] ?? [] as $name => $rel) {
+			$coverage[$name] = $rel['coverage'] ?? RelationLoadKnowledge::Unknown;
+			if ($rel['deferred'] ?? false) {
+				$relations[$name] = $rel['singular']
+					? null
+					: array_fill(0, count($entry['values'][$name] ?? []), null);
+
+				continue;
+			}
+			$childBranch = $this->findRelationBranch($branch, $name) ?? $branch->child($name);
+			$defaultCtx = $rel['context'];
+			$contexts = $rel['contexts'] ?? null;
+			if ($rel['singular']) {
+				$child = $rel['members'][0] ?? null;
+				$relations[$name] = $child === null
+					? null
+					: $this->exportFetchedRow($childBranch, $child, $contexts[0] ?? $defaultCtx);
+			} else {
+				$children = [];
+				foreach ($rel['members'] as $index => $child) {
+					$children[] = $this->exportFetchedRow($childBranch, $child, $contexts[$index] ?? $defaultCtx);
 				}
+				$relations[$name] = $children;
 			}
-
-			$relEntry = [
-				'members' => $members,
-				'singular' => ! $entry['collection'],
-				'context' => $defaultCtx,
-				'schema' => $targetBranch->getRepresentationSchema(),
-			];
-			if ($hasCustomContext) {
-				$relEntry['contexts'] = $contexts;
-			}
-			$relations[$name] = $relEntry;
-		}
-	}
-
-	// ---- External (non-store) FetchedRow projection path ----
-
-	/**
-	 * @param ChildValue $value
-	 * @return array{mixed, FetchedRow|list<FetchedRow>|null}
-	 */
-	private function buildExternalVisibleOutput(
-		Load $branch,
-		Record|array|null $value,
-	): array {
-		if (is_array($value) && array_is_list($value)) {
-			$public = $fetched = [];
-			foreach ($value as $record) {
-				$row = $this->buildExternalVisibleRecord($branch, $record);
-				$public[] = $row['public'];
-				$fetched[] = $row['fetched'];
-			}
-
-			return [$public, $fetched];
 		}
 
-		if ($value === null) {
-			return [null, null];
-		}
-
-		$row = $this->buildExternalVisibleRecord($branch, $value);
-
-		return [$row['public'], $row['fetched']];
-	}
-
-	/**
-	 * @return array{public: array<string, mixed>, fetched: ?FetchedRow}
-	 */
-	private function buildExternalVisibleRecord(
-		Load $branch,
-		Record|array $item,
-	): array {
-		$record = is_array($item) ? $item['target'] : $item;
-		if (($projection = $record->context($branch->context())['projection'] ?? null) !== null) {
-			return ['public' => $projection, 'fetched' => null];
-		}
-
-		return $this->projectExternalLevelRecord(
-			$branch,
-			$record,
-			projectScalars: $branch->selection->isSelected(),
-			promotionParent: $this->promotionPath($branch),
-			occurrence: is_array($item) ? $item : null,
+		return new FetchedRow(
+			$sources,
+			$relations,
+			coverage: $coverage,
+			computed: $computed,
+			fieldBindings: $fieldBindings,
 		);
 	}
 
-	/**
-	 * @return array{public: array<string, mixed>, fetched: FetchedRow}
-	 */
-	private function projectExternalLevelRecord(
-		LoadBranch $branch,
-		Record $record,
-		bool $projectScalars,
-		string $promotionParent,
-		?array $occurrence = null,
-	): array {
-		[$public, $values, $computed] = $this->projectExternalScalars($branch, $record, $projectScalars, $occurrence);
-		$relations = [];
-
+	private function findRelationBranch(LoadBranch $branch, string $name): ?Load
+	{
 		foreach ($branch->getChildren() as $level) {
 			$child = $level->result;
-			$name = $child->selection->getName();
 			if ($child->selection->isVisible()) {
-				[$public[$name], $childRow] = $this->buildExternalVisibleOutput($child, $child->members($record));
-				$relations[$name] = $childRow;
-
-				continue;
-			}
-
-			$this->mergeExternalPromotions(
-				$public,
-				$relations,
-				$this->collectHiddenOutput($child, $child->members($record)),
-				$promotionParent,
-			);
-		}
-
-		return ['public' => $public, 'fetched' => new FetchedRow(
-			$values,
-			$relations,
-			coverage: $branch->relationCoverage($record),
-			computed: $computed,
-			fieldBindings: $branch->managed ? FetchedRow::observedBindings($branch->read, $branch->getRepresentationSchema(), $values) : null,
-		)];
-	}
-
-	/**
-	 * @return array{array<string, mixed>, array<int|string, Record|array<string, mixed>>, array<string, mixed>}
-	 */
-	private function projectExternalScalars(
-		LoadBranch $branch,
-		Record $record,
-		bool $projectScalars,
-		?array $occurrence,
-	): array {
-		$links = $occurrence['sources'] ?? [];
-		if (! $branch->managed) {
-			foreach ($links as $key => $link) {
-				$links[$key] = $branch->fields($link);
-			}
-		}
-		$share = $branch instanceof Load;
-		$shared = $share ? ($this->sharedSources[spl_object_id($branch)][spl_object_id($record)] ?? null) : null;
-		$sources = $shared === null ? $links : $links + $shared;
-		$public = [];
-		$values = $computed = [];
-		$schema = $branch->getRepresentationSchema();
-		$groups = $schema->getGroupedPaths();
-		if ($branch->managed && $shared === null) {
-			$values[$schema->getRepresentedSourceKey()] = $record;
-		}
-		foreach ($schema->getBindings() as $path => $node) {
-			if ($node instanceof AbstractRelationNode) {
-				continue;
-			}
-			$visible = $projectScalars && ! ($node instanceof FieldNode && $node->isImplicit());
-			$capture = $shared === null && $node instanceof FieldNode && ! isset($links[$node->getSourcePathKey()]);
-			if (! $visible && ! $capture) {
-				continue;
-			}
-
-			if ($occurrence !== null && array_key_exists($path, $occurrence['expressions'])) {
-				$value = $occurrence['expressions'][$path];
-			} elseif ($node instanceof ObjectNode) {
-				$value = [];
-			} elseif ($node instanceof ComputedNode) {
-				$inputs = [];
-				foreach ($node->inputs() as $name) {
-					if (! $branch->readValue($record, $name, $input)) {
-						throw LoadRuntimeException::missingRecordField($name);
-					}
-					$inputs[$name] = $input;
+				if ($child->selection->getName() === $name) {
+					return $child;
 				}
-				$value = $node->evaluate($inputs);
-			} elseif (! $branch->getFetchMapping()->readValue($branch, $record, $sources, $node, $value)) {
-				continue;
+			} elseif (($promoted = $this->findRelationBranch($child, $name)) !== null) {
+				return $promoted;
 			}
-
-			if ($branch->managed && ! $node instanceof FieldNode && ! $node instanceof ObjectNode) {
-				$computed[$path] = $value;
-			}
-			if ($capture && ! (($values[$node->getSourcePathKey()] ?? null) instanceof Record)) {
-				FetchedRow::capture($values, $node, $value);
-			}
-			if (! $visible) {
-				continue;
-			}
-			if (! isset($groups[$path])) {
-				$public[$path] = $value;
-
-				continue;
-			}
-			$group = &$public;
-			foreach ($groups[$path] as $segment) {
-				$group = &$group[$segment];
-			}
-			$group = $value;
-			unset($group);
 		}
 
-		if ($shared === null) {
-			if ($branch->managed) {
-				$values = array_diff_key(FetchedRow::resolveSources($branch->read, $schema, $links + $values), $links);
-			}
-			if ($share) {
-				$this->sharedSources[spl_object_id($branch)][spl_object_id($record)] = $values;
-			}
-			$sources = $links === [] ? $values : $links + $values;
-		}
-
-		return [$public, $sources, $computed];
-	}
-
-	/**
-	 * @param array<string, mixed> $public
-	 * @param array<string, mixed> $relations
-	 * @param HiddenPromotions $promotions
-	 */
-	private function mergeExternalPromotions(
-		array &$public,
-		array &$relations,
-		array $promotions,
-		string $parentPath,
-	): void {
-		foreach ($promotions as $name => $entry) {
-			if (array_key_exists($name, $public)) {
-				throw RelationSelectionException::ambiguousPromotion($parentPath, $name);
-			}
-
-			$items = $entry['items'];
-			$value = $entry['collection'] ? array_values($items) : ($items === [] ? null : reset($items));
-			[$public[$name], $childRow] = $this->buildExternalVisibleOutput($entry['branch'], $value);
-			$relations[$name] = $childRow;
-		}
+		return null;
 	}
 
 	// ---- Shared hidden promotion helpers ----

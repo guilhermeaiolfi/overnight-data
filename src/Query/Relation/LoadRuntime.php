@@ -25,7 +25,6 @@ use ON\Data\Schema\AbstractRelationNode;
 use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RelationNode;
 use ON\Data\Schema\RepresentationSchema;
-use stdClass;
 use Throwable;
 
 /**
@@ -168,15 +167,9 @@ final class LoadRuntime
 	 */
 	public function fetchBound(bool $single, array &$roots): iterable
 	{
-		try {
-			return $this->readBound($single, $roots);
-		} catch (Throwable $failure) {
-			$this->rootBranch->releaseSelections();
+		$fetched = null;
 
-			throw $failure;
-		} finally {
-			$this->clearInputs();
-		}
+		return $this->executeRead($single, $fetched, $roots);
 	}
 
 	/** @internal Release temporary execution contexts after attachment completes. */
@@ -186,112 +179,25 @@ final class LoadRuntime
 	}
 
 	/**
-	 * @param list<array{Record, object}> $roots
-	 * @return iterable<int, array<string, mixed>>
-	 */
-	private function readBound(bool $single, array &$roots): iterable
-	{
-		$this->observationBuffers = [];
-		$assemble = $this->rootQuery->needsRowAssemble();
-		if ($assemble) {
-			$this->prepare();
-		}
-
-		if ($single) {
-			$row = $this->executor->fetchOne($this->rootQuery);
-			$rows = $row === null ? [] : ($assemble ? $this->rowsForFirstRoot($row) : [$row]);
-		} else {
-			$rows = $this->executor->fetchAll($this->rootQuery);
-		}
-
-		if (! $assemble) {
-			return $this->bindFlatRows($rows, $roots);
-		}
-
-		if ($this->rootBranch->getChildren() !== []) {
-			$this->rootBranch->setRows($rows);
-			unset($rows, $row);
-			foreach ($this->rootBranch->getRows() as $rawRow) {
-				[$fields, $extras] = $this->mapping->splitRow($this->rootBranch, $rawRow);
-				$this->rootBranch->ingestRecord($fields, extras: $extras);
-				$this->observeFlatKeys($this->rootBranch, $rawRow);
-			}
-			unset($rawRow);
-			$this->run($this->rootBranch);
-			$this->finalizeObservations();
-
-			return (new RelationOutputProcessor())->bindRoot($this->rootBranch, null, $roots);
-		}
-
-		if ($this->flatKeys !== []) {
-			foreach ($rows as $flatRow) {
-				$this->observeFlatKeys($this->rootBranch, $flatRow);
-			}
-		}
-
-		return (new RelationOutputProcessor())->bindRoot($this->rootBranch, $rows, $roots);
-	}
-
-	/**
-	 * @param list<array<string, mixed>> $rows
-	 * @param list<array{Record, object}> $roots
-	 * @return iterable<int, array<string, mixed>>
-	 */
-	private function bindFlatRows(array $rows, array &$roots): iterable
-	{
-		$schema = $this->schema ?? throw LoadRuntimeException::schemaMissing();
-		$read = $this->read ?? throw LoadRuntimeException::schemaMissing();
-		$representedKey = $schema->getRepresentedSourceKey();
-		$defaultCtx = $this->rootBranch->readContext();
-		$processor = new RelationOutputProcessor();
-
-		foreach ($rows as $row) {
-			$sources = [];
-			foreach ($schema->getSources() as $source) {
-				foreach ($source->getFields() as $field) {
-					$path = $field->getPath();
-					if (array_key_exists($path, $row)) {
-						FetchedRow::capture($sources, $field, $row[$path]);
-					}
-				}
-			}
-			$computed = [];
-			foreach ($schema->getExpressions() as $expression) {
-				$path = $expression->getPath();
-				if (array_key_exists($path, $row)) {
-					$computed[$path] = $row[$path];
-				}
-			}
-
-			$records = FetchedRow::resolveSources($read, $schema, $sources);
-			$record = $records[$representedKey];
-			$entry = [
-				'fields' => FetchedRow::observedBindings($read, $schema, $records),
-				'sources' => $records,
-			];
-			if ($computed !== []) {
-				$entry['values'] = $computed;
-			}
-			$ctx = $defaultCtx;
-			$existing = $record->context($ctx);
-			if ($existing !== null && $existing !== $entry) {
-				$ctx = new stdClass();
-			}
-			$record->setContext($ctx, $entry);
-			$roots[] = [$record, $ctx];
-
-			yield $processor->materialize($schema, $record, $ctx);
-		}
-	}
-
-	/**
 	 * @param list<FetchedRow>|null $fetched Writable callers collect sources before each row is mapped.
 	 * @return iterable<int, array<string, mixed>>
 	 */
 	public function fetchRows(bool $single, ?array &$fetched = null): iterable
 	{
+		$roots = null;
+
+		return $this->executeRead($single, $fetched, $roots);
+	}
+
+	/**
+	 * @param list<FetchedRow>|null $fetched
+	 * @param list<array{Record, object}>|null $roots
+	 * @return iterable<int, array<string, mixed>>
+	 */
+	private function executeRead(bool $single, ?array &$fetched, ?array &$roots): iterable
+	{
 		try {
-			return $this->read($single, $fetched);
+			return $this->read($single, $fetched, $roots);
 		} catch (Throwable $failure) {
 			$this->rootBranch->releaseSelections();
 
@@ -301,7 +207,12 @@ final class LoadRuntime
 		}
 	}
 
-	private function read(bool $single, ?array &$fetched): iterable
+	/**
+	 * @param list<FetchedRow>|null $fetched
+	 * @param list<array{Record, object}>|null $roots
+	 * @return iterable<int, array<string, mixed>>
+	 */
+	private function read(bool $single, ?array &$fetched, ?array &$roots): iterable
 	{
 		$this->observationBuffers = [];
 		$assemble = $this->rootQuery->needsRowAssemble();
@@ -317,6 +228,11 @@ final class LoadRuntime
 		}
 
 		if (! $assemble) {
+			if ($roots !== null) {
+				$schema = $this->schema ?? throw LoadRuntimeException::schemaMissing();
+
+				return (new RelationOutputProcessor())->bindFlat($this->rootBranch, $schema, $rows, $roots);
+			}
 			if ($fetched !== null && $this->schema !== null) {
 				foreach ($rows as $row) {
 					$fetched[] = FetchedRow::fromFlat($this->schema, $row, read: $this->read);
@@ -329,8 +245,9 @@ final class LoadRuntime
 		if ($this->rootBranch->getChildren() !== []) {
 			$this->rootBranch->setRows($rows);
 			unset($rows, $row);
+			$this->loadChildren();
 
-			return $this->assembleRecords($fetched);
+			return (new RelationOutputProcessor())->processRoot($this->rootBranch, null, $fetched, $roots);
 		}
 
 		if ($this->flatKeys !== []) {
@@ -339,10 +256,10 @@ final class LoadRuntime
 			}
 		}
 
-		return (new RelationOutputProcessor())->processRoot($this->rootBranch, $rows, $fetched);
+		return (new RelationOutputProcessor())->processRoot($this->rootBranch, $rows, $fetched, $roots);
 	}
 
-	private function assembleRecords(?array &$fetched = null): iterable
+	private function loadChildren(): void
 	{
 		foreach ($this->rootBranch->getRows() as $row) {
 			[$fields, $extras] = $this->mapping->splitRow($this->rootBranch, $row);
@@ -352,8 +269,6 @@ final class LoadRuntime
 		unset($row);
 		$this->run($this->rootBranch);
 		$this->finalizeObservations();
-
-		return (new RelationOutputProcessor())->processRoot($this->rootBranch, null, $fetched);
 	}
 
 	/**
@@ -500,7 +415,12 @@ final class LoadRuntime
 		try {
 			$this->prepare();
 			$this->rootBranch->setRows($this->executor->fetchAll($this->rootQuery));
-			$rows = $this->assembleRecords();
+			$this->loadChildren();
+			$rows = (new RelationOutputProcessor())->processRoot($this->rootBranch, null);
+		} catch (Throwable $failure) {
+			$this->rootBranch->releaseSelections();
+
+			throw $failure;
 		} finally {
 			$this->clearInputs();
 		}

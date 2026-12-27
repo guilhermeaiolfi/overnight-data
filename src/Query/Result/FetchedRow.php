@@ -167,6 +167,25 @@ final class FetchedRow
 	 */
 	public static function fromFlat(RepresentationSchema $schema, array $row, ?object $object = null, ?RecordRead $read = null): self
 	{
+		[$sources, $computed] = self::extractFlat($schema, $row);
+
+		if ($read === null) {
+			return new self($sources, object: $object, computed: $computed);
+		}
+		$records = self::resolveSources($read, $schema, $sources);
+
+		return new self($records, object: $object, computed: $computed, fieldBindings: self::observedBindings($read, $schema, $records));
+	}
+
+	/**
+	 * Extract logical source fields and expressions from a flat executor row.
+	 *
+	 * @internal
+	 * @param array<string, mixed> $row
+	 * @return array{array<int|string, array<string, mixed>>, array<string, mixed>}
+	 */
+	public static function extractFlat(RepresentationSchema $schema, array $row): array
+	{
 		$sources = [];
 		foreach ($schema->getSources() as $source) {
 			foreach ($source->getFields() as $field) {
@@ -185,12 +204,7 @@ final class FetchedRow
 			}
 		}
 
-		if ($read === null) {
-			return new self($sources, object: $object, computed: $computed);
-		}
-		$records = self::resolveSources($read, $schema, $sources);
-
-		return new self($records, object: $object, computed: $computed, fieldBindings: self::observedBindings($read, $schema, $records));
+		return [$sources, $computed];
 	}
 
 	/** @internal Keep a single value even when several output paths select the same field. */
