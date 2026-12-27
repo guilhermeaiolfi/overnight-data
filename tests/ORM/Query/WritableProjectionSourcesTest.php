@@ -26,7 +26,7 @@ use stdClass;
 use Tests\ON\Data\Smoke\Support\SqliteMemoryHarness;
 use WeakMap;
 
-final class WritableProjectionHydratorTest extends TestCase
+final class WritableProjectionSourcesTest extends TestCase
 {
 	public function testAdoptionChecksEveryAvailablePartOfAnExplicitCompositeKey(): void
 	{

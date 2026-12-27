@@ -48,8 +48,6 @@ final readonly class ProjectionAttacher
 	 */
 	public function attachQuery(RepresentationSchema $schema, array $objects, WeakMap $bindings): void
 	{
-		$schema->assertWritable();
-		($this->bindCollection)($schema->getCollection());
 		$this->records->atomic(function () use ($schema, $objects, $bindings): void {
 			$reader = new PropertySnapshot($this->gateway);
 			foreach ($objects as $object) {
@@ -59,34 +57,14 @@ final readonly class ProjectionAttacher
 	}
 
 	/** Adopt an external representation by identity without confirming its values in the store. */
-	public function adopt(object $dto, RepresentationSchema $schema, ?Key $rootKey = null): TrackedRepresentation
+	public function adopt(object $dto, RepresentationSchema $schema, ?Key $rootKey = null): void
 	{
-		$schema->assertWritable();
-		($this->bindCollection)($schema->getCollection());
-
-		return $this->records->atomic(fn (): TrackedRepresentation => $this->attachGraph(
+		$this->records->atomic(fn () => $this->attachGraph(
 			$dto,
 			$schema,
 			new PropertySnapshot($this->gateway),
 			explicitRootKey: $rootKey,
 		));
-	}
-
-	/** @param array<string, mixed> $row */
-	public function load(CollectionInterface $collection, array $row, object $dto, RepresentationSchema $schema): Record
-	{
-		$schema->assertWritable();
-		if ($schema->getCollection() !== $collection) {
-			throw new InvalidArgumentException(sprintf(
-				"Schema for '%s' cannot attach a record from '%s'.",
-				$schema->getCollectionName(),
-				$collection->getName(),
-			));
-		}
-		$record = $this->records->ingest($collection, $row);
-		$this->attachRecord($dto, $schema, $record, $row);
-
-		return $record;
 	}
 
 	/** @param array<string, mixed> $confirmedRow Confirmed fields on the record; overrides DTO values in the baseline. */
@@ -97,7 +75,6 @@ final readonly class ProjectionAttacher
 		array $confirmedRow = [],
 		?PropertySnapshot $reader = null,
 	): TrackedRepresentation {
-		$schema->assertWritable();
 		$key = $schema->getRepresentedSourceKey();
 		$properties = ($reader ?? new PropertySnapshot($this->gateway))->read($dto, $schema->getGroupedFieldPaths());
 		$fieldBindings = [];

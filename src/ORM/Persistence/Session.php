@@ -250,6 +250,8 @@ final class Session implements Hooks, WritableQuerySession
 		array $objects,
 		WeakMap $bindings,
 	): void {
+		$schema->assertWritable();
+		$this->bindCollection($schema->getCollection());
 		$this->attacher->attachQuery($schema, $objects, $bindings);
 	}
 
@@ -508,6 +510,13 @@ final class Session implements Hooks, WritableQuerySession
 	 */
 	public function load(CollectionInterface $collection, array $row, ?object $dto = null, ?RepresentationSchema $schema = null): Record
 	{
+		if ($dto !== null) {
+			$schema ??= $this->defaultSchemaFor($collection);
+			$schema->assertWritable();
+			if ($schema->getCollection() !== $collection) {
+				throw new InvalidArgumentException("Schema for '{$schema->getCollectionName()}' cannot attach a record from '{$collection->getName()}'.");
+			}
+		}
 		$this->bindCollection($collection);
 		foreach ($row as $name => $_) {
 			if (! $collection->hasField($name)) {
@@ -515,9 +524,12 @@ final class Session implements Hooks, WritableQuerySession
 			}
 		}
 
-		return $dto === null
-			? $this->records->ingest($collection, $row)
-			: $this->attacher->load($collection, $row, $dto, $schema ?? $this->defaultSchemaFor($collection));
+		$record = $this->records->ingest($collection, $row);
+		if ($dto !== null) {
+			$this->attacher->attachRecord($dto, $schema, $record, $row);
+		}
+
+		return $record;
 	}
 
 	/**
