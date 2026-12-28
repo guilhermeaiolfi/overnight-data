@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ON\Data\ORM\Relation\Planning;
 
 use function array_fill_keys;
+use function array_key_exists;
 use function array_keys;
 use function count;
 use ON\Data\Definition\Relation\BelongsToRelation;
@@ -17,13 +18,12 @@ use function ON\Data\ORM\Relation\planForeignKey;
 use function ON\Data\ORM\Relation\relationOwnerCollection;
 use function ON\Data\ORM\Support\collectionFieldRef;
 use ON\Data\ORM\Write\ChangeSet;
-use ON\Data\Record\RecordStore;
 use RuntimeException;
 use function sprintf;
 
 final readonly class BelongsToPlanner implements RelationPlannerInterface
 {
-	public function plan(RelationInterface $relation, RelationMutation $mutation, RecordStore $memory, Attempt $attempt): void
+	public function plan(RelationInterface $relation, RelationMutation $mutation, Attempt $attempt): void
 	{
 		if (! $relation instanceof BelongsToRelation) {
 			throw new RuntimeException('BelongsToPlanner requires BelongsToRelation.');
@@ -47,10 +47,10 @@ final readonly class BelongsToPlanner implements RelationPlannerInterface
 				$cs = ChangeSet::update($child)
 					->set(array_fill_keys(array_keys($fk), null))
 					->expect(ExpectedAffectedRows::zeroOrOne());
+				$childFields = $attempt->fields($child);
 				foreach (array_keys($fk) as $fkCol) {
-					$field = $fkCol;
-					if ($child->has($field) && $child->get($field) !== null) {
-						$cs->where(collectionFieldRef($child->collection, $field)->eq($child->get($field)), 'relation.guard');
+					if (array_key_exists($fkCol, $childFields) && $childFields[$fkCol] !== null) {
+						$cs->where(collectionFieldRef($child->collection, $fkCol)->eq($childFields[$fkCol]), 'relation.guard');
 					}
 				}
 				$cmd = Command::fromChangeSet($cs)->realizes($realized);

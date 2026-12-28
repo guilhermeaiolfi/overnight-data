@@ -9,18 +9,27 @@ use InvalidArgumentException;
 use LogicException;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Definitions;
+use ON\Data\Definition\Field\Generator\GenerationContext;
+use ON\Data\Definition\Field\Generator\PhpFieldGeneratorInterface;
+use ON\Data\Definition\Field\Generator\When;
+use ON\Data\ORM\Behavior\SoftDeletesBehavior;
 use ON\Data\ORM\Execution\Outcome;
 use ON\Data\ORM\Hook\AfterExecution;
 use ON\Data\ORM\Hook\CommandHook;
 use ON\Data\ORM\Hook\ExecutionHook;
+use ON\Data\ORM\Hook\ReportHook;
+use ON\Data\ORM\Persistence\Session;
 use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Planning\Command;
+use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\Record\Record;
 use ON\Data\Record\ValueRef;
 use ON\Database\Database;
+use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
+use RuntimeException;
 
 final class ProvisionalFieldTest extends TestCase
 {
@@ -92,5 +101,107 @@ final class ProvisionalFieldTest extends TestCase
 		self::assertTrue($session->flush());
 		self::assertSame([['copied' => $stored, 'referenced' => $stored]], $db->fetchAll('SELECT copied, referenced FROM events'));
 		self::assertSame(['id' => 1, 'label' => $stored], $session->records()->find($items->getKey(1))?->fields());
+	}
+
+	#[RequiresPhpExtension('pdo_sqlite')]
+	public function testSoftDeleteAndBulkEvictionHideDeletedOrEvictedValuesInAttempt(): void
+	{
+		$db = Database::sqliteMemory();
+		$db->sql('CREATE TABLE items (id INTEGER PRIMARY KEY, label TEXT, deleted_at TEXT)');
+		$db->sql("INSERT INTO items VALUES (1, 'alive', NULL), (2, 'bulk', NULL)");
+
+		$definitions = new Definitions();
+		$items = $definitions->collection('items')->primaryKey('id');
+		$items->field('id', 'int');
+		$items->field('label', 'string');
+		$items->field('deleted_at', 'string')->nullable(true);
+		$registry = $definitions->build();
+
+		$itemsCol = $registry->getCollection('items');
+		$session = new Session($db, $registry);
+		$session->forCollection($itemsCol)->use(new SoftDeletesBehavior('deleted_at'));
+		$first = $session->load($itemsCol, ['id' => 1, 'label' => 'alive', 'deleted_at' => null]);
+		$second = $session->load($itemsCol, ['id' => 2, 'label' => 'bulk', 'deleted_at' => null]);
+
+		$observed = [];
+		$session->forCollection($itemsCol)->on(ExecutionHook::After, static function (Outcome $outcome, AfterExecution $after) use ($first, $second, &$observed): void {
+			$found = false;
+			$observed[] = [
+				'kind' => $outcome->command->logicalOperation->value,
+				'firstFound' => ($after->provisionalField($first, 'label', $found) !== null) || $found,
+				'secondFound' => ($after->provisionalField($second, 'label', $found) !== null) || $found,
+			];
+		});
+
+		$session->delete($first);
+		$bulk = $session->bulk($itemsCol);
+		$bulk->where($bulk->field('id')->eq(2))->delete();
+		self::assertTrue($session->flush());
+		self::assertSame('delete', $observed[0]['kind']);
+		self::assertFalse($observed[0]['firstFound']);
+		self::assertFalse($observed[1]['secondFound']);
+		self::assertTrue($first->isDeleted());
+		self::assertTrue($second->isDeleted());
+	}
+
+	#[RequiresPhpExtension('pdo_sqlite')]
+	public function testRoundTwoFieldGeneratorUsesStagedWorkingValuesAndPreservesOriginalOnRollback(): void
+	{
+		$db = Database::sqliteMemory();
+		$db->sql('CREATE TABLE items (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, note TEXT NOT NULL, token TEXT NOT NULL)');
+		$db->sql("INSERT INTO items (id, name, note, token) VALUES (1, 'Ada', 'orig-note', 'orig')");
+
+		$definitions = new Definitions();
+		$items = $definitions->collection('items')->primaryKey('id');
+		$items->field('id', 'int')->autoIncrement(true);
+		$items->field('name', 'string');
+		$items->field('note', 'string');
+		$items->field('token', 'string')->generator(AttemptTokenGenerator::class, null, When::UPDATE);
+		$registry = $definitions->build();
+
+		$itemsCol = $registry->getCollection('items');
+		$session = new Session($db, $registry);
+		$record = $session->load($itemsCol, ['id' => 1, 'name' => 'Ada', 'note' => 'orig-note', 'token' => 'orig']);
+
+		$scheduled = false;
+		$session->forCollection($itemsCol)->on(ExecutionHook::After, static function (Outcome $outcome, AfterExecution $after) use ($record, &$scheduled): void {
+			if (! $scheduled && $outcome->command->kind === ChangeOperation::Update) {
+				$scheduled = true;
+				$after->schedule(ChangeSet::update($record)->set(['name' => 'Grace']));
+			}
+		});
+		$veto = new RuntimeException('veto');
+		$attempts = 0;
+		$session->on(ReportHook::BeforeCommit, static function () use ($veto, &$attempts): void {
+			if (++$attempts === 1) {
+				throw $veto;
+			}
+		});
+
+		$session->update(['note' => 'r1-note'], $itemsCol)->identity(1);
+
+		try {
+			$session->flush();
+			self::fail('Expected vetoed flush to roll back.');
+		} catch (RuntimeException $error) {
+			self::assertSame($veto, $error);
+		}
+		self::assertSame(['id' => 1, 'name' => 'Ada', 'note' => 'orig-note', 'token' => 'orig'], $record->fields());
+		self::assertSame(['name' => 'Ada', 'note' => 'orig-note', 'token' => 'orig'], $db->fetchOne('SELECT name, note, token FROM items WHERE id = 1'));
+
+		$scheduled = false;
+		self::assertTrue($session->flush());
+		self::assertSame(
+			['name' => 'Grace', 'note' => 'r1-note', 'token' => 'orig-note->r1-note->Grace'],
+			$db->fetchOne('SELECT name, note, token FROM items WHERE id = 1'),
+		);
+	}
+}
+
+final class AttemptTokenGenerator implements PhpFieldGeneratorInterface
+{
+	public function generate(GenerationContext $context): mixed
+	{
+		return $context->originalValues['note'] . '->' . $context->values['note'] . '->' . $context->values['name'];
 	}
 }

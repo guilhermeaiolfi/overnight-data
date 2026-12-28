@@ -87,7 +87,7 @@ final class CommandExecutor
 		$creation = $this->attempt->nestedCreationFor($cmd);
 		if ($this->access !== null && $creation === null) {
 			$authorizedFields = $this->resolveValues($cmd->authorizedValues());
-			$identity = $record !== null ? $this->publication->resolvedIdentity($record) : null;
+			$identity = $record !== null ? $this->attempt->provisionalKey($record)?->getValues() : null;
 			$scope = $this->access->forCommand($cmd, $authorizedFields, $identity);
 		}
 
@@ -150,7 +150,7 @@ final class CommandExecutor
 			BeforeExecution::dispatch($before, $cmd, $this->attempt);
 		}
 		$resolved = $this->resolveValues($cmd->values->all());
-		$resolved = $generators?->finish($cmd, $this->attempt, $resolved, $this->publication->workingValues()) ?? $resolved;
+		$resolved = $generators?->finish($cmd, $this->attempt, $resolved) ?? $resolved;
 		$this->assertAgreements($col, $resolved, $cmd->agreements());
 		$access = $this->access;
 		$nested = null;
@@ -217,15 +217,13 @@ final class CommandExecutor
 		$writeResult = $this->database->executeInsert($dbCmd, $col->getUniqueKeyColumns(), $autoIncrement, $sequence);
 		$affected = $writeResult->affectedRows;
 
-		$fetched = null;
 		$returnedRow = $writeResult->firstRow() ?? [];
 		if ($missingPk !== null && ! isset($returnedRow[$missingPk])) {
 			if ($affected > 0 && $writeResult->generatedId !== null) {
 				$returnedRow[$missingPk] = $writeResult->generatedId;
 			} elseif ($affected === 0) {
 				// An ignored INSERT returns no row. Recover the existing identity through a declared key.
-				$fetched = $this->publication->findExistingByUniqueKey($col, array_replace($storedValues, $returnedRow));
-				$returnedRow = array_replace($returnedRow, $fetched ?? []);
+				$returnedRow = array_replace($returnedRow, $this->publication->findExistingByUniqueKey($col, array_replace($storedValues, $returnedRow)) ?? []);
 			}
 		}
 
@@ -261,12 +259,6 @@ final class CommandExecutor
 			$generatedKey = $col->getKey($pkVal);
 		}
 
-		if ($fetched !== null && $cmd->ignoresIfExists()) {
-			$this->publication->stageExisting($record, $resolved);
-		} else {
-			$this->publication->stageInsert($record, $resolved);
-		}
-
 		$outcome = new Outcome(
 			$cmd,
 			affectedRows: $affected,
@@ -274,7 +266,7 @@ final class CommandExecutor
 			generatedKey: $generatedKey,
 			rows: [$resolved],
 		);
-		$this->attempt->recordOutcome($outcome);
+		$this->attempt->recordOutcome($outcome, $resolved);
 
 		return $outcome;
 	}
@@ -292,7 +284,7 @@ final class CommandExecutor
 	): Outcome {
 		$col = $cmd->collection();
 		$resolvedValues = $this->resolveValues($cmd->values->all());
-		$resolvedValues = $generators?->finish($cmd, $this->attempt, $resolvedValues, $this->publication->workingValues()) ?? $resolvedValues;
+		$resolvedValues = $generators?->finish($cmd, $this->attempt, $resolvedValues) ?? $resolvedValues;
 		$this->assertAgreements($col, $resolvedValues, $cmd->agreements());
 
 		$record = $cmd->record();
@@ -396,16 +388,27 @@ final class CommandExecutor
 			matchedRows: $readback === WriteReadback::Locked ? $writeResult->matchedRows : $matched,
 			rows: $outcomeRows,
 		);
-		$this->attempt->recordOutcome($outcome);
 
 		// A locked tracked match may already contain the requested value in storage.
 		$preselected = ! $lockAllMatches && $record === null
 			&& ($guarded || $generated !== [] || ($readback === WriteReadback::Locked && $candidates !== []));
 		if ($matched === 0 && (! $preselected || $cmd->logicalOperation === ChangeOperation::Delete)) {
+			$this->attempt->recordOutcome($outcome);
+
 			return $outcome;
 		}
 
-		if ($readbackKey !== [] && $record === null) {
+		if ($record !== null) {
+			$this->attempt->recordOutcome(
+				$outcome,
+				$cmd->logicalOperation === ChangeOperation::Delete ? null : array_replace($resolvedValues, $returnedRows[0] ?? []),
+			);
+
+			return $outcome;
+		}
+
+		$this->attempt->recordOutcome($outcome);
+		if ($readbackKey !== []) {
 			$this->publication->stageBulkReadback(
 				$cmd,
 				$unidentifiable === [] ? $candidates : [...$candidates, ...$unidentifiable],
@@ -415,13 +418,7 @@ final class CommandExecutor
 				$preselected,
 			);
 		} elseif ($cmd->logicalOperation === ChangeOperation::Delete) {
-			if ($record !== null) {
-				$this->publication->stageDelete($cmd, $dbConditions);
-			} else {
-				$this->publication->stageBulkRemoval($candidates, $unidentifiable);
-			}
-		} elseif ($record !== null) {
-			$this->publication->stageUpdate($record, array_replace($resolvedValues, $returnedRows[0] ?? []));
+			$this->publication->stageBulkRemoval($candidates, $unidentifiable);
 		} else {
 			$this->publication->stageBulkUpdate(
 				$col,
@@ -499,14 +496,7 @@ final class CommandExecutor
 		}
 
 		$outcome = new Outcome($cmd, affectedRows: $result->affectedRows, matchedRows: $result->matchedRows, rows: $rows);
-		$this->attempt->recordOutcome($outcome);
-		if ($row !== null) {
-			if ($cmd->logicalOperation === ChangeOperation::Delete) {
-				$this->publication->stageDelete($cmd, $conditions);
-			} else {
-				$this->publication->stageUpdate($record, $finalValues);
-			}
-		}
+		$this->attempt->recordOutcome($outcome, $row !== null && $cmd->logicalOperation !== ChangeOperation::Delete ? $finalValues : null);
 
 		return $outcome;
 	}
@@ -571,8 +561,8 @@ final class CommandExecutor
 		};
 		$outcome = $project($requested);
 		$this->attempt->recordOutcome($outcome);
-		if ($affected > 0) {
-			$this->publication->stageDelete($cmd, $dbConditions, $tracked, $rows);
+		if ($affected > 0 && $cmd->record() === null) {
+			$this->publication->stageBulkDelete($cmd, $dbConditions, $tracked, $rows);
 		}
 		foreach ($views as [$handler, $fields]) {
 			AfterExecution::dispatch([$handler], $project($fields), $this->attempt);
@@ -613,7 +603,7 @@ final class CommandExecutor
 				$ref = $expr->value;
 				$collection = $ref->record->collection;
 				$column = $ref->fieldName();
-				$value = $this->publication->readReference($ref);
+				$value = $this->attempt->readReference($ref);
 
 				return new LiteralExpr(array_values($this->storage->encode($collection, [$column => $value]))[0]);
 			}
@@ -690,6 +680,6 @@ final class CommandExecutor
 
 	private function resolveValue(mixed $value): mixed
 	{
-		return $value instanceof ValueRef ? $this->publication->readReference($value) : $value;
+		return $value instanceof ValueRef ? $this->attempt->readReference($value) : $value;
 	}
 }

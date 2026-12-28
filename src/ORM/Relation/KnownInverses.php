@@ -27,8 +27,8 @@ use ON\Data\ORM\Write\RelationReplace;
 use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Relation\Loader\LoaderResolver;
 use ON\Data\Query\Relation\Loader\MatchesByKeyInterface;
+use function ON\Data\Record\extractKeyTuple;
 use ON\Data\Record\Record;
-use ON\Data\Record\RecordStore;
 use function spl_object_id;
 
 /** Expõe os deltas inversos nos hooks e nos comandos que realizam a escrita. */
@@ -38,7 +38,6 @@ final class KnownInverses
 	public static function observe(
 		array $changes,
 		array $commands,
-		RecordStore $memory,
 		Attempt $attempt,
 		?HookRegistry $hooks,
 	): void {
@@ -68,7 +67,7 @@ final class KnownInverses
 				if ($onOwner === null) {
 					continue;
 				}
-				foreach (self::inverseLinks($relation, $onOwner, $owner, $delta, $command, $memory, $attempt) as [$inverse, $name, $action, $target]) {
+				foreach (self::inverseLinks($relation, $onOwner, $owner, $delta, $command, $attempt) as [$inverse, $name, $action, $target]) {
 					$ownerId = spl_object_id($inverse);
 					if (self::contains($explicit[$ownerId][$name] ?? [], $action, $target)) {
 						continue;
@@ -99,7 +98,6 @@ final class KnownInverses
 		Record $owner,
 		RelationLink|RelationReplace $delta,
 		Command $command,
-		RecordStore $memory,
 		Attempt $attempt,
 	): iterable {
 		$fk = foreignKeyFieldMap($relation, $onOwner);
@@ -116,7 +114,7 @@ final class KnownInverses
 				return;
 			}
 			$target = $delta instanceof RelationLink ? $delta->target : ($delta->targets[0] ?? null);
-			$old = self::previousOwner($owner, $parents, $fk, $target, $memory, $attempt);
+			$old = self::previousOwner($owner, $parents, $fk, $target, $attempt);
 			if ($delta instanceof RelationLink && $delta->action === 'unlink') {
 				if ($old !== null && $old !== $target) {
 					return;
@@ -142,9 +140,9 @@ final class KnownInverses
 		$child = $command->record();
 		if ($child === null) {
 			// Replace coletivo só permite observar membros que a sessão já conhece.
-			$tuple = $owner->scalarTuple(array_values($fk));
+			$tuple = extractKeyTuple(array_values($fk), $attempt->fields($owner));
 			if ($delta instanceof RelationReplace && $tuple !== null && $belongsTo !== []) {
-				foreach ($memory->findBy($children, array_keys($fk), $tuple) as $member) {
+				foreach ($attempt->findBy($children, array_keys($fk), $tuple) as $member) {
 					if (! in_array($member, $delta->targets, true)) {
 						foreach ($belongsTo as $name) {
 							yield [$member, $name, 'unlink', $owner];
@@ -156,7 +154,7 @@ final class KnownInverses
 			return;
 		}
 
-		$old = self::previousOwner($child, $parents, $fk, $owner, $memory, $attempt);
+		$old = self::previousOwner($child, $parents, $fk, $owner, $attempt);
 		if ($delta instanceof RelationLink && $delta->action === 'unlink') {
 			if ($old === null || $old === $owner) {
 				foreach ($belongsTo as $name) {
@@ -184,20 +182,19 @@ final class KnownInverses
 		CollectionInterface $parents,
 		array $fk,
 		?Record $target,
-		RecordStore $memory,
 		Attempt $attempt,
 	): ?Record {
-		$tuple = $child->scalarTuple(array_keys($fk));
+		$tuple = extractKeyTuple(array_keys($fk), $attempt->fields($child));
 		if ($tuple === null) {
 			return null;
 		}
 		$columns = array_values($fk);
-		if ($target?->scalarTuple($columns) === $tuple) {
+		if ($target !== null && extractKeyTuple($columns, $attempt->fields($target)) === $tuple) {
 			return $target;
 		}
 
 		$values = array_combine($columns, $tuple);
-		$known = $memory->findMatchingUnique($parents, $values);
+		$known = $attempt->findMatchingUnique($parents, $values);
 		if ($known !== null) {
 			return $known;
 		}

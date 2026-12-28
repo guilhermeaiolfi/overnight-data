@@ -4,11 +4,12 @@ declare(strict_types=1);
 
 namespace ON\Data\ORM\Planning;
 
+use function array_combine;
 use function array_diff_key;
 use function array_flip;
 use function array_key_exists;
 use function array_keys;
-use function array_reverse;
+use function array_replace;
 use function array_slice;
 use Closure;
 use function count;
@@ -17,13 +18,14 @@ use function is_int;
 use function is_string;
 use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Relation\RelationInterface;
+use ON\Data\Definition\Relation\RelationSchema;
 use ON\Data\Key;
 use ON\Data\ORM\Execution\Outcome;
 use ON\Data\ORM\Hook\HookRegistry;
 use ON\Data\ORM\Hook\PlanHook;
 use ON\Data\ORM\Hook\Planning;
 use ON\Data\ORM\Persistence\SessionAccess;
-use ON\Data\ORM\Relation\KnownInverses;
 use ON\Data\ORM\Relation\Planning\RelationMutation;
 use ON\Data\ORM\Relation\RelationDispatcher;
 use function ON\Data\ORM\Support\collectionPrimaryKey;
@@ -33,8 +35,11 @@ use ON\Data\ORM\Write\Origin;
 use ON\Data\ORM\Write\RelationLink;
 use ON\Data\ORM\Write\RelationReplace;
 use function ON\Data\Record\extractKeyTuple;
+use function ON\Data\Record\fieldValuesEqual;
+use function ON\Data\Record\followLink;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
+use function ON\Data\Record\specKey;
 use ON\Data\Record\ValueRef;
 use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
 use ON\Data\Support\ServiceResolverInterface;
@@ -42,7 +47,6 @@ use ON\Database\Query\SelectBuilder;
 use RuntimeException;
 use function spl_object_id;
 use function sprintf;
-use function usort;
 
 /**
  * Memória descartável de uma tentativa de flush(). Tudo aqui é descartado em rollback
@@ -57,8 +61,21 @@ use function usort;
  */
 final class Attempt
 {
-	/** @var ?Closure(Record, string, bool &$found): mixed */
-	private ?Closure $readObservedField = null;
+	/** @var array<int, array<int, array{record: Record, observed: array<string, mixed>, masked: array<string, true>, state: 'created'|'updated'|'removed'|'evicted'}>> */
+	private array $changes = [];
+
+	/** @var array<int, Record> Provisional record oid => canonical record recovered from an ignored insert. */
+	private array $aliases = [];
+
+	/**
+	 * @var list<
+	 *     array{type: 'ingest', record: Record, values: array<string, mixed>}
+	 *     |array{type: 'remove'|'evict', record: Record, fields: array<string, mixed>}
+	 *     |array{type: 'invalidate_collection', col: CollectionInterface}
+	 *     |array{type: 'invalidate_slice', col: CollectionInterface, sliceCols: list<string>, sliceVals: list<int|string>}
+	 * >
+	 */
+	private array $effects = [];
 
 	/** @var list<ChangeSet> */
 	private array $scheduled = [];
@@ -161,9 +178,173 @@ final class Attempt
 	) {
 	}
 
+	/** @internal */
+	public function recordPlannedRelation(RelationInterface $relation, RelationMutation $mutation): void
+	{
+		$this->plannedRelations[] = [$relation, $mutation];
+	}
+
+	/** Confirmed pre-attempt store. Use Attempt lookup methods for effective flush state. */
 	public function records(): ?RecordStore
 	{
 		return $this->records;
+	}
+
+	/** @return array<string, mixed> Effective fields for $record (empty if removed or evicted). */
+	public function fields(Record $record): array
+	{
+		$target = $this->canonical($record);
+		$entry = $this->changes[spl_object_id($target->collection)][spl_object_id($target)] ?? null;
+		if ($entry === null) {
+			return $target->fields();
+		}
+		if ($entry['state'] === 'removed' || $entry['state'] === 'evicted') {
+			return [];
+		}
+		$fields = array_replace($target->fields(), $entry['observed']);
+
+		return $entry['masked'] === [] ? $fields : array_diff_key($fields, $entry['masked']);
+	}
+
+	/**
+	 * @param list<string> $fields
+	 * @param list<int|string> $values
+	 */
+	public function findUnique(CollectionInterface $collection, array $fields, array $values): ?Record
+	{
+		$colId = spl_object_id($collection);
+		$encoded = RecordStore::encodeTuple($values);
+		foreach ($this->changes[$colId] ?? [] as $entry) {
+			if ($entry['state'] === 'removed' || $entry['state'] === 'evicted') {
+				continue;
+			}
+			$tuple = extractKeyTuple($fields, $this->fields($entry['record']));
+			if ($tuple !== null && RecordStore::encodeTuple($tuple) === $encoded) {
+				return $entry['record'];
+			}
+		}
+		$candidate = $this->records?->findUnique($collection, $fields, $values);
+
+		return $candidate !== null && ! isset($this->changes[$colId][spl_object_id($candidate)]) ? $candidate : null;
+	}
+
+	/** @param array<string, mixed> $fieldMap */
+	public function findMatchingUnique(CollectionInterface $collection, array $fieldMap): ?Record
+	{
+		$found = null;
+		foreach ($collection->getUniqueKeys() as $key) {
+			$tuple = extractKeyTuple($key, $fieldMap);
+			if ($tuple === null) {
+				continue;
+			}
+			$candidate = $this->findUnique($collection, $key, $tuple);
+			if ($candidate !== null) {
+				if ($found !== null && $found !== $candidate) {
+					throw new RuntimeException("Ambiguous unique key match on '{$collection->getName()}'.");
+				}
+				$found = $candidate;
+			}
+		}
+
+		return $found;
+	}
+
+	/**
+	 * @param list<string> $fields
+	 * @param list<int|string> $values
+	 * @return list<Record>
+	 */
+	public function findBy(CollectionInterface $collection, array $fields, array $values): array
+	{
+		return $this->effectiveRecords($collection, [$fields, $values]);
+	}
+
+	/** @internal @param array{0: list<string>, 1: list<int|string>}|null $slice @return list<Record> */
+	public function effectiveRecords(CollectionInterface $collection, ?array $slice = null): array
+	{
+		$changes = $this->changes[spl_object_id($collection)] ?? [];
+		$encoded = $slice === null ? null : RecordStore::encodeTuple($slice[1]);
+		$confirmed = $slice === null
+			? ($this->records?->recordsOf($collection) ?? [])
+			: ($this->records?->findBy($collection, $slice[0], $slice[1]) ?? []);
+		$matches = function (Record $record) use ($slice, $encoded): bool {
+			if ($slice === null) {
+				return true;
+			}
+			$tuple = extractKeyTuple($slice[0], $this->fields($record));
+
+			return $tuple !== null && RecordStore::encodeTuple($tuple) === $encoded;
+		};
+
+		$result = [];
+		$seen = [];
+		foreach ($confirmed as $record) {
+			$oid = spl_object_id($record);
+			$entry = $changes[$oid] ?? null;
+			if ($entry !== null && ($entry['state'] === 'removed' || $entry['state'] === 'evicted' || ! $matches($record))) {
+				continue;
+			}
+			$seen[$oid] = true;
+			$result[] = $record;
+		}
+		foreach ($changes as $oid => $entry) {
+			if (! isset($seen[$oid]) && $entry['state'] !== 'removed' && $entry['state'] !== 'evicted' && $matches($entry['record'])) {
+				$result[] = $entry['record'];
+			}
+		}
+
+		return $result;
+	}
+
+	/**
+	 * @param list<string> $fields
+	 * @param list<int|string> $values
+	 */
+	public function coverage(CollectionInterface $collection, array $fields, array $values): RelationCoverage
+	{
+		$confirmed = $this->isSliceInvalidated($collection, $fields, $values)
+			? RelationCoverage::Unknown
+			: ($this->records?->coverage($collection, $fields, $values) ?? RelationCoverage::Unknown);
+
+		return $confirmed === RelationCoverage::Full || $this->findBy($collection, $fields, $values) === []
+			? $confirmed
+			: RelationCoverage::Partial;
+	}
+
+	/** @return array{members: list<Record>, coverage: RelationCoverage} */
+	public function follow(Record $source, RelationSchema $link): array
+	{
+		$target = $this->canonical($source);
+		$entry = $this->changes[spl_object_id($target->collection)][spl_object_id($target)] ?? null;
+		if ($entry !== null && ($entry['state'] === 'removed' || $entry['state'] === 'evicted')) {
+			return ['members' => [], 'coverage' => RelationCoverage::Unknown];
+		}
+
+		return followLink(
+			$target,
+			$link,
+			$this->fields($target),
+			$this->findUnique(...),
+			function (CollectionInterface $col, array $fields, array $values) use ($entry): array {
+				$members = $this->findBy($col, $fields, $values);
+				$coverage = ($entry['state'] ?? null) === 'created' && ! $this->isSliceInvalidated($col, $fields, $values)
+					? RelationCoverage::Full
+					: $this->coverage($col, $fields, $values);
+
+				return ['members' => $members, 'coverage' => $coverage];
+			},
+		);
+	}
+
+	public function readReference(ValueRef $reference): mixed
+	{
+		$fields = $this->fields($reference->record);
+		$field = $reference->fieldName();
+		if (array_key_exists($field, $fields)) {
+			return $fields[$field];
+		}
+
+		throw new RuntimeException("Unresolved ValueRef '{$reference->record->collection->getName()}.{$field}'.");
 	}
 
 	/**
@@ -202,10 +383,7 @@ final class Attempt
 		];
 	}
 
-	/**
-	 * @internal
-	 * @return list<array{collection: CollectionInterface, columns: list<string>, values: list<mixed>, coverage: RelationCoverage}>
-	 */
+	/** @internal @return list<array{collection: CollectionInterface, columns: list<string>, values: list<mixed>, coverage: RelationCoverage}> */
 	public function pendingCoverageMarks(): array
 	{
 		return $this->coverageOnCommit;
@@ -261,17 +439,14 @@ final class Attempt
 			if ($tuple === null) {
 				continue;
 			}
-			$existing = $this->findProvisionalInsert($collection, $uk, $tuple)
-				?? $this->records()?->findUnique($collection, $uk, $tuple);
+			$existing = $this->findUnique($collection, $uk, $tuple);
 			if ($existing === null) {
 				continue;
 			}
 			$extra = array_diff_key($values, array_flip($uk));
 			if ($extra !== []) {
 				$cmd = Command::fromChangeSet(ChangeSet::update($existing)->set($extra));
-				foreach ($agreements as [$field, $value]) {
-					$cmd->requireSame($field, $value);
-				}
+				$this->addAgreements($cmd, $agreements);
 				$this->addCommand($cmd);
 
 				return [$existing, $cmd];
@@ -296,9 +471,7 @@ final class Attempt
 		if ($ignoreIfExists) {
 			$cmd->ignoreIfExists(true);
 		}
-		foreach ($agreements as [$f, $v]) {
-			$cmd->requireSame($f, $v);
-		}
+		$this->addAgreements($cmd, $agreements);
 		$this->addCommand($cmd);
 
 		return [$record, $cmd];
@@ -329,10 +502,14 @@ final class Attempt
 		return null;
 	}
 
-	/**
-	 * @param array<string, mixed> $values
-	 * @param list<array{0: string, 1: mixed}> $agreements
-	 */
+	/** @param list<array{0: string, 1: mixed}> $agreements */
+	private function addAgreements(Command $command, array $agreements): void
+	{
+		foreach ($agreements as [$field, $value]) {
+			$command->requireSame($field, $value);
+		}
+	}
+
 	private function coalescePendingCreate(
 		CollectionInterface $collection,
 		Command $pending,
@@ -340,7 +517,7 @@ final class Attempt
 		array $agreements,
 	): void {
 		foreach ($values as $field => $val) {
-			if ($pending->values->has($field) && ! $this->valuesMatch($pending->values->get($field), $val)) {
+			if ($pending->values->has($field) && ! $this->valuesMatch($pending->values->get($field), $val, identity: false)) {
 				throw new RuntimeException("Conflicting value for '{$collection->getName()}.{$field}' on coalesced pending insert.");
 			}
 		}
@@ -355,31 +532,7 @@ final class Attempt
 			}
 			$pending->values->set($field, $val, Origin::User);
 		}
-		foreach ($agreements as [$f, $v]) {
-			$pending->requireSame($f, $v);
-		}
-	}
-
-	/** @param list<string> $columns @param list<int|string> $tuple */
-	private function findProvisionalInsert(CollectionInterface $collection, array $columns, array $tuple): ?Record
-	{
-		foreach (array_reverse($this->outcomes) as $outcome) {
-			$command = $outcome->command;
-			$record = $command->record();
-			if (! $outcome->applied() || $command->kind !== ChangeOperation::Create || $record === null
-				|| $command->collection() !== $collection || $this->isProvisionallyDeleted($record)) {
-				continue;
-			}
-			$values = [];
-			foreach ($columns as $column) {
-				$values[$column] = $this->provisionalField($record, $column);
-			}
-			if ($this->extractConcreteTuple($columns, $values) === $tuple) {
-				return $record;
-			}
-		}
-
-		return null;
+		$this->addAgreements($pending, $agreements);
 	}
 
 	public function participate(CollectionInterface|string $collection): void
@@ -633,63 +786,9 @@ final class Attempt
 			}
 		}
 
-		$memory = $this->records() ?? new RecordStore();
+		RelationDispatcher::planRound($changeSets, $roundStart, $this, $hooks, $services);
 
-		$replacements = [];
-		foreach (['unlink', 'link', 'replace'] as $phase) {
-			foreach ($changeSets as $change) {
-				$owner = $change->record();
-				if ($owner === null) {
-					continue;
-				}
-				foreach ($change->relations() as $delta) {
-					$matches = match ($phase) {
-						'unlink' => $delta instanceof RelationLink && $delta->action === 'unlink',
-						'link' => $delta instanceof RelationLink && $delta->action === 'link',
-						'replace' => $delta instanceof RelationReplace,
-					};
-					if (! $matches) {
-						continue;
-					}
-
-					if (! $owner->collection->hasRelation($delta->relation)) {
-						throw new RuntimeException("Unknown relation '{$owner->collection->getName()}.{$delta->relation}'.");
-					}
-					$rel = $owner->collection->getRelation($delta->relation);
-
-					$mutation = match (true) {
-						$delta instanceof RelationReplace => RelationMutation::replace($owner, $delta->targets, $delta),
-						$delta->action === 'link' => RelationMutation::link($owner, $delta->target, source: $delta),
-						default => RelationMutation::unlink($owner, $delta->target, $delta),
-					};
-
-					if ($delta instanceof RelationReplace && $delta->submissionPhase !== null) {
-						$replacements[] = [$rel, $mutation, $delta->submissionPhase];
-					} else {
-						$this->plannedRelations[] = [$rel, $mutation];
-						RelationDispatcher::plan($rel, $mutation, $memory, $this, $services);
-					}
-				}
-			}
-		}
-
-		usort($replacements, static fn (array $a, array $b): int => $a[2] <=> $b[2]);
-		foreach ($replacements as [$relation, $mutation]) {
-			$this->plannedRelations[] = [$relation, $mutation];
-			RelationDispatcher::plan($relation, $mutation, $memory, $this, $services);
-		}
-
-		$roundEnd = count($this->commands);
-		$replacementCount = count($this->replacedStrategies);
-		$round = array_slice($this->commands, $roundStart);
-		KnownInverses::observe($changeSets, $round, $memory, $this, $hooks);
-
-		// Hooks da inversa podem acrescentar ou substituir comandos.
-		if (count($this->commands) !== $roundEnd || count($this->replacedStrategies) !== $replacementCount) {
-			return array_slice($this->commands, $roundStart);
-		}
-
-		return $round;
+		return array_slice($this->commands, $roundStart);
 	}
 
 	/** @internal Planeja os ChangeSets agendados em ExecutionHook::After. */
@@ -728,20 +827,77 @@ final class Attempt
 		return $batch;
 	}
 
-	/**
-	 * @internal
-	 * @param ?Closure(Record, string, bool &$found): mixed $reader
-	 */
-	public function setObservedFieldReader(?Closure $reader): void
+	/** @internal @param array<string, mixed>|null $observed */
+	public function recordOutcome(Outcome $outcome, ?array $observed = null): void
 	{
-		$this->readObservedField = $reader;
-	}
+		$command = $outcome->command;
+		$record = $command->record();
+		if ($record !== null && $outcome->applied()) {
+			if ($command->kind === ChangeOperation::Delete || $command->logicalOperation === ChangeOperation::Delete) {
+				$this->stageRemoval($record, 'remove');
+			} else {
+				[$values, $masked] = $observed === null ? $this->deriveObserved($outcome) : [$observed, []];
+				if ($command->kind === ChangeOperation::Create && $outcome->affectedRows === 0 && $command->ignoresIfExists()) {
+					$known = $this->findMatchingUnique($record->collection, $values);
+					if ($known !== null && $known !== $record) {
+						$this->aliases[spl_object_id($record)] = $known;
+					}
+					$this->stageIngest($known ?? $record, $values, created: false, checkCollision: false, masked: $masked);
+				} else {
+					$created = $command->kind === ChangeOperation::Create && ! ($this->records?->contains($record) ?? false);
+					$this->stageIngest($record, $values, created: $created, checkCollision: $command->kind === ChangeOperation::Create, masked: $masked);
+				}
+			}
+		}
 
-	/** @internal Registra um Outcome provisório na ordem exata de execução. */
-	public function recordOutcome(Outcome $outcome): void
-	{
 		$this->outcomes[] = $outcome;
 		$this->progressVersion++;
+	}
+
+	/** @internal @param array<string, mixed> $values */
+	public function stageUpdate(Record $record, array $values): void
+	{
+		$this->stageIngest($record, $values, created: false, checkCollision: false, masked: []);
+	}
+
+	/** @internal @param 'remove'|'evict' $type */
+	public function stageRemoval(Record $record, string $type): void
+	{
+		$target = $this->canonical($record);
+		$priorFields = $type === 'evict' ? $this->fields($target) : [];
+		$this->changes[spl_object_id($target->collection)][spl_object_id($target)] = [
+			'record' => $target,
+			'observed' => [],
+			'masked' => [],
+			'state' => $type === 'remove' ? 'removed' : 'evicted',
+		];
+		$this->effects[] = ['type' => $type, 'record' => $target, 'fields' => $priorFields];
+	}
+
+	/** @internal */
+	public function invalidateCollection(CollectionInterface $collection): void
+	{
+		$this->effects[] = ['type' => 'invalidate_collection', 'col' => $collection];
+	}
+
+	/** @internal @param list<string> $columns @param list<int|string> $values */
+	public function invalidateSlice(CollectionInterface $collection, array $columns, array $values): void
+	{
+		$this->effects[] = ['type' => 'invalidate_slice', 'col' => $collection, 'sliceCols' => $columns, 'sliceVals' => $values];
+	}
+
+	/** @internal @return list<array{type: 'ingest', record: Record, values: array<string, mixed>}|array{type: 'remove'|'evict', record: Record, fields: array<string, mixed>}|array{type: 'invalidate_collection', col: CollectionInterface}|array{type: 'invalidate_slice', col: CollectionInterface, sliceCols: list<string>, sliceVals: list<int|string>}> */
+	public function stagedEffects(): array
+	{
+		return $this->effects;
+	}
+
+	/** @internal Discard staged state after rollback or publication while keeping outcomes for hooks. */
+	public function clearStagedState(): void
+	{
+		$this->changes = [];
+		$this->aliases = [];
+		$this->effects = [];
 	}
 
 	/** @return list<Outcome> */
@@ -756,80 +912,127 @@ final class Attempt
 	 */
 	public function provisionalKey(Record $record): ?Key
 	{
-		if ($record->hasKey()) {
-			return $record->key();
+		$target = $this->canonical($record);
+		if ($target->hasKey()) {
+			return $target->key();
 		}
+		$pk = collectionPrimaryKey($target->collection);
+		$tuple = $pk === [] ? null : extractKeyTuple($pk, $this->fields($target));
 
-		$pkCols = collectionPrimaryKey($record->collection);
-		for ($i = count($this->outcomes) - 1; $i >= 0; $i--) {
-			$outcome = $this->outcomes[$i];
-			if (! $outcome->applied() || $outcome->command->record() !== $record) {
-				continue;
-			}
-			if ($outcome->generatedKey !== null) {
-				return $outcome->generatedKey;
-			}
-			if ($pkCols !== [] && ($row = $outcome->firstRow()) !== null) {
-				$tuple = extractKeyTuple($pkCols, $row);
-				if ($tuple !== null) {
-					return $record->collection->getKey($tuple);
-				}
-			}
-		}
-
-		return null;
+		return $tuple === null ? null : $target->collection->getKeyFromRecord(array_combine($pk, $tuple));
 	}
 
-	/**
-	 * Valor provisório observado na execução, com fallback pelos Outcomes ordenados.
-	 * Limite: retorna null se o campo não foi observado nem apareceu em um Outcome/Command aplicado;
-	 * quem exige certeza sobre dado ausente deve consultar a conexão na transação ou falhar.
-	 */
+	/** Valor provisório observado na execução (distingue NULL observado de campo ausente ou mascarado). */
 	public function provisionalField(Record $record, string $field, bool &$found = false): mixed
 	{
 		$found = false;
-		$value = ($this->readObservedField)?->__invoke($record, $field, $found);
-		if ($found) {
-			return $value;
+		$target = $this->canonical($record);
+		$entry = $this->changes[spl_object_id($target->collection)][spl_object_id($target)] ?? null;
+		if ($entry === null || $entry['state'] === 'removed' || $entry['state'] === 'evicted'
+			|| ! array_key_exists($field, $entry['observed'])) {
+			return null;
 		}
+		$found = true;
 
-		for ($i = count($this->outcomes) - 1; $i >= 0; $i--) {
-			$outcome = $this->outcomes[$i];
-			if (! $outcome->applied() || $outcome->command->record() !== $record) {
-				continue;
-			}
-
-			$row = $outcome->firstRow();
-			if ($row !== null && array_key_exists($field, $row)) {
-				$found = true;
-
-				return $row[$field];
-			}
-
-			$values = $outcome->command->values;
-			if ($values->has($field)) {
-				$val = $values->get($field);
-				if ($val instanceof ValueRef) {
-					// Última escrita foi ValueRef sem retorno em $row: nunca ressuscitar valor anterior obsoleto.
-					return null;
-				}
-
-				$found = true;
-
-				return $val;
-			}
-		}
-
-		return null;
+		return $entry['observed'][$field];
 	}
 
-	/** Indica se um comando de exclusão física já aplicou sobre este Record na tentativa. */
+	/** Indica se um comando de exclusão já aplicou sobre este Record na tentativa. */
 	public function isProvisionallyDeleted(Record $record): bool
 	{
-		for ($i = count($this->outcomes) - 1; $i >= 0; $i--) {
-			$outcome = $this->outcomes[$i];
-			if ($outcome->applied() && $outcome->command->record() === $record && $outcome->command->kind === ChangeOperation::Delete) {
+		$target = $this->canonical($record);
+		$state = $this->changes[spl_object_id($target->collection)][spl_object_id($target)]['state'] ?? null;
+
+		return $target->isDeleted() || $state === 'removed';
+	}
+
+	private function canonical(Record $record): Record
+	{
+		return $this->aliases[spl_object_id($record)] ?? $record;
+	}
+
+	/**
+	 * @param array<string, mixed> $values
+	 * @param array<string, true> $masked
+	 */
+	private function stageIngest(Record $record, array $values, bool $created, bool $checkCollision, array $masked): void
+	{
+		$record = $this->canonical($record);
+		$collection = $record->collection;
+		if ($checkCollision) {
+			foreach ($collection->getUniqueKeys() as $key) {
+				$tuple = extractKeyTuple($key, $values);
+				if ($tuple === null) {
+					continue;
+				}
+				$existing = $this->findUnique($collection, $key, $tuple);
+				if ($existing !== null && $existing !== $record) {
+					throw new RuntimeException(
+						"Identity collision on '{$collection->getName()}': inserted key already exists in RecordStore for another Record.",
+					);
+				}
+			}
+		}
+
+		$colId = spl_object_id($collection);
+		$oid = spl_object_id($record);
+		$previous = $this->changes[$colId][$oid] ?? null;
+		$alive = $previous !== null && ($previous['state'] === 'created' || $previous['state'] === 'updated');
+		$this->changes[$colId][$oid] = [
+			'record' => $record,
+			'observed' => array_diff_key(array_replace($alive ? $previous['observed'] : [], $values), $masked),
+			'masked' => array_diff_key(($alive ? $previous['masked'] : []) + $masked, $values),
+			'state' => $created || ($alive && $previous['state'] === 'created') ? 'created' : 'updated',
+		];
+		$this->effects[] = ['type' => 'ingest', 'record' => $record, 'values' => $values];
+	}
+
+	/** @return array{0: array<string, mixed>, 1: array<string, true>} */
+	private function deriveObserved(Outcome $outcome): array
+	{
+		$values = [];
+		$masked = [];
+		foreach ($outcome->command->values->all() as $field => $val) {
+			if ($val instanceof ValueRef) {
+				$masked[$field] = true;
+			} else {
+				$values[$field] = $val;
+			}
+		}
+		foreach ([$outcome->firstRow() ?? [], $outcome->generatedKey?->getValues() ?? []] as $overlay) {
+			foreach ($overlay as $field => $val) {
+				unset($masked[$field]);
+				$values[$field] = $val;
+			}
+		}
+
+		return [$values, $masked];
+	}
+
+	/**
+	 * @param list<string> $fields
+	 * @param list<int|string> $values
+	 */
+	private function isSliceInvalidated(CollectionInterface $collection, array $fields, array $values): bool
+	{
+		$spec = specKey($fields);
+		$encoded = RecordStore::encodeTuple($values);
+		foreach ($this->effects as $effect) {
+			if ($effect['type'] === 'invalidate_collection' && $effect['col'] === $collection) {
 				return true;
+			}
+			if ($effect['type'] === 'invalidate_slice' && $effect['col'] === $collection
+				&& specKey($effect['sliceCols']) === $spec
+				&& RecordStore::encodeTuple($effect['sliceVals']) === $encoded) {
+				return true;
+			}
+			if ($effect['type'] === 'evict' && $effect['record']->collection === $collection) {
+				foreach ([$effect['fields'], $effect['record']->fields()] as $candidateFields) {
+					$tuple = extractKeyTuple($fields, $candidateFields);
+					if ($tuple !== null && RecordStore::encodeTuple($tuple) === $encoded) {
+						return true;
+					}
+				}
 			}
 		}
 
@@ -848,13 +1051,7 @@ final class Attempt
 			if (! array_key_exists($c, $values)) {
 				return null;
 			}
-			$v = $values[$c];
-			if ($v instanceof ValueRef) {
-				$field = $v->fieldName();
-				$found = false;
-				$provisional = $this->provisionalField($v->record, $field, $found);
-				$v = $found ? $provisional : ($v->record->has($field) ? $v->record->get($field) : null);
-			}
+			$v = $this->resolvePendingValue($values[$c]);
 			if (! is_int($v) && ! is_string($v)) {
 				return null;
 			}
@@ -873,7 +1070,7 @@ final class Attempt
 	{
 		foreach ($uniqueKeys as $uk) {
 			foreach ($uk as $c) {
-				if (! isset($a[$c], $b[$c]) || ! $this->valuesMatch($a[$c], $b[$c], unique: true)) {
+				if (! array_key_exists($c, $a) || ! array_key_exists($c, $b) || ! $this->valuesMatch($a[$c], $b[$c], identity: true)) {
 					continue 2;
 				}
 			}
@@ -884,49 +1081,48 @@ final class Attempt
 		return false;
 	}
 
-	private function valuesMatch(mixed $a, mixed $b, bool $unique = false): bool
+	private function valuesMatch(mixed $a, mixed $b, bool $identity): bool
 	{
-		$a = $this->resolveKnownPendingValue($a);
-		$b = $this->resolveKnownPendingValue($b);
-
-		if ($a instanceof ValueRef && $b instanceof ValueRef) {
-			return $a->equals($b);
+		$a = $this->resolvePendingValue($a);
+		$b = $this->resolvePendingValue($b);
+		if ($a instanceof ValueRef || $b instanceof ValueRef) {
+			return $a instanceof ValueRef && $b instanceof ValueRef && $a->equals($b);
 		}
 
-		return $a === $b && (! $unique || $a !== null);
+		return $identity ? (is_int($a) || is_string($a)) && $a === $b : fieldValuesEqual($a, $b);
 	}
 
 	/** @param array<string, true> $visiting */
-	private function resolveKnownPendingValue(mixed $value, array $visiting = []): mixed
+	private function resolvePendingValue(mixed $value, array $visiting = []): mixed
 	{
 		if (! $value instanceof ValueRef) {
 			return $value;
 		}
+		$record = $this->canonical($value->record);
 		$field = $value->fieldName();
-		if ($value->record->has($field)) {
-			return $value->record->get($field);
-		}
-		$key = spl_object_id($value->record) . ':' . $field;
+		$key = spl_object_id($record) . ':' . $field;
 		if (isset($visiting[$key])) {
 			return $value;
 		}
 		$visiting[$key] = true;
-		foreach ($this->commands as $cmd) {
-			if ($cmd->kind !== ChangeOperation::Create || $cmd->record() !== $value->record) {
+
+		for ($i = count($this->commands) - 1; $i >= 0; $i--) {
+			$cmd = $this->commands[$i];
+			if ($cmd->isFrozen() || $cmd->record() !== $record || ! $cmd->values->has($field)
+				|| ($cmd->kind !== ChangeOperation::Create && $cmd->kind !== ChangeOperation::Update)) {
 				continue;
 			}
-			if ($cmd->values->has($field)) {
-				$candidate = $cmd->values->get($field);
-				// NULL is a placeholder for a generated key. Keep the record identity
-				// until the database supplies the key, even when both IDs are null.
-				if ($candidate === null) {
-					return $value;
-				}
-
-				return $candidate instanceof ValueRef ? $this->resolveKnownPendingValue($candidate, $visiting) : $candidate;
+			$candidate = $cmd->values->get($field);
+			// NULL on a CREATE is a placeholder for a generated key; preserve record identity until execution.
+			if ($cmd->kind === ChangeOperation::Create && $candidate === null) {
+				return $value;
 			}
+
+			return $candidate instanceof ValueRef ? $this->resolvePendingValue($candidate, $visiting) : $candidate;
 		}
 
-		return $value;
+		$fields = $this->fields($record);
+
+		return array_key_exists($field, $fields) ? $fields[$field] : $value;
 	}
 }

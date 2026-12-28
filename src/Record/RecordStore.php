@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace ON\Data\Record;
 
-use function array_combine;
 use function array_diff;
 use function array_key_last;
 use function array_values;
@@ -15,7 +14,6 @@ use function is_int;
 use function ksort;
 use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\Definition\Relation\ReferenceSide;
 use ON\Data\Definition\Relation\RelationSchema;
 use ON\Data\Key;
 use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
@@ -402,55 +400,16 @@ final class RecordStore implements RecordIndexInterface
 
 	public function follow(Record $source, RelationSchema $link): array
 	{
-		if ($source->collection !== $link->source) {
-			throw new LogicException('Cannot follow a link from another collection.');
-		}
-
-		$left = $link->keys->getLeftFields();
-		$right = $link->keys->getRightFields();
-		$tuple = $source->scalarTuple($left);
-		if ($tuple === null) {
-			$knownNull = false;
-			foreach ($left as $field) {
-				if (! $source->has($field)) {
-					return ['members' => [], 'coverage' => RelationCoverage::Unknown];
-				}
-				$knownNull = $knownNull || $source->get($field) === null;
-			}
-
-			return ['members' => [], 'coverage' => $knownNull && $link->referenceSide === ReferenceSide::SOURCE
-				? RelationCoverage::Full
-				: RelationCoverage::Unknown];
-		}
-
-		if ($link->referenceSide === ReferenceSide::SOURCE && $link->cardinality->isSingle()) {
-			$values = null;
-			foreach ($link->target->getUniqueKeys() as $key) {
-				if (count($key) !== count($right)) {
-					continue;
-				}
-				$ordered = $tuple;
-				if ($right !== $key) {
-					$values ??= array_combine($right, $tuple);
-					$ordered = extractKeyTuple($key, $values);
-					if ($ordered === null) {
-						continue;
-					}
-				}
-				$target = $this->findUnique($link->target, $key, $ordered);
-
-				return $target === null
-					? ['members' => [], 'coverage' => RelationCoverage::Partial]
-					: ['members' => [$target], 'coverage' => RelationCoverage::Full];
-			}
-		}
-
-		$members = $this->findBy($link->target, $right, $tuple);
-		if ($link->cardinality->isSingle() && count($members) > 1) {
-			throw new RuntimeException("Singular link from '{$link->source->getName()}' to '{$link->target->getName()}' has more than one target.");
-		}
-
-		return ['members' => $members, 'coverage' => $this->coverage($link->target, $right, $tuple)];
+		return followLink(
+			$source,
+			$link,
+			$source->fields(),
+			$this->findUnique(...),
+			fn (CollectionInterface $target, array $fields, array $values): array => [
+				'members' => $this->findBy($target, $fields, $values),
+				'coverage' => $this->coverage($target, $fields, $values),
+			],
+		);
 	}
 
 	/**
