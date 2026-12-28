@@ -42,7 +42,7 @@ final readonly class HasOnePlanner implements RelationPlannerInterface
 			throw new RelationPersistenceException("HasOne relation '{$relation->getName()}' received a target from a different collection.");
 		}
 
-		$creatingOwner = $attempt->hasPendingCreate($owner);
+		$creatingOwner = $attempt->expectsNewInsert($owner);
 		$baseline = null;
 		if (! $creatingOwner) {
 			$loaded = $attempt->follow($owner, $relation->resolveSchema());

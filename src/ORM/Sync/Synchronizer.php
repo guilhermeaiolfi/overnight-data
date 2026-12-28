@@ -585,7 +585,7 @@ final class Synchronizer
 	{
 		$attachment = $item->createdDtoAttachment();
 		if ($attachment !== null) {
-			$representations->assertSameRoot($attachment->dto, $attachment->record);
+			$representations->reserve($attachment->dto, $attachment->record);
 		}
 		$rootValues = null;
 		if ($item->hasRecord() && $this->uniqueSpecsFor($item->targetCollection()) !== []) {
@@ -1152,6 +1152,7 @@ final class Synchronizer
 		$this->indexLocalUniqueKeys($targetCol, $scalars, discovered: true);
 
 		$newRec = new Record($targetCol);
+		$representations->reserve($item, $newRec);
 
 		$this->observeRootScalars($item, $effectiveSchema, $props);
 

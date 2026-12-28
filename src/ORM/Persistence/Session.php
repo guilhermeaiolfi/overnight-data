@@ -733,6 +733,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 		try {
 			return $this->flushAttempt($now, $forceRollback);
 		} finally {
+			$this->representations->releaseReservations();
 			$this->flushInProgress = false;
 		}
 	}
@@ -836,7 +837,16 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 			$forceRollback,
 			$hooks,
 			$this->services,
-			onReconcile: function (PublishedRecordChanges $publication) use ($evidence): void {
+			onReconcile: function (PublishedRecordChanges $publication) use ($batch, $evidence): void {
+				$this->representations->releaseReservations();
+				if ($publication->aliases !== []) {
+					foreach ($batch as $item) {
+						if ($item instanceof WriteIntent && $item->hasRecord()
+							&& isset($publication->aliases[spl_object_id($item->internalRecord())])) {
+							$item->rebindRecord($publication->aliases[spl_object_id($item->internalRecord())]);
+						}
+					}
+				}
 				$this->lastReconciliation = $this->reconciler->reconcile(
 					$this->representations,
 					$this->records,
@@ -854,7 +864,10 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 			onReconciliationFailed: function (Throwable $e): void {
 				$this->reconciliationCorrupted = true;
 			},
-			onDiscarded: fn () => $this->releasePendingBatch($batch),
+			onDiscarded: function () use ($batch): void {
+				$this->representations->releaseReservations();
+				$this->releasePendingBatch($batch);
+			},
 		);
 	}
 

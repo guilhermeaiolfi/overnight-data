@@ -158,7 +158,7 @@ final readonly class HasManyPlanner implements RelationPlannerInterface
 		array $fkMap,
 		Attempt $attempt,
 	): void {
-		if ($attempt->hasPendingCreate($owner)) {
+		if ($attempt->expectsNewInsert($owner)) {
 			return;
 		}
 

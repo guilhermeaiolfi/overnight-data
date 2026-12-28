@@ -31,7 +31,6 @@ use function ON\Data\Record\extractKeyTuple;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
 use function ON\Data\Record\specKey;
-use ON\Data\Record\ValueRef;
 use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
 use ON\Database\Database;
 use ON\Database\Query\Condition\ComparisonCondition;
@@ -270,6 +269,7 @@ final class RecordPublication
 		if ($memory === null) {
 			return [];
 		}
+		$this->attempt->completeRound();
 
 		$publishedFields = [];
 		foreach ($this->attempt->stagedEffects() as $item) {
@@ -302,27 +302,8 @@ final class RecordPublication
 				'remove' => $memory->remove($item['record']),
 				'invalidate_slice' => $memory->markCoverage($item['col'], $item['sliceCols'], $item['sliceVals'], RelationCoverage::Unknown),
 				'invalidate_collection' => $memory->invalidateCollection($item['col']),
+				'mark_coverage' => $memory->markCoverage($item['col'], $item['sliceCols'], $item['sliceVals'], $item['coverage']),
 			};
-		}
-		foreach ($this->attempt->pendingCoverageMarks() as $mark) {
-			$resolvedVals = [];
-			foreach ($mark['values'] as $v) {
-				if ($v instanceof ValueRef) {
-					$fields = $this->attempt->fields($v->record);
-					$field = $v->fieldName();
-					if (! array_key_exists($field, $fields)) {
-						continue 2;
-					}
-					$val = $fields[$field];
-				} else {
-					$val = $v;
-				}
-				if (! is_int($val) && ! is_string($val)) {
-					throw new RuntimeException('Coverage slice value must resolve to int|string.');
-				}
-				$resolvedVals[] = $val;
-			}
-			$memory->markCoverage($mark['collection'], $mark['columns'], $resolvedVals, $mark['coverage']);
 		}
 
 		return $publishedFields;

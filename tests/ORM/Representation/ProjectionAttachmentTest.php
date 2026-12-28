@@ -7,6 +7,7 @@ namespace Tests\ON\Data\ORM\Representation;
 use InvalidArgumentException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Definitions;
+use ON\Data\ORM\Hook\ExecutionHook;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\Schema\Computed;
 use ON\Data\Schema\ObjectSelection;
@@ -472,6 +473,73 @@ final class ProjectionAttachmentTest extends TestCase
 		$dto->title = 'Completed';
 		self::assertTrue($session->flush());
 		self::assertSame('Completed', $db->fetchOne('SELECT title FROM items WHERE id = 1')['title']);
+	}
+
+	public function testSameRootReloadExtendsWritableComputedAndRefreshesStaleComputedContext(): void
+	{
+		[$db, $items, $session] = $this->fixture();
+		$computed = new readonly class () extends Computed {
+			public function name(): string
+			{
+				return 'pair';
+			}
+
+			public function inputs(): array
+			{
+				return ['title', 'code'];
+			}
+
+			public function get(array $values): string
+			{
+				return $values['title'] . ':' . $values['code'];
+			}
+
+			public function set(string $value): array
+			{
+				[$title, $code] = explode(':', $value);
+
+				return ['title' => $title, 'code' => $code];
+			}
+		};
+
+		$dto = (object) ['id' => 1];
+		$record = $session->load($items, ['id' => 1], $dto, new RepresentationSchema($items, ['id']));
+		$session->load($items, ['id' => 1, 'title' => 'Alpha', 'code' => 'A1'], $dto, new RepresentationSchema($items, ['id', $computed]));
+		self::assertSame('Alpha:A1', $record->get('pair', $dto));
+
+		$dto->pair = 'Beta:B2';
+		self::assertTrue($session->flush());
+		self::assertSame(['title' => 'Beta', 'code' => 'B2'], $db->fetchOne('SELECT title, code FROM items WHERE id = 1'));
+
+		$session->load($items, ['id' => 1, 'title' => 'Gamma'], $dto);
+		self::assertSame('Gamma:B2', $record->get('pair', $dto));
+	}
+
+	public function testPendingCreatedDtoCannotBeLoadedToConflictingRootDuringExecution(): void
+	{
+		[$db, $items, $session] = $this->fixture();
+		$session->load($items, ['id' => 1, 'title' => 'Alpha', 'code' => 'A1']);
+		$dto = (object) ['title' => 'New', 'code' => 'N1'];
+		$loaded = false;
+		$session->forCollection($items)->on(ExecutionHook::After, static function () use ($session, $items, $dto, &$loaded): void {
+			if (! $loaded) {
+				$loaded = true;
+				$session->load($items, ['id' => 1, 'title' => 'Alpha', 'code' => 'A1'], $dto);
+			}
+		});
+
+		$session->create($dto, $items);
+
+		try {
+			$session->flush();
+			self::fail('Expected mid-flush load of pending created DTO to conflicting root to fail.');
+		} catch (InvalidArgumentException $error) {
+			self::assertStringContainsString('Conflicting identity', $error->getMessage());
+		}
+
+		self::assertTrue($loaded);
+		self::assertSame(1, $db->fetchOne('SELECT COUNT(*) AS n FROM items')['n']);
+		self::assertNull($session->representations->trackedOf($dto));
 	}
 
 	private function groupedDto(int $id, string $label, string $code): stdClass

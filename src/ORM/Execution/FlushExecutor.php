@@ -140,6 +140,7 @@ final class FlushExecutor
 						}
 					}
 
+					$attempt->completeRound();
 					$stage = 'planning';
 					$attempt->planScheduled($hooks, $services);
 					$pending = $this->prepareRound($attempt, $hooks, $generators);

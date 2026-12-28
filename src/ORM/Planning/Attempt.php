@@ -74,9 +74,15 @@ final class Attempt
 	 *     |array{type: 'evict', record: Record, fields: array<string, mixed>, confirmed: array<string, mixed>}
 	 *     |array{type: 'invalidate_collection', col: CollectionInterface}
 	 *     |array{type: 'invalidate_slice', col: CollectionInterface, sliceCols: list<string>, sliceVals: list<int|string>}
+	 *     |array{type: 'mark_coverage', col: CollectionInterface, sliceCols: list<string>, sliceVals: list<int|string>, coverage: RelationCoverage}
 	 * >
 	 */
 	private array $effects = [];
+
+	private int $roundEffectStart = 0;
+
+	/** @var array<int, true> Records whose planned writes assume a newly inserted row. */
+	private array $mustInsert = [];
 
 	/** @var list<ChangeSet> */
 	private array $scheduled = [];
@@ -137,7 +143,7 @@ final class Attempt
 	}
 
 	/** @var list<array{collection: CollectionInterface, columns: list<string>, values: list<mixed>, coverage: RelationCoverage}> */
-	private array $coverageOnCommit = [];
+	private array $roundCoverageMarks = [];
 
 	/** @var array<int, bool> ChangeSet object IDs que já tiveram estratégia substituída */
 	private array $replacedStrategies = [];
@@ -303,9 +309,8 @@ final class Attempt
 	 */
 	public function coverage(CollectionInterface $collection, array $fields, array $values): RelationCoverage
 	{
-		$confirmed = $this->isSliceInvalidated($collection, $fields, $values)
-			? RelationCoverage::Unknown
-			: ($this->records?->coverage($collection, $fields, $values) ?? RelationCoverage::Unknown);
+		$confirmed = $this->sliceCoverageOverride($collection, $fields, $values)
+			?? ($this->records?->coverage($collection, $fields, $values) ?? RelationCoverage::Unknown);
 
 		return $confirmed === RelationCoverage::Full || $this->findBy($collection, $fields, $values) === []
 			? $confirmed
@@ -328,7 +333,7 @@ final class Attempt
 			$this->findUnique(...),
 			function (CollectionInterface $col, array $fields, array $values) use ($entry): array {
 				$members = $this->findBy($col, $fields, $values);
-				$coverage = ($entry['state'] ?? null) === 'created' && ! $this->isSliceInvalidated($col, $fields, $values)
+				$coverage = ($entry['state'] ?? null) === 'created' && $this->sliceCoverageOverride($col, $fields, $values) === null
 					? RelationCoverage::Full
 					: $this->coverage($col, $fields, $values);
 
@@ -376,7 +381,7 @@ final class Attempt
 		array $values,
 		RelationCoverage $coverage,
 	): void {
-		$this->coverageOnCommit[] = [
+		$this->roundCoverageMarks[] = [
 			'collection' => $collection,
 			'columns' => $columns,
 			'values' => $values,
@@ -384,10 +389,53 @@ final class Attempt
 		];
 	}
 
-	/** @internal @return list<array{collection: CollectionInterface, columns: list<string>, values: list<mixed>, coverage: RelationCoverage}> */
-	public function pendingCoverageMarks(): array
+	/** @internal Flush open-round coverage marks into the ordered effects stream. */
+	public function completeRound(): void
 	{
-		return $this->coverageOnCommit;
+		if ($this->roundCoverageMarks === []) {
+			$this->roundEffectStart = count($this->effects);
+
+			return;
+		}
+		$marks = $this->roundCoverageMarks;
+		$this->roundCoverageMarks = [];
+		$roundEffects = array_slice($this->effects, $this->roundEffectStart);
+		foreach ($marks as $mark) {
+			$resolved = [];
+			foreach ($mark['values'] as $v) {
+				if ($v instanceof ValueRef) {
+					$fields = $this->fields($v->record);
+					$field = $v->fieldName();
+					if (! array_key_exists($field, $fields)) {
+						continue 2;
+					}
+					$v = $fields[$field];
+				}
+				if (! is_int($v) && ! is_string($v)) {
+					throw new RuntimeException('Coverage slice value must resolve to int|string.');
+				}
+				$resolved[] = $v;
+			}
+			$encoded = RecordStore::encodeTuple($resolved);
+			foreach ($roundEffects as $effect) {
+				if ($effect['type'] === 'evict' && $effect['record']->collection === $mark['collection']) {
+					foreach ([$effect['fields'], $effect['confirmed']] as $candidateFields) {
+						$tuple = extractKeyTuple($mark['columns'], $candidateFields);
+						if ($tuple !== null && RecordStore::encodeTuple($tuple) === $encoded) {
+							continue 3;
+						}
+					}
+				}
+			}
+			$this->effects[] = [
+				'type' => 'mark_coverage',
+				'col' => $mark['collection'],
+				'sliceCols' => $mark['columns'],
+				'sliceVals' => $resolved,
+				'coverage' => $mark['coverage'],
+			];
+		}
+		$this->roundEffectStart = count($this->effects);
 	}
 
 	/**
@@ -707,6 +755,26 @@ final class Attempt
 		return ($this->pendingCreates[spl_object_id($record)] ?? 0) > 0;
 	}
 
+	/** @internal True when an open-round Create for $record is guaranteed to insert a new row. */
+	public function expectsNewInsert(Record $record): bool
+	{
+		if (! $this->hasPendingCreate($record)) {
+			return false;
+		}
+		foreach ($this->commands as $cmd) {
+			if (! $cmd->isFrozen() && $cmd->kind === ChangeOperation::Create && $cmd->record() === $record) {
+				if ($cmd->ignoresIfExists()) {
+					return false;
+				}
+				$this->mustInsert[spl_object_id($record)] = true;
+
+				return true;
+			}
+		}
+
+		return false;
+	}
+
 	private function adjustPendingCreates(Command $command, int $delta): void
 	{
 		if ($command->kind === ChangeOperation::Create && ($record = $command->record()) !== null) {
@@ -838,13 +906,31 @@ final class Attempt
 				$this->stageRemoval($record, 'remove');
 			} else {
 				[$values, $masked] = $observed === null ? $this->deriveObserved($outcome) : [$observed, []];
-				if ($command->kind === ChangeOperation::Create && $outcome->affectedRows === 0 && $command->ignoresIfExists()) {
-					if ($values !== []) {
-						$known = $this->findMatchingUnique($record->collection, $values);
-						if ($known !== null && $known !== $record) {
-							$this->aliases[spl_object_id($record)] = $known;
+				if ($command->kind === ChangeOperation::Create && $outcome->affectedRows === 0) {
+					if (isset($this->mustInsert[spl_object_id($record)])) {
+						throw new RuntimeException("Cannot reuse an existing '{$record->collection->getName()}' row when planned writes assume a newly created record.");
+					}
+					if ($command->ignoresIfExists()) {
+						if ($values !== []) {
+							$known = $this->findMatchingUnique($record->collection, $values);
+							if ($known !== null) {
+								if (($knownKey = $this->provisionalKey($known)) !== null) {
+									foreach ($knownKey->getValues() as $pkField => $pkVal) {
+										if (array_key_exists($pkField, $values) && $values[$pkField] !== $pkVal) {
+											throw new RuntimeException(
+												"Identity collision on '{$record->collection->getName()}': recovered row primary key '{$pkField}' disagrees with managed Record.",
+											);
+										}
+									}
+								}
+								if ($known !== $record) {
+									$this->aliases[spl_object_id($record)] = $known;
+								}
+							}
+							$this->stageIngest($known ?? $record, $values, created: false, checkCollision: false, masked: $masked);
 						}
-						$this->stageIngest($known ?? $record, $values, created: false, checkCollision: false, masked: $masked);
+					} else {
+						$this->stageIngest($record, $values, created: ! ($this->records?->contains($record) ?? false), checkCollision: true, masked: $masked);
 					}
 				} else {
 					$created = $command->kind === ChangeOperation::Create && ! ($this->records?->contains($record) ?? false);
@@ -891,7 +977,7 @@ final class Attempt
 		$this->effects[] = ['type' => 'invalidate_slice', 'col' => $collection, 'sliceCols' => $columns, 'sliceVals' => $values];
 	}
 
-	/** @internal @return list<array{type: 'ingest', record: Record, values: array<string, mixed>}|array{type: 'remove', record: Record}|array{type: 'evict', record: Record, fields: array<string, mixed>, confirmed: array<string, mixed>}|array{type: 'invalidate_collection', col: CollectionInterface}|array{type: 'invalidate_slice', col: CollectionInterface, sliceCols: list<string>, sliceVals: list<int|string>}> */
+	/** @internal @return list<array{type: 'ingest', record: Record, values: array<string, mixed>}|array{type: 'remove', record: Record}|array{type: 'evict', record: Record, fields: array<string, mixed>, confirmed: array<string, mixed>}|array{type: 'invalidate_collection', col: CollectionInterface}|array{type: 'invalidate_slice', col: CollectionInterface, sliceCols: list<string>, sliceVals: list<int|string>}|array{type: 'mark_coverage', col: CollectionInterface, sliceCols: list<string>, sliceVals: list<int|string>, coverage: RelationCoverage}> */
 	public function stagedEffects(): array
 	{
 		return $this->effects;
@@ -909,6 +995,9 @@ final class Attempt
 		$this->changes = [];
 		$this->aliases = [];
 		$this->effects = [];
+		$this->roundCoverageMarks = [];
+		$this->roundEffectStart = 0;
+		$this->mustInsert = [];
 	}
 
 	/** @return list<Outcome> */
@@ -1015,30 +1104,35 @@ final class Attempt
 	 * @param list<string> $fields
 	 * @param list<int|string> $values
 	 */
-	private function isSliceInvalidated(CollectionInterface $collection, array $fields, array $values): bool
+	private function sliceCoverageOverride(CollectionInterface $collection, array $fields, array $values): ?RelationCoverage
 	{
 		$spec = specKey($fields);
 		$encoded = RecordStore::encodeTuple($values);
+		$override = null;
 		foreach ($this->effects as $effect) {
 			if ($effect['type'] === 'invalidate_collection' && $effect['col'] === $collection) {
-				return true;
-			}
-			if ($effect['type'] === 'invalidate_slice' && $effect['col'] === $collection
+				$override = RelationCoverage::Unknown;
+			} elseif ($effect['type'] === 'invalidate_slice' && $effect['col'] === $collection
 				&& specKey($effect['sliceCols']) === $spec
 				&& RecordStore::encodeTuple($effect['sliceVals']) === $encoded) {
-				return true;
-			}
-			if ($effect['type'] === 'evict' && $effect['record']->collection === $collection) {
+				$override = RelationCoverage::Unknown;
+			} elseif ($effect['type'] === 'mark_coverage' && $effect['col'] === $collection
+				&& specKey($effect['sliceCols']) === $spec
+				&& RecordStore::encodeTuple($effect['sliceVals']) === $encoded) {
+				$override = $effect['coverage'];
+			} elseif ($effect['type'] === 'evict' && $effect['record']->collection === $collection) {
 				foreach ([$effect['fields'], $effect['confirmed']] as $candidateFields) {
 					$tuple = extractKeyTuple($fields, $candidateFields);
 					if ($tuple !== null && RecordStore::encodeTuple($tuple) === $encoded) {
-						return true;
+						$override = RelationCoverage::Unknown;
+
+						break;
 					}
 				}
 			}
 		}
 
-		return false;
+		return $override;
 	}
 
 	/**

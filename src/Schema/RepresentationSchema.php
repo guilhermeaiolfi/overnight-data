@@ -222,13 +222,22 @@ final class RepresentationSchema implements RepresentationNodeInterface
 	/** @internal Extend one tracked projection without changing the shared schema or rebuilding its tree. */
 	public function withAdditionalFields(FieldNode ...$fields): self
 	{
-		if ($fields === []) {
+		return $this->withAdditionalNodes(array_map(static fn (FieldNode $field): array => [$field, null], $fields));
+	}
+
+	/**
+	 * @internal Extend one tracked projection with flat or grouped value nodes without mutating the shared schema.
+	 * @param list<array{0: ValueNodeInterface, 1: non-empty-list<string>|null}> $nodes
+	 */
+	public function withAdditionalNodes(array $nodes): self
+	{
+		if ($nodes === []) {
 			return $this;
 		}
 		$extended = clone $this;
 		$extended->state = self::OPEN;
-		foreach ($fields as $field) {
-			$extended->insert($field);
+		foreach ($nodes as [$node, $segments]) {
+			$extended->insert($node, $segments);
 		}
 		$extended->seal();
 

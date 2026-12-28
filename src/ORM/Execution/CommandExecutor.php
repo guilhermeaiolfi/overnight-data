@@ -221,7 +221,11 @@ final class CommandExecutor
 		$ignoredExisting = $cmd->ignoresIfExists() && $affected === 0;
 		if ($ignoredExisting) {
 			// An ignored INSERT returns no row. Recover the authoritative existing row by declared unique key.
-			$returnedRow = array_replace($returnedRow, $this->publication->findExistingByUniqueKey($col, array_replace($storedValues, $returnedRow)) ?? []);
+			$fetched = $this->publication->findExistingByUniqueKey($col, array_replace($storedValues, $returnedRow));
+			if ($fetched === null) {
+				throw new RuntimeException("Ignored INSERT on '{$col->getName()}' could not recover the existing row by any declared unique key.");
+			}
+			$returnedRow = array_replace($returnedRow, $fetched);
 		} elseif ($missingPk !== null && ! isset($returnedRow[$missingPk]) && $affected > 0 && $writeResult->generatedId !== null) {
 			$returnedRow[$missingPk] = $writeResult->generatedId;
 		}

@@ -72,7 +72,7 @@ final readonly class RepresentationAttacher
 	/** @param array<string, mixed> $row */
 	public function loadRecord(CollectionInterface $collection, array $row, object $dto, RepresentationSchema $schema): Record
 	{
-		if (($root = $this->tracker->recordOf($dto)) !== null) {
+		if (($root = $this->tracker->trackedOrReservedRoot($dto)) !== null) {
 			$this->tracker->assertSameRoot($dto, $collection);
 			if ($root->hasKey() && ($tuple = extractKeyTuple($collection->getPrimaryKey(), $row)) !== null) {
 				$this->tracker->assertSameRoot($dto, $collection->getKeyFromRecord(array_combine($collection->getPrimaryKey(), $tuple)));
@@ -110,6 +110,7 @@ final readonly class RepresentationAttacher
 			$rootKey = $existing->schema->getRepresentedSourceKey();
 			$fieldBindings = [];
 			$computedValues = [];
+			$addedComputed = [];
 			foreach ($existing->schema->fieldBindings() as $path => [$source, $field]) {
 				if ($source === $rootKey && array_key_exists($field, $confirmedRow)) {
 					$next->fieldBaseline[$path] = $confirmedRow[$field];
@@ -117,27 +118,61 @@ final readonly class RepresentationAttacher
 				}
 			}
 			if ($rootKey === $key) {
+				$groupedPaths = $schema->getGroupedPaths();
+				$nodesToAdd = [];
 				foreach ($schema->fieldBindings() as $path => [$source, $field]) {
 					if ($source !== $key || ! array_key_exists($field, $confirmedRow) || $next->schema->hasPath($path)) {
 						continue;
 					}
 					if ($schema->hasField($path)) {
-						$next->extendSchema($schema->getField($path));
+						$nodesToAdd[] = [$schema->getField($path), $groupedPaths[$path] ?? null];
 					}
 					$next->fieldBaseline[$path] = $confirmedRow[$field];
 					$fieldBindings[$path] = [$source, $field];
 				}
-			}
-			foreach ($schema->getComputedNodes() as $computed) {
-				$inputs = [];
-				foreach ($computed->getInputs() as $inputName => $inputField) {
-					$fieldName = $inputField->getFieldName();
-					if ($inputField->getSourcePathKey() !== $key || ! array_key_exists($fieldName, $confirmedRow)) {
-						continue 2;
+				foreach ($schema->getComputedNodes() as $computed) {
+					$path = $computed->getPath();
+					if ($next->schema->hasPath($path)) {
+						continue;
 					}
-					$inputs[$inputName] = $confirmedRow[$fieldName];
+					$nodesToAdd[] = [$computed, $groupedPaths[$path] ?? null];
+					$addedComputed[$path] = true;
+				}
+				$next->extendSchemaNodes($nodesToAdd);
+			}
+			$dtoProperties = null;
+			foreach ($next->schema->getComputedNodes() as $computed) {
+				$inputs = [];
+				$missing = [];
+				$touched = false;
+				foreach ($computed->getInputs() as $inputName => $inputField) {
+					$srcKey = $inputField->getSourcePathKey();
+					$fieldName = $inputField->getFieldName();
+					if ($srcKey === $rootKey && array_key_exists($fieldName, $confirmedRow)) {
+						$inputs[$inputName] = $confirmedRow[$fieldName];
+						$touched = true;
+					} elseif (($srcRecord = $next->recordForSourceKey($srcKey)) !== null && $srcRecord->has($fieldName)) {
+						$inputs[$inputName] = $srcRecord->get($fieldName);
+					} elseif ($srcRecord === null && $inputField->shouldSkipWhenMissing()) {
+						$inputs[$inputName] = null;
+					} else {
+						$missing[] = $inputName;
+					}
 				}
 				$path = $computed->getPath();
+				if (! $touched && ! isset($addedComputed[$path])) {
+					continue;
+				}
+				if ($missing !== []) {
+					if (isset($addedComputed[$path]) && $computed->isWritable()) {
+						$dtoProperties ??= ($reader ?? new PropertySnapshot($this->gateway))->read($dto, $schema->getGroupedValuePaths());
+						if (array_key_exists($path, $dtoProperties)) {
+							throw new InvalidArgumentException("Missing confirmed inputs for '{$path}': " . implode(', ', $missing) . '.');
+						}
+					}
+
+					continue;
+				}
 				$computedValues[$path] = new ConfirmedComputation($computed, $inputs);
 				$next->computedBaseline[$path] = ['snapshot' => TrackedRepresentation::snapshotComputed($computedValues[$path]->value(), $path)];
 			}

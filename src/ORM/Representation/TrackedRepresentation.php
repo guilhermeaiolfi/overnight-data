@@ -11,6 +11,7 @@ use ON\Data\Record\Record;
 use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
 use ON\Data\Schema\RepresentationSchema;
+use ON\Data\Schema\ValueNodeInterface;
 use ON\Data\Support\Exception\ValueSnapshotException;
 use ON\Data\Support\ValueSnapshot;
 use RuntimeException;
@@ -140,6 +141,21 @@ final class TrackedRepresentation
 		$this->schema = $this->schema->withAdditionalFields(...$fields);
 		foreach ($fields as $field) {
 			unset($this->unselectedBaseline[$field->getPath()]);
+		}
+	}
+
+	/**
+	 * @internal Extend this DTO's schema with flat or grouped value nodes without mutating the shared schema.
+	 * @param list<array{0: ValueNodeInterface, 1: non-empty-list<string>|null}> $nodes
+	 */
+	public function extendSchemaNodes(array $nodes): void
+	{
+		if ($nodes === []) {
+			return;
+		}
+		$this->schema = $this->schema->withAdditionalNodes($nodes);
+		foreach ($nodes as [$node]) {
+			unset($this->unselectedBaseline[$node->getPath()]);
 		}
 	}
 

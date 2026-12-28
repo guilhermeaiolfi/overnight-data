@@ -447,6 +447,15 @@ final class WriteIntent
 		}
 	}
 
+	/** @internal Redirect a committed creation intent to the canonical record recovered from an ignored insert. */
+	public function rebindRecord(Record $canonical): void
+	{
+		$this->record = $canonical;
+		if ($canonical->hasKey()) {
+			$this->resolvedKey = $canonical->key();
+		}
+	}
+
 	/** @internal */
 	public function markInFlight(bool $inFlight): void
 	{

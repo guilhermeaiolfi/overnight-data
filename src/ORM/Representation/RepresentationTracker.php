@@ -29,6 +29,9 @@ final class RepresentationTracker
 	/** @var WeakMap<object, TrackedRepresentation> */
 	private WeakMap $representations;
 
+	/** @var WeakMap<object, Record> */
+	private WeakMap $reserved;
+
 	/** @var WeakMap<Record, WeakMap<object, true>>|null Built on the first owner lookup. */
 	private ?WeakMap $byOwner = null;
 
@@ -36,12 +39,32 @@ final class RepresentationTracker
 		private readonly ?RecordStore $store = null,
 	) {
 		$this->representations = new WeakMap();
+		$this->reserved = new WeakMap();
+	}
+
+	/** @internal */
+	public function trackedOrReservedRoot(object $dto): ?Record
+	{
+		return $this->recordOf($dto) ?? ($this->reserved[$dto] ?? null);
+	}
+
+	/** @internal Reserve root ownership for a pending created DTO until reconciliation or rollback. */
+	public function reserve(object $dto, Record $record): void
+	{
+		$this->assertSameRoot($dto, $record);
+		$this->reserved[$dto] = $record;
+	}
+
+	/** @internal Release pending creation reservations after rollback or before reconciliation. */
+	public function releaseReservations(): void
+	{
+		$this->reserved = new WeakMap();
 	}
 
 	/** @internal Enforce that an already-tracked object cannot switch root record, key, or collection. */
 	public function assertSameRoot(object $dto, Record|Key|CollectionInterface $candidate): void
 	{
-		$root = $this->recordOf($dto);
+		$root = $this->trackedOrReservedRoot($dto);
 		if ($root === null) {
 			return;
 		}

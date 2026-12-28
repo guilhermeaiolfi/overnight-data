@@ -178,7 +178,7 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 
 				continue;
 			}
-			if (! $unique && ! $attempt->hasPendingCreate($mutation->owner) && ! $attempt->hasPendingCreate($target)) {
+			if (! $unique && ! $attempt->expectsNewInsert($mutation->owner) && ! $attempt->expectsNewInsert($target)) {
 				throw new RuntimeException("Ambiguous replacement on '{$relation->getName()}'. Load the retained items or declare a unique endpoint key on '{$through->getName()}'.");
 			}
 			$toLink[] = $target;
