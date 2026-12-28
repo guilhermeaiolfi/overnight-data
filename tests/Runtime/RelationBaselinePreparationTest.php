@@ -89,7 +89,7 @@ final class RelationBaselinePreparationTest extends TestCase
 		$query = $session->query($users);
 		$query->relation('profile')->select('bio');
 		$dto = (object) ['id' => 1, 'profile' => (object) ['bio' => 'New']];
-		$session->update($dto, $query->projection());
+		$session->update($dto, $query->getRepresentationSchema());
 
 		try {
 			$session->flush();

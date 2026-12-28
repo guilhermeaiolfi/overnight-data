@@ -100,7 +100,7 @@ final class FluentSelectionTest extends TestCase
 			);
 			self::assertSame($expected(['fullName' => 'Ada1Lovelace']), $users->copy()->withoutSelectionTag('a')->fetchOne(1));
 			self::assertSame($expected(['fullName' => 'Ada01Lovelace']), $users->copy()->withoutSelectionTag('b')->fetchOne(1));
-			$this->assertThrows(InvalidSchemaException::class, static fn () => $users->projection());
+			$this->assertThrows(InvalidSchemaException::class, static fn () => $users->getRepresentationSchema());
 
 			$users->reselect($users->selection($wrap($first))->tag('a'));
 			self::assertSame($expected(['fullName' => 'Ada01Lovelace']), $users->fetchOne(1));
@@ -175,14 +175,14 @@ final class FluentSelectionTest extends TestCase
 			InvalidSchemaException::class,
 			static fn () => $users->select('email', $users->selection(new FluentAuditFields())->as('audit')),
 		);
-		self::assertSame(['id'], $users->projection()->getPublicScalarPaths());
+		self::assertSame(['id'], $users->getRepresentationSchema()->getPublicScalarPaths());
 
 		// Aliasing zero-output selection rejected atomically
 		$this->assertThrows(
 			InvalidSchemaException::class,
 			static fn () => $users->select('email', $users->selection(new FluentOptionalPhone(false))->as('phone')),
 		);
-		self::assertSame(['id'], $users->projection()->getPublicScalarPaths());
+		self::assertSame(['id'], $users->getRepresentationSchema()->getPublicScalarPaths());
 	}
 
 	public function testReselectReplacesSelectionsWhilePreservingConstraintsOnRootAndRelation(): void
@@ -271,7 +271,7 @@ final class FluentSelectionTest extends TestCase
 		}
 
 		// Reopening resolved empty projection
-		$emptySchema = $query->projection();
+		$emptySchema = $query->getRepresentationSchema();
 		self::assertSame([], array_keys($emptySchema->getNodes()));
 		self::assertSame([[], []], $runtime->query($emptySchema)->fetchAll());
 
@@ -376,7 +376,7 @@ final class FluentSelectionTest extends TestCase
 		$colliding = $runtime->query($postsCol);
 		$colliding->author->select($colliding->author->email->as('display'));
 		$colliding->select('title', new FluentAuthorSummary());
-		$this->assertThrows(InvalidSchemaException::class, static fn () => $colliding->projection());
+		$this->assertThrows(InvalidSchemaException::class, static fn () => $colliding->getRepresentationSchema());
 
 		// Distinct alias rules preserved: literal author.name, details.code, authorId as author.code, forbidden title as author.description
 		$routed = $runtime->query($postsCol);
@@ -393,7 +393,7 @@ final class FluentSelectionTest extends TestCase
 
 		$forbidden = $runtime->query($postsCol);
 		$forbidden->select($forbidden->title->as('author.description'));
-		$this->assertThrows(RelationSelectionException::class, static fn () => $forbidden->projection());
+		$this->assertThrows(RelationSelectionException::class, static fn () => $forbidden->getRepresentationSchema());
 
 		// Derived SQL outputs: field-only ObjectSelection expands to SQL labels; ComputedNode & relations rejected
 		$inner = $runtime->query($postsCol)->select(new ObjectSelection('details', 'id', 'title'));

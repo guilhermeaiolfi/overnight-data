@@ -45,7 +45,7 @@ use ON\Data\Query\Relation\Loader\SqlLoaderInterface;
 use ON\Data\Query\Relation\LoadRuntime;
 use ON\Data\Query\Relation\RelationRef;
 use ON\Data\Query\Result\ObjectExportClassValidator;
-use ON\Data\Query\Result\ProjectionContext;
+use ON\Data\Query\Result\ResultContext;
 use ON\Data\Query\Result\WritableQuerySessionInterface;
 use ON\Data\Query\Schema\ProjectionAliases;
 use ON\Data\Query\Schema\QueryRepresentationSchemaCompiler;
@@ -729,7 +729,7 @@ final class SelectQuery implements QuerySourceInterface
 	 * projected output shape and field provenance without executing any SQL.
 	 * Tracking and persistence verify write eligibility separately.
 	 */
-	public function projection(): RepresentationSchema
+	public function getRepresentationSchema(): RepresentationSchema
 	{
 		return (new QueryRepresentationSchemaCompiler())->compile($this);
 	}
@@ -1085,7 +1085,7 @@ final class SelectQuery implements QuerySourceInterface
 			while ($segments !== []) {
 				$key = array_shift($segments);
 				$entry = $record->context($context);
-				$relation = $entry instanceof ProjectionContext ? $entry->relation($key) : null;
+				$relation = $entry instanceof ResultContext ? $entry->relation($key) : null;
 				if ($relation === null) {
 					return;
 				}
@@ -1198,7 +1198,7 @@ final class SelectQuery implements QuerySourceInterface
 	private function detachedSchema(): ?RepresentationSchema
 	{
 		return ! $this->isDerivedSource() && ($this->hasSelectedRelations() || $this->selections->needsSchema())
-			? $this->projection()
+			? $this->getRepresentationSchema()
 			: null;
 	}
 
@@ -1272,7 +1272,7 @@ final class SelectQuery implements QuerySourceInterface
 			return $this->execute(Action::List, null, static fn (self $query) => $query->fetchTargetRows($fields));
 		}
 		$query = $this->fetchQuery(true);
-		$query->fetchSchema = $query->projection();
+		$query->fetchSchema = $query->getRepresentationSchema();
 
 		return $query->createLoadRuntime()->targetRows($fields);
 	}

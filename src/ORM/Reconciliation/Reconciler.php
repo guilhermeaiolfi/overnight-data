@@ -21,8 +21,8 @@ use ON\Data\Mapper\Mapper\ArrayMapperOptions;
 use ON\Data\Mapper\Policy\RejectUnknownKeysPolicy;
 use ON\Data\Mapper\PropertySnapshot;
 use ON\Data\ORM\Relation\RelationDispatcher;
-use ON\Data\ORM\Representation\ProjectionAttacher;
-use ON\Data\ORM\Representation\ProjectionTracker;
+use ON\Data\ORM\Representation\RepresentationAttacher;
+use ON\Data\ORM\Representation\RepresentationTracker;
 use ON\Data\ORM\Representation\TrackedRepresentation;
 use ON\Data\ORM\Sync\DiscoveredRelation;
 use ON\Data\ORM\Sync\SyncObservationInterface;
@@ -49,7 +49,7 @@ final class Reconciler
 	public function __construct(
 		private readonly ConversionGateway $gateway,
 		private readonly ServiceResolverInterface $services,
-		private readonly ProjectionAttacher $attacher,
+		private readonly RepresentationAttacher $attacher,
 	) {
 	}
 
@@ -57,7 +57,7 @@ final class Reconciler
 	 * Reconcilia DTOs usando a captura fechada e a publicação da mesma tentativa confirmada.
 	 */
 	public function reconcile(
-		ProjectionTracker $representations,
+		RepresentationTracker $representations,
 		RecordStore $records,
 		PublishedRecordChanges $publication,
 		SyncObservationInterface $evidence,
@@ -126,7 +126,7 @@ final class Reconciler
 	}
 
 	/** @param list<DiscoveredRelation> $relations */
-	private function seedCommittedRelationBaselines(ProjectionTracker $representations, array $relations): void
+	private function seedCommittedRelationBaselines(RepresentationTracker $representations, array $relations): void
 	{
 		foreach ($relations as $relation) {
 			$tracked = $representations->trackedOf($relation->dto);
@@ -375,7 +375,7 @@ final class Reconciler
 		TrackedRepresentation $tracked,
 		array $props,
 		PropertySnapshot $reader,
-		ProjectionTracker $representations,
+		RepresentationTracker $representations,
 		RecordStore $records,
 		array $unlinks,
 		SyncObservationInterface $evidence,
@@ -456,7 +456,7 @@ final class Reconciler
 		bool $lateEdit,
 		array $removed,
 		PropertySnapshot $reader,
-		ProjectionTracker $representations,
+		RepresentationTracker $representations,
 		array &$issues,
 	): void {
 		$currentRecord = $this->extractProjectedRecords($current, true, $representations)[0] ?? null;
@@ -557,7 +557,7 @@ final class Reconciler
 		bool $lateEdit,
 		array $removed,
 		PropertySnapshot $reader,
-		ProjectionTracker $representations,
+		RepresentationTracker $representations,
 		array &$issues,
 	): void {
 		$rec = $tracked->rootRecord();
@@ -725,7 +725,7 @@ final class Reconciler
 		array $meta,
 		?object $sample,
 		PropertySnapshot $reader,
-		ProjectionTracker $representations,
+		RepresentationTracker $representations,
 		?Record $occurrence = null,
 	): ?object {
 		if ($expectedSchema === null && ($meta['storesRecords'] ?? false) && $sample === null) {
@@ -875,7 +875,7 @@ final class Reconciler
 	/**
 	 * @return list<array{0: object, 1: Record}>
 	 */
-	private function extractProjectedPairs(mixed $value, ProjectionTracker $representations): array
+	private function extractProjectedPairs(mixed $value, RepresentationTracker $representations): array
 	{
 		if (! is_array($value)) {
 			return [];
@@ -897,7 +897,7 @@ final class Reconciler
 	}
 
 	/** @return list<Record> */
-	private function extractProjectedRecords(mixed $value, bool $singular, ProjectionTracker $representations): array
+	private function extractProjectedRecords(mixed $value, bool $singular, RepresentationTracker $representations): array
 	{
 		$pairs = $this->extractProjectedPairs($singular ? [$value] : $value, $representations);
 

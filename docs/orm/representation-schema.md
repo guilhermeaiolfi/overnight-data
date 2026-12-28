@@ -220,9 +220,9 @@ In `orders.products`, the product source answers `isRepresented()`. A manufactur
 
 ## Query projections
 
-### Create a schema with `SelectQuery::projection()`
+### Create a schema with `SelectQuery::getRepresentationSchema()`
 
-`SelectQuery::projection()` compiles and returns the query's resolved `RepresentationSchema` without executing any SQL:
+`SelectQuery::getRepresentationSchema()` compiles and returns the query's resolved `RepresentationSchema` without executing any SQL:
 
 - FieldRefs → Public field schemas (aliases as paths; flats get `sourcePath`)  
 - Aliased non-field selections → expression schemas  
@@ -245,9 +245,9 @@ $second = $runtime->query($schema);
 $first->posts->reselect('title', 'published');
 ```
 
-Only `$first` changes. Repeated `projection()` calls can return the same sealed instance.
+Only `$first` changes. Repeated `getRepresentationSchema()` calls can return the same sealed instance.
 
-Every execution checks the current read permissions and scopes. Explicit relation `where`, `limit` and `offset` require the original query template because the shape omits those constraints. Compiled relation aliases reopen under the same output names. Custom write or missing-value rules that a query cannot express still prevent reopening. Calling `projection()` describes both read-only and writable shapes. Check `$schema->assertWritable()` when you need write eligibility. Query aliases of relations, row-dependent destinations, duplicate mappings of the same relation definition on one level, and children promoted through `hidden()` remain read-only (a single manually renamed relation on a schema remains writable). Promotion removes the owner from the output, so a write cannot identify the parent whose relation would change.
+Every execution checks the current read permissions and scopes. Explicit relation `where`, `limit` and `offset` require the original query template because the shape omits those constraints. Compiled relation aliases reopen under the same output names. Custom write or missing-value rules that a query cannot express still prevent reopening. Calling `getRepresentationSchema()` describes both read-only and writable shapes. Check `$schema->assertWritable()` when you need write eligibility. Query aliases of relations, row-dependent destinations, duplicate mappings of the same relation definition on one level, and children promoted through `hidden()` remain read-only (a single manually renamed relation on a schema remains writable). Promotion removes the owner from the output, so a write cannot identify the parent whose relation would change.
 
 ### `forPrimaryKey()`
 

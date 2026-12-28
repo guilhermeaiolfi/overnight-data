@@ -83,7 +83,7 @@ final class LoadRuntime
 			}
 		}
 		$query = $ref->getQuery();
-		$runtime = new self($query, $executor, $query->projection(), $store);
+		$runtime = new self($query, $executor, $query->getRepresentationSchema(), $store);
 		if ($query !== $runtime->rootQuery) {
 			$ref = SourceMap::of($query, $runtime->rootQuery)->remap($ref);
 			assert($ref instanceof RelationRef);

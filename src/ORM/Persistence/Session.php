@@ -45,8 +45,8 @@ use ON\Data\ORM\Reconciliation\ReconciliationReport;
 use ON\Data\ORM\Relation\RelationDispatcher;
 use ON\Data\ORM\Relation\RelationMetadataResolver;
 use function ON\Data\ORM\Relation\relationOwnerCollection;
-use ON\Data\ORM\Representation\ProjectionAttacher;
-use ON\Data\ORM\Representation\ProjectionTracker;
+use ON\Data\ORM\Representation\RepresentationAttacher;
+use ON\Data\ORM\Representation\RepresentationTracker;
 use ON\Data\ORM\Sync\PendingReplacement;
 use ON\Data\ORM\Sync\Synchronizer;
 use ON\Data\ORM\Sync\SyncObservationSnapshot;
@@ -87,7 +87,7 @@ use WeakMap;
 final class Session implements HooksInterface, WritableQuerySessionInterface
 {
 	private readonly RecordStore $records;
-	public readonly ProjectionTracker $representations;
+	public readonly RepresentationTracker $representations;
 	public readonly ServiceResolverInterface $services;
 	public readonly HookRegistry $hooks;
 	private readonly FlushExecutor $executor;
@@ -95,7 +95,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 
 	private ?Registry $registry;
 	private readonly Reconciler $reconciler;
-	private readonly ProjectionAttacher $attacher;
+	private readonly RepresentationAttacher $attacher;
 	private ReconciliationReport $lastReconciliation;
 
 	/**
@@ -146,7 +146,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 
 		$this->registry = $registry;
 		$this->records = $records ?? new RecordStore();
-		$this->representations = new ProjectionTracker($this->records);
+		$this->representations = new RepresentationTracker($this->records);
 		$this->services = $services ?? $execution?->services ?? new SimpleServiceResolver();
 		$this->hooks = $hooks ?? new HookRegistry();
 		$this->execution = $execution ?? new Execution($this->services);
@@ -157,7 +157,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 			$this->gateway,
 			$this->execution->behaviors,
 		);
-		$this->attacher = new ProjectionAttacher($this->records, $this->representations, $this->gateway, $this->bindCollection(...));
+		$this->attacher = new RepresentationAttacher($this->records, $this->representations, $this->gateway, $this->bindCollection(...));
 		$this->reconciler = new Reconciler($this->gateway, $this->services, $this->attacher);
 		$this->lastReconciliation = ReconciliationReport::empty();
 		$this->defaultSchemas = new WeakMap();
@@ -240,7 +240,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 			$this->bindCollection($from);
 		}
 
-		return $query->projection();
+		return $query->getRepresentationSchema();
 	}
 
 	public function attach(

@@ -38,7 +38,7 @@ use ON\Data\Mapper\PropertySnapshot;
 use ON\Data\ORM\Persistence\Session;
 use function ON\Data\ORM\Relation\foreignKeyFieldMap;
 use ON\Data\ORM\Relation\RelationMetadataResolver;
-use ON\Data\ORM\Representation\ProjectionTracker;
+use ON\Data\ORM\Representation\RepresentationTracker;
 use ON\Data\ORM\Representation\TrackedRepresentation;
 use function ON\Data\ORM\Support\collectionPrimaryKey;
 use ON\Data\ORM\Write\ChangeOperation;
@@ -136,7 +136,7 @@ final class Synchronizer
 	 * @return list<ChangeSet>
 	 */
 	public function synchronize(
-		ProjectionTracker $representations,
+		RepresentationTracker $representations,
 		array $pending = [],
 		?Session $session = null,
 		?SyncObservationSnapshot $observations = null,
@@ -581,7 +581,7 @@ final class Synchronizer
 		return $captured;
 	}
 
-	private function applyWriteIntent(WriteIntent $item, ProjectionTracker $representations): ?CreatedDto
+	private function applyWriteIntent(WriteIntent $item, RepresentationTracker $representations): ?CreatedDto
 	{
 		$rootValues = null;
 		if ($item->hasRecord() && $this->uniqueSpecsFor($item->targetCollection()) !== []) {
@@ -756,7 +756,7 @@ final class Synchronizer
 		Record $ownerRecord,
 		?RepresentationSchema $schema,
 		?TrackedRepresentation $tracked,
-		ProjectionTracker $representations,
+		RepresentationTracker $representations,
 		?array $props = null,
 	): void {
 		$ownerOid = spl_object_id($ownerDto);
@@ -909,7 +909,7 @@ final class Synchronizer
 		Record $owner,
 		string $relation,
 		array $baseline,
-		ProjectionTracker $tracker,
+		RepresentationTracker $tracker,
 		mixed $items,
 	): array {
 		if (! is_array($items)) {
@@ -961,7 +961,7 @@ final class Synchronizer
 		string $path,
 		mixed $items,
 		?RepresentationSchema $schema,
-		ProjectionTracker $tracker,
+		RepresentationTracker $tracker,
 		array $baseline,
 		array $unlinked = [],
 	): void {
@@ -982,7 +982,7 @@ final class Synchronizer
 		bool $singular,
 		mixed $value,
 		?RepresentationSchema $childSchema,
-		ProjectionTracker $representations,
+		RepresentationTracker $representations,
 	): void {
 		$this->activeObservations?->recordRelation($ownerDto, $property, $value);
 		$replacement = $this->replacements[spl_object_id($ownerRecord)][$relation->getName()] ?? null;
@@ -1020,7 +1020,7 @@ final class Synchronizer
 		?RelationInterface $relDef,
 		?RepresentationSchema $childSchema,
 		bool $isWritable,
-		ProjectionTracker $representations,
+		RepresentationTracker $representations,
 	): array {
 		if ($value === null) {
 			return [];
@@ -1138,7 +1138,7 @@ final class Synchronizer
 		object $item,
 		CollectionInterface $targetCol,
 		?RepresentationSchema $childSchema,
-		ProjectionTracker $representations,
+		RepresentationTracker $representations,
 	): Record {
 		$this->activeSession?->bindCollection($targetCol);
 

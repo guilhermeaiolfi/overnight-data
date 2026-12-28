@@ -53,7 +53,7 @@ Given a collection with `field('firstName', 'string')->column('first_name')`, us
 ~~~php
 $users = $session->query($collection);
 $users->select($users->id, $users->firstName->as('givenName'));
-$schema = $users->projection();
+$schema = $users->getRepresentationSchema();
 
 $user = $users->to(stdClass::class)->writable($session)->fetchOne(7);
 $user->givenName = 'Grace';

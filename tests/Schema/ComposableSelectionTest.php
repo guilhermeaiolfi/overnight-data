@@ -144,7 +144,7 @@ final class ComposableSelectionTest extends TestCase
 		$orders->select('id');
 		$orders->products->select('name', new LineTotal());
 
-		$schema = $orders->projection();
+		$schema = $orders->getRepresentationSchema();
 		$itemSchema = $schema->getRelation('products')->getRelatedSchema();
 		self::assertSame(['name', 'lineTotal'], array_keys($itemSchema->getNodes()));
 		self::assertFalse($itemSchema->hasField('quantity'));
@@ -196,7 +196,7 @@ final class ComposableSelectionTest extends TestCase
 		[$db, $registry] = $this->makePostsDatabase();
 		$runtime = DataRuntime::fromDatabase($db);
 		$session = $runtime->session();
-		$schema = $runtime->query($registry->getCollection('posts'))->select(new AuthorLabel())->projection();
+		$schema = $runtime->query($registry->getCollection('posts'))->select(new AuthorLabel())->getRepresentationSchema();
 		$post = $runtime->query($schema)->to(stdClass::class)->writable($session)->fetchOne(10);
 		self::assertSame(['label' => 'Ada'], (array) $post);
 		$post->label = 'Grace';
@@ -305,7 +305,7 @@ final class ComposableSelectionTest extends TestCase
 
 		$store = new RecordStore();
 		$query = (new SelectQuery($users, $nullRowExecutor))->select('id', new NullableFullName());
-		$runtime = new LoadRuntime($query->copy(), $nullRowExecutor, $query->projection(), $store);
+		$runtime = new LoadRuntime($query->copy(), $nullRowExecutor, $query->getRepresentationSchema(), $store);
 		$roots = [];
 		$rows = iterator_to_array($runtime->fetchRows(false, $roots), false);
 		self::assertSame([
@@ -344,7 +344,7 @@ final class ComposableSelectionTest extends TestCase
 		} catch (LoadRuntimeException $error) {
 			self::assertStringContainsString('lastName', $error->getMessage());
 		}
-		$runtime2 = new LoadRuntime($query2->copy(), $absentRowExecutor, $query2->projection(), new RecordStore());
+		$runtime2 = new LoadRuntime($query2->copy(), $absentRowExecutor, $query2->getRepresentationSchema(), new RecordStore());
 		$roots2 = [];
 		$this->expectException(LoadRuntimeException::class);
 		iterator_to_array($runtime2->fetchRows(false, $roots2), false);
@@ -367,7 +367,7 @@ final class ComposableSelectionTest extends TestCase
 		$session = $runtime->session();
 		$query = $runtime->query($registry->getCollection('users'))->select(new FullName());
 
-		$schema = $query->projection();
+		$schema = $query->getRepresentationSchema();
 		self::assertSame(['fullName'], array_keys($schema->getNodes()));
 		self::assertSame(['id'], $schema->getImplicitScalarPaths());
 

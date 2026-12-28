@@ -73,7 +73,7 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		$executor = new LifecycleExecutor();
 		$users = new SelectQuery($this->makeBasicRegistry(ExecutingLifecycleLoader::class)->getCollection('users'), $executor);
 		$users->posts->select('title');
-		$runtime = new LoadRuntime($users, $executor, $users->projection());
+		$runtime = new LoadRuntime($users, $executor, $users->getRepresentationSchema());
 
 		self::assertSame([[
 			'id' => 1, 'name' => 'Ada',
@@ -118,7 +118,7 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		$query->select($query->company->name->as('details.name'), $query->company->name->as('employer'), 'c0', 'id');
 		$branch = new RootLoadBranch($query);
 		$mapping = new FetchMapping();
-		$mapping->planBranch($branch, $query->projection());
+		$mapping->planBranch($branch, $query->getRepresentationSchema());
 		$columns = $mapping->columnsFor($branch);
 		$alias = $columns->projectionAlias('details.name');
 		self::assertSame('c0', $alias);
@@ -152,7 +152,7 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		$query = new SelectQuery($registry->getCollection('posts'));
 		$tags = $query->tags;
 		$tags->select('id', $tags->position->as('rank'));
-		$schema = $query->projection()->getRelation('tags')->getRelatedSchema();
+		$schema = $query->getRepresentationSchema()->getRelation('tags')->getRelatedSchema();
 		$runtime = new LoadRuntime($query, new LifecycleExecutor());
 		$branch = new Load($tags, new RootLoadBranch($query), $tags->getLoader(), $runtime);
 		self::assertSame($tags, $branch->selectionOptions());
@@ -188,7 +188,7 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		$users = new SelectQuery($this->makeBasicRegistry(ExecutingLifecycleLoader::class)->getCollection('users'), $executor);
 		$users->select($users->name);
 		$users->posts->select('title')->separate();
-		$runtime = new LoadRuntime($users, $executor, $users->projection(), new RecordStore());
+		$runtime = new LoadRuntime($users, $executor, $users->getRepresentationSchema(), new RecordStore());
 		$roots = [];
 		$rows = $runtime->fetchRows(false, $roots);
 		self::assertSame([], $roots);
@@ -499,7 +499,7 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		self::assertNull($query->fetchOne(3));
 
 		$query->detach();
-		$runtime = new LoadRuntime($query, new SelectExecutor($db), $query->projection());
+		$runtime = new LoadRuntime($query, new SelectExecutor($db), $query->getRepresentationSchema());
 		self::assertSame(['Dynamic Hello'], array_column($runtime->fetchAll()[0]['posts'], 'headline'));
 		self::assertFalse($query->isExecutable());
 	}
@@ -610,7 +610,7 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		$query = new SelectQuery($registry->getCollection('users'), $executor);
 		$query->posts->select('title')->author->select('name');
 		$store = new RecordStore();
-		$runtime = new LoadRuntime($query, $executor, $query->projection(), $store);
+		$runtime = new LoadRuntime($query, $executor, $query->getRepresentationSchema(), $store);
 		self::assertSame('Ana', $runtime->fetchAll()[0]['posts'][0]['author']['name']);
 		$post = $store->find($registry->getCollection('posts')->getKey(10));
 		self::assertSame(7, $post?->get('authorId'));
@@ -739,7 +739,7 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		$users = new SelectQuery($this->makeBasicRegistry(LifecycleRecordingLoader::class)->getCollection('users'), $executor);
 		$users->select($users->name);
 		$users->posts->separate();
-		$runtime = new LoadRuntime($users, $executor, $users->projection());
+		$runtime = new LoadRuntime($users, $executor, $users->getRepresentationSchema());
 		$rows = $runtime->fetchAll();
 
 		$rootBranch = LifecycleEvents::$branches['posts']->parent;
@@ -757,7 +757,7 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		$users->select($users->id, $users->name);
 		$users->posts->select($users->posts->title, $users->posts->author->name->as('authorName'))->separate();
 
-		$runtime = new LoadRuntime($users, $executor, $users->projection());
+		$runtime = new LoadRuntime($users, $executor, $users->getRepresentationSchema());
 		$rows = iterator_to_array($runtime->fetchRows(false));
 
 		self::assertSame([[

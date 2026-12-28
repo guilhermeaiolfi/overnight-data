@@ -7,7 +7,7 @@ namespace ON\Data\ORM\Representation;
 use function array_values;
 use function is_object;
 use ON\Data\ORM\Sync\SyncObservationInterface;
-use ON\Data\Query\Result\ProjectionContext;
+use ON\Data\Query\Result\ResultContext;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
 use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
@@ -21,7 +21,7 @@ use WeakMap;
  * Attachment registers projections atomically through the active RecordStore savepoint.
  * Sync and reconciliation use the same participation rules over the tracked DTOs.
  */
-final class ProjectionTracker
+final class RepresentationTracker
 {
 	/** @var WeakMap<object, TrackedRepresentation> */
 	private WeakMap $representations;
@@ -36,7 +36,7 @@ final class ProjectionTracker
 	}
 
 	/**
-	 * @internal Entry point for ProjectionAttacher.
+	 * @internal Entry point for RepresentationAttacher.
 	 * @param array<int|string, Record> $sources
 	 * @param array<array-key, mixed> $properties Mapped values to compare with subsequent edits.
 	 * @param array<string, array{int|string, string}>|null $fieldBindings Paths available through this context.
@@ -58,7 +58,7 @@ final class ProjectionTracker
 			$this->store?->bind($previous->rootRecord(), $dto, null);
 		}
 		$this->installAttachment($dto, $tracked);
-		$this->store?->bind($tracked->rootRecord(), $dto, new ProjectionContext(
+		$this->store?->bind($tracked->rootRecord(), $dto, new ResultContext(
 			$fieldBindings ?? $tracked->schema->fieldBindings(),
 			$tracked->recordsBySourceKey,
 			$computed,
@@ -77,7 +77,7 @@ final class ProjectionTracker
 	{
 		$record = $tracked->rootRecord();
 		$entry = $record->context($dto);
-		if (! $entry instanceof ProjectionContext) {
+		if (! $entry instanceof ResultContext) {
 			return;
 		}
 		$next = $entry->withBindings($fields, $values, $tracked->relationBaselines);

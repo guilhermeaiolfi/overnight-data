@@ -160,7 +160,7 @@ final class SqlRuntimeFactoryTest extends TestCase
 		self::assertEquals([$expected], $query->fetchAll());
 		self::assertEquals($expected, $query->fetchOne(1));
 		self::assertEquals([$expected], iterator_to_array($query->copy()->iterate(), false));
-		$schema = $query->projection();
+		$schema = $query->getRepresentationSchema();
 		self::assertEquals($expected, $runtime->query($schema)->to(RuntimeMappedUser::class)->fetchOne());
 		self::assertSame($gateway, $runtime->getGateway());
 	}

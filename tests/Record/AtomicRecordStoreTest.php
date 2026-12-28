@@ -6,7 +6,7 @@ namespace Tests\ON\Data\Record;
 
 use LogicException;
 use ON\Data\Definition\Definitions;
-use ON\Data\Query\Result\ProjectionContext;
+use ON\Data\Query\Result\ResultContext;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordContextInterface;
 use ON\Data\Record\RecordStore;
@@ -102,7 +102,7 @@ final class AtomicRecordStoreTest extends TestCase
 		$store = new RecordStore();
 		$record = $store->ingest($collection, ['id' => 1, 'name' => null, 'secret' => 'hidden']);
 		$context = new stdClass();
-		$store->bind($record, $context, new ProjectionContext(
+		$store->bind($record, $context, new ResultContext(
 			fields: [
 				'title' => ['', 'name'],
 				'optionalFlat' => ['missing', 'label'],

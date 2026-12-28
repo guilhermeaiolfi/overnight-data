@@ -209,7 +209,7 @@ final class DtoDrivenQueryProjectionTest extends TestCase
 		$query = $runtime->query($posts);
 		$rows = $query->to(DtoPostWithAuthors::class)->orderBy($query->id->asc())->fetchAll();
 
-		self::assertSame(['id', 'name'], $query->projection()->getRelation('authors')->getRelatedSchema()->getPublicScalarPaths());
+		self::assertSame(['id', 'name'], $query->getRepresentationSchema()->getRelation('authors')->getRelatedSchema()->getPublicScalarPaths());
 		self::assertCount(3, $rows);
 		self::assertInstanceOf(DtoPostWithAuthors::class, $rows[0]);
 		self::assertCount(1, $rows[0]->authors);
@@ -227,7 +227,7 @@ final class DtoDrivenQueryProjectionTest extends TestCase
 		$posts = $definitions->build()->getCollection('posts');
 		$query = $runtime->query($posts)->to(DtoPostWithUnionAuthors::class);
 
-		self::assertSame(['id', 'name'], $query->projection()->getRelation('authors')->getRelatedSchema()->getPublicScalarPaths());
+		self::assertSame(['id', 'name'], $query->getRepresentationSchema()->getRelation('authors')->getRelatedSchema()->getPublicScalarPaths());
 		$post = $query->fetchOne(10);
 		self::assertInstanceOf(DtoPostWithUnionAuthors::class, $post);
 		self::assertIsArray($post->authors);
@@ -248,7 +248,7 @@ final class DtoDrivenQueryProjectionTest extends TestCase
 		$runtime = SqlRuntimeFactory::fromDatabase($database, gateway: $gateway);
 		$query = $runtime->query($users)->to(DtoUserWithUntypedPosts::class);
 
-		self::assertSame(['id', 'title', 'authorName'], $query->projection()->getRelation('posts')->getRelatedSchema()->getPublicScalarPaths());
+		self::assertSame(['id', 'title', 'authorName'], $query->getRepresentationSchema()->getRelation('posts')->getRelatedSchema()->getPublicScalarPaths());
 		$user = $query->fetchOne(1);
 		self::assertInstanceOf(DtoUserWithUntypedPosts::class, $user);
 		self::assertInstanceOf(DtoPostRow::class, $user->posts[0]);
@@ -265,7 +265,7 @@ final class DtoDrivenQueryProjectionTest extends TestCase
 		$defaultQuery = $runtime->query($users)->to(DtoUserWithPhpDocPosts::class);
 		self::assertSame(
 			['id', 'userId', 'title', 'published'],
-			$defaultQuery->projection()->getRelation('posts')->getRelatedSchema()->getPublicScalarPaths(),
+			$defaultQuery->getRepresentationSchema()->getRelation('posts')->getRelatedSchema()->getPublicScalarPaths(),
 		);
 		$defaultUser = $defaultQuery->fetchOne(1);
 		self::assertInstanceOf(DtoUserWithPhpDocPosts::class, $defaultUser);
@@ -279,7 +279,7 @@ final class DtoDrivenQueryProjectionTest extends TestCase
 		$optInQuery = $optInDatabase->query($users)->to(DtoUserWithPhpDocPosts::class);
 		self::assertSame(
 			['id', 'title', 'authorName'],
-			$optInQuery->projection()->getRelation('posts')->getRelatedSchema()->getPublicScalarPaths(),
+			$optInQuery->getRepresentationSchema()->getRelation('posts')->getRelatedSchema()->getPublicScalarPaths(),
 		);
 		$optInUser = $optInQuery->fetchOne(1);
 		self::assertInstanceOf(DtoUserWithPhpDocPosts::class, $optInUser);
@@ -388,8 +388,8 @@ final class DtoDrivenQueryProjectionTest extends TestCase
 		$query = query($this->makeRegistry()->getCollection('users'));
 		$query->getSelections()->add($query->name->as('display'));
 		$query->to(DtoUserSummary::class);
-		self::assertTrue($query->projection()->hasField('display'));
-		self::assertTrue($query->projection()->hasField('email'));
+		self::assertTrue($query->getRepresentationSchema()->hasField('display'));
+		self::assertTrue($query->getRepresentationSchema()->hasField('email'));
 	}
 
 	#[RequiresPhpExtension('pdo_sqlite')]
@@ -489,7 +489,7 @@ final class DtoDrivenQueryProjectionTest extends TestCase
 		self::assertInstanceOf(DtoUserSummary::class, $iterated[0]);
 		self::assertSame('Ada', $iterated[0]->name);
 
-		$schema = $query->projection();
+		$schema = $query->getRepresentationSchema();
 		self::assertSame(['id', 'name'], $schema->getPublicScalarPaths());
 		self::assertSame(RepresentationFieldRole::Public, $schema->getField('id')->getRole());
 

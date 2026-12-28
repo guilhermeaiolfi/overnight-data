@@ -155,7 +155,7 @@ final class PivotLinkTest extends TestCase
 		$query = $session->query($registry->getCollection('posts'));
 		$query->select($query->id);
 		$query->tags->select('name');
-		$entry = $query->projection()->getRelation('tags');
+		$entry = $query->getRepresentationSchema()->getRelation('tags');
 		self::assertSame($query->tags->getRelationPath(), $entry->getRelationPath());
 		self::assertSame($pivot->getRelation('selected'), $entry->getRelationPath()->steps[1]);
 		self::assertSame(['postId', 'tagId'], $entry->getRelationPath()->observationFields(0));

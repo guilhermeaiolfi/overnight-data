@@ -20,7 +20,7 @@ use ON\Data\Mapper\PropertySnapshot;
 use ON\Data\ORM\Write\EntityRef;
 use ON\Data\ORM\Write\WriteIntent;
 use ON\Data\Query\Result\ConfirmedComputation;
-use ON\Data\Query\Result\ProjectionContext;
+use ON\Data\Query\Result\ResultContext;
 use function ON\Data\Record\fieldValuesEqual;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
@@ -33,12 +33,12 @@ use function sprintf;
 use WeakMap;
 
 /** Single attachment mechanism for writable queries, adoption, manual loads, and post-commit creations. */
-final readonly class ProjectionAttacher
+final readonly class RepresentationAttacher
 {
 	/** @param Closure(CollectionInterface): CollectionInterface $bindCollection */
 	public function __construct(
 		private RecordStore $records,
-		private ProjectionTracker $tracker,
+		private RepresentationTracker $tracker,
 		private ConversionGateway $gateway,
 		private Closure $bindCollection,
 	) {
@@ -190,14 +190,14 @@ final readonly class ProjectionAttacher
 
 	/**
 	 * @param WeakMap<object, array{Record, object}> $bindings
-	 * @return array{array<int|string, Record>, ProjectionContext}
+	 * @return array{array<int|string, Record>, ResultContext}
 	 */
 	private function consumeBinding(object $dto, RepresentationSchema $schema, WeakMap $bindings, ?TrackedRepresentation $existing): array
 	{
 		[$start, $context] = $bindings[$dto] ?? throw new RuntimeException('Writable result requires a mapped object binding.');
 		unset($bindings[$dto]);
 		$entry = $start->context($context);
-		if (! $entry instanceof ProjectionContext) {
+		if (! $entry instanceof ResultContext) {
 			throw new RuntimeException("Writable result for '{$schema->getCollectionName()}' has no bound execution context.");
 		}
 

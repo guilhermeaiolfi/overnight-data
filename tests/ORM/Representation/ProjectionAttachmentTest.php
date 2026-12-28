@@ -34,7 +34,7 @@ final class ProjectionAttachmentTest extends TestCase
 			$query->title->as('label'),
 			new ObjectSelection('details', code: 'code'),
 		);
-		$schema = $query->projection();
+		$schema = $query->getRepresentationSchema();
 
 		$id = $entry === 'create' ? 2 : 1;
 		$dto = $this->groupedDto($id, 'Alpha', 'A1');
@@ -93,7 +93,7 @@ final class ProjectionAttachmentTest extends TestCase
 		[$db, $items, $session] = $this->fixture();
 		$query = $session->query($items);
 		$query->select($query->id, $query->title->as('label'), new ObjectSelection('details', code: 'code'));
-		$schema = $query->projection();
+		$schema = $query->getRepresentationSchema();
 
 		// Pre-existing local edit on a grouped path stays dirty relative to the confirmed row.
 		$dto = $this->groupedDto(1, 'Alpha', 'EditedBeforeLoad');

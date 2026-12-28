@@ -201,7 +201,7 @@ final class CountingWritableHandler implements WritableQuerySessionInterface
 	{
 		++$this->prepareCalls;
 
-		return $query->projection();
+		return $query->getRepresentationSchema();
 	}
 
 	public function attach(

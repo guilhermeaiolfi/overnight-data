@@ -7,7 +7,7 @@ namespace ON\Data\Query\Relation;
 use ON\Data\Mapper\Support\ArrayPathExpander;
 use ON\Data\Query\Exception\LoadRuntimeException;
 use ON\Data\Query\Result\ConfirmedComputation;
-use ON\Data\Query\Result\ProjectionContext;
+use ON\Data\Query\Result\ResultContext;
 use function ON\Data\Record\extractKeyTuple;
 use function ON\Data\Record\fieldValuesEqual;
 use ON\Data\Record\Record;
@@ -59,11 +59,11 @@ final class RelationOutputProcessor
 				[$sources, $computed, $bindings] = self::extractFlat($schema, $row);
 				$records = self::resolveSources($root, $schema, $sources);
 				$record = $records[$representedKey];
-				$entry = new ProjectionContext($bindings, $records, $computed);
+				$entry = new ResultContext($bindings, $records, $computed);
 
 				$ctx = $defaultCtx;
 				$existing = $record->context($ctx);
-				if ($existing !== null && (! $existing instanceof ProjectionContext || ! $existing->sameBindings($entry))) {
+				if ($existing !== null && (! $existing instanceof ResultContext || ! $existing->sameBindings($entry))) {
 					$ctx = new stdClass();
 				}
 				$record->setContext($ctx, $entry);
@@ -149,7 +149,7 @@ final class RelationOutputProcessor
 		}
 
 		$entry = $record->context($context);
-		if (! $entry instanceof ProjectionContext) {
+		if (! $entry instanceof ResultContext) {
 			return [];
 		}
 
@@ -191,7 +191,7 @@ final class RelationOutputProcessor
 		}
 		$entry = $record->context($context);
 		$record->setContext($context, null);
-		if (! $entry instanceof ProjectionContext) {
+		if (! $entry instanceof ResultContext) {
 			return;
 		}
 		foreach ($entry->relations() as $rel) {
@@ -291,11 +291,11 @@ final class RelationOutputProcessor
 			);
 		}
 
-		$entry = new ProjectionContext($fieldBindings, $sources, $computed, $relations);
+		$entry = new ResultContext($fieldBindings, $sources, $computed, $relations);
 
 		$ctx = $branchContext;
 		$existing = $startingRecord->context($ctx);
-		if ($existing !== null && ($rowFields !== null || $computes || ! $existing instanceof ProjectionContext || ! $existing->sameBindings($entry))) {
+		if ($existing !== null && ($rowFields !== null || $computes || ! $existing instanceof ResultContext || ! $existing->sameBindings($entry))) {
 			$ctx = new stdClass();
 		}
 		$startingRecord->setContext($ctx, $entry);

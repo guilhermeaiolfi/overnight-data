@@ -83,7 +83,7 @@ final class OrderProductsTest extends TestCase
 		if ($empty) {
 			$maker->where($maker->id->eq(-1));
 		}
-		$schema = $orders->projection();
+		$schema = $orders->getRepresentationSchema();
 		self::assertTrue($schema->hasRelation('products'));
 		$before = $pdo->prepared;
 		$this->expectException(InvalidSchemaException::class);
@@ -155,7 +155,7 @@ final class OrderProductsTest extends TestCase
 		$this->expectException(InvalidSchemaException::class);
 
 		try {
-			$session->load($orders->getCollection(), ['id' => 1], (object) ['id' => 1], $orders->projection());
+			$session->load($orders->getCollection(), ['id' => 1], (object) ['id' => 1], $orders->getRepresentationSchema());
 		} finally {
 			self::assertSame([], $session->records()->recordsOf($orders->getCollection()));
 		}
@@ -242,7 +242,7 @@ final class OrderProductsTest extends TestCase
 	{
 		[$orders] = $this->fixture();
 		$orders->products->select('name');
-		$item = $orders->projection()->getRelation('products')->getRelatedSchema();
+		$item = $orders->getRepresentationSchema()->getRelation('products')->getRelatedSchema();
 		self::assertSame(['name' => $item->getField('name')], $item->getNodes());
 		self::assertSame(['orderId', 'productId', 'slot'], $item->getSource([])->getCollection()->getPrimaryKey());
 		self::assertSame([], $item->getSource([])->getFields());
@@ -263,7 +263,7 @@ final class OrderProductsTest extends TestCase
 		[$orders, $session] = $this->fixture();
 		$orders->select('id');
 		$orders->products->select('id', 'name');
-		$schema = $orders->projection();
+		$schema = $orders->getRepresentationSchema();
 		$product = (object) (['id' => 10, 'name' => 'Keyboard'] + $extra);
 		$order = (object) ['id' => 1, 'products' => [$product]];
 		$session->adopt($order, $schema);
@@ -293,7 +293,7 @@ final class OrderProductsTest extends TestCase
 		[$orders, $session, $db] = $this->fixture(keyed: false, unique: true);
 		$db->sql('DELETE FROM order_items WHERE order_id = 1');
 		$orders->products->select('name');
-		$products = $orders->projection()->getRelation('products')->getRelatedSchema()->getCollection();
+		$products = $orders->getRepresentationSchema()->getRelation('products')->getRelatedSchema()->getCollection();
 		$product = $session->query($products)->select('name')->to(stdClass::class)->writable($session)->fetchOne(10);
 		$order = $orders->to(stdClass::class)->writable($session)->fetchOne(1);
 		$session->relation($order, 'products')->attach(10);
@@ -530,7 +530,7 @@ final class OrderProductsTest extends TestCase
 		$products = $orders->products;
 		$products->select('name', $products->quantity->as('line.qty'), $products->manufacturer->name->as('manufacturerName'));
 		$products->manufacturer->select('name');
-		$schema = $orders->projection();
+		$schema = $orders->getRepresentationSchema();
 		$item = $schema->getRelation('products')->getRelatedSchema();
 		$step = $link ?? 'products';
 		self::assertSame([$step], $item->getField('name')->getSourcePath());
@@ -559,10 +559,10 @@ final class OrderProductsTest extends TestCase
 		]);
 		$fluent = $orders->copy()->select('id');
 		$fluent->products->select('name', 'quantity', $fluent->products->manufacturer->name->as('maker'));
-		$dto = $orders->to(OrderDto::class)->projection();
+		$dto = $orders->to(OrderDto::class)->getRepresentationSchema();
 		$expected = $named->getRelation('products')->getRelatedSchema();
 		self::assertSame($writable, $expected->getField('quantity')->isWritable());
-		foreach ([$dto, $fluent->projection()] as $schema) {
+		foreach ([$dto, $fluent->getRepresentationSchema()] as $schema) {
 			$actual = $schema->getRelation('products')->getRelatedSchema();
 			self::assertSame($expected->getOrigin(), $actual->getOrigin());
 			self::assertEquals($expected->getBindings(), $actual->getBindings());
@@ -827,7 +827,7 @@ final class OrderProductsTest extends TestCase
 	{
 		[$orders, , $db] = $this->fixture();
 		$orders->products->load();
-		$schema = $orders->projection();
+		$schema = $orders->getRepresentationSchema();
 		$item = $schema->getRelation('products')->getRelatedSchema();
 		self::assertSame(['product'], $item->getRepresentedPath());
 		self::assertSame(['id', 'name', 'slot', 'manufacturerId'], $item->getPublicScalarPaths());
@@ -836,7 +836,7 @@ final class OrderProductsTest extends TestCase
 		self::assertSame([10, 10], array_column($orders->fetchOne(1)['products'], 'id'));
 		$reopened = DataRuntime::fromDatabase($db)->query($schema);
 		$reopened->products->select('quantity');
-		self::assertFalse($reopened->projection()->getRelation('products')->getRelatedSchema()->getField('quantity')->isWritable());
+		self::assertFalse($reopened->getRepresentationSchema()->getRelation('products')->getRelatedSchema()->getField('quantity')->isWritable());
 		self::assertSame([2, 5], array_column($reopened->fetchOne(1)['products'], 'quantity'));
 		self::assertFalse($item->hasField('quantity'));
 	}
@@ -845,7 +845,7 @@ final class OrderProductsTest extends TestCase
 	{
 		[$orders, , $db] = $this->fixture('sku');
 		$orders->select($orders->id, $orders->products->name->as('productName'));
-		$schema = $orders->projection();
+		$schema = $orders->getRepresentationSchema();
 		self::assertSame(['products', 'sku'], $schema->getField('productName')->getSourcePath());
 		$query = DataRuntime::fromDatabase($db)->query($schema);
 		self::assertSame($orders->fetchAll(), $query->fetchAll());

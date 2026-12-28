@@ -17,7 +17,7 @@ use OutOfBoundsException;
  * without leaking projection semantics into {@see Record} and without holding a reference
  * to its WeakMap owner.
  */
-final readonly class ProjectionContext implements RecordContextInterface
+final readonly class ResultContext implements RecordContextInterface
 {
 	/**
 	 * @param array<string, array{int|string, string}> $fields

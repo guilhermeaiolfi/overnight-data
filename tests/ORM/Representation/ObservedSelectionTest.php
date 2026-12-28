@@ -376,7 +376,7 @@ final class ObservedSelectionTest extends TestCase
 		$tracker = $session->representations;
 		$query = $session->query($posts)->select('id');
 		$query->images->select('id', 'caption');
-		$schema = $query->projection();
+		$schema = $query->getRepresentationSchema();
 
 		$existingChild = (object) ['id' => 14, 'caption' => 'a'];
 		$session->adopt($existingChild, $schema->getRelation('images')->getRelatedSchema());

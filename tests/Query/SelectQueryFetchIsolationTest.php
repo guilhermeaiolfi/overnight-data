@@ -238,7 +238,7 @@ final class SelectQueryFetchIsolationTest extends TestCase
 			{
 				$this->prepared = $query;
 
-				return $this->preparation = $query->projection();
+				return $this->preparation = $query->getRepresentationSchema();
 			}
 
 			public function attach(RepresentationSchema $schema, array $objects, WeakMap $bindings): void

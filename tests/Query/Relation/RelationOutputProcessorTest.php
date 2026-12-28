@@ -13,7 +13,7 @@ use ON\Data\Definition\Relation\MorphToRelation;
 use ON\Data\Mapper\Attribute\MapCollection;
 use ON\Data\Query\Exception\RelationSelectionException;
 use ON\Data\Query\Relation\LoadRuntime;
-use ON\Data\Query\Result\ProjectionContext;
+use ON\Data\Query\Result\ResultContext;
 use ON\Data\Query\Result\WritableQuerySessionInterface;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Record\RecordStore;
@@ -144,7 +144,7 @@ final class RelationOutputProcessorTest extends TestCase
 
 			public function prepare(SelectQuery $query): RepresentationSchema
 			{
-				return $query->projection();
+				return $query->getRepresentationSchema();
 			}
 
 			public function attach(RepresentationSchema $schema, array $objects, WeakMap $bindings): void
@@ -154,7 +154,7 @@ final class RelationOutputProcessorTest extends TestCase
 					[$record, $ctx] = $bindings[$object];
 					$this->contexts[] = WeakReference::create($ctx);
 					$entry = $record->context($ctx);
-					TestCase::assertInstanceOf(ProjectionContext::class, $entry);
+					TestCase::assertInstanceOf(ResultContext::class, $entry);
 					$this->inspected[] = [
 						'displayName' => $record->get('displayName', $ctx),
 						'upperName' => $record->get('upperName', $ctx),
@@ -223,7 +223,7 @@ final class RelationOutputProcessorTest extends TestCase
 		// Managed
 		$store = new RecordStore();
 		$managedQuery = $build();
-		$managedRuntime = new LoadRuntime($managedQuery, $executor, $managedQuery->projection(), $store);
+		$managedRuntime = new LoadRuntime($managedQuery, $executor, $managedQuery->getRepresentationSchema(), $store);
 		$roots = [];
 		$managedRows = iterator_to_array($managedRuntime->fetchRows(false, $roots), false);
 		self::assertSame($detached, $managedRows);
@@ -276,7 +276,7 @@ final class RelationOutputProcessorTest extends TestCase
 		// Managed
 		$store = new RecordStore();
 		$managedQuery = $build();
-		$runtime = new LoadRuntime($managedQuery, $this->executor, $managedQuery->projection(), $store);
+		$runtime = new LoadRuntime($managedQuery, $this->executor, $managedQuery->getRepresentationSchema(), $store);
 		$roots = [];
 		$managedRows = iterator_to_array($runtime->fetchRows(true, $roots), false);
 		self::assertSame(['Bia#1', 'Bia#2'], array_column(array_column($managedRows[0]['posts'], 'reviewer'), 'tag'));
@@ -314,7 +314,7 @@ final class RelationOutputProcessorTest extends TestCase
 		if ($assemble) {
 			$query->select(new ObjectSelection('meta'));
 		}
-		$schema = $query->projection();
+		$schema = $query->getRepresentationSchema();
 		$runtime = new LoadRuntime($query->copy(), $executor, $schema, new RecordStore());
 		$roots = [];
 		$rows = iterator_to_array($runtime->fetchRows(false, $roots), false);
@@ -343,7 +343,7 @@ final class RelationOutputProcessorTest extends TestCase
 			->orderBy($join->field('id')->asc());
 
 		$store = new RecordStore();
-		$runtime = new LoadRuntime($flatQuery, $this->executor, $flatQuery->projection(), $store);
+		$runtime = new LoadRuntime($flatQuery, $this->executor, $flatQuery->getRepresentationSchema(), $store);
 		$roots = [];
 		$rows = iterator_to_array($runtime->fetchRows(false, $roots), false);
 
@@ -382,7 +382,7 @@ final class RelationOutputProcessorTest extends TestCase
 
 			public function prepare(SelectQuery $query): RepresentationSchema
 			{
-				return $query->projection();
+				return $query->getRepresentationSchema();
 			}
 
 			public function attach(RepresentationSchema $schema, array $objects, WeakMap $bindings): void
@@ -455,7 +455,7 @@ final class RelationOutputProcessorTest extends TestCase
 			}
 		})->orderBy($query->id->asc());
 
-		$runtime = new LoadRuntime($query, $this->executor, $query->projection(), $store);
+		$runtime = new LoadRuntime($query, $this->executor, $query->getRepresentationSchema(), $store);
 		$roots = [];
 		$ctxRef = null;
 
@@ -516,7 +516,7 @@ final class RelationOutputProcessorTest extends TestCase
 
 			public function prepare(SelectQuery $query): RepresentationSchema
 			{
-				return $query->projection();
+				return $query->getRepresentationSchema();
 			}
 
 			public function attach(RepresentationSchema $schema, array $objects, WeakMap $bindings): void

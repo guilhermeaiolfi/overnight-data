@@ -226,7 +226,7 @@ final class MorphToTest extends TestCase
 	{
 		[$query, , $db] = $this->fixture(1);
 		$session = new Session($db, $query->getCollection()->getRegistry());
-		$original = $query->projection();
+		$original = $query->getRepresentationSchema();
 		$copy = $query->copy();
 		$copy->subject->clearSelection();
 		$object = $copy->to(stdClass::class)->writable($session)->fetchOne();
@@ -291,7 +291,7 @@ final class MorphToTest extends TestCase
 			$db->sql("INSERT INTO posts VALUES ($key, 'Post $key')");
 		}
 		$query->detach();
-		$schema = $query->projection();
+		$schema = $query->getRepresentationSchema();
 		$rows = (new LoadRuntime($query, $executor, $schema))->fetchAll();
 		self::assertFalse($query->isExecutable());
 		self::assertSame(['comments', 'posts', 'posts'], $executor->queries);
@@ -342,7 +342,7 @@ final class MorphToTest extends TestCase
 	{
 		[$query, $executor, $db] = $this->fixture(4, deep: true);
 		$query->subject->select('author.company.country.name');
-		$schema = $query->projection();
+		$schema = $query->getRepresentationSchema();
 		$subject = $schema->getDeferredRelation('subject');
 		self::assertInstanceOf(DeferredRelationNode::class, $subject);
 		self::assertFalse($schema->hasRelation('subject'));

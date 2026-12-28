@@ -1063,7 +1063,7 @@ final class SqlJoinExecutionTest extends TestCase
 		$users = $this->database->query($this->registry->getCollection('users'));
 		$users->relation('posts', as: 'recentPosts')->select('title');
 
-		$schema = $users->projection();
+		$schema = $users->getRepresentationSchema();
 		self::assertTrue($schema->hasRelation('recentPosts'));
 		self::assertSame($users->fetchAll(), $this->database->query($schema)->fetchAll());
 		$this->expectException(InvalidSchemaException::class);
@@ -1125,7 +1125,7 @@ final class SqlJoinExecutionTest extends TestCase
 		$writer = $posts->relation('author', as: 'writer');
 		$posts->select($posts->all(), $writer->name->as('writerName'));
 
-		$schema = $users->projection();
+		$schema = $users->getRepresentationSchema();
 		$this->expectException(InvalidSchemaException::class);
 		$schema->assertWritable();
 	}

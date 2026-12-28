@@ -41,7 +41,7 @@ final class RepresentationSchemaCompilationArchitectureTest extends TestCase
 		$query = new SelectQuery($users);
 		$query->select($query->name->as('display_name'));
 
-		$schema = $query->projection();
+		$schema = $query->getRepresentationSchema();
 
 		self::assertInstanceOf(RepresentationSchema::class, $schema);
 		self::assertSame('users', $schema->getCollectionName());
@@ -58,7 +58,7 @@ final class RepresentationSchemaCompilationArchitectureTest extends TestCase
 		$query = new SelectQuery($users);
 		$query->select($query->id, $query->name);
 
-		$viaProjection = $query->projection();
+		$viaProjection = $query->getRepresentationSchema();
 		$viaCompiler = (new QueryRepresentationSchemaCompiler())->compile($query);
 
 		self::assertSame($viaCompiler->getPaths(), $viaProjection->getPaths());
@@ -73,7 +73,7 @@ final class RepresentationSchemaCompilationArchitectureTest extends TestCase
 		$db->exec("INSERT INTO users VALUES (10, 'Before')");
 		$session = $db->database->session();
 		$query = $session->query($users);
-		$schema = $query->select($query->id, $query->name)->projection();
+		$schema = $query->select($query->id, $query->name)->getRepresentationSchema();
 		$dto = $this->representation(['id' => 10, 'name' => 'Ada']);
 
 		$session->update($dto, $schema);
@@ -85,7 +85,7 @@ final class RepresentationSchemaCompilationArchitectureTest extends TestCase
 	{
 		$session = SqliteMemoryHarness::create()->database->session();
 		$query = $session->query($this->users());
-		$schema = $query->select($query->id, $query->name)->projection();
+		$schema = $query->select($query->id, $query->name)->getRepresentationSchema();
 		$dto = $this->representation(['id' => 10, 'name' => 'Ada']);
 		$session->adopt($dto, $schema);
 

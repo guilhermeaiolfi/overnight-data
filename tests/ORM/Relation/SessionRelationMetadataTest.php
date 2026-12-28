@@ -176,7 +176,7 @@ final class SessionRelationMetadataTest extends TestCase
 		$expected = ['id' => 10, 'children' => [['id' => 2]]];
 		self::assertSame($expected, $query->fetchOne(10));
 		self::assertSame($expected, $query->copy()->fetchOne(10));
-		self::assertSame($expected, $runtime->query($query->projection())->fetchOne(10));
+		self::assertSame($expected, $runtime->query($query->getRepresentationSchema())->fetchOne(10));
 	}
 
 	#[TestWith([HasManyLoader::class])]

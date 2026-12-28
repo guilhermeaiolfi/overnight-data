@@ -38,9 +38,9 @@ final class ScalarReconciliationTest extends TestCase
 		};
 		$partial = (object) ['name' => 'Ada'];
 		$query = $session->query($users);
-		$session->create($visible, $query->select($query->id->as('userId'), $query->name, $query->bio)->projection());
+		$session->create($visible, $query->select($query->id->as('userId'), $query->name, $query->bio)->getRepresentationSchema());
 		$query = $session->query($users);
-		$session->create($partial, $query->select($query->name)->projection());
+		$session->create($partial, $query->select($query->name)->getRepresentationSchema());
 
 		$session->on(ReportHook::BeforeCommit, static function (array $outcomes) use ($visible): void {
 			if ($outcomes === []) {

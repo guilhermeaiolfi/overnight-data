@@ -104,7 +104,7 @@ final class CanonicalIdentityTest extends TestCase
 		$session = new Session($db, $registry);
 		$query = $session->query($users);
 		$query->select($query->id, $query->firstName->as('givenName'));
-		$schema = $query->projection();
+		$schema = $query->getRepresentationSchema();
 		$created = $session->create(['id' => 7, 'givenName' => 'Ada'], $schema);
 		$session->flush();
 
