@@ -239,7 +239,19 @@ final class CommandExecutor
 		}
 
 		$decoded = $this->storage->decode($col, $returnedRow);
-		$resolved = $ignoredExisting ? $decoded : array_replace($resolved, $decoded);
+		if ($ignoredExisting) {
+			foreach ($pkCols as $pkCol) {
+				if (array_key_exists($pkCol, $resolved) && $resolved[$pkCol] !== null
+					&& (! array_key_exists($pkCol, $decoded) || $decoded[$pkCol] !== $resolved[$pkCol])) {
+					throw new RuntimeException(
+						"Identity collision on '{$col->getName()}': ignored INSERT primary key '{$pkCol}' disagrees with recovered row.",
+					);
+				}
+			}
+			$resolved = $decoded;
+		} else {
+			$resolved = array_replace($resolved, $decoded);
+		}
 		if ($nested !== null && $access !== null) {
 			$identity = array_intersect_key($resolved, array_fill_keys($pkCols, true));
 			if ($affected !== 1 || $pkCols === [] || count($identity) !== count($pkCols) || in_array(null, $identity, true)) {

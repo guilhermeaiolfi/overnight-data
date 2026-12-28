@@ -8,6 +8,7 @@ use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Mapper\PropertySnapshot;
 use ON\Data\ORM\Representation\RepresentationTracker;
 use ON\Data\Record\Record;
+use function spl_object_id;
 
 /** @internal A replacement as submitted, retained unchanged across flush attempts. */
 final readonly class PendingReplacement
@@ -19,13 +20,29 @@ final readonly class PendingReplacement
 		public Record $owner,
 		public RelationInterface $relation,
 		public array $targets,
-		RepresentationTracker $tracker,
-		PropertySnapshot $reader,
-		iterable $pending,
+		?RepresentationTracker $tracker = null,
+		?PropertySnapshot $reader = null,
+		iterable $pending = [],
+		?ReplacementSnapshot $snapshot = null,
 	) {
-		$this->snapshot = $relation->getCardinality()->isMany()
+		$this->snapshot = $snapshot ?? ($relation->getCardinality()->isMany() && $tracker !== null && $reader !== null
 			? new ReplacementSnapshot($tracker, $owner, $relation->getName(), $reader, $pending)
-			: null;
+			: null);
+	}
+
+	/** @param array<int, Record> $aliases */
+	public function rebindRecords(array $aliases): self
+	{
+		$owner = $aliases[spl_object_id($this->owner)] ?? $this->owner;
+		$changed = $owner !== $this->owner;
+		$targets = [];
+		foreach ($this->targets as $target) {
+			$canonical = $aliases[spl_object_id($target)] ?? $target;
+			$changed = $changed || $canonical !== $target;
+			$targets[] = $canonical;
+		}
+
+		return $changed ? new self($owner, $this->relation, $targets, snapshot: $this->snapshot) : $this;
 	}
 
 	public function references(Record $record): bool

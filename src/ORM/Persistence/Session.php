@@ -846,6 +846,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 							$item->rebindRecord($publication->aliases[spl_object_id($item->internalRecord())]);
 						}
 					}
+					$this->rebindPendingAliases($publication->aliases);
 				}
 				$this->lastReconciliation = $this->reconciler->reconcile(
 					$this->representations,
@@ -869,6 +870,36 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 				$this->releasePendingBatch($batch);
 			},
 		);
+	}
+
+	/** @param array<int, Record> $aliases */
+	private function rebindPendingAliases(array $aliases): void
+	{
+		foreach ($this->pending as $i => $item) {
+			if ($item instanceof Record) {
+				$canonical = $aliases[spl_object_id($item)] ?? null;
+				if ($canonical !== null) {
+					$this->pending[$i] = $canonical;
+				}
+			} elseif ($item instanceof WriteIntent && $item->hasRecord()) {
+				$canonical = $aliases[spl_object_id($item->internalRecord())] ?? null;
+				if ($canonical !== null) {
+					$item->rebindRecord($canonical);
+				}
+			} elseif ($item instanceof PendingReplacement) {
+				$this->pending[$i] = $item->rebindRecords($aliases);
+			} elseif (is_array($item)) {
+				$owner = $aliases[spl_object_id($item['owner'])] ?? $item['owner'];
+				$change = $item['change'];
+				$target = $aliases[spl_object_id($change->target)] ?? $change->target;
+				if ($target !== $change->target) {
+					$change = new RelationLink($change->relation, $change->action, $target, $change->origin, $change->occurrence);
+				}
+				if ($owner !== $item['owner'] || $change !== $item['change']) {
+					$this->pending[$i] = ['owner' => $owner, 'change' => $change];
+				}
+			}
+		}
 	}
 
 	/**

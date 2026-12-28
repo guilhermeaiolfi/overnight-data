@@ -196,14 +196,15 @@ final class RecordPublication
 	/** @param list<string> $updatedFields */
 	private function invalidateUpdatedIndexes(CollectionInterface $collection, array $updatedFields): void
 	{
+		if ($updatedFields === []) {
+			return;
+		}
 		if ($this->memory === null) {
-			if ($updatedFields !== []) {
-				$this->attempt->invalidateCollection($collection);
-			}
+			$this->attempt->invalidateCollection($collection);
 
 			return;
 		}
-		foreach ($this->memory->indexedFieldsOf($collection) as $indexedFields) {
+		foreach ([...$this->memory->indexedFieldsOf($collection), ...$this->attempt->stagedCoverageFieldsOf($collection)] as $indexedFields) {
 			if (array_intersect($indexedFields, $updatedFields) !== []) {
 				$this->attempt->invalidateCollection($collection);
 

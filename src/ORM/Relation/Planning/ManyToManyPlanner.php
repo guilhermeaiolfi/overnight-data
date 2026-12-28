@@ -59,7 +59,7 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 		Attempt $attempt,
 		bool $ignoreIfExists,
 		RelationLink|RelationReplace $realized,
-	): void {
+	): ?Command {
 		['through' => $through, 'ownerKey' => $ownerKey, 'targetKey' => $targetKey] = m2mFieldMaps(
 			$relation->resolveSchema(),
 			$relation->getThrough()->resolveSchema(),
@@ -92,6 +92,8 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 				$cmd->after($targetUpdate);
 			}
 		}
+
+		return $cmd;
 	}
 
 	private function planUnlink(
@@ -212,11 +214,19 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 
 		$attempt->addCommand($del);
 
+		$deps = [$del];
+		$ownerCmd = $attempt->primaryCommandFor($mutation->owner);
+		if ($ownerCmd !== null && ! $ownerCmd->isFrozen() && $ownerCmd->kind === ChangeOperation::Create) {
+			$deps[] = $ownerCmd;
+		}
 		foreach ($toLink as $t) {
-			$this->planLink($relation, RelationMutation::link($mutation->owner, $t, $mutation->payload), $attempt, ignoreIfExists: true, realized: $realized);
+			$cmd = $this->planLink($relation, RelationMutation::link($mutation->owner, $t, $mutation->payload), $attempt, ignoreIfExists: true, realized: $realized);
+			if ($cmd !== null) {
+				$deps[] = $cmd;
+			}
 		}
 
-		$attempt->markCoverageOnCommit($through, array_keys($ownerKey), array_values($ownerRefs), $coverage);
+		$attempt->markCoverageOnCommit($through, array_keys($ownerKey), array_values($ownerRefs), $coverage, $deps);
 	}
 
 	/** A single observed match cannot establish uniqueness, especially on a page. */

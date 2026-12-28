@@ -24,6 +24,8 @@ use function ON\Data\Record\extractKeyTuple;
 use function ON\Data\Record\fieldValuesEqual;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
+use ON\Data\Schema\ComputedNode;
+use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Schema\RepresentationSource;
@@ -120,8 +122,20 @@ final readonly class RepresentationAttacher
 			if ($rootKey === $key) {
 				$groupedPaths = $schema->getGroupedPaths();
 				$nodesToAdd = [];
+				$existingBindings = $next->schema->getBindings();
 				foreach ($schema->fieldBindings() as $path => [$source, $field]) {
-					if ($source !== $key || ! array_key_exists($field, $confirmedRow) || $next->schema->hasPath($path)) {
+					if ($source !== $key) {
+						continue;
+					}
+					if ($next->schema->hasPath($path)) {
+						$existingNode = $existingBindings[$path] ?? null;
+						if (! $existingNode instanceof FieldNode || $existingNode->getSourcePathKey() !== $rootKey || $existingNode->getFieldName() !== $field) {
+							throw new InvalidArgumentException("Conflicting projection binding for path '{$path}' on '{$record->collection->getName()}'.");
+						}
+
+						continue;
+					}
+					if (! array_key_exists($field, $confirmedRow)) {
 						continue;
 					}
 					if ($schema->hasField($path)) {
@@ -133,6 +147,11 @@ final readonly class RepresentationAttacher
 				foreach ($schema->getComputedNodes() as $computed) {
 					$path = $computed->getPath();
 					if ($next->schema->hasPath($path)) {
+						$existingNode = $existingBindings[$path] ?? null;
+						if (! $existingNode instanceof ComputedNode || ! $existingNode->sameBinding($computed)) {
+							throw new InvalidArgumentException("Conflicting projection binding for path '{$path}' on '{$record->collection->getName()}'.");
+						}
+
 						continue;
 					}
 					$nodesToAdd[] = [$computed, $groupedPaths[$path] ?? null];
@@ -142,6 +161,8 @@ final readonly class RepresentationAttacher
 			}
 			$dtoProperties = null;
 			foreach ($next->schema->getComputedNodes() as $computed) {
+				$path = $computed->getPath();
+				$isNew = isset($addedComputed[$path]);
 				$inputs = [];
 				$missing = [];
 				$touched = false;
@@ -151,20 +172,24 @@ final readonly class RepresentationAttacher
 					if ($srcKey === $rootKey && array_key_exists($fieldName, $confirmedRow)) {
 						$inputs[$inputName] = $confirmedRow[$fieldName];
 						$touched = true;
-					} elseif (($srcRecord = $next->recordForSourceKey($srcKey)) !== null && $srcRecord->has($fieldName)) {
-						$inputs[$inputName] = $srcRecord->get($fieldName);
-					} elseif ($srcRecord === null && $inputField->shouldSkipWhenMissing()) {
-						$inputs[$inputName] = null;
+					} elseif (! $isNew) {
+						$srcRecord = $next->recordForSourceKey($srcKey);
+						if ($srcRecord !== null && $srcRecord->has($fieldName)) {
+							$inputs[$inputName] = $srcRecord->get($fieldName);
+						} elseif ($srcRecord === null && $inputField->shouldSkipWhenMissing()) {
+							$inputs[$inputName] = null;
+						} else {
+							$missing[] = $inputName;
+						}
 					} else {
 						$missing[] = $inputName;
 					}
 				}
-				$path = $computed->getPath();
-				if (! $touched && ! isset($addedComputed[$path])) {
+				if (! $touched && ! $isNew) {
 					continue;
 				}
 				if ($missing !== []) {
-					if (isset($addedComputed[$path]) && $computed->isWritable()) {
+					if ($isNew && $computed->isWritable()) {
 						$dtoProperties ??= ($reader ?? new PropertySnapshot($this->gateway))->read($dto, $schema->getGroupedValuePaths());
 						if (array_key_exists($path, $dtoProperties)) {
 							throw new InvalidArgumentException("Missing confirmed inputs for '{$path}': " . implode(', ', $missing) . '.');

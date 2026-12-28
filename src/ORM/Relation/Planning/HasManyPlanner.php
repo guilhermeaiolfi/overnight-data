@@ -80,10 +80,15 @@ final readonly class HasManyPlanner implements RelationPlannerInterface
 
 		if (! $exclusive && ! $nullable) {
 			$this->assertNoRemovalsForRequiredReplace($relation, $owner, $targets, $fkMap, $attempt);
-			foreach ($targets as $child) {
-				planForeignKey('link', $fk, $owner, $child, $attempt, realized: $realized);
+			$deps = [];
+			$ownerCmd = $attempt->primaryCommandFor($owner);
+			if ($ownerCmd !== null && ! $ownerCmd->isFrozen() && $ownerCmd->kind === ChangeOperation::Create) {
+				$deps[] = $ownerCmd;
 			}
-			$attempt->markCoverageOnCommit($childCol, array_keys($fk), array_values($fkMap), RelationCoverage::Full);
+			foreach ($targets as $child) {
+				$deps[] = planForeignKey('link', $fk, $owner, $child, $attempt, realized: $realized);
+			}
+			$attempt->markCoverageOnCommit($childCol, array_keys($fk), array_values($fkMap), RelationCoverage::Full, $deps);
 
 			return;
 		}
@@ -135,11 +140,16 @@ final readonly class HasManyPlanner implements RelationPlannerInterface
 
 		$attempt->addCommand($removeCmd);
 
+		$deps = [$removeCmd];
+		$ownerCmd = $attempt->primaryCommandFor($owner);
+		if ($ownerCmd !== null && ! $ownerCmd->isFrozen() && $ownerCmd->kind === ChangeOperation::Create) {
+			$deps[] = $ownerCmd;
+		}
 		foreach ($targets as $child) {
-			planForeignKey('link', $fk, $owner, $child, $attempt, realized: $realized);
+			$deps[] = planForeignKey('link', $fk, $owner, $child, $attempt, realized: $realized);
 		}
 
-		$attempt->markCoverageOnCommit($childCol, array_keys($fk), array_values($fkMap), RelationCoverage::Full);
+		$attempt->markCoverageOnCommit($childCol, array_keys($fk), array_values($fkMap), RelationCoverage::Full, $deps);
 	}
 
 	/**

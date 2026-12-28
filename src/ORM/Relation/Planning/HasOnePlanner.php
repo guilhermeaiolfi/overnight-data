@@ -75,6 +75,7 @@ final readonly class HasOnePlanner implements RelationPlannerInterface
 			$unlink->realizes($realized);
 		}
 
+		$link = null;
 		if ($target !== null) {
 			$link = planForeignKey('link', $fk, $owner, $target, $attempt, realized: $realized);
 			if ($unlink !== null) {
@@ -95,6 +96,17 @@ final readonly class HasOnePlanner implements RelationPlannerInterface
 			}
 		}
 
-		$attempt->markCoverageOnCommit($relation->getCollection(), array_keys($fk), array_values($ownerValues), RelationLoadKnowledge::Full);
+		$deps = [];
+		$ownerCmd = $attempt->primaryCommandFor($owner);
+		if ($ownerCmd !== null && ! $ownerCmd->isFrozen() && $ownerCmd->kind === ChangeOperation::Create) {
+			$deps[] = $ownerCmd;
+		}
+		if ($unlink !== null) {
+			$deps[] = $unlink;
+		}
+		if ($link !== null) {
+			$deps[] = $link;
+		}
+		$attempt->markCoverageOnCommit($relation->getCollection(), array_keys($fk), array_values($ownerValues), RelationLoadKnowledge::Full, $deps);
 	}
 }

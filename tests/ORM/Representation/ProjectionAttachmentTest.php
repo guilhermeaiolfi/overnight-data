@@ -13,6 +13,7 @@ use ON\Data\Schema\Computed;
 use ON\Data\Schema\ObjectSelection;
 use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RepresentationSchema;
+use ON\Data\Schema\SchemaFields;
 use ON\Data\Support\Exception\ValueSnapshotException;
 use ON\Database\Database;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
@@ -540,6 +541,103 @@ final class ProjectionAttachmentTest extends TestCase
 		self::assertTrue($loaded);
 		self::assertSame(1, $db->fetchOne('SELECT COUNT(*) AS n FROM items')['n']);
 		self::assertNull($session->representations->trackedOf($dto));
+	}
+
+	public function testSameRootReloadRejectsConflictingFieldOrComputedBindings(): void
+	{
+		[$db, $items, $session] = $this->fixture();
+		$labelCodeSchema = (new RepresentationSchema($items, ['id']))->withAdditionalFields(SchemaFields::bindField($items, null, 'code', 'label'));
+		$labelTitleSchema = (new RepresentationSchema($items, ['id']))->withAdditionalFields(SchemaFields::bindField($items, null, 'title', 'label'));
+
+		$dto = (object) ['id' => 1, 'label' => 'A1'];
+		$record = $session->load($items, ['id' => 1, 'code' => 'A1', 'title' => 'Alpha'], $dto, $labelCodeSchema);
+
+		try {
+			$session->load($items, ['id' => 1, 'code' => 'A1', 'title' => 'Alpha'], $dto, $labelTitleSchema);
+			self::fail('Expected conflicting alias field binding on reload to fail.');
+		} catch (InvalidArgumentException $error) {
+			self::assertStringContainsString('Conflicting projection binding', $error->getMessage());
+		}
+		self::assertSame('A1', $record->get('label', $dto));
+
+		$computedA = new readonly class () extends Computed {
+			public function name(): string
+			{
+				return 'pair';
+			}
+
+			public function inputs(): array
+			{
+				return ['title', 'code'];
+			}
+
+			public function get(array $values): string
+			{
+				return $values['title'] . ':' . $values['code'];
+			}
+		};
+		$computedB = new readonly class () extends Computed {
+			public function name(): string
+			{
+				return 'pair';
+			}
+
+			public function inputs(): array
+			{
+				return ['title', 'code'];
+			}
+
+			public function get(array $values): string
+			{
+				return $values['code'] . ':' . $values['title'];
+			}
+		};
+
+		$pairDto = (object) ['id' => 1];
+		$session->load($items, ['id' => 1, 'title' => 'Alpha', 'code' => 'A1'], $pairDto, new RepresentationSchema($items, ['id', $computedA]));
+
+		try {
+			$session->load($items, ['id' => 1, 'title' => 'Alpha', 'code' => 'A1'], $pairDto, new RepresentationSchema($items, ['id', $computedB]));
+			self::fail('Expected conflicting computed binding on reload to fail.');
+		} catch (InvalidArgumentException $error) {
+			self::assertStringContainsString('Conflicting projection binding', $error->getMessage());
+		}
+	}
+
+	public function testAddingGroupedWritableComputedOnReloadRequiresConfirmedInputsInRow(): void
+	{
+		[$db, $items, $session] = $this->fixture();
+		$computed = new readonly class () extends Computed {
+			public function name(): string
+			{
+				return 'pair';
+			}
+
+			public function inputs(): array
+			{
+				return ['title', 'code'];
+			}
+
+			public function get(array $values): string
+			{
+				return $values['title'] . ':' . $values['code'];
+			}
+
+			public function set(string $value): array
+			{
+				[$title, $code] = explode(':', $value);
+
+				return ['title' => $title, 'code' => $code];
+			}
+		};
+		$schema = new RepresentationSchema($items, ['id', new ObjectSelection('details', pair: $computed)]);
+
+		$dto = (object) ['id' => 1, 'title' => 'Alpha', 'code' => 'A1', 'details' => (object) ['pair' => 'Alpha:A1']];
+		$session->load($items, ['id' => 1, 'title' => 'Alpha', 'code' => 'A1'], $dto);
+
+		$this->expectException(InvalidArgumentException::class);
+		$this->expectExceptionMessage("Missing confirmed inputs for 'details.pair'");
+		$session->load($items, ['id' => 1, 'title' => 'Alpha'], $dto, $schema);
 	}
 
 	private function groupedDto(int $id, string $label, string $code): stdClass

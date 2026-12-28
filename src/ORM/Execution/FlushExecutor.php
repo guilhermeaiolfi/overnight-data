@@ -128,11 +128,13 @@ final class FlushExecutor
 					}
 
 					$stage = 'execution';
+					$attempt->flushReadyCoverageMarks($executed);
 					foreach ($ordered as $command) {
 						$executed[$command] = true;
 
 						$outcome = $executor->execute($command, $hooks, $generators[$command] ?? null);
 						unset($generators[$command]);
+						$attempt->flushReadyCoverageMarks($executed);
 
 						if ($hooks !== null) {
 							$handlers = $hooks->handlersFor(ExecutionHook::After, $command->collection()->getName());

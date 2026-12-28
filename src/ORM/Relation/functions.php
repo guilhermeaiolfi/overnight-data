@@ -196,6 +196,7 @@ function planForeignKey(
 		$merge = $existing !== null
 			&& ! $existing->isFrozen()
 			&& $existing->kind !== ChangeOperation::Delete
+			&& ! ($existing->kind === ChangeOperation::Create && $existing->ignoresIfExists())
 			&& (! $orderedReplace || $attempt->canMergeReplacementIntoCreate($existing))
 			&& ! $existing->conditions()->hasTag('relation.guard')
 			&& ! $existing->conditions()->hasTag(ConditionTag::CORRELATION);
@@ -208,6 +209,9 @@ function planForeignKey(
 		}
 
 		if ($merge) {
+			if ($existing->kind === ChangeOperation::Create) {
+				$attempt->expectsNewInsert($child);
+			}
 			foreach ($values as $col => $val) {
 				$input = $col;
 				// A new DTO may hold a null placeholder until the parent key is generated.
@@ -227,6 +231,9 @@ function planForeignKey(
 			return $existing;
 		}
 		$cmd = Command::fromChangeSet(ChangeSet::update($child)->set($values));
+		if ($existing !== null && ! $existing->isFrozen() && $existing->kind === ChangeOperation::Create) {
+			$cmd->after($existing);
+		}
 		if ($parentCommand !== null && $pending !== []) {
 			$cmd->after($parentCommand);
 		}

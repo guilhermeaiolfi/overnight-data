@@ -6,14 +6,17 @@ namespace ON\Data\ORM\Planning;
 
 use function array_combine;
 use function array_diff_key;
+use function array_filter;
 use function array_flip;
 use function array_key_exists;
 use function array_keys;
 use function array_replace;
 use function array_slice;
+use function array_values;
 use Closure;
 use function count;
 use DateTimeImmutable;
+use function in_array;
 use function is_int;
 use function is_string;
 use LogicException;
@@ -47,6 +50,7 @@ use ON\Database\Query\SelectBuilder;
 use RuntimeException;
 use function spl_object_id;
 use function sprintf;
+use WeakMap;
 
 /**
  * Memória descartável de uma tentativa de flush(). Tudo aqui é descartado em rollback
@@ -74,12 +78,10 @@ final class Attempt
 	 *     |array{type: 'evict', record: Record, fields: array<string, mixed>, confirmed: array<string, mixed>}
 	 *     |array{type: 'invalidate_collection', col: CollectionInterface}
 	 *     |array{type: 'invalidate_slice', col: CollectionInterface, sliceCols: list<string>, sliceVals: list<int|string>}
-	 *     |array{type: 'mark_coverage', col: CollectionInterface, sliceCols: list<string>, sliceVals: list<int|string>, coverage: RelationCoverage}
+	 *     |array{type: 'mark_coverage', col: CollectionInterface, sliceCols: list<string>, sliceVals: list<int|string>, coverage: RelationCoverage, refs: list<Record>}
 	 * >
 	 */
 	private array $effects = [];
-
-	private int $roundEffectStart = 0;
 
 	/** @var array<int, true> Records whose planned writes assume a newly inserted row. */
 	private array $mustInsert = [];
@@ -142,7 +144,7 @@ final class Attempt
 		return $removed;
 	}
 
-	/** @var list<array{collection: CollectionInterface, columns: list<string>, values: list<mixed>, coverage: RelationCoverage}> */
+	/** @var list<array{collection: CollectionInterface, columns: list<string>, values: list<mixed>, coverage: RelationCoverage, after: list<Command>, effectStart: int}> */
 	private array $roundCoverageMarks = [];
 
 	/** @var array<int, bool> ChangeSet object IDs que já tiveram estratégia substituída */
@@ -374,36 +376,63 @@ final class Attempt
 	 *
 	 * @param list<string> $columns
 	 * @param list<mixed> $values
+	 * @param list<Command> $afterCommands
 	 */
 	public function markCoverageOnCommit(
 		CollectionInterface $collection,
 		array $columns,
 		array $values,
 		RelationCoverage $coverage,
+		array $afterCommands = [],
 	): void {
 		$this->roundCoverageMarks[] = [
 			'collection' => $collection,
 			'columns' => $columns,
 			'values' => $values,
 			'coverage' => $coverage,
+			'after' => $afterCommands,
+			'effectStart' => count($this->effects),
 		];
+	}
+
+	/**
+	 * @internal Flush coverage marks whose command dependencies have executed.
+	 * @param WeakMap<Command, true> $executed
+	 */
+	public function flushReadyCoverageMarks(WeakMap $executed): void
+	{
+		$this->flushCoverageMarks($executed);
 	}
 
 	/** @internal Flush open-round coverage marks into the ordered effects stream. */
 	public function completeRound(): void
 	{
-		if ($this->roundCoverageMarks === []) {
-			$this->roundEffectStart = count($this->effects);
+		$this->flushCoverageMarks(null);
+	}
 
+	/** @param WeakMap<Command, true>|null $executed */
+	private function flushCoverageMarks(?WeakMap $executed): void
+	{
+		if ($this->roundCoverageMarks === []) {
 			return;
 		}
-		$marks = $this->roundCoverageMarks;
-		$this->roundCoverageMarks = [];
-		$roundEffects = array_slice($this->effects, $this->roundEffectStart);
-		foreach ($marks as $mark) {
+		$remaining = [];
+		$effectCount = count($this->effects);
+		foreach ($this->roundCoverageMarks as $mark) {
+			if ($executed !== null) {
+				foreach ($mark['after'] as $dep) {
+					if (! isset($executed[$dep])) {
+						$remaining[] = $mark;
+
+						continue 2;
+					}
+				}
+			}
 			$resolved = [];
+			$refs = [];
 			foreach ($mark['values'] as $v) {
 				if ($v instanceof ValueRef) {
+					$refs[] = $this->canonical($v->record);
 					$fields = $this->fields($v->record);
 					$field = $v->fieldName();
 					if (! array_key_exists($field, $fields)) {
@@ -417,7 +446,8 @@ final class Attempt
 				$resolved[] = $v;
 			}
 			$encoded = RecordStore::encodeTuple($resolved);
-			foreach ($roundEffects as $effect) {
+			for ($i = $mark['effectStart']; $i < $effectCount; $i++) {
+				$effect = $this->effects[$i];
 				if ($effect['type'] === 'evict' && $effect['record']->collection === $mark['collection']) {
 					foreach ([$effect['fields'], $effect['confirmed']] as $candidateFields) {
 						$tuple = extractKeyTuple($mark['columns'], $candidateFields);
@@ -433,9 +463,28 @@ final class Attempt
 				'sliceCols' => $mark['columns'],
 				'sliceVals' => $resolved,
 				'coverage' => $mark['coverage'],
+				'refs' => $refs,
 			];
 		}
-		$this->roundEffectStart = count($this->effects);
+		$this->roundCoverageMarks = $remaining;
+	}
+
+	/** @internal @return list<list<string>> */
+	public function stagedCoverageFieldsOf(CollectionInterface $collection): array
+	{
+		$specs = [];
+		foreach ($this->effects as $effect) {
+			if ($effect['type'] === 'mark_coverage' && $effect['col'] === $collection) {
+				$specs[specKey($effect['sliceCols'])] = $effect['sliceCols'];
+			}
+		}
+		foreach ($this->roundCoverageMarks as $mark) {
+			if ($mark['collection'] === $collection) {
+				$specs[specKey($mark['columns'])] = $mark['columns'];
+			}
+		}
+
+		return array_values($specs);
 	}
 
 	/**
@@ -901,40 +950,43 @@ final class Attempt
 	{
 		$command = $outcome->command;
 		$record = $command->record();
-		if ($record !== null && $outcome->applied()) {
-			if ($command->kind === ChangeOperation::Delete || $command->logicalOperation === ChangeOperation::Delete) {
-				$this->stageRemoval($record, 'remove');
-			} else {
-				[$values, $masked] = $observed === null ? $this->deriveObserved($outcome) : [$observed, []];
-				if ($command->kind === ChangeOperation::Create && $outcome->affectedRows === 0) {
-					if (isset($this->mustInsert[spl_object_id($record)])) {
-						throw new RuntimeException("Cannot reuse an existing '{$record->collection->getName()}' row when planned writes assume a newly created record.");
-					}
-					if ($command->ignoresIfExists()) {
-						if ($values !== []) {
-							$known = $this->findMatchingUnique($record->collection, $values);
-							if ($known !== null) {
-								if (($knownKey = $this->provisionalKey($known)) !== null) {
-									foreach ($knownKey->getValues() as $pkField => $pkVal) {
-										if (array_key_exists($pkField, $values) && $values[$pkField] !== $pkVal) {
-											throw new RuntimeException(
-												"Identity collision on '{$record->collection->getName()}': recovered row primary key '{$pkField}' disagrees with managed Record.",
-											);
+		if ($record !== null) {
+			if ($command->kind === ChangeOperation::Create && $outcome->affectedRows === 0
+				&& isset($this->mustInsert[spl_object_id($record)])) {
+				throw new RuntimeException("Create on '{$record->collection->getName()}' did not insert a new row as required by planned writes.");
+			}
+			if ($outcome->applied()) {
+				if ($command->kind === ChangeOperation::Delete || $command->logicalOperation === ChangeOperation::Delete) {
+					$this->stageRemoval($record, 'remove');
+				} else {
+					[$values, $masked] = $observed === null ? $this->deriveObserved($outcome) : [$observed, []];
+					if ($command->kind === ChangeOperation::Create && $outcome->affectedRows === 0) {
+						if ($command->ignoresIfExists()) {
+							if ($values !== []) {
+								$known = $this->findMatchingUnique($record->collection, $values);
+								if ($known !== null) {
+									if (($knownKey = $this->provisionalKey($known)) !== null) {
+										foreach ($knownKey->getValues() as $pkField => $pkVal) {
+											if (array_key_exists($pkField, $values) && $values[$pkField] !== $pkVal) {
+												throw new RuntimeException(
+													"Identity collision on '{$record->collection->getName()}': recovered row primary key '{$pkField}' disagrees with managed Record.",
+												);
+											}
 										}
 									}
+									if ($known !== $record) {
+										$this->aliases[spl_object_id($record)] = $known;
+									}
 								}
-								if ($known !== $record) {
-									$this->aliases[spl_object_id($record)] = $known;
-								}
+								$this->stageIngest($known ?? $record, $values, created: false, checkCollision: false, masked: $masked);
 							}
-							$this->stageIngest($known ?? $record, $values, created: false, checkCollision: false, masked: $masked);
+						} else {
+							$this->stageIngest($record, $values, created: ! ($this->records?->contains($record) ?? false), checkCollision: true, masked: $masked);
 						}
 					} else {
-						$this->stageIngest($record, $values, created: ! ($this->records?->contains($record) ?? false), checkCollision: true, masked: $masked);
+						$created = $command->kind === ChangeOperation::Create && ! ($this->records?->contains($record) ?? false);
+						$this->stageIngest($record, $values, created: $created, checkCollision: $command->kind === ChangeOperation::Create, masked: $masked);
 					}
-				} else {
-					$created = $command->kind === ChangeOperation::Create && ! ($this->records?->contains($record) ?? false);
-					$this->stageIngest($record, $values, created: $created, checkCollision: $command->kind === ChangeOperation::Create, masked: $masked);
 				}
 			}
 		}
@@ -963,6 +1015,22 @@ final class Attempt
 			'state' => $type === 'remove' ? 'removed' : 'evicted',
 		];
 		$this->effects[] = $effect;
+		$this->effects = array_values(array_filter(
+			$this->effects,
+			static fn (array $item): bool => $item['type'] !== 'mark_coverage' || ! in_array($target, $item['refs'], true),
+		));
+		$this->roundCoverageMarks = array_values(array_filter(
+			$this->roundCoverageMarks,
+			function (array $mark) use ($target): bool {
+				foreach ($mark['values'] as $v) {
+					if ($v instanceof ValueRef && $this->canonical($v->record) === $target) {
+						return false;
+					}
+				}
+
+				return true;
+			},
+		));
 	}
 
 	/** @internal */
@@ -977,7 +1045,7 @@ final class Attempt
 		$this->effects[] = ['type' => 'invalidate_slice', 'col' => $collection, 'sliceCols' => $columns, 'sliceVals' => $values];
 	}
 
-	/** @internal @return list<array{type: 'ingest', record: Record, values: array<string, mixed>}|array{type: 'remove', record: Record}|array{type: 'evict', record: Record, fields: array<string, mixed>, confirmed: array<string, mixed>}|array{type: 'invalidate_collection', col: CollectionInterface}|array{type: 'invalidate_slice', col: CollectionInterface, sliceCols: list<string>, sliceVals: list<int|string>}|array{type: 'mark_coverage', col: CollectionInterface, sliceCols: list<string>, sliceVals: list<int|string>, coverage: RelationCoverage}> */
+	/** @internal @return list<array{type: 'ingest', record: Record, values: array<string, mixed>}|array{type: 'remove', record: Record}|array{type: 'evict', record: Record, fields: array<string, mixed>, confirmed: array<string, mixed>}|array{type: 'invalidate_collection', col: CollectionInterface}|array{type: 'invalidate_slice', col: CollectionInterface, sliceCols: list<string>, sliceVals: list<int|string>}|array{type: 'mark_coverage', col: CollectionInterface, sliceCols: list<string>, sliceVals: list<int|string>, coverage: RelationCoverage, refs: list<Record>}> */
 	public function stagedEffects(): array
 	{
 		return $this->effects;
@@ -996,7 +1064,6 @@ final class Attempt
 		$this->aliases = [];
 		$this->effects = [];
 		$this->roundCoverageMarks = [];
-		$this->roundEffectStart = 0;
 		$this->mustInsert = [];
 	}
 
