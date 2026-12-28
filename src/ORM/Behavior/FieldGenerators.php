@@ -186,8 +186,8 @@ final class FieldGenerators
 			}
 		}
 
-		$blocked = $generator instanceof DependentFieldGenerator ? [] : $references;
-		if ($generator instanceof DependentFieldGenerator) {
+		$blocked = $generator instanceof DependentFieldGeneratorInterface ? [] : $references;
+		if ($generator instanceof DependentFieldGeneratorInterface) {
 			foreach ($generator->dependencies() as $dependency) {
 				if (! $this->collection->hasField($dependency)) {
 					throw new InvalidArgumentException("Unknown dependency '{$this->collection->getName()}.{$dependency}' of generator '{$name}'.");

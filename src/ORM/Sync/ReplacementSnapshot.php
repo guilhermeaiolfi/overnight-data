@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace ON\Data\ORM\Sync;
 
 use ON\Data\Mapper\PropertySnapshot;
-use ON\Data\ORM\Representation\ProjectionTracker;
+use ON\Data\ORM\Representation\RepresentationTracker;
 use ON\Data\ORM\Write\EntityRef;
 use ON\Data\ORM\Write\WriteIntent;
 use ON\Data\Record\Record;
@@ -20,7 +20,7 @@ final class ReplacementSnapshot
 	private WeakMap $members;
 
 	public function __construct(
-		ProjectionTracker $tracker,
+		RepresentationTracker $tracker,
 		Record $owner,
 		string $relation,
 		PropertySnapshot $reader,
@@ -73,7 +73,7 @@ final class ReplacementSnapshot
 	}
 
 	/** @return array{list<object>, array<int, Record>} Added objects and removed records by identity. */
-	public function changes(object $dto, string $path, array $items, ProjectionTracker $tracker, array $baseline, array $intents): array
+	public function changes(object $dto, string $path, array $items, RepresentationTracker $tracker, array $baseline, array $intents): array
 	{
 		$before = self::index($this->membersAt($dto, $path) ?? $baseline, $tracker, $intents);
 		$after = self::index($items, $tracker, $intents);
@@ -89,7 +89,7 @@ final class ReplacementSnapshot
 	}
 
 	/** @internal Resolve a relation member without discovering or admitting a draft. */
-	public static function memberIdentity(object $item, ProjectionTracker $tracker, array $intents): object
+	public static function memberIdentity(object $item, RepresentationTracker $tracker, array $intents): object
 	{
 		if ($item instanceof EntityRef) {
 			return $item->internalRecord();
@@ -100,7 +100,7 @@ final class ReplacementSnapshot
 	}
 
 	/** @return array<int, object> */
-	private static function index(array $items, ProjectionTracker $tracker, array $intents): array
+	private static function index(array $items, RepresentationTracker $tracker, array $intents): array
 	{
 		$members = [];
 		foreach ($items as $item) {

@@ -12,7 +12,7 @@ use ON\Data\Support\DefinitionNode;
 /**
  * Has-one relation definition.
  */
-class HasOneRelation extends AbstractRelation implements RequiresEmptyTarget, RelationSchemaResolverInterface
+class HasOneRelation extends AbstractRelation implements RequiresEmptyTargetInterface, RelationSchemaResolverInterface
 {
 	use ResolvesRelationSchema;
 

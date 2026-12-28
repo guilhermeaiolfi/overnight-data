@@ -220,6 +220,10 @@ final class SelectTranslator
 
 	private function build(SelectQuery $original, ?int $maxRows, array $outerTables, bool $derived): array
 	{
+		if ($original->getSelections()->hasValueNodes()) {
+			$original = $original->copy();
+			$original->expandStreamableSelections();
+		}
 		$scopeContext = $this->context->scopeContext();
 		$resolver = new ImplicitJoinResolver();
 		$query = $resolver->resolve($original, $scopeContext);
@@ -405,6 +409,10 @@ final class SelectTranslator
 
 		if ($selectExprs !== []) {
 			$builder->select(...$selectExprs);
+		} elseif ($derived) {
+			throw UnsupportedQueryException::forQuery($original, 'derived queries must select at least one column');
+		} else {
+			$builder->select(new DbAliasedExpr(DbExpr::literal(1), '__empty'));
 		}
 
 		$userConditions = [];

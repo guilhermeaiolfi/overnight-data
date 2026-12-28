@@ -6,13 +6,13 @@ namespace ON\Data\ORM\Hook;
 
 use Closure;
 use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\ORM\Behavior\Behavior;
+use ON\Data\ORM\Behavior\BehaviorInterface;
 
 /**
  * Registro central de hooks de sessão e coleções.
- * Suporta on(HookPoint, Closure) e use(Behavior) em sessão ou coleção específica.
+ * Suporta on(HookPointInterface, Closure) e use(BehaviorInterface) em sessão ou coleção específica.
  */
-final class HookRegistry implements Hooks
+final class HookRegistry implements HooksInterface
 {
 	/** @var array<string, list<Closure>> */
 	private array $sessionHandlers = [];
@@ -62,14 +62,14 @@ final class HookRegistry implements Hooks
 		return count($this->deletes[$name] ?? []) + array_sum(array_map(count(...), $this->collectionHandlers[$name] ?? []));
 	}
 
-	public function on(HookPoint $point, Closure $handler): static
+	public function on(HookPointInterface $point, Closure $handler): static
 	{
 		$this->sessionHandlers[self::pointKey($point)][] = $handler;
 
 		return $this;
 	}
 
-	public function use(Behavior $behavior): static
+	public function use(BehaviorInterface $behavior): static
 	{
 		$behavior->register($this);
 
@@ -99,9 +99,9 @@ final class HookRegistry implements Hooks
 
 	/**
 	 * @internal
-	 * @param HookPoint<Closure> $point
+	 * @param HookPointInterface<Closure> $point
 	 */
-	public function addCollectionHandler(string $collectionName, HookPoint $point, Closure $handler): void
+	public function addCollectionHandler(string $collectionName, HookPointInterface $point, Closure $handler): void
 	{
 		$this->collectionHandlers[$collectionName][self::pointKey($point)][] = $handler;
 	}
@@ -109,10 +109,10 @@ final class HookRegistry implements Hooks
 	/**
 	 * Handlers para um ponto direcionado a uma coleção específica (coleção + sessão).
 	 *
-	 * @param HookPoint<Closure> $point
+	 * @param HookPointInterface<Closure> $point
 	 * @return list<Closure>
 	 */
-	public function handlersFor(HookPoint $point, ?string $collectionName = null): array
+	public function handlersFor(HookPointInterface $point, ?string $collectionName = null): array
 	{
 		$key = self::pointKey($point);
 		$list = [];
@@ -127,11 +127,11 @@ final class HookRegistry implements Hooks
 	/**
 	 * Handlers para um ponto de tentativa (uma vez por coleção participante + sessão).
 	 *
-	 * @param HookPoint<Closure> $point
+	 * @param HookPointInterface<Closure> $point
 	 * @param list<string> $participatingCollections
 	 * @return list<Closure>
 	 */
-	public function handlersForAttempt(HookPoint $point, array $participatingCollections): array
+	public function handlersForAttempt(HookPointInterface $point, array $participatingCollections): array
 	{
 		$key = self::pointKey($point);
 		$list = [];
@@ -164,8 +164,8 @@ final class HookRegistry implements Hooks
 		return [...($this->base?->sessionHandlersAt($key) ?? []), ...($this->sessionHandlers[$key] ?? [])];
 	}
 
-	/** @param HookPoint<Closure> $point */
-	private static function pointKey(HookPoint $point): string
+	/** @param HookPointInterface<Closure> $point */
+	private static function pointKey(HookPointInterface $point): string
 	{
 		return $point::class . '::' . $point->name;
 	}

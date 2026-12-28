@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace ON\Data\ORM\Persistence;
 
 use function array_filter;
-use function array_key_exists;
 use function array_values;
 use Closure;
 use function count;
@@ -27,16 +26,16 @@ use ON\Data\Key;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Mapper\PropertySnapshot;
 use ON\Data\Operation\Execution;
-use ON\Data\ORM\Behavior\Behavior;
+use ON\Data\ORM\Behavior\BehaviorInterface;
 use ON\Data\ORM\Execution\FlushExecutor;
 use ON\Data\ORM\Hook\CollectionHooks;
 use ON\Data\ORM\Hook\FailureHook;
 use ON\Data\ORM\Hook\FinishHook;
 use ON\Data\ORM\Hook\FlushHook;
 use ON\Data\ORM\Hook\HookDispatcher;
-use ON\Data\ORM\Hook\HookPoint;
+use ON\Data\ORM\Hook\HookPointInterface;
 use ON\Data\ORM\Hook\HookRegistry;
-use ON\Data\ORM\Hook\Hooks;
+use ON\Data\ORM\Hook\HooksInterface;
 use ON\Data\ORM\Hook\SyncHook;
 use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Planning\NestedCreations;
@@ -46,9 +45,8 @@ use ON\Data\ORM\Reconciliation\ReconciliationReport;
 use ON\Data\ORM\Relation\RelationDispatcher;
 use ON\Data\ORM\Relation\RelationMetadataResolver;
 use function ON\Data\ORM\Relation\relationOwnerCollection;
-use ON\Data\ORM\Representation\ProjectionAttacher;
-use ON\Data\ORM\Representation\ProjectionTracker;
-use function ON\Data\ORM\Support\collectionPrimaryKey;
+use ON\Data\ORM\Representation\RepresentationAttacher;
+use ON\Data\ORM\Representation\RepresentationTracker;
 use ON\Data\ORM\Sync\PendingReplacement;
 use ON\Data\ORM\Sync\Synchronizer;
 use ON\Data\ORM\Sync\SyncObservationSnapshot;
@@ -61,7 +59,7 @@ use ON\Data\ORM\Write\PendingBulkWrite;
 use ON\Data\ORM\Write\RelationHandle;
 use ON\Data\ORM\Write\RelationLink;
 use ON\Data\ORM\Write\WriteIntent;
-use ON\Data\Query\Result\WritableQuerySession;
+use ON\Data\Query\Result\WritableQuerySessionInterface;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Record\Record;
@@ -86,10 +84,10 @@ use WeakMap;
  * - Em rollback/falha, libera intenções e preserva pendências/baselines para retry limpo;
  * - Em sucesso, um flush imediato não repete as operações confirmadas.
  */
-final class Session implements Hooks, WritableQuerySession
+final class Session implements HooksInterface, WritableQuerySessionInterface
 {
 	private readonly RecordStore $records;
-	public readonly ProjectionTracker $representations;
+	public readonly RepresentationTracker $representations;
 	public readonly ServiceResolverInterface $services;
 	public readonly HookRegistry $hooks;
 	private readonly FlushExecutor $executor;
@@ -97,7 +95,7 @@ final class Session implements Hooks, WritableQuerySession
 
 	private ?Registry $registry;
 	private readonly Reconciler $reconciler;
-	private readonly ProjectionAttacher $attacher;
+	private readonly RepresentationAttacher $attacher;
 	private ReconciliationReport $lastReconciliation;
 
 	/**
@@ -148,7 +146,7 @@ final class Session implements Hooks, WritableQuerySession
 
 		$this->registry = $registry;
 		$this->records = $records ?? new RecordStore();
-		$this->representations = new ProjectionTracker($this->records);
+		$this->representations = new RepresentationTracker($this->records);
 		$this->services = $services ?? $execution?->services ?? new SimpleServiceResolver();
 		$this->hooks = $hooks ?? new HookRegistry();
 		$this->execution = $execution ?? new Execution($this->services);
@@ -159,7 +157,7 @@ final class Session implements Hooks, WritableQuerySession
 			$this->gateway,
 			$this->execution->behaviors,
 		);
-		$this->attacher = new ProjectionAttacher($this->records, $this->representations, $this->gateway, $this->bindCollection(...));
+		$this->attacher = new RepresentationAttacher($this->records, $this->representations, $this->gateway, $this->bindCollection(...));
 		$this->reconciler = new Reconciler($this->gateway, $this->services, $this->attacher);
 		$this->lastReconciliation = ReconciliationReport::empty();
 		$this->defaultSchemas = new WeakMap();
@@ -242,7 +240,7 @@ final class Session implements Hooks, WritableQuerySession
 			$this->bindCollection($from);
 		}
 
-		return $query->projection();
+		return $query->getRepresentationSchema();
 	}
 
 	public function attach(
@@ -280,14 +278,14 @@ final class Session implements Hooks, WritableQuerySession
 		return $this->records;
 	}
 
-	public function on(HookPoint $point, Closure $handler): static
+	public function on(HookPointInterface $point, Closure $handler): static
 	{
 		$this->hooks->on($point, $handler);
 
 		return $this;
 	}
 
-	public function use(Behavior $behavior): static
+	public function use(BehaviorInterface $behavior): static
 	{
 		$this->hooks->use($behavior);
 
@@ -363,12 +361,7 @@ final class Session implements Hooks, WritableQuerySession
 			$col = $this->bindCollection($target);
 		}
 
-		$initialKey = is_array($data)
-			? self::extractFullPrimaryKey($col, $this->extractRootDataValues($data, $schema, $col))
-			: null;
-		$record = new Record($col);
-
-		$intent = new WriteIntent($this, $col, ChangeOperation::Create, $data, $record, $this->gateway, $schema, $initialKey);
+		$intent = new WriteIntent($this, $col, ChangeOperation::Create, $data, new Record($col), $this->gateway, $schema);
 		$this->indexPendingObject($intent);
 		$this->pending[] = $intent;
 
@@ -421,13 +414,7 @@ final class Session implements Hooks, WritableQuerySession
 
 		$col = $this->bindCollection($schema !== null ? $schema->getCollection() : $target);
 
-		// Extrai PK se já presente nos dados raiz (rejeita se depois ->identity() divergir!).
-		$raw = $this->extractRootDataValues($data, $schema, $col);
-		$initialKey = self::extractFullPrimaryKey($col, $raw);
-		$intent = new WriteIntent($this, $col, ChangeOperation::Update, $data, null, $this->gateway, $schema, $initialKey);
-		if ($initialKey !== null) {
-			$intent->identity($initialKey);
-		}
+		$intent = new WriteIntent($this, $col, ChangeOperation::Update, $data, null, $this->gateway, $schema);
 		$this->pending[] = $intent;
 
 		return $intent;
@@ -524,12 +511,15 @@ final class Session implements Hooks, WritableQuerySession
 			}
 		}
 
-		$record = $this->records->ingest($collection, $row);
-		if ($dto !== null) {
-			$this->attacher->attachRecord($dto, $schema, $record, $row);
+		if ($dto === null) {
+			return $this->records->ingest($collection, $row);
 		}
 
-		return $record;
+		return $this->records->ingestAndAttach(
+			$collection,
+			$row,
+			fn (Record $record) => $this->attacher->attachRecord($dto, $schema, $record, $row),
+		);
 	}
 
 	/**
@@ -981,42 +971,6 @@ final class Session implements Hooks, WritableQuerySession
 		$key = self::normalizeKey($targetCol, $target);
 
 		return $this->records->identify($key);
-	}
-
-	/**
-	 * @param array<string, mixed>|object $data
-	 * @return array<string, mixed>
-	 */
-	private function extractRootDataValues(array|object $data, ?RepresentationSchema $schema, CollectionInterface $definition): array
-	{
-		$raw = (new PropertySnapshot($this->gateway))->read($data, $schema?->getGroupedFieldPaths() ?? []);
-		if ($schema === null) {
-			return $raw;
-		}
-
-		return $schema->rootValues($raw);
-	}
-
-	/**
-	 * @param array<string, mixed> $values
-	 */
-	private static function extractFullPrimaryKey(
-		CollectionInterface $collection,
-		array $values,
-	): ?Key {
-		$pkCols = collectionPrimaryKey($collection);
-		if ($pkCols === []) {
-			return null;
-		}
-		$pkValues = [];
-		foreach ($pkCols as $pkCol) {
-			if (! array_key_exists($pkCol, $values) || $values[$pkCol] === null) {
-				return null;
-			}
-			$pkValues[] = $values[$pkCol];
-		}
-
-		return self::normalizeKey($collection, $pkValues);
 	}
 
 	/**

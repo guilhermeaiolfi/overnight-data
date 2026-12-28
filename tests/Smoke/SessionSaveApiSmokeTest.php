@@ -34,7 +34,7 @@ final class SessionSaveApiSmokeTest extends TestCase
 		$row->name = 'Guilherme';
 
 		$q = $session->query($users);
-		$map = $q->select($q->name)->projection();
+		$map = $q->select($q->name)->getRepresentationSchema();
 		$session->create($row, $map);
 		$session->flush();
 
@@ -53,7 +53,7 @@ final class SessionSaveApiSmokeTest extends TestCase
 		$row->name = 'Updated name';
 
 		$q = $session->query($users);
-		$map = $q->select($q->id, $q->name)->projection();
+		$map = $q->select($q->id, $q->name)->getRepresentationSchema();
 		$session->update($row, $map);
 		$session->flush();
 
@@ -72,7 +72,7 @@ final class SessionSaveApiSmokeTest extends TestCase
 		$row = (object) ['name' => 'Updated after identify'];
 
 		$q = new SelectQuery($users);
-		$map = $q->select($q->id, $q->name)->projection();
+		$map = $q->select($q->id, $q->name)->getRepresentationSchema();
 		$session->update($row, $map)->identity($target->key());
 		$session->flush();
 
@@ -90,7 +90,7 @@ final class SessionSaveApiSmokeTest extends TestCase
 		$row->name = 'Patched by identity';
 
 		$q = $session->query($users);
-		$map = $q->select($q->name)->projection();
+		$map = $q->select($q->name)->getRepresentationSchema();
 		$session->update($row, $map)->identity(['id' => 1]);
 		$session->flush();
 
@@ -108,7 +108,7 @@ final class SessionSaveApiSmokeTest extends TestCase
 		$row->name = 'Assigned';
 
 		$q = $session->query($users);
-		$map = $q->select($q->id, $q->name)->projection();
+		$map = $q->select($q->id, $q->name)->getRepresentationSchema();
 		$session->create($row, $map);
 		$session->flush();
 
@@ -127,7 +127,7 @@ final class SessionSaveApiSmokeTest extends TestCase
 		$row->email = null;
 
 		$q = $session->query($users);
-		$map = $q->select($q->id, $q->name, $q->email)->projection();
+		$map = $q->select($q->id, $q->name, $q->email)->getRepresentationSchema();
 		$session->update($row, $map);
 		$session->flush();
 
@@ -144,7 +144,7 @@ final class SessionSaveApiSmokeTest extends TestCase
 		$row->displayName = 'Alias';
 
 		$q = $session->query($users);
-		$map = $q->select($q->name->as('displayName'))->projection();
+		$map = $q->select($q->name->as('displayName'))->getRepresentationSchema();
 		$session->create($row, $map);
 		$session->flush();
 
@@ -164,7 +164,7 @@ final class SessionSaveApiSmokeTest extends TestCase
 		$user->profileName = 'Public profile';
 
 		$q = new SelectQuery($users);
-		$map = $q->select($q->id, $q->profile->name->as('profileName'))->projection();
+		$map = $q->select($q->id, $q->profile->name->as('profileName'))->getRepresentationSchema();
 		$session->update($user, $map)->create('profile');
 		$session->flush();
 
@@ -186,7 +186,7 @@ final class SessionSaveApiSmokeTest extends TestCase
 		$user->newPostTitle = 'New M2M post';
 
 		$q = new SelectQuery($users);
-		$map = $q->select($q->id, $q->posts->title->as('newPostTitle'))->projection();
+		$map = $q->select($q->id, $q->posts->title->as('newPostTitle'))->getRepresentationSchema();
 		$session->update($user, $map)->create('posts');
 		$session->flush();
 
@@ -211,7 +211,7 @@ final class SessionSaveApiSmokeTest extends TestCase
 		$user->newPostTitle = 'New post';
 
 		$u = $harness->database->query($users);
-		$extra = $u->select($u->posts->title->as('newPostTitle'))->projection();
+		$extra = $u->select($u->posts->title->as('newPostTitle'))->getRepresentationSchema();
 		$session->update($user, $extra)->create('posts');
 		$session->flush();
 
@@ -232,7 +232,7 @@ final class SessionSaveApiSmokeTest extends TestCase
 		$row->name = 'Updated without sync';
 
 		$q = new SelectQuery($users);
-		$map = $q->select($q->id, $q->name)->projection();
+		$map = $q->select($q->id, $q->name)->getRepresentationSchema();
 		$session->update($row, $map);
 		$session->flush();
 
@@ -253,7 +253,7 @@ final class SessionSaveApiSmokeTest extends TestCase
 		$session = $harness->database->session();
 		$object = (object) ['name' => 'Staged'];
 		$query = $session->query($users);
-		$session->create($object, $query->select($query->name)->projection());
+		$session->create($object, $query->select($query->name)->getRepresentationSchema());
 
 		self::assertNull($harness->fetchRow('SELECT id FROM users'));
 		self::assertTrue($session->flush());
@@ -326,7 +326,7 @@ final class SessionSaveApiSmokeTest extends TestCase
 		$query->select($query->id, $query->name);
 		$query->posts->select('id', 'title');
 		$postIntent = $session->create($post, $posts);
-		$session->create($owner, $query->projection());
+		$session->create($owner, $query->getRepresentationSchema());
 
 		try {
 			$session->flush();
@@ -360,8 +360,8 @@ final class SessionSaveApiSmokeTest extends TestCase
 		$query->select($query->id, $query->name);
 		$query->profile->select('name');
 		$profileQuery = new SelectQuery($profiles);
-		$session->create($owner, $query->projection());
-		$session->create($profile, $profileQuery->select($profileQuery->name)->projection());
+		$session->create($owner, $query->getRepresentationSchema());
+		$session->create($profile, $profileQuery->select($profileQuery->name)->getRepresentationSchema());
 
 		$session->on(ReportHook::Committed, static function (array $outcomes): void {
 			self::assertCount(2, $outcomes);
@@ -385,7 +385,7 @@ final class SessionSaveApiSmokeTest extends TestCase
 		$query->select($query->id, $query->name);
 		$query->profile->select('name');
 		$session->update($profile, $profiles)->identity(['id' => 10]);
-		$session->create($owner, $query->projection());
+		$session->create($owner, $query->getRepresentationSchema());
 
 		$session->flush();
 
@@ -464,7 +464,7 @@ final class SessionSaveApiSmokeTest extends TestCase
 		// HasMany attach + detach
 		$newPost = (object) ['title' => 'Added'];
 		$postCreateQuery = new SelectQuery($posts);
-		$newPost = $session->create($newPost, $postCreateQuery->select($postCreateQuery->title)->projection());
+		$newPost = $session->create($newPost, $postCreateQuery->select($postCreateQuery->title)->getRepresentationSchema());
 		$session->relation($alice, 'posts')
 			->attach($newPost)
 			->detach($alice->posts[1]);
@@ -664,7 +664,7 @@ final class SessionSaveApiSmokeTest extends TestCase
 
 		$cycleSession = $cycleHarness->database->session();
 		$nodeQuery = new SelectQuery($nodes);
-		$nodeSchema = $nodeQuery->select($nodeQuery->label)->projection();
+		$nodeSchema = $nodeQuery->select($nodeQuery->label)->getRepresentationSchema();
 		$nodeA = (object) ['label' => 'Node A'];
 		$nodeB = (object) ['label' => 'Node B'];
 		$nodeA = $cycleSession->create($nodeA, $nodeSchema);

@@ -6,15 +6,14 @@ namespace ON\Data\Query\Relation;
 
 use ON\Data\Mapper\Support\ArrayPathExpander;
 use ON\Data\Query\Exception\LoadRuntimeException;
+use ON\Data\Query\Result\ConfirmedComputation;
+use ON\Data\Query\Result\ResultContext;
 use function ON\Data\Record\extractKeyTuple;
 use function ON\Data\Record\fieldValuesEqual;
 use ON\Data\Record\Record;
-use ON\Data\Schema\ComputedNode;
 use ON\Data\Schema\FieldNode;
-use ON\Data\Schema\ObjectNode;
 use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RepresentationSchema;
-use ON\Data\Schema\ValueNode;
 use RuntimeException;
 use stdClass;
 use Throwable;
@@ -42,9 +41,6 @@ final class RelationOutputProcessor
 	/** @var array<int, true> Contexts eligible for repeat materialization caching (shared non-occurrence child branches). */
 	private array $cacheableContexts = [];
 
-	/** @var array<int, bool> Whether a branch or its descendants contain a ComputedNode. */
-	private array $hasComputed = [];
-
 	/**
 	 * Bind contextual selections for flat managed rows that skipped relation assembly
 	 * and stream materialized public arrays.
@@ -63,17 +59,11 @@ final class RelationOutputProcessor
 				[$sources, $computed, $bindings] = self::extractFlat($schema, $row);
 				$records = self::resolveSources($root, $schema, $sources);
 				$record = $records[$representedKey];
-				$entry = [
-					'fields' => $bindings,
-					'sources' => $records,
-				];
-				if ($computed !== []) {
-					$entry['values'] = $computed;
-				}
+				$entry = new ResultContext($bindings, $records, $computed);
 
 				$ctx = $defaultCtx;
 				$existing = $record->context($ctx);
-				if ($existing !== null && $existing !== $entry) {
+				if ($existing !== null && (! $existing instanceof ResultContext || ! $existing->sameBindings($entry))) {
 					$ctx = new stdClass();
 				}
 				$record->setContext($ctx, $entry);
@@ -117,11 +107,7 @@ final class RelationOutputProcessor
 				if (is_array($item)) {
 					[$fields, $extras] = $columns->extract($item);
 					$record = $root->ingest($root->getCollection(), $fields);
-					if ($extras !== []) {
-						$record->setContext($root->context(), ['extras' => $extras]);
-					} elseif ($record->context($root->context()) !== null) {
-						$record->setContext($root->context(), null);
-					}
+					$root->setExtras($record, $extras);
 				}
 
 				[$start, $ctx] = $this->bindLevelRecord($root, $record, projectScalars: true, rowFields: $fields);
@@ -141,7 +127,7 @@ final class RelationOutputProcessor
 
 			throw $failure;
 		} finally {
-			$this->sharedSources = $this->bound = $this->materialized = $this->cacheableContexts = $this->hasComputed = [];
+			$this->sharedSources = $this->bound = $this->materialized = $this->cacheableContexts = [];
 			if ($release) {
 				$root->releaseSelections();
 			}
@@ -163,21 +149,13 @@ final class RelationOutputProcessor
 		}
 
 		$entry = $record->context($context);
-		if ($entry === null) {
+		if (! $entry instanceof ResultContext) {
 			return [];
 		}
 
 		$public = [];
-		$groups = $schema->getGroupedPaths();
-
-		foreach ($schema->getBindings() as $path => $node) {
-			if (! $node instanceof ValueNode) {
-				continue;
-			}
-			if ($node instanceof FieldNode && $node->isImplicit()) {
-				continue;
-			}
-			if ($node instanceof ObjectNode) {
+		foreach ($schema->publicPlacements() as [$path, $segments, $isObject]) {
+			if ($isObject) {
 				$value = [];
 			} elseif (! $record->has($path, $context)) {
 				continue;
@@ -185,15 +163,15 @@ final class RelationOutputProcessor
 				$value = $record->get($path, $context);
 			}
 
-			if (! isset($groups[$path])) {
+			if ($segments === null) {
 				$public[$path] = $value;
 
 				continue;
 			}
-			ArrayPathExpander::assignPath($public, $groups[$path], $value);
+			ArrayPathExpander::assignPath($public, $segments, $value);
 		}
 
-		foreach ($entry['relations'] ?? [] as $name => $rel) {
+		foreach ($entry->relations() as $name => $rel) {
 			$public[$name] = ($rel['deferred'] ?? false)
 				? $record->get($name, $context)
 				: $this->materializeRelation($record, $context, $name, $rel);
@@ -213,7 +191,10 @@ final class RelationOutputProcessor
 		}
 		$entry = $record->context($context);
 		$record->setContext($context, null);
-		foreach ($entry['relations'] ?? [] as $rel) {
+		if (! $entry instanceof ResultContext) {
+			return;
+		}
+		foreach ($entry->relations() as $rel) {
 			if ($rel['deferred'] ?? false) {
 				continue;
 			}
@@ -265,13 +246,13 @@ final class RelationOutputProcessor
 		$branchContext = $branch->readContext();
 		$branchId = spl_object_id($branch);
 		$startId = spl_object_id($startingRecord);
-		$computes = $this->branchHasComputed($branch);
+		$computes = $branch->getFetchMapping()->branchHasComputed($branch);
 
 		if ($rowFields === null && ! $computes && $occurrence === null && isset($this->bound[$branchId][$startId])) {
 			return [$startingRecord, $branchContext];
 		}
 
-		[$fieldBindings, $sources, $computed] = $this->bindScalars($branch, $record, $projectScalars, $occurrence);
+		[$fieldBindings, $sources, $computed] = $this->bindScalars($branch, $record, $projectScalars, $occurrence, $rowFields);
 		if ($rowFields !== null) {
 			// A repeated root shares its record, but each flat result owns its selection.
 			$rootKey = $branch->getRepresentationSchema()->getRepresentedSourceKey();
@@ -310,20 +291,11 @@ final class RelationOutputProcessor
 			);
 		}
 
-		$entry = [
-			'fields' => $fieldBindings,
-			'sources' => $sources,
-		];
-		if ($computed !== []) {
-			$entry['values'] = $computed;
-		}
-		if ($relations !== []) {
-			$entry['relations'] = $relations;
-		}
+		$entry = new ResultContext($fieldBindings, $sources, $computed, $relations);
 
 		$ctx = $branchContext;
 		$existing = $startingRecord->context($ctx);
-		if ($existing !== null && ($rowFields !== null || $computes || $existing !== $entry)) {
+		if ($existing !== null && ($rowFields !== null || $computes || ! $existing instanceof ResultContext || ! $existing->sameBindings($entry))) {
 			$ctx = new stdClass();
 		}
 		$startingRecord->setContext($ctx, $entry);
@@ -333,26 +305,6 @@ final class RelationOutputProcessor
 		}
 
 		return [$startingRecord, $ctx];
-	}
-
-	private function branchHasComputed(LoadBranch $branch): bool
-	{
-		$id = spl_object_id($branch);
-		if (isset($this->hasComputed[$id])) {
-			return $this->hasComputed[$id];
-		}
-		foreach ($branch->getRepresentationSchema()->getBindings() as $node) {
-			if ($node instanceof ComputedNode) {
-				return $this->hasComputed[$id] = true;
-			}
-		}
-		foreach ($branch->getChildren() as $level) {
-			if ($level->result->selection->getRelationPath()->destination !== null && $this->branchHasComputed($level->result)) {
-				return $this->hasComputed[$id] = true;
-			}
-		}
-
-		return $this->hasComputed[$id] = false;
 	}
 
 	/**
@@ -421,7 +373,7 @@ final class RelationOutputProcessor
 			$out = [];
 			foreach ($value as $item) {
 				$rec = is_array($item) ? $item['target'] : $item;
-				$out[] = $rec->context($branch->context())['projection'] ?? null;
+				$out[] = $branch->deferredProjection($rec);
 			}
 
 			return $out;
@@ -431,12 +383,13 @@ final class RelationOutputProcessor
 		}
 		$rec = is_array($value) ? $value['target'] : $value;
 
-		return $rec->context($branch->context())['projection'] ?? null;
+		return $branch->deferredProjection($rec);
 	}
 
 	/**
 	 * Resolve scalar bindings into the unified Record context format (fields, sources, values).
 	 *
+	 * @param array<string, mixed>|null $rowFields
 	 * @return array{array<string, array{int|string, string}>, array<int|string, Record>, array<string, mixed>}
 	 */
 	private function bindScalars(
@@ -444,8 +397,11 @@ final class RelationOutputProcessor
 		Record $record,
 		bool $projectScalars,
 		?array $occurrence,
+		?array $rowFields,
 	): array {
 		$schema = $branch->getRepresentationSchema();
+		$mapping = $branch->getFetchMapping();
+		$plan = $mapping->branchPlan($branch);
 		$links = $occurrence['sources'] ?? [];
 		$representedKey = $schema->getRepresentedSourceKey();
 		$managed = $branch->isManaged();
@@ -464,71 +420,75 @@ final class RelationOutputProcessor
 			$sources[$representedKey] = $record;
 		}
 
-		foreach ($schema->getBindings() as $path => $node) {
-			if (! $node instanceof ValueNode || $node instanceof ObjectNode) {
-				continue;
-			}
-			$visible = $projectScalars && ! ($node instanceof FieldNode && $node->isImplicit());
-			$capture = $managed && $shared === null && $node instanceof FieldNode && ! isset($links[$node->getSourcePathKey()]);
+		foreach ($plan['fields'] as $node) {
+			$path = $node->getPath();
+			$visible = $projectScalars && $node->isPublic();
+			$capture = $managed && $shared === null && ! isset($links[$node->getSourcePathKey()]);
 			if (! $visible && ! $capture) {
 				continue;
 			}
-
-			if ($occurrence !== null && array_key_exists($path, $occurrence['expressions'])) {
-				$computed[$path] = $occurrence['expressions'][$path];
-
-				continue;
-			}
-			if ($node instanceof ComputedNode) {
-				$inputs = [];
-				foreach ($node->inputs() as $name) {
-					if (! $record->has($name)) {
-						throw LoadRuntimeException::missingRecordField($name);
-					}
-					$inputs[$name] = $record->get($name);
-				}
-				$computed[$path] = $node->evaluate($inputs);
-
+			if ($managed && $shared !== null) {
 				continue;
 			}
 
-			if ($node instanceof FieldNode) {
-				if ($managed && $shared !== null) {
-					continue;
-				}
-				$sourceKey = $node->getSourcePathKey();
-				$fieldName = $node->getFieldName();
-				$sourceRecord = $sources[$sourceKey] ?? ($rawValues[$sourceKey] ?? null);
-				if ($sourceRecord instanceof Record) {
-					if (! $managed && $visible && ! $sourceRecord->has($fieldName)) {
-						unset($fieldBindings[$path]);
-					}
-
-					continue;
-				}
-				if (! $branch->getFetchMapping()->readValue($branch, $record, $sources, $node, $value)) {
-					if ($managed) {
-						$omitted[$path] = true;
-					} elseif ($visible) {
-						unset($fieldBindings[$path]);
-					}
-
-					continue;
-				}
-				if ($capture) {
-					self::capture($rawValues, $node, $value);
-				}
-				if (! $managed && $visible) {
+			$sourceKey = $node->getSourcePathKey();
+			$fieldName = $node->getFieldName();
+			$sourceRecord = $sources[$sourceKey] ?? ($rawValues[$sourceKey] ?? null);
+			if ($sourceRecord instanceof Record) {
+				if (! $managed && $visible && ! $sourceRecord->has($fieldName)) {
 					unset($fieldBindings[$path]);
+				}
+
+				continue;
+			}
+			if (! $mapping->readValue($branch, $record, $sources, $node, $value)) {
+				if ($managed) {
+					$omitted[$path] = true;
+				} elseif ($visible) {
+					unset($fieldBindings[$path]);
+				}
+
+				continue;
+			}
+			if ($capture) {
+				self::capture($rawValues, $node, $value);
+			}
+			if (! $managed && $visible) {
+				unset($fieldBindings[$path]);
+				$computed[$path] = $value;
+			}
+		}
+
+		if ($projectScalars) {
+			foreach ($plan['expressions'] as $node) {
+				$path = $node->getPath();
+				if ($occurrence !== null && array_key_exists($path, $occurrence['expressions'])) {
+					$computed[$path] = $occurrence['expressions'][$path];
+
+					continue;
+				}
+				if ($mapping->readValue($branch, $record, $sources, $node, $value)) {
 					$computed[$path] = $value;
 				}
-
-				continue;
 			}
 
-			// ExpressionNode
-			if ($branch->getFetchMapping()->readValue($branch, $record, $sources, $node, $value)) {
-				$computed[$path] = $value;
+			if ($managed && $shared === null && $plan['computed'] !== []) {
+				$sources[$representedKey] = $record;
+			}
+			foreach ($plan['computed'] as $node) {
+				$inputs = [];
+				foreach ($node->getInputs() as $inputName => $inputField) {
+					if (! $mapping->readInput($branch, $record, $sources, $rowFields, $representedKey, $inputField, $inputValue)) {
+						throw LoadRuntimeException::missingRecordField($inputName);
+					}
+					$inputs[$inputName] = $inputValue;
+					if ($managed && $shared === null && $inputField->getSelectionPath()) {
+						self::capture($rawValues, $inputField, $inputValue);
+					}
+				}
+				$computed[$node->getPath()] = $managed
+					? new ConfirmedComputation($node, $inputs)
+					: $node->evaluate($inputs);
 			}
 		}
 

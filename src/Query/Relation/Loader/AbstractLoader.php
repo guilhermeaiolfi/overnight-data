@@ -124,7 +124,7 @@ abstract class AbstractLoader implements SqlLoaderInterface
 		$query = $this->query($relation);
 		if ($query !== null) {
 			$this->assertMembershipQuery($relation, $query);
-		} elseif (! $this instanceof MatchesByKey) {
+		} elseif (! $this instanceof MatchesByKeyInterface) {
 			throw new RelationLoaderException("Loader for '{$relation->getName()}' does not support {$operation}.");
 		}
 
@@ -149,8 +149,8 @@ abstract class AbstractLoader implements SqlLoaderInterface
 		if (count($selections) !== 1 || ! $selections->hasDefault() || $query->hasSelectedRelations()) {
 			throw new RelationLoaderException("Set select() on relation '{$name}' so the loader can plan its projection.");
 		}
-		if ($this instanceof MatchesByKey && ($query->getConditions() !== [] || $query->getJoins() !== [])) {
-			throw new RelationLoaderException("Remove MatchesByKey from the filtered loader for '{$name}'.");
+		if ($this instanceof MatchesByKeyInterface && ($query->getConditions() !== [] || $query->getJoins() !== [])) {
+			throw new RelationLoaderException("Remove MatchesByKeyInterface from the filtered loader for '{$name}'.");
 		}
 	}
 
@@ -354,7 +354,7 @@ abstract class AbstractLoader implements SqlLoaderInterface
 		$relation = $branch->selection;
 
 		// A definition filter also narrows the underlying record slice.
-		return ! $this instanceof MatchesByKey || $relation->getDefinition()->getWhere() !== [] ? RelationLoadKnowledge::Partial : $relation->getLoadKnowledge();
+		return ! $this instanceof MatchesByKeyInterface || $relation->getDefinition()->getWhere() !== [] ? RelationLoadKnowledge::Partial : $relation->getLoadKnowledge();
 	}
 
 	protected function separateQueryBatchSize(): int

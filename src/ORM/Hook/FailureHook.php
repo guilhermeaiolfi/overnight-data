@@ -8,8 +8,8 @@ use Closure;
 use ON\Data\ORM\Execution\Outcome;
 use Throwable;
 
-/** @implements HookPoint<Closure(Throwable, string, list<Outcome>): (Closure|null|void)> */
-enum FailureHook implements HookPoint
+/** @implements HookPointInterface<Closure(Throwable, string, list<Outcome>): (Closure|null|void)> */
+enum FailureHook implements HookPointInterface
 {
 	/** Quando a tentativa falha (recebe causa principal, etapa e resultados provisórios). */
 	case Failed;

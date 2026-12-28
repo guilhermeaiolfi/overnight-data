@@ -24,10 +24,10 @@ use ON\Data\Schema\Exception\InvalidSchemaException;
 use ON\Data\Schema\ExpressionNode;
 use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\ObjectNode;
-use ON\Data\Schema\ProjectionSelection;
 use ON\Data\Schema\RelationNode;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Schema\SchemaFields;
+use ON\Data\Schema\ValueNodeInterface;
 
 /**
  * Compiles a SelectQuery selection graph into a structural RepresentationSchema
@@ -167,8 +167,8 @@ final class QueryRepresentationSchemaCompiler
 			$selection->assertSource($level);
 			$expression = $selection->getExpression();
 
-			if ($expression instanceof ProjectionSelection) {
-				$schema->addSelection($expression);
+			if ($expression instanceof ValueNodeInterface) {
+				$schema->insert($expression);
 
 				continue;
 			}

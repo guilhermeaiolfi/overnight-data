@@ -7,7 +7,7 @@ namespace ON\Data\Behavior;
 use Closure;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\ORM\Hook\CommandHook;
-use ON\Data\ORM\Hook\Hooks;
+use ON\Data\ORM\Hook\HooksInterface;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\Origin;
@@ -19,7 +19,7 @@ trait RegistersServerStamps
 	 * @param Closure(bool, bool, mixed): array<string, mixed> $stamps
 	 */
 	private function registerStamps(
-		Hooks $hooks,
+		HooksInterface $hooks,
 		CollectionInterface $collection,
 		string $createdField,
 		string $updatedField,

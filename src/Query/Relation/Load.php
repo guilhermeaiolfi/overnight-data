@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace ON\Data\Query\Relation;
 
+use ArrayObject;
 use Closure;
 use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
@@ -16,11 +17,12 @@ use ON\Data\Query\Exception\LoadRuntimeException;
 use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\QuerySourceInterface;
 use ON\Data\Query\Relation\Loader\LoaderInterface;
-use ON\Data\Query\Relation\Loader\MatchesByKey;
+use ON\Data\Query\Relation\Loader\MatchesByKeyInterface;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Record\Record;
 use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RelationLoadKnowledge;
+use WeakMap;
 
 final class Load extends LoadBranch
 {
@@ -52,6 +54,9 @@ final class Load extends LoadBranch
 
 	/** @var array<int, Record> */
 	private array $pending = [];
+
+	/** @var WeakMap<Record, ArrayObject<int, Record>>|null */
+	private ?WeakMap $members = null;
 
 	/** @internal Build the resolved links of a single selected path. */
 	public function __construct(
@@ -230,12 +235,19 @@ final class Load extends LoadBranch
 		}
 	}
 
+	/** @internal */
+	public function releaseSelections(): void
+	{
+		$this->members = null;
+		parent::releaseSelections();
+	}
+
 	/** Fold the ordered links only when the public projection needs them. */
 	public function members(Record $owner): Record|array|null
 	{
 		$items = [];
 		if ($this->first->next === null) {
-			$items = $owner->context($this->context())['members'] ?? [];
+			$items = ($this->first->members[$owner] ?? null)?->getArrayCopy() ?? [];
 		} else {
 			$this->first->collect($owner, $items);
 		}
@@ -245,7 +257,7 @@ final class Load extends LoadBranch
 
 	private function collect(Record $owner, array &$items, array $sources = [], ?string $identity = null, array $expressions = []): void
 	{
-		foreach ($owner->context($this->context())['members'] ?? [] as $id => $record) {
+		foreach ($this->members[$owner] ?? [] as $id => $record) {
 			if ($this->next === null) {
 				$key = $identity === null ? $id : $identity . '/' . $id;
 				$items[$key] = $identity === null ? $record : ['target' => $record, 'identity' => $key, 'sources' => $sources, 'expressions' => $expressions];
@@ -263,7 +275,7 @@ final class Load extends LoadBranch
 				$items,
 				$sources + [$this->sourceKey => $record],
 				($identity ?? '') . '/' . $id,
-				$expressions + ($record->context($this->context())['expressions'] ?? []),
+				$expressions + $this->expressionsFor($record),
 			);
 		}
 	}
@@ -350,16 +362,16 @@ final class Load extends LoadBranch
 	private function attach(Record $owner, Record $target): void
 	{
 		$id = spl_object_id($target);
-		$members = $owner->context($this->context())['members'] ?? [];
+		$this->members ??= new WeakMap();
+		$members = $this->members[$owner] ??= new ArrayObject();
 		if (isset($members[$id])) {
 			return;
 		}
 		$many = $this->getRelation()->getCardinality()->isMany();
-		if (! $many && $members !== []) {
+		if (! $many && count($members) > 0) {
 			throw new RelationLoaderException("Multiple records match singular relation '{$this->label()}'.");
 		}
-		unset($members);
-		$owner->appendMember($this->context(), $this->register($target));
+		$members[$id] = $this->register($target);
 	}
 
 	private function assertMatch(RelationKeyPairing $keys, Record $owner, Record $target): void
@@ -388,12 +400,12 @@ final class Load extends LoadBranch
 	{
 		$id = spl_object_id($owner);
 		$reported = $this->ownerCoverage[$id] ?? $this->coverage
-			?? ($this->loader instanceof MatchesByKey ? RelationLoadKnowledge::Full : RelationLoadKnowledge::Unknown);
+			?? ($this->loader instanceof MatchesByKeyInterface ? RelationLoadKnowledge::Full : RelationLoadKnowledge::Unknown);
 		if ($reported !== RelationLoadKnowledge::Full) {
 			return $reported;
 		}
 		if ($this->next !== null) {
-			foreach ($owner->context($this->context())['members'] ?? [] as $item) {
+			foreach ($this->members[$owner] ?? [] as $item) {
 				$next = $this->next->coverage($item);
 				if ($next !== RelationLoadKnowledge::Full) {
 					return $next;

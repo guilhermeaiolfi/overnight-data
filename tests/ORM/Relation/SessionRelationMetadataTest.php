@@ -32,13 +32,13 @@ use ON\Data\Query\Relation\Loader\AbstractLoader;
 use ON\Data\Query\Relation\Loader\AbstractSingularLoader;
 use ON\Data\Query\Relation\Loader\HasManyLoader;
 use ON\Data\Query\Relation\Loader\LoaderInterface;
-use ON\Data\Query\Relation\Loader\MatchesByKey;
+use ON\Data\Query\Relation\Loader\MatchesByKeyInterface;
 use ON\Data\Query\Relation\RelationRef;
 use ON\Data\Query\SelectQuery;
 use function ON\Data\Query\x;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordIndexInterface;
-use ON\Data\Record\RecordNavigator;
+use ON\Data\Record\RecordNavigatorInterface;
 use ON\Data\Record\RecordStore;
 use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Support\SimpleServiceResolver;
@@ -176,7 +176,7 @@ final class SessionRelationMetadataTest extends TestCase
 		$expected = ['id' => 10, 'children' => [['id' => 2]]];
 		self::assertSame($expected, $query->fetchOne(10));
 		self::assertSame($expected, $query->copy()->fetchOne(10));
-		self::assertSame($expected, $runtime->query($query->projection())->fetchOne(10));
+		self::assertSame($expected, $runtime->query($query->getRepresentationSchema())->fetchOne(10));
 	}
 
 	#[TestWith([HasManyLoader::class])]
@@ -327,7 +327,7 @@ final class SessionRelationMetadataTest extends TestCase
 		$query = (new Session($database, $registry))->query($registry->getCollection('owners'));
 		$query->children->select('id');
 		$this->expectException(RelationLoaderException::class);
-		$this->expectExceptionMessage('Remove MatchesByKey');
+		$this->expectExceptionMessage('Remove MatchesByKeyInterface');
 		$query->fetchAll();
 	}
 
@@ -611,7 +611,7 @@ class MetadataQueryLoader extends AbstractLoader
 	}
 }
 
-final class KeyedChildrenLoader extends AbstractLoader implements MatchesByKey
+final class KeyedChildrenLoader extends AbstractLoader implements MatchesByKeyInterface
 {
 	public function fetch(Load $branch): ?Closure
 	{
@@ -663,7 +663,7 @@ class SharedChildrenLoader extends AbstractLoader
 	}
 }
 
-final class IncorrectKeyLoader extends SharedChildrenLoader implements MatchesByKey
+final class IncorrectKeyLoader extends SharedChildrenLoader implements MatchesByKeyInterface
 {
 }
 
@@ -677,7 +677,7 @@ final class SelectedOneLoader extends AbstractSingularLoader
 	}
 }
 
-final class SelectedChildLoader extends AbstractLoader implements RecordNavigator
+final class SelectedChildLoader extends AbstractLoader implements RecordNavigatorInterface
 {
 	public int $navigations = 0;
 

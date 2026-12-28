@@ -102,7 +102,7 @@ final class RecordStore implements RecordIndexInterface
 	}
 
 	/** @internal */
-	public function bind(Record $record, object $context, ?array $entry): void
+	public function bind(Record $record, object $context, ?RecordContextInterface $entry): void
 	{
 		$this->journal?->rememberContext($record, $context);
 		$record->setContext($context, $entry);
@@ -241,6 +241,23 @@ final class RecordStore implements RecordIndexInterface
 		Record::assertSupportedKey($key);
 
 		return $this->findMatchingUnique($key->getCollection(), $key->getValues());
+	}
+
+	/**
+	 * @internal During flush, ingest permits only an existing, unchanged row.
+	 * @param array<string, mixed> $fields
+	 * @param Closure(Record): mixed $attach
+	 */
+	public function ingestAndAttach(CollectionInterface $collection, array $fields, Closure $attach): Record
+	{
+		$operation = function () use ($collection, $fields, $attach): Record {
+			$record = $this->ingest($collection, $fields);
+			$attach($record);
+
+			return $record;
+		};
+
+		return $this->checkUnpublishedIdentity === null ? $this->atomic($operation) : $operation();
 	}
 
 	/**

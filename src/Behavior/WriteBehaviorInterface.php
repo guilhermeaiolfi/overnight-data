@@ -6,11 +6,11 @@ namespace ON\Data\Behavior;
 
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\ORM\Hook\Hooks;
+use ON\Data\ORM\Hook\HooksInterface;
 
 /** Registers collection-local V2 hooks for one flush attempt. */
-interface WriteBehavior
+interface WriteBehaviorInterface
 {
 	/** @param array<string, mixed> $options */
-	public function register(Hooks $hooks, CollectionInterface $collection, array $options, mixed $user, DataRuntime $runtime): void;
+	public function register(HooksInterface $hooks, CollectionInterface $collection, array $options, mixed $user, DataRuntime $runtime): void;
 }

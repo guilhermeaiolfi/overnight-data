@@ -35,7 +35,7 @@ Set `failSilently` to `false` for mandatory audit writes. An insert into the aud
 
 ## Custom behaviors
 
-Implement [WriteBehavior](../src/Behavior/WriteBehavior.php) alongside the existing behavior base class. Register collection hooks once per flush attempt. Keep attempt state in those closures. Use the supplied actor for decisions. The runtime supplied to the hook installer is trusted and shares the connection. Its internal queries skip request policies and behaviors, so apply the relevant constraints explicitly. Scope-only behaviors can continue to use their existing API.
+Implement [WriteBehaviorInterface](../src/Behavior/WriteBehaviorInterface.php) alongside the existing behavior base class. Register collection hooks once per flush attempt. Keep attempt state in those closures. Use the supplied actor for decisions. The runtime supplied to the hook installer is trusted and shares the connection. Its internal queries skip request policies and behaviors, so apply the relevant constraints explicitly. Scope-only behaviors can continue to use their existing API.
 
 `BuiltinBehaviors::register()` can extend an existing `SimpleServiceResolver`. Explicit registrations take precedence. Provide custom `clock`, `actors` or `tenants` services when needed.
 

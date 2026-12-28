@@ -4,108 +4,51 @@ declare(strict_types=1);
 
 namespace ON\Data\Schema;
 
-use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Field\FieldInterface;
-use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Schema\Exception\InvalidSchemaException;
 
 /** Group named children without changing their occurrence or source. */
-final class ObjectSelection implements ProjectionSelection
+final readonly class ObjectSelection implements SelectionInterface
 {
-	private string $path;
-	/** @var array<string, string|FieldInterface|self|ComputedNode> */
-	public readonly array $children;
+	private string $name;
 
-	/** @param string|array<array-key, string|FieldInterface|self|ComputedNode> $path */
-	public function __construct(string|array $path, string|FieldInterface|self|ComputedNode ...$children)
+	/** @var array<array-key, string|FieldInterface|SelectionInterface> */
+	public array $children;
+
+	/** @param string|array<array-key, string|FieldInterface|SelectionInterface> $path */
+	public function __construct(string|array $path, string|FieldInterface|SelectionInterface ...$children)
 	{
 		if (is_array($path)) {
 			if ($children !== []) {
 				throw new InvalidSchemaException('Pass either a child map or a name and children.');
 			}
-			$children = $path;
-			$path = '';
-		}
-		$items = [];
-		foreach ($children as $key => $child) {
-			$name = is_string($key) ? $key : match (true) {
-				is_string($child) => $child,
-				$child instanceof FieldInterface => $child->getName(),
-				default => $child->getPath(),
-			};
-			if ($name === '' || str_contains($name, '.') || isset($items[$name])) {
-				throw new InvalidSchemaException("Invalid or duplicate child '{$name}' on '{$path}'.");
+			$items = $path;
+			$groupName = '';
+		} else {
+			if ($path === '' || str_contains($path, '.')) {
+				throw new InvalidSchemaException("Invalid presentation group name '{$path}'.");
 			}
-			$items[$name] = $child;
+			$items = $children;
+			$groupName = $path;
 		}
-		$this->path = $path;
+
+		foreach ($items as $key => $child) {
+			if (is_string($key) && ($key === '' || str_contains($key, '.'))) {
+				throw new InvalidSchemaException("Invalid child name '{$key}' on '{$groupName}'.");
+			}
+			if (! is_string($child) && ! $child instanceof FieldInterface && ! $child instanceof SelectionInterface) {
+				$label = (string) $key;
+
+				throw new InvalidSchemaException("Invalid child '{$label}' on '{$groupName}'.");
+			}
+		}
+
+		$this->name = $groupName;
 		$this->children = $items;
 	}
 
-	public function getPath(): string
+	public function compile(SelectionContext $context): array
 	{
-		return $this->path;
-	}
-
-	public function named(string $path): self
-	{
-		$node = clone $this;
-		$node->path = $path;
-
-		return $node;
-	}
-
-	public function bind(CollectionInterface $collection, ?RelationInterface $relation, string $path): ObjectNode
-	{
-		$children = [];
-		foreach ($this->children as $name => $child) {
-			$childPath = $path . '.' . $name;
-			$children[$name] = match (true) {
-				$child instanceof ComputedNode => $child,
-				$child instanceof self => $child->bind($collection, $relation, $childPath),
-				default => SchemaFields::bindField($collection, $relation, $child, $childPath),
-			};
-		}
-
-		return new ObjectNode($path, $children);
-	}
-
-	/** @internal True when this group contains an empty object or a PHP ComputedNode. */
-	public function requiresAssembly(): bool
-	{
-		if ($this->children === []) {
-			return true;
-		}
-		foreach ($this->children as $child) {
-			if ($child instanceof ComputedNode || ($child instanceof self && $child->requiresAssembly())) {
-				return true;
-			}
-		}
-
-		return false;
-	}
-
-	/**
-	 * @internal
-	 * @return list<string>
-	 */
-	public function leafPaths(?string $prefix = null): array
-	{
-		$prefix ??= $this->path;
-		if ($this->children === []) {
-			return [$prefix];
-		}
-
-		$paths = [];
-		foreach ($this->children as $name => $child) {
-			$path = $prefix . '.' . $name;
-			if ($child instanceof self) {
-				array_push($paths, ...$child->leafPaths($path));
-			} else {
-				$paths[] = $path;
-			}
-		}
-
-		return $paths;
+		return [$context->object($this->name, $this->children)];
 	}
 }

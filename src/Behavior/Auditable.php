@@ -12,7 +12,7 @@ use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\ORM\Execution\Outcome;
 use ON\Data\ORM\Execution\StorageValues;
 use ON\Data\ORM\Hook\CommandHook;
-use ON\Data\ORM\Hook\Hooks;
+use ON\Data\ORM\Hook\HooksInterface;
 use ON\Data\ORM\Hook\ReportHook;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Write\ChangeOperation;
@@ -25,7 +25,7 @@ use Throwable;
  * inside the same flush transaction (`failSilently: false`) or best-effort after commit
  * (`failSilently: true`, the default).
  */
-final class Auditable extends Behavior implements WriteBehavior
+final class Auditable extends Behavior implements WriteBehaviorInterface
 {
 	public const string LOG_COLLECTION = 'audit_logs';
 
@@ -56,7 +56,7 @@ final class Auditable extends Behavior implements WriteBehavior
 		}
 	}
 
-	public function register(Hooks $hooks, CollectionInterface $collection, array $options, mixed $user, DataRuntime $runtime): void
+	public function register(HooksInterface $hooks, CollectionInterface $collection, array $options, mixed $user, DataRuntime $runtime): void
 	{
 		$optional = $options['failSilently'] ?? true;
 		if (! $optional && $collection->hasPrimaryKey() && count($collection->getPrimaryKey()) > 1) {

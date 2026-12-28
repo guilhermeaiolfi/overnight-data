@@ -11,6 +11,8 @@ use ON\Data\Record\Record;
 use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
 use ON\Data\Schema\RepresentationSchema;
+use ON\Data\Support\Exception\ValueSnapshotException;
+use ON\Data\Support\ValueSnapshot;
 use RuntimeException;
 use function spl_object_id;
 
@@ -25,6 +27,8 @@ final class TrackedRepresentation
 {
 	/** @var array<string, mixed> */
 	public array $fieldBaseline = [];
+	/** @var array<string, array{snapshot: mixed, decomposed?: array<string, mixed>}> */
+	public array $computedBaseline = [];
 	/** @var array<string, mixed> */
 	public array $unselectedBaseline = [];
 	/** @var array<string, array{coverage: RelationCoverage, members: list<Record>, singular: bool, filtered: bool, orderSpec: ?string, relationName?: string, storesRecords?: bool, memberClass?: class-string, occurrences?: array<int, array{Record, Record}>}> */
@@ -51,11 +55,48 @@ final class TrackedRepresentation
 				$this->fieldBaseline[$path] = $properties[$path];
 			}
 		}
+		foreach ($schema->getComputedNodes() as $computed) {
+			$path = $computed->getPath();
+			if (! array_key_exists($path, $properties)) {
+				continue;
+			}
+			$entry = ['snapshot' => self::snapshotComputed($properties[$path], $path)];
+			if ($computed->isWritable()) {
+				$allConfirmed = true;
+				foreach ($computed->getOutputs() as $outputField) {
+					$rec = $recordsBySourceKey[$outputField->getSourcePathKey()] ?? null;
+					if ($rec !== null && ! $rec->has($outputField->getFieldName())) {
+						$allConfirmed = false;
+
+						break;
+					}
+				}
+				if (! $allConfirmed) {
+					// An adopted value may contain mutable descendants even inside a readonly object.
+					// Capture each unconfirmed logical assignment before application code can edit it.
+					$entry['decomposed'] = array_map(
+						static fn (mixed $value) => self::snapshotComputed($value, $path),
+						$computed->decompose($properties[$path]),
+					);
+				}
+			}
+			$this->computedBaseline[$path] = $entry;
+		}
 		// Only keep defaults that can become writes. Other properties could retain entire object graphs.
 		foreach ($properties as $path => $value) {
 			if (is_string($path) && self::unselectedWritableField($schema, $path) !== null) {
 				$this->unselectedBaseline[$path] = $value;
 			}
+		}
+	}
+
+	/** @internal */
+	public static function snapshotComputed(mixed $value, string $path): mixed
+	{
+		try {
+			return ValueSnapshot::capture($value);
+		} catch (ValueSnapshotException $error) {
+			throw new ValueSnapshotException("Cannot snapshot computed '{$path}': {$error->getMessage()}", 0, $error);
 		}
 	}
 

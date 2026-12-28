@@ -18,7 +18,7 @@ use ON\Data\Query\Relation\RelationRef;
 use ON\Data\Query\SelectQuery;
 use function ON\Data\Query\x;
 
-final class M2MLoader extends AbstractLoader implements MatchesByKey
+final class M2MLoader extends AbstractLoader implements MatchesByKeyInterface
 {
 	private const DERIVED_ALIAS = '__ondata_limited_many_to_many';
 

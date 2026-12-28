@@ -13,7 +13,7 @@ use WeakMap;
 /**
  * The part of a session that SelectQuery needs to load and register writable objects.
  */
-interface WritableQuerySession
+interface WritableQuerySessionInterface
 {
 	public function records(): RecordStore;
 

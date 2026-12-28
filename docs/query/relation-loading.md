@@ -131,6 +131,8 @@ relation definition more than once on the same level is rejected by
 The public configuration API on `RelationRef` is:
 
 - `select(...)`
+- `reselect(...)`
+- `selection(...)`
 - `load()`
 - `visible(bool $visible = true)`
 - `hidden()`
@@ -142,11 +144,11 @@ The public configuration API on `RelationRef` is:
 - `join()`
 - `separate()`
 
-`select(...)`, `load()`, `where(...)`, `orderBy(...)`, `limit(...)`, `offset(...)`, and strategy helpers select/load the relation. `visible(...)` and `hidden()` control result shape for configured paths and intermediate traversal.
+`select(...)`, `reselect(...)`, `load()`, `where(...)`, `orderBy(...)`, `limit(...)`, `offset(...)`, and strategy helpers select/load the relation. `visible(...)` and `hidden()` control result shape for configured paths and intermediate traversal.
 
 `load()` selects the relation with default public fields and the loader's default strategy. It does not change fields, conditions, sorts, strategy, or visibility.
 
-`select('id', 'title')` (and other variadic string / same-path `FieldRef` inputs) restricts public relation fields to the listed field names (identity aliases).
+`select('id', 'title')` (and other variadic string, same-path `FieldRef`, `SelectionInterface`, or `selection(...)` wrapper inputs) clears the default star on the first explicit call and appends on subsequent calls, matching root `SelectQuery::select()`. Use `reselect(...)` to replace the relation's selections while keeping its filters, ordering, pagination, and load strategy.
 
 `where(...)` and `orderBy(...)` configure the relation query. Built-in loaders apply these options to separate-query relation loading. Joined relation loading rejects explicit relation-level conditions and ordering (`->join()->where(...)`) because those options can change root row filtering or row order in surprising ways; for `HasOne` and `BelongsTo`, adding `where(...)` without pinning `->join()` automatically falls back to `SEPARATE_QUERY`. Collection-level `Scope`s, by contrast, apply inside the generated `LEFT JOIN ... ON` clause so parent rows remain visible (`null` when the target is filtered out) without losing single-query loading.
 
@@ -365,7 +367,7 @@ Report coverage for an owner even when the list is empty. Omit the owner to set 
 
 `SqlLoaderInterface` adds `join()` for SQL expressions and `correlate()` for related queries. `AbstractLoader` supplies single-link helpers for key-based membership and the optional shared `query()` above. A fetch-only rule without either guarantee rejects SQL predicates. A custom loader can override them independently.
 
-For example, `posts` can include every post matching `userId`, while `featuredPosts` includes only an editor's picks. Implement `MatchesByKey` only for the first case. This enables key-based navigation, inverse inference on a single unrestricted link and the ordinary completeness default. A loader that truncates results must report reduced coverage. See [custom loaders and navigation](../../tests/ORM/Relation/SessionRelationMetadataTest.php) and [SQL descendants of custom rows](../../tests/Query/LoadRuntimeLifecycleTest.php).
+For example, `posts` can include every post matching `userId`, while `featuredPosts` includes only an editor's picks. Implement `MatchesByKeyInterface` only for the first case. This enables key-based navigation, inverse inference on a single unrestricted link and the ordinary completeness default. A loader that truncates results must report reduced coverage. See [custom loaders and navigation](../../tests/ORM/Relation/SessionRelationMetadataTest.php) and [SQL descendants of custom rows](../../tests/Query/LoadRuntimeLifecycleTest.php).
 
 To share a separate query, call `$load->bindSource($query)` during preparation. The callback can capture `$query` or retrieve it with `$load->getQuery()` and return `$query->fetchAll()` after applying the owner filter. To read two levels from one statement, [bind each source](../definition-extension-guide.md#structural-links) to its own level. Use `hasSource()` to check for an existing binding and `getSource()` to retrieve the query or join.
 

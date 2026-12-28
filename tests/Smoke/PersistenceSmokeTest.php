@@ -31,7 +31,7 @@ final class PersistenceSmokeTest extends TestCase
 		$session = $harness->database->session($registry);
 		$dto = (object) ['name' => 'Ada Lovelace', 'id' => null];
 		$query = $session->query($users);
-		$session->create($dto, $query->select($query->id, $query->name)->projection());
+		$session->create($dto, $query->select($query->id, $query->name)->getRepresentationSchema());
 
 		$session->flush();
 

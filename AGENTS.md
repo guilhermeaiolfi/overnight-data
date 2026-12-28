@@ -20,20 +20,23 @@ Before wrapping up, audit your changes for API ergonomics, naming, structure, an
 
 - **Namespaces:** `ON\Data\` (`src/`), `Tests\ON\Data\` (`tests/`), `Benchmarks\ON\Data\` (`benchmarks/`).
 - **Core invariant:** Persistence truth is the **record**, not the PHP object (`database/query → record meaning → representation` on reads; `representation → sync → record state → flush → database` on writes). Keep representation shapes, query compilation, record state, and SQL execution cleanly separated.
-- **Representation ownership:** Mapper owns PHP property discovery, mapping attributes, shallow reads, type checks and in-place assignment. Extend Mapper when an operation is missing. Query selects paths, Schema defines their meaning, and ORM decides which confirmed values to publish and which edits to preserve. Keep one attachment mechanism for writable queries, adoption, manual loads and created objects after commit. Verify all four when changing it.
+- **Representation ownership:** Mapper owns mapped PHP property discovery, mapping attributes, shallow reads, type checks, conversion and in-place assignment. Extend Mapper for missing mapping operations. Keep arbitrary PHP value snapshots and defensive copying independent of mapping semantics.
+- **Record boundary:** Record owns canonical logical fields, identity, indexes, coverage and weak context bindings. Context-free reads access canonical fields only. Contextual reads delegate exclusively to `RecordContextInterface`. Keep projection paths, computation evaluation, mapped objects, loader scratch state and ORM policy outside Record. Record must not depend on Mapper, Query, ORM or concrete Schema nodes.
+- **Projection ownership:** Schema defines paths, provenance and computation contracts. Query selects paths, owns loader state and implements result contexts. ORM owns managed attachment, edit baselines, synchronization and confirmed publication. Replace immutable context bindings through RecordStore for atomic rollback. Keep one attachment mechanism for writable queries, adoption, manual loads and created objects after commit. Verify all four when changing it.
+- **Dependency direction:** Query and ORM consume Schema, Record and Mapper. ORM may consume Query result contracts. Query integrates with ORM through Query-owned interfaces. Mapper and Schema must not depend on Query or ORM. Keep shared technical primitives free of caller-specific vocabulary, policy and exceptions.
 - **Relation-agnostic core:** Core Query, Schema, ORM, and Database layers must stay agnostic of concrete relation types. Relation-specific read and write behavior belongs exclusively in each relation's definition, its `LoaderInterface`, and its `RelationPlannerInterface` — never via `instanceof` checks or type-specific branches in core classes. Adding a new relation type should only require implementing those three pieces, with zero core changes.
 - **Logical fields and physical columns:** Public domain inputs, records, keys, indexes, coverage, change sets, relation plans, ORM commands, outcomes, hooks, authorization, provisional values and publication use logical fields exclusively. Physical names belong to definition metadata, explicitly physical SQL expressions (including translated predicates) and database translation/execution. Translate each way once at that boundary. Keep name mapping separate from value conversion. Never guess a name's namespace, accept column fallbacks or forward unknown fields. Keep only declared fields from wildcard results.
 - **Column ownership** Each column maps to one logical field per collection. Reject duplicate mappings during build and cache restoration. Use projection aliases for alternate names. Resolve writes and permissions against the underlying field and reject conflicting assignments before storage conversion. Exercise renamed fields, overlapping field and column names, and writable projection aliases in boundary tests.
 - **SQL dialect boundary** Keep ORM execution and translation independent of drivers. Use ON\Database for connections, dialect capabilities, DML compilation and result normalization.
 - **Module map (`src/`):**
   - `Definition/` — canonical `Registry`, collection/view/field/relation definitions, and definition plugins.
-  - `Mapper/` — value conversion (`ConversionGateway`, field types, representations, codecs) and recursive mapping runtime (`MapperManager`).
-  - `Schema/` — `RepresentationSchema` (path + provenance model shared across Query and ORM).
-  - `Query/` — database-independent `SelectQuery`, expressions, conditions, relation selection/loading, and result export.
-  - `Record/` — shared record identity, indexes, coverage and value references.
-  - `ORM/` — `Persistence\Session`, representation adoption/sync, relation persistence planning, and flush orchestration.
+  - `Mapper/` — value conversion, mapped PHP property access and recursive mapping.
+  - `Schema/` — representation paths, provenance and computation contracts.
+  - `Query/` — query modeling, execution planning, relation loading, result contexts and result export.
+  - `Record/` — canonical logical fields, identity, indexes, coverage, value references, weak context bindings and atomic state changes.
+  - `ORM/` — managed attachment, edit baselines, synchronization, persistence planning, flush and reconciliation.
   - `Database/` — logical query translation, schema integration and `SqlRuntimeFactory`. ON\Database owns connections, dialects and physical query execution.
-  - `Support/` — small shared internal helpers (`DefinitionNode`, `Dot`).
+  - `Support/` — shared internal technical primitives, including bounded structural value operations.
   - Root: `DataRuntime.php`, `Key.php`.
 - **Docs:** Start with [the documentation index](docs/README.md). Keep guides focused on current developer usage.
 

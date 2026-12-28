@@ -45,24 +45,29 @@ use ON\Data\Query\Relation\Loader\SqlLoaderInterface;
 use ON\Data\Query\Relation\LoadRuntime;
 use ON\Data\Query\Relation\RelationRef;
 use ON\Data\Query\Result\ObjectExportClassValidator;
-use ON\Data\Query\Result\WritableQuerySession;
+use ON\Data\Query\Result\ResultContext;
+use ON\Data\Query\Result\WritableQuerySessionInterface;
 use ON\Data\Query\Schema\ProjectionAliases;
 use ON\Data\Query\Schema\QueryRepresentationSchemaCompiler;
 use ON\Data\Query\Schema\SchemaQueryBuilder;
 use ON\Data\Query\Scope\ScopeContext;
+use ON\Data\Query\Selection\Selection;
 use ON\Data\Query\Selection\SelectionList;
-use ON\Data\Query\Selection\SelectionTag;
 use ON\Data\Query\Sort\Sort;
 use ON\Data\Query\Tag\ConditionTaggableTrait;
 use ON\Data\Query\Tag\SelectionTaggableTrait;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
-use ON\Data\Schema\ComputedNode;
-use ON\Data\Schema\ObjectSelection;
+use ON\Data\Schema\AbstractRelationNode;
+use ON\Data\Schema\FieldNode;
+use ON\Data\Schema\ObjectNode;
 use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RepresentationSchema;
+use ON\Data\Schema\SelectionInterface;
+use ON\Data\Schema\ValueNodeInterface;
 use ON\Data\Support\ServiceResolverInterface;
 use ON\Database\Query\Tag\TagSet;
+use Throwable;
 use UnitEnum;
 use WeakMap;
 
@@ -109,7 +114,7 @@ final class SelectQuery implements QuerySourceInterface
 
 	private ?string $resultClass = null;
 
-	private ?WritableQuerySession $writableSession = null;
+	private ?WritableQuerySessionInterface $writableSession = null;
 
 	private ?RepresentationSchema $fetchSchema = null;
 
@@ -487,62 +492,132 @@ final class SelectQuery implements QuerySourceInterface
 		return $copy;
 	}
 
-	public function select(string|ValueExpressionInterface|AliasedExpression|StarExpression|SelectQuery|RelationRef|ComputedNode|ObjectSelection ...$expressions): self
+	/**
+	 * Wrap one or more selection items to attach an alias (`->as()`), tags (`->tag()`), or metadata (`->meta()`).
+	 */
+	public function selection(string|ValueExpressionInterface|AliasedExpression|StarExpression|SelectQuery|RelationRef|SelectionInterface ...$items): Selection
+	{
+		if ($items === []) {
+			throw new InvalidArgumentException('SelectQuery::selection() requires at least one item.');
+		}
+		if (! array_is_list($items)) {
+			throw new InvalidArgumentException('Named selection overrides are not supported; use $query->selection(...)->as(...).');
+		}
+
+		return new Selection($this, $items);
+	}
+
+	public function select(string|ValueExpressionInterface|AliasedExpression|StarExpression|SelectQuery|RelationRef|SelectionInterface|Selection ...$expressions): self
 	{
 		if ($expressions === []) {
 			throw new InvalidArgumentException('SelectQuery::select() requires at least one expression.');
 		}
 
-		$normalized = [];
+		return $this->applySelectionRequest($expressions, replace: false);
+	}
 
-		foreach ($expressions as $expression) {
-			if (is_string($expression)) {
-				$expression = $this->source instanceof DerivedSelectQuery ? $this->field($expression) : $this->resolvePath($expression);
-			}
-			if ($expression instanceof DeferredRef) {
-				throw RelationSelectionException::invalidRelationFieldReference([], $expression->getSelectionKey());
-			}
-			if ($expression instanceof RelationRef) {
-				if ($expression->getQuery() !== $this) {
-					throw RelationSelectionException::foreignQueryRelation($expression, $this);
-				}
-
-				// Bare RelationRef loads all visible fields; already-configured refs keep their options.
-				if (! $expression->isSelected()) {
-					$expression->load();
-				}
-
-				continue;
-			}
-
-			$normalized[] = $expression instanceof SelectQuery ? new SubqueryExpression($expression) : $expression;
+	/**
+	 * Replace this query's authored selections while preserving filters, joins, ordering, pagination, and relation constraints.
+	 */
+	public function reselect(string|ValueExpressionInterface|AliasedExpression|StarExpression|SelectQuery|RelationRef|SelectionInterface|Selection ...$expressions): self
+	{
+		if ($expressions === []) {
+			throw new InvalidArgumentException('SelectQuery::reselect() requires at least one expression.');
 		}
 
-		if ($normalized !== []) {
-			[$tags, $meta] = $this->resolveActiveSelectionContext();
-			$this->selections->clearDefault();
-			$this->selections->addAll($normalized, $tags, $meta);
+		return $this->applySelectionRequest($expressions, replace: true);
+	}
+
+	/**
+	 * @param array<array-key, string|ValueExpressionInterface|AliasedExpression|StarExpression|SelectQuery|RelationRef|SelectionInterface|Selection> $expressions
+	 */
+	private function applySelectionRequest(array $expressions, bool $replace): self
+	{
+		if (! array_is_list($expressions)) {
+			throw new InvalidArgumentException('Named selection overrides are not supported; use $query->selection(...)->as(...).');
 		}
 
-		$this->assertNoRelationSelectionCollisions();
+		[$batches, $bareRelations, $hasExplicitRequest] = $this->selectionBatches($expressions);
+		$previous = $this->selections->getAll();
+		$this->selections->applyBatches(
+			$batches,
+			replace: $replace,
+			clearDefault: $hasExplicitRequest,
+		);
+
+		try {
+			$this->assertNoRelationSelectionCollisions();
+		} catch (Throwable $error) {
+			$this->selections->clear();
+			foreach ($previous as $item) {
+				$this->selections->addItem($item);
+			}
+
+			throw $error;
+		}
+
+		foreach ($bareRelations as $relation) {
+			if (! $relation->isSelected()) {
+				$relation->load();
+			}
+		}
 
 		return $this;
 	}
 
 	/**
-	 * @param BackedEnum|string|list<BackedEnum|string>|TagSet $tags
+	 * @param list<ValueExpressionInterface|AliasedExpression|StarExpression|DeferredRef|ValueNodeInterface|AbstractRelationNode> $items
+	 * @param list<RelationRef> $bareRelations
 	 */
-	public function selectTagged(
-		BackedEnum|string|array|TagSet $tags,
-		string|ValueExpressionInterface|AliasedExpression|StarExpression|SelectQuery|RelationRef|ComputedNode|ObjectSelection ...$expressions,
-	): self {
-		if ($expressions === []) {
-			throw new InvalidArgumentException('SelectQuery::selectTagged() requires at least one expression.');
+	private function expandSelectionItem(
+		string|ValueExpressionInterface|AliasedExpression|StarExpression|SelectQuery|RelationRef|DeferredRef|SelectionInterface $expression,
+		?string $alias,
+		bool $allowBareRelation,
+		array &$items,
+		array &$bareRelations,
+		bool &$hasExplicitRequest,
+	): void {
+		if (is_string($expression)) {
+			$expression = $this->source instanceof DerivedSelectQuery ? $this->field($expression) : $this->resolvePath($expression);
+		}
+		if ($expression instanceof DeferredRef) {
+			throw RelationSelectionException::invalidRelationFieldReference([], $expression->getSelectionKey());
+		}
+		if ($expression instanceof RelationRef) {
+			if (! $allowBareRelation) {
+				throw new InvalidArgumentException('Bare relation references cannot be aliased or tagged with selection(); use a RelationSelection or SelectionInterface.');
+			}
+			if ($expression->getQuery() !== $this) {
+				throw RelationSelectionException::foreignQueryRelation($expression, $this);
+			}
+			$bareRelations[] = $expression;
+
+			return;
 		}
 
-		return $this->withSelectionTags($tags, function () use ($expressions): void {
-			$this->select(...$expressions);
-		});
+		$hasExplicitRequest = true;
+
+		if ($expression instanceof SelectionInterface) {
+			array_push($items, ...SchemaQueryBuilder::compileSelection($this, $expression, $alias));
+
+			return;
+		}
+
+		if ($expression instanceof SelectQuery) {
+			$expression = new SubqueryExpression($expression);
+		}
+
+		if ($alias !== null) {
+			if ($expression instanceof AliasedExpression) {
+				throw new InvalidArgumentException('Selection is already aliased.');
+			}
+			if ($expression instanceof StarExpression) {
+				throw new InvalidArgumentException('Star selections cannot be aliased.');
+			}
+			$expression = $expression->as($alias);
+		}
+
+		$items[] = $expression;
 	}
 
 	public function where(ConditionInterface ...$conditions): self
@@ -650,10 +725,11 @@ final class SelectQuery implements QuerySourceInterface
 	}
 
 	/**
-	 * Describe the readable projection. Tracking and persistence check write eligibility separately.
-	 * Does not execute the query.
+	 * Resolve and return the query's {@see RepresentationSchema} describing its
+	 * projected output shape and field provenance without executing any SQL.
+	 * Tracking and persistence verify write eligibility separately.
 	 */
-	public function projection(): RepresentationSchema
+	public function getRepresentationSchema(): RepresentationSchema
 	{
 		return (new QueryRepresentationSchemaCompiler())->compile($this);
 	}
@@ -663,7 +739,7 @@ final class SelectQuery implements QuerySourceInterface
 		return $this->resultClass;
 	}
 
-	public function writable(WritableQuerySession $session): self
+	public function writable(WritableQuerySessionInterface $session): self
 	{
 		if ($this->resultClass === null) {
 			throw ObjectExportException::requiresObjectExport();
@@ -681,7 +757,7 @@ final class SelectQuery implements QuerySourceInterface
 		return $this->writableSession !== null;
 	}
 
-	public function getWritableSession(): ?WritableQuerySession
+	public function getWritableSession(): ?WritableQuerySessionInterface
 	{
 		return $this->writableSession;
 	}
@@ -939,9 +1015,7 @@ final class SelectQuery implements QuerySourceInterface
 		$session = $query->writableSession;
 		$schema = $session?->prepare($query);
 		$schema?->assertWritable();
-		if ($schema === null && ! $query->isDerivedSource() && ($query->needsRowAssemble() || $query->selections->hasGroupedSelections())) {
-			$schema = $query->projection();
-		}
+		$schema ??= $query->detachedSchema();
 		$this->fetchSchema = $query->fetchSchema = $schema;
 		$runtime = $query->createLoadRuntime($store, $schema);
 
@@ -1010,7 +1084,8 @@ final class SelectQuery implements QuerySourceInterface
 
 			while ($segments !== []) {
 				$key = array_shift($segments);
-				$relation = $record->context($context)['relations'][$key] ?? null;
+				$entry = $record->context($context);
+				$relation = $entry instanceof ResultContext ? $entry->relation($key) : null;
 				if ($relation === null) {
 					return;
 				}
@@ -1040,38 +1115,7 @@ final class SelectQuery implements QuerySourceInterface
 	 */
 	public function needsRowAssemble(): bool
 	{
-		if ($this->hasSelectedRelations()) {
-			return true;
-		}
-
-		foreach ($this->selections as $selection) {
-			$expression = $selection->getExpression();
-			if ($expression instanceof ComputedNode || ($expression instanceof ObjectSelection && $expression->requiresAssembly())) {
-				return true;
-			}
-		}
-
-		if ($this->writableSession === null) {
-			return false;
-		}
-
-		foreach ($this->fetchSchema?->getFields() ?? [] as $field) {
-			if ($field->isImplicit()) {
-				return true;
-			}
-		}
-
-		foreach ($this->selections->getAll() as $selection) {
-			if ($selection->isDefault()) {
-				continue;
-			}
-
-			if ($selection->getFieldRef()?->getSource() instanceof RelationRef) {
-				return true;
-			}
-		}
-
-		return false;
+		return ProjectionMode::forQuery($this) !== ProjectionMode::Sql;
 	}
 
 	/**
@@ -1114,13 +1158,10 @@ final class SelectQuery implements QuerySourceInterface
 		if ($executionQuery->writableSession !== null) {
 			throw ObjectExportException::writableIterationUnsupported();
 		}
-		if ($executionQuery->needsRowAssemble()) {
+		if ($executionQuery->hasSelectedRelations()) {
 			throw RelationSelectionException::iterateNotSupported();
 		}
-		$schema = ! $executionQuery->isDerivedSource() && $executionQuery->selections->hasGroupedSelections()
-			? $executionQuery->projection()
-			: null;
-		$rows = $executionQuery->createLoadRuntime(schema: $schema)->iterate();
+		$rows = $executionQuery->createLoadRuntime(schema: $executionQuery->detachedSchema())->iterate();
 
 		if ($executionQuery->resultClass === null) {
 			return $rows;
@@ -1145,9 +1186,8 @@ final class SelectQuery implements QuerySourceInterface
 			|| $this->writableSession !== null
 			|| $this->relationRefs !== []
 			|| $this->joins !== []
-			|| $this->needsRowAssemble()
 			|| ! $this->scopeContext->isEmpty()
-			|| $this->selections->hasObjectSelections()
+			|| $this->selections->hasValueNodes()
 		) {
 			return $this->copy();
 		}
@@ -1155,9 +1195,31 @@ final class SelectQuery implements QuerySourceInterface
 		return $this;
 	}
 
+	private function detachedSchema(): ?RepresentationSchema
+	{
+		return ! $this->isDerivedSource() && ($this->hasSelectedRelations() || $this->selections->needsSchema())
+			? $this->getRepresentationSchema()
+			: null;
+	}
+
 	private function createLoadRuntime(?RecordStore $store = null, ?RepresentationSchema $schema = null): LoadRuntime
 	{
 		$resolvedSchema = $schema ?? $this->fetchSchema;
+		$this->expandStreamableSelections();
+
+		$executor = $this->executor ?? throw QueryNotExecutableException::forQuery($this);
+
+		return new LoadRuntime(
+			$this,
+			$executor,
+			$resolvedSchema,
+			$store,
+		);
+	}
+
+	/** @internal Expand flat SQL selections only on a prepared execution or translation copy. */
+	public function expandStreamableSelections(): void
+	{
 		// Related stars and streamable ObjectSelections expand onto the execution copy
 		// only, after access checks and schema compilation.
 		$items = [];
@@ -1170,11 +1232,13 @@ final class SelectQuery implements QuerySourceInterface
 					$items[] = $item->withExpression($joined->field($name)->as($name));
 				}
 				$changed = true;
-			} elseif ($expression instanceof ObjectSelection && ! $expression->requiresAssembly() && $resolvedSchema !== null) {
-				foreach ($expression->leafPaths() as $path) {
-					$items[] = $item->withExpression(
-						SchemaQueryBuilder::schemaFieldRef($this, $resolvedSchema->getField($path))->as($path),
-					);
+			} elseif ($expression instanceof ObjectNode && ProjectionMode::isSql($expression)) {
+				foreach ($expression->descendants() as $leaf) {
+					if ($leaf instanceof FieldNode) {
+						$items[] = $item->withExpression(
+							SchemaQueryBuilder::schemaFieldRef($this, $leaf)->as($leaf->getPath()),
+						);
+					}
 				}
 				$changed = true;
 			} else {
@@ -1187,15 +1251,6 @@ final class SelectQuery implements QuerySourceInterface
 				$this->selections->addItem($item);
 			}
 		}
-
-		$executor = $this->executor ?? throw QueryNotExecutableException::forQuery($this);
-
-		return new LoadRuntime(
-			$this,
-			$executor,
-			$resolvedSchema,
-			$store,
-		);
 	}
 
 	/** A derived wrapper continues this statement. A related collection starts a nested read. */
@@ -1217,7 +1272,7 @@ final class SelectQuery implements QuerySourceInterface
 			return $this->execute(Action::List, null, static fn (self $query) => $query->fetchTargetRows($fields));
 		}
 		$query = $this->fetchQuery(true);
-		$query->fetchSchema = $query->projection();
+		$query->fetchSchema = $query->getRepresentationSchema();
 
 		return $query->createLoadRuntime()->targetRows($fields);
 	}
@@ -1254,7 +1309,7 @@ final class SelectQuery implements QuerySourceInterface
 				$parent->getSelections()->clearDefault();
 				$parent->load();
 			}
-			$source->selectTagged(SelectionTag::USER, $ref);
+			$source->select($ref);
 		}
 	}
 

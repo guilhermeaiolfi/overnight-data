@@ -140,8 +140,11 @@ final class RelationRefTest extends TestCase
 		self::assertSame(['title'], $this->explicitSelectionKeys($fromStrings));
 
 		$fromRefs = $users->posts->select($users->posts->id, $users->posts->title);
-		self::assertSame(['id', 'title'], $this->explicitSelectionKeys($fromRefs));
-		self::assertSame(['id', 'title'], $this->explicitSelectionKeys($users->posts));
+		self::assertSame(['title', 'id'], $this->explicitSelectionKeys($fromRefs));
+		self::assertSame(['title', 'id'], $this->explicitSelectionKeys($users->posts));
+
+		$replaced = $users->posts->reselect($users->posts->id, $users->posts->title);
+		self::assertSame(['id', 'title'], $this->explicitSelectionKeys($replaced));
 	}
 
 	public function testSelectRejectInvalidSelectionInputs(): void
@@ -517,7 +520,7 @@ final class RelationRefTest extends TestCase
 		$users->posts->select('title', 'id');
 
 		self::assertSame([
-			['posts', true, true, ['title', 'id']],
+			['posts', true, true, ['id', 'title']],
 		], $this->selectionState($users));
 	}
 
@@ -533,7 +536,7 @@ final class RelationRefTest extends TestCase
 		$users->posts->select('title')->where($secondCondition)->orderBy($secondSort);
 
 		$selection = $users->getSelectedRelations()[0];
-		self::assertSame(['title'], $this->explicitSelectionKeys($selection));
+		self::assertSame(['id', 'title'], $this->explicitSelectionKeys($selection));
 		self::assertSame([$firstCondition, $secondCondition], $selection->getConditions());
 		self::assertSame([$firstSort, $secondSort], $selection->getSorts());
 	}

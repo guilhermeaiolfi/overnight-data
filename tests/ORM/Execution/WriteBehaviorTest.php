@@ -7,7 +7,7 @@ namespace Tests\ON\Data\ORM\Execution;
 use LogicException;
 use ON\Data\Behavior\Behavior;
 use ON\Data\Behavior\BehaviorResolver;
-use ON\Data\Behavior\WriteBehavior;
+use ON\Data\Behavior\WriteBehaviorInterface;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Definitions;
@@ -17,7 +17,7 @@ use ON\Data\Operation\OperationContext;
 use ON\Data\ORM\Execution\Outcome;
 use ON\Data\ORM\Hook\AfterExecution;
 use ON\Data\ORM\Hook\ExecutionHook;
-use ON\Data\ORM\Hook\Hooks;
+use ON\Data\ORM\Hook\HooksInterface;
 use ON\Data\ORM\Hook\OutcomeHook;
 use ON\Data\ORM\Hook\ReportHook;
 use ON\Data\ORM\Persistence\Session;
@@ -151,13 +151,13 @@ final class WriteBehaviorTest extends TestCase
 	}
 }
 
-final class AttemptWriteBehavior extends Behavior implements WriteBehavior
+final class AttemptWriteBehavior extends Behavior implements WriteBehaviorInterface
 {
 	public function __construct(private readonly ?stdClass $trace = null)
 	{
 	}
 
-	public function register(Hooks $hooks, CollectionInterface $collection, array $options, mixed $user, DataRuntime $runtime): void
+	public function register(HooksInterface $hooks, CollectionInterface $collection, array $options, mixed $user, DataRuntime $runtime): void
 	{
 		$trace = $this->trace;
 		$name = $collection->getName();
@@ -183,9 +183,9 @@ final class AttemptWriteBehavior extends Behavior implements WriteBehavior
 	}
 }
 
-final class EmptyWriteBehavior extends Behavior implements WriteBehavior
+final class EmptyWriteBehavior extends Behavior implements WriteBehaviorInterface
 {
-	public function register(Hooks $hooks, CollectionInterface $collection, array $options, mixed $user, DataRuntime $runtime): void
+	public function register(HooksInterface $hooks, CollectionInterface $collection, array $options, mixed $user, DataRuntime $runtime): void
 	{
 	}
 

@@ -16,6 +16,9 @@ final class FetchColumns
 	/** @var array<string, string> Schema path to SQL alias. Several paths can share a column. */
 	private array $projections = [];
 
+	/** @var array<string, string> Private source+field slot to SQL alias for flat computed inputs. */
+	private array $privateSlots = [];
+
 	private ?CompiledArrayPaths $plan = null;
 	private int $width = 0;
 
@@ -43,12 +46,25 @@ final class FetchColumns
 		return $this->projections[$path] ?? null;
 	}
 
+	public function projectPrivate(string $sourceKey, string $fieldName, string $alias): void
+	{
+		$this->privateSlots[$sourceKey . "\0" . $fieldName] = $alias;
+		$this->plan = null;
+	}
+
+	public function privateAlias(string $sourceKey, string $fieldName): ?string
+	{
+		return $this->privateSlots[$sourceKey . "\0" . $fieldName] ?? null;
+	}
+
 	/** @return array{array, array} Logical fields and projection values present on a sparse row. */
 	public function extract(array $row): array
 	{
 		$values = ($this->plan ??= $this->compile())->expand($row);
 
-		return $this->projections === [] ? [$values, []] : [$values[0] ?? [], $values[1] ?? []];
+		return $this->projections === [] && $this->privateSlots === []
+			? [$values, []]
+			: [$values[0] ?? [], $values[1] ?? []];
 	}
 
 	/** @return array{array, array} Loaders require every planned column, even when nullable. */
@@ -59,7 +75,7 @@ final class FetchColumns
 			return $result;
 		}
 
-		foreach ([$this->fields, $this->projections] as $columns) {
+		foreach ([$this->fields, $this->projections, $this->privateSlots] as $columns) {
 			foreach ($columns as $name => $alias) {
 				if (! array_key_exists($alias, $row)) {
 					throw LoadRuntimeException::missingRecordField((string) $name);
@@ -72,11 +88,15 @@ final class FetchColumns
 
 	private function compile(): CompiledArrayPaths
 	{
+		$hasExtras = $this->projections !== [] || $this->privateSlots !== [];
 		$paths = [];
 		foreach ($this->fields as $name => $alias) {
-			$paths[$alias] = $this->projections === [] ? [$name] : [0, $name];
+			$paths[$alias] = $hasExtras ? [0, $name] : [$name];
 		}
 		foreach ($this->projections as $alias) {
+			$paths[$alias] = [1, $alias];
+		}
+		foreach ($this->privateSlots as $alias) {
 			$paths[$alias] = [1, $alias];
 		}
 		$this->width = count($paths);

@@ -19,7 +19,7 @@ use ON\Data\Mapper\Resolution\LeafNodeResolution;
 use ON\Data\ORM\Execution\Outcome;
 use ON\Data\ORM\Hook\BeforeExecution;
 use ON\Data\ORM\Hook\CommandHook;
-use ON\Data\ORM\Hook\Hooks;
+use ON\Data\ORM\Hook\HooksInterface;
 use ON\Data\ORM\Hook\ReportHook;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Write\ChangeOperation;
@@ -38,7 +38,7 @@ use WeakMap;
  * tenant stamping, forged `tenant_id` rejection, and relation-owned cross-tenant
  * reference validation derived from {@see ForeignKeySpec}s.
  */
-final class TenantScoped extends Behavior implements WriteBehavior
+final class TenantScoped extends Behavior implements WriteBehaviorInterface
 {
 	private const LOOKUP_PARAMETER_BUDGET = 900;
 	private const LOOKUP_TUPLE_LIMIT = 400;
@@ -108,7 +108,7 @@ final class TenantScoped extends Behavior implements WriteBehavior
 		);
 	}
 
-	public function register(Hooks $hooks, CollectionInterface $collection, array $options, mixed $user, DataRuntime $runtime): void
+	public function register(HooksInterface $hooks, CollectionInterface $collection, array $options, mixed $user, DataRuntime $runtime): void
 	{
 		$tenantColumn = 'tenant_id';
 		$key = $collection->hasPrimaryKey() ? $collection->getPrimaryKey() : [];

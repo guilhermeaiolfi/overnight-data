@@ -10,20 +10,35 @@ use ON\Data\Query\SourceMap;
 final class AliasedExpression
 {
 	private string $alias;
-	private bool $label = false;
+	private AliasKind $kind;
+
+	/** @internal An editable leaf in an already resolved presentation group. */
+	public static function grouped(ValueExpressionInterface $expression, string $path): self
+	{
+		$item = new self($expression, $path);
+		$item->kind = AliasKind::Group;
+
+		return $item;
+	}
+
+	/** @internal */
+	public function kind(): AliasKind
+	{
+		return $this->kind;
+	}
 
 	/** @internal A qualified column label has no presentation semantics. */
 	public static function label(ValueExpressionInterface $expression, string $name): self
 	{
 		$item = new self($expression, $name);
-		$item->label = true;
+		$item->kind = AliasKind::Label;
 
 		return $item;
 	}
 
 	public function isPath(): bool
 	{
-		return ! $this->label && str_contains($this->alias, '.');
+		return $this->kind !== AliasKind::Label;
 	}
 
 	public function __construct(
@@ -31,6 +46,7 @@ final class AliasedExpression
 		string $alias,
 	) {
 		$this->alias = trim($alias);
+		$this->kind = str_contains($this->alias, '.') ? AliasKind::Path : AliasKind::Label;
 
 		if ($this->alias === '') {
 			throw new InvalidArgumentException('Query expression aliases cannot be empty.');
@@ -60,6 +76,9 @@ final class AliasedExpression
 			return $this;
 		}
 
-		return $this->label ? self::label($expression, $this->alias) : new self($expression, $this->alias);
+		$item = new self($expression, $this->alias);
+		$item->kind = $this->kind;
+
+		return $item;
 	}
 }

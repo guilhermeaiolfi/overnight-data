@@ -38,7 +38,7 @@ use ON\Data\Mapper\PropertySnapshot;
 use ON\Data\ORM\Persistence\Session;
 use function ON\Data\ORM\Relation\foreignKeyFieldMap;
 use ON\Data\ORM\Relation\RelationMetadataResolver;
-use ON\Data\ORM\Representation\ProjectionTracker;
+use ON\Data\ORM\Representation\RepresentationTracker;
 use ON\Data\ORM\Representation\TrackedRepresentation;
 use function ON\Data\ORM\Support\collectionPrimaryKey;
 use ON\Data\ORM\Write\ChangeOperation;
@@ -50,6 +50,7 @@ use ON\Data\ORM\Write\RelationLink;
 use ON\Data\ORM\Write\RelationReplace;
 use ON\Data\ORM\Write\WriteIntent;
 use function ON\Data\Record\extractKeyTuple;
+use function ON\Data\Record\fieldValuesEqual;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
 use function ON\Data\Record\specKey;
@@ -88,6 +89,9 @@ final class Synchronizer
 
 	/** @var array<int, array<string, array{value: mixed, ordered: bool}>> */
 	private array $scalarContributions = [];
+
+	/** @var array<int, array<string, list<array{value: mixed, collection: string}>>> Unchanged assignments asserted by edited Computed setters for conflict detection. */
+	private array $computedAssertions = [];
 
 	/** @var list<array{owner: Record, change: RelationLink|RelationReplace|ReplacementEdits}> */
 	private array $queuedRelations = [];
@@ -132,7 +136,7 @@ final class Synchronizer
 	 * @return list<ChangeSet>
 	 */
 	public function synchronize(
-		ProjectionTracker $representations,
+		RepresentationTracker $representations,
 		array $pending = [],
 		?Session $session = null,
 		?SyncObservationSnapshot $observations = null,
@@ -159,7 +163,7 @@ final class Synchronizer
 			foreach ($representations->participating($observations) as $dto => ['tracked' => $tracked, 'includeRelations' => $includeRelations]) {
 				$rootRecord = $tracked->rootRecord();
 				$this->submissionPhase = $dtoPhases[spl_object_id($dto)] ?? 0;
-				$captured = $this->captureProjectionScalars($dto, $tracked, $rootRecord, $this->reader->read($dto, $tracked->schema->getGroupedFieldPaths()), $includeRelations);
+				$captured = $this->captureProjectionScalars($dto, $tracked, $rootRecord, $this->reader->read($dto, $tracked->schema->getGroupedValuePaths()), $includeRelations);
 				$this->submissionPhase = 0;
 				$observations->recordScalars($dto, $captured);
 
@@ -223,6 +227,7 @@ final class Synchronizer
 			$this->collectionPhases = [];
 			$this->references = null;
 			$this->scalarContributions = [];
+			$this->computedAssertions = [];
 			$this->queuedRelations = [];
 			$this->replacements = [];
 			$this->pendingObjectIntents = [];
@@ -435,9 +440,79 @@ final class Synchronizer
 			}
 		}
 
+		// Observe and synchronize writable Computed nodes using structural baselines and changed-only assignments.
+		$observedComputed = [];
+		$representedPath = $tracked->schema->getRepresentedPath();
+		foreach ($tracked->schema->getComputedNodes() as $computed) {
+			$path = $computed->getPath();
+			if (! array_key_exists($path, $props)) {
+				continue;
+			}
+			$currentValue = $props[$path];
+			$observedComputed[$path] = true;
+			$captured[$path] = TrackedRepresentation::snapshotComputed($currentValue, $path);
+			++$observedCount;
+
+			if (! $computed->isWritable()) {
+				continue;
+			}
+			$baselineEntry = $tracked->computedBaseline[$path] ?? null;
+			if ($baselineEntry !== null && $captured[$path] === $baselineEntry['snapshot']) {
+				continue;
+			}
+
+			$assignments = $computed->decompose($currentValue);
+			$baselineDecomposed = $baselineEntry['decomposed'] ?? null;
+			foreach ($assignments as $outputKey => $assignedValue) {
+				$outputField = $computed->getOutputs()[$outputKey];
+				$targetRec = $tracked->recordForSourceKey($outputField->getSourcePathKey());
+				if ($targetRec === null) {
+					throw new RuntimeException(sprintf(
+						"Computed '%s' cannot write '%s.%s' because its source record is not bound.",
+						$path,
+						$outputField->getCollectionName(),
+						$outputField->getFieldName(),
+					));
+				}
+
+				$column = $outputField->getFieldName();
+				if ($targetRec->has($column)) {
+					$unchanged = fieldValuesEqual($assignedValue, $targetRec->get($column));
+				} else {
+					$unchanged = $baselineDecomposed !== null && array_key_exists($outputKey, $baselineDecomposed)
+						&& TrackedRepresentation::snapshotComputed($assignedValue, $path) === $baselineDecomposed[$outputKey];
+				}
+
+				if ($unchanged) {
+					$this->computedAssertions[spl_object_id($targetRec)][$column][] = [
+						'value' => $assignedValue,
+						'collection' => $targetRec->collection->getName(),
+					];
+
+					continue;
+				}
+
+				if (! $outputField->isWritable()) {
+					throw new RuntimeException(sprintf(
+						"Computed '%s' cannot write read-only field '%s.%s'.",
+						$path,
+						$outputField->getCollectionName(),
+						$column,
+					));
+				}
+
+				if ($observedRoot !== null && $outputField->getSourcePath() === $representedPath) {
+					if (! array_key_exists($column, $observedRoot) || $observedRoot[$column] !== $assignedValue) {
+						$observedRoot[$column] = $assignedValue;
+					}
+				}
+
+				$this->applyScalar($targetRec, ChangeOperation::Update, $column, $assignedValue, allowOrderedPatchOverwrite: false);
+			}
+		}
+
 		// Detect intentional edits to otherwise writable, unambiguously mapped unselected fields.
 		$extended = [];
-		$representedPath = $tracked->schema->getRepresentedPath();
 		$origin = $tracked->schema->getOrigin();
 		foreach ($props as $path => $currentValue) {
 			if (! is_string($path)) {
@@ -489,7 +564,7 @@ final class Synchronizer
 		}
 		if ($observedCount !== count($captured)) {
 			foreach ($captured as $path => $_) {
-				if (isset($extended[$path])) {
+				if (isset($extended[$path]) || isset($observedComputed[$path])) {
 					continue;
 				}
 				$field = $tracked->schema->hasField((string) $path)
@@ -506,7 +581,7 @@ final class Synchronizer
 		return $captured;
 	}
 
-	private function applyWriteIntent(WriteIntent $item, ProjectionTracker $representations): ?CreatedDto
+	private function applyWriteIntent(WriteIntent $item, RepresentationTracker $representations): ?CreatedDto
 	{
 		$rootValues = null;
 		if ($item->hasRecord() && $this->uniqueSpecsFor($item->targetCollection()) !== []) {
@@ -518,7 +593,7 @@ final class Synchronizer
 		$attachment = $item->createdDtoAttachment();
 		if ($attachment !== null) {
 			$dto = $attachment->dto;
-			$this->observeRootScalars($dto, $attachment->schema, $this->reader->read($dto, $attachment->schema->getGroupedFieldPaths()));
+			$this->observeRootScalars($dto, $attachment->schema, $this->reader->read($dto, $attachment->schema->getGroupedValuePaths()));
 		}
 		$obj = $item->targetObject();
 		if ($obj !== null && ! $item->isTrackedDtoUpdate()) {
@@ -554,6 +629,26 @@ final class Synchronizer
 	 */
 	private function finalizeChangeSets(array $pendingDeletes, array $extraChanges): array
 	{
+		foreach ($this->computedAssertions as $oid => $fields) {
+			foreach ($fields as $column => $assertions) {
+				$contribution = $this->scalarContributions[$oid][$column] ?? null;
+				if ($contribution === null) {
+					continue;
+				}
+				foreach ($assertions as $assertion) {
+					if (! fieldValuesEqual($contribution['value'], $assertion['value'])) {
+						throw new RuntimeException(sprintf(
+							'Sync conflict on %s.%s between representations/intents (%s vs %s).',
+							$assertion['collection'],
+							$column,
+							var_export($contribution['value'], true),
+							var_export($assertion['value'], true),
+						));
+					}
+				}
+			}
+		}
+
 		// Aplicar remoções individuais (preservando Create + Delete na mesma tentativa)
 		foreach ($pendingDeletes as $phase => $deletes) {
 			foreach ($deletes as $oid => $rec) {
@@ -629,7 +724,7 @@ final class Synchronizer
 			: ChangeSet::update($record))->atSubmissionPhase($phase);
 
 		$existing = $this->scalarContributions[$oid][$column] ?? null;
-		if ($existing !== null && $existing['value'] !== $value && ! ($allowOrderedPatchOverwrite && $existing['ordered'])) {
+		if ($existing !== null && ! fieldValuesEqual($existing['value'], $value) && ! ($allowOrderedPatchOverwrite && $existing['ordered'])) {
 			throw new RuntimeException(sprintf(
 				"Sync conflict on %s.%s between representations/intents (%s vs %s).",
 				$record->collection->getName(),
@@ -661,7 +756,7 @@ final class Synchronizer
 		Record $ownerRecord,
 		?RepresentationSchema $schema,
 		?TrackedRepresentation $tracked,
-		ProjectionTracker $representations,
+		RepresentationTracker $representations,
 		?array $props = null,
 	): void {
 		$ownerOid = spl_object_id($ownerDto);
@@ -814,7 +909,7 @@ final class Synchronizer
 		Record $owner,
 		string $relation,
 		array $baseline,
-		ProjectionTracker $tracker,
+		RepresentationTracker $tracker,
 		mixed $items,
 	): array {
 		if (! is_array($items)) {
@@ -866,7 +961,7 @@ final class Synchronizer
 		string $path,
 		mixed $items,
 		?RepresentationSchema $schema,
-		ProjectionTracker $tracker,
+		RepresentationTracker $tracker,
 		array $baseline,
 		array $unlinked = [],
 	): void {
@@ -887,7 +982,7 @@ final class Synchronizer
 		bool $singular,
 		mixed $value,
 		?RepresentationSchema $childSchema,
-		ProjectionTracker $representations,
+		RepresentationTracker $representations,
 	): void {
 		$this->activeObservations?->recordRelation($ownerDto, $property, $value);
 		$replacement = $this->replacements[spl_object_id($ownerRecord)][$relation->getName()] ?? null;
@@ -925,7 +1020,7 @@ final class Synchronizer
 		?RelationInterface $relDef,
 		?RepresentationSchema $childSchema,
 		bool $isWritable,
-		ProjectionTracker $representations,
+		RepresentationTracker $representations,
 	): array {
 		if ($value === null) {
 			return [];
@@ -1043,11 +1138,11 @@ final class Synchronizer
 		object $item,
 		CollectionInterface $targetCol,
 		?RepresentationSchema $childSchema,
-		ProjectionTracker $representations,
+		RepresentationTracker $representations,
 	): Record {
 		$this->activeSession?->bindCollection($targetCol);
 
-		$props = $this->reader->read($item, $childSchema?->getGroupedFieldPaths() ?? []);
+		$props = $this->reader->read($item, $childSchema?->getGroupedValuePaths() ?? []);
 
 		[$scalars, $effectiveSchema] = $this->extractDiscoveredScalars($targetCol, $childSchema, $props);
 
@@ -1297,6 +1392,12 @@ final class Synchronizer
 				if (array_key_exists($path, $props)) {
 					$this->activeObservations->recordScalar($dto, $path, $props[$path]);
 				}
+			}
+		}
+		foreach ($schema->getComputedNodes() as $computed) {
+			$path = $computed->getPath();
+			if (array_key_exists($path, $props)) {
+				$this->activeObservations->recordScalar($dto, $path, TrackedRepresentation::snapshotComputed($props[$path], $path));
 			}
 		}
 	}

@@ -26,7 +26,7 @@ use ON\Data\ORM\Write\RelationLink;
 use ON\Data\ORM\Write\RelationReplace;
 use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Relation\Loader\LoaderResolver;
-use ON\Data\Query\Relation\Loader\MatchesByKey;
+use ON\Data\Query\Relation\Loader\MatchesByKeyInterface;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
 use function spl_object_id;
@@ -232,7 +232,7 @@ final class KnownInverses
 
 		try {
 			$loader = LoaderResolver::loaderClass($relation);
-			if ($loader === null || ! is_a($loader, MatchesByKey::class, true) || count($relation->getRelationPath()->navigationPath()) !== 1) {
+			if ($loader === null || ! is_a($loader, MatchesByKeyInterface::class, true) || count($relation->getRelationPath()->navigationPath()) !== 1) {
 				return null;
 			}
 

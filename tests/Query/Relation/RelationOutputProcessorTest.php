@@ -13,10 +13,11 @@ use ON\Data\Definition\Relation\MorphToRelation;
 use ON\Data\Mapper\Attribute\MapCollection;
 use ON\Data\Query\Exception\RelationSelectionException;
 use ON\Data\Query\Relation\LoadRuntime;
-use ON\Data\Query\Result\WritableQuerySession;
+use ON\Data\Query\Result\ResultContext;
+use ON\Data\Query\Result\WritableQuerySessionInterface;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Record\RecordStore;
-use ON\Data\Schema\ComputedNode;
+use ON\Data\Schema\Computed;
 use ON\Data\Schema\ObjectSelection;
 use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RepresentationSchema;
@@ -123,7 +124,7 @@ final class RelationOutputProcessorTest extends TestCase
 		self::assertSame($expected, $detached);
 
 		$store = new RecordStore();
-		$managedHandler = new class ($store) implements WritableQuerySession {
+		$managedHandler = new class ($store) implements WritableQuerySessionInterface {
 			public int $attachCalls = 0;
 
 			/** @var list<array{displayName: mixed, upperName: mixed, companyName: mixed, coverage: RelationLoadKnowledge}> */
@@ -143,7 +144,7 @@ final class RelationOutputProcessorTest extends TestCase
 
 			public function prepare(SelectQuery $query): RepresentationSchema
 			{
-				return $query->projection();
+				return $query->getRepresentationSchema();
 			}
 
 			public function attach(RepresentationSchema $schema, array $objects, WeakMap $bindings): void
@@ -153,11 +154,12 @@ final class RelationOutputProcessorTest extends TestCase
 					[$record, $ctx] = $bindings[$object];
 					$this->contexts[] = WeakReference::create($ctx);
 					$entry = $record->context($ctx);
+					TestCase::assertInstanceOf(ResultContext::class, $entry);
 					$this->inspected[] = [
 						'displayName' => $record->get('displayName', $ctx),
 						'upperName' => $record->get('upperName', $ctx),
 						'companyName' => $record->get('companyName', $ctx),
-						'coverage' => $entry['relations']['posts']['coverage'],
+						'coverage' => $entry->relation('posts')['coverage'],
 					];
 				}
 			}
@@ -221,7 +223,7 @@ final class RelationOutputProcessorTest extends TestCase
 		// Managed
 		$store = new RecordStore();
 		$managedQuery = $build();
-		$managedRuntime = new LoadRuntime($managedQuery, $executor, $managedQuery->projection(), $store);
+		$managedRuntime = new LoadRuntime($managedQuery, $executor, $managedQuery->getRepresentationSchema(), $store);
 		$roots = [];
 		$managedRows = iterator_to_array($managedRuntime->fetchRows(false, $roots), false);
 		self::assertSame($detached, $managedRows);
@@ -233,23 +235,29 @@ final class RelationOutputProcessorTest extends TestCase
 
 	public function testComputedNodeEvaluatesPerAppearanceAcrossDetachedAndManagedModes(): void
 	{
-		$makeCounter = static fn (): ComputedNode => new class () implements ComputedNode {
-			private int $calls = 0;
+		$makeCounter = static function (): Computed {
+			$counter = (object) ['calls' => 0];
 
-			public function inputs(): array
-			{
-				return ['name'];
-			}
+			return new readonly class ($counter) extends Computed {
+				public function __construct(private stdClass $counter)
+				{
+				}
 
-			public function getPath(): string
-			{
-				return 'tag';
-			}
+				public function name(): string
+				{
+					return 'tag';
+				}
 
-			public function evaluate(array $values): string
-			{
-				return $values['name'] . '#' . (++$this->calls);
-			}
+				public function inputs(): array
+				{
+					return ['name'];
+				}
+
+				public function get(array $values): string
+				{
+					return $values['name'] . '#' . (++$this->counter->calls);
+				}
+			};
 		};
 
 		$build = function () use ($makeCounter): SelectQuery {
@@ -268,7 +276,7 @@ final class RelationOutputProcessorTest extends TestCase
 		// Managed
 		$store = new RecordStore();
 		$managedQuery = $build();
-		$runtime = new LoadRuntime($managedQuery, $this->executor, $managedQuery->projection(), $store);
+		$runtime = new LoadRuntime($managedQuery, $this->executor, $managedQuery->getRepresentationSchema(), $store);
 		$roots = [];
 		$managedRows = iterator_to_array($runtime->fetchRows(true, $roots), false);
 		self::assertSame(['Bia#1', 'Bia#2'], array_column(array_column($managedRows[0]['posts'], 'reviewer'), 'tag'));
@@ -306,7 +314,7 @@ final class RelationOutputProcessorTest extends TestCase
 		if ($assemble) {
 			$query->select(new ObjectSelection('meta'));
 		}
-		$schema = $query->projection();
+		$schema = $query->getRepresentationSchema();
 		$runtime = new LoadRuntime($query->copy(), $executor, $schema, new RecordStore());
 		$roots = [];
 		$rows = iterator_to_array($runtime->fetchRows(false, $roots), false);
@@ -335,7 +343,7 @@ final class RelationOutputProcessorTest extends TestCase
 			->orderBy($join->field('id')->asc());
 
 		$store = new RecordStore();
-		$runtime = new LoadRuntime($flatQuery, $this->executor, $flatQuery->projection(), $store);
+		$runtime = new LoadRuntime($flatQuery, $this->executor, $flatQuery->getRepresentationSchema(), $store);
 		$roots = [];
 		$rows = iterator_to_array($runtime->fetchRows(false, $roots), false);
 
@@ -359,7 +367,7 @@ final class RelationOutputProcessorTest extends TestCase
 			->orderBy($join2->field('id')->asc());
 
 		$assembledStore = new RecordStore();
-		$assembledHandler = new class ($assembledStore) implements WritableQuerySession {
+		$assembledHandler = new class ($assembledStore) implements WritableQuerySessionInterface {
 			/** @var list<string> */
 			public array $titles = [];
 
@@ -374,7 +382,7 @@ final class RelationOutputProcessorTest extends TestCase
 
 			public function prepare(SelectQuery $query): RepresentationSchema
 			{
-				return $query->projection();
+				return $query->getRepresentationSchema();
 			}
 
 			public function attach(RepresentationSchema $schema, array $objects, WeakMap $bindings): void
@@ -421,22 +429,25 @@ final class RelationOutputProcessorTest extends TestCase
 	{
 		$store = new RecordStore();
 		$query = $this->query('users');
-		$query->select('id', new class () implements ComputedNode {
-			private int $calls = 0;
+		$counter = (object) ['calls' => 0];
+		$query->select('id', new readonly class ($counter) extends Computed {
+			public function __construct(private stdClass $counter)
+			{
+			}
+
+			public function name(): string
+			{
+				return 'boom';
+			}
 
 			public function inputs(): array
 			{
 				return ['name'];
 			}
 
-			public function getPath(): string
+			public function get(array $values): string
 			{
-				return 'boom';
-			}
-
-			public function evaluate(array $values): string
-			{
-				if (++$this->calls === 2) {
+				if (++$this->counter->calls === 2) {
 					throw new RuntimeException('boom on row 2');
 				}
 
@@ -444,7 +455,7 @@ final class RelationOutputProcessorTest extends TestCase
 			}
 		})->orderBy($query->id->asc());
 
-		$runtime = new LoadRuntime($query, $this->executor, $query->projection(), $store);
+		$runtime = new LoadRuntime($query, $this->executor, $query->getRepresentationSchema(), $store);
 		$roots = [];
 		$ctxRef = null;
 
@@ -492,7 +503,7 @@ final class RelationOutputProcessorTest extends TestCase
 		// Managed store-backed: constructor reverses posts, bindings still match each post DTO to its own Record.
 		$store = new RecordStore();
 		$managedTitles = [];
-		$managedHandler = new class ($store, $managedTitles) implements WritableQuerySession {
+		$managedHandler = new class ($store, $managedTitles) implements WritableQuerySessionInterface {
 			/** @param list<string> $titles */
 			public function __construct(private readonly RecordStore $store, public array &$titles)
 			{
@@ -505,7 +516,7 @@ final class RelationOutputProcessorTest extends TestCase
 
 			public function prepare(SelectQuery $query): RepresentationSchema
 			{
-				return $query->projection();
+				return $query->getRepresentationSchema();
 			}
 
 			public function attach(RepresentationSchema $schema, array $objects, WeakMap $bindings): void

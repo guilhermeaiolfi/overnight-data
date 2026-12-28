@@ -8,13 +8,13 @@ use InvalidArgumentException;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\ORM\Hook\Hooks;
+use ON\Data\ORM\Hook\HooksInterface;
 use ON\Data\Policy\Exception\AccessDeniedException;
 
 /**
  * Maintains server-owned `created_by` and `updated_by` actor fields on inserts and updates.
  */
-final class Blameable extends Behavior implements WriteBehavior
+final class Blameable extends Behavior implements WriteBehaviorInterface
 {
 	use RegistersServerStamps;
 
@@ -33,7 +33,7 @@ final class Blameable extends Behavior implements WriteBehavior
 		$collection->field('updated_by', $type)->nullable(true);
 	}
 
-	public function register(Hooks $hooks, CollectionInterface $collection, array $options, mixed $user, DataRuntime $runtime): void
+	public function register(HooksInterface $hooks, CollectionInterface $collection, array $options, mixed $user, DataRuntime $runtime): void
 	{
 		$this->registerStamps($hooks, $collection, 'created_by', 'updated_by', $this->stamps(...), $user);
 	}

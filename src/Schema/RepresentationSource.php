@@ -49,7 +49,7 @@ final class RepresentationSource
 		$this->path = array_values($path);
 		$this->fields = array_values($fields);
 
-		foreach ($this->collection->getPrimaryKey() as $fieldName) {
+		foreach ($collection->hasPrimaryKey() ? $collection->getPrimaryKey() : [] as $fieldName) {
 			$this->primaryKeyPaths[] = $this->getBinding($fieldName)?->getPath();
 		}
 	}
@@ -122,12 +122,13 @@ final class RepresentationSource
 	public function writeValues(array $properties): array
 	{
 		$collection = $this->getCollection();
+		$identity = $collection->hasPrimaryKey() ? $collection->getPrimaryKey() : [];
 		$values = [];
 		foreach ($this->getFields() as $field) {
 			$path = $field->getPath();
 			$name = $field->getFieldName();
 			if (! array_key_exists($path, $properties)
-				|| (! $field->isWritable() && ! in_array($name, $collection->getPrimaryKey(), true))) {
+				|| (! $field->isWritable() && ! in_array($name, $identity, true))) {
 				continue;
 			}
 

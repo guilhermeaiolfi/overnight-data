@@ -598,7 +598,7 @@ final class WritableProjectionSourcesTest extends TestCase
 	{
 		$users = $this->makeRegistry()->getCollection('users');
 		$session = SqliteMemoryHarness::create()->database->session();
-		$schema = (new SelectQuery($users))->select('id', 'name')->projection();
+		$schema = (new SelectQuery($users))->select('id', 'name')->getRepresentationSchema();
 		$user = $this->flatUser(1, 'Ada');
 		$original = $this->attachFlatProjection($user, $schema, (array) $user, $session);
 

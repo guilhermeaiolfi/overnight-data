@@ -30,7 +30,7 @@ use ON\Data\Query\Exception\RelationSelectionException;
 use ON\Data\Query\Exception\UnknownQueryMemberException;
 use ON\Data\Query\Expression\FieldRef;
 use function ON\Data\Query\x;
-use ON\Data\Schema\ComputedNode;
+use ON\Data\Schema\Computed;
 use ON\Data\Schema\Exception\InvalidSchemaException;
 use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\ObjectSelection;
@@ -68,16 +68,16 @@ final class RelationFieldTest extends TestCase
 		self::assertSame(1, substr_count(implode(' ', $flat), 'sort_position'));
 		$pdo->statements = [];
 		$tags = $query->tags;
-		$tags->select('name', $tags->position->as('rank'), new ObjectSelection('details', 'position'));
+		$tags->reselect('name', $tags->position->as('rank'), new ObjectSelection('details', 'position'));
 		self::assertSame([['name' => 'PHP', 'rank' => 1, 'details' => ['position' => 1]]], $query->fetchOne(1)['tags']);
 		self::assertSame($flat, $pdo->statements);
 		$pdo->statements = [];
-		$tags->select('name');
+		$tags->reselect('name');
 		$query->fetchOne(1);
 		self::assertStringNotContainsString('sort_position', implode(' ', $pdo->statements));
 		foreach (['@', 'membership'] as $key) {
 			$pdo->statements = [];
-			$query->tags->select('name', new ObjectSelection($key, 'position'));
+			$query->tags->reselect('name', new ObjectSelection($key, 'position'));
 			self::assertSame([['name' => 'PHP', $key => ['position' => 1]]], $query->fetchOne(1)['tags']);
 			self::assertSame($flat, $pdo->statements);
 		}
@@ -89,7 +89,7 @@ final class RelationFieldTest extends TestCase
 	{
 		[$query, $session, $db] = $this->fixture($writable);
 		$query->tags->select('name', new ObjectSelection('membership', 'position'));
-		$schema = $query->projection();
+		$schema = $query->getRepresentationSchema();
 		$items = $schema->getRelation('tags')->getRelatedSchema();
 		self::assertSame('post_tags', $items->getField('membership.position')->getCollectionName());
 		self::assertSame($writable, $items->getField('membership.position')->isWritable());
@@ -130,7 +130,7 @@ final class RelationFieldTest extends TestCase
 		$runtime = DataRuntime::fromDatabase($db);
 		$query = $runtime->query($schema);
 		$query->select('authorId');
-		$query->tags->select('position');
+		$query->tags->reselect('position');
 		$edited = $query->fetchOne(1);
 		self::assertSame(20, $edited['authorId']);
 		self::assertSame([['position' => 1, 'creator' => ['label' => 'Creator']]], $edited['tags']);
@@ -259,7 +259,7 @@ final class RelationFieldTest extends TestCase
 		$runtime = DataRuntime::fromDatabase($db);
 		$query = $runtime->query($model);
 		self::assertSame([['rank' => 1]], $query->fetchOne(1)['tags']);
-		$reopened = $runtime->query($query->projection());
+		$reopened = $runtime->query($query->getRepresentationSchema());
 		$post = $reopened->to(stdClass::class)->writable($session)->fetchOne(1);
 		$post->tags[0]->rank = 6;
 		self::assertTrue($session->flush());
@@ -295,7 +295,7 @@ final class RelationFieldTest extends TestCase
 		$query->select(new ObjectSelection('info', 'id', writer: 'author.name'));
 		$copy = $query->copy();
 		self::assertSame(['info' => ['id' => 1, 'writer' => 'Ada']], $copy->fetchOne(1));
-		$reopened = DataRuntime::fromDatabase($db)->query($copy->projection());
+		$reopened = DataRuntime::fromDatabase($db)->query($copy->getRepresentationSchema());
 		$post = $reopened->to(stdClass::class)->writable($session)->fetchOne(1);
 		$post->info->writer = 'Changed';
 		self::assertTrue($session->flush());
@@ -306,9 +306,8 @@ final class RelationFieldTest extends TestCase
 	{
 		[$query, , , $registry] = $this->fixture();
 		$author = $registry->getCollection('authors');
-		$query->tags->select(new ObjectSelection('membership', $author->getField('name')));
 		$this->expectException(InvalidSchemaException::class);
-		$query->projection();
+		$query->tags->select(new ObjectSelection('membership', $author->getField('name')));
 	}
 
 	#[TestWith([true])]
@@ -320,7 +319,7 @@ final class RelationFieldTest extends TestCase
 		$alias = $query->id->as('info.id');
 		$query->select(...($groupFirst ? [$group, $alias] : [$alias, $group]));
 		$this->expectException(InvalidSchemaException::class);
-		$query->projection();
+		$query->getRepresentationSchema();
 	}
 
 	#[TestWith(['postId'])]
@@ -328,9 +327,8 @@ final class RelationFieldTest extends TestCase
 	public function testGroupsRespectExposedLogicalNames(string $field): void
 	{
 		[$query] = $this->fixture();
-		$query->tags->select(new ObjectSelection('membership', $field));
 		$this->expectException(InvalidSchemaException::class);
-		$query->projection();
+		$query->tags->select(new ObjectSelection('membership', $field));
 	}
 
 	#[TestWith([false])]
@@ -341,7 +339,7 @@ final class RelationFieldTest extends TestCase
 		$query->tags->select('name');
 		self::assertSame(['id' => 1, 'authorName' => 'Ada', 'tags' => [['name' => 'PHP']]], $query->fetchOne(1));
 		$query->tags->select('name', 'position');
-		$model = $query->projection();
+		$model = $query->getRepresentationSchema();
 		$items = $model->getRelation('tags')->getRelatedSchema();
 		self::assertSame('tags', $items->getField('name')->getCollectionName());
 		self::assertSame('post_tags', $items->getField('position')->getCollectionName());
@@ -412,7 +410,7 @@ final class RelationFieldTest extends TestCase
 		self::assertSame($tracked, $session->representations->trackedOf($post->tags[0]));
 		self::assertSame($baseline, $tracked->fieldBaseline);
 		self::assertSame(1, $link->get('position'));
-		$query->tags->creator->select('name');
+		$query->tags->creator->reselect('name');
 		$retry = $query->fetchOne(1);
 		self::assertSame(6, $retry->tags[0]->position);
 		self::assertSame('Creator', $retry->tags[0]->creator->name);
@@ -570,11 +568,11 @@ final class RelationFieldTest extends TestCase
 		$tags->select($tags->name, $position->as('rank'));
 		self::assertSame([['name' => 'PHP', 'rank' => 1]], $query->copy()->fetchOne(1)['tags']);
 		$runtime = DataRuntime::fromDatabase($db);
-		$schema = $query->projection();
+		$schema = $query->getRepresentationSchema();
 		$post = $runtime->query($schema)->to(stdClass::class)->writable($session)->fetchOne(2);
 		$post->tags[0]->rank = 7;
 		self::assertTrue($session->flush());
-		$tags->select($position);
+		$tags->reselect($position);
 		self::assertSame([['position' => $writable ? 7 : 4]], $query->fetchOne(2)['tags']);
 		self::assertSame([['position' => 1]], $query->fetchOne(1)['tags']);
 
@@ -645,7 +643,7 @@ final class RelationFieldTest extends TestCase
 		$row = $query->fetchOne(1);
 		self::assertSame('Ada', $row['firstName']);
 		self::assertSame('Ada', $row['secondName']);
-		$schema = $query->projection();
+		$schema = $query->getRepresentationSchema();
 		self::assertSame(['firstAuthor'], $schema->getField('firstName')->getSourcePath());
 		self::assertSame(['secondAuthor'], $schema->getField('secondName')->getSourcePath());
 		self::assertNotSame($schema->getSource(['firstAuthor']), $schema->getSource(['secondAuthor']));
@@ -729,7 +727,7 @@ final class RelationFieldTest extends TestCase
 		if (! $relationFirst) {
 			$query->author->select('name')->separate();
 		}
-		$schema = $query->projection();
+		$schema = $query->getRepresentationSchema();
 		$code = $schema->getRelation('author')->getRelatedSchema()->getField('code');
 		self::assertSame('authors', $code->getCollectionName());
 		self::assertSame('id', $code->getFieldName());
@@ -764,7 +762,7 @@ final class RelationFieldTest extends TestCase
 		$this->expectException(InvalidSchemaException::class);
 		$this->expectExceptionMessage("Conflicting dotted-key path 'details'");
 		if ($withRelation) {
-			$query->projection();
+			$query->getRepresentationSchema();
 		} else {
 			$query->where($query->id->eq(999))->fetchAll();
 		}
@@ -783,8 +781,8 @@ final class RelationFieldTest extends TestCase
 			$expected['tags'] = [['name' => 'PHP']];
 		}
 		self::assertSame($expected, $query->fetchOne(1));
-		$reopened = DataRuntime::fromDatabase($db)->query($query->projection());
-		self::assertFalse($reopened->projection()->hasRelation('author'));
+		$reopened = DataRuntime::fromDatabase($db)->query($query->getRepresentationSchema());
+		self::assertFalse($reopened->getRepresentationSchema()->hasRelation('author'));
 		self::assertSame($expected, $reopened->fetchOne(1));
 		$post = $query->to(stdClass::class)->writable($session)->fetchOne(1);
 		self::assertSame('Ada', $post->{'author.name'});
@@ -813,7 +811,7 @@ final class RelationFieldTest extends TestCase
 		}
 		$expected = ['id' => 1, 'author.name' => 'Ada', 'author' => ['code' => 20]];
 		self::assertSame($expected, $query->fetchOne(1));
-		self::assertSame($expected, DataRuntime::fromDatabase($db)->query($query->projection())->fetchOne(1));
+		self::assertSame($expected, DataRuntime::fromDatabase($db)->query($query->getRepresentationSchema())->fetchOne(1));
 	}
 
 	public function testConfiguredRelationsOnlyReturnSelectedFields(): void
@@ -833,7 +831,7 @@ final class RelationFieldTest extends TestCase
 		[, $session, $db, $registry] = $this->fixture();
 		$query = $session->query($registry->getCollection('posts'));
 		$query->select(new ObjectSelection('details', 'id'), $query->authorId->as('details.code'));
-		$schema = $query->projection();
+		$schema = $query->getRepresentationSchema();
 		self::assertSame(['details'], $schema->getPaths());
 		self::assertSame(['id', 'code'], array_keys($schema->getNodes()['details']->children));
 		$expected = ['details' => ['id' => 1, 'code' => 20]];
@@ -849,7 +847,7 @@ final class RelationFieldTest extends TestCase
 		$query->tags->hidden();
 		$query->tags->creator->select('name');
 		$this->expectException(RelationSelectionException::class);
-		$query->projection();
+		$query->getRepresentationSchema();
 	}
 
 	public function testAliasAloneLoadsOnlyTheRequestedFieldAndHonorsMissingTargets(): void
@@ -883,7 +881,7 @@ final class RelationFieldTest extends TestCase
 		$query->select($query->id->as($path));
 		$this->expectException(RelationSelectionException::class);
 		$this->expectExceptionMessage($path);
-		$query->projection();
+		$query->getRepresentationSchema();
 	}
 
 	public function testDottedAliasesAreNestedDuringHydrationSyncAndPublication(): void
@@ -916,20 +914,20 @@ final class RelationFieldTest extends TestCase
 			try {
 				match ($case) {
 					'schema' => new RepresentationSchema($posts, [new ObjectSelection('author', name: 'authorId')]),
-					'query' => $session->query($posts)->select(new ObjectSelection('author', name: 'authorId'))->projection(),
+					'query' => $session->query($posts)->select(new ObjectSelection('author', name: 'authorId'))->getRepresentationSchema(),
 					'alias-first' => (static function () use ($session, $posts): void {
 						$query = $session->query($posts);
 						$query->relation('author', 'writer');
-						$query->select(new ObjectSelection('writer', 'id'))->projection();
+						$query->select(new ObjectSelection('writer', 'id'))->getRepresentationSchema();
 					})(),
 					'group-first', 'projection-first' => (static function () use ($session, $posts, $case): void {
 						$query = $session->query($posts);
 						$query->select(new ObjectSelection('writer', 'id'));
 						if ($case === 'projection-first') {
-							$query->projection();
+							$query->getRepresentationSchema();
 						}
 						$query->relation('author', 'writer');
-						$query->projection();
+						$query->getRepresentationSchema();
 					})(),
 				};
 				self::fail("Expected InvalidSchemaException for case '{$case}'.");
@@ -976,21 +974,20 @@ final class RelationFieldTest extends TestCase
 		$exprConflict = $runtime->query($collection);
 		$exprConflict->select($exprConflict->all(), x()->literal(1)->as('authorId'));
 		$this->expectException(InvalidSchemaException::class);
-		$exprConflict->projection();
+		$exprConflict->getRepresentationSchema();
 	}
 
 	public function testCopyKeepsAliasesEditableAndAllowsLateRelationAliasingIndependently(): void
 	{
 		[, $session, , $registry] = $this->fixture();
 		$query = $session->query($registry->getCollection('posts'));
-		$query->select('id');
-		$query->selectTagged('ui.code', $query->authorId->as('writer.code'));
+		$query->select('id', $query->selection($query->authorId->as('writer.code'))->tag('ui.code'));
 
 		$copy = $query->copy();
 		$copy->relation('author', 'writer')->select('name');
 
-		self::assertFalse($query->projection()->hasRelation('writer'));
-		self::assertTrue($copy->projection()->hasRelation('writer'));
+		self::assertFalse($query->getRepresentationSchema()->hasRelation('writer'));
+		self::assertTrue($copy->getRepresentationSchema()->hasRelation('writer'));
 		self::assertSame(['id' => 1, 'writer' => ['code' => 20]], $query->fetchOne(1));
 		self::assertSame(['id' => 1, 'writer' => ['name' => 'Ada', 'code' => 20]], $copy->fetchOne(1));
 		self::assertCount(1, $query->getSelections()->getByTag('ui.code'));
@@ -1199,9 +1196,9 @@ final class RelationFieldTest extends TestCase
 	}
 }
 
-final readonly class FailingLabel implements ComputedNode
+final readonly class FailingLabel extends Computed
 {
-	public function getPath(): string
+	public function name(): string
 	{
 		return 'label';
 	}
@@ -1211,7 +1208,7 @@ final readonly class FailingLabel implements ComputedNode
 		return ['name'];
 	}
 
-	public function evaluate(array $values): never
+	public function get(array $values): never
 	{
 		throw new RuntimeException('Invalid creator');
 	}

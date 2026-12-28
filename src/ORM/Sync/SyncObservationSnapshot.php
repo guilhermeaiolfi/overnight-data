@@ -16,9 +16,9 @@ use WeakMap;
  * Instantâneo dos valores observados por representação e caminho durante a sincronização.
  *
  * O sincronizador registra valores e vínculos e fecha a captura antes de devolver as mudanças.
- * O reconciliador lê SyncObservation para distinguir edições posteriores à captura (MEM-005).
+ * O reconciliador lê SyncObservationInterface para distinguir edições posteriores à captura (MEM-005).
  */
-final class SyncObservationSnapshot implements SyncObservation
+final class SyncObservationSnapshot implements SyncObservationInterface
 {
 	/** @var WeakMap<object, true> */
 	private WeakMap $explicitUpdates;

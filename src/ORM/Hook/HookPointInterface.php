@@ -9,10 +9,10 @@ use UnitEnum;
 
 /**
  * Contrato mínimo de ponto de extensão tipado.
- * Terceiros podem declarar seus próprios enums implementando HookPoint sem alterar Hooks::on().
+ * Terceiros podem declarar seus próprios enums implementando HookPointInterface sem alterar HooksInterface::on().
  *
  * @template-covariant THandler of Closure
  */
-interface HookPoint extends UnitEnum
+interface HookPointInterface extends UnitEnum
 {
 }

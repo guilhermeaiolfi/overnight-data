@@ -6,7 +6,7 @@ namespace ON\Data\ORM\Behavior;
 
 use Closure;
 use DateTimeImmutable;
-use ON\Data\ORM\Hook\Hooks;
+use ON\Data\ORM\Hook\HooksInterface;
 use ON\Data\ORM\Hook\PlanHook;
 use ON\Data\ORM\Hook\Planning;
 use ON\Data\ORM\Planning\Command;
@@ -17,11 +17,11 @@ use UnitEnum;
 use WeakMap;
 
 /**
- * Behavior independente de soft deletes.
+ * BehaviorInterface independente de soft deletes.
  * Em PlanHook::Plan traduz ChangeOperation::Delete -> ChangeOperation::Update com deleted_at,
  * preservando integralmente operação lógica, alvo, condições obrigatórias/guards, all() e returning.
  */
-final readonly class SoftDeletesBehavior implements Behavior
+final readonly class SoftDeletesBehavior implements BehaviorInterface
 {
 	/** @var WeakMap<Command, DateTimeImmutable|string> */
 	private WeakMap $softDeletes;
@@ -36,7 +36,7 @@ final readonly class SoftDeletesBehavior implements Behavior
 		$this->softDeletes = new WeakMap();
 	}
 
-	public function register(Hooks $hooks): void
+	public function register(HooksInterface $hooks): void
 	{
 		$hooks->on(PlanHook::Plan, $this->plan(...));
 	}

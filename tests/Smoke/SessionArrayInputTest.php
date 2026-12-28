@@ -67,8 +67,8 @@ final class SessionArrayInputTest extends TestCase
 		if ($useDtos) {
 			$authorQuery = new SelectQuery($authors);
 			$postQuery = new SelectQuery($posts);
-			$author = $session->create((object) $authorInput, $authorQuery->select($authorQuery->name)->projection());
-			$post = $session->create((object) $postInput, $postQuery->select($postQuery->title)->projection());
+			$author = $session->create((object) $authorInput, $authorQuery->select($authorQuery->name)->getRepresentationSchema());
+			$post = $session->create((object) $postInput, $postQuery->select($postQuery->title)->getRepresentationSchema());
 		} else {
 			$author = $session->create($authorInput, $authors);
 			$post = $session->create($postInput, $posts);
@@ -180,7 +180,7 @@ final class SessionArrayInputTest extends TestCase
 		$session = $db->database->session();
 		$session->update(['bio' => null], $authors)->identity(['id' => 1]);
 		$query = new SelectQuery($authors);
-		$schema = $query->select($query->name)->projection();
+		$schema = $query->select($query->name)->getRepresentationSchema();
 		$dto = (object) ['name' => 'Grace'];
 		$session->create($dto, $schema);
 		$session->create(['name' => 'Emmy'], $schema);

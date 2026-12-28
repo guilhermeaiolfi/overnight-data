@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace ON\Data\Query;
 
+use ON\Data\Database\Exception\UnsupportedQueryException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Query\Exception\DuplicateDerivedOutputColumnException;
 use ON\Data\Query\Expression\AliasedExpression;
@@ -12,8 +13,9 @@ use ON\Data\Query\Expression\SourceFieldExpression;
 use ON\Data\Query\Expression\StarExpression;
 use ON\Data\Query\Expression\ValueExpressionInterface;
 use ON\Data\Query\Selection\SelectionItem;
-use ON\Data\Schema\ObjectSelection;
-use ON\Data\Schema\ProjectionSelection;
+use ON\Data\Schema\AbstractRelationNode;
+use ON\Data\Schema\ObjectNode;
+use ON\Data\Schema\ValueNodeInterface;
 
 /**
  * Canonical output-column names for a query used as a derived FROM product.
@@ -41,7 +43,7 @@ final class DerivedOutputColumns
 
 	public static function assertUniqueNames(SelectQuery $query): void
 	{
-		self::assertUnique($query, self::collectNames($query));
+		self::names($query);
 	}
 
 	public static function exposes(SelectQuery $query, string $name): bool
@@ -56,11 +58,11 @@ final class DerivedOutputColumns
 	{
 		$expression = $selection->getExpression();
 
-		if ($expression instanceof ObjectSelection) {
-			return $expression->leafPaths();
+		if ($expression instanceof ObjectNode) {
+			return self::objectLeafPaths($expression);
 		}
 
-		if ($expression instanceof ProjectionSelection) {
+		if ($expression instanceof ValueNodeInterface || $expression instanceof AbstractRelationNode) {
 			return [$expression->getPath()];
 		}
 
@@ -151,12 +153,36 @@ final class DerivedOutputColumns
 		$names = [];
 
 		foreach ($query->getSelections()->getAll() as $selection) {
+			$expression = $selection->getExpression();
+			if ($expression instanceof AbstractRelationNode) {
+				throw UnsupportedQueryException::forQuery($query, "relation selection '{$expression->getPath()}' cannot be used as a derived SQL column");
+			}
+			if ($expression instanceof ValueNodeInterface && ! ProjectionMode::isSql($expression)) {
+				throw UnsupportedQueryException::forQuery($query, "non-SQL projection '{$expression->getPath()}' cannot be used as a derived SQL column");
+			}
 			foreach (self::namesForSelection($selection) as $name) {
 				$names[] = $name;
 			}
 		}
 
 		return $names;
+	}
+
+	/** @return list<string> */
+	private static function objectLeafPaths(ObjectNode $node): array
+	{
+		if ($node->children === []) {
+			return [$node->getPath()];
+		}
+
+		$paths = [];
+		foreach ($node->descendants() as $path => $child) {
+			if (! $child instanceof ObjectNode || $child->children === []) {
+				$paths[] = $path;
+			}
+		}
+
+		return $paths;
 	}
 
 	/**

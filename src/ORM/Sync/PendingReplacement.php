@@ -6,7 +6,7 @@ namespace ON\Data\ORM\Sync;
 
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Mapper\PropertySnapshot;
-use ON\Data\ORM\Representation\ProjectionTracker;
+use ON\Data\ORM\Representation\RepresentationTracker;
 use ON\Data\Record\Record;
 
 /** @internal A replacement as submitted, retained unchanged across flush attempts. */
@@ -19,7 +19,7 @@ final readonly class PendingReplacement
 		public Record $owner,
 		public RelationInterface $relation,
 		public array $targets,
-		ProjectionTracker $tracker,
+		RepresentationTracker $tracker,
 		PropertySnapshot $reader,
 		iterable $pending,
 	) {

@@ -21,6 +21,7 @@ final class SchemaFields
 		string|FieldInterface $field,
 		string $path,
 		array $references = [],
+		bool $private = false,
 	): FieldNode {
 		$segments = is_string($field) ? explode('.', $field) : [$field->getName()];
 		$name = array_pop($segments);
@@ -63,8 +64,9 @@ final class SchemaFields
 			$path,
 			$owner,
 			$name,
-			writable: $result->writable,
+			writable: $private ? false : $result->writable,
 			sourcePath: [...$names, ...RelationPath::names($result->via)],
+			role: $private ? RepresentationFieldRole::Implicit : RepresentationFieldRole::Public,
 			sourceLinks: [...$links, ...$result->via],
 			origin: $origin,
 		);
@@ -100,6 +102,17 @@ final class SchemaFields
 		$path = $schema->getOrigin()?->getRelationPath();
 		$represented = $schema->getRepresentedPath();
 		self::addIdentity($schema, $schema->getCollection(), $represented, $path?->resultLinks() ?? []);
+		// A managed computation needs the same source identity as a selected flat field.
+		// Only the identity is indexed. The dependencies stay private to the computation.
+		foreach ($schema->getComputedNodes() as $node) {
+			foreach ([$node->getInputs(), $node->getOutputs()] as $fields) {
+				foreach ($fields as $field) {
+					if ($field->getSelectionPath()) {
+						self::addIdentity($schema, $field->getCollection(), $field->getSourcePath(), $field->getSourceLinks());
+					}
+				}
+			}
+		}
 		foreach ($schema->getSources() as $source) {
 			if ($source->isFlat()) {
 				self::addIdentity($schema, $source->getCollection(), $source->getPath(), $source->getSourceLinks());
@@ -113,6 +126,9 @@ final class SchemaFields
 	 */
 	private static function addIdentity(RepresentationSchema $schema, CollectionInterface $collection, array $sourcePath, array $links): void
 	{
+		if (! $collection->hasPrimaryKey()) {
+			return;
+		}
 		foreach ($collection->getPrimaryKey() as $fieldName) {
 			if ($schema->hasFieldForSource($sourcePath, $fieldName)) {
 				continue;

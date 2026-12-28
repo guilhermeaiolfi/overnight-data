@@ -67,7 +67,7 @@ $posts->select($posts->id, $posts->authorId->as('author.code'));
 $posts->author->select('name');
 ```
 
-This selects the same fields as `$posts->author->select($posts->author->id->as('code'), 'name')`. The author's access rules apply. An absent or filtered author gives `null`. Use `fetchOne()` or `fetchAll()` for relation loads. Field-only presentation groups — whether written with dotted aliases or `ObjectSelection` — also stream with `iterate()` (empty groups and groups containing a `ComputedNode` require row assembly via `fetchOne()` / `fetchAll()`).
+This selects the same fields as `$posts->author->select($posts->author->id->as('code'), 'name')`. The author's access rules apply. An absent or filtered author gives `null`. Use `fetchOne()` or `fetchAll()` for relation loads. Detached queries stream presentation groups, empty objects and PHP computations with `iterate()`. Private inputs can include fields from flat to-one joins. Each consumed row evaluates its own computations. Breaking the loop after the first result leaves the other rows unevaluated. Writable queries and selected relation graphs still require `fetchOne()` or `fetchAll()`. A keyless collection supports detached iteration, while `count()` requires root identity.
 
 A field under a relation must come from that relation or be a local foreign key paired with its target on a direct, fixed, to-one link. An unrelated field such as `$posts->title->as('author.description')` raises an exception. Use a separate group such as `details.description` for post fields.
 
@@ -120,7 +120,7 @@ For structured DTO collections, the loader assembles and maps one public root at
 ### Writable export
 
 - Call `to(...)->writable($session)` to track the exact objects returned by `fetchOne()` or `fetchAll()`. The default writer requires a mutable target.
-- A writable query loads records directly into the store returned by `WritableQuerySession::records()`. After mapping, `attach()` receives the objects and their record bindings.
+- A writable query loads records directly into the store returned by `WritableQuerySessionInterface::records()`. After mapping, `attach()` receives the objects and their record bindings.
 - The session reads the mapped properties through the same Mapper gateway used for sync. DTOs can use `MapFrom` for export and `MapTo` or a custom mapper for reads. The mapped values become [selection baselines](../orm/session.md#selection-baselines).
 - A custom mapper that reuses a tracked instance for a different fetched source causes tracking to fail. If mapping or tracking fails, the session keeps its earlier records and attachments.
 

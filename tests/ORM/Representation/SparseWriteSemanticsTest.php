@@ -41,7 +41,7 @@ final class SparseWriteSemanticsTest extends TestCase
 	{
 		[$db, $users, $session] = $this->fixture();
 		$query = $session->query($users)->select('id', 'name');
-		$schema = $query->projection();
+		$schema = $query->getRepresentationSchema();
 		$id = $entry === 'create' ? 2 : 1;
 		$dto = new AttachedUserDto();
 		$dto->id = $id;
@@ -174,7 +174,7 @@ final class SparseWriteSemanticsTest extends TestCase
 	{
 		[$db, $users, $session] = $this->fixture();
 		$query = $session->query($users)->select('id')->to($class)->writable($session);
-		$querySchema = $query->projection();
+		$querySchema = $query->getRepresentationSchema();
 
 		$edited = $query->fetchOne(1);
 		$sibling = $query->fetchOne(1);
@@ -221,7 +221,7 @@ final class SparseWriteSemanticsTest extends TestCase
 		self::assertTrue($editedTracked->schema->hasField('name'));
 		self::assertSame($querySchema, $siblingTracked->schema);
 		self::assertFalse($siblingTracked->schema->hasField('name'));
-		self::assertFalse($query->projection()->hasField('name'));
+		self::assertFalse($query->getRepresentationSchema()->hasField('name'));
 
 		self::assertSame('John', $record->get('name', $edited));
 		$this->assertNotReadable($record, 'name', $sibling);

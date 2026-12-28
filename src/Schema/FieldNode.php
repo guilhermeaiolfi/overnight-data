@@ -20,7 +20,7 @@ use ON\Data\Schema\Exception\InvalidSchemaException;
  * Presence: when skip-when-missing is omitted, related sources
  * can be absent during adoption. The represented record is required.
  */
-final class FieldNode implements ValueNode
+final class FieldNode implements ValueNodeInterface
 {
 	/** @var list<string> */
 	private array $sourcePath;
@@ -61,6 +61,20 @@ final class FieldNode implements ValueNode
 		$this->sourcePath = array_values($sourcePath);
 		$this->selectionPath = $this->relativeToDestination($origin);
 		$this->skipWhenMissing = $skipWhenMissing ?? ! $this->isRootSource();
+	}
+
+	/** @internal */
+	public function sameBinding(self $other): bool
+	{
+		return $this->path === $other->path
+			&& $this->collection === $other->collection
+			&& $this->fieldName === $other->fieldName
+			&& $this->sourcePath === $other->sourcePath
+			&& $this->sourceLinks === $other->sourceLinks
+			&& $this->selectionPath === $other->selectionPath
+			&& $this->role === $other->role
+			&& $this->writable === $other->writable
+			&& $this->skipWhenMissing === $other->skipWhenMissing;
 	}
 
 	public function getPath(): string
@@ -147,6 +161,12 @@ final class FieldNode implements ValueNode
 	public function isPublic(): bool
 	{
 		return $this->role === RepresentationFieldRole::Public;
+	}
+
+	/** @return iterable<FieldNode> */
+	public function inputFields(): iterable
+	{
+		return [$this];
 	}
 
 	public function isImplicit(): bool

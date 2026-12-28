@@ -16,7 +16,7 @@ use OutOfBoundsException;
 use WeakMap;
 
 /**
- * Stable identity with replaceable shared values and weakly owned selections.
+ * Stable identity with replaceable shared values and weakly owned context bindings.
  * Canonical fields alone participate in keys, indexes and persistence.
  *
  * Limite: nenhuma tentativa (Attempt) pode mutar Record antes do COMMIT confirmado;
@@ -24,17 +24,17 @@ use WeakMap;
  */
 final class Record
 {
-	/** @var WeakMap<object, array>|null */
+	/** @var WeakMap<object, RecordContextInterface>|null */
 	private ?WeakMap $contexts = null;
 
 	/** @internal */
-	public function context(object $owner): ?array
+	public function context(object $owner): ?RecordContextInterface
 	{
 		return $this->contexts[$owner] ?? null;
 	}
 
 	/** @internal Use RecordStore::bind() for durable contexts. */
-	public function setContext(object $owner, ?array $entry): void
+	public function setContext(object $owner, ?RecordContextInterface $entry): void
 	{
 		if ($entry === null) {
 			unset($this->contexts[$owner]);
@@ -62,14 +62,6 @@ final class Record
 		if ($initialFields !== []) {
 			$this->confirmValues($initialFields);
 		}
-	}
-
-	/** @internal Append to a fresh execution's selection without copying its list. */
-	public function appendMember(object $context, self $target): void
-	{
-		$this->contexts ??= new WeakMap();
-		$this->contexts[$context] ??= [];
-		$this->contexts[$context]['members'][spl_object_id($target)] = $target;
 	}
 
 	public function key(): ?Key
@@ -104,22 +96,7 @@ final class Record
 			return array_key_exists($field, $this->state->fields);
 		}
 
-		$entry = $this->contexts[$context] ?? null;
-		if ($entry === null) {
-			return false;
-		}
-		if (isset($entry['fields'][$field])) {
-			[$key, $name] = $entry['fields'][$field];
-			$source = $entry['sources'][$key] ?? null;
-
-			// A selected optional join can have no source record and projects null.
-			return $source === null || $source->has($name);
-		}
-		if (array_key_exists($field, $entry['values'] ?? [])) {
-			return true;
-		}
-
-		return isset($entry['relations'][$field]);
+		return ($this->contexts[$context] ?? null)?->has($field) ?? false;
 	}
 
 	public function get(string $field, ?object $context = null): mixed
@@ -134,20 +111,7 @@ final class Record
 
 		$entry = $this->contexts[$context] ?? null;
 		if ($entry !== null) {
-			if (isset($entry['fields'][$field])) {
-				[$key, $name] = $entry['fields'][$field];
-
-				// A selected optional join can have no source record.
-				return ($entry['sources'][$key] ?? null)?->get($name);
-			}
-			if (array_key_exists($field, $entry['values'] ?? [])) {
-				return $entry['values'][$field];
-			}
-			if (isset($entry['relations'][$field])) {
-				$relation = $entry['relations'][$field];
-
-				return $relation['singular'] ? ($relation['members'][0] ?? null) : $relation['members'];
-			}
+			return $entry->get($field);
 		}
 
 		throw new OutOfBoundsException("Path '{$field}' is not loaded in this context.");

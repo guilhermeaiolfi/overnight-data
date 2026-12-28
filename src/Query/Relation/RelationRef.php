@@ -28,16 +28,18 @@ use ON\Data\Query\Expression\ValueExpressionInterface;
 use ON\Data\Query\QuerySourceInterface;
 use ON\Data\Query\Relation\Loader\LoaderInterface;
 use ON\Data\Query\Relation\Loader\SqlLoaderInterface;
+use ON\Data\Query\Schema\SchemaQueryBuilder;
+use ON\Data\Query\Selection\Selection;
 use ON\Data\Query\Selection\SelectionList;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Query\Sort\Sort;
 use ON\Data\Query\SourceMap;
 use ON\Data\Query\Tag\ConditionTaggableTrait;
 use ON\Data\Query\Tag\SelectionTaggableTrait;
-use ON\Data\Schema\ComputedNode;
-use ON\Data\Schema\ObjectSelection;
-use ON\Data\Schema\ProjectionSelection;
+use ON\Data\Schema\AbstractRelationNode;
 use ON\Data\Schema\RelationLoadKnowledge;
+use ON\Data\Schema\SelectionInterface;
+use ON\Data\Schema\ValueNodeInterface;
 use ON\Database\Query\Tag\TagSet;
 
 final class RelationRef implements QuerySourceInterface
@@ -422,32 +424,63 @@ final class RelationRef implements QuerySourceInterface
 	}
 
 	/**
-	 * Select this level's own visible/star projection, aliases, or child
-	 * relations — mirrors {@see SelectQuery::select()} for a nested level.
-	 *
-	 * String field names are identity-aliased own fields at this level —
-	 * the short form for everyday projections:
-	 * `select('id', 'title')` ≡ `select($this->id, $this->title)`.
-	 *
-	 * Selecting a child relation only marks it loaded/visible; it does not
-	 * clear this level's default field selection (traversal-only intent),
-	 * matching {@see SelectQuery::select()}'s handling of bare RelationRefs.
-	 * Any scalar/value argument replaces this level's scalar projection.
+	 * Wrap one or more selection items to attach an alias (`->as()`), tags (`->tag()`), or metadata (`->meta()`).
 	 */
-	public function select(string|ValueExpressionInterface|AliasedExpression|StarExpression|self|ComputedNode|DeferredRef|ObjectSelection ...$expressions): self
+	public function selection(string|ValueExpressionInterface|AliasedExpression|StarExpression|self|DeferredRef|SelectionInterface ...$items): Selection
+	{
+		if ($items === []) {
+			throw RelationSelectionException::emptyRelationSelection($this->getPath());
+		}
+		if (! array_is_list($items)) {
+			throw new InvalidArgumentException('Named selection overrides are not supported; use $relation->selection(...)->as(...).');
+		}
+
+		return new Selection($this, $items);
+	}
+
+	/**
+	 * Append selections to this relation level, clearing its default star on
+	 * the first explicit non-bare-relation request — matching {@see SelectQuery::select()}.
+	 */
+	public function select(string|ValueExpressionInterface|AliasedExpression|StarExpression|self|DeferredRef|SelectionInterface|Selection ...$expressions): self
+	{
+		return $this->applySelectionRequest($expressions, replace: false);
+	}
+
+	/**
+	 * Replace this relation level's authored selections while preserving its
+	 * filters, ordering, pagination, load strategy, and child relation constraints.
+	 */
+	public function reselect(string|ValueExpressionInterface|AliasedExpression|StarExpression|self|DeferredRef|SelectionInterface|Selection ...$expressions): self
+	{
+		return $this->applySelectionRequest($expressions, replace: true);
+	}
+
+	/**
+	 * @param array<array-key, string|ValueExpressionInterface|AliasedExpression|StarExpression|self|DeferredRef|SelectionInterface|Selection> $expressions
+	 */
+	private function applySelectionRequest(array $expressions, bool $replace): self
 	{
 		$this->assertSelectable();
 
 		if ($expressions === []) {
 			throw RelationSelectionException::emptyRelationSelection($this->getPath());
 		}
+		if (! array_is_list($expressions)) {
+			throw new InvalidArgumentException('Named selection overrides are not supported; use $relation->selection(...)->as(...).');
+		}
 
-		$normalized = $this->normalizeSelectExpressions($expressions);
+		[$batches, $bareRelations, $hasExplicitRequest] = $this->selectionBatches($expressions);
+		$this->selections->applyBatches(
+			$batches,
+			replace: $replace,
+			clearDefault: $hasExplicitRequest,
+		);
 
-		if ($normalized !== []) {
-			[$tags, $meta] = $this->resolveActiveSelectionContext();
-			$this->selections->clear();
-			$this->selections->addAll($normalized, $tags, $meta);
+		foreach ($bareRelations as $relation) {
+			if (! $relation->isSelected()) {
+				$relation->load();
+			}
 		}
 
 		$this->markSelected();
@@ -456,115 +489,94 @@ final class RelationRef implements QuerySourceInterface
 	}
 
 	/**
-	 * @param BackedEnum|string|list<BackedEnum|string>|TagSet $tags
+	 * @param list<ValueExpressionInterface|AliasedExpression|StarExpression|DeferredRef|ValueNodeInterface|AbstractRelationNode> $items
+	 * @param list<self> $bareRelations
 	 */
-	public function selectTagged(
-		BackedEnum|string|array|TagSet $tags,
-		string|ValueExpressionInterface|AliasedExpression|StarExpression|self|ComputedNode|DeferredRef|ObjectSelection ...$expressions,
-	): self {
-		$this->assertSelectable();
+	private function expandSelectionItem(
+		string|ValueExpressionInterface|AliasedExpression|StarExpression|self|SelectQuery|DeferredRef|SelectionInterface $expression,
+		?string $alias,
+		bool $allowBareRelation,
+		array &$items,
+		array &$bareRelations,
+		bool &$hasExplicitRequest,
+	): void {
+		if ($expression instanceof SelectQuery) {
+			throw new InvalidArgumentException('Subqueries cannot be selected directly on a relation wrapper.');
+		}
+		if (is_string($expression)) {
+			if (trim($expression) === '' || in_array('', explode('.', $expression), true)) {
+				throw RelationSelectionException::invalidRelationFieldName($this->getPath(), $expression);
+			}
+			$name = $expression;
 
-		if ($expressions === []) {
-			throw RelationSelectionException::emptyRelationSelection($this->getPath());
+			try {
+				$expression = $this->resolvePath($name);
+			} catch (UnknownQueryMemberException) {
+				throw RelationSelectionException::unknownRelationField($this->getPath(), $name);
+			}
+			if ($expression instanceof FieldRef && $expression->getSource() !== $this && $alias === null) {
+				$expression = AliasedExpression::label($expression, $name);
+			}
 		}
 
-		$normalized = $this->normalizeSelectExpressions($expressions);
+		if ($expression instanceof self) {
+			if (! $allowBareRelation) {
+				throw new InvalidArgumentException('Bare relation references cannot be aliased or tagged with selection(); use a RelationSelection or SelectionInterface.');
+			}
+			if ($expression->getQuery() !== $this->query) {
+				throw RelationSelectionException::foreignQueryRelation($expression, $this->query);
+			}
+			$bareRelations[] = $expression;
 
-		if ($normalized !== []) {
-			$this->withSelectionTags($tags, function () use ($normalized): void {
-				[$resolvedTags, $meta] = $this->resolveActiveSelectionContext();
-				$this->selections->clearDefault();
-				$this->selections->addAll($normalized, $resolvedTags, $meta);
-			});
+			return;
 		}
 
-		$this->markSelected();
+		$hasExplicitRequest = true;
 
-		return $this;
-	}
+		if ($expression instanceof SelectionInterface) {
+			array_push($items, ...SchemaQueryBuilder::compileSelection($this, $expression, $alias));
 
-	/**
-	 * @param list<string|ValueExpressionInterface|AliasedExpression|StarExpression|self|ComputedNode|DeferredRef|ObjectSelection> $expressions
-	 * @return list<ValueExpressionInterface|AliasedExpression|StarExpression|ComputedNode|DeferredRef|ObjectSelection>
-	 */
-	private function normalizeSelectExpressions(array $expressions): array
-	{
-		$normalized = [];
-		$seenOwnFields = [];
+			return;
+		}
 
-		foreach ($expressions as $expression) {
-			if (is_string($expression)) {
-				if (trim($expression) === '' || in_array('', explode('.', $expression), true)) {
-					throw RelationSelectionException::invalidRelationFieldName($this->getPath(), $expression);
-				}
-				$name = $expression;
-
-				try {
-					$expression = $this->resolvePath($name);
-				} catch (UnknownQueryMemberException) {
-					throw RelationSelectionException::unknownRelationField($this->getPath(), $name);
-				}
-				if ($expression instanceof FieldRef && $expression->getSource() !== $this) {
-					$expression = AliasedExpression::label($expression, $name);
-				}
-			}
-			if ($expression instanceof self) {
-				if ($expression->getQuery() !== $this->query) {
-					throw RelationSelectionException::foreignQueryRelation($expression, $this->query);
-				}
-
-				if (! $expression->isSelected()) {
-					$expression->load();
-				}
-
-				continue;
-			}
-
-			if ($expression instanceof DeferredRef && $expression->getSource() !== $this) {
+		if ($expression instanceof DeferredRef) {
+			if ($expression->getSource() !== $this) {
 				throw RelationSelectionException::invalidRelationFieldReference($this->getPath(), $expression->getSelectionKey());
 			}
-			if ($expression instanceof ProjectionSelection || $expression instanceof DeferredRef) {
-				$normalized[] = $expression;
-
-				continue;
+			if ($alias !== null) {
+				throw new RelationLoaderException("Dynamic relation '{$this->getName()}' does not support aliased field paths.");
 			}
+			$items[] = $expression;
 
-			$fieldRef = match (true) {
-				$expression instanceof FieldRef => $expression,
-				$expression instanceof AliasedExpression && $expression->getExpression() instanceof FieldRef => $expression->getExpression(),
-				default => null,
-			};
-			if ($fieldRef !== null) {
-				$source = $fieldRef->getSource();
-				if ($source !== $this && ! ($source instanceof self && $source->isUnder($this))) {
-					throw RelationSelectionException::invalidRelationFieldReference(
-						$this->getPath(),
-						implode('.', $fieldRef->getPath()),
-					);
-				}
-			}
-
-			$item = $this->normalizeSelectExpression($expression);
-
-			if (
-				$item instanceof AliasedExpression
-				&& $item->getExpression() instanceof FieldRef
-				&& $item->getExpression()->getSource() === $this
-				&& $item->getExpression()->getField()->getName() === $item->getAlias()
-			) {
-				$fieldName = $item->getExpression()->getField()->getName();
-
-				if (isset($seenOwnFields[$fieldName])) {
-					continue;
-				}
-
-				$seenOwnFields[$fieldName] = true;
-			}
-
-			$normalized[] = $item;
+			return;
 		}
 
-		return $normalized;
+		$fieldRef = match (true) {
+			$expression instanceof FieldRef => $expression,
+			$expression instanceof AliasedExpression && $expression->getExpression() instanceof FieldRef => $expression->getExpression(),
+			default => null,
+		};
+		if ($fieldRef !== null) {
+			$source = $fieldRef->getSource();
+			if ($source !== $this && ! ($source instanceof self && $source->isUnder($this))) {
+				throw RelationSelectionException::invalidRelationFieldReference(
+					$this->getPath(),
+					implode('.', $fieldRef->getPath()),
+				);
+			}
+		}
+
+		if ($alias !== null) {
+			if ($expression instanceof AliasedExpression) {
+				throw new InvalidArgumentException('Selection is already aliased.');
+			}
+			if ($expression instanceof StarExpression) {
+				throw new InvalidArgumentException('Star selections cannot be aliased.');
+			}
+			$expression = $expression->as($alias);
+		}
+
+		$items[] = $this->normalizeSelectExpression($expression);
 	}
 
 	public function load(): self

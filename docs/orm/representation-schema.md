@@ -26,11 +26,64 @@ RepresentationSchema
 
 A schema level describes the object being presented. Its sources start at the record that identifies one item. In a direct relation these are the same record. For `orders.products`, the first link reaches `order_items` and the next reaches the product. The output still contains only `products[]`. See [order item fields](../query/relation-loading.md#order-item-fields).
 
-### Computed nodes
+### Composable selections and computed values
 
 `getNodes()` exposes the ordered children. Queries and DTOs compile and seal each level, including relations that use default fields. When a newly added child supplies extra declared fields, tracking extends a separate copy and preserves its groups and computations. Reopening the schema preserves the nodes. Passing children to the constructor seals the entire tree. The one-argument constructor stays mutable for incremental assembly until sealed.
 
-Pass an immutable implementation of `ON\Data\Schema\ComputedNode` to `select()` at the root or on a relation. Its `getPath()` names the output, `inputs()` lists logical fields on the current record and `evaluate(array $values)` receives only those inputs in canonical PHP. The read operation checks permissions for every input. Inputs stay private unless selected separately. Computed values are read-only and evaluated during assembly, so SQL ordering, filtering and streaming cannot refer to them.
+Application projections implement `ON\Data\Schema\SelectionInterface`:
+
+```php
+interface SelectionInterface
+{
+    /** @return list<RepresentationNodeInterface> */
+    public function compile(SelectionContext $context): array;
+}
+```
+
+`SelectionContext` exposes `collection()`, `field($source, as: ...)`, `object($name, $children)`, `relation($relation, $children, as: ...)`, and `computed($computed)` scoped to the active collection, relation origin, group prefix, and optional caller alias. Every emitted node is verified against collection definitions to enforce provenance, permissions, and collision rules.
+
+For PHP computed values, extend `abstract readonly class ON\Data\Schema\Computed` (which implements `SelectionInterface` via `$context->computed($this)`). Declare `name()`, `inputs()` (a list of logical field specs or a map of evaluator keys to logical field specs, including exposed relation fields and flat to-one paths), and `get(array $values): mixed`. All inputs are fetched privately and authorized before evaluation; inputs are never exposed publicly unless selected separately.
+
+When calling `Session::load()` with a DTO that already contains a writable computed value, supply every input in that confirmed row. An incomplete row fails atomically, even if the session has seen the missing field before. Use `adopt()` to establish a baseline from the DTO itself. A grouped writable computation can supply an update identity just like a top-level one.
+
+To make a computed value writable, define a public `set(mixed $value): array` method on the concrete `Computed` subclass returning logical field assignments (and optionally override `outputs()`, which defaults to `array_values($this->inputs())`). `set()` presence and signature are validated once at compilation time. During `Session::flush()`, ORM compares values using structural baselines (detecting both equal object replacements and in-place mutations), invokes `set()` for changed computed properties so stale values never clobber sibling field edits, emits changed-only logical assignments, validates declared outputs, writability, write permissions, and conflicts before storage conversion, and publishes confirmed values after commit while preserving late local edits.
+
+On attachment with unconfirmed output fields (for example, adoption), the ORM calls `set()` once to remember the initial assignments. With confirmed outputs, an untouched value needs no setter call.
+
+Managed computed values use structural equality for scalars, enums, arrays, ordinary objects whose state lives in properties, and native dates including their timezone. A shared child is compared by value. Resources, opaque internal objects, cycles and trees beyond depth 32 or 4,096 values fail with the computed path. Detached reads need no baseline.
+
+Keep `get()` pure and return fresh mutable results. Each contextual `Record::get()` evaluates the getter using that occurrence's confirmed inputs, without querying the database. Managed inputs can include scalars, enums, arrays, native dates, `stdClass` and deeply immutable readonly objects. Mutable application objects as inputs require conversion to one of these forms first.
+
+```php
+final readonly class Total extends Computed
+{
+    public function name(): string
+    {
+        return 'total';
+    }
+
+    public function inputs(): array
+    {
+        return ['amount', 'currency'];
+    }
+
+    public function get(array $values): Money
+    {
+        return new Money($values['amount'], $values['currency']);
+    }
+
+    public function set(Money $money): array
+    {
+        return ['amount' => $money->amount, 'currency' => $money->currency];
+    }
+}
+```
+
+Keep `get()` and `set()` pure. When attaching an object without confirmed output values, such as during adoption, the session calls `set()` once to snapshot the original logical assignments. That snapshot lets the session detect edits inside nested mutable objects without treating adopted values as database facts.
+
+A managed query retains the identity of flat sources used by a computation even when it selects no public field on that source. For example, a setter for `['author.name']` can update the matched author through that path. A missing author provides no identity for a write.
+
+Read-only `Computed` classes (without `set()`) remain read-only presentation values. Detached `iterate()` evaluates PHP computations once per consumed row. SQL ordering, filtering and derived query columns cannot refer to PHP outputs.
 
 ### Named nodes
 
@@ -57,7 +110,7 @@ $products->manufacturer->select('name');
 
 A field definition can also be passed directly in a child map. The compiler checks that it belongs to the expected source. Named arrays select a relation of either cardinality. For a row-dependent destination use a list of logical paths such as `'subject' => ['author.name']`. Those selections are read-only and resolve for each encountered destination.
 
-Use `new ObjectSelection('line', 'name', units: 'quantity')` to group fields from both records. The group's `children['units']` is the same node as `getField('line.units')`. A dotted output alias such as `as('line.units')` compiles directly into the same `ObjectNode` structure (all record-level value nodes implement `ValueNode`). Presentation groups cannot use the name of a declared relation or registered relation alias at the same level. The field remains addressable by its full path in the schema, and reopening a schema rebuilds the query from the semantic node tree without depending on the original selection syntax.
+Use `new ObjectSelection('line', 'name', units: 'quantity')` to group fields from both records. The group's `children['units']` is the same node as `getField('line.units')`. A dotted output alias such as `as('line.units')` compiles directly into the same `ObjectNode` structure (all record-level value nodes implement `ValueNodeInterface`, which extends `RepresentationNodeInterface`). Presentation groups cannot nest relations or use the name of a declared relation or registered relation alias at the same level. The field remains addressable by its full path in the schema, and reopening a schema rebuilds the query from the semantic node tree without depending on the original selection syntax.
 
 ### How an item refers to two records
 
@@ -79,7 +132,7 @@ Two rows with different slots for product 10 yield two objects even if the query
 
 ### Inside the schema
 
-Use logical names or field definitions for fields. `RelationSelection` and `ObjectSelection` describe explicit relation and group requests. `getNodes()` returns selected children in presentation order. Selecting only `products.name` leaves just `name` in the child tree. `getBindings()` also indexes grouped descendants and implicit identity fields used for tracking. Query assembly, synchronization and reconciliation share the segments in `getGroupedPaths()`. `ComputedNode` can serve in both places because its implementation already supplies the calculation and its inputs.
+Use logical names or field definitions for fields. `RelationSelection`, `ObjectSelection`, `Computed`, and custom `SelectionInterface` classes describe composable projection requests compiled into concrete engine nodes (`FieldNode`, `ComputedNode`, `ObjectNode`, `RelationNode`, `DeferredRelationNode`). `getNodes()` returns selected children in presentation order. Selecting only `products.name` leaves just `name` in the child tree. `getBindings()` also indexes grouped descendants and implicit identity fields used for tracking. Query assembly, synchronization and reconciliation share the segments in `getGroupedPaths()`.
 
 ### Rules
 
@@ -167,10 +220,13 @@ In `orders.products`, the product source answers `isRepresented()`. A manufactur
 
 ## Query projections
 
-### Create a schema with `SelectQuery::projection()`
+### Create a schema with `SelectQuery::getRepresentationSchema()`
+
+`SelectQuery::getRepresentationSchema()` compiles and returns the query's resolved `RepresentationSchema` without executing any SQL:
 
 - FieldRefs → Public field schemas (aliases as paths; flats get `sourcePath`)  
 - Aliased non-field selections → expression schemas  
+- Composable selections (`SelectionInterface`, `Computed`, `ObjectSelection`, `RelationSelection`) → resolved `FieldNode`, `ComputedNode`, `ObjectNode`, and relation contributions
 - Relation selections → relation schemas with recursive children or a deferred destination selection
 - Missing PKs for each source → Implicit field schemas  
 - Star/default → expand to Public fields  
@@ -186,12 +242,12 @@ The sealed projection supplies the initial selection. Each query owns its editab
 ```php
 $first = $runtime->query($schema);
 $second = $runtime->query($schema);
-$first->posts->select('title', 'published');
+$first->posts->reselect('title', 'published');
 ```
 
-Only `$first` changes. Repeated `projection()` calls can return the same sealed instance.
+Only `$first` changes. Repeated `getRepresentationSchema()` calls can return the same sealed instance.
 
-Every execution checks the current read permissions and scopes. Explicit relation `where`, `limit` and `offset` require the original query template because the shape omits those constraints. Compiled relation aliases reopen under the same output names. Custom write or missing-value rules that a query cannot express still prevent reopening. Calling `projection()` describes both read-only and writable shapes. Check `$schema->assertWritable()` when you need write eligibility. Query aliases of relations, row-dependent destinations, duplicate mappings of the same relation definition on one level, and children promoted through `hidden()` remain read-only (a single manually renamed relation on a schema remains writable). Promotion removes the owner from the output, so a write cannot identify the parent whose relation would change.
+Every execution checks the current read permissions and scopes. Explicit relation `where`, `limit` and `offset` require the original query template because the shape omits those constraints. Compiled relation aliases reopen under the same output names. Custom write or missing-value rules that a query cannot express still prevent reopening. Calling `getRepresentationSchema()` describes both read-only and writable shapes. Check `$schema->assertWritable()` when you need write eligibility. Query aliases of relations, row-dependent destinations, duplicate mappings of the same relation definition on one level, and children promoted through `hidden()` remain read-only (a single manually renamed relation on a schema remains writable). Promotion removes the owner from the output, so a write cannot identify the parent whose relation would change.
 
 ### `forPrimaryKey()`
 

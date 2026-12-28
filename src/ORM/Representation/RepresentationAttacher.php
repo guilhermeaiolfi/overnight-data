@@ -19,6 +19,8 @@ use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Mapper\PropertySnapshot;
 use ON\Data\ORM\Write\EntityRef;
 use ON\Data\ORM\Write\WriteIntent;
+use ON\Data\Query\Result\ConfirmedComputation;
+use ON\Data\Query\Result\ResultContext;
 use function ON\Data\Record\fieldValuesEqual;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
@@ -31,12 +33,12 @@ use function sprintf;
 use WeakMap;
 
 /** Single attachment mechanism for writable queries, adoption, manual loads, and post-commit creations. */
-final readonly class ProjectionAttacher
+final readonly class RepresentationAttacher
 {
 	/** @param Closure(CollectionInterface): CollectionInterface $bindCollection */
 	public function __construct(
 		private RecordStore $records,
-		private ProjectionTracker $tracker,
+		private RepresentationTracker $tracker,
 		private ConversionGateway $gateway,
 		private Closure $bindCollection,
 	) {
@@ -76,8 +78,9 @@ final readonly class ProjectionAttacher
 		?PropertySnapshot $reader = null,
 	): TrackedRepresentation {
 		$key = $schema->getRepresentedSourceKey();
-		$properties = ($reader ?? new PropertySnapshot($this->gateway))->read($dto, $schema->getGroupedFieldPaths());
+		$properties = ($reader ?? new PropertySnapshot($this->gateway))->read($dto, $schema->getGroupedValuePaths());
 		$fieldBindings = [];
+		$computedValues = [];
 		if ($confirmedRow !== []) {
 			// A manually supplied DTO can already contain edits relative to this confirmed row.
 			foreach ($schema->fieldBindings() as $path => [$source, $field]) {
@@ -86,9 +89,32 @@ final readonly class ProjectionAttacher
 					$fieldBindings[$path] = [$source, $field];
 				}
 			}
+			foreach ($schema->getComputedNodes() as $computed) {
+				$inputs = [];
+				$missing = [];
+				foreach ($computed->getInputs() as $inputName => $inputField) {
+					$fieldName = $inputField->getFieldName();
+					if ($inputField->getSourcePathKey() !== $key || ! array_key_exists($fieldName, $confirmedRow)) {
+						$missing[] = $inputName;
+
+						continue;
+					}
+					$inputs[$inputName] = $confirmedRow[$fieldName];
+				}
+				$path = $computed->getPath();
+				if ($missing !== []) {
+					if ($computed->isWritable() && array_key_exists($path, $properties)) {
+						throw new InvalidArgumentException("Missing confirmed inputs for '{$path}': " . implode(', ', $missing) . '.');
+					}
+
+					continue;
+				}
+				$computedValues[$path] = new ConfirmedComputation($computed, $inputs);
+				$properties[$path] = $computedValues[$path]->value();
+			}
 		}
 
-		return $this->tracker->attach($dto, $schema, [$key => $record], $properties, $fieldBindings);
+		return $this->tracker->attach($dto, $schema, [$key => $record], $properties, $fieldBindings, $computedValues);
 	}
 
 	/** @param WeakMap<object, array{Record, object}>|null $bindings */
@@ -100,17 +126,19 @@ final readonly class ProjectionAttacher
 		?Key $explicitRootKey = null,
 	): TrackedRepresentation {
 		$existing = $this->tracker->trackedOf($dto);
-		$properties = $reader->read($dto, $schema->getGroupedFieldPaths());
-		$entry = $bindings !== null ? $this->consumeBinding($dto, $schema, $bindings, $existing) : [];
-		$sources = $bindings !== null
-			? $entry['sources']
-			: $this->adoptedSources($schema, $properties, $explicitRootKey, $existing);
+		$properties = $reader->read($dto, $schema->getGroupedValuePaths());
+		$entry = null;
+		if ($bindings !== null) {
+			[$sources, $entry] = $this->consumeBinding($dto, $schema, $bindings, $existing);
+		} else {
+			$sources = $this->adoptedSources($schema, $properties, $explicitRootKey, $existing);
+		}
 		if ($existing !== null) {
 			return $existing;
 		}
 
 		// Register before descending so a shared or cyclic object has one baseline.
-		$tracked = $this->tracker->attach($dto, $schema, $sources, $properties, $entry['fields'] ?? null, $entry['values'] ?? []);
+		$tracked = $this->tracker->attach($dto, $schema, $sources, $properties, $entry?->fields(), $entry?->values() ?? []);
 		foreach ($schema->getRelations() as $relation) {
 			$path = $relation->getPath();
 			if (! $relation->isVisible() || ! array_key_exists($path, $properties)) {
@@ -124,7 +152,7 @@ final readonly class ProjectionAttacher
 				throw new RuntimeException("To-many relation '{$path}' must be an array or null.");
 			}
 
-			$selection = $entry['relations'][$path] ?? [];
+			$selection = $entry?->relation($path) ?? [];
 			if ($bindings !== null) {
 				$this->validateMembers($path, $items, $selection, $bindings);
 			}
@@ -162,21 +190,22 @@ final readonly class ProjectionAttacher
 
 	/**
 	 * @param WeakMap<object, array{Record, object}> $bindings
-	 * @return array<string, mixed>
+	 * @return array{array<int|string, Record>, ResultContext}
 	 */
 	private function consumeBinding(object $dto, RepresentationSchema $schema, WeakMap $bindings, ?TrackedRepresentation $existing): array
 	{
 		[$start, $context] = $bindings[$dto] ?? throw new RuntimeException('Writable result requires a mapped object binding.');
 		unset($bindings[$dto]);
-		$entry = $start->context($context)
-			?? throw new RuntimeException("Writable result for '{$schema->getCollectionName()}' has no bound execution context.");
+		$entry = $start->context($context);
+		if (! $entry instanceof ResultContext) {
+			throw new RuntimeException("Writable result for '{$schema->getCollectionName()}' has no bound execution context.");
+		}
 
 		$sources = [];
 		foreach ($schema->getSources() as $source) {
 			$key = $source->getPathKey();
-			$record = $entry['sources'][$key] ?? null;
-			if ($record !== null && (! $record instanceof Record
-				|| $record->collection !== $source->getCollection() || ! $record->hasKey()
+			$record = $entry->source($key);
+			if ($record !== null && ($record->collection !== $source->getCollection() || ! $record->hasKey()
 				|| ! $this->records->contains($record))) {
 				throw new RuntimeException("Writable source '{$key}' must identify a managed record of the selected collection.");
 			}
@@ -187,9 +216,8 @@ final readonly class ProjectionAttacher
 				$sources[$key] = $record;
 			}
 		}
-		$entry['sources'] = $sources;
 
-		return $entry;
+		return [$sources, $entry];
 	}
 
 	/**

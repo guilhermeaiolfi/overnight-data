@@ -27,7 +27,7 @@ if ($article !== null) {
 
 A `SqlRuntimeFactory` instance accepts `create($pdo)` or `connect($config)`. The static `SqlRuntimeFactory::fromDatabase($database)` delegates to `DataRuntime::fromDatabase()`. Reads and writes share the same ON\Database instance, conversion gateway, scopes, service resolver and request authorization. Calling `session()` creates a fresh `ORM\Persistence\Session` each time. Pass a registry to pin it immediately or let the first collection bind it. Reuse that session for all editable projections in one unit of work. Choose the actor first. `forUser(null)` enforces guest permissions, while the base runtime is trusted.
 
-The [built-in behaviors](../behaviors.md) register session hooks. Use `WriteBehavior` for custom write hooks. Disabling behaviors can remove tenant and ownership checks.
+The [built-in behaviors](../behaviors.md) register session hooks. Use `WriteBehaviorInterface` for custom write hooks. Disabling behaviors can remove tenant and ownership checks.
 
 ### Record identity
 
@@ -53,7 +53,7 @@ Given a collection with `field('firstName', 'string')->column('first_name')`, us
 ~~~php
 $users = $session->query($collection);
 $users->select($users->id, $users->firstName->as('givenName'));
-$schema = $users->projection();
+$schema = $users->getRepresentationSchema();
 
 $user = $users->to(stdClass::class)->writable($session)->fetchOne(7);
 $user->givenName = 'Grace';
@@ -226,7 +226,7 @@ A transfer requires permission to update the child. Removing an exclusive child 
 Use the [relation metadata keys](../definition-extension-guide.md#relation-loaders-and-planners) to override a handler. Query and ORM share the registry owned by the relation's collection.
 
 - `Session::query()` and `Session::loadRelation()` use the same `ON\Data\Query\Relation\Loader\LoaderInterface` and session service resolver. A standalone query without a resolver constructs loaders without arguments. The [session tests](../../tests/ORM/Relation/SessionRelationMetadataTest.php) cover custom factories, explicit loads, copies and related queries.
-- `Session::navigate()` and reconciliation use the same read-only record index. A loader implementing `MatchesByKey` permits navigation through `RelationPath::navigationPath()` without constructing a service. A single unrestricted link also permits inverse inference. For a custom rule, implement `ON\Data\Record\RecordNavigator` on the loader. The session resolves it through the same services and passes a `RecordIndexInterface`. Navigation must use confirmed records only and must issue no SQL. A custom navigator alone grants no inverse inference. Without either guarantee navigation returns unknown coverage.
+- `Session::navigate()` and reconciliation use the same read-only record index. A loader implementing `MatchesByKeyInterface` permits navigation through `RelationPath::navigationPath()` without constructing a service. A single unrestricted link also permits inverse inference. For a custom rule, implement `ON\Data\Record\RecordNavigatorInterface` on the loader. The session resolves it through the same services and passes a `RecordIndexInterface`. Navigation must use confirmed records only and must issue no SQL. A custom navigator alone grants no inverse inference. Without either guarantee navigation returns unknown coverage.
 - Register custom planners with `ON\Data\ORM\Relation\Planning\RelationPlannerInterface`. The existing metadata keys select this planner for all sessions.
 - Call `Attempt::upsertInsert()` when you need the record. Use `Attempt::upsertInsertCommand()` when you need to attach dependencies or contributions to the write. It returns the new or reused command, or `null` when the link already exists and needs no changes. Both methods match complete declared unique keys. Two references to the same pending record and field match before the key is generated. A missing or null key component alone cannot establish identity.
 

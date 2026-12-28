@@ -81,9 +81,9 @@ final class SelectExecutionTest extends TestCase
 	{
 		$query = $this->runtime()->query($this->registry->getCollection('posts'));
 		$query->select($query->authorId->as('writer.code'));
-		self::assertFalse($query->projection()->hasRelation('writer'));
+		self::assertFalse($query->getRepresentationSchema()->hasRelation('writer'));
 		$writer = $query->relation('author', 'writer');
-		self::assertTrue($query->projection()->hasRelation('writer'));
+		self::assertTrue($query->getRepresentationSchema()->hasRelation('writer'));
 		$query->select($writer->manager->name->as('writer.manager.display'));
 		self::assertSame(['writer' => ['code' => 1, 'manager' => ['display' => 'GRACE']]], $query->fetchOne(10));
 	}
@@ -102,7 +102,7 @@ final class SelectExecutionTest extends TestCase
 		$expected = ['info' => ['post' => ['id' => 10], 'active' => true]];
 		self::assertSame([$expected], iterator_to_array($query->iterate(), false));
 		self::assertSame($expected, $query->fetchOne());
-		self::assertSame($expected, $this->runtime()->query($query->projection())->fetchOne(10));
+		self::assertSame($expected, $this->runtime()->query($query->getRepresentationSchema())->fetchOne(10));
 	}
 
 	// SQL-005: a scope can introduce a join and must run once per translation.
@@ -250,7 +250,7 @@ final class SelectExecutionTest extends TestCase
 
 		$this->expectException(InvalidArgumentException::class);
 		$this->expectExceptionMessage('original manual join');
-		$this->runtime()->query($query->projection());
+		$this->runtime()->query($query->getRepresentationSchema());
 	}
 
 	public function testRelatedAndManualJoinedStarsFollowThePublicProjection(): void

@@ -16,7 +16,7 @@ use ON\Data\Schema\Exception\InvalidSchemaException;
  * does not depend on Query. Query compile stores a value expression and its
  * originating query level so reopening (`query($schema)`) can rebind references.
  */
-final class ExpressionNode implements ValueNode
+final class ExpressionNode implements ValueNodeInterface
 {
 	public function __construct(
 		private string $path,
@@ -41,6 +41,17 @@ final class ExpressionNode implements ValueNode
 	public function getOriginSource(): ?object
 	{
 		return $this->originSource;
+	}
+
+	public function isPublic(): bool
+	{
+		return true;
+	}
+
+	/** @return iterable<FieldNode> */
+	public function inputFields(): iterable
+	{
+		return [];
 	}
 
 	public function isWritable(): bool

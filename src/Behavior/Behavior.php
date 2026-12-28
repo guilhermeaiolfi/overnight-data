@@ -15,7 +15,7 @@ use UnitEnum;
 
 /**
  * Collection-scoped behavior participating in schema definition, query scoping,
- * and read middleware. Implement WriteBehavior to register persistence hooks.
+ * and read middleware. Implement WriteBehaviorInterface to register persistence hooks.
  *
  * Avoid storing mutable per-operation state on shared handler instances; keep state on
  * the stack or bind a transient factory in your service resolver.

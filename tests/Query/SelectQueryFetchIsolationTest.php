@@ -15,8 +15,8 @@ use ON\Data\Query\Condition\ConditionTag;
 use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Relation\Load;
 use ON\Data\Query\Relation\Loader\AbstractLoader;
-use ON\Data\Query\Relation\Loader\MatchesByKey;
-use ON\Data\Query\Result\WritableQuerySession;
+use ON\Data\Query\Relation\Loader\MatchesByKeyInterface;
+use ON\Data\Query\Result\WritableQuerySessionInterface;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Record\RecordStore;
 use ON\Data\Schema\RepresentationSchema;
@@ -224,7 +224,7 @@ final class SelectQueryFetchIsolationTest extends TestCase
 	#[RequiresPhpExtension('pdo_sqlite')]
 	public function testWritablePreparationUsesTheExecutedQueryAndSharesSchemaWithAttachment(): void
 	{
-		$handler = new class () implements WritableQuerySession {
+		$handler = new class () implements WritableQuerySessionInterface {
 			public ?SelectQuery $prepared = null;
 			public ?RepresentationSchema $preparation = null;
 			public ?RepresentationSchema $attachedSchema = null;
@@ -238,7 +238,7 @@ final class SelectQueryFetchIsolationTest extends TestCase
 			{
 				$this->prepared = $query;
 
-				return $this->preparation = $query->projection();
+				return $this->preparation = $query->getRepresentationSchema();
 			}
 
 			public function attach(RepresentationSchema $schema, array $objects, WeakMap $bindings): void
@@ -310,7 +310,7 @@ final class SelectQueryFetchIsolationTest extends TestCase
 	}
 }
 
-final class JoinedPosts extends AbstractLoader implements MatchesByKey
+final class JoinedPosts extends AbstractLoader implements MatchesByKeyInterface
 {
 	public function fetch(Load $load): ?Closure
 	{

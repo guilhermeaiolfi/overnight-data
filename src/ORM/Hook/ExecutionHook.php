@@ -8,8 +8,8 @@ use Closure;
 use ON\Data\ORM\Execution\Outcome;
 use ON\Data\ORM\Planning\Command;
 
-/** @implements HookPoint<Closure(Outcome, AfterExecution): (Closure|null|void)> */
-enum ExecutionHook implements HookPoint
+/** @implements HookPointInterface<Closure(Outcome, AfterExecution): (Closure|null|void)> */
+enum ExecutionHook implements HookPointInterface
 {
 	/** Após execução de cada Command; pode agendar trabalho adicional via $after->schedule(). */
 	case After;
