@@ -8,6 +8,7 @@ use function array_combine;
 use function array_diff_key;
 use function array_filter;
 use function array_flip;
+use function array_intersect;
 use function array_key_exists;
 use function array_keys;
 use function array_replace;
@@ -78,6 +79,7 @@ final class Attempt
 	 *     |array{type: 'evict', record: Record, fields: array<string, mixed>, confirmed: array<string, mixed>}
 	 *     |array{type: 'invalidate_collection', col: CollectionInterface}
 	 *     |array{type: 'invalidate_slice', col: CollectionInterface, sliceCols: list<string>, sliceVals: list<int|string>}
+	 *     |array{type: 'invalidate_fields', col: CollectionInterface, fields: list<string>}
 	 *     |array{type: 'mark_coverage', col: CollectionInterface, sliceCols: list<string>, sliceVals: list<int|string>, coverage: RelationCoverage, refs: list<Record>}
 	 * >
 	 */
@@ -144,7 +146,7 @@ final class Attempt
 		return $removed;
 	}
 
-	/** @var list<array{collection: CollectionInterface, columns: list<string>, values: list<mixed>, coverage: RelationCoverage, after: list<Command>, effectStart: int}> */
+	/** @var list<array{collection: CollectionInterface, columns: list<string>, values: list<mixed>, coverage: RelationCoverage, after: list<Command>, effectStart: int, owner: ?Record}> */
 	private array $roundCoverageMarks = [];
 
 	/** @var array<int, bool> ChangeSet object IDs que já tiveram estratégia substituída */
@@ -384,6 +386,7 @@ final class Attempt
 		array $values,
 		RelationCoverage $coverage,
 		array $afterCommands = [],
+		?Record $owner = null,
 	): void {
 		$this->roundCoverageMarks[] = [
 			'collection' => $collection,
@@ -392,6 +395,7 @@ final class Attempt
 			'coverage' => $coverage,
 			'after' => $afterCommands,
 			'effectStart' => count($this->effects),
+			'owner' => $owner,
 		];
 	}
 
@@ -429,7 +433,7 @@ final class Attempt
 				}
 			}
 			$resolved = [];
-			$refs = [];
+			$refs = $mark['owner'] === null ? [] : [$this->canonical($mark['owner'])];
 			foreach ($mark['values'] as $v) {
 				if ($v instanceof ValueRef) {
 					$refs[] = $this->canonical($v->record);
@@ -469,22 +473,12 @@ final class Attempt
 		$this->roundCoverageMarks = $remaining;
 	}
 
-	/** @internal @return list<list<string>> */
-	public function stagedCoverageFieldsOf(CollectionInterface $collection): array
+	/** @internal @param list<string> $fields */
+	public function invalidateFields(CollectionInterface $collection, array $fields): void
 	{
-		$specs = [];
-		foreach ($this->effects as $effect) {
-			if ($effect['type'] === 'mark_coverage' && $effect['col'] === $collection) {
-				$specs[specKey($effect['sliceCols'])] = $effect['sliceCols'];
-			}
+		if ($fields !== []) {
+			$this->effects[] = ['type' => 'invalidate_fields', 'col' => $collection, 'fields' => $fields];
 		}
-		foreach ($this->roundCoverageMarks as $mark) {
-			if ($mark['collection'] === $collection) {
-				$specs[specKey($mark['columns'])] = $mark['columns'];
-			}
-		}
-
-		return array_values($specs);
 	}
 
 	/**
@@ -1022,6 +1016,9 @@ final class Attempt
 		$this->roundCoverageMarks = array_values(array_filter(
 			$this->roundCoverageMarks,
 			function (array $mark) use ($target): bool {
+				if ($mark['owner'] !== null && $this->canonical($mark['owner']) === $target) {
+					return false;
+				}
 				foreach ($mark['values'] as $v) {
 					if ($v instanceof ValueRef && $this->canonical($v->record) === $target) {
 						return false;
@@ -1045,7 +1042,7 @@ final class Attempt
 		$this->effects[] = ['type' => 'invalidate_slice', 'col' => $collection, 'sliceCols' => $columns, 'sliceVals' => $values];
 	}
 
-	/** @internal @return list<array{type: 'ingest', record: Record, values: array<string, mixed>}|array{type: 'remove', record: Record}|array{type: 'evict', record: Record, fields: array<string, mixed>, confirmed: array<string, mixed>}|array{type: 'invalidate_collection', col: CollectionInterface}|array{type: 'invalidate_slice', col: CollectionInterface, sliceCols: list<string>, sliceVals: list<int|string>}|array{type: 'mark_coverage', col: CollectionInterface, sliceCols: list<string>, sliceVals: list<int|string>, coverage: RelationCoverage, refs: list<Record>}> */
+	/** @internal @return list<array{type: 'ingest', record: Record, values: array<string, mixed>}|array{type: 'remove', record: Record}|array{type: 'evict', record: Record, fields: array<string, mixed>, confirmed: array<string, mixed>}|array{type: 'invalidate_collection', col: CollectionInterface}|array{type: 'invalidate_slice', col: CollectionInterface, sliceCols: list<string>, sliceVals: list<int|string>}|array{type: 'invalidate_fields', col: CollectionInterface, fields: list<string>}|array{type: 'mark_coverage', col: CollectionInterface, sliceCols: list<string>, sliceVals: list<int|string>, coverage: RelationCoverage, refs: list<Record>}> */
 	public function stagedEffects(): array
 	{
 		return $this->effects;
@@ -1178,6 +1175,9 @@ final class Attempt
 		$override = null;
 		foreach ($this->effects as $effect) {
 			if ($effect['type'] === 'invalidate_collection' && $effect['col'] === $collection) {
+				$override = RelationCoverage::Unknown;
+			} elseif ($effect['type'] === 'invalidate_fields' && $effect['col'] === $collection
+				&& array_intersect($fields, $effect['fields']) !== []) {
 				$override = RelationCoverage::Unknown;
 			} elseif ($effect['type'] === 'invalidate_slice' && $effect['col'] === $collection
 				&& specKey($effect['sliceCols']) === $spec

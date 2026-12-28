@@ -97,7 +97,7 @@ final class RecordPublication
 		array $confirmedRows,
 		WriteReadback $readback,
 	): void {
-		$this->invalidateUpdatedIndexes($collection, $updatedFields);
+		$this->attempt->invalidateFields($collection, $updatedFields);
 
 		if ($matched === [] && $unidentifiable === []) {
 			return;
@@ -152,7 +152,7 @@ final class RecordPublication
 	): void {
 		$removal = $command->logicalOperation === ChangeOperation::Delete;
 		if (! $removal) {
-			$this->invalidateUpdatedIndexes($command->collection(), $updatedFields);
+			$this->attempt->invalidateFields($command->collection(), $updatedFields);
 		}
 		if ($candidates === []) {
 			return;
@@ -189,26 +189,6 @@ final class RecordPublication
 				foreach ($records as $record) {
 					$this->attempt->stageRemoval($record, 'evict');
 				}
-			}
-		}
-	}
-
-	/** @param list<string> $updatedFields */
-	private function invalidateUpdatedIndexes(CollectionInterface $collection, array $updatedFields): void
-	{
-		if ($updatedFields === []) {
-			return;
-		}
-		if ($this->memory === null) {
-			$this->attempt->invalidateCollection($collection);
-
-			return;
-		}
-		foreach ([...$this->memory->indexedFieldsOf($collection), ...$this->attempt->stagedCoverageFieldsOf($collection)] as $indexedFields) {
-			if (array_intersect($indexedFields, $updatedFields) !== []) {
-				$this->attempt->invalidateCollection($collection);
-
-				break;
 			}
 		}
 	}
@@ -294,6 +274,17 @@ final class RecordPublication
 					$tuple = extractKeyTuple($indexedFields, $item['confirmed']);
 					if ($tuple !== null && $memory->coverage($rec->collection, $indexedFields, $tuple) === RelationCoverage::Full) {
 						$memory->markCoverage($rec->collection, $indexedFields, $tuple, RelationCoverage::Unknown);
+					}
+				}
+
+				continue;
+			}
+			if ($item['type'] === 'invalidate_fields') {
+				foreach ($memory->indexedFieldsOf($item['col']) as $indexedFields) {
+					if (array_intersect($indexedFields, $item['fields']) !== []) {
+						$memory->invalidateCollection($item['col']);
+
+						break;
 					}
 				}
 

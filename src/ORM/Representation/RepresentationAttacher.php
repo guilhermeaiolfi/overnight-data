@@ -129,7 +129,15 @@ final readonly class RepresentationAttacher
 					}
 					if ($next->schema->hasPath($path)) {
 						$existingNode = $existingBindings[$path] ?? null;
-						if (! $existingNode instanceof FieldNode || $existingNode->getSourcePathKey() !== $rootKey || $existingNode->getFieldName() !== $field) {
+						$incomingNode = $schema->hasField($path) ? $schema->getField($path) : null;
+						$compatible = $existingNode instanceof FieldNode && $incomingNode !== null && (
+							$existingNode->sameBinding($incomingNode)
+							|| ($existingNode->isImplicit()
+								&& $existingNode->getCollection() === $incomingNode->getCollection()
+								&& $existingNode->getFieldName() === $incomingNode->getFieldName()
+								&& $existingNode->getSourcePath() === $incomingNode->getSourcePath())
+						);
+						if (! $compatible) {
 							throw new InvalidArgumentException("Conflicting projection binding for path '{$path}' on '{$record->collection->getName()}'.");
 						}
 

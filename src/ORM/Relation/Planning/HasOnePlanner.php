@@ -107,6 +107,6 @@ final readonly class HasOnePlanner implements RelationPlannerInterface
 		if ($link !== null) {
 			$deps[] = $link;
 		}
-		$attempt->markCoverageOnCommit($relation->getCollection(), array_keys($fk), array_values($ownerValues), RelationLoadKnowledge::Full, $deps);
+		$attempt->markCoverageOnCommit($relation->getCollection(), array_keys($fk), array_values($ownerValues), RelationLoadKnowledge::Full, $deps, owner: $owner);
 	}
 }

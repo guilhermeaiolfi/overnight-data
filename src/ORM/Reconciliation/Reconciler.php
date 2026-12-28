@@ -71,7 +71,7 @@ final class Reconciler
 		foreach ($evidence->createdDtos() as $created) {
 			$dto = $created->dto;
 			$rec = $publication->aliases[spl_object_id($created->record)] ?? $created->record;
-			if ($rec->isDeleted()) {
+			if ($rec->isDeleted() || ! $records->contains($rec)) {
 				continue;
 			}
 			$tracked = $this->attacher->attachRecord($dto, $created->schema, $rec, reader: $reader);
@@ -80,7 +80,7 @@ final class Reconciler
 			$createdDtoIds[spl_object_id($dto)] = true;
 		}
 
-		$this->seedCommittedRelationBaselines($representations, $evidence->newRelations(), $publication->aliases);
+		$this->seedCommittedRelationBaselines($representations, $records, $evidence->newRelations(), $publication->aliases);
 
 		foreach ($representations->participating($evidence) as $dto => ['tracked' => $tracked, 'includeRelations' => $includeRelations]) {
 			$dtoOid = spl_object_id($dto);
@@ -129,7 +129,7 @@ final class Reconciler
 	 * @param list<DiscoveredRelation> $relations
 	 * @param array<int, Record> $aliases
 	 */
-	private function seedCommittedRelationBaselines(RepresentationTracker $representations, array $relations, array $aliases): void
+	private function seedCommittedRelationBaselines(RepresentationTracker $representations, RecordStore $records, array $relations, array $aliases): void
 	{
 		foreach ($relations as $relation) {
 			$tracked = $representations->trackedOf($relation->dto);
@@ -140,7 +140,7 @@ final class Reconciler
 			$members = [];
 			foreach ($relation->members as $member) {
 				$canonical = $aliases[spl_object_id($member)] ?? $member;
-				if (! $canonical->isDeleted()) {
+				if (! $canonical->isDeleted() && $records->contains($canonical)) {
 					$members[] = $canonical;
 				}
 			}

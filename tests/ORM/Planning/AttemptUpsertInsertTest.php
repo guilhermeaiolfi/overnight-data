@@ -1487,6 +1487,247 @@ final class AttemptUpsertInsertTest extends TestCase
 	}
 
 	#[RequiresPhpExtension('pdo_sqlite')]
+	public function testIgnoredChildInsertPreservesNotNullForeignKeyAndRejectsConflictingAssignment(): void
+	{
+		// Part A: NOT NULL FK works for both new and existing ignored child creates.
+		$db = Database::sqliteMemory();
+		$db->sql('CREATE TABLE owners (id INTEGER PRIMARY KEY)');
+		$db->sql('CREATE TABLE posts (id INTEGER PRIMARY KEY AUTOINCREMENT, owner_id INTEGER NOT NULL, code TEXT NOT NULL UNIQUE)');
+		$db->sql('INSERT INTO owners VALUES (1), (2)');
+		$db->sql("INSERT INTO posts VALUES (11, 2, 'p11')");
+
+		$definitions = new Definitions();
+		$owners = $definitions->collection('owners')->primaryKey('id');
+		$owners->field('id', 'int');
+		$owners->hasMany('posts', 'posts')->innerKey('id')->outerKey('owner_id')->nullable(false)->exclusive(false);
+		$posts = $definitions->collection('posts')->primaryKey('id');
+		$posts->field('id', 'int')->autoIncrement(true);
+		$posts->field('owner_id', 'int')->nullable(false);
+		$posts->field('code', 'string');
+		$posts->unique('code');
+		$registry = $definitions->build();
+
+		$ownersCol = $registry->getCollection('owners');
+		$postsCol = $registry->getCollection('posts');
+		$session = new Session($db, $registry);
+		$owner1 = $session->load($ownersCol, ['id' => 1]);
+		$session->records()->markCoverage($postsCol, ['owner_id'], [1], RelationLoadKnowledge::Full);
+		$session->forCollection($postsCol)->on(PlanHook::Plan, static function (ChangeSet $change, Planning $planning): void {
+			if ($change->operation === ChangeOperation::Create && ($record = $change->record()) !== null) {
+				$planning->primaryCommandFor($record)?->ignoreIfExists(true);
+			}
+		});
+
+		$fresh = $session->create(['code' => 'fresh'], $postsCol);
+		$existing = $session->create(['code' => 'p11'], $postsCol);
+		$session->relation($owner1, 'posts')->replace([$fresh, $existing]);
+
+		self::assertTrue($session->flush());
+		self::assertSame([
+			['owner_id' => 1, 'code' => 'fresh'],
+			['owner_id' => 1, 'code' => 'p11'],
+		], $db->fetchAll('SELECT owner_id, code FROM posts ORDER BY code'));
+
+		// Part B: nullable FK rejects contradictory explicit owner_id on ignored child create.
+		$dbB = Database::sqliteMemory();
+		$dbB->sql('CREATE TABLE owners (id INTEGER PRIMARY KEY)');
+		$dbB->sql('CREATE TABLE posts (id INTEGER PRIMARY KEY AUTOINCREMENT, owner_id INTEGER, code TEXT NOT NULL UNIQUE)');
+		$dbB->sql('INSERT INTO owners VALUES (1), (2)');
+
+		$defsB = new Definitions();
+		$ownersB = $defsB->collection('owners')->primaryKey('id');
+		$ownersB->field('id', 'int');
+		$ownersB->hasMany('posts', 'posts')->innerKey('id')->outerKey('owner_id')->nullable(true);
+		$postsB = $defsB->collection('posts')->primaryKey('id');
+		$postsB->field('id', 'int')->autoIncrement(true);
+		$postsB->field('owner_id', 'int')->nullable(true);
+		$postsB->field('code', 'string');
+		$postsB->unique('code');
+		$regB = $defsB->build();
+
+		$sessionB = new Session($dbB, $regB);
+		$owner1B = $sessionB->load($regB->getCollection('owners'), ['id' => 1]);
+		$sessionB->forCollection($regB->getCollection('posts'))->on(PlanHook::Plan, static function (ChangeSet $change, Planning $planning): void {
+			if ($change->operation === ChangeOperation::Create && ($record = $change->record()) !== null) {
+				$planning->primaryCommandFor($record)?->ignoreIfExists(true);
+			}
+		});
+
+		$conflict = $sessionB->create(['owner_id' => 2, 'code' => 'conflict'], $regB->getCollection('posts'));
+		$sessionB->relation($owner1B, 'posts')->replace([$conflict]);
+
+		$this->expectException(RuntimeException::class);
+		$this->expectExceptionMessage('Shared column agreement failed');
+		$sessionB->flush();
+	}
+
+	#[RequiresPhpExtension('pdo_sqlite')]
+	public function testColdIndexBulkUpdateBetweenOwnerCreateAndRoundThreeReplaceInvalidatesImplicitFullCoverage(): void
+	{
+		$db = Database::sqliteMemory();
+		$db->sql('CREATE TABLE owners (id INTEGER PRIMARY KEY AUTOINCREMENT)');
+		$db->sql('CREATE TABLE posts (id INTEGER PRIMARY KEY, owner_id INTEGER NOT NULL)');
+		$db->sql('INSERT INTO posts VALUES (10, 2)');
+
+		$definitions = new Definitions();
+		$owners = $definitions->collection('owners')->primaryKey('id');
+		$owners->field('id', 'int')->autoIncrement(true);
+		$owners->hasMany('posts', 'posts')->innerKey('id')->outerKey('owner_id')->nullable(false)->exclusive(false);
+		$posts = $definitions->collection('posts')->primaryKey('id');
+		$posts->field('id', 'int');
+		$posts->field('owner_id', 'int');
+		$registry = $definitions->build();
+
+		$ownersCol = $registry->getCollection('owners');
+		$postsCol = $registry->getCollection('posts');
+		$session = new Session($db, $registry);
+		$owner = $session->create([], $ownersCol);
+		$ownerRecord = null;
+		$bulkScheduled = false;
+		$replaceScheduled = false;
+
+		$session->forCollection($ownersCol)->on(ExecutionHook::After, static function (Outcome $outcome, AfterExecution $after) use ($postsCol, &$ownerRecord, &$bulkScheduled): void {
+			if (! $bulkScheduled && $outcome->command->kind === ChangeOperation::Create && $outcome->generatedKey !== null) {
+				$bulkScheduled = true;
+				$ownerRecord = $outcome->command->record();
+				$bulk = ChangeSet::update($postsCol)->set(['owner_id' => $outcome->generatedKey->getValues()['id']]);
+				$bulk->where($bulk->field('id')->eq(10));
+				$after->schedule($bulk);
+			}
+		});
+		$session->forCollection($postsCol)->on(ExecutionHook::After, static function (Outcome $outcome, AfterExecution $after) use (&$ownerRecord, &$replaceScheduled): void {
+			if (! $replaceScheduled && $outcome->command->kind === ChangeOperation::Update && $ownerRecord !== null) {
+				$replaceScheduled = true;
+				$replace = ChangeSet::relational($ownerRecord);
+				$replace->replace('posts', []);
+				$after->schedule($replace);
+			}
+		});
+
+		try {
+			$session->flush();
+			self::fail('Expected round-three required replace([]) after cold-index bulk update to fail.');
+		} catch (RuntimeException $error) {
+			self::assertStringContainsString('not fully known', $error->getMessage());
+		}
+		self::assertTrue($bulkScheduled);
+		self::assertTrue($replaceScheduled);
+		self::assertNotSame(RelationLoadKnowledge::Full, $session->records()->coverage($postsCol, ['owner_id'], [1]));
+		self::assertSame([['id' => 10, 'owner_id' => 2]], $db->fetchAll('SELECT id, owner_id FROM posts'));
+	}
+
+	#[RequiresPhpExtension('pdo_sqlite')]
+	#[TestWith([false])]
+	#[TestWith([true])]
+	public function testManyToManyReplaceWithPartialUniquePivotKeyMatchesColdAndPreloaded(bool $preloadPivot): void
+	{
+		$db = Database::sqliteMemory();
+		$db->sql('CREATE TABLE people (id INTEGER PRIMARY KEY)');
+		$db->sql('CREATE TABLE tags (id INTEGER PRIMARY KEY)');
+		$db->sql('CREATE TABLE person_tag (id INTEGER PRIMARY KEY AUTOINCREMENT, person_id INTEGER NOT NULL, tag_id INTEGER NOT NULL, UNIQUE(person_id, tag_id), UNIQUE(tag_id))');
+		$db->sql('INSERT INTO people VALUES (1), (2)');
+		$db->sql('INSERT INTO tags VALUES (1), (2)');
+		$db->sql('INSERT INTO person_tag (person_id, tag_id) VALUES (1, 2), (2, 1)');
+
+		$definitions = new Definitions();
+		$people = $definitions->collection('people')->primaryKey('id');
+		$people->field('id', 'int');
+		$definitions->collection('tags')->primaryKey('id')->field('id', 'int');
+		$pivot = $definitions->collection('person_tag')->primaryKey('id');
+		$pivot->field('id', 'int')->autoIncrement(true);
+		$pivot->field('person_id', 'int');
+		$pivot->field('tag_id', 'int');
+		$pivot->unique(['person_id', 'tag_id']);
+		$pivot->unique(['tag_id']);
+		$people->manyToMany('tags', 'tags')->innerKey('id')->outerKey('id')
+			->through('person_tag')->innerKey('person_id')->outerKey('tag_id');
+		$registry = $definitions->build();
+
+		$peopleCol = $registry->getCollection('people');
+		$tagsCol = $registry->getCollection('tags');
+		$pivotCol = $registry->getCollection('person_tag');
+		$session = new Session($db, $registry);
+		$person1 = $session->load($peopleCol, ['id' => 1]);
+		$tag1 = $session->load($tagsCol, ['id' => 1]);
+		if ($preloadPivot) {
+			$session->load($pivotCol, ['id' => 1, 'person_id' => 1, 'tag_id' => 2]);
+			$session->load($pivotCol, ['id' => 2, 'person_id' => 2, 'tag_id' => 1]);
+		}
+
+		$session->relation($person1, 'tags')->replace([$tag1]);
+		self::assertTrue($session->flush());
+		self::assertSame([['person_id' => 1, 'tag_id' => 1]], $db->fetchAll('SELECT person_id, tag_id FROM person_tag'));
+		self::assertSame(RelationLoadKnowledge::Full, $session->records()->coverage($pivotCol, ['person_id'], [1]));
+	}
+
+	#[RequiresPhpExtension('pdo_sqlite')]
+	public function testDeletingLoadedOwnerInAfterHookDiscardsEarlierReplaceFullCoverage(): void
+	{
+		$db = Database::sqliteMemory();
+		$db->sql('CREATE TABLE owners (id INTEGER PRIMARY KEY)');
+		$db->sql('CREATE TABLE posts (id INTEGER PRIMARY KEY, owner_id INTEGER)');
+		$db->sql('INSERT INTO owners VALUES (1)');
+		$db->sql('INSERT INTO posts VALUES (10, 1)');
+
+		$definitions = new Definitions();
+		$owners = $definitions->collection('owners')->primaryKey('id');
+		$owners->field('id', 'int');
+		$owners->hasMany('posts', 'posts')->innerKey('id')->outerKey('owner_id')->nullable(true);
+		$posts = $definitions->collection('posts')->primaryKey('id');
+		$posts->field('id', 'int');
+		$posts->field('owner_id', 'int')->nullable(true);
+		$registry = $definitions->build();
+
+		$ownersCol = $registry->getCollection('owners');
+		$postsCol = $registry->getCollection('posts');
+		$session = new Session($db, $registry);
+		$owner = $session->load($ownersCol, ['id' => 1]);
+		$session->load($postsCol, ['id' => 10, 'owner_id' => 1]);
+
+		$scheduled = false;
+		$session->forCollection($postsCol)->on(ExecutionHook::After, static function (Outcome $outcome, AfterExecution $after) use ($owner, &$scheduled): void {
+			if (! $scheduled && $outcome->command->kind === ChangeOperation::Update) {
+				$scheduled = true;
+				$after->schedule(ChangeSet::delete($owner));
+			}
+		});
+
+		$session->relation($owner, 'posts')->replace([]);
+		self::assertTrue($session->flush());
+		self::assertTrue($scheduled);
+		self::assertSame([], $db->fetchAll('SELECT * FROM owners'));
+		self::assertSame(RelationLoadKnowledge::Unknown, $session->records()->coverage($postsCol, ['owner_id'], [1]));
+	}
+
+	#[RequiresPhpExtension('pdo_sqlite')]
+	public function testUnappliedStandaloneCreateWithZeroOrOneDoesNotAttachNonexistentRecord(): void
+	{
+		$db = Database::sqliteMemory();
+		$db->sql('CREATE TABLE posts (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL)');
+		$db->sql('CREATE TRIGGER skip_post BEFORE INSERT ON posts BEGIN SELECT RAISE(IGNORE); END');
+
+		$definitions = new Definitions();
+		$posts = $definitions->collection('posts')->primaryKey('id');
+		$posts->field('id', 'int')->autoIncrement(true);
+		$posts->field('title', 'string');
+		$registry = $definitions->build();
+
+		$postsCol = $registry->getCollection('posts');
+		$session = new Session($db, $registry);
+		$session->forCollection($postsCol)->on(PlanHook::Plan, static function (ChangeSet $change, Planning $planning): void {
+			if ($change->operation === ChangeOperation::Create && ($record = $change->record()) !== null) {
+				$planning->primaryCommandFor($record)?->expect(ExpectedAffectedRows::zeroOrOne());
+			}
+		});
+
+		$dto = (object) ['id' => null, 'title' => 'skip'];
+		$session->create($dto, $postsCol);
+		self::assertTrue($session->flush());
+		self::assertSame([], $db->fetchAll('SELECT * FROM posts'));
+		self::assertNull($session->representations->trackedOf($dto));
+	}
+
+	#[RequiresPhpExtension('pdo_sqlite')]
 	public function testStandaloneAttemptAppliesBulkUpdateToSubsequentDependentInsert(): void
 	{
 		$db = Database::sqliteMemory();

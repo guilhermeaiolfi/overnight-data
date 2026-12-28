@@ -88,7 +88,7 @@ final readonly class HasManyPlanner implements RelationPlannerInterface
 			foreach ($targets as $child) {
 				$deps[] = planForeignKey('link', $fk, $owner, $child, $attempt, realized: $realized);
 			}
-			$attempt->markCoverageOnCommit($childCol, array_keys($fk), array_values($fkMap), RelationCoverage::Full, $deps);
+			$attempt->markCoverageOnCommit($childCol, array_keys($fk), array_values($fkMap), RelationCoverage::Full, $deps, owner: $owner);
 
 			return;
 		}
@@ -149,7 +149,7 @@ final readonly class HasManyPlanner implements RelationPlannerInterface
 			$deps[] = planForeignKey('link', $fk, $owner, $child, $attempt, realized: $realized);
 		}
 
-		$attempt->markCoverageOnCommit($childCol, array_keys($fk), array_values($fkMap), RelationCoverage::Full, $deps);
+		$attempt->markCoverageOnCommit($childCol, array_keys($fk), array_values($fkMap), RelationCoverage::Full, $deps, owner: $owner);
 	}
 
 	/**

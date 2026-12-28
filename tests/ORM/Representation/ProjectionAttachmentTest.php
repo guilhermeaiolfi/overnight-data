@@ -10,6 +10,7 @@ use ON\Data\Definition\Definitions;
 use ON\Data\ORM\Hook\ExecutionHook;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\Schema\Computed;
+use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\ObjectSelection;
 use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RepresentationSchema;
@@ -555,6 +556,16 @@ final class ProjectionAttachmentTest extends TestCase
 		try {
 			$session->load($items, ['id' => 1, 'code' => 'A1', 'title' => 'Alpha'], $dto, $labelTitleSchema);
 			self::fail('Expected conflicting alias field binding on reload to fail.');
+		} catch (InvalidArgumentException $error) {
+			self::assertStringContainsString('Conflicting projection binding', $error->getMessage());
+		}
+		self::assertSame('A1', $record->get('label', $dto));
+
+		$readOnlyLabelSchema = (new RepresentationSchema($items, ['id']))->withAdditionalFields(new FieldNode('label', $items, 'code', writable: false));
+
+		try {
+			$session->load($items, ['id' => 1, 'code' => 'A1', 'title' => 'Alpha'], $dto, $readOnlyLabelSchema);
+			self::fail('Expected conflicting field writability on reload to fail.');
 		} catch (InvalidArgumentException $error) {
 			self::assertStringContainsString('Conflicting projection binding', $error->getMessage());
 		}

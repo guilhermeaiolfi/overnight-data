@@ -91,6 +91,38 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 			if ($targetUpdate !== null && $targetPending !== []) {
 				$cmd->after($targetUpdate);
 			}
+			if ($ignoreIfExists && $cmd->kind === ChangeOperation::Create && $cmd->ignoresIfExists()) {
+				$hasPartialUnique = false;
+				foreach ($through->getUniqueKeys() as $uk) {
+					if (array_diff($uk, array_keys($values)) === [] && array_diff_key($values, array_flip($uk)) !== []) {
+						$hasPartialUnique = true;
+
+						break;
+					}
+				}
+				if ($hasPartialUnique) {
+					$updateValues = array_diff_key($values, array_flip(collectionPrimaryKey($through)));
+					if ($updateValues !== []) {
+						$pivotRecord = $cmd->record();
+						if (! $through->hasPrimaryKey() || $pivotRecord === null) {
+							throw new RuntimeException("Cannot safely ignore-insert pivot '{$through->getName()}' with partial unique key without a primary key.");
+						}
+						$update = Command::fromChangeSet(ChangeSet::update($pivotRecord)->set($updateValues))->after($cmd)->realizes($realized);
+						foreach ($agreements as [$col, $expected]) {
+							$update->requireSame($col, $expected);
+						}
+						if ($ownerUpdate !== null && $ownerPending !== []) {
+							$update->after($ownerUpdate);
+						}
+						if ($targetUpdate !== null && $targetPending !== []) {
+							$update->after($targetUpdate);
+						}
+						$attempt->addCommand($update);
+
+						return $update;
+					}
+				}
+			}
 		}
 
 		return $cmd;
@@ -226,7 +258,7 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 			}
 		}
 
-		$attempt->markCoverageOnCommit($through, array_keys($ownerKey), array_values($ownerRefs), $coverage, $deps);
+		$attempt->markCoverageOnCommit($through, array_keys($ownerKey), array_values($ownerRefs), $coverage, $deps, owner: $mutation->owner);
 	}
 
 	/** A single observed match cannot establish uniqueness, especially on a page. */
