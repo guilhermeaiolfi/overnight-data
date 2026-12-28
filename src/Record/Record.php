@@ -141,7 +141,9 @@ final class Record
 				return ($entry['sources'][$key] ?? null)?->get($name);
 			}
 			if (array_key_exists($field, $entry['values'] ?? [])) {
-				return $entry['values'][$field];
+				$value = $entry['values'][$field];
+
+				return $value instanceof ConfirmedComputation ? $value->value() : $value;
 			}
 			if (isset($entry['relations'][$field])) {
 				$relation = $entry['relations'][$field];

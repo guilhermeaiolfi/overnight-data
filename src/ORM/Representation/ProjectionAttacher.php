@@ -19,6 +19,7 @@ use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Mapper\PropertySnapshot;
 use ON\Data\ORM\Write\EntityRef;
 use ON\Data\ORM\Write\WriteIntent;
+use ON\Data\Record\ConfirmedComputation;
 use function ON\Data\Record\fieldValuesEqual;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
@@ -107,9 +108,8 @@ final readonly class ProjectionAttacher
 
 					continue;
 				}
-				$value = $computed->evaluate($inputs);
-				$properties[$path] = $value;
-				$computedValues[$path] = $value;
+				$computedValues[$path] = new ConfirmedComputation($computed, $inputs);
+				$properties[$path] = $computedValues[$path]->value();
 			}
 		}
 

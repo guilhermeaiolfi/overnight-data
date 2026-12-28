@@ -35,11 +35,11 @@ use ON\Data\Definition\Relation\RelationTarget;
 use ON\Data\Key;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Mapper\PropertySnapshot;
+use ON\Data\Mapper\ValueSnapshot;
 use ON\Data\ORM\Persistence\Session;
 use function ON\Data\ORM\Relation\foreignKeyFieldMap;
 use ON\Data\ORM\Relation\RelationMetadataResolver;
 use ON\Data\ORM\Representation\ProjectionTracker;
-use ON\Data\ORM\Representation\StructuralValue;
 use ON\Data\ORM\Representation\TrackedRepresentation;
 use function ON\Data\ORM\Support\collectionPrimaryKey;
 use ON\Data\ORM\Write\ChangeOperation;
@@ -451,14 +451,14 @@ final class Synchronizer
 			}
 			$currentValue = $props[$path];
 			$observedComputed[$path] = true;
-			$captured[$path] = StructuralValue::snapshot($currentValue);
+			$captured[$path] = ValueSnapshot::capture($currentValue, $path);
 			++$observedCount;
 
 			if (! $computed->isWritable()) {
 				continue;
 			}
 			$baselineEntry = $tracked->computedBaseline[$path] ?? null;
-			if ($baselineEntry !== null && StructuralValue::equals($currentValue, $baselineEntry['snapshot'])) {
+			if ($baselineEntry !== null && $captured[$path] === $baselineEntry['snapshot']) {
 				continue;
 			}
 
@@ -481,7 +481,7 @@ final class Synchronizer
 					$unchanged = fieldValuesEqual($assignedValue, $targetRec->get($column));
 				} else {
 					$unchanged = $baselineDecomposed !== null && array_key_exists($outputKey, $baselineDecomposed)
-						&& StructuralValue::equals($assignedValue, $baselineDecomposed[$outputKey]);
+						&& ValueSnapshot::capture($assignedValue, $path) === $baselineDecomposed[$outputKey];
 				}
 
 				if ($unchanged) {
@@ -1398,7 +1398,7 @@ final class Synchronizer
 		foreach ($schema->getComputedNodes() as $computed) {
 			$path = $computed->getPath();
 			if (array_key_exists($path, $props)) {
-				$this->activeObservations->recordScalar($dto, $path, StructuralValue::snapshot($props[$path]));
+				$this->activeObservations->recordScalar($dto, $path, ValueSnapshot::capture($props[$path], $path));
 			}
 		}
 	}

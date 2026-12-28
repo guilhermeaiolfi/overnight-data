@@ -4,10 +4,13 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\ORM\Persistence;
 
+use DateTimeImmutable;
+use DateTimeZone;
 use InvalidArgumentException;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
+use ON\Data\Mapper\Exception\MappingException;
 use ON\Data\Operation\OperationContext;
 use ON\Data\ORM\Hook\SyncHook;
 use ON\Data\ORM\Persistence\Session;
@@ -24,11 +27,79 @@ use PDOStatement;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
+use SplObjectStorage;
 use stdClass;
 
 #[RequiresPhpExtension('pdo_sqlite')]
 final class WritableComputedTest extends TestCase
 {
+	public function testTimezoneOnlyEditOnManagedComputationIsPersisted(): void
+	{
+		[$db, $registry] = $this->makeInvoicesDatabase();
+		$db->sql("UPDATE invoices SET currency = 'UTC'");
+		$zone = new readonly class () extends Computed {
+			public function name(): string
+			{
+				return 'zoned';
+			}
+
+			public function inputs(): array
+			{
+				return ['currency'];
+			}
+
+			public function get(array $values): DateTimeImmutable
+			{
+				return (new DateTimeImmutable('@0'))->setTimezone(new DateTimeZone($values['currency']));
+			}
+
+			public function set(DateTimeImmutable $value): array
+			{
+				return ['currency' => $value->getTimezone()->getName()];
+			}
+		};
+		$session = new Session($db, $registry);
+		$dto = $session->query($registry->getCollection('invoices'))->select('id', $zone)
+			->to(stdClass::class)->writable($session)->fetchOne(1);
+		$dto->zoned = $dto->zoned->setTimezone(new DateTimeZone('America/Sao_Paulo'));
+		self::assertTrue($session->flush());
+		self::assertSame(['currency' => 'America/Sao_Paulo'], $db->fetchOne('SELECT currency FROM invoices'));
+	}
+
+	public function testUnsupportedManagedValuesFailWithPathAndNoWrite(): void
+	{
+		[$db, $registry, $pdo] = $this->makeInvoicesDatabase();
+		$session = new Session($db, $registry);
+		$schema = new RepresentationSchema($registry->getCollection('invoices'), ['id', new ObjectSelection('card', new Total())]);
+		$cycle = new stdClass();
+		$cycle->self = $cycle;
+		$recursive = [];
+		$recursive[] = &$recursive;
+		$pdo->statements = [];
+		foreach ([new SplObjectStorage(), new class () extends SplObjectStorage {}, $cycle, $recursive] as $invalid) {
+			$dto = (object) ['id' => 1, 'card' => ['total' => $invalid]];
+
+			try {
+				$session->adopt($dto, $schema);
+				self::fail('Expected an unsupported baseline.');
+			} catch (MappingException $failure) {
+				self::assertStringContainsString('card.total', $failure->getMessage());
+			}
+			self::assertNull($session->representations->recordOf($dto));
+		}
+		$dto = (object) ['id' => 1, 'card' => ['total' => new Money(1500, 'USD')]];
+		$session->adopt($dto, $schema);
+		$dto->card['total'] = new SplObjectStorage();
+
+		try {
+			$session->flush();
+			self::fail('Expected invalid value to fail before SQL.');
+		} catch (MappingException $failure) {
+			self::assertStringContainsString('card.total', $failure->getMessage());
+		}
+		self::assertSame([], $pdo->statements);
+	}
+
 	public function testAdoptionKeepsIndependentBaselineForNestedMutableValues(): void
 	{
 		[$db, $registry, $pdo] = $this->makeInvoicesDatabase();
@@ -94,7 +165,11 @@ final class WritableComputedTest extends TestCase
 		self::assertSame(2500, $mutableInvoice->total->amount);
 
 		// Mutate and revert before flush -> no SQL
+		$confirmed = $session2->representations->recordOf($mutableInvoice);
 		$mutableInvoice->total->amount = 9999;
+		self::assertSame(2500, $confirmed->get('total', $mutableInvoice)->amount);
+		$confirmed->get('total', $mutableInvoice)->amount = 8888;
+		self::assertSame(2500, $confirmed->get('total', $mutableInvoice)->amount);
 		$mutableInvoice->total->amount = 2500;
 		$pdo->statements = [];
 		self::assertTrue($session2->flush());
@@ -108,6 +183,9 @@ final class WritableComputedTest extends TestCase
 		self::assertCount(1, $updates);
 		self::assertStringContainsString('amount', $updates[0]);
 		self::assertStringNotContainsString('currency', $updates[0]);
+		$confirmed->get('total', $mutableInvoice)->amount = 7777;
+		self::assertSame(4000, $mutableInvoice->total->amount);
+		self::assertSame(4000, $confirmed->get('total', $mutableInvoice)->amount);
 		self::assertSame(['amount' => 4000, 'currency' => 'USD'], $db->fetchOne('SELECT amount, currency FROM invoices WHERE id = 1'));
 		self::assertTrue($session2->flush());
 	}

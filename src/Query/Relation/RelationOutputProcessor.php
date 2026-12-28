@@ -6,6 +6,7 @@ namespace ON\Data\Query\Relation;
 
 use ON\Data\Mapper\Support\ArrayPathExpander;
 use ON\Data\Query\Exception\LoadRuntimeException;
+use ON\Data\Record\ConfirmedComputation;
 use function ON\Data\Record\extractKeyTuple;
 use function ON\Data\Record\fieldValuesEqual;
 use ON\Data\Record\Record;
@@ -500,7 +501,9 @@ final class RelationOutputProcessor
 						self::capture($rawValues, $inputField, $inputValue);
 					}
 				}
-				$computed[$node->getPath()] = $node->evaluate($inputs);
+				$computed[$node->getPath()] = $managed
+					? new ConfirmedComputation($node, $inputs)
+					: $node->evaluate($inputs);
 			}
 		}
 

@@ -7,6 +7,7 @@ namespace ON\Data\ORM\Representation;
 use LogicException;
 use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Definition\Relation\ResolvedMember;
+use ON\Data\Mapper\ValueSnapshot;
 use ON\Data\Record\Record;
 use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
@@ -58,7 +59,7 @@ final class TrackedRepresentation
 			if (! array_key_exists($path, $properties)) {
 				continue;
 			}
-			$entry = ['snapshot' => StructuralValue::snapshot($properties[$path])];
+			$entry = ['snapshot' => ValueSnapshot::capture($properties[$path], $path)];
 			if ($computed->isWritable()) {
 				$allConfirmed = true;
 				foreach ($computed->getOutputs() as $outputField) {
@@ -72,7 +73,10 @@ final class TrackedRepresentation
 				if (! $allConfirmed) {
 					// An adopted value may contain mutable descendants even inside a readonly object.
 					// Capture each unconfirmed logical assignment before application code can edit it.
-					$entry['decomposed'] = array_map(StructuralValue::snapshot(...), $computed->decompose($properties[$path]));
+					$entry['decomposed'] = array_map(
+						static fn (mixed $value) => ValueSnapshot::capture($value, $path),
+						$computed->decompose($properties[$path]),
+					);
 				}
 			}
 			$this->computedBaseline[$path] = $entry;
