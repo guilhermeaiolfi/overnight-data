@@ -5,7 +5,10 @@ declare(strict_types=1);
 namespace ON\Data\ORM\Representation;
 
 use function array_values;
+use InvalidArgumentException;
 use function is_object;
+use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Key;
 use ON\Data\ORM\Sync\SyncObservationInterface;
 use ON\Data\Query\Result\ResultContext;
 use ON\Data\Record\Record;
@@ -35,6 +38,31 @@ final class RepresentationTracker
 		$this->representations = new WeakMap();
 	}
 
+	/** @internal Enforce that an already-tracked object cannot switch root record, key, or collection. */
+	public function assertSameRoot(object $dto, Record|Key|CollectionInterface $candidate): void
+	{
+		$root = $this->recordOf($dto);
+		if ($root === null) {
+			return;
+		}
+		$matches = match (true) {
+			$candidate instanceof Record => $root === $candidate,
+			$candidate instanceof Key => $root->collection === $candidate->getCollection()
+				&& $root->hasKey()
+				&& $root->key()->getValues() === $candidate->getValues(),
+			default => $root->collection === $candidate,
+		};
+		if (! $matches) {
+			$target = match (true) {
+				$candidate instanceof Record => $candidate->collection->getName(),
+				$candidate instanceof Key => $candidate->getCollection()->getName(),
+				default => $candidate->getName(),
+			};
+
+			throw new InvalidArgumentException("Conflicting identity: object already tracked for '{$root->collection->getName()}' cannot be attached to '{$target}'.");
+		}
+	}
+
 	/**
 	 * @internal Entry point for RepresentationAttacher.
 	 * @param array<int|string, Record> $sources
@@ -49,13 +77,13 @@ final class RepresentationTracker
 		?array $fieldBindings = null,
 		array $computed = [],
 	): TrackedRepresentation {
+		$root = $sources[$schema->getRepresentedSourceKey()] ?? null;
+		if ($root !== null) {
+			$this->assertSameRoot($dto, $root);
+		}
 		$tracked = new TrackedRepresentation($schema, $sources, $properties);
 		if (($state = $this->activeSavepoint()) !== null && ! isset($state[$dto])) {
 			$state[$dto] = ['prev' => $this->representations[$dto] ?? false];
-		}
-		$previous = $this->representations[$dto] ?? null;
-		if ($previous !== null && $previous->rootRecord() !== $tracked->rootRecord()) {
-			$this->store?->bind($previous->rootRecord(), $dto, null);
 		}
 		$this->installAttachment($dto, $tracked);
 		$this->store?->bind($tracked->rootRecord(), $dto, new ResultContext(

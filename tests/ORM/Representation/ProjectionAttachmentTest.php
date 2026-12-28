@@ -8,8 +8,11 @@ use InvalidArgumentException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Definitions;
 use ON\Data\ORM\Persistence\Session;
+use ON\Data\Schema\Computed;
 use ON\Data\Schema\ObjectSelection;
+use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RepresentationSchema;
+use ON\Data\Support\Exception\ValueSnapshotException;
 use ON\Database\Database;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\Attributes\TestWith;
@@ -139,6 +142,263 @@ final class ProjectionAttachmentTest extends TestCase
 
 		self::assertNull($session->records()->find($items->getKey(1)));
 		self::assertNull($session->representations->trackedOf($dto));
+	}
+
+	#[TestWith([false])]
+	#[TestWith([true])]
+	public function testManualLoadCannotSwitchTrackedDtoWithoutVisiblePrimaryKey(bool $preloadSecond): void
+	{
+		$definitions = new Definitions();
+		$users = $definitions->collection('users')->primaryKey('id');
+		$users->field('id', 'int')->hidden(true);
+		$users->field('name', 'string');
+		$users->field('team', 'string')->nullable(true);
+		$users->unique('name');
+		$registry = $definitions->build();
+
+		$db = Database::sqliteMemory();
+		$db->sql('CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT UNIQUE, team TEXT)');
+		$db->sql("INSERT INTO users VALUES (1, 'John', 'alpha'), (2, 'Jim', 'beta')");
+
+		$usersCol = $registry->getCollection('users');
+		$session = new Session($db, $registry);
+		$dto = $session->query($usersCol)->select('name')->to(stdClass::class)->writable($session)->fetchOne(1);
+		self::assertInstanceOf(stdClass::class, $dto);
+		$record1 = $session->representations->recordOf($dto);
+		$tracked1 = $session->representations->trackedOf($dto);
+		$sibling = $session->query($usersCol)->select('name')->to(stdClass::class)->writable($session)->fetchOne(1);
+		self::assertSame($record1, $session->representations->recordOf($sibling));
+
+		$record2 = null;
+		if ($preloadSecond) {
+			$record2 = $session->load($usersCol, ['id' => 2, 'name' => 'Jim', 'team' => 'beta']);
+			$session->records()->markCoverage($usersCol, ['team'], ['beta'], RelationLoadKnowledge::Full);
+		}
+
+		try {
+			$session->load($usersCol, ['id' => 2, 'name' => 'Jim', 'team' => 'changed'], $dto);
+			self::fail('Expected manual load to reject switching a tracked DTO to another identity.');
+		} catch (InvalidArgumentException $error) {
+			self::assertStringContainsString('Conflicting identity', $error->getMessage());
+		}
+
+		self::assertSame($record1, $session->representations->recordOf($dto));
+		self::assertSame($tracked1, $session->representations->trackedOf($dto));
+		self::assertSame('John', $record1->get('name', $dto));
+		self::assertSame($record1, $session->representations->recordOf($sibling));
+		self::assertSame('John', $record1->get('name', $sibling));
+
+		if ($preloadSecond) {
+			self::assertSame($record2, $session->records()->find($usersCol->getKey(2)));
+			self::assertSame($record2, $session->records()->findUnique($usersCol, ['name'], ['Jim']));
+			self::assertSame([$record2], $session->records()->findBy($usersCol, ['team'], ['beta']));
+			self::assertSame('beta', $record2?->get('team'));
+		} else {
+			self::assertNull($session->records()->find($usersCol->getKey(2)));
+			self::assertNull($session->records()->findUnique($usersCol, ['name'], ['Jim']));
+		}
+
+		$changes = $db->fetchOne('SELECT total_changes() AS n')['n'];
+		self::assertTrue($session->flush());
+		self::assertSame($changes, $db->fetchOne('SELECT total_changes() AS n')['n']);
+		self::assertSame([
+			['id' => 1, 'name' => 'John', 'team' => 'alpha'],
+			['id' => 2, 'name' => 'Jim', 'team' => 'beta'],
+		], $db->fetchAll('SELECT id, name, team FROM users ORDER BY id'));
+	}
+
+	#[TestWith(['query'])]
+	#[TestWith(['adopt'])]
+	#[TestWith(['load'])]
+	#[TestWith(['create'])]
+	public function testTrackedDtoCannotSwitchIdentityAcrossAllEntryPoints(string $origin): void
+	{
+		[$db, $items, $session] = $this->fixture();
+		$query = $session->query($items);
+		$query->select($query->id, $query->title->as('label'), new ObjectSelection('details', code: 'code'));
+		$schema = $query->getRepresentationSchema();
+
+		$id = $origin === 'create' ? 2 : 1;
+		$dto = $this->groupedDto($id, 'Alpha', 'A1');
+		match ($origin) {
+			'query' => $dto = $query->to(stdClass::class)->writable($session)->fetchOne($id),
+			'adopt' => $session->adopt($dto, $schema),
+			'load' => $session->load($items, ['id' => $id, 'title' => 'Alpha', 'code' => 'A1'], $dto, $schema),
+			'create' => $session->create($dto, $schema),
+		};
+		self::assertTrue($session->flush());
+		$record = $session->representations->recordOf($dto);
+		$tracked = $session->representations->trackedOf($dto);
+		$otherId = $id === 1 ? 2 : 1;
+
+		foreach ([
+			'load' => fn () => $session->load($items, ['id' => $otherId, 'title' => 'Other', 'code' => 'Z9'], $dto, $schema),
+			'adopt' => fn () => $session->adopt($dto, $schema, $otherId),
+		] as $name => $attempt) {
+			try {
+				$attempt();
+				self::fail("Expected {$name} to reject switching identity for {$origin} origin.");
+			} catch (InvalidArgumentException $error) {
+				self::assertStringContainsString('Conflicting identity', $error->getMessage());
+			}
+			self::assertSame($record, $session->representations->recordOf($dto));
+			self::assertSame($tracked, $session->representations->trackedOf($dto));
+		}
+	}
+
+	public function testManualLoadAndAdoptRejectCompositeKeyKeylessUniqueAndCollectionConflicts(): void
+	{
+		$definitions = new Definitions();
+		$orders = $definitions->collection('orders')->primaryKey('tenant', 'id');
+		$orders->field('tenant', 'int');
+		$orders->field('id', 'int');
+		$orders->field('code', 'string');
+		$orders->unique('code');
+		$keyless = $definitions->collection('keyless');
+		$keyless->field('code', 'string');
+		$keyless->unique('code');
+		$other = $definitions->collection('other')->primaryKey('id');
+		$other->field('id', 'int');
+		$other->field('code', 'string');
+		$registry = $definitions->build();
+
+		$db = Database::sqliteMemory();
+		$db->sql('CREATE TABLE orders (tenant INTEGER, id INTEGER, code TEXT UNIQUE, PRIMARY KEY (tenant, id))');
+		$db->sql('CREATE TABLE other (id INTEGER PRIMARY KEY, code TEXT)');
+		$ordersCol = $registry->getCollection('orders');
+		$keylessCol = $registry->getCollection('keyless');
+		$otherCol = $registry->getCollection('other');
+		$session = new Session($db, $registry);
+
+		$dto = (object) ['tenant' => 1, 'id' => 1, 'code' => 'A'];
+		$record = $session->load($ordersCol, ['tenant' => 1, 'id' => 1, 'code' => 'A'], $dto);
+
+		try {
+			$session->load($ordersCol, ['tenant' => 2, 'id' => 1, 'code' => 'B'], $dto);
+			self::fail('Expected composite key conflict to fail.');
+		} catch (InvalidArgumentException $error) {
+			self::assertStringContainsString('Conflicting identity', $error->getMessage());
+		}
+
+		$otherOrder = $session->load($ordersCol, ['tenant' => 1, 'id' => 2, 'code' => 'TAKEN']);
+
+		try {
+			$session->load($ordersCol, ['code' => 'TAKEN'], $dto);
+			self::fail('Expected alternate unique key conflict to fail.');
+		} catch (InvalidArgumentException $error) {
+			self::assertStringContainsString('Conflicting identity', $error->getMessage());
+		}
+		self::assertSame($otherOrder, $session->records()->findUnique($ordersCol, ['code'], ['TAKEN']));
+
+		// Keyless collection with alternate unique key rejects without throwing PrimaryKeyNotDefinedException.
+		$keylessSchema = new RepresentationSchema($keylessCol, ['code']);
+		$keylessDto = (object) ['code' => 'K1'];
+		$keylessRecord = $session->load($keylessCol, ['code' => 'K1'], $keylessDto, $keylessSchema);
+		$session->load($keylessCol, ['code' => 'K2']);
+
+		try {
+			$session->load($keylessCol, ['code' => 'K2'], $keylessDto, $keylessSchema);
+			self::fail('Expected keyless unique-key conflict to fail.');
+		} catch (InvalidArgumentException $error) {
+			self::assertStringContainsString('Conflicting identity', $error->getMessage());
+		}
+		self::assertSame($keylessRecord, $session->representations->recordOf($keylessDto));
+
+		$otherDto = (object) ['id' => 1, 'code' => 'X'];
+		$session->load($otherCol, ['id' => 1, 'code' => 'X'], $otherDto);
+
+		foreach ([
+			'load' => fn () => $session->load($otherCol, ['id' => 1, 'code' => 'X'], $dto),
+			'adopt' => fn () => $session->adopt($dto, $session->defaultSchemaFor($otherCol), 1),
+		] as $label => $call) {
+			try {
+				$call();
+				self::fail("Expected {$label} to reject switching collections.");
+			} catch (InvalidArgumentException $error) {
+				self::assertStringContainsString('Conflicting identity', $error->getMessage());
+			}
+		}
+
+		self::assertSame($record, $session->representations->recordOf($dto));
+	}
+
+	public function testManualLoadRollsBackIngestionOnPostIngestFailureAndAllowsRetry(): void
+	{
+		[$db, $items, $session] = $this->fixture();
+		$existing = $session->load($items, ['id' => 1, 'title' => 'Alpha', 'code' => 'A1']);
+		$session->records()->markCoverage($items, ['code'], ['A1'], RelationLoadKnowledge::Full);
+
+		$computed = new readonly class () extends Computed {
+			public function name(): string
+			{
+				return 'computed';
+			}
+
+			public function inputs(): array
+			{
+				return ['title', 'code'];
+			}
+
+			public function get(array $values): string
+			{
+				return $values['title'] . ':' . $values['code'];
+			}
+
+			public function set(string $value): array
+			{
+				return [];
+			}
+		};
+		$schema = new RepresentationSchema($items, ['id', $computed]);
+		$dto = (object) ['id' => 2, 'computed' => 'pending'];
+
+		try {
+			$session->load($items, ['id' => 2, 'title' => 'Beta'], $dto, $schema);
+			self::fail('Expected post-ingest attachment failure to abort.');
+		} catch (InvalidArgumentException $error) {
+			self::assertStringContainsString('Missing confirmed inputs', $error->getMessage());
+		}
+
+		self::assertNull($session->records()->find($items->getKey(2)));
+		self::assertNull($session->representations->trackedOf($dto));
+
+		$badComputed = new readonly class () extends Computed {
+			public function name(): string
+			{
+				return 'computed';
+			}
+
+			public function inputs(): array
+			{
+				return ['title'];
+			}
+
+			public function get(array $values): object
+			{
+				$cycle = new stdClass();
+				$cycle->self = $cycle;
+
+				return $cycle;
+			}
+		};
+		$badSchema = new RepresentationSchema($items, ['id', $badComputed]);
+
+		try {
+			$session->load($items, ['id' => 1, 'title' => 'Updated', 'code' => 'Z9'], $dto, $badSchema);
+			self::fail('Expected snapshot failure after ingestion.');
+		} catch (ValueSnapshotException) {
+		}
+
+		self::assertSame('Alpha', $existing->get('title'));
+		self::assertSame('A1', $existing->get('code'));
+		self::assertSame([$existing], $session->records()->findBy($items, ['code'], ['A1']));
+		self::assertSame([], $session->records()->findBy($items, ['code'], ['Z9']));
+		self::assertSame(RelationLoadKnowledge::Full, $session->records()->coverage($items, ['code'], ['A1']));
+		self::assertNull($session->representations->trackedOf($dto));
+
+		$loaded = $session->load($items, ['id' => 2, 'title' => 'Beta', 'code' => 'B2'], $dto, $schema);
+		self::assertSame('Beta:B2', $loaded->get('computed', $dto));
+		self::assertSame($loaded, $session->representations->recordOf($dto));
 	}
 
 	private function groupedDto(int $id, string $label, string $code): stdClass
