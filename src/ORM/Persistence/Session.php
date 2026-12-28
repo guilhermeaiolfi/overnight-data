@@ -515,11 +515,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 			return $this->records->ingest($collection, $row);
 		}
 
-		return $this->records->ingestAndAttach(
-			$collection,
-			$row,
-			fn (Record $record) => $this->attacher->attachRecord($dto, $schema, $record, $row),
-		);
+		return $this->attacher->loadRecord($collection, $row, $dto, $schema);
 	}
 
 	/**

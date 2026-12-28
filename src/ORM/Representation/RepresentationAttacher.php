@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace ON\Data\ORM\Representation;
 
+use function array_combine;
 use function array_key_exists;
 use Closure;
 use function count;
@@ -11,8 +12,6 @@ use function implode;
 use InvalidArgumentException;
 use function is_array;
 use function is_object;
-use function json_encode;
-use const JSON_THROW_ON_ERROR;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Key;
 use ON\Data\Mapper\ConversionGateway;
@@ -21,6 +20,7 @@ use ON\Data\ORM\Write\EntityRef;
 use ON\Data\ORM\Write\WriteIntent;
 use ON\Data\Query\Result\ConfirmedComputation;
 use ON\Data\Query\Result\ResultContext;
+use function ON\Data\Record\extractKeyTuple;
 use function ON\Data\Record\fieldValuesEqual;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
@@ -69,6 +69,22 @@ final readonly class RepresentationAttacher
 		));
 	}
 
+	/**
+	 * Ingest a confirmed row and attach $dto atomically while preserving its root identity.
+	 *
+	 * @param array<string, mixed> $row
+	 */
+	public function loadRecord(CollectionInterface $collection, array $row, object $dto, RepresentationSchema $schema): Record
+	{
+		$this->assertCompatibleRowIdentity($dto, $collection, $row);
+
+		return $this->records->ingestAndAttach(
+			$collection,
+			$row,
+			fn (Record $record) => $this->attachRecord($dto, $schema, $record, $row),
+		);
+	}
+
 	/** @param array<string, mixed> $confirmedRow Confirmed fields on the record; overrides DTO values in the baseline. */
 	public function attachRecord(
 		object $dto,
@@ -77,6 +93,7 @@ final readonly class RepresentationAttacher
 		array $confirmedRow = [],
 		?PropertySnapshot $reader = null,
 	): TrackedRepresentation {
+		$this->tracker->assertSameRoot($dto, $record);
 		$key = $schema->getRepresentedSourceKey();
 		$properties = ($reader ?? new PropertySnapshot($this->gateway))->read($dto, $schema->getGroupedValuePaths());
 		$fieldBindings = [];
@@ -131,7 +148,7 @@ final readonly class RepresentationAttacher
 		if ($bindings !== null) {
 			[$sources, $entry] = $this->consumeBinding($dto, $schema, $bindings, $existing);
 		} else {
-			$sources = $this->adoptedSources($schema, $properties, $explicitRootKey, $existing);
+			$sources = $this->adoptedSources($dto, $schema, $properties, $explicitRootKey, $existing);
 		}
 		if ($existing !== null) {
 			return $existing;
@@ -209,11 +226,20 @@ final readonly class RepresentationAttacher
 				|| ! $this->records->contains($record))) {
 				throw new RuntimeException("Writable source '{$key}' must identify a managed record of the selected collection.");
 			}
-			if ($existing !== null && $existing->recordForSourceKey($key) !== $record) {
-				throw new RuntimeException("A tracked object cannot represent different fetched sources for '{$schema->getCollectionName()}'.");
-			}
 			if ($record !== null) {
 				$sources[$key] = $record;
+			}
+		}
+
+		if ($existing !== null) {
+			$rootKey = $schema->getRepresentedSourceKey();
+			$root = $sources[$rootKey] ?? throw new RuntimeException("Writable result for '{$schema->getCollectionName()}' has no root source identity.");
+			$this->tracker->assertSameRoot($dto, $root);
+			foreach ($schema->getSources() as $source) {
+				$key = $source->getPathKey();
+				if ($key !== $rootKey && $existing->recordForSourceKey($key) !== ($sources[$key] ?? null)) {
+					throw new RuntimeException("A tracked object cannot represent different fetched sources for '{$schema->getCollectionName()}'.");
+				}
 			}
 		}
 
@@ -255,24 +281,34 @@ final readonly class RepresentationAttacher
 		}
 	}
 
+	/** @param array<string, mixed> $row */
+	private function assertCompatibleRowIdentity(object $dto, CollectionInterface $collection, array $row): void
+	{
+		if ($this->tracker->trackedOf($dto) === null) {
+			return;
+		}
+		$this->tracker->assertSameRootCollection($dto, $collection);
+		$primaryKey = $collection->getPrimaryKey();
+		if ($primaryKey !== [] && ($tuple = extractKeyTuple($primaryKey, $row)) !== null) {
+			$this->tracker->assertSameRootKey($dto, $collection->getKeyFromRecord(array_combine($primaryKey, $tuple)));
+		}
+		if (($matched = $this->records->findMatchingUnique($collection, $row)) !== null) {
+			$this->tracker->assertSameRoot($dto, $matched);
+		}
+	}
+
 	/**
 	 * @param array<array-key, mixed> $properties
 	 * @return array<int|string, Record>
 	 */
-	private function adoptedSources(RepresentationSchema $schema, array $properties, ?Key $explicitRootKey, ?TrackedRepresentation $existing): array
+	private function adoptedSources(object $dto, RepresentationSchema $schema, array $properties, ?Key $explicitRootKey, ?TrackedRepresentation $existing): array
 	{
 		if ($existing !== null) {
 			$root = $schema->getSource($schema->getRepresentedPath());
 			if ($root !== null) {
 				$identity = $this->adoptedRootKey($root, $properties, $explicitRootKey);
-				if ($existing->rootRecord()->hasKey() && $existing->rootRecord()->key()->getValues() !== $identity) {
-					throw new InvalidArgumentException(sprintf(
-						"Cannot re-adopt '%s' with conflicting identity %s (already tracked as %s).",
-						$schema->getCollectionName(),
-						json_encode($identity, JSON_THROW_ON_ERROR),
-						json_encode($existing->rootRecord()->key()->getValues(), JSON_THROW_ON_ERROR),
-					));
-				}
+				$collection = ($this->bindCollection)($root->getCollection());
+				$this->tracker->assertSameRootKey($dto, $collection->getKeyFromRecord($identity));
 			}
 
 			return $existing->recordsBySourceKey;

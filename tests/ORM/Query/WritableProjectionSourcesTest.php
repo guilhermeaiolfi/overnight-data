@@ -605,12 +605,42 @@ final class WritableProjectionSourcesTest extends TestCase
 		try {
 			$session->records()->atomic(fn () => $this->attachFlatProjection($user, $schema, ['id' => 2, 'name' => 'Grace'], $session));
 			self::fail('The same object cannot represent two users.');
+		} catch (InvalidArgumentException $error) {
+			self::assertStringContainsString('Conflicting identity', $error->getMessage());
+		}
+
+		self::assertSame($original, $session->representations->trackedOf($user));
+		self::assertNull($session->records()->find($users->getKey(2)));
+	}
+
+	public function testAnAttachedObjectCannotBeReassignedToDifferentJoinedSourceForSameRoot(): void
+	{
+		$registry = $this->makeRegistry();
+		$users = $registry->getCollection('users');
+		$companies = $registry->getCollection('companies');
+		$schema = $this->projectionSchema($users, $companies);
+		$session = SqliteMemoryHarness::create()->database->session();
+		$user = $this->flatUser(1, 'Acme');
+		$original = $this->attachFlatProjection($user, $schema, [
+			'id' => 1,
+			'name' => 'Acme',
+			'company.id' => 10,
+		], $session);
+
+		try {
+			$session->records()->atomic(fn () => $this->attachFlatProjection($user, $schema, [
+				'id' => 1,
+				'name' => 'Beta',
+				'company.id' => 20,
+			], $session));
+			self::fail('The same object cannot switch joined sources for the same root.');
 		} catch (RuntimeException $error) {
 			self::assertStringContainsString('different fetched sources', $error->getMessage());
 		}
 
 		self::assertSame($original, $session->representations->trackedOf($user));
-		self::assertNull($session->records()->find($users->getKey(2)));
+		self::assertSame($session->records()->find($companies->getKey(10)), $original->recordForSourceKey('company'));
+		self::assertNull($session->records()->find($companies->getKey(20)));
 	}
 
 	public function testReusesExistingTrackedRecord(): void

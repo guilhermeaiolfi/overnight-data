@@ -5,7 +5,12 @@ declare(strict_types=1);
 namespace ON\Data\ORM\Representation;
 
 use function array_values;
+use InvalidArgumentException;
 use function is_object;
+use function json_encode;
+use const JSON_THROW_ON_ERROR;
+use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Key;
 use ON\Data\ORM\Sync\SyncObservationInterface;
 use ON\Data\Query\Result\ResultContext;
 use ON\Data\Record\Record;
@@ -13,6 +18,7 @@ use ON\Data\Record\RecordStore;
 use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
 use ON\Data\Schema\RepresentationSchema;
 use function spl_object_id;
+use function sprintf;
 use WeakMap;
 
 /**
@@ -36,6 +42,55 @@ final class RepresentationTracker
 	}
 
 	/**
+	 * @internal Enforce that an already-tracked representation cannot switch root records.
+	 */
+	public function assertSameRoot(object $dto, Record $record): void
+	{
+		$previous = $this->representations[$dto] ?? null;
+		if ($previous !== null && $previous->rootRecord() !== $record) {
+			throw new InvalidArgumentException(sprintf(
+				'Conflicting identity: object is already tracked as %s and cannot be attached to %s.',
+				$this->describeRecord($previous->rootRecord()),
+				$this->describeRecord($record),
+			));
+		}
+	}
+
+	/**
+	 * @internal Enforce that an already-tracked representation cannot switch root collection or key.
+	 */
+	public function assertSameRootKey(object $dto, Key $key): void
+	{
+		$previous = $this->representations[$dto] ?? null;
+		if ($previous === null) {
+			return;
+		}
+		$root = $previous->rootRecord();
+		if ($root->collection !== $key->getCollection() || ! $root->hasKey() || $root->key()->getValues() !== $key->getValues()) {
+			throw new InvalidArgumentException(sprintf(
+				'Conflicting identity: object is already tracked as %s and cannot be attached to %s.',
+				$this->describeRecord($root),
+				$this->describeKey($key),
+			));
+		}
+	}
+
+	/**
+	 * @internal Enforce that an already-tracked representation cannot switch root collections.
+	 */
+	public function assertSameRootCollection(object $dto, CollectionInterface $collection): void
+	{
+		$previous = $this->representations[$dto] ?? null;
+		if ($previous !== null && $previous->rootRecord()->collection !== $collection) {
+			throw new InvalidArgumentException(sprintf(
+				"Conflicting identity: object is already tracked as %s and cannot be attached to '%s'.",
+				$this->describeRecord($previous->rootRecord()),
+				$collection->getName(),
+			));
+		}
+	}
+
+	/**
 	 * @internal Entry point for RepresentationAttacher.
 	 * @param array<int|string, Record> $sources
 	 * @param array<array-key, mixed> $properties Mapped values to compare with subsequent edits.
@@ -49,13 +104,14 @@ final class RepresentationTracker
 		?array $fieldBindings = null,
 		array $computed = [],
 	): TrackedRepresentation {
+		$root = $sources[$schema->getRepresentedSourceKey()] ?? null;
+		if ($root !== null) {
+			$this->assertSameRoot($dto, $root);
+		}
 		$tracked = new TrackedRepresentation($schema, $sources, $properties);
+		$this->assertSameRoot($dto, $tracked->rootRecord());
 		if (($state = $this->activeSavepoint()) !== null && ! isset($state[$dto])) {
 			$state[$dto] = ['prev' => $this->representations[$dto] ?? false];
-		}
-		$previous = $this->representations[$dto] ?? null;
-		if ($previous !== null && $previous->rootRecord() !== $tracked->rootRecord()) {
-			$this->store?->bind($previous->rootRecord(), $dto, null);
 		}
 		$this->installAttachment($dto, $tracked);
 		$this->store?->bind($tracked->rootRecord(), $dto, new ResultContext(
@@ -66,6 +122,24 @@ final class RepresentationTracker
 		));
 
 		return $tracked;
+	}
+
+	private function describeRecord(Record $record): string
+	{
+		return sprintf(
+			"'%s' (%s)",
+			$record->collection->getName(),
+			$record->hasKey() ? json_encode($record->key()->getValues(), JSON_THROW_ON_ERROR) : 'keyless',
+		);
+	}
+
+	private function describeKey(Key $key): string
+	{
+		return sprintf(
+			"'%s' (%s)",
+			$key->getCollection()->getName(),
+			json_encode($key->getValues(), JSON_THROW_ON_ERROR),
+		);
 	}
 
 	/**

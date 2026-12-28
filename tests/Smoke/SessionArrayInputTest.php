@@ -159,7 +159,7 @@ final class SessionArrayInputTest extends TestCase
 			$session->adopt($representation, $session->defaultSchemaFor($authors), 1);
 			self::fail('A deleted DTO must not be rebound to a different identity.');
 		} catch (InvalidArgumentException $error) {
-			self::assertStringContainsString('conflicting identity', $error->getMessage());
+			self::assertStringContainsString('Conflicting identity', $error->getMessage());
 		}
 		$db->exec("INSERT INTO posts (id, title) VALUES (7, 'Unlinked')");
 
