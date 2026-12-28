@@ -308,12 +308,26 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 	 *
 	 * @param Key|array<string, mixed>|int|string $identity
 	 */
+	/** @internal Resolve or register a record identity, checking unpublished flush writes when the store is locked. */
+	public function identifyRecord(Key $key): Record
+	{
+		if (! $this->records->isLocked()) {
+			return $this->records->identify($key);
+		}
+		$existing = $this->records->find($key);
+		if ($existing !== null) {
+			return $existing;
+		}
+
+		return $this->executor->identifyDuringFlush($key);
+	}
+
 	public function identify(CollectionInterface $collection, Key|array|int|string $identity): EntityRef
 	{
 		$this->bindCollection($collection);
 		$key = self::normalizeKey($collection, $identity);
 
-		return new EntityRef($this->records->identify($key), $this);
+		return new EntityRef($this->identifyRecord($key), $this);
 	}
 
 	/**
@@ -972,7 +986,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 
 		$key = self::normalizeKey($targetCol, $target);
 
-		return $this->records->identify($key);
+		return $this->identifyRecord($key);
 	}
 
 	/**

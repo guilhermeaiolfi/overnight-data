@@ -409,10 +409,21 @@ final class AtomicRecordStoreTest extends TestCase
 
 	public function testLockRejectsOverlappingOperationsAndReleasesOnUnlock(): void
 	{
+		$definitions = new Definitions();
+		$items = $definitions->collection('items')->primaryKey('id');
+		$items->field('id', 'int');
+		$collection = $definitions->build()->getCollection('items');
+
 		$store = new RecordStore();
+		$existing = $store->ingest($collection, ['id' => 1]);
+		$existingKey = $collection->getKey(1);
+		$unknownKey = $collection->getKey(2);
+		$unrelatedKey = $collection->getKey(3);
+
 		self::assertFalse($store->isLocked());
-		$store->lock();
+		$lock = $store->lock();
 		self::assertTrue($store->isLocked());
+		self::assertTrue($lock->isActive());
 
 		try {
 			try {
@@ -428,11 +439,42 @@ final class AtomicRecordStoreTest extends TestCase
 			} catch (LogicException $error) {
 				self::assertStringContainsString('locked', $error->getMessage());
 			}
+
+			self::assertSame($existing, $store->identify($existingKey));
+
+			try {
+				$store->identify($unknownKey);
+				self::fail('Expected direct identify() for unknown key while locked to throw LogicException.');
+			} catch (LogicException $error) {
+				self::assertStringContainsString('locked', $error->getMessage());
+			}
+			self::assertNull($store->find($unknownKey));
+
+			$registered = $lock->identify($unrelatedKey);
+			self::assertSame($registered, $store->find($unrelatedKey));
 		} finally {
 			$store->unlock();
 		}
 
 		self::assertFalse($store->isLocked());
+		self::assertFalse($lock->isActive());
+
+		try {
+			$lock->identify($unknownKey);
+			self::fail('Expected released lock handle identify() to throw LogicException.');
+		} catch (LogicException $error) {
+			self::assertStringContainsString('no longer active', $error->getMessage());
+		}
+		self::assertNull($store->find($unknownKey));
+
+		$nextLock = $store->lock();
+		$lock->release();
+		self::assertTrue($store->isLocked());
+		self::assertTrue($nextLock->isActive());
+		$nextLock->release();
+		self::assertFalse($store->isLocked());
+		self::assertFalse($nextLock->isActive());
+
 		$this->expectException(LogicException::class);
 		$this->expectExceptionMessage('atomic operation');
 		$store->atomic(fn () => $store->lock());
