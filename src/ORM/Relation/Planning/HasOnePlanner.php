@@ -11,6 +11,7 @@ use ON\Data\Definition\Relation\HasOneRelation;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Exception\RelationPersistenceException;
 use ON\Data\ORM\Planning\Attempt;
+use ON\Data\ORM\Planning\AttemptView;
 use ON\Data\ORM\Planning\ExpectedAffectedRows;
 use function ON\Data\ORM\Relation\foreignKeyFieldMap;
 use function ON\Data\ORM\Relation\mapRefs;
@@ -18,13 +19,12 @@ use function ON\Data\ORM\Relation\planForeignKey;
 use function ON\Data\ORM\Relation\planInverseForeignKeyUnlink;
 use function ON\Data\ORM\Support\collectionFieldRef;
 use ON\Data\ORM\Write\ChangeOperation;
-use ON\Data\Record\RecordStore;
 use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Database\Query\Expr;
 
 final readonly class HasOnePlanner implements RelationPlannerInterface
 {
-	public function plan(RelationInterface $relation, RelationMutation $mutation, RecordStore $memory, Attempt $attempt): void
+	public function plan(RelationInterface $relation, RelationMutation $mutation, AttemptView $view, Attempt $attempt): void
 	{
 		if (! $relation instanceof HasOneRelation) {
 			throw new RelationPersistenceException('HasOnePlanner requires HasOneRelation.');
@@ -46,7 +46,7 @@ final readonly class HasOnePlanner implements RelationPlannerInterface
 		$creatingOwner = $attempt->hasPendingCreate($owner);
 		$baseline = null;
 		if (! $creatingOwner) {
-			$loaded = $memory->follow($owner, $relation->resolveSchema());
+			$loaded = $view->follow($owner, $relation->resolveSchema());
 			if ($loaded['coverage'] !== RelationLoadKnowledge::Full) {
 				throw new RelationPersistenceException(
 					"Relation '{$owner->collection->getName()}.{$relation->getName()}' requires a known baseline before changing an existing owner.",
@@ -67,7 +67,7 @@ final readonly class HasOnePlanner implements RelationPlannerInterface
 		}
 
 		$fk = foreignKeyFieldMap($relation, onOwner: false);
-		$ownerValues = mapRefs($owner, $fk);
+		$ownerValues = mapRefs($owner, $fk, $view);
 		$realized = $mutation->contribution($relation);
 		$unlink = null;
 		if ($baseline !== null) {

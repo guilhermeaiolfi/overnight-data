@@ -11,6 +11,7 @@ use function in_array;
 use ON\Data\Definition\Relation\HasManyRelation;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Planning\Attempt;
+use ON\Data\ORM\Planning\AttemptView;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Planning\ExpectedAffectedRows;
 use function ON\Data\ORM\Relation\foreignKeyFieldMap;
@@ -25,7 +26,6 @@ use ON\Data\ORM\Write\Origin;
 use ON\Data\ORM\Write\RelationLink;
 use ON\Data\ORM\Write\RelationReplace;
 use ON\Data\Record\Record;
-use ON\Data\Record\RecordStore;
 use ON\Data\Record\ValueRef;
 use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
 use ON\Database\Query\Expr;
@@ -35,7 +35,7 @@ use function sprintf;
 
 final readonly class HasManyPlanner implements RelationPlannerInterface
 {
-	public function plan(RelationInterface $relation, RelationMutation $mutation, RecordStore $memory, Attempt $attempt): void
+	public function plan(RelationInterface $relation, RelationMutation $mutation, AttemptView $view, Attempt $attempt): void
 	{
 		if (! $relation instanceof HasManyRelation) {
 			throw new RuntimeException('HasManyPlanner requires HasManyRelation.');
@@ -47,7 +47,7 @@ final readonly class HasManyPlanner implements RelationPlannerInterface
 		$nullable = $relation->isNullable();
 
 		if ($mutation->action === 'replace') {
-			$this->planReplace($relation, $mutation, $fk, $exclusive, $nullable, $realized, $memory, $attempt);
+			$this->planReplace($relation, $mutation, $fk, $exclusive, $nullable, $realized, $view, $attempt);
 
 			return;
 		}
@@ -71,7 +71,7 @@ final readonly class HasManyPlanner implements RelationPlannerInterface
 		bool $exclusive,
 		bool $nullable,
 		RelationLink|RelationReplace $realized,
-		RecordStore $memory,
+		AttemptView $view,
 		Attempt $attempt,
 	): void {
 		$owner = $mutation->owner;
@@ -80,7 +80,7 @@ final readonly class HasManyPlanner implements RelationPlannerInterface
 		$fkMap = inverseOwnerForeignKeyValues($relation, $owner, $fk, $attempt, allowUnpersisted: true);
 
 		if (! $exclusive && ! $nullable) {
-			$this->assertNoRemovalsForRequiredReplace($relation, $owner, $targets, $fkMap, $memory, $attempt);
+			$this->assertNoRemovalsForRequiredReplace($relation, $owner, $targets, $fkMap, $view, $attempt);
 			foreach ($targets as $child) {
 				planForeignKey('link', $fk, $owner, $child, $attempt, realized: $realized);
 			}
@@ -157,7 +157,7 @@ final readonly class HasManyPlanner implements RelationPlannerInterface
 		Record $owner,
 		array $keptTargets,
 		array $fkMap,
-		RecordStore $memory,
+		AttemptView $view,
 		Attempt $attempt,
 	): void {
 		$ownerCmd = $attempt->primaryCommandFor($owner);
@@ -165,7 +165,7 @@ final readonly class HasManyPlanner implements RelationPlannerInterface
 			return;
 		}
 
-		$loaded = $memory->follow($owner, $relation->resolveSchema());
+		$loaded = $view->follow($owner, $relation->resolveSchema());
 		if ($loaded['coverage'] !== RelationCoverage::Full) {
 			throw new RuntimeException(sprintf(
 				"Relation '%s.%s' cannot replace targets by nulling foreign keys because the relation is not nullable and current membership is not fully known.",
@@ -178,7 +178,7 @@ final readonly class HasManyPlanner implements RelationPlannerInterface
 			if (in_array($member, $keptTargets, true)) {
 				continue;
 			}
-			if (self::isRemovedOrReassignedInAttempt($member, $owner, $fkMap, $attempt)) {
+			if (self::isRemovedOrReassignedInAttempt($member, $owner, $fkMap, $view, $attempt)) {
 				continue;
 			}
 
@@ -195,6 +195,7 @@ final readonly class HasManyPlanner implements RelationPlannerInterface
 		Record $member,
 		Record $owner,
 		array $ownerFkMap,
+		AttemptView $view,
 		Attempt $attempt,
 	): bool {
 		$cmd = $attempt->primaryCommandFor($member);
@@ -211,8 +212,9 @@ final readonly class HasManyPlanner implements RelationPlannerInterface
 		$differsFromOwner = false;
 		foreach ($ownerFkMap as $fkCol => $ownerVal) {
 			if (! $cmd->values->has($fkCol)) {
-				$field = $fkCol;
-				if (! $member->has($field) || $member->get($field) === null) {
+				$found = false;
+				$current = $view->field($member, $fkCol, $found);
+				if (! $found || $current === null) {
 					return false;
 				}
 

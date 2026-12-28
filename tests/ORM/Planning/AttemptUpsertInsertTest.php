@@ -5,27 +5,36 @@ declare(strict_types=1);
 namespace Tests\ON\Data\ORM\Planning;
 
 use DateTimeImmutable;
+use InvalidArgumentException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Definitions;
+use ON\Data\Definition\Relation\HasOneRelation;
 use ON\Data\Definition\Relation\M2MRelation;
+use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Execution\Outcome;
 use ON\Data\ORM\Hook\AfterExecution;
 use ON\Data\ORM\Hook\ExecutionHook;
 use ON\Data\ORM\Hook\HookRegistry;
 use ON\Data\ORM\Hook\PlanHook;
 use ON\Data\ORM\Hook\Planning;
+use ON\Data\ORM\Hook\ReportHook;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\ORM\Planning\Attempt;
+use ON\Data\ORM\Planning\AttemptView;
 use ON\Data\ORM\Planning\Command;
+use ON\Data\ORM\Relation\Planning\HasOnePlanner;
 use ON\Data\ORM\Relation\Planning\ManyToManyPlanner;
 use ON\Data\ORM\Relation\Planning\RelationMutation;
+use ON\Data\ORM\Relation\Planning\RelationPlannerInterface;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\ORM\Write\Origin;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
+use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Database\Database;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 use stdClass;
@@ -255,11 +264,11 @@ final class AttemptUpsertInsertTest extends TestCase
 		$attempt = new Attempt(new DateTimeImmutable(), $store);
 		$unrelatedPivotCmd = Command::fromChangeSet(ChangeSet::update($managedPivot)->set(['note' => 'unrelated']));
 		$attempt->addCommand($unrelatedPivotCmd);
-		$planner->plan($relation, RelationMutation::link($person, $tag1), $store, $attempt);
+		$planner->plan($relation, RelationMutation::link($person, $tag1), $attempt->view(), $attempt);
 		self::assertCount(1, $attempt->commands());
 		self::assertSame([$unrelatedPivotCmd->source], $unrelatedPivotCmd->realizedItems());
 
-		$planner->plan($relation, RelationMutation::link($person, $tag1, ['note' => 'patched']), $store, $attempt);
+		$planner->plan($relation, RelationMutation::link($person, $tag1, ['note' => 'patched']), $attempt->view(), $attempt);
 		self::assertCount(2, $attempt->commands());
 		$pivotUpdate = $attempt->commands()[1];
 		self::assertSame(ChangeOperation::Update, $pivotUpdate->kind);
@@ -269,8 +278,8 @@ final class AttemptUpsertInsertTest extends TestCase
 		// 2. Mutable join key update + duplicate link coalesces into the single pending Create and attaches after($ownerUpdate)
 		$ownerUpdate = Command::fromChangeSet(ChangeSet::update($person)->set(['code' => 'new']));
 		$attempt->addCommand($ownerUpdate);
-		$planner->plan($relation, RelationMutation::link($person, $tag2), $store, $attempt);
-		$planner->plan($relation, RelationMutation::link($person, $tag2, ['note' => 'coalesced']), $store, $attempt);
+		$planner->plan($relation, RelationMutation::link($person, $tag2), $attempt->view(), $attempt);
+		$planner->plan($relation, RelationMutation::link($person, $tag2, ['note' => 'coalesced']), $attempt->view(), $attempt);
 		self::assertCount(4, $attempt->commands());
 		$pivotCreate = $attempt->commands()[3];
 		self::assertSame(ChangeOperation::Create, $pivotCreate->kind);
@@ -584,6 +593,316 @@ final class AttemptUpsertInsertTest extends TestCase
 			['post_id' => 1, 'tag_id' => 2],
 			['post_id' => 1, 'tag_id' => 3],
 		], $db->fetchAll('SELECT post_id, tag_id FROM post_tags ORDER BY tag_id'));
+	}
+
+	#[RequiresPhpExtension('pdo_sqlite')]
+	#[TestWith([false])]
+	#[TestWith([true])]
+	public function testDeleteThenRelinkProducesIdenticalResultWhetherPivotIsPreloadedOrCold(bool $preload): void
+	{
+		$db = Database::sqliteMemory();
+		$db->sql('CREATE TABLE articles (id INTEGER PRIMARY KEY)');
+		$db->sql('CREATE TABLE tags (id INTEGER PRIMARY KEY)');
+		$db->sql('CREATE TABLE article_tags (articleId INTEGER NOT NULL, tagId INTEGER NOT NULL, PRIMARY KEY (articleId, tagId))');
+		$db->sql('INSERT INTO articles VALUES (1)');
+		$db->sql('INSERT INTO tags VALUES (10)');
+		$db->sql('INSERT INTO article_tags VALUES (1, 10)');
+
+		$definitions = new Definitions();
+		$articles = $definitions->collection('articles')->primaryKey('id');
+		$articles->field('id', 'int');
+		$definitions->collection('tags')->primaryKey('id')->field('id', 'int');
+		$pivot = $definitions->collection('article_tags')->primaryKey('articleId', 'tagId');
+		$pivot->field('articleId', 'int');
+		$pivot->field('tagId', 'int');
+		$articles->manyToMany('tags', 'tags')->innerKey('id')->outerKey('id')
+			->through('article_tags')->innerKey('articleId')->outerKey('tagId');
+		$registry = $definitions->build();
+
+		$session = new Session($db, $registry);
+		$article = $session->load($registry->getCollection('articles'), ['id' => 1]);
+		$tag = $session->load($registry->getCollection('tags'), ['id' => 10]);
+		$pivotCol = $registry->getCollection('article_tags');
+		$preloadedPivot = $preload ? $session->load($pivotCol, ['articleId' => 1, 'tagId' => 10]) : null;
+
+		$commands = [];
+		$session->forCollection($pivotCol)->on(ExecutionHook::After, static function (Outcome $outcome, AfterExecution $after) use ($article, $tag, &$commands): void {
+			$commands[] = $outcome->command->kind->value;
+			if ($outcome->command->kind === ChangeOperation::Delete) {
+				$next = ChangeSet::relational($article);
+				$next->link('tags', $tag);
+				$after->schedule($next);
+			}
+		});
+
+		$session->relation($article, 'tags')->detach($tag);
+		self::assertTrue($session->flush());
+		self::assertSame(['delete', 'create'], $commands);
+		self::assertSame([['articleId' => 1, 'tagId' => 10]], $db->fetchAll('SELECT articleId, tagId FROM article_tags'));
+		$published = $session->records()->findUnique($pivotCol, ['articleId', 'tagId'], [1, 10]);
+		self::assertInstanceOf(Record::class, $published);
+		if ($preloadedPivot !== null) {
+			self::assertTrue($preloadedPivot->isDeleted());
+			self::assertNotSame($preloadedPivot, $published);
+		}
+	}
+
+	public function testGeneratedEndpointReferencesAndConcreteIdsMatchAcrossRounds(): void
+	{
+		$definitions = new Definitions();
+		$articles = $definitions->collection('articles')->primaryKey('id');
+		$articles->field('id', 'int')->autoIncrement(true);
+		$tags = $definitions->collection('tags')->primaryKey('id');
+		$tags->field('id', 'int')->autoIncrement(true);
+		$pivot = $definitions->collection('article_tags')->primaryKey('articleId', 'tagId');
+		$pivot->field('articleId', 'int');
+		$pivot->field('tagId', 'int');
+		$pivot->field('note', 'string')->nullable(true);
+		$registry = $definitions->build();
+
+		$article = new Record($registry->getCollection('articles'));
+		$tag = new Record($registry->getCollection('tags'));
+		$pivotCol = $registry->getCollection('article_tags');
+		$attempt = new Attempt(new DateTimeImmutable());
+
+		// Round 1 creates generate concrete keys 7 and 42.
+		$articleCreate = Command::fromChangeSet(ChangeSet::create($article)->set(['id' => null]));
+		$tagCreate = Command::fromChangeSet(ChangeSet::create($tag)->set(['id' => null]));
+		$articleCreate->freeze();
+		$tagCreate->freeze();
+		$attempt->recordOutcome(new Outcome($articleCreate, 1, generatedKey: $article->collection->getKey(7)));
+		$attempt->recordOutcome(new Outcome($tagCreate, 1, generatedKey: $tag->collection->getKey(42)));
+
+		// Round 2 pending creates mix ValueRefs and concrete IDs and must coalesce into one Create.
+		$byRef = $attempt->upsertInsertCommand($pivotCol, ['articleId' => $article->ref('id'), 'tagId' => $tag->ref('id')]);
+		$byId = $attempt->upsertInsertCommand($pivotCol, ['articleId' => 7, 'tagId' => 42, 'note' => 'same']);
+		self::assertNotNull($byRef);
+		self::assertSame($byRef, $byId);
+		self::assertSame('same', $byRef->values->get('note'));
+
+		// Once applied, both reference and concrete lookup match the same provisional record.
+		$byRef->freeze();
+		$attempt->recordOutcome(new Outcome($byRef, 1, rows: [['articleId' => 7, 'tagId' => 42, 'note' => 'same']]));
+		self::assertNull($attempt->upsertInsertCommand($pivotCol, ['articleId' => $article->ref('id'), 'tagId' => $tag->ref('id')]));
+		self::assertSame($byRef->record(), $attempt->upsertInsert($pivotCol, ['articleId' => 7, 'tagId' => 42]));
+	}
+
+	#[RequiresPhpExtension('pdo_sqlite')]
+	public function testChangedUniqueKeyInRoundOneMovesLookupAndPreservesRecordIdentity(): void
+	{
+		$db = Database::sqliteMemory();
+		$db->sql('CREATE TABLE items (id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT NOT NULL UNIQUE, label TEXT)');
+		$db->sql("INSERT INTO items (id, code, label) VALUES (1, 'old', 'initial')");
+
+		$definitions = new Definitions();
+		$items = $definitions->collection('items')->primaryKey('id');
+		$items->field('id', 'int')->autoIncrement(true);
+		$items->field('code', 'string');
+		$items->field('label', 'string')->nullable(true);
+		$items->unique('code');
+		$registry = $definitions->build();
+
+		$itemsCol = $registry->getCollection('items');
+		$session = new Session($db, $registry);
+		$existing = $session->load($itemsCol, ['id' => 1, 'code' => 'old', 'label' => 'initial']);
+
+		// Exercise Attempt directly with a real Update outcome changing code: 'old' -> 'new'.
+		$store = new RecordStore();
+		$record = $store->ingest($itemsCol, ['id' => 1, 'code' => 'old', 'label' => 'initial']);
+		$attempt = new Attempt(new DateTimeImmutable(), $store);
+		$rename = Command::fromChangeSet(ChangeSet::update($record)->set(['code' => 'new']));
+		$rename->freeze();
+		$attempt->recordOutcome(new Outcome($rename, 1, rows: [['id' => 1, 'code' => 'new', 'label' => 'initial']]));
+
+		$matchedNew = $attempt->upsertInsertCommand($itemsCol, ['code' => 'new', 'label' => 'updated']);
+		$insertedOld = $attempt->upsertInsertCommand($itemsCol, ['code' => 'old', 'label' => 'reused']);
+		self::assertNotNull($matchedNew);
+		self::assertSame(ChangeOperation::Update, $matchedNew->kind);
+		self::assertSame($record, $matchedNew->record());
+		self::assertNotNull($insertedOld);
+		self::assertSame(ChangeOperation::Create, $insertedOld->kind);
+		self::assertNotSame($record, $insertedOld->record());
+
+		// Also verify end-to-end session update + rollback leaves confirmed store untouched before retry.
+		$session->update(['code' => 'new'], $itemsCol)->identity(1);
+		$veto = new RuntimeException('veto');
+		$attempts = 0;
+		$session->on(ReportHook::BeforeCommit, static function () use ($veto, &$attempts): void {
+			if (++$attempts === 1) {
+				throw $veto;
+			}
+		});
+
+		try {
+			$session->flush();
+			self::fail('Expected vetoed flush to roll back.');
+		} catch (RuntimeException $error) {
+			self::assertSame($veto, $error);
+		}
+		self::assertSame($existing, $session->records()->findUnique($itemsCol, ['code'], ['old']));
+		self::assertNull($session->records()->findUnique($itemsCol, ['code'], ['new']));
+		self::assertTrue($session->flush());
+		self::assertSame($existing, $session->records()->findUnique($itemsCol, ['code'], ['new']));
+		self::assertNull($session->records()->findUnique($itemsCol, ['code'], ['old']));
+	}
+
+	public function testEqualValueObjectsCoalesceWhileConflictsPreservePendingCommandAndOrigins(): void
+	{
+		$definitions = new Definitions();
+		$events = $definitions->collection('events')->primaryKey('id');
+		$events->field('id', 'int')->autoIncrement(true);
+		$events->field('slug', 'string');
+		$events->field('at', 'datetime')->nullable(true);
+		$events->unique('slug');
+		$registry = $definitions->build();
+
+		$eventsCol = $registry->getCollection('events');
+		$attempt = new Attempt(new DateTimeImmutable());
+		$cmd = $attempt->upsertInsertCommand($eventsCol, ['slug' => 'launch', 'at' => new DateTimeImmutable('2026-01-01 12:00:00')]);
+		self::assertInstanceOf(Command::class, $cmd);
+		$cmd->values->set('at', new DateTimeImmutable('2026-01-01 12:00:00'), Origin::Behavior);
+
+		$coalesced = $attempt->upsertInsertCommand($eventsCol, ['slug' => 'launch', 'at' => new DateTimeImmutable('2026-01-01 12:00:00')]);
+		self::assertSame($cmd, $coalesced);
+		self::assertSame(Origin::User, $cmd->values->originOf('at'));
+
+		try {
+			$attempt->upsertInsertCommand($eventsCol, ['slug' => 'launch', 'at' => new DateTimeImmutable('2026-01-02 12:00:00')]);
+			self::fail('Expected conflicting DateTimeImmutable payload to fail.');
+		} catch (RuntimeException $error) {
+			self::assertStringContainsString("Conflicting value for 'events.at'", $error->getMessage());
+		}
+		self::assertEquals(new DateTimeImmutable('2026-01-01 12:00:00'), $cmd->values->get('at'));
+	}
+
+	#[RequiresPhpExtension('pdo_sqlite')]
+	public function testManyToManyReplaceAndHasOneRoundTwoSeeAppliedDeletions(): void
+	{
+		// M2M replace in round 2 after round 1 delete re-inserts the pivot even when preloaded.
+		$db = Database::sqliteMemory();
+		$db->sql('CREATE TABLE articles (id INTEGER PRIMARY KEY)');
+		$db->sql('CREATE TABLE tags (id INTEGER PRIMARY KEY)');
+		$db->sql('CREATE TABLE article_tags (articleId INTEGER NOT NULL, tagId INTEGER NOT NULL, PRIMARY KEY (articleId, tagId))');
+		$db->sql('INSERT INTO articles VALUES (1)');
+		$db->sql('INSERT INTO tags VALUES (10)');
+		$db->sql('INSERT INTO article_tags VALUES (1, 10)');
+
+		$definitions = new Definitions();
+		$articles = $definitions->collection('articles')->primaryKey('id');
+		$articles->field('id', 'int');
+		$definitions->collection('tags')->primaryKey('id')->field('id', 'int');
+		$pivot = $definitions->collection('article_tags')->primaryKey('articleId', 'tagId');
+		$pivot->field('articleId', 'int');
+		$pivot->field('tagId', 'int');
+		$articles->manyToMany('tags', 'tags')->innerKey('id')->outerKey('id')
+			->through('article_tags')->innerKey('articleId')->outerKey('tagId');
+		$registry = $definitions->build();
+
+		$session = new Session($db, $registry);
+		$article = $session->load($registry->getCollection('articles'), ['id' => 1]);
+		$tag = $session->load($registry->getCollection('tags'), ['id' => 10]);
+		$pivotCol = $registry->getCollection('article_tags');
+		$session->load($pivotCol, ['articleId' => 1, 'tagId' => 10]);
+		$scheduled = false;
+		$session->forCollection($pivotCol)->on(ExecutionHook::After, static function (Outcome $outcome, AfterExecution $after) use ($article, $tag, &$scheduled): void {
+			if (! $scheduled && $outcome->command->kind === ChangeOperation::Delete) {
+				$scheduled = true;
+				$next = ChangeSet::relational($article);
+				$next->replace('tags', [$tag]);
+				$after->schedule($next);
+			}
+		});
+		$session->relation($article, 'tags')->detach($tag);
+		self::assertTrue($session->flush());
+		self::assertSame([['articleId' => 1, 'tagId' => 10]], $db->fetchAll('SELECT articleId, tagId FROM article_tags'));
+
+		// HasOnePlanner in round 2 sees a round-1 deletion of the previous child.
+		$oneDefs = new Definitions();
+		$users = $oneDefs->collection('users')->primaryKey('id');
+		$users->field('id', 'int');
+		$users->hasOne('profile', 'profiles')->innerKey('id')->outerKey('user_id')->nullable(true)->exclusive(true);
+		$profiles = $oneDefs->collection('profiles')->primaryKey('id');
+		$profiles->field('id', 'int');
+		$profiles->field('user_id', 'int')->nullable(true);
+		$profiles->unique('user_id');
+		$oneReg = $oneDefs->build();
+
+		$store = new RecordStore();
+		$user = $store->ingest($oneReg->getCollection('users'), ['id' => 1]);
+		$oldProfile = $store->ingest($oneReg->getCollection('profiles'), ['id' => 10, 'user_id' => 1]);
+		$newProfile = $store->ingest($oneReg->getCollection('profiles'), ['id' => 20, 'user_id' => null]);
+		$store->markCoverage($oneReg->getCollection('profiles'), ['user_id'], [1], RelationLoadKnowledge::Full);
+
+		$attempt = new Attempt(new DateTimeImmutable(), $store);
+		$deleteOld = Command::fromChangeSet(ChangeSet::delete($oldProfile));
+		$deleteOld->freeze();
+		$attempt->recordOutcome(new Outcome($deleteOld, 1));
+
+		$rel = $oneReg->getCollection('users')->getRelation('profile');
+		self::assertInstanceOf(HasOneRelation::class, $rel);
+		(new HasOnePlanner())->plan($rel, RelationMutation::replace($user, [$newProfile]), $attempt->view(), $attempt);
+		self::assertCount(1, $attempt->commands());
+		self::assertSame($newProfile, $attempt->commands()[0]->record());
+		self::assertSame(['user_id' => 1], $attempt->commands()[0]->values->all());
+	}
+
+	public function testCancelledIntentAndCustomPlannerConfirmedViewRemainIsolated(): void
+	{
+		$definitions = new Definitions();
+		$owners = $definitions->collection('owners')->primaryKey('id');
+		$owners->field('id', 'int');
+		$items = $definitions->collection('items')->primaryKey('id');
+		$items->field('id', 'int');
+		$items->field('owner_id', 'int')->nullable(true);
+		$owners->hasMany('items', 'items')->innerKey('id')->outerKey('owner_id')->nullable(true);
+		$registry = $definitions->build();
+
+		$db = Database::sqliteMemory();
+		$db->sql('CREATE TABLE owners (id INTEGER PRIMARY KEY)');
+		$db->sql('CREATE TABLE items (id INTEGER PRIMARY KEY, owner_id INTEGER)');
+		$db->sql('INSERT INTO owners VALUES (1)');
+		$db->sql('INSERT INTO items VALUES (10, 1)');
+
+		$session = new Session($db, $registry);
+		$owner = $session->load($registry->getCollection('owners'), ['id' => 1]);
+		$item = $session->load($registry->getCollection('items'), ['id' => 10, 'owner_id' => 1]);
+		$cancelled = $session->create(['id' => 20, 'owner_id' => 1], $registry->getCollection('items'));
+
+		try {
+			$cancelled->identity(99);
+			self::fail('Expected conflicting identity to invalidate the pending create.');
+		} catch (InvalidArgumentException $error) {
+			self::assertStringContainsString('Conflicting identity', $error->getMessage());
+		}
+		self::assertTrue($cancelled->isInvalidated());
+		self::assertTrue($session->flush());
+		self::assertSame([['id' => 10, 'owner_id' => 1]], $db->fetchAll('SELECT id, owner_id FROM items'));
+
+		// Custom planner sees deleted row absent in AttemptView while still present in confirmed().
+		$store = new RecordStore();
+		$ownerRec = $store->ingest($registry->getCollection('owners'), ['id' => 1]);
+		$itemRec = $store->ingest($registry->getCollection('items'), ['id' => 10, 'owner_id' => 1]);
+		$attempt = new Attempt(new DateTimeImmutable(), $store);
+		$del = Command::fromChangeSet(ChangeSet::delete($itemRec));
+		$del->freeze();
+		$attempt->recordOutcome(new Outcome($del, 1));
+
+		$observed = [];
+		$planner = new class ($observed) implements RelationPlannerInterface {
+			/** @param array<string, mixed> $observed */
+			public function __construct(private array &$observed)
+			{
+			}
+
+			public function plan(RelationInterface $relation, RelationMutation $mutation, AttemptView $view, Attempt $attempt): void
+			{
+				$this->observed['effective'] = $view->findBy($mutation->targets[0]->collection, ['id'], [10]);
+				$this->observed['confirmed'] = $view->confirmed()?->findBy($mutation->targets[0]->collection, ['id'], [10]);
+			}
+		};
+		$planner->plan($registry->getCollection('owners')->getRelation('items'), RelationMutation::link($ownerRec, $itemRec), $attempt->view(), $attempt);
+		self::assertSame([], $observed['effective']);
+		self::assertSame([$itemRec], $observed['confirmed']);
 	}
 
 	private function pivotCollection(): CollectionInterface

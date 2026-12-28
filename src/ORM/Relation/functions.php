@@ -13,6 +13,7 @@ use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Definition\Relation\RelationSchema;
 use ON\Data\Definition\Relation\RelationTarget;
 use ON\Data\ORM\Planning\Attempt;
+use ON\Data\ORM\Planning\AttemptView;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Planning\ExpectedAffectedRows;
 use function ON\Data\ORM\Support\collectionFieldRef;
@@ -42,16 +43,22 @@ function relationOwnerCollection(RelationInterface $relation): CollectionInterfa
 }
 
 /**
- * Pure ORM-side helper: maps a directed field map (dstCol => srcCol) to confirmed values or ValueRefs.
+ * Pure ORM-side helper: maps a directed field map (dstCol => srcCol) to effective values or ValueRefs.
  *
  * @param array<string, string> $dstToSrc
  * @return array<string, mixed>
  */
-function mapRefs(Record $source, array $dstToSrc): array
+function mapRefs(Record $source, array $dstToSrc, ?AttemptView $view = null): array
 {
 	return array_map(
-		static function (string $srcCol) use ($source): mixed {
+		static function (string $srcCol) use ($source, $view): mixed {
 			$field = $srcCol;
+			if ($view !== null) {
+				$found = false;
+				$value = $view->field($source, $field, $found);
+
+				return $found ? $value : $source->ref($field);
+			}
 
 			return $source->has($field) ? $source->get($field) : $source->ref($field);
 		},
@@ -65,7 +72,7 @@ function mapRefs(Record $source, array $dstToSrc): array
  */
 function pendingJoinInputs(?Command $command, array $dstToSrc): array
 {
-	if ($command === null || $command->kind !== ChangeOperation::Update) {
+	if ($command === null || $command->isFrozen() || $command->kind !== ChangeOperation::Update) {
 		return [];
 	}
 
@@ -106,7 +113,7 @@ function inverseOwnerForeignKeyValues(
 	Attempt $attempt,
 	bool $allowUnpersisted,
 ): array {
-	$values = mapRefs($owner, $foreignKey);
+	$values = mapRefs($owner, $foreignKey, $attempt->view());
 	foreach ($values as $column => $value) {
 		$name = $owner->collection->getName() . '.' . $relation->getName();
 		if ($value === null) {
@@ -191,7 +198,7 @@ function planForeignKey(
 	if ($action === 'link') {
 		$existing = $attempt->primaryCommandFor($child);
 		$parentCommand = $attempt->primaryCommandFor($parent);
-		$values = mapRefs($parent, $foreignKey);
+		$values = mapRefs($parent, $foreignKey, $attempt->view());
 		$pending = pendingJoinInputs($parentCommand, $foreignKey);
 		$orderedReplace = $realized instanceof RelationReplace && $realized->submissionPhase !== null;
 		$merge = $existing !== null
@@ -240,7 +247,7 @@ function planForeignKey(
 	}
 
 	if ($action === 'unlink') {
-		$parentRefs = mapRefs($parent, $foreignKey);
+		$parentRefs = mapRefs($parent, $foreignKey, $attempt->view());
 		foreach ($parentRefs as $col => $val) {
 			if ($val === null) {
 				throw new RuntimeException("Cannot unlink '{$child->collection->getName()}.{$col}' with null parent key.");

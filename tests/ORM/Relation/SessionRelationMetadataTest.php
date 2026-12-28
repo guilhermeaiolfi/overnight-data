@@ -18,6 +18,7 @@ use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Hook\PlanHook;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\ORM\Planning\Attempt;
+use ON\Data\ORM\Planning\AttemptView;
 use function ON\Data\ORM\Relation\foreignKeyFieldMap;
 use function ON\Data\ORM\Relation\planForeignKey;
 use ON\Data\ORM\Relation\Planning\RelationMutation;
@@ -39,7 +40,6 @@ use function ON\Data\Query\x;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordIndexInterface;
 use ON\Data\Record\RecordNavigatorInterface;
-use ON\Data\Record\RecordStore;
 use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Support\SimpleServiceResolver;
 use ON\Database\Database;
@@ -741,7 +741,7 @@ readonly class MetadataRelationPlanner implements RelationPlannerInterface
 	{
 	}
 
-	public function plan(RelationInterface $relation, RelationMutation $mutation, RecordStore $memory, Attempt $attempt): void
+	public function plan(RelationInterface $relation, RelationMutation $mutation, AttemptView $view, Attempt $attempt): void
 	{
 		$command = planForeignKey(
 			$mutation->action,

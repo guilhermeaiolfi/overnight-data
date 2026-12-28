@@ -25,8 +25,8 @@ use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Key;
 use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Planning\Command;
+use ON\Data\ORM\Planning\StagedRecordStateInterface;
 use function ON\Data\ORM\Support\collectionPrimaryKey;
-use function ON\Data\ORM\Support\readWorkingValue;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\Query\Condition\ConditionTag;
 use function ON\Data\Record\extractKeyTuple;
@@ -48,10 +48,31 @@ use RuntimeException;
 use function spl_object_id;
 
 /** @internal Matches write effects to records and holds them until the attempt commits. */
-final class RecordPublication
+final class RecordPublication implements StagedRecordStateInterface
 {
 	/** @var array<int, array<string, mixed>> */
 	private array $workingValues = [];
+
+	/** @var array<int, array<string, mixed>> */
+	private array $observedFields = [];
+
+	/** @var array<int, 'removed'|'evicted'> */
+	private array $stagedStatus = [];
+
+	/** @var array<int, true> */
+	private array $createdInAttempt = [];
+
+	/** @var array<int, array<int, Record>> */
+	private array $stagedAliveByCollection = [];
+
+	/** @var array<int, array<int, Record>> */
+	private array $evictedByCollection = [];
+
+	/** @var array<int, true> */
+	private array $invalidatedCollections = [];
+
+	/** @var array<int, array<string, array<string, true>>> */
+	private array $invalidatedSlices = [];
 
 	/**
 	 * @var list<
@@ -77,10 +98,55 @@ final class RecordPublication
 		$this->memory = $attempt->records();
 	}
 
-	/** @return array<int, array<string, mixed>> */
-	public function workingValues(): array
+	public function stagedFields(Record $record): ?array
 	{
-		return $this->workingValues;
+		return $this->workingValues[spl_object_id($record)] ?? null;
+	}
+
+	public function isRemoved(Record $record): bool
+	{
+		return ($this->stagedStatus[spl_object_id($record)] ?? null) === 'removed';
+	}
+
+	public function isEvicted(Record $record): bool
+	{
+		return ($this->stagedStatus[spl_object_id($record)] ?? null) === 'evicted';
+	}
+
+	public function isCreated(Record $record): bool
+	{
+		return isset($this->createdInAttempt[spl_object_id($record)]);
+	}
+
+	public function stagedAliveRecords(CollectionInterface $collection): array
+	{
+		return array_values($this->stagedAliveByCollection[spl_object_id($collection)] ?? []);
+	}
+
+	public function isSliceInvalidated(CollectionInterface $collection, array $fields, array $values): bool
+	{
+		$colId = spl_object_id($collection);
+		if (isset($this->invalidatedCollections[$colId])) {
+			return true;
+		}
+		$spec = specKey($fields);
+		$encoded = RecordStore::encodeTuple($values);
+		if (isset($this->invalidatedSlices[$colId][$spec][$encoded])) {
+			return true;
+		}
+		foreach ($this->evictedByCollection[$colId] ?? [] as $evicted) {
+			$tuple = extractKeyTuple($fields, $evicted->fields());
+			if ($tuple !== null && RecordStore::encodeTuple($tuple) === $encoded) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	public function isCollectionInvalidated(CollectionInterface $collection): bool
+	{
+		return isset($this->invalidatedCollections[spl_object_id($collection)]);
 	}
 
 	/** Prevents a hook from claiming an identity needed by an unpublished write. */
@@ -107,10 +173,12 @@ final class RecordPublication
 		$collection = $provisional->collection;
 		$key = collectionPrimaryKey($collection);
 		$tuple = $key === [] ? null : extractKeyTuple($key, $values);
-		$known = $tuple === null ? null : $this->memory?->findUnique($collection, $key, $tuple);
-		if ($known !== null && $this->stillOccupies($known, $key, $tuple)) {
+		$known = $tuple === null ? null : $this->attempt->view()->findUnique($collection, $key, $tuple);
+		if ($known !== null) {
 			// Commands may still reference the provisional record until publication.
-			$this->workingValues[spl_object_id($provisional)] = $values;
+			$oid = spl_object_id($provisional);
+			$this->workingValues[$oid] = $values;
+			$this->observedFields[$oid] = $values;
 			$this->stageInsert($known, $values);
 
 			return;
@@ -123,50 +191,40 @@ final class RecordPublication
 	public function stageInsert(Record $record, array $values): void
 	{
 		$collection = $record->collection;
-		if ($this->memory !== null) {
-			foreach ($collection->getUniqueKeys() as $key) {
-				$tuple = extractKeyTuple($key, $values);
-				if ($tuple === null) {
-					continue;
-				}
-				$existing = $this->memory->findUnique($collection, $key, $tuple);
-				if ($existing !== null && $existing !== $record && $this->stillOccupies($existing, $key, $tuple)) {
-					throw new RuntimeException(
-						"Identity collision on '{$collection->getName()}': inserted key already exists in RecordStore for another Record.",
-					);
-				}
+		foreach ($collection->getUniqueKeys() as $key) {
+			$tuple = extractKeyTuple($key, $values);
+			if ($tuple === null) {
+				continue;
+			}
+			$existing = $this->attempt->view()->findUnique($collection, $key, $tuple);
+			if ($existing !== null && $existing !== $record) {
+				throw new RuntimeException(
+					"Identity collision on '{$collection->getName()}': inserted key already exists in RecordStore for another Record.",
+				);
 			}
 		}
 
-		$this->workingValues[spl_object_id($record)] = $values;
+		$oid = spl_object_id($record);
+		$colId = spl_object_id($collection);
+		unset($this->stagedStatus[$oid], $this->evictedByCollection[$colId][$oid]);
+		if (! ($this->memory?->contains($record) ?? false)) {
+			$this->createdInAttempt[$oid] = true;
+		}
+		$this->workingValues[$oid] = $values;
+		$this->observedFields[$oid] = $values;
+		$this->stagedAliveByCollection[$colId][$oid] = $record;
 		$this->effects[] = ['type' => 'ingest', 'record' => $record, 'values' => $values];
-	}
-
-	/** @param list<string> $key @param list<int|string> $tuple */
-	private function stillOccupies(Record $record, array $key, array $tuple): bool
-	{
-		$working = $this->workingValues[spl_object_id($record)] ?? null;
-		if ($working !== null) {
-			$current = extractKeyTuple($key, $working);
-
-			return $current !== null && RecordStore::encodeTuple($current) === RecordStore::encodeTuple($tuple);
-		}
-
-		for ($i = count($this->effects) - 1; $i >= 0; $i--) {
-			$effect = $this->effects[$i];
-			if (($effect['record'] ?? null) === $record) {
-				return $effect['type'] !== 'remove';
-			}
-		}
-
-		return true;
 	}
 
 	/** @param array<string, mixed> $values */
 	public function stageUpdate(Record $record, array $values): void
 	{
-		$id = spl_object_id($record);
-		$this->workingValues[$id] = array_replace($this->workingValues[$id] ?? $record->fields(), $values);
+		$oid = spl_object_id($record);
+		$colId = spl_object_id($record->collection);
+		unset($this->stagedStatus[$oid], $this->evictedByCollection[$colId][$oid]);
+		$this->workingValues[$oid] = array_replace($this->workingValues[$oid] ?? $record->fields(), $values);
+		$this->observedFields[$oid] = array_replace($this->observedFields[$oid] ?? [], $values);
+		$this->stagedAliveByCollection[$colId][$oid] = $record;
 		$this->effects[] = ['type' => 'ingest', 'record' => $record, 'values' => $values];
 	}
 
@@ -300,6 +358,7 @@ final class RecordPublication
 		}
 		foreach ($this->memory->indexedFieldsOf($collection) as $indexedFields) {
 			if (array_intersect($indexedFields, $updatedFields) !== []) {
+				$this->invalidatedCollections[spl_object_id($collection)] = true;
 				$this->effects[] = ['type' => 'invalidate_collection', 'col' => $collection];
 
 				break;
@@ -340,8 +399,10 @@ final class RecordPublication
 		$slice = $this->extractCorrelationSlice($collection, $conditions);
 		if ($slice !== null) {
 			[$columns, $values] = $slice;
+			$this->invalidatedSlices[spl_object_id($collection)][specKey($columns)][RecordStore::encodeTuple($values)] = true;
 			$this->effects[] = ['type' => 'invalidate_slice', 'col' => $collection, 'sliceCols' => $columns, 'sliceVals' => $values];
 		} else {
+			$this->invalidatedCollections[spl_object_id($collection)] = true;
 			$this->effects[] = ['type' => 'invalidate_collection', 'col' => $collection];
 		}
 		if ($tracked !== []) {
@@ -370,7 +431,13 @@ final class RecordPublication
 	/** @param 'remove'|'evict' $type */
 	private function stageRemoval(Record $record, string $type): void
 	{
-		unset($this->workingValues[spl_object_id($record)]);
+		$oid = spl_object_id($record);
+		$colId = spl_object_id($record->collection);
+		unset($this->workingValues[$oid], $this->observedFields[$oid], $this->stagedAliveByCollection[$colId][$oid], $this->createdInAttempt[$oid]);
+		$this->stagedStatus[$oid] = $type === 'remove' ? 'removed' : 'evicted';
+		if ($type === 'evict') {
+			$this->evictedByCollection[$colId][$oid] = $record;
+		}
 		$this->effects[] = ['type' => $type, 'record' => $record];
 	}
 
@@ -466,21 +533,12 @@ final class RecordPublication
 
 	public function readObservedField(Record $record, string $field, bool &$found): mixed
 	{
-		$column = $field;
 		$found = false;
-		for ($i = count($this->effects) - 1; $i >= 0; $i--) {
-			$effect = $this->effects[$i];
-			if (($effect['record'] ?? null) !== $record) {
-				continue;
-			}
-			if ($effect['type'] !== 'ingest') {
-				break;
-			}
-			if (array_key_exists($column, $effect['values'])) {
-				$found = true;
+		$observed = $this->observedFields[spl_object_id($record)] ?? null;
+		if ($observed !== null && array_key_exists($field, $observed)) {
+			$found = true;
 
-				return $effect['values'][$column];
-			}
+			return $observed[$field];
 		}
 
 		return null;
@@ -488,15 +546,7 @@ final class RecordPublication
 
 	public function readReference(ValueRef $reference): mixed
 	{
-		$found = false;
-		$resolved = readWorkingValue($reference, $this->workingValues[spl_object_id($reference->record)] ?? [], $found);
-		if ($found) {
-			return $resolved;
-		}
-
-		$field = $reference->fieldName();
-
-		throw new RuntimeException("Unresolved ValueRef '{$reference->record->collection->getName()}.{$field}'.");
+		return $this->attempt->view()->readReference($reference);
 	}
 
 	/**

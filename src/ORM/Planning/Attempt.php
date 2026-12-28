@@ -8,7 +8,6 @@ use function array_diff_key;
 use function array_flip;
 use function array_key_exists;
 use function array_keys;
-use function array_reverse;
 use function array_slice;
 use Closure;
 use function count;
@@ -26,13 +25,12 @@ use ON\Data\ORM\Persistence\SessionAccess;
 use ON\Data\ORM\Relation\KnownInverses;
 use ON\Data\ORM\Relation\Planning\RelationMutation;
 use ON\Data\ORM\Relation\RelationDispatcher;
-use function ON\Data\ORM\Support\collectionPrimaryKey;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\ORM\Write\Origin;
 use ON\Data\ORM\Write\RelationLink;
 use ON\Data\ORM\Write\RelationReplace;
-use function ON\Data\Record\extractKeyTuple;
+use function ON\Data\Record\fieldValuesEqual;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
 use ON\Data\Record\ValueRef;
@@ -57,8 +55,9 @@ use function usort;
  */
 final class Attempt
 {
-	/** @var ?Closure(Record, string, bool &$found): mixed */
-	private ?Closure $readObservedField = null;
+	private ?StagedRecordStateInterface $staged = null;
+
+	private readonly AttemptView $view;
 
 	/** @var list<ChangeSet> */
 	private array $scheduled = [];
@@ -159,6 +158,23 @@ final class Attempt
 		private readonly ?SessionAccess $access = null,
 		private readonly ?Closure $bindCollection = null,
 	) {
+		$this->view = new AttemptView(
+			$this->records,
+			fn (): ?StagedRecordStateInterface => $this->staged,
+			fn (): array => $this->outcomes,
+			fn (): array => $this->commands,
+		);
+	}
+
+	public function view(): AttemptView
+	{
+		return $this->view;
+	}
+
+	/** @internal */
+	public function attachStagedState(?StagedRecordStateInterface $staged): void
+	{
+		$this->staged = $staged;
 	}
 
 	public function records(): ?RecordStore
@@ -261,8 +277,7 @@ final class Attempt
 			if ($tuple === null) {
 				continue;
 			}
-			$existing = $this->findProvisionalInsert($collection, $uk, $tuple)
-				?? $this->records()?->findUnique($collection, $uk, $tuple);
+			$existing = $this->view->findUnique($collection, $uk, $tuple);
 			if ($existing === null) {
 				continue;
 			}
@@ -340,7 +355,7 @@ final class Attempt
 		array $agreements,
 	): void {
 		foreach ($values as $field => $val) {
-			if ($pending->values->has($field) && ! $this->valuesMatch($pending->values->get($field), $val)) {
+			if ($pending->values->has($field) && ! $this->assignmentValuesMatch($pending->values->get($field), $val)) {
 				throw new RuntimeException("Conflicting value for '{$collection->getName()}.{$field}' on coalesced pending insert.");
 			}
 		}
@@ -358,28 +373,6 @@ final class Attempt
 		foreach ($agreements as [$f, $v]) {
 			$pending->requireSame($f, $v);
 		}
-	}
-
-	/** @param list<string> $columns @param list<int|string> $tuple */
-	private function findProvisionalInsert(CollectionInterface $collection, array $columns, array $tuple): ?Record
-	{
-		foreach (array_reverse($this->outcomes) as $outcome) {
-			$command = $outcome->command;
-			$record = $command->record();
-			if (! $outcome->applied() || $command->kind !== ChangeOperation::Create || $record === null
-				|| $command->collection() !== $collection || $this->isProvisionallyDeleted($record)) {
-				continue;
-			}
-			$values = [];
-			foreach ($columns as $column) {
-				$values[$column] = $this->provisionalField($record, $column);
-			}
-			if ($this->extractConcreteTuple($columns, $values) === $tuple) {
-				return $record;
-			}
-		}
-
-		return null;
 	}
 
 	public function participate(CollectionInterface|string $collection): void
@@ -633,8 +626,6 @@ final class Attempt
 			}
 		}
 
-		$memory = $this->records() ?? new RecordStore();
-
 		$replacements = [];
 		foreach (['unlink', 'link', 'replace'] as $phase) {
 			foreach ($changeSets as $change) {
@@ -667,7 +658,7 @@ final class Attempt
 						$replacements[] = [$rel, $mutation, $delta->submissionPhase];
 					} else {
 						$this->plannedRelations[] = [$rel, $mutation];
-						RelationDispatcher::plan($rel, $mutation, $memory, $this, $services);
+						RelationDispatcher::plan($rel, $mutation, $this->view, $this, $services);
 					}
 				}
 			}
@@ -676,13 +667,13 @@ final class Attempt
 		usort($replacements, static fn (array $a, array $b): int => $a[2] <=> $b[2]);
 		foreach ($replacements as [$relation, $mutation]) {
 			$this->plannedRelations[] = [$relation, $mutation];
-			RelationDispatcher::plan($relation, $mutation, $memory, $this, $services);
+			RelationDispatcher::plan($relation, $mutation, $this->view, $this, $services);
 		}
 
 		$roundEnd = count($this->commands);
 		$replacementCount = count($this->replacedStrategies);
 		$round = array_slice($this->commands, $roundStart);
-		KnownInverses::observe($changeSets, $round, $memory, $this, $hooks);
+		KnownInverses::observe($changeSets, $round, $this->view, $this, $hooks);
 
 		// Hooks da inversa podem acrescentar ou substituir comandos.
 		if (count($this->commands) !== $roundEnd || count($this->replacedStrategies) !== $replacementCount) {
@@ -728,15 +719,6 @@ final class Attempt
 		return $batch;
 	}
 
-	/**
-	 * @internal
-	 * @param ?Closure(Record, string, bool &$found): mixed $reader
-	 */
-	public function setObservedFieldReader(?Closure $reader): void
-	{
-		$this->readObservedField = $reader;
-	}
-
 	/** @internal Registra um Outcome provisório na ordem exata de execução. */
 	public function recordOutcome(Outcome $outcome): void
 	{
@@ -756,28 +738,7 @@ final class Attempt
 	 */
 	public function provisionalKey(Record $record): ?Key
 	{
-		if ($record->hasKey()) {
-			return $record->key();
-		}
-
-		$pkCols = collectionPrimaryKey($record->collection);
-		for ($i = count($this->outcomes) - 1; $i >= 0; $i--) {
-			$outcome = $this->outcomes[$i];
-			if (! $outcome->applied() || $outcome->command->record() !== $record) {
-				continue;
-			}
-			if ($outcome->generatedKey !== null) {
-				return $outcome->generatedKey;
-			}
-			if ($pkCols !== [] && ($row = $outcome->firstRow()) !== null) {
-				$tuple = extractKeyTuple($pkCols, $row);
-				if ($tuple !== null) {
-					return $record->collection->getKey($tuple);
-				}
-			}
-		}
-
-		return null;
+		return $this->view->provisionalKey($record);
 	}
 
 	/**
@@ -787,53 +748,13 @@ final class Attempt
 	 */
 	public function provisionalField(Record $record, string $field, bool &$found = false): mixed
 	{
-		$found = false;
-		$value = ($this->readObservedField)?->__invoke($record, $field, $found);
-		if ($found) {
-			return $value;
-		}
-
-		for ($i = count($this->outcomes) - 1; $i >= 0; $i--) {
-			$outcome = $this->outcomes[$i];
-			if (! $outcome->applied() || $outcome->command->record() !== $record) {
-				continue;
-			}
-
-			$row = $outcome->firstRow();
-			if ($row !== null && array_key_exists($field, $row)) {
-				$found = true;
-
-				return $row[$field];
-			}
-
-			$values = $outcome->command->values;
-			if ($values->has($field)) {
-				$val = $values->get($field);
-				if ($val instanceof ValueRef) {
-					// Última escrita foi ValueRef sem retorno em $row: nunca ressuscitar valor anterior obsoleto.
-					return null;
-				}
-
-				$found = true;
-
-				return $val;
-			}
-		}
-
-		return null;
+		return $this->view->provisionalField($record, $field, $found);
 	}
 
 	/** Indica se um comando de exclusão física já aplicou sobre este Record na tentativa. */
 	public function isProvisionallyDeleted(Record $record): bool
 	{
-		for ($i = count($this->outcomes) - 1; $i >= 0; $i--) {
-			$outcome = $this->outcomes[$i];
-			if ($outcome->applied() && $outcome->command->record() === $record && $outcome->command->kind === ChangeOperation::Delete) {
-				return true;
-			}
-		}
-
-		return false;
+		return $this->view->isDeleted($record);
 	}
 
 	/**
@@ -848,13 +769,7 @@ final class Attempt
 			if (! array_key_exists($c, $values)) {
 				return null;
 			}
-			$v = $values[$c];
-			if ($v instanceof ValueRef) {
-				$field = $v->fieldName();
-				$found = false;
-				$provisional = $this->provisionalField($v->record, $field, $found);
-				$v = $found ? $provisional : ($v->record->has($field) ? $v->record->get($field) : null);
-			}
+			$v = $this->view->resolveValue($values[$c], includePending: true);
 			if (! is_int($v) && ! is_string($v)) {
 				return null;
 			}
@@ -873,7 +788,7 @@ final class Attempt
 	{
 		foreach ($uniqueKeys as $uk) {
 			foreach ($uk as $c) {
-				if (! isset($a[$c], $b[$c]) || ! $this->valuesMatch($a[$c], $b[$c], unique: true)) {
+				if (! array_key_exists($c, $a) || ! array_key_exists($c, $b) || ! $this->identityValuesMatch($a[$c], $b[$c])) {
 					continue 2;
 				}
 			}
@@ -884,49 +799,33 @@ final class Attempt
 		return false;
 	}
 
-	private function valuesMatch(mixed $a, mixed $b, bool $unique = false): bool
+	private function identityValuesMatch(mixed $a, mixed $b): bool
 	{
-		$a = $this->resolveKnownPendingValue($a);
-		$b = $this->resolveKnownPendingValue($b);
+		$a = $this->view->resolveValue($a, includePending: true);
+		$b = $this->view->resolveValue($b, includePending: true);
 
 		if ($a instanceof ValueRef && $b instanceof ValueRef) {
 			return $a->equals($b);
 		}
+		if ($a instanceof ValueRef || $b instanceof ValueRef) {
+			return false;
+		}
 
-		return $a === $b && (! $unique || $a !== null);
+		return (is_int($a) || is_string($a)) && $a === $b;
 	}
 
-	/** @param array<string, true> $visiting */
-	private function resolveKnownPendingValue(mixed $value, array $visiting = []): mixed
+	private function assignmentValuesMatch(mixed $a, mixed $b): bool
 	{
-		if (! $value instanceof ValueRef) {
-			return $value;
-		}
-		$field = $value->fieldName();
-		if ($value->record->has($field)) {
-			return $value->record->get($field);
-		}
-		$key = spl_object_id($value->record) . ':' . $field;
-		if (isset($visiting[$key])) {
-			return $value;
-		}
-		$visiting[$key] = true;
-		foreach ($this->commands as $cmd) {
-			if ($cmd->kind !== ChangeOperation::Create || $cmd->record() !== $value->record) {
-				continue;
-			}
-			if ($cmd->values->has($field)) {
-				$candidate = $cmd->values->get($field);
-				// NULL is a placeholder for a generated key. Keep the record identity
-				// until the database supplies the key, even when both IDs are null.
-				if ($candidate === null) {
-					return $value;
-				}
+		$a = $this->view->resolveValue($a, includePending: true);
+		$b = $this->view->resolveValue($b, includePending: true);
 
-				return $candidate instanceof ValueRef ? $this->resolveKnownPendingValue($candidate, $visiting) : $candidate;
-			}
+		if ($a instanceof ValueRef && $b instanceof ValueRef) {
+			return $a->equals($b);
+		}
+		if ($a instanceof ValueRef || $b instanceof ValueRef) {
+			return false;
 		}
 
-		return $value;
+		return fieldValuesEqual($a, $b);
 	}
 }

@@ -150,7 +150,7 @@ final class CommandExecutor
 			BeforeExecution::dispatch($before, $cmd, $this->attempt);
 		}
 		$resolved = $this->resolveValues($cmd->values->all());
-		$resolved = $generators?->finish($cmd, $this->attempt, $resolved, $this->publication->workingValues()) ?? $resolved;
+		$resolved = $generators?->finish($cmd, $this->attempt, $resolved) ?? $resolved;
 		$this->assertAgreements($col, $resolved, $cmd->agreements());
 		$access = $this->access;
 		$nested = null;
@@ -292,7 +292,7 @@ final class CommandExecutor
 	): Outcome {
 		$col = $cmd->collection();
 		$resolvedValues = $this->resolveValues($cmd->values->all());
-		$resolvedValues = $generators?->finish($cmd, $this->attempt, $resolvedValues, $this->publication->workingValues()) ?? $resolvedValues;
+		$resolvedValues = $generators?->finish($cmd, $this->attempt, $resolvedValues) ?? $resolvedValues;
 		$this->assertAgreements($col, $resolvedValues, $cmd->agreements());
 
 		$record = $cmd->record();

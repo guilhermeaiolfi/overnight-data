@@ -6,7 +6,7 @@ namespace ON\Data\ORM\Relation\Planning;
 
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Planning\Attempt;
-use ON\Data\Record\RecordStore;
+use ON\Data\ORM\Planning\AttemptView;
 
 /** Stateless ORM-layer Planner contract: ONLY plan() over local mutation. */
 interface RelationPlannerInterface
@@ -14,7 +14,7 @@ interface RelationPlannerInterface
 	public function plan(
 		RelationInterface $relation,
 		RelationMutation $mutation,
-		RecordStore $memory,
+		AttemptView $view,
 		Attempt $attempt,
 	): void;
 }

@@ -8,7 +8,6 @@ use function in_array;
 use InvalidArgumentException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\ORM\Write\FieldRef;
-use ON\Data\Record\ValueRef;
 use ON\Database\Query\Condition\ConditionInterface;
 use ON\Database\Query\Expression\ColumnExpr;
 use ON\Database\Query\Expression\ValueExpressionInterface;
@@ -26,21 +25,6 @@ function collectionFieldColumn(CollectionInterface $collection, string $fieldNam
 function collectionPrimaryKey(CollectionInterface $collection): array
 {
 	return $collection->hasPrimaryKey() ? $collection->getPrimaryKey() : [];
-}
-
-/** @param array<string, mixed> $workingFields */
-function readWorkingValue(ValueRef $reference, array $workingFields, bool &$found): mixed
-{
-	$field = $reference->fieldName();
-
-	if (array_key_exists($field, $workingFields)) {
-		$found = true;
-
-		return $workingFields[$field];
-	}
-	$found = $reference->record->has($field);
-
-	return $found ? $reference->record->get($field) : null;
 }
 
 /**

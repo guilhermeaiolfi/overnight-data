@@ -102,15 +102,15 @@ final class FlushExecutor
 
 		try {
 			$this->assertIdleConnection();
-			$attempt->setObservedFieldReader($publication->readObservedField(...));
+			$attempt->attachStagedState($publication);
 			$releaseIsolation = $attempt->records()?->isolateUnpublishedWrites($publication->assertIdentityAvailable(...));
 
-			$this->database->transaction(function () use ($attempt, $hooks, $services, $publication, $executor, $generators, $rollback, &$callbackStarted, &$stage): void {
+			$this->database->transaction(function () use ($attempt, $hooks, $services, $executor, $generators, $rollback, &$callbackStarted, &$stage): void {
 				$callbackStarted = true;
 				/** @var WeakMap<Command, true> $executed */
 				$executed = new WeakMap();
 				$stage = 'planning';
-				$pending = $this->prepareRound($attempt, $hooks, $generators, $publication->workingValues());
+				$pending = $this->prepareRound($attempt, $hooks, $generators);
 
 				while ($pending !== []) {
 					$stage = 'planning';
@@ -143,7 +143,7 @@ final class FlushExecutor
 
 					$stage = 'planning';
 					$attempt->planScheduled($hooks, $services);
-					$pending = $this->prepareRound($attempt, $hooks, $generators, $publication->workingValues());
+					$pending = $this->prepareRound($attempt, $hooks, $generators);
 				}
 
 				$stage = 'before_commit';
@@ -183,6 +183,7 @@ final class FlushExecutor
 				}
 			} finally {
 				$releaseIsolation?->__invoke();
+				$attempt->attachStagedState(null);
 			}
 
 			if ($rolledBack && $e === $rollback) {
@@ -190,8 +191,6 @@ final class FlushExecutor
 			}
 
 			throw $e;
-		} finally {
-			$attempt->setObservedFieldReader(null);
 		}
 
 		return $this->completeCommit($attempt, $publication, $hooks, $onCommitted, $onReconcile, $onReconciliationFailed, $releaseIsolation);
@@ -228,10 +227,15 @@ final class FlushExecutor
 				$releaseIsolation?->__invoke();
 			}
 
-			$publishedFields = $publication->publish();
+			try {
+				$publishedFields = $publication->publish();
+			} finally {
+				$attempt->attachStagedState(null);
+			}
 			$onReconcile?->__invoke(new PublishedRecordChanges($publishedFields, $attempt->appliedUnlinks()));
 			$reconciled = true;
 		} catch (Throwable $e) {
+			$attempt->attachStagedState(null);
 			$postCommitError = $e;
 
 			try {
@@ -270,16 +274,14 @@ final class FlushExecutor
 
 	/**
 	 * @param WeakMap<Command, FieldGenerators> $generators
-	 * @param array<int, array<string, mixed>> $workingValues
 	 * @return list<Command>
 	 */
 	private function prepareRound(
 		Attempt $attempt,
 		?HookRegistry $hooks,
 		WeakMap $generators,
-		array $workingValues,
 	): array {
-		return $attempt->preparePendingCommands(function (Command $cmd) use ($attempt, $hooks, $generators, $workingValues): void {
+		return $attempt->preparePendingCommands(function (Command $cmd) use ($attempt, $hooks, $generators): void {
 			if ($cmd->isFrozen()) {
 				throw new LogicException('A planned command cannot be frozen before enrichment.');
 			}
@@ -287,7 +289,7 @@ final class FlushExecutor
 			$cmd->captureAuthorizedValues();
 			$handlers = $hooks?->handlersFor(CommandHook::Enrich, $cmd->collection()->getName()) ?? [];
 			Enrichment::dispatch(
-				[...$handlers, ...$fields->handlers($workingValues)],
+				[...$handlers, ...$fields->handlers($attempt->view())],
 				$cmd,
 				$attempt,
 				static fn (): string => self::commandFingerprint($cmd),

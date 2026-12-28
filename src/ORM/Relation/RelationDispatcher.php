@@ -6,6 +6,7 @@ namespace ON\Data\ORM\Relation;
 
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Planning\Attempt;
+use ON\Data\ORM\Planning\AttemptView;
 use ON\Data\ORM\Relation\Planning\RelationMutation;
 use ON\Data\Query\Relation\Loader\LoaderResolver;
 use ON\Data\Query\Relation\Loader\MatchesByKeyInterface;
@@ -65,7 +66,7 @@ final class RelationDispatcher
 	public static function plan(
 		RelationInterface $relation,
 		RelationMutation $mutation,
-		RecordStore $memory,
+		AttemptView $view,
 		Attempt $attempt,
 		?ServiceResolverInterface $services = null,
 	): void {
@@ -77,6 +78,6 @@ final class RelationDispatcher
 				$relation::class,
 			));
 
-		$planner->plan($relation, $mutation, $memory, $attempt);
+		$planner->plan($relation, $mutation, $view, $attempt);
 	}
 }

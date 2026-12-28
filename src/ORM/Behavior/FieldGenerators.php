@@ -14,9 +14,9 @@ use ON\Data\Definition\Field\Generator\PhpFieldGeneratorInterface;
 use ON\Data\Definition\Field\Generator\When;
 use ON\Data\ORM\Hook\Enrichment;
 use ON\Data\ORM\Planning\Attempt;
+use ON\Data\ORM\Planning\AttemptView;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Support\FieldValues;
-use function ON\Data\ORM\Support\readWorkingValue;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\Origin;
 use ON\Data\Record\ValueRef;
@@ -77,28 +77,26 @@ final class FieldGenerators
 	}
 
 	/**
-	 * @param array<int, array<string, mixed>> $workingValues
 	 * @return list<Closure>
 	 */
-	public function handlers(array $workingValues, ?FieldValues $executionValues = null): array
+	public function handlers(AttemptView $view, ?FieldValues $executionValues = null): array
 	{
 		$handlers = [];
 		foreach ($this->pending as $name => $field) {
-			$handlers[] = $this->handler($name, $field, $workingValues, $executionValues);
+			$handlers[] = $this->handler($name, $field, $view, $executionValues);
 		}
 
 		return $handlers;
 	}
 
-	/** @param array<int, array<string, mixed>> $workingValues */
-	private function handler(string $name, FieldInterface $field, array $workingValues, ?FieldValues $executionValues): Closure
+	private function handler(string $name, FieldInterface $field, AttemptView $view, ?FieldValues $executionValues): Closure
 	{
-		return function (Command $cmd, Enrichment $scope) use ($name, $field, $workingValues, $executionValues): ?Closure {
+		return function (Command $cmd, Enrichment $scope) use ($name, $field, $view, $executionValues): ?Closure {
 			$values = $executionValues ?? $cmd->values;
 
-			return $this->apply($name, $field, $values, $cmd, $scope, $workingValues)
+			return $this->apply($name, $field, $values, $cmd, $scope, $view)
 				? null
-				: $this->handler($name, $field, $workingValues, $executionValues);
+				: $this->handler($name, $field, $view, $executionValues);
 		};
 	}
 
@@ -119,17 +117,16 @@ final class FieldGenerators
 
 	/**
 	 * @param array<string, mixed> $fields
-	 * @param array<int, array<string, mixed>> $workingValues
 	 * @return array<string, mixed>
 	 */
-	public function finish(Command $cmd, Attempt $attempt, array $fields, array $workingValues): array
+	public function finish(Command $cmd, Attempt $attempt, array $fields): array
 	{
 		if ($this->pending === []) {
 			return $fields;
 		}
 		$values = new FieldValues(collection: $this->collection);
 		$values->set($fields);
-		Enrichment::dispatch($this->handlers($workingValues, $values), $cmd, $attempt);
+		Enrichment::dispatch($this->handlers($attempt->view(), $values), $cmd, $attempt);
 		$this->assertComplete();
 
 		return $values->all();
@@ -142,14 +139,13 @@ final class FieldGenerators
 		}
 	}
 
-	/** @param array<int, array<string, mixed>> $workingValues */
 	private function apply(
 		string $name,
 		FieldInterface $field,
 		FieldValues $payload,
 		Command $cmd,
 		Enrichment $scope,
-		array $workingValues,
+		AttemptView $view,
 	): bool {
 		$changes = $payload->all();
 		if ($this->when === When::INSERT && (isset($changes[$name]) || isset($cmd->authorizedValues()[$name]))) {
@@ -170,13 +166,13 @@ final class FieldGenerators
 		}
 		$record = $cmd->record();
 		$original = $record?->fields() ?? [];
-		$provisional = $record === null ? [] : ($workingValues[spl_object_id($record)] ?? []);
-		$current = array_replace($original, $provisional, $changes);
+		$effective = $record === null ? [] : $view->fields($record);
+		$current = array_replace($effective, $changes);
 		$references = [];
 		foreach ($current as $logical => $value) {
 			if ($value instanceof ValueRef) {
 				$found = false;
-				$resolved = readWorkingValue($value, $workingValues[spl_object_id($value->record)] ?? [], $found);
+				$resolved = $view->resolveAppliedValue($value, $found);
 				if ($found) {
 					$current[$logical] = $resolved;
 				} else {
