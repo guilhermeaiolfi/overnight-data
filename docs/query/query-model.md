@@ -62,6 +62,8 @@ $u->select(
 );
 ```
 
+Custom selections return an ordered list of nodes from the supplied `SelectionContext` factories. Build fresh bindings in each context. To share one computed output across tags, reuse the same computation instance. Independent instances targeting the same path conflict if both survive tag removal, including inside a group.
+
 A bare `$u->posts` is equivalent to `$u->posts->load()` (all visible related fields) and retains the default root field selection. Passing an explicit solo relation `SelectionInterface` (such as `$posts->select(new AuthorSummary())`) clears default root fields and selects only that relation. An explicit selection producing zero outputs (or removing the last tagged selection) preserves matching rows as empty shapes (`[]`) without widening to `*`.
 
 Scalar expressions become flat selections. A direct `SelectQuery` is normalized to a `SubqueryExpression`.

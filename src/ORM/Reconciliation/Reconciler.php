@@ -805,7 +805,7 @@ final class Reconciler
 		}
 		foreach ($computedNodes as $computed) {
 			$path = $computed->getPath();
-			if (! $candidate->hasComputed($path) || $candidate->getComputed($path) != $computed) {
+			if (! $candidate->hasComputed($path) || ! $candidate->getComputed($path)->sameBinding($computed)) {
 				return false;
 			}
 		}

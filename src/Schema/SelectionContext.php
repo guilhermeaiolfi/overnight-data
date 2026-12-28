@@ -12,6 +12,7 @@ use ON\Data\Schema\Exception\InvalidSchemaException;
 use ReflectionClass;
 use ReflectionNamedType;
 use ReflectionUnionType;
+use WeakMap;
 
 /**
  * Compilation context passed to {@see SelectionInterface::compile()}.
@@ -22,6 +23,9 @@ use ReflectionUnionType;
  */
 final readonly class SelectionContext
 {
+	/** @var WeakMap<RepresentationNodeInterface, true> */
+	private WeakMap $bindings;
+
 	/** @param list<string> $prefix */
 	public function __construct(
 		private CollectionInterface $collection,
@@ -30,6 +34,7 @@ final readonly class SelectionContext
 		private ?string $as = null,
 	) {
 		$collection->assertBuilt('SelectionContext');
+		$this->bindings = new WeakMap();
 		foreach ($prefix as $segment) {
 			if ($segment === '' || str_contains($segment, '.')) {
 				throw new InvalidSchemaException("Invalid presentation segment '{$segment}'.");
@@ -56,7 +61,7 @@ final readonly class SelectionContext
 		$local = $this->as ?? $as ?? $default;
 		$path = $this->resolveValuePath($local, allowDottedAtRoot: $this->as === null && $as === null);
 
-		return SchemaFields::bindField($this->collection, $this->origin, $source, $path);
+		return $this->bound(SchemaFields::bindField($this->collection, $this->origin, $source, $path));
 	}
 
 	/**
@@ -101,6 +106,9 @@ final readonly class SelectionContext
 					throw new InvalidSchemaException("Node '{$node->getPath()}' cannot be nested inside presentation group '{$resolvedPath}'.");
 				}
 				$childName = substr($node->getPath(), strlen($resolvedPath) + 1);
+				if ((string) (int) $childName === $childName) {
+					throw new InvalidSchemaException("Invalid child name '{$childName}' on '{$resolvedPath}'.");
+				}
 				if (isset($compiled[$childName])) {
 					throw new InvalidSchemaException("Duplicate child '{$childName}' on '{$resolvedPath}'.");
 				}
@@ -108,7 +116,7 @@ final readonly class SelectionContext
 			}
 		}
 
-		return new ObjectNode($resolvedPath, $compiled);
+		return $this->bound(new ObjectNode($resolvedPath, $compiled));
 	}
 
 	/**
@@ -135,25 +143,25 @@ final readonly class SelectionContext
 
 		$relationPath = $resolved->getRelationPath();
 		if ($relationPath->destination !== null) {
-			return new RelationNode(
+			return $this->bound(new RelationNode(
 				$path,
 				$this->collection,
 				$resolved->getName(),
 				new RepresentationSchema($relationPath->destination, $children, $resolved),
 				origin: $this->origin,
-			);
+			));
 		}
 
 		/** @var list<string> $deferredPaths */
 		$deferredPaths = $children;
 
-		return new DeferredRelationNode(
+		return $this->bound(new DeferredRelationNode(
 			$path,
 			$this->collection,
 			$resolved->getName(),
 			$deferredPaths,
 			origin: $this->origin,
-		);
+		));
 	}
 
 	public function computed(Computed $computed, ?string $as = null): ComputedNode
@@ -199,7 +207,7 @@ final readonly class SelectionContext
 			}
 		}
 
-		return new ComputedNode($path, $computed, $boundInputs, $boundOutputs, $writable);
+		return $this->bound(new ComputedNode($path, $computed, $boundInputs, $boundOutputs, $writable));
 	}
 
 	/**
@@ -228,14 +236,12 @@ final readonly class SelectionContext
 
 		$seen = [];
 		foreach ($nodes as $node) {
-			if (! $node instanceof RepresentationNodeInterface || $node instanceof RepresentationSchema) {
+			if (! $node instanceof RepresentationNodeInterface || ! isset($this->bindings[$node])) {
 				throw new InvalidSchemaException(sprintf(
-					"Selection '%s' returned an unsupported representation node.",
+					"Selection '%s' must return nodes created by the supplied context.",
 					$selection::class,
 				));
 			}
-
-			$this->verifyNode($node, $this->as);
 
 			$path = $node->getPath();
 			if (isset($seen[$path])) {
@@ -247,144 +253,16 @@ final readonly class SelectionContext
 		return $nodes;
 	}
 
-	/** @internal Verify an emitted node against definitions, provenance, permissions, and context path rules. */
-	public function verifyNode(RepresentationNodeInterface $node, ?string $expectedLocal = null): void
+	/**
+	 * @template T of RepresentationNodeInterface
+	 * @param T $node
+	 * @return T
+	 */
+	private function bound(RepresentationNodeInterface $node): RepresentationNodeInterface
 	{
-		$path = $node->getPath();
-		$local = $this->extractLocalSegment($path, allowDottedAtRoot: $node instanceof FieldNode && $expectedLocal === null);
+		$this->bindings[$node] = true;
 
-		if ($expectedLocal !== null && $local !== $expectedLocal) {
-			throw new InvalidSchemaException("Node path '{$path}' does not match expected destination '{$expectedLocal}'.");
-		}
-
-		if ($node instanceof FieldNode) {
-			$this->verifyFieldNode($node);
-
-			return;
-		}
-
-		if ($node instanceof ComputedNode) {
-			$this->verifyComputedNode($node, $local);
-
-			return;
-		}
-
-		if ($node instanceof ObjectNode) {
-			$this->verifyObjectNode($node, $local);
-
-			return;
-		}
-
-		if ($node instanceof AbstractRelationNode) {
-			$this->verifyRelationNode($node);
-
-			return;
-		}
-
-		throw new InvalidSchemaException(sprintf("Selection emitted unsupported node type '%s'.", $node::class));
-	}
-
-	private function verifyFieldNode(FieldNode $node): void
-	{
-		if (! $node->isPublic()) {
-			throw new InvalidSchemaException("Selection cannot emit implicit field '{$node->getPath()}'.");
-		}
-
-		$expected = $this->rebindField($node, private: false);
-		if (! self::fieldsEquivalent($node, $expected)) {
-			throw new InvalidSchemaException("Field node '{$node->getPath()}' does not match collection definitions.");
-		}
-	}
-
-	private function verifyComputedNode(ComputedNode $node, string $local): void
-	{
-		$expected = (new self($this->collection, $this->origin, $this->prefix))->computed($node->getComputed(), $local);
-		if ($node->getPath() !== $expected->getPath()
-			|| $node->isWritable() !== $expected->isWritable()
-			|| ! self::fieldMapsEquivalent($node->getInputs(), $expected->getInputs())
-			|| ! self::fieldMapsEquivalent($node->getOutputs(), $expected->getOutputs())) {
-			throw new InvalidSchemaException("Computed node '{$node->getPath()}' does not match its declared bindings.");
-		}
-	}
-
-	private function verifyObjectNode(ObjectNode $node, string $local): void
-	{
-		if ($this->prefix === []) {
-			$member = ($this->origin ?? $this->collection)->resolveMember($local);
-			if ($member instanceof ResolvedMember && $member->member instanceof RelationInterface) {
-				throw new InvalidSchemaException("Presentation group '{$local}' conflicts with relation '{$local}'.");
-			}
-		}
-
-		$childContext = new self($this->collection, $this->origin, [...$this->prefix, $local]);
-		foreach ($node->children as $childName => $child) {
-			if (! is_string($childName) || $childName === '' || str_contains($childName, '.')) {
-				throw new InvalidSchemaException("Invalid child name '{$childName}' on '{$node->getPath()}'.");
-			}
-			if (! $child instanceof ValueNodeInterface) {
-				throw new InvalidSchemaException("Node '{$child->getPath()}' cannot be nested inside presentation group '{$node->getPath()}'.");
-			}
-			$childContext->verifyNode($child, $childName);
-		}
-	}
-
-	private function verifyRelationNode(AbstractRelationNode $node): void
-	{
-		if ($this->prefix !== []) {
-			$group = implode('.', $this->prefix);
-
-			throw new InvalidSchemaException("Relation '{$node->getPath()}' cannot be nested inside presentation group '{$group}'.");
-		}
-
-		if ($node->getOwnerCollection() !== $this->collection) {
-			throw new InvalidSchemaException("Relation '{$node->getPath()}' belongs to a different owner collection.");
-		}
-
-		if (! $node->isVisible() || $node->shouldSkipWhenMissing() || $node->requiresQueryConstraints()) {
-			throw new InvalidSchemaException("Selection cannot inject custom relation rules on '{$node->getPath()}'.");
-		}
-
-		$owner = $this->origin ?? $this->collection;
-		$result = $owner->resolveMember($node->getRelationName());
-		$resolved = $result instanceof ResolvedMember ? $result->member : null;
-		if (! $resolved instanceof RelationInterface) {
-			throw new InvalidSchemaException("Unknown relation '{$node->getRelationName()}' on '{$this->collection->getName()}'.");
-		}
-
-		$expectedLinks = [...$result->via, $resolved];
-		if ($node->getSourceLinks() !== $expectedLinks) {
-			throw new InvalidSchemaException("Relation '{$node->getPath()}' has forged source links.");
-		}
-
-		$this->assertValidRelationPath($node->getPath(), $resolved->getName());
-
-		if ($node instanceof RelationNode) {
-			$destination = $resolved->getRelationPath()->destination;
-			$relatedSchema = $node->getRelatedSchema();
-			if ($destination === null
-				|| $relatedSchema->getCollection() !== $destination
-				|| $relatedSchema->getOrigin() !== $resolved
-				|| ! $relatedSchema->isResolved()
-				|| ! $node->hasScalarSelection()) {
-				throw new InvalidSchemaException("Relation '{$node->getPath()}' has an invalid related schema.");
-			}
-
-			return;
-		}
-
-		if (! $node instanceof DeferredRelationNode || $resolved->getRelationPath()->destination !== null) {
-			throw new InvalidSchemaException("Relation '{$node->getPath()}' does not match its definition.");
-		}
-	}
-
-	private function rebindField(FieldNode $node, bool $private): FieldNode
-	{
-		$selectionPath = $node->getSelectionPath();
-		$spec = $selectionPath === null || $selectionPath === []
-			? $node->getFieldName()
-			: implode('.', [...$selectionPath, $node->getFieldName()]);
-
-		return SchemaFields::bindField($this->collection, $this->origin, $spec, $node->getPath(), private: $private);
+		return $node;
 	}
 
 	private function resolveValuePath(string $local, bool $allowDottedAtRoot): string
@@ -407,33 +285,6 @@ final readonly class SelectionContext
 
 		if (str_starts_with($local, '.') || str_ends_with($local, '.') || str_contains($local, '..')) {
 			throw new InvalidSchemaException("Invalid selection path '{$local}'.");
-		}
-
-		return $local;
-	}
-
-	private function extractLocalSegment(string $path, bool $allowDottedAtRoot): string
-	{
-		if ($path === '') {
-			throw new InvalidSchemaException('Representation schema path cannot be empty.');
-		}
-
-		if ($this->prefix === []) {
-			if (! $allowDottedAtRoot && str_contains($path, '.')) {
-				throw new InvalidSchemaException("Invalid top-level path '{$path}'.");
-			}
-
-			return $path;
-		}
-
-		$expectedPrefix = implode('.', $this->prefix) . '.';
-		if (! str_starts_with($path, $expectedPrefix)) {
-			throw new InvalidSchemaException("Node path '{$path}' does not belong to group '" . implode('.', $this->prefix) . "'.");
-		}
-
-		$local = substr($path, strlen($expectedPrefix));
-		if ($local === '' || str_contains($local, '.')) {
-			throw new InvalidSchemaException("Invalid grouped node path '{$path}'.");
 		}
 
 		return $local;
@@ -496,36 +347,5 @@ final readonly class SelectionContext
 		}
 
 		return $cache[$class] = true;
-	}
-
-	private static function fieldsEquivalent(FieldNode $actual, FieldNode $expected): bool
-	{
-		return $actual->getPath() === $expected->getPath()
-			&& $actual->getCollection() === $expected->getCollection()
-			&& $actual->getFieldName() === $expected->getFieldName()
-			&& $actual->getSourcePath() === $expected->getSourcePath()
-			&& $actual->getSourceLinks() === $expected->getSourceLinks()
-			&& $actual->isWritable() === $expected->isWritable()
-			&& $actual->getRole() === $expected->getRole()
-			&& $actual->shouldSkipWhenMissing() === $expected->shouldSkipWhenMissing();
-	}
-
-	/**
-	 * @param array<string, FieldNode> $actual
-	 * @param array<string, FieldNode> $expected
-	 */
-	private static function fieldMapsEquivalent(array $actual, array $expected): bool
-	{
-		if (array_keys($actual) !== array_keys($expected)) {
-			return false;
-		}
-
-		foreach ($actual as $key => $field) {
-			if (! self::fieldsEquivalent($field, $expected[$key])) {
-				return false;
-			}
-		}
-
-		return true;
 	}
 }

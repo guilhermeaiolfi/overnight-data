@@ -63,6 +63,20 @@ final class FieldNode implements ValueNodeInterface
 		$this->skipWhenMissing = $skipWhenMissing ?? ! $this->isRootSource();
 	}
 
+	/** @internal */
+	public function sameBinding(self $other): bool
+	{
+		return $this->path === $other->path
+			&& $this->collection === $other->collection
+			&& $this->fieldName === $other->fieldName
+			&& $this->sourcePath === $other->sourcePath
+			&& $this->sourceLinks === $other->sourceLinks
+			&& $this->selectionPath === $other->selectionPath
+			&& $this->role === $other->role
+			&& $this->writable === $other->writable
+			&& $this->skipWhenMissing === $other->skipWhenMissing;
+	}
+
 	public function getPath(): string
 	{
 		return $this->path;

@@ -36,6 +36,34 @@ final readonly class ComputedNode implements ValueNodeInterface
 		}
 	}
 
+	/** @internal */
+	public function sameBinding(self $other): bool
+	{
+		return $this->computed === $other->computed
+			&& $this->path === $other->path
+			&& $this->writable === $other->writable
+			&& self::sameFields($this->inputs, $other->inputs)
+			&& self::sameFields($this->outputs, $other->outputs);
+	}
+
+	/**
+	 * @param array<string, FieldNode> $left
+	 * @param array<string, FieldNode> $right
+	 */
+	private static function sameFields(array $left, array $right): bool
+	{
+		if (array_keys($left) !== array_keys($right)) {
+			return false;
+		}
+		foreach ($left as $key => $field) {
+			if (! $field->sameBinding($right[$key])) {
+				return false;
+			}
+		}
+
+		return true;
+	}
+
 	public function getPath(): string
 	{
 		return $this->path;

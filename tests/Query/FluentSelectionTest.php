@@ -85,6 +85,71 @@ final class FluentSelectionTest extends TestCase
 		self::assertTrue($users->posts->hasSelectionTag('summary'));
 	}
 
+	public function testTaggedComputationsUseAuthoredIdentityEvenInsideGroups(): void
+	{
+		[$db, $registry] = $this->makeBlogDatabase();
+		$runtime = DataRuntime::fromDatabase($db);
+		foreach ([false, true] as $grouped) {
+			$wrap = static fn (Computed $value) => $grouped ? new ObjectSelection('card', $value) : $value;
+			$expected = static fn (array $value) => $grouped ? ['card' => $value] : $value;
+			$first = new FluentFullName('01');
+			$users = $runtime->query($registry->getCollection('users'));
+			$users->select(
+				$users->selection($wrap($first))->tag('a'),
+				$users->selection($wrap(new FluentFullName('1')))->tag('b'),
+			);
+			self::assertSame($expected(['fullName' => 'Ada1Lovelace']), $users->copy()->withoutSelectionTag('a')->fetchOne(1));
+			self::assertSame($expected(['fullName' => 'Ada01Lovelace']), $users->copy()->withoutSelectionTag('b')->fetchOne(1));
+			$this->assertThrows(InvalidSchemaException::class, static fn () => $users->projection());
+
+			$users->reselect($users->selection($wrap($first))->tag('a'));
+			self::assertSame($expected(['fullName' => 'Ada01Lovelace']), $users->fetchOne(1));
+			$users->select($users->selection($wrap($first))->tag('b'));
+			self::assertSame($expected(['fullName' => 'Ada01Lovelace']), $users->fetchOne(1));
+			self::assertSame($expected(['fullName' => 'Ada01Lovelace']), $users->withoutSelectionTag('a')->fetchOne(1));
+		}
+	}
+
+	public function testNestedGroupsBindEachComputationOnceAndRejectForeignBindings(): void
+	{
+		[$db, $registry] = $this->makeBlogDatabase();
+		$users = DataRuntime::fromDatabase($db)->query($registry->getCollection('users'));
+		$count = (object) ['inputs' => 0];
+		$value = new readonly class ($count) extends Computed {
+			public function __construct(private stdClass $count)
+			{
+			}
+
+			public function name(): string
+			{
+				return 'label';
+			}
+
+			public function inputs(): array
+			{
+				++$this->count->inputs;
+
+				return ['firstName'];
+			}
+
+			public function get(array $values): string
+			{
+				return $values['firstName'];
+			}
+		};
+		$users->select(new ObjectSelection('card', new ObjectSelection('header', $value)));
+		self::assertSame(['card' => ['header' => ['label' => 'Ada']]], $users->fetchOne(1));
+		self::assertSame(1, $count->inputs);
+
+		$this->expectException(InvalidSchemaException::class);
+		$users->select(new class () implements SelectionInterface {
+			public function compile(SelectionContext $context): array
+			{
+				return [(new SelectionContext($context->collection()))->field('id')];
+			}
+		});
+	}
+
 	public function testSelectionWrapperValidationAndNoNamedVariadicOverrides(): void
 	{
 		[$db, $registry] = $this->makeBlogDatabase();

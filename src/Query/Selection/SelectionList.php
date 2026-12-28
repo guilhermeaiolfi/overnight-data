@@ -417,25 +417,17 @@ final class SelectionList implements IteratorAggregate, Countable
 		if ($left instanceof AliasedExpression || $right instanceof AliasedExpression) {
 			return $left instanceof AliasedExpression
 				&& $right instanceof AliasedExpression
+				&& $left->isPath() === $right->isPath()
 				&& $left->getAlias() === $right->getAlias()
 				&& $left->getExpression() === $right->getExpression();
 		}
 
 		if ($left instanceof ComputedNode && $right instanceof ComputedNode) {
-			return $left->getPath() === $right->getPath()
-				&& $left->getComputed()::class === $right->getComputed()::class
-				&& $left->getComputed() == $right->getComputed()
-				&& $left->isWritable() === $right->isWritable()
-				&& $left->getInputs() == $right->getInputs()
-				&& $left->getOutputs() == $right->getOutputs();
+			return $left->sameBinding($right);
 		}
 
 		if ($left instanceof ObjectNode && $right instanceof ObjectNode) {
-			return $left->getPath() === $right->getPath() && $left == $right;
-		}
-
-		if ($left instanceof AbstractRelationNode && $right instanceof AbstractRelationNode) {
-			return $left == $right;
+			return $left->sameBinding($right);
 		}
 
 		return $left === $right;

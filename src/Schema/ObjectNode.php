@@ -40,6 +40,28 @@ final readonly class ObjectNode implements ValueNodeInterface
 		}
 	}
 
+	/** @internal */
+	public function sameBinding(self $other): bool
+	{
+		if ($this->path !== $other->path || array_keys($this->children) !== array_keys($other->children)) {
+			return false;
+		}
+		foreach ($this->children as $key => $child) {
+			$right = $other->children[$key];
+			$matches = match (true) {
+				$child instanceof FieldNode && $right instanceof FieldNode => $child->sameBinding($right),
+				$child instanceof ComputedNode && $right instanceof ComputedNode => $child->sameBinding($right),
+				$child instanceof self && $right instanceof self => $child->sameBinding($right),
+				default => $child === $right,
+			};
+			if (! $matches) {
+				return false;
+			}
+		}
+
+		return true;
+	}
+
 	public function getPath(): string
 	{
 		return $this->path;
