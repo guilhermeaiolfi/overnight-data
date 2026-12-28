@@ -4,13 +4,13 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\ORM\Persistence;
 
+use DateTime;
 use DateTimeImmutable;
 use DateTimeZone;
 use InvalidArgumentException;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
-use ON\Data\Mapper\Exception\MappingException;
 use ON\Data\Operation\OperationContext;
 use ON\Data\ORM\Hook\SyncHook;
 use ON\Data\ORM\Persistence\Session;
@@ -21,6 +21,7 @@ use ON\Data\Schema\Computed;
 use ON\Data\Schema\Exception\InvalidSchemaException;
 use ON\Data\Schema\ObjectSelection;
 use ON\Data\Schema\RepresentationSchema;
+use ON\Data\Support\Exception\ValueSnapshotException;
 use ON\Database\Database;
 use PDO;
 use PDOStatement;
@@ -82,8 +83,9 @@ final class WritableComputedTest extends TestCase
 			try {
 				$session->adopt($dto, $schema);
 				self::fail('Expected an unsupported baseline.');
-			} catch (MappingException $failure) {
+			} catch (ValueSnapshotException $failure) {
 				self::assertStringContainsString('card.total', $failure->getMessage());
+				self::assertInstanceOf(ValueSnapshotException::class, $failure->getPrevious());
 			}
 			self::assertNull($session->representations->recordOf($dto));
 		}
@@ -94,10 +96,71 @@ final class WritableComputedTest extends TestCase
 		try {
 			$session->flush();
 			self::fail('Expected invalid value to fail before SQL.');
-		} catch (MappingException $failure) {
+		} catch (ValueSnapshotException $failure) {
 			self::assertStringContainsString('card.total', $failure->getMessage());
+			self::assertInstanceOf(ValueSnapshotException::class, $failure->getPrevious());
 		}
 		self::assertSame([], $pdo->statements);
+	}
+
+	public function testReadonlyInputWithImmutableDateSucceedsWhileMutableDateFailsWithPath(): void
+	{
+		$defs = new Definitions();
+		$events = $defs->collection('events')->table('events')->primaryKey('id');
+		$events->field('id', 'int');
+		$events->field('schedule', 'passthrough');
+		$registry = $defs->build();
+
+		$pdo = new PDO('sqlite::memory:');
+		$pdo->exec('CREATE TABLE events (id INTEGER PRIMARY KEY, schedule TEXT)');
+		$pdo->exec("INSERT INTO events (id, schedule) VALUES (1, 'placeholder')");
+		$db = Database::fromPdo($pdo);
+
+		$formatted = new readonly class () extends Computed {
+			public function name(): string
+			{
+				return 'formatted';
+			}
+
+			public function inputs(): array
+			{
+				return ['schedule'];
+			}
+
+			public function get(array $values): string
+			{
+				return $values['schedule']->at->format('Y-m-d');
+			}
+		};
+
+		$session = new Session($db, $registry);
+		$event = $registry->getCollection('events');
+		$schema = new RepresentationSchema($event, ['id', $formatted]);
+		$immutable = new readonly class (new DateTimeImmutable('2026-05-01T00:00:00+00:00')) {
+			public function __construct(public DateTimeImmutable $at)
+			{
+			}
+		};
+		$dto = (object) ['id' => 1];
+		$session->load($event, ['id' => 1, 'schedule' => $immutable], $dto, $schema);
+		$record = $session->representations->recordOf($dto);
+		self::assertSame('2026-05-01', $record->get('formatted', $dto));
+		self::assertSame('2026-05-01', $record->get('formatted', $dto));
+
+		$mutable = new readonly class (new DateTime('2026-05-01T00:00:00+00:00')) {
+			public function __construct(public DateTime $at)
+			{
+			}
+		};
+		$other = (object) ['id' => 2];
+
+		try {
+			$session->load($event, ['id' => 2, 'schedule' => $mutable], $other, $schema);
+			self::fail('Expected mutable DateTime inside readonly input to fail.');
+		} catch (ValueSnapshotException $failure) {
+			self::assertStringContainsString('formatted', $failure->getMessage());
+			self::assertInstanceOf(ValueSnapshotException::class, $failure->getPrevious());
+		}
 	}
 
 	public function testAdoptionKeepsIndependentBaselineForNestedMutableValues(): void

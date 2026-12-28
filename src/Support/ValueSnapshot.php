@@ -2,47 +2,42 @@
 
 declare(strict_types=1);
 
-namespace ON\Data\Mapper;
+namespace ON\Data\Support;
 
 use DateTime;
 use DateTimeImmutable;
-use ON\Data\Mapper\Exception\MappingException;
+use ON\Data\Support\Exception\ValueSnapshotException;
 use ReflectionClass;
 use stdClass;
 use UnitEnum;
 
-/** @internal Bounded structural comparison and isolation of managed PHP values. */
+/** @internal Bounded structural comparison and defensive copying of arbitrary PHP values. */
 final class ValueSnapshot
 {
 	/** @var array<int, true> Only ancestors are cycles. Shared descendants are values. */
 	private array $active = [];
 	private int $remaining = 4096;
 
-	private function __construct(private readonly string $path)
+	private function __construct()
 	{
 	}
 
 	/** Return a strict-comparable tree, with separate tags for arrays and objects. */
-	public static function capture(mixed $value, string $path): mixed
+	public static function capture(mixed $value): mixed
 	{
-		return (new self($path))->visit($value, 0, false);
+		return (new self())->visit($value, 0, false);
 	}
 
-	/**
-	 * @param array<string, mixed> $inputs
-	 * @return array<string, mixed>
-	 */
-	public static function copyInputs(array $inputs, string $path): array
+	/** Return a defensively copied value, rejecting mutable non-stdClass objects. */
+	public static function copy(mixed $value): mixed
 	{
-		$copy = new self($path);
-
-		return $copy->children($inputs, 0, true);
+		return (new self())->visit($value, 0, true);
 	}
 
 	private function visit(mixed $value, int $depth, bool $copy): mixed
 	{
 		if ($depth > 32 || --$this->remaining < 0) {
-			throw new MappingException("Computed '{$this->path}' exceeds the snapshot depth or size limit.");
+			throw new ValueSnapshotException('Value exceeds the snapshot depth or size limit.');
 		}
 		if ($value === null || is_scalar($value) || $value instanceof UnitEnum) {
 			return $value;
@@ -53,11 +48,18 @@ final class ValueSnapshot
 			return $copy ? $items : ['array', $items];
 		}
 		if (! is_object($value)) {
-			throw new MappingException("Unsupported resource in computed '{$this->path}'.");
+			throw new ValueSnapshotException('Unsupported resource value.');
 		}
 
 		$class = $value::class;
-		if ($class === DateTime::class || $class === DateTimeImmutable::class) {
+		if ($class === DateTimeImmutable::class) {
+			if ($copy) {
+				return $value;
+			}
+
+			return [$class, $value->format('U.u'), $value->getTimezone()->getName()];
+		}
+		if ($class === DateTime::class) {
 			if ($copy) {
 				return clone $value;
 			}
@@ -67,13 +69,15 @@ final class ValueSnapshot
 
 		$id = spl_object_id($value);
 		if (isset($this->active[$id])) {
-			throw new MappingException("Recursive object in computed '{$this->path}'.");
+			throw new ValueSnapshotException("Recursive object {$class}.");
 		}
+		$reflection = null;
 		if ($class !== stdClass::class) {
-			$type = new ReflectionClass($value);
+			$reflection = new ReflectionClass($value);
+			$type = $reflection;
 			do {
 				if ($type->isInternal()) {
-					throw new MappingException("Opaque {$class} in computed '{$this->path}'.");
+					throw new ValueSnapshotException("Opaque internal object {$class}.");
 				}
 			} while ($type = $type->getParentClass());
 		}
@@ -89,11 +93,11 @@ final class ValueSnapshot
 		if ($class === stdClass::class) {
 			return (object) $items;
 		}
-		if ((new ReflectionClass($value))->isReadOnly() && $properties === $items) {
+		if ($reflection->isReadOnly() && $properties === $items) {
 			return $value;
 		}
 
-		throw new MappingException("Cannot isolate mutable input {$class} for computed '{$this->path}'.");
+		throw new ValueSnapshotException("Cannot isolate mutable object {$class}.");
 	}
 
 	private function children(array $items, int $depth, bool $copy): array

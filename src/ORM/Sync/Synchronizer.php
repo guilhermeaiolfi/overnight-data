@@ -35,7 +35,6 @@ use ON\Data\Definition\Relation\RelationTarget;
 use ON\Data\Key;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Mapper\PropertySnapshot;
-use ON\Data\Mapper\ValueSnapshot;
 use ON\Data\ORM\Persistence\Session;
 use function ON\Data\ORM\Relation\foreignKeyFieldMap;
 use ON\Data\ORM\Relation\RelationMetadataResolver;
@@ -451,7 +450,7 @@ final class Synchronizer
 			}
 			$currentValue = $props[$path];
 			$observedComputed[$path] = true;
-			$captured[$path] = ValueSnapshot::capture($currentValue, $path);
+			$captured[$path] = TrackedRepresentation::snapshotComputed($currentValue, $path);
 			++$observedCount;
 
 			if (! $computed->isWritable()) {
@@ -481,7 +480,7 @@ final class Synchronizer
 					$unchanged = fieldValuesEqual($assignedValue, $targetRec->get($column));
 				} else {
 					$unchanged = $baselineDecomposed !== null && array_key_exists($outputKey, $baselineDecomposed)
-						&& ValueSnapshot::capture($assignedValue, $path) === $baselineDecomposed[$outputKey];
+						&& TrackedRepresentation::snapshotComputed($assignedValue, $path) === $baselineDecomposed[$outputKey];
 				}
 
 				if ($unchanged) {
@@ -1398,7 +1397,7 @@ final class Synchronizer
 		foreach ($schema->getComputedNodes() as $computed) {
 			$path = $computed->getPath();
 			if (array_key_exists($path, $props)) {
-				$this->activeObservations->recordScalar($dto, $path, ValueSnapshot::capture($props[$path], $path));
+				$this->activeObservations->recordScalar($dto, $path, TrackedRepresentation::snapshotComputed($props[$path], $path));
 			}
 		}
 	}

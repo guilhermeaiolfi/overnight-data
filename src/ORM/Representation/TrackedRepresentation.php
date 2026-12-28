@@ -7,11 +7,12 @@ namespace ON\Data\ORM\Representation;
 use LogicException;
 use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Definition\Relation\ResolvedMember;
-use ON\Data\Mapper\ValueSnapshot;
 use ON\Data\Record\Record;
 use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
 use ON\Data\Schema\RepresentationSchema;
+use ON\Data\Support\Exception\ValueSnapshotException;
+use ON\Data\Support\ValueSnapshot;
 use RuntimeException;
 use function spl_object_id;
 
@@ -59,7 +60,7 @@ final class TrackedRepresentation
 			if (! array_key_exists($path, $properties)) {
 				continue;
 			}
-			$entry = ['snapshot' => ValueSnapshot::capture($properties[$path], $path)];
+			$entry = ['snapshot' => self::snapshotComputed($properties[$path], $path)];
 			if ($computed->isWritable()) {
 				$allConfirmed = true;
 				foreach ($computed->getOutputs() as $outputField) {
@@ -74,7 +75,7 @@ final class TrackedRepresentation
 					// An adopted value may contain mutable descendants even inside a readonly object.
 					// Capture each unconfirmed logical assignment before application code can edit it.
 					$entry['decomposed'] = array_map(
-						static fn (mixed $value) => ValueSnapshot::capture($value, $path),
+						static fn (mixed $value) => self::snapshotComputed($value, $path),
 						$computed->decompose($properties[$path]),
 					);
 				}
@@ -86,6 +87,16 @@ final class TrackedRepresentation
 			if (is_string($path) && self::unselectedWritableField($schema, $path) !== null) {
 				$this->unselectedBaseline[$path] = $value;
 			}
+		}
+	}
+
+	/** @internal */
+	public static function snapshotComputed(mixed $value, string $path): mixed
+	{
+		try {
+			return ValueSnapshot::capture($value);
+		} catch (ValueSnapshotException $error) {
+			throw new ValueSnapshotException("Cannot snapshot computed '{$path}': {$error->getMessage()}", 0, $error);
 		}
 	}
 

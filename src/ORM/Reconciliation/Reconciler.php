@@ -20,7 +20,6 @@ use function ON\Data\Mapper\map;
 use ON\Data\Mapper\Mapper\ArrayMapperOptions;
 use ON\Data\Mapper\Policy\RejectUnknownKeysPolicy;
 use ON\Data\Mapper\PropertySnapshot;
-use ON\Data\Mapper\ValueSnapshot;
 use ON\Data\ORM\Relation\RelationDispatcher;
 use ON\Data\ORM\Representation\ProjectionAttacher;
 use ON\Data\ORM\Representation\ProjectionTracker;
@@ -281,7 +280,7 @@ final class Reconciler
 					$observed = $evidence->scalar($dto, $path);
 					$present = array_key_exists($path, $props);
 					$current = $props[$path] ?? null;
-					if ($present && ValueSnapshot::capture($current, $path) !== $observed) {
+					if ($present && TrackedRepresentation::snapshotComputed($current, $path) !== $observed) {
 						$issues[] = new ReconciliationIssue(
 							$dto,
 							$path,
@@ -295,7 +294,7 @@ final class Reconciler
 					foreach ($computed->getOutputs() as $outputKey => $outputField) {
 						$outputRecord = $tracked->recordForSourceKey($outputField->getSourcePathKey());
 						if ($outputRecord !== null && $outputRecord->has($outputField->getFieldName())) {
-							$nextDecomposed[$outputKey] = ValueSnapshot::capture($outputRecord->get($outputField->getFieldName()), $path);
+							$nextDecomposed[$outputKey] = TrackedRepresentation::snapshotComputed($outputRecord->get($outputField->getFieldName()), $path);
 						}
 					}
 					$tracked->computedBaseline[$path] = [
@@ -309,7 +308,7 @@ final class Reconciler
 
 			$boundValues[$path] = new ConfirmedComputation($computed, $inputs);
 			$confirmed = $boundValues[$path]->value();
-			$confirmedSnapshot = ValueSnapshot::capture($confirmed, $path);
+			$confirmedSnapshot = TrackedRepresentation::snapshotComputed($confirmed, $path);
 
 			$segments = $tracked->schema->getGroupedPaths()[$path] ?? [];
 			$present = array_key_exists($path, $props);
@@ -320,7 +319,7 @@ final class Reconciler
 			}
 
 			$current = $props[$path] ?? null;
-			$currentSnapshot = $present ? ValueSnapshot::capture($current, $path) : null;
+			$currentSnapshot = $present ? TrackedRepresentation::snapshotComputed($current, $path) : null;
 			if (! $present || $currentSnapshot !== $confirmedSnapshot) {
 				if ($evidence->hasScalar($dto, $path)) {
 					$lateEdit = $present && $currentSnapshot !== $evidence->scalar($dto, $path);
@@ -356,7 +355,7 @@ final class Reconciler
 					throw new MappingException("Mapped output '{$path}' is missing after updating " . $dto::class . '.');
 				}
 				if ($tracked->schema->hasComputed($path)) {
-					$tracked->computedBaseline[$path] = ['snapshot' => ValueSnapshot::capture($values[$path], $path)];
+					$tracked->computedBaseline[$path] = ['snapshot' => TrackedRepresentation::snapshotComputed($values[$path], $path)];
 				} else {
 					$tracked->fieldBaseline[$path] = $values[$path];
 				}
