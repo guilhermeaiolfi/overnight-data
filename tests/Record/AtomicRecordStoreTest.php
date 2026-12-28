@@ -407,22 +407,35 @@ final class AtomicRecordStoreTest extends TestCase
 		self::assertSame(Coverage::Full, $store->coverage($items, ['owner'], [7]));
 	}
 
-	public function testAtomicScopesCannotOverlapUnpublishedWrites(): void
+	public function testLockRejectsOverlappingOperationsAndReleasesOnUnlock(): void
 	{
 		$store = new RecordStore();
-		$release = $store->isolateUnpublishedWrites(static fn () => null);
+		self::assertFalse($store->isLocked());
+		$store->lock();
+		self::assertTrue($store->isLocked());
 
 		try {
-			$store->atomic(static fn () => self::fail('Unexpected publication'));
-		} catch (LogicException $error) {
-			self::assertStringContainsString('unpublished', $error->getMessage());
+			try {
+				$store->lock();
+				self::fail('Expected double lock to throw LogicException.');
+			} catch (LogicException $error) {
+				self::assertStringContainsString('already locked', $error->getMessage());
+			}
+
+			try {
+				$store->atomic(static fn () => self::fail('Unexpected atomic scope while locked.'));
+				self::fail('Expected atomic() while locked to throw LogicException.');
+			} catch (LogicException $error) {
+				self::assertStringContainsString('locked', $error->getMessage());
+			}
 		} finally {
-			$release();
+			$store->unlock();
 		}
 
+		self::assertFalse($store->isLocked());
 		$this->expectException(LogicException::class);
-		$this->expectExceptionMessage('Cannot flush');
-		$store->atomic(fn () => $store->isolateUnpublishedWrites(static fn () => null));
+		$this->expectExceptionMessage('atomic operation');
+		$store->atomic(fn () => $store->lock());
 	}
 
 	public function testChildSuccessFollowedByParentFailureRewindsBothScopes(): void

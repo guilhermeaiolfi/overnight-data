@@ -65,39 +65,43 @@ final class RecordStore implements RecordIndexInterface
 
 	private ?RecordStoreJournal $journal = null;
 
+	private bool $locked = false;
+
 	/** @var ?Closure(Key): void */
-	private ?Closure $checkUnpublishedIdentity = null;
+	private ?Closure $onNewIdentity = null;
 
 	/**
-	 * @internal Restricts read publication until the flush discards or publishes its writes.
+	 * Prevent mutations and new-record ingestion until {@see unlock()} is called.
 	 *
-	 * @param Closure(Key): void $checkIdentity
-	 * @return Closure(): void Releases the restriction.
+	 * @param ?Closure(Key): void $onNewIdentity Optional guard invoked when {@see identify()} sees an unknown key while locked.
 	 */
-	public function isolateUnpublishedWrites(Closure $checkIdentity): Closure
+	public function lock(?Closure $onNewIdentity = null): void
 	{
-		$this->assertCanPublishRead();
-		$this->assertCanFlush();
-		$this->checkUnpublishedIdentity = $checkIdentity;
-
-		return function (): void {
-			$this->checkUnpublishedIdentity = null;
-		};
-	}
-
-	/** @internal */
-	public function assertCanFlush(): void
-	{
-		if ($this->journal !== null) {
-			throw new LogicException('Cannot flush during an atomic record operation.');
+		if ($this->locked) {
+			throw new LogicException('RecordStore is already locked.');
 		}
+		if ($this->journal !== null) {
+			throw new LogicException('Cannot lock RecordStore during an atomic operation.');
+		}
+		$this->locked = true;
+		$this->onNewIdentity = $onNewIdentity;
 	}
 
-	/** @internal */
-	public function assertCanPublishRead(): void
+	public function unlock(): void
 	{
-		if ($this->checkUnpublishedIdentity !== null) {
-			throw new LogicException('Cannot publish reads to the Session while flush writes are unpublished.');
+		$this->locked = false;
+		$this->onNewIdentity = null;
+	}
+
+	public function isLocked(): bool
+	{
+		return $this->locked;
+	}
+
+	public function assertUnlocked(string $message = 'RecordStore is locked.'): void
+	{
+		if ($this->locked) {
+			throw new LogicException($message);
 		}
 	}
 
@@ -136,7 +140,7 @@ final class RecordStore implements RecordIndexInterface
 	 */
 	public function atomic(Closure $operation): mixed
 	{
-		$this->assertCanPublishRead();
+		$this->assertUnlocked('Cannot start an atomic operation while RecordStore is locked.');
 		$parent = $this->journal;
 		$collections = $this->collections;
 		$indexes = $this->declaredIndexes;
@@ -224,12 +228,12 @@ final class RecordStore implements RecordIndexInterface
 	{
 		Record::assertSupportedKey($key);
 		$collection = $key->getCollection();
-		if ($this->checkUnpublishedIdentity !== null) {
+		if ($this->locked) {
 			$record = $this->find($key);
 			if ($record !== null) {
 				return $record;
 			}
-			($this->checkUnpublishedIdentity)($key);
+			$this->onNewIdentity?->__invoke($key);
 		}
 
 		return $this->ingestRow($collection, $key->getValues(), null);
@@ -269,15 +273,15 @@ final class RecordStore implements RecordIndexInterface
 	 */
 	public function ingest(CollectionInterface $collection, array $confirmedFields, ?Record $targetRecord = null): Record
 	{
-		if ($this->checkUnpublishedIdentity !== null) {
+		if ($this->locked) {
 			// Attaching a projection to known values must not publish or replace a record.
 			$record = $targetRecord ?? $this->findMatchingUnique($collection, $confirmedFields);
 			if ($record === null || ! isset($this->records[$this->collectionId($collection)][spl_object_id($record)])) {
-				throw new LogicException('Cannot attach a new row to the Session while flush writes are unpublished.');
+				throw new LogicException('Cannot attach a new row while RecordStore is locked.');
 			}
 			foreach ($confirmedFields as $field => $value) {
 				if (! $record->has($field) || $record->get($field) !== $value) {
-					throw new LogicException('Only values already confirmed in the Session can be attached while flush writes are unpublished.');
+					throw new LogicException('Only confirmed values already in RecordStore can be attached while it is locked.');
 				}
 			}
 
@@ -330,7 +334,7 @@ final class RecordStore implements RecordIndexInterface
 	 */
 	public function evict(Record $record): void
 	{
-		$this->assertCanPublishRead();
+		$this->assertUnlocked();
 		$this->detach($record, downgradeFullSlices: true);
 	}
 
@@ -340,7 +344,7 @@ final class RecordStore implements RecordIndexInterface
 	 */
 	public function remove(Record $record): void
 	{
-		$this->assertCanPublishRead();
+		$this->assertUnlocked();
 		$this->journal?->remember($record);
 		$this->detach($record, downgradeFullSlices: false);
 		$record->markDeleted();
@@ -500,7 +504,7 @@ final class RecordStore implements RecordIndexInterface
 		array $values,
 		RelationCoverage $coverage,
 	): void {
-		$this->assertCanPublishRead();
+		$this->assertUnlocked();
 		$spec = $this->ensureIndex($collection, $fields);
 		$encoded = self::encodeTuple($values);
 
@@ -561,7 +565,7 @@ final class RecordStore implements RecordIndexInterface
 	/** Invalida cobertura de fatias da coleção após escrita coletiva arbitrária. */
 	public function invalidateCollection(CollectionInterface $collection): void
 	{
-		$this->assertCanPublishRead();
+		$this->assertUnlocked();
 		$id = $this->collectionId($collection);
 		if ($this->journal !== null && isset($this->sliceCoverage[$id])) {
 			$previous = $this->sliceCoverage[$id];
