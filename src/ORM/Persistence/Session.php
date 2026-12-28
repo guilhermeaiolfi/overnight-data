@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace ON\Data\ORM\Persistence;
 
 use function array_filter;
-use function array_key_exists;
 use function array_values;
 use Closure;
 use function count;
@@ -48,7 +47,6 @@ use ON\Data\ORM\Relation\RelationMetadataResolver;
 use function ON\Data\ORM\Relation\relationOwnerCollection;
 use ON\Data\ORM\Representation\ProjectionAttacher;
 use ON\Data\ORM\Representation\ProjectionTracker;
-use function ON\Data\ORM\Support\collectionPrimaryKey;
 use ON\Data\ORM\Sync\PendingReplacement;
 use ON\Data\ORM\Sync\Synchronizer;
 use ON\Data\ORM\Sync\SyncObservationSnapshot;
@@ -363,12 +361,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 			$col = $this->bindCollection($target);
 		}
 
-		$initialKey = is_array($data)
-			? self::extractFullPrimaryKey($col, $this->extractRootDataValues($data, $schema, $col))
-			: null;
-		$record = new Record($col);
-
-		$intent = new WriteIntent($this, $col, ChangeOperation::Create, $data, $record, $this->gateway, $schema, $initialKey);
+		$intent = new WriteIntent($this, $col, ChangeOperation::Create, $data, new Record($col), $this->gateway, $schema);
 		$this->indexPendingObject($intent);
 		$this->pending[] = $intent;
 
@@ -421,13 +414,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 
 		$col = $this->bindCollection($schema !== null ? $schema->getCollection() : $target);
 
-		// Extrai PK se já presente nos dados raiz (rejeita se depois ->identity() divergir!).
-		$raw = $this->extractRootDataValues($data, $schema, $col);
-		$initialKey = self::extractFullPrimaryKey($col, $raw);
-		$intent = new WriteIntent($this, $col, ChangeOperation::Update, $data, null, $this->gateway, $schema, $initialKey);
-		if ($initialKey !== null) {
-			$intent->identity($initialKey);
-		}
+		$intent = new WriteIntent($this, $col, ChangeOperation::Update, $data, null, $this->gateway, $schema);
 		$this->pending[] = $intent;
 
 		return $intent;
@@ -524,12 +511,15 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 			}
 		}
 
-		$record = $this->records->ingest($collection, $row);
-		if ($dto !== null) {
-			$this->attacher->attachRecord($dto, $schema, $record, $row);
+		if ($dto === null) {
+			return $this->records->ingest($collection, $row);
 		}
 
-		return $record;
+		return $this->records->ingestAndAttach(
+			$collection,
+			$row,
+			fn (Record $record) => $this->attacher->attachRecord($dto, $schema, $record, $row),
+		);
 	}
 
 	/**
@@ -981,42 +971,6 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 		$key = self::normalizeKey($targetCol, $target);
 
 		return $this->records->identify($key);
-	}
-
-	/**
-	 * @param array<string, mixed>|object $data
-	 * @return array<string, mixed>
-	 */
-	private function extractRootDataValues(array|object $data, ?RepresentationSchema $schema, CollectionInterface $definition): array
-	{
-		$raw = (new PropertySnapshot($this->gateway))->read($data, $schema?->getGroupedFieldPaths() ?? []);
-		if ($schema === null) {
-			return $raw;
-		}
-
-		return $schema->rootValues($raw);
-	}
-
-	/**
-	 * @param array<string, mixed> $values
-	 */
-	private static function extractFullPrimaryKey(
-		CollectionInterface $collection,
-		array $values,
-	): ?Key {
-		$pkCols = collectionPrimaryKey($collection);
-		if ($pkCols === []) {
-			return null;
-		}
-		$pkValues = [];
-		foreach ($pkCols as $pkCol) {
-			if (! array_key_exists($pkCol, $values) || $values[$pkCol] === null) {
-				return null;
-			}
-			$pkValues[] = $values[$pkCol];
-		}
-
-		return self::normalizeKey($collection, $pkValues);
 	}
 
 	/**

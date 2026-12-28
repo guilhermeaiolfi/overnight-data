@@ -44,6 +44,8 @@ interface SelectionInterface
 
 For PHP computed values, extend `abstract readonly class ON\Data\Schema\Computed` (which implements `SelectionInterface` via `$context->computed($this)`). Declare `name()`, `inputs()` (a list of logical field specs or a map of evaluator keys to logical field specs, including exposed relation fields and flat to-one paths), and `get(array $values): mixed`. All inputs are fetched privately and authorized before evaluation; inputs are never exposed publicly unless selected separately.
 
+When calling `Session::load()` with a DTO that already contains a writable computed value, supply every input in that confirmed row. An incomplete row fails atomically, even if the session has seen the missing field before. Use `adopt()` to establish a baseline from the DTO itself. A grouped writable computation can supply an update identity just like a top-level one.
+
 To make a computed value writable, define a public `set(mixed $value): array` method on the concrete `Computed` subclass returning logical field assignments (and optionally override `outputs()`, which defaults to `array_values($this->inputs())`). `set()` presence and signature are validated once at compilation time. During `Session::flush()`, ORM compares values using structural baselines (detecting both equal object replacements and in-place mutations), invokes `set()` only when the computed property actually changed so stale values never clobber sibling field edits, emits changed-only logical assignments, validates declared outputs, writability, write permissions, and conflicts before storage conversion, and publishes confirmed values after commit while preserving late local edits.
 
 ```php

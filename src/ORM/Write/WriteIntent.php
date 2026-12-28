@@ -73,6 +73,21 @@ final class WriteIntent
 		} elseif (is_array($this->data)) {
 			$this->arrayRelations = $this->adaptArrayRelations($this->data, $this->collection, null);
 		}
+
+		if ($tracked === null && $initialKey === null && (is_array($data) || $operation === ChangeOperation::Update)) {
+			$this->resolvedKey = $this->dataKey();
+			if ($operation === ChangeOperation::Update && $this->resolvedKey !== null) {
+				$this->identity($this->resolvedKey);
+			}
+		}
+	}
+
+	private function dataKey(): ?Key
+	{
+		$values = $this->extractRootValues(new PropertySnapshot($this->gateway));
+		$key = $this->extractPrimaryKeyFromValues($this->collection, $values);
+
+		return $key === null ? null : Session::normalizeKey($this->collection, $key);
 	}
 
 	/**
@@ -92,8 +107,7 @@ final class WriteIntent
 
 		$currentKey = $this->resolvedKey;
 		if ($currentKey === null && $this->operation === ChangeOperation::Create) {
-			$values = $this->extractPrimaryKeyFromValues($this->collection, $this->extractRootValues(new PropertySnapshot($this->gateway)));
-			$currentKey = $values === null ? null : Session::normalizeKey($this->collection, $values);
+			$currentKey = $this->dataKey();
 		}
 		if ($currentKey !== null && ! $currentKey->equals($key)) {
 			$this->invalidate();

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\ORM\Persistence;
 
+use InvalidArgumentException;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
@@ -153,6 +154,71 @@ final class WritableComputedTest extends TestCase
 		self::assertStringContainsString('currency', $updates[0]);
 		self::assertStringNotContainsString('amount', $updates[0]);
 		self::assertSame(['amount' => 3100, 'currency' => 'EUR'], $db->fetchOne('SELECT amount, currency FROM invoices WHERE id = 1'));
+	}
+
+	public function testIncompleteManualLoadCannotAcceptAnEditAsConfirmedOrBorrowAnEarlierInput(): void
+	{
+		[$db, $registry, $pdo] = $this->makeInvoicesDatabase();
+		$collection = $registry->getCollection('invoices');
+		$session = new Session($db, $registry);
+		$schema = new RepresentationSchema($collection, ['id', new Total()]);
+		$dto = (object) ['id' => 1, 'total' => new Money(2800, 'USD')];
+		$pdo->statements = [];
+		foreach ([false, true] as $warm) {
+			$record = $warm ? $session->load($collection, ['id' => 1, 'currency' => 'USD']) : null;
+
+			try {
+				$session->load($collection, ['id' => 1, 'amount' => 1500], $dto, $schema);
+				self::fail('An incomplete baseline must not consume the supplied edit.');
+			} catch (InvalidArgumentException $error) {
+				self::assertStringContainsString('total', $error->getMessage());
+				self::assertStringContainsString('currency', $error->getMessage());
+			}
+			self::assertSame((int) $warm, $session->records()->countCollection($collection));
+			self::assertFalse($record?->has('amount') ?? false);
+			self::assertTrue($session->flush());
+			self::assertSame([], $pdo->statements);
+		}
+
+		$session->load($collection, ['id' => 1, 'amount' => 1500, 'currency' => 'USD'], $dto, $schema);
+		self::assertTrue($session->flush());
+		self::assertSame(['amount' => 2800], $db->fetchOne('SELECT amount FROM invoices WHERE id = 1'));
+	}
+
+	public function testGroupedComputedIdentityIsUsedForUpdateAndConflictDetection(): void
+	{
+		[$db, $registry] = $this->makeInvoicesDatabase();
+		$session = new Session($db, $registry);
+		$number = new readonly class () extends Computed {
+			public function name(): string
+			{
+				return 'number';
+			}
+
+			public function inputs(): array
+			{
+				return ['id'];
+			}
+
+			public function get(array $values): int
+			{
+				return $values['id'];
+			}
+
+			public function set(int $value): array
+			{
+				return ['id' => $value];
+			}
+		};
+		$schema = new RepresentationSchema($registry->getCollection('invoices'), ['amount', new ObjectSelection('card', $number)]);
+		$dto = (object) ['amount' => 2700, 'card' => ['number' => 1]];
+		$session->update($dto, $schema);
+		self::assertTrue($session->flush());
+		self::assertSame(['amount' => 2700], $db->fetchOne('SELECT amount FROM invoices WHERE id = 1'));
+
+		$this->expectException(InvalidArgumentException::class);
+		$this->expectExceptionMessage('Conflicting identity');
+		$session->update($dto, $schema)->identity(2);
 	}
 
 	public function testManualLoadAttachmentPathUsesConfirmedRowBaseline(): void

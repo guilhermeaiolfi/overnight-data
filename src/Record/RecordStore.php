@@ -244,6 +244,23 @@ final class RecordStore implements RecordIndexInterface
 	}
 
 	/**
+	 * @internal During flush, ingest permits only an existing, unchanged row.
+	 * @param array<string, mixed> $fields
+	 * @param Closure(Record): mixed $attach
+	 */
+	public function ingestAndAttach(CollectionInterface $collection, array $fields, Closure $attach): Record
+	{
+		$operation = function () use ($collection, $fields, $attach): Record {
+			$record = $this->ingest($collection, $fields);
+			$attach($record);
+
+			return $record;
+		};
+
+		return $this->checkUnpublishedIdentity === null ? $this->atomic($operation) : $operation();
+	}
+
+	/**
 	 * Ingere uma linha confirmada (leitura ou publicação pós-commit).
 	 * Unifica por PK ou qualquer uniqueKey declarada; nunca funde quando nenhuma chave única casa.
 	 * Preserva campos omitidos (ausente !== null).

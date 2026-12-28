@@ -89,29 +89,27 @@ final readonly class ProjectionAttacher
 			}
 			foreach ($schema->getComputedNodes() as $computed) {
 				$inputs = [];
-				$complete = true;
+				$missing = [];
 				foreach ($computed->getInputs() as $inputName => $inputField) {
-					if ($inputField->getSourcePathKey() !== $key) {
-						$complete = false;
-
-						break;
-					}
 					$fieldName = $inputField->getFieldName();
-					if (array_key_exists($fieldName, $confirmedRow)) {
-						$inputs[$inputName] = $confirmedRow[$fieldName];
-					} elseif ($record->has($fieldName)) {
-						$inputs[$inputName] = $record->get($fieldName);
-					} else {
-						$complete = false;
+					if ($inputField->getSourcePathKey() !== $key || ! array_key_exists($fieldName, $confirmedRow)) {
+						$missing[] = $inputName;
 
-						break;
+						continue;
 					}
+					$inputs[$inputName] = $confirmedRow[$fieldName];
 				}
-				if ($complete) {
-					$value = $computed->evaluate($inputs);
-					$properties[$computed->getPath()] = $value;
-					$computedValues[$computed->getPath()] = $value;
+				$path = $computed->getPath();
+				if ($missing !== []) {
+					if ($computed->isWritable() && array_key_exists($path, $properties)) {
+						throw new InvalidArgumentException("Missing confirmed inputs for '{$path}': " . implode(', ', $missing) . '.');
+					}
+
+					continue;
 				}
+				$value = $computed->evaluate($inputs);
+				$properties[$path] = $value;
+				$computedValues[$path] = $value;
 			}
 		}
 
