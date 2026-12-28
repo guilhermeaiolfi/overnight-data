@@ -12,7 +12,11 @@ use ON\Data\Definition\Relation\HasManyRelation;
 use ON\Data\Definition\Relation\HasOneRelation;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\Definition\Relation\RelationInterface;
+use ON\Data\Mapper\ConversionGateway;
+use ON\Data\ORM\Execution\FlushExecutor;
 use ON\Data\ORM\Execution\Outcome;
+use ON\Data\ORM\Execution\RecordPublication;
+use ON\Data\ORM\Execution\StorageValues;
 use ON\Data\ORM\Hook\AfterExecution;
 use ON\Data\ORM\Hook\ExecutionHook;
 use ON\Data\ORM\Hook\HookRegistry;
@@ -920,6 +924,7 @@ final class AttemptUpsertInsertTest extends TestCase
 		$itemsCol = $registry->getCollection('items');
 		$store = new RecordStore();
 		$item = $store->ingest($itemsCol, ['id' => 1, 'group' => 'old']);
+		$store->markCoverage($itemsCol, ['group'], ['old'], RelationLoadKnowledge::Full);
 		$store->markCoverage($itemsCol, ['group'], ['new'], RelationLoadKnowledge::Full);
 
 		$attempt = new Attempt(new DateTimeImmutable(), $store);
@@ -927,7 +932,155 @@ final class AttemptUpsertInsertTest extends TestCase
 		$attempt->stageRemoval($item, 'evict');
 
 		self::assertSame([], $attempt->findBy($itemsCol, ['group'], ['new']));
+		self::assertSame(RelationLoadKnowledge::Unknown, $attempt->coverage($itemsCol, ['group'], ['old']));
 		self::assertSame(RelationLoadKnowledge::Unknown, $attempt->coverage($itemsCol, ['group'], ['new']));
+
+		$publication = new RecordPublication(Database::sqliteMemory(), $attempt, new StorageValues(ConversionGateway::createDefault()));
+		$publication->publish();
+
+		self::assertSame(RelationLoadKnowledge::Unknown, $store->coverage($itemsCol, ['group'], ['old']));
+		self::assertSame(RelationLoadKnowledge::Unknown, $store->coverage($itemsCol, ['group'], ['new']));
+	}
+
+	#[RequiresPhpExtension('pdo_sqlite')]
+	public function testIgnoredInsertWithExplicitPrimaryKeyPublishesStoredRow(): void
+	{
+		$db = Database::sqliteMemory();
+		$db->sql('CREATE TABLE items (id INTEGER PRIMARY KEY, label TEXT NOT NULL)');
+		$db->sql("INSERT INTO items VALUES (1, 'stored')");
+
+		$definitions = new Definitions();
+		$items = $definitions->collection('items')->primaryKey('id');
+		$items->field('id', 'int');
+		$items->field('label', 'string');
+		$registry = $definitions->build();
+
+		$itemsCol = $registry->getCollection('items');
+		$session = new Session($db, $registry);
+		$existing = $session->load($itemsCol, ['id' => 1, 'label' => 'stored']);
+		$session->forCollection($itemsCol)->on(PlanHook::Plan, static function (ChangeSet $change, Planning $planning): void {
+			if ($change->operation === ChangeOperation::Create && ($record = $change->record()) !== null) {
+				$planning->primaryCommandFor($record)?->ignoreIfExists(true);
+			}
+		});
+
+		$session->create(['id' => 1, 'label' => 'ignored'], $itemsCol);
+		self::assertTrue($session->flush());
+		self::assertSame('stored', $existing->get('label'));
+		self::assertSame('stored', $db->fetchOne('SELECT label FROM items WHERE id = 1')['label']);
+	}
+
+	#[RequiresPhpExtension('pdo_sqlite')]
+	public function testIgnoredInsertReconcilesCreatedDtoToCanonicalRecord(): void
+	{
+		$db = Database::sqliteMemory();
+		$db->sql('CREATE TABLE items (id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT NOT NULL UNIQUE, label TEXT NOT NULL)');
+		$db->sql("INSERT INTO items VALUES (1, 'a', 'stored')");
+
+		$definitions = new Definitions();
+		$items = $definitions->collection('items')->primaryKey('id');
+		$items->field('id', 'int')->autoIncrement(true);
+		$items->field('code', 'string');
+		$items->field('label', 'string');
+		$items->unique('code');
+		$registry = $definitions->build();
+
+		$itemsCol = $registry->getCollection('items');
+		$session = new Session($db, $registry);
+		$known = $session->load($itemsCol, ['id' => 1, 'code' => 'a', 'label' => 'stored']);
+		$session->forCollection($itemsCol)->on(PlanHook::Plan, static function (ChangeSet $change, Planning $planning): void {
+			if ($change->operation === ChangeOperation::Create && ($record = $change->record()) !== null) {
+				$planning->primaryCommandFor($record)?->ignoreIfExists(true);
+			}
+		});
+
+		$dto = (object) ['id' => null, 'code' => 'a', 'label' => 'ignored'];
+		$session->create($dto, $itemsCol);
+		self::assertTrue($session->flush());
+		self::assertSame($known, $session->representations->recordOf($dto));
+		self::assertSame(1, $dto->id);
+		self::assertSame('stored', $dto->label);
+
+		$dto->label = 'updated';
+		self::assertTrue($session->flush());
+		self::assertSame('updated', $db->fetchOne('SELECT label FROM items WHERE id = 1')['label']);
+	}
+
+	#[RequiresPhpExtension('pdo_sqlite')]
+	public function testDeletingNewlyCreatedOwnerInAfterHookDiscardsObsoleteCoverageMark(): void
+	{
+		$db = Database::sqliteMemory();
+		$db->sql('CREATE TABLE owners (id INTEGER PRIMARY KEY AUTOINCREMENT)');
+		$db->sql('CREATE TABLE posts (id INTEGER PRIMARY KEY, owner_id INTEGER)');
+
+		$definitions = new Definitions();
+		$owners = $definitions->collection('owners')->primaryKey('id');
+		$owners->field('id', 'int')->autoIncrement(true);
+		$owners->hasMany('posts', 'posts')->innerKey('id')->outerKey('owner_id')->nullable(true);
+		$posts = $definitions->collection('posts')->primaryKey('id');
+		$posts->field('id', 'int');
+		$posts->field('owner_id', 'int')->nullable(true);
+		$registry = $definitions->build();
+
+		$ownersCol = $registry->getCollection('owners');
+		$session = new Session($db, $registry);
+		$owner = $session->create([], $ownersCol);
+		$session->relation($owner, 'posts')->replace([]);
+
+		$scheduled = false;
+		$session->forCollection($ownersCol)->on(ExecutionHook::After, static function (Outcome $outcome, AfterExecution $after) use (&$scheduled): void {
+			if (! $scheduled && $outcome->command->kind === ChangeOperation::Create && ($record = $outcome->command->record()) !== null) {
+				$scheduled = true;
+				$after->schedule(ChangeSet::delete($record));
+			}
+		});
+
+		self::assertTrue($session->flush());
+		self::assertTrue($scheduled);
+		self::assertSame([], $db->fetchAll('SELECT * FROM owners'));
+	}
+
+	#[RequiresPhpExtension('pdo_sqlite')]
+	public function testStandaloneAttemptAppliesBulkUpdateToSubsequentDependentInsert(): void
+	{
+		$db = Database::sqliteMemory();
+		$db->sql('CREATE TABLE items (id INTEGER PRIMARY KEY, label TEXT NOT NULL)');
+		$db->sql('CREATE TABLE copies (id INTEGER PRIMARY KEY, copied_label TEXT NOT NULL)');
+
+		$definitions = new Definitions();
+		$items = $definitions->collection('items')->primaryKey('id');
+		$items->field('id', 'int');
+		$items->field('label', 'string');
+		$copies = $definitions->collection('copies')->primaryKey('id');
+		$copies->field('id', 'int');
+		$copies->field('copied_label', 'string');
+		$registry = $definitions->build();
+
+		$itemsCol = $registry->getCollection('items');
+		$copiesCol = $registry->getCollection('copies');
+		$attempt = new Attempt(new DateTimeImmutable());
+		$item = new Record($itemsCol);
+		$attempt->plan([ChangeSet::create($item)->set(['id' => 1, 'label' => 'old'])]);
+
+		$hooks = new HookRegistry();
+		$bulkScheduled = false;
+		$copyScheduled = false;
+		$hooks->on(ExecutionHook::After, static function (Outcome $outcome, AfterExecution $after) use ($itemsCol, $copiesCol, $item, &$bulkScheduled, &$copyScheduled): void {
+			if (! $bulkScheduled && $outcome->command->kind === ChangeOperation::Create) {
+				$bulkScheduled = true;
+				$bulk = ChangeSet::update($itemsCol)->set(['label' => 'new']);
+				$bulk->where($bulk->field('id')->eq(1));
+				$after->schedule($bulk);
+			} elseif (! $copyScheduled && $outcome->command->kind === ChangeOperation::Update) {
+				$copyScheduled = true;
+				$after->schedule(ChangeSet::create(new Record($copiesCol))->set(['id' => 1, 'copied_label' => $item->ref('label')]));
+			}
+		}, 'items');
+
+		self::assertTrue((new FlushExecutor($db))->execute($attempt, hooks: $hooks));
+		self::assertTrue($bulkScheduled);
+		self::assertTrue($copyScheduled);
+		self::assertSame('new', $db->fetchOne('SELECT copied_label FROM copies WHERE id = 1')['copied_label']);
 	}
 
 	public function testCancelledIntentAndCustomPlannerConfirmedViewRemainIsolated(): void

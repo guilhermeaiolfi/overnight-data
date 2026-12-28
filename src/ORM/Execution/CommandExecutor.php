@@ -218,13 +218,12 @@ final class CommandExecutor
 		$affected = $writeResult->affectedRows;
 
 		$returnedRow = $writeResult->firstRow() ?? [];
-		if ($missingPk !== null && ! isset($returnedRow[$missingPk])) {
-			if ($affected > 0 && $writeResult->generatedId !== null) {
-				$returnedRow[$missingPk] = $writeResult->generatedId;
-			} elseif ($affected === 0) {
-				// An ignored INSERT returns no row. Recover the existing identity through a declared key.
-				$returnedRow = array_replace($returnedRow, $this->publication->findExistingByUniqueKey($col, array_replace($storedValues, $returnedRow)) ?? []);
-			}
+		$ignoredExisting = $cmd->ignoresIfExists() && $affected === 0;
+		if ($ignoredExisting) {
+			// An ignored INSERT returns no row. Recover the authoritative existing row by declared unique key.
+			$returnedRow = array_replace($returnedRow, $this->publication->findExistingByUniqueKey($col, array_replace($storedValues, $returnedRow)) ?? []);
+		} elseif ($missingPk !== null && ! isset($returnedRow[$missingPk]) && $affected > 0 && $writeResult->generatedId !== null) {
+			$returnedRow[$missingPk] = $writeResult->generatedId;
 		}
 
 		if ($affected > 0 && array_diff($expected, array_keys($returnedRow)) !== []) {
@@ -232,10 +231,11 @@ final class CommandExecutor
 		}
 
 		if ($scope !== null) {
-			$access?->verifyRows($col, $scope, [array_replace($storedValues, $returnedRow)]);
+			$access?->verifyRows($col, $scope, [$ignoredExisting ? $returnedRow : array_replace($storedValues, $returnedRow)]);
 		}
 
-		$resolved = array_replace($resolved, $this->storage->decode($col, $returnedRow));
+		$decoded = $this->storage->decode($col, $returnedRow);
+		$resolved = $ignoredExisting ? $decoded : array_replace($resolved, $decoded);
 		if ($nested !== null && $access !== null) {
 			$identity = array_intersect_key($resolved, array_fill_keys($pkCols, true));
 			if ($affected !== 1 || $pkCols === [] || count($identity) !== count($pkCols) || in_array(null, $identity, true)) {
@@ -264,7 +264,7 @@ final class CommandExecutor
 			affectedRows: $affected,
 			matchedRows: $cmd->ignoresIfExists() ? 1 : $affected,
 			generatedKey: $generatedKey,
-			rows: [$resolved],
+			rows: $resolved === [] ? [] : [$resolved],
 		);
 		$this->attempt->recordOutcome($outcome, $resolved);
 

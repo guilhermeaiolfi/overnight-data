@@ -228,10 +228,11 @@ final class FlushExecutor
 
 			try {
 				$publishedFields = $publication->publish();
+				$aliases = $attempt->recordAliases();
 			} finally {
 				$attempt->clearStagedState();
 			}
-			$onReconcile?->__invoke(new PublishedRecordChanges($publishedFields, $attempt->appliedUnlinks()));
+			$onReconcile?->__invoke(new PublishedRecordChanges($publishedFields, $attempt->appliedUnlinks(), $aliases));
 			$reconciled = true;
 		} catch (Throwable $e) {
 			$attempt->clearStagedState();

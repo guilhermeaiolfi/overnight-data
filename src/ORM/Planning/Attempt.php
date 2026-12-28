@@ -70,7 +70,8 @@ final class Attempt
 	/**
 	 * @var list<
 	 *     array{type: 'ingest', record: Record, values: array<string, mixed>}
-	 *     |array{type: 'remove'|'evict', record: Record, fields: array<string, mixed>}
+	 *     |array{type: 'remove', record: Record}
+	 *     |array{type: 'evict', record: Record, fields: array<string, mixed>, confirmed: array<string, mixed>}
 	 *     |array{type: 'invalidate_collection', col: CollectionInterface}
 	 *     |array{type: 'invalidate_slice', col: CollectionInterface, sliceCols: list<string>, sliceVals: list<int|string>}
 	 * >
@@ -838,11 +839,13 @@ final class Attempt
 			} else {
 				[$values, $masked] = $observed === null ? $this->deriveObserved($outcome) : [$observed, []];
 				if ($command->kind === ChangeOperation::Create && $outcome->affectedRows === 0 && $command->ignoresIfExists()) {
-					$known = $this->findMatchingUnique($record->collection, $values);
-					if ($known !== null && $known !== $record) {
-						$this->aliases[spl_object_id($record)] = $known;
+					if ($values !== []) {
+						$known = $this->findMatchingUnique($record->collection, $values);
+						if ($known !== null && $known !== $record) {
+							$this->aliases[spl_object_id($record)] = $known;
+						}
+						$this->stageIngest($known ?? $record, $values, created: false, checkCollision: false, masked: $masked);
 					}
-					$this->stageIngest($known ?? $record, $values, created: false, checkCollision: false, masked: $masked);
 				} else {
 					$created = $command->kind === ChangeOperation::Create && ! ($this->records?->contains($record) ?? false);
 					$this->stageIngest($record, $values, created: $created, checkCollision: $command->kind === ChangeOperation::Create, masked: $masked);
@@ -864,14 +867,16 @@ final class Attempt
 	public function stageRemoval(Record $record, string $type): void
 	{
 		$target = $this->canonical($record);
-		$priorFields = $type === 'evict' ? $this->fields($target) : [];
+		$effect = $type === 'evict'
+			? ['type' => 'evict', 'record' => $target, 'fields' => $this->fields($target), 'confirmed' => $target->fields()]
+			: ['type' => 'remove', 'record' => $target];
 		$this->changes[spl_object_id($target->collection)][spl_object_id($target)] = [
 			'record' => $target,
 			'observed' => [],
 			'masked' => [],
 			'state' => $type === 'remove' ? 'removed' : 'evicted',
 		];
-		$this->effects[] = ['type' => $type, 'record' => $target, 'fields' => $priorFields];
+		$this->effects[] = $effect;
 	}
 
 	/** @internal */
@@ -886,10 +891,16 @@ final class Attempt
 		$this->effects[] = ['type' => 'invalidate_slice', 'col' => $collection, 'sliceCols' => $columns, 'sliceVals' => $values];
 	}
 
-	/** @internal @return list<array{type: 'ingest', record: Record, values: array<string, mixed>}|array{type: 'remove'|'evict', record: Record, fields: array<string, mixed>}|array{type: 'invalidate_collection', col: CollectionInterface}|array{type: 'invalidate_slice', col: CollectionInterface, sliceCols: list<string>, sliceVals: list<int|string>}> */
+	/** @internal @return list<array{type: 'ingest', record: Record, values: array<string, mixed>}|array{type: 'remove', record: Record}|array{type: 'evict', record: Record, fields: array<string, mixed>, confirmed: array<string, mixed>}|array{type: 'invalidate_collection', col: CollectionInterface}|array{type: 'invalidate_slice', col: CollectionInterface, sliceCols: list<string>, sliceVals: list<int|string>}> */
 	public function stagedEffects(): array
 	{
 		return $this->effects;
+	}
+
+	/** @internal @return array<int, Record> Provisional record object ID => canonical record. */
+	public function recordAliases(): array
+	{
+		return $this->aliases;
 	}
 
 	/** @internal Discard staged state after rollback or publication while keeping outcomes for hooks. */
@@ -935,15 +946,6 @@ final class Attempt
 		$found = true;
 
 		return $entry['observed'][$field];
-	}
-
-	/** Indica se um comando de exclusão já aplicou sobre este Record na tentativa. */
-	public function isProvisionallyDeleted(Record $record): bool
-	{
-		$target = $this->canonical($record);
-		$state = $this->changes[spl_object_id($target->collection)][spl_object_id($target)]['state'] ?? null;
-
-		return $target->isDeleted() || $state === 'removed';
 	}
 
 	private function canonical(Record $record): Record
@@ -1027,7 +1029,7 @@ final class Attempt
 				return true;
 			}
 			if ($effect['type'] === 'evict' && $effect['record']->collection === $collection) {
-				foreach ([$effect['fields'], $effect['record']->fields()] as $candidateFields) {
+				foreach ([$effect['fields'], $effect['confirmed']] as $candidateFields) {
 					$tuple = extractKeyTuple($fields, $candidateFields);
 					if ($tuple !== null && RecordStore::encodeTuple($tuple) === $encoded) {
 						return true;
@@ -1092,7 +1094,11 @@ final class Attempt
 		return $identity ? (is_int($a) || is_string($a)) && $a === $b : fieldValuesEqual($a, $b);
 	}
 
-	/** @param array<string, true> $visiting */
+	/**
+	 * Resolves mutable (unfrozen) commands and then applied/confirmed fields() (never unapplied frozen commands).
+	 *
+	 * @param array<string, true> $visiting
+	 */
 	private function resolvePendingValue(mixed $value, array $visiting = []): mixed
 	{
 		if (! $value instanceof ValueRef) {

@@ -466,7 +466,6 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 		$this->pending[] = $bulk;
 	}
 
-	/** Agenda remoção individual de um EntityRef, WriteIntent válido, DTO rastreado ou Record. */
 	/**
 	 * @internal Submit a keyed operation claimed by a registered behavior.
 	 * @param Key|array<string, mixed>|int|string $key

@@ -72,17 +72,16 @@ final readonly class RepresentationAttacher
 	/** @param array<string, mixed> $row */
 	public function loadRecord(CollectionInterface $collection, array $row, object $dto, RepresentationSchema $schema): Record
 	{
-		if ($this->tracker->recordOf($dto) !== null) {
+		if (($root = $this->tracker->recordOf($dto)) !== null) {
 			$this->tracker->assertSameRoot($dto, $collection);
-			if ($collection->hasPrimaryKey()) {
-				$pk = $collection->getPrimaryKey();
-				if (($tuple = extractKeyTuple($pk, $row)) !== null) {
-					$this->tracker->assertSameRoot($dto, $collection->getKeyFromRecord(array_combine($pk, $tuple)));
-				}
+			if ($root->hasKey() && ($tuple = extractKeyTuple($collection->getPrimaryKey(), $row)) !== null) {
+				$this->tracker->assertSameRoot($dto, $collection->getKeyFromRecord(array_combine($collection->getPrimaryKey(), $tuple)));
 			}
-			if (($matched = $this->records->findMatchingUnique($collection, $row)) !== null) {
-				$this->tracker->assertSameRoot($dto, $matched);
+			$matched = $this->records->findMatchingUnique($collection, $row);
+			if ($matched === null) {
+				throw new InvalidArgumentException("Conflicting identity: object already tracked for '{$root->collection->getName()}' cannot be attached to '{$collection->getName()}'.");
 			}
+			$this->tracker->assertSameRoot($dto, $matched);
 		}
 
 		return $this->records->ingestAndAttach(
@@ -102,6 +101,49 @@ final readonly class RepresentationAttacher
 	): TrackedRepresentation {
 		$this->tracker->assertSameRoot($dto, $record);
 		$key = $schema->getRepresentedSourceKey();
+		$existing = $this->tracker->trackedOf($dto);
+		if ($existing !== null) {
+			if ($confirmedRow === []) {
+				return $existing;
+			}
+			$next = clone $existing;
+			$rootKey = $existing->schema->getRepresentedSourceKey();
+			$fieldBindings = [];
+			$computedValues = [];
+			foreach ($existing->schema->fieldBindings() as $path => [$source, $field]) {
+				if ($source === $rootKey && array_key_exists($field, $confirmedRow)) {
+					$next->fieldBaseline[$path] = $confirmedRow[$field];
+					$fieldBindings[$path] = [$source, $field];
+				}
+			}
+			if ($rootKey === $key) {
+				foreach ($schema->fieldBindings() as $path => [$source, $field]) {
+					if ($source !== $key || ! array_key_exists($field, $confirmedRow) || $next->schema->hasPath($path)) {
+						continue;
+					}
+					if ($schema->hasField($path)) {
+						$next->extendSchema($schema->getField($path));
+					}
+					$next->fieldBaseline[$path] = $confirmedRow[$field];
+					$fieldBindings[$path] = [$source, $field];
+				}
+			}
+			foreach ($schema->getComputedNodes() as $computed) {
+				$inputs = [];
+				foreach ($computed->getInputs() as $inputName => $inputField) {
+					$fieldName = $inputField->getFieldName();
+					if ($inputField->getSourcePathKey() !== $key || ! array_key_exists($fieldName, $confirmedRow)) {
+						continue 2;
+					}
+					$inputs[$inputName] = $confirmedRow[$fieldName];
+				}
+				$path = $computed->getPath();
+				$computedValues[$path] = new ConfirmedComputation($computed, $inputs);
+				$next->computedBaseline[$path] = ['snapshot' => TrackedRepresentation::snapshotComputed($computedValues[$path]->value(), $path)];
+			}
+
+			return $this->tracker->replaceTracked($dto, $next, $fieldBindings, $computedValues);
+		}
 		$properties = ($reader ?? new PropertySnapshot($this->gateway))->read($dto, $schema->getGroupedValuePaths());
 		$fieldBindings = [];
 		$computedValues = [];

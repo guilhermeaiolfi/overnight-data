@@ -97,6 +97,27 @@ final class RepresentationTracker
 	}
 
 	/**
+	 * @internal Replace an already-tracked DTO's baseline atomically while preserving its root and existing context bindings.
+	 * @param array<string, array{int|string, string}> $fieldBindings
+	 * @param array<string, mixed> $computed
+	 */
+	public function replaceTracked(
+		object $dto,
+		TrackedRepresentation $tracked,
+		array $fieldBindings = [],
+		array $computed = [],
+	): TrackedRepresentation {
+		$this->assertSameRoot($dto, $tracked->rootRecord());
+		if (($state = $this->activeSavepoint()) !== null && ! isset($state[$dto])) {
+			$state[$dto] = ['prev' => $this->representations[$dto] ?? false];
+		}
+		$this->installAttachment($dto, $tracked);
+		$this->syncContext($dto, $tracked, $fieldBindings, $computed);
+
+		return $tracked;
+	}
+
+	/**
 	 * @internal Keep contextual scalar bindings, computed values, and relation membership aligned with this baseline.
 	 * @param array<string, array{int|string, string}> $fields
 	 * @param array<string, mixed> $values

@@ -70,7 +70,7 @@ final class Reconciler
 
 		foreach ($evidence->createdDtos() as $created) {
 			$dto = $created->dto;
-			$rec = $created->record;
+			$rec = $publication->aliases[spl_object_id($created->record)] ?? $created->record;
 			if ($rec->isDeleted()) {
 				continue;
 			}
@@ -80,7 +80,7 @@ final class Reconciler
 			$createdDtoIds[spl_object_id($dto)] = true;
 		}
 
-		$this->seedCommittedRelationBaselines($representations, $evidence->newRelations());
+		$this->seedCommittedRelationBaselines($representations, $evidence->newRelations(), $publication->aliases);
 
 		foreach ($representations->participating($evidence) as $dto => ['tracked' => $tracked, 'includeRelations' => $includeRelations]) {
 			$dtoOid = spl_object_id($dto);
@@ -125,8 +125,11 @@ final class Reconciler
 		return new ReconciliationReport($issues);
 	}
 
-	/** @param list<DiscoveredRelation> $relations */
-	private function seedCommittedRelationBaselines(RepresentationTracker $representations, array $relations): void
+	/**
+	 * @param list<DiscoveredRelation> $relations
+	 * @param array<int, Record> $aliases
+	 */
+	private function seedCommittedRelationBaselines(RepresentationTracker $representations, array $relations, array $aliases): void
 	{
 		foreach ($relations as $relation) {
 			$tracked = $representations->trackedOf($relation->dto);
@@ -134,7 +137,13 @@ final class Reconciler
 			if ($tracked === null || $tracked->ignored || isset($tracked->relationBaselines[$property])) {
 				continue;
 			}
-			$members = array_filter($relation->members, static fn (Record $member): bool => ! $member->isDeleted());
+			$members = [];
+			foreach ($relation->members as $member) {
+				$canonical = $aliases[spl_object_id($member)] ?? $member;
+				if (! $canonical->isDeleted()) {
+					$members[] = $canonical;
+				}
+			}
 			if ($members === [] && $relation->members !== []) {
 				continue;
 			}

@@ -79,10 +79,6 @@ final class RecordPublication
 	/** @return list<Record> */
 	public function bulkCandidates(CollectionInterface $collection, ConditionList $conditions): array
 	{
-		if ($this->memory === null) {
-			return [];
-		}
-
 		return $this->attempt->effectiveRecords($collection, $this->extractCorrelationSlice($collection, $conditions));
 	}
 
@@ -202,6 +198,10 @@ final class RecordPublication
 	private function invalidateUpdatedIndexes(CollectionInterface $collection, array $updatedFields): void
 	{
 		if ($this->memory === null) {
+			if ($updatedFields !== []) {
+				$this->attempt->invalidateCollection($collection);
+			}
+
 			return;
 		}
 		foreach ($this->memory->indexedFieldsOf($collection) as $indexedFields) {
@@ -232,10 +232,6 @@ final class RecordPublication
 	 */
 	public function stageBulkDelete(Command $command, ConditionList $conditions, array $tracked = [], array $deleted = []): void
 	{
-		if ($this->memory === null) {
-			return;
-		}
-
 		$collection = $command->collection();
 		$slice = $this->extractCorrelationSlice($collection, $conditions);
 		if ($slice !== null) {
@@ -290,9 +286,20 @@ final class RecordPublication
 
 				continue;
 			}
+			if ($item['type'] === 'evict') {
+				$rec = $item['record'];
+				$memory->evict($rec);
+				foreach ($memory->indexedFieldsOf($rec->collection) as $indexedFields) {
+					$tuple = extractKeyTuple($indexedFields, $item['confirmed']);
+					if ($tuple !== null && $memory->coverage($rec->collection, $indexedFields, $tuple) === RelationCoverage::Full) {
+						$memory->markCoverage($rec->collection, $indexedFields, $tuple, RelationCoverage::Unknown);
+					}
+				}
+
+				continue;
+			}
 			match ($item['type']) {
 				'remove' => $memory->remove($item['record']),
-				'evict' => $memory->evict($item['record']),
 				'invalidate_slice' => $memory->markCoverage($item['col'], $item['sliceCols'], $item['sliceVals'], RelationCoverage::Unknown),
 				'invalidate_collection' => $memory->invalidateCollection($item['col']),
 			};
@@ -300,7 +307,16 @@ final class RecordPublication
 		foreach ($this->attempt->pendingCoverageMarks() as $mark) {
 			$resolvedVals = [];
 			foreach ($mark['values'] as $v) {
-				$val = $v instanceof ValueRef ? $this->attempt->readReference($v) : $v;
+				if ($v instanceof ValueRef) {
+					$fields = $this->attempt->fields($v->record);
+					$field = $v->fieldName();
+					if (! array_key_exists($field, $fields)) {
+						continue 2;
+					}
+					$val = $fields[$field];
+				} else {
+					$val = $v;
+				}
 				if (! is_int($val) && ! is_string($val)) {
 					throw new RuntimeException('Coverage slice value must resolve to int|string.');
 				}

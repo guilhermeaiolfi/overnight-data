@@ -401,6 +401,79 @@ final class ProjectionAttachmentTest extends TestCase
 		self::assertSame($loaded, $session->representations->recordOf($dto));
 	}
 
+	public function testCreateTrackedDtoRejectsBeforeSqlWithoutInsertingDuplicate(): void
+	{
+		[$db, $items, $session] = $this->fixture();
+		$dto = $session->query($items)->select('title')->to(stdClass::class)->writable($session)->fetchOne(1);
+		self::assertInstanceOf(stdClass::class, $dto);
+		$session->create($dto, $items);
+
+		try {
+			$session->flush();
+			self::fail('Expected creating an already-tracked DTO to fail before SQL.');
+		} catch (InvalidArgumentException $error) {
+			self::assertStringContainsString('Conflicting identity', $error->getMessage());
+		}
+
+		self::assertSame(1, $db->fetchOne('SELECT COUNT(*) AS n FROM items')['n']);
+	}
+
+	public function testSameIdentityPartialReloadPreservesPendingEdits(): void
+	{
+		[$db, $items, $session] = $this->fixture();
+		$dto = (object) ['id' => 1, 'code' => 'A1', 'title' => 'Alpha'];
+		$session->load($items, ['id' => 1, 'code' => 'A1', 'title' => 'Alpha'], $dto);
+		$dto->title = 'Edited';
+
+		$session->load($items, ['id' => 1, 'code' => 'A1'], $dto);
+		self::assertTrue($session->flush());
+		self::assertSame('Edited', $db->fetchOne('SELECT title FROM items WHERE id = 1')['title']);
+	}
+
+	public function testReloadByMatchingUniqueKeyCompletesUnknownPrimaryKey(): void
+	{
+		$definitions = new Definitions();
+		$items = $definitions->collection('items')->primaryKey('id');
+		$items->field('id', 'int');
+		$items->field('code', 'string');
+		$items->field('title', 'string')->nullable(true);
+		$items->unique('code');
+		$registry = $definitions->build();
+
+		$db = Database::sqliteMemory();
+		$db->sql('CREATE TABLE items (id INTEGER PRIMARY KEY, code TEXT UNIQUE, title TEXT)');
+		$db->sql("INSERT INTO items VALUES (1, 'A1', 'Initial')");
+
+		$itemsCol = $registry->getCollection('items');
+		$session = new Session($db, $registry);
+		$dto = (object) ['code' => 'A1', 'title' => 'Initial'];
+		$record = $session->load($itemsCol, ['code' => 'A1'], $dto);
+		self::assertFalse($record->hasKey());
+
+		try {
+			$session->load($itemsCol, ['code' => 'OTHER'], $dto);
+			self::fail('Expected conflicting unique code reload before PK completion to fail.');
+		} catch (InvalidArgumentException $error) {
+			self::assertStringContainsString('Conflicting identity', $error->getMessage());
+		}
+
+		$reloaded = $session->load($itemsCol, ['id' => 1, 'code' => 'A1'], $dto);
+		self::assertSame($record, $reloaded);
+		self::assertTrue($record->hasKey());
+		self::assertSame(['id' => 1], $record->key()->getValues());
+
+		try {
+			$session->load($itemsCol, ['id' => 2, 'code' => 'A1'], $dto);
+			self::fail('Expected conflicting primary key reload to fail.');
+		} catch (InvalidArgumentException $error) {
+			self::assertStringContainsString('Conflicting identity', $error->getMessage());
+		}
+
+		$dto->title = 'Completed';
+		self::assertTrue($session->flush());
+		self::assertSame('Completed', $db->fetchOne('SELECT title FROM items WHERE id = 1')['title']);
+	}
+
 	private function groupedDto(int $id, string $label, string $code): stdClass
 	{
 		$details = new stdClass();

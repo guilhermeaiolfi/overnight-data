@@ -583,6 +583,10 @@ final class Synchronizer
 
 	private function applyWriteIntent(WriteIntent $item, RepresentationTracker $representations): ?CreatedDto
 	{
+		$attachment = $item->createdDtoAttachment();
+		if ($attachment !== null) {
+			$representations->assertSameRoot($attachment->dto, $attachment->record);
+		}
 		$rootValues = null;
 		if ($item->hasRecord() && $this->uniqueSpecsFor($item->targetCollection()) !== []) {
 			$rootValues = $item->rootScalarValues($this->reader);
@@ -590,7 +594,6 @@ final class Synchronizer
 			$this->indexLocalUniqueKeys($record->collection, array_replace($record->fields(), $rootValues));
 		}
 		$item->applyToSync($this, $this->reader, $rootValues);
-		$attachment = $item->createdDtoAttachment();
 		if ($attachment !== null) {
 			$dto = $attachment->dto;
 			$this->observeRootScalars($dto, $attachment->schema, $this->reader->read($dto, $attachment->schema->getGroupedValuePaths()));
