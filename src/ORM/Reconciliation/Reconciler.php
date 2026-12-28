@@ -26,7 +26,7 @@ use ON\Data\ORM\Representation\ProjectionTracker;
 use ON\Data\ORM\Representation\TrackedRepresentation;
 use ON\Data\ORM\Sync\DiscoveredRelation;
 use ON\Data\ORM\Sync\SyncObservationInterface;
-use ON\Data\Record\ConfirmedComputation;
+use ON\Data\Query\Result\ConfirmedComputation;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
 use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;

@@ -45,6 +45,7 @@ use ON\Data\Query\Relation\Loader\SqlLoaderInterface;
 use ON\Data\Query\Relation\LoadRuntime;
 use ON\Data\Query\Relation\RelationRef;
 use ON\Data\Query\Result\ObjectExportClassValidator;
+use ON\Data\Query\Result\ProjectionContext;
 use ON\Data\Query\Result\WritableQuerySessionInterface;
 use ON\Data\Query\Schema\ProjectionAliases;
 use ON\Data\Query\Schema\QueryRepresentationSchemaCompiler;
@@ -1083,7 +1084,8 @@ final class SelectQuery implements QuerySourceInterface
 
 			while ($segments !== []) {
 				$key = array_shift($segments);
-				$relation = $record->context($context)['relations'][$key] ?? null;
+				$entry = $record->context($context);
+				$relation = $entry instanceof ProjectionContext ? $entry->relation($key) : null;
 				if ($relation === null) {
 					return;
 				}

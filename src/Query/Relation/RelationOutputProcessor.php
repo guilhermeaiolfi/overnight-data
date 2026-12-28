@@ -6,7 +6,8 @@ namespace ON\Data\Query\Relation;
 
 use ON\Data\Mapper\Support\ArrayPathExpander;
 use ON\Data\Query\Exception\LoadRuntimeException;
-use ON\Data\Record\ConfirmedComputation;
+use ON\Data\Query\Result\ConfirmedComputation;
+use ON\Data\Query\Result\ProjectionContext;
 use function ON\Data\Record\extractKeyTuple;
 use function ON\Data\Record\fieldValuesEqual;
 use ON\Data\Record\Record;
@@ -58,17 +59,11 @@ final class RelationOutputProcessor
 				[$sources, $computed, $bindings] = self::extractFlat($schema, $row);
 				$records = self::resolveSources($root, $schema, $sources);
 				$record = $records[$representedKey];
-				$entry = [
-					'fields' => $bindings,
-					'sources' => $records,
-				];
-				if ($computed !== []) {
-					$entry['values'] = $computed;
-				}
+				$entry = new ProjectionContext($bindings, $records, $computed);
 
 				$ctx = $defaultCtx;
 				$existing = $record->context($ctx);
-				if ($existing !== null && $existing !== $entry) {
+				if ($existing !== null && (! $existing instanceof ProjectionContext || ! $existing->sameBindings($entry))) {
 					$ctx = new stdClass();
 				}
 				$record->setContext($ctx, $entry);
@@ -112,11 +107,7 @@ final class RelationOutputProcessor
 				if (is_array($item)) {
 					[$fields, $extras] = $columns->extract($item);
 					$record = $root->ingest($root->getCollection(), $fields);
-					if ($extras !== []) {
-						$record->setContext($root->context(), ['extras' => $extras]);
-					} elseif ($record->context($root->context()) !== null) {
-						$record->setContext($root->context(), null);
-					}
+					$root->setExtras($record, $extras);
 				}
 
 				[$start, $ctx] = $this->bindLevelRecord($root, $record, projectScalars: true, rowFields: $fields);
@@ -158,7 +149,7 @@ final class RelationOutputProcessor
 		}
 
 		$entry = $record->context($context);
-		if ($entry === null) {
+		if (! $entry instanceof ProjectionContext) {
 			return [];
 		}
 
@@ -180,7 +171,7 @@ final class RelationOutputProcessor
 			ArrayPathExpander::assignPath($public, $segments, $value);
 		}
 
-		foreach ($entry['relations'] ?? [] as $name => $rel) {
+		foreach ($entry->relations() as $name => $rel) {
 			$public[$name] = ($rel['deferred'] ?? false)
 				? $record->get($name, $context)
 				: $this->materializeRelation($record, $context, $name, $rel);
@@ -200,7 +191,10 @@ final class RelationOutputProcessor
 		}
 		$entry = $record->context($context);
 		$record->setContext($context, null);
-		foreach ($entry['relations'] ?? [] as $rel) {
+		if (! $entry instanceof ProjectionContext) {
+			return;
+		}
+		foreach ($entry->relations() as $rel) {
 			if ($rel['deferred'] ?? false) {
 				continue;
 			}
@@ -297,20 +291,11 @@ final class RelationOutputProcessor
 			);
 		}
 
-		$entry = [
-			'fields' => $fieldBindings,
-			'sources' => $sources,
-		];
-		if ($computed !== []) {
-			$entry['values'] = $computed;
-		}
-		if ($relations !== []) {
-			$entry['relations'] = $relations;
-		}
+		$entry = new ProjectionContext($fieldBindings, $sources, $computed, $relations);
 
 		$ctx = $branchContext;
 		$existing = $startingRecord->context($ctx);
-		if ($existing !== null && ($rowFields !== null || $computes || $existing !== $entry)) {
+		if ($existing !== null && ($rowFields !== null || $computes || ! $existing instanceof ProjectionContext || ! $existing->sameBindings($entry))) {
 			$ctx = new stdClass();
 		}
 		$startingRecord->setContext($ctx, $entry);
@@ -388,7 +373,7 @@ final class RelationOutputProcessor
 			$out = [];
 			foreach ($value as $item) {
 				$rec = is_array($item) ? $item['target'] : $item;
-				$out[] = $rec->context($branch->context())['projection'] ?? null;
+				$out[] = $branch->deferredProjection($rec);
 			}
 
 			return $out;
@@ -398,7 +383,7 @@ final class RelationOutputProcessor
 		}
 		$rec = is_array($value) ? $value['target'] : $value;
 
-		return $rec->context($branch->context())['projection'] ?? null;
+		return $branch->deferredProjection($rec);
 	}
 
 	/**

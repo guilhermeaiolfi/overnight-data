@@ -7,6 +7,7 @@ namespace ON\Data\ORM\Representation;
 use function array_values;
 use function is_object;
 use ON\Data\ORM\Sync\SyncObservationInterface;
+use ON\Data\Query\Result\ProjectionContext;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
 use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
@@ -57,12 +58,12 @@ final class ProjectionTracker
 			$this->store?->bind($previous->rootRecord(), $dto, null);
 		}
 		$this->installAttachment($dto, $tracked);
-		$this->store?->bind($tracked->rootRecord(), $dto, [
-			'fields' => $fieldBindings ?? $tracked->schema->fieldBindings(),
-			'sources' => $tracked->recordsBySourceKey,
-			'values' => $computed,
-			'relations' => $tracked->relationBaselines,
-		]);
+		$this->store?->bind($tracked->rootRecord(), $dto, new ProjectionContext(
+			$fieldBindings ?? $tracked->schema->fieldBindings(),
+			$tracked->recordsBySourceKey,
+			$computed,
+			$tracked->relationBaselines,
+		));
 
 		return $tracked;
 	}
@@ -76,17 +77,12 @@ final class ProjectionTracker
 	{
 		$record = $tracked->rootRecord();
 		$entry = $record->context($dto);
-		if ($entry === null) {
+		if (! $entry instanceof ProjectionContext) {
 			return;
 		}
-		$nextFields = $fields === [] ? $entry['fields'] : ($entry['fields'] + $fields);
-		$currentValues = $entry['values'] ?? [];
-		$nextValues = $values === [] ? $currentValues : array_replace($currentValues, $values);
-		if ($nextFields !== $entry['fields'] || $nextValues !== $currentValues || $entry['relations'] !== $tracked->relationBaselines) {
-			$entry['fields'] = $nextFields;
-			$entry['values'] = $nextValues;
-			$entry['relations'] = $tracked->relationBaselines;
-			$this->store?->bind($record, $dto, $entry);
+		$next = $entry->withBindings($fields, $values, $tracked->relationBaselines);
+		if ($next !== $entry) {
+			$this->store?->bind($record, $dto, $next);
 		}
 	}
 

@@ -13,6 +13,7 @@ use ON\Data\Definition\Relation\MorphToRelation;
 use ON\Data\Mapper\Attribute\MapCollection;
 use ON\Data\Query\Exception\RelationSelectionException;
 use ON\Data\Query\Relation\LoadRuntime;
+use ON\Data\Query\Result\ProjectionContext;
 use ON\Data\Query\Result\WritableQuerySessionInterface;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Record\RecordStore;
@@ -153,11 +154,12 @@ final class RelationOutputProcessorTest extends TestCase
 					[$record, $ctx] = $bindings[$object];
 					$this->contexts[] = WeakReference::create($ctx);
 					$entry = $record->context($ctx);
+					TestCase::assertInstanceOf(ProjectionContext::class, $entry);
 					$this->inspected[] = [
 						'displayName' => $record->get('displayName', $ctx),
 						'upperName' => $record->get('upperName', $ctx),
 						'companyName' => $record->get('companyName', $ctx),
-						'coverage' => $entry['relations']['posts']['coverage'],
+						'coverage' => $entry->relation('posts')['coverage'],
 					];
 				}
 			}

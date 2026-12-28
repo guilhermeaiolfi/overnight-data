@@ -6,7 +6,9 @@ namespace Tests\ON\Data\Record;
 
 use LogicException;
 use ON\Data\Definition\Definitions;
+use ON\Data\Query\Result\ProjectionContext;
 use ON\Data\Record\Record;
+use ON\Data\Record\RecordContextInterface;
 use ON\Data\Record\RecordStore;
 use ON\Data\Schema\RelationLoadKnowledge as Coverage;
 use OutOfBoundsException;
@@ -25,15 +27,34 @@ final class AtomicRecordStoreTest extends TestCase
 		$record = $store->ingest($definitions->build()->getCollection('items'), ['id' => 1]);
 		$owner = new stdClass();
 		$other = new stdClass();
-		$store->bind($record, $owner, ['values' => ['price' => 10]]);
+		$makeContext = static fn (mixed $price): RecordContextInterface => new readonly class ($price) implements RecordContextInterface {
+			public function __construct(private mixed $price)
+			{
+			}
+
+			public function has(string $path): bool
+			{
+				return $path === 'price';
+			}
+
+			public function get(string $path): mixed
+			{
+				if ($path !== 'price') {
+					throw new OutOfBoundsException("Path '{$path}' is not loaded in this context.");
+				}
+
+				return $this->price;
+			}
+		};
+		$store->bind($record, $owner, $makeContext(10));
 
 		try {
-			$store->atomic(function () use ($record, $owner, $other, $store): void {
-				$store->bind($record, $owner, ['values' => ['price' => 20]]);
+			$store->atomic(function () use ($record, $owner, $other, $store, $makeContext): void {
+				$store->bind($record, $owner, $makeContext(20));
 
 				try {
-					$store->atomic(function () use ($record, $owner, $store): void {
-						$store->bind($record, $owner, ['values' => ['price' => 30]]);
+					$store->atomic(function () use ($record, $owner, $store, $makeContext): void {
+						$store->bind($record, $owner, $makeContext(30));
 						$store->bind($record, $owner, null);
 
 						throw new RuntimeException('inner');
@@ -43,16 +64,16 @@ final class AtomicRecordStoreTest extends TestCase
 				}
 				self::assertTrue($record->has('price', $owner));
 				self::assertSame(20, $record->get('price', $owner));
-				$store->atomic(function () use ($record, $owner, $other, $store): void {
-					$store->bind($record, $owner, ['values' => ['price' => 40]]);
-					$store->bind($record, $other, ['values' => ['price' => null]]);
+				$store->atomic(function () use ($record, $owner, $other, $store, $makeContext): void {
+					$store->bind($record, $owner, $makeContext(40));
+					$store->bind($record, $other, $makeContext(null));
 				});
 				self::assertSame(40, $record->get('price', $owner));
 				self::assertTrue($record->has('price', $other));
 				self::assertNull($record->get('price', $other));
 				$temporary = new stdClass();
 				$weak = WeakReference::create($temporary);
-				$store->bind($record, $temporary, ['values' => ['price' => 0]]);
+				$store->bind($record, $temporary, $makeContext(0));
 				unset($temporary);
 				self::assertNull($weak->get());
 
@@ -81,18 +102,18 @@ final class AtomicRecordStoreTest extends TestCase
 		$store = new RecordStore();
 		$record = $store->ingest($collection, ['id' => 1, 'name' => null, 'secret' => 'hidden']);
 		$context = new stdClass();
-		$store->bind($record, $context, [
-			'fields' => [
+		$store->bind($record, $context, new ProjectionContext(
+			fields: [
 				'title' => ['', 'name'],
 				'optionalFlat' => ['missing', 'label'],
 			],
-			'sources' => ['' => $record],
-			'values' => ['computedNull' => null],
-			'relations' => [
+			sources: ['' => $record],
+			values: ['computedNull' => null],
+			relations: [
 				'cover' => ['members' => [], 'singular' => true],
 				'tags' => ['members' => [], 'singular' => false],
 			],
-		]);
+		));
 
 		// Context-free path reads canonical shared fields only.
 		self::assertTrue($record->has('secret'));

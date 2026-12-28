@@ -13,7 +13,7 @@ use WeakMap;
 /** @internal First changes in one atomic scope, in mutation order. */
 final class RecordStoreJournal
 {
-	/** @var array<int, WeakMap<object, array|false>> One undo map per record, even with many DTOs. */
+	/** @var array<int, WeakMap<object, RecordContextInterface|false>> One undo map per record, even with many DTOs. */
 	private array $contexts = [];
 
 	/** @var array<int, Record> */

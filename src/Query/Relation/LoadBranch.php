@@ -17,6 +17,7 @@ use ON\Data\Record\RecordStore;
 use ON\Data\Schema\RepresentationSchema;
 use RuntimeException;
 use stdClass;
+use WeakMap;
 
 abstract class LoadBranch
 {
@@ -157,17 +158,17 @@ abstract class LoadBranch
 	public readonly RecordStore $store;
 	private readonly ?Registry $managedRegistry;
 
-	/** A distinct key for this branch's loader scratch state, independent of the reusable query. */
-	private ?object $context = null;
+	/** @var WeakMap<Record, array<string, mixed>>|null */
+	private ?WeakMap $extras = null;
+
+	/** @var WeakMap<Record, array<string, mixed>>|null */
+	private ?WeakMap $expressions = null;
+
+	/** @var WeakMap<Record, array<string, mixed>>|null */
+	private ?WeakMap $projections = null;
 
 	/** A distinct key for this branch's unified contextual Record::get() selection entries. */
 	private ?object $readContext = null;
-
-	/** @internal */
-	public function context(): object
-	{
-		return $this->context ??= new stdClass();
-	}
 
 	/** @internal */
 	public function readContext(): object
@@ -175,10 +176,35 @@ abstract class LoadBranch
 		return $this->readContext ??= new stdClass();
 	}
 
-	/** @internal Release weak keys even if a loader keeps the branch graph alive. */
+	/** @internal */
+	public function setExtras(Record $record, array $extras): void
+	{
+		if ($extras === []) {
+			unset($this->extras[$record]);
+
+			return;
+		}
+		$this->extras ??= new WeakMap();
+		$this->extras[$record] = $extras;
+	}
+
+	/** @internal @return array<string, mixed>|null */
+	public function deferredProjection(Record $record): ?array
+	{
+		return $this->projections[$record] ?? null;
+	}
+
+	/** @return array<string, mixed> */
+	protected function expressionsFor(Record $record): array
+	{
+		return $this->expressions[$record] ?? [];
+	}
+
+	/** @internal Release weak keys and scratch state even if a loader keeps the branch graph alive. */
 	public function releaseSelections(): void
 	{
-		$this->context = $this->readContext = null;
+		$this->readContext = null;
+		$this->extras = $this->expressions = $this->projections = null;
 		foreach ($this->children as $child) {
 			$child->releaseSelections();
 		}
@@ -356,7 +382,8 @@ abstract class LoadBranch
 		}
 		$this->placements[spl_object_id($record)] = true;
 		if ($projection !== null) {
-			$record->setContext($this->context(), ['projection' => $projection]);
+			$this->projections ??= new WeakMap();
+			$this->projections[$record] = $projection;
 		}
 		if ($extras !== []) {
 			$this->mergeProjection($record, $extras);
@@ -370,10 +397,10 @@ abstract class LoadBranch
 		return isset($this->placements[spl_object_id($record)]) && $record->collection === $collection;
 	}
 
-	/** @internal Read projection values only from this branch's context. */
+	/** @internal Read projection values only from this branch's scratch state. */
 	public function readProjection(Record $record, string $alias, mixed &$value): bool
 	{
-		$extras = $record->context($this->context())['extras'] ?? [];
+		$extras = $this->extras[$record] ?? [];
 		if (! array_key_exists($alias, $extras)) {
 			return false;
 		}
@@ -412,16 +439,19 @@ abstract class LoadBranch
 
 	public function mergeProjection(Record $record, array $extras, string $key = 'extras'): void
 	{
-		$entry = $record->context($this->context()) ?? [];
-		$known = $entry[$key] ?? [];
+		$map = match ($key) {
+			'extras' => $this->extras ??= new WeakMap(),
+			'expressions' => $this->expressions ??= new WeakMap(),
+			default => throw new InvalidArgumentException("Unknown projection scratch key '{$key}'."),
+		};
+		$known = $map[$record] ?? [];
 		foreach ($extras as $field => $value) {
 			if (array_key_exists($field, $known) && ! fieldValuesEqual($known[$field], $value)) {
 				throw new RuntimeException("Fetched projections disagree on '{$field}'.");
 			}
 			$known[$field] = $value;
 		}
-		$entry[$key] = $known;
-		$record->setContext($this->context(), $entry);
+		$map[$record] = $known;
 	}
 
 	/**

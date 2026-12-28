@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace ON\Data\Record;
+namespace ON\Data\Query\Result;
 
 use ON\Data\Schema\ComputedNode;
 use ON\Data\Support\Exception\ValueSnapshotException;
