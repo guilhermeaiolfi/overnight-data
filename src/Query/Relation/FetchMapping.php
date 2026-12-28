@@ -307,49 +307,16 @@ final class FetchMapping
 	public function readValue(LoadBranch $branch, Record $record, array $sources, RepresentationNodeInterface $node, mixed &$value): bool
 	{
 		if ($node instanceof FieldNode && isset($sources[$node->getSourcePathKey()])) {
-			$source = $sources[$node->getSourcePathKey()];
-			$key = $node->getFieldName();
-			if ($source instanceof Record) {
-				$source = $source->fields();
-			}
-			if (! array_key_exists($key, $source)) {
-				return false;
-			}
-			$value = $source[$key];
-
-			return true;
+			return self::readField($sources[$node->getSourcePathKey()], $node->getFieldName(), $value);
 		}
 
 		$alias = $this->columnsFor($branch)->projectionAlias($node->getPath());
 		if ($alias !== null) {
 			return $branch->readProjection($record, $alias, $value);
 		}
-		if (! $node instanceof FieldNode || $node->getSelectionPath() === null) {
-			return false;
-		}
-		// Only to-one paths are delegated to loaded children during planning.
-		foreach ($node->getSelectionPath() as $segment) {
-			$branch = $branch->child($segment);
-			$record = $branch->members($record);
-			if ($record === null) {
-				$value = null;
 
-				return true;
-			}
-			if (is_array($record) && isset($record['target'])) {
-				$record = $record['target'];
-			} elseif (is_array($record)) {
-				return false;
-			}
-		}
-
-		$field = $node->getFieldName();
-		if (! $record->has($field)) {
-			return false;
-		}
-		$value = $record->get($field);
-
-		return true;
+		return $node instanceof FieldNode && $node->getSelectionPath() !== null
+			&& self::readPath($branch, $record, $node->getSelectionPath(), $node->getFieldName(), $value);
 	}
 
 	/**
@@ -372,60 +339,54 @@ final class FetchMapping
 		$fieldName = $input->getFieldName();
 
 		if ($rowFields !== null && $sourceKey === $representedKey) {
-			if (! array_key_exists($fieldName, $rowFields)) {
-				return false;
-			}
-			$value = $rowFields[$fieldName];
-
-			return true;
+			return self::readField($rowFields, $fieldName, $value);
 		}
 
 		$alias = $this->columnsFor($branch)->privateAlias($sourceKey, $fieldName);
 		if ($alias !== null) {
 			return $branch->readProjection($record, $alias, $value);
 		}
-
 		if (isset($sources[$sourceKey])) {
-			$source = $sources[$sourceKey];
-			if ($source instanceof Record) {
-				$source = $source->fields();
-			}
-			if (! array_key_exists($fieldName, $source)) {
-				return false;
-			}
-			$value = $source[$fieldName];
-
-			return true;
+			return self::readField($sources[$sourceKey], $fieldName, $value);
 		}
 
-		$selectionPath = $input->getSelectionPath();
-		if ($selectionPath === null || $selectionPath === []) {
+		$path = $input->getSelectionPath();
+
+		return $path !== null && $path !== [] && self::readPath($branch, $record, $path, $fieldName, $value);
+	}
+
+	/** @param Record|array<string, mixed> $source */
+	private static function readField(Record|array $source, string $field, mixed &$value): bool
+	{
+		$fields = $source instanceof Record ? $source->fields() : $source;
+		if (! array_key_exists($field, $fields)) {
 			return false;
 		}
+		$value = $fields[$field];
 
-		$cursorBranch = $branch;
-		$cursorRecord = $record;
-		foreach ($selectionPath as $segment) {
-			$cursorBranch = $cursorBranch->child($segment);
-			$cursorRecord = $cursorBranch->members($cursorRecord);
-			if ($cursorRecord === null) {
+		return true;
+	}
+
+	/** @param list<string> $path */
+	private static function readPath(LoadBranch $branch, Record $record, array $path, string $field, mixed &$value): bool
+	{
+		// Only to-one paths are delegated to loaded children during planning.
+		foreach ($path as $segment) {
+			$branch = $branch->child($segment);
+			$record = $branch->members($record);
+			if ($record === null) {
 				$value = null;
 
 				return true;
 			}
-			if (is_array($cursorRecord) && isset($cursorRecord['target'])) {
-				$cursorRecord = $cursorRecord['target'];
-			} elseif (is_array($cursorRecord)) {
+			if (is_array($record) && isset($record['target'])) {
+				$record = $record['target'];
+			} elseif (is_array($record)) {
 				return false;
 			}
 		}
 
-		if (! $cursorRecord->has($fieldName)) {
-			return false;
-		}
-		$value = $cursorRecord->get($fieldName);
-
-		return true;
+		return self::readField($record, $field, $value);
 	}
 
 	/**

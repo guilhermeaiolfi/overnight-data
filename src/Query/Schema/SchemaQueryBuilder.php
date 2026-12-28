@@ -26,6 +26,7 @@ use ON\Data\Schema\ExpressionNode;
 use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\ObjectNode;
 use ON\Data\Schema\RelationNode;
+use ON\Data\Schema\RepresentationNodeInterface;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Schema\SelectionContext;
 use ON\Data\Schema\SelectionInterface;
@@ -172,7 +173,7 @@ final class SchemaQueryBuilder
 	 * @internal
 	 * @param list<ValueExpressionInterface|AliasedExpression|ValueNodeInterface|AbstractRelationNode> $selections
 	 */
-	public static function appendNodeSelections(
+	private static function appendNodeSelections(
 		SelectQuery|RelationRef $level,
 		ValueNodeInterface $node,
 		array &$selections,
@@ -297,9 +298,7 @@ final class SchemaQueryBuilder
 			$expression = $expression->rebind($sources);
 		}
 
-		return ! $grouped && str_contains($path, '.')
-			? AliasedExpression::label($expression, $path)
-			: $expression->as($path);
+		return $grouped ? AliasedExpression::grouped($expression, $path) : AliasedExpression::label($expression, $path);
 	}
 
 	/**
@@ -319,8 +318,18 @@ final class SchemaQueryBuilder
 		}
 
 		$context = new SelectionContext($level->getCollection(), $origin, as: $alias);
+
+		return self::selectionItems($level, $context->compileSelection($request));
+	}
+
+	/**
+	 * @param array<array-key, RepresentationNodeInterface> $nodes
+	 * @return list<FieldRef|AliasedExpression|ValueNodeInterface|AbstractRelationNode>
+	 */
+	public static function selectionItems(SelectQuery|RelationRef $level, array $nodes): array
+	{
 		$items = [];
-		foreach ($context->compileSelection($request) as $node) {
+		foreach ($nodes as $node) {
 			if ($node instanceof FieldNode) {
 				$items[] = self::fieldNodeToSelection($level, $node);
 			} elseif ($node instanceof ValueNodeInterface || $node instanceof AbstractRelationNode) {
@@ -341,7 +350,7 @@ final class SchemaQueryBuilder
 		$path = $field->getPath();
 
 		return match (true) {
-			$grouped => $fieldRef->as($path),
+			$grouped => AliasedExpression::grouped($fieldRef, $path),
 			$level instanceof RelationRef && $fieldRef->getSource() === $level && $path === $fieldRef->getName() => $fieldRef->as($path),
 			$path === $fieldRef->getSelectionKey() => $fieldRef,
 			default => AliasedExpression::label($fieldRef, $path),

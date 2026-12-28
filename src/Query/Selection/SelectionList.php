@@ -417,7 +417,7 @@ final class SelectionList implements IteratorAggregate, Countable
 		if ($left instanceof AliasedExpression || $right instanceof AliasedExpression) {
 			return $left instanceof AliasedExpression
 				&& $right instanceof AliasedExpression
-				&& $left->isPath() === $right->isPath()
+				&& $left->kind() === $right->kind()
 				&& $left->getAlias() === $right->getAlias()
 				&& $left->getExpression() === $right->getExpression();
 		}

@@ -66,6 +66,8 @@ Custom selections return an ordered list of nodes from the supplied `SelectionCo
 
 A bare `$u->posts` is equivalent to `$u->posts->load()` (all visible related fields) and retains the default root field selection. Passing an explicit solo relation `SelectionInterface` (such as `$posts->select(new AuthorSummary())`) clears default root fields and selects only that relation. An explicit selection producing zero outputs (or removing the last tagged selection) preserves matching rows as empty shapes (`[]`) without widening to `*`.
 
+A presentation group keeps its meaning inside a relation and when a schema is reopened. A relation alias cannot take over an existing group. Detached projections can combine fields, computations and empty groups on a collection without a primary key.
+
 Scalar expressions become flat selections. A direct `SelectQuery` is normalized to a `SubqueryExpression`.
 
 Use `all()` for a source-wide selection:

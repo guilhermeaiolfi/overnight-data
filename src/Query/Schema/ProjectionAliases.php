@@ -10,6 +10,7 @@ use ON\Data\Definition\Relation\ResolvedMember;
 use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Exception\RelationSelectionException;
 use ON\Data\Query\Expression\AliasedExpression;
+use ON\Data\Query\Expression\AliasKind;
 use ON\Data\Query\Expression\FieldRef;
 use ON\Data\Query\Relation\RelationRef;
 use ON\Data\Query\Selection\SelectionItem;
@@ -18,7 +19,6 @@ use ON\Data\Schema\AbstractRelationNode;
 use ON\Data\Schema\DeferredRelationNode;
 use ON\Data\Schema\Exception\InvalidSchemaException;
 use ON\Data\Schema\RelationNode;
-use ON\Data\Schema\ValueNodeInterface;
 
 /** @internal Apply relation contributions and relation-targeted aliases on a prepared copy before authorization and compilation. */
 final class ProjectionAliases
@@ -143,17 +143,7 @@ final class ProjectionAliases
 		}
 
 		$child->getSelections()->clearDefault();
-		$childSelections = [];
-		foreach ($node->getRelatedSchema()->getNodes() as $childNode) {
-			if ($childNode instanceof AbstractRelationNode) {
-				$childSelections[] = $childNode;
-
-				continue;
-			}
-			if ($childNode instanceof ValueNodeInterface) {
-				SchemaQueryBuilder::appendNodeSelections($child, $childNode, $childSelections);
-			}
-		}
+		$childSelections = SchemaQueryBuilder::selectionItems($child, $node->getRelatedSchema()->getNodes());
 
 		if ($childSelections !== []) {
 			$child->getSelections()->addAll($childSelections, $tags, $meta);
@@ -164,7 +154,7 @@ final class ProjectionAliases
 	private static function targetsRelation(SelectQuery|RelationRef $level, SelectionItem $item): bool
 	{
 		$expression = $item->getExpression();
-		if (! $expression instanceof AliasedExpression || ! $expression->isPath()) {
+		if (! $expression instanceof AliasedExpression || $expression->kind() !== AliasKind::Path) {
 			return false;
 		}
 
