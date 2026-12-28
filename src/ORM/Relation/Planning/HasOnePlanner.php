@@ -80,6 +80,10 @@ final readonly class HasOnePlanner implements RelationPlannerInterface
 			$link = planForeignKey('link', $fk, $owner, $target, $attempt, realized: $realized);
 			if ($unlink !== null) {
 				$link->after($unlink);
+				$targetCreate = $attempt->primaryCommandFor($target);
+				if ($targetCreate !== null && ! $targetCreate->isFrozen() && $targetCreate !== $link && $targetCreate->kind === ChangeOperation::Create) {
+					$targetCreate->after($unlink);
+				}
 			}
 
 			if ($link->kind !== ChangeOperation::Create) {

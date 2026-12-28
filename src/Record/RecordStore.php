@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ON\Data\Record;
 
 use function array_diff;
+use function array_intersect;
 use function array_key_last;
 use function array_values;
 use Closure;
@@ -515,6 +516,28 @@ final class RecordStore implements RecordIndexInterface
 	public function indexedFieldsOf(CollectionInterface $collection): array
 	{
 		return array_values($this->declaredIndexes[$this->collectionId($collection)] ?? []);
+	}
+
+	/**
+	 * Invalidate slice coverage only for indexes intersecting $fields.
+	 *
+	 * @param list<string> $fields
+	 */
+	public function invalidateFields(CollectionInterface $collection, array $fields): void
+	{
+		$this->assertCanPublishRead();
+		$id = $this->collectionId($collection);
+		if ($fields === [] || ! isset($this->sliceCoverage[$id])) {
+			return;
+		}
+		foreach ($this->declaredIndexes[$id] ?? [] as $spec => $indexedFields) {
+			if (! isset($this->sliceCoverage[$id][$spec]) || array_intersect($indexedFields, $fields) === []) {
+				continue;
+			}
+			foreach ($this->sliceCoverage[$id][$spec] as $encoded => $_) {
+				$this->setCoverage($id, $spec, $encoded, RelationCoverage::Unknown);
+			}
+		}
 	}
 
 	/** Invalida cobertura de fatias da coleção após escrita coletiva arbitrária. */

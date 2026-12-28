@@ -130,18 +130,19 @@ final readonly class RepresentationAttacher
 					if ($next->schema->hasPath($path)) {
 						$existingNode = $existingBindings[$path] ?? null;
 						$incomingNode = $schema->hasField($path) ? $schema->getField($path) : null;
-						$compatible = $existingNode instanceof FieldNode && $incomingNode !== null && (
-							$existingNode->sameBinding($incomingNode)
-							|| ($existingNode->isImplicit()
-								&& $existingNode->getCollection() === $incomingNode->getCollection()
-								&& $existingNode->getFieldName() === $incomingNode->getFieldName()
-								&& $existingNode->getSourcePath() === $incomingNode->getSourcePath())
-						);
-						if (! $compatible) {
+						$promoting = $existingNode instanceof FieldNode
+							&& $incomingNode !== null
+							&& $existingNode->isImplicit()
+							&& ! $incomingNode->isImplicit()
+							&& $existingNode->getCollection() === $incomingNode->getCollection()
+							&& $existingNode->getFieldName() === $incomingNode->getFieldName()
+							&& $existingNode->getSourcePath() === $incomingNode->getSourcePath();
+						if (! $promoting && (! $existingNode instanceof FieldNode || $incomingNode === null || ! $existingNode->sameBinding($incomingNode))) {
 							throw new InvalidArgumentException("Conflicting projection binding for path '{$path}' on '{$record->collection->getName()}'.");
 						}
-
-						continue;
+						if (! $promoting) {
+							continue;
+						}
 					}
 					if (! array_key_exists($field, $confirmedRow)) {
 						continue;

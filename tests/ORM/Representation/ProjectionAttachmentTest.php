@@ -651,6 +651,22 @@ final class ProjectionAttachmentTest extends TestCase
 		$session->load($items, ['id' => 1, 'title' => 'Alpha'], $dto, $schema);
 	}
 
+	public function testReloadPromotesImplicitPrimaryKeyToPublicContextualBinding(): void
+	{
+		[$db, $items, $session] = $this->fixture();
+		$query = $session->query($items);
+		$query->select('title');
+		$titleOnlySchema = $query->getRepresentationSchema();
+
+		$dto = (object) ['id' => 1, 'title' => 'Alpha'];
+		$record = $session->load($items, ['id' => 1, 'title' => 'Alpha'], $dto, $titleOnlySchema);
+		self::assertFalse($record->has('id', $dto));
+
+		$session->load($items, ['id' => 1, 'title' => 'Alpha'], $dto, new RepresentationSchema($items, ['id', 'title']));
+		self::assertTrue($record->has('id', $dto));
+		self::assertSame(1, $record->get('id', $dto));
+	}
+
 	private function groupedDto(int $id, string $label, string $code): stdClass
 	{
 		$details = new stdClass();

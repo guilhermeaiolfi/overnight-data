@@ -279,21 +279,11 @@ final class RecordPublication
 
 				continue;
 			}
-			if ($item['type'] === 'invalidate_fields') {
-				foreach ($memory->indexedFieldsOf($item['col']) as $indexedFields) {
-					if (array_intersect($indexedFields, $item['fields']) !== []) {
-						$memory->invalidateCollection($item['col']);
-
-						break;
-					}
-				}
-
-				continue;
-			}
 			match ($item['type']) {
 				'remove' => $memory->remove($item['record']),
 				'invalidate_slice' => $memory->markCoverage($item['col'], $item['sliceCols'], $item['sliceVals'], RelationCoverage::Unknown),
 				'invalidate_collection' => $memory->invalidateCollection($item['col']),
+				'invalidate_fields' => $memory->invalidateFields($item['col'], $item['fields']),
 				'mark_coverage' => $memory->markCoverage($item['col'], $item['sliceCols'], $item['sliceVals'], $item['coverage']),
 			};
 		}

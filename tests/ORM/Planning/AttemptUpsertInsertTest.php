@@ -1728,6 +1728,174 @@ final class AttemptUpsertInsertTest extends TestCase
 	}
 
 	#[RequiresPhpExtension('pdo_sqlite')]
+	#[TestWith([false])]
+	#[TestWith([true])]
+	public function testHasOneReplaceWithIgnoredCreateUnlinksOldProfileBeforeInsert(bool $exclusive): void
+	{
+		$db = Database::sqliteMemory();
+		$db->sql('CREATE TABLE users (id INTEGER PRIMARY KEY)');
+		$db->sql('CREATE TABLE profiles (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER UNIQUE, bio TEXT NOT NULL)');
+		$db->sql('INSERT INTO users VALUES (1)');
+		$db->sql("INSERT INTO profiles VALUES (10, 1, 'old')");
+
+		$definitions = new Definitions();
+		$users = $definitions->collection('users')->primaryKey('id');
+		$users->field('id', 'int');
+		$users->hasOne('profile', 'profiles')->innerKey('id')->outerKey('user_id')->nullable(true)->exclusive($exclusive);
+		$profiles = $definitions->collection('profiles')->primaryKey('id');
+		$profiles->field('id', 'int')->autoIncrement(true);
+		$profiles->field('user_id', 'int')->nullable(true);
+		$profiles->field('bio', 'string');
+		$profiles->unique('user_id');
+		$registry = $definitions->build();
+
+		$usersCol = $registry->getCollection('users');
+		$profilesCol = $registry->getCollection('profiles');
+		$session = new Session($db, $registry);
+		$user = $session->load($usersCol, ['id' => 1]);
+		$session->load($profilesCol, ['id' => 10, 'user_id' => 1, 'bio' => 'old']);
+		$session->records()->markCoverage($profilesCol, ['user_id'], [1], RelationLoadKnowledge::Full);
+		$session->forCollection($profilesCol)->on(PlanHook::Plan, static function (ChangeSet $change, Planning $planning): void {
+			if ($change->operation === ChangeOperation::Create && ($record = $change->record()) !== null) {
+				$planning->primaryCommandFor($record)?->ignoreIfExists(true);
+			}
+		});
+
+		$newProfile = $session->create(['bio' => 'new'], $profilesCol);
+		$session->relation($user, 'profile')->replace([$newProfile]);
+
+		self::assertTrue($session->flush());
+		self::assertSame([['user_id' => 1, 'bio' => 'new']], $db->fetchAll('SELECT user_id, bio FROM profiles WHERE user_id = 1'));
+		if ($exclusive) {
+			self::assertSame([], $db->fetchAll('SELECT * FROM profiles WHERE id = 10'));
+		} else {
+			self::assertSame([['id' => 10, 'user_id' => null, 'bio' => 'old']], $db->fetchAll('SELECT id, user_id, bio FROM profiles WHERE id = 10'));
+		}
+	}
+
+	#[RequiresPhpExtension('pdo_sqlite')]
+	#[TestWith([false])]
+	#[TestWith([true])]
+	public function testManyToManyReplacePreservesRetainedPivotAttributesAcrossColdAndPreloaded(bool $preloadPivot): void
+	{
+		$db = Database::sqliteMemory();
+		$db->sql('CREATE TABLE people (id INTEGER PRIMARY KEY)');
+		$db->sql('CREATE TABLE tags (id INTEGER PRIMARY KEY)');
+		$db->sql('CREATE TABLE person_tag (id INTEGER PRIMARY KEY AUTOINCREMENT, person_id INTEGER NOT NULL, tag_id INTEGER NOT NULL, weight INTEGER NOT NULL, UNIQUE(person_id, tag_id))');
+		$db->sql('INSERT INTO people VALUES (1)');
+		$db->sql('INSERT INTO tags VALUES (1)');
+		$db->sql('INSERT INTO person_tag (person_id, tag_id, weight) VALUES (1, 1, 99)');
+
+		$definitions = new Definitions();
+		$people = $definitions->collection('people')->primaryKey('id');
+		$people->field('id', 'int');
+		$definitions->collection('tags')->primaryKey('id')->field('id', 'int');
+		$pivot = $definitions->collection('person_tag')->primaryKey('id');
+		$pivot->field('id', 'int')->autoIncrement(true);
+		$pivot->field('person_id', 'int');
+		$pivot->field('tag_id', 'int');
+		$pivot->field('weight', 'int');
+		$pivot->unique(['person_id', 'tag_id']);
+		$people->manyToMany('tags', 'tags')
+			->metadata('orm.default_pivot_values', ['weight' => 5])
+			->innerKey('id')->outerKey('id')
+			->through('person_tag')->innerKey('person_id')->outerKey('tag_id');
+		$registry = $definitions->build();
+
+		$peopleCol = $registry->getCollection('people');
+		$tagsCol = $registry->getCollection('tags');
+		$pivotCol = $registry->getCollection('person_tag');
+		$session = new Session($db, $registry);
+		$person1 = $session->load($peopleCol, ['id' => 1]);
+		$tag1 = $session->load($tagsCol, ['id' => 1]);
+		if ($preloadPivot) {
+			$session->load($pivotCol, ['id' => 1, 'person_id' => 1, 'tag_id' => 1, 'weight' => 99]);
+		}
+
+		$session->relation($person1, 'tags')->replace([$tag1]);
+		self::assertTrue($session->flush());
+		self::assertSame([['person_id' => 1, 'tag_id' => 1, 'weight' => 99]], $db->fetchAll('SELECT person_id, tag_id, weight FROM person_tag'));
+	}
+
+	#[RequiresPhpExtension('pdo_sqlite')]
+	#[TestWith([false])]
+	#[TestWith([true])]
+	public function testManyToManyReplaceWithOwnerSideUniquePivotKeyMatchesColdAndPreloaded(bool $preloadPivot): void
+	{
+		$db = Database::sqliteMemory();
+		$db->sql('CREATE TABLE people (id INTEGER PRIMARY KEY)');
+		$db->sql('CREATE TABLE tags (id INTEGER PRIMARY KEY)');
+		$db->sql('CREATE TABLE person_tag (id INTEGER PRIMARY KEY AUTOINCREMENT, person_id INTEGER NOT NULL UNIQUE, tag_id INTEGER NOT NULL)');
+		$db->sql('INSERT INTO people VALUES (1)');
+		$db->sql('INSERT INTO tags VALUES (1), (2)');
+		$db->sql('INSERT INTO person_tag (person_id, tag_id) VALUES (1, 2)');
+
+		$definitions = new Definitions();
+		$people = $definitions->collection('people')->primaryKey('id');
+		$people->field('id', 'int');
+		$definitions->collection('tags')->primaryKey('id')->field('id', 'int');
+		$pivot = $definitions->collection('person_tag')->primaryKey('id');
+		$pivot->field('id', 'int')->autoIncrement(true);
+		$pivot->field('person_id', 'int');
+		$pivot->field('tag_id', 'int');
+		$pivot->unique(['person_id']);
+		$people->manyToMany('tags', 'tags')->innerKey('id')->outerKey('id')
+			->through('person_tag')->innerKey('person_id')->outerKey('tag_id');
+		$registry = $definitions->build();
+
+		$peopleCol = $registry->getCollection('people');
+		$tagsCol = $registry->getCollection('tags');
+		$pivotCol = $registry->getCollection('person_tag');
+		$session = new Session($db, $registry);
+		$person1 = $session->load($peopleCol, ['id' => 1]);
+		$tag1 = $session->load($tagsCol, ['id' => 1]);
+		if ($preloadPivot) {
+			$session->load($pivotCol, ['id' => 1, 'person_id' => 1, 'tag_id' => 2]);
+		}
+
+		$session->relation($person1, 'tags')->replace([$tag1]);
+		self::assertTrue($session->flush());
+		self::assertSame([['person_id' => 1, 'tag_id' => 1]], $db->fetchAll('SELECT person_id, tag_id FROM person_tag'));
+		self::assertSame(RelationLoadKnowledge::Full, $session->records()->coverage($pivotCol, ['person_id'], [1]));
+	}
+
+	#[RequiresPhpExtension('pdo_sqlite')]
+	public function testFieldLevelBulkInvalidationPreservesUnrelatedFullCoverageAtPublication(): void
+	{
+		$db = Database::sqliteMemory();
+		$db->sql('CREATE TABLE owners (id INTEGER PRIMARY KEY)');
+		$db->sql('CREATE TABLE posts (id INTEGER PRIMARY KEY, owner_id INTEGER NOT NULL, tag_id INTEGER NOT NULL)');
+		$db->sql('INSERT INTO owners VALUES (1)');
+		$db->sql('INSERT INTO posts VALUES (10, 1, 5)');
+
+		$definitions = new Definitions();
+		$owners = $definitions->collection('owners')->primaryKey('id');
+		$owners->field('id', 'int');
+		$owners->hasMany('posts', 'posts')->innerKey('id')->outerKey('owner_id')->nullable(false)->exclusive(false);
+		$posts = $definitions->collection('posts')->primaryKey('id');
+		$posts->field('id', 'int');
+		$posts->field('owner_id', 'int');
+		$posts->field('tag_id', 'int');
+		$registry = $definitions->build();
+
+		$ownersCol = $registry->getCollection('owners');
+		$postsCol = $registry->getCollection('posts');
+		$session = new Session($db, $registry);
+		$owner = $session->load($ownersCol, ['id' => 1]);
+		$post10 = $session->load($postsCol, ['id' => 10, 'owner_id' => 1, 'tag_id' => 5]);
+		$session->records()->markCoverage($postsCol, ['owner_id'], [1], RelationLoadKnowledge::Full);
+		self::assertSame([$post10], $session->records()->findBy($postsCol, ['tag_id'], [5]));
+
+		$bulk = $session->bulk($postsCol);
+		$bulk->where($bulk->field('id')->eq(10))->update(['tag_id' => 6]);
+		self::assertTrue($session->flush());
+		self::assertSame(RelationLoadKnowledge::Full, $session->records()->coverage($postsCol, ['owner_id'], [1]));
+
+		$session->relation($owner, 'posts')->replace([$post10]);
+		self::assertTrue($session->flush());
+	}
+
+	#[RequiresPhpExtension('pdo_sqlite')]
 	public function testStandaloneAttemptAppliesBulkUpdateToSubsequentDependentInsert(): void
 	{
 		$db = Database::sqliteMemory();

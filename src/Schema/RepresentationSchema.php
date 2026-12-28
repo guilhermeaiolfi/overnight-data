@@ -237,6 +237,12 @@ final class RepresentationSchema implements RepresentationNodeInterface
 		$extended = clone $this;
 		$extended->state = self::OPEN;
 		foreach ($nodes as [$node, $segments]) {
+			if ($segments === null && $node instanceof FieldNode && ! $node->isImplicit()
+				&& ($extended->nodes[$node->getPath()] ?? null) instanceof FieldNode
+				&& $extended->nodes[$node->getPath()]->isImplicit()) {
+				unset($extended->nodes[$node->getPath()]);
+				$extended->invalidateIndex();
+			}
 			$extended->insert($node, $segments);
 		}
 		$extended->seal();
