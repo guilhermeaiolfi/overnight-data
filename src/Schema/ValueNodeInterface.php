@@ -9,8 +9,6 @@ interface ValueNodeInterface extends RepresentationNodeInterface
 {
 	public function isPublic(): bool;
 
-	public function requiresAssembly(): bool;
-
 	/**
 	 * Direct logical field dependencies of this value.
 	 * Containers return empty; their children declare their own dependencies.

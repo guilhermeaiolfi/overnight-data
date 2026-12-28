@@ -14,7 +14,6 @@ use ON\Data\Query\Expression\StarExpression;
 use ON\Data\Query\Expression\ValueExpressionInterface;
 use ON\Data\Query\Selection\SelectionItem;
 use ON\Data\Schema\AbstractRelationNode;
-use ON\Data\Schema\ComputedNode;
 use ON\Data\Schema\ObjectNode;
 use ON\Data\Schema\ValueNodeInterface;
 
@@ -158,7 +157,7 @@ final class DerivedOutputColumns
 			if ($expression instanceof AbstractRelationNode) {
 				throw UnsupportedQueryException::forQuery($query, "relation selection '{$expression->getPath()}' cannot be used as a derived SQL column");
 			}
-			if ($expression instanceof ComputedNode || ($expression instanceof ObjectNode && $expression->requiresAssembly())) {
+			if ($expression instanceof ValueNodeInterface && ! ProjectionMode::isSql($expression)) {
 				throw UnsupportedQueryException::forQuery($query, "non-SQL projection '{$expression->getPath()}' cannot be used as a derived SQL column");
 			}
 			foreach (self::namesForSelection($selection) as $name) {

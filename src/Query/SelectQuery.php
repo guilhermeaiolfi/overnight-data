@@ -1014,9 +1014,7 @@ final class SelectQuery implements QuerySourceInterface
 		$session = $query->writableSession;
 		$schema = $session?->prepare($query);
 		$schema?->assertWritable();
-		if ($schema === null && ! $query->isDerivedSource() && ($query->needsRowAssemble() || $query->selections->hasGroupedSelections())) {
-			$schema = $query->projection();
-		}
+		$schema ??= $query->detachedSchema();
 		$this->fetchSchema = $query->fetchSchema = $schema;
 		$runtime = $query->createLoadRuntime($store, $schema);
 
@@ -1115,38 +1113,7 @@ final class SelectQuery implements QuerySourceInterface
 	 */
 	public function needsRowAssemble(): bool
 	{
-		if ($this->hasSelectedRelations()) {
-			return true;
-		}
-
-		foreach ($this->selections as $selection) {
-			$expression = $selection->getExpression();
-			if ($expression instanceof ValueNodeInterface && $expression->requiresAssembly()) {
-				return true;
-			}
-		}
-
-		if ($this->writableSession === null) {
-			return false;
-		}
-
-		foreach ($this->fetchSchema?->getFields() ?? [] as $field) {
-			if ($field->isImplicit()) {
-				return true;
-			}
-		}
-
-		foreach ($this->selections->getAll() as $selection) {
-			if ($selection->isDefault()) {
-				continue;
-			}
-
-			if ($selection->getFieldRef()?->getSource() instanceof RelationRef) {
-				return true;
-			}
-		}
-
-		return false;
+		return ProjectionMode::forQuery($this) !== ProjectionMode::Sql;
 	}
 
 	/**
@@ -1189,13 +1156,10 @@ final class SelectQuery implements QuerySourceInterface
 		if ($executionQuery->writableSession !== null) {
 			throw ObjectExportException::writableIterationUnsupported();
 		}
-		if ($executionQuery->needsRowAssemble()) {
+		if ($executionQuery->hasSelectedRelations()) {
 			throw RelationSelectionException::iterateNotSupported();
 		}
-		$schema = ! $executionQuery->isDerivedSource() && $executionQuery->selections->hasGroupedSelections()
-			? $executionQuery->projection()
-			: null;
-		$rows = $executionQuery->createLoadRuntime(schema: $schema)->iterate();
+		$rows = $executionQuery->createLoadRuntime(schema: $executionQuery->detachedSchema())->iterate();
 
 		if ($executionQuery->resultClass === null) {
 			return $rows;
@@ -1220,14 +1184,20 @@ final class SelectQuery implements QuerySourceInterface
 			|| $this->writableSession !== null
 			|| $this->relationRefs !== []
 			|| $this->joins !== []
-			|| $this->needsRowAssemble()
 			|| ! $this->scopeContext->isEmpty()
-			|| $this->selections->hasObjectSelections()
+			|| $this->selections->hasValueNodes()
 		) {
 			return $this->copy();
 		}
 
 		return $this;
+	}
+
+	private function detachedSchema(): ?RepresentationSchema
+	{
+		return ! $this->isDerivedSource() && ($this->hasSelectedRelations() || $this->selections->needsSchema())
+			? $this->projection()
+			: null;
 	}
 
 	private function createLoadRuntime(?RecordStore $store = null, ?RepresentationSchema $schema = null): LoadRuntime
@@ -1260,7 +1230,7 @@ final class SelectQuery implements QuerySourceInterface
 					$items[] = $item->withExpression($joined->field($name)->as($name));
 				}
 				$changed = true;
-			} elseif ($expression instanceof ObjectNode && ! $expression->requiresAssembly()) {
+			} elseif ($expression instanceof ObjectNode && ProjectionMode::isSql($expression)) {
 				foreach ($expression->descendants() as $leaf) {
 					if ($leaf instanceof FieldNode) {
 						$items[] = $item->withExpression(

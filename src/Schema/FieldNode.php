@@ -163,11 +163,6 @@ final class FieldNode implements ValueNodeInterface
 		return $this->role === RepresentationFieldRole::Public;
 	}
 
-	public function requiresAssembly(): bool
-	{
-		return false;
-	}
-
 	/** @return iterable<FieldNode> */
 	public function inputFields(): iterable
 	{

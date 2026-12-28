@@ -16,6 +16,7 @@ use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Exception\RelationSelectionException;
 use ON\Data\Query\Expression\FieldRef;
 use ON\Data\Query\Expression\StarExpression;
+use ON\Data\Query\ProjectionMode;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Query\SourceMap;
 use ON\Data\Record\Record;
@@ -46,6 +47,7 @@ final class LoadRuntime
 	private array $flatKeys = [];
 
 	private readonly SelectQuery $rootQuery;
+	private readonly ProjectionMode $mode;
 
 	public function __construct(
 		SelectQuery $rootQuery,
@@ -56,6 +58,7 @@ final class LoadRuntime
 		$this->rootQuery = $rootQuery->forExecution($executor);
 		$this->rootBranch = new RootLoadBranch($this->rootQuery, $store);
 		$this->mapping = new FetchMapping();
+		$this->mode = ProjectionMode::forQuery($this->rootQuery, $store);
 	}
 
 	/**
@@ -149,7 +152,8 @@ final class LoadRuntime
 	 */
 	private function read(bool $single, ?array &$roots): iterable
 	{
-		$assemble = $this->rootQuery->needsRowAssemble();
+		$projector = $this->prepareRowProjection();
+		$assemble = $this->mode === ProjectionMode::Records;
 		if ($assemble) {
 			$this->prepare();
 		}
@@ -161,6 +165,9 @@ final class LoadRuntime
 			$rows = $this->executor->fetchAll($this->rootQuery);
 		}
 
+		if ($projector !== null) {
+			return $projector->project($rows);
+		}
 		if (! $assemble) {
 			if ($roots !== null) {
 				$schema = $this->schema ?? throw LoadRuntimeException::schemaMissing();
@@ -255,13 +262,28 @@ final class LoadRuntime
 	 */
 	public function iterate(): iterable
 	{
-		if ($this->rootQuery->hasSelectedRelations()) {
+		if ($this->mode === ProjectionMode::Records) {
 			throw RelationSelectionException::iterateNotSupported();
 		}
 
+		$projector = $this->prepareRowProjection();
 		$rows = $this->executor->iterate($this->rootQuery);
 
-		return $this->publicRows($rows);
+		return $projector?->project($rows) ?? $this->publicRows($rows);
+	}
+
+	private function prepareRowProjection(): ?RowProjection
+	{
+		if ($this->mode !== ProjectionMode::Row) {
+			return null;
+		}
+
+		$schema = $this->schema ?? throw LoadRuntimeException::schemaMissing();
+		$this->assertUniqueRootSelectionNames();
+		$this->mapping->planBranch($this->rootBranch, $schema);
+		$this->mapping->applyToQueries();
+
+		return new RowProjection($schema, $this->mapping->columnsFor($this->rootBranch));
 	}
 
 	/**

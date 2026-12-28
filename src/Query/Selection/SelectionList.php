@@ -246,10 +246,10 @@ final class SelectionList implements IteratorAggregate, Countable
 	}
 
 	/** @internal */
-	public function hasObjectSelections(): bool
+	public function hasValueNodes(): bool
 	{
 		foreach ($this->entries as $entry) {
-			if ($entry->getExpression() instanceof ObjectNode) {
+			if ($entry->getExpression() instanceof ValueNodeInterface) {
 				return true;
 			}
 		}
@@ -270,7 +270,7 @@ final class SelectionList implements IteratorAggregate, Countable
 	}
 
 	/** @internal */
-	public function hasGroupedSelections(): bool
+	public function needsSchema(): bool
 	{
 		foreach ($this->namedExpressions as $expression) {
 			if ($expression->isPath()) {
@@ -278,7 +278,7 @@ final class SelectionList implements IteratorAggregate, Countable
 			}
 		}
 
-		return $this->hasObjectSelections();
+		return $this->hasValueNodes();
 	}
 
 	public function hasTag(BackedEnum|string $pattern): bool

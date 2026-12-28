@@ -49,19 +49,16 @@ final class ComposableSelectionTest extends TestCase
 
 		$id = $schema->getField('id');
 		self::assertTrue($id->isPublic());
-		self::assertFalse($id->requiresAssembly());
 		self::assertSame([$id], iterator_to_array($id->inputFields(), false));
 
 		$card = $schema->getNodes()['card'];
 		self::assertInstanceOf(ObjectNode::class, $card);
 		self::assertTrue($card->isPublic());
-		self::assertTrue($card->requiresAssembly());
 		self::assertSame([], iterator_to_array($card->inputFields(), false));
 
 		$display = $schema->getComputed('card.display');
 		self::assertSame('card.display', $display->getPath());
 		self::assertTrue($display->isPublic());
-		self::assertTrue($display->requiresAssembly());
 		self::assertFalse($display->isWritable());
 		self::assertCount(2, iterator_to_array($display->inputFields(), false));
 		foreach ($display->inputFields() as $input) {
@@ -71,17 +68,14 @@ final class ComposableSelectionTest extends TestCase
 
 		$contact = $card->children['contact'];
 		self::assertInstanceOf(ObjectNode::class, $contact);
-		self::assertFalse($contact->requiresAssembly());
 		self::assertSame([], iterator_to_array($contact->inputFields(), false));
 
 		$expr = new ExpressionNode('calc', new stdClass());
 		self::assertTrue($expr->isPublic());
-		self::assertFalse($expr->requiresAssembly());
 		self::assertSame([], iterator_to_array($expr->inputFields(), false));
 
 		$implicit = new FieldNode('id', $users, 'id', writable: false, role: RepresentationFieldRole::Implicit);
 		self::assertFalse($implicit->isPublic());
-		self::assertFalse($implicit->requiresAssembly());
 		self::assertSame([$implicit], iterator_to_array($implicit->inputFields(), false));
 	}
 
@@ -319,6 +313,8 @@ final class ComposableSelectionTest extends TestCase
 			['id' => 1, 'fullName' => 'Ada'],
 		], $rows);
 		$runtime->releaseSelections();
+		self::assertSame($rows, $query->fetchAll());
+		self::assertSame($rows, iterator_to_array($query->iterate(), false));
 
 		$absentRowExecutor = new class () implements QueryExecutorInterface {
 			public function fetchAll(SelectQuery $query): array
@@ -341,6 +337,13 @@ final class ComposableSelectionTest extends TestCase
 		};
 
 		$query2 = (new SelectQuery($users, $absentRowExecutor))->select('id', new NullableFullName());
+
+		try {
+			iterator_to_array($query2->iterate(), false);
+			self::fail('A later row cannot borrow a missing input.');
+		} catch (LoadRuntimeException $error) {
+			self::assertStringContainsString('lastName', $error->getMessage());
+		}
 		$runtime2 = new LoadRuntime($query2->copy(), $absentRowExecutor, $query2->projection(), new RecordStore());
 		$roots2 = [];
 		$this->expectException(LoadRuntimeException::class);

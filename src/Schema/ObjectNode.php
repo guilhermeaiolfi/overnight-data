@@ -9,24 +9,12 @@ use ON\Data\Schema\Exception\InvalidSchemaException;
 /** A group on the current record. Its children are the same nodes indexed by the schema. */
 final readonly class ObjectNode implements ValueNodeInterface
 {
-	private bool $requiresAssembly;
-
 	/** @param array<string, ValueNodeInterface> $children */
 	public function __construct(private string $path, public array $children)
 	{
 		if ($path === '') {
 			throw new InvalidSchemaException('Representation object schema path cannot be empty.');
 		}
-
-		$requiresAssembly = $children === [];
-		foreach ($children as $child) {
-			if ($child->requiresAssembly()) {
-				$requiresAssembly = true;
-
-				break;
-			}
-		}
-		$this->requiresAssembly = $requiresAssembly;
 	}
 
 	/** @return iterable<string, ValueNodeInterface> */
@@ -70,11 +58,6 @@ final readonly class ObjectNode implements ValueNodeInterface
 	public function isPublic(): bool
 	{
 		return true;
-	}
-
-	public function requiresAssembly(): bool
-	{
-		return $this->requiresAssembly;
 	}
 
 	/** @return iterable<FieldNode> */

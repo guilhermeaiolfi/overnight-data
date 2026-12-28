@@ -83,7 +83,7 @@ Keep `get()` and `set()` pure. When attaching an object without confirmed output
 
 A managed query retains the identity of flat sources used by a computation even when it selects no public field on that source. For example, a setter for `['author.name']` can update the matched author through that path. A missing author provides no identity for a write.
 
-Read-only `Computed` classes (without `set()`) remain read-only presentation values. Because PHP computations run during row assembly, SQL ordering, filtering, derived queries, and lazy streaming (`iterate()`) cannot refer to them.
+Read-only `Computed` classes (without `set()`) remain read-only presentation values. Detached `iterate()` evaluates PHP computations once per consumed row. SQL ordering, filtering and derived query columns cannot refer to PHP outputs.
 
 ### Named nodes
 

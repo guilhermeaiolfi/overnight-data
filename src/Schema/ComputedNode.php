@@ -91,11 +91,6 @@ final readonly class ComputedNode implements ValueNodeInterface
 		return true;
 	}
 
-	public function requiresAssembly(): bool
-	{
-		return true;
-	}
-
 	public function isWritable(): bool
 	{
 		return $this->writable;

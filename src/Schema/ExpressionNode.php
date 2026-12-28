@@ -48,11 +48,6 @@ final class ExpressionNode implements ValueNodeInterface
 		return true;
 	}
 
-	public function requiresAssembly(): bool
-	{
-		return false;
-	}
-
 	/** @return iterable<FieldNode> */
 	public function inputFields(): iterable
 	{

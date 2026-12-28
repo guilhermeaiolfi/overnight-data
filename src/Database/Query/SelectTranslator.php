@@ -220,7 +220,7 @@ final class SelectTranslator
 
 	private function build(SelectQuery $original, ?int $maxRows, array $outerTables, bool $derived): array
 	{
-		if ($original->getSelections()->hasObjectSelections()) {
+		if ($original->getSelections()->hasValueNodes()) {
 			$original = $original->copy();
 			$original->expandStreamableSelections();
 		}

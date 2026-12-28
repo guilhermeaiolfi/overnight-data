@@ -14,6 +14,7 @@ use ON\Data\Query\Expression\AliasedExpression;
 use ON\Data\Query\Expression\FieldRef;
 use ON\Data\Query\Expression\ValueExpressionInterface;
 use ON\Data\Query\Join;
+use ON\Data\Query\ProjectionMode;
 use ON\Data\Query\QuerySourceInterface;
 use ON\Data\Query\Relation\RelationRef;
 use ON\Data\Query\Scope\ScopeContext;
@@ -204,7 +205,7 @@ final class SchemaQueryBuilder
 		}
 
 		// Preserve field-only groups as editable dotted aliases; emit assembly-requiring groups directly.
-		if (! $node->requiresAssembly()) {
+		if (ProjectionMode::isSql($node)) {
 			foreach ($node->children as $child) {
 				self::appendNodeSelections($level, $child, $selections, grouped: true);
 			}
