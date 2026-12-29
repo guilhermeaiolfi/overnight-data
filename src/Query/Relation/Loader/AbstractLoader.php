@@ -6,6 +6,7 @@ namespace ON\Data\Query\Relation\Loader;
 
 use Closure;
 use LogicException;
+use ON\Data\Query\Condition\ConditionTag;
 use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Expression\FieldRef;
 use ON\Data\Query\Join;
@@ -13,11 +14,11 @@ use ON\Data\Query\JoinType;
 use ON\Data\Query\QuerySourceInterface;
 use ON\Data\Query\Relation\Load;
 use ON\Data\Query\Relation\LoadStrategy;
-use ON\Data\Query\Relation\RelationKeyQuery;
 use ON\Data\Query\Relation\RelationRef;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Query\Sort\Sort;
 use ON\Data\Query\SourceMap;
+use function ON\Data\Query\x;
 use ON\Data\Record\RelationCoverage;
 
 abstract class AbstractLoader implements SqlLoaderInterface
@@ -78,7 +79,7 @@ abstract class AbstractLoader implements SqlLoaderInterface
 		);
 		$join->preserveParentWhenScoped($definition->getCollection());
 
-		RelationKeyQuery::addJoinConditions($keyPairing, $join, $source);
+		$join->onKeys($keyPairing);
 		if ($query !== null) {
 			foreach ($query->getConditionList()->rebind(SourceMap::of($query, $join)) as $item) {
 				$join->getConditionList()->addItem($item);
@@ -109,12 +110,11 @@ abstract class AbstractLoader implements SqlLoaderInterface
 		$parentQuery = $relation->getQuery();
 		$target = $query?->copy() ?? $this->newQuery($relation);
 
-		RelationKeyQuery::correlateRightToLeft(
-			$relation->getRelationPath()->ownerKeyPairing(),
-			$target,
+		$target->where(x()->matchKeys(
 			$target,
 			$relation->getParentRelation() ?? $parentQuery,
-		);
+			$relation->getRelationPath()->ownerKeyPairing()->reverse(),
+		));
 
 		return $target;
 	}
@@ -331,7 +331,10 @@ abstract class AbstractLoader implements SqlLoaderInterface
 		$source = $branch->getSource();
 		$query = $source->getQuery();
 		foreach (array_chunk($references, $size) as $chunk) {
-			RelationKeyQuery::filterRightByLeftReferences($pairing, $query, $source, $chunk);
+			$query->getConditionList()->replaceByTag(
+				ConditionTag::CORRELATION,
+				x()->inKeys($source, $pairing, $chunk),
+			);
 			yield ($statement ?? $query)->fetchAll();
 		}
 	}

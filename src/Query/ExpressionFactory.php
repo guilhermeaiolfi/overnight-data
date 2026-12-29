@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ON\Data\Query;
 
 use InvalidArgumentException;
+use ON\Data\Definition\Relation\RelationKeyPairing;
 use ON\Data\Query\Condition\ComparisonCondition;
 use ON\Data\Query\Condition\ComparisonOperator;
 use ON\Data\Query\Condition\ConditionInterface;
@@ -276,6 +277,143 @@ final class ExpressionFactory
 			$this->normalizeInSet($set),
 			true,
 		);
+	}
+
+	public function matchKeys(
+		QuerySourceInterface $left,
+		QuerySourceInterface $right,
+		RelationKeyPairing $pairing,
+	): ConditionInterface {
+		$comparisons = [];
+
+		foreach ($pairing->getPairs() as $pair) {
+			$comparisons[] = $this->eq(
+				$left->field($pair['left']),
+				$right->field($pair['right']),
+			);
+		}
+
+		return count($comparisons) === 1 ? $comparisons[0] : $this->and(...$comparisons);
+	}
+
+	/**
+	 * @param list<string>|RelationKeyPairing $fields
+	 * @param list<scalar|array<array-key, mixed>> $tuples
+	 */
+	public function inKeys(
+		QuerySourceInterface $source,
+		array|RelationKeyPairing $fields,
+		array $tuples,
+	): ConditionInterface {
+		if ($tuples === []) {
+			throw new InvalidArgumentException('ExpressionFactory::inKeys() requires a non-empty tuple list.');
+		}
+
+		if ($fields instanceof RelationKeyPairing) {
+			$targetFields = $fields->getRightFields();
+			$tupleFields = $fields->getLeftFields();
+		} else {
+			if ($fields === [] || ! array_is_list($fields)) {
+				throw new InvalidArgumentException('ExpressionFactory::inKeys() requires a non-empty list of field names.');
+			}
+			foreach ($fields as $field) {
+				if (! is_string($field) || trim($field) === '') {
+					throw new InvalidArgumentException('ExpressionFactory::inKeys() requires non-empty string field names.');
+				}
+			}
+			$targetFields = $tupleFields = $fields;
+		}
+
+		$arity = count($targetFields);
+		if ($arity === 1) {
+			$values = [];
+			foreach ($tuples as $tuple) {
+				$values[] = $this->extractSingleKeyValue($tupleFields[0], $tuple);
+			}
+
+			return $this->in($source->field($targetFields[0]), $values);
+		}
+
+		$predicates = [];
+		foreach ($tuples as $tuple) {
+			if (! is_array($tuple)) {
+				throw new InvalidArgumentException(sprintf(
+					'Composite key lookup for "%s" requires array tuples.',
+					implode(', ', $tupleFields),
+				));
+			}
+
+			$comparisons = [];
+			if (array_is_list($tuple)) {
+				if (count($tuple) !== $arity) {
+					throw new InvalidArgumentException(sprintf(
+						'Composite key tuple must contain exactly %d values for "%s".',
+						$arity,
+						implode(', ', $tupleFields),
+					));
+				}
+				for ($i = 0; $i < $arity; ++$i) {
+					if (! is_scalar($tuple[$i])) {
+						throw new InvalidArgumentException(sprintf(
+							'Key value for "%s" must be scalar.',
+							$tupleFields[$i],
+						));
+					}
+					$comparisons[] = $this->eq($source->field($targetFields[$i]), $tuple[$i]);
+				}
+			} else {
+				for ($i = 0; $i < $arity; ++$i) {
+					$name = $tupleFields[$i];
+					if (! array_key_exists($name, $tuple)) {
+						throw new InvalidArgumentException(sprintf(
+							'Key tuple is missing field "%s".',
+							$name,
+						));
+					}
+					if (! is_scalar($tuple[$name])) {
+						throw new InvalidArgumentException(sprintf(
+							'Key value for "%s" must be scalar.',
+							$name,
+						));
+					}
+					$comparisons[] = $this->eq($source->field($targetFields[$i]), $tuple[$name]);
+				}
+			}
+
+			$predicates[] = $this->and(...$comparisons);
+		}
+
+		return count($predicates) === 1 ? $predicates[0] : $this->or(...$predicates);
+	}
+
+	private function extractSingleKeyValue(string $field, mixed $tuple): mixed
+	{
+		if (is_scalar($tuple)) {
+			return $tuple;
+		}
+
+		if (is_array($tuple)) {
+			if (array_key_exists($field, $tuple)) {
+				if (! is_scalar($tuple[$field])) {
+					throw new InvalidArgumentException(sprintf(
+						'Key value for "%s" must be scalar.',
+						$field,
+					));
+				}
+
+				return $tuple[$field];
+			}
+
+			if (array_is_list($tuple) && count($tuple) === 1 && is_scalar($tuple[0])) {
+				return $tuple[0];
+			}
+		}
+
+		throw new InvalidArgumentException(sprintf(
+			'Key value for "%s" must be a scalar, 1-element scalar list, or associative array containing "%s".',
+			$field,
+			$field,
+		));
 	}
 
 	private function normalizeOrderedOperand(mixed $operand, string $method): ValueExpressionInterface

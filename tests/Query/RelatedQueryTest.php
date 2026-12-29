@@ -11,6 +11,8 @@ use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\Query\Condition\ComparisonCondition;
 use ON\Data\Query\Condition\ComparisonOperator;
 use ON\Data\Query\Condition\ExistsCondition;
+use ON\Data\Query\Condition\LogicalCondition;
+use ON\Data\Query\Condition\LogicalOperator;
 use ON\Data\Query\Exception\RelationQueryException;
 use ON\Data\Query\Expression\SubqueryExpression;
 use ON\Data\Query\Join;
@@ -61,11 +63,15 @@ final class RelatedQueryTest extends TestCase
 		$employees = $accounts->relatedQuery($accounts->employees);
 
 		$conditions = $employees->getConditions();
-		self::assertCount(2, $conditions);
-		self::assertSame('tenantId', $conditions[0]->getLeft()->getName());
-		self::assertSame('tenantId', $conditions[0]->getRight()->getName());
-		self::assertSame('accountId', $conditions[1]->getLeft()->getName());
-		self::assertSame('id', $conditions[1]->getRight()->getName());
+		self::assertCount(1, $conditions);
+		self::assertInstanceOf(LogicalCondition::class, $conditions[0]);
+		self::assertSame(LogicalOperator::AND, $conditions[0]->getOperator());
+		$pairs = $conditions[0]->getConditions();
+		self::assertCount(2, $pairs);
+		self::assertSame('tenantId', $pairs[0]->getLeft()->getName());
+		self::assertSame('tenantId', $pairs[0]->getRight()->getName());
+		self::assertSame('accountId', $pairs[1]->getLeft()->getName());
+		self::assertSame('id', $pairs[1]->getRight()->getName());
 	}
 
 	public function testM2MRelatedQueryJoinsThroughAndCorrelatesParent(): void
@@ -100,7 +106,11 @@ final class RelatedQueryTest extends TestCase
 
 		self::assertCount(1, $tags->getJoins());
 		self::assertCount(2, $tags->getJoins()[0]->getConditions());
-		self::assertCount(2, $tags->getConditions());
+		$where = $tags->getConditions();
+		self::assertCount(1, $where);
+		self::assertInstanceOf(LogicalCondition::class, $where[0]);
+		self::assertSame(LogicalOperator::AND, $where[0]->getOperator());
+		self::assertCount(2, $where[0]->getConditions());
 	}
 
 	public function testRelatedQueryCallbackReceivesTargetAndIgnoresReturnValue(): void

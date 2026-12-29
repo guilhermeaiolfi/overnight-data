@@ -14,7 +14,6 @@ use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Relation\Load;
 use ON\Data\Query\Relation\Loader\AbstractLoader;
 use ON\Data\Query\Relation\Loader\LoaderInterface;
-use ON\Data\Query\Relation\RelationKeyQuery;
 use ON\Data\Record\Record;
 use ON\Data\Record\RelationCoverage;
 use ON\Database\Database;
@@ -408,7 +407,7 @@ final class OrderedTagLoader extends AbstractLoader
 		}
 		$query->orderBy($query->position->asc());
 		$target = $query->join($tags->target);
-		RelationKeyQuery::addJoinConditions($tags->keys, $target, $query);
+		$target->onKeys($tags->keys);
 		$branch->bindSource($query);
 		$branch->getResult()->bindSource($target);
 

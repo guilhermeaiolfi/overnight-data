@@ -6,11 +6,12 @@ namespace ON\Data\Query\Relation\Loader;
 
 use Closure;
 use ON\Data\Definition\Relation\RelationSchemaResolverInterface;
+use ON\Data\Query\Condition\ConditionTag;
 use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Relation\KeyEncoder;
 use ON\Data\Query\Relation\Load;
 use ON\Data\Query\Relation\LoadStrategy;
-use ON\Data\Query\Relation\RelationKeyQuery;
+use function ON\Data\Query\x;
 use ON\Data\Record\RelationCoverage;
 
 final class MorphToLoader extends AbstractLoader
@@ -66,7 +67,10 @@ final class MorphToLoader extends AbstractLoader
 			$query = $ref->getQuery()->forRelationTarget($ref, $link->target, $branch->getDeferredPaths());
 			$right = $link->keys->getRightFields();
 			foreach (array_chunk($references, max(1, $this->getSeparateQueryBatchSize())) as $chunk) {
-				RelationKeyQuery::filterRightByLeftReferences($link->keys, $query, $query, $chunk);
+				$query->getConditionList()->replaceByTag(
+					ConditionTag::CORRELATION,
+					x()->inKeys($query, $link->keys, $chunk),
+				);
 				$rows = [];
 				foreach ($query->fetchTargetRows($right) as [$values, $row]) {
 					$tuple = KeyEncoder::extractTuple($right, $values);
