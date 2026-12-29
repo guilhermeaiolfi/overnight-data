@@ -18,14 +18,14 @@ use ON\Database\Query\Tag\TagSet;
 use function sprintf;
 
 /**
- * Parser único e sem mutação para where(...):
+ * Single non-mutating parser for where(...):
  * - where($cond)
  * - where($a, $b)
  * - where($a, $b, 'tenant') / where($a, $b, ConditionTag::POLICY) / where($a, $b, ['policy', 'tenant']) / where($a, $b, $tagSet)
- * - where($a, $b, tag: 'tenant') (e demais formas de tag em named argument)
+ * - where($a, $b, tag: 'tenant') (and all tag forms as a named argument)
  *
- * Reutiliza ON\Database\Query\Condition\ConditionInterface e ON\Database\Query\Tag\TagSet como padrão;
- * parseLogical() suporta a fronteira explícita de BulkBuilder sobre ON\Data\Query\SelectQuery.
+ * Reuses ON\Database\Query\Condition\ConditionInterface and ON\Database\Query\Tag\TagSet by default;
+ * parseLogical() supports BulkBuilder's explicit boundary over ON\Data\Query\SelectQuery.
  */
 final class WhereArguments
 {
@@ -42,7 +42,7 @@ final class WhereArguments
 	}
 
 	/**
-	 * Fronteira explícita para condições de ON\Data\Query\SelectQuery (ex.: BulkBuilder com SelectQuery).
+	 * Explicit boundary for ON\Data\Query\SelectQuery conditions (e.g. BulkBuilder over SelectQuery).
 	 *
 	 * @param array<int|string, mixed> $args
 	 * @return array{conditions: non-empty-list<LogicalConditionInterface>, tags: ?TagSet}

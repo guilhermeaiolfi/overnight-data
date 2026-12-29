@@ -14,7 +14,7 @@ interface RelationPlannerInterface
 	public function plan(
 		RelationInterface $relation,
 		RelationMutation $mutation,
-		RecordStore $memory,
+		RecordStore $recordStore,
 		Attempt $attempt,
 	): void;
 }

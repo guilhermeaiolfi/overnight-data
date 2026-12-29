@@ -14,6 +14,7 @@ use ON\Data\Mapper\Representation\StorageRepresentation;
 use ON\Data\Mapper\Resolution\LeafNodeResolution;
 use ON\Data\Mapper\Resolution\LeafNodeResolutionInterface;
 use ON\Data\Record\Record;
+use ON\Data\Record\RecordSlice;
 use ON\Data\Record\RecordStore;
 use ON\Data\Record\SharedState;
 use PHPUnit\Framework\TestCase;
@@ -74,7 +75,7 @@ final class SharedStateRollbackTest extends TestCase
 		self::assertNull($existing->getKey()?->getValues());
 		self::assertFalse($existing->has('id'));
 		self::assertSame(100, $refPrice->record->get($refPrice->getFieldName()));
-		self::assertSame($existing, $store->collection($items)->where(array_combine(['code'], ['a']))->first());
+		self::assertSame($existing, $store->getRecords(new RecordSlice($items, ['code'], ['a']))->getFirst());
 		self::assertNull($store->find($items->getKey(1)));
 
 		// Newly created record is restored to empty SharedState and removed from store.
@@ -83,7 +84,7 @@ final class SharedStateRollbackTest extends TestCase
 		self::assertFalse($newlyCreated->hasKey());
 		self::assertSame([], $newlyCreated->getFields());
 		self::assertNull($store->find($items->getKey(2)));
-		self::assertSame([$existing], $store->collection($items)->getAll());
+		self::assertSame([$existing], $store->getRecords($items)->getAll());
 	}
 
 	public function testCompositeKeyCompletionAndRollbackRestoresPartialState(): void

@@ -9,8 +9,8 @@ use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\ORM\Behavior\BehaviorInterface;
 
 /**
- * Registro central de hooks de sessão e coleções.
- * Suporta on(HookPointInterface, Closure) e use(BehaviorInterface) em sessão ou coleção específica.
+ * Central registry of session and collection hooks.
+ * Supports on(HookPointInterface, Closure) and use(BehaviorInterface) on a session or specific collection.
  */
 final class HookRegistry implements HooksInterface
 {
@@ -107,7 +107,7 @@ final class HookRegistry implements HooksInterface
 	}
 
 	/**
-	 * Handlers para um ponto direcionado a uma coleção específica (coleção + sessão).
+	 * Handlers for a point targeting a specific collection (collection + session).
 	 *
 	 * @param HookPointInterface<Closure> $point
 	 * @return list<Closure>
@@ -125,7 +125,7 @@ final class HookRegistry implements HooksInterface
 	}
 
 	/**
-	 * Handlers para um ponto de tentativa (uma vez por coleção participante + sessão).
+	 * Handlers for an attempt-level point (once per participating collection + session).
 	 *
 	 * @param HookPointInterface<Closure> $point
 	 * @param list<string> $participatingCollections

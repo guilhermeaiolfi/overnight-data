@@ -17,9 +17,9 @@ use UnitEnum;
 use WeakMap;
 
 /**
- * BehaviorInterface independente de soft deletes.
- * Em PlanHook::Plan traduz ChangeOperation::Delete -> ChangeOperation::Update com deleted_at,
- * preservando integralmente operação lógica, alvo, condições obrigatórias/guards, all() e returning.
+ * Standalone soft-deletes BehaviorInterface.
+ * In PlanHook::Plan, translates ChangeOperation::Delete -> ChangeOperation::Update with deleted_at,
+ * preserving logical operation, target, mandatory conditions/guards, all(), and returning.
  */
 final readonly class SoftDeletesBehavior implements BehaviorInterface
 {
@@ -57,7 +57,7 @@ final readonly class SoftDeletesBehavior implements BehaviorInterface
 
 		$cmd = Command::fromChangeSet($change, ChangeOperation::Update);
 		$deletedCol = $this->deletedAtField;
-		$timestamp = $this->clock !== null ? ($this->clock)() : $scope->now()->format($this->format);
+		$timestamp = $this->clock !== null ? ($this->clock)() : $scope->getNow()->format($this->format);
 		$cmd->values->set($deletedCol, $timestamp, Origin::Behavior);
 		$cmd->where($cmd->field($this->deletedAtField)->isNull(), 'policy.soft_delete');
 		$this->softDeletes[$cmd] = $timestamp;

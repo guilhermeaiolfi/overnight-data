@@ -77,14 +77,14 @@ final class CommandExecutor
 		?HookRegistry $hooks,
 		?FieldGenerators $generators,
 	): Outcome {
-		$col = $cmd->collection();
-		$record = $cmd->record();
+		$col = $cmd->getCollection();
+		$record = $cmd->getRecord();
 		$authorizedFields = [];
 		$scope = null;
 		$creation = $this->attempt->nestedCreationFor($cmd);
 		if ($this->access !== null && $creation === null) {
-			$authorizedFields = $this->resolveValues($cmd->authorizedValues());
-			$identity = $record !== null ? $this->publication->resolvedIdentity($record) : null;
+			$authorizedFields = $this->resolveValues($cmd->getAuthorizedValues());
+			$identity = $record !== null ? $this->publication->getResolvedIdentity($record) : null;
 			$scope = $this->access->forCommand($cmd, $authorizedFields, $identity);
 		}
 
@@ -120,7 +120,7 @@ final class CommandExecutor
 			}
 		}
 		$before = $hooks?->handlersFor(CommandHook::BeforeExecute, $col->getName());
-		$verifyMatch = ! $cmd->expectedRows()->accepts(0)
+		$verifyMatch = ! $cmd->getExpectedRows()->accepts(0)
 			&& ($cmd->permission !== null || ($scope !== null && $this->access->hidesWriteTarget($col, $scope)));
 		if ($before && $conditions !== null) {
 			BeforeExecution::dispatch($before, $cmd, $this->attempt);
@@ -140,20 +140,20 @@ final class CommandExecutor
 		?NestedCreation $creation,
 		array $before,
 	): Outcome {
-		$record = $cmd->record() ?? throw new RuntimeException('Create command requires a Record target.');
+		$record = $cmd->getRecord() ?? throw new RuntimeException('Create command requires a Record target.');
 		$col = $record->collection;
 		$table = $col->getTable();
 		if ($creation === null && $before !== []) {
 			BeforeExecution::dispatch($before, $cmd, $this->attempt);
 		}
-		$resolved = $this->resolveValues($cmd->values->all());
-		$resolved = $generators?->finish($cmd, $this->attempt, $resolved, $this->publication->workingValues()) ?? $resolved;
-		$this->assertAgreements($col, $resolved, $cmd->agreements());
+		$resolved = $this->resolveValues($cmd->values->getAll());
+		$resolved = $generators?->finish($cmd, $this->attempt, $resolved, $this->publication->getWorkingValues()) ?? $resolved;
+		$this->assertAgreements($col, $resolved, $cmd->getAgreements());
 		$access = $this->access;
 		$nested = null;
 		if ($creation !== null && $access !== null) {
 			$original = $this->resolveValues($creation->values);
-			$captured = $this->resolveValues($cmd->authorizedValues()) + $original;
+			$captured = $this->resolveValues($cmd->getAuthorizedValues()) + $original;
 			$submitted = array_replace($captured, $original);
 			$final = array_replace($captured, array_intersect_key($resolved, $captured));
 			$payloads = [$submitted];
@@ -172,7 +172,7 @@ final class CommandExecutor
 		$singlePk = \count($pkCols) === 1 ? $pkCols[0] : null;
 		$missingPk = $singlePk !== null && ! isset($resolved[$singlePk]) ? $singlePk : null;
 
-		$returning = $cmd->returning->all();
+		$returning = $cmd->returning->getAll();
 		$expected = [];
 		foreach ($generators?->databaseFields() ?? [] as $column) {
 			if (! isset($resolved[$column])) {
@@ -287,12 +287,12 @@ final class CommandExecutor
 		?ConditionList $postConditions = null,
 		bool $verifyMatch = false,
 	): Outcome {
-		$col = $cmd->collection();
-		$resolvedValues = $this->resolveValues($cmd->values->all());
-		$resolvedValues = $generators?->finish($cmd, $this->attempt, $resolvedValues, $this->publication->workingValues()) ?? $resolvedValues;
-		$this->assertAgreements($col, $resolvedValues, $cmd->agreements());
+		$col = $cmd->getCollection();
+		$resolvedValues = $this->resolveValues($cmd->values->getAll());
+		$resolvedValues = $generators?->finish($cmd, $this->attempt, $resolvedValues, $this->publication->getWorkingValues()) ?? $resolvedValues;
+		$this->assertAgreements($col, $resolvedValues, $cmd->getAgreements());
 
-		$record = $cmd->record();
+		$record = $cmd->getRecord();
 		$identity = $updateIdentity ?? $record?->getKey()?->getValues() ?? [];
 		foreach ($identity as $pkCol => $pkVal) {
 			if (array_key_exists($pkCol, $resolvedValues) && $resolvedValues[$pkCol] !== $pkVal) {
@@ -314,14 +314,14 @@ final class CommandExecutor
 			return $this->execIdentityUpdate($cmd, $record, $updateIdentity, $dbConditions, $postConditions, $resolvedValues, $generated, $verifyMatch);
 		}
 		$updatedFields = [...array_keys($resolvedValues), ...$generated];
-		$returning = $cmd->returning->all();
+		$returning = $cmd->returning->getAll();
 		if ($guarded) {
 			$returning = array_values(array_unique([...$returning, ...$col->getPrimaryKey()]));
 		}
-		$candidates = $record === null ? $this->publication->bulkCandidates($col, $dbConditions) : [];
+		$candidates = $record === null ? $this->publication->getBulkCandidates($col, $dbConditions) : [];
 		$readback = WriteReadback::forBulkUpdate($this->database);
 		$lockAllMatches = $readback === WriteReadback::Locked && ($returning !== [] || $generated !== []);
-		$readbackKey = $returning !== [] || $generated !== [] ? $this->publication->stableUpdateKey($col, $updatedFields) : [];
+		$readbackKey = $returning !== [] || $generated !== [] ? $this->publication->getStableUpdateKey($col, $updatedFields) : [];
 		if ($generated !== []) {
 			$returning = array_values(array_unique([...$returning, ...$generated, ...$readbackKey]));
 		}
@@ -377,7 +377,7 @@ final class CommandExecutor
 				$this->access->verifyRows($col, $scope, $returnedRows);
 			}
 		}
-		$returnedRows = $this->decodeRows($col, $returnedRows);
+		$returnedRows = $this->storage->decodeRows($col, $returnedRows);
 		$outcomeRows = $returnedRows !== []
 			? $returnedRows
 			: ($matched > 0 ? [$resolvedValues] : []);
@@ -451,7 +451,7 @@ final class CommandExecutor
 	): Outcome {
 		$col = $record->collection;
 		$keyColumns = array_keys($identity);
-		$returning = $cmd->returning->all();
+		$returning = $cmd->returning->getAll();
 		$allColumns = in_array('*', $returning, true);
 		$outcomeColumns = $returning !== [] ? $returning : match (true) {
 			$postConditions !== null => $keyColumns,
@@ -511,8 +511,8 @@ final class CommandExecutor
 	/** @param list<DeleteHook> $hooks */
 	private function execDelete(Command $cmd, ConditionList $dbConditions, array $hooks, bool $verifyMatch): Outcome
 	{
-		$col = $cmd->collection();
-		$requested = $cmd->returning->all();
+		$col = $cmd->getCollection();
+		$requested = $cmd->returning->getAll();
 		$columns = $requested;
 		$views = [];
 		$tracked = [];
@@ -521,12 +521,12 @@ final class CommandExecutor
 				throw new LogicException('Affected records require a primary key.');
 			}
 			$columns = [...$columns, ...$col->getPrimaryKey()];
-			if ($cmd->record() === null) {
-				$tracked = $this->publication->bulkCandidates($col, $dbConditions);
+			if ($cmd->getRecord() === null) {
+				$tracked = $this->publication->getBulkCandidates($col, $dbConditions);
 			}
 		}
 		foreach ($hooks as $hook) {
-			$fields = array_values(array_unique([...$col->getPrimaryKey(), ...$hook->fields()]));
+			$fields = array_values(array_unique([...$col->getPrimaryKey(), ...$hook->getFields()]));
 			foreach ($fields as $field) {
 				if ($col->getField($field)?->isHidden() !== false) {
 					throw new InvalidArgumentException("Cannot return field '{$field}'.");
@@ -552,7 +552,7 @@ final class CommandExecutor
 			$this->access?->deny();
 		}
 
-		$rows = $this->decodeRows($col, $result->rows);
+		$rows = $this->storage->decodeRows($col, $result->rows);
 		if ($columns !== [] && count($rows) !== $affected) {
 			throw new LogicException('DELETE did not return every affected row.');
 		}
@@ -579,22 +579,13 @@ final class CommandExecutor
 	}
 
 	/**
-	 * @param list<array<string, mixed>> $rows
-	 * @return list<array<string, mixed>>
-	 */
-	private function decodeRows(CollectionInterface $collection, array $rows): array
-	{
-		return array_map(fn (array $row): array => $this->storage->decode($collection, $row), $rows);
-	}
-
-	/**
 	 * Resolves physical conditions while preserving their tags and metadata.
 	 */
 	private function appendResolvedConditions(
 		ConditionList $target,
 		Command $command,
 	): void {
-		$collection = $command->collection();
+		$collection = $command->getCollection();
 		$rawTable = $collection->getTable();
 		$qualifier = SchemaNaming::tableName($this->database->table($rawTable)->qualifiedName());
 		$resolve = new ExprRewriter(function (ValueExpressionInterface $expr) use ($rawTable, $qualifier): ValueExpressionInterface {
@@ -612,8 +603,8 @@ final class CommandExecutor
 
 			return $expr;
 		});
-		foreach ($command->conditions()->getItems() as $item) {
-			if ($command->realizedItems() !== [] && $item->hasAnyTag(ConditionTag::CORRELATION, 'relation.guard', 'relation.replace_except')) {
+		foreach ($command->getConditions()->getItems() as $item) {
+			if ($command->getRealizedItems() !== [] && $item->hasAnyTag(ConditionTag::CORRELATION, 'relation.guard', 'relation.replace_except')) {
 				$condition = $this->encodeRelationCondition($collection, $item->getCondition());
 				$item = new ConditionItem($condition, $item->getTagSet(), $item->getMeta());
 			}

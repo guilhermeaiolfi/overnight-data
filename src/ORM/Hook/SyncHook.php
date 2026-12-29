@@ -10,6 +10,6 @@ use ON\Data\ORM\Write\ChangeSet;
 /** @implements HookPointInterface<Closure(list<ChangeSet>): (Closure|null|void)> */
 enum SyncHook implements HookPointInterface
 {
-	/** Após sincronizar/congelar ChangeSets, antes do planejamento (uma vez por tentativa e por coleção participante). */
+	/** After synchronizing/freezing ChangeSets, before planning (once per attempt and participating collection). */
 	case After;
 }

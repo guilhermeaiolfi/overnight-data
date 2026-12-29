@@ -11,9 +11,9 @@ use Throwable;
 /** @implements HookPointInterface<Closure(Throwable, list<Outcome>): (Closure|null|void)> */
 enum OutcomeHook implements HookPointInterface
 {
-	/** Após rollback confirmado. */
+	/** After a confirmed rollback. */
 	case RolledBack;
 
-	/** Quando o desfecho da transação for desconhecido. */
+	/** When the transaction outcome is indeterminate. */
 	case Indeterminate;
 }

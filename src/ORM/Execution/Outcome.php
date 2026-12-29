@@ -15,18 +15,18 @@ use UnexpectedValueException;
 /**
  * 4/5 — Outcome
  *
- * Resultado provisório imutável da execução de um Command (descartado em rollback;
- * consumido em ordem na Reconciliation após COMMIT confirmado).
+ * Immutable provisional result of executing a Command (discarded on rollback;
+ * consumed in order during Reconciliation after confirmed COMMIT).
  *
- * - Exige Command congelado e valida ExpectedAffectedRows usando matchedRows quando conhecido.
- * - Distingue matchedRows (linhas que casaram os guards) de affectedRows (bytes alterados,
- *   relevante no MySQL quando UPDATE repete o mesmo valor).
- * - Carrega rows retornadas sob demanda (pré-delete em DELETE físico; pós-update em UPDATE/INSERT).
+ * - Requires a frozen Command and validates ExpectedAffectedRows using matchedRows when known.
+ * - Distinguishes matchedRows (rows matching guards) from affectedRows (changed bytes,
+ *   relevant on MySQL when UPDATE writes the same value).
+ * - Carries returned rows on demand (pre-delete for physical DELETE; post-update for UPDATE/INSERT).
  */
 final readonly class Outcome
 {
 	/**
-	 * @param list<array<string, mixed>> $rows Linhas retornadas por returning() ou readback do adaptador.
+	 * @param list<array<string, mixed>> $rows Rows returned by returning() or adapter readback.
 	 */
 	public function __construct(
 		public Command $command,
@@ -36,7 +36,7 @@ final readonly class Outcome
 		public array $rows = [],
 	) {
 		if (! $command->isFrozen()) {
-			throw new LogicException("Outcome requires a frozen Command on '{$command->collection()->getName()}'.");
+			throw new LogicException("Outcome requires a frozen Command on '{$command->getCollection()->getName()}'.");
 		}
 
 		if ($affectedRows < 0 || ($matchedRows !== null && $matchedRows < 0)) {
@@ -44,40 +44,40 @@ final readonly class Outcome
 		}
 
 		$effectiveCount = $matchedRows ?? $affectedRows;
-		if (! $command->expectedRows()->accepts($effectiveCount)) {
+		if (! $command->getExpectedRows()->accepts($effectiveCount)) {
 			throw new UnexpectedValueException(sprintf(
 				"%s command on '%s' violated ExpectedAffectedRows (%s): got %d.",
 				$command->kind->value,
-				$command->collection()->getName(),
-				$command->expectedRows()->mode,
+				$command->getCollection()->getName(),
+				$command->getExpectedRows()->mode,
 				$effectiveCount,
 			));
 		}
 	}
 
 	/**
-	 * True quando o comando efetivamente casou/aplicou sobre ao menos uma linha.
-	 * Sob ExpectedAffectedRows::zeroOrOne() ou any(), zero linhas retorna false sem erro.
+	 * True when the command matched or applied to at least one row.
+	 * Under ExpectedAffectedRows::zeroOrOne() or any(), zero rows returns false without error.
 	 */
 	public function applied(): bool
 	{
 		return ($this->matchedRows ?? $this->affectedRows) > 0;
 	}
 
-	/** True quando um UPDATE casou os guards (matched > 0), mas o banco reportou 0 bytes alterados. */
+	/** True when an UPDATE matched its guards (matched > 0) but the database reported 0 changed bytes. */
 	public function wasMatchedWithoutByteChange(): bool
 	{
 		return $this->matchedRows !== null && $this->matchedRows > 0 && $this->affectedRows === 0;
 	}
 
 	/** @return list<AffectedRecord> */
-	public function records(): array
+	public function getRecords(): array
 	{
 		return array_map(static fn (array $row): AffectedRecord => new AffectedRecord($row), $this->rows);
 	}
 
-	/** @return ?array<string, mixed> Primeira linha retornada (útil em comandos individuais). */
-	public function firstRow(): ?array
+	/** @return ?array<string, mixed> First returned row (useful for single-row commands). */
+	public function getFirstRow(): ?array
 	{
 		return $this->rows[0] ?? null;
 	}

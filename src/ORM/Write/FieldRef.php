@@ -14,9 +14,9 @@ use ON\Database\Query\ExprRewriter;
 use function sprintf;
 
 /**
- * Referência mínima de campo lógico do ORM que estende ColumnExpr de ON\Database:
- * herda todos os operadores nativos (eq, neq, gt, in, isNull, asc, desc, as) sem WeakMap global,
- * carregando a coleção de origem e o nome lógico para projeção/validação no lado ORM.
+ * Minimal ORM logical field reference extending ON\Database ColumnExpr:
+ * inherits native operators (eq, neq, gt, in, isNull, asc, desc, as) without a global WeakMap,
+ * carrying the owning collection and logical field name for ORM-side projection/validation.
  */
 final class FieldRef extends ColumnExpr
 {

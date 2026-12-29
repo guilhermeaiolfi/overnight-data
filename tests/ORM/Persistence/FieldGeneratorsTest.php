@@ -26,8 +26,8 @@ final class FieldGeneratorsTest extends TestCase
 		$explicit = $session->create(['name' => 'Grace', 'token' => 'keep'], $users);
 
 		self::assertTrue($session->flush());
-		self::assertSame(1, $missing->key()->getValue());
-		self::assertSame(2, $explicit->key()->getValue());
+		self::assertSame(1, $missing->getKey()->getValue());
+		self::assertSame(2, $explicit->getKey()->getValue());
 		self::assertSame(
 			[['id' => 1, 'token' => 'new:Ada'], ['id' => 2, 'token' => 'keep']],
 			$database->fetchAll('SELECT id, token FROM users ORDER BY id'),

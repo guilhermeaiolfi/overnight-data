@@ -10,8 +10,8 @@ use ON\Data\ORM\Persistence\Session;
 use ON\Data\Record\Record;
 
 /**
- * Referência opaca a uma identidade na Session (devolvida por $session->identify()).
- * Não expõe Record nem ChangeSet na API pública.
+ * Opaque reference to an identity in the Session (returned by $session->identify()).
+ * Does not expose Record or ChangeSet in the public API.
  */
 final readonly class EntityRef
 {
@@ -21,12 +21,12 @@ final readonly class EntityRef
 	) {
 	}
 
-	public function collectionName(): string
+	public function getCollectionName(): string
 	{
 		return $this->record->collection->getName();
 	}
 
-	public function collection(): CollectionInterface
+	public function getCollection(): CollectionInterface
 	{
 		return $this->record->collection;
 	}
@@ -36,19 +36,19 @@ final readonly class EntityRef
 		return $this->record->hasKey();
 	}
 
-	public function key(): Key
+	public function getKey(): Key
 	{
 		return $this->record->getKey();
 	}
 
 	/** @internal */
-	public function internalRecord(): Record
+	public function getInternalRecord(): Record
 	{
 		return $this->record;
 	}
 
 	/** @internal */
-	public function ownerSession(): Session
+	public function getOwnerSession(): Session
 	{
 		return $this->session;
 	}

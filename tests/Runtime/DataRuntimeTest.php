@@ -347,7 +347,7 @@ final class DataRuntimeTest extends TestCase
 		self::assertTrue($session->flush());
 		self::assertSame(
 			['id' => 1, 'title' => 'Hello', 'comments' => [['title' => 'Reply']]],
-			$this->projection($runtime, 'posts', ['*', 'comments'])->fetchOne($created->key()),
+			$this->projection($runtime, 'posts', ['*', 'comments'])->fetchOne($created->getKey()),
 		);
 	}
 
@@ -445,7 +445,7 @@ final class DataRuntimeTest extends TestCase
 			self::assertSame([], $this->db->fetchAll('SELECT title FROM comments'));
 		}
 		self::assertTrue($session->flush());
-		self::assertSame(1, $creation->key()->getValue());
+		self::assertSame(1, $creation->getKey()->getValue());
 	}
 
 	public function testDerivedWriteDoesNotReenterTheSourceHookAndRollsBackWithItsSource(): void
@@ -507,7 +507,7 @@ final class DataRuntimeTest extends TestCase
 		$creation = $session->create($data, $this->registry->getCollection($name));
 		self::assertTrue($session->flush());
 
-		return $creation->key();
+		return $creation->getKey();
 	}
 
 	/** @param array<string, mixed> $data */

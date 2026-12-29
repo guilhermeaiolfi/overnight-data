@@ -621,7 +621,7 @@ final class QueryScopeExecutionTest extends TestCase
 		self::assertTrue($session->flush());
 		self::assertSame(
 			['post_id' => 5, 'tag_id' => 1],
-			$session->database()->fetchOne('SELECT post_id, tag_id FROM post_tags WHERE post_id = 5 AND tag_id = 1'),
+			$session->getDatabase()->fetchOne('SELECT post_id, tag_id FROM post_tags WHERE post_id = 5 AND tag_id = 1'),
 		);
 		$session->relation($loaded[0], 'comments')->replace([]);
 

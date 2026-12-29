@@ -7,7 +7,7 @@ namespace ON\Data\ORM\Write;
 use InvalidArgumentException;
 use ON\Data\Record\Record;
 
-/** Vínculo individual (Link/Unlink) dentro de um ChangeSet. */
+/** Individual relation mutation (Link/Unlink) within a ChangeSet. */
 final readonly class RelationLink
 {
 	public function __construct(

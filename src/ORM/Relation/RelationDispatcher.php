@@ -30,13 +30,13 @@ final class RelationDispatcher
 		array $ownerKeyValues,
 		SelectQuery $query,
 		?Record $owner,
-		RecordStore $memory,
+		RecordStore $recordStore,
 	): array {
-		return $memory->atomic(static fn () => $query->fetchRelationByKey(
+		return $recordStore->atomic(static fn () => $query->fetchRelationByKey(
 			$relation->getName(),
 			$ownerKeyValues,
 			$owner?->getKey(),
-			$memory,
+			$recordStore,
 		));
 	}
 
@@ -44,7 +44,7 @@ final class RelationDispatcher
 	public static function navigate(
 		RelationInterface $relation,
 		Record $owner,
-		RecordIndexInterface $memory,
+		RecordIndexInterface $recordStore,
 		ServiceResolverInterface $services,
 	): array {
 		$loader = LoaderResolver::loaderClass($relation);
@@ -54,18 +54,18 @@ final class RelationDispatcher
 				throw new RuntimeException("Loader for '{$relation->getName()}' must resolve to a record navigator.");
 			}
 
-			return $navigator->navigate($relation, $owner, $memory);
+			return $navigator->navigate($relation, $owner, $recordStore);
 		}
 
 		$links = $loader !== null && is_a($loader, MatchesByKeyInterface::class, true) ? $relation->getRelationPath()->navigationPath() : [];
 
-		return $memory->followPath($owner, $links);
+		return $recordStore->followPath($owner, $links);
 	}
 
 	public static function plan(
 		RelationInterface $relation,
 		RelationMutation $mutation,
-		RecordStore $memory,
+		RecordStore $recordStore,
 		Attempt $attempt,
 		?ServiceResolverInterface $services = null,
 	): void {
@@ -77,6 +77,6 @@ final class RelationDispatcher
 				$relation::class,
 			));
 
-		$planner->plan($relation, $mutation, $memory, $attempt);
+		$planner->plan($relation, $mutation, $recordStore, $attempt);
 	}
 }

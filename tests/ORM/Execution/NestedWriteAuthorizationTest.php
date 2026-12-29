@@ -55,16 +55,16 @@ final class NestedWriteAuthorizationTest extends TestCase
 		[$database, $session, $news] = $this->fixture(withInverse: true);
 		$observed = [];
 		$session->forCollection('images')->on(PlanHook::Plan, static function (ChangeSet $change) use (&$observed): void {
-			foreach ($change->relations() as $link) {
+			foreach ($change->getRelations() as $link) {
 				$observed[] = $link->relation;
 			}
 		});
 		$session->forCollection('images')->on(CommandHook::Enrich, static function (Command $command) use ($news, $extraLink): void {
-			$links = array_values(array_filter($command->observedItems(), static fn ($item) => $item instanceof RelationLink));
+			$links = array_values(array_filter($command->getObservedItems(), static fn ($item) => $item instanceof RelationLink));
 			self::assertCount(1, $links);
 			self::assertSame('news', $links[0]->relation);
 			if ($extraLink) {
-				$child = $command->record();
+				$child = $command->getRecord();
 				self::assertNotNull($child);
 				$extra = ChangeSet::relational($child, Origin::Inferred);
 				$command->realizes($extra->link('news', new Record($news), Origin::Inferred));

@@ -58,7 +58,7 @@ final class NestedArrayWriteTest extends TestCase
 		], $registry->getCollection('users'))->identity(2);
 
 		self::assertTrue($session->flush());
-		self::assertSame(2, $user->key()->getValue());
+		self::assertSame(2, $user->getKey()->getValue());
 		self::assertSame(['text' => 'Nested'], $db->fetchOne("SELECT replies.text FROM replies JOIN notes ON notes.id = replies.note_id WHERE notes.user_id = 2 AND notes.text = 'First'"));
 		self::assertSame(['settings' => '{"theme":"dark"}'], $db->fetchOne('SELECT settings FROM users WHERE id = 2'));
 		self::assertSame(['bio' => 'New'], $db->fetchOne('SELECT bio FROM profiles WHERE user_id = 2'));

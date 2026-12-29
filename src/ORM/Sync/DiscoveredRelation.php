@@ -6,7 +6,7 @@ namespace ON\Data\ORM\Sync;
 
 use ON\Data\Record\Record;
 
-/** @internal Vínculos inferidos para uma relação que ainda não tinha baseline. */
+/** @internal Links inferred for a relation that had no baseline yet. */
 final readonly class DiscoveredRelation
 {
 	/** @param list<Record> $members */

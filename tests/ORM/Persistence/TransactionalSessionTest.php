@@ -89,7 +89,7 @@ final class TransactionalSessionTest extends TestCase
 
 		self::assertFalse($creation->hasKey());
 		self::assertTrue($session->flush());
-		self::assertSame(1, $creation->key()->getValue());
+		self::assertSame(1, $creation->getKey()->getValue());
 
 		$query = $session->query($posts);
 		$projection = $query->select($query->field('title')->as('headline'))
@@ -125,7 +125,7 @@ final class TransactionalSessionTest extends TestCase
 		self::assertSame('Edited', $projection->headline);
 		self::assertTrue($session->flush());
 		self::assertSame(['post_title' => 'Edited'], $database->fetchOne('SELECT post_title FROM app_posts WHERE id = 1'));
-		self::assertTrue($session->lastReconciliation()->isComplete());
+		self::assertTrue($session->getLastReconciliation()->isComplete());
 
 		$changes = $database->fetchOne('SELECT total_changes() AS writes');
 		self::assertTrue($session->flush());
@@ -153,7 +153,7 @@ final class TransactionalSessionTest extends TestCase
 		self::assertTrue($session->flush());
 		self::assertSame(['post_title' => 'Final'], $database->fetchOne('SELECT post_title FROM app_posts'));
 		self::assertSame('Final', $projection->headline);
-		self::assertTrue($session->lastReconciliation()->isComplete());
+		self::assertTrue($session->getLastReconciliation()->isComplete());
 		self::assertTrue($session->flush());
 		self::assertSame(1, $enrichments);
 	}
@@ -200,7 +200,7 @@ final class TransactionalSessionTest extends TestCase
 			self::assertTrue($failure->reconciled);
 		}
 
-		self::assertSame(1, $creation->key()->getValue());
+		self::assertSame(1, $creation->getKey()->getValue());
 		self::assertTrue($session->flush());
 		self::assertSame([['post_title' => 'Draft']], $database->fetchAll('SELECT post_title FROM app_posts'));
 	}
@@ -243,27 +243,27 @@ final class TransactionalSessionTest extends TestCase
 		$session->relation($post, 'tags')->attach($tag);
 		$session->relation($tag, 'posts')->attach($post);
 		self::assertTrue($session->flush());
-		self::assertSame(['author_id' => $user->key()->getValue()], $database->fetchOne('SELECT author_id FROM posts'));
+		self::assertSame(['author_id' => $user->getKey()->getValue()], $database->fetchOne('SELECT author_id FROM posts'));
 		self::assertSame(
-			['post_id' => $post->key()->getValue(), 'tag_id' => $tag->key()->getValue()],
+			['post_id' => $post->getKey()->getValue(), 'tag_id' => $tag->getKey()->getValue()],
 			$database->fetchOne('SELECT post_id, tag_id FROM post_tags'),
 		);
 
 		$collection = $registry->getCollection('posts');
-		$tagRecords = $session->loadRelation($collection->getRelation('tags'), [$post->key()->getValue()]);
+		$tagRecords = $session->loadRelation($collection->getRelation('tags'), [$post->getKey()->getValue()]);
 		self::assertCount(1, $tagRecords);
-		self::assertSame($tag->key()->getValues(), $tagRecords[0]->getKey()->getValues());
+		self::assertSame($tag->getKey()->getValues(), $tagRecords[0]->getKey()->getValues());
 
 		$otherUser = $session->create(['name' => 'Grace'], $registry->getCollection('users'));
 		$session->relation($post, 'writer')->set($otherUser);
 		self::assertTrue($session->flush());
-		self::assertSame(['author_id' => $otherUser->key()->getValue()], $database->fetchOne('SELECT author_id FROM posts'));
+		self::assertSame(['author_id' => $otherUser->getKey()->getValue()], $database->fetchOne('SELECT author_id FROM posts'));
 
 		$otherTag = $session->create(['label' => 'Other'], $registry->getCollection('tags'));
 		self::assertTrue($session->flush());
-		$postId = $post->key()->getValue();
-		$oldTagId = $tag->key()->getValue();
-		$otherTagId = $otherTag->key()->getValue();
+		$postId = $post->getKey()->getValue();
+		$oldTagId = $tag->getKey()->getValue();
+		$otherTagId = $otherTag->getKey()->getValue();
 		$session->relation($post, 'tags')->detach($tag);
 		$database->sql('UPDATE post_tags SET tag_id = ? WHERE post_id = ? AND tag_id = ?', [$otherTagId, $postId, $oldTagId]);
 

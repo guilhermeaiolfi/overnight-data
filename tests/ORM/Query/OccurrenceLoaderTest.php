@@ -53,7 +53,7 @@ final class OccurrenceLoaderTest extends TestCase
 		self::assertSame(['PHP', 'PHP'], array_column($first->tags, 'name'));
 		self::assertSame('Ada', $second->tags[0]->creator->name);
 		self::assertSame([], $empty->tags);
-		self::assertSame(12, $session->representations->trackedOf($first->tags[0])->occurrence->get('id'));
+		self::assertSame(12, $session->representations->getTracked($first->tags[0])->occurrence->get('id'));
 	}
 
 	public function testPrivateDestinationJoinLeavesPublicConditionsAndOrderOnItemStatement(): void
@@ -77,9 +77,9 @@ final class OccurrenceLoaderTest extends TestCase
 		self::assertSame('Ada', $two->firstTag->creator->name);
 		self::assertSame(1, $one->firstTag->position);
 		self::assertSame(3, $two->firstTag->position);
-		$first = $session->representations->trackedOf($one->firstTag);
-		$second = $session->representations->trackedOf($two->firstTag);
-		self::assertSame($first->rootRecord(), $second->rootRecord());
+		$first = $session->representations->getTracked($one->firstTag);
+		$second = $session->representations->getTracked($two->firstTag);
+		self::assertSame($first->getRootRecord(), $second->getRootRecord());
 		self::assertSame(11, $first->occurrence->get('id'));
 		self::assertSame(13, $second->occurrence->get('id'));
 
@@ -146,7 +146,7 @@ final class OccurrenceLoaderTest extends TestCase
 			self::assertStringContainsString($message, $error->getMessage());
 		}
 		foreach (['posts', 'tags', 'links'] as $name) {
-			self::assertSame([], $session->recordStore->collection($posts->getCollection()->getRegistry()->getCollection($name))->getAll());
+			self::assertSame([], $session->recordStore->getRecords($posts->getCollection()->getRegistry()->getCollection($name))->getAll());
 		}
 	}
 

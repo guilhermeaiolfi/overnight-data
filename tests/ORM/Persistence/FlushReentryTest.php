@@ -166,7 +166,7 @@ final class FlushReentryTest extends TestCase
 		$posts = $registry->getCollection('posts');
 		$creation = $session->create(['title' => 'committed'], $posts);
 		$session->on(ReportHook::BeforeReconciliation, static function () use ($creation): void {
-			$creation->internalRecord()->confirmKey($creation->internalRecord()->collection->getKey(2));
+			$creation->getInternalRecord()->confirmKey($creation->getInternalRecord()->collection->getKey(2));
 		});
 		$rejection = null;
 		$session->on(FailureHook::Failed, static function () use ($session, &$rejection): void {

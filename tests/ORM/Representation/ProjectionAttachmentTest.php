@@ -9,6 +9,7 @@ use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Definitions;
 use ON\Data\ORM\Persistence\Session;
+use ON\Data\Record\RecordSlice;
 use ON\Data\Record\RelationCoverage;
 use ON\Data\Schema\Computed;
 use ON\Data\Schema\ObjectSelection;
@@ -49,7 +50,7 @@ final class ProjectionAttachmentTest extends TestCase
 		};
 
 		self::assertTrue($session->flush());
-		$record = $session->representations->recordOf($dto);
+		$record = $session->representations->getRecord($dto);
 		self::assertNotNull($record);
 		self::assertSame($session->recordStore->find($items->getKey($id)), $record);
 
@@ -74,7 +75,7 @@ final class ProjectionAttachmentTest extends TestCase
 
 		// Sparse edit on a grouped path persists and reconciles into another tracked projection.
 		$sibling = $query->to(stdClass::class)->writable($session)->fetchOne($id);
-		self::assertSame($record, $session->representations->recordOf($sibling));
+		self::assertSame($record, $session->representations->getRecord($sibling));
 
 		$dto->details->code = 'B2';
 		self::assertTrue($session->flush());
@@ -122,7 +123,7 @@ final class ProjectionAttachmentTest extends TestCase
 			self::assertSame('abort manual load', $error->getMessage());
 		}
 
-		self::assertNull($session->representations->trackedOf($aborted));
+		self::assertNull($session->representations->getTracked($aborted));
 		self::assertNull($record->context($aborted));
 		self::assertSame('EditedBeforeLoad', $record->get('details.code', $dto));
 	}
@@ -141,7 +142,7 @@ final class ProjectionAttachmentTest extends TestCase
 		}
 
 		self::assertNull($session->recordStore->find($items->getKey(1)));
-		self::assertNull($session->representations->trackedOf($dto));
+		self::assertNull($session->representations->getTracked($dto));
 	}
 
 	public function testHiddenKeyQueryCannotBeReassignedByManualLoad(): void
@@ -160,7 +161,7 @@ final class ProjectionAttachmentTest extends TestCase
 		$session = new Session($db, $registry);
 		$dto = $session->query($usersCol)->select('name')->to(stdClass::class)->writable($session)->fetchOne(1);
 		$original = $session->recordStore->find($usersCol->getKey(1));
-		self::assertSame($original, $session->representations->recordOf($dto));
+		self::assertSame($original, $session->representations->getRecord($dto));
 		self::assertSame('John', $original->get('name', $dto));
 
 		try {
@@ -170,7 +171,7 @@ final class ProjectionAttachmentTest extends TestCase
 			self::assertStringContainsString('cannot be reassigned', $error->getMessage());
 		}
 
-		self::assertSame($original, $session->representations->recordOf($dto));
+		self::assertSame($original, $session->representations->getRecord($dto));
 		self::assertSame('John', $original->get('name', $dto));
 		self::assertNull($session->recordStore->find($usersCol->getKey(2)));
 		self::assertTrue($session->flush());
@@ -188,7 +189,7 @@ final class ProjectionAttachmentTest extends TestCase
 
 		$first = $session->load($items, ['id' => 1, 'title' => 'Alpha', 'code' => 'A1']);
 		$second = $session->load($items, ['id' => 2, 'title' => 'Beta', 'code' => 'B1']);
-		$session->recordStore->markCoverage($items, ['code'], ['B1'], RelationCoverage::Full);
+		$session->recordStore->markCoverage(RecordSlice::fromMap($items, ['code' => 'B1']), RelationCoverage::Full);
 
 		$dto = (object) ['title' => 'Alpha'];
 		$session->load($items, ['id' => 1, 'title' => 'Alpha'], $dto, $schema);
@@ -199,12 +200,12 @@ final class ProjectionAttachmentTest extends TestCase
 		} catch (LogicException) {
 		}
 
-		self::assertSame($first, $session->representations->recordOf($dto));
+		self::assertSame($first, $session->representations->getRecord($dto));
 		self::assertSame('Beta', $second->get('title'));
 		self::assertSame('B1', $second->get('code'));
-		self::assertSame([$second], $session->recordStore->collection($items)->where('code', 'B1')->getAll());
-		self::assertSame(RelationCoverage::Full, $session->recordStore->collection($items)->where('code', 'B1')->getCoverage());
-		self::assertSame([], $session->recordStore->collection($items)->where('code', 'B2')->getAll());
+		self::assertSame([$second], $session->recordStore->getRecords(RecordSlice::fromMap($items, ['code' => 'B1']))->getAll());
+		self::assertSame(RelationCoverage::Full, $session->recordStore->getCoverage(RecordSlice::fromMap($items, ['code' => 'B1'])));
+		self::assertSame([], $session->recordStore->getRecords(RecordSlice::fromMap($items, ['code' => 'B2']))->getAll());
 	}
 
 	public function testRejectedCompositeAndCrossCollectionReassignmentInLoadAndAdopt(): void
@@ -238,7 +239,7 @@ final class ProjectionAttachmentTest extends TestCase
 		} catch (LogicException) {
 		}
 		self::assertNull($session->recordStore->find($itemsCol->getKey(['tenant' => 2, 'id' => 10])));
-		self::assertSame($compositeRecord, $session->representations->recordOf($compositeDto));
+		self::assertSame($compositeRecord, $session->representations->getRecord($compositeDto));
 
 		try {
 			$session->adopt((object) ['tenant' => 1, 'id' => 10, 'title' => 'A'], $compositeSchema);
@@ -246,7 +247,7 @@ final class ProjectionAttachmentTest extends TestCase
 			self::fail('Expected composite adopt reassignment to fail.');
 		} catch (InvalidArgumentException) {
 		}
-		self::assertSame($compositeRecord, $session->representations->recordOf($compositeDto));
+		self::assertSame($compositeRecord, $session->representations->getRecord($compositeDto));
 
 		$simpleDto = (object) ['id' => 1, 'title' => 'S'];
 		$simpleRecord = $session->load($simpleCol, ['id' => 1, 'title' => 'S'], $simpleDto);
@@ -258,14 +259,14 @@ final class ProjectionAttachmentTest extends TestCase
 		} catch (LogicException) {
 		}
 		self::assertNull($session->recordStore->find($otherCol->getKey(1)));
-		self::assertSame($simpleRecord, $session->representations->recordOf($simpleDto));
+		self::assertSame($simpleRecord, $session->representations->getRecord($simpleDto));
 
 		try {
 			$session->adopt($simpleDto, $otherSchema, 1);
 			self::fail('Expected cross-collection adopt reassignment to fail.');
 		} catch (InvalidArgumentException) {
 		}
-		self::assertSame($simpleRecord, $session->representations->recordOf($simpleDto));
+		self::assertSame($simpleRecord, $session->representations->getRecord($simpleDto));
 	}
 
 	public function testPostIngestionAttachmentFailureRollsBackAndAllowsRetry(): void
@@ -306,7 +307,7 @@ final class ProjectionAttachmentTest extends TestCase
 		}
 
 		self::assertNull($session->recordStore->find($items->getKey(1)));
-		self::assertNull($session->representations->trackedOf($dto));
+		self::assertNull($session->representations->getTracked($dto));
 
 		$record = $session->load($items, ['id' => 1, 'title' => 'Alpha'], $dto, $schema);
 		self::assertSame($record, $session->recordStore->find($items->getKey(1)));
@@ -331,8 +332,8 @@ final class ProjectionAttachmentTest extends TestCase
 			self::fail('Expected reassignment of shared DTO to fail.');
 		} catch (LogicException) {
 		}
-		self::assertSame($rec1, $session->representations->recordOf($firstDto));
-		self::assertSame($rec1, $session->representations->recordOf($secondDto));
+		self::assertSame($rec1, $session->representations->getRecord($firstDto));
+		self::assertSame($rec1, $session->representations->getRecord($secondDto));
 
 		$firstDto->title = 'Updated';
 		self::assertTrue($session->flush());
@@ -341,7 +342,7 @@ final class ProjectionAttachmentTest extends TestCase
 		$created = (object) ['id' => 2, 'title' => 'Created'];
 		$session->create($created, $schema);
 		self::assertTrue($session->flush());
-		$createdRecord = $session->representations->recordOf($created);
+		$createdRecord = $session->representations->getRecord($created);
 		self::assertNotNull($createdRecord);
 
 		try {
@@ -355,7 +356,7 @@ final class ProjectionAttachmentTest extends TestCase
 			self::fail('Expected created DTO reassignment via adopt() to fail.');
 		} catch (InvalidArgumentException) {
 		}
-		self::assertSame($createdRecord, $session->representations->recordOf($created));
+		self::assertSame($createdRecord, $session->representations->getRecord($created));
 		self::assertSame(2, $createdRecord->getKey()?->getValue());
 	}
 

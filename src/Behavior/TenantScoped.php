@@ -151,12 +151,12 @@ final class TenantScoped extends Behavior implements WriteBehaviorInterface
 
 			// Execution order can differ from enrichment order. An individual DELETE
 			// already targets one exact key, including keys generated in this flush.
-			if ($command->kind === ChangeOperation::Delete && ($record = $command->record()) !== null) {
+			if ($command->kind === ChangeOperation::Delete && ($record = $command->getRecord()) !== null) {
 				$prepared[$command] = $before->provisionalKey($record)?->getValues() ?? [];
 			}
 
 			$tenant = $this->tenant($user);
-			$submitted = array_intersect_key($command->authorizedValues(), [$tenantColumn => true]);
+			$submitted = array_intersect_key($command->getAuthorizedValues(), [$tenantColumn => true]);
 			foreach ([...$submitted, ...$this->tenantValues($command, $tenantColumn)] as $incoming) {
 				if ($incoming instanceof ValueRef) {
 					$field = $incoming->getFieldName();
@@ -180,13 +180,13 @@ final class TenantScoped extends Behavior implements WriteBehaviorInterface
 			/** @var Outcome $outcome */
 			foreach (array_reverse($outcomes) as $outcome) {
 				$command = $outcome->command;
-				if ($command->collection() !== $collection || ! $outcome->applied()) {
+				if ($command->getCollection() !== $collection || ! $outcome->applied()) {
 					continue;
 				}
 				if ($command->kind === ChangeOperation::Delete && $key === []) {
 					continue;
 				}
-				if ($command->kind === ChangeOperation::Update && $command->record() === null) {
+				if ($command->kind === ChangeOperation::Update && $command->getRecord() === null) {
 					$readback = WriteReadback::forBulkUpdate($runtime->database());
 				}
 				$rows = $outcome->rows;

@@ -23,7 +23,7 @@ use function sprintf;
 
 final readonly class BelongsToPlanner implements RelationPlannerInterface
 {
-	public function plan(RelationInterface $relation, RelationMutation $mutation, RecordStore $memory, Attempt $attempt): void
+	public function plan(RelationInterface $relation, RelationMutation $mutation, RecordStore $recordStore, Attempt $attempt): void
 	{
 		if (! $relation instanceof BelongsToRelation) {
 			throw new RuntimeException('BelongsToPlanner requires BelongsToRelation.');
@@ -41,8 +41,8 @@ final readonly class BelongsToPlanner implements RelationPlannerInterface
 						$relation->getName(),
 					));
 				}
-				// clear() em BelongsTo: zera colunas FK usando a chave do dono mesmo sem autor carregado.
-				// Se o vínculo atual é conhecido em memória, preserva guard com o valor conhecido.
+				// clear() on BelongsTo: null FK columns using the owner key even without a loaded parent.
+				// When the current link is known in RecordStore, preserve a guard on the known value.
 				$child = $mutation->owner;
 				$cs = ChangeSet::update($child)
 					->set(array_fill_keys(array_keys($fk), null))

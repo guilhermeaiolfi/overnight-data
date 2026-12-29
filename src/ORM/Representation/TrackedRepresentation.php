@@ -17,11 +17,11 @@ use RuntimeException;
 use function spl_object_id;
 
 /**
- * Estado por representação (DTO) rastreada:
- * - RepresentationSchema obrigatório e compartilhado pela projeção (memoriza getSources());
- * - Mapa leve de Record canônico por origem ($recordsBySourceKey, relativo ao item iterado);
- * - Baselines próprios por caminho, cobertura relacional própria e flag ignored.
- * Zero fieldBindings duplicados por DTO, zero $record raiz redundante.
+ * Per-DTO tracked representation state:
+ * - Required RepresentationSchema shared by the projection (memoizes getSources());
+ * - Lightweight map of canonical Record by source ($recordsBySourceKey, relative to the iterated item);
+ * - Per-path baselines, per-relation coverage, and ignored flag.
+ * No duplicated fieldBindings per DTO and no redundant root $record.
  */
 final class TrackedRepresentation
 {
@@ -115,18 +115,18 @@ final class TrackedRepresentation
 		return $resolved->member->isHidden() ? null : $resolved->member;
 	}
 
-	public function rootRecord(): Record
+	public function getRootRecord(): Record
 	{
 		return $this->recordsBySourceKey[$this->schema->getRepresentedSourceKey()]
 			?? throw new LogicException("TrackedRepresentation for '{$this->schema->getCollectionName()}' has no root record.");
 	}
 
-	public function recordForField(FieldNode $field): ?Record
+	public function getRecordForField(FieldNode $field): ?Record
 	{
-		return $this->recordForSourceKey($field->getSourcePathKey());
+		return $this->getRecordForSourceKey($field->getSourcePathKey());
 	}
 
-	public function recordForSourceKey(string|int $sourceKey): ?Record
+	public function getRecordForSourceKey(string|int $sourceKey): ?Record
 	{
 		return $this->recordsBySourceKey[$sourceKey] ?? null;
 	}

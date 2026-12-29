@@ -33,6 +33,7 @@ use ON\Data\ORM\Write\RelationLink;
 use ON\Data\ORM\Write\RelationReplace;
 use ON\Data\Record\KeyTuple;
 use ON\Data\Record\Record;
+use ON\Data\Record\RecordSlice;
 use ON\Data\Record\RecordStore;
 use ON\Data\Record\RelationCoverage;
 use ON\Data\Record\ValueRef;
@@ -44,15 +45,15 @@ use function sprintf;
 use function usort;
 
 /**
- * Memória descartável de uma tentativa de flush(). Tudo aqui é descartado em rollback
- * sem contaminar o estado durável da Session.
+ * Disposable state for a single flush() attempt. Everything here is discarded on rollback
+ * without tainting durable Session state.
  *
- * Responsabilidades mínimas (100% agnóstica a tipos de relação — sem M2M, FK ou junção):
- * - Instante fixo por tentativa: now().
- * - Cooperação de hooks no ponto atual: isStalled() e reportProgress().
- * - Planejamento local: primaryCommandFor() consulta o comando primário e addCommand() registra novos comandos.
- * - Agendamento de trabalho adicional em ExecutionHook::After: schedule(ChangeSet) (congela ao agendar).
- * - Estado provisório e reflexos inversos derivados da execução da tentativa.
+ * Minimal responsibilities (relation-agnostic — no M2M, FK, or join knowledge):
+ * - Fixed instant per attempt: getNow().
+ * - Cooperative hook control at the current point: isStalled() and reportProgress().
+ * - Local planning: primaryCommandFor() inspects the primary command and addCommand() registers new ones.
+ * - Scheduling additional work in ExecutionHook::After: schedule(ChangeSet) (freezes on schedule).
+ * - Provisional state and inverse observations derived while executing the attempt.
  */
 final class Attempt
 {
@@ -69,7 +70,7 @@ final class Attempt
 
 	private ?RecordStore $references = null;
 
-	/** @var array<int, int> CREATEs por identidade de Record na rodada aberta. */
+	/** @var array<int, int> CREATEs per Record identity in the open round. */
 	private array $pendingCreates = [];
 
 	/** @var list<Command> */
@@ -82,7 +83,7 @@ final class Attempt
 	/** @var list<Outcome> */
 	private array $outcomes = [];
 
-	/** @var array<int, array{Record, string, Record}> Vínculos removidos por comando. */
+	/** @var array<int, array{Record, string, Record}> Links removed per command. */
 	private array $unlinkCommands = [];
 
 	/** @var array<int, array<string, array<int, Command>>> */
@@ -102,7 +103,7 @@ final class Attempt
 		return $command !== null && ! $command->isFrozen() ? $command : null;
 	}
 
-	/** @return array<int, array<string, array<int, true>>> Usado na reconciliação após commit. */
+	/** @return array<int, array<string, array<int, true>>> Used during post-commit reconciliation. */
 	public function appliedUnlinks(): array
 	{
 		$removed = [];
@@ -120,10 +121,10 @@ final class Attempt
 	/** @var list<array{collection: CollectionInterface, columns: list<string>, values: list<mixed>, coverage: RelationCoverage}> */
 	private array $coverageOnCommit = [];
 
-	/** @var array<int, bool> ChangeSet object IDs que já tiveram estratégia substituída */
+	/** @var array<int, bool> ChangeSet object IDs whose strategy has already been replaced. */
 	private array $replacedStrategies = [];
 
-	/** @var array<string, bool> coleções participantes desta tentativa */
+	/** @var array<string, bool> Collections participating in this attempt. */
 	private array $participatingCollections = [];
 
 	private bool $stalled = false;
@@ -170,14 +171,14 @@ final class Attempt
 			?? throw new LogicException('A session is required to verify current relationship ownership.');
 	}
 
-	/** @internal Obtém uma referência por chave sem publicá-la na sessão. */
+	/** @internal Obtain a reference by key without publishing it into the session. */
 	public function reference(Key $key): Record
 	{
 		return ($this->references ??= new RecordStore())->identify($key);
 	}
 
 	/**
-	 * Registra marcação de cobertura para ser publicada na RecordStore somente após COMMIT.
+	 * Record a coverage mark to publish into RecordStore only after COMMIT.
 	 *
 	 * @param list<string> $columns
 	 * @param list<mixed> $values
@@ -206,8 +207,8 @@ final class Attempt
 	}
 
 	/**
-	 * Agenda INSERT de um Record (ou reaproveita Record gerenciado/pendente quando uma uniqueKey declarada casa,
-	 * inclusive via ValueRef::equals()). Nunca funde quando nenhuma uniqueKey declarada casa.
+	 * Schedule an INSERT for a Record (or reuse a managed/pending Record when a declared unique key matches,
+	 * including via ValueRef::equals()). Never merges when no declared unique key matches.
 	 *
 	 * @param array<string, mixed> $values
 	 * @param list<array{0: string, 1: mixed}> $agreements
@@ -256,7 +257,7 @@ final class Attempt
 				continue;
 			}
 			$existing = $this->findProvisionalInsert($collection, $uk, $tuple)
-				?? $this->recordStore?->collection($collection)->where(array_combine($uk, $tuple))->first();
+				?? $this->recordStore?->find(new RecordSlice($collection, $uk, $tuple));
 			if ($existing === null) {
 				continue;
 			}
@@ -279,7 +280,7 @@ final class Attempt
 			$this->coalescePendingCreate($collection, $pending, $values, $agreements);
 
 			/** @var Record $pendingRecord */
-			$pendingRecord = $pending->record();
+			$pendingRecord = $pending->getRecord();
 
 			return [$pendingRecord, $pending];
 		}
@@ -312,10 +313,10 @@ final class Attempt
 		}
 
 		foreach ($this->commands as $pending) {
-			if ($pending->isFrozen() || $pending->kind !== ChangeOperation::Create || $pending->record() === null || $pending->collection() !== $collection) {
+			if ($pending->isFrozen() || $pending->kind !== ChangeOperation::Create || $pending->getRecord() === null || $pending->getCollection() !== $collection) {
 				continue;
 			}
-			if ($this->matchesAnyUniqueKey($uniqueKeys, $pending->values->all(), $values)) {
+			if ($this->matchesAnyUniqueKey($uniqueKeys, $pending->values->getAll(), $values)) {
 				return $pending;
 			}
 		}
@@ -342,7 +343,7 @@ final class Attempt
 		// Preserve concrete values, even for self-references.
 		foreach ($values as $field => $val) {
 			if ($pending->values->has($field)) {
-				if ($pending->values->originOf($field) === Origin::User) {
+				if ($pending->values->getOrigin($field) === Origin::User) {
 					continue;
 				}
 				$val = $pending->values->get($field);
@@ -359,9 +360,9 @@ final class Attempt
 	{
 		foreach (array_reverse($this->outcomes) as $outcome) {
 			$command = $outcome->command;
-			$record = $command->record();
+			$record = $command->getRecord();
 			if (! $outcome->applied() || $command->kind !== ChangeOperation::Create || $record === null
-				|| $command->collection() !== $collection || $this->isProvisionallyDeleted($record)) {
+				|| $command->getCollection() !== $collection || $this->isProvisionallyDeleted($record)) {
 				continue;
 			}
 			$values = [];
@@ -389,8 +390,8 @@ final class Attempt
 	}
 
 	/**
-	 * Substitui o Command primário gerado para $source (ex.: SoftDeletes traduzindo Delete -> Update).
-	 * Estratégias concorrentes incompatíveis sobre o mesmo ChangeSet falham explicitamente.
+	 * Replace the primary Command generated for $source (e.g. SoftDeletes translating Delete -> Update).
+	 * Conflicting strategies for the same ChangeSet fail explicitly.
 	 */
 	public function replacePrimaryCommand(ChangeSet $source, Command $replacement): void
 	{
@@ -399,7 +400,7 @@ final class Attempt
 		$srcOid = spl_object_id($source);
 		if (isset($this->replacedStrategies[$srcOid])) {
 			throw new LogicException(
-				"Conflicting planning strategies for ChangeSet on '{$source->collection()->getName()}'.",
+				"Conflicting planning strategies for ChangeSet on '{$source->getCollection()->getName()}'.",
 			);
 		}
 		if ($replacement->permission !== $source->permission
@@ -410,12 +411,12 @@ final class Attempt
 		if ($source->operation !== null && $replacement->logicalOperation !== $source->operation) {
 			throw new LogicException(sprintf(
 				"Replacement Command on '%s' must preserve logical operation '%s' (got '%s').",
-				$source->collection()->getName(),
+				$source->getCollection()->getName(),
 				$source->operation->value,
 				$replacement->logicalOperation->value,
 			));
 		}
-		if ($replacement->target === $source->target && $replacement->collection() === $source->collection()) {
+		if ($replacement->target === $source->target && $replacement->getCollection() === $source->getCollection()) {
 			$replacement->inheritAuthorizedValuesFrom($source);
 		}
 
@@ -442,16 +443,16 @@ final class Attempt
 			$this->planningPrimary = $replacement;
 		}
 
-		$rec = $replacement->record();
+		$rec = $replacement->getRecord();
 		if ($rec !== null) {
 			$this->primaryCommands[spl_object_id($rec)] = $replacement;
 		}
-		$this->participate($replacement->collection());
+		$this->participate($replacement->getCollection());
 		$this->replacedStrategies[$srcOid] = true;
 		$this->progressVersion++;
 	}
 
-	public function now(): DateTimeImmutable
+	public function getNow(): DateTimeImmutable
 	{
 		return $this->now;
 	}
@@ -461,28 +462,28 @@ final class Attempt
 		return $this->stalled;
 	}
 
-	/** Sinaliza progresso fora do estado gerenciado quando necessário (ex.: efeito externo concluído). */
+	/** Signal progress outside managed state when needed (e.g. external effect completed). */
 	public function reportProgress(): void
 	{
 		$this->progressVersion++;
 	}
 
-	/** @internal Usado pelo orquestrador para detectar progresso no ponto atual. */
+	/** @internal Used by the dispatcher to detect progress at the current hook point. */
 	public function progressVersion(): int
 	{
 		return $this->progressVersion;
 	}
 
-	/** @internal Usado pelo orquestrador ao abrir rodada final de impasse. */
+	/** @internal Used by the dispatcher when opening the final stalled round. */
 	public function markStalled(bool $stalled): void
 	{
 		$this->stalled = $stalled;
 	}
 
-	/** Devolve o Command primário de $record nesta tentativa se existir. */
+	/** Return the primary Command for $record in this attempt, if any. */
 	public function primaryCommandFor(Record $record): ?Command
 	{
-		if ($this->planningPrimary?->record() === $record) {
+		if ($this->planningPrimary?->getRecord() === $record) {
 			return $this->planningPrimary;
 		}
 
@@ -495,7 +496,7 @@ final class Attempt
 		if ($command->kind !== ChangeOperation::Create) {
 			return false;
 		}
-		foreach ($command->realizedItems() as $item) {
+		foreach ($command->getRealizedItems() as $item) {
 			if ($item instanceof RelationReplace && $item->submissionPhase !== null) {
 				return false;
 			}
@@ -504,14 +505,14 @@ final class Attempt
 		return true;
 	}
 
-	/** Adiciona um comando independente ou derivado à tentativa (sem substituir o primário). */
+	/** Add an independent or derived command to the attempt (without replacing the primary command). */
 	public function addCommand(Command $command): void
 	{
 		$this->admitCommand($command);
 		$this->commands[] = $command;
 		$this->adjustPendingCreates($command, 1);
-		$this->participate($command->collection());
-		$rec = $command->record();
+		$this->participate($command->getCollection());
+		$rec = $command->getRecord();
 		if ($rec !== null) {
 			$oid = spl_object_id($rec);
 			if (! isset($this->primaryCommands[$oid]) || $this->primaryCommands[$oid]->isFrozen()) {
@@ -522,7 +523,7 @@ final class Attempt
 
 	private function admitCommand(Command $command): void
 	{
-		$this->bindCollection?->__invoke($command->collection());
+		$this->bindCollection?->__invoke($command->getCollection());
 		$this->admitChange($command->source);
 	}
 
@@ -532,8 +533,8 @@ final class Attempt
 			return;
 		}
 
-		($this->bindCollection)($change->collection());
-		foreach ($change->relations() as $relation) {
+		($this->bindCollection)($change->getCollection());
+		foreach ($change->getRelations() as $relation) {
 			$targets = $relation instanceof RelationReplace ? $relation->targets : [$relation->target];
 			foreach ($targets as $target) {
 				($this->bindCollection)($target->collection);
@@ -541,7 +542,7 @@ final class Attempt
 		}
 	}
 
-	/** @internal Inclui CREATEs congelados enquanto a rodada ainda está em preparação. */
+	/** @internal Includes frozen CREATEs while the round is still being prepared. */
 	public function hasPendingCreate(Record $record): bool
 	{
 		return ($this->pendingCreates[spl_object_id($record)] ?? 0) > 0;
@@ -549,20 +550,20 @@ final class Attempt
 
 	private function adjustPendingCreates(Command $command, int $delta): void
 	{
-		if ($command->kind === ChangeOperation::Create && ($record = $command->record()) !== null) {
+		if ($command->kind === ChangeOperation::Create && ($record = $command->getRecord()) !== null) {
 			$id = spl_object_id($record);
 			$this->pendingCreates[$id] = ($this->pendingCreates[$id] ?? 0) + $delta;
 		}
 	}
 
 	/** @return list<Command> */
-	public function commands(): array
+	public function getCommands(): array
 	{
 		return $this->commands;
 	}
 
 	/**
-	 * @internal Enrich prepara os comandos já registrados pelo planejamento.
+	 * @internal Prepare commands already registered during planning.
 	 * @param Closure(Command): void $prepare
 	 * @return list<Command>
 	 */
@@ -571,8 +572,8 @@ final class Attempt
 		$batch = array_slice($this->commands, $this->nextCommand);
 		foreach ($batch as $command) {
 			$prepare($command);
-			foreach ($command->dependencies() as $dependency) {
-				$this->bindCollection?->__invoke($dependency->collection());
+			foreach ($command->getDependencies() as $dependency) {
+				$this->bindCollection?->__invoke($dependency->getCollection());
 			}
 		}
 		$this->nextCommand = count($this->commands);
@@ -582,13 +583,12 @@ final class Attempt
 	}
 
 	/**
-	 * Orquestra planejamento local 100% stateless: cria comandos primários, despacha
-	 * PlanHook::Plan (se houver HookRegistry) e despacha alterações relacionais
-	 * (unlinks -> links -> replaces) para o Planner da RelationInterface real do master.
-	 * Zero clone, zero inverses(), zero conhecimento de FK/M2M.
+	 * Orchestrate stateless local planning: build primary commands, dispatch
+	 * PlanHook::Plan (when a HookRegistry is present), and dispatch relation changes
+	 * (unlinks -> links -> replaces) to the planner configured on the relation.
 	 *
 	 * @param list<ChangeSet> $changeSets
-	 * @return list<Command> Comandos produzidos nesta rodada de planejamento.
+	 * @return list<Command> Commands produced in this planning round.
 	 */
 	public function plan(
 		array $changeSets,
@@ -603,7 +603,7 @@ final class Attempt
 		foreach ($changeSets as $change) {
 			$this->admitChange($change);
 			$change->freeze();
-			$this->participate($change->collection());
+			$this->participate($change->getCollection());
 			$cmd = null;
 			if ($change->operation !== null) {
 				$cmd = Command::fromChangeSet($change);
@@ -612,10 +612,10 @@ final class Attempt
 				$this->addCommand($cmd);
 			}
 			if ($hooks !== null) {
-				$handlers = $hooks->handlersFor(PlanHook::Plan, $change->collection()->getName());
-				$record = $change->record();
+				$handlers = $hooks->handlersFor(PlanHook::Plan, $change->getCollection()->getName());
+				$record = $change->getRecord();
 				$primary = $record === null ? null : $this->primaryCommandFor($record);
-				if ($primary !== null && $cmd !== null && $primary->source->submissionPhase() !== $change->submissionPhase()) {
+				if ($primary !== null && $cmd !== null && $primary->source->getSubmissionPhase() !== $change->getSubmissionPhase()) {
 					$this->planningPrimary = $cmd;
 				}
 
@@ -627,16 +627,16 @@ final class Attempt
 			}
 		}
 
-		$memory = $this->recordStore ?? new RecordStore();
+		$recordStore = $this->recordStore ?? new RecordStore();
 
 		$replacements = [];
 		foreach (['unlink', 'link', 'replace'] as $phase) {
 			foreach ($changeSets as $change) {
-				$owner = $change->record();
+				$owner = $change->getRecord();
 				if ($owner === null) {
 					continue;
 				}
-				foreach ($change->relations() as $delta) {
+				foreach ($change->getRelations() as $delta) {
 					$matches = match ($phase) {
 						'unlink' => $delta instanceof RelationLink && $delta->action === 'unlink',
 						'link' => $delta instanceof RelationLink && $delta->action === 'link',
@@ -661,7 +661,7 @@ final class Attempt
 						$replacements[] = [$rel, $mutation, $delta->submissionPhase];
 					} else {
 						$this->plannedRelations[] = [$rel, $mutation];
-						RelationDispatcher::plan($rel, $mutation, $memory, $this, $services);
+						RelationDispatcher::plan($rel, $mutation, $recordStore, $this, $services);
 					}
 				}
 			}
@@ -670,15 +670,15 @@ final class Attempt
 		usort($replacements, static fn (array $a, array $b): int => $a[2] <=> $b[2]);
 		foreach ($replacements as [$relation, $mutation]) {
 			$this->plannedRelations[] = [$relation, $mutation];
-			RelationDispatcher::plan($relation, $mutation, $memory, $this, $services);
+			RelationDispatcher::plan($relation, $mutation, $recordStore, $this, $services);
 		}
 
 		$roundEnd = count($this->commands);
 		$replacementCount = count($this->replacedStrategies);
 		$round = array_slice($this->commands, $roundStart);
-		KnownInverses::observe($changeSets, $round, $memory, $this, $hooks);
+		KnownInverses::observe($changeSets, $round, $recordStore, $this, $hooks);
 
-		// Hooks da inversa podem acrescentar ou substituir comandos.
+		// Inverse hooks may append or replace commands.
 		if (count($this->commands) !== $roundEnd || count($this->replacedStrategies) !== $replacementCount) {
 			return array_slice($this->commands, $roundStart);
 		}
@@ -698,20 +698,20 @@ final class Attempt
 	}
 
 	/**
-	 * Agenda um novo ChangeSet imutável durante ExecutionHook::After (mesma transação, sem flush recursivo).
-	 * Congela imediatamente o ChangeSet e todas as suas coleções internas.
+	 * Schedule a new immutable ChangeSet during ExecutionHook::After (same transaction, no recursive flush).
+	 * Immediately freezes the ChangeSet and all of its internal collections.
 	 */
 	public function schedule(ChangeSet $changeSet): void
 	{
 		$this->admitChange($changeSet);
 		$changeSet->freeze();
-		$this->participate($changeSet->collection());
+		$this->participate($changeSet->getCollection());
 		$this->scheduled[] = $changeSet;
 		$this->progressVersion++;
 	}
 
 	/**
-	 * @internal Drena os ChangeSets agendados em ExecutionHook::After para execução na mesma transação.
+	 * @internal Drain ChangeSets scheduled in ExecutionHook::After for execution in the same transaction.
 	 * @return list<ChangeSet>
 	 */
 	public function drainScheduled(): array
@@ -731,7 +731,7 @@ final class Attempt
 		$this->readObservedField = $reader;
 	}
 
-	/** @internal Registra um Outcome provisório na ordem exata de execução. */
+	/** @internal Record a provisional Outcome in exact execution order. */
 	public function recordOutcome(Outcome $outcome): void
 	{
 		$this->outcomes[] = $outcome;
@@ -739,14 +739,14 @@ final class Attempt
 	}
 
 	/** @return list<Outcome> */
-	public function outcomes(): array
+	public function getOutcomes(): array
 	{
 		return $this->outcomes;
 	}
 
 	/**
-	 * Chave provisória do Record na tentativa:
-	 * retorna a Key já confirmada no Record ou a gerada em um Outcome aplicado desta tentativa.
+	 * Provisional Key for the Record in this attempt:
+	 * returns the confirmed Key on the Record or the key generated by an applied Outcome in this attempt.
 	 */
 	public function provisionalKey(Record $record): ?Key
 	{
@@ -757,13 +757,13 @@ final class Attempt
 		$pkCols = $record->collection->hasPrimaryKey() ? $record->collection->getPrimaryKey() : [];
 		for ($i = count($this->outcomes) - 1; $i >= 0; $i--) {
 			$outcome = $this->outcomes[$i];
-			if (! $outcome->applied() || $outcome->command->record() !== $record) {
+			if (! $outcome->applied() || $outcome->command->getRecord() !== $record) {
 				continue;
 			}
 			if ($outcome->generatedKey !== null) {
 				return $outcome->generatedKey;
 			}
-			if ($pkCols !== [] && ($row = $outcome->firstRow()) !== null) {
+			if ($pkCols !== [] && ($row = $outcome->getFirstRow()) !== null) {
 				$tuple = KeyTuple::extract($pkCols, $row);
 				if ($tuple !== null) {
 					return $record->collection->getKey($tuple);
@@ -775,9 +775,9 @@ final class Attempt
 	}
 
 	/**
-	 * Valor provisório observado na execução, com fallback pelos Outcomes ordenados.
-	 * Limite: retorna null se o campo não foi observado nem apareceu em um Outcome/Command aplicado;
-	 * quem exige certeza sobre dado ausente deve consultar a conexão na transação ou falhar.
+	 * Provisional value observed during execution, falling back to ordered Outcomes.
+	 * Limitation: returns null if the field was neither observed nor present in an applied Outcome/Command;
+	 * callers requiring certainty about missing data must query the transaction connection or fail.
 	 */
 	public function provisionalField(Record $record, string $field, bool &$found = false): mixed
 	{
@@ -789,11 +789,11 @@ final class Attempt
 
 		for ($i = count($this->outcomes) - 1; $i >= 0; $i--) {
 			$outcome = $this->outcomes[$i];
-			if (! $outcome->applied() || $outcome->command->record() !== $record) {
+			if (! $outcome->applied() || $outcome->command->getRecord() !== $record) {
 				continue;
 			}
 
-			$row = $outcome->firstRow();
+			$row = $outcome->getFirstRow();
 			if ($row !== null && array_key_exists($field, $row)) {
 				$found = true;
 
@@ -804,7 +804,7 @@ final class Attempt
 			if ($values->has($field)) {
 				$val = $values->get($field);
 				if ($val instanceof ValueRef) {
-					// Última escrita foi ValueRef sem retorno em $row: nunca ressuscitar valor anterior obsoleto.
+					// Last write was a ValueRef not returned in $row: never resurrect an obsolete value.
 					return null;
 				}
 
@@ -817,12 +817,12 @@ final class Attempt
 		return null;
 	}
 
-	/** Indica se um comando de exclusão física já aplicou sobre este Record na tentativa. */
+	/** Report whether a physical delete command has already applied to this Record in the attempt. */
 	public function isProvisionallyDeleted(Record $record): bool
 	{
 		for ($i = count($this->outcomes) - 1; $i >= 0; $i--) {
 			$outcome = $this->outcomes[$i];
-			if ($outcome->applied() && $outcome->command->record() === $record && $outcome->command->kind === ChangeOperation::Delete) {
+			if ($outcome->applied() && $outcome->command->getRecord() === $record && $outcome->command->kind === ChangeOperation::Delete) {
 				return true;
 			}
 		}
@@ -906,7 +906,7 @@ final class Attempt
 		}
 		$visiting[$key] = true;
 		foreach ($this->commands as $cmd) {
-			if ($cmd->kind !== ChangeOperation::Create || $cmd->record() !== $value->record) {
+			if ($cmd->kind !== ChangeOperation::Create || $cmd->getRecord() !== $value->record) {
 				continue;
 			}
 			if ($cmd->values->has($field)) {

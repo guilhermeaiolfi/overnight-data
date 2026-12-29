@@ -20,6 +20,7 @@ use ON\Data\Query\Expression\DeferredRef;
 use ON\Data\Query\Relation\Loader\BelongsToLoader;
 use ON\Data\Query\Relation\Loader\M2MLoader;
 use ON\Data\Query\SelectQuery;
+use ON\Data\Record\RecordSlice;
 use ON\Data\Record\RecordStore;
 use ON\Data\Record\RelationCoverage as Coverage;
 use ON\Database\Database;
@@ -178,7 +179,7 @@ final class LinkNavigationTest extends TestCase
 		$inverse = $authors->getRelation('posts');
 		self::assertInstanceOf(RelationSchemaResolverInterface::class, $inverse);
 		self::assertSame(['members' => [$post], 'coverage' => Coverage::Partial], $index->follow($author, $inverse->resolveSchema()));
-		$index->markCoverage($posts, ['area', 'writer'], ['BR', 9], Coverage::Full);
+		$index->markCoverage(new RecordSlice($posts, ['area', 'writer'], ['BR', 9]), Coverage::Full);
 		self::assertSame(['members' => [$post], 'coverage' => Coverage::Full], $index->follow($author, $inverse->resolveSchema()));
 		$this->expectException(LogicException::class);
 		$index->follow($author, $link);
@@ -216,7 +217,7 @@ final class LinkNavigationTest extends TestCase
 		foreach ([14, 15, 16] as $id) {
 			$session->load($images, ['id' => $id, 'owner' => 1]);
 		}
-		$session->recordStore->markCoverage($images, ['owner'], [1], Coverage::Full);
+		$session->recordStore->markCoverage(new RecordSlice($images, ['owner'], [1]), Coverage::Full);
 		self::assertCount(3, $session->navigate($owners->getRelation('images'), $owner)['members']);
 		foreach (['filtered', 'latest'] as $name) {
 			self::assertSame(['members' => [], 'coverage' => Coverage::Unknown], $session->navigate($owners->getRelation($name), $owner));
@@ -241,7 +242,7 @@ final class LinkNavigationTest extends TestCase
 		$relation = $users->getRelation('friends');
 		$owner = $session->load($users, ['id' => 1]);
 		$session->load($links, ['id' => 10, 'owner' => 1, 'friend' => 2]);
-		$session->recordStore->markCoverage($links, ['owner'], [1], Coverage::Full);
+		$session->recordStore->markCoverage(new RecordSlice($links, ['owner'], [1]), Coverage::Full);
 		self::assertSame(['members' => [], 'coverage' => Coverage::Partial], $session->navigate($relation, $owner));
 		$session->load($links, ['id' => 11, 'owner' => 1, 'friend' => null]);
 		$friend = $session->load($users, ['id' => 2]);

@@ -6,7 +6,7 @@ namespace ON\Data\ORM\Behavior;
 
 use ON\Data\ORM\Hook\HooksInterface;
 
-/** BehaviorInterface reutilizável: registra hooks usando exatamente o mesmo contrato HooksInterface::on(). */
+/** Reusable BehaviorInterface: registers hooks using the same HooksInterface::on() contract. */
 interface BehaviorInterface
 {
 	public function register(HooksInterface $hooks): void;

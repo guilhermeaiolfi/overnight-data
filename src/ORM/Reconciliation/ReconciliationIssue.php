@@ -8,7 +8,7 @@ use ON\Data\Record\Record;
 use WeakReference;
 
 /**
- * Aviso imutável de reconciliação incompleta para uma propriedade ou relação específica de um DTO.
+ * Immutable warning of incomplete reconciliation for a specific DTO property or relation.
  */
 final readonly class ReconciliationIssue
 {
@@ -24,7 +24,7 @@ final readonly class ReconciliationIssue
 		$this->dtoReference = WeakReference::create($dto);
 	}
 
-	public function dto(): ?object
+	public function getDto(): ?object
 	{
 		return $this->dtoReference->get();
 	}

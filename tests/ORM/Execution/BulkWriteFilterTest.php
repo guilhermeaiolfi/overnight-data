@@ -166,10 +166,10 @@ final class BulkWriteFilterTest extends TestCase
 		$changeSet = ChangeSet::update($this->posts)->set('title', 'Updated');
 		$changeSet->where($changeSet->field('id')->eq(1), tag: $policyTagSet);
 		$fromChangeSet = Command::fromChangeSet($changeSet);
-		self::assertSame($policyTagSet, $fromChangeSet->conditions()->getItems()[0]->getTagSet());
-		self::assertTrue($fromChangeSet->conditions()->hasPrefix(ConditionTag::POLICY));
+		self::assertSame($policyTagSet, $fromChangeSet->getConditions()->getItems()[0]->getTagSet());
+		self::assertTrue($fromChangeSet->getConditions()->hasPrefix(ConditionTag::POLICY));
 
-		$fromChangeSet->conditions()->removeByPrefix(ConditionTag::POLICY);
+		$fromChangeSet->getConditions()->removeByPrefix(ConditionTag::POLICY);
 
 		try {
 			$fromChangeSet->freeze();
@@ -182,8 +182,8 @@ final class BulkWriteFilterTest extends TestCase
 		$direct->where($direct->field('title')->eq('Draft'), 'filter.explicit');
 		$command = Command::fromChangeSet($direct);
 		$command->where($command->field('id')->eq(1), tag: 'policy:tenant');
-		self::assertTrue($command->conditions()->hasPrefix(ConditionTag::POLICY));
-		$command->conditions()->removeByTag('policy:*');
+		self::assertTrue($command->getConditions()->hasPrefix(ConditionTag::POLICY));
+		$command->getConditions()->removeByTag('policy:*');
 
 		$this->expectException(LogicException::class);
 		$this->expectExceptionMessage('Mandatory policy or structural condition was removed');
@@ -210,8 +210,8 @@ final class BulkWriteFilterTest extends TestCase
 
 		// Once translated into ORM bulk commands, ON\Database TagSet::hasPrefix() enforces policy:tenant.
 		$session->on(CommandHook::Enrich, static function (Command $command): void {
-			self::assertTrue($command->conditions()->hasPrefix(ConditionTag::POLICY));
-			$command->conditions()->removeByPrefix(ConditionTag::POLICY);
+			self::assertTrue($command->getConditions()->hasPrefix(ConditionTag::POLICY));
+			$command->getConditions()->removeByPrefix(ConditionTag::POLICY);
 		});
 
 		$session->bulk($query)->update(['title' => 'Bypassed']);

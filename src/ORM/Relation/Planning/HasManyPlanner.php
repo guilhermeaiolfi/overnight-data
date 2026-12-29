@@ -35,7 +35,7 @@ use function sprintf;
 
 final readonly class HasManyPlanner implements RelationPlannerInterface
 {
-	public function plan(RelationInterface $relation, RelationMutation $mutation, RecordStore $memory, Attempt $attempt): void
+	public function plan(RelationInterface $relation, RelationMutation $mutation, RecordStore $recordStore, Attempt $attempt): void
 	{
 		if (! $relation instanceof HasManyRelation) {
 			throw new RuntimeException('HasManyPlanner requires HasManyRelation.');
@@ -47,7 +47,7 @@ final readonly class HasManyPlanner implements RelationPlannerInterface
 		$nullable = $relation->isNullable();
 
 		if ($mutation->action === 'replace') {
-			$this->planReplace($relation, $mutation, $fk, $exclusive, $nullable, $realized, $memory, $attempt);
+			$this->planReplace($relation, $mutation, $fk, $exclusive, $nullable, $realized, $recordStore, $attempt);
 
 			return;
 		}
@@ -71,7 +71,7 @@ final readonly class HasManyPlanner implements RelationPlannerInterface
 		bool $exclusive,
 		bool $nullable,
 		RelationLink|RelationReplace $realized,
-		RecordStore $memory,
+		RecordStore $recordStore,
 		Attempt $attempt,
 	): void {
 		$owner = $mutation->owner;
@@ -80,7 +80,7 @@ final readonly class HasManyPlanner implements RelationPlannerInterface
 		$fkMap = inverseOwnerForeignKeyValues($relation, $owner, $fk, $attempt, allowUnpersisted: true);
 
 		if (! $exclusive && ! $nullable) {
-			$this->assertNoRemovalsForRequiredReplace($relation, $owner, $targets, $fkMap, $memory, $attempt);
+			$this->assertNoRemovalsForRequiredReplace($relation, $owner, $targets, $fkMap, $recordStore, $attempt);
 			foreach ($targets as $child) {
 				planForeignKey('link', $fk, $owner, $child, $attempt, realized: $realized);
 			}
@@ -157,7 +157,7 @@ final readonly class HasManyPlanner implements RelationPlannerInterface
 		Record $owner,
 		array $keptTargets,
 		array $fkMap,
-		RecordStore $memory,
+		RecordStore $recordStore,
 		Attempt $attempt,
 	): void {
 		$ownerCmd = $attempt->primaryCommandFor($owner);
@@ -165,7 +165,7 @@ final readonly class HasManyPlanner implements RelationPlannerInterface
 			return;
 		}
 
-		$loaded = $memory->follow($owner, $relation->resolveSchema());
+		$loaded = $recordStore->follow($owner, $relation->resolveSchema());
 		if ($loaded['coverage'] !== RelationCoverage::Full) {
 			throw new RuntimeException(sprintf(
 				"Relation '%s.%s' cannot replace targets by nulling foreign keys because the relation is not nullable and current membership is not fully known.",

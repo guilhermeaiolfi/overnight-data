@@ -26,7 +26,7 @@ final class DeleteHook
 	}
 
 	/** @internal @return list<string> */
-	public function fields(): array
+	public function getFields(): array
 	{
 		return $this->fields;
 	}

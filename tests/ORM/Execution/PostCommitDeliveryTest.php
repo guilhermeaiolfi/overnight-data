@@ -59,7 +59,7 @@ final class PostCommitDeliveryTest extends TestCase
 		});
 		$session->on(ReportHook::Committed, static function (array $outcomes) use ($database, $creation, &$events): void {
 			self::assertFalse($database->connection()->isInTransaction());
-			self::assertSame(1, $creation->key()->getValue());
+			self::assertSame(1, $creation->getKey()->getValue());
 			self::assertCount(1, $outcomes);
 			self::assertTrue($outcomes[0]->applied());
 			$events[] = 'audit commit';
@@ -157,7 +157,7 @@ final class PostCommitDeliveryTest extends TestCase
 		$creation = $session->create(['title' => 'published'], $posts);
 		$notified = [];
 		$session->on(ReportHook::BeforeReconciliation, static function () use ($creation): void {
-			$creation->internalRecord()->confirmKey($creation->internalRecord()->collection->getKey(2));
+			$creation->getInternalRecord()->confirmKey($creation->getInternalRecord()->collection->getKey(2));
 		});
 		$session->on(ReportHook::AfterReconciliation, static function () use (&$notified): void {
 			$notified[] = 'reconciled';

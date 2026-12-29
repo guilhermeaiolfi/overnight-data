@@ -92,7 +92,7 @@ final class PostCommitHookFailureTest extends TestCase
 			throw new RuntimeException('Finish failed after commit');
 		});
 		self::assertTrue($session->flush());
-		self::assertSame(1, $creation->key()->getValue());
+		self::assertSame(1, $creation->getKey()->getValue());
 		self::assertTrue($session->flush());
 		self::assertSame(['finish'], $events);
 		self::assertSame([['id' => 1, 'title' => 'Committed']], $database->fetchAll('SELECT id, title FROM posts'));

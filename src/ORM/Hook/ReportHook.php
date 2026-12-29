@@ -10,15 +10,15 @@ use ON\Data\ORM\Execution\Outcome;
 /** @implements HookPointInterface<Closure(list<Outcome>): (Closure|null|void)> */
 enum ReportHook implements HookPointInterface
 {
-	/** Após esgotar todo trabalho (inclusive agendado em After), antes do COMMIT. */
+	/** After all work is exhausted (including items scheduled in After), before COMMIT. */
 	case BeforeCommit;
 
-	/** Após COMMIT confirmado, antes de publicar na sessão. */
+	/** After confirmed COMMIT, before publishing to the session. */
 	case BeforeReconciliation;
 
-	/** Após reconciliar RecordStore e representações rastreadas. */
+	/** After reconciling RecordStore and tracked representations. */
 	case AfterReconciliation;
 
-	/** Após confirmação e reconciliação bem-sucedida. */
+	/** After commit confirmation and successful reconciliation. */
 	case Committed;
 }

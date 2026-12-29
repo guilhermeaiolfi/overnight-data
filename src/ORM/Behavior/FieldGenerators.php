@@ -42,7 +42,7 @@ final class FieldGenerators
 
 	public function __construct(Command $command)
 	{
-		$this->collection = $command->collection();
+		$this->collection = $command->getCollection();
 		$this->when = match ($command->kind) {
 			ChangeOperation::Create => When::INSERT,
 			ChangeOperation::Update => When::UPDATE,
@@ -131,7 +131,7 @@ final class FieldGenerators
 		Enrichment::dispatch($this->handlers($workingValues, $values), $cmd, $attempt);
 		$this->assertComplete();
 
-		return $values->all();
+		return $values->getAll();
 	}
 
 	private function assertComplete(): void
@@ -150,8 +150,8 @@ final class FieldGenerators
 		Enrichment $scope,
 		array $workingValues,
 	): bool {
-		$changes = $payload->all();
-		if ($this->when === When::INSERT && (isset($changes[$name]) || isset($cmd->authorizedValues()[$name]))) {
+		$changes = $payload->getAll();
+		if ($this->when === When::INSERT && (isset($changes[$name]) || isset($cmd->getAuthorizedValues()[$name]))) {
 			unset($this->pending[$name]);
 
 			return true;
@@ -167,7 +167,7 @@ final class FieldGenerators
 			}
 			$this->generators[$name] = $generator;
 		}
-		$record = $cmd->record();
+		$record = $cmd->getRecord();
 		$original = $record?->getFields() ?? [];
 		$provisional = $record === null ? [] : ($workingValues[spl_object_id($record)] ?? []);
 		$current = array_replace($original, $provisional, $changes);

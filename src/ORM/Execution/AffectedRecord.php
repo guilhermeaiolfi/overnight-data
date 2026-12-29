@@ -34,7 +34,7 @@ final readonly class AffectedRecord
 	}
 
 	/** @return array<string, mixed> */
-	public function fields(): array
+	public function getFields(): array
 	{
 		return $this->values;
 	}

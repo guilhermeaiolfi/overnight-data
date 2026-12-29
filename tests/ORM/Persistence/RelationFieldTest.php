@@ -280,7 +280,7 @@ final class RelationFieldTest extends TestCase
 		$tag->details['values']['position'] = 8;
 		self::assertTrue($session->flush());
 		self::assertSame(['name' => 'Shared', 'position' => 8], $tag->details['values']);
-		$baseline = $session->representations->trackedOf($tag)->fieldBaseline;
+		$baseline = $session->representations->getTracked($tag)->fieldBaseline;
 		self::assertSame('Shared', $baseline['details.values.name']);
 		self::assertSame(8, $baseline['details.values.position']);
 		self::assertTrue($session->flush());
@@ -351,8 +351,8 @@ final class RelationFieldTest extends TestCase
 		self::assertSame(['name' => 'PHP', 'position' => 1], (array) $posts[0]->tags[0]);
 		self::assertSame(['name' => 'PHP', 'position' => 4], (array) $posts[1]->tags[0]);
 		self::assertSame([], $posts[2]->tags);
-		self::assertSame(1, $session->recordStore->collection($registry->getCollection('tags'))->count());
-		self::assertSame(2, $session->recordStore->collection($registry->getCollection('post_tags'))->count());
+		self::assertSame(1, $session->recordStore->getRecords($registry->getCollection('tags'))->count());
+		self::assertSame(2, $session->recordStore->getRecords($registry->getCollection('post_tags'))->count());
 		$posts[0]->tags[0]->name = 'Shared';
 		$posts[1]->tags[0]->position = 7;
 		self::assertTrue($session->flush());
@@ -394,7 +394,7 @@ final class RelationFieldTest extends TestCase
 		[$query, $session, $db, $registry] = $this->fixture(true);
 		$query->tags->select('name', 'position');
 		$post = $query->to(stdClass::class)->writable($session)->fetchOne(1);
-		$tracked = $session->representations->trackedOf($post->tags[0]);
+		$tracked = $session->representations->getTracked($post->tags[0]);
 		$baseline = $tracked->fieldBaseline;
 		$pivot = $registry->getCollection('post_tags');
 		$link = $session->recordStore->find($pivot->getKey(['postId' => 1, 'tagId' => 10]));
@@ -407,7 +407,7 @@ final class RelationFieldTest extends TestCase
 		} catch (RuntimeException $error) {
 			self::assertSame('Invalid creator', $error->getMessage());
 		}
-		self::assertSame($tracked, $session->representations->trackedOf($post->tags[0]));
+		self::assertSame($tracked, $session->representations->getTracked($post->tags[0]));
 		self::assertSame($baseline, $tracked->fieldBaseline);
 		self::assertSame(1, $link->get('position'));
 		$query->tags->creator->reselect('name');
@@ -503,7 +503,7 @@ final class RelationFieldTest extends TestCase
 		self::assertTrue($session->flush());
 		self::assertSame([['tag_id' => 10]], $db->fetchAll('SELECT tag_id FROM post_tags WHERE post_id=3'));
 		self::assertSame([], $three->tags);
-		self::assertTrue($session->lastReconciliation()->hasIssueFor($three, 'tags', ReconciliationIssueKind::UnrepresentableMember));
+		self::assertTrue($session->getLastReconciliation()->hasIssueFor($three, 'tags', ReconciliationIssueKind::UnrepresentableMember));
 		self::assertSame(1, $one->tags[0]->position);
 	}
 
@@ -595,19 +595,19 @@ final class RelationFieldTest extends TestCase
 		$tags = $query->tags;
 		$tags->select('name', $tags->position->as('rank'));
 		[$one, $two] = $query->to(stdClass::class)->writable($session)->fetchAll();
-		$first = $session->representations->trackedOf($one->tags[0]);
-		$second = $session->representations->trackedOf($two->tags[0]);
-		self::assertSame($first->rootRecord(), $second->rootRecord());
-		self::assertSame('tags', $first->rootRecord()->collection->getName());
+		$first = $session->representations->getTracked($one->tags[0]);
+		$second = $session->representations->getTracked($two->tags[0]);
+		self::assertSame($first->getRootRecord(), $second->getRootRecord());
+		self::assertSame('tags', $first->getRootRecord()->collection->getName());
 		self::assertNotSame($first->occurrence, $second->occurrence);
 		foreach ([$first, $second] as $item) {
 			$rank = $item->schema->getField('rank');
 			self::assertSame([], $rank->getSourcePath());
 			self::assertSame(['tag'], $item->schema->getField('name')->getSourcePath());
 			self::assertSame($tags->getDefinition()->getRelationPath(), $tags->getRelationPath());
-			self::assertSame($item->rootRecord(), $item->recordForField($item->schema->getField('name')));
+			self::assertSame($item->getRootRecord(), $item->getRecordForField($item->schema->getField('name')));
 			self::assertSame('post_tags', $item->occurrence->collection->getName());
-			self::assertSame($item->occurrence, $item->recordForField($rank));
+			self::assertSame($item->occurrence, $item->getRecordForField($rank));
 		}
 	}
 

@@ -31,7 +31,7 @@ final class SqlRuntimeFactoryTest extends TestCase
 			insertReturning: false,
 		));
 		$session = $runtime->session();
-		$database = $session->database();
+		$database = $session->getDatabase();
 		$database->sql("CREATE TABLE app_users (id INTEGER PRIMARY KEY, name TEXT DEFAULT 'Ada')");
 		$users = (new Definitions())->collection('users')->table('main.users')->primaryKey('id')
 			->field('id', 'int')->generator(DatabaseGenerator::class)->end()
@@ -40,8 +40,8 @@ final class SqlRuntimeFactoryTest extends TestCase
 
 		$created = $session->create([], $users);
 		self::assertTrue($session->flush());
-		self::assertSame(1, $created->key()->getValue());
-		self::assertSame('Ada', $session->recordStore->find($created->key())?->get('name'));
+		self::assertSame(1, $created->getKey()->getValue());
+		self::assertSame('Ada', $session->recordStore->find($created->getKey())?->get('name'));
 		self::assertSame(['id' => 1, 'name' => 'Ada'], $runtime->query($users)->fetchOne(1));
 	}
 
@@ -59,7 +59,7 @@ final class SqlRuntimeFactoryTest extends TestCase
 		$session = $runtime->session();
 		$created = $session->create(['name' => 'Ada'], $users);
 		self::assertTrue($session->flush());
-		self::assertSame(1, $created->key()->getValue());
+		self::assertSame(1, $created->getKey()->getValue());
 		self::assertSame('Ada', $pdo->query('SELECT name FROM users')->fetchColumn());
 		self::assertSame(['id' => 1, 'name' => 'Ada'], $runtime->query($users)->fetchOne());
 	}
@@ -75,7 +75,7 @@ final class SqlRuntimeFactoryTest extends TestCase
 		$gateway = ConversionGateway::createDefault();
 		$gateway->getMapperManager()->register(CustomFieldType::class);
 		$runtime = SqlRuntimeFactory::fromDatabase($database, $gateway);
-		self::assertSame($database, $runtime->session()->database());
+		self::assertSame($database, $runtime->session()->getDatabase());
 
 		$session = $runtime->session();
 		$session->create(['id' => 1, 'name' => 'Ada'], $users);

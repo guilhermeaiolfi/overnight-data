@@ -10,12 +10,12 @@ use ON\Data\ORM\Planning\Attempt;
 use Throwable;
 
 /**
- * Despachante cooperativo de hooks:
- * - null/void encerra a participação (conta como progresso);
- * - Closure substitui a participação pela continuação no mesmo ponto com os mesmos argumentos;
- * - Reavalia pendentes enquanto houver progresso (conclusão, mudança no estado observado ou reportProgress());
- * - Sem progresso, oferece uma oportunidade com $attempt->isStalled() === true;
- *   se houver progresso, volta ao ciclo normal; se não houver, encerra sem loop improdutivo.
+ * Cooperative hook dispatcher:
+ * - null/void ends participation (counts as progress);
+ * - Closure replaces participation with a continuation at the same point and arguments;
+ * - Re-evaluates pending handlers while progress occurs (completion, observed state change, or reportProgress());
+ * - Without progress, offers one opportunity with $attempt->isStalled() === true;
+ *   if progress occurs, returns to the normal cycle; otherwise stops without spinning.
  */
 final class HookDispatcher
 {
@@ -34,7 +34,7 @@ final class HookDispatcher
 	}
 
 	/**
-	 * Despacha observadores em rodadas cooperativas e recolhe as falhas em ordem de ocorrência.
+	 * Dispatch observers in cooperative rounds and collect failures in order.
 	 *
 	 * @internal
 	 * @param list<Closure> $handlers
@@ -100,7 +100,7 @@ final class HookDispatcher
 					if ($result instanceof Closure) {
 						$nextPending[$idx] = $result;
 					} else {
-						// Concluir a participação (void/null) conta como progresso.
+						// Ending participation (void/null) counts as progress.
 						$progressed = true;
 					}
 				}
@@ -122,7 +122,7 @@ final class HookDispatcher
 					continue;
 				}
 
-				// Impasse confirmado sem progresso na rodada stalled: encerra o ponto.
+				// Confirmed stall with no progress in the stalled round: end this hook point.
 				break;
 			}
 		} finally {
@@ -133,8 +133,8 @@ final class HookDispatcher
 	}
 
 	/**
-	 * Executa handlers de limpeza (ex.: FinishHook::Finished) garantindo que todos rodem
-	 * mesmo se algum lançar exceção, retornando eventuais erros secundários.
+	 * Run cleanup handlers (e.g. FinishHook::Finished), ensuring all run
+	 * even if one throws, and returning any secondary errors.
 	 *
 	 * @param list<Closure> $handlers
 	 * @param list<mixed> $args

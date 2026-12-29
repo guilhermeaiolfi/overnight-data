@@ -20,6 +20,7 @@ use ON\Data\Query\ProjectionMode;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Query\SourceMap;
 use ON\Data\Record\Record;
+use ON\Data\Record\RecordSlice;
 use ON\Data\Record\RecordStore;
 use ON\Data\Record\RelationCoverage;
 use ON\Data\Schema\AbstractRelationNode;
@@ -244,8 +245,7 @@ final class LoadRuntime
 		$slices = [];
 		foreach ($references as $reference) {
 			$slices[] = [
-				'fields' => $pair->getRightFields(),
-				'values' => array_values($reference),
+				'slice' => new RecordSlice($branch->getCollection(), $pair->getRightFields(), array_values($reference)),
 				'coverage' => $coverage,
 			];
 		}

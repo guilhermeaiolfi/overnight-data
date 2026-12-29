@@ -47,7 +47,7 @@ final class SessionTest extends TestCase
 		$session->update(new SessionMappedUser(22, 'Patched'), $schema);
 		$identity = $session->identify($users, 33);
 		$identified = new SessionMappedUser(33, 'Identified');
-		$session->adopt($identified, $schema, $identity->key());
+		$session->adopt($identified, $schema, $identity->getKey());
 		self::assertSame(['name' => 'Identified'], $harness->fetchRow('SELECT name FROM users WHERE id = 33'));
 		$identified->rename('Flushed');
 
@@ -55,7 +55,7 @@ final class SessionTest extends TestCase
 		self::assertSame(['name' => 'Changed after create'], $harness->fetchRow('SELECT name FROM users WHERE id = 11'));
 		self::assertSame(['name' => 'Patched'], $harness->fetchRow('SELECT name FROM users WHERE id = 22'));
 		self::assertSame(['name' => 'Flushed'], $harness->fetchRow('SELECT name FROM users WHERE id = 33'));
-		self::assertSame('Flushed', $identity->internalRecord()->get('name'));
+		self::assertSame('Flushed', $identity->getInternalRecord()->get('name'));
 		self::assertSame($default, Mapping::getDefaultGateway());
 		self::assertFalse($default->getMapperManager()->has(SessionUserMapper::class));
 	}
@@ -120,8 +120,8 @@ final class SessionTest extends TestCase
 		$users = $registry->getCollection('users');
 		$first = $session->identify($users, ['tenant' => 7, 'id' => 10]);
 		$second = $session->identify($users, ['id' => 10, 'tenant' => 7]);
-		self::assertSame(['tenant' => 7, 'id' => 10], $first->key()->getValues());
-		self::assertSame($first->internalRecord(), $second->internalRecord());
+		self::assertSame(['tenant' => 7, 'id' => 10], $first->getKey()->getValues());
+		self::assertSame($first->getInternalRecord(), $second->getInternalRecord());
 		$session->on(CommandHook::BeforeExecute, static function (): void {
 			self::fail('Identifying a row must not write it.');
 		});

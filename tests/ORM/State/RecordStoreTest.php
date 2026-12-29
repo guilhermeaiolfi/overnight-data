@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\ON\Data\ORM\State;
 
 use ON\Data\Definition\Definitions;
+use ON\Data\Record\RecordSlice;
 use ON\Data\Record\RecordStore;
 use OutOfBoundsException;
 use PHPUnit\Framework\TestCase;
@@ -40,14 +41,14 @@ final class RecordStoreTest extends TestCase
 		$key = $users->getKey(1);
 		self::assertSame($record, $store->identify($key));
 		self::assertSame($record, $store->find($key));
-		self::assertSame([$record], $store->collection($users)->getAll());
+		self::assertSame([$record], $store->getRecords($users)->getAll());
 		self::assertSame(['email' => 'ada@example.test', 'nickname' => null, 'id' => 1, 'name' => 'Ada'], $record->getFields());
 
 		$store->remove($record);
 		self::assertTrue($record->isDeleted());
 		self::assertNull($store->find($key));
-		self::assertNull($store->collection($users)->where(array_combine(['email'], ['ada@example.test']))->first());
-		self::assertSame([], $store->collection($users)->getAll());
+		self::assertNull($store->getRecords(new RecordSlice($users, ['email'], ['ada@example.test']))->getFirst());
+		self::assertSame([], $store->getRecords($users)->getAll());
 	}
 
 	public function testConflictingUniqueKeysLeaveBothConfirmedRowsIntact(): void

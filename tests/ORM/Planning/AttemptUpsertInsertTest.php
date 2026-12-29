@@ -44,34 +44,34 @@ final class AttemptUpsertInsertTest extends TestCase
 		self::assertInstanceOf(Command::class, $created);
 		self::assertSame(ChangeOperation::Create, $created->kind);
 		self::assertTrue($created->ignoresIfExists());
-		self::assertSame([['owner', 1]], $created->agreements());
-		self::assertCount(1, $attempt->commands());
+		self::assertSame([['owner', 1]], $created->getAgreements());
+		self::assertCount(1, $attempt->getCommands());
 
 		// 2. Merged pending create (even if primaryCommandFor points to another unfrozen command)
-		$extraUpdate = Command::fromChangeSet(ChangeSet::update($created->record())->set(['note' => 'later']));
+		$extraUpdate = Command::fromChangeSet(ChangeSet::update($created->getRecord())->set(['note' => 'later']));
 		$attempt->addCommand($extraUpdate);
 		$merged = $attempt->upsertInsertCommand($pivot, ['owner' => 1, 'target' => 2, 'note' => 'merged'], agreements: [['target', 2]]);
 		self::assertSame($created, $merged);
-		self::assertSame(['owner' => 1, 'target' => 2, 'note' => 'merged'], $created->values->all());
-		self::assertSame([['owner', 1], ['target', 2]], $created->agreements());
-		self::assertCount(2, $attempt->commands());
+		self::assertSame(['owner' => 1, 'target' => 2, 'note' => 'merged'], $created->values->getAll());
+		self::assertSame([['owner', 1], ['target', 2]], $created->getAgreements());
+		self::assertCount(2, $attempt->getCommands());
 
 		// 3. Managed record no-op returns null even if an unfrozen command exists for that record
 		$unrelated = Command::fromChangeSet(ChangeSet::update($managed)->set(['note' => 'unrelated']));
 		$attempt->addCommand($unrelated);
 		self::assertNull($attempt->upsertInsertCommand($pivot, ['owner' => 10, 'target' => 20]));
 		self::assertSame($managed, $attempt->upsertInsert($pivot, ['owner' => 10, 'target' => 20]));
-		self::assertCount(3, $attempt->commands());
+		self::assertCount(3, $attempt->getCommands());
 
 		// 4. Managed record with extra payload creates and returns a new mutable Update
 		$updated = $attempt->upsertInsertCommand($pivot, ['owner' => 10, 'target' => 20, 'note' => 'changed'], agreements: [['owner', 10]]);
 		self::assertInstanceOf(Command::class, $updated);
 		self::assertNotSame($unrelated, $updated);
 		self::assertSame(ChangeOperation::Update, $updated->kind);
-		self::assertSame($managed, $updated->record());
-		self::assertSame(['note' => 'changed'], $updated->values->all());
-		self::assertSame([['owner', 10]], $updated->agreements());
-		self::assertCount(4, $attempt->commands());
+		self::assertSame($managed, $updated->getRecord());
+		self::assertSame(['note' => 'changed'], $updated->values->getAll());
+		self::assertSame([['owner', 10]], $updated->getAgreements());
+		self::assertCount(4, $attempt->getCommands());
 
 		// 5. Frozen pending create (not yet applied as provisional outcome) is skipped and a new Create is returned
 		$created->freeze();
@@ -80,20 +80,20 @@ final class AttemptUpsertInsertTest extends TestCase
 		self::assertNotSame($created, $afterFrozen);
 		self::assertFalse($afterFrozen->isFrozen());
 		self::assertSame(ChangeOperation::Create, $afterFrozen->kind);
-		self::assertCount(5, $attempt->commands());
+		self::assertCount(5, $attempt->getCommands());
 
 		// 6. Provisional insert (applied frozen Create): no-op returns null, extra payload creates mutable Update
 		$attempt->recordOutcome(new Outcome($created, 1));
 		self::assertNull($attempt->upsertInsertCommand($pivot, ['owner' => 1, 'target' => 2]));
-		self::assertSame($created->record(), $attempt->upsertInsert($pivot, ['owner' => 1, 'target' => 2]));
+		self::assertSame($created->getRecord(), $attempt->upsertInsert($pivot, ['owner' => 1, 'target' => 2]));
 
 		$provisionalUpdate = $attempt->upsertInsertCommand($pivot, ['owner' => 1, 'target' => 2, 'note' => 'post-insert'], agreements: [['target', 2]]);
 		self::assertInstanceOf(Command::class, $provisionalUpdate);
 		self::assertFalse($provisionalUpdate->isFrozen());
 		self::assertSame(ChangeOperation::Update, $provisionalUpdate->kind);
-		self::assertSame($created->record(), $provisionalUpdate->record());
-		self::assertSame(['note' => 'post-insert'], $provisionalUpdate->values->all());
-		self::assertSame([['target', 2]], $provisionalUpdate->agreements());
+		self::assertSame($created->getRecord(), $provisionalUpdate->getRecord());
+		self::assertSame(['note' => 'post-insert'], $provisionalUpdate->values->getAll());
+		self::assertSame([['target', 2]], $provisionalUpdate->getAgreements());
 	}
 
 	public function testCoalescedConflictDoesNotPartiallyMutatePendingCommand(): void
@@ -110,7 +110,7 @@ final class AttemptUpsertInsertTest extends TestCase
 			self::assertStringContainsString("Conflicting value for 'pivot.note'", $exception->getMessage());
 		}
 
-		self::assertSame(['owner' => 1, 'target' => 2, 'note' => 'keep'], $cmd->values->all());
+		self::assertSame(['owner' => 1, 'target' => 2, 'note' => 'keep'], $cmd->values->getAll());
 		self::assertFalse($cmd->values->has('extra'));
 	}
 
@@ -123,23 +123,23 @@ final class AttemptUpsertInsertTest extends TestCase
 
 		self::assertSame($managed, $attempt->upsertInsert($pivot, ['owner' => 1, 'target' => 4]));
 		self::assertNull($attempt->upsertInsertCommand($pivot, ['owner' => 1, 'target' => 4]));
-		self::assertCount(0, $attempt->commands());
+		self::assertCount(0, $attempt->getCommands());
 
 		$update = $attempt->upsertInsertCommand($pivot, ['owner' => 1, 'target' => 4, 'note' => 'updated']);
 		self::assertInstanceOf(Command::class, $update);
 		self::assertSame(ChangeOperation::Update, $update->kind);
-		self::assertSame($managed, $update->record());
-		self::assertSame(['note' => 'updated'], $update->values->all());
+		self::assertSame($managed, $update->getRecord());
+		self::assertSame(['note' => 'updated'], $update->values->getAll());
 
 		$pending = $attempt->upsertInsertCommand($pivot, ['owner' => 2, 'target' => 5]);
 		self::assertInstanceOf(Command::class, $pending);
 		$coalesced = $attempt->upsertInsertCommand($pivot, ['owner' => 2, 'target' => 5, 'note' => 'merged']);
 		self::assertSame($pending, $coalesced);
-		self::assertSame(['owner' => 2, 'target' => 5, 'note' => 'merged'], $pending->values->all());
+		self::assertSame(['owner' => 2, 'target' => 5, 'note' => 'merged'], $pending->values->getAll());
 		$pending->freeze();
 		$attempt->recordOutcome(new Outcome($pending, 1));
 		self::assertNull($attempt->upsertInsertCommand($pivot, ['owner' => 2, 'target' => 5]));
-		self::assertSame($pending->record(), $attempt->upsertInsert($pivot, ['owner' => 2, 'target' => 5]));
+		self::assertSame($pending->getRecord(), $attempt->upsertInsert($pivot, ['owner' => 2, 'target' => 5]));
 	}
 
 	public function testCoalescingResolvesReferencesAndPreservesOriginAndConflictChecks(): void
@@ -166,7 +166,7 @@ final class AttemptUpsertInsertTest extends TestCase
 
 		$coalesced = $attempt->upsertInsertCommand($pivotCol, ['owner' => 7, 'target' => 9, 'note' => 'same']);
 		self::assertSame($pending, $coalesced);
-		self::assertSame(Origin::User, $pending->values->originOf('note'));
+		self::assertSame(Origin::User, $pending->values->getOrigin('note'));
 
 		$this->expectException(RuntimeException::class);
 		$this->expectExceptionMessage("Conflicting value for 'pivot.note'");
@@ -256,27 +256,27 @@ final class AttemptUpsertInsertTest extends TestCase
 		$unrelatedPivotCmd = Command::fromChangeSet(ChangeSet::update($managedPivot)->set(['note' => 'unrelated']));
 		$attempt->addCommand($unrelatedPivotCmd);
 		$planner->plan($relation, RelationMutation::link($person, $tag1), $store, $attempt);
-		self::assertCount(1, $attempt->commands());
-		self::assertSame([$unrelatedPivotCmd->source], $unrelatedPivotCmd->realizedItems());
+		self::assertCount(1, $attempt->getCommands());
+		self::assertSame([$unrelatedPivotCmd->source], $unrelatedPivotCmd->getRealizedItems());
 
 		$planner->plan($relation, RelationMutation::link($person, $tag1, ['note' => 'patched']), $store, $attempt);
-		self::assertCount(2, $attempt->commands());
-		$pivotUpdate = $attempt->commands()[1];
+		self::assertCount(2, $attempt->getCommands());
+		$pivotUpdate = $attempt->getCommands()[1];
 		self::assertSame(ChangeOperation::Update, $pivotUpdate->kind);
-		self::assertCount(2, $pivotUpdate->realizedItems());
-		self::assertSame(['note' => 'patched'], $pivotUpdate->values->all());
+		self::assertCount(2, $pivotUpdate->getRealizedItems());
+		self::assertSame(['note' => 'patched'], $pivotUpdate->values->getAll());
 
 		// 2. Mutable join key update + duplicate link coalesces into the single pending Create and attaches after($ownerUpdate)
 		$ownerUpdate = Command::fromChangeSet(ChangeSet::update($person)->set(['code' => 'new']));
 		$attempt->addCommand($ownerUpdate);
 		$planner->plan($relation, RelationMutation::link($person, $tag2), $store, $attempt);
 		$planner->plan($relation, RelationMutation::link($person, $tag2, ['note' => 'coalesced']), $store, $attempt);
-		self::assertCount(4, $attempt->commands());
-		$pivotCreate = $attempt->commands()[3];
+		self::assertCount(4, $attempt->getCommands());
+		$pivotCreate = $attempt->getCommands()[3];
 		self::assertSame(ChangeOperation::Create, $pivotCreate->kind);
-		self::assertSame(['note' => 'coalesced'], array_intersect_key($pivotCreate->values->all(), ['note' => true]));
-		self::assertSame([$ownerUpdate], $pivotCreate->dependencies());
-		self::assertCount(3, $pivotCreate->realizedItems()); // source ChangeSet + 2 RelationLinks
+		self::assertSame(['note' => 'coalesced'], array_intersect_key($pivotCreate->values->getAll(), ['note' => true]));
+		self::assertSame([$ownerUpdate], $pivotCreate->getDependencies());
+		self::assertCount(3, $pivotCreate->getRealizedItems()); // source ChangeSet + 2 RelationLinks
 	}
 
 	#[RequiresPhpExtension('pdo_sqlite')]
@@ -326,7 +326,7 @@ final class AttemptUpsertInsertTest extends TestCase
 			}
 			$scheduled = true;
 			$personRecord = $session->recordStore->find($peopleCol->getKey(1));
-			$tag2Record = $session->identify($tagsCol, 2)->internalRecord();
+			$tag2Record = $session->identify($tagsCol, 2)->getInternalRecord();
 			if ($personRecord !== null) {
 				$cs = ChangeSet::relational($personRecord);
 				$cs->link('tags', $tag2Record);
@@ -387,7 +387,7 @@ final class AttemptUpsertInsertTest extends TestCase
 
 		$hooks = new HookRegistry();
 		$hooks->on(PlanHook::Plan, static function (ChangeSet $change, Planning $planning): void {
-			$rec = $change->record();
+			$rec = $change->getRecord();
 			if ($rec !== null) {
 				$planning->primaryCommandFor($rec)?->values->set('tag_id', 42);
 			}
@@ -404,7 +404,7 @@ final class AttemptUpsertInsertTest extends TestCase
 
 		$produced = $planAttempt->plan([$draftPivot, $linkChange], $hooks);
 		self::assertCount(1, $produced);
-		self::assertSame(['person_id' => 1, 'tag_id' => 42, 'note' => 'from-hook'], $produced[0]->values->all());
+		self::assertSame(['person_id' => 1, 'tag_id' => 42, 'note' => 'from-hook'], $produced[0]->values->getAll());
 	}
 
 	public function testPendingCreatesSkipFrozenCommandsAndHonorReplacements(): void

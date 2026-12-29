@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use ON\Data\Definition\Definitions;
 use ON\Data\Record\Record;
+use ON\Data\Record\RecordSlice;
 use ON\Data\Record\RecordStore;
 
 require dirname(__DIR__) . '/vendor/autoload.php';
@@ -52,11 +53,13 @@ foreach ([[0, 1000], [1000, 1000], [1000, 10], [10000, 10]] as [$size, $writes])
 	$variants = $writes === 10 ? ['atomic', 'abort'] : ['direct', 'atomic', 'abort'];
 	measure("store $size + $writes", $variants, static function (string $mode) use ($items, $size, $writes): array {
 		$store = new RecordStore();
-		$store->collection($items)->where('owner', 1)->getAll();
+		$ownerOne = RecordSlice::fromMap($items, ['owner' => 1]);
+		$ownerTwo = RecordSlice::fromMap($items, ['owner' => 2]);
+		$store->getRecords($ownerOne)->getAll();
 		for ($id = 1; $id <= $size; ++$id) {
 			$store->ingest($items, ['id' => $id, 'owner' => 1, 'price' => 0]);
 		}
-		$first = $store->collection($items)->where('owner', 1)->first();
+		$first = $store->getRecords($ownerOne)->getFirst();
 		$input = [];
 		for ($id = 1; $id <= $writes; ++$id) {
 			$input[] = ['id' => $id, 'owner' => 2, 'price' => 1];
@@ -80,11 +83,11 @@ foreach ([[0, 1000], [1000, 1000], [1000, 10], [10000, 10]] as [$size, $writes])
 		$elapsed = (hrtime(true) - $start) / 1e6;
 		$peak = memory_get_peak_usage() - $base;
 		$applied = $mode === 'abort' ? 0 : $writes;
-		checkResult($store->collection($items)->count() === max($size, $applied));
-		checkResult($store->collection($items)->where('owner', 2)->count() === $applied);
-		checkResult($store->collection($items)->where('owner', 1)->count() === max(0, $size - $applied));
+		checkResult($store->getRecords($items)->count() === max($size, $applied));
+		checkResult($store->getRecords($ownerTwo)->count() === $applied);
+		checkResult($store->getRecords($ownerOne)->count() === max(0, $size - $applied));
 		if ($first !== null) {
-			checkResult($first === $store->collection($items)->where('id', 1)->first());
+			checkResult($first === $store->find($items->getKey(1)));
 			checkResult($first->get('price') === (int) ($applied > 0));
 		}
 

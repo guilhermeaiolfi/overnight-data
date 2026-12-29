@@ -6,7 +6,7 @@ namespace ON\Data\ORM\Write;
 
 use ON\Data\Record\Record;
 
-/** Substituição de conjunto (ex.: 50k -> 2 ou replace([])), preservada até o Planning. */
+/** Set replacement (e.g. 50k -> 2 or replace([])), preserved through Planning. */
 final readonly class RelationReplace
 {
 	/** @param list<Record> $targets */

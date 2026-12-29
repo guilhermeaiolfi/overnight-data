@@ -29,7 +29,7 @@ use ON\Database\Query\Expression\SubqueryExpr;
 use RuntimeException;
 use function sprintf;
 
-/** Retorna a CollectionInterface dona da relação (parent). */
+/** Return the CollectionInterface that owns the relation (parent). */
 function relationOwnerCollection(RelationInterface $relation): CollectionInterface
 {
 	$parent = $relation->getParent();
@@ -197,8 +197,8 @@ function planForeignKey(
 			&& ! $existing->isFrozen()
 			&& $existing->kind !== ChangeOperation::Delete
 			&& (! $orderedReplace || $attempt->canMergeReplacementIntoCreate($existing))
-			&& ! $existing->conditions()->hasTag('relation.guard')
-			&& ! $existing->conditions()->hasTag(ConditionTag::CORRELATION);
+			&& ! $existing->getConditions()->hasTag('relation.guard')
+			&& ! $existing->getConditions()->hasTag(ConditionTag::CORRELATION);
 
 		foreach ($pending as $column => $input) {
 			// A merged self-link must use the same assignment as the referenced column.
@@ -211,7 +211,7 @@ function planForeignKey(
 			foreach ($values as $col => $val) {
 				$input = $col;
 				// A new DTO may hold a null placeholder until the parent key is generated.
-				if ($existing->values->originOf($input) === Origin::User
+				if ($existing->values->getOrigin($input) === Origin::User
 					&& ($existing->kind !== ChangeOperation::Create || $existing->values->get($input) !== null)) {
 					$existing->requireSame($col, $existing->values->get($input));
 				}
@@ -272,10 +272,10 @@ function planForeignKey(
 }
 
 /**
- * Resolve os mapas físicos de colunas de uma relação com tabela intermediária:
- *   through: CollectionInterface da tabela intermediária
- *   ownerKey:  pivotCol => ownerReferencedCol
- *   targetKey: pivotCol => targetReferencedCol
+ * Resolve field maps for a relation backed by an intermediate join collection:
+ *   through: CollectionInterface of the intermediate table
+ *   ownerKey:  pivotField => ownerReferencedField
+ *   targetKey: pivotField => targetReferencedField
  *
  * @return array{through: CollectionInterface, ownerKey: array<string, string>, targetKey: array<string, string>}
  */

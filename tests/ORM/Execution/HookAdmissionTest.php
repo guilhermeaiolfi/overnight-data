@@ -48,7 +48,7 @@ final class HookAdmissionTest extends TestCase
 		$inject = true;
 		$enriched = [];
 		$session->on(CommandHook::Enrich, static function (Command $command) use (&$enriched): void {
-			$enriched[] = $command->collection()->getTable();
+			$enriched[] = $command->getCollection()->getTable();
 		});
 		$session->on(PlanHook::Plan, static function (ChangeSet $source, Planning $plan) use ($mode, &$inject, $foreign): void {
 			if (! $inject || ! in_array($mode, ['add', 'replace', 'dependency'], true)) {
@@ -63,7 +63,7 @@ final class HookAdmissionTest extends TestCase
 			match ($mode) {
 				'add' => $plan->addCommand($command),
 				'replace' => $plan->replacePrimaryCommand($source, $command),
-				'dependency' => $plan->primaryCommandFor($source->record())->after($command),
+				'dependency' => $plan->primaryCommandFor($source->getRecord())->after($command),
 			};
 		});
 		$session->on(ExecutionHook::After, static function (Outcome $outcome, AfterExecution $after) use ($mode, &$inject, $foreign, $database): void {
@@ -74,7 +74,7 @@ final class HookAdmissionTest extends TestCase
 			$target = new Record($foreign);
 			$change = $mode === 'schedule'
 				? ChangeSet::create($target)->set('id', 2)
-				: ChangeSet::relational($outcome->command->record());
+				: ChangeSet::relational($outcome->command->getRecord());
 			if ($mode === 'relation target') {
 				$change->replace('children', [$target]);
 			}
@@ -105,7 +105,7 @@ final class HookAdmissionTest extends TestCase
 		$session->on(PlanHook::Plan, static function (ChangeSet $change, Planning $plan) use ($notes): void {
 			$unplanned = Command::fromChangeSet(ChangeSet::create(new Record($notes))->set('id', 2));
 			$unplanned->freeze();
-			$plan->primaryCommandFor($change->record())->after($unplanned);
+			$plan->primaryCommandFor($change->getRecord())->after($unplanned);
 		});
 		$session->create(['id' => 1], $notes);
 
@@ -123,7 +123,7 @@ final class HookAdmissionTest extends TestCase
 		[$database, $registry, $session] = $this->fixture();
 		$notes = $registry->getCollection('notes');
 		$session->on(PlanHook::Plan, static function (ChangeSet $change, Planning $plan): void {
-			$plan->primaryCommandFor($change->record())->freeze();
+			$plan->primaryCommandFor($change->getRecord())->freeze();
 		});
 		$session->on(CommandHook::Enrich, static function (Command $command): void {
 			$command->values->set('parent_id', 8);

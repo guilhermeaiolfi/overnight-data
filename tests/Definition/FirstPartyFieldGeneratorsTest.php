@@ -147,7 +147,7 @@ final class FirstPartyFieldGeneratorsTest extends TestCase
 
 		$after = new DateTimeImmutable('now', new DateTimeZone('UTC'));
 		$row = $database->fetchOne('SELECT id, created_at, name FROM users');
-		self::assertSame($intent->key()->getValue(), $row['id']);
+		self::assertSame($intent->getKey()->getValue(), $row['id']);
 		self::assertMatchesRegularExpression('/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/', $row['id']);
 		self::assertGreaterThanOrEqual($before->format('Y-m-d H:i:s'), $row['created_at']);
 		self::assertLessThanOrEqual($after->format('Y-m-d H:i:s'), $row['created_at']);

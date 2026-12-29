@@ -32,11 +32,11 @@ use ON\Database\Query\Tag\TagSet;
 use ON\Database\Schema\SchemaNaming;
 
 /**
- * Builder fluente para escritas coletivas sem compilação SQL no ORM:
- * - CollectionInterface: armazena diretamente ON\Database\Query\Condition\ConditionList;
- * - SelectQuery (ON\Data): traduz via SelectTranslator para condições nativas de ON\Database
- *   ou InCondition(FieldRef|TupleExpr, SelectBuilder) quando há JOINs (explícitos, implícitos ou via escopo),
- *   preservando snapshots, escopos, conversões, políticas e proteção contra operação global.
+ * Fluent builder for collective writes without SQL compilation inside ORM:
+ * - CollectionInterface: stores ON\Database\Query\Condition\ConditionList directly;
+ * - SelectQuery (ON\Data): translates via SelectTranslator into native ON\Database conditions
+ *   or InCondition(FieldRef|TupleExpr, SelectBuilder) when JOINs are present (explicit, implicit, or scoped),
+ *   preserving snapshots, scopes, conversions, policies, and protection against unfiltered global writes.
  */
 final class BulkBuilder
 {
@@ -74,9 +74,9 @@ final class BulkBuilder
 	}
 
 	/**
-	 * Referência a campo lógico da coleção alvo:
-	 * - CollectionInterface: retorna ON\Database\Query\Expression\ColumnExpr (FieldRef);
-	 * - SelectQuery: retorna ON\Data\Query\Expression\FieldRef.
+	 * Reference to a logical field on the target collection:
+	 * - CollectionInterface: returns ON\Database\Query\Expression\ColumnExpr (FieldRef);
+	 * - SelectQuery: returns ON\Data\Query\Expression\FieldRef.
 	 */
 	public function field(string $name): ColumnExpr|LogicalFieldRef
 	{
@@ -85,26 +85,26 @@ final class BulkBuilder
 		}
 
 		$this->assertKnownField($name);
-		$qualifier = SchemaNaming::tableName($this->session->database()->table($this->collection->getTable())->qualifiedName());
+		$qualifier = SchemaNaming::tableName($this->session->getDatabase()->table($this->collection->getTable())->qualifiedName());
 
 		return FieldRef::forCollection($this->collection, $name, $qualifier);
 	}
 
-	/** Acesso mágico a campos ($bulk->id->eq(10)). */
+	/** Magic field access ($bulk->id->eq(10)). */
 	public function __get(string $name): ColumnExpr|LogicalFieldRef
 	{
 		return $this->field($name);
 	}
 
 	/**
-	 * Mesmo parser único de where(): where($cond), where($a, $b), where($a, $b, 'tag'), where($a, $b, tag: 'tag').
+	 * Same unified where() parser: where($cond), where($a, $b), where($a, $b, 'tag'), where($a, $b, tag: 'tag').
 	 */
 	public function where(mixed ...$args): self
 	{
 		if ($this->directConditions !== null) {
 			$parsed = WhereArguments::parse($args, 'BulkBuilder::where');
 			$rawTable = $this->collection->getTable();
-			$qualifiedTable = $this->session->database()->table($rawTable)->qualifiedName();
+			$qualifiedTable = $this->session->getDatabase()->table($rawTable)->qualifiedName();
 			$qualifier = SchemaNaming::tableName($qualifiedTable);
 			// Keep plain target columns in the collection's namespace for ChangeSet validation.
 			$normalize = new ExprRewriter(function (ValueExpressionInterface $expr) use ($rawTable, $qualifiedTable, $qualifier): ValueExpressionInterface {
@@ -155,7 +155,7 @@ final class BulkBuilder
 		return $this;
 	}
 
-	/** Opt-in explícito para atualização/remoção coletiva sem filtro explícito do usuário. */
+	/** Explicit opt-in for collective update/delete without an explicit user filter. */
 	public function all(): self
 	{
 		$this->allowAll = true;
@@ -164,7 +164,7 @@ final class BulkBuilder
 	}
 
 	/**
-	 * Enfileira UPDATE coletivo no flush() (captura imutável dos critérios no momento da chamada).
+	 * Queue a collective UPDATE for flush() (captures criteria immutably at call time).
 	 *
 	 * @param array<string, mixed> $values
 	 */
@@ -188,7 +188,7 @@ final class BulkBuilder
 	}
 
 	/**
-	 * Enfileira DELETE coletivo no flush() (captura imutável dos critérios; respeita SoftDeletesBehavior).
+	 * Queue a collective DELETE for flush() (captures criteria immutably; respects SoftDeletesBehavior).
 	 */
 	public function delete(): void
 	{
@@ -251,8 +251,8 @@ final class BulkBuilder
 	}
 
 	/**
-	 * Tradução nativa de ON\Data\Query\SelectQuery para condições/SelectBuilder de ON\Database
-	 * (zero compilação SQL no ORM; preserva escopos, conversões, políticas, PK composta e subconsultas).
+	 * Native translation from ON\Data\Query\SelectQuery to ON\Database conditions/SelectBuilder
+	 * (no SQL compilation in ORM; preserves scopes, conversions, policies, composite PKs, and subqueries).
 	 *
 	 * @return array{conditions: list<array{condition: ConditionInterface, tags: TagSet, explicit: bool, meta: array<string, mixed>}>, allowAll: bool}
 	 */
@@ -269,7 +269,7 @@ final class BulkBuilder
 			);
 		}
 
-		$translator = new SelectTranslator($this->session->database(), $this->gateway);
+		$translator = new SelectTranslator($this->session->getDatabase(), $this->gateway);
 		$translated = $translator->translateBulk(
 			$snapshot,
 			static fn (CollectionInterface $collection, FieldInterface $field, string $qualifier): FieldRef =>
@@ -294,7 +294,7 @@ final class BulkBuilder
 			return ['conditions' => $captured, 'allowAll' => $this->allowAll];
 		}
 
-		$qualifier = SchemaNaming::tableName($this->session->database()->table($this->collection->getTable())->qualifiedName());
+		$qualifier = SchemaNaming::tableName($this->session->getDatabase()->table($this->collection->getTable())->qualifiedName());
 		$pkRefs = [];
 		foreach ($this->collection->getPrimaryKey() as $pkField) {
 			$pkRefs[] = FieldRef::forCollection($this->collection, $pkField, $qualifier);

@@ -10,8 +10,8 @@ use ON\Database\Query\Condition\ConditionInterface;
 use ON\Database\Query\Tag\TagSet;
 
 /**
- * Snapshot imutável de uma escrita coletiva agendada via BulkBuilder::update()/delete().
- * Materializado em ChangeSet apenas durante Synchronizer::synchronize() em cada tentativa.
+ * Immutable snapshot of a collective write scheduled via BulkBuilder::update()/delete().
+ * Materialized into a ChangeSet only during Synchronizer::synchronize() on each attempt.
  */
 final readonly class PendingBulkWrite
 {
@@ -42,7 +42,7 @@ final readonly class PendingBulkWrite
 			if ($entry['explicit']) {
 				$cs->addExplicitConditions([$entry['condition']], $entry['tags'], $entry['meta']);
 			} else {
-				$cs->conditions()->add($entry['condition'], $entry['tags'], $entry['meta']);
+				$cs->getConditions()->add($entry['condition'], $entry['tags'], $entry['meta']);
 			}
 		}
 

@@ -48,7 +48,7 @@ final class RelationWriteOrderTest extends TestCase
 
 		self::assertTrue($session->flush());
 		self::assertSame(['id' => 6, 'user_id' => 1, 'title' => 'Draft'], $database->fetchOne('SELECT * FROM posts WHERE id = 6'));
-		self::assertSame(6, $draft->key()->getValue());
+		self::assertSame(6, $draft->getKey()->getValue());
 	}
 
 	public function testConflictingScalarAndRelationForeignKeysDoNotWrite(): void
@@ -155,7 +155,7 @@ final class RelationWriteOrderTest extends TestCase
 		$session->relation($person, 'notes')->detach($session->identify($notes, 1))->attach($session->identify($notes, 2));
 		$writes = [];
 		$session->on(ReportHook::Committed, static function (array $outcomes) use (&$writes): void {
-			$writes = array_map(static fn (Outcome $outcome): string => $outcome->command->kind->value . ':' . $outcome->command->collection()->getName(), $outcomes);
+			$writes = array_map(static fn (Outcome $outcome): string => $outcome->command->kind->value . ':' . $outcome->command->getCollection()->getName(), $outcomes);
 		});
 
 		self::assertTrue($session->flush());

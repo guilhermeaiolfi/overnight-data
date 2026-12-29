@@ -87,9 +87,9 @@ final class SessionArrayInputTest extends TestCase
 		self::assertNull($db->fetchRow('SELECT id FROM posts'));
 		foreach ([$author, $post] as $intent) {
 			self::assertFalse($intent->hasKey());
-			self::assertFalse($intent->internalRecord()->hasKey());
-			self::assertFalse($intent->internalRecord()->has('id'));
-			$dto = $intent->targetObject();
+			self::assertFalse($intent->getInternalRecord()->hasKey());
+			self::assertFalse($intent->getInternalRecord()->has('id'));
+			$dto = $intent->getTargetObject();
 			self::assertNull($dto->id ?? null);
 		}
 
@@ -105,8 +105,8 @@ final class SessionArrayInputTest extends TestCase
 		self::assertCount(1, $commits);
 		$writes = $commits[0];
 		self::assertCount(2, $writes);
-		self::assertSame($authors, $writes[0]->command->collection());
-		self::assertSame($posts, $writes[1]->command->collection());
+		self::assertSame($authors, $writes[0]->command->getCollection());
+		self::assertSame($posts, $writes[1]->command->getCollection());
 		self::assertSame(ChangeOperation::Create, $writes[0]->command->kind);
 		self::assertSame(ChangeOperation::Create, $writes[1]->command->kind);
 		$authorId = $writes[0]->generatedKey?->getValue();
@@ -148,7 +148,7 @@ final class SessionArrayInputTest extends TestCase
 		$representation = (object) ['name' => 'Tom'];
 		$intent = $session->create($representation, $authors);
 		self::assertTrue($session->flush());
-		$deletedId = $intent->key()->getValue();
+		$deletedId = $intent->getKey()->getValue();
 		$session->delete($representation);
 		self::assertTrue($session->flush());
 

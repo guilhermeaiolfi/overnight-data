@@ -71,7 +71,7 @@ final class ReplacementOrderTest extends TestCase
 	public function testInvalidatingANewTargetCancelsTheWholeReplacement(): void
 	{
 		[$session, $owner, $items] = $this->fixture();
-		$collection = $session->representations->recordOf($items[10])->collection;
+		$collection = $session->representations->getRecord($items[10])->collection;
 		$new = $session->create(['id' => 14, 'label' => 'new'], $collection);
 		$session->relation($owner, 'items')->replace([12, $new]);
 		$items[10]->label = 'updated';
@@ -84,7 +84,7 @@ final class ReplacementOrderTest extends TestCase
 		}
 		self::assertTrue($session->flush());
 		self::assertSame([10, 11], $this->stored($session));
-		self::assertSame([['label' => 'updated']], $session->database()->fetchAll('SELECT label FROM items WHERE id IN (10, 14, 15)'));
+		self::assertSame([['label' => 'updated']], $session->getDatabase()->fetchAll('SELECT label FROM items WHERE id IN (10, 14, 15)'));
 	}
 
 	public function testLocalRemovalAfterReplacementRemovesKeptMember(): void
@@ -116,14 +116,14 @@ final class ReplacementOrderTest extends TestCase
 		$session->relation($owner, 'items')->replace([12, 11]);
 		$session->flush();
 		self::assertSame([12, 11], array_column($owner->items, 'id'));
-		self::assertNull($session->representations->recordOf($draft));
-		self::assertCount(4, $session->database()->fetchAll('SELECT id FROM items'));
+		self::assertNull($session->representations->getRecord($draft));
+		self::assertCount(4, $session->getDatabase()->fetchAll('SELECT id FROM items'));
 	}
 
 	public function testConcurrentMemberSurvivesDetachButNotWholeReplacement(): void
 	{
 		[$session, $owner] = $this->fixture();
-		$session->database()->sql('UPDATE items SET owner_id = 1 WHERE id = 13');
+		$session->getDatabase()->sql('UPDATE items SET owner_id = 1 WHERE id = 13');
 		$session->relation($owner, 'items')->detach(11);
 		$session->flush();
 		self::assertSame([10, 13], $this->stored($session));
@@ -135,7 +135,7 @@ final class ReplacementOrderTest extends TestCase
 	public function testClearWithoutPriorSelectionDoesNotResurrectMembers(): void
 	{
 		[$session, $owner, $items] = $this->fixture();
-		$owners = $session->representations->recordOf($owner)->collection;
+		$owners = $session->representations->getRecord($owner)->collection;
 		$query = $session->query($owners);
 		$other = $query->select($query->id)->to(stdClass::class)->writable($session)->fetchOne(1);
 		$other->items = [$items[10]];
@@ -160,7 +160,7 @@ final class ReplacementOrderTest extends TestCase
 	public function testConflictingEditsOnIndependentProjectionsFailBeforeWriting(): void
 	{
 		[$session, $owner, $items] = $this->fixture();
-		$owners = $session->representations->recordOf($owner)->collection;
+		$owners = $session->representations->getRecord($owner)->collection;
 		$query = $session->query($owners);
 		$query->select($query->id);
 		$query->items->select('id', 'label')->where($query->items->id->eq(10));
@@ -181,21 +181,21 @@ final class ReplacementOrderTest extends TestCase
 	public function testCreatedOwnerIgnoresDraftAlreadyPresentWhenCleared(): void
 	{
 		[$session, $owner] = $this->fixture();
-		$owners = $session->representations->recordOf($owner)->collection;
+		$owners = $session->representations->getRecord($owner)->collection;
 		$dto = (object) ['id' => 2, 'items' => [(object) ['label' => 'old']]];
 		$intent = $session->create($dto, $owners);
 		$session->relation($intent, 'items')->clear();
 		$new = (object) ['label' => 'new'];
 		$dto->items[] = $new;
 		$session->flush();
-		self::assertSame([['label' => 'new']], $session->database()->fetchAll("SELECT label FROM items WHERE id > 13"));
+		self::assertSame([['label' => 'new']], $session->getDatabase()->fetchAll("SELECT label FROM items WHERE id > 13"));
 		self::assertSame([$new], $dto->items);
 	}
 
 	public function testLaterUpdateContributesBeforeTheReplacementIsPlanned(): void
 	{
 		[$session, $owner, $items] = $this->fixture();
-		$owners = $session->representations->recordOf($owner)->collection;
+		$owners = $session->representations->getRecord($owner)->collection;
 		$session->relation($owner, 'items')->replace([11, 12]);
 		$dto = (object) ['id' => 1, 'items' => [$items[13]]];
 		$session->update($dto, $owners);
@@ -206,7 +206,7 @@ final class ReplacementOrderTest extends TestCase
 	public function testEarlierUpdateViaAnotherRepresentationDoesNotOverrideReplacement(): void
 	{
 		[$session, $owner, $items] = $this->fixture();
-		$owners = $session->representations->recordOf($owner)->collection;
+		$owners = $session->representations->getRecord($owner)->collection;
 		$dto = (object) ['id' => 1, 'items' => [$items[13]]];
 		$session->update($dto, $owners);
 		$session->relation($owner, 'items')->replace([11, 12]);
@@ -217,12 +217,12 @@ final class ReplacementOrderTest extends TestCase
 	public function testRemovingFromFilteredProjectionPreservesOtherKnownAndUnseenMembers(): void
 	{
 		[$session, $owner] = $this->fixture();
-		$query = $session->query($session->representations->recordOf($owner)->collection);
+		$query = $session->query($session->representations->getRecord($owner)->collection);
 		$query->select($query->id);
 		$query->items->select('id')->where($query->items->id->eq(11));
 		$partial = $query->to(stdClass::class)->writable($session)->fetchOne(1);
 		self::assertSame([11], array_column($partial->items, 'id'));
-		$session->database()->sql("INSERT INTO items VALUES (14, 'E', 1)");
+		$session->getDatabase()->sql("INSERT INTO items VALUES (14, 'E', 1)");
 		$partial->items = [];
 		$session->flush();
 		self::assertSame([10, 14], $this->stored($session));
@@ -232,7 +232,7 @@ final class ReplacementOrderTest extends TestCase
 
 	private function stored(Session $session): array
 	{
-		return array_column($session->database()->fetchAll('SELECT id FROM items WHERE owner_id = 1 ORDER BY id'), 'id');
+		return array_column($session->getDatabase()->fetchAll('SELECT id FROM items WHERE owner_id = 1 ORDER BY id'), 'id');
 	}
 
 	private function fixture(bool $exclusive = false): array

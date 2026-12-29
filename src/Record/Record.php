@@ -19,8 +19,8 @@ use WeakMap;
  * Stable identity with replaceable shared values and weakly owned context bindings.
  * Canonical fields alone participate in keys, indexes and persistence.
  *
- * Limite: nenhuma tentativa (Attempt) pode mutar Record antes do COMMIT confirmado;
- * resultados provisórios vivem na tentativa até a publicação pós-commit.
+ * Boundary: no Attempt may mutate a Record before confirmed COMMIT;
+ * provisional results live on the attempt until post-commit publication.
  */
 final class Record
 {
@@ -74,7 +74,7 @@ final class Record
 		return $this->state->key !== null;
 	}
 
-	/** Produz ValueRef para um campo deste registro (PK simples gera ValueRef::keyOf). */
+	/** Produce a ValueRef for a field on this record (single-column PK produces ValueRef::keyOf). */
 	public function ref(string $field): ValueRef
 	{
 		if ($this->collection->hasPrimaryKey() && $this->collection->getPrimaryKey() === [$field]) {
@@ -123,7 +123,7 @@ final class Record
 		return $this->state;
 	}
 
-	/** @internal A ausência na recarga invalida a FK anterior sem afirmar que ela virou null. */
+	/** @internal Absence on reload invalidates the previous FK without asserting it became null. */
 	public function forgetFields(array $fields): void
 	{
 		$primary = $this->collection->hasPrimaryKey() ? $this->collection->getPrimaryKey() : [];
@@ -167,8 +167,8 @@ final class Record
 	}
 
 	/**
-	 * Vincula a Key confirmada pós-commit (Reconciliation).
-	 * Não substitui uma Key já confirmada por outra diferente.
+	 * Attach the confirmed post-commit Key (Reconciliation).
+	 * Never replaces an already confirmed Key with a different one.
 	 */
 	public function confirmKey(Key $key): void
 	{

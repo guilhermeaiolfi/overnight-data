@@ -1148,7 +1148,7 @@ final class BuiltinTitleRequiredValidator
 	public static function validate(array $outcomes): void
 	{
 		foreach ($outcomes as $outcome) {
-			$values = $outcome->command->values->all();
+			$values = $outcome->command->values->getAll();
 			if (array_key_exists('title', $values) && trim((string) $values['title']) === '') {
 				throw new BuiltinValidationException('Field title is required.');
 			}
@@ -1164,7 +1164,7 @@ final class BuiltinCommandSpyRegistryBehavior extends RegistryBehavior implement
 	public function register(HooksInterface $hooks, CollectionInterface $collection, array $options, mixed $user, DataRuntime $runtime): void
 	{
 		$hooks->on(CommandHook::BeforeExecute, function (Command $command): void {
-			$this->commandCollections[] = $command->collection()->getName();
+			$this->commandCollections[] = $command->getCollection()->getName();
 		});
 	}
 }

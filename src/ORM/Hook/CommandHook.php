@@ -10,9 +10,9 @@ use ON\Data\ORM\Planning\Command;
 /** @implements HookPointInterface<Closure(Command, Enrichment|BeforeExecution): (Closure|null|void)> */
 enum CommandHook implements HookPointInterface
 {
-	/** Enriquecimento do Command mutável (campos, condições, dependências, returning). */
+	/** Enriches the mutable Command (fields, conditions, dependencies, returning). */
 	case Enrich;
 
-	/** Verificação final do Command congelado imediatamente antes do envio ao adaptador. */
+	/** Final verification of the frozen Command immediately before sending it to the adapter. */
 	case BeforeExecute;
 }

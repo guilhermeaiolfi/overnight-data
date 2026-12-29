@@ -11,6 +11,6 @@ use Throwable;
 /** @implements HookPointInterface<Closure(Throwable, string, list<Outcome>): (Closure|null|void)> */
 enum FailureHook implements HookPointInterface
 {
-	/** Quando a tentativa falha (recebe causa principal, etapa e resultados provisórios). */
+	/** When the attempt fails (receives primary cause, stage, and provisional outcomes). */
 	case Failed;
 }

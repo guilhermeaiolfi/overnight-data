@@ -83,11 +83,11 @@ final class FlushIsolationTest extends TestCase
 
 		self::assertSame([], $database->fetchAll('SELECT id FROM posts WHERE id = 1'));
 		self::assertNull($session->recordStore->find($posts->getKey(['id' => 1])));
-		self::assertNull($session->representations->recordOf($dto));
+		self::assertNull($session->representations->getRecord($dto));
 		self::assertFalse($creation->hasKey());
 		self::assertInstanceOf(LogicException::class, $rejection);
 		self::assertTrue($session->flush());
-		self::assertSame(1, $creation->key()->getValue());
+		self::assertSame(1, $creation->getKey()->getValue());
 		self::assertTrue($session->flush());
 		self::assertSame([['title' => 'Provisional']], $database->fetchAll('SELECT title FROM posts WHERE id = 1'));
 	}
@@ -122,7 +122,7 @@ final class FlushIsolationTest extends TestCase
 			$deferred = $session->update(['title' => 'Deferred'], $posts)->identity(0);
 		});
 		$session->on(ReportHook::AfterReconciliation, static function () use ($session, $posts, &$afterReconciliationIdentified): void {
-			$afterReconciliationIdentified ??= $session->identify($posts, 99)->internalRecord();
+			$afterReconciliationIdentified ??= $session->identify($posts, 99)->getInternalRecord();
 		});
 
 		self::assertTrue($session->flush());
@@ -130,7 +130,7 @@ final class FlushIsolationTest extends TestCase
 		self::assertNotNull($afterReconciliationIdentified);
 		self::assertSame($afterReconciliationIdentified, $session->recordStore->find($posts->getKey(99)));
 		$projection = $session->query($posts)->to(stdClass::class)->writable($session)->fetchOne(1);
-		self::assertSame($creation->internalRecord(), $session->representations->recordOf($projection));
+		self::assertSame($creation->getInternalRecord(), $session->representations->getRecord($projection));
 		self::assertSame('Original', $database->fetchOne('SELECT title FROM posts WHERE id = 0')['title']);
 		self::assertTrue($session->flush());
 		self::assertSame('Deferred', $database->fetchOne('SELECT title FROM posts WHERE id = 0')['title']);
@@ -240,7 +240,7 @@ final class FlushIsolationTest extends TestCase
 		$session->update(['id' => 0, 'title' => 'Edited'], $posts);
 		$rejection = null;
 		$session->on(ReportHook::BeforeCommit, static function () use ($session, $posts, $row, $dto, &$rejection): void {
-			if ($session->representations->recordOf($dto) === null) {
+			if ($session->representations->getRecord($dto) === null) {
 				$provisional = $session->query($posts)->fetchOne(0);
 				self::assertSame('Edited', $provisional['title']);
 
@@ -256,7 +256,7 @@ final class FlushIsolationTest extends TestCase
 		self::assertFalse($session->flush(forceRollback: true));
 		self::assertSame('Original', $dto->title);
 		self::assertInstanceOf(LogicException::class, $rejection);
-		self::assertSame($confirmed, $session->representations->recordOf($dto));
+		self::assertSame($confirmed, $session->representations->getRecord($dto));
 		self::assertSame('Original', $confirmed->get('title'));
 		self::assertSame('Original', $database->fetchOne('SELECT title FROM posts WHERE id = 0')['title']);
 		$session->ignore($dto);
@@ -314,7 +314,7 @@ final class FlushIsolationTest extends TestCase
 		$session->recordStore->lock();
 
 		try {
-			self::assertSame($existing, $session->identify($posts, 0)->internalRecord());
+			self::assertSame($existing, $session->identify($posts, 0)->getInternalRecord());
 
 			$this->expectException(LogicException::class);
 			$this->expectExceptionMessage('RecordStore is locked');

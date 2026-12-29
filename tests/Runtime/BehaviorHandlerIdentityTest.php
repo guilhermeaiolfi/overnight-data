@@ -67,7 +67,7 @@ final class AttemptTraceBehavior implements BehaviorInterface
 		});
 		$hooks->on(ExecutionHook::After, static function (Outcome $outcome) use (&$token, &$seen): void {
 			TestCase::assertInstanceOf(stdClass::class, $token);
-			$seen[$outcome->command->collection()->getName()] = $token;
+			$seen[$outcome->command->getCollection()->getName()] = $token;
 		});
 		$hooks->on(ReportHook::BeforeCommit, static function (array $outcomes) use (&$token, &$seen): void {
 			TestCase::assertCount(2, $outcomes);

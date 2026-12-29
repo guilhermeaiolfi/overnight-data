@@ -230,7 +230,7 @@ final class MorphToTest extends TestCase
 		$copy = $query->copy();
 		$copy->subject->clearSelection();
 		$object = $copy->to(stdClass::class)->writable($session)->fetchOne();
-		self::assertNotNull($session->representations->trackedOf($object));
+		self::assertNotNull($session->representations->getTracked($object));
 
 		$this->expectException(InvalidSchemaException::class);
 		$original->assertWritable();

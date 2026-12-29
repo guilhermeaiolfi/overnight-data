@@ -58,7 +58,7 @@ final class AffectedRecordsTest extends TestCase
 		$session->forCollection($images)->afterDelete(static function (Outcome $outcome) use ($tracked, &$veto): void {
 			self::assertFalse($tracked->isDeleted());
 			self::assertSame('confirmed', $tracked->get('label'));
-			self::assertEqualsCanonicalizing(['a', 'b'], array_column($outcome->records(), 'label'));
+			self::assertEqualsCanonicalizing(['a', 'b'], array_column($outcome->getRecords(), 'label'));
 			if ($veto) {
 				throw new DomainException('Veto');
 			}
@@ -112,12 +112,12 @@ final class AffectedRecordsTest extends TestCase
 		$seen = [];
 		$session->forCollection($lines)->afterDelete(function (Outcome $outcome) use (&$seen): void {
 			self::assertTrue($this->pdo->inTransaction());
-			$seen[] = $outcome->records()[0]->fields();
-			self::assertSame(['orderId' => 4, 'position' => 1], $outcome->firstRow());
+			$seen[] = $outcome->getRecords()[0]->getFields();
+			self::assertSame(['orderId' => 4, 'position' => 1], $outcome->getFirstRow());
 		});
 		$session->forCollection($lines)->afterDelete(static function (Outcome $outcome) use (&$seen): void {
-			$seen[] = $outcome->records()[0]->fields();
-			self::assertSame('old', $outcome->records()[0]->label);
+			$seen[] = $outcome->getRecords()[0]->getFields();
+			self::assertSame('old', $outcome->getRecords()[0]->label);
 		})->returning('label');
 		$session->on(ReportHook::Committed, static function (array $outcomes): void {
 			self::assertSame([], $outcomes[0]->rows);
@@ -162,7 +162,7 @@ final class AffectedRecordsTest extends TestCase
 		$seen = null;
 		if ($inspect) {
 			$session->forCollection('images')->afterDelete(static function (Outcome $outcome) use (&$seen): void {
-				$seen = [$outcome->records()[0]->fields()];
+				$seen = [$outcome->getRecords()[0]->getFields()];
 			})->returning('label');
 		}
 		$session->bulk($registry->getCollection('images'))->all()->delete();
@@ -237,7 +237,7 @@ final class AffectedRecordsTest extends TestCase
 		$session = new Session($this->database, $registry, execution: $this->execution);
 		$seen = [];
 		$session->forCollection('images')->afterDelete(static function (Outcome $outcome) use (&$seen): void {
-			$seen[] = array_map(static fn ($record) => $record->label, $outcome->records());
+			$seen[] = array_map(static fn ($record) => $record->label, $outcome->getRecords());
 		})->returning('label');
 		$session->relation($session->identify($news, 1), 'images')->replace([]);
 		$this->user->deniedId = 11;
@@ -319,7 +319,7 @@ final class AffectedRecordsTest extends TestCase
 		$session->loadRelation($registry->getCollection('news')->getRelation('images'), [1]);
 		$this->pdo->exec("WITH RECURSIVE ids(id) AS (SELECT 13 UNION ALL SELECT id + 1 FROM ids WHERE id < 50010)
 			INSERT INTO app_images SELECT id, 1, 'extra' FROM ids");
-		self::assertSame(2, $session->recordStore->collection($images)->count());
+		self::assertSame(2, $session->recordStore->getRecords($images)->count());
 		$this->pdo->statements = [];
 		$this->pdo->setAttribute(PDO::ATTR_STATEMENT_CLASS, [AffectedRecordsStatement::class, [$this->pdo]]);
 		$session->relation($owner, 'images')->replace([10]);
@@ -333,7 +333,7 @@ final class AffectedRecordsTest extends TestCase
 		self::assertSame($expected, $this->pdo->statements);
 		self::assertSame([10], $this->ownerImageIds());
 		self::assertSame($exclusive ? 2 : 50001, $this->pdo->query('SELECT count(*) FROM app_images')->fetchColumn());
-		self::assertSame($exclusive ? 1 : 2, $session->recordStore->collection($images)->count());
+		self::assertSame($exclusive ? 1 : 2, $session->recordStore->getRecords($images)->count());
 	}
 
 	private function imageRegistry(bool $exclusive = false): Registry

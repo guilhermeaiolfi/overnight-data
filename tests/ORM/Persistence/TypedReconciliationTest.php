@@ -55,7 +55,7 @@ final class TypedReconciliationTest extends TestCase
 
 		self::assertTrue($session->flush());
 		self::assertSame('3', $dto->label);
-		self::assertSame(['manager' => '3'], $session->representations->trackedOf($dto)?->fieldBaseline);
+		self::assertSame(['manager' => '3'], $session->representations->getTracked($dto)?->fieldBaseline);
 		self::assertSame(99, $dto->privateManager());
 		self::assertSame(['manager_id' => 3], $database->fetchOne('SELECT manager_id FROM people'));
 
@@ -165,7 +165,7 @@ final class TypedReconciliationTest extends TestCase
 
 		self::assertTrue($session->flush());
 		self::assertSame('4', $dto->manager);
-		self::assertTrue($session->lastReconciliation()->hasIssueFor($dto, 'manager', ReconciliationIssueKind::LateLocalEdit));
+		self::assertTrue($session->getLastReconciliation()->hasIssueFor($dto, 'manager', ReconciliationIssueKind::LateLocalEdit));
 		self::assertSame(['manager_id' => 3], $database->fetchOne('SELECT manager_id FROM people'));
 
 		self::assertTrue($session->flush());
@@ -262,7 +262,7 @@ final class TypedReconciliationTest extends TestCase
 
 		self::assertFalse($database->connection()->isInTransaction());
 		self::assertSame(['manager_id' => $replacement], $database->fetchOne('SELECT manager_id FROM people'));
-		self::assertSame($replacement, $session->representations->recordOf($dto)?->get('manager_id'));
+		self::assertSame($replacement, $session->representations->getRecord($dto)?->get('manager_id'));
 		self::assertSame(2, $dto->manager);
 		$this->expectException(LogicException::class);
 		$session->flush();
@@ -311,17 +311,17 @@ final class TypedReconciliationTest extends TestCase
 
 		$session->update(['id' => 10, 'user_id' => 2], $posts);
 		self::assertTrue($session->flush());
-		self::assertTrue($session->lastReconciliation()->isComplete());
+		self::assertTrue($session->getLastReconciliation()->isComplete());
 
 		self::assertSame([], $first->articles);
 		self::assertFalse(property_exists($first, 'posts'));
-		self::assertSame([], $session->representations->trackedOf($first)?->relationBaselines['posts']['members']);
+		self::assertSame([], $session->representations->getTracked($first)?->relationBaselines['posts']['members']);
 		self::assertTrue($firstRec->has('posts', $first));
 		self::assertSame([], $firstRec->get('posts', $first));
 
 		self::assertSame([$movedPost], $second->articles);
 		self::assertFalse(property_exists($second, 'posts'));
-		self::assertSame([$movedPost], $session->representations->trackedOf($second)?->relationBaselines['posts']['members']);
+		self::assertSame([$movedPost], $session->representations->getTracked($second)?->relationBaselines['posts']['members']);
 		self::assertTrue($secondRec->has('posts', $second));
 		self::assertSame([$movedPost], $secondRec->get('posts', $second));
 
@@ -396,7 +396,7 @@ final class TypedReconciliationTest extends TestCase
 		}
 		self::assertNull($nullableOwner->details);
 		self::assertFalse(property_exists($nullableOwner, 'profile'));
-		self::assertSame([], $session->representations->trackedOf($nullableOwner)?->relationBaselines['profile']['members']);
+		self::assertSame([], $session->representations->getTracked($nullableOwner)?->relationBaselines['profile']['members']);
 
 		self::assertSame($profile, $nonNullableOwner->details);
 		self::assertFalse(property_exists($nonNullableOwner, 'profile'));
@@ -435,9 +435,9 @@ final class TypedReconciliationTest extends TestCase
 
 		$session->update(['id' => 10, 'user_id' => 2], $posts);
 		self::assertTrue($session->flush());
-		self::assertTrue($session->lastReconciliation()->isComplete());
+		self::assertTrue($session->getLastReconciliation()->isComplete());
 		self::assertSame([$eligibleChild], $user->articles);
-		self::assertSame([$session->representations->recordOf($eligibleChild)], $session->representations->trackedOf($user)?->relationBaselines['posts']['members']);
+		self::assertSame([$session->representations->getRecord($eligibleChild)], $session->representations->getTracked($user)?->relationBaselines['posts']['members']);
 	}
 
 	/** @return array{Database, Session, CollectionInterface, CollectionInterface, CollectionInterface} */

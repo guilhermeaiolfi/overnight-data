@@ -9,8 +9,8 @@ use InvalidArgumentException;
 use LogicException;
 
 /**
- * Pedido aditivo de projeção returning() compartilhado por ChangeSet e Command.
- * Deduplica campos e nunca oferece remoção/cancelamento de pedido feito por outra extensão.
+ * Additive returning() projection request shared by ChangeSet and Command.
+ * Deduplicates fields and never allows removing or canceling a field requested by another extension.
  */
 final class ReturningFields
 {
@@ -45,7 +45,7 @@ final class ReturningFields
 	}
 
 	/** @return list<string> */
-	public function all(): array
+	public function getAll(): array
 	{
 		return array_keys($this->fields);
 	}

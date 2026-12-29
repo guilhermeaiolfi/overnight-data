@@ -7,7 +7,7 @@ namespace ON\Data\Record;
 use function array_key_exists;
 use RuntimeException;
 
-/** Referência simbólica a um valor ainda não materializado (ex.: PK gerada na Execution). */
+/** Symbolic reference to a value not yet materialized (e.g. a PK generated during Execution). */
 final readonly class ValueRef
 {
 	private function __construct(

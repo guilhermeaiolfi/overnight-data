@@ -7,6 +7,7 @@ namespace Tests\ON\Data\Record;
 use LogicException;
 use ON\Data\Definition\Definitions;
 use ON\Data\Record\Record;
+use ON\Data\Record\RecordSlice;
 use ON\Data\Record\RecordStore;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
@@ -49,14 +50,14 @@ final class RecordIngestionTest extends TestCase
 		}
 		self::assertSame('initial', $first->get('label'));
 		self::assertFalse($first->has('code'));
-		self::assertSame($second, $store->collection($items)->where(array_combine(['tenant', 'code'], [7, 'taken']))->first());
-		self::assertSame([$first, $second], $store->collection($items)->where(array_combine(['tenant'], [7]))->getAll());
+		self::assertSame($second, $store->getRecords(new RecordSlice($items, ['tenant', 'code'], [7, 'taken']))->getFirst());
+		self::assertSame([$first, $second], $store->getRecords(new RecordSlice($items, ['tenant'], [7]))->getAll());
 
 		$result = $store->ingest($items, ['id' => 1, 'code' => 'free', 'label' => 'updated']);
 		self::assertSame($first, $result);
 		self::assertSame('free', $first->get('code'));
 		self::assertSame('updated', $first->get('label'));
-		self::assertSame($first, $store->collection($items)->where(array_combine(['tenant', 'code'], [7, 'free']))->first());
+		self::assertSame($first, $store->getRecords(new RecordSlice($items, ['tenant', 'code'], [7, 'free']))->getFirst());
 	}
 
 	public function testDirectConfirmValuesValidatesAndLeavesRecordUntouchedOnFailure(): void
@@ -108,7 +109,7 @@ final class RecordIngestionTest extends TestCase
 		self::assertFalse($external->has('id'));
 		self::assertFalse($external->has('code'));
 		self::assertSame('draft', $external->get('label'));
-		self::assertSame([$existing], $store->collection($items)->getAll());
+		self::assertSame([$existing], $store->getRecords($items)->getAll());
 		self::assertNull($store->find($items->getKey(2)));
 	}
 }

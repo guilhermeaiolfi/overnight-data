@@ -244,7 +244,7 @@ final class ConditionListTest extends TestCase
 		$update->where($update->field('user_id')->eq(1), 'policy.app.tenant');
 		$updateCommand = Command::fromChangeSet($update);
 		$updateCommand->where($updateCommand->field('title')->eq('Post'), 'scope.on.soft_delete');
-		$conditions = $updateCommand->conditions();
+		$conditions = $updateCommand->getConditions();
 		self::assertTrue($conditions->hasTag('policy.app.tenant'));
 		self::assertTrue($conditions->hasPrefix('scope.on'));
 		$conditions->removeByPrefix('scope');
@@ -252,7 +252,7 @@ final class ConditionListTest extends TestCase
 
 		$delete = ChangeSet::delete($posts);
 		$delete->where($delete->field('user_id')->eq(1), 'policy.app.tenant');
-		$conditions = Command::fromChangeSet($delete)->conditions();
+		$conditions = Command::fromChangeSet($delete)->getConditions();
 		self::assertTrue($conditions->hasTag('policy.*'));
 		$conditions->removeByTag('policy.*');
 		self::assertSame([], $conditions->getAll());

@@ -65,7 +65,7 @@ final class Auditable extends Behavior implements WriteBehaviorInterface
 					return;
 				}
 				foreach ($collection->getPrimaryKeyFields() as $field) {
-					if ($field->isAutoIncrement() && ! isset($command->values->all()[$field->getName()])) {
+					if ($field->isAutoIncrement() && ! isset($command->values->getAll()[$field->getName()])) {
 						throw new InvalidArgumentException('Strict auditing requires composite keys to be known before execution.');
 					}
 				}
@@ -77,12 +77,12 @@ final class Auditable extends Behavior implements WriteBehaviorInterface
 			$identities = [];
 			foreach ($outcomes as $outcome) {
 				$command = $outcome->command;
-				if ($command->collection() !== $collection || $outcome->affectedRows === 0) {
+				if ($command->getCollection() !== $collection || $outcome->affectedRows === 0) {
 					continue;
 				}
 
 				try {
-					$record = $command->record();
+					$record = $command->getRecord();
 					$identity = [];
 					if ($record !== null) {
 						$id = spl_object_id($record);
@@ -110,15 +110,15 @@ final class Auditable extends Behavior implements WriteBehaviorInterface
 	 */
 	private function outcomeIdentity(Outcome $outcome, array $prior): array
 	{
-		$collection = $outcome->command->collection();
+		$collection = $outcome->command->getCollection();
 		if (! $collection->hasPrimaryKey()) {
 			return [];
 		}
 
 		$values = ($outcome->generatedKey?->getValues() ?? [])
-			+ ($outcome->firstRow() ?? [])
+			+ ($outcome->getFirstRow() ?? [])
 			+ $prior
-			+ ($outcome->command->record()?->getKey()?->getValues() ?? []);
+			+ ($outcome->command->getRecord()?->getKey()?->getValues() ?? []);
 		$identity = [];
 		foreach ($collection->getPrimaryKeyFields() as $field) {
 			$value = $values[$field->getName()] ?? null;

@@ -35,11 +35,11 @@ use Throwable;
 use function var_export;
 
 /**
- * Pequeno IntentBuilder fluente devolvido por $session->create() e $session->update().
- * - Permite referenciar uma criação em relation()->attach($intent) ANTES de ter PK (via ValueRef);
- * - Valida identidade estritamente (conflito entre PK dos dados e ->identity(), ou ->identity() repetida diferente, falha invalidando o intento);
- * - Update sem PK e sem ->identity() é preservado e falha explicitamente em flush() antes de qualquer SQL;
- * - Suporta mapeamento plano por RepresentationSchema::sourcePath (update($path, $key) / create($path)) sem nunca escrever campos relacionados no root.
+ * Lightweight fluent intent builder returned by $session->create() and $session->update().
+ * - Lets callers reference a pending creation in relation()->attach($intent) BEFORE it has a PK (via ValueRef);
+ * - Validates identity strictly (conflicts between data PK and ->identity(), or repeated mismatched ->identity(), fail and invalidate the intent);
+ * - An update without a PK or ->identity() is preserved and fails explicitly during flush() before any SQL;
+ * - Supports flat mapping via RepresentationSchema::sourcePath (update($path, $key) / create($path)) without writing related fields onto the root.
  */
 final class WriteIntent
 {
@@ -91,9 +91,9 @@ final class WriteIntent
 	}
 
 	/**
-	 * Define identidade simples (10), composta (['tenant_id' => 1, 'id' => 10]) ou Key.
-	 * Rejeita imediatamente qualquer divergência com chave já presente nos dados ou em chamada anterior,
-	 * removendo/invalidando o intento e dependentes de criação cancelada.
+	 * Set a single (10), composite (['tenant_id' => 1, 'id' => 10]), or Key identity.
+	 * Immediately rejects any mismatch against a key already present in the data or an earlier call,
+	 * removing/invalidating the intent and dependents of a canceled creation.
 	 *
 	 * @param Key|array<string, mixed>|int|string $identity
 	 */
@@ -140,7 +140,7 @@ final class WriteIntent
 		return $this;
 	}
 
-	/** Aplica mapeamento e validação de escrita via RepresentationSchema. */
+	/** Apply write mapping and validation via RepresentationSchema. */
 	public function withSchema(RepresentationSchema $schema): self
 	{
 		$this->assertMutable();
@@ -172,7 +172,7 @@ final class WriteIntent
 	}
 
 	/**
-	 * Caminho plano relacionado de atualização (ex.: $intent->update('company', 5) com RepresentationSchema::sourcePath).
+	 * Flat related update path (e.g. $intent->update('company', 5) with RepresentationSchema::sourcePath).
 	 *
 	 * @param Key|array<string, mixed>|int|string|null $key
 	 */
@@ -184,7 +184,7 @@ final class WriteIntent
 		return $this;
 	}
 
-	/** Caminho plano relacionado de criação (ex.: $intent->create('company') com RepresentationSchema::sourcePath). */
+	/** Flat related creation path (e.g. $intent->create('company') with RepresentationSchema::sourcePath). */
 	public function create(string $path): self
 	{
 		$this->assertMutable();
@@ -203,19 +203,19 @@ final class WriteIntent
 		return ! $this->invalidated && $this->record !== null && $this->record->hasKey();
 	}
 
-	public function key(): Key
+	public function getKey(): Key
 	{
-		return $this->internalRecord()->getKey();
+		return $this->getInternalRecord()->getKey();
 	}
 
 	/** @internal */
-	public function ownerSession(): Session
+	public function getOwnerSession(): Session
 	{
 		return $this->session;
 	}
 
 	/** @internal */
-	public function targetObject(): ?object
+	public function getTargetObject(): ?object
 	{
 		if ($this->invalidated) {
 			return null;
@@ -225,19 +225,19 @@ final class WriteIntent
 	}
 
 	/** @internal */
-	public function targetCollection(): CollectionInterface
+	public function getTargetCollection(): CollectionInterface
 	{
 		return $this->collection;
 	}
 
 	/** @internal */
-	public function targetSchema(): ?RepresentationSchema
+	public function getTargetSchema(): ?RepresentationSchema
 	{
 		return $this->schema;
 	}
 
 	/** @internal */
-	public function operation(): ChangeOperation
+	public function getOperation(): ChangeOperation
 	{
 		return $this->operation;
 	}
@@ -261,10 +261,10 @@ final class WriteIntent
 	}
 
 	/**
-	 * @internal Extrai colunas escalares físicas da coleção raiz para inspeção pré-SQL (ex.: validação de chaves únicas).
+	 * @internal Extract scalar fields of the root collection for pre-SQL inspection (e.g. unique key checks).
 	 * @return array<string, mixed>
 	 */
-	public function rootScalarValues(PropertySnapshot $reader): array
+	public function getRootScalarValues(PropertySnapshot $reader): array
 	{
 		if ($this->invalidated) {
 			return [];
@@ -274,7 +274,7 @@ final class WriteIntent
 	}
 
 	/** @internal */
-	public function internalRecord(): Record
+	public function getInternalRecord(): Record
 	{
 		$this->assertValid();
 		if ($this->record === null) {
@@ -287,10 +287,10 @@ final class WriteIntent
 	}
 
 	/**
-	 * @internal Retorna o DTO rastreado para inclusão escalar no critério único de participação
-	 * quando este WriteIntent é um update($trackedDto) válido.
+	 * @internal Return the tracked DTO for scalar inclusion in the single participation rule
+	 * when this WriteIntent is a valid update($trackedDto).
 	 */
-	public function explicitTrackedDto(): ?object
+	public function getExplicitTrackedDto(): ?object
 	{
 		if ($this->invalidated || $this->operation !== ChangeOperation::Update || $this->tracked === null || ! is_object($this->data)) {
 			return null;
@@ -300,9 +300,9 @@ final class WriteIntent
 	}
 
 	/**
-	 * @internal Retorna o DTO de uma criação válida para vinculação pós-commit (nunca vaza se invalidado).
+	 * @internal Return the DTO of a valid creation for post-commit attachment (never leaks if invalidated).
 	 */
-	public function createdDtoAttachment(): ?CreatedDto
+	public function getCreatedDtoAttachment(): ?CreatedDto
 	{
 		if ($this->invalidated || $this->operation !== ChangeOperation::Create || ! is_object($this->data) || $this->record === null) {
 			return null;
@@ -316,8 +316,8 @@ final class WriteIntent
 	}
 
 	/**
-	 * @internal Aplica os dados/DTO atuais diretamente nos ChangeSets em construção do Synchronizer
-	 * (sem arrays intermediários).
+	 * @internal Apply current data/DTO directly onto the ChangeSets being built by Synchronizer
+	 * (without intermediate arrays).
 	 */
 	public function applyToSync(Synchronizer $sync, PropertySnapshot $reader, ?array $rootValues = null): void
 	{
@@ -353,8 +353,8 @@ final class WriteIntent
 				);
 			}
 
-			// Quando $this->tracked !== null, todo diff escalar (inclusive de DTO ignored com update explícito)
-			// passa exclusivamente pela passada de DTOs do Synchronizer, preservando detecção de conflitos pré-SQL.
+			// When $this->tracked !== null, all scalar diffs (including ignored DTOs with explicit update)
+			// flow exclusively through Synchronizer's DTO pass, preserving pre-SQL conflict detection.
 			if ($this->tracked === null) {
 				$isOrderedPatch = is_array($this->data);
 				$rootValues ??= $this->extractRootValues($reader);
@@ -382,7 +382,7 @@ final class WriteIntent
 			}
 		}
 
-		// Materializa caminhos planos relacionados via RepresentationSchema::sourcePath (nunca silencia caminhos inválidos!)
+		// Materialize flat related paths via RepresentationSchema::sourcePath (never silence invalid paths).
 		$isOrderedPatch = is_array($this->data);
 		foreach ($this->relatedPaths as $entry) {
 			$path = $entry['path'];

@@ -11,6 +11,6 @@ use ON\Data\ORM\Planning\Command;
 /** @implements HookPointInterface<Closure(Outcome, AfterExecution): (Closure|null|void)> */
 enum ExecutionHook implements HookPointInterface
 {
-	/** Após execução de cada Command; pode agendar trabalho adicional via $after->schedule(). */
+	/** After each Command executes; may schedule additional work via $after->schedule(). */
 	case After;
 }

@@ -10,6 +10,6 @@ use DateTimeImmutable;
 /** @implements HookPointInterface<Closure(DateTimeImmutable): (Closure|null|void)> */
 enum FlushHook implements HookPointInterface
 {
-	/** Início de flush(), mesmo vazio (uma vez por tentativa). */
+	/** Start of flush(), even when empty (once per attempt). */
 	case Before;
 }

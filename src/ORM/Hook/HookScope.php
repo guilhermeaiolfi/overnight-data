@@ -12,7 +12,7 @@ use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Write\ChangeSet;
 
-/** Uma capacidade vale até o fim do ponto cooperativo, inclusive suas continuações. */
+/** Capability valid until the end of the cooperative hook point, including its continuations. */
 trait HookScope
 {
 	private function __construct(private ?Attempt $attempt)
@@ -46,9 +46,9 @@ trait HookScope
 		return $this->attempt ?? throw new LogicException('Hook scope has expired.');
 	}
 
-	public function now(): DateTimeImmutable
+	public function getNow(): DateTimeImmutable
 	{
-		return $this->active()->now();
+		return $this->active()->getNow();
 	}
 
 	public function isStalled(): bool

@@ -79,7 +79,7 @@ final class Slug extends Behavior implements WriteBehaviorInterface
 			&$reserved,
 			&$generate,
 		): ?Closure {
-			if (array_key_exists($field, $command->authorizedValues())
+			if (array_key_exists($field, $command->getAuthorizedValues())
 				|| $command->values->has($field)) {
 				throw AccessDeniedException::forUser($user);
 			}
@@ -97,7 +97,7 @@ final class Slug extends Behavior implements WriteBehaviorInterface
 			if (! $insert && $values === []) {
 				return null;
 			}
-			$record = $command->record();
+			$record = $command->getRecord();
 			if (! $insert && $record === null) {
 				throw new InvalidArgumentException('Bulk updates cannot change slug source or grouping fields.');
 			}

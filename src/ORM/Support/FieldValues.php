@@ -12,10 +12,10 @@ use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\ORM\Write\Origin;
 
 /**
- * Coleção de campos compartilhada por ChangeSet e Command.
- * Mutável durante construção/enriquecimento; imutável após freeze().
+ * Field collection shared by ChangeSet and Command.
+ * Mutable during construction/enrichment; immutable after freeze().
  *
- * - set() sobrescreve normalmente enquanto mutável (originOf acompanha a última atribuição).
+ * - set() overwrites while mutable (getOrigin() tracks the latest assignment).
  */
 final class FieldValues
 {
@@ -34,7 +34,7 @@ final class FieldValues
 	}
 
 	/**
-	 * Aceita set('campo', $valor, $origin) ou set(['a' => 1, 'b' => 2], origin: Origin::Behavior).
+	 * Accepts set('field', $value, $origin) or set(['a' => 1, 'b' => 2], origin: Origin::Behavior).
 	 *
 	 * @param string|array<string, mixed> $fieldOrMap
 	 */
@@ -70,13 +70,13 @@ final class FieldValues
 		return $this->values[$field];
 	}
 
-	public function originOf(string $field): ?Origin
+	public function getOrigin(string $field): ?Origin
 	{
 		return $this->origins[$field] ?? null;
 	}
 
 	/** @return array<string, mixed> */
-	public function all(): array
+	public function getAll(): array
 	{
 		return $this->values;
 	}

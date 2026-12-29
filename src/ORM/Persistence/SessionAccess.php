@@ -233,17 +233,17 @@ final readonly class SessionAccess
 	 * the final contribution, including inferred fields and resolved keys, in the transaction. */
 	public function authorizeIntent(Command $cmd, Attempt $attempt): void
 	{
-		if ($cmd->permission !== null && $this->operationFor($cmd->collection(), $cmd->permission) !== $cmd->logicalOperation) {
+		if ($cmd->permission !== null && $this->operationFor($cmd->getCollection(), $cmd->permission) !== $cmd->logicalOperation) {
 			$this->deny();
 		}
 		if (! $this->execution?->authorize) {
 			return;
 		}
-		$record = $cmd->record();
+		$record = $cmd->getRecord();
 		$key = $record === null ? null : $this->recordIdentity($record, $attempt);
 		$creation = $attempt->nestedCreationFor($cmd);
 		if ($creation === null) {
-			$this->execution->authorize($this->commandOperation($cmd, $cmd->authorizedValues(), $key));
+			$this->execution->authorize($this->commandOperation($cmd, $cmd->getAuthorizedValues(), $key));
 
 			return;
 		}
@@ -263,7 +263,7 @@ final readonly class SessionAccess
 		?string $relation = null,
 		bool $checkingWriteResult = false,
 	): OperationContext {
-		$col = $cmd->collection();
+		$col = $cmd->getCollection();
 		$action = match ($cmd->logicalOperation) {
 			ChangeOperation::Create => Action::Create,
 			ChangeOperation::Update => Action::Update,
@@ -275,16 +275,16 @@ final readonly class SessionAccess
 
 	public function forCommand(Command $cmd, array $authorizedFields, ?array $identity = null, bool $checkingWriteResult = false): ScopeContext
 	{
-		if ($cmd->permission !== null && $this->operationFor($cmd->collection(), $cmd->permission) !== $cmd->logicalOperation) {
+		if ($cmd->permission !== null && $this->operationFor($cmd->getCollection(), $cmd->permission) !== $cmd->logicalOperation) {
 			$this->deny();
 		}
 		if ($this->execution === null) {
 			return $this->base;
 		}
-		$identity ??= $cmd->record()?->getKey()?->getValues();
+		$identity ??= $cmd->getRecord()?->getKey()?->getValues();
 		$operation = $this->commandOperation($cmd, $authorizedFields, $identity, checkingWriteResult: $checkingWriteResult);
 		if ($checkingWriteResult) {
-			return $this->execution->planner->plan($this->base, [$cmd->collection()], $this->execution->user, $operation, $this->execution->authorize);
+			return $this->execution->planner->plan($this->base, [$cmd->getCollection()], $this->execution->user, $operation, $this->execution->authorize);
 		}
 
 		return $this->authorizeAndPlan($operation);
@@ -302,7 +302,7 @@ final readonly class SessionAccess
 		array $payloads,
 		array $values,
 	): array {
-		$realized = array_filter($cmd->realizedItems(), static fn ($item) => ! $item instanceof ChangeSet);
+		$realized = array_filter($cmd->getRealizedItems(), static fn ($item) => ! $item instanceof ChangeSet);
 		if ($cmd->ignoresIfExists() || count($creation->origins) !== count($realized)) {
 			$this->deny();
 		}
@@ -340,7 +340,7 @@ final readonly class SessionAccess
 
 	private function nestedParentOperation(ChangeSet $source, RelationLink $link, Attempt $attempt): OperationContext
 	{
-		$owner = $source->record();
+		$owner = $source->getRecord();
 		if ($owner === null) {
 			$this->deny();
 		}
@@ -508,7 +508,7 @@ final readonly class SessionAccess
 
 	public function requiresDeleteKeys(Command $command): bool
 	{
-		return $command->record() === null && $this->execution?->authorize === true;
+		return $command->getRecord() === null && $this->execution?->authorize === true;
 	}
 
 	/** @param list<string> $fields */
@@ -544,10 +544,10 @@ final readonly class SessionAccess
 		if (! $this->requiresDeleteKeys($command)) {
 			return;
 		}
-		$owner = $command->source->record();
+		$owner = $command->source->getRecord();
 		$parent = null;
 		$relation = null;
-		foreach ($command->realizedItems() as $item) {
+		foreach ($command->getRealizedItems() as $item) {
 			if ($owner !== null && $item instanceof RelationReplace) {
 				$parent = $this->operation($owner->collection, Action::Update, $owner->getKey()?->getValues(), []);
 				$relation = $item->relation;

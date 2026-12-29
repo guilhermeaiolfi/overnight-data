@@ -47,7 +47,7 @@ final class NestedCreations
 			$origins[$created->record] = [];
 		}
 		foreach ($changes as $owner) {
-			foreach ($owner->relations() as $delta) {
+			foreach ($owner->getRelations() as $delta) {
 				if (! $delta instanceof RelationLink) {
 					foreach ($delta->targets as $member) {
 						$unsupported[$member] = true;
@@ -59,7 +59,7 @@ final class NestedCreations
 				if (! isset($origins[$child])) {
 					continue;
 				}
-				$parent = $owner->record();
+				$parent = $owner->getRecord();
 				$keys = $this->boundIdentityColumns($owner, $delta);
 				// The parent must have its own authorization as the root of the write.
 				if ($keys === [] || $parent === null || isset($origins[$parent])) {
@@ -71,7 +71,7 @@ final class NestedCreations
 			}
 		}
 		foreach ($changes as $change) {
-			$record = $change->record();
+			$record = $change->getRecord();
 			if ($change->operation !== ChangeOperation::Create || $record === null || isset($unsupported[$record])) {
 				continue;
 			}
@@ -89,7 +89,7 @@ final class NestedCreations
 			return;
 		}
 		unset($this->pending[$command->source]);
-		$this->commands[$command] = new NestedCreation($origins, $command->authorizedValues());
+		$this->commands[$command] = new NestedCreation($origins, $command->getAuthorizedValues());
 		foreach ($origins as $origin) {
 			$this->owners[$origin['link']] = $origin['owner'];
 		}
@@ -123,13 +123,13 @@ final class NestedCreations
 	/** @return array<string, string> Child FK column => parent primary key column. */
 	private function boundIdentityColumns(ChangeSet $owner, RelationLink $link): array
 	{
-		$parent = $owner->record();
+		$parent = $owner->getRecord();
 		if ($link->action !== 'link' || $link->origin !== Origin::Inferred || $parent === null
 			|| $parent === $link->target || $owner->operation === ChangeOperation::Delete
 		) {
 			return [];
 		}
-		$ownerCollection = $owner->collection();
+		$ownerCollection = $owner->getCollection();
 		$child = $link->target->collection;
 		$relation = $ownerCollection->getRelation($link->relation);
 		if (! $relation instanceof FixedTargetRelationInterface || $relation->getCollection() !== $child || ! $child->hasPrimaryKey() || $relation->getWhere() !== []) {

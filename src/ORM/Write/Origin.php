@@ -10,4 +10,9 @@ enum Origin: string
 	case Inferred = 'inferred';
 	case Behavior = 'behavior';
 	case Database = 'database';
+
+	public function requiresAuthorization(): bool
+	{
+		return $this === self::User || $this === self::Inferred;
+	}
 }

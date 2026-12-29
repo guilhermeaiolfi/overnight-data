@@ -17,6 +17,7 @@ use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\Scope\ScopeSet;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Record\Record;
+use ON\Data\Record\RecordSlice;
 use ON\Data\Record\RelationCoverage;
 use ON\Database\Database;
 use PDO;
@@ -86,7 +87,7 @@ final class RelationCoverageTest extends TestCase
 			$objects = $this->fetch($query, $id);
 
 			self::assertSame(['headline' => 'A'], get_object_vars($objects[0]));
-			$post = $this->session->representations->recordOf($objects[0]);
+			$post = $this->session->representations->getRecord($objects[0]);
 			self::assertSame(10, $post->get('id'));
 			self::assertSame('A', $post->get('title'));
 		}
@@ -104,9 +105,9 @@ final class RelationCoverageTest extends TestCase
 		self::assertSame(['name', 'posts'], array_keys(get_object_vars($objects[0])));
 		self::assertSame('Ada', $objects[0]->name);
 		self::assertSame([['title' => 'A'], ['title' => 'B']], array_map(get_object_vars(...), $objects[0]->posts));
-		self::assertSame(1, $this->session->representations->recordOf($objects[0])->get('id'));
+		self::assertSame(1, $this->session->representations->getRecord($objects[0])->get('id'));
 		self::assertSame([], $objects[2]->posts);
-		self::assertSame(RelationCoverage::Full, $this->session->representations->trackedOf($objects[2])->relationBaselines['posts']['coverage']);
+		self::assertSame(RelationCoverage::Full, $this->session->representations->getTracked($objects[2])->relationBaselines['posts']['coverage']);
 		self::assertSame([10 => 1, 20 => 1, 30 => 2, 40 => 2, 50 => 2], array_column($this->rows('posts'), 'authorId', 'id'));
 		$this->assertCoverage('posts', 'authorId', RelationCoverage::Full, 1, 2, 3);
 
@@ -141,7 +142,7 @@ final class RelationCoverageTest extends TestCase
 		$query->posts->select('title')->where($query->posts->id->eq(20));
 
 		$objects = $this->fetch($query);
-		self::assertSame(RelationCoverage::Partial, $this->session->representations->trackedOf($objects[2])->relationBaselines['posts']['coverage']);
+		self::assertSame(RelationCoverage::Partial, $this->session->representations->getTracked($objects[2])->relationBaselines['posts']['coverage']);
 
 		self::assertSame([['B'], [], []], array_map(static fn (stdClass $owner) => array_column($owner->posts, 'title'), $objects));
 		self::assertSame([20 => 1], array_column($this->rows('posts'), 'authorId', 'id'));
@@ -294,7 +295,7 @@ final class RelationCoverageTest extends TestCase
 
 	private function rows(string $collection): array
 	{
-		$records = $this->session->recordStore->collection($this->registry->getCollection($collection))->getAll();
+		$records = $this->session->recordStore->getRecords($this->registry->getCollection($collection))->getAll();
 
 		return array_map(static fn (Record $record) => $record->getFields(), $records);
 	}
@@ -302,7 +303,7 @@ final class RelationCoverageTest extends TestCase
 	private function assertCoverage(string $collection, string $field, RelationCoverage $coverage, int ...$ids): void
 	{
 		foreach ($ids as $id) {
-			self::assertSame($coverage, $this->session->recordStore->collection($this->registry->getCollection($collection))->where(array_combine([$field], [$id]))->getCoverage());
+			self::assertSame($coverage, $this->session->recordStore->getCoverage(new RecordSlice($this->registry->getCollection($collection), [$field], [$id])));
 		}
 	}
 }

@@ -10,6 +10,6 @@ use ON\Data\ORM\Write\ChangeSet;
 /** @implements HookPointInterface<Closure(ChangeSet, Planning): (Closure|null|void)> */
 enum PlanHook implements HookPointInterface
 {
-	/** Planejamento lógico de cada ChangeSet (ex.: SoftDeletes traduz Delete -> Update). */
+	/** Logical planning for each ChangeSet (e.g. SoftDeletes translates Delete -> Update). */
 	case Plan;
 }

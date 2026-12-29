@@ -53,13 +53,13 @@ final class TransactionalHasOneTest extends TestCase
 
 		self::assertTrue($session->flush());
 		self::assertSame(
-			['id' => $profile->key()->getValue(), 'user_id' => $owner->key()->getValue()],
+			['id' => $profile->getKey()->getValue(), 'user_id' => $owner->getKey()->getValue()],
 			$database->fetchOne('SELECT id, user_id FROM profiles WHERE id = 3'),
 		);
 		$relation = $registry->getCollection('users')->getRelation('profile');
 		self::assertSame(
-			['members' => [$profile->internalRecord()], 'coverage' => RelationCoverage::Full],
-			$session->navigate($relation, $owner->internalRecord()),
+			['members' => [$profile->getInternalRecord()], 'coverage' => RelationCoverage::Full],
+			$session->navigate($relation, $owner->getInternalRecord()),
 		);
 	}
 
@@ -77,7 +77,7 @@ final class TransactionalHasOneTest extends TestCase
 		self::assertTrue($session->flush());
 		self::assertSame([['id' => 1, 'user_id' => null], ['id' => 2, 'user_id' => null], ['id' => 3, 'user_id' => 10]], $this->rows($database));
 		self::assertSame(
-			['members' => [$replacement->internalRecord()], 'coverage' => RelationCoverage::Full],
+			['members' => [$replacement->getInternalRecord()], 'coverage' => RelationCoverage::Full],
 			$session->navigate($relation, $owner),
 		);
 	}
@@ -136,9 +136,9 @@ final class TransactionalHasOneTest extends TestCase
 		$session->relation($owner, 'profile')->set($replacement);
 		self::assertTrue($session->flush());
 		self::assertTrue($previous->isDeleted());
-		self::assertNotSame($previous, $replacement->internalRecord());
+		self::assertNotSame($previous, $replacement->getInternalRecord());
 		self::assertSame([['id' => 1, 'user_id' => 10]], $this->rows($database));
-		self::assertSame([$replacement->internalRecord()], $session->navigate($relation, $owner)['members']);
+		self::assertSame([$replacement->getInternalRecord()], $session->navigate($relation, $owner)['members']);
 	}
 
 	public function testInsertCannotTakeTheIdentityOfAnAlreadyIdentifiedRecord(): void
@@ -327,7 +327,7 @@ final class TransactionalHasOneTest extends TestCase
 		self::assertSame(['members' => $previous, 'coverage' => RelationCoverage::Full], $session->navigate($relation, $owner));
 
 		self::assertTrue($session->flush());
-		self::assertSame(3, $replacement->key()->getValue());
+		self::assertSame(3, $replacement->getKey()->getValue());
 		self::assertTrue($session->flush());
 		self::assertSame(2, $attempts);
 	}
@@ -353,7 +353,7 @@ final class TransactionalHasOneTest extends TestCase
 		$owner->profile = $replacement;
 
 		self::assertTrue($session->flush());
-		self::assertTrue($session->lastReconciliation()->isComplete());
+		self::assertTrue($session->getLastReconciliation()->isComplete());
 		self::assertSame([['id' => 1, 'user_id' => null], ['id' => 2, 'user_id' => 10]], $this->rows($database));
 	}
 

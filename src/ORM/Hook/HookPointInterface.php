@@ -8,8 +8,8 @@ use Closure;
 use UnitEnum;
 
 /**
- * Contrato mínimo de ponto de extensão tipado.
- * Terceiros podem declarar seus próprios enums implementando HookPointInterface sem alterar HooksInterface::on().
+ * Minimal contract for a typed extension point.
+ * Third parties can declare their own enums implementing HookPointInterface without changing HooksInterface::on().
  *
  * @template-covariant THandler of Closure
  */

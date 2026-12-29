@@ -86,8 +86,8 @@ final class WriteConversionTest extends TestCase
 		$nextDate = new DateTimeImmutable('2026-07-15 09:30:00');
 		$nextMeta = ['tags' => ['sqlite']];
 		$session->on(CommandHook::BeforeExecute, static function (Command $command) use ($nextDate, $nextMeta): void {
-			self::assertSame($nextDate, $command->values->all()['publishedAt']);
-			self::assertSame($nextMeta, $command->values->all()['meta']);
+			self::assertSame($nextDate, $command->values->getAll()['publishedAt']);
+			self::assertSame($nextMeta, $command->values->getAll()['meta']);
 		});
 		$projection->publishedAt = $nextDate;
 		$projection->meta = $nextMeta;
@@ -122,8 +122,8 @@ final class WriteConversionTest extends TestCase
 		$session->on(CommandHook::Enrich, static function (Command $command): void {
 			$command->returning->add('publishedAt');
 		});
-		$original = $session->create(['id' => 1], $articles)->internalRecord();
-		$copy = $session->create(['id' => 2, 'publishedAt' => $original->ref('publishedAt')], $articles)->internalRecord();
+		$original = $session->create(['id' => 1], $articles)->getInternalRecord();
+		$copy = $session->create(['id' => 2, 'publishedAt' => $original->ref('publishedAt')], $articles)->getInternalRecord();
 
 		self::assertTrue($session->flush());
 		self::assertEquals(new DateTimeImmutable('2026-08-17 12:30:00'), $original->get('publishedAt'));

@@ -123,7 +123,7 @@ final readonly class RepresentationAttacher
 		?WeakMap $bindings = null,
 		?Key $explicitRootKey = null,
 	): TrackedRepresentation {
-		$existing = $this->tracker->trackedOf($dto);
+		$existing = $this->tracker->getTracked($dto);
 		$properties = $reader->read($dto, $schema->getGroupedValuePaths());
 		$entry = null;
 		if ($bindings !== null) {
@@ -163,7 +163,7 @@ final readonly class RepresentationAttacher
 					continue;
 				}
 				$memberClass ??= $item::class;
-				$members[] = $this->attachGraph($item, $childSchema, $reader, $bindings)->rootRecord();
+				$members[] = $this->attachGraph($item, $childSchema, $reader, $bindings)->getRootRecord();
 			}
 
 			$coverage = $selection['coverage'] ?? RelationCoverage::Unknown;
@@ -207,7 +207,7 @@ final readonly class RepresentationAttacher
 				|| ! $this->records->contains($record))) {
 				throw new RuntimeException("Writable source '{$key}' must identify a managed record of the selected collection.");
 			}
-			if ($existing !== null && $existing->recordForSourceKey($key) !== $record) {
+			if ($existing !== null && $existing->getRecordForSourceKey($key) !== $record) {
 				throw new RuntimeException("A tracked object cannot represent different fetched sources for '{$schema->getCollectionName()}'.");
 			}
 			if ($record !== null) {
@@ -265,7 +265,7 @@ final readonly class RepresentationAttacher
 				$collection = ($this->bindCollection)($root->getCollection());
 				$identity = $this->adoptedRootKey($root, $properties, $explicitRootKey);
 				$candidateKey = $collection->getKeyFromRecord($identity);
-				$existingRoot = $existing->rootRecord();
+				$existingRoot = $existing->getRootRecord();
 				if ($existingRoot->collection !== $collection
 					|| ($existingRoot->hasKey() && ! $existingRoot->getKey()->equals($candidateKey))) {
 					throw new InvalidArgumentException(sprintf(
@@ -393,7 +393,7 @@ final readonly class RepresentationAttacher
 	/** Defer new adopted children with no populated PK; reject partially populated composite PKs immediately. */
 	private function deferUnidentifiedChild(object $child, RepresentationSchema $childSchema, PropertySnapshot $reader): bool
 	{
-		if ($this->tracker->trackedOf($child) !== null) {
+		if ($this->tracker->getTracked($child) !== null) {
 			return false;
 		}
 		if ($child instanceof Record || $child instanceof EntityRef || $child instanceof WriteIntent) {

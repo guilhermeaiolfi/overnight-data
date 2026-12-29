@@ -23,7 +23,7 @@ use WeakMap;
 final class CommandOrderer
 {
 	/**
-	 * Ordenação topológica por Command::after() e por ValueRefs (em values e conditions).
+	 * Topological sort by Command::after() and ValueRefs (in values and conditions).
 	 *
 	 * @param list<Command> $commands
 	 * @param WeakMap<Command, true> $executed
@@ -34,16 +34,16 @@ final class CommandOrderer
 		/** @var array<int, Command> $producerByRecordOid */
 		$producerByRecordOid = [];
 		foreach ($commands as $cmd) {
-			if ($cmd->kind === ChangeOperation::Create && $cmd->record() !== null) {
-				$producerByRecordOid[spl_object_id($cmd->record())] = $cmd;
+			if ($cmd->kind === ChangeOperation::Create && $cmd->getRecord() !== null) {
+				$producerByRecordOid[spl_object_id($cmd->getRecord())] = $cmd;
 			}
 		}
 
 		/** @var array<int, list<Command>> $deps */
 		$deps = [];
 		foreach ($commands as $cmd) {
-			$cmdDeps = $cmd->dependencies();
-			$cmdRecord = $cmd->record();
+			$cmdDeps = $cmd->getDependencies();
+			$cmdRecord = $cmd->getRecord();
 			if ($cmdRecord !== null && $cmd->kind !== ChangeOperation::Create) {
 				$producer = $producerByRecordOid[spl_object_id($cmdRecord)] ?? null;
 				if ($producer !== null && $producer !== $cmd && ! in_array($producer, $cmdDeps, true)) {
@@ -73,7 +73,7 @@ final class CommandOrderer
 				throw new LogicException('An ordering dependency cannot introduce an unplanned command.');
 			}
 			if (($state[$id] ?? 0) === 1) {
-				throw new RuntimeException("Cyclic command dependency detected involving '{$cmd->collection()->getName()}'.");
+				throw new RuntimeException("Cyclic command dependency detected involving '{$cmd->getCollection()->getName()}'.");
 			}
 			$state[$id] = 1;
 			$prior = $priorGroups[$id] ?? null;
@@ -109,12 +109,12 @@ final class CommandOrderer
 		$collections = [];
 		$collective = [];
 		foreach ($commands as $command) {
-			$collection = $command->collection()->getName();
-			$phase = $command->source->submissionPhase();
+			$collection = $command->getCollection()->getName();
+			$phase = $command->source->getSubmissionPhase();
 			if ($phase !== null && $command->source->isCollective()) {
 				$collective[$collection] = true;
 			}
-			foreach ($command->realizedItems() as $item) {
+			foreach ($command->getRealizedItems() as $item) {
 				if ($item instanceof RelationReplace && $item->submissionPhase !== null) {
 					$collective[$collection] = true;
 					$phase = $item->submissionPhase;
@@ -151,17 +151,17 @@ final class CommandOrderer
 	private static function extractValueRefs(Command $cmd): array
 	{
 		$refs = [];
-		foreach ($cmd->values->all() as $val) {
+		foreach ($cmd->values->getAll() as $val) {
 			if ($val instanceof ValueRef) {
 				$refs[] = $val;
 			}
 		}
-		foreach ($cmd->authorizedValues() as $val) {
+		foreach ($cmd->getAuthorizedValues() as $val) {
 			if ($val instanceof ValueRef) {
 				$refs[] = $val;
 			}
 		}
-		foreach ($cmd->agreements() as [, $val]) {
+		foreach ($cmd->getAgreements() as [, $val]) {
 			if ($val instanceof ValueRef) {
 				$refs[] = $val;
 			}
@@ -173,7 +173,7 @@ final class CommandOrderer
 
 			return $value;
 		});
-		foreach ($cmd->conditions()->getAll() as $cond) {
+		foreach ($cmd->getConditions()->getAll() as $cond) {
 			$visit->condition($cond);
 		}
 

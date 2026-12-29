@@ -9,7 +9,7 @@ use ON\Data\ORM\Behavior\BehaviorInterface;
 use ON\Data\ORM\Execution\Outcome;
 
 /**
- * Registro de hooks por coleção (delega para o HookRegistry da sessão/escopo).
+ * Per-collection hook registry (delegates to the session/scope HookRegistry).
  */
 final class CollectionHooks implements HooksInterface
 {

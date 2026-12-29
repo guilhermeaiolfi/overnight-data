@@ -33,7 +33,7 @@ trait RegistersServerStamps
 
 			$values = $stamps(
 				$command->kind === ChangeOperation::Create,
-				array_key_exists($createdField, $command->authorizedValues())
+				array_key_exists($createdField, $command->getAuthorizedValues())
 					|| $command->values->has($createdField),
 				$user,
 			);

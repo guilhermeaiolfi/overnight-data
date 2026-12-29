@@ -23,12 +23,12 @@ use UnitEnum;
 /**
  * 2/5 — ChangeSet
  *
- * Pacote de intenção sobre um Record (individual) ou CollectionInterface (conjunto).
- * Usa diretamente ON\Database\Query\Condition\ConditionList com tags e metadados nativos.
+ * Intent bundle targeting a Record (individual) or CollectionInterface (collective).
+ * Directly uses ON\Database\Query\Condition\ConditionList with tags and native metadata.
  *
- * - Fluente durante construção; congelado via freeze() ao entrar no Planning/schedule().
- * - Congelamento isola a lista interna mesmo se o chamador reteve referência anterior a conditions().
- * - Rastreia condições explícitas do usuário por referência (tags organizam, nunca provam alcance sozinhas).
+ * - Fluent while mutable; frozen via freeze() when entering Planning/schedule().
+ * - Freezing isolates the internal list even if the caller retained an earlier reference to getConditions().
+ * - Tracks explicit user conditions by reference (tags organize; they never prove scope alone).
  */
 final class ChangeSet
 {
@@ -42,7 +42,7 @@ final class ChangeSet
 	private bool $frozen = false;
 	private ?int $submissionPhase = null;
 
-	/** @var list<ConditionInterface> Condições explicitamente fornecidas via where()/whereTagged(). */
+	/** @var list<ConditionInterface> Conditions explicitly provided via where()/whereTagged(). */
 	private array $explicitUserConditions = [];
 
 	/** @var list<RelationLink|RelationReplace> */
@@ -59,7 +59,7 @@ final class ChangeSet
 			throw new InvalidArgumentException('ChangeOperation::Create requires a Record target, not a CollectionInterface.');
 		}
 
-		$this->values = new FieldValues($origin, $this->collection());
+		$this->values = new FieldValues($origin, $this->getCollection());
 		$this->returning = new ReturningFields();
 		$this->conditions = new ConditionList();
 		$this->expectedRows = $target instanceof Record
@@ -88,18 +88,18 @@ final class ChangeSet
 		return new self($record, $operation, Origin::User, permission: $permission);
 	}
 
-	/** ChangeSet puramente relacional (sem escrita escalar padrão no dono; operation === null). */
+	/** Purely relational ChangeSet (no default scalar write on the owner; operation === null). */
 	public static function relational(Record $owner, Origin $origin = Origin::User): self
 	{
 		return new self($owner, null, $origin);
 	}
 
-	public function collection(): CollectionInterface
+	public function getCollection(): CollectionInterface
 	{
 		return $this->target instanceof Record ? $this->target->collection : $this->target;
 	}
 
-	public function record(): ?Record
+	public function getRecord(): ?Record
 	{
 		return $this->target instanceof Record ? $this->target : null;
 	}
@@ -119,18 +119,18 @@ final class ChangeSet
 	}
 
 	/** @internal */
-	public function submissionPhase(): ?int
+	public function getSubmissionPhase(): ?int
 	{
 		return $this->submissionPhase;
 	}
 
 	public function field(string $name): ColumnExpr
 	{
-		return FieldRef::forCollection($this->collection(), $name);
+		return FieldRef::forCollection($this->getCollection(), $name);
 	}
 
 	/**
-	 * Atalho fluente para $this->values->set(...).
+	 * Fluent shortcut for $this->values->set(...).
 	 *
 	 * @param string|array<string, mixed> $fieldOrMap
 	 */
@@ -143,9 +143,9 @@ final class ChangeSet
 	}
 
 	/**
-	 * Adiciona condições explícitas do usuário com parser unificado:
+	 * Add explicit user conditions with the unified parser:
 	 * where($cond), where($a, $b), where($a, $b, 'tenant'), where($a, $b, tag: 'tenant'),
-	 * suportando BackedEnum, lista de tags e TagSet. Valida tudo antes de mutar.
+	 * supporting BackedEnum, tag lists, and TagSet. Validates everything before mutating.
 	 */
 	public function where(mixed ...$args): self
 	{
@@ -162,7 +162,7 @@ final class ChangeSet
 			throw new InvalidArgumentException('ChangeSet::create() cannot carry WHERE conditions.');
 		}
 		foreach ($conditions as $condition) {
-			$this->assertConditionTarget($condition);
+			FieldRef::assertConditionBelongsTo($condition, $this->getCollection());
 		}
 		foreach ($conditions as $condition) {
 			$this->explicitUserConditions[] = $condition;
@@ -173,13 +173,13 @@ final class ChangeSet
 	}
 
 	/**
-	 * Expõe a ConditionList real com tags, metadados e operações nativas.
-	 * Após freeze(), devolve sempre cópia desacoplada (mutação externa não afeta o ChangeSet congelado).
+	 * Expose the real ConditionList with tags, metadata, and native operations.
+	 * After freeze(), always returns a detached copy (external mutation cannot affect the frozen ChangeSet).
 	 */
-	public function conditions(): ConditionList
+	public function getConditions(): ConditionList
 	{
 		if ($this->frozenConditions !== null) {
-			return self::cloneConditionList($this->frozenConditions);
+			return $this->frozenConditions->cloneList();
 		}
 
 		return $this->conditions;
@@ -189,12 +189,12 @@ final class ChangeSet
 	 * @internal
 	 * @return list<ConditionInterface>
 	 */
-	public function explicitUserConditions(): array
+	public function getExplicitUserConditions(): array
 	{
 		return $this->explicitUserConditions;
 	}
 
-	/** Opt-in explícito para Update/Delete coletivo sem filtro de usuário. */
+	/** Explicit opt-in for collective Update/Delete without a user filter. */
 	public function all(): self
 	{
 		$this->assertMutable();
@@ -220,7 +220,7 @@ final class ChangeSet
 		return $this;
 	}
 
-	public function expectedRows(): ExpectedAffectedRows
+	public function getExpectedRows(): ExpectedAffectedRows
 	{
 		return $this->expectedRows;
 	}
@@ -254,7 +254,7 @@ final class ChangeSet
 	}
 
 	/** @return list<RelationLink|RelationReplace> */
-	public function relations(): array
+	public function getRelations(): array
 	{
 		return $this->relations;
 	}
@@ -264,7 +264,7 @@ final class ChangeSet
 		return $this->frozen;
 	}
 
-	/** Congela o ChangeSet e todas as suas coleções internas, isolando referências retidas à ConditionList. */
+	/** Freeze the ChangeSet and all internal collections, isolating retained references to ConditionList. */
 	public function freeze(): void
 	{
 		if ($this->frozen) {
@@ -276,23 +276,13 @@ final class ChangeSet
 		}
 
 		foreach ($this->conditions->getAll() as $condition) {
-			$this->assertConditionTarget($condition);
+			FieldRef::assertConditionBelongsTo($condition, $this->getCollection());
 		}
 
-		$this->frozenConditions = self::cloneConditionList($this->conditions);
+		$this->frozenConditions = $this->conditions->cloneList();
 		$this->frozen = true;
 		$this->values->freeze();
 		$this->returning->freeze();
-	}
-
-	private function assertConditionTarget(ConditionInterface $condition): void
-	{
-		FieldRef::assertConditionBelongsTo($condition, $this->collection());
-	}
-
-	private static function cloneConditionList(ConditionList $list): ConditionList
-	{
-		return $list->cloneList();
 	}
 
 	private function assertMutable(): void

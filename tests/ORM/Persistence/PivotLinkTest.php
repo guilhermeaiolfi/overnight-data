@@ -99,7 +99,7 @@ final class PivotLinkTest extends TestCase
 		self::assertTrue($session->flush());
 		$read = new Session($db, $registry);
 		self::assertSame(2, $read->loadRelation($relation, [1])[0]->getKey()->getValue());
-		self::assertSame(1, $read->recordStore->collection($pivot)->count());
+		self::assertSame(1, $read->recordStore->getRecords($pivot)->count());
 	}
 
 	public function testGeneratedCompositeSelfLinksReuseExactEndpointInReverse(): void
@@ -162,8 +162,8 @@ final class PivotLinkTest extends TestCase
 		self::assertSame($tags, $entry->getRelatedSchema()->getCollection());
 		$post = $query->to(stdClass::class)->writable($session)->fetchOne(1);
 		self::assertSame(['name' => 'target'], (array) $post->tags[0]);
-		self::assertSame(1, $session->recordStore->collection($tags)->count());
-		self::assertSame(1, $session->recordStore->collection($pivot)->count());
+		self::assertSame(1, $session->recordStore->getRecords($tags)->count());
+		self::assertSame(1, $session->recordStore->getRecords($pivot)->count());
 		$post->tags[0]->name = 'changed';
 		self::assertTrue($session->flush());
 		self::assertSame(['changed', 'unselected'], array_column($db->fetchAll('SELECT name FROM tags ORDER BY id'), 'name'));
@@ -197,7 +197,7 @@ final class PivotLinkTest extends TestCase
 		$users = $registry->getCollection('people');
 		$links = $registry->getCollection('follows');
 		self::assertFalse($links->isGenerated());
-		$known = $session->identify($links, 11)->internalRecord();
+		$known = $session->identify($links, 11)->getInternalRecord();
 		$owner = $session->identify($users, 1);
 		$session->relation($owner, 'following')->replace([2, 3]);
 		$session->create(['follower' => 1, 'followed' => 1, 'note' => 'later'], $links);
@@ -215,7 +215,7 @@ final class PivotLinkTest extends TestCase
 		$followers = $read->loadRelation($users->getRelation('followers'), [2]);
 		self::assertCount(1, $followers);
 		self::assertSame(1, $followers[0]->getKey()->getValue());
-		$navigation = $read->navigate($users->getRelation('followers'), $read->identify($users, 2)->internalRecord());
+		$navigation = $read->navigate($users->getRelation('followers'), $read->identify($users, 2)->getInternalRecord());
 		self::assertSame($followers, $navigation['members']);
 		self::assertNotNull($read->recordStore->find($registry->getCollection('follows')->getKey(11)));
 	}

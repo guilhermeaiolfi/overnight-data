@@ -27,13 +27,13 @@ final class ReplacementSnapshot
 		iterable $pending,
 	) {
 		$this->members = new WeakMap();
-		foreach ($tracker->projectionsOf($owner) as $dto => $tracked) {
+		foreach ($tracker->getProjections($owner) as $dto => $tracked) {
 			$this->capture($reader, $dto, $relation, $tracked->schema, $tracked->relationBaselines);
 		}
 		foreach ($pending as $intent => $_) {
-			$object = $intent->targetObject();
+			$object = $intent->getTargetObject();
 			if ($intent->isPending() && $object !== null && ! isset($this->members[$object])) {
-				$this->capture($reader, $object, $relation, $intent->targetSchema(), []);
+				$this->capture($reader, $object, $relation, $intent->getTargetSchema(), []);
 			}
 		}
 	}
@@ -92,11 +92,11 @@ final class ReplacementSnapshot
 	public static function memberIdentity(object $item, RepresentationTracker $tracker, array $intents): object
 	{
 		if ($item instanceof EntityRef) {
-			return $item->internalRecord();
+			return $item->getInternalRecord();
 		}
 		$intent = $item instanceof WriteIntent ? $item : ($intents[spl_object_id($item)] ?? null);
 
-		return $intent?->hasRecord() ? $intent->internalRecord() : ($tracker->recordOf($item) ?? $item);
+		return $intent?->hasRecord() ? $intent->getInternalRecord() : ($tracker->getRecord($item) ?? $item);
 	}
 
 	/** @return array<int, object> */

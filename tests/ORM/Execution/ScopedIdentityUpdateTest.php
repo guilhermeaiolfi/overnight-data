@@ -85,7 +85,7 @@ final class ScopedIdentityUpdateTest extends TestCase
 		self::assertTrue($session->flush());
 
 		self::assertSame(['Published', 'Draft'], array_column($this->rows(), 'title'));
-		self::assertSame(['noteId' => 1], $outcomes[0]->firstRow());
+		self::assertSame(['noteId' => 1], $outcomes[0]->getFirstRow());
 		self::assertSame(2, $session->recordStore->find($notes->getKey(['noteId' => 1]))?->getFields()['revision']);
 	}
 
@@ -105,7 +105,7 @@ final class ScopedIdentityUpdateTest extends TestCase
 
 		self::assertSame(['published', 'Draft'], array_column($this->rows(), 'title'));
 		self::assertSame('published', $session->recordStore->find($notes->getKey(['noteId' => 1]))?->get('title'));
-		self::assertSame($scoped ? ['noteId' => 1] : ['title' => 'published'], $outcome?->firstRow());
+		self::assertSame($scoped ? ['noteId' => 1] : ['title' => 'published'], $outcome?->getFirstRow());
 	}
 
 	#[TestWith([false, false])]
@@ -136,7 +136,7 @@ final class ScopedIdentityUpdateTest extends TestCase
 		self::assertSame(1, $outcome?->matchedRows);
 		self::assertSame(
 			$all ? ['noteId' => 1, 'tenant' => 7, 'title' => 'published', 'revision' => 2] : ['revision' => 2],
-			$outcome?->firstRow(),
+			$outcome?->getFirstRow(),
 		);
 	}
 
@@ -223,7 +223,7 @@ final class ScopedIdentityUpdateTest extends TestCase
 		self::assertSame($affected, $outcomes[0]->affectedRows);
 		self::assertSame($affected === 0, $outcomes[0]->wasMatchedWithoutByteChange());
 		self::assertSame(1, $outcomes[0]->matchedRows);
-		self::assertSame(['noteId' => 1], $outcomes[0]->firstRow());
+		self::assertSame(['noteId' => 1], $outcomes[0]->getFirstRow());
 	}
 
 	#[TestWith([false, 2, 'Draft'])]

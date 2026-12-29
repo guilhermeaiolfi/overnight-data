@@ -50,6 +50,7 @@ use ON\Data\ORM\Write\RelationReplace;
 use ON\Data\ORM\Write\WriteIntent;
 use ON\Data\Record\KeyTuple;
 use ON\Data\Record\Record;
+use ON\Data\Record\RecordSlice;
 use ON\Data\Record\RecordStore;
 use ON\Data\Record\RelationCoverage;
 use ON\Data\Schema\RepresentationSchema;
@@ -62,13 +63,13 @@ use function var_export;
 use WeakMap;
 
 /**
- * Sincronização centralizada e agnóstica ao tipo de relação:
- * - Constrói diretamente os ChangeSets mutáveis desta tentativa (sem motor paralelo nem cópias intermediárias);
- * - Observa DTOs elegíveis uma única vez, realiza descoberta tardia e recursiva de objetos novos em relações
- *   elegíveis (inclusive sem baseline, sem destruir membros desconhecidos), respeitando ignore(), ciclos,
- *   chaves ambíguas e deduplicação por identidade de instância;
- * - Distingue PATCHes explícitos ordenados por array de representações/DTOs independentes (SYNC-001 + ESC-005);
- * - Bloqueia alteração de PK em linha existente pré-SQL e congela todos os ChangeSets emitidos ao final.
+ * Centralized, relation-agnostic synchronization:
+ * - Builds this attempt's mutable ChangeSets directly (no parallel engine or intermediate copies);
+ * - Observes eligible DTOs once, performs late recursive discovery of new objects in eligible
+ *   relations (including those without a baseline, without discarding unknown members), honoring
+ *   ignore(), cycles, ambiguous keys, and instance-identity deduplication;
+ * - Distinguishes explicit ordered array PATCHes from independent DTO representations (SYNC-001 + ESC-005);
+ * - Rejects primary-key changes on existing rows before SQL and freezes all emitted ChangeSets at the end.
  */
 final class Synchronizer
 {
@@ -109,7 +110,7 @@ final class Synchronizer
 	/** @var array<string, list<list<string>>> */
 	private array $uniqueSpecs = [];
 
-	/** @var array<string, array<string, array<string, bool>>> Indica se a chave veio da descoberta. */
+	/** @var array<string, array<string, array<string, bool>>> Tracks whether the key came from discovery. */
 	private array $knownUniqueKeys = [];
 
 	/** @var WeakMap<CollectionInterface, RepresentationSchema> */
@@ -157,9 +158,9 @@ final class Synchronizer
 			$dtoPhases = $this->indexWriteIntents($pending, $observations, $phases);
 			$this->reader = new PropertySnapshot($this->gateway);
 
-			// Diff das projeções rastreadas + descoberta tardia e recursiva em relações elegíveis
+			// Diff tracked projections plus late recursive discovery across eligible relations.
 			foreach ($representations->participating($observations) as $dto => ['tracked' => $tracked, 'includeRelations' => $includeRelations]) {
-				$rootRecord = $tracked->rootRecord();
+				$rootRecord = $tracked->getRootRecord();
 				$this->submissionPhase = $dtoPhases[spl_object_id($dto)] ?? 0;
 				$captured = $this->captureProjectionScalars($dto, $tracked, $rootRecord, $this->reader->read($dto, $tracked->schema->getGroupedValuePaths()), $includeRelations);
 				$this->submissionPhase = 0;
@@ -178,7 +179,7 @@ final class Synchronizer
 				);
 			}
 
-			// Lote único de pendências: WriteIntents, deletes, bulks e relações explícitas
+			// Single pending batch: WriteIntents, deletes, bulks, and explicit relations.
 			foreach ($pending as $index => $item) {
 				$this->submissionPhase = $phases[$index];
 				if ($item instanceof WriteIntent) {
@@ -340,39 +341,39 @@ final class Synchronizer
 			if (! $item instanceof WriteIntent || $item->isInvalidated()) {
 				continue;
 			}
-			$this->activeSession ??= $item->ownerSession();
-			$this->activeRecords ??= $item->ownerSession()->recordStore;
+			$this->activeSession ??= $item->getOwnerSession();
+			$this->activeRecords ??= $item->getOwnerSession()->recordStore;
 
-			$explicitDto = $item->explicitTrackedDto();
+			$explicitDto = $item->getExplicitTrackedDto();
 			if ($explicitDto !== null) {
 				$observations->recordExplicitUpdate($explicitDto);
 				// Sync observes one current snapshot, associated with the last explicit submission.
 				$dtoPhases[spl_object_id($explicitDto)] = $phases[$index];
 			}
 
-			$obj = $item->targetObject();
+			$obj = $item->getTargetObject();
 			if ($obj === null) {
 				continue;
 			}
 			$objId = spl_object_id($obj);
 			if (isset($this->pendingObjectIntents[$objId])) {
 				$prev = $this->pendingObjectIntents[$objId];
-				if ($prev->targetCollection() !== $item->targetCollection() || $prev->operation() !== $item->operation()) {
+				if ($prev->getTargetCollection() !== $item->getTargetCollection() || $prev->getOperation() !== $item->getOperation()) {
 					throw new RuntimeException(sprintf(
 						"Conflicting WriteIntents for the same object instance on '%s'.",
-						$item->targetCollection()->getName(),
+						$item->getTargetCollection()->getName(),
 					));
 				}
-				if ($item->operation() === ChangeOperation::Create) {
+				if ($item->getOperation() === ChangeOperation::Create) {
 					throw new RuntimeException(sprintf(
 						"Duplicate create() WriteIntent for the same object instance on '%s'.",
-						$item->targetCollection()->getName(),
+						$item->getTargetCollection()->getName(),
 					));
 				}
-				if ($prev->hasRecord() && $item->hasRecord() && $prev->internalRecord() !== $item->internalRecord()) {
+				if ($prev->hasRecord() && $item->hasRecord() && $prev->getInternalRecord() !== $item->getInternalRecord()) {
 					throw new RuntimeException(sprintf(
 						"Conflicting WriteIntents for the same object instance on '%s' with different identities.",
-						$item->targetCollection()->getName(),
+						$item->getTargetCollection()->getName(),
 					));
 				}
 			}
@@ -398,12 +399,12 @@ final class Synchronizer
 			? $rootRecord->getFields()
 			: null;
 		$observedRoot = $confirmedRoot;
-		// Compartilha o array de baseline enquanto os valores observados coincidirem.
+		// Share the baseline array while observed values remain identical.
 		$captured = $tracked->fieldBaseline;
 		$observedCount = 0;
 
 		foreach ($tracked->schema->getSources() as $source) {
-			$targetRec = $tracked->recordForSourceKey($source->getPathKey());
+			$targetRec = $tracked->getRecordForSourceKey($source->getPathKey());
 			if ($targetRec === null) {
 				continue;
 			}
@@ -463,7 +464,7 @@ final class Synchronizer
 			$baselineDecomposed = $baselineEntry['decomposed'] ?? null;
 			foreach ($assignments as $outputKey => $assignedValue) {
 				$outputField = $computed->getOutputs()[$outputKey];
-				$targetRec = $tracked->recordForSourceKey($outputField->getSourcePathKey());
+				$targetRec = $tracked->getRecordForSourceKey($outputField->getSourcePathKey());
 				if ($targetRec === null) {
 					throw new RuntimeException(sprintf(
 						"Computed '%s' cannot write '%s.%s' because its source record is not bound.",
@@ -531,7 +532,7 @@ final class Synchronizer
 			}
 			$fieldNode = SchemaFields::bindField($rootCollection, $origin, $path, $path);
 			$sourcePath = $fieldNode->getSourcePath();
-			$targetRec = $tracked->recordForSourceKey($fieldNode->getSourcePathKey());
+			$targetRec = $tracked->getRecordForSourceKey($fieldNode->getSourcePathKey());
 			if ($targetRec === null) {
 				continue;
 			}
@@ -569,7 +570,7 @@ final class Synchronizer
 					? $tracked->schema->getField((string) $path)
 					: null;
 				if ($field === null || ! $field->isWritable() || ! array_key_exists($path, $props)
-					|| $tracked->recordForField($field) === null
+					|| $tracked->getRecordForField($field) === null
 				) {
 					unset($captured[$path]);
 				}
@@ -582,25 +583,25 @@ final class Synchronizer
 	private function applyWriteIntent(WriteIntent $item, RepresentationTracker $representations): ?CreatedDto
 	{
 		$rootValues = null;
-		if ($item->hasRecord() && $this->uniqueSpecsFor($item->targetCollection()) !== []) {
-			$rootValues = $item->rootScalarValues($this->reader);
-			$record = $item->internalRecord();
+		if ($item->hasRecord() && $this->uniqueSpecsFor($item->getTargetCollection()) !== []) {
+			$rootValues = $item->getRootScalarValues($this->reader);
+			$record = $item->getInternalRecord();
 			$this->indexLocalUniqueKeys($record->collection, array_replace($record->getFields(), $rootValues));
 		}
 		$item->applyToSync($this, $this->reader, $rootValues);
-		$attachment = $item->createdDtoAttachment();
+		$attachment = $item->getCreatedDtoAttachment();
 		if ($attachment !== null) {
 			$dto = $attachment->dto;
 			$this->observeRootScalars($dto, $attachment->schema, $this->reader->read($dto, $attachment->schema->getGroupedValuePaths()));
 		}
-		$obj = $item->targetObject();
+		$obj = $item->getTargetObject();
 		if ($obj !== null && ! $item->isTrackedDtoUpdate()) {
-			$tracked = $representations->trackedOf($obj);
+			$tracked = $representations->getTracked($obj);
 			if ($tracked === null || ! $tracked->ignored) {
 				$this->syncObjectRelations(
 					$obj,
-					$item->internalRecord(),
-					$item->targetSchema(),
+					$item->getInternalRecord(),
+					$item->getTargetSchema(),
 					$tracked,
 					$representations,
 				);
@@ -647,7 +648,7 @@ final class Synchronizer
 			}
 		}
 
-		// Aplicar remoções individuais (preservando Create + Delete na mesma tentativa)
+		// Apply individual deletes (preserving Create + Delete within the same attempt).
 		foreach ($pendingDeletes as $phase => $deletes) {
 			foreach ($deletes as $oid => $rec) {
 				$existing = $this->byRecord[$oid][$phase] ?? null;
@@ -659,7 +660,7 @@ final class Synchronizer
 				}
 
 				if ($existing !== null) {
-					foreach ($existing->relations() as $delta) {
+					foreach ($existing->getRelations() as $delta) {
 						$this->applyRelation($del, $delta);
 					}
 				}
@@ -681,7 +682,7 @@ final class Synchronizer
 		return $result;
 	}
 
-	/** @internal Deduplica referências por chave durante a sincronização, sem publicá-las na sessão. */
+	/** @internal Deduplicate references by key during synchronization without publishing them to the session. */
 	public function reference(Key $key): Record
 	{
 		if ($this->resolveReference !== null) {
@@ -691,7 +692,7 @@ final class Synchronizer
 		return ($this->references ??= new RecordStore())->identify($key);
 	}
 
-	/** @internal Garante um ChangeSet::create() para $record (inclusive quando sem campos explícitos). */
+	/** @internal Ensure a ChangeSet::create() exists for $record (even when no explicit fields were provided). */
 	public function ensureCreate(Record $record): void
 	{
 		$oid = spl_object_id($record);
@@ -700,9 +701,9 @@ final class Synchronizer
 	}
 
 	/**
-	 * @internal Registra contribuição escalar diretamente no ChangeSet do Record, validando PK imutável e conflitos.
-	 * Apenas PATCHes explícitos e ordenados por array ($allowOrderedPatchOverwrite = true) podem sobrepor
-	 * uma contribuição anterior que também veio exclusivamente de PATCH ordenado por array.
+	 * @internal Record a scalar contribution directly on the Record's ChangeSet, validating PK immutability and conflicts.
+	 * Only explicit ordered array PATCHes ($allowOrderedPatchOverwrite = true) may overwrite
+	 * an earlier contribution that also originated exclusively from an ordered array PATCH.
 	 */
 	public function applyScalar(
 		Record $record,
@@ -747,7 +748,7 @@ final class Synchronizer
 	}
 
 	/**
-	 * Percorre relações baselinadas e relações elegíveis sem baseline (cobertura Unknown) de $ownerDto.
+	 * Walk baselined relations and eligible unbaselined relations (Unknown coverage) of $ownerDto.
 	 */
 	private function syncObjectRelations(
 		object $ownerDto,
@@ -770,7 +771,7 @@ final class Synchronizer
 		/** @var array<string, true> $handledRelationNames */
 		$handledRelationNames = [];
 
-		// Passada A: relações com baseline já registrado na representação
+		// Pass A: relations with an existing baseline recorded on the representation.
 		if ($tracked !== null) {
 			foreach ($tracked->relationBaselines as $relProp => $meta) {
 				$relName = $meta['relationName'] ?? $relProp;
@@ -793,7 +794,7 @@ final class Synchronizer
 				$handledItems = [];
 				if (isset($meta['occurrences']) && $meta['coverage'] !== RelationCoverage::Unknown) {
 					$before = $replacement?->snapshot->membersAt($ownerDto, $relProp);
-					$baseline = $before === null ? $meta['occurrences'] : $representations->occurrencesOf($before);
+					$baseline = $before === null ? $meta['occurrences'] : $representations->getOccurrences($before);
 					$handledItems = $this->syncOccurrences($ownerRecord, $relName, $baseline, $representations, $props[$relProp] ?? []);
 				}
 				if ($replacement !== null) {
@@ -833,7 +834,7 @@ final class Synchronizer
 			}
 		}
 
-		// Passada B: relações declaradas no RepresentationSchema mas sem baseline na representação (cobertura Unknown)
+		// Pass B: relations declared on RepresentationSchema without a baseline yet (Unknown coverage).
 		if ($schema !== null) {
 			foreach ($schema->getRelations() as $relSchema) {
 				$relProp = $relSchema->getPath();
@@ -866,7 +867,7 @@ final class Synchronizer
 			}
 		}
 
-		// Passada C: relações elegíveis da CollectionInterface sem baseline nem entrada no schema (cobertura Unknown)
+		// Pass C: eligible CollectionInterface relations with neither a baseline nor a schema entry (Unknown coverage).
 		foreach ($ownerCol->getRelations() as $relDef) {
 			$relName = $relDef->getName();
 			if (isset($handledProps[$relName]) || isset($handledRelationNames[$relName])) {
@@ -919,7 +920,7 @@ final class Synchronizer
 			if (! is_object($item)) {
 				throw new RuntimeException('Relation members must be objects.');
 			}
-			$tracked = $tracker->trackedOf($item);
+			$tracked = $tracker->getTracked($item);
 			if ($tracked?->occurrence === null) {
 				$targetOnly[spl_object_id(ReplacementSnapshot::memberIdentity($item, $tracker, $this->pendingObjectIntents))] = true;
 
@@ -939,7 +940,7 @@ final class Synchronizer
 				|| $keys !== $occurrence->getScalarTuple($link->keys->getRightFields())) {
 				throw new RuntimeException('Membership does not match the relation endpoints.');
 			}
-			$handled[spl_object_id($tracked->rootRecord())] = true;
+			$handled[spl_object_id($tracked->getRootRecord())] = true;
 		}
 		foreach ($baseline as [$occurrence, $target]) {
 			$id = spl_object_id($target);
@@ -1052,10 +1053,10 @@ final class Synchronizer
 			}
 
 			if ($item instanceof EntityRef) {
-				if ($this->activeRecords !== null && $item->ownerSession()->recordStore !== $this->activeRecords) {
+				if ($this->activeRecords !== null && $item->getOwnerSession()->recordStore !== $this->activeRecords) {
 					throw new InvalidArgumentException('EntityRef in relation property belongs to a different Session.');
 				}
-				$rec = $item->internalRecord();
+				$rec = $item->getInternalRecord();
 				$this->assertTargetCollection($rec->collection, $relDef, $targetCol);
 				$records[spl_object_id($rec)] = $rec;
 
@@ -1063,10 +1064,10 @@ final class Synchronizer
 			}
 
 			if ($item instanceof WriteIntent) {
-				if ($this->activeRecords !== null && $item->ownerSession()->recordStore !== $this->activeRecords) {
+				if ($this->activeRecords !== null && $item->getOwnerSession()->recordStore !== $this->activeRecords) {
 					throw new InvalidArgumentException('WriteIntent in relation property belongs to a different Session.');
 				}
-				$rec = $item->internalRecord();
+				$rec = $item->getInternalRecord();
 				$this->assertTargetCollection($rec->collection, $relDef, $targetCol);
 				$records[spl_object_id($rec)] = $rec;
 
@@ -1077,11 +1078,11 @@ final class Synchronizer
 				throw new RuntimeException('Relation member must be a tracked representation, new object, EntityRef, WriteIntent, or Record.');
 			}
 
-			$trackedItem = $representations->trackedOf($item);
+			$trackedItem = $representations->getTracked($item);
 			if ($trackedItem !== null) {
-				$rec = $trackedItem->rootRecord();
+				$rec = $trackedItem->getRootRecord();
 				$this->assertTargetCollection($rec->collection, $relDef, $targetCol);
-				// ignore() preserva referência de identidade, mas nunca percorre relações nem sincroniza o objeto ignorado.
+				// ignore() preserves identity references, but never traverses relations or syncs the ignored object.
 				if (! $trackedItem->ignored) {
 					$this->syncObjectRelations($item, $rec, $trackedItem->schema, $trackedItem, $representations);
 				}
@@ -1093,9 +1094,9 @@ final class Synchronizer
 			$itemOid = spl_object_id($item);
 			$pendingIntent = $this->pendingObjectIntents[$itemOid] ?? null;
 			if ($pendingIntent !== null) {
-				$rec = $pendingIntent->internalRecord();
+				$rec = $pendingIntent->getInternalRecord();
 				$this->assertTargetCollection($rec->collection, $relDef, $targetCol);
-				$this->syncObjectRelations($item, $rec, $pendingIntent->targetSchema(), null, $representations);
+				$this->syncObjectRelations($item, $rec, $pendingIntent->getTargetSchema(), null, $representations);
 				$records[spl_object_id($rec)] = $rec;
 
 				continue;
@@ -1128,9 +1129,8 @@ final class Synchronizer
 	}
 
 	/**
-	 * Descobre e registra um objeto novo encontrado em uma relação elegível, validando chaves ambíguas
-	 * e percorrendo recursivamente suas próprias relações elegíveis.
-	 *
+	 * Discover and register a new object found in an eligible relation, validating ambiguous keys
+	 * and recursively traversing its own eligible relations.
 	 */
 	private function discoverNewObject(
 		object $item,
@@ -1164,8 +1164,8 @@ final class Synchronizer
 	}
 
 	/**
-	 * Extrai colunas escalares de um objeto recém-descoberto sem gravar propriedades de relação,
-	 * expressões calculadas, caminhos planos de outras coleções ou placeholders null de PK.
+	 * Extract scalar fields from a newly discovered object without writing relation properties,
+	 * computed expressions, flat paths from other collections, or null PK placeholders.
 	 *
 	 * @param array<string, mixed> $props
 	 * @return array{array<string, mixed>, RepresentationSchema} Values and the complete schema for tracking this child.
@@ -1264,7 +1264,7 @@ final class Synchronizer
 
 			$spec = KeyTuple::encodeSpec($columns);
 			$encoded = KeyTuple::encode($tuple);
-			$record = $this->activeRecords?->collection($collection)->where(array_combine($columns, $tuple))->first();
+			$record = $this->activeRecords?->find(new RecordSlice($collection, $columns, $tuple));
 			$previous = $this->knownUniqueKeys[$name][$spec][$encoded] ?? null;
 			if ($previous === true || ($discovered && ($previous === false || $record !== null))) {
 				throw new RuntimeException(sprintf(
@@ -1280,9 +1280,9 @@ final class Synchronizer
 	}
 
 	/**
-	 * Valida pré-SQL:
-	 * 1) Conflitos de atribuição de pai diferente na mesma coluna FK do mesmo filho (HasMany/BelongsTo);
-	 * 2) Ciclos dirigidos de dependência de FK entre registros cujas chaves referenciadas ainda não estão confirmadas.
+	 * Pre-SQL validation:
+	 * 1) Conflicting parent assignments on the same FK field of the same child (HasMany/BelongsTo);
+	 * 2) Directed FK dependency cycles among records whose referenced keys are not yet confirmed.
 	 */
 	private function validateRelationGraph(): void
 	{
@@ -1339,7 +1339,7 @@ final class Synchronizer
 			return;
 		}
 
-		// DFS de 3 cores (0 = não visitado, 1 = em visita, 2 = concluído)
+		// 3-color DFS (0 = unvisited, 1 = visiting, 2 = done).
 		/** @var array<int, int> $color */
 		$color = [];
 		$visit = static function (int $node) use (&$visit, &$color, $dependencies): void {
@@ -1436,7 +1436,7 @@ final class Synchronizer
 
 	private function applyRelation(ChangeSet $cs, RelationLink|RelationReplace $incoming): void
 	{
-		foreach ($cs->relations() as $existing) {
+		foreach ($cs->getRelations() as $existing) {
 			if ($existing->relation !== $incoming->relation) {
 				continue;
 			}
@@ -1458,7 +1458,7 @@ final class Synchronizer
 					continue;
 				}
 
-				return; // mesmo delta deduplicado
+				return; // Same deduplicated delta.
 			}
 
 			if ($existing instanceof RelationReplace && $incoming instanceof RelationReplace) {

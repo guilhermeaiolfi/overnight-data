@@ -87,7 +87,7 @@ final class WritableComputedTest extends TestCase
 				self::assertStringContainsString('card.total', $failure->getMessage());
 				self::assertInstanceOf(ValueSnapshotException::class, $failure->getPrevious());
 			}
-			self::assertNull($session->representations->recordOf($dto));
+			self::assertNull($session->representations->getRecord($dto));
 		}
 		$dto = (object) ['id' => 1, 'card' => ['total' => new Money(1500, 'USD')]];
 		$session->adopt($dto, $schema);
@@ -143,7 +143,7 @@ final class WritableComputedTest extends TestCase
 		};
 		$dto = (object) ['id' => 1];
 		$session->load($event, ['id' => 1, 'schedule' => $immutable], $dto, $schema);
-		$record = $session->representations->recordOf($dto);
+		$record = $session->representations->getRecord($dto);
 		self::assertSame('2026-05-01', $record->get('formatted', $dto));
 		self::assertSame('2026-05-01', $record->get('formatted', $dto));
 
@@ -212,7 +212,7 @@ final class WritableComputedTest extends TestCase
 		self::assertSame(['amount' => 2500, 'currency' => 'USD'], $db->fetchOne('SELECT amount, currency FROM invoices WHERE id = 1'));
 
 		// Context-aware record lookup reflects confirmed computed value
-		$record = $session->representations->recordOf($invoice);
+		$record = $session->representations->getRecord($invoice);
 		self::assertEquals(new Money(2500, 'USD'), $record->get('total', $invoice));
 
 		// Subsequent flush is a no-op
@@ -228,7 +228,7 @@ final class WritableComputedTest extends TestCase
 		self::assertSame(2500, $mutableInvoice->total->amount);
 
 		// Mutate and revert before flush -> no SQL
-		$confirmed = $session2->representations->recordOf($mutableInvoice);
+		$confirmed = $session2->representations->getRecord($mutableInvoice);
 		$mutableInvoice->total->amount = 9999;
 		self::assertSame(2500, $confirmed->get('total', $mutableInvoice)->amount);
 		$confirmed->get('total', $mutableInvoice)->amount = 8888;
@@ -315,7 +315,7 @@ final class WritableComputedTest extends TestCase
 				self::assertStringContainsString('total', $error->getMessage());
 				self::assertStringContainsString('currency', $error->getMessage());
 			}
-			self::assertSame((int) $warm, $session->recordStore->collection($collection)->count());
+			self::assertSame((int) $warm, $session->recordStore->getRecords($collection)->count());
 			self::assertFalse($record?->has('amount') ?? false);
 			self::assertTrue($session->flush());
 			self::assertSame([], $pdo->statements);
@@ -609,7 +609,7 @@ final class WritableComputedTest extends TestCase
 		self::assertTrue($session->flush());
 		self::assertSame(['amount' => 2600, 'currency' => 'USD'], $db->fetchOne('SELECT amount, currency FROM invoices WHERE id = 1'));
 		self::assertEquals(new Money(9999, 'USD'), $invoice->total);
-		self::assertTrue($session->lastReconciliation()->hasIssueFor($invoice, 'total', ReconciliationIssueKind::LateLocalEdit));
+		self::assertTrue($session->getLastReconciliation()->hasIssueFor($invoice, 'total', ReconciliationIssueKind::LateLocalEdit));
 
 		// Next flush persists the preserved late edit
 		self::assertTrue($session->flush());

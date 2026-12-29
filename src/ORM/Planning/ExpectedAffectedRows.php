@@ -28,7 +28,7 @@ final readonly class ExpectedAffectedRows
 		return new self('zero_or_one');
 	}
 
-	/** Proposta para lotes (0..N linhas). */
+	/** Suitable for batches (0..N rows). */
 	public static function any(): self
 	{
 		return new self('any');

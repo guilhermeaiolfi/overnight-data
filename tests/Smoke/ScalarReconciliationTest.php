@@ -166,14 +166,14 @@ final class ScalarReconciliationTest extends TestCase
 		self::assertSame('Ana', $first->name);
 		self::assertSame('Marina', $second->name);
 		self::assertSame('Chemistry', $second->bio);
-		$report = $session->lastReconciliation();
+		$report = $session->getLastReconciliation();
 		self::assertTrue($report->isIncomplete());
 		self::assertTrue($report->hasIssueFor($first, 'name', ReconciliationIssueKind::LateLocalEdit));
 		self::assertFalse($report->hasIssueFor($first, 'bio'));
 		self::assertCount(1, $report->issuesFor($second));
 		self::assertTrue($report->hasIssueFor($second, 'bio', ReconciliationIssueKind::LateLocalEdit));
 		$session->flush();
-		self::assertTrue($session->lastReconciliation()->isComplete());
+		self::assertTrue($session->getLastReconciliation()->isComplete());
 		self::assertSame(1, $writesByCommit[array_key_last($writesByCommit)]);
 		self::assertSame(['name' => 'Ana', 'bio' => 'Chemistry'], $db->fetchRow('SELECT name, bio FROM users'));
 		self::assertSame('Ana', $second->name);

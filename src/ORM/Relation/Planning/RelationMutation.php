@@ -26,7 +26,7 @@ final readonly class RelationMutation
 	) {
 	}
 
-	/** Planner isolado pode receber uma mutação sem ChangeSet da sessão. */
+	/** A standalone planner may receive a mutation without a session ChangeSet. */
 	public function contribution(RelationInterface $relation): RelationLink|RelationReplace
 	{
 		return $this->source ?? ($this->action === 'replace'

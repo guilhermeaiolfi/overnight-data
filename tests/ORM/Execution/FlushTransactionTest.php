@@ -391,8 +391,8 @@ final class FlushTransactionTest extends TestCase
 		$first = $session->create(['id' => 1, 'title' => 'draft'], $collection);
 		$second = $session->create(['id' => 2, 'title' => 'draft'], $collection);
 		self::assertTrue($session->flush());
-		$firstRecord = $first->internalRecord();
-		$secondRecord = $second->internalRecord();
+		$firstRecord = $first->getInternalRecord();
+		$secondRecord = $second->getInternalRecord();
 		self::assertSame(10, $firstRecord->getFields()['version']);
 		self::assertSame(20, $secondRecord->getFields()['version']);
 

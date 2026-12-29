@@ -11,6 +11,6 @@ use Throwable;
 /** @implements HookPointInterface<Closure(bool, ?Throwable, list<Outcome>): (Closure|null|void)> */
 enum FinishHook implements HookPointInterface
 {
-	/** Encerramento de toda tentativa (committed?, erro principal?, resultados). */
+	/** End of every attempt (committed?, primary error?, outcomes). */
 	case Finished;
 }

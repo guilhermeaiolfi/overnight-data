@@ -192,7 +192,7 @@ Suppose the complete set of image keys was `[10, 11]` and the request changes it
 use ON\Data\ORM\Execution\Outcome;
 
 $session->forCollection('images')->afterDelete(function (Outcome $outcome): void {
-    foreach ($outcome->records() as $image) {
+    foreach ($outcome->getRecords() as $image) {
         if ($image->status === 'protected') {
             throw new DomainException("Cannot delete image {$image->id}");
         }
@@ -232,7 +232,7 @@ Use the [relation metadata keys](../definition-extension-guide.md#relation-loade
 
 ## Atomic record operations
 
-`RecordStore::findBy()` returns matches in the same order as `recordsOf()`. Updating an existing record preserves its place, even when it leaves a matching slice and later returns. Evicting and reattaching it puts it at the end. Rollback restores the original order. Query selections retain their own ordering and pagination.
+`RecordStore::getRecords(RecordSlice::fromMap(...))` returns matches in the same order as `RecordStore::getRecords($collection)`. Updating an existing record preserves its place, even when it leaves a matching slice and later returns. Evicting and reattaching it puts it at the end. Rollback restores the original order. Query selections retain their own ordering and pagination.
 
 `RecordStore::atomic($operation)` returns the callback result. If the callback throws, the store restores membership, key and secondary indexes, coverage and the previous state of records changed through the store. Existing references still point at the same objects. An inner failure can be caught and retried. A successful inner operation remains subject to outer rollback.
 

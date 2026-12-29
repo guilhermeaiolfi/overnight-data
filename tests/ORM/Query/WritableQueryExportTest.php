@@ -86,19 +86,19 @@ final class WritableQueryExportTest extends TestCase
 		self::assertSame('Ada', $row->name);
 		self::assertSame(2, $row->postCount);
 
-		$state = $session->representations->trackedOf($row);
+		$state = $session->representations->getTracked($row);
 		self::assertInstanceOf(TrackedRepresentation::class, $state);
 
 		$schema = $state->schema;
 		self::assertTrue($schema->hasFieldForSource([], 'id'));
 		self::assertTrue($schema->hasFieldForSource([], 'name'));
 		self::assertFalse($schema->hasField('postCount'));
-		self::assertFalse($state->rootRecord()->has('postCount'));
-		self::assertTrue($state->rootRecord()->has('postCount', $row));
-		self::assertSame(2, $state->rootRecord()->get('postCount', $row));
+		self::assertFalse($state->getRootRecord()->has('postCount'));
+		self::assertTrue($state->getRootRecord()->has('postCount', $row));
+		self::assertSame(2, $state->getRootRecord()->get('postCount', $row));
 
-		self::assertTrue($state->rootRecord()->has('id'));
-		self::assertTrue($state->rootRecord()->has('name'));
+		self::assertTrue($state->getRootRecord()->has('id'));
+		self::assertTrue($state->getRootRecord()->has('name'));
 		self::assertArrayNotHasKey('postCount', $state->fieldBaseline);
 	}
 
@@ -128,8 +128,8 @@ final class WritableQueryExportTest extends TestCase
 
 		$rows = $query->to(stdClass::class)->writable($session)->fetchAll();
 
-		$first = $session->representations->trackedOf($rows[0]);
-		$second = $session->representations->trackedOf($rows[1]);
+		$first = $session->representations->getTracked($rows[0]);
+		$second = $session->representations->getTracked($rows[1]);
 
 		self::assertInstanceOf(TrackedRepresentation::class, $first);
 		self::assertInstanceOf(TrackedRepresentation::class, $second);
@@ -147,8 +147,8 @@ final class WritableQueryExportTest extends TestCase
 		$rows = $query->to(stdClass::class)->writable($session)->fetchAll();
 
 		self::assertSame($session, $query->getWritableSession());
-		self::assertNotNull($session->representations->trackedOf($rows[0]));
-		self::assertNotNull($session->representations->trackedOf($rows[1]));
+		self::assertNotNull($session->representations->getTracked($rows[0]));
+		self::assertNotNull($session->representations->getTracked($rows[1]));
 	}
 
 	public function testWritableFetchOneTracksSingleObject(): void
@@ -163,7 +163,7 @@ final class WritableQueryExportTest extends TestCase
 
 		self::assertInstanceOf(stdClass::class, $row);
 		self::assertSame($session, $query->getWritableSession());
-		self::assertNotNull($session->representations->trackedOf($row));
+		self::assertNotNull($session->representations->getTracked($row));
 	}
 
 	public function testWritableFetchOneReturningNullDoesNotTrack(): void
@@ -176,7 +176,7 @@ final class WritableQueryExportTest extends TestCase
 
 		self::assertNull($query->to(stdClass::class)->writable($session)->fetchOne());
 		self::assertSame($session, $query->getWritableSession());
-		self::assertSame([], $session->recordStore->collection($query->getCollection())->getAll());
+		self::assertSame([], $session->recordStore->getRecords($query->getCollection())->getAll());
 	}
 
 	public function testCopyPreservesMutableAndSessionState(): void
@@ -264,7 +264,7 @@ final class WritableQueryExportTest extends TestCase
 		$states = [];
 
 		foreach ($representations as $representation) {
-			$state = $session->representations->trackedOf($representation);
+			$state = $session->representations->getTracked($representation);
 			self::assertInstanceOf(TrackedRepresentation::class, $state);
 			$states[] = $state;
 		}

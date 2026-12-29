@@ -573,7 +573,7 @@ final class TenantScopedTest extends TestCase
 		if ($observe) {
 			$session->on(ExecutionHook::After, static function (Outcome $outcome, AfterExecution $after) use (&$observed): void {
 				$found = false;
-				$observed[] = $after->provisionalField($outcome->command->record(), 'label', $found);
+				$observed[] = $after->provisionalField($outcome->command->getRecord(), 'label', $found);
 				self::assertTrue($found);
 			});
 		}
@@ -727,7 +727,7 @@ final class TenantScopedTest extends TestCase
 
 		$session = $runtime->session($registry);
 		$session->on(ExecutionHook::After, static function (Outcome $outcome, AfterExecution $after) use ($posts, $comments): void {
-			if ($outcome->command->collection() === $posts) {
+			if ($outcome->command->getCollection() === $posts) {
 				$after->schedule(ChangeSet::update($comments)->all()->set('post_id', 1));
 			}
 		});

@@ -7,7 +7,7 @@ namespace ON\Data\ORM\Sync;
 use ON\Data\Record\Record;
 use ON\Data\Schema\RepresentationSchema;
 
-/** @internal DTO a ser associado ao registro confirmado. */
+/** @internal DTO to attach to the confirmed record. */
 final readonly class CreatedDto
 {
 	public function __construct(

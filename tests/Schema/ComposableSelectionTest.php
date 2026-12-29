@@ -178,10 +178,10 @@ final class ComposableSelectionTest extends TestCase
 		self::assertSame(7500, $order->products[1]->lineTotal);
 
 		[$first, $second] = $order->products;
-		$productRecord = $session->representations->recordOf($first);
-		self::assertSame($productRecord, $session->representations->recordOf($second));
-		$firstOccurrence = $session->representations->trackedOf($first)->occurrence;
-		$secondOccurrence = $session->representations->trackedOf($second)->occurrence;
+		$productRecord = $session->representations->getRecord($first);
+		self::assertSame($productRecord, $session->representations->getRecord($second));
+		$firstOccurrence = $session->representations->getTracked($first)->occurrence;
+		$secondOccurrence = $session->representations->getTracked($second)->occurrence;
 		self::assertNotSame($firstOccurrence, $secondOccurrence);
 		self::assertTrue($productRecord->has('lineTotal', $first));
 		self::assertTrue($productRecord->has('lineTotal', $second));
@@ -376,7 +376,7 @@ final class ComposableSelectionTest extends TestCase
 
 		$dto = $query->to(stdClass::class)->writable($session)->fetchOne(1);
 		self::assertSame(['fullName' => 'Ada Lovelace'], get_object_vars($dto));
-		self::assertSame(1, $session->representations->recordOf($dto)->get('id'));
+		self::assertSame(1, $session->representations->getRecord($dto)->get('id'));
 	}
 
 	public function testReusableRelationSelectionCompilesInsideRepresentationSchema(): void

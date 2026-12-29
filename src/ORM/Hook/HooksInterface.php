@@ -7,7 +7,7 @@ namespace ON\Data\ORM\Hook;
 use Closure;
 use ON\Data\ORM\Planning\Command;
 
-/** Contrato fluente único de registro em sessão, coleção e behaviors. */
+/** Single fluent registration contract shared by sessions, collections, and behaviors. */
 interface HooksInterface
 {
 	/**

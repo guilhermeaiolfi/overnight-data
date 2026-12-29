@@ -293,8 +293,8 @@ final class FluentSelectionTest extends TestCase
 		$list = $writable->to(stdClass::class)->writable($session)->fetchAll();
 		self::assertCount(2, $list);
 		self::assertSame([], get_object_vars($list[0]));
-		self::assertSame(1, $session->representations->recordOf($list[0])->get('id'));
-		self::assertSame(2, $session->representations->recordOf($list[1])->get('id'));
+		self::assertSame(1, $session->representations->getRecord($list[0])->get('id'));
+		self::assertSame(2, $session->representations->getRecord($list[1])->get('id'));
 		foreach ($pdo->statements as $sql) {
 			self::assertStringNotContainsString('*', $sql);
 		}

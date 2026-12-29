@@ -115,7 +115,7 @@ final class FlushExecutor
 				/** @var WeakMap<Command, true> $executed */
 				$executed = new WeakMap();
 				$stage = 'planning';
-				$pending = $this->prepareRound($attempt, $hooks, $generators, $publication->workingValues());
+				$pending = $this->prepareRound($attempt, $hooks, $generators, $publication->getWorkingValues());
 
 				while ($pending !== []) {
 					$stage = 'planning';
@@ -124,7 +124,7 @@ final class FlushExecutor
 					if ($this->behaviors !== null) {
 						$checkedCollections = [];
 						foreach ($ordered as $command) {
-							$collection = $command->collection();
+							$collection = $command->getCollection();
 							$name = $collection->getName();
 							if (! isset($checkedCollections[$name])) {
 								$this->behaviors->assertSupportsSessionWrites($collection, $hooks?->installFor($name) ?? []);
@@ -141,20 +141,20 @@ final class FlushExecutor
 						unset($generators[$command]);
 
 						if ($hooks !== null) {
-							$handlers = $hooks->handlersFor(ExecutionHook::After, $command->collection()->getName());
+							$handlers = $hooks->handlersFor(ExecutionHook::After, $command->getCollection()->getName());
 							AfterExecution::dispatch($handlers, $outcome, $attempt);
 						}
 					}
 
 					$stage = 'planning';
 					$attempt->planScheduled($hooks, $services);
-					$pending = $this->prepareRound($attempt, $hooks, $generators, $publication->workingValues());
+					$pending = $this->prepareRound($attempt, $hooks, $generators, $publication->getWorkingValues());
 				}
 
 				$stage = 'before_commit';
 				$handlers = $hooks?->handlersForAttempt(ReportHook::BeforeCommit, $attempt->participatingCollections()) ?? [];
 				if ($handlers !== []) {
-					HookDispatcher::dispatch($handlers, [$attempt->outcomes()], $attempt);
+					HookDispatcher::dispatch($handlers, [$attempt->getOutcomes()], $attempt);
 				}
 
 				if ($rollback !== null) {
@@ -226,7 +226,7 @@ final class FlushExecutor
 				$onCommitted?->__invoke();
 				if ($hooks !== null) {
 					$handlers = $hooks->handlersForAttempt(ReportHook::BeforeReconciliation, $cols);
-					$observerErrors = HookDispatcher::dispatchBestEffort($handlers, [$attempt->outcomes()], $attempt);
+					$observerErrors = HookDispatcher::dispatchBestEffort($handlers, [$attempt->getOutcomes()], $attempt);
 				}
 			} finally {
 				$lockedRecords?->unlock();
@@ -248,7 +248,7 @@ final class FlushExecutor
 		if ($hooks !== null && $reconciled) {
 			foreach ([ReportHook::AfterReconciliation, ReportHook::Committed] as $point) {
 				$handlers = $hooks->handlersForAttempt($point, $cols);
-				$observerErrors = [...$observerErrors, ...HookDispatcher::dispatchObservers($handlers, [$attempt->outcomes()], $attempt)];
+				$observerErrors = [...$observerErrors, ...HookDispatcher::dispatchObservers($handlers, [$attempt->getOutcomes()], $attempt)];
 			}
 		}
 
@@ -257,12 +257,12 @@ final class FlushExecutor
 
 		if ($hooks !== null && $postCommitError !== null) {
 			$failHandlers = $hooks->handlersForAttempt(FailureHook::Failed, $cols);
-			$this->secondaryErrors = [...$this->secondaryErrors, ...HookDispatcher::dispatchBestEffort($failHandlers, [$postCommitError, 'post_commit', $attempt->outcomes()], $attempt)];
+			$this->secondaryErrors = [...$this->secondaryErrors, ...HookDispatcher::dispatchBestEffort($failHandlers, [$postCommitError, 'post_commit', $attempt->getOutcomes()], $attempt)];
 		}
 
 		if ($hooks !== null) {
 			$finishHandlers = $hooks->handlersForAttempt(FinishHook::Finished, $cols);
-			$this->secondaryErrors = [...$this->secondaryErrors, ...HookDispatcher::dispatchBestEffort($finishHandlers, [true, $postCommitError, $attempt->outcomes()], $attempt)];
+			$this->secondaryErrors = [...$this->secondaryErrors, ...HookDispatcher::dispatchBestEffort($finishHandlers, [true, $postCommitError, $attempt->getOutcomes()], $attempt)];
 		}
 
 		if ($postCommitError !== null) {
@@ -289,7 +289,7 @@ final class FlushExecutor
 			}
 			$fields = new FieldGenerators($cmd);
 			$cmd->captureAuthorizedValues();
-			$handlers = $hooks?->handlersFor(CommandHook::Enrich, $cmd->collection()->getName()) ?? [];
+			$handlers = $hooks?->handlersFor(CommandHook::Enrich, $cmd->getCollection()->getName()) ?? [];
 			Enrichment::dispatch(
 				[...$handlers, ...$fields->handlers($workingValues)],
 				$cmd,
@@ -306,7 +306,7 @@ final class FlushExecutor
 	private static function commandFingerprint(Command $cmd): string
 	{
 		$vals = [];
-		foreach ($cmd->values->all() as $k => $v) {
+		foreach ($cmd->values->getAll() as $k => $v) {
 			$vals[$k] = $v instanceof ValueRef
 				? 'ref:' . spl_object_id($v->record) . ':' . $v->getFieldName()
 				: (is_object($v) ? 'obj:' . spl_object_id($v) : get_debug_type($v) . ':' . var_export($v, true));
@@ -314,9 +314,9 @@ final class FlushExecutor
 
 		return json_encode([
 			'v' => $vals,
-			'c' => $cmd->conditions()->count(),
-			'd' => count($cmd->dependencies()),
-			'r' => $cmd->returning->all(),
+			'c' => $cmd->getConditions()->count(),
+			'd' => count($cmd->getDependencies()),
+			'r' => $cmd->returning->getAll(),
 		], JSON_THROW_ON_ERROR);
 	}
 
@@ -331,13 +331,13 @@ final class FlushExecutor
 		if ($rolledBack || $this->indeterminate) {
 			$event = $rolledBack ? OutcomeHook::RolledBack : OutcomeHook::Indeterminate;
 			$rbHandlers = $hooks->handlersForAttempt($event, $cols);
-			$this->secondaryErrors = [...$this->secondaryErrors, ...HookDispatcher::dispatchBestEffort($rbHandlers, [$cause, $attempt->outcomes()], $attempt)];
+			$this->secondaryErrors = [...$this->secondaryErrors, ...HookDispatcher::dispatchBestEffort($rbHandlers, [$cause, $attempt->getOutcomes()], $attempt)];
 		}
 
 		$failHandlers = $hooks->handlersForAttempt(FailureHook::Failed, $cols);
-		$this->secondaryErrors = [...$this->secondaryErrors, ...HookDispatcher::dispatchBestEffort($failHandlers, [$cause, $stage, $attempt->outcomes()], $attempt)];
+		$this->secondaryErrors = [...$this->secondaryErrors, ...HookDispatcher::dispatchBestEffort($failHandlers, [$cause, $stage, $attempt->getOutcomes()], $attempt)];
 
 		$finishHandlers = $hooks->handlersForAttempt(FinishHook::Finished, $cols);
-		$this->secondaryErrors = [...$this->secondaryErrors, ...HookDispatcher::dispatchBestEffort($finishHandlers, [false, $cause, $attempt->outcomes()], $attempt)];
+		$this->secondaryErrors = [...$this->secondaryErrors, ...HookDispatcher::dispatchBestEffort($finishHandlers, [false, $cause, $attempt->getOutcomes()], $attempt)];
 	}
 }

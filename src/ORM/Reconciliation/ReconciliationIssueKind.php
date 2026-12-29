@@ -7,14 +7,13 @@ namespace ON\Data\ORM\Reconciliation;
 use ON\Data\Record\Record;
 
 /**
- * Motivo explícito pelo qual um caminho de um DTO não pôde ser reconciliado integralmente
- * após um COMMIT confirmado.
+ * Explicit reason why a DTO path could not be fully reconciled after a confirmed COMMIT.
  */
 enum ReconciliationIssueKind: string
 {
-	/** Propriedade do DTO foi editada após a captura de sincronização e preservada para o próximo flush(). */
+	/** DTO property was edited after sync capture and preserved for the next flush(). */
 	case LateLocalEdit = 'late_local_edit';
 
-	/** Novo membro confirmado da relação não possui DTO compatível com a projeção (nunca vaza Record). */
+	/** Newly confirmed relation member has no DTO compatible with the projection (never leaks Record). */
 	case UnrepresentableMember = 'unrepresentable_member';
 }

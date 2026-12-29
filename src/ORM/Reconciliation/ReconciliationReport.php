@@ -7,7 +7,7 @@ namespace ON\Data\ORM\Reconciliation;
 use ON\Data\ORM\Persistence\Session;
 
 /**
- * Relatório imutável da última reconciliação executada pela Session.
+ * Immutable report from the last reconciliation executed by Session.
  */
 final readonly class ReconciliationReport
 {
@@ -43,7 +43,7 @@ final readonly class ReconciliationReport
 	{
 		$out = [];
 		foreach ($this->issues as $issue) {
-			if ($issue->dto() === $dto) {
+			if ($issue->getDto() === $dto) {
 				$out[] = $issue;
 			}
 		}
@@ -57,7 +57,7 @@ final readonly class ReconciliationReport
 		?ReconciliationIssueKind $kind = null,
 	): bool {
 		foreach ($this->issues as $issue) {
-			if ($issue->dto() !== $dto) {
+			if ($issue->getDto() !== $dto) {
 				continue;
 			}
 			if ($path !== null && $issue->path !== $path) {

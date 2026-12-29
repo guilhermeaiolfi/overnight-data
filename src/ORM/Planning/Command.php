@@ -32,16 +32,16 @@ use UnitEnum;
 /**
  * 3/5 — Command
  *
- * Ação física no armazenamento (INSERT, UPDATE ou DELETE) sobre um Record ou CollectionInterface.
- * Usa diretamente ON\Database\Query\Condition\ConditionList com tags, metadados e operações nativas.
+ * Physical storage action (INSERT, UPDATE, or DELETE) on a Record or CollectionInterface.
+ * Directly uses ON\Database\Query\Condition\ConditionList with tags, metadata, and native operations.
  *
- * Garantias no freeze():
- * - Rejeita condições de coleção estrangeira (inclusive se injetadas na ConditionList).
- * - Preserva restrições obrigatórias (ConditionTag::POLICY e âncora estrutural do dono):
- *   removê-las via removeByTag()/removeWhere() falha no freeze().
- * - Tags organizam, nunca provam alcance por si só: Update/Delete coletivo exige filtro
- *   explícito original do ChangeSet (ainda presente), âncora estrutural em derivado, ou all().
- * - Isola a ConditionList congelada mesmo que o chamador tenha retido referência anterior.
+ * Guarantees at freeze():
+ * - Rejects conditions targeting a foreign collection (even if injected into ConditionList).
+ * - Preserves mandatory restrictions (ConditionTag::POLICY and structural owner anchor):
+ *   removing them via removeByTag()/removeWhere() fails at freeze().
+ * - Tags organize; they never prove scope by themselves: collective Update/Delete requires an
+ *   explicit original ChangeSet filter (still present), a derived structural anchor, or all().
+ * - Isolates the frozen ConditionList even if the caller retained an earlier reference.
  */
 final class Command
 {
@@ -54,16 +54,16 @@ final class Command
 	private bool $allowAll = false;
 	private bool $frozen = false;
 
-	/** @var list<ConditionInterface> Condições explícitas do usuário herdadas do ChangeSet. */
+	/** @var list<ConditionInterface> Explicit user conditions inherited from the ChangeSet. */
 	private array $explicitUserConditions = [];
 
-	/** @var list<ConditionInterface> Restrições obrigatórias (policies e âncora estrutural do dono) que não podem ser removidas. */
+	/** @var list<ConditionInterface> Mandatory restrictions (policies and structural owner anchor) that cannot be removed. */
 	private array $mandatoryConditions = [];
 
-	/** @var list<ConditionInterface> Âncoras estruturais de comando derivado (ex.: post_id = dono). */
+	/** @var list<ConditionInterface> Structural anchors on derived commands (e.g. post_id = owner). */
 	private array $structuralAnchorConditions = [];
 
-	/** @var list<Command> Comandos que devem executar antes deste (deduplicados por identidade). */
+	/** @var list<Command> Commands that must execute before this one (deduplicated by identity). */
 	private array $after = [];
 
 	/** @var list<ChangeSet|RelationLink|RelationReplace> */
@@ -74,10 +74,10 @@ final class Command
 
 	private bool $ignoreIfExists = false;
 
-	/** @var list<array{0: string, 1: mixed}> Acordos de valor em colunas compartilhadas (validados após resolver ValueRefs). */
+	/** @var list<array{0: string, 1: mixed}> Shared-column value agreements (validated after resolving ValueRefs). */
 	private array $agreements = [];
 
-	/** @var array<string, mixed> Colunas físicas sob origem User/Inferred preservadas para autorização. */
+	/** @var array<string, mixed> User/Inferred fields preserved for authorization. */
 	private array $authorizedValues = [];
 
 	public readonly ChangeOperation $logicalOperation;
@@ -92,14 +92,14 @@ final class Command
 	) {
 		$this->logicalOperation = $logicalOperation ?? $kind;
 		$this->permission = $permission;
-		$this->values = new FieldValues(Origin::Behavior, $this->collection());
+		$this->values = new FieldValues(Origin::Behavior, $this->getCollection());
 		$this->returning = new ReturningFields();
 		$this->conditions = new ConditionList();
-		$this->expectedRows = $source->expectedRows();
+		$this->expectedRows = $source->getExpectedRows();
 		$this->allowAll = $source->allowsAll();
 	}
 
-	/** Cria comando primário a partir de um ChangeSet (congela $change antes de copiar). */
+	/** Create a primary command from a ChangeSet (freezes $change before copying). */
 	public static function fromChangeSet(ChangeSet $change, ?ChangeOperation $kindOverride = null): self
 	{
 		$kind = $kindOverride ?? $change->operation
@@ -109,27 +109,27 @@ final class Command
 		$change->freeze();
 
 		$cmd = new self($kind, $change->target, $change, $logicalOperation, $change->permission);
-		foreach ($change->values->all() as $field => $value) {
-			$origin = $change->values->originOf($field) ?? $change->origin;
+		foreach ($change->values->getAll() as $field => $value) {
+			$origin = $change->values->getOrigin($field) ?? $change->origin;
 			$cmd->values->set($field, $value, $origin);
-			if (self::requiresFieldAuthorization($origin)) {
-				$cmd->recordAuthorizedValue($field, $value);
+			if ($origin->requiresAuthorization()) {
+				$cmd->authorizedValues[$field] = $value;
 			}
 		}
-		foreach ($change->returning->all() as $field) {
+		foreach ($change->returning->getAll() as $field) {
 			$cmd->returning->add($field);
 		}
 
-		$activeSourceConditions = $change->conditions()->getAll();
-		foreach ($change->conditions()->getItems() as $item) {
+		$activeSourceConditions = $change->getConditions()->getAll();
+		foreach ($change->getConditions()->getItems() as $item) {
 			$cmd->conditions->addItem($item);
 			if ($item->hasTag(ConditionTag::POLICY) || $item->hasTagPrefix(ConditionTag::POLICY)) {
 				$cmd->mandatoryConditions[] = $item->getCondition();
 			}
 		}
 
-		// Só herda como filtro explícito as condições originais do usuário que permaneceram na lista do ChangeSet.
-		foreach ($change->explicitUserConditions() as $userCondition) {
+		// Inherit as explicit filters only original user conditions still present on the ChangeSet.
+		foreach ($change->getExplicitUserConditions() as $userCondition) {
 			if (in_array($userCondition, $activeSourceConditions, true)) {
 				$cmd->explicitUserConditions[] = $userCondition;
 			}
@@ -141,9 +141,9 @@ final class Command
 	}
 
 	/**
-	 * Cria comando derivado (congela $source antes de vincular; ex.: lote em tabela pivô post_tag).
-	 * Condições estruturais do dono são vinculadas apenas na criação ($ownerConditions) sob ConditionTag::CORRELATION
-	 * e protegidas contra remoção silenciosa no freeze().
+	 * Create a derived command (freezes $source before linking; e.g. batch write on pivot table post_tag).
+	 * Structural owner conditions are bound only at creation ($ownerConditions) under ConditionTag::CORRELATION
+	 * and protected against silent removal at freeze().
 	 *
 	 * @param list<ConditionInterface> $ownerConditions
 	 */
@@ -158,13 +158,13 @@ final class Command
 		$source->freeze();
 
 		$cmd = new self($kind, $target, $source, $logicalOperation ?? $kind);
-		$cmd->allowAll = false; // derivado nunca herda all() acidentalmente
+		$cmd->allowAll = false; // Derived commands never accidentally inherit all().
 		$cmd->expectedRows = $expectedRows ?? ($target instanceof Record ? ExpectedAffectedRows::exactly(1) : ExpectedAffectedRows::any());
 
 		if ($ownerConditions !== []) {
 			$cmd->assertWritableWhere($ownerConditions);
 			foreach ($ownerConditions as $condition) {
-				$cmd->assertConditionTarget($condition);
+				FieldRef::assertConditionBelongsTo($condition, $cmd->getCollection());
 				$cmd->structuralAnchorConditions[] = $condition;
 				$cmd->mandatoryConditions[] = $condition;
 			}
@@ -174,26 +174,31 @@ final class Command
 		return $cmd;
 	}
 
-	public function collection(): CollectionInterface
+	public function getCollection(): CollectionInterface
 	{
 		return $this->target instanceof Record ? $this->target->collection : $this->target;
 	}
 
-	public function record(): ?Record
+	public function isCollective(): bool
+	{
+		return $this->target instanceof CollectionInterface;
+	}
+
+	public function getRecord(): ?Record
 	{
 		return $this->target instanceof Record ? $this->target : null;
 	}
 
 	public function field(string $name): ColumnExpr
 	{
-		return FieldRef::forCollection($this->collection(), $name);
+		return FieldRef::forCollection($this->getCollection(), $name);
 	}
 
 	/**
-	 * Adiciona condição/guard com parser unificado:
+	 * Add a condition/guard with the unified parser:
 	 * where($cond), where($a, $b), where($a, $b, 'scope.soft_delete'), where($a, $b, tag: ConditionTag::POLICY).
-	 * Padrão sem tag: ConditionTag::SCOPE. Condições com ConditionTag::POLICY (ou prefixo) são obrigatórias no freeze().
-	 * Escopos automáticos nunca provam alcance explícito de escrita coletiva.
+	 * Default tag: ConditionTag::SCOPE. Conditions with ConditionTag::POLICY (or prefix) are mandatory at freeze().
+	 * Automatic scopes never prove explicit scope for a collective write.
 	 */
 	public function where(mixed ...$args): self
 	{
@@ -206,7 +211,7 @@ final class Command
 		$isPolicy = $tagSet->hasTag(ConditionTag::POLICY) || $tagSet->hasPrefix(ConditionTag::POLICY);
 
 		foreach ($conditions as $condition) {
-			$this->assertConditionTarget($condition);
+			FieldRef::assertConditionBelongsTo($condition, $this->getCollection());
 		}
 
 		if ($isPolicy) {
@@ -221,13 +226,13 @@ final class Command
 	}
 
 	/**
-	 * Expõe a ConditionList real com tags, metadados e operações nativas.
-	 * Após freeze(), devolve sempre cópia desacoplada (mutação em referência retida não altera o comando).
+	 * Expose the real ConditionList with tags, metadata, and native operations.
+	 * After freeze(), always returns a detached copy (mutating a retained reference cannot affect the command).
 	 */
-	public function conditions(): ConditionList
+	public function getConditions(): ConditionList
 	{
 		if ($this->frozenConditions !== null) {
-			return self::cloneConditionList($this->frozenConditions);
+			return $this->frozenConditions->cloneList();
 		}
 
 		return $this->conditions;
@@ -241,7 +246,7 @@ final class Command
 		return $this;
 	}
 
-	public function expectedRows(): ExpectedAffectedRows
+	public function getExpectedRows(): ExpectedAffectedRows
 	{
 		return $this->expectedRows;
 	}
@@ -267,7 +272,7 @@ final class Command
 	}
 
 	/** @return list<Command> */
-	public function dependencies(): array
+	public function getDependencies(): array
 	{
 		return $this->after;
 	}
@@ -285,7 +290,7 @@ final class Command
 	}
 
 	/** @return list<ChangeSet|RelationLink|RelationReplace> */
-	public function realizedItems(): array
+	public function getRealizedItems(): array
 	{
 		return $this->realizes;
 	}
@@ -302,7 +307,7 @@ final class Command
 	}
 
 	/** @return list<ChangeSet|RelationLink> */
-	public function observedItems(): array
+	public function getObservedItems(): array
 	{
 		return $this->observes;
 	}
@@ -329,37 +334,37 @@ final class Command
 	}
 
 	/** @return list<array{0: string, 1: mixed}> */
-	public function agreements(): array
+	public function getAgreements(): array
 	{
 		return $this->agreements;
 	}
 
 	/**
-	 * Captura campos com origem User/Inferred presentes em $this->values antes do enriquecimento
-	 * por behaviors (ou no freeze), sem nunca remover nem mascarar campos já registrados.
+	 * Capture User/Inferred fields present in $this->values before behavior enrichment
+	 * (or at freeze), without removing or masking previously recorded fields.
 	 *
 	 * @internal
 	 */
 	public function captureAuthorizedValues(): void
 	{
-		foreach ($this->values->all() as $field => $value) {
-			$origin = $this->values->originOf($field);
-			if ($origin !== null && self::requiresFieldAuthorization($origin)) {
-				$this->recordAuthorizedValue($field, $value);
+		foreach ($this->values->getAll() as $field => $value) {
+			$origin = $this->values->getOrigin($field);
+			if ($origin !== null && $origin->requiresAuthorization()) {
+				$this->authorizedValues[$field] = $value;
 			}
 		}
 	}
 
 	/**
-	 * Preserva campos User/Inferred do ChangeSet original ao substituir um comando primário.
+	 * Preserves User/Inferred fields from the original ChangeSet when replacing a primary command.
 	 *
 	 * @internal
 	 */
 	public function inheritAuthorizedValuesFrom(ChangeSet $source): void
 	{
-		foreach ($source->values->all() as $field => $value) {
-			$origin = $source->values->originOf($field) ?? $source->origin;
-			if (self::requiresFieldAuthorization($origin)) {
+		foreach ($source->values->getAll() as $field => $value) {
+			$origin = $source->values->getOrigin($field) ?? $source->origin;
+			if ($origin->requiresAuthorization()) {
 				if (! array_key_exists($field, $this->authorizedValues)) {
 					$this->authorizedValues[$field] = $value;
 				}
@@ -372,7 +377,7 @@ final class Command
 	 *
 	 * @return array<string, mixed>
 	 */
-	public function authorizedValues(): array
+	public function getAuthorizedValues(): array
 	{
 		return $this->authorizedValues;
 	}
@@ -383,8 +388,8 @@ final class Command
 	}
 
 	/**
-	 * Valida alvo das condições, preservação de restrições obrigatórias/estruturais e
-	 * escopo explícito (inclusive após substituições como SoftDeletes), e congela o comando.
+	 * Validate condition targets, preservation of mandatory/structural restrictions, and
+	 * explicit scope (including after replacements such as SoftDeletes), then freeze the command.
 	 */
 	public function freeze(): void
 	{
@@ -395,25 +400,25 @@ final class Command
 		$activeConditions = $this->conditions->getAll();
 
 		if ($this->kind === ChangeOperation::Create && $activeConditions !== []) {
-			throw new LogicException("Insert command on '{$this->collection()->getName()}' cannot carry WHERE conditions.");
+			throw new LogicException("Insert command on '{$this->getCollection()->getName()}' cannot carry WHERE conditions.");
 		}
 
 		foreach ($activeConditions as $condition) {
-			$this->assertConditionTarget($condition);
+			FieldRef::assertConditionBelongsTo($condition, $this->getCollection());
 		}
 
-		// Nenhuma restrição obrigatória (POLICY ou âncora estrutural do dono) pode desaparecer silenciosamente.
+		// No mandatory restriction (POLICY or structural owner anchor) may disappear silently.
 		foreach ($this->mandatoryConditions as $required) {
 			if (! in_array($required, $activeConditions, true)) {
 				throw new LogicException(sprintf(
 					"Mandatory policy or structural condition was removed from %s command on '%s'.",
 					$this->kind->value,
-					$this->collection()->getName(),
+					$this->getCollection()->getName(),
 				));
 			}
 		}
 
-		if ($this->kind !== ChangeOperation::Create && $this->target instanceof CollectionInterface) {
+		if ($this->kind !== ChangeOperation::Create && $this->isCollective()) {
 			$hasActiveUserFilter = false;
 			foreach ($this->explicitUserConditions as $userCond) {
 				if (in_array($userCond, $activeConditions, true)) {
@@ -436,13 +441,13 @@ final class Command
 				throw new LogicException(sprintf(
 					"Refusing unfiltered collective %s on '%s': provide an explicit where() or all() (tags and automatic scopes do not prove scope).",
 					$this->kind->value,
-					$this->collection()->getName(),
+					$this->getCollection()->getName(),
 				));
 			}
 		}
 
 		if ($this->kind === ChangeOperation::Update && $this->values->isEmpty()) {
-			throw new LogicException("Update command on '{$this->collection()->getName()}' cannot have empty values.");
+			throw new LogicException("Update command on '{$this->getCollection()->getName()}' cannot have empty values.");
 		}
 
 		if ($this->kind === ChangeOperation::Update && $this->target instanceof Record && $this->target->hasKey()) {
@@ -453,7 +458,7 @@ final class Command
 					if (! $val instanceof ValueRef && $val !== $confirmedPk[$pkCol]) {
 						throw new LogicException(sprintf(
 							"Cannot modify primary key column '%s.%s' on an existing Record.",
-							$this->collection()->getName(),
+							$this->getCollection()->getName(),
 							$pkCol,
 						));
 					}
@@ -462,20 +467,10 @@ final class Command
 		}
 
 		$this->captureAuthorizedValues();
-		$this->frozenConditions = self::cloneConditionList($this->conditions);
+		$this->frozenConditions = $this->conditions->cloneList();
 		$this->frozen = true;
 		$this->values->freeze();
 		$this->returning->freeze();
-	}
-
-	private function recordAuthorizedValue(string $field, mixed $value): void
-	{
-		$this->authorizedValues[$field] = $value;
-	}
-
-	private static function requiresFieldAuthorization(Origin $origin): bool
-	{
-		return $origin === Origin::User || $origin === Origin::Inferred;
 	}
 
 	/** @param list<ConditionInterface> $conditions */
@@ -490,20 +485,10 @@ final class Command
 		}
 	}
 
-	private function assertConditionTarget(ConditionInterface $condition): void
-	{
-		FieldRef::assertConditionBelongsTo($condition, $this->collection());
-	}
-
-	private static function cloneConditionList(ConditionList $list): ConditionList
-	{
-		return $list->cloneList();
-	}
-
 	private function assertMutable(): void
 	{
 		if ($this->frozen) {
-			throw new LogicException("Cannot modify frozen {$this->kind->value} Command on '{$this->collection()->getName()}'.");
+			throw new LogicException("Cannot modify frozen {$this->kind->value} Command on '{$this->getCollection()->getName()}'.");
 		}
 	}
 }

@@ -29,6 +29,7 @@ use ON\Data\ORM\Write\RelationLink;
 use ON\Data\ORM\Write\RelationReplace;
 use ON\Data\Record\KeyTuple;
 use ON\Data\Record\Record;
+use ON\Data\Record\RecordSlice;
 use ON\Data\Record\RecordStore;
 use ON\Data\Record\RelationCoverage;
 use ON\Data\Record\ValueRef;
@@ -38,7 +39,7 @@ use RuntimeException;
 /** Stateless M:N Planner: ONLY plan(), zero state, zero clone, zero WeakMap. */
 final readonly class ManyToManyPlanner implements RelationPlannerInterface
 {
-	public function plan(RelationInterface $relation, RelationMutation $mutation, RecordStore $memory, Attempt $attempt): void
+	public function plan(RelationInterface $relation, RelationMutation $mutation, RecordStore $recordStore, Attempt $attempt): void
 	{
 		if (! $relation instanceof M2MRelation) {
 			throw new RuntimeException('ManyToManyPlanner requires M2MRelation.');
@@ -48,8 +49,8 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 
 		match ($mutation->action) {
 			'link' => $this->planLink($relation, $mutation, $attempt, ignoreIfExists: false, realized: $realized),
-			'unlink' => $this->planUnlink($relation, $mutation, $memory, $attempt, realized: $realized),
-			'replace' => $this->planReplace($relation, $mutation, $memory, $attempt, realized: $realized),
+			'unlink' => $this->planUnlink($relation, $mutation, $recordStore, $attempt, realized: $realized),
+			'replace' => $this->planReplace($relation, $mutation, $recordStore, $attempt, realized: $realized),
 		};
 	}
 
@@ -97,7 +98,7 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 	private function planUnlink(
 		M2MRelation $relation,
 		RelationMutation $mutation,
-		RecordStore $memory,
+		RecordStore $recordStore,
 		Attempt $attempt,
 		RelationLink|RelationReplace $realized,
 	): void {
@@ -110,7 +111,7 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 
 		$pivot = $realized instanceof RelationLink ? $realized->occurrence : null;
 		if ($pivot !== null) {
-			if ($pivot->collection !== $through || ! $pivot->hasKey() || $memory->find($pivot->getKey()) !== $pivot) {
+			if ($pivot->collection !== $through || ! $pivot->hasKey() || $recordStore->find($pivot->getKey()) !== $pivot) {
 				throw new RuntimeException('Membership does not belong to this relation and session.');
 			}
 			foreach ($joinMap as $field => $value) {
@@ -122,7 +123,7 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 			if (! $this->identifiesMembership($through, $joinMap)) {
 				throw new RuntimeException("Ambiguous detach on '{$relation->getName()}'. Pass a loaded item with its own key or declare a unique endpoint key on '{$through->getName()}'.");
 			}
-			$pivot = $memory->collection($through)->matchUnique($joinMap);
+			$pivot = $recordStore->matchIdentity($through, $joinMap);
 		}
 		// A unique index may locate an unkeyed record. Only a primary key permits a record command.
 		$keyed = $pivot?->hasKey();
@@ -145,7 +146,7 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 	private function planReplace(
 		M2MRelation $relation,
 		RelationMutation $mutation,
-		RecordStore $memory,
+		RecordStore $recordStore,
 		Attempt $attempt,
 		RelationLink|RelationReplace $realized,
 	): void {
@@ -166,10 +167,10 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 			$unique ??= $this->identifiesMembership($through, $join);
 			$fields = array_keys($join);
 			$values = KeyTuple::extract($fields, $join);
-			if ($values !== null && ! $memory->collection($through)->where($join)->isEmpty()) {
+			if ($values !== null && ! $recordStore->getRecords(new RecordSlice($through, $fields, $values))->isEmpty()) {
 				// Retain every existing item and its attributes, including unseen siblings.
 				if (! $unique) {
-					$knownCoverage ??= $memory->collection($through)->where($ownerRefs)->getCoverage();
+					$knownCoverage ??= $recordStore->getCoverage(RecordSlice::fromMap($through, $ownerRefs));
 					$coverage = $knownCoverage === RelationCoverage::Full ? RelationCoverage::Full : RelationCoverage::Partial;
 				}
 

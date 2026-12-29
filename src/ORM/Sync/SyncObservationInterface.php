@@ -7,7 +7,7 @@ namespace ON\Data\ORM\Sync;
 use ON\Data\Record\Record;
 use ON\Data\Schema\FieldNode;
 
-/** Evidências de sincronização consumidas após a confirmação. */
+/** Synchronization evidence consumed after commit confirmation. */
 interface SyncObservationInterface
 {
 	public function isExplicitUpdate(object $dto): bool;

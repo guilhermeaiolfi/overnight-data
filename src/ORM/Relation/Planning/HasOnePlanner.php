@@ -24,7 +24,7 @@ use ON\Database\Query\Expr;
 
 final readonly class HasOnePlanner implements RelationPlannerInterface
 {
-	public function plan(RelationInterface $relation, RelationMutation $mutation, RecordStore $memory, Attempt $attempt): void
+	public function plan(RelationInterface $relation, RelationMutation $mutation, RecordStore $recordStore, Attempt $attempt): void
 	{
 		if (! $relation instanceof HasOneRelation) {
 			throw new RelationPersistenceException('HasOnePlanner requires HasOneRelation.');
@@ -46,7 +46,7 @@ final readonly class HasOnePlanner implements RelationPlannerInterface
 		$creatingOwner = $attempt->hasPendingCreate($owner);
 		$baseline = null;
 		if (! $creatingOwner) {
-			$loaded = $memory->follow($owner, $relation->resolveSchema());
+			$loaded = $recordStore->follow($owner, $relation->resolveSchema());
 			if ($loaded['coverage'] !== RelationCoverage::Full) {
 				throw new RelationPersistenceException(
 					"Relation '{$owner->collection->getName()}.{$relation->getName()}' requires a known baseline before changing an existing owner.",

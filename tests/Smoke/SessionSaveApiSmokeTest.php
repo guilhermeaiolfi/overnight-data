@@ -73,7 +73,7 @@ final class SessionSaveApiSmokeTest extends TestCase
 
 		$q = new SelectQuery($users);
 		$map = $q->select($q->id, $q->name)->getRepresentationSchema();
-		$session->update($row, $map)->identity($target->key());
+		$session->update($row, $map)->identity($target->getKey());
 		$session->flush();
 
 		self::assertSame(['name' => 'Updated after identify'], $harness->fetchRow('SELECT name FROM users WHERE id = 1'));
@@ -257,7 +257,7 @@ final class SessionSaveApiSmokeTest extends TestCase
 
 		self::assertNull($harness->fetchRow('SELECT id FROM users'));
 		self::assertTrue($session->flush());
-		self::assertNotNull($session->representations->recordOf($object));
+		self::assertNotNull($session->representations->getRecord($object));
 		self::assertTrue($session->flush());
 		self::assertSame([['name' => 'Staged']], $harness->sql->fetchAll('SELECT name FROM users'));
 	}

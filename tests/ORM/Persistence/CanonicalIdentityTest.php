@@ -10,6 +10,7 @@ use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\Record\Record;
+use ON\Data\Record\RecordSlice;
 use ON\Data\Record\RecordStore;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Database\Database;
@@ -40,8 +41,8 @@ final class CanonicalIdentityTest extends TestCase
 		self::assertTrue($logical->equals($key));
 		self::assertSame($logical->getHash(), $key->getHash());
 		self::assertSame(['newsId' => 9, 'imageId' => 16], $key->getValues());
-		self::assertSame($key, $session->identify($images, $logical)->key());
-		self::assertSame($key, $session->identify($images, ['imageId' => 16, 'newsId' => 9])->key());
+		self::assertSame($key, $session->identify($images, $logical)->getKey());
+		self::assertSame($key, $session->identify($images, ['imageId' => 16, 'newsId' => 9])->getKey());
 	}
 
 	public function testLoadRejectsStorageNames(): void
@@ -66,15 +67,15 @@ final class CanonicalIdentityTest extends TestCase
 		$session = new Session($database, $items->getRegistry());
 		$dto = (object) ['itemId' => 7, 'id' => 'A'];
 		$row = $session->load($items, ['itemId' => 7, 'id' => 'A'], $dto);
-		self::assertSame(['itemId' => 7, 'id' => 'A'], $session->representations->trackedOf($dto)->fieldBaseline);
+		self::assertSame(['itemId' => 7, 'id' => 'A'], $session->representations->getTracked($dto)->fieldBaseline);
 		$other = clone $dto;
 		$session->adopt($other, $session->defaultSchemaFor($items), $items->getKey(7));
-		self::assertSame($row, $session->representations->recordOf($other));
+		self::assertSame($row, $session->representations->getRecord($other));
 		self::assertSame(['itemId' => 7, 'id' => 'A'], $row->getFields());
 		self::assertSame(['itemId' => 7], $row->getKey()?->getValues());
 		self::assertSame('itemId', $row->ref('itemId')->getFieldName());
 		self::assertSame('A', $row->get('id'));
-		self::assertSame($row, $session->recordStore->collection($items)->where(array_combine(['id'], ['A']))->first());
+		self::assertSame($row, $session->recordStore->getRecords(new RecordSlice($items, ['id'], ['A']))->getFirst());
 		self::assertSame($row, $session->recordStore->find($items->getKey(7)));
 		self::assertFalse($row->has('external_code'));
 		$session->update($dto);
@@ -87,8 +88,8 @@ final class CanonicalIdentityTest extends TestCase
 		self::assertSame('C', $row->get('id'));
 		$created = $session->create(['itemId' => 8, 'id' => 'B'], $items);
 		self::assertTrue($session->flush());
-		self::assertSame(8, $created->internalRecord()->get('itemId'));
-		self::assertSame('B', $created->internalRecord()->get('id'));
+		self::assertSame(8, $created->getInternalRecord()->get('itemId'));
+		self::assertSame('B', $created->getInternalRecord()->get('id'));
 	}
 
 	public function testProjectionNamesWriteOnlyTheUnderlyingField(): void
@@ -113,7 +114,7 @@ final class CanonicalIdentityTest extends TestCase
 		$user->givenName = 'Grace';
 		$session->flush();
 		self::assertSame(['first_name' => 'Grace'], $db->fetchOne('SELECT first_name FROM users'));
-		$record = $created->internalRecord();
+		$record = $created->getInternalRecord();
 		self::assertSame('Grace', $record->get('firstName'));
 		self::assertFalse($record->has('givenName'));
 

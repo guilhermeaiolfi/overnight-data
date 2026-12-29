@@ -13,10 +13,10 @@ use ON\Data\Schema\FieldNode;
 use WeakMap;
 
 /**
- * Instantâneo dos valores observados por representação e caminho durante a sincronização.
+ * Snapshot of values observed per representation and path during synchronization.
  *
- * O sincronizador registra valores e vínculos e fecha a captura antes de devolver as mudanças.
- * O reconciliador lê SyncObservationInterface para distinguir edições posteriores à captura (MEM-005).
+ * The synchronizer records values and links and closes the capture before returning changes.
+ * The reconciler reads SyncObservationInterface to distinguish edits made after capture (MEM-005).
  */
 final class SyncObservationSnapshot implements SyncObservationInterface
 {

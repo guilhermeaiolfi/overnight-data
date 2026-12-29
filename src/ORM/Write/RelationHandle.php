@@ -10,9 +10,9 @@ use ON\Data\ORM\Persistence\Session;
 use ON\Data\Record\Record;
 
 /**
- * Handle fluente de relação devolvido por $session->relation($owner, 'posts').
- * Não expõe Record nem ChangeSet; aceita EntityRef, WriteIntent (inclusive pré-PK), DTO rastreado,
- * ou chaves diretas (int|string|array|Key).
+ * Fluent relation handle returned by $session->relation($owner, 'posts').
+ * Does not expose Record or ChangeSet; accepts EntityRef, WriteIntent (including pre-PK),
+ * tracked DTOs, or direct keys (int|string|array|Key).
  */
 final readonly class RelationHandle
 {
@@ -48,8 +48,8 @@ final readonly class RelationHandle
 	}
 
 	/**
-	 * Atalho semântico para relações singulares (BelongsTo): define o alvo da relação.
-	 * Rejeita relações to-many (use attach/replace).
+	 * Semantic shortcut for singular relations (BelongsTo): sets the relation target.
+	 * Rejects to-many relations (use attach/replace).
 	 *
 	 * @param object|int|string|array<string, mixed> $target
 	 */
@@ -60,7 +60,7 @@ final readonly class RelationHandle
 		return $this;
 	}
 
-	/** Limpa a relação: em to-many/HasMany equivale a replace([]) (zera FKs, sem deletar filhos); em singular desvincula o alvo atual. */
+	/** Clear the relation: on to-many/HasMany equivalent to replace([]) (nulls FKs without deleting children); on singular unlinks the current target. */
 	public function clear(): self
 	{
 		$this->session->clearRelation($this->owner, $this->relation);

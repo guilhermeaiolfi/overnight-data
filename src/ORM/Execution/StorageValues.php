@@ -49,6 +49,15 @@ final readonly class StorageValues
 	}
 
 	/**
+	 * @param list<array<string, mixed>> $rows
+	 * @return list<array<string, mixed>>
+	 */
+	public function decodeRows(CollectionInterface $collection, array $rows): array
+	{
+		return array_map(fn (array $row): array => $this->decode($collection, $row), $rows);
+	}
+
+	/**
 	 * @param list<string> $fields
 	 * @return list<string>
 	 */

@@ -34,11 +34,11 @@ final class DatabaseRuntimeTest extends TestCase
 		$services = new SimpleServiceResolver();
 		$runtime = DataRuntime::fromDatabase($database, gateway: $gateway, services: $services);
 
-		self::assertNull($runtime->session()->registry());
+		self::assertNull($runtime->session()->getRegistry());
 		$session = $runtime->session(registry: $registry);
 		self::assertInstanceOf(Session::class, $session);
-		self::assertSame($registry, $session->registry());
-		self::assertSame($database, $session->database());
+		self::assertSame($registry, $session->getRegistry());
+		self::assertSame($database, $session->getDatabase());
 		self::assertSame($services, $session->services);
 
 		$expected = ['id' => 1, 'name' => 'ADA'];
@@ -67,7 +67,7 @@ final class DatabaseRuntimeTest extends TestCase
 		$gateway = ConversionGateway::createDefault();
 		$runtime = SqlRuntimeFactory::fromDatabase($database, gateway: $gateway, scopes: $scopes);
 
-		self::assertSame($database, $runtime->session()->database());
+		self::assertSame($database, $runtime->session()->getDatabase());
 		self::assertSame($gateway, $runtime->getGateway());
 		self::assertSame($scopes, $runtime->getScopeContext());
 		self::assertSame([['id' => 1]], $runtime->query($users)->fetchAll());

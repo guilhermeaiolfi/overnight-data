@@ -208,18 +208,18 @@ final class SessionRelationMetadataTest extends TestCase
 		$preloaded = $session->load($children, ['id' => 99, 'label' => 'old']);
 		$members = $session->loadRelation($relation, [10]);
 		self::assertSame([1], array_map(static fn ($record) => $record->get('id'), $members));
-		self::assertSame([], $session->recordStore->collection($owners)->getAll());
+		self::assertSame([], $session->recordStore->getRecords($owners)->getAll());
 		self::assertSame('Unrelated', $preloaded->get('label'));
-		self::assertCount(2, $session->recordStore->collection($children)->getAll());
+		self::assertCount(2, $session->recordStore->getRecords($children)->getAll());
 
 		$query = $session->query($owners)->select('id');
 		$query->children->select('label');
 		[$one, $empty] = $query->to(stdClass::class)->writable($session)->fetchAll();
 		self::assertSame('Present', $one->children[0]->label);
 		self::assertSame([], $empty->children);
-		self::assertCount(2, $session->recordStore->collection($children)->getAll());
-		self::assertSame(RelationCoverage::Partial, $session->representations->trackedOf($one)->relationBaselines['children']['coverage']);
-		self::assertSame(RelationCoverage::Full, $session->representations->trackedOf($empty)->relationBaselines['children']['coverage']);
+		self::assertCount(2, $session->recordStore->getRecords($children)->getAll());
+		self::assertSame(RelationCoverage::Partial, $session->representations->getTracked($one)->relationBaselines['children']['coverage']);
+		self::assertSame(RelationCoverage::Full, $session->representations->getTracked($empty)->relationBaselines['children']['coverage']);
 	}
 
 	#[TestWith([MetadataQueryLoader::class])]
@@ -358,7 +358,7 @@ final class SessionRelationMetadataTest extends TestCase
 		$query->children->select('id')->where($query->children->id->eq(2));
 		$owner = $query->to(stdClass::class)->writable($session)->fetchOne(10);
 		self::assertSame([], $owner->children);
-		self::assertSame(RelationCoverage::Partial, $session->representations->trackedOf($owner)->relationBaselines['children']['coverage']);
+		self::assertSame(RelationCoverage::Partial, $session->representations->getTracked($owner)->relationBaselines['children']['coverage']);
 	}
 
 	public function testNavigatorUsesServicesAndOwnerCoverageIsIndependentOfStoredSlice(): void
@@ -374,11 +374,11 @@ final class SessionRelationMetadataTest extends TestCase
 		[$first, $second] = $query->to(stdClass::class)->writable($session)->fetchAll();
 		self::assertSame(2, $first->children[0]->id);
 		self::assertSame([], $second->children);
-		self::assertSame(RelationCoverage::Full, $session->representations->trackedOf($first)->relationBaselines['children']['coverage']);
-		self::assertSame(RelationCoverage::Partial, $session->representations->trackedOf($second)->relationBaselines['children']['coverage']);
+		self::assertSame(RelationCoverage::Full, $session->representations->getTracked($first)->relationBaselines['children']['coverage']);
+		self::assertSame(RelationCoverage::Partial, $session->representations->getTracked($second)->relationBaselines['children']['coverage']);
 		self::assertSame(RelationCoverage::Partial, $session->query($owners)->fetchRelationByKey('children', [20])['coverage']);
 		$session->load($registry->getCollection('children'), ['id' => 1, 'ownerId' => 10]);
-		$nav = $session->navigate($owners->getRelation('children'), $session->representations->recordOf($first));
+		$nav = $session->navigate($owners->getRelation('children'), $session->representations->getRecord($first));
 		self::assertSame([2], array_map(static fn ($row) => $row->get('id'), $nav['members']));
 		self::assertSame(RelationCoverage::Partial, $nav['coverage']);
 		$session->update(['id' => 2, 'label' => 'Updated'], $registry->getCollection('children'));
@@ -396,14 +396,14 @@ final class SessionRelationMetadataTest extends TestCase
 		$query->relation('children')->select('id', 'label');
 		$owner = $query->to(stdClass::class)->writable($session)->fetchOne(10);
 		self::assertInstanceOf(stdClass::class, $owner);
-		self::assertSame(RelationCoverage::Unknown, $session->representations->trackedOf($owner)->relationBaselines['children']['coverage']);
+		self::assertSame(RelationCoverage::Unknown, $session->representations->getTracked($owner)->relationBaselines['children']['coverage']);
 		self::assertSame(RelationCoverage::Unknown, $session->query($registry->getCollection('owners'))->fetchRelationByKey('children', [10])['coverage']);
 		[$member] = $owner->children;
 		self::assertSame(1, $member->id);
 
 		$session->update(['id' => 1, 'label' => 'Updated'], $registry->getCollection('children'));
 		self::assertTrue($session->flush());
-		self::assertTrue($session->lastReconciliation()->isComplete());
+		self::assertTrue($session->getLastReconciliation()->isComplete());
 		self::assertSame([$member], $owner->children);
 		self::assertSame('Updated', $member->label);
 	}
@@ -525,7 +525,7 @@ final class SessionRelationMetadataTest extends TestCase
 		$children = $registry->getCollection('children');
 		$inferred = [];
 		$session->forCollection($writeFromChild ? $owners : $children)->on(PlanHook::Plan, static function (ChangeSet $change) use (&$inferred): void {
-			foreach ($change->relations() as $relation) {
+			foreach ($change->getRelations() as $relation) {
 				$inferred[] = $relation->relation;
 			}
 		});
@@ -741,7 +741,7 @@ readonly class MetadataRelationPlanner implements RelationPlannerInterface
 	{
 	}
 
-	public function plan(RelationInterface $relation, RelationMutation $mutation, RecordStore $memory, Attempt $attempt): void
+	public function plan(RelationInterface $relation, RelationMutation $mutation, RecordStore $recordStore, Attempt $attempt): void
 	{
 		$command = planForeignKey(
 			$mutation->action,

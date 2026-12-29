@@ -54,7 +54,7 @@ final class SparseWriteSemanticsTest extends TestCase
 		};
 
 		self::assertTrue($session->flush());
-		$record = $session->representations->recordOf($dto);
+		$record = $session->representations->getRecord($dto);
 		self::assertSame($session->recordStore->find($users->getKey($id)), $record);
 		self::assertSame('Stored', $dto->label);
 		self::assertFalse($record->has('nickname', $dto));
@@ -107,10 +107,10 @@ final class SparseWriteSemanticsTest extends TestCase
 
 		// Commit publishes the value, updates baseline, and makes contextual read return it.
 		self::assertTrue($session->flush());
-		self::assertTrue($session->lastReconciliation()->isComplete());
+		self::assertTrue($session->getLastReconciliation()->isComplete());
 		self::assertSame(['name' => 'Ada', 'nickname' => 'StoredNick'], $db->fetchOne('SELECT name, nickname FROM users WHERE id = 1'));
 		self::assertSame('Ada', $record->get('name', $dto));
-		self::assertSame('Ada', $session->representations->trackedOf($dto)?->fieldBaseline['name']);
+		self::assertSame('Ada', $session->representations->getTracked($dto)?->fieldBaseline['name']);
 		$this->assertNotReadable($record, 'nickname', $dto);
 
 		// Subsequent flush is a no-op.
@@ -142,7 +142,7 @@ final class SparseWriteSemanticsTest extends TestCase
 			->writable($session)
 			->fetchOne(1);
 
-		$record = $session->representations->recordOf($dto);
+		$record = $session->representations->getRecord($dto);
 		self::assertNotNull($record);
 		self::assertSame(1, $record->get('id', $dto));
 		$this->assertNotReadable($record, 'name', $dto);
@@ -155,10 +155,10 @@ final class SparseWriteSemanticsTest extends TestCase
 		// Explicit assignment to the selected writable field acts as a write selection.
 		$dto->name = 'Ada';
 		self::assertTrue($session->flush());
-		self::assertTrue($session->lastReconciliation()->isComplete());
+		self::assertTrue($session->getLastReconciliation()->isComplete());
 		self::assertSame(['name' => 'Ada'], $db->fetchOne('SELECT name FROM users WHERE id = 1'));
 		self::assertSame('Ada', $record->get('name', $dto));
-		self::assertSame('Ada', $session->representations->trackedOf($dto)?->fieldBaseline['name']);
+		self::assertSame('Ada', $session->representations->getTracked($dto)?->fieldBaseline['name']);
 
 		// Follow-up flush does not re-emit the write.
 		$afterCommit = $db->fetchOne('SELECT total_changes() AS n')['n'];
@@ -178,12 +178,12 @@ final class SparseWriteSemanticsTest extends TestCase
 
 		$edited = $query->fetchOne(1);
 		$sibling = $query->fetchOne(1);
-		$record = $session->representations->recordOf($edited);
+		$record = $session->representations->getRecord($edited);
 		self::assertNotNull($record);
-		self::assertSame($record, $session->representations->recordOf($sibling));
+		self::assertSame($record, $session->representations->getRecord($sibling));
 
-		$editedTracked = $session->representations->trackedOf($edited);
-		$siblingTracked = $session->representations->trackedOf($sibling);
+		$editedTracked = $session->representations->getTracked($edited);
+		$siblingTracked = $session->representations->getTracked($sibling);
 		self::assertNotNull($editedTracked);
 		self::assertNotNull($siblingTracked);
 		self::assertSame($querySchema, $editedTracked->schema);
@@ -213,7 +213,7 @@ final class SparseWriteSemanticsTest extends TestCase
 
 		// Commit extends ONLY the edited DTO's schema and contextual bindings.
 		self::assertTrue($session->flush());
-		self::assertTrue($session->lastReconciliation()->isComplete());
+		self::assertTrue($session->getLastReconciliation()->isComplete());
 		self::assertSame('John', $db->fetchOne('SELECT name FROM users WHERE id = 1')['name']);
 		self::assertSame('John', $record->get('name'));
 
@@ -273,7 +273,7 @@ final class SparseWriteSemanticsTest extends TestCase
 		$uninitialized->nickname = null;
 		self::assertTrue($session->flush());
 		self::assertNull($db->fetchOne('SELECT nickname FROM users WHERE id = 1')['nickname']);
-		self::assertNull($session->representations->recordOf($uninitialized)?->get('nickname', $uninitialized));
+		self::assertNull($session->representations->getRecord($uninitialized)?->get('nickname', $uninitialized));
 	}
 
 	public function testProhibitedHiddenReadOnlyAndUnmappedFieldsCannotExtendSelection(): void
@@ -288,7 +288,7 @@ final class SparseWriteSemanticsTest extends TestCase
 		self::assertTrue($session->flush());
 		self::assertSame($before, $db->fetchOne('SELECT total_changes() AS n')['n']);
 		self::assertSame('top-secret', $db->fetchOne('SELECT secret FROM users WHERE id = 1')['secret']);
-		self::assertFalse($session->representations->trackedOf($dto)?->schema->hasField('secret'));
+		self::assertFalse($session->representations->getTracked($dto)?->schema->hasField('secret'));
 
 		// 2. Explicitly non-writable field on schema stays read-only (cannot be bypassed by extension).
 		$readOnlySchema = new RepresentationSchema($users);
@@ -313,7 +313,7 @@ final class SparseWriteSemanticsTest extends TestCase
 		$mapped->mappedNickname = 'AliasWrite';
 		self::assertTrue($session->flush());
 		self::assertSame('AliasWrite', $db->fetchOne('SELECT nickname FROM users WHERE id = 1')['nickname']);
-		self::assertSame('AliasWrite', $session->representations->recordOf($mapped)?->get('nickname', $mapped));
+		self::assertSame('AliasWrite', $session->representations->getRecord($mapped)?->get('nickname', $mapped));
 	}
 
 	public function testManualSparseSessionLoadAvoidsBlindDefaultWritesAndAllowsLaterEdits(): void
@@ -353,7 +353,7 @@ final class SparseWriteSemanticsTest extends TestCase
 		$session = $runtime->session($registry);
 
 		$dto = $session->query($users)->select('id')->to(SparseDefaultUserDto::class)->writable($session)->fetchOne(1);
-		$record = $session->representations->recordOf($dto);
+		$record = $session->representations->getRecord($dto);
 		self::assertNotNull($record);
 
 		// Unchanged default does not trigger an update or policy failure.
@@ -367,7 +367,7 @@ final class SparseWriteSemanticsTest extends TestCase
 			self::fail('Expected write policy to reject unauthorized edit of unselected field.');
 		} catch (AccessDeniedException) {
 			self::assertSame('Stored', $db->fetchOne('SELECT name FROM users WHERE id = 1')['name']);
-			self::assertFalse($session->representations->trackedOf($dto)?->schema->hasField('name'));
+			self::assertFalse($session->representations->getTracked($dto)?->schema->hasField('name'));
 			$this->assertNotReadable($record, 'name', $dto);
 		}
 
@@ -376,8 +376,8 @@ final class SparseWriteSemanticsTest extends TestCase
 		$dto->nickname = 'Allowed';
 		self::assertTrue($session->flush());
 		self::assertSame(['name' => 'Stored', 'nickname' => 'Allowed'], $db->fetchOne('SELECT name, nickname FROM users WHERE id = 1'));
-		self::assertTrue($session->representations->trackedOf($dto)?->schema->hasField('nickname'));
-		self::assertFalse($session->representations->trackedOf($dto)?->schema->hasField('name'));
+		self::assertTrue($session->representations->getTracked($dto)?->schema->hasField('nickname'));
+		self::assertFalse($session->representations->getTracked($dto)?->schema->hasField('name'));
 		self::assertSame('Allowed', $record->get('nickname', $dto));
 		$this->assertNotReadable($record, 'name', $dto);
 	}
@@ -391,7 +391,7 @@ final class SparseWriteSemanticsTest extends TestCase
 		gc_collect_cycles();
 
 		self::assertNull($cache->get());
-		self::assertSame(['name' => 'untouched'], $session->representations->trackedOf($dto)?->unselectedBaseline);
+		self::assertSame(['name' => 'untouched'], $session->representations->getTracked($dto)?->unselectedBaseline);
 	}
 
 	public function testLateLocalEditOnPreviouslyUninitializedFieldIsPreserved(): void
@@ -404,7 +404,7 @@ final class SparseWriteSemanticsTest extends TestCase
 			->writable($session)
 			->fetchOne(1);
 
-		$record = $session->representations->recordOf($dto);
+		$record = $session->representations->getRecord($dto);
 		self::assertNotNull($record);
 
 		$session->update(['id' => 1, 'name' => 'Server'], $users);
@@ -415,8 +415,8 @@ final class SparseWriteSemanticsTest extends TestCase
 		self::assertTrue($session->flush());
 		self::assertSame('LateLocal', $dto->name);
 		self::assertSame('Server', $record->get('name', $dto));
-		self::assertSame('Server', $session->representations->trackedOf($dto)?->fieldBaseline['name']);
-		self::assertTrue($session->lastReconciliation()->hasIssueFor($dto, 'name', ReconciliationIssueKind::LateLocalEdit));
+		self::assertSame('Server', $session->representations->getTracked($dto)?->fieldBaseline['name']);
+		self::assertTrue($session->getLastReconciliation()->hasIssueFor($dto, 'name', ReconciliationIssueKind::LateLocalEdit));
 
 		// Next flush persists the preserved late local edit.
 		self::assertTrue($session->flush());
