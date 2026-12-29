@@ -16,10 +16,10 @@ use function ON\Data\ORM\Relation\foreignKeyFieldMap;
 use function ON\Data\ORM\Relation\mapRefs;
 use function ON\Data\ORM\Relation\planForeignKey;
 use function ON\Data\ORM\Relation\planInverseForeignKeyUnlink;
-use function ON\Data\ORM\Support\collectionFieldRef;
 use ON\Data\ORM\Write\ChangeOperation;
+use ON\Data\ORM\Write\FieldRef;
 use ON\Data\Record\RecordStore;
-use ON\Data\Schema\RelationLoadKnowledge;
+use ON\Data\Record\RelationCoverage;
 use ON\Database\Query\Expr;
 
 final readonly class HasOnePlanner implements RelationPlannerInterface
@@ -47,7 +47,7 @@ final readonly class HasOnePlanner implements RelationPlannerInterface
 		$baseline = null;
 		if (! $creatingOwner) {
 			$loaded = $memory->follow($owner, $relation->resolveSchema());
-			if ($loaded['coverage'] !== RelationLoadKnowledge::Full) {
+			if ($loaded['coverage'] !== RelationCoverage::Full) {
 				throw new RelationPersistenceException(
 					"Relation '{$owner->collection->getName()}.{$relation->getName()}' requires a known baseline before changing an existing owner.",
 				);
@@ -86,7 +86,7 @@ final readonly class HasOnePlanner implements RelationPlannerInterface
 				$available = [];
 				$owned = [];
 				foreach ($ownerValues as $childColumn => $ownerValue) {
-					$field = collectionFieldRef($target->collection, $childColumn);
+					$field = FieldRef::forCollection($target->collection, $childColumn);
 					$available[] = $field->isNull();
 					$owned[] = $field->eq($ownerValue);
 				}
@@ -96,6 +96,6 @@ final readonly class HasOnePlanner implements RelationPlannerInterface
 			}
 		}
 
-		$attempt->markCoverageOnCommit($relation->getCollection(), array_keys($fk), array_values($ownerValues), RelationLoadKnowledge::Full);
+		$attempt->markCoverageOnCommit($relation->getCollection(), array_keys($fk), array_values($ownerValues), RelationCoverage::Full);
 	}
 }

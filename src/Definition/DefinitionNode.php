@@ -2,12 +2,10 @@
 
 declare(strict_types=1);
 
-namespace ON\Data\Support;
+namespace ON\Data\Definition;
 
 use InvalidArgumentException;
 use LogicException;
-use ON\Data\Definition\CollectionLookupInterface;
-use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Exception\InvalidDefinitionClassException;
 use ON\Data\Definition\Exception\InvalidDefinitionDataException;
 use ON\Data\Definition\Exception\SealedDefinitionException;
@@ -15,7 +13,6 @@ use ON\Data\Definition\Exception\UnbuiltDefinitionException;
 use ON\Data\Definition\Internal\DefinitionFactory;
 use ON\Data\Definition\Internal\PlainData;
 use ON\Data\Definition\Plugin\DefinitionPlugin;
-use ON\Data\Definition\Registry;
 
 /**
  * Minimal object-owned base node backed by private plain-data state.

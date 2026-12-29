@@ -10,14 +10,12 @@ use function in_array;
 use InvalidArgumentException;
 use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
-use function ON\Data\ORM\Support\assertConditionBelongsToCollection;
-use function ON\Data\ORM\Support\collectionFieldRef;
-use function ON\Data\ORM\Support\collectionPrimaryKey;
 use ON\Data\ORM\Support\FieldValues;
 use ON\Data\ORM\Support\ReturningFields;
 use ON\Data\ORM\Support\WhereArguments;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\ChangeSet;
+use ON\Data\ORM\Write\FieldRef;
 use ON\Data\ORM\Write\Origin;
 use ON\Data\ORM\Write\RelationLink;
 use ON\Data\ORM\Write\RelationReplace;
@@ -188,7 +186,7 @@ final class Command
 
 	public function field(string $name): ColumnExpr
 	{
-		return collectionFieldRef($this->collection(), $name);
+		return FieldRef::forCollection($this->collection(), $name);
 	}
 
 	/**
@@ -449,7 +447,7 @@ final class Command
 
 		if ($this->kind === ChangeOperation::Update && $this->target instanceof Record && $this->target->hasKey()) {
 			$confirmedPk = $this->target->key()->getValues();
-			foreach (collectionPrimaryKey($this->target->collection) as $pkCol) {
+			foreach ($this->target->collection->getPrimaryKey() as $pkCol) {
 				if ($this->values->has($pkCol)) {
 					$val = $this->values->get($pkCol);
 					if (! $val instanceof ValueRef && $val !== $confirmedPk[$pkCol]) {
@@ -494,7 +492,7 @@ final class Command
 
 	private function assertConditionTarget(ConditionInterface $condition): void
 	{
-		assertConditionBelongsToCollection($condition, $this->collection());
+		FieldRef::assertConditionBelongsTo($condition, $this->collection());
 	}
 
 	private static function cloneConditionList(ConditionList $list): ConditionList

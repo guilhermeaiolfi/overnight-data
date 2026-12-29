@@ -11,10 +11,10 @@ use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Query\Exception\LoadRuntimeException;
 use ON\Data\Query\SelectQuery;
-use function ON\Data\Record\fieldValuesEqual;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
 use ON\Data\Schema\RepresentationSchema;
+use ON\Data\Support\ValueComparison;
 use RuntimeException;
 use stdClass;
 use WeakMap;
@@ -446,7 +446,7 @@ abstract class LoadBranch
 		};
 		$known = $map[$record] ?? [];
 		foreach ($extras as $field => $value) {
-			if (array_key_exists($field, $known) && ! fieldValuesEqual($known[$field], $value)) {
+			if (array_key_exists($field, $known) && ! ValueComparison::equals($known[$field], $value)) {
 				throw new RuntimeException("Fetched projections disagree on '{$field}'.");
 			}
 			$known[$field] = $value;

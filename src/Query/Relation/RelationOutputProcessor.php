@@ -8,12 +8,12 @@ use ON\Data\Mapper\Support\ArrayPathExpander;
 use ON\Data\Query\Exception\LoadRuntimeException;
 use ON\Data\Query\Result\ConfirmedComputation;
 use ON\Data\Query\Result\ResultContext;
-use function ON\Data\Record\extractKeyTuple;
-use function ON\Data\Record\fieldValuesEqual;
+use ON\Data\Record\KeyTuple;
 use ON\Data\Record\Record;
+use ON\Data\Record\RelationCoverage;
 use ON\Data\Schema\FieldNode;
-use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RepresentationSchema;
+use ON\Data\Support\ValueComparison;
 use RuntimeException;
 use stdClass;
 use Throwable;
@@ -309,13 +309,13 @@ final class RelationOutputProcessor
 
 	/**
 	 * @param ChildValue $value
-	 * @return array{members: list<Record>, singular: bool, context: object, schema: RepresentationSchema, coverage?: RelationLoadKnowledge, contexts?: list<object>}
+	 * @return array{members: list<Record>, singular: bool, context: object, schema: RepresentationSchema, coverage?: RelationCoverage, contexts?: list<object>}
 	 */
 	private function bindVisibleRelation(
 		Load $branch,
 		Record|array|null $value,
 		bool $many,
-		?RelationLoadKnowledge $coverage = null,
+		?RelationCoverage $coverage = null,
 	): array {
 		$defaultCtx = $branch->readContext();
 		$members = [];
@@ -553,7 +553,7 @@ final class RelationOutputProcessor
 				continue;
 			}
 			$collection = $source->getCollection();
-			if ($collection->hasPrimaryKey() && extractKeyTuple($collection->getPrimaryKey(), $fields) !== null) {
+			if ($collection->hasPrimaryKey() && KeyTuple::extract($collection->getPrimaryKey(), $fields) !== null) {
 				$records[$key] = $branch->ingest($collection, $fields);
 
 				continue;
@@ -613,7 +613,7 @@ final class RelationOutputProcessor
 		$name = $field->getFieldName();
 		if (isset($sources[$key]) && array_key_exists($name, $sources[$key])) {
 			$previous = $sources[$key][$name];
-			if (! fieldValuesEqual($previous, $value)) {
+			if (! ValueComparison::equals($previous, $value)) {
 				throw new RuntimeException("Projection aliases disagree on field '{$name}' of '{$field->getCollectionName()}'.");
 			}
 		}

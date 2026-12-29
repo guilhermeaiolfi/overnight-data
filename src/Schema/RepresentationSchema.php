@@ -10,8 +10,8 @@ use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Definition\Relation\RelationPath;
 use ON\Data\Definition\Relation\ResolvedMember;
-use function ON\Data\Record\fieldValuesEqual;
 use ON\Data\Schema\Exception\InvalidSchemaException;
+use ON\Data\Support\ValueComparison;
 
 /**
  * Path + persistence provenance graph for one representation shape: a root
@@ -671,7 +671,7 @@ final class RepresentationSchema implements RepresentationNodeInterface
 					throw new InvalidArgumentException("Computed '{$path}' cannot write read-only field '{$outputField->getCollectionName()}.{$outputField->getFieldName()}'.");
 				}
 				$fieldName = $outputField->getFieldName();
-				if (array_key_exists($fieldName, $values) && ! fieldValuesEqual($values[$fieldName], $value)) {
+				if (array_key_exists($fieldName, $values) && ! ValueComparison::equals($values[$fieldName], $value)) {
 					throw new InvalidArgumentException("Projection aliases disagree on field '{$fieldName}' of '{$outputField->getCollectionName()}'.");
 				}
 				$values[$fieldName] = $value;

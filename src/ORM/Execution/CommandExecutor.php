@@ -35,8 +35,6 @@ use ON\Data\ORM\Persistence\SessionAccess;
 use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Planning\NestedCreation;
-use function ON\Data\ORM\Support\collectionFieldColumn;
-use function ON\Data\ORM\Support\collectionPrimaryKey;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\FieldRef;
 use ON\Data\Query\Condition\ConditionTag;
@@ -51,7 +49,6 @@ use ON\Database\Query\Condition\ConditionItem;
 use ON\Database\Query\Condition\ConditionList;
 use ON\Database\Query\Condition\LogicalCondition;
 use ON\Database\Query\Condition\NotCondition;
-use ON\Database\Query\Expr;
 use ON\Database\Query\Expression\ColumnExpr;
 use ON\Database\Query\Expression\LiteralExpr;
 use ON\Database\Query\Expression\ValueExpressionInterface;
@@ -99,13 +96,13 @@ final class CommandExecutor
 		if ($cmd->kind !== ChangeOperation::Create) {
 			$conditions = new ConditionList();
 			if ($record !== null) {
-				$identity = $this->publication->identityWhere($record);
+				$identityKey = $this->publication->resolveKey($record);
 				if ($cmd->kind === ChangeOperation::Update
 					&& ($cmd->logicalOperation === ChangeOperation::Update || ($scope !== null && $scope->activeForRoot($col) !== []))
 				) {
-					$keyedIdentity = $identity;
+					$keyedIdentity = $identityKey->getValues();
 				} else {
-					$this->addIdentityConditions($conditions, $this->storage->encode($col, $identity));
+					$conditions = $identityKey->getWhereConditions(translate: $this->storage->encode(...));
 				}
 			}
 			$this->appendResolvedConditions($conditions, $cmd);
@@ -171,7 +168,7 @@ final class CommandExecutor
 			}
 		}
 
-		$pkCols = collectionPrimaryKey($col);
+		$pkCols = $col->hasPrimaryKey() ? $col->getPrimaryKey() : [];
 		$singlePk = \count($pkCols) === 1 ? $pkCols[0] : null;
 		$missingPk = $singlePk !== null && ! isset($resolved[$singlePk]) ? $singlePk : null;
 
@@ -202,7 +199,7 @@ final class CommandExecutor
 		$returning = in_array('*', $returning, true) ? ['*'] : array_values(array_unique([...$returning, ...$expected]));
 		$returning = $this->storage->columns($col, $returning);
 		$expected = $this->storage->columns($col, $expected);
-		$missingPk = $missingPk === null ? null : collectionFieldColumn($col, $missingPk);
+		$missingPk = $missingPk === null ? null : StorageValues::column($col, $missingPk);
 		$storedValues = $this->storage->encode($col, $resolved);
 		$dbCmd = $resolved === [] && ! $cmd->ignoresIfExists()
 			? PersistenceCommand::insertDefaults($table, returning: $returning, generatedIdColumn: $missingPk)
@@ -588,14 +585,6 @@ final class CommandExecutor
 	private function decodeRows(CollectionInterface $collection, array $rows): array
 	{
 		return array_map(fn (array $row): array => $this->storage->decode($collection, $row), $rows);
-	}
-
-	/** @param array<string, mixed> $key */
-	private function addIdentityConditions(ConditionList $conditions, array $key): void
-	{
-		foreach ($key as $column => $value) {
-			$conditions->add(Expr::column($column)->eq($value), 'identity');
-		}
 	}
 
 	/**

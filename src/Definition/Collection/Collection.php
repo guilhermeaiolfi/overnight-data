@@ -6,6 +6,7 @@ namespace ON\Data\Definition\Collection;
 
 use InvalidArgumentException;
 use ON\Data\Behavior\Behavior;
+use ON\Data\Definition\DefinitionNode;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Exception\DefinitionNameConflictException;
 use ON\Data\Definition\Exception\InvalidDefinitionClassException;
@@ -28,7 +29,6 @@ use ON\Data\Definition\Relation\RelationMap;
 use ON\Data\Definition\Relation\ResolvedMember;
 use ON\Data\Key;
 use ON\Data\Policy\CollectionPolicyInterface;
-use ON\Data\Support\DefinitionNode;
 use ReflectionClass;
 
 /**

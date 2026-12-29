@@ -7,13 +7,13 @@ namespace ON\Data\Definition\Relation;
 use ArrayIterator;
 use InvalidArgumentException;
 use ON\Data\Definition\DefinitionInterface;
+use ON\Data\Definition\DefinitionNode;
 use ON\Data\Definition\Exception\DefinitionNameConflictException;
 use ON\Data\Definition\Exception\InvalidDefinitionClassException;
 use ON\Data\Definition\Exception\InvalidDefinitionDataException;
 use ON\Data\Definition\Exception\RelationException;
 use ON\Data\Definition\Exception\SealedDefinitionException;
 use ON\Data\Definition\Internal\DefinitionFactory;
-use ON\Data\Support\DefinitionNode;
 use Traversable;
 
 final class RelationMap implements RelationMapInterface

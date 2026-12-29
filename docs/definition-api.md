@@ -1,6 +1,6 @@
 # Definition API
 
-`ON\Data` separates **mutable schema authoring** (`Definitions`) from **sealed runtime consumption** (`Registry`). Every definition node (`Collection`, `Field`, relations, plugins, displays, and widgets) is a single class extending `ON\Data\Support\DefinitionNode` that owns its own sparse plain-data state (no shared `Dot` array or live PHP references).
+`ON\Data` separates **mutable schema authoring** (`Definitions`) from **sealed runtime consumption** (`Registry`). Every definition node (`Collection`, `Field`, relations, plugins, displays, and widgets) is a single class extending `ON\Data\Definition\DefinitionNode` that owns its own sparse plain-data state (no shared `Dot` array or live PHP references).
 
 ## Authoring vs. runtime lifecycle
 

@@ -22,7 +22,7 @@ use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeSet;
 use ON\Data\Query\SelectQuery;
 use function ON\Data\Query\x;
-use ON\Data\Schema\RelationLoadKnowledge;
+use ON\Data\Record\RelationCoverage;
 use ON\Database\ConnectionInterface;
 use ON\Database\Database;
 use ON\Database\DatabaseFamily;
@@ -607,13 +607,13 @@ final class QueryScopeExecutionTest extends TestCase
 		self::assertNull($loaded[0]->author);
 		$post2 = $session->load($posts, ['id' => 2]);
 		self::assertSame(
-			['members' => [], 'coverage' => RelationLoadKnowledge::Partial],
+			['members' => [], 'coverage' => RelationCoverage::Partial],
 			$session->navigate($posts->getRelation('author'), $post2),
 		);
 
 		$post5 = $session->load($posts, ['id' => 5]);
 		self::assertSame(
-			['members' => [], 'coverage' => RelationLoadKnowledge::Partial],
+			['members' => [], 'coverage' => RelationCoverage::Partial],
 			$session->navigate($posts->getRelation('tags'), $post5),
 		);
 
@@ -645,7 +645,7 @@ final class QueryScopeExecutionTest extends TestCase
 		self::assertInstanceOf(stdClass::class, $post1);
 		$post1Record = $fullSession->load($posts, ['id' => 1]);
 		self::assertSame(
-			RelationLoadKnowledge::Full,
+			RelationCoverage::Full,
 			$fullSession->navigate($posts->getRelation('comments'), $post1Record)['coverage'],
 		);
 	}

@@ -58,10 +58,10 @@ use ON\Data\Query\Tag\ConditionTaggableTrait;
 use ON\Data\Query\Tag\SelectionTaggableTrait;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
+use ON\Data\Record\RelationCoverage;
 use ON\Data\Schema\AbstractRelationNode;
 use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\ObjectNode;
-use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Schema\SelectionInterface;
 use ON\Data\Schema\ValueNodeInterface;
@@ -215,7 +215,7 @@ final class SelectQuery implements QuerySourceInterface
 	 *
 	 * @internal
 	 * @param list<int|string> $tuple
-	 * @return array{members: list<Record>, coverage: RelationLoadKnowledge}
+	 * @return array{members: list<Record>, coverage: RelationCoverage}
 	 */
 	public function fetchRelationByKey(
 		string $name,

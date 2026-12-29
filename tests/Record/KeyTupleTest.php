@@ -1,0 +1,35 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tests\ON\Data\Record;
+
+use ON\Data\Record\KeyTuple;
+use PHPUnit\Framework\TestCase;
+use stdClass;
+
+final class KeyTupleTest extends TestCase
+{
+	public function testExtractReturnsTupleOnlyForIntAndStringValues(): void
+	{
+		self::assertSame([1, 'abc'], KeyTuple::extract(['id', 'code'], ['id' => 1, 'code' => 'abc', 'extra' => true]));
+		self::assertNull(KeyTuple::extract(['id', 'code'], ['id' => 1]));
+		self::assertNull(KeyTuple::extract(['id', 'code'], ['id' => 1, 'code' => null]));
+		self::assertNull(KeyTuple::extract(['id'], ['id' => 1.5]));
+		self::assertNull(KeyTuple::extract(['id'], ['id' => true]));
+		self::assertNull(KeyTuple::extract(['id'], ['id' => new stdClass()]));
+	}
+
+	public function testEncodeSpecDisambiguatesFieldBoundaries(): void
+	{
+		self::assertNotSame(KeyTuple::encodeSpec(['a', 'b']), KeyTuple::encodeSpec(['ab']));
+		self::assertSame(KeyTuple::encodeSpec(['tenant_id', 'id']), KeyTuple::encodeSpec(['tenant_id', 'id']));
+	}
+
+	public function testEncodeDistinguishesIntFromStringAndDelimiters(): void
+	{
+		self::assertNotSame(KeyTuple::encode([1]), KeyTuple::encode(['1']));
+		self::assertNotSame(KeyTuple::encode(['a|b', 'c']), KeyTuple::encode(['a', 'b|c']));
+		self::assertSame(KeyTuple::encode([10, 'abc']), KeyTuple::encode([10, 'abc']));
+	}
+}

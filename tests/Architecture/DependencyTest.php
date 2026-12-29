@@ -57,8 +57,15 @@ final class DependencyTest extends TestCase
 		if (in_array($module, ['Schema', 'Definition', 'Record', 'Mapper'], true)) {
 			$rules['Query execution stays outside shared models'] = '~^ON/Data/Query(/|$)~i';
 		}
+		if ($module === 'Support') {
+			$rules['Support stays free of domain modules'] = '~^ON/Data/(Definition|Mapper|Schema|Record|Query|ORM|Database|Behavior|Operation|Policy)(/|$)~i';
+		}
+		if ($module === 'Record') {
+			$rules['Record stays independent of Schema and Mapper'] = '~^ON/Data/(Schema|Mapper)(/|$)~i';
+		}
 		if ($module === 'Schema') {
 			$rules['Schema describes meaning independently of mapping'] = '~^ON/Data/Mapper(/|$)~i';
+			$rules['Schema describes representation shape independently of Record'] = '~^ON/Data/Record(/|$)~i';
 		}
 		if (in_array($module, ['Schema', 'Database', 'Mapper'], true)) {
 			$rules['Operations own policy and behavior dispatch'] = '~^ON/Data/(Policy|Behavior|Operation)(/|$)~i';
@@ -69,7 +76,7 @@ final class DependencyTest extends TestCase
 		if ($module === 'ORM') {
 			$rules['ORM must not choose a database family'] = '~(^|/)DatabaseFamily$~i';
 		}
-		if (preg_match('~^(Record|Behavior|ORM/(Planning|Sync|Relation|Reconciliation|Representation|Behavior|Write))/~', $path)) {
+		if ($path !== 'ORM/Write/FieldRef.php' && preg_match('~^(Record|Behavior|ORM/(Planning|Sync|Relation|Reconciliation|Representation|Behavior|Write|Support))/~', $path)) {
 			$rules['Domain code uses logical fields'] = '~(^|/)(getColumnValues|getColumn|getPrimaryKeyColumns|getUniqueKeyColumns|getFieldNameByColumn|mapRowFromColumns|hasColumn|collectionFieldColumn|commandColumn|recordColumns|mapFieldsToColumns)$~i';
 		}
 

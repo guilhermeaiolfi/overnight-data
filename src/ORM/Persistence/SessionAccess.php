@@ -26,8 +26,8 @@ use ON\Data\ORM\Write\RelationReplace;
 use ON\Data\Policy\Exception\AccessDeniedException;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\SelectQuery;
+use ON\Data\Record\KeyTuple;
 use ON\Data\Record\Record;
-use ON\Data\Record\RecordStore;
 use ON\Database\Database;
 use ON\Database\Query\Condition\ComparisonCondition;
 use ON\Database\Query\Condition\ConditionInterface;
@@ -197,7 +197,7 @@ final readonly class SessionAccess
 					$tuple[] = $identity[$pk];
 				}
 				$groups[$collectionId] ??= [$col, []];
-				$groups[$collectionId][1][RecordStore::encodeTuple($tuple)] = $identity;
+				$groups[$collectionId][1][KeyTuple::encode($tuple)] = $identity;
 			}
 		}
 		foreach ($groups as [$col, $identities]) {
@@ -617,7 +617,7 @@ final readonly class SessionAccess
 						break 2;
 					}
 				}
-				$encoded = RecordStore::encodeTuple($tuple);
+				$encoded = KeyTuple::encode($tuple);
 				if (! isset($unchecked[$encoded])) {
 					// A result without an exact identity may belong to any of the predicates.
 					$unchecked = $matches;

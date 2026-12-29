@@ -4,12 +4,15 @@ declare(strict_types=1);
 
 namespace ON\Data;
 
+use BackedEnum;
 use JsonException;
 use JsonSerializable;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Exception\CompositeKeyException;
 use ON\Data\Definition\Exception\InvalidPrimaryKeyException;
-use function ON\Data\Record\fieldValuesEqual;
+use ON\Data\Support\ValueComparison;
+use ON\Database\Query\Condition\ConditionList;
+use ON\Database\Query\Expr;
 use Stringable;
 
 final readonly class Key implements Stringable, JsonSerializable
@@ -118,12 +121,31 @@ final readonly class Key implements Stringable, JsonSerializable
 	public function conflictingIdentityField(array $readableValues): ?string
 	{
 		foreach ($this->values as $fieldName => $identityValue) {
-			if (isset($readableValues[$fieldName]) && ! fieldValuesEqual($readableValues[$fieldName], $identityValue)) {
+			if (isset($readableValues[$fieldName]) && ! ValueComparison::equals($readableValues[$fieldName], $identityValue)) {
 				return $fieldName;
 			}
 		}
 
 		return null;
+	}
+
+	/**
+	 * Build equality conditions for this key's fields.
+	 *
+	 * Uses logical field names and canonical PHP values by default. Pass $translate
+	 * at the database boundary to map logical values to physical column => storage value.
+	 *
+	 * @param ?callable(CollectionInterface, array<string, string|int|float|bool>): array<string, mixed> $translate
+	 */
+	public function getWhereConditions(BackedEnum|string $tag = 'identity', ?callable $translate = null): ConditionList
+	{
+		$pairs = $translate !== null ? $translate($this->collection, $this->values) : $this->values;
+		$conditions = new ConditionList();
+		foreach ($pairs as $name => $value) {
+			$conditions->add(Expr::column($name)->eq($value), $tag);
+		}
+
+		return $conditions;
 	}
 
 	public function getHash(): string

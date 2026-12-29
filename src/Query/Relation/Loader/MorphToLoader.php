@@ -11,13 +11,13 @@ use ON\Data\Query\Relation\KeyEncoder;
 use ON\Data\Query\Relation\Load;
 use ON\Data\Query\Relation\LoadStrategy;
 use ON\Data\Query\Relation\RelationKeyQuery;
-use ON\Data\Schema\RelationLoadKnowledge;
+use ON\Data\Record\RelationCoverage;
 
 final class MorphToLoader extends AbstractLoader
 {
 	public function fetch(Load $load): ?Closure
 	{
-		$load->setCoverage(RelationLoadKnowledge::Full);
+		$load->setCoverage(RelationCoverage::Full);
 		$ref = $load->selection;
 		$this->assertPathLength($ref, 1);
 		$relation = $ref->getDefinition();

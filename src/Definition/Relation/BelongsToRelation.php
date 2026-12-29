@@ -6,9 +6,9 @@ namespace ON\Data\Definition\Relation;
 
 use InvalidArgumentException;
 use ON\Data\Definition\Build\DefinitionBuildContext;
+use ON\Data\Definition\DefinitionNode;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
-use ON\Data\Support\DefinitionNode;
 
 /**
  * Belongs-to relation definition. Generates missing local foreign-key fields during {@see Definitions::build()}.

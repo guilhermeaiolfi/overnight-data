@@ -34,7 +34,7 @@ Before wrapping up, audit your diff for API ergonomics, naming consistency, core
 
 Namespaces: `ON\Data\` (`src/`), `Tests\ON\Data\` (`tests/`), `Benchmarks\ON\Data\` (`benchmarks/`).
 
-- `Definition/` — canonical `Registry`, collection/view/field/relation definitions, and definition plugins.
+- `Definition/` — canonical `Registry`, `DefinitionNode`, collection/view/field/relation definitions, and definition plugins.
 - `Mapper/` — value conversion, mapped PHP property access, and recursive mapping.
 - `Schema/` — representation paths, provenance, and computation contracts.
 - `Query/` — query modeling, execution planning, relation loading, result contexts, and result export.
@@ -44,7 +44,7 @@ Namespaces: `ON\Data\` (`src/`), `Tests\ON\Data\` (`tests/`), `Benchmarks\ON\Dat
 - `Behavior/` — built-in write/query behaviors (timestamps, soft deletes, tenancy, blameable, slugs, auditing) and behavior resolution.
 - `Operation/` — operation contexts, actions, query scope planning, and read-operation authorization/execution.
 - `Policy/` — collection authorization policies, resolution, and gate enforcement.
-- `Support/` — shared internal technical primitives (`DefinitionNode`, service resolution, bounded value snapshots).
+- `Support/` — shared internal technical primitives (service resolution, value comparison, bounded value snapshots).
 - Root: `DataRuntime.php`, `DataRuntimeProvider.php`, `Key.php`.
 
 ## Checkpoints & Hygiene

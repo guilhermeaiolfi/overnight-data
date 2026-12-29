@@ -21,7 +21,7 @@ use ON\Data\Query\Relation\Loader\BelongsToLoader;
 use ON\Data\Query\Relation\Loader\M2MLoader;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Record\RecordStore;
-use ON\Data\Schema\RelationLoadKnowledge as Coverage;
+use ON\Data\Record\RelationCoverage as Coverage;
 use ON\Database\Database;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;

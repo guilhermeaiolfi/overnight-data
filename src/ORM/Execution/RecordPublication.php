@@ -22,18 +22,16 @@ use function max;
 use function min;
 use ON\Data\Database\WriteReadback;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Key;
 use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Planning\Command;
-use function ON\Data\ORM\Support\collectionPrimaryKey;
-use function ON\Data\ORM\Support\readWorkingValue;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\Query\Condition\ConditionTag;
-use function ON\Data\Record\extractKeyTuple;
+use ON\Data\Record\KeyTuple;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
-use function ON\Data\Record\specKey;
+use ON\Data\Record\RelationCoverage;
 use ON\Data\Record\ValueRef;
-use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
 use ON\Database\Database;
 use ON\Database\Query\Condition\ComparisonCondition;
 use ON\Database\Query\Condition\ComparisonOperator;
@@ -86,8 +84,8 @@ final class RecordPublication
 	public function stageExisting(Record $provisional, array $values): void
 	{
 		$collection = $provisional->collection;
-		$key = collectionPrimaryKey($collection);
-		$tuple = $key === [] ? null : extractKeyTuple($key, $values);
+		$key = $collection->hasPrimaryKey() ? $collection->getPrimaryKey() : [];
+		$tuple = $key === [] ? null : KeyTuple::extract($key, $values);
 		$known = $tuple === null ? null : $this->memory?->findUnique($collection, $key, $tuple);
 		if ($known !== null && $this->stillOccupies($known, $key, $tuple)) {
 			// Commands may still reference the provisional record until publication.
@@ -106,7 +104,7 @@ final class RecordPublication
 		$collection = $record->collection;
 		if ($this->memory !== null) {
 			foreach ($collection->getUniqueKeys() as $key) {
-				$tuple = extractKeyTuple($key, $values);
+				$tuple = KeyTuple::extract($key, $values);
 				if ($tuple === null) {
 					continue;
 				}
@@ -128,9 +126,9 @@ final class RecordPublication
 	{
 		$working = $this->workingValues[spl_object_id($record)] ?? null;
 		if ($working !== null) {
-			$current = extractKeyTuple($key, $working);
+			$current = KeyTuple::extract($key, $working);
 
-			return $current !== null && RecordStore::encodeTuple($current) === RecordStore::encodeTuple($tuple);
+			return $current !== null && KeyTuple::encode($current) === KeyTuple::encode($tuple);
 		}
 
 		for ($i = count($this->effects) - 1; $i >= 0; $i--) {
@@ -187,9 +185,9 @@ final class RecordPublication
 		[$groups, $unstable] = $this->groupTrackedByKey($collection, $matched, $updatedFields, $confirmationKey);
 		$confirmedByKey = [];
 		foreach ($confirmationKey === [] ? [] : $confirmedRows as $row) {
-			$tuple = extractKeyTuple($confirmationKey, $row);
+			$tuple = KeyTuple::extract($confirmationKey, $row);
 			if ($tuple !== null) {
-				$confirmedByKey[RecordStore::encodeTuple($tuple)] = true;
+				$confirmedByKey[KeyTuple::encode($tuple)] = true;
 			}
 		}
 		$publicationFields = array_fill_keys($updatedFields, true);
@@ -240,21 +238,21 @@ final class RecordPublication
 
 		$byKey = [];
 		foreach ($candidates as $record) {
-			$tuple = extractKeyTuple($key, $this->workingValues[spl_object_id($record)] ?? $record->fields());
+			$tuple = KeyTuple::extract($key, $this->workingValues[spl_object_id($record)] ?? $record->fields());
 			if ($tuple === null) {
 				$this->stageRemoval($record, 'evict');
 
 				continue;
 			}
-			$byKey[RecordStore::encodeTuple($tuple)][] = $record;
+			$byKey[KeyTuple::encode($tuple)][] = $record;
 		}
 		$fields = array_fill_keys($updatedFields, true);
 		foreach ($rows as $row) {
-			$tuple = extractKeyTuple($key, $row);
+			$tuple = KeyTuple::extract($key, $row);
 			if ($tuple === null) {
 				throw new RuntimeException("Incomplete UPDATE readback key on '{$command->collection()->getName()}'.");
 			}
-			$encoded = RecordStore::encodeTuple($tuple);
+			$encoded = KeyTuple::encode($tuple);
 			foreach ($byKey[$encoded] ?? [] as $record) {
 				if ($removal) {
 					$this->stageRemoval($record, 'remove');
@@ -329,8 +327,8 @@ final class RecordPublication
 			$key = $collection->getPrimaryKey();
 			$removed = [];
 			foreach ($deleted as $row) {
-				$tuple = extractKeyTuple($key, $row) ?? throw new LogicException('Missing deleted identity.');
-				$removed[RecordStore::encodeTuple($tuple)] = true;
+				$tuple = KeyTuple::extract($key, $row) ?? throw new LogicException('Missing deleted identity.');
+				$removed[KeyTuple::encode($tuple)] = true;
 			}
 			[$groups, $unknown] = $this->groupTrackedByKey($collection, $tracked, requiredKey: $key);
 			$matches = [];
@@ -470,7 +468,7 @@ final class RecordPublication
 	public function readReference(ValueRef $reference): mixed
 	{
 		$found = false;
-		$resolved = readWorkingValue($reference, $this->workingValues[spl_object_id($reference->record)] ?? [], $found);
+		$resolved = $reference->resolve($this->workingValues[spl_object_id($reference->record)] ?? [], $found);
 		if ($found) {
 			return $resolved;
 		}
@@ -497,7 +495,7 @@ final class RecordPublication
 		if (! isset($this->workingValues[$oid])) {
 			return null;
 		}
-		$pkCols = collectionPrimaryKey($record->collection);
+		$pkCols = $record->collection->hasPrimaryKey() ? $record->collection->getPrimaryKey() : [];
 		if ($pkCols === []) {
 			return null;
 		}
@@ -513,26 +511,23 @@ final class RecordPublication
 		return $map;
 	}
 
-	/**
-	 * @return array<string, mixed>
-	 */
-	public function identityWhere(Record $record): array
+	public function resolveKey(Record $record): Key
 	{
 		$oid = spl_object_id($record);
 		$source = $this->workingValues[$oid] ?? $record->fields();
-		$pkCols = collectionPrimaryKey($record->collection);
+		$pkCols = $record->collection->hasPrimaryKey() ? $record->collection->getPrimaryKey() : [];
 		if ($pkCols === []) {
 			throw new RuntimeException("Record '{$record->collection->getName()}' has no primary key defined.");
 		}
-		$where = [];
+		$values = [];
 		foreach ($pkCols as $pkCol) {
 			if (! array_key_exists($pkCol, $source) || $source[$pkCol] === null) {
 				throw new RuntimeException("Record '{$record->collection->getName()}' lacks primary key '{$pkCol}'.");
 			}
-			$where[$pkCol] = $source[$pkCol];
+			$values[$pkCol] = $source[$pkCol];
 		}
 
-		return $where;
+		return new Key($record->collection, $values);
 	}
 
 	/**
@@ -600,7 +595,7 @@ final class RecordPublication
 
 		foreach ($this->stagedRecords[$col->getName()] ?? [] as $id => $record) {
 			$values = $this->workingValues[$id] ?? null;
-			if ($values === null || ($slice !== null && extractKeyTuple($slice[0], $values) !== $slice[1])) {
+			if ($values === null || ($slice !== null && KeyTuple::extract($slice[0], $values) !== $slice[1])) {
 				unset($candidates[$id]);
 
 				continue;
@@ -688,14 +683,14 @@ final class RecordPublication
 				if (array_intersect($keyCols, $updatedFields) !== []) {
 					continue;
 				}
-				$tuple = extractKeyTuple($keyCols, $fields);
+				$tuple = KeyTuple::extract($keyCols, $fields);
 				if ($tuple !== null) {
-					$spec = specKey($keyCols);
+					$spec = KeyTuple::encodeSpec($keyCols);
 					$groups[$spec] ??= ['cols' => $keyCols, 'items' => []];
 					$groups[$spec]['items'][] = [
 						'record' => $rec,
 						'tuple' => $tuple,
-						'encoded' => RecordStore::encodeTuple($tuple),
+						'encoded' => KeyTuple::encode($tuple),
 					];
 
 					continue 2;
@@ -739,9 +734,9 @@ final class RecordPublication
 			$rows = $readback->fetch($select);
 			foreach ($rows as $row) {
 				$decoded = $this->storage->decode($collection, $row);
-				$tuple = extractKeyTuple($keyCols, $decoded);
+				$tuple = KeyTuple::extract($keyCols, $decoded);
 				if ($tuple !== null) {
-					$selectedRows[RecordStore::encodeTuple($tuple)] = $decoded;
+					$selectedRows[KeyTuple::encode($tuple)] = $decoded;
 				}
 			}
 		}

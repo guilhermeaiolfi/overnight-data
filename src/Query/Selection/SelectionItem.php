@@ -13,7 +13,6 @@ use ON\Data\Query\Expression\FieldRef;
 use ON\Data\Query\Expression\StarExpression;
 use ON\Data\Query\Expression\ValueExpressionInterface;
 use ON\Data\Query\QuerySourceInterface;
-use function ON\Data\Query\scalarInputs;
 use ON\Data\Query\SourceMap;
 use ON\Data\Query\Tag\QueryTags;
 use ON\Data\Query\Tag\TaggableItemTrait;
@@ -82,7 +81,7 @@ final readonly class SelectionItem
 		if ($value instanceof FieldRef && $value->getSourceRelation() !== null && $value->getSource() !== $level) {
 			throw UnsupportedQueryException::forReason('An exposed field must be selected on its own relation.');
 		}
-		foreach (scalarInputs($value) as $argument) {
+		foreach ($value->getScalarInputs() as $argument) {
 			self::assertValueSource($argument, $level);
 		}
 	}

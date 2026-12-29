@@ -7,13 +7,13 @@ namespace ON\Data\Definition\Field;
 use ArrayIterator;
 use InvalidArgumentException;
 use ON\Data\Definition\DefinitionInterface;
+use ON\Data\Definition\DefinitionNode;
 use ON\Data\Definition\Exception\DefinitionNameConflictException;
 use ON\Data\Definition\Exception\FieldException;
 use ON\Data\Definition\Exception\InvalidDefinitionClassException;
 use ON\Data\Definition\Exception\InvalidDefinitionDataException;
 use ON\Data\Definition\Exception\SealedDefinitionException;
 use ON\Data\Definition\Internal\DefinitionFactory;
-use ON\Data\Support\DefinitionNode;
 use Traversable;
 
 final class FieldMap implements FieldMapInterface

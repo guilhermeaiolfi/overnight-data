@@ -4,19 +4,25 @@ declare(strict_types=1);
 
 namespace ON\Data\ORM\Execution;
 
+use InvalidArgumentException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Mapper\Representation\PhpRepresentation;
 use ON\Data\Mapper\Representation\RepresentationInterface;
 use ON\Data\Mapper\Representation\StorageRepresentation;
 use ON\Data\Mapper\Resolution\LeafNodeResolution;
-use function ON\Data\ORM\Support\collectionFieldColumn;
 
 /** @internal Converts values at the database boundary between logical PHP fields and physical storage rows. */
 final readonly class StorageValues
 {
 	public function __construct(private ConversionGateway $gateway)
 	{
+	}
+
+	public static function column(CollectionInterface $collection, string $fieldName): string
+	{
+		return $collection->getField($fieldName)?->getColumn()
+			?? throw new InvalidArgumentException("Unknown field '{$collection->getName()}.{$fieldName}'.");
 	}
 
 	/**
@@ -27,7 +33,7 @@ final readonly class StorageValues
 	{
 		$columns = [];
 		foreach ($values as $name => $value) {
-			$columns[collectionFieldColumn($collection, $name)] = $value;
+			$columns[self::column($collection, $name)] = $value;
 		}
 
 		return $this->convert($collection, $columns, PhpRepresentation::class, StorageRepresentation::class);
@@ -49,7 +55,7 @@ final readonly class StorageValues
 	public function columns(CollectionInterface $collection, array $fields): array
 	{
 		return array_values(array_unique(array_map(
-			static fn (string $field): string => $field === '*' ? '*' : collectionFieldColumn($collection, $field),
+			static fn (string $field): string => $field === '*' ? '*' : self::column($collection, $field),
 			$fields,
 		)));
 	}

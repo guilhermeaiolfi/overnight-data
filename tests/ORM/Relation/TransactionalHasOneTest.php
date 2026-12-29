@@ -12,7 +12,7 @@ use ON\Data\ORM\Persistence\Session;
 use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\Scope\ScopeSet;
-use ON\Data\Schema\RelationLoadKnowledge;
+use ON\Data\Record\RelationCoverage;
 use ON\Database\Database;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\Attributes\TestWith;
@@ -33,14 +33,14 @@ final class TransactionalHasOneTest extends TestCase
 		$owner = $session->load($users, ['id' => 10]);
 		$empty = $session->load($users, ['id' => 20]);
 
-		self::assertSame(['members' => [], 'coverage' => RelationLoadKnowledge::Unknown], $session->navigate($relation, $owner));
+		self::assertSame(['members' => [], 'coverage' => RelationCoverage::Unknown], $session->navigate($relation, $owner));
 
 		$members = $session->loadRelation($relation, [10]);
 		self::assertCount(1, $members);
-		self::assertSame(['members' => $members, 'coverage' => RelationLoadKnowledge::Full], $session->navigate($relation, $owner));
+		self::assertSame(['members' => $members, 'coverage' => RelationCoverage::Full], $session->navigate($relation, $owner));
 
 		self::assertSame([], $session->loadRelation($relation, [20]));
-		self::assertSame(['members' => [], 'coverage' => RelationLoadKnowledge::Full], $session->navigate($relation, $empty));
+		self::assertSame(['members' => [], 'coverage' => RelationCoverage::Full], $session->navigate($relation, $empty));
 	}
 
 	public function testSetWritesGeneratedOwnerAndTargetKeys(): void
@@ -58,7 +58,7 @@ final class TransactionalHasOneTest extends TestCase
 		);
 		$relation = $registry->getCollection('users')->getRelation('profile');
 		self::assertSame(
-			['members' => [$profile->internalRecord()], 'coverage' => RelationLoadKnowledge::Full],
+			['members' => [$profile->internalRecord()], 'coverage' => RelationCoverage::Full],
 			$session->navigate($relation, $owner->internalRecord()),
 		);
 	}
@@ -77,7 +77,7 @@ final class TransactionalHasOneTest extends TestCase
 		self::assertTrue($session->flush());
 		self::assertSame([['id' => 1, 'user_id' => null], ['id' => 2, 'user_id' => null], ['id' => 3, 'user_id' => 10]], $this->rows($database));
 		self::assertSame(
-			['members' => [$replacement->internalRecord()], 'coverage' => RelationLoadKnowledge::Full],
+			['members' => [$replacement->internalRecord()], 'coverage' => RelationCoverage::Full],
 			$session->navigate($relation, $owner),
 		);
 	}
@@ -101,7 +101,7 @@ final class TransactionalHasOneTest extends TestCase
 		$handle->clear();
 		self::assertTrue($session->flush());
 		self::assertSame([['id' => 1, 'user_id' => 10], ['id' => 2, 'user_id' => null]], $this->rows($database));
-		self::assertSame(['members' => [], 'coverage' => RelationLoadKnowledge::Full], $session->navigate($relation, $owner));
+		self::assertSame(['members' => [], 'coverage' => RelationCoverage::Full], $session->navigate($relation, $owner));
 	}
 
 	public function testExclusiveReplaceAndClearDeleteTargetsWithRequiredForeignKeys(): void
@@ -205,7 +205,7 @@ final class TransactionalHasOneTest extends TestCase
 		$session = new Session($database, $registry);
 		$owner = $session->load($users, ['id' => 10]);
 		$session->load($registry->getCollection('profiles'), ['id' => 1, 'user' => 10]);
-		self::assertSame(RelationLoadKnowledge::Partial, $session->navigate($users->getRelation('profile'), $owner)['coverage']);
+		self::assertSame(RelationCoverage::Partial, $session->navigate($users->getRelation('profile'), $owner)['coverage']);
 
 		$handle = $session->relation($owner, 'profile');
 		if ($clear) {
@@ -324,7 +324,7 @@ final class TransactionalHasOneTest extends TestCase
 		}
 		self::assertFalse($replacement->hasKey());
 		self::assertSame([['id' => 1, 'user_id' => 10], ['id' => 2, 'user_id' => null]], $this->rows($database));
-		self::assertSame(['members' => $previous, 'coverage' => RelationLoadKnowledge::Full], $session->navigate($relation, $owner));
+		self::assertSame(['members' => $previous, 'coverage' => RelationCoverage::Full], $session->navigate($relation, $owner));
 
 		self::assertTrue($session->flush());
 		self::assertSame(3, $replacement->key()->getValue());
@@ -371,8 +371,8 @@ final class TransactionalHasOneTest extends TestCase
 		self::assertNull($owner->profile);
 		$loaded = $session->load($users, ['id' => 20]);
 		$other = $session->load($users, ['id' => 30]);
-		self::assertSame(['members' => [], 'coverage' => RelationLoadKnowledge::Full], $session->navigate($relation, $loaded));
-		self::assertSame(['members' => [], 'coverage' => RelationLoadKnowledge::Unknown], $session->navigate($relation, $other));
+		self::assertSame(['members' => [], 'coverage' => RelationCoverage::Full], $session->navigate($relation, $loaded));
+		self::assertSame(['members' => [], 'coverage' => RelationCoverage::Unknown], $session->navigate($relation, $other));
 	}
 
 	#[TestWith([false])]
@@ -393,7 +393,7 @@ final class TransactionalHasOneTest extends TestCase
 		self::assertNull($owner->profile);
 		$loaded = $session->load($users, ['id' => 10]);
 		self::assertSame(
-			['members' => [], 'coverage' => RelationLoadKnowledge::Partial],
+			['members' => [], 'coverage' => RelationCoverage::Partial],
 			$session->navigate($users->getRelation('profile'), $loaded),
 		);
 		$handle = $session->relation($owner, 'profile');

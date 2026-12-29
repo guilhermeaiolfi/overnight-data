@@ -9,11 +9,11 @@ use LogicException;
 use ON\Data\Definition\Build\DefinitionBuildContext;
 use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\DefinitionInterface;
+use ON\Data\Definition\DefinitionNode;
 use ON\Data\Definition\Exception\InvalidRelationParentException;
 use ON\Data\Definition\Exception\RelationException;
 use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Definition\MetadataTrait;
-use ON\Data\Support\DefinitionNode;
 
 /**
  * Shared base class for relation definitions.

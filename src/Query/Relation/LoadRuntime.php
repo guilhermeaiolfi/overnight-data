@@ -21,8 +21,8 @@ use ON\Data\Query\SelectQuery;
 use ON\Data\Query\SourceMap;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
+use ON\Data\Record\RelationCoverage;
 use ON\Data\Schema\AbstractRelationNode;
-use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RelationNode;
 use ON\Data\Schema\RepresentationSchema;
 use Throwable;
@@ -65,7 +65,7 @@ final class LoadRuntime
 	 * Run the separate branch from the known left tuple. The owner here is
 	 * only a correlation source, never a confirmed row.
 	 * @param list<int|string> $values
-	 * @return array{members: list<Record>, coverage: RelationLoadKnowledge}
+	 * @return array{members: list<Record>, coverage: RelationCoverage}
 	 */
 	public static function loadByKey(
 		RelationRef $ref,
@@ -234,7 +234,7 @@ final class LoadRuntime
 		return [$firstRow];
 	}
 
-	private function reconcileSlices(Load $branch, RelationLoadKnowledge $coverage): void
+	private function reconcileSlices(Load $branch, RelationCoverage $coverage): void
 	{
 		$pair = $branch->keys();
 		$references = $branch->parent->getDistinctKeyValues($pair->getLeftFields());

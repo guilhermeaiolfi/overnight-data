@@ -19,8 +19,8 @@ use ON\Data\Mapper\Metadata\PhpDocListItemTypeExtractor;
 use ON\Data\Query\Exception\ObjectExportException;
 use function ON\Data\Query\query;
 use ON\Data\Query\Schema\ClassRepresentationSchemaCompiler;
+use ON\Data\Record\RelationCoverage;
 use ON\Data\Schema\Exception\InvalidSchemaException;
-use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RepresentationFieldRole;
 use ON\Database\Database;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
@@ -380,7 +380,7 @@ final class DtoDrivenQueryProjectionTest extends TestCase
 		self::assertInstanceOf(DtoUserCard::class, $card);
 		self::assertCount(1, $card->posts);
 		self::assertSame('Engine', $card->posts[0]->title);
-		self::assertSame(RelationLoadKnowledge::Partial, $query->posts->getLoadKnowledge());
+		self::assertSame(RelationCoverage::Partial, $query->posts->getCoverage());
 	}
 
 	public function testDirectSelectionsAlongsideTheDefaultPreventDtoInference(): void

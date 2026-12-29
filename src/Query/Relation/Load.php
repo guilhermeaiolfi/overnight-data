@@ -20,24 +20,24 @@ use ON\Data\Query\Relation\Loader\LoaderInterface;
 use ON\Data\Query\Relation\Loader\MatchesByKeyInterface;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Record\Record;
+use ON\Data\Record\RelationCoverage;
 use ON\Data\Schema\FieldNode;
-use ON\Data\Schema\RelationLoadKnowledge;
 use WeakMap;
 
 final class Load extends LoadBranch
 {
-	private ?RelationLoadKnowledge $coverage = null;
+	private ?RelationCoverage $coverage = null;
 
 	/** Coverage of the underlying key slice is independent of public membership. */
-	private ?RelationLoadKnowledge $sliceCoverage = null;
+	private ?RelationCoverage $sliceCoverage = null;
 
-	public function observeSlices(RelationLoadKnowledge $coverage): void
+	public function observeSlices(RelationCoverage $coverage): void
 	{
-		$this->sliceCoverage = $coverage === RelationLoadKnowledge::Full ? $this->selection->getLoadKnowledge() : $coverage;
+		$this->sliceCoverage = $coverage === RelationCoverage::Full ? $this->selection->getCoverage() : $coverage;
 	}
 
 	/** @internal */
-	public function sliceCoverage(): ?RelationLoadKnowledge
+	public function sliceCoverage(): ?RelationCoverage
 	{
 		return $this->sliceCoverage;
 	}
@@ -105,7 +105,7 @@ final class Load extends LoadBranch
 		return $this->pairing ?? throw new RelationLoaderException("Supply an explicit owner for {$this->label()} without a key pairing.");
 	}
 
-	/** @var array<int, RelationLoadKnowledge> */
+	/** @var array<int, RelationCoverage> */
 	private array $ownerCoverage = [];
 
 
@@ -384,7 +384,7 @@ final class Load extends LoadBranch
 	}
 
 	/** A loader may report a different result for each owner, including empty lists. */
-	public function setCoverage(RelationLoadKnowledge $coverage, ?Record $owner = null): void
+	public function setCoverage(RelationCoverage $coverage, ?Record $owner = null): void
 	{
 		if ($owner === null) {
 			$this->coverage = $coverage;
@@ -396,24 +396,24 @@ final class Load extends LoadBranch
 		}
 	}
 
-	public function coverage(Record $owner): RelationLoadKnowledge
+	public function coverage(Record $owner): RelationCoverage
 	{
 		$id = spl_object_id($owner);
 		$reported = $this->ownerCoverage[$id] ?? $this->coverage
-			?? ($this->loader instanceof MatchesByKeyInterface ? RelationLoadKnowledge::Full : RelationLoadKnowledge::Unknown);
-		if ($reported !== RelationLoadKnowledge::Full) {
+			?? ($this->loader instanceof MatchesByKeyInterface ? RelationCoverage::Full : RelationCoverage::Unknown);
+		if ($reported !== RelationCoverage::Full) {
 			return $reported;
 		}
 		if ($this->next !== null) {
 			foreach ($this->members[$owner] ?? [] as $item) {
 				$next = $this->next->coverage($item);
-				if ($next !== RelationLoadKnowledge::Full) {
+				if ($next !== RelationCoverage::Full) {
 					return $next;
 				}
 			}
 		}
 
-		return $this->selection->getLoadKnowledge();
+		return $this->selection->getCoverage();
 	}
 
 	public function getRelation(): RelationInterface

@@ -16,7 +16,6 @@ use ON\Data\ORM\Hook\Enrichment;
 use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Support\FieldValues;
-use function ON\Data\ORM\Support\readWorkingValue;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\Origin;
 use ON\Data\Record\ValueRef;
@@ -176,7 +175,7 @@ final class FieldGenerators
 		foreach ($current as $logical => $value) {
 			if ($value instanceof ValueRef) {
 				$found = false;
-				$resolved = readWorkingValue($value, $workingValues[spl_object_id($value->record)] ?? [], $found);
+				$resolved = $value->resolve($workingValues[spl_object_id($value->record)] ?? [], $found);
 				if ($found) {
 					$current[$logical] = $resolved;
 				} else {

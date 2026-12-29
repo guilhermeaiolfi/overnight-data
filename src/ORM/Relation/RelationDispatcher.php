@@ -14,7 +14,7 @@ use ON\Data\Record\Record;
 use ON\Data\Record\RecordIndexInterface;
 use ON\Data\Record\RecordNavigatorInterface;
 use ON\Data\Record\RecordStore;
-use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
+use ON\Data\Record\RelationCoverage;
 use ON\Data\Support\ServiceResolverInterface;
 use RuntimeException;
 use function sprintf;

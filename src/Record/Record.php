@@ -154,7 +154,7 @@ final class Record
 	 */
 	public function scalarTuple(array $fields): ?array
 	{
-		return extractKeyTuple($fields, $this->state->fields);
+		return KeyTuple::extract($fields, $this->state->fields);
 	}
 
 	public function isDeleted(): bool
@@ -237,7 +237,7 @@ final class Record
 
 		$key = $current->key;
 		if ($key === null && $this->collection->hasPrimaryKey()) {
-			$tuple = extractKeyTuple($this->collection->getPrimaryKey(), $merged);
+			$tuple = KeyTuple::extract($this->collection->getPrimaryKey(), $merged);
 			if ($tuple !== null) {
 				$key = $this->collection->getKey($tuple);
 			}

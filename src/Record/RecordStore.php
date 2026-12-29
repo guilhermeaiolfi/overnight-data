@@ -10,18 +10,14 @@ use function array_key_last;
 use function array_values;
 use Closure;
 use function count;
-use function implode;
-use function is_int;
 use function ksort;
 use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\ReferenceSide;
 use ON\Data\Definition\Relation\RelationSchema;
 use ON\Data\Key;
-use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
 use RuntimeException;
 use function spl_object_id;
-use function strlen;
 use Throwable;
 
 /**
@@ -430,7 +426,7 @@ final class RecordStore implements RecordIndexInterface
 				$ordered = $tuple;
 				if ($right !== $key) {
 					$values ??= array_combine($right, $tuple);
-					$ordered = extractKeyTuple($key, $values);
+					$ordered = KeyTuple::extract($key, $values);
 					if ($ordered === null) {
 						continue;
 					}
@@ -457,8 +453,8 @@ final class RecordStore implements RecordIndexInterface
 	 */
 	public function findUnique(CollectionInterface $collection, array $fields, array $values): ?Record
 	{
-		$spec = specKey($fields);
-		$encoded = self::encodeTuple($values);
+		$spec = KeyTuple::encodeSpec($fields);
+		$encoded = KeyTuple::encode($values);
 
 		return $this->uniqueIndexes[$this->collectionId($collection)][$spec][$encoded] ?? null;
 	}
@@ -475,7 +471,7 @@ final class RecordStore implements RecordIndexInterface
 	public function findBy(CollectionInterface $collection, array $fields, array $values): array
 	{
 		$spec = $this->ensureIndex($collection, $fields);
-		$encoded = self::encodeTuple($values);
+		$encoded = KeyTuple::encode($values);
 
 		$id = $this->collectionId($collection);
 		if (isset($this->unorderedSlices[$id][$spec][$encoded])) {
@@ -500,7 +496,7 @@ final class RecordStore implements RecordIndexInterface
 	): void {
 		$this->assertUnlocked();
 		$spec = $this->ensureIndex($collection, $fields);
-		$encoded = self::encodeTuple($values);
+		$encoded = KeyTuple::encode($values);
 
 		$this->setCoverage($this->collectionId($collection), $spec, $encoded, $coverage);
 	}
@@ -533,7 +529,7 @@ final class RecordStore implements RecordIndexInterface
 	public function coverage(CollectionInterface $collection, array $fields, array $values): RelationCoverage
 	{
 		$spec = $this->ensureIndex($collection, $fields);
-		$encoded = self::encodeTuple($values);
+		$encoded = KeyTuple::encode($values);
 		$collectionId = $this->collectionId($collection);
 
 		$explicit = $this->sliceCoverage[$collectionId][$spec][$encoded] ?? null;
@@ -589,7 +585,7 @@ final class RecordStore implements RecordIndexInterface
 	private function ensureIndex(CollectionInterface $collection, array $fields): string
 	{
 		$collectionId = $this->collectionId($collection);
-		$spec = specKey($fields);
+		$spec = KeyTuple::encodeSpec($fields);
 		if (isset($this->declaredIndexes[$collectionId][$spec])) {
 			return $spec;
 		}
@@ -602,7 +598,7 @@ final class RecordStore implements RecordIndexInterface
 			if ($tuple === null) {
 				continue;
 			}
-			$encoded = self::encodeTuple($tuple);
+			$encoded = KeyTuple::encode($tuple);
 			$position = $this->positions[$oid];
 			$this->secondaryIndexes[$collectionId][$spec][$encoded][$position] = $record;
 			$this->secondaryKeysByOid[$oid][$spec] = $encoded;
@@ -620,7 +616,7 @@ final class RecordStore implements RecordIndexInterface
 		$this->declaredIndexes[$collectionId] = [];
 		foreach ($collection->getIndexes() as $idx) {
 			$fields = $idx['fields'];
-			$this->declaredIndexes[$collectionId][specKey($fields)] = $fields;
+			$this->declaredIndexes[$collectionId][KeyTuple::encodeSpec($fields)] = $fields;
 		}
 	}
 
@@ -629,9 +625,9 @@ final class RecordStore implements RecordIndexInterface
 	{
 		$entries = [];
 		foreach ($collection->getUniqueKeys() as $key) {
-			$tuple = extractKeyTuple($key, $fields);
+			$tuple = KeyTuple::extract($key, $fields);
 			if ($tuple !== null) {
-				$entries[specKey($key)] = self::encodeTuple($tuple);
+				$entries[KeyTuple::encodeSpec($key)] = KeyTuple::encode($tuple);
 			}
 		}
 
@@ -696,7 +692,7 @@ final class RecordStore implements RecordIndexInterface
 			if ($tuple === null) {
 				continue;
 			}
-			$encoded = self::encodeTuple($tuple);
+			$encoded = KeyTuple::encode($tuple);
 			$last = array_key_last($this->secondaryIndexes[$collectionId][$spec][$encoded] ?? []);
 			if ($last !== null && $last > $position) {
 				$this->unorderedSlices[$collectionId][$spec][$encoded] = true;
@@ -735,16 +731,5 @@ final class RecordStore implements RecordIndexInterface
 		}
 
 		unset($this->positions[$oid], $this->uniqueKeysByOid[$oid], $this->secondaryKeysByOid[$oid]);
-	}
-
-	/** @param list<int|string> $values */
-	public static function encodeTuple(array $values): string
-	{
-		$parts = [];
-		foreach ($values as $v) {
-			$parts[] = is_int($v) ? 'i:' . $v : 's:' . strlen($v) . ':' . $v;
-		}
-
-		return implode('|', $parts);
 	}
 }

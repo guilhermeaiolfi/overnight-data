@@ -185,7 +185,7 @@ final class RelationBaselinePreparationTest extends TestCase
 		$users = $this->registry->getCollection('users');
 		self::assertInstanceOf(CollectionInterface::class, $users);
 
-		// Unrestricted query yields RelationLoadKnowledge::Full on empty HasOne!
+		// Unrestricted query yields RelationCoverage::Full on empty HasOne!
 		$session = DataRuntime::fromDatabase($this->db)->session($this->registry);
 		$query = DataRuntime::fromDatabase($this->db)->query($users);
 		$query->relation('profile')->select('id');

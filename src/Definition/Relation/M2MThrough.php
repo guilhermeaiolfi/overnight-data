@@ -8,8 +8,8 @@ use InvalidArgumentException;
 use LogicException;
 use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\DefinitionNode;
 use ON\Data\Definition\Field\FieldInterface;
-use ON\Data\Support\DefinitionNode;
 
 /**
  * Junction-table configuration for a {@see M2MRelation}.

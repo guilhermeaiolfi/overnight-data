@@ -1,6 +1,6 @@
 # Definition Extension Guide
 
-`ON\Data` uses a single-class, object-owned plain-data model. Custom definition classes extend `ON\Data\Support\DefinitionNode` (or one of the built-in base classes) and store persistent state directly through `set()`, `get()`, and `child()` — with no separate `Mutable*` subclasses, no `exportState()`/`hydrateState()` boilerplate, and no reflection codecs.
+`ON\Data` uses a single-class, object-owned plain-data model. Custom definition classes extend `ON\Data\Definition\DefinitionNode` (or one of the built-in base classes) and store persistent state directly through `set()`, `get()`, and `child()` — with no separate `Mutable*` subclasses, no `exportState()`/`hydrateState()` boilerplate, and no reflection codecs.
 
 ## Authoring vs. runtime rules automatically apply
 

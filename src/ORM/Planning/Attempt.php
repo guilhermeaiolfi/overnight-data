@@ -26,17 +26,16 @@ use ON\Data\ORM\Persistence\SessionAccess;
 use ON\Data\ORM\Relation\KnownInverses;
 use ON\Data\ORM\Relation\Planning\RelationMutation;
 use ON\Data\ORM\Relation\RelationDispatcher;
-use function ON\Data\ORM\Support\collectionPrimaryKey;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\ORM\Write\Origin;
 use ON\Data\ORM\Write\RelationLink;
 use ON\Data\ORM\Write\RelationReplace;
-use function ON\Data\Record\extractKeyTuple;
+use ON\Data\Record\KeyTuple;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
+use ON\Data\Record\RelationCoverage;
 use ON\Data\Record\ValueRef;
-use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
 use ON\Data\Support\ServiceResolverInterface;
 use ON\Database\Query\SelectBuilder;
 use RuntimeException;
@@ -760,7 +759,7 @@ final class Attempt
 			return $record->key();
 		}
 
-		$pkCols = collectionPrimaryKey($record->collection);
+		$pkCols = $record->collection->hasPrimaryKey() ? $record->collection->getPrimaryKey() : [];
 		for ($i = count($this->outcomes) - 1; $i >= 0; $i--) {
 			$outcome = $this->outcomes[$i];
 			if (! $outcome->applied() || $outcome->command->record() !== $record) {
@@ -770,7 +769,7 @@ final class Attempt
 				return $outcome->generatedKey;
 			}
 			if ($pkCols !== [] && ($row = $outcome->firstRow()) !== null) {
-				$tuple = extractKeyTuple($pkCols, $row);
+				$tuple = KeyTuple::extract($pkCols, $row);
 				if ($tuple !== null) {
 					return $record->collection->getKey($tuple);
 				}

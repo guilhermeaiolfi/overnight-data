@@ -14,7 +14,6 @@ use ON\Data\Definition\Internal\DefinitionEnvelope;
 use ON\Data\Definition\Internal\DefinitionFactory;
 use ON\Data\Definition\Internal\MetadataPath;
 use ON\Data\Definition\Internal\PlainData;
-use ON\Data\Support\DefinitionNode;
 
 /**
  * Sealed runtime registry of validated schema definitions.

@@ -9,8 +9,6 @@ use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\ORM\Execution\Outcome;
 use ON\Data\ORM\Planning\ExpectedAffectedRows;
-use function ON\Data\ORM\Support\assertConditionBelongsToCollection;
-use function ON\Data\ORM\Support\collectionFieldRef;
 use ON\Data\ORM\Support\FieldValues;
 use ON\Data\ORM\Support\ReturningFields;
 use ON\Data\ORM\Support\WhereArguments;
@@ -128,7 +126,7 @@ final class ChangeSet
 
 	public function field(string $name): ColumnExpr
 	{
-		return collectionFieldRef($this->collection(), $name);
+		return FieldRef::forCollection($this->collection(), $name);
 	}
 
 	/**
@@ -289,7 +287,7 @@ final class ChangeSet
 
 	private function assertConditionTarget(ConditionInterface $condition): void
 	{
-		assertConditionBelongsToCollection($condition, $this->collection());
+		FieldRef::assertConditionBelongsTo($condition, $this->collection());
 	}
 
 	private static function cloneConditionList(ConditionList $list): ConditionList

@@ -14,6 +14,12 @@ use function ON\Data\Query\x;
 
 abstract class AbstractValueExpression implements ValueExpressionInterface
 {
+	/** @return list<ValueExpressionInterface> */
+	public function getScalarInputs(): array
+	{
+		return [];
+	}
+
 	public function getSelectionKey(): string
 	{
 		throw new LogicException(sprintf(

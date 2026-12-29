@@ -15,10 +15,9 @@ use ON\Data\Definition\Relation\RelationTarget;
 use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Planning\ExpectedAffectedRows;
-use function ON\Data\ORM\Support\collectionFieldRef;
-use function ON\Data\ORM\Support\collectionPrimaryKey;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\ChangeSet;
+use ON\Data\ORM\Write\FieldRef;
 use ON\Data\ORM\Write\Origin;
 use ON\Data\ORM\Write\RelationLink;
 use ON\Data\ORM\Write\RelationReplace;
@@ -138,17 +137,17 @@ function planInverseForeignKeyUnlink(
 	}
 
 	$conditions = [];
-	if ($owner->hasKey() && array_diff(array_values($foreignKey), collectionPrimaryKey($owner->collection)) !== []) {
+	if ($owner->hasKey() && array_diff(array_values($foreignKey), $owner->collection->getPrimaryKey()) !== []) {
 		// Read the current owner by identity. The limited derived source supports self-table writes.
 		$source = $attempt->ownershipSource($owner, array_values($foreignKey));
 		foreach ($foreignKey as $childColumn => $ownerColumn) {
 			$value = $source->asSource('relation_owner')->select(Expr::column($ownerColumn, 'relation_owner'));
-			$conditions[] = collectionFieldRef($child->collection, $childColumn)->eq(new SubqueryExpr($value));
+			$conditions[] = FieldRef::forCollection($child->collection, $childColumn)->eq(new SubqueryExpr($value));
 		}
 	} else {
 		$values = inverseOwnerForeignKeyValues($relation, $owner, $foreignKey, $attempt, allowUnpersisted: false);
 		foreach ($values as $column => $value) {
-			$conditions[] = collectionFieldRef($child->collection, $column)->eq($value);
+			$conditions[] = FieldRef::forCollection($child->collection, $column)->eq($value);
 		}
 	}
 
@@ -250,7 +249,7 @@ function planForeignKey(
 			->set(array_fill_keys(array_keys($foreignKey), null))
 			->expect(ExpectedAffectedRows::zeroOrOne());
 		foreach ($parentRefs as $col => $val) {
-			$cs->where(collectionFieldRef($child->collection, $col)->eq($val), 'relation.guard');
+			$cs->where(FieldRef::forCollection($child->collection, $col)->eq($val), 'relation.guard');
 		}
 		$command = Command::fromChangeSet($cs);
 		if ($realized !== null) {

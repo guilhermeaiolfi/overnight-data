@@ -17,7 +17,7 @@ use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\Scope\ScopeSet;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Record\Record;
-use ON\Data\Schema\RelationLoadKnowledge;
+use ON\Data\Record\RelationCoverage;
 use ON\Database\Database;
 use PDO;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
@@ -106,13 +106,13 @@ final class RelationCoverageTest extends TestCase
 		self::assertSame([['title' => 'A'], ['title' => 'B']], array_map(get_object_vars(...), $objects[0]->posts));
 		self::assertSame(1, $this->session->representations->recordOf($objects[0])->get('id'));
 		self::assertSame([], $objects[2]->posts);
-		self::assertSame(RelationLoadKnowledge::Full, $this->session->representations->trackedOf($objects[2])->relationBaselines['posts']['coverage']);
+		self::assertSame(RelationCoverage::Full, $this->session->representations->trackedOf($objects[2])->relationBaselines['posts']['coverage']);
 		self::assertSame([10 => 1, 20 => 1, 30 => 2, 40 => 2, 50 => 2], array_column($this->rows('posts'), 'authorId', 'id'));
-		$this->assertCoverage('posts', 'authorId', RelationLoadKnowledge::Full, 1, 2, 3);
+		$this->assertCoverage('posts', 'authorId', RelationCoverage::Full, 1, 2, 3);
 
 		$empty = $this->fetch($query, 3);
 		self::assertSame([], $empty[0]->posts);
-		$this->assertCoverage('posts', 'authorId', RelationLoadKnowledge::Full, 3);
+		$this->assertCoverage('posts', 'authorId', RelationCoverage::Full, 3);
 	}
 
 	public function testJoinedSlicesIncludeOwnersFromEverySeparateBatch(): void
@@ -131,7 +131,7 @@ final class RelationCoverageTest extends TestCase
 		$objects = $this->fetch($query);
 
 		self::assertSame(7, $objects[100]->posts[0]->badge->id);
-		$this->assertCoverage('badges', 'postId', RelationLoadKnowledge::Full, 10, 20, 30, 40, 50, 60);
+		$this->assertCoverage('badges', 'postId', RelationCoverage::Full, 10, 20, 30, 40, 50, 60);
 	}
 
 	public function testConditionProducesPartialCoverageEvenWhenNoChildMatches(): void
@@ -141,11 +141,11 @@ final class RelationCoverageTest extends TestCase
 		$query->posts->select('title')->where($query->posts->id->eq(20));
 
 		$objects = $this->fetch($query);
-		self::assertSame(RelationLoadKnowledge::Partial, $this->session->representations->trackedOf($objects[2])->relationBaselines['posts']['coverage']);
+		self::assertSame(RelationCoverage::Partial, $this->session->representations->trackedOf($objects[2])->relationBaselines['posts']['coverage']);
 
 		self::assertSame([['B'], [], []], array_map(static fn (stdClass $owner) => array_column($owner->posts, 'title'), $objects));
 		self::assertSame([20 => 1], array_column($this->rows('posts'), 'authorId', 'id'));
-		$this->assertCoverage('posts', 'authorId', RelationLoadKnowledge::Partial, 1, 2, 3);
+		$this->assertCoverage('posts', 'authorId', RelationCoverage::Partial, 1, 2, 3);
 	}
 
 	public function testHasManyPaginationReportsOnlyThePageForEachOwner(): void
@@ -158,7 +158,7 @@ final class RelationCoverageTest extends TestCase
 
 		self::assertSame([['B'], ['D'], []], array_map(static fn (stdClass $owner) => array_column($owner->posts, 'title'), $objects));
 		self::assertSame([20 => 1, 40 => 2], array_column($this->rows('posts'), 'authorId', 'id'));
-		$this->assertCoverage('posts', 'authorId', RelationLoadKnowledge::Partial, 1, 2, 3);
+		$this->assertCoverage('posts', 'authorId', RelationCoverage::Partial, 1, 2, 3);
 	}
 
 	public function testSeparateBelongsToLoadsTheOwnersForeignKey(): void
@@ -198,7 +198,7 @@ final class RelationCoverageTest extends TestCase
 			104 => ['id' => 104, 'postId' => 20, 'tagId' => 11],
 			105 => ['id' => 105, 'postId' => 20, 'tagId' => 13],
 		], $pivots);
-		$this->assertCoverage('post_tags', 'postId', RelationLoadKnowledge::Full, 10, 20, 30);
+		$this->assertCoverage('post_tags', 'postId', RelationCoverage::Full, 10, 20, 30);
 	}
 
 	public function testManyToManyPaginationPreservesEachOwnersPivotKeys(): void
@@ -214,7 +214,7 @@ final class RelationCoverageTest extends TestCase
 			['id' => 102, 'postId' => 10, 'tagId' => 12],
 			['id' => 105, 'postId' => 20, 'tagId' => 13],
 		], $this->rows('post_tags'));
-		$this->assertCoverage('post_tags', 'postId', RelationLoadKnowledge::Partial, 10, 20, 30);
+		$this->assertCoverage('post_tags', 'postId', RelationCoverage::Partial, 10, 20, 30);
 	}
 
 	/** ACL-008 */
@@ -230,7 +230,7 @@ final class RelationCoverageTest extends TestCase
 
 		self::assertSame(['php', 'orm'], array_column($objects[0]->tags, 'name'));
 		self::assertSame([101, 102], array_column($this->rows('post_tags'), 'id'));
-		$this->assertCoverage('post_tags', 'postId', RelationLoadKnowledge::Partial, 10);
+		$this->assertCoverage('post_tags', 'postId', RelationCoverage::Partial, 10);
 	}
 
 	/** REL-004 */
@@ -244,7 +244,7 @@ final class RelationCoverageTest extends TestCase
 
 		self::assertSame([10, 20], array_map(static fn (Record $post) => $post->get('id'), $result['members']));
 		self::assertSame($this->registry->getCollection('posts'), $result['members'][0]->collection);
-		self::assertSame(RelationLoadKnowledge::Full, $result['coverage']);
+		self::assertSame(RelationCoverage::Full, $result['coverage']);
 		self::assertFalse($query->hasSelectedRelations());
 
 		$this->expectException(AccessDeniedException::class);
@@ -299,7 +299,7 @@ final class RelationCoverageTest extends TestCase
 		return array_map(static fn (Record $record) => $record->fields(), $records);
 	}
 
-	private function assertCoverage(string $collection, string $field, RelationLoadKnowledge $coverage, int ...$ids): void
+	private function assertCoverage(string $collection, string $field, RelationCoverage $coverage, int ...$ids): void
 	{
 		foreach ($ids as $id) {
 			self::assertSame($coverage, $this->session->records()->coverage($this->registry->getCollection($collection), [$field], [$id]));

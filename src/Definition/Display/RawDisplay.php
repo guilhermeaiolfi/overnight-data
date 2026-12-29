@@ -5,9 +5,9 @@ declare(strict_types=1);
 namespace ON\Data\Definition\Display;
 
 use LogicException;
+use ON\Data\Definition\DefinitionNode;
 use ON\Data\Definition\Internal\WidgetOptionsTrait;
 use ON\Data\Definition\Plugin\UiPlugin;
-use ON\Data\Support\DefinitionNode;
 
 /**
  * Base UI presentation display definition.

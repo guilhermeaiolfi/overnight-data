@@ -6,9 +6,9 @@ namespace ON\Data\Definition\Field;
 
 use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\DefinitionInterface;
+use ON\Data\Definition\DefinitionNode;
 use ON\Data\Definition\Exception\FieldException;
 use ON\Data\Definition\MetadataTrait;
-use ON\Data\Support\DefinitionNode;
 
 /**
  * Field definition within a {@see Collection}.

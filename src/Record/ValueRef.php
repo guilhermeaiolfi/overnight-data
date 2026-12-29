@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace ON\Data\Record;
 
+use function array_key_exists;
 use RuntimeException;
 
 /** Referência simbólica a um valor ainda não materializado (ex.: PK gerada na Execution). */
@@ -42,5 +43,20 @@ final readonly class ValueRef
 	public function equals(self $other): bool
 	{
 		return $this->record === $other->record && $this->fieldName() === $other->fieldName();
+	}
+
+	/** @param array<string, mixed> $workingFields */
+	public function resolve(array $workingFields, bool &$found = false): mixed
+	{
+		$field = $this->fieldName();
+
+		if (array_key_exists($field, $workingFields)) {
+			$found = true;
+
+			return $workingFields[$field];
+		}
+		$found = $this->record->has($field);
+
+		return $found ? $this->record->get($field) : null;
 	}
 }

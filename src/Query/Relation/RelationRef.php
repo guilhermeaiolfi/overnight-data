@@ -36,8 +36,8 @@ use ON\Data\Query\Sort\Sort;
 use ON\Data\Query\SourceMap;
 use ON\Data\Query\Tag\ConditionTaggableTrait;
 use ON\Data\Query\Tag\SelectionTaggableTrait;
+use ON\Data\Record\RelationCoverage;
 use ON\Data\Schema\AbstractRelationNode;
-use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\SelectionInterface;
 use ON\Data\Schema\ValueNodeInterface;
 use ON\Database\Query\Tag\TagSet;
@@ -247,11 +247,11 @@ final class RelationRef implements QuerySourceInterface
 	}
 
 	/** Completeness relative to this relation's definition for the current execution. */
-	public function getLoadKnowledge(): RelationLoadKnowledge
+	public function getCoverage(): RelationCoverage
 	{
 		return $this->hasMembershipConstraints() || $this->query->getScopeContext()->restrictsRelation($this->relation)
-			? RelationLoadKnowledge::Partial
-			: RelationLoadKnowledge::Full;
+			? RelationCoverage::Partial
+			: RelationCoverage::Full;
 	}
 
 	public function getParentSource(): QuerySourceInterface

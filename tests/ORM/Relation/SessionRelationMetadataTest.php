@@ -40,7 +40,7 @@ use ON\Data\Record\Record;
 use ON\Data\Record\RecordIndexInterface;
 use ON\Data\Record\RecordNavigatorInterface;
 use ON\Data\Record\RecordStore;
-use ON\Data\Schema\RelationLoadKnowledge;
+use ON\Data\Record\RelationCoverage;
 use ON\Data\Support\SimpleServiceResolver;
 use ON\Database\Database;
 use PHPUnit\Framework\Attributes\TestWith;
@@ -81,8 +81,8 @@ final class SessionRelationMetadataTest extends TestCase
 
 		self::assertSame(
 			$registryMetadata === [] && $localMetadata === []
-				? ['members' => $members, 'coverage' => RelationLoadKnowledge::Full]
-				: ['members' => [], 'coverage' => RelationLoadKnowledge::Unknown],
+				? ['members' => $members, 'coverage' => RelationCoverage::Full]
+				: ['members' => [], 'coverage' => RelationCoverage::Unknown],
 			$session->navigate($relation, $owner),
 		);
 	}
@@ -106,7 +106,7 @@ final class SessionRelationMetadataTest extends TestCase
 		$owners = $registry->getCollection('owners');
 		$relation = $owners->getRelation('children');
 		self::assertSame(
-			['members' => [], 'coverage' => RelationLoadKnowledge::Unknown],
+			['members' => [], 'coverage' => RelationCoverage::Unknown],
 			$session->navigate($relation, $session->load($owners, ['id' => 10])),
 		);
 
@@ -152,7 +152,7 @@ final class SessionRelationMetadataTest extends TestCase
 		self::assertSame($expected, $related->fetchOne(10));
 
 		self::assertSame(
-			['members' => [], 'coverage' => RelationLoadKnowledge::Unknown],
+			['members' => [], 'coverage' => RelationCoverage::Unknown],
 			$session->navigate($relation, $session->load($owners, ['id' => 10])),
 		);
 		self::assertSame(4, $resolutions);
@@ -193,7 +193,7 @@ final class SessionRelationMetadataTest extends TestCase
 		$owner = $session->load($owners, ['id' => 10]);
 		$child = $session->load($registry->getCollection('children'), ['id' => 1, 'ownerId' => 10]);
 		self::assertSame(
-			['members' => [$child], 'coverage' => RelationLoadKnowledge::Partial],
+			['members' => [$child], 'coverage' => RelationCoverage::Partial],
 			$session->navigate($owners->getRelation('children'), $owner),
 		);
 	}
@@ -218,8 +218,8 @@ final class SessionRelationMetadataTest extends TestCase
 		self::assertSame('Present', $one->children[0]->label);
 		self::assertSame([], $empty->children);
 		self::assertCount(2, $session->records()->recordsOf($children));
-		self::assertSame(RelationLoadKnowledge::Partial, $session->representations->trackedOf($one)->relationBaselines['children']['coverage']);
-		self::assertSame(RelationLoadKnowledge::Full, $session->representations->trackedOf($empty)->relationBaselines['children']['coverage']);
+		self::assertSame(RelationCoverage::Partial, $session->representations->trackedOf($one)->relationBaselines['children']['coverage']);
+		self::assertSame(RelationCoverage::Full, $session->representations->trackedOf($empty)->relationBaselines['children']['coverage']);
 	}
 
 	#[TestWith([MetadataQueryLoader::class])]
@@ -234,7 +234,7 @@ final class SessionRelationMetadataTest extends TestCase
 		self::assertSame([1], array_map(static fn (Record $member) => $member->get('id'), $members));
 		$session->load($registry->getCollection('children'), ['id' => 2, 'ownerId' => 10]);
 		self::assertSame(
-			['members' => [], 'coverage' => RelationLoadKnowledge::Unknown],
+			['members' => [], 'coverage' => RelationCoverage::Unknown],
 			$session->navigate($relation, $session->load($owners, ['id' => 10])),
 		);
 	}
@@ -345,7 +345,7 @@ final class SessionRelationMetadataTest extends TestCase
 		$owner = $session->load($owners, ['id' => 20]);
 		$session->load($registry->getCollection('children'), ['id' => 4, 'ownerId' => 20]);
 		self::assertSame(
-			['members' => [], 'coverage' => RelationLoadKnowledge::Unknown],
+			['members' => [], 'coverage' => RelationCoverage::Unknown],
 			$session->navigate($owners->getRelation('children'), $owner),
 		);
 	}
@@ -358,7 +358,7 @@ final class SessionRelationMetadataTest extends TestCase
 		$query->children->select('id')->where($query->children->id->eq(2));
 		$owner = $query->to(stdClass::class)->writable($session)->fetchOne(10);
 		self::assertSame([], $owner->children);
-		self::assertSame(RelationLoadKnowledge::Partial, $session->representations->trackedOf($owner)->relationBaselines['children']['coverage']);
+		self::assertSame(RelationCoverage::Partial, $session->representations->trackedOf($owner)->relationBaselines['children']['coverage']);
 	}
 
 	public function testNavigatorUsesServicesAndOwnerCoverageIsIndependentOfStoredSlice(): void
@@ -374,13 +374,13 @@ final class SessionRelationMetadataTest extends TestCase
 		[$first, $second] = $query->to(stdClass::class)->writable($session)->fetchAll();
 		self::assertSame(2, $first->children[0]->id);
 		self::assertSame([], $second->children);
-		self::assertSame(RelationLoadKnowledge::Full, $session->representations->trackedOf($first)->relationBaselines['children']['coverage']);
-		self::assertSame(RelationLoadKnowledge::Partial, $session->representations->trackedOf($second)->relationBaselines['children']['coverage']);
-		self::assertSame(RelationLoadKnowledge::Partial, $session->query($owners)->fetchRelationByKey('children', [20])['coverage']);
+		self::assertSame(RelationCoverage::Full, $session->representations->trackedOf($first)->relationBaselines['children']['coverage']);
+		self::assertSame(RelationCoverage::Partial, $session->representations->trackedOf($second)->relationBaselines['children']['coverage']);
+		self::assertSame(RelationCoverage::Partial, $session->query($owners)->fetchRelationByKey('children', [20])['coverage']);
 		$session->load($registry->getCollection('children'), ['id' => 1, 'ownerId' => 10]);
 		$nav = $session->navigate($owners->getRelation('children'), $session->representations->recordOf($first));
 		self::assertSame([2], array_map(static fn ($row) => $row->get('id'), $nav['members']));
-		self::assertSame(RelationLoadKnowledge::Partial, $nav['coverage']);
+		self::assertSame(RelationCoverage::Partial, $nav['coverage']);
 		$session->update(['id' => 2, 'label' => 'Updated'], $registry->getCollection('children'));
 		self::assertTrue($session->flush());
 		self::assertGreaterThan(1, $loader->navigations);
@@ -396,8 +396,8 @@ final class SessionRelationMetadataTest extends TestCase
 		$query->relation('children')->select('id', 'label');
 		$owner = $query->to(stdClass::class)->writable($session)->fetchOne(10);
 		self::assertInstanceOf(stdClass::class, $owner);
-		self::assertSame(RelationLoadKnowledge::Unknown, $session->representations->trackedOf($owner)->relationBaselines['children']['coverage']);
-		self::assertSame(RelationLoadKnowledge::Unknown, $session->query($registry->getCollection('owners'))->fetchRelationByKey('children', [10])['coverage']);
+		self::assertSame(RelationCoverage::Unknown, $session->representations->trackedOf($owner)->relationBaselines['children']['coverage']);
+		self::assertSame(RelationCoverage::Unknown, $session->query($registry->getCollection('owners'))->fetchRelationByKey('children', [10])['coverage']);
 		[$member] = $owner->children;
 		self::assertSame(1, $member->id);
 
@@ -423,7 +423,7 @@ final class SessionRelationMetadataTest extends TestCase
 		self::assertSame(['id' => 10, 'latestChild' => ['id' => 2]], $query->fetchOne(10));
 
 		$owner = $session->load($owners, ['id' => 10]);
-		self::assertSame(['members' => [], 'coverage' => RelationLoadKnowledge::Unknown], $session->navigate($relation, $owner));
+		self::assertSame(['members' => [], 'coverage' => RelationCoverage::Unknown], $session->navigate($relation, $owner));
 		self::assertFalse(RelationMetadataResolver::hasPlanner($relation));
 		$this->expectException(RuntimeException::class);
 		$this->expectExceptionMessage("Relation 'owners.latestChild'");
@@ -694,14 +694,14 @@ final class SelectedChildLoader extends AbstractLoader implements RecordNavigato
 
 	public function fetch(Load $branch): ?Closure
 	{
-		$branch->setCoverage(RelationLoadKnowledge::Full);
+		$branch->setCoverage(RelationCoverage::Full);
 
 		$this->configureSeparateQuery($branch, $this->query($branch->selection));
 
 		return function (Load $branch): void {
 			foreach ($branch->parent->getRecords() as $owner) {
 				if ($owner->get('id') === 20) {
-					$branch->setCoverage(RelationLoadKnowledge::Partial, $owner);
+					$branch->setCoverage(RelationCoverage::Partial, $owner);
 				}
 			}
 			$this->applySeparateQueryOptions($branch);
@@ -774,7 +774,7 @@ final class CatalogChildren implements LoaderInterface
 	public function load(Load $load): void
 	{
 		foreach ($load->parent->getRecords() as $owner) {
-			$load->setCoverage($owner->fields()['id'] === 10 ? RelationLoadKnowledge::Partial : RelationLoadKnowledge::Full, $owner);
+			$load->setCoverage($owner->fields()['id'] === 10 ? RelationCoverage::Partial : RelationCoverage::Full, $owner);
 		}
 		foreach ($load->getRows() as $fields) {
 			$load->put($fields);

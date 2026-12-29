@@ -10,7 +10,7 @@ use ON\Data\Query\Result\ResultContext;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordContextInterface;
 use ON\Data\Record\RecordStore;
-use ON\Data\Schema\RelationLoadKnowledge as Coverage;
+use ON\Data\Record\RelationCoverage as Coverage;
 use OutOfBoundsException;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;

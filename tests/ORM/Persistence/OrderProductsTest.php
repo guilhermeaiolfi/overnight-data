@@ -15,10 +15,10 @@ use ON\Data\Query\Exception\RelationSelectionException;
 use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeSet;
 use function ON\Data\Query\x;
+use ON\Data\Record\RelationCoverage;
 use ON\Data\Schema\Computed;
 use ON\Data\Schema\Exception\InvalidSchemaException;
 use ON\Data\Schema\ObjectSelection;
-use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Database\Database;
 use PDO;
@@ -353,9 +353,9 @@ final class OrderProductsTest extends TestCase
 		$page = $orders->fetchOne(1);
 		$emptyPage = $orders->fetchOne(2);
 		$baseline = static fn ($dto) => $session->representations->trackedOf($dto)->relationBaselines['products'];
-		self::assertSame(RelationLoadKnowledge::Full, $baseline($full)['coverage']);
+		self::assertSame(RelationCoverage::Full, $baseline($full)['coverage']);
 		foreach ([$empty, $visible, $page, $emptyPage] as $projection) {
-			self::assertSame(RelationLoadKnowledge::Partial, $baseline($projection)['coverage']);
+			self::assertSame(RelationCoverage::Partial, $baseline($projection)['coverage']);
 		}
 		self::assertSame([5], array_column($page->products, 'quantity'));
 		$first = $full->products[0];
@@ -378,7 +378,7 @@ final class OrderProductsTest extends TestCase
 		self::assertSame(['Edited'], array_column($other->products, 'name'));
 		foreach ([$empty, $page, $emptyPage] as $projection) {
 			self::assertSame([], $projection->products);
-			self::assertSame(RelationLoadKnowledge::Partial, $baseline($projection)['coverage']);
+			self::assertSame(RelationCoverage::Partial, $baseline($projection)['coverage']);
 			self::assertSame([], $baseline($projection)['members']);
 		}
 		self::assertTrue($session->flush());
@@ -435,7 +435,7 @@ final class OrderProductsTest extends TestCase
 		$page->products = [];
 		self::assertTrue($session->flush());
 		self::assertSame([['slot' => 1]], $db->fetchAll('SELECT slot FROM order_items WHERE order_id=1'));
-		self::assertSame(RelationLoadKnowledge::Partial, $session->navigate($relation, $owner)['coverage']);
+		self::assertSame(RelationCoverage::Partial, $session->navigate($relation, $owner)['coverage']);
 		self::assertSame([], $page->products);
 	}
 
@@ -464,7 +464,7 @@ final class OrderProductsTest extends TestCase
 		self::assertTrue($session->flush());
 		self::assertSame($remaining, $order->products);
 		self::assertTrue($session->lastReconciliation()->hasIssueFor($order, 'products', ReconciliationIssueKind::UnrepresentableMember));
-		self::assertSame(RelationLoadKnowledge::Partial, $session->representations->trackedOf($order)->relationBaselines['products']['coverage']);
+		self::assertSame(RelationCoverage::Partial, $session->representations->trackedOf($order)->relationBaselines['products']['coverage']);
 		self::assertTrue($session->flush());
 		self::assertCount(2, $db->fetchAll('SELECT slot FROM order_items WHERE order_id=1'));
 	}
@@ -632,7 +632,7 @@ final class OrderProductsTest extends TestCase
 		self::assertSame([], $session->records()->recordsOf($orders));
 		self::assertCount($keyed ? 2 : 0, $session->records()->recordsOf($items));
 		self::assertSame(
-			$keyed ? RelationLoadKnowledge::Full : RelationLoadKnowledge::Unknown,
+			$keyed ? RelationCoverage::Full : RelationCoverage::Unknown,
 			$session->records()->coverage($items, ['orderId'], [1]),
 		);
 

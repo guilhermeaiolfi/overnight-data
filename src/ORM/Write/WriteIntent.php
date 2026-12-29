@@ -26,9 +26,9 @@ use ON\Data\ORM\Relation\RelationMetadataResolver;
 use ON\Data\ORM\Representation\TrackedRepresentation;
 use ON\Data\ORM\Sync\CreatedDto;
 use ON\Data\ORM\Sync\Synchronizer;
-use function ON\Data\Record\fieldValuesEqual;
 use ON\Data\Record\Record;
 use ON\Data\Schema\RepresentationSchema;
+use ON\Data\Support\ValueComparison;
 use function sprintf;
 use stdClass;
 use Throwable;
@@ -631,7 +631,7 @@ final class WriteIntent
 							throw new InvalidArgumentException("Computed '{$computed->getPath()}' cannot write read-only field '{$outputField->getCollectionName()}.{$outputField->getFieldName()}'.");
 						}
 						$name = $outputField->getFieldName();
-						if (array_key_exists($name, $values) && ! fieldValuesEqual($values[$name], $val)) {
+						if (array_key_exists($name, $values) && ! ValueComparison::equals($values[$name], $val)) {
 							throw new InvalidArgumentException("Projection aliases disagree on field '{$name}' of '{$outputField->getCollectionName()}'.");
 						}
 						$values[$name] = $val;

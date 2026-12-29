@@ -32,8 +32,6 @@
         "files": [
             "src/Mapper/functions.php",
             "src/Query/functions.php",
-            "src/Record/functions.php",
-            "src/ORM/Support/functions.php",
             "src/ORM/Relation/functions.php"
         ]
     },

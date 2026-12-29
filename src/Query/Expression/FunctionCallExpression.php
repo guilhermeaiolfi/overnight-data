@@ -40,6 +40,11 @@ final class FunctionCallExpression extends AbstractAggregateableExpression
 		return $this->arguments;
 	}
 
+	public function getScalarInputs(): array
+	{
+		return $this->arguments;
+	}
+
 	public function rebind(SourceMap $sources): self
 	{
 		$changed = false;

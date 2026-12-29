@@ -18,7 +18,7 @@ use ON\Data\Query\Relation\RelationRef;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Query\Sort\Sort;
 use ON\Data\Query\SourceMap;
-use ON\Data\Schema\RelationLoadKnowledge;
+use ON\Data\Record\RelationCoverage;
 
 abstract class AbstractLoader implements SqlLoaderInterface
 {
@@ -349,12 +349,12 @@ abstract class AbstractLoader implements SqlLoaderInterface
 		}
 	}
 
-	protected function resolveSliceCoverage(Load $branch): RelationLoadKnowledge
+	protected function resolveSliceCoverage(Load $branch): RelationCoverage
 	{
 		$relation = $branch->selection;
 
 		// A definition filter also narrows the underlying record slice.
-		return ! $this instanceof MatchesByKeyInterface || $relation->getDefinition()->getWhere() !== [] ? RelationLoadKnowledge::Partial : $relation->getLoadKnowledge();
+		return ! $this instanceof MatchesByKeyInterface || $relation->getDefinition()->getWhere() !== [] ? RelationCoverage::Partial : $relation->getCoverage();
 	}
 
 	protected function separateQueryBatchSize(): int

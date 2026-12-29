@@ -7,8 +7,8 @@ namespace ON\Data\Schema;
 use InvalidArgumentException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\RelationInterface;
-use function ON\Data\Record\fieldValuesEqual;
 use ON\Data\Schema\Exception\InvalidSchemaException;
+use ON\Data\Support\ValueComparison;
 
 /**
  * Schema fields grouped by originating record (one collection + source path).
@@ -133,7 +133,7 @@ final class RepresentationSource
 			}
 
 			$value = $properties[$path];
-			if (array_key_exists($name, $values) && ! fieldValuesEqual($values[$name], $value)) {
+			if (array_key_exists($name, $values) && ! ValueComparison::equals($values[$name], $value)) {
 				throw new InvalidArgumentException("Projection aliases disagree on field '{$name}' of '{$collection->getName()}'.");
 			}
 			$values[$name] = $value;

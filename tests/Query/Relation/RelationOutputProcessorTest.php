@@ -17,9 +17,9 @@ use ON\Data\Query\Result\ResultContext;
 use ON\Data\Query\Result\WritableQuerySessionInterface;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Record\RecordStore;
+use ON\Data\Record\RelationCoverage;
 use ON\Data\Schema\Computed;
 use ON\Data\Schema\ObjectSelection;
-use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Database\Database;
 use PDO;
@@ -127,7 +127,7 @@ final class RelationOutputProcessorTest extends TestCase
 		$managedHandler = new class ($store) implements WritableQuerySessionInterface {
 			public int $attachCalls = 0;
 
-			/** @var list<array{displayName: mixed, upperName: mixed, companyName: mixed, coverage: RelationLoadKnowledge}> */
+			/** @var list<array{displayName: mixed, upperName: mixed, companyName: mixed, coverage: RelationCoverage}> */
 			public array $inspected = [];
 
 			/** @var list<WeakReference<object>> */
@@ -168,8 +168,8 @@ final class RelationOutputProcessorTest extends TestCase
 		self::assertSame(1, $managedHandler->attachCalls);
 		self::assertSame($expected, $this->normalizeObjects($managedObjects));
 		self::assertSame([
-			['displayName' => 'Ada', 'upperName' => 'ADA', 'companyName' => 'Acme', 'coverage' => RelationLoadKnowledge::Partial],
-			['displayName' => 'Bia', 'upperName' => 'BIA', 'companyName' => null, 'coverage' => RelationLoadKnowledge::Partial],
+			['displayName' => 'Ada', 'upperName' => 'ADA', 'companyName' => 'Acme', 'coverage' => RelationCoverage::Partial],
+			['displayName' => 'Bia', 'upperName' => 'BIA', 'companyName' => null, 'coverage' => RelationCoverage::Partial],
 		], $managedHandler->inspected);
 		gc_collect_cycles();
 		foreach ($managedHandler->contexts as $contextRef) {

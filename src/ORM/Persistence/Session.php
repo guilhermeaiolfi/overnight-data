@@ -64,7 +64,7 @@ use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
-use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
+use ON\Data\Record\RelationCoverage;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Schema\SchemaFields;
 use ON\Data\Support\ServiceResolverInterface;

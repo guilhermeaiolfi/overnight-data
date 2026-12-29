@@ -18,16 +18,16 @@ use function ON\Data\ORM\Relation\inverseOwnerForeignKeyValues;
 use function ON\Data\ORM\Relation\planForeignKey;
 use function ON\Data\ORM\Relation\planInverseForeignKeyUnlink;
 use function ON\Data\ORM\Relation\relationOwnerCollection;
-use function ON\Data\ORM\Support\collectionFieldRef;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\ChangeSet;
+use ON\Data\ORM\Write\FieldRef;
 use ON\Data\ORM\Write\Origin;
 use ON\Data\ORM\Write\RelationLink;
 use ON\Data\ORM\Write\RelationReplace;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
+use ON\Data\Record\RelationCoverage;
 use ON\Data\Record\ValueRef;
-use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
 use ON\Database\Query\Expr;
 use RuntimeException;
 use function spl_object_id;
@@ -91,7 +91,7 @@ final readonly class HasManyPlanner implements RelationPlannerInterface
 
 		$ownerConds = [];
 		foreach ($fkMap as $fkCol => $ownerVal) {
-			$ownerConds[] = collectionFieldRef($childCol, $fkCol)->eq($ownerVal);
+			$ownerConds[] = FieldRef::forCollection($childCol, $fkCol)->eq($ownerVal);
 		}
 
 		$removeCmd = Command::derived(

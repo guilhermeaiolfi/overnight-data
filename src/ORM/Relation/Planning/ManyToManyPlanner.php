@@ -22,17 +22,16 @@ use ON\Data\ORM\Planning\ExpectedAffectedRows;
 use function ON\Data\ORM\Relation\m2mFieldMaps;
 use function ON\Data\ORM\Relation\mapRefs;
 use function ON\Data\ORM\Relation\pendingJoinInputs;
-use function ON\Data\ORM\Support\collectionFieldRef;
-use function ON\Data\ORM\Support\collectionPrimaryKey;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\ChangeSet;
+use ON\Data\ORM\Write\FieldRef;
 use ON\Data\ORM\Write\RelationLink;
 use ON\Data\ORM\Write\RelationReplace;
-use function ON\Data\Record\extractKeyTuple;
+use ON\Data\Record\KeyTuple;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
+use ON\Data\Record\RelationCoverage;
 use ON\Data\Record\ValueRef;
-use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
 use ON\Database\Query\Expr;
 use RuntimeException;
 
@@ -128,9 +127,9 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 		// A unique index may locate an unkeyed record. Only a primary key permits a record command.
 		$keyed = $pivot?->hasKey();
 		$cs = ChangeSet::delete($keyed ? $pivot : $through)->expect(ExpectedAffectedRows::zeroOrOne());
-		$guards = $keyed ? array_diff_key($joinMap, array_flip(collectionPrimaryKey($through))) : $joinMap;
+		$guards = $keyed ? array_diff_key($joinMap, array_flip($through->getPrimaryKey())) : $joinMap;
 		foreach ($guards as $field => $value) {
-			$cs->where(collectionFieldRef($through, $field)->eq($value), 'relation.guard');
+			$cs->where(FieldRef::forCollection($through, $field)->eq($value), 'relation.guard');
 		}
 
 		$command = Command::fromChangeSet($cs)->realizes($realized);
@@ -166,7 +165,7 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 			[$join] = $this->mergeEndpointRefs($relation, $mutation->owner, $target);
 			$unique ??= $this->identifiesMembership($through, $join);
 			$fields = array_keys($join);
-			$values = extractKeyTuple($fields, $join);
+			$values = KeyTuple::extract($fields, $join);
 			if ($values !== null && $memory->findBy($through, $fields, $values) !== []) {
 				// Retain every existing item and its attributes, including unseen siblings.
 				if (! $unique) {
@@ -184,7 +183,7 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 
 		$ownerConds = [];
 		foreach ($ownerRefs as $pCol => $v) {
-			$ownerConds[] = collectionFieldRef($through, $pCol)->eq($v);
+			$ownerConds[] = FieldRef::forCollection($through, $pCol)->eq($v);
 		}
 
 		$del = Command::derived(

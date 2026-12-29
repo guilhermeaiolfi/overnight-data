@@ -25,6 +25,20 @@ final class WindowFunctionExpression extends AbstractValueExpression
 		return $this->window;
 	}
 
+	public function getScalarInputs(): array
+	{
+		if ($this->window === null) {
+			return [];
+		}
+
+		$inputs = $this->window->getPartitionBy();
+		foreach ($this->window->getOrderings() as $sort) {
+			$inputs[] = $sort->getExpression();
+		}
+
+		return $inputs;
+	}
+
 	public function rebind(SourceMap $sources): self
 	{
 		$window = $this->window?->rebind($sources);

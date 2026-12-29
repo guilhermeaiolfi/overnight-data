@@ -15,8 +15,8 @@ use ON\Data\ORM\Planning\ExpectedAffectedRows;
 use function ON\Data\ORM\Relation\foreignKeyFieldMap;
 use function ON\Data\ORM\Relation\planForeignKey;
 use function ON\Data\ORM\Relation\relationOwnerCollection;
-use function ON\Data\ORM\Support\collectionFieldRef;
 use ON\Data\ORM\Write\ChangeSet;
+use ON\Data\ORM\Write\FieldRef;
 use ON\Data\Record\RecordStore;
 use RuntimeException;
 use function sprintf;
@@ -50,7 +50,7 @@ final readonly class BelongsToPlanner implements RelationPlannerInterface
 				foreach (array_keys($fk) as $fkCol) {
 					$field = $fkCol;
 					if ($child->has($field) && $child->get($field) !== null) {
-						$cs->where(collectionFieldRef($child->collection, $field)->eq($child->get($field)), 'relation.guard');
+						$cs->where(FieldRef::forCollection($child->collection, $field)->eq($child->get($field)), 'relation.guard');
 					}
 				}
 				$cmd = Command::fromChangeSet($cs)->realizes($realized);

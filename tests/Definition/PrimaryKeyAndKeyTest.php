@@ -223,6 +223,46 @@ final class PrimaryKeyAndKeyTest extends TestCase
 		$postUser->getKey([10, 4])->getValue();
 	}
 
+	public function testGetWhereConditionsBuildsLogicalAndTranslatedConditions(): void
+	{
+		$definitions = new Definitions();
+		$definitions
+			->collection('post_user')
+			->primaryKey('post_id', 'user_id')
+			->field('post_id', 'int')->column('post_ref')->end()
+			->field('user_id', 'int')->column('user_ref')->end();
+		$definitions
+			->collection('users')
+			->primaryKey('id')
+			->field('id', 'int')->column('user_id')->end();
+		$registry = $definitions->build();
+		$users = $registry->getCollection('users');
+		$postUser = $registry->getCollection('post_user');
+		self::assertNotNull($users);
+		self::assertNotNull($postUser);
+
+		$single = $users->getKey(10)->getWhereConditions();
+		self::assertCount(1, $single);
+		self::assertTrue($single->hasTag('identity'));
+		$singleItem = $single->getItems()[0];
+		self::assertSame('id', $singleItem->getCondition()->left->name);
+		self::assertSame(10, $singleItem->getCondition()->right->value);
+
+		$composite = $postUser->getKey([10, 4])->getWhereConditions(
+			tag: 'pk',
+			translate: static fn ($collection, array $values): array => [
+				'post_ref' => (string) $values['post_id'],
+				'user_ref' => (string) $values['user_id'],
+			],
+		);
+		self::assertCount(2, $composite);
+		self::assertTrue($composite->hasTag('pk'));
+		self::assertSame('post_ref', $composite->getItems()[0]->getCondition()->left->name);
+		self::assertSame('10', $composite->getItems()[0]->getCondition()->right->value);
+		self::assertSame('user_ref', $composite->getItems()[1]->getCondition()->left->name);
+		self::assertSame('4', $composite->getItems()[1]->getCondition()->right->value);
+	}
+
 	public function testInvalidKeyInputsAreRejected(): void
 	{
 		$definitions = new Definitions();

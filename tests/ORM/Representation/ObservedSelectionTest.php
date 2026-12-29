@@ -13,7 +13,7 @@ use ON\Data\Query\Result\WritableQuerySessionInterface;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
-use ON\Data\Schema\RelationLoadKnowledge as Coverage;
+use ON\Data\Record\RelationCoverage as Coverage;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Database\Database;
 use OutOfBoundsException;

@@ -4,11 +4,11 @@ declare(strict_types=1);
 
 namespace ON\Data\Definition\Plugin;
 
+use ON\Data\Definition\DefinitionNode;
 use ON\Data\Definition\Display\DisplayTrait;
 use ON\Data\Definition\Field\Field;
 use ON\Data\Definition\Relation\AbstractRelation;
 use ON\Data\Definition\Widget\WidgetTrait;
-use ON\Data\Support\DefinitionNode;
 
 /**
  * Editor widget and list/read presentation for a field or relation.

@@ -9,6 +9,9 @@ use ON\Data\Query\SourceMap;
 
 interface ValueExpressionInterface
 {
+	/** @return list<ValueExpressionInterface> */
+	public function getScalarInputs(): array;
+
 	public function getSelectionKey(): string;
 
 	public function rebind(SourceMap $sources): self;

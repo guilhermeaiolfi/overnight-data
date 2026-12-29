@@ -6,10 +6,6 @@ namespace ON\Data\Query;
 
 use InvalidArgumentException;
 use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\Query\Expression\FunctionCallExpression;
-use ON\Data\Query\Expression\ValueExpressionInterface;
-use ON\Data\Query\Expression\ValueOperationExpression;
-use ON\Data\Query\Expression\WindowFunctionExpression;
 use ON\Data\Schema\RepresentationSchema;
 
 /**
@@ -32,28 +28,6 @@ function query(CollectionInterface|SelectQuery|DerivedSelectQuery|Representation
 	}
 
 	return $query;
-}
-
-/**
- * @internal Inputs evaluated at the same row level. Aggregates and subqueries
- * establish their own input scope.
- * @return list<ValueExpressionInterface>
- */
-function scalarInputs(ValueExpressionInterface $value): array
-{
-	if ($value instanceof ValueOperationExpression || $value instanceof FunctionCallExpression) {
-		return $value->getArguments();
-	}
-	if ($value instanceof WindowFunctionExpression && ($window = $value->getWindow()) !== null) {
-		$inputs = $window->getPartitionBy();
-		foreach ($window->getOrderings() as $sort) {
-			$inputs[] = $sort->getExpression();
-		}
-
-		return $inputs;
-	}
-
-	return [];
 }
 
 function x(): ExpressionFactory

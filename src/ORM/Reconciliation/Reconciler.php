@@ -29,7 +29,7 @@ use ON\Data\ORM\Sync\SyncObservationInterface;
 use ON\Data\Query\Result\ConfirmedComputation;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
-use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
+use ON\Data\Record\RelationCoverage;
 use ON\Data\Schema\RelationNode;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Support\ServiceResolverInterface;

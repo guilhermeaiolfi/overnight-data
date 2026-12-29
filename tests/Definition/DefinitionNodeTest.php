@@ -2,13 +2,13 @@
 
 declare(strict_types=1);
 
-namespace Tests\ON\Data\Support;
+namespace Tests\ON\Data\Definition;
 
 use LogicException;
 use ON\Data\Definition\Collection\Collection;
+use ON\Data\Definition\DefinitionNode;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
-use ON\Data\Support\DefinitionNode;
 use PHPUnit\Framework\TestCase;
 use Tests\ON\Data\PlainDataAsserts;
 

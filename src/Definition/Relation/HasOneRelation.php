@@ -5,9 +5,9 @@ declare(strict_types=1);
 namespace ON\Data\Definition\Relation;
 
 use ON\Data\Definition\Build\DefinitionBuildContext;
+use ON\Data\Definition\DefinitionNode;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
-use ON\Data\Support\DefinitionNode;
 
 /**
  * Has-one relation definition.

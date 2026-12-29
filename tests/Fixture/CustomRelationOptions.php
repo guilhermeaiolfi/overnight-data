@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Tests\ON\Data\Fixture;
 
 use LogicException;
-use ON\Data\Support\DefinitionNode;
+use ON\Data\Definition\DefinitionNode;
 
 final class CustomRelationOptions extends DefinitionNode
 {

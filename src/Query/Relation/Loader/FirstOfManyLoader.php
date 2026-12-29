@@ -14,7 +14,7 @@ use ON\Data\Query\Relation\RelationRef;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Query\Sort\Sort;
 use ON\Data\Query\Sort\SortDirection;
-use ON\Data\Schema\RelationLoadKnowledge;
+use ON\Data\Record\RelationCoverage;
 
 final class FirstOfManyLoader extends AbstractLoader
 {
@@ -22,7 +22,7 @@ final class FirstOfManyLoader extends AbstractLoader
 
 	public function fetch(Load $load): ?Closure
 	{
-		$load->setCoverage(RelationLoadKnowledge::Full);
+		$load->setCoverage(RelationCoverage::Full);
 		$relationRef = $load->selection;
 		$strategy = $this->strategy($load);
 

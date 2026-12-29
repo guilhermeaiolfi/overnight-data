@@ -23,7 +23,7 @@ use ON\Data\Definition\Relation\RelationSchemaResolverInterface;
 use ON\Data\Definition\Relation\RelationTarget;
 use ON\Data\Definition\Relation\ResolvesRelationSchema;
 use ON\Data\ORM\Persistence\Session;
-use ON\Data\Schema\RelationLoadKnowledge;
+use ON\Data\Record\RelationCoverage;
 use ON\Database\Database;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
@@ -173,7 +173,7 @@ final class RelationSchemaTest extends TestCase
 		}
 		$session = new Session(Database::sqliteMemory(), $registry);
 		$owner = $session->load($registry->getCollection('comments'), ['id' => 1, 'kind' => 'posts', 'subjectId' => 10]);
-		self::assertSame(['members' => [], 'coverage' => RelationLoadKnowledge::Unknown], $session->navigate($subject, $owner));
+		self::assertSame(['members' => [], 'coverage' => RelationCoverage::Unknown], $session->navigate($subject, $owner));
 
 		try {
 			$session->relation($owner, 'subject')->set(10);

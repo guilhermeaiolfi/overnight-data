@@ -10,7 +10,7 @@ use function ON\Data\Query\query;
 use ON\Data\Query\Schema\QueryRepresentationSchemaCompiler;
 use ON\Data\Query\SelectQuery;
 use function ON\Data\Query\x;
-use ON\Data\Schema\RelationLoadKnowledge;
+use ON\Data\Record\RelationCoverage;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Schema\RepresentationSource;
 use PHPUnit\Framework\TestCase;
@@ -356,7 +356,7 @@ final class QueryRepresentationSchemaCompilerTest extends TestCase
 		self::assertSame(['title', 'headlineBang'], $postsSchema->getPublicScalarPaths());
 	}
 
-	public function testUnqualifiedRelationLoadKnowledgeIsFull(): void
+	public function testUnqualifiedRelationCoverageIsFull(): void
 	{
 		$registry = $this->makeRegistry();
 		$users = $registry->getCollection('users');
@@ -368,7 +368,7 @@ final class QueryRepresentationSchemaCompilerTest extends TestCase
 		$schema = $this->compiler->compile($query);
 
 		self::assertFalse($schema->getRelation('posts')->requiresQueryConstraints());
-		self::assertSame(RelationLoadKnowledge::Full, $query->posts->getLoadKnowledge());
+		self::assertSame(RelationCoverage::Full, $query->posts->getCoverage());
 	}
 
 	public function testRelationWhereMakesLoadKnowledgePartial(): void
@@ -383,7 +383,7 @@ final class QueryRepresentationSchemaCompilerTest extends TestCase
 		$schema = $this->compiler->compile($query);
 
 		self::assertTrue($schema->getRelation('posts')->requiresQueryConstraints());
-		self::assertSame(RelationLoadKnowledge::Partial, $query->posts->getLoadKnowledge());
+		self::assertSame(RelationCoverage::Partial, $query->posts->getCoverage());
 	}
 
 	public function testRelationLimitMakesLoadKnowledgePartial(): void
@@ -401,7 +401,7 @@ final class QueryRepresentationSchemaCompilerTest extends TestCase
 		$schema = $this->compiler->compile($query);
 
 		self::assertTrue($schema->getRelation('posts')->requiresQueryConstraints());
-		self::assertSame(RelationLoadKnowledge::Partial, $query->posts->getLoadKnowledge());
+		self::assertSame(RelationCoverage::Partial, $query->posts->getCoverage());
 	}
 
 	public function testRelationWithLoadAndNoFieldsFallsBackToTargetDefinitionFields(): void

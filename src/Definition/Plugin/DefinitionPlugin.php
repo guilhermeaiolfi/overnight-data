@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace ON\Data\Definition\Plugin;
 
 use Exception;
-use ON\Data\Support\DefinitionNode;
+use ON\Data\Definition\DefinitionNode;
 
 /**
  * Extends a collection, field, or relation with additional plain-data configuration.

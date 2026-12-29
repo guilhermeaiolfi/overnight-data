@@ -40,7 +40,6 @@ use function ON\Data\ORM\Relation\foreignKeyFieldMap;
 use ON\Data\ORM\Relation\RelationMetadataResolver;
 use ON\Data\ORM\Representation\RepresentationTracker;
 use ON\Data\ORM\Representation\TrackedRepresentation;
-use function ON\Data\ORM\Support\collectionPrimaryKey;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\ORM\Write\EntityRef;
@@ -49,14 +48,13 @@ use ON\Data\ORM\Write\PendingBulkWrite;
 use ON\Data\ORM\Write\RelationLink;
 use ON\Data\ORM\Write\RelationReplace;
 use ON\Data\ORM\Write\WriteIntent;
-use function ON\Data\Record\extractKeyTuple;
-use function ON\Data\Record\fieldValuesEqual;
+use ON\Data\Record\KeyTuple;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
-use function ON\Data\Record\specKey;
-use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
+use ON\Data\Record\RelationCoverage;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Schema\SchemaFields;
+use ON\Data\Support\ValueComparison;
 use RuntimeException;
 use function spl_object_id;
 use function sprintf;
@@ -477,7 +475,7 @@ final class Synchronizer
 
 				$column = $outputField->getFieldName();
 				if ($targetRec->has($column)) {
-					$unchanged = fieldValuesEqual($assignedValue, $targetRec->get($column));
+					$unchanged = ValueComparison::equals($assignedValue, $targetRec->get($column));
 				} else {
 					$unchanged = $baselineDecomposed !== null && array_key_exists($outputKey, $baselineDecomposed)
 						&& TrackedRepresentation::snapshotComputed($assignedValue, $path) === $baselineDecomposed[$outputKey];
@@ -636,7 +634,7 @@ final class Synchronizer
 					continue;
 				}
 				foreach ($assertions as $assertion) {
-					if (! fieldValuesEqual($contribution['value'], $assertion['value'])) {
+					if (! ValueComparison::equals($contribution['value'], $assertion['value'])) {
 						throw new RuntimeException(sprintf(
 							'Sync conflict on %s.%s between representations/intents (%s vs %s).',
 							$assertion['collection'],
@@ -724,7 +722,7 @@ final class Synchronizer
 			: ChangeSet::update($record))->atSubmissionPhase($phase);
 
 		$existing = $this->scalarContributions[$oid][$column] ?? null;
-		if ($existing !== null && ! fieldValuesEqual($existing['value'], $value) && ! ($allowOrderedPatchOverwrite && $existing['ordered'])) {
+		if ($existing !== null && ! ValueComparison::equals($existing['value'], $value) && ! ($allowOrderedPatchOverwrite && $existing['ordered'])) {
 			throw new RuntimeException(sprintf(
 				"Sync conflict on %s.%s between representations/intents (%s vs %s).",
 				$record->collection->getName(),
@@ -1178,7 +1176,7 @@ final class Synchronizer
 		array $props,
 	): array {
 		$baseSchema = $schema ?? $this->defaultSchemaFor($collection);
-		$pkColSet = array_flip(collectionPrimaryKey($collection));
+		$pkColSet = array_flip($collection->hasPrimaryKey() ? $collection->getPrimaryKey() : []);
 		$scalars = [];
 		$present = [];
 		$extraFields = [];
@@ -1244,7 +1242,7 @@ final class Synchronizer
 	{
 		$name = $collection->getName();
 		if (! isset($this->uniqueSpecs[$name])) {
-			$pk = collectionPrimaryKey($collection);
+			$pk = $collection->hasPrimaryKey() ? $collection->getPrimaryKey() : [];
 			$this->uniqueSpecs[$name] = array_values(array_filter(
 				$collection->getUniqueKeys(),
 				static fn (array $columns): bool => $columns !== $pk,
@@ -1259,13 +1257,13 @@ final class Synchronizer
 	{
 		$name = $collection->getName();
 		foreach ($this->uniqueSpecsFor($collection) as $columns) {
-			$tuple = extractKeyTuple($columns, $values);
+			$tuple = KeyTuple::extract($columns, $values);
 			if ($tuple === null) {
 				continue;
 			}
 
-			$spec = specKey($columns);
-			$encoded = RecordStore::encodeTuple($tuple);
+			$spec = KeyTuple::encodeSpec($columns);
+			$encoded = KeyTuple::encode($tuple);
 			$record = $this->activeRecords?->findUnique($collection, $columns, $tuple);
 			$previous = $this->knownUniqueKeys[$name][$spec][$encoded] ?? null;
 			if ($previous === true || ($discovered && ($previous === false || $record !== null))) {
@@ -1422,7 +1420,7 @@ final class Synchronizer
 
 	private function assertImmutablePrimaryKey(Record $record, string $column, mixed $value): void
 	{
-		if (! $record->hasKey() || ! in_array($column, collectionPrimaryKey($record->collection), true)) {
+		if (! $record->hasKey() || ! in_array($column, $record->collection->getPrimaryKey(), true)) {
 			return;
 		}
 

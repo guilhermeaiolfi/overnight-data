@@ -14,8 +14,6 @@ use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\ORM\Persistence\Session;
-use function ON\Data\ORM\Support\assertCollectionLeaf;
-use function ON\Data\ORM\Support\collectionFieldRef;
 use ON\Data\ORM\Support\WhereArguments;
 use ON\Data\Query\Condition\ConditionTag;
 use ON\Data\Query\Expression\FieldRef as LogicalFieldRef;
@@ -89,7 +87,7 @@ final class BulkBuilder
 		$this->assertKnownField($name);
 		$qualifier = SchemaNaming::tableName($this->session->database()->table($this->collection->getTable())->qualifiedName());
 
-		return collectionFieldRef($this->collection, $name, $qualifier);
+		return FieldRef::forCollection($this->collection, $name, $qualifier);
 	}
 
 	/** Acesso mágico a campos ($bulk->id->eq(10)). */
@@ -113,7 +111,7 @@ final class BulkBuilder
 				if (! $expr instanceof FieldRef && $expr instanceof ColumnExpr && in_array($expr->qualifier, [$qualifiedTable, $qualifier], true)) {
 					return $expr->qualifier === $rawTable ? $expr : new ColumnExpr($expr->name, $rawTable);
 				}
-				assertCollectionLeaf($expr, $this->collection, null);
+				FieldRef::assertLeafBelongsTo($expr, $this->collection, null);
 
 				return $expr;
 			});
@@ -275,7 +273,7 @@ final class BulkBuilder
 		$translated = $translator->translateBulk(
 			$snapshot,
 			static fn (CollectionInterface $collection, FieldInterface $field, string $qualifier): FieldRef =>
-				collectionFieldRef($collection, $field->getName(), $qualifier),
+				FieldRef::forCollection($collection, $field->getName(), $qualifier),
 		);
 
 		if (! $this->allowAll && ! ConditionList::hasEffectiveFilter($translated['userConditions'])) {
@@ -299,7 +297,7 @@ final class BulkBuilder
 		$qualifier = SchemaNaming::tableName($this->session->database()->table($this->collection->getTable())->qualifiedName());
 		$pkRefs = [];
 		foreach ($this->collection->getPrimaryKey() as $pkField) {
-			$pkRefs[] = collectionFieldRef($this->collection, $pkField, $qualifier);
+			$pkRefs[] = FieldRef::forCollection($this->collection, $pkField, $qualifier);
 		}
 
 		$lhs = count($pkRefs) === 1 ? $pkRefs[0] : new TupleExpr($pkRefs);

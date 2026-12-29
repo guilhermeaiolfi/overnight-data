@@ -21,12 +21,12 @@ use ON\Data\ORM\Write\EntityRef;
 use ON\Data\ORM\Write\WriteIntent;
 use ON\Data\Query\Result\ConfirmedComputation;
 use ON\Data\Query\Result\ResultContext;
-use function ON\Data\Record\fieldValuesEqual;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
-use ON\Data\Schema\RelationLoadKnowledge as RelationCoverage;
+use ON\Data\Record\RelationCoverage;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Schema\RepresentationSource;
+use ON\Data\Support\ValueComparison;
 use RuntimeException;
 use function spl_object_id;
 use function sprintf;
@@ -293,7 +293,7 @@ final readonly class RepresentationAttacher
 				}
 				$name = $field->getFieldName();
 				$previous = $seen[$recordId][$name] ?? null;
-				if ($previous !== null && ! fieldValuesEqual($previous['value'], $properties[$path])) {
+				if ($previous !== null && ! ValueComparison::equals($previous['value'], $properties[$path])) {
 					throw new RuntimeException(sprintf(
 						"Projection aliases '%s' and '%s' disagree on field '%s' of '%s'.",
 						$previous['path'],

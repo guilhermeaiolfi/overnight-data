@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace ON\Data\Schema;
+namespace ON\Data\Record;
 
 /**
  * How completely a query (or other producer) loaded a to-many relation for sync.
@@ -13,7 +13,7 @@ namespace ON\Data\Schema;
  *
  * Only Full enables collection-replace removals during to-many relation sync.
  */
-enum RelationLoadKnowledge
+enum RelationCoverage
 {
 	case Unknown;
 	case Partial;

@@ -32,8 +32,8 @@ use ON\Data\Query\Relation\LoadStrategy;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Query\SourceMap;
 use function ON\Data\Query\x;
+use ON\Data\Record\RelationCoverage;
 use ON\Data\Schema\Exception\InvalidSchemaException;
-use ON\Data\Schema\RelationLoadKnowledge;
 use ON\Database\Database;
 use PDO;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
@@ -1212,8 +1212,8 @@ final class SqlJoinExecutionTest extends TestCase
 			->orderBy($ordinary->role_id->asc())->offset(1)->limit(1);
 
 		$rows = $query->fetchAll();
-		self::assertSame(RelationLoadKnowledge::Partial, $roles->getLoadKnowledge());
-		self::assertSame($ordinary->getLoadKnowledge(), $roles->getLoadKnowledge());
+		self::assertSame(RelationCoverage::Partial, $roles->getCoverage());
+		self::assertSame($ordinary->getCoverage(), $roles->getCoverage());
 		self::assertSame([['name' => 'Admin']], $rows[0]['roles']);
 		self::assertSame([], $rows[1]['roles']);
 		self::assertSame([['name' => 'Editor']], $rows[100]['roles']);
