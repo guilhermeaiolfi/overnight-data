@@ -13,7 +13,6 @@ use function json_encode;
 use const JSON_THROW_ON_ERROR;
 use LogicException;
 use ON\Data\Behavior\BehaviorResolver;
-use ON\Data\Key;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\ORM\Behavior\FieldGenerators;
 use ON\Data\ORM\Hook\AfterExecution;
@@ -30,8 +29,7 @@ use ON\Data\ORM\Persistence\SessionAccess;
 use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Reconciliation\PublishedRecordChanges;
-use ON\Data\Record\Record;
-use ON\Data\Record\RecordStoreLock;
+use ON\Data\Record\RecordStore;
 use ON\Data\Record\ValueRef;
 use ON\Data\Support\ServiceResolverInterface;
 use ON\Database\Database;
@@ -50,8 +48,6 @@ final class FlushExecutor
 
 	private bool $indeterminate = false;
 	private readonly StorageValues $storage;
-	private ?RecordPublication $activePublication = null;
-	private ?RecordStoreLock $activeLock = null;
 
 	public function __construct(
 		private readonly Database $database,
@@ -65,25 +61,6 @@ final class FlushExecutor
 	public function isIndeterminate(): bool
 	{
 		return $this->indeterminate;
-	}
-
-	/** @internal Validate an identity against unpublished flush writes and register it via the active store lock. */
-	public function identifyDuringFlush(Key $key): Record
-	{
-		if ($this->activePublication === null || $this->activeLock === null || ! $this->activeLock->isActive()) {
-			throw new LogicException('RecordStore is locked by another operation.');
-		}
-		$this->activePublication->assertIdentityAvailable($key);
-
-		return $this->activeLock->identify($key);
-	}
-
-	private function releaseLock(): void
-	{
-		$lock = $this->activeLock;
-		$this->activeLock = null;
-		$this->activePublication = null;
-		$lock?->release();
 	}
 
 	/** @internal */
@@ -122,14 +99,15 @@ final class FlushExecutor
 		$rollback = $forceRollback ? new RuntimeException('Forced rollback.') : null;
 		$callbackStarted = false;
 		$stage = 'execution';
+		$lockedRecords = null;
 
 		try {
 			$this->assertIdleConnection();
 			$attempt->setObservedFieldReader($publication->readObservedField(...));
 			$records = $attempt->records();
 			if ($records !== null) {
-				$this->activeLock = $records->lock();
-				$this->activePublication = $publication;
+				$records->lock();
+				$lockedRecords = $records;
 			}
 
 			$this->database->transaction(function () use ($attempt, $hooks, $services, $publication, $executor, $generators, $rollback, &$callbackStarted, &$stage): void {
@@ -194,7 +172,8 @@ final class FlushExecutor
 				$this->secondaryErrors[] = $e->rollbackFailure;
 			}
 			if (! $this->indeterminate) {
-				$this->releaseLock();
+				$lockedRecords?->unlock();
+				$lockedRecords = null;
 
 				try {
 					$onDiscarded?->__invoke();
@@ -208,7 +187,7 @@ final class FlushExecutor
 					$this->dispatchFailureLifecycle($hooks, $attempt, $e, $stage, $rolledBack);
 				}
 			} finally {
-				$this->releaseLock();
+				$lockedRecords?->unlock();
 			}
 
 			if ($rolledBack && $e === $rollback) {
@@ -220,7 +199,7 @@ final class FlushExecutor
 			$attempt->setObservedFieldReader(null);
 		}
 
-		return $this->completeCommit($attempt, $publication, $hooks, $onCommitted, $onReconcile, $onReconciliationFailed);
+		return $this->completeCommit($attempt, $publication, $hooks, $onCommitted, $onReconcile, $onReconciliationFailed, $lockedRecords);
 	}
 
 	/**
@@ -235,6 +214,7 @@ final class FlushExecutor
 		?Closure $onCommitted,
 		?Closure $onReconcile,
 		?Closure $onReconciliationFailed,
+		?RecordStore $lockedRecords,
 	): bool {
 		$postCommitError = null;
 		$observerErrors = [];
@@ -249,7 +229,7 @@ final class FlushExecutor
 					$observerErrors = HookDispatcher::dispatchBestEffort($handlers, [$attempt->outcomes()], $attempt);
 				}
 			} finally {
-				$this->releaseLock();
+				$lockedRecords?->unlock();
 			}
 
 			$publishedFields = $publication->publish();

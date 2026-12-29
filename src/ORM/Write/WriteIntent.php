@@ -122,7 +122,7 @@ final class WriteIntent
 
 		if ($this->operation === ChangeOperation::Update) {
 			try {
-				$record = $this->session->identifyRecord($key);
+				$record = $this->session->records()->identify($key);
 			} catch (Throwable $e) {
 				$this->invalidate();
 

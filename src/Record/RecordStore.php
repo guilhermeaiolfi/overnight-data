@@ -65,55 +65,35 @@ final class RecordStore implements RecordIndexInterface
 
 	private ?RecordStoreJournal $journal = null;
 
-	private int $lockToken = 0;
-
-	private ?int $activeLockToken = null;
+	private bool $locked = false;
 
 	/**
-	 * Prevent mutations and unauthorized new-identity registration until unlocked.
+	 * Prevent store mutations and new-identity registration until unlocked.
 	 */
-	public function lock(): RecordStoreLock
+	public function lock(): void
 	{
-		if ($this->activeLockToken !== null) {
+		if ($this->locked) {
 			throw new LogicException('RecordStore is already locked.');
 		}
 		if ($this->journal !== null) {
 			throw new LogicException('Cannot lock RecordStore during an atomic operation.');
 		}
-		$token = ++$this->lockToken;
-		$this->activeLockToken = $token;
-
-		return new RecordStoreLock(
-			function (Key $key) use ($token): Record {
-				if ($this->activeLockToken !== $token) {
-					throw new LogicException('RecordStore lock is no longer active.');
-				}
-				Record::assertSupportedKey($key);
-
-				return $this->find($key) ?? $this->ingestRow($key->getCollection(), $key->getValues(), null);
-			},
-			function () use ($token): void {
-				if ($this->activeLockToken === $token) {
-					$this->activeLockToken = null;
-				}
-			},
-			fn (): bool => $this->activeLockToken === $token,
-		);
+		$this->locked = true;
 	}
 
 	public function unlock(): void
 	{
-		$this->activeLockToken = null;
+		$this->locked = false;
 	}
 
 	public function isLocked(): bool
 	{
-		return $this->activeLockToken !== null;
+		return $this->locked;
 	}
 
 	public function assertUnlocked(string $message = 'RecordStore is locked.'): void
 	{
-		if ($this->activeLockToken !== null) {
+		if ($this->locked) {
 			throw new LogicException($message);
 		}
 	}
@@ -208,6 +188,7 @@ final class RecordStore implements RecordIndexInterface
 	/** @internal Reconcile the exact members of one branch after correlation. */
 	public function reconcileRead(CollectionInterface $collection, array $members, array $slices): void
 	{
+		$this->assertUnlocked();
 		$seen = [];
 		foreach ($members as $member) {
 			$seen[spl_object_id($member)] = true;
@@ -240,7 +221,7 @@ final class RecordStore implements RecordIndexInterface
 	public function identify(Key $key): Record
 	{
 		Record::assertSupportedKey($key);
-		if ($this->activeLockToken !== null) {
+		if ($this->locked) {
 			$record = $this->find($key);
 			if ($record !== null) {
 				return $record;
@@ -274,7 +255,7 @@ final class RecordStore implements RecordIndexInterface
 			return $record;
 		};
 
-		return $this->checkUnpublishedIdentity === null ? $this->atomic($operation) : $operation();
+		return $this->locked ? $operation() : $this->atomic($operation);
 	}
 
 	/**
@@ -286,7 +267,7 @@ final class RecordStore implements RecordIndexInterface
 	 */
 	public function ingest(CollectionInterface $collection, array $confirmedFields, ?Record $targetRecord = null): Record
 	{
-		if ($this->activeLockToken !== null) {
+		if ($this->locked) {
 			// Attaching a projection to known values must not publish or replace a record.
 			$record = $targetRecord ?? $this->findMatchingUnique($collection, $confirmedFields);
 			if ($record === null || ! isset($this->records[$this->collectionId($collection)][spl_object_id($record)])) {

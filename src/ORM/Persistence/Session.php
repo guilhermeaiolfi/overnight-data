@@ -304,30 +304,16 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 	/**
 	 * Identifica um registro por chave simples (10), composta (['tenant_id' => 1, 'id' => 10]) ou Key.
 	 * Returns an opaque EntityRef.
-	 * Durante flush, uma chave reservada por escrita ainda não publicada pertence à intenção original.
+	 * While RecordStore is locked, already-known identities resolve normally and unknown identities are rejected.
 	 *
 	 * @param Key|array<string, mixed>|int|string $identity
 	 */
-	/** @internal Resolve or register a record identity, checking unpublished flush writes when the store is locked. */
-	public function identifyRecord(Key $key): Record
-	{
-		if (! $this->records->isLocked()) {
-			return $this->records->identify($key);
-		}
-		$existing = $this->records->find($key);
-		if ($existing !== null) {
-			return $existing;
-		}
-
-		return $this->executor->identifyDuringFlush($key);
-	}
-
 	public function identify(CollectionInterface $collection, Key|array|int|string $identity): EntityRef
 	{
 		$this->bindCollection($collection);
 		$key = self::normalizeKey($collection, $identity);
 
-		return new EntityRef($this->identifyRecord($key), $this);
+		return new EntityRef($this->records->identify($key), $this);
 	}
 
 	/**
@@ -986,7 +972,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 
 		$key = self::normalizeKey($targetCol, $target);
 
-		return $this->identifyRecord($key);
+		return $this->records->identify($key);
 	}
 
 	/**

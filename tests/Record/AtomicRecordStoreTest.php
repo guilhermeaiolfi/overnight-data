@@ -418,12 +418,10 @@ final class AtomicRecordStoreTest extends TestCase
 		$existing = $store->ingest($collection, ['id' => 1]);
 		$existingKey = $collection->getKey(1);
 		$unknownKey = $collection->getKey(2);
-		$unrelatedKey = $collection->getKey(3);
 
 		self::assertFalse($store->isLocked());
-		$lock = $store->lock();
+		$store->lock();
 		self::assertTrue($store->isLocked());
-		self::assertTrue($lock->isActive());
 
 		try {
 			try {
@@ -431,6 +429,13 @@ final class AtomicRecordStoreTest extends TestCase
 				self::fail('Expected double lock to throw LogicException.');
 			} catch (LogicException $error) {
 				self::assertStringContainsString('already locked', $error->getMessage());
+			}
+
+			try {
+				$store->assertUnlocked();
+				self::fail('Expected assertUnlocked() while locked to throw LogicException.');
+			} catch (LogicException $error) {
+				self::assertStringContainsString('locked', $error->getMessage());
 			}
 
 			try {
@@ -449,31 +454,15 @@ final class AtomicRecordStoreTest extends TestCase
 				self::assertStringContainsString('locked', $error->getMessage());
 			}
 			self::assertNull($store->find($unknownKey));
-
-			$registered = $lock->identify($unrelatedKey);
-			self::assertSame($registered, $store->find($unrelatedKey));
 		} finally {
 			$store->unlock();
 		}
 
 		self::assertFalse($store->isLocked());
-		self::assertFalse($lock->isActive());
+		$store->assertUnlocked();
 
-		try {
-			$lock->identify($unknownKey);
-			self::fail('Expected released lock handle identify() to throw LogicException.');
-		} catch (LogicException $error) {
-			self::assertStringContainsString('no longer active', $error->getMessage());
-		}
-		self::assertNull($store->find($unknownKey));
-
-		$nextLock = $store->lock();
-		$lock->release();
-		self::assertTrue($store->isLocked());
-		self::assertTrue($nextLock->isActive());
-		$nextLock->release();
-		self::assertFalse($store->isLocked());
-		self::assertFalse($nextLock->isActive());
+		$registered = $store->identify($unknownKey);
+		self::assertSame($registered, $store->find($unknownKey));
 
 		$this->expectException(LogicException::class);
 		$this->expectExceptionMessage('atomic operation');
