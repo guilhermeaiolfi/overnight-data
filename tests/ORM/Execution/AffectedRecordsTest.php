@@ -319,7 +319,7 @@ final class AffectedRecordsTest extends TestCase
 		$session->loadRelation($registry->getCollection('news')->getRelation('images'), [1]);
 		$this->pdo->exec("WITH RECURSIVE ids(id) AS (SELECT 13 UNION ALL SELECT id + 1 FROM ids WHERE id < 50010)
 			INSERT INTO app_images SELECT id, 1, 'extra' FROM ids");
-		self::assertSame(2, $session->records()->countCollection($images));
+		self::assertSame(2, $session->recordStore->collection($images)->count());
 		$this->pdo->statements = [];
 		$this->pdo->setAttribute(PDO::ATTR_STATEMENT_CLASS, [AffectedRecordsStatement::class, [$this->pdo]]);
 		$session->relation($owner, 'images')->replace([10]);
@@ -333,7 +333,7 @@ final class AffectedRecordsTest extends TestCase
 		self::assertSame($expected, $this->pdo->statements);
 		self::assertSame([10], $this->ownerImageIds());
 		self::assertSame($exclusive ? 2 : 50001, $this->pdo->query('SELECT count(*) FROM app_images')->fetchColumn());
-		self::assertSame($exclusive ? 1 : 2, $session->records()->countCollection($images));
+		self::assertSame($exclusive ? 1 : 2, $session->recordStore->collection($images)->count());
 	}
 
 	private function imageRegistry(bool $exclusive = false): Registry

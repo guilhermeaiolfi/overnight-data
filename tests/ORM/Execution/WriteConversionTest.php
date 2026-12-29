@@ -67,7 +67,7 @@ final class WriteConversionTest extends TestCase
 			['published_at' => '2026-06-18 13:45:12', 'metadata' => '{"tags":["php"]}'],
 			$database->fetchOne('SELECT published_at, metadata FROM articles WHERE id = 1')
 		);
-		$record = $session->records()->find($articles->getKey(['id' => 1]));
+		$record = $session->recordStore->find($articles->getKey(['id' => 1]));
 		self::assertNotNull($record);
 		self::assertSame($firstDate, $record->get('publishedAt'));
 		self::assertSame($firstMeta, $record->get('meta'));
@@ -154,7 +154,7 @@ final class WriteConversionTest extends TestCase
 		self::assertTrue($session->flush());
 		self::assertEquals(
 			new DateTimeImmutable('2026-07-15 00:00:00'),
-			$session->records()->find($articles->getKey(['id' => 1]))?->get('publishedAt'),
+			$session->recordStore->find($articles->getKey(['id' => 1]))?->get('publishedAt'),
 		);
 	}
 
@@ -223,14 +223,14 @@ final class WriteConversionTest extends TestCase
 		$session->relation($owner, 'children')->detach($child);
 		self::assertTrue($session->flush());
 		self::assertSame([['id' => 'db:a1'], ['id' => 'db:a3'], ['id' => 'db:a4']], $database->fetchAll('SELECT id FROM articles ORDER BY id'));
-		self::assertNull($session->records()->find($articles->getKey(['id' => 'a2'])));
+		self::assertNull($session->recordStore->find($articles->getKey(['id' => 'a2'])));
 
-		self::assertNotNull($session->records()->find($articles->getKey(['id' => 'a3'])));
+		self::assertNotNull($session->recordStore->find($articles->getKey(['id' => 'a3'])));
 		$session->relation($owner, 'children')->replace([]);
 		self::assertTrue($session->flush());
 		self::assertSame([['id' => 'db:a1'], ['id' => 'db:a4']], $database->fetchAll('SELECT id FROM articles ORDER BY id'));
-		self::assertNull($session->records()->find($articles->getKey(['id' => 'a3'])));
-		self::assertNotNull($session->records()->find($articles->getKey(['id' => 'a4'])));
+		self::assertNull($session->recordStore->find($articles->getKey(['id' => 'a3'])));
+		self::assertNotNull($session->recordStore->find($articles->getKey(['id' => 'a4'])));
 	}
 
 	/** @return array{Database, Registry, ConversionGateway} */
@@ -296,7 +296,7 @@ final class WriteConversionTest extends TestCase
 			[['article' => 'db:a1', 'tag' => 'db:t1', 'note' => 'kept intact']],
 			$database->fetchAll('SELECT article, tag, note FROM article_tags')
 		);
-		self::assertNull($session->records()->find($pivot->getKey(['article' => 'a1', 'tag' => 't2'])));
+		self::assertNull($session->recordStore->find($pivot->getKey(['article' => 'a1', 'tag' => 't2'])));
 
 		$fresh = new Session($database, $registry, gateway: $gateway);
 		$fresh->relation($fresh->identify($registry->getCollection('articles'), 'a1'), 'tags')->detach('t1');
@@ -321,8 +321,8 @@ final class WriteConversionTest extends TestCase
 			['tag' => 'db:t1', 'note' => 'kept'],
 			['tag' => 'db:t3', 'note' => 'after'],
 		], $database->fetchAll('SELECT tag, note FROM article_tags ORDER BY tag'));
-		self::assertNull($session->records()->find($pivot->getKey(['article' => 'a1', 'tag' => 't2'])));
-		self::assertSame('after', $session->records()->find($pivot->getKey(['article' => 'a1', 'tag' => 't3']))?->get('note'));
+		self::assertNull($session->recordStore->find($pivot->getKey(['article' => 'a1', 'tag' => 't2'])));
+		self::assertSame('after', $session->recordStore->find($pivot->getKey(['article' => 'a1', 'tag' => 't3']))?->get('note'));
 	}
 }
 

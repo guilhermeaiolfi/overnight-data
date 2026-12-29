@@ -137,7 +137,7 @@ final class RelationOutputProcessorTest extends TestCase
 			{
 			}
 
-			public function records(): RecordStore
+			public function getRecordStore(): RecordStore
 			{
 				return $this->store;
 			}
@@ -375,7 +375,7 @@ final class RelationOutputProcessorTest extends TestCase
 			{
 			}
 
-			public function records(): RecordStore
+			public function getRecordStore(): RecordStore
 			{
 				return $this->store;
 			}
@@ -509,7 +509,7 @@ final class RelationOutputProcessorTest extends TestCase
 			{
 			}
 
-			public function records(): RecordStore
+			public function getRecordStore(): RecordStore
 			{
 				return $this->store;
 			}

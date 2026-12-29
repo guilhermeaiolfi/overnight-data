@@ -216,7 +216,7 @@ final class LinkNavigationTest extends TestCase
 		foreach ([14, 15, 16] as $id) {
 			$session->load($images, ['id' => $id, 'owner' => 1]);
 		}
-		$session->records()->markCoverage($images, ['owner'], [1], Coverage::Full);
+		$session->recordStore->markCoverage($images, ['owner'], [1], Coverage::Full);
 		self::assertCount(3, $session->navigate($owners->getRelation('images'), $owner)['members']);
 		foreach (['filtered', 'latest'] as $name) {
 			self::assertSame(['members' => [], 'coverage' => Coverage::Unknown], $session->navigate($owners->getRelation($name), $owner));
@@ -241,7 +241,7 @@ final class LinkNavigationTest extends TestCase
 		$relation = $users->getRelation('friends');
 		$owner = $session->load($users, ['id' => 1]);
 		$session->load($links, ['id' => 10, 'owner' => 1, 'friend' => 2]);
-		$session->records()->markCoverage($links, ['owner'], [1], Coverage::Full);
+		$session->recordStore->markCoverage($links, ['owner'], [1], Coverage::Full);
 		self::assertSame(['members' => [], 'coverage' => Coverage::Partial], $session->navigate($relation, $owner));
 		$session->load($links, ['id' => 11, 'owner' => 1, 'friend' => null]);
 		$friend = $session->load($users, ['id' => 2]);

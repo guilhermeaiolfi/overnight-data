@@ -64,7 +64,7 @@ final class FlushIsolationTest extends TestCase
 					'load' => $session->load($posts, $row, $dto),
 					'load relation' => $session->loadRelation($relation, [1], $author),
 					'adopt' => $session->adopt($dto, $session->defaultSchemaFor($posts)),
-					'store ingest' => $session->records()->ingest($posts, $row),
+					'store ingest' => $session->recordStore->ingest($posts, $row),
 					'identify' => $session->identify($posts, 1),
 				};
 			} catch (LogicException $error) {
@@ -82,7 +82,7 @@ final class FlushIsolationTest extends TestCase
 		}
 
 		self::assertSame([], $database->fetchAll('SELECT id FROM posts WHERE id = 1'));
-		self::assertNull($session->records()->find($posts->getKey(['id' => 1])));
+		self::assertNull($session->recordStore->find($posts->getKey(['id' => 1])));
 		self::assertNull($session->representations->recordOf($dto));
 		self::assertFalse($creation->hasKey());
 		self::assertInstanceOf(LogicException::class, $rejection);
@@ -128,7 +128,7 @@ final class FlushIsolationTest extends TestCase
 		self::assertTrue($session->flush());
 		self::assertCount(4, $rejections);
 		self::assertNotNull($afterReconciliationIdentified);
-		self::assertSame($afterReconciliationIdentified, $session->records()->find($posts->getKey(99)));
+		self::assertSame($afterReconciliationIdentified, $session->recordStore->find($posts->getKey(99)));
 		$projection = $session->query($posts)->to(stdClass::class)->writable($session)->fetchOne(1);
 		self::assertSame($creation->internalRecord(), $session->representations->recordOf($projection));
 		self::assertSame('Original', $database->fetchOne('SELECT title FROM posts WHERE id = 0')['title']);
@@ -281,7 +281,7 @@ final class FlushIsolationTest extends TestCase
 
 			foreach ([1, 99] as $id) {
 				try {
-					$session->records()->identify($posts->getKey($id));
+					$session->recordStore->identify($posts->getKey($id));
 				} catch (LogicException $error) {
 					$directErrors[$id] = $error;
 				}
@@ -301,7 +301,7 @@ final class FlushIsolationTest extends TestCase
 		self::assertCount(2, $rejectedIntentErrors);
 		self::assertArrayHasKey(1, $rejectedIntentErrors);
 		self::assertArrayHasKey(99, $rejectedIntentErrors);
-		self::assertNull($session->records()->find($posts->getKey(99)));
+		self::assertNull($session->recordStore->find($posts->getKey(99)));
 		self::assertTrue($session->flush());
 		self::assertSame('New', $database->fetchOne('SELECT title FROM posts WHERE id = 1')['title']);
 	}
@@ -311,7 +311,7 @@ final class FlushIsolationTest extends TestCase
 		[$database, $registry, $session] = $this->fixture();
 		$posts = $registry->getCollection('posts');
 		$existing = $session->load($posts, ['id' => 0, 'author' => 1, 'title' => 'Original']);
-		$session->records()->lock();
+		$session->recordStore->lock();
 
 		try {
 			self::assertSame($existing, $session->identify($posts, 0)->internalRecord());
@@ -320,7 +320,7 @@ final class FlushIsolationTest extends TestCase
 			$this->expectExceptionMessage('RecordStore is locked');
 			$session->identify($posts, 99);
 		} finally {
-			$session->records()->unlock();
+			$session->recordStore->unlock();
 		}
 		self::assertNotNull($database->fetchOne('SELECT id FROM posts WHERE id = 0'));
 	}

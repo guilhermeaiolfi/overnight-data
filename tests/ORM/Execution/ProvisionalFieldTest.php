@@ -91,6 +91,6 @@ final class ProvisionalFieldTest extends TestCase
 		$session->update(['label' => $input], $items)->identity(1);
 		self::assertTrue($session->flush());
 		self::assertSame([['copied' => $stored, 'referenced' => $stored]], $db->fetchAll('SELECT copied, referenced FROM events'));
-		self::assertSame(['id' => 1, 'label' => $stored], $session->records()->find($items->getKey(1))?->fields());
+		self::assertSame(['id' => 1, 'label' => $stored], $session->recordStore->find($items->getKey(1))?->getFields());
 	}
 }

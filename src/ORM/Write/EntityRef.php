@@ -38,7 +38,7 @@ final readonly class EntityRef
 
 	public function key(): Key
 	{
-		return $this->record->key();
+		return $this->record->getKey();
 	}
 
 	/** @internal */

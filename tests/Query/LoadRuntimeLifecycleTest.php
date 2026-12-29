@@ -647,7 +647,7 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		$this->expectException(RelationLoaderException::class);
 		$this->expectExceptionMessage($reason);
 		if ($handle === 'store') {
-			$current->put($current->getRecords()[0]->fields(), owner: $previous->parent->getRecords()[0]);
+			$current->put($current->getRecords()[0]->getFields(), owner: $previous->parent->getRecords()[0]);
 			$current->finish();
 
 			return;
@@ -1639,7 +1639,7 @@ final class JoinedProfileLoader extends AbstractLoader
 		foreach ($branch->getRows() as $row) {
 			$profile = $branch->putRow($row);
 			if ($profile !== null) {
-				LifecycleEvents::$referenceSnapshots[] = $profile->fields()['id'];
+				LifecycleEvents::$referenceSnapshots[] = $profile->getFields()['id'];
 			}
 		}
 	}

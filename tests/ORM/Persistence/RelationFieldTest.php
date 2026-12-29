@@ -351,8 +351,8 @@ final class RelationFieldTest extends TestCase
 		self::assertSame(['name' => 'PHP', 'position' => 1], (array) $posts[0]->tags[0]);
 		self::assertSame(['name' => 'PHP', 'position' => 4], (array) $posts[1]->tags[0]);
 		self::assertSame([], $posts[2]->tags);
-		self::assertSame(1, $session->records()->countCollection($registry->getCollection('tags')));
-		self::assertSame(2, $session->records()->countCollection($registry->getCollection('post_tags')));
+		self::assertSame(1, $session->recordStore->collection($registry->getCollection('tags'))->count());
+		self::assertSame(2, $session->recordStore->collection($registry->getCollection('post_tags'))->count());
 		$posts[0]->tags[0]->name = 'Shared';
 		$posts[1]->tags[0]->position = 7;
 		self::assertTrue($session->flush());
@@ -397,7 +397,7 @@ final class RelationFieldTest extends TestCase
 		$tracked = $session->representations->trackedOf($post->tags[0]);
 		$baseline = $tracked->fieldBaseline;
 		$pivot = $registry->getCollection('post_tags');
-		$link = $session->records()->find($pivot->getKey(['postId' => 1, 'tagId' => 10]));
+		$link = $session->recordStore->find($pivot->getKey(['postId' => 1, 'tagId' => 10]));
 		$db->sql('UPDATE post_tags SET sort_position = 6 WHERE post_id = 1');
 		$query->tags->creator->select(new FailingLabel());
 
@@ -414,7 +414,7 @@ final class RelationFieldTest extends TestCase
 		$retry = $query->fetchOne(1);
 		self::assertSame(6, $retry->tags[0]->position);
 		self::assertSame('Creator', $retry->tags[0]->creator->name);
-		self::assertSame($link, $session->records()->find($pivot->getKey(['postId' => 1, 'tagId' => 10])));
+		self::assertSame($link, $session->recordStore->find($pivot->getKey(['postId' => 1, 'tagId' => 10])));
 	}
 
 	public function testRepeatedDestinationUsesOccurrenceIdentityBeforePagination(): void

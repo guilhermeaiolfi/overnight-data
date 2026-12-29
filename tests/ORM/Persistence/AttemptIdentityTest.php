@@ -99,7 +99,7 @@ final class AttemptIdentityTest extends TestCase
 		$veto = new RuntimeException('Planning vetoed');
 		$session->forCollection($companies)->on(PlanHook::Plan, static function (ChangeSet $change) use (&$previousOwners, $veto): void {
 			$owner = $change->record();
-			if ($owner?->key()?->getValue() !== 5) {
+			if ($owner?->getKey()?->getValue() !== 5) {
 				return;
 			}
 			$previousOwners[] = $owner;
@@ -115,8 +115,8 @@ final class AttemptIdentityTest extends TestCase
 		} catch (RuntimeException $failure) {
 			self::assertSame($veto, $failure);
 		}
-		self::assertSame(1, $session->records()->countCollection($companies));
-		self::assertNull($session->records()->find($companies->getKey(['id' => 5])));
+		self::assertSame(1, $session->recordStore->collection($companies)->count());
+		self::assertNull($session->recordStore->find($companies->getKey(['id' => 5])));
 
 		self::assertTrue($session->flush());
 		self::assertCount(2, $previousOwners);
@@ -145,20 +145,20 @@ final class AttemptIdentityTest extends TestCase
 		});
 
 		self::assertFalse($session->flush(forceRollback: true));
-		self::assertSame($alreadyLoaded ? 1 : 0, $session->records()->countCollection($companies));
-		self::assertSame($known, $session->records()->find($key));
+		self::assertSame($alreadyLoaded ? 1 : 0, $session->recordStore->collection($companies)->count());
+		self::assertSame($known, $session->recordStore->find($key));
 		self::assertSame(['name' => 'Old company'], $database->fetchOne('SELECT name FROM companies WHERE id = 5'));
 
 		self::assertTrue($session->flush());
 		self::assertCount(2, $targets);
 		self::assertInstanceOf(Record::class, $targets[1]);
-		self::assertSame($targets[1], $session->records()->find($key));
+		self::assertSame($targets[1], $session->recordStore->find($key));
 		if ($known !== null) {
 			self::assertSame([$known, $known], $targets);
 		} else {
 			self::assertNotSame($targets[0], $targets[1]);
 		}
-		self::assertSame(1, $session->records()->countCollection($companies));
+		self::assertSame(1, $session->recordStore->collection($companies)->count());
 		self::assertSame('Final edit', $targets[1]->get('name'));
 		self::assertSame(['name' => 'Final edit'], $database->fetchOne('SELECT name FROM companies WHERE id = 5'));
 	}
@@ -179,7 +179,7 @@ final class AttemptIdentityTest extends TestCase
 		$targets = [];
 		$session->forCollection($companies)->on(PlanHook::Plan, static function (ChangeSet $change) use (&$targets): void {
 			$record = $change->record();
-			if ($record?->key()?->getValue() === 5) {
+			if ($record?->getKey()?->getValue() === 5) {
 				$targets[] = $record;
 			}
 		});
@@ -187,12 +187,12 @@ final class AttemptIdentityTest extends TestCase
 		self::assertFalse($session->flush(forceRollback: true));
 		self::assertCount(2, $targets);
 		self::assertSame($targets[0], $targets[1]);
-		self::assertSame([$next], $session->records()->recordsOf($companies));
+		self::assertSame([$next], $session->recordStore->collection($companies)->getAll());
 
 		self::assertTrue($session->flush());
 		self::assertCount(4, $targets);
 		self::assertSame($targets[2], $targets[3]);
-		self::assertSame($targets[2], $session->records()->find($companies->getKey(['id' => 5])));
+		self::assertSame($targets[2], $session->recordStore->find($companies->getKey(['id' => 5])));
 		self::assertSame(['company_id' => 6], $database->fetchOne('SELECT company_id FROM users WHERE id = 1'));
 		self::assertSame(['name' => 'Renamed'], $database->fetchOne('SELECT name FROM companies WHERE id = 5'));
 	}
@@ -220,7 +220,7 @@ final class AttemptIdentityTest extends TestCase
 		self::assertInstanceOf(Record::class, $first[0]->record());
 		self::assertInstanceOf(Record::class, $second[0]->record());
 		self::assertNotSame($first[0]->record(), $second[0]->record());
-		self::assertSame(0, $session->records()->countCollection($companies));
+		self::assertSame(0, $session->recordStore->collection($companies)->count());
 	}
 
 	/** @return array{Database, Registry} */

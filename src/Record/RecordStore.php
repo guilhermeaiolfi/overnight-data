@@ -6,10 +6,14 @@ namespace ON\Data\Record;
 
 use function array_combine;
 use function array_diff;
+use function array_key_exists;
 use function array_key_last;
+use function array_keys;
 use function array_values;
 use Closure;
 use function count;
+use function is_int;
+use function is_string;
 use function ksort;
 use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
@@ -62,6 +66,20 @@ final class RecordStore implements RecordIndexInterface
 	private ?RecordStoreJournal $journal = null;
 
 	private bool $locked = false;
+
+	private ?RecordQuerySource $querySource = null;
+
+	public function collection(CollectionInterface $collection): RecordQuery
+	{
+		$this->querySource ??= new RecordQuerySource(
+			$this->resolveCandidates(...),
+			$this->matchUnique(...),
+			$this->countStored(...),
+			$this->sliceCoverage(...),
+		);
+
+		return new RecordQuery($collection, $this->querySource);
+	}
 
 	/**
 	 * Prevent store mutations and new-identity registration until unlocked.
@@ -192,7 +210,7 @@ final class RecordStore implements RecordIndexInterface
 		foreach ($slices as $slice) {
 			['fields' => $fields, 'values' => $values, 'coverage' => $coverage] = $slice;
 			if ($coverage === RelationCoverage::Full) {
-				foreach ($this->findBy($collection, $fields, $values) as $record) {
+				foreach ($this->findIndexed($collection, $fields, $values) as $record) {
 					if (isset($seen[spl_object_id($record)])) {
 						continue;
 					}
@@ -205,7 +223,7 @@ final class RecordStore implements RecordIndexInterface
 						$this->index($record);
 					}
 				}
-			} elseif ($this->coverage($collection, $fields, $values) === RelationCoverage::Full) {
+			} elseif ($this->sliceCoverage($collection, $fields, $values) === RelationCoverage::Full) {
 				// Uma projeção parcial não substitui o conhecimento completo anterior.
 				continue;
 			}
@@ -234,7 +252,7 @@ final class RecordStore implements RecordIndexInterface
 	{
 		Record::assertSupportedKey($key);
 
-		return $this->findMatchingUnique($key->getCollection(), $key->getValues());
+		return $this->matchUnique($key->getCollection(), $key->getValues());
 	}
 
 	/**
@@ -265,7 +283,7 @@ final class RecordStore implements RecordIndexInterface
 	{
 		if ($this->locked) {
 			// Attaching a projection to known values must not publish or replace a record.
-			$record = $targetRecord ?? $this->findMatchingUnique($collection, $confirmedFields);
+			$record = $targetRecord ?? $this->matchUnique($collection, $confirmedFields);
 			if ($record === null || ! isset($this->records[$this->collectionId($collection)][spl_object_id($record)])) {
 				throw new LogicException('Cannot attach a new row while RecordStore is locked.');
 			}
@@ -296,7 +314,7 @@ final class RecordStore implements RecordIndexInterface
 		}
 
 		$record = $matched ?? $targetRecord ?? new Record($collection);
-		$previousState = $record->sharedState();
+		$previousState = $record->getSharedState();
 		$candidate = $record->prepareValues($confirmedFields);
 		$stateChanged = $candidate !== $previousState;
 		$needsIndex = $stateChanged || ! $this->contains($record);
@@ -365,9 +383,60 @@ final class RecordStore implements RecordIndexInterface
 	 *
 	 * @param array<string, mixed> $fieldMap
 	 */
-	public function findMatchingUnique(CollectionInterface $collection, array $fieldMap): ?Record
+	private function matchUnique(CollectionInterface $collection, array $fieldMap): ?Record
 	{
 		return $this->findByAnyUniqueKey($collection, self::uniqueEntries($collection, $fieldMap));
+	}
+
+	/**
+	 * @param array<string, mixed> $criteria
+	 * @return array{0: list<Record>, 1: array<string, mixed>}
+	 */
+	private function resolveCandidates(CollectionInterface $collection, array $criteria): array
+	{
+		$collectionId = $this->collectionId($collection);
+		if ($criteria === []) {
+			return [array_values($this->records[$collectionId] ?? []), []];
+		}
+
+		$indexable = [];
+		$remaining = [];
+		foreach ($criteria as $field => $value) {
+			if (is_int($value) || is_string($value)) {
+				$indexable[$field] = $value;
+			} else {
+				$remaining[$field] = $value;
+			}
+		}
+		if ($indexable === []) {
+			return [array_values($this->records[$collectionId] ?? []), $remaining];
+		}
+
+		foreach ($collection->getUniqueKeys() as $key) {
+			if (count($key) !== count($indexable)) {
+				continue;
+			}
+			$matchesAll = true;
+			foreach ($key as $field) {
+				if (! array_key_exists($field, $indexable)) {
+					$matchesAll = false;
+
+					break;
+				}
+			}
+			if (! $matchesAll) {
+				continue;
+			}
+			$ordered = KeyTuple::extract($key, $indexable);
+			if ($ordered === null) {
+				continue;
+			}
+			$hit = $this->uniqueIndexes[$collectionId][KeyTuple::encodeSpec($key)][KeyTuple::encode($ordered)] ?? null;
+
+			return [$hit === null ? [] : [$hit], $remaining];
+		}
+
+		return [$this->findIndexed($collection, array_keys($indexable), array_values($indexable)), $remaining];
 	}
 
 	public function followPath(Record $owner, array $links): array
@@ -402,7 +471,7 @@ final class RecordStore implements RecordIndexInterface
 
 		$left = $link->keys->getLeftFields();
 		$right = $link->keys->getRightFields();
-		$tuple = $source->scalarTuple($left);
+		$tuple = $source->getScalarTuple($left);
 		if ($tuple === null) {
 			$knownNull = false;
 			foreach ($left as $field) {
@@ -431,7 +500,7 @@ final class RecordStore implements RecordIndexInterface
 						continue;
 					}
 				}
-				$target = $this->findUnique($link->target, $key, $ordered);
+				$target = $this->uniqueIndexes[$this->collectionId($link->target)][KeyTuple::encodeSpec($key)][KeyTuple::encode($ordered)] ?? null;
 
 				return $target === null
 					? ['members' => [], 'coverage' => RelationCoverage::Partial]
@@ -439,24 +508,12 @@ final class RecordStore implements RecordIndexInterface
 			}
 		}
 
-		$members = $this->findBy($link->target, $right, $tuple);
+		$members = $this->findIndexed($link->target, $right, $tuple);
 		if ($link->cardinality->isSingle() && count($members) > 1) {
 			throw new RuntimeException("Singular link from '{$link->source->getName()}' to '{$link->target->getName()}' has more than one target.");
 		}
 
-		return ['members' => $members, 'coverage' => $this->coverage($link->target, $right, $tuple)];
-	}
-
-	/**
-	 * @param list<string> $fields
-	 * @param list<int|string> $values
-	 */
-	public function findUnique(CollectionInterface $collection, array $fields, array $values): ?Record
-	{
-		$spec = KeyTuple::encodeSpec($fields);
-		$encoded = KeyTuple::encode($values);
-
-		return $this->uniqueIndexes[$this->collectionId($collection)][$spec][$encoded] ?? null;
+		return ['members' => $members, 'coverage' => $this->sliceCoverage($link->target, $right, $tuple)];
 	}
 
 	/**
@@ -468,7 +525,7 @@ final class RecordStore implements RecordIndexInterface
 	 * @param list<int|string> $values
 	 * @return list<Record>
 	 */
-	public function findBy(CollectionInterface $collection, array $fields, array $values): array
+	private function findIndexed(CollectionInterface $collection, array $fields, array $values): array
 	{
 		$spec = $this->ensureIndex($collection, $fields);
 		$encoded = KeyTuple::encode($values);
@@ -526,7 +583,7 @@ final class RecordStore implements RecordIndexInterface
 	 * @param list<string> $fields
 	 * @param list<int|string> $values
 	 */
-	public function coverage(CollectionInterface $collection, array $fields, array $values): RelationCoverage
+	private function sliceCoverage(CollectionInterface $collection, array $fields, array $values): RelationCoverage
 	{
 		$spec = $this->ensureIndex($collection, $fields);
 		$encoded = KeyTuple::encode($values);
@@ -547,7 +604,7 @@ final class RecordStore implements RecordIndexInterface
 	/**
 	 * @return list<list<string>> Campos de todos os índices secundários atualmente mantidos pelo store para esta coleção.
 	 */
-	public function indexedFieldsOf(CollectionInterface $collection): array
+	public function getIndexedFields(CollectionInterface $collection): array
 	{
 		return array_values($this->declaredIndexes[$this->collectionId($collection)] ?? []);
 	}
@@ -566,15 +623,9 @@ final class RecordStore implements RecordIndexInterface
 		unset($this->sliceCoverage[$id]);
 	}
 
-	public function countCollection(CollectionInterface $collection): int
+	private function countStored(CollectionInterface $collection): int
 	{
 		return count($this->records[$this->collectionId($collection)] ?? []);
-	}
-
-	/** @return list<Record> */
-	public function recordsOf(CollectionInterface $collection): array
-	{
-		return array_values($this->records[$this->collectionId($collection)] ?? []);
 	}
 
 	/**
@@ -594,7 +645,7 @@ final class RecordStore implements RecordIndexInterface
 
 		// Backfill de todos os registros já hidratados nesta coleção para que o índice esteja 100% completo.
 		foreach ($this->records[$collectionId] ?? [] as $oid => $record) {
-			$tuple = $record->scalarTuple($fields);
+			$tuple = $record->getScalarTuple($fields);
 			if ($tuple === null) {
 				continue;
 			}
@@ -670,7 +721,7 @@ final class RecordStore implements RecordIndexInterface
 		$collectionId = $this->collectionId($col);
 		$oid = spl_object_id($record);
 		if ($uniqueEntries === null) {
-			$uniqueEntries = self::uniqueEntries($col, $record->fields());
+			$uniqueEntries = self::uniqueEntries($col, $record->getFields());
 			$this->validateUniqueEntries($record, $uniqueEntries);
 		}
 		// A changed tuple keeps its place in the collection. Rebuilds visit records in that same order.
@@ -688,7 +739,7 @@ final class RecordStore implements RecordIndexInterface
 
 		$secondaryEntries = [];
 		foreach ($this->declaredIndexes[$collectionId] as $spec => $idxCols) {
-			$tuple = $record->scalarTuple($idxCols);
+			$tuple = $record->getScalarTuple($idxCols);
 			if ($tuple === null) {
 				continue;
 			}

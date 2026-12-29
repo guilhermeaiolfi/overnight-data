@@ -71,7 +71,7 @@ final class RecordPublication
 		private readonly Attempt $attempt,
 		private readonly StorageValues $storage,
 	) {
-		$this->memory = $attempt->records();
+		$this->memory = $attempt->recordStore;
 	}
 
 	/** @return array<int, array<string, mixed>> */
@@ -86,7 +86,7 @@ final class RecordPublication
 		$collection = $provisional->collection;
 		$key = $collection->hasPrimaryKey() ? $collection->getPrimaryKey() : [];
 		$tuple = $key === [] ? null : KeyTuple::extract($key, $values);
-		$known = $tuple === null ? null : $this->memory?->findUnique($collection, $key, $tuple);
+		$known = $tuple === null ? null : $this->memory?->collection($collection)->where(array_combine($key, $tuple))->first();
 		if ($known !== null && $this->stillOccupies($known, $key, $tuple)) {
 			// Commands may still reference the provisional record until publication.
 			$this->workingValues[spl_object_id($provisional)] = $values;
@@ -108,7 +108,7 @@ final class RecordPublication
 				if ($tuple === null) {
 					continue;
 				}
-				$existing = $this->memory->findUnique($collection, $key, $tuple);
+				$existing = $this->memory->collection($collection)->where(array_combine($key, $tuple))->first();
 				if ($existing !== null && $existing !== $record && $this->stillOccupies($existing, $key, $tuple)) {
 					throw new RuntimeException(
 						"Identity collision on '{$collection->getName()}': inserted key already exists in RecordStore for another Record.",
@@ -145,7 +145,7 @@ final class RecordPublication
 	public function stageUpdate(Record $record, array $values): void
 	{
 		$id = spl_object_id($record);
-		$this->workingValues[$id] = array_replace($this->workingValues[$id] ?? $record->fields(), $values);
+		$this->workingValues[$id] = array_replace($this->workingValues[$id] ?? $record->getFields(), $values);
 		$this->effects[] = ['type' => 'ingest', 'record' => $record, 'values' => $values];
 	}
 
@@ -238,7 +238,7 @@ final class RecordPublication
 
 		$byKey = [];
 		foreach ($candidates as $record) {
-			$tuple = KeyTuple::extract($key, $this->workingValues[spl_object_id($record)] ?? $record->fields());
+			$tuple = KeyTuple::extract($key, $this->workingValues[spl_object_id($record)] ?? $record->getFields());
 			if ($tuple === null) {
 				$this->stageRemoval($record, 'evict');
 
@@ -277,7 +277,7 @@ final class RecordPublication
 		if ($this->memory === null) {
 			return;
 		}
-		foreach ($this->memory->indexedFieldsOf($collection) as $indexedFields) {
+		foreach ($this->memory->getIndexedFields($collection) as $indexedFields) {
 			if (array_intersect($indexedFields, $updatedFields) !== []) {
 				$this->effects[] = ['type' => 'invalidate_collection', 'col' => $collection];
 
@@ -473,7 +473,7 @@ final class RecordPublication
 			return $resolved;
 		}
 
-		$field = $reference->fieldName();
+		$field = $reference->getFieldName();
 
 		throw new RuntimeException("Unresolved ValueRef '{$reference->record->collection->getName()}.{$field}'.");
 	}
@@ -483,7 +483,7 @@ final class RecordPublication
 	 */
 	public function resolvedIdentity(Record $record): ?array
 	{
-		$pk = $record->key()?->getValues();
+		$pk = $record->getKey()?->getValues();
 		if ($pk !== null) {
 			return $pk;
 		}
@@ -514,7 +514,7 @@ final class RecordPublication
 	public function resolveKey(Record $record): Key
 	{
 		$oid = spl_object_id($record);
-		$source = $this->workingValues[$oid] ?? $record->fields();
+		$source = $this->workingValues[$oid] ?? $record->getFields();
 		$pkCols = $record->collection->hasPrimaryKey() ? $record->collection->getPrimaryKey() : [];
 		if ($pkCols === []) {
 			throw new RuntimeException("Record '{$record->collection->getName()}' has no primary key defined.");
@@ -577,8 +577,8 @@ final class RecordPublication
 	private function collectCandidates(RecordStore $memory, CollectionInterface $col, ?array $slice): array
 	{
 		$memoryRecords = $slice === null
-			? $memory->recordsOf($col)
-			: $memory->findBy($col, $slice[0], $slice[1]);
+			? $memory->collection($col)->getAll()
+			: $memory->collection($col)->where(array_combine($slice[0], $slice[1]))->getAll();
 		$candidates = [];
 		foreach ($memoryRecords as $record) {
 			$candidates[spl_object_id($record)] = $record;
@@ -678,7 +678,7 @@ final class RecordPublication
 		$uniqueKeys = $requiredKey === [] ? $col->getUniqueKeys() : [$requiredKey];
 
 		foreach ($candidates as $rec) {
-			$fields = $this->workingValues[spl_object_id($rec)] ?? $rec->fields();
+			$fields = $this->workingValues[spl_object_id($rec)] ?? $rec->getFields();
 			foreach ($uniqueKeys as $keyCols) {
 				if (array_intersect($keyCols, $updatedFields) !== []) {
 					continue;

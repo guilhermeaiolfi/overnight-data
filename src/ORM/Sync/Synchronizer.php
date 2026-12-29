@@ -140,7 +140,7 @@ final class Synchronizer
 		?SyncObservationSnapshot $observations = null,
 	): array {
 		$this->activeSession = $session;
-		$this->activeRecords = $session?->records() ?? $this->records;
+		$this->activeRecords = $session?->recordStore ?? $this->records;
 		$observations ??= new SyncObservationSnapshot();
 		$this->activeObservations = $observations;
 		$this->discoveredByOid = [];
@@ -341,7 +341,7 @@ final class Synchronizer
 				continue;
 			}
 			$this->activeSession ??= $item->ownerSession();
-			$this->activeRecords ??= $item->ownerSession()->records();
+			$this->activeRecords ??= $item->ownerSession()->recordStore;
 
 			$explicitDto = $item->explicitTrackedDto();
 			if ($explicitDto !== null) {
@@ -395,7 +395,7 @@ final class Synchronizer
 	): array {
 		$rootCollection = $rootRecord->collection;
 		$confirmedRoot = $includeRelations && $this->uniqueSpecsFor($rootCollection) !== []
-			? $rootRecord->fields()
+			? $rootRecord->getFields()
 			: null;
 		$observedRoot = $confirmedRoot;
 		// Compartilha o array de baseline enquanto os valores observados coincidirem.
@@ -585,7 +585,7 @@ final class Synchronizer
 		if ($item->hasRecord() && $this->uniqueSpecsFor($item->targetCollection()) !== []) {
 			$rootValues = $item->rootScalarValues($this->reader);
 			$record = $item->internalRecord();
-			$this->indexLocalUniqueKeys($record->collection, array_replace($record->fields(), $rootValues));
+			$this->indexLocalUniqueKeys($record->collection, array_replace($record->getFields(), $rootValues));
 		}
 		$item->applyToSync($this, $this->reader, $rootValues);
 		$attachment = $item->createdDtoAttachment();
@@ -934,9 +934,9 @@ final class Synchronizer
 			}
 			// Objects from another projection may already represent an existing link.
 			$link ??= $owner->collection->getRelation($relation)->getRelationPath()->resolveStep(0);
-			$keys ??= $owner->scalarTuple($link->keys->getLeftFields());
+			$keys ??= $owner->getScalarTuple($link->keys->getLeftFields());
 			if ($occurrence->isDeleted() || $occurrence->collection !== $link->target || $keys === null
-				|| $keys !== $occurrence->scalarTuple($link->keys->getRightFields())) {
+				|| $keys !== $occurrence->getScalarTuple($link->keys->getRightFields())) {
 				throw new RuntimeException('Membership does not match the relation endpoints.');
 			}
 			$handled[spl_object_id($tracked->rootRecord())] = true;
@@ -1052,7 +1052,7 @@ final class Synchronizer
 			}
 
 			if ($item instanceof EntityRef) {
-				if ($this->activeRecords !== null && $item->ownerSession()->records() !== $this->activeRecords) {
+				if ($this->activeRecords !== null && $item->ownerSession()->recordStore !== $this->activeRecords) {
 					throw new InvalidArgumentException('EntityRef in relation property belongs to a different Session.');
 				}
 				$rec = $item->internalRecord();
@@ -1063,7 +1063,7 @@ final class Synchronizer
 			}
 
 			if ($item instanceof WriteIntent) {
-				if ($this->activeRecords !== null && $item->ownerSession()->records() !== $this->activeRecords) {
+				if ($this->activeRecords !== null && $item->ownerSession()->recordStore !== $this->activeRecords) {
 					throw new InvalidArgumentException('WriteIntent in relation property belongs to a different Session.');
 				}
 				$rec = $item->internalRecord();
@@ -1264,7 +1264,7 @@ final class Synchronizer
 
 			$spec = KeyTuple::encodeSpec($columns);
 			$encoded = KeyTuple::encode($tuple);
-			$record = $this->activeRecords?->findUnique($collection, $columns, $tuple);
+			$record = $this->activeRecords?->collection($collection)->where(array_combine($columns, $tuple))->first();
 			$previous = $this->knownUniqueKeys[$name][$spec][$encoded] ?? null;
 			if ($previous === true || ($discovered && ($previous === false || $record !== null))) {
 				throw new RuntimeException(sprintf(
@@ -1424,7 +1424,7 @@ final class Synchronizer
 			return;
 		}
 
-		$confirmedPk = $record->key()->getValues();
+		$confirmedPk = $record->getKey()->getValues();
 		if (($confirmedPk[$column] ?? null) !== $value) {
 			throw new LogicException(sprintf(
 				"Cannot modify primary key column '%s.%s' on an existing Record.",

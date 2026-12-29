@@ -176,7 +176,7 @@ final class WritableQueryExportTest extends TestCase
 
 		self::assertNull($query->to(stdClass::class)->writable($session)->fetchOne());
 		self::assertSame($session, $query->getWritableSession());
-		self::assertSame([], $session->records()->recordsOf($query->getCollection()));
+		self::assertSame([], $session->recordStore->collection($query->getCollection())->getAll());
 	}
 
 	public function testCopyPreservesMutableAndSessionState(): void

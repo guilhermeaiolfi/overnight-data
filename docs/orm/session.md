@@ -37,7 +37,7 @@ Queries, write intents, generated keys and confirmed records use the same `ON\Da
 $key = $images->getKey(['imageId' => 16, 'newsId' => 9]);
 $key->getValues();       // ['newsId' => 9, 'imageId' => 16]
 $reference = $session->identify($images, $key);
-$record = $session->records()->find($key);
+$record = $session->recordStore->find($key);
 ~~~
 
 Records use definition fields, including renamed keys. With `field('itemId', 'int')->column('id')`, `$session->load($items, ['itemId' => 7])` produces a record whose `get('itemId')` returns 7. Direct store calls such as `ingest()`, `findBy()` and `markCoverage()` use `itemId`. ORM commands, hooks, authorization and outcome rows all use logical fields. SQL expressions and database commands use physical columns. Wildcard results expose only declared fields.

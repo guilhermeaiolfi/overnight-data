@@ -446,7 +446,7 @@ final class Command
 		}
 
 		if ($this->kind === ChangeOperation::Update && $this->target instanceof Record && $this->target->hasKey()) {
-			$confirmedPk = $this->target->key()->getValues();
+			$confirmedPk = $this->target->getKey()->getValues();
 			foreach ($this->target->collection->getPrimaryKey() as $pkCol) {
 				if ($this->values->has($pkCol)) {
 					$val = $this->values->get($pkCol);

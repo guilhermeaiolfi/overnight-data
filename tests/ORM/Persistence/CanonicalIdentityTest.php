@@ -36,7 +36,7 @@ final class CanonicalIdentityTest extends TestCase
 		$session = new Session(Database::sqliteMemory());
 		$logical = $images->getKey(['imageId' => 16, 'newsId' => 9]);
 		$record = $session->load($images, ['imageId' => 16, 'newsId' => 9]);
-		$key = $record->key();
+		$key = $record->getKey();
 		self::assertTrue($logical->equals($key));
 		self::assertSame($logical->getHash(), $key->getHash());
 		self::assertSame(['newsId' => 9, 'imageId' => 16], $key->getValues());
@@ -70,12 +70,12 @@ final class CanonicalIdentityTest extends TestCase
 		$other = clone $dto;
 		$session->adopt($other, $session->defaultSchemaFor($items), $items->getKey(7));
 		self::assertSame($row, $session->representations->recordOf($other));
-		self::assertSame(['itemId' => 7, 'id' => 'A'], $row->fields());
-		self::assertSame(['itemId' => 7], $row->primaryKeyMap());
-		self::assertSame('itemId', $row->ref('itemId')->fieldName());
+		self::assertSame(['itemId' => 7, 'id' => 'A'], $row->getFields());
+		self::assertSame(['itemId' => 7], $row->getKey()?->getValues());
+		self::assertSame('itemId', $row->ref('itemId')->getFieldName());
 		self::assertSame('A', $row->get('id'));
-		self::assertSame($row, $session->records()->findUnique($items, ['id'], ['A']));
-		self::assertSame($row, $session->records()->find($items->getKey(7)));
+		self::assertSame($row, $session->recordStore->collection($items)->where(array_combine(['id'], ['A']))->first());
+		self::assertSame($row, $session->recordStore->find($items->getKey(7)));
 		self::assertFalse($row->has('external_code'));
 		$session->update($dto);
 		self::assertTrue($session->flush());
@@ -155,7 +155,7 @@ final class CanonicalIdentityTest extends TestCase
 		self::assertSame('original', $a->get('caption'));
 		self::assertSame($a, $store->find($first->getKey([9, 16])));
 		self::assertSame($b, $store->find($second->getKey([9, 16])));
-		self::assertTrue($a->key()->equals($b->key()));
+		self::assertTrue($a->getKey()->equals($b->getKey()));
 		self::assertNotSame($a, $store->ingest($first, ['newsId' => 9, 'imageId' => '16']));
 	}
 

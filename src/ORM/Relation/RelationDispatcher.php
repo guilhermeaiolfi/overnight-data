@@ -35,7 +35,7 @@ final class RelationDispatcher
 		return $memory->atomic(static fn () => $query->fetchRelationByKey(
 			$relation->getName(),
 			$ownerKeyValues,
-			$owner?->key(),
+			$owner?->getKey(),
 			$memory,
 		));
 	}

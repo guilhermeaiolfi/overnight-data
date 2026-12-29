@@ -293,7 +293,7 @@ final class CommandExecutor
 		$this->assertAgreements($col, $resolvedValues, $cmd->agreements());
 
 		$record = $cmd->record();
-		$identity = $updateIdentity ?? $record?->key()?->getValues() ?? [];
+		$identity = $updateIdentity ?? $record?->getKey()?->getValues() ?? [];
 		foreach ($identity as $pkCol => $pkVal) {
 			if (array_key_exists($pkCol, $resolvedValues) && $resolvedValues[$pkCol] !== $pkVal) {
 				throw new LogicException(sprintf(
@@ -601,7 +601,7 @@ final class CommandExecutor
 			if ($expr instanceof LiteralExpr && $expr->value instanceof ValueRef) {
 				$ref = $expr->value;
 				$collection = $ref->record->collection;
-				$column = $ref->fieldName();
+				$column = $ref->getFieldName();
 				$value = $this->publication->readReference($ref);
 
 				return new LiteralExpr(array_values($this->storage->encode($collection, [$column => $value]))[0]);

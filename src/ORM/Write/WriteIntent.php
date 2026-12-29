@@ -122,7 +122,7 @@ final class WriteIntent
 
 		if ($this->operation === ChangeOperation::Update) {
 			try {
-				$record = $this->session->records()->identify($key);
+				$record = $this->session->recordStore->identify($key);
 			} catch (Throwable $e) {
 				$this->invalidate();
 
@@ -205,7 +205,7 @@ final class WriteIntent
 
 	public function key(): Key
 	{
-		return $this->internalRecord()->key();
+		return $this->internalRecord()->getKey();
 	}
 
 	/** @internal */
@@ -429,7 +429,7 @@ final class WriteIntent
 					}
 				}
 				if ($relValues !== []) {
-					$relRec = $this->session->records()->find($relKey)
+					$relRec = $this->session->recordStore->find($relKey)
 						?? $sync->reference($relKey);
 					foreach ($relValues as $col => $val) {
 						$sync->applyScalar(

@@ -11,8 +11,6 @@ use function implode;
 use InvalidArgumentException;
 use function is_array;
 use function is_object;
-use function json_encode;
-use const JSON_THROW_ON_ERROR;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Key;
 use ON\Data\Mapper\ConversionGateway;
@@ -264,13 +262,17 @@ final readonly class RepresentationAttacher
 		if ($existing !== null) {
 			$root = $schema->getSource($schema->getRepresentedPath());
 			if ($root !== null) {
+				$collection = ($this->bindCollection)($root->getCollection());
 				$identity = $this->adoptedRootKey($root, $properties, $explicitRootKey);
-				if ($existing->rootRecord()->hasKey() && $existing->rootRecord()->key()->getValues() !== $identity) {
+				$candidateKey = $collection->getKeyFromRecord($identity);
+				$existingRoot = $existing->rootRecord();
+				if ($existingRoot->collection !== $collection
+					|| ($existingRoot->hasKey() && ! $existingRoot->getKey()->equals($candidateKey))) {
 					throw new InvalidArgumentException(sprintf(
 						"Cannot re-adopt '%s' with conflicting identity %s (already tracked as %s).",
-						$schema->getCollectionName(),
-						json_encode($identity, JSON_THROW_ON_ERROR),
-						json_encode($existing->rootRecord()->key()->getValues(), JSON_THROW_ON_ERROR),
+						$collection->getName(),
+						$candidateKey->getDebugString(),
+						$existingRoot->getKey()?->getDebugString() ?? $existingRoot->collection->getName(),
 					));
 				}
 			}

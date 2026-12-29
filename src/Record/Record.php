@@ -64,7 +64,7 @@ final class Record
 		}
 	}
 
-	public function key(): ?Key
+	public function getKey(): ?Key
 	{
 		return $this->state->key;
 	}
@@ -72,12 +72,6 @@ final class Record
 	public function hasKey(): bool
 	{
 		return $this->state->key !== null;
-	}
-
-	/** @return array<string, int|string>|null */
-	public function primaryKeyMap(): ?array
-	{
-		return $this->state->key?->getValues();
 	}
 
 	/** Produz ValueRef para um campo deste registro (PK simples gera ValueRef::keyOf). */
@@ -118,13 +112,13 @@ final class Record
 	}
 
 	/** @return array<string, mixed> */
-	public function fields(): array
+	public function getFields(): array
 	{
 		return $this->state->fields;
 	}
 
 	/** @internal */
-	public function sharedState(): SharedState
+	public function getSharedState(): SharedState
 	{
 		return $this->state;
 	}
@@ -152,7 +146,7 @@ final class Record
 	 * @param list<string> $fields
 	 * @return list<int|string>|null
 	 */
-	public function scalarTuple(array $fields): ?array
+	public function getScalarTuple(array $fields): ?array
 	{
 		return KeyTuple::extract($fields, $this->state->fields);
 	}

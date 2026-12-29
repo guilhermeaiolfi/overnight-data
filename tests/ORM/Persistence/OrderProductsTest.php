@@ -70,7 +70,7 @@ final class OrderProductsTest extends TestCase
 		} catch (RuntimeException $error) {
 			self::assertStringContainsString('products', $error->getMessage());
 		}
-		self::assertSame([], $session->records()->recordsOf($orders->getCollection()));
+		self::assertSame([], $session->recordStore->collection($orders->getCollection())->getAll());
 	}
 
 	#[TestWith([false])]
@@ -106,7 +106,7 @@ final class OrderProductsTest extends TestCase
 		try {
 			$orders->to(InvalidEmptyOrder::class)->writable($session)->fetchOne(1);
 		} finally {
-			self::assertSame([], $session->records()->recordsOf($orders->getCollection()));
+			self::assertSame([], $session->recordStore->collection($orders->getCollection())->getAll());
 		}
 	}
 
@@ -157,7 +157,7 @@ final class OrderProductsTest extends TestCase
 		try {
 			$session->load($orders->getCollection(), ['id' => 1], (object) ['id' => 1], $orders->getRepresentationSchema());
 		} finally {
-			self::assertSame([], $session->records()->recordsOf($orders->getCollection()));
+			self::assertSame([], $session->recordStore->collection($orders->getCollection())->getAll());
 		}
 	}
 
@@ -234,7 +234,7 @@ final class OrderProductsTest extends TestCase
 		self::assertNotSame($tracker->trackedOf($a)->occurrence, $tracker->trackedOf($b)->occurrence);
 		$registry = $orders->getCollection()->getRegistry();
 		foreach (['orders' => 2, 'products' => 1, 'manufacturers' => 1, 'order_items' => 3] as $name => $count) {
-			self::assertCount($count, $session->records()->recordsOf($registry->getCollection($name)));
+			self::assertCount($count, $session->recordStore->collection($registry->getCollection($name))->getAll());
 		}
 	}
 
@@ -269,7 +269,7 @@ final class OrderProductsTest extends TestCase
 		$session->adopt($order, $schema);
 
 		$items = $schema->getRelation('products')->getOccurrenceSource()->getCollection();
-		self::assertSame([], $session->records()->recordsOf($items));
+		self::assertSame([], $session->recordStore->collection($items)->getAll());
 		self::assertSame('products', $session->representations->recordOf($product)->collection->getName());
 	}
 
@@ -599,7 +599,7 @@ final class OrderProductsTest extends TestCase
 		$order = $orders->to(stdClass::class)->writable($session)->fetchOne(1);
 		$state = $session->representations->trackedOf($order);
 		$relation = $state->schema->getRelation('products');
-		$store = $session->records();
+		$store = $session->recordStore;
 		$items = $store->follow($state->rootRecord(), $relation->getSourceLinks()[0]->resolveSchema())['members'];
 		self::assertCount(2, $items);
 		$rows = [];
@@ -629,11 +629,11 @@ final class OrderProductsTest extends TestCase
 		$members = $session->loadRelation($orders->getRelation('products'), [1]);
 		self::assertCount(1, $members);
 		self::assertSame('Keyboard', $members[0]->get('name'));
-		self::assertSame([], $session->records()->recordsOf($orders));
-		self::assertCount($keyed ? 2 : 0, $session->records()->recordsOf($items));
+		self::assertSame([], $session->recordStore->collection($orders)->getAll());
+		self::assertCount($keyed ? 2 : 0, $session->recordStore->collection($items)->getAll());
 		self::assertSame(
 			$keyed ? RelationCoverage::Full : RelationCoverage::Unknown,
-			$session->records()->coverage($items, ['orderId'], [1]),
+			$session->recordStore->collection($items)->where(array_combine(['orderId'], [1]))->getCoverage(),
 		);
 
 		$query->products->select('name');

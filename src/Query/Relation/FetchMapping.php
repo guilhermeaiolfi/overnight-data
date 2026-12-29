@@ -358,7 +358,7 @@ final class FetchMapping
 	/** @param Record|array<string, mixed> $source */
 	private static function readField(Record|array $source, string $field, mixed &$value): bool
 	{
-		$fields = $source instanceof Record ? $source->fields() : $source;
+		$fields = $source instanceof Record ? $source->getFields() : $source;
 		if (! array_key_exists($field, $fields)) {
 			return false;
 		}

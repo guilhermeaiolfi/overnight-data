@@ -309,7 +309,7 @@ final class AttemptUpsertInsertTest extends TestCase
 		$tagsCol = $registry->getCollection('tags');
 		$pivotCol = $registry->getCollection('person_tag');
 
-		$session->records()->ingest($pivotCol, ['person_code' => 'old', 'tag_id' => 1, 'note' => 'before']);
+		$session->recordStore->ingest($pivotCol, ['person_code' => 'old', 'tag_id' => 1, 'note' => 'before']);
 		$person = $session->query($peopleCol)->to(stdClass::class)->writable($session)->fetchOne(1);
 		self::assertInstanceOf(stdClass::class, $person);
 
@@ -325,7 +325,7 @@ final class AttemptUpsertInsertTest extends TestCase
 				return;
 			}
 			$scheduled = true;
-			$personRecord = $session->records()->find($peopleCol->getKey(1));
+			$personRecord = $session->recordStore->find($peopleCol->getKey(1));
 			$tag2Record = $session->identify($tagsCol, 2)->internalRecord();
 			if ($personRecord !== null) {
 				$cs = ChangeSet::relational($personRecord);

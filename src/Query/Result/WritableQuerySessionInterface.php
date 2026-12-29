@@ -15,7 +15,7 @@ use WeakMap;
  */
 interface WritableQuerySessionInterface
 {
-	public function records(): RecordStore;
+	public function getRecordStore(): RecordStore;
 
 	/**
 	 * Prepare a query for writable export before rows are fetched.
@@ -26,7 +26,7 @@ interface WritableQuerySessionInterface
 
 	/**
 	 * Attach mapped objects directly from contextual selections already bound on
-	 * canonical records in {@see records()} during a managed session read.
+	 * canonical records in {@see getRecordStore()} during a managed session read.
 	 *
 	 * @param list<object> $objects
 	 * @param WeakMap<object, array{Record, object}> $bindings Mapped object => [starting Record, execution context].

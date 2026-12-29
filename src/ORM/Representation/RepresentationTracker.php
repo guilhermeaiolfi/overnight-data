@@ -6,6 +6,7 @@ namespace ON\Data\ORM\Representation;
 
 use function array_values;
 use function is_object;
+use LogicException;
 use ON\Data\ORM\Sync\SyncObservationInterface;
 use ON\Data\Query\Result\ResultContext;
 use ON\Data\Record\Record;
@@ -13,6 +14,7 @@ use ON\Data\Record\RecordStore;
 use ON\Data\Record\RelationCoverage;
 use ON\Data\Schema\RepresentationSchema;
 use function spl_object_id;
+use function sprintf;
 use WeakMap;
 
 /**
@@ -50,12 +52,16 @@ final class RepresentationTracker
 		array $computed = [],
 	): TrackedRepresentation {
 		$tracked = new TrackedRepresentation($schema, $sources, $properties);
-		if (($state = $this->activeSavepoint()) !== null && ! isset($state[$dto])) {
-			$state[$dto] = ['prev' => $this->representations[$dto] ?? false];
-		}
 		$previous = $this->representations[$dto] ?? null;
 		if ($previous !== null && $previous->rootRecord() !== $tracked->rootRecord()) {
-			$this->store?->bind($previous->rootRecord(), $dto, null);
+			throw new LogicException(sprintf(
+				"A tracked object cannot be reassigned from '%s' to '%s'.",
+				$previous->rootRecord()->getKey()?->getDebugString() ?? $previous->rootRecord()->collection->getName(),
+				$tracked->rootRecord()->getKey()?->getDebugString() ?? $tracked->rootRecord()->collection->getName(),
+			));
+		}
+		if (($state = $this->activeSavepoint()) !== null && ! isset($state[$dto])) {
+			$state[$dto] = ['prev' => $previous ?? false];
 		}
 		$this->installAttachment($dto, $tracked);
 		$this->store?->bind($tracked->rootRecord(), $dto, new ResultContext(

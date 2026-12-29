@@ -33,14 +33,14 @@ final class SharedStateRollbackTest extends TestCase
 		$store = new RecordStore();
 		$existing = $store->ingest($items, ['code' => 'a', 'price' => 100]);
 		$refPrice = $existing->ref('price');
-		$initialState = $existing->sharedState();
+		$initialState = $existing->getSharedState();
 
 		self::assertFalse($existing->hasKey());
 		self::assertFalse($existing->isDeleted());
 
 		// No-op re-ingest preserves the exact SharedState instance without reallocating.
 		$store->ingest($items, ['code' => 'a', 'price' => 100]);
-		self::assertSame($initialState, $existing->sharedState());
+		self::assertSame($initialState, $existing->getSharedState());
 
 		$newlyCreated = null;
 
@@ -49,7 +49,7 @@ final class SharedStateRollbackTest extends TestCase
 				$store->ingest($items, ['code' => 'a', 'id' => 1, 'price' => 200]);
 				self::assertTrue($existing->hasKey());
 				self::assertSame(1, $existing->get('id'));
-				self::assertNotSame($initialState, $existing->sharedState());
+				self::assertNotSame($initialState, $existing->getSharedState());
 
 				$store->ingest($items, ['id' => 1, 'price' => 300]);
 				$newlyCreated = $store->ingest($items, ['id' => 2, 'code' => 'b', 'price' => 50]);
@@ -67,23 +67,23 @@ final class SharedStateRollbackTest extends TestCase
 		}
 
 		// Reinstalls the original immutable SharedState by reference on the same Record identity.
-		self::assertSame($initialState, $existing->sharedState());
+		self::assertSame($initialState, $existing->getSharedState());
 		self::assertFalse($existing->isDeleted());
 		self::assertFalse($existing->hasKey());
-		self::assertNull($existing->key());
-		self::assertNull($existing->primaryKeyMap());
+		self::assertNull($existing->getKey());
+		self::assertNull($existing->getKey()?->getValues());
 		self::assertFalse($existing->has('id'));
-		self::assertSame(100, $refPrice->record->get($refPrice->fieldName()));
-		self::assertSame($existing, $store->findUnique($items, ['code'], ['a']));
+		self::assertSame(100, $refPrice->record->get($refPrice->getFieldName()));
+		self::assertSame($existing, $store->collection($items)->where(array_combine(['code'], ['a']))->first());
 		self::assertNull($store->find($items->getKey(1)));
 
 		// Newly created record is restored to empty SharedState and removed from store.
 		self::assertNotNull($newlyCreated);
-		self::assertSame(SharedState::empty(), $newlyCreated->sharedState());
+		self::assertSame(SharedState::empty(), $newlyCreated->getSharedState());
 		self::assertFalse($newlyCreated->hasKey());
-		self::assertSame([], $newlyCreated->fields());
+		self::assertSame([], $newlyCreated->getFields());
 		self::assertNull($store->find($items->getKey(2)));
-		self::assertSame([$existing], $store->recordsOf($items));
+		self::assertSame([$existing], $store->collection($items)->getAll());
 	}
 
 	public function testCompositeKeyCompletionAndRollbackRestoresPartialState(): void
@@ -99,7 +99,7 @@ final class SharedStateRollbackTest extends TestCase
 
 		$store = new RecordStore();
 		$partial = $store->ingest($links, ['tenantId' => 5, 'token' => 't1']);
-		$before = $partial->sharedState();
+		$before = $partial->getSharedState();
 		self::assertFalse($partial->hasKey());
 
 		try {
@@ -107,7 +107,7 @@ final class SharedStateRollbackTest extends TestCase
 				$identified = $store->ingest($links, ['token' => 't1', 'itemId' => 42]);
 				self::assertSame($partial, $identified);
 				self::assertTrue($partial->hasKey());
-				self::assertSame(['tenantId' => 5, 'itemId' => 42], $partial->primaryKeyMap());
+				self::assertSame(['tenantId' => 5, 'itemId' => 42], $partial->getKey()?->getValues());
 				self::assertSame(42, $partial->get('itemId'));
 
 				throw new RuntimeException('abort composite');
@@ -117,7 +117,7 @@ final class SharedStateRollbackTest extends TestCase
 			self::assertSame('abort composite', $error->getMessage());
 		}
 
-		self::assertSame($before, $partial->sharedState());
+		self::assertSame($before, $partial->getSharedState());
 		self::assertFalse($partial->hasKey());
 		self::assertFalse($partial->has('itemId'));
 		self::assertSame(5, $partial->get('tenantId'));

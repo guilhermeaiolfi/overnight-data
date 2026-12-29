@@ -154,15 +154,10 @@ final class Attempt
 	/** @param ?Closure(CollectionInterface): CollectionInterface $bindCollection */
 	public function __construct(
 		private readonly DateTimeImmutable $now,
-		private readonly ?RecordStore $records = null,
+		public readonly ?RecordStore $recordStore = null,
 		private readonly ?SessionAccess $access = null,
 		private readonly ?Closure $bindCollection = null,
 	) {
-	}
-
-	public function records(): ?RecordStore
-	{
-		return $this->records;
 	}
 
 	/**
@@ -261,7 +256,7 @@ final class Attempt
 				continue;
 			}
 			$existing = $this->findProvisionalInsert($collection, $uk, $tuple)
-				?? $this->records()?->findUnique($collection, $uk, $tuple);
+				?? $this->recordStore?->collection($collection)->where(array_combine($uk, $tuple))->first();
 			if ($existing === null) {
 				continue;
 			}
@@ -632,7 +627,7 @@ final class Attempt
 			}
 		}
 
-		$memory = $this->records() ?? new RecordStore();
+		$memory = $this->recordStore ?? new RecordStore();
 
 		$replacements = [];
 		foreach (['unlink', 'link', 'replace'] as $phase) {
@@ -756,7 +751,7 @@ final class Attempt
 	public function provisionalKey(Record $record): ?Key
 	{
 		if ($record->hasKey()) {
-			return $record->key();
+			return $record->getKey();
 		}
 
 		$pkCols = $record->collection->hasPrimaryKey() ? $record->collection->getPrimaryKey() : [];
@@ -849,7 +844,7 @@ final class Attempt
 			}
 			$v = $values[$c];
 			if ($v instanceof ValueRef) {
-				$field = $v->fieldName();
+				$field = $v->getFieldName();
 				$found = false;
 				$provisional = $this->provisionalField($v->record, $field, $found);
 				$v = $found ? $provisional : ($v->record->has($field) ? $v->record->get($field) : null);
@@ -901,7 +896,7 @@ final class Attempt
 		if (! $value instanceof ValueRef) {
 			return $value;
 		}
-		$field = $value->fieldName();
+		$field = $value->getFieldName();
 		if ($value->record->has($field)) {
 			return $value->record->get($field);
 		}

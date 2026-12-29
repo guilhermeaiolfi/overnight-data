@@ -431,7 +431,7 @@ For set-valued writes with a separate pivot ID, declare a unique key over the pa
 
 ## Reporting which related rows were loaded
 
-The session store ingests each authorized row supplied to `put()` or `putRow()` immediately. A loader is responsible for access checks and for choosing the data to confirm. An unrelated row can warm the store without joining the selection. Use `$load->extract($row)` for the logical fields in one input row. `$record->fields()` includes values from earlier loads.
+The session store ingests each authorized row supplied to `put()` or `putRow()` immediately. A loader is responsible for access checks and for choosing the data to confirm. An unrelated row can warm the store without joining the selection. Use `$load->extract($row)` for the logical fields in one input row. `$record->getFields()` includes values from earlier loads.
 
 Call `$load->observeSlices($coverage)` when the loader knows the coverage of the underlying key slices. After all batches, the runtime reconciles each owner tuple with the matched members of that branch. A full empty slice records an observed absence. A partial slice preserves earlier complete knowledge. M2M links have their own records, with both references separate from target identity.
 

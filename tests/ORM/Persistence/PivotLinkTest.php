@@ -98,8 +98,8 @@ final class PivotLinkTest extends TestCase
 		$session->relation($session->identify($posts, 1), 'tags')->attach(2);
 		self::assertTrue($session->flush());
 		$read = new Session($db, $registry);
-		self::assertSame(2, $read->loadRelation($relation, [1])[0]->key()->getValue());
-		self::assertSame(1, $read->records()->countCollection($pivot));
+		self::assertSame(2, $read->loadRelation($relation, [1])[0]->getKey()->getValue());
+		self::assertSame(1, $read->recordStore->collection($pivot)->count());
 	}
 
 	public function testGeneratedCompositeSelfLinksReuseExactEndpointInReverse(): void
@@ -162,8 +162,8 @@ final class PivotLinkTest extends TestCase
 		self::assertSame($tags, $entry->getRelatedSchema()->getCollection());
 		$post = $query->to(stdClass::class)->writable($session)->fetchOne(1);
 		self::assertSame(['name' => 'target'], (array) $post->tags[0]);
-		self::assertSame(1, $session->records()->countCollection($tags));
-		self::assertSame(1, $session->records()->countCollection($pivot));
+		self::assertSame(1, $session->recordStore->collection($tags)->count());
+		self::assertSame(1, $session->recordStore->collection($pivot)->count());
 		$post->tags[0]->name = 'changed';
 		self::assertTrue($session->flush());
 		self::assertSame(['changed', 'unselected'], array_column($db->fetchAll('SELECT name FROM tags ORDER BY id'), 'name'));
@@ -202,8 +202,8 @@ final class PivotLinkTest extends TestCase
 		$session->relation($owner, 'following')->replace([2, 3]);
 		$session->create(['follower' => 1, 'followed' => 1, 'note' => 'later'], $links);
 		self::assertTrue($session->flush());
-		self::assertSame($known, $session->records()->find($links->getKey(11)));
-		self::assertSame('keep', $known->fields()['note']);
+		self::assertSame($known, $session->recordStore->find($links->getKey(11)));
+		self::assertSame('keep', $known->getFields()['note']);
 		self::assertSame([
 			['follower_id' => 1, 'followed_id' => 2, 'note' => 'keep'],
 			['follower_id' => 2, 'followed_id' => 1, 'note' => 'reverse'],
@@ -214,10 +214,10 @@ final class PivotLinkTest extends TestCase
 		$read = new Session($db, $registry);
 		$followers = $read->loadRelation($users->getRelation('followers'), [2]);
 		self::assertCount(1, $followers);
-		self::assertSame(1, $followers[0]->key()->getValue());
+		self::assertSame(1, $followers[0]->getKey()->getValue());
 		$navigation = $read->navigate($users->getRelation('followers'), $read->identify($users, 2)->internalRecord());
 		self::assertSame($followers, $navigation['members']);
-		self::assertNotNull($read->records()->find($registry->getCollection('follows')->getKey(11)));
+		self::assertNotNull($read->recordStore->find($registry->getCollection('follows')->getKey(11)));
 	}
 }
 

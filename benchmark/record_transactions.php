@@ -52,11 +52,11 @@ foreach ([[0, 1000], [1000, 1000], [1000, 10], [10000, 10]] as [$size, $writes])
 	$variants = $writes === 10 ? ['atomic', 'abort'] : ['direct', 'atomic', 'abort'];
 	measure("store $size + $writes", $variants, static function (string $mode) use ($items, $size, $writes): array {
 		$store = new RecordStore();
-		$store->findBy($items, ['owner'], [1]);
+		$store->collection($items)->where('owner', 1)->getAll();
 		for ($id = 1; $id <= $size; ++$id) {
 			$store->ingest($items, ['id' => $id, 'owner' => 1, 'price' => 0]);
 		}
-		$first = $store->findBy($items, ['owner'], [1])[0] ?? null;
+		$first = $store->collection($items)->where('owner', 1)->first();
 		$input = [];
 		for ($id = 1; $id <= $writes; ++$id) {
 			$input[] = ['id' => $id, 'owner' => 2, 'price' => 1];
@@ -80,11 +80,11 @@ foreach ([[0, 1000], [1000, 1000], [1000, 10], [10000, 10]] as [$size, $writes])
 		$elapsed = (hrtime(true) - $start) / 1e6;
 		$peak = memory_get_peak_usage() - $base;
 		$applied = $mode === 'abort' ? 0 : $writes;
-		checkResult($store->countCollection($items) === max($size, $applied));
-		checkResult(count($store->findBy($items, ['owner'], [2])) === $applied);
-		checkResult(count($store->findBy($items, ['owner'], [1])) === max(0, $size - $applied));
+		checkResult($store->collection($items)->count() === max($size, $applied));
+		checkResult($store->collection($items)->where('owner', 2)->count() === $applied);
+		checkResult($store->collection($items)->where('owner', 1)->count() === max(0, $size - $applied));
 		if ($first !== null) {
-			checkResult($first === $store->findBy($items, ['id'], [1])[0]);
+			checkResult($first === $store->collection($items)->where('id', 1)->first());
 			checkResult($first->get('price') === (int) ($applied > 0));
 		}
 
@@ -109,12 +109,12 @@ foreach ([[10000, 1], [100, 100]] as [$count, $passes]) {
 			foreach ($records as $id => $record) {
 				switch ($mode) {
 					case 'checkpoint':
-						$before[$id] ??= $record->sharedState();
+						$before[$id] ??= $record->getSharedState();
 
 						break;
 					case 'first-row':
 					case 'net':
-						$before[$id] ??= $record->fields();
+						$before[$id] ??= $record->getFields();
 
 						break;
 					case 'first-field':
@@ -138,7 +138,7 @@ foreach ([[10000, 1], [100, 100]] as [$count, $passes]) {
 		}
 		if ($mode === 'net') {
 			foreach ($before as $id => $_) {
-				$after[$id] = $records[$id]->fields();
+				$after[$id] = $records[$id]->getFields();
 			}
 		}
 		$elapsed = (hrtime(true) - $start) / 1e6;

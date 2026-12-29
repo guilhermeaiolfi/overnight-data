@@ -294,15 +294,15 @@ final class RelationCoverageTest extends TestCase
 
 	private function rows(string $collection): array
 	{
-		$records = $this->session->records()->recordsOf($this->registry->getCollection($collection));
+		$records = $this->session->recordStore->collection($this->registry->getCollection($collection))->getAll();
 
-		return array_map(static fn (Record $record) => $record->fields(), $records);
+		return array_map(static fn (Record $record) => $record->getFields(), $records);
 	}
 
 	private function assertCoverage(string $collection, string $field, RelationCoverage $coverage, int ...$ids): void
 	{
 		foreach ($ids as $id) {
-			self::assertSame($coverage, $this->session->records()->coverage($this->registry->getCollection($collection), [$field], [$id]));
+			self::assertSame($coverage, $this->session->recordStore->collection($this->registry->getCollection($collection))->where(array_combine([$field], [$id]))->getCoverage());
 		}
 	}
 }

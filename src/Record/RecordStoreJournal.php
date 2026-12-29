@@ -65,7 +65,7 @@ final class RecordStoreJournal
 		$id = spl_object_id($record);
 		if (! isset($this->recordStates[$id])) {
 			$this->records[$id] = $record;
-			$this->recordStates[$id] = $record->sharedState();
+			$this->recordStates[$id] = $record->getSharedState();
 		}
 	}
 

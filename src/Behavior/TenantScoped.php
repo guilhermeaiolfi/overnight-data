@@ -159,7 +159,7 @@ final class TenantScoped extends Behavior implements WriteBehaviorInterface
 			$submitted = array_intersect_key($command->authorizedValues(), [$tenantColumn => true]);
 			foreach ([...$submitted, ...$this->tenantValues($command, $tenantColumn)] as $incoming) {
 				if ($incoming instanceof ValueRef) {
-					$field = $incoming->fieldName();
+					$field = $incoming->getFieldName();
 					$found = false;
 					$value = $before->provisionalField($incoming->record, $field, $found);
 					$incoming = $found ? $value : ($incoming->record->has($field) ? $incoming->record->get($field) : null);

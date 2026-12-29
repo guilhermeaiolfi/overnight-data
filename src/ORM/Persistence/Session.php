@@ -86,7 +86,7 @@ use WeakMap;
  */
 final class Session implements HooksInterface, WritableQuerySessionInterface
 {
-	private readonly RecordStore $records;
+	public readonly RecordStore $recordStore;
 	public readonly RepresentationTracker $representations;
 	public readonly ServiceResolverInterface $services;
 	public readonly HookRegistry $hooks;
@@ -145,8 +145,8 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 		$this->gateway = $gateway ?? ConversionGateway::createDefault();
 
 		$this->registry = $registry;
-		$this->records = $records ?? new RecordStore();
-		$this->representations = new RepresentationTracker($this->records);
+		$this->recordStore = $records ?? new RecordStore();
+		$this->representations = new RepresentationTracker($this->recordStore);
 		$this->services = $services ?? $execution?->services ?? new SimpleServiceResolver();
 		$this->hooks = $hooks ?? new HookRegistry();
 		$this->execution = $execution ?? new Execution($this->services);
@@ -157,7 +157,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 			$this->gateway,
 			$this->execution->behaviors,
 		);
-		$this->attacher = new RepresentationAttacher($this->records, $this->representations, $this->gateway, $this->bindCollection(...));
+		$this->attacher = new RepresentationAttacher($this->recordStore, $this->representations, $this->gateway, $this->bindCollection(...));
 		$this->reconciler = new Reconciler($this->gateway, $this->services, $this->attacher);
 		$this->lastReconciliation = ReconciliationReport::empty();
 		$this->defaultSchemas = new WeakMap();
@@ -234,7 +234,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 
 	public function prepare(SelectQuery $query): RepresentationSchema
 	{
-		$this->records->assertUnlocked('Cannot publish reads to the Session while flush writes are unpublished.');
+		$this->recordStore->assertUnlocked('Cannot publish reads to the Session while flush writes are unpublished.');
 		$from = $query->getFrom();
 		if ($from instanceof CollectionInterface) {
 			$this->bindCollection($from);
@@ -273,9 +273,9 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 		return $this;
 	}
 
-	public function records(): RecordStore
+	public function getRecordStore(): RecordStore
 	{
-		return $this->records;
+		return $this->recordStore;
 	}
 
 	public function on(HookPointInterface $point, Closure $handler): static
@@ -313,7 +313,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 		$this->bindCollection($collection);
 		$key = self::normalizeKey($collection, $identity);
 
-		return new EntityRef($this->records->identify($key), $this);
+		return new EntityRef($this->recordStore->identify($key), $this);
 	}
 
 	/**
@@ -395,7 +395,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 				?? throw new InvalidArgumentException('Untracked DTO requires a collection or RepresentationSchema in Session::update().');
 			$rec = $tracked->rootRecord();
 			$col = $this->bindCollection($rec->collection);
-			$initialKey = $rec->hasKey() ? $rec->key() : null;
+			$initialKey = $rec->hasKey() ? $rec->getKey() : null;
 			$intent = new WriteIntent(
 				$this,
 				$col,
@@ -512,10 +512,10 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 		}
 
 		if ($dto === null) {
-			return $this->records->ingest($collection, $row);
+			return $this->recordStore->ingest($collection, $row);
 		}
 
-		return $this->records->ingestAndAttach(
+		return $this->recordStore->ingestAndAttach(
 			$collection,
 			$row,
 			fn (Record $record) => $this->attacher->attachRecord($dto, $schema, $record, $row),
@@ -537,7 +537,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 		bool $filtered = false,
 		?string $orderSpec = null,
 	): array {
-		$this->records->assertUnlocked('Cannot publish reads to the Session while flush writes are unpublished.');
+		$this->recordStore->assertUnlocked('Cannot publish reads to the Session while flush writes are unpublished.');
 		$this->bindCollection(relationOwnerCollection($relation));
 		$this->bindCollection(RelationTarget::requireFixed($relation)->getCollection());
 
@@ -553,7 +553,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 			$ownerKeyValues,
 			$this->query(relationOwnerCollection($relation)),
 			$ownerRecord,
-			$this->records,
+			$this->recordStore,
 		);
 
 		if ($ownerDto !== null) {
@@ -587,7 +587,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 			$this->bindCollection($relation->getCollection());
 		}
 
-		return RelationDispatcher::navigate($relation, $owner, $this->records, $this->services);
+		return RelationDispatcher::navigate($relation, $owner, $this->recordStore, $this->services);
 	}
 
 	public function ignore(object $dto): void
@@ -732,7 +732,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 			throw new LogicException('A flush is already in progress on this Session.');
 		}
 
-		if ($this->records->inAtomic()) {
+		if ($this->recordStore->inAtomic()) {
 			throw new LogicException('Cannot flush during an atomic record operation.');
 		}
 		$this->flushInProgress = true;
@@ -747,7 +747,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 	private function flushAttempt(?DateTimeImmutable $now, bool $forceRollback): bool
 	{
 		$this->lastReconciliation = ReconciliationReport::empty();
-		$attempt = new Attempt($now ?? new DateTimeImmutable(), $this->records, $this->access, $this->bindCollection(...));
+		$attempt = new Attempt($now ?? new DateTimeImmutable(), $this->recordStore, $this->access, $this->bindCollection(...));
 
 		$runtime = null;
 		$install = $this->execution->behaviors->writeHookInstaller(
@@ -846,7 +846,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 			onReconcile: function (PublishedRecordChanges $publication) use ($evidence): void {
 				$this->lastReconciliation = $this->reconciler->reconcile(
 					$this->representations,
-					$this->records,
+					$this->recordStore,
 					$publication,
 					$evidence,
 				);
@@ -972,7 +972,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 
 		$key = self::normalizeKey($targetCol, $target);
 
-		return $this->records->identify($key);
+		return $this->recordStore->identify($key);
 	}
 
 	/**

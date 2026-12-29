@@ -393,16 +393,16 @@ final class FlushTransactionTest extends TestCase
 		self::assertTrue($session->flush());
 		$firstRecord = $first->internalRecord();
 		$secondRecord = $second->internalRecord();
-		self::assertSame(10, $firstRecord->fields()['version']);
-		self::assertSame(20, $secondRecord->fields()['version']);
+		self::assertSame(10, $firstRecord->getFields()['version']);
+		self::assertSame(20, $secondRecord->getFields()['version']);
 
 		$session->bulk($collection)->all()->update(['title' => 'published']);
 		self::assertFalse($session->flush(forceRollback: true));
-		self::assertSame(10, $firstRecord->fields()['version']);
-		self::assertSame(20, $secondRecord->fields()['version']);
+		self::assertSame(10, $firstRecord->getFields()['version']);
+		self::assertSame(20, $secondRecord->getFields()['version']);
 		self::assertTrue($session->flush());
-		self::assertSame(11, $firstRecord->fields()['version']);
-		self::assertSame(22, $secondRecord->fields()['version']);
+		self::assertSame(11, $firstRecord->getFields()['version']);
+		self::assertSame(22, $secondRecord->getFields()['version']);
 
 		$bulk = $session->bulk($collection);
 		$bulk->where($bulk->field('id')->eq(1))->delete();

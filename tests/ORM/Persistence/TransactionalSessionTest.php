@@ -39,7 +39,7 @@ final class TransactionalSessionTest extends TestCase
 			}
 
 			try {
-				$session->records()->atomic(fn () => $session->flush());
+				$session->recordStore->atomic(fn () => $session->flush());
 				self::fail('Flush must not run inside an atomic store operation.');
 			} catch (LogicException $error) {
 				self::assertStringContainsString('Cannot flush', $error->getMessage());
@@ -252,7 +252,7 @@ final class TransactionalSessionTest extends TestCase
 		$collection = $registry->getCollection('posts');
 		$tagRecords = $session->loadRelation($collection->getRelation('tags'), [$post->key()->getValue()]);
 		self::assertCount(1, $tagRecords);
-		self::assertSame($tag->key()->getValues(), $tagRecords[0]->key()->getValues());
+		self::assertSame($tag->key()->getValues(), $tagRecords[0]->getKey()->getValues());
 
 		$otherUser = $session->create(['name' => 'Grace'], $registry->getCollection('users'));
 		$session->relation($post, 'writer')->set($otherUser);

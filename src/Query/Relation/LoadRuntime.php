@@ -321,7 +321,7 @@ final class LoadRuntime
 		}
 		$records = $this->rootBranch->getRecords();
 		foreach ($rows as $index => $row) {
-			yield [$records[$index]->fields(), $row];
+			yield [$records[$index]->getFields(), $row];
 		}
 	}
 

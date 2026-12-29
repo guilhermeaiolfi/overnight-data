@@ -27,7 +27,7 @@ final readonly class ValueRef
 		return new self('field_of', $record, $field);
 	}
 
-	public function fieldName(): string
+	public function getFieldName(): string
 	{
 		if ($this->field !== null) {
 			return $this->field;
@@ -42,13 +42,13 @@ final readonly class ValueRef
 
 	public function equals(self $other): bool
 	{
-		return $this->record === $other->record && $this->fieldName() === $other->fieldName();
+		return $this->record === $other->record && $this->getFieldName() === $other->getFieldName();
 	}
 
 	/** @param array<string, mixed> $workingFields */
 	public function resolve(array $workingFields, bool &$found = false): mixed
 	{
-		$field = $this->fieldName();
+		$field = $this->getFieldName();
 
 		if (array_key_exists($field, $workingFields)) {
 			$found = true;

@@ -37,7 +37,7 @@ final class SessionRollbackTest extends TestCase
 		$key = $users->getKey(1);
 		$dto = $session->query($users)->to(stdClass::class)->writable($session)->fetchOne(1);
 		self::assertInstanceOf(stdClass::class, $dto);
-		$record = $session->records()->find($key);
+		$record = $session->recordStore->find($key);
 		self::assertNotNull($record);
 		$dto->name = 'Grace';
 		$session->relation($dto, 'posts')->attach(2);
@@ -56,7 +56,7 @@ final class SessionRollbackTest extends TestCase
 			} catch (RuntimeException $exception) {
 				self::assertSame($rejection, $exception);
 			}
-			self::assertSame($record, $session->records()->find($key));
+			self::assertSame($record, $session->recordStore->find($key));
 			self::assertSame('Ada', $record->get('name'));
 			self::assertSame('Grace', $dto->name);
 			self::assertSame(['name' => 'Ada', 'user_id' => null], $db->fetchOne('SELECT name, user_id FROM users CROSS JOIN posts'));
@@ -64,7 +64,7 @@ final class SessionRollbackTest extends TestCase
 
 		$reject = false;
 		self::assertTrue($session->flush());
-		self::assertSame($record, $session->records()->find($key));
+		self::assertSame($record, $session->recordStore->find($key));
 		self::assertSame('Grace', $record->get('name'));
 		self::assertSame(['name' => 'Grace', 'user_id' => 1], $db->fetchOne('SELECT name, user_id FROM users CROSS JOIN posts'));
 	}

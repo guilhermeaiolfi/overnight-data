@@ -168,7 +168,7 @@ final class FieldGenerators
 			$this->generators[$name] = $generator;
 		}
 		$record = $cmd->record();
-		$original = $record?->fields() ?? [];
+		$original = $record?->getFields() ?? [];
 		$provisional = $record === null ? [] : ($workingValues[spl_object_id($record)] ?? []);
 		$current = array_replace($original, $provisional, $changes);
 		$references = [];

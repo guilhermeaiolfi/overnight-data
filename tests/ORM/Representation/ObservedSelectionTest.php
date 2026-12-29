@@ -35,7 +35,7 @@ final class ObservedSelectionTest extends TestCase
 		$query->latestImage->select('id', 'caption');
 		$plain = $query->to(stdClass::class)->fetchOne(1);
 		self::assertNull($session->representations->trackedOf($plain));
-		self::assertSame([], $session->records()->recordsOf($images));
+		self::assertSame([], $session->recordStore->collection($images)->getAll());
 		$all = $query->writable($session)->fetchOne(1);
 		$empty = $query->fetchOne(2);
 		$pageQuery = $session->query($posts);
@@ -67,7 +67,7 @@ final class ObservedSelectionTest extends TestCase
 		self::assertSame([], $tracker->trackedOf($empty)->relationBaselines['latestImage']['members']);
 		self::assertSame([], $empty->images);
 		self::assertNull($empty->latestImage);
-		self::assertCount(3, $session->records()->recordsOf($images));
+		self::assertCount(3, $session->recordStore->collection($images)->getAll());
 		$session->update(['id' => 16, 'caption' => 'updated'], $images);
 		self::assertTrue($session->flush());
 		self::assertSame('updated', $all->latestImage->caption);
@@ -85,7 +85,7 @@ final class ObservedSelectionTest extends TestCase
 		$query = $session->query($posts)->select('id');
 		$query->images->select('id', 'caption');
 		$query->to(stdClass::class)->writable($session);
-		$store = $session->records();
+		$store = $session->recordStore;
 		$held = $query->fetchOne(1);
 		$record = $session->representations->recordOf($held);
 		$members = $record->get('images', $held);
@@ -112,7 +112,7 @@ final class ObservedSelectionTest extends TestCase
 			self::assertNull($child->get());
 		}
 		self::assertSame($members, $record->get('images', $held));
-		self::assertCount(3, $store->recordsOf($images));
+		self::assertCount(3, $store->collection($images)->getAll());
 	}
 
 	public function testUnselectedPathCannotReadAnotherContextOrAnImplicitField(): void
@@ -216,7 +216,7 @@ final class ObservedSelectionTest extends TestCase
 		$session->update(['id' => 14, 'postId' => 1], $images);
 		$session->update(['id' => 15, 'postId' => 2], $images);
 		self::assertTrue($session->flush());
-		self::assertSame(Coverage::Partial, $session->records()->coverage($images, ['postId'], [2]));
+		self::assertSame(Coverage::Partial, $session->recordStore->collection($images)->where(array_combine(['postId'], [2]))->getCoverage());
 		self::assertNull($post->cover);
 		self::assertSame([], $session->representations->trackedOf($post)->relationBaselines['cover']['members']);
 	}
@@ -224,7 +224,7 @@ final class ObservedSelectionTest extends TestCase
 	public function testFailedSecondBranchRestoresTrackedProjectionsAndAllowsRetry(): void
 	{
 		[$session, $posts, $images, $tags] = $this->fixture();
-		$store = $session->records();
+		$store = $session->recordStore;
 		$tracker = $session->representations;
 		$query = $session->query($posts);
 		$query->select($query->id);
@@ -257,10 +257,10 @@ final class ObservedSelectionTest extends TestCase
 		self::assertSame($first, $store->find($images->getKey(14)));
 		self::assertSame('a', $first->get('caption'));
 		self::assertNull($store->find($images->getKey(17)));
-		self::assertSame($baseline['images']['members'], $store->findBy($images, ['postId'], [1]));
-		self::assertSame(Coverage::Full, $store->coverage($images, ['postId'], [1]));
-		self::assertSame(Coverage::Unknown, $store->coverage($tags, ['postId'], [1]));
-		self::assertSame($other, $store->findUnique($tags, ['code'], ['new']));
+		self::assertSame($baseline['images']['members'], $store->collection($images)->where(array_combine(['postId'], [1]))->getAll());
+		self::assertSame(Coverage::Full, $store->collection($images)->where(array_combine(['postId'], [1]))->getCoverage());
+		self::assertSame(Coverage::Unknown, $store->collection($tags)->where(array_combine(['postId'], [1]))->getCoverage());
+		self::assertSame($other, $store->collection($tags)->where(array_combine(['code'], ['new']))->first());
 
 		$db->sql("UPDATE tags SET code = 'old' WHERE id = 21");
 		$retry = $query->fetchOne(1);
@@ -269,7 +269,7 @@ final class ObservedSelectionTest extends TestCase
 		self::assertSame($first, $tracker->recordOf($retry->images[0]));
 		self::assertSame('changed', $first->get('caption'));
 		self::assertSame([14, 15, 16, 17], array_column($retry->images, 'id'));
-		self::assertSame(Coverage::Full, $store->coverage($tags, ['postId'], [1]));
+		self::assertSame(Coverage::Full, $store->collection($tags)->where(array_combine(['postId'], [1]))->getCoverage());
 	}
 
 	public function testOuterAtomicAbortDetachesTrackedQueryProjectionsAndAllowsRetry(): void
@@ -283,7 +283,7 @@ final class ObservedSelectionTest extends TestCase
 		$child = null;
 
 		try {
-			$session->records()->atomic(static function () use ($query, &$dto, &$child): void {
+			$session->recordStore->atomic(static function () use ($query, &$dto, &$child): void {
 				$dto = $query->fetchOne(1);
 				$child = $dto->images[0];
 
@@ -300,8 +300,8 @@ final class ObservedSelectionTest extends TestCase
 		self::assertNull($session->representations->recordOf($dto));
 		self::assertNull($session->representations->trackedOf($child));
 		self::assertNull($session->representations->recordOf($child));
-		self::assertSame([], $session->records()->recordsOf($posts));
-		self::assertSame([], $session->records()->recordsOf($images));
+		self::assertSame([], $session->recordStore->collection($posts)->getAll());
+		self::assertSame([], $session->recordStore->collection($images)->getAll());
 
 		// Editing surviving objects from the aborted read must not produce any write.
 		$child->caption = 'edited-after-abort';
@@ -340,7 +340,7 @@ final class ObservedSelectionTest extends TestCase
 		$second = null;
 
 		try {
-			$session->records()->atomic(static function () use ($session, $query, $posts, $earlier, &$second): void {
+			$session->recordStore->atomic(static function () use ($session, $query, $posts, $earlier, &$second): void {
 				$second = $query->fetchOne(1);
 				$session->loadRelation($posts->getRelation('tags'), [1], $earlier);
 				$session->loadRelation($posts->getRelation('images'), [1], $earlier, Coverage::Partial, filtered: true);
@@ -388,7 +388,7 @@ final class ObservedSelectionTest extends TestCase
 		$newChild = $adopted->images[1];
 
 		try {
-			$session->records()->atomic(static function () use ($session, $adopted, $schema): void {
+			$session->recordStore->atomic(static function () use ($session, $adopted, $schema): void {
 				$session->adopt($adopted, $schema);
 
 				throw new RuntimeException('Abort adopted outer');
@@ -402,8 +402,8 @@ final class ObservedSelectionTest extends TestCase
 		self::assertNull($tracker->trackedOf($newChild));
 		self::assertSame($existingChildTracked, $tracker->trackedOf($existingChild));
 		self::assertSame([$existingChild], self::projectedObjects($tracker->projectionsOf($existingChildRecord)));
-		self::assertSame([], $session->records()->recordsOf($posts));
-		self::assertNull($session->records()->find($images->getKey(15)));
+		self::assertSame([], $session->recordStore->collection($posts)->getAll());
+		self::assertNull($session->recordStore->find($images->getKey(15)));
 
 		// Editing the aborted adopted objects produces no writes.
 		$newChild->caption = 'should-not-write';
@@ -413,11 +413,11 @@ final class ObservedSelectionTest extends TestCase
 		// Caught inner failure leaves outer query + adopt intact, and outer retry succeeds.
 		$outerDto = null;
 		$innerAborted = (object) ['id' => 2, 'images' => [(object) ['id' => 16, 'caption' => 'c']]];
-		$session->records()->atomic(static function () use ($session, $query, $adopted, $innerAborted, $schema, &$outerDto): void {
+		$session->recordStore->atomic(static function () use ($session, $query, $adopted, $innerAborted, $schema, &$outerDto): void {
 			$outerDto = $query->to(stdClass::class)->writable($session)->fetchOne(1);
 
 			try {
-				$session->records()->atomic(static function () use ($session, $innerAborted, $schema): void {
+				$session->recordStore->atomic(static function () use ($session, $innerAborted, $schema): void {
 					$session->adopt($innerAborted, $schema);
 
 					throw new RuntimeException('Inner adopt abort');
@@ -432,7 +432,7 @@ final class ObservedSelectionTest extends TestCase
 		self::assertNotNull($outerDto);
 		self::assertNull($tracker->trackedOf($innerAborted));
 		self::assertNull($tracker->trackedOf($innerAborted->images[0]));
-		self::assertNull($session->records()->find($posts->getKey(2)));
+		self::assertNull($session->recordStore->find($posts->getKey(2)));
 		self::assertNotNull($tracker->trackedOf($outerDto));
 		self::assertNotNull($tracker->trackedOf($adopted));
 		self::assertNotNull($tracker->trackedOf($newChild));
@@ -453,9 +453,9 @@ final class ObservedSelectionTest extends TestCase
 			{
 			}
 
-			public function records(): RecordStore
+			public function getRecordStore(): RecordStore
 			{
-				return $this->session->records();
+				return $this->session->recordStore;
 			}
 
 			public function prepare(SelectQuery $query): RepresentationSchema

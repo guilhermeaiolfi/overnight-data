@@ -55,7 +55,7 @@ final class SparseWriteSemanticsTest extends TestCase
 
 		self::assertTrue($session->flush());
 		$record = $session->representations->recordOf($dto);
-		self::assertSame($session->records()->find($users->getKey($id)), $record);
+		self::assertSame($session->recordStore->find($users->getKey($id)), $record);
 		self::assertSame('Stored', $dto->label);
 		self::assertFalse($record->has('nickname', $dto));
 

@@ -102,13 +102,13 @@ final class BulkWriteConditionsTest extends TestCase
 		$bulk->where($bulk->field('title')->eq('Draft'))->update(['title' => 'Published']);
 
 		self::assertFalse($session->flush(forceRollback: true));
-		self::assertSame('Draft', $ignored->fields()['title']);
-		self::assertSame('Draft', $normalized->fields()['title']);
+		self::assertSame('Draft', $ignored->getFields()['title']);
+		self::assertSame('Draft', $normalized->getFields()['title']);
 		self::assertTrue($session->flush());
 		self::assertSame(['Draft', 'PUBLISHED', 'PUBLISHED'], $pdo->query('SELECT title FROM app_posts ORDER BY id')->fetchAll(PDO::FETCH_COLUMN));
-		self::assertSame('Draft', $ignored->fields()['title']);
-		self::assertSame('PUBLISHED', $normalized->fields()['title']);
-		self::assertSame(2, $session->records()->countCollection($posts));
+		self::assertSame('Draft', $ignored->getFields()['title']);
+		self::assertSame('PUBLISHED', $normalized->getFields()['title']);
+		self::assertSame(2, $session->recordStore->collection($posts)->count());
 	}
 
 	#[DataProvider('scopedBulkVariants')]
@@ -136,11 +136,11 @@ final class BulkWriteConditionsTest extends TestCase
 		$pdo->statements = [];
 
 		self::assertTrue($session->flush());
-		self::assertSame('Draft', $ignored->fields()['title']);
-		self::assertSame('PUBLISHED', $updated->fields()['title']);
-		self::assertSame(1, $session->records()->countCollection($posts));
+		self::assertSame('Draft', $ignored->getFields()['title']);
+		self::assertSame('PUBLISHED', $updated->getFields()['title']);
+		self::assertSame(1, $session->recordStore->collection($posts)->count());
 		if ($generated) {
-			self::assertSame('generated', $updated->fields()['tag']);
+			self::assertSame('generated', $updated->getFields()['tag']);
 		}
 		self::assertCount(4, $pdo->statements);
 		self::assertSame(['Private', 'PUBLISHED'], $pdo->query('SELECT title FROM app_posts ORDER BY id')->fetchAll(PDO::FETCH_COLUMN));

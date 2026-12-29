@@ -102,7 +102,7 @@ final class Slug extends Behavior implements WriteBehaviorInterface
 				throw new InvalidArgumentException('Bulk updates cannot change slug source or grouping fields.');
 			}
 
-			$key = $record?->key();
+			$key = $record?->getKey();
 			$missing = array_diff_key($columns, $values);
 			if (! $insert && $missing !== []) {
 				if ($key === null) {
@@ -121,7 +121,7 @@ final class Slug extends Behavior implements WriteBehaviorInterface
 
 			foreach ($values as $source => $value) {
 				if ($value instanceof PlanningValueRef) {
-					$fieldName = $value->fieldName();
+					$fieldName = $value->getFieldName();
 					if ($value->record->has($fieldName)) {
 						$values[$source] = $value->record->get($fieldName);
 					} elseif ($source !== $group || in_array($source, $from, true) || ! $scope->isCreating($value->record)) {
@@ -142,7 +142,7 @@ final class Slug extends Behavior implements WriteBehaviorInterface
 					throw new InvalidArgumentException("Slug grouping field '$group' must be populated before slug generation.");
 				}
 				if ($value instanceof PlanningValueRef) {
-					$partitionKey = 'ref:' . spl_object_id($value->record) . ':' . $value->fieldName();
+					$partitionKey = 'ref:' . spl_object_id($value->record) . ':' . $value->getFieldName();
 				} else {
 					$partition[$group] = $value;
 					$column = $group;

@@ -192,7 +192,7 @@ final class CountingWritableHandler implements WritableQuerySessionInterface
 
 	public int $attachCalls = 0;
 
-	public function records(): RecordStore
+	public function getRecordStore(): RecordStore
 	{
 		return new RecordStore();
 	}

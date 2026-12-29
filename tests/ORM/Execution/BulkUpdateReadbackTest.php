@@ -98,7 +98,7 @@ final class BulkUpdateReadbackTest extends TestCase
 		$query = $session->query($items);
 		$dtos = $query->where($query->field('id')->lte(2))->to(stdClass::class)->writable($session)->fetchAll();
 		$byId = array_column($dtos, null, 'id');
-		$record = $session->records()->find($items->getKey(1));
+		$record = $session->recordStore->find($items->getKey(1));
 		$other = $this->connect();
 		$session->on(CommandHook::BeforeExecute, function () use ($other): void {
 			self::assertSame(['seed', 'seed', 'seed'], $this->labels());
@@ -119,7 +119,7 @@ final class BulkUpdateReadbackTest extends TestCase
 		self::assertSame('same', $byId[1]->label);
 		self::assertSame('same', $record->get('label'));
 		self::assertSame('seed', $byId[2]->label);
-		self::assertNull($session->records()->find($items->getKey(3)));
+		self::assertNull($session->recordStore->find($items->getKey(3)));
 		self::assertCount(3, $this->pdo->statements);
 		self::assertStringEndsWith('FOR UPDATE', $this->pdo->statements[0]);
 		self::assertStringEndsWith('FOR UPDATE', $this->pdo->statements[2]);
@@ -153,7 +153,7 @@ final class BulkUpdateReadbackTest extends TestCase
 		self::assertSame([['id' => 1]], $outcome->rows);
 		self::assertSame('PUBLISH', $byId[1]->label);
 		self::assertSame('seed', $byId[2]->label);
-		self::assertNotNull($this->session->records()->find($this->items->getKey(2)));
+		self::assertNotNull($this->session->recordStore->find($this->items->getKey(2)));
 		self::assertSame(['PUBLISH', 'seed', 'seed'], $this->labels());
 		// Lock keys, update, read values under the post-write scope, then validate the tenant.
 		self::assertCount(4, $this->pdo->statements);

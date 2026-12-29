@@ -41,7 +41,7 @@ final class SqlRuntimeFactoryTest extends TestCase
 		$created = $session->create([], $users);
 		self::assertTrue($session->flush());
 		self::assertSame(1, $created->key()->getValue());
-		self::assertSame('Ada', $session->records()->find($created->key())?->get('name'));
+		self::assertSame('Ada', $session->recordStore->find($created->key())?->get('name'));
 		self::assertSame(['id' => 1, 'name' => 'Ada'], $runtime->query($users)->fetchOne(1));
 	}
 

@@ -49,14 +49,14 @@ final class RecordIngestionTest extends TestCase
 		}
 		self::assertSame('initial', $first->get('label'));
 		self::assertFalse($first->has('code'));
-		self::assertSame($second, $store->findUnique($items, ['tenant', 'code'], [7, 'taken']));
-		self::assertSame([$first, $second], $store->findBy($items, ['tenant'], [7]));
+		self::assertSame($second, $store->collection($items)->where(array_combine(['tenant', 'code'], [7, 'taken']))->first());
+		self::assertSame([$first, $second], $store->collection($items)->where(array_combine(['tenant'], [7]))->getAll());
 
 		$result = $store->ingest($items, ['id' => 1, 'code' => 'free', 'label' => 'updated']);
 		self::assertSame($first, $result);
 		self::assertSame('free', $first->get('code'));
 		self::assertSame('updated', $first->get('label'));
-		self::assertSame($first, $store->findUnique($items, ['tenant', 'code'], [7, 'free']));
+		self::assertSame($first, $store->collection($items)->where(array_combine(['tenant', 'code'], [7, 'free']))->first());
 	}
 
 	public function testDirectConfirmValuesValidatesAndLeavesRecordUntouchedOnFailure(): void
@@ -70,7 +70,7 @@ final class RecordIngestionTest extends TestCase
 
 		$record = new Record($items, initialFields: ['tenant' => 3, 'id' => 10, 'name' => 'before']);
 		self::assertTrue($record->hasKey());
-		self::assertSame(['tenant' => 3, 'id' => 10], $record->primaryKeyMap());
+		self::assertSame(['tenant' => 3, 'id' => 10], $record->getKey()?->getValues());
 		self::assertSame(10, $record->get('id'));
 
 		try {
@@ -108,7 +108,7 @@ final class RecordIngestionTest extends TestCase
 		self::assertFalse($external->has('id'));
 		self::assertFalse($external->has('code'));
 		self::assertSame('draft', $external->get('label'));
-		self::assertSame([$existing], $store->recordsOf($items));
+		self::assertSame([$existing], $store->collection($items)->getAll());
 		self::assertNull($store->find($items->getKey(2)));
 	}
 }

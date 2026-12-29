@@ -5,9 +5,12 @@ declare(strict_types=1);
 namespace Tests\ON\Data\ORM\Representation;
 
 use InvalidArgumentException;
+use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Definitions;
 use ON\Data\ORM\Persistence\Session;
+use ON\Data\Record\RelationCoverage;
+use ON\Data\Schema\Computed;
 use ON\Data\Schema\ObjectSelection;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Database\Database;
@@ -48,7 +51,7 @@ final class ProjectionAttachmentTest extends TestCase
 		self::assertTrue($session->flush());
 		$record = $session->representations->recordOf($dto);
 		self::assertNotNull($record);
-		self::assertSame($session->records()->find($items->getKey($id)), $record);
+		self::assertSame($session->recordStore->find($items->getKey($id)), $record);
 
 		if ($entry === 'adopt') {
 			// Adoption binds identity without confirming unverified DTO values in the store.
@@ -85,7 +88,7 @@ final class ProjectionAttachmentTest extends TestCase
 		unset($dto);
 		gc_collect_cycles();
 		self::assertNull($weak->get());
-		self::assertSame($record, $session->records()->find($items->getKey($id)));
+		self::assertSame($record, $session->recordStore->find($items->getKey($id)));
 	}
 
 	public function testManualLoadPreservesPreExistingEditsAndRollsBackInsideAtomicScope(): void
@@ -109,7 +112,7 @@ final class ProjectionAttachmentTest extends TestCase
 		$aborted = $this->groupedDto(1, 'Alpha', 'EditedBeforeLoad');
 
 		try {
-			$session->records()->atomic(static function () use ($session, $items, $aborted, $schema): void {
+			$session->recordStore->atomic(static function () use ($session, $items, $aborted, $schema): void {
 				$session->load($items, ['id' => 1, 'title' => 'Alpha', 'code' => 'EditedBeforeLoad'], $aborted, $schema);
 
 				throw new RuntimeException('abort manual load');
@@ -137,8 +140,223 @@ final class ProjectionAttachmentTest extends TestCase
 			self::assertStringContainsString("Schema for 'other' cannot attach a record from 'items'", $error->getMessage());
 		}
 
-		self::assertNull($session->records()->find($items->getKey(1)));
+		self::assertNull($session->recordStore->find($items->getKey(1)));
 		self::assertNull($session->representations->trackedOf($dto));
+	}
+
+	public function testHiddenKeyQueryCannotBeReassignedByManualLoad(): void
+	{
+		$definitions = new Definitions();
+		$users = $definitions->collection('users')->primaryKey('id');
+		$users->field('id', 'int');
+		$users->field('name', 'string');
+		$registry = $definitions->build();
+
+		$db = Database::sqliteMemory();
+		$db->sql('CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)');
+		$db->sql("INSERT INTO users VALUES (1, 'John'), (2, 'Jim')");
+
+		$usersCol = $registry->getCollection('users');
+		$session = new Session($db, $registry);
+		$dto = $session->query($usersCol)->select('name')->to(stdClass::class)->writable($session)->fetchOne(1);
+		$original = $session->recordStore->find($usersCol->getKey(1));
+		self::assertSame($original, $session->representations->recordOf($dto));
+		self::assertSame('John', $original->get('name', $dto));
+
+		try {
+			$session->load($usersCol, ['id' => 2, 'name' => 'Jim'], $dto);
+			self::fail('Expected reassignment to user 2 to be rejected.');
+		} catch (LogicException $error) {
+			self::assertStringContainsString('cannot be reassigned', $error->getMessage());
+		}
+
+		self::assertSame($original, $session->representations->recordOf($dto));
+		self::assertSame('John', $original->get('name', $dto));
+		self::assertNull($session->recordStore->find($usersCol->getKey(2)));
+		self::assertTrue($session->flush());
+		self::assertSame(
+			[['id' => 1, 'name' => 'John'], ['id' => 2, 'name' => 'Jim']],
+			$db->fetchAll('SELECT id, name FROM users ORDER BY id'),
+		);
+	}
+
+	public function testRejectedLoadRollsBackExistingRecordStateIndexesAndCoverage(): void
+	{
+		[$db, $items, $session] = $this->fixture();
+		$db->sql("INSERT INTO items VALUES (2, 'Beta', 'B1', 'orig')");
+		$schema = new RepresentationSchema($items, ['title']);
+
+		$first = $session->load($items, ['id' => 1, 'title' => 'Alpha', 'code' => 'A1']);
+		$second = $session->load($items, ['id' => 2, 'title' => 'Beta', 'code' => 'B1']);
+		$session->recordStore->markCoverage($items, ['code'], ['B1'], RelationCoverage::Full);
+
+		$dto = (object) ['title' => 'Alpha'];
+		$session->load($items, ['id' => 1, 'title' => 'Alpha'], $dto, $schema);
+
+		try {
+			$session->load($items, ['id' => 2, 'title' => 'Mutated', 'code' => 'B2'], $dto, $schema);
+			self::fail('Expected reassignment to existing record 2 to fail.');
+		} catch (LogicException) {
+		}
+
+		self::assertSame($first, $session->representations->recordOf($dto));
+		self::assertSame('Beta', $second->get('title'));
+		self::assertSame('B1', $second->get('code'));
+		self::assertSame([$second], $session->recordStore->collection($items)->where('code', 'B1')->getAll());
+		self::assertSame(RelationCoverage::Full, $session->recordStore->collection($items)->where('code', 'B1')->getCoverage());
+		self::assertSame([], $session->recordStore->collection($items)->where('code', 'B2')->getAll());
+	}
+
+	public function testRejectedCompositeAndCrossCollectionReassignmentInLoadAndAdopt(): void
+	{
+		$definitions = new Definitions();
+		$items = $definitions->collection('items')->primaryKey('tenant', 'id');
+		$items->field('tenant', 'int');
+		$items->field('id', 'int');
+		$items->field('title', 'string');
+		$other = $definitions->collection('other')->primaryKey('id');
+		$other->field('id', 'int');
+		$other->field('title', 'string');
+		$simple = $definitions->collection('simple')->primaryKey('id');
+		$simple->field('id', 'int');
+		$simple->field('title', 'string');
+		$registry = $definitions->build();
+
+		$db = Database::sqliteMemory();
+		$session = new Session($db, $registry);
+		$itemsCol = $registry->getCollection('items');
+		$otherCol = $registry->getCollection('other');
+		$simpleCol = $registry->getCollection('simple');
+
+		$compositeDto = (object) ['tenant' => 1, 'id' => 10, 'title' => 'A'];
+		$compositeRecord = $session->load($itemsCol, ['tenant' => 1, 'id' => 10, 'title' => 'A'], $compositeDto);
+		$compositeSchema = new RepresentationSchema($itemsCol, ['tenant', 'id', 'title']);
+
+		try {
+			$session->load($itemsCol, ['tenant' => 2, 'id' => 10, 'title' => 'B'], $compositeDto, $compositeSchema);
+			self::fail('Expected composite load reassignment to fail.');
+		} catch (LogicException) {
+		}
+		self::assertNull($session->recordStore->find($itemsCol->getKey(['tenant' => 2, 'id' => 10])));
+		self::assertSame($compositeRecord, $session->representations->recordOf($compositeDto));
+
+		try {
+			$session->adopt((object) ['tenant' => 1, 'id' => 10, 'title' => 'A'], $compositeSchema);
+			$session->adopt($compositeDto, $compositeSchema, ['tenant' => 2, 'id' => 10]);
+			self::fail('Expected composite adopt reassignment to fail.');
+		} catch (InvalidArgumentException) {
+		}
+		self::assertSame($compositeRecord, $session->representations->recordOf($compositeDto));
+
+		$simpleDto = (object) ['id' => 1, 'title' => 'S'];
+		$simpleRecord = $session->load($simpleCol, ['id' => 1, 'title' => 'S'], $simpleDto);
+		$otherSchema = new RepresentationSchema($otherCol, ['id', 'title']);
+
+		try {
+			$session->load($otherCol, ['id' => 1, 'title' => 'O'], $simpleDto, $otherSchema);
+			self::fail('Expected cross-collection load reassignment to fail.');
+		} catch (LogicException) {
+		}
+		self::assertNull($session->recordStore->find($otherCol->getKey(1)));
+		self::assertSame($simpleRecord, $session->representations->recordOf($simpleDto));
+
+		try {
+			$session->adopt($simpleDto, $otherSchema, 1);
+			self::fail('Expected cross-collection adopt reassignment to fail.');
+		} catch (InvalidArgumentException) {
+		}
+		self::assertSame($simpleRecord, $session->representations->recordOf($simpleDto));
+	}
+
+	public function testPostIngestionAttachmentFailureRollsBackAndAllowsRetry(): void
+	{
+		[$db, $items, $session] = $this->fixture();
+		$schema = new RepresentationSchema($items, [
+			'id',
+			new readonly class () extends Computed {
+				public function name(): string
+				{
+					return 'display';
+				}
+
+				public function inputs(): array
+				{
+					return ['title'];
+				}
+
+				public function get(array $values): mixed
+				{
+					return strtoupper((string) $values['title']);
+				}
+
+				/** @return array<string, mixed> */
+				public function set(mixed $value): array
+				{
+					return ['title' => strtolower((string) $value)];
+				}
+			},
+		]);
+		$dto = (object) ['id' => 1, 'display' => 'ALPHA'];
+
+		try {
+			$session->load($items, ['id' => 1], $dto, $schema);
+			self::fail('Expected missing computed input to fail after ingestion.');
+		} catch (InvalidArgumentException $error) {
+			self::assertStringContainsString("Missing confirmed inputs for 'display'", $error->getMessage());
+		}
+
+		self::assertNull($session->recordStore->find($items->getKey(1)));
+		self::assertNull($session->representations->trackedOf($dto));
+
+		$record = $session->load($items, ['id' => 1, 'title' => 'Alpha'], $dto, $schema);
+		self::assertSame($record, $session->recordStore->find($items->getKey(1)));
+		self::assertSame('ALPHA', $record->get('display', $dto));
+	}
+
+	public function testTwoDtosShareIdentityAndCreatedObjectRejectsReassignment(): void
+	{
+		[$db, $items, $session] = $this->fixture();
+		$schema = new RepresentationSchema($items, ['id', 'title']);
+		$first = $this->groupedDto(1, 'Alpha', 'A1');
+		$second = $this->groupedDto(1, 'Alpha', 'A1');
+		$firstDto = (object) ['id' => 1, 'title' => 'Alpha'];
+		$secondDto = (object) ['id' => 1, 'title' => 'Alpha'];
+
+		$rec1 = $session->load($items, ['id' => 1, 'title' => 'Alpha'], $firstDto, $schema);
+		$rec2 = $session->load($items, ['id' => 1, 'title' => 'Alpha'], $secondDto, $schema);
+		self::assertSame($rec1, $rec2);
+
+		try {
+			$session->load($items, ['id' => 2, 'title' => 'Beta'], $firstDto, $schema);
+			self::fail('Expected reassignment of shared DTO to fail.');
+		} catch (LogicException) {
+		}
+		self::assertSame($rec1, $session->representations->recordOf($firstDto));
+		self::assertSame($rec1, $session->representations->recordOf($secondDto));
+
+		$firstDto->title = 'Updated';
+		self::assertTrue($session->flush());
+		self::assertSame('Updated', $secondDto->title);
+
+		$created = (object) ['id' => 2, 'title' => 'Created'];
+		$session->create($created, $schema);
+		self::assertTrue($session->flush());
+		$createdRecord = $session->representations->recordOf($created);
+		self::assertNotNull($createdRecord);
+
+		try {
+			$session->load($items, ['id' => 1, 'title' => 'Updated'], $created, $schema);
+			self::fail('Expected created DTO reassignment via load() to fail.');
+		} catch (LogicException) {
+		}
+
+		try {
+			$session->adopt($created, $schema, 1);
+			self::fail('Expected created DTO reassignment via adopt() to fail.');
+		} catch (InvalidArgumentException) {
+		}
+		self::assertSame($createdRecord, $session->representations->recordOf($created));
+		self::assertSame(2, $createdRecord->getKey()?->getValue());
 	}
 
 	private function groupedDto(int $id, string $label, string $code): stdClass

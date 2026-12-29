@@ -208,16 +208,16 @@ final class SessionRelationMetadataTest extends TestCase
 		$preloaded = $session->load($children, ['id' => 99, 'label' => 'old']);
 		$members = $session->loadRelation($relation, [10]);
 		self::assertSame([1], array_map(static fn ($record) => $record->get('id'), $members));
-		self::assertSame([], $session->records()->recordsOf($owners));
+		self::assertSame([], $session->recordStore->collection($owners)->getAll());
 		self::assertSame('Unrelated', $preloaded->get('label'));
-		self::assertCount(2, $session->records()->recordsOf($children));
+		self::assertCount(2, $session->recordStore->collection($children)->getAll());
 
 		$query = $session->query($owners)->select('id');
 		$query->children->select('label');
 		[$one, $empty] = $query->to(stdClass::class)->writable($session)->fetchAll();
 		self::assertSame('Present', $one->children[0]->label);
 		self::assertSame([], $empty->children);
-		self::assertCount(2, $session->records()->recordsOf($children));
+		self::assertCount(2, $session->recordStore->collection($children)->getAll());
 		self::assertSame(RelationCoverage::Partial, $session->representations->trackedOf($one)->relationBaselines['children']['coverage']);
 		self::assertSame(RelationCoverage::Full, $session->representations->trackedOf($empty)->relationBaselines['children']['coverage']);
 	}
@@ -774,7 +774,7 @@ final class CatalogChildren implements LoaderInterface
 	public function load(Load $load): void
 	{
 		foreach ($load->parent->getRecords() as $owner) {
-			$load->setCoverage($owner->fields()['id'] === 10 ? RelationCoverage::Partial : RelationCoverage::Full, $owner);
+			$load->setCoverage($owner->getFields()['id'] === 10 ? RelationCoverage::Partial : RelationCoverage::Full, $owner);
 		}
 		foreach ($load->getRows() as $fields) {
 			$load->put($fields);

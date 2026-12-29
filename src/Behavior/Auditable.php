@@ -118,7 +118,7 @@ final class Auditable extends Behavior implements WriteBehaviorInterface
 		$values = ($outcome->generatedKey?->getValues() ?? [])
 			+ ($outcome->firstRow() ?? [])
 			+ $prior
-			+ ($outcome->command->record()?->key()?->getValues() ?? []);
+			+ ($outcome->command->record()?->getKey()?->getValues() ?? []);
 		$identity = [];
 		foreach ($collection->getPrimaryKeyFields() as $field) {
 			$value = $values[$field->getName()] ?? null;

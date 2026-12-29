@@ -36,7 +36,7 @@ final class WritableRepresentationTest extends TestCase
 		self::assertTrue(property_exists($dto, 'nickname'));
 		self::assertNull($dto->nickname);
 		self::assertFalse(property_exists($dto, 'name'));
-		$record = $session->records()->find($users->getKey(1));
+		$record = $session->recordStore->find($users->getKey(1));
 		self::assertNotNull($record);
 		self::assertTrue($record->has('nickname'));
 		self::assertFalse($record->has('name'));
@@ -50,7 +50,7 @@ final class WritableRepresentationTest extends TestCase
 		unset($dto);
 
 		self::assertNull($reference->get());
-		self::assertSame($record, $session->records()->find($users->getKey(1)));
+		self::assertSame($record, $session->recordStore->find($users->getKey(1)));
 	}
 
 	public function testSelfJoinUsesSeparateRecordsAndLeavesAnAbsentManagerUnbound(): void
@@ -77,7 +77,7 @@ final class WritableRepresentationTest extends TestCase
 		self::assertInstanceOf(stdClass::class, $grace);
 		self::assertSame('Grace', $ada->managerName);
 		self::assertNull($grace->managerName);
-		self::assertSame(2, $session->records()->countCollection($users));
+		self::assertSame(2, $session->recordStore->collection($users)->count());
 
 		$ada->managerName = 'Grace Hopper';
 		self::assertTrue($session->flush());
@@ -106,16 +106,16 @@ final class WritableRepresentationTest extends TestCase
 		$session = new Session($database, $registry);
 		$session->update(['nickname' => null], $users)->identity(1);
 		$key = $users->getKey(1);
-		$record = $session->records()->find($key);
+		$record = $session->recordStore->find($key);
 		self::assertNotNull($record);
-		self::assertSame(['id' => 1], $record->fields());
+		self::assertSame(['id' => 1], $record->getFields());
 
 		self::assertFalse($session->flush(forceRollback: true));
-		self::assertSame(['id' => 1], $record->fields());
+		self::assertSame(['id' => 1], $record->getFields());
 		self::assertSame(['nickname' => 'Countess'], $database->fetchOne('SELECT nickname FROM users'));
 
 		self::assertTrue($session->flush());
-		self::assertSame($record, $session->records()->find($key));
+		self::assertSame($record, $session->recordStore->find($key));
 		self::assertTrue($record->has('nickname'));
 		self::assertNull($record->get('nickname'));
 		self::assertSame(['name' => 'Ada', 'nickname' => null], $database->fetchOne('SELECT name, nickname FROM users'));

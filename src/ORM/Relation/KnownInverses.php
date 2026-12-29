@@ -142,9 +142,9 @@ final class KnownInverses
 		$child = $command->record();
 		if ($child === null) {
 			// Replace coletivo só permite observar membros que a sessão já conhece.
-			$tuple = $owner->scalarTuple(array_values($fk));
+			$tuple = $owner->getScalarTuple(array_values($fk));
 			if ($delta instanceof RelationReplace && $tuple !== null && $belongsTo !== []) {
-				foreach ($memory->findBy($children, array_keys($fk), $tuple) as $member) {
+				foreach ($memory->collection($children)->where(array_combine(array_keys($fk), $tuple))->getAll() as $member) {
 					if (! in_array($member, $delta->targets, true)) {
 						foreach ($belongsTo as $name) {
 							yield [$member, $name, 'unlink', $owner];
@@ -187,17 +187,17 @@ final class KnownInverses
 		RecordStore $memory,
 		Attempt $attempt,
 	): ?Record {
-		$tuple = $child->scalarTuple(array_keys($fk));
+		$tuple = $child->getScalarTuple(array_keys($fk));
 		if ($tuple === null) {
 			return null;
 		}
 		$columns = array_values($fk);
-		if ($target?->scalarTuple($columns) === $tuple) {
+		if ($target?->getScalarTuple($columns) === $tuple) {
 			return $target;
 		}
 
 		$values = array_combine($columns, $tuple);
-		$known = $memory->findMatchingUnique($parents, $values);
+		$known = $memory->collection($parents)->matchUnique($values);
 		if ($known !== null) {
 			return $known;
 		}

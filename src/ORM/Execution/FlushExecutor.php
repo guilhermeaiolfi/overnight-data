@@ -104,7 +104,7 @@ final class FlushExecutor
 		try {
 			$this->assertIdleConnection();
 			$attempt->setObservedFieldReader($publication->readObservedField(...));
-			$records = $attempt->records();
+			$records = $attempt->recordStore;
 			if ($records !== null) {
 				$records->lock();
 				$lockedRecords = $records;
@@ -308,7 +308,7 @@ final class FlushExecutor
 		$vals = [];
 		foreach ($cmd->values->all() as $k => $v) {
 			$vals[$k] = $v instanceof ValueRef
-				? 'ref:' . spl_object_id($v->record) . ':' . $v->fieldName()
+				? 'ref:' . spl_object_id($v->record) . ':' . $v->getFieldName()
 				: (is_object($v) ? 'obj:' . spl_object_id($v) : get_debug_type($v) . ':' . var_export($v, true));
 		}
 

@@ -52,7 +52,7 @@ final class FetchedValuesTest extends TestCase
 		$order = $query->to($class)->writable($session)->fetchOne(1);
 		$tracked = $session->representations->trackedOf($order);
 		self::assertSame('007', $tracked->rootRecord()->get('code'));
-		self::assertSame(['id' => 1], $tracked->rootRecord()->primaryKeyMap());
+		self::assertSame(['id' => 1], $tracked->rootRecord()->getKey()?->getValues());
 		self::assertSame($mapped, $order->code);
 		self::assertSame($mapped, $tracked->fieldBaseline['code']);
 		if (! $explicit) {
@@ -79,8 +79,8 @@ final class FetchedValuesTest extends TestCase
 		self::assertTrue($tracked->rootRecord()->has('label', $order));
 		self::assertSame('007', $tracked->rootRecord()->get('label', $order));
 		self::assertSame(['number' => 101, 'label' => 'REF-007'], $tracked->fieldBaseline);
-		self::assertSame(['id' => 1, 'code' => '007'], $tracked->rootRecord()->fields());
-		self::assertNull($session->records()->find($query->getCollection()->getKey(101)));
+		self::assertSame(['id' => 1, 'code' => '007'], $tracked->rootRecord()->getFields());
+		self::assertNull($session->recordStore->find($query->getCollection()->getKey(101)));
 
 		$order->label = 'replacement';
 		self::assertTrue($session->flush());
@@ -94,12 +94,12 @@ final class FetchedValuesTest extends TestCase
 		[$one, $two, $three] = $query->orderBy($query->id->asc())->to(GroupedOrder::class)->writable($session)->fetchAll();
 
 		$first = $session->representations->trackedOf($one);
-		self::assertSame(['id' => 1], $first->rootRecord()->primaryKeyMap());
+		self::assertSame(['id' => 1], $first->rootRecord()->getKey()?->getValues());
 		self::assertSame(['info.number' => 101, 'info.label' => 'REF-009'], $first->fieldBaseline);
 		self::assertSame('009', $first->recordForSourceKey('customer')->get('code'));
 		$second = $session->representations->trackedOf($two);
 		self::assertSame('missing', $second->fieldBaseline['info.label']);
-		self::assertArrayHasKey('code', $second->recordForSourceKey('customer')->fields());
+		self::assertArrayHasKey('code', $second->recordForSourceKey('customer')->getFields());
 		self::assertNull($second->recordForSourceKey('customer')->get('code'));
 		self::assertSame('missing', $three->info->label);
 		self::assertTrue($first->rootRecord()->has('info.label', $one));
@@ -131,7 +131,7 @@ final class FetchedValuesTest extends TestCase
 		$parent = $session->representations->trackedOf($order);
 		$child = $session->representations->trackedOf($order->customer);
 		self::assertSame($parent->recordForSourceKey('customer'), $child->rootRecord());
-		self::assertSame(['id' => 10], $child->rootRecord()->primaryKeyMap());
+		self::assertSame(['id' => 10], $child->rootRecord()->getKey()?->getValues());
 		self::assertSame('009', $child->rootRecord()->get('code'));
 		self::assertSame(9, $parent->fieldBaseline['customerCode']);
 		self::assertSame(['number' => 110, 'label' => 'REF-009'], $child->fieldBaseline);
@@ -165,7 +165,7 @@ final class FetchedValuesTest extends TestCase
 			OrderLabel::$observe = null;
 		}
 		self::assertSame(['fresh', 'fresh', 'fresh'], $duringMapping);
-		self::assertSame([$tracked->rootRecord()], $session->records()->recordsOf($query->getCollection()));
+		self::assertSame([$tracked->rootRecord()], $session->recordStore->collection($query->getCollection())->getAll());
 		self::assertSame('007', $tracked->rootRecord()->get('code'));
 		self::assertSame(['code' => 'REF-007'], $tracked->fieldBaseline);
 		self::assertSame('pending', $order->code);

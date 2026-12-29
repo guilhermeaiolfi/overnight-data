@@ -67,7 +67,7 @@ final readonly class SessionAccess
 	 */
 	public function ownershipSource(Record $record, array $columns): SelectBuilder
 	{
-		$key = $record->key()?->getValues() ?? throw new LogicException('An identified owner is required.');
+		$key = $record->getKey()?->getValues() ?? throw new LogicException('An identified owner is required.');
 		$table = $this->database->table($record->collection->getTable());
 		$query = $table->select(...array_map(static fn (string $name) => $table->field($record->collection->getFields()->get($name)->getColumn())->as($name), $columns))->limit(1);
 		foreach ($this->storage->encode($record->collection, $key) as $column => $value) {
@@ -218,12 +218,12 @@ final readonly class SessionAccess
 
 	private function recordIdentity(Record $row, ?Attempt $attempt): ?array
 	{
-		return $row->key()?->getValues() ?? $attempt?->provisionalKey($row)?->getValues();
+		return $row->getKey()?->getValues() ?? $attempt?->provisionalKey($row)?->getValues();
 	}
 
 	private function verifyEndpoint(Record $row, ScopeContext $scope, ?array $identity = null): void
 	{
-		$identity ??= $row->key()?->getValues();
+		$identity ??= $row->getKey()?->getValues();
 		if ($identity !== null && $scope->activeForRoot($row->collection) !== []) {
 			$this->verifyRows($row->collection, $scope, [$this->storage->encode($row->collection, $identity)]);
 		}
@@ -281,7 +281,7 @@ final readonly class SessionAccess
 		if ($this->execution === null) {
 			return $this->base;
 		}
-		$identity ??= $cmd->record()?->key()?->getValues();
+		$identity ??= $cmd->record()?->getKey()?->getValues();
 		$operation = $this->commandOperation($cmd, $authorizedFields, $identity, checkingWriteResult: $checkingWriteResult);
 		if ($checkingWriteResult) {
 			return $this->execution->planner->plan($this->base, [$cmd->collection()], $this->execution->user, $operation, $this->execution->authorize);
@@ -549,7 +549,7 @@ final readonly class SessionAccess
 		$relation = null;
 		foreach ($command->realizedItems() as $item) {
 			if ($owner !== null && $item instanceof RelationReplace) {
-				$parent = $this->operation($owner->collection, Action::Update, $owner->primaryKeyMap(), []);
+				$parent = $this->operation($owner->collection, Action::Update, $owner->getKey()?->getValues(), []);
 				$relation = $item->relation;
 
 				break;

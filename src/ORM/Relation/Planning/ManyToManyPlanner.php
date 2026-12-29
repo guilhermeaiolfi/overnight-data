@@ -110,7 +110,7 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 
 		$pivot = $realized instanceof RelationLink ? $realized->occurrence : null;
 		if ($pivot !== null) {
-			if ($pivot->collection !== $through || ! $pivot->hasKey() || $memory->find($pivot->key()) !== $pivot) {
+			if ($pivot->collection !== $through || ! $pivot->hasKey() || $memory->find($pivot->getKey()) !== $pivot) {
 				throw new RuntimeException('Membership does not belong to this relation and session.');
 			}
 			foreach ($joinMap as $field => $value) {
@@ -122,7 +122,7 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 			if (! $this->identifiesMembership($through, $joinMap)) {
 				throw new RuntimeException("Ambiguous detach on '{$relation->getName()}'. Pass a loaded item with its own key or declare a unique endpoint key on '{$through->getName()}'.");
 			}
-			$pivot = $memory->findMatchingUnique($through, $joinMap);
+			$pivot = $memory->collection($through)->matchUnique($joinMap);
 		}
 		// A unique index may locate an unkeyed record. Only a primary key permits a record command.
 		$keyed = $pivot?->hasKey();
@@ -166,10 +166,10 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 			$unique ??= $this->identifiesMembership($through, $join);
 			$fields = array_keys($join);
 			$values = KeyTuple::extract($fields, $join);
-			if ($values !== null && $memory->findBy($through, $fields, $values) !== []) {
+			if ($values !== null && ! $memory->collection($through)->where($join)->isEmpty()) {
 				// Retain every existing item and its attributes, including unseen siblings.
 				if (! $unique) {
-					$knownCoverage ??= $memory->coverage($through, array_keys($ownerKey), array_values($ownerRefs));
+					$knownCoverage ??= $memory->collection($through)->where($ownerRefs)->getCoverage();
 					$coverage = $knownCoverage === RelationCoverage::Full ? RelationCoverage::Full : RelationCoverage::Partial;
 				}
 

@@ -80,7 +80,7 @@ final class GeneratedIdentityTest extends TestCase
 		self::assertTrue($session->flush());
 		self::assertSame(0, $intent->key()->getValue());
 		self::assertSame(17, $intent->internalRecord()->get('stamp'));
-		self::assertSame($intent->internalRecord(), $session->records()->find($notes->getKey(0)));
+		self::assertSame($intent->internalRecord(), $session->recordStore->find($notes->getKey(0)));
 	}
 
 	public function testMySqlReadsGeneratedFieldsByTheGeneratedPrimaryKey(): void
