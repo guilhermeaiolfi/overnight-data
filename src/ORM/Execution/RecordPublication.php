@@ -22,7 +22,6 @@ use function max;
 use function min;
 use ON\Data\Database\WriteReadback;
 use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\Key;
 use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Planning\Command;
 use function ON\Data\ORM\Support\collectionPrimaryKey;
@@ -81,24 +80,6 @@ final class RecordPublication
 	public function workingValues(): array
 	{
 		return $this->workingValues;
-	}
-
-	/** Prevents a hook from claiming an identity needed by an unpublished write. */
-	public function assertIdentityAvailable(Key $identity): void
-	{
-		$collection = $identity->getCollection();
-		foreach ($collection->getUniqueKeys() as $key) {
-			$tuple = extractKeyTuple($key, $identity->getValues());
-			if ($tuple === null) {
-				continue;
-			}
-			foreach ($this->effects as $effect) {
-				if ($effect['type'] === 'ingest' && $effect['record']->collection === $collection
-					&& extractKeyTuple($key, $effect['values'] + $effect['record']->fields()) === $tuple) {
-					throw new LogicException("Identity on '{$collection->getName()}' belongs to an unpublished flush write.");
-				}
-			}
-		}
 	}
 
 	/** @param array<string, mixed> $values Existing row recovered after a conflict. */

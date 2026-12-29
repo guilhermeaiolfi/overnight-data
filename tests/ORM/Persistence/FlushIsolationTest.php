@@ -96,9 +96,11 @@ final class FlushIsolationTest extends TestCase
 	{
 		[$database, $registry, $session] = $this->fixture();
 		$posts = $registry->getCollection('posts');
+		$session->load($posts, ['id' => 0, 'author' => 1, 'title' => 'Original']);
 		$creation = $session->create(['author' => 1, 'title' => 'New'], $posts);
 		$deferred = null;
 		$rejections = [];
+		$afterReconciliationIdentified = null;
 		$session->on(ReportHook::BeforeReconciliation, static function () use ($session, $posts, &$deferred, &$rejections): void {
 			if ($deferred !== null) {
 				return;
@@ -107,6 +109,7 @@ final class FlushIsolationTest extends TestCase
 			self::assertSame('New', $row['title']);
 			foreach ([
 				static fn () => $session->identify($posts, 1),
+				static fn () => $session->identify($posts, 99),
 				static fn () => $session->load($posts, $row),
 				static fn () => $session->query($posts)->to(stdClass::class)->writable($session)->fetchOne(1),
 			] as $read) {
@@ -118,9 +121,14 @@ final class FlushIsolationTest extends TestCase
 			}
 			$deferred = $session->update(['title' => 'Deferred'], $posts)->identity(0);
 		});
+		$session->on(ReportHook::AfterReconciliation, static function () use ($session, $posts, &$afterReconciliationIdentified): void {
+			$afterReconciliationIdentified ??= $session->identify($posts, 99)->internalRecord();
+		});
 
 		self::assertTrue($session->flush());
-		self::assertCount(3, $rejections);
+		self::assertCount(4, $rejections);
+		self::assertNotNull($afterReconciliationIdentified);
+		self::assertSame($afterReconciliationIdentified, $session->records()->find($posts->getKey(99)));
 		$projection = $session->query($posts)->to(stdClass::class)->writable($session)->fetchOne(1);
 		self::assertSame($creation->internalRecord(), $session->representations->recordOf($projection));
 		self::assertSame('Original', $database->fetchOne('SELECT title FROM posts WHERE id = 0')['title']);
@@ -254,6 +262,67 @@ final class FlushIsolationTest extends TestCase
 		$session->ignore($dto);
 		self::assertTrue($session->flush());
 		self::assertSame('Edited', $confirmed->get('title'));
+	}
+
+	public function testDirectStoreIdentifyAndRejectedDeferredUpdateDuringFlushHook(): void
+	{
+		[$database, $registry, $session] = $this->fixture();
+		$posts = $registry->getCollection('posts');
+		$session->create(['author' => 1, 'title' => 'New'], $posts);
+		$directErrors = [];
+		$rejectedIntentErrors = [];
+		$ran = false;
+
+		$session->on(ReportHook::BeforeReconciliation, static function () use ($session, $posts, &$directErrors, &$rejectedIntentErrors, &$ran): void {
+			if ($ran) {
+				return;
+			}
+			$ran = true;
+
+			foreach ([1, 99] as $id) {
+				try {
+					$session->records()->identify($posts->getKey($id));
+				} catch (LogicException $error) {
+					$directErrors[$id] = $error;
+				}
+
+				try {
+					$session->update(['title' => 'Rejected'], $posts)->identity($id);
+				} catch (LogicException $error) {
+					$rejectedIntentErrors[$id] = $error;
+				}
+			}
+		});
+
+		self::assertTrue($session->flush());
+		self::assertCount(2, $directErrors);
+		self::assertArrayHasKey(1, $directErrors);
+		self::assertArrayHasKey(99, $directErrors);
+		self::assertCount(2, $rejectedIntentErrors);
+		self::assertArrayHasKey(1, $rejectedIntentErrors);
+		self::assertArrayHasKey(99, $rejectedIntentErrors);
+		self::assertNull($session->records()->find($posts->getKey(99)));
+		self::assertTrue($session->flush());
+		self::assertSame('New', $database->fetchOne('SELECT title FROM posts WHERE id = 1')['title']);
+	}
+
+	public function testExternalStoreLockFailsClosedForUnknownSessionIdentity(): void
+	{
+		[$database, $registry, $session] = $this->fixture();
+		$posts = $registry->getCollection('posts');
+		$existing = $session->load($posts, ['id' => 0, 'author' => 1, 'title' => 'Original']);
+		$session->records()->lock();
+
+		try {
+			self::assertSame($existing, $session->identify($posts, 0)->internalRecord());
+
+			$this->expectException(LogicException::class);
+			$this->expectExceptionMessage('RecordStore is locked');
+			$session->identify($posts, 99);
+		} finally {
+			$session->records()->unlock();
+		}
+		self::assertNotNull($database->fetchOne('SELECT id FROM posts WHERE id = 0'));
 	}
 
 	/** @return array{Database, Registry, Session} */

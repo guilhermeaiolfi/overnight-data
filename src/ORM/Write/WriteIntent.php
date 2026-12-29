@@ -120,12 +120,22 @@ final class WriteIntent
 			));
 		}
 
-		$this->resolvedKey = $key;
-
 		if ($this->operation === ChangeOperation::Update) {
-			$this->record = $this->session->records()->identify($key);
+			try {
+				$record = $this->session->records()->identify($key);
+			} catch (Throwable $e) {
+				$this->invalidate();
+
+				throw $e;
+			}
+			$this->resolvedKey = $key;
+			$this->record = $record;
 			$this->session->indexPendingObject($this);
+
+			return $this;
 		}
+
+		$this->resolvedKey = $key;
 
 		return $this;
 	}

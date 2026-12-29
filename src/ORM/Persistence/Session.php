@@ -234,7 +234,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 
 	public function prepare(SelectQuery $query): RepresentationSchema
 	{
-		$this->records->assertCanPublishRead();
+		$this->records->assertUnlocked('Cannot publish reads to the Session while flush writes are unpublished.');
 		$from = $query->getFrom();
 		if ($from instanceof CollectionInterface) {
 			$this->bindCollection($from);
@@ -304,7 +304,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 	/**
 	 * Identifica um registro por chave simples (10), composta (['tenant_id' => 1, 'id' => 10]) ou Key.
 	 * Returns an opaque EntityRef.
-	 * Durante flush, uma chave reservada por escrita ainda não publicada pertence à intenção original.
+	 * While RecordStore is locked, already-known identities resolve normally and unknown identities are rejected.
 	 *
 	 * @param Key|array<string, mixed>|int|string $identity
 	 */
@@ -537,7 +537,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 		bool $filtered = false,
 		?string $orderSpec = null,
 	): array {
-		$this->records->assertCanPublishRead();
+		$this->records->assertUnlocked('Cannot publish reads to the Session while flush writes are unpublished.');
 		$this->bindCollection(relationOwnerCollection($relation));
 		$this->bindCollection(RelationTarget::requireFixed($relation)->getCollection());
 
@@ -732,7 +732,9 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 			throw new LogicException('A flush is already in progress on this Session.');
 		}
 
-		$this->records->assertCanFlush();
+		if ($this->records->inAtomic()) {
+			throw new LogicException('Cannot flush during an atomic record operation.');
+		}
 		$this->flushInProgress = true;
 
 		try {

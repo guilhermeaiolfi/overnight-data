@@ -15,7 +15,7 @@ final class RootLoadBranch extends LoadBranch
 		private readonly SelectQuery $query,
 		?RecordStore $store = null,
 	) {
-		$store?->assertCanPublishRead();
+		$store?->assertUnlocked('Cannot publish reads while RecordStore is locked.');
 		parent::__construct(store: $store);
 	}
 

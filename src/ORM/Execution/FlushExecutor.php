@@ -29,6 +29,7 @@ use ON\Data\ORM\Persistence\SessionAccess;
 use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Reconciliation\PublishedRecordChanges;
+use ON\Data\Record\RecordStore;
 use ON\Data\Record\ValueRef;
 use ON\Data\Support\ServiceResolverInterface;
 use ON\Database\Database;
@@ -98,12 +99,16 @@ final class FlushExecutor
 		$rollback = $forceRollback ? new RuntimeException('Forced rollback.') : null;
 		$callbackStarted = false;
 		$stage = 'execution';
-		$releaseIsolation = null;
+		$lockedRecords = null;
 
 		try {
 			$this->assertIdleConnection();
 			$attempt->setObservedFieldReader($publication->readObservedField(...));
-			$releaseIsolation = $attempt->records()?->isolateUnpublishedWrites($publication->assertIdentityAvailable(...));
+			$records = $attempt->records();
+			if ($records !== null) {
+				$records->lock();
+				$lockedRecords = $records;
+			}
 
 			$this->database->transaction(function () use ($attempt, $hooks, $services, $publication, $executor, $generators, $rollback, &$callbackStarted, &$stage): void {
 				$callbackStarted = true;
@@ -167,8 +172,8 @@ final class FlushExecutor
 				$this->secondaryErrors[] = $e->rollbackFailure;
 			}
 			if (! $this->indeterminate) {
-				$releaseIsolation?->__invoke();
-				$releaseIsolation = null;
+				$lockedRecords?->unlock();
+				$lockedRecords = null;
 
 				try {
 					$onDiscarded?->__invoke();
@@ -182,7 +187,7 @@ final class FlushExecutor
 					$this->dispatchFailureLifecycle($hooks, $attempt, $e, $stage, $rolledBack);
 				}
 			} finally {
-				$releaseIsolation?->__invoke();
+				$lockedRecords?->unlock();
 			}
 
 			if ($rolledBack && $e === $rollback) {
@@ -194,14 +199,13 @@ final class FlushExecutor
 			$attempt->setObservedFieldReader(null);
 		}
 
-		return $this->completeCommit($attempt, $publication, $hooks, $onCommitted, $onReconcile, $onReconciliationFailed, $releaseIsolation);
+		return $this->completeCommit($attempt, $publication, $hooks, $onCommitted, $onReconcile, $onReconciliationFailed, $lockedRecords);
 	}
 
 	/**
 	 * @param ?Closure(): void $onCommitted
 	 * @param ?Closure(PublishedRecordChanges): void $onReconcile
 	 * @param ?Closure(Throwable): void $onReconciliationFailed
-	 * @param ?Closure(): void $releaseIsolation
 	 */
 	private function completeCommit(
 		Attempt $attempt,
@@ -210,7 +214,7 @@ final class FlushExecutor
 		?Closure $onCommitted,
 		?Closure $onReconcile,
 		?Closure $onReconciliationFailed,
-		?Closure $releaseIsolation,
+		?RecordStore $lockedRecords,
 	): bool {
 		$postCommitError = null;
 		$observerErrors = [];
@@ -225,7 +229,7 @@ final class FlushExecutor
 					$observerErrors = HookDispatcher::dispatchBestEffort($handlers, [$attempt->outcomes()], $attempt);
 				}
 			} finally {
-				$releaseIsolation?->__invoke();
+				$lockedRecords?->unlock();
 			}
 
 			$publishedFields = $publication->publish();

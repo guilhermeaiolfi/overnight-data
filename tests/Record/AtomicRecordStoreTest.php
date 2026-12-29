@@ -407,22 +407,66 @@ final class AtomicRecordStoreTest extends TestCase
 		self::assertSame(Coverage::Full, $store->coverage($items, ['owner'], [7]));
 	}
 
-	public function testAtomicScopesCannotOverlapUnpublishedWrites(): void
+	public function testLockRejectsOverlappingOperationsAndReleasesOnUnlock(): void
 	{
+		$definitions = new Definitions();
+		$items = $definitions->collection('items')->primaryKey('id');
+		$items->field('id', 'int');
+		$collection = $definitions->build()->getCollection('items');
+
 		$store = new RecordStore();
-		$release = $store->isolateUnpublishedWrites(static fn () => null);
+		$existing = $store->ingest($collection, ['id' => 1]);
+		$existingKey = $collection->getKey(1);
+		$unknownKey = $collection->getKey(2);
+
+		self::assertFalse($store->isLocked());
+		$store->lock();
+		self::assertTrue($store->isLocked());
 
 		try {
-			$store->atomic(static fn () => self::fail('Unexpected publication'));
-		} catch (LogicException $error) {
-			self::assertStringContainsString('unpublished', $error->getMessage());
+			try {
+				$store->lock();
+				self::fail('Expected double lock to throw LogicException.');
+			} catch (LogicException $error) {
+				self::assertStringContainsString('already locked', $error->getMessage());
+			}
+
+			try {
+				$store->assertUnlocked();
+				self::fail('Expected assertUnlocked() while locked to throw LogicException.');
+			} catch (LogicException $error) {
+				self::assertStringContainsString('locked', $error->getMessage());
+			}
+
+			try {
+				$store->atomic(static fn () => self::fail('Unexpected atomic scope while locked.'));
+				self::fail('Expected atomic() while locked to throw LogicException.');
+			} catch (LogicException $error) {
+				self::assertStringContainsString('locked', $error->getMessage());
+			}
+
+			self::assertSame($existing, $store->identify($existingKey));
+
+			try {
+				$store->identify($unknownKey);
+				self::fail('Expected direct identify() for unknown key while locked to throw LogicException.');
+			} catch (LogicException $error) {
+				self::assertStringContainsString('locked', $error->getMessage());
+			}
+			self::assertNull($store->find($unknownKey));
 		} finally {
-			$release();
+			$store->unlock();
 		}
 
+		self::assertFalse($store->isLocked());
+		$store->assertUnlocked();
+
+		$registered = $store->identify($unknownKey);
+		self::assertSame($registered, $store->find($unknownKey));
+
 		$this->expectException(LogicException::class);
-		$this->expectExceptionMessage('Cannot flush');
-		$store->atomic(fn () => $store->isolateUnpublishedWrites(static fn () => null));
+		$this->expectExceptionMessage('atomic operation');
+		$store->atomic(fn () => $store->lock());
 	}
 
 	public function testChildSuccessFollowedByParentFailureRewindsBothScopes(): void
