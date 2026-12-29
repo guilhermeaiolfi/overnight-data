@@ -21,34 +21,11 @@ use WeakMap;
 /** @internal Runtime execution node for one root or relation load level. */
 abstract class LoadBranch
 {
-	/** @var array<string, mixed> */
-	private array $saved = [];
-
-	private ?array $rows = null;
-	protected bool $expectsRows = false;
-	protected ?iterable $batches = null;
-
-	private ?LoadParent $parentView = null;
-
-	public function save(string $key, mixed $value): void
-	{
-		$this->saved[$key] = $value;
-	}
-
-	public function has(string $key): bool
-	{
-		return array_key_exists($key, $this->saved);
-	}
-
-	public function get(string $key): mixed
-	{
-		return $this->has($key) ? $this->saved[$key] : throw new LoadRuntimeException("Missing '{$key}' on {$this->getLabel()}.");
-	}
+	protected ?array $rows = null;
 
 	public function setRows(iterable $rows): void
 	{
 		$this->rows = is_array($rows) ? $rows : iterator_to_array($rows, false);
-		$this->batches = null;
 	}
 
 	public function getRows(): iterable
@@ -57,7 +34,7 @@ abstract class LoadBranch
 			if ($level->rows !== null) {
 				return $level->rows;
 			}
-			if ($level->hasOwnInput()) {
+			if ($level instanceof RelationLoadBranch && $level->hasOwnInput()) {
 				throw new LoadRuntimeException("Unfinished input for {$level->getLabel()}.");
 			}
 		}
@@ -67,59 +44,22 @@ abstract class LoadBranch
 
 	abstract public function getLabel(): string;
 
-	/** @param iterable<iterable> $batches */
-	public function setBatches(iterable $batches): void
+	public function clearRows(): void
 	{
 		$this->rows = null;
-		$this->batches = $batches;
-	}
-
-	public function hasOwnInput(): bool
-	{
-		return $this->expectsRows || $this->hasSuppliedRows();
-	}
-
-	public function hasSuppliedRows(): bool
-	{
-		return $this->rows !== null || $this->batches !== null;
-	}
-
-	public function iterateBatches(): iterable
-	{
-		if ($this->batches === null) {
-			if ($this->expectsRows && $this->rows === null) {
-				throw new LoadRuntimeException("Unfinished input for {$this->getLabel()}.");
-			}
-			yield;
-
-			return;
-		}
-
-		$empty = true;
-		$batches = $this->batches;
-		foreach ($batches as $rows) {
-			$empty = false;
-			$this->setRows($rows);
-			yield;
-			$this->rows = null;
-			unset($rows);
-		}
-		if ($empty) {
-			$this->setRows([]);
-			yield;
-		}
 	}
 
 	public function releaseRows(): void
 	{
-		$this->rows = $this->batches = null;
-		$this->expectsRows = false;
+		$this->rows = null;
 	}
 
 	public function clearInput(): void
 	{
 		$this->releaseRows();
-		$this->saved = [];
+		foreach ($this->children as $child) {
+			$child->clearInput();
+		}
 	}
 
 	/**
@@ -143,9 +83,6 @@ abstract class LoadBranch
 	 */
 	private array $records = [];
 
-	/** @var array<int, true> Records ingested by this branch. */
-	private array $placements = [];
-
 	/** @var array<int, true> */
 	private array $storedRecordIds = [];
 
@@ -153,12 +90,6 @@ abstract class LoadBranch
 
 	/** @var WeakMap<Record, array<string, mixed>>|null */
 	private ?WeakMap $extras = null;
-
-	/** @var WeakMap<Record, array<string, mixed>>|null */
-	private ?WeakMap $expressions = null;
-
-	/** @var WeakMap<Record, array<string, mixed>>|null */
-	private ?WeakMap $projections = null;
 
 	public function setExtras(Record $record, array $extras): void
 	{
@@ -171,26 +102,16 @@ abstract class LoadBranch
 		$this->extras[$record] = $extras;
 	}
 
-	/** @return array<string, mixed>|null */
-	public function getDeferredProjection(Record $record): ?array
-	{
-		return $this->projections[$record] ?? null;
-	}
-
-	/** @return array<string, mixed> */
-	protected function getExpressions(Record $record): array
-	{
-		return $this->expressions[$record] ?? [];
-	}
-
 	/** Release weak keys and scratch state even if a loader keeps the branch graph alive. */
 	public function releaseSelections(): void
 	{
-		$this->extras = $this->expressions = $this->projections = null;
-		$this->parentView = null;
-		foreach ($this->children as $child) {
+		$this->releaseRows();
+		$this->extras = null;
+		$children = $this->children;
+		foreach ($children as $child) {
 			$child->releaseSelections();
 		}
+		$this->children = [];
 	}
 
 	public function isManaged(): bool
@@ -218,11 +139,6 @@ abstract class LoadBranch
 	public function getStore(): RecordStore
 	{
 		return $this->store;
-	}
-
-	public function asParent(): LoadParent
-	{
-		return $this->parentView ??= new LoadParent($this);
 	}
 
 	private array $recordIndexes = [];
@@ -262,17 +178,6 @@ abstract class LoadBranch
 	public function getColumns(): array
 	{
 		return $this->getFetchMapping()->getColumns($this)->getFields();
-	}
-
-	/**
-	 * Extract this branch's present logical fields from a raw SQL row.
-	 *
-	 * @param array<string, mixed> $sqlRow
-	 * @return array<string, mixed>
-	 */
-	public function extractRow(array $sqlRow): array
-	{
-		return $this->getFetchMapping()->getColumns($this)->extract($sqlRow)[0];
 	}
 
 	public function getRelation(): ?RelationInterface
@@ -369,30 +274,6 @@ abstract class LoadBranch
 			: $this->store->ingest($collection, $fields);
 	}
 
-	public function place(array $fields, ?CollectionInterface $destination = null, ?array $projection = null, array $extras = []): ?Record
-	{
-		$collection = $destination ?? $this->getCollection();
-		$record = $this->ingest($collection, $fields);
-		if ($collection->hasPrimaryKey() && $this->extractTuple($record, $collection->getPrimaryKey()) === null) {
-			return null;
-		}
-		$this->placements[spl_object_id($record)] = true;
-		if ($projection !== null) {
-			$this->projections ??= new WeakMap();
-			$this->projections[$record] = $projection;
-		}
-		if ($extras !== []) {
-			$this->mergeProjection($record, $extras);
-		}
-
-		return $this->parent === null ? $this->register($record) : $record;
-	}
-
-	protected function owns(Record $record, CollectionInterface $collection): bool
-	{
-		return isset($this->placements[spl_object_id($record)]) && $record->collection === $collection;
-	}
-
 	/** Read projection values only from this branch's scratch state. */
 	public function readProjection(Record $record, string $alias, mixed &$value): bool
 	{
@@ -405,43 +286,20 @@ abstract class LoadBranch
 		return true;
 	}
 
-	/**
-	 * @param list<string> $fields
-	 * @return list<scalar>|null
-	 */
-	public function extractTuple(Record $record, array $fields): ?array
+	protected function mergeExtras(Record $record, array $extras): void
 	{
-		$values = [];
-		$hasNull = false;
-
-		foreach ($fields as $field) {
-			if (! $record->has($field)) {
-				throw LoadRuntimeException::missingRecordField($field);
-			}
-			$value = $record->get($field);
-			if ($value === null) {
-				$hasNull = true;
-
-				continue;
-			}
-			if (! is_scalar($value)) {
-				throw LoadRuntimeException::nonScalarKeyValue($field, $value);
-			}
-			$values[] = $value;
-		}
-
-		return $hasNull ? null : $values;
+		self::mergeMap($this->extras, $record, $extras);
 	}
 
-	public function mergeProjection(Record $record, array $extras, string $key = 'extras'): void
+	/**
+	 * @param WeakMap<Record, array<string, mixed>>|null $map
+	 * @param array<string, mixed> $values
+	 */
+	protected static function mergeMap(?WeakMap &$map, Record $record, array $values): void
 	{
-		$map = match ($key) {
-			'extras' => $this->extras ??= new WeakMap(),
-			'expressions' => $this->expressions ??= new WeakMap(),
-			default => throw new InvalidArgumentException("Unknown projection scratch key '{$key}'."),
-		};
+		$map ??= new WeakMap();
 		$known = $map[$record] ?? [];
-		foreach ($extras as $field => $value) {
+		foreach ($values as $field => $value) {
 			if (array_key_exists($field, $known) && ! ValueComparison::equals($known[$field], $value)) {
 				throw new RuntimeException("Fetched projections disagree on '{$field}'.");
 			}
@@ -473,7 +331,7 @@ abstract class LoadBranch
 		$distinct = [];
 
 		foreach ($this->records as $record) {
-			$tuple = $this->extractTuple($record, $fields);
+			$tuple = KeyEncoder::extractTuple($fields, $record);
 
 			if ($tuple === null) {
 				continue;
@@ -501,7 +359,7 @@ abstract class LoadBranch
 		if ($indexedCount < $total) {
 			for ($i = $indexedCount; $i < $total; ++$i) {
 				$record = $this->records[$i];
-				$tuple = $this->extractTuple($record, $fields);
+				$tuple = KeyEncoder::extractTuple($fields, $record);
 
 				if ($tuple === null) {
 					continue;

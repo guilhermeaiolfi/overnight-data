@@ -20,7 +20,7 @@ abstract class AbstractSingularLoader extends AbstractLoader
 		}
 		$options = $load->getSelectionOptions();
 		$default = $options !== null && $options->getConditions() !== [] ? LoadStrategy::SEPARATE_QUERY : LoadStrategy::JOIN;
-		if ($this->strategy($load, $default) === LoadStrategy::SEPARATE_QUERY) {
+		if ($this->resolveStrategy($load, $default) === LoadStrategy::SEPARATE_QUERY) {
 			$this->configureSeparateQuery($load, $this->query($load->getSelection()));
 
 			return $this->loadData(...);

@@ -23,7 +23,7 @@ final class MorphToLoader extends AbstractLoader
 		$relation = $ref->getDefinition();
 		$this->assertSupportedRelationConstraints($ref);
 		if (! $relation instanceof RelationSchemaResolverInterface || $ref->getRelationPath()->destination !== null || $load->returnsMany()
-			|| $this->strategy($load) !== LoadStrategy::SEPARATE_QUERY
+			|| $this->resolveStrategy($load) !== LoadStrategy::SEPARATE_QUERY
 			|| $ref->getConditions() !== [] || $ref->getSorts() !== [] || $ref->getLimit() !== null || $ref->hasOffset()) {
 			throw new RelationLoaderException('MorphTo requires a row-dependent singular relation and a separate query without filters, sorting or pagination.');
 		}
@@ -46,9 +46,8 @@ final class MorphToLoader extends AbstractLoader
 	{
 		$groups = [];
 		$fields = $branch->getSelection()->getDefinition()->getInnerKeys();
-		$parent = $branch->getParent();
-		foreach ($parent->getRecords() as $owner) {
-			$reference = $parent->extractTuple($owner, $fields);
+		foreach ($branch->getOwners() as $owner) {
+			$reference = KeyEncoder::extractTuple($fields, $owner);
 			if ($reference === null || ($link = $branch->resolve($owner)) === null) {
 				continue;
 			}
@@ -66,7 +65,7 @@ final class MorphToLoader extends AbstractLoader
 			$ref = $branch->getSelection();
 			$query = $ref->getQuery()->forRelationTarget($ref, $link->target, $branch->getDeferredPaths());
 			$right = $link->keys->getRightFields();
-			foreach (array_chunk($references, $this->separateQueryBatchSize()) as $chunk) {
+			foreach (array_chunk($references, max(1, $this->getSeparateQueryBatchSize())) as $chunk) {
 				RelationKeyQuery::filterRightByLeftReferences($link->keys, $query, $query, $chunk);
 				$rows = [];
 				foreach ($query->fetchTargetRows($right) as [$values, $row]) {

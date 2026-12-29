@@ -8,7 +8,6 @@ use Closure;
 use InvalidArgumentException;
 use ON\Data\Database\Exception\UnsupportedQueryException;
 use ON\Data\Database\QueryExecutorInterface;
-use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Mapper\Support\ArrayPathExpander;
 use ON\Data\Query\DerivedOutputColumns;
 use ON\Data\Query\Exception\LoadRuntimeException;
@@ -44,9 +43,6 @@ final class LoadRuntime
 	private RootLoadBranch $rootBranch;
 
 	private FetchMapping $mapping;
-
-	/** @var array<int, array<string, array{CollectionInterface, array<string, string>}>> */
-	private array $flatKeys = [];
 
 	private readonly SelectQuery $rootQuery;
 	private readonly ProjectionMode $mode;
@@ -86,28 +82,33 @@ final class LoadRuntime
 			}
 		}
 		$query = $ref->getQuery();
-		$runtime = new self($query, $executor, $query->getRepresentationSchema(), $store);
-		if ($query !== $runtime->rootQuery) {
-			$ref = SourceMap::of($query, $runtime->rootQuery)->remap($ref);
-			assert($ref instanceof RelationRef);
-		}
-		$branch = new RelationLoadBranch($ref, $runtime->rootBranch, $ref->getLoader(), $runtime);
 
-		try {
-			$runtime->prepare($branch);
-			if ($branch->isJoinedAttachment()) {
-				throw UnsupportedQueryException::forReason('A known owner key requires a separate relation load.');
+		return $store->atomic(static function () use ($ref, $values, $fields, $query, $executor, $store): array {
+			$runtime = new self($query, $executor, $query->getRepresentationSchema(), $store);
+			if ($query !== $runtime->rootQuery) {
+				$ref = SourceMap::of($query, $runtime->rootQuery)->remap($ref);
+				assert($ref instanceof RelationRef);
 			}
-			$owner = $runtime->rootBranch->seed(array_combine($fields, $values));
-			$runtime->run($runtime->rootBranch);
-			$runtime->reconcileCoverage();
-			$coverage = $branch->getCoverage($owner);
-		} finally {
-			$runtime->clearInputs();
-			$runtime->rootBranch->releaseSelections();
-		}
+			$branch = new RelationLoadBranch($ref, $runtime->rootBranch, $ref->getLoader(), $runtime->mapping);
 
-		return ['members' => $branch->getResult()->getRecords(), 'coverage' => $coverage];
+			try {
+				$runtime->prepare($branch);
+				if ($runtime->mapping->isJoinedAttachment($branch)) {
+					throw UnsupportedQueryException::forReason('A known owner key requires a separate relation load.');
+				}
+				$owner = $runtime->rootBranch->seed(array_combine($fields, $values));
+				$runtime->run($runtime->rootBranch);
+				$runtime->reconcileCoverage();
+
+				return [
+					'members' => $branch->getResult()->getRecords(),
+					'coverage' => $branch->getCoverage($owner),
+				];
+			} finally {
+				$runtime->clearInputs();
+				$runtime->rootBranch->releaseSelections();
+			}
+		});
 	}
 
 	public function fetchAll(): array
@@ -129,6 +130,7 @@ final class LoadRuntime
 	/** @internal Release temporary execution contexts after attachment completes. */
 	public function releaseSelections(): void
 	{
+		$this->clearInputs();
 		$this->rootBranch->releaseSelections();
 	}
 
@@ -141,6 +143,7 @@ final class LoadRuntime
 		try {
 			return $this->read($single, $roots);
 		} catch (Throwable $failure) {
+			$this->clearInputs();
 			$this->rootBranch->releaseSelections();
 
 			throw $failure;
@@ -189,9 +192,9 @@ final class LoadRuntime
 			return (new RelationOutputProcessor())->processRoot($this->rootBranch, null, $roots);
 		}
 
-		if ($this->flatKeys !== []) {
+		if ($this->mapping->hasFlatKeys($this->rootBranch)) {
 			foreach ($rows as $row) {
-				$this->ingestFlatKeys($this->rootBranch, $row);
+				$this->mapping->ingestFlatKeys($this->rootBranch, $row);
 			}
 		}
 
@@ -203,8 +206,8 @@ final class LoadRuntime
 		$columns = $this->mapping->getColumns($this->rootBranch);
 		foreach ($this->rootBranch->getRows() as $row) {
 			[$fields, $extras] = $columns->extractRequired($row);
-			$this->rootBranch->place($fields, extras: $extras);
-			$this->ingestFlatKeys($this->rootBranch, $row);
+			$this->rootBranch->placeRoot($fields, $extras);
+			$this->mapping->ingestFlatKeys($this->rootBranch, $row);
 		}
 		unset($row);
 		$this->run($this->rootBranch);
@@ -221,12 +224,12 @@ final class LoadRuntime
 	private function rowsForFirstRoot(array $firstRow): array
 	{
 		foreach ($this->branches as $branch) {
-			if (! $branch->isJoinedAttachment() || ! $branch->returnsMany() || $branch->getQuery() !== $this->rootQuery) {
+			if (! $this->mapping->isJoinedAttachment($branch) || ! $branch->returnsMany() || $this->mapping->getQuery($branch) !== $this->rootQuery) {
 				continue;
 			}
 
 			$query = $this->rootQuery->copy()->limit(null)->offset(null);
-			$columns = $this->rootBranch->getColumns();
+			$columns = $this->mapping->getColumns($this->rootBranch)->getFields();
 			foreach ($this->rootBranch->getCollection()->getPrimaryKey() as $fieldName) {
 				$query->where($query->field($fieldName)->eq($firstRow[$columns[$fieldName]]));
 			}
@@ -315,15 +318,21 @@ final class LoadRuntime
 			$this->loadChildren();
 			$rows = (new RelationOutputProcessor())->processRoot($this->rootBranch, null);
 		} catch (Throwable $failure) {
+			$this->clearInputs();
 			$this->rootBranch->releaseSelections();
 
 			throw $failure;
 		} finally {
 			$this->clearInputs();
 		}
-		$records = $this->rootBranch->getRecords();
-		foreach ($rows as $index => $row) {
-			yield [$records[$index]->getFields(), $row];
+
+		try {
+			$records = $this->rootBranch->getRecords();
+			foreach ($rows as $index => $row) {
+				yield [$records[$index]->getFields(), $row];
+			}
+		} finally {
+			$this->rootBranch->releaseSelections();
 		}
 	}
 
@@ -350,10 +359,7 @@ final class LoadRuntime
 		$this->planColumns($schema, $bound);
 		if ($this->rootBranch->isManaged()) {
 			foreach ([$this->rootBranch, ...$bound] as $branch) {
-				$keys = $this->mapping->planFlatKeys($branch);
-				if ($keys !== []) {
-					$this->flatKeys[spl_object_id($branch)] = $keys;
-				}
+				$this->mapping->planFlatKeys($branch);
 			}
 		}
 		$this->mapping->applyToQueries();
@@ -367,9 +373,9 @@ final class LoadRuntime
 			$parentRef = $relation->getParentRelation();
 			$parent = $parentRef === null
 				? $this->rootBranch
-				: $this->branches[$parentRef->getPathKey()]->getResult() ?? throw LoadRuntimeException::parentBranchMissing($relation);
+				: ($this->branches[$parentRef->getPathKey()] ?? throw LoadRuntimeException::parentBranchMissing($relation))->getResult();
 
-			$this->branches[$key] = new RelationLoadBranch($relation, $parent, $relation->getLoader(), $this);
+			$this->branches[$key] = new RelationLoadBranch($relation, $parent, $relation->getLoader(), $this->mapping);
 		}
 	}
 
@@ -420,7 +426,7 @@ final class LoadRuntime
 				if ($work !== null) {
 					$this->continuations[spl_object_id($branch)] = $work;
 				}
-				if ($branch === $first && $branch->getSelection()->getStrategy() === LoadStrategy::JOIN && ! $branch->isJoinedAttachment()) {
+				if ($branch === $first && $branch->getSelection()->getStrategy() === LoadStrategy::JOIN && ! $this->mapping->isJoinedAttachment($branch)) {
 					throw RelationLoaderException::joinedLoadingNotImplemented($branch->getSelection());
 				}
 			}
@@ -466,7 +472,23 @@ final class LoadRuntime
 	private function run(LoadBranch $source): void
 	{
 		$separate = [];
-		foreach ($source->iterateBatches() as $_) {
+		if ($source instanceof RelationLoadBranch && ($batches = $source->takeBatches()) !== null) {
+			$empty = true;
+			foreach ($batches as $rows) {
+				$empty = false;
+				$source->setRows($rows);
+				$this->consume($source, $separate);
+				$source->clearRows();
+				unset($rows);
+			}
+			if ($empty) {
+				$source->setRows([]);
+				$this->consume($source, $separate);
+			}
+		} else {
+			if ($source instanceof RelationLoadBranch && $source->isAwaitingRows()) {
+				throw new LoadRuntimeException("Unfinished input for {$source->getLabel()}.");
+			}
 			$this->consume($source, $separate);
 		}
 		$source->releaseRows();
@@ -525,23 +547,6 @@ final class LoadRuntime
 		foreach ($this->branches as $branch) {
 			for ($level = $branch; $level !== null; $level = $level->getNext()) {
 				$level->clearInput();
-			}
-		}
-	}
-
-	/** @internal */
-	public function ingestFlatKeys(LoadBranch $branch, array $sqlRow): void
-	{
-		foreach ($this->flatKeys[spl_object_id($branch)] ?? [] as [$collection, $columns]) {
-			$row = [];
-			foreach ($columns as $name => $alias) {
-				if (! array_key_exists($alias, $sqlRow)) {
-					continue 2;
-				}
-				$row[$name] = $sqlRow[$alias];
-			}
-			if (KeyEncoder::extractTuple($collection->getPrimaryKey(), $row) !== null) {
-				$branch->ingest($collection, $row);
 			}
 		}
 	}

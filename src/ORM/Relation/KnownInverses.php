@@ -232,7 +232,7 @@ final class KnownInverses
 		}
 
 		try {
-			$loader = LoaderResolver::loaderClass($relation);
+			$loader = LoaderResolver::getLoaderClass($relation);
 			if ($loader === null || ! is_a($loader, MatchesByKeyInterface::class, true) || count($relation->getRelationPath()->navigationPath()) !== 1) {
 				return null;
 			}

@@ -228,13 +228,13 @@ final class RelationOutputProcessor
 					$computed[$name] = $this->extractDeferredProjection($child, $value);
 					$relations[$name] = new RelationBinding(
 						many: $child->returnsMany(),
-						coverage: $child->getCoverage($record),
+						coverage: $level->getCoverage($record),
 						deferred: true,
 					);
 
 					continue;
 				}
-				$relations[$name] = $this->bindVisibleRelation($child, $value, $child->returnsMany(), $child->getCoverage($record));
+				$relations[$name] = $this->bindVisibleRelation($child, $value, $child->returnsMany(), $level->getCoverage($record));
 
 				continue;
 			}

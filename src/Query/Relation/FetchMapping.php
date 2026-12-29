@@ -33,6 +33,9 @@ final class FetchMapping
 	/** @var array<int, FetchColumns> */
 	private array $columns = [];
 
+	/** @var array<int, array<string, array{CollectionInterface, array<string, string>}>> */
+	private array $flatKeys = [];
+
 	/** @internal */
 	public function getColumns(LoadBranch $branch): FetchColumns
 	{
@@ -72,6 +75,46 @@ final class FetchMapping
 		$anchor = $this->getAnchor($level);
 
 		return $anchor instanceof RelationRef ? $anchor->getJoinedSource() : $anchor;
+	}
+
+	public function getQuery(LoadBranch $branch): SelectQuery
+	{
+		return $this->getAnchor($branch)->getQuery();
+	}
+
+	public function isJoinedAttachment(RelationLoadBranch $branch): bool
+	{
+		$parent = $branch->getParent();
+
+		return $this->isMapped($branch)
+			&& $this->isMapped($parent)
+			&& $this->getAnchor($branch)->getQuery() === $this->getAnchor($parent)->getQuery();
+	}
+
+	public function getQueryRelation(RelationLoadBranch $branch): RelationRef
+	{
+		$parent = $branch->getParent();
+		if (! $this->isMapped($parent)) {
+			throw RelationLoaderException::joinedLoadRequiresParentQuery($branch->getSelection());
+		}
+
+		$anchor = $this->getAnchor($parent);
+		if ($branch !== $branch->getFirst()) {
+			return new RelationRef($anchor->getQuery(), $branch->getRelation(), $anchor instanceof RelationRef ? $anchor : null);
+		}
+
+		return $anchor->relation($branch->getRelation()->getName(), $branch->getSelection()->getAlias());
+	}
+
+	/** @return array{array, array}|null */
+	public function extractRow(RelationLoadBranch $branch, array $row): ?array
+	{
+		return $this->getColumns($branch)->extractMappedRow(
+			$row,
+			$branch->getCollection(),
+			$this->isJoinedAttachment($branch),
+			$branch->getLabel(),
+		);
 	}
 
 	private int $nextAlias = 0;
@@ -449,9 +492,8 @@ final class FetchMapping
 
 	/**
 	 * Preserve the paired keys of flat to-one joins that have no separate loader.
-	 * @return array<string, array{CollectionInterface, array<string, string>}> Source to logical field aliases.
 	 */
-	public function planFlatKeys(LoadBranch $branch): array
+	public function planFlatKeys(LoadBranch $branch): void
 	{
 		$schema = $branch->getRepresentationSchema();
 		$id = spl_object_id($branch);
@@ -477,7 +519,30 @@ final class FetchMapping
 			}
 		}
 
-		return $keys;
+		if ($keys !== []) {
+			$this->flatKeys[$id] = $keys;
+		}
+	}
+
+	public function hasFlatKeys(LoadBranch $branch): bool
+	{
+		return isset($this->flatKeys[spl_object_id($branch)]);
+	}
+
+	public function ingestFlatKeys(LoadBranch $branch, array $sqlRow): void
+	{
+		foreach ($this->flatKeys[spl_object_id($branch)] ?? [] as [$collection, $columns]) {
+			$row = [];
+			foreach ($columns as $name => $alias) {
+				if (! array_key_exists($alias, $sqlRow)) {
+					continue 2;
+				}
+				$row[$name] = $sqlRow[$alias];
+			}
+			if (KeyEncoder::extractTuple($collection->getPrimaryKey(), $row) !== null) {
+				$branch->ingest($collection, $row);
+			}
+		}
 	}
 
 	/**

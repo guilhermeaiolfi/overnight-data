@@ -699,7 +699,7 @@ final class SelectedChildLoader extends AbstractLoader implements RecordNavigato
 		$this->configureSeparateQuery($branch, $this->query($branch->getSelection()));
 
 		return function (Load $branch): void {
-			foreach ($branch->getParent()->getRecords() as $owner) {
+			foreach ($branch->getOwners() as $owner) {
 				if ($owner->get('id') === 20) {
 					$branch->setCoverage(RelationCoverage::Partial, $owner);
 				}
@@ -773,7 +773,7 @@ final class CatalogChildren implements LoaderInterface
 
 	public function load(Load $load): void
 	{
-		foreach ($load->getParent()->getRecords() as $owner) {
+		foreach ($load->getOwners() as $owner) {
 			$load->setCoverage($owner->getFields()['id'] === 10 ? RelationCoverage::Partial : RelationCoverage::Full, $owner);
 		}
 		foreach ($load->getRows() as $fields) {

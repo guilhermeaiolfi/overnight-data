@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\Query;
 
+use InvalidArgumentException;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\RelationKeyPairing;
@@ -154,23 +155,70 @@ final class RelationKeyQueryTest extends TestCase
 		}
 	}
 
-	public function testFilterRightByLeftReferencesAcceptsOrderedReferenceValues(): void
+	public function testFilterRightByLeftReferencesAcceptsScalarsAndMapsForSinglePair(): void
 	{
 		$registry = $this->makeRegistry();
-		$query = new SelectQuery($registry->getCollection('article_tags'));
+		$pairing = RelationKeyPairing::from(['id'], ['article_id']);
+
+		foreach ([[10, 11], [['id' => 10], ['id' => 11]]] as $references) {
+			$query = new SelectQuery($registry->getCollection('article_tags'));
+			RelationKeyQuery::filterRightByLeftReferences($pairing, $query, $query, $references);
+
+			$conditions = $query->getConditions();
+			self::assertCount(1, $conditions);
+			self::assertInstanceOf(InCondition::class, $conditions[0]);
+			self::assertSame([10, 11], array_map(
+				static fn (LiteralExpression $expression): mixed => $expression->getValue(),
+				$conditions[0]->getSet(),
+			));
+		}
+	}
+
+	public function testFilterRightByLeftReferencesRejectsMalformedSinglePairReferences(): void
+	{
+		$registry = $this->makeRegistry();
+		$pairing = RelationKeyPairing::from(['id'], ['article_id']);
+
+		foreach ([[['wrong' => 10]], [[10]], [null]] as $references) {
+			$query = new SelectQuery($registry->getCollection('article_tags'));
+
+			try {
+				RelationKeyQuery::filterRightByLeftReferences($pairing, $query, $query, $references);
+				self::fail('Expected malformed single-field reference to be rejected.');
+			} catch (InvalidArgumentException) {
+				self::assertSame([], $query->getConditions());
+			}
+		}
+	}
+
+	public function testFilterRightByLeftReferencesAcceptsReversedCompositeMapsAndRejectsMalformedTuples(): void
+	{
+		$registry = $this->makeRegistry();
 		$pairing = RelationKeyPairing::from(['tenant_id', 'slug'], ['article_tenant_id', 'article_slug']);
 
-		RelationKeyQuery::filterRightByLeftReferences($pairing, $query, $query, [
-			['__alias_1' => 1, '__alias_2' => 'hello'],
+		$validQuery = new SelectQuery($registry->getCollection('article_tags'));
+		RelationKeyQuery::filterRightByLeftReferences($pairing, $validQuery, $validQuery, [
+			['slug' => 'hello', 'tenant_id' => 1],
 		]);
-
-		$conditions = $query->getConditions();
-		self::assertCount(1, $conditions);
-		self::assertInstanceOf(LogicalCondition::class, $conditions[0]);
-		$comparisons = $conditions[0]->getConditions()[0]->getConditions();
-
+		$comparisons = $validQuery->getConditions()[0]->getConditions()[0]->getConditions();
 		self::assertSame(1, $comparisons[0]->getRight()->getValue());
 		self::assertSame('hello', $comparisons[1]->getRight()->getValue());
+
+		foreach ([
+			[1],
+			[['__alias_1' => 1, '__alias_2' => 'hello']],
+			[['tenant_id' => 1, 'other' => 'hello']],
+			[[1, 'hello']],
+		] as $references) {
+			$query = new SelectQuery($registry->getCollection('article_tags'));
+
+			try {
+				RelationKeyQuery::filterRightByLeftReferences($pairing, $query, $query, $references);
+				self::fail('Expected malformed composite reference to be rejected.');
+			} catch (InvalidArgumentException) {
+				self::assertSame([], $query->getConditions());
+			}
+		}
 	}
 
 	private function makeRegistry(): Registry

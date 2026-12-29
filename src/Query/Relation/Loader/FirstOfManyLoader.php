@@ -24,7 +24,7 @@ final class FirstOfManyLoader extends AbstractLoader
 	{
 		$load->setCoverage(RelationCoverage::Full);
 		$relationRef = $load->getSelection();
-		$strategy = $this->strategy($load);
+		$strategy = $this->resolveStrategy($load);
 
 		if ($strategy === LoadStrategy::JOIN) {
 			throw RelationLoaderException::firstOfManyJoinNotSupported($relationRef);

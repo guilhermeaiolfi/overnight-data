@@ -17,7 +17,7 @@ final class HasManyLoader extends AbstractLoader implements MatchesByKeyInterfac
 	{
 		$relationRef = $load->getSelection();
 
-		if ($this->strategy($load) === LoadStrategy::JOIN) {
+		if ($this->resolveStrategy($load) === LoadStrategy::JOIN) {
 			if ($relationRef->hasPagination()) {
 				throw RelationLoaderException::hasManyLimitOffsetJoinNotSupported($relationRef);
 			}

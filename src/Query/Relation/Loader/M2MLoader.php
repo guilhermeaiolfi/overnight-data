@@ -27,7 +27,7 @@ final class M2MLoader extends AbstractLoader implements MatchesByKeyInterface
 		$relation = $load->getSelection();
 		$this->assertSupportedRelationConstraints($relation);
 
-		if ($this->strategy($load) === LoadStrategy::JOIN) {
+		if ($this->resolveStrategy($load) === LoadStrategy::JOIN) {
 			throw RelationLoaderException::joinedLoadingNotImplemented($relation);
 		}
 

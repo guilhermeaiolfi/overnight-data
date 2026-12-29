@@ -4,10 +4,13 @@ declare(strict_types=1);
 
 namespace ON\Data\Query\Relation;
 
+use Closure;
+use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Definition\Relation\RelationKeyPairing;
 use ON\Data\Definition\Relation\RelationSchema;
+use ON\Data\Query\Exception\LoadRuntimeException;
 use ON\Data\Query\Expression\ValueExpressionInterface;
 use ON\Data\Query\QuerySourceInterface;
 use ON\Data\Query\Relation\Loader\LoaderInterface;
@@ -17,122 +20,170 @@ use ON\Data\Record\Record;
 use ON\Data\Record\RelationCoverage;
 
 /**
- * Extension contract passed to {@see LoaderInterface} implementations.
+ * Execution-scoped extension contract passed to {@see LoaderInterface} implementations.
  *
  * Exposes only domain intent for planning sources, supplying rows, reporting
- * coverage, and navigating parent/chained levels — never internal branch
- * lifecycle, storage, or projection-mapping mechanics.
+ * coverage, and navigating owners/chained levels — never internal branch
+ * lifecycle, storage, or projection-mapping mechanics. Handles are closed when
+ * execution ends and cannot be cloned.
  */
-final readonly class Load
+final class Load
 {
+	private ?RelationLoadBranch $branch;
+
+	/** @var array<string, mixed> */
+	private array $saved = [];
+
 	/** @internal */
-	public function __construct(private RelationLoadBranch $branch)
+	public function __construct(RelationLoadBranch $branch, ?Closure &$close = null)
 	{
+		$this->branch = $branch;
+		$close = function (): void {
+			$this->branch = null;
+			$this->saved = [];
+		};
+	}
+
+	public function __clone(): never
+	{
+		throw new LogicException('Load handles cannot be cloned.');
 	}
 
 	public function getSelection(): RelationRef
 	{
-		return $this->branch->getSelection();
+		return $this->branch()->getSelection();
 	}
 
 	/** Only the first loader applies the public selection's filters, ordering and strategy. */
 	public function getSelectionOptions(): ?RelationRef
 	{
-		return $this->branch->getSelectionOptions();
+		return $this->branch()->getSelectionOptions();
 	}
 
 	public function getRelation(): RelationInterface
 	{
-		return $this->branch->getRelation();
+		return $this->branch()->getRelation();
 	}
 
 	public function getCollection(): CollectionInterface
 	{
-		return $this->branch->getCollection();
+		return $this->branch()->getCollection();
 	}
 
 	public function getKeys(): RelationKeyPairing
 	{
-		return $this->branch->getKeys();
+		return $this->branch()->getKeys();
 	}
 
 	public function getLabel(): string
 	{
-		return $this->branch->getLabel();
+		return $this->branch()->getLabel();
 	}
 
 	public function returnsMany(): bool
 	{
-		return $this->branch->returnsMany();
+		return $this->branch()->returnsMany();
 	}
 
-	public function getParent(): LoadParent
+	/** @return list<Record> */
+	public function getOwners(): array
 	{
-		return $this->branch->getParent()->asParent();
+		return $this->branch()->getParent()->getRecords();
+	}
+
+	/**
+	 * Distinct non-null reference values from the owner records.
+	 * Single-field lists yield scalars; composite lists yield associative maps.
+	 *
+	 * @param list<string>|null $fields Defaults to the pairing's left fields; explicit [] returns [].
+	 * @return list<scalar|array<string, scalar>>
+	 */
+	public function getReferences(?array $fields = null): array
+	{
+		return $this->branch()->getReferences($fields);
+	}
+
+	/**
+	 * Record logical fields required on the immediate parent for identity or correlation.
+	 *
+	 * @param list<string> $fieldNames
+	 * @return list<string>
+	 */
+	public function requireOwnerFields(array $fieldNames): array
+	{
+		return $this->branch()->getParent()->requireFields($fieldNames);
+	}
+
+	/** Whether the immediate parent has a mapped SQL source that can be joined. */
+	public function canJoin(): bool
+	{
+		$branch = $this->branch();
+
+		return $branch->getFetchMapping()->isMapped($branch->getParent());
 	}
 
 	public function getNext(): ?self
 	{
-		return $this->branch->getNext()?->getLoad();
+		return $this->branch()->getNext()?->getLoad();
 	}
 
 	public function getResult(): self
 	{
-		return $this->branch->getResult()->getLoad();
+		return $this->branch()->getResult()->getLoad();
 	}
 
 	/** @return list<string> */
 	public function getDeferredPaths(): array
 	{
-		return $this->branch->getDeferredPaths();
-	}
-
-	/** @return list<int|string|array<string, scalar>> */
-	public function getReferences(): array
-	{
-		return $this->branch->getReferences();
+		return $this->branch()->getDeferredPaths();
 	}
 
 	/** Resolve once per distinct discriminator tuple, retaining canonical PHP types. */
 	public function resolve(Record $owner): ?RelationSchema
 	{
-		return $this->branch->resolve($owner);
+		return $this->branch()->resolve($owner);
 	}
 
 	/** Let descendants share this query or join and include their required columns. */
 	public function bindSource(QuerySourceInterface $source): void
 	{
-		$this->branch->bindSource($source);
+		$branch = $this->branch();
+		$branch->getFetchMapping()->bind($branch, $source);
 	}
 
 	public function hasSource(): bool
 	{
-		return $this->branch->hasSource();
+		$branch = $this->branch();
+
+		return $branch->getFetchMapping()->isMapped($branch);
 	}
 
 	public function getSource(): QuerySourceInterface
 	{
-		return $this->branch->getSource();
+		$branch = $this->branch();
+
+		return $branch->getFetchMapping()->getSource($branch);
 	}
 
 	public function getQuery(): SelectQuery
 	{
-		return $this->branch->getQuery();
+		$branch = $this->branch();
+
+		return $branch->getFetchMapping()->getQuery($branch);
 	}
 
 	public function getQueryRelation(): RelationRef
 	{
-		return $this->branch->getQueryRelation();
+		$branch = $this->branch();
+
+		return $branch->getFetchMapping()->getQueryRelation($branch);
 	}
 
 	public function getSourceMap(): SourceMap
 	{
-		return $this->branch->getSourceMap();
-	}
+		$branch = $this->branch();
 
-	public function isJoinedAttachment(): bool
-	{
-		return $this->branch->isJoinedAttachment();
+		return $branch->getFetchMapping()->getSourceMap($branch);
 	}
 
 	/**
@@ -143,13 +194,13 @@ final readonly class Load
 	 */
 	public function requireFields(array $fieldNames): array
 	{
-		return $this->branch->requireFields($fieldNames);
+		return $this->branch()->requireFields($fieldNames);
 	}
 
 	/** @return list<string> */
 	public function getRequiredFieldNames(): array
 	{
-		return $this->branch->getRequiredFieldNames();
+		return $this->branch()->getRequiredFieldNames();
 	}
 
 	/**
@@ -159,78 +210,100 @@ final readonly class Load
 	 */
 	public function getColumns(): array
 	{
-		return $this->branch->getColumns();
+		$branch = $this->branch();
+
+		return $branch->getFetchMapping()->getColumns($branch)->getFields();
 	}
 
-	/** Allocate a loader expression without adding it to any record. */
-	public function allocateColumn(SelectQuery $query, ValueExpressionInterface $expression): string
+	/**
+	 * Allocate a loader expression on this level's bound query without adding it to any record.
+	 * Requires {@see bindSource()} to have been called during planning.
+	 */
+	public function allocateColumn(ValueExpressionInterface $expression): string
 	{
-		return $this->branch->allocateColumn($query, $expression);
+		$branch = $this->branch();
+		$mapping = $branch->getFetchMapping();
+
+		return $mapping->allocateColumn($mapping->getQuery($branch), $expression);
 	}
 
 	public function setRows(iterable $rows): void
 	{
-		$this->branch->setRows($rows);
+		$this->branch()->setRows($rows);
 	}
 
 	/** @param iterable<iterable> $batches */
 	public function setBatches(iterable $batches): void
 	{
-		$this->branch->setBatches($batches);
+		$this->branch()->setBatches($batches);
 	}
 
 	public function getRows(): iterable
 	{
-		return $this->branch->getRows();
+		return $this->branch()->getRows();
 	}
 
 	/** Extract declared logical fields. Keep expressions local to the projection. */
 	public function extract(array $row): ?array
 	{
-		return $this->branch->extract($row);
+		$branch = $this->branch();
+
+		return $branch->getFetchMapping()->extractRow($branch, $row)[0] ?? null;
 	}
 
 	/** @param array<string, mixed> $fields */
 	public function put(array $fields, ?Record $owner = null): Record
 	{
-		return $this->branch->put($fields, $owner);
+		return $this->branch()->put($fields, $owner);
 	}
 
 	/** Receive one mapped SQL row, including expressions and writable flat keys. */
 	public function putRow(array $row, ?Record $owner = null): ?Record
 	{
-		return $this->branch->putRow($row, $owner);
+		return $this->branch()->putRow($row, $owner);
 	}
 
 	/** A deferred target has already assembled its own read-only projection. */
 	public function putTarget(Record $owner, CollectionInterface $target, array $fields, array $projection): void
 	{
-		$this->branch->putTarget($owner, $target, $fields, $projection);
+		$this->branch()->putTarget($owner, $target, $fields, $projection);
 	}
 
 	/** A loader may report a different result for each owner, including empty lists. */
 	public function setCoverage(RelationCoverage $coverage, ?Record $owner = null): void
 	{
-		$this->branch->setCoverage($coverage, $owner);
+		$this->branch()->setCoverage($coverage, $owner);
 	}
 
 	public function observeSlices(RelationCoverage $coverage): void
 	{
-		$this->branch->observeSlices($coverage);
+		$this->branch()->observeSlices($coverage);
 	}
 
 	public function save(string $key, mixed $value): void
 	{
-		$this->branch->save($key, $value);
+		$this->branch();
+		$this->saved[$key] = $value;
 	}
 
 	public function has(string $key): bool
 	{
-		return $this->branch->has($key);
+		$this->branch();
+
+		return array_key_exists($key, $this->saved);
 	}
 
 	public function get(string $key): mixed
 	{
-		return $this->branch->get($key);
+		$branch = $this->branch();
+
+		return array_key_exists($key, $this->saved)
+			? $this->saved[$key]
+			: throw new LoadRuntimeException("Missing '{$key}' on {$branch->getLabel()}.");
+	}
+
+	private function branch(): RelationLoadBranch
+	{
+		return $this->branch ?? throw new LoadRuntimeException('Load handle is closed after execution.');
 	}
 }

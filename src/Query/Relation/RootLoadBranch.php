@@ -25,6 +25,20 @@ final class RootLoadBranch extends LoadBranch
 		return $this->register(new Record($this->getCollection(), initialFields: $fields));
 	}
 
+	public function placeRoot(array $fields, array $extras = []): ?Record
+	{
+		$collection = $this->getCollection();
+		$record = $this->ingest($collection, $fields);
+		if ($collection->hasPrimaryKey() && KeyEncoder::extractTuple($collection->getPrimaryKey(), $record) === null) {
+			return null;
+		}
+		if ($extras !== []) {
+			$this->mergeExtras($record, $extras);
+		}
+
+		return $this->register($record);
+	}
+
 	public function getLabel(): string
 	{
 		return $this->getCollection()->getName();

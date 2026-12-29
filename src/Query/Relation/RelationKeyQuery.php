@@ -55,7 +55,7 @@ final class RelationKeyQuery
 	}
 
 	/**
-	 * @param list<array<string, mixed>> $references
+	 * @param list<scalar|array<string, mixed>> $references
 	 */
 	public static function filterRightByLeftReferences(
 		RelationKeyPairing $pairing,
@@ -75,7 +75,7 @@ final class RelationKeyQuery
 	}
 
 	/**
-	 * @param list<array<string, mixed>> $references
+	 * @param list<scalar|array<string, mixed>> $references
 	 */
 	public static function referencesCondition(
 		RelationKeyPairing $pairing,
@@ -92,7 +92,7 @@ final class RelationKeyQuery
 			return x()->in(
 				$rightSource->field($rightFields[0]),
 				array_map(
-					fn (array $values): mixed => self::referenceValue($pairing, $values, 0),
+					fn (mixed $reference): mixed => self::singleReferenceValue($pairing, $reference),
 					$references,
 				),
 			);
@@ -101,12 +101,27 @@ final class RelationKeyQuery
 		$predicates = [];
 
 		foreach ($references as $values) {
+			if (! is_array($values)) {
+				throw new InvalidArgumentException(sprintf(
+					'Composite relation key requires an associative array of reference values for "%s".',
+					implode(', ', $pairing->getLeftFields()),
+				));
+			}
+
 			$comparisons = [];
 
-			foreach ($pairing->getPairs() as $index => $pair) {
+			foreach ($pairing->getPairs() as $pair) {
+				$leftField = $pair['left'];
+				if (! array_key_exists($leftField, $values)) {
+					throw new InvalidArgumentException(sprintf(
+						'Reference row is missing left field "%s".',
+						$leftField,
+					));
+				}
+
 				$comparisons[] = x()->eq(
 					$rightSource->field($pair['right']),
-					self::referenceValue($pairing, $values, $index),
+					$values[$leftField],
 				);
 			}
 
@@ -116,26 +131,27 @@ final class RelationKeyQuery
 		return x()->or(...$predicates);
 	}
 
-	/**
-	 * @param array<string, mixed> $values
-	 */
-	private static function referenceValue(RelationKeyPairing $pairing, array $values, int $index): mixed
+	private static function singleReferenceValue(RelationKeyPairing $pairing, mixed $reference): mixed
 	{
-		$leftFields = $pairing->getLeftFields();
-		$leftField = $leftFields[$index];
+		$leftField = $pairing->getLeftFields()[0];
 
-		if (array_key_exists($leftField, $values)) {
-			return $values[$leftField];
+		if (is_scalar($reference)) {
+			return $reference;
 		}
 
-		$orderedValues = array_values($values);
+		if (is_array($reference)) {
+			if (! array_key_exists($leftField, $reference)) {
+				throw new InvalidArgumentException(sprintf(
+					'Reference row is missing left field "%s".',
+					$leftField,
+				));
+			}
 
-		if (array_key_exists($index, $orderedValues)) {
-			return $orderedValues[$index];
+			return $reference[$leftField];
 		}
 
 		throw new InvalidArgumentException(sprintf(
-			'Reference row is missing left field "%s".',
+			'Reference for left field "%s" must be a scalar or associative array.',
 			$leftField,
 		));
 	}

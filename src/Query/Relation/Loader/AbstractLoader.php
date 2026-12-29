@@ -154,7 +154,7 @@ abstract class AbstractLoader implements SqlLoaderInterface
 		}
 	}
 
-	protected function strategy(Load $branch, LoadStrategy $default = LoadStrategy::SEPARATE_QUERY): LoadStrategy
+	protected function resolveStrategy(Load $branch, LoadStrategy $default = LoadStrategy::SEPARATE_QUERY): LoadStrategy
 	{
 		$explicit = $branch->getSelectionOptions()?->getStrategy();
 
@@ -162,7 +162,7 @@ abstract class AbstractLoader implements SqlLoaderInterface
 			return $explicit;
 		}
 
-		if ($default === LoadStrategy::JOIN && ! $branch->getParent()->hasSource()) {
+		if ($default === LoadStrategy::JOIN && ! $branch->canJoin()) {
 			return LoadStrategy::SEPARATE_QUERY;
 		}
 
@@ -322,9 +322,12 @@ abstract class AbstractLoader implements SqlLoaderInterface
 
 	private function queryBatches(Load $branch, ?SelectQuery $statement): iterable
 	{
+		$references = $branch->getReferences();
+		if ($references === []) {
+			return;
+		}
 		$pairing = $branch->getKeys();
-		$references = $branch->getParent()->getDistinctKeyValues($pairing->getLeftFields());
-		$size = max(1, $this->separateQueryBatchSize());
+		$size = max(1, $this->getSeparateQueryBatchSize());
 		$source = $branch->getSource();
 		$query = $source->getQuery();
 		foreach (array_chunk($references, $size) as $chunk) {
@@ -341,7 +344,7 @@ abstract class AbstractLoader implements SqlLoaderInterface
 		return ! $this instanceof MatchesByKeyInterface || $relation->getDefinition()->getWhere() !== [] ? RelationCoverage::Partial : $relation->getCoverage();
 	}
 
-	protected function separateQueryBatchSize(): int
+	protected function getSeparateQueryBatchSize(): int
 	{
 		return self::SEPARATE_QUERY_BATCH_SIZE;
 	}

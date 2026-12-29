@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\ON\Data\Query;
 
 use Closure;
+use LogicException;
 use ON\Data\Database\Query\SelectExecutor;
 use ON\Data\Database\QueryExecutorInterface;
 use ON\Data\Definition\Definitions;
@@ -20,12 +21,12 @@ use ON\Data\Query\Relation\Loader\AbstractLoader;
 use ON\Data\Query\Relation\Loader\BelongsToLoader;
 use ON\Data\Query\Relation\Loader\HasManyLoader;
 use ON\Data\Query\Relation\Loader\LoaderInterface;
-use ON\Data\Query\Relation\LoadParent;
 use ON\Data\Query\Relation\LoadRuntime;
 use ON\Data\Query\Relation\RelationLoadBranch;
 use ON\Data\Query\Relation\RootLoadBranch;
 use ON\Data\Query\SelectQuery;
 use function ON\Data\Query\x;
+use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
 use ON\Data\Record\RelationCoverage;
 use ON\Database\Database;
@@ -46,6 +47,17 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		LifecycleEvents::$attachmentModes = [];
 		LifecycleEvents::$plannedRootColumns = [];
 		LifecycleEvents::$branches = [];
+		LifecycleEvents::$columnSnapshots = [];
+		LifecycleEvents::$requiredSnapshots = [];
+		LifecycleEvents::$querySnapshots = [];
+		LifecycleEvents::$ownerSnapshots = [];
+		LifecycleEvents::$extractSnapshot = null;
+		LifecycleEvents::$crossFetchHook = null;
+		LifecycleEvents::$crossFetchError = null;
+		LifecycleEvents::$retainedSaved = null;
+		LifecycleEvents::$retainedBatch = null;
+		LifecycleEvents::$retainedRecord = null;
+		LifecycleEvents::$retainedLoads = [];
 	}
 
 	public function testLoadDataRunsAfterParentRowsAreIngested(): void
@@ -56,7 +68,7 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		$users->fetchAll();
 
 		self::assertSame(['load:posts', 'loadData:posts'], LifecycleEvents::$events);
-		self::assertSame([['id' => 1]], LifecycleEvents::$referenceSnapshots[0]);
+		self::assertSame([1], LifecycleEvents::$referenceSnapshots[0]);
 	}
 
 	public function testDescendantRequiredFieldsArePresentInParentBranchColumns(): void
@@ -65,7 +77,7 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		$users->posts->author->separate();
 		$users->fetchAll();
 
-		$columns = array_keys(LifecycleEvents::$branches['posts']->getColumns());
+		$columns = array_keys(LifecycleEvents::$columnSnapshots['posts']);
 		sort($columns);
 
 		self::assertSame(['authorId', 'id', 'title', 'userId'], $columns);
@@ -83,20 +95,20 @@ final class LoadRuntimeLifecycleTest extends TestCase
 			'posts' => [['title' => 'Hello']],
 		]], $runtime->fetchAll());
 
-		$branch = LifecycleEvents::$branches['posts'];
 		$mapping = $runtime->getFetchMapping();
 		self::assertInstanceOf(FetchMapping::class, $mapping);
-		self::assertSame(['title', 'id', 'userId'], array_keys($branch->getColumns()));
-		$id = $branch->getColumns()['id'];
-		$title = $branch->getColumns()['title'];
-		$userId = $branch->getColumns()['userId'];
-		self::assertSame(['title' => null, 'id' => 10, 'userId' => 1], $branch->extract([$id => 10, $title => null, $userId => 1]));
+		$postColumns = LifecycleEvents::$columnSnapshots['posts'];
+		self::assertSame(['title', 'id', 'userId'], array_keys($postColumns));
+		$id = $postColumns['id'];
+		$title = $postColumns['title'];
+		$userId = $postColumns['userId'];
+		self::assertSame(['title' => null, 'id' => 10, 'userId' => 1], LifecycleEvents::$extractSnapshot);
 		$columns = new FetchColumns();
 		$columns->bindField('id', $id);
 		$columns->bindField('title', $title);
 		self::assertSame(['id' => 10], $columns->extract([$id => 10])[0]);
 		self::assertSame(['id' => 10, 'title' => null], $columns->extract([$id => 10, $title => null])[0]);
-		self::assertCount(3, $mapping->getExpressionsForQuery($branch->getQuery()));
+		self::assertCount(3, $mapping->getExpressionsForQuery(LifecycleEvents::$querySnapshots['posts']));
 	}
 
 	public function testRequiredFieldsRejectMissingAliasesEvenWhenTheLogicalNameIsPresent(): void
@@ -135,7 +147,7 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		$row = [$branch->getColumns()['c0'] => 'Ada', $branch->getColumns()['id'] => 7, 'other' => 'ignored'];
 		$fields = ['c0' => 'Ada', 'id' => 7];
 		self::assertSame([$fields, []], $columns->extract($row));
-		self::assertSame($fields, $branch->extractRow($row + [$alias => 'Acme']));
+		self::assertSame($fields, $columns->extract($row + [$alias => 'Acme'])[0]);
 		self::assertSame([$fields, ['c0' => null]], $columns->extractRequired($row + [$alias => null]));
 		self::assertSame([$fields, ['c0' => 'Acme']], $columns->extractRequired($row + [$alias => 'Acme']));
 		$this->expectException(LoadRuntimeException::class);
@@ -162,15 +174,15 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		$tags->select('id', $tags->position->as('rank'));
 		$schema = $query->getRepresentationSchema()->getRelation('tags')->getRelatedSchema();
 		$runtime = new LoadRuntime($query, new LifecycleExecutor());
-		$branch = new RelationLoadBranch($tags, new RootLoadBranch($query), $tags->getLoader(), $runtime);
+		$mapping = $runtime->getFetchMapping();
+		$branch = new RelationLoadBranch($tags, new RootLoadBranch($query), $tags->getLoader(), $mapping);
 		self::assertSame($tags, $branch->getSelectionOptions());
 		self::assertSame($tags, $branch->getResult()->getSelection());
 		self::assertNull($branch->getResult()->getSelectionOptions());
 		$branch->getResult()->setRepresentationSchema($schema);
 		$target = new SelectQuery($tags->getCollection());
-		$branch->bindSource($target->join($registry->getCollection('links')));
-		$branch->getResult()->bindSource($target);
-		$mapping = $runtime->getFetchMapping();
+		$mapping->bind($branch, $target->join($registry->getCollection('links')));
+		$mapping->bind($branch->getResult(), $target);
 		$branch->requireFields(['id', 'post', 'tag']);
 		$mapping->planBranch($branch->getResult(), $schema);
 		$mapping->planRequiredFields($branch);
@@ -183,11 +195,11 @@ final class LoadRuntimeLifecycleTest extends TestCase
 			$row[$columns[$name]] = $value;
 		}
 		self::assertCount(5, $mapping->getExpressionsForQuery($target));
-		self::assertSame(['id' => 4], $branch->getResult()->extractRow($row));
-		self::assertEquals($values, $branch->extractRow($row));
+		self::assertSame(['id' => 4], $mapping->getColumns($branch->getResult())->extract($row)[0]);
+		self::assertEquals($values, $mapping->getColumns($branch)->extract($row)[0]);
 
 		$this->expectException(RelationLoaderException::class);
-		$branch->bindSource($target->join($registry->getCollection('posts')));
+		$mapping->bind($branch, $target->join($registry->getCollection('posts')));
 	}
 
 	public function testLoadRuntimeKeepsImplicitIdentitiesOffPublicRows(): void
@@ -210,18 +222,16 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		$runtime->releaseSelections();
 	}
 
-	public function testTopLevelRelationBranchesUseTheRootBranchAsParent(): void
+	public function testLoadExposesOwnerHelpersWithoutParentHandle(): void
 	{
 		$users = new SelectQuery($this->makeBasicRegistry(LifecycleRecordingLoader::class)->getCollection('users'), new LifecycleExecutor());
 		$users->posts->separate();
 		$users->fetchAll();
 		$branch = LifecycleEvents::$branches['posts'];
-		$parent = $branch->getParent();
 
-		self::assertInstanceOf(LoadParent::class, $parent);
 		self::assertInstanceOf(Load::class, $branch);
-		self::assertSame('users', $parent->getCollection()->getName());
-		self::assertNull($parent->getParent());
+		self::assertFalse(method_exists($branch, 'getParent'));
+		self::assertSame('users', LifecycleEvents::$ownerSnapshots['posts'][0]->collection->getName());
 	}
 
 	public function testCompositePrimaryKeyDeduplicationStillWorksWhenPublicKeyFieldsAreOmitted(): void
@@ -252,15 +262,20 @@ final class LoadRuntimeLifecycleTest extends TestCase
 
 	public function testRootFieldsRequiredDuringPlanningArePresentBeforeExecution(): void
 	{
-		$users = new SelectQuery($this->makeRootRequirementRegistry()->getCollection('users'), new LifecycleExecutor());
+		$executor = new LifecycleExecutor();
+		$users = new SelectQuery($this->makeRootRequirementRegistry()->getCollection('users'), $executor);
 		$users->posts->separate();
 		$users->select($users->name);
-		$users->fetchAll();
-		$rootBranch = LifecycleEvents::$branches['posts']->getParent();
+		$runtime = new LoadRuntime($users, $executor, $users->getRepresentationSchema());
+		$runtime->fetchAll();
+		$rootExpressions = array_map(
+			static fn ($expression): string => $expression->getSelectionKey(),
+			$runtime->getFetchMapping()->getExpressionsForQuery($users),
+		);
 
-		self::assertArrayHasKey('name', $rootBranch->getColumns());
+		self::assertContains('name', $rootExpressions);
 		self::assertContains('name', LifecycleEvents::$plannedRootColumns);
-		self::assertSame([[['name' => 'Ada']]], LifecycleEvents::$referenceSnapshots);
+		self::assertSame([['Ada']], LifecycleEvents::$referenceSnapshots);
 	}
 
 	public function testFetchSuppliesRepresentationSchemaToLoaderBranches(): void
@@ -274,7 +289,7 @@ final class LoadRuntimeLifecycleTest extends TestCase
 
 		self::assertNotNull($schema);
 		self::assertTrue($schema->hasRelation('posts'));
-		self::assertContains('id', $posts->getRequiredFieldNames());
+		self::assertContains('id', LifecycleEvents::$requiredSnapshots['posts']);
 		self::assertFalse(method_exists($posts, 'getRepresentationSchema'));
 	}
 
@@ -373,31 +388,40 @@ final class LoadRuntimeLifecycleTest extends TestCase
 
 	public function testInternalRootRequiredFieldsAreSelectedButDoNotLeakIntoPublicOutput(): void
 	{
-		$users = new SelectQuery($this->makeHiddenRootRequirementRegistry()->getCollection('users'), new HiddenRootRequirementExecutor());
+		$executor = new HiddenRootRequirementExecutor();
+		$users = new SelectQuery($this->makeHiddenRootRequirementRegistry()->getCollection('users'), $executor);
 		$users->posts->separate();
+		$runtime = new LoadRuntime($users, $executor, $users->getRepresentationSchema());
 		self::assertSame([[
 			'id' => 1,
 			'name' => 'Ada',
 			'posts' => [],
-		]], $users->fetchAll());
-		$rootBranch = LifecycleEvents::$branches['posts']->getParent();
-		self::assertArrayHasKey('secret', $rootBranch->getColumns());
+		]], $runtime->fetchAll());
+		$rootExpressions = array_map(
+			static fn ($expression): string => $expression->getSelectionKey(),
+			$runtime->getFetchMapping()->getExpressionsForQuery($users),
+		);
+		self::assertContains('secret', $rootExpressions);
 		self::assertSame(['secret'], LifecycleEvents::$plannedRootColumns);
-		self::assertSame([[['secret' => 'shh']]], LifecycleEvents::$referenceSnapshots);
+		self::assertSame([['shh']], LifecycleEvents::$referenceSnapshots);
 	}
 
 	public function testRootFieldRequirementsReuseExistingOwnFieldColumnInFetchMapping(): void
 	{
-		$users = new SelectQuery($this->makeRootRequirementRegistry()->getCollection('users'), new AliasedRootSelectionExecutor());
+		$executor = new AliasedRootSelectionExecutor();
+		$users = new SelectQuery($this->makeRootRequirementRegistry()->getCollection('users'), $executor);
 		$users->posts->separate();
 		$users->select($users->name->as('title'));
-		$rows = $users->fetchAll();
-		$rootBranch = LifecycleEvents::$branches['posts']->getParent();
-		$columns = $rootBranch->getColumns();
+		$runtime = new LoadRuntime($users, $executor, $users->getRepresentationSchema());
+		$rows = $runtime->fetchAll();
+		$rootExpressions = array_map(
+			static fn ($expression): string => $expression->getSelectionKey(),
+			$runtime->getFetchMapping()->getExpressionsForQuery($users),
+		);
 
-		self::assertSame(['name' => 'c0', 'id' => 'c4'], $columns);
+		self::assertSame(['c0' => 'name', 'c4' => 'id'], $rootExpressions);
 		self::assertSame(['name'], LifecycleEvents::$plannedRootColumns);
-		self::assertSame([[['name' => 'Ada']]], LifecycleEvents::$referenceSnapshots);
+		self::assertSame([['Ada']], LifecycleEvents::$referenceSnapshots);
 		self::assertSame([[
 			'title' => 'Ada',
 			'posts' => [],
@@ -554,9 +578,8 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		$posts->comments->select('body');
 
 		$rows = $users->fetchAll();
-		$branch = LifecycleEvents::$branches['posts'];
-		self::assertContains('title', $branch->getRequiredFieldNames());
-		self::assertContains('authorId', $branch->getRequiredFieldNames());
+		self::assertContains('title', LifecycleEvents::$requiredSnapshots['posts']);
+		self::assertContains('authorId', LifecycleEvents::$requiredSnapshots['posts']);
 		self::assertSame([
 			'post' => ['title' => 'Dynamic Hello'],
 			'by' => 'Ana',
@@ -648,31 +671,38 @@ final class LoadRuntimeLifecycleTest extends TestCase
 	{
 		$query = new SelectQuery($this->makeBasicRegistry(ExecutingLifecycleLoader::class)->getCollection('users'), new LifecycleExecutor());
 		$query->posts->select('title');
-		$query->fetchAll();
-		$previous = LifecycleEvents::$branches['posts'];
-		$query->fetchAll();
-		$current = LifecycleEvents::$branches['posts'];
-		$this->expectException(RelationLoaderException::class);
-		$this->expectExceptionMessage($reason);
-		if ($handle === 'coverage') {
-			$current->setCoverage(RelationCoverage::Full, $previous->getParent()->getRecords()[0]);
+		if ($handle === 'coverage' || $handle === 'resolve') {
+			$query->fetchAll();
+			$previousOwner = LifecycleEvents::$ownerSnapshots['posts'][0];
+			LifecycleEvents::$crossFetchHook = static function (Load $current) use ($handle, $previousOwner): void {
+				if ($handle === 'coverage') {
+					$current->setCoverage(RelationCoverage::Full, $previousOwner);
+				} else {
+					$current->resolve($previousOwner);
+				}
+			};
 
-			return;
-		}
-		if ($handle === 'resolve') {
-			$current->resolve($previous->getParent()->getRecords()[0]);
+			try {
+				$query->fetchAll();
+				self::fail('Expected cross-fetch handle usage to fail.');
+			} catch (RelationLoaderException $error) {
+				self::assertStringContainsString($reason, $error->getMessage());
+			}
 
 			return;
 		}
 		$runtime = new LoadRuntime($query, new LifecycleExecutor());
+		$mapping = $runtime->getFetchMapping();
 		$prevRoot = new RootLoadBranch($query);
 		$prevOwner = $prevRoot->seed(['id' => 1]);
-		$prevBranch = new RelationLoadBranch($query->posts, $prevRoot, $query->posts->getLoader(), $runtime);
-		$prevTarget = $prevBranch->place(['id' => 10, 'userId' => 1, 'title' => 'Hello']);
+		$prevBranch = new RelationLoadBranch($query->posts, $prevRoot, $query->posts->getLoader(), $mapping);
+		$prevTarget = $prevBranch->put(['id' => 10, 'userId' => 1, 'title' => 'Hello']);
 		$currRoot = new RootLoadBranch($query);
 		$currOwner = $currRoot->seed(['id' => 1]);
-		$currBranch = new RelationLoadBranch($query->posts, $currRoot, $query->posts->getLoader(), $runtime);
-		$currTarget = $currBranch->place(['id' => 10, 'userId' => 1, 'title' => 'Hello']);
+		$currBranch = new RelationLoadBranch($query->posts, $currRoot, $query->posts->getLoader(), $mapping);
+		$currTarget = $currBranch->put(['id' => 10, 'userId' => 1, 'title' => 'Hello']);
+		$this->expectException(RelationLoaderException::class);
+		$this->expectExceptionMessage($reason);
 		match ($handle) {
 			'owner' => $currBranch->correlate($currTarget, [$prevOwner]),
 			'target' => $currBranch->correlate($prevTarget, [$currOwner]),
@@ -776,12 +806,13 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		$runtime = new LoadRuntime($users, $executor, $users->getRepresentationSchema());
 		$rows = $runtime->fetchAll();
 
-		$rootBranch = LifecycleEvents::$branches['posts']->getParent();
-		$idAlias = $rootBranch->getColumns()['id'];
-		$expressions = $runtime->getFetchMapping()->getExpressionsForQuery($users);
+		$selectedFields = array_map(
+			static fn ($expression): string => $expression->getSelectionKey(),
+			$runtime->getFetchMapping()->getExpressionsForQuery($users),
+		);
 
 		self::assertSame([['name' => 'Ada', 'posts' => []]], $rows);
-		self::assertArrayHasKey($idAlias, $expressions);
+		self::assertContains('id', $selectedFields);
 	}
 
 	public function testReadOnlyLoadRuntimeSkipsImplicitFlatIdentityColumns(): void
@@ -803,8 +834,7 @@ final class LoadRuntimeLifecycleTest extends TestCase
 			]],
 		]], $rows);
 
-		$postsBranch = LifecycleEvents::$branches['posts'];
-		$postExpressions = $runtime->getFetchMapping()->getExpressionsForQuery($postsBranch->getQuery());
+		$postExpressions = $runtime->getFetchMapping()->getExpressionsForQuery(LifecycleEvents::$querySnapshots['posts']);
 		$selectedFields = array_map(
 			static fn ($expression): string => $expression->getSelectionKey(),
 			$postExpressions,
@@ -821,7 +851,7 @@ final class LoadRuntimeLifecycleTest extends TestCase
 			$rows = $query->fetchAll();
 			self::assertSame([['title' => 'From disk', 'author' => ['name' => 'Ana']]], $rows[0]['posts']);
 			self::assertSame([], $rows[1]['posts']);
-			self::assertFalse(LifecycleEvents::$branches['posts']->has('catalog'));
+			self::assertLoadClosed(LifecycleEvents::$branches['posts']);
 		}
 	}
 
@@ -868,7 +898,7 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		self::assertSame([5, 6], $seen['first.returned']);
 		self::assertSame([5, 6], $seen['first.returned.peers']);
 		self::assertSame([4], $seen['second']);
-		self::assertFalse(LifecycleEvents::$branches['first']->has('local'));
+		self::assertLoadClosed(LifecycleEvents::$branches['first']);
 		self::assertNull(SharedInput::$token->get());
 	}
 
@@ -943,7 +973,291 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		} catch (LoadRuntimeException|RelationLoaderException|RuntimeException $error) {
 			self::assertStringContainsString($reason, $error->getMessage());
 		}
-		self::assertFalse(LifecycleEvents::$branches[$name]->has('local'));
+		self::assertLoadClosed(LifecycleEvents::$branches[$name]);
+	}
+
+	#[RequiresPhpExtension('pdo_sqlite')]
+	public function testLoadByKeyReturnsDestinationRecordsForM2MAndRollsBackOnFailure(): void
+	{
+		$defs = new Definitions();
+		$posts = $defs->collection('posts')->primaryKey('id');
+		$posts->field('id', 'int');
+		$posts->field('title', 'string');
+		$posts->manyToMany('tags', 'tags')->innerKey('id')->outerKey('id')
+			->through('post_tags')->innerKey('postId')->outerKey('tagId');
+		$postTags = $defs->collection('post_tags')->primaryKey('id');
+		$postTags->field('id', 'int');
+		$postTags->field('postId', 'int');
+		$postTags->field('tagId', 'int');
+		$tags = $defs->collection('tags')->primaryKey('id');
+		$tags->field('id', 'int');
+		$tags->field('name', 'string');
+		$registry = $defs->build();
+
+		$db = Database::sqliteMemory();
+		$db->sql('CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT)');
+		$db->sql('CREATE TABLE tags (id INTEGER PRIMARY KEY, name TEXT)');
+		$db->sql('CREATE TABLE post_tags (id INTEGER PRIMARY KEY, postId INTEGER, tagId INTEGER)');
+		$db->sql("INSERT INTO posts VALUES (1, 'First')");
+		$db->sql("INSERT INTO tags VALUES (10, 'PHP'), (20, 'SQL')");
+		$db->sql('INSERT INTO post_tags VALUES (100, 1, 10), (101, 1, 20)');
+
+		$query = new SelectQuery($registry->getCollection('posts'));
+		$query->tags->select('name');
+		$store = new RecordStore();
+		$result = LoadRuntime::loadByKey($query->tags, [1], new SelectExecutor($db), $store);
+
+		self::assertSame(RelationCoverage::Full, $result['coverage']);
+		self::assertSame(['tags', 'tags'], array_map(static fn (Record $record): string => $record->collection->getName(), $result['members']));
+		self::assertSame([10, 20], array_map(static fn (Record $record): int => $record->get('id'), $result['members']));
+
+		// Atomic rollback when step 0 ingests a pivot record and step 1 throws.
+		$failingDefs = new Definitions();
+		$fPosts = $failingDefs->collection('posts')->primaryKey('id');
+		$fPosts->field('id', 'int');
+		$fPosts->manyToMany('tags', 'tags')->innerKey('id')->outerKey('id')
+			->through('post_tags')->innerKey('postId')->outerKey('tagId')->end()
+			->metadata('query.loader', AtomicPivotStepZeroLoader::class);
+		$fPivot = $failingDefs->collection('post_tags')->primaryKey('id');
+		$fPivot->field('id', 'int');
+		$fPivot->field('postId', 'int');
+		$fPivot->field('tagId', 'int');
+		$fPivot->belongsTo('tag', 'tags')->innerKey('tagId')->outerKey('id')
+			->metadata('query.loader', AtomicFailingStepOneLoader::class);
+		$fTags = $failingDefs->collection('tags')->primaryKey('id');
+		$fTags->field('id', 'int');
+		$fTags->field('name', 'string');
+		$failingRegistry = $failingDefs->build();
+
+		$failingQuery = new SelectQuery($failingRegistry->getCollection('posts'));
+		$failingQuery->tags->select('name');
+		$rollbackStore = new RecordStore();
+
+		try {
+			LoadRuntime::loadByKey($failingQuery->tags, [1], new SelectExecutor($db), $rollbackStore);
+			self::fail('Expected step 1 failure.');
+		} catch (RuntimeException $error) {
+			self::assertSame('step 1 failed', $error->getMessage());
+		}
+
+		self::assertSame([], $rollbackStore->query($failingRegistry->getCollection('post_tags'))->getAll());
+		self::assertSame([], $rollbackStore->query($failingRegistry->getCollection('tags'))->getAll());
+	}
+
+	#[TestWith([false])]
+	#[TestWith([true])]
+	public function testRetainedMultiStepLoadHandlesAreClosedAndNonCloneable(bool $failStepOne): void
+	{
+		$defs = new Definitions();
+		$posts = $defs->collection('posts')->primaryKey('id');
+		$posts->field('id', 'int');
+		$posts->manyToMany('tags', 'tags')->innerKey('id')->outerKey('id')
+			->through('post_tags')->innerKey('postId')->outerKey('tagId')->end()
+			->metadata('query.loader', MultiStepRetainStepZeroLoader::class);
+		$pivot = $defs->collection('post_tags')->primaryKey('id');
+		$pivot->field('id', 'int');
+		$pivot->field('postId', 'int');
+		$pivot->field('tagId', 'int');
+		$pivot->belongsTo('tag', 'tags')->innerKey('tagId')->outerKey('id')
+			->metadata('query.loader', $failStepOne ? AtomicFailingStepOneLoader::class : MultiStepRetainStepOneLoader::class);
+		$tags = $defs->collection('tags')->primaryKey('id');
+		$tags->field('id', 'int');
+		$tags->field('name', 'string');
+		$registry = $defs->build();
+
+		$executor = new class () implements QueryExecutorInterface {
+			public function fetchAll(SelectQuery $query): array
+			{
+				return [StubQueryRowProjector::project($query, ['id' => 1])];
+			}
+
+			public function fetchOne(SelectQuery $query): ?array
+			{
+				return null;
+			}
+
+			public function iterate(SelectQuery $query): iterable
+			{
+				return [];
+			}
+		};
+
+		$query = new SelectQuery($registry->getCollection('posts'), $executor);
+		$query->tags->select('name');
+
+		try {
+			$query->fetchAll();
+			self::assertFalse($failStepOne, 'Expected step 1 failure.');
+		} catch (RuntimeException $error) {
+			self::assertTrue($failStepOne);
+			self::assertSame('step 1 failed', $error->getMessage());
+		}
+
+		self::assertCount(2, LifecycleEvents::$retainedLoads);
+		foreach (LifecycleEvents::$retainedLoads as $load) {
+			self::assertLoadClosed($load);
+		}
+	}
+
+	public function testGetReferencesHandlesNullableCompositeCustomAndEmptyFields(): void
+	{
+		$defs = new Definitions();
+		$owners = $defs->collection('owners')->primaryKey('id');
+		$owners->field('id', 'int');
+		$owners->field('code', 'int')->nullable(true);
+		$owners->field('tenant', 'int')->nullable(true);
+		$owners->field('slug', 'string')->nullable(true);
+		$owners->field('meta', 'mixed')->nullable(true);
+		$owners->relation('custom', SharedPostsRelation::class)->collection('items')
+			->metadata('query.loader', ReferencesProbeLoader::class);
+		$items = $defs->collection('items')->primaryKey('id');
+		$items->field('id', 'int');
+		$registry = $defs->build();
+
+		$executor = new class () implements QueryExecutorInterface {
+			public function fetchAll(SelectQuery $query): array
+			{
+				return StubQueryRowProjector::projectAll($query, [
+					['id' => 1, 'code' => 10, 'tenant' => 1, 'slug' => 'a', 'meta' => ['nested']],
+					['id' => 2, 'code' => null, 'tenant' => 1, 'slug' => null, 'meta' => null],
+					['id' => 3, 'code' => 10, 'tenant' => 2, 'slug' => 'b', 'meta' => null],
+					['id' => 4, 'code' => 20, 'tenant' => 1, 'slug' => 'a', 'meta' => null],
+				]);
+			}
+
+			public function fetchOne(SelectQuery $query): ?array
+			{
+				return null;
+			}
+
+			public function iterate(SelectQuery $query): iterable
+			{
+				return [];
+			}
+		};
+
+		$query = new SelectQuery($registry->getCollection('owners'), $executor);
+		$query->select('id', 'code', 'tenant', 'slug', 'meta');
+		$query->custom->select('id');
+		$query->fetchAll();
+
+		self::assertSame([], LifecycleEvents::$referenceSnapshots['empty']);
+		self::assertSame([10, 20], LifecycleEvents::$referenceSnapshots['single']);
+		self::assertSame([
+			['tenant' => 1, 'slug' => 'a'],
+			['tenant' => 2, 'slug' => 'b'],
+		], LifecycleEvents::$referenceSnapshots['composite']);
+		self::assertInstanceOf(LoadRuntimeException::class, LifecycleEvents::$referenceSnapshots['missing']);
+		self::assertInstanceOf(LoadRuntimeException::class, LifecycleEvents::$referenceSnapshots['nonScalar']);
+	}
+
+	#[TestWith([false])]
+	#[TestWith([true])]
+	public function testExecutionHandlesAndScratchValuesReleaseWithoutCyclicGc(bool $fail): void
+	{
+		$wasEnabled = gc_enabled();
+		gc_disable();
+
+		try {
+			$run = function () use ($fail): array {
+				$defs = new Definitions();
+				$posts = $defs->collection('posts')->primaryKey('id');
+				$posts->field('id', 'int');
+				$posts->manyToMany('tags', 'tags')->innerKey('id')->outerKey('id')
+					->through('post_tags')->innerKey('postId')->outerKey('tagId')->end()
+					->metadata('query.loader', GcProbeStepZeroLoader::class);
+				$pivot = $defs->collection('post_tags')->primaryKey('id');
+				$pivot->field('id', 'int');
+				$pivot->field('postId', 'int');
+				$pivot->field('tagId', 'int');
+				$pivot->belongsTo('tag', 'tags')->innerKey('tagId')->outerKey('id')
+					->metadata('query.loader', $fail ? AtomicFailingStepOneLoader::class : MultiStepRetainStepOneLoader::class);
+				$tags = $defs->collection('tags')->primaryKey('id');
+				$tags->field('id', 'int');
+				$tags->field('name', 'string');
+				$registry = $defs->build();
+				$executor = new class () implements QueryExecutorInterface {
+					public function fetchAll(SelectQuery $query): array
+					{
+						return [StubQueryRowProjector::project($query, ['id' => 1])];
+					}
+
+					public function fetchOne(SelectQuery $query): ?array
+					{
+						return null;
+					}
+
+					public function iterate(SelectQuery $query): iterable
+					{
+						return [];
+					}
+				};
+				$query = new SelectQuery($registry->getCollection('posts'), $executor);
+				$query->tags->select('name');
+				$retained = null;
+
+				try {
+					$query->fetchAll();
+				} catch (RuntimeException) {
+					$retained = LifecycleEvents::$retainedLoads[0] ?? null;
+				}
+
+				$refs = [
+					'saved' => LifecycleEvents::$retainedSaved,
+					'batch' => LifecycleEvents::$retainedBatch,
+					'record' => LifecycleEvents::$retainedRecord,
+					'load' => WeakReference::create(LifecycleEvents::$retainedLoads[0]),
+					'stepOneLoad' => WeakReference::create(LifecycleEvents::$retainedLoads[1]),
+				];
+				LifecycleEvents::$retainedLoads = [];
+				if (! $fail) {
+					$retained = null;
+				}
+
+				return [$refs, $retained];
+			};
+
+			[$refs, $retained] = $run();
+			self::assertNull($refs['saved']->get(), 'Saved scratch value must release without gc_collect_cycles().');
+			self::assertNull($refs['batch']->get(), 'Batch row value must release without gc_collect_cycles().');
+			self::assertNull($refs['record']->get(), 'Detached record must release without gc_collect_cycles().');
+			self::assertNull($refs['stepOneLoad']->get(), 'Step 1 Load handle must release without gc_collect_cycles().');
+			if (! $fail) {
+				self::assertNull($refs['load']->get(), 'Unretained step 0 Load handle must release without gc_collect_cycles().');
+			} else {
+				self::assertInstanceOf(Load::class, $retained);
+				self::assertLoadClosed($retained);
+			}
+		} finally {
+			if ($wasEnabled) {
+				gc_enable();
+			}
+		}
+	}
+
+	private static function assertLoadClosed(Load $load): void
+	{
+		try {
+			$_ = clone $load;
+			self::fail('Expected cloning a Load handle to throw LogicException.');
+		} catch (LogicException) {
+		}
+
+		foreach ([
+			static fn () => $load->put(['id' => 1]),
+			static fn () => $load->save('k', 'v'),
+			static fn () => $load->has('k'),
+			static fn () => $load->get('k'),
+			static fn () => $load->getOwners(),
+			static fn () => $load->getReferences(),
+		] as $call) {
+			try {
+				$call();
+				self::fail('Expected closed Load handle to throw LoadRuntimeException.');
+			} catch (LoadRuntimeException $error) {
+				self::assertStringContainsString('closed', $error->getMessage());
+			}
+		}
 	}
 
 	public function testMissingInputIdentifiesLevel(): void
@@ -1271,6 +1585,34 @@ final class LifecycleEvents
 
 	/** @var list<string> */
 	public static array $plannedRootColumns = [];
+
+	/** @var array<string, array<string, string>> */
+	public static array $columnSnapshots = [];
+
+	/** @var array<string, list<string>> */
+	public static array $requiredSnapshots = [];
+
+	/** @var array<string, SelectQuery> */
+	public static array $querySnapshots = [];
+
+	/** @var array<string, list<Record>> */
+	public static array $ownerSnapshots = [];
+
+	/** @var array<string, mixed>|null */
+	public static ?array $extractSnapshot = null;
+
+	public static ?Closure $crossFetchHook = null;
+
+	public static ?string $crossFetchError = null;
+
+	public static ?WeakReference $retainedSaved = null;
+
+	public static ?WeakReference $retainedBatch = null;
+
+	public static ?WeakReference $retainedRecord = null;
+
+	/** @var list<Load> */
+	public static array $retainedLoads = [];
 }
 
 final class LifecycleExecutor implements QueryExecutorInterface
@@ -1534,10 +1876,10 @@ abstract class LifecycleTestLoader extends AbstractLoader
 		LifecycleEvents::$branches[$relation->getName()] = $branch;
 		$query = new SelectQuery($relation->getCollection(), new LifecycleExecutor());
 		$branch->bindSource($query);
-		LifecycleEvents::$attachmentModes[$relation->getName()] = $branch->isJoinedAttachment();
+		LifecycleEvents::$attachmentModes[$relation->getName()] = $branch->getQuery() === $relation->getQuery();
 		$branch->requireFields($relation->getCollection()->getPrimaryKey());
 		$branch->requireFields($definition->getOuterKeys());
-		$branch->getParent()->requireFields($definition->getInnerKeys());
+		$branch->requireOwnerFields($definition->getInnerKeys());
 	}
 }
 
@@ -1554,11 +1896,12 @@ final class LifecycleRecordingLoader extends LifecycleTestLoader
 
 	public function loadData(Load $branch): void
 	{
-
 		$relation = $branch->getSelection();
 		LifecycleEvents::$events[] = 'loadData:' . $relation->getName();
+		LifecycleEvents::$requiredSnapshots[$relation->getName()] = $branch->getRequiredFieldNames();
+		LifecycleEvents::$ownerSnapshots[$relation->getName()] = $branch->getOwners();
 		$branch->setRows([]);
-		LifecycleEvents::$referenceSnapshots[] = $branch->getParent()->getDistinctKeyValues($relation->getDefinition()->getInnerKeys());
+		LifecycleEvents::$referenceSnapshots[] = $branch->getReferences($relation->getDefinition()->getInnerKeys());
 	}
 }
 
@@ -1573,6 +1916,18 @@ final class ExecutingLifecycleLoader extends LifecycleTestLoader
 
 	public function loadData(Load $branch): void
 	{
+		if (LifecycleEvents::$crossFetchHook !== null) {
+			(LifecycleEvents::$crossFetchHook)($branch);
+		}
+		LifecycleEvents::$ownerSnapshots[$branch->getSelection()->getName()] = $branch->getOwners();
+		$columns = $branch->getColumns();
+		LifecycleEvents::$columnSnapshots[$branch->getSelection()->getName()] = $columns;
+		LifecycleEvents::$querySnapshots[$branch->getSelection()->getName()] = $branch->getQuery();
+		LifecycleEvents::$extractSnapshot = $branch->extract([
+			$columns['id'] => 10,
+			$columns['title'] => null,
+			$columns['userId'] => 1,
+		]);
 		$branch->setRows($branch->getQuery()->fetchAll());
 	}
 }
@@ -1586,13 +1941,15 @@ class NestedPostsLoader extends AbstractLoader
 		$query = new SelectQuery($relation->getCollection(), new NestedLifecycleExecutor());
 		$branch->bindSource($query);
 		$branch->requireFields(['id', 'userId']);
-		$branch->getParent()->requireFields(['id']);
+		$branch->requireOwnerFields(['id']);
 
 		return $this->loadData(...);
 	}
 
 	public function loadData(Load $branch): void
 	{
+		LifecycleEvents::$columnSnapshots[$branch->getSelection()->getName()] = $branch->getColumns();
+		LifecycleEvents::$querySnapshots[$branch->getSelection()->getName()] = $branch->getQuery();
 		$branch->setRows($branch->getQuery()->fetchAll());
 	}
 }
@@ -1607,7 +1964,7 @@ final class NestedAuthorLoader extends AbstractLoader
 		$this->joinByKeys($queryRelation);
 		$branch->bindSource($queryRelation);
 		$branch->requireFields(['id']);
-		$branch->getParent()->requireFields(['authorId']);
+		$branch->requireOwnerFields(['authorId']);
 
 		return null;
 	}
@@ -1617,7 +1974,7 @@ final class RootFieldRequirementLoader extends LifecycleTestLoader
 {
 	public function fetch(Load $branch): ?Closure
 	{
-		LifecycleEvents::$plannedRootColumns = $branch->getParent()->requireFields(['name']);
+		LifecycleEvents::$plannedRootColumns = $branch->requireOwnerFields(['name']);
 		$this->prepareSeparateQuery($branch);
 
 		return $this->loadData(...);
@@ -1625,9 +1982,8 @@ final class RootFieldRequirementLoader extends LifecycleTestLoader
 
 	public function loadData(Load $branch): void
 	{
-
 		$branch->setRows([]);
-		LifecycleEvents::$referenceSnapshots[] = $branch->getParent()->getDistinctKeyValues(
+		LifecycleEvents::$referenceSnapshots[] = $branch->getReferences(
 			$branch->getSelection()->getDefinition()->getInnerKeys(),
 		);
 	}
@@ -1637,7 +1993,7 @@ final class HiddenRootFieldRequirementLoader extends LifecycleTestLoader
 {
 	public function fetch(Load $branch): ?Closure
 	{
-		LifecycleEvents::$plannedRootColumns = $branch->getParent()->requireFields(['secret']);
+		LifecycleEvents::$plannedRootColumns = $branch->requireOwnerFields(['secret']);
 		$this->prepareSeparateQuery($branch);
 
 		return $this->loadData(...);
@@ -1645,9 +2001,8 @@ final class HiddenRootFieldRequirementLoader extends LifecycleTestLoader
 
 	public function loadData(Load $branch): void
 	{
-
 		$branch->setRows([]);
-		LifecycleEvents::$referenceSnapshots[] = $branch->getParent()->getDistinctKeyValues(
+		LifecycleEvents::$referenceSnapshots[] = $branch->getReferences(
 			$branch->getSelection()->getDefinition()->getInnerKeys(),
 		);
 	}
@@ -1661,9 +2016,9 @@ final class JoinedProfileLoader extends AbstractLoader
 		$queryRelation = $branch->getQueryRelation();
 		$this->joinByKeys($queryRelation);
 		$branch->bindSource($queryRelation);
-		LifecycleEvents::$attachmentModes[$relation->getName()] = $branch->isJoinedAttachment();
+		LifecycleEvents::$attachmentModes[$relation->getName()] = $branch->getQuery() === $relation->getQuery();
 		$branch->requireFields(['id', 'userId']);
-		$branch->getParent()->requireFields(['id']);
+		$branch->requireOwnerFields(['id']);
 
 		return null;
 	}
@@ -1688,7 +2043,7 @@ final class SeparateNestedPostsLoader extends NestedPostsLoader
 		$query = new SelectQuery($relation->getCollection(), new NestedAttachmentExecutor());
 		$branch->bindSource($query);
 		$branch->requireFields(['id', 'userId']);
-		$branch->getParent()->requireFields(['id']);
+		$branch->requireOwnerFields(['id']);
 
 		return $this->loadData(...);
 	}
@@ -1703,7 +2058,7 @@ final class NestedCommentsLoader extends LifecycleTestLoader
 		$branch->bindSource($query);
 		$branch->requireFields($relation->getCollection()->getPrimaryKey());
 		$branch->requireFields($relation->getFixedDefinition()->getOuterKeys());
-		$branch->getParent()->requireFields($relation->getDefinition()->getInnerKeys());
+		$branch->requireOwnerFields($relation->getDefinition()->getInnerKeys());
 
 		return $this->loadData(...);
 	}
@@ -1724,7 +2079,7 @@ final class BoundaryParentLoader extends LifecycleTestLoader
 		$branch->bindSource($query);
 		$branch->requireFields($relation->getCollection()->getPrimaryKey());
 		$branch->requireFields($relation->getFixedDefinition()->getOuterKeys());
-		$branch->getParent()->requireFields($relation->getDefinition()->getInnerKeys());
+		$branch->requireOwnerFields($relation->getDefinition()->getInnerKeys());
 
 		return $this->loadData(...);
 	}
@@ -1749,7 +2104,7 @@ final class BoundaryChildLoader extends LifecycleTestLoader
 		$branch->bindSource($query);
 		$branch->requireFields($relation->getCollection()->getPrimaryKey());
 		$branch->requireFields($relation->getFixedDefinition()->getOuterKeys());
-		$branch->getParent()->requireFields($relation->getDefinition()->getInnerKeys());
+		$branch->requireOwnerFields($relation->getDefinition()->getInnerKeys());
 
 		return $this->loadData(...);
 	}
@@ -1817,8 +2172,9 @@ final class DirectAttachDynamicPostsLoader implements LoaderInterface
 
 	public function load(Load $load): void
 	{
+		LifecycleEvents::$requiredSnapshots[$load->getSelection()->getName()] = $load->getRequiredFieldNames();
 		foreach ($load->getRows() as $fields) {
-			foreach ($load->getParent()->getRecords() as $owner) {
+			foreach ($load->getOwners() as $owner) {
 				$load->put($fields, owner: $owner);
 			}
 		}
@@ -2044,7 +2400,7 @@ final class AllocatedColumnPostsLoader extends AbstractLoader
 	{
 		$query = $this->newQuery($load);
 		$load->bindSource($query);
-		$load->save('markerAlias', $load->allocateColumn($query, x()->literal('tagged')));
+		$load->save('markerAlias', $load->allocateColumn(x()->literal('tagged')));
 
 		return fn (Load $load): array => $load->getQuery()->fetchAll();
 	}
@@ -2078,5 +2434,132 @@ final class AllocatedColumnExecutor implements QueryExecutorInterface
 	public function iterate(SelectQuery $query): iterable
 	{
 		return $this->fetchAll($query);
+	}
+}
+
+final class AtomicPivotStepZeroLoader implements LoaderInterface
+{
+	public function fetch(Load $load): ?Closure
+	{
+		$load->setRows([['id' => 100, 'postId' => 1, 'tagId' => 10]]);
+
+		return null;
+	}
+
+	public function load(Load $load): void
+	{
+		foreach ($load->getRows() as $fields) {
+			$load->put($fields);
+		}
+	}
+}
+
+final class AtomicFailingStepOneLoader implements LoaderInterface
+{
+	public function fetch(Load $load): ?Closure
+	{
+		LifecycleEvents::$retainedLoads[] = $load;
+
+		return static function (): array {
+			throw new RuntimeException('step 1 failed');
+		};
+	}
+
+	public function load(Load $load): void
+	{
+	}
+}
+
+final class MultiStepRetainStepZeroLoader implements LoaderInterface
+{
+	public function fetch(Load $load): ?Closure
+	{
+		LifecycleEvents::$retainedLoads[] = $load;
+		$load->setRows([['id' => 100, 'postId' => 1, 'tagId' => 10]]);
+
+		return null;
+	}
+
+	public function load(Load $load): void
+	{
+		foreach ($load->getRows() as $fields) {
+			$load->put($fields);
+		}
+	}
+}
+
+final class MultiStepRetainStepOneLoader implements LoaderInterface
+{
+	public function fetch(Load $load): ?Closure
+	{
+		LifecycleEvents::$retainedLoads[] = $load;
+		$load->setRows([['id' => 10, 'name' => 'PHP']]);
+
+		return null;
+	}
+
+	public function load(Load $load): void
+	{
+		foreach ($load->getRows() as $fields) {
+			$load->put($fields);
+		}
+	}
+}
+
+final class ReferencesProbeLoader implements LoaderInterface
+{
+	public function fetch(Load $load): ?Closure
+	{
+		$load->requireOwnerFields(['code', 'tenant', 'slug', 'meta']);
+
+		return static function (Load $load): array {
+			LifecycleEvents::$referenceSnapshots['empty'] = $load->getReferences([]);
+			LifecycleEvents::$referenceSnapshots['single'] = $load->getReferences(['code']);
+			LifecycleEvents::$referenceSnapshots['composite'] = $load->getReferences(['tenant', 'slug']);
+
+			try {
+				$load->getReferences(['missing']);
+			} catch (LoadRuntimeException $error) {
+				LifecycleEvents::$referenceSnapshots['missing'] = $error;
+			}
+
+			try {
+				$load->getReferences(['meta']);
+			} catch (LoadRuntimeException $error) {
+				LifecycleEvents::$referenceSnapshots['nonScalar'] = $error;
+			}
+
+			return [];
+		};
+	}
+
+	public function load(Load $load): void
+	{
+	}
+}
+
+final class GcProbeStepZeroLoader implements LoaderInterface
+{
+	public function fetch(Load $load): ?Closure
+	{
+		LifecycleEvents::$retainedLoads[] = $load;
+		$saved = new stdClass();
+		$batch = new stdClass();
+		LifecycleEvents::$retainedSaved = WeakReference::create($saved);
+		LifecycleEvents::$retainedBatch = WeakReference::create($batch);
+		$load->save('scratch', $saved);
+		$load->setBatches([
+			[['id' => 100, 'postId' => 1, 'tagId' => 10, 'token' => $batch]],
+		]);
+
+		return null;
+	}
+
+	public function load(Load $load): void
+	{
+		foreach ($load->getRows() as $row) {
+			$record = $load->put(['id' => $row['id'], 'postId' => $row['postId'], 'tagId' => $row['tagId']]);
+			LifecycleEvents::$retainedRecord = WeakReference::create($record);
+		}
 	}
 }

@@ -1193,7 +1193,7 @@ final class QueryModelTest extends TestCase
 		self::assertInstanceOf(HasManyLoader::class, $usersQuery->fromRelation->getLoader());
 		self::assertSame($usersQuery->fromRelation->getLoader(), $usersQuery->fromRelation->getLoader());
 		self::assertInstanceOf(FirstOfManyLoader::class, $usersQuery->latest->getLoader());
-		self::assertNull(LoaderResolver::loaderClass($usersQuery->disabled->getDefinition()));
+		self::assertNull(LoaderResolver::getLoaderClass($usersQuery->disabled->getDefinition()));
 
 		$this->expectException(RelationLoaderException::class);
 		$this->expectExceptionMessage('Relation "disabled" has no configured loader.');
@@ -1207,7 +1207,7 @@ final class QueryModelTest extends TestCase
 		$definitions->collection('users')->hasMany('disabled', 'posts')->innerKey('id')->outerKey('userId');
 		$usersQuery = query($definitions->build()->getCollection('users'));
 
-		self::assertNull(LoaderResolver::loaderClass($usersQuery->disabled->getDefinition()));
+		self::assertNull(LoaderResolver::getLoaderClass($usersQuery->disabled->getDefinition()));
 	}
 
 	public function testIterateRejectsStructuredRelationSelections(): void

@@ -15,12 +15,8 @@ use ON\Data\Definition\Relation\RelationSchema;
 use ON\Data\Definition\Relation\RelationSchemaResolverInterface;
 use ON\Data\Query\Exception\LoadRuntimeException;
 use ON\Data\Query\Exception\RelationLoaderException;
-use ON\Data\Query\Expression\ValueExpressionInterface;
-use ON\Data\Query\QuerySourceInterface;
 use ON\Data\Query\Relation\Loader\LoaderInterface;
 use ON\Data\Query\Relation\Loader\MatchesByKeyInterface;
-use ON\Data\Query\SelectQuery;
-use ON\Data\Query\SourceMap;
 use ON\Data\Record\Record;
 use ON\Data\Record\RelationCoverage;
 use ON\Data\Schema\DeferredRelationNode;
@@ -36,14 +32,17 @@ final class RelationLoadBranch extends LoadBranch
 	/** Coverage of the underlying key slice is independent of public membership. */
 	private ?RelationCoverage $sliceCoverage = null;
 
-	private readonly LoadBranch $parentBranch;
-	private readonly ?self $next;
-	private readonly self $first;
-	private readonly self $result;
+	private ?self $next;
 	private readonly ?RelationSchema $link;
 	private readonly ?RelationKeyPairing $pairing;
 	private readonly string $sourceKey;
+	private bool $expectsRows = false;
+	private ?iterable $batches = null;
 	private ?Load $load = null;
+	private ?Closure $closeLoad = null;
+
+	/** @var array<int, true> Records ingested by this branch. */
+	private array $placements = [];
 
 	/** @var array<int, array<int, Record>> */
 	private array $owners = [];
@@ -53,6 +52,12 @@ final class RelationLoadBranch extends LoadBranch
 
 	/** @var WeakMap<Record, ArrayObject<int, Record>>|null */
 	private ?WeakMap $members = null;
+
+	/** @var WeakMap<Record, array<string, mixed>>|null */
+	private ?WeakMap $expressions = null;
+
+	/** @var WeakMap<Record, array<string, mixed>>|null */
+	private ?WeakMap $projections = null;
 
 	/** @var array<int, RelationCoverage> */
 	private array $ownerCoverage = [];
@@ -68,17 +73,16 @@ final class RelationLoadBranch extends LoadBranch
 		private readonly RelationRef $selection,
 		LoadBranch $parent,
 		private readonly LoaderInterface $loader,
-		private readonly LoadRuntime $runtime,
+		FetchMapping $mapping,
 		private readonly int $step = 0,
 	) {
-		$this->parentBranch = $parent;
 		parent::__construct($parent);
-		$this->setFetchMapping($runtime->getFetchMapping());
+		$this->setFetchMapping($mapping);
 		$parent->addChild($this);
+		if ($step > 0 && ! $parent instanceof self) {
+			throw new LogicException('Nested relation step requires a RelationLoadBranch parent.');
+		}
 		$path = $selection->getRelationPath();
-		$this->first = $step === 0
-			? $this
-			: ($parent instanceof self ? $parent->first : throw new LogicException('Nested relation step requires a RelationLoadBranch parent.'));
 		$this->link = $path->fixedStep($step);
 		$this->pairing = $this->link?->keys ?? $this->customPairing();
 		$this->sourceKey = FieldNode::sourcePathKey($path->sourcePath($this->getRelation()));
@@ -87,20 +91,32 @@ final class RelationLoadBranch extends LoadBranch
 			$selection,
 			$this,
 			$selection->getQuery()->resolveLoader($selection, $next),
-			$runtime,
+			$mapping,
 			$step + 1,
 		);
-		$this->result = $this->next?->result ?? $this;
 	}
 
 	public function getLoad(): Load
 	{
-		return $this->load ??= new Load($this);
+		return $this->load ??= new Load($this, $this->closeLoad);
+	}
+
+	public function closeLoad(): void
+	{
+		$close = $this->closeLoad;
+		$this->closeLoad = null;
+		$this->load = null;
+		if ($close !== null) {
+			$close();
+		}
 	}
 
 	public function getParent(): LoadBranch
 	{
-		return $this->parentBranch;
+		$parent = parent::getParent();
+		assert($parent !== null);
+
+		return $parent;
 	}
 
 	public function getSelection(): RelationRef
@@ -115,7 +131,14 @@ final class RelationLoadBranch extends LoadBranch
 
 	public function getFirst(): self
 	{
-		return $this->first;
+		$level = $this;
+		while ($level->step > 0) {
+			$parent = $level->getParent();
+			assert($parent instanceof self);
+			$level = $parent;
+		}
+
+		return $level;
 	}
 
 	public function getNext(): ?self
@@ -125,12 +148,12 @@ final class RelationLoadBranch extends LoadBranch
 
 	public function getResult(): self
 	{
-		return $this->result;
-	}
+		$level = $this;
+		while ($level->next !== null) {
+			$level = $level->next;
+		}
 
-	public function getLink(): ?RelationSchema
-	{
-		return $this->link;
+		return $level;
 	}
 
 	public function getPairing(): ?RelationKeyPairing
@@ -157,7 +180,8 @@ final class RelationLoadBranch extends LoadBranch
 	public function prepare(): ?Closure
 	{
 		$work = $this->loader->fetch($this->getLoad());
-		$this->expectsRows = $work !== null || ($this->hasSource() && ! $this->isJoinedAttachment());
+		$mapping = $this->getFetchMapping();
+		$this->expectsRows = $work !== null || ($mapping->isMapped($this) && ! $mapping->isJoinedAttachment($this));
 
 		return $work;
 	}
@@ -165,7 +189,7 @@ final class RelationLoadBranch extends LoadBranch
 	/** Only the first loader applies the public selection's filters, ordering and strategy. */
 	public function getSelectionOptions(): ?RelationRef
 	{
-		return $this === $this->first ? $this->selection : null;
+		return $this->step === 0 ? $this->selection : null;
 	}
 
 	public function getKeys(): RelationKeyPairing
@@ -173,11 +197,17 @@ final class RelationLoadBranch extends LoadBranch
 		return $this->pairing ?? throw new RelationLoaderException("Supply an explicit owner for {$this->getLabel()} without a key pairing.");
 	}
 
-	/** @return list<int|string|array<string, scalar>> */
-	public function getReferences(): array
+	/**
+	 * @param list<string>|null $fields
+	 * @return list<scalar|array<string, scalar>>
+	 */
+	public function getReferences(?array $fields = null): array
 	{
-		$fields = $this->getKeys()->getLeftFields();
-		$tuples = $this->parentBranch->getDistinctKeyValues($fields);
+		$fields ??= $this->getKeys()->getLeftFields();
+		if ($fields === []) {
+			return [];
+		}
+		$tuples = $this->getParent()->getDistinctKeyValues($fields);
 
 		return count($fields) === 1 ? array_column($tuples, $fields[0]) : $tuples;
 	}
@@ -185,7 +215,7 @@ final class RelationLoadBranch extends LoadBranch
 	/** @return list<string> */
 	public function getDeferredPaths(): array
 	{
-		$node = $this->parentBranch->getRepresentationSchema()->get($this->selection->getName());
+		$node = $this->getParent()->getRepresentationSchema()->get($this->selection->getName());
 		if (! $node instanceof DeferredRelationNode) {
 			throw new RelationLoaderException(sprintf("Expected deferred relation '%s'.", $this->selection->getName()));
 		}
@@ -193,28 +223,47 @@ final class RelationLoadBranch extends LoadBranch
 		return $node->getDeferredPaths();
 	}
 
-	public function getQueryRelation(): RelationRef
+	public function setRows(iterable $rows): void
 	{
-		if (! $this->getFetchMapping()->isMapped($this->parentBranch)) {
-			throw RelationLoaderException::joinedLoadRequiresParentQuery($this->selection);
-		}
-
-		$anchor = $this->getFetchMapping()->getAnchor($this->parentBranch);
-		if ($this !== $this->first) {
-			return new RelationRef($anchor->getQuery(), $this->getRelation(), $anchor instanceof RelationRef ? $anchor : null);
-		}
-
-		return $anchor->relation($this->getRelation()->getName(), $this->selection->getAlias());
+		parent::setRows($rows);
+		$this->batches = null;
 	}
 
-	public function getSourceMap(): SourceMap
+	/** @param iterable<iterable> $batches */
+	public function setBatches(iterable $batches): void
 	{
-		return $this->getFetchMapping()->getSourceMap($this);
+		$this->clearRows();
+		$this->batches = $batches;
 	}
 
-	public function allocateColumn(SelectQuery $query, ValueExpressionInterface $expression): string
+	public function takeBatches(): ?iterable
 	{
-		return $this->getFetchMapping()->allocateColumn($query, $expression);
+		$batches = $this->batches;
+		$this->batches = null;
+
+		return $batches;
+	}
+
+	public function hasSuppliedRows(): bool
+	{
+		return $this->rows !== null || $this->batches !== null;
+	}
+
+	public function hasOwnInput(): bool
+	{
+		return $this->expectsRows || $this->hasSuppliedRows();
+	}
+
+	public function isAwaitingRows(): bool
+	{
+		return $this->expectsRows && $this->rows === null && $this->batches === null;
+	}
+
+	public function releaseRows(): void
+	{
+		parent::releaseRows();
+		$this->batches = null;
+		$this->expectsRows = false;
 	}
 
 	/** @param array<string, mixed> $fields */
@@ -223,7 +272,10 @@ final class RelationLoadBranch extends LoadBranch
 		if ($this->link === null && $this->selection->getRelationPath()->destination === null) {
 			throw new RelationLoaderException("Use putTarget() with a resolved destination for {$this->getLabel()}.");
 		}
-		$record = $this->place($fields) ?? throw new RelationLoaderException("Missing identity on {$this->getLabel()}.");
+		if ($owner !== null) {
+			$this->assertOwner($owner);
+		}
+		$record = $this->placeRecord($this->getCollection(), $fields) ?? throw new RelationLoaderException("Missing identity on {$this->getLabel()}.");
 		$key = spl_object_id($record);
 		$this->pending[$key] = $record;
 		if ($owner !== null) {
@@ -233,28 +285,29 @@ final class RelationLoadBranch extends LoadBranch
 		return $record;
 	}
 
-	/** Extract declared logical fields. Keep expressions local to the projection. */
-	public function extract(array $row): ?array
-	{
-		return $this->mappedRow($row)[0] ?? null;
-	}
-
 	/** Receive one mapped SQL row, including expressions and writable flat keys. */
 	public function putRow(array $row, ?Record $owner = null): ?Record
 	{
-		$mapped = $this->mappedRow($row);
+		if ($owner !== null) {
+			$this->assertOwner($owner);
+		}
+		$mapping = $this->getFetchMapping();
+		$mapped = $mapping->extractRow($this, $row);
 		if ($mapped === null) {
 			return null;
 		}
 		[$fields, $extras] = $mapped;
 		$record = $this->put($fields, $owner);
 		if ($extras !== []) {
-			$this->mergeProjection($record, $extras);
+			$this->mergeExtras($record, $extras);
 		}
 		if ($this->next !== null) {
-			$this->captureExpressions($record, $row);
+			$expressions = $mapping->getItemExpressions($this->getResult(), $row);
+			if ($expressions !== []) {
+				self::mergeMap($this->expressions, $record, $expressions);
+			}
 		}
-		$this->runtime->ingestFlatKeys($this, $row);
+		$mapping->ingestFlatKeys($this, $row);
 
 		return $record;
 	}
@@ -265,7 +318,7 @@ final class RelationLoadBranch extends LoadBranch
 		if ($this->selection->getRelationPath()->destination !== null || $this->resolve($owner)?->target !== $target) {
 			throw new RelationLoaderException("Invalid destination for {$this->getLabel()}.");
 		}
-		$record = $this->place($fields, $target, $projection) ?? throw new RelationLoaderException('Missing dynamic destination identity.');
+		$record = $this->placeRecord($target, $fields, $projection) ?? throw new RelationLoaderException('Missing dynamic destination identity.');
 		$this->correlate($record, [$owner]);
 	}
 
@@ -289,62 +342,39 @@ final class RelationLoadBranch extends LoadBranch
 
 	public function clearInput(): void
 	{
-		parent::clearInput();
+		$this->closeLoad();
 		$this->pending = $this->owners = [];
-	}
-
-	/** @return array{array, array}|null */
-	private function mappedRow(array $row): ?array
-	{
-		[$values, $extras] = $this->getFetchMapping()->getColumns($this)->extractRequired($row);
-		$collection = $this->getCollection();
-		if ($collection->hasPrimaryKey()) {
-			$nulls = 0;
-			$key = $collection->getPrimaryKey();
-			foreach ($key as $field) {
-				if (! array_key_exists($field, $values)) {
-					throw LoadRuntimeException::missingRecordField($field);
-				}
-				if ($values[$field] === null) {
-					++$nulls;
-				}
-			}
-			if ($nulls === count($key) && $this->isJoinedAttachment()) {
-				return null;
-			}
-			if ($nulls > 0) {
-				throw new RelationLoaderException("Incomplete identity for {$this->getLabel()}.");
-			}
-		} elseif ($this->isJoinedAttachment() && array_filter($values, static fn ($value) => $value !== null) === []) {
-			return null;
-		}
-
-		return [$values, $extras];
-	}
-
-	private function captureExpressions(Record $record, array $row): void
-	{
-		$values = $this->getFetchMapping()->getItemExpressions($this->result, $row);
-		if ($values !== []) {
-			$this->mergeProjection($record, $values, 'expressions');
-		}
+		parent::clearInput();
 	}
 
 	public function releaseSelections(): void
 	{
-		$this->members = null;
-		$this->load = null;
+		$this->closeLoad();
+		$this->pending = $this->owners = [];
+		$this->expressions = $this->projections = $this->members = null;
+		$next = $this->next;
 		parent::releaseSelections();
+		if ($next !== null) {
+			$next->releaseSelections();
+			$this->next = null;
+		}
+	}
+
+	/** @return array<string, mixed>|null */
+	public function getDeferredProjection(Record $record): ?array
+	{
+		return $this->projections[$record] ?? null;
 	}
 
 	/** Fold the ordered links only when the public projection needs them. */
 	public function getMembers(Record $owner): Record|array|null
 	{
+		$first = $this->getFirst();
 		$items = [];
-		if ($this->first->next === null) {
-			$items = ($this->first->members[$owner] ?? null)?->getArrayCopy() ?? [];
+		if ($first->next === null) {
+			$items = ($first->members[$owner] ?? null)?->getArrayCopy() ?? [];
 		} else {
-			$this->first->collect($owner, $items);
+			$first->collect($owner, $items);
 		}
 
 		return $this->returnsMany() ? array_values($items) : (reset($items) ?: null);
@@ -370,7 +400,7 @@ final class RelationLoadBranch extends LoadBranch
 				$items,
 				$sources + [$this->sourceKey => $record],
 				($identity ?? '') . '/' . $id,
-				$expressions + $this->getExpressions($record),
+				$expressions + ($this->expressions[$record] ?? []),
 			);
 		}
 	}
@@ -378,7 +408,7 @@ final class RelationLoadBranch extends LoadBranch
 	/** Resolve once per distinct discriminator tuple, retaining canonical PHP types. */
 	public function resolve(Record $owner): ?RelationSchema
 	{
-		if (! $this->parentBranch->contains($owner)) {
+		if (! $this->getParent()->contains($owner)) {
 			throw new RelationLoaderException("Foreign owner for '{$this->getLabel()}'.");
 		}
 		$role = $this->getRelation();
@@ -386,7 +416,7 @@ final class RelationLoadBranch extends LoadBranch
 			return $this->link;
 		}
 		$fields = $role->getResolverFields();
-		$tuple = $this->parentBranch->extractTuple($owner, $fields);
+		$tuple = KeyEncoder::extractTuple($fields, $owner);
 		if ($tuple === null) {
 			return null;
 		}
@@ -420,13 +450,13 @@ final class RelationLoadBranch extends LoadBranch
 		}
 
 		$keys = $this->getKeys();
-		$tuple = $this->extractTuple($target, $keys->getRightFields());
+		$tuple = KeyEncoder::extractTuple($keys->getRightFields(), $target);
 		if ($tuple === null) {
 			return;
 		}
 
 		// The parent index only appends. A shared target can recur in every SQL chunk.
-		$matches = $this->parentBranch->findRecordsByKey($keys->getLeftFields(), $tuple);
+		$matches = $this->getParent()->findRecordsByKey($keys->getLeftFields(), $tuple);
 		$count = count($matches);
 		for ($i = $this->matchedCounts[spl_object_id($target)] ?? 0; $i < $count; ++$i) {
 			$this->attach($matches[$i], $target);
@@ -451,6 +481,39 @@ final class RelationLoadBranch extends LoadBranch
 		}
 	}
 
+	private function placeRecord(CollectionInterface $collection, array $fields, ?array $projection = null): ?Record
+	{
+		$record = $this->ingest($collection, $fields);
+		if ($collection->hasPrimaryKey() && KeyEncoder::extractTuple($collection->getPrimaryKey(), $record) === null) {
+			return null;
+		}
+		$this->placements[spl_object_id($record)] = true;
+		if ($projection !== null) {
+			$this->projections ??= new WeakMap();
+			$this->projections[$record] = $projection;
+		}
+
+		return $record;
+	}
+
+	private function owns(Record $record, CollectionInterface $collection): bool
+	{
+		return isset($this->placements[spl_object_id($record)]) && $record->collection === $collection;
+	}
+
+	private function isPending(Record $record): bool
+	{
+		return isset($this->pending[spl_object_id($record)]);
+	}
+
+	private function assertOwner(Record $owner): void
+	{
+		$parent = $this->getParent();
+		if (! $parent->contains($owner) && ! ($parent instanceof self && $parent->isPending($owner))) {
+			throw new RelationLoaderException("Foreign owner for '{$this->getLabel()}'.");
+		}
+	}
+
 	private function attach(Record $owner, Record $target): void
 	{
 		$id = spl_object_id($target);
@@ -468,8 +531,8 @@ final class RelationLoadBranch extends LoadBranch
 
 	private function assertMatch(RelationKeyPairing $keys, Record $owner, Record $target): void
 	{
-		$a = $this->parentBranch->extractTuple($owner, $keys->getLeftFields());
-		$b = $this->extractTuple($target, $keys->getRightFields());
+		$a = KeyEncoder::extractTuple($keys->getLeftFields(), $owner);
+		$b = KeyEncoder::extractTuple($keys->getRightFields(), $target);
 		if ($a === null || $b === null || KeyEncoder::encodeTuple($a) !== KeyEncoder::encodeTuple($b)) {
 			throw new RelationLoaderException("Mismatched link for '{$this->selection->getName()}'.");
 		}
@@ -481,7 +544,7 @@ final class RelationLoadBranch extends LoadBranch
 		if ($owner === null) {
 			$this->coverage = $coverage;
 		} else {
-			if (! $this->parentBranch->contains($owner)) {
+			if (! $this->getParent()->contains($owner)) {
 				throw new RelationLoaderException("Foreign owner for '{$this->getLabel()}'.");
 			}
 			$this->ownerCoverage[spl_object_id($owner)] = $coverage;
@@ -489,6 +552,11 @@ final class RelationLoadBranch extends LoadBranch
 	}
 
 	public function getCoverage(Record $owner): RelationCoverage
+	{
+		return $this->getFirst()->resolveLinkCoverage($owner);
+	}
+
+	private function resolveLinkCoverage(Record $owner): RelationCoverage
 	{
 		$id = spl_object_id($owner);
 		$reported = $this->ownerCoverage[$id] ?? $this->coverage
@@ -498,7 +566,7 @@ final class RelationLoadBranch extends LoadBranch
 		}
 		if ($this->next !== null) {
 			foreach ($this->members[$owner] ?? [] as $item) {
-				$next = $this->next->getCoverage($item);
+				$next = $this->next->resolveLinkCoverage($item);
 				if ($next !== RelationCoverage::Full) {
 					return $next;
 				}
@@ -518,11 +586,6 @@ final class RelationLoadBranch extends LoadBranch
 		return $this->selection;
 	}
 
-	public function getLoader(): LoaderInterface
-	{
-		return $this->loader;
-	}
-
 	public function getCollection(): CollectionInterface
 	{
 		return $this->link?->target ?? $this->selection->getCollection();
@@ -535,35 +598,6 @@ final class RelationLoadBranch extends LoadBranch
 			throw new RelationLoaderException("Supply batches during fetch(), before load() runs for {$this->getLabel()}.");
 		}
 		$this->finish();
-	}
-
-	/** Let descendants share this query or join and include their required columns. */
-	public function bindSource(QuerySourceInterface $source): void
-	{
-		$this->getFetchMapping()->bind($this, $source);
-	}
-
-	public function hasSource(): bool
-	{
-		return $this->getFetchMapping()->isMapped($this);
-	}
-
-	public function getSource(): QuerySourceInterface
-	{
-		return $this->getFetchMapping()->getSource($this);
-	}
-
-	public function getQuery(): SelectQuery
-	{
-		return $this->getSource()->getQuery();
-	}
-
-	public function isJoinedAttachment(): bool
-	{
-		$mapping = $this->getFetchMapping();
-
-		return $this->hasSource() && $mapping->isMapped($this->parentBranch)
-			&& $this->getQuery() === $mapping->getAnchor($this->parentBranch)->getQuery();
 	}
 
 	public function returnsMany(): bool
