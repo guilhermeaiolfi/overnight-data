@@ -284,7 +284,10 @@ final class SchemaQueryBuilder
 		$items = [];
 		foreach ($nodes as $node) {
 			if ($node instanceof FieldNode) {
-				$items[] = self::fieldNodeToSelection($level, $node);
+				// A direct request can still target a relation. Resolved groups arrive as ObjectNodes.
+				$items[] = str_contains($node->getPath(), '.')
+					? self::schemaFieldRef($level, $node)->as($node->getPath())
+					: self::fieldNodeToSelection($level, $node);
 			} elseif ($node instanceof ValueNodeInterface || $node instanceof AbstractRelationNode) {
 				$items[] = $node;
 			}
@@ -301,7 +304,10 @@ final class SchemaQueryBuilder
 		$fieldRef = self::schemaFieldRef($level, $field);
 		$path = $field->getPath();
 
-		return $path === $fieldRef->getSelectionKey() ? $fieldRef : AliasedExpression::resolved($fieldRef, $path);
+		// Only a root field has the same local and query-wide name by construction.
+		return $level instanceof SelectQuery && $fieldRef->getSource() === $level && $path === $fieldRef->getName()
+			? $fieldRef
+			: AliasedExpression::resolved($fieldRef, $path);
 	}
 
 	/** @internal */

@@ -196,12 +196,12 @@ final class ProjectionAliases
 			if (! $source instanceof RelationRef || ($source !== $child && ! $source->isUnder($child))) {
 				throw new RelationSelectionException("Selection '{$alias}' conflicts with relation '{$name}'. Select a field of that relation or its foreign key.");
 			}
-			$child->getSelections()->clearDefault();
-			$child->load();
 			$level = $child;
 		} while (str_contains($tail, '.') && self::hasRelation($level, explode('.', $tail, 2)[0]));
 
 		assert($field instanceof FieldRef);
+		$level->getSelections()->clearDefault();
+		$level->load();
 		$level->getSelections()->addItem($item->withExpression($field->as($tail)));
 	}
 
